@@ -3808,7 +3808,91 @@ def drawing_normalize_diameter_symbols(drw, font_name: str = "Arial") -> dict[st
     return {"count": len(fixed), "fixed": fixed, "font": font_name}
 
 
-def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01) -> dict[str, Any]:
+def _model_hole_diameter_counts(model_doc, tol: float = 0.01) -> dict[float, int]:
+    """数模型里圆柱面（孔壁）按直径分组的数量，返回 {dia_mm: count}。
+
+    本机实测（2026-12-12，work\\probe_c_model_holes.py 读 G20 件）：
+    ``Surface.CylinderParams[6]`` 是半径，**单位 m**，×1000 得 mm 半径、×2 得直径；
+    G20 板上 3×Ø6.6 + 2×Ø10 通孔精确数成 {6.6:3, 10.0:2}。
+    局限：外圆柱凸台同径也会被计入——本功能面向"工程图上的孔标注"，N 取
+    max(图面条数, 模型孔数)，故模型漏数时退回图面口径，不会比现状更差。
+    取不到面/参数时返回 {}（调用方按图面条数兜底）。
+    """
+    counts: dict[float, int] = {}
+    if model_doc is None:
+        return counts
+    try:
+        bodies = _value(model_doc, "GetBodies2", 0, True) or []
+    except Exception:  # noqa: BLE001
+        return counts
+    for body in bodies:
+        try:
+            faces = _value(body, "GetFaces") or []
+        except Exception:  # noqa: BLE001
+            continue
+        for face in faces:
+            try:
+                surf = _value(face, "GetSurface")
+                if surf is None or not _value(surf, "IsCylinder"):
+                    continue
+                params = list(_value(surf, "CylinderParams"))
+                dia = round(float(params[6]) * 1000.0 * 2.0, 3)
+                if dia <= 0:
+                    continue
+                hit = next((k for k in counts if abs(k - dia) <= tol), None)
+                key = hit if hit is not None else dia
+                counts[key] = counts.get(key, 0) + 1
+            except Exception:  # noqa: BLE001
+                continue
+    return counts
+
+
+def _display_dim_counts_by_dia(drw, tol: float = 0.01) -> list[dict[str, Any]]:
+    """遍历图纸全部视图显示尺寸，按直径（mm）分组计数，返回 [{dia,count}] 按 dia 升序。"""
+    vals: list[float] = []
+    vw = None
+    try:
+        vw = _value(drw, "GetFirstView")
+    except Exception:  # noqa: BLE001
+        return []
+    while vw is not None:
+        vname = ""
+        try:
+            vname = str(_value(vw, "Name") or "")
+        except Exception:  # noqa: BLE001
+            pass
+        if vname and not vname.startswith("图纸"):
+            dds = None
+            try:
+                dds = _value(vw, "GetDisplayDimensions")
+            except Exception:  # noqa: BLE001
+                dds = None
+            for dd in (dds or []):
+                try:
+                    dim = _value(dd, "GetDimension2", 0)
+                    if dim is not None:
+                        vals.append(round(float(dim.SystemValue) * 1000.0, 3))
+                except Exception:  # noqa: BLE001
+                    pass
+        try:
+            vw = _value(vw, "GetNextView")
+        except Exception:  # noqa: BLE001
+            break
+    out: list[dict[str, Any]] = []
+    for v in vals:
+        if v <= 0:
+            continue
+        hit = next((o for o in out if abs(o["dia"] - v) <= tol), None)
+        if hit is None:
+            out.append({"dia": v, "count": 1})
+        else:
+            hit["count"] += 1
+    out.sort(key=lambda o: o["dia"])
+    return out
+
+
+def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
+                                        model_doc=None) -> dict[str, Any]:
     """同视图内同直径孔只留 1 条标注，前缀写成「N×Ø」（如 3×Ø6.6）。
 
     实机取证（2026-12-12，work\\probe_c_p1_p2_p3.py 与 probe_c_delete*.py）：
@@ -3824,8 +3908,10 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01) -> d
     """
     out: dict[str, Any] = {
         "enabled": True, "groups": [], "removed": 0, "added": 0, "leader": False,
+        "after": [], "verified": False, "errors": [],
     }
     tol = max(0.0, float(dia_tolerance_mm))
+    model_hole_counts = _model_hole_diameter_counts(model_doc, tol)
 
     # 遍历全部视图的显示尺寸（与 drawing_normalize_diameter_symbols 同口径）
     found: list[tuple[str, Any, float]] = []
@@ -3886,36 +3972,80 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01) -> d
 
     for b in buckets:
         items = b["items"]
-        if len(items) < 2:
-            continue
         dia = b["dia"]
+        # N 取「图面条数」与「模型同径孔数」的较大者：同一草图多圆 / 阵列孔
+        # 被 SW 自动合并成 1 条时，图面只有 1 条裸 Ø，数量信息须从模型补齐。
+        n = len(items)
+        if model_hole_counts:
+            hit = next((c for c, v in model_hole_counts.items()
+                        if abs(c - dia) <= tol), None)
+            if hit is not None:
+                n = max(n, model_hole_counts[hit])
+        if len(items) < 2 and n < 2:
+            continue
+        text = "%d×Ø%g" % (n, dia)
         out["groups"].append({
-            "dia": dia, "count": len(items),
-            "text": "%d×Ø%g" % (len(items), dia),
+            "dia": dia, "count": n,
+            "drawingCount": len(items), "modelCount": model_hole_counts.get(
+                next((c for c in model_hole_counts if abs(c - dia) <= tol),
+                     None), 0),
+            "text": text,
         })
-        # 冗余条：GetAnnotation().Select2 + EditDelete（只留第一条）
-        for _, dd in items[1:]:
+        # 冗余条：GetAnnotation().Select2 + EditDelete（只留第一条）；
+        # 删除失败必须进 errors，不能静默吞掉——否则回包 groups 说已合并、
+        # 图上却仍是 N 条，调用方被误导。
+        if len(items) >= 2:
+            for _, dd in items[1:]:
+                label = ""
+                try:
+                    label = str(_value(dd, "Name") or "")
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    ann = _value(dd, "GetAnnotation")
+                    if ann is None:
+                        out.setdefault("errors", []).append(
+                            "dia %g: 冗余标注无 Annotation，无法删除" % dia)
+                        continue
+                    try:
+                        _value(drw, "ClearSelection2", True)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    if bool(ann.Select2(True, 0)):
+                        try:
+                            _value(drw, "EditDelete")
+                            out["removed"] += 1
+                        except Exception as exc:  # noqa: BLE001
+                            out["errors"].append("dia %g: EditDelete 失败: %s" % (
+                                dia, str(exc)[:120]))
+                    else:
+                        out["errors"].append(
+                            "dia %g: 冗余标注 Select2 失败（label=%s）" % (dia, label))
+                except Exception as exc:  # noqa: BLE001
+                    out["errors"].append("dia %g: 删除异常: %s" % (
+                        dia, str(exc)[:120]))
+        # 保留条改前缀（n>=2 才加，裸 Ø 保持不变）
+        if n >= 2:
             try:
-                ann = _value(dd, "GetAnnotation")
-                if ann is None:
-                    continue
-                _value(drw, "ClearSelection2", True)
-                if bool(ann.Select2(True, 0)):
-                    _value(drw, "EditDelete")
-                    out["removed"] += 1
-            except Exception:  # noqa: BLE001
-                pass
-        # 保留条改前缀
-        try:
-            items[0][1].SetText(1, "%d×Ø" % len(items))
-        except Exception:  # noqa: BLE001
-            pass
+                items[0][1].SetText(1, "%d×Ø" % n)
+            except Exception as exc:  # noqa: BLE001
+                out["errors"].append("dia %g: SetText 失败: %s" % (
+                    dia, str(exc)[:120]))
 
     try:
         _value(drw, "EditRebuild3")
         _value(drw, "GraphicsRedraw2")
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        out["errors"].append("rebuild 失败: %s" % str(exc)[:120])
+
+    # 删除/重建后重新数一遍全图显示尺寸——断言不能只查 groups，否则
+    # EditDelete 静默失败时回包仍写 count:3，图上却还是 3 条。
+    after = _display_dim_counts_by_dia(drw, tol)
+    out["after"] = after
+    expected = {g["dia"]: 1 for g in out["groups"]}
+    out["verified"] = bool(out["groups"]) and not out["errors"] and all(
+        next((a["count"] for a in after if abs(a["dia"] - d) <= tol), 0) == 1
+        for d in expected)
     return out
 
 

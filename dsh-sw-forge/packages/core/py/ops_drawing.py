@@ -132,7 +132,9 @@ def drawing_annotate(args):
     drw = _target_doc(sw, args)
 
     model_doc = None
-    if bool(args.get("markModel", False)):
+    if bool(args.get("markModel", False)) or bool(args.get("mergeSameDia", False)):
+        # mergeSameDia 也要模型：同径孔数 N 取 max(图面条数, 模型孔数)，
+        # 覆盖 SW 自动去重后图面只剩 1 条的情况（裸 Ø 丢数量信息）。
         model_path = _model_path(args, drw)
         if model_path:
             model_doc = sw_com._find_open_model(sw, model_path)
@@ -141,7 +143,7 @@ def drawing_annotate(args):
             cur = sw_com._value(sw, "ActiveDoc")
             if cur is not None and sw_com._doc_type(cur) == sw_com.SW_DOC_PART:
                 model_doc = cur
-        if model_doc is None:
+        if model_doc is None and bool(args.get("markModel", False)):
             log("drawing_annotate: markModel=true 但没找到已打开的模型，跳过补标记")
 
     result = sw_com.drawing_import_dimensions(
@@ -167,7 +169,7 @@ def drawing_annotate(args):
     if bool(args.get("mergeSameDia", False)):
         try:
             result["merge"] = sw_com.drawing_merge_diameter_annotations(
-                drw, float(args.get("diaToleranceMm", 0.01)))
+                drw, float(args.get("diaToleranceMm", 0.01)), model_doc=model_doc)
         except Exception as exc:  # noqa: BLE001
             result["merge"] = {"error": "%s: %s" % (
                 type(exc).__name__, str(exc)[:140])}
