@@ -39,7 +39,9 @@ for (const name of PKG_NAMES) {
     console.log(`  FAIL ${pkg.name} version ${pkg.version} != ${VERSION}`)
   }
   const peer = pkg.peerDependencies?.[coreJson.name]
-  if (peer && peer !== `^${VERSION}`) {
+  // 扩展包用 pnpm 的 workspace:* 声明内部依赖（离线 lockfile 也走这条），
+  // 它并不携带版本号，不能按 ^x.y.z 判错；其余取值仍必须是 ^VERSION。
+  if (peer && peer !== 'workspace:*' && peer !== `^${VERSION}`) {
     vfail += 1
     console.log(`  FAIL ${pkg.name} peerDependencies ${coreJson.name}@${peer} != ^${VERSION}`)
   }

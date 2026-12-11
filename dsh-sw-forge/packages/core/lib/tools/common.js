@@ -67,9 +67,9 @@ export function verifyBlock(data) {
   const mass = data.massKg ?? data.mass_kg
   const size =
     Array.isArray(data.bbox?.size_mm) && data.bbox.size_mm.length === 3 ? data.bbox.size_mm : null
-  if (Number.isFinite(Number(vol))) rows.push(`体积 ${round(vol)} mm³`)
-  if (Number.isFinite(Number(area))) rows.push(`面积 ${round(area)} mm²`)
-  if (Number.isFinite(Number(mass))) rows.push(`质量 ${round4(mass)} kg`)
+  if (hasNum(vol)) rows.push(`体积 ${round(vol)} mm³`)
+  if (hasNum(area)) rows.push(`面积 ${round(area)} mm²`)
+  if (hasNum(mass)) rows.push(`质量 ${round4(mass)} kg`)
   if (size) rows.push(`包围盒 ${size.map((v) => round(v)).join('×')} mm`)
   if (data.featureName) rows.push(`特征 ${data.featureName}`)
   if (data.bodyType) rows.push(`实体类型 ${data.bodyType}`)
@@ -77,6 +77,19 @@ export function verifyBlock(data) {
     rows.push(data.rebuildErrors === 0 ? '重建无错误' : `重建错误 ${data.rebuildErrors} 处`)
   }
   return rows.join('，')
+}
+
+/**
+ * 是不是一个可以报出来的数。
+ *
+ * 不能只写 `Number.isFinite(Number(v))`：`Number(null)` 和 `Number('')` 都是 0，
+ * 上游给个 null 占位就会印出「体积 0 mm³」——把"没读到"伪装成"体积是零"。
+ * 布尔也要挡掉（Number(false) === 0）。
+ */
+function hasNum(v) {
+  if (v === undefined || v === null || v === '') return false
+  if (typeof v === 'boolean') return false
+  return Number.isFinite(Number(v))
 }
 
 function round(n) {

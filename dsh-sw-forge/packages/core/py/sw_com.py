@@ -559,18 +559,34 @@ def focus_doc(sw, name: str = ""):
             cur = active_doc_or_none(sw)
             if cur is not None and same_document(cur, doc):
                 return cur
-            try:
-                sw.ActivateDoc3(title, False, 0, _byref_int(0))
-            except Exception:  # noqa: BLE001
-                sw.ActivateDoc2(title, False, _byref_int(0))
-            cur = active_doc_or_none(sw)
-            if cur is None or not same_document(cur, doc):
-                got = doc_title(cur) if cur is not None else "None"
-                raise SwError(
-                    f"ACTIVATE_FAILED：未能将活动文档切换到 {title!r}"
-                    f"（当前活动文档是 {got!r}，可能有模态弹窗或文档被锁定）"
-                )
-            return cur
+            # 刚保存/刚建完的文档偶尔"当场切不过去"，隔一拍就正常，所以给三次
+            # 机会（标题 → 全路径 → 文件名），每次回读 ActiveDoc；三次都不成
+            # 才认定是真锁住。只认回读结果，不看 ActivateDoc3 的返回值——
+            # 本机它返回的是 COMObject，不是错误码。
+            candidates = []
+            for cand in (title, path, os.path.basename(path)):
+                if cand and cand not in candidates:
+                    candidates.append(cand)
+            got = title
+            for attempt in range(3):
+                for cand in candidates:
+                    try:
+                        sw.ActivateDoc3(cand, False, 0, _byref_int(0))
+                    except Exception:  # noqa: BLE001
+                        try:
+                            sw.ActivateDoc2(cand, False, _byref_int(0))
+                        except Exception:  # noqa: BLE001
+                            pass
+                    cur = active_doc_or_none(sw)
+                    if cur is not None and same_document(cur, doc):
+                        return cur
+                    got = doc_title(cur) if cur is not None else "None"
+                if attempt < 2:
+                    time.sleep(0.2)
+            raise SwError(
+                f"ACTIVATE_FAILED：未能将活动文档切换到 {title!r}"
+                f"（当前活动文档是 {got!r}，可能有模态弹窗或文档被锁定）"
+            )
     raise SwError(f"DOC_NOT_OPEN：没有打开名为 {name!r} 的文档")
 
 

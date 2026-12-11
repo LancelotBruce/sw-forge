@@ -222,9 +222,20 @@ def _report(doc, feat, note=""):
         pass
     try:
         snap = sw_com.geometry_snapshot(doc)
-        for key in ("volumeMm3", "areaMm2", "bodyType", "rebuildErrors"):
-            if key in snap:
-                data[key] = snap[key]
+        # 桥给的是 snake_case（volume_mm3 / surface_area_mm2），曲面侧前端读的
+        # 是 camelCase。之前这里直接按 camelCase 查 snap，键永远不存在，
+        # 于是所有曲面工具的体积面积被静默吞掉——必须显式映射一次。
+        for src, dst in (
+            ("volume_mm3", "volumeMm3"),
+            ("surface_area_mm2", "areaMm2"),
+            ("volumeMm3", "volumeMm3"),      # 兼容将来桥改成 camelCase
+            ("areaMm2", "areaMm2"),
+            ("massError", "massError"),
+            ("bodyType", "bodyType"),
+            ("rebuildErrors", "rebuildErrors"),
+        ):
+            if src in snap and dst not in data:
+                data[dst] = snap[src]
     except Exception as exc:  # noqa: BLE001
         log("geometry_snapshot 失败: %s" % exc)
     # 曲面特征真的进文档了吗？SW 把曲面体挂在「曲面实体」文件夹的子链上，
