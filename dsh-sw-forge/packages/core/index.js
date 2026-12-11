@@ -53,7 +53,7 @@ export const Config = z.object({
 
 const GUIDE = [
   'SOLIDWORKS 文档与实体建模（sw_forge_*、sw_gate_census）。',
-  '工具功能：sw_forge_status 查连接状态；sw_forge_new 新建空文档；sw_forge_open 打开文档；sw_forge_save 保存或另存；sw_forge_close 保存并关闭；sw_forge_build 画草图并拉伸或切除；sw_forge_sketch_face 在实体面画草图；sw_forge_dimension 标注草图基准尺寸；sw_forge_mass_properties 读体积、质量、包围盒与特征；sw_forge_view 四视角看板图；sw_forge_export 导出 STL、STEP、PDF；sw_forge_dfm_review 工艺自检（壁厚、成型空间、悬垂、孔径）；sw_forge_dfm_profiles 列内置工艺档位；sw_gate_census 清点打开的文档；sw_forge_log 读操作流水账；sw_forge_log_mark 写日志标记；sw_forge_assembly 列或插入装配组件；sw_forge_interference_detection 查装配干涉；sw_forge_bill_of_materials 统计物料明细；sw_forge_design_study 批量试算尺寸变体。',
+  '工具功能：sw_forge_status 查连接状态；sw_forge_new 新建空文档；sw_forge_open 打开文档；sw_forge_save 保存或另存；sw_forge_close 保存并关闭；sw_forge_build 画草图并拉伸或切除；sw_forge_sketch_face 在实体面画草图；sw_forge_dimension 标注草图基准尺寸；sw_forge_mass_properties 读体积、质量、包围盒、特征与拓扑/回转体自检；sw_forge_view 四视角看板图（附拓扑诊断与回转体告警）；sw_forge_export 导出 STL、STEP、PDF；sw_forge_dfm_review 工艺自检（壁厚、成型空间、悬垂、孔径）；sw_forge_dfm_profiles 列内置工艺档位；sw_gate_census 清点打开的文档；sw_forge_log 读操作流水账；sw_forge_log_mark 写日志标记；sw_forge_assembly 列或插入装配组件；sw_forge_interference_detection 查装配干涉；sw_forge_bill_of_materials 统计物料明细；sw_forge_design_study 批量试算尺寸变体。',
 ].join('\n')
 
 /**

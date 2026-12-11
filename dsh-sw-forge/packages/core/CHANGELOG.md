@@ -16,6 +16,12 @@
 
 ## [0.1.5] - 2026-12-11（装配实体面 + 工程图 + 孔径标注 + DXF/DWG）
 
+### 拓扑/回转体自检 geometry_diag（2026-12-12，待实机验收）
+- 起因：挂钩自由建模把 J 形弯钩旋转成轴对称回转体；Antigravity 模型视觉通道关闭，`view` 只回路径与体积，agent 无法自检形状，"看不到就不敢改"。
+- `sw_com.geometry_diag(doc)`：只读遍历实体面，输出面型计数/面积（plane/cylinder/cone/sphere/torus/freeform）、柱锥轴聚类（方向平行+轴线共线，容差 `max(1mm,0.5%×bbox)`；圆锥按本机 8 值 `ConeParams` 取 r1+半角，无 r2）、端面孔口（仅平面内环；柱/锥面边界环单列 `all_inner_loops`，不冒充孔数）/环面数、回转与自由曲面面积占比；`axisymmetric_likely`（柱锥面≥2、单轴组、回转面积≥45%、freeform<25%）给条件式告警，`bent_likely`（多轴组或 freeform≥25%）仅作信息项。失败不抛，非零件返回 skipped。2026-12-12 实机（挂钩坏件）：5 面=1 平面/2 柱/2 锥、回转面积 99%、单轴组、端面孔口 1，`axisymmetric_likely=true` 告警命中；fake-COM 四场景（回转体/弯曲件/平板带孔/反向轴）通过。
+- `inspect`（`sw_forge_mass_properties`）与 `view`（`sw_forge_view`）都接入：Python 回包新增 `geometry_diag`，JS 把 `summary` 逐行拼进文本；`view` 出图链路不变。
+- 设计草稿：`D:\DSH-MODELING\assets\plans\geometry-diag-回转体自检-2026-12-12.md`。未改 golden baseline（golden 不调 inspect/view op）。
+
 ### 同径孔合并标注（2026-12-12，G20）
 - `drawing_annotate` 新增 `mergeSameDia`（默认 false，保持 G17/G18 零变化）/`diaToleranceMm`（默认 0.01）：同视图同径孔合并成一条 `N×Øx`，走 `SetText` 改前缀 + `GetAnnotation().Select2`+`EditDelete` 删冗余，不重导、不改 types/eliminateDuplicates 语义。N 取 max(图面条数, 模型同径圆柱面数)——同一草图多圆/阵列孔被 SW 自动去重成 1 条裸 Ø 时，数量从模型补齐。回包带 `merge:{enabled,groups:[{dia,count,drawingCount,modelCount,text}],removed,added,leader,after,verified,errors}`：`after` 是删除重建后重新数的全图尺寸，`verified` 为每径恰剩 1 条且无错误，`errors` 收 `Select2`/`EditDelete`/`SetText` 失败（不再静默吞）。G20 实测 `3×Ø6.6`+`2×Ø10`、每径全图 1 条、`verified:true`、PDF 82 KB。
 

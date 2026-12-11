@@ -436,6 +436,14 @@ def inspect(args):
     except Exception as exc:  # noqa: BLE001
         log("geometry_snapshot 失败: %s" % exc)
         data["geometryError"] = str(exc)
+    # 拓扑/回转体自检：无视觉通道的模型也能拿到"是不是轴对称回转体"的文本线索。
+    # 仅零件；失败不影响体积/特征树回包。
+    if doc_type == sw_com.SW_DOC_PART:
+        try:
+            data["geometry_diag"] = sw_com.geometry_diag(doc)
+        except Exception as exc:  # noqa: BLE001
+            log("geometry_diag 失败: %s" % exc)
+            data["geometryDiagError"] = str(exc)
     if args.get("features", True):
         try:
             data["features"] = sw_com.list_features(doc)
@@ -545,7 +553,7 @@ def view(args):
         except Exception:  # noqa: BLE001
             title = ""
 
-    return shot.look(
+    result = shot.look(
         doc,
         out_path=str(args.get("path") or "").strip(),
         views=args.get("views"),
@@ -557,6 +565,14 @@ def view(args):
         keep_bmp=bool(sw_com.arg(args, "keepBmp", False)),
         annotate=bool(args.get("annotate", True)),
     )
+    # 看板之外再附一份拓扑自检：图可能送不进无视觉模型的对话，文本结论必须在。
+    try:
+        if sw_com._doc_type(doc) == sw_com.SW_DOC_PART:
+            result["geometry_diag"] = sw_com.geometry_diag(doc)
+    except Exception as exc:  # noqa: BLE001
+        log("view geometry_diag 失败: %s" % exc)
+        result["geometryDiagError"] = str(exc)
+    return result
 
 
 # ---------------------------------------------------------------------------

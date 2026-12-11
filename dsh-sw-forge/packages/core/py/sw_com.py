@@ -960,6 +960,300 @@ def geometry_snapshot(doc) -> dict[str, Any]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# 拓扑 / 回转体自检（2026-12-12）
+#
+# 背景：Antigravity 等无视觉通道的 agent 调 view 只能拿到体积/bbox，无法判断
+# "J 形弯钩被旋转成了轴对称塞子"。这里纯靠面型、柱锥轴共线、内环/环面计数给
+# 出可计算的形状线索，不依赖图像识别。判定刻意保守：只在"柱锥面共轴、回转面积
+# 占大头、几乎没有自由曲面"时给 axisymmetric_likely，且措辞是条件式提醒，不替
+# agent 下最终结论。
+# ---------------------------------------------------------------------------
+
+def _vsub(a, b):
+    return [a[i] - b[i] for i in range(3)]
+
+
+def _vdot(a, b):
+    return sum(a[i] * b[i] for i in range(3))
+
+
+def _vcross(a, b):
+    return [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+
+
+def _vnorm(a):
+    return math.sqrt(_vdot(a, a)) or 1.0
+
+
+def _vunit(a):
+    n = _vnorm(a)
+    return [x / n for x in a]
+
+
+def _point_line_dist(p, o, d):
+    """点 p 到过 o、方向 d 的直线的距离（mm，入参已为 mm）。"""
+    w = _vsub(p, o)
+    c = _vcross(w, d)
+    return math.sqrt(_vdot(c, c)) / _vnorm(d)
+
+
+def _cluster_axes(axes, tol_mm):
+    """把柱/锥面的轴按"方向平行 + 轴线共线"聚成组。
+
+    axes: [{"origin":[mm], "dir":[单位向量], "radius_mm":float, "kind":str}]
+    返回 [{"direction","origin_mm","count","radii_mm"}]，半径去重升序、最多 12 个。
+    """
+    groups = []
+    for ax in axes:
+        d = ax["dir"]
+        o = ax["origin"]
+        placed = False
+        for g in groups:
+            gd = g["dir"]
+            if abs(_vdot(d, gd)) < 0.995:  # 夹角约 >5.7°，不算平行
+                continue
+            if _point_line_dist(o, g["origin"], gd) > tol_mm:
+                continue  # 平行但不共线（如吊钩环轴与直杆轴），另立一组
+            if _vdot(d, gd) < 0:
+                d = [-x for x in d]
+            g["members"].append(ax)
+            g["dir"] = _vunit([gd[i] + d[i] for i in range(3)])
+            placed = True
+            break
+        if not placed:
+            groups.append({"dir": list(d), "origin": list(o), "members": [ax]})
+
+    out = []
+    for g in groups:
+        radii = sorted({
+            round(float(m.get("radius_mm") or 0.0), 3)
+            for m in g["members"]
+            if m.get("radius_mm")
+        })
+        out.append({
+            "direction": [round(x, 4) for x in g["dir"]],
+            "origin_mm": [round(x, 3) for x in g["origin"]],
+            "count": len(g["members"]),
+            "radii_mm": radii[:12],
+        })
+    return out
+
+
+def geometry_diag(doc) -> dict[str, Any]:
+    """零件拓扑与回转体倾向诊断。
+
+    只做只读遍历，任何单项失败都跳过/降级，整体不抛（调用方也包了 try）。
+    非零件文档返回 skipped。单位统一 mm / mm²。
+    """
+    if _doc_type(doc) != SW_DOC_PART:
+        return {"ok": False, "skipped": True, "reason": "仅零件文档可做拓扑诊断"}
+
+    bodies = []
+    for body_type, visible in ((0, False), (1, False)):
+        try:
+            bodies = list(_value(doc, "GetBodies2", body_type, visible) or [])
+            if bodies:
+                break
+        except Exception:  # noqa: BLE001
+            continue
+
+    kinds = ("plane", "cylinder", "cone", "sphere", "torus", "freeform")
+    counts = {k: 0 for k in kinds}
+    areas = {k: 0.0 for k in kinds}
+    axes = []
+    cyl_radii, cone_radii, torus_major, torus_minor = [], [], [], []
+    inner_loops = outer_loops = 0
+    plane_inner_loops = 0
+    face_total = edge_total = vertex_total = 0
+
+    for body in bodies:
+        try:
+            faces = list(_value(body, "GetFaces") or [])
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            edge_total += len(list(_value(body, "GetEdges") or []))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            vertex_total += len(list(_value(body, "GetVertices") or []))
+        except Exception:  # noqa: BLE001
+            pass
+
+        for face in faces:
+            face_total += 1
+            area_mm2 = 0.0
+            try:
+                area_mm2 = float(_value(face, "GetArea") or 0.0) * 1e6
+            except Exception:  # noqa: BLE001
+                pass
+
+            kind = "freeform"
+            surf = None
+            try:
+                surf = _value(face, "GetSurface")
+            except Exception:  # noqa: BLE001
+                surf = None
+            if surf is not None:
+                for flag, label in (
+                    ("IsPlane", "plane"),
+                    ("IsCylinder", "cylinder"),
+                    ("IsCone", "cone"),
+                    ("IsSphere", "sphere"),
+                    ("IsTorus", "torus"),
+                ):
+                    try:
+                        if bool(_value(surf, flag)):
+                            kind = label
+                            break
+                    except Exception:  # noqa: BLE001
+                        continue
+
+                # 参数读取失败不影响面型/面积统计。
+                try:
+                    if kind == "cylinder":
+                        p = list(_value(surf, "CylinderParams"))
+                        if len(p) >= 7:
+                            o = [p[0] / MM, p[1] / MM, p[2] / MM]
+                            d = _vunit([p[3], p[4], p[5]])
+                            r = float(p[6]) / MM
+                            axes.append({"origin": o, "dir": d, "radius_mm": r, "kind": kind})
+                            cyl_radii.append(round(r, 3))
+                    elif kind == "cone":
+                        # 本机 ConeParams 实测 8 个：origin(3)+axis(3)+radius1+halfAngle；
+                        # 没有 radius2（由高度与半角推出）；ConeParams2 才是 11 个。
+                        p = list(_value(surf, "ConeParams"))
+                        if len(p) >= 8:
+                            o = [p[0] / MM, p[1] / MM, p[2] / MM]
+                            d = _vunit([p[3], p[4], p[5]])
+                            r1 = float(p[6]) / MM
+                            axes.append({"origin": o, "dir": d,
+                                         "radius_mm": r1, "kind": kind})
+                            cone_radii.append(round(r1, 3))
+                    elif kind == "torus":
+                        p = list(_value(surf, "TorusParams"))
+                        if len(p) >= 8:
+                            torus_major.append(round(float(p[6]) / MM, 3))
+                            torus_minor.append(round(float(p[7]) / MM, 3))
+                except Exception:  # noqa: BLE001
+                    pass
+
+            counts[kind] += 1
+            areas[kind] += area_mm2
+
+            try:
+                for loop in list(_value(face, "GetLoops") or []):
+                    try:
+                        if bool(_value(loop, "IsOuter")):
+                            outer_loops += 1
+                        else:
+                            inner_loops += 1
+                            # 柱/锥面的内环是曲面边界（如圆柱另一端），不等于孔；
+                            # 只有平面上的内环才是端面孔口（通孔两端各一个）。
+                            if kind == "plane":
+                                plane_inner_loops += 1
+                    except Exception:  # noqa: BLE001
+                        continue
+            except Exception:  # noqa: BLE001
+                pass
+
+    total_area = sum(areas.values())
+    revolved_area = areas["cylinder"] + areas["cone"]
+    revolved_ratio = (revolved_area / total_area) if total_area > 0 else 0.0
+    freeform_ratio = (areas["freeform"] / total_area) if total_area > 0 else 0.0
+
+    box = part_box_mm(doc) or {}
+    size = box.get("size_mm") or [0.0, 0.0, 0.0]
+    max_dim = max(size) if size else 0.0
+    tol_mm = max(1.0, min(10.0, 0.005 * max_dim)) if max_dim > 0 else 1.0
+
+    axis_groups = _cluster_axes(axes, tol_mm)
+    revolved_faces = counts["cylinder"] + counts["cone"]
+    axisymmetric_likely = (
+        revolved_faces >= 2
+        and len(axis_groups) == 1
+        and revolved_ratio >= 0.45
+        and freeform_ratio < 0.25
+    )
+    bent_likely = (
+        not axisymmetric_likely
+        and (len(axis_groups) >= 2 or freeform_ratio >= 0.25)
+    )
+
+    warnings: list[str] = []
+    if axisymmetric_likely:
+        warnings.append(
+            "疑似轴对称回转体：%d 个柱/锥面共 1 条轴、回转面面积占比 %.0f%%、"
+            "自由曲面占比 %.0f%%。若目标含弯曲钩身/侧向回勾/吊环，旋转建模无法表达，"
+            "应改用 sweep 扫掠钩身 + 吊环凸轮廓旋转 + 组合合并（参考 local-patches.md "
+            "挂钩重做任务单）。"
+            % (revolved_faces, revolved_ratio * 100, freeform_ratio * 100)
+        )
+
+    def _uniq(seq, limit=12):
+        out = []
+        for x in seq:
+            if x not in out:
+                out.append(x)
+        return out[:limit]
+
+    summary = [
+        "拓扑：实体 %d / 面 %d / 边 %d / 顶点 %d；面型 平面%d 圆柱%d 圆锥%d 球%d "
+        "环面%d 自由曲面%d"
+        % (len(bodies), face_total, edge_total, vertex_total,
+           counts["plane"], counts["cylinder"], counts["cone"], counts["sphere"],
+           counts["torus"], counts["freeform"]),
+    ]
+    if axis_groups:
+        parts = []
+        for g in axis_groups:
+            radii = (" R=" + "/".join(str(r) for r in g["radii_mm"][:6])) if g["radii_mm"] else ""
+            parts.append("%d 面%s" % (g["count"], radii))
+        summary.append("柱锥轴组 %d（容差 %.1fmm）：%s"
+                       % (len(axis_groups), tol_mm, "；".join(parts)))
+    else:
+        summary.append("柱锥轴组 0（无解析柱/锥面）")
+    summary.append(
+        "端面孔口(平面内环) %d、曲面边界内环 %d、外环 %d；环面 %d（可能是吊环或圆角）；"
+        "回转面积占比 %.0f%%、自由曲面 %.0f%%"
+        % (plane_inner_loops, inner_loops - plane_inner_loops, outer_loops,
+           counts["torus"], revolved_ratio * 100, freeform_ratio * 100)
+    )
+    if bent_likely:
+        summary.append("存在多轴柱/锥或较高自由曲面占比，可能是弯曲/扫掠/放样件（信息项，非错误）")
+    summary.extend(warnings)
+
+    return {
+        "ok": True,
+        "body_count": len(bodies),
+        "face_count": face_total,
+        "edge_count": edge_total,
+        "vertex_count": vertex_total,
+        "face_types": counts,
+        "area_mm2": {k: round(v, 1) for k, v in areas.items()},
+        "cylinder_radii_mm": _uniq(cyl_radii),
+        "cone_radii_mm": _uniq(cone_radii),
+        "torus_major_radii_mm": _uniq(torus_major),
+        "torus_minor_radii_mm": _uniq(torus_minor),
+        "axis_groups": axis_groups,
+        "axis_tol_mm": round(tol_mm, 3),
+        "inner_loops": plane_inner_loops,
+        "all_inner_loops": inner_loops,
+        "outer_loops": outer_loops,
+        "revolved_area_ratio": round(revolved_ratio, 3),
+        "freeform_area_ratio": round(freeform_ratio, 3),
+        "axisymmetric_likely": axisymmetric_likely,
+        "bent_likely": bent_likely,
+        "warnings": warnings,
+        "summary": summary,
+    }
+
+
 def _template_guess(kind: str) -> str:
     import glob
 

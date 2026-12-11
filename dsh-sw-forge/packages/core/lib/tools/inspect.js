@@ -41,6 +41,10 @@ export function makeInspectTool({ call }) {
         const geoError = d.massError ?? d.geometryError
         if (geoError) lines.push(`几何读取失败：${geoError}`)
         if (d.bboxError) lines.push(`包围盒读取失败：${d.bboxError}`)
+        // 拓扑/回转体自检：无视觉模型时，靠这几行判断"是不是弯钩/有没有被做成回转体"。
+        if (d.geometry_diag?.ok && Array.isArray(d.geometry_diag.summary)) {
+          lines.push(...d.geometry_diag.summary)
+        }
         if (Array.isArray(d.features) && d.features.length) {
           lines.push(`特征（${d.features.length}）：${d.features.map((f) => f.name ?? f).join(', ')}`)
         }
@@ -110,6 +114,9 @@ export function makeDeliverTools({ call, ctx, getAttachments }) {
           const lines = [`看图：${d.path}（${d.width}×${d.height}，${fmtBytes(d.bytes)}）`]
           lines.push(`视角：${(d.views || []).map((v) => v.view).join(' / ')}`)
           if (d.facts) lines.push(d.facts)
+          if (d.geometry_diag?.ok && Array.isArray(d.geometry_diag.summary)) {
+            lines.push(...d.geometry_diag.summary)
+          }
           if (Array.isArray(d.failed) && d.failed.length) {
             lines.push(`没截出来的视角：${d.failed.map((f) => `${f.view}（${f.error}）`).join('；')}`)
           }
