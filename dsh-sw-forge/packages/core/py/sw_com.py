@@ -209,6 +209,17 @@ def active_doc(sw):
     return doc
 
 
+def active_doc_or_none(sw):
+    """`sw.ActiveDoc` 的空安全版：没有文档时给 None，不抛。
+
+    用来做"激活成功了吗"的回读校验——这里要的是"有没有"，不是"必须有"。
+    """
+    try:
+        return sw.ActiveDoc
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def doc_config(doc) -> str:
     try:
         return str(doc.ConfigurationManager.ActiveConfiguration.Name)
@@ -523,7 +534,13 @@ def doc_path(doc) -> str:
 
 
 def focus_doc(sw, name: str = ""):
-    """按标题 / 全路径 / 文件名尾匹配定位文档，并把它激活（草图必须活动文档）。"""
+    """按标题 / 全路径 / 文件名尾匹配定位文档，并把它激活（草图必须活动文档）。
+
+    激活后必须回读 `sw.ActiveDoc` 校验：SW 在弹窗、模态保存或状态锁定时
+    `ActivateDoc3` 会"调用成功但不真的切过去"，此时直接返回 ActiveDoc 等于
+    把别的文档（常见是抢了活动位的空壳「零件1」）当成目标件读，读出来的数
+    据全是错的还看不出来。校验不过就抛 ACTIVATE_FAILED，让调用方立刻停。
+    """
     if not name:
         return active_doc(sw)
     target = name.strip()
@@ -539,11 +556,21 @@ def focus_doc(sw, name: str = ""):
             # 允许只给零件名（不带扩展名），如 doc=仪表盒底壳
             or stem == lowered
         ):
+            cur = active_doc_or_none(sw)
+            if cur is not None and same_document(cur, doc):
+                return cur
             try:
                 sw.ActivateDoc3(title, False, 0, _byref_int(0))
             except Exception:  # noqa: BLE001
                 sw.ActivateDoc2(title, False, _byref_int(0))
-            return sw.ActiveDoc
+            cur = active_doc_or_none(sw)
+            if cur is None or not same_document(cur, doc):
+                got = doc_title(cur) if cur is not None else "None"
+                raise SwError(
+                    f"ACTIVATE_FAILED：未能将活动文档切换到 {title!r}"
+                    f"（当前活动文档是 {got!r}，可能有模态弹窗或文档被锁定）"
+                )
+            return cur
     raise SwError(f"DOC_NOT_OPEN：没有打开名为 {name!r} 的文档")
 
 
@@ -895,15 +922,25 @@ def part_box_mm(doc) -> dict[str, Any] | None:
 
 
 def geometry_snapshot(doc) -> dict[str, Any]:
-    """自校验用的那一组数：体积、质量、表面积、包围盒。"""
+    """自校验用的那一组数：体积、质量、表面积、包围盒。
+
+    键名保持 snake_case 原样（volume_mm3 / surface_area_mm2 / mass_kg /
+    center_mm / bbox），shot.py 与 run_golden.py 都按这套读。
+    失败不抛：写 massError / bboxError 让上层显式报出来，特征树照旧能看。
+    """
     out: dict[str, Any] = {}
     try:
         out.update(mass_properties(doc))
     except SwError as exc:
         out["massError"] = str(exc)
-    box = part_box_mm(doc)
-    if box is not None:
-        out["bbox"] = box
+    # GetPartBox 只在 IPartDoc 上有；工程图/装配体调它必然报接口缺失，
+    # 那种失败会掩盖真正的几何问题，所以先按文档类型挡一道。
+    if _doc_type(doc) == SW_DOC_PART:
+        box = part_box_mm(doc)
+        if box is not None:
+            out["bbox"] = box
+        else:
+            out["bboxError"] = "GetPartBox 返回空（空壳零件或无实体）"
     return out
 
 

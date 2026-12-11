@@ -420,11 +420,16 @@ def build(args):
 def inspect(args):
     sw = _sw(args)
     doc = _target_doc(sw, args)
+    doc_type = sw_com._doc_type(doc)
     data = {
         "ok": True,
         "doc": sw_com.doc_title(doc),
         "path": sw_com.doc_path(doc),
-        "type": sw_com.DOC_TYPE_NAMES.get(sw_com._doc_type(doc), "未知"),
+        "type": sw_com.DOC_TYPE_NAMES.get(doc_type, "未知"),
+        # 同时报 activeDoc：doc 与 activeDoc 不一致就说明读的不是调用方以为的那件
+        "activeDoc": sw_com.doc_title(sw_com.active_doc_or_none(sw)),
+        # 只有零件能数实体；工程图/装配体给 None，别拿 -1 冒充
+        "solidCount": _solid_count(doc) if doc_type == sw_com.SW_DOC_PART else None,
     }
     try:
         data.update(sw_com.geometry_snapshot(doc))

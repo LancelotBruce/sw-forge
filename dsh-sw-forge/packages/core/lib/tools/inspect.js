@@ -31,7 +31,16 @@ export function makeInspectTool({ call }) {
         if (d.path) lines.push(`路径 ${d.path}`)
         const tail = verifyBlock(d)
         if (tail) lines.push(tail)
-        if (d.geometryError) lines.push(`几何读取失败：${d.geometryError}`)
+        // 包围盒范围与重心单独两行：体积对不代表位置对，装夹与出图都要看这两组数。
+        const box = d.bbox
+        if (isTriple(box?.min_mm) && isTriple(box?.max_mm)) {
+          lines.push(`包围盒范围 min=${vec(box.min_mm)} max=${vec(box.max_mm)} mm`)
+        }
+        if (isTriple(d.center_mm)) lines.push(`重心 ${vec(d.center_mm)} mm`)
+        if (d.solidCount === 0) lines.push('提示：当前零件实体数为 0（空壳文档）')
+        const geoError = d.massError ?? d.geometryError
+        if (geoError) lines.push(`几何读取失败：${geoError}`)
+        if (d.bboxError) lines.push(`包围盒读取失败：${d.bboxError}`)
         if (Array.isArray(d.features) && d.features.length) {
           lines.push(`特征（${d.features.length}）：${d.features.map((f) => f.name ?? f).join(', ')}`)
         }
@@ -162,6 +171,16 @@ function resolveAttachments(getAttachments, ctx) {
     // 未 inject 的代理会抛错，当作"没有这个服务"
     return null
   }
+}
+
+/** 长度 3 的数值数组（坐标 / 尺寸）。其余形态一律当没给。 */
+function isTriple(value) {
+  return Array.isArray(value) && value.length === 3
+}
+
+/** `[1.234, 2, 3.5]` → `[1.23, 2.00, 3.50]`，让模型不用自己补位。 */
+function vec(value) {
+  return `[${value.map((v) => (Number(v) || 0).toFixed(2)).join(', ')}]`
 }
 
 function defaultShotPath() {

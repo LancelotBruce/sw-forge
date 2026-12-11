@@ -73,10 +73,15 @@ def _sw(args):
 
 
 def _target_doc(sw, args):
-    """取目标文档。给了 doc 参数就切过去，否则用当前活动的。"""
+    """取目标文档。给了 doc 参数就切过去，否则用当前活动的。
+
+    切换结果直接用 focus_doc 的返回值：它已经回读 sw.ActiveDoc 校验过，
+    这里再调一次 active_doc 只是把同一个对象重读一遍，还会掩盖"没切过去"
+    的情况（拿到的是抢了活动位的别的文档）。
+    """
     name = str(args.get("doc") or "").strip()
     if name:
-        sw_com.focus_doc(sw, name)
+        return sw_com.focus_doc(sw, name)
     return sw_com.active_doc(sw)
 
 

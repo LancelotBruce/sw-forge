@@ -60,8 +60,17 @@ export function failure(error) {
  */
 export function verifyBlock(data) {
   const rows = []
-  if (data.volumeMm3 !== undefined) rows.push(`体积 ${round(data.volumeMm3)} mm³`)
-  if (data.areaMm2 !== undefined) rows.push(`面积 ${round(data.areaMm2)} mm²`)
+  // 桥回的是 snake_case（volume_mm3 / surface_area_mm2 / mass_kg），早期调用方
+  // 攒的是 camelCase。两种都认，否则几何数据会被静默吞掉、只剩特征树。
+  const vol = data.volumeMm3 ?? data.volume_mm3
+  const area = data.areaMm2 ?? data.surface_area_mm2
+  const mass = data.massKg ?? data.mass_kg
+  const size =
+    Array.isArray(data.bbox?.size_mm) && data.bbox.size_mm.length === 3 ? data.bbox.size_mm : null
+  if (Number.isFinite(Number(vol))) rows.push(`体积 ${round(vol)} mm³`)
+  if (Number.isFinite(Number(area))) rows.push(`面积 ${round(area)} mm²`)
+  if (Number.isFinite(Number(mass))) rows.push(`质量 ${round4(mass)} kg`)
+  if (size) rows.push(`包围盒 ${size.map((v) => round(v)).join('×')} mm`)
   if (data.featureName) rows.push(`特征 ${data.featureName}`)
   if (data.bodyType) rows.push(`实体类型 ${data.bodyType}`)
   if (data.rebuildErrors !== undefined) {
@@ -72,4 +81,8 @@ export function verifyBlock(data) {
 
 function round(n) {
   return Math.round(Number(n) * 100) / 100
+}
+
+function round4(n) {
+  return Math.round(Number(n) * 10000) / 10000
 }
