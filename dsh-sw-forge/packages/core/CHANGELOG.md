@@ -16,6 +16,9 @@
 
 ## [0.1.5] - 2026-12-11（装配实体面 + 工程图 + 孔径标注 + DXF/DWG）
 
+### 同径孔合并标注（2026-12-12，G20）
+- `drawing_annotate` 新增 `mergeSameDia`（默认 false，保持 G17/G18 零变化）/`diaToleranceMm`（默认 0.01）：同视图同径孔合并成一条 `N×Øx`，走 `SetText` 改前缀 + `GetAnnotation().Select2`+`EditDelete` 删冗余，不重导、不改 types/eliminateDuplicates 语义；回包带 `merge:{enabled,groups:[{dia,count,text,leader}],removed,added}`。G20 实测 `3×Ø6.6`+`2×Ø10`、每径全图 1 条、PDF 82 KB。
+
 ### 孔径标注闭环与 DXF/DWG 导出（2026-12-11，G18/G19）
 - **根因一：孔草图无驱动直径**。`hole_std` 用 `CreateCircle` 按圆心+圆周点画圆，几何完全定义但没有直径尺寸，`InsertModelAnnotations4` 导不出 Ø6.6/Ø11。新增 `sw_com.sketch_dimension_circles`：进草图 `AutoDimension2`（纯圆无需基准线，rv=0）→ 回读 → 置 `MarkedForDrawing`，幂等（已有匹配直径即不重复生成）。
 - **根因二：假直径符号**。本机 `AutoDimension2` 给圆生成的是 `IDimension.GetType()=0` 的线性尺寸 + 字面前缀 `<MOD-DIAM>`，SW/PDF 不解析、原样画成 ASCII。新增 `drawing_normalize_diameter_symbols`：把前缀替换为真实 `Ø`（U+00D8），并仅对这些尺寸局部应用 Arial（汉仪长仿宋对 U+00D8 映射异常；不写全局偏好，避免标题栏/其他文字缺字）。

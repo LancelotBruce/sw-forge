@@ -3808,6 +3808,117 @@ def drawing_normalize_diameter_symbols(drw, font_name: str = "Arial") -> dict[st
     return {"count": len(fixed), "fixed": fixed, "font": font_name}
 
 
+def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01) -> dict[str, Any]:
+    """同视图内同直径孔只留 1 条标注，前缀写成「N×Ø」（如 3×Ø6.6）。
+
+    实机取证（2026-12-12，work\\probe_c_p1_p2_p3.py 与 probe_c_delete*.py）：
+      - ``InsertModelAnnotations4`` 的 ``eliminateDuplicates`` 只去同一次插入的重复，
+        不同草图里的同径圆仍各导 1 条（3 个 Ø6.6 出 3 条），加工图不规范。
+      - ``IDisplayDimension`` 没有 Delete/Select2；删冗余必须走
+        ``dd.GetAnnotation().Select2(True, 0)`` 再 ``drw.EditDelete()``。
+      - ``dd.Visible`` 与 ``ann.Visible=False`` 都不影响 PDF 输出，不能当删除用。
+      - 保留条用 ``IDisplayDimension.SetText(1, "N×Ø")`` 改前缀，数值由主尺寸自动追加。
+
+    只动 annotate 已导入的显示尺寸：不重导、不改 types / eliminateDuplicates、不碰几何。
+    默认由 ``ops_drawing.drawing_annotate`` 的 ``mergeSameDia=false`` 关闭，保证旧用例零变化。
+    """
+    out: dict[str, Any] = {
+        "enabled": True, "groups": [], "removed": 0, "added": 0, "leader": False,
+    }
+    tol = max(0.0, float(dia_tolerance_mm))
+
+    # 遍历全部视图的显示尺寸（与 drawing_normalize_diameter_symbols 同口径）
+    found: list[tuple[str, Any, float]] = []
+    vw = None
+    try:
+        vw = _value(drw, "GetFirstView")
+    except Exception:  # noqa: BLE001
+        return out
+    while vw is not None:
+        vname = ""
+        try:
+            vname = str(_value(vw, "Name") or "")
+        except Exception:  # noqa: BLE001
+            pass
+        if vname and not vname.startswith("图纸"):
+            dds = None
+            try:
+                cnt = int(_value(vw, "GetDisplayDimensionCount"))
+            except Exception:  # noqa: BLE001
+                cnt = 0
+            try:
+                dds = _value(vw, "GetDisplayDimensions")
+            except Exception:  # noqa: BLE001
+                dds = None
+            if dds is None and cnt > 0:
+                try:
+                    dds = vw.IGetDisplayDimensions(cnt)
+                except Exception:  # noqa: BLE001
+                    dds = None
+            for dd in (dds or []):
+                try:
+                    dim = _value(dd, "GetDimension2", 0)
+                    if dim is None:
+                        continue
+                    val = round(float(dim.SystemValue) * 1000.0, 3)
+                    if val > 0:
+                        found.append((vname, dd, val))
+                except Exception:  # noqa: BLE001
+                    pass
+        try:
+            vw = _value(vw, "GetNextView")
+        except Exception:  # noqa: BLE001
+            break
+
+    # 按直径分组（容差内归一组），只处理 count>=2 的组
+    buckets: list[dict[str, Any]] = []
+    for vname, dd, dia in found:
+        hit = None
+        for b in buckets:
+            if abs(b["dia"] - dia) <= tol:
+                hit = b
+                break
+        if hit is None:
+            buckets.append({"dia": dia, "items": [(vname, dd)]})
+        else:
+            hit["items"].append((vname, dd))
+    buckets.sort(key=lambda b: b["dia"])
+
+    for b in buckets:
+        items = b["items"]
+        if len(items) < 2:
+            continue
+        dia = b["dia"]
+        out["groups"].append({
+            "dia": dia, "count": len(items),
+            "text": "%d×Ø%g" % (len(items), dia),
+        })
+        # 冗余条：GetAnnotation().Select2 + EditDelete（只留第一条）
+        for _, dd in items[1:]:
+            try:
+                ann = _value(dd, "GetAnnotation")
+                if ann is None:
+                    continue
+                _value(drw, "ClearSelection2", True)
+                if bool(ann.Select2(True, 0)):
+                    _value(drw, "EditDelete")
+                    out["removed"] += 1
+            except Exception:  # noqa: BLE001
+                pass
+        # 保留条改前缀
+        try:
+            items[0][1].SetText(1, "%d×Ø" % len(items))
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        _value(drw, "EditRebuild3")
+        _value(drw, "GraphicsRedraw2")
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def _view_dimension_count(view) -> int | None:
     try:
         return int(_value(view, "GetDisplayDimensionCount"))

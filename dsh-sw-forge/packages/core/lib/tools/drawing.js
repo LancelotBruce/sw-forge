@@ -157,6 +157,8 @@ function makeAnnotateTool({ call }) {
         model: { type: 'string', description: '模型路径（markModel=true 时定位模型）' },
         fixDiameterSymbols: { type: 'boolean', description: '把字面 <MOD-DIAM> 前缀替换为真实 Ø，默认 true' },
         diameterFont: { type: 'string', description: '直径符号局部字体，默认 Arial' },
+        mergeSameDia: { type: 'boolean', description: '同视图同径孔合并成一条 N×Øx 标注，默认 false（保持既有行为）' },
+        diaToleranceMm: { type: 'number', description: '合并判为同径的容差 mm，默认 0.01' },
         doc: { type: 'string', description: '目标图纸名或路径，留空用当前活动文档' },
       },
       required: [],

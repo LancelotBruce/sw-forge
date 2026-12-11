@@ -124,6 +124,9 @@ def drawing_annotate(args):
                  <MOD-DIAM> 前缀的线性尺寸，PDF/界面不解析，导入后把前缀替换成
                  真实 Ø（局部 Arial 字体）。设 false 可关闭。
       diameterFont: 直径符号字体，默认 Arial（U+00D8 映射可靠）。
+      mergeSameDia: 默认 false；true 时把同视图内同直径孔合并成 1 条 `N×Øx`
+                    标注（删冗余尺寸 + 改前缀），回包带 merge 字段。
+      diaToleranceMm: 合并判为同径的容差，默认 0.01 mm。
     """
     sw = _sw(args)
     drw = _target_doc(sw, args)
@@ -159,6 +162,14 @@ def drawing_annotate(args):
                 drw, font_name=str(args.get("diameterFont") or "Arial"))
         except Exception as exc:  # noqa: BLE001
             result["diameterSymbols"] = {"error": "%s: %s" % (
+                type(exc).__name__, str(exc)[:140])}
+
+    if bool(args.get("mergeSameDia", False)):
+        try:
+            result["merge"] = sw_com.drawing_merge_diameter_annotations(
+                drw, float(args.get("diaToleranceMm", 0.01)))
+        except Exception as exc:  # noqa: BLE001
+            result["merge"] = {"error": "%s: %s" % (
                 type(exc).__name__, str(exc)[:140])}
     return result
 
