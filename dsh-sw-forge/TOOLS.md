@@ -3,7 +3,7 @@
 2026-12-11 · dsh-sw-forge 五包 **53 个注册工具**（core 26 / feature 13 / surface 6 / mesh 3 / param 5）· 真机 SW2024 验收结论 · 19 条金样本全 PASS
 
 > **本版口径（2026-12-11，v0.1.5）**：新增 `dfm_review` / `dfm_profiles`（工艺自检，内置 4 档）、`hole_std` / `hole_table`（参数化标准孔，替代 HoleWizard5；`autoDimension` 默认开、GB/T 70.3 锥沉孔 `countersink`）、`thread` / `thread_table`（实体内外螺纹）、`sw_dwg_title` / `sw_dwg_annotate` / `sw_dwg_section` / `sw_dwg_export`（工程图标题栏/尺寸导入/剖视/DXF·DWG 导出）；`assembly` 的 mate 支持实体面。
-> 金样本 `tests/golden` 19 条全 PASS（209.2 s）；`baseline.json` 已录 G01–G19（含 G17 装配、G19 锥沉孔）。
+> 金样本 `tests/golden` 19 条全 PASS（209.2 s）；`baseline.json` 录 19 条（G01–G19 齐全，G17 装配于 12-11 补齐），不再有"PASS 但没基线"的缺口。
 > 桥 op **54 个**（装机 = 仓库），53 与 54 的差 1 是封存未注册的 `mesh_to_surface`。
 
 > **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
@@ -144,7 +144,7 @@
 10. ~~**JS 侧改动待生效**~~——2026-12-10 已随两次重启加载（DSH host 01:15 起）；本版 JS 改动（description 统一、`sketch` 参数、snake 别名）仍需下次重启进工具目录
 11. **录制文件不会自己清**——`D:\DSH-MODELING\work\logs` 只增不删（一个 run 一个文件，超 6 MB 才换新）；
     要不要按天数/总量清理，等实际攒出几十个 run 再定
-12. ~~**G17 落基线 + 重启核 52**~~——G17 已入 baseline，工程图工具随 0.1.5 同步；JS 侧待用户重启 dsh-tailcat-host 后生效（现 53 工具）
+12. ~~**G17 落基线 + 重启核 52**~~——工程图工具随 0.1.5 同步，JS 侧已于 12-11 重启 dsh-tailcat-host 生效（现 53 工具）；**核对时发现 baseline 实际只有 18 条、G17 漏录**（它 PASS 靠的是代码里的硬断言，spec 只作记录），12-11 已补录，现 19 条齐全。
 13. ~~**元信息口径**~~——`TOOLS.md` / 根 README / 五包 README / core CHANGELOG 的 42→52 已于 `8916b0d` 对齐
 13. ~~**未发布改动仍堆着**~~——✅ 2026-12-11 已收口：五包统一 `0.1.5`、各包 CHANGELOG 未发布段全部归并、`pnpm-lock.yaml` 已重算（内部 peer 改 `workspace:*`）、装机副本已 sync；tag `v0.1.5` 与 push 见发布记录。
 

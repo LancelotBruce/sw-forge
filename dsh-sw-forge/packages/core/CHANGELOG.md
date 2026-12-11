@@ -84,7 +84,7 @@ pdf=65907B title={'名称':'沉孔板','代号':'G18-001','材料':'Q235'}`。
 
 ---
 
-## [0.1.5] - 2026-12-10（重启后验收 + 参数写法兼容）
+## [0.1.5] 续 · 2026-12-10（重启后验收 + 参数写法兼容）
 ### 新增（DFM 工艺自检，2026-12-10）
 `sw_forge_dfm_review` / `sw_forge_dfm_profiles` 两个工具，桥侧 op `dfm_review` / `dfm_profiles`。
 引擎 vendored 自 cadstudio 的 `solidworks-automation-skill`（`py/dfm/`，纯标准库、零 COM），原脚本未改，
