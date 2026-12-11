@@ -1272,11 +1272,18 @@ def _check_degenerate(item: dict[str, Any], mode: str) -> None:
         pts = pts2("from", "to")
         if len(pts) == 2 and math.dist(pts[0], pts[1]) < eps:
             fail(pts)
-    elif kind in ("polyline", "points"):
+    elif kind == "polyline":
         raw_pts = item.get("points") or []
         pts = [[float(p[0]), float(p[1])] for p in raw_pts
                if isinstance(p, (list, tuple)) and len(p) >= 2]
-        if len(pts) < 3 or _collinear_2d(pts, eps):
+        # 开放多段线是合法图元（扫掠路径、构造线），退化只认零长；
+        # 「点数不足 3 / 全部共线」只对闭合多段线成立（闭合共线 = 零面积）。
+        # 2026-12-12 修正：早先不分闭合一律按 len < 3 拦，会把直线扫掠路径误杀。
+        if item.get("closed", True):
+            if len(pts) < 3 or _collinear_2d(pts, eps):
+                fail(pts)
+        elif len(pts) < 2 or all(math.dist(pts[i], pts[i + 1]) < eps
+                                 for i in range(len(pts) - 1)):
             fail(pts)
 
 
