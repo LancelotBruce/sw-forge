@@ -133,8 +133,9 @@ def drawing_annotate(args):
 
     model_doc = None
     if bool(args.get("markModel", False)) or bool(args.get("mergeSameDia", False)):
-        # mergeSameDia 也要模型：同径孔数 N 取 max(图面条数, 模型孔数)，
-        # 覆盖 SW 自动去重后图面只剩 1 条的情况（裸 Ø 丢数量信息）。
+        # mergeSameDia 也要模型：图面同径仅 1 条时用模型同径数补回 N
+        # （SW 自动去重后图面只剩 1 条裸 Ø 的场景）；图面 >=2 条时以图面
+        # 为准，不被模型里的同径凸台/轴放大（G21 反例）。
         model_path = _model_path(args, drw)
         if model_path:
             model_doc = sw_com._find_open_model(sw, model_path)

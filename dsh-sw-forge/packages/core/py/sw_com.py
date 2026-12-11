@@ -3905,10 +3905,15 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
 
     只动 annotate 已导入的显示尺寸：不重导、不改 types / eliminateDuplicates、不碰几何。
     默认由 ``ops_drawing.drawing_annotate`` 的 ``mergeSameDia=false`` 关闭，保证旧用例零变化。
+
+    回包字段：groups 每组带 ``nSource``（"drawing"=N 取图面条数 / "model"=图面
+    仅 1 条时由模型同径数补回）、``drawingCount``、``modelCount`` 各自保留；
+    ``verified`` 三态——无可合并项且无错误为 None（并置 ``skipped=true``）、
+    合并且重建后每径恰 1 条为 True、有错误或条数不为 1 为 False。
     """
     out: dict[str, Any] = {
         "enabled": True, "groups": [], "removed": 0, "added": 0, "leader": False,
-        "after": [], "verified": False, "errors": [],
+        "after": [], "verified": None, "skipped": False, "errors": [],
     }
     tol = max(0.0, float(dia_tolerance_mm))
     model_hole_counts = _model_hole_diameter_counts(model_doc, tol)
@@ -3973,23 +3978,30 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
     for b in buckets:
         items = b["items"]
         dia = b["dia"]
-        # N 取「图面条数」与「模型同径孔数」的较大者：同一草图多圆 / 阵列孔
-        # 被 SW 自动合并成 1 条时，图面只有 1 条裸 Ø，数量信息须从模型补齐。
-        n = len(items)
-        if model_hole_counts:
-            hit = next((c for c, v in model_hole_counts.items()
-                        if abs(c - dia) <= tol), None)
-            if hit is not None:
-                n = max(n, model_hole_counts[hit])
-        if len(items) < 2 and n < 2:
+        # N 取数口径（2026-12-12 修订）：图面优先——图面上同径有几条标注就
+        # 说明用户想合并几条，绝不因模型里还有同径凸台/轴而放大 N。
+        #   图面 >=2 条：n=图面条数，完全不看模型数（G21 孔 vs 凸台反例）；
+        #   图面 ==1 条：n=max(1, 模型同径数)，仅此情形靠模型补回被 SW 自动
+        #               去重吞掉的数量信息（同一草图多圆/阵列孔裸 Ø）；
+        #   图面 ==0 条：不处理。
+        # nSource 记录本次 N 的来源，便于回包核对，不再只看 count。
+        drawing_count = len(items)
+        model_count = model_hole_counts.get(
+            next((c for c in model_hole_counts if abs(c - dia) <= tol), None), 0)
+        if drawing_count >= 2:
+            n, n_source = drawing_count, "drawing"
+        elif drawing_count == 1:
+            n, n_source = max(1, model_count), "model"
+        else:
+            continue
+        if n < 2:
+            # 图面 1 条且模型也数不到第二条：裸 Ø 无需加前缀，也不算合并组
             continue
         text = "%d×Ø%g" % (n, dia)
         out["groups"].append({
             "dia": dia, "count": n,
-            "drawingCount": len(items), "modelCount": model_hole_counts.get(
-                next((c for c in model_hole_counts if abs(c - dia) <= tol),
-                     None), 0),
-            "text": text,
+            "drawingCount": drawing_count, "modelCount": model_count,
+            "nSource": n_source, "text": text,
         })
         # 冗余条：GetAnnotation().Select2 + EditDelete（只留第一条）；
         # 删除失败必须进 errors，不能静默吞掉——否则回包 groups 说已合并、
@@ -4043,9 +4055,18 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
     after = _display_dim_counts_by_dia(drw, tol)
     out["after"] = after
     expected = {g["dia"]: 1 for g in out["groups"]}
-    out["verified"] = bool(out["groups"]) and not out["errors"] and all(
-        next((a["count"] for a in after if abs(a["dia"] - d) <= tol), 0) == 1
-        for d in expected)
+    # verified 三态：无可合并项且无错误 → None + skipped=true（单孔零件不
+    # 该显示成 false 像坏了）；有合并且全部验过 → true；有错误或重建后
+    # 条数不为 1 → false。
+    if not out["groups"] and not out["errors"]:
+        out["skipped"] = True
+        out["verified"] = None
+    elif out["errors"] or not all(
+            next((a["count"] for a in after if abs(a["dia"] - d) <= tol), 0) == 1
+            for d in expected):
+        out["verified"] = False
+    else:
+        out["verified"] = True
     return out
 
 
