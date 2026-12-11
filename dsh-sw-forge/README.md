@@ -4,13 +4,13 @@ SolidWorks 建模桥，五个 DSH 插件包，共用一条 Python 通道、一�
 
 | 包 | 域 | 前缀 | 工具 |
 | --- | --- | --- | --- |
-| dsh-sw-forge | 文档、建模、检查、装配、DFM、工程图 | `sw_forge_` / `sw_gate_` / `sw_dwg_` | 25 |
+| dsh-sw-forge | 文档、建模、检查、装配、DFM、工程图 | `sw_forge_` / `sw_gate_` / `sw_dwg_` | 26 |
 | dsh-sw-forge-feature | 圆角、倒角、抽壳、拔模、阵列、孔、螺纹 | `sw_feat_` | 13 |
 | dsh-sw-forge-surface | 曲面 | `sw_surf_` | 6 |
 | dsh-sw-forge-mesh | STL 导入与比对 | `sw_mesh_` | 3 |
 | dsh-sw-forge-param | 尺寸、配置、方程式 | `sw_param_` | 5 |
 
-共 52 个工具（桥 53 个 op，差 1 是封存未注册的 `mesh_to_surface`）。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
+共 53 个工具（桥 54 个 op，差 1 是封存未注册的 `mesh_to_surface`）。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
 
 ## 安装
 
