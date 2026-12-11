@@ -1188,6 +1188,98 @@ def _point(p) -> tuple[float, float, float]:
     return vals[0] * MM, vals[1] * MM, vals[2] * MM
 
 
+# 方向 A（退化轮廓与离面坐标防护）：只在明确命中 front/top/right 关键字时启用，
+# 基准面1/螺旋线轮廓面等自定义面沿用旧口径，不猜朝向。
+_PLANE_DROP_AXIS = {"front": 2, "top": 1, "right": 0}       # 被丢弃的模型轴索引 (x,y,z)
+_PLANE_AXIS_NAME = {"front": "z", "top": "y", "right": "x"}
+_PLANE_CN = {"front": "前视基准面", "top": "上视基准面", "right": "右视基准面"}
+_PLANE_HINT = {
+    "front": "前视基准面 z=0，请写 [x, y, 0] 或 2D [u, v]（落点 (u, v, 0)）",
+    "top": "上视基准面 y=0，请写 [x, 0, z] 或 2D [u, v]（落点 (u, 0, +v)）",
+    "right": "右视基准面 x=0，请写 [0, y, z] 或 2D [u, v]（落点 (0, u, +v)）",
+}
+_OFF_PLANE_EPS_MM = 1e-3    # 1 µm
+_DEGENERATE_EPS_MM = 1e-3   # 1 µm（= 1e-6 m）
+
+
+def _plane_keyword(name: str) -> str | None:
+    """命中 front/top/right（含中文别名）才返回键，认不出返回 None。
+
+    与 plane_mode 同口径，但 plane_mode 对认不出的名字一律回落 front；
+    两道新校验不能用这个回落值去猜朝向（基准面1 的法向未知）。
+    """
+    key = (name or "").strip().lower()
+    if key in ("front", "前视", "前", "front plane"):
+        return "front"
+    if key in ("top", "上视", "上", "俯视", "top plane"):
+        return "top"
+    if key in ("right", "右视", "右", "right plane"):
+        return "right"
+    if "上视" in key or "top" in key or "俯视" in key:
+        return "top"
+    if "右视" in key or "right" in key:
+        return "right"
+    if "前视" in key or "front" in key:
+        return "front"
+    return None
+
+
+def _collinear_2d(pts: list[list[float]], eps: float) -> bool:
+    """全部点是否共线（用点到首两点连线的垂距判，单位 mm）。"""
+    a, b = pts[0], pts[1]
+    ab = (b[0] - a[0], b[1] - a[1])
+    lab = math.hypot(*ab)
+    if lab <= eps:
+        return True
+    for p in pts[2:]:
+        ap = (p[0] - a[0], p[1] - a[1])
+        if abs(ab[0] * ap[1] - ab[1] * ap[0]) / lab > eps:
+            return False
+    return True
+
+
+def _check_degenerate(item: dict[str, Any], mode: str) -> None:
+    """投影后的图元是否已退化；退化就抛 DEGENERATE_PROFILE，绝不进 SW 建草图。"""
+    kind = str(item.get("type", "")).strip().lower()
+    eps = _DEGENERATE_EPS_MM
+
+    def pts2(*fields: str) -> list[list[float]]:
+        out: list[list[float]] = []
+        for f in fields:
+            v = item.get(f)
+            if isinstance(v, (list, tuple)) and len(v) >= 2:
+                out.append([float(v[0]), float(v[1])])
+        return out
+
+    def fail(pts: list[list[float]]) -> None:
+        raise SwError(
+            f"DEGENERATE_PROFILE：{kind} 在投影后退化（2D 点 {pts}），"
+            f"SW 会丢弃空草图。{_PLANE_HINT[mode]}"
+        )
+
+    if kind == "rectangle":
+        pts = pts2("corner", "opposite")
+        if len(pts) == 2 and (abs(pts[0][0] - pts[1][0]) < eps
+                              or abs(pts[0][1] - pts[1][1]) < eps):
+            fail(pts)
+    elif kind == "circle":
+        pts = pts2("center")
+        r, d = item.get("radius"), item.get("diameter")
+        radius = float(r) if r is not None else (float(d) / 2.0 if d is not None else None)
+        if radius is None or radius <= eps:
+            fail(pts)
+    elif kind in ("line", "centerline"):
+        pts = pts2("from", "to")
+        if len(pts) == 2 and math.dist(pts[0], pts[1]) < eps:
+            fail(pts)
+    elif kind in ("polyline", "points"):
+        raw_pts = item.get("points") or []
+        pts = [[float(p[0]), float(p[1])] for p in raw_pts
+               if isinstance(p, (list, tuple)) and len(p) >= 2]
+        if len(pts) < 3 or _collinear_2d(pts, eps):
+            fail(pts)
+
+
 def _project_entities(entities: list[dict[str, Any]], on: str) -> list[dict[str, Any]]:
     """把模型空间 mm 点投影到草图平面的 2D 坐标。
 
@@ -1195,6 +1287,10 @@ def _project_entities(entities: list[dict[str, Any]], on: str) -> list[dict[str,
       front（z=0）→ 局部 (x, y)；top（y=0）→ 局部 (x, z)；right（x=0）→ 局部 (y, z)。
     不投影的话，top 面上 [x,0,z] 的两个点 y 都是 0，CreateCornerRectangle
     会退化成一条线，SW 直接丢弃空草图 —— 表现就是"草图退出后特征树里没看到新草图"。
+
+    方向 A：命中 front/top/right 关键字时，先做两道纯计算校验（不碰 COM）：
+      1) 3D 点若落在平面外（被丢弃的轴 ≠ 0）→ POINT_OFF_PLANE；
+      2) 投影后退化（零长边/零半径/全共线）→ DEGENERATE_PROFILE。
     """
     key = plane_mode(on)
     if key in ("top", "上视", "上"):
@@ -1203,9 +1299,18 @@ def _project_entities(entities: list[dict[str, Any]], on: str) -> list[dict[str,
         mode = "right"
     else:
         mode = "front"
+    strict = _plane_keyword(on) is not None
 
-    def proj(p):
+    def proj(p, raw=None):
         vals = [float(v) for v in p]
+        if len(vals) == 3 and strict:
+            axis = _PLANE_DROP_AXIS[mode]
+            if abs(vals[axis]) > _OFF_PLANE_EPS_MM:
+                shown = raw if raw is not None else p
+                raise SwError(
+                    f"POINT_OFF_PLANE：点 {shown} 不在{_PLANE_CN[mode]}上"
+                    f"（{_PLANE_AXIS_NAME[mode]}={vals[axis]} mm ≠ 0）。{_PLANE_HINT[mode]}"
+                )
         if len(vals) == 2:
             # 2 维输入按"草图平面内的 (u, v)"解释，不是模型 (x, y)。
             # 2026-12-10 实测：旧实现把 2 维点当模型坐标，top 面只取 (x, -z)，
@@ -1234,12 +1339,17 @@ def _project_entities(entities: list[dict[str, Any]], on: str) -> list[dict[str,
 
     out = []
     for raw in entities:
+        if not isinstance(raw, dict):
+            out.append(raw)
+            continue
         item = dict(raw)
         for field in ("from", "to", "through", "corner", "opposite", "center", "point"):
             if field in item and isinstance(item[field], (list, tuple)):
-                item[field] = proj(item[field])
+                item[field] = proj(item[field], raw.get(field))
         if "points" in item:
-            item["points"] = [proj(p) for p in item["points"]]
+            item["points"] = [proj(p, p) for p in item["points"]]
+        if strict:
+            _check_degenerate(item, mode)
         out.append(item)
     return out
 
@@ -1496,6 +1606,10 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None)
     """在基准面上画草图并退出草图（退出后草图是选中态，直接可以拉伸）。"""
     _require_part(doc, "草图")
     plane_name, plane_feat = _pick_plane(doc, on)
+    # 方向 A：两道校验是纯计算，必须在 InsertSketch 之前跑完——一旦进草图再抛错，
+    # SW 就停在草图模式里，后续所有 op 全废。projected 仍是纯数据，
+    # _draw_entities(sm, projected) 用法不变。
+    projected = _project_entities(entities or [], plane_name)
     _clear_selection(doc)
     if not select_plane(doc, plane_name, plane_feat):
         raise SwError(f"COM_ERROR：选不中基准面 {plane_name!r}")
@@ -1514,7 +1628,6 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None)
             f"COM_ERROR：草图没开始（基准面 {plane_name!r} 可能没选中）。"
             "SW 里如果有未完成的草图或正在等对话框，也会这样"
         )
-    projected = _project_entities(entities or [], plane_name)
     try:
         mat16 = _sketch_matrix(sm)
     except Exception:  # noqa: BLE001
