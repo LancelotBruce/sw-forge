@@ -327,11 +327,16 @@ export function makeFeatureTools({ call }) {
         revolutions: { type: 'number', description: '圈数' },
         height_type: {
           type: 'number',
-          description: '0=高度+螺距（默认）/ 1=高度+圈数 / 2=螺距+圈数',
+          enum: [0, 1, 2, 3],
+          description:
+            '0=螺距+圈数（默认）/ 1=高度+圈数 / 2=高度+螺距 / 3=涡状线（平面螺旋，用螺距+圈数）',
         },
         clockwise: { type: 'boolean', description: 'true=左旋，默认 false（右旋）' },
         reversed: { type: 'boolean', description: '从草图反向长，默认 false' },
         taper_angle_deg: { type: 'number', description: '锥度角，度，默认 0（圆柱螺旋）' },
+        taper_outward: { type: 'boolean', description: '锥度朝外，默认 false' },
+        taper_inward: { type: 'boolean', description: '锥度朝内（taper_outward 的相反写法），默认 false' },
+        start_angle_deg: { type: 'number', description: '起始角，度，默认 0（涡状线做左右对称常用 180）' },
         ...docProp,
       },
       additionalProperties: false,

@@ -2,6 +2,66 @@
 
 > **版本口径（2026-12-11）**：本包与另四包统一记 `0.1.5`；下文的 `0.4.0` / `0.2.0` 是重置前的过程号，只作历史。
 
+## [0.1.5] 续 · 2026-12-12（修 helix 三个 bug：定义枚举、参数错位、假删除）
+
+### 怎么发现的
+实机建「紧箍咒」（前视基准面上的平面涡状线 + 镜像）时，`feat_helix` 走不通：
+传 `height_type=2` 想要"螺距+圈数"，结果被当成"高度+螺距"；锥度角被塞进起始角位；
+涡状线（定义 3）根本没有入口。最后只能绕过插件、直接 `inserthelix` 手搓。
+
+### 根因（三条，均已用 `SolidWorks.Interop.swconst.dll` 反射核对）
+1. **`HELIX_HEIGHT_TYPES` 把 0 和 2 写反，且缺 3**。真值：
+   `0=swHelixDefinedByPitchAndRevolution`、`1=HeightAndRevolution`、
+   `2=HeightAndPitch`、`3=Spiral`。旧表 `0=height_pitch / 2=pitch_rev` 正好对调。
+2. **`InsertHelix` 实参错位**。真实签名
+   `(Reversed, Clockwised, Tapered, Outward, Helixdef, Height, Pitch, Revolution, TaperAngle, Startangle)`
+   —— 第 3 参是"**是否带锥度**"不是"锥度朝外"，第 4 参才是"锥度朝外"，
+   第 9 参是锥度角、第 10 参是**起始角**；旧代码把 `0.0` 放第 9、`radians(taper)` 放第 10，
+   等于起始角恒 0、锥度角恒 0（且"朝内/朝外"两个开关被当成布尔位互相覆盖）。
+3. **`sw_com.rollback()` 报删未删**。`EditDelete` 在"没真选中"时不抛异常、只弹
+   「无任何一个所选的实体可被删除」并空跑，旧代码照样把名字记进 `removed`，
+   于是回包说删了、树里还在（本次踩到 草图2 / 草图5 两次）。
+
+### 修法
+- `HELIX_HEIGHT_TYPES` 按真实枚举重排，补 `3: "spiral"`；`_helix_numbers()` 四个分支
+  与报错文案同步（0 要 pitch+rev、1 要 height+rev、2 要 height+pitch、3 要 pitch
+  [rev 缺省 1]），涡状线的 `height_mm` 只作回包可读量、不参与求解。
+- `InsertHelix` 按真签名重排实参：`Tapered = bool(taper_angle_deg or taper_outward or taper_inward)`、
+  `Outward = taper_outward`、第 9 参 `radians(taper_deg)`、第 10 参 `radians(start_deg)`。
+- 新增入参 `start_angle_deg`（涡状线做左右对称常用 180），回包补 `heightTypeName` / `startAngleDeg`。
+- `feature.js` 的 `sw_feat_helix` schema 同步：`height_type` 加 `enum [0,1,2,3]` 与正确描述，
+  补 `start_angle_deg` / `taper_outward` / `taper_inward` 三个参数声明。
+- `sw_com.rollback()` 改为**逐步回读特征树校验**，`find_feature(name) is None` 才记进 `removed`；
+  删前 `_select` 失败直接跳过，删后 `_clear_selection`。
+
+### 兼容性
+`height_type` 默认值仍是 0，但 **0 的语义从"高度+螺距"变成"螺距+圈数"**——
+这是修 bug 的必然结果，写死 `height_type=0` + `height_mm/pitch_mm` 的老调用会报
+`BAD_REQUEST`（缺 `revolutions`）。`ops_thread.py` 里的 `_feat_helix()` 用
+`InsertHelix(..., 0, ...)` 且同时给齐 height/pitch/rev，三者自洽，**无需改**，已回归确认。
+
+### 实机验收（2026-12-12 19:51，本机 SW2024，跑的是 repo 新版而不是运行副本）
+测试件建完即丢（不存盘），回读 `IHelixFeatureData` 真值：
+
+| 用例 | 入参 | 回包 | 特征数据回读 |
+|---|---|---|---|
+| 涡状线 | `height_type=3, pitch=4, rev=4, start=180` | spiral / 螺距 4 | `DefinedBy=3, Pitch=4.0, Revolution=4.0, StartAngle=180°` |
+| 螺距+圈数 | `height_type=0, pitch=5, rev=3, clockwise` | pitch_rev / 高 15 | `DefinedBy=0, Pitch=5.0, Revolution=3.0, Height=15.0, Clockwise=true` |
+| 老写法 | `height_type=0, height=16, pitch=4` | 明确 `BAD_REQUEST`（不再悄悄算错） | — |
+| `rollback` | 删一张草图 | `removed=['草图4']` 且树里真没了 | — |
+| `rollback` 空跑 | 桩：EditDelete 无效果 | 返回 `[]`（旧的会报已删） | — |
+
+另有离线单测 10/10 过（4 个分支的数值 + 3 类非法入参），`node scripts/check-syntax.mjs` 55/55 过。
+
+### 未修（留给下一版，有实测证据）
+- **曲线件不能走特征镜像**：`InsertMirrorFeature2` / `InsertMirrorFeature` 对
+  helix/spiral 试过 15+ 次选法全部返回 None，且会让 SW 把该涡状线**静默重解成默认参数**
+  （实测跳到 螺距 24 / 1 圈 / 270°）。要左右对称只能走草图路线——`sketch_mirror`
+  （4611a2f 已提交）的「转换实体引用 + SketchMirror」就是这条；本次建模是等价的手搓脚本，
+  属绕路不是缺口。仍建议把 `feat_mirror` 改成"没新特征就报错"，别静默 None。
+- `IHelixFeatureData.StartingAngle` 经 `ModifyDefinition` **改不动**（回读仍是旧值），
+  改起始角只能删掉重建；本版有了 `start_angle_deg` 入参，可直接建时给对。
+
 ## [0.1.5] - 2026-12-11（实体螺纹：`thread` / `thread_table`）
 
 ### 根因记录（牙型画反，别再犯）

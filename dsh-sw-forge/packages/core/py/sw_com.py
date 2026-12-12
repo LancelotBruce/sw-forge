@@ -3247,7 +3247,12 @@ def sweep(doc, profile: str = "", path: str = "") -> dict[str, Any]:
 
 
 def rollback(doc, names: list[str]) -> list[str]:
-    """按名字倒序删掉本次建的特征（一步失败整步撤销的后半截）。"""
+    """按名字倒序删掉本次建的特征（一步失败整步撤销的后半截）。
+
+    **每一步都回读特征树校验**：旧实现只要 `EditDelete` 没抛异常就把名字记成"已删"，
+    但草图这类对象在"没真正选中"时会弹「无任何一个所选的实体可被删除」并空跑，
+    于是出现"报删未删"（2026-12-12 踩过两次：草图2 / 草图5 都留在了树里）。
+    """
     removed: list[str] = []
     for name in reversed(names):
         feat = find_feature(doc, name)
@@ -3258,7 +3263,9 @@ def rollback(doc, names: list[str]) -> list[str]:
             if not _select(feat):
                 continue
             _value(doc, "EditDelete")
-            removed.append(name)
+            _clear_selection(doc)
+            if find_feature(doc, name) is None:   # 回读校验：真没了才记
+                removed.append(name)
         except Exception:  # noqa: BLE001
             continue
     return removed

@@ -866,10 +866,13 @@ def feat_hole(args):
 # ------------------------------------------------------------ 操作：螺旋线
 
 HELIX_HEIGHT_TYPES = {
-    # swHelixDefinitionType_e
-    0: "height_pitch",   # 高度 + 螺距（圈数由二者算出）
+    # SolidWorks.Interop.swconst.swHelixDefinedBy_e
+    # （2026-12-12 用 D:\solidworks2024\SOLIDWORKS\SolidWorks.Interop.swconst.dll
+    #   反射核对，旧表把 0 和 2 写反了，见 CHANGELOG [0.1.5] 续 · 2026-12-12）
+    0: "pitch_rev",      # 螺距 + 圈数（高度由二者算出）
     1: "height_rev",     # 高度 + 圈数（螺距由二者算出）
-    2: "pitch_rev",      # 螺距 + 圈数（高度由二者算出）
+    2: "height_pitch",   # 高度 + 螺距（圈数由二者算出）
+    3: "spiral",         # 涡状线：平面螺旋，按 螺距（每圈径向增量）+ 圈数
 }
 
 
@@ -883,26 +886,34 @@ def _helix_numbers(height_mm, pitch_mm, rev, height_type):
     p = None if pitch_mm in (None, "") else float(pitch_mm)
     r = None if rev in (None, "") else float(rev)
 
-    if height_type == 0:      # 高度 + 螺距
-        if h is None or p is None:
-            raise sw_com.SwError("BAD_REQUEST：height_type=0（高度+螺距）必须给 height_mm 和 pitch_mm")
-        if p <= 0:
-            raise sw_com.SwError("BAD_REQUEST：pitch_mm 必须 > 0")
-        r = h / p
+    if height_type == 0:      # 螺距 + 圈数
+        if p is None or r is None:
+            raise sw_com.SwError("BAD_REQUEST：height_type=0（螺距+圈数）必须给 pitch_mm 和 revolutions")
+        if p <= 0 or r <= 0:
+            raise sw_com.SwError("BAD_REQUEST：pitch_mm 与 revolutions 必须 > 0")
+        h = p * r
     elif height_type == 1:    # 高度 + 圈数
         if h is None or r is None:
             raise sw_com.SwError("BAD_REQUEST：height_type=1（高度+圈数）必须给 height_mm 和 revolutions")
         if r <= 0:
             raise sw_com.SwError("BAD_REQUEST：revolutions 必须 > 0")
         p = h / r
-    elif height_type == 2:    # 螺距 + 圈数
-        if p is None or r is None:
-            raise sw_com.SwError("BAD_REQUEST：height_type=2（螺距+圈数）必须给 pitch_mm 和 revolutions")
+    elif height_type == 2:    # 高度 + 螺距
+        if h is None or p is None:
+            raise sw_com.SwError("BAD_REQUEST：height_type=2（高度+螺距）必须给 height_mm 和 pitch_mm")
+        if p <= 0:
+            raise sw_com.SwError("BAD_REQUEST：pitch_mm 必须 > 0")
+        r = h / p
+    elif height_type == 3:    # 涡状线：螺距 + 圈数（高度不参与求解，只为回包可读）
+        if p is None:
+            raise sw_com.SwError("BAD_REQUEST：height_type=3（涡状线）必须给 pitch_mm")
+        if r is None:
+            r = 1.0
         if p <= 0 or r <= 0:
-            raise sw_com.SwError("BAD_REQUEST：pitch_mm 与 revolutions 必须 > 0")
+            raise sw_com.SwError("BAD_REQUEST：涡状线的 pitch_mm 与 revolutions 必须 > 0")
         h = p * r
     else:
-        raise sw_com.SwError("BAD_REQUEST：height_type 只认 0/1/2（%r）" % (height_type,))
+        raise sw_com.SwError("BAD_REQUEST：height_type 只认 0/1/2/3（%r）" % (height_type,))
 
     if h <= 0:
         raise sw_com.SwError("BAD_REQUEST：算出的高度是 %s mm，必须 > 0" % h)
@@ -950,31 +961,42 @@ def feat_helix(args):
     diameter_mm: 没有现成草图时，自己建一张圆草图（配 plane，默认 front）
     plane: diameter_mm 模式下画草图的基准面，默认 front
     height_mm / pitch_mm / revolutions: 三个量按 height_type 取两个
-    height_type: 0=高度+螺距（默认）/ 1=高度+圈数 / 2=螺距+圈数
+    height_type: 0=螺距+圈数 / 1=高度+圈数 / 2=高度+螺距 / 3=涡状线（平面螺旋）
     clockwise: True=左旋，默认 False（右旋）
     reversed: 从草图反向长，默认 False
     taper_angle_deg: 锥度角（0=圆柱螺旋），默认 0
-    taper_inward / taper_outward: 锥度方向，默认 False
+    taper_outward / taper_inward: 锥度方向，默认 False
+    start_angle_deg: 起始角（涡状线常用 180° 做左右对称），默认 0
 
     返回里的 startPointMm 是螺旋线起点（模型坐标 mm），直接喂
     `sw_forge_ref_plane(curve=<特征名>, point=startPointMm)` 就能拿到
     垂直于曲线的轮廓面，再 sketch + sweep 就是真弹簧/螺纹。
 
     ── 2026-12-10 实测（本机 SW2024）────────────────────────────────────
-    `IModelDoc2.InsertHelix(Reversed, Clockwise, TaperOutward, TaperInward,
-    HeightType, Height, Pitch, Revolutions, StartAngle, TaperAngle)` 十个参数，
+    `IModelDoc2.InsertHelix(Reversed, Clockwise, Tapered, Outward,
+    Helixdef, Height, Pitch, Revolutions, TaperAngle, StartAngle)` 十个参数，
     全 double 用米/弧度。选中草图后直接调，返 **None**，特征名 `螺旋线/涡状线1`。
+
+    ── 2026-12-12 修正（0.1.6）─────────────────────────────────────────
+    旧实现把第 3/4 参当成"拔模朝外/朝内"、把 `radians(taper)` 放到第 10 位，
+    且把 Helixdef 的 0 与 2 记反。真实含义是：第 3 参 Tapered=是否带锥度，
+    第 4 参 Outward=锥度朝外，第 9 参 TaperAngle，第 10 参 StartAngle。
+    Helixdef 取值见 `HELIX_HEIGHT_TYPES`（3=涡状线）。
 
     两个坑：
     1. **曲线件读不到质量属性**（`COM_NULL：读不到质量属性`），验收只能靠
        `GetPartBox` 的包围盒 + 特征树类型，别用 `geometry_snapshot`。
     2. 选完草图后**再读特征树会阻塞**（同拔模/sweep 那个毛病）。所以 `before`
        在选中之前取，调用后先 `ClearSelection2` 再读一次树做差集。
+    3. **曲线件不能被镜像特征镜像**（`InsertMirrorFeature2` 静默返回 None，
+       还会把本特征重解成默认值）。要左右对称请走「草图内 转换实体引用 +
+       镜像实体」，见 `docs/紧箍咒-涡状线建模-操作记录-2026-12-12.md`。
     """
     doc = _target_doc(_sw(args), args)
     height_type = int(args.get("height_type", 0))
     if height_type not in HELIX_HEIGHT_TYPES:
-        raise sw_com.SwError("BAD_REQUEST：height_type 只认 0/1/2（%r）" % (height_type,))
+        raise sw_com.SwError("BAD_REQUEST：height_type 只认 0/1/2/3（0=螺距+圈数, 1=高度+圈数, "
+                             "2=高度+螺距, 3=涡状线）（%r）" % (height_type,))
 
     height_m, pitch_m, rev = _helix_numbers(
         args.get("height_mm"), args.get("pitch_mm"), args.get("revolutions"), height_type)
@@ -1009,13 +1031,17 @@ def feat_helix(args):
         raise sw_com.SwError("SELECT_FAILED：选不上草图 %s" % sketch_name)
 
     taper_deg = float(args.get("taper_angle_deg") or 0.0)
+    start_deg = float(args.get("start_angle_deg") or 0.0)
+    taper_on = bool(taper_deg) or bool(args.get("taper_outward")) or bool(args.get("taper_inward"))
     try:
         r = doc.InsertHelix(
             bool(args.get("reversed", False)),
             bool(args.get("clockwise", False)),
-            bool(args.get("taper_outward", False)),
-            bool(args.get("taper_inward", False)),
-            height_type, height_m, pitch_m, rev, 0.0, math.radians(taper_deg))
+            taper_on,                                   # Tapered：是否带锥度
+            bool(args.get("taper_outward", False)),      # Outward：锥度朝外
+            height_type, height_m, pitch_m, rev,
+            math.radians(taper_deg),                     # TaperAngle
+            math.radians(start_deg))                     # StartAngle
     except Exception as exc:  # noqa: BLE001
         raise sw_com.SwError("HELIX_FAILED：InsertHelix 抛异常 %s" % exc)
 
@@ -1045,6 +1071,7 @@ def feat_helix(args):
         "heightTypeName": HELIX_HEIGHT_TYPES[height_type],
         "clockwise": bool(args.get("clockwise", False)),
         "taperAngleDeg": taper_deg,
+        "startAngleDeg": start_deg,
         "feature": name,
         "featureType": kind,
         "startPointMm": [round(v, 6) for v in start_mm] if start_mm else None,
