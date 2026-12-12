@@ -4,6 +4,20 @@
 
 接口 **1012** 个，方法 **16319** 个。全量签名在 `api-index.json`，本文只列建模用得上的。
 
+## ⚠ 本机实测偏差（人工维护；重新导出时请原样保留）
+
+导出的签名来自 type library，**不代表本机能调通**。以下每条都在 `SW2024 SP0.1` 上实测过：
+
+| 接口（本文章节行号） | 导出签名说 | 本机实测 | 该怎么办 |
+|---|---|---|---|
+| `InsertProtrusionSwept4`（第 800 行，20 参） | 有 `CircularProfile` / `CircularProfileDiameter` | **只接受 11 参**（到 `ThinType` 为止，与第 1064 行的 Void 版一致），12–20 参一律 `无效的参数数目` | 没有圆轮廓通道：Ø 圆截面扫描 = `plane_on_curve` + 圆草图 + `sweep()` |
+| `InsertMirrorFeature2`（第 829 行） | 5 参，返回 Feature | 接口在，但**任意 mark 组合都返回 `None`**（特征 mark 1/2/4 × 基准面 mark 0/1/2/4 全试；选择集已核对：2 项、mark=1/2、类型 22 与 4） | 实体对称改用"镜像曲线再扫一次"或 `sketch_mirror`；不要在原地反复试 mark |
+| `CreateEllipse` / `CreateEllipse2` / `CreateEllipseVB` / `CreateEllipticalArc2` | 存在 | 动态绑定报"不存在/类型不匹配" | 用 96 点闭合样条代椭圆 |
+| `CreateSpline` | 返回草图样条 | **自交曲线静默返回 `None`**（不抛不报） | 建之前先做自交 + 最小曲率半径自检（半径 > 管半径） |
+| `FeatureFillet3` | 任意半径 | 半径 **必须 < 管半径**（Ø6.5 上 3.25 / 3.2 被拒，3.0 成功） | 端面封头取 `R = 管半径 - 0.25` 以上退让 |
+| `Extension.SetMaterialPropertyName` / `MaterialPropertyValues` | 设置外观 | 前者不存在；后者 PROPERTYPUT 报"Python 实例无法转换为 COM 对象" | 外观目前只能在 GUI 手拖 |
+| `IFeature.Visible=False` / `IModelDoc2.BlankRefGeom()` | 隐藏参考几何 | 调用"成功"但基准面照样显示（`SetUserPreferenceIntegerValue(203…,0)` 读回也不变） | 出图时接受辅助基准面在图里，或在 GUI 里关 |
+
 ## 接口命名规律
 
 写代码选接口之前先认这几条，能省一半翻文档的时间：

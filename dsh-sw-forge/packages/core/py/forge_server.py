@@ -97,74 +97,18 @@ def _abs_path(path):
 
 
 def _extension_save_as(doc, target):
+    """桥内另存：**委托**给 `sw_com.save_as`（2026-12-13 B2 收口）。
+
+    历史上这段逻辑只活在这里（私有函数），于是直连 COM 的脚本只能各自重写，
+    而它们往往先试 `SaveAs3`（本机恒返回 0）再撞上 `save_in_place` 的模态框。
+    现在实现下沉到 `sw_com.save_as`，这里只做委托，避免两份代码漂移。
+
+    ModelDocExtension.SaveAs(Name, Version=0, Options=1(Silent), ExportData,
+    Errors, Warnings)：Errors/Warnings 必须是 byref I4，ExportData 传空
+    DISPATCH，让 SW 按扩展名自己挑导出器。
     """
-    ModelDocExtension.SaveAs(Name, Version=0, Options=1(Silent), ExportData, Errors, Warnings)
+    return sw_com.save_as(doc, target, backup=True)
 
-    Errors/Warnings 必须是 byref 的 I4，传普通 int 会 DISP_E_TYPEMISMATCH；
-    ExportData 传空 DISPATCH，让 SW 按扩展名自己挑导出器。
-    """
-    try:
-        import pythoncom
-        from win32com.client import VARIANT
-    except Exception as exc:  # noqa: BLE001
-        raise sw_com.SwError("COM_ERROR：缺 pywin32（%s）" % exc)
-
-    # 如果目标就是当前文档自己的文件，让 SW 自己做同名覆盖（它占着句柄）。
-    # 非同文件覆盖时，绝不先 os.remove：删成功但 SaveAs 失败会永久丢件。
-    # 改为同名目录内的原子重命名备份：SaveAs 成功后删备份，失败则回滚。
-    try:
-        current = sw_com.doc_path(doc)
-    except Exception:  # noqa: BLE001
-        current = ""
-    same_file = bool(current) and os.path.normcase(os.path.abspath(current)) == os.path.normcase(target)
-
-    backup = None
-    if os.path.exists(target) and not same_file:
-        # 先探测目标是否可写（被占用时 os.rename 会失败，早于 SaveAs 报 FILE_LOCKED）
-        backup = target + ".saveas-backup-" + uuid.uuid4().hex[:12]
-        try:
-            os.rename(target, backup)
-        except OSError as exc:
-            raise sw_com.SwError("FILE_LOCKED：目标文件不可替换 %s（%s）" % (target, exc))
-
-    errs = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
-    warns = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
-    null = VARIANT(pythoncom.VT_DISPATCH, None)
-
-    try:
-        ok = doc.Extension.SaveAs(target, 0, 1, null, errs, warns)
-    except Exception as exc:  # noqa: BLE001
-        if backup is not None and os.path.exists(backup):
-            try:
-                if os.path.exists(target):
-                    os.remove(target)
-                os.rename(backup, target)
-            except OSError:  # noqa: BLE001
-                pass  # 回滚失败时保留 .saveas-backup-* 供人工恢复，绝不静默吞掉
-        return {"ok": False, "error": str(exc), "errors": None, "warnings": None, "bytes": 0}
-
-    ok = bool(ok) and os.path.exists(target)
-    if backup is not None:
-        if ok:
-            try:
-                os.remove(backup)
-            except OSError:  # noqa: BLE001
-                pass  # 新文件已落盘，旧备份滞留只是垃圾，不阻断成功
-        elif os.path.exists(backup):
-            try:
-                if os.path.exists(target):
-                    os.remove(target)
-                os.rename(backup, target)
-            except OSError:  # noqa: BLE001
-                pass
-
-    return {
-        "ok": ok,
-        "path": target,
-        "bytes": os.path.getsize(target) if os.path.exists(target) else 0,
-        "errors": int(errs.value) if hasattr(errs, "value") else None,
-        "warnings": int(warns.value) if hasattr(warns, "value") else None,
-    }
 
 
 # 让 ops_*.py 能 `from sw_forge_runtime import log, _sw, ...`

@@ -23,6 +23,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -495,16 +496,45 @@ def _require_part(doc, what: str = "这个操作") -> None:
 
 
 def open_documents(sw) -> list:
-    """当前打开的所有文档（本机 GetDocuments 是属性，空时返回 None）。"""
+    """当前打开的所有文档（本机 GetDocuments 是属性，空时返回 None）。
+
+    **2026-12-13 修正（B4）**：集合里会混进坏 dispatch —— 遍历时对某一项取
+    `GetBodies2` 会抛 `AttributeError: GetDocuments.GetBodies2`（那项根本不是
+    文档对象）。现在用"读得到标题"当健康判据：一旦发现坏项，整份列表换成
+    `FirstDocument`/`GetNext` 链的结果（链上没有这种混合）。`focus_doc` 也
+    吃这个函数，所以它顺带变稳。
+    """
     try:
         raw = _value(sw, "GetDocuments")
     except Exception:  # noqa: BLE001
-        return []
+        return _open_documents_via_chain(sw)
     if raw is None:
         return []
-    if isinstance(raw, (list, tuple)):
-        return [d for d in raw if d is not None]
-    return [raw]
+    docs = [d for d in raw if d is not None] if isinstance(raw, (list, tuple)) else [raw]
+    good = [d for d in docs if doc_title(d)]
+    if len(good) == len(docs):
+        return good
+    chained = _open_documents_via_chain(sw)
+    return chained or good
+
+
+def _open_documents_via_chain(sw) -> list:
+    """`FirstDocument` → `GetNext` 链式遍历（GetDocuments 不可靠时的兜底）。"""
+    out: list = []
+    try:
+        doc = _value(sw, "GetFirstDocument")
+    except Exception:  # noqa: BLE001
+        return out
+    guard = 0
+    while doc is not None and guard < 500:
+        guard += 1
+        out.append(doc)
+        try:
+            doc = _value(doc, "GetNext")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
 
 
 def same_document(a, b) -> bool:
@@ -541,20 +571,87 @@ def _activate_doc_by_name(sw, name: str) -> bool:
     必须是普通 int，传 VARIANT 直接 TypeError；动态绑定那边反过来只认 VARIANT byref。
     旧实现只试 VARIANT，TypeError 又被裸 except 吞掉 —— 于是"需要真的切换时必然失败"，
     只有目标本来就在活动位时才看起来正常。这里 plain 先试、VARIANT 兜底。
+
+    **2026-12-13 修正（B3）**：光"不抛异常"不等于切过去了。本机实测
+    `ActivateDoc3("紧箍咒-整体.SLDPRT", False, 0, 0)` 返回 `(<COMObject>, 0)`
+    看起来成功，`ActiveDoc` 却仍是空壳「零件78」——只给标题不生效，**传全路径
+    才真的切**。现在每次调用后都回读活动文档比对，对不上继续换候选/换调用形式，
+    全都不成才返回 False。调用方拿到 False 就应该停，别继续读 ActiveDoc。
     """
-    name = str(name)
-    for call in (
-        lambda: sw.ActivateDoc3(name, False, 0, 0),
-        lambda: sw.ActivateDoc2(name, False, 0),
-        lambda: sw.ActivateDoc3(name, False, 0, _byref_int(0)),
-        lambda: sw.ActivateDoc2(name, False, _byref_int(0)),
-    ):
-        try:
-            call()
+    target = str(name or "").strip()
+    if not target:
+        return False
+
+    # 候选：原样、绝对路径、剥掉工程图「 - 图纸N」后缀的裸名
+    cands: list[str] = []
+
+    def _add(value: str) -> None:
+        value = str(value or "").strip()
+        if value and value not in cands:
+            cands.append(value)
+
+    _add(target)
+    _add(target.split(" - 图纸")[0])
+    try:
+        _add(os.path.abspath(os.path.expanduser(target)))
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 只给标题时自己反查全路径：本机"传标题"切不过去，"传路径"才行。
+    try:
+        wanted = {os.path.basename(os.path.normcase(c.split(" - 图纸")[0])) for c in cands}
+        doc = _value(sw, "GetFirstDocument")
+        guard = 0
+        while doc is not None and guard < 200:
+            guard += 1
+            title = os.path.normcase(doc_title(doc).split(" - 图纸")[0].strip())
+            if title and os.path.basename(title) in wanted:
+                _add(doc_path(doc))
+            doc = _value(doc, "GetNext")
+    except Exception:  # noqa: BLE001
+        pass
+
+    for cand in cands:
+        if _active_matches(sw, cand):  # 本来就在活动位，省一次切换
             return True
-        except Exception:  # noqa: BLE001
-            continue
+        for call in (
+            lambda c=cand: sw.ActivateDoc3(c, False, 0, 0),
+            lambda c=cand: sw.ActivateDoc2(c, False, 0),
+            lambda c=cand: sw.ActivateDoc3(c, False, 0, _byref_int(0)),
+            lambda c=cand: sw.ActivateDoc2(c, False, _byref_int(0)),
+        ):
+            try:
+                call()
+            except Exception:  # noqa: BLE001
+                continue
+            if _active_matches(sw, cand):
+                return True
     return False
+
+
+def _active_matches(sw, wanted: str) -> bool:
+    """活动文档是不是 `wanted`（标题 / 全路径 / 文件名尾，均剥「 - 图纸N」）。"""
+    try:
+        doc = sw.ActiveDoc
+    except Exception:  # noqa: BLE001
+        return False
+    if doc is None:
+        return False
+    want = os.path.normcase(str(wanted or "").strip().split(" - 图纸")[0])
+    if not want:
+        return False
+    want_base = os.path.basename(want)
+    try:
+        title = os.path.normcase(doc_title(doc).split(" - 图纸")[0].strip())
+        path = os.path.normcase(doc_path(doc))
+    except Exception:  # noqa: BLE001
+        return False
+    if not title:
+        return False
+    if want in (title, path):
+        return True
+    return want_base in (os.path.basename(title), os.path.basename(path)) and bool(want_base)
+
 
 
 def open_document_by_path(sw, path: str, doc_type: int, options: int = 1):
@@ -706,6 +803,15 @@ def save_in_place(doc) -> dict[str, Any]:
     if is_read_only(doc):
         out["error"] = "READ_ONLY_DOC：文档是只读打开的，存不回去；要落盘请先 close 再用 open(readOnly=false) 重开（或另存）"
         return out
+    # 未命名文档同理，而且更常见：新建零件从未保存时 Save2 找不到路径，
+    # SW 直接弹同一个「另存为」模态框（2026-12-13 实测：脚本挂在 Save2 上
+    # 20+ 分钟，那个 #32770 窗口事后仍在；PostMessage WM_CLOSE / IDCANCEL
+    # 都返回 True 但窗口不消失、EnumChildWindows 枚举到 0 个子控件）。
+    # 必须前置挡：新建件一律走 save_as(doc, path)。
+    if not doc_path(doc):
+        out["error"] = ("SAVE_AS_REQUIRED：文档还没有文件名（从未保存），Save2 会弹「另存为」"
+                        "模态框并卡死调用方；请改用 sw_com.save_as(doc, path)")
+        return out
     try:
         out["dirty"] = is_dirty(doc)
     except Exception:  # noqa: BLE001
@@ -731,6 +837,100 @@ def save_in_place(doc) -> dict[str, Any]:
         out["error"] = "Save2 报成功但文档仍有未保存改动"
         return out
     out["ok"] = True
+    return out
+
+
+def save_as(doc, path: str, backup: bool = True) -> dict[str, Any]:
+    """另存到指定路径：`ModelDocExtension.SaveAs` + `Options=1`(Silent)。
+
+    为什么必须有它（2026-12-13 实测定论）：
+      · `doc.SaveAs3(path, 0, 2)` 在本机 SW2024 SP0.1 上**恒返回 0 且不写盘**
+        —— 静默失败，最容易让人以为"存上了"；
+      · `save_in_place` 在未命名文档上会弹「另存为」模态框，把调用方挂死
+        （save_in_place 现在已前置拦掉，见那里的 SAVE_AS_REQUIRED）；
+      · 唯一稳定的是 `Extension.SaveAs(Name, Version=0, Options=1,
+        ExportData=空 DISPATCH, Errors, Warnings)`。Errors/Warnings 必须是
+        **byref I4 的 VARIANT**，传普通 int 直接 DISP_E_TYPEMISMATCH。
+
+    覆盖保护（沿用 0.3.1 口径）：目标已存在且不是本文档当前文件时，先在同
+    目录做原子重命名备份再写；成功删备份，失败回滚。绝不先 os.remove ——
+    删成功但 SaveAs 失败会永久丢件。
+
+    返回 `{ok, path, bytes, errors, warnings, backup, error}`；失败不抛。
+    """
+    out: dict[str, Any] = {"ok": False, "path": "", "bytes": 0, "errors": None,
+                           "warnings": None, "backup": "", "error": ""}
+    raw = str(path or "").strip()
+    if not raw:
+        out["error"] = "BAD_REQUEST：save_as 要给目标路径"
+        return out
+    target = os.path.abspath(os.path.expanduser(raw))
+    out["path"] = target
+    parent = os.path.dirname(target)
+    if parent and not os.path.isdir(parent):
+        try:
+            os.makedirs(parent, exist_ok=True)
+        except OSError as exc:
+            out["error"] = f"PATH_ERROR：目标目录建不出来（{exc}）"
+            return out
+
+    try:
+        current = doc_path(doc)
+    except Exception:  # noqa: BLE001
+        current = ""
+    same_file = bool(current) and os.path.normcase(os.path.abspath(current)) == os.path.normcase(target)
+
+    bak = ""
+    if backup and os.path.exists(target) and not same_file:
+        bak = target + ".saveas-backup-" + uuid.uuid4().hex[:12]
+        try:
+            os.rename(target, bak)
+        except OSError as exc:
+            out["error"] = f"FILE_LOCKED：目标文件不可替换 {target}（{exc}）"
+            return out
+        out["backup"] = bak
+
+    def rollback() -> None:
+        if bak and os.path.exists(bak):
+            try:
+                if os.path.exists(target):
+                    os.remove(target)
+                os.rename(bak, target)
+            except OSError:
+                pass  # 回滚失败就留着 .saveas-backup-* 供人工恢复，不静默删
+
+    try:
+        if pythoncom is None or VARIANT is None:
+            _require_win32com()
+    except Exception as exc:  # noqa: BLE001
+        rollback()
+        out["error"] = f"COM_ERROR：{exc}"
+        return out
+
+    errs = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)  # type: ignore[union-attr]
+    warns = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)  # type: ignore[union-attr]
+    null = VARIANT(pythoncom.VT_DISPATCH, None)  # type: ignore[union-attr]
+    try:
+        rc = doc.Extension.SaveAs(target, 0, 1, null, errs, warns)
+        out["errors"] = getattr(errs, "value", None)
+        out["warnings"] = getattr(warns, "value", None)
+    except Exception as exc:  # noqa: BLE001
+        rollback()
+        out["error"] = f"{type(exc).__name__}: {exc}"
+        return out
+
+    out["ok"] = bool(rc) and os.path.exists(target)
+    if out["ok"]:
+        out["bytes"] = os.path.getsize(target)
+        if bak and os.path.exists(bak):
+            try:
+                os.remove(bak)
+            except OSError:
+                pass
+    else:
+        rollback()
+        if not out["error"]:
+            out["error"] = f"SaveAs 返回 {rc!r} 且目标不存在（errors={out['errors']}, warnings={out['warnings']}）"
     return out
 
 
@@ -2531,6 +2731,10 @@ def plane_on_curve(doc, curve: str = "", point_mm=None, reverse: bool = False) -
     3. 三点定面同理：三个点 mark=0/1/2，`(4,0,4,0,4,0)` 立刻出 `基准面1`。
     4. 点要真在曲线上：这里现开一张 3D 草图放一个点（`EXTSKETCHPOINT`），
        实测可被基准面约束引用。
+    5. **那张放点的 3D 草图是强依赖，别删**（2026-12-13 实测 B7）：基准面 →
+       轮廓草图 → 扫描是整条下游链，删掉辅助草图会**级联删掉**基准面、轮廓
+       草图和扫出来的实体（当时只剩半边，只能重建）。返回体里的
+       `helperSketch` 就是它，收尾清场时必须跳过。
     """
     _require_part(doc, "垂直曲线基准面")
     curve = str(curve or "").strip()
@@ -2553,6 +2757,16 @@ def plane_on_curve(doc, curve: str = "", point_mm=None, reverse: bool = False) -
             pass
         raise SwError(f"COM_ERROR：3D 草图画点失败（{exc}）") from exc
     _value(doc, "InsertSketch2", True)  # 退出 3D 草图
+
+    # 记下这张放点的辅助草图名：它是基准面的强依赖，删它会级联删掉
+    # 基准面 / 轮廓草图 / 扫描（见 docstring 第 5 条）。
+    helper = ""
+    try:
+        last = doc.Extension.GetLastFeatureAdded
+        if last is not None and str(_value(last, "GetTypeName2")) == "3DProfileFeature":
+            helper = str(_value(last, "Name"))
+    except Exception:  # noqa: BLE001
+        helper = ""
 
     _clear_selection(doc)
     curve_kind = ""
@@ -2595,9 +2809,10 @@ def plane_on_curve(doc, curve: str = "", point_mm=None, reverse: bool = False) -
         "curveKind": curve_kind,
         "name": name,
         "type": kind,
+        "helperSketch": helper,
         "pointMm": [round(px / MM, 6), round(py / MM, 6), round(pz / MM, 6)],
-        "message": "基准面 %s：过 (%.3f, %.3f, %.3f) mm，垂直于 %s"
-                   % (name, px / MM, py / MM, pz / MM, curve),
+        "message": "基准面 %s：过 (%.3f, %.3f, %.3f) mm，垂直于 %s（辅助草图 %s 不可删）"
+                   % (name, px / MM, py / MM, pz / MM, curve, helper or "?"),
     }
 
 

@@ -14,6 +14,44 @@
 
 ---
 
+## [0.1.5] 续 · 2026-12-13（保存 / 激活 / 文档集 / 基准面 四道静默失败闸门）
+
+金箍一体建模那次卡死与踩坑的收尾，全部属"API 返回成功但事没做成"类，故都做成
+显式判据或前置闸门：
+
+- **`save_in_place` 前置闸门（B1）**：`doc_path(doc) == ''`（从未保存）时直接返回
+  `SAVE_AS_REQUIRED`，不再走到 `Save2`。此前在未命名件上调用会弹模态「另存为」
+  并把脚本挂死 20 分钟以上（关对话框不是解法，那个框不受 `WM_CLOSE/IDCANCEL`
+  控制、子控件枚举为 0）。
+- **公共 `save_as(doc, path, backup=True)`（B2）**：直连 COM 侧原本没有可靠的另存
+  能力（`doc.SaveAs3(path, 0, 2)` 恒返回 0、不写盘）。现统一走
+  `Extension.SaveAs(path, 0, 1(Silent), VT_DISPATCH None, errs, warns)`，errs/warns
+  用 `VT_BYREF|VT_I4`；非同文件覆盖保留 12-08 的原子重命名备份 / 失败回滚。
+  `forge_server._extension_save_as` 改为纯委托，两份实现合一。
+- **`_activate_doc_by_name` 回读校验（B3）**：新增 `_active_matches()`，每次
+  `ActivateDoc3/2` 之后回读 `ActiveDoc` 比对；候选序列 原名 → 裸名（剥「 - 图纸N」）
+  → 绝对路径 → **从 `FirstDocument` 链反查出的全路径**（本机只认全路径）。
+  不存在的名字诚实返回 `False`，不再"返回 True 但活动位没动"。
+- **`open_documents` 坏 dispatch 兜底（B4）**：集合里会混进不是文档对象的项，
+  对它就抛 `AttributeError: GetDocuments.GetBodies2`。现以"读得到标题"当健康判据，
+  发现坏项整份换成新增的 `_open_documents_via_chain()`（`FirstDocument`→`GetNext`，
+  guard 500）。`focus_doc` 吃这个函数，顺带变稳。
+- **`plane_on_curve` 返回 `helperSketch`（B7）**：那张放约束点的 3D 草图是基准面的
+  强依赖，删它会**级联删掉基准面 → 轮廓草图 → 扫描实体**。返回值与 `message`
+  都点名它，docstring 补第 5 条。
+- **文档订正（B6）**：`docs/SW2024-API-MAP.md` 开头加「⚠ 本机实测偏差」表，
+  标注 `InsertProtrusionSwept4` 本机只吃 11 参（无 `CircularProfile` 通道）、
+  `InsertMirrorFeature2` 任意 mark 组合恒 `None`、`CreateEllipse*` 不存在、
+  `CreateSpline` 自交静默返回 `None`、端面圆角半径必须 < 管半径、外观与参考几何
+  隐藏通道失效。
+
+验收：离线 stub 16 项 PASS（分支逻辑）；真机 `verify_fixes_1213.py` 9 项 PASS
+（B1 0.01s 秒回、B2 落盘/同源覆盖、B3 标题激活 0.25s + 不存在件 1.41s False）、
+`verify_b4b7_1213.py` 6 项 PASS（B4 与链式遍历一致、B7 `helperSketch=3D草图1`
+且在特征树里）。
+
+---
+
 ## [0.1.5] 续 · 2026-12-13（多图纸 `sw_dwg_sheet` / 局部放大 `sw_dwg_detail_view` / BOM 跨图纸）
 
 工程图底座一次补齐（core 包 45 → 47 个工具）：
