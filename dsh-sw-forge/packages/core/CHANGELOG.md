@@ -14,6 +14,34 @@
 
 ---
 
+## [0.1.5] 续 · 2026-12-13（自定义属性读写 `sw_doc_get_props` / `sw_doc_set_props`）
+
+新增两个工具，按读写拆开（避免单工具参数过载）：
+
+- `sw_doc_get_props`：`doc?` / `names?` / `model?`（`"self"|"drawing"`，后者取首个有效视图的
+  `ReferencedDocument`）/ `config?`（默认全局 `""`）/ `resolved?`（默认 true）/ `includeEmpty?`
+  （默认 false，过滤模板预置空键）。每项返回 `{name, type, value, resolved_value, isLink}`，
+  `isLink = (value != resolved_value) or value.startswith('"SW-')`（不依赖 `wasResolved`，
+  实测未求值时它也返 True）。数值属性会被 SW 规范化成 `"12.500000"`，故两边都能解析成
+  数字时按数值比，免得每个数值属性都被标成链接。
+- `sw_doc_set_props`：`props?`（str→30 文本、int→3 数字、float→5 双精度，`SW-…@…` 未包
+  双引号时自动补并回 `note`）/ `propsTyped?`（强类型入口）/ `delete?` / `config?` /
+  `overwrite?`（默认 true → `Add3` 的 `swCustomPropertyReplaceValue`）。逐条回执
+  `{name, action, ok, code, error?}`，`Add3`/`Delete2` 必须为 0 才算成功（1=值型或类型被拒，
+  2=已存在且 overwrite=0，均不抛异常）。
+
+读侧统一走 `Get6(name, False, VT_BYREF|VT_BSTR, VT_BYREF|VT_BSTR, VT_BYREF|VT_BOOL, VT_BYREF|VT_BOOL)`
+（动态绑定）；gen_py 早期绑定（`OpenDoc6` 返回的 doc）用 plain 六参拿元组，`_get_prop_6` 两种都兜。
+`Get5` 在本机两套绑定下都没有可用参组，不再尝试。
+
+公式求值的生死线是引号：裸 `SW-Mass@x.SLDPRT` 读回来还是表达式本身，带引号才求值成 `"0.187"`。
+
+**同时修掉一个一直存在的激活缺陷**：`focus_doc` 原来只用 `ActivateDoc3(cand, False, 0, VARIANT)`
+切活动位，本机 gen_py 早期绑定下这句必抛 `TypeError`，又被 `except` 吞掉 —— 结果"目标已在
+活动位时看起来正常，真需要切换时必然报 `ACTIVATE_FAILED`"。现抽出 `_activate_doc_by_name`，
+plain `ActivateDoc3/2(..., 0, 0)` 先试、VARIANT 兜底，实测 `零件26` / `零件36` / `紧箍咒.SLDPRT`
+互切均成功。
+
 ## [0.1.5] 续 · 2026-12-13（`_pick_by_ray` 支持 Mark 参数）
 
 分割线的面必须带 `Mark=1` 才选得上，而 `_pick_by_ray` 原先把 Mark 写死成 0。

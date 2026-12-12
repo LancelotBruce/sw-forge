@@ -534,6 +534,29 @@ def doc_path(doc) -> str:
         return ""
 
 
+def _activate_doc_by_name(sw, name: str) -> bool:
+    """把指定文档切到活动位，两种 COM 绑定都兜。
+
+    2026-12-13 实测（G24 卡点）：本机 gen_py 早期绑定下 ActivateDoc3/2 的 Errors 参数
+    必须是普通 int，传 VARIANT 直接 TypeError；动态绑定那边反过来只认 VARIANT byref。
+    旧实现只试 VARIANT，TypeError 又被裸 except 吞掉 —— 于是"需要真的切换时必然失败"，
+    只有目标本来就在活动位时才看起来正常。这里 plain 先试、VARIANT 兜底。
+    """
+    name = str(name)
+    for call in (
+        lambda: sw.ActivateDoc3(name, False, 0, 0),
+        lambda: sw.ActivateDoc2(name, False, 0),
+        lambda: sw.ActivateDoc3(name, False, 0, _byref_int(0)),
+        lambda: sw.ActivateDoc2(name, False, _byref_int(0)),
+    ):
+        try:
+            call()
+            return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
 def focus_doc(sw, name: str = ""):
     """按标题 / 全路径 / 文件名尾匹配定位文档，并把它激活（草图必须活动文档）。
 
@@ -571,13 +594,7 @@ def focus_doc(sw, name: str = ""):
             got = title
             for attempt in range(3):
                 for cand in candidates:
-                    try:
-                        sw.ActivateDoc3(cand, False, 0, _byref_int(0))
-                    except Exception:  # noqa: BLE001
-                        try:
-                            sw.ActivateDoc2(cand, False, _byref_int(0))
-                        except Exception:  # noqa: BLE001
-                            pass
+                    _activate_doc_by_name(sw, cand)
                     cur = active_doc_or_none(sw)
                     if cur is not None and same_document(cur, doc):
                         return cur
@@ -5250,3 +5267,163 @@ def drawing_create_section(drw, parent_view: str, line_mm, place_mm,
         "reverse": bool(reverse),
         "newViews": after,
     }
+
+
+# ---------------------------------------------------------------- 自定义属性
+# 2026-12-13 探针定案（work\probe_props_api*.py）：
+#   · Get6 的 ValOut/ResolvedValOut 必须是 VT_BYREF|VT_BSTR；传 VT_VARIANT 一律
+#     DISP_E_TYPEMISMATCH(-2147352571)。GetAll 正好相反，必须 VT_VARIANT|VT_BYREF。
+#   · 本机两种绑定并存：ActiveDoc/NewDocument 给的是动态包装（要四个 byref VARIANT），
+#     OpenDoc6 给的是 gen_py 早期绑定（要 plain ""，返回 5 元组）。读属性两种都得兜。
+#   · 带引号的 `"SW-Mass@x.SLDPRT"` 才会求值；裸表达式 ResolvedValOut 只是把表达式
+#     再抄一遍，wasResolved 还照返 True —— 判求值只能比 value != resolved。
+#   · Add3 返回 0=成功（含覆盖）/1=值型或类型不符/2=已存在且 overwrite=0 未覆盖，
+#     全程不抛异常；Delete2 返回 0=删掉/1=不存在。
+
+PROP_TYPE_TEXT = 30
+PROP_TYPE_NUMBER = 3
+PROP_TYPE_DOUBLE = 5
+PROP_TYPE_DATE = 64
+PROP_TYPE_YESNO = 11
+PROP_REPLACE = 1
+
+
+def _byref_variant():
+    import pythoncom
+    from win32com.client import VARIANT
+
+    return VARIANT(pythoncom.VT_BYREF | pythoncom.VT_VARIANT, None)
+
+
+def _byref_bstr():
+    import pythoncom
+    from win32com.client import VARIANT
+
+    return VARIANT(pythoncom.VT_BYREF | pythoncom.VT_BSTR, None)
+
+
+def _byref_bool():
+    import pythoncom
+    from win32com.client import VARIANT
+
+    return VARIANT(pythoncom.VT_BYREF | pythoncom.VT_BOOL, False)
+
+
+def custom_props_manager(doc, config: str = ""):
+    """取 CustomPropertyManager。config="" 是全局（自定义），给配置名就是配置特定。"""
+    return _value(doc.Extension, "CustomPropertyManager", str(config or ""))
+
+
+def custom_props_list(cpm) -> list[dict[str, Any]]:
+    """枚举全部属性 [{name, type, value}]。value 是**原始存储值**，永不求值。"""
+    try:
+        names, types, values = _byref_variant(), _byref_variant(), _byref_variant()
+        cpm.GetAll(names, types, values)
+    except Exception as exc:  # noqa: BLE001
+        raise SwError("PROP_READ_FAILED：枚举自定义属性失败（%s）" % exc) from exc
+    ns = list(names.value or ())
+    ts = list(types.value or ())
+    vs = list(values.value or ())
+    return [
+        {
+            "name": str(name),
+            "type": (ts[i] if i < len(ts) else None),
+            "value": ("" if i >= len(vs) or vs[i] is None else str(vs[i])),
+        }
+        for i, name in enumerate(ns)
+    ]
+
+
+def custom_prop_get(cpm, name: str, use_cached: bool = False) -> dict[str, Any]:
+    """读单条属性，同时拿原始值与求值结果。
+
+    返回 {code, found, value, resolved, wasResolved, linkTo}；code 为本机实测语义：
+    2=找到、1=没找到。wasResolved 不可靠（裸表达式也返 True），调用方不要拿它判求值。
+    """
+    name = str(name)
+    errors: list[str] = []
+
+    def _pack(code, val, res, was, link):
+        code_n = int(code) if isinstance(code, (int, bool)) else None
+        return {
+            "code": code_n,
+            "found": (code_n == 2) if code_n is not None else bool(val or res),
+            "value": "" if val is None else str(val),
+            "resolved": "" if res is None else str(res),
+            "wasResolved": bool(was),
+            "linkTo": bool(link),
+        }
+
+    try:  # ① 动态包装
+        val, res, was, link = _byref_bstr(), _byref_bstr(), _byref_bool(), _byref_bool()
+        code = cpm.Get6(name, bool(use_cached), val, res, was, link)
+        return _pack(code, val.value, res.value, was.value, link.value)
+    except Exception as exc:  # noqa: BLE001
+        errors.append("dynamic=%s: %s" % (type(exc).__name__, str(exc)[:80]))
+
+    try:  # ② gen_py 早期绑定
+        raw = cpm.Get6(name, bool(use_cached), "", "", False, False)
+        if isinstance(raw, (list, tuple)) and len(raw) >= 5:
+            return _pack(raw[0], raw[1], raw[2], raw[3], raw[4])
+        errors.append("early=返回不是 5 元组：%r" % (raw,))
+    except Exception as exc:  # noqa: BLE001
+        errors.append("early=%s: %s" % (type(exc).__name__, str(exc)[:80]))
+
+    raise SwError("PROP_READ_FAILED：读属性 %s 失败（%s）" % (name, "；".join(errors)))
+
+
+def custom_prop_add(cpm, name: str, value, ftype: int = PROP_TYPE_TEXT,
+                    overwrite: bool = True) -> int:
+    """写属性。返回 Add3 的原始码：0 成功 / 1 被拒 / 2 已存在未覆盖。"""
+    try:
+        code = cpm.Add3(str(name), int(ftype), value,
+                        PROP_REPLACE if overwrite else 0)
+    except Exception as exc:  # noqa: BLE001
+        raise SwError("PROP_WRITE_FAILED：写属性 %s 异常（%s: %s）"
+                      % (name, type(exc).__name__, str(exc)[:120])) from exc
+    return int(code) if isinstance(code, (int, bool)) else -1
+
+
+def custom_prop_delete(cpm, name: str) -> int:
+    """删属性。返回 Delete2 原始码：0 删掉 / 1 不存在。"""
+    try:
+        code = cpm.Delete2(str(name))
+    except Exception as exc:  # noqa: BLE001
+        raise SwError("PROP_DELETE_FAILED：删属性 %s 异常（%s: %s）"
+                      % (name, type(exc).__name__, str(exc)[:120])) from exc
+    return int(code) if isinstance(code, (int, bool)) else -1
+
+
+def drawing_referenced_model(drw) -> dict[str, Any]:
+    """工程图 → 第一个带参考模型的视图所指的零件/装配文档。
+
+    活动文档停在图纸上就能读模型属性，不用切窗口（2026-12-13 实测 31 条属性全部读到）。
+    """
+    kind = _doc_type(drw)
+    if kind != SW_DOC_DRAWING:
+        raise SwError("BAD_REQUEST：model=drawing 只能在工程图上用（当前是%s）"
+                      % DOC_TYPE_NAMES.get(kind, "未知"))
+    try:
+        view = _value(drw, "GetFirstView")
+    except Exception as exc:  # noqa: BLE001
+        raise SwError("PROP_READ_FAILED：工程图取不到视图链（%s）" % exc) from exc
+    guard = 0
+    while view is not None and guard < 200:
+        guard += 1
+        try:
+            name = str(_value(view, "Name") or "")
+        except Exception:  # noqa: BLE001
+            name = ""
+        if name and not name.startswith("图纸"):
+            try:
+                ref = view.ReferencedDocument
+            except Exception:  # noqa: BLE001
+                ref = None
+            if ref is not None:
+                return {"doc": ref, "view": name,
+                        "path": doc_path(ref), "title": doc_title(ref)}
+        try:
+            view = _value(view, "GetNextView")
+        except Exception:  # noqa: BLE001
+            break
+    raise SwError("NO_MODEL：图纸里没有带参考模型的视图")
