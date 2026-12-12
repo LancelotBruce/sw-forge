@@ -67,6 +67,19 @@ VIEWS = {
 # 默认四视图。顺序即排版顺序：先给"整体长什么样"，再给三个正交面。
 DEFAULT_VIEWS = ["iso", "front", "top", "right"]
 
+# 视图名只是**候选**，不是事实（2026-12-13 实测，环状件）：
+#   · `*Top` 出来是"看脸"方向，而且画面上下颠倒（卷云看着像挂在箍带下方）；
+#   · `*Front` 才是整圈俯视；
+#   · `*Isometric` 的成像与本件 bbox 不自洽（椭圆环被画成竖椭圆）。
+# 结论：ShowNamedView2 的返回成功不代表视角符合直觉。出图后必须用 bbox 主轴
+# 反推真实朝向，别把 label 当结论直接写给用户。所以返回体带 `viewNote`，
+# 每个 cell 带 `labelVerified=False`，由调用方决定要不要采信标签。
+VIEW_LABEL_NOTE = (
+    "视角标签是名义引入（swStandardViews_e），未按几何自检："
+    "本机实测 *Top 可能上下颠倒、*Isometric 可能与 bbox 不自洽；"
+    "以图中实际朝向为准，必要时改用 *Bottom/*Back 复核"
+)
+
 DEFAULT_SHOTS_DIR = r"D:\DSH-MODELING\work\shots"
 
 # 视角切换之后等多久再截。切换是异步排进 SW 的 UI 线程的，立刻截会截到
@@ -624,7 +637,9 @@ def look(doc, out_path: str = "", views=None, total_w: int = 1400, cols: int = 2
         "height": lay["height"],
         "cellWidth": lay["cellWidth"],
         "cellHeight": lay["cellHeight"],
-        "views": [{"view": c["view"], "label": c["label"], "fill": c["fill"]} for c in cells],
+        "views": [{"view": c["view"], "label": c["label"], "fill": c["fill"],
+                   "labelVerified": False} for c in cells],
+        "viewNote": VIEW_LABEL_NOTE,
         "facts": subtitle,
         "elapsedMs": int((time.time() - started) * 1000),
     }
