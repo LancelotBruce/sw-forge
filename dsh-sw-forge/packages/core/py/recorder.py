@@ -168,11 +168,13 @@ def _brief_step(step: dict) -> dict:
     op = str(step.get("op", "")).strip().lower()
     if op == "sketch":
         ents = step.get("entities") or []
+        cons = step.get("constraints") or []
         return {
             "op": "sketch",
             "on": str(step.get("on", "")),
             "n": len(ents),
             "shapes": sorted({str(e.get("type", "")) for e in ents if isinstance(e, dict)}),
+            "n_constraints": len(cons) if isinstance(cons, list) else 0,
         }
     return {
         "op": op,

@@ -61,6 +61,58 @@ export function makeSketchTool({ call }) {
             required: ['type'],
           },
         },
+        constraints: {
+          type: 'array',
+          description:
+            '几何关系（退出草图前施加）。a/b 为 entities 下标；' +
+            'tangent/concentric/collinear/parallel/perpendicular/equal 需要两个实体，' +
+            'horizontal/vertical/fix 只给 a。多段实体可用 {"index":i,"seg":j} 指定段。' +
+            '端点坐标相同会自动重合，无需显式声明。',
+          items: {
+            type: 'object',
+            properties: {
+              type: {
+                type: 'string',
+                enum: [
+                  'tangent', 'concentric', 'collinear', 'horizontal', 'vertical',
+                  'parallel', 'perpendicular', 'equal', 'fix',
+                ],
+              },
+              a: {
+                description: '第一个实体：整数下标，或 {"index":i,"seg":j}',
+                oneOf: [
+                  { type: 'integer', minimum: 0 },
+                  {
+                    type: 'object',
+                    properties: {
+                      index: { type: 'integer', minimum: 0 },
+                      seg: { type: 'integer', minimum: 0 },
+                    },
+                    required: ['index'],
+                    additionalProperties: false,
+                  },
+                ],
+              },
+              b: {
+                description: '第二个实体（horizontal/vertical/fix 省略）',
+                oneOf: [
+                  { type: 'integer', minimum: 0 },
+                  {
+                    type: 'object',
+                    properties: {
+                      index: { type: 'integer', minimum: 0 },
+                      seg: { type: 'integer', minimum: 0 },
+                    },
+                    required: ['index'],
+                    additionalProperties: false,
+                  },
+                ],
+              },
+            },
+            required: ['type', 'a'],
+            additionalProperties: false,
+          },
+        },
         doc: { type: 'string', description: '目标文档名或路径，留空用当前活动文档' },
       },
       additionalProperties: false,
@@ -80,6 +132,18 @@ export function makeSketchTool({ call }) {
           `面法向: (${d.face_normal.map((v) => Math.round(v * 100) / 100).join(', ')})`,
           `图元: ${JSON.stringify(d.entities)}`,
         ]
+        if (d.constraints) {
+          const c = d.constraints
+          lines.push(
+            `约束: 请求 ${c.requested} / 接受 ${c.applied} / 失败 ${c.failed}` +
+            (c.relationCount != null ? `，草图关系总数 ${c.relationCount}` : '')
+          )
+          for (const it of c.items || []) {
+            if (it.status !== 'accepted') {
+              lines.push(`  ✗ [${it.index}] ${it.type}: ${it.status} ${it.error || ''}`)
+            }
+          }
+        }
         return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)

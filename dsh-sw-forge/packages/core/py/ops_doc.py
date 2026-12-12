@@ -654,6 +654,7 @@ def sketch_face(args):
         point_mm=point,
         normal=normal,
         entities=args.get("entities") or [],
+        constraints=args.get("constraints") or None,
     )
 
 

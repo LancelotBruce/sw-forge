@@ -53,6 +53,48 @@ const ENTITY = {
   additionalProperties: false,
 }
 
+// 实体引用：整数下标（默认第 0 段），或 {index, seg} 指定 rectangle/polyline 的某一段。
+const ENTITY_REF = {
+  oneOf: [
+    { type: 'integer', minimum: 0 },
+    {
+      type: 'object',
+      properties: {
+        index: { type: 'integer', minimum: 0, description: 'entities 下标' },
+        seg: { type: 'integer', minimum: 0, description: '该实体内的段序号（rectangle=0..3，polyline=0..N-1），默认 0' },
+      },
+      required: ['index'],
+      additionalProperties: false,
+    },
+  ],
+}
+
+const CONSTRAINT = {
+  type: 'object',
+  description:
+    '草图几何关系（退出草图前施加）。a/b 为 entities 下标；' +
+    'tangent/concentric/collinear/parallel/perpendicular/equal 需要两个实体，' +
+    'horizontal/vertical/fix 只给 a。端点重合在坐标完全相同时由 SW 自动推断，无需显式声明。',
+  properties: {
+    type: {
+      type: 'string',
+      enum: [
+        'tangent', 'concentric', 'collinear', 'horizontal', 'vertical',
+        'parallel', 'perpendicular', 'equal', 'fix',
+      ],
+      description:
+        'tangent=相切（直线-圆弧/圆弧-圆弧）；concentric=同心（两圆/弧）；' +
+        'collinear=共线；horizontal/vertical=水平/竖直；parallel/perpendicular=平行/垂直；' +
+        'equal=等半径/等长；fix=固定（仅用于明确锚点，勿批量伪造完全定义）。' +
+        '对称/中点/端点重合暂不支持（端点坐标相同会自动重合）。',
+    },
+    a: ENTITY_REF,
+    b: ENTITY_REF,
+  },
+  required: ['type', 'a'],
+  additionalProperties: false,
+}
+
 const STEP = {
   type: 'object',
   properties: {
@@ -73,6 +115,13 @@ const STEP = {
       type: 'array',
       items: ENTITY,
       description: 'sketch 专用：草图图元列表，至少一个。',
+    },
+    constraints: {
+      type: 'array',
+      items: CONSTRAINT,
+      description:
+        'sketch 专用：几何关系列表（相切/同心/共线/水平等），在退出草图前施加。' +
+        'a/b 用 entities 下标引用；约束失败不会中断草图，但会在返回的 constraints 里列出。',
     },
     sketch: {
       type: 'string',
@@ -132,6 +181,17 @@ export function makeBuildTool({ call }) {
         const lines = [`${d.doc}：建了 ${d.created.length} 个特征（${d.duration_ms} ms）`]
         const created = d.created.map((c) => `${c.step}. ${c.name ?? c.type ?? '?'}`)
         lines.push(...created)
+        for (const c of d.created || []) {
+          const con = c && c.constraints
+          if (con && con.failed) {
+            lines.push(`⚠ 草图 ${c.name || ''}：${con.failed} 条几何约束未生效（请求 ${con.requested}）`)
+            for (const it of con.items || []) {
+              if (it.status !== 'accepted') {
+                lines.push(`  ✗ [${it.index}] ${it.type}: ${it.status} ${it.error || ''}`)
+              }
+            }
+          }
+        }
         const tail = verifyBlock(d)
         if (tail) lines.push(tail)
         return { text: lines.join('\n') }

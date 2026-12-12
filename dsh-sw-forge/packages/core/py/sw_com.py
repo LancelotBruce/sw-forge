@@ -1655,20 +1655,35 @@ def _project_entities(entities: list[dict[str, Any]], on: str) -> list[dict[str,
     return out
 
 
-def _draw_entities(sm, entities: list[dict[str, Any]]) -> dict[str, int]:
+def _draw_entities(sm, entities: list[dict[str, Any]]):
+    """画草图实体。
+
+    返回 (counts, entity_segments)：
+      counts           各类型计数（旧契约）；
+      entity_segments  与 entities 等长的列表，每项是该逻辑实体创建出的
+                       草图段 COM 对象列表（rectangle=4、polyline=N，其余=1；
+                       point 是草图点对象，不是 SKETCHSEGMENT）。
+    约束（constraints）按 entities 下标引用，所以必须保留段对象。
+    """
     counts: dict[str, int] = {}
+    entity_segments: list[list[Any]] = []
     if not entities:
         raise SwError("BAD_REQUEST：sketch 步骤至少要有一个 entities")
     for raw in entities:
         if not isinstance(raw, dict):
             raise SwError(f"BAD_REQUEST：entities 里每一项都必须是对象，收到 {raw!r}")
         kind = str(raw.get("type", "")).strip().lower()
+        segs: list[Any] = []
         if kind == "line":
             a, b = _point(raw.get("from")), _point(raw.get("to"))
-            sm.CreateLine(*a, *b)
+            seg = sm.CreateLine(*a, *b)
+            if seg is not None:
+                segs.append(seg)
         elif kind == "centerline":
             a, b = _point(raw.get("from")), _point(raw.get("to"))
-            sm.CreateCenterLine(*a, *b)
+            seg = sm.CreateCenterLine(*a, *b)
+            if seg is not None:
+                segs.append(seg)
         elif kind == "rectangle":
             # 四条 line 画同一个矩形。实测：top/right/front 三面都稳定建出
             # 草图并能拉伸。注意：CreateCornerRectangle 直接调用（绕过 sketch()
@@ -1677,7 +1692,9 @@ def _draw_entities(sm, entities: list[dict[str, Any]]) -> dict[str, int]:
             a, b = _point(raw.get("corner")), _point(raw.get("opposite"))
             for p, q in ((a, (b[0], a[1], a[2])), ((b[0], a[1], a[2]), b),
                         (b, (a[0], b[1], b[2])), ((a[0], b[1], b[2]), a)):
-                sm.CreateLine(*p, *q)
+                seg = sm.CreateLine(*p, *q)
+                if seg is not None:
+                    segs.append(seg)
         elif kind == "circle":
             cx, cy, cz = _point(raw.get("center"))
             if raw.get("diameter") is not None:
@@ -1688,11 +1705,15 @@ def _draw_entities(sm, entities: list[dict[str, Any]]) -> dict[str, int]:
                 raise SwError("BAD_REQUEST：circle 需要 diameter 或 radius")
             if radius_mm <= 0:
                 raise SwError("BAD_REQUEST：圆的直径/半径必须大于 0")
-            sm.CreateCircle(cx, cy, cz, cx + radius_mm * MM, cy, cz)
+            seg = sm.CreateCircle(cx, cy, cz, cx + radius_mm * MM, cy, cz)
+            if seg is not None:
+                segs.append(seg)
         elif kind == "arc":
             a, b = _point(raw.get("from")), _point(raw.get("to"))
             through = _point(raw.get("through"))
-            sm.Create3PointArc(*a, *b, *through)
+            seg = sm.Create3PointArc(*a, *b, *through)
+            if seg is not None:
+                segs.append(seg)
         elif kind == "polyline":
             points = raw.get("points") or []
             if len(points) < 2:
@@ -1701,18 +1722,176 @@ def _draw_entities(sm, entities: list[dict[str, Any]]) -> dict[str, int]:
             if raw.get("closed", True):
                 pts.append(pts[0])
             for i in range(len(pts) - 1):
-                sm.CreateLine(*pts[i], *pts[i + 1])
+                seg = sm.CreateLine(*pts[i], *pts[i + 1])
+                if seg is not None:
+                    segs.append(seg)
         elif kind == "point":
             # 异型孔靠草图点定位（不是圆），所以这里必须支持单独的点
             p = raw.get("point") or raw.get("from") or raw.get("center")
-            sm.CreatePoint(*_point(p))
+            seg = sm.CreatePoint(*_point(p))
+            if seg is not None:
+                segs.append(seg)
         else:
             raise SwError(
                 f"BAD_REQUEST：不支持的实体类型 {kind!r}"
                 "（可用 line/centerline/rectangle/circle/arc/polyline/point）"
             )
         counts[kind] = counts.get(kind, 0) + 1
-    return counts
+        entity_segments.append(segs)
+    return counts, entity_segments
+
+
+# 草图几何关系：用户友好名 -> SW 约束字符串。
+# 真机验证（SW2024 SP0.1，2026-12-12，临时件不保存）：
+#   horizontal=4 / tangent=6 / concentric=10 / collinear=27；
+#   选择必须是段对象 Select2(append,0)，且 SelectionCount 符合预期。
+# 注意官方拼写是 sgCOLINEAR（一个 L），写成 sgCOLLINEAR 会被静默忽略。
+# 端点重合（coincident）在端点坐标完全相同时由 SW 自动推断，无需显式加；
+# 近重合端点的点级选择（SKETCHPOINT）暂未封装，需要时再补。
+CONSTRAINT_TOKENS: dict[str, str] = {
+    "tangent": "sgTANGENT",
+    "concentric": "sgCONCENTRIC",
+    "collinear": "sgCOLINEAR",
+    "horizontal": "sgHORIZONTAL",
+    "vertical": "sgVERTICAL",
+    "parallel": "sgPARALLEL",
+    "perpendicular": "sgPERPENDICULAR",
+    "equal": "sgEQUAL",
+    "symmetric": "sgSYMMETRIC",
+    "midpoint": "sgATMIDDLE",
+    "fix": "sgFIXED",
+}
+# 只作用于单个段的约束（不需要 b）。
+_SINGLE_SEGMENT_CONSTRAINTS = {"horizontal", "vertical", "fix"}
+
+
+def _resolve_constraint_segment(entity_segments, ref, what: str):
+    """把约束里的 a/b 引用解析成一个草图段 COM 对象。
+
+    ref 支持：
+      整数 i                -> 第 i 个逻辑实体的第 0 段；
+      {"index": i, "seg": j} -> 第 i 个逻辑实体的第 j 段（rectangle/polyline）。
+    """
+    if isinstance(ref, dict):
+        idx = int(ref.get("index", -1))
+        sub = int(ref.get("seg", 0))
+    else:
+        idx, sub = int(ref), 0
+    if idx < 0 or idx >= len(entity_segments):
+        raise SwError(f"BAD_REQUEST：约束 {what} 引用了不存在的实体下标 {idx}")
+    segs = entity_segments[idx]
+    if not segs:
+        raise SwError(f"BAD_REQUEST：约束 {what} 的实体 {idx} 没有可选段（point 不支持段级约束）")
+    if sub < 0 or sub >= len(segs):
+        raise SwError(
+            f"BAD_REQUEST：约束 {what} 的实体 {idx} 只有 {len(segs)} 段，"
+            f"seg={sub} 越界"
+        )
+    return segs[sub]
+
+
+def _select_sketch_segment(seg, append: bool) -> bool:
+    """选中一个草图段；Select2 优先，失败退 Select4（空 callout dispatch）。"""
+    try:
+        if bool(seg.Select2(append, 0)):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return bool(seg.Select4(append, VARIANT(pythoncom.VT_DISPATCH, None)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _sketch_relation_types(sk) -> list[int]:
+    """回读当前草图全部几何关系的类型号（GetRelationType 是属性，不是方法）。"""
+    try:
+        rm = sk.RelationManager
+        rels = list(rm.GetRelations(0) or [])
+    except Exception:  # noqa: BLE001
+        return []
+    types: list[int] = []
+    for r in rels:
+        try:
+            v = getattr(r, "GetRelationType", None)
+            types.append(int(v() if callable(v) else v))
+        except Exception:  # noqa: BLE001
+            continue
+    return types
+
+
+def _apply_sketch_constraints(doc, sm, entity_segments, constraints) -> dict[str, Any]:
+    """在草图编辑态内逐条加几何关系。
+
+    SW 的 SketchAddConstraints 无返回值、对"已满足/非法名"不抛异常，所以：
+      - 调用前校验约束名与实体下标（非法直接 BAD_REQUEST，不进 SW）；
+      - 每条记录 selected / 关系类型增量 / 错误；
+      - 不因为单条约束失败而中断整张草图（几何仍可拉伸），但失败必须在回包里可见。
+    """
+    if not constraints:
+        return {"requested": 0, "applied": 0, "failed": 0, "items": [],
+                "relationCount": None, "constrainedStatus": None}
+    if not isinstance(constraints, list):
+        raise SwError("BAD_REQUEST：constraints 必须是数组")
+    sk = _value(sm, "ActiveSketch")
+    before_types = _sketch_relation_types(sk) if sk is not None else []
+    items: list[dict[str, Any]] = []
+    applied = 0
+    failed = 0
+    for i, c in enumerate(constraints):
+        if not isinstance(c, dict):
+            raise SwError(f"BAD_REQUEST：constraints[{i}] 必须是对象")
+        ctype = str(c.get("type", "")).strip().lower()
+        token = CONSTRAINT_TOKENS.get(ctype)
+        if token is None:
+            raise SwError(
+                f"BAD_REQUEST：不支持的约束类型 {ctype!r}；"
+                f"可用 {sorted(CONSTRAINT_TOKENS)}"
+            )
+        try:
+            seg_a = _resolve_constraint_segment(entity_segments, c.get("a"), f"constraints[{i}].a")
+        except SwError:
+            raise
+        seg_b = None
+        if ctype not in _SINGLE_SEGMENT_CONSTRAINTS:
+            if c.get("b") is None:
+                raise SwError(f"BAD_REQUEST：{ctype} 约束需要 b（第二个实体）")
+            seg_b = _resolve_constraint_segment(entity_segments, c.get("b"), f"constraints[{i}].b")
+        doc.ClearSelection2(True)
+        ok_a = _select_sketch_segment(seg_a, False)
+        ok_b = True
+        if seg_b is not None:
+            ok_b = _select_sketch_segment(seg_b, True)
+        if not (ok_a and ok_b):
+            failed += 1
+            items.append({"index": i, "type": ctype, "token": token,
+                          "status": "select_failed", "selected": [ok_a, ok_b]})
+            continue
+        try:
+            doc.SketchAddConstraints(token)
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            items.append({"index": i, "type": ctype, "token": token,
+                          "status": "error", "error": f"{type(exc).__name__}: {exc}"})
+            continue
+        # SW 对"本就满足"的约束不新增关系，这不算失败；只记录是否有新增类型。
+        after_types = _sketch_relation_types(sk) if sk is not None else []
+        new_types = [t for t in after_types if t not in before_types]
+        before_types = after_types
+        applied += 1
+        items.append({"index": i, "type": ctype, "token": token,
+                      "status": "accepted", "newRelationTypes": new_types})
+    relation_count = len(before_types)
+    constrained_status = None
+    if sk is not None:
+        try:
+            v = getattr(sk, "GetConstrainedStatus", None)
+            constrained_status = int(v() if callable(v) else v)
+        except Exception:  # noqa: BLE001
+            constrained_status = None
+    return {"requested": len(constraints), "applied": applied, "failed": failed,
+            "items": items, "relationCount": relation_count,
+            "constrainedStatus": constrained_status}
 
 
 def ref_plane(doc, on: str = "front", distance_mm: float = 50.0, flip: bool = False) -> dict[str, Any]:
@@ -1903,8 +2082,13 @@ def plane_on_curve(doc, curve: str = "", point_mm=None, reverse: bool = False) -
     }
 
 
-def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """在基准面上画草图并退出草图（退出后草图是选中态，直接可以拉伸）。"""
+def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
+           constraints: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """在基准面上画草图并退出草图（退出后草图是选中态，直接可以拉伸）。
+
+    constraints 可选，在退出草图前加几何关系（相切/同心/共线等），
+    格式见 _apply_sketch_constraints。
+    """
     _require_part(doc, "草图")
     plane_name, plane_feat = _pick_plane(doc, on)
     # 方向 A：两道校验是纯计算，必须在 InsertSketch 之前跑完——一旦进草图再抛错，
@@ -1934,7 +2118,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None)
     except Exception:  # noqa: BLE001
         mat16 = None
     try:
-        counts = _draw_entities(sm, projected)
+        counts, entity_segments = _draw_entities(sm, projected)
     except SwError:
         try:
             _value(sm, "InsertSketch", True)  # 退出，别把 SW 留在草图里
@@ -1948,6 +2132,24 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None)
         except Exception:  # noqa: BLE001
             pass
         raise
+    constraints_result = None
+    if constraints:
+        try:
+            constraints_result = _apply_sketch_constraints(
+                doc, sm, entity_segments, constraints)
+        except SwError:
+            # 约束参数非法：退出并回滚半成品草图，与画实体失败同处理
+            try:
+                _value(sm, "InsertSketch", True)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                junk = _value(doc.Extension, "GetLastFeatureAdded")
+                if junk is not None:
+                    rollback(doc, [str(_value(junk, "Name"))])
+            except Exception:  # noqa: BLE001
+                pass
+            raise
     _value(sm, "InsertSketch", True)
     # 退出后直接问"最后加的特征是谁"，不再做前后树差集
     # （螺旋线在场时一次 tree_items 实测 40–300 s）
@@ -1966,6 +2168,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None)
         "name": new_sketch,
         "entities": counts,
         "segments": sum(counts.values()),
+        "constraints": constraints_result,
     }
     if mat16:
         # transform 是草图坐标系（16 double，m 单位）——螺旋线靠它算起点，
@@ -2085,11 +2288,11 @@ def _model_to_sketch_local(mat16, pts_mm):
     return out
 
 
-def sketch_on_face(doc, point_mm=None, normal=None, entities=None):
+def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=None):
     """在实体面上画草图并退出（2.1 面上草图）。
 
     流程：找面 → 选中 → InsertSketch(True) → 读 ModelToSketchTransform →
-    模型坐标投影成草图局部坐标 → _draw_entities 画 → 退出。
+    模型坐标投影成草图局部坐标 → _draw_entities 画 → 加约束 → 退出。
     """
     _require_part(doc, "面上草图")
     found, err = _sketch_face_core(doc, point_mm, normal)
@@ -2128,7 +2331,7 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None):
                 item["points"] = _model_to_sketch_local(
                     mat16, [[float(v) for v in p][:3] + [0.0] * (3 - len(p)) for p in item["points"]])
             projected.append(item)
-        counts = _draw_entities(sm, projected)
+        counts, entity_segments = _draw_entities(sm, projected)
     except SwError:
         try:
             _value(sm, "InsertSketch", True)  # 退出，别把 SW 留在草图里
@@ -2144,6 +2347,26 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None):
         if leftover:
             rollback(doc, leftover)
         raise
+    constraints_result = None
+    if constraints:
+        try:
+            constraints_result = _apply_sketch_constraints(
+                doc, sm, entity_segments, constraints)
+        except SwError:
+            try:
+                _value(sm, "InsertSketch", True)
+            except Exception:  # noqa: BLE001
+                pass
+            leftover = []
+            try:
+                junk = _value(doc.Extension, "GetLastFeatureAdded")
+                if junk is not None:
+                    leftover = [str(_value(junk, "Name"))]
+            except Exception:  # noqa: BLE001
+                leftover = []
+            if leftover:
+                rollback(doc, leftover)
+            raise
     _value(sm, "InsertSketch", True)
     # 同 sketch()：退出后直接问最后特征，不做树差集（固态件在场时一次读树 ~200 s）
     new_sketch = ""
@@ -2162,6 +2385,7 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None):
         "name": new_sketch,
         "entities": counts,
         "segments": sum(counts.values()),
+        "constraints": constraints_result,
     }
 
 
@@ -2578,7 +2802,8 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                   file=sys.stderr, flush=True)
             if op == "sketch":
                 created.append(sketch(doc, on=str(step.get("on", "front")),
-                                      entities=step.get("entities") or []))
+                                      entities=step.get("entities") or [],
+                                      constraints=step.get("constraints") or None))
             elif op in ("extrude", "cut"):
                 created.append(extrude(
                     doc,
@@ -3194,7 +3419,7 @@ def hole(doc, points, diameter_mm, end="through_all", depth_mm=None) -> dict[str
         raise SwError("BAD_REQUEST：blind 孔需要 depth_mm")
     sm = doc.SketchManager
     sm.InsertSketch(True)
-    counts = _draw_entities(sm, [
+    _draw_entities(sm, [
         {"type": "circle", "center": list(points[0]), "diameter": float(diameter_mm)}
     ])
     sm.InsertSketch(True)
