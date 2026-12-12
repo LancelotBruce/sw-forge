@@ -517,6 +517,80 @@ def load_ops():
     return ops, sources
 
 
+# ------------------------------------------------------------ 派发（唯一实现）
+
+def run_op(ops, op, args):
+    """派发一个 op，返回结构化 reply（不带 id，由调用方补）。
+
+    2026-12-13 从主循环里抽出来：MCP 半边（forge_mcp.py）要复用同一套守卫、
+    错误映射、录制与归属簿，否则两边行为一漂，"桥里能跑、MCP 里不能跑"这种
+    鬼故事就会重演。**任何守卫/记账逻辑只许改在这里。**
+    """
+    args = args or {}
+    handler = ops.get(op)
+
+    if handler is None:
+        return {"ok": False, "code": "UNKNOWN_OP",
+                "message": "没有这个操作：%s（可用：%s）" % (op, ", ".join(sorted(ops)))}
+
+    # 文档预算守卫：放在派发之前，无条件执行。循环中的 agent 不会
+    # 主动调检查工具，所以不能做成"等人来调"的 op。force=true 单次豁免。
+    # 必须在 try 里：守卫的 SwError 也要转成结构化错误回包，
+    # 否则进程直接被炸穿（真机实测过）。
+    started = time.perf_counter()
+    try:
+        if op in ("new", "open", "mesh_import"):
+            # 总数硬顶：放在 force 豁免之前，force=true 也不豁免——
+            # force 是单次豁免，不是无限配额（失控循环实测：probe 循环
+            # 带 force 反复建文档，两档全被绕过）。这条无条件生效。
+            census = _doc_census(_sw(args))
+            total_limit = _env_budget("total")
+            if census["total"] >= total_limit:
+                raise sw_com.SwError(
+                    "DOC_BUDGET_TOTAL：打开的文档已有 %d 个（上限 %d），"
+                    "force=true 也不能越过总数硬顶。先关掉不用的文档。"
+                    % (census["total"], total_limit)
+                )
+            if not bool(args.get("force", False)) and op == "new":
+                _guard_new(args)
+        reply = {"ok": True, "data": handler(args)}
+    except sw_com.SwError as exc:
+        # SwError 的消息自带 "CODE：说明" 前缀，拆开透传
+        text = str(exc)
+        code, _, message = text.partition("：")
+        reply = {"ok": False, "code": code or "SW_ERROR", "message": message or text}
+    except Exception as exc:  # noqa: BLE001
+        log(traceback.format_exc())
+        reply = {"ok": False, "code": "PY_ERROR",
+                 "message": "%s: %s" % (type(exc).__name__, exc)}
+
+    LAST_OP["op"] = op
+    LAST_OP["duration_ms"] = int((time.perf_counter() - started) * 1000)
+
+    # 录制：一个 op 一条（build 另外展开成 N 条 step），在派发点无条件记。
+    # 放在守卫之后：被预算拦下的请求也要留痕——"为什么被拦"本身就是复盘材料。
+    record_event(op, args, reply, started)
+
+    # 连续新建计数：new 成功 +1；open / save 成功复位（打开原模型改
+    # 正是要引导的路径，open 一次不该罚下一次 new）。被拒的 new
+    # 不计数——拒绝本身就是拦截在工作。
+    if reply.get("ok"):
+        if op == "new":
+            REPEAT_NEW_SEQ["count"] += 1
+        elif op in ("open", "save"):
+            REPEAT_NEW_SEQ["count"] = 0
+        # 归属簿：本桥弄出来的文档才允许后续自动关闭。
+        # save 之后路径变了，重新登记一次（键从 untitled: 迁到路径）。
+        if op in ("new", "open", "save", "build", "mesh_import"):
+            try:
+                doc = sw_com.active_doc(sw_com.connect())
+                if doc is not None:
+                    _own_add(doc, op)
+            except Exception:  # noqa: BLE001
+                pass
+    return reply
+
+
 # ------------------------------------------------------------ 主循环
 
 def main():
@@ -553,69 +627,10 @@ def main():
             log("收到的不是 JSON: %s" % exc)
             continue
 
-        req_id = req.get("id")
         op = req.get("op")
         args = req.get("args") or {}
-        handler = ops.get(op)
-
-        if handler is None:
-            reply = {"id": req_id, "ok": False, "code": "UNKNOWN_OP",
-                     "message": "没有这个操作：%s（可用：%s）" % (op, ", ".join(sorted(ops)))}
-        else:
-            # 文档预算守卫：放在派发之前，无条件执行。循环中的 agent 不会
-            # 主动调检查工具，所以不能做成"等人来调"的 op。force=true 单次豁免。
-            # 必须在 try 里：守卫的 SwError 也要转成结构化错误回包，
-            # 否则进程直接被炸穿（真机实测过）。
-            started = time.perf_counter()
-            try:
-                if op in ("new", "open", "mesh_import"):
-                    # 总数硬顶：放在 force 豁免之前，force=true 也不豁免——
-                    # force 是单次豁免，不是无限配额（失控循环实测：probe 循环
-                    # 带 force 反复建文档，两档全被绕过）。这条无条件生效。
-                    census = _doc_census(_sw(args))
-                    total_limit = _env_budget("total")
-                    if census["total"] >= total_limit:
-                        raise sw_com.SwError(
-                            "DOC_BUDGET_TOTAL：打开的文档已有 %d 个（上限 %d），"
-                            "force=true 也不能越过总数硬顶。先关掉不用的文档。"
-                            % (census["total"], total_limit)
-                        )
-                    if not bool(args.get("force", False)) and op == "new":
-                        _guard_new(args)
-                reply = {"id": req_id, "ok": True, "data": handler(args)}
-            except sw_com.SwError as exc:
-                # SwError 的消息自带 "CODE：说明" 前缀，拆开透传
-                text = str(exc)
-                code, _, message = text.partition("：")
-                reply = {"id": req_id, "ok": False, "code": code or "SW_ERROR", "message": message or text}
-            except Exception as exc:  # noqa: BLE001
-                log(traceback.format_exc())
-                reply = {"id": req_id, "ok": False, "code": "PY_ERROR",
-                         "message": "%s: %s" % (type(exc).__name__, exc)}
-            LAST_OP["op"] = op
-            LAST_OP["duration_ms"] = int((time.perf_counter() - started) * 1000)
-
-            # 录制：一个 op 一条（build 另外展开成 N 条 step），在派发点无条件记。
-            # 放在守卫之后：被预算拦下的请求也要留痕——"为什么被拦"本身就是复盘材料。
-            record_event(op, args, reply, started)
-
-            # 连续新建计数：new 成功 +1；open / save 成功复位（打开原模型改
-            # 正是要引导的路径，open 一次不该罚下一次 new）。被拒的 new
-            # 不计数——拒绝本身就是拦截在工作。
-            if reply.get("ok"):
-                if op == "new":
-                    REPEAT_NEW_SEQ["count"] += 1
-                elif op in ("open", "save"):
-                    REPEAT_NEW_SEQ["count"] = 0
-                # 归属簿：本桥弄出来的文档才允许后续自动关闭。
-                # save 之后路径变了，重新登记一次（键从 untitled: 迁到路径）。
-                if op in ("new", "open", "save", "build", "mesh_import"):
-                    try:
-                        doc = sw_com.active_doc(sw_com.connect())
-                        if doc is not None:
-                            _own_add(doc, op)
-                    except Exception:  # noqa: BLE001
-                        pass
+        reply = run_op(ops, op, args)
+        reply = dict({"id": req.get("id")}, **reply)
 
         sys.stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
         sys.stdout.flush()
