@@ -113,6 +113,61 @@ export function makeSketchTool({ call }) {
             additionalProperties: false,
           },
         },
+        dimensions: {
+          type: 'array',
+          description:
+            '驱动尺寸（退出草图前施加）。radius/diameter/length 只给 a；' +
+            'horizontal/vertical/distance/angle 给 a+b。value 为目标值（mm，角度为度），' +
+            '省略只建不改；text 为文字落点 [x,y] mm，省略自动。',
+          items: {
+            type: 'object',
+            properties: {
+              type: {
+                type: 'string',
+                enum: ['radius', 'diameter', 'length', 'horizontal', 'vertical', 'distance', 'angle'],
+              },
+              a: {
+                description: '第一个实体：整数下标，或 {"index":i,"seg":j}',
+                oneOf: [
+                  { type: 'integer', minimum: 0 },
+                  {
+                    type: 'object',
+                    properties: {
+                      index: { type: 'integer', minimum: 0 },
+                      seg: { type: 'integer', minimum: 0 },
+                    },
+                    required: ['index'],
+                    additionalProperties: false,
+                  },
+                ],
+              },
+              b: {
+                description: '第二个实体（radius/diameter/length 省略）',
+                oneOf: [
+                  { type: 'integer', minimum: 0 },
+                  {
+                    type: 'object',
+                    properties: {
+                      index: { type: 'integer', minimum: 0 },
+                      seg: { type: 'integer', minimum: 0 },
+                    },
+                    required: ['index'],
+                    additionalProperties: false,
+                  },
+                ],
+              },
+              value: { type: 'number', description: '目标值：mm（角度为度）' },
+              text: {
+                type: 'array',
+                items: { type: 'number' },
+                minItems: 2,
+                maxItems: 2,
+              },
+            },
+            required: ['type', 'a'],
+            additionalProperties: false,
+          },
+        },
         doc: { type: 'string', description: '目标文档名或路径，留空用当前活动文档' },
       },
       additionalProperties: false,
@@ -140,6 +195,18 @@ export function makeSketchTool({ call }) {
           )
           for (const it of c.items || []) {
             if (it.status !== 'accepted') {
+              lines.push(`  ✗ [${it.index}] ${it.type}: ${it.status} ${it.error || ''}`)
+            }
+          }
+        }
+        if (d.dimensions) {
+          const dm = d.dimensions
+          lines.push(`尺寸: 请求 ${dm.requested} / 建成 ${dm.created} / 失败 ${dm.failed}`)
+          for (const it of dm.items || []) {
+            if (it.status === 'created') {
+              const val = it.unit === 'deg' ? `${it.after}°` : `${it.after} mm`
+              lines.push(`  ✓ [${it.index}] ${it.type} ${it.name || ''} = ${val}`)
+            } else {
               lines.push(`  ✗ [${it.index}] ${it.type}: ${it.status} ${it.error || ''}`)
             }
           }

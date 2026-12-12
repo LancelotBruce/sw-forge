@@ -21,6 +21,7 @@ import json
 import math
 import os
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -1894,6 +1895,256 @@ def _apply_sketch_constraints(doc, sm, entity_segments, constraints) -> dict[str
             "constrainedStatus": constrained_status}
 
 
+# ---------------------------------------------------------------------------
+# 草图驱动尺寸（dimension）——2026-12-12 真机消融结论（临时件零件60/61）：
+#   * 直接 AddRadialDimension2 / AddHorizontalDimension2 / AddDimension2 会弹
+#     模态「修改」尺寸值框（#32770 标题“修改”），COM 调用阻塞到人工确认，
+#     表现为“死锁”。根因是用户偏好 swInputDimValOnCreate(=10) 默认开。
+#   * 建尺寸前 SetUserPreferenceToggle(10, False) 后，三个方法均 0.05~0.09s
+#     返回 DisplayDimension；SetSystemValue3(米/弧度, 1, None) rc=0 可驱动，
+#     退出草图 EditRebuild3 后回读一致（半径10→12、水平距20→25、角度45°）。
+#   * 角度 SystemValue 是弧度；线性/半径是米。
+# 与几何约束（constraints）的区别：约束只定关系，尺寸定数值；两者可叠加，
+# 但同一自由度不要既 fix 又给驱动尺寸（会过定义）。
+# ---------------------------------------------------------------------------
+
+# kind -> (COM 方法, 是否需要第二个实体, 值单位)
+DIMENSION_KINDS: dict[str, tuple[str, bool, str]] = {
+    "radius": ("AddRadialDimension2", False, "mm"),
+    "diameter": ("AddDiameterDimension2", False, "mm"),
+    "length": ("AddDimension2", False, "mm"),
+    "horizontal": ("AddHorizontalDimension2", True, "mm"),
+    "vertical": ("AddVerticalDimension2", True, "mm"),
+    "distance": ("AddDimension2", True, "mm"),
+    "angle": ("AddDimension2", True, "deg"),
+}
+_DIM_INPUT_TOGGLE = 10  # swUserPreferenceToggle_e.swInputDimValOnCreate
+
+
+def _dim_read_value(dim, unit: str) -> float | None:
+    """读尺寸当前值：线性/半径返回 mm，角度返回度。"""
+    try:
+        v = float(dim.SystemValue)
+    except Exception:  # noqa: BLE001
+        return None
+    if unit == "deg":
+        return round(math.degrees(v), 4)
+    return round(v / MM, 4)
+
+
+def _dim_default_text_mm(kind: str, a_pts, b_pts) -> list[float]:
+    """没给 text 时按实体包围盒给一个不压图元的标注落点（仅影响显示位置）。"""
+    pts = list(a_pts) + list(b_pts or [])
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    cx = (min(xs) + max(xs)) / 2.0
+    cy = (min(ys) + max(ys)) / 2.0
+    if kind == "horizontal":
+        return [round(cx, 3), round(min(ys) - 12.0, 3)]
+    if kind == "vertical":
+        return [round(max(xs) + 12.0, 3), round(cy, 3)]
+    if kind in ("radius", "diameter"):
+        return [round(cx + 14.0, 3), round(cy + 14.0, 3)]
+    if kind == "angle":
+        # 找两线共顶点，沿两射线夹角平分线放标注，决定标锐角还是钝角。
+        vertex = None
+        for p in a_pts:
+            for q in b_pts or []:
+                if abs(p[0] - q[0]) < 1e-2 and abs(p[1] - q[1]) < 1e-2:
+                    vertex = p
+                    break
+            if vertex:
+                break
+        if vertex:
+            def _other(pts):
+                if abs(pts[0][0] - vertex[0]) < 1e-2 and abs(pts[0][1] - vertex[1]) < 1e-2:
+                    return pts[1]
+                return pts[0]
+            d1 = _other(a_pts)
+            d2 = _other(b_pts)
+            u1 = (d1[0] - vertex[0], d1[1] - vertex[1])
+            u2 = (d2[0] - vertex[0], d2[1] - vertex[1])
+            n1 = math.hypot(*u1) or 1.0
+            n2 = math.hypot(*u2) or 1.0
+            bx = u1[0] / n1 + u2[0] / n2
+            by = u1[1] / n1 + u2[1] / n2
+            bn = math.hypot(bx, by)
+            if bn > 1e-6:
+                return [round(vertex[0] + bx / bn * 15.0, 3),
+                        round(vertex[1] + by / bn * 15.0, 3)]
+    return [round(cx + 10.0, 3), round(cy + 10.0, 3)]
+
+
+def _apply_sketch_dimensions(doc, entity_segments, dimensions) -> dict[str, Any]:
+    """在草图编辑态内逐条建驱动尺寸并可选改值。
+
+    与约束一致：非法类型/越界下标在碰 SW 前直接 BAD_REQUEST；单条失败不中断
+    整张草图，但在 items 里可见。建尺寸期间临时关闭“创建时输入值”模态框，
+    结束（含异常）恢复原偏好。
+    """
+    if not dimensions:
+        return {"requested": 0, "created": 0, "failed": 0, "items": []}
+    if not isinstance(dimensions, list):
+        raise SwError("BAD_REQUEST：dimensions 必须是数组")
+
+    parsed: list[dict[str, Any]] = []
+    for i, d in enumerate(dimensions):
+        if not isinstance(d, dict):
+            raise SwError(f"BAD_REQUEST：dimensions[{i}] 必须是对象")
+        kind = str(d.get("type", "")).strip().lower()
+        if kind not in DIMENSION_KINDS:
+            raise SwError(
+                f"BAD_REQUEST：不支持的尺寸类型 {kind!r}；"
+                f"可用 {sorted(DIMENSION_KINDS)}"
+            )
+        method, need_b, unit = DIMENSION_KINDS[kind]
+        seg_a = _resolve_constraint_segment(entity_segments, d.get("a"),
+                                            f"dimensions[{i}].a")
+        seg_b = None
+        if need_b:
+            if d.get("b") is None:
+                raise SwError(f"BAD_REQUEST：{kind} 尺寸需要 b（第二个实体）")
+            seg_b = _resolve_constraint_segment(entity_segments, d.get("b"),
+                                               f"dimensions[{i}].b")
+        value = d.get("value", None)
+        if value is not None:
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                raise SwError(f"BAD_REQUEST：dimensions[{i}].value 必须是数字")
+        text = d.get("text", None)
+        if text is not None:
+            if not (isinstance(text, (list, tuple)) and len(text) == 2
+                    and all(isinstance(v, (int, float)) for v in text)):
+                raise SwError(f"BAD_REQUEST：dimensions[{i}].text 必须是 [x,y]（mm）")
+            text = [float(text[0]), float(text[1])]
+        parsed.append({"i": i, "kind": kind, "method": method, "unit": unit,
+                       "seg_a": seg_a, "seg_b": seg_b, "value": value, "text": text})
+
+    # 关“创建尺寸时输入值”模态框。注意偏好开关在 ISldWorks 应用对象上，
+    # 不是 IModelDoc2（在 doc 上调会静默失败，2026-12-12 零件62 实测）。
+    app = None
+    try:
+        app = _value(doc, "Application")
+    except Exception:  # noqa: BLE001
+        app = None
+    if app is None:
+        try:
+            import win32com.client as _w32
+            app = _w32.GetActiveObject(PROGID)
+        except Exception:  # noqa: BLE001
+            app = None
+    old_toggle = None
+    if app is not None:
+        try:
+            old_toggle = app.GetUserPreferenceToggle(_DIM_INPUT_TOGGLE)
+            app.SetUserPreferenceToggle(_DIM_INPUT_TOGGLE, False)
+        except Exception:  # noqa: BLE001
+            old_toggle = None
+
+    # 兜底：即便开关没生效，也在标注期间自动确认“修改”模态框，避免 COM 阻塞。
+    stop_guard = threading.Event()
+
+    def _modify_guard():
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        WM_COMMAND = 0x0111
+        IDOK = 1
+
+        def _enum(hwnd, _lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            buf = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(hwnd, buf, 64)
+            if buf.value == "#32770":
+                title = ctypes.create_unicode_buffer(256)
+                user32.GetWindowTextW(hwnd, title, 256)
+                if title.value == "修改":
+                    user32.PostMessageW(hwnd, WM_COMMAND, IDOK, 0)
+            return True
+
+        proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        while not stop_guard.wait(0.2):
+            try:
+                user32.EnumWindows(proc(_enum), 0)
+            except Exception:  # noqa: BLE001
+                pass
+
+    guard = threading.Thread(target=_modify_guard, daemon=True)
+    guard.start()
+
+    items: list[dict[str, Any]] = []
+    created = 0
+    failed = 0
+    try:
+        for p in parsed:
+            i = p["i"]
+            kind = p["kind"]
+            try:
+                a_pts = _seg_endpoints_mm(p["seg_a"])
+                b_pts = _seg_endpoints_mm(p["seg_b"]) if p["seg_b"] is not None else None
+                if p["text"] is not None:
+                    tx, ty = p["text"]
+                else:
+                    tx, ty = _dim_default_text_mm(kind, a_pts, b_pts)
+
+                doc.ClearSelection2(True)
+                ok_a = _select_sketch_segment(p["seg_a"], False)
+                ok_b = True
+                if p["seg_b"] is not None:
+                    ok_b = _select_sketch_segment(p["seg_b"], True)
+                if not (ok_a and ok_b):
+                    failed += 1
+                    items.append({"index": i, "type": kind, "status": "select_failed",
+                                  "selected": [ok_a, ok_b]})
+                    continue
+
+                dd = _value(doc, p["method"], tx * MM, ty * MM, 0.0)
+                if dd is None:
+                    failed += 1
+                    items.append({"index": i, "type": kind, "status": "no_dimension"})
+                    continue
+                dim = _value(dd, "GetDimension2", 0)
+                before = _dim_read_value(dim, p["unit"])
+                set_rc = None
+                after = before
+                if p["value"] is not None and dim is not None:
+                    new_value = math.radians(p["value"]) if p["unit"] == "deg" \
+                        else p["value"] * MM
+                    try:
+                        set_rc = int(_value(dim, "SetSystemValue3", new_value, 1, None))
+                    except Exception as exc:  # noqa: BLE001
+                        set_rc = f"error:{type(exc).__name__}"
+                    after = _dim_read_value(dim, p["unit"])
+                name = None
+                try:
+                    name = str(dim.FullName)
+                except Exception:  # noqa: BLE001
+                    pass
+                created += 1
+                items.append({
+                    "index": i, "type": kind, "method": p["method"], "name": name,
+                    "status": "created", "unit": p["unit"],
+                    "before": before, "requested": p["value"], "after": after,
+                    "setValueReturn": set_rc,
+                })
+            except Exception as exc:  # noqa: BLE001
+                failed += 1
+                items.append({"index": i, "type": kind, "status": "error",
+                              "error": f"{type(exc).__name__}: {exc}"})
+    finally:
+        stop_guard.set()
+        if app is not None and old_toggle is not None:
+            try:
+                app.SetUserPreferenceToggle(_DIM_INPUT_TOGGLE, old_toggle)
+            except Exception:  # noqa: BLE001
+                pass
+
+    return {"requested": len(parsed), "created": created, "failed": failed,
+            "items": items}
+
+
 def ref_plane(doc, on: str = "front", distance_mm: float = 50.0, flip: bool = False) -> dict[str, Any]:
     """在标准基准面上偏移出一个平行新基准面。
 
@@ -2083,11 +2334,14 @@ def plane_on_curve(doc, curve: str = "", point_mm=None, reverse: bool = False) -
 
 
 def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
-           constraints: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+           constraints: list[dict[str, Any]] | None = None,
+           dimensions: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """在基准面上画草图并退出草图（退出后草图是选中态，直接可以拉伸）。
 
     constraints 可选，在退出草图前加几何关系（相切/同心/共线等），
     格式见 _apply_sketch_constraints。
+    dimensions 可选，在退出草图前加驱动尺寸（半径/直径/长度/水平/竖直/
+    距离/角度），格式见 _apply_sketch_dimensions。
     """
     _require_part(doc, "草图")
     plane_name, plane_feat = _pick_plane(doc, on)
@@ -2150,6 +2404,23 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
             except Exception:  # noqa: BLE001
                 pass
             raise
+    dimensions_result = None
+    if dimensions:
+        try:
+            dimensions_result = _apply_sketch_dimensions(doc, entity_segments, dimensions)
+        except SwError:
+            # 尺寸参数非法：退出并回滚半成品草图，与约束失败同处理
+            try:
+                _value(sm, "InsertSketch", True)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                junk = _value(doc.Extension, "GetLastFeatureAdded")
+                if junk is not None:
+                    rollback(doc, [str(_value(junk, "Name"))])
+            except Exception:  # noqa: BLE001
+                pass
+            raise
     _value(sm, "InsertSketch", True)
     # 退出后直接问"最后加的特征是谁"，不再做前后树差集
     # （螺旋线在场时一次 tree_items 实测 40–300 s）
@@ -2169,6 +2440,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
         "entities": counts,
         "segments": sum(counts.values()),
         "constraints": constraints_result,
+        "dimensions": dimensions_result,
     }
     if mat16:
         # transform 是草图坐标系（16 double，m 单位）——螺旋线靠它算起点，
@@ -2288,7 +2560,8 @@ def _model_to_sketch_local(mat16, pts_mm):
     return out
 
 
-def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=None):
+def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=None,
+                    dimensions=None):
     """在实体面上画草图并退出（2.1 面上草图）。
 
     流程：找面 → 选中 → InsertSketch(True) → 读 ModelToSketchTransform →
@@ -2367,6 +2640,25 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
             if leftover:
                 rollback(doc, leftover)
             raise
+    dimensions_result = None
+    if dimensions:
+        try:
+            dimensions_result = _apply_sketch_dimensions(doc, entity_segments, dimensions)
+        except SwError:
+            try:
+                _value(sm, "InsertSketch", True)
+            except Exception:  # noqa: BLE001
+                pass
+            leftover = []
+            try:
+                junk = _value(doc.Extension, "GetLastFeatureAdded")
+                if junk is not None:
+                    leftover = [str(_value(junk, "Name"))]
+            except Exception:  # noqa: BLE001
+                leftover = []
+            if leftover:
+                rollback(doc, leftover)
+            raise
     _value(sm, "InsertSketch", True)
     # 同 sketch()：退出后直接问最后特征，不做树差集（固态件在场时一次读树 ~200 s）
     new_sketch = ""
@@ -2386,6 +2678,7 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
         "entities": counts,
         "segments": sum(counts.values()),
         "constraints": constraints_result,
+        "dimensions": dimensions_result,
     }
 
 
@@ -2803,7 +3096,8 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
             if op == "sketch":
                 created.append(sketch(doc, on=str(step.get("on", "front")),
                                       entities=step.get("entities") or [],
-                                      constraints=step.get("constraints") or None))
+                                      constraints=step.get("constraints") or None,
+                                      dimensions=step.get("dimensions") or None))
             elif op in ("extrude", "cut"):
                 created.append(extrude(
                     doc,

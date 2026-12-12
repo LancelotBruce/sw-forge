@@ -95,6 +95,36 @@ const CONSTRAINT = {
   additionalProperties: false,
 }
 
+const DIMENSION = {
+  type: 'object',
+  description:
+    '草图驱动尺寸（退出草图前施加）。radius/diameter/length 只给 a；' +
+    'horizontal/vertical/distance/angle 给 a+b。value 为目标值（线性/半径 mm，' +
+    '角度为度），省略则只创建尺寸不改值；text 为文字落点 [x,y] mm，省略自动。' +
+    '注意：同一自由度不要既 fix 又给驱动尺寸，会过定义。',
+  properties: {
+    type: {
+      type: 'string',
+      enum: ['radius', 'diameter', 'length', 'horizontal', 'vertical', 'distance', 'angle'],
+      description:
+        'radius=半径（圆/弧）；diameter=直径；length=单段长度；' +
+        'horizontal/vertical=两实体水平/竖直间距；distance=对齐/垂直距离；angle=两线夹角。',
+    },
+    a: ENTITY_REF,
+    b: ENTITY_REF,
+    value: { type: 'number', description: '目标值：mm（角度为度）。省略=只建不改。' },
+    text: {
+      type: 'array',
+      items: { type: 'number' },
+      minItems: 2,
+      maxItems: 2,
+      description: '尺寸文字位置 [x,y] mm（草图坐标），省略自动摆放。',
+    },
+  },
+  required: ['type', 'a'],
+  additionalProperties: false,
+}
+
 const STEP = {
   type: 'object',
   properties: {
@@ -122,6 +152,13 @@ const STEP = {
       description:
         'sketch 专用：几何关系列表（相切/同心/共线/水平等），在退出草图前施加。' +
         'a/b 用 entities 下标引用；约束失败不会中断草图，但会在返回的 constraints 里列出。',
+    },
+    dimensions: {
+      type: 'array',
+      items: DIMENSION,
+      description:
+        'sketch 专用：驱动尺寸列表（半径/直径/长度/水平/竖直/距离/角度），退出草图前施加。' +
+        'a/b 用 entities 下标引用；单条失败不中断草图，在返回的 dimensions 里列出。',
     },
     sketch: {
       type: 'string',
@@ -187,6 +224,15 @@ export function makeBuildTool({ call }) {
             lines.push(`⚠ 草图 ${c.name || ''}：${con.failed} 条几何约束未生效（请求 ${con.requested}）`)
             for (const it of con.items || []) {
               if (it.status !== 'accepted') {
+                lines.push(`  ✗ [${it.index}] ${it.type}: ${it.status} ${it.error || ''}`)
+              }
+            }
+          }
+          const dim = c && c.dimensions
+          if (dim && dim.failed) {
+            lines.push(`⚠ 草图 ${c.name || ''}：${dim.failed} 条尺寸未建成（请求 ${dim.requested}）`)
+            for (const it of dim.items || []) {
+              if (it.status !== 'created') {
                 lines.push(`  ✗ [${it.index}] ${it.type}: ${it.status} ${it.error || ''}`)
               }
             }
