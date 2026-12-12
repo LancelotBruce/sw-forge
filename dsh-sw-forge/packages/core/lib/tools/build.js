@@ -34,9 +34,9 @@ const ENTITY = {
       enum: ['line', 'centerline', 'rectangle', 'circle', 'arc', 'polyline', 'point'],
       description:
         'line/centerline 用 from/to 两点式，或 from+length+angle_deg 极坐标式；' +
-        'rectangle 用 corner/opposite；' +
-        'circle 用 center + diameter（或 radius）；arc 用 from/to/through；' +
-        'polyline 用 points；point 用 point（异型孔的定位点靠它）。',
+        'rectangle 用 corner/opposite（两角点）、center+corner（中心矩形）或 points 三点（三点矩形，可旋转）；' +
+        'circle 用 center+diameter/radius、center+through（圆周点）或 points 三点（三点圆）；' +
+        'arc 用 from/to/through；polyline 用 points；point 用 point（异型孔的定位点靠它）。',
     },
     from: POINT,
     to: POINT,
@@ -54,7 +54,11 @@ const ENTITY = {
     opposite: POINT,
     center: POINT,
     point: POINT,
-    points: { type: 'array', items: POINT, description: 'polyline 的折点，按顺序。' },
+    points: {
+      type: 'array',
+      items: POINT,
+      description: 'polyline 折点（按顺序）；circle 三点圆给 3 点；rectangle 三点矩形给 3 点（前两点为边，第三点定宽）。',
+    },
     closed: { type: 'boolean', description: 'polyline 是否自动闭合，默认 true。' },
     diameter: { type: 'number', description: '圆直径，mm。' },
     radius: { type: 'number', description: '圆半径，mm（与 diameter 二选一）。' },

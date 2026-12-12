@@ -1483,6 +1483,106 @@ def _point(p) -> tuple[float, float, float]:
     return vals[0] * MM, vals[1] * MM, vals[2] * MM
 
 
+def _xy(p) -> tuple[float, float, float]:
+    """点转 mm 三元组（不乘 MM），供离线几何解算。"""
+    if not isinstance(p, (list, tuple)) or len(p) < 2:
+        raise SwError(f"BAD_REQUEST：点要写成 [x, y] 或 [x, y, z]（mm），收到 {p!r}")
+    vals = [float(v) for v in p] + [0.0] * (3 - len(p))
+    return vals[0], vals[1], vals[2]
+
+
+def _circumcircle_mm(p1, p2, p3) -> tuple[float, float, float]:
+    """三点外接圆，返回 (cx, cy, r)（mm）。三点共线抛 BAD_REQUEST。"""
+    x1, y1, _ = _xy(p1)
+    x2, y2, _ = _xy(p2)
+    x3, y3, _ = _xy(p3)
+    d = 2.0 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
+    if abs(d) < 1e-9:
+        raise SwError("BAD_REQUEST：三点共线，无法确定圆（三点圆要求三点不共线）")
+    s1 = x1 * x1 + y1 * y1
+    s2 = x2 * x2 + y2 * y2
+    s3 = x3 * x3 + y3 * y3
+    cx = (s1 * (y2 - y3) + s2 * (y3 - y1) + s3 * (y1 - y2)) / d
+    cy = (s1 * (x3 - x2) + s2 * (x1 - x3) + s3 * (x2 - x1)) / d
+    r = math.hypot(x1 - cx, y1 - cy)
+    if not math.isfinite(r) or r <= 1e-9:
+        raise SwError("BAD_REQUEST：三点圆半径非法（点可能重合）")
+    return cx, cy, r
+
+
+def _rect_corners_center_mm(center, corner) -> list[tuple[float, float, float]]:
+    """中心矩形：center 为中心、corner 为一个顶点（轴对齐），返回 4 角点（逆时针）。"""
+    cx, cy, cz = _xy(center)
+    kx, ky, _ = _xy(corner)
+    hx, hy = abs(kx - cx), abs(ky - cy)
+    if hx <= 1e-9 or hy <= 1e-9:
+        raise SwError("BAD_REQUEST：中心矩形的角点不能与中心重合（宽/高为 0）")
+    return [
+        (cx - hx, cy - hy, cz),
+        (cx + hx, cy - hy, cz),
+        (cx + hx, cy + hy, cz),
+        (cx - hx, cy + hy, cz),
+    ]
+
+
+def _rect_corners_3pt_mm(p1, p2, p3) -> list[tuple[float, float, float]]:
+    """三点角矩形：p1→p2 为一条边，p3 只决定垂直宽度（投影到边法向）。
+
+    与 SW「3 点矩形」一致：第三点不必是角点，其在边法向上的投影距离才是宽度。
+    返回 p1,p2,p2+w·n,p1+w·n（逆时针/顺时针由 p3 所在侧决定）。
+    """
+    x1, y1, z1 = _xy(p1)
+    x2, y2, _ = _xy(p2)
+    x3, y3, _ = _xy(p3)
+    ux, uy = x2 - x1, y2 - y1
+    length = math.hypot(ux, uy)
+    if length <= 1e-9:
+        raise SwError("BAD_REQUEST：三点矩形前两点重合，边长为 0")
+    nx, ny = -uy / length, ux / length
+    w = (x3 - x1) * nx + (y3 - y1) * ny
+    if abs(w) <= 1e-9:
+        raise SwError("BAD_REQUEST：三点矩形第三点落在边线上，宽度为 0")
+    wx, wy = w * nx, w * ny
+    return [
+        (x1, y1, z1),
+        (x2, y2, z1),
+        (x2 + wx, y2 + wy, z1),
+        (x1 + wx, y1 + wy, z1),
+    ]
+
+
+def _rectangle_corners_mm(raw: dict[str, Any]) -> list[tuple[float, float, float]]:
+    """统一矩形入参，返回 4 个角点（mm，草图局部系）。
+
+    三种画法：
+      1) corner + opposite：两角点轴对齐（旧契约）；
+      2) center + corner：中心矩形（轴对齐）；
+      3) points=[p1,p2,p3]：三点角矩形（可旋转）。
+    """
+    pts = raw.get("points")
+    if pts is not None:
+        if not isinstance(pts, (list, tuple)) or len(pts) != 3:
+            raise SwError("BAD_REQUEST：三点矩形需要 points 恰好 3 个点")
+        return _rect_corners_3pt_mm(pts[0], pts[1], pts[2])
+    if raw.get("center") is not None and raw.get("corner") is not None:
+        return _rect_corners_center_mm(raw["center"], raw["corner"])
+    if raw.get("corner") is not None and raw.get("opposite") is not None:
+        a = _xy(raw["corner"])
+        b = _xy(raw["opposite"])
+        if abs(b[0] - a[0]) <= 1e-9 or abs(b[1] - a[1]) <= 1e-9:
+            raise SwError("BAD_REQUEST：矩形两角点不能共线（宽或高为 0）")
+        return [
+            (a[0], a[1], a[2]),
+            (b[0], a[1], a[2]),
+            (b[0], b[1], b[2]),
+            (a[0], b[1], b[2]),
+        ]
+    raise SwError(
+        "BAD_REQUEST：rectangle 需要 corner+opposite、center+corner，"
+        "或 points 三个点"
+    )
+
+
 # 方向 A（退化轮廓与离面坐标防护）：只在明确命中 front/top/right 关键字时启用，
 # 基准面1/螺旋线轮廓面等自定义面沿用旧口径，不猜朝向。
 _PLANE_DROP_AXIS = {"front": 2, "top": 1, "right": 0}       # 被丢弃的模型轴索引 (x,y,z)
@@ -1553,16 +1653,51 @@ def _check_degenerate(item: dict[str, Any], mode: str) -> None:
         )
 
     if kind == "rectangle":
-        pts = pts2("corner", "opposite")
-        if len(pts) == 2 and (abs(pts[0][0] - pts[1][0]) < eps
-                              or abs(pts[0][1] - pts[1][1]) < eps):
-            fail(pts)
+        if isinstance(item.get("points"), (list, tuple)) and len(item["points"]) == 3:
+            p = item["points"]
+            try:
+                x1, y1 = float(p[0][0]), float(p[0][1])
+                x2, y2 = float(p[1][0]), float(p[1][1])
+                x3, y3 = float(p[2][0]), float(p[2][1])
+                ux, uy = x2 - x1, y2 - y1
+                L = math.hypot(ux, uy)
+                w = abs((x3 - x1) * (-uy / L) + (y3 - y1) * (ux / L)) if L > eps else 0.0
+                if L <= eps or w <= eps:
+                    fail([[x1, y1], [x2, y2], [x3, y3]])
+            except (TypeError, ValueError, IndexError):
+                fail([])
+        elif item.get("center") is not None and item.get("corner") is not None:
+            c, k = item["center"], item["corner"]
+            if abs(float(k[0]) - float(c[0])) < eps or abs(float(k[1]) - float(c[1])) < eps:
+                fail([[float(c[0]), float(c[1])], [float(k[0]), float(k[1])]])
+        else:
+            pts = pts2("corner", "opposite")
+            if len(pts) == 2 and (abs(pts[0][0] - pts[1][0]) < eps
+                                  or abs(pts[0][1] - pts[1][1]) < eps):
+                fail(pts)
     elif kind == "circle":
-        pts = pts2("center")
-        r, d = item.get("radius"), item.get("diameter")
-        radius = float(r) if r is not None else (float(d) / 2.0 if d is not None else None)
-        if radius is None or radius <= eps:
-            fail(pts)
+        if isinstance(item.get("points"), (list, tuple)) and len(item["points"]) == 3:
+            p = item["points"]
+            try:
+                x1, y1 = float(p[0][0]), float(p[0][1])
+                x2, y2 = float(p[1][0]), float(p[1][1])
+                x3, y3 = float(p[2][0]), float(p[2][1])
+                area2 = abs((x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1))
+                if area2 <= eps:
+                    fail([[x1, y1], [x2, y2], [x3, y3]])
+            except (TypeError, ValueError, IndexError):
+                fail([])
+        elif item.get("through") is not None and item.get("center") is not None:
+            c, t = item["center"], item["through"]
+            if math.hypot(float(t[0]) - float(c[0]),
+                          float(t[1]) - float(c[1])) <= eps:
+                fail([[float(c[0]), float(c[1])], [float(t[0]), float(t[1])]])
+        else:
+            pts = pts2("center")
+            r, d = item.get("radius"), item.get("diameter")
+            radius = float(r) if r is not None else (float(d) / 2.0 if d is not None else None)
+            if radius is None or radius <= eps:
+                fail(pts)
     elif kind in ("line", "centerline"):
         pts = pts2("from", "to")
         if len(pts) == 2 and math.dist(pts[0], pts[1]) < eps:
@@ -1730,27 +1865,44 @@ def _draw_entities(sm, entities: list[dict[str, Any]]):
             if seg is not None:
                 segs.append(seg)
         elif kind == "rectangle":
-            # 四条 line 画同一个矩形。实测：top/right/front 三面都稳定建出
-            # 草图并能拉伸。注意：CreateCornerRectangle 直接调用（绕过 sketch()
-            # 的流程）在个别状态下能进特征树，但经 sketch() 的 corner 画法会
-            # 静默失败（草图无封闭轮廓），所以这里固定用 line 画法。
-            a, b = _point(raw.get("corner")), _point(raw.get("opposite"))
-            for p, q in ((a, (b[0], a[1], a[2])), ((b[0], a[1], a[2]), b),
-                        (b, (a[0], b[1], b[2])), ((a[0], b[1], b[2]), a)):
+            # 统一拆成 4 条 line：corner+opposite / center+corner / 三点矩形。
+            # 历史教训：CreateCornerRectangle 直接调用在个别状态下能进特征树，
+            # 但经 sketch() 的 corner 画法会静默失败（草图无封闭轮廓），故固定 line。
+            corners = _rectangle_corners_mm(raw)
+            for i in range(4):
+                p = _point(corners[i])
+                q = _point(corners[(i + 1) % 4])
                 seg = sm.CreateLine(*p, *q)
                 if seg is not None:
                     segs.append(seg)
         elif kind == "circle":
-            cx, cy, cz = _point(raw.get("center"))
-            if raw.get("diameter") is not None:
-                radius_mm = float(raw["diameter"]) / 2.0
-            elif raw.get("radius") is not None:
-                radius_mm = float(raw["radius"])
+            if raw.get("points") is not None:
+                pts = raw["points"]
+                if not isinstance(pts, (list, tuple)) or len(pts) != 3:
+                    raise SwError("BAD_REQUEST：三点圆需要 points 恰好 3 个点")
+                cx_mm, cy_mm, r_mm = _circumcircle_mm(pts[0], pts[1], pts[2])
+                cz_mm = _xy(pts[0])[2]
+            elif raw.get("center") is not None and raw.get("through") is not None:
+                cx_mm, cy_mm, cz_mm = _xy(raw["center"])
+                tx, ty, _ = _xy(raw["through"])
+                r_mm = math.hypot(tx - cx_mm, ty - cy_mm)
+                if r_mm <= 1e-9:
+                    raise SwError("BAD_REQUEST：圆心与圆周点重合，半径为 0")
             else:
-                raise SwError("BAD_REQUEST：circle 需要 diameter 或 radius")
-            if radius_mm <= 0:
-                raise SwError("BAD_REQUEST：圆的直径/半径必须大于 0")
-            seg = sm.CreateCircle(cx, cy, cz, cx + radius_mm * MM, cy, cz)
+                if raw.get("diameter") is not None:
+                    r_mm = float(raw["diameter"]) / 2.0
+                elif raw.get("radius") is not None:
+                    r_mm = float(raw["radius"])
+                else:
+                    raise SwError(
+                        "BAD_REQUEST：circle 需要 radius/diameter、"
+                        "center+through，或 points 三个点"
+                    )
+                if r_mm <= 0:
+                    raise SwError("BAD_REQUEST：圆的直径/半径必须大于 0")
+                cx_mm, cy_mm, cz_mm = _xy(raw["center"])
+            cx, cy, cz = cx_mm * MM, cy_mm * MM, cz_mm * MM
+            seg = sm.CreateCircle(cx, cy, cz, cx + r_mm * MM, cy, cz)
             if seg is not None:
                 segs.append(seg)
         elif kind == "arc":

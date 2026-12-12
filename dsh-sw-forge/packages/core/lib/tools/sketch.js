@@ -63,7 +63,7 @@ export function makeSketchTool({ call }) {
               points: {
                 type: 'array',
                 items: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
-                description: 'polyline 折点，按顺序',
+                description: 'polyline 折点（按顺序）；circle 三点圆给 3 点；rectangle 三点矩形给 3 点（前两点为边，第三点定宽）',
               },
               closed: { type: 'boolean', description: 'polyline 是否自动闭合，默认 true' },
             },
