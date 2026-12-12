@@ -22,7 +22,8 @@ function where(d) {
   const at = d.useAnchorPoint
     ? `锚点 ${d.anchor}`
     : `坐标 ${d.atMm?.[0]},${d.atMm?.[1]} mm`
-  return `${d.drawing} / 视图 ${d.view} / ${d.bomTypeName} / ${at}`
+  const sheet = d.sheet ? `图纸 ${d.sheet} / ` : ''
+  return `${d.drawing} / ${sheet}视图 ${d.view} / ${d.bomTypeName} / ${at}`
 }
 
 export function makeBomTools({ call }) {
@@ -41,6 +42,10 @@ export function makeBomTools({ call }) {
           view: {
             type: 'string',
             description: '把表挂到哪个视图（视图名）。省略 = 图纸里第一个模型视图。',
+          },
+          sheet: {
+            type: 'string',
+            description: '插到哪张图纸（名字，如「图纸2」）。省略 = 当前图纸；会给这张图纸先 ActivateSheet。',
           },
           bomType: {
             type: 'string',
@@ -91,6 +96,7 @@ export function makeBomTools({ call }) {
           if (d.balloons) {
             lines.push(`  零件序号：${d.balloons.count} 个（${(d.balloons.texts ?? []).join(', ')}）`)
           }
+          if (d.anchorNote) lines.push(`  注意：${d.anchorNote}`)
           lines.push('表头在最后一行（GB 版式），数据行按序号正序可用 sw_dwg_read_bom 读取。')
           return { text: lines.join('\n') }
         } catch (error) {
@@ -104,7 +110,8 @@ export function makeBomTools({ call }) {
       description:
         '读工程图里已有的 BOM 表，返回 headers / rows / items。'
         + '走特征树枚举，所以不依赖插表时的返回对象：关掉工程图再打开也照样读得到。'
-        + '会自动判断表头在顶行还是底行（GB 模板在底行），并把数据行按序号正序排好。',
+        + '会自动判断表头在顶行还是底行（GB 模板在底行），并把数据行按序号正序排好。'
+        + '每张表都带 sheet 字段（靠表注解的 Owner 认图纸）；传 sheet 就只返回那张图纸上的表。',
       parameters: {
         type: 'object',
         properties: {
@@ -112,6 +119,10 @@ export function makeBomTools({ call }) {
           feature: {
             type: 'string',
             description: '只读某张表（特征名，如「材料明细表1」，支持部分匹配）。省略 = 读全部。',
+          },
+          sheet: {
+            type: 'string',
+            description: '只读哪张图纸上的表（如「图纸2」）。省略 = 全部图纸的表都读。',
           },
         },
         additionalProperties: false,
@@ -122,11 +133,12 @@ export function makeBomTools({ call }) {
         try {
           const d = await call('dwg_read_bom', args, exec)
           const tables = d.tables ?? []
-          const lines = [`${d.drawing}：${tables.length} 张明细表`]
+          const scope = d.sheetFilter ? `图纸 ${d.sheetFilter}` : '全部图纸'
+          const lines = [`${d.drawing}：${scope} 共 ${tables.length} 张明细表`]
           for (const t of tables) {
             const at = t.positionMm ? ` @(${t.positionMm[0]},${t.positionMm[1]})` : ''
             lines.push(
-              `  ${t.featureName}：${(t.items ?? []).length} 行数据 × ${t.columnCount} 列`
+              `  ${t.featureName}（${t.sheet ?? '?'}）：${(t.items ?? []).length} 行数据 × ${t.columnCount} 列`
                 + `，表头在${t.headerRow === 'top' ? '顶行' : '底行'}${at}`,
             )
             for (const it of t.items ?? []) {
@@ -137,6 +149,9 @@ export function makeBomTools({ call }) {
               }
               lines.push(`    ${parts.join('  ')}`)
             }
+          }
+          if ((d.skipped ?? []).length > 0) {
+            lines.push(`  已按 sheet 过滤掉 ${d.skipped.length} 张别的图纸的表`)
           }
           return { text: lines.join('\n') }
         } catch (error) {

@@ -182,6 +182,58 @@ def _table_position(tbl):
         return None
 
 
+def _sheet_names(drw):
+    try:
+        return [str(x) for x in (sw_com._value(drw, "GetSheetNames") or [])]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _current_sheet(drw):
+    """当前图纸名。两种绑定都兜（GetCurrentSheet 时而属性时而方法）。"""
+    for getter in (lambda: sw_com._value(drw, "GetCurrentSheet"),
+                   lambda: drw.GetCurrentSheet()):
+        try:
+            sh = getter()
+        except Exception:  # noqa: BLE001
+            continue
+        if sh is None:
+            continue
+        for attr in ("GetName", "Name"):
+            try:
+                return str(sw_com._value(sh, attr))
+            except Exception:  # noqa: BLE001
+                continue
+    return None
+
+
+def _table_sheet(tbl):
+    """BOM 表属于哪张图纸。
+
+    探针结论（2026-12-13）：DrSheet 子树里没有 BomFeat、ISheet.GetBomTable 是死对象、
+    IView.GetTableAnnotations 也不含 BOM —— 唯一可靠的归属是
+    `ITableAnnotation.GetAnnotation().Owner`，OwnerType=1 时它就是 ISheet。
+    """
+    try:
+        ann = sw_com._value(tbl, "GetAnnotation")
+        owner = sw_com._value(ann, "Owner")
+        if owner is None:
+            return None
+        return str(sw_com._value(owner, "GetName"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _activate_sheet(drw, wanted):
+    names = _sheet_names(drw)
+    if wanted not in names:
+        raise sw_com.SwError(
+            "NO_SHEET：没有图纸 %r（现有：%s）。先用 sw_dwg_sheet(action=\"list\") 看图纸名。"
+            % (wanted, "、".join(names) or "（读不到）"))
+    drw.ActivateSheet(wanted)
+    return names
+
+
 def _is_index_like(text):
     t = str(text or "").strip()
     if not t:
@@ -279,7 +331,7 @@ def _bom_features(drw):
             type_name = str(sw_com._value(feat, "GetTypeName2"))
         except Exception:  # noqa: BLE001
             type_name = ""
-        if type_name.startswith("Bom"):
+        if type_name == "BomFeat":
             item = {"name": str(sw_com._value(feat, "Name")), "type": type_name,
                     "annotations": []}
             try:
@@ -369,6 +421,10 @@ def dwg_bom(args):
     """在工程图视图上插 BOM 明细表（默认 GB 模板、右下角锚点、仅零件）。"""
     sw = _sw(args)
     drw = _drawing_doc(sw, args)
+    sheet_wanted = str(args.get("sheet") or "").strip()
+    if sheet_wanted:
+        _activate_sheet(drw, sheet_wanted)
+    sheet_now = _current_sheet(drw)
     view, views = _pick_view(drw, args.get("view"))
     bom_type = _bom_type(args.get("bomType"))
     template = _bom_template(args.get("template"))
@@ -392,6 +448,9 @@ def dwg_bom(args):
         "ok": True,
         "op": "dwg_bom",
         "drawing": sw_com.doc_title(drw),
+        # 表格自己的 Owner 才是最准的（GetCurrentSheet 偶尔读不到）
+        "sheet": _table_sheet(table) or sheet_now,
+        "sheets": _sheet_names(drw),
         "view": view["name"],
         "views": [v["name"] for v in views],
         "bomType": bom_type,
@@ -408,6 +467,15 @@ def dwg_bom(args):
         info["components"] = int(table.GetComponentsCount(0))
     except Exception:  # noqa: BLE001
         info["components"] = None
+    if use_anchor and info["positionMm"]:
+        # 每张图纸格式自带几个 BOM 定位点不一定；新建图纸常常只有一个（还在左上角），
+        # 这时 AnchorType 会被忽略。落点明显不是 gb_a2 那套 (584,66) 就给一句提示。
+        px, py = info["positionMm"][0], info["positionMm"][1]
+        if abs(px - 584.0) > 2.0 or abs(py - 66.0) > 2.0:
+            info["anchorNote"] = ("这张图纸的 BOM 锚点在 (%.1f, %.1f) mm，"
+                                  "AnchorType=%s 被忽略（该图纸格式只定义了一个定位点）。"
+                                  "要固定位置就 useAnchorPoint=false 给 xMm/yMm。"
+                                  % (px, py, anchor_type))
     info["headers"] = [_cell(table, rows - 1 if rows > 1 else 0, c) for c in range(cols)]
     info["columns"] = _column_props(table, cols)
     for i in range(min(len(info["headers"]), len(info["columns"]))):
@@ -437,6 +505,11 @@ def dwg_read_bom(args):
     sw = _sw(args)
     drw = _drawing_doc(sw, args)
     wanted = str(args.get("feature") or "").strip()
+    sheet_wanted = str(args.get("sheet") or "").strip()
+    sheets = _sheet_names(drw)
+    if sheet_wanted and sheet_wanted not in sheets:
+        raise sw_com.SwError(
+            "NO_SHEET：没有图纸 %r（现有：%s）" % (sheet_wanted, "、".join(sheets) or "（读不到）"))
     feats = _bom_features(drw)
     if wanted:
         feats = [f for f in feats if f["name"] == wanted or wanted.lower() in f["name"].lower()]
@@ -444,10 +517,16 @@ def dwg_read_bom(args):
             raise sw_com.SwError("NO_BOM：这张图纸里没有匹配 %r 的 BOM 表" % wanted)
 
     tables = []
+    skipped = []
     for feat in feats:
         for ann in feat.get("annotations") or []:
+            owner = _table_sheet(ann)
+            if sheet_wanted and owner != sheet_wanted:
+                skipped.append({"featureName": feat["name"], "sheet": owner})
+                continue
             data = _read_table(ann)
             data["featureName"] = feat["name"]
+            data["sheet"] = owner
             data["positionMm"] = _table_position(ann)
             try:
                 data["components"] = int(ann.GetComponentsCount(0))
@@ -456,6 +535,13 @@ def dwg_read_bom(args):
             tables.append(data)
 
     if not tables:
+        if sheet_wanted:
+            raise sw_com.SwError(
+                "NO_BOM：图纸 %r 上没有 BOM 表（跳过 %d 张属于别的图纸：%s）。"
+                "先用 sw_dwg_bom(sheet=%r) 在这张图纸上插一张。"
+                % (sheet_wanted, len(skipped),
+                   "、".join("%s@%s" % (s["featureName"], s["sheet"]) for s in skipped) or "无",
+                   sheet_wanted))
         raise sw_com.SwError(
             "NO_BOM：这张图纸里没有 BOM 表（BomFeat 特征 0 个）。先用 sw_dwg_bom 插一张。")
 
@@ -463,7 +549,11 @@ def dwg_read_bom(args):
         "ok": True,
         "op": "dwg_read_bom",
         "drawing": sw_com.doc_title(drw),
+        "sheet": _current_sheet(drw),
+        "sheetFilter": sheet_wanted or None,
         "count": len(tables),
         "tables": tables,
+        "skipped": skipped,
+        "sheets": sheets,
         "views": [v["name"] for v in _model_views(drw)],
     }

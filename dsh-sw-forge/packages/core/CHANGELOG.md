@@ -14,6 +14,40 @@
 
 ---
 
+## [0.1.5] 续 · 2026-12-13（多图纸 `sw_dwg_sheet` / 局部放大 `sw_dwg_detail_view` / BOM 跨图纸）
+
+工程图底座一次补齐（core 包 45 → 47 个工具）：
+
+- `sw_dwg_sheet`：`action=list|new|activate`。`new` 走 `NewSheet4` 的 **16 参**签名
+  （Name, PaperSize, TemplateIn, Scale1, Scale2, FirstAngle, TemplateName, Width,
+  Height, PropertyViewName, 四边 Zone 边距, ZoneRow, ZoneCol；少传就是「非选择性的
+  参数」）。`paper` 关键字 a4/a4p/a3/a2/a1/a0 映射 `swDwgPaperSizes_e`
+  （A4=6/A4V=7/A3=8/A2=9/A1=10/A0=11/UserDefined=12）。**NewSheet4 的 Scale1/Scale2
+  不落到图纸比例**，建完必须 `Sheet.SetScale(scale, 1.0, False, False)` 再回读校验
+  （不一致给 `scaleNote`）。同名图纸直接抛 `SHEET_EXISTS`（COM 静默失败看不见）。
+  `split` 不指定 paper 时沿用第一张图纸的图幅。返回 `sheet{paper,paperCode,
+  templateCode,scale,sizeMm,firstAngle,formatName,viewCount}` / `current` / `sheets[]`。
+- `sw_dwg_bom` 增 `sheet`：先 `ActivateSheet(sheet)` 再插表，回包带 `sheet`（取
+  `table annotation` 的 Owner 名，`GetCurrentSheet` 有时读不到）与实测 `positionMm`；
+  落点不是 `(584,66)±2` 时给 `anchorNote`（新图纸的"图纸格式2"只有一个定位点，
+  A3 实测落在 (10, 287) mm，`AnchorType=4` 被忽略）。
+- `sw_dwg_read_bom` 增 `sheet` 过滤：`GetAnnotation().Owner`（OwnerType=1 即 ISheet）
+  → `GetName()` 判定归属，每张表新增 `sheet` 字段，过滤掉的进 `skipped`。
+  **BOM 归属图纸的三条死路**：`Sheet` 子树没有 BomFeat（BomFeat 全挂文档顶层）、
+  `ISheet.GetBomTable()` 是死 CDispatch、`IView.GetTableAnnotations()` 不含 BOM。
+- `sw_dwg_detail_view`：`CreateDetailViewAt4` **12 参**（X, Y, Z, Style, Scale1,
+  Scale2, LabelIn, Showtype, FullOutline, JaggedOutline, NoOutline, ShapeIntensity）。
+  画圆配方：`ActivateSheet` → `ActivateView(父视图)` →
+  `SketchManager.CreateCircleByRadius(0,0,0,r)`（父视图模型坐标，m）→ `seg.Select2`
+  → `CreateDetailViewAt4`。`LabelIn` 传空串**不会**自动编号（名字变 `局部视图  (2 : 1)`），
+  所以工具自己扫已有 `GetDetail().GetLabel()` 分配下一个大写字母（跳过 I/O）。
+  `style` 映射 standard=0 / broken=1 / leader=2 / noleader=3 / connected=4。
+  `CreateDetailViewAt4` 的落点会随放大圆在模型里的位置漂 16–36 mm，建完统一把
+  `View.Position` 压回请求坐标——**必须用 `VARIANT(VT_ARRAY|VT_R8, (x,y,0))`**，
+  直接赋 tuple 会被错位解读成 `(0, py)`。压完实测误差 0.00 mm。
+- `sw_com.focus_doc`：工程图标题是「文件名 - 图纸N」，切图纸后会变，旧标题直接
+  `DOC_NOT_OPEN`。现在把 ` - 图纸N` 剥掉再多比一轮，并把裸名加进 `ActivateDoc3` 候选。
+
 ## [0.1.5] 续 · 2026-12-13（BOM 明细表 `sw_dwg_bom` / `sw_dwg_read_bom`）
 
 在装配体工程图上插 GB 明细表、并把表读成结构化数据（core 包 43 → 45 个工具）：

@@ -598,8 +598,16 @@ def focus_doc(sw, name: str = ""):
     if not name:
         return active_doc(sw)
     target = name.strip()
+    # 工程图的标题是「文件名 - 图纸N」，切过图纸就变。调用方常拿上一轮拿到的
+    # 标题来调（尤其多图纸流程），所以第一轮没命中时，把" - 图纸N"剥掉再比一轮。
+    # 注意必须两轮分开：图纸与同名装配体（xxx.SLDASM ↔ xxx - 图纸1）的裸名相同，
+    # 混在一轮里会先撞上装配体（G26 踩过，焦点被拉回 asm）。
+    bare = target.split(" - 图纸")[0].strip() if " - 图纸" in target else target
     lowered = target.lower()
-    for doc in open_documents(sw):
+    bare_lowered = bare.lower()
+    bare_stem = os.path.splitext(bare)[0].lower()
+
+    def _match(doc, allow_bare):
         title = doc_title(doc)
         path = doc_path(doc)
         stem = os.path.splitext(os.path.basename(path))[0].lower()
@@ -610,6 +618,22 @@ def focus_doc(sw, name: str = ""):
             # 允许只给零件名（不带扩展名），如 doc=仪表盒底壳
             or stem == lowered
         ):
+            return True
+        if not allow_bare:
+            return False
+        title_bare = title.split(" - 图纸")[0].strip().lower()
+        # 裸名兜底只认工程图（标题带「 - 图纸N」）或裸名本身完全等于目标，
+        # 避免把同名的 .SLDASM/.SLDPRT 当成工程图。
+        return (bare_lowered == title.lower()
+                or (bare_lowered in (title_bare, path.lower()) and " - 图纸" in title)
+                or (bare_stem and bare_stem == stem and " - 图纸" in title))
+
+    for allow_bare in (False, True):
+        for doc in open_documents(sw):
+            if not _match(doc, allow_bare):
+                continue
+            title = doc_title(doc)
+            path = doc_path(doc)
             cur = active_doc_or_none(sw)
             if cur is not None and same_document(cur, doc):
                 return cur
@@ -618,7 +642,8 @@ def focus_doc(sw, name: str = ""):
             # 才认定是真锁住。只认回读结果，不看 ActivateDoc3 的返回值——
             # 本机它返回的是 COMObject，不是错误码。
             candidates = []
-            for cand in (title, path, os.path.basename(path)):
+            for cand in (title, title.split(" - 图纸")[0].strip(), path,
+                         os.path.basename(path)):
                 if cand and cand not in candidates:
                     candidates.append(cand)
             got = title

@@ -35,6 +35,8 @@ import { makeAssemblyTools } from './lib/tools/assembly.js'
 import { makeDfmTools } from './lib/tools/dfm.js'
 import { makePropsTools } from './lib/tools/props.js'
 import { makeBomTools } from './lib/tools/bom.js'
+import { makeSheetTools } from './lib/tools/dwg_sheet.js'
+import { makeDetailTools } from './lib/tools/dwg_detail.js'
 
 export const name = 'dsh-sw-forge'
 
@@ -57,7 +59,8 @@ const GUIDE = [
   'SOLIDWORKS 文档与实体建模（sw_forge_*、sw_gate_census）。',
   '工具功能：sw_forge_status 查连接状态；sw_forge_new 新建空文档；sw_forge_open 打开文档；sw_forge_save 保存或另存；sw_forge_close 保存并关闭；sw_forge_build 画草图并拉伸或切除；sw_forge_sketch_face 在实体面画草图；sw_forge_dimension 标注草图基准尺寸；sw_forge_mass_properties 读体积、质量、包围盒、特征与拓扑/回转体自检；sw_forge_view 四视角看板图（附拓扑诊断与回转体告警）；sw_forge_export 导出 STL、STEP、PDF；sw_forge_dfm_review 工艺自检（壁厚、成型空间、悬垂、孔径）；sw_forge_dfm_profiles 列内置工艺档位；sw_gate_census 清点打开的文档；sw_forge_log 读操作流水账；sw_forge_log_mark 写日志标记；sw_forge_assembly 列或插入装配组件；sw_forge_interference_detection 查装配干涉；sw_forge_bill_of_materials 统计物料明细；sw_forge_design_study 批量试算尺寸变体。',
   '自定义属性：sw_doc_get_props 批量读（可穿透工程图读参考模型、可看 SW 公式求值）；sw_doc_set_props 批量写/删（逐条回执，SW- 公式自动补引号）。',
-  '明细表：sw_dwg_bom 在装配体工程图视图上插 GB 明细表（默认仅零件 + 图纸锚点落标题栏上方，可顺手 autoBalloon）；sw_dwg_read_bom 按特征树读回表头与全部行（表头在底行也能正序读出）。',
+  '明细表：sw_dwg_bom 在装配体工程图视图上插 GB 明细表（默认仅零件 + 图纸锚点落标题栏上方，可 sheet 指定图纸、可顺手 autoBalloon）；sw_dwg_read_bom 按特征树读回表头与全部行（表头在底行也能正序读出，可 sheet 只读某张图纸）。',
+  '图纸与局部放大：sw_dwg_sheet 列/新建/切换图纸（paper=a0–a4，新建即把图纸比例压到你要的值）；sw_dwg_detail_view 在父视图上画放大圆生成局部放大图（label 省略自动 A、B、C，跳过 I/O）。',
 ].join('\n')
 
 /**
@@ -115,6 +118,8 @@ export async function apply(ctx, config) {
     ...makeDfmTools({ call }),
     ...makePropsTools({ call }),
     ...makeBomTools({ call }),
+    ...makeSheetTools({ call }),
+    ...makeDetailTools({ call }),
   ]
 
   ctx.inject(['tools'], (toolCtx) => {
