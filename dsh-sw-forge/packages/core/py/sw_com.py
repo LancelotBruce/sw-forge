@@ -1656,6 +1656,48 @@ def _project_entities(entities: list[dict[str, Any]], on: str) -> list[dict[str,
     return out
 
 
+def _line_endpoint_m(raw: dict[str, Any], a_m: tuple[float, float, float],
+                    kind: str) -> tuple[float, float, float]:
+    """直线/构造线终点（米，草图局部系）。
+
+    两种写法二选一：
+      1) 两点式：from + to；
+      2) 极坐标式：from + length(mm) + angle_deg（相对草图 +X 轴，逆时针为正）。
+    角度在「投影后的草图局部坐标」里解释，因此 front/top/right 与面上草图都一致：
+    调用方必须先把 from 投影成草图局部坐标再进来。
+    """
+    to = raw.get("to")
+    length = raw.get("length")
+    angle = raw.get("angle_deg")
+    if to is not None:
+        if length is not None or angle is not None:
+            raise SwError(
+                f"BAD_REQUEST：{kind} 不能同时给 to 和 length/angle_deg，二选一"
+            )
+        return _point(to)
+    if length is None or angle is None:
+        raise SwError(
+            f"BAD_REQUEST：{kind} 需要 to，或 from + length + angle_deg"
+        )
+    try:
+        length_mm = float(length)
+        theta = math.radians(float(angle))
+    except (TypeError, ValueError) as exc:
+        raise SwError(
+            f"BAD_REQUEST：length/angle_deg 必须是数字（mm/度），"
+            f"收到 length={length!r} angle_deg={angle!r}"
+        ) from exc
+    if not math.isfinite(length_mm) or length_mm <= 0:
+        raise SwError(f"BAD_REQUEST：length 必须为正数（mm），收到 {length!r}")
+    if not math.isfinite(theta):
+        raise SwError(f"BAD_REQUEST：angle_deg 必须为有限角度，收到 {angle!r}")
+    return (
+        a_m[0] + length_mm * MM * math.cos(theta),
+        a_m[1] + length_mm * MM * math.sin(theta),
+        a_m[2],
+    )
+
+
 def _draw_entities(sm, entities: list[dict[str, Any]]):
     """画草图实体。
 
@@ -1676,12 +1718,14 @@ def _draw_entities(sm, entities: list[dict[str, Any]]):
         kind = str(raw.get("type", "")).strip().lower()
         segs: list[Any] = []
         if kind == "line":
-            a, b = _point(raw.get("from")), _point(raw.get("to"))
+            a = _point(raw.get("from"))
+            b = _line_endpoint_m(raw, a, "line")
             seg = sm.CreateLine(*a, *b)
             if seg is not None:
                 segs.append(seg)
         elif kind == "centerline":
-            a, b = _point(raw.get("from")), _point(raw.get("to"))
+            a = _point(raw.get("from"))
+            b = _line_endpoint_m(raw, a, "centerline")
             seg = sm.CreateCenterLine(*a, *b)
             if seg is not None:
                 segs.append(seg)

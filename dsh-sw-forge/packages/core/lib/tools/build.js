@@ -33,12 +33,22 @@ const ENTITY = {
       type: 'string',
       enum: ['line', 'centerline', 'rectangle', 'circle', 'arc', 'polyline', 'point'],
       description:
-        'line 用 from/to；centerline 用 from/to；rectangle 用 corner/opposite；' +
+        'line/centerline 用 from/to 两点式，或 from+length+angle_deg 极坐标式；' +
+        'rectangle 用 corner/opposite；' +
         'circle 用 center + diameter（或 radius）；arc 用 from/to/through；' +
         'polyline 用 points；point 用 point（异型孔的定位点靠它）。',
     },
     from: POINT,
     to: POINT,
+    length: {
+      type: 'number',
+      minimum: 0,
+      description: '极坐标式直线长度，mm；与 angle_deg 一起用，此时不要给 to。',
+    },
+    angle_deg: {
+      type: 'number',
+      description: '极坐标式直线方向角，度，相对草图 +X 轴逆时针为正；与 length 一起用。',
+    },
     through: POINT,
     corner: POINT,
     opposite: POINT,

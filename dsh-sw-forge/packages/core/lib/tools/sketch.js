@@ -45,6 +45,15 @@ export function makeSketchTool({ call }) {
               },
               from: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
               to: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
+              length: {
+                type: 'number',
+                minimum: 0,
+                description: '极坐标式直线长度 mm；与 angle_deg 一起用，此时不要给 to',
+              },
+              angle_deg: {
+                type: 'number',
+                description: '极坐标式直线方向角（度），相对草图 +X 逆时针为正；与 length 一起用',
+              },
               through: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
               corner: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
               opposite: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
