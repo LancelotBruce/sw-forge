@@ -141,16 +141,15 @@ def open(args):
     options = 1 | (2 if readonly else 0)
     if lightweight:
         options |= 32
-    errs = sw_com._byref_int(0)
-    warns = sw_com._byref_int(0)
     # OpenDoc6 的签名是 6 个参数：FileName, Type, Options, Configuration, Errors, Warnings。
-    # 漏掉 Configuration 会让 pywin32 报 "非选择性的参数"(-2147352561)。
-    doc = sw.OpenDoc6(path, doc_type, options, "", errs, warns)
+    # 漏掉 Configuration 会让 pywin32 报 "非选择性的参数"(-2147352561)；Errors/Warnings
+    # 在 gen_py 早期绑定下必须传普通 int 而不是 VARIANT（2026-12-13 修，同 focus_doc 根因）。
+    doc, err_code, warn_code = sw_com.open_document_by_path(sw, path, doc_type, options)
 
     if doc is None:
         raise sw_com.SwError(
             "OPEN_FAILED：SW 打不开 %s（错误码 %s，警告码 %s）"
-            % (path, getattr(errs, "value", "?"), getattr(warns, "value", "?"))
+            % (path, err_code, warn_code)
         )
 
     # OpenDoc6 对已打开的文档只返回、不激活——活动文档留在原地，

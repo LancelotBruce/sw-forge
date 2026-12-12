@@ -557,6 +557,36 @@ def _activate_doc_by_name(sw, name: str) -> bool:
     return False
 
 
+def open_document_by_path(sw, path: str, doc_type: int, options: int = 1):
+    """按路径打开文档，两种 COM 绑定都兜。返回 (doc, errs, warns)。
+
+    2026-12-13 实测（BOM 探针逼出来的，与 focus_doc 同根因）：本机 gen_py 早期绑定下
+    `OpenDoc6` 的 Errors/Warnings 必须是普通 int，传 `_byref_int()` 的 VARIANT 直接
+    `TypeError: int() argument ... not 'VARIANT'`，旧实现把整个 open op 打死。
+    这里 plain (..., 0, 0) 先试、VARIANT byref 兜底。
+    """
+    attempts = (
+        lambda: sw.OpenDoc6(path, doc_type, options, "", 0, 0),
+        lambda: sw.OpenDoc6(path, doc_type, options, "",
+                            _byref_int(0), _byref_int(0)),
+    )
+    last_error = None
+    for call in attempts:
+        try:
+            got = call()
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            continue
+        if isinstance(got, tuple):
+            doc, errs, warns = (list(got) + [0, 0])[:3]
+            return doc, getattr(errs, "value", errs), getattr(warns, "value", warns)
+        return got, 0, 0
+    if last_error is not None:
+        raise SwError("COM_ERROR：OpenDoc6 调用失败（%s: %s）"
+                      % (type(last_error).__name__, str(last_error)[:160]))
+    return None, 0, 0
+
+
 def focus_doc(sw, name: str = ""):
     """按标题 / 全路径 / 文件名尾匹配定位文档，并把它激活（草图必须活动文档）。
 
@@ -3639,10 +3669,16 @@ def _activate_doc(doc, title: str | None = None) -> bool:
         cur = _value(sw, "ActiveDoc")
         if cur is not None and doc_title(cur) == want:
             return True
-        errs = _byref_int(0)
-        _value(sw, "ActivateDoc3", want, False, 0, errs)
-        cur = _value(sw, "ActiveDoc")
-        return bool(cur is not None and doc_title(cur) == want)
+        # 2026-12-13：两处老坑一次修完
+        #   ① 原实现直接传 VARIANT 的 errs，gen_py 早期绑定下必抛 TypeError 被吞成 False；
+        #   ② 只按标题试一次，工程图标题是「xxx - 图纸1」，ActivateDoc3 未必认。
+        # 改走 focus_doc：它按"标题 → 全路径 → 文件名"三个候选各试一轮并回读校验。
+        try:
+            focus_doc(sw, want)
+        except SwError:
+            return False
+        cur = active_doc_or_none(sw)
+        return bool(cur is not None and (same_document(cur, doc) or doc_title(cur) == want))
     except Exception:  # noqa: BLE001
         return False
 
