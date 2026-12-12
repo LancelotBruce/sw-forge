@@ -14,6 +14,14 @@
 
 ---
 
+## [0.1.5] 续 · 2026-12-13（`_pick_by_ray` 支持 Mark 参数）
+
+分割线的面必须带 `Mark=1` 才选得上，而 `_pick_by_ray` 原先把 Mark 写死成 0。
+现在签名加了 `mark: int = 0`（默认值不变，其余调用方无需改），第 10 参透传给
+`Extension.SelectByRay`。实测依据：feature 包的 `feat_split_line` 在箱体顶面上
+`face.Select2(True,1)` 返回 False，改走 `SelectByRay(..., mark=1)` 后成功，
+面数 6→7、体积不变。
+
 ## [0.1.5] 续 · 2026-12-12（`rollback` 假删除修复）
 
 - 症状：回包 `removed` 里列着 `草图2` / `草图5`，特征树里它们还在。`EditDelete` 在"没真选中"时

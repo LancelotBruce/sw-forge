@@ -286,7 +286,7 @@ npm install D:\DSH-MODELING\repo\dsh-sw-forge\packages\core
 ## 状态
 
 0.1.0 的 JS 侧和 Python 侧都过了一轮冒烟：24 个 JS 文件 `node --check`、6 个 Python 文件 `py_compile`、一行 JSON 往返、
-带上功能包的 `py/` 目录时 op 会被自动发现，**12-11 发布 0.1.5 时全桥 54 个 op**（core 26：doc 14 + log 2 + dfm 2 + drawing 4 + assembly 4；feature 13：9 + hole_std 2 + thread 2；surface 6；mesh 4；param 5）。
+带上功能包的 `py/` 目录时 op 会被自动发现，**12-13 全桥 58 个 op**（core 26：doc 14 + log 2 + dfm 2 + drawing 4 + assembly 4；feature 17：11 + mirror 2 + hole_std 2 + thread 2；surface 6；mesh 4；param 5）。其中 mirror 2 个只有 op、没有 JS 工具；12-11 发布 0.1.5 时是 54 个，12-13 补了 `feat_project_curve` / `feat_split_line`。
 
 0.2.0 的守卫与清点：离线单测 21 项全过（假 SW 对象），真机拒绝路径也验证过——
 `new` / `open` 在文档超标时返回结构化错误（`DOC_BUDGET_BLANK` / `DOC_BUDGET_TOTAL`），

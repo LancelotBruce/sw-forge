@@ -1039,6 +1039,7 @@
 - `InsertSketchText(Double Ptx, Double Pty, Double Ptz, String Text, Int32 Alignment, Int32 FlipDirection, Int32 HorizontalMirror, Int32 WidthFactor, Int32 SpaceBetweenChars)` → Object
 - `InsertSplinePoint(Double X, Double Y, Double Z)` → Void
 - `InsertSplitLineProject(Boolean IsDirectional, Boolean FlipDir)` → Void
+  - ✅ 2026-12-13 实机：选择集必须 草图 `Mark=4` + 面 `Mark=1`；面用 `face.Select2(True,1)` 会返回 False，须走 `Extension.SelectByRay(..., 第10参=1)`。无返回值，用面数增量+`GetLastFeatureAdded` 自证（箱体 6→7 面，体积不变；特征类型 `PLine`）。
 - `InsertSplitLineSil()` → Void
 - `InsertStackedBalloon(Int32 Style, Int32 Size, Int32 UpperTextStyle, String UpperText, Int32 LowerTextStyle, String LowerText)` → Note
 - `InsertSurfaceFinishSymbol2(Int32 SymType, Int32 LeaderType, Double LocX, Double LocY, Double LocZ, Int32 LaySymbol, Int32 ArrowType, String MachAllowance, String OtherVals, String ProdMethod, String SampleLen, String MaxRoughness, String MinRoughness, String RoughnessSpacing)` → Boolean
@@ -1052,6 +1053,7 @@
 - `InsertSheetMetalEdgeFlange(Object FlangeEdge, Object SketchFeat, Int32 BooleanOptions, Double DAngle, Double DRadius, Int32 BendPosition, Double DOffsetDist, Int32 ReliefType, Double DReliefRatio, Double DReliefWidth, Double DReliefDepth)` → Object
 - `InsertSheetMetalBreakCorner(Int32 Type, Double Distance)` → Void
 - `InsertProjectedSketch2(Int32 Reverse)` → Object
+  - ✅ 2026-12-13 实机：两草图求交可用（草图 Mark=0 依次追加），返回对象的名字是「曲线1」、类型是 **`RefCurve`**（不是 `ProjectedCurve`）。草图会被"占用"，同一张草图第二次投影报 `SELECT_FAILED`。API 文档标 Obsolete，SW2024 COM 仍可调。
 - `InsertProtrusionBlend(Boolean Closed)` → Void
 - `InsertProtrusionBlend2(Boolean Closed, Boolean KeepTangency, Boolean ForceNonRational)` → Void
 - `InsertProtrusionBlend3(Boolean Closed, Boolean KeepTangency, Boolean ForceNonRational, Double TessToleranceFactor, Int16 StartMatchingType, Int16 EndMatchingType)` → Void

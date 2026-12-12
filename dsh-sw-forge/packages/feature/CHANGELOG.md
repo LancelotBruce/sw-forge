@@ -2,6 +2,36 @@
 
 > **版本口径（2026-12-11）**：本包与另四包统一记 `0.1.5`；下文的 `0.4.0` / `0.2.0` 是重置前的过程号，只作历史。
 
+## [0.1.5] 续 · 2026-12-13（新增投影曲线与分割线，已实机验证、待用户验收）
+
+### 新增
+- `sw_feat_project_curve` → `feat_project_curve`：`IModelDoc2.InsertProjectedSketch2(Reverse)`。
+  两种模式：`sketch`+`sketch2`（两草图求交）与 `sketch`+`face_point_mm`（草图投到面）。
+- `sw_feat_split_line` → `feat_split_line`：`IModelDoc2.InsertSplitLineProject(IsDirectional, FlipDir)`，
+  Mark 配方 草图=4 / 面=1。
+
+### 实机结果（SW2024 SP0.1，零件8）
+- 投影曲线：前视 100×40 矩形 × 右视 60×60 矩形 → 特征「曲线1」，类型 **`RefCurve`**，特征数 +1。
+- 分割线：60×20 草图投到 z=40 顶面 → 「分割线1」，类型 `PLine`，**面数 6→7**，体积 160000 mm³ 不变（100×40×40）。
+
+### 三个坑（都已修）
+1. **按类型判成功会误报**：投影曲线在树里的类型是 `RefCurve`（名字叫「曲线1」），
+   不是 `ProjectedCurve`。旧写法 `"Project" not in kind → 报错` 会在成功时抛 PROJECT_FAILED。
+   现在只拦"返回草图/轮廓"这种没建成的情形，并用特征数增量二次确认。
+2. **草图会被占用**：被投影曲线用过的草图，第二次再传进投影会 `SELECT_FAILED`
+   （SW 把它标成已使用；树里仍可见，容易误判"没建上"）。要新的草图。
+3. **Mark=1 的面选不上**：`face.Select2(True, 1)` 对箱体顶面返回 False。
+   可用路径是 `doc.Extension.SelectByRay(x,y,z,dx,dy,dz,r,2,True,1,0)`——第 10 参就是 Mark。
+   `sw_com._pick_by_ray` 已加 `mark` 参数（默认 0，向后兼容），op 内先试 Select2、失败退回射线。
+
+### 未验证
+- `InsertProjectedSketch2` 的**草图到面**模式只跑通了调用链，几何正确性未核（没有和"分割线"做同样对比）。
+- `InsertProjectedSketch2` 在新版 API 文档里标为 Obsolete（替代为 `IProjectionCurveFeatureData`），
+  本机 SW2024 COM 仍可调用；将来换版本要重新验。
+
+### 计数
+桥合并 op 56 → 58（`feat_project_curve` / `feat_split_line`），对外工具 53 → 55（`sketch_mirror`/`feat_mirror` 只有 op、没有 JS 工具，不计入）。
+
 ## [0.1.5] 续 · 2026-12-12（修 helix 三个 bug：定义枚举、参数错位、假删除）
 
 ### 怎么发现的

@@ -18,7 +18,7 @@
 5. 圆角/倒角/抽壳作用于已选边/面，必须先用 pick 把对象选上。
    所以 pick 是 op1，其余全依赖 pick 选好的选择集。
 
-状态：0.4.0，7 个 op，实机待验收。
+状态：0.4.0 + 投影（2026-12-13），11 个 op，实机待验收。
 """
 
 import math
@@ -1186,6 +1186,252 @@ def feat_edit(args):
     }
 
 
+# ------------------------------------------------------------ 操作：投影
+
+# 2026-12-13：本机互操作程序集反射出的签名（SolidWorks.Interop.sldworks.dll）
+#   IModelDoc2.InsertProjectedSketch2(int Reverse) -> object
+#       Reverse 0=默认方向 / 1=反向（仅"草图到面"且面在草图背面时需要）
+#       选择集：源草图 mark=0，目标草图或目标面 mark=0，Append=True
+#   IModelDoc2.InsertSplitLineProject(bool IsDirectional, bool FlipDir) -> void
+#       选择集硬性要求：草图 mark=4，目标面 mark=1（多面逐个 append）
+#       IsDirectional=False 双向投影；True 时 FlipDir 决定沿法向还是反法向
+# 两者都不返回可判别结果（SplitLine 是 void），所以一律回读特征名/类型，
+# 再加上"面数有没有变多"来自证，读不到就当失败，绝不谎报成功。
+
+
+def _feature_count(doc):
+    try:
+        return int(sw_com._value(doc.FeatureManager, "GetFeatureCount", True))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _last_feature_info(doc):
+    """最后加的特征 (name, type)。分割线返回 void，只能靠它自证。"""
+    try:
+        feat = sw_com._value(doc.Extension, "GetLastFeatureAdded")
+    except Exception:  # noqa: BLE001
+        feat = None
+    if feat is None:
+        return "", ""
+    name = kind = ""
+    try:
+        name = str(sw_com._value(feat, "Name"))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        kind = str(sw_com._value(feat, "GetTypeName2"))
+    except Exception:  # noqa: BLE001
+        pass
+    return name, kind
+
+
+def _select_sketch_mark(doc, name, mark, append=False):
+    """按名字选草图并带 Mark。
+
+    先试特征对象自身的 `Select2(Append, Mark)`（Mark 就是第 2 参）；
+    失败退回 `Extension.SelectByID2(..., Mark, 空 DISPATCH, 0)`。
+    """
+    feat = _find_feature(doc, name)
+    if feat is not None:
+        try:
+            if bool(feat.Select2(bool(append), int(mark))):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    return sw_com.select_by_id2(doc, name, "SKETCH", append=bool(append), mark=int(mark))
+
+
+def _geom_snapshot(doc):
+    try:
+        return sw_com.geometry_snapshot(doc) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def feat_project_curve(args):
+    """投影曲线：两张草图求交，或草图投影到面。
+
+    args:
+      sketch       源草图特征名（如「草图1」）
+      sketch2      目标草图名 —— 给了就是"草图到草图"（两草图求交得 3D 曲线）
+      face_point_mm + normal  目标面 —— 不给 sketch2 时走"草图到面"
+      reverse      布尔，是否反转投影方向（只对草图到面有意义）
+    """
+    doc = _target_doc(_sw(args), args)
+    src = str(_need(args, "sketch")).strip()
+    dst_sketch = str(args.get("sketch2") or "").strip()
+    point = args.get("face_point_mm")
+    if not dst_sketch and not point:
+        raise sw_com.SwError(
+            "BAD_REQUEST：要么给 sketch2（草图到草图），要么给 face_point_mm（草图到面）"
+        )
+    if dst_sketch and dst_sketch == src:
+        raise sw_com.SwError("BAD_REQUEST：sketch2 不能和 sketch 相同")
+
+    before_count = _feature_count(doc)
+    _clear_selection(doc)
+    if not _select_sketch_mark(doc, src, 0, append=False):
+        raise sw_com.SwError("SELECT_FAILED：选不中源草图 %s（名字要对得上特征树）" % src)
+
+    if dst_sketch:
+        if not _select_sketch_mark(doc, dst_sketch, 0, append=True):
+            raise sw_com.SwError("SELECT_FAILED：选不中目标草图 %s" % dst_sketch)
+        mode = "sketch2sketch"
+    else:
+        face, err = _find_face(doc, point, args.get("normal"))
+        if face is None:
+            raise sw_com.SwError("NO_FACE：%s" % err)
+        if not _select_face(face, append=True):
+            raise sw_com.SwError("SELECT_FAILED：选不中目标面")
+        mode = "sketch2face"
+
+    selected = int(sw_com._value(doc.SelectionManager, "GetSelectedObjectCount2", -1) or 0)
+    try:
+        feat = sw_com._value(doc, "InsertProjectedSketch2",
+                             1 if args.get("reverse") else 0)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError(
+            "PROJECT_FAILED：InsertProjectedSketch2 调用失败（%s）" % exc
+        ) from exc
+    if feat is None:
+        raise sw_com.SwError(
+            "PROJECT_FAILED：投影曲线没生成（选择集 %d 个对象；草图轮廓必须真的相交）"
+            % selected
+        )
+
+    name, kind = _last_feature_info(doc)
+    try:
+        name = str(sw_com._value(feat, "Name")) or name
+    except Exception:  # noqa: BLE001
+        pass
+    # 2026-12-13 实测：本机 SW2024 建出的投影曲线特征名「曲线1」，类型是
+    # `RefCurve`（曲线特征统一归这一类），不是 ProjectedCurve。所以只能拦
+    # "什么都没建"的情形（类型仍落在草图/轮廓上），不能拦 RefCurve。
+    after_count = _feature_count(doc)
+    if kind in ("Sketch", "ProfileFeature"):
+        raise sw_com.SwError(
+            "PROJECT_FAILED：InsertProjectedSketch2 返回了 %s（%s），没有生成曲线特征；"
+            "两张草图必须真的在空间相交" % (name or "空", kind)
+        )
+    if not (before_count is not None and after_count is not None and after_count > before_count):
+        raise sw_com.SwError(
+            "PROJECT_FAILED：特征数没变（%s → %s），但返回对象是 %s（%s）"
+            % (before_count, after_count, name or "空", kind or "?")
+        )
+
+    snap = _geom_snapshot(doc)
+    return {
+        "ok": True,
+        "op": "project_curve",
+        "mode": mode,
+        "sketch": src,
+        "sketch2": dst_sketch or None,
+        "selected": selected,
+        "feature": name,
+        "featureType": kind,
+        "featureCountBefore": before_count,
+        "featureCountAfter": after_count,
+        "volumeMm3": snap.get("volume_mm3"),
+        "bboxMm": snap.get("bbox"),
+        "message": "投影曲线 %s 已生成（%s，选择集 %d 个对象，类型 %s）"
+                   % (name or "?", "两草图求交" if mode == "sketch2sketch" else "草图投到面",
+                      selected, kind or "?"),
+    }
+
+
+def feat_split_line(args):
+    """分割线（投影型）：把草图轮廓投到面上，把面切成几块。
+
+    args:
+      sketch       草图特征名（选择时 Mark 必须为 4）
+      faces        [{"point_mm": [x,y,z], "normal": [x,y,z]}] 目标面，Mark=1
+      directional  布尔，False=双向投影（默认），True=单向
+      flip         布尔，仅 directional=True 有效，控制沿法向还是反法向
+    """
+    doc = _target_doc(_sw(args), args)
+    src = str(_need(args, "sketch")).strip()
+    specs = args.get("faces") or []
+    if not specs:
+        raise sw_com.SwError("BAD_REQUEST：faces 不能为空（每项给 point_mm，可带 normal）")
+    directional = bool(args.get("directional", False))
+    flip = bool(args.get("flip", False))
+
+    faces_before = len(_body_faces(doc))
+    before_count = _feature_count(doc)
+    _clear_selection(doc)
+
+    if not _select_sketch_mark(doc, src, 4, append=False):
+        raise sw_com.SwError("SELECT_FAILED：选不中草图 %s（或没能带上 Mark=4）" % src)
+
+    picked = 0
+    methods = []
+    for index, spec in enumerate(specs, start=1):
+        if isinstance(spec, dict):
+            point, normal = spec.get("point_mm"), spec.get("normal")
+        else:
+            point, normal = spec, None
+        face, err = _find_face(doc, point, normal)
+        if face is None:
+            raise sw_com.SwError("NO_FACE：第 %d 个目标面找不到（%s）" % (index, err))
+        # 必须 Mark=1。`face.Select2(Append, Mark)` 是首选；本机 2026-12-13
+        # 实测它对箱体顶面返回 False（面枚举得到、就是选不上），于是补一条
+        # 射线后备：Extension.SelectByRay 的第 10 参就是 Mark，能带 1 选面。
+        ok = False
+        method = ""
+        try:
+            ok = bool(face.Select2(True, 1))
+            method = "Select2"
+        except Exception:  # noqa: BLE001
+            ok = False
+        if not ok and point:
+            ok = sw_com._pick_by_ray(doc, point, type_wanted=2,
+                                     append=True, mark=1)
+            method = "SelectByRay"
+        if not ok:
+            raise sw_com.SwError("SELECT_FAILED：第 %d 个目标面选不中（Mark=1）" % index)
+        methods.append(method)
+        picked += 1
+
+    try:
+        sw_com._value(doc, "InsertSplitLineProject", directional, flip)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError(
+            "SPLIT_FAILED：InsertSplitLineProject 调用失败（%s）" % exc
+        ) from exc
+
+    faces_after = len(_body_faces(doc))
+    after_count = _feature_count(doc)
+    name, kind = _last_feature_info(doc)
+    grew = faces_after > faces_before
+    if not grew and not (before_count is not None and after_count is not None
+                         and after_count > before_count):
+        raise sw_com.SwError(
+            "SPLIT_FAILED：没生成分割线（草图 mark4 + %d 张面 mark1；"
+            "草图轮廓要压在面上，且面要在投影方向的可达范围内）" % picked
+        )
+
+    snap = _geom_snapshot(doc)
+    return {
+        "ok": True,
+        "op": "split_line",
+        "sketch": src,
+        "faces": picked,
+        "selectMethods": methods,
+        "directional": directional,
+        "flip": flip,
+        "feature": name,
+        "featureType": kind,
+        "facesBefore": faces_before,
+        "facesAfter": faces_after,
+        "featureCountBefore": before_count,
+        "featureCountAfter": after_count,
+        "volumeMm3": snap.get("volume_mm3"),
+        "message": "分割线 %s 已生成：%d 张面参与，面数 %d → %d"
+                   % (name or "?", picked, faces_before, faces_after),
+    }
+
+
 OPS = {
     "feat_pick": feat_pick,
     "feat_fillet": feat_fillet,
@@ -1195,5 +1441,7 @@ OPS = {
     "feat_pattern": feat_pattern,
     "feat_hole": feat_hole,
     "feat_helix": feat_helix,
+    "feat_project_curve": feat_project_curve,
+    "feat_split_line": feat_split_line,
     "feat_edit": feat_edit,
 }

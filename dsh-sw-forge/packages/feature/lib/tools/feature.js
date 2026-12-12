@@ -623,5 +623,107 @@ export function makeFeatureTools({ call }) {
     },
   }))
 
+  // ------------------------------------------------------------- 投影曲线
+  tools.push(defineTool({
+    name: 'sw_feat_project_curve',
+    description:
+      '投影曲线：两张草图求交生成 3D 空间曲线（扫掠路径常用），或把草图投影到面上。' +
+      '草图必须是特征树里的顶层草图，轮廓要真的相交/压在面上。',
+    parameters: {
+      type: 'object',
+      properties: {
+        sketch: { type: 'string', description: '源草图名，例如 草图1' },
+        sketch2: { type: 'string', description: '目标草图名：给了就是草图到草图（两草图求交）' },
+        face_point_mm: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: '目标面上的一点 [x,y,z] mm：给了就是草图到面',
+        },
+        normal: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: '目标面法向（选面用，可省）',
+        },
+        reverse: { type: 'boolean', description: '反转投影方向（只对草图到面有意义），默认 false' },
+        ...docProp,
+      },
+      required: ['sketch'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 90_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('feat_project_curve', args, exec)
+        const vol = typeof d.volumeMm3 === 'number' ? `，体积未变 ${d.volumeMm3.toFixed(2)} mm³` : ''
+        return {
+          text:
+            `投影曲线已生成：特征「${d.feature}」（${d.featureType || '?'}），` +
+            `${d.mode === 'sketch2sketch' ? `草图 ${d.sketch} × ${d.sketch2} 求交` : `草图 ${d.sketch} 投到面`}` +
+            `${vol}；${d.message}`,
+        }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
+  // ------------------------------------------------------------- 分割线
+  tools.push(defineTool({
+    name: 'sw_feat_split_line',
+    description:
+      '分割线（投影型）：把草图轮廓投到面上，把一张面切成几块。需要零件已有实体，' +
+      '草图轮廓要压在目标面上。',
+    parameters: {
+      type: 'object',
+      properties: {
+        sketch: { type: 'string', description: '草图名，例如 草图3' },
+        faces: {
+          type: 'array',
+          description: '目标面列表，每项 {point_mm:[x,y,z], normal?:[x,y,z]}',
+          items: {
+            type: 'object',
+            properties: {
+              point_mm: {
+                type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3,
+                description: '面上一点，毫米',
+              },
+              normal: {
+                type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3,
+                description: '面法向，可省',
+              },
+            },
+            required: ['point_mm'],
+            additionalProperties: false,
+          },
+          minItems: 1,
+        },
+        directional: { type: 'boolean', description: 'true=单向投影，false=双向（默认 false）' },
+        flip: { type: 'boolean', description: '单向时的反方向，默认 false' },
+        ...docProp,
+      },
+      required: ['sketch', 'faces'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 90_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('feat_split_line', args, exec)
+        return {
+          text:
+            `分割线已生成：特征「${d.feature}」，${d.faces} 张面参与，` +
+            `面数 ${d.facesBefore} → ${d.facesAfter}；${d.message}`,
+        }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
   return tools
 }

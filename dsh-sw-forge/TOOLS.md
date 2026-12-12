@@ -1,10 +1,12 @@
 # 工具一览与未竟目标
 
-2026-12-11 · dsh-sw-forge 五包 **53 个注册工具**（core 26 / feature 13 / surface 6 / mesh 3 / param 5）· 真机 SW2024 验收结论 · 19 条金样本全 PASS
+2026-12-13 · dsh-sw-forge 五包 **55 个注册工具**（core 26 / feature 15 / surface 6 / mesh 3 / param 5）· 真机 SW2024 验收结论 · 19 条金样本全 PASS
+
+> **本版口径（2026-12-13 续，并入 v0.1.5）**：新增 `sw_feat_project_curve`（两草图求交 / 草图投到面）与 `sw_feat_split_line`（草图轮廓投到面切面）。两草图求交已实测（`曲线1`/`RefCurve`）；分割线实测箱体顶面 6→7 面、体积 160000 mm³ 不变（`分割线1`/`PLine`）。草图到面模式的几何正确性未核。
 
 > **本版口径（2026-12-11，v0.1.5）**：新增 `dfm_review` / `dfm_profiles`（工艺自检，内置 4 档）、`hole_std` / `hole_table`（参数化标准孔，替代 HoleWizard5；`autoDimension` 默认开、GB/T 70.3 锥沉孔 `countersink`）、`thread` / `thread_table`（实体内外螺纹）、`sw_dwg_title` / `sw_dwg_annotate` / `sw_dwg_section` / `sw_dwg_export`（工程图标题栏/尺寸导入/剖视/DXF·DWG 导出）；`assembly` 的 mate 支持实体面。
 > 金样本 `tests/golden` 19 条全 PASS（209.2 s）；`baseline.json` 录 19 条（G01–G19 齐全，G17 装配于 12-11 补齐），不再有"PASS 但没基线"的缺口。
-> 桥 op **54 个**（装机 = 仓库），53 与 54 的差 1 是封存未注册的 `mesh_to_surface`。
+> 桥 op **58 个**（装机 = 仓库），55 与 58 差 3：封存未注册的 `mesh_to_surface`，以及只有 op、没注册 JS 工具的 `sketch_mirror` / `feat_mirror`。
 
 > **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
 > `param_set` 回包带上包围盒前后值；`feat_pick` 回包带上每条边的中点与长度；`dimension` 支持 `sketch` 指定草图；
@@ -71,7 +73,7 @@
 | `sw_mesh_compare` | 网格包围盒 vs 实体包围盒对比 |
 | `sw_mesh_to_surface` | **封存**：SW2024 的 SurfaceFromMesh 恒 errcode=-1，限定 SW2022 及以下 |
 
-### feature — `dsh-sw-forge-feature`（13 个：12 可用 + 1 受限，2026-12-11 增标准孔与实体螺纹）
+### feature — `dsh-sw-forge-feature`（15 个：14 可用 + 1 受限，2026-12-13 增投影曲线与分割线）
 
 | 工具 | 能干什么 |
 | --- | --- |
@@ -88,6 +90,8 @@
 | `sw_feat_thread` | **实体内外螺纹**（不依赖 Toolbox）：`mode=external` 自带毛坯圆柱再切螺旋牙槽（螺栓/丝杆）、`internal` 先打底孔再切（螺母/螺纹孔）；`fit_clearance_mm` 默认 0.15——外缩 d−cl、内放 d1+cl，两件总间隙正好 = cl，面向 3D 打印配合。M10×1.5 实测外螺纹 +0.26%、内螺纹 +0.02%（相对解析值），槽底宽 <0.35 mm 会被 SW 拒切 |
 | `sw_feat_thread_table` | 查内置实体螺纹表（GB/T 197）：d / d2 / d1 / d3 / P，纯数据 |
 | `sw_feat_edit_feature` | **受限**：本桥后期绑定 COM 下写入不持久，圆角半径/倒角宽度都改不了；需改参数请用 `sw_param_set` 或重建 |
+| `sw_feat_project_curve` | 投影曲线：`sketch` + `sketch2`（两草图求交出 3D 曲线，扫掠路径常用）或 `sketch` + `face_point_mm`（草图投到面）。走 `IModelDoc2.InsertProjectedSketch2(Reverse)`（API 文档标 Obsolete，SW2024 COM 仍可调）。**2026-12-13 实测**：特征名「曲线1」、类型 `RefCurve`（不是 ProjectedCurve，按类型判成功会误报）；两张草图被占用后不能再拿去投影第二次，要新建草图 |
+| `sw_feat_split_line` | 分割线（投影型）：`sketch` + `faces[{point_mm,normal}]`，把草图轮廓投到面上切面。`InsertSplitLineProject(IsDirectional, FlipDir)`；Mark 配方 = 草图 4 / 面 1。**2026-12-13 实测**：箱体顶面 6 面→7 面、体积 160000 mm³ 不变；面用 `face.Select2(True,1)` 选不上，必须退回 `Extension.SelectByRay(..., mark=1)` |
 
 ### param — `dsh-sw-forge-param`（5 个，全部可用）
 
@@ -110,7 +114,7 @@
 
 ## 验收状态
 
-- **53 个注册**：`feat_edit` 受限（后期绑定 COM 下写入不持久）；`mesh_to_surface` 封存未注册（故 53 与桥 54 个 op 差 1）。质量属性在 G01–G19 全量回归中稳定回读。
+- **55 个注册**：`feat_edit` 受限（后期绑定 COM 下写入不持久）；`mesh_to_surface` 封存未注册、`sketch_mirror`/`feat_mirror` 只有 op 没有 JS 工具（故 55 与桥 58 个 op 差 3）。质量属性在 G01–G19 全量回归中稳定回读。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸
 - 仪表盒底壳验收 **6/6 全过**（2026-12-10 第二轮）：`草图1`(120×80) + `草图2`(130×90) 各标尺寸，加方程 `"D1@草图2" = "D1@草图1" + 10`，改 `D1@草图1` 120→140 后法兰自动跟到 150，bbox **150×90×45**、体积 108,509.8 mm³、特征树 33 项、重建零错误。交付件 `assets\gear\仪表盒底壳-参数化150.SLDPRT`

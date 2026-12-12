@@ -1343,7 +1343,7 @@ def _body_center_mm(doc) -> tuple[float, float, float]:
 
 
 def _pick_by_ray(doc, point_mm, type_wanted: int = 1, append: bool = False,
-                 offset_mm: float = 5.0, radius_mm: float = 1.0) -> bool:
+                 offset_mm: float = 5.0, radius_mm: float = 1.0, mark: int = 0) -> bool:
     """从**实体外部**朝 point_mm 打一条拾取射线，选中命中面/边。
 
     2026-12-10 修（金样本 G09/G10 逼出来的三处错）：
@@ -1369,7 +1369,7 @@ def _pick_by_ray(doc, point_mm, type_wanted: int = 1, append: bool = False,
         return bool(doc.Extension.SelectByRay(
             origin[0] * MM, origin[1] * MM, origin[2] * MM,
             -unit[0], -unit[1], -unit[2],
-            float(radius_mm) * MM, int(type_wanted), bool(append), 0, 0))
+            float(radius_mm) * MM, int(type_wanted), bool(append), int(mark), 0))
     except Exception:  # noqa: BLE001
         return False
 
