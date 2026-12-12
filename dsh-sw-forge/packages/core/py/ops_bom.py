@@ -1,0 +1,469 @@
+# -*- coding: utf-8 -*-
+"""BOM 明细表：在工程图上插表（dwg_bom）与读表（dwg_read_bom）。
+
+全部口径来自 2026-12-13 实机探针（work\\probe_bom_api.py + probe_bom_fix*.py），
+不是查文档抄的：
+
+  · `IView.InsertBomTable4` 是 10 参，少一个就 `-2147352561 非选择性的参数`；
+    返回 BomTableAnnotation（CDispatch），失败返回 None。
+  · BomType：PartsOnly=1 / TopLevelOnly=2 / Indented=3。**2 在本机产出空表**
+    （RowCount=1、GetComponentsCount=0，两张图纸各复现一次），故默认 1，
+    显式传 top 直接拒绝而不是插一张空表。
+  · GB 模板 `gb-bom-material.sldbomtbt` 共 8 列：序号/代号/名称/数量/材料/单重/总重/备注，
+    其中「材料」列绑定的是**英文** `Material`，「序号/数量/单重/总重」是内置列（customProp 为空）。
+  · **表头在最后一行**：数据自下而上，序号 1 紧贴表头上方往上递增，RowCount 含表头。
+  · 锚点：gb_a2 图纸格式自带 BOM 锚点，落在 (584.0, 66.0) mm（A2=594×420），
+    即右下角标题栏正上方；UseAnchorPoint=True 时 X/Y 被忽略，AnchorType 1/2/3/4 落点相同
+    （该格式只定义了一个锚点）。显式坐标时 X/Y 是表格**左下角**。
+  · 读取只能走特征树：`View.GetBomTable()` 恒 None，`Sheet.GetBomTable()` 拿不到行列；
+    `BomFeat → GetSpecificFeature2 → GetTableAnnotations → Text2(r,c,True)` 重开工程图后仍稳定。
+  · 自动球标：`view.Select2` 在本机不可用，要 `SelectByID2(视图名,"DRAWINGVIEW",...)`；
+    且**该图纸必须只有一张 BOM**，否则只生成一个文本为 `*` 的球标。
+"""
+
+import os
+
+import sw_com
+from sw_forge_runtime import _sw, _target_doc, _need, _abs_path
+
+OPS = {}
+
+
+def op(cls=None):
+    def wrap(func):
+        OPS[func.__name__[3:] if func.__name__.startswith("op_") else func.__name__] = func
+        return func
+    if callable(cls):
+        return wrap(cls)
+    return wrap
+
+
+BOM_TEMPLATE_DIR = r"D:\solidworks2024\SOLIDWORKS\lang\chinese-simplified"
+BOM_TEMPLATE_DEFAULT = os.path.join(BOM_TEMPLATE_DIR, "gb-bom-material.sldbomtbt")
+
+BOM_TYPES = {
+    "parts": 1, "partsonly": 1, "parts_only": 1, "1": 1,
+    "top": 2, "toplevelonly": 2, "top_level_only": 2, "2": 2,
+    "indented": 3, "3": 3,
+}
+BOM_TYPE_CN = {1: "仅零件（PartsOnly）", 2: "仅顶层（TopLevelOnly）", 3: "缩进（Indented）"}
+ANCHORS = {
+    "top_left": 1, "top_left_corner": 1, "1": 1,
+    "top_right": 2, "2": 2,
+    "bottom_left": 3, "3": 3,
+    "bottom_right": 4, "4": 4,
+}
+
+
+def _drawing_doc(sw, args):
+    doc = _target_doc(sw, args)
+    if doc is None:
+        raise sw_com.SwError("NO_ACTIVE_DOC：没有活动文档；先 sw_forge_open 一张 .SLDDRW")
+    if sw_com._doc_type(doc) != sw_com.SW_DOC_DRAWING:
+        raise sw_com.SwError(
+            "BAD_REQUEST：BOM 表只能插在工程图上（当前是 %s）"
+            % sw_com.DOC_TYPE_NAMES.get(sw_com._doc_type(doc), "未知"))
+    return doc
+
+
+def _model_views(drw):
+    """图纸里的模型视图（跳过「图纸N」本身）。"""
+    out = []
+    try:
+        v = sw_com._value(drw, "GetFirstView")
+    except Exception:  # noqa: BLE001
+        return out
+    guard = 0
+    while v is not None and guard < 100:
+        guard += 1
+        try:
+            name = str(sw_com._value(v, "Name"))
+        except Exception:  # noqa: BLE001
+            name = ""
+        if name and not name.startswith("图纸"):
+            item = {"obj": v, "name": name}
+            try:
+                item["referenced"] = str(sw_com._value(v, "GetReferencedModelName") or "")
+            except Exception:  # noqa: BLE001
+                item["referenced"] = ""
+            out.append(item)
+        try:
+            v = sw_com._value(v, "GetNextView")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
+def _pick_view(drw, wanted):
+    views = _model_views(drw)
+    if not views:
+        raise sw_com.SwError("NO_VIEW：这张图纸没有模型视图，BOM 表必须挂在一个装配体视图上")
+    key = str(wanted or "").strip()
+    if not key:
+        return views[0], views
+    for v in views:
+        if v["name"] == key:
+            return v, views
+    for v in views:
+        if key.lower() in v["name"].lower():
+            return v, views
+    raise sw_com.SwError(
+        "BAD_REQUEST：找不到视图 %r（当前：%s）"
+        % (key, "、".join(v["name"] for v in views)))
+
+
+def _bom_template(raw):
+    given = str(raw or "").strip()
+    path = _abs_path(given) if given else BOM_TEMPLATE_DEFAULT
+    if not os.path.isfile(path):
+        raise sw_com.SwError(
+            "NO_TEMPLATE：BOM 模板不存在 %s（GB 明细表模板在 %s 下叫 gb-bom-material.sldbomtbt）"
+            % (path, BOM_TEMPLATE_DIR))
+    return path
+
+
+def _bom_type(raw):
+    key = str(raw if raw is not None else "parts").strip().lower()
+    if key not in BOM_TYPES:
+        raise sw_com.SwError(
+            "BAD_REQUEST：不认识的 bomType %r。可用：parts / top / indented（或 1 / 2 / 3）" % raw)
+    code = BOM_TYPES[key]
+    if code == 2:
+        raise sw_com.SwError(
+            "BOM_TYPE_EMPTY：本机 SolidWorks 2024 的 TopLevelOnly(2) 只会插出一张空表"
+            "（只有表头、GetComponentsCount=0，两张图纸各复现一次）。"
+            "装配体出 GB 明细表请用 parts（仅零件）；子装配要缩进层级用 indented。")
+    return code
+
+
+def _anchor_code(raw):
+    key = str(raw if raw is not None else "bottom_right").strip().lower()
+    if key not in ANCHORS:
+        raise sw_com.SwError(
+            "BAD_REQUEST：不认识的 anchor %r。可用：top_left / top_right / bottom_left / bottom_right" % raw)
+    return ANCHORS[key]
+
+
+def _table_dims(tbl):
+    rows = int(sw_com._value(tbl, "RowCount"))
+    cols = int(sw_com._value(tbl, "ColumnCount"))
+    return rows, cols
+
+
+def _cell(tbl, r, c):
+    for call in (lambda: tbl.Text2(r, c, True),
+                 lambda: tbl.DisplayedText2(r, c, True)):
+        try:
+            got = call()
+            return "" if got is None else str(got)
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+def _column_props(tbl, cols):
+    out = []
+    for c in range(cols):
+        item = {"col": c}
+        try:
+            item["customProp"] = str(tbl.GetColumnCustomProperty(c))
+        except Exception:  # noqa: BLE001
+            item["customProp"] = None
+        out.append(item)
+    return out
+
+
+def _table_position(tbl):
+    try:
+        ann = sw_com._value(tbl, "GetAnnotation")
+        pos = sw_com._value(ann, "GetPosition")
+        return [round(float(x) * 1000.0, 2) for x in pos]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _is_index_like(text):
+    t = str(text or "").strip()
+    if not t:
+        return False
+    try:
+        float(t)
+        return True
+    except ValueError:
+        return False
+
+
+def _read_table(tbl, include_hidden_rows=True):
+    """把一张表读成 headers / rows / items，并判定表头在顶行还是底行。"""
+    rows, cols = _table_dims(tbl)
+    if rows < 1 or cols < 1:
+        return {"rowCount": rows, "columnCount": cols, "headers": [], "rows": [],
+                "items": [], "headerRow": None, "columns": []}
+
+    first_cell = _cell(tbl, 0, 0)
+    last_cell = _cell(tbl, rows - 1, 0)
+    first_index_like = _is_index_like(first_cell)
+    last_index_like = _is_index_like(last_cell)
+    if rows == 1:
+        # 只有一行：GB 空表那一行就是表头
+        header_at = "bottom" if not first_index_like else "top"
+    elif first_index_like and not last_index_like:
+        header_at = "bottom"   # 首行是序号、末行是「序号」两个字 → GB 底行表头
+    elif (not first_index_like) and last_index_like:
+        header_at = "top"
+    else:
+        header_at = "bottom"
+    header_index = rows - 1 if header_at == "bottom" else 0
+
+    headers = [_cell(tbl, header_index, c) for c in range(cols)]
+    data = []
+    for r in range(rows):
+        if r == header_index:
+            continue
+        data.append([_cell(tbl, r, c) for c in range(cols)])
+
+    index_col = 0
+    for i, head in enumerate(headers):
+        if str(head).strip() in ("序号", "Item", "ITEM", "ITEM NO.", "项次"):
+            index_col = i
+            break
+
+    def _key(row):
+        try:
+            return float(str(row[index_col]).strip())
+        except (TypeError, ValueError):
+            return float("inf")
+
+    if header_at == "bottom":
+        # 底行表头：显示顺序是倒的（序号越大越靠上），按序号升序正过来
+        data.sort(key=_key)
+
+    columns = _column_props(tbl, cols)
+    for i in range(min(len(headers), len(columns))):
+        columns[i]["header"] = headers[i]
+
+    items = []
+    for row in data:
+        item = {}
+        for i, head in enumerate(headers):
+            name = str(head).strip() or ("列%d" % i)
+            item[name] = row[i] if i < len(row) else ""
+            if name == "材料":
+                # GB 模板该列底层绑的是英文 Material，给个同名别名方便下游按英文取
+                item["material"] = row[i] if i < len(row) else ""
+        items.append(item)
+
+    return {
+        "rowCount": rows,
+        "columnCount": cols,
+        "headerRow": header_at,
+        "headerIndex": header_index,
+        "headers": headers,
+        "rows": data,
+        "items": items,
+        "columns": columns,
+    }
+
+
+def _bom_features(drw):
+    """特征树里的全部 BomFeat，带上它们的表注解。"""
+    out = []
+    try:
+        feat = sw_com._value(drw, "FirstFeature")
+    except Exception:  # noqa: BLE001
+        return out
+    guard = 0
+    while feat is not None and guard < 400:
+        guard += 1
+        try:
+            type_name = str(sw_com._value(feat, "GetTypeName2"))
+        except Exception:  # noqa: BLE001
+            type_name = ""
+        if type_name.startswith("Bom"):
+            item = {"name": str(sw_com._value(feat, "Name")), "type": type_name,
+                    "annotations": []}
+            try:
+                spec = sw_com._value(feat, "GetSpecificFeature2")
+                anns = sw_com._value(spec, "GetTableAnnotations") or []
+                item["annotations"] = list(anns)
+            except Exception as exc:  # noqa: BLE001
+                item["error"] = "%s: %s" % (type(exc).__name__, str(exc)[:120])
+            out.append(item)
+        try:
+            feat = sw_com._value(feat, "GetNextFeature")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
+def _insert_bom(view_obj, use_anchor, x_mm, y_mm, anchor_type, bom_type, template,
+                hidden=False, indented_numbering=1, detailed_cut_list=False):
+    args = (bool(use_anchor), float(x_mm) * sw_com.MM, float(y_mm) * sw_com.MM,
+            int(anchor_type), int(bom_type), "", str(template),
+            bool(hidden), int(indented_numbering), bool(detailed_cut_list))
+    return view_obj.InsertBomTable4(*args)
+
+
+def _delete_feature(drw, name):
+    """删掉刚插的表（空表回滚用）。两条路都试：特征对象 Select2 / SelectByID2。"""
+    for feat in _bom_features(drw):
+        if feat["name"] != name:
+            continue
+        try:
+            obj = sw_com.find_feature(drw, name) if hasattr(sw_com, "find_feature") else None
+        except Exception:  # noqa: BLE001
+            obj = None
+        selected = False
+        if obj is not None:
+            try:
+                selected = bool(obj.Select2(False, 0))
+            except Exception:  # noqa: BLE001
+                selected = False
+        if not selected:
+            selected = sw_com.select_by_id2(drw, name, "BOMFEAT")
+        if not selected:
+            return False
+        try:
+            drw.EditDelete()
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+    return False
+
+
+def _auto_balloon(drw, view_name, layout=1):
+    """自动球标。前提：该图纸只有一张 BOM（多张时 SW 只给一个 `*` 球标）。"""
+    feats = _bom_features(drw)
+    if len(feats) > 1:
+        raise sw_com.SwError(
+            "AUTO_BALLOON_AMBIGUOUS：该图纸有 %d 张 BOM 表，自动球标只会生成一个 `*` 号球标。"
+            "先删到只剩一张再开 autoBalloon。" % len(feats))
+    sw_com._clear_selection(drw)
+    if not sw_com.select_by_id2(drw, view_name, "DRAWINGVIEW"):
+        raise sw_com.SwError(
+            "SELECT_FAILED：选不中视图 %r。本机 `View.Select2` 不可用，"
+            "要靠 SelectByID2(名字, DRAWINGVIEW)；名字对不上就先 sw_dwg_view 看真实视图名。" % view_name)
+    opts = sw_com._value(drw, "CreateAutoBalloonOptions")
+    if opts is None:
+        raise sw_com.SwError("COM_ERROR：CreateAutoBalloonOptions 返回空")
+    for attr, val in (("Layout", int(layout)), ("Style", 1), ("Size", 1),
+                      ("UpperTextContent", 1), ("LowerTextContent", 0)):
+        try:
+            setattr(opts, attr, val)
+        except Exception:  # noqa: BLE001
+            pass
+    ret = sw_com._value(drw, "AutoBalloon5", opts)
+    balloons = list(ret) if ret is not None else []
+    texts = []
+    for one in balloons:
+        try:
+            texts.append(str(sw_com._value(one, "GetText")))
+        except Exception:  # noqa: BLE001
+            texts.append(None)
+    sw_com._clear_selection(drw)
+    return {"count": len(balloons), "texts": texts}
+
+
+@op
+def dwg_bom(args):
+    """在工程图视图上插 BOM 明细表（默认 GB 模板、右下角锚点、仅零件）。"""
+    sw = _sw(args)
+    drw = _drawing_doc(sw, args)
+    view, views = _pick_view(drw, args.get("view"))
+    bom_type = _bom_type(args.get("bomType"))
+    template = _bom_template(args.get("template"))
+    use_anchor = bool(args.get("useAnchorPoint", True))
+    anchor_type = _anchor_code(args.get("anchor"))
+    x_mm = float(args.get("xMm") or 0.0)
+    y_mm = float(args.get("yMm") or 0.0)
+    if not use_anchor and (x_mm == 0.0 and y_mm == 0.0):
+        raise sw_com.SwError(
+            "BAD_REQUEST：useAnchorPoint=false 时要给 xMm / yMm（表格左下角，单位 mm）")
+
+    table = _insert_bom(view["obj"], use_anchor, x_mm, y_mm, anchor_type, bom_type, template)
+    if table is None:
+        raise sw_com.SwError(
+            "BOM_FAILED：InsertBomTable4 返回 None（视图 %s，模板 %s）。"
+            "常见原因：视图不是装配体视图、模板不可读、或文档正处在编辑状态。"
+            % (view["name"], os.path.basename(template)))
+
+    rows, cols = _table_dims(table)
+    info = {
+        "ok": True,
+        "op": "dwg_bom",
+        "drawing": sw_com.doc_title(drw),
+        "view": view["name"],
+        "views": [v["name"] for v in views],
+        "bomType": bom_type,
+        "bomTypeName": BOM_TYPE_CN.get(bom_type),
+        "template": template,
+        "useAnchorPoint": use_anchor,
+        "anchor": (str(args.get("anchor") or "bottom_right") if use_anchor else None),
+        "atMm": None if use_anchor else [x_mm, y_mm],
+        "rowCount": rows,
+        "columnCount": cols,
+        "positionMm": _table_position(table),
+    }
+    try:
+        info["components"] = int(table.GetComponentsCount(0))
+    except Exception:  # noqa: BLE001
+        info["components"] = None
+    info["headers"] = [_cell(table, rows - 1 if rows > 1 else 0, c) for c in range(cols)]
+    info["columns"] = _column_props(table, cols)
+    for i in range(min(len(info["headers"]), len(info["columns"]))):
+        info["columns"][i]["header"] = info["headers"][i]
+
+    if rows <= 1:
+        name = None
+        feats = _bom_features(drw)
+        if feats:
+            name = feats[-1]["name"]
+        removed = _delete_feature(drw, name) if name else False
+        raise sw_com.SwError(
+            "BOM_EMPTY：插出来的表没有任何数据行（rowCount=1，只含表头）。"
+            "多半是 BomType 或视图选错；已%s那张空表 %s。"
+            % ("尝试删除" if removed else "未能删除", name or "（未拿到特征名）"))
+
+    balloons = None
+    if bool(args.get("autoBalloon", False)):
+        balloons = _auto_balloon(drw, view["name"], int(args.get("balloonLayout", 1) or 1))
+        info["balloons"] = balloons
+    return info
+
+
+@op
+def dwg_read_bom(args):
+    """读工程图里的 BOM 表（特征树枚举，不依赖插入时的返回对象）。"""
+    sw = _sw(args)
+    drw = _drawing_doc(sw, args)
+    wanted = str(args.get("feature") or "").strip()
+    feats = _bom_features(drw)
+    if wanted:
+        feats = [f for f in feats if f["name"] == wanted or wanted.lower() in f["name"].lower()]
+        if not feats:
+            raise sw_com.SwError("NO_BOM：这张图纸里没有匹配 %r 的 BOM 表" % wanted)
+
+    tables = []
+    for feat in feats:
+        for ann in feat.get("annotations") or []:
+            data = _read_table(ann)
+            data["featureName"] = feat["name"]
+            data["positionMm"] = _table_position(ann)
+            try:
+                data["components"] = int(ann.GetComponentsCount(0))
+            except Exception:  # noqa: BLE001
+                data["components"] = None
+            tables.append(data)
+
+    if not tables:
+        raise sw_com.SwError(
+            "NO_BOM：这张图纸里没有 BOM 表（BomFeat 特征 0 个）。先用 sw_dwg_bom 插一张。")
+
+    return {
+        "ok": True,
+        "op": "dwg_read_bom",
+        "drawing": sw_com.doc_title(drw),
+        "count": len(tables),
+        "tables": tables,
+        "views": [v["name"] for v in _model_views(drw)],
+    }

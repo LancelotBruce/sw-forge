@@ -14,6 +14,38 @@
 
 ---
 
+## [0.1.5] 续 · 2026-12-13（BOM 明细表 `sw_dwg_bom` / `sw_dwg_read_bom`）
+
+在装配体工程图上插 GB 明细表、并把表读成结构化数据（core 包 43 → 45 个工具）：
+
+- `sw_dwg_bom`：`InsertBomTable4` 十参（少一个就是「非选择性的参数」）。默认
+  `bomType=parts`、`useAnchorPoint=true`、`anchor=bottom_right`、模板
+  `D:\solidworks2024\SOLIDWORKS\lang\chinese-simplified\gb-bom-material.sldbomtbt`。
+  锚点由图纸格式决定：`gb_a2` 的锚点在 (584.0, 66.0) mm（A2=594×420），
+  即右下角标题栏正上方；`UseAnchorPoint=true` 时 X/Y 被忽略，AnchorType 1/2/3/4
+  落点完全相同（该格式只定义了一个锚点）。显式坐标时 X/Y 是表格左下角。
+  `autoBalloon=true` 时先数该图纸的 BomFeat 数量，>1 直接拒绝（多表时 SW 只给一个
+  文本为 `*` 的球标），==1 才用 `SelectByID2(视图名,"DRAWINGVIEW",...)` 选中视图后
+  调 `AutoBalloon5(Layout=1)`（本机 `View.Select2` 不可用）。
+- `sw_dwg_read_bom`：走特征树 `BomFeat → GetSpecificFeature2 → GetTableAnnotations →
+  Text2(r,c,True)`。`View.GetBomTable()` 恒为 None、`Sheet.GetBomTable()` 拿不到行列，
+  这两条路都不可用。GB 模板**表头在最后一行**、数据自下而上，读的时候按序号升序正过来；
+  返回 `headers / rows / items / headerRow / columns`，其中「材料」列同时给
+  `材料` 与 `material` 双键（该列底层绑的是英文 `Material`）。
+- `BomType=TopLevelOnly(2)` 在本机产出空表（RowCount=1、GetComponentsCount=0，两张图纸
+  各复现一次），所以显式传 `top` 直接报 `BOM_TYPE_EMPTY`，不插空表。
+
+## [0.1.5] 续 · 2026-12-13（`open` / `_activate_doc` 的同一处 gen_py 绑定缺陷）
+
+`ops_doc.open` 一直把 `_byref_int(0)` 传给 `OpenDoc6` 的 Errors/Warnings，
+本机 gen_py 早期绑定下必抛 `TypeError: int() argument ... not 'VARIANT'` ——
+`open` op 在实机上等于不可用。现在抽出 `sw_com.open_document_by_path()`：
+plain `(path, type, options, "", 0, 0)` 先试、VARIANT byref 兜底，返回 `(doc, errs, warns)`。
+
+顺带 `_activate_doc` 也换成委托 `focus_doc`（按"标题 → 全路径 → 文件名"三个候选各试一轮
+并回读 `ActiveDoc` 校验）。原来只按标题试一次，工程图标题是「xxx - 图纸1」时切不过去，
+open 回包里的 `activated` 因此长期是 False。
+
 ## [0.1.5] 续 · 2026-12-13（自定义属性读写 `sw_doc_get_props` / `sw_doc_set_props`）
 
 新增两个工具，按读写拆开（避免单工具参数过载）：
