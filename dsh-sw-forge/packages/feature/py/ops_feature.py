@@ -1279,9 +1279,13 @@ def feat_project_curve(args):
             raise sw_com.SwError("SELECT_FAILED：选不中目标草图 %s" % dst_sketch)
         mode = "sketch2sketch"
     else:
-        face, err = _find_face(doc, point, args.get("normal"))
-        if face is None:
+        # _find_face 返回的是 dict（{"face":…, "box_mm":…, "normal":…}），不是 IFace2。
+        # 2026-12-13：早先直接把 dict 传给 _select_face，Select4/Select2 全线 AttributeError，
+        # 于是草图→面恒报 SELECT_FAILED。这里必须解包出 ["face"]。
+        found, err = _find_face(doc, point, args.get("normal"))
+        if found is None:
             raise sw_com.SwError("NO_FACE：%s" % err)
+        face = found["face"] if isinstance(found, dict) else found
         if not _select_face(face, append=True):
             raise sw_com.SwError("SELECT_FAILED：选不中目标面")
         mode = "sketch2face"
@@ -1294,30 +1298,24 @@ def feat_project_curve(args):
         raise sw_com.SwError(
             "PROJECT_FAILED：InsertProjectedSketch2 调用失败（%s）" % exc
         ) from exc
-    if feat is None:
-        raise sw_com.SwError(
-            "PROJECT_FAILED：投影曲线没生成（选择集 %d 个对象；草图轮廓必须真的相交）"
-            % selected
-        )
-
-    name, kind = _last_feature_info(doc)
-    try:
-        name = str(sw_com._value(feat, "Name")) or name
-    except Exception:  # noqa: BLE001
-        pass
-    # 2026-12-13 实测：本机 SW2024 建出的投影曲线特征名「曲线1」，类型是
-    # `RefCurve`（曲线特征统一归这一类），不是 ProjectedCurve。所以只能拦
-    # "什么都没建"的情形（类型仍落在草图/轮廓上），不能拦 RefCurve。
+    # 2026-12-13 实测：InsertProjectedSketch2 的**返回值不可信**——曲线建成时也可能返回
+    # None（probe2 即如此），反过来也出现过 CDispatch。所以成败只认特征树：
+    # 增量 ≥1 且末特征不是草图/轮廓（本机投影曲线是「曲线1」/`RefCurve`）。
+    # 返回值仅用来回填名字。reverse=true 静默不建特征时，增量 0 → 照常抛 PROJECT_FAILED。
     after_count = _feature_count(doc)
-    if kind in ("Sketch", "ProfileFeature"):
+    name, kind = _last_feature_info(doc)
+    if feat is not None:
+        try:
+            name = str(sw_com._value(feat, "Name")) or name
+        except Exception:  # noqa: BLE001
+            pass
+    grew = (before_count is not None and after_count is not None
+            and after_count > before_count)
+    if not grew or kind in ("Sketch", "ProfileFeature"):
         raise sw_com.SwError(
-            "PROJECT_FAILED：InsertProjectedSketch2 返回了 %s（%s），没有生成曲线特征；"
-            "两张草图必须真的在空间相交" % (name or "空", kind)
-        )
-    if not (before_count is not None and after_count is not None and after_count > before_count):
-        raise sw_com.SwError(
-            "PROJECT_FAILED：特征数没变（%s → %s），但返回对象是 %s（%s）"
-            % (before_count, after_count, name or "空", kind or "?")
+            "PROJECT_FAILED：没生成投影曲线（特征数 %s → %s，末特征 %s/%s，选择集 %d 个对象；"
+            "草图到面时 reverse 反向后会落空，两草图求交时轮廓必须真的相交）"
+            % (before_count, after_count, name or "空", kind or "?", selected)
         )
 
     snap = _geom_snapshot(doc)
@@ -1371,12 +1369,15 @@ def feat_split_line(args):
             point, normal = spec.get("point_mm"), spec.get("normal")
         else:
             point, normal = spec, None
-        face, err = _find_face(doc, point, normal)
-        if face is None:
+        found, err = _find_face(doc, point, normal)
+        if found is None:
             raise sw_com.SwError("NO_FACE：第 %d 个目标面找不到（%s）" % (index, err))
-        # 必须 Mark=1。`face.Select2(Append, Mark)` 是首选；本机 2026-12-13
-        # 实测它对箱体顶面返回 False（面枚举得到、就是选不上），于是补一条
-        # 射线后备：Extension.SelectByRay 的第 10 参就是 Mark，能带 1 选面。
+        # 同 feat_project_curve：_find_face 返回 dict，必须解包成 IFace2。
+        # 早先这里把 dict 当面用，Select2 抛 AttributeError 被吞掉，等于**永远**走射线兜底
+        # （回包 methods 恒为 SelectByRay 就是这个原因），掩盖了类型错误。
+        face = found["face"] if isinstance(found, dict) else found
+        # 仍必须 Mark=1，而 Select4 没有 mark 参数，所以主路径仍是 Select2(Append, 1)；
+        # 本机 2026-12-13 实测它对箱体面返回 False，射线后备（第 10 参带 Mark）是实际可用路径。
         ok = False
         method = ""
         try:

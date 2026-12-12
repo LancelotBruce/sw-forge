@@ -24,8 +24,20 @@
    可用路径是 `doc.Extension.SelectByRay(x,y,z,dx,dy,dz,r,2,True,1,0)`——第 10 参就是 Mark。
    `sw_com._pick_by_ray` 已加 `mark` 参数（默认 0，向后兼容），op 内先试 Select2、失败退回射线。
 
+### 修复（2026-12-13 二次复验，草图→面探针查出）
+1. **`_find_face` 返回 dict，调用方当 `IFace2` 用**：`feat_project_curve` 与 `feat_split_line`
+   都直接把返回值传给 `Select2/Select4`，触发 AttributeError 被 `except` 吞掉 →
+   `feat_project_curve` 的草图→面**恒报 `SELECT_FAILED：选不中目标面`**；
+   `feat_split_line` 也走不到真面，只因后面有 `_pick_by_ray` 兜底才"看起来能用"
+   （回包 `methods` 恒为 `SelectByRay` 即此故）。现改为 `face = found["face"]`。
+2. **`InsertProjectedSketch2` 返回值不可信**：曲线已建成时也出现过返回 None（旧逻辑据此
+   误报 `PROJECT_FAILED：投影曲线没生成`）。成败改由特征树自证——特征数增量 ≥1 且末特征
+   不是草图/轮廓（本机为 `曲线1`/`RefCurve`）；`reverse=true` 反向落空时增量 0，照常报错。
+
 ### 未验证
-- `InsertProjectedSketch2` 的**草图到面**模式只跑通了调用链，几何正确性未核（没有和"分割线"做同样对比）。
+- 草图→面的**几何真值**（曲线是否精确落在目标面、Δ 数值）仍未取到：
+  `RefCurve` 上 `GetBox` 报 com_error、`GetCurves`/`GetBodyBox` 不可用，STEP 导出不含参考曲线。
+  待用「目标面建草图 + ConvertEntities 读圆心」或「分割线面数增量」补齐。
 - `InsertProjectedSketch2` 在新版 API 文档里标为 Obsolete（替代为 `IProjectionCurveFeatureData`），
   本机 SW2024 COM 仍可调用；将来换版本要重新验。
 
