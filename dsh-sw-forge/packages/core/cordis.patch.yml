@@ -1,7 +1,0 @@
-# dsh-sw-forge bundle patch
-#
-# 和 dsh-sw-drawing 并存：那边出图（sw_drawing_*），这边造形（sw_forge_*），
-# 工具名前缀不同，不会互相顶掉。
-- insert:
-    - id: sw-forge
-      name: dsh-sw-forge

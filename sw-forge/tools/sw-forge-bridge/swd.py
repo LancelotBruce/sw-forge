@@ -1,0 +1,530 @@
+# -*- coding: utf-8 -*-
+"""
+sw_forge 本地常驻桥（豆包侧用）
+
+为什么要有这一层：
+  forge_server.py 是 DSH 的 stdio 子进程，一行 JSON 进、一行 JSON 出、EOF 退出。
+  豆包那边每调一次就新起一个 python + 连一次 COM，实测 1.2 秒。
+  这个 daemon 把那个子进程养在内存里，HTTP 只做转发，单次 10ms 级。
+
+接口（只绑 127.0.0.1）：
+  GET  /health          -> 子进程状态、pid、最近 stderr，以及 op 进展块
+                           （op.name / elapsedSec / progress_age_sec /
+                             progress_stalled / hint；只读，不干预）
+  GET  /ops             -> 扫 ops_*.py 得到的 op 名单（不依赖子进程）
+  POST /op   {"op":..,"args":{},"timeout":900}
+  POST /reload          -> 杀掉子进程，下次请求自动重启（改 py 后必用）
+  GET  /log?n=100       -> 子进程 stderr 尾巴
+
+设计取舍：
+  - 全局一把锁：SolidWorks 是单实例，"当前选中的面/边"是全局状态，
+    并发派发会让两个 op 抢同一个 selection，圆角加错边。
+  - 超时直接 kill 子进程而不是放它继续堵：forge_server 卡在 COM 调用里时
+    不会再读 stdin，后续请求全滞在管道里，比杀掉更糟。
+"""
+
+import collections
+import json
+import os
+import queue
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+# ---------------------------------------------------------------- 可移植性
+# 本机能用 ≠ 别人能用。桥要装到第三方电脑上，所以路径、端口这两样不能写死本机值。
+# 优先级固定为：环境变量 > 按脚本位置推算 > 平台默认。本机不设环境变量时行为与以前一致。
+HERE = Path(__file__).resolve().parent
+PORT_FILE = HERE / ".bridge-port"
+
+
+def _find_py_dir() -> Path:
+    """定位 packages/core/py（forge_server.py 所在目录）。
+
+    第三方机器上没有 D 盘这种绝对路径，唯一可靠的信息是"swd.py 自己在哪里"。
+    走法是往上找包里那层 packages/core/py；找不到再退回去，让 main() 报明确的错。
+    """
+    env_val = os.environ.get("SW_FORGE_PY_DIR", "").strip()
+    if env_val:
+        return Path(env_val)
+    up1, up2 = HERE.parent, HERE.parent.parent
+    cands = [
+        up2 / "packages" / "core" / "py",                        # 桥在 <包>/tools/sw-forge-bridge
+        up1 / "packages" / "core" / "py",
+        up2 / "repo" / "sw-forge" / "packages" / "core" / "py",   # 本机 DSH-MODELING/repo/...
+        up2 / "sw-forge" / "packages" / "core" / "py",
+        up2 / "packages" / "py",
+    ]
+    for c in cands:
+        if (c / "forge_server.py").exists():
+            return c
+    for base in [HERE] + list(HERE.parents)[:4]:
+        for hit in sorted(base.glob("*/packages/core/py/forge_server.py")):
+            return hit.parent
+    return cands[0]
+
+
+def _find_log_file() -> Path:
+    env_val = os.environ.get("SW_BRIDGE_LOG", "").strip()
+    if env_val:
+        return Path(env_val)
+    # 往上找已存在的 work/logs（本机在 DSH-MODELING\work\logs，第三方可能没有）
+    for base in list(HERE.parents)[:4]:
+        d = base / "work" / "logs"
+        if d.is_dir():
+            return d / "sw-bridge-stderr.log"
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return Path(base) / "sw-forge" / "logs" / "sw-bridge-stderr.log"
+
+
+PY_DIR = _find_py_dir()
+LOG_FILE = _find_log_file()
+DEFAULT_TIMEOUT = float(os.environ.get("SW_BRIDGE_TIMEOUT", "900"))
+
+# 端口：显式 SW_BRIDGE_PORT 就只认它（失败直接报错，不去猜）；否则 47901 起往后让 10 个。
+_PORT_ENV = os.environ.get("SW_BRIDGE_PORT", "").strip()
+PORT = int(_PORT_ENV) if _PORT_ENV.isdigit() else 47901
+PORT_CANDIDATES = [PORT] if _PORT_ENV.isdigit() else list(range(PORT, PORT + 10))
+BOUND_PORT = PORT      # main() 绑定成功后改成真实端口；/health 报这个
+SW_PY = sys.executable  # 子进程用同一个解释器；/health 报出来方便第三方排障
+
+# ---------------------------------------------------------------- 进展看门狗（O3）
+# 来源：上游 DSH-SW-and-CAD 的 mode_gate.py progress_stalled（事故 2026-10-30 四工位
+#   转台 15h：总装房 06:03 之后 2 小时 03 分零产物，但心跳一直是活的 → 主代理做了
+#   8 轮【逐字相同】的轮询，5 小时 40 分烧在"等一个不会动的流程"）。
+#   那边事故次日（10-31）就落了字段，本桥照做的理由同一条：**判活 ≠ 判进展**。
+#
+# 阈值口径（别照抄上游的 1800）：
+#   上游阈值管"报告/产物/待确认"这类分钟级业务动作，实测一次完整建模 5~10 分钟，
+#   所以 30 分钟没动静几乎只可能是卡死；
+#   本桥管的是 stderr 单行（build 每步一行，秒级），粒度细得多。
+#   180 秒是初始值，按执行单 §6.3 观测一周后，用 build 实测最大步间隔回调。
+def _env_sec(name, default):
+    """非法值一律回落默认。看门狗坏了不能拖垮桥。"""
+    try:
+        v = float(os.environ.get(name, "") or default)
+        return v if 5.0 <= v <= 86400.0 else float(default)
+    except Exception:  # noqa: BLE001
+        return float(default)
+
+
+NO_PROGRESS_SEC = _env_sec("SW_BRIDGE_NO_PROGRESS_SEC", 180)
+if NO_PROGRESS_SEC == int(NO_PROGRESS_SEC):
+    NO_PROGRESS_SEC = int(NO_PROGRESS_SEC)   # 180 输出成 180，不是 180.0
+
+STATE = {"op": None, "reqId": None, "startedAt": None,
+         "lastSignalAt": None, "lastSignal": None, "signalCount": 0}
+_STATE_LOCK = threading.Lock()
+
+
+def _sig(text):
+    """任何一行子进程输出都算"它还活着"的证据。不解析语义，只记时间。"""
+    with _STATE_LOCK:
+        STATE["lastSignalAt"] = time.time()
+        STATE["lastSignal"] = (text or "")[:120]
+        STATE["signalCount"] += 1
+
+
+def _op_begin(op, req_id):
+    now = time.time()
+    with _STATE_LOCK:
+        STATE.update(op=op, reqId=req_id, startedAt=now,
+                     lastSignalAt=now, lastSignal="dispatched", signalCount=0)
+
+
+def _op_end():
+    with _STATE_LOCK:
+        STATE.update(op=None, reqId=None, startedAt=None)
+
+
+def _op_view():
+    """把 STATE 摊成给模型看的字段。只读快照。
+
+    progress_stalled 只表达"活着但没动静"，**绝不参与 kill / 重启 / 拒绝下一请求**
+    —— 误杀长装配的代价远大于多等十分钟。
+    """
+    now = time.time()
+    with _STATE_LOCK:
+        cur, started, last = STATE["op"], STATE["startedAt"], STATE["lastSignalAt"]
+        sig, cnt, req = STATE["lastSignal"], STATE["signalCount"], STATE["reqId"]
+    if not cur:
+        return {"name": None, "reqId": None, "elapsedSec": None,
+                "progress_age_sec": None, "progress_stalled": False,
+                "no_progress_sec": NO_PROGRESS_SEC, "signalCount": 0,
+                "lastSignal": None, "hint": None}
+    age = round(now - last, 1) if last else None
+    elapsed = round(now - started, 1) if started else None
+    stalled = bool(age is not None and age >= NO_PROGRESS_SEC)
+    if stalled:
+        hint = ("已 %.0f 秒无任何输出：先 GET /log?n=50 看最后一步，再决定继续等还是 "
+                "/reload；子进程未被杀，状态仍是 running" % age)
+    else:
+        hint = ("在跑，最近一次输出在 %.0f 秒前，按原 timeout 继续等；"
+                "不要重复发同一条 op" % (age or 0))
+    return {"name": cur, "reqId": req, "elapsedSec": elapsed,
+            "progress_age_sec": age, "progress_stalled": stalled,
+            "no_progress_sec": NO_PROGRESS_SEC, "signalCount": cnt,
+            "lastSignal": sig, "hint": hint}
+
+
+class ChildDied(RuntimeError):
+    pass
+
+
+def op_dirs():
+    """功能包的 py 目录（feature/surface/mesh/param）。forge_server 只会自动扫
+    core/py 自己的 ops_*.py，别的包靠 SW_FORGE_OP_PATH 显式挂进来。
+    默认按 packages/*/py 实测扫描，避免每加一个包都要改这里。"""
+    env_val = os.environ.get("SW_FORGE_OP_PATH", "").strip()
+    if env_val:
+        return [p for p in env_val.split(";") if p.strip()]
+    out = []
+    try:
+        root = PY_DIR.parent.parent
+        for d in sorted(root.glob("*/py")):
+            if d.resolve() == PY_DIR.resolve():
+                continue
+            if list(d.glob("ops_*.py")):
+                out.append(str(d))
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+class Child:
+    """养一个 forge_server 子进程，串行收发。"""
+
+    def __init__(self, script: Path):
+        self.script = script
+        self.proc = None
+        self.q = queue.Queue()
+        self.stderr_tail = collections.deque(maxlen=400)
+        self.started_at = None
+        self.op_count = None
+        self.ready = threading.Event()
+        self.lock = threading.Lock()
+
+    # ---- 生命周期 ----------------------------------------------------
+    def ensure(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        self._kill_quiet()
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+        extra = op_dirs()
+        if extra:
+            env["SW_FORGE_OP_PATH"] = ";".join(extra)
+        self.proc = subprocess.Popen(
+            [sys.executable, str(self.script)],
+            cwd=str(self.script.parent),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        self.q = queue.Queue()
+        self.started_at = time.time()
+        self.op_count = None
+        self.ready.clear()
+        # 子进程换了，旧的 lastSignalAt 就是假证据，重置从现在开始算
+        with _STATE_LOCK:
+            STATE["lastSignalAt"] = time.time()
+        threading.Thread(target=self._pump_stdout, args=(self.proc, self.q), daemon=True).start()
+        threading.Thread(target=self._pump_stderr, args=(self.proc,), daemon=True).start()
+
+    def _pump_stdout(self, proc, q):
+        try:
+            for line in proc.stdout:
+                q.put(line)
+        except Exception:  # noqa: BLE001
+            pass
+        q.put(None)
+
+    def _pump_stderr(self, proc):
+        try:
+            with LOG_FILE.open("a", encoding="utf-8") as fh:
+                fh.write("\n===== %s 子进程启动 =====\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+                for line in proc.stderr:
+                    line = line.rstrip("\n")
+                    self.stderr_tail.append(line)
+                    _sig(line)          # O3：子进程还在说话 = 还在活着
+                    if "个 op" in line:
+                        m = re.search(r"共\s*(\d+)\s*个", line)
+                        if m:
+                            self.op_count = int(m.group(1))
+                            self.ready.set()
+                    fh.write(line + "\n")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _kill_quiet(self):
+        p = self.proc
+        self.proc = None
+        if p is None:
+            return
+        try:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def reload(self, wait_sec: float = 30.0):
+        with self.lock:
+            self._kill_quiet()
+            self.ensure()
+            pid = getattr(self.proc, "pid", None)
+        # 锁外等就绪：ready 由 stderr 泵在打印"共 N 个 op"时置位。
+        # 这样 /reload 返回后再发请求，不会撞上子进程还在 import/连 COM 的冷启动窗口。
+        t0 = time.time()
+        ready = self.ready.wait(timeout=wait_sec)
+        return {"reloaded": True, "pid": pid, "ready": ready,
+                "waitedMs": int((time.time() - t0) * 1000),
+                "opCount": self.op_count}
+
+    # ---- 派发 --------------------------------------------------------
+    def call(self, op, args, timeout=DEFAULT_TIMEOUT):
+        if not op or not isinstance(op, str):
+            return {"ok": False, "code": "BAD_REQUEST", "message": "op 必须是非空字符串"}
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            return {"ok": False, "code": "BAD_REQUEST", "message": "args 必须是对象"}
+
+        with self.lock:
+            self.ensure()
+            req_id = uuid.uuid4().hex[:8]
+            payload = json.dumps({"id": req_id, "op": op, "args": args}, ensure_ascii=False) + "\n"
+            # O3：从这里开始算"当前 op"，任何一行子进程输出都会刷新 progress_age_sec。
+            # 退出路径（成功 / TIMEOUT / CHILD_DEAD）一律走 finally，不留脏状态。
+            _op_begin(op, req_id)
+            try:
+                try:
+                    self.proc.stdin.write(payload)
+                    self.proc.stdin.flush()
+                except Exception as exc:  # noqa: BLE001
+                    self._kill_quiet()
+                    return {"ok": False, "code": "CHILD_DEAD", "message": "写管道失败：%s" % exc}
+
+                deadline = time.time() + float(timeout)
+                while True:
+                    remain = deadline - time.time()
+                    if remain <= 0:
+                        self._kill_quiet()
+                        return {"ok": False, "code": "TIMEOUT",
+                                "message": "超过 %.0f 秒未回应，子进程已杀，下次请求自动重启" % float(timeout)}
+                    try:
+                        line = self.q.get(timeout=remain)
+                    except queue.Empty:
+                        self._kill_quiet()
+                        return {"ok": False, "code": "TIMEOUT",
+                                "message": "超过 %.0f 秒未回应，子进程已杀，下次请求自动重启" % float(timeout)}
+                    if line is None:
+                        # EOF：子进程自己退了。stdout 里可能有非 JSON 的 print，宽容跳过。
+                        self._kill_quiet()
+                        return {"ok": False, "code": "CHILD_DEAD",
+                                "message": "子进程退出。stderr 尾巴：%s" % " | ".join(list(self.stderr_tail)[-6:])}
+                    line = line.strip()
+                    if not line:
+                        continue
+                    _sig(line)
+                    try:
+                        reply = json.loads(line)
+                    except json.JSONDecodeError:
+                        # 有人往 stdout 打了日志，不是致命错误
+                        self.stderr_tail.append("[stdout-noise] " + line)
+                        continue
+                    if reply.get("id") not in (req_id, None):
+                        continue
+                    reply.pop("id", None)
+                    return reply
+            finally:
+                _op_end()
+
+    # ---- 状态 --------------------------------------------------------
+    def health(self):
+        alive = self.proc is not None and self.proc.poll() is None
+        return {
+            "daemon": "up",
+            "child": "running" if alive else "down",
+            "pid": getattr(self.proc, "pid", None) if alive else None,
+            "uptimeSec": round(time.time() - self.started_at, 1) if alive and self.started_at else None,
+            "opCount": self.op_count,
+            "ready": self.ready.is_set(),
+            "script": str(self.script),
+            "port": BOUND_PORT,
+            "op": _op_view(),
+            # 第三方机器上"桥起不来/连不上"九成是这五个值不对，一次摊开省得来回问
+            "paths": {
+                "pyDir": str(PY_DIR),
+                "childScript": str(self.script),
+                "opDirs": op_dirs(),
+                "logFile": str(LOG_FILE),
+                "portFile": str(PORT_FILE),
+                "python": SW_PY,
+                "pythonVersion": "%d.%d.%d" % sys.version_info[:3],
+            },
+            "stderrTail": list(self.stderr_tail)[-8:],
+        }
+
+
+CHILD = Child(PY_DIR / "forge_server.py")
+
+
+def scan_ops():
+    """扫 ops_*.py 拿 op 名单。两种写法都认：@op 装饰器、OPS = {..} 字典。
+    范围 = core/py 自身 + SW_FORGE_OP_PATH 挂进来的功能包。"""
+    out = {}
+    dirs = [PY_DIR]
+    for p in op_dirs():
+        d = Path(p)
+        if d.exists() and d.resolve() != PY_DIR.resolve():
+            dirs.append(d)
+    for d in dirs:
+        tag = "" if d.resolve() == PY_DIR.resolve() else "%s/" % d.parent.name
+        for f in sorted(d.glob("ops_*.py")):
+            txt = f.read_text(encoding="utf-8", errors="replace")
+            names = []
+            # @op 装饰器：@op / @op("x") 之后（可能还有别的装饰器）def name(
+            for m in re.finditer(r"@op(?:\([^)]*\))?\s*\n(?:@[^\n]*\n)*def\s+(\w+)", txt):
+                names.append(m.group(1))
+            # OPS 字典末尾："key": func
+            for m in re.finditer(r"OPS\s*=\s*\{(.*?)\}", txt, re.S):
+                for k in re.finditer(r'"(\w+)"\s*:', m.group(1)):
+                    if k.group(1) not in names:
+                        names.append(k.group(1))
+            out[tag + f.name] = names
+    return out
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "sw-forge-bridge/1.0"
+
+    def log_message(self, fmt, *args):  # 静音，daemon 自己的日志就够了
+        pass
+
+    def _send(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0:
+            return {}
+        raw = self.rfile.read(n).decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else {}
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        try:
+            if path == "/health":
+                return self._send(200, {"ok": True, "data": CHILD.health()})
+            if path == "/ops":
+                return self._send(200, {"ok": True, "data": {"total": sum(len(v) for v in scan_ops().values()),
+                                                              "byFile": scan_ops()}})
+            if path == "/log":
+                n = 100
+                if "n=" in self.path:
+                    try:
+                        n = int(self.path.split("n=")[1].split("&")[0])
+                    except ValueError:
+                        pass
+                return self._send(200, {"ok": True, "data": {"lines": list(CHILD.stderr_tail)[-n:]}})
+            return self._send(404, {"ok": False, "code": "NO_ROUTE", "message": path})
+        except Exception as exc:  # noqa: BLE001
+            return self._send(500, {"ok": False, "code": "DAEMON_ERROR",
+                                    "message": "%s: %s" % (type(exc).__name__, exc)})
+
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        started = time.perf_counter()
+        try:
+            body = self._body()
+        except Exception as exc:  # noqa: BLE001
+            return self._send(400, {"ok": False, "code": "BAD_JSON",
+                                    "message": "请求体不是合法 JSON：%s" % exc})
+        try:
+            if path == "/reload":
+                return self._send(200, {"ok": True, "data": CHILD.reload()})
+            if path == "/op":
+                reply = CHILD.call(body.get("op"), body.get("args", {}),
+                                   timeout=body.get("timeout") or DEFAULT_TIMEOUT)
+                reply["ms"] = int((time.perf_counter() - started) * 1000)
+                return self._send(200, reply)
+            return self._send(404, {"ok": False, "code": "NO_ROUTE", "message": path})
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            return self._send(500, {"ok": False, "code": "DAEMON_ERROR",
+                                    "message": "%s: %s" % (type(exc).__name__, exc)})
+
+
+class BridgeServer(ThreadingHTTPServer):
+    """独占端口。
+
+    Windows 上 SO_REUSEADDR 会让第二个进程"绑定成功"，但请求全落在先绑的那个身上
+    —— 表现是"桥起来了、/health 也通，可它答的是别人的话"（实测两套桥同时起，第二套
+    写进 .bridge-port 的端口是对的，却永远收不到请求）。第三方机器上最容易撞这一下。
+    """
+    allow_reuse_address = False
+    daemon_threads = True
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except OSError:
+                pass
+        super().server_bind()
+
+
+def _bind(cands):
+    """按候选端口逐个试绑。显式 SW_BRIDGE_PORT 时只有 1 个候选，失败直接报错（不猜）。"""
+    last = None
+    for p in cands:
+        try:
+            return BridgeServer(("127.0.0.1", p), Handler), p
+        except OSError as exc:  # 端口被别的程序占了：往后挪一个再试
+            last = exc
+    raise SystemExit("候选端口全被占用 %s：%s" % (list(cands), last))
+
+
+def main():
+    global BOUND_PORT
+    if not (PY_DIR / "forge_server.py").exists():
+        print("找不到 %s\n用 SW_FORGE_PY_DIR 指到 sw-forge/packages/core/py" % (PY_DIR / "forge_server.py"),
+              file=sys.stderr)
+        return 2
+    srv, BOUND_PORT = _bind(PORT_CANDIDATES)
+    try:                       # 让 sw.ps1 / 第三方脚本知道实际端口，不必猜
+        PORT_FILE.write_text(str(BOUND_PORT), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    print("sw-bridge 监听 127.0.0.1:%d，脚本 %s" % (BOUND_PORT, PY_DIR / "forge_server.py"), flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        CHILD._kill_quiet()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

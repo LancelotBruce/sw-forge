@@ -1,4 +1,4 @@
-# dsh-sw-forge
+# sw-forge
 
 ![version](https://img.shields.io/badge/version-0.1.5-blue) ![platform](https://img.shields.io/badge/SolidWorks-2024-orange) ![license](https://img.shields.io/badge/license-MIT-green)
 
@@ -8,11 +8,11 @@
 
 | 包 | 工具 | 前缀 | 能力 | 依赖 |
 | --- | --- | --- | --- | --- |
-| `dsh-sw-forge` | 26 | `sw_forge_*` / `sw_gate_*` | 文档、草图、拉伸/切除、**尺寸标注（可按草图名指定）**、检查、保存、**关文档**、导出、工程图（视图/标题栏/剖视/孔径标注/DXF·DWG）、四视角看板、录制回放、面上草图、清点、装配/干涉/BOM/参数扫描 | 必装，通道归它 |
-| `dsh-sw-forge-feature` | 13 | `sw_feat_*` | 选面选边、圆角、倒角、抽壳、线性/圆周阵列、标准孔（柱沉/锥沉/通孔，自动直径标注）、实体螺纹、改特征（受限） | core |
-| `dsh-sw-forge-surface` | 6 | `sw_surf_*` | 曲面：旋转、扫掠、放样、补面、缝合、加厚 | core |
-| `dsh-sw-forge-mesh` | 3（+1 封存） | `sw_mesh_*` | 网格与 STL：导入、三角面统计、bbox 对比 | core |
-| `dsh-sw-forge-param` | 5 | `sw_param_*` | 尺寸、配置、方程式 | core |
+| `sw-forge` | 26 | `sw_forge_*` / `sw_gate_*` | 文档、草图、拉伸/切除、**尺寸标注（可按草图名指定）**、检查、保存、**关文档**、导出、工程图（视图/标题栏/剖视/孔径标注/DXF·DWG）、四视角看板、录制回放、面上草图、清点、装配/干涉/BOM/参数扫描 | 必装，通道归它 |
+| `sw-forge-feature` | 13 | `sw_feat_*` | 选面选边、圆角、倒角、抽壳、线性/圆周阵列、标准孔（柱沉/锥沉/通孔，自动直径标注）、实体螺纹、改特征（受限） | core |
+| `sw-forge-surface` | 6 | `sw_surf_*` | 曲面：旋转、扫掠、放样、补面、缝合、加厚 | core |
+| `sw-forge-mesh` | 3（+1 封存） | `sw_mesh_*` | 网格与 STL：导入、三角面统计、bbox 对比 | core |
+| `sw-forge-param` | 5 | `sw_param_*` | 尺寸、配置、方程式 | core |
 
 合计 53 个注册工具（feature 包 `feat_edit` 受限；`mesh_to_surface` 封存未注册）。功能包不装就不出现对应工具，不占上下文。
 
@@ -25,7 +25,7 @@
 
 SolidWorks 是单实例，而"当前选中了什么面、什么边"是全局状态。如果每个包各起一个 Python 进程，一个包刚选好的面会被另一个包覆盖——圆角加到错的边上，返回值还看不出来。所以：
 
-- `dsh-sw-forge` 独占 Python 进程，持有唯一的桥
+- `sw-forge` 独占 Python 进程，持有唯一的桥
 - 功能包只发 op 名进来，不 import 核心包代码，只认三个 `Symbol.for` 键
 - 桥的单例挂在 `globalThis` 上，两个包被装成两份 `node_modules` 也共享同一个对象
 - Python 侧自动发现：核心包扫自己目录 + `SW_FORGE_OP_PATH` 里各目录的 `ops_*.py`
@@ -39,11 +39,11 @@ SolidWorks 是单实例，而"当前选中了什么面、什么边"是全局状�
 ```powershell
 cd <DSH profile 目录>
 
-npm install <本仓库路径>\dsh-sw-forge\packages\core
-npm install <本仓库路径>\dsh-sw-forge\packages\feature
-npm install <本仓库路径>\dsh-sw-forge\packages\surface
-npm install <本仓库路径>\dsh-sw-forge\packages\mesh
-npm install <本仓库路径>\dsh-sw-forge\packages\param
+npm install <本仓库路径>\sw-forge\packages\core
+npm install <本仓库路径>\sw-forge\packages\feature
+npm install <本仓库路径>\sw-forge\packages\surface
+npm install <本仓库路径>\sw-forge\packages\mesh
+npm install <本仓库路径>\sw-forge\packages\param
 ```
 
 装完重启 DSH。改 `lib/` 或 `index.js` 要重启；改 `py/` 只需重启 Python 端（调一次 `sw_forge_status` 会重起进程）。
@@ -106,17 +106,17 @@ close 同时改成**先保存再关闭**：存完确认脏标记清了才关，�
 ## 仓库结构
 
 ```
-dsh-sw-forge/                 工程根
+sw-forge/                 工程根
 ├─ docs/                      SW2024 API 地基
 │  ├─ api-index.json          1012 接口 / 16,319 方法签名
 │  └─ SW2024-API-MAP.md       命名规律、能力分域、曲面专节
 ├─ scripts/                   dump-sw-api.ps1 / check-syntax.mjs
 └─ packages/
-   ├─ core/                   dsh-sw-forge           26 工具
-   ├─ feature/                dsh-sw-forge-feature    13 工具
-   ├─ surface/                dsh-sw-forge-surface    6 工具
-   ├─ mesh/                   dsh-sw-forge-mesh       3 工具（+1 封存）
-   └─ param/                  dsh-sw-forge-param      5 工具
+   ├─ core/                   sw-forge           26 工具
+   ├─ feature/                sw-forge-feature    13 工具
+   ├─ surface/                sw-forge-surface    6 工具
+   ├─ mesh/                   sw-forge-mesh       3 工具（+1 封存）
+   └─ param/                  sw-forge-param      5 工具
 lessons/                      API 地基构建与链路冒烟复盘
 ```
 

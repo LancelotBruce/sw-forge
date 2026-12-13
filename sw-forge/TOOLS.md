@@ -1,0 +1,187 @@
+# 工具一览与未竟目标
+
+2026-12-14 · sw-forge 五包 **73 个注册工具**（core 43 / feature 16 / surface 6 / mesh 3 / param 5）· 桥 **74 个 op**（差 1 = 封存的 `mesh_to_surface`）· 真机 SW2024 验收结论 · 28 条金样本全 PASS
+
+> **补注口径（2026-12-14）**：原先"只有 op、没注册 JS 工具"的 12 个入口全部补成工具——`sw_forge_capture` / `sw_forge_ref_geometry` / `sw_forge_sketch_lengths` / `sw_forge_sketch_mirror` / `sw_dwg_pick` / `sw_dwg_dimension` / `sw_dwg_dimensions` / `sw_gb_lookup` / `sw_dwg_check` / `sw_doc_material` / `sw_doc_materials`（core，11 个）+ `sw_feat_mirror`（feature）。工具 61 → **73**，core 32 → 43、feature 15 → 16。参数名与 op 对齐（`capture` 用 snake：`out_width` / `hide_refs` / `ref_kinds`；`materials` 的 `list_all` 也是 snake）。
+
+> **本版口径（2026-12-13 续，并入 v0.1.5）**：新增 `sw_feat_project_curve`（两草图求交 / 草图投到面）与 `sw_feat_split_line`（草图轮廓投到面切面）。两草图求交已实测（`曲线1`/`RefCurve`）；分割线实测箱体顶面 6→7 面、体积 160000 mm³ 不变（`分割线1`/`PLine`）。草图到面模式的几何正确性未核。
+>
+> **薄壁拉伸（2026-12-13）**：`sw_forge_build` 的 `extrude` 步新增 `thin` / `thickness` / `thickness2` / `thin_type`（`one_direction` 单向 / `opposite` 反向 / `mid_plane` 中面 / `two_direction` 双向） / `cap_ends`。60×40 板深 20 壁厚 2 实测：8320 / 7680 / 8000 /（双向 2+1）12240 mm³，误差 0.000；`G27` 四档合计 36240 mm³ 入基线。<br>**薄壁切除（同日续）**：`cut` 步同样支持 `thin` / `thickness` / `thickness2` / `thin_type`，走 `FeatureCutThin2`（29 参、无 `Merge`、首参 `Sd` 必须 True）。60×40×20 基体顶面 30×20 矩形、壁厚 2、切深 10 实测切除量 2160 / 1840 / 2000 /（双向 2+1）3120 mm³，剩 45840 / 46160 / 46000 / 44880，误差 0.000；`G28` 单向向外剩 45840 mm³ 入基线。
+> core 包工具数 26 → 32：`sw_doc_get_props` / `sw_doc_set_props` / `sw_dwg_bom` / `sw_dwg_read_bom` / `sw_dwg_sheet` / `sw_dwg_detail_view` 六个是 12-13 新增，旧文里的 55 已作废。
+
+> **本版口径（2026-12-11，v0.1.5）**：新增 `dfm_review` / `dfm_profiles`（工艺自检，内置 4 档）、`hole_std` / `hole_table`（参数化标准孔，替代 HoleWizard5；`autoDimension` 默认开、GB/T 70.3 锥沉孔 `countersink`）、`thread` / `thread_table`（实体内外螺纹）、`sw_dwg_title` / `sw_dwg_annotate` / `sw_dwg_section` / `sw_dwg_export`（工程图标题栏/尺寸导入/剖视/DXF·DWG 导出）；`assembly` 的 mate 支持实体面。
+> 金样本 `tests/golden` **28 条**（G01–G28，含 G27 薄壁拉伸四档、G28 薄壁切除四档）；`baseline.json` 28 条齐全，不再有"PASS 但没基线"的缺口。最近一次全量连跑是 12-11 的 19/19（209.2 s），G20–G27 为逐例/分组入的基线。
+> **材料与截图（2026-12-13 续）**：新增 5 个只走 Python 桥、未注册 JS 工具的 op——`material`（指派材料）、`materials`（材料库诊断/近似名）、`capture`（宽幅单视角截图）、`ref_geometry`（参考几何显示开关）、`sketch_lengths`（草图段长求和，API 米 → ×1000 mm）。
+> **工程图 2D 标注（2026-12-13 续）**：新增 3 个只走 Python 桥、未注册 JS 工具的 op——`drawing_pick`（视图内可见实体拾取）、`drawing_dimension`（同源双实体建尺寸 + 值自检回滚）、`drawing_dimensions`（列/删/移已有尺寸，含图纸视图）。详见 `packages/core/CHANGELOG.md` 的「工程图 2D 标注 P0」段与 G29。
+> **国标文本核查（2026-12-13 续）**：再新增 2 个只走 Python 桥、未注册 JS 工具的 op——`gb_lookup`（GB/T 1800.2-2020 极限偏差 / GB/T 1095-2003 键槽剖面查表）、`drawing_check`（标注文本国标核查，ERROR/WARN/INFO 清单）。零第三方依赖（纯 `re`），不碰 SolidWorks。**只判文字层**：文字压线/线宽分层/粗糙度符号朝向不判——SW 导出的 PDF 上实测 `thick_lines=0`、`roughness_symbols_detected=0`、白底遮罩为 0，硬判一张图会吐 24 条假 ERROR。
+> 桥 op **74 个**（装机 = 仓库）。2026-12-14 补注后：73 个工具对 74 个 op，差的 1 个是封存未注册的 `mesh_to_surface`（SW2024 的 `SurfaceFromMesh` 恒 errcode=-1）。
+
+> **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
+> `param_set` 回包带上包围盒前后值；`feat_pick` 回包带上每条边的中点与长度；`dimension` 支持 `sketch` 指定草图；
+> 文档级参数同时接受 camelCase 与 snake_case（`readOnly` / `read_only` 都行）；`param_equation` 已实测可用。
+
+> **版本口径（2026-12-11 发布 v0.1.5）**：五包统一 `0.1.5`。0.1.4 之后的改动（`readOnly` 别名、`dimension.sketch`、`param_set` 包围盒回包、`feat_pick` 边明细、装配实体面、工程图四件、孔径标注闭环、GB/T 70.3 锥沉孔、DXF/DWG 导出）全部并入本版。四个扩展包的内部 peer 由 `^0.1.4` 改为 `workspace:*`（pnpm 离线可解析，`pnpm publish` 时自动转回实际版本），并新增 `pnpm-lock.yaml` / `pnpm-workspace.yaml`。
+>
+> **计数口径（2026-12-10 核）**：对外注册工具 **42 个**（core 19 / feature 9 / surface 6 / mesh 3 / param 5，`mesh_to_surface` 封存未注册）；桥合并的 op 是 **43 个**（core 19 含 `journal`/`journal_mark`、feature 9、surface 6、mesh 4、param 5）。两者不是一回事，验收判据看 43。
+
+
+
+---
+
+## 工具清单
+
+### core — `sw-forge`（25 个）
+
+| 工具 | 能干什么 |
+| --- | --- |
+| `sw_forge_status` | 查桥、查 SW、查当前文档；带已开文档清单与 SW 占用内存 |
+| `sw_forge_new` | 新建零件/装配/工程图（带文档预算守卫） |
+| `sw_forge_open` | 打开已有文件，默认只读；打开后显式激活文档（`activated` 字段） |
+| `sw_forge_build` | 多步建模：`sketch` / `extrude`（含 `thin` 薄壁） / `cut`（含 `thin` 薄壁切除） / **`revolve` / `loft` / `sweep`**，一次调用按顺序跑；失败自动回滚。`revolve` 绕中心线出**实体**（此前只有曲面包的 revolve、只出曲面），2026-12-10 圆柱验收误差 0.0000% | 扫掠路径可为草图，也可为曲线特征（螺旋线）：内部按 `SKETCH`→`REFERENCECURVES` 兜底，回包带 `pathKind`。<br>**基准面 sketch 坐标对照（2026-12-11 实机 bbox 实测，非推导）**：<br>　front（z=0）：3D `[x,y,0]` → 本地 `(x,y)`；2D `[u,v]` → 模型落点 `(u,v,0)`（实测 20×40 矩形 → bbox 20×40×10）。<br>　top（y=0）：3D `[x,0,z]` → 本地 `(x,−z)`；2D `[u,v]` → 模型落点 `(u,0,+v)`（实测 20×40 → bbox 20×10×40）。<br>　right（x=0）：3D `[0,y,z]` → 本地 `(−z,y)`；2D `[u,v]` → 模型落点 `(0,u,+v)`（实测 u30/v50 → bbox 10×30×50）。<br>**新增两道纯计算校验**（命中 front/top/right 关键字才启用，基准面1/螺旋线轮廓面等自定义面跳过）：3D 点法向轴≠0 → `POINT_OFF_PLANE`（附平面名与正确写法），投影后零长边/零半径/闭合多段线点数<3 或共线 → `DEGENERATE_PROFILE`（附投影 2D 点）；开放多段线（`closed:false`）是合法图元，扫掠路径/构造线用它，只在零长时拦。校验前移到 `InsertSketch` 之前，报错时 SW 不残留草图模式与半成品草图。
+| `sw_forge_mass_properties` | 体积、面积、质量、重心、包围盒（尺寸+min/max 范围）、特征树、拓扑/回转体自检（面型分布、柱锥轴共线、内环/环面计数；无视觉通道也能识别"弯钩被做成轴对称回转体"）。**2026-12-12 新增 `geometry_diag`，待实机验收**。**2026-12-11 会话内复测正常**：`features=true` 一次回出 `100000 mm³ / 16000 mm² / 0.1 kg / bbox 100×50×20 / min=[0,0,0] max=[100,50,20] / 重心 [50,25,10]` + 20 项特征；同轮 `sw_forge_build` 也直接回出体积/面积/质量/bbox。（此前 12-10 的"只回特征树/标题"回退本轮未复现，仍标待查） |
+| `sw_forge_sketch_face` | 在实体面上建草图（配合 `build` 的 `cut` 开侧壁孔）；已注册，只差一次会话内验收 |
+| `sw_forge_ref_plane` | **基准面**（内部 op plane），**五种**模式：① **偏移**——在 front/top/right 上偏移一个平行新面，`distance_mm` 非 0、`flip` 反向（实测 front +50 mm → 基准面1，loft 第二轮廓的唯一出路）；② **垂直曲线**——给 `curve` + `point`（曲线上的点 mm），过该点且垂直于曲线，**弹簧/螺纹的轮廓面靠它**。实测：Φ20/螺距 10/5 圈螺旋线起点 (10,0,0) → 基准面1，其上 Φ3 轮廓扫出 **V=2248.45**（理论 2248.61，比值 0.9999），法向与起点切向夹角 0.000°；③ **绕轴角度（2026-12-14 补）**——给 `axis`（基准轴名）+ `angle_deg`，把基础面绕轴转到任意方位，**"任意位置和角度画草图"就靠这条**。实测 `{"on":"top","axis":"基准轴1","angle_deg":30}` → 基准面法向 `(0.5,0.866,0)`，在其上画轴对齐 5×40 矩形（量回 5.0/40.0/5.0/40.0）后单向 `cut` 10.3，一次切出 60° 键槽（切除 486.44、V=283 212.7）。要点：`InsertRefPlane` 的引用靠 `SelectByID2` 的 **mark=0/1** 分约束槽，全用默认 0 会一律返回 None；角度模式是 `InsertRefPlane(16, ∠rad, 4, 0, …)`（16=Angle、4=Coincident），回包 `axes`{u,v,n} 从 `RefPlane.Transform` 实读（刚建的面要先重建一次才读得到）。**别再用旋转草图轮廓去凑斜件**：`SketchModifyRotate` 在带实体的件里会退化（60° → 1.05°），显式坐标的 4 条线也会被改形；④ **中点面 / 两侧对称（2026-12-14 补）**——`{"mid":[refA, refB]}`，两参考可写 `{"on":"top"}` / `{"face_point_mm":[x,y,z]}` / `{"plane":"基准面1"}` / `{"name":"面名"}`，代码自算 `c=(c1+c2)/2` 再用偏移面落到中间，**两参考不平行直接报 `NOT_PARALLEL`**（实测上表面 z=40 + 下表面 z=0 → 基准面 origin `(0,0,20)`；前视 + 基准面1(z=30) → `(0,0,15)`）；⑤ **平行过点 / 相切（2026-12-14 补）**——`{"parallel_to":ref, "through_mm":[x,y,z]}` 或 `{"tangent_to":ref, "at_mm":[x,y,z]}`（`at_mm` 要落在圆柱/圆面上），相切就是"平行过该点"，实测 `{"tangent_to":"top","at_mm":[0,8,0]}`（Ø16 孔）→ y=8、`{"tangent_to":"right","at_mm":[110,0,0]}`（R110 轮缘）→ x=110，即"平面到轴心的距离 = 半径"。另收 `{"refs":[{"on":"front","constraint":"perpendicular"},{"axis":"基准轴1"}]}` 作**垂直**别名（内部走 90° 角度面）。两条硬结论：**`InsertRefPlane` 的 `128=MidPlane` 与 `2=Perpendicular` 在 SW2024 上建不出正确面**（要么退化成与第一参考重合，要么 None，已试 ≥15 种组合），所以这两种一律"自己算几何 + `8=Distance` 偏移"；**负偏移必须 OR `256=OptionFlip`**（实测实体面上传负距离，面纹丝不动仍贴在原处） |
+| `sw_forge_save` | 原地保存或另存（`overwrite` 显式控制）。**注意**：另存后文件被 SW 持锁，外部 `Get-FileHash` 读不了，要用共享读句柄或先 `close` 再读 |
+| `sw_forge_close` | 先保存再关文档、回收内存；只关本桥动过的，`all`/`untitled`/`save`/`force` 控范围 |
+| `sw_forge_export` | STL / STEP / PDF 导出 |
+| `sw_dwg_view` | **工程图**（内部 op `drawing`）：把已存盘的零件/装配投影成标准视图放进新图纸。`views` 默认 `["front","top","right","iso"]`（可选 back/left/bottom/dimetric/trimetric/current），`paper` = a4(默认)/a4p/a3/a2/a1/a0 或 .drwdot 全路径，`scale` 默认 1（1:1），`layout` 覆盖落位，`save` 给路径才落盘。实测：60×40×10 板 → A4 四视图整链 9 s（每个视图 0.16–0.23 s），存出的 .SLDDRW 97 KB。**三处硬坑**：① `CreateDrawViewFromModelView3` 只认本地化名（`*前视`/`*上视`/`*右视`/`*等轴测`），英文 `*Front` 一律 None 且耗时 0.00 s，py 侧做成"中文在前、英文兜底"候选链并记账 `attempts`；② 模板图纸比例是 2:1 且新视图默认"使用图纸比例"，直接写 `ScaleDecimal` 会被覆盖，必须先 `UseSheetScale=false` 再写，且要重新 `GetFirstView` 遍历拿真实对象（建视图返回的是临时 wrapper，对它赋值不落）；③ 模型必须先落盘（API 吃文件路径），没存盘报 `MODEL_NOT_SAVED`。已知限制：视图改成自定义 1:1 后，标题栏"比例"字段仍显示图纸比例 2:1（**12-11 已由 `sw_dwg_title` 走 `SetupSheet5` 复位解决**）。**12-14 新增落位兜底**：建完视图按 `GetOutline` 逐视图比对纸面自动平移回图框（回包 `viewFit[]` + 每视图 `fitMm`）；1:1 下真放不进时不硬塞，居中摆放并给 `oversize:true` + `suggestedScale`（手轮 Ø220 等轴测 A3 实测 0.971） |
+| `sw_dwg_title` | **标题栏与图纸比例**：复位图纸比例（`scale` 默认 1，传 `null` 跳过）并写标题栏「名称/代号/材料」，可选 `model` 做模型级双写。G18 实测 `sheet=1.0`、`title={'名称':'沉孔板','代号':'G18-001','材料':'Q235'}` |
+| `sw_dwg_annotate` | **模型尺寸导入**（界面「模型项目」）：`InsertModelAnnotations4`，`view` 入口视图、`allViews` 默认 true、`types` 位掩码（默认 32768=仅已标记，8=全部）、`eliminateDuplicates`、`markModel` 先把模型尺寸批量标记为用于工程图。新增 `mergeSameDia`（默认 false，true=同视图同径孔合并成一条 `N×Øx`：`SetText` 改前缀 + `GetAnnotation().Select2`+`EditDelete` 删冗余，回包带 `merge:{enabled,groups:[{dia,count,text,nSource,drawingCount,modelCount,leader}],removed,added,after,verified,skipped,errors}`；`nSource`="drawing" 表示 N 取图面条数、"model" 表示图面仅 1 条时由模型同径数补回；`verified` 三态：无可合并项且无错误为 null（并置 `skipped=true`）、合并后每径恰 1 条为 true、有错误或条数不为 1 为 false）、`diaToleranceMm`（默认 0.01）。G18 实测导入 3 条；G20 实测 `3×Ø6.6`+`2×Ø10`，每径全图 1 条；G21 反例（2 孔 + 1 同径凸台、markModel=false）验证 N 不被凸台放大 |
+| `sw_dwg_section` | **剖视图**：在父视图上画剖切线并生成剖视，`parentView`、`points`（父视图模型坐标两点）、`center`（图纸坐标）、`label`（默认 A → 「剖面视图 A-A」）、`depthMm`（默认 200）、`notAligned`。G18 实测 `total` 4→5、PDF 65,907 B |
+| `sw_forge_view` | 四视角看板 PNG：藏实体拍纯背景做轮廓取景，2×2 拼板带体积/包围盒标注；回包另附拓扑/回转体自检文本（`geometry_diag.summary`，无视觉模型也能判"是否轴对称回转体"）。图内联依赖 DSH `attachments`，外部宿主（如 Antigravity 桥）通常只回本地路径；`vision_describe` 是 DSH 宿主能力，sw_forge 仓内未实现 |
+| `sw_forge_log` | 读流水账：`view=timeline` 逐步时间线（build 的草图/拉伸逐条展开）、`view=summary` 分段汇总（几步/体积/存哪/关了没/内存） |
+| `sw_forge_log_mark` | 往流水账里插一条人工标记（"开始做杯子"），不动模型 |
+| `sw_gate_census` | 只读清点：文档总数、空壳清单、本桥建的、内存、最近 op 耗时 |
+| `sw_forge_dimension` | 草图尺寸：AutoDimension2 基准线法自动标基准尺寸（`created` 返回新尺寸名/值），再回读已有尺寸 + 算段长/X·Y 净间隙，可选 `expect_mm` 判定；`annotate=false` 纯只读；`sketch="草图2"` 指定标注哪张草图（留空取第一张）。**实测 120×80 矩形两个方向都出（`D1@草图1=120`、`D2@草图1=80`）**，但别默认次次两个方向都有（见 docs §5 #12） |
+| `sw_forge_assembly` | 装配组件账与配合：`list` 列组件（名称/路径/配置/固定/压缩）、`insert` 插零件或子装配（x/y/z 是期望 mm，**SW 会自己对齐，实际位置看返回的 `atMm`**）、`fix`/`float` 固定/浮动、`mate` 建配合（v1 只支持两个组件的基准面：`{mate_type, a:{component,plane}, b:{component,plane}, distance_mm, angle_deg, flip, align}`；返回配合名与配合后两侧位置，配合数读不到报 null） |
+| `sw_forge_interference_detection` | 装配干涉检查：重叠组件对 + 重叠体积 mm³，`verdict` 直接给"无干涉/有 N 处"。体积随摆位变，不能反推零件尺寸 |
+| `sw_forge_bill_of_materials` | 物料明细：按"文件+配置"聚合数量，压缩件不计；`itemCount` 是条目数、`instanceCount` 是件数 |
+| `sw_forge_design_study` | 参数扫描：≤50 个尺寸变体逐个设值、重建、读体积/包围盒，结束恢复原值；**真机实测**板 100×100×20，t=10→100000、t=40→400000、恢复 200000 全对 |
+| `sw_forge_dfm_review` | **工艺自检**：给壁厚、成型空间、悬垂角、孔径、折弯、割缝等阈值，返回 pass/warning/fail 清单。包络优先用 B-Rep 证据（文件 SHA-256 绑定，要求 `backend=solidworks_brep`、`producedThisRun=true`），未落盘时降级为参数估算。内置 4 档：`fdm-bambu-x1c` / `fdm-generic` / `sla-generic` / `cnc-3axis`。**顶层 `status` 恒为 `review_required` 或 `blocked`**，全 pass 也不给制造认证（设计如此）。G05 同款件 0.28 s |
+| `sw_forge_dfm_profiles` | 列出内置工艺档位（尺寸包络、最小壁厚、悬垂角、支持材料、阈值指纹），纯文件读取，不碰 SW |
+
+
+### surface — `sw-forge-surface`（6 个，全过）
+
+| 工具 | 能干什么 |
+| --- | --- |
+| `sw_surf_revolve` | 草图绕中心线转出曲面 |
+| `sw_surf_sweep` | 轮廓沿路径扫出曲面（支持圆形轮廓） |
+| `sw_surf_loft` | 多轮廓放样（圆轮廓最稳） |
+| `sw_surf_fill` | 闭合边界补面 |
+| `sw_surf_knit` | 缝合曲面，可缝成实体 |
+| `sw_surf_thicken` | 曲面加厚成实体（12-10 夜打通；`thickness` 传**毫米**，`direction` side1=向内/side2/both） |
+
+### mesh — `sw-forge-mesh`（4 个：3 过 + 1 封存，另有 1 项导入行为受限）
+
+| 工具 | 能干什么 |
+| --- | --- |
+| `sw_mesh_import` | 打开 STL（SW2024 导入 0 体属正常行为） |
+| `sw_mesh_info` | 纯 Python 解 STL：三角面数、包围盒 |
+| `sw_mesh_compare` | 网格包围盒 vs 实体包围盒对比 |
+| `sw_mesh_to_surface` | **封存**：SW2024 的 SurfaceFromMesh 恒 errcode=-1，限定 SW2022 及以下 |
+
+### feature — `sw-forge-feature`（16 个：15 可用 + 1 受限，2026-12-14 补 `sw_feat_mirror`）
+
+| 工具 | 能干什么 |
+| --- | --- |
+| `sw_feat_pick` | 选面（法向/最近点）或选边（射线 `SelectByRay`，一次一条射线，回包 `edges` 给每条命中边的中点 `mid_mm` 与长度 `len_mm`）。**2026-12-10 已修**：旧实现逐边打同一条射线、把 True 累加，结果等于文档边数（92），看起来像乱选；现在计数跟几何走，对着边中点打射线实测 72 发 72 中、每条恰好 1 条。射线只认边，不打穿面 |
+| `sw_feat_fillet` | 圆角，Options=2（SW2024 实测必填） |
+| `sw_feat_chamfer` | 倒角，ChamferType=1（SW2024 实测必填） |
+| `sw_feat_shell` | 抽壳，IModelDoc2.InsertFeatureShell |
+| `sw_feat_draft` | 拔模（**内部 op 名 `feat_draft`**）：`angle_deg` 角、`neutral` 中性面（六向，默认 bottom，也可 `{"point_mm":[x,y,z],"normal":[nx,ny,nz]}` 定点选——同方向有多张面时必须用这个，六向别名只按面积取最大）、`faces`（默认 `vertical` 全部竖直侧面，也可 `all` 或方向别名）。配方固定为"中性面 `Select2(False, mark=1)` + 侧面 `Select2(True, mark=2)` → `InsertMultiFaceDraft(rad, flip, False, prop_type, False, False)`"。**选完面之后不要读特征树**，否则 `tree_items` 阻塞 100 s+；体积/bbox 都在调用成功后读。`NO_FACE` 报错会列出最大的 6 张面（法向+面积）。实测 60×40×10 板、底面中性 10°：4 面出斜面，V 24000→25804.72 mm³，bbox 63.53×43.53×10（单边外扩 1.7633 = 10·tan10°，吻合） |
+| `sw_feat_pattern` | 线性阵列 FeatureLinearPattern4 / 圆周阵列 FeatureCircularPattern4；方向/轴自动推导，`feature` 指定母特征；圆周另可给 `features:[…]` 把拉伸+拔模这类组合一起阵列（2026-12-14） |
+| `sw_feat_hole_wizard` | **只支持 front 平面**的圆孔（草图圆 + 切除）。实体面上开孔走 `sw_forge_sketch_face` 建面草图 + `sw_forge_build` 的 `cut`，已在侧壁 Ø8 上实测成立 |
+| `sw_feat_hole_std` | **参数化标准孔**（GB/T 70.1 柱沉 / GB/T 70.3 锥沉）：`type=counterbore`（柱形沉孔，内六角圆柱头）/ `countersink`（90° 锥沉，`cs_dia_mm`/`cs_angle_deg`/`cs_depth_mm`，锥深缺省按几何自动推算）/ `through`（光面通孔），M3–M12，`fit=close/medium/loose` 按 GB/T 5277 定通孔径，`positions` 一次给多个点；默认 `autoDimension=true` 给孔草图补直径驱动尺寸（工程图可直接导入 Ø）——**N 个孔只多 2 个切除特征**（通孔一张草图一次贯通、沉孔第二张草图一次定深）。本机缺 Toolbox 组件，HoleWizard5 的 19 参路线已放弃，孔类需求走这个 |
+| `sw_feat_hole_table` | 查内置孔规格表：M3–M12 的三档通径、沉孔径、沉孔深，纯数据 |
+| `sw_feat_helix` | 螺旋线/涡状线（**内部 op 名 `feat_helix`**）：`diameter_mm`+`plane` 自动画圆，或直接给 `sketch`；`height_mm`/`pitch_mm`/`revolutions` 按 `height_type`（0 高+螺距 / 1 高+圈数 / 2 螺距+圈数）取两个。回包给 `heightMm`/`pitchMm`/`revolutions`/`partBoxMm`/`startPointMm`（起点模型坐标，直接喂 `sw_forge_ref_plane` 的 `point`）。曲线件读不了质量属性，验收看包围盒；`feat.GetDefinition()` 后期绑定不可用 | ✅ op 级已验证（`螺旋线/涡状线1`、`Helix`，h=50/32 与包围盒 Z 向吻合；起点回读 (10,0,0)） |
+| `sw_feat_thread` | **实体内外螺纹**（不依赖 Toolbox）：`mode=external` 自带毛坯圆柱再切螺旋牙槽（螺栓/丝杆）、`internal` 先打底孔再切（螺母/螺纹孔）；`fit_clearance_mm` 默认 0.15——外缩 d−cl、内放 d1+cl，两件总间隙正好 = cl，面向 3D 打印配合。M10×1.5 实测外螺纹 +0.26%、内螺纹 +0.02%（相对解析值），槽底宽 <0.35 mm 会被 SW 拒切 |
+| `sw_feat_thread_table` | 查内置实体螺纹表（GB/T 197）：d / d2 / d1 / d3 / P，纯数据 |
+| `sw_feat_edit_feature` | **受限**：本桥后期绑定 COM 下写入不持久，圆角半径/倒角宽度都改不了；需改参数请用 `sw_param_set` 或重建 |
+| `sw_feat_project_curve` | 投影曲线：`sketch` + `sketch2`（两草图求交出 3D 曲线，扫掠路径常用）或 `sketch` + `face_point_mm`（草图投到面）。走 `IModelDoc2.InsertProjectedSketch2(Reverse)`（API 文档标 Obsolete，SW2024 COM 仍可调）。**2026-12-13 实测**：特征名「曲线1」、类型 `RefCurve`（不是 ProjectedCurve，按类型判成功会误报）；两张草图被占用后不能再拿去投影第二次，要新建草图 |
+| `sw_feat_split_line` | 分割线（投影型）：`sketch` + `faces[{point_mm,normal}]`，把草图轮廓投到面上切面。`InsertSplitLineProject(IsDirectional, FlipDir)`；Mark 配方 = 草图 4 / 面 1。**2026-12-13 实测**：箱体顶面 6 面→7 面、体积 160000 mm³ 不变；面用 `face.Select2(True,1)` 选不上，必须退回 `Extension.SelectByRay(..., mark=1)` |
+
+### param — `sw-forge-param`（5 个，全部可用）
+
+| 工具 | 能干什么 |
+| --- | --- |
+| `sw_param_list` | 列出全部尺寸名：特征级走 `GetFirstDisplayDimension` 链，草图特征再补 `D1..Dn@{草图名}` 探测（`source: feature/sketch`）。改外形长宽前先看这里有没有草图尺寸 |
+| `sw_param_check` | 校验尺寸 |
+| `sw_param_set` | 改尺寸值（只认 `sw_param_list` 里出现的名字）；回包带 `boxBeforeMm`/`boxAfterMm`，直接看几何动没动 |
+| `sw_param_config` | 配置管理 |
+| `sw_param_equation` | 方程式：`list` / `add` / `delete`。实测可用，`Add2(-1, '"D1@草图2" = "D1@草图1" + 10', True)` 返回 ≥0 即成功，重建后从动尺寸会跟着走 |
+
+> **改外形尺寸的固定两步**：草图是坐标直画的，默认**没有驱动尺寸**，所以 `sw_param_set` 改不动 120/130 这类轮廓尺寸。正确顺序是
+> `sw_forge_dimension`（AutoDimension2 基准线法，生成 `D1@草图1`）→ 从 `created` 拿真名 → `sw_param_set` 改值 → 重建。
+> 实测常能一次标出两个方向（D1 长、D2 宽），但没有保证，缺的方向仍需界面手工补（docs §5 #12）。
+> 多草图零件（主体 + 法兰）要给每张草图分别标：`sketch` 参数指定名字，否则永远只标到第一张。
+> 另一条同样要紧：改尺寸后想两边一起长，光有对称约束不够，得让**每张**相关草图都参数化并用方程式联动
+> （仪表盒底壳的实测：只加对称 → 140，只加方程 → 150，见 docs 补记 2026-12-10）。
+
+---
+
+## 2026-12-14 补注（12 个，原来只有 op、没工具）
+
+这些工具的 op 早就通了，只是没注册成 JS 工具；参数名与 op 一一对齐，别再另造一套。
+
+| 工具 | op | 能干什么 |
+| --- | --- | --- |
+| `sw_forge_capture` | capture | 单视角截图（长件/工程图用）：`view` + `path`，`width`/`height` 控渲染、`out_width`/`out_height` 控画布、`zoom_out`/`margin_rounds` 留边、`crop` 按轮廓裁、`hide_refs` 临时藏参考几何（拍完自动还原） |
+| `sw_forge_ref_geometry` | ref_geometry | 参考几何显示开关：`action=status/hide/show/set`，`kinds` 选类别（planes/sketches/origins/axes/curves/temp_axes） |
+| `sw_forge_sketch_lengths` | sketch_lengths | 草图逐段长度 + `segDetail`（逐段端点）。抓"轮廓被 SW 改形"靠它，光看总长看不出来 |
+| `sw_forge_sketch_mirror` | sketch_mirror | 草图实体镜像（零参 `SketchMirror`，全靠选择集）：`about` 指镜像线（序号/名，缺省第一条构造线），`entities` 指要镜像的图元，`edit` 默认留在草图 |
+| `sw_dwg_pick` | drawing_pick | 工程图视图内拾可标注实体（EDGE/VERTEX/FACE/SKETCHSEG），`nearMm` 就近排序、`direction` 按横竖过滤。回包 `{type,index}` 喂 `sw_dwg_dimension` |
+| `sw_dwg_dimension` | drawing_dimension | 在视图上建一条真驱动尺寸：`a`/`b` 双实体（须同源）、`kind`=auto/horizontal/vertical/diameter/radius；给 `expectMm` 自检，超差自动删掉这条 |
+| `sw_dwg_dimensions` | drawing_dimensions | 尺寸清单：`action`=list/delete/move，`view` 限定视图，`includeSheet` 默认把图纸视图的草图尺寸也算上 |
+| `sw_gb_lookup` | gb_lookup | 纯查表（不碰 SW）：`zone`+`d` 查公差带极限偏差（GB/T 1800.2-2020）；`keyway_d` 查平键键槽 b/h/t1/t2（GB/T 1095-2003） |
+| `sw_dwg_check` | drawing_check | 标注文本国标核查（纯文本）：旧标准号、螺纹/孔写法、材料与硬度矛盾、剖视字母撞基准、键槽与 GB 不符。只判文字层 |
+| `sw_doc_material` | material | 指派材料：`name` + 可选 `database`；回包 `changed` 为 false 说明名字在库里不存在 |
+| `sw_doc_materials` | materials | 材料诊断：当前材料、解析 `.sldmat` 清单（默认前 30，`list_all` 全量）、按 `requested` 给相近候选 |
+| `sw_feat_mirror` | feat_mirror | 绕基准面镜像实体（实体 +1、不自动合并）：`about` 镜像面、`body` 实体名或序号、`scope` 默认 0 |
+
+> 四个包各自一个 `lib/tools/*.js`：`capture.js`（capture+ref_geometry）、`sketch_extra.js`（两个草图类）、`drawing_dim.js`（三个工程图尺寸类）、`gb.js`（两个国标类）、`material.js`（两个材料类）；`sw_feat_mirror` 挂在 feature 的 `feature.js` 里。
+
+---
+
+## 验收状态
+
+- **73 个注册**（2026-12-14 补注后）：`feat_edit` 受限（后期绑定 COM 下写入不持久）；`mesh_to_surface` 封存未注册——73 与桥 74 个 op 只差这一个。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**。质量属性在 G01–G19 全量回归中稳定回读。
+- **工程图 2D 标注 G29 PASS**（2026-12-13，单跑 45 s）：拾取 6 边（36 边全解析 1.8 s）、H60/V40/R10 三条驱动尺寸、错 `expect_mm` 回滚到 0 条、`move` 落点跟随、`finalList.count==3`、PDF 61.5 KB。
+- **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
+- 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸
+- 仪表盒底壳验收 **6/6 全过**（2026-12-10 第二轮）：`草图1`(120×80) + `草图2`(130×90) 各标尺寸，加方程 `"D1@草图2" = "D1@草图1" + 10`，改 `D1@草图1` 120→140 后法兰自动跟到 150，bbox **150×90×45**、体积 108,509.8 mm³、特征树 33 项、重建零错误。交付件 `assets\gear\仪表盒底壳-参数化150.SLDPRT`
+- **方程语法的坑**：`Add2` 要求式子里的尺寸名带英文双引号；写成命名方程（如 `长度 = 140`，名字不带引号）会 `EQUATION_FAILED` / 返 -1。通道一直是通的，是语法问题
+- feature 0.4.0 真机（2026-12-08）：6 个工具逐个过；测试板 100×80×10，圆角 R5→79082.41736886602 mm³、倒角 W2→79650.66666666669 mm³、2 mm 抽壳→21616.10543605146 mm³、圆周 4 份/线性 3 份阵列成功、4×Ø8 贯通孔成功
+- L0→L5 五级全过：新建闭环 60×40×8 板体积 19200 mm³ 回读自洽，STEP/BMP/PDF 生成，装配层级与 94 特征可读
+- 生命周期闭环（0.3.0 新增）：40×30×10 板体积 12000 mm³ → save 67846 bytes → close
+  → 内存 3102 → 2867 MB（回收 235 MB），归属键随 SaveAs 迁移成功
+- 先保存再关闭（0.3.0）：已命名 dirty 原地存（dirty True→False、mtime 变）；
+  未命名 dirty 自动落盘 68353 B；`save:false` 时确实不写盘（out 目录文件数 1→1）；
+  守卫回收前先落盘，日志 `先存了 2 个`，两文件 67951 B / 67305 B
+- 无超时无弹窗
+- 录制闭环（0.3.0 追加，Python + Node 渲染层）：一份 17 行的账覆盖
+  `new → build → mark → inspect → 失败一步 → view → save → 被拦的 new → close`；
+  build 体积/bbox/特征名与手算一致；原子回滚时"整体成功、单步没落地"能分开看见；
+  `close` 记 `closed:["零件40"]` + `{open:2}`；录制默认常开，`SW_FORGE_LOG=0` 才关
+
+## 未竟目标
+
+1. **守卫真机拦截验收**——"连续 new 十次总数不超过 2"、"连续 open 三十个第 26 个被拒"两条完整验收需要干净会话；`_reclaim` 自动回收在触线时的实际行为也待真机确认
+2. **草图步骤偶发阻塞**（未复现）——需要复现才能定位；`build` 的 stderr step 日志已就位
+3. ~~**`param_equation` 语法对齐**~~——2026-12-10 实测 `Add2(-1, '"D1@草图2" = "D1@草图1" + 10', True)` 返回 1、`EvaluateAll` 后从动尺寸跟着改，已可用；重复添加同一式子会被拒（-1），属预期
+4. **截图路径写死** `D:\DSH-MODELING\work\shots\`——改成配置项
+5. **feature 0.4.1**：~~`sw_feat_hole_wizard` 支持实体面草图~~——实体面开孔走 `sketch_face` + `build(cut)`；异型孔向导因缺 Toolbox 放弃，改由 12-11 的 `sw_feat_hole_std` 承担；`sw_feat_edit_feature` 需另找可写回的圆角/倒角参数 API（当前后期绑定 COM 下写入不持久）；`direction_name`/`axis` 参数实际被忽略，需明确是否移除或实现
+6. **放样垂直面矩形交互**——投影坐标与 loft 选择语义的交互未摸清，圆轮廓是绕开不是解决
+7. **边缘场景补测**——多配置文档、复杂选择集、大装配上下文
+8. **版本号纪律**——surface/mesh/param 三个包为对齐 Release 曾抬到 0.2.0，0.1.3 统一收口、0.1.4 再统一一次；以后只在发版时统一抬号，平时改动并进"未发布"段
+9. **`close` 的落盘口径**——默认先存再关（0.3.0 已定）；未命名件的自动落盘位置走
+   `saveAs` / `outDir` / `SW_FORGE_OUT_DIR` / 默认 `D:\DSH-MODELING\work\out`，回收走
+   `SW_FORGE_RECLAIM_DIR`。要不要改成可配置进 profile 设置，待定
+10. ~~**JS 侧改动待生效**~~——2026-12-10 已随两次重启加载（DSH host 01:15 起）；本版 JS 改动（description 统一、`sketch` 参数、snake 别名）仍需下次重启进工具目录
+11. **录制文件不会自己清**——`D:\DSH-MODELING\work\logs` 只增不删（一个 run 一个文件，超 6 MB 才换新）；
+    要不要按天数/总量清理，等实际攒出几十个 run 再定
+12. ~~**G17 落基线 + 重启核 52**~~——工程图工具随 0.1.5 同步，JS 侧已于 12-11 重启 dsh-tailcat-host 生效（现 53 工具）；**核对时发现 baseline 实际只有 18 条、G17 漏录**（它 PASS 靠的是代码里的硬断言，spec 只作记录），12-11 已补录，现 19 条齐全。
+13. ~~**元信息口径**~~——`TOOLS.md` / 根 README / 五包 README / core CHANGELOG 的 42→52 已于 `8916b0d` 对齐
+13. ~~**未发布改动仍堆着**~~——✅ 2026-12-11 已收口：五包统一 `0.1.5`、各包 CHANGELOG 未发布段全部归并、`pnpm-lock.yaml` 已重算（内部 peer 改 `workspace:*`）、装机副本已 sync；tag `v0.1.5` 与 push 见发布记录。
+
+

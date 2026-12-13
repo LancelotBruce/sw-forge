@@ -36,8 +36,8 @@ $asm = [AppDomain]::CurrentDomain.GetAssemblies() |
 方法最多的：`IModelDoc2` 797、`IModelDoc` 710、`IView` 483、`ISldWorks` 361、
 `IModelDocExtension` 354、`IFeatureManager` 305、`IDrawingDoc` 279、`IBody2` 227。
 
-产物：`dsh-sw-forge\docs\api-index.json`（1.4 MB）+ `SW2024-API-MAP.md`（142 KB），
-生成脚本 `dsh-sw-forge\scripts\dump-sw-api.ps1`。
+产物：`sw-forge\docs\api-index.json`（1.4 MB）+ `SW2024-API-MAP.md`（142 KB），
+生成脚本 `sw-forge\scripts\dump-sw-api.ps1`。
 
 ## 六条坑
 

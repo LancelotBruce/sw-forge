@@ -1,0 +1,547 @@
+# -*- coding: utf-8 -*-
+"""forge_mcp —— 把 sw-forge 的全部 op 包成 MCP 工具，给豆包电脑版
+「技能 / 连接器 → 新增自订连接器」直接吃。
+
+为什么有这个文件（2026-12-13）
+    DSH 插件那套桥寄生在 dsh-tailcat-host 里，豆包每开一个会话都得先找到
+    脚本、静默把宿主拉起来。豆包电脑版支持本地自定义连接器（MCP），
+    于是把同一张 op 表直接暴露成 MCP 工具：连接器进程由客户端托管，
+    不需要端口、不需要开机自启、不需要 DSH 宿主。
+
+两种传输（同一份派发，行为一致）
+    stdio（首选）  python forge_mcp.py
+    HTTP           python forge_mcp.py --http 47910 [--token XXX]
+                   POST http://127.0.0.1:47910/mcp
+
+铁律
+    1. stdio 模式的 stdout **只许出现 JSON-RPC**，一行一个；日志一律 stderr
+       并落 work/logs/forge_mcp.log。stdout 混一行字，整条连接就废。
+    2. 派发只有一个实现：forge_server.run_op。守卫、录制、归属簿都在那里，
+       这个文件只做"工具名 → op 名"的翻译。
+    3. 绝不自己启动 SolidWorks（除非 args.launch=true 由调用方明确要求）。
+    4. 单实例护栏：同时只许一个进程碰 SolidWorks 的全局选择集，第二个实例
+       照常应答 tools/list，但工具调用直接报"已有实例在用"。
+"""
+
+import argparse
+import ctypes
+import json
+import os
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+os.environ.setdefault("SW_EXE", r"D:\solidworks2024\SOLIDWORKS\SLDWORKS.exe")
+
+PACKAGES = ("feature", "surface", "mesh", "param")
+
+
+def _ensure_op_path():
+    """没给 SW_FORGE_OP_PATH 时自己找功能包的 py/，两种目录布局都认。
+
+    仓库布局  <repo>/packages/{core,feature,...}/py
+    装机布局  node_modules/sw-forge{,-feature,...}/py
+    """
+    if os.environ.get("SW_FORGE_OP_PATH"):
+        return os.environ["SW_FORGE_OP_PATH"]
+    found = []
+    for name in PACKAGES:
+        for cand in (HERE.parent.parent / name / "py",                     # 仓库布局
+                     HERE.parent.parent / ("sw-forge-%s" % name) / "py",  # 装机布局
+                     HERE.parent.parent):
+            if (cand / ("ops_%s.py" % name)).exists() and str(cand) not in found:
+                found.append(str(cand))
+                break
+        else:
+            # ops_*.py 名字未必等于包名（feature 包里是 ops_feature/ops_mirror…）
+            for cand in (HERE.parent.parent / name / "py",
+                         HERE.parent.parent / ("sw-forge-%s" % name) / "py",
+                         HERE.parent.parent):
+                if cand.is_dir() and any(cand.glob("ops_*.py")) and str(cand) not in found:
+                    found.append(str(cand))
+                    break
+    if found:
+        os.environ["SW_FORGE_OP_PATH"] = os.pathsep.join(found)
+    return os.environ.get("SW_FORGE_OP_PATH", "")
+
+
+_ensure_op_path()
+
+import forge_server as fs  # noqa: E402
+
+SERVER_NAME = "sw-forge"
+SERVER_VERSION = fs.VERSION
+PROTOCOL_DEFAULT = "2024-11-05"
+PROTOCOL_SUPPORTED = ("2024-11-05", "2025-03-26", "2025-06-18")
+
+# 日志：客户端可能把 stderr 吞掉，所以再落一份文件，排障只看这个就够。
+LOG_PATH = Path(os.environ.get("SW_FORGE_MCP_LOG")
+                or r"D:\DSH-MODELING\work\logs\forge_mcp.log")
+
+
+def log(text):
+    line = "%s %s" % (time.strftime("%m-%d %H:%M:%S"), text)
+    print(line, file=sys.stderr, flush=True)
+    try:
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if LOG_PATH.exists() and LOG_PATH.stat().st_size > 8 * 1024 * 1024:
+            LOG_PATH.replace(LOG_PATH.with_suffix(".1.log"))
+        with open(LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ------------------------------------------------------------ 单实例护栏
+
+LOCK_PATH = Path(os.environ.get("SW_FORGE_MCP_LOCK")
+                 or os.path.join(os.environ.get("TEMP") or "/tmp", "sw_forge_mcp.lock"))
+SECONDARY = {"on": False, "pid": None}
+
+
+def _pid_alive(pid):
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = ctypes.windll.kernel32.OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == STILL_ACTIVE
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def take_lock():
+    """已有活实例就把自己标成 SECONDARY（照常应答，不碰 SW）。"""
+    try:
+        if LOCK_PATH.exists():
+            raw = LOCK_PATH.read_text(encoding="utf-8", errors="ignore").strip()
+            pid = int(raw.split()[0]) if raw else 0
+            if pid and pid != os.getpid() and _pid_alive(pid):
+                SECONDARY["on"] = True
+                SECONDARY["pid"] = pid
+                log("另一个实例正在用：pid=%d（本进程只应答 tools/list，不碰 SolidWorks）" % pid)
+                return
+        LOCK_PATH.write_text(str(os.getpid()), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001
+        log("取锁失败（%s），按单实例继续" % exc)
+
+
+def drop_lock():
+    if SECONDARY["on"]:
+        return
+    try:
+        if LOCK_PATH.exists():
+            raw = LOCK_PATH.read_text(encoding="utf-8", errors="ignore").strip()
+            if raw and int(raw.split()[0]) == os.getpid():
+                LOCK_PATH.unlink()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ------------------------------------------------------------ 工具表
+# 为什么只有 8 个而不是 64 个：单包 4~8 个工具时模型选得最准（12-09 的实测结论）。
+# 其余 op 走 sw_op 兜底，一个都不少；分组只是把最常用的搬到明面上。
+
+_OBJ = {"type": "object", "additionalProperties": True}
+
+TOOLS = [
+    {
+        "name": "sw_status",
+        "description": "开工第一调：SolidWorks 是否在跑、连接的是哪个 pid、当前打开哪些文档、"
+                       "文档预算还剩多少。返回 bridge/python/SW 版本与文档面板。",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": True},
+    },
+    {
+        "name": "sw_doc",
+        "description": "文档与文件：action=list/new/open/close/save/export/inspect。"
+                       "new 只会新建空白零件，不会自己建模；save 走 Extension.SaveAs（本机 SaveAs3 恒失败）；"
+                       "close 对未保存件默认不关（is_dirty 唯一护栏）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string",
+                           "enum": ["list", "new", "open", "close", "save", "export", "inspect"]},
+                "doc": {"type": "string", "description": "目标文档标题或全路径；省略=当前活动文档"},
+                "path": {"type": "string", "description": "open/save/export 的文件路径（绝对路径，mm 与文件路径都用本机路径）"},
+                "force": {"type": "boolean", "description": "单次豁免文档预算（new/open）"},
+                "args": dict(_OBJ, description="其它透传给 op 的参数"),
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "sw_build",
+        "description": "建模主入口：按顺序跑 steps。每步 op 只认 sketch / plane / extrude / cut / "
+                       "revolve / loft / sweep。尺寸一律 mm。atomic=true 时某步失败会回滚本次已建特征。"
+                       "坐标用 [x, y, z] mm 数组；圆用 {\"type\":\"circle\",\"center\":[..],\"radius\":3}。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "steps": {"type": "array", "items": _OBJ,
+                          "description": "步骤数组，例：[{\"op\":\"sketch\",\"on\":\"front\",\"entities\":[...]},"
+                                         "{\"op\":\"extrude\",\"sketch\":\"草图1\",\"depth\":10}]"},
+                "doc": {"type": "string"},
+                "atomic": {"type": "boolean", "default": True},
+                "launch": {"type": "boolean", "default": False,
+                           "description": "true 才允许自动启动 SolidWorks"},
+            },
+            "required": ["steps"],
+        },
+    },
+    {
+        "name": "sw_feat",
+        "description": "特征：fillet/chamfer/shell/mirror/pattern/helix/hole/draft/edit/project_curve/pick/split_line。"
+                       "注意本机 InsertMirrorFeature2 恒返回 None（镜像是死路，用草图镜像或重扫一次）；"
+                       "端面圆角半径必须小于管半径。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string",
+                       "enum": ["fillet", "chamfer", "shell", "mirror", "pattern", "helix", "hole",
+                                "draft", "edit", "project_curve", "pick", "split_line"]},
+                "doc": {"type": "string"},
+                "args": dict(_OBJ, description="该特征的参数，见 sw_op 同名的 op 说明"),
+            },
+            "required": ["op"],
+        },
+    },
+    {
+        "name": "sw_param",
+        "description": "参数与尺寸：action=dimension（标基准尺寸并拿到真名）/list/set/equation/config/check。"
+                       "草图是坐标直画的就没有驱动尺寸，先用 dimension 标出来再 set。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string",
+                           "enum": ["dimension", "list", "set", "equation", "config", "check"]},
+                "doc": {"type": "string"},
+                "args": _OBJ,
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "sw_view",
+        "description": "出图：把当前模型渲成图（视角/尺寸/输出路径透传）。"
+                       "视角名只是候选——本机实测 *Top 可能上下颠倒、*Isometric 可能与 bbox 不自洽，"
+                       "拿到图后用 bbox 主轴核对朝向，别把标签当结论。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"doc": {"type": "string"}, "args": _OBJ},
+        },
+    },
+    {
+        "name": "sw_measure",
+        "description": "量：action=props（体积/面积/质心）/inspect（实体数+bbox+特征树+几何自检）/census（文档面板）。"
+                       "验证顺序照这个来：实体数、体积、bbox 先过，再谈画面。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["props", "inspect", "census"]},
+                "doc": {"type": "string"},
+                "args": _OBJ,
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "sw_op",
+        "description": "兜底通道：直接调任意一个 op（完整 64 个都在）。用于上面 8 个覆盖不到的场景，"
+                       "如 drawing / dwg_* / mesh_* / surface / bom / journal / interference 等。"
+                       "先确认 op 名与参数，拼错会返回 UNKNOWN_OP 并列出可用 op。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "description": "op 名，如 caveat: feat_fillet / dwg_sheet / mesh_info"},
+                "args": _OBJ,
+            },
+            "required": ["op"],
+        },
+    },
+]
+
+_DOC_ACTION = {"list": "census", "new": "new", "open": "open", "close": "close",
+               "save": "save", "export": "export", "inspect": "inspect"}
+_FEAT_OP = {k: "feat_" + k for k in
+            ("fillet", "chamfer", "shell", "mirror", "pattern", "helix", "hole",
+             "draft", "edit", "project_curve", "pick", "split_line")}
+_PARAM_ACTION = {"dimension": "dimension", "list": "param_list", "set": "param_set",
+                 "equation": "param_equation", "config": "param_config", "check": "param_check"}
+_MEASURE_ACTION = {"props": "get_props", "inspect": "inspect", "census": "census"}
+
+
+class ToolError(Exception):
+    pass
+
+
+def _merge(base, extra):
+    out = dict(base or {})
+    out.update(extra or {})
+    return out
+
+
+def _map_tool(name, args):
+    """工具调用 → (op 名, op 参数)。翻译逻辑只在这里。"""
+    args = args or {}
+    extra = args.get("args") or {}
+    common = {}
+    for key in ("doc", "launch"):
+        if key in args:
+            common[key] = args[key]
+
+    if name == "sw_status":
+        return "status", _merge(common, extra)
+    if name == "sw_doc":
+        action = str(args.get("action") or "").strip().lower()
+        op = _DOC_ACTION.get(action)
+        if not op:
+            raise ToolError("action 只认 %s" % "/".join(_DOC_ACTION))
+        payload = _merge(common, extra)
+        if args.get("path"):
+            payload["path"] = args["path"]
+        if "force" in args:
+            payload["force"] = bool(args["force"])
+        return op, payload
+    if name == "sw_build":
+        payload = _merge(common, extra)
+        steps = args.get("steps")
+        if not steps:
+            raise ToolError("steps 不能为空（每步 op 只认 sketch/plane/extrude/cut/revolve/loft/sweep）")
+        payload["steps"] = steps
+        if "atomic" in args:
+            payload["atomic"] = bool(args["atomic"])
+        return "build", payload
+    if name == "sw_feat":
+        key = str(args.get("op") or "").strip().lower()
+        op = _FEAT_OP.get(key)
+        if not op:
+            raise ToolError("op 只认 %s" % "/".join(_FEAT_OP))
+        return op, _merge(common, extra)
+    if name == "sw_param":
+        action = str(args.get("action") or "").strip().lower()
+        op = _PARAM_ACTION.get(action)
+        if not op:
+            raise ToolError("action 只认 %s" % "/".join(_PARAM_ACTION))
+        return op, _merge(common, extra)
+    if name == "sw_view":
+        return "view", _merge(common, extra)
+    if name == "sw_measure":
+        action = str(args.get("action") or "").strip().lower()
+        op = _MEASURE_ACTION.get(action)
+        if not op:
+            raise ToolError("action 只认 %s" % "/".join(_MEASURE_ACTION))
+        return op, _merge(common, extra)
+    if name == "sw_op":
+        op = str(args.get("op") or "").strip()
+        if not op:
+            raise ToolError("sw_op 必须给 op 名（不知道就先用 sw_status 看可用列表）")
+        return op, _merge(common, extra)
+    raise ToolError("没有这个工具：%s" % name)
+
+
+OPS = {}
+TEXT_LIMIT = 60000
+# HTTP 模式是多线程的（ThreadingHTTPServer），但 SolidWorks 的"当前选中面/边"
+# 是全局状态，两个请求同时跑必然互相踩。所有 op 调用一律串行。
+CALL_LOCK = threading.Lock()
+
+
+def call_tool(name, args):
+    if SECONDARY["on"]:
+        return {"content": [{"type": "text", "text": json.dumps({
+            "ok": False, "code": "INSTANCE_BUSY",
+            "message": "已有另一个连接器实例（pid=%s）在占用 SolidWorks。"
+                       "在豆包连接器页把这一个「重启」即可，别同时开两个。"
+                       % SECONDARY["pid"]}, ensure_ascii=False)}],
+            "isError": True}
+    try:
+        op, payload = _map_tool(name, args)
+    except ToolError as exc:
+        return {"content": [{"type": "text", "text": json.dumps(
+            {"ok": False, "code": "BAD_REQUEST", "message": str(exc)}, ensure_ascii=False)}],
+            "isError": True}
+
+    started = time.perf_counter()
+    with CALL_LOCK:
+        reply = fs.run_op(OPS, op, payload)
+    elapsed = int((time.perf_counter() - started) * 1000)
+    ok = bool(reply.get("ok"))
+    if ok:
+        body = reply.get("data")
+    else:
+        body = {"ok": False, "code": reply.get("code"), "message": reply.get("message"), "op": op}
+    try:
+        text = json.dumps(body, ensure_ascii=False, indent=1, default=str)
+    except Exception:  # noqa: BLE001
+        text = str(body)
+    if len(text) > TEXT_LIMIT:
+        text = text[:TEXT_LIMIT] + "\n…（已截断，完整结果看 work/logs/forge_mcp.log）"
+    log("tools/call %s -> op=%s ok=%s %dms" % (name, op, ok, elapsed))
+    return {"content": [{"type": "text", "text": text}], "isError": not ok}
+
+
+# ------------------------------------------------------------ JSON-RPC
+
+def handle(req):
+    """一条 JSON-RPC 请求 → 一条响应（通知返回 None）。"""
+    method = str(req.get("method") or "")
+    req_id = req.get("id")
+    params = req.get("params") or {}
+
+    if req_id is None and method.startswith("notifications/"):
+        if method == "notifications/initialized":
+            log("客户端完成初始化握手")
+        return None
+
+    if method == "initialize":
+        asked = str(params.get("protocolVersion") or "")
+        version = asked if asked in PROTOCOL_SUPPORTED else PROTOCOL_DEFAULT
+        return {"jsonrpc": "2.0", "id": req_id, "result": {
+            "protocolVersion": version,
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+        }}
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+    if method == "tools/call":
+        name = str(params.get("name") or "")
+        args = params.get("arguments") or {}
+        return {"jsonrpc": "2.0", "id": req_id, "result": call_tool(name, args)}
+    if method == "resources/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": []}}
+    if method == "prompts/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"prompts": []}}
+    if method in ("shutdown", "exit"):
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+
+    return {"jsonrpc": "2.0", "id": req_id,
+            "error": {"code": -32601, "message": "未实现的方法：%s" % method}}
+
+
+def serve_stdio():
+    proto = sys.stdout.buffer            # 认下来，之后 sys.stdout 只剩 stderr
+    sys.stdout = sys.stderr
+    log("stdio 模式启动 pid=%d python=%s op=%d 个 路径=%r"
+        % (os.getpid(), sys.version.split()[0], len(OPS), os.environ.get("SW_FORGE_OP_PATH", "")))
+    stdin = sys.stdin.buffer
+    while True:
+        raw = stdin.readline()
+        if not raw:
+            break
+        line = raw.decode("utf-8", errors="replace").strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except Exception as exc:  # noqa: BLE001
+            log("收到的不是 JSON：%s" % exc)
+            continue
+        try:
+            resp = handle(req)
+        except Exception as exc:  # noqa: BLE001
+            log("处理异常：%s\n%s" % (exc, traceback.format_exc()))
+            resp = {"jsonrpc": "2.0", "id": req.get("id"),
+                    "error": {"code": -32603, "message": "%s: %s" % (type(exc).__name__, exc)}}
+        if resp is None:
+            continue
+        proto.write((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+        proto.flush()
+    log("stdin 关闭，退出")
+
+
+def serve_http(port, token):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def _reply(self, code, obj):
+            data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            if self.path.rstrip("/") not in ("/mcp", ""):
+                return self._reply(404, {"error": "只有 /mcp"})
+            if token:
+                got = self.headers.get("Authorization", "") or self.headers.get("x-token", "")
+                if got.replace("Bearer ", "").strip() != token:
+                    return self._reply(401, {"error": "token 不对"})
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b""
+            try:
+                req = json.loads(body.decode("utf-8", errors="replace") or "{}")
+            except Exception as exc:  # noqa: BLE001
+                return self._reply(400, {"error": "不是 JSON：%s" % exc})
+            resp = handle(req)
+            if resp is None:
+                return self._reply(202, {"ok": True})
+            return self._reply(200, resp)
+
+        def do_GET(self):
+            return self._reply(405, {"error": "用 POST /mcp"})
+
+        def log_message(self, fmt, *a):
+            log("http " + (fmt % a))
+
+    srv = ThreadingHTTPServer(("127.0.0.1", int(port)), Handler)
+    log("HTTP 模式监听 127.0.0.1:%d/mcp（token=%s）op=%d 个"
+        % (int(port), "有" if token else "无", len(OPS)))
+    try:
+        srv.serve_forever()
+    finally:
+        srv.server_close()
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="sw-forge 的 MCP 半边")
+    ap.add_argument("--http", type=int, default=0, help="HTTP 模式端口（0=stdio）")
+    ap.add_argument("--token", default=os.environ.get("SW_FORGE_MCP_TOKEN", ""),
+                    help="HTTP 模式的 Bearer token（stdio 不需要）")
+    ap.add_argument("--list-tools", action="store_true", help="打印工具表后退出")
+    opts = ap.parse_args(argv)
+
+    global OPS
+    OPS, sources = fs.load_ops()
+    log("加载 %d 个 op：%s" % (len(OPS), "; ".join(Path(f).name for f, _ in sources)))
+
+    if opts.list_tools:
+        for tool in TOOLS:
+            print(tool["name"], "-", tool["description"][:60])
+        return 0
+
+    take_lock()
+    try:
+        if opts.http:
+            serve_http(opts.http, opts.token)
+        else:
+            serve_stdio()
+    finally:
+        drop_lock()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

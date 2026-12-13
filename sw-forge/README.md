@@ -1,0 +1,73 @@
+# 联轴 / Coupling · sw-forge
+
+SolidWorks 建模桥，五个 DSH 插件包，共用一条 Python 通道、一个 SolidWorks 实例。
+
+| 包 | 域 | 前缀 | 工具 |
+| --- | --- | --- | --- |
+| sw-forge | 文档、建模、检查、装配、DFM、工程图 | `sw_forge_` / `sw_gate_` / `sw_doc_` / `sw_dwg_` | 32 |
+| sw-forge-feature | 圆角、倒角、抽壳、拔模、阵列、孔、螺纹 | `sw_feat_` | 15 |
+| sw-forge-surface | 曲面 | `sw_surf_` | 6 |
+| sw-forge-mesh | STL 导入与比对 | `sw_mesh_` | 3 |
+| sw-forge-param | 尺寸、配置、方程式 | `sw_param_` | 5 |
+
+共 **61 个注册工具 / 桥 72 个 op**（口径按 2026-12-13 代码实读，不是估的）。差的 11 个都不在工具列表里：
+封存未注册的 `mesh_to_surface` 1 个、只有 op 没注册 JS 工具的 `sketch_mirror` / `feat_mirror` 2 个，
+以及 core 里只有 op 的 8 个能力（`material` / `materials` / `capture` / `ref_geometry` / `sketch_lengths` /
+`drawing_pick` / `drawing_dimension` / `drawing_dimensions`）。
+只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
+
+随时可复核（改完代码跑一下，文档对不上会直接告警）：pwsh -NoProfile -File scripts\count-tools.ps1（加 `-Json` 出机器可读结果）。
+
+## 安装
+
+core 先装：
+
+```powershell
+cd E:\DevTools\dsh\profiles\desktop
+
+npm install sw-forge@0.1.5
+npm install sw-forge-feature@0.1.5
+npm install sw-forge-surface@0.1.5
+npm install sw-forge-mesh@0.1.5
+npm install sw-forge-param@0.1.5
+```
+
+装完重启 DSH。改 `lib/` 或 `index.js` 要重启；改 `py/` 调一次 `sw_forge_status` 会重起 Python 端。
+
+前置：Windows、SolidWorks 2024 已手动打开、Python `py -3`（3.12）并装了 `pywin32`。
+
+## 豆包侧技能（sw-forge）
+
+`docs\skills\sw-forge\SKILL.md` 是豆包用户技能的唯一源（讲连接器/MCP 怎么用、op 表、实机坑）。
+仓库只留这一份最新版，不存历史版本——要回旧版用 git。装进豆包：
+
+```powershell
+pwsh -NoProfile -File scripts\install-skill.ps1          # 装/更新（内容一致就不动）
+pwsh -NoProfile -File scripts\install-skill.ps1 -DryRun  # 只看差在哪
+```
+
+落到 `%USERPROFILE%\Doubao\skills\sw-forge\SKILL.md`，豆包下次新开会话即生效。
+
+## 环境变量
+
+- `SW_FORGE_OUT_DIR`：输出目录
+- `SW_FORGE_SHOTS_DIR`：截图目录
+- `SW_FORGE_LOG_DIR`：操作日志目录
+
+## 通道约束
+
+SolidWorks 单实例，"当前选中了哪个面、哪条边"是全局状态。只有 core 起 Python 进程并持有唯一桥；功能包只发 op 名，不 import 核心代码，靠三个 `Symbol.for` 键共享同一个单例。
+
+新增一个域：写 `py/ops_<域>.py` 导出 `OPS`，在包的 `index.js` 里 `addOpsDir(join(HERE, 'py'))`，主循环不用改。
+
+## 已知限制
+
+- Simulation：`cosworks.dll` 是纯 C++ 接口，需 `ISldWorks::LoadAddIn` 传 DLL 路径，不能靠 AddIn 自动加载
+- 只读文档跳过 `Save2`，否则模态框会卡死 SolidWorks 主线程（现在前置 `is_read_only` 守卫，直接回 `READ_ONLY_DOC`）
+- 草图步骤偶发阻塞（未复现，不加重试）
+- `sw_feat_edit_feature` 在后期绑定 COM 下写入不持久，改参数走 `sw_param_set`
+- 参数命名历史包袱：几何参数 snake_case、文档级参数 camelCase；两种写法都收（`readOnly` / `read_only`），新工具建议统一 snake_case
+
+## 仓库
+
+本仓只含插件包根，不含 lessons 与实验记录。研究仓见 `LancelotBruce/sw-forge`。
