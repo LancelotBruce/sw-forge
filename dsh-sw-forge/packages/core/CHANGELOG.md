@@ -16,6 +16,51 @@
 
 ---
 
+## [0.1.5] 续 · 2026-12-14（自定义基准面草图投影 + 工程图落位 / 自检 / 慢存盘）
+
+### 修复
+- **`sketch` 在自定义基准面（`基准面1` 这类）上的投影是错的分支**：`_project_entities`
+  只认 front/top/right，`基准面1` 落到 front 分支取 (x, y)，3D 点全被压成一条线。
+  #4 手轮实测：四点 x 都相同 → 矩形塌成 2 条 12 mm 边（`sketch_lengths` 报 24 mm），
+  退出草图看着有轮廓、拉伸报 `COM_NULL`。
+  修法：新增 `_project_entities_via_transform(entities, mat16)`，`sketch()` 里非标准面
+  把 `projected` 先置 `None` 当标记，`InsertSketch` 之后拿 `ModelToSketchTransform`
+  再换算（复用 `_model_to_sketch_local`，2 维输入原样透传）；拿不到变换报
+  `SKETCH_TRANSFORM_FAILED` 并退出草图，换算抛错则退出 + 回滚半成品。
+  **验收**：新建零件 → `plane` 前视偏移 30 → `build` 在 `基准面1` 上画 40×20 三点矩形
+  → `sketch_lengths` 4 段 / 120.0 mm（原来只会报 2 段 / 24 mm）→ 中面拉伸 5 mm
+  → V=4 000.000 mm³、bbox 40×20×5、面数正常。
+- **`drawing_dimension` 的 `expect_mm` / `tol_mm` 参数名不匹配**：op 只读 `expectMm` /
+  `tolMm`，而 SKILL.md 与实际调用写的是 snake_case，传了被静默丢掉
+  （回包 `expectMm:null`、`expectationApplied:false`），自检等于没做。
+  现在两个键都收。**验收**（在手轮工程图 `工程图视图2` 的 R90 弧上）：
+  `expect_mm:90` → `valueMm:90.0` / `diff 0.0` / `expectationApplied:true`；
+  `expect_mm:100` → `DIM_VALUE_MISMATCH`，回包写明"实测 90 期望 100 差 10 > 0.5，
+  已删除刚建这条（rolledBack=True）"，图面回到 4 条尺寸。
+
+### 新增
+- **`drawing` 落位后自动回图框**：`_fit_views_in_sheet()` 按 `IView.GetOutline`
+  （图纸 mm）逐视图比对纸面，越界就按需平移（纸边留 4 mm），结尾 `EditRebuild3` +
+  二次回读真实轮廓，回包新增 `viewFit:[{view,outlineMm,movedMm,outlinePredictedMm,
+  outlineAfterMm}]`，每个视图的 `views[i].fitMm` 也带位移。
+  1:1 下真放不进（例：Ø220 手轮等轴测轮廓 196×298 > A3 可用 289）不硬塞，改为**居中摆放**
+  并给 `oversize:true` + `suggestedScale`（实测 0.971）。
+  **验收**：A3 + 前视/等轴测默认落位 → 前视 x 从 −10.94 平移到 4.0、等轴测识别 oversize
+  并居中；`viewObjects.outlineMm` 与新回字号一致。
+  踩过两个坑写进注释：`View.Position` 单位是**米**（传 mm 会把视图挪到 119.94 m，
+  `GetOutline` 回读变成 119824）；移完立刻 `GetOutline` 读到的是位置本身，必须重建后再读。
+- **`save`（原地保存）回包带 `ms` + 慢存盘提示**：工程图首次存盘要整图重建，
+  #4 手轮实测 **212 706 ms**（期间 SW 主线程不响应任何 op，调用方 120 s 前台超时后
+  容易误判"还在跑"）。`save_in_place` 现在计 `ms`，超 40 s 追加 `slow:true` +
+  `hint`"很慢但正常：工程图/大件首次存盘要整图重建…已落盘并清掉脏标记"；
+  同一份再存只要 374 ms（无重建），说明慢只在首次。
+- **`view` 出图前清选择集 + 临时隐藏参考几何**（`planes/sketches/origins/axes`），
+  截完按 `before` 原样还原。原来 `feat_pick` 刚选过的面会带高亮框、
+  `基准面1/基准轴1` 一起入镜，出图上多出来的线和面得逐个解释。
+  **验收**：手轮 `view`（iso，1200 px）出图正常，`ref_geometry status` 前后一致。
+
+---
+
 ## [0.1.5] 续 · 2026-12-13（`sketch` 新增过点样条实体 `spline`）
 
 ### 新增

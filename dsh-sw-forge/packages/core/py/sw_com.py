@@ -985,7 +985,10 @@ def save_in_place(doc) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         pass
     try:
+        import time as _time
+        _t0 = _time.perf_counter()
         rc = _value(doc, "Save2", 0)
+        out["ms"] = int((_time.perf_counter() - _t0) * 1000)
     except Exception as exc:  # noqa: BLE001
         out["error"] = f"{type(exc).__name__}: {exc}"
         return out
@@ -1005,6 +1008,13 @@ def save_in_place(doc) -> dict[str, Any]:
         out["error"] = "Save2 报成功但文档仍有未保存改动"
         return out
     out["ok"] = True
+    # 慢存盘提示：工程图首次存盘要整图重建（#4 手轮实测 212 706 ms，SW 界面
+    # 全程无响应），调用方 120 s 前台超时后容易误判"还在跑"。把耗时说清楚，
+    # 别让人以为是桥卡死。
+    if int(out.get("ms") or 0) > 40000:
+        out["slow"] = True
+        out["hint"] = ("很慢但正常：工程图/大件首次存盘要整图重建，SW 主线程"
+                       "在此期间不响应任何 op；已落盘并清掉脏标记。")
     return out
 
 
@@ -2231,6 +2241,47 @@ def _project_entities(entities: list[dict[str, Any]], on: str) -> list[dict[str,
     return out
 
 
+def _project_entities_via_transform(entities: list[dict[str, Any]], mat16) -> list[dict[str, Any]]:
+    """用真实草图变换把模型 mm 点转成草图局部坐标（自定义基准面专用）。
+
+    2026-12-14 修：`_project_entities` 只认 front/top/right 关键字，落在
+    「基准面1」这类偏移面上会退回 front 分支（取 x,y）。这一件上就出过事：
+    草图三点全在 x=24，投影后 u 全是 24 → 矩形塌成两条 12 mm 线，退出草图
+    看着有轮廓，拉伸报 `COM_NULL`，白建一件。
+
+    这里走和 `sketch_on_face` 同一条路子（`_model_to_sketch_local`），
+    代价是必须先进草图才拿得到 ModelToSketchTransform；失败由调用方
+    退出草图 + 回滚半成品特征（`sketch()` 里本来就有这套兜底）。
+    2 维输入仍按「已经在草图平面里的 (u, v)」原样透传。
+    """
+    out: list[dict[str, Any]] = []
+    for raw in entities:
+        if not isinstance(raw, dict):
+            out.append(raw)
+            continue
+        item = dict(raw)
+        for field in ("from", "to", "through", "corner", "opposite", "center", "point"):
+            if field in item and isinstance(item[field], (list, tuple)):
+                vals = item[field]
+                if len(vals) == 2:
+                    item[field] = [float(v) for v in vals] + [0.0]
+                    continue
+                vals = [float(v) for v in vals] + [0.0] * (3 - len(vals))
+                item[field] = _model_to_sketch_local(mat16, [vals[:3]])[0]
+        if "points" in item:
+            pts = []
+            for p in item["points"]:
+                vals = [float(v) for v in p]
+                if len(vals) == 2:
+                    pts.append([vals[0], vals[1], 0.0])
+                else:
+                    vals = vals + [0.0] * (3 - len(vals))
+                    pts.append(_model_to_sketch_local(mat16, [vals[:3]])[0])
+            item["points"] = pts
+        out.append(item)
+    return out
+
+
 def _line_endpoint_m(raw: dict[str, Any], a_m: tuple[float, float, float],
                     kind: str) -> tuple[float, float, float]:
     """直线/构造线终点（米，草图局部系）。
@@ -3234,7 +3285,12 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
         # 方向 A：两道校验是纯计算，必须在 InsertSketch 之前跑完——一旦进草图再抛错，
         # SW 就停在草图模式里，后续所有 op 全废。projected 仍是纯数据，
         # _draw_entities(sm, projected) 用法不变。
-        projected = _project_entities(entities or [], plane_name)
+        # 自定义基准面（基准面1 这类）拿不到固定投影规则，只能进草图后用
+        # ModelToSketchTransform 换算；projected 先留 None 当标记。
+        if _plane_keyword(plane_name) is not None:
+            projected = _project_entities(entities or [], plane_name)
+        else:
+            projected = None
         _clear_selection(doc)
         if not select_plane(doc, plane_name, plane_feat):
             raise SwError(f"COM_ERROR：选不中基准面 {plane_name!r}")
@@ -3259,6 +3315,32 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
         mat16 = _sketch_matrix(sm)
     except Exception:  # noqa: BLE001
         mat16 = None
+    if projected is None:
+        # 自定义基准面：这一步才拿得到真实变换（垫在 InsertSketch 之后，
+        # 失败一律退出草图 + 回滚半成品，别把文档留在草图模式）
+        if mat16 is None:
+            try:
+                _value(sm, sketch_io_key, True)
+            except Exception:  # noqa: BLE001
+                pass
+            raise SwError(
+                "SKETCH_TRANSFORM_FAILED：基准面 %r 上读不到草图变换，"
+                "模型坐标无法换算成草图局部坐标；可改用 2 维草图坐标"
+                % plane_name)
+        try:
+            projected = _project_entities_via_transform(entities or [], mat16)
+        except SwError:
+            try:
+                _value(sm, sketch_io_key, True)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                junk = _value(doc.Extension, "GetLastFeatureAdded")
+                if junk is not None:
+                    rollback(doc, [str(_value(junk, "Name"))])
+            except Exception:  # noqa: BLE001
+                pass
+            raise
     try:
         counts, entity_segments = _draw_entities(sm, projected)
     except SwError:
@@ -5214,6 +5296,112 @@ def _drawing_views(drw) -> list[dict[str, Any]]:
     return out
 
 
+def _fit_views_in_sheet(drw, made: list[dict[str, Any]], paper_size, margin_mm: float = 4.0):
+    """把越出图框的视图挪回来（默认落位只按图纸比例猜，不按真实轮廓）。
+
+    2026-12-14 起的兜底：#4 手轮 Ø220 两视图按默认落位建出来，前视视图轮廓
+    x 从 −10.94 到 220.94（左半截跑到图框外），人看着像"视图被裁了"。
+    这里按 `GetOutline`（图纸 mm）算一次，越界就平移，再回读确认。
+    """
+    report = []
+    moved_names: list[str] = []
+    if not paper_size:
+        return report
+    width_mm, height_mm = float(paper_size[0]), float(paper_size[1])
+    by_name = {h["view"]: h for h in made}
+    guard = 0
+    vv = _value(drw, "GetFirstView")
+    while vv is not None and guard < 200:
+        guard += 1
+        name = str(_value(vv, "Name") or "")
+        hit = by_name.get(name)
+        if hit is not None:
+            try:
+                outline = _view_outline_mm(vv)
+                pos = _value(vv, "Position") or (0.0, 0.0, 0.0)
+                px, py = float(pos[0]) / MM, float(pos[1]) / MM
+                dx = dy = 0.0
+                w = outline[2] - outline[0]
+                h = outline[3] - outline[1]
+                avail_w = width_mm - 2 * margin_mm
+                avail_h = height_mm - 2 * margin_mm
+                if w > avail_w or h > avail_h:
+                    # 1:1 下真放不进图框（例：Ø220 等轴测轮廓 196×298 > A3 可用 289）。
+                    # 这种不硬塞：给建议比例，把视图**居中**摆放，别一边进一边出。
+                    item_extra = {"oversize": True,
+                                  "suggestedScale": round(min(avail_w / w, avail_h / h), 3)}
+                    dx = (width_mm - w) / 2.0 - outline[0]
+                    dy = (height_mm - h) / 2.0 - outline[1]
+                else:
+                    item_extra = {}
+                    if outline[0] - margin_mm < 0:
+                        dx = margin_mm - outline[0]
+                    elif outline[2] + margin_mm > width_mm:
+                        dx = (width_mm - margin_mm) - outline[2]
+                    if outline[1] - margin_mm < 0:
+                        dy = margin_mm - outline[1]
+                    elif outline[3] + margin_mm > height_mm:
+                        dy = (height_mm - margin_mm) - outline[3]
+                item = {"view": name, "outlineMm": outline, "movedMm": [round(dx, 2), round(dy, 2)]}
+                item.update(item_extra)
+                if abs(dx) > 0.01 or abs(dy) > 0.01:
+                    # Position 的单位是**米**（View.Position 读写都是 m），
+                    # dx/dy 是图纸 mm —— 必须 *MM，否则视图会被挪到 119.94 m 外，
+                    # GetOutline 回读直接变成 119824 这种数（第一次就踩了）。
+                    vv.Position = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8,
+                                          ((px + dx) * MM, (py + dy) * MM, 0.0))
+                    # 注意：**移完立刻 GetOutline 读到的是位置本身**（还按 mm 报，
+                    # ×1000 之后变成 119824 这种鬼数）。所以这里只记预测值，
+                    # 真实轮廓等结尾 rebuild+redraw 之后第二遍再读。
+                    item["outlinePredictedMm"] = [round(outline[0] + dx, 2),
+                                                  round(outline[1] + dy, 2),
+                                                  round(outline[2] + dx, 2),
+                                                  round(outline[3] + dy, 2)]
+                    moved_names.append(name)
+                    hit["fitMm"] = [round(dx, 2), round(dy, 2)]
+                report.append(item)
+            except Exception as exc:  # noqa: BLE001
+                report.append({"view": name, "error": f"{type(exc).__name__}: {str(exc)[:90]}"})
+        try:
+            vv = _value(vv, "GetNextView")
+        except Exception:  # noqa: BLE001
+            break
+    try:
+        drw.GraphicsRedraw2()
+    except Exception:  # noqa: BLE001
+        pass
+    if moved_names:
+        # 视图挪过之后必须重建一次，GetOutline 才会回到真实轮廓口径。
+        try:
+            drw.EditRebuild3()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            drw.GraphicsRedraw2()
+        except Exception:  # noqa: BLE001
+            pass
+        after = {}
+        guard = 0
+        vv = _value(drw, "GetFirstView")
+        while vv is not None and guard < 200:
+            guard += 1
+            nm = str(_value(vv, "Name") or "")
+            if nm in moved_names:
+                try:
+                    after[nm] = _view_outline_mm(vv)
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                vv = _value(vv, "GetNextView")
+            except Exception:  # noqa: BLE001
+                break
+        for item in report:
+            nm = item.get("view")
+            if nm in after and after[nm] is not None:
+                item["outlineAfterMm"] = after[nm]
+    return report
+
+
 def drawing_from_model(
     sw,
     model_path: str,
@@ -5348,6 +5536,13 @@ def drawing_from_model(
         except Exception as exc:  # noqa: BLE001
             sheet_scale = {"error": f"{type(exc).__name__}: {str(exc)[:120]}"}
 
+    # 落位兜底：默认落位只按比例猜，不按真实轮廓，Ø220 这类大件会跑到图框外。
+    # 越界就平移回来（只动越界方向，不重排整张图）。
+    try:
+        view_fit = _fit_views_in_sheet(drw, made, paper_size)
+    except Exception as exc:  # noqa: BLE001
+        view_fit = [{"error": f"{type(exc).__name__}: {str(exc)[:120]}"}]
+
     # 标题栏联动：gb_a4 模板真实链接字段是"名称/代号/材料"（差异化写入实验定案，
     # "图样名称/图样代号/图号"均不被引用）。图纸级 + 模型级 $PRPSHEET 双写最稳。
     title_links = None
@@ -5383,6 +5578,7 @@ def drawing_from_model(
         "attempts": attempts,
         "sheetScale": sheet_scale,
         "titleLinks": title_links,
+        "viewFit": view_fit,
         "saved": saved,
     }
 

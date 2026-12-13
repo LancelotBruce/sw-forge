@@ -526,7 +526,17 @@ def _face_by_dir(doc, alias):
         raise sw_com.SwError("NO_FACE：活动文档里没有可枚举的面（先有实体）")
     cand = [f for f in faces if sum(f["normal"][i] * d[i] for i in range(3)) > 0.9]
     if not cand:
-        raise sw_com.SwError("NO_FACE：没有法向朝 %s 的面" % alias)
+        # 2026-12-14 加：报错时把零件里最大的几张面连同法向一起吐出来。
+        # 否则只会看到「没有法向朝 left 的面」，根本猜不到中性面该往哪找
+        # （#4 手轮就是：辐条压进轮毂后根面被 union 吃掉，中性面确实没了）。
+        top = sorted(faces, key=lambda f: -f["area_mm2"])[:6]
+        table = "；".join(
+            "n=(%.2f,%.2f,%.2f) A=%.1fmm²" % (tuple(f["normal"]) + (f["area_mm2"],))
+            for f in top)
+        raise sw_com.SwError(
+            "NO_FACE：没有法向朝 %s 的面。最大的 6 张面：%s。"
+            "若目标是已被 union 吃掉的端面，改用 faces 逐面选，或调特征顺序让它先存在。"
+            % (alias, table))
     cand.sort(key=lambda f: -f["area_mm2"])
     return cand[0]
 
@@ -563,7 +573,8 @@ def _draft_faces(doc, spec):
 def feat_draft(args):
     """拔模（中性面拔模）。args:
     angle_deg: 拔模角（度，必填）
-    neutral: 中性面，方向别名 bottom（默认）/ top / front / back / left / right
+    neutral: 中性面，方向别名 bottom（默认）/ top / front / back / left / right，
+             或 {point_mm:[x,y,z], normal:[nx,ny,nz]} 定点选（同方向有多张面时用这个）
     faces: 要拔模的面，vertical（默认，所有竖直侧面）/ all / 方向别名列表 /
            [{point_mm:[x,y,z], normal:[nx,ny,nz]}]
     flip: 翻转拔模方向，默认 false
@@ -583,19 +594,28 @@ def feat_draft(args):
     """
     doc = _target_doc(_sw(args), args)
     angle_deg = float(_need(args, "angle_deg"))
-    neutral = str(args.get("neutral") or "bottom")
+    neutral = args.get("neutral")
+    if neutral is None:
+        neutral = "bottom"
     faces_spec = args.get("faces") or "vertical"
     flip = bool(args.get("flip", False))
     prop_type = int(args.get("prop_type", 1))
 
     # 面对象全部在"选面之前"取好；FeatureManager 也在选面之前拿。
-    nf = _face_by_dir(doc, neutral)
+    # 2026-12-14：neutral 也接受 {point_mm, normal} 定点选面——只给六向别名时，
+    # 同一方向多张面（轮毂端面 vs 辐条根面）只能靠面积蒙，蒙错就是 NO_FACE。
+    if isinstance(neutral, dict):
+        nf, err = _find_face(doc, neutral.get("point_mm"), neutral.get("normal"))
+        if nf is None:
+            raise sw_com.SwError(err or "NO_FACE：中性面点选失败")
+    else:
+        nf = _face_by_dir(doc, str(neutral))
     targets = _draft_faces(doc, faces_spec)
     fm = doc.FeatureManager
 
     _clear_selection(doc)
     if not nf["face"].Select2(False, 1):
-        raise sw_com.SwError("SELECT_FAILED：中性面（%s）选不上" % neutral)
+        raise sw_com.SwError("SELECT_FAILED：中性面（%s）选不上" % (neutral,))
     for f in targets:
         if not f["face"].Select2(True, 2):
             raise sw_com.SwError("SELECT_FAILED：要拔模的面选不上（法向 %s）" % (f["normal"],))

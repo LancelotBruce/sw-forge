@@ -240,8 +240,13 @@ def drawing_dimension(args):
         b=args.get("b"),
         kind=str(args.get("kind") or "auto"),
         text_mm=args.get("textMm") or args.get("text_mm"),
-        expect_mm=args.get("expectMm"),
-        tol_mm=float(args.get("tolMm", 0.05)),
+        # 2026-12-14 修：SKILL.md 与题面里写的是 snake_case（expect_mm / tol_mm），
+        # 代码原来只认驼峰，传了 expect_mm 会被静默丢掉（回包 expectMm=null,
+        # expectationApplied=false），自检等于没做。#4 手轮那 4 条尺寸全中这招。
+        expect_mm=(args.get("expectMm") if args.get("expectMm") is not None
+                   else args.get("expect_mm")),
+        tol_mm=float(args.get("tolMm") if args.get("tolMm") is not None
+                     else args.get("tol_mm", 0.05)),
         view_name=str(args.get("view") or ""),
         app=sw,
         offset_mm=args.get("offsetMm"),

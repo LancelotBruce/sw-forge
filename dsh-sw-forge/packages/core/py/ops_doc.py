@@ -472,7 +472,12 @@ def save(args):
         result = sw_com.save_in_place(doc)
         if not result["ok"]:
             raise sw_com.SwError("SAVE_FAILED：SW 拒绝保存 %s（%s）" % (current, result["error"]))
-        return {"ok": True, "path": current, "bytes": os.path.getsize(current)}
+        out = {"ok": True, "path": current, "bytes": os.path.getsize(current),
+               "ms": result.get("ms")}
+        if result.get("slow"):
+            out["slow"] = True
+            out["hint"] = result.get("hint")
+        return out
 
     target = _abs_path(path)
     os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
@@ -555,6 +560,20 @@ def view(args):
         except Exception:  # noqa: BLE001
             title = ""
 
+    # 2026-12-14 加：截图前清选择集 + 临时关参考几何，结束后原样还原。
+    # 否则刚 `feat_pick` 选中的面会带高亮框、`基准面1/基准轴1` 也一起入镜，
+    # 出图里凭空多出来的线与面得逐个解释（#4 手轮的等轴测就吃了这个）。
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+    ref_before = {}
+    try:
+        ref_before = sw_com.set_ref_geometry(
+            sw, {"planes": False, "sketches": False, "origins": False, "axes": False})
+    except Exception as exc:  # noqa: BLE001
+        log("view 隐藏参考几何失败: %s" % exc)
+
     result = shot.look(
         doc,
         out_path=str(args.get("path") or "").strip(),
@@ -567,6 +586,11 @@ def view(args):
         keep_bmp=bool(sw_com.arg(args, "keepBmp", False)),
         annotate=bool(args.get("annotate", True)),
     )
+    if ref_before:
+        try:
+            sw_com.restore_ref_geometry(sw, ref_before)
+        except Exception as exc:  # noqa: BLE001
+            log("view 还原参考几何失败: %s" % exc)
     # 看板之外再附一份拓扑自检：图可能送不进无视觉模型的对话，文本结论必须在。
     try:
         if sw_com._doc_type(doc) == sw_com.SW_DOC_PART:
