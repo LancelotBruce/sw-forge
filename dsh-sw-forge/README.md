@@ -30,6 +30,18 @@ npm install dsh-sw-forge-param@0.1.4
 
 前置：Windows、SolidWorks 2024 已手动打开、Python `py -3`（3.12）并装了 `pywin32`。
 
+## 豆包侧技能（sw-forge）
+
+`docs\skills\sw-forge\SKILL.md` 是豆包用户技能的唯一源（讲连接器/MCP 怎么用、op 表、实机坑）。
+仓库只留这一份最新版，不存历史版本——要回旧版用 git。装进豆包：
+
+```powershell
+pwsh -NoProfile -File scripts\install-skill.ps1          # 装/更新（内容一致就不动）
+pwsh -NoProfile -File scripts\install-skill.ps1 -DryRun  # 只看差在哪
+```
+
+落到 `%USERPROFILE%\Doubao\skills\sw-forge\SKILL.md`，豆包下次新开会话即生效。
+
 ## 环境变量
 
 - `SW_FORGE_OUT_DIR`：输出目录

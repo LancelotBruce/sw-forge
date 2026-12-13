@@ -1,0 +1,194 @@
+---
+name: sw-forge
+description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024（建模、草图、工程图、装配、BOM、干涉、DFM、STL/STEP/PDF 导出、四视图看板）。当用户要求实际操作用 SolidWorks 建模/出图/检查模型，或需要查看 SW 当前文档状态时使用。首选「自定义连接器（MCP）」的 sw_* 工具；连接器没装时才走 HTTP 桥。本 skill 不含 DSH 插件安装、不含 SW 软件本身的安装与破解。
+---
+
+# sw-forge（豆包侧）
+
+## 首选：豆包自定义连接器（MCP，2026-12-13 起）
+
+`forge_mcp.py` 把全部 **69 个 op** 包成 **8 个 MCP 工具**。客户端托管进程，不用端口、不用开机自启、不依赖 DSH 宿主。工具已注册时直接调，别再手拼 HTTP。
+
+| 工具 | 干什么 |
+|---|---|
+| `sw_status` | 开工第一调：SW 在不在、pid、开着哪些文档、预算余量 |
+| `sw_doc` | `action=list/new/open/close/save/export/inspect` |
+| `sw_build` | 建模主入口，`steps[]` 只认 sketch / plane / extrude / cut / revolve / loft / sweep；`extrude` 与 `cut` 都可带 `thin` 出薄壁 |
+| `sw_feat` | `feat_*`：fillet/chamfer/shell/mirror/pattern/helix/hole/draft/edit/project_curve/pick/split_line |
+| `sw_param` | `dimension/list/set/equation/config/check` |
+| `sw_view` | 出图（视角只是候选，见下方视角坑） |
+| `sw_measure` | `props / inspect / census` |
+| `sw_op` | 兜底：任意 op 名 + 参数，69 个全覆盖 |
+
+**已装好的连接器（2026-12-13 落地）**
+
+- 名字 `SolidWorks`，传输 **STDIO**：命令 `D:\Python\python.exe`，参数 `D:\DSH-MODELING\repo\dsh-sw-forge\packages\core\py\forge_mcp.py`，环境变量留空
+- 客户端自己管进程：不用端口、不用 token、不用开机自启、不用手动敲命令
+- 详情页「包含的操作」就是 `tools/list` 的结果，正常是 8 条 `sw_*`；日志 `D:\DSH-MODELING\work\logs\forge_mcp.log`
+- 要重建（换机器/重装客户端）：豆包 → 设置 → 插件·技能·连接器 → + 添加 → 新建自定义连接器，按上面三行填
+
+**这台机器连接器页的三个怪癖（会误判成“卡死”）**
+
+1. 保存 / 删除 / 开关点下去界面不刷新，按钮像失灵——请求其实已经发出，隔几秒或关掉设置窗重开就生效。别重复点。
+2. 子进程被杀或代码更新后，卡片显示红标「运行失败」+「没有可查看的操作详情」，点右下角「重新启动」即恢复。
+3. 单实例锁在 `%TEMP%\sw_forge_mcp.lock`。如果重启完还报 `INSTANCE_BUSY`，先查有没有第二个连接器或终端里遗留的 `python forge_mcp.py` 占着锁，删锁再重启。
+
+**单实例**：同时只许一个实例碰 SW。第二个实例照常应答 `tools/list`，但工具调用回 `INSTANCE_BUSY`——那不是故障，去连接器页“重新启动”而不是再开一个。
+
+## 兜底：本地 HTTP 桥（DSH 那套）
+
+SolidWorks 是真 COM 单实例。桥是一个常驻 daemon，养着 `forge_server.py` 子进程，一行 JSON 进、一行 JSON 出。
+
+- 地址：`http://127.0.0.1:47901`（仅回环）
+- 代码：`D:\DSH-MODELING\repo\dsh-sw-forge\packages\core\py`（改这里就是改能力）
+- 桥本体：`D:\DSH-MODELING\tools\sw-forge-bridge\swd.py`
+- 命令行入口：`D:\DSH-MODELING\tools\sw-forge-bridge\sw.ps1`（`sw health` / `sw ops` / `sw reload`）
+
+## 调用方式
+
+在**当前 PowerShell 会话**里直接发 HTTP。实测 op 本身 30–80ms，桥开销约 15ms。
+
+```powershell
+function SW {
+  param([string]$Op, [string]$ArgsJson = '{}')
+  $bytes = [Text.Encoding]::UTF8.GetBytes((@{ op = $Op; args = ($ArgsJson | ConvertFrom-Json) } | ConvertTo-Json -Depth 20 -Compress))
+  Invoke-RestMethod -Uri 'http://127.0.0.1:47901/op' -Method Post -Body $bytes -ContentType 'application/json; charset=utf-8'
+}
+SW 'census'
+SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
+```
+
+桥没起来时：
+
+```powershell
+& pwsh -NoProfile -File 'D:\DSH-MODELING\tools\sw-forge-bridge\sw.ps1' -Up
+```
+
+**不要**用 `pwsh -File sw.ps1 <op>` 来做连续调用——每开一个 pwsh 进程多付 1.5 秒，比 op 本身还贵。那是给人手敲用的。
+
+## 常用 op（core 包 37 个 op；全桥实际 69 个 op，功能包的另见下节）
+
+| op | 干什么 | 主要参数 |
+|---|---|---|
+| `status` | SW 在不在、当前文档、开着几个 | — |
+| `census` | 只读清点：文档数、空壳、未保存、按类型分布 | — |
+| `new` | 新建零件/装配/工程图 | `type` `template` `force` |
+| `open` | 打开已有文件 | `path` `lightweight` |
+| `close` | 先存再关，回收内存 | `doc` `all` `save` `force` `untitled` |
+| `build` | 草图+拉伸+切除，一次调用多步 | `steps` `atomic` |
+| `inspect` | 质量属性、包围盒、特征树 | `features` |
+| `save` | 原地存；给路径就另存 | `path` `overwrite` |
+| `export` | STL / STEP / PDF | `path` `overwrite` |
+| `view` | 四标准视角拼成一张 PNG/JPG 看板 | `views` `path` `width` `quality` `annotate` `title` `cols` |
+| `dimension` | 草图驱动尺寸 | `sketch` `annotate` `expect_mm` |
+| `plane` | 建基准面 | `on` `point` `curve` `distance_mm` `flip` |
+| `sketch_face` | 在指定面上开草图并画图元 | `face_point_mm` `face_normal` `entities` `constraints` `dimensions` |
+| `sketch_lengths` | 草图各段长度求和（mm），扫掠路径展开长自检 | `name`（可选，只算这一张） |
+| `material` | 给零件指派材料（改的是密度/质量属性） | `name` `database` `config` |
+| `materials` | 材料诊断：当前材料 + 库内材料名 + 按牌号给相近建议 | `database` `requested` |
+| `capture` | 宽幅单视角截图，长件/工程图用（比 `view` 干净） | `view` `path` `width` `height` `out_width` `out_height` |
+| `ref_geometry` | 参考几何显示开关（基准面/草图/原点/轴/曲线） | `action`(status/hide/show/set) `kinds` `planes` `sketches`… |
+| `drawing` | 从模型出工程图 | `model` `paper`(a4/a4p/a3/a2/a1/a0) `layout` `views` `scale` `save` |
+| `drawing_title` | 填标题栏 | `name` `code` `material` `scale` |
+| `drawing_annotate` | 批量标尺寸 | `types` `view` `allViews` `mergeSameDia` `diaToleranceMm` `markModel` |
+| `drawing_section` | 剖视图 | `view` `depthMm` `label` `reverse` `autoHatch` `notAligned` |
+| `drawing_export` | 工程图出 PDF/DWG | `format` `path` `overwrite` |
+| `dfm_review` | 可制造性检查（规则引擎，不碰 COM 也能跑） | `process` `profile` |
+| `dfm_profiles` | 列可用工艺档 | `profiles` |
+| `journal` | 流水账：本次跑了什么、几毫秒 | `run` `since` `tail` `only` |
+| `journal_mark` | 在流水账里打标记 | `label` |
+| `assembly` | 装配：加零件、定位、配合 | `action` `components` `x` `y` `z` `top` `config` |
+| `interference` | 干涉检查 | `coincident` `limit` |
+| `bom` | 物料清单 | `group_by` `top` |
+| `get_props` | 读自定义属性（名称/代号/材料/备注…） | `doc` `props` |
+| `set_props` | 写自定义属性（**必须存在盘前写**，否则装配/BOM 读到模板默认值） | `doc` `props` |
+| `dwg_bom` | 装配工程图插 GB 明细表 | `doc` `sheet` `view` `bomType`(parts/top) `useAnchorPoint` `anchor` `xMm` `yMm` `template` `autoBalloon` |
+| `dwg_read_bom` | 读明细表成 `headers/rows/items`（可按图纸过滤） | `doc` `sheet` `feature` |
+| `dwg_sheet` | 多图纸：列 / 新建 / 切换 | `action`(list/new/activate) `name` `paper` `scale` |
+| `dwg_detail_view` | 局部放大视图（自动编号 A、B…） | `sheet` `view` `centerMm` `radiusMm` `placeMm` `scale` `style` `label` |
+| `study` | 参数扫描（改参数→重建→量体积） | `variants` `restore` |
+
+参数不确定时，直接看源码：`Grep` 该 op 函数里的 `args.get("...")`。op 名就是函数名，分散在 `ops_doc.py` / `ops_drawing.py` / `ops_assembly.py` / `ops_bom.py` / `ops_sheet.py` / `ops_detail.py` / `ops_dfm.py` / `ops_log.py`。
+
+## 投影（2026-12-13 实机验收，feature 包）
+
+| op | 干什么 | 参数 |
+|---|---|---|
+| `feat_project_curve` | 两草图求交出 3D 曲线，或草图投到面 | `sketch` `sketch2`（求交）/ `face_point_mm`+`normal`（投面） `reverse` `doc` |
+| `feat_split_line` | 草图轮廓投到面上，把面切开 | `sketch` `faces:[{point_mm,normal}]` `directional` `flip` `doc` |
+
+- 投影曲线特征类型是 **`RefCurve`**（名字「曲线1」），分割线是 `PLine`；按 `ProjectedCurve` 判会误报失败。
+- **一张草图只能投影一次**，第二次会 `SELECT_FAILED`（树里还看得见）。
+- 分割线的面 `face.Select2(True,1)` 选不上，必须 `Extension.SelectByRay(..., mark=1)`；op 内已自动退回。
+- 同一个桥上的所有 op 共用 SW 活动文档：**调用前先确认 `status` 的活动文档是自己那件**，或用 `doc` 显式指定，否则会写进用户正在改的文件。
+
+## 薄壁拉伸 / 薄壁切除（2026-12-13 实机验收，G27/G28）
+
+`build` 的 `extrude` 步和 `cut` 步都认这五个键：`thin:true`、`thickness`、`thickness2`、`thin_type`、`cap_ends`（`draft` 共用）。`thin_type` 四档：
+
+| 档位 | 含义 | 60×40 深 20 拉伸 | 60×40×20 顶面 30×20 切深 10 |
+|---|---|---|---|
+| `one_direction`(0) | 壁厚长在草图一侧，向外扩 | 8320 mm³ | 切 2160，剩 45840 |
+| `opposite`(1) | 反向，向内缩 | 7680 | 切 1840，剩 46160 |
+| `mid_plane`(2) | 中面，总厚度均分 | 8000 | 切 2000，剩 46000 |
+| `two_direction`(3) | 双向，`thickness` 朝前 + `thickness2` 朝后 | 12240（2+1） | 切 3120，剩 44880 |
+
+- 拉伸走 `FeatureExtrusionThin2`（**30 参**），切除走 `FeatureCutThin2`（**29 参**），两者唯一结构差异是切除**没有 `Merge`**。
+- **切除的首参 `Sd` 必须是 True（单向）**。传 False 等于两侧都切，而 T2=blind 且 D2=0，SW 直接返回 `None`，四档全灭——看着像"薄壁切除不支持"，其实是参数非法。
+- 两处老坑在老地方：`AccessSelections(doc, Component)` 与 `ModifyDefinition(defn, doc, Component)` 的 Component **必须传空 DISPATCH**（`sw_com.empty_dispatch()`），传 None 直接 `DISP_E_TYPEMISMATCH`；`SetWallThickness(False, 0)` 是空操作（0=不改），非双向档第二侧回读会是默认 1.0，别当失败。
+- 提交链路固定：建一件单向薄壁 → `GetDefinition` → 改 `ThinWallType` + `SetWallThickness` → `ModifyDefinition` → 回读类型/壁厚，不符抛 `THIN_APPLY_FAILED`。**改完类型必须回读**，否则拿到的是单向件却当双向用。
+- 薄壁四档的语义与方向在拉伸、切除上完全一致（向外扩 / 向内缩 / 居中 / 两侧），可以互相套用直觉。
+
+## 工程图明细表 / 多图纸 / 局部放大（2026-12-13 实机验收，G25/G26）
+
+- `InsertBomTable4` **10 参**、`NewSheet4` **16 参**、`CreateDetailViewAt4` **12 参**——少一个就是「非选择性的参数」，不是参数类型错。
+- BOM 归属哪张图纸只有一条活路：`IFeature.GetSpecificFeature2().GetAnnotation().Owner`（`OwnerType==1` 即 ISheet）→`GetName()`。`Sheet.GetBomTable()` 是死 CDispatch，`View.GetTableAnnotations()` 不含 BOM，`BomFeat` 的 `GetOwnerFeature()` 为空。
+- `NewSheet4` 的 `Scale1/Scale2` **不落到图纸比例**，建完必须再 `Sheet.SetScale(scale, 1.0, False, False)`；`BomType=TopLevelOnly(2)` 在本机出空表（RowCount=1），工具直接拒绝。
+- `CreateDetailViewAt4` 的原生落点会随放大圆位置漂 16–36 mm；工具建完用 `View.Position = VARIANT(VT_ARRAY|VT_R8, (x,y,0))` 回压（直接赋 tuple 会被错位解读成 `(0, py)`）。
+- GB 模板表头在**最后一行**、数据自下而上，`dwg_read_bom` 已按序号升序翻正；「材料」列底层绑英文 `Material`，回包里 `材料`/`material` 双键都给。
+- 锚点随图纸格式：`gb_a2` 落 (584.0, 66.0) mm（标题栏正上方）；新建图纸的「图纸格式2」只有一个定位点，A3 会落 (10, 287) mm，工具回 `anchorNote` 提示改用 `useAnchorPoint=false` + `xMm/yMm`。
+- 多图纸后工程图标题变「文件名 - 图纸N」，`doc` 传路径最稳；`focus_doc` 有裸名容错，但裸名与同名 `.SLDASM` 撞车时第一轮精确匹配优先。
+
+## 回包
+
+```json
+{"ok": true,  "data": {...}, "ms": 61}
+{"ok": false, "code": "SW_ERROR", "message": "中文说明", "ms": 12}
+```
+
+常见 `code`：`SW_ERROR`（SwError，消息自带 `CODE：说明` 前缀，已拆开）、`PY_ERROR`（Python 异常）、`TIMEOUT`（超时已杀子进程，下次自动重启）、`CHILD_DEAD`、`NO_TEMPLATE`（工程图模板缺失）、`BAD_REQUEST`。
+
+出错时先看 `code` 再看 `message`，不要重试同一个请求——TIMEOUT 之后子进程是新的，COM 状态可能已经脏了，先 `census` 看现状。
+
+## 改代码后的开发流程
+
+1. 改 `packages\core\py\*.py`
+2. `& pwsh -NoProfile -File ...\sw.ps1 -Reload`（或 `Invoke-RestMethod -Method Post http://127.0.0.1:47901/reload`）
+3. 下一次 op 请求自动重建子进程，新代码生效
+4. 子进程 stderr 落在 `D:\DSH-MODELING\work\logs\sw-bridge-stderr.log`，也可以 `GET /log?n=60`
+
+新加 op 不需要动桥：往对应 `ops_*.py` 里加函数 + `@op` 即可，`/ops` 端点会扫出来。
+
+## 坑
+
+- **全局串行**。桥用一把锁，不要并发提交——SW 单实例，"当前选中的面/边"是全局状态，并发会让圆角加到错的边上。
+- **`build` 的 `sketch` 步只认 front / top / right**（`on="face"` 会报 `COM_ERROR：选不中基准面 'face'`）。要在实体面上画，先单独调 `sketch_face`，再把草图名交给 `extrude` / `cut` 步——2026-12-13 实测，面上盲切朝材料内可用。
+- **批量自动跑脚本时先认领文档**。`NewDocument` 出来的文档不一定是 `ActiveDoc`（焦点可能还留在你正开着的那件上），这时按名字选基准面会落到别的文档上，症状是草图名对不上树（`SELECT_FAILED：选不中源草图 草图N`，单跑却必过）。跑之前显式激活并回读标题一致再开工。
+- **守卫仍然生效**。`new` 有连续次数预算，超了会被拦；这不是 bug。
+- **超时默认 900 秒**，长任务（`study` 扫描、装配重建）可以在请求体加 `"timeout": 1800`。
+- **中文模板名**。工程图视图只认 `*前视` / `*上视` / `*右视` / `*等轴测`，英文名静默返回 None 且耗时 0.00 s。
+- **px 侧 stdout 只许 JSON**。写调试用 `print(..., file=sys.stderr)`，往 stdout 打东西会被当成回包噪声。
+- **`view` 出的是看板图**，BMP 视觉模型不收，走 PNG/JPG。
+- **视角名只是候选**（2026-12-13 实测，环状件）：`*Top` 出来可能是“看脸”方向且上下颠倒，`*Front` 才是俯视，`*Isometric` 可能与 bbox 不自洽。拿到图用 bbox 主轴核对朝向，别把标签当结论。
+
+## 只有 HTTP 时怎么跑
+
+连接器的传输类型若只有 HTTP/SSE，就让 `forge_mcp.py` 常驻一份（客户端不做进程托管）：
+
+```powershell
+# 前台跑（调试用）
+& D:\Python\python.exe D:\DSH-MODELING\repo\dsh-sw-forge\packages\core\py\forge_mcp.py --http 47910 --token 换成随机串
+# 连接器里填：服务器 URL = http://127.0.0.1:47910/mcp，自定义 Headers: Authorization = Bearer 同一串
+```
+
+长期用就做成登录自启的计划任务（`schtasks /create /sc onlogon /tn sw-forge-mcp /tr "..."`），否则每次开机要手动拉一次——这正是要避免的事，所以**优先争取 stdio**。
