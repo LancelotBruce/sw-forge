@@ -16,6 +16,24 @@
 
 ---
 
+## [0.1.5] 续 · 2026-12-13（`sketch` 新增过点样条实体 `spline`）
+
+### 新增
+- `sketch` 步骤的 `entities` 支持 `{"type":"spline","points":[[x,y,z],...],"closed":false}`，
+  过点样条，落在 `sw_com._draw_entities`。
+- **只能用 `ISketchManager.CreateSpline2(points, closed)`**：一参的 `CreateSpline` 在本机 pywin32
+  动态派发下抛 `TypeError: 'NoneType' object is not callable`（可选参没被编组），`CreateSpline2`
+  回正常 `SketchSegment`。
+- 端点坐标与其他段完全相同时 SW 自动推断重合，可直接构成闭合轮廓（与 polyline 同理）。
+
+### 实机结果（SW2024 SP0.1，波纹管 #3）
+- 外母线样条 101 点 + 两道端面直线 + 内母线样条 → 旋转 360°：体积 30 189.20 mm³
+  （解析 30 185.97，+0.009%，样条在波峰过冲 0.03 mm），面数 **4**、`build` 9 s、`inspect` 5 s。
+- 同样的几何用 646 段 polyline 做：体积 30 185.94 更准，但 **638 面**、`build` 136 s、`inspect` 78 s，
+  渲染出现明显竖条纹。结论：回转类薄壁件优先样条，公差严的场合再加点加密。
+
+---
+
 ## [0.1.5] 续 · 2026-12-13（`cut` 单向开关 / `open` 默认可写 / `capture` 画布跟随）
 
 ### 修复

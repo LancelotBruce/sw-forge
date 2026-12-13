@@ -2362,6 +2362,24 @@ def _draw_entities(sm, entities: list[dict[str, Any]]):
                 seg = sm.CreateLine(*pts[i], *pts[i + 1])
                 if seg is not None:
                     segs.append(seg)
+        elif kind == "spline":
+            # 过点样条：ISketchManager.CreateSpline(VARIANT(VT_ARRAY|VT_R8, x,y,z,...))
+            # 2026-12-13 实测（波纹管）：101 点一条，出单一面，旋转后是无接缝母线；
+            # 端点与其他段坐标完全相同时 SW 自动推断重合，可直接构成闭合轮廓。
+            points = raw.get("points") or []
+            if len(points) < 2:
+                raise SwError("BAD_REQUEST：spline 至少要两个点")
+            pts = [_point(p) for p in points]
+            flat: list[float] = []
+            for p in pts:
+                flat.extend(p)
+            arr = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, tuple(flat))
+            # 只能用 CreateSpline2(points, closed)：一参的 CreateSpline 在 pywin32 动态派发下
+            # 抛 `TypeError: 'NoneType' object is not callable`（孤立的可选参没被正确编组），
+            # 而 CreateSpline2 回的是正常的 SketchSegment。2026-12-13 实测。
+            seg = sm.CreateSpline2(arr, bool(raw.get("closed", False)))
+            if seg is not None:
+                segs.append(seg)
         elif kind == "point":
             # 异型孔靠草图点定位（不是圆），所以这里必须支持单独的点
             p = raw.get("point") or raw.get("from") or raw.get("center")
@@ -2371,7 +2389,7 @@ def _draw_entities(sm, entities: list[dict[str, Any]]):
         else:
             raise SwError(
                 f"BAD_REQUEST：不支持的实体类型 {kind!r}"
-                "（可用 line/centerline/rectangle/circle/arc/polyline/point）"
+                "（可用 line/centerline/rectangle/circle/arc/spline/polyline/point）"
             )
         counts[kind] = counts.get(kind, 0) + 1
         entity_segments.append(segs)
