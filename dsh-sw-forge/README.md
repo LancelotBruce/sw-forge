@@ -4,13 +4,16 @@ SolidWorks 建模桥，五个 DSH 插件包，共用一条 Python 通道、一�
 
 | 包 | 域 | 前缀 | 工具 |
 | --- | --- | --- | --- |
-| dsh-sw-forge | 文档、建模、检查、装配、DFM、工程图 | `sw_forge_` / `sw_gate_` / `sw_dwg_` | 26 |
-| dsh-sw-forge-feature | 圆角、倒角、抽壳、拔模、阵列、孔、螺纹 | `sw_feat_` | 13 |
+| dsh-sw-forge | 文档、建模、检查、装配、DFM、工程图 | `sw_forge_` / `sw_gate_` / `sw_doc_` / `sw_dwg_` | 32 |
+| dsh-sw-forge-feature | 圆角、倒角、抽壳、拔模、阵列、孔、螺纹 | `sw_feat_` | 15 |
 | dsh-sw-forge-surface | 曲面 | `sw_surf_` | 6 |
 | dsh-sw-forge-mesh | STL 导入与比对 | `sw_mesh_` | 3 |
 | dsh-sw-forge-param | 尺寸、配置、方程式 | `sw_param_` | 5 |
 
-共 55 个工具（桥 58 个 op，差 3：封存未注册的 `mesh_to_surface` 1 个 + 只有 op 没注册 JS 工具的 `sketch_mirror`/`feat_mirror` 2 个）。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
+共 **61 个注册工具 / 桥 69 个 op**（口径按 2026-12-13 代码实读，不是估的）。差的 8 个都不在工具列表里：
+封存未注册的 `mesh_to_surface` 1 个、只有 op 没注册 JS 工具的 `sketch_mirror` / `feat_mirror` 2 个，
+以及 core 里只有 op 的 5 个能力（`material` / `materials` / `capture` / `ref_geometry` / `sketch_lengths`）。
+只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
 
 ## 安装
 
@@ -19,11 +22,11 @@ core 先装：
 ```powershell
 cd E:\DevTools\dsh\profiles\desktop
 
-npm install dsh-sw-forge@0.1.4
-npm install dsh-sw-forge-feature@0.1.4
-npm install dsh-sw-forge-surface@0.1.4
-npm install dsh-sw-forge-mesh@0.1.4
-npm install dsh-sw-forge-param@0.1.4
+npm install dsh-sw-forge@0.1.5
+npm install dsh-sw-forge-feature@0.1.5
+npm install dsh-sw-forge-surface@0.1.5
+npm install dsh-sw-forge-mesh@0.1.5
+npm install dsh-sw-forge-param@0.1.5
 ```
 
 装完重启 DSH。改 `lib/` 或 `index.js` 要重启；改 `py/` 调一次 `sw_forge_status` 会重起 Python 端。

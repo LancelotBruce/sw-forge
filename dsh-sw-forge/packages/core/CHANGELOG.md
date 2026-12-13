@@ -11,6 +11,8 @@
 > 此前过程号 core `0.3.0` / feature `0.4.0` / surface·mesh·param `0.2.0` 只作历史。
 >
 > **计数口径（2026-12-11 发布 0.1.5 时）**：本包注册 **26 个工具**；桥合并五包共 **54 个 op**（含 `journal` / `journal_mark`），对外注册工具 **53 个**（`mesh_to_surface` 封存未注册）。下文 0.1.3 段里的"36 op / 35 工具 / core 12"是当时的快照，已作废。
+>
+> **当前口径（2026-12-13 代码实读）**：本包 **32 个工具**、桥合并五包 **69 个 op**、对外注册工具 **61 个**（core 32 / feature 15 / surface 6 / mesh 3 / param 5）。61 与 69 差 8 = `mesh_to_surface` 封存 + 只有 op 的 `sketch_mirror`/`feat_mirror` + 只有 op 的 `material`/`materials`/`capture`/`ref_geometry`/`sketch_lengths`。**上面那行 12-11 的数字只作历史，别再引用。**
 
 ---
 
