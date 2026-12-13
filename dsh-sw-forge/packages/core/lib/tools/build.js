@@ -192,8 +192,8 @@ const STEP = {
     thin: {
       type: 'boolean',
       description:
-        'extrude 专用：薄壁拉伸（长成壳而不是实心体），配合 thickness / thin_type 用。' +
-        '薄壁切除暂不支持。',
+        'extrude / cut 通用：薄壁（extrude 长成壳；cut 沿轮廓切出一圈等宽槽），' +
+        '配合 thickness / thin_type 用。',
     },
     thickness: { type: 'number', description: '薄壁厚度，mm，默认 2。thin=true 时生效。' },
     thickness2: {

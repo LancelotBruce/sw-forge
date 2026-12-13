@@ -14,6 +14,33 @@
 
 ---
 
+## [0.1.5] 续 · 2026-12-13（薄壁切除 `cut{thin}`，G28 落地）
+
+薄壁拉伸（`extrude{thin}`，G27）之后把同一套四档语义接到切除上：
+
+- **`_cut_thin_args()`（新增）**：`IFeatureManager.FeatureCutThin2` 的 29 个位置
+  参数，顺序照 2026-12-13 TLB 转储。与 `FeatureExtrusionThin2` 的 30 参**唯一结构
+  差异是没有 `Merge`**（T1/T2 之后直接 OffsetReverse1）。
+- **首参 `Sd` 必须 True**：这是本轮最贵的坑。传 False（= 两侧都切）且 T2=blind、
+  D2=0 时 SW 直接返回 `None`，四档全灭，看起来像"薄壁切除不支持"。改成单向建
+  一件、再 `ModifyDefinition` 提类型，四档立刻都对。
+- **`extrude_thin(..., cut=False)`**：新增 `cut` 形参，一个函数覆盖拉伸/切除两条
+  路线（建件方法、参数表、默认 typeName `CutThin`、回包 `op` 分 `cut_thin` 与
+  `extrude_thin`）。提交与回读链路不变：`AccessSelections(doc, empty_dispatch())`
+  → `ThinWallType` / `SetWallThickness` → `ModifyDefinition(defn, doc, empty_dispatch())`
+  → 回读类型/壁厚，不符抛 `THIN_APPLY_FAILED`。
+- **`build()` 放行 `cut + thin`**：`thin: true` 的 `cut` 步不再报"本版还没做"，
+  五个键（`thickness` / `thickness2` / `thin_type` / `cap_ends` / `draft`）与拉伸共用。
+  `build.js` 里 `thin` 的描述从"extrude 专用、薄壁切除暂不支持"改成两用。
+- **实机验收（60×40×20 基体，顶面 30×20 矩形，壁厚 2，切深 10）**：切除量
+  2160（单向向外）/ 1840（反向向内）/ 2000（中面）/ 3120（双向 2+1），剩
+  45840 / 46160 / 46000 / 44880，与解析解 Δ=0.000，四档方向与薄壁拉伸完全一致
+  （`work\build_cut_thin_check.py`，4/4 走真实 `build()`）。
+- **G28**：`tests/golden` 新增 `G28_thin_cut_types`（单向向外、剩 45840 mm³，
+  相对误差 ≤0.01%），连跑两遍 PASS（15–16 s/例），基线 27 → 28 条。
+
+---
+
 ## [0.1.5] 续 · 2026-12-13（保存 / 激活 / 文档集 / 基准面 四道静默失败闸门）
 
 金箍一体建模那次卡死与踩坑的收尾，全部属"API 返回成功但事没做成"类，故都做成

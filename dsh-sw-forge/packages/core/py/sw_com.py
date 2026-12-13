@@ -3533,6 +3533,30 @@ def _thin_args(*, depth: float, thk1: float, thk2: float, reverse: bool,
     )
 
 
+def _cut_thin_args(*, depth: float, thk1: float, thk2: float, reverse: bool,
+                   cap_ends: bool, draft_deg: float) -> tuple:
+    """FeatureCutThin2 的 29 个位置参数（顺序照 2026-12-13 TLB 转储）。
+
+    与 `_thin_args` 的唯一结构差异：**没有 Merge**（拉伸 30 参、切除 29 参）。
+    **Sd 必须是 True**：传 False 等于"两侧都切"，而 T2=blind 且 D2=0，
+    SW 直接返回 None（2026-12-13 实测：四档全 None 就是这个原因）。
+    """
+    dchk1 = draft_deg != 0.0
+    return (
+        True, False, reverse,       # Sd(单方向), Flip, Dir
+        END_BLIND, END_BLIND,       # T1, T2
+        depth, 0.0,                 # D1, D2
+        dchk1, False, False, False,
+        math.radians(draft_deg), 0.0,
+        False, False, False, False,
+        thk1, thk2,                 # Thk1, Thk2
+        bool(cap_ends), False,      # EndThk, RevThinDir
+        False, False, 0.0,          # CapEnds / AddBends / BendRad
+        True, True,
+        0, 0.0, False,
+    )
+
+
 def extrude_thin(
     doc,
     sketch_name: str = "",
@@ -3544,10 +3568,13 @@ def extrude_thin(
     merge: bool = True,
     cap_ends: bool = False,
     draft_deg: float = 0.0,
+    cut: bool = False,
 ) -> dict[str, Any]:
-    """薄壁拉伸：闭合/开放轮廓按给定壁厚长成壳。
+    """薄壁拉伸 / 薄壁切除：按给定壁厚长成壳，或沿轮廓切出一圈等宽槽。
 
-    先用 FeatureExtrusionThin2 建一个单向薄壁，再统一走
+    cut=False 走 `FeatureExtrusionThin2`（30 参），cut=True 走
+    `FeatureCutThin2`（29 参，无 Merge，Sd 必须 True）。
+    两者都先建一件单向的，再统一走
     GetDefinition → ThinWallType / SetWallThickness → ModifyDefinition
     把四档类型一次性提交。**Component 必须是空 DISPATCH**（传 None 直接
     DISP_E_TYPEMISMATCH，这是 2026-12-13 之前四档全失败的真正原因）。
@@ -3570,7 +3597,7 @@ def extrude_thin(
         t2 = 0.0  # 其余三档只认一个壁厚
     depth = float(depth_mm) * MM
 
-    profile = _pick_profile(doc, sketch_name, "薄壁拉伸")
+    profile = _pick_profile(doc, sketch_name, "薄壁切除" if cut else "薄壁拉伸")
     try:
         profile_name = str(_value(profile, "Name"))
     except Exception:  # noqa: BLE001
@@ -3579,15 +3606,24 @@ def extrude_thin(
     if not _select(profile):
         raise SwError("COM_ERROR：选不中草图 %s" % profile_name)
 
-    feat = _value(
-        doc.FeatureManager, "FeatureExtrusionThin2",
-        *_thin_args(depth=depth, thk1=t1 * MM, thk2=t2 * MM, reverse=reverse,
-                    merge=merge, cap_ends=cap_ends, draft_deg=draft_deg),
-    )
+    if cut:
+        feat = _value(
+            doc.FeatureManager, "FeatureCutThin2",
+            *_cut_thin_args(depth=depth, thk1=t1 * MM, thk2=t2 * MM,
+                            reverse=reverse, cap_ends=cap_ends,
+                            draft_deg=draft_deg),
+        )
+    else:
+        feat = _value(
+            doc.FeatureManager, "FeatureExtrusionThin2",
+            *_thin_args(depth=depth, thk1=t1 * MM, thk2=t2 * MM, reverse=reverse,
+                        merge=merge, cap_ends=cap_ends, draft_deg=draft_deg),
+        )
     if feat is None:
         raise SwError(
-            "COM_NULL：SW 没有生成薄壁特征（草图 %s）。常见原因：轮廓不闭合且"
-            "没封端、草图被别的特征吃掉、或草图为空。" % profile_name
+            "COM_NULL：SW 没有生成薄壁%s特征（草图 %s）。常见原因：轮廓不闭合且"
+            "没封端、草图被别的特征吃掉、草图为空，或切除方向打不进材料。"
+            % ("切除" if cut else "拉伸", profile_name)
         )
 
     applied = {"thinWallType": kind, "thickness_mm": t1, "thickness2_mm": t2}
@@ -3647,11 +3683,12 @@ def extrude_thin(
     except Exception:  # noqa: BLE001
         feat_type = ""
     return {
-        "op": "extrude_thin",
+        "op": "cut_thin" if cut else "extrude_thin",
         "name": name,
-        "type": feat_type or "ExtruThin",
+        "type": feat_type or ("CutThin" if cut else "ExtruThin"),
         "sketch": profile_name,
         "depth_mm": float(depth_mm),
+        "cut": bool(cut),
         "thin_type": key,
         "thickness_mm": t1,
         "thickness2_mm": t2,
@@ -3920,11 +3957,6 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                                       dimensions=step.get("dimensions") or None))
             elif op in ("extrude", "cut"):
                 if step.get("thin"):
-                    if op == "cut":
-                        raise SwError(
-                            f"BAD_REQUEST：第 {index} 步是薄壁切除，本版还没做"
-                            "（薄壁拉伸可以用 thin: true）"
-                        )
                     created.append(extrude_thin(
                         doc,
                         sketch_name=str(step.get("sketch", "") or ""),
@@ -3937,6 +3969,7 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                         merge=bool(step.get("merge", True)),
                         cap_ends=bool(step.get("cap_ends", False)),
                         draft_deg=float(step.get("draft", 0.0) or 0.0),
+                        cut=(op == "cut"),
                     ))
                 else:
                     created.append(extrude(
