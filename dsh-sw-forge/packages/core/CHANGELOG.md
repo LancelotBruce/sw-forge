@@ -18,6 +18,40 @@
 
 ## [0.1.5] 续 · 2026-12-14（角度基准面 / 草图旋转 / 逐段端点）
 
+### 新增（续 · 同日晚 · 补齐基准面余下两块）
+
+- **`plane` 的中点面 / 两侧对称**：`{"mid":[refA, refB]}`。参考可写 `{"on":"front|top|right"}`、
+  `{"face_point_mm":[x,y,z]}`、`{"plane":"基准面1"}`、`{"name":"面名"}`。代码把每张面写成
+  `x·n = c` 后取 `c=(c1+c2)/2`，再用 `8=Distance` 从第一参考偏移落到中间；不平行直接
+  `NOT_PARALLEL`。实测：上表面 z=40 + 下表面 z=0 → origin `(0,0,20)`；前视 + 基准面1(z=30) → `(0,0,15)`。
+- **`plane` 的平行过点 / 相切**：`{"parallel_to":ref,"through_mm":[x,y,z]}`、`{"tangent_to":ref,"at_mm":[x,y,z]}`
+  （相切 = 平行过该圆柱面上的点，即"平面到轴心距离 = 半径"）。实测 Ø16 孔 `[0,8,0]` → y=8、
+  n=(0,1,0)；R110 轮缘 `[110,0,0]` → x=110、n=(1,0,0)。
+- **`plane` 的 `{"refs":[...]}` + `constraint`**：`perpendicular` 作"绕轴 90°"的角度面别名，
+  `parallel` 走平行过点，`coincident` / `distance` / `angle` / `tangent` 也认。
+
+### 修的坑（全是实测撞出来的）
+
+- **`InsertRefPlane` 的 `128=MidPlane` 与 `2=Perpendicular` 在 SW2024 上不可用**：第一/第二/第三
+  约束槽、mark 0/1 与 1/2、`136=8|128`、单面/双面/标准面/实体面共 ≥15 组，能建出面的都
+  **退化成与第一参考重合**（期望 z=15 得 z=0/40），其余返回 `None`。结论：这两种约束必须自己算几何。
+- **负偏移必须 OR `256=OptionFlip`**：`InsertRefPlane(8, -0.02, …)` 在实体面上不生效，
+  建出的面仍贴原处；改 `8|256` + 正距离才对。
+- **`_sketch_face_core` 返回的是 dict 不是 face 对象**：`info["face"]` 取面，直接当 face 用会
+  `'dict' object has no attribute 'Normal'`。
+- **垂直（绕轴 90°）要求轴落在基准面内**：上视 + Z 轴 90° 成立（n=(1,0,0)），
+  前视 + Z 轴 90°/89° 全 `REF_PLANE_FAILED`（轴垂直于面时旋转等价面内自转，SW 判无变化）。
+  报错文案已把这条写进去。
+
+### 验收（op 级，HTTP 47901）
+
+- 中点面 `{"mid":[{"face_point_mm":[0,0,40]},{"face_point_mm":[0,0,0]}]}` → `基准面18` origin `(0,0,20)`；
+  非平行两参考 → `NOT_PARALLEL`（n1·n2=0.0000）。
+- 平行过点 `{"parallel_to":"front","through_mm":[0,0,15]}` → origin `(0,0,15)`；
+  相切 `{"tangent_to":"top","at_mm":[0,8,0]}` → origin `(0,8,0)`。
+- 测试面已回滚、测试空件 零件6/7/8 已关闭，`手轮-键槽.SLDPRT` 树回到
+  旋转2 → 基准面3 → 草图7 → 切除-拉伸2，V=283 212.725、dirty=false。
+
 ### 新增
 - **`plane` 的第三种模式：绕轴角度基准面**（`axis` + `angle_deg`，可 `flip`）。
   走 `InsertRefPlane(16, ∠rad, 4, 0.0, 0, 0.0)`（16=Angle、4=Coincident），

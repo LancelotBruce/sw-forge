@@ -642,7 +642,7 @@ def dimension(args):
 
 @op
 def plane(args):
-    """基准面。三种模式：
+    """基准面。四种模式：
 
     ── 偏移模式（默认）────────────────────────────────────────────
     在标准基准面上偏移出一个平行新基准面。
@@ -657,6 +657,12 @@ def plane(args):
     → 得到法向 (0.5,0.866,0) 的面，在其上画轴对齐矩形即可斜切 60° 键槽。
     回包带 `axes`（面内 u/v 与法向 n，从 RefPlane.Transform 实读）。
 
+    ── 多参考模式（给 refs）────────────────────────────────────────
+    对应 SW 对话框的第一/二/三参考，约束可选 parallel/perpendicular/coincident/
+    distance/angle/tangent/project/**midplane**。**中点面就靠这条**：
+    `{"refs":[{"on":"front","constraint":"midplane"},{"on":"基准面1","constraint":"coincident"}]}`
+    （两个参考的 mark 自动按 0/1 错开；中点面要求两张参考面严格平行）。
+
     ── 垂直曲线模式（给 curve + point）──────────────────────────────
     过曲线上一点、垂直于该曲线——弹簧/螺纹的轮廓面。扫掠吃曲线时轮廓面不垂直，
     SW 会把轮廓投影到法平面，体积按 cosθ 缩水（实测 626.57 vs 理论 3997.53）；
@@ -666,6 +672,37 @@ def plane(args):
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
+    # 中点面 / 平行过点 / 相切过点：三条都按几何算（x·n=c 求差值），只走最稳的 8=Distance。
+    mid = args.get("mid")
+    if isinstance(mid, list) and len(mid) == 2:
+        return sw_com.ref_plane_midplane(doc, mid[0], mid[1])
+    tangent_to = args.get("tangent_to")
+    parallel_to = args.get("parallel_to")
+    if tangent_to or parallel_to:
+        base = tangent_to or parallel_to
+        if not isinstance(base, dict):
+            base = {"on": str(base)}
+        pt = args.get("through_mm") or args.get("at_mm") or args.get("point")
+        return sw_com.ref_plane_through(
+            doc, base, pt, mode=("tangent" if tangent_to else "parallel"))
+    refs = args.get("refs")
+    if isinstance(refs, list) and len(refs) == 2:
+        kinds = [str(r.get("constraint") or "").strip().lower() for r in refs if isinstance(r, dict)]
+        if len(kinds) == 2 and all(k in ("midplane", "mid", "中点", "两侧对称") for k in kinds):
+            return sw_com.ref_plane_midplane(doc, refs[0], refs[1])
+        # 垂直：靠"绕轴转 90°"实现（SW 的 2=Perpendicular 约束槽在 SW2024 上实测总退化成
+        # 与第一参考重合的面，详见 sw_com.ref_plane_multi 备注）。
+        if (kinds and kinds[0] in ("perpendicular", "垂直")
+                and isinstance(refs[1], dict) and refs[1].get("axis")):
+            return sw_com.ref_plane_angle(
+                doc,
+                on=str(refs[0].get("on") or "top"),
+                axis=str(refs[1]["axis"]),
+                angle_deg=90.0,
+                flip=bool(refs[1].get("flip", False)),
+            )
+    if isinstance(refs, list) and refs:
+        return sw_com.ref_plane_multi(doc, refs, flip=bool(args.get("flip", False)))
     curve = str(args.get("curve") or "").strip()
     if curve:
         return sw_com.plane_on_curve(doc, curve=curve, point_mm=args.get("point"))

@@ -3042,7 +3042,289 @@ def ref_plane_axes(feat) -> dict[str, list[float]] | None:
         "u": [round(data[0], 6), round(data[1], 6), round(data[2], 6)],
         "v": [round(data[3], 6), round(data[4], 6), round(data[5], 6)],
         "n": [round(data[6], 6), round(data[7], 6), round(data[8], 6)],
+        "origin_mm": [round(data[9] / MM, 4), round(data[10] / MM, 4), round(data[11] / MM, 4)]
+        if len(data) >= 12 else None,
     }
+
+
+_REF_PLANE_CONSTRAINTS = {
+    "parallel": 1,
+    "perpendicular": 2,
+    "coincident": 4,
+    "distance": 8,
+    "angle": 16,
+    "tangent": 32,
+    "project": 64,
+    "midplane": 128,
+    "mid": 128,
+}
+
+
+def _select_face_at(doc, point_mm, append: bool = False, mark: int = 0) -> bool:
+    """按模型坐标点选实体面（`SelectByID2` 的 FACE 通道，可设 mark）。
+
+    `SelectByID2("", "FACE", x, y, z, append, mark, callout, 0)` 三个坐标单位是**米**，
+    点取面中心（`_sketch_face_core` 给的 `center_mm`）最稳；点落在面外会选到空。
+    """
+    try:
+        return bool(doc.Extension.SelectByID2(
+            "", "FACE",
+            float(point_mm[0]) * MM, float(point_mm[1]) * MM, float(point_mm[2]) * MM,
+            bool(append), int(mark), empty_dispatch(), 0))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def ref_plane_multi(doc, refs: list[dict[str, Any]], flip: bool = False) -> dict[str, Any]:
+    """按"参考 + 约束"清单建基准面——对应 SW 对话框里的第一/二/三参考。
+
+    **补的是哪两块**（到 2026-12-14 为止桥里一直没有的能力）：
+      ① 中点面 `midplane`(128)：两张**互相平行**的参考面之间的正中面
+         （`refs:[{on:"front"},{on:"基准面1","constraint":"midplane"}]` 这种写法不对，
+          正确是**两个参考都参与**：第一参考给 `midplane`，第二参考 mark=1）；
+      ② 平行 `parallel`(1) / 垂直 `perpendicular`(2) / 相切 `tangent`(32)，
+         配 `coincident`(4) 或 `distance`(8) 做第二约束。
+
+    refs 每项：
+      `on`      平面名（front/top/right 或 `基准面1`…）
+      `axis`    基准轴名（走 SelectByID2 的 AXIS）
+      `face_point_mm` + `face_normal`  实体面（按点选面，可带法向做核验）
+      `constraint`  parallel/perpendicular/coincident/distance/angle/tangent/project/midplane
+      `value`       distance 用 mm、angle 用度，其它约束忽略
+    最多 3 个参考，mark 依次 0/1/2——**mark 必须错开，全 0 会一律 `None`**。
+    """
+    _require_part(doc, "基准面")
+    if not isinstance(refs, list) or not refs:
+        raise SwError("BAD_REQUEST：refs 要给 1–3 个参考")
+    if len(refs) > 3:
+        raise SwError("BAD_REQUEST：基准面最多 3 个参考")
+    _clear_selection(doc)
+    cons: list[tuple[int, float]] = []
+    picked: list[str] = []
+    keys = {"front": 0, "top": 1, "right": 2, "前视": 0, "上视": 1, "右视": 2}
+    for i, ref in enumerate(refs):
+        if not isinstance(ref, dict):
+            raise SwError(f"BAD_REQUEST：第 {i + 1} 个参考不是对象")
+        cname = str(ref.get("constraint") or ("distance" if i == 0 else "coincident")).strip().lower()
+        if cname not in _REF_PLANE_CONSTRAINTS:
+            raise SwError(
+                f"BAD_REQUEST：不认识的约束 {cname!r}（可用："
+                f"{', '.join(sorted(_REF_PLANE_CONSTRAINTS))}）"
+            )
+        cval = _REF_PLANE_CONSTRAINTS[cname]
+        axis = str(ref.get("axis") or "").strip()
+        face_pt = ref.get("face_point_mm") or ref.get("point_mm")
+        on = str(ref.get("on") or "").strip()
+        if axis:
+            ok = select_by_id2(doc, axis, "AXIS", True if i else False, mark=i)
+            label = f"基准轴 {axis}"
+        elif face_pt:
+            ok = _select_face_at(doc, face_pt, append=(i > 0), mark=i)
+            label = f"面 @{face_pt}"
+        elif on:
+            if on.lower() in keys:
+                planes = base_plane_feats(doc, limit=3)
+                if not planes:
+                    raise SwError("COM_NULL：这个零件里没有基准面")
+                on = planes[keys[on.lower()]][0]
+            ok = select_by_id2(doc, on, "PLANE", True if i else False, mark=i)
+            label = f"基准面 {on}"
+        else:
+            raise SwError(f"BAD_REQUEST：第 {i + 1} 个参考要给 on / axis / face_point_mm 之一")
+        if not ok:
+            _clear_selection(doc)
+            raise SwError(f"COM_ERROR：选不中第 {i + 1} 个参考（{label}）")
+        picked.append(label)
+        if cval == 8:
+            d = float(ref.get("value", 0.0)) * MM
+        elif cval == 16:
+            d = float(ref.get("value", 0.0)) * (math.pi / 180.0)
+        else:
+            d = 0.0
+        cons.append((cval, d))
+    while len(cons) < 3:
+        cons.append((0, 0.0))
+    feat = _value(doc.FeatureManager, "InsertRefPlane",
+                  cons[0][0], cons[0][1], cons[1][0], cons[1][1], cons[2][0], cons[2][1])
+    if feat is None:
+        _clear_selection(doc)
+        raise SwError(
+            "REF_PLANE_FAILED：SolidWorks 没建出基准面。已选的参考："
+            + "；".join(f"{p} → 约束 {c}" for p, c in zip(picked, [k for k, _ in cons]))
+            + "。常见原因：第二参考与第一参考不平行（中点面要求两参考严格平行）、"
+              "相切面不是曲面、mark 没按 0/1/2 错开"
+        )
+    name = str(_value(feat, "Name"))
+    try:
+        kind = str(_value(feat, "GetTypeName2"))
+    except Exception:  # noqa: BLE001
+        kind = ""
+    if kind and kind != "RefPlane":
+        rollback(doc, [name])
+        raise SwError(f"REF_PLANE_FAILED：建出来的不是基准面（{name} 类型 {kind}）")
+    _clear_selection(doc)
+    axes = ref_plane_axes(feat)
+    if axes is None:
+        try:
+            _value(doc, "ForceRebuild3", False)
+        except Exception:  # noqa: BLE001
+            pass
+        axes = ref_plane_axes(feat)
+    return {
+        "op": "plane",
+        "mode": "multi",
+        "refs": [
+            {"ref": p, "constraint": _ref_constraint_name(c)}
+            for p, c in zip(picked, cons)
+        ],
+        "name": name,
+        "type": kind,
+        "axes": axes,
+        "newFeatures": [name],
+    }
+
+
+def _ref_constraint_name(value: int) -> str:
+    for k, v in _REF_PLANE_CONSTRAINTS.items():
+        if v == int(value):
+            return "midplane" if k == "mid" else k
+    return "none" if int(value) == 0 else str(value)
+
+
+_PLANE_STD_NORMALS = {"front": [0.0, 0.0, 1.0], "top": [0.0, 1.0, 0.0], "right": [1.0, 0.0, 0.0]}
+_PLANE_KEYS = {"front": 0, "top": 1, "right": 2, "前视": 0, "上视": 1, "右视": 2}
+
+
+def _ref_plane_of(doc, ref: dict[str, Any]) -> tuple[list[float], float, str]:
+    """把一个参考（标准面/自定义面/实体面）解析成 (法向 n, 常数 c, 名字)。
+
+    基准面按 `x·n = c` 表示：标准面 c=0；自定义面 c = origin·n（`ref_plane_axes` 实读）；
+    实体面用 `_sketch_face_core` 找面，c = 面中心·n。
+    """
+    on = str(ref.get("on") or "").strip()
+    face_pt = ref.get("face_point_mm") or ref.get("point_mm")
+    if face_pt:
+        info, _none = _sketch_face_core(doc, point_mm=face_pt, normal=ref.get("face_normal"))
+        face = info["face"]
+        n = [float(v) for v in (_value(face, "Normal") or [0.0, 0.0, 1.0])]
+        norm = math.sqrt(sum(v * v for v in n)) or 1.0
+        n = [v / norm for v in n]
+        box = list(_value(face, "GetBox") or [])
+        if len(box) < 6:
+            raise SwError(f"NO_FACE：读不到面 @{face_pt} 的包围盒")
+        center = [(box[i] + box[i + 3]) / 2.0 / MM for i in range(3)]
+        c = sum(a * b for a, b in zip(n, center))
+        return n, c, f"面 @{face_pt}"
+    if on.lower() in _PLANE_KEYS:
+        n = list(_PLANE_STD_NORMALS[on.lower()])
+        return n, 0.0, f"{on}基准面"
+    name, feat = _pick_plane(doc, on)
+    if feat is not None:
+        axes = ref_plane_axes(feat) or {}
+    else:
+        feat = find_feature(doc, name)
+        axes = ref_plane_axes(feat) if feat is not None else {}
+    if not axes or not axes.get("n"):
+        raise SwError(f"NO_FACE：读不到基准面 {name!r} 的法向（不是自定义基准面？）")
+    n = [float(v) for v in axes["n"]]
+    o = axes.get("origin_mm") or [0.0, 0.0, 0.0]
+    return n, sum(a * b for a, b in zip(n, o)), name
+
+
+def _offset_plane_from(doc, ref: dict[str, Any], dist_mm: float, label: str) -> dict[str, Any]:
+    """从一个参考（面/基准面）沿其法向偏移 dist_mm 建面——只用最稳的 `8=Distance` 路径。"""
+    _clear_selection(doc)
+    on = str(ref.get("on") or "").strip()
+    axis = str(ref.get("axis") or "").strip()
+    face_pt = ref.get("face_point_mm") or ref.get("point_mm")
+    if face_pt:
+        ok = _select_face_at(doc, face_pt, append=False, mark=0)
+    elif axis:
+        ok = select_by_id2(doc, axis, "AXIS", False, mark=0)
+    elif on.lower() in _PLANE_KEYS:
+        planes = base_plane_feats(doc, limit=3)
+        ok = bool(planes) and select_by_id2(doc, planes[_PLANE_KEYS[on.lower()]][0], "PLANE", False, mark=0)
+    else:
+        ok = select_by_id2(doc, on, "PLANE", False, mark=0)
+    if not ok:
+        _clear_selection(doc)
+        raise SwError(f"COM_ERROR：选不中基准参考（{label}）")
+    # 负距离不能直接传负数：SW 的 `8=Distance` 只吃正数，反向要 OR 上 `256=OptionFlip`。
+    # 实测（2026-12-14）：实体面上 `InsertRefPlane(8, -0.02)` 建出来的面仍贴在该面上，
+    # 换成 `8|256` + 0.02 才真的偏移出去。
+    cval = 8 if abs(float(dist_mm)) >= 1e-12 and float(dist_mm) >= 0 else 0
+    if float(dist_mm) < 0:
+        cval = 8 | 256
+    if abs(float(dist_mm)) < 1e-12:
+        raise SwError("BAD_REQUEST：偏移距离为 0（目标面与参考面重合）")
+    feat = _value(doc.FeatureManager, "InsertRefPlane", cval, abs(float(dist_mm)) * MM, 0, 0.0, 0, 0.0)
+    if feat is None:
+        _clear_selection(doc)
+        raise SwError(f"REF_PLANE_FAILED：偏移 {dist_mm:.3f} mm 没建出来（参考 {label}）")
+    name = str(_value(feat, "Name"))
+    _clear_selection(doc)
+    axes = ref_plane_axes(feat)
+    if axes is None:
+        try:
+            _value(doc, "ForceRebuild3", False)
+        except Exception:  # noqa: BLE001
+            pass
+        axes = ref_plane_axes(feat)
+    return {
+        "op": "plane",
+        "base": label,
+        "name": name,
+        "distanceMm": round(float(dist_mm), 4),
+        "axes": axes,
+        "newFeatures": [name],
+    }
+
+
+def ref_plane_midplane(doc, ref_a: dict[str, Any], ref_b: dict[str, Any]) -> dict[str, Any]:
+    """两张**平行**参考面之间的中面（"两侧对称"的中点位）。
+
+    为什么不用 `InsertRefPlane(128=MidPlane)`：2026-12-14 在 SW2024 上把 128 放在
+    第一/第二/第三约束槽、参考放 mark 0/1 与 1/2 全部试过，能建面的那几组结果都
+    **退化成与第一参考重合的面**（实测中面 position 0 而不是 15），建不出来的那几组
+    直接返回 None。所以中面按几何算：两平面写成 `x·n = c` 后中面就是 `x·n = (c1+c2)/2`，
+    再用最稳的 `8=Distance` 从第一参考偏移 (c_mid − c1) 建面。
+    要求两张参考法向平行（|n1·n2| ≥ 0.999），否则报 `NOT_PARALLEL`。
+    """
+    na, ca, la = _ref_plane_of(doc, ref_a)
+    nb, cb, lb = _ref_plane_of(doc, ref_b)
+    dot = sum(a * b for a, b in zip(na, nb))
+    if abs(dot) < 0.999:
+        raise SwError(
+            f"NOT_PARALLEL：中点面要求两张参考平行，实测 n1={na} · n2={nb} = {dot:.4f}"
+        )
+    if dot < 0:
+        nb = [-v for v in nb]
+        cb = -cb
+    c_mid = (ca + cb) / 2.0
+    out = _offset_plane_from(doc, ref_a, c_mid - ca, la)
+    out["mode"] = "midplane"
+    out["refs"] = [la, lb]
+    out["planeMm"] = {"c1": round(ca, 4), "c2": round(cb, 4), "cMid": round(c_mid, 4)}
+    return out
+
+
+def ref_plane_through(doc, base: dict[str, Any], point_mm, mode: str = "parallel") -> dict[str, Any]:
+    """过一点、与参考面**平行/相切**的基准面（都用"法向偏移"算，不依赖 SW 的约束槽）。
+
+    平行 = 过指定点且与 `base` 平行；相切 = 过曲面上一点且与 `base` 平行
+    （切平面在点处的法向就等于 `base` 法向，所以两者数学上是同一件事，
+    区别只在验收语境：相切要给出曲面上的点、并核验到轴线距离 = R）。
+    """
+    n, c, label = _ref_plane_of(doc, base)
+    p = [float(v) for v in (point_mm or [])]
+    if len(p) < 3:
+        raise SwError("BAD_REQUEST：point_mm 要给三点 [x,y,z]（mm）")
+    c2 = sum(a * b for a, b in zip(n, p))
+    out = _offset_plane_from(doc, base, c2 - c, label)
+    out["mode"] = "tangent" if mode == "tangent" else "parallel"
+    out["through_mm"] = [round(v, 4) for v in p]
+    out["offsetMm"] = round(c2 - c, 4)
+    return out
 
 
 def ref_plane_angle(doc, on: str = "上视", axis: str = "", angle_deg: float = 45.0,
@@ -3082,7 +3364,9 @@ def ref_plane_angle(doc, on: str = "上视", axis: str = "", angle_deg: float = 
         _clear_selection(doc)
         raise SwError(
             "REF_PLANE_FAILED：SolidWorks 没建出角度基准面。"
-            "检查基准面/基准轴是否都被选中（mark 要 0 和 1），角度是否非 0"
+            "三个已知条件：①基准面与基准轴都要被选中（mark 0 和 1）；②角度非 0；"
+            "③**基准轴必须落在基准面内**——轴垂直于该面时，绕轴转等于面内自转，"
+            "SW 直接返回 None（实测：上视+Z轴 90° 成功 → n=(1,0,0)；前视+Z轴 90° 失败）"
         )
     name = str(_value(feat, "Name"))
     try:

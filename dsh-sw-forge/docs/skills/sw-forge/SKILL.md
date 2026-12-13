@@ -66,6 +66,10 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 **不要**用 `pwsh -File sw.ps1 <op>` 来做连续调用——每开一个 pwsh 进程多付 1.5 秒，比 op 本身还贵。那是给人手敲用的。
 
+看进度看 `GET /health` 的 `op` 块，不要靠轮询 `/op` 猜：`name` / `reqId` / `elapsedSec` 是当前在跑谁、跑了多久，`progress_age_sec` 是距上一次子进程输出多少秒，`signalCount` 是本次 op 收到的输出行数，`progress_stalled` 只在 `progress_age_sec > no_progress_sec`（默认 180s，`SW_BRIDGE_NO_PROGRESS_SEC` 可调）时为 true。
+
+**`progress_stalled=true` 只是报告，不是判决**：桥不会杀进程、不会超时、不会改返回值，op 照常跑完。真实建模里「保存 + 出图」这一段落本来就是静默的，5~10 分钟不输出属正常，看到 true 先看 `signalCount` 有没有在涨、`pid` 有没有换，别急着断定卡死。
+
 ## 常用 op（core 包 40 个 op；全桥实际 74 个 op，功能包的另见下节）
 
 | op | 干什么 | 主要参数 |
@@ -81,7 +85,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `export` | STL / STEP / PDF | `path` `overwrite` |
 | `view` | 四标准视角拼成一张 PNG/JPG 看板 | `views` `path` `width` `quality` `annotate` `title` `cols` |
 | `dimension` | 草图驱动尺寸 | `sketch` `annotate` `expect_mm` |
-| `plane` | 建基准面（偏移 / **绕轴角度** / 垂直曲线） | `on` `point` `curve` `distance_mm` `axis` `angle_deg` `flip` |
+| `plane` | 建基准面（偏移 / **绕轴角度** / 垂直曲线 / **中点面·两侧对称** / **平行过点·相切**） | `on` `point` `curve` `distance_mm` `axis` `angle_deg` `flip` `mid` `parallel_to` `tangent_to` `through_mm` `at_mm` `refs` |
 | `sketch_face` | 在指定面上开草图并画图元 | `face_point_mm` `face_normal` `entities` `constraints` `dimensions` |
 | `sketch_lengths` | 草图各段长度求和（mm），扫掠路径展开长自检 | `name`（可选，只算这一张） |
 | `material` | 给零件指派材料（改的是密度/质量属性） | `name` `database` `config` |
@@ -196,6 +200,16 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
     一样被改形，别再试。所以"斜的东西"一律靠基准面转，不靠草图转。
   - 另有一条：把等价矩形放到**垂直于槽轴的面**上（如 90° 键槽那版走 `top` 面 + 单向 10.3），也能切成功；
     但**同一矩形换个面就吃 `COM_NULL`**（前视面画 y=7.0..10.3 × x=±2.5 四方向全灭），所以选面时要试。
+
+- **中点面 / 两侧对称、平行过点、相切（2026-12-14 补）**：SW 自带的 `128=MidPlane` 与 `2=Perpendicular`
+  在 2024 上**建不出可用面**（≥15 组组合：要么退化成与第一参考重合，要么返回 None），
+  所以桥改成"自己算平面 + `8=Distance` 从第一参考偏移"。
+  - `{"op":"plane","mid":[{"on":"top"},{"face_point_mm":[0,0,0]}]}` → 中面；两参考不平行报 `NOT_PARALLEL`。
+  - `{"op":"plane","parallel_to":"front","through_mm":[0,0,15]}` → 过点平行面；相切把 `parallel_to`
+    换成 `tangent_to` + `at_mm`（点必须落在圆柱/圆面上，等于"平面到轴心距离 = 半径"）。
+  - **负偏移必须 OR `256=OptionFlip`**：实体面上传负距离，面会贴在原地不动（实测）。
+  - **轴要落在基准面内**：上视 + Z 轴 90° 成立（→ n=(1,0,0)），
+    **前视 + Z 轴 90°/89° 一律 `REF_PLANE_FAILED`**（轴垂直于面，绕轴转等于面内自转，SW 判无变化）。
 
 ## 坑
 
