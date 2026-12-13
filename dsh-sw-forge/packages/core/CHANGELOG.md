@@ -16,6 +16,17 @@
 
 ---
 
+## [0.1.5] 续 · 2026-12-13（装配 `_ensure_loaded` 补上 gen_py 绑定修复）
+
+`ops_doc.open` 在 12-13 已经改走 `sw_com.open_document_by_path()`，但装配插件的
+`_ensure_loaded()`（`AddComponent5` 之前强制载入子件的那一步）还在手搓
+`sw.OpenDoc6(path, type, 1, "", _byref_int(0), _byref_int(0))`。本机 gen_py 早期绑定下
+它必抛 `TypeError: int() argument ... not 'VARIANT'`，而 `_ensure_loaded` 把这异常吞成
+`None`，外层只能报 `OPEN_FAILED`——G17 装配用例因此插不进件。现改为同样走
+`open_document_by_path`（plain 六参先试、VARIANT byref 兜底）。
+
+---
+
 ## [0.1.5] 续 · 2026-12-13（工程图 2D 标注 P0：`drawing_pick` / `drawing_dimension` / `drawing_dimensions`，G29 落地）
 
 工程图侧终于有了对标建模端 `_pick_by_ray` + 特征树自检的那套闭环：先拾取、再同源建尺寸、建完回读自检、最后按名管理。

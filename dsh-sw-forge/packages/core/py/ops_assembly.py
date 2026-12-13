@@ -718,11 +718,12 @@ def _ensure_loaded(sw, path):
         doc_type = sw_com.SW_DOC_ASSEMBLY
     else:
         return None, False
-    errs = sw_com._byref_int(0)
-    warns = sw_com._byref_int(0)
+    # 1 = swOpenDocOptions_Silent：不弹窗、不改当前活动文档的视觉焦点。
+    # 2026-12-13：必须走 sw_com.open_document_by_path —— 本机 gen_py 早期绑定下
+    # OpenDoc6 的 Errors/Warnings 传 _byref_int 的 VARIANT 直接
+    # `TypeError: int() argument ... not 'VARIANT'`，等于 G17 装配插不进件。
     try:
-        # 1 = swOpenDocOptions_Silent：不弹窗、不改当前活动文档的视觉焦点
-        doc = sw.OpenDoc6(path, doc_type, 1, "", errs, warns)
+        doc, _errs, _warns = sw_com.open_document_by_path(sw, path, doc_type, 1)
     except Exception as exc:  # noqa: BLE001
         log("OpenDoc6 载入 %s 失败：%s: %s" % (path, type(exc).__name__, exc))
         return None, False
