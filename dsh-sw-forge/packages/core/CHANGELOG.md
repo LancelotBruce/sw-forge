@@ -12,7 +12,34 @@
 >
 > **计数口径（2026-12-11 发布 0.1.5 时）**：本包注册 **26 个工具**；桥合并五包共 **54 个 op**（含 `journal` / `journal_mark`），对外注册工具 **53 个**（`mesh_to_surface` 封存未注册）。下文 0.1.3 段里的"36 op / 35 工具 / core 12"是当时的快照，已作废。
 >
-> **当前口径（2026-12-13 代码实读）**：本包 **32 个工具**、桥合并五包 **69 个 op**、对外注册工具 **61 个**（core 32 / feature 15 / surface 6 / mesh 3 / param 5）。61 与 69 差 8 = `mesh_to_surface` 封存 + 只有 op 的 `sketch_mirror`/`feat_mirror` + 只有 op 的 `material`/`materials`/`capture`/`ref_geometry`/`sketch_lengths`。**上面那行 12-11 的数字只作历史，别再引用。**
+> **当前口径（2026-12-13 代码实读）**：本包 **32 个工具**、桥合并五包 **72 个 op**、对外注册工具 **61 个**（core 32 / feature 15 / surface 6 / mesh 3 / param 5）。61 与 72 差 11 = `mesh_to_surface` 封存 + 只有 op 的 `sketch_mirror`/`feat_mirror` + 只有 op 的 `material`/`materials`/`capture`/`ref_geometry`/`sketch_lengths`/`drawing_pick`/`drawing_dimension`/`drawing_dimensions`。**上面那行 12-11 的数字只作历史，别再引用。**
+
+---
+
+## [0.1.5] 续 · 2026-12-13（工程图 2D 标注 P0：`drawing_pick` / `drawing_dimension` / `drawing_dimensions`，G29 落地）
+
+工程图侧终于有了对标建模端 `_pick_by_ray` + 特征树自检的那套闭环：先拾取、再同源建尺寸、建完回读自检、最后按名管理。
+
+- **`drawing_pick`（op）**：`IView.GetVisibleEntities2(空DISPATCH, type)` 直取视图内可见实体
+  （`EDGE`/`VERTEX`/`SKETCHSEGMENT`），按 `GetOutline()` 盒过滤、可选 `boxMm` 子框，
+  `resolve="all"` 才解析端点（懒解析）。36 边全解析 ≈1.8 s、只收句柄 ≈170 ms。
+- **`drawing_dimension`（op）**：同源双实体建 `horizontal`/`vertical`/`diameter`/`radius`/`auto`
+  驱动尺寸，`expect_mm`+`tol_mm` 建完立刻回读 `GetDimension2(0).SystemValue`，
+  偏差超限就删掉刚建这条并报 `DIM_VALUE_MISMATCH`（回滚已验证）。
+- **`drawing_dimensions`（op）**：`list`/`delete`/`move`。枚举走 `IView.GetDisplayDimensions()`
+  返回的 tuple，**包含 `GetFirstView()` 那张图纸视图本身**，每条带 `view`/`viewKind` 归属。
+- **`sw_com` 2D 底座**：`_view_transform`/`_mt_map`/`_view_outline_mm`/`_visible_entities`/
+  `_entity_geom`/`_select_entity`/`_selection_count`/`_select_by_point`/`_delete_dim_by_name` 等，
+  常量按本机 DLL 反射取。
+
+四个硬坑（都是本轮实测撞出来的）：
+
+1. **`swInputDimValOnCreate` 真值是 10，不是 12**。12 是 `swXTAssemSaveFormat`，写成 12 会把装配保存格式改掉。关掉它（`SetUserPreferenceToggle(10, False)`）后 `Add*Dimension2` 不再弹模态框。
+2. **网格 `SelectByID2` 盲扫不可用**：≈11 ms/点且大半不中，736 点 6 分钟跑不完。`GetVisibleEntities2` 首参必须 `VARIANT(VT_DISPATCH, None)`，传 `None` 直接 `DISP_E_TYPEMISMATCH`。
+3. **`ModelToViewTransform.ArrayData` 是列主序 3×4 + 比例**：`[0..2]`=x轴、`[3..5]`=y轴、`[6..8]`=z轴、`[9..11]`=平移(米)、`[12]`=比例。按行主序 4×4 读会把 60 mm 边读成 20 mm。
+4. **`GetFirstDisplayDimension`/`GetNext3/4/5`/`Annotation.GetNext3` 本机全 MISSING**，只有 `GetDisplayDimensions()`(tuple) 可靠；且**图纸草图上的尺寸挂在图纸视图（`IView.Type==1`）**，`drawing_collect_dimension_values` 按中文名跳过「图纸」所以永远读不到（G18/G20 的口径没动）。
+
+G29 断言：拾取 6 边且端点全落盒内、`bottom=60/left=40/right=40/arcRadius=10`、错 `expect_mm` 必回滚到 0 条、正式 H60/V40/R10、`move` 落点 ±0.5 mm、`finalList.count==3`、PDF ≥5 KB。
 
 ---
 

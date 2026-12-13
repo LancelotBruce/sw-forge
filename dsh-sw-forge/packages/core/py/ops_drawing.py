@@ -178,6 +178,103 @@ def drawing_annotate(args):
 
 
 @op
+def drawing_pick(args):
+    """拾取工程图视图里的可标注实体（为建尺寸准备选择器）。
+
+    args:
+      view: 视图名（如「工程图视图1」）；空=图纸里第一个模型视图。
+      types: ["EDGE"] / ["EDGE","VERTEX"] / ["SKETCHSEG"]，默认 ["EDGE"]
+             （type 码取自 swSelectType_e：1 边 / 2 面 / 3 顶点 / 10 草图段）。
+      resolve: none（只给句柄）/ lazy（默认，只解前 resolveLimit 条）/ all。
+      resolveLimit: lazy 模式解析上限，默认 48（端点解析 ≈121ms/条）。
+      nearMm: [x, y] 图纸 mm，按"点到线段距离"排序并附 nearDistMm；
+              给了它就会自动升级成 resolve=all（不解析就没有坐标）。
+      tolMm: nearMm 的命中容差，默认 2.0 mm。
+      direction: any / h / v，按图纸方向过滤（同样自动升级成 all）。
+      minLengthMm / maxLengthMm: 按图纸长度过滤。
+
+    回包 entities 里每条带 type/index/entityId；解析过的额外带
+    ptsMm（图纸 mm 两端点）/lengthMm/dir/radiusMm/circle。
+    真要用它建尺寸时，把 {"type":"EDGE","index":N} 喂给 drawing_dimension 即可。
+    """
+    sw = _sw(args)
+    drw = _target_doc(sw, args)
+    return sw_com.drawing_pick(
+        drw,
+        view_name=str(args.get("view") or ""),
+        types=args.get("types") or ["EDGE"],
+        resolve=str(args.get("resolve") or "lazy"),
+        resolve_limit=int(args.get("resolveLimit", 48)),
+        near_mm=args.get("nearMm") or args.get("near_mm"),
+        tol_mm=float(args.get("tolMm", 2.0)),
+        direction=str(args.get("direction") or "any"),
+        min_length_mm=args.get("minLengthMm"),
+        max_length_mm=args.get("maxLengthMm"),
+    )
+
+
+@op
+def drawing_dimension(args):
+    """在工程图视图上建一条**真驱动**尺寸（不是只读注释）。
+
+    args:
+      view: 目标模型视图名（不给则取第一个模型视图）。
+      a: 实体选择器，{"type":"EDGE","index":N} 或 {"pointMm":[x,y]}。
+      b: 第二条实体选择器（diameter/radius 不需要）。
+      kind: auto（默认）/ horizontal / vertical / diameter / radius。
+      textMm: 文字落点 [x, y]（图纸 mm）；不给取所选几何中点。
+      offsetMm: 在默认落点上再叠的偏移 [dx, dy]。
+      expectMm: 期望值（mm）；给了就回读 SystemValue×1000 自检，
+                超差自动删掉刚建这条并报 DIM_VALUE_MISMATCH。
+      tolMm: 期望容差，默认 0.05 mm。
+
+    内置闸门：建尺寸前把 swInputDimValOnCreate（=10）关掉（finally 恢复），
+    选中态用 Select4 + GetSelectedObjectCount2 双校验，双实体必须同源，
+    新尺寸按 FullName 差分锁定后再 SetPosition。
+    """
+    sw = _sw(args)
+    drw = _target_doc(sw, args)
+    return sw_com.drawing_dimension(
+        drw,
+        a=args.get("a"),
+        b=args.get("b"),
+        kind=str(args.get("kind") or "auto"),
+        text_mm=args.get("textMm") or args.get("text_mm"),
+        expect_mm=args.get("expectMm"),
+        tol_mm=float(args.get("tolMm", 0.05)),
+        view_name=str(args.get("view") or ""),
+        app=sw,
+        offset_mm=args.get("offsetMm"),
+    )
+
+
+@op
+def drawing_dimensions(args):
+    """工程图尺寸清单：list / delete / move（含图纸视图上的草图尺寸）。
+
+    args:
+      action: list（默认）/ delete / move
+      view: 只处理这个视图里的尺寸（空=全图）
+      name / names: delete/move 的目标尺寸名（FullName，如 "D1@图纸1"）
+      positionMm: move 的新文字落点 [x, y]（图纸 mm）
+      includeSheet: 默认 true（图纸视图 = 图纸本身上的尺寸，老口径会漏）
+      withPosition: list 时是否回读文字落点，默认 true
+    """
+    sw = _sw(args)
+    drw = _target_doc(sw, args)
+    return sw_com.drawing_dimensions(
+        drw,
+        action=str(args.get("action") or "list"),
+        view_name=str(args.get("view") or ""),
+        name=str(args.get("name") or ""),
+        names=args.get("names"),
+        position_mm=args.get("positionMm") or args.get("position_mm"),
+        include_sheet=bool(args.get("includeSheet", True)),
+        with_position=bool(args.get("withPosition", True)),
+    )
+
+
+@op
 def drawing_section(args):
     """在父视图上画剖切线并生成剖视图。
 

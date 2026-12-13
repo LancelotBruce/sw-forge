@@ -6086,3 +6086,1128 @@ def drawing_referenced_model(drw) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             break
     raise SwError("NO_MODEL：图纸里没有带参考模型的视图")
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 工程图 2D 图纸空间：视图枚举 / 实体拾取 / 建尺寸 / 尺寸清单
+# （P0 2026-12-13；调用侧见 ops_drawing 的 drawing_pick / drawing_dimension /
+#  drawing_dimensions，MCP 走 sw_op 兜底）
+#
+# 底座为什么长这样（五条实测，别再重走一遍）：
+#   ① 拾取只能用 `IView.GetVisibleEntities2`：首参必须是
+#      `VARIANT(VT_DISPATCH, None)`（传 None 直接 DISP_E_TYPEMISMATCH），
+#      一次 36 边 167ms / 67 边 518ms。之前的网格 `SelectByID2` 盲扫
+#      11ms/点且大半不中，736 点跑 6 分钟都没完 —— 彻底弃用。
+#   ② 它返回**模型空间** 3D 坐标；图纸落位要过 `IView.ModelToViewTransform`，
+#      否则和 `Add*Dimension2` / `GetOutline` 的图纸坐标差一个平移量。
+#   ③ `IView.GetFirstDisplayDimension` / `GetNext3/4/5` / `Annotation.GetNext3`
+#      在本机全 MISSING，只有 `GetDisplayDimensions()` 数组 +
+#      `GetDisplayDimensionCount` 可靠。
+#   ④ `GetFirstView()` 第一张就是图纸本身（`Type==1` swDrawingSheet），
+#      图纸草图里标的尺寸挂在它身上 —— 只遍历模型视图会漏
+#      （drawing_collect_dimension_values 的老口径就是那样跳掉的）。
+#   ⑤ 端点解析 `IEdge.GetStartVertex → IVertex.GetPoint` ≈121ms/条 → 必须懒解析：
+#      先拿句柄与类型，只对候选边解坐标。
+#
+# 枚举真值全部来自反射 `SolidWorks.Interop.swconst.dll`（禁止凭印象写硬编码）。
+
+VIEW_TYPE_SHEET = 1                      # swDrawingViewTypes_e.swDrawingSheet
+VIEW_TYPE_NAMES = {1: "sheet", 2: "section", 3: "detail", 4: "projected",
+                   5: "auxiliary", 6: "standard", 7: "named", 8: "relative",
+                   9: "detached", 10: "alternate"}
+
+SW_SEL_EDGES = 1                         # swSelectType_e
+SW_SEL_FACES = 2
+SW_SEL_VERTICES = 3
+SW_SEL_SKETCHSEGS = 10
+SW_SEL_DIMENSIONS = 14
+
+DWG_VISIBLE_TYPES = {"EDGE": SW_SEL_EDGES, "FACE": SW_SEL_FACES,
+                     "VERTEX": SW_SEL_VERTICES, "SKETCHSEG": SW_SEL_SKETCHSEGS}
+DWG_DIM_MAKERS = {"auto": "AddDimension2", "horizontal": "AddHorizontalDimension2",
+                  "vertical": "AddVerticalDimension2",
+                  "diameter": "AddDiameterDimension2", "radius": "AddRadialDimension2"}
+PREF_INPUT_DIM_ON_CREATE = 10            # swUserPreferenceToggle_e.swInputDimValOnCreate
+
+
+def _dwg_log(msg: str) -> None:
+    """best-effort 日志（sw_com 里没有统一 log；宿主注入了同名函数就用它）。"""
+    fn = globals().get("log")
+    if callable(fn):
+        try:
+            fn(msg)
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        print("[dwg] %s" % msg, file=sys.stderr)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _xyz_mm(p, div: float = MM) -> tuple[float, float, float]:
+    """点 → mm 三元组。`GetPoint` / `GetPosition` 返回米制 [x, y, z] 或 MathPoint。"""
+    vals = None
+    if isinstance(p, (tuple, list)):
+        vals = list(p)
+    elif p is not None:
+        for names in (("X", "Y", "Z"), ("x", "y", "z")):
+            try:
+                vals = [getattr(p, n) for n in names]
+                break
+            except Exception:  # noqa: BLE001
+                vals = None
+        if vals is None:
+            try:
+                vals = list(_value(p, "ArrayData"))[:3]
+            except Exception:  # noqa: BLE001
+                vals = None
+    if not vals:
+        return (0.0, 0.0, 0.0)
+    out = []
+    for i in range(3):
+        try:
+            out.append(float(vals[i]) / float(div))
+        except Exception:  # noqa: BLE001
+            out.append(0.0)
+    return (out[0], out[1], out[2])
+
+
+def _view_transform(view):
+    """`IView.ModelToViewTransform.ArrayData` → 16 个 double；取不到返回 None。
+
+    本机实测可读，返回行主序 4×4；比例已含在 m0..m10 里，平移 m12..m14 单位是米。
+    """
+    try:
+        mt = _value(view, "ModelToViewTransform")
+        if mt is None:
+            return None
+        arr = [float(v) for v in _value(mt, "ArrayData")]
+    except Exception:  # noqa: BLE001
+        return None
+    return arr if len(arr) >= 15 else None
+
+
+def _mt_map(data, p_mm):
+    """模型 mm → 图纸 mm。
+
+    2026-12-13 G29 实测的 ArrayData 布局（**列主序 3×4 + 比例**，不是行主序 4×4）：
+        [0..2]  x 轴向量   [3..5]  y 轴向量   [6..8]  z 轴向量
+        [9..11] 平移（米） [12]   比例
+    实测样例（前视、1:1、视图点 (75,110)）：[1,0,0, 0,1,0, 0,0,1, 0.075,0.11,-0.005, 1.0, ...]
+
+    早期按行主序（m4/m8 当系数、m12 当平移）读，结果每条边都变成"水平"：
+    方向判据全错、坐标整片落到 GetOutline 盒外 —— 这条断言在 G29 里钉死了。
+    """
+    x, y, z = float(p_mm[0]), float(p_mm[1]), float(p_mm[2])
+    return (x * data[0] + y * data[3] + z * data[6] + data[9] * 1000.0,
+            x * data[1] + y * data[4] + z * data[7] + data[10] * 1000.0,
+            x * data[2] + y * data[5] + z * data[8] + data[11] * 1000.0)
+
+
+def _view_outline_mm(view):
+    """图纸空间包围盒 [xmin, ymin, xmax, ymax]（mm）；`GetOutline` 单位是米。"""
+    try:
+        raw = _value(view, "GetOutline")
+    except Exception:  # noqa: BLE001
+        return None
+    if raw is None:
+        return None
+    try:
+        vals = [float(v) * 1000.0 for v in list(raw)[:4]]
+    except Exception:  # noqa: BLE001
+        return None
+    if len(vals) < 4:
+        return None
+    return [round(vals[0], 4), round(vals[1], 4), round(vals[2], 4), round(vals[3], 4)]
+
+
+def _view_meta(view) -> tuple[str, int]:
+    """(视图名, swDrawingViewTypes_e)；读不到就是 ("", 0)。"""
+    name, vtype = "", 0
+    try:
+        name = str(_value(view, "Name") or "")
+    except Exception:  # noqa: BLE001
+        name = ""
+    try:
+        vtype = int(_value(view, "Type"))
+    except Exception:  # noqa: BLE001
+        vtype = 0
+    return name, vtype
+
+
+def drawing_views(drw, include_sheet: bool = True) -> list[dict[str, Any]]:
+    """遍历图纸所有视图（从 `GetFirstView` 起，**默认含图纸本身**）。
+
+    2026-12-13 实测：老函数 drawing_collect_dimension_values 用名字前缀
+    `not vname.startswith("图纸")` 把图纸过滤掉，于是图纸草图上标的尺寸
+    （实测 图纸1 上就有 3 条）永远读不到。这里改用 `IView.Type`
+    （1 = swDrawingSheet，反射 DLL 确认）判定，不再靠中文名字猜。
+    """
+    out: list[dict[str, Any]] = []
+    try:
+        view = _value(drw, "GetFirstView")
+    except Exception:  # noqa: BLE001
+        return out
+    guard = 0
+    while view is not None and guard < 64:
+        guard += 1
+        name, vtype = _view_meta(view)
+        kind = "sheet" if vtype == VIEW_TYPE_SHEET else "model"
+        rec: dict[str, Any] = {
+            "name": name,
+            "type": vtype,
+            "typeName": VIEW_TYPE_NAMES.get(vtype, "view"),
+            "kind": kind,
+            "outlineMm": _view_outline_mm(view),
+            "centerMm": None,
+            "scale": None,
+            "dimCount": None,
+        }
+        try:
+            rec["centerMm"] = [round(v, 4) for v in _xyz_mm(_value(view, "Position"))][:2]
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            rec["scale"] = round(float(_value(view, "ScaleDecimal")), 6)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            rec["dimCount"] = int(_value(view, "GetDisplayDimensionCount"))
+        except Exception:  # noqa: BLE001
+            pass
+        if include_sheet or kind != "sheet":
+            out.append(rec)
+        try:
+            view = _value(view, "GetNextView")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
+def _view_find(drw, name: str = "", first_model: bool = True):
+    """按名取 IView。空名 → 第一个模型视图（没有就退到图纸本身）。
+
+    精确名优先，其次子串（"工程图视图1" vs "工程图视图1-剖面"）。
+    一个都对不上抛 VIEW_NOT_FOUND 并把现有视图名列出来。
+    """
+    views: list[tuple[str, Any]] = []
+    try:
+        view = _value(drw, "GetFirstView")
+    except Exception:  # noqa: BLE001
+        raise SwError("VIEW_NOT_FOUND：这张图纸读不到任何视图")
+    guard = 0
+    while view is not None and guard < 64:
+        guard += 1
+        vname, vtype = _view_meta(view)
+        views.append((vname, view))
+        try:
+            view = _value(view, "GetNextView")
+        except Exception:  # noqa: BLE001
+            break
+    if not views:
+        raise SwError("VIEW_NOT_FOUND：这张图纸读不到任何视图")
+    want = str(name or "").strip()
+    if not want:
+        if first_model:
+            for vname, view in views:
+                try:
+                    if int(_value(view, "Type")) != VIEW_TYPE_SHEET:
+                        return view
+                except Exception:  # noqa: BLE001
+                    continue
+        return views[0][1]
+    for vname, view in views:
+        if vname == want:
+            return view
+    for vname, view in views:
+        if want and (want in vname or vname in want):
+            return view
+    raise SwError("VIEW_NOT_FOUND：没有视图 %r（现有 %s）"
+                  % (want, [v[0] for v in views]))
+
+
+def _visible_entities(view, kind: str) -> list:
+    """`GetVisibleEntities2(空DISPATCH, type)` 直取可见实体。
+
+    首参固定封装 VT_DISPATCH 空值（见 empty_dispatch）；传 None 会
+    DISP_E_TYPEMISMATCH。返回的是**模型空间**实体，坐标要再投影。
+    """
+    code = DWG_VISIBLE_TYPES.get(str(kind or "").upper())
+    if code is None:
+        raise SwError("BAD_REQUEST：types 只认 %s（收到 %r）"
+                      % ("/".join(DWG_VISIBLE_TYPES), kind))
+    try:
+        raw = _value(view, "GetVisibleEntities2", empty_dispatch(), code)
+    except Exception as exc:  # noqa: BLE001
+        raise SwError("PICK_FAILED：GetVisibleEntities2(%s) 失败（%s: %s）"
+                      % (kind, type(exc).__name__, str(exc)[:120]))
+    if raw is None:
+        return []
+    items = list(raw) if isinstance(raw, (list, tuple)) else [raw]
+    return [e for e in items
+            if e is not None and not isinstance(e, (int, float, str, bool))]
+
+
+def _curve_circle_mm(entity):
+    """边是不是圆/弧 → {"radiusMm", "centerMm"}；不是圆返回 None。"""
+    try:
+        curve = _value(entity, "GetCurve")
+    except Exception:  # noqa: BLE001
+        return None
+    if curve is None:
+        return None
+    try:
+        if not bool(_value(curve, "IsCircle")):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    params = None
+    for key in ("CircleParams", "get_CircleParams"):
+        try:
+            params = _value(curve, key)
+            break
+        except Exception:  # noqa: BLE001
+            params = None
+    if not params:
+        return {"radiusMm": None, "centerMm": None}
+    try:
+        vals = [float(v) for v in list(params)]
+    except Exception:  # noqa: BLE001
+        return {"radiusMm": None, "centerMm": None}
+    # ICurve.CircleParams 布局：center(3) + axis(3) + radius(1)，单位米
+    radius = vals[6] * 1000.0 if len(vals) >= 7 else (
+        vals[3] * 1000.0 if len(vals) >= 4 else None)
+    center = ([round(vals[0] * 1000.0, 4), round(vals[1] * 1000.0, 4),
+               round(vals[2] * 1000.0, 4)] if len(vals) >= 3 else None)
+    return {"radiusMm": radius, "centerMm": center}
+
+
+def _entity_geom(entity, xform, scale: float = 1.0) -> dict[str, Any]:
+    """IEntity → 图纸几何（端点懒解析；边 ≈121ms/条，顶点几乎免费）。"""
+    info: dict[str, Any] = {"entityType": None, "ptsMm": None, "modelPtsMm": None,
+                            "lengthMm": None, "dir": None, "circle": False,
+                            "radiusMm": None}
+    try:
+        etype = int(_value(entity, "GetType"))
+    except Exception:  # noqa: BLE001
+        etype = 0
+    info["entityType"] = etype
+
+    def _proj(p):
+        return _mt_map(xform, p) if xform else p
+
+    if etype == SW_SEL_VERTICES:
+        try:
+            p = _xyz_mm(_value(entity, "GetPoint"))
+            info["modelPtsMm"] = [[round(v, 4) for v in p]]
+            s = _proj(p)
+            info["ptsMm"] = [[round(s[0], 4), round(s[1], 4)]]
+            info["lengthMm"] = 0.0
+        except Exception:  # noqa: BLE001
+            pass
+        return info
+
+    if etype in (SW_SEL_EDGES, SW_SEL_SKETCHSEGS):
+        p1 = p2 = None
+        if etype == SW_SEL_EDGES:
+            try:
+                v1 = _value(entity, "GetStartVertex")
+                v2 = _value(entity, "GetEndVertex")
+                if v1 is not None:
+                    p1 = _xyz_mm(_value(v1, "GetPoint"))
+                if v2 is not None:
+                    p2 = _xyz_mm(_value(v2, "GetPoint"))
+            except Exception:  # noqa: BLE001
+                p1 = p2 = None
+        else:
+            # 草图段：只有 ISketchLine/ISketchArc 才有 GetStartPoint/GetEndPoint
+            try:
+                p1 = _xyz_mm(_value(entity, "GetStartPoint"))
+                p2 = _xyz_mm(_value(entity, "GetEndPoint"))
+            except Exception:  # noqa: BLE001
+                p1 = p2 = None
+        if p1 is not None and p2 is not None:
+            a, b = _proj(p1), _proj(p2)
+            s1 = [round(a[0], 4), round(a[1], 4)]
+            s2 = [round(b[0], 4), round(b[1], 4)]
+            info["ptsMm"] = [s1, s2]
+            info["modelPtsMm"] = [[round(v, 4) for v in p1], [round(v, 4) for v in p2]]
+            dx, dy = s2[0] - s1[0], s2[1] - s1[1]
+            info["lengthMm"] = round(math.hypot(dx, dy), 4)
+            info["dir"] = "h" if abs(dx) >= abs(dy) else "v"
+        circ = _curve_circle_mm(entity)
+        if circ:
+            info["circle"] = True
+            if circ.get("radiusMm") is not None:
+                info["radiusMm"] = round(float(circ["radiusMm"]) * float(scale or 1.0), 4)
+    return info
+
+
+def _entity_id(entity):
+    """实体句柄（边才有 GetID；拿不到就 None，不编造）。"""
+    try:
+        return int(_value(entity, "GetID"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _seg_dist2d(p, a, b) -> float:
+    """点到线段距离（mm，二维）。"""
+    px, py = float(p[0]), float(p[1])
+    ax, ay = float(a[0]), float(a[1])
+    bx, by = float(b[0]), float(b[1])
+    dx, dy = bx - ax, by - ay
+    if abs(dx) < 1e-12 and abs(dy) < 1e-12:
+        return math.hypot(px - ax, py - ay)
+    t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)
+    t = max(0.0, min(1.0, t))
+    return math.hypot(px - (ax + dx * t), py - (ay + dy * t))
+
+
+def _inside_outline(pt, outline) -> bool:
+    if not outline or not pt:
+        return False
+    return (outline[0] - 0.05 <= float(pt[0]) <= outline[2] + 0.05
+            and outline[1] - 0.05 <= float(pt[1]) <= outline[3] + 0.05)
+
+
+def drawing_pick(drw, view_name: str = "", types=None, resolve: str = "lazy",
+                 resolve_limit: int = 48, near_mm=None, tol_mm: float = 2.0,
+                 direction: str = "any", min_length_mm=None,
+                 max_length_mm=None) -> dict[str, Any]:
+    """拾取视图里的可标注实体（`drawing_pick` 的底座）。
+
+    args:
+      view_name: 视图名（空=第一个模型视图）
+      types: ["EDGE"] / ["EDGE","VERTEX"] / ["SKETCHSEG"]（type 码来自 swSelectType_e）
+      resolve: none（只给句柄）/ lazy（默认，只解前 resolveLimit 条）/ all
+      near_mm: [x, y] 图纸 mm；给了就按"点到线段距离"排序并加 nearDistMm
+      direction: any / h / v（按图纸方向过滤，需解析坐标）
+      min_length_mm / max_length_mm: 按图纸长度过滤
+
+    **筛选类参数会自动升级成 resolve=all**（不解析坐标就无从判断），
+    回包里 resolveUpgraded=true 明示，别当成懒解析还这么快。
+
+    返回 {ok, view, viewType, outlineMm, count, types:{EDGE:n}, entities,
+          resolved, resolveMs, elapsedMs, insideOutline:"n/total"}
+    """
+    t0 = time.perf_counter()
+    kinds: list[str] = []
+    for item in (types or ["EDGE"]):
+        key = str(item or "").strip().upper()
+        if key not in DWG_VISIBLE_TYPES:
+            raise SwError("BAD_REQUEST：types 只认 %s（收到 %r）"
+                          % ("/".join(DWG_VISIBLE_TYPES), item))
+        if key not in kinds:
+            kinds.append(key)
+
+    mode = str(resolve or "lazy").strip().lower()
+    if mode not in ("none", "lazy", "all"):
+        raise SwError("BAD_REQUEST：resolve 只认 none/lazy/all（收到 %r）" % resolve)
+
+    filtered = bool(
+        near_mm is not None
+        or str(direction or "any").strip().lower() not in ("any", "")
+        or min_length_mm is not None
+        or max_length_mm is not None)
+    if mode == "none" and filtered:
+        raise SwError("BAD_REQUEST：带筛选（near/direction/长度）必须 resolve=lazy/all，"
+                      "不给坐标就筛不了")
+    upgraded = bool(filtered and mode != "all")
+    want_all = bool(mode == "all" or filtered)
+
+    view = _view_find(drw, str(view_name or ""))
+    vname, vtype = _view_meta(view)
+    outline = _view_outline_mm(view)
+    xform = _view_transform(view)
+    scale = 1.0
+    try:
+        scale = float(_value(view, "ScaleDecimal"))
+    except Exception:  # noqa: BLE001
+        scale = 1.0
+
+    buckets: list[tuple[str, list]] = []
+    counts: dict[str, int] = {}
+    for kind in kinds:
+        ents = _visible_entities(view, kind)
+        counts[kind] = len(ents)
+        buckets.append((kind, ents))
+
+    budget = max(1, int(resolve_limit or 48))
+    rows: list[dict[str, Any]] = []
+    resolved = 0
+    for kind, ents in buckets:
+        for index, ent in enumerate(ents):
+            row: dict[str, Any] = {"type": kind, "index": index,
+                                   "entityId": _entity_id(ent)}
+            if mode != "none" and (want_all or resolved < budget):
+                geo = _entity_geom(ent, xform, scale)
+                for key in ("entityType", "ptsMm", "modelPtsMm", "lengthMm",
+                            "dir", "radiusMm"):
+                    if geo.get(key) is not None:
+                        row[key] = geo[key]
+                if geo.get("circle"):
+                    row["circle"] = True
+                resolved += 1
+            else:
+                row["pending"] = True
+            rows.append(row)
+
+    # 方向 / 长度 / 邻近过滤：只在有坐标的行上做，未解析的直接丢弃并计数
+    dir_key = str(direction or "any").strip().lower()
+    if dir_key in ("h", "horizontal"):
+        dir_key = "h"
+    elif dir_key in ("v", "vertical"):
+        dir_key = "v"
+    else:
+        dir_key = "any"
+    dropped = 0
+    if filtered:
+        kept: list[dict[str, Any]] = []
+        for row in rows:
+            pts = row.get("ptsMm")
+            if not pts:
+                dropped += 1
+                continue
+            if dir_key != "any" and row.get("dir") != dir_key:
+                dropped += 1
+                continue
+            length = row.get("lengthMm")
+            if min_length_mm is not None and (length is None or length < float(min_length_mm)):
+                dropped += 1
+                continue
+            if max_length_mm is not None and (length is None or length > float(max_length_mm)):
+                dropped += 1
+                continue
+            kept.append(row)
+        rows = kept
+
+    if near_mm is not None:
+        target = [float(near_mm[0]), float(near_mm[1])]
+        for row in rows:
+            pts = row.get("ptsMm") or []
+            if len(pts) >= 2:
+                row["nearDistMm"] = round(_seg_dist2d(target, pts[0], pts[1]), 4)
+            elif pts:
+                row["nearDistMm"] = round(
+                    math.hypot(float(pts[0][0]) - target[0],
+                               float(pts[0][1]) - target[1]), 4)
+        rows.sort(key=lambda r: r.get("nearDistMm", 1e9))
+        if tol_mm:
+            rows = [r for r in rows if r.get("nearDistMm", 1e9) <= float(tol_mm)]
+
+    inside = sum(1 for r in rows
+                 if r.get("ptsMm") and _inside_outline(r["ptsMm"][0], outline))
+    elapsed = int((time.perf_counter() - t0) * 1000)
+    _dwg_log("drawing_pick view=%s types=%s count=%s resolved=%d %dms"
+             % (vname, counts, len(rows), resolved, elapsed))
+    return {
+        "ok": True,
+        "view": vname,
+        "viewType": vtype,
+        "viewTypeName": VIEW_TYPE_NAMES.get(vtype, "view"),
+        "outlineMm": outline,
+        "types": counts,
+        "count": len(rows),
+        "entities": rows,
+        "resolve": mode,
+        "resolveUpgraded": upgraded,
+        "resolved": resolved,
+        "dropped": dropped,
+        "insideOutline": "%d/%d" % (inside, len(rows)),
+        "elapsedMs": elapsed,
+    }
+
+
+def _dwg_app(app=None):
+    """拿 ISldWorks（用户开关只在 app 上）。已传入就直接用，否则连一次。"""
+    if app is not None:
+        return app
+    try:
+        return connect(launch=False)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _pref_toggle(app, code: int, value=None):
+    """读/写用户开关；value=None 只读。拿不到返回 None，绝不抛。
+
+    swInputDimValOnCreate（=10，反射 DLL 确认；12 是 swXTAssemSaveFormat，
+    写错会悄悄改装配保存格式）关掉后建尺寸不再弹「输入值」模态框 ——
+    这就是当年把工程图尺寸降级成只读的最大那根钉子。
+    """
+    if app is None:
+        return None
+    try:
+        if value is None:
+            return bool(_value(app, "GetUserPreferenceToggle", int(code)))
+        return bool(_value(app, "SetUserPreferenceToggle", int(code), bool(value)))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _select_entity(ent, append: bool = False, view=None) -> bool:
+    """选中实体：优先 IEntity.Select4，退回 IView.SelectEntity。
+
+    `Select4(Append, SelectData)` 的 SelectData 同 Callout 一样要空 DISPATCH。
+    """
+    try:
+        if bool(_value(ent, "Select4", bool(append), empty_dispatch())):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    if view is not None:
+        try:
+            return bool(_value(view, "SelectEntity", ent, bool(append)))
+        except Exception:  # noqa: BLE001
+            return False
+    return False
+
+
+def _selection_count(doc) -> int | None:
+    try:
+        mgr = _value(doc, "SelectionManager")
+        return int(_value(mgr, "GetSelectedObjectCount2", -1))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _selection_types(doc) -> list:
+    """选择集里每个对象的 swSelectType_e（诊断"选中的到底是边还是尺寸"用）。"""
+    out: list = []
+    try:
+        mgr = _value(doc, "SelectionManager")
+        n = int(_value(mgr, "GetSelectedObjectCount2", -1))
+        for i in range(1, n + 1):
+            out.append(int(_value(mgr, "GetSelectedObjectType3", i, -1)))
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _select_by_point(doc, pt_mm, kind: str = "EDGE", append: bool = False) -> bool:
+    """按图纸坐标点选实体（`SelectByID2("", kind, x, y, 0, append, ...)`）。
+
+    第三通道：同一对实体第二次建尺寸时，Select4 / IView.SelectEntity 会
+    "返回 True 却把前一条顶掉"（计数 1→1），此时按坐标点选仍能把对象加进选择集。
+    坐标就是 `_entity_geom` 给出的图纸 mm 端点/中点，单位换成米。
+    """
+    try:
+        return bool(doc.Extension.SelectByID2(
+            "", str(kind), float(pt_mm[0]) * 0.001, float(pt_mm[1]) * 0.001, 0.0,
+            bool(append), 0, empty_dispatch(), 0))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _dwg_target(view, spec, resolve_limit: int = 400):
+    """把调用方给的实体选择器解析成 (entity, geom)。
+
+    spec 支持：
+      {"index": 3, "type": "EDGE"}          按 GetVisibleEntities2 序号（确定性最高）
+      {"pointMm": [x, y], "type": "EDGE"}   按图纸点就近（会自动解坐标）
+      {"entityId": 1234}                    按边 GetID
+      "EDGE#3"                              字符串简写
+    """
+    if spec in (None, "", {}):
+        raise SwError("BAD_REQUEST：实体选择器为空")
+    if isinstance(spec, str):
+        raw = str(spec).strip()
+        if "#" in raw:
+            kind, _, idx = raw.partition("#")
+            spec = {"type": kind.strip(), "index": int(idx.strip())}
+        elif raw.isdigit():
+            spec = {"index": int(raw)}
+        else:
+            raise SwError("BAD_REQUEST：实体选择器只认 EDGE#3 这种写法（收到 %r）" % raw)
+    if not isinstance(spec, dict):
+        raise SwError("BAD_REQUEST：实体选择器必须是对象或 EDGE#3 字符串")
+
+    kind = str(spec.get("type") or "EDGE").strip().upper()
+    if kind not in DWG_VISIBLE_TYPES:
+        raise SwError("BAD_REQUEST：实体 type 只认 %s（收到 %r）"
+                      % ("/".join(DWG_VISIBLE_TYPES), spec.get("type")))
+    ents = _visible_entities(view, kind)
+    if not ents:
+        raise SwError("PICK_EMPTY：视图里没有可见的 %s（换个 type 或确认视图激活）" % kind)
+
+    xform = _view_transform(view)
+    scale = 1.0
+    try:
+        scale = float(_value(view, "ScaleDecimal"))
+    except Exception:  # noqa: BLE001
+        scale = 1.0
+
+    index = spec.get("index")
+    if index is not None:
+        i = int(index)
+        if i < 0 or i >= len(ents):
+            raise SwError("PICK_RANGE：%s 只有 %d 条（index=%d 越界）"
+                          % (kind, len(ents), i))
+        return ents[i], _entity_geom(ents[i], xform, scale)
+
+    entity_id = spec.get("entityId")
+    if entity_id is not None:
+        for ent in ents:
+            if _entity_id(ent) == int(entity_id):
+                return ent, _entity_geom(ent, xform, scale)
+        raise SwError("PICK_MISS：没有 entityId=%s 的 %s" % (entity_id, kind))
+
+    point = spec.get("pointMm") or spec.get("atMm")
+    if point is None:
+        raise SwError("BAD_REQUEST：实体选择器要有 index / pointMm / entityId 之一")
+    best, best_geom, best_dist = None, None, None
+    for ent in ents:
+        geo = _entity_geom(ent, xform, scale)
+        pts = geo.get("ptsMm")
+        if not pts:
+            continue
+        if len(pts) >= 2:
+            dist = _seg_dist2d(point, pts[0], pts[1])
+        else:
+            dist = math.hypot(float(pts[0][0]) - float(point[0]),
+                              float(pts[0][1]) - float(point[1]))
+        if best_dist is None or dist < best_dist:
+            best, best_geom, best_dist = ent, geo, dist
+    if best is None:
+        raise SwError("PICK_EMPTY：%s 全部解析不出坐标（视图可能是空视图）" % kind)
+    tol = float(spec.get("tolMm") or 3.0)
+    if best_dist > tol:
+        raise SwError("PICK_FAR：离 %s 最近的 %s 还有 %.2f mm（容差 %.2f）"
+                      % (spec.get("pointMm"), kind, best_dist, tol))
+    best_geom["nearDistMm"] = round(best_dist, 4)
+    return best, best_geom
+
+
+def _dwg_dim_collect(drw, include_sheet: bool = True,
+                     with_position: bool = True) -> list[dict[str, Any]]:
+    """收集全部显示尺寸（含图纸视图上的），按 FullName 去重。
+
+    只用 `GetDisplayDimensions()` 数组：本机 `GetFirstDisplayDimension` 链
+    对多数视图返回空（实测），`GetNext3/4/5` 干脆 MISSING。
+    回包每个条目带 `dd`（COM 对象，仅供内部用，出口前要剥掉）。
+    """
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    views = drawing_views(drw, include_sheet=include_sheet)
+    view_cache: dict[str, Any] = {}
+    view = None
+    try:
+        view = _value(drw, "GetFirstView")
+    except Exception:  # noqa: BLE001
+        return out
+    guard = 0
+    while view is not None and guard < 64:
+        guard += 1
+        vname, vtype = _view_meta(view)
+        if include_sheet or vtype != VIEW_TYPE_SHEET:
+            view_cache[vname] = True
+            dds = None
+            try:
+                dds = _value(view, "GetDisplayDimensions")
+            except Exception:  # noqa: BLE001
+                dds = None
+            if dds is None:
+                try:
+                    cnt = int(_value(view, "GetDisplayDimensionCount"))
+                    dds = view.IGetDisplayDimensions(cnt) if cnt > 0 else None
+                except Exception:  # noqa: BLE001
+                    dds = None
+            items = list(dds) if isinstance(dds, (list, tuple)) else (
+                [dds] if dds is not None else [])
+            for dd in items:
+                if dd is None:
+                    continue
+                try:
+                    dim = _value(dd, "GetDimension2", 0)
+                except Exception:  # noqa: BLE001
+                    dim = None
+                if dim is None:
+                    continue
+                try:
+                    name = str(dim.FullName)
+                except Exception:  # noqa: BLE001
+                    name = ""
+                if not name or name in seen:
+                    continue
+                seen.add(name)
+                rec: dict[str, Any] = {
+                    "name": name,
+                    "view": vname,
+                    "viewType": vtype,
+                    "viewKind": "sheet" if vtype == VIEW_TYPE_SHEET else "model",
+                    "valueMm": None,
+                    "dimType": None,
+                    "textMm": None,
+                    "dd": dd,
+                }
+                try:
+                    rec["valueMm"] = round(float(dim.SystemValue) * 1000.0, 4)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    rec["dimType"] = int(_value(dim, "GetType"))
+                except Exception:  # noqa: BLE001
+                    pass
+                if with_position:
+                    try:
+                        ann = _value(dd, "GetAnnotation")
+                        if ann is not None:
+                            pos = _xyz_mm(_value(ann, "GetPosition"))
+                            rec["textMm"] = [round(pos[0], 4), round(pos[1], 4)]
+                    except Exception:  # noqa: BLE001
+                        pass
+                out.append(rec)
+        try:
+            view = _value(view, "GetNextView")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
+def _delete_dim_by_name(drw, name: str) -> bool:
+    """按精确名删一条显示尺寸（`SelectByID2(..,"DIMENSION")` + DeleteSelection2(0)）。
+
+    比 D1..D5 名字爆破稳：爆破会连带删掉别人建的尺寸。
+    """
+    try:
+        if not select_by_id2(drw, name, "DIMENSION"):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        return bool(drw.Extension.DeleteSelection2(0))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def drawing_dimensions(drw, action: str = "list", view_name: str = "",
+                       name: str = "", names=None, position_mm=None,
+                       include_sheet: bool = True,
+                       with_position: bool = True) -> dict[str, Any]:
+    """工程图尺寸清单管理：list / delete / move（`drawing_dimensions` 的底座）。
+
+    args:
+      action: list（默认）/ delete / move
+      view_name: 只处理这个视图里的尺寸（空=全部；图纸视图默认也在内）
+      name / names: delete/move 的目标尺寸名（FullName，如 "D1@图纸1"）
+      position_mm: move 的新文字落点 [x, y]（图纸 mm）
+      include_sheet: 默认 true，把图纸视图（草图尺寸）一起算进来
+
+    list 回包 dims 里每条带 view/viewKind/valueMm/dimType/textMm；
+    delete 回包带 deleted / missing；move 回包带 moved / beforeMm / afterMm。
+    """
+    act = str(action or "list").strip().lower()
+    if act not in ("list", "delete", "move"):
+        raise SwError("BAD_REQUEST：action 只认 list/delete/move（收到 %r）" % action)
+
+    dims = _dwg_dim_collect(drw, include_sheet=include_sheet,
+                            with_position=with_position)
+    want_view = str(view_name or "").strip()
+    if want_view:
+        dims = [d for d in dims if want_view in d["view"] or d["view"] in want_view]
+
+    def _clean(rec):
+        return {k: v for k, v in rec.items() if k != "dd"}
+
+    if act == "list":
+        return {"ok": True, "action": "list", "count": len(dims),
+                "views": drawing_views(drw, include_sheet=include_sheet),
+                "dims": [_clean(d) for d in dims]}
+
+    targets = [str(n) for n in (names or []) if str(n).strip()]
+    if str(name or "").strip():
+        targets.append(str(name).strip())
+    if not targets:
+        raise SwError("BAD_REQUEST：%s 必须给 name 或 names" % act)
+
+    by_name = {d["name"]: d for d in dims}
+    if act == "delete":
+        deleted, missing = [], []
+        for target in targets:
+            if target not in by_name:
+                missing.append(target)
+                continue
+            if _delete_dim_by_name(drw, target):
+                deleted.append(target)
+            else:
+                missing.append(target)
+        left = {d["name"] for d in _dwg_dim_collect(drw, include_sheet=include_sheet,
+                                                   with_position=False)}
+        still = [n for n in deleted if n in left]
+        return {"ok": bool(deleted) and not still, "action": "delete",
+                "deleted": deleted, "missing": missing, "stillPresent": still,
+                "before": len(dims), "after": len(left)}
+
+    # move：必须自己有 dd 才能 SetPosition；坐标万字一一对应（mm → 米）
+    if position_mm is None:
+        raise SwError("BAD_REQUEST：move 必须给 positionMm: [x, y]（图纸 mm）")
+    pos = [float(position_mm[0]), float(position_mm[1])]
+    moved, missing, before_after = [], [], {}
+    for target in targets:
+        rec = by_name.get(target)
+        if rec is None or rec.get("dd") is None:
+            missing.append(target)
+            continue
+        before = rec.get("textMm")
+        ok = False
+        try:
+            ann = _value(rec["dd"], "GetAnnotation")
+            ok = bool(_value(ann, "SetPosition", pos[0] * 0.001, pos[1] * 0.001, 0.0))
+        except Exception:  # noqa: BLE001
+            ok = False
+        after = None
+        try:
+            ann = _value(rec["dd"], "GetAnnotation")
+            p = _xyz_mm(_value(ann, "GetPosition"))
+            after = [round(p[0], 4), round(p[1], 4)]
+        except Exception:  # noqa: BLE001
+            after = None
+        if ok:
+            moved.append(target)
+            before_after[target] = {"beforeMm": before, "afterMm": after}
+        else:
+            missing.append(target)
+    return {"ok": bool(moved) and not missing, "action": "move",
+            "moved": moved, "missing": missing, "positionMm": pos,
+            "detail": before_after}
+
+
+def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
+                      expect_mm=None, tol_mm: float = 0.05, view_name: str = "",
+                      app=None, offset_mm=None) -> dict[str, Any]:
+    """在工程图视图上建一条真驱动尺寸（`drawing_dimension` 的底座）。
+
+    闸门（顺序照做，少一步就会踩对应的坑）：
+      ① `swInputDimValOnCreate` 设 False（常量 10，反射 DLL 确认），
+         finally 里恢复原值 —— 否则建尺寸弹「修改数值」模态框，调用直接挂死；
+      ② 选中态用 `Select4` + `GetSelectedObjectCount2(-1)` 双校验，
+         不拿 ActiveSketch 当判据（实测它建视图后恒非 None，完全不可信）；
+      ③ 双实体必须**同源**（同为视图边线，或同为草图段），混用直接
+         MIXED_ENTITY_SOURCE —— SW 会静默建不出来；
+      ④ 建完按 `FullName` 与建前快照做差分，锁定**这一条**新尺寸再 SetPosition，
+         绝不按名字前缀去猜，免得把别人的 D1 挪走；
+      ⑤ 给了 expectMm 就回读 SystemValue×1000 自检，超差自动删掉刚建这条
+         并返回 DIM_VALUE_MISMATCH（图面不留污染）。
+
+    返回 {ok, name, valueMm, expectMm, deltaMm, view, kind, textMm,
+          rolledBack, elapsedMs}
+    """
+    kind_key = str(kind or "auto").strip().lower()
+    if kind_key not in DWG_DIM_MAKERS:
+        raise SwError("BAD_REQUEST：kind 只认 %s（收到 %r）"
+                      % ("/".join(DWG_DIM_MAKERS), kind))
+    t0 = time.perf_counter()
+
+    view = _view_find(drw, str(view_name or ""))
+    vname, vtype = _view_meta(view)
+    if vtype == VIEW_TYPE_SHEET and str(view_name or "").strip() == "":
+        raise SwError("BAD_REQUEST：建尺寸要指定模型视图（不给 view 时拿到的是图纸本身）")
+    # 激活目标视图再选实体：Add*Dimension2 把尺寸挂到"当前活动视图"上。
+    # 但**重复激活**会把选择集弄成"追加失效"（2026-12-13 G29 实测：
+    # 第二张尺寸的第二个实体 Select4 返回 True 却把前一条顶掉，1→1），
+    # 所以先读 ActiveDrawingView，已经在目标视图上就不要再 ActivateView。
+    try:
+        cur = _value(drw, "ActiveDrawingView")
+        cur_name = str(_value(cur, "Name") or "") if cur is not None else ""
+    except Exception:  # noqa: BLE001
+        cur_name = ""
+    if cur_name != vname:
+        try:
+            _value(drw, "ActivateView", vname)
+        except Exception:  # noqa: BLE001
+            pass
+
+    before = {d["name"] for d in _dwg_dim_collect(drw, with_position=False)}
+    ent_a, geo_a = _dwg_target(view, a)
+    ent_b, geo_b = (_dwg_target(view, b) if b is not None else (None, None))
+    if kind_key in ("diameter", "radius"):
+        if ent_b is not None:
+            raise SwError("BAD_REQUEST：%s 只吃单条实体（b 要留空）" % kind_key)
+    elif ent_b is None:
+        raise SwError("BAD_REQUEST：%s 需要两条同源实体（a 和 b）" % kind_key)
+
+    if ent_b is not None:
+        ta = geo_a.get("entityType")
+        tb = geo_b.get("entityType")
+        if ta != tb:
+            raise SwError("MIXED_ENTITY_SOURCE：a=%s / b=%s 不同源，"
+                          "混用视图边线与草图段 SW 会静默建不出来" % (ta, tb))
+
+    # 文字落点：显式 textMm 优先，否则取所选几何中点并叠 offset
+    if text_mm is not None:
+        pos = [float(text_mm[0]), float(text_mm[1])]
+    else:
+        pts = list(geo_a.get("ptsMm") or [])
+        pts += list((geo_b or {}).get("ptsMm") or [])
+        if not pts:
+            outline = _view_outline_mm(view) or [0, 0, 0, 0]
+            pos = [(outline[0] + outline[2]) / 2.0, (outline[1] + outline[3]) / 2.0]
+        else:
+            pos = [sum(float(p[0]) for p in pts) / len(pts),
+                   sum(float(p[1]) for p in pts) / len(pts)]
+    if offset_mm is not None:
+        pos = [pos[0] + float(offset_mm[0]), pos[1] + float(offset_mm[1])]
+
+    app_obj = _dwg_app(app)
+    old_pref = _pref_toggle(app_obj, PREF_INPUT_DIM_ON_CREATE, None)
+    created_name = ""
+    value_mm = None
+    rolled_back = False
+    sel_attempts: list[dict[str, Any]] = []
+    sel_order = ""
+    try:
+        _pref_toggle(app_obj, PREF_INPUT_DIM_ON_CREATE, False)
+        try:
+            _value(drw, "ClearSelection2", True)
+        except Exception:  # noqa: BLE001
+            pass
+
+        expect_sel = 2 if ent_b is not None else 1
+
+        def _try_select(order, tag: str):
+            """按给定顺序逐条选中；Select4 → SelectEntity → 坐标点选 三通道兜底。"""
+            try:
+                _value(drw, "ClearSelection2", True)
+            except Exception:  # noqa: BLE001
+                pass
+            picked = 0
+            trace: list[str] = []
+            for slot, item in enumerate(order):
+                ent, pt = item if isinstance(item, tuple) else (item, None)
+                append = slot > 0
+                cnt0 = _selection_count(drw)
+                ok = _select_entity(ent, append, view)
+                cnt1 = _selection_count(drw)
+                trace.append("%s#%d Select4=%s %s->%s" % (tag, slot, ok, cnt0, cnt1))
+                if ok and cnt1 is not None and cnt1 >= picked + 1:
+                    picked += 1
+                    continue
+                # Select4 吃进去却不进选择集（追加被吞）→ 退回 IView.SelectEntity
+                try:
+                    ok2 = bool(view.SelectEntity(ent, True))
+                except Exception:  # noqa: BLE001
+                    ok2 = False
+                cnt2 = _selection_count(drw)
+                trace.append("%s#%d SelectEntity=%s ->%s" % (tag, slot, ok2, cnt2))
+                if ok2 and cnt2 is not None and cnt2 >= picked + 1:
+                    picked += 1
+                    continue
+                # 两条通道都"假成功" → 按实体中点坐标点选（同样的追加语义）
+                if pt:
+                    ok3 = _select_by_point(drw, pt, tag_kind, True)
+                    cnt3 = _selection_count(drw)
+                    trace.append("%s#%d SelectByID2=%.2f,%.2f %s->%s"
+                                 % (tag, slot, float(pt[0]), float(pt[1]), ok3, cnt3))
+                    if ok3 and cnt3 is not None and cnt3 >= picked + 1:
+                        picked += 1
+                        continue
+                return picked, trace
+            return picked, trace
+
+        def _mid_pt(geo):
+            pts = (geo or {}).get("ptsMm") or []
+            if not pts:
+                return None
+            if len(pts) >= 2:
+                return [(float(pts[0][0]) + float(pts[1][0])) / 2.0,
+                        (float(pts[0][1]) + float(pts[1][1])) / 2.0]
+            return [float(pts[0][0]), float(pts[0][1])]
+
+        pairs = [(ent_a, _mid_pt(geo_a))]
+        if ent_b is not None:
+            pairs.append((ent_b, _mid_pt(geo_b)))
+        tag_kind = "EDGE"
+        try:
+            tag_kind = str(_value(ent_a, "GetType"))
+            tag_kind = {1: "EDGE", 2: "FACE", 3: "VERTEX", 10: "SKETCHSEGMENT"}.get(
+                int(tag_kind), "EDGE")
+        except Exception:  # noqa: BLE001
+            tag_kind = "EDGE"
+        # 门控以"尺寸真的建出来"为准，而不是只看选择集计数：
+        # 2026-12-13 G29 实测，同一对边在同一视图上第二次建尺寸时，
+        # Select4/SelectEntity 都返回 True 且实际把前一条顶掉（计数 1→1），
+        # 但当时 Add*Dimension2 依然能用这对实体建出正确尺寸 ——
+        # 说明计数不可靠、建尺寸本身才是可标注态的真凭据。
+        maker = DWG_DIM_MAKERS[kind_key]
+        orders = [("F", pairs)]
+        if len(pairs) > 1:
+            orders.append(("R", list(reversed(pairs))))
+        dd = None
+        for tag, order in orders:
+            picked, trace = _try_select(order, tag)
+            sel_types = _selection_types(drw)
+            sel_attempts.append({"order": tag, "picked": picked,
+                                 "expect": expect_sel, "selectedTypes": sel_types,
+                                 "trace": " / ".join(trace)})
+            dd = _value(drw, maker, pos[0] * 0.001, pos[1] * 0.001, 0.0)
+            if dd is not None:
+                sel_order = tag
+                break
+        if dd is None:
+            raise SwError("ADD_DIM_FAILED：%s 返回 None（选不中/实体不同源/"
+                          "该约束已存在）；选择尝试 %s" % (maker, sel_attempts))
+        dim = _value(dd, "GetDimension2", 0)
+        if dim is None:
+            raise SwError("ADD_DIM_FAILED：%s 建的尺寸取不到 IDimension" % maker)
+        created_name = str(dim.FullName)
+        if created_name in before:
+            raise SwError("DIM_REEXISTING：新建的 %r 本来就在图面上（没有新建成功）"
+                          % created_name)
+        value_mm = round(float(dim.SystemValue) * 1000.0, 4)
+
+        try:
+            ann = _value(dd, "GetAnnotation")
+            _value(ann, "SetPosition", pos[0] * 0.001, pos[1] * 0.001, 0.0)
+        except Exception:  # noqa: BLE001
+            pass
+
+        if expect_mm is not None:
+            delta = abs(value_mm - float(expect_mm))
+            if delta > float(tol_mm):
+                if _delete_dim_by_name(drw, created_name):
+                    rolled_back = True
+                raise SwError("DIM_VALUE_MISMATCH：%s 实测 %.4f mm，期望 %.4f，"
+                              "差 %.4f > %.4f；已删除刚建这条（rolledBack=%s）"
+                              % (created_name, value_mm, float(expect_mm),
+                                 delta, float(tol_mm), rolled_back))
+    finally:
+        if old_pref is not None:
+            _pref_toggle(app_obj, PREF_INPUT_DIM_ON_CREATE, old_pref)
+        try:
+            _value(drw, "ClearSelection2", True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    text_after = None
+    try:
+        dims = _dwg_dim_collect(drw, with_position=True)
+        rec = next((d for d in dims if d["name"] == created_name), None)
+        if rec:
+            text_after = rec.get("textMm")
+    except Exception:  # noqa: BLE001
+        text_after = None
+
+    elapsed = int((time.perf_counter() - t0) * 1000)
+    _dwg_log("drawing_dimension %s %s -> %s = %.4f mm (%dms)"
+             % (kind_key, vname, created_name, value_mm or 0.0, elapsed))
+    return {
+        "ok": True,
+        "name": created_name,
+        "valueMm": value_mm,
+        "expectMm": None if expect_mm is None else float(expect_mm),
+        "deltaMm": None if expect_mm is None else round(abs(value_mm - float(expect_mm)), 4),
+        "view": vname,
+        "viewType": vtype,
+        "kind": kind_key,
+        "maker": DWG_DIM_MAKERS[kind_key],
+        "requestedTextMm": [round(pos[0], 4), round(pos[1], 4)],
+        "textMm": text_after,
+        "expectationApplied": expect_mm is not None,
+        "rolledBack": rolled_back,
+        "inputDimPopupSuppressed": True,
+        "selectionOrder": sel_order,
+        "selection": sel_attempts,
+        "elapsedMs": elapsed,
+    }

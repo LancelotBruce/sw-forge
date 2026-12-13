@@ -7,7 +7,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ## 首选：豆包自定义连接器（MCP，2026-12-13 起）
 
-`forge_mcp.py` 把全部 **69 个 op** 包成 **8 个 MCP 工具**。客户端托管进程，不用端口、不用开机自启、不依赖 DSH 宿主。工具已注册时直接调，别再手拼 HTTP。
+`forge_mcp.py` 把全部 **72 个 op** 包成 **8 个 MCP 工具**。客户端托管进程，不用端口、不用开机自启、不依赖 DSH 宿主。工具已注册时直接调，别再手拼 HTTP。
 
 | 工具 | 干什么 |
 |---|---|
@@ -18,7 +18,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_param` | `dimension/list/set/equation/config/check` |
 | `sw_view` | 出图（视角只是候选，见下方视角坑） |
 | `sw_measure` | `props / inspect / census` |
-| `sw_op` | 兜底：任意 op 名 + 参数，69 个全覆盖 |
+| `sw_op` | 兜底：任意 op 名 + 参数，72 个全覆盖 |
 
 **已装好的连接器（2026-12-13 落地）**
 
@@ -66,7 +66,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 **不要**用 `pwsh -File sw.ps1 <op>` 来做连续调用——每开一个 pwsh 进程多付 1.5 秒，比 op 本身还贵。那是给人手敲用的。
 
-## 常用 op（core 包 37 个 op；全桥实际 69 个 op，功能包的另见下节）
+## 常用 op（core 包 40 个 op；全桥实际 72 个 op，功能包的另见下节）
 
 | op | 干什么 | 主要参数 |
 |---|---|---|
@@ -93,6 +93,9 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `drawing_annotate` | 批量标尺寸 | `types` `view` `allViews` `mergeSameDia` `diaToleranceMm` `markModel` |
 | `drawing_section` | 剖视图 | `view` `depthMm` `label` `reverse` `autoHatch` `notAligned` |
 | `drawing_export` | 工程图出 PDF/DWG | `format` `path` `overwrite` |
+| `drawing_pick` | 2D 拾取：视图内可见边/顶点/草图段 + 图纸坐标 | `view` `boxMm` `stepMm` `types` `resolve`(none/all) `doc` |
+| `drawing_dimension` | 同源双实体建驱动尺寸 + 值自检回滚 | `view` `a` `b` `kind`(auto/horizontal/vertical/diameter/radius) `textMm` `expect_mm` `tol_mm` `doc` |
+| `drawing_dimensions` | 列 / 删 / 移视图内已有尺寸（含图纸视图） | `action`(list/delete/move) `view` `name` `positionMm` `doc` |
 | `dfm_review` | 可制造性检查（规则引擎，不碰 COM 也能跑） | `process` `profile` |
 | `dfm_profiles` | 列可用工艺档 | `profiles` |
 | `journal` | 流水账：本次跑了什么、几毫秒 | `run` `since` `tail` `only` |
@@ -148,6 +151,19 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - GB 模板表头在**最后一行**、数据自下而上，`dwg_read_bom` 已按序号升序翻正；「材料」列底层绑英文 `Material`，回包里 `材料`/`material` 双键都给。
 - 锚点随图纸格式：`gb_a2` 落 (584.0, 66.0) mm（标题栏正上方）；新建图纸的「图纸格式2」只有一个定位点，A3 会落 (10, 287) mm，工具回 `anchorNote` 提示改用 `useAnchorPoint=false` + `xMm/yMm`。
 - 多图纸后工程图标题变「文件名 - 图纸N」，`doc` 传路径最稳；`focus_doc` 有裸名容错，但裸名与同名 `.SLDASM` 撞车时第一轮精确匹配优先。
+
+## 工程图 2D 标注：拾取 → 建尺寸 → 自检 → 清单（2026-12-13 实机验收，G29）
+
+`drawing_pick` → `drawing_dimension` → `drawing_dimensions` 是工程图侧对标建模端 `feat_pick` + 特征树自检的闭环，单位一律 **mm**（沉在 `_xyz_mm` 里换算）。
+
+- **`a`/`b` 传什么**：`drawing_pick` 回包里的行，或 `{"index":3}` / `{"type":"EDGE","index":3}`。`kind="radius"`/`"diameter"` 只给 `a`。
+- **`swInputDimValOnCreate` 真值是 10**（`swXTAssemSaveFormat` 才是 12，写成 12 会改装配保存格式）。`drawing_dimension` 内部自己 `SetUserPreferenceToggle(10,False)` 并在 finally 恢复，别在外面重复设。
+- **`expect_mm` 一定要给**：建完立刻回读 `GetDimension2(0).SystemValue*1000`，偏差超 `tol_mm` 就删掉刚建这条并抛 `DIM_VALUE_MISMATCH`（回包文字里带 `rolledBack=True`）。不给就只能信 SW。
+- **两条尺寸的实体必须同源**：同为视图边线（`EDGE`）或同为草图段（`SKETCHSEGMENT`），混用报 `MIXED_ENTITY_SOURCE`。同一条边选两次会「True 但不进选择集」（计数 1→1）——垂直尺寸拿底边对底边就是这种死法，表现为 `AddVerticalDimension2` 返回 None。
+- **`drawing_dimensions` 的 `list` 含 `GetFirstView()` 那张图纸视图本身**（`viewKind="sheet"`），图纸草图上的尺寸只挂在那里。`GetFirstDisplayDimension`/`GetNext3/4/5`/`Annotation.GetNext3` 本机全 MISSING，只能用 `GetDisplayDimensions()` 的 tuple。
+- **坐标变换是列主序 3×4 + 比例**：`ArrayData` `[0..2]`=x轴、`[3..5]`=y轴、`[6..8]`=z轴、`[9..11]`=平移(米)、`[12]`=比例。按行主序 4×4 读，60 mm 的边会读成 20 mm。
+- **别用网格 `SelectByID2` 盲扫**：≈11 ms/点、大半不中。`GetVisibleEntities2` 首参必须 `VARIANT(VT_DISPATCH, None)`（传 `None` 直接 `DISP_E_TYPEMISMATCH`），返回**模型空间**坐标，靠 `ModelToViewTransform` 投影到图纸。端点解析 ≈121 ms/条，所以默认 `resolve="none"` 只给句柄，要几何才 `"all"`。
+- **`ActiveSketch` 恒非 None，不能当草图态判据**；可标注门是「`Select4` 真把边选进选择集」+ 计数对得上。
 
 ## 回包
 

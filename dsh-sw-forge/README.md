@@ -10,9 +10,10 @@ SolidWorks 建模桥，五个 DSH 插件包，共用一条 Python 通道、一�
 | dsh-sw-forge-mesh | STL 导入与比对 | `sw_mesh_` | 3 |
 | dsh-sw-forge-param | 尺寸、配置、方程式 | `sw_param_` | 5 |
 
-共 **61 个注册工具 / 桥 69 个 op**（口径按 2026-12-13 代码实读，不是估的）。差的 8 个都不在工具列表里：
+共 **61 个注册工具 / 桥 72 个 op**（口径按 2026-12-13 代码实读，不是估的）。差的 11 个都不在工具列表里：
 封存未注册的 `mesh_to_surface` 1 个、只有 op 没注册 JS 工具的 `sketch_mirror` / `feat_mirror` 2 个，
-以及 core 里只有 op 的 5 个能力（`material` / `materials` / `capture` / `ref_geometry` / `sketch_lengths`）。
+以及 core 里只有 op 的 8 个能力（`material` / `materials` / `capture` / `ref_geometry` / `sketch_lengths` /
+`drawing_pick` / `drawing_dimension` / `drawing_dimensions`）。
 只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
 
 随时可复核（改完代码跑一下，文档对不上会直接告警）：pwsh -NoProfile -File scripts\count-tools.ps1（加 `-Json` 出机器可读结果）。

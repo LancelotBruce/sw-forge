@@ -10,7 +10,8 @@
 > **本版口径（2026-12-11，v0.1.5）**：新增 `dfm_review` / `dfm_profiles`（工艺自检，内置 4 档）、`hole_std` / `hole_table`（参数化标准孔，替代 HoleWizard5；`autoDimension` 默认开、GB/T 70.3 锥沉孔 `countersink`）、`thread` / `thread_table`（实体内外螺纹）、`sw_dwg_title` / `sw_dwg_annotate` / `sw_dwg_section` / `sw_dwg_export`（工程图标题栏/尺寸导入/剖视/DXF·DWG 导出）；`assembly` 的 mate 支持实体面。
 > 金样本 `tests/golden` **28 条**（G01–G28，含 G27 薄壁拉伸四档、G28 薄壁切除四档）；`baseline.json` 28 条齐全，不再有"PASS 但没基线"的缺口。最近一次全量连跑是 12-11 的 19/19（209.2 s），G20–G27 为逐例/分组入的基线。
 > **材料与截图（2026-12-13 续）**：新增 5 个只走 Python 桥、未注册 JS 工具的 op——`material`（指派材料）、`materials`（材料库诊断/近似名）、`capture`（宽幅单视角截图）、`ref_geometry`（参考几何显示开关）、`sketch_lengths`（草图段长求和，API 米 → ×1000 mm）。
-> 桥 op **69 个**（装机 = 仓库），61 与 69 差 8：封存未注册的 `mesh_to_surface`、只有 op 没注册 JS 工具的 `sketch_mirror` / `feat_mirror`，加上上述 5 个。
+> **工程图 2D 标注（2026-12-13 续）**：新增 3 个只走 Python 桥、未注册 JS 工具的 op——`drawing_pick`（视图内可见实体拾取）、`drawing_dimension`（同源双实体建尺寸 + 值自检回滚）、`drawing_dimensions`（列/删/移已有尺寸，含图纸视图）。详见 `packages/core/CHANGELOG.md` 的「工程图 2D 标注 P0」段与 G29。
+> 桥 op **72 个**（装机 = 仓库），61 与 72 差 11：封存未注册的 `mesh_to_surface`、只有 op 没注册 JS 工具的 `sketch_mirror` / `feat_mirror`，加上上述 5 个材料/截图类与这 3 个工程图 2D 类。
 
 > **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
 > `param_set` 回包带上包围盒前后值；`feat_pick` 回包带上每条边的中点与长度；`dimension` 支持 `sketch` 指定草图；
@@ -118,7 +119,8 @@
 
 ## 验收状态
 
-- **61 个注册**：`feat_edit` 受限（后期绑定 COM 下写入不持久）；`mesh_to_surface` 封存未注册、`sketch_mirror`/`feat_mirror` 只有 op 没有 JS 工具（故 61 与桥 69 个 op 差 8）。质量属性在 G01–G19 全量回归中稳定回读。
+- **61 个注册**：`feat_edit` 受限（后期绑定 COM 下写入不持久）；`mesh_to_surface` 封存未注册、`sketch_mirror`/`feat_mirror` 只有 op 没有 JS 工具（故 61 与桥 72 个 op 差 11）。质量属性在 G01–G19 全量回归中稳定回读。
+- **工程图 2D 标注 G29 PASS**（2026-12-13，单跑 45 s）：拾取 6 边（36 边全解析 1.8 s）、H60/V40/R10 三条驱动尺寸、错 `expect_mm` 回滚到 0 条、`move` 落点跟随、`finalList.count==3`、PDF 61.5 KB。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸
 - 仪表盒底壳验收 **6/6 全过**（2026-12-10 第二轮）：`草图1`(120×80) + `草图2`(130×90) 各标尺寸，加方程 `"D1@草图2" = "D1@草图1" + 10`，改 `D1@草图1` 120→140 后法兰自动跟到 150，bbox **150×90×45**、体积 108,509.8 mm³、特征树 33 项、重建零错误。交付件 `assets\gear\仪表盒底壳-参数化150.SLDPRT`
