@@ -3387,8 +3387,15 @@ def extrude(
     reverse: bool = False,
     merge: bool = True,
     draft_deg: float = 0.0,
+    one_way: bool = False,
 ) -> dict[str, Any]:
-    """拉伸/切除。cut=True 时用的是切除配方（Sd=False，两侧同端条件）。"""
+    """拉伸/切除。cut=True 时用的是切除配方（Sd=False，两侧同端条件）。
+
+    one_way=True（仅 cut 有意义）：优先按**单向**切（Sd=True，只朝草图法向一侧）。
+    2026-12-13 实机教训：老配方 Sd=False 且 T1=T2=blind、D1=D2=depth，等于
+    从草图两侧各切 depth——三通内孔那一刀因此打穿了对面壁（体积少 8 264 mm³）。
+    需要单向开孔时传 one_way=true，或干脆用 end="through_all"。
+    """
     _require_part(doc, "拉伸")
     end = (end or "blind").strip().lower()
     if end not in END_CONDITIONS:
@@ -3423,9 +3430,18 @@ def extrude(
         # 面上草图（sketch_on_face）的法向指向实体外，through_all 朝外切不到
         # 任何料——SW 直接返回空（真机实测）。reverse（Dir=T）对 cut4 无效，
         # 材料在内侧时靠下面的 through_all 兜底（盲切到包围盒最大尺寸）。
-        for single, rev in ((False, False), (True, False), (False, True), (True, True)):
+        if cond == END_THROUGH_ALL_BOTH:
+            combos = ((False, False), (False, True))
+        elif one_way:
+            # 单向优先：Sd=True 时 D2/T2 不生效，只朝法向一侧切
+            combos = ((True, False), (True, True), (False, False), (False, True))
+        else:
+            combos = ((False, False), (True, False), (False, True), (True, True))
+        for single, rev in combos:
             end2 = end1 if not single else END_BLIND
-            attempts.append(f"FeatureCut4(single={single}, end={end}, d={float(depth_mm):g}mm, reverse={rev})")
+            # 标签要打**实际**传下去的 Dir（rev or reverse），否则日志会骗人：
+            # 2026-12-13 三通管单向切调 reverse=true 成功，method 却写 reverse=False。
+            attempts.append(f"FeatureCut4(single={single}, end={end}, d={float(depth_mm):g}mm, reverse={rev or reverse})")
             feature = _value(
                 fm, "FeatureCut4",
                 *_cut_args(single=single, end1=end1, end2=end2,
@@ -3496,6 +3512,7 @@ def extrude(
         "depth_mm": float(depth_mm),
         "reverse": bool(reverse),
         "merge": bool(merge) and not cut,
+        "oneWay": bool(one_way) and bool(cut),
         "method": attempts[-1],
     }
 
@@ -3981,6 +3998,8 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                     reverse=bool(step.get("reverse", False)),
                     merge=bool(step.get("merge", True)),
                     draft_deg=float(step.get("draft", 0.0) or 0.0),
+                    # one_way：cut 只朝一侧切（不加就是老的双向盲切）
+                    one_way=bool(step.get("one_way", False)),
                 ))
             elif op == "revolve":
                 created.append(revolve(

@@ -16,6 +16,28 @@
 
 ---
 
+## [0.1.5] 续 · 2026-12-13（`cut` 单向开关 / `open` 默认可写 / `capture` 画布跟随）
+
+### 修复
+- **`cut` 的盲切是双向的**：老配方 `FeatureCut4(Sd=False, T1=T2=blind, D1=D2=depth)` 等于从草图两侧各切 depth。
+  三通管支管内孔那一刀因此把主管下半壁一起打穿，体积少 8 264 mm³。
+  新增 `build` 步键 **`one_way:true`**：切除优先 `Sd=True` 单向，失败再退双向。
+  **注意方向**：单向切仍由 `reverse` 决定，而 cut 的默认方向与拉伸相反——同一张前视草图，拉伸走 +Z，
+  盲切默认走 −Z，要朝 +Z 必须 `reverse:true`（三通管实测：不加 reverse 只切掉对面 8 260 mm³）。
+- `extrude`/`cut` 回包的 `method` 文案只打了循环变量 `rev`，不反映真正下发的 `rev or reverse`，
+  会把成功的 `reverse:true` 记成 `reverse=False`。已改为打实际值。
+- `open` 的 `readOnly` 默认由 `true` 改 `false`：原默认导致「另存 → close → open」拿回只读文档，
+  后续 build/save 静默失败（三通管那次撞上了）。
+- `capture` 的 `out_width/out_height` 默认改为跟随 `width/height`；原写死 2200×760，
+  传了 width/height 也会拿到一张四周大留白的画布（实测主体只占 (639,273)-(1167,705)）。
+
+### 实机验证（SW2024 SP0.1，2026-12-13）
+- 三通管回归：外圆两步 + 主管内孔切 130 + 支管内孔 `cut 70 one_way=true reverse=true`
+  → 体积 **77 186.294 mm³**，与解析值 `30780π−19512`（77 186.2）一致，差 0.09。
+  这一版**不再需要偏移基准面**绕方向。
+
+---
+
 ## [0.1.5] 续 · 2026-12-13（国标文本核查：`gb_lookup` / `drawing_check`，零第三方依赖）
 
 新增两个只吃字符串的 op，落在 `gb_check.py`（纯 `re`，不 import `sw_com`）：

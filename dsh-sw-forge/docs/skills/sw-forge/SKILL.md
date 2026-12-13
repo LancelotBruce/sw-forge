@@ -196,6 +196,9 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - **px 侧 stdout 只许 JSON**。写调试用 `print(..., file=sys.stderr)`，往 stdout 打东西会被当成回包噪声。
 - **`view` 出的是看板图**，BMP 视觉模型不收，走 PNG/JPG。
 - **视角名只是候选**（2026-12-13 实测，环状件）：`*Top` 出来可能是“看脸”方向且上下颠倒，`*Front` 才是俯视，`*Isometric` 可能与 bbox 不自洽。拿到图用 bbox 主轴核对朝向，别把标签当结论。
+- **`cut` 的盲切默认是双向的**（`FeatureCut4` 用 `Sd=False`、`D1=D2=depth`）。要单向开孔，`build` 的 `cut` 步加 **`one_way:true`**，并且**方向还得自己给**——cut 的默认方向与拉伸相反，同一张前视草图拉伸走 +Z、盲切走 −Z，要朝 +Z 就得 `reverse:true`。2026-12-13 三通管实测：不加 reverse 只切掉对面壁 8 260 mm³，体积从 77 186 掉到 153 851。
+- **`feat_pick` 支持多面**：`faces:[{point_mm,normal}, ...]` 一次选中多张面（抽壳/拔模用）。单面调用（`point_mm`/`normal`）照旧。`feat_shell` 回包 ok 恒真、不校验，判成功要去 `inspect` 看树里有没有 `Shell` 特征。
+- **`open` 默认可写**（2026-12-13 起 `readOnly` 默认 false）。要只读请显式 `readOnly:true`；老行为会让「另存→close→open」拿回只读文档，后续 build/save 静默失败。
 
 ## 只有 HTTP 时怎么跑
 

@@ -135,7 +135,10 @@ def open(args):
         raise sw_com.SwError("BAD_REQUEST：只支持 .sldprt / .sldasm / .slddrw，收到 %s" % ext)
 
     sw = _sw(args)
-    readonly = bool(sw_com.arg(args, "readOnly", True))
+    # 2026-12-13 改默认：原来是 readOnly=True，导致"另存完 → close → open"拿回
+    # 只读文档，后续 build/save 全静默失败（三通管那次就撞上了）。改默认可写，
+    # 真要只读请显式传 readOnly=true。
+    readonly = bool(sw_com.arg(args, "readOnly", False))
     lightweight = bool(args.get("lightweight", False))
     # swOpenDocOptions_Silent=1, _ReadOnly=2, _LoadLightweight=32
     options = 1 | (2 if readonly else 0)
@@ -1014,8 +1017,11 @@ def capture(args):
 
     width = _as_int(args, "width", 2400)
     height = _as_int(args, "height", 1000)
-    out_w = _as_int(args, "out_width", 2200)
-    out_h = _as_int(args, "out_height", 760)
+    # 2026-12-13 改默认：out_* 不传就跟 width/height 一致。
+    # 原来写死 2200x760，只要传了 width/height 就会得到一张四周大留白的画布
+    # （三通管那张 2200x760，主体只占 (639,273)-(1167,705)）。
+    out_w = _as_int(args, "out_width", width)
+    out_h = _as_int(args, "out_height", height)
     zoom_out = _as_int(args, "zoom_out", 2)
     margin_rounds = _as_int(args, "margin_rounds", 4)
     crop = bool(args.get("crop", True))

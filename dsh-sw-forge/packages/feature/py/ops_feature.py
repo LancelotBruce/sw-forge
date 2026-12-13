@@ -351,6 +351,34 @@ def feat_pick(args):
     doc = _target_doc(_sw(args), args)
     _clear_selection(doc)
 
+    # 多面选择（2026-12-13 新增）：faces=[{point_mm,normal}, ...]。
+    # 第一张不追加、其余 append，最后一次性交给抽壳/拔模这类"要移除多个面"的特征。
+    # 旧的单面调用（point_mm / normal）行为完全不变。
+    many = args.get("faces")
+    if isinstance(many, list) and many:
+        picked = []
+        for idx, spec in enumerate(many, start=1):
+            if not isinstance(spec, dict):
+                raise sw_com.SwError("BAD_REQUEST：faces 每一项必须是 {point_mm,normal}")
+            info, err = _find_face(doc, spec.get("point_mm"), spec.get("normal"))
+            if err:
+                raise sw_com.SwError(err)
+            face = info["face"] if isinstance(info, dict) else info
+            if not _select_face(face, append=(idx > 1)):
+                raise sw_com.SwError("SELECT_FAILED：第 %d 张面选不中" % idx)
+            picked.append({
+                "center_mm": info.get("center_mm") if isinstance(info, dict) else None,
+                "area_mm2": info.get("area_mm2") if isinstance(info, dict) else None,
+                "normal": info.get("normal") if isinstance(info, dict) else None,
+            })
+        return {
+            "ok": True,
+            "op": "pick_faces",
+            "selected": len(picked),
+            "faces": picked,
+            "message": "已选中 %d 张面" % len(picked),
+        }
+
     point_mm = args.get("point_mm")
     normal = args.get("normal")
     origin_mm = args.get("origin_mm")
