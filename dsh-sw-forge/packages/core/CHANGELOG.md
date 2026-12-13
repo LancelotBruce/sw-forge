@@ -12,7 +12,22 @@
 >
 > **计数口径（2026-12-11 发布 0.1.5 时）**：本包注册 **26 个工具**；桥合并五包共 **54 个 op**（含 `journal` / `journal_mark`），对外注册工具 **53 个**（`mesh_to_surface` 封存未注册）。下文 0.1.3 段里的"36 op / 35 工具 / core 12"是当时的快照，已作废。
 >
-> **当前口径（2026-12-13 代码实读）**：本包 **32 个工具**、桥合并五包 **72 个 op**、对外注册工具 **61 个**（core 32 / feature 15 / surface 6 / mesh 3 / param 5）。61 与 72 差 11 = `mesh_to_surface` 封存 + 只有 op 的 `sketch_mirror`/`feat_mirror` + 只有 op 的 `material`/`materials`/`capture`/`ref_geometry`/`sketch_lengths`/`drawing_pick`/`drawing_dimension`/`drawing_dimensions`。**上面那行 12-11 的数字只作历史，别再引用。**
+> **当前口径（2026-12-13 代码实读）**：本包 **32 个工具**、桥合并五包 **74 个 op**、对外注册工具 **61 个**（core 32 / feature 15 / surface 6 / mesh 3 / param 5）。61 与 74 差 13 = `mesh_to_surface` 封存 + 只有 op 的 `sketch_mirror`/`feat_mirror` + 只有 op 的 `material`/`materials`/`capture`/`ref_geometry`/`sketch_lengths`/`drawing_pick`/`drawing_dimension`/`drawing_dimensions`/`gb_lookup`/`drawing_check`。**上面那行 12-11 的数字只作历史，别再引用。**
+
+---
+
+## [0.1.5] 续 · 2026-12-13（国标文本核查：`gb_lookup` / `drawing_check`，零第三方依赖）
+
+新增两个只吃字符串的 op，落在 `gb_check.py`（纯 `re`，不 import `sw_com`）：
+
+- `gb_lookup`：GB/T 1800.2-2020 极限偏差（孔 H6~H11 / JS6~JS11，轴 h5~h11、js5~js11、f7/f8、g6、k5/k6/k7、m6/n6，≤315 mm）+ GB/T 1095-2003 键槽剖面（b/h/t1/t2）。
+- `drawing_check`：9 条文字层规则——内联公差值不符、已换版标准号/旧镀覆代号、孔与螺纹公差混写、小数当数量、螺纹漏公差带、硬度写法、材料牌号与铸件工艺矛盾、基准与剖切字母重名、键槽尺寸不合表。
+
+**为什么只做文字层，不做几何审图**：拿本机三张 SW 导出 PDF（六角扳手 A4 / g18 / g29）实测，几何规则在 SW 产物上判不准——`white_masks` 全为 0（SW 不画白底遮罩，压线只能硬判，g18 一张吐 7 条）、`thick_lines` 全为 0（线宽分层整套失效）、`roughness_symbols_detected` 全为 0（45° V 形靠几何找，SW 的符号对象认不出），`OUT_OF_BORDER` 在标题栏分格上每张假报 24–25 条。硬接只会把真问题淹掉。
+
+**验证（离线 34 项全 PASS）**：查表数值独立核对 13 组（18H11=+0.110/0、25js6=±0.0065、25k6=+0.015/+0.002、25n6=+0.028/+0.015、25f7=-0.020/-0.041、25g6=-0.007/-0.020、25H7=+0.021/0、30H8=+0.033/0、31H8=+0.039/0、10f7=-0.013/-0.028、12k6=+0.012/+0.001、50JS9=±0.031）；键槽 4 组；14 条规则正反样本；4 条组合规则；三张真实图纸文字层 **ERROR 0**（56/70/55 条文本）；`ops_gb.py` 按 bridge 的 `load_ops` 方式装载并直调两个 op 通过。
+
+来源：规则与表移植自 `zxc252257911-ui/gb-drawing-kit`（MIT），数值与本仓实现逐条交叉核对；本地副本只读留档在 `D:\DSH-MODELING\assets\plans\gb-drawing-kit`（不进 git）。
 
 ---
 

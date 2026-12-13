@@ -1,0 +1,127 @@
+# -*- coding: utf-8 -*-
+"""
+国标查表与标注文本核查：两个**不碰 SolidWorks** 的纯计算 op。
+
+  gb_lookup      查 GB/T 1800.2-2020 极限偏差、GB/T 1095-2003 键槽剖面
+  drawing_check  对一批标注文本做国标核查，返回 ERROR/WARN/INFO 清单
+
+为什么单独一个文件：其余 ops_*.py 都要 `import sw_com`（连带 pywin32 与 COM），
+这两个 op 只吃字符串和数字，放在一起会被 SW 依赖拖住——离线就能跑、坏了也不拖桥。
+
+规则实现与表的出处见同目录 gb_check.py 的头注释（移植自 gb-drawing-kit，MIT）。
+"""
+
+import os
+import sys
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+import gb_check  # noqa: E402  （必须在 sys.path 补齐之后）
+
+OPS = {}
+
+
+def op(func):
+    """注册装饰器（与 ops_drawing / ops_doc 同款）。"""
+    OPS[func.__name__] = func
+    return func
+
+
+def _as_list(value):
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple, set)):
+        return list(value)
+    return [value]
+
+
+def _as_keyway_list(value):
+    """keyway 允许传单个 dict 或 dict 列表；字段名兼容 d/dMm、t1/t1Mm。"""
+    items = _as_list(value)
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        row = {}
+        for key in ("d", "b", "t1", "h"):
+            raw = item.get(key, item.get(key + "Mm"))
+            if raw not in (None, ""):
+                try:
+                    row[key] = float(raw)
+                except (TypeError, ValueError):
+                    pass
+        if "d" in row:
+            out.append(row)
+    return out
+
+
+@op
+def gb_lookup(args):
+    """查国标表（纯查表，零第三方依赖，不碰 SolidWorks）。
+
+    args:
+      zone + d      查公差带极限偏差，如 zone="H11"、d=18  -> Φ18H11
+      keywayD       查平键键槽剖面，如 keywayD=25        -> b/t1/t2/h
+      两个都给就都查。查不到的组合返回 ok=false + 说明，不猜。
+    """
+    zone = str(args.get("zone") or "").strip()
+    keyway_d = args.get("keywayD", args.get("keyway_d"))
+    result = {}
+
+    if zone:
+        if args.get("d") in (None, ""):
+            return {"ok": False, "code": "BAD_REQUEST",
+                    "message": "查公差带必须同时给 d（公称尺寸 mm）"}
+        try:
+            result["iso_tol"] = gb_check.lookup_iso_tol(zone, float(args["d"]))
+        except ValueError as exc:
+            return {"ok": False, "code": "NOT_IN_TABLE", "message": str(exc)}
+
+    if keyway_d not in (None, ""):
+        try:
+            result["keyway"] = gb_check.lookup_keyway(float(keyway_d))
+        except ValueError as exc:
+            return {"ok": False, "code": "NOT_IN_TABLE", "message": str(exc)}
+
+    if not result:
+        return {"ok": False, "code": "BAD_REQUEST",
+                "message": "至少给 zone+d 或 keywayD 之一"}
+    result["ok"] = True
+    return result
+
+
+@op
+def drawing_check(args):
+    """国标标注文本核查（纯文本，不碰 SolidWorks）。
+
+    args:
+      texts     标注文本数组，一条一个标注（如 "Φ18H11(+0.110/0)"、"M10-6H"）。
+      material  标题栏材料牌号（如 "45钢" / "HT200"），用于查材料与工艺矛盾。
+      keyway    键槽实测/标注值：[{d,b,t1,h}]，与 GB/T 1095-2003 对照。
+      sections  剖视字母（["A—A"] 或 ["A","B"]）。
+      datums    图面基准字母（["A","B"]），与剖视字母重名则报。
+
+    只判"不看几何也能判死"的国标错误；文字压线/线宽/粗糙度符号朝向一律不判
+    （那些在 SolidWorks 导出的 PDF 上做不准，实测误报率极高）。
+    """
+    texts = [str(t) for t in _as_list(args.get("texts", args.get("text"))) if str(t).strip()]
+    if not texts and args.get("keyway") is None:
+        return {"ok": False, "code": "BAD_REQUEST",
+                "message": "至少要给 texts（标注文本数组）或 keyway"}
+
+    report = gb_check.check_texts(
+        texts=texts,
+        material=args.get("material"),
+        keyways=_as_keyway_list(args.get("keyway", args.get("keyways"))),
+        sections=_as_list(args.get("sections")),
+        datums=_as_list(args.get("datums")),
+    )
+    report["ok"] = True
+    report["checked"] = {
+        "texts": len(texts),
+        "material": args.get("material") or None,
+        "keyway": len(_as_keyway_list(args.get("keyway", args.get("keyways")))),
+    }
+    return report
