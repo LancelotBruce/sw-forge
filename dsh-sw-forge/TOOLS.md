@@ -1,12 +1,16 @@
 # 工具一览与未竟目标
 
-2026-12-13 · dsh-sw-forge 五包 **55 个注册工具**（core 26 / feature 15 / surface 6 / mesh 3 / param 5）· 真机 SW2024 验收结论 · 19 条金样本全 PASS
+2026-12-13 · dsh-sw-forge 五包 **61 个注册工具**（core 32 / feature 15 / surface 6 / mesh 3 / param 5）· 真机 SW2024 验收结论 · 27 条金样本全 PASS
 
 > **本版口径（2026-12-13 续，并入 v0.1.5）**：新增 `sw_feat_project_curve`（两草图求交 / 草图投到面）与 `sw_feat_split_line`（草图轮廓投到面切面）。两草图求交已实测（`曲线1`/`RefCurve`）；分割线实测箱体顶面 6→7 面、体积 160000 mm³ 不变（`分割线1`/`PLine`）。草图到面模式的几何正确性未核。
+>
+> **薄壁拉伸（2026-12-13）**：`sw_forge_build` 的 `extrude` 步新增 `thin` / `thickness` / `thickness2` / `thin_type`（`one_direction` 单向 / `opposite` 反向 / `mid_plane` 中面 / `two_direction` 双向） / `cap_ends`。60×40 板深 20 壁厚 2 实测：8320 / 7680 / 8000 /（双向 2+1）12240 mm³，误差 0.000；`G27` 四档合计 36240 mm³ 入基线。薄壁切除未做。
+> core 包工具数 26 → 32：`sw_doc_get_props` / `sw_doc_set_props` / `sw_dwg_bom` / `sw_dwg_read_bom` / `sw_dwg_sheet` / `sw_dwg_detail_view` 六个是 12-13 新增，旧文里的 55 已作废。
 
 > **本版口径（2026-12-11，v0.1.5）**：新增 `dfm_review` / `dfm_profiles`（工艺自检，内置 4 档）、`hole_std` / `hole_table`（参数化标准孔，替代 HoleWizard5；`autoDimension` 默认开、GB/T 70.3 锥沉孔 `countersink`）、`thread` / `thread_table`（实体内外螺纹）、`sw_dwg_title` / `sw_dwg_annotate` / `sw_dwg_section` / `sw_dwg_export`（工程图标题栏/尺寸导入/剖视/DXF·DWG 导出）；`assembly` 的 mate 支持实体面。
-> 金样本 `tests/golden` 19 条全 PASS（209.2 s）；`baseline.json` 录 19 条（G01–G19 齐全，G17 装配于 12-11 补齐），不再有"PASS 但没基线"的缺口。
-> 桥 op **58 个**（装机 = 仓库），55 与 58 差 3：封存未注册的 `mesh_to_surface`，以及只有 op、没注册 JS 工具的 `sketch_mirror` / `feat_mirror`。
+> 金样本 `tests/golden` **27 条**（G01–G27，含 G27 薄壁四档）；`baseline.json` 27 条齐全，不再有"PASS 但没基线"的缺口。最近一次全量连跑是 12-11 的 19/19（209.2 s），G20–G27 为逐例/分组入的基线。
+> **材料与截图（2026-12-13 续）**：新增 5 个只走 Python 桥、未注册 JS 工具的 op——`material`（指派材料）、`materials`（材料库诊断/近似名）、`capture`（宽幅单视角截图）、`ref_geometry`（参考几何显示开关）、`sketch_lengths`（草图段长求和，API 米 → ×1000 mm）。
+> 桥 op **69 个**（装机 = 仓库），61 与 69 差 8：封存未注册的 `mesh_to_surface`、只有 op 没注册 JS 工具的 `sketch_mirror` / `feat_mirror`，加上上述 5 个。
 
 > **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
 > `param_set` 回包带上包围盒前后值；`feat_pick` 回包带上每条边的中点与长度；`dimension` 支持 `sketch` 指定草图；
@@ -29,7 +33,7 @@
 | `sw_forge_status` | 查桥、查 SW、查当前文档；带已开文档清单与 SW 占用内存 |
 | `sw_forge_new` | 新建零件/装配/工程图（带文档预算守卫） |
 | `sw_forge_open` | 打开已有文件，默认只读；打开后显式激活文档（`activated` 字段） |
-| `sw_forge_build` | 多步建模：`sketch` / `extrude` / `cut` / **`revolve` / `loft` / `sweep`**，一次调用按顺序跑；失败自动回滚。`revolve` 绕中心线出**实体**（此前只有曲面包的 revolve、只出曲面），2026-12-10 圆柱验收误差 0.0000% | 扫掠路径可为草图，也可为曲线特征（螺旋线）：内部按 `SKETCH`→`REFERENCECURVES` 兜底，回包带 `pathKind`。<br>**基准面 sketch 坐标对照（2026-12-11 实机 bbox 实测，非推导）**：<br>　front（z=0）：3D `[x,y,0]` → 本地 `(x,y)`；2D `[u,v]` → 模型落点 `(u,v,0)`（实测 20×40 矩形 → bbox 20×40×10）。<br>　top（y=0）：3D `[x,0,z]` → 本地 `(x,−z)`；2D `[u,v]` → 模型落点 `(u,0,+v)`（实测 20×40 → bbox 20×10×40）。<br>　right（x=0）：3D `[0,y,z]` → 本地 `(−z,y)`；2D `[u,v]` → 模型落点 `(0,u,+v)`（实测 u30/v50 → bbox 10×30×50）。<br>**新增两道纯计算校验**（命中 front/top/right 关键字才启用，基准面1/螺旋线轮廓面等自定义面跳过）：3D 点法向轴≠0 → `POINT_OFF_PLANE`（附平面名与正确写法），投影后零长边/零半径/闭合多段线点数<3 或共线 → `DEGENERATE_PROFILE`（附投影 2D 点）；开放多段线（`closed:false`）是合法图元，扫掠路径/构造线用它，只在零长时拦。校验前移到 `InsertSketch` 之前，报错时 SW 不残留草图模式与半成品草图。
+| `sw_forge_build` | 多步建模：`sketch` / `extrude`（含 `thin` 薄壁） / `cut` / **`revolve` / `loft` / `sweep`**，一次调用按顺序跑；失败自动回滚。`revolve` 绕中心线出**实体**（此前只有曲面包的 revolve、只出曲面），2026-12-10 圆柱验收误差 0.0000% | 扫掠路径可为草图，也可为曲线特征（螺旋线）：内部按 `SKETCH`→`REFERENCECURVES` 兜底，回包带 `pathKind`。<br>**基准面 sketch 坐标对照（2026-12-11 实机 bbox 实测，非推导）**：<br>　front（z=0）：3D `[x,y,0]` → 本地 `(x,y)`；2D `[u,v]` → 模型落点 `(u,v,0)`（实测 20×40 矩形 → bbox 20×40×10）。<br>　top（y=0）：3D `[x,0,z]` → 本地 `(x,−z)`；2D `[u,v]` → 模型落点 `(u,0,+v)`（实测 20×40 → bbox 20×10×40）。<br>　right（x=0）：3D `[0,y,z]` → 本地 `(−z,y)`；2D `[u,v]` → 模型落点 `(0,u,+v)`（实测 u30/v50 → bbox 10×30×50）。<br>**新增两道纯计算校验**（命中 front/top/right 关键字才启用，基准面1/螺旋线轮廓面等自定义面跳过）：3D 点法向轴≠0 → `POINT_OFF_PLANE`（附平面名与正确写法），投影后零长边/零半径/闭合多段线点数<3 或共线 → `DEGENERATE_PROFILE`（附投影 2D 点）；开放多段线（`closed:false`）是合法图元，扫掠路径/构造线用它，只在零长时拦。校验前移到 `InsertSketch` 之前，报错时 SW 不残留草图模式与半成品草图。
 | `sw_forge_mass_properties` | 体积、面积、质量、重心、包围盒（尺寸+min/max 范围）、特征树、拓扑/回转体自检（面型分布、柱锥轴共线、内环/环面计数；无视觉通道也能识别"弯钩被做成轴对称回转体"）。**2026-12-12 新增 `geometry_diag`，待实机验收**。**2026-12-11 会话内复测正常**：`features=true` 一次回出 `100000 mm³ / 16000 mm² / 0.1 kg / bbox 100×50×20 / min=[0,0,0] max=[100,50,20] / 重心 [50,25,10]` + 20 项特征；同轮 `sw_forge_build` 也直接回出体积/面积/质量/bbox。（此前 12-10 的"只回特征树/标题"回退本轮未复现，仍标待查） |
 | `sw_forge_sketch_face` | 在实体面上建草图（配合 `build` 的 `cut` 开侧壁孔）；已注册，只差一次会话内验收 |
 | `sw_forge_ref_plane` | **基准面**（内部 op plane），两种模式：① **偏移**——在 front/top/right 上偏移一个平行新面，`distance_mm` 非 0、`flip` 反向（实测 front +50 mm → 基准面1，loft 第二轮廓的唯一出路）；② **垂直曲线**——给 `curve` + `point`（曲线上的点 mm），过该点且垂直于曲线，**弹簧/螺纹的轮廓面靠它**。实测：Φ20/螺距 10/5 圈螺旋线起点 (10,0,0) → 基准面1，其上 Φ3 轮廓扫出 **V=2248.45**（理论 2248.61，比值 0.9999），法向与起点切向夹角 0.000°。要点：`InsertRefPlane` 的引用靠 `SelectByID2` 的 **mark=0/1** 分约束槽，全用默认 0 会一律返回 None |
@@ -114,7 +118,7 @@
 
 ## 验收状态
 
-- **55 个注册**：`feat_edit` 受限（后期绑定 COM 下写入不持久）；`mesh_to_surface` 封存未注册、`sketch_mirror`/`feat_mirror` 只有 op 没有 JS 工具（故 55 与桥 58 个 op 差 3）。质量属性在 G01–G19 全量回归中稳定回读。
+- **61 个注册**：`feat_edit` 受限（后期绑定 COM 下写入不持久）；`mesh_to_surface` 封存未注册、`sketch_mirror`/`feat_mirror` 只有 op 没有 JS 工具（故 55 与桥 58 个 op 差 3）。质量属性在 G01–G19 全量回归中稳定回读。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸
 - 仪表盒底壳验收 **6/6 全过**（2026-12-10 第二轮）：`草图1`(120×80) + `草图2`(130×90) 各标尺寸，加方程 `"D1@草图2" = "D1@草图1" + 10`，改 `D1@草图1` 120→140 后法兰自动跟到 150，bbox **150×90×45**、体积 108,509.8 mm³、特征树 33 项、重建零错误。交付件 `assets\gear\仪表盒底壳-参数化150.SLDPRT`
@@ -151,4 +155,5 @@
 12. ~~**G17 落基线 + 重启核 52**~~——工程图工具随 0.1.5 同步，JS 侧已于 12-11 重启 dsh-tailcat-host 生效（现 53 工具）；**核对时发现 baseline 实际只有 18 条、G17 漏录**（它 PASS 靠的是代码里的硬断言，spec 只作记录），12-11 已补录，现 19 条齐全。
 13. ~~**元信息口径**~~——`TOOLS.md` / 根 README / 五包 README / core CHANGELOG 的 42→52 已于 `8916b0d` 对齐
 13. ~~**未发布改动仍堆着**~~——✅ 2026-12-11 已收口：五包统一 `0.1.5`、各包 CHANGELOG 未发布段全部归并、`pnpm-lock.yaml` 已重算（内部 peer 改 `workspace:*`）、装机副本已 sync；tag `v0.1.5` 与 push 见发布记录。
+
 

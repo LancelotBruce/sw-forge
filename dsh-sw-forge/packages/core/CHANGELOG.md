@@ -52,6 +52,57 @@
 
 ---
 
+## [0.1.5] 续 · 2026-12-13（材料指派/诊断、宽幅截图、参考几何开关、草图段长）
+
+五个新 op 只挂在 Python 桥侧，未注册 JS 工具（注册工具仍 61 个，桥 op 64 → 69）：
+
+- **`material`**：`IPartDoc.SetMaterialPropertyName2` 指派材料。全路径库名未命中时
+  自动改用 basename 再试一次；仍未生效时回包带 `nameInDb` 与 `suggestions`
+  （`suggest_material_names`：子串优先 → `difflib` 相似度 → 牌号数字兜底，
+  故中文「45钢」能对上库里的 `AISI 1045`）。SW2024 类型库已无
+  `LoadMaterialDatabase`，外部 `.sldmat` 只能放进材料目录后重启 SW。
+- **`materials`**：诊断。读当前材料 + 解析 `.sldmat` 材料名（`<material name>` 与
+  子元素 `<name>` 两种写法都收，UTF-8/UTF-16 由 ET 按 BOM 识别），按 `requested`
+  给近似候选；默认只回前 30 条（`list_all=true` 全量）。
+- **`capture`**：单视角宽幅截图，输出比例可自定义（长件不再被固定 4:3 格子裁掉右端）。
+  `ViewZoomtofit2` → 固定退 `zoom_out` 档 → 量到贴边再自动补退（`margin_rounds`），
+  返回 `clipped` / `box` / `zoomRounds` 供调用方判断是否还要再退。`crop` 按轮廓裁剪，
+  `hide_refs` 用全局显示开关临时隐藏参考几何并在 `finally` 还原。
+- **`ref_geometry`**：读/写全局显示开关 `axes=4 / planes=5 / origins=6 / temp_axes=7 /
+  curves=195 / sketches=196`（`swUserPreferenceToggle_e`，SW2024 tlb 实测），
+  `action=status|hide|show|set`；异常中断后可手动恢复显示。
+- **`sketch_lengths`**：枚举顶层 2D/3D 草图，逐段 `GetLength` 求和。**API 单位是米，
+  对外统一 ×1000 出 mm**；扫描路径的展开长度可与体积/截面积反推值互核。
+
+已知边界：SW2024 tlb 已无 `EditHide` / `EditShow`，按名隐藏单个参考面没有自动化接口；
+`capture` 只能走全局开关，仍入镜的边线属文档级显示，需在特征树手动隐藏（回包 `notes` 里会说明）。
+
+---
+
+## [0.1.5] 续 · 2026-12-13（薄壁拉伸 `extrude{thin}`，G27 落地）
+
+薄壁四档一次打通，`sw_forge_build` 的 `extrude` 步新增 `thin` / `thickness` /
+`thickness2` / `thin_type` / `cap_ends` 五个键（不新增工具，core 仍 32 个注册工具）：
+
+- **新增 `sw_com.extrude_thin()`**：先 `FeatureExtrusionThin2`（30 参，`Sd` 起手、
+  `Thk1/Thk2` 在第 19/20 位、`T0/StartOffset/FlipStartOffset` 收尾）出一件单向薄壁，
+  再走 `GetDefinition → ThinWallType / SetWallThickness → ModifyDefinition` 把类型
+  一次改到位；最后回读 `ThinWallType` 与两个壁厚，没落地就抛 `THIN_APPLY_FAILED`，
+  不把单向件当双向件交出去。
+- **四档枚举对号（60×40 板、深 20、壁厚 2，双向 2+1）**：单向 `8320`（外形 64×44）、
+  反向 `7680`（60×40）、中面 `8000`（62×42）、双向 `12240`（64×44），实测四例
+  `Δ=0.000`；`build_thin_check.py` 4/4 对号。
+- **根因不是 `ThinWallType`，是空 `Component` 参数**：`AccessSelections` 与
+  `IFeature::ModifyDefinition` 的第三参必须给 `VARIANT(VT_DISPATCH, None)`
+  （`sw_com.empty_dispatch()`）；传 Python `None` 一律 `DISP_E_TYPEMISMATCH
+  (-2147352571)`，此前"四档全失败"就是被这一步卡住，`ThinWallType` 赋值本身一直是成功的。
+- **`SetWallThickness(False, 0)` 是空操作**（0 = 不改），非双向档的 `Thk2` 回读会是
+  默认 1.0，属正常，校验只在真给了两侧厚度时才比 `Thk2`。
+- **金样本 +1**：`G27_thin_wall_types`（四块互不相交、合计 `36240 mm³`，
+  bbox `304×44×20`），基线 `Δ=+0.0000%`；基线表 26 → 27 例。
+
+---
+
 ## [0.1.5] 续 · 2026-12-13（多图纸 `sw_dwg_sheet` / 局部放大 `sw_dwg_detail_view` / BOM 跨图纸）
 
 工程图底座一次补齐（core 包 45 → 47 个工具）：

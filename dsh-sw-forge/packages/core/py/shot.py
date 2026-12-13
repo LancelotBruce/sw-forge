@@ -431,6 +431,118 @@ def _framed_capture(doc, view: str, raw_path: str, w: int, h: int, notes: list):
     return fill, box
 
 
+def capture_single(doc, view: str, out_path: str, app=None,
+                   width: int = 2400, height: int = 1000,
+                   out_width: int = 2200, out_height: int = 760,
+                   zoom_out: int = 0, margin_rounds: int = 4,
+                   crop: bool = True, hide_refs: bool = True,
+                   ref_kinds=("planes", "sketches", "origins", "axes"),
+                   notes: list | None = None) -> dict:
+    """单视角宽幅截图：切视角 → ZoomToFit → 固定退档 + 贴边自动退档 → 存图。
+
+    与 ``look()`` 看板的区别：
+      · 输出比例可按零件长宽比自定义（长件不再被固定 4:3 格子裁掉右端）；
+      · 基准面/草图/原点/轴用**全局显示开关**临时隐藏（不依赖选择集和焦点，
+        比 SelectByID2+EditHide 稳），finally 里按原值还原；
+      · 返回 ``clipped``（退到上限仍贴边）和 ``box``，调用方可据此再加大 zoom_out。
+
+    ``zoom_out`` 是 ZoomToFit 之后固定再退的档数（长件留边用）；``margin_rounds``
+    是量到贴边时最多自动补退几档。crop=True 时按轮廓裁剪并等比放进 out 画布，
+    False 时整帧转 PNG（保留 SW 背景）。
+    """
+    notes = notes if notes is not None else []
+    Image, _, _ = _pil()
+
+    old_refs = {}
+    ref_changed = []
+    if hide_refs and app is not None:
+        try:
+            old_refs = sw_com.set_ref_geometry(app, {k: False for k in ref_kinds})
+            ref_changed = [k for k, st in old_refs.items()
+                            if st.get("before") != st.get("after")]
+            if not ref_changed:
+                # 全局开关本就为关却仍有基准面/原点入镜：多为文档级显示状态或
+                # 参考面默认边线。SW2024 类型库已无 EditHide/EditShow，无法按名
+                # 隐藏单个参考面，只能在特征树手动隐藏（或接受其为参考几何）。
+                notes.append(
+                    "参考几何全局开关本就为关；若仍有基准面/原点边线入镜，"
+                    "属文档级显示或默认边线，SW2024 无 EditHide 自动化接口，"
+                    "需在特征树手动隐藏"
+                )
+        except Exception as exc:  # noqa: BLE001
+            notes.append("隐藏参考几何失败:%s" % exc)
+
+    raw = os.path.splitext(out_path)[0] + ".bmp"
+    box = None
+    clipped = False
+    rounds = 0
+    try:
+        _switch_view(doc, view, notes)
+        try:
+            sw_com._value(doc, "ViewZoomtofit2")
+            time.sleep(ZOOM_SETTLE_SEC)
+        except Exception as exc:  # noqa: BLE001
+            notes.append("%s zoomfit失败:%s" % (view, type(exc).__name__))
+
+        for _ in range(max(0, int(zoom_out))):
+            try:
+                sw_com._value(doc, "ViewZoomout")
+                time.sleep(ZOOM_SETTLE_SEC)
+                rounds += 1
+            except Exception as exc:  # noqa: BLE001
+                notes.append("zoomout失败:%s" % type(exc).__name__)
+                break
+
+        box = _measure(doc, raw, width, height, notes)
+
+        for _ in range(max(0, int(margin_rounds))):
+            if box is not None and not _touches_edge(box, width, height):
+                break
+            try:
+                sw_com._value(doc, "ViewZoomout")
+                time.sleep(ZOOM_SETTLE_SEC)
+                rounds += 1
+            except Exception as exc:  # noqa: BLE001
+                notes.append("zoomout失败:%s" % type(exc).__name__)
+                break
+            box = _measure(doc, raw, width, height, notes)
+
+        if box is not None and _touches_edge(box, width, height):
+            clipped = True
+            notes.append("零件仍贴边，可能被裁切；建议加大 zoom_out 或输出更宽的比例")
+
+        os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+        if crop and box:
+            _cell_image(raw, box, out_width, out_height, out_path)
+        else:
+            Image.open(raw).convert("RGB").save(out_path, "PNG")
+    finally:
+        if old_refs and app is not None:
+            try:
+                sw_com.restore_ref_geometry(app, old_refs)
+                sw_com._value(doc, "GraphicsRedraw2")
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            if os.path.exists(raw):
+                os.remove(raw)
+        except OSError:
+            pass
+
+    return {
+        "path": out_path,
+        "width": out_width,
+        "height": out_height,
+        "box": list(box) if box else None,
+        "clipped": clipped,
+        "zoomRounds": rounds,
+        "refChanged": ref_changed,
+        "refToggles": old_refs,
+        "bytes": os.path.getsize(out_path) if os.path.exists(out_path) else 0,
+        "notes": notes,
+    }
+
+
 def _cell_image(raw_path: str, box, cell_w: int, cell_h: int, out_path: str):
     """按轮廓裁掉背景，等比缩放进格子、居中摆放。
 

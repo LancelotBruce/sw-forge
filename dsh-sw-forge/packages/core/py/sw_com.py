@@ -17,13 +17,16 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import math
 import os
+import re
 import sys
 import threading
 import time
 import uuid
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -298,28 +301,193 @@ def read_material(doc) -> dict[str, Any]:
     }
 
 
+def parse_material_names(path: str) -> list[str]:
+    """解析 .sldmat 里的材料名（UTF-8/UTF-16 都能吃，ET 按 BOM/声明识别）。
+
+    SW 材料库是 XML：材料条目通常是 ``<material name="...">``，个别版本把名字
+    放在子元素 ``<name>``。两种都收，去重保序。
+    """
+    with open(path, "rb") as fh:
+        data = fh.read()
+    root = ET.fromstring(data)
+    names: list[str] = []
+    seen: set[str] = set()
+    for mat in root.iter("material"):
+        nm = (mat.get("name") or "").strip()
+        if not nm:
+            child = mat.find("name")
+            if child is not None and child.text:
+                nm = child.text.strip()
+        if nm and nm not in seen:
+            seen.add(nm)
+            names.append(nm)
+    return names
+
+
+def suggest_material_names(requested: str, names: list[str], limit: int = 8) -> list[dict]:
+    """材料名模糊匹配：子串包含优先，其次 difflib 相似度，再补牌号数字命中。
+
+    中文牌号（45钢）和库内英文名（AISI 1045）字面相似度低，但数字 token 相同，
+    所以额外用 ``\\d+`` 命中兜底，给出"牌号数字相近"的候选。
+    """
+    q = (requested or "").strip().lower()
+    q_digits = set(re.findall(r"\d+", q))
+    scored: list[tuple[float, str, str]] = []
+    for n in names:
+        nl = n.lower()
+        score = 0.0
+        reason = ""
+        if q and q in nl:
+            score = 0.9 + 0.1 * (len(q) / max(1, len(nl)))
+            reason = "名称包含"
+        else:
+            ratio = difflib.SequenceMatcher(None, q, nl).ratio()
+            if ratio < 0.5 and q_digits:
+                n_digits = set(re.findall(r"\d+", nl))
+                if q_digits & n_digits:
+                    ratio = max(ratio, 0.55)
+                    reason = "牌号数字相近"
+            if ratio >= 0.45:
+                score = ratio
+                reason = "名称相似"
+        if score > 0:
+            scored.append((score, n, reason))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [{"name": n, "score": round(s, 3), "reason": r}
+            for s, n, r in scored[:limit]]
+
+
 def set_material(doc, material: str, database: str = "") -> dict[str, Any]:
     if not material or not material.strip():
         raise SwError("material 不能为空")
     before = read_material(doc)
     config = before["config"] or "默认"
     db = database or DEFAULT_MATERIAL_DB
+    api_return = None
     try:
-        _value(doc, "SetMaterialPropertyName2", config, db, material)
+        api_return = _value(doc, "SetMaterialPropertyName2", config, db, material)
     except Exception as exc:  # noqa: BLE001
         raise SwError(
             f"写入材料失败：{type(exc).__name__}: {exc}；"
             f"参数=({config!r}, {db!r}, {material!r})"
         ) from exc
     after = read_material(doc)
-    return {
+    changed = after["material"] != before["material"]
+    result: dict[str, Any] = {
         "before": before["material"],
         "after": after["material"],
+        "materialIdBefore": before.get("materialId", ""),
+        "materialIdAfter": after.get("materialId", ""),
         "requested": material,
         "database": db,
         "config": config,
-        "changed": after["material"] != before["material"],
+        "apiReturn": api_return,
+        "changed": changed,
     }
+    # 静默失败（API 返回 False 或材料名没变）时，尽量给出可操作的诊断：
+    # 库文件能解析就列相近名；外部库没加载时说明 SW2024 无直接加载 API。
+    if not changed:
+        db_path = db if os.path.isfile(db) else ""
+        if db_path:
+            try:
+                names = parse_material_names(db_path)
+                result["dbMaterialCount"] = len(names)
+                result["nameInDb"] = material in names
+                result["suggestions"] = suggest_material_names(material, names)
+            except Exception as exc:  # noqa: BLE001
+                result["dbParseError"] = f"{type(exc).__name__}: {exc}"
+        result["hint"] = (
+            "SetMaterialPropertyName2 未生效。常见原因：①材料名与库内不完全一致"
+            "（全/半角、空格、牌号写法）；②外部 .sldmat 未加载——SW2024 没有可直接"
+            "加载外部材料库的 API，需把库放进材料目录后重启 SW，或在"
+            "「工具>选项>文件位置>材料数据库」添加后再指派。"
+        )
+    return result
+
+
+# swUserPreferenceToggle_e（SW2024 swconst.tlb 实测，2026-12-13）。
+# 全局显示开关：读旧值 → 改 → finally 还原，只影响显示、不碰模型几何。
+VIEW_PREF_TOGGLES = {
+    "axes": 4,
+    "planes": 5,
+    "origins": 6,
+    "temp_axes": 7,
+    "curves": 195,
+    "sketches": 196,
+}
+
+
+def view_display_toggle(app, key: str, value: bool | None = None) -> bool:
+    """读/写全局参考几何显示开关。value=None 只读；否则写入并回读。"""
+    if key not in VIEW_PREF_TOGGLES:
+        raise SwError(f"未知显示开关 {key!r}，可选：{sorted(VIEW_PREF_TOGGLES)}")
+    pref = VIEW_PREF_TOGGLES[key]
+    if value is None:
+        return bool(_value(app, "GetUserPreferenceToggle", pref))
+    _value(app, "SetUserPreferenceToggle", pref, bool(value))
+    return bool(_value(app, "GetUserPreferenceToggle", pref))
+
+
+def set_ref_geometry(app, hide: dict | None = None) -> dict[str, dict]:
+    """批量设置参考几何显隐。hide={key: True隐藏/False显示}，返回每键 before/after。"""
+    out: dict[str, dict] = {}
+    for key, want in (hide or {}).items():
+        if key not in VIEW_PREF_TOGGLES:
+            continue
+        before = view_display_toggle(app, key)
+        after = view_display_toggle(app, key, bool(want)) if want is not None else before
+        out[key] = {"before": before, "after": after}
+    return out
+
+
+def restore_ref_geometry(app, old: dict | None) -> None:
+    """按 set_ref_geometry 记录的 before 还原（异常吞掉，还原失败不应掩盖主流程）。"""
+    for key, st in (old or {}).items():
+        try:
+            view_display_toggle(app, key, bool(st.get("before")))
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def sketch_lengths(doc, only_name: str = "") -> list[dict]:
+    """枚举顶层草图（2D/3D），逐段求长度并求和（mm）。
+
+    扫描路径的展开长度可直接用它核对：``FeatureManager.GetFeatures(True)`` 取顶层
+    特征，草图特征 ``GetSpecificFeature2`` 得 ISketch，``GetSketchSegments`` 后
+    每段 ``GetLength``。only_name 非空时只返回同名草图。
+    """
+    fm = _value(doc, "FeatureManager")
+    feats = _value(fm, "GetFeatures", True) or []
+    out: list[dict] = []
+    for f in feats:
+        try:
+            fname = str(_value(f, "Name"))
+            ftype = str(_value(f, "GetTypeName2"))
+        except Exception:  # noqa: BLE001
+            continue
+        if ftype not in ("ProfileFeature", "3DProfileFeature"):
+            continue
+        if only_name and fname != only_name:
+            continue
+        seg_count = 0
+        total = 0.0
+        try:
+            sketch = _value(f, "GetSpecificFeature2")
+            segs = _value(sketch, "GetSketchSegments") or []
+            for seg in segs:
+                try:
+                    # SW API 长度单位是米，对外统一成 mm
+                    total += float(_value(seg, "GetLength")) * 1000.0
+                    seg_count += 1
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception as exc:  # noqa: BLE001
+            out.append({"name": fname, "type": ftype, "segments": 0,
+                        "length_mm": None, "error": f"{type(exc).__name__}: {exc}"})
+            continue
+        out.append({"name": fname, "type": ftype, "segments": seg_count,
+                    "length_mm": round(total, 4)})
+    return out
 
 
 def rebuild(doc) -> bool | None:
@@ -3332,6 +3500,168 @@ def extrude(
     }
 
 
+# 薄壁类型：IExtrudeFeatureData2.ThinWallType
+#   0 单向（壁厚在草图一侧，本机实测为向外扩）
+#   1 反向（壁厚翻到另一侧，向内缩）
+#   2 中面（总壁厚以草图线居中，均分两侧）
+#   3 双向（厚度1 朝前 + 厚度2 朝后，两段壁各按自己的厚度长）
+THIN_TYPES = {
+    "one_direction": 0,
+    "opposite": 1,
+    "mid_plane": 2,
+    "two_direction": 3,
+}
+
+
+def _thin_args(*, depth: float, thk1: float, thk2: float, reverse: bool,
+               merge: bool, cap_ends: bool, draft_deg: float) -> tuple:
+    """FeatureExtrusionThin2 的 30 个位置参数（顺序照 2026-12-13 TLB 转储）。"""
+    dchk1 = draft_deg != 0.0
+    return (
+        True, False, reverse,       # Sd, Flip, Dir（反向走 Dir，Flip 无效）
+        END_BLIND, END_BLIND,       # T1, T2
+        depth, 0.0,                 # D1, D2
+        dchk1, False, False, False,  # Dchk1, Dchk2, Ddir1, Ddir2
+        math.radians(draft_deg), 0.0,
+        False, False, False, False,  # OffsetReverse1/2, TranslateSurface1/2
+        merge,
+        thk1, thk2,                 # Thk1, Thk2
+        bool(cap_ends), False,      # EndThk（封端）, RevThinDir
+        False, False, 0.0,          # CapEnds? / AddBends / BendRad（钣金用，恒关）
+        True, True,                 # UseFeatScope, UseAutoSelect
+        0, 0.0, False,              # T0, StartOffset, FlipStartOffset
+    )
+
+
+def extrude_thin(
+    doc,
+    sketch_name: str = "",
+    depth_mm: float = 10.0,
+    thickness_mm: float = 2.0,
+    thickness2_mm: float = 0.0,
+    thin_type: str = "one_direction",
+    reverse: bool = False,
+    merge: bool = True,
+    cap_ends: bool = False,
+    draft_deg: float = 0.0,
+) -> dict[str, Any]:
+    """薄壁拉伸：闭合/开放轮廓按给定壁厚长成壳。
+
+    先用 FeatureExtrusionThin2 建一个单向薄壁，再统一走
+    GetDefinition → ThinWallType / SetWallThickness → ModifyDefinition
+    把四档类型一次性提交。**Component 必须是空 DISPATCH**（传 None 直接
+    DISP_E_TYPEMISMATCH，这是 2026-12-13 之前四档全失败的真正原因）。
+    """
+    _require_part(doc, "薄壁拉伸")
+    key = str(thin_type or "one_direction").strip().lower()
+    if key not in THIN_TYPES:
+        raise SwError(
+            "BAD_REQUEST：thin_type 只能是 %s，收到 %r"
+            % (sorted(THIN_TYPES), thin_type)
+        )
+    kind = THIN_TYPES[key]
+    t1 = float(thickness_mm)
+    t2 = float(thickness2_mm or 0.0)
+    if t1 <= 0:
+        raise SwError("BAD_REQUEST：薄壁厚度必须大于 0")
+    if kind == 3 and t2 <= 0:
+        raise SwError("BAD_REQUEST：双向薄壁需要 thickness2 > 0")
+    if kind != 3:
+        t2 = 0.0  # 其余三档只认一个壁厚
+    depth = float(depth_mm) * MM
+
+    profile = _pick_profile(doc, sketch_name, "薄壁拉伸")
+    try:
+        profile_name = str(_value(profile, "Name"))
+    except Exception:  # noqa: BLE001
+        profile_name = sketch_name
+    _clear_selection(doc)
+    if not _select(profile):
+        raise SwError("COM_ERROR：选不中草图 %s" % profile_name)
+
+    feat = _value(
+        doc.FeatureManager, "FeatureExtrusionThin2",
+        *_thin_args(depth=depth, thk1=t1 * MM, thk2=t2 * MM, reverse=reverse,
+                    merge=merge, cap_ends=cap_ends, draft_deg=draft_deg),
+    )
+    if feat is None:
+        raise SwError(
+            "COM_NULL：SW 没有生成薄壁特征（草图 %s）。常见原因：轮廓不闭合且"
+            "没封端、草图被别的特征吃掉、或草图为空。" % profile_name
+        )
+
+    applied = {"thinWallType": kind, "thickness_mm": t1, "thickness2_mm": t2}
+    notes: list[str] = []
+    defn = None
+    try:
+        defn = _value(feat, "GetDefinition")
+    except Exception as exc:  # noqa: BLE001
+        notes.append("GetDefinition 失败：%s" % exc)
+    if defn is not None:
+        try:
+            _value(defn, "AccessSelections", doc, empty_dispatch())
+            defn.ThinWallType = kind
+            _value(defn, "SetWallThickness", True, t1 * MM)
+            _value(defn, "SetWallThickness", False, t2 * MM)
+            _value(feat, "ModifyDefinition", defn, doc, empty_dispatch())
+        except Exception as exc:  # noqa: BLE001
+            notes.append("定义改写失败：%s: %s" % (type(exc).__name__, exc))
+        finally:
+            try:
+                _value(defn, "ReleaseSelectionAccess")
+            except Exception:  # noqa: BLE001
+                pass
+        # 回读校验：类型/壁厚没落地就当失败，别让调用方拿着单向件当双向用。
+        # SetWallThickness(False, 0) 是空操作（0=不改），非双向档 t2 回读会是
+        # 默认 1.0，所以只在真的要了两侧厚度时才比 t2。
+        try:
+            check = _value(feat, "GetDefinition")
+            got_kind = int(_value(check, "ThinWallType"))
+            got_t1 = float(_value(check, "GetWallThickness", True)) / MM
+            got_t2 = float(_value(check, "GetWallThickness", False)) / MM
+            applied.update({"readbackType": got_kind, "readbackThk1": round(got_t1, 3),
+                            "readbackThk2": round(got_t2, 3)})
+            bad_thk = abs(got_t1 - t1) > 0.01 or (t2 > 0 and abs(got_t2 - t2) > 0.01)
+            if got_kind != kind or bad_thk:
+                raise SwError(
+                    "THIN_APPLY_FAILED：薄壁定义没落地（要 type=%d thk=%g/%g，"
+                    "回读 type=%d thk=%g/%g）%s"
+                    % (kind, t1, t2, got_kind, got_t1, got_t2,
+                       ("；" + "；".join(notes)) if notes else "")
+                )
+        except SwError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            notes.append("回读失败：%s: %s" % (type(exc).__name__, exc))
+
+    _value(doc, "EditRebuild3")
+    name = ""
+    try:
+        last = _value(doc.Extension, "GetLastFeatureAdded")
+        if last is not None:
+            name = str(_value(last, "Name"))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        feat_type = str(_value(feat, "GetTypeName2"))
+    except Exception:  # noqa: BLE001
+        feat_type = ""
+    return {
+        "op": "extrude_thin",
+        "name": name,
+        "type": feat_type or "ExtruThin",
+        "sketch": profile_name,
+        "depth_mm": float(depth_mm),
+        "thin_type": key,
+        "thickness_mm": t1,
+        "thickness2_mm": t2,
+        "cap_ends": bool(cap_ends),
+        "merge": bool(merge),
+        "thin": applied,
+        "notes": notes,
+    }
+
+
 def _pick_profile(doc, sketch_name: str, what: str):
     """按名字找草图特征；名字空时取树里最后一张草图。找不到就报清楚。"""
     profile = find_feature(doc, sketch_name) if sketch_name else None
@@ -3589,7 +3919,27 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                                       constraints=step.get("constraints") or None,
                                       dimensions=step.get("dimensions") or None))
             elif op in ("extrude", "cut"):
-                created.append(extrude(
+                if step.get("thin"):
+                    if op == "cut":
+                        raise SwError(
+                            f"BAD_REQUEST：第 {index} 步是薄壁切除，本版还没做"
+                            "（薄壁拉伸可以用 thin: true）"
+                        )
+                    created.append(extrude_thin(
+                        doc,
+                        sketch_name=str(step.get("sketch", "") or ""),
+                        depth_mm=float(step.get("depth", 10.0)),
+                        thickness_mm=float(step.get("thickness", 2.0)),
+                        thickness2_mm=float(step.get("thickness2", 0.0) or 0.0),
+                        thin_type=str(step.get("thin_type", "one_direction")
+                                      or "one_direction"),
+                        reverse=bool(step.get("reverse", False)),
+                        merge=bool(step.get("merge", True)),
+                        cap_ends=bool(step.get("cap_ends", False)),
+                        draft_deg=float(step.get("draft", 0.0) or 0.0),
+                    ))
+                else:
+                    created.append(extrude(
                     doc,
                     sketch_name=str(step.get("sketch", "") or ""),
                     depth_mm=float(step.get("depth", 10.0)),

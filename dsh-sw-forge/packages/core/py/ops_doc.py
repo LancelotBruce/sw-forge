@@ -936,3 +936,214 @@ def set_props(args):
                     "failed": len(results) - done},
         "results": results,
     }
+
+
+@op
+def material(args):
+    """指派零件材料（IPartDoc.SetMaterialPropertyName2）。
+
+    name 为材料名（如 "45钢"）；database 可空，走默认 solidworks materials.sldmat。
+    回包带 before/after/config/changed；质量属性密度由材料库决定。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    name = str(args.get("name") or args.get("material") or "").strip()
+    if not name:
+        raise sw_com.SwError("BAD_REQUEST：material/name 不能为空")
+    database = str(args.get("database") or "").strip()
+    load_info = None
+    # SW2024 没有可直接加载外部材料库的 API（LoadMaterialDatabase 不存在）。
+    # 这里先解析库内材料名：若目标名不在库里，失败时能直接给相近候选。
+    if database and os.path.isfile(database):
+        try:
+            db_names = sw_com.parse_material_names(database)
+            load_info = {
+                "path": database,
+                "materialCount": len(db_names),
+                "nameInDb": name in db_names,
+                "suggestions": sw_com.suggest_material_names(name, db_names),
+            }
+        except Exception as exc:  # noqa: BLE001
+            load_info = {"path": database,
+                         "parse_error": f"{type(exc).__name__}: {exc}"}
+    result = sw_com.set_material(doc, name, database=database)
+    # 全路径未命中时，用文件名（SW 已加载该库）再试一次
+    if not result.get("changed") and database and os.path.isfile(database):
+        base = os.path.basename(database)
+        try:
+            result2 = sw_com.set_material(doc, name, database=base)
+            result2["retry_basename"] = base
+            if result2.get("changed"):
+                result = result2
+        except Exception as exc:  # noqa: BLE001
+            result["basename_error"] = f"{type(exc).__name__}: {exc}"
+    result["op"] = "material"
+    result["doc"] = sw_com.doc_title(doc)
+    if load_info is not None:
+        result["load"] = load_info
+    return result
+
+
+def _as_int(args, key, default):
+    try:
+        val = args.get(key)
+        return int(default if val is None else val)
+    except (TypeError, ValueError):
+        return default
+
+
+@op
+def capture(args):
+    """宽幅可控单视角截图（长件/工程图用）。
+
+    view=iso/front/top/right；path 输出 .png。
+    width/height：SW 渲染像素（默认 2400x1000）；out_width/out_height：最终画布。
+    zoom_out：ZoomToFit 后固定再退几档留边；margin_rounds：量到贴边时自动补退上限。
+    crop=true 按轮廓裁剪并等比居中；hide_refs=true 用全局开关临时隐藏
+    基准面/草图/原点/轴并在结束后还原（比选择集+EditHide 稳，不依赖焦点）。
+    返回 clipped（退到上限仍贴边）、box、zoomRounds、notes。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    view = str(args.get("view") or "front").strip()
+    out = str(args.get("path") or "").strip()
+    if not out:
+        raise sw_com.SwError("BAD_REQUEST：capture 需要 path")
+    out = _abs_path(out)
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+
+    width = _as_int(args, "width", 2400)
+    height = _as_int(args, "height", 1000)
+    out_w = _as_int(args, "out_width", 2200)
+    out_h = _as_int(args, "out_height", 760)
+    zoom_out = _as_int(args, "zoom_out", 2)
+    margin_rounds = _as_int(args, "margin_rounds", 4)
+    crop = bool(args.get("crop", True))
+    hide_refs = bool(args.get("hide_refs", True))
+    kinds_raw = str(args.get("ref_kinds") or "planes,sketches,origins,axes")
+    ref_kinds = [k.strip() for k in kinds_raw.replace("，", ",").split(",") if k.strip()]
+
+    notes = []
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+
+    data = shot.capture_single(
+        doc, view, out, app=sw,
+        width=width, height=height, out_width=out_w, out_height=out_h,
+        zoom_out=zoom_out, margin_rounds=margin_rounds, crop=crop,
+        hide_refs=hide_refs, ref_kinds=ref_kinds, notes=notes,
+    )
+    data["op"] = "capture"
+    data["doc"] = sw_com.doc_title(doc)
+    return data
+
+
+@op
+def ref_geometry(args):
+    """读/写参考几何显示开关：planes/sketches/origins/axes/curves/temp_axes。
+
+    action=status（默认）只回当前值；hide/show 按 kinds 批量设置；
+    action=set 时可用 planes=true/false 这类显式键。capture 会临时隐藏并自动还原，
+    本 op 用于手动查看或在异常中断后恢复显示。
+    """
+    sw = _sw(args)
+    action = str(args.get("action") or "status").strip().lower()
+    kinds = args.get("kinds")
+    if isinstance(kinds, str):
+        kinds = [k.strip() for k in kinds.replace("，", ",").split(",") if k.strip()]
+    if not kinds:
+        kinds = list(sw_com.VIEW_PREF_TOGGLES.keys())
+
+    result = {"action": action, "toggles": {}}
+    if action == "status":
+        for key in kinds:
+            if key in sw_com.VIEW_PREF_TOGGLES:
+                result["toggles"][key] = sw_com.view_display_toggle(sw, key)
+        return result
+
+    if action in ("hide", "show", "set"):
+        want = {}
+        for key in kinds:
+            if key not in sw_com.VIEW_PREF_TOGGLES:
+                continue
+            if action == "hide":
+                want[key] = False
+            elif action == "show":
+                want[key] = True
+            elif key in args:
+                want[key] = bool(args[key])
+        result["changed"] = sw_com.set_ref_geometry(sw, want)
+        try:
+            doc = _target_doc(sw, args)
+            sw_com._value(doc, "GraphicsRedraw2")
+        except Exception:  # noqa: BLE001
+            pass
+        return result
+
+    raise sw_com.SwError("BAD_REQUEST：action 只支持 status/hide/show/set")
+
+
+@op
+def sketch_lengths(args):
+    """枚举草图段长求和（mm），用于扫描路径展开长度自检。
+
+    可传 name（或 sketch）只看某一个草图；不传则列出全部 2D/3D 草图。
+    扫描件的展开长度≈路径草图各段之和（直线+圆弧），可与体积/截面积反推值核对。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    name = str(args.get("name") or args.get("sketch") or "").strip()
+    items = sw_com.sketch_lengths(doc, name)
+    total = sum(i["length_mm"] for i in items if i.get("length_mm") is not None)
+    return {
+        "op": "sketch_lengths",
+        "doc": sw_com.doc_title(doc),
+        "sketches": items,
+        "total_mm": round(total, 4),
+    }
+
+
+@op
+def materials(args):
+    """材料诊断：当前材料 + 解析 .sldmat 库内材料名 + 按 requested 给相近建议。
+
+    database 传库文件绝对路径时解析其全部材料名；requested 给目标牌号时回
+    nameInDb 与 suggestions。注意 SW2024 没有"加载外部材料库"的 API：外部库需
+    放入材料目录（工具>选项>文件位置>材料数据库）后重启 SW，或在 UI 中添加。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    database = str(args.get("database") or "").strip()
+    requested = str(args.get("requested") or args.get("name") or "").strip()
+
+    out = {
+        "current": sw_com.read_material(doc),
+        "database": database or sw_com.DEFAULT_MATERIAL_DB,
+    }
+    if database and os.path.isfile(database):
+        try:
+            names = sw_com.parse_material_names(database)
+            out["materialCount"] = len(names)
+            # 库可能有几百条，默认只回前 30；要全量传 list_all=true
+            if bool(args.get("list_all")):
+                out["names"] = names
+            else:
+                out["names"] = names[:30]
+                out["namesTruncated"] = len(names) > 30
+            if requested:
+                out["requested"] = requested
+                out["nameInDb"] = requested in names
+                out["suggestions"] = sw_com.suggest_material_names(requested, names)
+        except Exception as exc:  # noqa: BLE001
+            out["parseError"] = f"{type(exc).__name__}: {exc}"
+    elif database:
+        out["databaseError"] = "文件不存在：%s" % database
+
+    out["loadNote"] = (
+        "SW2024 未暴露加载外部材料库的 API（ISldWorks.LoadMaterialDatabase 不存在）；"
+        "要让自定义库可被 SetMaterialPropertyName2 使用，请把 .sldmat 放入材料目录"
+        "（工具>选项>文件位置>材料数据库）后重启 SW。"
+    )
+    return out

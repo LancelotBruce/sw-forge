@@ -189,6 +189,26 @@ const STEP = {
     reverse: { type: 'boolean', description: '反向拉伸/切除。' },
     merge: { type: 'boolean', description: '是否与已有实体合并，默认 true。切除时忽略。' },
     draft: { type: 'number', description: '拔模角，度。默认 0。' },
+    thin: {
+      type: 'boolean',
+      description:
+        'extrude 专用：薄壁拉伸（长成壳而不是实心体），配合 thickness / thin_type 用。' +
+        '薄壁切除暂不支持。',
+    },
+    thickness: { type: 'number', description: '薄壁厚度，mm，默认 2。thin=true 时生效。' },
+    thickness2: {
+      type: 'number',
+      description: '薄壁第二侧厚度，mm，仅 thin_type=two_direction 需要（默认 0）。',
+    },
+    thin_type: {
+      type: 'string',
+      enum: ['one_direction', 'opposite', 'mid_plane', 'two_direction'],
+      description:
+        '薄壁四档，默认 one_direction：one_direction 壁厚在草图一侧（向外扩）；' +
+        'opposite 反向（向内缩）；mid_plane 中面（总厚度居中均分）；' +
+        'two_direction 双向（thickness 朝前 + thickness2 朝后）。',
+    },
+    cap_ends: { type: 'boolean', description: '薄壁是否封端（开放轮廓薄壁才有意义），默认 false。' },
     angle: { type: 'number', description: 'revolve 专用：旋转角度，度，(0, 360]，默认 360。' },
     flip: { type: 'boolean', description: 'revolve 专用：反向起转。工具会自动正反各试一次。' },
     profiles: {
