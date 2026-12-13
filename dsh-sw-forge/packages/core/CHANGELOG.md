@@ -59,6 +59,24 @@
   `基准面1/基准轴1` 一起入镜，出图上多出来的线和面得逐个解释。
   **验收**：手轮 `view`（iso，1200 px）出图正常，`ref_geometry status` 前后一致。
 
+### 续：参考几何两级开关（2026-12-14 二次修）
+- **`capture`/`view` 只关全局开关不够**：`app.GetUserPreferenceToggle(planes=5)` 已是 False 时，
+  同一文档 `doc.GetUserPreferenceToggle(5)` 仍可能 True —— 只关全局的话 `基准面1` 的橙框和
+  `基准轴1` 的名字照样进画面（手轮-键槽的等轴测图就是漏在这层）。
+  新增 `set_ref_geometry_doc(doc, …)` / `restore_ref_geometry_doc(doc, …)`，`capture_single`
+  与 `view` 现在**两级都关、两级都还原**。
+- **已知副作用**：文档级开关改了又还原，SW 仍把文档标脏；`SetSaveFlag(False)` 报
+  「无效的参数数目」、`SetSaveFlag()` 与 `ClearUndoList()` 都不清标记（2026-12-14 探针实测）。
+  `capture` 回包会追加 `notes`：截图把文档标脏了、要干净落盘再 save 一次（零件 0.35 s）。
+  所以出图顺序应是「先拍完所有视角，最后 save 一次」。
+
+### 续：另存失败的提示（2026-12-14）
+- `save` 带 `path`（SaveAs）失败时，回包原来只有「错误 None / 警告 None」，看不出是文件锁。
+  SW 关闭过的文档**不释放文件句柄**（实测：close 后 `Remove-Item` 仍报被 SLDWORKS.exe 占用，
+  等 6 s 依旧），SaveAs 到同名目标就静默失败。现在目标已存在时补一句
+  「目标已存在且可能仍被 SW 占用，重启 SW 或换新文件名再存」。
+  绕法（实测有效）：关掉文档 → 杀 SLDWORKS → 重启 → 打开源件 → SaveAs 到该名 → 建模。
+
 ---
 
 ## [0.1.5] 续 · 2026-12-13（`sketch` 新增过点样条实体 `spline`）

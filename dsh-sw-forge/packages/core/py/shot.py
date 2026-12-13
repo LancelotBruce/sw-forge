@@ -454,20 +454,33 @@ def capture_single(doc, view: str, out_path: str, app=None,
     Image, _, _ = _pil()
 
     old_refs = {}
+    old_refs_doc = {}
     ref_changed = []
+    dirty_before = None
+    try:
+        dirty_before = sw_com.is_dirty(doc)
+    except Exception:  # noqa: BLE001
+        dirty_before = None
     if hide_refs and app is not None:
         try:
             old_refs = sw_com.set_ref_geometry(app, {k: False for k in ref_kinds})
+            # 2026-12-14：全局关了也不够——文档级偏好是另一套，常常还是 True。
+            # 手轮-键槽的等轴测图里「基准面1」框和「基准轴1」名字就是漏在这一层。
+            try:
+                old_refs_doc = sw_com.set_ref_geometry_doc(
+                    doc, {k: False for k in ref_kinds})
+            except Exception as exc:  # noqa: BLE001
+                notes.append("文档级参考几何隐藏失败:%s" % exc)
             ref_changed = [k for k, st in old_refs.items()
                             if st.get("before") != st.get("after")]
+            ref_changed += ["doc:" + k for k, st in old_refs_doc.items()
+                            if st.get("before") != st.get("after")]
             if not ref_changed:
-                # 全局开关本就为关却仍有基准面/原点入镜：多为文档级显示状态或
-                # 参考面默认边线。SW2024 类型库已无 EditHide/EditShow，无法按名
-                # 隐藏单个参考面，只能在特征树手动隐藏（或接受其为参考几何）。
+                # 两级开关本就为关却仍有基准面/原点入镜：多为参考面默认边线。
+                # SW2024 类型库已无 EditHide/EditShow，无法按名隐藏单个参考面。
                 notes.append(
-                    "参考几何全局开关本就为关；若仍有基准面/原点边线入镜，"
-                    "属文档级显示或默认边线，SW2024 无 EditHide 自动化接口，"
-                    "需在特征树手动隐藏"
+                    "参考几何全局与文档级开关本就为关；若仍有基准面/原点边线入镜，"
+                    "属默认边线，SW2024 无 EditHide 自动化接口，需在特征树手动隐藏"
                 )
         except Exception as exc:  # noqa: BLE001
             notes.append("隐藏参考几何失败:%s" % exc)
@@ -520,9 +533,23 @@ def capture_single(doc, view: str, out_path: str, app=None,
         if old_refs and app is not None:
             try:
                 sw_com.restore_ref_geometry(app, old_refs)
+                if old_refs_doc:
+                    sw_com.restore_ref_geometry_doc(doc, old_refs_doc)
                 sw_com._value(doc, "GraphicsRedraw2")
             except Exception:  # noqa: BLE001
                 pass
+            # 文档级开关写完再还原，SW 仍会把文档标脏（SetSaveFlag 不接受参数、
+            # ClearUndoList 也不清标记，2026-12-14 实测都无效）。
+            # 这条副作用要说出来，别让人事后发现「只是截了个图却变脏」。
+            if dirty_before is False:
+                try:
+                    if sw_com.is_dirty(doc):
+                        notes.append(
+                            "文档级参考几何开关改了又还原，SW 仍把文档标脏"
+                            "（SetSaveFlag/ClearUndoList 都无法单独清标记）；"
+                            "要干净落盘再 save 一次（零件约 0.4 s）")
+                except Exception:  # noqa: BLE001
+                    pass
         try:
             if os.path.exists(raw):
                 os.remove(raw)

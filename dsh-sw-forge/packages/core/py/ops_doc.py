@@ -485,9 +485,15 @@ def save(args):
         raise sw_com.SwError("FILE_EXISTS：目标已存在 %s（要覆盖请传 overwrite=true）" % target)
     result = _extension_save_as(doc, target)
     if not result["ok"]:
+        hint = ""
+        # 2026-12-14 实测：目标文件曾被 SW 打开过、关闭后句柄仍被 SLDWORKS.exe 占着，
+        # SaveAs 只回「错误 None / 警告 None」，看不出是文件锁。这里补一句。
+        if os.path.exists(target):
+            hint = ("；目标已存在且可能仍被 SW 占用（关闭过的文档句柄不会立刻释放），"
+                    "重启 SW 或换新文件名再存")
         raise sw_com.SwError(
-            "SAVE_FAILED：另存失败 %s（错误 %s / 警告 %s）"
-            % (target, result.get("errors"), result.get("warnings"))
+            "SAVE_FAILED：另存失败 %s（错误 %s / 警告 %s）%s"
+            % (target, result.get("errors"), result.get("warnings"), hint)
         )
     return {"ok": True, "path": target, "bytes": result["bytes"]}
 
@@ -568,9 +574,13 @@ def view(args):
     except Exception:  # noqa: BLE001
         pass
     ref_before = {}
+    ref_before_doc = {}
     try:
         ref_before = sw_com.set_ref_geometry(
             sw, {"planes": False, "sketches": False, "origins": False, "axes": False})
+        # 文档级是另一套开关，全局关了文档里仍可能显示（见 set_ref_geometry_doc）
+        ref_before_doc = sw_com.set_ref_geometry_doc(
+            doc, {"planes": False, "sketches": False, "origins": False, "axes": False})
     except Exception as exc:  # noqa: BLE001
         log("view 隐藏参考几何失败: %s" % exc)
 
@@ -586,12 +596,16 @@ def view(args):
         keep_bmp=bool(sw_com.arg(args, "keepBmp", False)),
         annotate=bool(args.get("annotate", True)),
     )
+    if ref_before_doc:
+        try:
+            sw_com.restore_ref_geometry_doc(doc, ref_before_doc)
+        except Exception as exc:  # noqa: BLE001
+            log("view 还原文档级参考几何失败: %s" % exc)
     if ref_before:
         try:
             sw_com.restore_ref_geometry(sw, ref_before)
         except Exception as exc:  # noqa: BLE001
-            log("view 还原参考几何失败: %s" % exc)
-    # 看板之外再附一份拓扑自检：图可能送不进无视觉模型的对话，文本结论必须在。
+            log("view 还原参考几何失败: %s" % exc)    # 看板之外再附一份拓扑自检：图可能送不进无视觉模型的对话，文本结论必须在。
     try:
         if sw_com._doc_type(doc) == sw_com.SW_DOC_PART:
             result["geometry_diag"] = sw_com.geometry_diag(doc)

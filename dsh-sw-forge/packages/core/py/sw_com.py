@@ -440,6 +440,44 @@ def set_ref_geometry(app, hide: dict | None = None) -> dict[str, dict]:
     return out
 
 
+def set_ref_geometry_doc(doc, hide: dict | None = None) -> dict[str, dict]:
+    """文档级参考几何显示开关（和 app 级是**两套**）。
+
+    2026-12-14 实测：全局 `app.GetUserPreferenceToggle(planes=5)` 已是 False，
+    但同一文档 `doc.GetUserPreferenceToggle(5)` 仍是 True —— 只关全局的话
+    `基准面1`/`基准轴1` 连名字一起留在截图上（手轮-键槽的等轴测图就是这样）。
+    文档级写 False 立刻生效，且不改模型几何。
+    """
+    out: dict[str, dict] = {}
+    for key, want in (hide or {}).items():
+        if key not in VIEW_PREF_TOGGLES:
+            continue
+        pref = VIEW_PREF_TOGGLES[key]
+        try:
+            before = bool(_value(doc, "GetUserPreferenceToggle", pref))
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            _value(doc, "SetUserPreferenceToggle", pref, bool(want))
+            after = bool(_value(doc, "GetUserPreferenceToggle", pref))
+        except Exception:  # noqa: BLE001
+            after = before
+        out[key] = {"before": before, "after": after}
+    return out
+
+
+def restore_ref_geometry_doc(doc, old: dict | None) -> None:
+    """按 set_ref_geometry_doc 记录还原（异常吞掉，别掩盖主流程）。"""
+    for key, st in (old or {}).items():
+        pref = VIEW_PREF_TOGGLES.get(key)
+        if pref is None:
+            continue
+        try:
+            _value(doc, "SetUserPreferenceToggle", pref, bool(st.get("before", True)))
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def restore_ref_geometry(app, old: dict | None) -> None:
     """按 set_ref_geometry 记录的 before 还原（异常吞掉，还原失败不应掩盖主流程）。"""
     for key, st in (old or {}).items():

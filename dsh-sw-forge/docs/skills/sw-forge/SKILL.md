@@ -7,7 +7,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ## 首选：豆包自定义连接器（MCP，2026-12-13 起）
 
-`forge_mcp.py` 把全部 **72 个 op** 包成 **8 个 MCP 工具**。客户端托管进程，不用端口、不用开机自启、不依赖 DSH 宿主。工具已注册时直接调，别再手拼 HTTP。
+`forge_mcp.py` 把全部 **74 个 op** 包成 **8 个 MCP 工具**。客户端托管进程，不用端口、不用开机自启、不依赖 DSH 宿主。工具已注册时直接调，别再手拼 HTTP。
 
 | 工具 | 干什么 |
 |---|---|
@@ -18,7 +18,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_param` | `dimension/list/set/equation/config/check` |
 | `sw_view` | 出图（视角只是候选，见下方视角坑） |
 | `sw_measure` | `props / inspect / census` |
-| `sw_op` | 兜底：任意 op 名 + 参数，72 个全覆盖 |
+| `sw_op` | 兜底：任意 op 名 + 参数，74 个全覆盖 |
 
 **已装好的连接器（2026-12-13 落地）**
 
@@ -66,7 +66,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 **不要**用 `pwsh -File sw.ps1 <op>` 来做连续调用——每开一个 pwsh 进程多付 1.5 秒，比 op 本身还贵。那是给人手敲用的。
 
-## 常用 op（core 包 40 个 op；全桥实际 72 个 op，功能包的另见下节）
+## 常用 op（core 包 40 个 op；全桥实际 74 个 op，功能包的另见下节）
 
 | op | 干什么 | 主要参数 |
 |---|---|---|
@@ -96,6 +96,8 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `drawing_pick` | 2D 拾取：视图内可见边/顶点/草图段 + 图纸坐标 | `view` `boxMm` `stepMm` `types` `resolve`(none/all) `doc` |
 | `drawing_dimension` | 同源双实体建驱动尺寸 + 值自检回滚 | `view` `a` `b` `kind`(auto/horizontal/vertical/diameter/radius) `textMm` `expect_mm` `tol_mm` `doc` |
 | `drawing_dimensions` | 列 / 删 / 移视图内已有尺寸（含图纸视图） | `action`(list/delete/move) `view` `name` `positionMm` `doc` |
+| `gb_lookup` | 查国标表：公差带极限偏差、平键键槽剖面（零依赖，不碰 SW） | `zone`+`d` 或 `keywayD` |
+| `drawing_check` | 标注文本国标核查，只判文字层错误（零依赖，不碰 SW） | `texts` `material` `keyway` `sections` `datums` |
 | `dfm_review` | 可制造性检查（规则引擎，不碰 COM 也能跑） | `process` `profile` |
 | `dfm_profiles` | 列可用工艺档 | `profiles` |
 | `journal` | 流水账：本次跑了什么、几毫秒 | `run` `since` `tail` `only` |
@@ -208,6 +210,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
   - `spline_eq3` 单条首尾重合的参数样条**不算闭合轮廓**（该方法没有 closed 参数），要拉伸得补一条弦或拆两段。
   - 曲线类母线优先样条：波纹管 4 面 / `build` 9 s，vs 646 段 polyline 的 638 面 / 136 s。样条会过冲，`bbox` 常比名义大千分之几。
 - **线性阵列方向用 `axis`**：`"x"/"y"/"z"` 或三分量向量（2026-12-14 起不再写死 X）。它靠"枚举实体边、挑该轴向跨度 >5 mm 的直边"定方向，所以件上**必须有该方向的直边**；圆周阵列不够轴名时自动建 Z 轴（右视 × 上视）。
+- **圆周阵列带修饰特征要写 `features`**（2026-12-14）：`feat_pattern` 默认只把 `feature` 指定的母特征选进 mark=4，拔模这类修饰特征会留在第 1 份。手轮实测只阵 `凸台-拉伸1` → V=276 662.9（差 2 根未拔模辐条），补 `features:["拔模1"]` → 220 243.5（三根都带）。拔模自己也当不了种子（不产新面）。
 - **草图阵列 = `build` 的 `sketch` 步加 `pattern`**（2026-12-14），跟 `feat_pattern` 的特征阵列两回事：
   前者在草图里复制图元（一个特征、一条轮廓，能做出连续无缝的一体件），后者复制已长出来的实体。
   - `{"type":"linear","count_x":4,"spacing_x":20,"seeds":[2]}` —— 间距**传米**（代码里 `* MM` 由你给 mm），
@@ -219,7 +222,17 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - **薄壁旋转（`revolve` 的 `thin`/`thickness`/`thin_type`）**：走 `FeatureRevolve2` 的 IsThin/ThinType/Thk1/Thk2，
   四档与拉伸同名同义。但要记住**壁长在哪侧由轮廓走向决定**：竖线 `(30,0)→(30,50)` 用 `opposite` 向内，
   沿 +Z 走的母线用 `one_direction` 才向内。厚度沿**法向**量，斜面径向厚度 = `t/cosθ`。
+- **键槽切除别让槽边和孔壁相切**（2026-12-14）：Ø16 孔 + b=5/t2=2.3 键槽，矩形内边取在 x=8（正好等于孔半径）时轮廓与孔圆柱面相切，`cut` 四个方向全试仍是 `COM_NULL`；内边让进 0.01 mm（x=7.99..10.3，y=±2.5，深 40）立刻成功。多出来的体积约 1.7 mm³（461.79 vs 理论 460），在 ±1.5% 容差里。
 - **`close` 的定位参数名是 `doc`**（标题或路径都行，带不带 `.sldprt` 都认），**不是 `title` / `path`**。传错名字不报错，直接掉进「只关本桥建的文档」分支、回一句「没有需要关的文档」，看着像已经关干净了，其实 docCount 没动。`all:true` 也只覆盖桥的归属簿，`/reload` 之后归属簿清空，就得 `doc` 逐个点名 + `force:true`。
+
+- **自定义基准面（`基准面1` 这类）可以直给 3D 模型坐标**（2026-12-14 修）：以前 `sketch` 的 3D 点投影只认 front/top/right，偏移面落到 front 分支取 (x,y)，四点 x 相同就塌成 2 条 12 mm 边（退出草图看着有轮廓，拉伸报 `COM_NULL`）。现在非标准面在 `InsertSketch` 后按 `ModelToSketchTransform` 真换算，读不到报 `SKETCH_TRANSFORM_FAILED`。判据：`sketch_lengths` 该是 4 段 / 周长对得上，只有 2 段就是又退化了。
+- **`drawing` 建完自动回图框**（2026-12-14）：回包多 `viewFit:[{view,outlineMm,movedMm,…}]`，每个视图 `fitMm` 是平移量。1:1 下真放不进（Ø220 等轴测 A3 实测算不下）不硬塞，改居中并给 `oversize:true` + `suggestedScale`（实测 0.971）。**`View.Position` 单位是米**（传 mm 会把视图挪到 119.94 m，`GetOutline` 回读变成 119824 这种数）；移完立刻读 `GetOutline` 拿到的是位置本身，要 `EditRebuild3` 之后才准。
+- **`save` 回包带 `ms`**（2026-12-14）：工程图首次存盘要整图重建，手轮实测 **212 706 ms**，期间 SW 主线程不响应任何 op（前台 120 s 超时别误判"还在跑"）；二次存同一份 374 ms。超 40 s 会附 `slow:true` + `hint`。
+- **`drawing_dimension` 的 `expect_mm` / `tol_mm`**（2026-12-14 修）：以前代码只认 `expectMm`/`tolMm`，按文档传 snake_case 会被静默丢掉（回包 `expectMm:null`、`expectationApplied:false`）。现在两个写法都收，`expectationApplied:true` 才算自检真的跑了。
+- **参考几何有全局 / 文档两级开关**（2026-12-14）：只关全局（`app.GetUserPreferenceToggle`）不够 —— 文档级常还是 True，`基准面1` 的橙框和 `基准轴1` 的名字照样进画面。`capture`/`view` 现在两级都关、两级都还原（`set_ref_geometry_doc`）。**副作用**：文档级改了又还原，SW 仍把文档标脏，且 `SetSaveFlag`/`ClearUndoList` 都清不掉；所以要出图就先拍完所有视角、最后 save 一次（零件 0.35 s）。
+- **另存到「被 SW 占用过」的文件名会静默失败**：SW 关文档不释放句柄，`save` 传 `path` 会回 `SAVE_FAILED（错误 None / 警告 None）`，同一路径 `Remove-Item` 也报占用。绕法：关文档 → 杀 SLDWORKS → 重启 → 打开源件 → SaveAs 到该名 → 再建模。
+- **`view` 出图前会清选择集并临时隐藏参考几何**（2026-12-14），截完按原值还原：`feat_pick` 刚选过的面不再带高亮框。
+- **`feat_draft` 的中性面可以点选**（2026-12-14）：`neutral` 除六向别名外也收 `{"point_mm":[x,y,z],"normal":[nx,ny,nz]}`（`normal` 可省）；六向别名内部按**面积最大**取一张，同方向有多张面（轮毂端面 vs 辐条根面）时只能靠面积蒙。`NO_FACE` 报错会列出最大的 6 张面（法向 + 面积）。
 
 ## 只有 HTTP 时怎么跑
 
