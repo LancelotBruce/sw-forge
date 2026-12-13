@@ -21,3 +21,5 @@ __pycache__/
 *.slddrw
 *.bmp
 *.png
+# 桥的运行时端口文件
+.bridge-port
