@@ -1,6 +1,8 @@
 # 工具一览与未竟目标
 
-2026-12-13 · dsh-sw-forge 五包 **61 个注册工具**（core 32 / feature 15 / surface 6 / mesh 3 / param 5）· 真机 SW2024 验收结论 · 28 条金样本全 PASS
+2026-12-14 · dsh-sw-forge 五包 **73 个注册工具**（core 43 / feature 16 / surface 6 / mesh 3 / param 5）· 桥 **74 个 op**（差 1 = 封存的 `mesh_to_surface`）· 真机 SW2024 验收结论 · 28 条金样本全 PASS
+
+> **补注口径（2026-12-14）**：原先"只有 op、没注册 JS 工具"的 12 个入口全部补成工具——`sw_forge_capture` / `sw_forge_ref_geometry` / `sw_forge_sketch_lengths` / `sw_forge_sketch_mirror` / `sw_dwg_pick` / `sw_dwg_dimension` / `sw_dwg_dimensions` / `sw_gb_lookup` / `sw_dwg_check` / `sw_doc_material` / `sw_doc_materials`（core，11 个）+ `sw_feat_mirror`（feature）。工具 61 → **73**，core 32 → 43、feature 15 → 16。参数名与 op 对齐（`capture` 用 snake：`out_width` / `hide_refs` / `ref_kinds`；`materials` 的 `list_all` 也是 snake）。
 
 > **本版口径（2026-12-13 续，并入 v0.1.5）**：新增 `sw_feat_project_curve`（两草图求交 / 草图投到面）与 `sw_feat_split_line`（草图轮廓投到面切面）。两草图求交已实测（`曲线1`/`RefCurve`）；分割线实测箱体顶面 6→7 面、体积 160000 mm³ 不变（`分割线1`/`PLine`）。草图到面模式的几何正确性未核。
 >
@@ -12,7 +14,7 @@
 > **材料与截图（2026-12-13 续）**：新增 5 个只走 Python 桥、未注册 JS 工具的 op——`material`（指派材料）、`materials`（材料库诊断/近似名）、`capture`（宽幅单视角截图）、`ref_geometry`（参考几何显示开关）、`sketch_lengths`（草图段长求和，API 米 → ×1000 mm）。
 > **工程图 2D 标注（2026-12-13 续）**：新增 3 个只走 Python 桥、未注册 JS 工具的 op——`drawing_pick`（视图内可见实体拾取）、`drawing_dimension`（同源双实体建尺寸 + 值自检回滚）、`drawing_dimensions`（列/删/移已有尺寸，含图纸视图）。详见 `packages/core/CHANGELOG.md` 的「工程图 2D 标注 P0」段与 G29。
 > **国标文本核查（2026-12-13 续）**：再新增 2 个只走 Python 桥、未注册 JS 工具的 op——`gb_lookup`（GB/T 1800.2-2020 极限偏差 / GB/T 1095-2003 键槽剖面查表）、`drawing_check`（标注文本国标核查，ERROR/WARN/INFO 清单）。零第三方依赖（纯 `re`），不碰 SolidWorks。**只判文字层**：文字压线/线宽分层/粗糙度符号朝向不判——SW 导出的 PDF 上实测 `thick_lines=0`、`roughness_symbols_detected=0`、白底遮罩为 0，硬判一张图会吐 24 条假 ERROR。
-> 桥 op **74 个**（装机 = 仓库），61 与 74 差 13：封存未注册的 `mesh_to_surface`、只有 op 没注册 JS 工具的 `sketch_mirror` / `feat_mirror`，加上上述 5 个材料/截图类、3 个工程图 2D 类与 2 个国标类。
+> 桥 op **74 个**（装机 = 仓库）。2026-12-14 补注后：73 个工具对 74 个 op，差的 1 个是封存未注册的 `mesh_to_surface`（SW2024 的 `SurfaceFromMesh` 恒 errcode=-1）。
 
 > **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
 > `param_set` 回包带上包围盒前后值；`feat_pick` 回包带上每条边的中点与长度；`dimension` 支持 `sketch` 指定草图；
@@ -79,7 +81,7 @@
 | `sw_mesh_compare` | 网格包围盒 vs 实体包围盒对比 |
 | `sw_mesh_to_surface` | **封存**：SW2024 的 SurfaceFromMesh 恒 errcode=-1，限定 SW2022 及以下 |
 
-### feature — `dsh-sw-forge-feature`（15 个：14 可用 + 1 受限，2026-12-13 增投影曲线与分割线）
+### feature — `dsh-sw-forge-feature`（16 个：15 可用 + 1 受限，2026-12-14 补 `sw_feat_mirror`）
 
 | 工具 | 能干什么 |
 | --- | --- |
@@ -118,9 +120,32 @@
 
 ---
 
+## 2026-12-14 补注（12 个，原来只有 op、没工具）
+
+这些工具的 op 早就通了，只是没注册成 JS 工具；参数名与 op 一一对齐，别再另造一套。
+
+| 工具 | op | 能干什么 |
+| --- | --- | --- |
+| `sw_forge_capture` | capture | 单视角截图（长件/工程图用）：`view` + `path`，`width`/`height` 控渲染、`out_width`/`out_height` 控画布、`zoom_out`/`margin_rounds` 留边、`crop` 按轮廓裁、`hide_refs` 临时藏参考几何（拍完自动还原） |
+| `sw_forge_ref_geometry` | ref_geometry | 参考几何显示开关：`action=status/hide/show/set`，`kinds` 选类别（planes/sketches/origins/axes/curves/temp_axes） |
+| `sw_forge_sketch_lengths` | sketch_lengths | 草图逐段长度 + `segDetail`（逐段端点）。抓"轮廓被 SW 改形"靠它，光看总长看不出来 |
+| `sw_forge_sketch_mirror` | sketch_mirror | 草图实体镜像（零参 `SketchMirror`，全靠选择集）：`about` 指镜像线（序号/名，缺省第一条构造线），`entities` 指要镜像的图元，`edit` 默认留在草图 |
+| `sw_dwg_pick` | drawing_pick | 工程图视图内拾可标注实体（EDGE/VERTEX/FACE/SKETCHSEG），`nearMm` 就近排序、`direction` 按横竖过滤。回包 `{type,index}` 喂 `sw_dwg_dimension` |
+| `sw_dwg_dimension` | drawing_dimension | 在视图上建一条真驱动尺寸：`a`/`b` 双实体（须同源）、`kind`=auto/horizontal/vertical/diameter/radius；给 `expectMm` 自检，超差自动删掉这条 |
+| `sw_dwg_dimensions` | drawing_dimensions | 尺寸清单：`action`=list/delete/move，`view` 限定视图，`includeSheet` 默认把图纸视图的草图尺寸也算上 |
+| `sw_gb_lookup` | gb_lookup | 纯查表（不碰 SW）：`zone`+`d` 查公差带极限偏差（GB/T 1800.2-2020）；`keyway_d` 查平键键槽 b/h/t1/t2（GB/T 1095-2003） |
+| `sw_dwg_check` | drawing_check | 标注文本国标核查（纯文本）：旧标准号、螺纹/孔写法、材料与硬度矛盾、剖视字母撞基准、键槽与 GB 不符。只判文字层 |
+| `sw_doc_material` | material | 指派材料：`name` + 可选 `database`；回包 `changed` 为 false 说明名字在库里不存在 |
+| `sw_doc_materials` | materials | 材料诊断：当前材料、解析 `.sldmat` 清单（默认前 30，`list_all` 全量）、按 `requested` 给相近候选 |
+| `sw_feat_mirror` | feat_mirror | 绕基准面镜像实体（实体 +1、不自动合并）：`about` 镜像面、`body` 实体名或序号、`scope` 默认 0 |
+
+> 四个包各自一个 `lib/tools/*.js`：`capture.js`（capture+ref_geometry）、`sketch_extra.js`（两个草图类）、`drawing_dim.js`（三个工程图尺寸类）、`gb.js`（两个国标类）、`material.js`（两个材料类）；`sw_feat_mirror` 挂在 feature 的 `feature.js` 里。
+
+---
+
 ## 验收状态
 
-- **61 个注册**：`feat_edit` 受限（后期绑定 COM 下写入不持久）；`mesh_to_surface` 封存未注册、`sketch_mirror`/`feat_mirror` 只有 op 没有 JS 工具（故 61 与桥 72 个 op 差 11）。质量属性在 G01–G19 全量回归中稳定回读。
+- **73 个注册**（2026-12-14 补注后）：`feat_edit` 受限（后期绑定 COM 下写入不持久）；`mesh_to_surface` 封存未注册——73 与桥 74 个 op 只差这一个。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**。质量属性在 G01–G19 全量回归中稳定回读。
 - **工程图 2D 标注 G29 PASS**（2026-12-13，单跑 45 s）：拾取 6 边（36 边全解析 1.8 s）、H60/V40/R10 三条驱动尺寸、错 `expect_mm` 回滚到 0 条、`move` 落点跟随、`finalList.count==3`、PDF 61.5 KB。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸

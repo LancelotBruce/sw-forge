@@ -12,11 +12,46 @@
 >
 > **计数口径（2026-12-11 发布 0.1.5 时）**：本包注册 **26 个工具**；桥合并五包共 **54 个 op**（含 `journal` / `journal_mark`），对外注册工具 **53 个**（`mesh_to_surface` 封存未注册）。下文 0.1.3 段里的"36 op / 35 工具 / core 12"是当时的快照，已作废。
 >
-> **当前口径（2026-12-13 代码实读）**：本包 **32 个工具**、桥合并五包 **74 个 op**、对外注册工具 **61 个**（core 32 / feature 15 / surface 6 / mesh 3 / param 5）。61 与 74 差 13 = `mesh_to_surface` 封存 + 只有 op 的 `sketch_mirror`/`feat_mirror` + 只有 op 的 `material`/`materials`/`capture`/`ref_geometry`/`sketch_lengths`/`drawing_pick`/`drawing_dimension`/`drawing_dimensions`/`gb_lookup`/`drawing_check`。**上面那行 12-11 的数字只作历史，别再引用。**
+> **当前口径（2026-12-14 代码实读，补注后）**：本包 **43 个工具**、桥合并五包 **74 个 op**、对外注册工具 **73 个**（core 43 / feature 16 / surface 6 / mesh 3 / param 5）。73 与 74 差 1，只差封存未注册的 `mesh_to_surface`。12 个"只有 op"的入口（`capture`/`ref_geometry`/`sketch_lengths`/`sketch_mirror`/`material`/`materials`/`drawing_pick`/`drawing_dimension`/`drawing_dimensions`/`gb_lookup`/`drawing_check`/`feat_mirror`）已于当日补成工具。**上面 12-13 与 12-11 的数字只作历史，别再引用。**
 
 ---
 
-## [0.1.5] 续 · 2026-12-14（角度基准面 / 草图旋转 / 逐段端点）
+## [0.1.5] 续 · 2026-12-14（补注 12 个"只有 op"的入口为正式工具）
+
+### 新增
+
+工具 61 → **73**（core 32 → 43、feature 15 → 16），与桥 74 个 op 只差封存的 `mesh_to_surface`。
+
+- `packages/core/lib/tools/capture.js`：`sw_forge_capture`（capture）、`sw_forge_ref_geometry`（ref_geometry）
+- `packages/core/lib/tools/sketch_extra.js`：`sw_forge_sketch_lengths`（sketch_lengths，带 `segDetail`）、
+  `sw_forge_sketch_mirror`（sketch_mirror）
+- `packages/core/lib/tools/drawing_dim.js`：`sw_dwg_pick` / `sw_dwg_dimension` / `sw_dwg_dimensions`
+  （对应 drawing_pick / drawing_dimension / drawing_dimensions）
+- `packages/core/lib/tools/gb.js`：`sw_gb_lookup`（gb_lookup）、`sw_dwg_check`（drawing_check）
+- `packages/core/lib/tools/material.js`：`sw_doc_material`（material）、`sw_doc_materials`（materials）
+- `packages/feature/lib/tools/feature.js` 追加 `sw_feat_mirror`（feat_mirror）
+- `packages/core/index.js` / `packages/feature/index.js` 接线 + GUIDE 补名
+
+### 约定
+
+- **参数名不许自造**：`capture` 的 `out_width` / `out_height` / `zoom_out` / `margin_rounds` /
+  `hide_refs` / `ref_kinds`，`materials` 的 `list_all` 全是 **snake_case**——op 侧只认这些键，
+  写驼峰会被静默丢掉（`registry.withAliases` 的驼峰→蛇形补丁只补反方向）。
+- 工程图三件按固定顺序用：`sw_dwg_pick` 拿 `{type,index}` → 喂 `sw_dwg_dimension` 的 `a`/`b` →
+  `sw_dwg_dimensions` 看清单/挪位置。跳过 pick 猜 index，选中态会静默失败。
+- `sw_dwg_check` / `sw_gb_lookup` 是纯文本/纯查表，**不需要 SW 在跑**；判不了的项（压线、线宽、
+  粗糙度朝向）一律不判。
+
+### 验收
+
+- JS 侧冒烟（`work/smoke_tools.mjs`，不连 SW、不经宿主）：27 个工具构造成功、名字无冲突、
+  每个参数都有 description、17 个渲染分支全部出得了文本。
+- 真机逐工具打一轮**还没做**——需要重启宿主让新工具进列表后再过一遍（`feat_mirror` 与
+  `drawing_dimension` 最值得先打，它们有"选择集/自检回滚"这类易错点）。
+
+---
+
+## [0.1.5] 续 · 2026-12-14（角度基准面 / 草图旋转 / 逐段端点 / 基准面补齐）
 
 ### 新增（续 · 同日晚 · 补齐基准面余下两块）
 

@@ -725,5 +725,46 @@ export function makeFeatureTools({ call }) {
     },
   }))
 
+  // ------------------------------------------------------------- mirror
+  tools.push(defineTool({
+    name: 'sw_feat_mirror',
+    description:
+      '绕基准面把实体镜像出一份（实体数 +1，合成一个实体要另外合并）。' +
+      '镜像面必须给基准面（front/top/right 或真名）——镜像面的方向由它定，' +
+      '给实体平面会变成面镜像的另一套行为。',
+    parameters: {
+      type: 'object',
+      properties: {
+        about: { type: 'string', description: '镜像面：front/top/right 或基准面真名（如「基准面1」），默认 right' },
+        body: {
+          type: 'string',
+          description: '要镜像的实体名（通常就是基体特征名，如「凸台-拉伸1」）或 1 起序号。省略取第一个实体。',
+        },
+        scope: {
+          type: 'number',
+          description: '0=只镜像选中实体（默认，干净结果）；1/2 会把其它实体卷进来，一般别用。',
+        },
+        ...docProp,
+      },
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 120_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('feat_mirror', args, exec)
+        const lines = [
+          `镜像完成：绕「${d.plane}」，实体「${d.source}」→ ${d.bodiesAfter} 个实体（+${d.mirrored}）`,
+        ]
+        if (d.feature) lines.push(`特征「${d.feature}」`)
+        if (d.volumeMm3) lines.push(`当前体积 ${Math.round(d.volumeMm3 * 100) / 100} mm³`)
+        lines.push('两个实体是分开的：要合成一个得再合并，镜像不会自动合并')
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
   return tools
 }

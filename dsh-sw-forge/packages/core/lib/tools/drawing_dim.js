@@ -1,0 +1,231 @@
+/**
+ * 工程图尺寸三件：拾取实体、建一条尺寸、管一张尺寸清单。
+ *
+ * 顺序是死的：先 pick 拿到 {"type":"EDGE","index":N}，再喂给 dimension 的 a/b，
+ * 最后用 dimensions 看清单或挪位置。跳过 pick 直接猜 index，选中态会静默失败。
+ *
+ * 建尺寸前桥会把「创建时弹数值框」关掉（swInputDimValOnCreate=10），
+ * 不关的话调用会挂在模态框上——这个闸门在 Python 侧，别在 JS 再关一遍。
+ */
+
+import { defineTool } from '../registry.js'
+import { textOnly, failure } from './common.js'
+
+const PICK_TYPES = ['EDGE', 'VERTEX', 'FACE', 'SKETCHSEG']
+const DIM_KINDS = ['auto', 'horizontal', 'vertical', 'diameter', 'radius']
+
+export function makeDrawingDimTools({ call }) {
+  return [
+    defineTool({
+      name: 'sw_dwg_pick',
+      description:
+        '拾取工程图视图里的可标注实体（边/顶点/面/草图段），解析出图纸坐标、长度、方向，' +
+        '给 nearMm 时按距离排序。拾到的 {"type","index"} 直接喂 sw_dwg_dimension。',
+      parameters: {
+        type: 'object',
+        properties: {
+          view: { type: 'string', description: '视图名。省略 = 图纸里第一个模型视图。' },
+          types: {
+            type: 'array',
+            items: { type: 'string' },
+            description: `要拾的类型，默认 ["EDGE"]。可选 ${PICK_TYPES.join(' / ')}。`,
+          },
+          resolve: {
+            type: 'string',
+            description: 'none / lazy（默认，只解前 resolveLimit 条）/ all。',
+          },
+          resolveLimit: { type: 'number', description: 'lazy 模式的解析上限，默认 48。' },
+          nearMm: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 2,
+            maxItems: 2,
+            description: '图纸 [x,y] mm，按"点到线段距离"就近排序（会自动升级成 resolve=all）。',
+          },
+          tolMm: { type: 'number', description: 'nearMm 的命中容差，默认 2.0 mm。' },
+          direction: { type: 'string', description: 'any（默认）/ h 水平 / v 竖直，按图纸方向过滤。' },
+          minLengthMm: { type: 'number', description: '按图纸长度过滤：最短。' },
+          maxLengthMm: { type: 'number', description: '按图纸长度过滤：最长。' },
+          doc: { type: 'string', description: '工程图文档。省略时用当前活动文档。' },
+        },
+        additionalProperties: false,
+      },
+      output: textOnly,
+      timeoutMs: 120_000,
+      async execute(args, exec) {
+        try {
+          const d = await call('drawing_pick', args, exec)
+          if (d.ok === false) return { text: `${d.code ?? 'NO_VIEW'}: ${d.message ?? '拾取失败'}` }
+          const types = Object.entries(d.types ?? {}).map(([k, n]) => `${k} ${n}`)
+          const lines = [
+            `视图「${d.view}」：${d.count} 条可标注实体（${types.join(' / ')}），已解析 ${d.resolved}`,
+          ]
+          if (d.resolveUpgraded) lines.push('（筛选用到了坐标，已自动升级成 resolve=all）')
+          if (d.insideOutline) lines.push(`在视图轮廓内：${d.insideOutline}`)
+
+          const ents = (d.entities ?? []).slice(0, 12)
+          for (const e of ents) {
+            const bits = [`${e.type}#${e.index}`]
+            if (e.lengthMm !== undefined) bits.push(`长 ${round(e.lengthMm)}`)
+            if (e.dir) bits.push(`向 ${e.dir}`)
+            if (e.radiusMm !== undefined) bits.push(`R${round(e.radiusMm)}`)
+            if (e.nearDistMm !== undefined) bits.push(`距 ${round(e.nearDistMm)}`)
+            lines.push(`- ${bits.join('，')}`)
+          }
+          if ((d.entities?.length ?? 0) > ents.length) {
+            lines.push(`…共 ${d.entities.length} 条，只列前 ${ents.length} 条`)
+          }
+          lines.push('下一步：把 {"type":"EDGE","index":N} 喂给 sw_dwg_dimension 的 a（或 b）')
+          return { text: lines.join('\n') }
+        } catch (error) {
+          return failure(error)
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'sw_dwg_dimension',
+      description:
+        '在工程图视图上建一条真驱动尺寸。给 expectMm 会回读自检，超差自动删掉刚建这条，' +
+        '图面不留污染。两条实体必须同源（都是视图边线或都是草图段）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          view: { type: 'string', description: '目标模型视图名。省略 = 第一个模型视图。' },
+          a: {
+            type: 'object',
+            description: '第一条实体：{"type":"EDGE","index":N} 或 {"pointMm":[x,y]}（图纸 mm）。',
+          },
+          b: {
+            type: 'object',
+            description: '第二条实体（diameter/radius 不需要）。',
+          },
+          kind: {
+            type: 'string',
+            description: `auto（默认）/ ${DIM_KINDS.slice(1).join(' / ')}。`,
+          },
+          textMm: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 2,
+            maxItems: 2,
+            description: '文字落点 [x,y] 图纸 mm。省略取所选几何中点。',
+          },
+          offsetMm: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 2,
+            maxItems: 2,
+            description: '在默认落点上再叠的偏移 [dx,dy]。',
+          },
+          expectMm: { type: 'number', description: '期望值 mm。给了就自检，超差回滚。' },
+          tolMm: { type: 'number', description: '期望容差，默认 0.05 mm。' },
+          doc: { type: 'string', description: '工程图文档。省略时用当前活动文档。' },
+        },
+        required: ['a'],
+        additionalProperties: false,
+      },
+      output: textOnly,
+      timeoutMs: 120_000,
+      async execute(args, exec) {
+        try {
+          const d = await call('drawing_dimension', args, exec)
+          if (d.ok === false) {
+            return {
+              text:
+                `${d.code ?? 'DIM_FAILED'}: ${d.message ?? '尺寸没建成'}` +
+                (d.rolledBack ? '（已删掉这条，图面干净）' : ''),
+            }
+          }
+          const bits = [`尺寸 ${d.name} = ${round(d.valueMm)} mm`]
+          bits.push(`(${d.kind}${d.view ? `，视图 ${d.view}` : ''})`)
+          if (d.expectMm !== null && d.expectMm !== undefined) {
+            bits.push(`期望 ${round(d.expectMm)}，Δ${round(d.deltaMm)}`)
+          }
+          return { text: bits.join(' ') }
+        } catch (error) {
+          return failure(error)
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'sw_dwg_dimensions',
+      description: '工程图尺寸清单：list 列全部尺寸（含图纸视图上的草图尺寸）/ delete 删 / move 挪文字落点。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', description: 'list（默认）/ delete / move。' },
+          view: { type: 'string', description: '只处理这个视图里的尺寸。省略 = 全图。' },
+          name: { type: 'string', description: 'delete/move 的目标尺寸全名（FullName，如 "D1@图纸1"）。' },
+          names: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '批量目标尺寸全名，与 name 合并使用。',
+          },
+          positionMm: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 2,
+            maxItems: 2,
+            description: 'move 的新文字落点 [x,y] 图纸 mm。',
+          },
+          includeSheet: { type: 'boolean', description: '是否算上图纸视图（草图尺寸），默认 true。' },
+          withPosition: { type: 'boolean', description: 'list 时是否回读文字落点，默认 true。' },
+          doc: { type: 'string', description: '工程图文档。省略时用当前活动文档。' },
+        },
+        additionalProperties: false,
+      },
+      output: textOnly,
+      timeoutMs: 90_000,
+      async execute(args, exec) {
+        try {
+          const d = await call('drawing_dimensions', args, exec)
+          if (d.ok === false) return { text: `${d.code ?? 'DIM_LIST_FAILED'}: ${d.message ?? '失败'}` }
+          const action = d.action ?? args.action ?? 'list'
+
+          if (action === 'list') {
+            const dims = d.dims ?? []
+            if (!dims.length) return { text: '这张工程图上没有尺寸' }
+            const lines = [`共 ${dims.length} 条尺寸`]
+            for (const dim of dims.slice(0, 20)) {
+              const bits = [`${dim.view} ${dim.dimType ?? ''}`.trim(), `= ${round(dim.valueMm)} mm`]
+              if (Array.isArray(dim.textMm)) bits.push(`文字 ${dim.textMm.map((v) => Math.round(v)).join(',')}`)
+              lines.push(`- ${bits.join('，')}`)
+            }
+            if (dims.length > 20) lines.push(`…共 ${dims.length} 条，只列前 20 条`)
+            return { text: lines.join('\n') }
+          }
+          if (action === 'delete') {
+            const deleted = d.deleted ?? []
+            const missing = d.missing ?? []
+            const lines = [`已删 ${deleted.length} 条${deleted.length ? `：${deleted.join(', ')}` : ''}`]
+            if (missing.length) lines.push(`没找到：${missing.join(', ')}`)
+            if (Array.isArray(d.stillPresent) && d.stillPresent.length) {
+              lines.push(`删了但还在（可能被视图引用）：${d.stillPresent.join(', ')}`)
+            }
+            if (d.before !== undefined) lines.push(`尺寸数 ${d.before} → ${d.after}`)
+            return { text: lines.join('\n') }
+          }
+          const moved = d.moved ?? []
+          const lines = [`已挪 ${moved.length} 条${moved.length ? `：${moved.join(', ')}` : ''}`]
+          const after = d.beforeAfter ?? {}
+          for (const [name, rec] of Object.entries(after)) {
+            if (Array.isArray(rec?.afterMm)) {
+              lines.push(`- ${name} → ${rec.afterMm.map((v) => Math.round(v)).join(',')}`)
+            }
+          }
+          if ((d.missing ?? []).length) lines.push(`没找到：${d.missing.join(', ')}`)
+          return { text: lines.join('\n') }
+        } catch (error) {
+          return failure(error)
+        }
+      },
+    }),
+  ]
+}
+
+function round(n) {
+  const v = Number(n)
+  return Number.isFinite(v) ? Math.round(v * 100) / 100 : n
+}

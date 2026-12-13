@@ -37,6 +37,11 @@ import { makePropsTools } from './lib/tools/props.js'
 import { makeBomTools } from './lib/tools/bom.js'
 import { makeSheetTools } from './lib/tools/dwg_sheet.js'
 import { makeDetailTools } from './lib/tools/dwg_detail.js'
+import { makeCaptureTools } from './lib/tools/capture.js'
+import { makeSketchExtraTools } from './lib/tools/sketch_extra.js'
+import { makeDrawingDimTools } from './lib/tools/drawing_dim.js'
+import { makeGbTools } from './lib/tools/gb.js'
+import { makeMaterialTools } from './lib/tools/material.js'
 
 export const name = 'dsh-sw-forge'
 
@@ -120,6 +125,12 @@ export async function apply(ctx, config) {
     ...makeBomTools({ call }),
     ...makeSheetTools({ call }),
     ...makeDetailTools({ call }),
+    // 2026-12-14 补注：这五个文件把原先"只有 op、没有工具"的入口挂上来
+    ...makeCaptureTools({ call, ctx, getAttachments: () => attachmentsService }),
+    ...makeSketchExtraTools({ call }),
+    ...makeDrawingDimTools({ call }),
+    ...makeGbTools({ call }),
+    ...makeMaterialTools({ call }),
   ]
 
   ctx.inject(['tools'], (toolCtx) => {

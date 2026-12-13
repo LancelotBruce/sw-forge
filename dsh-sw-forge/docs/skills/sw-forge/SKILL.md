@@ -72,6 +72,19 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 ## 常用 op（core 包 40 个 op；全桥实际 74 个 op，功能包的另见下节）
 
+**2026-12-14 起，原先只有 op 的入口都有工具名了**（dsh 侧优先用工具，op 直连只在脚本/调试时用）：
+
+| op | 工具 | op | 工具 |
+|---|---|---|---|
+| `capture` | `sw_forge_capture` | `drawing_pick` | `sw_dwg_pick` |
+| `ref_geometry` | `sw_forge_ref_geometry` | `drawing_dimension` | `sw_dwg_dimension` |
+| `sketch_lengths` | `sw_forge_sketch_lengths` | `drawing_dimensions` | `sw_dwg_dimensions` |
+| `sketch_mirror` | `sw_forge_sketch_mirror` | `gb_lookup` | `sw_gb_lookup` |
+| `material` | `sw_doc_material` | `drawing_check` | `sw_dwg_check` |
+| `materials` | `sw_doc_materials` | `feat_mirror` | `sw_feat_mirror` |
+
+工具 61 → 73，与 74 op 只差封存的 `mesh_to_surface`。`capture` 的 `out_width`/`out_height`/`hide_refs`/`ref_kinds` 与 `materials` 的 `list_all` 按 **snake_case** 传（op 侧只认这套名字，驼峰会被静默丢掉）。
+
 | op | 干什么 | 主要参数 |
 |---|---|---|
 | `status` | SW 在不在、当前文档、开着几个 | — |
