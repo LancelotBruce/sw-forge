@@ -88,7 +88,7 @@
 | `sw_feat_chamfer` | 倒角，ChamferType=1（SW2024 实测必填） |
 | `sw_feat_shell` | 抽壳，IModelDoc2.InsertFeatureShell |
 | `sw_feat_draft` | 拔模（**内部 op 名 `feat_draft`**）：`angle_deg` 角、`neutral` 中性面（六向，默认 bottom）、`faces`（默认 `vertical` 全部竖直侧面，也可 `all` 或方向别名）。配方固定为"中性面 `Select2(False, mark=1)` + 侧面 `Select2(True, mark=2)` → `InsertMultiFaceDraft(rad, flip, False, prop_type, False, False)`"。**选完面之后不要读特征树**，否则 `tree_items` 阻塞 100 s+；体积/bbox 都在调用成功后读。实测 60×40×10 板、底面中性 10°：4 面出斜面，V 24000→25804.72 mm³，bbox 63.53×43.53×10（单边外扩 1.7633 = 10·tan10°，吻合） |
-| `sw_feat_pattern` | 线性阵列 FeatureLinearPattern4 / 圆周阵列 FeatureCircularPattern4；方向/轴自动推导，`feature` 指定母特征 |
+| `sw_feat_pattern` | 线性阵列 FeatureLinearPattern4 / 圆周阵列 FeatureCircularPattern4；方向/轴自动推导，`feature` 指定母特征；圆周另可给 `features:[…]` 把拉伸+拔模这类组合一起阵列（2026-12-14） |
 | `sw_feat_hole_wizard` | **只支持 front 平面**的圆孔（草图圆 + 切除）。实体面上开孔走 `sw_forge_sketch_face` 建面草图 + `sw_forge_build` 的 `cut`，已在侧壁 Ø8 上实测成立 |
 | `sw_feat_hole_std` | **参数化标准孔**（GB/T 70.1 柱沉 / GB/T 70.3 锥沉）：`type=counterbore`（柱形沉孔，内六角圆柱头）/ `countersink`（90° 锥沉，`cs_dia_mm`/`cs_angle_deg`/`cs_depth_mm`，锥深缺省按几何自动推算）/ `through`（光面通孔），M3–M12，`fit=close/medium/loose` 按 GB/T 5277 定通孔径，`positions` 一次给多个点；默认 `autoDimension=true` 给孔草图补直径驱动尺寸（工程图可直接导入 Ø）——**N 个孔只多 2 个切除特征**（通孔一张草图一次贯通、沉孔第二张草图一次定深）。本机缺 Toolbox 组件，HoleWizard5 的 19 参路线已放弃，孔类需求走这个 |
 | `sw_feat_hole_table` | 查内置孔规格表：M3–M12 的三档通径、沉孔径、沉孔深，纯数据 |

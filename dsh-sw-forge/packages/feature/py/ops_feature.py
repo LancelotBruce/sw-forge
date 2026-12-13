@@ -795,8 +795,24 @@ def feat_pattern(args):
         #   FeatureCircularPattern4(count, angle_rad, False, "", False, equal_spacing, False)
         # 没显式轴名时从圆柱面 InsertAxis2 造一根参考轴。
         # 顺序：先造轴（_ensure_ref_axis 会清选择集）→ 选母特征 mark=4 → 选轴 mark=1(append)。
-        if seed is None:
-            raise sw_com.SwError("PATTERN_FAILED：圆周阵列需要 feature 指定母特征")
+        # 2026-12-14：一次阵列多个特征（`features:[名字…]`）。
+        # 为什么需要：拔模这类"依附在拉伸面上的修饰特征"单独阵列出不来，
+        # 只阵列拉伸母特征又会把拔模留在第 1 份上——实测 3×120° 只加了
+        # 2 根未拔模的辐条（体积差正是 2×一个梯形辐条）。SW 侧的做法是把
+        # 母特征和它的拔模一起进选择集（都用 mark=4），这里补上这条路。
+        seeds = []
+        if seed is not None:
+            seeds.append(seed)
+        for extra in (args.get("features") or []):
+            extra = str(extra).strip()
+            if not extra:
+                continue
+            extra_feat = _find_feature(doc, extra)
+            if extra_feat is None:
+                raise sw_com.SwError("NOT_FOUND：找不到要阵列的特征 %s" % extra)
+            seeds.append(extra_feat)
+        if not seeds:
+            raise sw_com.SwError("PATTERN_FAILED：圆周阵列需要 feature 或 features 指定母特征")
         axis_created = False
         if not axis_name:
             axis_name, axis_created = _ensure_ref_axis(doc)
@@ -804,8 +820,12 @@ def feat_pattern(args):
             raise sw_com.SwError("PATTERN_FAILED：找不到/建不出参考轴，请用 axis 传轴名")
 
         _clear_selection(doc)
-        if not bool(seed.Select2(False, 4)):  # mark=4
-            raise sw_com.SwError("SELECT_FAILED：选不中母特征 %s" % seed_name)
+        for idx, one in enumerate(seeds):
+            # 第 1 个不追加、其余 append；mark 一律 4（母特征槽位）
+            if not bool(one.Select2(idx > 0, 4)):
+                raise sw_com.SwError(
+                    "SELECT_FAILED：选不中母特征 %s" % (seed_name if idx == 0 and seed_name
+                                                   else str(sw_com._value(one, "Name"))))
         axis_sel = False
         try:
             axis_sel = bool(doc.Extension.SelectByID2(
