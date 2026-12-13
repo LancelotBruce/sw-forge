@@ -15,6 +15,8 @@ SolidWorks 建模桥，五个 DSH 插件包，共用一条 Python 通道、一�
 以及 core 里只有 op 的 5 个能力（`material` / `materials` / `capture` / `ref_geometry` / `sketch_lengths`）。
 只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
 
+随时可复核（改完代码跑一下，文档对不上会直接告警）：pwsh -NoProfile -File scripts\count-tools.ps1（加 `-Json` 出机器可读结果）。
+
 ## 安装
 
 core 先装：
