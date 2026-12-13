@@ -208,6 +208,17 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
   - `spline_eq3` 单条首尾重合的参数样条**不算闭合轮廓**（该方法没有 closed 参数），要拉伸得补一条弦或拆两段。
   - 曲线类母线优先样条：波纹管 4 面 / `build` 9 s，vs 646 段 polyline 的 638 面 / 136 s。样条会过冲，`bbox` 常比名义大千分之几。
 - **线性阵列方向用 `axis`**：`"x"/"y"/"z"` 或三分量向量（2026-12-14 起不再写死 X）。它靠"枚举实体边、挑该轴向跨度 >5 mm 的直边"定方向，所以件上**必须有该方向的直边**；圆周阵列不够轴名时自动建 Z 轴（右视 × 上视）。
+- **草图阵列 = `build` 的 `sketch` 步加 `pattern`**（2026-12-14），跟 `feat_pattern` 的特征阵列两回事：
+  前者在草图里复制图元（一个特征、一条轮廓，能做出连续无缝的一体件），后者复制已长出来的实体。
+  - `{"type":"linear","count_x":4,"spacing_x":20,"seeds":[2]}` —— 间距**传米**（代码里 `* MM` 由你给 mm），
+    `DeleteInstances` 是 **BSTR 不是布尔**。
+  - 圆周**别用 `CreateCircularSketchStepAndRepeat`**：它的圆弧中心不由选择集决定，恒在「种子 + ArcRadius·(+X)」
+    （Ø8 孔在 x=25 的件被绕到 x=50，孔全跑出实体）；内部已改走 `RotateOrCopy3DAboutVector`
+    `{"type":"circular","count":4,"angle":360,"center":[0,0,0]}`。
+  - 阵列后段数没涨会抛 `SKETCH_PATTERN_FAILED`。草图阵列的代价：N 段独立样条 → N 组面（波纹管 v1 一整条母线 4 面，v2 草图阵列 14 面）。
+- **薄壁旋转（`revolve` 的 `thin`/`thickness`/`thin_type`）**：走 `FeatureRevolve2` 的 IsThin/ThinType/Thk1/Thk2，
+  四档与拉伸同名同义。但要记住**壁长在哪侧由轮廓走向决定**：竖线 `(30,0)→(30,50)` 用 `opposite` 向内，
+  沿 +Z 走的母线用 `one_direction` 才向内。厚度沿**法向**量，斜面径向厚度 = `t/cosθ`。
 - **`close` 的定位参数名是 `doc`**（标题或路径都行，带不带 `.sldprt` 都认），**不是 `title` / `path`**。传错名字不报错，直接掉进「只关本桥建的文档」分支、回一句「没有需要关的文档」，看着像已经关干净了，其实 docCount 没动。`all:true` 也只覆盖桥的归属簿，`/reload` 之后归属簿清空，就得 `doc` 逐个点名 + `force:true`。
 
 ## 只有 HTTP 时怎么跑

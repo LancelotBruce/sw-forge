@@ -3070,15 +3070,156 @@ def plane_on_curve(doc, curve: str = "", point_mm=None, reverse: bool = False) -
     }
 
 
+def _sketch_seg_count(sm) -> int | None:
+    """当前草图里的段数（阵列前后对账用）。读不到就回 None。"""
+    try:
+        sk = _value(sm, "ActiveSketch")
+        segs = _value(sk, "GetSketchSegments")
+        return len(segs) if segs is not None else 0
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _sketch_pattern(sm, doc, entity_segments, entities, spec: dict[str, Any]) -> dict[str, Any]:
+    """草图阵列（ISketchManager.CreateLinear/CircularSketchStepAndRepeat）。
+
+    和特征阵列（feat_pattern）是两回事：这里是**在草图里复制图元**，出草图时
+    一个特征、一条轮廓；特征阵列复制的是已经长出来的实体。做波纹管这类"沿轴
+    一串相同单元"的件，草图阵列后一次旋转/拉伸就能得到连续无缝的一体件，
+    不用靠相邻实体贴合（贴合处会留成多实体）。
+
+    spec:
+      type          "linear" | "circular"
+      linear:       count_x（默认取 count）、count_y、spacing_x/spacing（mm）、
+                    spacing_y（mm）、angle_x/angle_y（度）
+      circular:     radius（mm）、angle（度，默认 360）、count、
+                    spacing_deg（相邻实例夹角，度；不给就按等分算）、
+                    rotate_instances（默认 true）
+      seeds         参与复制的 entity 下标列表；不给就用除 centerline 外的全部图元
+      skip          要跳过的实例序号（从 1 计），给 [2,3] 会拼成 "2,3"
+    单位：SW 草图阵列的间距/半径收**模型单位**（本机 mm），角度收弧度。
+    实测签名（tlb 直读）：`CreateLinearSketchStepAndRepeat(
+      NumX(I4), NumY(I4), SpacingX(R8), SpacingY(R8), AngleX(R8), AngleY(R8),
+      DeleteInstances(BSTR!), XSpacingDim/…(BOOL))`；
+    `CreateCircularSketchStepAndRepeat(ArcRadius(R8), ArcAngle(R8), PatternNum(I4),
+      PatternSpacing(R8 = **相邻夹角弧度**), PatternRotate(BOOL),
+      DeleteInstances(BSTR!), …)`。
+    `DeleteInstances` 是字符串不是布尔：传 True/False 会被当成怪字符串，直接给 ""。
+    """
+    if not isinstance(spec, dict):
+        raise SwError("BAD_REQUEST：pattern 必须是对象")
+    kind = str(spec.get("type", "linear")).strip().lower()
+    if kind in ("linear", "rect", "linearrect", "linear_x"):
+        kind = "linear"
+    elif kind in ("circular", "polar", "circ", "circle"):
+        kind = "circular"
+    else:
+        raise SwError("BAD_REQUEST：pattern.type 只能是 linear / circular，收到 %r"
+                      % spec.get("type"))
+
+    seeds = spec.get("seeds")
+    if seeds:
+        idx: list[int] = []
+        for raw in seeds:
+            try:
+                idx.append(int(raw))
+            except Exception:  # noqa: BLE001
+                raise SwError("BAD_REQUEST：pattern.seeds 里只能放 entity 下标整数")
+    else:
+        idx = []
+        for i, raw in enumerate(entities or []):
+            t = str((raw or {}).get("type", "")).strip().lower()
+            # 中心线不参与阵列：复制出来只多几条轴，还会把旋转轴搞乱
+            if t and t != "centerline":
+                idx.append(i)
+    if not idx:
+        raise SwError("BAD_REQUEST：草图阵列没有种子图元（entities 是空的？）")
+
+    _clear_selection(doc)
+    picked = 0
+    for i in idx:
+        if i < 0 or i >= len(entity_segments):
+            raise SwError("BAD_REQUEST：pattern.seeds 下标 %d 超出图元范围（共 %d 个）"
+                          % (i, len(entity_segments)))
+        for seg in entity_segments[i] or []:
+            try:
+                ok = bool(_value(seg, "Select", True))
+            except Exception as exc:  # noqa: BLE001
+                raise SwError("SELECT_FAILED：选不中草图段（%s: %s）"
+                              % (type(exc).__name__, exc)) from exc
+            if ok:
+                picked += 1
+    if not picked:
+        raise SwError("SELECT_FAILED：草图阵列一个段都没选上，SW 会当成空阵列")
+
+    before = _sketch_seg_count(sm)
+    # DeleteInstances 是 BSTR（"2,3" 这种要跳过的实例序号），不是布尔
+    skip = spec.get("skip") or []
+    delete = ",".join(str(int(x)) for x in skip)
+    if kind == "linear":
+        nx = int(spec.get("count_x", spec.get("count", 2)) or 2)
+        ny = int(spec.get("count_y", 1) or 1)
+        if nx < 1 or ny < 1 or nx * ny < 2:
+            raise SwError("BAD_REQUEST：线性数组 count_x*count_y 至少 ＝2")
+        sx = float(spec.get("spacing_x", spec.get("spacing", 10.0))) * MM
+        sy = float(spec.get("spacing_y", 0.0)) * MM
+        ax = math.radians(float(spec.get("angle_x", 0.0) or 0.0))
+        ay = math.radians(float(spec.get("angle_y", 0.0) or 0.0))
+        res = _value(sm, "CreateLinearSketchStepAndRepeat",
+                     nx, ny, sx, sy, ax, ay, delete,
+                     False, False, False, False, False)
+        info = {"type": "linear", "count_x": nx, "count_y": ny,
+                "spacing_x": sx / MM, "spacing_y": sy / MM,
+                "angle_x": math.degrees(ax), "angle_y": math.degrees(ay)}
+    else:
+        angle_deg = float(spec.get("angle", 360.0) or 360.0)
+        num = int(spec.get("count", spec.get("number", 4)) or 4)
+        if num < 2:
+            raise SwError("BAD_REQUEST：圆周数组 count 至少 2")
+        cx, cy, cz = _xy(spec.get("center", [0.0, 0.0, 0.0]))
+        # 相邻夹角：给了就用，不给按等分算（整圈 angle/count，末个不压在种子上）
+        if spec.get("spacing_deg") is not None:
+            spacing_deg = float(spec["spacing_deg"])
+        elif abs(angle_deg - 360.0) < 1e-6:
+            spacing_deg = angle_deg / num
+        else:
+            spacing_deg = angle_deg / max(num - 1, 1)
+        # 不用 CreateCircularSketchStepAndRepeat：实测它的圆弧中心不由选择集决定，
+        # 而是落在「种子 + ArcRadius·(+X)」，Ø8 孔在 (25,0) 的件会被绕到 (50,0)，
+        # 选不选中心点都一样（2026-12-14 三组消融）。改用 RotateOrCopy3DAboutVector
+        # ——绕任意基点/轴复制，位置与解析值完全一致。
+        res = _value(sm, "RotateOrCopy3DAboutVector",
+                     True, num - 1, False,
+                     cx * MM, cy * MM, cz * MM,
+                     0.0, 0.0, 1.0,
+                     math.radians(spacing_deg))
+        info = {"type": "circular", "count": num, "angle": angle_deg,
+                "spacing_deg": round(spacing_deg, 4),
+                "center": [round(cx, 3), round(cy, 3), round(cz, 3)],
+                "api": "RotateOrCopy3DAboutVector"}
+    after = _sketch_seg_count(sm)
+    info.update({"seeds": picked, "skip": delete,
+                 "segmentsBefore": before, "segmentsAfter": after})
+    # 段数没涨说明 SW 把阵列吃掉了（种子没选中/间距 0），别让调用方拿着一个
+    # 单波草图去旋转。
+    if before is not None and after is not None and after <= before:
+        raise SwError("SKETCH_PATTERN_FAILED：草图阵列后段数没变化（%s → %s），"
+                      "检查 spacing/radius 是否为 0、种子是否被选中" % (before, after))
+    return info
+
+
 def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
            constraints: list[dict[str, Any]] | None = None,
-           dimensions: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+           dimensions: list[dict[str, Any]] | None = None,
+           pattern: dict[str, Any] | None = None) -> dict[str, Any]:
     """在基准面上画草图并退出草图（退出后草图是选中态，直接可以拉伸）。
 
     constraints 可选，在退出草图前加几何关系（相切/同心/共线等），
     格式见 _apply_sketch_constraints。
     dimensions 可选，在退出草图前加驱动尺寸（半径/直径/长度/水平/竖直/
     距离/角度），格式见 _apply_sketch_dimensions。
+    pattern 可选，**草图阵列**（不是特征阵列），在退出草图前复制图元，
+    格式见 _sketch_pattern。
     """
     _require_part(doc, "草图")
     # 3D 草图（2026-12-14 起）：on="3d" 走 Insert3DSketch，不选基准面、不投影。
@@ -3168,6 +3309,23 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
             except Exception:  # noqa: BLE001
                 pass
             raise
+    pattern_result = None
+    if pattern:
+        try:
+            pattern_result = _sketch_pattern(sm, doc, entity_segments, projected, pattern)
+        except SwError:
+            # 阵列失败：退出并回滚半成品草图，与约束/尺寸失败同处理
+            try:
+                _value(sm, sketch_io_key, True)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                junk = _value(doc.Extension, "GetLastFeatureAdded")
+                if junk is not None:
+                    rollback(doc, [str(_value(junk, "Name"))])
+            except Exception:  # noqa: BLE001
+                pass
+            raise
     _value(sm, sketch_io_key, True)
     # 退出后直接问"最后加的特征是谁"，不再做前后树差集
     # （螺旋线在场时一次 tree_items 实测 40–300 s）
@@ -3194,6 +3352,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
         "segments": sum(counts.values()),
         "constraints": constraints_result,
         "dimensions": dimensions_result,
+        "pattern": pattern_result,
     }
     if mat16:
         # transform 是草图坐标系（16 double，m 单位）——螺旋线靠它算起点，
@@ -3837,6 +3996,10 @@ def revolve(
     flip: bool = False,
     cut: bool = False,
     merge: bool = True,
+    thin: bool = False,
+    thickness_mm: float = 0.0,
+    thickness2_mm: float = 0.0,
+    thin_type: str = "one_direction",
 ) -> dict[str, Any]:
     """草图绕中心线旋转成实体（不是曲面）。
 
@@ -3848,6 +4011,9 @@ def revolve(
       ThinType, ThinThickness1, ThinThickness2,
       Merge, UseFeatScope, UseAutoSelect
     草图里必须有中心线，且闭合轮廓在中心线一侧；否则返回空。
+
+    thin=True 时轮廓可以是**开口**的，按壁厚转出一层壳（ThinType 与拉伸同一套
+    THIN_TYPES 枚举：0 单向外扩 / 1 反向 / 2 中面 / 3 双向）。
     """
     _require_part(doc, "旋转")
     angle = float(angle_deg)
@@ -3859,6 +4025,22 @@ def revolve(
     except Exception:  # noqa: BLE001
         profile_name = sketch_name
     fm = doc.FeatureManager
+    thin_key = ""
+    t1 = float(thickness_mm or 0.0)
+    t2 = float(thickness2_mm or 0.0)
+    thin_kind = 0
+    if thin:
+        thin_key = str(thin_type or "one_direction").strip().lower()
+        if thin_key not in THIN_TYPES:
+            raise SwError("BAD_REQUEST：thin_type 只能是 %s，收到 %r"
+                          % (sorted(THIN_TYPES), thin_type))
+        thin_kind = THIN_TYPES[thin_key]
+        if t1 <= 0:
+            raise SwError("BAD_REQUEST：薄壁旋转需要 thickness > 0")
+        if thin_kind == 3 and t2 <= 0:
+            raise SwError("BAD_REQUEST：双向薄壁旋转需要 thickness2 > 0")
+        if thin_kind != 3:
+            t2 = 0.0
     attempts: list[str] = []
     feature = None
     # 方向试错：绕中心线反向起转在真机上是常见失败源（轮廓在轴的哪一侧决定方向），
@@ -3870,7 +4052,7 @@ def revolve(
         args = (
             True,            # SingleDir
             True,            # IsSolid（要实体，不是曲面）
-            False,           # IsThin
+            bool(thin),      # IsThin
             bool(cut),       # IsCut
             rev,             # ReverseDir
             False,           # BothDirectionUpToSameEntity
@@ -3880,10 +4062,11 @@ def revolve(
             0.0,
             False, False,
             0.0, 0.0,
-            0, 0.0, 0.0,     # ThinType + 两个薄壁厚度
+            thin_kind, t1 * MM, t2 * MM,   # ThinType + 两个薄壁厚度（m）
             bool(merge), True, True,
         )
-        attempts.append("FeatureRevolve2(angle=%g°, reverse=%s)" % (angle, rev))
+        attempts.append("FeatureRevolve2(angle=%g°, reverse=%s%s)"
+                        % (angle, rev, ", thin=%s/%g" % (thin_key, t1) if thin else ""))
         feature = _value(fm, "FeatureRevolve2", *args)
         if feature is not None:
             break
@@ -3897,16 +4080,20 @@ def revolve(
         fname = str(_value(feature, "Name"))
     except Exception:  # noqa: BLE001
         fname = ""
-    return {
+    result = {
         "ok": True,
         "name": fname,
-        "type": "revolve",
+        "type": "revolve_thin" if thin else "revolve",
         "sketch": profile_name,
         "angle_deg": angle,
         "attempts": attempts,
         "newFeatures": [fname] if fname else [],
         "message": "旋转 %s°：%s" % (angle, fname or "(未命名特征)"),
     }
+    if thin:
+        result.update({"thin": True, "thin_type": thin_key,
+                       "thickness_mm": t1, "thickness2_mm": t2})
+    return result
 
 
 def loft(doc, profiles: list[str] | None = None) -> dict[str, Any]:
@@ -4073,7 +4260,8 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                 created.append(sketch(doc, on=str(step.get("on", "front")),
                                       entities=step.get("entities") or [],
                                       constraints=step.get("constraints") or None,
-                                      dimensions=step.get("dimensions") or None))
+                                      dimensions=step.get("dimensions") or None,
+                                      pattern=step.get("pattern") or None))
             elif op in ("extrude", "cut"):
                 if step.get("thin"):
                     created.append(extrude_thin(
@@ -4111,6 +4299,11 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                     flip=bool(step.get("flip", False)),
                     cut=bool(step.get("cut", False)),
                     merge=bool(step.get("merge", True)),
+                    thin=bool(step.get("thin", False)),
+                    thickness_mm=float(step.get("thickness", 0.0) or 0.0),
+                    thickness2_mm=float(step.get("thickness2", 0.0) or 0.0),
+                    thin_type=str(step.get("thin_type", "one_direction")
+                                  or "one_direction"),
                 ))
             elif op == "loft":
                 explicit = step.get("profiles") or []

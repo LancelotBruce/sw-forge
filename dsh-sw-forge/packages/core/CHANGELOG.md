@@ -49,6 +49,33 @@
 - 3D 草图退出后 `GetTypeName2` 是 `3DSketch`（不是 `ProfileFeature`），原判据会误报「没拿到新草图特征」，已放宽为
   类型名含 `Sketch`/`Profile`。
 
+### 续：草图阵列（`sketch` 的 `pattern`）+ 薄壁旋转（2026-12-14）
+
+**`pattern`（草图阵列，与 `feat_pattern` 的特征阵列不是一回事）**
+
+| 类型 | 底层方法 | 参数（mm / 度） | 实机验证 |
+|---|---|---|---|
+| `linear` | `CreateLinearSketchStepAndRepeat(NumX, NumY, SpacingX, SpacingY, AngleX, AngleY, DeleteInstances(BSTR), 5×BOOL)` | `count_x` `count_y` `spacing_x` `spacing_y` `seeds` | 60×20 板 + 3×Ø6 间距 10 → **11 151.770**（解析 11 151.770，0.000%） |
+| `circular` | `RotateOrCopy3DAboutVector(Copy, NumCopies, KeepRelations, BaseX/Y/Z, 0,0,1, Angle)` | `count` `angle` `spacing_deg` `center` | Ø80 盘 + 4×Ø8@R25，4×90° → **48 254.863**（解析 48 254.863，0.000%） |
+
+- 间距/半径传**米**（代码里 `* MM`），角度传弧度；`seeds` 是 entity 下标，默认用除 `centerline` 外的全部图元。
+- **`DeleteInstances` 是 BSTR**（`"2,3"` 这种要跳过的实例序号），不是布尔——传 True/False 会被当怪字符串。
+- **`CreateCircularSketchStepAndRepeat` 的圆弧中心不由选择集决定**：三组消融（只选种子／先选中心点后选种子／反过来）
+  结果一模一样，中心恒落在「种子 + `ArcRadius`·(+X)」——Ø8 孔在 (25,0) 的件被绕到 (50,0)，孔全跑出实体外。
+  它的 `PatternSpacing` 还是 R8 = **相邻夹角（弧度）**，传 `True` 等于 1 rad≈57°，看着像"不等距"。
+  **该 API 已弃用**，圆周改走 `RotateOrCopy3DAboutVector`：绕任意基点/轴复制 count-1 份，位置与解析值完全一致。
+- 草图阵列做完要**回读段数**（`ActiveSketch.GetSketchSegments`）：段数没涨说明 SW 把阵列吃掉了，`SKETCH_PATTERN_FAILED`。
+
+**`revolve` 的薄壁（`thin` / `thickness` / `thickness2` / `thin_type`）**
+
+- 走 `FeatureRevolve2` 的 `IsThin`(第 3 参) + `ThinType`(第 15) + `ThinThickness1/2`(16/17)，枚举与拉伸同一套 `THIN_TYPES`。
+- 实测 Ø60 h50 竖线、t=1.5 三种档位，**全部与解析值一致**：`one_direction` 14 490.6（向外）、`opposite` 13 783.7（向内）、
+  `mid_plane` 14 137.2。
+- **薄壁长在哪一侧取决于轮廓走向**，不是档位名本身：竖线 (30,0)→(30,50) 时 `opposite` 向内；波纹管那种沿 +Z 走的母线
+  换成 `one_direction` 才向内。挑档前先想清楚轮廓的走向和法向。
+- 薄壁厚度是**沿法向**量的：斜面处径向壁厚 = `t/cosθ`（32° 斜面 1.5 → 1.64）。算体积解析值时按
+  `ri = ro − t/cosθ` 积 `π(ro²−ri²)`，按 `ro − t` 算会偏 7%。
+
 ---
 
 ## [0.1.5] 续 · 2026-12-13（`cut` 单向开关 / `open` 默认可写 / `capture` 画布跟随）
