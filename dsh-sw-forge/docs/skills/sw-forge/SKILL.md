@@ -199,7 +199,15 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - **`cut` 的盲切默认是双向的**（`FeatureCut4` 用 `Sd=False`、`D1=D2=depth`）。要单向开孔，`build` 的 `cut` 步加 **`one_way:true`**，并且**方向还得自己给**——cut 的默认方向与拉伸相反，同一张前视草图拉伸走 +Z、盲切走 −Z，要朝 +Z 就得 `reverse:true`。2026-12-13 三通管实测：不加 reverse 只切掉对面壁 8 260 mm³，体积从 77 186 掉到 153 851。
 - **`feat_pick` 支持多面**：`faces:[{point_mm,normal}, ...]` 一次选中多张面（抽壳/拔模用）。单面调用（`point_mm`/`normal`）照旧。`feat_shell` 回包 ok 恒真、不校验，判成功要去 `inspect` 看树里有没有 `Shell` 特征。
 - **`open` 默认可写**（2026-12-13 起 `readOnly` 默认 false）。要只读请显式 `readOnly:true`；老行为会让「另存→close→open」拿回只读文档，后续 build/save 静默失败。
-- **草图实体只有 8 种**：`line` / `centerline` / `rectangle` / `circle` / `arc` / `spline` / `polyline` / `point`。`spline` 是 2026-12-13 新加的过点样条，走 `CreateSpline2(points, closed)`——一参的 `CreateSpline` 在 pywin32 下必抛 `TypeError: NoneType not callable`。要画曲线类母线（波纹管、莫比乌斯、渐开线近似）优先样条：4 面 vs 646 段 polyline 的 638 面，`build` 从 136 s 降到 9 s。样条会过冲，`bbox` 常比名义大千分之几。
+- **草图实体只有 11 种**：`line` / `centerline` / `rectangle` / `circle` / `arc` / `polyline` / `point` + 4 种样条
+  `spline`（过点）/ `spline_eq`（y=f(x)）/ `spline_eq3`（x(t),y(t),z(t)）/ `spline3`（3D/贴面）。
+  - `spline` 走 `CreateSpline2(points, simulate_natural_ends)`——一参的 `CreateSpline` 在 pywin32 下必抛
+    `TypeError: NoneType not callable`。第二参是「自然端条件」，不是闭合开关。
+  - `spline3` **只能配 `on:"3d"`**（3D 草图，走 `Insert3DSketch`）；二维草图里调它不报错但什么都不生成。
+    它的 Status 参必须是 `VARIANT(VT_BYREF|VT_VARIANT, VARIANT(VT_I4,0))`，别的一律「参数 5 类型不匹配」。
+  - `spline_eq3` 单条首尾重合的参数样条**不算闭合轮廓**（该方法没有 closed 参数），要拉伸得补一条弦或拆两段。
+  - 曲线类母线优先样条：波纹管 4 面 / `build` 9 s，vs 646 段 polyline 的 638 面 / 136 s。样条会过冲，`bbox` 常比名义大千分之几。
+- **线性阵列方向用 `axis`**：`"x"/"y"/"z"` 或三分量向量（2026-12-14 起不再写死 X）。它靠"枚举实体边、挑该轴向跨度 >5 mm 的直边"定方向，所以件上**必须有该方向的直边**；圆周阵列不够轴名时自动建 Z 轴（右视 × 上视）。
 - **`close` 的定位参数名是 `doc`**（标题或路径都行，带不带 `.sldprt` 都认），**不是 `title` / `path`**。传错名字不报错，直接掉进「只关本桥建的文档」分支、回一句「没有需要关的文档」，看着像已经关干净了，其实 docCount 没动。`all:true` 也只覆盖桥的归属簿，`/reload` 之后归属簿清空，就得 `doc` 逐个点名 + `force:true`。
 
 ## 只有 HTTP 时怎么跑

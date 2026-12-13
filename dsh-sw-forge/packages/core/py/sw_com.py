@@ -2363,7 +2363,7 @@ def _draw_entities(sm, entities: list[dict[str, Any]]):
                 if seg is not None:
                     segs.append(seg)
         elif kind == "spline":
-            # 过点样条：ISketchManager.CreateSpline(VARIANT(VT_ARRAY|VT_R8, x,y,z,...))
+            # ① 过点样条：ISketchManager.CreateSpline2(PointData, SimulateNaturalEnds)
             # 2026-12-13 实测（波纹管）：101 点一条，出单一面，旋转后是无接缝母线；
             # 端点与其他段坐标完全相同时 SW 自动推断重合，可直接构成闭合轮廓。
             points = raw.get("points") or []
@@ -2374,10 +2374,78 @@ def _draw_entities(sm, entities: list[dict[str, Any]]):
             for p in pts:
                 flat.extend(p)
             arr = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, tuple(flat))
-            # 只能用 CreateSpline2(points, closed)：一参的 CreateSpline 在 pywin32 动态派发下
-            # 抛 `TypeError: 'NoneType' object is not callable`（孤立的可选参没被正确编组），
-            # 而 CreateSpline2 回的是正常的 SketchSegment。2026-12-13 实测。
-            seg = sm.CreateSpline2(arr, bool(raw.get("closed", False)))
+            # 一参的 CreateSpline 在 pywin32 动态派发下抛
+            # `TypeError: 'NoneType' object is not callable`（可选参没被编组），
+            # CreateSpline2 才回正常的 SketchSegment。2026-12-13 实测。
+            # 第二参是 SimulateNaturalEnds（自然端条件），不是"闭合"。
+            seg = sm.CreateSpline2(arr, bool(raw.get("simulate_natural_ends", False)))
+            if seg is not None:
+                segs.append(seg)
+        elif kind == "spline_eq":
+            # ② 方程式驱动（显式）：CreateEquationSpline(YExpression, RangeStart, RangeEnd,
+            #    IsAngleRange, RotationAngle, XOffset, YOffset, LockStart, LockEnd)
+            # 表达式与范围都用模型单位（本机 mm），变量名固定 x。
+            yexpr = str(raw.get("y") or raw.get("expr") or "").strip()
+            if not yexpr:
+                raise SwError("BAD_REQUEST：spline_eq 需要 y 表达式（变量名 x）")
+            seg = sm.CreateEquationSpline(
+                yexpr,
+                float(raw.get("x0", 0.0)),
+                float(raw.get("x1", 10.0)),
+                bool(raw.get("is_angle", False)),
+                float(raw.get("rotation_deg", 0.0) or 0.0),
+                float(raw.get("x_offset", 0.0) or 0.0),
+                float(raw.get("y_offset", 0.0) or 0.0),
+                bool(raw.get("lock_start", False)),
+                bool(raw.get("lock_end", False)),
+            )
+            if seg is not None:
+                segs.append(seg)
+        elif kind == "spline_eq3":
+            # ③ 方程式驱动（参数式）：CreateEquationSpline2(XExpr, YExpr, ZExpr,
+            #    RangeStart, RangeEnd, IsAngleRange, RotationAngle, XOffset, YOffset,
+            #    LockStart, LockEnd)。变量名统一 t，三段表达式都可引用 t。
+            xexpr = str(raw.get("x") or "t").strip()
+            yexpr = str(raw.get("y") or "0").strip()
+            zexpr = str(raw.get("z") or "0").strip()
+            seg = sm.CreateEquationSpline2(
+                xexpr, yexpr, zexpr,
+                str(raw.get("t0", 0.0)),
+                str(raw.get("t1", 6.283185307179586)),
+                bool(raw.get("is_angle", False)),
+                float(raw.get("rotation_deg", 0.0) or 0.0),
+                float(raw.get("x_offset", 0.0) or 0.0),
+                float(raw.get("y_offset", 0.0) or 0.0),
+                bool(raw.get("lock_start", False)),
+                bool(raw.get("lock_end", False)),
+            )
+            if seg is not None:
+                segs.append(seg)
+        elif kind == "spline3":
+            # ④ 3D / 贴面样条：CreateSpline3(PointData, Surfs, Direction,
+            #    SimulateNaturalEnds, Status[BYREF|VARIANT])
+            # 坑：Status 必须是 VARIANT(VT_BYREF|VT_VARIANT, VARIANT(VT_I4, 0))，
+            # 传 BYREF|I4 / 裸 int / None 全部报「类型不匹配（参数 5）」。
+            points = raw.get("points") or []
+            if len(points) < 2:
+                raise SwError("BAD_REQUEST：spline3 至少要两个点")
+            pts = [_point(p) for p in points]
+            flat: list[float] = []
+            for p in pts:
+                flat.extend(p)
+            surfs = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, ())
+            direction = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, ())
+            if raw.get("direction"):
+                d = [float(v) for v in raw["direction"]][:3]
+                direction = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, tuple(d))
+            status = VARIANT(
+                pythoncom.VT_BYREF | pythoncom.VT_VARIANT,
+                VARIANT(pythoncom.VT_I4, 0),
+            )
+            seg = sm.CreateSpline3(
+                VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, tuple(flat)),
+                surfs, direction, bool(raw.get("simulate_natural_ends", False)), status,
+            )
             if seg is not None:
                 segs.append(seg)
         elif kind == "point":
@@ -2389,7 +2457,7 @@ def _draw_entities(sm, entities: list[dict[str, Any]]):
         else:
             raise SwError(
                 f"BAD_REQUEST：不支持的实体类型 {kind!r}"
-                "（可用 line/centerline/rectangle/circle/arc/spline/polyline/point）"
+                "（可用 line/centerline/rectangle/circle/arc/spline/spline_eq/spline_eq3/spline3/polyline/point）"
             )
         counts[kind] = counts.get(kind, 0) + 1
         entity_segments.append(segs)
@@ -3013,17 +3081,27 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
     距离/角度），格式见 _apply_sketch_dimensions。
     """
     _require_part(doc, "草图")
-    plane_name, plane_feat = _pick_plane(doc, on)
-    # 方向 A：两道校验是纯计算，必须在 InsertSketch 之前跑完——一旦进草图再抛错，
-    # SW 就停在草图模式里，后续所有 op 全废。projected 仍是纯数据，
-    # _draw_entities(sm, projected) 用法不变。
-    projected = _project_entities(entities or [], plane_name)
-    _clear_selection(doc)
-    if not select_plane(doc, plane_name, plane_feat):
-        raise SwError(f"COM_ERROR：选不中基准面 {plane_name!r}")
+    # 3D 草图（2026-12-14 起）：on="3d" 走 Insert3DSketch，不选基准面、不投影。
+    # 3D 样条（spline3）必须在这里画——二维草图里 CreateSpline3 什么都生不出来。
+    is_3d = str(on or "").strip().lower() in ("3d", "3dsketch", "3d_sketch", "three_d")
+    if is_3d:
+        plane_name, plane_feat = "3D草图", None
+        projected = entities or []
+        _clear_selection(doc)
+    else:
+        plane_name, plane_feat = _pick_plane(doc, on)
+        # 方向 A：两道校验是纯计算，必须在 InsertSketch 之前跑完——一旦进草图再抛错，
+        # SW 就停在草图模式里，后续所有 op 全废。projected 仍是纯数据，
+        # _draw_entities(sm, projected) 用法不变。
+        projected = _project_entities(entities or [], plane_name)
+        _clear_selection(doc)
+        if not select_plane(doc, plane_name, plane_feat):
+            raise SwError(f"COM_ERROR：选不中基准面 {plane_name!r}")
     sm = doc.SketchManager
+    # 进/出草图用的是同一对方法：2D 走 InsertSketch，3D 走 Insert3DSketch。
+    sketch_io_key = "Insert3DSketch" if is_3d else "InsertSketch"
     try:
-        _value(sm, "InsertSketch", True)
+        _value(sm, sketch_io_key, True)
     except Exception as exc:  # noqa: BLE001
         raise SwError(f"COM_ERROR：进不了草图（{type(exc).__name__}: {exc}）") from exc
     active = None
@@ -3044,7 +3122,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
         counts, entity_segments = _draw_entities(sm, projected)
     except SwError:
         try:
-            _value(sm, "InsertSketch", True)  # 退出，别把 SW 留在草图里
+            _value(sm, sketch_io_key, True)  # 退出，别把 SW 留在草图里
         except Exception:  # noqa: BLE001
             pass
         # 半成品草图不要留在树里（用 GetLastFeatureAdded，别读整棵树）
@@ -3063,7 +3141,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
         except SwError:
             # 约束参数非法：退出并回滚半成品草图，与画实体失败同处理
             try:
-                _value(sm, "InsertSketch", True)
+                _value(sm, sketch_io_key, True)
             except Exception:  # noqa: BLE001
                 pass
             try:
@@ -3080,7 +3158,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
         except SwError:
             # 尺寸参数非法：退出并回滚半成品草图，与约束失败同处理
             try:
-                _value(sm, "InsertSketch", True)
+                _value(sm, sketch_io_key, True)
             except Exception:  # noqa: BLE001
                 pass
             try:
@@ -3090,18 +3168,24 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
             except Exception:  # noqa: BLE001
                 pass
             raise
-    _value(sm, "InsertSketch", True)
+    _value(sm, sketch_io_key, True)
     # 退出后直接问"最后加的特征是谁"，不再做前后树差集
     # （螺旋线在场时一次 tree_items 实测 40–300 s）
     new_sketch = ""
+    sketch_type = ""
     try:
         feat = _value(doc.Extension, "GetLastFeatureAdded")
-        if feat is not None and str(_value(feat, "GetTypeName2")) == "ProfileFeature":
-            new_sketch = str(_value(feat, "Name"))
+        if feat is not None:
+            sketch_type = str(_value(feat, "GetTypeName2"))
+            # 2D 草图是 ProfileFeature；3D 草图是 3DSketch（2026-12-14 实测），
+            # 所以按"类型名里带 Sketch/Profile"认，别只认 ProfileFeature。
+            if sketch_type == "ProfileFeature" or "Sketch" in sketch_type or "Profile" in sketch_type:
+                new_sketch = str(_value(feat, "Name"))
     except Exception:  # noqa: BLE001
         new_sketch = ""
     if not new_sketch:
-        raise SwError("COM_ERROR：草图退出后没拿到新草图特征（最后特征不是草图）")
+        raise SwError(
+            "COM_ERROR：草图退出后没拿到新草图特征（最后特征类型 %r）" % (sketch_type or "未知"))
     result = {
         "op": "sketch",
         "on": plane_name,

@@ -657,6 +657,7 @@ def feat_pattern(args):
     flip / flip2: 布尔
     geometry_pattern: 布尔
     axis: 圆周轴名（留空用 Z 轴）
+    axis: 线性方向轴 "x"/"y"/"z" 或三分量向量（2026-12-14 起不再写死 X）；圆周时是参考轴名
     direction_name: 线性方向辅助草图名（需先建）
     feature: 可选，种子特征名；给了就先按名字选中它（否则用当前选择集）
     """
@@ -697,7 +698,15 @@ def feat_pattern(args):
         # 反过来（先 Select2 选种子，再 GetBodies2/GetEdges）会命中"选完对象再读树"
         # 的阻塞，实测 3 孔阵列一路拖到 288 s；调换后枚举 14 条边 0.18 s、阵列调用 0.24 s。
         direction_edge = None
-        x_candidates = []
+        # 2026-12-14：方向不再写死 X。axis 可给 "x"/"y"/"z"，或三分量向量（取主轴）。
+        axis_arg = args.get("axis", "x")
+        if isinstance(axis_arg, (list, tuple)) and len(axis_arg) == 3:
+            comps = [abs(float(v)) for v in axis_arg]
+            axis_idx = comps.index(max(comps))
+        else:
+            axis_idx = {"x": 0, "y": 1, "z": 2}.get(str(axis_arg).strip().lower(), 0)
+        others = [i for i in (0, 1, 2) if i != axis_idx]
+        candidates = []
         bodies = sw_com._value(doc, "GetBodies2", 0, False) or []
         for body in bodies:
             for edge in (sw_com._value(body, "GetEdges") or []):
@@ -708,23 +717,29 @@ def feat_pattern(args):
                         continue
                     a = [v / MM for v in a[:3]]
                     b = [v / MM for v in b[:3]]
-                    if abs(a[1] - b[1]) < 0.01 and abs(a[2] - b[2]) < 0.01 and abs(a[0] - b[0]) > 5:
-                        x_candidates.append((edge, min(a[0], b[0]), max(a[0], b[0])))
+                    if (abs(a[others[0]] - b[others[0]]) < 0.01
+                            and abs(a[others[1]] - b[others[1]]) < 0.01
+                            and abs(a[axis_idx] - b[axis_idx]) > 5):
+                        candidates.append((edge, min(a[axis_idx], b[axis_idx]),
+                                           max(a[axis_idx], b[axis_idx])))
                 except Exception:  # noqa: BLE001
                     continue
-        # 优先选 +x 方向、且起点最靠近原点的一条边，让默认阵列落在实体内。
-        x_candidates.sort(key=lambda item: item[1])
-        for edge, low_x, _high_x in x_candidates:
+        # 优先选起点最靠近原点的一条边，让默认阵列落在实体内。
+        candidates.sort(key=lambda item: item[1])
+        for edge, _low, _high in candidates:
             # 边的顶点顺序决定方向；若两条端点顺序反了，flip 交给调用方控制。
             a = list(sw_com._value(sw_com._value(edge, "GetStartVertex"), "GetPoint") or [])
             b = list(sw_com._value(sw_com._value(edge, "GetEndVertex"), "GetPoint") or [])
-            if len(a) >= 3 and len(b) >= 3 and a[0] <= b[0]:  # +x 方向
+            if len(a) >= 3 and len(b) >= 3 and a[axis_idx] <= b[axis_idx]:  # 正方向
                 direction_edge = edge
                 break
-        if direction_edge is None and x_candidates:
-            direction_edge = x_candidates[0][0]  # 退而求其次，用 flip 控制方向
+        if direction_edge is None and candidates:
+            direction_edge = candidates[0][0]  # 退而求其次，用 flip 控制方向
         if direction_edge is None:
-            raise sw_com.SwError("PATTERN_FAILED：找不到可用的方向直边")
+            raise sw_com.SwError(
+                "PATTERN_FAILED：找不到沿 %s 方向、跨度 >5 mm 的直边；"
+                "换 axis，或先在件上留一条该方向的直边" % "xyz"[axis_idx]
+            )
         # 边枚举已完成，现在才动选择集（见上面的顺序说明）。
         _clear_selection(doc)
         if not bool(seed.Select2(False, 4)):

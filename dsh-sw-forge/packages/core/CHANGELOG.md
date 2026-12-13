@@ -32,6 +32,23 @@
 - 同样的几何用 646 段 polyline 做：体积 30 185.94 更准，但 **638 面**、`build` 136 s、`inspect` 78 s，
   渲染出现明显竖条纹。结论：回转类薄壁件优先样条，公差严的场合再加点加密。
 
+### 续：4 种样条全部接进 `sketch`（2026-12-14）
+
+| 实体 type | 底层方法 | 参数 | 实机验证 |
+|---|---|---|---|
+| `spline` | `CreateSpline2(PointData, SimulateNaturalEnds)` | `points` `simulate_natural_ends` | 波纹管母线（101 点）→ V=30 189.20 |
+| `spline_eq` | `CreateEquationSpline(YExpr, X0, X1, IsAngle, Rot, XOff, YOff, LockS, LockE)` | `y` `x0` `x1` … | `20+5*sin(x/10)` 0→60 拉伸：12 019.684（解析 12 019.915，−0.002%） |
+| `spline_eq3` | `CreateEquationSpline2(X,Y,Z, T0, T1, …)` | `x` `y` `z` `t0` `t1` … | `10cos t / 10sin t` 半圆 + 弦线拉伸：1 570.596（解析 1 570.796，−0.013%） |
+| `spline3` | `CreateSpline3(PointData, Surfs, Direction, NaturalEnds, Status)` | `points` `direction` | 3D 草图里 1 段 ✓ |
+
+- **`spline3` 只能在 3D 草图里用**：`sketch` 步新增 `on:"3d"`（走 `Insert3DSketch`）。二维草图里调它不报错但什么都不生成。
+- **`CreateSpline3` 的 Status 必须是 `VARIANT(VT_BYREF|VT_VARIANT, VARIANT(VT_I4,0))`**，传 `BYREF|I4`／裸 int／None 全报
+  「类型不匹配（参数 5）」。
+- **`spline_eq3` 单条首尾重合的参数样条不算闭合轮廓**（`CreateEquationSpline2` 没有 closed 参数），
+  拉伸会拿到空实体；要么补一条直线/弦，要么拆两段。
+- 3D 草图退出后 `GetTypeName2` 是 `3DSketch`（不是 `ProfileFeature`），原判据会误报「没拿到新草图特征」，已放宽为
+  类型名含 `Sketch`/`Profile`。
+
 ---
 
 ## [0.1.5] 续 · 2026-12-13（`cut` 单向开关 / `open` 默认可写 / `capture` 画布跟随）
