@@ -642,12 +642,20 @@ def dimension(args):
 
 @op
 def plane(args):
-    """基准面。两种模式：
+    """基准面。三种模式：
 
     ── 偏移模式（默认）────────────────────────────────────────────
     在标准基准面上偏移出一个平行新基准面。
     用途：loft 的两张轮廓必须不共面，但只有 front/top/right 三个标准面时，
     第二张轮廓没地方画。先在 front 前 offset 50 mm 建一张面，再 `sketch(on="基准面1")`。
+
+    ── 角度模式（给 axis + angle_deg）──────────────────────────────
+    绕一条基准轴把基准面转到任意方位——**"任意位置和角度新建草图"就靠它**。
+    参数：on（基础基准面，默认 top）、axis（基准轴名，如 基准轴1）、
+    angle_deg（绕轴角度，可为负）、flip（取反）。
+    典型用法：`{"op":"plane","on":"top","axis":"基准轴1","angle_deg":30}`
+    → 得到法向 (0.5,0.866,0) 的面，在其上画轴对齐矩形即可斜切 60° 键槽。
+    回包带 `axes`（面内 u/v 与法向 n，从 RefPlane.Transform 实读）。
 
     ── 垂直曲线模式（给 curve + point）──────────────────────────────
     过曲线上一点、垂直于该曲线——弹簧/螺纹的轮廓面。扫掠吃曲线时轮廓面不垂直，
@@ -661,6 +669,16 @@ def plane(args):
     curve = str(args.get("curve") or "").strip()
     if curve:
         return sw_com.plane_on_curve(doc, curve=curve, point_mm=args.get("point"))
+    axis = str(args.get("axis") or "").strip()
+    angle_raw = args.get("angle_deg", args.get("angle"))
+    if axis and angle_raw is not None:
+        return sw_com.ref_plane_angle(
+            doc,
+            on=str(args.get("on") or "top"),
+            axis=axis,
+            angle_deg=float(angle_raw),
+            flip=bool(args.get("flip", False)),
+        )
     distance = args.get("distance_mm", args.get("distance", 50.0))
     return sw_com.ref_plane(
         doc,

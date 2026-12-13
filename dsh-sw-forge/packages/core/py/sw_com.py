@@ -509,14 +509,23 @@ def sketch_lengths(doc, only_name: str = "") -> list[dict]:
             continue
         seg_count = 0
         total = 0.0
+        seg_detail: list[dict] = []
         try:
             sketch = _value(f, "GetSpecificFeature2")
             segs = _value(sketch, "GetSketchSegments") or []
             for seg in segs:
                 try:
                     # SW API 长度单位是米，对外统一成 mm
-                    total += float(_value(seg, "GetLength")) * 1000.0
+                    seg_len = float(_value(seg, "GetLength")) * 1000.0
+                    total += seg_len
                     seg_count += 1
+                    # 逐段端点也带上：轮廓被 SW 自动推理改形时，光看总长看不出来
+                    try:
+                        a = [round(float(v) * 1000.0, 3) for v in _value(seg, "GetStartPoint2")]
+                        b = [round(float(v) * 1000.0, 3) for v in _value(seg, "GetEndPoint2")]
+                    except Exception:  # noqa: BLE001
+                        a = b = None
+                    seg_detail.append({"len": round(seg_len, 3), "from": a, "to": b})
                 except Exception:  # noqa: BLE001
                     pass
         except Exception as exc:  # noqa: BLE001
@@ -524,6 +533,7 @@ def sketch_lengths(doc, only_name: str = "") -> list[dict]:
                         "length_mm": None, "error": f"{type(exc).__name__}: {exc}"})
             continue
         out.append({"name": fname, "type": ftype, "segments": seg_count,
+                    "segDetail": seg_detail,
                     "length_mm": round(total, 4)})
     return out
 
@@ -3010,6 +3020,103 @@ def ref_plane(doc, on: str = "front", distance_mm: float = 50.0, flip: bool = Fa
     }
 
 
+def ref_plane_axes(feat) -> dict[str, list[float]] | None:
+    """读自定义基准面自身的坐标系（`RefPlane.Transform.ArrayData`）。
+
+    2026-12-14 从 `基准面3`（上视绕基准轴1 转 30°）dump 出的真值：
+      [0,0,-1,  -0.866,0.5,0,  0.5,0.866,0,  0,0,0,  1,0,0,0]
+    前 12 个数是**列主序 3×3**的三列：u、v、n（模型坐标，互相正交），
+    实测 u=(0,0,-1)、v=(-0.866,0.5,0)、n=(0.5,0.866,0)——法向就是第三列，
+    与"上视绕 Z 转 30° 得到 60° 方向法向"的几何预期一致。
+    读不到返回 None，调用方自己决定是否硬失败。
+    """
+    try:
+        obj = feat.GetSpecificFeature2
+        mat = obj.Transform
+        data = [float(v) for v in mat.ArrayData]
+    except Exception:  # noqa: BLE001
+        return None
+    if len(data) < 12:
+        return None
+    return {
+        "u": [round(data[0], 6), round(data[1], 6), round(data[2], 6)],
+        "v": [round(data[3], 6), round(data[4], 6), round(data[5], 6)],
+        "n": [round(data[6], 6), round(data[7], 6), round(data[8], 6)],
+    }
+
+
+def ref_plane_angle(doc, on: str = "上视", axis: str = "", angle_deg: float = 45.0,
+                    flip: bool = False) -> dict[str, Any]:
+    """绕基准轴转动出一个**角度基准面**（任意方位的草图面）。
+
+    为什么要有这条路：`ref_plane` 只会"平行偏移"（约束 8=Distance，单引用），
+    面+轴+角度（16=Angle 配 4=Coincident，两引用）以前根本没有，
+    于是"斜槽/斜筋/斜向草图"只能靠旋转草图轮廓去凑——实测那条路不可靠：
+    同一份 60° 矩形在空白件转得对，在实体件退化成 1.05°；
+    显式世界坐标的 4 条线也会被 SW 改形（5/6.3 的矩形量出 4.596/4.98/5.329/7.093）。
+    换成"先转基准面、再在面上画**轴对齐**矩形"就稳了：60° 键槽 5×40 矩形
+    量出 5.0/40.0/5.0/40.0，一次切成功。
+
+    约束常量（swconst.tlb 实读）：1 Parallel / 2 Perpendicular / 4 Coincident /
+    8 Distance / 16 Angle / 128 MidPlane。两个引用时 **mark 必须错开 0/1**。
+    `angle_deg` 是绕轴的角度（度），`flip` 取反向。
+    """
+    _require_part(doc, "基准面")
+    plane_name, plane_feat = _pick_plane(doc, on)
+    axis_name = str(axis or "").strip()
+    if not axis_name:
+        raise SwError("BAD_REQUEST：角度基准面要给 axis（基准轴名，如 基准轴1）")
+    ang = float(angle_deg) * (math.pi / 180.0)
+    if abs(ang) < 1e-12:
+        raise SwError("BAD_REQUEST：角度不能为 0")
+    if flip:
+        ang = -ang
+    _clear_selection(doc)
+    if not select_plane(doc, plane_name, plane_feat):
+        raise SwError(f"COM_ERROR：选不中基准面 {plane_name!r}")
+    if not select_by_id2(doc, axis_name, "AXIS", True, mark=1):
+        _clear_selection(doc)
+        raise SwError(f"COM_ERROR：选不中基准轴 {axis_name!r}")
+    feat = _value(doc.FeatureManager, "InsertRefPlane", 16, ang, 4, 0.0, 0, 0.0)
+    if feat is None:
+        _clear_selection(doc)
+        raise SwError(
+            "REF_PLANE_FAILED：SolidWorks 没建出角度基准面。"
+            "检查基准面/基准轴是否都被选中（mark 要 0 和 1），角度是否非 0"
+        )
+    name = str(_value(feat, "Name"))
+    try:
+        kind = str(_value(feat, "GetTypeName2"))
+    except Exception:  # noqa: BLE001
+        kind = ""
+    if kind and kind != "RefPlane":
+        rollback(doc, [name])
+        raise SwError(f"REF_PLANE_FAILED：建出来的不是基准面（{name} 类型 {kind}）")
+    _clear_selection(doc)
+    # 刚建出来的基准面，Transform 有时要等一次重建才可读；读不到就重试一次。
+    axes = ref_plane_axes(feat)
+    if axes is None:
+        try:
+            _value(doc, "ForceRebuild3", False)
+        except Exception:  # noqa: BLE001
+            try:
+                doc.EditRebuild3()
+            except Exception:  # noqa: BLE001
+                pass
+        axes = ref_plane_axes(feat)
+    return {
+        "op": "plane",
+        "mode": "angle",
+        "base": plane_name,
+        "axis": axis_name,
+        "angleDeg": float(angle_deg) * (-1 if flip else 1),
+        "name": name,
+        "type": kind,
+        "axes": axes,
+        "newFeatures": [name],
+    }
+
+
 def _sketch_to_model(mat16, pts_mm):
     """草图局部 mm 点 → 模型 mm 点。
 
@@ -3300,7 +3407,8 @@ def _sketch_pattern(sm, doc, entity_segments, entities, spec: dict[str, Any]) ->
 def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
            constraints: list[dict[str, Any]] | None = None,
            dimensions: list[dict[str, Any]] | None = None,
-           pattern: dict[str, Any] | None = None) -> dict[str, Any]:
+           pattern: dict[str, Any] | None = None,
+           rotate_deg: float | None = None) -> dict[str, Any]:
     """在基准面上画草图并退出草图（退出后草图是选中态，直接可以拉伸）。
 
     constraints 可选，在退出草图前加几何关系（相切/同心/共线等），
@@ -3309,6 +3417,14 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
     距离/角度），格式见 _apply_sketch_dimensions。
     pattern 可选，**草图阵列**（不是特征阵列），在退出草图前复制图元，
     格式见 _sketch_pattern。
+    rotate_deg 可选，画完图元后把**当前草图所有实体**绕草图原点旋转这个角度。
+
+    为什么需要 rotate_deg（2026-12-14 实测）：SW 的草图自动推理会把
+    **旋转矩形**的两条边拉成水平/竖直（取 60° 键槽矩形时，3.3 mm 的
+    宽度被改成 4.33 mm，周长 16.6→18.66，导致 cut 轮廓与预期不符、甚至
+    报 COM_NULL）。关 swSketchInference/HV 捕捉这几个系统开关（249/275/95）
+    实测无效。可行做法：**先画轴对齐矩形**（推理不会改它，实测 20×10 精确
+    得出 4 段 60 mm），再调用 IModelDoc2::SketchModifyRotate 整张草图旋转。
     """
     _require_part(doc, "草图")
     # 3D 草图（2026-12-14 起）：on="3d" 走 Insert3DSketch，不选基准面、不投影。
@@ -3395,6 +3511,38 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
             pass
         raise
     constraints_result = None
+    rotate_result = None
+    if rotate_deg:
+        # 整张草图绕原点旋转，用于画"轴对齐再转角度"的旋转轮廓（见函数 docstring）
+        try:
+            # SketchModifyRotate 只转**选中**的图元：不选就只动上一次画完还亮着的那条线，
+            # 轮廓会变成一个奇怪的斜梯形（2026-12-14 实测：宽 5 的槽变成 5.19 的歪槽）。
+            active_sk = _value(sm, "ActiveSketch")
+            for seg in _value(active_sk, "GetSketchSegments") or []:
+                try:
+                    _value(seg, "Select4", True, None)
+                except Exception:  # noqa: BLE001
+                    _value(seg, "Select2", True, 0)
+            # SketchModifyRotate(CenterX, CenterY, Angle)：只有 3 个参数（2026-12-14 从 sldworks.tlb 查到），
+            # 角度是弧度，中心点用草图原点。
+            _value(doc, "SketchModifyRotate", 0.0, 0.0,
+                   math.radians(float(rotate_deg)))
+            _clear_selection(doc)
+            rotate_result = float(rotate_deg)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                _value(sm, sketch_io_key, True)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                junk = _value(doc.Extension, "GetLastFeatureAdded")
+                if junk is not None:
+                    rollback(doc, [str(_value(junk, "Name"))])
+            except Exception:  # noqa: BLE001
+                pass
+            raise SwError(
+                f"SKETCH_ROTATE_FAILED：草图旋转失败（{type(exc).__name__}: {exc}）"
+            ) from exc
     if constraints:
         try:
             constraints_result = _apply_sketch_constraints(
@@ -3473,6 +3621,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
         "constraints": constraints_result,
         "dimensions": dimensions_result,
         "pattern": pattern_result,
+        "rotateDeg": rotate_result,
     }
     if mat16:
         # transform 是草图坐标系（16 double，m 单位）——螺旋线靠它算起点，
@@ -4381,7 +4530,8 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                                       entities=step.get("entities") or [],
                                       constraints=step.get("constraints") or None,
                                       dimensions=step.get("dimensions") or None,
-                                      pattern=step.get("pattern") or None))
+                                      pattern=step.get("pattern") or None,
+                                      rotate_deg=step.get("rotate_deg") or step.get("rotateDeg") or None))
             elif op in ("extrude", "cut"):
                 if step.get("thin"):
                     created.append(extrude_thin(

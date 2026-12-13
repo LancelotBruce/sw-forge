@@ -81,7 +81,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `export` | STL / STEP / PDF | `path` `overwrite` |
 | `view` | 四标准视角拼成一张 PNG/JPG 看板 | `views` `path` `width` `quality` `annotate` `title` `cols` |
 | `dimension` | 草图驱动尺寸 | `sketch` `annotate` `expect_mm` |
-| `plane` | 建基准面 | `on` `point` `curve` `distance_mm` `flip` |
+| `plane` | 建基准面（偏移 / **绕轴角度** / 垂直曲线） | `on` `point` `curve` `distance_mm` `axis` `angle_deg` `flip` |
 | `sketch_face` | 在指定面上开草图并画图元 | `face_point_mm` `face_normal` `entities` `constraints` `dimensions` |
 | `sketch_lengths` | 草图各段长度求和（mm），扫掠路径展开长自检 | `name`（可选，只算这一张） |
 | `material` | 给零件指派材料（改的是密度/质量属性） | `name` `database` `config` |
@@ -186,6 +186,16 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 4. 子进程 stderr 落在 `D:\DSH-MODELING\work\logs\sw-bridge-stderr.log`，也可以 `GET /log?n=60`
 
 新加 op 不需要动桥：往对应 `ops_*.py` 里加函数 + `@op` 即可，`/ops` 端点会扫出来。
+
+- **任意方位的草图要「先转面、再画轴对齐图形」**（2026-12-14 手轮键槽实测）。`plane` 补了角度模式：
+  `{"op":"plane","on":"top","axis":"基准轴1","angle_deg":30}` → 回包 `axes.n` 就是新面法向（实测 `(0.5,0.866,0)`），
+  在其上用 `polyline` 画**轴对齐**矩形（5×40 → 量回 5.0/40.0/5.0/40.0），再 `cut` 单向到位，一次成功。
+  - 反面教训：**旋转过的矩形轮廓在 SW 里会被改形**——同一份 60° 矩形在空白件 `SketchModifyRotate` 转得对，
+    在带实体的件里退化成 1.05°，切出 5.19×2.3 的歪槽；改用显式世界坐标的 4 条线（5/6.3 的矩形）也被改形，
+    量回 4.596/4.98/5.329/7.093。关草图推理（`swSketchInference`=249 / `swSketchSnapsHVLines`=275 / `swSketchInferFromModel`=95）
+    一样被改形，别再试。所以"斜的东西"一律靠基准面转，不靠草图转。
+  - 另有一条：把等价矩形放到**垂直于槽轴的面**上（如 90° 键槽那版走 `top` 面 + 单向 10.3），也能切成功；
+    但**同一矩形换个面就吃 `COM_NULL`**（前视面画 y=7.0..10.3 × x=±2.5 四方向全灭），所以选面时要试。
 
 ## 坑
 
