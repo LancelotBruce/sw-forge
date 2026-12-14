@@ -207,7 +207,11 @@ TOOLS = [
     },
     {
         "name": "sw_feat",
-        "description": "特征：fillet/chamfer/shell/mirror/pattern/helix/hole/draft/edit/project_curve/pick/split_line。"
+        "description": "特征：fillet/chamfer/shell/mirror/pattern/helix/hole/draft/edit/project_curve/pick/split_line/"
+                       "sweep_cut/axis。sweep_cut=扫掠切除，照「切除-扫描」面板：profile（草图名）或 "
+                       "profile_type=circular + circular_diameter_mm，path 给草图或「螺旋线/涡状线N」，"
+                       "另可 thin/thickness_mm、merge_smooth、start_matching/end_matching、guides、twist。"
+                       "axis=建基准轴（默认用 top+right 两张面，出「基准轴1」，配合 plane 角度模式用）。"
                        "注意本机 InsertMirrorFeature2 恒返回 None（镜像是死路，用草图镜像或重扫一次）；"
                        "端面圆角半径必须小于管半径。",
         "inputSchema": {
@@ -215,7 +219,8 @@ TOOLS = [
             "properties": {
                 "op": {"type": "string",
                        "enum": ["fillet", "chamfer", "shell", "mirror", "pattern", "helix", "hole",
-                                "draft", "edit", "project_curve", "pick", "split_line"]},
+                                "draft", "edit", "project_curve", "pick", "split_line",
+                                "sweep_cut", "axis"]},
                 "doc": {"type": "string"},
                 "args": dict(_OBJ, description="该特征的参数，见 sw_op 同名的 op 说明"),
             },
@@ -263,8 +268,8 @@ TOOLS = [
     },
     {
         "name": "sw_op",
-        "description": "兜底通道：直接调任意一个 op（完整 64 个都在）。用于上面 8 个覆盖不到的场景，"
-                       "如 drawing / dwg_* / mesh_* / surface / bom / journal / interference 等。"
+        "description": "兜底通道：直接调任意一个 op（完整 76 个都在）。用于上面 8 个覆盖不到的场景，"
+                       "如 drawing / dwg_* / mesh_* / surface / bom / journal / interference / os_* 等。"
                        "先确认 op 名与参数，拼错会返回 UNKNOWN_OP 并列出可用 op。",
         "inputSchema": {
             "type": "object",
@@ -281,7 +286,9 @@ _DOC_ACTION = {"list": "census", "new": "new", "open": "open", "close": "close",
                "save": "save", "export": "export", "inspect": "inspect"}
 _FEAT_OP = {k: "feat_" + k for k in
             ("fillet", "chamfer", "shell", "mirror", "pattern", "helix", "hole",
-             "draft", "edit", "project_curve", "pick", "split_line")}
+             "draft", "edit", "project_curve", "pick", "split_line", "sweep_cut")}
+# axis 不是 feat_ 前缀（op 名就叫 axis），单独挂进来
+_FEAT_OP["axis"] = "axis"
 _PARAM_ACTION = {"dimension": "dimension", "list": "param_list", "set": "param_set",
                  "equation": "param_equation", "config": "param_config", "check": "param_check"}
 _MEASURE_ACTION = {"props": "get_props", "inspect": "inspect", "census": "census"}
