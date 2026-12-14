@@ -15,8 +15,8 @@ HTTP(127.0.0.1)  ──▶  swd.py（常驻，纯标准库）  ──stdin/stdou
 | 文件 | 作用 |
 |---|---|
 | `swd.py` | 常驻进程本体（Python 3.9+，**零第三方依赖**） |
-| `sw.ps1` | 命令行入口：`sw health / ops / up / down / reload / log`，以及 `sw <op> '<json>'` |
-| `sw.cmd` | 双击/路径调用用的包装（转 `pwsh -File sw.ps1`） |
+| `sw.ps1` | 命令行入口：`sw health / ops / up / down / reload / log / job / jobs`，以及 `sw <op> '<json>'`。**UTF-8 带 BOM**（Windows PowerShell 5.1 用 ANSI 解无 BOM 的中文会直接解析失败） |
+| `sw.cmd` | 路径调用用的包装：有 `pwsh` 用 7，没有回落 `powershell.exe`（新装 Win10/11 默认没 PowerShell 7） |
 | `.bridge-port` | 运行时生成，记录本次实际端口；**不入库** |
 
 ## 部署检查单（换一台电脑就照这条走）
@@ -48,15 +48,32 @@ HTTP(127.0.0.1)  ──▶  swd.py（常驻，纯标准库）  ──stdin/stdou
 | `SW_BRIDGE_LOG` | `<sw 上级>/work/logs/`，否则 `%LOCALAPPDATA%\sw-forge\logs\` | 子进程 stderr 落盘 |
 | `SW_BRIDGE_TIMEOUT` | 900 | 单个 op 的总超时（秒） |
 | `SW_BRIDGE_NO_PROGRESS_SEC` | 180 | 看门狗阈值：多久没任何输出算「活着但没进展」 |
+| `SW_BRIDGE_WINDOW_SEC` | 25 | 窗口秒数：op 超过它就先回 `jobId`（命令行默认 `-Window 0` = 老的全阻塞行为） |
 | `SW_FORGE_OP_PATH` | 自动扫 `packages/*/py` | 额外 op 目录，`;` 分隔 |
 
 ## HTTP 接口
 
-- `GET /health` → 子进程状态 + `op` 进展块 + `paths` 自检段
+- `GET /health` → 子进程状态 + `op` 进展块 + `jobs` 活动位 + `paths` 自检段
 - `GET /ops` → 扫 `ops_*.py` 得到的 op 名单（不需要子进程）
 - `GET /log?n=60` → 子进程 stderr 尾巴
-- `POST /op` `{"op":"..","args":{..},"timeout":900}`
-- `POST /reload` → 杀子进程，下次请求自动重启（改 py 后必用）
+- `POST /op` `{"op":"..","args":{..},"timeout":900,"window":25}` → 见下「窗口化」
+- `GET /job?jobId=&wait=秒` → 单个 job：`running|done`（`wait>0` 先等最多 N 秒，done 时带 `result`）
+- `GET /jobs` → 最近 job 列表
+- `POST /reload` → 杀子进程，下次请求自动重启（改 py 后必用）。**有 op 在跑时返回 409**，确实要中断才加 `{"force":true}`
+
+## 窗口化（长等待不再占住请求）
+
+三条语义，来自上游 `job-wait-guard.js` 的教训（参数被冻结时改超时是静默失败，只能给等待设窗口；
+窗口到点必须返回**成功**回执，抛错等于换个方式把对话打断）：
+
+| 情形 | 返回 | 子进程 |
+|---|---|---|
+| 窗口内跑完 | 原样 op 结果 + `jobId` + `secs` | 不动 |
+| 窗口到点没跑完 | `{ok:true, pending:true, jobId, op, elapsedSec, windowSec, hint}` | **继续跑，不杀** |
+| 已有 op 在跑 | `{ok:false, code:"BUSY", busy:true, jobId, op, elapsedSec, hint}`，**不排队不阻塞** | 不动 |
+
+`pending` 不是失败：别重发同一条 op，用 `sw job <jobId> -JobWait 120` 取结果。
+job 注册表是纯内存（TTL 30 分钟、上限 40 条），桥一重启就全部作废——这是刻意的，不做持久化。
 
 ## 排障顺序（第三方机器上按这个查）
 

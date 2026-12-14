@@ -12,8 +12,13 @@ sw_forge 本地常驻桥（豆包侧用）
                            （op.name / elapsedSec / progress_age_sec /
                              progress_stalled / hint；只读，不干预）
   GET  /ops             -> 扫 ops_*.py 得到的 op 名单（不依赖子进程）
-  POST /op   {"op":..,"args":{},"timeout":900}
-  POST /reload          -> 杀掉子进程，下次请求自动重启（改 py 后必用）
+  POST /op   {"op":..,"args":{},"timeout":900,"window":25}
+                        -> 窗口内跑完原样返回；超窗口回 {"pending":true,"jobId":..}
+                        -> 已有 op 在跑立刻回 {"busy":true,"jobId":..}，不排队不阻塞
+  GET  /job?jobId=&wait=秒 -> 单个 job 状态；wait>0 先等最多 N 秒，done 时带 result
+  GET  /jobs            -> 最近 job 列表
+  POST /reload          -> 杀掉子进程，下次请求自动重启（改 py 后必用）；
+                           有 op 在跑时拒绝，除非 {"force":true}
   GET  /log?n=100       -> 子进程 stderr 尾巴
 
 设计取舍：
@@ -172,6 +177,139 @@ def _op_view():
             "progress_age_sec": age, "progress_stalled": stalled,
             "no_progress_sec": NO_PROGRESS_SEC, "signalCount": cnt,
             "lastSignal": sig, "hint": hint}
+
+
+# ---------------------------------------------------------------- 长等待窗口化（O1）
+# 来源：上游 plugins/dsh-engineering-ui/lib/job-wait-guard.js（2026-11-01，建档后从未再改）。
+#   它自己记录的坑是：dsh-tools 把工具参数 deepFreeze 了，包装层想改 timeout_ms 静默失败，
+#   "装上看守卫，实际裸奔"；真正能用的做法是参数原样不动、只给等待设一个窗口，
+#   窗口到点返回**正常成功结果**（不是抛错——抛错只是换一种方式把对话打断）。
+#
+# 我们抄的不是那段 Promise.race，而是上游的顺序：**先有 job（异步），才有"守卫长等待"**。
+#   本地桥原来是纯同步的：一次长 COM 任务占住一个 HTTP 请求最长 900 秒，调用方要么干等
+#   （外层先超时 → 结果丢了，SW 里还在跑，状态不可知），要么重试（多吃一次 COM 派发）。
+#
+# 三条语义，不许多：
+#   窗口内跑完     -> 原样返回 op 结果（老用法无感，只多 jobId/secs）
+#   窗口到点没完   -> 立刻回 {"pending":true,"jobId":..}，op 后台继续，**绝不杀**
+#   已有 op 在跑   -> 立刻回 {"busy":true,"jobId":..}，不排队、不阻塞（排队是 O2 的事）
+WINDOW_SEC = _env_sec("SW_BRIDGE_WINDOW_SEC", 25)
+JOB_TTL_SEC = 1800.0
+MAX_JOBS = 40
+
+_JOBS = collections.OrderedDict()      # jobId -> Job，保持插入序便于淘汰
+_JOB_LOCK = threading.Lock()
+_ACTIVE = {"id": None}                 # 同一时刻只许一个 op 动 COM（SW 是单实例）
+
+
+class Job:
+    def __init__(self, op, args, timeout):
+        self.id = uuid.uuid4().hex[:8]
+        self.op = op
+        self.args = args
+        self.timeout = timeout
+        self.createdAt = time.time()
+        self.startedAt = None
+        self.finishedAt = None
+        self.reply = None
+        self.done = threading.Event()
+
+    def run(self):
+        self.startedAt = time.time()
+        try:
+            self.reply = CHILD.call(self.op, self.args, self.timeout)
+        except Exception as exc:  # noqa: BLE001
+            self.reply = {"ok": False, "code": "DAEMON_ERROR",
+                          "message": "%s: %s" % (type(exc).__name__, exc)}
+        finally:
+            self.finishedAt = time.time()
+            with _JOB_LOCK:            # 先撤活动位，再放闸，避免刚结束就被判"忙"
+                if _ACTIVE["id"] == self.id:
+                    _ACTIVE["id"] = None
+            self.done.set()
+
+
+def _prune_jobs():
+    now = time.time()
+    for jid in list(_JOBS):
+        j = _JOBS[jid]
+        if j.finishedAt and now - j.finishedAt > JOB_TTL_SEC:
+            _JOBS.pop(jid, None)
+    while len(_JOBS) > MAX_JOBS:
+        victim = next((jid for jid, j in _JOBS.items() if j.finishedAt), None)
+        if victim is None:
+            break
+        _JOBS.pop(victim, None)
+
+
+def _job_result(job):
+    out = dict(job.reply or {})
+    out["jobId"] = job.id
+    out["secs"] = round((job.finishedAt or time.time()) - (job.startedAt or job.createdAt), 1)
+    return out
+
+
+def job_view(job):
+    now = time.time()
+    if not job.finishedAt:
+        return {"jobId": job.id, "op": job.op, "state": "running",
+                "elapsedSec": round(now - (job.startedAt or job.createdAt), 1),
+                "progress": _op_view(),
+                "hint": "还在跑，没失败也没被杀。继续 /job?jobId=%s&wait=N 等，"
+                        "或看 /health 的 op 块判断是不是没进展" % job.id}
+    return {"jobId": job.id, "op": job.op, "state": "done",
+            "elapsedSec": round(job.finishedAt - (job.startedAt or job.createdAt), 1),
+            "result": _job_result(job)}
+
+
+def job_active_view():
+    with _JOB_LOCK:
+        j = _JOBS.get(_ACTIVE["id"] or "")
+    if j is None or j.finishedAt:
+        return None
+    return {"jobId": j.id, "op": j.op,
+            "elapsedSec": round(time.time() - (j.startedAt or j.createdAt), 1)}
+
+
+def job_submit(op, args, timeout, window=None):
+    """窗口化派发。window<=0 = 回到老的全阻塞行为（CLI 默认走这条，脚本兼容优先）。"""
+    if not op or not isinstance(op, str):
+        return {"ok": False, "code": "BAD_REQUEST", "message": "op 必须是非空字符串"}
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        return {"ok": False, "code": "BAD_REQUEST", "message": "args 必须是对象"}
+    try:
+        win = WINDOW_SEC if window is None else float(window)
+    except (TypeError, ValueError):
+        win = WINDOW_SEC
+
+    with _JOB_LOCK:
+        _prune_jobs()
+        cur = _JOBS.get(_ACTIVE["id"] or "")
+        if cur is not None and not cur.finishedAt:
+            # 忙是**正常状态**，不是错误：hint 必须把"别重发"写死，否则模型会把 BUSY 当失败去重试
+            return {"ok": False, "code": "BUSY", "busy": True, "jobId": cur.id, "op": cur.op,
+                    "elapsedSec": round(time.time() - (cur.startedAt or cur.createdAt), 1),
+                    "hint": "忙：SolidWorks 单实例，一次只跑一个 op。别重发同一条命令，"
+                            "用 GET /job?jobId=%s 或 sw job %s 等它结束" % (cur.id, cur.id)}
+        job = Job(op, args, timeout)
+        _JOBS[job.id] = job
+        _ACTIVE["id"] = job.id
+
+    threading.Thread(target=job.run, daemon=True).start()
+
+    if win <= 0:
+        job.done.wait()
+        return _job_result(job)
+    if job.done.wait(win):
+        return _job_result(job)
+    return {"ok": True, "pending": True, "jobId": job.id, "op": op,
+            "elapsedSec": round(time.time() - (job.startedAt or job.createdAt), 1),
+            "windowSec": win,
+            "hint": "op 还在跑（已 %.0f 秒，窗口 %.0f 秒）。这不是失败、子进程没被杀：别重发，"
+                    "用 GET /job?jobId=%s&wait=60 或 sw job %s 取结果"
+                    % (time.time() - (job.startedAt or job.createdAt), win, job.id, job.id)}
 
 
 class ChildDied(RuntimeError):
@@ -367,6 +505,8 @@ class Child:
             "script": str(self.script),
             "port": BOUND_PORT,
             "op": _op_view(),
+            "jobs": {"active": job_active_view(), "recent": len(_JOBS),
+                     "windowSec": WINDOW_SEC},
             # 第三方机器上"桥起不来/连不上"九成是这五个值不对，一次摊开省得来回问
             "paths": {
                 "pyDir": str(PY_DIR),
@@ -447,6 +587,36 @@ class Handler(BaseHTTPRequestHandler):
                     except ValueError:
                         pass
                 return self._send(200, {"ok": True, "data": {"lines": list(CHILD.stderr_tail)[-n:]}})
+            if path in ("/job", "/jobs"):
+                qs = {}
+                if "?" in self.path:
+                    for kv in self.path.split("?", 1)[1].split("&"):
+                        if "=" in kv:
+                            k, v = kv.split("=", 1)
+                            qs[k] = v
+                if path == "/jobs":
+                    with _JOB_LOCK:
+                        _prune_jobs()
+                        items = list(_JOBS.values())
+                    return self._send(200, {"ok": True, "data": {
+                        "active": job_active_view(),
+                        "jobs": [job_view(j) if j.finishedAt else
+                                 {"jobId": j.id, "op": j.op, "state": "running",
+                                  "elapsedSec": round(time.time() - (j.startedAt or j.createdAt), 1)}
+                                 for j in items[-20:]]}})
+                jid = qs.get("jobId", "")
+                with _JOB_LOCK:
+                    job = _JOBS.get(jid)
+                if job is None:
+                    return self._send(404, {"ok": False, "code": "NO_JOB",
+                                            "message": "没有这个 jobId：%s（桥重启后 job 全部作废）" % jid})
+                try:
+                    wait = float(qs.get("wait", "0") or 0)
+                except ValueError:
+                    wait = 0.0
+                if wait > 0 and not job.finishedAt:
+                    job.done.wait(min(wait, 900.0))
+                return self._send(200, {"ok": True, "data": job_view(job), "jobId": job.id})
             return self._send(404, {"ok": False, "code": "NO_ROUTE", "message": path})
         except Exception as exc:  # noqa: BLE001
             return self._send(500, {"ok": False, "code": "DAEMON_ERROR",
@@ -462,10 +632,18 @@ class Handler(BaseHTTPRequestHandler):
                                     "message": "请求体不是合法 JSON：%s" % exc})
         try:
             if path == "/reload":
+                # reload = 杀子进程，等于把在跑的 op 一起杀掉。默认拒绝，要 kill 得显式 force。
+                act = job_active_view()
+                if act and not body.get("force"):
+                    return self._send(409, {"ok": False, "code": "JOB_RUNNING", "jobId": act["jobId"],
+                                            "op": act["op"], "elapsedSec": act["elapsedSec"],
+                                            "hint": "有 op 在跑，reload 会杀掉它。先 GET /job?jobId=%s 等结束，"
+                                                    "确实要中断再加 {\"force\":true}" % act["jobId"]})
                 return self._send(200, {"ok": True, "data": CHILD.reload()})
             if path == "/op":
-                reply = CHILD.call(body.get("op"), body.get("args", {}),
-                                   timeout=body.get("timeout") or DEFAULT_TIMEOUT)
+                reply = job_submit(body.get("op"), body.get("args", {}),
+                                   timeout=body.get("timeout") or DEFAULT_TIMEOUT,
+                                   window=body.get("window"))
                 reply["ms"] = int((time.perf_counter() - started) * 1000)
                 return self._send(200, reply)
             return self._send(404, {"ok": False, "code": "NO_ROUTE", "message": path})

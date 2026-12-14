@@ -1,10 +1,13 @@
-# sw —— sw_forge 本地桥的命令行入口（Windows）
+﻿# sw —— sw_forge 本地桥的命令行入口（Windows）
 # 依赖同目录的 swd.py（常驻 HTTP 桥）。可移植：桥目录、Python 解释器、端口都不写死本机值。
 # 用法：
 #   sw health                 看桥和子进程活着没（含 paths 自检段）
 #   sw ops                    列 op 名单（扫 py 源文件，不需要子进程）
 #   sw census                 调任意 op，第二参数是 args JSON
 #   sw build '{"steps":[...]}'
+#   sw build '{"steps":[...]}' -NoWait     窗口到点先拿 jobId，不干等（长任务用这个）
+#   sw job 1a2b3c4d            查一个 job 的状态（-JobWait 20 可以等它跑完）
+#   sw jobs                    列最近 job
 #   sw up / sw down / sw reload / sw log
 #
 # 环境变量（都可省）：
@@ -12,6 +15,7 @@
 #   SW_FORGE_PY_DIR        packages/core/py 的位置，默认按 swd.py 所在位置往上找
 #   SW_BRIDGE_PORT         固定端口；不设则 47901 起占用就往后挪，实际端口写在 .bridge-port
 #   SW_BRIDGE_LOG          子进程 stderr 落盘位置
+#   SW_BRIDGE_WINDOW_SEC   窗口秒数（默认 25）；sw 命令行默认 -Window 0 = 老的全阻塞行为
 
 param(
   [Parameter(Position = 0)][string]$Op,
@@ -23,6 +27,10 @@ param(
   [switch]$Down,
   [switch]$Reload,
   [switch]$Log,
+  [switch]$NoWait,
+  [switch]$Force,
+  [int]$Window = 0,
+  [int]$JobWait = 0,
   [int]$Port = 47901
 )
 
@@ -179,26 +187,51 @@ try {
   if ($Ops)    { Start-Bridge; Show-Json (Invoke-Bridge GET '/ops'); return }
   if ($Health) { Start-Bridge; Show-Json (Invoke-Bridge GET '/health'); return }
   if ($Log)    { Start-Bridge; Show-Json (Invoke-Bridge GET '/log?n=60'); return }
-  if ($Reload) { Start-Bridge; Show-Json (Invoke-Bridge POST '/reload' @{}); return }
+  if ($Reload) { Start-Bridge; Show-Json (Invoke-Bridge POST '/reload' @{ force = [bool]$Force }); return }
+
+  # 子命令而不是参数：job 的 id 就占第二位置，省一个开关
+  if ($Op -eq 'jobs') { Start-Bridge; Show-Json (Invoke-Bridge GET '/jobs'); return }
+  if ($Op -eq 'job') {
+    Start-Bridge
+    $jid = ($ArgsJson -replace '[^0-9a-fA-F]', '')
+    if (-not $jid) { Write-Host '用法：sw job <jobId> [-JobWait 秒]' -ForegroundColor Yellow; return }
+    Show-Json (Invoke-Bridge GET "/job?jobId=$jid&wait=$JobWait")
+    return
+  }
 
   if (-not $Op) {
     Write-Host @'
 sw —— sw_forge 本地桥
 
   sw health / sw ops / sw up / sw down / sw reload / sw log
+  sw jobs                     最近 job 列表
+  sw job <jobId> [-JobWait 秒] 查一个 job（-JobWait 20 等它跑完）
   sw <op> '<args json>'        例: sw census '{}'
                                例: sw inspect '{"doc":"当前"}'
+  sw <op> '<args>' -NoWait     长任务：窗口到点先拿 jobId，不干等
+  sw <op> '<args>' -Window 60  自定义窗口秒数（0 = 老的全阻塞行为，默认）
 
 端口 47901 起（占用自动后挪，实际端口见 .bridge-port）
-改完 py 代码：sw reload
+改完 py 代码：sw reload（有 op 在跑会被拒，确实要中断：sw reload -Force）
 '@
     return
   }
 
   Start-Bridge
-  $body = @{ op = $Op; args = ($ArgsJson | ConvertFrom-Json) }
+  # 默认 Window=0 -> 服务端回到全阻塞（脚本行为与以前一致）；-NoWait 才窗口化
+  $win = $Window
+  if ($NoWait -and $win -le 0) { $win = 25 }
+  $body = @{ op = $Op; args = ($ArgsJson | ConvertFrom-Json); window = $win }
   $r = Invoke-Bridge POST '/op' $body
   Show-Json $r
+  if ($r.pending) {
+    Write-Host "op 还在跑，已交后台：jobId $($r.jobId)（不是失败）。查结果：sw job $($r.jobId) -JobWait 120" -ForegroundColor Cyan
+    return
+  }
+  if ($r.code -eq 'BUSY') {
+    Write-Host "忙：已有 op 在跑（jobId $($r.jobId)）。别重发，用 sw job $($r.jobId) 等它结束。" -ForegroundColor Yellow
+    exit 1
+  }
   if (-not $r.ok) { exit 1 }
 }
 catch {
