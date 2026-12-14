@@ -43,7 +43,7 @@ os.environ.setdefault("SW_EXE", r"D:\solidworks2024\SOLIDWORKS\SLDWORKS.exe")
 import sw_com  # noqa: E402
 import recorder  # noqa: E402
 
-VERSION = "0.1.6"
+VERSION = "0.1.7"
 
 
 def log(text):

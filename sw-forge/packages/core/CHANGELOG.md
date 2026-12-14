@@ -1,5 +1,49 @@
 # 版本记录
 
+## [0.1.7] 2026-12-15（新增 `section`：任意面剖面视图，op 76 → 77）
+
+### 新增 `section`（剖面视图 / 图形剖切）
+对应 SW「视图 > 显示 > 剖面视图」面板。`on`（基准面）/`face_point_mm`（实体平面）
++ `offset_mm` + `rot_x_deg`/`rot_y_deg` + `reverse` + `cap`/`cap_color` +
+`graphics_only`/`zonal`/`transparent` + `second`/`third` 第二三剖切面，
+`clear`（默认删旧建新）/`remove`（只删）。
+
+底层是 `IModelViewManager.CreateSectionView(ISectionViewData)`，
+`sw_com._SECTION_DISPID` 里按 dispid 读写全部属性。
+
+### 实测（本机 SW2024 SP0.1）
+| 用例 | 结果 |
+|---|---|
+| 前视基准面剖 Ø40×60 圆柱 | ✅ 图上是半个圆柱，孔被剖成半槽，剖面盖呈灰面 |
+| 上视 + `offset_mm:30` + `reverse` | ✅ 前视图量出 40×30，切在 30 mm 处 |
+| 上视 + `rot_x_deg:30` | ✅ 斜切，底口明显翘起（任意角度成立） |
+| 弹垫 v12 前视剖 / 斜剖 | ✅ 线圈被剖成月牙，盖面可见 |
+| `face_point_mm` 顶面（y=60） | ✅ 回包里带法向 (0,1,0)、面上点、面积 1143.54 mm² |
+| 孔壁点 / 实体外点 | ✅ 抛 `NOT_PLANAR`，说清"点在曲面或不在实体上" |
+| `remove` | ✅ 有剖面→`removed:true`；本来没有→`false`（不是失败） |
+
+### 三条踩出来的硬约束
+- **剖面是显示状态不是特征**：`inspect` 的体积/面数/包围盒一点不变
+  （弹垫 v12 剖前剖后都是 1455.4 mm³ / 10 面 / 27.3×27.2×8.2）。
+  唯一的证据是出图——`view`/`capture` 的 `SaveBMP` **会带剖切**。
+- **`doc.ModelViewManager` 没有类型信息**：按名字查成员一律「找不到成员」，
+  只能按 dispid 调（23/21/22）。`ISectionViewData` 的属性也是 `InvokeTypes` 直接读写，
+  且 `argTypes` 必须与实参个数对齐（`()` + 1 个实参会报 TypeError）。
+- **`GetFirstPlaneParameters()` 会让 SW 崩**（RPC 失败、进程消失，实测两次）。
+  `GetDynamicCenterTransform` 只回 None。要读数只能靠截图。
+- **`SelectByID2("", "FACE", x,y,z)` 是按屏幕投影选面**，与点是否真在面上无关：
+  同一个模型点在前视下选回来的是圆柱侧面。所以 `face_point_mm` 改成离线判：
+  面 `Identity==4001` + `|n·(P-P0)|<=0.05 mm` + 面包围盒包含点，多张命中取最近。
+  （`ISurface.PlaneParams` 前 3 个数是法向、后 3 个是面上一点，实测顶面
+  =(0,1,0, 0,0.06,0)。）
+- **方向语义**：`reverse=false` 切掉基准面**法向所指**那一侧。拿上视剖 y∈[0,60] 的件，
+  默认整件被切光（图上一片空白只剩原点）——不是失败，是方向反了。
+- **副作用**：剖完文档 `dirty=true`，关件会问保存。纯看图不想留痕就 `remove` 再关。
+
+### 配套
+- MCP `sw_view` 加 `action` 参数：`view`（默认）/ `section`。
+- SKILL 增「剖面视图 section」一节，面板字段 ↔ 参数对照表 + 上面五条约束。
+
 ## [0.1.6] 2026-12-15（`feat_sweep_cut` 按「切除-扫描」面板全参数化）
 
 ### 改动

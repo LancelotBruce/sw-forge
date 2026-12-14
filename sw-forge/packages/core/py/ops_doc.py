@@ -626,6 +626,37 @@ def view(args):
 
 
 @op
+def section(args):
+    """剖面视图：任意基准面 / 任意实体平面 + 偏移 + 双轴旋转，看零件内部。
+
+    对应 SW 的「视图 > 显示 > 剖面视图」面板，字段一一对得上：
+      剖面方法 平面/分区       -> zonal
+      显示剖面盖 / 保留顶盖色  -> cap / keep_cap_color
+      仅限图形的剖面           -> graphics_only
+      剖面1：基准面 + 偏移 + 旋转X + 旋转Y + 反向 + 颜色
+                               -> on|face_point_mm / offset_mm / rot_x_deg
+                                  / rot_y_deg / reverse / cap_color
+
+    "任意角度、任意空间任意面"三条路：
+      ① 正交面：`{"on":"top"}` 这种，最常用；
+      ② 自己建的斜基准面：先 `plane`（角度/多参考/过点平行都行）拿到 `基准面N`，
+         再 `{"on":"基准面N"}`；
+      ③ 直接点实体上的平面：`{"face_point_mm":[x,y,z]}`——斜面、键槽底面这类
+         模型里现成的面都能当剖切面（曲面会报 NOT_PLANAR）。
+    再加 `offset_mm` + `rot_x_deg/rot_y_deg`（绕面内两轴转），任意姿态都够。
+
+    两个坑写在前面：
+      · **剖面是显示状态不是特征**：inspect 的体积/面数/包围盒一个都不变，
+        别拿数字当"切对了"的证据——要证据就 `view` 出图（SaveBMP 带剖切）。
+      · `reverse=false`（默认）切掉的是**基准面法向所指那一侧**。拿上视基准面
+        剖 y∈[0,60] 的件，默认会把整件切光（看起来一片空白），要 `reverse:true`。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    return sw_com.section_view(doc, args)
+
+
+@op
 def dimension(args):
     """2.2 尺寸：AutoDimension2 基准线法标注 + 回读 + 净间距核对（可 annotate=false 纯读）。"""
     doc = _target_doc(_sw(args), args)

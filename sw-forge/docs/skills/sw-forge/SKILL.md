@@ -7,7 +7,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ## 首选：豆包自定义连接器（MCP，2026-12-13 起）
 
-`forge_mcp.py` 把全部 **76 个 op** 包成 **8 个 MCP 工具**（serverInfo 版本 0.1.6）。客户端托管进程，不用端口、不用开机自启、不依赖 DSH 宿主。工具已注册时直接调，别再手拼 HTTP。
+`forge_mcp.py` 把全部 **77 个 op** 包成 **8 个 MCP 工具**（serverInfo 版本 0.1.7）。客户端托管进程，不用端口、不用开机自启、不依赖 DSH 宿主。工具已注册时直接调，别再手拼 HTTP。
 
 | 工具 | 干什么 |
 |---|---|
@@ -18,7 +18,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_param` | `dimension/list/set/equation/config/check` |
 | `sw_view` | 出图（视角只是候选，见下方视角坑） |
 | `sw_measure` | `props / inspect / census` |
-| `sw_op` | 兜底：任意 op 名 + 参数，76 个全覆盖 |
+| `sw_op` | 兜底：任意 op 名 + 参数，77 个全覆盖 |
 
 `sw_feat` 里 `sweep_cut` = 扫掠切除，参数照「切除-扫描」面板：`profile`（草图名）或 `profile_type=circular` + `circular_diameter_mm`，`path` 给草图或「螺旋线/涡状线N」，另可 `thin/thickness_mm`、`merge_smooth`、`start_matching/end_matching`、`guides`、`twist`；回包含 `removed_mm3`。`axis` = 建基准轴（`refs:["top","right"]` → `基准轴1`），配合 `plane` 角度模式定位任意角度的下刀面。
 
@@ -72,7 +72,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 **`progress_stalled=true` 只是报告，不是判决**：桥不会杀进程、不会超时、不会改返回值，op 照常跑完。真实建模里「保存 + 出图」这一段落本来就是静默的，5~10 分钟不输出属正常，看到 true 先看 `signalCount` 有没有在涨、`pid` 有没有换，别急着断定卡死。
 
-## 常用 op（全桥实际 76 个 op；core 22 + 特征 18 + 曲面 6 + 网格 4 + 参数 5 + 其它，功能包的另见下节）
+## 常用 op（全桥实际 77 个 op；core 23 + 特征 18 + 曲面 6 + 网格 4 + 参数 5 + 其它，功能包的另见下节）
 
 **2026-12-14 起，原先只有 op 的入口都有工具名了**（dsh 侧优先用工具，op 直连只在脚本/调试时用）：
 
@@ -98,7 +98,8 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `inspect` | 质量属性、包围盒、特征树 | `features` |
 | `save` | 原地存；给路径就另存 | `path` `overwrite` |
 | `export` | STL / STEP / PDF | `path` `overwrite` |
-| `view` | 四标准视角拼成一张 PNG/JPG 看板 | `views` `path` `width` `quality` `annotate` `title` `cols` |
+| `view` | 四标准视角拼成一张 PNG/JPG 看板（**带剖切**，剖面靠 `section` 设） | `views` `path` `width` `quality` `annotate` `title` `cols` |
+| `section` | **剖面视图**：任意基准面 / 任意实体平面 + 偏移 + 双轴旋转，看内部（见下节） | `on` `face_point_mm` `offset_mm` `rot_x_deg` `rot_y_deg` `reverse` `cap` `cap_color` `graphics_only` `zonal` `transparent` `clear` `remove` `second` `third` |
 | `dimension` | 草图驱动尺寸 | `sketch` `annotate` `expect_mm` |
 | `plane` | 建基准面（偏移 / **绕轴角度** / 垂直曲线 / **中点面·两侧对称** / **平行过点·相切**） | `on` `point` `curve` `distance_mm` `axis` `angle_deg` `flip` `mid` `parallel_to` `tangent_to` `through_mm` `at_mm` `refs` |
 | `sketch_face` | 在指定面上开草图并画图元 | `face_point_mm` `face_normal` `entities` `constraints` `dimensions` |
@@ -345,3 +346,40 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
   改走 `axis` + 角度面，或 `feat_sweep_cut`。
 - **`feat_helix` 的 `startPointMm` 不认 `start_angle_deg`**：回包起点恒在角度 0，
   轮廓面定位要自己按 `(R cosφ, R sinφ, z)` 算。
+
+## 剖面视图 section（2026-12-15 实机验收）
+
+对应 SW「视图 > 显示 > 剖面视图」面板，字段一一对得上：
+
+| 面板 | 参数 | 实测 |
+|---|---|---|
+| 剖面方法：平面 / 分区 | `zonal`（默认 false=平面） | ✅ 透传 |
+| 剖面选项：显示剖面盖 | `cap`（默认 true） | ✅ 盖是灰黑实心面 |
+| 保留顶盖颜色 / 仅限图形的剖面 | `keep_cap_color` / `graphics_only` | ✅ 透传 |
+| 剖面 1：基准面/面 | `on:"front|top|right|基准面N"` 或 `face_point_mm:[x,y,z]` | ✅ 两条都通 |
+| 剖面 1：偏移 | `offset_mm`（内部转米） | ✅ |
+| 剖面 1：旋转 X / Y | `rot_x_deg` / `rot_y_deg`（内部转弧度） | ✅ 30° 斜切实拍可见 |
+| 剖面 1：反向 | `reverse` | ✅ 见下面方向语义 |
+| 剖面 1：颜色 | `cap_color:"#RRGGBB"` 或 `[r,g,b]` | ⚠️ 透传，实际盖色未逐值核 |
+| 剖面 2 / 3 | `second` / `third`（字段同上） | ⚠️ 只透传参数，未做多面实拍 |
+
+- **它是显示状态，不是特征**：`inspect` 的体积/表面积/包围盒**一个都不变**
+  （弹垫 v12 剖完仍报 1455.4 mm³ / 1290 mm² / 27.3×27.2×8.2）。
+  判"切没切对"只有一条证据：出图。`view` / `capture` 的 SaveBMP **会带剖切**。
+- **方向语义**：`reverse=false`（默认）切掉**基准面法向所指那一侧**。
+  拿上视基准面剖 y∈[0,60] 的件，默认会把整件切光（图上一片空白，只剩原点）——
+  这不是失败，是切的方向反了，加 `reverse:true`。
+- **`on` 走基准面，`face_point_mm` 走实体平面**：后者按"点是否落在平面面上"离线判
+  （面 Identity 4001 + `|n·(P-P0)|<=0.05mm` + 面包围盒），**与当前视角无关**。
+  别用 `SelectByID2("", "FACE", x,y,z)` 选面色：那玩意按**屏幕投影**选，
+  同一个点换个视角就选到别的面（实测点在上顶面，前视下选回来的是圆柱侧面）。
+- **点选到曲面会明确报错**：`NOT_PLANAR`，提示换点或换 `on`。
+- **会把这个文档标脏**：剖完 `dirty=true`，关件会问要不要保存。纯看图不想留痕，
+  看完 `{"op":"section","args":{"remove":true}}` 再关（`removed=false` 表示本来就
+  没有剖面，不是失败）。
+- **别调 `ISectionViewData.GetFirstPlaneParameters()`**：本机调一次 SW 直接崩
+  （RPC 失败、进程消失）。要读数就截图。
+- **API 入口**：`doc.ModelViewManager` 返回的对象**没有类型信息**，按名字查成员
+  一律「找不到成员」，只能按 dispid 调：23=`CreateSectionViewData`、
+  21=`CreateSectionView`、22=`RemoveSectionView`。`ISectionViewData` 的属性也全按
+  dispid 读写（见 `sw_com.py` 的 `_SECTION_DISPID`）。

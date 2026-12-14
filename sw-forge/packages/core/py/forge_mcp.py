@@ -244,12 +244,20 @@ TOOLS = [
     },
     {
         "name": "sw_view",
-        "description": "出图：把当前模型渲成图（视角/尺寸/输出路径透传）。"
+        "description": "出图/剖切：action=view（默认）把当前模型渲成图（视角/尺寸/输出路径透传）；"
+                       "action=section 先给模型加一个剖面视图（任意基准面或任意实体的平面 + 偏移 + "
+                       "绕面内双轴旋转），再自己调一次 view 出图看内部。"
+                       "剖面是显示状态不是特征，体积/面数不会变，只有图能当证据。"
                        "视角名只是候选——本机实测 *Top 可能上下颠倒、*Isometric 可能与 bbox 不自洽，"
                        "拿到图后用 bbox 主轴核对朝向，别把标签当结论。",
         "inputSchema": {
             "type": "object",
-            "properties": {"doc": {"type": "string"}, "args": _OBJ},
+            "properties": {
+                "action": {"type": "string", "enum": ["view", "section"],
+                           "description": "view=截图（默认）；section=设剖面（on/face_point_mm/offset_mm/rot_x_deg/rot_y_deg/reverse/cap）"},
+                "doc": {"type": "string"},
+                "args": _OBJ,
+            },
         },
     },
     {
@@ -268,7 +276,7 @@ TOOLS = [
     },
     {
         "name": "sw_op",
-        "description": "兜底通道：直接调任意一个 op（完整 76 个都在）。用于上面 8 个覆盖不到的场景，"
+        "description": "兜底通道：直接调任意一个 op（完整 77 个都在）。用于上面 8 个覆盖不到的场景，"
                        "如 drawing / dwg_* / mesh_* / surface / bom / journal / interference / os_* 等。"
                        "先确认 op 名与参数，拼错会返回 UNKNOWN_OP 并列出可用 op。",
         "inputSchema": {
@@ -348,6 +356,9 @@ def _map_tool(name, args):
             raise ToolError("action 只认 %s" % "/".join(_PARAM_ACTION))
         return op, _merge(common, extra)
     if name == "sw_view":
+        action = str(args.get("action") or "view").strip().lower()
+        if action == "section":
+            return "section", _merge(common, extra)
         return "view", _merge(common, extra)
     if name == "sw_measure":
         action = str(args.get("action") or "").strip().lower()
