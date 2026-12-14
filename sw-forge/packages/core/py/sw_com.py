@@ -2387,7 +2387,7 @@ def _line_endpoint_m(raw: dict[str, Any], a_m: tuple[float, float, float],
     )
 
 
-def _draw_entities(sm, entities: list[dict[str, Any]]):
+def _draw_entities_raw(sm, entities: list[dict[str, Any]]):
     """画草图实体。
 
     返回 (counts, entity_segments)：
@@ -2603,6 +2603,31 @@ def _draw_entities(sm, entities: list[dict[str, Any]]):
         counts[kind] = counts.get(kind, 0) + 1
         entity_segments.append(segs)
     return counts, entity_segments
+
+
+def _draw_entities(sm, entities: list[dict[str, Any]]):
+    """画草图实体（统一关掉 SW 草图推理）。
+
+    2026-12-15 实测（弹簧垫圈端切）：坐标本来是精确给的，但 SW 的推理会把新端点
+    吸到已有实体的边/顶点上 —— top 面上远处的 (40,0)→(50,0) 量出来是 10.000，
+    而贴着扫掠体的 (12,0)→(22,0) 被改画成 9.337；于是端切轮廓一贴上去就变形，
+    FeatureCut4 四种组合全返回 None（COM_NULL，读作"草图没有封闭轮廓"）。
+    AddToDB=True 关掉推理后端点不再动（跟 arc 的修法同源，见 CreateArc 那段注释）。
+    """
+    prev = None
+    try:
+        prev = sm.AddToDB
+        sm.AddToDB = True
+    except Exception:  # noqa: BLE001
+        prev = None
+    try:
+        return _draw_entities_raw(sm, entities)
+    finally:
+        if prev is not None:
+            try:
+                sm.AddToDB = prev
+            except Exception:  # noqa: BLE001
+                pass
 
 
 # 草图几何关系：用户友好名 -> SW 约束字符串。
