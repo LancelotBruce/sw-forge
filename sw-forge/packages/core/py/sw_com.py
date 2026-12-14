@@ -4766,7 +4766,14 @@ def sweep(doc, profile: str = "", path: str = "") -> dict[str, Any]:
     if not select_by_id2(doc, profile, "SKETCH", append=False):
         raise SwError("SELECT_FAILED：选不中扫掠轮廓 %s" % profile)
     path_kind = ""
-    for kind in ("SKETCH", "REFERENCECURVES"):
+    # 螺旋线（以及任何曲线特征）必须先用 REFERENCECURVES 选：按 SKETCH 选会命中
+    # 它的父草图（那条圆），于是"沿路径扫掠"实际沿着圆走一圈 —— 实测 1.5 圈螺旋
+    # 只出 0.5 圈（V 2225.707 → 744.249，33.4%），且 bbox Z 从 8.0 涨到 13.7。
+    # 2026-12-14 定位：直接用 REFERENCECURVES 选同一条曲线，六组参数组合全 100%。
+    curve_like = ("螺旋线" in path) or ("helix" in path.lower())
+    kinds = (("REFERENCECURVES", "SKETCH") if curve_like
+             else ("SKETCH", "REFERENCECURVES"))
+    for kind in kinds:
         if select_by_id2(doc, path, kind, append=True):
             path_kind = kind
             break
