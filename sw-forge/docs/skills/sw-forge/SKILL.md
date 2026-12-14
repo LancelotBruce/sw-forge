@@ -315,9 +315,16 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 ## 基准轴与扫掠切除（2026-12-15 补）
 
 - **`axis`**：`{"op":"axis","refs":["top","right"]}` → 建出 `基准轴1`（沿 +Z）。
-  `InsertAxis2` 只回 bool，名字固定 `基准轴1`。
+  `InsertAxis2` 只回 bool，**名字按特征树实读**（0.1.8 起）：第一根 `基准轴1`、
+  第二根 `基准轴2`，回包带 `nameVerified`。早先写死过 `基准轴1`，
+  会让第二根轴上的 `plane(axis=…)` **静默绕错轴**（#5 镂空球就这样切空）。
 - **`plane` 角度模式的角度是"半径方向"**：`{"on":"top","axis":"基准轴1","angle_deg":θ}`
   得到"含第 θ 度半径线和 Z 轴"的竖直面，`n` 是该角度的切向、`u`=Z、`v`=半径方向。
+- **球面/曲面上打径向孔的做法（#5 镂空球验证）**：先在标准面上转一个面，再
+  `plane {"on":"<那个面>","distance_mm":R}` 偏移出**切平面**（偏移面原点正是切点），
+  在切平面上画圆 + `cut end=through_all_both` → 孔轴严格沿法向、孔口是正圆。
+  直接在前视面上画圆沿 Z 切，孔会是斜椭圆（孔轴与球面法向差一个纬度角）。
+  纬度 φ 的带：转面角 = `90° ± asin(y/R)`（`y` 是该带的 Y 坐标）。
   要法向对准 φ 的切向就写 φ。**`angle_deg=0` 会被拒**，用 0.5 代。
 - **`feat_sweep_cut`**：`{"op":"feat_sweep_cut","profile":"草图N","path":"螺旋线/涡状线2"}`
   → `InsertCutSwept5`（22 参），特征类型 `SweepCut`。曲线路径自动走 `REFERENCECURVES`。

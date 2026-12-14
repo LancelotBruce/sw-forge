@@ -2000,8 +2000,28 @@ def insert_axis(doc, refs=None) -> dict[str, Any]:
     _clear_selection(doc)
     if not axis:
         raise SwError("COM_NULL：InsertAxis2 没生成基准轴（两面是否平行/重合？）")
-    # InsertAxis2 只回 bool，名字由 SW 自己编号（新件第一根就是 基准轴1）
-    return {"ok": True, "name": "基准轴1", "refs": [n0, n1]}
+    # 2026-12-15 修：InsertAxis2 只回 bool，但名字**不能写死** "基准轴1"——
+    # 第二根轴 SW 实际命名 "基准轴2"，写死会让调用方的 plane(axis=...) 绕错轴。
+    # 实测代价（#5 镂空球径向钻孔）：第二带的旋转面转成了绕 Y 轴的水平面，
+    # 偏移出的切平面不与球面相交，FeatureCut4 四次全 COM_NULL。
+    axis_name = ""
+    try:
+        last = _value(doc.Extension, "GetLastFeatureAdded")
+        if last is not None:
+            nm = str(_value(last, "Name") or "")
+            if nm.startswith("基准轴"):
+                axis_name = nm
+    except Exception:  # noqa: BLE001
+        axis_name = ""
+    if not axis_name:
+        try:
+            for nm2, kind2, _f2 in tree_items(doc):
+                if str(kind2) == "RefAxis" or str(nm2).startswith("基准轴"):
+                    axis_name = str(nm2)
+        except Exception:  # noqa: BLE001
+            axis_name = ""
+    return {"ok": True, "name": axis_name or "基准轴1", "refs": [n0, n1],
+            "nameVerified": bool(axis_name)}
 
 
 def select_plane(doc, name: str, feat=None) -> bool:
