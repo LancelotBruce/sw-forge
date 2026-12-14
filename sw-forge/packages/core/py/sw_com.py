@@ -4872,43 +4872,65 @@ def sweep(doc, profile: str = "", path: str = "") -> dict[str, Any]:
 
 def sweep_cut(doc, profile: str = "", path: str = "", thin: bool = False,
               thickness_mm: float = 0.0, thickness2_mm: float = 0.0,
-              thin_type: int = 0) -> dict[str, Any]:
+              thin_type: int = 0, profile_type: str = "sketch",
+              circular_diameter_mm: float = 0.0, guides: list[str] | None = None,
+              merge_smooth: bool = False, start_matching: int = 0, end_matching: int = 0,
+              twist: int = 0, twist_angle_deg: float = 0.0, keep_tangency: bool = False,
+              advanced_smoothing: bool = False, alignment: bool = False,
+              path_align: int = 0, propagate: bool = True,
+              feat_scope: bool = True, auto_select: bool = True,
+              direction: int = 0) -> dict[str, Any]:
     """轮廓沿路径**扫掠切除**（扫掠刀体），扫掠的减料版本。
 
-    为什么必须单独有这条：`cut` 只能沿草图平面的法向做直拉伸，遇到"切面要随
-    螺旋/曲线扭转"的活（弹簧垫圈端头斜剪、螺纹收尾、螺旋油槽）根本做不到——
-    平面刀切出来永远是直纹，端头会被削成平的。
+    参数是照着 SW「切除-扫描」属性面板一项项对齐的：
 
-    API 用 `IFeatureManager::InsertCutSwept5`（SW2024 tlb 实测：InsertCutSwept /
-    2 / 3 / 4 / 5 并存，5 是 22 参最全的一支；`InsertSweptCut` 这个名字不存在）。
-    22 参固定填法（普通实体扫掠切，不薄壁、不圆周轮廓）：
+    | 面板 | 参数 | 落到的 API 位 |
+    |---|---|---|
+    | 轮廓：草图轮廓 | `profile`（草图名） | 选择集 |
+    | 轮廓：圆形轮廓 | `profile_type="circular"` + `circular_diameter_mm` | CircularProfile / CircularProfileDiameter |
+    | 轮廓：实体轮廓 | `profile`（实体名）+ `profile_type="solid"` | 选择集（SOLIDBODY） |
+    | 路径 | `path` | 选择集 |
+    | 引导线 | `guides=[...]`（mark=4） | 选择集 |
+    | 合并平滑的面 | `merge_smooth` | BMergeSmoothFaces |
+    | 起始/结束处相切类型 | `start_matching` / `end_matching`（0 无 / 1 相切 / 2 垂直） | Start/EndMatchingType |
+    | 薄壁特征 | `thin` + `thickness_mm` / `thickness2_mm` / `thin_type` | IsThinBody / Thickness1/2 / ThinType |
+    | 扭转控制 | `twist` + `twist_angle_deg` | TwistCtrlOption / TwistAngle(弧度) |
+    | 保持相切 / 高级平滑 / 与结束端面对齐 | `keep_tangency` / `advanced_smoothing` / `alignment` | 同名位 |
 
-        Propagate=True, Alignment=False, TwistCtrlOption=0,
-        KeepTangency=False, BAdvancedSmoothing=False,
-        StartMatchingType=0, EndMatchingType=0,
-        IsThinBody=thin, Thickness1=th1(m), Thickness2=th2(m), ThinType=thin_type,
-        PathAlign=0, UseFeatScope=True, UseAutoSelect=True,
-        TwistAngle=0.0, BMergeSmoothFaces=False,
-        AssemblyFeatureScope=False, AutoSelectComponents=False,
-        PropagateFeatureToParts=False,
-        CircularProfile=False, CircularProfileDiameter=0.0, Direction=0
+    API 是 `IFeatureManager::InsertCutSwept5`（22 参，2024 tlb 实读；`InsertSweptCut`
+    这个名字不存在，且方法在 IFeatureManager 上，`doc.InsertCutSwept5` 报 AttributeError）。
 
-    判成功不能只看 `GetLastFeatureAdded`（失败时它回的是**上一个**特征，假阳性）：
-    这里先记下调用前的特征名，调用后再比，名字没变就算失败。
+    判成功两道关：① 调用前后 `GetLastFeatureAdded` 名字必须变（失败时它回上一特征，
+    单看类型名会假阳性）；② 前后体积差必须 > 0（刀体没碰到材料就是空切）。
     """
     _require_part(doc, "扫掠切除")
     profile = str(profile or "").strip()
     path = str(path or "").strip()
-    if not profile or not path:
-        raise SwError("BAD_REQUEST：扫掠切除需要 profile（闭合草图）与 path（草图或曲线）")
+    kind_p = str(profile_type or "sketch").strip().lower()
+    circular = kind_p in ("circular", "circle", "圆形", "圆形轮廓")
+    if circular:
+        if float(circular_diameter_mm or 0.0) <= 0.0:
+            raise SwError("BAD_REQUEST：圆形轮廓要同时给 circular_diameter_mm")
+    elif not profile:
+        raise SwError("BAD_REQUEST：扫掠切除需要 profile（草图名或实体名）")
+    if not path:
+        raise SwError("BAD_REQUEST：扫掠切除需要 path（草图或曲线特征）")
+    try:
+        vol_before = float(mass_properties(doc).get("volume_mm3") or 0.0)
+    except Exception:  # noqa: BLE001
+        vol_before = 0.0
     before = ""
     try:
         before = str(_value(_value(doc.Extension, "GetLastFeatureAdded"), "Name") or "")
     except Exception:  # noqa: BLE001
         before = ""
     _clear_selection(doc)
-    if not select_by_id2(doc, profile, "SKETCH", append=False):
-        raise SwError("SELECT_FAILED：选不中扫掠切除的轮廓 %s" % profile)
+    if not circular:
+        if kind_p in ("solid", "body", "实体", "实体轮廓"):
+            if not select_by_id2(doc, profile, "SOLIDBODY", append=False):
+                raise SwError("SELECT_FAILED：选不中扫掠切除的实体轮廓 %s" % profile)
+        elif not select_by_id2(doc, profile, "SKETCH", append=False):
+            raise SwError("SELECT_FAILED：选不中扫掠切除的轮廓 %s" % profile)
     curve_like = ("螺旋线" in path) or ("helix" in path.lower())
     kinds = (("REFERENCECURVES", "SKETCH") if curve_like
              else ("SKETCH", "REFERENCECURVES"))
@@ -4919,11 +4941,23 @@ def sweep_cut(doc, profile: str = "", path: str = "", thin: bool = False,
             break
     if not path_kind:
         raise SwError("SELECT_FAILED：选不中扫掠切除的路径 %s" % path)
-    args22 = (True, False, 0, False, False, 0, 0,
+    picked_guides: list[str] = []
+    for g in (guides or []):
+        gname = str(g or "").strip()
+        if not gname:
+            continue
+        okg = select_by_id2(doc, gname, "REFERENCECURVES", append=True, mark=4) \
+            or select_by_id2(doc, gname, "SKETCH", append=True, mark=4)
+        if okg:
+            picked_guides.append(gname)
+    args22 = (bool(propagate), bool(alignment), int(twist),
+              bool(keep_tangency), bool(advanced_smoothing),
+              int(start_matching), int(end_matching),
               bool(thin), float(thickness_mm) * MM, float(thickness2_mm) * MM, int(thin_type),
-              0, True, True, 0.0, False,
+              int(path_align), bool(feat_scope), bool(auto_select),
+              math.radians(float(twist_angle_deg or 0.0)), bool(merge_smooth),
               False, False, False,
-              False, 0.0, 0)
+              bool(circular), float(circular_diameter_mm) * MM, int(direction))
     # InsertCutSwept5 在 **IFeatureManager** 上（IModelDoc2 的 dispatch 里没有这一支，
     # 直接 doc.InsertCutSwept5 报 AttributeError）。先走 FeatureManager，再退回 doc。
     ok = False
@@ -4946,19 +4980,52 @@ def sweep_cut(doc, profile: str = "", path: str = "", thin: bool = False,
     except Exception:  # noqa: BLE001
         kind_name = ""
     if not name or (before and name == before) or kind_name in ("", "RefPlane", "ProfileFeature"):
+        if kind_p in ("solid", "body", "实体", "实体轮廓"):
+            # 2026-12-15 实测：实体轮廓这一档在本机 SW2024 SP0.1 上 InsertCutSwept5
+            # **静默失败**（选择集 mark 0/1/4、BODYFEATURE、UseFeatScope/UseAutoSelect
+            # 四种组合、螺旋路径与草图路径都试过，一律不建特征、体积不变）。
+            # 选择本身是对的（SelectionManager 回 type=76 swSelSOLIDBODIES），
+            # 是 SW 侧不接受 body 当轮廓。别让人误以为是自己轮廓画错。
+            raise SwError(
+                "SWEEP_CUT_NO_SOLID_PROFILE：实体轮廓这一档在本机 SW2024 SP0.1 上"
+                "InsertCutSwept5 静默失败（体选择已成功，SW 侧不认 body 当轮廓）。"
+                "改用草图轮廓（profile_type=sketch）或圆形轮廓（circular）。")
         raise SwError(
             "SWEEP_CUT_FAILED：扫掠切除没成立（最后特征=%r/%r）。轮廓要闭合、"
             "轮廓平面要垂直于路径起点、路径要连续。" % (name, kind_name))
+    removed = 0.0
+    try:
+        vol_after = float(mass_properties(doc).get("volume_mm3") or 0.0)
+        removed = vol_before - vol_after
+    except Exception:  # noqa: BLE001
+        removed = 0.0
+    if vol_before and removed <= 1e-6:
+        raise SwError(
+            "SWEEP_CUT_EMPTY：特征建出来了但一点料都没切掉（%s）。刀体没碰到实体——"
+            "检查轮廓是否落在材料外侧、路径是否穿过实体。" % name)
     return {
         "ok": True,
         "name": name,
         "type": "sweep_cut",
         "featureType": kind_name,
-        "profile": profile,
+        "profile": profile or ("圆形 Ø%s" % circular_diameter_mm),
+        "profileType": ("circular" if circular else kind_p),
         "path": path,
         "pathKind": path_kind,
+        "guides": picked_guides,
+        "removed_mm3": round(removed, 3),
+        "volume_mm3": round(vol_before - removed, 3) if vol_before else None,
+        "options": {
+            "thin": bool(thin), "thicknessMm": thickness_mm,
+            "thickness2Mm": thickness2_mm, "thinType": int(thin_type),
+            "mergeSmooth": bool(merge_smooth), "startMatching": int(start_matching),
+            "endMatching": int(end_matching), "twist": int(twist),
+            "twistAngleDeg": twist_angle_deg, "keepTangency": bool(keep_tangency),
+            "advancedSmoothing": bool(advanced_smoothing), "alignment": bool(alignment),
+        },
         "newFeatures": [name],
-        "message": "扫掠切除 %s 沿 %s（%s）" % (profile, path, path_kind),
+        "message": "扫掠切除 %s 沿 %s（%s），切掉 %.3f mm³"
+                   % (profile or "圆形轮廓", path, path_kind, removed),
     }
 
 

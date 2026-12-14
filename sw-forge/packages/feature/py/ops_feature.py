@@ -1039,17 +1039,29 @@ def _part_box_mm(doc):
 
 
 def feat_sweep_cut(args):
-    """扫掠切除（扫掠刀体减料）。args:
-    profile: 闭合轮廓草图名（可以是在"垂直于曲线"的基准面上建的 3D 草图）
-    path:    路径，草图名或曲线特征名（螺旋线走 REFERENCECURVES）
-    thin / thickness_mm / thickness2_mm / thin_type: 可选薄壁档位（同 cut 的语义）
+    """扫掠切除（扫掠刀体减料），参数与 SW「切除-扫描」面板对齐。args:
 
-    用途：切面要**随螺旋/曲线扭转**的活——弹簧垫圈端头斜剪、螺纹收尾、
-    螺旋油槽。平面 cut 做不出来（永远直纹）。
-    `{"op":"feat_sweep_cut","profile":"草图6","path":"螺旋线/涡状线2"}`
+    profile: 草图名（默认）或实体名（配 profile_type="solid"）
+    profile_type: sketch（默认）/ circular（圆形轮廓）/ solid（实体轮廓）
+    circular_diameter_mm: 圆形轮廓的直径（profile_type=circular 时必给）
+    path: 路径，草图名或曲线特征名（螺旋线走 REFERENCECURVES）
+    guides: 引导线名字列表（选择时 mark=4）
+    merge_smooth: 合并平滑的面
+    start_matching / end_matching: 起始/结束处相切类型，0 无 / 1 相切 / 2 垂直
+    thin / thickness_mm / thickness2_mm / thin_type: 薄壁特征
+    twist / twist_angle_deg: 扭转控制 / 扭转角度
+    keep_tangency / advanced_smoothing / alignment / path_align / direction: 其它勾选
+
+    例：`{"op":"feat_sweep_cut","profile":"草图6","path":"螺旋线/涡状线2"}`
+        `{"op":"feat_sweep_cut","profile_type":"circular","circular_diameter_mm":3,
+           "path":"螺旋线/涡状线1"}`
+    回包带 `removed_mm3`（切掉多少料），空切会直接报 SWEEP_CUT_EMPTY。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
+    guides = args.get("guides")
+    if isinstance(guides, str):
+        guides = [guides]
     return sw_com.sweep_cut(
         doc,
         profile=str(args.get("profile") or ""),
@@ -1058,6 +1070,22 @@ def feat_sweep_cut(args):
         thickness_mm=float(args.get("thickness_mm", args.get("thickness", 0.0)) or 0.0),
         thickness2_mm=float(args.get("thickness2_mm", args.get("thickness2", 0.0)) or 0.0),
         thin_type=int(args.get("thin_type", 0) or 0),
+        profile_type=str(args.get("profile_type") or "sketch"),
+        circular_diameter_mm=float(args.get("circular_diameter_mm", 0.0) or 0.0),
+        guides=guides or [],
+        merge_smooth=bool(args.get("merge_smooth", False)),
+        start_matching=int(args.get("start_matching", 0) or 0),
+        end_matching=int(args.get("end_matching", 0) or 0),
+        twist=int(args.get("twist", 0) or 0),
+        twist_angle_deg=float(args.get("twist_angle_deg", 0.0) or 0.0),
+        keep_tangency=bool(args.get("keep_tangency", False)),
+        advanced_smoothing=bool(args.get("advanced_smoothing", False)),
+        alignment=bool(args.get("alignment", False)),
+        path_align=int(args.get("path_align", 0) or 0),
+        propagate=bool(args.get("propagate", True)),
+        feat_scope=bool(args.get("feat_scope", True)),
+        auto_select=bool(args.get("auto_select", True)),
+        direction=int(args.get("direction", 0) or 0),
     )
 
 

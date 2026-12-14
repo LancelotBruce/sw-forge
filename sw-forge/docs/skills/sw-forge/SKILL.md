@@ -318,7 +318,24 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
   要法向对准 φ 的切向就写 φ。**`angle_deg=0` 会被拒**，用 0.5 代。
 - **`feat_sweep_cut`**：`{"op":"feat_sweep_cut","profile":"草图N","path":"螺旋线/涡状线2"}`
   → `InsertCutSwept5`（22 参），特征类型 `SweepCut`。曲线路径自动走 `REFERENCECURVES`。
-  可选 `thin`/`thickness_mm`/`thickness2_mm`/`thin_type`。
+  参数与 SW「切除-扫描」面板一一对应：
+
+  | 面板 | 参数 | 实测 |
+  |---|---|---|
+  | 轮廓：草图轮廓 | `profile`（草图名） | ✅ 3D 草图（`plane(curve,point)` 面）也行 |
+  | 轮廓：圆形轮廓 | `profile_type:"circular"` + `circular_diameter_mm` | ✅ Ø3 沿螺旋出油槽 |
+  | 轮廓：实体轮廓 | `profile_type:"solid"` + `profile`（实体名） | ❌ 恒失败，见下 |
+  | 路径 | `path` | ✅ 螺旋走 `REFERENCECURVES`，直线走 `SKETCH` |
+  | 引导线 | `guides:[...]`（mark=4） | ➖ 未验证 |
+  | 薄壁特征 | `thin` + `thickness_mm`/`thickness2_mm`/`thin_type` | ✅ 特征名变 `切除-扫描-薄件1` |
+  | 合并平滑的面 / 相切 / 对齐 / 传播 | `merge_smooth`/`start_matching`/`end_matching`/`alignment`/`path_align`/`propagate` | ➖ 透传成功，几何无可观测差异 |
+  | 扭转控制 | `twist` + `twist_angle_deg`（度，内转弧度） | ⚠️ SW 忽略（45°/720° 体积不变） |
+
+  回包带 `removed_mm3`：成功但 `removed<=0` 会抛 `SWEEP_CUT_EMPTY`。
+- **实体轮廓（SOLIDBODY）在本机不可用**：`SelectByID2(body,'SOLIDBODY')` 是成功的
+  （选中类型 **76 = swSelSOLIDBODIES**），但 `InsertCutSwept5` 不建特征、体积不变。
+  mark 0/1/4、`BODYFEATURE`、`UseFeatScope`/`UseAutoSelect` 四种组合、螺旋/草图两种路径
+  全试过——一律失败。op 直接抛 `SWEEP_CUT_NO_SOLID_PROFILE`，别浪费时间调轮廓。
 - **API 入口**：`InsertCutSwept5` 在 `IFeatureManager` 上，`doc.InsertCutSwept5`
   报 `AttributeError`；`InsertSweptCut` 这个名字根本不存在（tlb 里只有 InsertCutSwept / 2 / 3 / 4 / 5）。
 - **`plane(curve, point)` 建的是 3D 草图面**：`sketch` 能画、`sweep` 能吃，

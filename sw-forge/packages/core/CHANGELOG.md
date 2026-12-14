@@ -1,5 +1,42 @@
 # 版本记录
 
+## [0.1.6] 2026-12-15（`feat_sweep_cut` 按「切除-扫描」面板全参数化）
+
+### 改动
+- `feat_sweep_cut` 从 6 参数扩到面板全量：`profile_type`（sketch / circular / solid）、
+  `circular_diameter_mm`、`guides`（mark=4）、`merge_smooth`、`start_matching` /
+  `end_matching`、`twist` / `twist_angle_deg`、`keep_tangency`、`advanced_smoothing`、
+  `alignment`、`path_align`、`propagate`、`feat_scope`、`auto_select`、`direction`。
+  22 个 API 位全部对上（顺序用 makepy 生成的包装逐名核对过）。
+- 回包新增 `removed_mm3`（切掉多少料）与 `options`（实际生效的档位），
+  能一眼看出"特征建出来了但没切到料"。
+
+### 实测（本机 SW2024 SP0.1，Ø40×60 圆柱 + 螺旋路径）
+| 面板档位 | 结果 |
+|---|---|
+| 草图轮廓（垂直路径的 3D 草图楔形块） | ✅ `切除-扫描1` / `SweepCut`，−696.911 mm³ |
+| 圆形轮廓 Ø3 | ✅ −549.731 mm³（3 圈螺旋油槽） |
+| 薄壁特征（圆形轮廓 + 1.00 mm 同款档位，实测 0.5 mm） | ✅ 特征名 `切除-扫描-薄件1`，−429.648 mm³（与实心档不同量，确认生效） |
+| 实体轮廓（SOLIDBODY） | ❌ SW 静默失败 |
+| 扭转控制（TwistCtrlOption 1/2 + 45°/720°） | ⚠️ 参数落到位但几何零变化 |
+| 合并平滑的面 / 起始·结束相切 / 对齐 / 传播 | ➖ 参数透传成功，几何上无可观测差异（拓扑类选项） |
+| 引导线 | ➖ 参数已按 mark=4 选入，未构造喂得上的引导线做验证 |
+
+- **实体轮廓这一档不要用**：`SelectByID2(body,'SOLIDBODY')` 是成功的
+  （`SelectionManager.GetSelectedObjectType3` 回 **76 = swSelSOLIDBODIES**），
+  但 `InsertCutSwept5` 一律不建特征、体积不变。已试：mark 0/1/4 三种组合、
+  `BODYFEATURE` 选择、`UseFeatScope`/`UseAutoSelect` 四种组合、螺旋路径与草图路径、
+  体相交与体不接触——全失败。现在 op 会直接抛 `SWEEP_CUT_NO_SOLID_PROFILE`，
+  并提示改用草图轮廓或圆形轮廓，不再让人误以为是自己轮廓画错。
+- **扭转控制同理**：`TwistAngle` 按弧度传入（类型库 `(5,1)` = VT_R8），
+  45° 与 720° 切掉量完全相同 → SW 在切除扫描上忽略这一档。要用扭转，
+  等以后走扫掠**凸台**再验。
+
+### 空切保护
+- 调用后 `removed <= 1e-6` 抛 `SWEEP_CUT_EMPTY`。这次"刀在实体外"的用例实测
+  仍切到了料（螺旋半径给大了照样会穿进实体），所以这条守的是"轮廓落在材料外侧"
+  这类真空切，不是所有不接触都会被它能抓到。
+
 ## [0.1.5] 续 · 2026-12-15（axis + feat_sweep_cut）
 
 ### 新增 `axis`（建基准轴）
