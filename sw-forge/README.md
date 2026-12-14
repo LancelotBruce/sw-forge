@@ -4,37 +4,43 @@ SolidWorks 建模桥，五个 DSH 插件包，共用一条 Python 通道、一�
 
 | 包 | 域 | 前缀 | 工具 |
 | --- | --- | --- | --- |
-| sw-forge | 文档、建模、检查、装配、DFM、工程图 | `sw_forge_` / `sw_gate_` / `sw_doc_` / `sw_dwg_` | 32 |
-| sw-forge-feature | 圆角、倒角、抽壳、拔模、阵列、孔、螺纹 | `sw_feat_` | 15 |
+| sw-forge | 文档、建模、检查、装配、DFM、工程图 | `sw_forge_` / `sw_gate_` / `sw_doc_` / `sw_dwg_` | 43 |
+| sw-forge-feature | 圆角、倒角、抽壳、拔模、阵列、孔、螺纹 | `sw_feat_` | 16 |
 | sw-forge-surface | 曲面 | `sw_surf_` | 6 |
 | sw-forge-mesh | STL 导入与比对 | `sw_mesh_` | 3 |
 | sw-forge-param | 尺寸、配置、方程式 | `sw_param_` | 5 |
 
-共 **61 个注册工具 / 桥 72 个 op**（口径按 2026-12-13 代码实读，不是估的）。差的 11 个都不在工具列表里：
-封存未注册的 `mesh_to_surface` 1 个、只有 op 没注册 JS 工具的 `sketch_mirror` / `feat_mirror` 2 个，
-以及 core 里只有 op 的 8 个能力（`material` / `materials` / `capture` / `ref_geometry` / `sketch_lengths` /
-`drawing_pick` / `drawing_dimension` / `drawing_dimensions`）。
-只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
+共 **73 个注册工具 / 桥 74 个 op**（口径按 2026-12-14 代码实读 + 桥 `/health` 的 `opCount`）。
+唯一"有 op 没工具"的是 `mesh_to_surface`（封存未注册）。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
 
 随时可复核（改完代码跑一下，文档对不上会直接告警）：pwsh -NoProfile -File scripts\count-tools.ps1（加 `-Json` 出机器可读结果）。
 
 ## 安装
 
-core 先装：
+本机 DSH profile 用 `file:` 依赖指向本仓（不是 npm 注册表）：
 
 ```powershell
 cd E:\DevTools\dsh\profiles\desktop
-
-npm install sw-forge@0.1.5
-npm install sw-forge-feature@0.1.5
-npm install sw-forge-surface@0.1.5
-npm install sw-forge-mesh@0.1.5
-npm install sw-forge-param@0.1.5
+pnpm install          # package.json 里 5 条 file:D:/DSH-MODELING/repo/sw-forge/packages/<core|feature|surface|mesh|param>
 ```
 
-装完重启 DSH。改 `lib/` 或 `index.js` 要重启；改 `py/` 调一次 `sw_forge_status` 会重起 Python 端。
+装完重启 DSH。改 `lib/` 或 `index.js` 要重启；改 `py/` 走桥的 `sw reload`（有 op 在跑会被拒，`-Force` 才中断）。
+
+**改完之后、重载之前**先对一遍仓库与已安装副本的差异——`node_modules` 里放的是**实副本**，
+不同步就会出现"改了、重载了、没生效"：
+
+```powershell
+pwsh -NoProfile -File scripts\diff-installed.ps1          # 逐文件 sha256 差异表，有差异退出码 1
+pwsh -NoProfile -File scripts\diff-installed.ps1 -Apply    # 只增改、不删除
+```
 
 前置：Windows、SolidWorks 2024 已手动打开、Python `py -3`（3.12）并装了 `pywin32`。
+桥的部署检查单在 `tools\sw-forge-bridge\README.md`（换机器只照那一份走）。
+
+## 工程纪律
+
+`docs\CONVENTIONS.md`：单文件 3000 行红线（当前 `sw_com.py` 7 417 行已越线，待拆）、事故写进代码注释、
+提交信息可回溯、`.ps1` 必须 UTF-8 带 BOM（PowerShell 5.1 否则解析失败）。
 
 ## 豆包侧技能（sw-forge）
 
