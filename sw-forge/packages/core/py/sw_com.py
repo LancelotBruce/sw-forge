@@ -2008,6 +2008,21 @@ def _circumcircle_mm(p1, p2, p3) -> tuple[float, float, float]:
     return cx, cy, r
 
 
+def _arc_ccw(p_from, p_through, p_to) -> int:
+    """三点弧的走向：through 落在 from→to 的逆时针弧段上返回 +1，否则 -1。"""
+    cx, cy, _ = _circumcircle_mm(p_from, p_through, p_to)
+
+    def ang(p) -> float:
+        x, y, _ = _xy(p)
+        return math.degrees(math.atan2(y - cy, x - cx)) % 360.0
+
+    ccw_t = (ang(p_through) - ang(p_from)) % 360.0
+    ccw_e = (ang(p_to) - ang(p_from)) % 360.0
+    if ccw_t <= 1e-9 and ccw_e >= 359.999:
+        return -1
+    return 1 if ccw_t < ccw_e else -1
+
+
 def _rect_corners_center_mm(center, corner) -> list[tuple[float, float, float]]:
     """中心矩形：center 为中心、corner 为一个顶点（轴对齐），返回 4 角点（逆时针）。"""
     cx, cy, cz = _xy(center)
@@ -2445,9 +2460,36 @@ def _draw_entities(sm, entities: list[dict[str, Any]]):
             if seg is not None:
                 segs.append(seg)
         elif kind == "arc":
+            # 2026-12-14 三层坑，逐层挖出来的（复现脚本 work/probe_arc_*.py）：
+            # ① Create3PointArc(from, to, through) 的第三点会被丢掉 —— 弦长 10、矢高 0.5/1/3
+            #    都建出同一个 90° 弧（弧长 11.1070 = 弦长×1.1107，半径被钉成 弦长/√2）。
+            # ② 正解是 10 参 CreateArc(圆心, 起点, 终点, 方向)，本例型库里那个 4 参
+            #    CreateArc(P1,P2,P3,Dir) 是旧版签名，按 4 个 VARIANT 数组传会「类型不匹配」；
+            #    CreateArc2 在 SW2024 动态派发里根本没有（按名和按 dispid 都「找不到成员」）。
+            # ③ 光换 API 还不够：SW 的草图推理会在退出草图时把弧终点吸附到「起点−90°」
+            #    （弦长 10、矢高 3 的 123.9° 弧没事，87.2° 弧被改成 90°）。用 AddToDB=True
+            #    关掉推理后端点不再动，弧长 11.035 对上解析 11.0345。
             a, b = _point(raw.get("from")), _point(raw.get("to"))
             through = _point(raw.get("through"))
-            seg = sm.Create3PointArc(*a, *b, *through)
+            ccx, ccy, _cr = _circumcircle_mm(raw.get("from"), raw.get("through"),
+                                             raw.get("to"))
+            ccw = _arc_ccw(raw.get("from"), raw.get("through"), raw.get("to"))
+            prev_db = None
+            try:  # 关推理，避免 SW 改弧（读到就拿去还原，读不到就算了）
+                prev_db = sm.AddToDB
+                sm.AddToDB = True
+            except Exception:  # noqa: BLE001
+                prev_db = None
+            try:
+                seg = sm.CreateArc(ccx * MM, ccy * MM, a[2], *a, *b, ccw)
+            finally:
+                if prev_db is not None:
+                    try:
+                        sm.AddToDB = prev_db
+                    except Exception:  # noqa: BLE001
+                        pass
+            if seg is None:  # 兜底：三点弧（形状可能被 SW 改，至少有图元）
+                seg = sm.Create3PointArc(*a, *b, *through)
             if seg is not None:
                 segs.append(seg)
         elif kind == "polyline":
