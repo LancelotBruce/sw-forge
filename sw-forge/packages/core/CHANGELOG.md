@@ -1,5 +1,42 @@
 # 版本记录
 
+## [0.1.5] 续 · 2026-12-15（axis + feat_sweep_cut）
+
+### 新增 `axis`（建基准轴）
+- 症状：`plane` 的角度模式要求 `axis`（如 `基准轴1`），但**新零件里一根轴都没有**，
+  `SelectByID2('基准轴1','AXIS')` 直接 `COM_ERROR：选不中基准轴`；而"任意角度下刀"
+  又只有绕轴转面这一条稳路。
+- 改法：`insert_axis(doc, refs=["top","right"])` —— 选中两张基准面（mark 0/1）后
+  `InsertAxis2(True)`。返回里 `name` 固定写 `基准轴1`（`InsertAxis2` 只回 bool，
+  拿不到对象；新件第一根必然是这个名）。
+- 实测：`{"op":"axis"}` → 之后 `{"op":"plane","on":"top","axis":"基准轴1","angle_deg":169.4}`
+  → `n=(-0.184,-0.983,0)`、`v=(-0.983,0.184,0)`、`u=(0,0,1)`，
+  即"含第 θ 度半径线、且含 Z 轴"的竖直面，法向正好是该角度的切向。
+- **角度语义**：面里含的是**第 θ 度那条半径方向**（不是法向）。要法向对准 φ 的切向，
+  θ 就取 φ 本身。`angle_deg=0` 会被拒（`BAD_REQUEST：角度不能为 0`），用 0.5 代替。
+
+### 新增 `feat_sweep_cut`（扫掠切除 / 扫掠刀体减料）
+- 补的是"切面要随螺旋扭转"的缺口：平面 `cut` 永远直纹，弹簧垫圈端头斜剪、
+  螺纹收尾、螺旋油槽都做不了。
+- API：`IFeatureManager::InsertCutSwept5`（22 参，2024 tlb 实读；`InsertSweptCut`
+  这个名字**不存在**）。**方法在 IFeatureManager 上**，`doc.InsertCutSwept5`
+  报 `AttributeError`，必须 `doc.FeatureManager.InsertCutSwept5`。
+- 22 参固定填法：`True, False, 0, False, False, 0, 0, IsThinBody, th1(m), th2(m),
+  ThinType, 0, True, True, 0.0, False, False, False, False, False, 0.0, 0`。
+- 判成功：先记调用前的 `GetLastFeatureAdded` 名字，调用后**名字没变就算失败**
+  （扫掠类失败时 `GetLastFeatureAdded` 回上一特征，单看类型名会假阳性）。
+- 实测：#8 弹簧垫圈终点端，0.03 圈短螺旋（`plane` 沿 front 偏移出起点高度 +
+  `start_angle_deg` 给起始角）当刀路，楔形轮廓 4 线，`切除-扫描1` / `SweepCut`，
+  体积 1 479.513 → 1 471.030（−8.483）。
+
+### 两条连带坑
+- **`plane(curve, point)` 建出来的是 3D 草图面**：`sketch` 能画、`sweep` 能吃，
+  但 `extrude`/`cut` 不认 3D 草图当轮廓 → `FeatureCut4` 四种组合全 `COM_NULL`。
+  要在这种面上切除，必须先 `axis` + 角度面，或者改走 `feat_sweep_cut`。
+- **`feat_helix` 回包的 `startPointMm` 不认 `start_angle_deg`**：给了起始角，
+  回包起点仍是角度 0 的位置。要给轮廓面定位，起点得自己按
+  `(R cosφ, R sinφ, z)` 算，别用回包值。
+
 格式大致照 Keep a Changelog，版本号用语义化：补丁号修 bug，次版本号加工具，主版本号改协议。
 
 **版本纪律：版本号跟着验收走，不跟着改代码的节奏走。** 凡是尚未在真实会话里验收过的改动，

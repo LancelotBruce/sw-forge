@@ -1967,6 +1967,43 @@ def _pick_plane(doc, on: str):
     return (str(on).strip(), None)
 
 
+def insert_axis(doc, refs=None) -> dict[str, Any]:
+    """两个基准面求交生成基准轴，供 `ref_plane_angle` 绕轴转面用。
+
+    为什么要有这条：`ref_plane_angle` 要求传 `axis`（基准轴名），
+    但新建零件里一根轴都没有，`SelectByID2('基准轴1','AXIS')` 直接 SELECT_FAILED。
+    而"任意角度下刀"又只有绕轴转面这一条稳路（曲线垂直面上建出来的是
+    **3D 草图**，不能当拉伸/切除轮廓用——`FeatureCut4` 直接 COM_NULL），
+    所以必须先能把轴建出来。默认 上视 × 右视，得到沿 +Z 的 基准轴1。
+    """
+    _require_part(doc, "基准轴")
+    refs = list(refs or ["top", "right"])
+    if len(refs) != 2:
+        raise SwError("BAD_REQUEST：基准轴需要两个基准面，例如 [\"top\", \"right\"]")
+    _clear_selection(doc)
+    n0, f0 = _pick_plane(doc, refs[0])
+    if not select_plane(doc, n0, f0):
+        raise SwError(f"COM_ERROR：选不中基准面 {n0!r}")
+    n1, f1 = _pick_plane(doc, refs[1])
+    second = False
+    if f1 is not None:
+        try:
+            second = bool(f1.Select2(True, 1))
+        except Exception:  # noqa: BLE001
+            second = False
+    if not second:
+        second = select_by_id2(doc, n1, "PLANE", True, mark=1)
+    if not second:
+        _clear_selection(doc)
+        raise SwError(f"COM_ERROR：选不中第二个基准面 {n1!r}")
+    axis = doc.InsertAxis2(True)
+    _clear_selection(doc)
+    if not axis:
+        raise SwError("COM_NULL：InsertAxis2 没生成基准轴（两面是否平行/重合？）")
+    # InsertAxis2 只回 bool，名字由 SW 自己编号（新件第一根就是 基准轴1）
+    return {"ok": True, "name": "基准轴1", "refs": [n0, n1]}
+
+
 def select_plane(doc, name: str, feat=None) -> bool:
     """选中基准面：有特征对象就 Select2，没有就按名字 SelectByID2（不读树）。"""
     if feat is not None:
@@ -4830,6 +4867,98 @@ def sweep(doc, profile: str = "", path: str = "") -> dict[str, Any]:
         "pathKind": path_kind,
         "newFeatures": [str(_value(feature, "Name"))],
         "message": "扫掠 %s 沿 %s（%s）" % (profile, path, path_kind),
+    }
+
+
+def sweep_cut(doc, profile: str = "", path: str = "", thin: bool = False,
+              thickness_mm: float = 0.0, thickness2_mm: float = 0.0,
+              thin_type: int = 0) -> dict[str, Any]:
+    """轮廓沿路径**扫掠切除**（扫掠刀体），扫掠的减料版本。
+
+    为什么必须单独有这条：`cut` 只能沿草图平面的法向做直拉伸，遇到"切面要随
+    螺旋/曲线扭转"的活（弹簧垫圈端头斜剪、螺纹收尾、螺旋油槽）根本做不到——
+    平面刀切出来永远是直纹，端头会被削成平的。
+
+    API 用 `IFeatureManager::InsertCutSwept5`（SW2024 tlb 实测：InsertCutSwept /
+    2 / 3 / 4 / 5 并存，5 是 22 参最全的一支；`InsertSweptCut` 这个名字不存在）。
+    22 参固定填法（普通实体扫掠切，不薄壁、不圆周轮廓）：
+
+        Propagate=True, Alignment=False, TwistCtrlOption=0,
+        KeepTangency=False, BAdvancedSmoothing=False,
+        StartMatchingType=0, EndMatchingType=0,
+        IsThinBody=thin, Thickness1=th1(m), Thickness2=th2(m), ThinType=thin_type,
+        PathAlign=0, UseFeatScope=True, UseAutoSelect=True,
+        TwistAngle=0.0, BMergeSmoothFaces=False,
+        AssemblyFeatureScope=False, AutoSelectComponents=False,
+        PropagateFeatureToParts=False,
+        CircularProfile=False, CircularProfileDiameter=0.0, Direction=0
+
+    判成功不能只看 `GetLastFeatureAdded`（失败时它回的是**上一个**特征，假阳性）：
+    这里先记下调用前的特征名，调用后再比，名字没变就算失败。
+    """
+    _require_part(doc, "扫掠切除")
+    profile = str(profile or "").strip()
+    path = str(path or "").strip()
+    if not profile or not path:
+        raise SwError("BAD_REQUEST：扫掠切除需要 profile（闭合草图）与 path（草图或曲线）")
+    before = ""
+    try:
+        before = str(_value(_value(doc.Extension, "GetLastFeatureAdded"), "Name") or "")
+    except Exception:  # noqa: BLE001
+        before = ""
+    _clear_selection(doc)
+    if not select_by_id2(doc, profile, "SKETCH", append=False):
+        raise SwError("SELECT_FAILED：选不中扫掠切除的轮廓 %s" % profile)
+    curve_like = ("螺旋线" in path) or ("helix" in path.lower())
+    kinds = (("REFERENCECURVES", "SKETCH") if curve_like
+             else ("SKETCH", "REFERENCECURVES"))
+    path_kind = ""
+    for kind in kinds:
+        if select_by_id2(doc, path, kind, append=True):
+            path_kind = kind
+            break
+    if not path_kind:
+        raise SwError("SELECT_FAILED：选不中扫掠切除的路径 %s" % path)
+    args22 = (True, False, 0, False, False, 0, 0,
+              bool(thin), float(thickness_mm) * MM, float(thickness2_mm) * MM, int(thin_type),
+              0, True, True, 0.0, False,
+              False, False, False,
+              False, 0.0, 0)
+    # InsertCutSwept5 在 **IFeatureManager** 上（IModelDoc2 的 dispatch 里没有这一支，
+    # 直接 doc.InsertCutSwept5 报 AttributeError）。先走 FeatureManager，再退回 doc。
+    ok = False
+    try:
+        _value(doc.FeatureManager, "InsertCutSwept5", *args22)
+        ok = True
+    except Exception:  # noqa: BLE001
+        ok = False
+    if not ok:
+        _value(doc, "InsertCutSwept5", *args22)
+    feature = None
+    try:
+        feature = _value(doc.Extension, "GetLastFeatureAdded")
+    except Exception:  # noqa: BLE001
+        feature = None
+    name = str(_value(feature, "Name") or "")
+    kind_name = ""
+    try:
+        kind_name = str(_value(feature, "GetTypeName2") or "")
+    except Exception:  # noqa: BLE001
+        kind_name = ""
+    if not name or (before and name == before) or kind_name in ("", "RefPlane", "ProfileFeature"):
+        raise SwError(
+            "SWEEP_CUT_FAILED：扫掠切除没成立（最后特征=%r/%r）。轮廓要闭合、"
+            "轮廓平面要垂直于路径起点、路径要连续。" % (name, kind_name))
+    return {
+        "ok": True,
+        "name": name,
+        "type": "sweep_cut",
+        "featureType": kind_name,
+        "profile": profile,
+        "path": path,
+        "pathKind": path_kind,
+        "newFeatures": [name],
+        "message": "扫掠切除 %s 沿 %s（%s）" % (profile, path, path_kind),
     }
 
 

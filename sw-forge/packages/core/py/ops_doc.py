@@ -726,6 +726,24 @@ def plane(args):
 
 
 @op
+def axis(args):
+    """建基准轴：两个基准面求交（默认 上视 × 右视 → 沿 +Z 的 基准轴1）。
+
+    配套 `plane` 的角度模式用：
+      axis  →  `{"op":"plane","on":"top","axis":"基准轴1","angle_deg":169.4}`
+    得到法向沿 ±Y 的竖直面（面内含半径方向与 Z 轴），在其上画楔形轮廓即可
+    沿径向-轴向平面斜切。
+
+    为什么不走"垂直于曲线的基准面"：那条路上桥建出来的是 **3D 草图**，
+    而 `cut`/`extrude` 不接受 3D 草图当轮廓，表现为 `FeatureCut4` 四次全
+    `COM_NULL`（不是轮廓画错，是草图类型不对）。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    return sw_com.insert_axis(doc, refs=args.get("refs"))
+
+
+@op
 def sketch_face(args):
     """在实体面上画草图（0.5.0 新增，对应补齐清单 2.1）。
 

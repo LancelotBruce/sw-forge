@@ -308,3 +308,21 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 ```
 
 长期用就做成登录自启的计划任务（`schtasks /create /sc onlogon /tn sw-forge-mcp /tr "..."`），否则每次开机要手动拉一次——这正是要避免的事，所以**优先争取 stdio**。
+
+## 基准轴与扫掠切除（2026-12-15 补）
+
+- **`axis`**：`{"op":"axis","refs":["top","right"]}` → 建出 `基准轴1`（沿 +Z）。
+  `InsertAxis2` 只回 bool，名字固定 `基准轴1`。
+- **`plane` 角度模式的角度是"半径方向"**：`{"on":"top","axis":"基准轴1","angle_deg":θ}`
+  得到"含第 θ 度半径线和 Z 轴"的竖直面，`n` 是该角度的切向、`u`=Z、`v`=半径方向。
+  要法向对准 φ 的切向就写 φ。**`angle_deg=0` 会被拒**，用 0.5 代。
+- **`feat_sweep_cut`**：`{"op":"feat_sweep_cut","profile":"草图N","path":"螺旋线/涡状线2"}`
+  → `InsertCutSwept5`（22 参），特征类型 `SweepCut`。曲线路径自动走 `REFERENCECURVES`。
+  可选 `thin`/`thickness_mm`/`thickness2_mm`/`thin_type`。
+- **API 入口**：`InsertCutSwept5` 在 `IFeatureManager` 上，`doc.InsertCutSwept5`
+  报 `AttributeError`；`InsertSweptCut` 这个名字根本不存在（tlb 里只有 InsertCutSwept / 2 / 3 / 4 / 5）。
+- **`plane(curve, point)` 建的是 3D 草图面**：`sketch` 能画、`sweep` 能吃，
+  **`extrude`/`cut` 不认**（`FeatureCut4` 全 `COM_NULL`）。这种面上要切除，
+  改走 `axis` + 角度面，或 `feat_sweep_cut`。
+- **`feat_helix` 的 `startPointMm` 不认 `start_angle_deg`**：回包起点恒在角度 0，
+  轮廓面定位要自己按 `(R cosφ, R sinφ, z)` 算。

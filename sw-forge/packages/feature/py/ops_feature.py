@@ -1038,6 +1038,29 @@ def _part_box_mm(doc):
     }
 
 
+def feat_sweep_cut(args):
+    """扫掠切除（扫掠刀体减料）。args:
+    profile: 闭合轮廓草图名（可以是在"垂直于曲线"的基准面上建的 3D 草图）
+    path:    路径，草图名或曲线特征名（螺旋线走 REFERENCECURVES）
+    thin / thickness_mm / thickness2_mm / thin_type: 可选薄壁档位（同 cut 的语义）
+
+    用途：切面要**随螺旋/曲线扭转**的活——弹簧垫圈端头斜剪、螺纹收尾、
+    螺旋油槽。平面 cut 做不出来（永远直纹）。
+    `{"op":"feat_sweep_cut","profile":"草图6","path":"螺旋线/涡状线2"}`
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    return sw_com.sweep_cut(
+        doc,
+        profile=str(args.get("profile") or ""),
+        path=str(args.get("path") or ""),
+        thin=bool(args.get("thin", False)),
+        thickness_mm=float(args.get("thickness_mm", args.get("thickness", 0.0)) or 0.0),
+        thickness2_mm=float(args.get("thickness2_mm", args.get("thickness2", 0.0)) or 0.0),
+        thin_type=int(args.get("thin_type", 0) or 0),
+    )
+
+
 def feat_helix(args):
     """螺旋线/涡状线（曲线特征，不是实体）。args:
     sketch: 已存在的草图名（草图里得有一条圆或圆弧）；给了 diameter_mm 时可省略
@@ -1525,6 +1548,7 @@ OPS = {
     "feat_pattern": feat_pattern,
     "feat_hole": feat_hole,
     "feat_helix": feat_helix,
+    "feat_sweep_cut": feat_sweep_cut,
     "feat_project_curve": feat_project_curve,
     "feat_split_line": feat_split_line,
     "feat_edit": feat_edit,
