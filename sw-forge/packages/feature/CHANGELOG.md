@@ -2,6 +2,61 @@
 
 > **版本口径（2026-12-11）**：本包与另四包统一记 `0.1.5`；下文的 `0.4.0` / `0.2.0` 是重置前的过程号，只作历史。
 
+## [未发布] 2026-12-16（环境变更：本机 Toolbox 已接通，`hole_std` 不再是唯一出路）
+
+### 环境（不是代码改动）
+- 本机 SW2024 的 Toolbox **注册表缺口已补齐**：`HKLM\SOFTWARE\SolidWorks\AddInsStartup\{ED78333F-D5DB-11d4-BD5A-00C04F019809}` 与 `{ED783340-…}`（补 `(默认)=1`）、`HKLM\SOFTWARE\SolidWorks\AddIns\{同两个}`（补无名默认值 + `Title`）；`D:\SOLIDWORKS Data\lang\chinese-simplified\swbrowser.sldedb` 已补。
+- 结果：SW 启动后进程内可见 `swtoolbox.dll` / `swbrowser.dll` / `HARDWAREU.dll`（32.0.1.0004），**界面里的异型孔向导可用，GB 库齐全**。
+- 因此 2026-12-11 判定「异型孔向导环境缺件」的前提**已不成立**——当时的结论（`GetFastenerTypes` 全 False、`HoleWizard5` 快速返回 None）应重测。
+
+### 待办
+- `HoleWizard5`（27 参）的索引测绘：`GenericHoleType` / `StandardIndex`（GB=13）/ `FastenerTypeIndex` + 12 个 `Value`。
+  参数不对时静默返回 None，必须逐个档位实机比对体积与特征树。
+- 真接通后可考虑 op `hole_wizard`；`hole_std`（自研几何等效，N 孔只多 2 个切除特征）保留作离线兜底，两者不互相替代。
+
+> ⚠️ 判定 Toolbox 加载与否只看进程模块（`swtoolbox.dll` / `swbrowser.dll`）。`sw.GetAddInObject` 在模块已加载时**仍会抛 `ELEMENTNOTFOUND`**（2026-12-16 实测假阴性），不能当判据。
+
+## [0.2.2] 2026-12-16（`sweep_cut` 选择 mark 修正：轮廓 1 / 路径 4）
+
+### 修复
+- **`sw_com.sweep_cut` 按 mark 分槽选轮廓/路径**：轮廓 `mark=1`、路径 `mark=4`（引导线 `mark=8`）。
+  实测（零件2，9 组 mark 组合枚举）：右视基准面上的竖线路径（**不经过轮廓**）只有 mark(1,4) 能建出
+  `SweepCut`，其余 8 组 `InsertCutSwept5` 全部返回 None、`GetLastFeatureAdded` 停在草图上。
+  旧实现 profile/path 都 `mark=0`，靠几何自动归类——路径正好穿过轮廓尖点时能成
+  （v8 的前视面路径 x=14.3），路径在右视面（过主轴、不过轮廓）时一律静默失败。
+  → 现在先试 (1,4)，没建出特征再退回旧的 (0,0) 兜底（保「螺旋线 + 圆形轮廓」老链路）。
+  回包新增 `selectionMarks: {"profile":1,"path":4}`。
+- 连带效果：`knurl_v9.py` 全流程一次过：旋转1 V=10240.964 → 倒角1 V=10114.672 →
+  切除-扫描1 去料 4.697 → 镜向1 ΔV=−4.697 → 阵列 60 份 V=9665.952（v8 对账 9665.950）→ 黄铜 → 装饰螺纹线1 → 存盘。
+
+## [0.2.1] 2026-12-16（镜像面预检 + 阵列诊断 + 装饰螺纹线 `cosmetic_thread`）
+
+### 新增
+- **`cosmetic_thread` 新 op**（`packages/feature/py/ops_cosmetic.py`）：给圆边加装饰螺纹线（牙线标注），
+  走 `IFeatureManager::InsertCosmeticThread3(Standard, StandardType, Size, Diameter, EndType, Depth, Note)`。
+  参数：`edge_point_mm`（圆边上一点，mm）/ `standard`（GB 默认=13、ISO=8 …）/ `standard_type`("机械螺纹") /
+  `size`("M12x1.75") / `diameter_mm`（缺省从 size 解析）/ `end_type`(through=2 默认) / `depth_mm` / `note`。
+  实测：`{"edge_point_mm":[6.1,20,0],"size":"M12x1.75"}` → `装饰螺纹线N`、`GetTypeName2=="CosmeticThread"`。
+  注解特征：挂「注解」文件夹下、顶层 FirstFeature 链看不到（用 `FeatureByName` 找）；`GetDefinition()` 回读不了参数；
+  体积/表面积不变。之前 `thread` op 只沿 Z，回转轴为 Y 的件无入口 → 本 op 补上缺口。
+- **`feat_mirror`（特征镜像档）镜像面预检**：
+  - `about` 增加实体平面写法 `{"face_point_mm":[x,y,z]}`（mm，面上一点，走 `_select_face_at`，mark=2）。
+  - 基准面不过质心 → 抛 `SUSPECT_PLANE`（列过质心的候选；默认容差 `max(0.05 mm, 外廓×1%)`；
+    `centroid_tol_mm` 可调；`force:true` 跳过）。滚花螺母实测：上视基准面离质心 8.38 mm 被拦，前视/右视过质心。
+  - 体积没变 → **回滚**新建的「镜向N」（`sw_com.rollback`）并抛 `MIRROR_EMPTY`；外层 `ok:false`
+    （旧实现回 `{"ok":false}` 在 data 里、外层仍 ok:true）。
+  - 正常回包新增 `newMirrors`；`volumeDeltaMm3` 照旧（Ø20 圆柱+r1.5 偏心孔 绕右视镜像 ΔV=−141.372）。
+  - `feat_mirror`（实体镜像档）同样收 face 写法 + 同一预检。
+- **`feat_pattern`（circular）**：回包新增 `volumeBeforeMm3 / volumeAfterMm3 / volumeDeltaMm3`；
+  `FeatureCircularPattern4` 返回空时抛 `PATTERN_FAILED` 带人话诊断（外接圆 Ø / 周长 / 每份弧长 + 自相交原因，
+  附滚花螺母实测：Ø30 排 60 份，口宽 1.30 成、2.26 空，45/55 可成）；体积没变时回包带 `warning`。
+
+### 更正（推翻旧结论）
+- `feat_sweep_cut` 的 `twist` 不是"SW 忽略"：用户手工把路径草图从**前视基准面**改到**右视基准面**（过主轴的竖线）后，
+  同一个 `twist=8, twist_angle_deg=30` 的切除-扫描立刻出真螺旋菱形滚花（V=9665.950）。
+  之前"体积零变化 = twist 无效"是路径草图偏轴（x≈14.3 切线）造成的。
+
+---
 ## [0.1.6] 2026-12-16（多边选择：倒角/圆角一次吃下多条棱边）
 
 ### 新增

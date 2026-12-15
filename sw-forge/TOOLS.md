@@ -92,7 +92,7 @@
 | `sw_feat_draft` | 拔模（**内部 op 名 `feat_draft`**）：`angle_deg` 角、`neutral` 中性面（六向，默认 bottom，也可 `{"point_mm":[x,y,z],"normal":[nx,ny,nz]}` 定点选——同方向有多张面时必须用这个，六向别名只按面积取最大）、`faces`（默认 `vertical` 全部竖直侧面，也可 `all` 或方向别名）。配方固定为"中性面 `Select2(False, mark=1)` + 侧面 `Select2(True, mark=2)` → `InsertMultiFaceDraft(rad, flip, False, prop_type, False, False)`"。**选完面之后不要读特征树**，否则 `tree_items` 阻塞 100 s+；体积/bbox 都在调用成功后读。`NO_FACE` 报错会列出最大的 6 张面（法向+面积）。实测 60×40×10 板、底面中性 10°：4 面出斜面，V 24000→25804.72 mm³，bbox 63.53×43.53×10（单边外扩 1.7633 = 10·tan10°，吻合） |
 | `sw_feat_pattern` | 线性阵列 FeatureLinearPattern4 / 圆周阵列 FeatureCircularPattern4；方向/轴自动推导，`feature` 指定母特征；圆周另可给 `features:[…]` 把拉伸+拔模这类组合一起阵列（2026-12-14） |
 | `sw_feat_hole_wizard` | **只支持 front 平面**的圆孔（草图圆 + 切除）。实体面上开孔走 `sw_forge_sketch_face` 建面草图 + `sw_forge_build` 的 `cut`，已在侧壁 Ø8 上实测成立 |
-| `sw_feat_hole_std` | **参数化标准孔**（GB/T 70.1 柱沉 / GB/T 70.3 锥沉）：`type=counterbore`（柱形沉孔，内六角圆柱头）/ `countersink`（90° 锥沉，`cs_dia_mm`/`cs_angle_deg`/`cs_depth_mm`，锥深缺省按几何自动推算）/ `through`（光面通孔），M3–M12，`fit=close/medium/loose` 按 GB/T 5277 定通孔径，`positions` 一次给多个点；默认 `autoDimension=true` 给孔草图补直径驱动尺寸（工程图可直接导入 Ø）——**N 个孔只多 2 个切除特征**（通孔一张草图一次贯通、沉孔第二张草图一次定深）。本机缺 Toolbox 组件，HoleWizard5 的 19 参路线已放弃，孔类需求走这个 |
+| `sw_feat_hole_std` | **参数化标准孔**（GB/T 70.1 柱沉 / GB/T 70.3 锥沉）：`type=counterbore`（柱形沉孔，内六角圆柱头）/ `countersink`（90° 锥沉，`cs_dia_mm`/`cs_angle_deg`/`cs_depth_mm`，锥深缺省按几何自动推算）/ `through`（光面通孔），M3–M12，`fit=close/medium/loose` 按 GB/T 5277 定通孔径，`positions` 一次给多个点；默认 `autoDimension=true` 给孔草图补直径驱动尺寸（工程图可直接导入 Ø）——**N 个孔只多 2 个切除特征**（通孔一张草图一次贯通、沉孔第二张草图一次定深）。走自研几何等效路线；**2026-12-16 起 Toolbox 已在本机接通**（`swtoolbox.dll` 随 SW 启动加载，界面里的异型孔向导可用、GB 库齐全），`HoleWizard5` 的 19 参封装仍待索引测绘，孔类 op 继续用这个 |
 | `sw_feat_hole_table` | 查内置孔规格表：M3–M12 的三档通径、沉孔径、沉孔深，纯数据 |
 | `sw_feat_helix` | 螺旋线/涡状线（**内部 op 名 `feat_helix`**）：`diameter_mm`+`plane` 自动画圆，或直接给 `sketch`；`height_mm`/`pitch_mm`/`revolutions` 按 `height_type`（0 高+螺距 / 1 高+圈数 / 2 螺距+圈数）取两个。回包给 `heightMm`/`pitchMm`/`revolutions`/`partBoxMm`/`startPointMm`（起点模型坐标，直接喂 `sw_forge_ref_plane` 的 `point`）。曲线件读不了质量属性，验收看包围盒；`feat.GetDefinition()` 后期绑定不可用 | ✅ op 级已验证（`螺旋线/涡状线1`、`Helix`，h=50/32 与包围盒 Z 向吻合；起点回读 (10,0,0)） |
 | `sw_feat_thread` | **实体内外螺纹**（不依赖 Toolbox）：`mode=external` 自带毛坯圆柱再切螺旋牙槽（螺栓/丝杆）、`internal` 先打底孔再切（螺母/螺纹孔）；`fit_clearance_mm` 默认 0.15——外缩 d−cl、内放 d1+cl，两件总间隙正好 = cl，面向 3D 打印配合。M10×1.5 实测外螺纹 +0.26%、内螺纹 +0.02%（相对解析值），槽底宽 <0.35 mm 会被 SW 拒切 |
@@ -170,7 +170,7 @@
 2. **草图步骤偶发阻塞**（未复现）——需要复现才能定位；`build` 的 stderr step 日志已就位
 3. ~~**`param_equation` 语法对齐**~~——2026-12-10 实测 `Add2(-1, '"D1@草图2" = "D1@草图1" + 10', True)` 返回 1、`EvaluateAll` 后从动尺寸跟着改，已可用；重复添加同一式子会被拒（-1），属预期
 4. **截图路径写死** `D:\DSH-MODELING\work\shots\`——改成配置项
-5. **feature 0.4.1**：~~`sw_feat_hole_wizard` 支持实体面草图~~——实体面开孔走 `sketch_face` + `build(cut)`；异型孔向导因缺 Toolbox 放弃，改由 12-11 的 `sw_feat_hole_std` 承担；`sw_feat_edit_feature` 需另找可写回的圆角/倒角参数 API（当前后期绑定 COM 下写入不持久）；`direction_name`/`axis` 参数实际被忽略，需明确是否移除或实现
+5. **feature 0.4.1**：~~`sw_feat_hole_wizard` 支持实体面草图~~——实体面开孔走 `sketch_face` + `build(cut)`；异型孔向导一度因缺 Toolbox 放弃、改由 12-11 的 `sw_feat_hole_std` 承担，**但 2026-12-16 Toolbox 已接通（补 `HKLM\...\AddInsStartup` 两个 GUID 后 `swtoolbox.dll` 正常加载），`HoleWizard5` 值得重新测绘封装**（12 个 `Value` 参数 + 三套索引，参数错会静默返回 None）；`sw_feat_edit_feature` 需另找可写回的圆角/倒角参数 API（当前后期绑定 COM 下写入不持久）；`direction_name`/`axis` 参数实际被忽略，需明确是否移除或实现
 6. **放样垂直面矩形交互**——投影坐标与 loft 选择语义的交互未摸清，圆轮廓是绕开不是解决
 7. **边缘场景补测**——多配置文档、复杂选择集、大装配上下文
 8. **版本号纪律**——surface/mesh/param 三个包为对齐 Release 曾抬到 0.2.0，0.1.3 统一收口、0.1.4 再统一一次；以后只在发版时统一抬号，平时改动并进"未发布"段

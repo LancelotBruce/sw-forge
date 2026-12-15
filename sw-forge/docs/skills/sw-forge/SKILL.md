@@ -7,14 +7,14 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ## 首选：豆包自定义连接器（MCP，2026-12-13 起）
 
-`forge_mcp.py` 把全部 **77 个 op** 包成 **8 个 MCP 工具**（serverInfo 版本 0.1.7）。客户端托管进程，不用端口、不用开机自启、不依赖 DSH 宿主。工具已注册时直接调，别再手拼 HTTP。
+`forge_mcp.py` 把全部 **78 个 op** 包成 **8 个 MCP 工具**（serverInfo 版本 0.1.7）。客户端托管进程，不用端口、不用开机自启、不依赖 DSH 宿主。工具已注册时直接调，别再手拼 HTTP。
 
 | 工具 | 干什么 |
 |---|---|
 | `sw_status` | 开工第一调：SW 在不在、pid、开着哪些文档、预算余量 |
 | `sw_doc` | `action=list/new/open/close/save/export/inspect` |
 | `sw_build` | 建模主入口，`steps[]` 只认 sketch / plane / extrude / cut / revolve / loft / sweep；`extrude` 与 `cut` 都可带 `thin` 出薄壁 |
-| `sw_feat` | `fillet/chamfer/shell/mirror/pattern/helix/hole/draft/edit/project_curve/pick/split_line/sweep_cut/axis` |
+| `sw_feat` | `fillet/chamfer/shell/mirror/pattern/helix/hole/hole_std/hole_table/thread/cosmetic_thread/draft/edit/project_curve/pick/split_line/sweep_cut/axis` |
 | `sw_param` | `dimension/list/set/equation/config/check` |
 | `sw_view` | 出图（视角只是候选，见下方视角坑） |
 | `sw_measure` | `props / inspect / census` |
@@ -72,7 +72,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 **`progress_stalled=true` 只是报告，不是判决**：桥不会杀进程、不会超时、不会改返回值，op 照常跑完。真实建模里「保存 + 出图」这一段落本来就是静默的，5~10 分钟不输出属正常，看到 true 先看 `signalCount` 有没有在涨、`pid` 有没有换，别急着断定卡死。
 
-## 常用 op（全桥实际 77 个 op；core 23 + 特征 18 + 曲面 6 + 网格 4 + 参数 5 + 其它，功能包的另见下节）
+## 常用 op（全桥实际 78 个 op；core 23 + 特征 19 + 曲面 6 + 网格 4 + 参数 5 + 其它，功能包的另见下节）
 
 **2026-12-14 起，原先只有 op 的入口都有工具名了**（dsh 侧优先用工具，op 直连只在脚本/调试时用）：
 
@@ -227,6 +227,34 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
   - **轴要落在基准面内**：上视 + Z 轴 90° 成立（→ n=(1,0,0)），
     **前视 + Z 轴 90°/89° 一律 `REF_PLANE_FAILED`**（轴垂直于面，绕轴转等于面内自转，SW 判无变化）。
 
+## 孔：标准孔与异型孔向导（2026-12-16 Toolbox 接通，feature 包）
+
+本机 Toolbox 从"没注册"变成"已接通"：`HKLM\SOFTWARE\SolidWorks\AddInsStartup\{ED78333F…}` 与 `{ED783340…}` 补上了 `(默认)=1`，`HKLM\SOFTWARE\SolidWorks\AddIns\{同两个}` 补了无名默认值 + `Title`。SW 启动后进程里能看到 `swtoolbox.dll` / `swbrowser.dll` / `HARDWAREU.dll`（32.0.1.0004）。**异型孔向导在 SW 界面里现在能正常用，GB 库（`D:\SOLIDWORKS Data\browser\GB`）齐全**，中文库分支 `lang\chinese-simplified\swbrowser.sldedb` 已补。
+
+forge 侧的三个孔入口（都挂在 `sw_feat`，走的是**几何等效**、不吃 Toolbox）：
+
+| op | 干什么 | 参数要点 |
+|---|---|---|
+| `hole` | 给定点打直圆孔 | `positions`（mm）+ `diameter_mm` + `end=through_all/blind`（盲孔给 `depth_mm`） |
+| `hole_std` | 国标沉孔：`counterbore`（GB/T 70.1 柱形）/`countersink`（GB/T 70.3，默认 90°）/`through` | `size=M3–M12`、`fit=close/medium/loose`、`positions`，可选 `through_dia_mm`/`cb_dia_mm`/`cb_depth_mm` 覆盖表值 |
+| `hole_table` | 查内置规格表，不建模 | `size` 可选 |
+
+```powershell
+SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10,10,0],[40,10,0]],"face_point_mm":[25,10,0]}'
+```
+
+一次传多个 `positions` 时，通孔圆画在同一张草图贯通切除、沉孔圆画在第二张草图定深切除——**10 个孔也只多 2 个切除特征**。
+
+**异型孔向导（`HoleWizard5`）还没有对应的 op，不要用 `sw_op` 硬拼**。它有 12 个 `Value1..Value12` 加 `GenericHoleType`/`StandardIndex`/`FastenerTypeIndex` 三套索引，全部要跟 Toolbox 库对齐；参数不对时**直接返回 None、0.1 秒快速失败，没有任何报错**，看到"什么都没建"很容易误判成 SW 挂了。真要走向导，先做一次索引测绘（`sw.GetHoleStandardsData` 能读出标准表，GB 的标准索引 = 13），再谈封装。
+
+**判定 Toolbox 加载没加载，只看进程模块**：
+
+```powershell
+(Get-Process SLDWORKS).Modules | Where-Object ModuleName -match 'swtoolbox|swbrowser'
+```
+
+`sw.GetAddInObject("{ED78333F-D5DB-11d4-BD5A-00C04F019809}")` **在模块明明已加载时仍会抛 `ELEMENTNOTFOUND`**（2026-12-16 实测假阴性），别拿它当判据。另外 SW 启动要等 60–150 秒，splash 阶段只有 ~160 MB、稳态 560–800 MB，过早探测会看成"没加载"。
+
 ## 坑
 
 - **全局串行**。桥用一把锁，不要并发提交——SW 单实例，"当前选中的面/边"是全局状态，并发会让圆角加到错的边上。
@@ -340,10 +368,10 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
   | 轮廓：圆形轮廓 | `profile_type:"circular"` + `circular_diameter_mm` | ✅ Ø3 沿螺旋出油槽 |
   | 轮廓：实体轮廓 | `profile_type:"solid"` + `profile`（实体名） | ❌ 恒失败，见下 |
   | 路径 | `path` | ✅ 螺旋走 `REFERENCECURVES`，直线走 `SKETCH` |
-  | 引导线 | `guides:[...]`（mark=4） | ➖ 未验证 |
+  | 引导线 | `guides:[...]`（mark=8，同批按 0.2.2 mark 修正） | ➖ 未验证 |
   | 薄壁特征 | `thin` + `thickness_mm`/`thickness2_mm`/`thin_type` | ✅ 特征名变 `切除-扫描-薄件1` |
   | 合并平滑的面 / 相切 / 对齐 / 传播 | `merge_smooth`/`start_matching`/`end_matching`/`alignment`/`path_align`/`propagate` | ➖ 透传成功，几何无可观测差异 |
-  | 扭转控制 | `twist` + `twist_angle_deg`（度，内转弧度） | ⚠️ SW 忽略（45°/720° 体积不变） |
+  | 扭转控制 | `twist` + `twist_angle_deg`（度，内转弧度） | ✅ **能用，但路径草图必须过主轴**（见下条「扭转三件事」） |
 
   回包带 `removed_mm3`：成功但 `removed<=0` 会抛 `SWEEP_CUT_EMPTY`。
 - **实体轮廓（SOLIDBODY）在本机不可用**：`SelectByID2(body,'SOLIDBODY')` 是成功的
@@ -365,12 +393,48 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
   ② 第一手 60 沟在 Ø30 周长上间距 1.571、沟口宽 1.2，**已挖掉约 76% 表面**，第二手单沟只去 ~25%（2.307）是几何必然，不是阵列失效；
   ③ **倒角排在滚花之前**：光坯 6 面时 `feat_pick` 射线选边一次命中 1 条，滚花后 1 749 面就选不动；
   ④ 千面件不要用 `inspect` 逐步校验，用每刀 `removed_mm3` 求和验账（本件 −650.9 对体积账闭合 0.03%）。
-  教程那种「直线路径 + `twist` 30°」在本机做不出来（`twist` 参数落位、体积零变化）。
+  ∎ 教程那种「直线路径 + `twist` 30°」**能做**（2026-12-16 更正）：路径草图要画在**右视基准面**（过主轴的竖线），
+    见本节末尾「扭转三件事」。之前判"做不出来"是因为路径草图建在了前视基准面（偏轴切线）。
 - **长 op 的 `/op` 回包是"受理包"，不是结果**：`inspect` 在千面件上 25 s 以上会直接回
   `{"ok":true,"pending":true,"jobId":"…","data":null}`。必须 `GET /job?jobId=…&wait=N` 取
   `data.result`。**受理包本身也带 `ok:true`**，所以任何封装都要**先判 `pending`、再判 `ok`**
   —— `work/swj.py` 2026-12-16 前就是顺序写反，长 op 读数恒为空，被误记成"`inspect` 回空包 / 体积 0"。
   手工 curl 同理：见到 `pending:true` 就转 `/job`，别把空 `data` 当"模型崩了"。
+
+## 扭转三件事 + 镜像预检 + 装饰螺纹线 + 阵列诊断 + 扫掠选择 mark（0.2.1/0.2.2，2026-12-16 滚花螺母实机）
+
+- **`feat_sweep_cut` 的草图选择 mark（0.2.2 修）**：SW 认「轮廓 **mark=1**、路径 **mark=4**」这组分槽
+  （引导线改 mark=8）。旧版两者都 mark=0 靠几何自动归类——路径正好穿过轮廓尖点时能成（v8 前视面路径），
+  路径在**右视面/不过轮廓**时 `InsertCutSwept5` 静默失败（不建特征，`GetLastFeatureAdded` 停在草图上）。
+  0.2.2 起先按 (1,4) 选，没成再退回 (0,0) 兜底（保螺旋线+圆形轮廓老链路）；回包多 `selectionMarks`。
+  排查口径：直接在 COM 里枚举 9 组 (profile mark, path mark)，只有 (1,4) 返回特征对象。
+
+- **「直线路径 + twist 30°」能做，之前做不出来不是 SW 忽略 twist，而是路径草图放错基准面**：
+  - 路径草图必须**过主轴**：右视基准面上从 (0,0,0) 到 (0,17,0) 的竖线（模型 Y 轴）；
+    画在前视基准面上的线是 x≈14.3 的**偏轴切线**，绕它扭转只是径向平移 → 切出来是直槽（体积不变，看着像 twist 无效）。
+  - 实测：用户把 草图3 改到右视基准面后，同一个 `feat_sweep_cut(twist=8, twist_angle_deg=30)` 特征立刻出真螺旋菱形滚花（V=9665.950）。
+  - 判据：扭转前先看路径草图两端的模型坐标是否落在主轴线上；偏轴就重画到右视面。
+  - 等效备选仍是「螺旋线路径（P=180, rev=1/12）+ 普通扫掠切除」。
+- **`feat_mirror`（特征镜像档）2026-12-16 起带预检**：
+  - `about` 除别名/基准面名外，还收实体平面 `{"face_point_mm":[x,y,z]}`（mm，面上一点）。
+  - 基准面**不过质心** → 抛 `SUSPECT_PLANE` 并列过质心的候选（默认容差 `max(0.05mm, 外廓×1%)`；
+    确要绕偏置面镜像传 `force:true`；`centroid_tol_mm` 可调）。滚花螺母：上视基准面离质心 8.38 mm 被拦，
+    过质心的是 前视基准面 / 右视基准面（教程口径 `about:"right"`）。
+  - 体积没变（空壳）→ 自动回滚新建的「镜向N」并抛 `MIRROR_EMPTY`（外层 `ok:false`，不再外层 ok、data.ok=false 双口径）。
+  - 正常回包：`volumeBeforeMm3 / volumeAfterMm3 / volumeDeltaMm3 / newMirrors / feature`。
+    实测（Ø20 圆柱 + r1.5 偏心通孔，绕右视镜像）：ΔV = −141.372（= 孔体积），镜向1 成功。
+- **`feat_pattern`（circular）**：回包新增 `volumeBeforeMm3/AfterMm3/DeltaMm3`；`FeatureCircularPattern4` 返回空时
+  抛 `PATTERN_FAILED` 并带人话诊断（外接圆 Ø / 周长 / 每份弧长 + "口宽 > 周长/count 会自相交" 的实测：
+  Ø30 排 60 份，口宽 1.30 能成、2.26 返回空，45/55 可成）。体积没变时回包带 `warning`。
+- **新 op `cosmetic_thread`（装饰螺纹线 / 牙线标注）**：
+  `{"op":"cosmetic_thread","edge_point_mm":[6.1,20,0],"size":"M12x1.75"}`（`edge_point_mm` 是圆边上一点，mm）。
+  参数：`standard`（GB 默认/ISO/ANSI Metric/… 或枚举，GB=13）、`standard_type`（"机械螺纹"）、`size`、`diameter_mm`
+  （缺省从 size 解析：M12x1.75→12）、`end_type`（through 默认/blind/…）、`depth_mm`、`note`。
+  走 `InsertCosmeticThread3(13,"机械螺纹","M12x1.75",0.012,2,0.0,"M12x1.75")`：先选圆边（Callout 必须空 VT_DISPATCH）。
+  它是注解：挂「注解」文件夹下，顶层 FirstFeature 链看不到，用 `FeatureByName("装饰螺纹线N")`；
+  `GetDefinition()` 回读不了参数；体积/表面积不变；判成功只看 Feature 名 + `GetTypeName2=="CosmeticThread"` + 截图。
+  回包：`name / featureType / standard / diameterMm / endType / note`。
+- **负例/护栏**：`about` 选错面、特征与面平行/重合、重复镜像 → 都落 `MIRROR_EMPTY`（或 `SUSPECT_PLANE`），不会静默 ok。
 
 ## 剖面视图 section（2026-12-15 实机验收）
 
