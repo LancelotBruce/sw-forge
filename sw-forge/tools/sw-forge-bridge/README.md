@@ -47,7 +47,7 @@ HTTP(127.0.0.1)  ──▶  swd.py（常驻，纯标准库）  ──stdin/stdou
 | `SW_BRIDGE_PORT` | 47901，占用则往后让 9 个 | 设了它就只认这一个，绑不上直接报错 |
 | `SW_BRIDGE_LOG` | `<sw 上级>/work/logs/`，否则 `%LOCALAPPDATA%\sw-forge\logs\` | 子进程 stderr 落盘 |
 | `SW_BRIDGE_TIMEOUT` | 900 | 单个 op 的总超时（秒） |
-| `SW_BRIDGE_NO_PROGRESS_SEC` | 180 | 看门狗阈值：多久没任何输出算「活着但没进展」 |
+| `SW_BRIDGE_NO_PROGRESS_SEC` | 180 | 看门狗默认阈值：多久没任何输出算「活着但没进展」（`inspect` 单独 300，见下） |
 | `SW_BRIDGE_WINDOW_SEC` | 25 | 窗口秒数：op 超过它就先回 `jobId`（命令行默认 `-Window 0` = 老的全阻塞行为） |
 | `SW_FORGE_OP_PATH` | 自动扫 `packages/*/py` | 额外 op 目录，`;` 分隔 |
 
@@ -75,6 +75,11 @@ HTTP(127.0.0.1)  ──▶  swd.py（常驻，纯标准库）  ──stdin/stdou
 `pending` 不是失败：别重发同一条 op，用 `sw job <jobId> -JobWait 120` 取结果。
 job 注册表是纯内存（TTL 30 分钟、上限 40 条），桥一重启就全部作废——这是刻意的，不做持久化。
 
+**怎么证明窗口化真的生效过**：`/health` 的 `jobs.counters` 有三个只增不减的计数
+（`submit` 收到几次 `/op`、`pending` 真回了几次异步回执、`busy` 真拒了几次），外加 `since` 清零时刻。
+只看 `/jobs` 是不够的——它只能证明「后台有 job 在跑」，证明不了调用方当时收到的是 `pending` 还是直接结果。
+daemon 重启计数清零，与 job 注册表同生命周期。
+
 ## 排障顺序（第三方机器上按这个查）
 
 1. `sw up` 报「没找到 Python 3.9+」/「缺 pywin32」→ 按提示装，或用 `SW_FORGE_PYTHON` 指过去。
@@ -89,3 +94,8 @@ job 注册表是纯内存（TTL 30 分钟、上限 40 条），桥一重启就�
 `/health` 的 `op` 块：`progress_age_sec`（多久没任何输出）、`progress_stalled`（超过阈值）、
 `signalCount`（本次 op 收到几行输出）、`hint`（人话建议）。
 它**只报告，不干预**：不 kill、不重启、不拒绝下一个请求。长装配误杀一次比多等十分钟贵得多。
+
+阈值**按 op 分级**：默认 180 秒，`inspect` 单独 300 秒。依据是 2026-12-16 的 126 分钟生产实测
+（720 采样 / 569 job）：`inspect` 正常工作时 `progress_age_sec` 会涨到 260 秒，两个被判 stalled 的
+`inspect`（266.6s / 214.8s）最后都是 `done + ok`。180 秒在 `inspect` 上属于必然误报，不是偶发。
+这条实测也是「看门狗只能告警、不能升级成自动杀」的依据。

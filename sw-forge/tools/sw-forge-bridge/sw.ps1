@@ -189,6 +189,19 @@ try {
   if ($Log)    { Start-Bridge; Show-Json (Invoke-Bridge GET '/log?n=60'); return }
   if ($Reload) { Start-Bridge; Show-Json (Invoke-Bridge POST '/reload' @{ force = [bool]$Force }); return }
 
+  # 裸子命令：sw health / sw up 这类写法必须能跑。
+  # 2026-12-16 之前的坑：裸写不命中任何 switch，就被当成 op 名 POST 过去，桥回
+  # UNKNOWN_OP；而 Start-Bridge 已经先把桥拉起来了，于是"报错了但看着像成功"。
+  # 只认这六个词，绝不扩到 status/save 这些真 op（它们必须照常走 /op）。
+  switch ($Op) {
+    'up'     { Start-Bridge; return }
+    'down'   { Stop-Bridge; return }
+    'reload' { Start-Bridge; Show-Json (Invoke-Bridge POST '/reload' @{ force = [bool]$Force }); return }
+    'log'    { Start-Bridge; Show-Json (Invoke-Bridge GET '/log?n=60'); return }
+    'health' { Start-Bridge; Show-Json (Invoke-Bridge GET '/health'); return }
+    'ops'    { Start-Bridge; Show-Json (Invoke-Bridge GET '/ops'); return }
+  }
+
   # 子命令而不是参数：job 的 id 就占第二位置，省一个开关
   if ($Op -eq 'jobs') { Start-Bridge; Show-Json (Invoke-Bridge GET '/jobs'); return }
   if ($Op -eq 'job') {

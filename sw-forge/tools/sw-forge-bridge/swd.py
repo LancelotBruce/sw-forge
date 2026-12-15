@@ -111,6 +111,16 @@ SW_PY = sys.executable  # 子进程用同一个解释器；/health 报出来方�
 #   所以 30 分钟没动静几乎只可能是卡死；
 #   本桥管的是 stderr 单行（build 每步一行，秒级），粒度细得多。
 #   180 秒是初始值，按执行单 §6.3 观测一周后，用 build 实测最大步间隔回调。
+#
+# 2026-12-16 生产实测回调（126 分钟 / 720 采样 / 569 job）：
+#   `inspect` 在**完全正常**的情况下 progress_age 会一路涨到 260.7 秒 —— 它对每个面/边
+#   取属性，几分钟不吐一行是常态。实测两个 stalled 的 inspect（266.6s / 214.8s）最后
+#   都是 done + ok。所以 180 秒在 inspect 上不是"偶尔误报"，是**必然误报**：
+#   按 op 分级，inspect 单独 300，其余保持 180。
+#   同时这也是"看门狗只能告警、不能升级成自动杀"的实测依据。
+NO_PROGRESS_SEC_BY_OP = {"inspect": 300}
+
+
 def _env_sec(name, default):
     """非法值一律回落默认。看门狗坏了不能拖垮桥。"""
     try:
@@ -123,6 +133,14 @@ def _env_sec(name, default):
 NO_PROGRESS_SEC = _env_sec("SW_BRIDGE_NO_PROGRESS_SEC", 180)
 if NO_PROGRESS_SEC == int(NO_PROGRESS_SEC):
     NO_PROGRESS_SEC = int(NO_PROGRESS_SEC)   # 180 输出成 180，不是 180.0
+
+
+def _no_progress_sec(op):
+    """按 op 取阈值。没登记的 op 一律走 NO_PROGRESS_SEC（含 None）。"""
+    if not op:
+        return NO_PROGRESS_SEC
+    v = NO_PROGRESS_SEC_BY_OP.get(str(op).lower())
+    return v if v else NO_PROGRESS_SEC
 
 STATE = {"op": None, "reqId": None, "startedAt": None,
          "lastSignalAt": None, "lastSignal": None, "signalCount": 0}
@@ -166,16 +184,17 @@ def _op_view():
                 "lastSignal": None, "hint": None}
     age = round(now - last, 1) if last else None
     elapsed = round(now - started, 1) if started else None
-    stalled = bool(age is not None and age >= NO_PROGRESS_SEC)
+    limit = _no_progress_sec(cur)
+    stalled = bool(age is not None and age >= limit)
     if stalled:
-        hint = ("已 %.0f 秒无任何输出：先 GET /log?n=50 看最后一步，再决定继续等还是 "
-                "/reload；子进程未被杀，状态仍是 running" % age)
+        hint = ("已 %.0f 秒无任何输出（本 op 阈值 %.0f 秒）：先 GET /log?n=50 看最后一步，"
+                "再决定继续等还是 /reload；子进程未被杀，状态仍是 running" % (age, limit))
     else:
-        hint = ("在跑，最近一次输出在 %.0f 秒前，按原 timeout 继续等；"
-                "不要重复发同一条 op" % (age or 0))
+        hint = ("在跑，最近一次输出在 %.0f 秒前（本 op 阈值 %.0f 秒），按原 timeout 继续等；"
+                "不要重复发同一条 op" % (age or 0, limit))
     return {"name": cur, "reqId": req, "elapsedSec": elapsed,
             "progress_age_sec": age, "progress_stalled": stalled,
-            "no_progress_sec": NO_PROGRESS_SEC, "signalCount": cnt,
+            "no_progress_sec": limit, "signalCount": cnt,
             "lastSignal": sig, "hint": hint}
 
 
@@ -200,6 +219,17 @@ MAX_JOBS = 40
 _JOBS = collections.OrderedDict()      # jobId -> Job，保持插入序便于淘汰
 _JOB_LOCK = threading.Lock()
 _ACTIVE = {"id": None}                 # 同一时刻只许一个 op 动 COM（SW 是单实例）
+
+# --- 回执计数：补上"窗口化到底有没有生效"的证据缺口 ---
+# 2026-12-16 生产实测（126 分钟 / 720 采样 / 569 job）暴露的局限：/jobs 只能证明
+# "后台在跑"，证明不了调用方当时收到的是 pending 回执还是直接结果，所以 23 个超窗口
+# 的 job 里到底有几个真的走了异步路径，从 job 侧永远说不清。
+# 三个计数器只回答这一个问题，不承载别的语义：
+#   submit  —— 收到 /op 的次数（含被拒的）
+#   pending —— 真的回了 {"pending":true} 的次数（窗口到点、op 还在跑）
+#   busy    —— 真的回了 BUSY 的次数（已有 op 在跑，本次被拒）
+# 生命周期与 job 注册表一致：daemon 重启清零，since 记清零时刻。
+_COUNTS = {"submit": 0, "pending": 0, "busy": 0, "since": time.time()}
 
 
 class Job:
@@ -286,8 +316,10 @@ def job_submit(op, args, timeout, window=None):
 
     with _JOB_LOCK:
         _prune_jobs()
+        _COUNTS["submit"] += 1
         cur = _JOBS.get(_ACTIVE["id"] or "")
         if cur is not None and not cur.finishedAt:
+            _COUNTS["busy"] += 1
             # 忙是**正常状态**，不是错误：hint 必须把"别重发"写死，否则模型会把 BUSY 当失败去重试
             return {"ok": False, "code": "BUSY", "busy": True, "jobId": cur.id, "op": cur.op,
                     "elapsedSec": round(time.time() - (cur.startedAt or cur.createdAt), 1),
@@ -304,6 +336,8 @@ def job_submit(op, args, timeout, window=None):
         return _job_result(job)
     if job.done.wait(win):
         return _job_result(job)
+    with _JOB_LOCK:
+        _COUNTS["pending"] += 1
     return {"ok": True, "pending": True, "jobId": job.id, "op": op,
             "elapsedSec": round(time.time() - (job.startedAt or job.createdAt), 1),
             "windowSec": win,
@@ -506,7 +540,8 @@ class Child:
             "port": BOUND_PORT,
             "op": _op_view(),
             "jobs": {"active": job_active_view(), "recent": len(_JOBS),
-                     "windowSec": WINDOW_SEC},
+                     "windowSec": WINDOW_SEC,
+                     "counters": dict(_COUNTS)},
             # 第三方机器上"桥起不来/连不上"九成是这五个值不对，一次摊开省得来回问
             "paths": {
                 "pyDir": str(PY_DIR),
