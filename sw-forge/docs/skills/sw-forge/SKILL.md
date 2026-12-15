@@ -353,6 +353,19 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
   改走 `axis` + 角度面，或 `feat_sweep_cut`。
 - **`feat_helix` 的 `startPointMm` 不认 `start_angle_deg`**：回包起点恒在角度 0，
   轮廓面定位要自己按 `(R cosφ, R sinφ, z)` 算。
+- **菱形滚花链路（2026-12-15 实机，Ø30 黄铜滚花螺母 V=9 465.817 / 1 749 面）**：
+  `feat_helix`（plane=top，P=180，rev=0.0833=30° 扭转，右旋）→
+  `feat_sweep_cut`（`profile_type:"circular"`，Ø1.2）→ `feat_pattern`（circular 60 / 6° / 绕基准轴）→
+  再 `feat_helix`（`clockwise:true`）→ 同参扫掠切除 → 阵列 60。四条实测：
+  ① **`clockwise` 真换手**（两条全新沟 9.418 / 9.134 mm³，出图见 X 交叉）；
+  ② 第一手 60 沟在 Ø30 周长上间距 1.571、沟口宽 1.2，**已挖掉约 76% 表面**，第二手单沟只去 ~25%（2.307）是几何必然，不是阵列失效；
+  ③ **倒角排在滚花之前**：光坯 6 面时 `feat_pick` 射线选边一次命中 1 条，滚花后 1 749 面就选不动；
+  ④ 千面件不要用 `inspect` 逐步校验，用每刀 `removed_mm3` 求和验账（本件 −650.9 对体积账闭合 0.03%）。
+  教程那种「直线路径 + `twist` 30°」在本机做不出来（`twist` 参数落位、体积零变化）。
+- **长 op 的 `/op` 回包是"受理包"，不是结果**：`inspect` 在千面件上 25 s 以上会直接回
+  `{"ok":true,"pending":true,"jobId":"…","data":null}`。必须 `GET /job?jobId=…&wait=N` 取
+  `data.result`（`swj.py` 已按 `pending` 自动跟）。手工 curl 时**别把空 `data` 当成"体积读到 0 / 模型崩了"**
+  —— 2026-12-15 滚花那轮就是这么误记了一笔"回空包"。
 
 ## 剖面视图 section（2026-12-15 实机验收）
 
