@@ -176,8 +176,27 @@ def _edge_span_mm(edge):
     }
 
 
-def _pick_edges_by_ray(doc, edges, origin_mm, direction_mm, radius_mm=0.5):
+def _all_body_edges(doc):
+    """活动文档里所有实体的边（拍平成一个列表）。射线选边 / 多边倒角共用。"""
+    try:
+        bodies = doc.GetBodies2(-1, False) or []
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("GET_BODIES_FAILED：%s" % exc)
+    edges = []
+    for body in bodies:
+        try:
+            edges.extend(body.GetEdges() or [])
+        except Exception:  # noqa: BLE001
+            continue
+    return edges
+
+
+def _pick_edges_by_ray(doc, edges, origin_mm, direction_mm, radius_mm=0.5, append=False):
     """用 SelectByRay 打一条射线，返回真正被选中的边（数量 + 每条的中点和长度）。
+
+    append=True（2026-12-16 新增）：不清空已有选择、SelectByRay 用 Append=True，
+    只统计本次新增的那几条边。多条射线凑成一个多边倒角/圆角就靠这个——
+    以前只能一条射线一个特征，4 条棱边＝4 个倒角，特征树里冗长且没法统一改宽度。
 
     2026-12-10 修：旧实现对 edges 列表里的每一条边都打一次同样的射线，再把
     SelectByRay 的 True 计数当结果——那等于"文档有多少条边"（射线命中时每次都
@@ -187,17 +206,24 @@ def _pick_edges_by_ray(doc, edges, origin_mm, direction_mm, radius_mm=0.5):
     TypeWanted=1 是 EDGE；Append=False 表示先清空选择。
     """
     ext = doc.Extension
-    try:
-        doc.ClearSelection2(True)
-    except Exception:  # noqa: BLE001
-        pass
+    before = 0
+    if append:
+        try:
+            before = int(doc.SelectionManager.GetSelectedObjectCount2(-1) or 0)
+        except Exception:  # noqa: BLE001
+            before = 0
+    else:
+        try:
+            doc.ClearSelection2(True)
+        except Exception:  # noqa: BLE001
+            pass
     try:
         hit = ext.SelectByRay(
             origin_mm[0] * MM, origin_mm[1] * MM, origin_mm[2] * MM,
             direction_mm[0], direction_mm[1], direction_mm[2],
             radius_mm * MM,
             TYPEWANT_EDGE,
-            False,   # Append
+            bool(append),   # Append
             0,       # Mark
             0,       # Option
         )
@@ -211,7 +237,7 @@ def _pick_edges_by_ray(doc, edges, origin_mm, direction_mm, radius_mm=0.5):
     try:
         mgr = doc.SelectionManager
         total = mgr.GetSelectedObjectCount2(-1)
-        for i in range(1, total + 1):
+        for i in range(before + 1, total + 1):
             if mgr.GetSelectedObjectType3(i, -1) != 1:  # 1 = swSelEDGES
                 continue
             info = None
@@ -384,6 +410,33 @@ def feat_pick(args):
     origin_mm = args.get("origin_mm")
     direction_mm = args.get("direction_mm")
 
+    # 多边选择（2026-12-16 新增）：edges=[{origin_mm,direction_mm,radius_mm}, ...]。
+    # 第一条射线不追加、其余 append，最后一次性交给倒角/圆角这类"要作用在多个边"的特征。
+    # 旧的单射线调用（origin_mm + direction_mm）行为不变。
+    many_edges = args.get("edges")
+    if isinstance(many_edges, list) and many_edges:
+        edges = _all_body_edges(doc)
+        if not edges:
+            raise sw_com.SwError("NO_EDGE：活动文档里没有可枚举的边")
+        _clear_selection(doc)
+        picked = []
+        for idx, spec in enumerate(many_edges, start=1):
+            if not isinstance(spec, dict):
+                raise sw_com.SwError("BAD_REQUEST：edges 每一项必须是 {origin_mm,direction_mm}")
+            got = _pick_edges_by_ray(
+                doc, edges, spec.get("origin_mm"), spec.get("direction_mm"),
+                radius_mm=float(spec.get("radius_mm") or args.get("radius_mm") or 0.5),
+                append=(idx > 1))
+            picked.extend(got["edges"])
+        return {
+            "ok": True,
+            "op": "pick_edges",
+            "selected": len(picked),
+            "edges": picked,
+            "message": ("%d 条射线共选中 %d 条边" % (len(many_edges), len(picked)))
+                       if picked else "射线没打中边",
+        }
+
     if origin_mm and direction_mm:
         # 选边：射线
         try:
@@ -433,10 +486,32 @@ def feat_pick(args):
 # ------------------------------------------------------------ 操作：圆角
 
 def feat_fillet(args):
-    """圆角选中边。args: radius_mm（毫米），edges 由前置 pick 已选中。"""
+    """圆角选中边。args: radius_mm（毫米），edges 由前置 pick 已选中。
+
+    edges（2026-12-16 新增）：`[{origin_mm,direction_mm,radius_mm}, ...]`，与倒角同款，
+    一次选齐多条边、只建一个圆角特征。
+    """
     doc = _target_doc(_sw(args), args)
     radius_mm = float(_need(args, "radius_mm"))
     fm = doc.FeatureManager
+
+    specs = args.get("edges")
+    picked = []
+    if isinstance(specs, list) and specs:
+        all_edges = _all_body_edges(doc)
+        if not all_edges:
+            raise sw_com.SwError("NO_EDGE：活动文档里没有可枚举的边")
+        _clear_selection(doc)
+        for idx, spec in enumerate(specs, start=1):
+            if not isinstance(spec, dict):
+                raise sw_com.SwError("BAD_REQUEST：edges 每一项必须是 {origin_mm,direction_mm}")
+            got = _pick_edges_by_ray(
+                doc, all_edges, spec.get("origin_mm"), spec.get("direction_mm"),
+                radius_mm=float(spec.get("radius_mm") or args.get("radius_mm") or 0.3),
+                append=(idx > 1))
+            picked.extend(got["edges"])
+        if not picked:
+            raise sw_com.SwError("NO_EDGE：%d 条射线一条边都没打中，没东西可圆角" % len(specs))
 
     # 当前选择集里的边：由前置 sw_feat_pick 通过 SelectByRay 已选中，
     # SelectByRay 的 Append 会把命中的边放进 SW 的选择集，FeatureFillet3
@@ -446,35 +521,69 @@ def feat_fillet(args):
     result = fm.FeatureFillet3(2, r, 0, 0, 0, 0, 0, 0, None, None, None, None, None, None)
     if result is None:
         raise sw_com.SwError("FILLET_FAILED：FeatureFillet3 返回空（Options 必须是 2，半径 %smm）" % radius_mm)
-    return {
+    out = {
         "ok": True,
         "op": "fillet",
         "radius_mm": radius_mm,
+        "edgesSelected": len(picked) if specs else None,
         "message": "圆角 %s mm 已应用到当前选中边" % radius_mm,
     }
+    if specs:
+        out["edges"] = picked
+        out["message"] = "圆角 %s mm 一次应用到 %d 条边" % (radius_mm, len(picked))
+    return out
 
 
 # ------------------------------------------------------------ 操作：倒角
 
 def feat_chamfer(args):
-    """倒角选中边。args: width_mm（毫米），angle_deg（度，默认45）。"""
+    """倒角选中边。args: width_mm（毫米），angle_deg（度，默认45）。
+
+    edges（2026-12-16 新增）：`[{origin_mm,direction_mm,radius_mm}, ...]` —— op 内部
+    先用射线把这些边一次性选齐，再发**一次** `InsertFeatureChamfer`，于是特征树里
+    只有一个「倒角1」而不是每个棱边一条。旧用法（外部先 `feat_pick` 选好、
+    这里只给 width_mm/angle_deg）完全不变。
+    """
     doc = _target_doc(_sw(args), args)
     width_mm = float(_need(args, "width_mm"))
     angle_deg = float(args.get("angle_deg") or 45)
     fm = doc.FeatureManager
+
+    specs = args.get("edges")
+    picked = []
+    if isinstance(specs, list) and specs:
+        all_edges = _all_body_edges(doc)
+        if not all_edges:
+            raise sw_com.SwError("NO_EDGE：活动文档里没有可枚举的边")
+        _clear_selection(doc)
+        for idx, spec in enumerate(specs, start=1):
+            if not isinstance(spec, dict):
+                raise sw_com.SwError("BAD_REQUEST：edges 每一项必须是 {origin_mm,direction_mm}")
+            got = _pick_edges_by_ray(
+                doc, all_edges, spec.get("origin_mm"), spec.get("direction_mm"),
+                radius_mm=float(spec.get("radius_mm") or args.get("radius_mm") or 0.3),
+                append=(idx > 1))
+            picked.extend(got["edges"])
+        if not picked:
+            raise sw_com.SwError("NO_EDGE：%d 条射线一条边都没打中，没东西可倒角" % len(specs))
 
     w = width_mm * MM
     ang = math.radians(angle_deg)
     result = fm.InsertFeatureChamfer(1, 1, w, ang, w, 0, 0, 0)
     if result is None:
         raise sw_com.SwError("CHAMFER_FAILED：InsertFeatureChamfer 返回空（ChamferType 必须是 1）")
-    return {
+    out = {
         "ok": True,
         "op": "chamfer",
         "width_mm": width_mm,
         "angle_deg": angle_deg,
+        "edgesSelected": len(picked) if specs else None,
         "message": "倒角 %s mm × %s° 已应用到当前选中边" % (width_mm, angle_deg),
     }
+    if specs:
+        out["edges"] = picked
+        out["message"] = "倒角 %s mm × %s° 一次应用到 %d 条边" % (width_mm, angle_deg, len(picked))
+    return out
 
 
 # ------------------------------------------------------------ 操作：抽壳

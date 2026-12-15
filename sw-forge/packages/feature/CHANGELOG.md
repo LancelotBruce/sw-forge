@@ -2,6 +2,29 @@
 
 > **版本口径（2026-12-11）**：本包与另四包统一记 `0.1.5`；下文的 `0.4.0` / `0.2.0` 是重置前的过程号，只作历史。
 
+## [0.1.6] 2026-12-16（多边选择：倒角/圆角一次吃下多条棱边）
+
+### 新增
+- `_pick_edges_by_ray(..., append=)`：可选追加模式。`append=True` 时不清选择集、
+  `SelectByRay` 传 `Append=True`，只统计**本次新增**的那几条边（`before+1 … total` 区间）。
+- `feat_pick` 新增 `edges:[{origin_mm,direction_mm,radius_mm}, …]`：多条射线累成一份选择集，
+  回包 `op=pick_edges` + 每条边的中点/长度。
+- `feat_chamfer` / `feat_fillet` 新增 `edges:[…]`：**op 内部自己选边，再发一次
+  `InsertFeatureChamfer` / `FeatureFillet3`**，特征树里只出一个「倒角1」而不是每个棱边一个。
+  给了 `edges` 但一条边都没打中时直接抛 `NO_EDGE`，不再静默拿空选择集去倒角。
+- JS 工具 `sw_feat_pick` / `sw_feat_chamfer` / `sw_feat_fillet` 的 schema 同步加 `edges`（+`radius_mm`）。
+
+### 为什么需要
+- 2026-12-16 用户指出滚花螺母的 4 条 1 mm 倒角被做成了 `倒角1..倒角4`，**特征树冗长、宽度没法统一改**。
+  根因是工具侧没有"多条边一次选"的口：`_pick_edges_by_ray` 每次都 `ClearSelection2`，
+  于是只能一条射线一个特征。
+
+### 待实机验证
+- 多边 `InsertFeatureChamfer`（外圆上下棱 + 孔口上下共 4 条圆边）是否一次成型、宽度是否一致；
+- 圆边（闭合边）走 `_edge_span_mm` 拿不到中点（无端点顶点），回包 `edges[].mid_mm` 为 None，属已知表达缺口。
+
+---
+
 ## [0.1.5] 续 · 2026-12-14（`feat_draft` 中性面可点选、NO_FACE 报候选面）
 
 ### 新增

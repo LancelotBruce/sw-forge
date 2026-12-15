@@ -240,6 +240,10 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - **视角名只是候选**（2026-12-13 实测，环状件）：`*Top` 出来可能是“看脸”方向且上下颠倒，`*Front` 才是俯视，`*Isometric` 可能与 bbox 不自洽。拿到图用 bbox 主轴核对朝向，别把标签当结论。
 - **`cut` 的盲切默认是双向的**（`FeatureCut4` 用 `Sd=False`、`D1=D2=depth`）。要单向开孔，`build` 的 `cut` 步加 **`one_way:true`**，并且**方向还得自己给**——cut 的默认方向与拉伸相反，同一张前视草图拉伸走 +Z、盲切走 −Z，要朝 +Z 就得 `reverse:true`。2026-12-13 三通管实测：不加 reverse 只切掉对面壁 8 260 mm³，体积从 77 186 掉到 153 851。
 - **`feat_pick` 支持多面**：`faces:[{point_mm,normal}, ...]` 一次选中多张面（抽壳/拔模用）。单面调用（`point_mm`/`normal`）照旧。`feat_shell` 回包 ok 恒真、不校验，判成功要去 `inspect` 看树里有没有 `Shell` 特征。
+- **多边选择（2026-12-16，0.1.9）**：`feat_pick {"edges":[{origin_mm,direction_mm,radius_mm}, …]}` 多条射线累成一份选择集（`op=pick_edges`）；
+  **`feat_chamfer` / `feat_fillet` 自己就能吃 `edges`**，内部先选齐再发**一次**特征 —— 特征树里只有 `倒角1` 一个，不再是每个棱边一条。
+  实测：Ø30 滚花螺母的 4 条棱边（外圆上下 + 孔口上下）一次倒角 1×45°，去料 **126.292 mm³**（解析 126.3），V 与 4 个独立倒角逐位相同（9 465.817 / 9 465.819），特征树 12 → **9** 项。
+  一条边都没打中时抛 `NO_EDGE`，不会拿空选择集静默倒角。圆边（闭合边）拿不到端点中点，回包 `edges[].mid_mm` 为 `null`。
 - **`open` 默认可写**（2026-12-13 起 `readOnly` 默认 false）。要只读请显式 `readOnly:true`；老行为会让「另存→close→open」拿回只读文档，后续 build/save 静默失败。
 - **草图实体只有 11 种**：`line` / `centerline` / `rectangle` / `circle` / `arc` / `polyline` / `point` + 4 种样条
   `spline`（过点）/ `spline_eq`（y=f(x)）/ `spline_eq3`（x(t),y(t),z(t)）/ `spline3`（3D/贴面）。
@@ -364,8 +368,9 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
   教程那种「直线路径 + `twist` 30°」在本机做不出来（`twist` 参数落位、体积零变化）。
 - **长 op 的 `/op` 回包是"受理包"，不是结果**：`inspect` 在千面件上 25 s 以上会直接回
   `{"ok":true,"pending":true,"jobId":"…","data":null}`。必须 `GET /job?jobId=…&wait=N` 取
-  `data.result`（`swj.py` 已按 `pending` 自动跟）。手工 curl 时**别把空 `data` 当成"体积读到 0 / 模型崩了"**
-  —— 2026-12-15 滚花那轮就是这么误记了一笔"回空包"。
+  `data.result`。**受理包本身也带 `ok:true`**，所以任何封装都要**先判 `pending`、再判 `ok`**
+  —— `work/swj.py` 2026-12-16 前就是顺序写反，长 op 读数恒为空，被误记成"`inspect` 回空包 / 体积 0"。
+  手工 curl 同理：见到 `pending:true` 就转 `/job`，别把空 `data` 当"模型崩了"。
 
 ## 剖面视图 section（2026-12-15 实机验收）
 

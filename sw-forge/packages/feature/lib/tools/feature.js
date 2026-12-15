@@ -60,6 +60,20 @@ export function makeFeatureTools({ call }) {
           description: '射线方向，选边时用',
         },
         radius_mm: { type: 'number', description: '选边射线半径，毫米，默认 0.5' },
+        edges: {
+          type: 'array',
+          description: '一次选多条边：[{origin_mm,direction_mm,radius_mm}, ...]，每条射线打一条棱边，累加成一份选择集',
+          items: {
+            type: 'object',
+            properties: {
+              origin_mm: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+              direction_mm: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+              radius_mm: { type: 'number' },
+            },
+            required: ['origin_mm', 'direction_mm'],
+            additionalProperties: false,
+          },
+        },
         ...docProp,
       },
       additionalProperties: false,
@@ -91,11 +105,25 @@ export function makeFeatureTools({ call }) {
   // ------------------------------------------------------------- fillet
   tools.push(defineTool({
     name: 'sw_feat_fillet',
-    description: '给选中的边加圆角。',
+    description: '给选中的边加圆角；edges 可一次给多条棱边，只生成一个圆角特征。',
     parameters: {
       type: 'object',
       properties: {
         radius_mm: { type: 'number', description: '圆角半径，毫米' },
+        edges: {
+          type: 'array',
+          description: '一次圆多条边：[{origin_mm,direction_mm,radius_mm}, ...]；给了就内部选边，只建一个圆角特征',
+          items: {
+            type: 'object',
+            properties: {
+              origin_mm: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+              direction_mm: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+              radius_mm: { type: 'number' },
+            },
+            required: ['origin_mm', 'direction_mm'],
+            additionalProperties: false,
+          },
+        },
         ...docProp,
       },
       required: ['radius_mm'],
@@ -106,7 +134,7 @@ export function makeFeatureTools({ call }) {
     async execute(args, exec) {
       try {
         const d = await call('feat_fillet', args, exec)
-        return { text: `圆角已做：半径 ${d.radius_mm} mm；${d.message}` }
+        return { text: `圆角已做：半径 ${d.radius_mm} mm${d.edgesSelected ? `，一次覆盖 ${d.edgesSelected} 条边` : ''}；${d.message}` }
       } catch (error) {
         return failure(error)
       }
@@ -116,12 +144,27 @@ export function makeFeatureTools({ call }) {
   // ------------------------------------------------------------- chamfer
   tools.push(defineTool({
     name: 'sw_feat_chamfer',
-    description: '给选中的边加倒角。',
+    description: '给选中的边加倒角；edges 可一次给多条棱边，只生成一个倒角特征。',
     parameters: {
       type: 'object',
       properties: {
         width_mm: { type: 'number', description: '倒角宽度，毫米' },
         angle_deg: { type: 'number', description: '倒角角度，度，默认 45' },
+        edges: {
+          type: 'array',
+          description: '一次倒多条边：[{origin_mm,direction_mm,radius_mm}, ...]；给了就内部选边，只建一个「倒角1」',
+          items: {
+            type: 'object',
+            properties: {
+              origin_mm: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+              direction_mm: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+              radius_mm: { type: 'number' },
+            },
+            required: ['origin_mm', 'direction_mm'],
+            additionalProperties: false,
+          },
+        },
+        radius_mm: { type: 'number', description: '选边射线半径，毫米，默认 0.3' },
         ...docProp,
       },
       required: ['width_mm'],
@@ -132,7 +175,7 @@ export function makeFeatureTools({ call }) {
     async execute(args, exec) {
       try {
         const d = await call('feat_chamfer', args, exec)
-        return { text: `倒角已做：宽度 ${d.width_mm} mm × ${d.angle_deg}°；${d.message}` }
+        return { text: `倒角已做：宽度 ${d.width_mm} mm × ${d.angle_deg}°${d.edgesSelected ? `，一次覆盖 ${d.edgesSelected} 条边` : ''}；${d.message}` }
       } catch (error) {
         return failure(error)
       }
