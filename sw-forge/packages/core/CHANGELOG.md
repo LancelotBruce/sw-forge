@@ -6,6 +6,7 @@
 
 - **`runs()` 只认录制文件**：旧实现把日志目录里所有 `*.jsonl` 都当 run（同目录有 `o1-live-*.jsonl` 采样、`*.oldlogs.jsonl` 备份），journal 不传 run 时可能挑错文件。现在按 `run-<8位日期>-<6位时间>-<pid>[-bN].jsonl` 严格匹配、按 base 归组；`pick_run` / `journal` 只会拿到真正的 run。
 - **分片续记修正**：单文件超 6 MB 换 `-b1/-b2/…` 分片，run 标识（`RUN["base"]`）与 `seq` 跨分片延续不变；`read()` 把同 run 全部分片按序拼起来读，`summary` 仍基于整 run；`runs()` 的 `bytes` 是各分片之和。旧实现用时间秒数命名分片（同秒会撞名）且分片后 run id 漂移。
+- **写入串行化**：`_write()` 加进程内可重入锁；MCP HTTP 模式（ThreadingHTTPServer）并发请求同时记 op 时，seq 递增、换分片、写行不会互相插花。8 线程 ×50 条并发 + 强制轮转实测 401 条跨 12 分片 seq 连续无重号。
 - **写入原子性与失败可见**：`_write()` 成功才递增 `seq`，失败记下 `last_error` 并返回 False；`journal_mark` 写入失败时回 `{ok:false, error}`（`sw_forge_log_mark` 会提示“标记没写上”），不再假装成功。
 - **读日志自身不报错**：`journal` 的 `tail/since` 传字符串或乱填一律回落默认；缺 run 的提示照旧；`read()` 只读一次文件（之前读两遍，可能前后不一致）；坏行/半行跳过、缺分片容忍。
 - **时间戳单次取时**：`_now()` 只调一次 `time.time()`，消除跨秒时毫秒位错位。

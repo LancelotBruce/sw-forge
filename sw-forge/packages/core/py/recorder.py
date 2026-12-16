@@ -34,7 +34,12 @@ import json
 import os
 import re
 import sys
+import threading
 import time
+
+# 录制写入锁：MCP 的 HTTP 模式是 ThreadingHTTPServer，并发请求可能同时走到 record_op；
+# 同一进程里的 seq 递增、换分片、写行必须串行（一行一个 JSON 才不会被插花）。
+_LOCK = threading.RLock()
 
 # 一个 run 的状态。桥重启 = 新 run；一个 run 就是一个 forge_server 进程的这辈子。
 # base 是 run 的稳定标识（换文件后续记也用它），path 是当前正在写的文件。
@@ -122,25 +127,29 @@ def _now() -> str:
 
 
 def _write(obj: dict) -> bool:
-    """追加一行。成功返回 True；任何失败吞掉并记 lastError，由调用方决定怎么回。"""
-    if not ensure_run():
-        RUN["lastError"] = "录制文件打不开（%s）" % (RUN["dir"] or log_dir())
-        return False
-    next_seq = RUN["seq"] + 1
-    obj.setdefault("run", RUN["id"])
-    obj.setdefault("seq", next_seq)
-    obj.setdefault("t", _now())
-    try:
-        with open(RUN["path"], "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")
-            handle.flush()
-        RUN["seq"] = next_seq
-        RUN["lastError"] = ""
-        return True
-    except Exception as exc:  # noqa: BLE001
-        RUN["lastError"] = str(exc)
-        _stderr("录制：写 %s 失败（%s）" % (RUN["path"], exc))
-        return False
+    """追加一行。成功返回 True；任何失败吞掉并记 lastError，由调用方决定怎么回。
+
+    加可重入锁：同一进程内可能有多线程（MCP HTTP 模式）同时记 op。
+    """
+    with _LOCK:
+        if not ensure_run():
+            RUN["lastError"] = "录制文件打不开（%s）" % (RUN["dir"] or log_dir())
+            return False
+        next_seq = RUN["seq"] + 1
+        obj.setdefault("run", RUN["id"])
+        obj.setdefault("seq", next_seq)
+        obj.setdefault("t", _now())
+        try:
+            with open(RUN["path"], "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")
+                handle.flush()
+            RUN["seq"] = next_seq
+            RUN["lastError"] = ""
+            return True
+        except Exception as exc:  # noqa: BLE001
+            RUN["lastError"] = str(exc)
+            _stderr("录制：写 %s 失败（%s）" % (RUN["path"], exc))
+            return False
 
 
 # ------------------------------------------------------------ 入参裁剪
