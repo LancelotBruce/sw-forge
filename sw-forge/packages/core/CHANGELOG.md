@@ -9,6 +9,7 @@
 - `ops_doc.inspect`：先取 `features` 再跑 diag，把 volume/features 传进缓存签名；新增 `diag` 参数（`"auto"` 默认 / `"on"`/`true` 强制 / `"off"`/`false` 跳过）；`diag=false` 时回 `{ok:false, skipped:true, reason:"diag=false"}`。`view` 调 diag 时同样传体积。
 - `lib/tools/inspect.js`：`sw_forge_mass_properties` 新增 `diag`(auto/on/off)，`timeoutMs` 60 s → 300 s，输出加"已跳过/缓存命中"提示。
 - 实机（百岁山瓶v2，223 面）：auto 跳过、仅剩快照 ~5–20 s；`diag:true` 强制 139.5 s 完成；同参二调命中缓存 `cached:true`，5.1 s。（进度行按 2 s 刷 stderr，桥 `_pump_stderr → _sig` 计为进展信号。）
+- 流水账增强：`recorder._brief_result` 对 `inspect`/`view` 记下 `res.diag`（skipped/cached/ran）与 `res.faces`，`sw_forge_log` 时间线直接显示 `diag skipped(223面)`；`index.js` GUIDE、`log.js` 工具说明和 `SKILL.md` 提示每轮开工/收尾各调一次 `sw_forge_log_mark`；顺手修 `SKILL.md` 里 `journal_mark` 参数名（`label` → 实际是 `note`）。
 
 ## [未发布] 2026-12-16（草稿文档守卫：探针临时零件不再留垃圾）
 

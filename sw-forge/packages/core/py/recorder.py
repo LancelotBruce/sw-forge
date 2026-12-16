@@ -307,6 +307,15 @@ def _brief_result(op, reply):
             out["volume"] = round(float(vol), 1)
         if data.get("path"):
             out["path"] = data.get("path")
+        # 拓扑自检状态（2026-12-16）：跳过 / 命中缓存 / 实算，回看耗时分布时一眼可辨。
+        diag = data.get("geometry_diag")
+        if isinstance(diag, dict):
+            if diag.get("skipped"):
+                out["diag"] = "skipped"
+            elif diag.get("ok"):
+                out["diag"] = "cached" if diag.get("cached") else "ran"
+            if diag.get("face_count") is not None:
+                out["faces"] = diag.get("face_count")
     return out or None
 
 

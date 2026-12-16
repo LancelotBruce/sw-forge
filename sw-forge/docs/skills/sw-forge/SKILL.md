@@ -121,7 +121,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `dfm_review` | 可制造性检查（规则引擎，不碰 COM 也能跑） | `process` `profile` |
 | `dfm_profiles` | 列可用工艺档 | `profiles` |
 | `journal` | 流水账：本次跑了什么、几毫秒 | `run` `since` `tail` `only` |
-| `journal_mark` | 在流水账里打标记 | `label` |
+| `journal_mark` | 在流水账里打标记（参数是 `note`）。**建议每轮任务开工/收尾各打一条**，回看时能直接看到每段在做什么 | `note` |
 | `assembly` | 装配：加零件、定位、配合 | `action` `components` `x` `y` `z` `top` `config` |
 | `interference` | 干涉检查 | `coincident` `limit` |
 | `bom` | 物料清单 | `group_by` `top` |

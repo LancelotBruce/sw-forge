@@ -50,7 +50,7 @@ export function makeLogTools({ call }) {
 
     defineTool({
       name: 'sw_forge_log_mark',
-      description: '在流水账里写一条标记。',
+      description: '在流水账里写一条标记。建议每轮任务开工和收尾各打一条（如"开始做X""X完成/放弃"），之后回看流水账时能直接看出每段在干什么。',
       parameters: {
         type: 'object',
         properties: {
@@ -125,6 +125,7 @@ function formatRecord(r) {
   if (res.closed) bits.push(`已关闭 ${Array.isArray(res.closed) ? res.closed.join('/') : res.closed}`)
   if (res.saved && res.saved !== true) bits.push(`存 ${res.saved}`)
   if (res.rolledBack) bits.push(`回滚 ${res.rolledBack}`)
+  if (res.diag) bits.push(`diag ${res.diag}${res.faces != null ? `(${res.faces}面)` : ''}`)
 
   const doc = r.doc
   if (doc?.title) {
