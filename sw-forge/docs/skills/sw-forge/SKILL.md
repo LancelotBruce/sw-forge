@@ -11,7 +11,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 把全部 **86 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
+`forge_mcp.py` 把全部 **87 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
 配置（换机/重建时）：命令 `D:\Python\python.exe`，参数 `D:\DSH-MODELING\repo\sw-forge\packages\core\py\forge_mcp.py`；日志 `D:\DSH-MODELING\work\logs\forge_mcp.log`。
 
 | 工具 | 干什么 |
@@ -23,7 +23,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
 | `sw_view` | `action=view`（看板/截图，带剖切）/ `section`（剖面是显示态不是特征） |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
-| `sw_op` | 兜底：任意 op 名 + 参数，86 个全覆盖 |
+| `sw_op` | 兜底：任意 op 名 + 参数，87 个全覆盖 |
 
 - 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」，别再开一个；仍报就清掉 `%TEMP%\sw_forge_mcp.lock` 里遗留的 `python forge_mcp.py` 再重启。
 - 连接器页按钮点了不刷新、红标「运行失败」是客户端怪癖：请求其实已发出；红标点「重新启动」即恢复。
@@ -69,7 +69,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 8. **改代码后**：改 `packages\core\py\*.py` → `POST http://127.0.0.1:47901/reload`（或 `sw.ps1 -Reload`）→ 下一次 op 自动重建子进程。stderr 落 `D:\DSH-MODELING\work\logs\sw-bridge-stderr.log`（`GET /log?n=60`）。桥层事件（busy/pending/stalled/reload/child_spawn/child_exit）查 `journal source=bridge`（落 `logs\bridge-events-YYYYMMDD.jsonl`）。新加 op 往 `ops_*.py` 加 `@op` 函数即可，`/ops` 自动扫出。
 9. 每轮任务开工/收尾各打一条 `journal_mark {note:"…"}`。
 
-## op 速查（86 个）
+## op 速查（87 个）
 
 **文档 / 视图 / 材料（ops_doc，23）**
 - `status` / `census` — 状态 / 只读清点（文档数、空壳、未保存、分布）
@@ -104,6 +104,9 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - `feat_project_curve`（`sketch`+`sketch2` 求交 / `face_point_mm`+`normal` 投面）；`feat_split_line`（`sketch` `faces`）
 - 孔：`feat_hole`（`positions` `diameter_mm` `end` `depth_mm`）、`hole_std`（`type` `size` `fit` `positions`）、`hole_table`、`hole_wizard`（`type` `size` `end` `positions`）、`hole_wizard_table`
 - 螺纹：`thread` / `thread_table` / `cosmetic_thread`（`edge_point_mm` `size` `standard` `standard_type` `end_type` `depth_mm` `note`）；`sketch_mirror`
+
+**钣金（1）**
+- `sheet_metal` — `action`: `info`（回读板厚/折弯半径/K/基体法兰/褶边/展平态）/ `base_flange`（选草图 `sketch?` + `thickness_mm` 必填 + `radius_mm?` 默认=板厚，`reverse` 反向加厚，走 `InsertSheetMetalBaseFlange` 旧 9 参；草图须为封闭轮廓）/ `hem`（褶边：`hem_type` open/closed/teardrop/rolled/double，`position` inside/outside，`length_mm` `gap_mm` `angle_deg` `radius_mm` `miter_gap_mm`，选边用 `edge_point_mm:[x,y,z]` 边中点模型坐标或 `edge_index`；合页卷边配方 `hem_type:"rolled", position:"inside", length_mm:10, gap_mm:10, angle_deg:300, radius_mm:6, miter_gap_mm:1`）/ `flatten` / `fold`（SetBendState 2/3）。铰链节豁口用普通 `build` 的 `cut` 即可
 
 **其它**
 - 装配/BOM/日志：`assembly` `interference` `bom` `study`；`journal`（`run` `since` `tail` `only` / `source` `kind`）`journal_mark`；`dfm_review` `dfm_profiles`

@@ -1,5 +1,18 @@
 # 版本记录
 
+## [未发布] 2026-12-17（钣金工具 `sheet_metal`：基体法兰 / 褶边 / 展平折叠 / 参数回读）
+
+背景：用户给了 `out\合页\合页钣金模板.SLDPRT`（单零件钣金合页），要求把钣金建模能力接进 sw-forge，工具激活即可（模板尺寸是随手画的，不复刻）。只读拆解 + 临时件验证后落盘：
+
+- 新增 `packages\core\py\ops_sheetmetal.py`（op `sheet_metal`，第 87 个 op）：
+  - `base_flange`：选草图（缺省最后一个 `ProfileFeature`），走 `IModelDoc2::InsertSheetMetalBaseFlange(Thickness, ThickenDir, Radius, Dist1, Dist2, FlipExtrudeDir, End1, End2, DirUse)` 旧 9 参（`FeatureManager.InsertSheetMetalBaseFlange2` 的 PCBA 参数在 late binding 下报类型不匹配，不用）；成功判据为特征树新增 `SMBaseFlange`（附带 `SheetMetal` + `FlatPattern`）。
+  - `hem`：优先 `edge_point_mm:[x,y,z]`（模型坐标 mm，边中点最稳）`SelectByID2("", "EDGE", ...)` 选边，或 `edge_index`（实体 GetEdges 序号）。`InsertSheetMetalHem(Type, Position, Reverse, Length, Gap, Angle_rad, Radius, MiterGap)` 8 参：open=0 / closed=1 / teardrop=2 / rolled=3 / double=4，inside=0 / outside=1。卷边配方（模板实测）：rolled+inside、Length 10、Gap 10、Angle 300°、Radius 6、MiterGap 1 → 外径 2×(R+板厚) 的圆筒，合页铰链节即此结构。
+  - `flatten` / `fold`：`SetBendState(2)` / `SetBendState(3)`，返回 0 成功；`GetBendState()` 2=展平，1/3=折叠态。
+  - `info`：回读 SheetMetal 参数（Thickness/BendRadius/KFactor/BendTableFile 等）、SMBaseFlange 参数、Hem 定义（含 AngleDeg/edgesCount）、FlatPattern、实体 IsSheetMetal、bendState、bbox/体积。
+  - 铰链节之间的豁口用普通 `build`/`cut` 拉伸切除即可，对钣金件有效；不另设 op。
+- 新增 JS 工具 `sw_forge_sheet_metal`（`packages\core\lib\tools\sheet_metal.js`），已在 `packages\core\index.js` 注册并写入 GUIDE；`TOOLS.md`、`SKILL.md`（仓库版 + 豆包装机版）、`NOTES-internals.md` 同步。
+- 实测：`/reload` 后 `opCount=87`；只读打开 `合页钣金模板.SLDPRT` 调 `sheet_metal {action:"info"}` 正确回读 `钣金6`（板厚 4、折弯半径 0.7366、K 0.5）、`基体-法兰1`、`褶边1`（Type=3 rolled、300°、R6、Length/Gap 10）、`平板型式6`、`bodyIsSheetMetal=true`。未再新开临时件。
+
 ## [未发布] 2026-12-17（装配配合补 `limit_angle` 限位角度配合）
 
 背景：合页（#9）装配需要 0–180° 开合限位。用户在 `合页.SLDASM` 手工建了 `LimitAngle1` 当样板；实测限位配合不能走 `AddMate5`，要走 `IAngleMateFeatureData`：

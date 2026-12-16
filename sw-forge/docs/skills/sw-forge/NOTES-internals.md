@@ -602,3 +602,10 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
   一律「找不到成员」，只能按 dispid 调：23=`CreateSectionViewData`、
   21=`CreateSectionView`、22=`RemoveSectionView`。`ISectionViewData` 的属性也全按
   dispid 读写（见 `sw_com.py` 的 `_SECTION_DISPID`）。
+
+## 钣金（2026-12-17）
+
+- 旧 `IModelDoc2::InsertSheetMetalBaseFlange` 9 参可用且返回 Void；`IFeatureManager.InsertSheetMetalBaseFlange2` 的 PCBA 对象参数在 late binding 传 None 报「类型不匹配」。
+- 基体法兰创建后特征树自动带 `SheetMetal` + `SMBaseFlange` + `FlatPattern`；`InsertSheetMetalHem` 前用 `SelectByID2("", "EDGE", x, y, z, False, 0, empty_dispatch(), 0)` 取边中点选边最稳。
+- `GetPartBox(False)` 本机返回 mm（`sw_com.part_box_mm` 即按此）；`GetBodies2` 第一参必须是 0。
+- 展平/折回：`SetBendState(2)` / `SetBendState(3)` 返回 0 成功，`GetBendState()` 2=展平、1/3=折叠态；GetPartBox 不随 bendState 变。

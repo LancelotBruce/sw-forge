@@ -54,6 +54,7 @@
 | `sw_gate_census` | 只读清点：文档总数、空壳清单、本桥建的、内存、最近 op 耗时 |
 | `sw_forge_dimension` | 草图尺寸：AutoDimension2 基准线法自动标基准尺寸（`created` 返回新尺寸名/值），再回读已有尺寸 + 算段长/X·Y 净间隙，可选 `expect_mm` 判定；`annotate=false` 纯只读；`sketch="草图2"` 指定标注哪张草图（留空取第一张）。**实测 120×80 矩形两个方向都出（`D1@草图1=120`、`D2@草图1=80`）**，但别默认次次两个方向都有（见 docs §5 #12） |
 | `sw_forge_assembly` | 装配组件账与配合：`list` 列组件（名称/路径/配置/固定/压缩）、`insert` 插零件或子装配（x/y/z 是期望 mm，**SW 会自己对齐，实际位置看返回的 `atMm`**）、`fix`/`float` 固定/浮动、`mate` 建配合（`coincident`/`concentric`/`perpendicular`/`parallel`/`tangent`/`distance`/`angle`/`limit_angle`/`lock`/`symmetric`；对象可写 `{component,plane}` 或 `{component,face}`。`limit_angle` 必填 `min_angle_deg`+`max_angle_deg`，可选 `angle_deg` 作初始驱动角，`flip` 即面板「翻转尺寸」，回包 `driving.param` 为 `D1@<配合名>`；返回配合名与配合后两侧位置，配合数读不到报 null） |
+| `sw_forge_sheet_metal` | 钣金：`info` 读板厚/折弯半径/K/基体法兰/褶边/展平态；`base_flange` 从封闭草图建基体法兰（`thickness_mm` 必填，`radius_mm` 默认=板厚，`reverse` 反向加厚）；`hem` 沿边建褶边（`hem_type` open/closed/teardrop/rolled/double，`position` inside/outside，`length_mm`/`gap_mm`/`angle_deg`/`radius_mm`/`miter_gap_mm`；选边给 `edge_point_mm:[x,y,z]` 边中点模型坐标或 `edge_index`；合页卷边用 rolled+inside+300°）；`flatten`/`fold` 展平或折回 |
 | `sw_forge_interference_detection` | 装配干涉检查：重叠组件对 + 重叠体积 mm³，`verdict` 直接给"无干涉/有 N 处"。体积随摆位变，不能反推零件尺寸 |
 | `sw_forge_bill_of_materials` | 物料明细：按"文件+配置"聚合数量，压缩件不计；`itemCount` 是条目数、`instanceCount` 是件数 |
 | `sw_forge_design_study` | 参数扫描：≤50 个尺寸变体逐个设值、重建、读体积/包围盒，结束恢复原值；**真机实测**板 100×100×20，t=10→100000、t=40→400000、恢复 200000 全对 |
