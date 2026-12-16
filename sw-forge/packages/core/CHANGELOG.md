@@ -1,5 +1,26 @@
 # 版本记录
 
+## [未发布] 2026-12-16（建件即命名 + 关件必须点名：一次误关 3 个文档换来的两条闸）
+
+背景（当天实撞）：收尾想关一个测试草稿，写成 `close {"title":"零件6","save":false,"force":true}`。`close` 的正名是 `doc`，`title` 被**静默忽略** → 落到"没点名"分支 → 按"关掉本桥建的全部"执行；再叠 `save:false` 就成了丢改动全关。日志：
+
+```
+close args={title:零件6} ok=true ms=5133
+  res.closed = [百岁山瓶v3.SLDPRT, 滚花螺母_v4.SLDPRT, 零件6]   ← 别人正在测的活件被一起关掉
+```
+
+根子是两件事：**参数名写错不报错反而变成更危险的默认动作**；**文档没名字（零件1/零件6）时认不出谁是谁**。改法两条一起落：
+
+- **参数白名单**（`ops_doc._check_args`）：不在白名单里的参数名直接 `BAD_REQUEST：close 不认识参数 title（可用：…）`，不再"听不懂就当没传"。`close / new / dev_new / dev_close` 已接。
+- **关件必须点名**：`close` 只认 `doc`（标题或路径）；不点名且没 `all:true`（或 `untitled:true`）→ `NEED_TARGET` 并列出当前打开的文档。以前 `close {}` 等于"关全部"，现在必须显式 `all:true`。
+- **建件即命名**：
+  - `new {name:"滚花螺母_v5"}` → 新建后立刻 `SaveAs` 到 `out\滚花螺母_v5.SLDPRT`，回包带 `name/path/named:true`；存不上就把这个没名字的壳关掉，不留在 SW 里；
+  - `dev_new {name:"圆周阵列"}` → `work\tests\测试_圆周阵列_01.SLDPRT`，**不给 name 直接报错**，不再产「零件N」；编号自动续（`_01`、`_02`…），复现用 `index` 钉住；旧编号取目录里已有 `测试_<方向>_NN` 的最大值 +1；
+  - `dev_close` 补 `delete:true`：关掉后连文件一起删，**只删 `work\tests` 里的**，别处一律 `NOT_TEST`；`dev_list` 增加 `tests/testCount/testDir` 三栏。
+- 重名不覆盖：目标已存在直接 `FILE_EXISTS`，要新版本换号。
+- **离线验证**（打桩，不连 SW，7 项全过）：① `close{title:…}` → `BAD_REQUEST` 且一个文档都没关；② `close{}` → `NEED_TARGET` 并列出 2 个文档；③ `close{doc:…}` 只关那一个（`close_document` 调用记录只有它）；④ `dev_new{}` → `BAD_REQUEST：必须带名字`；⑤ `dev_new{name:"关件安全"}` → `测试_关件安全_01.SLDPRT` 落 `work\tests`；⑥ `new{name:"滚花螺母_v5"}` → `滚花螺母_v5.SLDPRT` 落 `out`；⑦ `dev_close{doc:百岁山瓶v3, delete:true}` → `NOT_TEST` 且未动它。
+- 实机待窗口：桥被子进程占用时会 `409 JOB_RUNNING`，拒绝 reload 以免杀掉别人在跑的 op；本条的 SaveAs 实机验收排在下一个空闲窗口。
+
 ## [未发布] 2026-12-16（inspect 变快：判"要不要跑拓扑自检"不再先付最贵的代价）
 
 背景：`inspect` 是流水里调用最多的 op（405 次），总耗时 5228 s，其中**只占 90 次的 >10 s 调用吃掉 4498 s（86%）**，最慢一次 266 s。分段打点定位到：`geometry_diag` 为了数面先 `body.GetFaces` 取整个面数组，而这正是最贵的一步。

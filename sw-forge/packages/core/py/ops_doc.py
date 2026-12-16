@@ -90,10 +90,26 @@ def _solid_count(doc):
     return -1
 
 
+_NEW_ARGS = {"type", "template", "force", "name", "title", "dir", "launch"}
+
+
 @op
 def new(args):
+    """新建文档。给了 name 就当场命名落盘，不留"零件N"这种没名字的壳。
+
+    2026-12-16 起：**建件即命名**。文档列表里全是「零件N」时，关错一次就
+    找不回来（当天一次 close 误关三个文档，就是这么撞上的）。
+      new {name:"滚花螺母_v5"}                  → 存到 out 目录
+      new {name:"滚花螺母_v5", dir:"D:\\x"}      → 存到指定目录
+    """
+    _check_args(args, _NEW_ARGS, "new")
     sw = _sw(args)
     kind = str(args.get("type") or "part").strip().lower()
+    name = _doc_name(args)
+
+    if name:
+        res = sw_com.new_document(sw, kind=kind, template=str(args.get("template") or ""))
+        return _attach_name(sw, res, name, _out_dir(args), kind=kind)
 
     # 护栏：agent 循环里反复调 new 会在 SW 里堆出一排"零件N"空壳，关都关不完。
     # 当前文档若正是同类型、未保存、无实体的空壳，直接复用；要强制新建传 force=true。
@@ -181,6 +197,94 @@ def _out_dir(args):
     if not raw:
         raw = r"D:\DSH-MODELING\work\out"
     return _abs_path(raw)
+
+
+def _tests_dir(args):
+    """测试件目录：参数 dir > 环境变量 > 工作区 work/tests。"""
+    raw = str(sw_com.arg(args, "dir") or "").strip()
+    if not raw:
+        raw = os.environ.get("SW_FORGE_TEST_DIR", "").strip()
+    if not raw:
+        raw = r"D:\DSH-MODELING\work\tests"
+    return _abs_path(raw)
+
+
+def _check_args(args, allowed, op_name):
+    """参数白名单：不认识的名字一律报错，绝不"听不懂就当没传"。
+
+    2026-12-16 实撞：`close {title:"零件6"}` 里正名是 doc，title 被静默忽略，
+    于是"没指定文档"→关掉全部；再叠 save:false 就成了丢改动全关。参数名写错
+    应该立刻报错，而不是变成另一个更危险的默认动作。
+    """
+    unknown = sorted(k for k in (args or {}) if k not in allowed)
+    if unknown:
+        raise sw_com.SwError(
+            "BAD_REQUEST：%s 不认识参数 %s（可用：%s）"
+            % (op_name, "、".join(unknown), "、".join(sorted(allowed)))
+        )
+
+
+def _doc_name(args):
+    """取这次要用的文档名：name，兼容旧写法 title。"""
+    raw = str(sw_com.arg(args, "name") or sw_com.arg(args, "title") or "").strip()
+    return _safe_stem(raw) if raw else ""
+
+
+def _doc_ext(kind):
+    return {"assembly": ".SLDASM", "drawing": ".SLDDRW"}.get(str(kind or "part"), ".SLDPRT")
+
+
+def _attach_name(sw, res, name, folder, kind="part"):
+    """把刚建好的文档当场落盘成 folder\\name+后缀，回包补上 path/title/named。
+
+    存不上就把这个没名字的壳关掉（丢改动），不留在 SW 里当垃圾。
+    """
+    doc = sw_com.active_doc(sw)
+    if doc is None:
+        raise sw_com.SwError("NO_DOC：新建之后拿不到活动文档，没法命名落盘")
+    target = os.path.join(folder, str(name) + _doc_ext(kind))
+    if os.path.exists(target):
+        raise sw_com.SwError(
+            "FILE_EXISTS：%s 已存在，命名要唯一（版本件加 _v2，测试件换编号）" % target)
+    os.makedirs(folder, exist_ok=True)
+    result = sw_com.save_as(doc, target)
+    if not result.get("ok"):
+        try:
+            sw_com.close_document(sw, doc, discard=True)
+        except Exception:  # noqa: BLE001
+            pass
+        raise sw_com.SwError(
+            "SAVE_FAILED：新建的 %r 存不到 %s（%s / 错误 %s）"
+            % (name, target, result.get("error"), result.get("errors")))
+    out = dict(res or {})
+    out.update({
+        "name": str(name),
+        "title": sw_com.doc_title(doc),
+        "path": target,
+        "untitled": False,
+        "named": True,
+        "bytes": result.get("bytes"),
+    })
+    return out
+
+
+def _test_stem(folder, direction, index=None):
+    """测试件命名：`测试_<方向>_<NN>`，编号不传就取目录里下一个空位。"""
+    direction = _safe_stem(direction)
+    prefix = "测试_%s_" % direction
+    if index not in (None, ""):
+        try:
+            return "%s%02d" % (prefix, int(index))
+        except (TypeError, ValueError):
+            raise sw_com.SwError("BAD_REQUEST：index 要给整数，收到 %r" % (index,))
+    nxt = 1
+    if os.path.isdir(folder):
+        for fn in os.listdir(folder):
+            if fn.startswith(prefix) and fn.lower().endswith(".sldprt"):
+                tail = fn[len(prefix):-len(".sldprt")]
+                if tail.isdigit():
+                    nxt = max(nxt, int(tail) + 1)
+    return "%s%02d" % (prefix, nxt)
 
 
 def _save_before_close(sw, doc, args):
@@ -279,14 +383,22 @@ def close(args):
       3. 回读确认 GetSaveFlag 已转 False，再 CloseDoc
 
     参数：
-      doc      关哪一个（标题或路径）。不给就看 all / untitled。
-      all      true 则关掉归属簿里全部文档（已保存的也关）。
-      untitled true 才只关没落盘的（path 为空）——保守姿势，默认不是它。
+      doc      关哪一个（标题或路径）。**要么点名，要么显式 all=true**，不接受
+               "什么都不给就等于关全部"——那种默认动作太危险（见下）。
+      all      true 才允许关掉归属簿里全部文档（已保存的也关）。
+      untitled true 只关没落盘的（path 为空）——保守姿势。
       save     默认 true：有改动先保存。false 则不存直接关（等于丢弃改动）。
       saveAs   未命名文档的落盘路径。不传则自动存到 outDir。
       outDir   自动落盘目录，默认 $SW_FORGE_OUT_DIR 或 D:\\DSH-MODELING\\work\\out。
       force    关不是本桥建的文档时必须显式传 true。
+
+    2026-12-16 硬化的两条（都是实撞出来的）：
+      1. 参数名写错直接报错：`close {title:"零件6"}` 曾把 title 静默忽略，
+         于是"没点名"→关掉全部 3 个文档（含不归它的活件）。
+      2. 不点名且没 all=true → 报 NEED_TARGET 并列出当前文档，不再默默全关。
     """
+    _check_args(args, {"doc", "all", "untitled", "save", "saveAs", "outDir",
+                       "force", "launch"}, "close")
     sw = _sw(args)
     _own_refresh(sw)
 
@@ -312,9 +424,20 @@ def close(args):
                     % sw_com.doc_title(doc)
                 )
     else:
-        # 默认关本桥建的全部（含已保存的）：save 完还想释放内存，close({}) 就该有活干。
-        # 想退回"只关未落盘"的保守姿势，传 untitled=true。
+        # 不点名就必须明说"关全部/只关未落盘"，否则报错并列出当前文档。
         only_untitled = bool(args.get("untitled", False))
+        if not only_untitled and not bool(args.get("all", False)):
+            opened = []
+            for doc in sw_com.open_documents(sw):
+                try:
+                    opened.append(sw_com.doc_title(doc) or "(无标题)")
+                except Exception:  # noqa: BLE001
+                    continue
+            raise sw_com.SwError(
+                "NEED_TARGET：close 要指明关哪个——doc=<标题或路径>；"
+                "真要关掉全部请显式 all=true。当前打开：%s"
+                % ("、".join(opened) if opened else "（无）")
+            )
         for doc in sw_com.open_documents(sw):
             if not _own_mine(sw, doc):
                 continue

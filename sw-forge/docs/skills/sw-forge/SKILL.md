@@ -91,9 +91,9 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 |---|---|---|
 | `status` | SW 在不在、当前文档、开着几个 | — |
 | `census` | 只读清点：文档数、空壳、未保存、按类型分布 | — |
-| `new` | 新建零件/装配/工程图 | `type` `template` `force` |
+| `new` | 新建零件/装配/工程图；**给 `name` 就当场命名落盘**（见下"建件即命名"） | `type` `template` `name` `dir` `force` |
 | `open` | 打开已有文件 | `path` `lightweight` |
-| `close` | 先存再关，回收内存 | `doc` `all` `save` `force` `untitled` |
+| `close` | 先存再关，回收内存。**必须点名 `doc`，或显式 `all:true`**；参数名写错直接报错 | `doc` `all` `untitled` `save` `force` |
 | `build` | 草图+拉伸+切除，一次调用多步 | `steps` `atomic` |
 | `inspect` | 质量属性、包围盒、特征树、拓扑自检（默认 auto：面数≤150 或命中缓存才跑） | `features` `diag`(auto/on/off)；回包带 `timing`（分段耗时） |
 | `save` | 原地存；给路径就另存 | `path` `overwrite` |
@@ -223,9 +223,9 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 | op | JS 工具 | 干什么 |
 |---|---|---|
-| `dev_new` | `sw_forge_dev_new` | 建草稿零件并登记进草稿账本（同时最多 2 个，超了自动关本进程最老的） |
-| `dev_list` | `sw_forge_dev_list` | 看账本：还开着哪些草稿、谁建的（pid）、有无改动；另报所有未命名文档 |
-| `dev_close` | `sw_forge_dev_close` | 关指定草稿（`doc`），或 `all:true` 清空全部；只认账本里的，拒绝关用户文档（`NOT_SCRATCH`） |
+| `dev_new` | `sw_forge_dev_new` | **建件即命名**：`{name:"圆周阵列"}` → `work\tests\测试_圆周阵列_01.SLDPRT`（编号自动往下排，`index` 可指定）。不给 `name` 直接报错，不再产「零件N」 |
+| `dev_list` | `sw_forge_dev_list` | 看现状：测试件有哪些（标题/路径/脏）、草稿账本还挂着什么、有没有没名字的空壳 |
+| `dev_close` | `sw_forge_dev_close` | 关指定测试件（`doc`，标题或路径都认）；`delete:true` 连文件一起删——**只删 `work\tests` 里的**，别处一律 `NOT_TEST`；`all:true` 才清草稿账本 |
 
 - 直接写 Python 探针脚本时走同一份账本的上下文管理器：
 ```python
@@ -236,6 +236,19 @@ with sw_com.scratch_part(sw) as doc:   # 退出/异常自动 close_document(disc
 - 每次新建/关闭记在 `%TEMP%\sw-forge-scratch\open.json`，进程退出 atexit 只收本进程登记的草稿；
 - 进程被硬杀没跑到 atexit：下一次 `dev_list` / `dev_new` / `dev_close` 或任何脚本调 `sw_com.sweep_scratch_docs(sw)` 会按账本把不在现场的条目划掉、还开着的旧草稿收掉；
 - 守卫只认 `scratch_part` / `new_scratch_part` / `dev_new` 建出来的文档，**不碰**用户自己开的件（如实测时开着的 `百岁山瓶.SLDPRT`）。
+
+## 建件即命名（2026-12-16 定，硬性）
+
+文档列表里全叫「零件N」时就认不出谁是谁，关错一次就找不回来：当天一次 `close {title:"零件6"}`
+（正名是 `doc`）把 `title` 静默忽略，等于"没点名"→ 一次关掉 3 个文档，含别人正在测的活件。两条一起落：
+
+- **建件即命名**：`new {name:"滚花螺母_v5"}` / `dev_new {name:"圆周阵列"}` 立刻 SaveAs，文档列表里当场有身份：
+  - 测试件 `测试_<方向>_<NN>.SLDPRT`，固定落 `D:\DSH-MODELING\work\tests`（`SW_FORGE_TEST_DIR` 可改），
+    同一方向自动续号（`_01`、`_02`…），复现某次测试用 `index` 钉住编号；
+  - 作品/正式件 `名字_v<N>.SLDPRT`（沿用现在的版本号习惯），落 `out\`；
+  - 重名不覆盖：已存在直接 `FILE_EXISTS`，要新版本就换号。
+- **关件必须点名**：`close` 只认 `doc`（标题或路径）；不点名且没 `all:true` 一律 `NEED_TARGET` 并列出当前文档；
+  白名单外的参数名（如 `title`）直接 `BAD_REQUEST`，不再"听不懂就当没传"。
 
 新加 op 不需要动桥：往对应 `ops_*.py` 里加函数 + `@op` 即可，`/ops` 端点会扫出来。
 
