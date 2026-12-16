@@ -13,7 +13,8 @@ DSH，收益不抵成本。
 
 不在这里的：装配配合 v1 已进 `assembly` 的 `mate` 子动作（2026-12-10），
 只支持"两个组件内基准面"（front/top/right 别名）；面/边等实体选择、
-剖切配合、距离限制（limit mate）都还没做。
+剖切配合、距离限制（limit mate）都还没做；**限位角度（limit_angle）2026-12-17 已补**：
+`mate_type=limit_angle` + `min_angle_deg`/`max_angle_deg`（+ 可选 `angle_deg` 驱动初值）。
 
 错误口径沿用 "CODE: 一句话"，码表与 dsh-solidworks 对齐：
   WRONG_DOC_TYPE / FILE_NOT_FOUND / NO_ACTIVE_DOC / BAD_REQUEST /
@@ -533,10 +534,12 @@ def _mate(doc, args):
       {"component": "Part1-1", "plane": "前视基准面"}
     参数形状照 pan-318 `Program.cs:2192` 的 AddMate5（14 个位置入参 + 1 个 out errorStatus）。
     """
-    mtype = str(args.get("type") or args.get("mate_type") or "coincident").strip().lower()
-    if mtype not in MATE_TYPES:
+    mtype = str(args.get("type") or args.get("mate_type") or "coincident").strip().lower().replace("-", "_")
+    if mtype in ("limitangle", "angle_limit"):
+        mtype = "limit_angle"
+    if mtype not in MATE_TYPES and mtype != "limit_angle":
         raise sw_com.SwError(
-            "BAD_REQUEST：type=%s 不支持（可选 %s）" % (mtype, " / ".join(sorted(MATE_TYPES)))
+            "BAD_REQUEST：type=%s 不支持（可选 %s / limit_angle）" % (mtype, " / ".join(sorted(MATE_TYPES)))
         )
     align_key = str(args.get("align") or "closest").strip().lower()
     align = MATE_ALIGNS.get(align_key, 2)
@@ -546,11 +549,26 @@ def _mate(doc, args):
         align = MATE_ALIGNS["anti"]
         align_key = "anti"
     distance_mm = float(args.get("distance_mm", args.get("distance", 0.0)) or 0.0)
+    angle_given = ("angle_deg" in args) or ("angle" in args)
     angle_deg = float(args.get("angle_deg", args.get("angle", 0.0)) or 0.0)
+    min_deg = max_deg = 0.0
     if mtype == "distance" and abs(distance_mm) == 0.0 and not args.get("distance_mm"):
         distance_mm = 0.0  # 0 mm 贴合也是合法配合（等价 coincident），不拦
     if mtype == "angle" and angle_deg == 0.0:
         raise sw_com.SwError("BAD_REQUEST：angle 配合需要 angle_deg（度）")
+    if mtype == "limit_angle":
+        mn = args.get("min_angle_deg", args.get("min_angle"))
+        mx = args.get("max_angle_deg", args.get("max_angle"))
+        if mn is None or mx is None:
+            raise sw_com.SwError(
+                "BAD_REQUEST：limit_angle 需要 min_angle_deg 与 max_angle_deg（度），"
+                "例如 {type:'limit_angle', a:{component:'页板B-1',plane:'right'}, "
+                "b:{component:'页板A-1',plane:'right'}, min_angle_deg:0, max_angle_deg:180, "
+                "angle_deg:90, flip:true}。a/b 顺序与 flip 决定角度从哪一侧起算"
+            )
+        min_deg, max_deg = float(mn), float(mx)
+        if not (max_deg > min_deg):
+            raise sw_com.SwError("BAD_REQUEST：limit_angle 需 max_angle_deg > min_angle_deg（收到 %.3f..%.3f）" % (min_deg, max_deg))
 
     sides = []
     for key in ("a", "b", "first", "second"):
@@ -627,6 +645,11 @@ def _mate(doc, args):
     selected = _selection_count(doc)
     mates_before = _mate_count(doc)
 
+    if mtype == "limit_angle":
+        return _create_limit_angle_mate(doc, chosen, refs, selected, mates_before,
+                                        align, align_key, flip, min_deg, max_deg,
+                                        angle_deg, angle_given)
+
     strike = (MATE_TYPES[mtype], align, False,
               distance_mm * MM, distance_mm * MM, distance_mm * MM,
               0.0, 0.0,
@@ -690,6 +713,150 @@ def _mate(doc, args):
         "matesAfter": mates_after,
         "componentsAfterMm": after,
         "attempts": attempts,
+        "snapshot": _snap(doc),
+    }
+
+
+def _create_limit_angle_mate(doc, chosen, refs, selected, mates_before,
+                             align, align_key, flip, min_deg, max_deg,
+                             angle_deg, angle_given):
+    """限位角度配合（MateLimitPlanarAngleDim）—— CreateMateData(6) 路线。
+
+    2026-12-17 #9 合页实测：
+      · AddMate5 建不出限位；IAngleMateFeatureData 带 MinimumAngle/MaximumAngle。
+      · 流程：doc.CreateMateData(6) → 填 EntitiesToMate → MinimumAngle /
+        MaximumAngle / Angle / FlipDimension / MateAlignment → doc.CreateMate(md)
+        → 驱动尺寸 D1@<配合名> 设初值并重建。
+      · EntitiesToMate 必须是 VARIANT(VT_ARRAY|VT_DISPATCH, [pyIDispatch,…])：
+        传 Python list/tuple 会被静默吞成 None（CreateMate 建出空配合或失败）。
+      · CreateMate 不吃 md.Angle：建完 SW 自己把 D1 解成 0 并按当前姿态落位；
+        要给初始角必须事后写 D1@<mateName>（弧度）再重建。
+      · 限位由 SW 自己钳制：D1 写越界值会被夹回 [MinimumAngle, MaximumAngle]。
+      · 方向：MateAlignment（aligned=0 / anti=1 / closest=2）与 a/b 顺序一起
+        决定驱动角朝哪边张开；FlipDimension 即面板「翻转尺寸」。实测合页：
+        a=页板B 右视面、b=页板A 右视面、flip=true（等价 align=anti）、
+        min 0 / max 180 时，D1=0 → 180° 全开，D1=180 → 0° 闭合。
+    """
+    try:
+        from win32com.client import VARIANT
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("COM_ERROR：缺 win32com VARIANT（%s）" % exc)
+    sm = sw_com._value(doc, "SelectionManager")
+    objs = []
+    for i in (1, 2):
+        try:
+            o = sw_com._value(sm, "GetSelectedObject6", i, -1)
+        except Exception:  # noqa: BLE001
+            o = None
+        if o is None:
+            raise sw_com.SwError("SELECT_FAILED：取不到第 %d 个选中对象（两对象都要先选中）" % i)
+        objs.append(o)
+    try:
+        md = sw_com._value(doc, "CreateMateData", MATE_TYPES["angle"])
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("COM_ERROR：CreateMateData 失败（%s: %s）" % (type(exc).__name__, exc))
+    if md is None:
+        raise sw_com.SwError("COM_NULL：CreateMateData 返回空（当前文档可能不是装配体）")
+    clamped_angle = min(max(angle_deg, min_deg), max_deg) if angle_given else 0.0
+    try:
+        md.EntitiesToMate = VARIANT(
+            pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH,
+            [objs[0]._oleobj_, objs[1]._oleobj_])
+        md.MinimumAngle = math.radians(min_deg)
+        md.MaximumAngle = math.radians(max_deg)
+        md.Angle = math.radians(clamped_angle)
+        md.FlipDimension = bool(flip)
+        md.MateAlignment = int(align)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("COM_ERROR：设置限位角度配合参数失败（%s: %s）" % (type(exc).__name__, exc))
+    try:
+        mate_obj = sw_com._value(doc, "CreateMate", md)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("COM_ERROR：CreateMate 失败（%s: %s）" % (type(exc).__name__, exc))
+    if mate_obj is None or mate_obj is False:
+        raise sw_com.SwError(
+            "MATE_FAILED：limit_angle 配合没建成（选中 %d 个对象）。"
+            "常见原因：组件已固定/过约束、或两对象不是平面/基准面" % selected
+        )
+    mate_name = ""
+    try:
+        mate_name = str(sw_com._value(mate_obj, "Name") or "")
+    except Exception:  # noqa: BLE001
+        mate_name = ""
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+    _drop_face_cache()
+    sw_com.rebuild(doc)
+
+    driving = {
+        "param": ("D1@" + mate_name) if mate_name else "",
+        "requestedDeg": angle_deg if angle_given else None,
+        "angleDeg": None,
+        "clamped": False,
+    }
+    if angle_given and mate_name:
+        try:
+            p = sw_com._value(doc, "Parameter", "D1@" + mate_name)
+        except Exception:  # noqa: BLE001
+            p = None
+        if p is None:
+            raise sw_com.SwError(
+                "COM_NULL：建出了 %s 但取不到驱动尺寸 D1@%s" % (mate_name, mate_name)
+            )
+        try:
+            p.SystemValue = math.radians(clamped_angle)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("COM_ERROR：写驱动尺寸 D1@%s 失败（%s）" % (mate_name, exc))
+        sw_com.rebuild(doc)
+        try:
+            read_deg = round(math.degrees(float(sw_com._value(p, "SystemValue"))), 3)
+        except Exception:  # noqa: BLE001
+            read_deg = None
+        driving["angleDeg"] = read_deg
+        driving["clamped"] = abs(clamped_angle - angle_deg) > 1e-9
+
+    definition = {}
+    try:
+        d = sw_com._value(mate_obj, "GetDefinition")
+        if d is not None:
+            definition = {
+                "minimumAngleDeg": round(math.degrees(float(sw_com._value(d, "MinimumAngle"))), 3),
+                "maximumAngleDeg": round(math.degrees(float(sw_com._value(d, "MaximumAngle"))), 3),
+                "angleDeg": round(math.degrees(float(sw_com._value(d, "Angle"))), 3),
+                "flipDimension": bool(sw_com._value(d, "FlipDimension")),
+                "mateAlignment": sw_com._value(d, "MateAlignment"),
+            }
+    except Exception:  # noqa: BLE001
+        pass
+
+    after = {}
+    for side, (comp, _sel) in zip(("a", "b"), chosen):
+        after[side] = _comp_position(comp)
+    reported_angle = driving["angleDeg"] if driving["angleDeg"] is not None else (
+        clamped_angle if angle_given else 0.0)
+    return {
+        "action": "mate",
+        "assembly": sw_com.doc_title(doc),
+        "type": "limit_angle",
+        "align": align_key,
+        "flip": flip,
+        "distance_mm": 0.0,
+        "min_angle_deg": min_deg,
+        "max_angle_deg": max_deg,
+        "angle_deg": reported_angle,
+        "driving": driving,
+        "definition": definition,
+        "selection": refs,
+        "selectedCount": selected,
+        "mate": mate_name or "(未命名)",
+        "error": -1,
+        "errorName": "限位角度配合由 CreateMate 返回对象判定成功；SW 自动把驱动值夹在限位区间内",
+        "matesBefore": mates_before,
+        "matesAfter": _mate_count(doc),
+        "componentsAfterMm": after,
+        "attempts": ["CreateMateData(6)+CreateMate"],
         "snapshot": _snap(doc),
     }
 

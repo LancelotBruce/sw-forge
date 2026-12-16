@@ -107,6 +107,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 **其它**
 - 装配/BOM/日志：`assembly` `interference` `bom` `study`；`journal`（`run` `since` `tail` `only` / `source` `kind`）`journal_mark`；`dfm_review` `dfm_profiles`
+  - `assembly action=mate`：对象 `{component,plane|face}`；`type` 含 `angle` 与 **`limit_angle`**（限位角度，需 `min_angle_deg`/`max_angle_deg`，可选 `angle_deg` 写 `D1@<mate>`，`flip`=翻转尺寸；合页配方：`a=页板B/right, b=页板A/right, 0..180, flip:true`）
 - 曲面 6：`surf_revolve` `surf_sweep` `surf_loft` `surf_fill` `surf_stitch` `surf_thicken`
 - 网格 4：`mesh_import` `mesh_info` `mesh_compare` `mesh_to_surface`（封存不可用）
 - 参数 5：`param_list` `param_set` `param_config` `param_equation` `param_check`

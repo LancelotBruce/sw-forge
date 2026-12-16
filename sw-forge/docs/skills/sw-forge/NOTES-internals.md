@@ -2,6 +2,12 @@
 
 > 下面是搬出前的 SKILL.md 原文（592 行）。操作口径以 SKILL.md 为准，这里是内幕细节（COM API 参数个数、dispid、实测数字、设计取舍）。
 
+> **2026-12-17 追加：限位角度配合（MateLimitPlanarAngleDim）内幕**
+> - 类型：`assembly {action:"mate", type:"limit_angle", min_angle_deg, max_angle_deg, angle_deg?, flip?, align?}`；合页实参 `a=页板B/right, b=页板A/right, min 0, max 180, flip:true`（等价 align=anti）→ `D1@LimitAngle` 0° 全开 180° 闭合（页板 B 自 −180° 转回 0°），越界值被 SW 静默夹在 [min,max]。
+> - 路线：`AddMate5` 建不出限位；必须 `doc.CreateMateData(6)` → `md.EntitiesToMate = VARIANT(pythoncom.VT_ARRAY|pythoncom.VT_DISPATCH, [obj1._oleobj_, obj2._oleobj_])`（Python list/tuple 静默无效，CreateMate 得到空/失败）→ `md.MinimumAngle/MaximumAngle/Angle`（弧度）/`FlipDimension`/`MateAlignment`（closest=2/aligned=0/anti=1）→ `doc.CreateMate(md)` 返回 mate，类型 `MateLimitPlanarAngleDim`，Interface `IAngleMateFeatureData`。
+> - 选中对象取 `SelectionManager.GetSelectedObject6(1/-1, 2/-1)`；`CreateMate` 忽略传入的 `md.Angle`（建完 D1 解成 0），要初始角必须事后写 `doc.Parameter("D1@"+mate.Name).SystemValue=弧度` 再 `ForceRebuild3/rebuild`；驱动尺寸只有 D1，没有 D2–D4。`GetDefinition()` 可回读 `MinimumAngle/MaximumAngle/Angle/FlipDimension/MateAlignment`（用于验证）。
+> - 测试后别忘 `ClearSelection2(True)` 与 `_drop_face_cache()`；批量删 mate 的 `EditDelete` 实测有时返回 True 但不生效，改配合清单优先重开文档/先备份。
+
 ---
 
 ---

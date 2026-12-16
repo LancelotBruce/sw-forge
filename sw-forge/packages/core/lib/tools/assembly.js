@@ -3,7 +3,7 @@
  *
  * sw_forge_assembly 的 action：
  *   list / insert / fix / float —— 组件账
- *   mate —— 装配配合（2026-12-10 落地基准面；2026-12-11 补实体面）
+ *   mate —— 装配配合（2026-12-10 落地基准面；2026-12-11 补实体面；2026-12-17 补限位角度）
  *
  * mate 的两个对象可各写 plane（组件内基准面：前视/上视/右视）或 face
  * （实体面：按 kind/radiusMm/horizontal/pick 这些几何谓词筛）。同轴心配圆柱面，
@@ -46,8 +46,8 @@ export function makeAssemblyTools({ call }) {
         top: { type: 'boolean', description: '只看顶层组件，默认 true' },
         mate_type: {
           type: 'string',
-          enum: ['coincident', 'concentric', 'perpendicular', 'parallel', 'tangent', 'distance', 'angle', 'lock', 'symmetric'],
-          description: 'mate 时的配合类型，默认 coincident（重合）',
+          enum: ['coincident', 'concentric', 'perpendicular', 'parallel', 'tangent', 'distance', 'angle', 'limit_angle', 'lock', 'symmetric'],
+          description: 'mate 时的配合类型，默认 coincident（重合）；limit_angle=限位角度配合（需 min_angle_deg/max_angle_deg，a/b 顺序与 flip 决定角度从哪侧张开）',
         },
         a: {
           type: 'object',
@@ -119,8 +119,10 @@ export function makeAssemblyTools({ call }) {
           required: ['component'],
         },
         distance_mm: { type: 'number', description: 'mate_type=distance 时的间距（mm）' },
-        angle_deg: { type: 'number', description: 'mate_type=angle 时的夹角（度）' },
-        flip: { type: 'boolean', description: '翻转配合方向（等 alignment 取 anti）' },
+        angle_deg: { type: 'number', description: 'mate_type=angle 时的夹角（度）；mate_type=limit_angle 时可给初始驱动角（度），越界会被钳在限位区间内' },
+        min_angle_deg: { type: 'number', description: 'mate_type=limit_angle 时下限（度），必填（如 0）' },
+        max_angle_deg: { type: 'number', description: 'mate_type=limit_angle 时上限（度），必填（如 180）' },
+        flip: { type: 'boolean', description: '翻转配合方向（等 alignment 取 anti）；limit_angle 下即面板「翻转尺寸」FlipDimension' },
         align: {
           type: 'string',
           enum: ['closest', 'aligned', 'anti'],
@@ -168,7 +170,13 @@ export function makeAssemblyTools({ call }) {
             `选中 ${d.selectedCount} 个对象：${(d.selection ?? []).join(' × ') || '无'}`,
           ]
           if (d.distance_mm) lines.push(`间距 ${round(d.distance_mm)} mm`)
-          if (d.angle_deg) lines.push(`夹角 ${round(d.angle_deg)} °`)
+          if (d.type === 'limit_angle') {
+            lines.push(`限位角度 ${round(d.min_angle_deg)}° ~ ${round(d.max_angle_deg)}°（驱动尺寸 ${d.driving?.param || 'D1@' + d.mate}）`)
+            if (d.driving?.angleDeg != null) {
+              lines.push(`当前驱动角 ${round(d.driving.angleDeg)}°` +
+                (d.driving.clamped ? `（请求 ${round(d.driving.requestedDeg)}°，被限位钳制）` : ''))
+            }
+          } else if (d.angle_deg) lines.push(`夹角 ${round(d.angle_deg)} °`)
           lines.push(`配合后位置：a=${fmt(pos.a)}；b=${fmt(pos.b)} mm`)
           if (d.matesBefore != null || d.matesAfter != null) {
             lines.push(`配合数 ${d.matesBefore ?? '?'} → ${d.matesAfter ?? '?'}`)

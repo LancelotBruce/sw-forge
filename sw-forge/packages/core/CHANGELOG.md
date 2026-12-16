@@ -1,5 +1,15 @@
 # 版本记录
 
+## [未发布] 2026-12-17（装配配合补 `limit_angle` 限位角度配合）
+
+背景：合页（#9）装配需要 0–180° 开合限位。用户在 `合页.SLDASM` 手工建了 `LimitAngle1` 当样板；实测限位配合不能走 `AddMate5`，要走 `IAngleMateFeatureData`：
+
+- `ops_assembly._mate` 新增 `mate_type=limit_angle`（别名 `limitangle` / `angle_limit`），必填 `min_angle_deg` / `max_angle_deg`（>`max>min` 校验），可选 `angle_deg` 初始驱动角（越界自动钳到区间内并回 `driving.clamped`），`flip` 即 `FlipDimension`（未显式给 align 时沿用旧约定取 anti），`align` 映射 `MateAlignment`。
+- 新增 `_create_limit_angle_mate`：`doc.CreateMateData(6)` → `VARIANT(VT_ARRAY|VT_DISPATCH,[o1._oleobj_,o2._oleobj_])` 塞 `EntitiesToMate`（Python list/tuple 会被静默吞空）→ 写 `MinimumAngle/MaximumAngle/Angle/FlipDimension/MateAlignment` → `doc.CreateMate(md)`（返回 `MateLimitPlanarAngleDim`）→ 重建 → 可选写 `Parameter("D1@"+mateName).SystemValue`（弧度）再重建。回包新增 `driving{param,requestedDeg,angleDeg,clamped}` 与 `definition{minimumAngleDeg,maximumAngleDeg,angleDeg,flipDimension,mateAlignment}`。
+- 实测（合页副本）：`a=合页-页板B-1/right`、`b=合页-页板A-1/right`、`min 0/max 180/angle_deg 90/flip:true` → 建成 `LimitAngle2`，回读 definition 全一致、`D1@LimitAngle2=90°`；原型实拨 0/45/90/135/180° 对应页板 B −180/−135/−90/−45/0°，越界（200°/−30°）静默夹到 180°。
+- `lib/tools/assembly.js`：`mate_type` enum 加 `limit_angle`，新增 `min_angle_deg`/`max_angle_deg` 参数，输出追加“限位角度 x°~y°（驱动尺寸 D1@…）/当前驱动角…”
+- 文档：TOOLS.md、`SKILL.md`（仓库与装机两份同步）、`docs/skills/sw-forge/NOTES-internals.md` 追加内幕。
+
 ## [未发布] 2026-12-17（试验预算闸 dev_gate：dev_new 进门就过闸，遏制测试件无休止浪费）
 
 背景（用户点名）：8 字形莫比乌斯环调参一晚，`dev_new` 连开 **26** 个测试件（twist 86/88/90/92 各一件、B2 86~94 各一件、LIFT 0/0.9/2.0 又各一件、再加 A1/A2/B1only/半A/半B 探针…），SW 里堆到 27 个文档、`work\tests` 留下 27 个文件。原来的文档预算守卫（`forge_server.run_op`）**只拦 `new/open/mesh_import`，`dev_new` 完全绕过它**；而且它数的是「此刻开着的文档数」，「建一件→测完关掉→再建一件」的循环永远不触发。
