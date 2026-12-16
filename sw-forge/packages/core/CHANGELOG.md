@@ -1,5 +1,21 @@
 # 版本记录
 
+## [未发布] 2026-12-17（试验预算闸 dev_gate：dev_new 进门就过闸，遏制测试件无休止浪费）
+
+背景（用户点名）：8 字形莫比乌斯环调参一晚，`dev_new` 连开 **26** 个测试件（twist 86/88/90/92 各一件、B2 86~94 各一件、LIFT 0/0.9/2.0 又各一件、再加 A1/A2/B1only/半A/半B 探针…），SW 里堆到 27 个文档、`work\tests` 留下 27 个文件。原来的文档预算守卫（`forge_server.run_op`）**只拦 `new/open/mesh_import`，`dev_new` 完全绕过它**；而且它数的是「此刻开着的文档数」，「建一件→测完关掉→再建一件」的循环永远不触发。
+
+- **`ops_dev.dev_new` 接入试验预算闸**（账本 `work\tests\_ledger.json`，同一目录固定文件）：
+  1. `purpose` 必填（一句话：这一件验什么，≤160 字），缺了 `BAD_REQUEST`；
+  2. 窗口预算：每窗口默认最多新建 **4** 件（`SW_FORGE_TEST_BUDGET`），超了 `TEST_BUDGET`，回包列本窗口已建清单（stem + purpose）+ 三条出路（同件退特征改参数复验 / 先量数值再定参数 / `dev_gate reset` 或 `force`）；
+  3. `force:true` 越过预算必须附 `why`（`TEST_FORCE_WHY`），每窗口最多 **2** 次（`SW_FORGE_TEST_FORCE`），超了 `TEST_FORCE_CAP`；
+  4. 还开着的测试件 ≥ **4**（`SW_FORGE_TEST_OPEN_LIMIT`）→ `TEST_OPEN_PILE`；tests 目录遗留 `测试_*.SLDPRT` ≥ **12**（`SW_FORGE_TEST_PILE`）→ `TEST_PILE`；
+  5. 窗口 30 分钟无动作自动开新窗（`SW_FORGE_TEST_IDLE_MIN`）；回包带 `gate:{window,used,budget,remain,forceLeft}`。
+- **新增 op `dev_gate`**（JS 工具 `sw_forge_dev_gate`）：`{}` 看现状（allowNext / blockers / windowParts / openTests / diskCount）；`{reset:true, note:"…"}` 手动开新窗（note 必填）。
+- **`dev_close` 补 `stale:true`**：不配 doc，一次删掉 tests 目录里当前没开着的全部 `测试_*.SLDPRT`（只删测试目录）；关/删成功后回写账本条目的 `closed/deleted`。
+- `dev_list` 增加 `gate:{used,budget,remain}`。
+- `lib/tools/dev.js`：`sw_forge_dev_new` 参数补 `name/purpose/index/force/why`，`sw_forge_dev_close` 补 `delete/stale`，新增 `sw_forge_dev_gate`。
+- 实机验证（桥 reload 后）：`dev_gate {}` 看窗口 → `dev_new` 不带 purpose 被 `BAD_REQUEST` 拦 → 带 purpose 建 1 件记账成功 → `dev_close delete:true` 删文件并回写账本 → `dev_gate` 显示 used=1/4、remain=3。
+
 ## [未发布] 2026-12-16（建件即命名 + 关件必须点名：一次误关 3 个文档换来的两条闸）
 
 背景（当天实撞）：收尾想关一个测试草稿，写成 `close {"title":"零件6","save":false,"force":true}`。`close` 的正名是 `doc`，`title` 被**静默忽略** → 落到"没点名"分支 → 按"关掉本桥建的全部"执行；再叠 `save:false` 就成了丢改动全关。日志：

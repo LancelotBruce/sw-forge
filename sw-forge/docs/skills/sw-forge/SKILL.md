@@ -242,9 +242,18 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 | op | JS 工具 | 干什么 |
 |---|---|---|
-| `dev_new` | `sw_forge_dev_new` | **建件即命名**：`{name:"圆周阵列"}` → `work\tests\测试_圆周阵列_01.SLDPRT`（编号自动往下排，`index` 可指定）。不给 `name` 直接报错，不再产「零件N」 |
-| `dev_list` | `sw_forge_dev_list` | 看现状：测试件有哪些（标题/路径/脏）、草稿账本还挂着什么、有没有没名字的空壳 |
-| `dev_close` | `sw_forge_dev_close` | 关指定测试件（`doc`，标题或路径都认）；`delete:true` 连文件一起删——**只删 `work\tests` 里的**，别处一律 `NOT_TEST`；`all:true` 才清草稿账本 |
+| `dev_new` | `sw_forge_dev_new` | **建件即命名**：`{name:"圆周阵列", purpose:"这一件验什么"}` → `work\tests\测试_圆周阵列_01.SLDPRT`（编号自动往下排，`index` 可指定）。不给 `name` 或 `purpose` 直接报错。**受试验预算闸约束**（见下） |
+| `dev_list` | `sw_forge_dev_list` | 看现状：测试件有哪些（标题/路径/脏）、草稿账本还挂着什么、有没有没名字的空壳、本窗口预算余量 |
+| `dev_close` | `sw_forge_dev_close` | 关指定测试件（`doc`，标题或路径都认）；`delete:true` 连文件一起删——**只删 `work\tests` 里的**，别处一律 `NOT_TEST`；`stale:true`（不配 doc）一次删掉 tests 目录里当前没开着的全部 `测试_*.SLDPRT`；`all:true` 才清草稿账本 |
+| `dev_gate` | `sw_forge_dev_gate` | **试验预算闸**：看本窗口已建几个 / 还剩几个 / 卡在哪（`allowNext`、`blockers`）；`reset:true` + `note` 手动开新窗口 |
+
+**试验预算闸（2026-12-17 定，dev_new 必过）**：原先的文档预算守卫只拦 `new/open`，`dev_new` 全绕过；而且它数「当前开着的文档数」——「建一件→测完关掉→再建一件」的循环永远不触发（实撞：8 字形莫比乌斯环调参一晚 dev_new 连开 26 件）。现在 `dev_new` 进门就过闸：
+- `purpose` 必填（一句话说清这一件验什么，≤160 字），不写清直接 `BAD_REQUEST`；
+- 每窗口默认最多新建 **4** 件（`SW_FORGE_TEST_BUDGET`），超了回 `TEST_BUDGET` 并列出本窗口已建清单 + 三条出路：同一件退特征/改参数复验、先量数值再定参数、实在要新窗就 `dev_gate {reset:true, note:"新窗口要验什么"}`；
+- `force:true` 可越过预算但必须附 `why`，每窗口最多 force **2** 次（`SW_FORGE_TEST_FORCE`），超了 `TEST_FORCE_CAP`；
+- 还开着的测试件 ≥ **4** 个 → `TEST_OPEN_PILE`（先 `dev_close {doc:…, delete:true}`）；tests 目录遗留文件 ≥ **12** 个 → `TEST_PILE`（先 `dev_close {stale:true}`）；
+- 窗口 30 分钟无动作自动开新窗（`SW_FORGE_TEST_IDLE_MIN`）；账本 `work\tests\_ledger.json`。
+- 调参扫值时优先：**先量后算 → 同一件里改 → 增开新件才过闸记账**；扫值第一件定下来后，第二件起基本都会被 `TEST_BUDGET` 拦，被拦时按回包提示走 reset（带 note 说清这一窗要扫什么）。
 
 - 直接写 Python 探针脚本时走同一份账本的上下文管理器：
 ```python
