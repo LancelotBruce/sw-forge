@@ -1,5 +1,15 @@
 # 版本记录
 
+## [未发布] 2026-12-16（R1：`inspect` 拓扑自检缓存 + 面数闸门 + 进度）
+
+背景：o1 生产日志里 `inspect` 56 次占总耗时 45%（中位 11.9 s、p90 181.8 s、最大 517.6 s，2 次 `CHILD_DEAD`），
+根因是每次 `inspect` 都逐面/环/边/顶点走 COM 跑 `geometry_diag`，同样的几何在"每建一步就 inspect"的循环里反复算。
+
+- `sw_com.geometry_diag`：新增 `force` / `cache_key` / `volume_mm3` / `features` 参数；签名缓存 `_DIAG_CACHE`（上限 12 条，签名=标题|路径|落盘 mtime/size|特征树|体积）；非 force 且面数 > `DIAG_AUTO_FACE_LIMIT`(150) 直接返回 `{ok:false, skipped:true, face_count, reason, hint:"diag=true"}`；逐面循环每 ~2 秒向 stderr 打 `inspect diag: 面 i/N`（桥计为进展信号）。
+- `ops_doc.inspect`：先取 `features` 再跑 diag，把 volume/features 传进缓存签名；新增 `diag` 参数（`"auto"` 默认 / `"on"`/`true` 强制 / `"off"`/`false` 跳过）；`diag=false` 时回 `{ok:false, skipped:true, reason:"diag=false"}`。`view` 调 diag 时同样传体积。
+- `lib/tools/inspect.js`：`sw_forge_mass_properties` 新增 `diag`(auto/on/off)，`timeoutMs` 60 s → 300 s，输出加"已跳过/缓存命中"提示。
+- 实机（百岁山瓶v2，223 面）：auto 跳过、仅剩快照 ~5–20 s；`diag:true` 强制 139.5 s 完成；同参二调命中缓存 `cached:true`，5.1 s。（进度行按 2 s 刷 stderr，桥 `_pump_stderr → _sig` 计为进展信号。）
+
 ## [未发布] 2026-12-16（草稿文档守卫：探针临时零件不再留垃圾）
 
 背景：写 HoleWizard5 探针时反复 `NewDocument` 建板、跑完不关，SW 里堆了 16 个「零件N」未保存文档，被用户点名。

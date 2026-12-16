@@ -95,7 +95,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `open` | 打开已有文件 | `path` `lightweight` |
 | `close` | 先存再关，回收内存 | `doc` `all` `save` `force` `untitled` |
 | `build` | 草图+拉伸+切除，一次调用多步 | `steps` `atomic` |
-| `inspect` | 质量属性、包围盒、特征树 | `features` |
+| `inspect` | 质量属性、包围盒、特征树、拓扑自检（默认 auto：面数≤150 或命中缓存才跑） | `features` `diag`(auto/on/off) |
 | `save` | 原地存；给路径就另存 | `path` `overwrite` |
 | `export` | STL / STEP / PDF | `path` `overwrite` |
 | `view` | 四标准视角拼成一张 PNG/JPG 看板（**带剖切**，剖面靠 `section` 设） | `views` `path` `width` `quality` `annotate` `title` `cols` |
@@ -422,6 +422,12 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
   `data.result`。**受理包本身也带 `ok:true`**，所以任何封装都要**先判 `pending`、再判 `ok`**
   —— `work/swj.py` 2026-12-16 前就是顺序写反，长 op 读数恒为空，被误记成"`inspect` 回空包 / 体积 0"。
   手工 curl 同理：见到 `pending:true` 就转 `/job`，别把空 `data` 当"模型崩了"。
+- **`inspect` 的拓扑自检（`diag`，2026-12-16 R1 优化）**：之前每次 `inspect` 都逐面走 COM 算
+  `geometry_diag`，一次 20 s–130 s，千面件能把桥拖到 CHILD_DEAD。现在：
+  - `diag:"auto"`（默认）：面数 ≤150 才跑；超过上限直接回 `geometry_diag:{ok:false,skipped:true,face_count,reason,hint:"diag=true"}`，**不是失败**，其余字段照常返回。
+  - `diag:"on"` 强制跑（复杂件几十秒到几分钟，期间 stderr 每 ~2 秒刷 `inspect diag: 面 i/N`，桥把它计为进展信号）；`diag:"off"` 跳过。
+  - 结果按「标题+路径+落盘 mtime/size+特征树+体积」签名缓存在子进程内（最多 12 条），同件二调直接命中，回包带 `cached:true`。实测百岁山瓶v2（223 面）：不跑 5–20 s（快照本身），强制 139.5 s，二调命中缓存 5.1 s。
+  - JS 工具 `sw_forge_mass_properties` 的 `diag` 取 `auto|on|off`，超时已放宽到 300 s。
 
 ## 扭转三件事 + 镜像预检 + 装饰螺纹线 + 阵列诊断 + 扫掠选择 mark（0.2.1/0.2.2，2026-12-16 滚花螺母实机）
 

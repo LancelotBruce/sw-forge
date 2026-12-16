@@ -1716,14 +1716,67 @@ def _cluster_axes(axes, tol_mm):
     return out
 
 
-def geometry_diag(doc) -> dict[str, Any]:
+# ---- 拓扑自检缓存与面数闸门（2026-12-16，R1）----
+# o1-live 生产记录：inspect 56 次占总耗时 3477 s（45%），p90 181.8 s、最大 517.6 s，
+# 2 次 CHILD_DEAD（328 s / 517 s）。根因是 geometry_diag 对每个面/环/边/顶点逐次
+# 走 COM；而"每建一步就 inspect 一次"是常态，同样的几何反复算了 N 遍。
+# 这里按「标题 + 路径 + 落盘 mtime/size + 特征树 + 体积」做签名缓存，模型一变签名
+# 就变；面数超过上限的复杂件默认跳过（要诊断时显式 force），不再把调用方拖死。
+_DIAG_CACHE: dict = {}
+_DIAG_CACHE_MAX = 12
+DIAG_AUTO_FACE_LIMIT = 150
+
+
+def _diag_cache_key(doc, volume_mm3=None, features=None) -> str:
+    """拓扑自检的缓存签名。任何一项取不到就留空——宁可少命中也不串结果。"""
+    title = doc_title(doc) or ""
+    path = doc_path(doc) or ""
+    parts = [title, path]
+    if path and os.path.isfile(path):
+        try:
+            st = os.stat(path)
+            parts += [str(st.st_mtime_ns), str(st.st_size)]
+        except Exception:  # noqa: BLE001
+            pass
+    if features is None:
+        try:
+            features = list_features(doc)
+        except Exception:  # noqa: BLE001
+            features = None
+    if isinstance(features, list):
+        parts.append(",".join(str(f.get("name") if isinstance(f, dict) else f) for f in features))
+    else:
+        parts.append("?")
+    if volume_mm3 is None:
+        try:
+            volume_mm3 = mass_properties(doc).get("volume_mm3")
+        except Exception:  # noqa: BLE001
+            volume_mm3 = None
+    parts.append("" if volume_mm3 is None else "%.3f" % float(volume_mm3))
+    return "|".join(parts)
+
+
+def geometry_diag(doc, force: bool = False, cache_key: str = None,
+                  volume_mm3=None, features=None,
+                  auto_face_limit: int = DIAG_AUTO_FACE_LIMIT) -> dict[str, Any]:
     """零件拓扑与回转体倾向诊断。
 
     只做只读遍历，任何单项失败都跳过/降级，整体不抛（调用方也包了 try）。
     非零件文档返回 skipped。单位统一 mm / mm²。
+
+    force=False 且面数 > auto_face_limit 时直接返回 skipped（带 hint），
+    不进去逐面走 COM；force=True 强制跑并写缓存。
     """
     if _doc_type(doc) != SW_DOC_PART:
         return {"ok": False, "skipped": True, "reason": "仅零件文档可做拓扑诊断"}
+
+    key = cache_key if cache_key is not None else _diag_cache_key(
+        doc, volume_mm3=volume_mm3, features=features)
+    cached = _DIAG_CACHE.get(key)
+    if cached is not None:
+        out = dict(cached)
+        out["cached"] = True
+        return out
 
     bodies = []
     for body_type, visible in ((0, False), (1, False)):
@@ -1734,6 +1787,25 @@ def geometry_diag(doc) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             continue
 
+    # 先把每个实体的面数组取出来（每个实体一次 COM 调用），据此决定要不要跑。
+    per_body = []
+    for body in bodies:
+        try:
+            per_body.append((body, list(_value(body, "GetFaces") or [])))
+        except Exception:  # noqa: BLE001
+            continue
+    face_probe = sum(len(faces) for _, faces in per_body)
+    if not force and face_probe > auto_face_limit:
+        return {
+            "ok": False,
+            "skipped": True,
+            "face_count": face_probe,
+            "reason": "面数 %d 超过自动上限 %d：拓扑自检默认跳过（复杂件上要几十秒到几分钟）。"
+                      "确实需要时传 diag=true（op 侧 force=true）；算过一次会缓存，下次同件秒回。"
+                      % (face_probe, auto_face_limit),
+            "hint": "diag=true",
+        }
+
     kinds = ("plane", "cylinder", "cone", "sphere", "torus", "freeform")
     counts = {k: 0 for k in kinds}
     areas = {k: 0.0 for k in kinds}
@@ -1743,11 +1815,9 @@ def geometry_diag(doc) -> dict[str, Any]:
     plane_inner_loops = 0
     face_total = edge_total = vertex_total = 0
 
-    for body in bodies:
-        try:
-            faces = list(_value(body, "GetFaces") or [])
-        except Exception:  # noqa: BLE001
-            continue
+    done_faces = 0
+    last_log = 0.0
+    for body, faces in per_body:
         try:
             edge_total += len(list(_value(body, "GetEdges") or []))
         except Exception:  # noqa: BLE001
@@ -1758,6 +1828,15 @@ def geometry_diag(doc) -> dict[str, Any]:
             pass
 
         for face in faces:
+            done_faces += 1
+            now = time.time()
+            if done_faces == 1 or now - last_log >= 2.0:
+                last_log = now
+                try:
+                    print("inspect diag: 面 %d/%d" % (done_faces, face_probe),
+                          file=sys.stderr, flush=True)
+                except Exception:  # noqa: BLE001
+                    pass
             face_total += 1
             area_mm2 = 0.0
             try:
@@ -1900,7 +1979,7 @@ def geometry_diag(doc) -> dict[str, Any]:
         summary.append("存在多轴柱/锥或较高自由曲面占比，可能是弯曲/扫掠/放样件（信息项，非错误）")
     summary.extend(warnings)
 
-    return {
+    result = {
         "ok": True,
         "body_count": len(bodies),
         "face_count": face_total,
@@ -1924,6 +2003,14 @@ def geometry_diag(doc) -> dict[str, Any]:
         "warnings": warnings,
         "summary": summary,
     }
+    # 写缓存（简单 FIFO，最多 _DIAG_CACHE_MAX 条）
+    try:
+        _DIAG_CACHE[key] = result
+        while len(_DIAG_CACHE) > _DIAG_CACHE_MAX:
+            _DIAG_CACHE.pop(next(iter(_DIAG_CACHE)))
+    except Exception:  # noqa: BLE001
+        pass
+    return result
 
 
 def _template_guess(kind: str) -> str:

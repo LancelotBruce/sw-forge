@@ -438,19 +438,36 @@ def inspect(args):
     except Exception as exc:  # noqa: BLE001
         log("geometry_snapshot 失败: %s" % exc)
         data["geometryError"] = str(exc)
-    # 拓扑/回转体自检：无视觉通道的模型也能拿到"是不是轴对称回转体"的文本线索。
-    # 仅零件；失败不影响体积/特征树回包。
-    if doc_type == sw_com.SW_DOC_PART:
-        try:
-            data["geometry_diag"] = sw_com.geometry_diag(doc)
-        except Exception as exc:  # noqa: BLE001
-            log("geometry_diag 失败: %s" % exc)
-            data["geometryDiagError"] = str(exc)
     if args.get("features", True):
         try:
             data["features"] = sw_com.list_features(doc)
         except Exception as exc:  # noqa: BLE001
             data["featuresError"] = str(exc)
+    # 拓扑/回转体自检（R1，2026-12-16）：由最耗时的逐面遍历改为
+    #   diag: "auto"(默认) 面数 ≤ 150 或命中缓存才跑；true/1/on 强制；false/0/off 跳过。
+    # geometry_diag 自己还按「标题+路径+落盘指纹+特征树+体积」缓存结果。
+    diag_arg = args.get("diag", "auto")
+    diag_on = False
+    diag_off = False
+    if isinstance(diag_arg, bool):
+        diag_on, diag_off = diag_arg, not diag_arg
+    else:
+        s = str(diag_arg or "auto").strip().lower()
+        diag_on = s in ("1", "true", "yes", "on", "force")
+        diag_off = s in ("0", "false", "no", "off", "none", "skip")
+    if doc_type == sw_com.SW_DOC_PART and not diag_off:
+        try:
+            data["geometry_diag"] = sw_com.geometry_diag(
+                doc,
+                force=diag_on,
+                volume_mm3=data.get("volume_mm3"),
+                features=data.get("features"),
+            )
+        except Exception as exc:  # noqa: BLE001
+            log("geometry_diag 失败: %s" % exc)
+            data["geometryDiagError"] = str(exc)
+    elif diag_off:
+        data["geometry_diag"] = {"ok": False, "skipped": True, "reason": "diag=false（调用方跳过拓扑自检）"}
     return data
 
 
@@ -608,7 +625,8 @@ def view(args):
             log("view 还原参考几何失败: %s" % exc)    # 看板之外再附一份拓扑自检：图可能送不进无视觉模型的对话，文本结论必须在。
     try:
         if sw_com._doc_type(doc) == sw_com.SW_DOC_PART:
-            result["geometry_diag"] = sw_com.geometry_diag(doc)
+            result["geometry_diag"] = sw_com.geometry_diag(
+                doc, volume_mm3=facts.get("volume_mm3") if isinstance(facts, dict) else None)
     except Exception as exc:  # noqa: BLE001
         log("view geometry_diag 失败: %s" % exc)
         result["geometryDiagError"] = str(exc)

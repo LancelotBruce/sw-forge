@@ -13,17 +13,24 @@ import { textOnly, withImage, failure, verifyBlock } from './common.js'
 export function makeInspectTool({ call }) {
   return defineTool({
     name: 'sw_forge_mass_properties',
-    description: '读文档的体积、质量、包围盒和特征清单。',
+    description:
+      '读文档的体积、质量、包围盒和特征清单；可选拓扑/回转体自检（默认 auto：面数 ≤150 或命中缓存才跑，结果按模型签名缓存）。',
     parameters: {
       type: 'object',
       properties: {
         features: { type: 'boolean', description: '是否列特征树，默认 true。' },
+        diag: {
+          type: 'string',
+          enum: ['auto', 'on', 'off'],
+          description:
+            '拓扑自检 diag：auto（默认，面数≤150 或已有缓存时跑）、on（强制跑，复杂件可能要几十秒到几分钟，期间会刷进度）、off（跳过）。',
+        },
         doc: { type: 'string', description: '目标文档。省略时用当前活动文档。' },
       },
       additionalProperties: false,
     },
     output: textOnly,
-    timeoutMs: 60_000,
+    timeoutMs: 300_000,
     async execute(args, exec) {
       try {
         const d = await call('inspect', args, exec)
@@ -44,6 +51,9 @@ export function makeInspectTool({ call }) {
         // 拓扑/回转体自检：无视觉模型时，靠这几行判断"是不是弯钩/有没有被做成回转体"。
         if (d.geometry_diag?.ok && Array.isArray(d.geometry_diag.summary)) {
           lines.push(...d.geometry_diag.summary)
+          if (d.geometry_diag.cached) lines.push('（拓扑自检：缓存命中）')
+        } else if (d.geometry_diag?.skipped) {
+          lines.push(`拓扑自检已跳过：${d.geometry_diag.reason ?? 'skipped'}`)
         }
         if (Array.isArray(d.features) && d.features.length) {
           lines.push(`特征（${d.features.length}）：${d.features.map((f) => f.name ?? f).join(', ')}`)
