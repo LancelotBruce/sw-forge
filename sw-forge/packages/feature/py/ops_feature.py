@@ -23,6 +23,7 @@
 
 import math
 import os
+import time
 
 import sw_com
 from sw_forge_runtime import _sw, _target_doc, _need, _abs_path, log
@@ -777,6 +778,25 @@ def feat_draft(args):
 
 # ------------------------------------------------------------ 操作：阵列
 
+def _circular_pattern_hint(doc, count):
+    """圆周阵列返回空时的人话诊断（2026-12-16 加）：算外径/周长/每份弧长，指向"自相交"。"""
+    base = ("常见原因：圆周阵列自相交——单份切除沿圆周方向的宽度 > 周长/count。"
+            "实测（滚花螺母 Ø30 排 60 份）：V 沟口宽 1.30 能成、口宽 2.26 返回空（45/55 份能成）。"
+            "→ 减小 count，或缩窄截面（如 V 沟口宽）后再试。")
+    try:
+        box = sw_com.part_box_mm(doc)
+        if box and count > 0:
+            a, b = sorted(box["size_mm"])[:2]  # 两个较小跨度里较大的那个 ≈ 外径
+            d = max(a, b)
+            if d > 0:
+                circ = math.pi * d
+                return ("当前外接圆约 Ø%.1f mm → 周长约 %.1f mm，%d 份每份弧长约 %.2f mm。%s"
+                        % (d, circ, count, circ / count, base))
+    except Exception as exc:  # noqa: BLE001
+        log("圆周阵列诊断计算失败：%s" % exc)
+    return base
+
+
 def feat_pattern(args):
     """线性或圆周阵列。args:
     kind: "linear" | "circular"
@@ -787,6 +807,7 @@ def feat_pattern(args):
     geometry_pattern: 布尔
     axis: 圆周轴名（留空用 Z 轴）
     axis: 线性方向轴 "x"/"y"/"z" 或三分量向量（2026-12-14 起不再写死 X）；圆周时是参考轴名
+    attempts: 圆周阵列失败自动重试次数（默认 3，夹在 1..5）；每次都用干净选择集重来
     direction_name: 线性方向辅助草图名（需先建）
     feature: 可选，种子特征名；给了就先按名字选中它（否则用当前选择集）
     """
@@ -948,37 +969,101 @@ def feat_pattern(args):
         if not axis_name:
             raise sw_com.SwError("PATTERN_FAILED：找不到/建不出参考轴，请用 axis 传轴名")
 
-        _clear_selection(doc)
-        for idx, one in enumerate(seeds):
-            # 第 1 个不追加、其余 append；mark 一律 4（母特征槽位）
-            if not bool(one.Select2(idx > 0, 4)):
-                raise sw_com.SwError(
-                    "SELECT_FAILED：选不中母特征 %s" % (seed_name if idx == 0 and seed_name
-                                                   else str(sw_com._value(one, "Name"))))
-        axis_sel = False
-        try:
-            axis_sel = bool(doc.Extension.SelectByID2(
-                axis_name, "AXIS", 0, 0, 0, True, 1, _null_dispatch(), 0))  # mark=1, append
-        except Exception:  # noqa: BLE001
-            axis_feat = _find_feature(doc, axis_name)
-            if axis_feat is not None:
-                axis_sel = bool(axis_feat.Select2(False, 1))
-        if not axis_sel:
-            raise sw_com.SwError("PATTERN_FAILED：选不中参考轴 %s" % axis_name)
+        # 2026-12-16（按流水失败率改）：同一组参数"这轮空、下一轮成"在流水里很密——
+        # 01:04 与 01:09 两次 count=60 完全同参，一次空一次成；01:11 又空 814 ms。
+        # 根因是失败时原本直接 raise、**没清选择集**，下一次带着半套选择进来更容易再空。
+        # 现在改成"每次都从干净选择集重来"，失败自动重试 attempts 次（默认 3，
+        # args.attempts 可改，夹在 1..5），并把每次耗时写进回包：
+        #   秒回（合计 < 6 s）多半是状态/选择集问题；
+        #   每次都算几秒才空，更像几何自相交（该减 count / 缩窄截面）。
+        def _sel_seeds_and_axis():
+            """选母特征(mark=4) + 参考轴(mark=1, append)。返回 (ok, 失败原因)。"""
+            _clear_selection(doc)
+            for idx, one in enumerate(seeds):
+                # 第 1 个不追加、其余 append；mark 一律 4（母特征槽位）
+                if not bool(one.Select2(idx > 0, 4)):
+                    return False, ("SELECT_FAILED：选不中母特征 %s"
+                                   % (seed_name if idx == 0 and seed_name
+                                      else str(sw_com._value(one, "Name"))))
+            try:
+                axis_ok = bool(doc.Extension.SelectByID2(
+                    axis_name, "AXIS", 0, 0, 0, True, 1, _null_dispatch(), 0))  # mark=1, append
+            except Exception:  # noqa: BLE001
+                axis_ok = False
+                axis_feat = _find_feature(doc, axis_name)
+                if axis_feat is not None:
+                    axis_ok = bool(axis_feat.Select2(False, 1))
+            if not axis_ok:
+                return False, "PATTERN_FAILED：选不中参考轴 %s" % axis_name
+            return True, ""
 
         # FeatureCircularPattern4(7 参) —— 本机验证可用；Angle 传总角度（等分时）
         pass_angle = angle_deg if not equal_spacing else total_angle
-        result = fm.FeatureCircularPattern4(
-            count, math.radians(pass_angle), flip, "",
-            geometry_pattern, equal_spacing, False,
-        )
+        try:
+            vol_before = (sw_com.mass_properties(doc) or {}).get("volume_mm3")
+        except Exception:  # noqa: BLE001
+            vol_before = None
+
+        raw_attempts = args.get("attempts")
+        try:
+            attempts = max(1, min(5, int(raw_attempts))) if raw_attempts not in (None, "") else 3
+        except Exception:  # noqa: BLE001
+            attempts = 3
+        result = None
+        tries = []
+        try:
+            for i in range(attempts):
+                sel_ok, why = _sel_seeds_and_axis()
+                if not sel_ok:
+                    raise sw_com.SwError(why)  # 选不中就是硬失败，重试没意义
+                started_i = time.perf_counter()
+                result = fm.FeatureCircularPattern4(
+                    count, math.radians(pass_angle), flip, "",
+                    geometry_pattern, equal_spacing, False,
+                )
+                tries.append({
+                    "attempt": i + 1,
+                    "ms": int((time.perf_counter() - started_i) * 1000),
+                    "ok": result is not None,
+                })
+                if result is not None:
+                    break
+                _clear_selection(doc)
+                time.sleep(0.2)
+        finally:
+            # 成没成都别把选择集留给下一个 op（这正是连续失败的来源）
+            try:
+                _clear_selection(doc)
+            except Exception:  # noqa: BLE001
+                pass
         if result is None:
-            raise sw_com.SwError("PATTERN_FAILED：FeatureCircularPattern4 返回空")
+            total_ms = sum(t["ms"] for t in tries)
+            if total_ms < 6000:
+                shape = ("%d 次合计只花了 %d ms，更像状态问题（不是几何）：① 母特征是不是已经被别的"
+                         "阵列占用了（inspect 看特征树里有没有同母特征的另一条阵列，2026-12-16 实测"
+                         "Ø30 圆柱、母特征已被占时三次全空、每次仅 120–180 ms）；② 前一步是否留下了"
+                         "编辑中的草图/特征" % (len(tries), total_ms))
+            else:
+                shape = ("%d 次合计 %d ms 才算完，更像几何自相交：减 count 或缩窄单份截面"
+                         % (len(tries), total_ms))
+            raise sw_com.SwError(
+                "PATTERN_FAILED：FeatureCircularPattern4 返回空（count=%d，轴 %s，试了 %d 次：%s）。%s；%s"
+                % (count, axis_name, len(tries),
+                   "、".join("%d次%dms%s" % (t["attempt"], t["ms"], "" if t["ok"] else "空")
+                             for t in tries),
+                   _circular_pattern_hint(doc, count), shape))
         try:
             _clear_selection(doc)
         except Exception:  # noqa: BLE001
             pass
-        return {
+        vol_delta = None
+        try:
+            vol_after = (sw_com.mass_properties(doc) or {}).get("volume_mm3")
+            if vol_before is not None and vol_after is not None:
+                vol_delta = vol_after - vol_before
+        except Exception:  # noqa: BLE001
+            vol_after = None
+        out = {
             "ok": True,
             "op": "pattern_circular",
             "count": count,
@@ -987,15 +1072,26 @@ def feat_pattern(args):
             "anglePassedDeg": pass_angle,
             "axis": axis_name,
             "axis_created": bool(axis_created),
+            "volumeBeforeMm3": round(vol_before, 3) if vol_before is not None else None,
+            "volumeAfterMm3": round(vol_after, 3) if vol_after is not None else None,
+            "volumeDeltaMm3": round(vol_delta, 3) if vol_delta is not None else None,
             # 份数读不到实测值（GetInstancesCount 在本机 late-binding 下抛错），
             # 不再拿请求值冒充实测值：显式声明"未校验"。
             "instances": None,
             "instancesVerified": False,
+            # 每次尝试的耗时：第 1 次就成说明本来就没问题，第 2/3 次才成 =
+            # 典型的"选择集残留"（流水里这类占多数），值得事后查前一步做了什么。
+            "patternAttempts": tries,
             "message": "圆周阵列 %d 份，每份 %s°，总角度 %s°（轴 %s%s）；"
                        "份数未实测，请用体积/包围盒复核" % (
                            count, round(angle_deg, 4), round(total_angle, 4), axis_name,
                            "，自动创建" if axis_created else ""),
         }
+        if vol_delta is not None and abs(vol_delta) < 1e-6:
+            # 特征建出来了但体积一点没变：实例没生成 / 全与本体重叠
+            out["warning"] = ("体积没变（ΔV=0）：阵列特征建出来了但没长出几何，"
+                              "实例可能全与本体重叠或没生成。" + _circular_pattern_hint(doc, count))
+        return out
 
     raise sw_com.SwError("BAD_REQUEST：kind 必须是 linear 或 circular，收到 %s" % kind)
 

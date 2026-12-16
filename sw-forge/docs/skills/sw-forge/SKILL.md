@@ -468,6 +468,14 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
 - **`feat_pattern`（circular）**：回包新增 `volumeBeforeMm3/AfterMm3/DeltaMm3`；`FeatureCircularPattern4` 返回空时
   抛 `PATTERN_FAILED` 并带人话诊断（外接圆 Ø / 周长 / 每份弧长 + "口宽 > 周长/count 会自相交" 的实测：
   Ø30 排 60 份，口宽 1.30 能成、2.26 返回空，45/55 可成）。体积没变时回包带 `warning`。
+- **圆周阵列会自动重试**（2026-12-16，按流水失败率改）：同参"这轮空、下轮成"是**选择集残留**，不是几何问题
+  （流水里 01:04 空 / 01:09 成，两次 args 一模一样）。现在每次都从干净选择集重选母特征+轴再调，失败重试
+  `attempts` 次（默认 3，夹 1..5），回包 `patternAttempts` 记每次耗时：
+  `[{attempt:1,ms:814,ok:false},{attempt:2,ms:2530,ok:true}]`。**判读**：第 2/3 次才成 → 上一步留了脏选择集（查前一个 op）；
+  每次 3 s 以上才空 → 真几何自相交（减 count / 缩窄截面）。三次全空时错误信息按"合计耗时 < 6 s 还是 > 6 s"给两条不同建议。
+  **母特征只能被阵列用一次**：同一母特征已有「阵列(圆周)N」还再阵，会三次全空、每次仅 120–180 ms（实测 Ø30 圆柱）——
+  这是状态问题不是几何，先 `inspect` 看特征树。反过来，"宽 2.6 的槽在 Ø30 上排 60 份"本机**能**成（SW 容忍重叠），
+  所以"宽度 > 周长/count 必空"只对 V 沟这类截面成立，别一律套。
 - **新 op `cosmetic_thread`（装饰螺纹线 / 牙线标注）**：
   `{"op":"cosmetic_thread","edge_point_mm":[6.1,20,0],"size":"M12x1.75"}`（`edge_point_mm` 是圆边上一点，mm）。
   参数：`standard`（GB 默认/ISO/ANSI Metric/… 或枚举，GB=13）、`standard_type`（"机械螺纹"）、`size`、`diameter_mm`
