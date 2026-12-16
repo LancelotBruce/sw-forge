@@ -72,7 +72,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 **`progress_stalled=true` 只是报告，不是判决**：桥不会杀进程、不会超时、不会改返回值，op 照常跑完。真实建模里「保存 + 出图」这一段落本来就是静默的，5~10 分钟不输出属正常，看到 true 先看 `signalCount` 有没有在涨、`pid` 有没有换，别急着断定卡死。
 
-## 常用 op（全桥实际 83 个 op；core 26 + 特征 21 + 曲面 6 + 网格 4 + 参数 5 + 其它，功能包的另见下节）
+## 常用 op（全桥实际 84 个 op；core 26 + 特征 22 + 曲面 6 + 网格 4 + 参数 5 + 其它，功能包的另见下节）
 
 **2026-12-14 起，原先只有 op 的入口都有工具名了**（dsh 侧优先用工具，op 直连只在脚本/调试时用）：
 
@@ -120,7 +120,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `drawing_check` | 标注文本国标核查，只判文字层错误（零依赖，不碰 SW） | `texts` `material` `keyway` `sections` `datums` |
 | `dfm_review` | 可制造性检查（规则引擎，不碰 COM 也能跑） | `process` `profile` |
 | `dfm_profiles` | 列可用工艺档 | `profiles` |
-| `journal` | 流水账：本次跑了什么、几毫秒 | `run` `since` `tail` `only` |
+| `journal` | 流水账：本次跑了什么、几毫秒；`source:"bridge"` 读桥层事件（BUSY 拒绝 / pending / 子进程生死 / reload / 看门狗） | `run` `since` `tail` `only` / `source` `kind` |
 | `journal_mark` | 在流水账里打标记（参数是 `note`）。**建议每轮任务开工/收尾各打一条**，回看时能直接看到每段在做什么 | `note` |
 | `assembly` | 装配：加零件、定位、配合 | `action` `components` `x` `y` `z` `top` `config` |
 | `interference` | 干涉检查 | `coincident` `limit` |
@@ -146,6 +146,18 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - **一张草图只能投影一次**，第二次会 `SELECT_FAILED`（树里还看得见）。
 - 分割线的面 `face.Select2(True,1)` 选不上，必须 `Extension.SelectByRay(..., mark=1)`；op 内已自动退回。
 - 同一个桥上的所有 op 共用 SW 活动文档：**调用前先确认 `status` 的活动文档是自己那件**，或用 `doc` 显式指定，否则会写进用户正在改的文件。
+
+## 圆顶 feat_dome（2026-12-16 实机验收，feature 包）
+
+| op | 干什么 | 主要参数 |
+|---|---|---|
+| `feat_dome` | 在指定面上鼓一个球冠 / 椭球冠（插入→特征→圆顶） | `face_point_mm` `face_normal` `height_mm`（必填） `reverse` `elliptic` `doc` |
+
+- **选面必须 mark=1**：`IModelDoc2.InsertDome(Height, ReverseDir, DoEllipticSurface)` 只认 `SelectByID2("", "FACE", x, y, z, False, 1, callout, 0)` 选出来的面（官方 API 示例同款）。mark=0（`face.Select4`、`_select_face_at` 默认 mark、SelectByRay）时函数**静默空转**：不抛异常、不返 False、特征树不增、体积不变——实测三种 mark=0 选面全是这德行，容易误判成「API 没实现」。
+- 返回值恒 Void → op 内用「特征树前后差 + 最后特征 `GetTypeName2 == "Dome"`」自证成功，不成立抛 `DOME_FAILED`。
+- 实测量级：Ø36 圆柱平顶 h=1.5 → 新特征「圆顶N」type `Dome`，ΔV≈+765.0（球冠理论 πh(3a²+h²)/6=765.17）；百岁山瓶 v2 瓶盖同参数 ΔV≈+763.7。
+- 面用 `_find_face` 定位（`face_point_mm`+`face_normal`，同 feat_pick 口径），op 内部拿该面的 `center_mm` 去 `SelectByID2(..., mark=1)`。
+- 圆顶会替代原平面成为新面；后续要在这个面上切槽/打孔的草图，应画在独立基准面（如 `plane` 偏移面）上，别画在圆顶面上。
 
 ## 薄壁拉伸 / 薄壁切除（2026-12-13 实机验收，G27/G28）
 
@@ -204,6 +216,8 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 2. `& pwsh -NoProfile -File ...\sw.ps1 -Reload`（或 `Invoke-RestMethod -Method Post http://127.0.0.1:47901/reload`）
 3. 下一次 op 请求自动重建子进程，新代码生效
 4. 子进程 stderr 落在 `D:\DSH-MODELING\work\logs\sw-bridge-stderr.log`，也可以 `GET /log?n=60`
+
+**桥自己的事查事件流水**（`sw_forge_log source=bridge`，落盘 `logs\bridge-events-YYYYMMDD.jsonl`，重启不丢、留 30 天）：提交/结束（ok、code、耗时）、`busy`（被谁挡住、挡了多久）、`pending`（窗口到点）、`stalled`（看门狗判无输出）、`reload` / `reload_denied`、`child_spawn` / `child_ready`（几个 op、启动多久）/ `child_exit`（返回码、预期原因还是 `died` 意外、末几行 stderr）。「刚才那步怎么没跑 / 为什么被拒 / 子进程怎么死的」先看这里，别先怀疑 trim 了 SW。命令行等价物：`sw events`。
 
 **开发期临时零件走 SW Forge 的「开发草稿」工具（`dev_*` op / `sw_forge_dev_*`），不许裸 `sw.NewDocument` / `sw_forge_new`**（2026-12-16 定，之前探针堆了 16 个「零件N」没关被用户点名）：
 
