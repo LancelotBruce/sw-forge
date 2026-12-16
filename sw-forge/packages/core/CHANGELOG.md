@@ -1,5 +1,19 @@
 # 版本记录
 
+## [未发布] 2026-12-16（日志流水账可靠性加固）
+
+背景：流水账是建模复盘与优化的唯一底账，逐项修掉几处会在长期使用中咬人的隐患。
+
+- **`runs()` 只认录制文件**：旧实现把日志目录里所有 `*.jsonl` 都当 run（同目录有 `o1-live-*.jsonl` 采样、`*.oldlogs.jsonl` 备份），journal 不传 run 时可能挑错文件。现在按 `run-<8位日期>-<6位时间>-<pid>[-bN].jsonl` 严格匹配、按 base 归组；`pick_run` / `journal` 只会拿到真正的 run。
+- **分片续记修正**：单文件超 6 MB 换 `-b1/-b2/…` 分片，run 标识（`RUN["base"]`）与 `seq` 跨分片延续不变；`read()` 把同 run 全部分片按序拼起来读，`summary` 仍基于整 run；`runs()` 的 `bytes` 是各分片之和。旧实现用时间秒数命名分片（同秒会撞名）且分片后 run id 漂移。
+- **写入原子性与失败可见**：`_write()` 成功才递增 `seq`，失败记下 `last_error` 并返回 False；`journal_mark` 写入失败时回 `{ok:false, error}`（`sw_forge_log_mark` 会提示“标记没写上”），不再假装成功。
+- **读日志自身不报错**：`journal` 的 `tail/since` 传字符串或乱填一律回落默认；缺 run 的提示照旧；`read()` 只读一次文件（之前读两遍，可能前后不一致）；坏行/半行跳过、缺分片容忍。
+- **时间戳单次取时**：`_now()` 只调一次 `time.time()`，消除跨秒时毫秒位错位。
+- **MCP 侧也带头行**：`forge_mcp.py` 抢到单实例锁后调 `recorder.start_session()`，MCP 进程的 run 也有 `session` 首行（之前只有桥子进程有，MCP 侧 6 个 run 缺头行；`--list-tools` 与被拒的重复进程不开空 run）。
+- **未知 op 也入账**：`forge_server.run_op` 的 `UNKNOWN_OP` 分支补 `record_event`，子命令误当 op 提交（如 `up`）也能在流水账里查到。
+- **桥 stderr 日志逐行 flush**（`swd.py _pump_stderr`）：之前只 write 不 flush，`sw-bridge-stderr.log` 要等缓冲满或子进程退出才更新（文件 mtime 滞后数分钟）；现在逐行刷盘（需重启桥守护进程生效，`/reload` 只换子进程）。
+- 隔离单测通过：`start_session` 头行、mark、6 次分片轮转、`seq` 连续、`runs()` 过滤 `o1-live-*.jsonl`/`.oldlogs.jsonl`、同 run 分片合并、`tail` 子集与整 run `total`、半行容忍、写失败 `ok:false`。
+
 ## [未发布] 2026-12-16（R1：`inspect` 拓扑自检缓存 + 面数闸门 + 进度）
 
 背景：o1 生产日志里 `inspect` 56 次占总耗时 45%（中位 11.9 s、p90 181.8 s、最大 517.6 s，2 次 `CHILD_DEAD`），

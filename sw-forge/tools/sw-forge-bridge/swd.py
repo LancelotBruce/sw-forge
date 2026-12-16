@@ -427,8 +427,11 @@ class Child:
 
     def _pump_stderr(self, proc):
         try:
-            with LOG_FILE.open("a", encoding="utf-8") as fh:
+            # 逐行 flush：之前只 write 不 flush，日志文件要等缓冲满了/子进程退出才更新，
+            # 看 sw-bridge-stderr.log 会以为日志停了（/health 的 stderrTail 却是新的）。
+            with LOG_FILE.open("a", encoding="utf-8", buffering=1) as fh:
                 fh.write("\n===== %s 子进程启动 =====\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+                fh.flush()
                 for line in proc.stderr:
                     line = line.rstrip("\n")
                     self.stderr_tail.append(line)
@@ -439,6 +442,10 @@ class Child:
                             self.op_count = int(m.group(1))
                             self.ready.set()
                     fh.write(line + "\n")
+                    try:
+                        fh.flush()
+                    except Exception:  # noqa: BLE001
+                        pass
         except Exception:  # noqa: BLE001
             pass
 

@@ -65,6 +65,7 @@ export function makeLogTools({ call }) {
         try {
           const d = await call('journal_mark', { note: args.note }, exec)
           if (d.enabled === false) return { text: (d.notes ?? ['没记上']).join('；') }
+          if (d.ok === false) return { text: `标记没写上：${d.error ?? (d.notes ?? ['写入失败']).join('；')}` }
           return { text: `已记下标记（run ${d.run} #${d.seq}）：${args.note}` }
         } catch (error) {
           return failure(error)
@@ -81,7 +82,7 @@ function renderTimeline(d) {
     return lines.join('\n')
   }
   lines.push(
-    `run ${d.run}　${d.total} 条　${fmtBytes(d.bytes)}　${d.path}`,
+    `run ${d.run}　${d.total} 条${d.matched != null && d.matched !== d.total ? `（筛后 ${d.matched} 条）` : ''}　${fmtBytes(d.bytes)}　${d.path}${d.parts > 1 ? `（分片 ${d.parts} 个）` : ''}`,
     '（build 的每一步单独缩进；seq 是回看时的锚点）',
   )
   for (const r of d.records) {

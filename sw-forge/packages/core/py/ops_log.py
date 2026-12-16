@@ -46,11 +46,21 @@ def _empty_run_payload(args, error: str):
     }
 
 
+def _int_or(value, default: int) -> int:
+    """journal 的数值参数：模型偶尔传字符串/空值/乱填，一律回落默认，不让读日志本身报错。"""
+    if value is None or value == "":
+        return default
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
 @op
 def journal(args):
     """读流水账。默认给最近一个 run 的最后 40 条。"""
-    tail = int(args.get("tail") or 40)
-    since = int(args.get("since") or 0)
+    tail = max(0, _int_or(args.get("tail"), 40))
+    since = max(0, _int_or(args.get("since"), 0))
     only = str(args.get("only") or "").strip()
     run = str(args.get("run") or "").strip()
 

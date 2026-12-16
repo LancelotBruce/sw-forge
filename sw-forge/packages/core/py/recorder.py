@@ -32,11 +32,19 @@
 
 import json
 import os
+import re
 import sys
 import time
 
 # 一个 run 的状态。桥重启 = 新 run；一个 run 就是一个 forge_server 进程的这辈子。
-RUN = {"id": "", "path": "", "seq": 0, "dir": "", "started": ""}
+# base 是 run 的稳定标识（换文件后续记也用它），path 是当前正在写的文件。
+RUN = {"id": "", "base": "", "part": 0, "path": "", "seq": 0, "dir": "", "started": "",
+       "session": False, "lastError": ""}
+
+# 只把「录制自己写出来的文件」当 run：同目录里还有 o1-live 采样、旧的 .oldlogs 备份等
+# 别的 jsonl，之前 runs() 把所有 *.jsonl 都算进去，journal 可能把采样文件当最近 run。
+# 组 1 = run 标识（分片共用），组 2 = 分片序号（主文件没有）。
+_RUN_FILE_RE = re.compile(r"^run-(\d{8}-\d{6}-\d+)(?:-b(\d+))?\.jsonl$")
 
 # 读内存是跨进程查询，每个 op 都做会把 1 ms 的 op 拖成 20 ms。只在这些 op 上读。
 _MILESTONE = {"new", "open", "save", "close", "build", "inspect", "export", "view"}
@@ -75,8 +83,8 @@ def _open_run():
     stamp = time.strftime("%Y%m%d-%H%M%S")
     run_id = "%s-%d" % (stamp, os.getpid())
     path = os.path.join(folder, "run-%s.jsonl" % run_id)
-    RUN.update({"id": run_id, "path": path, "seq": 0, "dir": folder,
-                "started": _now()})
+    RUN.update({"id": run_id, "base": run_id, "part": 0, "path": path, "seq": 0,
+                "dir": folder, "started": _now(), "session": False, "lastError": ""})
     return True
 
 
@@ -98,31 +106,41 @@ def ensure_run() -> bool:
         return True
     if size <= _MAX_BYTES:
         return True
-    # 超限了，换文件接着记（seq 延续，run 标成 -b）
+    # 超限了，换分片接着记：run 标识（base）不变，只换文件 part-1/2/…，
+    # read()/runs() 会把同一 base 的分片按序拼起来。旧实现用时间秒数起名，
+    # 同一秒连换两次会撞名，且后续 id 会跟着文件名漂走。
     folder = RUN["dir"] or log_dir()
-    base = os.path.splitext(os.path.basename(RUN["path"]))[0]
-    RUN["path"] = os.path.join(folder, "%s-b%d.jsonl" % (base, int(time.time() % 100000)))
-    RUN["id"] = os.path.splitext(os.path.basename(RUN["path"]))[0]
+    base = RUN.get("base") or RUN["id"]
+    RUN["part"] = int(RUN.get("part") or 0) + 1
+    RUN["path"] = os.path.join(folder, "run-%s-b%d.jsonl" % (base, RUN["part"]))
     return True
 
 
 def _now() -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%S") + (".%03d" % int((time.time() % 1) * 1000))
+    now = time.time()
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)) + (".%03d" % int((now % 1) * 1000))
 
 
-def _write(obj: dict):
+def _write(obj: dict) -> bool:
+    """追加一行。成功返回 True；任何失败吞掉并记 lastError，由调用方决定怎么回。"""
     if not ensure_run():
-        return
-    RUN["seq"] += 1
+        RUN["lastError"] = "录制文件打不开（%s）" % (RUN["dir"] or log_dir())
+        return False
+    next_seq = RUN["seq"] + 1
     obj.setdefault("run", RUN["id"])
-    obj.setdefault("seq", RUN["seq"])
+    obj.setdefault("seq", next_seq)
     obj.setdefault("t", _now())
     try:
         with open(RUN["path"], "a", encoding="utf-8") as handle:
             handle.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")
             handle.flush()
+        RUN["seq"] = next_seq
+        RUN["lastError"] = ""
+        return True
     except Exception as exc:  # noqa: BLE001
+        RUN["lastError"] = str(exc)
         _stderr("录制：写 %s 失败（%s）" % (RUN["path"], exc))
+        return False
 
 
 # ------------------------------------------------------------ 入参裁剪
@@ -331,6 +349,18 @@ def record_session(version: str, op_count: int, ops_dir: str):
         "pid": os.getpid(),
         "cwd": os.getcwd(),
     })
+    RUN["session"] = True
+
+
+def start_session(version: str, op_count: int, ops_dir: str):
+    """进程启动时调一次：开 run 并写 session 头行。失败返回 None（调用方只记日志）。"""
+    if not enabled():
+        return None
+    if not ensure_run():
+        return None
+    if not RUN.get("session"):
+        record_session(version, op_count, ops_dir)
+    return RUN["path"]
 
 
 def record_op(op: str, args: dict, reply: dict, started_perf: float):
@@ -408,24 +438,34 @@ def record_mark(note: str, extra: dict | None = None):
         entry["doc"] = facts
     if extra:
         entry["extra"] = _clip(extra)
-    _write(entry)
-    return {"ok": True, "run": RUN["id"], "seq": RUN["seq"], "path": RUN["path"]}
+    landed = _write(entry)
+    out = {"ok": bool(landed), "run": RUN["id"], "seq": RUN["seq"], "path": RUN["path"]}
+    if not landed:
+        out["error"] = RUN.get("lastError") or "写入失败"
+        out["notes"] = ["标记没写上：%s" % out["error"]]
+    return out
 
 
-def _read_lines(path: str) -> list:
+def _read_lines(paths) -> list:
+    """读一个或多个分片文件；坏行跳过（录制中途被杀可能留半行），读不了抛 IOException。"""
+    if isinstance(paths, str):
+        paths = [paths]
     records = []
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    records.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-    except OSError as exc:
-        raise IOException("读不了 %s（%s）" % (path, exc))
+    for path in paths:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        records.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        continue
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise IOException("读不了 %s（%s）" % (path, exc))
     return records
 
 
@@ -433,28 +473,72 @@ class IOException(Exception):
     """录制文件的读取错误，和 SW 的错误区分开。"""
 
 
-def runs(limit: int = 10) -> list:
-    """列出最近的 run 文件（按修改时间倒序）。"""
+def _scan_runs() -> list:
+    """扫日志目录，只认录制自己的 run-*.jsonl；同一 run 的 -b 分片并成一项。"""
     folder = log_dir()
     if not os.path.isdir(folder):
         return []
-    items = []
-    for name in os.listdir(folder):
-        if not name.endswith(".jsonl"):
+    grouped = {}
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    for name in names:
+        match = _RUN_FILE_RE.match(name)
+        if not match:
             continue
+        base = match.group(1)
+        part = int(match.group(2) or 0)
         path = os.path.join(folder, name)
         try:
             stat = os.stat(path)
         except OSError:
             continue
+        slot = grouped.setdefault(base, {"base": base, "parts": [], "bytes": 0,
+                                         "mtimeRaw": 0.0})
+        slot["parts"].append((part, path))
+        slot["bytes"] += stat.st_size
+        slot["mtimeRaw"] = max(slot["mtimeRaw"], stat.st_mtime)
+    items = []
+    for slot in grouped.values():
+        slot["parts"].sort(key=lambda pair: pair[0])
+        first = os.path.join(folder, "run-%s.jsonl" % slot["base"])
+        slot["path"] = first if os.path.exists(first) else slot["parts"][0][1]
+        slot.pop("parts", None)
+        items.append(slot)
+    items.sort(key=lambda item: item["mtimeRaw"], reverse=True)
+    return items
+
+
+def _parts_of(base: str) -> list:
+    """一个 run 的全部分片路径（主文件 + -b1/-b2…，按序号排）。续记中途新开的分片也能读到。"""
+    folder = log_dir()
+    found = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    for name in names:
+        match = _RUN_FILE_RE.match(name)
+        if match and match.group(1) == base:
+            found.append((int(match.group(2) or 0), os.path.join(folder, name)))
+    found.sort(key=lambda pair: pair[0])
+    return [path for _, path in found]
+
+
+def runs(limit: int = 10) -> list:
+    """列出最近的 run（按修改时间倒序）。只认 run-*.jsonl，别的 jsonl 不混进来。"""
+    items = []
+    for slot in _scan_runs():
         items.append({
-            "run": name[len("run-"):-len(".jsonl")] if name.startswith("run-") else name,
-            "path": path,
-            "bytes": stat.st_size,
-            "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
+            "run": slot["base"],
+            "path": slot["path"],
+            "bytes": slot["bytes"],
+            "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(slot["mtimeRaw"])),
         })
-    items.sort(key=lambda item: item["mtime"], reverse=True)
-    return items[:max(1, int(limit or 10))]
+        if len(items) >= max(1, int(limit or 10)):
+            break
+    return items
 
 
 def pick_run(run: str = "") -> dict:
@@ -472,9 +556,14 @@ def pick_run(run: str = "") -> dict:
 
 
 def read(run: str = "", tail: int = 0, since: int = 0, only: str = "") -> dict:
-    """读一个 run：默认全给，tail 只给最后 N 条，since 只给 seq > N 的。"""
+    """读一个 run：默认全给，tail 只给最后 N 条，since 只给 seq > N 的。
+
+    同一个 run 的分片（超 6MB 后续记的 -b 文件）按序拼起来读；summary 始终基于整 run。
+    """
     item = pick_run(run)
-    records = _read_lines(item["path"])
+    paths = _parts_of(item["run"]) or [item["path"]]
+    all_records = _read_lines(paths)
+    records = all_records
     if since:
         records = [r for r in records if int(r.get("seq") or 0) > int(since)]
     if only:
@@ -486,10 +575,12 @@ def read(run: str = "", tail: int = 0, since: int = 0, only: str = "") -> dict:
         "ok": True,
         "run": item["run"],
         "path": item["path"],
-        "bytes": item["bytes"],
-        "total": len(records),
+        "parts": len(paths),
+        "bytes": sum(os.path.getsize(p) for p in paths if os.path.exists(p)),
+        "total": len(all_records),
+        "matched": len(records),
         "records": records,
-        "summary": summarize(_read_lines(item["path"])),
+        "summary": summarize(all_records),
         "runs": [{"run": r["run"], "mtime": r["mtime"], "bytes": r["bytes"]}
                  for r in runs(5)],
     }

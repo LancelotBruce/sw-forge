@@ -552,6 +552,16 @@ def main(argv=None):
 
     take_lock()
     try:
+        # 录制：MCP 进程也走同一套流水账，启动即开 run + session 头行
+        # （此前只靠 record_op 懒开文件，MCP 侧的 run 缺 session 第一行）。
+        # 放在抢到单实例锁之后：--list-tools 或被拒的重复进程不该开一个空 run。
+        try:
+            import recorder
+            path = recorder.start_session(fs.VERSION, len(OPS),
+                                          ";".join(str(Path(f).parent) for f, _ in sources))
+            log("录制：%s" % path if path else "录制：已关闭（SW_FORGE_LOG=0）")
+        except Exception as exc:  # noqa: BLE001
+            log("录制：开 run 失败（%s）" % exc)
         if opts.http:
             serve_http(opts.http, opts.token)
         else:

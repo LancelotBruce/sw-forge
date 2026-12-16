@@ -530,8 +530,11 @@ def run_op(ops, op, args):
     handler = ops.get(op)
 
     if handler is None:
-        return {"ok": False, "code": "UNKNOWN_OP",
-                "message": "没有这个操作：%s（可用：%s）" % (op, ", ".join(sorted(ops)))}
+        # 未知 op / 子命令误当 op 提交（如 `up`）也要进流水账：'为什么被拦'本身就是复盘材料。
+        reply = {"ok": False, "code": "UNKNOWN_OP",
+                 "message": "没有这个操作：%s（可用：%s）" % (op, ", ".join(sorted(ops)))}
+        record_event(op, args, reply, time.perf_counter())
+        return reply
 
     # 文档预算守卫：放在派发之前，无条件执行。循环中的 agent 不会
     # 主动调检查工具，所以不能做成"等人来调"的 op。force=true 单次豁免。
