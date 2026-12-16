@@ -220,7 +220,7 @@ TOOLS = [
                 "op": {"type": "string",
                        "enum": ["fillet", "chamfer", "shell", "mirror", "pattern", "helix", "hole",
                                 "draft", "edit", "project_curve", "pick", "split_line",
-                                "sweep_cut", "axis"]},
+                                "sweep_cut", "axis", "flex"]},
                 "doc": {"type": "string"},
                 "args": dict(_OBJ, description="该特征的参数，见 sw_op 同名的 op 说明"),
             },
@@ -294,7 +294,7 @@ _DOC_ACTION = {"list": "census", "new": "new", "open": "open", "close": "close",
                "save": "save", "export": "export", "inspect": "inspect"}
 _FEAT_OP = {k: "feat_" + k for k in
             ("fillet", "chamfer", "shell", "mirror", "pattern", "helix", "hole",
-             "draft", "edit", "project_curve", "pick", "split_line", "sweep_cut")}
+             "draft", "edit", "project_curve", "pick", "split_line", "sweep_cut", "flex")}
 # axis 不是 feat_ 前缀（op 名就叫 axis），单独挂进来
 _FEAT_OP["axis"] = "axis"
 _PARAM_ACTION = {"dimension": "dimension", "list": "param_list", "set": "param_set",

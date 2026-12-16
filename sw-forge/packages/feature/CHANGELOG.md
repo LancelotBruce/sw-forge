@@ -2,6 +2,18 @@
 
 > **版本口径（2026-12-11）**：本包与另四包统一记 `0.1.5`；下文的 `0.4.0` / `0.2.0` 是重置前的过程号，只作历史。
 
+## [未发布] 2026-12-17（`feat_flex` Flex 特征：弯曲 / 扭曲 / 锥削 / 伸展）
+
+新增 op `feat_flex`（`packages/feature/py/ops_feature.py`，注册进 `OPS`）+ JS 工具 `sw_feat_flex`（`lib/tools/feature.js`）+ `forge_mcp.py` 的 `sw_feat` op 枚举（`flex`）/ `_FEAT_OP`。桥 op 84 → **85**。
+
+- 走 `FeatureManager.InsertFlexFeature`（17 参），必须先把实体 `body.Select(False, 1)` 选上，否则返回 None。
+- 参数：`type` = bend(0) 折弯 / taper(1) 锥削 / twist(2) 扭曲 / stretch(3) 伸展（**SW API 文档把 1/2 写反**，实测 2 才是扭曲）；`angle_deg` 度（API 是弧度，op 内换算）；`bend_axis`（红 X）、`twist_axis`（蓝 Z，兼修剪面法向）、第三轴 = cross 自动算，两轴须正交；`pivot_mm` 缺省 bbox 中心；`left_trim_mm`/`right_trim_mm` 是修剪面到三重轴原点的距离（正数，0 会让 SW 返回 None）；`hard_edges` 默认 True。
+- **缺省 trim = 实体沿 twist_axis 两侧到 pivot 的精确距离**，取 `IBody2.GetExtremePoint(±tan)`（返回米 → 转 mm）。不能用 `GetPartBox` 的 bbox 算：bbox 虚胖 ~0.0002mm（扭曲后 1000 → 1000.0002），拿它算 trim=500.0001 仍能出体积但 bbox 变 363.63×81.81×383.68。
+- **bend 360° 对 trim 极敏感**（80×5×1000 直条 twist 180° 后 bend 360°，bend_axis [0,-1,0]）：trim=500 → V 405453.66 / bbox 363.12×80.85×383.03（= `莫比乌斯模板.SLDPRT` 最终环，逐位一致）；499.9999 / 500.001 → 6 面仍在（面积 172241mm²）但质量属性全 0 的坏壳；500.01 → 0；499.5 → V 404628.7、bbox 偏（362.8×80.88×385.8）。扭曲对 trim 不敏感（500 / 499.95 / 500.01 都是 V 405442.22）。
+- 回包新增 `warning`：变形前有体积、变形后体积 0 时给出提示（`ok` 仍为 true，`message` 里带 ⚠）。
+- 实机验收（2026-12-17，SW2024 SP0.1）：全自动（不传 trim）twist 180° → trim 500/500、V 405442.22、bbox 109.34×93.16×1000；再 bend 360° → trim 500/500、V 405453.66、bbox 363.12×80.85×383.03 = 模板。taper 20° → V 404061.5；twist 90° → V 400621.8；stretch 10° → V 422222.2、bbox 80×5×1055.56。错误路径：缺 angle_deg / angle 0 / 两轴平行 / trim ≤ 0 / type 不认识均 BAD_REQUEST。
+- 没有「改已有 Flex 参数」的 API：SW 录制器只录到 `SelectByID2(...,"BODYFEATURE")` + `ActivateSelectedFeature`，面板改值不进宏。
+
 ## [未发布] 2026-12-16（`feat_pattern` 圆周阵列：失败自动重试 + 每次都清选择集）
 
 背景：流水里今天 `feat_pattern` 26 成 / 12 败（32% 失败），12 次全是 `PATTERN_FAILED`。逐条比对参数发现**同一组参数在不同时刻一次空、一次成**（01:04:49 空 5874 ms → 01:09:03 成 11564 ms，args 完全相同；01:11:10 又空 814 ms），且失败后紧接着的几次更容易连续失败。根因是失败时直接 `raise`、**没有清选择集**：半套选择留给下一次，越试越脏；几何本身没问题。

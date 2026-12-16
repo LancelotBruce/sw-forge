@@ -1267,6 +1267,13 @@ def feat_sweep_cut(args):
     guides = args.get("guides")
     if isinstance(guides, str):
         guides = [guides]
+    # 扭转档：2026-12-16 从 swconst.tlb 导出，swTwistControlConstantTwistAlongPath = 8。
+    # 之前一直传 1..3（那是 FollowPath / KeepNormalConstant / 带引导线的档位），
+    # 直线路径上这几种跟"无扭转"几何完全相同，所以体积一模一样，被误判成"参数无效"。
+    twist = int(args.get("twist", 0) or 0)
+    twist_deg = float(args.get("twist_angle_deg", 0.0) or 0.0)
+    if twist_deg and not twist:
+        twist = 8
     return sw_com.sweep_cut(
         doc,
         profile=str(args.get("profile") or ""),
@@ -1281,8 +1288,8 @@ def feat_sweep_cut(args):
         merge_smooth=bool(args.get("merge_smooth", False)),
         start_matching=int(args.get("start_matching", 0) or 0),
         end_matching=int(args.get("end_matching", 0) or 0),
-        twist=int(args.get("twist", 0) or 0),
-        twist_angle_deg=float(args.get("twist_angle_deg", 0.0) or 0.0),
+        twist=twist,
+        twist_angle_deg=twist_deg,
         keep_tangency=bool(args.get("keep_tangency", False)),
         advanced_smoothing=bool(args.get("advanced_smoothing", False)),
         alignment=bool(args.get("alignment", False)),
@@ -1772,8 +1779,294 @@ def feat_split_line(args):
     }
 
 
+def feat_dome(args):
+    """圆顶（插入 → 特征 → 圆顶）。
+
+    args:
+      face_point_mm + face_normal : 要鼓起来的那张面（同 feat_pick 的选面口径；
+                                    给面中心点最稳，如顶面 [0,218,0]）
+      height_mm : 圆顶高度（mm，>0，必填）
+      reverse   : 反向（布尔，默认 False）——穹顶朝另一侧鼓
+      elliptic  : 椭圆圆顶（布尔，默认 False）——不勾就是标准球面
+
+    实机坑（2026-12-16，百岁山瓶 v2 圆顶那一步）：IModelDoc2.InsertDome(Height,
+    ReverseDir, DoEllipticSurface) 要求目标面用 **mark=1** 选中（官方 API 示例就是
+    SelectByID2("", "FACE", x, y, z, False, 1, Nothing, 0)）。mark=0（_select_face 的
+    Select4、_select_face_at 默认 mark=0、SelectByRay）时函数**静默空转**：不抛异常、
+    不报错、特征树不增、体积不变——连测三种选面都这德行，容易被误判成「API 不存在」。
+    另：本方法返回值恒 Void，只能拿「特征树前后差 + 最后特征 GetTypeName2=='Dome'」自证。
+    """
+    doc = _target_doc(_sw(args), args)
+    height_mm = float(_need(args, "height_mm"))
+    if height_mm <= 0:
+        raise sw_com.SwError("BAD_REQUEST：height_mm 必须大于 0（收到 %s）" % height_mm)
+    reverse = bool(args.get("reverse", False))
+    elliptic = bool(args.get("elliptic", False))
+    point = args.get("face_point_mm")
+    normal = args.get("face_normal")
+    found, err = _find_face(doc, point, normal)
+    if found is None:
+        raise sw_com.SwError(err or "NO_FACE：找不到目标面")
+    center = found.get("center_mm") or point
+
+    before_count = _feature_count(doc)
+    before_snap = _geom_snapshot(doc)
+    _clear_selection(doc)
+    hit = sw_com._select_face_at(doc, center, append=False, mark=1)
+    if not hit:
+        raise sw_com.SwError(
+            "SELECT_FAILED：mark=1 的 SelectByID2 没选中面（center=%s）" % (center,))
+
+    try:
+        doc.InsertDome(height_mm * MM, reverse, elliptic)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("DOME_FAILED：InsertDome 抛异常（%s）" % exc) from exc
+
+    after_count = _feature_count(doc)
+    name, kind = _last_feature_info(doc)
+    snap = _geom_snapshot(doc)
+    grew = before_count is not None and after_count is not None and after_count > before_count
+    if kind != "Dome" and not grew:
+        raise sw_com.SwError(
+            "DOME_FAILED：InsertDome 静默空转（特征树 %s → %s，最后特征 %s/%s）。"
+            "确认面是用 mark=1 选中的（SelectByID2(..., False, 1, callout, 0)）"
+            % (before_count, after_count, name, kind))
+
+    return {
+        "ok": True,
+        "op": "dome",
+        "feature": name,
+        "featureType": kind,
+        "height_mm": height_mm,
+        "reverse": reverse,
+        "elliptic": elliptic,
+        "faceCenterMm": center,
+        "featureCountBefore": before_count,
+        "featureCountAfter": after_count,
+        "volumeBeforeMm3": before_snap.get("volume_mm3"),
+        "volumeMm3": snap.get("volume_mm3"),
+        "message": "圆顶 %s mm 已生成：%s（%s）" % (height_mm, name or "?", kind or "?"),
+    }
+
+
+# ---------------------------------------------------------------- Flex 特征
+# IFeatureManager.InsertFlexFeature(RotX,RotY,RotZ, TanX,TanY,TanZ, RadX,RadY,RadZ,
+#                                   Angle, PivotX,PivotY,PivotZ, Type, LeftTrim, RightTrim, HardEdges)
+#
+# 实机结论（2026-12-17，对照 莫比乌斯模板.SLDPRT 验收）：
+# 1. 三个向量的语义（实测）：rot = 弯曲轴（面板红 X）；tan = 扭转轴 / 修剪面法向（面板蓝 Z）；
+#    rad = 第三轴（与两者正交，本 op 取单位 cross(rot, tan)）。
+# 2. Type 枚举（实测，和 API 文档写的顺序不一样！）：
+#    0=弯曲、1=锥削、2=扭曲、3=伸展、4=实验（文档写 1=Twisting/2=Tapering，实际 2 才是扭曲）。
+# 3. Angle 单位是弧度（传 180 会当 180 rad 炸出 91000mm 的怪形）。
+# 4. LeftTrim/RightTrim 是「修剪面到三重轴原点的距离（米，正数）」，不是 UI 那种
+#    「从包围盒极值内收」；传 0 → 两修剪面都落在原点 → InsertFlexFeature 直接返回 None；
+#    传 1e-5 → 修剪面贴着原点 → 炸出巨怪形。UI 的 0mm 默认在 API 里要自己算成
+#    包围盒沿 tan 轴的极值（本 op 省略时自动算）。
+# 5. 必须先选中实体：body.Select(False, 1)，不选返回 None。
+# 6. 复现 莫比乌斯模板（80×5×1000 直条）：twist rot=[1,0,0] tan=[0,0,1] 180°（trim 自动 ±500）
+#    → bbox [109.3, 93.2, 1000] V 405442；紧接 bend rot=[0,-1,0] tan=[0,0,1] 360°
+#    → bbox [363.1, 80.8, 383.0] V 405454，与模板最终环逐位对上。
+#    折弯轴取反号会得到体积 0 的坏壳（ringB），所以这里不自动翻号。
+# 7. 方向/符号敏感，用户给的轴原样透传（单位化），不擅自改向。
+
+_FLEX_TYPES = {"bend": 0, "taper": 1, "twist": 2, "stretch": 3}
+# 实测 Type 值与产品面板标签的对应（面板：折弯/扭曲/锥削/伸展）
+_FLEX_LABEL = {"bend": "折弯", "taper": "锥削", "twist": "扭曲", "stretch": "伸展"}
+
+
+def _vec3_arg(value, default, name):
+    if value is None:
+        return list(default)
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise sw_com.SwError("BAD_REQUEST：%s 必须是 [x, y, z]（收到 %r）" % (name, value))
+    try:
+        return [float(value[0]), float(value[1]), float(value[2])]
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("BAD_REQUEST：%s 三个分量必须都是数字" % name) from exc
+
+
+def _vec3_unit(vec, name):
+    norm = math.sqrt(vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2])
+    if norm < 1e-12:
+        raise sw_com.SwError("BAD_REQUEST：%s 不能是零向量" % name)
+    return [vec[0] / norm, vec[1] / norm, vec[2] / norm]
+
+
+def feat_flex(args):
+    """Flex 特征（插入 → 特征 → 弯曲）：把实体按三重轴做 弯曲/扭曲/锥削/伸展。
+
+    args:
+      type        bend（默认）/ twist / taper / stretch
+      angle_deg   变形量（度，必填，必须非零；可负=反向）
+      bend_axis   弯曲轴方向 [x,y,z]（面板红 X），默认 [1,0,0]
+      twist_axis  扭转轴 / 修剪面法向 [x,y,z]（面板蓝 Z），默认 [0,0,1]
+      pivot_mm    三重轴原点（绝对坐标 mm），省略 = 包围盒中心
+      left_trim_mm / right_trim_mm
+                  两修剪面到三重轴原点的距离（正数，沿 twist_axis 两侧，mm），
+                  省略 = 自动取包围盒相对 pivot 在 twist_axis 上的精确投影极值（两侧各取各的，整件参与）
+      hard_edges  粗硬边线，默认 True
+      doc         目标文档
+    """
+    doc = _target_doc(_sw(args), args)
+    kind = str(args.get("type") or "bend").strip().lower()
+    if kind not in _FLEX_TYPES:
+        raise sw_com.SwError("BAD_REQUEST：type 只认 %s（收到 %r）" % ("/".join(_FLEX_TYPES), kind))
+    if args.get("angle_deg") is None:
+        raise sw_com.SwError("BAD_REQUEST：缺 angle_deg（度）")
+    try:
+        angle_deg = float(args.get("angle_deg"))
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("BAD_REQUEST：angle_deg 必须是数字") from exc
+    if abs(angle_deg) < 1e-9:
+        raise sw_com.SwError("BAD_REQUEST：angle_deg 不能为 0（SW 不会建特征）")
+
+    rot = _vec3_unit(_vec3_arg(args.get("bend_axis"), (1.0, 0.0, 0.0), "bend_axis"), "bend_axis")
+    tan = _vec3_unit(_vec3_arg(args.get("twist_axis"), (0.0, 0.0, 1.0), "twist_axis"), "twist_axis")
+    if abs(sum(rot[i] * tan[i] for i in range(3))) > 0.999:
+        raise sw_com.SwError("BAD_REQUEST：bend_axis 与 twist_axis 不能平行（要正交，第三轴 = cross）")
+    rad = _vec3_unit([
+        rot[1] * tan[2] - rot[2] * tan[1],
+        rot[2] * tan[0] - rot[0] * tan[2],
+        rot[0] * tan[1] - rot[1] * tan[0],
+    ], "rad（bend_axis × twist_axis）")
+
+    before_snap = _geom_snapshot(doc)
+    box = before_snap.get("bbox") or {}
+    bmin, bmax = box.get("min_mm"), box.get("max_mm")
+    if not bmin or not bmax:
+        raise sw_com.SwError("NO_BODY：没有实体或量不到包围盒，Flex 无从下手")
+
+    if args.get("pivot_mm") is None:
+        pivot = [(bmin[i] + bmax[i]) / 2.0 for i in range(3)]
+    else:
+        pivot = _vec3_arg(args.get("pivot_mm"), None, "pivot_mm")
+
+    bodies = sw_com._value(doc, "GetBodies2", 0, True) or []
+    if not bodies:
+        raise sw_com.SwError("NO_BODY：活动文档没有实体体（GetBodies2 为空）")
+
+    # 自动修剪值 = 实体沿 twist_axis 两侧到 pivot 的**精确**距离（mm）。
+    # 优先用 IBody2.GetExtremePoint(±tan) 取真实极值点（返回米，精度 1e-15）；
+    # GetPartBox 的包围盒会虚胖 ~0.0002mm（扭曲后 1000 → 1000.0002），拿它算 trim 会偏。
+    # 实测 bend 360° 对修剪面位置极敏感：trim=500 正常（V 405453.66，bbox 363.12×80.85×383.03
+    # = 模板值）；bbox 派生的 500.0001 也能出体积但 bbox 变成 363.63×81.81×383.68；
+    # 499.9999 / 500.001 → 质量属性全 0 的坏壳（面还在、面积 172241）；500.01 → 0；499.5 → 404628.7。
+    # 所以自动值必须精确落在实体端面上，不内收也不外扩。
+    neg_mm = pos_mm = None
+    try:
+        seq = []
+        for s in (-1.0, 1.0):
+            res = bodies[0].GetExtremePoint(s * tan[0], s * tan[1], s * tan[2])
+            if not res or not res[0]:
+                raise ValueError("GetExtremePoint 返回 %r" % (res,))
+            seq.append(
+                (res[1] - pivot[0] * MM) * tan[0]
+                + (res[2] - pivot[1] * MM) * tan[1]
+                + (res[3] - pivot[2] * MM) * tan[2]
+            )
+        # seq 是米；MM = mm→m（0.001），反向换算要 /MM
+        neg_mm, pos_mm = -seq[0] / MM, seq[1] / MM
+    except Exception:  # noqa: BLE001
+        neg_mm = pos_mm = None
+    if neg_mm is None or pos_mm is None:
+        # 兜底：GetExtremePoint 不可用时退回包围盒 8 角点投影极值（略虚胖，bend 可能出坏壳，回包会带 warning）
+        proj = []
+        for cx in (bmin[0], bmax[0]):
+            for cy in (bmin[1], bmax[1]):
+                for cz in (bmin[2], bmax[2]):
+                    proj.append(
+                        (cx - pivot[0]) * tan[0] + (cy - pivot[1]) * tan[1] + (cz - pivot[2]) * tan[2]
+                    )
+        neg_mm = -min(proj)
+        pos_mm = max(proj)
+    if neg_mm <= 1e-6 or pos_mm <= 1e-6:
+        raise sw_com.SwError(
+            "BAD_REQUEST：pivot 落在实体边界上或实体全在一侧，自动修剪距离无效；"
+            "请给 pivot_mm（实体中间）或显式传 left_trim_mm / right_trim_mm")
+    left_mm = float(args.get("left_trim_mm")) if args.get("left_trim_mm") is not None else neg_mm
+    right_mm = float(args.get("right_trim_mm")) if args.get("right_trim_mm") is not None else pos_mm
+    if left_mm <= 0 or right_mm <= 0:
+        raise sw_com.SwError(
+            "BAD_REQUEST：left_trim_mm / right_trim_mm 必须是正数（修剪面到三重轴原点的距离，毫米；"
+            "传 0 或负数 SW 直接返回 None）")
+
+    feature_before = _feature_count(doc)
+    _clear_selection(doc)
+    try:
+        selected = bool(bodies[0].Select(False, 1))
+    except Exception:  # noqa: BLE001
+        selected = False
+    if not selected:
+        raise sw_com.SwError("SELECT_FAILED：选不中实体（body.Select(False, 1) 返回 False）")
+
+    angle_rad = math.radians(angle_deg)
+    try:
+        feat = sw_com._value(
+            doc.FeatureManager, "InsertFlexFeature",
+            rot[0], rot[1], rot[2], tan[0], tan[1], tan[2], rad[0], rad[1], rad[2],
+            angle_rad,
+            pivot[0] * MM, pivot[1] * MM, pivot[2] * MM,
+            _FLEX_TYPES[kind],
+            left_mm * MM, right_mm * MM,
+            bool(args.get("hard_edges", True)),
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("FLEX_FAILED：InsertFlexFeature 抛异常（%s）" % exc) from exc
+    _clear_selection(doc)
+    try:
+        doc.ForceRebuild3(False)
+    except Exception:  # noqa: BLE001
+        pass
+
+    feature_after = _feature_count(doc)
+    name, ftype = _last_feature_info(doc)
+    snap = _geom_snapshot(doc)
+    grew = (feature_before is not None and feature_after is not None
+            and feature_after > feature_before)
+    if feat is None or (not grew and ftype != "Bending"):
+        raise sw_com.SwError(
+            "FLEX_FAILED：InsertFlexFeature 没建出特征（返回 %s，特征树 %s → %s，最后特征 %s/%s）。"
+            "多半是修剪距离落到同一侧/为 0，或者两个轴算出来退化"
+            % ("None" if feat is None else "对象", feature_before, feature_after, name, ftype))
+
+    after_vol = snap.get("volume_mm3")
+    before_vol = before_snap.get("volume_mm3")
+    warning = None
+    if before_vol and (not after_vol or after_vol <= 0):
+        warning = ("变形后质量属性为 0（实体面还在但质量属性算不出来，多半是修剪面没落在实体端面、"
+                   "变形后自交成坏壳）——请核对 left_trim_mm / right_trim_mm 与 pivot_mm")
+    after_box = (snap.get("bbox") or {}).get("size_mm")
+    return {
+        "ok": True,
+        "op": "flex",
+        "flexType": kind,
+        "flexLabel": _FLEX_LABEL[kind],
+        "feature": name,
+        "featureType": ftype,
+        "angleDeg": angle_deg,
+        "axes": {"bend": [round(c, 6) for c in rot],
+                 "twist": [round(c, 6) for c in tan],
+                 "third": [round(c, 6) for c in rad]},
+        "pivotMm": [round(c, 4) for c in pivot],
+        "trimMm": {"left": round(left_mm, 4), "right": round(right_mm, 4)},
+        "hardEdges": bool(args.get("hard_edges", True)),
+        "featureCountBefore": feature_before,
+        "featureCountAfter": feature_after,
+        "volumeBeforeMm3": before_vol,
+        "volumeMm3": after_vol,
+        "bboxBeforeMm": box.get("size_mm"),
+        "bboxAfterMm": after_box,
+        "warning": warning,
+        "message": "Flex %s %.4g° 已生成：%s（%s）%s" % (
+            _FLEX_LABEL[kind], angle_deg, name or "?", ftype or "?",
+            ("；⚠ " + warning) if warning else ""),
+    }
+
+
 OPS = {
     "feat_pick": feat_pick,
+    "feat_flex": feat_flex,
     "feat_fillet": feat_fillet,
     "feat_chamfer": feat_chamfer,
     "feat_shell": feat_shell,
@@ -1785,4 +2078,5 @@ OPS = {
     "feat_project_curve": feat_project_curve,
     "feat_split_line": feat_split_line,
     "feat_edit": feat_edit,
+    "feat_dome": feat_dome,
 }

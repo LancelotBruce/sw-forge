@@ -159,6 +159,25 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - 面用 `_find_face` 定位（`face_point_mm`+`face_normal`，同 feat_pick 口径），op 内部拿该面的 `center_mm` 去 `SelectByID2(..., mark=1)`。
 - 圆顶会替代原平面成为新面；后续要在这个面上切槽/打孔的草图，应画在独立基准面（如 `plane` 偏移面）上，别画在圆顶面上。
 
+## Flex 弯曲/扭曲/锥削/伸展 feat_flex（2026-12-17 实机验收，feature 包）
+
+| op | 工具 | 干什么 | 主要参数 |
+|---|---|---|---|
+| `feat_flex` | `sw_feat_flex` | Flex 特征（插入→特征→弯曲）：实体沿三重轴做 折弯 / 扭曲 / 锥削 / 伸展 | `type` `angle_deg`（必填） `bend_axis` `twist_axis` `pivot_mm` `left_trim_mm` `right_trim_mm` `hard_edges` `doc` |
+
+- **轴语义**（面板三重轴）：`bend_axis`（红 X，弯曲轴，默认 [1,0,0]）、`twist_axis`（蓝 Z，扭转轴 = 修剪面法向，默认 [0,0,1]）、第三轴 = cross(bend, twist) 自动算。两轴必须正交、不能平行。方向/符号原样透传——`bend` 轴反号（[0,1,0] 换成 [0,-1,0]）可能出体积 0 的坏壳。
+- **Type 枚举（与 API 文档不一致）**：0 = 折弯 `bend`、1 = 锥削 `taper`、2 = 扭曲 `twist`、3 = 伸展 `stretch`（文档把 1/2 写反了）。`Angle` 单位是**弧度**（op 参数是度，内部换算）。
+- `pivot_mm` 缺省 = 包围盒中心。`left_trim_mm / right_trim_mm` 是**修剪面到三重轴原点的距离（mm，正数）**，不是「内收量」；0 / 负数 SW 返回 None。缺省 = 实体沿 `twist_axis` 两侧到 pivot 的**精确**距离（`IBody2.GetExtremePoint(±tan)`，米→mm）。
+- **bend 360° 对 trim 极敏感（实测）**：80×5×1000 直条 twist 180° 后 bend 360°：
+  - trim = 500（精确）→ V **405453.66**，bbox **363.12 × 80.85 × 383.03**（= `莫比乌斯模板.SLDPRT` 最终环，逐位一致）
+  - trim = 499.9999 / 500.001 → 6 面仍在（面积 172241 mm²）但质量属性全 **0** 的坏壳
+  - trim = 500.01 → 0；trim = 499.5 → V 404628.7 且 bbox 偏（362.8 × 80.88 × 385.8）
+  - `GetPartBox` 的 bbox 虚胖（扭曲后 1000 → 1000.0002），**不能拿它算 trim**（500.0001 还能出体积但 bbox 变 363.63×81.81×383.68）；要用 GetExtremePoint。
+  - 回包 `warning` 非空 = 变形后体积 0，提示核对 trim / pivot（ok 仍是 true）。
+- **必须先把实体选上**（`body.Select(False, 1)`）再调 `FeatureManager.InsertFlexFeature(...)`（17 参）；没选 → 返回 None。
+- **莫比乌斯环配方**：前视草图 矩形 center[0,0] corner[40,2.5] → 拉伸 depth 1000 `end:"mid_plane"` → `feat_flex {type:"twist", angle_deg:180}` → `feat_flex {type:"bend", angle_deg:360, bend_axis:[0,-1,0]}`。两次都不传 trim（自动取精确极值）。
+- 没有「改已有 Flex 参数」的 API：SW 录制器只录到 `SelectByID2(...,"BODYFEATURE")` + `ActivateSelectedFeature`，面板里改值不进宏；要改参数只能删了重建。
+
 ## 薄壁拉伸 / 薄壁切除（2026-12-13 实机验收，G27/G28）
 
 `build` 的 `extrude` 步和 `cut` 步都认这五个键：`thin:true`、`thickness`、`thickness2`、`thin_type`、`cap_ends`（`draft` 共用）。`thin_type` 四档：

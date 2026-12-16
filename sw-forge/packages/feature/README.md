@@ -22,6 +22,7 @@ SOLIDWORKS 特征包：选择层 + 圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 
 | `sw_feat_edit_feature` | 编辑已有特征（radius / width）+ 重建 | ⚠️ 受限：本桥下写入不持久，见下 |
 | `sw_feat_project_curve` | 投影曲线：两草图求交（`sketch` + `sketch2`）或草图投到面（`sketch` + `face_point_mm`）；特征类型 `RefCurve` | ✅ 草图求交已实测（曲线1，RefCurve） |
 | `sw_feat_split_line` | 分割线（投影型）：`sketch`（Mark 4）+ `faces`（Mark 1），把草图轮廓投到面上切面 | ✅ 已验证（箱体顶面 6→7 面，体积不变） |
+| `sw_feat_flex` | Flex 弯曲 / 扭曲 / 锥削 / 伸展（`type` bend/twist/taper/stretch，`angle_deg`，`bend_axis`/`twist_axis`/`pivot_mm`/`left_trim_mm`/`right_trim_mm`）；缺省 trim 取 `GetExtremePoint(±tan)` 的精确极值 | ✅ 已验证（twist 180° → bend 360° 复刻莫比乌斯模板：V 405453.66，bbox 363.12×80.85×383.03） |
 
 ## 使用顺序
 

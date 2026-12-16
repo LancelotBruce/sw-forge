@@ -943,5 +943,65 @@ export function makeFeatureTools({ call }) {
     },
   }))
 
+  // ------------------------------------------------------------- Flex 自由变形
+  tools.push(defineTool({
+    name: 'sw_feat_flex',
+    description:
+      'Flex 自由变形（插入 → 特征 → 弯曲）：对整个实体做 bend 折弯 / twist 扭曲 / taper 锥削 / stretch 伸展。' +
+      'angle_deg 单位是度（必须非零；正向/反向决定变形方向）。' +
+      'bend_axis 是弯曲轴（面板红 X，默认 [1,0,0]）；twist_axis 是扭转轴 / 修剪面法向（面板蓝 Z，默认 [0,0,1]），两者要正交。' +
+      'left_trim_mm / right_trim_mm 是两修剪面到三重轴原点的距离（正数 mm；省略 = 按实体沿 twist_axis 的精确极值自动取整件参与——bend 360° 对 trim 极敏感，务必用省略/自动或精确值）。' +
+      '例：80×5×1000 直条先 twist angle_deg 180（整件）扭成 180° 扭带，再 bend（bend_axis [0,-1,0]）angle_deg 360 弯成环 = 莫比乌斯环。',
+    parameters: {
+      type: 'object',
+      properties: {
+        type: {
+          type: 'string',
+          enum: ['bend', 'twist', 'taper', 'stretch'],
+          description: '变形类型：bend 折弯（默认）/ twist 扭曲 / taper 锥削 / stretch 伸展',
+        },
+        angle_deg: { type: 'number', description: '变形量，度（折弯/扭曲常用 180、360），必须非零' },
+        bend_axis: {
+          type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3,
+          description: '弯曲轴方向 [x,y,z]（红 X），默认 [1,0,0]',
+        },
+        twist_axis: {
+          type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3,
+          description: '扭转轴 / 修剪面法向 [x,y,z]（蓝 Z），默认 [0,0,1]',
+        },
+        pivot_mm: {
+          type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3,
+          description: '三重轴原点（绝对坐标 mm），省略 = 包围盒中心',
+        },
+        left_trim_mm: { type: 'number', description: '左修剪面到原点的距离 mm（正数）；省略 = 自动（实体精确极值）' },
+        right_trim_mm: { type: 'number', description: '右修剪面到原点的距离 mm（正数）；省略 = 自动（实体精确极值）' },
+        hard_edges: { type: 'boolean', description: '粗硬边线（默认 true）' },
+        ...docProp,
+      },
+      required: ['angle_deg'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 90_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('feat_flex', args, exec)
+        const before = Array.isArray(d.bboxBeforeMm) ? d.bboxBeforeMm.map((v) => round(v)).join(' × ') : '?'
+        const after = Array.isArray(d.bboxAfterMm) ? d.bboxAfterMm.map((v) => round(v)).join(' × ') : '?'
+        const lines = [
+          `${d.message}`,
+          `类型 ${d.flexType}（${d.flexLabel}） ${d.angleDeg}°，轴 弯曲[${d.axes?.bend?.join(', ')}] 扭转[${d.axes?.twist?.join(', ')}]`,
+          `修剪面 mm：左 ${d.trimMm?.left} / 右 ${d.trimMm?.right}，三重轴原点 (${(d.pivotMm ?? []).join(', ')}) mm`,
+          `包围盒 mm：${before} → ${after}`,
+          `体积 mm³：${round(d.volumeBeforeMm3)} → ${round(d.volumeMm3)}`,
+        ]
+        if (d.warning) lines.push(`⚠ ${d.warning}`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
   return tools
 }

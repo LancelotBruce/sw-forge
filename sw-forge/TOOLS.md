@@ -100,6 +100,7 @@
 | `sw_feat_edit_feature` | **受限**：本桥后期绑定 COM 下写入不持久，圆角半径/倒角宽度都改不了；需改参数请用 `sw_param_set` 或重建 |
 | `sw_feat_project_curve` | 投影曲线：`sketch` + `sketch2`（两草图求交出 3D 曲线，扫掠路径常用）或 `sketch` + `face_point_mm`（草图投到面）。走 `IModelDoc2.InsertProjectedSketch2(Reverse)`（API 文档标 Obsolete，SW2024 COM 仍可调）。**2026-12-13 实测**：特征名「曲线1」、类型 `RefCurve`（不是 ProjectedCurve，按类型判成功会误报）；两张草图被占用后不能再拿去投影第二次，要新建草图 |
 | `sw_feat_split_line` | 分割线（投影型）：`sketch` + `faces[{point_mm,normal}]`，把草图轮廓投到面上切面。`InsertSplitLineProject(IsDirectional, FlipDir)`；Mark 配方 = 草图 4 / 面 1。**2026-12-13 实测**：箱体顶面 6 面→7 面、体积 160000 mm³ 不变；面用 `face.Select2(True,1)` 选不上，必须退回 `Extension.SelectByRay(..., mark=1)` |
+| `sw_feat_flex` | **Flex 弯曲/扭曲/锥削/伸展**（2026-12-17，内部 op 名 `feat_flex`）：走 `FeatureManager.InsertFlexFeature`（17 参，须先 `body.Select(False,1)`）。`type`=bend(0)/taper(1)/twist(2)/stretch(3)（**与 API 文档的 1/2 写反**）、`angle_deg` 度（内部转弧度）、`bend_axis`（红 X）/`twist_axis`（蓝 Z，兼修剪面法向）、`pivot_mm`（缺省 bbox 中心）、`left_trim_mm`/`right_trim_mm`（修剪面到三重轴原点距离，mm；缺省 = `GetExtremePoint(±tan)` 的精确极值——**不能用 bbox 算**，bbox 虚胖 0.0002mm，trim 差 0.0001 就可能出体积 0 坏壳）、`hard_edges`。实测：80×5×1000 直条 twist 180°→V 405442.22 bbox 109.34×93.16×1000；再 bend 360°（bend_axis [0,-1,0]）→ V 405453.66 bbox 363.12×80.85×383.03（= 莫比乌斯模板逐位一致）。回包 `warning` 非空 = 体积 0 坏壳。没有改已有 Flex 参数的 API |
 
 ### param — `sw-forge-param`（5 个，全部可用）
 
