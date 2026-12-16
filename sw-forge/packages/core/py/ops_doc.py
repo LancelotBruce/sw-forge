@@ -439,14 +439,19 @@ def inspect(args):
         # 只有零件能数实体；工程图/装配体给 None，别拿 -1 冒充
         "solidCount": _solid_count(doc) if doc_type == sw_com.SW_DOC_PART else None,
     }
+    timing: dict = {}
     try:
+        t_snap = time.perf_counter()
         data.update(sw_com.geometry_snapshot(doc))
+        timing["snapshotMs"] = round((time.perf_counter() - t_snap) * 1000, 1)
     except Exception as exc:  # noqa: BLE001
         log("geometry_snapshot 失败: %s" % exc)
         data["geometryError"] = str(exc)
     if args.get("features", True):
         try:
+            t_feat = time.perf_counter()
             data["features"] = sw_com.list_features(doc)
+            timing["featuresMs"] = round((time.perf_counter() - t_feat) * 1000, 1)
         except Exception as exc:  # noqa: BLE001
             data["featuresError"] = str(exc)
     # 拓扑/回转体自检（R1，2026-12-16）：由最耗时的逐面遍历改为
@@ -463,17 +468,22 @@ def inspect(args):
         diag_off = s in ("0", "false", "no", "off", "none", "skip")
     if doc_type == sw_com.SW_DOC_PART and not diag_off:
         try:
+            t_diag = time.perf_counter()
             data["geometry_diag"] = sw_com.geometry_diag(
                 doc,
                 force=diag_on,
                 volume_mm3=data.get("volume_mm3"),
                 features=data.get("features"),
             )
+            timing["diagMs"] = round((time.perf_counter() - t_diag) * 1000, 1)
         except Exception as exc:  # noqa: BLE001
             log("geometry_diag 失败: %s" % exc)
             data["geometryDiagError"] = str(exc)
     elif diag_off:
         data["geometry_diag"] = {"ok": False, "skipped": True, "reason": "diag=false（调用方跳过拓扑自检）"}
+    if timing:
+        # 分阶段耗时：慢的时候先看这一段，别靠猜（2026-12-16 加）
+        data["timing"] = timing
     return data
 
 

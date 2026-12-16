@@ -1787,14 +1787,28 @@ def geometry_diag(doc, force: bool = False, cache_key: str = None,
         except Exception:  # noqa: BLE001
             continue
 
-    # 先把每个实体的面数组取出来（每个实体一次 COM 调用），据此决定要不要跑。
-    per_body = []
+    # 判"要不要跑"只看计数属性，**不取面数组**（2026-12-16 改）。
+    # 实测（滚花螺母_v4，1749 面）：GetFaceCount 15.5 ms / GetEdgeCount 2.8 ms /
+    # GetVertexCount 12 ms，而 body.GetFaces 取整个数组要 29–45 s（轻化件要先把几何
+    # 全解析出来）。原来为了数面去取数组，复杂件上光这一步就几分钟——流水里 inspect
+    # p99 187 s、最慢 266 s 基本都耗在这里，而且明明是要"跳过"却先付了最贵的代价。
+    t_counts = time.perf_counter()
+    per_body = []  # [[body, face_count, faces(真要跑时才填)]]
+    face_probe = 0
     for body in bodies:
+        cnt = None
         try:
-            per_body.append((body, list(_value(body, "GetFaces") or [])))
+            cnt = int(_value(body, "GetFaceCount"))
         except Exception:  # noqa: BLE001
-            continue
-    face_probe = sum(len(faces) for _, faces in per_body)
+            cnt = None
+        if cnt is None:
+            try:  # 兜底：没有计数属性时才取数组（老版本/异常实体）
+                cnt = len(list(_value(body, "GetFaces") or []))
+            except Exception:  # noqa: BLE001
+                continue
+        per_body.append([body, cnt, None])
+        face_probe += cnt
+    counts_ms = (time.perf_counter() - t_counts) * 1000
     if not force and face_probe > auto_face_limit:
         return {
             "ok": False,
@@ -1804,7 +1818,18 @@ def geometry_diag(doc, force: bool = False, cache_key: str = None,
                       "确实需要时传 diag=true（op 侧 force=true）；算过一次会缓存，下次同件秒回。"
                       % (face_probe, auto_face_limit),
             "hint": "diag=true",
+            "timings": {"countMs": round(counts_ms, 1), "scanMs": 0.0},
         }
+
+    # 真要跑了才取面数组（≤ auto_face_limit 时这一步才付出代价）
+    t_faces = time.perf_counter()
+    for item in per_body:
+        try:
+            item[2] = list(_value(item[0], "GetFaces") or [])
+        except Exception:  # noqa: BLE001
+            item[2] = []
+    faces_ms = (time.perf_counter() - t_faces) * 1000
+    scan_started = time.perf_counter()
 
     kinds = ("plane", "cylinder", "cone", "sphere", "torus", "freeform")
     counts = {k: 0 for k in kinds}
@@ -1817,15 +1842,22 @@ def geometry_diag(doc, force: bool = False, cache_key: str = None,
 
     done_faces = 0
     last_log = 0.0
-    for body, faces in per_body:
+    for body, body_faces, faces in per_body:
+        # 边/顶点也走计数属性：GetEdges/GetVertices 数组同样是数分钟级（4688 边 / 2940 顶点）
         try:
-            edge_total += len(list(_value(body, "GetEdges") or []))
+            edge_total += int(_value(body, "GetEdgeCount"))
         except Exception:  # noqa: BLE001
-            pass
+            try:
+                edge_total += len(list(_value(body, "GetEdges") or []))
+            except Exception:  # noqa: BLE001
+                pass
         try:
-            vertex_total += len(list(_value(body, "GetVertices") or []))
+            vertex_total += int(_value(body, "GetVertexCount"))
         except Exception:  # noqa: BLE001
-            pass
+            try:
+                vertex_total += len(list(_value(body, "GetVertices") or []))
+            except Exception:  # noqa: BLE001
+                pass
 
         for face in faces:
             done_faces += 1
@@ -2002,6 +2034,12 @@ def geometry_diag(doc, force: bool = False, cache_key: str = None,
         "bent_likely": bent_likely,
         "warnings": warnings,
         "summary": summary,
+        # 分阶段耗时（2026-12-16）：出问题时不用再猜是"数面贵"还是"逐面扫贵"
+        "timings": {
+            "countMs": round(counts_ms, 1),
+            "facesMs": round(faces_ms, 1),
+            "scanMs": round((time.perf_counter() - scan_started) * 1000, 1),
+        },
     }
     # 写缓存（简单 FIFO，最多 _DIAG_CACHE_MAX 条）
     try:

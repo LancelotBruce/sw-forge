@@ -95,7 +95,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `open` | 打开已有文件 | `path` `lightweight` |
 | `close` | 先存再关，回收内存 | `doc` `all` `save` `force` `untitled` |
 | `build` | 草图+拉伸+切除，一次调用多步 | `steps` `atomic` |
-| `inspect` | 质量属性、包围盒、特征树、拓扑自检（默认 auto：面数≤150 或命中缓存才跑） | `features` `diag`(auto/on/off) |
+| `inspect` | 质量属性、包围盒、特征树、拓扑自检（默认 auto：面数≤150 或命中缓存才跑） | `features` `diag`(auto/on/off)；回包带 `timing`（分段耗时） |
 | `save` | 原地存；给路径就另存 | `path` `overwrite` |
 | `export` | STL / STEP / PDF | `path` `overwrite` |
 | `view` | 四标准视角拼成一张 PNG/JPG 看板（**带剖切**，剖面靠 `section` 设） | `views` `path` `width` `quality` `annotate` `title` `cols` |
@@ -442,6 +442,18 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
   - `diag:"on"` 强制跑（复杂件几十秒到几分钟，期间 stderr 每 ~2 秒刷 `inspect diag: 面 i/N`，桥把它计为进展信号）；`diag:"off"` 跳过。
   - 结果按「标题+路径+落盘 mtime/size+特征树+体积」签名缓存在子进程内（最多 12 条），同件二调直接命中，回包带 `cached:true`。实测百岁山瓶v2（223 面）：不跑 5–20 s（快照本身），强制 139.5 s，二调命中缓存 5.1 s。
   - JS 工具 `sw_forge_mass_properties` 的 `diag` 取 `auto|on|off`，超时已放宽到 300 s。
+  - **`diag` 判"要不要跑"不再取面数组（2026-12-16 R2）**：原来为了数面先 `body.GetFaces`，
+    而这**正是最贵的一步**——滚花螺母_v4（1749 面）实测 `GetFaces` 29–45 s，`GetFaceCount` 只 15.5 ms、
+    `GetEdgeCount` 2.8 ms，边/顶点数组同理（4688 边/2940 顶点）。也就是说"决定跳过"这件事本身
+    就把最贵的代价付了；流水里 `inspect` 90 次 >10 s 共 4498 s（占 86%）几乎全在这。
+    现在：计数用 `GetFaceCount/GetEdgeCount/GetVertexCount`，**只有真要跑时才取面数组**。
+    实测同一件：轻化冷开 → `inspect` 3.0 s（快照 54 ms / 特征树 2169 ms / diag 97 ms，其中数面 10 ms），
+    改前同件 169 s。
+  - **回包新增 `timing`**（`snapshotMs/featuresMs/diagMs`）与 `geometry_diag.timings`
+    （`countMs/facesMs/scanMs`）：慢的时候先看这三段，别靠猜。62 面小件实测
+    `countMs 14 / facesMs 2545 / scanMs 9865`（桥进程内），逐面约 160 ms —— 所以 >150 面才跳过这条线是合理的。
+  - **特征树本身也要钱**：`features`（默认 true）在轻化件上 30 个特征约 2.2 s（≈72 ms/特征，逐个走 COM）。
+    只想要体积/包围盒/面数时传 `features:false`，可省掉这段（`inspect {"features":false}`）。
 
 ## 扭转三件事 + 镜像预检 + 装饰螺纹线 + 阵列诊断 + 扫掠选择 mark（0.2.1/0.2.2，2026-12-16 滚花螺母实机）
 

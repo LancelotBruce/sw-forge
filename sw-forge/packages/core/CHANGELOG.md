@@ -1,5 +1,17 @@
 # 版本记录
 
+## [未发布] 2026-12-16（inspect 变快：判"要不要跑拓扑自检"不再先付最贵的代价）
+
+背景：`inspect` 是流水里调用最多的 op（405 次），总耗时 5228 s，其中**只占 90 次的 >10 s 调用吃掉 4498 s（86%）**，最慢一次 266 s。分段打点定位到：`geometry_diag` 为了数面先 `body.GetFaces` 取整个面数组，而这正是最贵的一步。
+
+- **实测（滚花螺母_v4，1749 面）**：`GetFaces` 29–45 s；而 `GetFaceCount` 15.5 ms、`GetEdgeCount` 2.8 ms、`GetVertexCount` 12 ms，**数出来的值完全一致**（1749 / 4688 / 2940）。边/顶点原来也是取数组 `GetEdges/GetVertices`，同样数分钟级。
+- 改法：`geometry_diag` 判定与统计全部改走计数属性，**只有真要逐面扫时才取面数组**；没有计数属性时保留取数组的兜底。跳过分支也带 `timings.countMs`。
+- 回包新增分阶段耗时：`inspect.data.timing = {snapshotMs, featuresMs, diagMs}`；`geometry_diag.timings = {countMs, facesMs, scanMs}`。以后慢在哪一段直接看数，不用猜。
+- 实机验收：
+  - 轻化冷开 + 立刻 `inspect`（滚花螺母_v4）→ **3.0 s**（快照 54 ms / 特征树 2169 ms / diag 97 ms，其中数面 `countMs=10.4`），`geometry_diag.skipped=true, face_count=1749`；改前同件流水记录 169 s。
+  - 正确性 A/B（Ø30×10 圆柱 + 2.6 宽通槽 + 圆周 60 份，确定性件）：改前/改后 `geometry_diag` 逐字段一致——实体 1 / 面 62 / 边 180 / 顶点 120 / 平面面积 1660.3 mm² / 体积 4528.032 mm³。
+  - 62 面小件分段：`countMs 14 / facesMs 2545 / scanMs 9865`（逐面约 160 ms），说明 `>150 面跳过` 这条线本身是合理的，坑只在"为跳过而取数组"。
+
 ## [未发布] 2026-12-16（归属簿落盘：跨进程认得自己建的文档，垃圾件能关了）
 
 背景：生产流水 6999 条记录里 `close` 失败 20 次，其中 **11 次 `NOT_MINE`**，消息全是「工程图3/4/6 - 图纸1 不是本桥新建/打开的文档，不能自动关」——`drawing` 建的工程图永远认不回来，关不掉，越堆越多（正是用户点名的"垃圾零件关不掉"）。根因两条：
