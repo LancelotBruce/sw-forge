@@ -77,6 +77,84 @@ def _pick_plane(doc, about):
         "NO_PLANE：找不到镜像面 %r，现有：%s" % (key, [n for n, _f in planes]))
 
 
+def _resolve_about(doc, about):
+    """镜像参考：基准面（别名/真名/子串）或实体平面（dict：face_point_mm:[x,y,z]）。
+
+    返回 {"kind": "plane", "name":…, "feat":…} 或 {"kind": "face", "label":…, "point_mm":[…]}
+    实体平面这一档给"不在基准面上"的镜像面用（界面上直接点一张平面）。
+    """
+    if isinstance(about, dict):
+        pt = about.get("face_point_mm") or about.get("point_mm")
+        if pt is not None and len(pt) == 3:
+            p = [float(v) for v in pt]
+            return {"kind": "face",
+                    "label": "实体面@(%.2f, %.2f, %.2f)" % (p[0], p[1], p[2]),
+                    "point_mm": p}
+        raise sw_com.SwError(
+            "BAD_REQUEST：about 传对象时给 face_point_mm:[x,y,z]（mm，落在实体平面上的点）")
+    name, feat = _pick_plane(doc, about)
+    return {"kind": "plane", "name": name, "feat": feat}
+
+
+def _plane_distance_to_point_mm(feat, pt_mm):
+    """基准面到点的距离（mm）。读不到面几何（ref_plane_axes 为 None）返回 None。"""
+    ax = sw_com.ref_plane_axes(feat)
+    if not ax:
+        return None
+    n = ax.get("n")
+    o = ax.get("origin_mm")
+    if not n or not o:
+        return None
+    return abs(n[0] * (pt_mm[0] - o[0]) + n[1] * (pt_mm[1] - o[1]) + n[2] * (pt_mm[2] - o[2]))
+
+
+def _check_plane_through_centroid(doc, ref, args, center=None):
+    """镜像面预检（2026-12-16 加）：镜像面要过质心——回转件就是过主轴。
+
+    滚花螺母实测：种子沟在 +X 侧时只有 右视基准面(x=0) 镜像才落到对侧成为交叉沟；
+    上视基准面(y=0) 离质心 9.x mm，镜像是把特征上下翻/重叠。
+    读不到质心或面几何就跳过（不挡活）；确要绕偏置面镜像传 force:true 跳过。
+    center：已读好的质心（mm），省一次 mass_properties（千面体读一次要 ~10 s）。
+    """
+    if bool(args.get("force", False)):
+        return None
+    if center is None:
+        try:
+            center = (sw_com.mass_properties(doc) or {}).get("center_mm")
+        except Exception as exc:  # noqa: BLE001
+            log("镜像面预检：读不到质心，跳过（%s）" % exc)
+            return None
+    if not center:
+        return None
+    tol_given = args.get("centroid_tol_mm")
+    if tol_given in (None, ""):
+        # 默认容差：0.05 mm 与外廓 1% 取大。单个偏心小切除会把质心带偏一点
+        # （Ø20 试件挖一个 r1.5 偏心孔 → 质心偏 0.115 mm），不能按死 0.05 卡。
+        tol = 0.05
+        try:
+            box = sw_com.part_box_mm(doc)
+            if box:
+                tol = max(tol, 0.01 * max(box["size_mm"]))
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        tol = float(tol_given)
+    dist = _plane_distance_to_point_mm(ref["feat"], center)
+    if dist is None or dist <= tol:
+        return None
+    candidates = []
+    for nm, ft in _ref_planes(doc):
+        dd = _plane_distance_to_point_mm(ft, center)
+        if dd is not None and dd <= tol:
+            candidates.append(nm)
+    raise sw_com.SwError(
+        "SUSPECT_PLANE：镜像面「%s」离质心 %.2f mm（质心 (%.2f, %.2f, %.2f)），"
+        "这个面不过零件轴线/质心，镜像会把特征翻到另一侧或与本体重叠。"
+        "过质心的基准面：%s。确要绕这张面镜像请加 force:true"
+        % (ref["name"], dist, center[0], center[1], center[2],
+           "、".join(candidates) or "（无）"))
+
+
 def _bodies(doc):
     try:
         return list(sw_com._value(doc, "GetBodies2", 0, True) or [])
@@ -278,7 +356,8 @@ def feat_mirror(args):
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
-    plane_name, _plane_feat = _pick_plane(doc, args.get("about"))
+    ref = _resolve_about(doc, args.get("about"))
+    plane_name = ref.get("name") or ref.get("label")
 
     bodies = _bodies(doc)
     if not bodies:
@@ -311,7 +390,12 @@ def feat_mirror(args):
     before_bodies = len(bodies)
 
     doc.ClearSelection2(True)
-    if not sw_com.select_by_id2(doc, plane_name, "PLANE", False, MARK_PLANE):
+    if ref["kind"] == "plane":
+        _check_plane_through_centroid(doc, ref, args)
+        picked_ref = sw_com.select_by_id2(doc, plane_name, "PLANE", False, MARK_PLANE)
+    else:
+        picked_ref = sw_com._select_face_at(doc, ref["point_mm"], append=False, mark=MARK_PLANE)
+    if not picked_ref:
         raise sw_com.SwError("SELECT_FAILED：镜像面 %r 选不中" % plane_name)
     if not sw_com.select_by_id2(doc, body_name, "SOLIDBODY", True, MARK_BODY):
         raise sw_com.SwError("SELECT_FAILED：实体 %r 选不中（名字要用基体特征名）" % body_name)
@@ -348,7 +432,133 @@ def feat_mirror(args):
     return result
 
 
+def feat_mirror_feature(args):
+    """镜像**特征**（教程里的「镜像特征」+「几何体阵列」）：把指定特征以基准面镜像一份、
+    合并进同一个实体 —— 与 `feat_mirror`（镜像出独立实体）是两码事。
+
+    args:
+      about:        镜像面，front/top/right 或基准面真名，默认 right；
+                    也可给实体平面：{"face_point_mm":[x,y,z]}（mm，落在平面上的点）
+      feature:      要镜像的特征名（单个，如「切除-扫描1」）
+      features:     同上，列表（多选时按 mark=1 依次累加）
+      geom_pattern: 勾「几何体阵列」，默认 True（教程就勾了这个）
+      merge:        合并实体，默认 True（特征镜像的常态）
+      force:        True=跳过"镜像面不过质心"的预检（绕偏置面镜像时才用）
+      centroid_tol_mm: 预检容差（mm），默认 max(0.05, 外廓尺寸×1%)
+
+    为什么单独写：文件头第 2 条记过「传基准面 → 树里建出空壳」。2026-12-16 复测发现，
+    那次失败是**把 BMirrorBody 传成了 True**（走成实体镜像了）。特征镜像这一档
+    传 (False, geom, merge, False, 0) 是能出真几何的 —— 但 InsertMirrorFeature2 仍常回
+    None，且失败也照样在树里建「镜向N」，所以**判成功必须是体积变了**，不是看返回值。
+
+    ── 2026-12-16 优化（滚花螺母复盘）──────────────────────────────────
+    ① 镜像面预检 `SUSPECT_PLANE`：基准面不过质心就拒绝（上视基准面离质心 9.x mm，
+       镜像把沟翻到下面/重叠；右视基准面 x=0 过质心才是教程选的那张）。
+    ② 失败不留空壳：体积没变 → 删掉这次建的「镜向N」并抛 `MIRROR_EMPTY`
+       （外层 ok:false，不再出现"外层 ok、data.ok=false"的双口径）。
+    ③ about 可传实体平面 {"face_point_mm":[...]}（界面点选平面那一档）。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    ref = _resolve_about(doc, args.get("about"))
+    plane_name = ref.get("name") or ref.get("label")
+
+    feats = args.get("features") or []
+    if isinstance(feats, str):
+        feats = [feats]
+    if args.get("feature"):
+        feats = [args["feature"]] + list(feats or [])
+    feats = [str(f) for f in feats if str(f).strip()]
+    if not feats:
+        raise sw_com.SwError("BAD_REQUEST：要镜像哪个特征？给 feature 或 features")
+
+    geom = bool(args.get("geom_pattern", True))
+    merge = bool(args.get("merge", True))
+    center0 = None
+    try:
+        mp0 = sw_com.mass_properties(doc) or {}
+        v0 = mp0.get("volume_mm3")
+        center0 = mp0.get("center_mm")
+    except Exception:  # noqa: BLE001
+        v0 = None
+    mirrors_before = {n for n, _k, _f in sw_com.tree_items(doc)
+                      if ("镜向" in str(n) or "Mirror" in str(n))}
+
+    doc.ClearSelection2(True)
+    if ref["kind"] == "plane":
+        _check_plane_through_centroid(doc, ref, args, center0)
+        picked_ref = sw_com.select_by_id2(doc, plane_name, "PLANE", False, MARK_PLANE)
+    else:
+        picked_ref = sw_com._select_face_at(doc, ref["point_mm"], append=False, mark=MARK_PLANE)
+    if not picked_ref:
+        raise sw_com.SwError("SELECT_FAILED：镜像面 %r 选不中" % plane_name)
+    picked = []
+    for name in feats:
+        if sw_com.select_by_id2(doc, name, "BODYFEATURE", True, MARK_FEATURE):
+            picked.append(name)
+    if not picked:
+        raise sw_com.SwError("SELECT_FAILED：特征 %r 一个都没选中" % feats)
+
+    feat = doc.FeatureManager.InsertMirrorFeature2(False, geom, merge, False, 0)
+    sw_com.rebuild(doc)
+
+    try:
+        v1 = (sw_com.mass_properties(doc) or {}).get("volume_mm3")
+    except Exception:  # noqa: BLE001
+        v1 = None
+    tree = sw_com.tree_items(doc)
+    mirrors = [n for n, _k, _f in tree if ("镜向" in str(n) or "Mirror" in str(n))]
+    new_mirrors = [n for n in mirrors if n not in mirrors_before]
+    delta = (v1 - v0) if (v0 is not None and v1 is not None) else None
+    failed = (delta is None) or abs(delta) < 1e-6
+    result = {
+        "mode": "feature",
+        "plane": plane_name,
+        "features": picked,
+        "geomPattern": geom,
+        "merge": merge,
+        "mirrorFeatures": mirrors,
+        "newMirrors": new_mirrors,
+        "volumeBeforeMm3": round(v0, 3) if v0 else None,
+        "volumeAfterMm3": round(v1, 3) if v1 is not None else None,
+        "volumeDeltaMm3": round(delta, 3) if delta is not None else None,
+        "ok": not failed,
+    }
+    try:
+        result["feature"] = str(sw_com._value(feat, "Name") or "") or (new_mirrors[-1] if new_mirrors else "")
+    except Exception:  # noqa: BLE001
+        result["feature"] = new_mirrors[-1] if new_mirrors else ""
+    if failed:
+        # 失败不留空壳：把这次建出的「镜向N」删掉
+        rolled = []
+        if new_mirrors:
+            try:
+                rolled = sw_com.rollback(doc, new_mirrors)
+            except Exception as exc:  # noqa: BLE001
+                log("镜像空壳清理失败：%s" % exc)
+        if new_mirrors:
+            hint = ("树里新建了 %s 但体积没变（ΔV=%s）：这次镜像是空壳，已回滚 %s。"
+                    "常见原因：镜像面选错（过质心的另一张面，或特征与该面平行/就在面上）。"
+                    % (new_mirrors, result["volumeDeltaMm3"], rolled or "无"))
+        else:
+            hint = ("树里没建出新的镜向特征、体积也没变（ΔV=%s）：SW 没接受这次镜像。"
+                    "常见原因：镜像面选错、特征与镜像面平行/重合，或这个镜像已经存在（重复镜像）。"
+                    % result["volumeDeltaMm3"])
+        hint += "滚花螺母这种 60 份交叉沟的教程口径是 about:\"right\" + geom_pattern:true + merge:true"
+        log("特征镜像没出几何：%s → %s" % (picked, hint))
+        raise sw_com.SwError("MIRROR_EMPTY：" + hint)
+    return result
+
+
+def feat_mirror_dispatch(args):
+    """一个入口两档：给了 feature/features → 特征镜像（合并进同一实体）；
+    没给 → 老行为，镜像出独立实体。"""
+    if args.get("feature") or args.get("features"):
+        return feat_mirror_feature(args)
+    return feat_mirror(args)
+
+
 OPS = {
     "sketch_mirror": sketch_mirror,
-    "feat_mirror": feat_mirror,
+    "feat_mirror": feat_mirror_dispatch,
 }

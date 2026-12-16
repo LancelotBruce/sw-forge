@@ -1,6 +1,6 @@
 {
   "name": "sw-forge",
-  "version": "0.1.5",
+  "version": "0.2.2",
   "description": "SOLIDWORKS 基础建模插件：新建/打开/草图/拉伸/切除/查质量/保存/导出/截图。DeepSeek Harness host plugin that builds SolidWorks parts end to end.",
   "type": "module",
   "main": "index.js",

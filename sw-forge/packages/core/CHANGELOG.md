@@ -1,6 +1,17 @@
 # 版本记录
 
-## [未发布] 2026-12-17（钣金工具 `sheet_metal`：基体法兰 / 褶边 / 展平折叠 / 参数回读）
+
+> **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
+
+## [0.2.2] 2026-12-17（镜像特征档 + 扫掠选择 mark + 曲面补强 + 装饰螺纹线模块化）
+
+- `feat_mirror` 新增特征镜像档：传 `feature`/`features` 时把指定特征镜像（`geom_pattern` 控制几何体阵列、`merge` 控制合并实体），未传则保持几何体镜像；`about` 支持实体平面 `{face_point_mm:[x,y,z]}`；新增过质心预检（不过质心抛 `SUSPECT_PLANE`，`force`/`centroid_tol_mm` 可放行），镜像后体积没变自动回滚并抛 `MIRROR_EMPTY`。
+- `feat_sweep_cut`：改按 SW 认的选择槽位「轮廓 mark=1、路径 mark=4、引导线 mark=8」选取，失败自动回退旧 (0,0) 兜底；路径选择新增 `REFCURVE`（投影曲线特征）；回包新增 `selectionMarks`。
+- 曲面：`surf_sweep` 有 twist 时 `TwistCtrlOption=8`（0 会让扭转不生效）；`surf_stitch` 用特征树计数前后对比判定是否真缝合，未新增特征抛 `SEW_NO_BODY`。
+- 新增 `packages/feature/py/ops_cosmetic.py`：装饰螺纹线 `cosmetic_thread` 模块化（`InsertCosmeticThread3`、`SelectByID2` Callout 用空 VT_DISPATCH、纯注解不改体积）。
+- 本页以上所有 `[0.2.2]` 条目（`sheet_metal`、`limit_angle`、`dev_gate` 等）同属本次 0.2.2 版本。
+
+## [0.2.2] 2026-12-17（钣金工具 `sheet_metal`：基体法兰 / 褶边 / 展平折叠 / 参数回读）
 
 背景：用户给了 `out\合页\合页钣金模板.SLDPRT`（单零件钣金合页），要求把钣金建模能力接进 sw-forge，工具激活即可（模板尺寸是随手画的，不复刻）。只读拆解 + 临时件验证后落盘：
 
@@ -13,7 +24,7 @@
 - 新增 JS 工具 `sw_forge_sheet_metal`（`packages\core\lib\tools\sheet_metal.js`），已在 `packages\core\index.js` 注册并写入 GUIDE；`TOOLS.md`、`SKILL.md`（仓库版 + 豆包装机版）、`NOTES-internals.md` 同步。
 - 实测：`/reload` 后 `opCount=87`；只读打开 `合页钣金模板.SLDPRT` 调 `sheet_metal {action:"info"}` 正确回读 `钣金6`（板厚 4、折弯半径 0.7366、K 0.5）、`基体-法兰1`、`褶边1`（Type=3 rolled、300°、R6、Length/Gap 10）、`平板型式6`、`bodyIsSheetMetal=true`。未再新开临时件。
 
-## [未发布] 2026-12-17（装配配合补 `limit_angle` 限位角度配合）
+## [0.2.2] 2026-12-17（装配配合补 `limit_angle` 限位角度配合）
 
 背景：合页（#9）装配需要 0–180° 开合限位。用户在 `合页.SLDASM` 手工建了 `LimitAngle1` 当样板；实测限位配合不能走 `AddMate5`，要走 `IAngleMateFeatureData`：
 
@@ -23,7 +34,7 @@
 - `lib/tools/assembly.js`：`mate_type` enum 加 `limit_angle`，新增 `min_angle_deg`/`max_angle_deg` 参数，输出追加“限位角度 x°~y°（驱动尺寸 D1@…）/当前驱动角…”
 - 文档：TOOLS.md、`SKILL.md`（仓库与装机两份同步）、`docs/skills/sw-forge/NOTES-internals.md` 追加内幕。
 
-## [未发布] 2026-12-17（试验预算闸 dev_gate：dev_new 进门就过闸，遏制测试件无休止浪费）
+## [0.2.2] 2026-12-17（试验预算闸 dev_gate：dev_new 进门就过闸，遏制测试件无休止浪费）
 
 背景（用户点名）：8 字形莫比乌斯环调参一晚，`dev_new` 连开 **26** 个测试件（twist 86/88/90/92 各一件、B2 86~94 各一件、LIFT 0/0.9/2.0 又各一件、再加 A1/A2/B1only/半A/半B 探针…），SW 里堆到 27 个文档、`work\tests` 留下 27 个文件。原来的文档预算守卫（`forge_server.run_op`）**只拦 `new/open/mesh_import`，`dev_new` 完全绕过它**；而且它数的是「此刻开着的文档数」，「建一件→测完关掉→再建一件」的循环永远不触发。
 
@@ -39,7 +50,7 @@
 - `lib/tools/dev.js`：`sw_forge_dev_new` 参数补 `name/purpose/index/force/why`，`sw_forge_dev_close` 补 `delete/stale`，新增 `sw_forge_dev_gate`。
 - 实机验证（桥 reload 后）：`dev_gate {}` 看窗口 → `dev_new` 不带 purpose 被 `BAD_REQUEST` 拦 → 带 purpose 建 1 件记账成功 → `dev_close delete:true` 删文件并回写账本 → `dev_gate` 显示 used=1/4、remain=3。
 
-## [未发布] 2026-12-16（建件即命名 + 关件必须点名：一次误关 3 个文档换来的两条闸）
+## [0.2.2] 2026-12-16（建件即命名 + 关件必须点名：一次误关 3 个文档换来的两条闸）
 
 背景（当天实撞）：收尾想关一个测试草稿，写成 `close {"title":"零件6","save":false,"force":true}`。`close` 的正名是 `doc`，`title` 被**静默忽略** → 落到"没点名"分支 → 按"关掉本桥建的全部"执行；再叠 `save:false` 就成了丢改动全关。日志：
 
@@ -60,7 +71,7 @@ close args={title:零件6} ok=true ms=5133
 - **离线验证**（打桩，不连 SW，7 项全过）：① `close{title:…}` → `BAD_REQUEST` 且一个文档都没关；② `close{}` → `NEED_TARGET` 并列出 2 个文档；③ `close{doc:…}` 只关那一个（`close_document` 调用记录只有它）；④ `dev_new{}` → `BAD_REQUEST：必须带名字`；⑤ `dev_new{name:"关件安全"}` → `测试_关件安全_01.SLDPRT` 落 `work\tests`；⑥ `new{name:"滚花螺母_v5"}` → `滚花螺母_v5.SLDPRT` 落 `out`；⑦ `dev_close{doc:百岁山瓶v3, delete:true}` → `NOT_TEST` 且未动它。
 - 实机待窗口：桥被子进程占用时会 `409 JOB_RUNNING`，拒绝 reload 以免杀掉别人在跑的 op；本条的 SaveAs 实机验收排在下一个空闲窗口。
 
-## [未发布] 2026-12-16（inspect 变快：判"要不要跑拓扑自检"不再先付最贵的代价）
+## [0.2.2] 2026-12-16（inspect 变快：判"要不要跑拓扑自检"不再先付最贵的代价）
 
 背景：`inspect` 是流水里调用最多的 op（405 次），总耗时 5228 s，其中**只占 90 次的 >10 s 调用吃掉 4498 s（86%）**，最慢一次 266 s。分段打点定位到：`geometry_diag` 为了数面先 `body.GetFaces` 取整个面数组，而这正是最贵的一步。
 
@@ -72,7 +83,7 @@ close args={title:零件6} ok=true ms=5133
   - 正确性 A/B（Ø30×10 圆柱 + 2.6 宽通槽 + 圆周 60 份，确定性件）：改前/改后 `geometry_diag` 逐字段一致——实体 1 / 面 62 / 边 180 / 顶点 120 / 平面面积 1660.3 mm² / 体积 4528.032 mm³。
   - 62 面小件分段：`countMs 14 / facesMs 2545 / scanMs 9865`（逐面约 160 ms），说明 `>150 面跳过` 这条线本身是合理的，坑只在"为跳过而取数组"。
 
-## [未发布] 2026-12-16（归属簿落盘：跨进程认得自己建的文档，垃圾件能关了）
+## [0.2.2] 2026-12-16（归属簿落盘：跨进程认得自己建的文档，垃圾件能关了）
 
 背景：生产流水 6999 条记录里 `close` 失败 20 次，其中 **11 次 `NOT_MINE`**，消息全是「工程图3/4/6 - 图纸1 不是本桥新建/打开的文档，不能自动关」——`drawing` 建的工程图永远认不回来，关不掉，越堆越多（正是用户点名的"垃圾零件关不掉"）。根因两条：
 
@@ -88,13 +99,13 @@ close args={title:零件6} ok=true ms=5133
 - 隔离单测 13 项全过：`drawing` 认领、落盘格式、跨进程读回认人、未登记件不认、对账回写、TTL 过期丢弃、坏账本静默、400 条上限与"留最新"。
 - 实机（SW2024，桥 `sw` 端口 47901）：`dev_new` → 账本落 `logs\owned-docs.json`（`untitled:零件1`）→ `POST /reload {force:true}` 换子进程 → `close {doc:"零件1"}` **成功关闭**（修复前此路径必 `NOT_MINE`）；`capture {"view":"iso"}` 不给 path 直接出 `out\零件1-iso-<时间戳>.png`（16 KB，`autoPath:true`）。
 
-## [未发布] 2026-12-16（`capture` 不给 path 也能拍）
+## [0.2.2] 2026-12-16（`capture` 不给 path 也能拍）
 
 背景：生产流水里 `capture` 有 5 次 `BAD_REQUEST：capture 需要 path`——工具要求一个模型记不住、也不影响结果的必填项。
 
 - `ops_doc.capture`：`path` 改为可选，不给就自动落到 `outDir`（默认 `D:\DSH-MODELING\work\out`）下的 `<文档标题>-<视角>-<时间戳>.png`，返回里带 `autoPath:true` 和一句 note；给了 path 行为完全不变。
 
-## [未发布] 2026-12-16（桥层事件落盘：`sw_forge_log source=bridge`）
+## [0.2.2] 2026-12-16（桥层事件落盘：`sw_forge_log source=bridge`）
 
 背景：子进程的流水账只记"op 干了什么"；桥自己对请求做的事（BUSY 拒绝、pending 回执、看门狗 stalled、reload、子进程启停与意外死亡、超时）以前只在内存 `/health`、`/jobs` 里，桥一重启就清零，事后查不了"为什么被拒/子进程为什么死"。
 
@@ -103,7 +114,7 @@ close args={title:零件6} ok=true ms=5133
 - **工具侧**：`sw_forge_log` 新增 `source=bridge`（配合 `tail` / `kind`），仍是一个工具、一个 `journal` op——`journal {"source":"bridge"}` 读桥层事件，不增加 op 总数；`source` 省略行为不变。
 - 隔离单测：写入/按 kind 过滤/`tail` 非数字与 `kind` 非字符串回落/无文件时回空带提示。
 
-## [未发布] 2026-12-16（日志流水账可靠性加固）
+## [0.2.2] 2026-12-16（日志流水账可靠性加固）
 
 背景：流水账是建模复盘与优化的唯一底账，逐项修掉几处会在长期使用中咬人的隐患。
 
@@ -118,7 +129,7 @@ close args={title:零件6} ok=true ms=5133
 - **桥 stderr 日志逐行 flush**（`swd.py _pump_stderr`）：之前只 write 不 flush，`sw-bridge-stderr.log` 要等缓冲满或子进程退出才更新（文件 mtime 滞后数分钟）；现在逐行刷盘（需重启桥守护进程生效，`/reload` 只换子进程）。
 - 隔离单测通过：`start_session` 头行、mark、6 次分片轮转、`seq` 连续、`runs()` 过滤 `o1-live-*.jsonl`/`.oldlogs.jsonl`、同 run 分片合并、`tail` 子集与整 run `total`、半行容忍、写失败 `ok:false`。
 
-## [未发布] 2026-12-16（R1：`inspect` 拓扑自检缓存 + 面数闸门 + 进度）
+## [0.2.2] 2026-12-16（R1：`inspect` 拓扑自检缓存 + 面数闸门 + 进度）
 
 背景：o1 生产日志里 `inspect` 56 次占总耗时 45%（中位 11.9 s、p90 181.8 s、最大 517.6 s，2 次 `CHILD_DEAD`），
 根因是每次 `inspect` 都逐面/环/边/顶点走 COM 跑 `geometry_diag`，同样的几何在"每建一步就 inspect"的循环里反复算。
@@ -129,7 +140,7 @@ close args={title:零件6} ok=true ms=5133
 - 实机（百岁山瓶v2，223 面）：auto 跳过、仅剩快照 ~5–20 s；`diag:true` 强制 139.5 s 完成；同参二调命中缓存 `cached:true`，5.1 s。（进度行按 2 s 刷 stderr，桥 `_pump_stderr → _sig` 计为进展信号。）
 - 流水账增强：`recorder._brief_result` 对 `inspect`/`view` 记下 `res.diag`（skipped/cached/ran）与 `res.faces`，`sw_forge_log` 时间线直接显示 `diag skipped(223面)`；`index.js` GUIDE、`log.js` 工具说明和 `SKILL.md` 提示每轮开工/收尾各调一次 `sw_forge_log_mark`；顺手修 `SKILL.md` 里 `journal_mark` 参数名（`label` → 实际是 `note`）。
 
-## [未发布] 2026-12-16（草稿文档守卫：探针临时零件不再留垃圾）
+## [0.2.2] 2026-12-16（草稿文档守卫：探针临时零件不再留垃圾）
 
 背景：写 HoleWizard5 探针时反复 `NewDocument` 建板、跑完不关，SW 里堆了 16 个「零件N」未保存文档，被用户点名。
 

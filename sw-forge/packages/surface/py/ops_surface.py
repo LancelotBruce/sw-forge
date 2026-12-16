@@ -338,8 +338,10 @@ def surf_sweep(args):
     # (Propagate, TwistCtrlOption, KeepTangency, BAdvancedSmoothing,
     #  StartMatchingType, EndMatchingType, PathAlign, UseFeatScope, UseAutoSelect,
     #  TwistAngle, BMergeSmoothFaces, CircularProfile, CircularProfileDiameter, Direction)
+    # 2026-12-16 实机：TwistCtrlOption 写死 0 时 twist 不生效（bbox 仍 120.8 而非 130.4）；
+    # 有 twist 时切到 swTwistControlConstantTwistAlongPath = 8（同 feat_sweep_cut 的档位）。
     feat = fm.InsertSweepSurface3(
-        True, 0, True, True,
+        True, (8 if twist else 0), True, True,
         0, 0, 0, False, False,
         math.radians(twist), False, circular, diameter, 0,
     )
@@ -435,14 +437,23 @@ def surf_stitch(args):
     count = _select_bodies(doc, names, mark=1)
 
     fm = doc.FeatureManager
+    # 特征树计数做前后对比：实测 formSolid=true 缝不动时 InsertSewRefSurface 仍会回一个
+    # 名字的对象，但特征不进树（featureCount 不变）——光判 `feat is None` 会假成功。
+    try:
+        before = int(sw_com._value(doc, "GetFeatureCount") or 0)
+    except Exception:  # noqa: BLE001
+        before = -1
     # (UseGapFilters, TryToFormSolid, MergeEntities, KnitTolerance, MaxValueForGapRange)
     feat = fm.InsertSewRefSurface(True, form_solid, True, tol, max(tol * 10.0, tol + 0.01))
-    if feat is None:
+    try:
+        after = int(sw_com._value(doc, "GetFeatureCount") or 0)
+    except Exception:  # noqa: BLE001
+        after = before
+    if feat is None or (before >= 0 and after <= before):
         raise sw_com.SwError(
-            "SEW_NO_BODY：选中了 %d 个曲面（mark1，公差 %s mm），SW 仍拒绝缝合。"
-            "原因见 CHANGELOG：选择集里只有「曲面体特征」，本机拿不到真正的曲面体/面句柄"
-            "（GetBodies2 恒 None、GetSelectedObject6 返回的对象不可调用、特征树遍历不到曲面节点）。"
-            % (count, tol)
+            "SEW_NO_BODY：选中了 %d 个曲面（mark1，公差 %s mm，formSolid=%s），SW 仍拒绝缝合"
+            "（特征树 %s → %s，没新增 SewRefSurface）。先确认各曲面确实共边/间隙在公差内；"
+            "已缝过的曲面再缝会撞名失效。" % (count, tol, form_solid, before, after)
         )
     note = "缝成实体" if form_solid else "仍为曲面"
     return _report(doc, feat, note=note)

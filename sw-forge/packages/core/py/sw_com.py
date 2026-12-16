@@ -5242,32 +5242,6 @@ def sweep_cut(doc, profile: str = "", path: str = "", thin: bool = False,
         before = str(_value(_value(doc.Extension, "GetLastFeatureAdded"), "Name") or "")
     except Exception:  # noqa: BLE001
         before = ""
-    _clear_selection(doc)
-    if not circular:
-        if kind_p in ("solid", "body", "实体", "实体轮廓"):
-            if not select_by_id2(doc, profile, "SOLIDBODY", append=False):
-                raise SwError("SELECT_FAILED：选不中扫掠切除的实体轮廓 %s" % profile)
-        elif not select_by_id2(doc, profile, "SKETCH", append=False):
-            raise SwError("SELECT_FAILED：选不中扫掠切除的轮廓 %s" % profile)
-    curve_like = ("螺旋线" in path) or ("helix" in path.lower())
-    kinds = (("REFERENCECURVES", "SKETCH") if curve_like
-             else ("SKETCH", "REFERENCECURVES"))
-    path_kind = ""
-    for kind in kinds:
-        if select_by_id2(doc, path, kind, append=True):
-            path_kind = kind
-            break
-    if not path_kind:
-        raise SwError("SELECT_FAILED：选不中扫掠切除的路径 %s" % path)
-    picked_guides: list[str] = []
-    for g in (guides or []):
-        gname = str(g or "").strip()
-        if not gname:
-            continue
-        okg = select_by_id2(doc, gname, "REFERENCECURVES", append=True, mark=4) \
-            or select_by_id2(doc, gname, "SKETCH", append=True, mark=4)
-        if okg:
-            picked_guides.append(gname)
     args22 = (bool(propagate), bool(alignment), int(twist),
               bool(keep_tangency), bool(advanced_smoothing),
               int(start_matching), int(end_matching),
@@ -5276,27 +5250,79 @@ def sweep_cut(doc, profile: str = "", path: str = "", thin: bool = False,
               math.radians(float(twist_angle_deg or 0.0)), bool(merge_smooth),
               False, False, False,
               bool(circular), float(circular_diameter_mm) * MM, int(direction))
-    # InsertCutSwept5 在 **IFeatureManager** 上（IModelDoc2 的 dispatch 里没有这一支，
-    # 直接 doc.InsertCutSwept5 报 AttributeError）。先走 FeatureManager，再退回 doc。
-    ok = False
-    try:
-        _value(doc.FeatureManager, "InsertCutSwept5", *args22)
-        ok = True
-    except Exception:  # noqa: BLE001
-        ok = False
-    if not ok:
-        _value(doc, "InsertCutSwept5", *args22)
+
+    # ── 选择槽位 mark（2026-12-16 实测，重建滚花螺母时抓到）────────────────────
+    # 轮廓 mark=1、路径 mark=4 是 SW 认的"分槽"选择：右视基准面上的路径草图（不过轮廓）
+    # 只有这组 mark 能建出 SweepCut（实测 mark(1,4) 成，其余 8 组全失败）；
+    # 旧代码 profile/path 都 mark=0，靠几何自动归类 —— 路径正好穿过轮廓尖点时能成
+    # （v8 的前视面路径），路径不过轮廓时 InsertCutSwept5 一律失败
+    # （不建特征，GetLastFeatureAdded 还停在草图）。旧写法 (0,0) 留作兜底。
+    curve_like = ("螺旋线" in path) or ("helix" in path.lower())
+    # 2026-12-16 加 REFCURVE：投影曲线特征（曲线1 / RefCurve）只有 SelectByID2(名,"REFCURVE")
+    # 能选中（REFERENCECURVES/SKETCH 都 False）。
+    kinds = (("REFERENCECURVES", "REFCURVE", "SKETCH") if curve_like
+             else ("SKETCH", "REFERENCECURVES", "REFCURVE"))
+
+    def _select_for_sweep(pmark, kmark, gmark):
+        _clear_selection(doc)
+        if not circular:
+            if kind_p in ("solid", "body", "实体", "实体轮廓"):
+                if not select_by_id2(doc, profile, "SOLIDBODY", append=False, mark=pmark):
+                    raise SwError("SELECT_FAILED：选不中扫掠切除的实体轮廓 %s" % profile)
+            elif not select_by_id2(doc, profile, "SKETCH", append=False, mark=pmark):
+                raise SwError("SELECT_FAILED：选不中扫掠切除的轮廓 %s" % profile)
+        pk = ""
+        for kind in kinds:
+            if select_by_id2(doc, path, kind, append=True, mark=kmark):
+                pk = kind
+                break
+        if not pk:
+            raise SwError("SELECT_FAILED：选不中扫掠切除的路径 %s" % path)
+        pg: list[str] = []
+        for g in (guides or []):
+            gname = str(g or "").strip()
+            if not gname:
+                continue
+            okg = select_by_id2(doc, gname, "REFERENCECURVES", append=True, mark=gmark) \
+                or select_by_id2(doc, gname, "SKETCH", append=True, mark=gmark)
+            if okg:
+                pg.append(gname)
+        return pk, pg
+
     feature = None
-    try:
-        feature = _value(doc.Extension, "GetLastFeatureAdded")
-    except Exception:  # noqa: BLE001
-        feature = None
-    name = str(_value(feature, "Name") or "")
+    name = ""
     kind_name = ""
-    try:
-        kind_name = str(_value(feature, "GetTypeName2") or "")
-    except Exception:  # noqa: BLE001
-        kind_name = ""
+    path_kind = ""
+    picked_guides: list[str] = []
+    used_marks = (1, 4)
+    for pmark, kmark, gmark in ((1, 4, 8), (0, 0, 4)):
+        path_kind, picked_guides = _select_for_sweep(pmark, kmark, gmark)
+        # InsertCutSwept5 在 **IFeatureManager** 上（IModelDoc2 的 dispatch 里没有这一支，
+        # 直接 doc.InsertCutSwept5 报 AttributeError）。先走 FeatureManager，再退回 doc。
+        ok = False
+        try:
+            _value(doc.FeatureManager, "InsertCutSwept5", *args22)
+            ok = True
+        except Exception:  # noqa: BLE001
+            ok = False
+        if not ok:
+            try:
+                _value(doc, "InsertCutSwept5", *args22)
+            except Exception:  # noqa: BLE001
+                pass
+        feature = None
+        try:
+            feature = _value(doc.Extension, "GetLastFeatureAdded")
+        except Exception:  # noqa: BLE001
+            feature = None
+        name = str(_value(feature, "Name") or "")
+        try:
+            kind_name = str(_value(feature, "GetTypeName2") or "")
+        except Exception:  # noqa: BLE001
+            kind_name = ""
+        used_marks = (pmark, kmark)
+        if name and (not before or name != before) and kind_name not in ("", "RefPlane", "ProfileFeature"):
+            break  # 成了：这个 mark 槽位作数
     if not name or (before and name == before) or kind_name in ("", "RefPlane", "ProfileFeature"):
         if kind_p in ("solid", "body", "实体", "实体轮廓"):
             # 2026-12-15 实测：实体轮廓这一档在本机 SW2024 SP0.1 上 InsertCutSwept5
@@ -5331,6 +5357,7 @@ def sweep_cut(doc, profile: str = "", path: str = "", thin: bool = False,
         "path": path,
         "pathKind": path_kind,
         "guides": picked_guides,
+        "selectionMarks": {"profile": used_marks[0], "path": used_marks[1]},
         "removed_mm3": round(removed, 3),
         "volume_mm3": round(vol_before - removed, 3) if vol_before else None,
         "options": {

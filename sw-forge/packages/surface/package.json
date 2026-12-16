@@ -1,6 +1,6 @@
 {
   "name": "sw-forge-surface",
-  "version": "0.1.5",
+  "version": "0.2.2",
   "description": "SOLIDWORKS 曲面：旋转面、扫描面、放样面、填充面、缝合、加厚。需要 sw-forge 核心包提供通道。DeepSeek Harness plugin for SolidWorks surface modeling.",
   "type": "module",
   "main": "index.js",

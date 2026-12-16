@@ -1,6 +1,6 @@
 {
   "name": "sw-forge-mesh",
-  "version": "0.1.5",
+  "version": "0.2.2",
   "description": "SOLIDWORKS 网格与逆向：STL 导入、网格体识别与统计、网格拟合曲面、偏差核对。需要 sw-forge 核心包提供通道。DeepSeek Harness plugin for SolidWorks mesh and reverse engineering.",
   "type": "module",
   "main": "index.js",
