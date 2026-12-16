@@ -1,5 +1,27 @@
 # 版本记录
 
+## [未发布] 2026-12-16（归属簿落盘：跨进程认得自己建的文档，垃圾件能关了）
+
+背景：生产流水 6999 条记录里 `close` 失败 20 次，其中 **11 次 `NOT_MINE`**，消息全是「工程图3/4/6 - 图纸1 不是本桥新建/打开的文档，不能自动关」——`drawing` 建的工程图永远认不回来，关不掉，越堆越多（正是用户点名的"垃圾零件关不掉"）。根因两条：
+
+- 归属簿 `OWNED` 只在内存里，桥**每个 job 都新起一个子进程**，上一轮建的文档下一轮就成了"不是本桥的"；
+- 登记只认"op 结束时**活动文档**"，而 `drawing` 建完工程图后焦点会切回模型，工程图从来没被登记过。
+
+改法（`forge_server.py`）：
+
+- **账本落盘**：`$SW_FORGE_OWNED_FILE`（默认 `$SW_FORGE_LOG_DIR\owned-docs.json`，格式 `{version, seq, docs:{key:entry}}`）。`_own_load()` 在模块导入时读回，`_own_add/_own_refresh` 变更后按 `(条数, seq)` 指纹去重写盘（临时文件 + `os.replace` 原子替换）；坏文件/写失败只记一笔 stderr，绝不挡住 op。
+- **增量认领**：新增 `_own_snapshot/_own_claim`，派发前后对比打开的文档集合，**新出现的全部认领**（`drawing` 建的工程图也能认），没有新文档时再兜底登记活动文档（`save` 改路径、`build` 落在已有件上）。
+- **认领名单**：`new/open/save/build/mesh_import` → 增加 `drawing`、`dev_new`（`_OWN_OPS`，只这一处定义）。
+- **账本自洁**：条目带 `last`，超过 `_OWN_TTL_DAYS`(14) 天没再出现的读盘时丢掉；条数上限 `_OWN_LIMIT`(400) 按 `seq` 留最新；`_own_refresh` 把已关闭的划掉并回写。`close` 关完立刻对账回写（`untitled:<标题>` 键没有路径兜底，留着会被 SW 复用的同名新件误认）。认不出来的仍然不关（保守方向不变）。
+- 隔离单测 13 项全过：`drawing` 认领、落盘格式、跨进程读回认人、未登记件不认、对账回写、TTL 过期丢弃、坏账本静默、400 条上限与"留最新"。
+- 实机（SW2024，桥 `sw` 端口 47901）：`dev_new` → 账本落 `logs\owned-docs.json`（`untitled:零件1`）→ `POST /reload {force:true}` 换子进程 → `close {doc:"零件1"}` **成功关闭**（修复前此路径必 `NOT_MINE`）；`capture {"view":"iso"}` 不给 path 直接出 `out\零件1-iso-<时间戳>.png`（16 KB，`autoPath:true`）。
+
+## [未发布] 2026-12-16（`capture` 不给 path 也能拍）
+
+背景：生产流水里 `capture` 有 5 次 `BAD_REQUEST：capture 需要 path`——工具要求一个模型记不住、也不影响结果的必填项。
+
+- `ops_doc.capture`：`path` 改为可选，不给就自动落到 `outDir`（默认 `D:\DSH-MODELING\work\out`）下的 `<文档标题>-<视角>-<时间戳>.png`，返回里带 `autoPath:true` 和一句 note；给了 path 行为完全不变。
+
 ## [未发布] 2026-12-16（桥层事件落盘：`sw_forge_log source=bridge`）
 
 背景：子进程的流水账只记"op 干了什么"；桥自己对请求做的事（BUSY 拒绝、pending 回执、看门狗 stalled、reload、子进程启停与意外死亡、超时）以前只在内存 `/health`、`/jobs` 里，桥一重启就清零，事后查不了"为什么被拒/子进程为什么死"。

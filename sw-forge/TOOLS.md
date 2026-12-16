@@ -42,7 +42,7 @@
 | `sw_forge_sketch_face` | 在实体面上建草图（配合 `build` 的 `cut` 开侧壁孔）；已注册，只差一次会话内验收 |
 | `sw_forge_ref_plane` | **基准面**（内部 op plane），**五种**模式：① **偏移**——在 front/top/right 上偏移一个平行新面，`distance_mm` 非 0、`flip` 反向（实测 front +50 mm → 基准面1，loft 第二轮廓的唯一出路）；② **垂直曲线**——给 `curve` + `point`（曲线上的点 mm），过该点且垂直于曲线，**弹簧/螺纹的轮廓面靠它**。实测：Φ20/螺距 10/5 圈螺旋线起点 (10,0,0) → 基准面1，其上 Φ3 轮廓扫出 **V=2248.45**（理论 2248.61，比值 0.9999），法向与起点切向夹角 0.000°；③ **绕轴角度（2026-12-14 补）**——给 `axis`（基准轴名）+ `angle_deg`，把基础面绕轴转到任意方位，**"任意位置和角度画草图"就靠这条**。实测 `{"on":"top","axis":"基准轴1","angle_deg":30}` → 基准面法向 `(0.5,0.866,0)`，在其上画轴对齐 5×40 矩形（量回 5.0/40.0/5.0/40.0）后单向 `cut` 10.3，一次切出 60° 键槽（切除 486.44、V=283 212.7）。要点：`InsertRefPlane` 的引用靠 `SelectByID2` 的 **mark=0/1** 分约束槽，全用默认 0 会一律返回 None；角度模式是 `InsertRefPlane(16, ∠rad, 4, 0, …)`（16=Angle、4=Coincident），回包 `axes`{u,v,n} 从 `RefPlane.Transform` 实读（刚建的面要先重建一次才读得到）。**别再用旋转草图轮廓去凑斜件**：`SketchModifyRotate` 在带实体的件里会退化（60° → 1.05°），显式坐标的 4 条线也会被改形；④ **中点面 / 两侧对称（2026-12-14 补）**——`{"mid":[refA, refB]}`，两参考可写 `{"on":"top"}` / `{"face_point_mm":[x,y,z]}` / `{"plane":"基准面1"}` / `{"name":"面名"}`，代码自算 `c=(c1+c2)/2` 再用偏移面落到中间，**两参考不平行直接报 `NOT_PARALLEL`**（实测上表面 z=40 + 下表面 z=0 → 基准面 origin `(0,0,20)`；前视 + 基准面1(z=30) → `(0,0,15)`）；⑤ **平行过点 / 相切（2026-12-14 补）**——`{"parallel_to":ref, "through_mm":[x,y,z]}` 或 `{"tangent_to":ref, "at_mm":[x,y,z]}`（`at_mm` 要落在圆柱/圆面上），相切就是"平行过该点"，实测 `{"tangent_to":"top","at_mm":[0,8,0]}`（Ø16 孔）→ y=8、`{"tangent_to":"right","at_mm":[110,0,0]}`（R110 轮缘）→ x=110，即"平面到轴心的距离 = 半径"。另收 `{"refs":[{"on":"front","constraint":"perpendicular"},{"axis":"基准轴1"}]}` 作**垂直**别名（内部走 90° 角度面）。两条硬结论：**`InsertRefPlane` 的 `128=MidPlane` 与 `2=Perpendicular` 在 SW2024 上建不出正确面**（要么退化成与第一参考重合，要么 None，已试 ≥15 种组合），所以这两种一律"自己算几何 + `8=Distance` 偏移"；**负偏移必须 OR `256=OptionFlip`**（实测实体面上传负距离，面纹丝不动仍贴在原处） |
 | `sw_forge_save` | 原地保存或另存（`overwrite` 显式控制）。**注意**：另存后文件被 SW 持锁，外部 `Get-FileHash` 读不了，要用共享读句柄或先 `close` 再读 |
-| `sw_forge_close` | 先保存再关文档、回收内存；只关本桥动过的，`all`/`untitled`/`save`/`force` 控范围 |
+| `sw_forge_close` | 先保存再关文档、回收内存；只关本桥动过的（归属簿落盘在 `logs\owned-docs.json`，跨子进程认得 `drawing` 建的工程图），`all`/`untitled`/`save`/`force` 控范围 |
 | `sw_forge_export` | STL / STEP / PDF 导出 |
 | `sw_dwg_view` | **工程图**（内部 op `drawing`）：把已存盘的零件/装配投影成标准视图放进新图纸。`views` 默认 `["front","top","right","iso"]`（可选 back/left/bottom/dimetric/trimetric/current），`paper` = a4(默认)/a4p/a3/a2/a1/a0 或 .drwdot 全路径，`scale` 默认 1（1:1），`layout` 覆盖落位，`save` 给路径才落盘。实测：60×40×10 板 → A4 四视图整链 9 s（每个视图 0.16–0.23 s），存出的 .SLDDRW 97 KB。**三处硬坑**：① `CreateDrawViewFromModelView3` 只认本地化名（`*前视`/`*上视`/`*右视`/`*等轴测`），英文 `*Front` 一律 None 且耗时 0.00 s，py 侧做成"中文在前、英文兜底"候选链并记账 `attempts`；② 模板图纸比例是 2:1 且新视图默认"使用图纸比例"，直接写 `ScaleDecimal` 会被覆盖，必须先 `UseSheetScale=false` 再写，且要重新 `GetFirstView` 遍历拿真实对象（建视图返回的是临时 wrapper，对它赋值不落）；③ 模型必须先落盘（API 吃文件路径），没存盘报 `MODEL_NOT_SAVED`。已知限制：视图改成自定义 1:1 后，标题栏"比例"字段仍显示图纸比例 2:1（**12-11 已由 `sw_dwg_title` 走 `SetupSheet5` 复位解决**）。**12-14 新增落位兜底**：建完视图按 `GetOutline` 逐视图比对纸面自动平移回图框（回包 `viewFit[]` + 每视图 `fitMm`）；1:1 下真放不进时不硬塞，居中摆放并给 `oversize:true` + `suggestedScale`（手轮 Ø220 等轴测 A3 实测 0.971） |
 | `sw_dwg_title` | **标题栏与图纸比例**：复位图纸比例（`scale` 默认 1，传 `null` 跳过）并写标题栏「名称/代号/材料」，可选 `model` 做模型级双写。G18 实测 `sheet=1.0`、`title={'名称':'沉孔板','代号':'G18-001','材料':'Q235'}` |
@@ -126,7 +126,7 @@
 
 | 工具 | op | 能干什么 |
 | --- | --- | --- |
-| `sw_forge_capture` | capture | 单视角截图（长件/工程图用）：`view` + `path`，`width`/`height` 控渲染、`out_width`/`out_height` 控画布、`zoom_out`/`margin_rounds` 留边、`crop` 按轮廓裁、`hide_refs` 临时藏参考几何（拍完自动还原） |
+| `sw_forge_capture` | capture | 单视角截图（长件/工程图用）：`view`，`path` 可省（省则自动落到 outDir 并回 `autoPath`），`width`/`height` 控渲染、`out_width`/`out_height` 控画布、`zoom_out`/`margin_rounds` 留边、`crop` 按轮廓裁、`hide_refs` 临时藏参考几何（拍完自动还原） |
 | `sw_forge_ref_geometry` | ref_geometry | 参考几何显示开关：`action=status/hide/show/set`，`kinds` 选类别（planes/sketches/origins/axes/curves/temp_axes） |
 | `sw_forge_sketch_lengths` | sketch_lengths | 草图逐段长度 + `segDetail`（逐段端点）。抓"轮廓被 SW 改形"靠它，光看总长看不出来 |
 | `sw_forge_sketch_mirror` | sketch_mirror | 草图实体镜像（零参 `SketchMirror`，全靠选择集）：`about` 指镜像线（序号/名，缺省第一条构造线），`entities` 指要镜像的图元，`edit` 默认留在草图 |
@@ -183,5 +183,6 @@
 12. ~~**G17 落基线 + 重启核 52**~~——工程图工具随 0.1.5 同步，JS 侧已于 12-11 重启 dsh-tailcat-host 生效（现 53 工具）；**核对时发现 baseline 实际只有 18 条、G17 漏录**（它 PASS 靠的是代码里的硬断言，spec 只作记录），12-11 已补录，现 19 条齐全。
 13. ~~**元信息口径**~~——`TOOLS.md` / 根 README / 五包 README / core CHANGELOG 的 42→52 已于 `8916b0d` 对齐
 13. ~~**未发布改动仍堆着**~~——✅ 2026-12-11 已收口：五包统一 `0.1.5`、各包 CHANGELOG 未发布段全部归并、`pnpm-lock.yaml` 已重算（内部 peer 改 `workspace:*`）、装机副本已 sync；tag `v0.1.5` 与 push 见发布记录。
+
 
 

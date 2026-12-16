@@ -388,11 +388,110 @@ def _guard_open(args):
 # 都可能踩到用户自己开着的件——参考实现 sw_drawing.py 的注释原话就是
 # "绝不因为「看起来是我们开的」就关用户的东西"。
 #
-# 只记本桥 new / open 过、且现在还开着的文档。标题会随 SaveAs 变，所以每次
-# 对账都用路径优先、标题兜底。桥重启即清空（内存态），保守方向是对的：
-# 认不出来的不关。
+# 只记本桥 new / open / drawing / build / save 过、且现在还开着的文档。标题会随
+# SaveAs 变，所以每次对账都用路径优先、标题兜底。
+#
+# 2026-12-16 起账本**落盘**（$SW_FORGE_LOG_DIR\owned-docs.json）：
+# 桥每个 job 都新起一个子进程，内存态一死，上一轮建的文档就变成"不是本桥的"，
+# close / dev_close 全被 NOT_MINE 拦住，垃圾文档只能让用户手动关——生产流水里
+# 11 次 NOT_MINE 全是 `drawing` 建的工程图（工程图3/4/6 关不掉，越堆越多）。
+# 落盘后跨进程认人；条目带 last（最后一次看到的时刻），超过 _OWN_TTL_DAYS 天
+# 没再出现的自动丢，条数上限 _OWN_LIMIT。认不出来的仍然不关（方向没变）。
 OWNED = {}
 _OWN_SEQ = {"n": 0}
+_OWN_LIMIT = 400
+_OWN_TTL_DAYS = 14
+_OWN_SAVED = {"sig": None}
+# 会弄出文档的 op：派发前后对比"新出现的文档"，谁新出现就认领谁。
+_OWN_OPS = ("new", "open", "save", "build", "mesh_import", "drawing", "dev_new")
+
+
+def _owned_file():
+    """账本路径：SW_FORGE_OWNED_FILE 可改，默认落到日志目录旁边。"""
+    raw = str(os.environ.get("SW_FORGE_OWNED_FILE", "")).strip()
+    if raw:
+        return os.path.abspath(os.path.expanduser(raw))
+    try:
+        folder = recorder.log_dir()
+    except Exception:  # noqa: BLE001
+        folder = str(HERE)
+    return os.path.join(folder, "owned-docs.json")
+
+
+def _own_load():
+    """把盘上的账本读回来。坏文件/读不了只记一笔——归属簿不该挡住启动。"""
+    path = _owned_file()
+    if not os.path.exists(path):
+        return
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception as exc:  # noqa: BLE001
+        log("归属簿读取失败（%s）：%s" % (path, exc))
+        return
+    docs, seq = {}, 0
+    if isinstance(data, dict):
+        seq = data.get("seq") or 0
+        docs = data.get("docs") if isinstance(data.get("docs"), dict) else data
+    if not isinstance(docs, dict):
+        log("归属簿格式不认识（%s），当空账本处理" % path)
+        return
+    cutoff = time.time() - _OWN_TTL_DAYS * 86400
+    kept = 0
+    for key, entry in docs.items():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            last = float(entry.get("last") or 0)
+        except Exception:  # noqa: BLE001
+            last = 0.0
+        if last and last < cutoff:
+            continue
+        OWNED[key] = entry
+        kept += 1
+        try:
+            seq = max(seq, int(entry.get("seq") or 0))
+        except Exception:  # noqa: BLE001
+            pass
+    _OWN_SEQ["n"] = max(_OWN_SEQ["n"], seq)
+    if kept:
+        log("归属簿：从 %s 认回 %d 个文档" % (path, kept))
+
+
+def _own_save(force=False):
+    """写盘（临时文件 + 原子替换）。失败静默：账本写不上不该把 op 搞挂。
+
+    按 (条数, seq) 做指纹挡重复写——status / census 这类高频 op 每次对账都会
+    走到这里，不该每次都落一次盘。
+    """
+    sig = (len(OWNED), _OWN_SEQ["n"])
+    if not force and sig == _OWN_SAVED["sig"]:
+        return
+    path = _owned_file()
+    tmp = path + ".tmp"
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "seq": _OWN_SEQ["n"], "docs": OWNED},
+                      fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+        _OWN_SAVED["sig"] = sig
+    except Exception as exc:  # noqa: BLE001
+        log("归属簿写入失败（%s）：%s" % (path, exc))
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _own_trim():
+    """账本别无限长：按 seq 留最新 _OWN_LIMIT 条。"""
+    if len(OWNED) <= _OWN_LIMIT:
+        return
+    rows = sorted(OWNED.items(), key=lambda kv: float(kv[1].get("seq") or 0))
+    for key, _entry in rows[: len(rows) - _OWN_LIMIT]:
+        OWNED.pop(key, None)
 
 
 def _own_key(doc):
@@ -421,11 +520,55 @@ def _own_add(doc, op):
             "path": sw_com.doc_path(doc),
             "op": op,
             "seq": _OWN_SEQ["n"],
+            "last": time.time(),
         }
     except Exception:  # noqa: BLE001
-        entry = {"title": "", "path": "", "op": op, "seq": _OWN_SEQ["n"]}
+        entry = {"title": "", "path": "", "op": op, "seq": _OWN_SEQ["n"],
+                 "last": time.time()}
     OWNED[key] = entry
+    _own_trim()
+    _own_save()
     return entry
+
+
+def _own_snapshot(args):
+    """当前打开文档的快照：key -> doc。拿不到就回 None（不做增量认领）。"""
+    try:
+        sw = _sw(args)
+        out = {}
+        for doc in sw_com.open_documents(sw):
+            key = _own_key(doc)
+            if key:
+                out[key] = doc
+        return out
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _own_claim(args, before, op):
+    """认领这个 op 弄出来的文档。
+
+    先认"派发前后新出现的"（drawing 建完工程图会把焦点切走，只认活动文档
+    就会漏掉工程图），没有新文档时再兜底登记活动文档（save 改路径 / build
+    落在已有文档上属于这种）。
+    """
+    try:
+        sw = _sw(args)
+        after = {}
+        for doc in sw_com.open_documents(sw):
+            key = _own_key(doc)
+            if key:
+                after[key] = doc
+        fresh = [k for k in after if before is None or k not in before]
+        if fresh:
+            for key in fresh:
+                _own_add(after[key], op)
+            return
+        doc = sw_com.active_doc(sw)
+        if doc is not None:
+            _own_add(doc, op)
+    except Exception as exc:  # noqa: BLE001
+        log("归属簿登记失败（%s）：%s" % (op, exc))
 
 
 def _own_refresh(sw):
@@ -455,9 +598,13 @@ def _own_refresh(sw):
                 pass
             alive[key] = entry
     # 已经不在了的，从簿里划掉
+    pruned = False
     for key in list(OWNED):
         if key not in alive:
             OWNED.pop(key, None)
+            pruned = True
+    if pruned:
+        _own_save()
     return alive
 
 
@@ -470,6 +617,9 @@ def _own_mine(sw, doc):
         return True
     _own_refresh(sw)
     return key in OWNED
+
+
+_own_load()
 
 
 # ------------------------------------------------------------ 操作表发现
@@ -541,6 +691,8 @@ def run_op(ops, op, args):
     # 必须在 try 里：守卫的 SwError 也要转成结构化错误回包，
     # 否则进程直接被炸穿（真机实测过）。
     started = time.perf_counter()
+    # 归属簿快照：文档类 op 派发前先记下"现在开着哪些"，派发后新出现的认领谁。
+    own_before = _own_snapshot(args) if op in _OWN_OPS else None
     try:
         if op in ("new", "open", "mesh_import"):
             # 总数硬顶：放在 force 豁免之前，force=true 也不豁免——
@@ -584,13 +736,9 @@ def run_op(ops, op, args):
             REPEAT_NEW_SEQ["count"] = 0
         # 归属簿：本桥弄出来的文档才允许后续自动关闭。
         # save 之后路径变了，重新登记一次（键从 untitled: 迁到路径）。
-        if op in ("new", "open", "save", "build", "mesh_import"):
-            try:
-                doc = sw_com.active_doc(sw_com.connect())
-                if doc is not None:
-                    _own_add(doc, op)
-            except Exception:  # noqa: BLE001
-                pass
+        # 对比派发前后的文档集合认领——只认活动文档会漏掉 drawing 建的工程图。
+        if op in _OWN_OPS:
+            _own_claim(args, own_before, op)
     return reply
 
 

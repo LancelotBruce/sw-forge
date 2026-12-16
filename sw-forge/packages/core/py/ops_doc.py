@@ -376,6 +376,12 @@ def close(args):
     # 核对：回读还开着的标题。SW 释放内存有 1~2 秒延迟，稍等再测。
     time.sleep(1.5)
     remaining = sw_com.open_titles(sw)
+    # 关完立刻对账回写盘：`untitled:<标题>` 这种键留在账本里，下次 SW 复用同名
+    # 新件就会被误认成"本桥建的"（标题键没路径兜底，会串）。
+    try:
+        _own_refresh(sw)
+    except Exception:  # noqa: BLE001
+        pass
     after_mb = sw_com.sw_memory_mb()
     freed = None
     if before_mb is not None and after_mb is not None:
@@ -1159,7 +1165,7 @@ def _as_int(args, key, default):
 def capture(args):
     """宽幅可控单视角截图（长件/工程图用）。
 
-    view=iso/front/top/right；path 输出 .png。
+    view=iso/front/top/right；path 输出 .png（不给就自动落到 outDir，返回里带 autoPath）。
     width/height：SW 渲染像素（默认 2400x1000）；out_width/out_height：最终画布。
     zoom_out：ZoomToFit 后固定再退几档留边；margin_rounds：量到贴边时自动补退上限。
     crop=true 按轮廓裁剪并等比居中；hide_refs=true 用全局开关临时隐藏
@@ -1170,8 +1176,16 @@ def capture(args):
     doc = _target_doc(sw, args)
     view = str(args.get("view") or "front").strip()
     out = str(args.get("path") or "").strip()
-    if not out:
-        raise sw_com.SwError("BAD_REQUEST：capture 需要 path")
+    auto_path = not out
+    if auto_path:
+        # 2026-12-16：不给路径不再报 BAD_REQUEST（生产流水里光这一条就废了 5 次调用）。
+        # 默认落到 outDir：<文档标题>-<视角>-<时间戳>.png，返回里带 path，够复用了。
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        try:
+            stem = _safe_stem(sw_com.doc_title(doc)) or "capture"
+        except Exception:  # noqa: BLE001
+            stem = "capture"
+        out = os.path.join(_out_dir(args), "%s-%s-%s.png" % (stem, _safe_stem(view) or "view", stamp))
     out = _abs_path(out)
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
@@ -1203,6 +1217,9 @@ def capture(args):
     )
     data["op"] = "capture"
     data["doc"] = sw_com.doc_title(doc)
+    if auto_path:
+        data["autoPath"] = True
+        data["note"] = "没给 path，自动落到 %s（下次想固定位置就传 path）" % out
     return data
 
 

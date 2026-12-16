@@ -106,7 +106,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `sketch_lengths` | 草图各段长度求和（mm），扫掠路径展开长自检 | `name`（可选，只算这一张） |
 | `material` | 给零件指派材料（改的是密度/质量属性） | `name` `database` `config` |
 | `materials` | 材料诊断：当前材料 + 库内材料名 + 按牌号给相近建议 | `database` `requested` |
-| `capture` | 宽幅单视角截图，长件/工程图用（比 `view` 干净） | `view` `path` `width` `height` `out_width` `out_height` |
+| `capture` | 宽幅单视角截图，长件/工程图用（比 `view` 干净） | `view` `path`（可省，自动落 outDir 并回 `autoPath`） `width` `height` `out_width` `out_height` |
 | `ref_geometry` | 参考几何显示开关（基准面/草图/原点/轴/曲线） | `action`(status/hide/show/set) `kinds` `planes` `sketches`… |
 | `drawing` | 从模型出工程图 | `model` `paper`(a4/a4p/a3/a2/a1/a0) `layout` `views` `scale` `save` |
 | `drawing_title` | 填标题栏 | `name` `code` `material` `scale` |
@@ -357,7 +357,7 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
   四档与拉伸同名同义。但要记住**壁长在哪侧由轮廓走向决定**：竖线 `(30,0)→(30,50)` 用 `opposite` 向内，
   沿 +Z 走的母线用 `one_direction` 才向内。厚度沿**法向**量，斜面径向厚度 = `t/cosθ`。
 - **键槽切除别让槽边和孔壁相切**（2026-12-14）：Ø16 孔 + b=5/t2=2.3 键槽，矩形内边取在 x=8（正好等于孔半径）时轮廓与孔圆柱面相切，`cut` 四个方向全试仍是 `COM_NULL`；内边让进 0.01 mm（x=7.99..10.3，y=±2.5，深 40）立刻成功。多出来的体积约 1.7 mm³（461.79 vs 理论 460），在 ±1.5% 容差里。
-- **`close` 的定位参数名是 `doc`**（标题或路径都行，带不带 `.sldprt` 都认），**不是 `title` / `path`**。传错名字不报错，直接掉进「只关本桥建的文档」分支、回一句「没有需要关的文档」，看着像已经关干净了，其实 docCount 没动。`all:true` 也只覆盖桥的归属簿，`/reload` 之后归属簿清空，就得 `doc` 逐个点名 + `force:true`。
+- **`close` 的定位参数名是 `doc`**（标题或路径都行，带不带 `.sldprt` 都认），**不是 `title` / `path`**。传错名字不报错，直接掉进「只关本桥建的文档」分支、回一句「没有需要关的文档」，看着像已经关干净了，其实 docCount 没动。`all:true` 也只覆盖桥的归属簿。**2026-12-16 起归属簿落盘**（`logs\owned-docs.json`，跨子进程/`/reload` 都认得，含 `drawing` 建的工程图），正常不用再 `force:true`；只在"用户手开的件"或账本过期（14 天）时才需要点名 + `force:true`。
 
 - **自定义基准面（`基准面1` 这类）可以直给 3D 模型坐标**（2026-12-14 修）：以前 `sketch` 的 3D 点投影只认 front/top/right，偏移面落到 front 分支取 (x,y)，四点 x 相同就塌成 2 条 12 mm 边（退出草图看着有轮廓，拉伸报 `COM_NULL`）。现在非标准面在 `InsertSketch` 后按 `ModelToSketchTransform` 真换算，读不到报 `SKETCH_TRANSFORM_FAILED`。判据：`sketch_lengths` 该是 4 段 / 周长对得上，只有 2 段就是又退化了。
 - **`drawing` 建完自动回图框**（2026-12-14）：回包多 `viewFit:[{view,outlineMm,movedMm,…}]`，每个视图 `fitMm` 是平移量。1:1 下真放不进（Ø220 等轴测 A3 实测算不下）不硬塞，改居中并给 `oversize:true` + `suggestedScale`（实测 0.971）。**`View.Position` 单位是米**（传 mm 会把视图挪到 119.94 m，`GetOutline` 回读变成 119824 这种数）；移完立刻读 `GetOutline` 拿到的是位置本身，要 `EditRebuild3` 之后才准。

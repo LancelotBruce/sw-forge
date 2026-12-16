@@ -100,8 +100,13 @@ agent 循环里反复调 `new`，SolidWorks 里会堆出一排"零件 1、零件
   全无此项；`swconst.tlb` 里搜 DoNotPrompt / NoPrompt 也只命中三项无关项。
   所以"临时关掉弹框开关"这条路不通，只能自己先把内容存好
 
-安全性靠**归属簿**而不是靠猜：`OWNED` 记录本桥 `new` / `open` / `save` / `build` 过的文档，
-有路径用 `normcase(abspath)` 做键，无路径用 `untitled:<标题>`，`SaveAs` 后键跟着迁移。
+安全性靠**归属簿**而不是靠猜：`OWNED` 记录本桥 `new` / `open` / `drawing` / `save` / `build`
+弄出来的文档，有路径用 `normcase(abspath)` 做键，无路径用 `untitled:<标题>`，`SaveAs` 后键跟着迁移。
+登记方式是"派发前后对比打开的文档集合、谁新出现认领谁"——`drawing` 建完工程图会把焦点切回模型，
+只认活动文档就会漏掉工程图（生产流水里 11 次 `NOT_MINE` 全是这种）。
+账本**落盘**在 `$SW_FORGE_LOG_DIR\owned-docs.json`（`SW_FORGE_OWNED_FILE` 可改）：桥每个 job 都新起
+子进程，内存态一死，自己建的件就变成"不是自己的"，垃圾件再也关不掉。条目带 `last`，14 天没再
+出现的读盘时丢掉，条数上限 400。
 不带参数时只关"本桥建的 + 未落盘"的；点名关别人的要 `force: true`，否则报 `NOT_MINE`。
 
 单次关闭 292 ~ 356 ms；回读内存要 `sleep 1.5`，SW 有 1~2 秒释放延迟。实测一次回收 235 MB。
