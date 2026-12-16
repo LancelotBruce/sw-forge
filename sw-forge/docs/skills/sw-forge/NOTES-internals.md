@@ -1,0 +1,598 @@
+# sw-forge 开发内幕归档（从 2026-12-17 的 SKILL.md 瘦身时整篇搬出，供改实现/查 API 用；豆包装机件不含本文件）
+
+> 下面是搬出前的 SKILL.md 原文（592 行）。操作口径以 SKILL.md 为准，这里是内幕细节（COM API 参数个数、dispid、实测数字、设计取舍）。
+
+---
+
+---
+name: sw-forge
+description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024（建模、草图、工程图、装配、BOM、干涉、DFM、STL/STEP/PDF 导出、四视图看板）。当用户要求实际操作用 SolidWorks 建模/出图/检查模型，或需要查看 SW 当前文档状态时使用。首选「自定义连接器（MCP）」的 sw_* 工具；连接器没装时才走 HTTP 桥。本 skill 不含 DSH 插件安装、不含 SW 软件本身的安装与破解。
+---
+
+# sw-forge（豆包侧）
+
+## 首选：豆包自定义连接器（MCP，2026-12-13 起）
+
+`forge_mcp.py` 把全部 **84 个 op** 包成 **8 个 MCP 工具**（serverInfo 版本 0.1.7）。客户端托管进程，不用端口、不用开机自启、不依赖 DSH 宿主。工具已注册时直接调，别再手拼 HTTP。
+
+| 工具 | 干什么 |
+|---|---|
+| `sw_status` | 开工第一调：SW 在不在、pid、开着哪些文档、预算余量 |
+| `sw_doc` | `action=list/new/open/close/save/export/inspect` |
+| `sw_build` | 建模主入口，`steps[]` 只认 sketch / plane / extrude / cut / revolve / loft / sweep；`extrude` 与 `cut` 都可带 `thin` 出薄壁 |
+| `sw_feat` | `fillet/chamfer/shell/mirror/pattern/helix/hole/hole_std/hole_table/thread/cosmetic_thread/draft/edit/project_curve/pick/split_line/sweep_cut/axis` |
+| `sw_param` | `dimension/list/set/equation/config/check` |
+| `sw_view` | 出图（视角只是候选，见下方视角坑） |
+| `sw_measure` | `props / inspect / census` |
+| `sw_op` | 兜底：任意 op 名 + 参数，84 个全覆盖 |
+
+`sw_feat` 里 `sweep_cut` = 扫掠切除，参数照「切除-扫描」面板：`profile`（草图名）或 `profile_type=circular` + `circular_diameter_mm`，`path` 给草图或「螺旋线/涡状线N」，另可 `thin/thickness_mm`、`merge_smooth`、`start_matching/end_matching`、`guides`、`twist`；回包含 `removed_mm3`。`axis` = 建基准轴（`refs:["top","right"]` → `基准轴1`），配合 `plane` 角度模式定位任意角度的下刀面。
+
+**已装好的连接器（2026-12-13 落地）**
+
+- 名字 `SolidWorks`，传输 **STDIO**：命令 `D:\Python\python.exe`，参数 `D:\DSH-MODELING\repo\sw-forge\packages\core\py\forge_mcp.py`，环境变量留空
+- 客户端自己管进程：不用端口、不用 token、不用开机自启、不用手动敲命令
+- 详情页「包含的操作」就是 `tools/list` 的结果，正常是 8 条 `sw_*`；日志 `D:\DSH-MODELING\work\logs\forge_mcp.log`
+- 要重建（换机器/重装客户端）：豆包 → 设置 → 插件·技能·连接器 → + 添加 → 新建自定义连接器，按上面三行填
+
+**这台机器连接器页的三个怪癖（会误判成“卡死”）**
+
+1. 保存 / 删除 / 开关点下去界面不刷新，按钮像失灵——请求其实已经发出，隔几秒或关掉设置窗重开就生效。别重复点。
+2. 子进程被杀或代码更新后，卡片显示红标「运行失败」+「没有可查看的操作详情」，点右下角「重新启动」即恢复。
+3. 单实例锁在 `%TEMP%\sw_forge_mcp.lock`。如果重启完还报 `INSTANCE_BUSY`，先查有没有第二个连接器或终端里遗留的 `python forge_mcp.py` 占着锁，删锁再重启。
+
+**单实例**：同时只许一个实例碰 SW。第二个实例照常应答 `tools/list`，但工具调用回 `INSTANCE_BUSY`——那不是故障，去连接器页“重新启动”而不是再开一个。
+
+## 兜底：本地 HTTP 桥（DSH 那套）
+
+SolidWorks 是真 COM 单实例。桥是一个常驻 daemon，养着 `forge_server.py` 子进程，一行 JSON 进、一行 JSON 出。
+
+- 地址：`http://127.0.0.1:47901`（仅回环）
+- 代码：`D:\DSH-MODELING\repo\sw-forge\packages\core\py`（改这里就是改能力）
+- 桥本体：`D:\DSH-MODELING\tools\sw-forge-bridge\swd.py`
+- 命令行入口：`D:\DSH-MODELING\tools\sw-forge-bridge\sw.ps1`（`sw health` / `sw ops` / `sw reload`）
+
+## 调用方式
+
+在**当前 PowerShell 会话**里直接发 HTTP。实测 op 本身 30–80ms，桥开销约 15ms。
+
+```powershell
+function SW {
+  param([string]$Op, [string]$ArgsJson = '{}')
+  $bytes = [Text.Encoding]::UTF8.GetBytes((@{ op = $Op; args = ($ArgsJson | ConvertFrom-Json) } | ConvertTo-Json -Depth 20 -Compress))
+  Invoke-RestMethod -Uri 'http://127.0.0.1:47901/op' -Method Post -Body $bytes -ContentType 'application/json; charset=utf-8'
+}
+SW 'census'
+SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
+```
+
+桥没起来时：
+
+```powershell
+& pwsh -NoProfile -File 'D:\DSH-MODELING\tools\sw-forge-bridge\sw.ps1' -Up
+```
+
+**不要**用 `pwsh -File sw.ps1 <op>` 来做连续调用——每开一个 pwsh 进程多付 1.5 秒，比 op 本身还贵。那是给人手敲用的。
+
+看进度看 `GET /health` 的 `op` 块，不要靠轮询 `/op` 猜：`name` / `reqId` / `elapsedSec` 是当前在跑谁、跑了多久，`progress_age_sec` 是距上一次子进程输出多少秒，`signalCount` 是本次 op 收到的输出行数，`progress_stalled` 只在 `progress_age_sec > no_progress_sec`（默认 180s，`SW_BRIDGE_NO_PROGRESS_SEC` 可调）时为 true。
+
+**`progress_stalled=true` 只是报告，不是判决**：桥不会杀进程、不会超时、不会改返回值，op 照常跑完。真实建模里「保存 + 出图」这一段落本来就是静默的，5~10 分钟不输出属正常，看到 true 先看 `signalCount` 有没有在涨、`pid` 有没有换，别急着断定卡死。
+
+## 常用 op（全桥实际 84 个 op；core 26 + 特征 22 + 曲面 6 + 网格 4 + 参数 5 + 其它，功能包的另见下节）
+
+**2026-12-14 起，原先只有 op 的入口都有工具名了**（dsh 侧优先用工具，op 直连只在脚本/调试时用）：
+
+| op | 工具 | op | 工具 |
+|---|---|---|---|
+| `capture` | `sw_forge_capture` | `drawing_pick` | `sw_dwg_pick` |
+| `ref_geometry` | `sw_forge_ref_geometry` | `drawing_dimension` | `sw_dwg_dimension` |
+| `sketch_lengths` | `sw_forge_sketch_lengths` | `drawing_dimensions` | `sw_dwg_dimensions` |
+| `sketch_mirror` | `sw_forge_sketch_mirror` | `gb_lookup` | `sw_gb_lookup` |
+| `material` | `sw_doc_material` | `drawing_check` | `sw_dwg_check` |
+| `materials` | `sw_doc_materials` | `feat_mirror` | `sw_feat_mirror` |
+
+工具 61 → 73，与 74 op 只差封存的 `mesh_to_surface`。`capture` 的 `out_width`/`out_height`/`hide_refs`/`ref_kinds` 与 `materials` 的 `list_all` 按 **snake_case** 传（op 侧只认这套名字，驼峰会被静默丢掉）。
+
+| op | 干什么 | 主要参数 |
+|---|---|---|
+| `status` | SW 在不在、当前文档、开着几个 | — |
+| `census` | 只读清点：文档数、空壳、未保存、按类型分布 | — |
+| `new` | 新建零件/装配/工程图；**给 `name` 就当场命名落盘**（见下"建件即命名"） | `type` `template` `name` `dir` `force` |
+| `open` | 打开已有文件 | `path` `lightweight` |
+| `close` | 先存再关，回收内存。**必须点名 `doc`，或显式 `all:true`**；参数名写错直接报错 | `doc` `all` `untitled` `save` `force` |
+| `build` | 草图+拉伸+切除，一次调用多步 | `steps` `atomic` |
+| `inspect` | 质量属性、包围盒、特征树、拓扑自检（默认 auto：面数≤150 或命中缓存才跑） | `features` `diag`(auto/on/off)；回包带 `timing`（分段耗时） |
+| `save` | 原地存；给路径就另存 | `path` `overwrite` |
+| `export` | STL / STEP / PDF | `path` `overwrite` |
+| `view` | 四标准视角拼成一张 PNG/JPG 看板（**带剖切**，剖面靠 `section` 设） | `views` `path` `width` `quality` `annotate` `title` `cols` |
+| `section` | **剖面视图**：任意基准面 / 任意实体平面 + 偏移 + 双轴旋转，看内部（见下节） | `on` `face_point_mm` `offset_mm` `rot_x_deg` `rot_y_deg` `reverse` `cap` `cap_color` `graphics_only` `zonal` `transparent` `clear` `remove` `second` `third` |
+| `dimension` | 草图驱动尺寸 | `sketch` `annotate` `expect_mm` |
+| `plane` | 建基准面（偏移 / **绕轴角度** / 垂直曲线 / **中点面·两侧对称** / **平行过点·相切**） | `on` `point` `curve` `distance_mm` `axis` `angle_deg` `flip` `mid` `parallel_to` `tangent_to` `through_mm` `at_mm` `refs` |
+| `sketch_face` | 在指定面上开草图并画图元 | `face_point_mm` `face_normal` `entities` `constraints` `dimensions` |
+| `sketch_lengths` | 草图各段长度求和（mm），扫掠路径展开长自检 | `name`（可选，只算这一张） |
+| `material` | 给零件指派材料（改的是密度/质量属性） | `name` `database` `config` |
+| `materials` | 材料诊断：当前材料 + 库内材料名 + 按牌号给相近建议 | `database` `requested` |
+| `capture` | 宽幅单视角截图，长件/工程图用（比 `view` 干净） | `view` `path`（可省，自动落 outDir 并回 `autoPath`） `width` `height` `out_width` `out_height` |
+| `ref_geometry` | 参考几何显示开关（基准面/草图/原点/轴/曲线） | `action`(status/hide/show/set) `kinds` `planes` `sketches`… |
+| `drawing` | 从模型出工程图 | `model` `paper`(a4/a4p/a3/a2/a1/a0) `layout` `views` `scale` `save` |
+| `drawing_title` | 填标题栏 | `name` `code` `material` `scale` |
+| `drawing_annotate` | 批量标尺寸 | `types` `view` `allViews` `mergeSameDia` `diaToleranceMm` `markModel` |
+| `drawing_section` | 剖视图 | `view` `depthMm` `label` `reverse` `autoHatch` `notAligned` |
+| `drawing_export` | 工程图出 PDF/DWG | `format` `path` `overwrite` |
+| `drawing_pick` | 2D 拾取：视图内可见边/顶点/草图段 + 图纸坐标 | `view` `boxMm` `stepMm` `types` `resolve`(none/all) `doc` |
+| `drawing_dimension` | 同源双实体建驱动尺寸 + 值自检回滚 | `view` `a` `b` `kind`(auto/horizontal/vertical/diameter/radius) `textMm` `expect_mm` `tol_mm` `doc` |
+| `drawing_dimensions` | 列 / 删 / 移视图内已有尺寸（含图纸视图） | `action`(list/delete/move) `view` `name` `positionMm` `doc` |
+| `gb_lookup` | 查国标表：公差带极限偏差、平键键槽剖面（零依赖，不碰 SW） | `zone`+`d` 或 `keywayD` |
+| `drawing_check` | 标注文本国标核查，只判文字层错误（零依赖，不碰 SW） | `texts` `material` `keyway` `sections` `datums` |
+| `dfm_review` | 可制造性检查（规则引擎，不碰 COM 也能跑） | `process` `profile` |
+| `dfm_profiles` | 列可用工艺档 | `profiles` |
+| `journal` | 流水账：本次跑了什么、几毫秒；`source:"bridge"` 读桥层事件（BUSY 拒绝 / pending / 子进程生死 / reload / 看门狗） | `run` `since` `tail` `only` / `source` `kind` |
+| `journal_mark` | 在流水账里打标记（参数是 `note`）。**建议每轮任务开工/收尾各打一条**，回看时能直接看到每段在做什么 | `note` |
+| `assembly` | 装配：加零件、定位、配合 | `action` `components` `x` `y` `z` `top` `config` |
+| `interference` | 干涉检查 | `coincident` `limit` |
+| `bom` | 物料清单 | `group_by` `top` |
+| `get_props` | 读自定义属性（名称/代号/材料/备注…） | `doc` `props` |
+| `set_props` | 写自定义属性（**必须存在盘前写**，否则装配/BOM 读到模板默认值） | `doc` `props` |
+| `dwg_bom` | 装配工程图插 GB 明细表 | `doc` `sheet` `view` `bomType`(parts/top) `useAnchorPoint` `anchor` `xMm` `yMm` `template` `autoBalloon` |
+| `dwg_read_bom` | 读明细表成 `headers/rows/items`（可按图纸过滤） | `doc` `sheet` `feature` |
+| `dwg_sheet` | 多图纸：列 / 新建 / 切换 | `action`(list/new/activate) `name` `paper` `scale` |
+| `dwg_detail_view` | 局部放大视图（自动编号 A、B…） | `sheet` `view` `centerMm` `radiusMm` `placeMm` `scale` `style` `label` |
+| `study` | 参数扫描（改参数→重建→量体积） | `variants` `restore` |
+
+参数不确定时，直接看源码：`Grep` 该 op 函数里的 `args.get("...")`。op 名就是函数名，分散在 `ops_doc.py` / `ops_drawing.py` / `ops_assembly.py` / `ops_bom.py` / `ops_sheet.py` / `ops_detail.py` / `ops_dfm.py` / `ops_log.py`。
+
+## 投影（2026-12-13 实机验收，feature 包）
+
+| op | 干什么 | 参数 |
+|---|---|---|
+| `feat_project_curve` | 两草图求交出 3D 曲线，或草图投到面 | `sketch` `sketch2`（求交）/ `face_point_mm`+`normal`（投面） `reverse` `doc` |
+| `feat_split_line` | 草图轮廓投到面上，把面切开 | `sketch` `faces:[{point_mm,normal}]` `directional` `flip` `doc` |
+
+- 投影曲线特征类型是 **`RefCurve`**（名字「曲线1」），分割线是 `PLine`；按 `ProjectedCurve` 判会误报失败。
+- **一张草图只能投影一次**，第二次会 `SELECT_FAILED`（树里还看得见）。
+- 分割线的面 `face.Select2(True,1)` 选不上，必须 `Extension.SelectByRay(..., mark=1)`；op 内已自动退回。
+- 同一个桥上的所有 op 共用 SW 活动文档：**调用前先确认 `status` 的活动文档是自己那件**，或用 `doc` 显式指定，否则会写进用户正在改的文件。
+
+## 圆顶 feat_dome（2026-12-16 实机验收，feature 包）
+
+| op | 干什么 | 主要参数 |
+|---|---|---|
+| `feat_dome` | 在指定面上鼓一个球冠 / 椭球冠（插入→特征→圆顶） | `face_point_mm` `face_normal` `height_mm`（必填） `reverse` `elliptic` `doc` |
+
+- **选面必须 mark=1**：`IModelDoc2.InsertDome(Height, ReverseDir, DoEllipticSurface)` 只认 `SelectByID2("", "FACE", x, y, z, False, 1, callout, 0)` 选出来的面（官方 API 示例同款）。mark=0（`face.Select4`、`_select_face_at` 默认 mark、SelectByRay）时函数**静默空转**：不抛异常、不返 False、特征树不增、体积不变——实测三种 mark=0 选面全是这德行，容易误判成「API 没实现」。
+- 返回值恒 Void → op 内用「特征树前后差 + 最后特征 `GetTypeName2 == "Dome"`」自证成功，不成立抛 `DOME_FAILED`。
+- 实测量级：Ø36 圆柱平顶 h=1.5 → 新特征「圆顶N」type `Dome`，ΔV≈+765.0（球冠理论 πh(3a²+h²)/6=765.17）；百岁山瓶 v2 瓶盖同参数 ΔV≈+763.7。
+- 面用 `_find_face` 定位（`face_point_mm`+`face_normal`，同 feat_pick 口径），op 内部拿该面的 `center_mm` 去 `SelectByID2(..., mark=1)`。
+- 圆顶会替代原平面成为新面；后续要在这个面上切槽/打孔的草图，应画在独立基准面（如 `plane` 偏移面）上，别画在圆顶面上。
+
+## Flex 弯曲/扭曲/锥削/伸展 feat_flex（2026-12-17 实机验收，feature 包）
+
+| op | 工具 | 干什么 | 主要参数 |
+|---|---|---|---|
+| `feat_flex` | `sw_feat_flex` | Flex 特征（插入→特征→弯曲）：实体沿三重轴做 折弯 / 扭曲 / 锥削 / 伸展 | `type` `angle_deg`（必填） `bend_axis` `twist_axis` `pivot_mm` `left_trim_mm` `right_trim_mm` `hard_edges` `doc` |
+
+- **轴语义**（面板三重轴）：`bend_axis`（红 X，弯曲轴，默认 [1,0,0]）、`twist_axis`（蓝 Z，扭转轴 = 修剪面法向，默认 [0,0,1]）、第三轴 = cross(bend, twist) 自动算。两轴必须正交、不能平行。方向/符号原样透传——`bend` 轴反号（[0,1,0] 换成 [0,-1,0]）可能出体积 0 的坏壳。
+- **Type 枚举（与 API 文档不一致）**：0 = 折弯 `bend`、1 = 锥削 `taper`、2 = 扭曲 `twist`、3 = 伸展 `stretch`（文档把 1/2 写反了）。`Angle` 单位是**弧度**（op 参数是度，内部换算）。
+- `pivot_mm` 缺省 = 包围盒中心。`left_trim_mm / right_trim_mm` 是**修剪面到三重轴原点的距离（mm，正数）**，不是「内收量」；0 / 负数 SW 返回 None。缺省 = 实体沿 `twist_axis` 两侧到 pivot 的**精确**距离（`IBody2.GetExtremePoint(±tan)`，米→mm）。
+- **bend 360° 对 trim 极敏感（实测）**：80×5×1000 直条 twist 180° 后 bend 360°：
+  - trim = 500（精确）→ V **405453.66**，bbox **363.12 × 80.85 × 383.03**（= `莫比乌斯模板.SLDPRT` 最终环，逐位一致）
+  - trim = 499.9999 / 500.001 → 6 面仍在（面积 172241 mm²）但质量属性全 **0** 的坏壳
+  - trim = 500.01 → 0；trim = 499.5 → V 404628.7 且 bbox 偏（362.8 × 80.88 × 385.8）
+  - `GetPartBox` 的 bbox 虚胖（扭曲后 1000 → 1000.0002），**不能拿它算 trim**（500.0001 还能出体积但 bbox 变 363.63×81.81×383.68）；要用 GetExtremePoint。
+  - 回包 `warning` 非空 = 变形后体积 0，提示核对 trim / pivot（ok 仍是 true）。
+- **必须先把实体选上**（`body.Select(False, 1)`）再调 `FeatureManager.InsertFlexFeature(...)`（17 参）；没选 → 返回 None。
+- **莫比乌斯环配方**：前视草图 矩形 center[0,0] corner[40,2.5] → 拉伸 depth 1000 `end:"mid_plane"` → `feat_flex {type:"twist", angle_deg:180}` → `feat_flex {type:"bend", angle_deg:360, bend_axis:[0,-1,0]}`。两次都不传 trim（自动取精确极值）。
+- 没有「改已有 Flex 参数」的 API：SW 录制器只录到 `SelectByID2(...,"BODYFEATURE")` + `ActivateSelectedFeature`，面板里改值不进宏；要改参数只能删了重建。
+
+## 薄壁拉伸 / 薄壁切除（2026-12-13 实机验收，G27/G28）
+
+`build` 的 `extrude` 步和 `cut` 步都认这五个键：`thin:true`、`thickness`、`thickness2`、`thin_type`、`cap_ends`（`draft` 共用）。`thin_type` 四档：
+
+| 档位 | 含义 | 60×40 深 20 拉伸 | 60×40×20 顶面 30×20 切深 10 |
+|---|---|---|---|
+| `one_direction`(0) | 壁厚长在草图一侧，向外扩 | 8320 mm³ | 切 2160，剩 45840 |
+| `opposite`(1) | 反向，向内缩 | 7680 | 切 1840，剩 46160 |
+| `mid_plane`(2) | 中面，总厚度均分 | 8000 | 切 2000，剩 46000 |
+| `two_direction`(3) | 双向，`thickness` 朝前 + `thickness2` 朝后 | 12240（2+1） | 切 3120，剩 44880 |
+
+- 拉伸走 `FeatureExtrusionThin2`（**30 参**），切除走 `FeatureCutThin2`（**29 参**），两者唯一结构差异是切除**没有 `Merge`**。
+- **切除的首参 `Sd` 必须是 True（单向）**。传 False 等于两侧都切，而 T2=blind 且 D2=0，SW 直接返回 `None`，四档全灭——看着像"薄壁切除不支持"，其实是参数非法。
+- 两处老坑在老地方：`AccessSelections(doc, Component)` 与 `ModifyDefinition(defn, doc, Component)` 的 Component **必须传空 DISPATCH**（`sw_com.empty_dispatch()`），传 None 直接 `DISP_E_TYPEMISMATCH`；`SetWallThickness(False, 0)` 是空操作（0=不改），非双向档第二侧回读会是默认 1.0，别当失败。
+- 提交链路固定：建一件单向薄壁 → `GetDefinition` → 改 `ThinWallType` + `SetWallThickness` → `ModifyDefinition` → 回读类型/壁厚，不符抛 `THIN_APPLY_FAILED`。**改完类型必须回读**，否则拿到的是单向件却当双向用。
+- 薄壁四档的语义与方向在拉伸、切除上完全一致（向外扩 / 向内缩 / 居中 / 两侧），可以互相套用直觉。
+
+## 工程图明细表 / 多图纸 / 局部放大（2026-12-13 实机验收，G25/G26）
+
+- `InsertBomTable4` **10 参**、`NewSheet4` **16 参**、`CreateDetailViewAt4` **12 参**——少一个就是「非选择性的参数」，不是参数类型错。
+- BOM 归属哪张图纸只有一条活路：`IFeature.GetSpecificFeature2().GetAnnotation().Owner`（`OwnerType==1` 即 ISheet）→`GetName()`。`Sheet.GetBomTable()` 是死 CDispatch，`View.GetTableAnnotations()` 不含 BOM，`BomFeat` 的 `GetOwnerFeature()` 为空。
+- `NewSheet4` 的 `Scale1/Scale2` **不落到图纸比例**，建完必须再 `Sheet.SetScale(scale, 1.0, False, False)`；`BomType=TopLevelOnly(2)` 在本机出空表（RowCount=1），工具直接拒绝。
+- `CreateDetailViewAt4` 的原生落点会随放大圆位置漂 16–36 mm；工具建完用 `View.Position = VARIANT(VT_ARRAY|VT_R8, (x,y,0))` 回压（直接赋 tuple 会被错位解读成 `(0, py)`）。
+- GB 模板表头在**最后一行**、数据自下而上，`dwg_read_bom` 已按序号升序翻正；「材料」列底层绑英文 `Material`，回包里 `材料`/`material` 双键都给。
+- 锚点随图纸格式：`gb_a2` 落 (584.0, 66.0) mm（标题栏正上方）；新建图纸的「图纸格式2」只有一个定位点，A3 会落 (10, 287) mm，工具回 `anchorNote` 提示改用 `useAnchorPoint=false` + `xMm/yMm`。
+- 多图纸后工程图标题变「文件名 - 图纸N」，`doc` 传路径最稳；`focus_doc` 有裸名容错，但裸名与同名 `.SLDASM` 撞车时第一轮精确匹配优先。
+
+## 工程图 2D 标注：拾取 → 建尺寸 → 自检 → 清单（2026-12-13 实机验收，G29）
+
+`drawing_pick` → `drawing_dimension` → `drawing_dimensions` 是工程图侧对标建模端 `feat_pick` + 特征树自检的闭环，单位一律 **mm**（沉在 `_xyz_mm` 里换算）。
+
+- **`a`/`b` 传什么**：`drawing_pick` 回包里的行，或 `{"index":3}` / `{"type":"EDGE","index":3}`。`kind="radius"`/`"diameter"` 只给 `a`。
+- **`swInputDimValOnCreate` 真值是 10**（`swXTAssemSaveFormat` 才是 12，写成 12 会改装配保存格式）。`drawing_dimension` 内部自己 `SetUserPreferenceToggle(10,False)` 并在 finally 恢复，别在外面重复设。
+- **`expect_mm` 一定要给**：建完立刻回读 `GetDimension2(0).SystemValue*1000`，偏差超 `tol_mm` 就删掉刚建这条并抛 `DIM_VALUE_MISMATCH`（回包文字里带 `rolledBack=True`）。不给就只能信 SW。
+- **两条尺寸的实体必须同源**：同为视图边线（`EDGE`）或同为草图段（`SKETCHSEGMENT`），混用报 `MIXED_ENTITY_SOURCE`。同一条边选两次会「True 但不进选择集」（计数 1→1）——垂直尺寸拿底边对底边就是这种死法，表现为 `AddVerticalDimension2` 返回 None。
+- **`drawing_dimensions` 的 `list` 含 `GetFirstView()` 那张图纸视图本身**（`viewKind="sheet"`），图纸草图上的尺寸只挂在那里。`GetFirstDisplayDimension`/`GetNext3/4/5`/`Annotation.GetNext3` 本机全 MISSING，只能用 `GetDisplayDimensions()` 的 tuple。
+- **坐标变换是列主序 3×4 + 比例**：`ArrayData` `[0..2]`=x轴、`[3..5]`=y轴、`[6..8]`=z轴、`[9..11]`=平移(米)、`[12]`=比例。按行主序 4×4 读，60 mm 的边会读成 20 mm。
+- **别用网格 `SelectByID2` 盲扫**：≈11 ms/点、大半不中。`GetVisibleEntities2` 首参必须 `VARIANT(VT_DISPATCH, None)`（传 `None` 直接 `DISP_E_TYPEMISMATCH`），返回**模型空间**坐标，靠 `ModelToViewTransform` 投影到图纸。端点解析 ≈121 ms/条，所以默认 `resolve="none"` 只给句柄，要几何才 `"all"`。
+- **`ActiveSketch` 恒非 None，不能当草图态判据**；可标注门是「`Select4` 真把边选进选择集」+ 计数对得上。
+
+## 回包
+
+```json
+{"ok": true,  "data": {...}, "ms": 61}
+{"ok": false, "code": "SW_ERROR", "message": "中文说明", "ms": 12}
+```
+
+常见 `code`：`SW_ERROR`（SwError，消息自带 `CODE：说明` 前缀，已拆开）、`PY_ERROR`（Python 异常）、`TIMEOUT`（超时已杀子进程，下次自动重启）、`CHILD_DEAD`、`NO_TEMPLATE`（工程图模板缺失）、`BAD_REQUEST`。
+
+出错时先看 `code` 再看 `message`，不要重试同一个请求——TIMEOUT 之后子进程是新的，COM 状态可能已经脏了，先 `census` 看现状。
+
+## 改代码后的开发流程
+
+1. 改 `packages\core\py\*.py`
+2. `& pwsh -NoProfile -File ...\sw.ps1 -Reload`（或 `Invoke-RestMethod -Method Post http://127.0.0.1:47901/reload`）
+3. 下一次 op 请求自动重建子进程，新代码生效
+4. 子进程 stderr 落在 `D:\DSH-MODELING\work\logs\sw-bridge-stderr.log`，也可以 `GET /log?n=60`
+
+**桥自己的事查事件流水**（`sw_forge_log source=bridge`，落盘 `logs\bridge-events-YYYYMMDD.jsonl`，重启不丢、留 30 天）：提交/结束（ok、code、耗时）、`busy`（被谁挡住、挡了多久）、`pending`（窗口到点）、`stalled`（看门狗判无输出）、`reload` / `reload_denied`、`child_spawn` / `child_ready`（几个 op、启动多久）/ `child_exit`（返回码、预期原因还是 `died` 意外、末几行 stderr）。「刚才那步怎么没跑 / 为什么被拒 / 子进程怎么死的」先看这里，别先怀疑 trim 了 SW。命令行等价物：`sw events`。
+
+**开发期临时零件走 SW Forge 的「开发草稿」工具（`dev_*` op / `sw_forge_dev_*`），不许裸 `sw.NewDocument` / `sw_forge_new`**（2026-12-16 定，之前探针堆了 16 个「零件N」没关被用户点名）：
+
+| op | JS 工具 | 干什么 |
+|---|---|---|
+| `dev_new` | `sw_forge_dev_new` | **建件即命名**：`{name:"圆周阵列", purpose:"这一件验什么"}` → `work\tests\测试_圆周阵列_01.SLDPRT`（编号自动往下排，`index` 可指定）。不给 `name` 或 `purpose` 直接报错。**受试验预算闸约束**（见下） |
+| `dev_list` | `sw_forge_dev_list` | 看现状：测试件有哪些（标题/路径/脏）、草稿账本还挂着什么、有没有没名字的空壳、本窗口预算余量 |
+| `dev_close` | `sw_forge_dev_close` | 关指定测试件（`doc`，标题或路径都认）；`delete:true` 连文件一起删——**只删 `work\tests` 里的**，别处一律 `NOT_TEST`；`stale:true`（不配 doc）一次删掉 tests 目录里当前没开着的全部 `测试_*.SLDPRT`；`all:true` 才清草稿账本 |
+| `dev_gate` | `sw_forge_dev_gate` | **试验预算闸**：看本窗口已建几个 / 还剩几个 / 卡在哪（`allowNext`、`blockers`）；`reset:true` + `note` 手动开新窗口 |
+
+**试验预算闸（2026-12-17 定，dev_new 必过）**：原先的文档预算守卫只拦 `new/open`，`dev_new` 全绕过；而且它数「当前开着的文档数」——「建一件→测完关掉→再建一件」的循环永远不触发（实撞：8 字形莫比乌斯环调参一晚 dev_new 连开 26 件）。现在 `dev_new` 进门就过闸：
+- `purpose` 必填（一句话说清这一件验什么，≤160 字），不写清直接 `BAD_REQUEST`；
+- 每窗口默认最多新建 **4** 件（`SW_FORGE_TEST_BUDGET`），超了回 `TEST_BUDGET` 并列出本窗口已建清单 + 三条出路：同一件退特征/改参数复验、先量数值再定参数、实在要新窗就 `dev_gate {reset:true, note:"新窗口要验什么"}`；
+- `force:true` 可越过预算但必须附 `why`，每窗口最多 force **2** 次（`SW_FORGE_TEST_FORCE`），超了 `TEST_FORCE_CAP`；
+- 还开着的测试件 ≥ **4** 个 → `TEST_OPEN_PILE`（先 `dev_close {doc:…, delete:true}`）；tests 目录遗留文件 ≥ **12** 个 → `TEST_PILE`（先 `dev_close {stale:true}`）；
+- 窗口 30 分钟无动作自动开新窗（`SW_FORGE_TEST_IDLE_MIN`）；账本 `work\tests\_ledger.json`。
+- 调参扫值时优先：**先量后算 → 同一件里改 → 增开新件才过闸记账**；扫值第一件定下来后，第二件起基本都会被 `TEST_BUDGET` 拦，被拦时按回包提示走 reset（带 note 说清这一窗要扫什么）。
+
+- 直接写 Python 探针脚本时走同一份账本的上下文管理器：
+```python
+with sw_com.scratch_part(sw) as doc:   # 退出/异常自动 close_document(discard=True)
+    ...建板、测孔、量体积...
+```
+- 上限按**进程**计（默认 2，`SW_FORGE_SCRATCH_LIMIT` 可改）：桥的常驻进程和探针进程互不影响；
+- 每次新建/关闭记在 `%TEMP%\sw-forge-scratch\open.json`，进程退出 atexit 只收本进程登记的草稿；
+- 进程被硬杀没跑到 atexit：下一次 `dev_list` / `dev_new` / `dev_close` 或任何脚本调 `sw_com.sweep_scratch_docs(sw)` 会按账本把不在现场的条目划掉、还开着的旧草稿收掉；
+- 守卫只认 `scratch_part` / `new_scratch_part` / `dev_new` 建出来的文档，**不碰**用户自己开的件（如实测时开着的 `百岁山瓶.SLDPRT`）。
+
+## 建件即命名（2026-12-16 定，硬性）
+
+文档列表里全叫「零件N」时就认不出谁是谁，关错一次就找不回来：当天一次 `close {title:"零件6"}`
+（正名是 `doc`）把 `title` 静默忽略，等于"没点名"→ 一次关掉 3 个文档，含别人正在测的活件。两条一起落：
+
+- **建件即命名**：`new {name:"滚花螺母_v5"}` / `dev_new {name:"圆周阵列"}` 立刻 SaveAs，文档列表里当场有身份：
+  - 测试件 `测试_<方向>_<NN>.SLDPRT`，固定落 `D:\DSH-MODELING\work\tests`（`SW_FORGE_TEST_DIR` 可改），
+    同一方向自动续号（`_01`、`_02`…），复现某次测试用 `index` 钉住编号；
+  - 作品/正式件 `名字_v<N>.SLDPRT`（沿用现在的版本号习惯），落 `out\`；
+  - 重名不覆盖：已存在直接 `FILE_EXISTS`，要新版本就换号。
+- **关件必须点名**：`close` 只认 `doc`（标题或路径）；不点名且没 `all:true` 一律 `NEED_TARGET` 并列出当前文档；
+  白名单外的参数名（如 `title`）直接 `BAD_REQUEST`，不再"听不懂就当没传"。
+
+新加 op 不需要动桥：往对应 `ops_*.py` 里加函数 + `@op` 即可，`/ops` 端点会扫出来。
+
+- **任意方位的草图要「先转面、再画轴对齐图形」**（2026-12-14 手轮键槽实测）。`plane` 补了角度模式：
+  `{"op":"plane","on":"top","axis":"基准轴1","angle_deg":30}` → 回包 `axes.n` 就是新面法向（实测 `(0.5,0.866,0)`），
+  在其上用 `polyline` 画**轴对齐**矩形（5×40 → 量回 5.0/40.0/5.0/40.0），再 `cut` 单向到位，一次成功。
+  - 反面教训：**旋转过的矩形轮廓在 SW 里会被改形**——同一份 60° 矩形在空白件 `SketchModifyRotate` 转得对，
+    在带实体的件里退化成 1.05°，切出 5.19×2.3 的歪槽；改用显式世界坐标的 4 条线（5/6.3 的矩形）也被改形，
+    量回 4.596/4.98/5.329/7.093。关草图推理（`swSketchInference`=249 / `swSketchSnapsHVLines`=275 / `swSketchInferFromModel`=95）
+    一样被改形，别再试。所以"斜的东西"一律靠基准面转，不靠草图转。
+  - 另有一条：把等价矩形放到**垂直于槽轴的面**上（如 90° 键槽那版走 `top` 面 + 单向 10.3），也能切成功；
+    但**同一矩形换个面就吃 `COM_NULL`**（前视面画 y=7.0..10.3 × x=±2.5 四方向全灭），所以选面时要试。
+
+- **中点面 / 两侧对称、平行过点、相切（2026-12-14 补）**：SW 自带的 `128=MidPlane` 与 `2=Perpendicular`
+  在 2024 上**建不出可用面**（≥15 组组合：要么退化成与第一参考重合，要么返回 None），
+  所以桥改成"自己算平面 + `8=Distance` 从第一参考偏移"。
+  - `{"op":"plane","mid":[{"on":"top"},{"face_point_mm":[0,0,0]}]}` → 中面；两参考不平行报 `NOT_PARALLEL`。
+  - `{"op":"plane","parallel_to":"front","through_mm":[0,0,15]}` → 过点平行面；相切把 `parallel_to`
+    换成 `tangent_to` + `at_mm`（点必须落在圆柱/圆面上，等于"平面到轴心距离 = 半径"）。
+  - **负偏移必须 OR `256=OptionFlip`**：实体面上传负距离，面会贴在原地不动（实测）。
+  - **轴要落在基准面内**：上视 + Z 轴 90° 成立（→ n=(1,0,0)），
+    **前视 + Z 轴 90°/89° 一律 `REF_PLANE_FAILED`**（轴垂直于面，绕轴转等于面内自转，SW 判无变化）。
+
+## 孔：标准孔与异型孔向导（2026-12-16 Toolbox 接通，feature 包）
+
+本机 Toolbox 从"没注册"变成"已接通"：`HKLM\SOFTWARE\SolidWorks\AddInsStartup\{ED78333F…}` 与 `{ED783340…}` 补上了 `(默认)=1`，`HKLM\SOFTWARE\SolidWorks\AddIns\{同两个}` 补了无名默认值 + `Title`。SW 启动后进程里能看到 `swtoolbox.dll` / `swbrowser.dll` / `HARDWAREU.dll`（32.0.1.0004）。**异型孔向导在 SW 界面里现在能正常用，GB 库（`D:\SOLIDWORKS Data\browser\GB`）齐全**，中文库分支 `lang\chinese-simplified\swbrowser.sldedb` 已补。
+
+forge 侧的三个孔入口（都挂在 `sw_feat`，走的是**几何等效**、不吃 Toolbox）：
+
+| op | 干什么 | 参数要点 |
+|---|---|---|
+| `hole` | 给定点打直圆孔 | `positions`（mm）+ `diameter_mm` + `end=through_all/blind`（盲孔给 `depth_mm`） |
+| `hole_std` | 国标沉孔：`counterbore`（GB/T 70.1 柱形）/`countersink`（GB/T 70.3，默认 90°）/`through` | `size=M3–M12`、`fit=close/medium/loose`、`positions`，可选 `through_dia_mm`/`cb_dia_mm`/`cb_depth_mm` 覆盖表值 |
+| `hole_table` | 查内置规格表，不建模 | `size` 可选 |
+| `hole_wizard` | **Toolbox 异型孔向导**（真标准孔特征，出图带孔标注），带自校验+回落 | `type=counterbore/countersink/hole`、`size=M…`、`end=through/through_both/blind`、`positions`，工具名 `sw_feat_hole_toolbox` |
+| `hole_wizard_table` | 查 GB 紧固件索引表 | `type` 可选 |
+
+```powershell
+SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10,10,0],[40,10,0]],"face_point_mm":[25,10,0]}'
+```
+
+一次传多个 `positions` 时，通孔圆画在同一张草图贯通切除、沉孔圆画在第二张草图定深切除——**10 个孔也只多 2 个切除特征**。
+
+**异型孔向导（`HoleWizard5`）已于 2026-12-16 封装成 `hole_wizard` op（工具 `sw_feat_hole_toolbox`，伴随 `hole_wizard_table` / `sw_feat_hole_toolbox_table` 查 GB 紧固件索引）**。它自带解析自校验：建完立刻量切除体积与 GB 解析值比对（0.5–2.0 倍量级比），不过就回滚向导特征、自动回落几何等效。实测可用路径只有柱沉孔/锥沉孔的 `end=through`；普通孔（generic=2）向导返回 None、盲孔与两侧贯通走进坏分支（切出恒定大块），这三条代码里直接走几何等效不碰向导，回包 `engine=geometry-forced`。螺纹孔（type=tap）GB 索引没枚举成功，不支持，要螺纹用 `sw_feat_thread`。
+
+底层 `HoleWizard5` 的硬约束（再改这段代码前先读）：**必须正好 27 个参数**（少一个会报 `类型不匹配 (0x80020005) 参数 20`，极具误导性）；选择集类型串只能写 `EXTSKETCHPOINT` + 点名 `Point{n}@草图名`（`SKETCH`/`SKETCHPOINT` 返回 True 但不建特征）；GB 标准索引 = 13；`GetFastenerTypes` 一次性可用后恒 False，所以紧固件索引走硬编码表（柱沉孔 361、锥沉孔 362、普通孔 355）。
+
+**判定 Toolbox 加载没加载，只看进程模块**：
+
+```powershell
+(Get-Process SLDWORKS).Modules | Where-Object ModuleName -match 'swtoolbox|swbrowser'
+```
+
+`sw.GetAddInObject("{ED78333F-D5DB-11d4-BD5A-00C04F019809}")` **在模块明明已加载时仍会抛 `ELEMENTNOTFOUND`**（2026-12-16 实测假阴性），别拿它当判据。另外 SW 启动要等 60–150 秒，splash 阶段只有 ~160 MB、稳态 560–800 MB，过早探测会看成"没加载"。
+
+## 坑
+
+- **全局串行**。桥用一把锁，不要并发提交——SW 单实例，"当前选中的面/边"是全局状态，并发会让圆角加到错的边上。
+- **`build` 的 `sketch` 步只认 front / top / right**（`on="face"` 会报 `COM_ERROR：选不中基准面 'face'`）。要在实体面上画，先单独调 `sketch_face`，再把草图名交给 `extrude` / `cut` 步——2026-12-13 实测，面上盲切朝材料内可用。
+- **批量自动跑脚本时先认领文档**。`NewDocument` 出来的文档不一定是 `ActiveDoc`（焦点可能还留在你正开着的那件上），这时按名字选基准面会落到别的文档上，症状是草图名对不上树（`SELECT_FAILED：选不中源草图 草图N`，单跑却必过）。跑之前显式激活并回读标题一致再开工。
+- **守卫仍然生效**。`new` 有连续次数预算，超了会被拦；这不是 bug。
+- **超时默认 900 秒**，长任务（`study` 扫描、装配重建）可以在请求体加 `"timeout": 1800`。
+- **中文模板名**。工程图视图只认 `*前视` / `*上视` / `*右视` / `*等轴测`，英文名静默返回 None 且耗时 0.00 s。
+- **px 侧 stdout 只许 JSON**。写调试用 `print(..., file=sys.stderr)`，往 stdout 打东西会被当成回包噪声。
+- **`view` 出的是看板图**，BMP 视觉模型不收，走 PNG/JPG。
+- **视角名只是候选**（2026-12-13 实测，环状件）：`*Top` 出来可能是“看脸”方向且上下颠倒，`*Front` 才是俯视，`*Isometric` 可能与 bbox 不自洽。拿到图用 bbox 主轴核对朝向，别把标签当结论。
+- **`cut` 的盲切默认是双向的**（`FeatureCut4` 用 `Sd=False`、`D1=D2=depth`）。要单向开孔，`build` 的 `cut` 步加 **`one_way:true`**，并且**方向还得自己给**——cut 的默认方向与拉伸相反，同一张前视草图拉伸走 +Z、盲切走 −Z，要朝 +Z 就得 `reverse:true`。2026-12-13 三通管实测：不加 reverse 只切掉对面壁 8 260 mm³，体积从 77 186 掉到 153 851。
+- **`feat_pick` 支持多面**：`faces:[{point_mm,normal}, ...]` 一次选中多张面（抽壳/拔模用）。单面调用（`point_mm`/`normal`）照旧。`feat_shell` 回包 ok 恒真、不校验，判成功要去 `inspect` 看树里有没有 `Shell` 特征。
+- **多边选择（2026-12-16，0.1.9）**：`feat_pick {"edges":[{origin_mm,direction_mm,radius_mm}, …]}` 多条射线累成一份选择集（`op=pick_edges`）；
+  **`feat_chamfer` / `feat_fillet` 自己就能吃 `edges`**，内部先选齐再发**一次**特征 —— 特征树里只有 `倒角1` 一个，不再是每个棱边一条。
+  实测：Ø30 滚花螺母的 4 条棱边（外圆上下 + 孔口上下）一次倒角 1×45°，去料 **126.292 mm³**（解析 126.3），V 与 4 个独立倒角逐位相同（9 465.817 / 9 465.819），特征树 12 → **9** 项。
+  一条边都没打中时抛 `NO_EDGE`，不会拿空选择集静默倒角。圆边（闭合边）拿不到端点中点，回包 `edges[].mid_mm` 为 `null`。
+- **`open` 默认可写**（2026-12-13 起 `readOnly` 默认 false）。要只读请显式 `readOnly:true`；老行为会让「另存→close→open」拿回只读文档，后续 build/save 静默失败。
+- **草图实体只有 11 种**：`line` / `centerline` / `rectangle` / `circle` / `arc` / `polyline` / `point` + 4 种样条
+  `spline`（过点）/ `spline_eq`（y=f(x)）/ `spline_eq3`（x(t),y(t),z(t)）/ `spline3`（3D/贴面）。
+  - `spline` 走 `CreateSpline2(points, simulate_natural_ends)`——一参的 `CreateSpline` 在 pywin32 下必抛
+    `TypeError: NoneType not callable`。第二参是「自然端条件」，不是闭合开关。
+  - `spline3` **只能配 `on:"3d"`**（3D 草图，走 `Insert3DSketch`）；二维草图里调它不报错但什么都不生成。
+    它的 Status 参必须是 `VARIANT(VT_BYREF|VT_VARIANT, VARIANT(VT_I4,0))`，别的一律「参数 5 类型不匹配」。
+  - `spline_eq3` 单条首尾重合的参数样条**不算闭合轮廓**（该方法没有 closed 参数），要拉伸得补一条弦或拆两段。
+  - 曲线类母线优先样条：波纹管 4 面 / `build` 9 s，vs 646 段 polyline 的 638 面 / 136 s。样条会过冲，`bbox` 常比名义大千分之几。
+  - **`arc` 靠 10 参 `CreateArc` + 关推理**（2026-12-14 修，三层坑）：`Create3PointArc(from,to,through)` 的
+    第三点会被丢，弦长 10、矢高 0.5/1/3 全建出同一个 90° 弧（弧长恒 弦长×1.1107）；正解是解外接圆心后调
+    10 参 `CreateArc(XC,YC,ZC, XS,YS,ZS, XE,YE,ZE, Direction)`（1=CCW / −1=CW），类型库里那个 4 参
+    `CreateArc(P1,P2,P3,Dir)` 是旧签名（塞点数组一律「类型不匹配」），`CreateArc2` 在 SW2024 动态派发里
+    根本不存在。但光换 API 仍会错：**SW 草图推理会在退出草图时把弧终点吸附成「起点−90°」**（87.2° 弧被改成
+    90°），必须 `SketchManager.AddToDB = True` 关推理（建完还原）。回归 60/80/87.2/90/100/120/150° 七个扫掠角
+    误差全 ≤0.0005%、端点一个不动。
+  - **相切同圆的多段弧会并成一张回转面**：波纹管 4 波 × 3 弧草图阵列，弧被改形（曲率不连续）时 30 面，
+    弧修准（相邻两弧同圆心、G1）后 **24 面** —— 每个波谷处内外两对弧各并 1 张 torus，3 个谷省 6 面。
+    但"少图元"仍是减面的唯一大杠杆：同形状一条样条 4 面。
+- **`sketch` 全部图元已统一关推理（2026-12-15，`bbf34d5`）**：`_draw_entities` 内层设 `AddToDB=True`
+    （拆 `_draw_entities_raw` + 薄包装，`finally` 还原）。贴着实体的坐标不再被吸：同一张上视面草图，
+    远处 (40,0)→(50,0)、(−50,0)→(−40,0) 都精确 10.000，而贴着扫掠体的 (12,0)→(22,0) 曾是 **9.337** ——
+    端切轮廓一贴上去就变形（段长 3.5/2.6/1.3/3.406 被改成 3.675/1.998/0.95/3.379），`FeatureCut4`
+    四种组合全 `COM_NULL`。修后探针 10.000、轮廓段长全对解析。**两个附带坑**：① 一张草图里放两个
+    轮廓切不动，拆成两张草图两刀才稳；② `build` 的步骤级 `ok` 与最外层 `ok` 不同源，`cut` 失败时
+    外层仍 `ok:true`，要看 `data.ok`。
+  - **`GetBodyBox` / `Face2.GetBox` 对螺旋扫掠体给虚胖包围盒**：弹簧垫圈同一件，三角化 5 316 个顶点
+    半径恒 8.100~13.550、X/Y 均 ±13.550、按 30° 分箱最大半径全 13.55，而 `GetBodyBox` 报 Y ±14.252
+    （+0.70）、X ±13.580（+0.03）。核对薄壁回转/螺旋件用 `Face2.GetTessTriangles` 交叉验，别只信 bbox。
+- **`sweep` 沿螺旋线的路径选择（2026-12-14 修）**：路径先试 `SKETCH` 会命中螺旋线的**父草图（那条圆）**，
+  于是"沿路径扫掠"实际沿圆走 —— 1.5 圈螺旋只出 0.5 圈（V 2 225.707 → 744.249，33.4%），bboxZ 从 8.0 涨到 13.7。
+  现在路径名含「螺旋线」/`helix` 时优先 `REFERENCECURVES`。**判据：与螺距（p=4/6/8 都 33.6~34.2%）、旋向、
+  `InsertProtrusionSwept4` 的 11 个参数全无关**，只与"路径选中的是哪条曲线"有关。
+  另注：扫掠失败时 `GetLastFeatureAdded` 会返回**上一个**特征，旧实现因此假阳性（报 ok 并回带旧体积）——
+  核对 `created[0].name` 是否为新名字。
+- **线性阵列方向用 `axis`**：`"x"/"y"/"z"` 或三分量向量（2026-12-14 起不再写死 X）。它靠"枚举实体边、挑该轴向跨度 >5 mm 的直边"定方向，所以件上**必须有该方向的直边**；圆周阵列不够轴名时自动建 Z 轴（右视 × 上视）。**默认（不给 `axis`）仍是 X**，别指望它跟着件的长轴走。
+- **圆周阵列带修饰特征要写 `features`**（2026-12-14）：`feat_pattern` 默认只把 `feature` 指定的母特征选进 mark=4，拔模这类修饰特征会留在第 1 份。手轮实测只阵 `凸台-拉伸1` → V=276 662.9（差 2 根未拔模辐条），补 `features:["拔模1"]` → 220 243.5（三根都带）。拔模自己也当不了种子（不产新面）。
+- **草图阵列 = `build` 的 `sketch` 步加 `pattern`**（2026-12-14），跟 `feat_pattern` 的特征阵列两回事：
+  前者在草图里复制图元（一个特征、一条轮廓，能做出连续无缝的一体件），后者复制已长出来的实体。
+  - `{"type":"linear","count_x":4,"spacing_x":20,"seeds":[2]}` —— 间距**传米**（代码里 `* MM` 由你给 mm），
+    `DeleteInstances` 是 **BSTR 不是布尔**。
+  - 圆周**别用 `CreateCircularSketchStepAndRepeat`**：它的圆弧中心不由选择集决定，恒在「种子 + ArcRadius·(+X)」
+    （Ø8 孔在 x=25 的件被绕到 x=50，孔全跑出实体）；内部已改走 `RotateOrCopy3DAboutVector`
+    `{"type":"circular","count":4,"angle":360,"center":[0,0,0]}`。
+  - 阵列后段数没涨会抛 `SKETCH_PATTERN_FAILED`。草图阵列的代价：N 段独立样条 → N 组面（波纹管 v1 一整条母线 4 面，v2 草图阵列 14 面）。
+- **薄壁旋转（`revolve` 的 `thin`/`thickness`/`thin_type`）**：走 `FeatureRevolve2` 的 IsThin/ThinType/Thk1/Thk2，
+  四档与拉伸同名同义。但要记住**壁长在哪侧由轮廓走向决定**：竖线 `(30,0)→(30,50)` 用 `opposite` 向内，
+  沿 +Z 走的母线用 `one_direction` 才向内。厚度沿**法向**量，斜面径向厚度 = `t/cosθ`。
+- **键槽切除别让槽边和孔壁相切**（2026-12-14）：Ø16 孔 + b=5/t2=2.3 键槽，矩形内边取在 x=8（正好等于孔半径）时轮廓与孔圆柱面相切，`cut` 四个方向全试仍是 `COM_NULL`；内边让进 0.01 mm（x=7.99..10.3，y=±2.5，深 40）立刻成功。多出来的体积约 1.7 mm³（461.79 vs 理论 460），在 ±1.5% 容差里。
+- **`close` 的定位参数名是 `doc`**（标题或路径都行，带不带 `.sldprt` 都认），**不是 `title` / `path`**。传错名字不报错，直接掉进「只关本桥建的文档」分支、回一句「没有需要关的文档」，看着像已经关干净了，其实 docCount 没动。`all:true` 也只覆盖桥的归属簿。**2026-12-16 起归属簿落盘**（`logs\owned-docs.json`，跨子进程/`/reload` 都认得，含 `drawing` 建的工程图），正常不用再 `force:true`；只在"用户手开的件"或账本过期（14 天）时才需要点名 + `force:true`。
+
+- **自定义基准面（`基准面1` 这类）可以直给 3D 模型坐标**（2026-12-14 修）：以前 `sketch` 的 3D 点投影只认 front/top/right，偏移面落到 front 分支取 (x,y)，四点 x 相同就塌成 2 条 12 mm 边（退出草图看着有轮廓，拉伸报 `COM_NULL`）。现在非标准面在 `InsertSketch` 后按 `ModelToSketchTransform` 真换算，读不到报 `SKETCH_TRANSFORM_FAILED`。判据：`sketch_lengths` 该是 4 段 / 周长对得上，只有 2 段就是又退化了。
+- **`drawing` 建完自动回图框**（2026-12-14）：回包多 `viewFit:[{view,outlineMm,movedMm,…}]`，每个视图 `fitMm` 是平移量。1:1 下真放不进（Ø220 等轴测 A3 实测算不下）不硬塞，改居中并给 `oversize:true` + `suggestedScale`（实测 0.971）。**`View.Position` 单位是米**（传 mm 会把视图挪到 119.94 m，`GetOutline` 回读变成 119824 这种数）；移完立刻读 `GetOutline` 拿到的是位置本身，要 `EditRebuild3` 之后才准。
+- **`save` 回包带 `ms`**（2026-12-14）：工程图首次存盘要整图重建，手轮实测 **212 706 ms**，期间 SW 主线程不响应任何 op（前台 120 s 超时别误判"还在跑"）；二次存同一份 374 ms。超 40 s 会附 `slow:true` + `hint`。
+- **`drawing_dimension` 的 `expect_mm` / `tol_mm`**（2026-12-14 修）：以前代码只认 `expectMm`/`tolMm`，按文档传 snake_case 会被静默丢掉（回包 `expectMm:null`、`expectationApplied:false`）。现在两个写法都收，`expectationApplied:true` 才算自检真的跑了。
+- **参考几何有全局 / 文档两级开关**（2026-12-14）：只关全局（`app.GetUserPreferenceToggle`）不够 —— 文档级常还是 True，`基准面1` 的橙框和 `基准轴1` 的名字照样进画面。`capture`/`view` 现在两级都关、两级都还原（`set_ref_geometry_doc`）。**副作用**：文档级改了又还原，SW 仍把文档标脏，且 `SetSaveFlag`/`ClearUndoList` 都清不掉；所以要出图就先拍完所有视角、最后 save 一次（零件 0.35 s）。
+- **另存到「被 SW 占用过」的文件名会静默失败**：SW 关文档不释放句柄，`save` 传 `path` 会回 `SAVE_FAILED（错误 None / 警告 None）`，同一路径 `Remove-Item` 也报占用。绕法：关文档 → 杀 SLDWORKS → 重启 → 打开源件 → SaveAs 到该名 → 再建模。
+- **`view` 出图前会清选择集并临时隐藏参考几何**（2026-12-14），截完按原值还原：`feat_pick` 刚选过的面不再带高亮框。
+- **`feat_draft` 的中性面可以点选**（2026-12-14）：`neutral` 除六向别名外也收 `{"point_mm":[x,y,z],"normal":[nx,ny,nz]}`（`normal` 可省）；六向别名内部按**面积最大**取一张，同方向有多张面（轮毂端面 vs 辐条根面）时只能靠面积蒙。`NO_FACE` 报错会列出最大的 6 张面（法向 + 面积）。
+
+## 只有 HTTP 时怎么跑
+
+连接器的传输类型若只有 HTTP/SSE，就让 `forge_mcp.py` 常驻一份（客户端不做进程托管）：
+
+```powershell
+# 前台跑（调试用）
+& D:\Python\python.exe D:\DSH-MODELING\repo\sw-forge\packages\core\py\forge_mcp.py --http 47910 --token 换成随机串
+# 连接器里填：服务器 URL = http://127.0.0.1:47910/mcp，自定义 Headers: Authorization = Bearer 同一串
+```
+
+长期用就做成登录自启的计划任务（`schtasks /create /sc onlogon /tn sw-forge-mcp /tr "..."`），否则每次开机要手动拉一次——这正是要避免的事，所以**优先争取 stdio**。
+
+## 基准轴与扫掠切除（2026-12-15 补）
+
+- **`axis`**：`{"op":"axis","refs":["top","right"]}` → 建出 `基准轴1`（沿 +Z）。
+  `InsertAxis2` 只回 bool，**名字按特征树实读**（0.1.8 起）：第一根 `基准轴1`、
+  第二根 `基准轴2`，回包带 `nameVerified`。早先写死过 `基准轴1`，
+  会让第二根轴上的 `plane(axis=…)` **静默绕错轴**（#5 镂空球就这样切空）。
+- **`plane` 角度模式的角度是"半径方向"**：`{"on":"top","axis":"基准轴1","angle_deg":θ}`
+  得到"含第 θ 度半径线和 Z 轴"的竖直面，`n` 是该角度的切向、`u`=Z、`v`=半径方向。
+- **球面/曲面上打径向孔的做法（#5 镂空球验证）**：先在标准面上转一个面，再
+  `plane {"on":"<那个面>","distance_mm":R}` 偏移出**切平面**（偏移面原点正是切点），
+  在切平面上画圆 + `cut end=through_all_both` → 孔轴严格沿法向、孔口是正圆。
+  直接在前视面上画圆沿 Z 切，孔会是斜椭圆（孔轴与球面法向差一个纬度角）。
+  纬度 φ 的带：转面角 = `90° ± asin(y/R)`（`y` 是该带的 Y 坐标）。
+  要法向对准 φ 的切向就写 φ。**`angle_deg=0` 会被拒**，用 0.5 代。
+- **`feat_sweep_cut`**：`{"op":"feat_sweep_cut","profile":"草图N","path":"螺旋线/涡状线2"}`
+  → `InsertCutSwept5`（22 参），特征类型 `SweepCut`。曲线路径自动走 `REFERENCECURVES`。
+  参数与 SW「切除-扫描」面板一一对应：
+
+  | 面板 | 参数 | 实测 |
+  |---|---|---|
+  | 轮廓：草图轮廓 | `profile`（草图名） | ✅ 3D 草图（`plane(curve,point)` 面）也行 |
+  | 轮廓：圆形轮廓 | `profile_type:"circular"` + `circular_diameter_mm` | ✅ Ø3 沿螺旋出油槽 |
+  | 轮廓：实体轮廓 | `profile_type:"solid"` + `profile`（实体名） | ❌ 恒失败，见下 |
+  | 路径 | `path` | ✅ 螺旋走 `REFERENCECURVES`，直线走 `SKETCH` |
+  | 引导线 | `guides:[...]`（mark=8，同批按 0.2.2 mark 修正） | ➖ 未验证 |
+  | 薄壁特征 | `thin` + `thickness_mm`/`thickness2_mm`/`thin_type` | ✅ 特征名变 `切除-扫描-薄件1` |
+  | 合并平滑的面 / 相切 / 对齐 / 传播 | `merge_smooth`/`start_matching`/`end_matching`/`alignment`/`path_align`/`propagate` | ➖ 透传成功，几何无可观测差异 |
+  | 扭转控制 | `twist` + `twist_angle_deg`（度，内转弧度） | ✅ **能用，但路径草图必须过主轴**（见下条「扭转三件事」） |
+
+  回包带 `removed_mm3`：成功但 `removed<=0` 会抛 `SWEEP_CUT_EMPTY`。
+- **实体轮廓（SOLIDBODY）在本机不可用**：`SelectByID2(body,'SOLIDBODY')` 是成功的
+  （选中类型 **76 = swSelSOLIDBODIES**），但 `InsertCutSwept5` 不建特征、体积不变。
+  mark 0/1/4、`BODYFEATURE`、`UseFeatScope`/`UseAutoSelect` 四种组合、螺旋/草图两种路径
+  全试过——一律失败。op 直接抛 `SWEEP_CUT_NO_SOLID_PROFILE`，别浪费时间调轮廓。
+- **API 入口**：`InsertCutSwept5` 在 `IFeatureManager` 上，`doc.InsertCutSwept5`
+  报 `AttributeError`；`InsertSweptCut` 这个名字根本不存在（tlb 里只有 InsertCutSwept / 2 / 3 / 4 / 5）。
+- **`plane(curve, point)` 建的是 3D 草图面**：`sketch` 能画、`sweep` 能吃，
+  **`extrude`/`cut` 不认**（`FeatureCut4` 全 `COM_NULL`）。这种面上要切除，
+  改走 `axis` + 角度面，或 `feat_sweep_cut`。
+- **`feat_helix` 的 `startPointMm` 不认 `start_angle_deg`**：回包起点恒在角度 0，
+  轮廓面定位要自己按 `(R cosφ, R sinφ, z)` 算。
+- **菱形滚花链路（2026-12-15 实机，Ø30 黄铜滚花螺母 V=9 465.817 / 1 749 面）**：
+  `feat_helix`（plane=top，P=180，rev=0.0833=30° 扭转，右旋）→
+  `feat_sweep_cut`（`profile_type:"circular"`，Ø1.2）→ `feat_pattern`（circular 60 / 6° / 绕基准轴）→
+  再 `feat_helix`（`clockwise:true`）→ 同参扫掠切除 → 阵列 60。四条实测：
+  ① **`clockwise` 真换手**（两条全新沟 9.418 / 9.134 mm³，出图见 X 交叉）；
+  ② 第一手 60 沟在 Ø30 周长上间距 1.571、沟口宽 1.2，**已挖掉约 76% 表面**，第二手单沟只去 ~25%（2.307）是几何必然，不是阵列失效；
+  ③ **倒角排在滚花之前**：光坯 6 面时 `feat_pick` 射线选边一次命中 1 条，滚花后 1 749 面就选不动；
+  ④ 千面件不要用 `inspect` 逐步校验，用每刀 `removed_mm3` 求和验账（本件 −650.9 对体积账闭合 0.03%）。
+  ∎ 教程那种「直线路径 + `twist` 30°」**能做**（2026-12-16 更正）：路径草图要画在**右视基准面**（过主轴的竖线），
+    见本节末尾「扭转三件事」。之前判"做不出来"是因为路径草图建在了前视基准面（偏轴切线）。
+- **长 op 的 `/op` 回包是"受理包"，不是结果**：`inspect` 在千面件上 25 s 以上会直接回
+  `{"ok":true,"pending":true,"jobId":"…","data":null}`。必须 `GET /job?jobId=…&wait=N` 取
+  `data.result`。**受理包本身也带 `ok:true`**，所以任何封装都要**先判 `pending`、再判 `ok`**
+  —— `work/swj.py` 2026-12-16 前就是顺序写反，长 op 读数恒为空，被误记成"`inspect` 回空包 / 体积 0"。
+  手工 curl 同理：见到 `pending:true` 就转 `/job`，别把空 `data` 当"模型崩了"。
+- **`inspect` 的拓扑自检（`diag`，2026-12-16 R1 优化）**：之前每次 `inspect` 都逐面走 COM 算
+  `geometry_diag`，一次 20 s–130 s，千面件能把桥拖到 CHILD_DEAD。现在：
+  - `diag:"auto"`（默认）：面数 ≤150 才跑；超过上限直接回 `geometry_diag:{ok:false,skipped:true,face_count,reason,hint:"diag=true"}`，**不是失败**，其余字段照常返回。
+  - `diag:"on"` 强制跑（复杂件几十秒到几分钟，期间 stderr 每 ~2 秒刷 `inspect diag: 面 i/N`，桥把它计为进展信号）；`diag:"off"` 跳过。
+  - 结果按「标题+路径+落盘 mtime/size+特征树+体积」签名缓存在子进程内（最多 12 条），同件二调直接命中，回包带 `cached:true`。实测百岁山瓶v2（223 面）：不跑 5–20 s（快照本身），强制 139.5 s，二调命中缓存 5.1 s。
+  - JS 工具 `sw_forge_mass_properties` 的 `diag` 取 `auto|on|off`，超时已放宽到 300 s。
+  - **`diag` 判"要不要跑"不再取面数组（2026-12-16 R2）**：原来为了数面先 `body.GetFaces`，
+    而这**正是最贵的一步**——滚花螺母_v4（1749 面）实测 `GetFaces` 29–45 s，`GetFaceCount` 只 15.5 ms、
+    `GetEdgeCount` 2.8 ms，边/顶点数组同理（4688 边/2940 顶点）。也就是说"决定跳过"这件事本身
+    就把最贵的代价付了；流水里 `inspect` 90 次 >10 s 共 4498 s（占 86%）几乎全在这。
+    现在：计数用 `GetFaceCount/GetEdgeCount/GetVertexCount`，**只有真要跑时才取面数组**。
+    实测同一件：轻化冷开 → `inspect` 3.0 s（快照 54 ms / 特征树 2169 ms / diag 97 ms，其中数面 10 ms），
+    改前同件 169 s。
+  - **回包新增 `timing`**（`snapshotMs/featuresMs/diagMs`）与 `geometry_diag.timings`
+    （`countMs/facesMs/scanMs`）：慢的时候先看这三段，别靠猜。62 面小件实测
+    `countMs 14 / facesMs 2545 / scanMs 9865`（桥进程内），逐面约 160 ms —— 所以 >150 面才跳过这条线是合理的。
+  - **特征树本身也要钱**：`features`（默认 true）在轻化件上 30 个特征约 2.2 s（≈72 ms/特征，逐个走 COM）。
+    只想要体积/包围盒/面数时传 `features:false`，可省掉这段（`inspect {"features":false}`）。
+
+## 扭转三件事 + 镜像预检 + 装饰螺纹线 + 阵列诊断 + 扫掠选择 mark（0.2.1/0.2.2，2026-12-16 滚花螺母实机）
+
+- **`feat_sweep_cut` 的草图选择 mark（0.2.2 修）**：SW 认「轮廓 **mark=1**、路径 **mark=4**」这组分槽
+  （引导线改 mark=8）。旧版两者都 mark=0 靠几何自动归类——路径正好穿过轮廓尖点时能成（v8 前视面路径），
+  路径在**右视面/不过轮廓**时 `InsertCutSwept5` 静默失败（不建特征，`GetLastFeatureAdded` 停在草图上）。
+  0.2.2 起先按 (1,4) 选，没成再退回 (0,0) 兜底（保螺旋线+圆形轮廓老链路）；回包多 `selectionMarks`。
+  排查口径：直接在 COM 里枚举 9 组 (profile mark, path mark)，只有 (1,4) 返回特征对象。
+
+- **「直线路径 + twist 30°」能做，之前做不出来不是 SW 忽略 twist，而是路径草图放错基准面**：
+  - 路径草图必须**过主轴**：右视基准面上从 (0,0,0) 到 (0,17,0) 的竖线（模型 Y 轴）；
+    画在前视基准面上的线是 x≈14.3 的**偏轴切线**，绕它扭转只是径向平移 → 切出来是直槽（体积不变，看着像 twist 无效）。
+  - 实测：用户把 草图3 改到右视基准面后，同一个 `feat_sweep_cut(twist=8, twist_angle_deg=30)` 特征立刻出真螺旋菱形滚花（V=9665.950）。
+  - 判据：扭转前先看路径草图两端的模型坐标是否落在主轴线上；偏轴就重画到右视面。
+  - 等效备选仍是「螺旋线路径（P=180, rev=1/12）+ 普通扫掠切除」。
+- **`feat_mirror`（特征镜像档）2026-12-16 起带预检**：
+  - `about` 除别名/基准面名外，还收实体平面 `{"face_point_mm":[x,y,z]}`（mm，面上一点）。
+  - 基准面**不过质心** → 抛 `SUSPECT_PLANE` 并列过质心的候选（默认容差 `max(0.05mm, 外廓×1%)`；
+    确要绕偏置面镜像传 `force:true`；`centroid_tol_mm` 可调）。滚花螺母：上视基准面离质心 8.38 mm 被拦，
+    过质心的是 前视基准面 / 右视基准面（教程口径 `about:"right"`）。
+  - 体积没变（空壳）→ 自动回滚新建的「镜向N」并抛 `MIRROR_EMPTY`（外层 `ok:false`，不再外层 ok、data.ok=false 双口径）。
+  - 正常回包：`volumeBeforeMm3 / volumeAfterMm3 / volumeDeltaMm3 / newMirrors / feature`。
+    实测（Ø20 圆柱 + r1.5 偏心通孔，绕右视镜像）：ΔV = −141.372（= 孔体积），镜向1 成功。
+- **`feat_pattern`（circular）**：回包新增 `volumeBeforeMm3/AfterMm3/DeltaMm3`；`FeatureCircularPattern4` 返回空时
+  抛 `PATTERN_FAILED` 并带人话诊断（外接圆 Ø / 周长 / 每份弧长 + "口宽 > 周长/count 会自相交" 的实测：
+  Ø30 排 60 份，口宽 1.30 能成、2.26 返回空，45/55 可成）。体积没变时回包带 `warning`。
+- **圆周阵列会自动重试**（2026-12-16，按流水失败率改）：同参"这轮空、下轮成"是**选择集残留**，不是几何问题
+  （流水里 01:04 空 / 01:09 成，两次 args 一模一样）。现在每次都从干净选择集重选母特征+轴再调，失败重试
+  `attempts` 次（默认 3，夹 1..5），回包 `patternAttempts` 记每次耗时：
+  `[{attempt:1,ms:814,ok:false},{attempt:2,ms:2530,ok:true}]`。**判读**：第 2/3 次才成 → 上一步留了脏选择集（查前一个 op）；
+  每次 3 s 以上才空 → 真几何自相交（减 count / 缩窄截面）。三次全空时错误信息按"合计耗时 < 6 s 还是 > 6 s"给两条不同建议。
+  **母特征只能被阵列用一次**：同一母特征已有「阵列(圆周)N」还再阵，会三次全空、每次仅 120–180 ms（实测 Ø30 圆柱）——
+  这是状态问题不是几何，先 `inspect` 看特征树。反过来，"宽 2.6 的槽在 Ø30 上排 60 份"本机**能**成（SW 容忍重叠），
+  所以"宽度 > 周长/count 必空"只对 V 沟这类截面成立，别一律套。
+- **新 op `cosmetic_thread`（装饰螺纹线 / 牙线标注）**：
+  `{"op":"cosmetic_thread","edge_point_mm":[6.1,20,0],"size":"M12x1.75"}`（`edge_point_mm` 是圆边上一点，mm）。
+  参数：`standard`（GB 默认/ISO/ANSI Metric/… 或枚举，GB=13）、`standard_type`（"机械螺纹"）、`size`、`diameter_mm`
+  （缺省从 size 解析：M12x1.75→12）、`end_type`（through 默认/blind/…）、`depth_mm`、`note`。
+  走 `InsertCosmeticThread3(13,"机械螺纹","M12x1.75",0.012,2,0.0,"M12x1.75")`：先选圆边（Callout 必须空 VT_DISPATCH）。
+  它是注解：挂「注解」文件夹下，顶层 FirstFeature 链看不到，用 `FeatureByName("装饰螺纹线N")`；
+  `GetDefinition()` 回读不了参数；体积/表面积不变；判成功只看 Feature 名 + `GetTypeName2=="CosmeticThread"` + 截图。
+  回包：`name / featureType / standard / diameterMm / endType / note`。
+- **负例/护栏**：`about` 选错面、特征与面平行/重合、重复镜像 → 都落 `MIRROR_EMPTY`（或 `SUSPECT_PLANE`），不会静默 ok。
+
+## 加试侧壁孔实机补坑（2026-12-16，仪表盒底壳 sketch_face+cut 验收）
+
+- **`save`/另存必须显式 `doc`，别信全局 ActiveDoc**：SW 单实例的活动文档可能被 GUI 当前件抢走。
+  实测另存副本时 ActiveDoc 是用户开着的「零件2」，不带 `doc` 的 `save path=副本` 把**零件2** 存成了副本（源件没存到）。
+  绕法：`save`/`close` 一律带 `doc:"源件.SLDPRT"`；另存前先 `documents` 认领、回读标题一致。与 §高频坑「批量先认领文档」同源。
+- **另存副本被 SW 占句柄时重存 `SAVE_FAILED`**：副本一旦在 SW 里开着，同路径再 `save` 报占用。
+  先 `close doc=副本 save:false force:true` 释放句柄，再对源件 `save path=副本`。（与 §另存占用 同坑，补"先 close 副本"这一手。）
+- **`build` 的步骤键是 `op` 不是 `step`**：`{"steps":[{"op":"cut",...}]}`；写 `step` 会被拒 `build.steps[0].op='' 不支持`。
+- **面上草图（sketch_face）法向朝外，`cut4` 单向只朝外切、吃不到内侧壁**：在 +X 外表面画圆做侧壁孔，
+  单向 `cut depth=2.5` 朝 +X（ outward）切不到料（体积不变）。**必须 `end:"through_all_both"` 双向贯穿**才切得到两侧壁。
+  实测 ΔV=−251.328=2×π×4²×2.5（两 Ø8 孔各穿 2.5 壁）逐位吻合。判据：面上草图做穿壁孔一律 through_all_both。
+- **并发调试会拖慢重操作（SW 单 STA 争用）**：另有窗口/COM 客户端同时在调 SW 时，冷开件、删特征重建、贯穿切除
+  会明显变慢甚至排队（本轮 open 76.6s、删特征 >120s）。不是桥故障；跑重操作时尽量别并发多个 COM 客户端，
+  慢先查 `health.op.progress_stalled` 与是否有别的会话在占 SW。
+
+## 剖面视图 section（2026-12-15 实机验收）
+
+对应 SW「视图 > 显示 > 剖面视图」面板，字段一一对得上：
+
+| 面板 | 参数 | 实测 |
+|---|---|---|
+| 剖面方法：平面 / 分区 | `zonal`（默认 false=平面） | ✅ 透传 |
+| 剖面选项：显示剖面盖 | `cap`（默认 true） | ✅ 盖是灰黑实心面 |
+| 保留顶盖颜色 / 仅限图形的剖面 | `keep_cap_color` / `graphics_only` | ✅ 透传 |
+| 剖面 1：基准面/面 | `on:"front|top|right|基准面N"` 或 `face_point_mm:[x,y,z]` | ✅ 两条都通 |
+| 剖面 1：偏移 | `offset_mm`（内部转米） | ✅ |
+| 剖面 1：旋转 X / Y | `rot_x_deg` / `rot_y_deg`（内部转弧度） | ✅ 30° 斜切实拍可见 |
+| 剖面 1：反向 | `reverse` | ✅ 见下面方向语义 |
+| 剖面 1：颜色 | `cap_color:"#RRGGBB"` 或 `[r,g,b]` | ⚠️ 透传，实际盖色未逐值核 |
+| 剖面 2 / 3 | `second` / `third`（字段同上） | ⚠️ 只透传参数，未做多面实拍 |
+
+- **它是显示状态，不是特征**：`inspect` 的体积/表面积/包围盒**一个都不变**
+  （弹垫 v12 剖完仍报 1455.4 mm³ / 1290 mm² / 27.3×27.2×8.2）。
+  判"切没切对"只有一条证据：出图。`view` / `capture` 的 SaveBMP **会带剖切**。
+- **方向语义**：`reverse=false`（默认）切掉**基准面法向所指那一侧**。
+  拿上视基准面剖 y∈[0,60] 的件，默认会把整件切光（图上一片空白，只剩原点）——
+  这不是失败，是切的方向反了，加 `reverse:true`。
+- **`on` 走基准面，`face_point_mm` 走实体平面**：后者按"点是否落在平面面上"离线判
+  （面 Identity 4001 + `|n·(P-P0)|<=0.05mm` + 面包围盒），**与当前视角无关**。
+  别用 `SelectByID2("", "FACE", x,y,z)` 选面色：那玩意按**屏幕投影**选，
+  同一个点换个视角就选到别的面（实测点在上顶面，前视下选回来的是圆柱侧面）。
+- **点选到曲面会明确报错**：`NOT_PLANAR`，提示换点或换 `on`。
+- **会把这个文档标脏**：剖完 `dirty=true`，关件会问要不要保存。纯看图不想留痕，
+  看完 `{"op":"section","args":{"remove":true}}` 再关（`removed=false` 表示本来就
+  没有剖面，不是失败）。
+- **别调 `ISectionViewData.GetFirstPlaneParameters()`**：本机调一次 SW 直接崩
+  （RPC 失败、进程消失）。要读数就截图。
+- **API 入口**：`doc.ModelViewManager` 返回的对象**没有类型信息**，按名字查成员
+  一律「找不到成员」，只能按 dispid 调：23=`CreateSectionViewData`、
+  21=`CreateSectionView`、22=`RemoveSectionView`。`ISectionViewData` 的属性也全按
+  dispid 读写（见 `sw_com.py` 的 `_SECTION_DISPID`）。
