@@ -34,7 +34,7 @@ sw-forge-param      参数 / 配置 / 方程式          5 个工具
 | `sw_forge_close` | **先保存再关，回收内存**：只关本桥动过的，`all` / `untitled` / `save` / `force` 控范围 |
 | `sw_forge_export` | STL / STEP / PDF，只写目标文件 |
 | `sw_forge_view` | 四视角看板 PNG：藏实体拍纯背景做轮廓取景，2×2 拼板带体积/包围盒标注 |
-| `sw_forge_log` | 读流水账：`view=timeline` 逐步时间线 / `view=summary` 分段汇总 |
+| `sw_forge_log` | 读流水账：`view=timeline` 逐步时间线 / `view=summary` 分段汇总；`source=bridge` 读桥层事件（BUSY/pending/子进程生死/reload） |
 | `sw_forge_log_mark` | 往流水账里插一条人工标记，不动模型 |
 | `sw_gate_census` | 只读清点：文档总数、空壳、未保存、按类型分布、本桥建的、内存、最近 op 耗时 |
 | `sw_forge_dimension` | 自动打草图尺寸（AutoDimension2 基准线法），`sketch` 指定草图，失败回落只读核对 |

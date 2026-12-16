@@ -1,5 +1,14 @@
 # 版本记录
 
+## [未发布] 2026-12-16（桥层事件落盘：`sw_forge_log source=bridge`）
+
+背景：子进程的流水账只记"op 干了什么"；桥自己对请求做的事（BUSY 拒绝、pending 回执、看门狗 stalled、reload、子进程启停与意外死亡、超时）以前只在内存 `/health`、`/jobs` 里，桥一重启就清零，事后查不了"为什么被拒/子进程为什么死"。
+
+- **`swd.py` 桥层事件流水**：落盘 `logs/bridge-events-YYYYMMDD.jsonl`（按天分文件，自动清理 30 天前；写入失败静默吞掉，不影响转发）。事件：`daemon_start/daemon_stop`、`child_spawn`、`child_ready`（带 op 数/启动耗时）、`child_exit`（pid/rc/预期原因或 `died` 意外/最后 4 行 stderr）、`job_submit`、`job_end`（ok/code/ms/失败消息）、`busy`、`pending`、`stalled`（每个 op 只记一次）、`reload` / `reload_denied`、`bad_request`、`daemon_error`。
+- **HTTP 接口**：新增 `GET /events?tail=&kind=&day=`；`GET /health` 的 `paths` 增加 `eventsDir` / `eventsFile`；`sw events` 可直接看。
+- **工具侧**：`sw_forge_log` 新增 `source=bridge`（配合 `tail` / `kind`），仍是一个工具、一个 `journal` op——`journal {"source":"bridge"}` 读桥层事件，不增加 op 总数；`source` 省略行为不变。
+- 隔离单测：写入/按 kind 过滤/`tail` 非数字与 `kind` 非字符串回落/无文件时回空带提示。
+
 ## [未发布] 2026-12-16（日志流水账可靠性加固）
 
 背景：流水账是建模复盘与优化的唯一底账，逐项修掉几处会在长期使用中咬人的隐患。

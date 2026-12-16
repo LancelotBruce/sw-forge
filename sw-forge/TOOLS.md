@@ -49,7 +49,7 @@
 | `sw_dwg_annotate` | **模型尺寸导入**（界面「模型项目」）：`InsertModelAnnotations4`，`view` 入口视图、`allViews` 默认 true、`types` 位掩码（默认 32768=仅已标记，8=全部）、`eliminateDuplicates`、`markModel` 先把模型尺寸批量标记为用于工程图。新增 `mergeSameDia`（默认 false，true=同视图同径孔合并成一条 `N×Øx`：`SetText` 改前缀 + `GetAnnotation().Select2`+`EditDelete` 删冗余，回包带 `merge:{enabled,groups:[{dia,count,text,nSource,drawingCount,modelCount,leader}],removed,added,after,verified,skipped,errors}`；`nSource`="drawing" 表示 N 取图面条数、"model" 表示图面仅 1 条时由模型同径数补回；`verified` 三态：无可合并项且无错误为 null（并置 `skipped=true`）、合并后每径恰 1 条为 true、有错误或条数不为 1 为 false）、`diaToleranceMm`（默认 0.01）。G18 实测导入 3 条；G20 实测 `3×Ø6.6`+`2×Ø10`，每径全图 1 条；G21 反例（2 孔 + 1 同径凸台、markModel=false）验证 N 不被凸台放大 |
 | `sw_dwg_section` | **剖视图**：在父视图上画剖切线并生成剖视，`parentView`、`points`（父视图模型坐标两点）、`center`（图纸坐标）、`label`（默认 A → 「剖面视图 A-A」）、`depthMm`（默认 200）、`notAligned`。G18 实测 `total` 4→5、PDF 65,907 B |
 | `sw_forge_view` | 四视角看板 PNG：藏实体拍纯背景做轮廓取景，2×2 拼板带体积/包围盒标注；回包另附拓扑/回转体自检文本（`geometry_diag.summary`，无视觉模型也能判"是否轴对称回转体"）。图内联依赖 DSH `attachments`，外部宿主（如 Antigravity 桥）通常只回本地路径；`vision_describe` 是 DSH 宿主能力，sw_forge 仓内未实现 |
-| `sw_forge_log` | 读流水账：`view=timeline` 逐步时间线（build 的草图/拉伸逐条展开）、`view=summary` 分段汇总（几步/体积/存哪/关了没/内存） |
+| `sw_forge_log` | 读流水账：`view=timeline` 逐步时间线（build 的草图/拉伸逐条展开）、`view=summary` 分段汇总（几步/体积/存哪/关了没/内存）；`source=bridge` 看桥层事件（提交/结束、BUSY 拒绝、pending、子进程启停/意外退出、stalled、reload、超时），可配 `tail`、`kind` 过滤 |
 | `sw_forge_log_mark` | 往流水账里插一条人工标记（"开始做杯子"），不动模型 |
 | `sw_gate_census` | 只读清点：文档总数、空壳清单、本桥建的、内存、最近 op 耗时 |
 | `sw_forge_dimension` | 草图尺寸：AutoDimension2 基准线法自动标基准尺寸（`created` 返回新尺寸名/值），再回读已有尺寸 + 算段长/X·Y 净间隙，可选 `expect_mm` 判定；`annotate=false` 纯只读；`sketch="草图2"` 指定标注哪张草图（留空取第一张）。**实测 120×80 矩形两个方向都出（`D1@草图1=120`、`D2@草图1=80`）**，但别默认次次两个方向都有（见 docs §5 #12） |

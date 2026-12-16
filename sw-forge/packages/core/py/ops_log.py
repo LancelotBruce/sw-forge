@@ -15,6 +15,8 @@
 两种口径差得远，硬塞进一个字段会让模型每次都得自己剥。
 """
 
+import glob
+import json
 import os
 
 import recorder
@@ -56,9 +58,62 @@ def _int_or(value, default: int) -> int:
         return default
 
 
+def _events_dir() -> str:
+    raw = str(os.environ.get("SW_BRIDGE_EVENT_DIR", "")).strip()
+    return os.path.abspath(os.path.expanduser(raw)) if raw else recorder.log_dir()
+
+
+def _bridge_events(args):
+    """桥层事件（swd daemon 写的 logs/bridge-events-*.jsonl）：提交/结束/BUSY/pending/
+    reload/看门狗/子进程启停。只读、不归录制管，所以不受 SW_FORGE_LOG=0 影响。"""
+    tail = max(0, _int_or(args.get("tail"), 40))
+    kind = args.get("kind") if isinstance(args.get("kind"), str) else ""
+    day = args.get("day") if isinstance(args.get("day"), str) else ""
+    kind, day = kind.strip(), day.strip()
+    kinds = {k.strip() for k in kind.split(",") if k.strip()}
+    folder = _events_dir()
+    if day:
+        files = [os.path.join(folder, "bridge-events-%s.jsonl" % day)]
+    else:
+        files = sorted(glob.glob(os.path.join(folder, "bridge-events-*.jsonl")))[-7:]
+    files = [f for f in files if os.path.isfile(f)]
+    total, matched, records = 0, 0, []
+    for path in files:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue          # 半行/坏行跳过，和流水账一个口径
+                    if not isinstance(rec, dict):
+                        continue
+                    total += 1
+                    if kinds and rec.get("kind") not in kinds:
+                        continue
+                    matched += 1
+                    records.append(rec)
+        except OSError:
+            continue
+    for i, r in enumerate(records, 1):
+        r["seq"] = i
+    if tail > 0:
+        records = records[-tail:]
+    notes = []
+    if not files:
+        notes.append("还没有桥层事件文件（%s）——桥守护进程需是带事件落盘的新版本" % folder)
+    return {"ok": True, "source": "bridge", "dir": folder, "files": len(files),
+            "total": total, "matched": matched, "records": records, "notes": notes}
+
+
 @op
 def journal(args):
-    """读流水账。默认给最近一个 run 的最后 40 条。"""
+    """读流水账。默认给最近一个 run 的最后 40 条；source=bridge 读桥层事件。"""
+    if str(args.get("source") or "").strip().lower() == "bridge":
+        return _bridge_events(args)
     tail = max(0, _int_or(args.get("tail"), 40))
     since = max(0, _int_or(args.get("since"), 0))
     only = str(args.get("only") or "").strip()

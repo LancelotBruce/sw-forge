@@ -15,26 +15,44 @@ export function makeLogTools({ call }) {
   return [
     defineTool({
       name: 'sw_forge_log',
-      description: '读本轮操作的流水账。',
+      description:
+        '读操作流水账。默认看本轮 run 的 op/建模步骤；source=bridge 看桥层事件（提交、BUSY 拒绝、pending 回执、子进程启停/意外退出、看门狗 stalled、reload、超时）。排查"为什么刚才那步没跑/被拒/卡住"时先看 bridge。',
       parameters: {
         type: 'object',
         properties: {
+          source: {
+            type: 'string',
+            enum: ['run', 'bridge'],
+            description: 'run（默认）=本轮 op/步骤流水账；bridge=桥守护进程自己的事件流水（重启后仍在）。',
+          },
           view: {
             type: 'string',
             enum: ['timeline', 'summary'],
-            description: 'timeline 逐步时间线（默认）；summary 分段汇总。',
+            description: '仅 source=run：timeline 逐步时间线（默认）；summary 分段汇总。',
           },
-          tail: { type: 'number', description: 'timeline 只取最后 N 条，默认 40；0 = 全给。' },
-          since: { type: 'number', description: '只看 seq 大于这个数的记录，用于"接着上次往下看"。' },
-          only: { type: 'string', description: '只看某个 op 的记录，比如 build / save / close。' },
-          run: { type: 'string', description: 'run 标识（支持子串）。省略时用最近的这个。' },
+          tail: { type: 'number', description: '只取最后 N 条，默认 40；0 = 全给。' },
+          since: { type: 'number', description: '仅 source=run：只看 seq 大于这个数的记录，用于"接着上次往下看"。' },
+          only: { type: 'string', description: '仅 source=run：只看某个 op 的记录，比如 build / save / close。' },
+          run: { type: 'string', description: '仅 source=run：run 标识（支持子串）。省略时用最近的这个。' },
+          kind: {
+            type: 'string',
+            description: '仅 source=bridge：只看某几类事件（逗号分隔）：busy,pending,job_submit,job_end,child_spawn,child_ready,child_exit,stalled,reload,reload_denied,daemon_start,daemon_error。',
+          },
         },
         additionalProperties: false,
       },
       output: textOnly,
-      timeoutMs: 30_000,
+      timeoutMs: 20_000,
       async execute(args, exec) {
         try {
+          if (args.source === 'bridge') {
+            const d = await call('journal', {
+              source: 'bridge',
+              tail: args.tail ?? 40,
+              kind: args.kind ?? '',
+            }, exec)
+            return { text: renderBridge(d) }
+          }
           const d = await call(
             'journal',
             { tail: args.tail ?? 40, since: args.since ?? 0, only: args.only ?? '', run: args.run ?? '' },
@@ -73,6 +91,63 @@ export function makeLogTools({ call }) {
       },
     }),
   ]
+}
+
+function renderBridge(d) {
+  const lines = []
+  if (!d.records?.length) {
+    lines.push(`桥层事件是空的（${d.dir || '?'}）：${(d.notes ?? []).join('；') || '没有匹配的事件'}`)
+    return lines.join('\n')
+  }
+  lines.push(
+    `桥层事件　显示 ${d.records.length}/${d.matched} 条${d.matched !== d.total ? `（全部 ${d.total} 条）` : ''}　${d.dir}`,
+  )
+  for (const r of d.records) {
+    const seq = `#${String(r.seq ?? '').padStart(3, ' ')}`
+    const time = (r.t ?? '').slice(11, 23)
+    lines.push(`${seq} ${time}  ${String(r.kind ?? '').padEnd(13, ' ')} ${bridgeDetail(r)}`)
+  }
+  return lines.join('\n')
+}
+
+function bridgeDetail(r) {
+  switch (r.kind) {
+    case 'daemon_start':
+      return `桥守护进程启动 pid=${r.daemonPid ?? '?'} 端口 ${r.port ?? '?'}　看门狗默认 ${r.noProgressSec ?? '?'}s　窗口 ${r.windowSec ?? '?'}s`
+    case 'daemon_stop':
+      return `桥守护进程退出（${r.reason ?? '?'}）`
+    case 'child_spawn':
+      return `子进程 pid=${r.childPid ?? '?'} 启动`
+    case 'child_ready':
+      return `子进程 pid=${r.childPid ?? '?'} 就绪：${r.opCount ?? '?'} 个 op，耗时 ${r.ms ?? '?'} ms`
+    case 'child_exit': {
+      const tail = (r.tail ?? []).slice(-1)[0]
+      return `子进程 pid=${r.childPid ?? '?'} 退出 rc=${r.returncode ?? '?'}（${r.expected ? `预期内：${r.reason}` : '意外死亡'}）${tail ? `　末行：${trim(tail, 120)}` : ''}`
+    }
+    case 'job_submit':
+      return `提交 job ${r.job} ${r.op}（timeout ${r.timeout ?? '?'}s${r.window != null ? `，窗口 ${r.window}s` : ''}）`
+    case 'job_end':
+      return `job ${r.job} ${r.op} 结束 ${r.ok ? 'ok' : 'FAIL'}${r.code ? ` ${r.code}` : ''}　${r.ms ?? '?'} ms${r.msg ? `　${trim(r.msg, 140)}` : ''}`
+    case 'busy':
+      return `${r.op} 被拒 BUSY：${r.activeOp}（job ${r.activeJob}）在跑，已 ${r.elapsedSec ?? '?'}s —— 正常拒绝，不是故障`
+    case 'pending':
+      return `job ${r.job} ${r.op} 窗口 ${r.windowSec ?? '?'}s 到点回 pending（已跑 ${r.elapsedSec ?? '?'}s，后台继续）`
+    case 'stalled':
+      return `看门狗：${r.op} 已 ${r.progressAgeSec ?? '?'}s 无输出（阈值 ${r.limitSec ?? '?'}s，已跑 ${r.elapsedSec ?? '?'}s）`
+    case 'reload':
+      return `reload${r.force ? '（force 强杀）' : ''}${r.op ? `：打断 ${r.op} job ${r.job}` : ''} → 新子进程 pid=${r.childPid ?? '?'} ready=${r.ready}　等待 ${r.waitedMs ?? '?'} ms　${r.opCount ?? '?'} 个 op`
+    case 'reload_denied':
+      return `reload 被拒：${r.op}（job ${r.job}）在跑 ${r.elapsedSec ?? '?'}s`
+    case 'bad_request':
+      return `${r.method ?? ''} ${r.route ?? ''} 请求不合法：${trim(r.message, 140)}`
+    case 'daemon_error':
+      return `${r.method ?? ''} ${r.route ?? ''} 处理异常：${trim(r.message, 160)}`
+    default: {
+      const { t, ts, kind, seq, ...rest } = r
+      const s = JSON.stringify(rest)
+      return s && s !== '{}' ? trim(s, 200) : ''
+    }
+  }
 }
 
 function renderTimeline(d) {

@@ -8,7 +8,7 @@
 #   sw build '{"steps":[...]}' -NoWait     窗口到点先拿 jobId，不干等（长任务用这个）
 #   sw job 1a2b3c4d            查一个 job 的状态（-JobWait 20 可以等它跑完）
 #   sw jobs                    列最近 job
-#   sw up / sw down / sw reload / sw log
+#   sw up / sw down / sw reload / sw log（子进程 stderr）/ sw events（桥层事件流水：BUSY/reload/子进程生死等）
 #
 # 环境变量（都可省）：
 #   SW_FORGE_PYTHON        指定 python.exe，跳过自动探测
@@ -27,6 +27,7 @@ param(
   [switch]$Down,
   [switch]$Reload,
   [switch]$Log,
+  [switch]$Events,
   [switch]$NoWait,
   [switch]$Force,
   [int]$Window = 0,
@@ -187,6 +188,7 @@ try {
   if ($Ops)    { Start-Bridge; Show-Json (Invoke-Bridge GET '/ops'); return }
   if ($Health) { Start-Bridge; Show-Json (Invoke-Bridge GET '/health'); return }
   if ($Log)    { Start-Bridge; Show-Json (Invoke-Bridge GET '/log?n=60'); return }
+  if ($Events) { Start-Bridge; Show-Json (Invoke-Bridge GET '/events?tail=60'); return }
   if ($Reload) { Start-Bridge; Show-Json (Invoke-Bridge POST '/reload' @{ force = [bool]$Force }); return }
 
   # 裸子命令：sw health / sw up 这类写法必须能跑。
@@ -198,6 +200,7 @@ try {
     'down'   { Stop-Bridge; return }
     'reload' { Start-Bridge; Show-Json (Invoke-Bridge POST '/reload' @{ force = [bool]$Force }); return }
     'log'    { Start-Bridge; Show-Json (Invoke-Bridge GET '/log?n=60'); return }
+    'events' { Start-Bridge; Show-Json (Invoke-Bridge GET '/events?tail=60'); return }
     'health' { Start-Bridge; Show-Json (Invoke-Bridge GET '/health'); return }
     'ops'    { Start-Bridge; Show-Json (Invoke-Bridge GET '/ops'); return }
   }

@@ -46,6 +46,7 @@ HTTP(127.0.0.1)  ──▶  swd.py（常驻，纯标准库）  ──stdin/stdou
 | `SW_FORGE_PY_DIR` | 按脚本位置推算 | `packages/core/py` 的位置 |
 | `SW_BRIDGE_PORT` | 47901，占用则往后让 9 个 | 设了它就只认这一个，绑不上直接报错 |
 | `SW_BRIDGE_LOG` | `<sw 上级>/work/logs/`，否则 `%LOCALAPPDATA%\sw-forge\logs\` | 子进程 stderr 落盘 |
+| `SW_BRIDGE_EVENT_DIR` | 与 `SW_BRIDGE_LOG` 同目录 | 桥层事件流水 `bridge-events-YYYYMMDD.jsonl`（只留 30 天） |
 | `SW_BRIDGE_TIMEOUT` | 900 | 单个 op 的总超时（秒） |
 | `SW_BRIDGE_NO_PROGRESS_SEC` | 180 | 看门狗默认阈值：多久没任何输出算「活着但没进展」（`inspect` 单独 300，见下） |
 | `SW_BRIDGE_WINDOW_SEC` | 25 | 窗口秒数：op 超过它就先回 `jobId`（命令行默认 `-Window 0` = 老的全阻塞行为） |
@@ -56,6 +57,7 @@ HTTP(127.0.0.1)  ──▶  swd.py（常驻，纯标准库）  ──stdin/stdou
 - `GET /health` → 子进程状态 + `op` 进展块 + `jobs` 活动位 + `paths` 自检段
 - `GET /ops` → 扫 `ops_*.py` 得到的 op 名单（不需要子进程）
 - `GET /log?n=60` → 子进程 stderr 尾巴
+- `GET /events?tail=40&kind=busy,reload&day=YYYYMMDD` → 桥层事件流水（提交/结束/BUSY/pending/stalled/reload/子进程启停与退出/守护进程异常）；同一份也落盘 `logs/bridge-events-YYYYMMDD.jsonl`，重启不丢。工具侧 `sw_forge_log source=bridge` 读的就是它
 - `POST /op` `{"op":"..","args":{..},"timeout":900,"window":25}` → 见下「窗口化」
 - `GET /job?jobId=&wait=秒` → 单个 job：`running|done`（`wait>0` 先等最多 N 秒，done 时带 `result`）
 - `GET /jobs` → 最近 job 列表

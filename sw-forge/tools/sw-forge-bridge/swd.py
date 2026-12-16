@@ -93,6 +93,95 @@ PY_DIR = _find_py_dir()
 LOG_FILE = _find_log_file()
 DEFAULT_TIMEOUT = float(os.environ.get("SW_BRIDGE_TIMEOUT", "900"))
 
+# ---------------------------------------------------------------- 桥层事件流水（持久化）
+# 子进程里的 recorder 记的是"op 干了什么"；这里记的是"桥自己对请求做了什么"：
+# 提交/结束/BUSY 拒绝/pending 回执、看门狗 stalled、reload、子进程启停与死活。
+# 这些以前只在内存（/health、/jobs，重启即清零），出问题时"当时到底收没收到 BUSY/
+# 子进程为什么死"永远说不清。落盘到 logs/bridge-events-YYYYMMDD.jsonl，按天分文件，
+# 只保留 EVENT_KEEP_DAYS 天。写入失败静默吞掉——记账绝不能影响转发。
+EVENTS_DIR = Path(os.environ.get("SW_BRIDGE_EVENT_DIR", "").strip() or LOG_FILE.parent)
+EVENT_KEEP_DAYS = 30
+_EVENT_LOCK = threading.Lock()
+_EVENT_LAST_DAY = [None]
+
+
+def _event_path(day=None) -> Path:
+    return EVENTS_DIR / ("bridge-events-%s.jsonl" % (day or time.strftime("%Y%m%d")))
+
+
+def _prune_events():
+    """只删自己写的 bridge-events-*.jsonl，按 mtime 超过 EVENT_KEEP_DAYS 天的。"""
+    try:
+        cutoff = time.time() - EVENT_KEEP_DAYS * 86400
+        for f in EVENTS_DIR.glob("bridge-events-*.jsonl"):
+            try:
+                if f.stat().st_mtime < cutoff:
+                    f.unlink()
+            except OSError:
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def event(kind, **fields):
+    """写一条桥层事件。线程安全；任何异常吞掉。"""
+    try:
+        now = time.time()
+        day = time.strftime("%Y%m%d", time.localtime(now))
+        rec = {"t": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)) + ".%03d" % int((now % 1) * 1000),
+               "ts": round(now, 3), "kind": kind}
+        rec.update(fields)
+        line = json.dumps(rec, ensure_ascii=False, default=str) + "\n"
+        with _EVENT_LOCK:
+            EVENTS_DIR.mkdir(parents=True, exist_ok=True)
+            if _EVENT_LAST_DAY[0] != day:
+                _EVENT_LAST_DAY[0] = day
+                _prune_events()
+            with _event_path(day).open("a", encoding="utf-8") as fh:
+                fh.write(line)
+                fh.flush()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def read_events(tail=40, kind="", day="", max_files=7):
+    """读最近几天的桥层事件。tail<=0 = 返回全部匹配；kind 逗号分隔精确匹配。"""
+    kinds = {k.strip() for k in str(kind or "").split(",") if k.strip()}
+    if day:
+        files = [_event_path(str(day).strip())]
+    else:
+        files = sorted(EVENTS_DIR.glob("bridge-events-*.jsonl"))[-max_files:]
+    total, matched, records = 0, 0, []
+    for f in files:
+        if not f.exists():
+            continue
+        try:
+            with f.open("r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    total += 1
+                    if kinds and rec.get("kind") not in kinds:
+                        continue
+                    matched += 1
+                    records.append(rec)
+        except OSError:
+            continue
+    for i, r in enumerate(records, 1):
+        r["seq"] = i
+    if tail and tail > 0:
+        records = records[-tail:]
+    return {"ok": True, "dir": str(EVENTS_DIR), "files": len(files),
+            "available": sum(1 for f in files if f.exists()),
+            "total": total, "matched": matched, "records": records}
+
 # 端口：显式 SW_BRIDGE_PORT 就只认它（失败直接报错，不去猜）；否则 47901 起往后让 10 个。
 _PORT_ENV = os.environ.get("SW_BRIDGE_PORT", "").strip()
 PORT = int(_PORT_ENV) if _PORT_ENV.isdigit() else 47901
@@ -145,6 +234,7 @@ def _no_progress_sec(op):
 STATE = {"op": None, "reqId": None, "startedAt": None,
          "lastSignalAt": None, "lastSignal": None, "signalCount": 0}
 _STATE_LOCK = threading.Lock()
+_STALL_LOGGED = {"req": None}   # 每个 op 只记一次 stalled 事件，免得 /health 轮询刷屏
 
 
 def _sig(text):
@@ -187,6 +277,14 @@ def _op_view():
     limit = _no_progress_sec(cur)
     stalled = bool(age is not None and age >= limit)
     if stalled:
+        first = False
+        with _STATE_LOCK:
+            if _STALL_LOGGED["req"] != req:
+                _STALL_LOGGED["req"] = req
+                first = True
+        if first:
+            event("stalled", op=cur, reqId=req, elapsedSec=elapsed,
+                  progressAgeSec=age, limitSec=limit)
         hint = ("已 %.0f 秒无任何输出（本 op 阈值 %.0f 秒）：先 GET /log?n=50 看最后一步，"
                 "再决定继续等还是 /reload；子进程未被杀，状态仍是 running" % (age, limit))
     else:
@@ -252,7 +350,16 @@ class Job:
             self.reply = {"ok": False, "code": "DAEMON_ERROR",
                           "message": "%s: %s" % (type(exc).__name__, exc)}
         finally:
-            self.finishedAt = time.time()
+            now = time.time()
+            self.finishedAt = now
+            reply = self.reply or {}
+            ms = int((now - (self.startedAt or self.createdAt)) * 1000)
+            fields = {"job": self.id, "op": self.op, "ok": bool(reply.get("ok")), "ms": ms}
+            if reply.get("code"):
+                fields["code"] = reply.get("code")
+            if reply.get("ok") is False and reply.get("message"):
+                fields["msg"] = str(reply.get("message"))[:240]
+            event("job_end", **fields)
             with _JOB_LOCK:            # 先撤活动位，再放闸，避免刚结束就被判"忙"
                 if _ACTIVE["id"] == self.id:
                     _ACTIVE["id"] = None
@@ -320,14 +427,18 @@ def job_submit(op, args, timeout, window=None):
         cur = _JOBS.get(_ACTIVE["id"] or "")
         if cur is not None and not cur.finishedAt:
             _COUNTS["busy"] += 1
+            cur_elapsed = round(time.time() - (cur.startedAt or cur.createdAt), 1)
+            event("busy", op=op, activeOp=cur.op, activeJob=cur.id, elapsedSec=cur_elapsed)
             # 忙是**正常状态**，不是错误：hint 必须把"别重发"写死，否则模型会把 BUSY 当失败去重试
             return {"ok": False, "code": "BUSY", "busy": True, "jobId": cur.id, "op": cur.op,
-                    "elapsedSec": round(time.time() - (cur.startedAt or cur.createdAt), 1),
+                    "elapsedSec": cur_elapsed,
                     "hint": "忙：SolidWorks 单实例，一次只跑一个 op。别重发同一条命令，"
                             "用 GET /job?jobId=%s 或 sw job %s 等它结束" % (cur.id, cur.id)}
         job = Job(op, args, timeout)
         _JOBS[job.id] = job
         _ACTIVE["id"] = job.id
+        event("job_submit", job=job.id, op=op, timeout=timeout, window=win,
+              argKeys=sorted(args)[:12])
 
     threading.Thread(target=job.run, daemon=True).start()
 
@@ -338,6 +449,8 @@ def job_submit(op, args, timeout, window=None):
         return _job_result(job)
     with _JOB_LOCK:
         _COUNTS["pending"] += 1
+    event("pending", job=job.id, op=op,
+          elapsedSec=round(time.time() - (job.startedAt or job.createdAt), 1), windowSec=win)
     return {"ok": True, "pending": True, "jobId": job.id, "op": op,
             "elapsedSec": round(time.time() - (job.startedAt or job.createdAt), 1),
             "windowSec": win,
@@ -382,6 +495,7 @@ class Child:
         self.op_count = None
         self.ready = threading.Event()
         self.lock = threading.Lock()
+        self._expected = {}        # 子进程 pid -> 主动杀它的原因（reload/timeout/...）
 
     # ---- 生命周期 ----------------------------------------------------
     def ensure(self):
@@ -411,6 +525,7 @@ class Child:
         self.started_at = time.time()
         self.op_count = None
         self.ready.clear()
+        event("child_spawn", childPid=self.proc.pid, script=str(self.script), opDirs=extra)
         # 子进程换了，旧的 lastSignalAt 就是假证据，重置从现在开始算
         with _STATE_LOCK:
             STATE["lastSignalAt"] = time.time()
@@ -436,11 +551,13 @@ class Child:
                     line = line.rstrip("\n")
                     self.stderr_tail.append(line)
                     _sig(line)          # O3：子进程还在说话 = 还在活着
-                    if "个 op" in line:
+                    if "个 op" in line and not self.ready.is_set():
                         m = re.search(r"共\s*(\d+)\s*个", line)
                         if m:
                             self.op_count = int(m.group(1))
                             self.ready.set()
+                            event("child_ready", childPid=proc.pid, opCount=self.op_count,
+                                  ms=int((time.time() - self.started_at) * 1000) if self.started_at else None)
                     fh.write(line + "\n")
                     try:
                         fh.flush()
@@ -448,14 +565,25 @@ class Child:
                         pass
         except Exception:  # noqa: BLE001
             pass
+        finally:
+            # 子进程 stderr 断了 = 子进程退了（或被杀）。主动杀的有 _expected 原因，其余算意外。
+            try:
+                rc = proc.wait(timeout=2)
+            except Exception:  # noqa: BLE001
+                rc = proc.poll()
+            reason = self._expected.pop(proc.pid, "")
+            event("child_exit", childPid=proc.pid, returncode=rc, expected=bool(reason),
+                  reason=reason or "died",
+                  tail=[x[:240] for x in list(self.stderr_tail)[-4:]])
 
-    def _kill_quiet(self):
+    def _kill_quiet(self, reason="reap"):
         p = self.proc
         self.proc = None
         if p is None:
             return
         try:
             if p.poll() is None:
+                self._expected[p.pid] = reason
                 p.kill()
                 p.wait(timeout=5)
         except Exception:  # noqa: BLE001
@@ -463,7 +591,7 @@ class Child:
 
     def reload(self, wait_sec: float = 30.0):
         with self.lock:
-            self._kill_quiet()
+            self._kill_quiet("reload")
             self.ensure()
             pid = getattr(self.proc, "pid", None)
         # 锁外等就绪：ready 由 stderr 泵在打印"共 N 个 op"时置位。
@@ -495,25 +623,25 @@ class Child:
                     self.proc.stdin.write(payload)
                     self.proc.stdin.flush()
                 except Exception as exc:  # noqa: BLE001
-                    self._kill_quiet()
+                    self._kill_quiet("write_fail")
                     return {"ok": False, "code": "CHILD_DEAD", "message": "写管道失败：%s" % exc}
 
                 deadline = time.time() + float(timeout)
                 while True:
                     remain = deadline - time.time()
                     if remain <= 0:
-                        self._kill_quiet()
+                        self._kill_quiet("timeout")
                         return {"ok": False, "code": "TIMEOUT",
                                 "message": "超过 %.0f 秒未回应，子进程已杀，下次请求自动重启" % float(timeout)}
                     try:
                         line = self.q.get(timeout=remain)
                     except queue.Empty:
-                        self._kill_quiet()
+                        self._kill_quiet("timeout")
                         return {"ok": False, "code": "TIMEOUT",
                                 "message": "超过 %.0f 秒未回应，子进程已杀，下次请求自动重启" % float(timeout)}
                     if line is None:
                         # EOF：子进程自己退了。stdout 里可能有非 JSON 的 print，宽容跳过。
-                        self._kill_quiet()
+                        self._kill_quiet("eof")
                         return {"ok": False, "code": "CHILD_DEAD",
                                 "message": "子进程退出。stderr 尾巴：%s" % " | ".join(list(self.stderr_tail)[-6:])}
                     line = line.strip()
@@ -555,6 +683,8 @@ class Child:
                 "childScript": str(self.script),
                 "opDirs": op_dirs(),
                 "logFile": str(LOG_FILE),
+                "eventsDir": str(EVENTS_DIR),
+                "eventsFile": str(_event_path()),
                 "portFile": str(PORT_FILE),
                 "python": SW_PY,
                 "pythonVersion": "%d.%d.%d" % sys.version_info[:3],
@@ -629,13 +759,16 @@ class Handler(BaseHTTPRequestHandler):
                     except ValueError:
                         pass
                 return self._send(200, {"ok": True, "data": {"lines": list(CHILD.stderr_tail)[-n:]}})
+            if path == "/events":
+                qs = _query(self.path)
+                try:
+                    n = int(qs.get("tail", "40") or 40)
+                except ValueError:
+                    n = 40
+                return self._send(200, {"ok": True, "data": read_events(
+                    tail=n, kind=qs.get("kind", ""), day=qs.get("day", ""))})
             if path in ("/job", "/jobs"):
-                qs = {}
-                if "?" in self.path:
-                    for kv in self.path.split("?", 1)[1].split("&"):
-                        if "=" in kv:
-                            k, v = kv.split("=", 1)
-                            qs[k] = v
+                qs = _query(self.path)
                 if path == "/jobs":
                     with _JOB_LOCK:
                         _prune_jobs()
@@ -661,8 +794,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "data": job_view(job), "jobId": job.id})
             return self._send(404, {"ok": False, "code": "NO_ROUTE", "message": path})
         except Exception as exc:  # noqa: BLE001
-            return self._send(500, {"ok": False, "code": "DAEMON_ERROR",
-                                    "message": "%s: %s" % (type(exc).__name__, exc)})
+            msg = "%s: %s" % (type(exc).__name__, exc)
+            event("daemon_error", method="GET", route=path, message=msg)
+            return self._send(500, {"ok": False, "code": "DAEMON_ERROR", "message": msg})
 
     def do_POST(self):
         path = self.path.split("?")[0]
@@ -670,18 +804,25 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self._body()
         except Exception as exc:  # noqa: BLE001
-            return self._send(400, {"ok": False, "code": "BAD_JSON",
-                                    "message": "请求体不是合法 JSON：%s" % exc})
+            msg = "请求体不是合法 JSON：%s" % exc
+            event("bad_request", method="POST", route=path, message=msg[:300])
+            return self._send(400, {"ok": False, "code": "BAD_JSON", "message": msg})
         try:
             if path == "/reload":
                 # reload = 杀子进程，等于把在跑的 op 一起杀掉。默认拒绝，要 kill 得显式 force。
                 act = job_active_view()
                 if act and not body.get("force"):
+                    event("reload_denied", job=act["jobId"], op=act["op"], elapsedSec=act["elapsedSec"])
                     return self._send(409, {"ok": False, "code": "JOB_RUNNING", "jobId": act["jobId"],
                                             "op": act["op"], "elapsedSec": act["elapsedSec"],
                                             "hint": "有 op 在跑，reload 会杀掉它。先 GET /job?jobId=%s 等结束，"
                                                     "确实要中断再加 {\"force\":true}" % act["jobId"]})
-                return self._send(200, {"ok": True, "data": CHILD.reload()})
+                res = CHILD.reload()
+                event("reload", force=bool(body.get("force")),
+                      job=act["jobId"] if act else None, op=act["op"] if act else None,
+                      childPid=res.get("pid"), ready=res.get("ready"),
+                      waitedMs=res.get("waitedMs"), opCount=res.get("opCount"))
+                return self._send(200, {"ok": True, "data": res})
             if path == "/op":
                 reply = job_submit(body.get("op"), body.get("args", {}),
                                    timeout=body.get("timeout") or DEFAULT_TIMEOUT,
@@ -691,8 +832,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"ok": False, "code": "NO_ROUTE", "message": path})
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
-            return self._send(500, {"ok": False, "code": "DAEMON_ERROR",
-                                    "message": "%s: %s" % (type(exc).__name__, exc)})
+            msg = "%s: %s" % (type(exc).__name__, exc)
+            event("daemon_error", method="POST", route=path, message=msg)
+            return self._send(500, {"ok": False, "code": "DAEMON_ERROR", "message": msg})
 
 
 class BridgeServer(ThreadingHTTPServer):
@@ -737,13 +879,28 @@ def main():
     except Exception:  # noqa: BLE001
         pass
     print("sw-bridge 监听 127.0.0.1:%d，脚本 %s" % (BOUND_PORT, PY_DIR / "forge_server.py"), flush=True)
+    event("daemon_start", port=BOUND_PORT, daemonPid=os.getpid(), pyDir=str(PY_DIR),
+          childScript=str(PY_DIR / "forge_server.py"), logFile=str(LOG_FILE),
+          eventsDir=str(EVENTS_DIR), noProgressSec=NO_PROGRESS_SEC, windowSec=WINDOW_SEC,
+          python=SW_PY, pythonVersion="%d.%d.%d" % sys.version_info[:3])
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
-        pass
+        event("daemon_stop", reason="keyboard_interrupt", port=BOUND_PORT)
     finally:
-        CHILD._kill_quiet()
+        CHILD._kill_quiet("shutdown")
     return 0
+
+
+def _query(raw_path):
+    """把 URL 里的 ?a=1&b=2 拆成 dict（桥不引第三方库，手拆够用）。"""
+    out = {}
+    if "?" in raw_path:
+        for kv in raw_path.split("?", 1)[1].split("&"):
+            if "=" in kv:
+                k, v = kv.split("=", 1)
+                out[k] = v
+    return out
 
 
 if __name__ == "__main__":
