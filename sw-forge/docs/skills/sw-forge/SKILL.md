@@ -7,7 +7,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ## 首选：豆包自定义连接器（MCP，2026-12-13 起）
 
-`forge_mcp.py` 把全部 **83 个 op** 包成 **8 个 MCP 工具**（serverInfo 版本 0.1.7）。客户端托管进程，不用端口、不用开机自启、不依赖 DSH 宿主。工具已注册时直接调，别再手拼 HTTP。
+`forge_mcp.py` 把全部 **84 个 op** 包成 **8 个 MCP 工具**（serverInfo 版本 0.1.7）。客户端托管进程，不用端口、不用开机自启、不依赖 DSH 宿主。工具已注册时直接调，别再手拼 HTTP。
 
 | 工具 | 干什么 |
 |---|---|
@@ -18,7 +18,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_param` | `dimension/list/set/equation/config/check` |
 | `sw_view` | 出图（视角只是候选，见下方视角坑） |
 | `sw_measure` | `props / inspect / census` |
-| `sw_op` | 兜底：任意 op 名 + 参数，83 个全覆盖 |
+| `sw_op` | 兜底：任意 op 名 + 参数，84 个全覆盖 |
 
 `sw_feat` 里 `sweep_cut` = 扫掠切除，参数照「切除-扫描」面板：`profile`（草图名）或 `profile_type=circular` + `circular_diameter_mm`，`path` 给草图或「螺旋线/涡状线N」，另可 `thin/thickness_mm`、`merge_smooth`、`start_matching/end_matching`、`guides`、`twist`；回包含 `removed_mm3`。`axis` = 建基准轴（`refs:["top","right"]` → `基准轴1`），配合 `plane` 角度模式定位任意角度的下刀面。
 
