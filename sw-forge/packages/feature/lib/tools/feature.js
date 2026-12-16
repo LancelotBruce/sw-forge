@@ -544,6 +544,140 @@ export function makeFeatureTools({ call }) {
     },
   }))
 
+  // ------------------------------------------------------------- 异型孔向导（Toolbox）
+  tools.push(defineTool({
+    name: 'sw_feat_hole_toolbox',
+    description:
+      '用 SolidWorks 自带的**异型孔向导（Toolbox 标准孔特征）**打孔 —— 出图能直接标「M6 柱形沉头孔」。' +
+      'type=counterbore 柱形沉孔（GB/T 70.1）/ countersink 锥形沉孔（90°）/ hole 普通孔（钻孔大小、螺钉间隙、螺纹底孔、暗销孔）。' +
+      'end=through 单侧贯通 / through_both 两侧贯通 / blind 盲孔（需 depth_mm）。' +
+      '**本 op 自带解析自校验**：建完立刻算切除体积，与 GB 解析值误差 >8% 就删掉特征并回落几何等效，' +
+      '所以比直接硬拼 HoleWizard5 安全。盲孔在本机向导分支是坏的（切出来恒为一个与尺寸无关的大块），' +
+      '实际会走回落、几何正确。要螺纹孔用 sw_feat_thread；只求几何孔可用 sw_feat_hole_std。单位 mm。',
+    parameters: {
+      type: 'object',
+      properties: {
+        type: {
+          type: 'string',
+          enum: ['counterbore', 'countersink', 'hole'],
+          description: 'counterbore=柱形沉孔（默认，紧固件 361 内六角圆柱头）；countersink=锥形沉孔（362）；hole=普通孔（355 钻孔大小）',
+        },
+        size: { type: 'string', description: '螺纹规格，如 M6 / M8（走 GB 表取孔径与沉孔尺寸）' },
+        fit: {
+          type: 'string',
+          enum: ['close', 'medium', 'loose'],
+          description: '配合等级，默认 medium（GB/T 5277 精/中/粗装配）',
+        },
+        fastener: {
+          type: 'number',
+          description: 'GB 紧固件索引，默认按 type 取（柱沉孔 361 / 锥沉孔 362 / 普通孔 355）；查表用 sw_feat_hole_toolbox_table',
+        },
+        end: {
+          type: 'string',
+          enum: ['through', 'through_both', 'blind'],
+          description: 'through=单侧贯通（默认）/ through_both=两侧贯通 / blind=盲孔',
+        },
+        depth_mm: { type: 'number', description: '盲孔深度，毫米（end=blind 必填）' },
+        positions: {
+          type: 'array',
+          minItems: 1,
+          items: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 3,
+            maxItems: 3,
+          },
+          description: '孔位点，模型空间 [x, y, z] mm，都在同一张面上；多点一次调用只多 1 个向导特征',
+        },
+        face_point_mm: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: '打孔面上的锚点，缺省取 positions 形心',
+        },
+        face_normal: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: '打孔面法向（多点同法向面时用来消歧，也给自校验算料厚）',
+        },
+        through_dia_mm: { type: 'number', description: '覆盖通孔径（type=hole 时回落必须给）' },
+        cb_dia_mm: { type: 'number', description: '覆盖沉孔径' },
+        cb_depth_mm: { type: 'number', description: '覆盖沉孔深' },
+        cs_angle_deg: { type: 'number', description: '锥形沉孔总锥角，默认 90' },
+        fallback: {
+          type: 'boolean',
+          description: '默认 true：校验不过自动回落几何等效；false 则直接报错',
+        },
+        force_geometry: {
+          type: 'boolean',
+          description: '默认 false：跳过向导，直接走几何等效（想避开 Toolbox 特征时用）',
+        },
+        ...docProp,
+      },
+      required: ['positions'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 240_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('hole_wizard', args, exec)
+        const v = d.verify ?? {}
+        const lines = [
+          `${d.message}`,
+          `孔型：${d.type} ${d.size}（${d.fit}，GB 索引 ${d.standard}，紧固件 ${d.fastener}=${d.fastenerName}）`,
+          `通孔径 Ø${d.throughDiaMm ?? '?'} mm${d.cbDiaMm ? `，沉孔 Ø${d.cbDiaMm} × 深 ${d.cbDepthMm} mm` : ''}`,
+        ]
+        for (const f of d.features ?? []) lines.push(`  特征：${f.name}`)
+        if (v.ok === true) {
+          lines.push(`自校验：通过（实测 ${d.volumeDeltaMm3} / 解析 ${v.expectedMm3?.toFixed?.(1) ?? v.expectedMm3} mm³，误差 ${v.errorPct ?? '—'}%）`)
+        } else if (v.ok === false) {
+          lines.push(`自校验：未通过（${v.message || v.reason || '体积不符'}）`)
+        } else {
+          lines.push('自校验：未执行')
+        }
+        for (const n of d.notes ?? []) lines.push(`注意：${n}`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
+  tools.push(defineTool({
+    name: 'sw_feat_hole_toolbox_table',
+    description: '查 GB 紧固件索引表（异型孔向导用的 fastener 号：柱沉孔 361 内六角圆柱头 / 锥沉孔 362 / 普通孔 355 钻孔大小等）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        type: {
+          type: 'string',
+          enum: ['counterbore', 'countersink', 'hole', 'pipetap'],
+          description: '只看某一类，省略则全列',
+        },
+      },
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 30_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('hole_wizard_table', args, exec)
+        const lines = [`GB（标准索引 ${d.standardIndex}）`]
+        for (const [k, list] of Object.entries(d.fasteners ?? {})) {
+          lines.push(`  ${k}（generic=${d.types?.[k]}）：`)
+          for (const f of list) lines.push(`    ${f.index} = ${f.name}`)
+        }
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
   tools.push(defineTool({
     name: 'sw_feat_hole_table',
     description: '查内置标准孔规格表（GB/T 70.1 的 M3–M12：三档通孔径 d、沉孔径 D、沉孔深 h）。',

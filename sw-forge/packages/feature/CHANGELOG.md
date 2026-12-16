@@ -9,10 +9,20 @@
 - 结果：SW 启动后进程内可见 `swtoolbox.dll` / `swbrowser.dll` / `HARDWAREU.dll`（32.0.1.0004），**界面里的异型孔向导可用，GB 库齐全**。
 - 因此 2026-12-11 判定「异型孔向导环境缺件」的前提**已不成立**——当时的结论（`GetFastenerTypes` 全 False、`HoleWizard5` 快速返回 None）应重测。
 
+### 新增（2026-12-16 下半场）：`hole_wizard` / `hole_wizard_table` op
+- **`packages/feature/py/ops_hole_wizard.py`**：封装 `FeatureManager.HoleWizard5` 异型孔向导。
+  - 工具：`sw_feat_hole_toolbox`（主）/ `sw_feat_hole_toolbox_table`（查 GB 紧固件索引），注册在 `lib/tools/feature.js`。
+  - 参数：`type=counterbore/countersink/hole`、`size=M3–M12`、`fit`、`fastener`、`end=through/through_both/blind`、`depth_mm`、`positions`、`face_point_mm`、`face_normal`、`through_dia_mm`/`cb_dia_mm`/`cb_depth_mm`/`cs_angle_deg`、`fallback`（默认 true）、`force_geometry`。
+  - **自校验**：建完立刻量切除体积，与 GB 解析值比（量级比 0.5–2.0 倍；向导用 Toolbox 自己的表，与 `hole_std` 推荐值差 ~18% 属正常），不过就回滚向导特征 + 回落几何等效；回落复用 `ops_hole_std` 的 GB 表和画圆重试。
+  - 已知坏分支直接跳过向导走几何等效：`type=hole`（HoleWizard5 返回 None）、`end=blind`（切出恒定 −22937 mm³ 量级）、`end=through_both`（恒定 −19194 mm³ 量级）。
+  - 硬约束（改前先读）：`HoleWizard5` **正好 27 参**（少一个报「参数 20 类型不匹配」）；选择集只认 `EXTSKETCHPOINT` + `Point{n}@草图名`；GB 标准索引 13；紧固件索引硬编码（柱沉孔 361、锥沉孔 362、普通孔 355），`GetFastenerTypes` 一次性可用后恒 False 不依赖。
+  - 实测（`hw_run5.py`，板 120×80×12）：M8 柱沉孔贯通 −1756.7（1.18 倍）/ 双孔 −3513.4；M6 锥沉孔贯通 −523.3（0.91 倍）；M6 普通孔回落 −410.5（0.0%）；盲孔回落（钳制沉孔深 ≤ 通孔深后待复测）；through_both 待复测。
+  - 尚未做：重启桥走工具入口实测、`hole_wizard_table` 实测、文档收口、本地 commit。
+
 ### 待办
-- `HoleWizard5`（27 参）的索引测绘：`GenericHoleType` / `StandardIndex`（GB=13）/ `FastenerTypeIndex` + 12 个 `Value`。
-  参数不对时静默返回 None，必须逐个档位实机比对体积与特征树。
-- 真接通后可考虑 op `hole_wizard`；`hole_std`（自研几何等效，N 孔只多 2 个切除特征）保留作离线兜底，两者不互相替代。
+- ~~`HoleWizard5`（27 参）的索引测绘~~ → 已完成，见上。
+- `hole_std`（自研几何等效，N 孔只多 2 个切除特征）保留作兜底，两者不互相替代。
+- 待复测：盲孔回落（`cb_h=min(cb_h,depth)` 钳制）、`through_both` 跳过向导、桥重启后的工具入口。
 
 > ⚠️ 判定 Toolbox 加载与否只看进程模块（`swtoolbox.dll` / `swbrowser.dll`）。`sw.GetAddInObject` 在模块已加载时**仍会抛 `ELEMENTNOTFOUND`**（2026-12-16 实测假阴性），不能当判据。
 

@@ -1,5 +1,24 @@
 # 版本记录
 
+## [未发布] 2026-12-16（草稿文档守卫：探针临时零件不再留垃圾）
+
+背景：写 HoleWizard5 探针时反复 `NewDocument` 建板、跑完不关，SW 里堆了 16 个「零件N」未保存文档，被用户点名。
+
+`sw_com.py` 新增（探针/调试脚本用，桥的 `new` 预算守卫不变）：
+- `with sw_com.scratch_part(sw) as doc:` —— 退出/异常自动 `close_document(discard=True)`；
+- `new_scratch_part(sw)` / `close_scratch_part(sw, doc)` / `sweep_scratch_docs(sw)`；
+- 同时在开的草稿上限默认 2（`SW_FORGE_SCRATCH_LIMIT`），超限先关最老的；
+- 账本 `%TEMP%\sw-forge-scratch\open.json`，atexit 兜底全关；进程被硬杀后下一进程调 `sweep_scratch_docs` 收尾；
+- 只认草稿入口建的文档，不碰用户自己开的件。
+
+实测（5 项全过）：with 正常退出关；with 异常退出关；连建 3 个只留 2 个；sweep 全清；子进程 `os._exit` 硬退后下一进程扫掉残留。
+
+### 升级为 SW Forge 开发工具：`dev_*` op + `sw_forge_dev_*` 工具（op 78 → 83 含 feature 包新增）
+- 新增 `packages/core/py/ops_dev.py`：`dev_new`（建草稿并登记，受草稿上限约束）、`dev_list`（账本 + 还开着的未命名文档）、`dev_close`（关指定草稿或 `all:true` 全清；不在账本里的回 `NOT_SCRATCH`，不碰用户文档）。
+- 新增 `packages/core/lib/tools/dev.js`：`sw_forge_dev_new` / `sw_forge_dev_list` / `sw_forge_dev_close`，在 `index.js` 注册并写进 systemPrompt GUIDE。
+- 草稿上限改为**按进程计**：`new_scratch_part` 只清本进程最老的草稿；`sweep_scratch_docs(sw, pid=...)`；atexit 只收本进程登记的草稿（桥的常驻进程和探针进程互不影响）。
+- 桥实测：dev_new ×3 只留 `零件68/69`（零件67 被自动关）；dev_close all 全清；dev_close `百岁山瓶.SLDPRT` 回 `NOT_SCRATCH`；dev_list 显示账本 0 条、未命名文档空。
+
 ## [0.1.8] 2026-12-15（修 `axis` 回包名字写死；op 仍 77）
 
 ### 修：`axis` 的 `name` 之前恒为 `"基准轴1"`

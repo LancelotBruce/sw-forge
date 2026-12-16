@@ -17,12 +17,15 @@
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import difflib
 import json
 import math
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -1210,6 +1213,176 @@ def close_document(sw, doc, discard: bool = True) -> dict[str, Any]:
 def open_titles(sw) -> list[str]:
     """当前打开的文档标题。判定"关掉了没有"必须回读这个，不能只看没抛异常。"""
     return [doc_title(d) for d in open_documents(sw)]
+
+
+# ---------------------------------------------------------------- 草稿文档守卫（2026-12-16）
+# 背景：写探针/调试脚本时反复 NewDocument 出「零件N」测试板，跑完不关，
+# SW 里堆了 16 个还只留一句"忘了关"。用户要求用机制堵死，不再靠记性。
+#
+# 约定：
+#   1. 探针/调试要建临时零件，一律
+#          with sw_com.scratch_part(sw) as doc: ...
+#      退出（正常/异常都算）自动 close_document(discard=True)，改动直接丢弃。
+#   2. 同时在开的草稿有上限（默认 2，SW_FORGE_SCRATCH_LIMIT 可改）：
+#      超了先把最老的关掉再建——就算忘了 with，最多也堆 2 个。
+#      注意只计入通过本入口建的草稿，不碰用户/桥建的其他文档。
+#   3. 每次新建/关闭都记到 %TEMP%\sw-forge-scratch\open.json。
+#   4. atexit 兜底：进程退出（含未捕获异常）时把仍登记在册且还开着的草稿关掉。
+#   5. 进程被硬杀（atexit 没跑到）也没事：下一次跑 scratch_part / sweep 时
+#      会读这份账，把还在的旧草稿先收掉。
+
+SCRATCH_LIMIT_DEFAULT = 2
+
+
+def _scratch_registry_path() -> str:
+    return os.path.join(tempfile.gettempdir(), "sw-forge-scratch", "open.json")
+
+
+def _scratch_load() -> list:
+    try:
+        with open(_scratch_registry_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _scratch_save(items: list) -> None:
+    p = _scratch_registry_path()
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=1)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _scratch_limit() -> int:
+    raw = os.environ.get("SW_FORGE_SCRATCH_LIMIT", "")
+    try:
+        v = int(str(raw).strip())
+        return v if v > 0 else SCRATCH_LIMIT_DEFAULT
+    except Exception:  # noqa: BLE001
+        return SCRATCH_LIMIT_DEFAULT
+
+
+def _scratch_live(sw) -> dict:
+    """还开着且尚未落盘的文档：title -> doc。已 SaveAs 的不算草稿。"""
+    out = {}
+    for d in open_documents(sw):
+        t = doc_title(d)
+        if t and not doc_path(d):
+            out[t] = d
+    return out
+
+
+def _scratch_reconcile(sw) -> list:
+    """拿现场校正账本：不在现场的/已落盘的条目划掉。返回校正后的条目。"""
+    live = _scratch_live(sw)
+    items = [it for it in _scratch_load() if it.get("title") in live]
+    _scratch_save(items)
+    return items
+
+
+def sweep_scratch_docs(sw, pid=None) -> dict:
+    """把账本里还挂着的草稿全关掉（丢改动）。硬杀后/收尾时用。
+
+    pid 给定就只收该进程登记的（atexit 兜底只清自己的，别误关别的活进程的草稿）。
+    """
+    items = _scratch_reconcile(sw)
+    if pid is not None:
+        items = [it for it in items if it.get("pid") == pid]
+    live = _scratch_live(sw)
+    closed, failed = [], []
+    for it in items:
+        title = it.get("title", "")
+        doc = live.get(title)
+        if doc is None:
+            continue
+        try:
+            res = close_document(sw, doc, discard=True)
+        except Exception as exc:  # noqa: BLE001
+            failed.append({"title": title, "error": str(exc)[:120]})
+            continue
+        if res.get("closed"):
+            closed.append(title)
+        else:
+            failed.append({"title": title, "error": res.get("error") or "未关闭"})
+    _scratch_save([it for it in _scratch_load() if it.get("title") not in closed])
+    return {"closed": closed, "failed": failed}
+
+
+def new_scratch_part(sw, kind: str = "part", template: str = ""):
+    """新建一个**草稿**零件并纳入守卫（登记 + 超限自动关最老的）。返回文档对象。
+
+    只用于探针/调试的临时测试件。写完一定要用 scratch_part() 的 with，
+    或手动 close_scratch_part(sw, doc)。
+
+    上限按**本进程**的草稿数计（桥的常驻进程和探针进程互不影响账）。
+    """
+    items = _scratch_reconcile(sw)
+    live = _scratch_live(sw)
+    mine_pid = os.getpid()
+    mine = [it for it in items if it.get("pid") == mine_pid]
+    limit = _scratch_limit()
+    # 超限：先把本进程最老的关掉（丢改动），保证同时最多 limit 个草稿
+    while len(mine) >= limit:
+        old = mine.pop(0)
+        items = [it for it in items if it is not old]
+        doc = live.get(old.get("title"))
+        if doc is not None:
+            try:
+                close_document(sw, doc, discard=True)
+            except Exception:  # noqa: BLE001
+                pass
+        live.pop(old.get("title"), None)
+    new_document(sw, kind=kind, template=template)
+    doc = active_doc(sw)
+    title = doc_title(doc)
+    items.append({"title": title, "pid": mine_pid, "ts": time.time()})
+    _scratch_save(items)
+    return doc
+
+
+def close_scratch_part(sw, doc) -> dict:
+    """关掉一个草稿（丢改动）并从账本划掉。已在跑 with 的 finally 里调用。"""
+    title = doc_title(doc)
+    res = close_document(sw, doc, discard=True)
+    gone = res.get("title") or title
+    items = [it for it in _scratch_load() if it.get("title") not in (title, gone)]
+    _scratch_save(items)
+    return res
+
+
+@contextlib.contextmanager
+def scratch_part(sw, kind: str = "part", template: str = ""):
+    """探针专用：with sw_com.scratch_part(sw) as doc: —— 退出即关，不留垃圾。"""
+    doc = new_scratch_part(sw, kind=kind, template=template)
+    try:
+        yield doc
+    finally:
+        try:
+            close_scratch_part(sw, doc)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _scratch_atexit() -> None:
+    """进程退出兜底：把本进程登记过、还开着的草稿全部关掉。"""
+    if not _scratch_load():
+        return
+    try:
+        try:
+            pythoncom.CoInitialize()
+        except Exception:  # noqa: BLE001
+            pass
+        sw = connect()
+        sweep_scratch_docs(sw, pid=os.getpid())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+atexit.register(_scratch_atexit)
 
 
 # ---------------------------------------------------------------- 进程内存

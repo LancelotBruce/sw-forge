@@ -42,6 +42,7 @@ import { makeSketchExtraTools } from './lib/tools/sketch_extra.js'
 import { makeDrawingDimTools } from './lib/tools/drawing_dim.js'
 import { makeGbTools } from './lib/tools/gb.js'
 import { makeMaterialTools } from './lib/tools/material.js'
+import { makeDevTools } from './lib/tools/dev.js'
 
 export const name = 'sw-forge'
 
@@ -66,6 +67,7 @@ const GUIDE = [
   '自定义属性：sw_doc_get_props 批量读（可穿透工程图读参考模型、可看 SW 公式求值）；sw_doc_set_props 批量写/删（逐条回执，SW- 公式自动补引号）。',
   '明细表：sw_dwg_bom 在装配体工程图视图上插 GB 明细表（默认仅零件 + 图纸锚点落标题栏上方，可 sheet 指定图纸、可顺手 autoBalloon）；sw_dwg_read_bom 按特征树读回表头与全部行（表头在底行也能正序读出，可 sheet 只读某张图纸）。',
   '图纸与局部放大：sw_dwg_sheet 列/新建/切换图纸（paper=a0–a4，新建即把图纸比例压到你要的值）；sw_dwg_detail_view 在父视图上画放大圆生成局部放大图（label 省略自动 A、B、C，跳过 I/O）。',
+  '开发草稿：sw_forge_dev_new 建临时探针件（登记进草稿账本，同时最多 2 个，超限自动关最老的）；sw_forge_dev_list 看账本；sw_forge_dev_close 关草稿（丢改动；all=true 清空）。探针测试件一律走这里，别用 sw_forge_new。',
 ].join('\n')
 
 /**
@@ -131,6 +133,7 @@ export async function apply(ctx, config) {
     ...makeDrawingDimTools({ call }),
     ...makeGbTools({ call }),
     ...makeMaterialTools({ call }),
+    ...makeDevTools({ call }),
   ]
 
   ctx.inject(['tools'], (toolCtx) => {

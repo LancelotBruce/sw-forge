@@ -205,6 +205,24 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 3. 下一次 op 请求自动重建子进程，新代码生效
 4. 子进程 stderr 落在 `D:\DSH-MODELING\work\logs\sw-bridge-stderr.log`，也可以 `GET /log?n=60`
 
+**开发期临时零件走 SW Forge 的「开发草稿」工具（`dev_*` op / `sw_forge_dev_*`），不许裸 `sw.NewDocument` / `sw_forge_new`**（2026-12-16 定，之前探针堆了 16 个「零件N」没关被用户点名）：
+
+| op | JS 工具 | 干什么 |
+|---|---|---|
+| `dev_new` | `sw_forge_dev_new` | 建草稿零件并登记进草稿账本（同时最多 2 个，超了自动关本进程最老的） |
+| `dev_list` | `sw_forge_dev_list` | 看账本：还开着哪些草稿、谁建的（pid）、有无改动；另报所有未命名文档 |
+| `dev_close` | `sw_forge_dev_close` | 关指定草稿（`doc`），或 `all:true` 清空全部；只认账本里的，拒绝关用户文档（`NOT_SCRATCH`） |
+
+- 直接写 Python 探针脚本时走同一份账本的上下文管理器：
+```python
+with sw_com.scratch_part(sw) as doc:   # 退出/异常自动 close_document(discard=True)
+    ...建板、测孔、量体积...
+```
+- 上限按**进程**计（默认 2，`SW_FORGE_SCRATCH_LIMIT` 可改）：桥的常驻进程和探针进程互不影响；
+- 每次新建/关闭记在 `%TEMP%\sw-forge-scratch\open.json`，进程退出 atexit 只收本进程登记的草稿；
+- 进程被硬杀没跑到 atexit：下一次 `dev_list` / `dev_new` / `dev_close` 或任何脚本调 `sw_com.sweep_scratch_docs(sw)` 会按账本把不在现场的条目划掉、还开着的旧草稿收掉；
+- 守卫只认 `scratch_part` / `new_scratch_part` / `dev_new` 建出来的文档，**不碰**用户自己开的件（如实测时开着的 `百岁山瓶.SLDPRT`）。
+
 新加 op 不需要动桥：往对应 `ops_*.py` 里加函数 + `@op` 即可，`/ops` 端点会扫出来。
 
 - **任意方位的草图要「先转面、再画轴对齐图形」**（2026-12-14 手轮键槽实测）。`plane` 补了角度模式：
@@ -238,6 +256,8 @@ forge 侧的三个孔入口（都挂在 `sw_feat`，走的是**几何等效**、
 | `hole` | 给定点打直圆孔 | `positions`（mm）+ `diameter_mm` + `end=through_all/blind`（盲孔给 `depth_mm`） |
 | `hole_std` | 国标沉孔：`counterbore`（GB/T 70.1 柱形）/`countersink`（GB/T 70.3，默认 90°）/`through` | `size=M3–M12`、`fit=close/medium/loose`、`positions`，可选 `through_dia_mm`/`cb_dia_mm`/`cb_depth_mm` 覆盖表值 |
 | `hole_table` | 查内置规格表，不建模 | `size` 可选 |
+| `hole_wizard` | **Toolbox 异型孔向导**（真标准孔特征，出图带孔标注），带自校验+回落 | `type=counterbore/countersink/hole`、`size=M…`、`end=through/through_both/blind`、`positions`，工具名 `sw_feat_hole_toolbox` |
+| `hole_wizard_table` | 查 GB 紧固件索引表 | `type` 可选 |
 
 ```powershell
 SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10,10,0],[40,10,0]],"face_point_mm":[25,10,0]}'
@@ -245,7 +265,9 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
 
 一次传多个 `positions` 时，通孔圆画在同一张草图贯通切除、沉孔圆画在第二张草图定深切除——**10 个孔也只多 2 个切除特征**。
 
-**异型孔向导（`HoleWizard5`）还没有对应的 op，不要用 `sw_op` 硬拼**。它有 12 个 `Value1..Value12` 加 `GenericHoleType`/`StandardIndex`/`FastenerTypeIndex` 三套索引，全部要跟 Toolbox 库对齐；参数不对时**直接返回 None、0.1 秒快速失败，没有任何报错**，看到"什么都没建"很容易误判成 SW 挂了。真要走向导，先做一次索引测绘（`sw.GetHoleStandardsData` 能读出标准表，GB 的标准索引 = 13），再谈封装。
+**异型孔向导（`HoleWizard5`）已于 2026-12-16 封装成 `hole_wizard` op（工具 `sw_feat_hole_toolbox`，伴随 `hole_wizard_table` / `sw_feat_hole_toolbox_table` 查 GB 紧固件索引）**。它自带解析自校验：建完立刻量切除体积与 GB 解析值比对（0.5–2.0 倍量级比），不过就回滚向导特征、自动回落几何等效。实测可用路径只有柱沉孔/锥沉孔的 `end=through`；普通孔（generic=2）向导返回 None、盲孔与两侧贯通走进坏分支（切出恒定大块），这三条代码里直接走几何等效不碰向导，回包 `engine=geometry-forced`。螺纹孔（type=tap）GB 索引没枚举成功，不支持，要螺纹用 `sw_feat_thread`。
+
+底层 `HoleWizard5` 的硬约束（再改这段代码前先读）：**必须正好 27 个参数**（少一个会报 `类型不匹配 (0x80020005) 参数 20`，极具误导性）；选择集类型串只能写 `EXTSKETCHPOINT` + 点名 `Point{n}@草图名`（`SKETCH`/`SKETCHPOINT` 返回 True 但不建特征）；GB 标准索引 = 13；`GetFastenerTypes` 一次性可用后恒 False，所以紧固件索引走硬编码表（柱沉孔 361、锥沉孔 362、普通孔 355）。
 
 **判定 Toolbox 加载没加载，只看进程模块**：
 
@@ -435,6 +457,21 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
   `GetDefinition()` 回读不了参数；体积/表面积不变；判成功只看 Feature 名 + `GetTypeName2=="CosmeticThread"` + 截图。
   回包：`name / featureType / standard / diameterMm / endType / note`。
 - **负例/护栏**：`about` 选错面、特征与面平行/重合、重复镜像 → 都落 `MIRROR_EMPTY`（或 `SUSPECT_PLANE`），不会静默 ok。
+
+## 加试侧壁孔实机补坑（2026-12-16，仪表盒底壳 sketch_face+cut 验收）
+
+- **`save`/另存必须显式 `doc`，别信全局 ActiveDoc**：SW 单实例的活动文档可能被 GUI 当前件抢走。
+  实测另存副本时 ActiveDoc 是用户开着的「零件2」，不带 `doc` 的 `save path=副本` 把**零件2** 存成了副本（源件没存到）。
+  绕法：`save`/`close` 一律带 `doc:"源件.SLDPRT"`；另存前先 `documents` 认领、回读标题一致。与 §高频坑「批量先认领文档」同源。
+- **另存副本被 SW 占句柄时重存 `SAVE_FAILED`**：副本一旦在 SW 里开着，同路径再 `save` 报占用。
+  先 `close doc=副本 save:false force:true` 释放句柄，再对源件 `save path=副本`。（与 §另存占用 同坑，补"先 close 副本"这一手。）
+- **`build` 的步骤键是 `op` 不是 `step`**：`{"steps":[{"op":"cut",...}]}`；写 `step` 会被拒 `build.steps[0].op='' 不支持`。
+- **面上草图（sketch_face）法向朝外，`cut4` 单向只朝外切、吃不到内侧壁**：在 +X 外表面画圆做侧壁孔，
+  单向 `cut depth=2.5` 朝 +X（ outward）切不到料（体积不变）。**必须 `end:"through_all_both"` 双向贯穿**才切得到两侧壁。
+  实测 ΔV=−251.328=2×π×4²×2.5（两 Ø8 孔各穿 2.5 壁）逐位吻合。判据：面上草图做穿壁孔一律 through_all_both。
+- **并发调试会拖慢重操作（SW 单 STA 争用）**：另有窗口/COM 客户端同时在调 SW 时，冷开件、删特征重建、贯穿切除
+  会明显变慢甚至排队（本轮 open 76.6s、删特征 >120s）。不是桥故障；跑重操作时尽量别并发多个 COM 客户端，
+  慢先查 `health.op.progress_stalled` 与是否有别的会话在占 SW。
 
 ## 剖面视图 section（2026-12-15 实机验收）
 
