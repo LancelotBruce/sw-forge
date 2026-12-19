@@ -44,6 +44,7 @@ import { makeDrawingDimTools } from './lib/tools/drawing_dim.js'
 import { makeGbTools } from './lib/tools/gb.js'
 import { makeMaterialTools } from './lib/tools/material.js'
 import { makeDevTools } from './lib/tools/dev.js'
+import { makeGeomTools } from './lib/tools/geom.js'
 
 export const name = 'sw-forge'
 
@@ -136,6 +137,7 @@ export async function apply(ctx, config) {
     ...makeGbTools({ call }),
     ...makeMaterialTools({ call }),
     ...makeDevTools({ call }),
+    ...makeGeomTools({ call }),
   ]
 
   ctx.inject(['tools'], (toolCtx) => {

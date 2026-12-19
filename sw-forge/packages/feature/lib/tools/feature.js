@@ -1003,5 +1003,164 @@ export function makeFeatureTools({ call }) {
     },
   }))
 
+  // ------------------------------------------------------------- dome
+  tools.push(defineTool({
+    name: 'sw_feat_dome',
+    description:
+      '圆顶（插入 → 特征 → 圆顶）：把一张平面鼓成球面或椭圆面。' +
+      '选面必须给 face_point_mm（+可选 face_normal）；mark=0 会静默空转（不报错、体积不变），' +
+      '本工具已按 mark=1 选，但仍要看回包的体积/特征数变化确认真的建出来了。',
+    parameters: {
+      type: 'object',
+      properties: {
+        face_point_mm: {
+          type: 'array',
+          items: { type: 'number' },
+          description: '目标面中心点 [x,y,z] mm（给面中心最稳，如顶面 [0,218,0]）。',
+        },
+        face_normal: {
+          type: 'array',
+          items: { type: 'number' },
+          description: '目标面法向 [nx,ny,nz]，可选；同方向有多张面时用来定唯一。',
+        },
+        height_mm: { type: 'number', description: '圆顶高度（mm，必须 > 0）。' },
+        reverse: { type: 'boolean', description: '反向鼓（默认 false）。' },
+        elliptic: { type: 'boolean', description: '椭圆圆顶（默认 false，标准球面）。' },
+        ...docProp,
+      },
+      required: ['height_mm'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 120_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('feat_dome', args, exec)
+        const lines = [
+          `圆顶「${d.feature ?? '?'}」（${d.featureType ?? 'Dome'}，高 ${round(d.height_mm)} mm` +
+            `${d.elliptic ? '，椭圆' : ''}${d.reverse ? '，反向' : ''}）`,
+          `体积 ${round(d.volumeBeforeMm3)} → ${round(d.volumeMm3)} mm³；` +
+            `特征 ${d.featureCountBefore} → ${d.featureCountAfter}`,
+        ]
+        if (d.message) lines.push(d.message)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
+  // ------------------------------------------------------------- sweep cut
+  tools.push(defineTool({
+    name: 'sw_feat_sweep_cut',
+    description:
+      '扫掠切除（「切除-扫描」面板）：轮廓沿路径切掉材料，路径可以是草图或螺旋线。' +
+      '轮廓 mark=1、路径 mark=4（失败自动退回旧槽位）。' +
+      '实体轮廓（SOLIDBODY）本机不可用，会抛 SWEEP_CUT_NO_SOLID_PROFILE；' +
+      '空切抛 SWEEP_CUT_EMPTY。扭转时路径草图必须过主轴，否则怎么扭都是直槽。',
+    parameters: {
+      type: 'object',
+      properties: {
+        profile: { type: 'string', description: '轮廓草图名（默认取现成草图）。' },
+        profile_type: {
+          type: 'string',
+          description: '给 "circular" 表示用圆形轮廓（省掉 profile）。',
+        },
+        circular_diameter_mm: { type: 'number', description: '圆形轮廓直径 mm（配 profile_type=circular）。' },
+        path: {
+          type: 'string',
+          description: '路径：草图名或「螺旋线/涡状线N」（名字含「螺旋线」会自动走 REFERENCECURVES）。',
+        },
+        thin: { type: 'boolean', description: '薄壁扫掠切除。' },
+        thickness_mm: { type: 'number', description: '薄壁厚度 mm。' },
+        thin_type: {
+          type: 'string',
+          description: 'one_direction / opposite / mid_plane / two_direction。',
+        },
+        merge_smooth: { type: 'boolean', description: '合并平滑面。' },
+        start_matching: { type: 'boolean', description: '起点对齐。' },
+        end_matching: { type: 'boolean', description: '终点对齐。' },
+        guides: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '引导线草图名（mark=8）。',
+        },
+        twist: { type: 'boolean', description: '沿路径扭转。' },
+        twist_angle_deg: { type: 'number', description: '扭转总角度（度）。' },
+        ...docProp,
+      },
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 180_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('feat_sweep_cut', args, exec)
+        const created = Array.isArray(d.created)
+          ? d.created.map((c) => c?.name ?? c).filter(Boolean).join('、')
+          : ''
+        const lines = [
+          `扫掠切除完成${created ? `：「${created}」` : ''}` +
+            (d.removed_mm3 !== undefined ? `，切掉 ${round(d.removed_mm3)} mm³` : ''),
+        ]
+        if (Array.isArray(d.selectionMarks) && d.selectionMarks.length) {
+          lines.push(`选择槽位：${d.selectionMarks.join(' / ')}`)
+        }
+        if (d.warning) lines.push(`⚠ ${d.warning}`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
+  // ------------------------------------------------------------- cosmetic thread
+  tools.push(defineTool({
+    name: 'sw_feat_cosmetic_thread',
+    description:
+      '装饰螺纹线（注解，不是实体）：体积/表面积都不变，只给工程图一段螺纹标注。' +
+      '要能被加工的真螺纹用 sw_feat_thread。' +
+      'edge_point_mm 给边中点模型坐标，size 写 "M12x1.75" 这种规格。',
+    parameters: {
+      type: 'object',
+      properties: {
+        edge_point_mm: {
+          type: 'array',
+          items: { type: 'number' },
+          description: '螺纹所在圆边的中点 [x,y,z] mm（必填）。',
+        },
+        size: { type: 'string', description: '规格，如 "M12x1.75"（必填）。' },
+        standard: { type: 'string', description: '标准，如 "GB"。' },
+        standard_type: { type: 'string', description: '标准类型，如 "Machined" / "Die"。' },
+        end_type: { type: 'string', description: '终止条件（through / blind 等，按 SW 枚举名给）。' },
+        depth_mm: { type: 'number', description: '盲孔螺纹深度 mm。' },
+        diameter_mm: { type: 'number', description: '自定义公称直径 mm（不给按 size 解析）。' },
+        note: { type: 'string', description: '螺纹标注文字（默认按 size 生成）。' },
+        ...docProp,
+      },
+      required: ['edge_point_mm', 'size'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 60_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('cosmetic_thread', args, exec)
+        const lines = [
+          `装饰螺纹「${d.name}」已建（${d.featureType ?? 'CosmeticThread'}）：${d.size}` +
+            (d.diameterMm !== undefined ? `，公称 Ø${round(d.diameterMm)}` : '') +
+            (d.endType ? `，${d.endType}` : '') +
+            (d.depthMm !== undefined ? `，深 ${round(d.depthMm)} mm` : ''),
+          '体积/表面积不变是正常的（注解不是几何）；判定看特征树里多了一条「装饰螺纹线」。',
+        ]
+        if (d.note) lines.push(`标注文字：${d.note}`)
+        if (d.message) lines.push(d.message)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
   return tools
 }
