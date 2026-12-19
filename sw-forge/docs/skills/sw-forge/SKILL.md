@@ -11,7 +11,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 把全部 **87 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
+`forge_mcp.py` 把全部 **89 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
 配置（换机/重建时）：命令 `D:\Python\python.exe`，参数 `D:\DSH-MODELING\repo\sw-forge\packages\core\py\forge_mcp.py`；日志 `D:\DSH-MODELING\work\logs\forge_mcp.log`。
 
 | 工具 | 干什么 |
@@ -23,7 +23,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
 | `sw_view` | `action=view`（看板/截图，带剖切）/ `section`（剖面是显示态不是特征） |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
-| `sw_op` | 兜底：任意 op 名 + 参数，87 个全覆盖 |
+| `sw_op` | 兜底：任意 op 名 + 参数，89 个全覆盖 |
 
 - 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」，别再开一个；仍报就清掉 `%TEMP%\sw_forge_mcp.lock` 里遗留的 `python forge_mcp.py` 再重启。
 - 连接器页按钮点了不刷新、红标「运行失败」是客户端怪癖：请求其实已发出；红标点「重新启动」即恢复。
@@ -68,8 +68,9 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 7. **结果判读**：回包 `{ok,data,ms}` 或 `{ok:false,code,message,ms}`；`build` 步骤级失败外层仍 `ok:true`，看 `data.ok`/`created`。出错先看 `code` 再 `message`，别原样重试（`TIMEOUT` 后先 `census` 看现状）。扫描/阵列成功但体积没变会带 `warning` 或抛错（`SWEEP_CUT_EMPTY`、`PATTERN_FAILED`、`MIRROR_EMPTY`、`NO_EDGE`）。`check` 类 op 已有自检的别关掉（如 `drawing_dimension` 的 `expect_mm`）。
 8. **改代码后**：改 `packages\core\py\*.py` → `POST http://127.0.0.1:47901/reload`（或 `sw.ps1 -Reload`）→ 下一次 op 自动重建子进程。stderr 落 `D:\DSH-MODELING\work\logs\sw-bridge-stderr.log`（`GET /log?n=60`）。桥层事件（busy/pending/stalled/reload/child_spawn/child_exit）查 `journal source=bridge`（落 `logs\bridge-events-YYYYMMDD.jsonl`）。新加 op 往 `ops_*.py` 加 `@op` 函数即可，`/ops` 自动扫出。
 9. 每轮任务开工/收尾各打一条 `journal_mark {note:"…"}`。
+10. **基准面节制（硬性）**：在已有零件的实体面上建草图优先用 `sketch_face`（给 `face_point_mm`+`face_normal`，直接建面上草图、不新增基准面）；孔位/凹槽/凸台等能落在现有平面或端面上的，一律不要在基准面上重画。只有确实需要悬空/特定角度平面时才用 `plane`，并复用已有基准面；禁止为试探、读轴向、调试观察批量建面，工作件不得残留无用基准面。
 
-## op 速查（87 个）
+## op 速查（89 个）
 
 **文档 / 视图 / 材料（ops_doc，23）**
 - `status` / `census` — 状态 / 只读清点（文档数、空壳、未保存、分布）
@@ -87,6 +88,10 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - `ref_geometry` — 参考几何显示开关（`action`:status/hide/show/set、`kinds`…）
 - `get_props` / `set_props` — 读/写自定义属性（`doc` `props`；**存盘前写**）
 - `drawing` — 出工程图（`model` `paper` `layout` `views` `scale` `save`）
+
+**纯图像参考（2，不碰 COM，依赖 Pillow）**
+- `ref_trace` — 参考图→轮廓 mm 点（`image` `crop` `mode`:threshold|bg、`threshold` `polarity` `bg_tol` `component`:largest|seed|all、`seed_px` `min_area` `connectivity` `scale` 数字/{mm_per_px}/{p1_px,p2_px,length_mm}、`origin_px` `flip_y` `offset_mm` `mirror_x` `smooth` `smooth_passes` `max_points` `out` `preview_out`）；`out` 单轮廓写 `[[x,y],...]` 可直接喂 `build`
+- `ref_overlay` — 渲染图 vs 参考图三栏叠图 + 指标（`model` `ref` `out` `report_out`；各自 `*_crop` `*_flip`:none|x|y|xy `*_rotate` `*_mode`:threshold|bg `threshold` `polarity` `bg_tol`；`fit`:stretch|contain|cover；回 `iou` `dice` `precision` `recall` `aspect_diff_pct` `scale_aniso_pct`）
 
 **工程图 / 国标（9）**
 - `drawing_title`（`name` `code` `material` `scale`）；`drawing_annotate`（`types` `view` `allViews` `mergeSameDia` `diaToleranceMm` `markModel`）
@@ -118,8 +123,8 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 ## 主题速查与坑
 
 ### 草图
-- 实体 11 种：`line` `centerline` `rectangle` `circle` `arc` `polyline` `point` + `spline`（过点/`simulate_natural_ends`，一参 CreateSpline 必炸）、`spline_eq`（y=f(x)）、`spline_eq3`（x,y,z(t)，首尾重合不算闭合轮廓，要补弦或拆两段）、`spline3`（**只配 `on:"3d"`**）。曲线母线优先样条：波纹管 4 面/9 s vs 646 段 polyline 638 面/136 s；样条会过冲，bbox 大千分之几。
-- `sketch` 已统一关推理（`AddToDB`），弧走 10 参 `CreateArc`，回归 7 角度误差 ≤0.0005%；相切同圆多段弧事后会并面。`build` 的 `sketch` 步只认 front/top/right；面（自定义基准面/实体面）上画用 `sketch_face` 或单独 `sketch {on:"基准面N"}`——非标准面已按 ModelToSketchTransform 真换算，读不到报 `SKETCH_TRANSFORM_FAILED`（`sketch_lengths` 4 段变 2 段即退化）。
+- 实体 12 种：`line` `centerline` `rectangle` `circle` `arc` `ellipse` `polyline` `point` + `spline`（过点/`simulate_natural_ends`，一参 CreateSpline 必炸）、`spline_eq`（y=f(x)）、`spline_eq3`（x,y,z(t)，首尾重合不算闭合轮廓，要补弦或拆两段）、`spline3`（**只配 `on:"3d"`**）。`ellipse` 写法：`{"type":"ellipse","center":[x,y],"major_radius":a,"minor_radius":b,"rotation_deg":θ}`，或 `center`+`major_point`+`minor_point`；SW2024 走 9 参 `CreateEllipse(中心,长轴端点,短轴端点)`（三参 `CreateEllipse2` 动态派发不存在，2026-12-19 实测通过）。曲线母线优先样条：波纹管 4 面/9 s vs 646 段 polyline 638 面/136 s；样条会过冲，bbox 大千分之几。**按参考图重建外形禁止用高密度 `polyline` 点列拟合；用 `line`/`circle`/`arc`/`spline`/`ellipse` 真实几何图元表达（直边=line，圆弧段=arc/circle，自由曲线=低控制点 spline，椭圆=ellipse）。**
+- `sketch` 已统一关推理（`AddToDB`），弧走 10 参 `CreateArc`，回归 7 角度误差 ≤0.0005%；相切同圆多段弧事后会并面。`build` 的 `sketch` 步只认 front/top/right；**已有零件的实体面上画草图一律优先 `sketch_face`（按面中心点+法向选面，直接在面上建草图，不产生新基准面；平面/端面/回转面均可用）**；仅当草图必须位于悬空自定义基准面时才用单独 `sketch {on:"基准面N"}`——非标准面已按 ModelToSketchTransform 真换算，读不到报 `SKETCH_TRANSFORM_FAILED`（`sketch_lengths` 4 段变 2 段即退化）。
 - **别在草图里转图形**（SW 在带实体件里会把旋转矩形改形 1.05°）：斜的靠 `plane` 建角度面（`{on:"top", axis:"基准轴1", angle_deg:30}`，`n` 即切向半径），再画轴对齐图形。`angle_deg=0` 会被拒（用 0.5）。
 - 草图阵列（与特征阵列两回事）：`build` 的 `sketch` 步加 `pattern`：`{"type":"linear","count_x":4,"spacing_x":20,"seeds":[2]}`（spacing 单位 mm）；圆周 `{"type":"circular","count":4,"angle":360,"center":[0,0,0]}`。阵列后段数没涨抛 `SKETCH_PATTERN_FAILED`。
 - 两个轮廓别放一张草图（`cut` 切不动，拆两张）；`FeatBox`/`Face2.GetBox` 对螺旋扫掠体虚胖，核对用 `GetTessTriangles`。

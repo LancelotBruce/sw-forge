@@ -2566,10 +2566,37 @@ def _check_degenerate(item: dict[str, Any], mode: str) -> None:
             radius = float(r) if r is not None else (float(d) / 2.0 if d is not None else None)
             if radius is None or radius <= eps:
                 fail(pts)
-    elif kind in ("line", "centerline"):
+    elif kind == "line" or kind == "centerline":
         pts = pts2("from", "to")
         if len(pts) == 2 and math.dist(pts[0], pts[1]) < eps:
             fail(pts)
+    elif kind == "ellipse":
+        if raw_center := item.get("center"):
+            c = [float(raw_center[0]), float(raw_center[1])]
+            if item.get("major_point") is not None and item.get("minor_point") is not None:
+                try:
+                    mp = [float(item["major_point"][0]), float(item["major_point"][1])]
+                    np = [float(item["minor_point"][0]), float(item["minor_point"][1])]
+                    a = math.hypot(mp[0] - c[0], mp[1] - c[1])
+                    b = math.hypot(np[0] - c[0], np[1] - c[1])
+                    cross = abs((mp[0] - c[0]) * (np[1] - c[1])
+                                - (mp[1] - c[1]) * (np[0] - c[0]))
+                    if a <= eps or b <= eps or cross <= eps:
+                        fail([c, mp, np])
+                except (TypeError, ValueError, IndexError):
+                    fail([c])
+            else:
+                a_val = item.get("major_radius", item.get("a"))
+                b_val = item.get("minor_radius", item.get("b"))
+                if a_val is None or b_val is None:
+                    fail([c])
+                try:
+                    if float(a_val) <= eps or float(b_val) <= eps:
+                        fail([c])
+                except (TypeError, ValueError):
+                    fail([c])
+        else:
+            fail([])
     elif kind == "polyline":
         raw_pts = item.get("points") or []
         pts = [[float(p[0]), float(p[1])] for p in raw_pts
@@ -2648,7 +2675,8 @@ def _project_entities(entities: list[dict[str, Any]], on: str) -> list[dict[str,
             out.append(raw)
             continue
         item = dict(raw)
-        for field in ("from", "to", "through", "corner", "opposite", "center", "point"):
+        for field in ("from", "to", "through", "corner", "opposite", "center", "point",
+                      "major_point", "minor_point"):
             if field in item and isinstance(item[field], (list, tuple)):
                 item[field] = proj(item[field], raw.get(field))
         if "points" in item:
@@ -2678,7 +2706,8 @@ def _project_entities_via_transform(entities: list[dict[str, Any]], mat16) -> li
             out.append(raw)
             continue
         item = dict(raw)
-        for field in ("from", "to", "through", "corner", "opposite", "center", "point"):
+        for field in ("from", "to", "through", "corner", "opposite", "center", "point",
+                      "major_point", "minor_point"):
             if field in item and isinstance(item[field], (list, tuple)):
                 vals = item[field]
                 if len(vals) == 2:
@@ -2847,6 +2876,45 @@ def _draw_entities_raw(sm, entities: list[dict[str, Any]]):
                 seg = sm.Create3PointArc(*a, *b, *through)
             if seg is not None:
                 segs.append(seg)
+        elif kind == "ellipse":
+            # SW2024 实测（2026-12-19，测试件 几何图元_五形_01）：
+            # CreateEllipse2 在动态派发里不存在；9 参 CreateEllipse(中心, 长轴端点, 短轴端点)
+            # 可用且返回 SketchSegment。三个点都是草图局部绝对坐标（不是向量）。
+            if raw.get("center") is None:
+                raise SwError("BAD_REQUEST：ellipse 需要 center")
+            cx_mm, cy_mm, cz_mm = _xy(raw["center"])
+            if raw.get("major_point") is not None and raw.get("minor_point") is not None:
+                mx, my, _ = _xy(raw["major_point"])
+                nx, ny, _ = _xy(raw["minor_point"])
+                ax, ay = mx - cx_mm, my - cy_mm
+                bx, by = nx - cx_mm, ny - cy_mm
+            else:
+                a_val = raw.get("major_radius", raw.get("a"))
+                b_val = raw.get("minor_radius", raw.get("b"))
+                if a_val is None or b_val is None:
+                    raise SwError(
+                        "BAD_REQUEST：ellipse 需要 major_radius+minor_radius，"
+                        "或 major_point+minor_point"
+                    )
+                a_mm, b_mm = float(a_val), float(b_val)
+                if a_mm <= 0 or b_mm <= 0:
+                    raise SwError("BAD_REQUEST：椭圆长/短半轴必须大于 0")
+                theta = math.radians(float(raw.get("rotation_deg", 0.0) or 0.0))
+                ca, sa = math.cos(theta), math.sin(theta)
+                ax, ay = a_mm * ca, a_mm * sa
+                bx, by = -b_mm * sa, b_mm * ca
+            if abs(ax) + abs(ay) <= 1e-9 or abs(bx) + abs(by) <= 1e-9:
+                raise SwError("BAD_REQUEST：椭圆长轴/短轴点与圆心重合，半轴为 0")
+            if abs(ax * by - ay * bx) <= 1e-9:
+                raise SwError("BAD_REQUEST：椭圆长轴与短轴点共线，无法确定椭圆")
+            cx, cy, cz = cx_mm * MM, cy_mm * MM, cz_mm * MM
+            seg = sm.CreateEllipse(
+                cx, cy, cz,
+                cx + ax * MM, cy + ay * MM, cz,
+                cx + bx * MM, cy + by * MM, cz,
+            )
+            if seg is not None:
+                segs.append(seg)
         elif kind == "polyline":
             points = raw.get("points") or []
             if len(points) < 2:
@@ -2953,7 +3021,7 @@ def _draw_entities_raw(sm, entities: list[dict[str, Any]]):
         else:
             raise SwError(
                 f"BAD_REQUEST：不支持的实体类型 {kind!r}"
-                "（可用 line/centerline/rectangle/circle/arc/spline/spline_eq/spline_eq3/spline3/polyline/point）"
+                "（可用 line/centerline/rectangle/circle/arc/ellipse/spline/spline_eq/spline_eq3/spline3/polyline/point）"
             )
         counts[kind] = counts.get(kind, 0) + 1
         entity_segments.append(segs)
@@ -4483,7 +4551,8 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
         projected = []
         for raw in entities or []:
             item = dict(raw)
-            for field in ("from", "to", "through", "corner", "opposite", "center", "point"):
+            for field in ("from", "to", "through", "corner", "opposite", "center", "point",
+                      "major_point", "minor_point"):
                 if field in item and isinstance(item[field], (list, tuple)):
                     vals = [float(v) for v in item[field]] + [0.0] * (3 - len(item[field]))
                     item[field] = _model_to_sketch_local(mat16, [vals[:3]])[0]

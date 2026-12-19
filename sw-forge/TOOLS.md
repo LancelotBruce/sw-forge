@@ -2,7 +2,7 @@
 
 2026-12-14 · sw-forge 五包 **73 个注册工具**（core 43 / feature 16 / surface 6 / mesh 3 / param 5）· 桥 **74 个 op**（差 1 = 封存的 `mesh_to_surface`）· 真机 SW2024 验收结论 · 28 条金样本全 PASS
 
-> **本版口径（2026-12-19 续）**：新增 2 个只走 Python 桥、未注册 JS 工具的**纯图像参考 op**——`ref_trace`（参考图阈值/背景分割 → 连通域 → Moore 描边 → 平滑抽稀 → 模型 mm 轮廓点 JSON）与 `ref_overlay`（SolidWorks 渲染图 vs 参考图 → 轮廓提取 → 包围盒对齐 → 三栏叠图 PNG + IoU/Dice/精度/比例差 JSON）。桥 op **87 → 89**；纯图像不碰 COM，依赖 Pillow（与 `shot.py` 同款，缺装报 `PIL_MISSING`）。实测：同图自比 `IoU=1.0000`；v5 vs v6 正视 `IoU=0.9372 / Dice=0.9676 / 比例差 1.33%`；HanaGiri 护手裁切 665×610 提取单轮廓 141 点、预览通过；`FILE_NOT_FOUND` / `SEED_NOT_FOREGROUND` 均按顶层 `code` 返回。
+> **本版口径（2026-12-19 续）**：新增 2 个只走 Python 桥、未注册 JS 工具的**纯图像参考 op**——`ref_trace`（参考图阈值/背景分割 → 连通域 → Moore 描边 → 平滑抽稀 → 模型 mm 轮廓点 JSON）与 `ref_overlay`（SolidWorks 渲染图 vs 参考图 → 轮廓提取 → 包围盒对齐 → 三栏叠图 PNG + IoU/Dice/精度/比例差 JSON）。桥 op **87 → 89**；纯图像不碰 COM，依赖 Pillow（与 `shot.py` 同款，缺装报 `PIL_MISSING`）。实测：同图自比 `IoU=1.0000`；v5 vs v6 正视 `IoU=0.9372 / Dice=0.9676 / 比例差 1.33%`；HanaGiri 护手裁切 665×610 提取单轮廓 141 点、预览通过；`FILE_NOT_FOUND` / `SEED_NOT_FOREGROUND` 均按顶层 `code` 返回。草图图元另新增 `ellipse`（见 core CHANGELOG，op 数不变）；按参考图重建外形时禁止用高密度 `polyline` 点列拟合，改用 `line`/`circle`/`arc`/`spline`/`ellipse` 真实几何图元。
 
 > **补注口径（2026-12-14）**：原先"只有 op、没注册 JS 工具"的 12 个入口全部补成工具——`sw_forge_capture` / `sw_forge_ref_geometry` / `sw_forge_sketch_lengths` / `sw_forge_sketch_mirror` / `sw_dwg_pick` / `sw_dwg_dimension` / `sw_dwg_dimensions` / `sw_gb_lookup` / `sw_dwg_check` / `sw_doc_material` / `sw_doc_materials`（core，11 个）+ `sw_feat_mirror`（feature）。工具 61 → **73**，core 32 → 43、feature 15 → 16。参数名与 op 对齐（`capture` 用 snake：`out_width` / `hide_refs` / `ref_kinds`；`materials` 的 `list_all` 也是 snake）。
 

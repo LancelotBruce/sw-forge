@@ -3,6 +3,10 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [0.2.2] 2026-12-19（草图新增 `ellipse` 图元，op 仍 89）
+- `sw_com.py`：`build` 草图新增 `ellipse`（`center` + `major_radius`/`minor_radius`/`rotation_deg`，或 `center` + `major_point` + `minor_point`）；SW2024 动态派发下 `CreateEllipse2` 不存在，改走 9 参 `CreateEllipse(中心, 长轴端点, 短轴端点)`（三组为草图局部绝对坐标）。同步补进投影变换字段列表与退化校验（长短轴非零且不共线）。
+- 实机验证：dev 测试件用 line / circle / arc+line / 闭合 spline / ellipse 五类图元各拉一个垫块，`inspect` 5 solids，正视 capture 五形正确；随后 v7 阐释者护手 10 个草图审计 polyline=0（仅直线/圆弧/圆/闭合样条）。
+
 ## [0.2.2] 2026-12-19（纯图像参考工具 op：ref_trace / ref_overlay）
 
 背景：阐释者 v3–v6 建模反复临时写 `gv*_raster.py` / `gv*_trace.py` 做“参考图裁切→阈值→连通域→描边→平滑→点列”，又手工拼 v4/v5/v6 看板靠肉眼比对称，工具能力没有沉淀。本次把两条链路固化为 `packages/core/py/ops_ref.py`（桥 op **87 → 89**，只走 Python 桥、未注册 JS 工具；纯图像不碰 COM，依赖 Pillow，缺装报 `PIL_MISSING`）：
