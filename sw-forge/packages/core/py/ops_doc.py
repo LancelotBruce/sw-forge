@@ -1301,9 +1301,14 @@ def capture(args):
     view=iso/front/top/right；path 输出 .png（不给就自动落到 outDir，返回里带 autoPath）。
     width/height：SW 渲染像素（默认 2400x1000）；out_width/out_height：最终画布。
     zoom_out：ZoomToFit 后固定再退几档留边；margin_rounds：量到贴边时自动补退上限。
+    zoom_features（或 zoom_feature）：特写抓拍模式，一个或多个特征名（列表或逗号分隔）。
+    切完视角后选中这些特征 → ViewZoomToSelection 拉近取景 → 清选择集消除高亮 →
+    再贴边退档/裁切；整剑图里护手只占约 530 px，特写可放大十倍以上。
+    zoom_features 模式下 zoom_out 缺省为 3（整剑模式仍缺省 2），不走贴边自动退档；
+    特写里周边零件伸出画面边缘属正常，目标特征由 ViewZoomToSelection 完整入镜。
     crop=true 按轮廓裁剪并等比居中；hide_refs=true 用全局开关临时隐藏
     基准面/草图/原点/轴并在结束后还原（比选择集+EditHide 稳，不依赖焦点）。
-    返回 clipped（退到上限仍贴边）、box、zoomRounds、notes。
+    返回 clipped（退到上限仍贴边）、box、zoomRounds、zoomMode、zoomFeatures、notes。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -1329,8 +1334,24 @@ def capture(args):
     # （三通管那张 2200x760，主体只占 (639,273)-(1167,705)）。
     out_w = _as_int(args, "out_width", width)
     out_h = _as_int(args, "out_height", height)
-    zoom_out = _as_int(args, "zoom_out", 2)
-    margin_rounds = _as_int(args, "margin_rounds", 4)
+    zoom_raw = args.get("zoom_features")
+    if zoom_raw in (None, "", []):
+        zoom_raw = args.get("zoom_feature")
+    if isinstance(zoom_raw, str):
+        zoom_features = [p.strip() for p in zoom_raw.replace("，", ",").split(",") if p.strip()]
+    elif isinstance(zoom_raw, (list, tuple)):
+        zoom_features = [str(p).strip() for p in zoom_raw if str(p).strip()]
+    else:
+        zoom_features = []
+    if zoom_features:
+        # 特写：ViewZoomToSelection 本身贴得很紧，缺省再退 3 档给出呼吸空间；
+        # 不用轮廓贴边自动退档（周边零件延伸出画面是特写的正常现象，且每轮
+        # 重新 SaveBMP 测量很慢）。
+        zoom_out = _as_int(args, "zoom_out", 3)
+        margin_rounds = _as_int(args, "margin_rounds", 0)
+    else:
+        zoom_out = _as_int(args, "zoom_out", 2)
+        margin_rounds = _as_int(args, "margin_rounds", 4)
     crop = bool(args.get("crop", True))
     hide_refs = bool(args.get("hide_refs", True))
     kinds_raw = str(args.get("ref_kinds") or "planes,sketches,origins,axes")
@@ -1347,7 +1368,13 @@ def capture(args):
         width=width, height=height, out_width=out_w, out_height=out_h,
         zoom_out=zoom_out, margin_rounds=margin_rounds, crop=crop,
         hide_refs=hide_refs, ref_kinds=ref_kinds, notes=notes,
+        zoom_features=zoom_features,
     )
+    if zoom_features:
+        try:
+            doc.ViewZoomtofit2()
+        except Exception:  # noqa: BLE001
+            pass
     data["op"] = "capture"
     data["doc"] = sw_com.doc_title(doc)
     if auto_path:

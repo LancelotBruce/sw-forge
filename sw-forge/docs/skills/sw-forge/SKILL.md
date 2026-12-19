@@ -21,7 +21,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_build` | 建模主入口：`steps[]` 只认 sketch/plane/extrude/cut/revolve/loft/sweep；extrude/cut 可带 `thin`；`atomic=true` 失败回滚 |
 | `sw_feat` | `op=fillet/chamfer/shell/mirror/pattern/helix/hole/draft/edit/project_curve/pick/split_line/sweep_cut/axis/flex`；其余特征（dome、hole_std、hole_wizard、thread、cosmetic_thread、feat_mirror 等）走 `sw_op` |
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
-| `sw_view` | `action=view`（看板/截图，带剖切）/ `section`（剖面是显示态不是特征） |
+| `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features` 特写）/ `section`（剖面是显示态不是特征） |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
 | `sw_op` | 兜底：任意 op 名 + 参数，89 个全覆盖 |
 
@@ -79,7 +79,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - `build` — 多步建模（`steps` `atomic`）；`inspect` — 质量属性/bbox/特征树/拓扑自检（`features` `diag`:auto/on/off，带 `timing`）
 - `view` — 四标准视角拼看板（`views` `path` `width` `quality` `annotate` `title` `cols`，带剖切）
 - `section` — 剖面视图（`on`/`face_point_mm` `offset_mm` `rot_x_deg` `rot_y_deg` `reverse` `cap` `graphics_only` `zonal` `clear` `remove` `second` `third`）
-- `capture` — 宽幅单视角截图（`view` `path` 可省→`autoPath`、`width` `out_width` `out_height` `hide_refs` `ref_kinds`）
+- `capture` — 宽幅单视角截图（`view` `path` 可省→`autoPath`、`width` `out_width` `out_height` `hide_refs` `ref_kinds`）；**特写抓拍**加 `zoom_features`（一个或多个特征名，列表或逗号分隔，如 `["徽章黑座"]` / `"左翼银底,右翼银底"`）：切完视角选中这些特征→`ViewZoomToSelection` 拉近→清选择集消高亮→再固定退 `zoom_out` 档留白并裁切；`zoom_features` 模式 `zoom_out` 缺省 3、不跑贴边自动退档（周边零件伸出画面边缘属正常），未命中自动退回 `ViewZoomtofit2` 并在 `notes` 报 `zoomMissing`
 - `dimension` — 草图驱动尺寸（`sketch` `annotate` `expect_mm`）
 - `plane` — 基准面（`on` `distance_mm` `axis` `angle_deg` `flip` `mid` `parallel_to` `tangent_to` `through_mm` `at_mm` `curve` `point`）
 - `axis` — 基准轴（`refs`）；`sketch_face` — 面上开草图（`face_point_mm` `face_normal` `entities` `constraints` `dimensions`）
@@ -168,6 +168,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - 剖完文档变脏：只看图就 `{"op":"section","args":{"remove":true}}` 再关。**别调 `GetFirstPlaneParameters()`**（一次即崩 SW）。
 
 ### 显示 / 截图 / 保存
+- **特写抓拍（2026-12-20 加）**：整剑图里护手全宽只占约 530 px（全剑 2.47 px/mm，徽章 Ø41 mm≈101 px、X 笔画 2.85 mm≈7 px），别拿整剑图判断毫米级细节。`capture` 传 `zoom_features` 可把局部放大到约 27 px/mm：例 `{"view":"front","zoom_features":["徽章黑座"],"width":2400,"height":2400,"path":"...png"}` 专拍徽章；拍整个护手把各部件特征名都列上（左/右横条+左右翼+徽章+蛇舌）。回包看 `zoomMode/zoomFeatures/zoomMissing/box`，出图后 SW 视角自动回到 ZoomToFit。检查用图可另拍一张降低银 emission 的版本，避免白底高光糊掉轮廓。
 - `view` 出的是看板图，用 PNG/JPG；视角名只是候选（`*Top` 可能上下颠倒、`*Isometric` 可能不自洽）→ 拿 bbox 主轴核对。`view`/`capture` 出图前清选择集、两级关参考几何（文档级改了会标脏，出图先拍完再 save）。
 - 另存到「被 SW 占用过」的文件名静默 `SAVE_FAILED`（`save` 传 `path` 前先 `close doc=副本 save:false force:true` 再存；仍不行才关件杀 SW 重开）。
 - `open` 默认可写（`readOnly:true` 才只读）。

@@ -245,6 +245,8 @@ TOOLS = [
     {
         "name": "sw_view",
         "description": "出图/剖切：action=view（默认）把当前模型渲成图（视角/尺寸/输出路径透传）；"
+                       "action=capture 单视角抓拍，args 支持 view/path/width/height/out_width/out_height/"
+                       "zoom_features（特写取景，一个或多个特征名；放大护手等局部细节）；"
                        "action=section 先给模型加一个剖面视图（任意基准面或任意实体的平面 + 偏移 + "
                        "绕面内双轴旋转），再自己调一次 view 出图看内部。"
                        "剖面是显示状态不是特征，体积/面数不会变，只有图能当证据。"
@@ -253,8 +255,8 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["view", "section"],
-                           "description": "view=截图（默认）；section=设剖面（on/face_point_mm/offset_mm/rot_x_deg/rot_y_deg/reverse/cap）"},
+                "action": {"type": "string", "enum": ["view", "capture", "section"],
+                           "description": "view=四视图看板（默认）；capture=单视角抓拍（可带 zoom_features 特写）；section=设剖面（on/face_point_mm/offset_mm/rot_x_deg/rot_y_deg/reverse/cap）"},
                 "doc": {"type": "string"},
                 "args": _OBJ,
             },
@@ -359,6 +361,8 @@ def _map_tool(name, args):
         action = str(args.get("action") or "view").strip().lower()
         if action == "section":
             return "section", _merge(common, extra)
+        if action == "capture":
+            return "capture", _merge(common, extra)
         return "view", _merge(common, extra)
     if name == "sw_measure":
         action = str(args.get("action") or "").strip().lower()

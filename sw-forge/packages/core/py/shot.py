@@ -345,6 +345,82 @@ def _save(doc, path: str, w: int, h: int):
         raise sw_com.SwError("VIEW_FAILED：SaveBMP 没写出图（%s）" % path)
 
 
+def _normalize_names(value):
+    """zoom_features 接受 list 或逗号分隔字符串；去空去重保序。"""
+    if not value:
+        return []
+    if isinstance(value, str):
+        raw = [p.strip() for p in value.replace("，", ",").split(",")]
+    elif isinstance(value, (list, tuple)):
+        raw = [str(p).strip() for p in value]
+    else:
+        raw = [str(value).strip()]
+    out = []
+    for n in raw:
+        if n and n not in out:
+            out.append(n)
+    return out
+
+
+def _select_zoom_targets(doc, names, notes):
+    """按特征名逐个加入选择集，供 ViewZoomToSelection 特写取景。
+
+    BODYFEATURE 是零件实体拉伸/旋转的首选；失败时再试 COMPONENT（装配）与
+    SKETCH（草图范围）。返回实际选中的名字列表；没选中的写进 notes。
+    """
+    hit, missing = [], []
+    callout = None
+    try:
+        callout = sw_com.empty_dispatch()
+    except Exception:  # noqa: BLE001
+        callout = None
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+    for name in names:
+        ok = False
+        for typ in ("BODYFEATURE", "SKETCH", "COMPONENT"):
+            try:
+                ok = bool(doc.Extension.SelectByID2(
+                    name, typ, 0.0, 0.0, 0.0, bool(hit), 0, callout, 0))
+            except Exception:  # noqa: BLE001
+                ok = False
+            if ok:
+                break
+        if ok:
+            hit.append(name)
+        else:
+            missing.append(name)
+    if missing:
+        notes.append("特写取景：未选中 %s（将按已选中的 %d 个特征取景）"
+                     % (",".join(missing), len(hit)))
+    return hit, missing
+
+
+def _zoom_to_selection(doc, names, view, notes):
+    """拉近到一组特征的外包框，返回 (hit, missing, zoomed)。"""
+    hit, missing = _select_zoom_targets(doc, names, notes)
+    if not hit:
+        notes.append("%s 特写取景未命中任何特征，退回 ViewZoomtofit2" % view)
+        return hit, missing, False
+    zoomed = False
+    try:
+        sw_com._value(doc, "ViewZoomToSelection")
+        time.sleep(max(ZOOM_SETTLE_SEC, 0.35))
+        zoomed = True
+    except Exception as exc:  # noqa: BLE001
+        notes.append("%s ViewZoomToSelection 失败（%s），退回 ViewZoomtofit2"
+                     % (view, type(exc).__name__))
+    finally:
+        try:
+            doc.ClearSelection2(True)
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.12)
+    return hit, missing, zoomed
+
+
 def _fill_of(box, w, h):
     if not box:
         return 0.0
@@ -437,7 +513,7 @@ def capture_single(doc, view: str, out_path: str, app=None,
                    zoom_out: int = 0, margin_rounds: int = 4,
                    crop: bool = True, hide_refs: bool = True,
                    ref_kinds=("planes", "sketches", "origins", "axes"),
-                   notes: list | None = None) -> dict:
+                   zoom_features=None, notes: list | None = None) -> dict:
     """单视角宽幅截图：切视角 → ZoomToFit → 固定退档 + 贴边自动退档 → 存图。
 
     与 ``look()`` 看板的区别：
@@ -449,7 +525,14 @@ def capture_single(doc, view: str, out_path: str, app=None,
     ``zoom_out`` 是 ZoomToFit 之后固定再退的档数（长件留边用）；``margin_rounds``
     是量到贴边时最多自动补退几档。crop=True 时按轮廓裁剪并等比放进 out 画布，
     False 时整帧转 PNG（保留 SW 背景）。
+
+    ``zoom_features``：特写抓拍模式。传一个或多个特征名（如 ["徽章黑座"] 或
+    "左翼银底,右翼银底"），切完视角后选中这些特征 → ViewZoomToSelection
+    把取景拉近到它们的外包框 → 清选择集消除高亮 → 再走贴边退档/裁切。
+    整剑图里护手只占约 530 px，用这个模式可以把护手/徽章放大 10 倍以上；
+    未命中任何特征时自动退回 ViewZoomtofit2，并在 notes 里说明。
     """
+    zoom_names = _normalize_names(zoom_features)
     notes = notes if notes is not None else []
     Image, _, _ = _pil()
 
@@ -489,13 +572,17 @@ def capture_single(doc, view: str, out_path: str, app=None,
     box = None
     clipped = False
     rounds = 0
+    zoom_hit, zoom_missing, zoomed = [], [], False
     try:
         _switch_view(doc, view, notes)
-        try:
-            sw_com._value(doc, "ViewZoomtofit2")
-            time.sleep(ZOOM_SETTLE_SEC)
-        except Exception as exc:  # noqa: BLE001
-            notes.append("%s zoomfit失败:%s" % (view, type(exc).__name__))
+        if zoom_names:
+            zoom_hit, zoom_missing, zoomed = _zoom_to_selection(doc, zoom_names, view, notes)
+        if not zoomed:
+            try:
+                sw_com._value(doc, "ViewZoomtofit2")
+                time.sleep(ZOOM_SETTLE_SEC)
+            except Exception as exc:  # noqa: BLE001
+                notes.append("%s zoomfit失败:%s" % (view, type(exc).__name__))
 
         for _ in range(max(0, int(zoom_out))):
             try:
@@ -508,7 +595,7 @@ def capture_single(doc, view: str, out_path: str, app=None,
 
         box = _measure(doc, raw, width, height, notes)
 
-        for _ in range(max(0, int(margin_rounds))):
+        for _ in range(0 if zoomed else max(0, int(margin_rounds))):
             if box is not None and not _touches_edge(box, width, height):
                 break
             try:
@@ -521,8 +608,15 @@ def capture_single(doc, view: str, out_path: str, app=None,
             box = _measure(doc, raw, width, height, notes)
 
         if box is not None and _touches_edge(box, width, height):
-            clipped = True
-            notes.append("零件仍贴边，可能被裁切；建议加大 zoom_out 或输出更宽的比例")
+            if zoomed:
+                # 特写只看局部，周边零件延伸到画面边缘是正常的；目标已由
+                # ViewZoomToSelection 完整入镜，不当作裁切失败，也不再自动退档
+                # （自动退档会把特写又拉回中景，还多花几轮 SaveBMP 时间）。
+                notes.append("特写模式：周边零件延伸到画面边缘（正常）；"
+                             "目标特征已完整入镜，如需留白可加 zoom_out")
+            else:
+                clipped = True
+                notes.append("零件仍贴边，可能被裁切；建议加大 zoom_out 或输出更宽的比例")
 
         os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
         if crop and box:
@@ -563,6 +657,9 @@ def capture_single(doc, view: str, out_path: str, app=None,
         "box": list(box) if box else None,
         "clipped": clipped,
         "zoomRounds": rounds,
+        "zoomMode": bool(zoomed),
+        "zoomFeatures": zoom_hit,
+        "zoomMissing": zoom_missing,
         "refChanged": ref_changed,
         "refToggles": old_refs,
         "bytes": os.path.getsize(out_path) if os.path.exists(out_path) else 0,
