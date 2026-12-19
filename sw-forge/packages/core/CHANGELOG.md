@@ -3,6 +3,18 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [0.2.2] 2026-12-19（纯图像参考工具 op：ref_trace / ref_overlay）
+
+背景：阐释者 v3–v6 建模反复临时写 `gv*_raster.py` / `gv*_trace.py` 做“参考图裁切→阈值→连通域→描边→平滑→点列”，又手工拼 v4/v5/v6 看板靠肉眼比对称，工具能力没有沉淀。本次把两条链路固化为 `packages/core/py/ops_ref.py`（桥 op **87 → 89**，只走 Python 桥、未注册 JS 工具；纯图像不碰 COM，依赖 Pillow，缺装报 `PIL_MISSING`）：
+
+- **`ref_trace`**：参考图 → 模型 mm 轮廓点。支持 `crop`、`mode=threshold|bg`、`threshold`/`polarity`、`bg_tol`/`bg_color`、`component=largest|seed|all`（`seed_px` 用原图像素坐标）、`min_area`、`connectivity=4|8`；`scale` 支持数字 / `{mm_per_px}` / `{p1_px,p2_px,length_mm}` 已知长度标定；`origin_px`/`flip_y`/`offset_mm`/`mirror_x` 映射到模型坐标；`smooth`/`smooth_passes`/`max_points`/`round_dp` 抽稀平滑；`out` 写可直接喂 `build` 的平面点列（单轮廓 `[[x,y],...]`，`all` 为嵌套列表），`preview_out` 写描边预览 PNG。连通域实现用 4/8 邻域栈式 BFS；边界沿用已在护手 v5 验证过的 Moore 追踪。
+- **`ref_overlay`**：SolidWorks 渲染图 vs 参考图 → 三栏对照板 PNG + 指标 JSON。两图各自支持 `crop`/`flip`/`rotate`（90 倍数）/`mode=threshold|bg`/`threshold`/`polarity`/`bg_tol`/`bg_color`/`keep=largest|all`；默认 `mode=threshold`、`polarity=dark`、`threshold=180`（SolidWorks `capture` 视图内常有浅灰渐变背景矩形，`bg` 容差模式易把它当轮廓，故暗色轮廓更稳；亮物体白底可显式切 `bg`）；`fit=stretch|contain|cover` 对齐到参考包围盒，计算 `iou`/`dice`/`precision`/`recall`/`area_ratio`/`aspect_diff_pct`/`scale_aniso_pct`，`report_out` 落 JSON，`out` 输出「参考轮廓 / 模型对齐 / 叠图（黄=重合 红=仅参考 绿=仅模型）」三栏 PNG。
+- **实机验收（桥 `/reload` 后 opCount=89；不新开 SW 文档）**：
+  - `ref_trace`：`eluc_v6_front_hi.png` 护手裁切 `[900,700,1600,1320]` + `threshold=100,dark` 最大连通域 → 92535 px / 121 点 / 预览描边正确；`component=seed` + `max_side=350` + 已知 400px=40mm 标定（`scale=0.1`）+ `mirror_x` → 61 点，`out` JSON 为 `[[x,y],...]` 可直接入 `build`；HanaGiri 护手 `ref_hanagiri_rot.png` 裁切 `[90,50,755,660]` → 单轮廓 141 点；错误路径 `FILE_NOT_FOUND`（缺图）、`BAD_REQUEST`（seed/crop 越界）、`SEED_NOT_FOREGROUND` 均返回顶层 `code`。
+  - `ref_overlay`：同图自比 `IoU=1.0000 / Dice=1.0000 / 比例差 0.00%`；v5 vs v6 全剑正视 `IoU=0.9372 / Dice=0.9676 / precision=0.9587 / recall=0.9766 / 比例差 1.33%`（暴露出 v5/v6 轮廓宽度 135 vs 137px 的 1.5% 差异，叠图三栏目视正确）；`model_flip=x` 自比 IoU 0.2866、两侧同翻回 1.0000；`fit=contain` 自比 1.0000；缺参考图返回 `FILE_NOT_FOUND`。单次耗时约 1.4 s（2400×2800 → 900 边）。
+- 坑：`ref_overlay` 默认 `bg` 容差把 SolidWorks capture 的浅灰背景矩形并进前景（实测 IoU 自比仅 0.8539）→ 默认改 `threshold/dark` 并把共用 `threshold/polarity/bg_tol` 作为两图统一缺省，自比恢复 1.0000；`ref_trace` 开 `max_side` 时 `points_px` 仍按原图坐标输出、mm 换算用 `lx/scale_ratio + crop_origin`，避免裁切+缩放后点列整体漂移。
+- 文档：`TOOLS.md` 增补纯图像参考 op 两行与 2026-12-19 口径；本条目记录验收数字。
+
 ## [0.2.2] 2026-12-17（镜像特征档 + 扫掠选择 mark + 曲面补强 + 装饰螺纹线模块化）
 
 - `feat_mirror` 新增特征镜像档：传 `feature`/`features` 时把指定特征镜像（`geom_pattern` 控制几何体阵列、`merge` 控制合并实体），未传则保持几何体镜像；`about` 支持实体平面 `{face_point_mm:[x,y,z]}`；新增过质心预检（不过质心抛 `SUSPECT_PLANE`，`force`/`centroid_tol_mm` 可放行），镜像后体积没变自动回滚并抛 `MIRROR_EMPTY`。

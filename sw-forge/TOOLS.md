@@ -2,6 +2,8 @@
 
 2026-12-14 · sw-forge 五包 **73 个注册工具**（core 43 / feature 16 / surface 6 / mesh 3 / param 5）· 桥 **74 个 op**（差 1 = 封存的 `mesh_to_surface`）· 真机 SW2024 验收结论 · 28 条金样本全 PASS
 
+> **本版口径（2026-12-19 续）**：新增 2 个只走 Python 桥、未注册 JS 工具的**纯图像参考 op**——`ref_trace`（参考图阈值/背景分割 → 连通域 → Moore 描边 → 平滑抽稀 → 模型 mm 轮廓点 JSON）与 `ref_overlay`（SolidWorks 渲染图 vs 参考图 → 轮廓提取 → 包围盒对齐 → 三栏叠图 PNG + IoU/Dice/精度/比例差 JSON）。桥 op **87 → 89**；纯图像不碰 COM，依赖 Pillow（与 `shot.py` 同款，缺装报 `PIL_MISSING`）。实测：同图自比 `IoU=1.0000`；v5 vs v6 正视 `IoU=0.9372 / Dice=0.9676 / 比例差 1.33%`；HanaGiri 护手裁切 665×610 提取单轮廓 141 点、预览通过；`FILE_NOT_FOUND` / `SEED_NOT_FOREGROUND` 均按顶层 `code` 返回。
+
 > **补注口径（2026-12-14）**：原先"只有 op、没注册 JS 工具"的 12 个入口全部补成工具——`sw_forge_capture` / `sw_forge_ref_geometry` / `sw_forge_sketch_lengths` / `sw_forge_sketch_mirror` / `sw_dwg_pick` / `sw_dwg_dimension` / `sw_dwg_dimensions` / `sw_gb_lookup` / `sw_dwg_check` / `sw_doc_material` / `sw_doc_materials`（core，11 个）+ `sw_feat_mirror`（feature）。工具 61 → **73**，core 32 → 43、feature 15 → 16。参数名与 op 对齐（`capture` 用 snake：`out_width` / `hide_refs` / `ref_kinds`；`materials` 的 `list_all` 也是 snake）。
 
 > **本版口径（2026-12-13 续，并入 v0.1.5）**：新增 `sw_feat_project_curve`（两草图求交 / 草图投到面）与 `sw_feat_split_line`（草图轮廓投到面切面）。两草图求交已实测（`曲线1`/`RefCurve`）；分割线实测箱体顶面 6→7 面、体积 160000 mm³ 不变（`分割线1`/`PLine`）。草图到面模式的几何正确性未核。
@@ -61,6 +63,13 @@
 | `sw_forge_dfm_review` | **工艺自检**：给壁厚、成型空间、悬垂角、孔径、折弯、割缝等阈值，返回 pass/warning/fail 清单。包络优先用 B-Rep 证据（文件 SHA-256 绑定，要求 `backend=solidworks_brep`、`producedThisRun=true`），未落盘时降级为参数估算。内置 4 档：`fdm-bambu-x1c` / `fdm-generic` / `sla-generic` / `cnc-3axis`。**顶层 `status` 恒为 `review_required` 或 `blocked`**，全 pass 也不给制造认证（设计如此）。G05 同款件 0.28 s |
 | `sw_forge_dfm_profiles` | 列出内置工艺档位（尺寸包络、最小壁厚、悬垂角、支持材料、阈值指纹），纯文件读取，不碰 SW |
 
+
+### 纯图像参考 op（只走 Python 桥，未注册 JS 工具）
+
+| op | 能干什么 |
+| --- | --- |
+| `ref_trace` | 参考图 → 轮廓 mm 点（可直接喂 `build` 的 `polyline`）。`crop`、`mode=threshold|bg`、`threshold`/`polarity`、`bg_tol`/`bg_color`、`component=largest|seed|all`（`seed_px`）、`min_area`、`connectivity`、`scale`（数字 / `{mm_per_px}` / `{p1_px,p2_px,length_mm}` 标定）、`origin_px`、`flip_y`、`offset_mm`、`mirror_x`、`smooth`/`smooth_passes`、`max_points`；`out` 写单轮廓平面点列（`all` 为嵌套列表），`preview_out` 写描边预览 PNG |
+| `ref_overlay` | 渲染图 vs 参考图叠图：各自支持 `crop`/`flip`/`rotate`/`mode`/`threshold`/`polarity`/`bg_tol`、`keep=largest|all`；`fit=stretch|contain|cover` 对齐；输出三栏 PNG（参考轮廓 / 模型对齐 / 黄重合·红仅参考·绿仅模型）与 `iou`/`dice`/`precision`/`recall`/`aspect_diff_pct`/`scale_aniso_pct`；`report_out` 落 JSON |
 
 ### surface — `sw-forge-surface`（6 个，全过）
 

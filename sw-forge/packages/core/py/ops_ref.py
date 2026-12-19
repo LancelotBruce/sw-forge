@@ -1,0 +1,839 @@
+# -*- coding: utf-8 -*-
+"""
+纯图像参考工具（不碰 SolidWorks，不调用 COM）：
+
+  ref_trace    参考图 → 阈值/背景分割 → 连通域 → Moore 边界追踪 → 平滑/抽稀 → 模型 mm 轮廓点
+  ref_overlay  渲染图 vs 参考图 → 轮廓提取 → 包围盒对齐 → 叠图 PNG + IoU/Dice/精度/比例差
+
+依赖：Pillow（与 shot.py 相同，缺失时报 PIL_MISSING）。
+为什么单独一个文件：与 ops_gb.py 一样是离线可跑的纯计算 op，不拖 SW 连接；
+实测路径见 packages/core/CHANGELOG.md 的 2026-12-19 条目。
+"""
+
+import os
+import sys
+
+OPS = {}
+
+
+def op(func):
+    """注册装饰器（与 ops_gb / ops_doc 同款）。"""
+    OPS[func.__name__] = func
+    return func
+
+
+def _fail(code, message):
+    """抛 SwError（run_op 会拆成顶层 code/message）；离线导入 sw_com 失败时退化为带前缀异常。"""
+    text = "%s：%s" % (code, message)
+    try:
+        from sw_com import SwError
+        raise SwError(text)
+    except ImportError:
+        raise RuntimeError(text)
+
+
+def _pil():
+    try:
+        from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
+        return Image, ImageChops, ImageDraw, ImageFont, ImageOps
+    except Exception as exc:  # noqa: BLE001
+        _fail("PIL_MISSING",
+              "参考图工具需要 Pillow，这台机器的 Python 还没装（%s）。"
+              "装一下：<python.exe> -m pip install pillow" % type(exc).__name__)
+
+
+def _as_path(value, key, must_exist=True):
+    raw = str(value or "").strip()
+    if not raw:
+        _fail("BAD_REQUEST", "缺少参数 %s（图片路径）" % key)
+    path = os.path.abspath(os.path.expanduser(raw))
+    if must_exist and not os.path.isfile(path):
+        _fail("FILE_NOT_FOUND", "%s 不存在：%s" % (key, path))
+    parent = os.path.dirname(path)
+    if not must_exist and parent and not os.path.isdir(parent):
+        try:
+            os.makedirs(parent, exist_ok=True)
+        except Exception as exc:  # noqa: BLE001
+            _fail("OUT_DIR_FAILED", "无法创建输出目录 %s：%s" % (parent, exc))
+    return path
+
+
+def _num(value, default, name):
+    if value in (None, ""):
+        return float(default)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        _fail("BAD_REQUEST", "%s 必须是数字，收到 %r" % (name, value))
+
+
+def _int(value, default, name):
+    return int(round(_num(value, default, name)))
+
+
+def _pair(value, default, name):
+    if value in (None, ""):
+        return list(default)
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        _fail("BAD_REQUEST", "%s 必须是两个数字的数组，如 [x, y]" % name)
+    return [_num(value[0], 0, name + "[0]"), _num(value[1], 0, name + "[1]")]
+
+
+def _crop_box(value):
+    if value in (None, ""):
+        return None
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        _fail("BAD_REQUEST", "crop 必须是 [x0,y0,x1,y1] 四个像素坐标")
+    x0, y0, x1, y1 = [int(round(_num(v, 0, "crop"))) for v in value]
+    if x1 <= x0 or y1 <= y0:
+        _fail("BAD_REQUEST", "crop 必须满足 x1>x0 且 y1>y0，收到 %r" % (list(value),))
+    return [x0, y0, x1, y1]
+
+
+def _flip_name(value):
+    name = str(value or "none").strip().lower()
+    if name in ("", "none", "no", "false", "0"):
+        return ""
+    if name in ("x", "horizontal", "mirror", "h"):
+        return "x"
+    if name in ("y", "vertical", "flip", "v"):
+        return "y"
+    if name in ("xy", "yx", "both"):
+        return "xy"
+    _fail("BAD_REQUEST", "flip 只能是 none/x/y/xy，收到 %r" % (value,))
+
+
+def _load_rgb(path, crop=None, rotate_deg=0, flip="none"):
+    """裁切（原图像素坐标）→ 逆时针旋转（90 的倍数）→ 翻转，返回 RGB 图和裁切框。"""
+    Image, _, _, _, ImageOps = _pil()
+    try:
+        im = Image.open(path)
+        im.load()
+        im = im.convert("RGB")
+    except Exception as exc:  # noqa: BLE001
+        _fail("IMAGE_READ_FAILED", "图片打不开：%s（%s）" % (path, exc))
+    source_size = list(im.size)
+    x0 = y0 = 0
+    if crop:
+        cx0, cy0, cx1, cy1 = crop
+        if cx0 < 0 or cy0 < 0 or cx1 > im.width or cy1 > im.height:
+            _fail("BAD_REQUEST",
+                  "crop %r 超出原图尺寸 %dx%d" % (crop, im.width, im.height))
+        im = im.crop((cx0, cy0, cx1, cy1))
+        x0, y0 = cx0, cy0
+    try:
+        angle = int(round(float(rotate_deg or 0))) % 360
+    except (TypeError, ValueError):
+        _fail("BAD_REQUEST", "rotate_deg 必须是数字")
+    if angle % 90 != 0:
+        _fail("BAD_REQUEST", "rotate_deg 只支持 90 的倍数（当前 %r）" % (rotate_deg,))
+    if angle:
+        im = im.rotate(angle, expand=True)
+    f = _flip_name(flip)
+    if f == "x":
+        im = ImageOps.mirror(im)
+    elif f == "y":
+        im = ImageOps.flip(im)
+    elif f == "xy":
+        im = ImageOps.flip(ImageOps.mirror(im))
+    return im, source_size, [x0, y0]
+
+
+def _fit_down(im, max_side):
+    Image, _, _, _, _ = _pil()
+    if not max_side or max_side <= 0:
+        return im
+    longest = max(im.size)
+    if longest <= max_side:
+        return im
+    ratio = float(max_side) / float(longest)
+    new_size = (max(1, int(round(im.width * ratio))),
+                max(1, int(round(im.height * ratio))))
+    return im.resize(new_size, Image.Resampling.LANCZOS)
+
+
+def _bg_foreground(im, tol=14, bg_color=None):
+    """与背景色差异 > tol 的像素当轮廓；背景默认取四角+四边中点的逐通道中位数。"""
+    Image, ImageChops, _, _, _ = _pil()
+    if bg_color:
+        bg = tuple(int(round(_num(v, 0, "bg_color"))) for v in bg_color[:3])
+    else:
+        w, h = im.size
+        pts = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1),
+               (w // 2, 0), (w // 2, h - 1), (0, h // 2), (w - 1, h // 2)]
+        vals = [im.getpixel(p) for p in pts]
+        bg = tuple(sorted(v[c] for v in vals)[len(vals) // 2] for c in range(3))
+    diff = ImageChops.difference(im, Image.new("RGB", im.size, bg))
+    r, g, b = diff.split()
+    md = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    return md.point(lambda v: 255 if v > tol else 0)
+
+
+def _threshold_mask(im, threshold, polarity):
+    Image, _, _, _, _ = _pil()
+    gray = im.convert("L")
+    thr = max(0, min(255, int(round(threshold))))
+    if str(polarity or "bright").strip().lower() in ("dark", "low", "black"):
+        return gray.point(lambda v: 255 if v <= thr else 0)
+    if str(polarity or "bright").strip().lower() not in ("bright", "light", "high", "white"):
+        _fail("BAD_REQUEST", "polarity 只能是 bright 或 dark，收到 %r" % (polarity,))
+    return gray.point(lambda v: 255 if v >= thr else 0)
+
+
+def _build_mask(im, mode="threshold", threshold=180, polarity="bright",
+                bg_tol=14, bg_color=None):
+    m = str(mode or "threshold").strip().lower()
+    if m in ("bg", "background", "bg_flood"):
+        return _bg_foreground(im, _num(bg_tol, 14, "bg_tol"), bg_color)
+    if m in ("threshold", "thr", "lum"):
+        return _threshold_mask(im, _num(threshold, 180, "threshold"), polarity)
+    _fail("BAD_REQUEST", "mode 只能是 threshold 或 bg，收到 %r" % (mode,))
+
+
+def _components(mask, min_area=1, connectivity=4):
+    """4/8 连通域标记。返回 [{area,bbox:[x0,y0,x1,y1],pixels:[idx...]}]（含于 bbox，x1/y1 开区间）。"""
+    w, h = mask.size
+    data = mask.tobytes()
+    total = w * h
+    seen = bytearray(total)
+    comps = []
+    conn8 = int(connectivity) == 8
+    for start in range(total):
+        if not data[start] or seen[start]:
+            continue
+        seen[start] = 1
+        stack = [start]
+        pixels = []
+        minx, miny, maxx, maxy = w, h, -1, -1
+        while stack:
+            j = stack.pop()
+            pixels.append(j)
+            x = j % w
+            y = j // w
+            if x < minx:
+                minx = x
+            if x > maxx:
+                maxx = x
+            if y < miny:
+                miny = y
+            if y > maxy:
+                maxy = y
+            if x > 0:
+                k = j - 1
+                if data[k] and not seen[k]:
+                    seen[k] = 1
+                    stack.append(k)
+            if x + 1 < w:
+                k = j + 1
+                if data[k] and not seen[k]:
+                    seen[k] = 1
+                    stack.append(k)
+            if y > 0:
+                k = j - w
+                if data[k] and not seen[k]:
+                    seen[k] = 1
+                    stack.append(k)
+            if y + 1 < h:
+                k = j + w
+                if data[k] and not seen[k]:
+                    seen[k] = 1
+                    stack.append(k)
+            if conn8:
+                if x > 0 and y > 0:
+                    k = j - w - 1
+                    if data[k] and not seen[k]:
+                        seen[k] = 1
+                        stack.append(k)
+                if x + 1 < w and y > 0:
+                    k = j - w + 1
+                    if data[k] and not seen[k]:
+                        seen[k] = 1
+                        stack.append(k)
+                if x > 0 and y + 1 < h:
+                    k = j + w - 1
+                    if data[k] and not seen[k]:
+                        seen[k] = 1
+                        stack.append(k)
+                if x + 1 < w and y + 1 < h:
+                    k = j + w + 1
+                    if data[k] and not seen[k]:
+                        seen[k] = 1
+                        stack.append(k)
+        if len(pixels) >= min_area:
+            comps.append({
+                "area": len(pixels),
+                "bbox": [minx, miny, maxx + 1, maxy + 1],
+                "pixels": pixels,
+            })
+    comps.sort(key=lambda c: (-c["area"], c["bbox"][1], c["bbox"][0]))
+    return comps
+
+
+def _select_components(mask, keep="largest", seed_px=None, min_area=32, connectivity=4,
+                       seed_label=None):
+    w, h = mask.size
+    comps = _components(mask, min_area, connectivity)
+    if not comps:
+        _fail("NO_FOREGROUND", "没有找到面积 ≥ %d 的前景连通域；检查阈值/极性/背景容忍度"
+              % int(min_area))
+    keep = str(keep or "largest").strip().lower()
+    if keep in ("all", "*"):
+        return comps
+    if keep in ("seed", "point"):
+        if seed_px is None:
+            _fail("BAD_REQUEST", "component=seed 时必须给 seed_px:[x,y]")
+        sx = int(round(_num(seed_px[0], 0, "seed_px[0]")))
+        sy = int(round(_num(seed_px[1], 0, "seed_px[1]")))
+        if sx < 0 or sy < 0 or sx >= w or sy >= h:
+            _fail("BAD_REQUEST", "seed_px %r 超出工作图尺寸 %dx%d" % (seed_px, w, h))
+        idx = sy * w + sx
+        for comp in comps:
+            if idx in comp["pixels"]:
+                return [comp]
+        label = list(seed_label) if seed_label is not None else [sx, sy]
+        _fail("SEED_NOT_FOREGROUND",
+              "seed_px %r 不在任何前景连通域里（工作图坐标 [%d,%d]；检查阈值/缩放）"
+              % (label, sx, sy))
+    return [comps[0]]
+
+
+def _comp_mask(comp, size):
+    Image, _, _, _, _ = _pil()
+    buf = bytearray(size[0] * size[1])
+    for idx in comp["pixels"]:
+        buf[idx] = 255
+    return Image.frombytes("L", size, bytes(buf))
+
+
+def _moore_boundary(mask):
+    """Moore 邻域边界追踪，返回像素坐标 [(x,y),...]（闭合，不含重复起点）。"""
+    w, h = mask.size
+    bbox = mask.getbbox()
+    if not bbox:
+        _fail("NO_FOREGROUND", "掩膜为空，无法描边")
+    x0, y0, x1, y1 = bbox
+    data = mask.tobytes()
+    start = None
+    for yy in range(y0, y1):
+        row = data[yy * w + x0: yy * w + x1]
+        pos = row.find(255)
+        if pos >= 0:
+            start = (x0 + pos, yy)
+            break
+    if start is None:
+        _fail("NO_FOREGROUND", "掩膜为空，无法描边")
+    dirs = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)]
+    cur = start
+    back = (start[0] - 1, start[1])
+    boundary = [cur]
+    steps = 0
+    limit = 4 * w * h + 16
+    while True:
+        br = back[0] - cur[0]
+        bc = back[1] - cur[1]
+        try:
+            idx = dirs.index((br, bc))
+        except ValueError:
+            idx = 6  # 默认从西侧回看
+        found = None
+        for k in range(1, 9):
+            dx, dy = dirs[(idx + k) % 8]
+            nx, ny = cur[0] + dx, cur[1] + dy
+            if 0 <= nx < w and 0 <= ny < h and data[ny * w + nx]:
+                prev = dirs[(idx + k - 1) % 8]
+                back = (cur[0] + prev[0], cur[1] + prev[1])
+                found = (nx, ny)
+                break
+        if found is None:
+            break
+        cur = found
+        steps += 1
+        if cur == start:
+            break
+        boundary.append(cur)
+        if steps > limit:
+            _fail("TRACE_TOO_LONG", "边界追踪超过 %d 步仍未闭合" % limit)
+    if len(boundary) < 3:
+        _fail("DEGENERATE_CONTOUR", "边界点数 %d < 3，无法成面" % len(boundary))
+    return boundary
+
+
+def _smooth_circular(pts, window=7, passes=3):
+    if window < 3 or passes <= 0:
+        return pts
+    if window % 2 == 0:
+        window += 1
+    half = window // 2
+    current = list(pts)
+    for _ in range(passes):
+        n = len(current)
+        out = []
+        for i in range(n):
+            sx = 0.0
+            sy = 0.0
+            for k in range(-half, half + 1):
+                p = current[(i + k) % n]
+                sx += p[0]
+                sy += p[1]
+            out.append([sx / window, sy / window])
+        current = out
+    return current
+
+
+def _parse_scale(args):
+    """解析 scale：数字 / {p1_px,p2_px,length_mm} / {mm_per_px}；也接受 scale_mm_per_px。"""
+    raw = args.get("scale", args.get("scale_mm_per_px"))
+    if raw in (None, ""):
+        return 1.0
+    if isinstance(raw, (int, float, str)):
+        val = _num(raw, 1.0, "scale")
+        if val <= 0:
+            _fail("BAD_REQUEST", "scale 必须 > 0")
+        return val
+    if isinstance(raw, dict):
+        if raw.get("mm_per_px") not in (None, ""):
+            val = _num(raw.get("mm_per_px"), 1.0, "scale.mm_per_px")
+            if val <= 0:
+                _fail("BAD_REQUEST", "scale.mm_per_px 必须 > 0")
+            return val
+        if all(k in raw for k in ("p1_px", "p2_px", "length_mm")):
+            p1 = _pair(raw.get("p1_px"), [0, 0], "scale.p1_px")
+            p2 = _pair(raw.get("p2_px"), [0, 0], "scale.p2_px")
+            length = _num(raw.get("length_mm"), 0, "scale.length_mm")
+            dist = ((p1[0] - p2[0]) ** 2 + (p1[1] - p2[1]) ** 2) ** 0.5
+            if dist <= 1e-9 or length <= 0:
+                _fail("BAD_REQUEST", "scale 标定失败：p1_px/p2_px 重合或 length_mm<=0")
+            return length / dist
+    _fail("BAD_REQUEST", "scale 只能是数字、{mm_per_px} 或 {p1_px,p2_px,length_mm}")
+
+
+def _font(size, bold=False):
+    Image, _, ImageDraw, ImageFont, _ = _pil()
+    names = [r"C:\Windows\Fonts\msyhbd.ttc" if bold else r"C:\Windows\Fonts\msyh.ttc",
+             r"C:\Windows\Fonts\simhei.ttf"]
+    for name in names:
+        if os.path.isfile(name):
+            try:
+                return ImageFont.truetype(name, size)
+            except Exception:  # noqa: BLE001
+                continue
+    try:
+        return ImageFont.load_default()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@op
+def ref_trace(args):
+    """参考图轮廓提取 → 模型 mm 轮廓点（纯图像，不碰 SolidWorks）。
+
+    args:
+      image          必填，参考图路径
+      crop           [x0,y0,x1,y1] 原图像素裁切
+      mode           threshold（默认）| bg；bg 按背景色差取前景
+      threshold      阈值 0..255（mode=threshold，默认 180）
+      polarity       bright（默认，>=阈值）| dark（<=阈值）
+      bg_tol         背景色差容忍度（mode=bg，默认 14）
+      bg_color       [r,g,b] 指定背景色（缺省取四角+边中点中位数）
+      component      largest（默认）| seed | all
+      seed_px        [x,y] 原图像素坐标，component=seed 时必填
+      min_area       最小连通域面积 px（默认 32）
+      connectivity   4（默认）| 8
+      scale          mm/px；或 {mm_per_px}；或 {p1_px,p2_px,length_mm} 用已知长度标定
+      origin_px      [ox,oy] 原图坐标里的模型原点（默认 [0,0]）
+      flip_y         默认 true（图片 y 向下 → 模型 y 向上）
+      offset_mm      [dx,dy] 额外平移（默认 [0,0]）
+      mirror_x       默认 false；true 时 x → -x（镜像对称件取右翼用）
+      smooth         圆滑窗口（奇数，默认 7）；<3 关闭
+      smooth_passes  圆滑遍数（默认 3）
+      max_points     抽稀后的最大点数（默认 120；<=0 不抽稀）
+      round_dp       小数位（默认 2）
+      out            可选，写 JSON：单轮廓写 [[x,y],...]，all 时写 [[[x,y],...],...]
+      preview_out    可选，写叠加轮廓的预览 PNG
+      max_side       可选，先把原图等比缩到最长边 <= max_side（默认 0 不缩）
+    """
+    Image, _, ImageDraw, _, _ = _pil()
+    image_path = _as_path(args.get("image"), "image")
+    crop = _crop_box(args.get("crop"))
+    im, source_size, crop_origin = _load_rgb(image_path, crop=crop)
+    max_side = _int(args.get("max_side", 0), 0, "max_side")
+    scaled = False
+    scale_ratio = 1.0
+    if max_side > 0 and max(im.size) > max_side:
+        scale_ratio = float(max_side) / float(max(im.size))
+        im = _fit_down(im, max_side)
+        scaled = True
+    mode = args.get("mode", "threshold")
+    mask = _build_mask(
+        im, mode=mode,
+        threshold=args.get("threshold", 180),
+        polarity=args.get("polarity", "bright"),
+        bg_tol=args.get("bg_tol", 14),
+        bg_color=args.get("bg_color"),
+    )
+    min_area = max(1, _int(args.get("min_area", 32), 32, "min_area"))
+    connectivity = _int(args.get("connectivity", 4), 4, "connectivity")
+    keep = args.get("component", args.get("keep", "largest"))
+    seed = args.get("seed_px")
+    seed_label = None
+    if seed not in (None, ""):
+        seed = _pair(seed, [0, 0], "seed_px")
+        seed_label = list(seed)
+        # 输入 seed 用原图坐标；换算到裁切/缩放后的工作图坐标。
+        sx = (seed[0] - crop_origin[0]) * scale_ratio
+        sy = (seed[1] - crop_origin[1]) * scale_ratio
+        seed = [int(round(sx)), int(round(sy))]
+    selected = _select_components(mask, keep=keep, seed_px=seed,
+                                  min_area=min_area, connectivity=connectivity,
+                                  seed_label=seed_label)
+    mm_per_px = _parse_scale(args)
+    origin = _pair(args.get("origin_px"), [0, 0], "origin_px")
+    offset = _pair(args.get("offset_mm", args.get("offset")), [0, 0], "offset_mm")
+    flip_y = args.get("flip_y", True)
+    if isinstance(flip_y, str):
+        flip_y = flip_y.strip().lower() not in ("false", "0", "no", "off")
+    mirror_x = bool(args.get("mirror_x", False))
+    smooth = _int(args.get("smooth", 7), 7, "smooth")
+    smooth_passes = _int(args.get("smooth_passes", 3), 3, "smooth_passes")
+    max_points = _int(args.get("max_points", 120), 120, "max_points")
+    round_dp = _int(args.get("round_dp", 2), 2, "round_dp")
+
+    contours = []
+    for cid, comp in enumerate(selected):
+        cmask = _comp_mask(comp, mask.size)
+        boundary = _moore_boundary(cmask)
+        pts = [[float(x), float(y)] for x, y in boundary]
+        pts = _smooth_circular(pts, smooth, smooth_passes)
+        if max_points > 0 and len(pts) > max_points:
+            step = max(1, len(pts) // max_points)
+            pts = pts[::step]
+        px_global = []
+        mm_pts = []
+        for lx, ly in pts:
+            # 工作图坐标 → 原图坐标（/scale_ratio 抵消 max_side 缩放）。
+            gx = lx / scale_ratio + crop_origin[0]
+            gy = ly / scale_ratio + crop_origin[1]
+            px_global.append([round(gx, 2), round(gy, 2)])
+            mx = (gx - origin[0]) * mm_per_px + offset[0]
+            my = ((origin[1] - gy) if flip_y else (gy - origin[1])) * mm_per_px + offset[1]
+            if mirror_x:
+                mx = -mx
+            mm_pts.append([round(mx, round_dp), round(my, round_dp)])
+        bx = [p[0] for p in mm_pts]
+        by = [p[1] for p in mm_pts]
+        bbox_local = comp["bbox"]
+        contours.append({
+            "id": cid,
+            "area_px": comp["area"],
+            "bbox_px": [round(bbox_local[0] / scale_ratio + crop_origin[0], 2),
+                        round(bbox_local[1] / scale_ratio + crop_origin[1], 2),
+                        round(bbox_local[2] / scale_ratio + crop_origin[0], 2),
+                        round(bbox_local[3] / scale_ratio + crop_origin[1], 2)],
+            "point_count": len(mm_pts),
+            "points_mm": mm_pts,
+            "points_px": px_global,
+            "bbox_mm": [round(min(bx), round_dp), round(min(by), round_dp),
+                        round(max(bx), round_dp), round(max(by), round_dp)],
+        })
+
+    single = len(contours) == 1
+    out_path = None
+    if args.get("out") not in (None, ""):
+        out_path = _as_path(args.get("out"), "out", must_exist=False)
+        import json
+        payload = contours[0]["points_mm"] if single else [c["points_mm"] for c in contours]
+        with open(out_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+    preview_path = None
+    if args.get("preview_out") not in (None, ""):
+        preview_path = _as_path(args.get("preview_out"), "preview_out", must_exist=False)
+        # 预览画在裁切后的原图上；若开启 max_side 缩放，坐标按 scale_ratio 缩回工作图。
+        base = im.copy()
+        draw = ImageDraw.Draw(base)
+        palette = [(255, 64, 64), (64, 220, 120), (255, 210, 64), (80, 170, 255)]
+        for ci, c in enumerate(contours):
+            pts = []
+            for lx, ly in c["points_px"]:
+                gx = lx - crop_origin[0]
+                gy = ly - crop_origin[1]
+                pts.append((gx * scale_ratio, gy * scale_ratio))
+            pts.append(pts[0])
+            color = palette[ci % len(palette)]
+            try:
+                draw.line(pts, fill=color, width=2)
+            except Exception:  # noqa: BLE001
+                pass
+            if len(pts) <= 220:
+                for px, py in pts:
+                    draw.ellipse([px - 2, py - 2, px + 2, py + 2], fill=color)
+        caption = "ref_trace: %d contour(s), %d pts" % (
+            len(contours), sum(c["point_count"] for c in contours))
+        try:
+            draw.rectangle([0, 0, min(base.width, 460), 26], fill=(16, 18, 24))
+            font = _font(15, bold=True)
+            if font:
+                draw.text((8, 4), caption, font=font, fill=(240, 244, 250))
+        except Exception:  # noqa: BLE001
+            pass
+        if max(base.size) > 1200:
+            base = _fit_down(base, 1200)
+        base.save(preview_path, "PNG")
+
+    data = {
+        "out": out_path,
+        "preview": preview_path,
+        "contour_count": len(contours),
+        "point_count": contours[0]["point_count"] if single else sum(c["point_count"] for c in contours),
+        "points": contours[0]["points_mm"] if single else None,
+        "contours": contours,
+        "source_size": source_size,
+        "crop_px": crop,
+        "scale_mm_per_px": mm_per_px,
+        "origin_px": origin,
+        "flip_y": flip_y,
+        "mirror_x": mirror_x,
+        "mode": mode,
+    }
+    return data
+
+
+def _clip_iou(a, b):
+    """两幅二值 L 掩膜的 area/交集并集指标（仅 0/255 像素）。"""
+    _, ImageChops, _, _, _ = _pil()
+    hist = ImageChops.multiply(a, b).histogram()
+    inter = hist[255] if len(hist) > 255 else 0
+    aa = a.histogram()[255]
+    bb = b.histogram()[255]
+    union = aa + bb - inter
+    return {
+        "area_ref": aa,
+        "area_model": bb,
+        "inter": inter,
+        "union": union,
+        "iou": (float(inter) / union) if union > 0 else None,
+        "dice": (2.0 * inter / (aa + bb)) if (aa + bb) > 0 else None,
+        "precision": (float(inter) / bb) if bb > 0 else None,
+        "recall": (float(inter) / aa) if aa > 0 else None,
+        "area_ratio": (float(bb) / aa) if aa > 0 else None,
+    }
+
+
+def _round4(v):
+    return None if v is None else round(float(v), 4)
+
+
+@op
+def ref_overlay(args):
+    """渲染图 vs 参考图轮廓叠图 + IoU/Dice/比例差（纯图像，不碰 SolidWorks）。
+
+    args:
+      model / ref    必填，两张图片路径（model 通常为 SolidWorks capture 正视图）
+      out            必填，三栏对照 PNG 输出路径
+      report_out     可选，指标 JSON 输出路径
+      model_crop / ref_crop     各自 [x0,y0,x1,y1] 原图像素裁切
+      model_flip / ref_flip     none（默认）| x | y | xy
+      model_rotate / ref_rotate 逆时针旋转，90 的倍数（默认 0）
+      model_mode / ref_mode     threshold（默认，暗色轮廓）| bg（亮物体/白底用）
+      threshold      共用阈值（mode=threshold，默认 180）；model_threshold / ref_threshold 可单独覆盖
+      polarity       共用极性 dark（默认，<=阈值）| bright（>=阈值）；model_polarity / ref_polarity 可单独覆盖
+      bg_tol         背景容忍度共用默认 10；model_bg_tol / ref_bg_tol 可单独覆盖
+      model_bg_color / ref_bg_color 可选 [r,g,b]
+      model_keep / ref_keep     largest（默认）| all
+      min_area       最小连通域面积 px（默认 64）
+      connectivity   4（默认）| 8
+      fit            对齐方式：stretch（默认，各自拉满参考包围盒）| contain | cover
+      model_max_side / ref_max_side 各自最长边上限（默认 900；0 不缩）
+      title          可选，对照板标题后缀
+    """
+    Image, ImageChops, ImageDraw, _, _ = _pil()
+    model_path = _as_path(args.get("model"), "model")
+    ref_path = _as_path(args.get("ref"), "ref")
+    out_path = _as_path(args.get("out"), "out", must_exist=False)
+    report_path = None
+    if args.get("report_out") not in (None, ""):
+        report_path = _as_path(args.get("report_out"), "report_out", must_exist=False)
+
+    model_im, model_src, _ = _load_rgb(
+        model_path, _crop_box(args.get("model_crop")),
+        args.get("model_rotate", 0), args.get("model_flip", "none"))
+    ref_im, ref_src, _ = _load_rgb(
+        ref_path, _crop_box(args.get("ref_crop")),
+        args.get("ref_rotate", 0), args.get("ref_flip", "none"))
+    model_im = _fit_down(model_im, _int(args.get("model_max_side", 900), 900, "model_max_side"))
+    ref_im = _fit_down(ref_im, _int(args.get("ref_max_side", 900), 900, "ref_max_side"))
+
+    bg_tol_default = args.get("bg_tol", 10)
+    thr_default = args.get("threshold", 180)
+    pol_default = args.get("polarity", "dark")
+    model_mask = _build_mask(
+        model_im,
+        mode=args.get("model_mode", "threshold"),
+        threshold=args.get("model_threshold", thr_default),
+        polarity=args.get("model_polarity", pol_default),
+        bg_tol=args.get("model_bg_tol", bg_tol_default),
+        bg_color=args.get("model_bg_color"))
+    ref_mask = _build_mask(
+        ref_im,
+        mode=args.get("ref_mode", "threshold"),
+        threshold=args.get("ref_threshold", thr_default),
+        polarity=args.get("ref_polarity", pol_default),
+        bg_tol=args.get("ref_bg_tol", bg_tol_default),
+        bg_color=args.get("ref_bg_color"))
+    min_area = max(1, _int(args.get("min_area", 64), 64, "min_area"))
+    conn = _int(args.get("connectivity", 4), 4, "connectivity")
+    model_keep = args.get("model_keep", args.get("keep", "largest"))
+    ref_keep = args.get("ref_keep", args.get("keep", "largest"))
+
+    model_comps = _select_components(model_mask, keep=model_keep, min_area=min_area,
+                                     connectivity=conn)
+    ref_comps = _select_components(ref_mask, keep=ref_keep, min_area=min_area,
+                                   connectivity=conn)
+
+    def union_mask(comps, size):
+        m = _comp_mask(comps[0], size)
+        for extra in comps[1:]:
+            m = ImageChops.lighter(m, _comp_mask(extra, size))
+        return m
+
+    model_obj = union_mask(model_comps, model_mask.size)
+    ref_obj = union_mask(ref_comps, ref_mask.size)
+    mb = model_obj.getbbox()
+    rb = ref_obj.getbbox()
+    if not mb or not rb:
+        _fail("NO_FOREGROUND", "模型或参考图没有可用轮廓，检查阈值/背景容忍度")
+    mx0, my0, mx1, my1 = mb
+    rx0, ry0, rx1, ry1 = rb
+    mw, mh = mx1 - mx0, my1 - my0
+    rw, rh = rx1 - rx0, ry1 - ry0
+    model_crop_mask = model_obj.crop((mx0, my0, mx1, my1))
+    fit = str(args.get("fit", "stretch")).strip().lower()
+    aligned = Image.new("L", ref_obj.size, 0)
+    if fit in ("stretch", "bbox"):
+        resized = model_crop_mask.resize((rw, rh), Image.Resampling.NEAREST)
+        aligned.paste(resized, (rx0, ry0))
+        scale_x, scale_y = float(rw) / mw, float(rh) / mh
+    elif fit in ("contain", "cover"):
+        sx, sy = float(rw) / mw, float(rh) / mh
+        s = min(sx, sy) if fit == "contain" else max(sx, sy)
+        nw, nh = max(1, int(round(mw * s))), max(1, int(round(mh * s)))
+        resized = model_crop_mask.resize((nw, nh), Image.Resampling.NEAREST)
+        px = rx0 + (rw - nw) // 2
+        py = ry0 + (rh - nh) // 2
+        aligned.paste(resized, (px, py))
+        scale_x = scale_y = s
+    else:
+        _fail("BAD_REQUEST", "fit 只能是 stretch / contain / cover，收到 %r" % (fit,))
+
+    metrics = _clip_iou(ref_obj, aligned)
+    aspect_ref = float(rw) / float(rh)
+    aspect_model = float(mw) / float(mh)
+    aspect_diff_pct = abs(aspect_model - aspect_ref) / aspect_ref * 100.0 if aspect_ref > 0 else None
+
+    # ---- 三栏对照板 ----
+    size = ref_obj.size
+    bg = (18, 20, 26)
+    white = Image.new("L", size, 255)
+    ref_only = ImageChops.multiply(ref_obj, ImageChops.invert(aligned)).point(
+        lambda v: 255 if v > 127 else 0)
+    model_only = ImageChops.multiply(aligned, ImageChops.invert(ref_obj)).point(
+        lambda v: 255 if v > 127 else 0)
+    both = ImageChops.multiply(ref_obj, aligned).point(lambda v: 255 if v > 127 else 0)
+
+    panel_ref = Image.merge("RGB", (ref_obj, ref_obj, ref_obj))
+    panel_model = Image.merge("RGB", (aligned, aligned, aligned))
+
+    def chan(mask, val):
+        return mask.point(lambda v: val if v > 127 else 0)
+
+    def base_color(extra=18):
+        return Image.new("L", size, extra)
+
+    r_ch = ImageChops.add(base_color(18), chan(both, 240))
+    r_ch = ImageChops.lighter(r_ch, chan(ref_only, 225))
+    r_ch = ImageChops.lighter(r_ch, chan(model_only, 55))
+    g_ch = ImageChops.add(base_color(18), chan(both, 220))
+    g_ch = ImageChops.lighter(g_ch, chan(ref_only, 60))
+    g_ch = ImageChops.lighter(g_ch, chan(model_only, 200))
+    b_ch = ImageChops.add(base_color(22), chan(both, 60))
+    b_ch = ImageChops.lighter(b_ch, chan(ref_only, 60))
+    b_ch = ImageChops.lighter(b_ch, chan(model_only, 110))
+    panel_overlay = Image.merge("RGB", (r_ch, g_ch, b_ch))
+    panels = [
+        (panel_ref, "参考轮廓 ref"),
+        (panel_model, "模型对齐 model（fit=%s）" % fit),
+        (panel_overlay, "叠图：黄=重合  红=仅参考  绿=仅模型"),
+    ]
+    cell_w, cell_h, gap = 520, 540, 18
+    top, bottom, margin = 56, 44, 18
+    W = margin * 2 + cell_w * 3 + gap * 2
+    H = top + cell_h + bottom
+    board = Image.new("RGB", (W, H), (13, 15, 20))
+    draw = ImageDraw.Draw(board)
+    f_title = _font(22, bold=True)
+    f_sub = _font(15)
+    f_small = _font(13)
+    iou_txt = "%.4f" % metrics["iou"] if metrics["iou"] is not None else "n/a"
+    dice_txt = "%.4f" % metrics["dice"] if metrics["dice"] is not None else "n/a"
+    prefix = str(args.get("title") or "").strip()
+    title = "%sref_overlay · IoU %s · Dice %s · 比例差 %.2f%%" % (
+        (prefix + " · ") if prefix else "", iou_txt, dice_txt,
+        aspect_diff_pct if aspect_diff_pct is not None else 0.0)
+    if f_title:
+        draw.text((margin, 14), title, font=f_title, fill=(240, 244, 250))
+    for i, (im, label) in enumerate(panels):
+        x = margin + i * (cell_w + gap)
+        y = top
+        draw.rectangle([x, y, x + cell_w, y + cell_h],
+                       fill=(24, 27, 34), outline=(56, 62, 74), width=1)
+        if f_sub:
+            draw.text((x + 10, y + 8), label, font=f_sub, fill=(185, 194, 210))
+        thumb = im.copy()
+        thumb.thumbnail((cell_w - 16, cell_h - 54), Image.Resampling.LANCZOS)
+        px = x + (cell_w - thumb.width) // 2
+        py = y + 38 + (cell_h - 46 - thumb.height) // 2
+        board.paste(thumb, (px, py))
+        draw.rectangle([px, py, px + thumb.width, py + thumb.height],
+                       outline=(70, 78, 92), width=1)
+    foot = ("model bbox %dx%d  aspect %.3f  |  ref bbox %dx%d  aspect %.3f  |  "
+            "precision %s  recall %s  |  scale %.3fx/%.3fy") % (
+        mw, mh, aspect_model, rw, rh, aspect_ref,
+        ("%.4f" % metrics["precision"]) if metrics["precision"] is not None else "n/a",
+        ("%.4f" % metrics["recall"]) if metrics["recall"] is not None else "n/a",
+        scale_x, scale_y)
+    if f_small:
+        draw.text((margin, top + cell_h + 14), foot, font=f_small, fill=(135, 145, 162))
+    board.save(out_path, "PNG")
+
+    report = {
+        "out": out_path,
+        "iou": _round4(metrics["iou"]),
+        "dice": _round4(metrics["dice"]),
+        "precision": _round4(metrics["precision"]),
+        "recall": _round4(metrics["recall"]),
+        "area_ref_px": metrics["area_ref"],
+        "area_model_px": metrics["area_model"],
+        "intersection_px": metrics["inter"],
+        "union_px": metrics["union"],
+        "area_ratio": _round4(metrics["area_ratio"]),
+        "model_bbox_px": [int(v) for v in mb],
+        "ref_bbox_px": [int(v) for v in rb],
+        "model_bbox_size_px": [int(mw), int(mh)],
+        "ref_bbox_size_px": [int(rw), int(rh)],
+        "aspect_model": round(aspect_model, 4),
+        "aspect_ref": round(aspect_ref, 4),
+        "aspect_diff_pct": _round4(aspect_diff_pct),
+        "scale_x": round(scale_x, 4),
+        "scale_y": round(scale_y, 4),
+        "scale_aniso_pct": round(abs(scale_x / scale_y - 1.0) * 100.0, 3) if scale_y else None,
+        "fit": fit,
+        "model_size": list(model_im.size),
+        "ref_size": list(ref_im.size),
+        "model_source_size": model_src,
+        "ref_source_size": ref_src,
+    }
+    if report_path:
+        import json
+        with open(report_path, "w", encoding="utf-8") as fh:
+            json.dump(report, fh, ensure_ascii=False, indent=2)
+        report["report_out"] = report_path
+    return report
