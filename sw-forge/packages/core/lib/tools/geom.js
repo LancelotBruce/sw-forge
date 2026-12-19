@@ -6,7 +6,13 @@
  */
 
 import { defineTool } from '../registry.js'
-import { textOnly, failure, round } from './common.js'
+import { textOnly, failure } from './common.js'
+
+/** 保留两位小数，非数字原样返回（core 的 common.js 没有 round 导出）。 */
+function round(v) {
+  const n = Number(v)
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : String(v)
+}
 
 export function makeGeomTools({ call }) {
   return [

@@ -3,6 +3,13 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [0.2.2] 2026-12-20（`axis` / `section` 注册成 JS 工具 + 面上草图法向单位修复）
+
+- 新增 `packages/core/lib/tools/geom.js`：`sw_forge_axis`（内部 op `axis`，默认 top×right → 沿 +Z 的「基准轴1」，回包 `nameVerified`）与 `sw_forge_section`（内部 op `section`，基准面/实体面 + 偏移 + 面内双轴旋转 + `cap`/`zonal`/`transparent`/`clear`/`remove`，参数走白名单过滤再下发，避免 `undefined` 变 COM 参数）。core 工具 48 → 50。
+- `sw_com.py`：`_sketch_face_core` 里 `Face.Normal` 被误按长度除以 `MM`（×1000），导致回包 `[0,1000,0]`、`dot` 恒大于阈值、法向核验形同失效。改为保留单位向量，回包恢复 `[0,1,0]`。
+- 实机验收（测试件 `测试_工具补齐_01`，80×80×10 方块）：`axis` → `基准轴1`/`nameVerified:true`；`section on:top offset 5 reverse` 开/关两张同视角对照图（厚度被切开、体积与 bbox 不变），`remove` 秒回；`sketch_face` 顶面 Ø16 + 拉伸 8 → 体积 65608.495（=64000+π·8²·8）、bbox 80×18×80；法向修复后同一路径回包 `face_normal=[0,1,0]`。
+- 坑：冒烟用的 stub `call` 才暴露出 `geom.js` 误 import `common.js` 里不存在的 `round`（core 的 `common.js` 只有 `textOnly`/`withImage`/`failure`/`verifyBlock`），`check-syntax` 查不出来但会让整个包加载失败——已在文件内自带 `round`。
+
 ## [0.2.2] 2026-12-19（草图新增 `ellipse` 图元，op 仍 89）
 - `sw_com.py`：`build` 草图新增 `ellipse`（`center` + `major_radius`/`minor_radius`/`rotation_deg`，或 `center` + `major_point` + `minor_point`）；SW2024 动态派发下 `CreateEllipse2` 不存在，改走 9 参 `CreateEllipse(中心, 长轴端点, 短轴端点)`（三组为草图局部绝对坐标）。同步补进投影变换字段列表与退化校验（长短轴非零且不共线）。
 - 实机验证：dev 测试件用 line / circle / arc+line / 闭合 spline / ellipse 五类图元各拉一个垫块，`inspect` 5 solids，正视 capture 五形正确；随后 v7 阐释者护手 10 个草图审计 polyline=0（仅直线/圆弧/圆/闭合样条）。

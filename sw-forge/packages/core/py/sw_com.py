@@ -4431,7 +4431,9 @@ def _sketch_face_core(doc, point_mm=None, normal=None):
                         "face": face,
                         "box_mm": [v / MM for v in box],
                         "center_mm": [v / MM for v in center],
-                        "normal": [v / MM for v in n],
+                        # Face.Normal 本来就是单位向量（无长度单位），别再除 MM：
+                        # 除过之后变成 ×1000，dot 恒远大于 0.98，法向核验等于失效。
+                        "normal": list(n),
                     })
                 except Exception:  # noqa: BLE001
                     continue

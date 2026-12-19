@@ -2,6 +2,15 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.2`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2`。
 
+## [0.2.2] 2026-12-20（`feat_dome` / `feat_sweep_cut` / `cosmetic_thread` 注册成 JS 工具）
+
+三个 op 早就在跑，但一直没有 JS 工具、只能 `sw_op` 裸调。本次在 `lib/tools/feature.js` 末尾补齐，feature 工具 19 → 22（桥 op 数不变）。参数键按 op 源码逐一核对，不做猜测。
+
+- `sw_feat_dome`：`face_point_mm`（+可选 `face_normal`）/`height_mm`（必填 >0）/`reverse`/`elliptic`。**选面 mark 必须 1**（op 内已处理），否则静默空转、不报错也不变体积；判成功只能看 `featureCountBefore/After` 与体积差。
+- `sw_feat_sweep_cut`：`profile` 或 `profile_type:"circular"`+`circular_diameter_mm`；`path` 给草图或「螺旋线N」（名字含螺旋线自动走 `REFERENCECURVES`）；`thin`/`thickness_mm`/`thin_type`、`merge_smooth`、`start_matching`/`end_matching`、`guides`（mark=8）、`twist`/`twist_angle_deg`。实体轮廓本机不可用（`SWEEP_CUT_NO_SOLID_PROFILE`），`removed_mm3`≤0 抛 `SWEEP_CUT_EMPTY`。
+- `sw_feat_cosmetic_thread`：`edge_point_mm` + `size`（如 `M12x1.75`）+ 可选 `standard`/`standard_type`/`end_type`/`depth_mm`/`diameter_mm`/`note`；纯注解，体积与表面积不变。
+- 实机验收（2026-12-20，测试件 80×80×10 方块 + Ø16×8 凸台）：`dome` 顶面 4 mm → `圆顶1`/`Dome`，特征 23→24，体积 65608.495→66044.157（+435.66）；`cosmetic_thread` 根部圆边 → `装饰螺纹线1`/`CosmeticThread`，GB 13 / 机械螺纹 / M12x1.75，体积不变；`sweep_cut` 右视 Ø3 圆 + 上视 X 向直线 → `切除-扫描1`/`SweepCut`，`selectionMarks{profile:1,path:4}`，切掉 **141.372 mm³**（理论 π·1.5²·40/2=141.37）。工具层另有 stub `call` 冒烟，覆盖 6 组入参的 payload 映射。
+
 ## [0.2.2] 2026-12-17（`feat_flex` Flex 特征：弯曲 / 扭曲 / 锥削 / 伸展）
 
 新增 op `feat_flex`（`packages/feature/py/ops_feature.py`，注册进 `OPS`）+ JS 工具 `sw_feat_flex`（`lib/tools/feature.js`）+ `forge_mcp.py` 的 `sw_feat` op 枚举（`flex`）/ `_FEAT_OP`。桥 op 84 → **85**。

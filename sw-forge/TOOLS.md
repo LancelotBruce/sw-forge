@@ -169,7 +169,15 @@
 
 ## 验收状态
 
-- **86 个注册**（2026-12-20 按代码点过，口径见文首）：core 50 / feature 22 / surface 6 / mesh 3 / param 5；桥 89 个 op，只有 `ref_trace` / `ref_overlay`（纯图像）与封存的 `mesh_to_surface` 没有 JS 工具。`feat_edit` 受限（后期绑定 COM 下写入不持久）。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**；2026-12-20 补的 `sw_forge_axis` / `sw_forge_section` / `sw_feat_dome` / `sw_feat_sweep_cut` / `sw_feat_cosmetic_thread` 与 `dev_*` 四件、`sw_feat_hole_toolbox(_table)` 目前也只过语法与构造冒烟，**待真机逐个打**。质量属性在 G01–G19 全量回归中稳定回读。
+- **86 个注册**（2026-12-20 按代码点过，口径见文首）：core 50 / feature 22 / surface 6 / mesh 3 / param 5；桥 89 个 op，只有 `ref_trace` / `ref_overlay`（纯图像）与封存的 `mesh_to_surface` 没有 JS 工具。`feat_edit` 受限（后期绑定 COM 下写入不持久）。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**；`dev_*` 四件与 `sw_feat_hole_toolbox(_table)` 只做过调用冒烟。质量属性在 G01–G19 全量回归中稳定回读。
+- **2026-12-20 新增 5 个已真机验收**（测试件 `测试_工具补齐_01`，80×80×10 方块为基准，实跑后已删）：
+  - `sw_forge_axis` → `基准轴1`，`nameVerified:true`；
+  - `sw_forge_section` → `on:top` + `offset_mm:5` + `reverse:true` 出图与关剖面后同一视角对照，厚度切开、体积/bbox 不变；`{remove:true}` 秒回并清掉脏显示态；
+  - `sw_feat_dome` → `圆顶1`（`Dome`），特征数 23→24，体积 65608.495→66044.157（+435.66，球冠量级对得上）；
+  - `sw_feat_cosmetic_thread` → `装饰螺纹线1`（`CosmeticThread`，GB 13 / 机械螺纹 / M12x1.75），体积不变；
+  - `sw_feat_sweep_cut` → `切除-扫描1`（`SweepCut`，profile mark=1 / path mark=4），切掉 **141.372 mm³**，与理论 π·1.5²·40/2=141.37 吻合。
+  - 同批修掉两处真机才暴露的问题：`geom.js` 误 import `common.js` 不存在的 `round`（会让整个 core 包加载失败）；`sketch_face` 把单位法向又除了一次 `MM`，回包 `[0,1000,0]` 且法向核验失效（现在 `[0,1,0]`）。
+- **踩过的坑（2026-12-20）**：宿主/面板会自己发 `capture`/`status`，把活动文档切成用户正在改的件。`sketch_face` / `build` 不显式给 `doc` 就打到那个件上（当时在 `阐释者-v8` 上误加了一刀凸台+一张草图）。**凡是不属于当前 op 的文档，一律显式传 `doc`（标题或路径）；发现误改先删特征再核对体积**（本次用日志里 12-19 的 `1050367.1` 做基准，删完回读 1050367.125、实体数 20 复原）。
 - **工程图 2D 标注 G29 PASS**（2026-12-13，单跑 45 s）：拾取 6 边（36 边全解析 1.8 s）、H60/V40/R10 三条驱动尺寸、错 `expect_mm` 回滚到 0 条、`move` 落点跟随、`finalList.count==3`、PDF 61.5 KB。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸
