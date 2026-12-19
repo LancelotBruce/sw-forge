@@ -1308,7 +1308,11 @@ def capture(args):
     特写里周边零件伸出画面边缘属正常，目标特征由 ViewZoomToSelection 完整入镜。
     crop=true 按轮廓裁剪并等比居中；hide_refs=true 用全局开关临时隐藏
     基准面/草图/原点/轴并在结束后还原（比选择集+EditHide 稳，不依赖焦点）。
-    返回 clipped（退到上限仍贴边）、box、zoomRounds、zoomMode、zoomFeatures、notes。
+    bg（dark/mid/light/#RRGGBB）+ inspection=true：检查用临时显示——把背景切成
+    纯色、把亮色实体（银/白）换成低 emission 中灰检查银，避免白底高光糊掉轮廓；
+    拍完自动还原，不写入模型（inspection 未给 bg 时默认 dark）。
+    返回 clipped（退到上限仍贴边）、box、zoomRounds、zoomMode、zoomFeatures、
+    bgApplied、inspection、inspectedBodies、notes。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -1354,6 +1358,10 @@ def capture(args):
         margin_rounds = _as_int(args, "margin_rounds", 4)
     crop = bool(args.get("crop", True))
     hide_refs = bool(args.get("hide_refs", True))
+    bg = args.get("bg")
+    if bg is not None:
+        bg = str(bg).strip() or None
+    inspection = bool(args.get("inspection", False))
     kinds_raw = str(args.get("ref_kinds") or "planes,sketches,origins,axes")
     ref_kinds = [k.strip() for k in kinds_raw.replace("，", ",").split(",") if k.strip()]
 
@@ -1368,7 +1376,7 @@ def capture(args):
         width=width, height=height, out_width=out_w, out_height=out_h,
         zoom_out=zoom_out, margin_rounds=margin_rounds, crop=crop,
         hide_refs=hide_refs, ref_kinds=ref_kinds, notes=notes,
-        zoom_features=zoom_features,
+        zoom_features=zoom_features, bg=bg, inspection=inspection,
     )
     if zoom_features:
         try:

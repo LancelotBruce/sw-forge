@@ -246,7 +246,8 @@ TOOLS = [
         "name": "sw_view",
         "description": "出图/剖切：action=view（默认）把当前模型渲成图（视角/尺寸/输出路径透传）；"
                        "action=capture 单视角抓拍，args 支持 view/path/width/height/out_width/out_height/"
-                       "zoom_features（特写取景，一个或多个特征名；放大护手等局部细节）；"
+                       "zoom_features（特写取景，一个或多个特征名；放大护手等局部细节）、"
+                       "bg（dark/mid/light/#RRGGBB 检查背景）、inspection（临时低 emission 检查银材质，拍完还原）；"
                        "action=section 先给模型加一个剖面视图（任意基准面或任意实体的平面 + 偏移 + "
                        "绕面内双轴旋转），再自己调一次 view 出图看内部。"
                        "剖面是显示状态不是特征，体积/面数不会变，只有图能当证据。"

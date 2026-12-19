@@ -362,6 +362,145 @@ def _normalize_names(value):
     return out
 
 
+# 抓拍检查用背景/材质（2026-12-20 加）。白底 + 银色 emission 0.65 会把银边
+# 冲成纯白，轮廓和圆角全糊掉；特写/检查时临时切深灰底并把亮色实体改成
+# 低 emission 的中灰「检查银」，拍完在 finally 里还原。
+LOOK_BG_PREF_KEYS = (305, 99, 100, 101)  # appearance / plain color / grad top / grad bottom
+LOOK_BG_PRESETS = {
+    "dark": (52, 60, 73),      # #343C49 深蓝灰：银/黑都能与背景分开
+    "mid": (108, 117, 132),    # #6C7584 中灰蓝
+    "light": (246, 248, 250),  # #F6F8FA
+}
+LOOK_INSPECT_TUPLE = (0.78, 0.80, 0.84, 1.0, 1.0, 0.6, 0.5, 0.0, 0.12)
+
+
+def _parse_bg(value):
+    """bg 参数：dark/mid/light/#RRGGBB；空/keep/default 表示不改背景。"""
+    if value is None:
+        return None, ""
+    s = str(value).strip()
+    if not s or s.lower() in ("keep", "default", "none"):
+        return None, ""
+    low = s.lower()
+    if low in LOOK_BG_PRESETS:
+        return LOOK_BG_PRESETS[low], low
+    if s.startswith("#") and len(s) == 7:
+        try:
+            return (int(s[1:3], 16), int(s[3:5], 16), int(s[5:7], 16)), s
+        except ValueError:
+            pass
+    raise sw_com.SwError(
+        "BAD_REQUEST：无法识别的 bg=%r（可选 dark/mid/light 或 #RRGGBB）" % s)
+
+
+def _apply_capture_look(doc, app, bg, inspection, notes):
+    """临时应用抓拍检查外观：纯色背景 + 亮色实体低 emission 检查银。
+
+    只改当前会话显示，不写模型文件；返回 state 交给 _restore_capture_look。
+    """
+    state = {"prefs": {}, "bodies": [], "bgApplied": None, "inspected": 0}
+    bg_col, bg_name = _parse_bg(bg)
+    if bg_col is not None and app is not None:
+        try:
+            for k in LOOK_BG_PREF_KEYS:
+                state["prefs"][k] = int(app.GetUserPreferenceIntegerValue(k))
+            # swUserPreferenceIntegerValue_e: 305=背景外观(0=Plain),
+            # 99=视口背景色(COLORREF = R + G<<8 + B<<16)
+            app.SetUserPreferenceIntegerValue(305, 0)
+            app.SetUserPreferenceIntegerValue(
+                99, bg_col[0] + (bg_col[1] << 8) + (bg_col[2] << 16))
+            state["bgApplied"] = bg_name
+        except Exception as exc:  # noqa: BLE001
+            notes.append("设置抓拍背景失败（%s：%s），沿用原背景"
+                         % (type(exc).__name__, str(exc)[:80]))
+            # 已改了一半也先还原，避免把用户背景留在半截状态
+            for k, v in state["prefs"].items():
+                try:
+                    app.SetUserPreferenceIntegerValue(k, v)
+                except Exception:  # noqa: BLE001
+                    pass
+            state["prefs"] = {}
+            state["bgApplied"] = None
+
+    if inspection:
+        try:
+            import pythoncom
+            from win32com.client import VARIANT
+            arr = pythoncom.VT_ARRAY | pythoncom.VT_R8
+            for b in (doc.GetBodies2(0, True) or []):
+                try:
+                    m = tuple(float(v) for v in b.MaterialPropertyValues2)
+                except Exception:  # noqa: BLE001
+                    continue
+                # 存名字而不是 COM Body 引用：捕获/量轮廓过程会隐藏再显示实体，
+                # 旧 Body 指针可能失效，还原时按名字从 GetBodies2 重新取。
+                state["bodies"].append((b.Name, m))
+                # 只改亮色实体（银/白色：RGB 均 > 0.85），黑芯/深色不动
+                if len(m) >= 9 and m[0] > 0.85 and m[1] > 0.85 and m[2] > 0.85:
+                    b.MaterialPropertyValues2 = VARIANT(arr, LOOK_INSPECT_TUPLE)
+                    state["inspected"] += 1
+        except Exception as exc:  # noqa: BLE001
+            notes.append("应用检查银材质失败（%s：%s）"
+                         % (type(exc).__name__, str(exc)[:80]))
+
+    if state["bgApplied"] or state["inspected"]:
+        try:
+            sw_com._value(doc, "GraphicsRedraw2")
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.45)
+    return state
+
+
+def _restore_capture_look(doc, app, state, notes):
+    if not state:
+        return
+    # 按名字从最新 GetBodies2 取实体再还原（旧 COM Body 引用可能已失效），
+    # 还原后回读校验，失败会写进 notes 而不是静默留下灰色材质。
+    try:
+        import pythoncom
+        from win32com.client import VARIANT
+        arr = pythoncom.VT_ARRAY | pythoncom.VT_R8
+        fresh = {}
+        for b in (doc.GetBodies2(0, True) or []):
+            try:
+                fresh.setdefault(b.Name, []).append(b)
+            except Exception:  # noqa: BLE001
+                pass
+        bad = []
+        for name, m in state.get("bodies", []):
+            cand = fresh.get(name) or []
+            if not cand:
+                bad.append(name)
+                continue
+            b = cand.pop(0)
+            try:
+                b.MaterialPropertyValues2 = VARIANT(arr, m)
+            except Exception:  # noqa: BLE001
+                bad.append(name)
+                continue
+            try:
+                got = [float(v) for v in b.MaterialPropertyValues2]
+                if any(abs(got[i] - m[i]) > 0.02 for i in range(min(len(got), len(m)))):
+                    bad.append(name)
+            except Exception:  # noqa: BLE001
+                pass
+        if bad:
+            notes.append("检查材质还原异常：%s" % ",".join(bad[:6]))
+    except Exception as exc:  # noqa: BLE001
+        notes.append("还原检查材质失败（%s）" % type(exc).__name__)
+    for k, v in (state.get("prefs") or {}).items():
+        try:
+            app.SetUserPreferenceIntegerValue(k, v)
+        except Exception as exc:  # noqa: BLE001
+            notes.append("还原背景偏好 %s 失败（%s）" % (k, type(exc).__name__))
+    if state.get("bgApplied") or state.get("inspected"):
+        try:
+            sw_com._value(doc, "GraphicsRedraw2")
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _select_zoom_targets(doc, names, notes):
     """按特征名逐个加入选择集，供 ViewZoomToSelection 特写取景。
 
@@ -513,7 +652,8 @@ def capture_single(doc, view: str, out_path: str, app=None,
                    zoom_out: int = 0, margin_rounds: int = 4,
                    crop: bool = True, hide_refs: bool = True,
                    ref_kinds=("planes", "sketches", "origins", "axes"),
-                   zoom_features=None, notes: list | None = None) -> dict:
+                   zoom_features=None, bg=None, inspection=False,
+                   notes: list | None = None) -> dict:
     """单视角宽幅截图：切视角 → ZoomToFit → 固定退档 + 贴边自动退档 → 存图。
 
     与 ``look()`` 看板的区别：
@@ -531,8 +671,16 @@ def capture_single(doc, view: str, out_path: str, app=None,
     把取景拉近到它们的外包框 → 清选择集消除高亮 → 再走贴边退档/裁切。
     整剑图里护手只占约 530 px，用这个模式可以把护手/徽章放大 10 倍以上；
     未命中任何特征时自动退回 ViewZoomtofit2，并在 notes 里说明。
+
+    ``bg`` / ``inspection``（检查用临时显示，不写模型）：
+      bg="dark"|"mid"|"light"|"#RRGGBB" 把背景临时切成纯色（dark=#343C49），
+      inspection=True 把亮色实体（RGB 均 >0.85，如银色）临时换成低 emission
+      中灰检查银（0.78/0.80/0.84, emission 0.12），避免白底+强自发光糊掉轮廓。
+      两者都在 finally 自动还原；inspection=True 未显式给 bg 时默认用 dark。
     """
     zoom_names = _normalize_names(zoom_features)
+    if inspection and (bg is None or str(bg).strip() == "" or str(bg).strip().lower() == "inspection"):
+        bg = "dark"
     notes = notes if notes is not None else []
     Image, _, _ = _pil()
 
@@ -573,7 +721,10 @@ def capture_single(doc, view: str, out_path: str, app=None,
     clipped = False
     rounds = 0
     zoom_hit, zoom_missing, zoomed = [], [], False
+    look_state = {"prefs": {}, "bodies": [], "bgApplied": None, "inspected": 0}
     try:
+        if bg is not None or inspection:
+            look_state = _apply_capture_look(doc, app, bg, bool(inspection), notes)
         _switch_view(doc, view, notes)
         if zoom_names:
             zoom_hit, zoom_missing, zoomed = _zoom_to_selection(doc, zoom_names, view, notes)
@@ -624,6 +775,10 @@ def capture_single(doc, view: str, out_path: str, app=None,
         else:
             Image.open(raw).convert("RGB").save(out_path, "PNG")
     finally:
+        try:
+            _restore_capture_look(doc, app, look_state, notes)
+        except Exception:  # noqa: BLE001
+            pass
         if old_refs and app is not None:
             try:
                 sw_com.restore_ref_geometry(app, old_refs)
@@ -660,6 +815,9 @@ def capture_single(doc, view: str, out_path: str, app=None,
         "zoomMode": bool(zoomed),
         "zoomFeatures": zoom_hit,
         "zoomMissing": zoom_missing,
+        "bgApplied": look_state.get("bgApplied"),
+        "inspection": bool(inspection),
+        "inspectedBodies": look_state.get("inspected", 0),
         "refChanged": ref_changed,
         "refToggles": old_refs,
         "bytes": os.path.getsize(out_path) if os.path.exists(out_path) else 0,
@@ -675,7 +833,19 @@ def _cell_image(raw_path: str, box, cell_w: int, cell_h: int, out_path: str):
     """
     Image, _, _ = _pil()
     im = Image.open(raw_path).convert("RGB")
+    # 画布底色取样：优先用整幅图里占显著比例的主色（纯色背景时稳），
+    # 否则回退左上角。曾遇到 SaveBMP 左上角 (2,2) 是灰边、主体背景是深灰，
+    # 导致裁后补边出现一圈异色相框（2026-12-20 右翼特写）。
     bg = im.getpixel((2, 2))
+    try:
+        from collections import Counter
+        sw_, sh_ = max(1, im.size[0] // 8), max(1, im.size[1] // 8)
+        sm = im.resize((sw_, sh_))
+        mc, cnt = Counter(sm.getdata()).most_common(1)[0]
+        if cnt >= sw_ * sh_ * 0.15:
+            bg = mc
+    except Exception:  # noqa: BLE001
+        pass
 
     if not box:
         canvas = Image.new("RGB", (cell_w, cell_h), bg)
