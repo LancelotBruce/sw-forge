@@ -1,6 +1,8 @@
 # 工具一览与未竟目标
 
-2026-12-14 · sw-forge 五包 **73 个注册工具**（core 43 / feature 16 / surface 6 / mesh 3 / param 5）· 桥 **74 个 op**（差 1 = 封存的 `mesh_to_surface`）· 真机 SW2024 验收结论 · 28 条金样本全 PASS
+2026-12-20 · sw-forge 五包 **81 个注册工具**（core 48 / feature 19 / surface 6 / mesh 3 / param 5）· 桥 **89 个 op**（88 已注册 + 1 封存 `mesh_to_surface`）· 五包版本 **0.2.2** · 真机 SW2024 验收结论 · 28 条金样本全 PASS
+
+> **本版口径（2026-12-20 核对）**：以代码为准重新点过一遍——`packages/*/lib/**/*.js` 里 `name: 'sw_*'` 唯一值 **81** 个（core 48 / feature 19 / surface 6 / mesh 3 / param 5），`ops_*.py` 里 `@op` 装饰器与 `OPS` 字典合并正好 **89** 个。此前"73 个工具（core 43 / feature 16）"的旧口径作废（该数与自身分节计数 25/16 也对不上，逐项无法复原）；能确认的漏登 6 个已补进下表：`sw_forge_dev_new` / `sw_forge_dev_list` / `sw_forge_dev_close` / `sw_forge_dev_gate`、`sw_feat_hole_toolbox` / `sw_feat_hole_toolbox_table`。版本一侧五包 `package.json` 与 `forge_server.VERSION` 统一 **0.2.2**，`v0.1.5` 只作历史。
 
 > **本版口径（2026-12-19 续）**：新增 2 个只走 Python 桥、未注册 JS 工具的**纯图像参考 op**——`ref_trace`（参考图阈值/背景分割 → 连通域 → Moore 描边 → 平滑抽稀 → 模型 mm 轮廓点 JSON）与 `ref_overlay`（SolidWorks 渲染图 vs 参考图 → 轮廓提取 → 包围盒对齐 → 三栏叠图 PNG + IoU/Dice/精度/比例差 JSON）。桥 op **87 → 89**；纯图像不碰 COM，依赖 Pillow（与 `shot.py` 同款，缺装报 `PIL_MISSING`）。实测：同图自比 `IoU=1.0000`；v5 vs v6 正视 `IoU=0.9372 / Dice=0.9676 / 比例差 1.33%`；HanaGiri 护手裁切 665×610 提取单轮廓 141 点、预览通过；`FILE_NOT_FOUND` / `SEED_NOT_FOREGROUND` 均按顶层 `code` 返回。草图图元另新增 `ellipse`（见 core CHANGELOG，op 数不变）；按参考图重建外形时禁止用高密度 `polyline` 点列拟合，改用 `line`/`circle`/`arc`/`spline`/`ellipse` 真实几何图元。
 
@@ -16,7 +18,7 @@
 > **材料与截图（2026-12-13 续）**：新增 5 个只走 Python 桥、未注册 JS 工具的 op——`material`（指派材料）、`materials`（材料库诊断/近似名）、`capture`（宽幅单视角截图）、`ref_geometry`（参考几何显示开关）、`sketch_lengths`（草图段长求和，API 米 → ×1000 mm）。
 > **工程图 2D 标注（2026-12-13 续）**：新增 3 个只走 Python 桥、未注册 JS 工具的 op——`drawing_pick`（视图内可见实体拾取）、`drawing_dimension`（同源双实体建尺寸 + 值自检回滚）、`drawing_dimensions`（列/删/移已有尺寸，含图纸视图）。详见 `packages/core/CHANGELOG.md` 的「工程图 2D 标注 P0」段与 G29。
 > **国标文本核查（2026-12-13 续）**：再新增 2 个只走 Python 桥、未注册 JS 工具的 op——`gb_lookup`（GB/T 1800.2-2020 极限偏差 / GB/T 1095-2003 键槽剖面查表）、`drawing_check`（标注文本国标核查，ERROR/WARN/INFO 清单）。零第三方依赖（纯 `re`），不碰 SolidWorks。**只判文字层**：文字压线/线宽分层/粗糙度符号朝向不判——SW 导出的 PDF 上实测 `thick_lines=0`、`roughness_symbols_detected=0`、白底遮罩为 0，硬判一张图会吐 24 条假 ERROR。
-> 桥 op **74 个**（装机 = 仓库）。2026-12-14 补注后：73 个工具对 74 个 op，差的 1 个是封存未注册的 `mesh_to_surface`（SW2024 的 `SurfaceFromMesh` 恒 errcode=-1）。
+> 桥 op **89 个**（装机 = 仓库，2026-12-19 并入 `ref_trace` / `ref_overlay` 后）。81 个注册工具与 89 个 op **不是一一对应**：工具层按包注册且名称与 op 不同名（`sw_forge_mass_properties` ↔ `inspect`、`sw_dwg_view` ↔ `drawing`），没配套 JS 工具的 op 一律走 `sw_op` 兜底；另有 1 个封存未注册的 `mesh_to_surface`（SW2024 的 `SurfaceFromMesh` 恒 errcode=-1）。
 
 > **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
 > `param_set` 回包带上包围盒前后值；`feat_pick` 回包带上每条边的中点与长度；`dimension` 支持 `sketch` 指定草图；
@@ -32,7 +34,7 @@
 
 ## 工具清单
 
-### core — `sw-forge`（25 个）
+### core — `sw-forge`（48 个：下表 26 个主力 + 「2026-12-14 补注」11 个 + dev 闸 4 个 + 图纸明细/属性 7 个）
 
 | 工具 | 能干什么 |
 | --- | --- |
@@ -62,6 +64,10 @@
 | `sw_forge_design_study` | 参数扫描：≤50 个尺寸变体逐个设值、重建、读体积/包围盒，结束恢复原值；**真机实测**板 100×100×20，t=10→100000、t=40→400000、恢复 200000 全对 |
 | `sw_forge_dfm_review` | **工艺自检**：给壁厚、成型空间、悬垂角、孔径、折弯、割缝等阈值，返回 pass/warning/fail 清单。包络优先用 B-Rep 证据（文件 SHA-256 绑定，要求 `backend=solidworks_brep`、`producedThisRun=true`），未落盘时降级为参数估算。内置 4 档：`fdm-bambu-x1c` / `fdm-generic` / `sla-generic` / `cnc-3axis`。**顶层 `status` 恒为 `review_required` 或 `blocked`**，全 pass 也不给制造认证（设计如此）。G05 同款件 0.28 s |
 | `sw_forge_dfm_profiles` | 列出内置工艺档位（尺寸包络、最小壁厚、悬垂角、支持材料、阈值指纹），纯文件读取，不碰 SW |
+| `sw_forge_dev_new` | **开发期测试件入口**（内部 op `dev_new`）：`{name, purpose, index?, force?, why?}`，进门过「试验预算闸」；`purpose` 必填 ≤160 字，当场 SaveAs 落 `work\tests\测试_<方向>_<NN>.SLDPRT`。开发期临时零件只许走它，不许裸 `new` |
+| `sw_forge_dev_list` | 草稿账本现状：哪些草稿还开着、谁建的（pid）、有没有未保存改动，以及当前还开着的未命名文档 |
+| `sw_forge_dev_close` | `{doc, delete?, stale?, all?}`；`delete:true` 只删 `work\tests` 里的件，`stale:true` 清掉 tests 里没开着的 `测试_*.SLDPRT` |
+| `sw_forge_dev_gate` | 看闸：回 `allowNext` / `blockers`；`{reset:true, note}` 开新窗口（被 `TEST_BUDGET` 拦时按提示重置）。默认每窗 4 件（`SW_FORGE_TEST_BUDGET`），`force:true` 每窗 2 次（`TEST_FORCE_CAP`），账本 `work\tests\_ledger.json` |
 
 
 ### 纯图像参考 op（只走 Python 桥，未注册 JS 工具）
@@ -82,16 +88,16 @@
 | `sw_surf_knit` | 缝合曲面，可缝成实体 |
 | `sw_surf_thicken` | 曲面加厚成实体（12-10 夜打通；`thickness` 传**毫米**，`direction` side1=向内/side2/both） |
 
-### mesh — `sw-forge-mesh`（4 个：3 过 + 1 封存，另有 1 项导入行为受限）
+### mesh — `sw-forge-mesh`（3 个，全过；`mesh_to_surface` 封存未注册，另有 1 项导入行为受限）
 
 | 工具 | 能干什么 |
 | --- | --- |
 | `sw_mesh_import` | 打开 STL（SW2024 导入 0 体属正常行为） |
 | `sw_mesh_info` | 纯 Python 解 STL：三角面数、包围盒 |
 | `sw_mesh_compare` | 网格包围盒 vs 实体包围盒对比 |
-| `sw_mesh_to_surface` | **封存**：SW2024 的 SurfaceFromMesh 恒 errcode=-1，限定 SW2022 及以下 |
+| `sw_mesh_to_surface` | **封存未注册**（不计入 81 个工具，op 名保留）：SW2024 的 `SurfaceFromMesh` 恒 errcode=-1，限定 SW2022 及以下 |
 
-### feature — `sw-forge-feature`（16 个：15 可用 + 1 受限，2026-12-14 补 `sw_feat_mirror`）
+### feature — `sw-forge-feature`（19 个：18 可用 + 1 受限；2026-12-14 补 `sw_feat_mirror`，2026-12-16 补 `sw_feat_hole_toolbox` / `sw_feat_hole_toolbox_table`）
 
 | 工具 | 能干什么 |
 | --- | --- |
@@ -111,6 +117,8 @@
 | `sw_feat_project_curve` | 投影曲线：`sketch` + `sketch2`（两草图求交出 3D 曲线，扫掠路径常用）或 `sketch` + `face_point_mm`（草图投到面）。走 `IModelDoc2.InsertProjectedSketch2(Reverse)`（API 文档标 Obsolete，SW2024 COM 仍可调）。**2026-12-13 实测**：特征名「曲线1」、类型 `RefCurve`（不是 ProjectedCurve，按类型判成功会误报）；两张草图被占用后不能再拿去投影第二次，要新建草图 |
 | `sw_feat_split_line` | 分割线（投影型）：`sketch` + `faces[{point_mm,normal}]`，把草图轮廓投到面上切面。`InsertSplitLineProject(IsDirectional, FlipDir)`；Mark 配方 = 草图 4 / 面 1。**2026-12-13 实测**：箱体顶面 6 面→7 面、体积 160000 mm³ 不变；面用 `face.Select2(True,1)` 选不上，必须退回 `Extension.SelectByRay(..., mark=1)` |
 | `sw_feat_flex` | **Flex 弯曲/扭曲/锥削/伸展**（2026-12-17，内部 op 名 `feat_flex`）：走 `FeatureManager.InsertFlexFeature`（17 参，须先 `body.Select(False,1)`）。`type`=bend(0)/taper(1)/twist(2)/stretch(3)（**与 API 文档的 1/2 写反**）、`angle_deg` 度（内部转弧度）、`bend_axis`（红 X）/`twist_axis`（蓝 Z，兼修剪面法向）、`pivot_mm`（缺省 bbox 中心）、`left_trim_mm`/`right_trim_mm`（修剪面到三重轴原点距离，mm；缺省 = `GetExtremePoint(±tan)` 的精确极值——**不能用 bbox 算**，bbox 虚胖 0.0002mm，trim 差 0.0001 就可能出体积 0 坏壳）、`hard_edges`。实测：80×5×1000 直条 twist 180°→V 405442.22 bbox 109.34×93.16×1000；再 bend 360°（bend_axis [0,-1,0]）→ V 405453.66 bbox 363.12×80.85×383.03（= 莫比乌斯模板逐位一致）。回包 `warning` 非空 = 体积 0 坏壳。没有改已有 Flex 参数的 API |
+| `sw_feat_hole_toolbox` | **Toolbox 真异型孔向导**（内部 op `hole_wizard`，`engine=toolbox-wizard`）：`type=counterbore` 柱沉（GB/T 70.1）/ `countersink` 锥沉 90° / `hole` 普通孔（钻孔大小、螺钉间隙、螺纹底孔、暗销孔）；`fastener` 索引默认按 type 取（柱沉 361 / 锥沉 362 / 普通孔 355）。出图能直接标「M6 柱形沉头孔」。带体积自校验（`ratioBand`）与失败自动回滚；`type=hole`、`end=blind`、`end=through_both` 三档本机实测向导建坏（分别返回 None / 恒定负体积），自动降级几何等效并在回包 `notes` 说明，`force_geometry:true` 可直接跳过向导 |
+| `sw_feat_hole_toolbox_table` | 查异型孔向导用的 GB 紧固件索引表（柱沉 361 内六角圆柱头 / 锥沉 362 / 普通孔 355 等），纯数据 |
 
 ### param — `sw-forge-param`（5 个，全部可用）
 
@@ -156,7 +164,7 @@
 
 ## 验收状态
 
-- **73 个注册**（2026-12-14 补注后）：`feat_edit` 受限（后期绑定 COM 下写入不持久）；`mesh_to_surface` 封存未注册——73 与桥 74 个 op 只差这一个。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**。质量属性在 G01–G19 全量回归中稳定回读。
+- **81 个注册**（2026-12-20 按代码点过，口径见文首）：core 48 / feature 19 / surface 6 / mesh 3 / param 5；桥 89 个 op，其中 `mesh_to_surface` 封存未注册。`feat_edit` 受限（后期绑定 COM 下写入不持久）。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**；`dev_*` 四件与 `sw_feat_hole_toolbox(_table)` 只做过调用冒烟。质量属性在 G01–G19 全量回归中稳定回读。
 - **工程图 2D 标注 G29 PASS**（2026-12-13，单跑 45 s）：拾取 6 边（36 边全解析 1.8 s）、H60/V40/R10 三条驱动尺寸、错 `expect_mm` 回滚到 0 条、`move` 落点跟随、`finalList.count==3`、PDF 61.5 KB。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸
@@ -180,8 +188,8 @@
 1. **守卫真机拦截验收**——"连续 new 十次总数不超过 2"、"连续 open 三十个第 26 个被拒"两条完整验收需要干净会话；`_reclaim` 自动回收在触线时的实际行为也待真机确认
 2. **草图步骤偶发阻塞**（未复现）——需要复现才能定位；`build` 的 stderr step 日志已就位
 3. ~~**`param_equation` 语法对齐**~~——2026-12-10 实测 `Add2(-1, '"D1@草图2" = "D1@草图1" + 10', True)` 返回 1、`EvaluateAll` 后从动尺寸跟着改，已可用；重复添加同一式子会被拒（-1），属预期
-4. **截图路径写死** `D:\DSH-MODELING\work\shots\`——改成配置项
-5. **feature 0.4.1**：~~`sw_feat_hole_wizard` 支持实体面草图~~——实体面开孔走 `sketch_face` + `build(cut)`；异型孔向导一度因缺 Toolbox 放弃、改由 12-11 的 `sw_feat_hole_std` 承担，**但 2026-12-16 Toolbox 已接通（补 `HKLM\...\AddInsStartup` 两个 GUID 后 `swtoolbox.dll` 正常加载），`HoleWizard5` 值得重新测绘封装**（12 个 `Value` 参数 + 三套索引，参数错会静默返回 None）；`sw_feat_edit_feature` 需另找可写回的圆角/倒角参数 API（当前后期绑定 COM 下写入不持久）；`direction_name`/`axis` 参数实际被忽略，需明确是否移除或实现
+4. ~~**截图路径写死**~~——✅ 2026-12-20 核已解决：`shot.py` 的 `shots_dir()` 依次认 `hint` → 环境变量 `SW_FORGE_SHOTS_DIR` → 默认 `D:\DSH-MODELING\work\shots`
+5. **feature 0.4.1**：~~`sw_feat_hole_wizard` 支持实体面草图~~——实体面开孔走 `sketch_face` + `build(cut)`。~~异型孔向导因缺 Toolbox 放弃~~——**2026-12-16 Toolbox 接通后已封装成 `sw_feat_hole_toolbox` + `sw_feat_hole_toolbox_table`**（op `hole_wizard`，`engine=toolbox-wizard`，带体积自校验与失败回滚），柱沉/锥沉两档走真向导；**仍坏的三档**：`type=hole`（紧固件 355 返回 None）、`end=blind`（恒定 −22937 mm³）、`end=through_both`（恒定 −19194 mm³），当前自动降级几何等效（几何对、但出图没有孔标注），要真 Toolbox 特征还需另找 `Value1..12` 参数组合；`sw_feat_edit_feature` 需另找可写回的圆角/倒角参数 API（当前后期绑定 COM 下写入不持久）；`direction_name`/`axis` 参数实际被忽略，需明确是否移除或实现
 6. **放样垂直面矩形交互**——投影坐标与 loft 选择语义的交互未摸清，圆轮廓是绕开不是解决
 7. **边缘场景补测**——多配置文档、复杂选择集、大装配上下文
 8. **版本号纪律**——surface/mesh/param 三个包为对齐 Release 曾抬到 0.2.0，0.1.3 统一收口、0.1.4 再统一一次；以后只在发版时统一抬号，平时改动并进"未发布"段
@@ -193,7 +201,7 @@
     要不要按天数/总量清理，等实际攒出几十个 run 再定
 12. ~~**G17 落基线 + 重启核 52**~~——工程图工具随 0.1.5 同步，JS 侧已于 12-11 重启 dsh-tailcat-host 生效（现 53 工具）；**核对时发现 baseline 实际只有 18 条、G17 漏录**（它 PASS 靠的是代码里的硬断言，spec 只作记录），12-11 已补录，现 19 条齐全。
 13. ~~**元信息口径**~~——`TOOLS.md` / 根 README / 五包 README / core CHANGELOG 的 42→52 已于 `8916b0d` 对齐
-13. ~~**未发布改动仍堆着**~~——✅ 2026-12-11 已收口：五包统一 `0.1.5`、各包 CHANGELOG 未发布段全部归并、`pnpm-lock.yaml` 已重算（内部 peer 改 `workspace:*`）、装机副本已 sync；tag `v0.1.5` 与 push 见发布记录。
+14. ~~**未发布改动仍堆着**~~——✅ 2026-12-11 已收口：五包统一 `0.1.5`、各包 CHANGELOG 未发布段全部归并、`pnpm-lock.yaml` 已重算（内部 peer 改 `workspace:*`）、装机副本已 sync；tag `v0.1.5` 与 push 见发布记录。后续 `0.2.2` 收口见 core CHANGELOG 顶部；`feature`/`mesh`/`param`/`surface` 四包 CHANGELOG 的 0.2.2 段 2026-12-20 已补。
 
 
 

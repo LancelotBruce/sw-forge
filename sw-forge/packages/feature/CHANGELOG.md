@@ -1,8 +1,8 @@
 # sw-forge-feature CHANGELOG
 
-> **版本口径（2026-12-11）**：本包与另四包统一记 `0.1.5`；下文的 `0.4.0` / `0.2.0` 是重置前的过程号，只作历史。
+> **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.2`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2`。
 
-## [未发布] 2026-12-17（`feat_flex` Flex 特征：弯曲 / 扭曲 / 锥削 / 伸展）
+## [0.2.2] 2026-12-17（`feat_flex` Flex 特征：弯曲 / 扭曲 / 锥削 / 伸展）
 
 新增 op `feat_flex`（`packages/feature/py/ops_feature.py`，注册进 `OPS`）+ JS 工具 `sw_feat_flex`（`lib/tools/feature.js`）+ `forge_mcp.py` 的 `sw_feat` op 枚举（`flex`）/ `_FEAT_OP`。桥 op 84 → **85**。
 
@@ -14,7 +14,7 @@
 - 实机验收（2026-12-17，SW2024 SP0.1）：全自动（不传 trim）twist 180° → trim 500/500、V 405442.22、bbox 109.34×93.16×1000；再 bend 360° → trim 500/500、V 405453.66、bbox 363.12×80.85×383.03 = 模板。taper 20° → V 404061.5；twist 90° → V 400621.8；stretch 10° → V 422222.2、bbox 80×5×1055.56。错误路径：缺 angle_deg / angle 0 / 两轴平行 / trim ≤ 0 / type 不认识均 BAD_REQUEST。
 - 没有「改已有 Flex 参数」的 API：SW 录制器只录到 `SelectByID2(...,"BODYFEATURE")` + `ActivateSelectedFeature`，面板改值不进宏。
 
-## [未发布] 2026-12-16（`feat_pattern` 圆周阵列：失败自动重试 + 每次都清选择集）
+## [0.2.2] 2026-12-16（`feat_pattern` 圆周阵列：失败自动重试 + 每次都清选择集）
 
 背景：流水里今天 `feat_pattern` 26 成 / 12 败（32% 失败），12 次全是 `PATTERN_FAILED`。逐条比对参数发现**同一组参数在不同时刻一次空、一次成**（01:04:49 空 5874 ms → 01:09:03 成 11564 ms，args 完全相同；01:11:10 又空 814 ms），且失败后紧接着的几次更容易连续失败。根因是失败时直接 `raise`、**没有清选择集**：半套选择留给下一次，越试越脏；几何本身没问题。
 
@@ -30,7 +30,7 @@
   ③ 失败后 `inspect` 复测：1 实体 / 62 面 / 4528.032 mm³，与失败前完全一致，文档没被弄脏；
   ④ 宽 2.6 的槽（超过周长/count=1.571）在本机仍能阵列成功（SW 容忍重叠），说明"自相交"只对 V 沟这类截面成立，别一律套用。
 
-## [未发布] 2026-12-16（环境变更：本机 Toolbox 已接通，`hole_std` 不再是唯一出路）
+## [0.2.2] 2026-12-16（环境变更：本机 Toolbox 已接通，`hole_std` 不再是唯一出路）
 
 ### 环境（不是代码改动）
 - 本机 SW2024 的 Toolbox **注册表缺口已补齐**：`HKLM\SOFTWARE\SolidWorks\AddInsStartup\{ED78333F-D5DB-11d4-BD5A-00C04F019809}` 与 `{ED783340-…}`（补 `(默认)=1`）、`HKLM\SOFTWARE\SolidWorks\AddIns\{同两个}`（补无名默认值 + `Title`）；`D:\SOLIDWORKS Data\lang\chinese-simplified\swbrowser.sldedb` 已补。

@@ -1,6 +1,12 @@
 # 版本记录
 
-> **版本口径（2026-12-11）**：本包随五包统一发布 `0.1.5`（12-10 夜的加厚修复并入本版）；下文的 `0.4.0` / `0.2.0` 是重置前的过程号，只作历史。
+> **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.2`**（`packages/surface/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。
+
+## [0.2.2] 2026-12-17（曲面补强 + 版本对齐）
+
+- `surf_sweep`：有 twist 时 `TwistCtrlOption=8`（传 0 会让扭转静默不生效）。
+- `surf_stitch`：改按特征树计数前后对比判定是否真缝合，未新增特征抛 `SEW_NO_BODY`（旧实现看回包 ok 会误报）。
+- 工具数不变，6 个（`surf_revolve` / `surf_sweep` / `surf_loft` / `surf_fill` / `surf_knit` / `surf_thicken`）。
 
 ## [0.1.5] - 2026-12-10 夜（surface 加厚修复，随 0.1.5 发布）
 
