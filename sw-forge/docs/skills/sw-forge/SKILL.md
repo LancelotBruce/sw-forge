@@ -48,8 +48,8 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 ## 铁律（硬性）
 
-1. **全局串行**：一把锁，别并发提交（SW 单实例，选中态全局；并发会让圆角加错边）。另有窗口/COM 客户端占着 SW 时重操作会明显变慢，先看 `health.op` 与占用，不是桥故障。
-2. **先认领文档**：`NewDocument` 出来的不一定是 `ActiveDoc`，`status` 确认活动文档是自己那件，或 `doc` 显式指定——所有 op 共用活动文档，写错会改到用户正在改的件。`save`/`close` 一律带 `doc`（标题或路径），另存前回读标题一致。
+1. **全局串行**：一把锁，别并发提交（SW 单实例，选中态全局；并发会让圆角加错边）。**这个 SW 不是只有你在用**：面板、宿主、别的会话都会自己发 `status`/`capture`，它们会改活动文档，也会让你排到 `BUSY`（实测 10 分钟窗口里 busy 拒绝 19 次、别人一次 `capture` 独占 36.9 s）。另有窗口/COM 客户端占着 SW 时重操作会明显变慢，先看 `health.op` 与占用，不是桥故障。
+2. **写操作一律显式带 `doc`**：`NewDocument` 出来的不一定是 `ActiveDoc`，而且**别的会话发一次 `status`/`capture` 就能把活动文档切走**——2026-12-20 因此把一刀凸台 + 一张草图建到了用户正在改的 `阐释者-v8` 上（删特征后按日志里上次的 1050367.1 对账，回读 1050367.125、实体 20 才确认复原）。`sketch`/`sketch_face`/`build`/`feat_*`/`section`/`dimension`/`save`/`close` 全部给 `doc`（标题或路径），永远别假设"活动文档是我那件"。
 3. **建件即命名**：`new {name:"滚花螺母_v5"}` / `dev_new {name:"圆周阵列", purpose:"…"}` 当场 SaveAs 落盘——测试件落 `D:\DSH-MODELING\work\tests\测试_<方向>_<NN>.SLDPRT`（`index` 可钉号），正式件 `名字_v<N>.SLDPRT` 落 `out\`；重名回 `FILE_EXISTS`，要新件换号。
 4. **关件必须点名**：`close` 只认 `doc`（标题或路径）；不点名且没 `all:true` → `NEED_TARGET`；白名单外参数名（如 `title`）→ `BAD_REQUEST`（曾一次误关 3 个文档）。`delete:true` 只删 `work\tests` 里的，别处 `NOT_TEST`。
 5. **开发期临时零件只走 `dev_*`**，不许裸 `new`。`dev_new` 进门过「试验预算闸」：
@@ -66,7 +66,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
    - Python 探针：`with sw_com.scratch_part(sw) as doc:`（进程级上限 `SW_FORGE_SCRATCH_LIMIT`=2，账本 `%TEMP%\sw-forge-scratch\open.json`；硬杀遗留由 `dev_list`/`sweep_scratch_docs` 清）。
 6. **参数不确定就查源码**：`Grep` 该 op 函数里的 `args.get("…")`（op 名 = 函数名）。`capture` 的 `out_width/out_height/hide_refs/ref_kinds`、`materials.list_all` 只认 snake_case（驼峰静默丢）。`build` 的步骤键是 `op` 不是 `step`。
 7. **结果判读**：回包 `{ok,data,ms}` 或 `{ok:false,code,message,ms}`；`build` 步骤级失败外层仍 `ok:true`，看 `data.ok`/`created`。出错先看 `code` 再 `message`，别原样重试（`TIMEOUT` 后先 `census` 看现状）。扫描/阵列成功但体积没变会带 `warning` 或抛错（`SWEEP_CUT_EMPTY`、`PATTERN_FAILED`、`MIRROR_EMPTY`、`NO_EDGE`）。`check` 类 op 已有自检的别关掉（如 `drawing_dimension` 的 `expect_mm`）。
-8. **改代码后**：改 `packages\core\py\*.py` → `POST http://127.0.0.1:47901/reload`（或 `sw.ps1 -Reload`）→ 下一次 op 自动重建子进程。stderr 落 `D:\DSH-MODELING\work\logs\sw-bridge-stderr.log`（`GET /log?n=60`）。桥层事件（busy/pending/stalled/reload/child_spawn/child_exit）查 `journal source=bridge`（落 `logs\bridge-events-YYYYMMDD.jsonl`）。新加 op 往 `ops_*.py` 加 `@op` 函数即可，`/ops` 自动扫出。
+8. **改代码后**：改 `packages\core\py\*.py` → `POST http://127.0.0.1:47901/reload`（或 `sw.ps1 -Reload`）→ 下一次 op 自动重建子进程。**reload 前先看 `health.op.name`**：有人（面板/别的会话）的 job 在跑时 `/reload` 回 409，不要 force、不要连发，等它跑完再 reload（reload 会重建子进程，正在跑的那单会被打断）。stderr 落 `D:\DSH-MODELING\work\logs\sw-bridge-stderr.log`（`GET /log?n=60`）。桥层事件（busy/pending/stalled/reload/child_spawn/child_exit）查 `journal source=bridge`（落 `logs\bridge-events-YYYYMMDD.jsonl`）。新加 op 往 `ops_*.py` 加 `@op` 函数即可，`/ops` 自动扫出。
 9. 每轮任务开工/收尾各打一条 `journal_mark {note:"…"}`。
 10. **基准面节制（硬性）**：在已有零件的实体面上建草图优先用 `sketch_face`（给 `face_point_mm`+`face_normal`，直接建面上草图、不新增基准面）；孔位/凹槽/凸台等能落在现有平面或端面上的，一律不要在基准面上重画。只有确实需要悬空/特定角度平面时才用 `plane`，并复用已有基准面；禁止为试探、读轴向、调试观察批量建面，工作件不得残留无用基准面。
 
