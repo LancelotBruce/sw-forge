@@ -130,6 +130,106 @@ PY_DIR = _find_py_dir()
 LOG_FILE = _find_log_file()
 DEFAULT_TIMEOUT = float(os.environ.get("SW_BRIDGE_TIMEOUT", "900"))
 
+# ---------------------------------------------------------------- 按 op 的超时预算（K3）
+# 来源：303 份 run-*.jsonl / 10748 行录制（2026-12-08 → 12-20）按 op 统计的
+#   p50/p90/p95/max，见 docs/K3-op-budget-baseline-20261220.md。改表先改那份文档。
+#
+# 为什么不能只有一个 900：实测 op 之间差两个数量级 —— `census` p95 0.5 秒，
+#   `feat_chamfer` p95 149.7 秒（千面件上倒角）。统一 900 的后果是**两头都错**：
+#   快 op 卡住要白等 15 分钟才报错（还占着 SW 的单实例锁），
+#   慢 op 一旦真过 900 就被杀进程（最贵的错误：SW 侧动作可能做了一半）。
+#
+# 档位只有 60/120/180/300/600/900 六档，取值口径 = max(实测 max, 2×p95) 向上取档，
+#   且不低于 60。900 只留给"表里没有的 op"和装配类。
+OP_BUDGET_SEC_BY_OP = {
+    # 文档/查询类：快，卡住要立刻知道
+    "status": 60, "census": 60, "new": 60, "close": 60, "list_docs": 60,
+    "get_props": 60, "set_props": 60, "materials": 60, "material": 60,
+    "export": 120, "save": 600,            # save max 420.7（大件另存）——误杀在这里代价最高
+    "open": 180, "view": 120,
+    # 检查/看图
+    "inspect": 300, "capture": 300,        # inspect max 265.9，与 O3 的 300 同源
+    # 建模
+    "build": 180, "plane": 60, "axis": 60, "section": 60, "dimension": 60,
+    "sketch_lengths": 60, "sketch_face": 60, "sketch_convert": 60,
+    "sketch_offset": 60, "sketch_mirror": 60, "sketch": 60,
+    "feat_chamfer": 300, "feat_pick": 180, "feat_fillet": 120,
+    "feat_pattern": 120, "feat_mirror": 120, "feat_sweep_cut": 120,
+    "feat_project_curve": 60, "feat_split_line": 60, "feat_helix": 60,
+    "feat_dome": 60, "feat_shell": 60, "feat_draft": 60, "feat_flex": 60,
+    "feat_edit": 60, "feat_hole": 60, "cosmetic_thread": 60,
+    "surf_loft": 60, "surf_thicken": 60, "surf_sweep": 60,
+    "surf_revolve": 60, "surf_stitch": 60,
+    # 工程图/装配/DFM
+    "drawing": 120, "drawing_export": 120, "drawing_annotate": 60,
+    "drawing_title": 60, "drawing_dimension": 60, "drawing_dimensions": 60,
+    "drawing_pick": 60, "assembly": 600, "interference": 300,
+    "dfm_review": 300, "gb_lookup": 60, "study": 300, "bom": 60,
+    # 开发用（dev_* 会建件、跑回归，比普通 op 慢）
+    "dev_new": 120, "dev_list": 60, "dev_close": 60, "dev_gate": 60,
+}
+# 表里没列到的按前缀兜底，别让一个新 op 悄悄吃掉 900 秒
+OP_BUDGET_SEC_BY_PREFIX = (
+    ("feat_", 180), ("hole_", 180), ("thread", 180), ("surf_", 180),
+    ("sketch", 60), ("drawing", 120), ("param_", 60), ("dev_", 120),
+    ("sheet", 180), ("assembly", 600), ("dfm", 300), ("gb_", 300),
+)
+# 超时提示里报实测基线用（只收表里有的 op 的代表值：p95 / max，秒）
+OP_STATS_SEC = {
+    "status": (4.6, 60.0), "census": (0.5, 0.7), "new": (7.7, 38.3),
+    "open": (38.0, 121.3), "save": (3.8, 420.7), "build": (36.6, 135.2),
+    "inspect": (30.4, 265.9), "capture": (37.8, 132.9), "view": (17.8, 69.4),
+    "feat_fillet": (42.7, 67.9), "feat_chamfer": (149.7, 243.4),
+    "feat_pattern": (28.6, 61.4), "feat_mirror": (27.8, 71.6),
+    "feat_pick": (67.2, 129.6), "plane": (4.4, 15.0),
+    "drawing": (41.0, 54.2), "assembly": (2.8, 3.7),
+    "dev_new": (28.3, 73.9), "dev_list": (7.9, 19.7),
+}
+
+
+def _budget_table_off():
+    """全局拉平：SW_BRIDGE_BUDGET=off 时所有 op 都回到 DEFAULT_TIMEOUT。排障用。"""
+    return os.environ.get("SW_BRIDGE_BUDGET", "").strip().lower() in ("off", "0", "false", "no")
+
+
+def _op_budget(op):
+    """按表取该 op 的默认预算，返回 (秒, 来源)。来源进回包，便于判断是哪一层定的。"""
+    if not op:
+        return DEFAULT_TIMEOUT, "default"
+    if _budget_table_off():
+        return DEFAULT_TIMEOUT, "table_off"
+    key = str(op).strip().lower()
+    if key in OP_BUDGET_SEC_BY_OP:
+        return float(OP_BUDGET_SEC_BY_OP[key]), "table"
+    for prefix, sec in OP_BUDGET_SEC_BY_PREFIX:
+        if key.startswith(prefix):
+            return float(sec), "table_prefix"
+    return DEFAULT_TIMEOUT, "default"
+
+
+def _resolve_budget(op, args, explicit=None):
+    """定这次请求的预算。优先级：显式 timeout > args.budget_s > op 表 > 默认。
+
+    args.budget_s 是**桥层参数**，解析后从 args 里摘掉，不下发给子进程——
+    子进程的 handler 不认识它，留着只会让 args 回执里多一条看不懂的键。
+    """
+    if isinstance(args, dict) and "budget_s" in args:
+        raw = args.pop("budget_s")
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            value = None
+        if value and 5.0 <= value <= 86400.0:
+            return value, "args"
+    if explicit:
+        try:
+            value = float(explicit)
+        except (TypeError, ValueError):
+            value = None
+        if value and 5.0 <= value <= 86400.0:
+            return value, "explicit"
+    return _op_budget(op)
+
 # ---------------------------------------------------------------- 桥层事件流水（持久化）
 # 子进程里的 recorder 记的是"op 干了什么"；这里记的是"桥自己对请求做了什么"：
 # 提交/结束/BUSY 拒绝/pending 回执、看门狗 stalled、reload、子进程启停与死活。
@@ -308,10 +408,12 @@ def _op_view():
         return {"name": None, "reqId": None, "elapsedSec": None,
                 "progress_age_sec": None, "progress_stalled": False,
                 "no_progress_sec": NO_PROGRESS_SEC, "signalCount": 0,
+                "budgetSec": None, "budgetSource": None,
                 "lastSignal": None, "hint": None}
     age = round(now - last, 1) if last else None
     elapsed = round(now - started, 1) if started else None
     limit = _no_progress_sec(cur)
+    budget, budget_source = _op_budget(cur)
     stalled = bool(age is not None and age >= limit)
     if stalled:
         first = False
@@ -325,11 +427,12 @@ def _op_view():
         hint = ("已 %.0f 秒无任何输出（本 op 阈值 %.0f 秒）：先 GET /log?n=50 看最后一步，"
                 "再决定继续等还是 /reload；子进程未被杀，状态仍是 running" % (age, limit))
     else:
-        hint = ("在跑，最近一次输出在 %.0f 秒前（本 op 阈值 %.0f 秒），按原 timeout 继续等；"
-                "不要重复发同一条 op" % (age or 0, limit))
+        hint = ("在跑，最近一次输出在 %.0f 秒前（静止阈值 %.0f 秒 / 本 op 预算 %.0f 秒），"
+                "按原 timeout 继续等；不要重复发同一条 op" % (age or 0, limit, budget))
     return {"name": cur, "reqId": req, "elapsedSec": elapsed,
             "progress_age_sec": age, "progress_stalled": stalled,
             "no_progress_sec": limit, "signalCount": cnt,
+            "budgetSec": budget, "budgetSource": budget_source,
             "lastSignal": sig, "hint": hint}
 
 
@@ -368,11 +471,12 @@ _COUNTS = {"submit": 0, "pending": 0, "busy": 0, "since": time.time()}
 
 
 class Job:
-    def __init__(self, op, args, timeout):
+    def __init__(self, op, args, timeout, source="default"):
         self.id = uuid.uuid4().hex[:8]
         self.op = op
         self.args = args
         self.timeout = timeout
+        self.budgetSource = source
         self.createdAt = time.time()
         self.startedAt = None
         self.finishedAt = None
@@ -382,7 +486,8 @@ class Job:
     def run(self):
         self.startedAt = time.time()
         try:
-            self.reply = CHILD.call(self.op, self.args, self.timeout)
+            self.reply = CHILD.call(self.op, self.args, self.timeout,
+                                    budget_source=self.budgetSource)
         except Exception as exc:  # noqa: BLE001
             self.reply = {"ok": False, "code": "DAEMON_ERROR",
                           "message": "%s: %s" % (type(exc).__name__, exc)}
@@ -445,14 +550,18 @@ def job_active_view():
             "elapsedSec": round(time.time() - (j.startedAt or j.createdAt), 1)}
 
 
-def job_submit(op, args, timeout, window=None):
-    """窗口化派发。window<=0 = 回到老的全阻塞行为（CLI 默认走这条，脚本兼容优先）。"""
+def job_submit(op, args, timeout=None, window=None):
+    """窗口化派发。window<=0 = 回到老的全阻塞行为（CLI 默认走这条，脚本兼容优先）。
+
+    timeout=None 表示"按 op 表定"（K3）。显式给值仍最高优先——老脚本传 900 的行为不变。
+    """
     if not op or not isinstance(op, str):
         return {"ok": False, "code": "BAD_REQUEST", "message": "op 必须是非空字符串"}
     if args is None:
         args = {}
     if not isinstance(args, dict):
         return {"ok": False, "code": "BAD_REQUEST", "message": "args 必须是对象"}
+    budget, budget_source = _resolve_budget(op, args, timeout)
     try:
         win = WINDOW_SEC if window is None else float(window)
     except (TypeError, ValueError):
@@ -471,11 +580,11 @@ def job_submit(op, args, timeout, window=None):
                     "elapsedSec": cur_elapsed,
                     "hint": "忙：SolidWorks 单实例，一次只跑一个 op。别重发同一条命令，"
                             "用 GET /job?jobId=%s 或 sw job %s 等它结束" % (cur.id, cur.id)}
-        job = Job(op, args, timeout)
+        job = Job(op, args, budget, budget_source)
         _JOBS[job.id] = job
         _ACTIVE["id"] = job.id
-        event("job_submit", job=job.id, op=op, timeout=timeout, window=win,
-              argKeys=sorted(args)[:12])
+        event("job_submit", job=job.id, op=op, timeout=budget, budgetSource=budget_source,
+              window=win, argKeys=sorted(args)[:12])
 
     threading.Thread(target=job.run, daemon=True).start()
 
@@ -643,7 +752,29 @@ class Child:
                 "opCount": self.op_count}
 
     # ---- 派发 --------------------------------------------------------
-    def call(self, op, args, timeout=DEFAULT_TIMEOUT):
+    def _timeout_reply(self, op, budget, source, started):
+        """预算用尽的回包。带上"它到底还在不在干活"的证据，别让调用方盲猜。"""
+        elapsed = time.time() - started
+        age = _op_view().get("progress_age_sec")
+        stats = OP_STATS_SEC.get(str(op or "").strip().lower())
+        baseline = ("（该 op 实测 p95 %.1f 秒 / max %.1f 秒）" % stats) if stats else ""
+        if age is not None and age <= 30.0:
+            hint = ("最后一次输出在 %.0f 秒前，像是还在干活：若这件本来就大，带 "
+                    "args.budget_s=%d 重发；重发前先 status 看文档还在不在。"
+                    % (age, int(max(budget * 2, 300))))
+        else:
+            hint = ("已 %s 秒无任何输出，多半真卡在 COM：先 GET /log?n=50 看最后一步，"
+                    "再决定 /reload 还是重发。" % ("?" if age is None else "%.0f" % age))
+        event("timeout", op=op, budgetSec=round(float(budget), 1), source=source,
+              elapsedSec=round(elapsed, 1), progressAgeSec=age)
+        return {"ok": False, "code": "TIMEOUT", "op": op,
+                "budget_s": round(float(budget), 1), "budget_source": source,
+                "elapsed_s": round(elapsed, 1), "progress_age_sec": age,
+                "message": "本 op 预算 %.0f 秒用尽（来源 %s），子进程已杀，下次请求自动重启%s"
+                           % (float(budget), source, baseline),
+                "hint": hint}
+
+    def call(self, op, args, timeout=DEFAULT_TIMEOUT, budget_source="default"):
         if not op or not isinstance(op, str):
             return {"ok": False, "code": "BAD_REQUEST", "message": "op 必须是非空字符串"}
         if args is None:
@@ -654,6 +785,7 @@ class Child:
         with self.lock:
             self.ensure()
             req_id = uuid.uuid4().hex[:8]
+            started = time.time()
             payload = json.dumps({"id": req_id, "op": op, "args": args}, ensure_ascii=False) + "\n"
             # O3：从这里开始算"当前 op"，任何一行子进程输出都会刷新 progress_age_sec。
             # 退出路径（成功 / TIMEOUT / CHILD_DEAD）一律走 finally，不留脏状态。
@@ -671,14 +803,12 @@ class Child:
                     remain = deadline - time.time()
                     if remain <= 0:
                         self._kill_quiet("timeout")
-                        return {"ok": False, "code": "TIMEOUT",
-                                "message": "超过 %.0f 秒未回应，子进程已杀，下次请求自动重启" % float(timeout)}
+                        return self._timeout_reply(op, timeout, budget_source, started)
                     try:
                         line = self.q.get(timeout=remain)
                     except queue.Empty:
                         self._kill_quiet("timeout")
-                        return {"ok": False, "code": "TIMEOUT",
-                                "message": "超过 %.0f 秒未回应，子进程已杀，下次请求自动重启" % float(timeout)}
+                        return self._timeout_reply(op, timeout, budget_source, started)
                     if line is None:
                         # EOF：子进程自己退了。stdout 里可能有非 JSON 的 print，宽容跳过。
                         self._kill_quiet("eof")
@@ -793,6 +923,22 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/ops":
                 return self._send(200, {"ok": True, "data": {"total": sum(len(v) for v in scan_ops().values()),
                                                               "byFile": scan_ops()}})
+            if path == "/budgets":
+                # K3：把"每个 op 到底等多久"摊开。模型/人不用翻源码也能判断该不该重发。
+                qs = _query(self.path)
+                one = str(qs.get("op", "")).strip()
+                if one:
+                    sec, source = _op_budget(one)
+                    return self._send(200, {"ok": True, "data": {
+                        "op": one, "budget_s": sec, "source": source,
+                        "stats": OP_STATS_SEC.get(one.lower())}})
+                return self._send(200, {"ok": True, "data": {
+                    "tableOff": _budget_table_off(), "default_s": DEFAULT_TIMEOUT,
+                    "byOp": dict(sorted(OP_BUDGET_SEC_BY_OP.items())),
+                    "byPrefix": [list(p) for p in OP_BUDGET_SEC_BY_PREFIX],
+                    "stats": {k: list(v) for k, v in sorted(OP_STATS_SEC.items())},
+                    "note": "budget 优先级：显式 timeout > args.budget_s > op 表 > 默认。"
+                            "实测依据 docs/K3-op-budget-baseline-20261220.md"}})
             if path == "/log":
                 n = 100
                 if "n=" in self.path:
@@ -867,7 +1013,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "data": res})
             if path == "/op":
                 reply = job_submit(body.get("op"), body.get("args", {}),
-                                   timeout=body.get("timeout") or DEFAULT_TIMEOUT,
+                                   timeout=body.get("timeout"),
                                    window=body.get("window"))
                 reply["ms"] = int((time.perf_counter() - started) * 1000)
                 return self._send(200, reply)

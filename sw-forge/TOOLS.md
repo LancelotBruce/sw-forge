@@ -235,6 +235,18 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
   | `plane` 空件 | 特征 18→19、`probe_ms:61` | 两次快照纯开销 61 ms，占该 op 1.37 s 的 4.4% |
 
   6 链 golden 回归复跑 PASS（`Emerge` 全 0.00），六步耗时与加断言前同档（5.9/4.8/4.0/3.2/4.4/2.1 s），未见额外开销。开关 `SW_FORGE_GEOM_ASSERT=off`。
+- **按 op 的超时预算 K3 已落地（2026-12-20）**：`tools/sw-forge-bridge/swd.py`。不再所有 op 共用 `SW_BRIDGE_TIMEOUT=900`，改成六档 **60/120/180/300/600/900**，单 op 取值口径 `max(实测 max, 2×p95)` 向上取档、不低于 60。依据是 303 份 `run-*.jsonl`（10748 行）按 op 统计的 p50/p90/p95/max，全表见 `docs/K3-op-budget-baseline-20261220.md`。
+  解析优先级：**显式 `timeout` > `args.budget_s` > op 表 > 前缀表 > 900**。`args.budget_s` 是桥层参数，解析后从 args 摘掉不下发；`SW_BRIDGE_BUDGET=off` 把整表拉平回 900。
+  | 档 | 代表 op | 依据 |
+  |---|---|---|
+  | 60 s | `status` `census` `plane` `axis` `section` `sketch_*` | p95 全部 < 6 s |
+  | 120 s | `feat_fillet` `feat_pattern` `feat_mirror` `drawing` `dev_new` | max 54–74 s |
+  | 180 s | `open` `build` `feat_pick`、前缀 `feat_/hole_/thread/surf_` | max 121–136 s |
+  | 300 s | `inspect` `capture` `feat_chamfer` `interference` | max 133–266 s（`feat_chamfer` p95 149.7 / max 243.4） |
+  | 600 s | `save` `assembly` | `save` max 420.7 s——误杀等于"正式件没存上" |
+
+  `TIMEOUT` 回包重写了，现在带 `budget_s` / `budget_source`（table/args/explicit/default/table_off）/ `elapsed_s` / `progress_age_sec` / 该 op 的实测 `p95, max`，并给一条二选一的 hint：最后 30 秒内还有输出→"像在干活，带 `budget_s=N` 重发"；早就静默→"先 `/log?n=50` 再决定"。新增 `GET /budgets`（整表）与 `GET /budgets?op=x`（单查），`/health` 的 `op` 段加了 `budgetSec`/`budgetSource`。
+  实机验收：`build` 8 步 + `budget_s=5` → 5.0 s 回 `TIMEOUT`（`budget_source:"args"`、`progress_age_sec:1.2`）；杀进程后下一次 `status` 2 s 内自动重连，**SW 里文档与实体仍在**；6 链 golden 复跑 PASS（5091/4728/3220/2895/4315/1964 ms，无一步触顶）。**注意：改的是 daemon，`/reload` 不生效，必须 `sw.ps1 -Down` + `-Up` 重启桥。**
 - **工程图 2D 标注 G29 PASS**（2026-12-13，单跑 45 s）：拾取 6 边（36 边全解析 1.8 s）、H60/V40/R10 三条驱动尺寸、错 `expect_mm` 回滚到 0 条、`move` 落点跟随、`finalList.count==3`、PDF 61.5 KB。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸
