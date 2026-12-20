@@ -73,7 +73,8 @@ def _consumed_names(doc):
     仍加个 60 步护栏防异常链。
     """
     used = set()
-    for row in _top_features(doc):
+    rows = _top_features(doc)
+    for idx, row in enumerate(rows):
         try:
             sub = sw_com._value(row["feat"], "GetFirstSubFeature")
         except Exception:  # noqa: BLE001
@@ -92,6 +93,16 @@ def _consumed_names(doc):
                 sub = sw_com._value(sub, "GetNextSubFeature")
             except Exception:  # noqa: BLE001
                 break
+        # 2026-12-21：HoleWzd 的“孔位草图”在树里是独立顶层 ProfileFeature（不在
+        # GetFirstSubFeature 链里；链里只有 3D草图/剖面草/孔螺蚊线）。HoleWzd 依赖它
+        # 定位，不能当孤儿删。HoleWizard5 建特征时选中的点草图紧接着排在 HoleWzd 前面。
+        if str(row.get("type")) == "HoleWzd":
+            for j in range(idx - 1, -1, -1):
+                if rows[j].get("type") in SKETCH_TYPES:
+                    used.add(rows[j]["name"])
+                    break
+                if rows[j].get("type") not in ("HoleWzd",):
+                    break
     return used
 
 
@@ -310,4 +321,115 @@ def sketch_info(args):
     cl = [s for s in out_segs if s.get("construction")]
     if cl:
         result["centerlines"] = [{"from": s.get("from"), "to": s.get("to")} for s in cl]
+    return result
+
+
+# ------------------------------------------------------------ op：特征/草图改名（备注）
+
+_BAD_NAME_CHARS = set('/\\:?*"<>|')
+
+
+def _safe_name_hint(name):
+    """把非法字符换成 '-'，给 feat_rename 的报错附一个可直接抄的安全名。"""
+    return "".join("-" if ch in _BAD_NAME_CHARS else ch for ch in name.strip()).strip("-")
+
+
+@op
+def feat_rename(args):
+    """按名重命名顶层特征/草图（给特征树写可读备注名，如 `S02_拉伸_下段圆柱Ø51×19`）。
+
+    args:
+      doc      必填（feat_ 前缀走 doc_guard）
+      renames  [{"from":"草图1","to":"S02_草_下段圆柱Ø51"}, ...] 或 {"草图1":"S02_..."}
+      dry_run  true 只校验不写
+
+    规则：
+      · from 必须是顶层特征名（FeatureManager.GetFeatures(True)），找不到整单拒绝（NOT_FOUND）；
+      · to 非空、不含 / \\ : ? * " < > |、不与其它顶层名或本单其它目标重名（BAD_REQUEST，并附安全名建议）；
+      · 写 `Feature.Name = 新名` 后立刻回读核对；任何一条没改成 → RENAME_FAILED；
+      · 只改名不动几何：返回 特征数 / 体积 前后对比。
+    """
+    doc = _target_doc(_sw(args), args)
+    raw = args.get("renames")
+    pairs = []
+    if isinstance(raw, dict):
+        pairs = [(str(k), str(v)) for k, v in raw.items()]
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                pairs.append((str(item.get("from") or ""), str(item.get("to") or "")))
+            elif isinstance(item, (list, tuple)) and len(item) == 2:
+                pairs.append((str(item[0]), str(item[1])))
+    if not pairs:
+        raise sw_com.SwError("BAD_REQUEST：feat_rename 需要 renames（[{from,to}] 或 {旧名:新名}）")
+    dry = bool(args.get("dry_run", False))
+
+    table = _top_features(doc)
+    by_name = {row["name"]: row for row in table}
+    existing = set(by_name)
+    missing = [old for old, _ in pairs if old not in existing]
+    if missing:
+        raise sw_com.SwError("NOT_FOUND：顶层找不到 %s" % ", ".join(missing))
+    bad = []
+    targets = {}
+    for old, new in pairs:
+        new = new.strip()
+        if not new or any(ch in _BAD_NAME_CHARS for ch in new):
+            hint = _safe_name_hint(new)
+            why = "空名或含非法字符 / \\ : ? * \" < > |"
+            if hint and hint != new:
+                why += "；建议→%s" % hint
+            bad.append({"from": old, "to": new, "why": why})
+            continue
+        if new in targets.values():
+            bad.append({"from": old, "to": new, "why": "本单内目标名重复"})
+            continue
+        if new != old and new in existing:
+            bad.append({"from": old, "to": new, "why": "与现有特征重名"})
+            continue
+        targets[old] = new
+    if bad:
+        raise sw_com.SwError("BAD_REQUEST：改名参数不合法 %s"
+                             % "; ".join("%s→%s(%s)" % (b["from"], b["to"], b["why"]) for b in bad))
+
+    plan = [{"from": old, "to": new, "type": by_name[old]["type"]} for old, new in pairs if new != old]
+    result = {"doc": _doc_title(doc), "dryRun": dry, "planned": plan,
+              "renamed": [], "failed": [], "skipped": [old for old, new in pairs if new == old]}
+    if dry or not plan:
+        result["featureCountBefore"] = result["featureCountAfter"] = _feature_count(doc)
+        return result
+
+    cnt_before = _feature_count(doc)
+    vol_before = _volume_mm3(doc)
+    for item in plan:
+        row = by_name[item["from"]]
+        feat = row["feat"]
+        err = None
+        try:
+            feat.Name = item["to"]
+        except Exception as exc:  # noqa: BLE001
+            err = "%s: %s" % (type(exc).__name__, exc)
+        got = None
+        try:
+            got = str(sw_com._value(feat, "Name"))
+        except Exception:  # noqa: BLE001
+            pass
+        if got != item["to"]:
+            item["got"] = got
+            item["error"] = err or "回读名不一致"
+            result["failed"].append(item)
+        else:
+            result["renamed"].append(item)
+    cnt_after = _feature_count(doc)
+    vol_after = _volume_mm3(doc)
+    result["featureCountBefore"] = cnt_before
+    result["featureCountAfter"] = cnt_after
+    result["volumeBeforeMm3"] = vol_before
+    result["volumeAfterMm3"] = vol_after
+    if vol_before is not None and vol_after is not None:
+        result["volumeDeltaMm3"] = round(vol_after - vol_before, 4)
+    if result["failed"]:
+        raise sw_com.SwError(
+            "RENAME_FAILED：%s" % "; ".join("%s→%s(%s)" % (f["from"], f["to"], f.get("error"))
+                                             for f in result["failed"]))
     return result

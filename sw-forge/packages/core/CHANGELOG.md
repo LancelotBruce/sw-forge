@@ -13,6 +13,7 @@
 - **`inspect features:true` 计数口径拆分（`ops_doc.inspect`，`sw_com` 同名汇总同步补）**：原来"特征数"把 16 个文件夹/原点节点也算进去（前端盖 68），与 `feature_names`（57）对不上。新增 `treeNodeCount` / `sketchCount` / `folderCount` / `originCount` / `modelingFeatureCount`；文件夹按 `TypeName2` 以 `Folder` 结尾识别（FavoriteFolder / SolidBodyFolder / MaterialFolder…，没有统一的 `FtrFolder`），原点按 `OriginProfileFeature` 或名"原点"。实测前端盖 `tree=66 sketch=24 folder=13 origin=1 modeling=28`。
 - **`cut` / `extrude` 失败现场提示**：新增 `_cyl_face_inventory()`（面数 >1200 直接跳过，不拖慢主流程）与 `_cut_failure_hint()`；`COM_NULL` 文案在原"常见原因"后追加"｜现场："——件包围盒尺寸 + 圆柱面直径清单一览 + 两条自查口径（轮廓是否整体落在某个 Ø 内 = 落在已有孔口；刀底是否与面/圆柱壁近相切 = 零厚度）。只报事实，不替用户下根因结论。
 - **`journal_mark` 偶回 `null`**：本轮实测**未复现**（回包正常带 `run` / `seq`）。仍在 `tools/sw-forge-bridge/swd.py` 的 `do_POST` `/op` 分支加兜底：`if not isinstance(reply, dict): reply = {"ok": True, "data": reply}`。注意 `swd.py` 是守护进程本体，`/reload` 只重启子进程，该兜底要等守护进程重启才生效。
+- **`geom_assert` 豁免 `feat_rename`（`geom_assert.py`）**：改名只写 `Feature.Name`、不动几何，特征数/体积前后恒等；此前 `feat_` 前缀默认被当作"必须新增一个特征"，前端盖 V2 每步 rename 都回 `geom.ok=false` +「特征数没增（N→N）」误报（回包 `renamed/failed` 本身是对的）。现把 `feat_rename` 加入 `_ADD_EXEMPT`（与 `feat_delete` 同列）。
 - 实测（SW2024 SP0.1，走桥 `/op`）：`build` 内 `sketch(right)+revolve(360)` → 体积 18849.5559 / 1 实体；六链金样本回归 **PASS**（S1 128000.00 / S2 125989.38 / S3 121968.14 / S4 121890.89 / S5 243781.77 / S6 243781.77，S6b 剖面撤销体积不变，容差 0.05 mm³）；开放轮廓切槽强制失败 → 报错带 `｜现场：件包围盒 40.0×20.0×10.0 mm；1 个圆柱面，直径(mm) 前几个：10；…`，且失败后体积/实体数/树节点数均回滚原样（8000 mm³ / 1 / 20）。
 - 遗留：`revolve` 的 F4 原始场景（右视面 7.5×8 小截面回转切、中心线在 z=49、merge 进已有实体）仍未复现，上表"四配方"只做保险，根因待后续单独追。
 

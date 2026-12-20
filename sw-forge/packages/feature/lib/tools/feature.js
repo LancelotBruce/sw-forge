@@ -548,21 +548,21 @@ export function makeFeatureTools({ call }) {
   tools.push(defineTool({
     name: 'sw_feat_hole_toolbox',
     description:
-      '用 SolidWorks 自带的**异型孔向导（Toolbox 标准孔特征）**打孔 —— 出图能直接标「M6 柱形沉头孔」。' +
-      'type=counterbore 柱形沉孔（GB/T 70.1）/ countersink 锥形沉孔（90°）/ hole 普通孔（钻孔大小、螺钉间隙、螺纹底孔、暗销孔）。' +
-      'end=through 单侧贯通 / through_both 两侧贯通 / blind 盲孔（需 depth_mm）。' +
-      '**本 op 自带解析自校验**：建完立刻算切除体积，与 GB 解析值误差 >8% 就删掉特征并回落几何等效，' +
-      '所以比直接硬拼 HoleWizard5 安全。盲孔在本机向导分支是坏的（切出来恒为一个与尺寸无关的大块），' +
-      '实际会走回落、几何正确。要螺纹孔用 sw_feat_thread；只求几何孔可用 sw_feat_hole_std。单位 mm。',
+      '用 SolidWorks 自带的**异型孔向导（Toolbox 标准孔特征）**打孔 —— 出图能直接标「M6 柱形沉头孔」「M6 螺纹孔」「3/8 Rc 螺纹孔」。' +
+      'type=counterbore 柱形沉孔（GB/T 70.1）/ countersink 锥形沉孔（90°）/ hole 普通孔 / tap 螺纹孔（GB 螺纹孔，装饰螺纹）/ pipetap 锥管螺纹（Rc，装饰螺纹）。' +
+      'end=through 单侧贯通 / through_both 两侧贯通（仅沉孔/普孔）/ blind 盲孔（需 depth_mm；tap/pipetap 另需 thread_depth_mm，且盲孔 depth_mm 必须大于 thread_depth_mm）。' +
+      'tap/pipetap 走真 HoleWzd 特征（size 如 M6 或 Rc3/8，后者自动归一为 3/8），默认 fallback=false，校验不过直接报错、不会用普通切除顶替；也不支持 force_geometry。' +
+      'counterbore/countersink/hole 带解析自校验与失败回落（普通孔/柱锥沉盲孔/两侧贯通本机已知走几何等效）。' +
+      '回包带 feature / sketch（HoleWzd 特征与顶层孔位草图，可用 feat_rename 改成中文名）及 threadProps。单位 mm。',
     parameters: {
       type: 'object',
       properties: {
         type: {
           type: 'string',
-          enum: ['counterbore', 'countersink', 'hole'],
-          description: 'counterbore=柱形沉孔（默认，紧固件 361 内六角圆柱头）；countersink=锥形沉孔（362）；hole=普通孔（355 钻孔大小）',
+          enum: ['counterbore', 'countersink', 'hole', 'tap', 'pipetap'],
+          description: 'counterbore=柱形沉孔（默认，紧固件 361）；countersink=锥形沉孔（362）；hole=普通孔（355）；tap=M 螺纹孔（359，装饰螺纹）；pipetap=Rc 锥管螺纹（360，装饰螺纹）',
         },
-        size: { type: 'string', description: '螺纹规格，如 M6 / M8（走 GB 表取孔径与沉孔尺寸）' },
+        size: { type: 'string', description: '规格：柱/锥沉孔与普通孔如 M6 / M8；tap 如 M6 / M8；pipetap 如 Rc3/8（也接受 3/8，内部归一）' },
         fit: {
           type: 'string',
           enum: ['close', 'medium', 'loose'],
@@ -570,14 +570,21 @@ export function makeFeatureTools({ call }) {
         },
         fastener: {
           type: 'number',
-          description: 'GB 紧固件索引，默认按 type 取（柱沉孔 361 / 锥沉孔 362 / 普通孔 355）；查表用 sw_feat_hole_toolbox_table',
+          description: 'GB 紧固件索引，默认按 type 取（柱沉孔 361 / 锥沉孔 362 / 普通孔 355 / tap 359 / pipetap 360）；查表用 sw_feat_hole_toolbox_table',
         },
         end: {
           type: 'string',
           enum: ['through', 'through_both', 'blind'],
-          description: 'through=单侧贯通（默认）/ through_both=两侧贯通 / blind=盲孔',
+          description: 'through=单侧贯通（默认）/ through_both=两侧贯通（tap/pipetap 不支持）/ blind=盲孔',
         },
-        depth_mm: { type: 'number', description: '盲孔深度，毫米（end=blind 必填）' },
+        depth_mm: {
+          type: 'number',
+          description: '盲孔深度 mm（end=blind 必填）。沉孔/普孔是孔深；tap/pipetap 是底孔深，必须大于 thread_depth_mm',
+        },
+        thread_depth_mm: {
+          type: 'number',
+          description: '螺纹深度 mm；type=tap/pipetap 必填（装饰螺纹长度）。盲孔时必须小于 depth_mm，两者相等会触发 SW2024 坏分支，op 会直接拒绝',
+        },
         positions: {
           type: 'array',
           minItems: 1,
@@ -603,17 +610,17 @@ export function makeFeatureTools({ call }) {
           maxItems: 3,
           description: '打孔面法向（多点同法向面时用来消歧，也给自校验算料厚）',
         },
-        through_dia_mm: { type: 'number', description: '覆盖通孔径（type=hole 时回落必须给）' },
+        through_dia_mm: { type: 'number', description: '覆盖通孔径/底孔径（type=hole 回落必须给；tap/pipetap 缺省按内置钻头表）' },
         cb_dia_mm: { type: 'number', description: '覆盖沉孔径' },
         cb_depth_mm: { type: 'number', description: '覆盖沉孔深' },
         cs_angle_deg: { type: 'number', description: '锥形沉孔总锥角，默认 90' },
         fallback: {
           type: 'boolean',
-          description: '默认 true：校验不过自动回落几何等效；false 则直接报错',
+          description: '默认：counterbore/countersink/hole 为 true（校验不过自动回落几何等效）；tap/pipetap 为 false（校验不过直接报错，不用普通切除顶替）',
         },
         force_geometry: {
           type: 'boolean',
-          description: '默认 false：跳过向导，直接走几何等效（想避开 Toolbox 特征时用）',
+          description: '默认 false：跳过向导，直接走几何等效（想避开 Toolbox 特征时用）；tap/pipetap 不支持',
         },
         ...docProp,
       },
@@ -626,14 +633,35 @@ export function makeFeatureTools({ call }) {
       try {
         const d = await call('hole_wizard', args, exec)
         const v = d.verify ?? {}
+        const isThread = d.type === 'tap' || d.type === 'pipetap'
+        const fmtMm = (x) => (typeof x === 'number' ? `${round(x * 1000)} mm` : '—')
         const lines = [
           `${d.message}`,
           `孔型：${d.type} ${d.size}（${d.fit}，GB 索引 ${d.standard}，紧固件 ${d.fastener}=${d.fastenerName}）`,
-          `通孔径 Ø${d.throughDiaMm ?? '?'} mm${d.cbDiaMm ? `，沉孔 Ø${d.cbDiaMm} × 深 ${d.cbDepthMm} mm` : ''}`,
         ]
+        if (isThread) {
+          const bore = d.tapDrillDiaMm ?? d.throughDiaMm
+          lines.push(
+            `螺纹：底孔 Ø${bore ?? '?'} mm，螺纹深 ${d.threadDepthMm ?? '?'} mm，` +
+            (d.end === 'blind' ? `底孔深 ${d.depthMm ?? '?'} mm` : '单侧贯通'))
+        } else {
+          lines.push(
+            `通孔径 Ø${d.throughDiaMm ?? '?'} mm` +
+            (d.cbDiaMm ? `，沉孔 Ø${d.cbDiaMm} × 深 ${d.cbDepthMm} mm` : ''))
+        }
         for (const f of d.features ?? []) lines.push(`  特征：${f.name}`)
+        if (d.sketch) lines.push(`孔位草图：${d.sketch}`)
+        if (d.threadProps) {
+          const tp = d.threadProps
+          lines.push(
+            `螺纹属性：Type=${tp.Type ?? '?'}，TapDrillDiameter=${fmtMm(tp.TapDrillDiameter)}，` +
+            `TapDrillDepth=${fmtMm(tp.TapDrillDepth)}，ThreadDepth=${fmtMm(tp.ThreadDepth)}，` +
+            `ThreadDiameter=${fmtMm(tp.ThreadDiameter)}，CosmeticThreadType=${tp.CosmeticThreadType ?? '?'}`)
+        }
         if (v.ok === true) {
-          lines.push(`自校验：通过（实测 ${d.volumeDeltaMm3} / 解析 ${v.expectedMm3?.toFixed?.(1) ?? v.expectedMm3} mm³，误差 ${v.errorPct ?? '—'}%）`)
+          const detail = v.message ||
+            `体积校验通过${v.finalRatio != null ? `，量级比 ${v.finalRatio} 倍` : v.finalErrorPct != null ? `，误差 ${v.finalErrorPct}%` : ''}`
+          lines.push(`自校验：通过（${detail}）`)
         } else if (v.ok === false) {
           lines.push(`自校验：未通过（${v.message || v.reason || '体积不符'}）`)
         } else {
@@ -649,13 +677,13 @@ export function makeFeatureTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_feat_hole_toolbox_table',
-    description: '查 GB 紧固件索引表（异型孔向导用的 fastener 号：柱沉孔 361 内六角圆柱头 / 锥沉孔 362 / 普通孔 355 钻孔大小等）。',
+    description: '查 GB 紧固件索引表（异型孔向导用的 fastener 号：柱沉孔 361 内六角圆柱头 / 锥沉孔 362 / 普通孔 355 / tap 359 螺纹孔 / pipetap 360 锥管螺纹等）。',
     parameters: {
       type: 'object',
       properties: {
         type: {
           type: 'string',
-          enum: ['counterbore', 'countersink', 'hole', 'pipetap'],
+          enum: ['counterbore', 'countersink', 'hole', 'tap', 'pipetap'],
           description: '只看某一类，省略则全列',
         },
       },

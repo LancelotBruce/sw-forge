@@ -17,7 +17,7 @@
     "os": ["win32"]
   },
   "scripts": {
-    "check": "node scripts/check-syntax.mjs"
+    "check": "node scripts/check-syntax.mjs && node scripts/smoke-hole-toolbox.mjs"
   },
   "license": "MIT"
 }

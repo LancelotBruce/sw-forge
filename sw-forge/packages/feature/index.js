@@ -27,7 +27,7 @@ export const Config = z.object({
 
 const GUIDE = [
   'SOLIDWORKS 选择与特征（sw_feat_*）。',
-  '工具功能：sw_feat_pick 选面或选边；sw_feat_fillet 加圆角；sw_feat_chamfer 加倒角；sw_feat_shell 抽壳；sw_feat_pattern 线性或圆周阵列；sw_feat_hole_wizard 打圆孔；sw_feat_hole_std 参数化标准孔（沉头/锥沉）；sw_feat_hole_table 查孔规格表；sw_feat_thread 实体内外螺纹；sw_feat_thread_table 查螺纹表；sw_feat_helix 螺旋线；sw_feat_mirror 绕基准面镜像实体；sw_feat_project_curve 投影曲线（两草图求交 / 草图投到面）；sw_feat_split_line 分割线（草图轮廓投到面上切面）；sw_feat_flex Flex 弯曲/扭曲/锥削/伸展（type=bend/twist/taper/stretch，angle_deg，bend_axis/twist_axis/pivot_mm/left_trim_mm/right_trim_mm）；sw_feat_edit_feature 改圆角半径或倒角宽度。',
+  '工具功能：sw_feat_pick 选面或选边；sw_feat_fillet 加圆角；sw_feat_chamfer 加倒角；sw_feat_shell 抽壳；sw_feat_pattern 线性或圆周阵列；sw_feat_hole_wizard 打圆孔；sw_feat_hole_toolbox 异型孔向导（柱/锥沉孔、普通孔、M 螺纹孔 tap、Rc 锥管螺纹 pipetap，带体积自校验；tap/pipetap 走真 HoleWzd 装饰螺纹）；sw_feat_hole_toolbox_table 查 GB 紧固件索引；sw_feat_hole_std 参数化标准孔（沉头/锥沉）；sw_feat_hole_table 查孔规格表；sw_feat_thread 实体内外螺纹；sw_feat_thread_table 查螺纹表；sw_feat_helix 螺旋线；sw_feat_mirror 绕基准面镜像实体；sw_feat_project_curve 投影曲线（两草图求交 / 草图投到面）；sw_feat_split_line 分割线（草图轮廓投到面上切面）；sw_feat_flex Flex 弯曲/扭曲/锥削/伸展（type=bend/twist/taper/stretch，angle_deg，bend_axis/twist_axis/pivot_mm/left_trim_mm/right_trim_mm）；sw_feat_edit_feature 改圆角半径或倒角宽度。',
 ].join('\n')
 
 /**

@@ -3,9 +3,9 @@
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
     "tools": 88,
-    "ops": 95,
+    "ops": 96,
     "mcpTools": 8,
-    "opOnly": 7,
+    "opOnly": 8,
     "byPackage": {
       "core": {
         "tools": 35,
@@ -13,7 +13,7 @@
       },
       "feature": {
         "tools": 22,
-        "ops": 25
+        "ops": 26
       },
       "surface": {
         "tools": 6,
@@ -43,6 +43,7 @@
   },
   "opOnly": [
     "feat_delete",
+    "feat_rename",
     "mesh_to_surface",
     "ref_overlay",
     "ref_trace",
@@ -1018,6 +1019,12 @@
       "package": "feature",
       "file": "packages/feature/py/ops_feature.py",
       "doc": "投影曲线：两张草图求交，或草图投影到面。"
+    },
+    {
+      "name": "feat_rename",
+      "package": "feature",
+      "file": "packages/feature/py/ops_aux.py",
+      "doc": "按名重命名顶层特征/草图（给特征树写可读备注名，如 `S02_拉伸_下段圆柱Ø51×19`）。"
     },
     {
       "name": "feat_shell",

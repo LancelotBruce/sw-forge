@@ -2,6 +2,22 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-21（`hole_wizard` 接通真螺纹孔/锥管螺纹 + `sketch_cleanup` 不再误报 HoleWzd 孔位草图）
+
+- `hole_wizard` 新增 `type=tap`（GB 螺纹孔 fastener 359/358）与 `type=pipetap` 盲孔真向导路径，参数为 `size`、`end=blind/through`、`depth_mm`（底孔深度）、`thread_depth_mm`（螺纹深度）、`positions`/`face_point_mm`/`face_normal`、`fallback`（tap/pipetap 默认 false）。
+  - HoleWizard5 传参：`Value1=ThreadDepth`、`Value6=118°`（螺纹盲孔钻尖角）、`Value7=1`（带标注装饰螺纹，特征 Type 自动落 46/48/37/39）。
+  - GB 螺纹孔创建瞬间底孔径为 0，必须同 op 内 `GetDefinition` → `AccessSelections(doc, empty_dispatch())` → 设 `TapDrillDiameter/ThruTapDrillDiameter` → `ModifyDefinition(d, doc, empty_dispatch())` → `ReleaseSelectionAccess` → `ForceRebuild3(False)`；不要显式设 `ThreadDiameter`。
+  - 盲孔 `depth_mm` 必须大于 `thread_depth_mm`（两者相等会触发 SW2024 锥度坏分支：Rc3/8 切出 Ø43.688、dV=-71994.83）；参数层直接拒绝。
+  - 实机验收（SW2024 SP0.1，走桥）：80×40×30 方块 M6 blind depth15/thread12 → `Type=46`、dV=-304.356、verify ratio 1.033；Rc3/8 blind depth15/thread14 → 名称 `3/8 Rc 螺纹孔1`、`Type=37`、dV=-3043.666、ratio 1.263。前端盖 V2.2：4×M6（depth21/thread12）dV=-1688.662、上下 Rc3/8 各 -3043.666；最终 1 实体 / 168062.751 mm³ / 44452.706 mm² / bbox 79×86×67 / treeNode 46 / 3 个 HoleWzd。
+- `sketch_cleanup` 修复：SolidWorks 的 HoleWzd 顶孔子特征链只有 3D草图/剖面草/孔螺蚊线，不含孔位草图；孔位草图是紧挨在 HoleWzd 前的顶层 ProfileFeature。`_consumed_names` 现将 HoleWzd 前一张顶层草图记为已消耗，`sketch_cleanup{doc:"前端盖_v2.2",dry_run:true}` → `sketchCount:14 consumedCount:14 orphans:[]`。
+- **JS 工具层同步（`sw_feat_hole_toolbox` / `_table`）**：`type` 枚举补 `tap` / `pipetap`，schema 新增 `thread_depth_mm` 并写清 `depth_mm`（底孔深）与盲孔必须 `depth_mm > thread_depth_mm`、`fallback` 对螺纹默认 false、`force_geometry` 对螺纹不支持；输出改走螺纹分支（底孔/螺纹深/底孔深、`孔位草图`、`threadProps` 从米换算 mm），自校验行改用 `verify.message`，修掉旧 `errorPct` 死字段。`sw_feat_hole_toolbox_table` 枚举补 `tap`；`packages/feature/index.js` 指南补该工具说明。
+- **`feat_rename` 报错增强**：目标名含非法字符时在 `BAD_REQUEST` 文案里追加可直接照抄的安全名（如 `Rc3/8` → `建议→Rc3-8`）；所有目标名在写盘前整单预检，不会“合法那条先改、非法那条后炸”。
+- **回归与前置校验**：
+  - 新增 `scripts/smoke-hole-toolbox.mjs`（不连 SW，校验 schema / `thread_depth_mm` 透传 / 螺纹输出渲染 / table 枚举），并接入 `package.json` 的 `check`。
+  - 新增 `scripts/regression_hole_wizard.py`（实机：80×40×30 方块 → M6 blind 15/12 `dV=-304.356` → Rc3/8 blind 15/14 `dV=-3043.666` → 等深保护 `BAD_REQUEST` 且几何不动 → 混合非法改名整单拒绝并带建议 → 合法改名 4 项 → `sketch_cleanup` `sketchCount=3 consumedCount=3 orphans=[]` → 终检 1 实体 / `92651.978 mm³` / 2 个 HoleWzd；临时件不保存关闭）。
+  - 前端盖 V2.2 构建脚本 `build_front_cover_v22.py` 开头加 `preflight_names()`（28 个目标名一次性预检非法字符/重名），收尾 `sketch_cleanup` 由“放行 3 张 HoleWzd 孔位草图误报”收紧为“必须零孤儿”。
+  - 实机验证（2026-12-21，桥 reload 后）：`smoke-hole-toolbox.mjs` PASS、`regression_hole_wizard.py` PASS、`golden-regression.ps1` 六步 PASS、`contract.py --check` OK。
+
 ## [未发布] 2026-12-21（补工具：`sketch_cleanup` 孤儿草图清扫 + `sketch_info` 草图回读）
 
 新增 `packages/feature/py/ops_aux.py`（2 个 op，均只有 op、无 JS 工具，走 `sw_op`；桥 op 93 → **95**）。与另一路并行修的 `feat_delete`（在 `ops_feature.py`）互补，不重复定义。

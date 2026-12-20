@@ -19,22 +19,34 @@ hole_std 是**自研几何等效**（画圆 + 切除），稳，但没有标准�
    但不建特征。点名字是 `Point{n}@草图名`。
 3. **同一直径/深度不敏感**：通孔（through all）走 GB 表默认值时，Value1..12
    全传 0 就对，SW 自己按标准取通孔径/沉孔径/沉孔深。
-4. **盲孔（swEndCondBlind）在本机是坏的**：无论 M6/M8、深度 1/3/6 mm、是否显式
-   给直径和沉孔尺寸，切出来的体积恒定不变、且与板厚线性相关（断面反推不是圆柱），
-   跨进程还会变（−22937.488 / −19194.126 / −68532.187 三个值都见过）。
-   也就是 SW 拿到的不是我们传的尺寸 —— 属于该分支的取参故障，不值得继续啃。
-   **所以 end=blind 一律先走向导、再自校验；校验不过就删特征回落到几何等效**。
+4. **普通孔/柱锥沉孔盲孔（swEndCondBlind）在本机是坏的**：M6/M8、深度 1/3/6 mm
+   切出来的体积恒定不变且与板厚线性相关；这两类仍走几何等效。
 5. `GetFastenerTypes` 不可靠（一次成功之后恒 False），生产代码只用下面硬编码的
    GB 索引表，不再问 API。
+
+2026-12-21 新通的两条真螺纹孔路径（探针 probe_tap_wizard*.py，前端盖 V2.2 实机验收）：
+- GB 螺纹孔 fastener=359（螺纹孔）/358（短底孔）；锥管螺纹 fastener=360，size 只能传
+  "3/8"（"Rc3/8" 返回 None）。
+- Value1=ThreadDepth（螺纹深度，米），Value6=盲孔钻尖角（螺纹盲孔要 118° 弧度），
+  Value7=CosmeticThreadType（1=带标注装饰螺纹，特征 Type 直接落 46/48/37/39）。
+- GB 螺纹孔创建瞬间底孔直径为 0，会先切出灾难性大洞；必须在同一 op 内取
+  IWizardHoleFeatureData2 → AccessSelections(doc, empty_dispatch()) →
+  设 TapDrillDiameter/ThruTapDrillDiameter → ModifyDefinition(d, doc, empty_dispatch())
+  → ReleaseSelectionAccess → ForceRebuild3(False)。不要显式设 ThreadDiameter。
+- 盲孔 top-level Depth（底孔深）必须 **大于** thread_depth_mm；两者相等时 SW2024
+  锥度计算坏掉（Rc3/8 盲孔切出 Ø43.688、dV=-71994.83）。本 op 在参数层直接拒绝。
+- 锥管螺纹盲孔（Rc3/8，depth=15 / thread=14）创建即正确，无需 ModifyDefinition。
+- 自校验：按底孔直径×底孔深度算解析体积，0.5–2.0 倍量级比；不过就回滚，tap/pipetap
+  默认不回落到普通切除（fallback=false），避免用无螺纹的假孔顶替。
 
 ────────────────────────────────────────────────────────────
 自校验（这是本 op 的核心，不是可选装饰）
 ────────────────────────────────────────────────────────────
-建完特征立刻算切除体积，与 GB 解析值比对，误差 > 8% 就**删掉特征**并回落，
-绝不留错几何。已知无法给出解析值的档位（type=hole 的「钻孔大小」钻径不固定）
-只做松校验：体积必须为负、且不超过板体积的 60%。
+建完特征立刻算切除体积，与解析值比对，量级比不在 0.5–2.0 就**删掉特征**；
+tap/pipetap 直接报 WIZARD_VERIFY_FAILED。已知无法给出解析值的档位只做松校验：
+体积必须为负、且不超过板体积的 60%。
 
-状态：0.6.0-alpha，1 个 op（hole_wizard），2026-12-16 实机验收 M6/M8 通孔与沉头。
+状态：2026-12-21，hole_wizard 支持 counterbore/countersink 通孔 + tap/pipetap 盲孔/通孔。
 """
 
 import math
@@ -92,16 +104,32 @@ GB_FASTENERS = {
         357: "螺纹钻孔",
         708: "暗销孔",
     },
+    "tap": {
+        359: "螺纹孔（装饰螺纹线，默认）",
+        358: "螺纹孔（短底孔/柱端）",
+    },
     "pipetap": {
         360: "锥形管螺纹",
     },
-    "tap": {},
 }
-DEFAULT_FASTENER = {"counterbore": 361, "countersink": 362, "hole": 355, "pipetap": 360}
+DEFAULT_FASTENER = {"counterbore": 361, "countersink": 362, "hole": 355,
+                    "pipetap": 360, "tap": 359}
 
-# 支持孔型（tap 缺紧固件索引，明确不支持）
-SUPPORTED_TYPES = ("counterbore", "countersink", "hole", "pipetap")
+# 支持孔型（2026-12-21 起 tap / pipetap 盲孔通向导，见文件尾 2026-12-21 实测）
+SUPPORTED_TYPES = ("counterbore", "countersink", "hole", "pipetap", "tap")
 FITS = ("close", "medium", "loose")
+
+# 螺纹孔/锥管螺纹的底孔（钻削）直径：创建 HoleWizard5 时 SW 初始底孔径为 0，
+# 必须在同一 op 内用 IWizardHoleFeatureData2 修正，否则会切坏零件。
+# 键是大写规格（tap 形如 M6；pipetap 去掉 Rc 前缀，形如 3/8）。
+TAP_DRILL_MM = {
+    "M3": 2.5, "M4": 3.3, "M5": 4.2, "M6": 5.0, "M8": 6.8,
+    "M10": 8.5, "M12": 10.2, "M14": 12.0, "M16": 14.0, "M20": 17.5,
+}
+PIPE_TAP_DRILL_MM = {
+    "1/8": 8.4, "1/4": 11.2, "3/8": 14.3, "1/2": 18.0,
+    "3/4": 23.0, "1": 29.0,
+}
 
 # 自校验口径
 # 向导用的是 Toolbox 自己的 GB 尺寸表，与 hole_std 的工程推荐值不是一套数
@@ -155,16 +183,22 @@ def _pt3(p, what):
 
 def _resolve(args):
     kind = str(args.get("type") or "counterbore").strip().lower()
-    if kind == "tap":
-        raise sw_com.SwError(
-            "BAD_REQUEST：螺纹孔（type=tap）暂不支持——GB 的螺纹孔紧固件索引在本机"
-            "从没枚举成功（GetFastenerTypes 一次性可用后恒 False）。"
-            "要螺纹孔先用 sw_feat_thread（真实螺纹）或 sw_feat_hole_std。")
     if kind not in SUPPORTED_TYPES:
         raise sw_com.SwError("BAD_REQUEST：type 只能是 %s，收到 %r"
                              % (list(SUPPORTED_TYPES), kind))
 
-    size = str(args.get("size") or "").strip().upper()
+    raw_size = str(args.get("size") or "").strip()
+    size = raw_size.upper()
+    if kind == "pipetap":
+        # HoleWizard5 只认 "3/8"；"Rc3/8" / "RC3/8" 都返回 None（2026-12-21 实测）
+        for prefix in ("RC", "RP", "R"):
+            if size.startswith(prefix) and len(size) > len(prefix) and size[len(prefix)] != "/":
+                size = size[len(prefix):].strip()
+                break
+    elif kind == "tap":
+        size = size.replace(" ", "")
+        if not size:
+            raise sw_com.SwError("BAD_REQUEST：type=tap 必须给 size（如 M6）")
     fit = str(args.get("fit") or "medium").strip().lower()
     if fit not in FITS:
         raise sw_com.SwError("BAD_REQUEST：fit 只能是 %s，收到 %r" % (list(FITS), fit))
@@ -204,9 +238,39 @@ def _resolve(args):
     if end == "blind" and depth_mm <= 0:
         raise sw_com.SwError("BAD_REQUEST：end=blind 必须给正的 depth_mm")
 
+    thread_depth_mm = 0.0
+    if kind in ("tap", "pipetap"):
+        if not size:
+            raise sw_com.SwError("BAD_REQUEST：type=%s 必须给 size（如 M6 或 3/8）" % kind)
+        if end not in ("blind", "through"):
+            raise sw_com.SwError(
+                "BAD_REQUEST：type=%s 目前只支持 end=blind/through（两侧贯通请从一侧打）" % kind)
+        thread_depth_mm = float(args.get("thread_depth_mm") or 0.0)
+        if thread_depth_mm <= 0:
+            raise sw_com.SwError("BAD_REQUEST：type=%s 必须给正的 thread_depth_mm（螺纹深度）" % kind)
+        if end == "blind" and depth_mm <= thread_depth_mm + 1e-6:
+            # 2026-12-21 实测：底孔深度 == 螺纹深度时 SW2024 内部锥度计算坏掉
+            # （Rc3/8 盲孔切出 Ø43.688 大洞、dV=-71994.83）；底孔必须比螺纹深。
+            raise sw_com.SwError(
+                "BAD_REQUEST：end=blind 的 depth_mm（底孔深度 %.2f）必须大于 "
+                "thread_depth_mm（螺纹深度 %.2f）；两者相等会触发 SW2024 异形孔向导坏分支"
+                % (depth_mm, thread_depth_mm))
+
     # 显式覆盖（回落几何与解析校验都用它）
     through_d = args.get("through_dia_mm")
     through_d = float(through_d) if through_d else (spec["through"][fit] if spec else None)
+    if kind == "tap" and not through_d:
+        through_d = TAP_DRILL_MM.get(size)
+        if not through_d:
+            raise sw_com.SwError(
+                "BAD_REQUEST：不知道 %s 的底孔直径，请给 through_dia_mm（已登记：%s）"
+                % (size, sorted(TAP_DRILL_MM)))
+    if kind == "pipetap" and not through_d:
+        through_d = PIPE_TAP_DRILL_MM.get(size)
+        if not through_d:
+            raise sw_com.SwError(
+                "BAD_REQUEST：不知道 %s 的底孔直径，请给 through_dia_mm（已登记：%s）"
+                % (size, sorted(PIPE_TAP_DRILL_MM)))
     cb_d = args.get("cb_dia_mm")
     cb_d = float(cb_d) if cb_d else (spec.get("cb_dia") if spec else None)
     cb_h = args.get("cb_depth_mm")
@@ -216,6 +280,7 @@ def _resolve(args):
     return {
         "kind": kind, "size": size, "fit": fit, "spec": spec,
         "fastener": fastener, "end": end, "depth_mm": depth_mm,
+        "thread_depth_mm": thread_depth_mm,
         "through_d": through_d, "cb_d": cb_d, "cb_h": cb_h, "cs_angle": cs_angle,
     }
 
@@ -278,14 +343,84 @@ def _expected_volume_mm3(cfg, thickness_mm, count):
 
 # ------------------------------------------------------------ 向导调用
 
-def _holewizard5(doc, generic, std_idx, fastener, size, end, depth_mm, dia_mm=0.0):
-    """27 参 HoleWizard5。少一个参数就会报「参数 20 类型不匹配」，别动顺序。"""
-    zeros10 = [0.0] * 10
+def _holewizard5(doc, generic, std_idx, fastener, size, end, depth_mm, dia_mm=0.0,
+                 values=None):
+    """27 参 HoleWizard5。少一个参数就会报「参数 20 类型不匹配」，别动顺序。
+
+    values 是 Value1..Value12（12 个 double）；不给就全 0（柱/锥沉孔通孔走默认表）。
+    螺纹孔/锥管螺纹的映射（2026-12-21 实测）：
+      Value1 = ThreadDepth（螺纹深度）
+      Value6 = 钻尖角（螺纹盲孔要 118° 弧度，锥管螺纹留 -1 自动）
+      Value7 = CosmeticThreadType（1=带标注装饰螺纹，Type 直接落 46/48/37/39）
+    """
+    vals = list(values) if values is not None else [0.0] * 12
+    if len(vals) != 12:
+        raise sw_com.SwError("COM_ERROR：HoleWizard5 values 必须正好 12 个，收到 %d" % len(vals))
     return doc.FeatureManager.HoleWizard5(
         generic, std_idx, fastener, size, int(end),
         float(dia_mm) * MM, float(depth_mm) * MM, 0.0,
-        0.0, 0.0, *zeros10, "",
+        *[float(v) for v in vals], "",
         False, False, False, False, False, False)
+
+
+def _thread_values(cfg):
+    """螺纹孔 / 锥管螺纹的 Value1..Value12。"""
+    vals = [cfg["thread_depth_mm"] * MM, -1.0, -1.0, -1.0, -1.0, -1.0, 1.0, 0.0, -1.0, -1.0, -1.0, -1.0]
+    if cfg["kind"] == "tap" and cfg["end"] == "blind":
+        vals[5] = math.radians(118.0)   # Value6：盲孔钻尖角，不给会走坏分支
+    if cfg["kind"] == "pipetap":
+        vals[7] = -1.0                  # Value8 对锥管螺纹不用显式给
+    return vals
+
+
+def _fix_tap_definition(doc, feat, cfg):
+    """修正 GB 螺纹孔创建瞬间为 0 的底孔直径（否则会切出灾难性大孔）。
+
+    2026-12-21 实测（SW2024 SP0.1）：
+    - AccessSelections 第二参数必须传 empty_dispatch()，传 None 报类型不匹配。
+    - 只设底孔直径（TapDrillDiameter / ThruTapDrillDiameter）；不要显式设
+      ThreadDiameter，SW 会按 底孔+螺距 自动推导（M6→6.0）；设了反而整体 +1mm。
+    - ModifyDefinition 后 ReleaseSelectionAccess + ForceRebuild3，几何才真正恢复。
+    """
+    dd = sw_com.empty_dispatch()
+    d = sw_com._value(feat, "GetDefinition")
+    if d is None:
+        raise sw_com.SwError("COM_ERROR：拿不到 IWizardHoleFeatureData2（GetDefinition 返回 None）")
+    d.AccessSelections(doc, dd)
+    try:
+        if cfg["end"] == "blind":
+            d.TapDrillDiameter = cfg["through_d"] * MM
+        else:
+            d.ThruTapDrillDiameter = cfg["through_d"] * MM
+            if cfg["depth_mm"] > 0:
+                d.ThruTapDrillDepth = cfg["depth_mm"] * MM
+            d.ThreadDepth = cfg["thread_depth_mm"] * MM
+        ok = feat.ModifyDefinition(d, doc, dd)
+        if ok is False:
+            raise sw_com.SwError("COM_ERROR：ModifyDefinition 修正螺纹孔返回 False")
+    finally:
+        try:
+            d.ReleaseSelectionAccess()
+        except Exception:  # noqa: BLE001
+            pass
+    doc.ForceRebuild3(False)
+
+
+def _thread_props(feat):
+    """回读螺纹孔定义，给回包留证据。"""
+    out = {}
+    try:
+        d = sw_com._value(feat, "GetDefinition")
+        for k in ("Type", "EndCondition", "TapDrillDiameter", "TapDrillDepth",
+                  "ThruTapDrillDiameter", "ThruTapDrillDepth", "ThreadDepth",
+                  "ThreadDiameter", "DrillAngle", "CosmeticThreadType"):
+            try:
+                out[k] = sw_com._value(d, k)
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 def _clear(doc):
@@ -322,19 +457,29 @@ def _wizard_attempt(doc, cfg, positions, face_point, normal, created):
                 % (i, sk_name))
 
     before = sw_com.mass_properties(doc).get("volume_mm3")
+    is_thread = cfg["kind"] in ("tap", "pipetap")
+    call_depth = cfg.get("call_depth_mm", cfg["depth_mm"])
     feat = _holewizard5(doc, GENERIC_TYPES[cfg["kind"]], DEFAULT_STANDARD_INDEX,
-                        cfg["fastener"], cfg["size"], ENDS[cfg["end"]], cfg["depth_mm"])
+                        cfg["fastener"], cfg["size"], ENDS[cfg["end"]], call_depth,
+                        values=_thread_values(cfg) if is_thread else None)
     if feat is None:
         raise sw_com.SwError("WIZARD_NO_FEATURE：HoleWizard5 返回 None（特征没建出来）")
-    after = sw_com.mass_properties(doc).get("volume_mm3")
     name = None
     try:
         name = str(feat.Name)
         created.append(name)
     except Exception:  # noqa: BLE001
         name = None
+    if is_thread:
+        if cfg["kind"] == "tap":
+            # GB 螺纹孔创建瞬间底孔径为 0，会先切出大洞；必须在同一 op 内修正并重建。
+            _fix_tap_definition(doc, feat, cfg)
+        props = _thread_props(feat)
+    else:
+        props = {}
+    after = sw_com.mass_properties(doc).get("volume_mm3")
     dV = (after - before) if (after is not None and before is not None) else None
-    return name, dV
+    return name, dV, props, sk_name
 
 
 # ------------------------------------------------------------ 几何回落
@@ -438,16 +583,25 @@ def hole_wizard(args):
     face_point = _pt3(face_point, "face_point_mm")
     normal = args.get("face_normal") or None
 
-    allow_fallback = bool(args.get("fallback", True))
+    allow_fallback = bool(args.get("fallback", cfg["kind"] not in ("tap", "pipetap")))
     force_geometry = bool(args.get("force_geometry", False))
+    if force_geometry and cfg["kind"] in ("tap", "pipetap"):
+        raise sw_com.SwError(
+            "BAD_REQUEST：type=%s 只能走 Toolbox 螺纹孔特征，不支持 force_geometry 普通切除"
+            % cfg["kind"])
 
     notes = []
     thickness = _axis_thickness_mm(doc, normal)
+    # 通孔螺纹：HoleWizard5 顶层 Depth 传料厚（或调用方 depth_mm）；盲孔用底孔深度。
+    cfg["call_depth_mm"] = (cfg["depth_mm"] if cfg["depth_mm"] > 0
+                            else (thickness if thickness else 0.0))
     expected, why_not = _expected_volume_mm3(cfg, thickness, count)
 
     engine = "toolbox-wizard"
     feature = None
     dV = None
+    thread_props = {}
+    sk_name = None
     verify = {"ok": None, "expectedMm3": expected, "reason": why_not,
               "ratioBand": list(VERIFY_RATIO)}
 
@@ -473,7 +627,10 @@ def hole_wizard(args):
     cuts = []
     # 什么时候不去碰向导：确认修不好的两条分支直接走几何，省时间也不留垃圾
     skip_reason = None
-    if cfg["kind"] == "hole":
+    if cfg["kind"] in ("tap", "pipetap"):
+        # 2026-12-21：螺纹孔/锥管螺纹盲孔已走通（见 _fix_tap_definition），一律走真向导
+        skip_reason = None
+    elif cfg["kind"] == "hole":
         skip_reason = ("向导的普通孔档（generic=2 + 紧固件 355）本机实测 HoleWizard5 返回 None、"
                        "建不出特征（2026-12-16 多次复现）")
     elif cfg["end"] == "blind":
@@ -500,8 +657,9 @@ def hole_wizard(args):
     else:
         created = []
         feat_name = None
+        sk_name = None
         try:
-            feat_name, dV = _wizard_attempt(
+            feat_name, dV, thread_props, sk_name = _wizard_attempt(
                 doc, cfg, positions, face_point, normal, created)
             verify["ok"], verify["message"] = _judge(dV)
         except Exception as exc:  # noqa: BLE001
@@ -551,10 +709,15 @@ def hole_wizard(args):
         "fastenerName": (GB_FASTENERS.get(cfg["kind"]) or {}).get(cfg["fastener"], "未登记"),
         "end": cfg["end"],
         "depthMm": cfg["depth_mm"] if cfg["end"] == "blind" else None,
+        "threadDepthMm": cfg["thread_depth_mm"] if cfg["kind"] in ("tap", "pipetap") else None,
+        "tapDrillDiaMm": (cfg["through_d"] if cfg["kind"] in ("tap", "pipetap") else None),
+        "threadProps": thread_props or None,
         "count": count,
         "positions": positions,
         "feature": feature,
         "features": cuts,
+        "sketch": sk_name,
+        "created": [x for x in (sk_name, feature) if x],
         "throughDiaMm": cfg["through_d"],
         "cbDiaMm": cfg["cb_d"] if cfg["kind"] in ("counterbore", "countersink") else None,
         "cbDepthMm": cfg["cb_h"] if cfg["kind"] in ("counterbore", "countersink") else None,

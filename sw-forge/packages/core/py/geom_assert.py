@@ -30,7 +30,10 @@ _ADD_EXACT = {"plane", "axis"}
 _ADD_EXEMPT = {"feat_pick", "feat_edit", "surf_stitch",
                # 2026-12-21：删特征/删草图是**减少**特征，用"必须多一个"判据必然误杀
                # （实测 feat_delete 删成功也回 geom.ok=false + "特征数没增"）。
-               "feat_delete"}
+               "feat_delete",
+               # 2026-12-21：改名只动 Feature.Name、不动几何，特征数/体积前后恒等
+               # （前端盖 V2 每组 rename 都回 geom.ok=false + "特征数没增" 误报）。
+               "feat_rename"}
 
 
 def enabled() -> bool:

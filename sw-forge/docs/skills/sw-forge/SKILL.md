@@ -13,7 +13,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 把全部 **95 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
+`forge_mcp.py` 把全部 **96 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
 配置（换机/重建时）：命令填本机 Python（如 `python` 的绝对路径），参数填 `$SW_FORGE_HOME\packages\core\py\forge_mcp.py`，或直接填安装器生成的 `sw-forge-mcp.cmd`；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`。`scripts\install.ps1` 会写好配置和启动器。
 
 | 工具 | 干什么 |
@@ -25,7 +25,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
 | `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features` 特写）/ `section`（剖面是显示态不是特征） |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
-| `sw_op` | 兜底：任意 op 名 + 参数，95 个全覆盖（含 `win_frame`、`ref_trace`/`ref_overlay`、`dev_*` 等没注册 JS 工具的） |
+| `sw_op` | 兜底：任意 op 名 + 参数，96 个全覆盖（含 `win_frame`、`ref_trace`/`ref_overlay`、`dev_*` 等没注册 JS 工具的） |
 
 - 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」，别再开一个；仍报就清掉 `%TEMP%\sw_forge_mcp.lock` 里遗留的 `python forge_mcp.py` 再重启。
 - 连接器页按钮点了不刷新、红标「运行失败」是客户端怪癖：请求其实已发出；红标点「重新启动」即恢复。
@@ -85,7 +85,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 10. **基准面节制（硬性）**：在已有零件的实体面上建草图优先用 `sketch_face`（给 `face_point_mm`+`face_normal`，直接建面上草图、不新增基准面）；孔位/凹槽/凸台等能落在现有平面或端面上的，一律不要在基准面上重画。只有确实需要悬空/特定角度平面时才用 `plane`，并复用已有基准面；禁止为试探、读轴向、调试观察批量建面，工作件不得残留无用基准面。
 11. **特征语义规范（硬性）**：标准特征必须用对应工具生成——倒角用 `feat_chamfer`，圆角用 `feat_fillet`，阵列/镜像用 `feat_pattern`/`feat_mirror`；禁止用旋转切除、扫描切除、放样等冒充标准特征。简单通孔允许圆草图拉伸切除，标准孔/螺纹孔优先孔工具。非标准修形切除须单独命名并注明用途，不得占用“倒角/圆角”等标准特征名称。交付前核对特征树类型并附“特征工具声明”。
 
-## op 速查（95 个）
+## op 速查（96 个）
 
 **文档 / 视图 / 材料（ops_doc，23）**
 - `status` / `census` — 状态 / 只读清点（文档数、空壳、未保存、分布）
@@ -130,7 +130,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - `feat_project_curve`（`sketch`+`sketch2` 求交 / `face_point_mm`+`normal` 投面）；`feat_split_line`（`sketch` `faces`）
 - 孔：`feat_hole`（`positions` `diameter_mm` `end` `depth_mm`）、`hole_std`（`type` `size` `fit` `positions`）、`hole_table`、`hole_wizard`（`type` `size` `end` `positions`）、`hole_wizard_table`
 - 螺纹：`thread` / `thread_table` / `cosmetic_thread`（`edge_point_mm` `size` `standard` `standard_type` `end_type` `depth_mm` `note`）
-- 清理/回读（12-21 加，只有 op，`doc` 必填的写 op 见各条）：`feat_delete`（按名删特征/草图：`names` 列表或单个、`dry_run` 只查不删；回读树校验，回 `removed`/`blocked`/`missing`/特征数与体积前后对比）；`sketch_cleanup`（清掉未被任何特征消耗的孤儿草图：`doc` 必填、`dry_run` 先看；回 `orphans`/`deleted`/体积对比）；`sketch_info`（只读回读草图图元：`sketch` 名 → 每段 `from`/`to`/`lengthMm`/`construction`/`kind`/`radiusMm`/`centerMm` + `centerlines`/`bboxMm`，坐标为草图局部 mm）
+- 清理/回读/改名（12-21 加，只有 op，`doc` 必填的写 op 见各条）：`feat_delete`（按名删特征/草图：`names` 列表或单个、`dry_run` 只查不删；回读树校验，回 `removed`/`blocked`/`missing`/特征数与体积前后对比）；`feat_rename`（`renames:[{from,to}]` 批量改特征/草图名，名字不能含 `/ \ : ? * " < > |`；回 `renamed`/`failed`/特征数与体积前后对比，HoleWzd 的顶层孔位草图也能改）；`sketch_cleanup`（清掉未被任何特征消耗的孤儿草图：`doc` 必填、`dry_run` 先看；回 `orphans`/`deleted`/体积对比；HoleWzd 的顶层孔位草图已识别为被消耗，不再误报）；`sketch_info`（只读回读草图图元：`sketch` 名 → 每段 `from`/`to`/`lengthMm`/`construction`/`kind`/`radiusMm`/`centerMm` + `centerlines`/`bboxMm`，坐标为草图局部 mm）
 
 **钣金（1）**
 - `sheet_metal` — `action`: `info`（回读板厚/折弯半径/K/基体法兰/褶边/展平态）/ `base_flange`（选草图 `sketch?` + `thickness_mm` 必填 + `radius_mm?` 默认=板厚，`reverse` 反向加厚，走 `InsertSheetMetalBaseFlange` 旧 9 参；草图须为封闭轮廓）/ `hem`（褶边：`hem_type` open/closed/teardrop/rolled/double，`position` inside/outside，`length_mm` `gap_mm` `angle_deg` `radius_mm` `miter_gap_mm`，选边用 `edge_point_mm:[x,y,z]` 边中点模型坐标或 `edge_index`；合页卷边配方 `hem_type:"rolled", position:"inside", length_mm:10, gap_mm:10, angle_deg:300, radius_mm:6, miter_gap_mm:1`）/ `flatten` / `fold`（SetBendState 2/3）。铰链节豁口用普通 `build` 的 `cut` 即可
@@ -181,7 +181,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 ### 孔
 - `hole` / `hole_std`（国标沉孔：`counterbore` GB/T 70.1 / `countersink` GB/T 70.3 90° / `through`；`size=M3–M12`、`fit`）多 `positions` 时通孔一张草图、沉孔一张草图，共 2 个切除特征。
-- `hole_wizard`（Toolbox 真异型孔向导，带体积自校验 + 回滚回落）：可用路径只有 `type=counterbore/countersink` + `end=through`；普通孔/盲孔/两侧贯通走几何等效（`engine=geometry-forced`）；螺纹孔不支持（用 `thread`）。改造它前读 NOTES-internals。
+- `hole_wizard`（Toolbox 真异型孔向导，带体积自校验 + 回滚回落）：`type=counterbore/countersink` + `end=through` 可走真向导；普通孔/柱锥沉孔盲孔/两侧贯通走几何等效（`engine=geometry-forced`）。**2026-12-21 起 `type=tap`（GB 螺纹孔）与 `type=pipetap`（锥管螺纹）支持 `end=blind/through` 真向导**：参数 `size`（M6 或 `Rc3/8`，后者内部归一成 `3/8`）、`depth_mm`（底孔深）、`thread_depth_mm`（螺纹深）、`positions`/`face_point_mm`/`face_normal`、`fallback:false`（默认 false）；盲孔底孔深必须 > 螺纹深（相等会触发 SW2024 坏分支）。回包看 `engine=toolbox-wizard`、`threadProps`（Type/TapDrillDiameter/ThreadDepth/ThreadDiameter/CosmeticThreadType）与 `feature`/`sketch` 名（HoleWzd 特征 + 顶层孔位草图，均可用 feat_rename 改成中文名）。改造它前读 NOTES-internals。
 - Toolbox 在不在：`(Get-Process SLDWORKS).Modules | ? ModuleName -match 'swtoolbox|swbrowser'`；`sw.GetAddInObject` 假阴性不可信；SW 启动 60–150 s。
 - `cosmetic_thread`：`{"op":"cosmetic_thread","edge_point_mm":[6.1,20,0],"size":"M12x1.75"}` → 「装饰螺纹线N」，`CosmeticThread` 注解，体积/表面积不变。
 
