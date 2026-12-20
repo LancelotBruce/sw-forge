@@ -1,9 +1,11 @@
 ---
 name: sw-forge
-description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024（建模、草图（含转换实体引用/等距）、特征、曲面、钣金、参数化、工程图、装配与配合、BOM、干涉、DFM、STL/STEP/PDF/DXF·DWG 导出、四视图看板、参考图对比）。用户要求实际用 SolidWorks 建模/出图/检查模型，或查看 SW 当前文档状态时使用。首选 MCP 的 sw_* 工具；连接器没装才走 HTTP 桥。不含 DSH 插件安装与 SW 软件安装破解。
+description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024（建模、草图（含转换实体引用/等距）、特征、倒角、圆角、滚花、阵列、镜像、特征树核验、曲面、钣金、参数化、工程图、装配与配合、BOM、干涉、DFM、STL/STEP/PDF/DXF·DWG 导出、四视图看板、参考图对比）。用户要求实际用 SolidWorks 建模/出图/修改模型/检查模型，或查看 SW 当前文档状态时使用。首选 MCP 的 sw_* 工具；连接器没装才走 HTTP 桥。不含 DSH 插件安装与 SW 软件安装破解。
 ---
 
 # sw-forge（豆包侧）
+
+> **开工先读**：任何 SW 建模、修改、保存前先遵守铁律第 11 条（特征语义规范）：标准特征必须用对应工具生成，禁止用旋转切除/扫描切除等冒充倒角、圆角等标准特征。
 
 > 改实现/查 COM API 内幕（参数个数、dispid、实测数字、设计取舍）看仓库 `docs/skills/sw-forge/NOTES-internals.md`（旧版 SKILL 全文归档，不在豆包装机件里）。目录约定：`SW_FORGE_HOME` = 本仓库 sw-forge 目录，`SW_FORGE_WORK` = 数据目录（默认 `%LOCALAPPDATA%\sw-forge`），两者都可写进配置文件 `%APPDATA%\sw-forge\config.json`（见根 README「通用化设置」）。
 
@@ -66,9 +68,10 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
    - Python 探针：`with sw_com.scratch_part(sw) as doc:`（进程级上限 `SW_FORGE_SCRATCH_LIMIT`=2，账本 `%TEMP%\sw-forge-scratch\open.json`；硬杀遗留由 `dev_list`/`sweep_scratch_docs` 清）。
 6. **参数不确定就查源码**：`Grep` 该 op 函数里的 `args.get("…")`（op 名 = 函数名）。`capture` 的 `out_width/out_height/hide_refs/ref_kinds`、`materials.list_all` 只认 snake_case（驼峰静默丢）。`build` 的步骤键是 `op` 不是 `step`。
 7. **结果判读**：回包 `{ok,data,ms}` 或 `{ok:false,code,message,ms}`；`build` 步骤级失败外层仍 `ok:true`，看 `data.ok`/`created`。出错先看 `code` 再 `message`，别原样重试（`TIMEOUT` 后先 `census` 看现状）。扫描/阵列成功但体积没变会带 `warning` 或抛错（`SWEEP_CUT_EMPTY`、`PATTERN_FAILED`、`MIRROR_EMPTY`、`NO_EDGE`）。`check` 类 op 已有自检的别关掉（如 `drawing_dimension` 的 `expect_mm`）。
-8. **改代码后**：改 `packages\core\py\*.py` → `POST http://127.0.0.1:47901/reload`（或 `sw.ps1 -Reload`）→ 下一次 op 自动重建子进程。**reload 前先看 `health.op.name`**：有人（面板/别的会话）的 job 在跑时 `/reload` 回 409，不要 force、不要连发，等它跑完再 reload（reload 会重建子进程，正在跑的那单会被打断）。stderr 落 `$SW_FORGE_WORK\logs\sw-bridge-stderr.log`（`GET /log?n=60`）。桥层事件（busy/pending/stalled/reload/child_spawn/child_exit）查 `journal source=bridge`（落 `$SW_FORGE_WORK\logs\bridge-events-YYYYMMDD.jsonl`）。新加 op 往 `ops_*.py` 加 `@op` 函数即可，`/ops` 自动扫出。
+8. **改代码后**：改 `packages\core\py\*.py` → `POST http://127.0.0.1:47901/reload`（或 `sw.ps1 -Reload`）→ 下一次 op 自动重建子进程。**reload 前先看 `health.op.name`**：有人（面板/别的会话）的 job 在跑时 `/reload` 回 409，不要 force、不要连发，等它跑完再 reload（reload 会重建子进程，正在跑的那单会被打断）。reload 完先跑 `pwsh -NoProfile -File scripts\golden-regression.ps1`（`build`/`cut`/`pattern`/`fillet`/`mirror`/`section` 六链，约 25 s，体积逐项对理论值），PASS 再往下做别的。stderr 落 `$SW_FORGE_WORK\logs\sw-bridge-stderr.log`（`GET /log?n=60`）。桥层事件（busy/pending/stalled/reload/child_spawn/child_exit）查 `journal source=bridge`（落 `$SW_FORGE_WORK\logs\bridge-events-YYYYMMDD.jsonl`）。新加 op 往 `ops_*.py` 加 `@op` 函数即可，`/ops` 自动扫出。
 9. 每轮任务开工/收尾各打一条 `journal_mark {note:"…"}`。
 10. **基准面节制（硬性）**：在已有零件的实体面上建草图优先用 `sketch_face`（给 `face_point_mm`+`face_normal`，直接建面上草图、不新增基准面）；孔位/凹槽/凸台等能落在现有平面或端面上的，一律不要在基准面上重画。只有确实需要悬空/特定角度平面时才用 `plane`，并复用已有基准面；禁止为试探、读轴向、调试观察批量建面，工作件不得残留无用基准面。
+11. **特征语义规范（硬性）**：标准特征必须用对应工具生成——倒角用 `feat_chamfer`，圆角用 `feat_fillet`，阵列/镜像用 `feat_pattern`/`feat_mirror`；禁止用旋转切除、扫描切除、放样等冒充标准特征。简单通孔允许圆草图拉伸切除，标准孔/螺纹孔优先孔工具。非标准修形切除须单独命名并注明用途，不得占用“倒角/圆角”等标准特征名称。交付前核对特征树类型并附“特征工具声明”。
 
 ## op 速查（91 个）
 
@@ -147,7 +150,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - `cut` 盲切默认**双向**：要单向必须 `one_way:true` 且方向自己给（cut 默认朝 −Z，与拉伸相反，要 +Z 加 `reverse:true`）。面上草图法向朝外，穿壁孔一律 `end:"through_all_both"`（单向只朝外切不到料）。键槽内边别与孔壁相切（让进 0.01 mm 就切得动，否则全 `COM_NULL`）。
 - `feat_pattern`：线性方向给 `axis`（x/y/z 或向量；靠件上该方向的直边定方向，没有则成 X）；圆周绕 Z 轴或自动建 Z 轴。带修饰特征（拔模等）要写 `features:[…]` 才一起阵。圆周会从干净选择集重试 `attempts` 次（默认 3，回包 `patternAttempts`）：第 2/3 次才成 → 上一步留了脏选择集；次次 3 s+ 才空 → 几何自相交；母特征已被阵过一次再阵→三次全空但每次仅 120–180 ms（先 `inspect` 看特征树）。
 - `feat_mirror`：`about` 不过质心抛 `SUSPECT_PLANE` 并给候选（`force:true` 或 `centroid_tol_mm` 可改）；体积没变自动回滚抛 `MIRROR_EMPTY`；回包带 `volumeBeforeMm3/AfterMm3/DeltaMm3`。
-- 多边：`feat_fillet`/`feat_chamfer` 直接吃 `edges:[{origin_mm,direction_mm,radius_mm}]`，一轮只出一个「倒角1」；一条没中抛 `NO_EDGE`。`feat_shell` 回 ok 恒真，判成功看 `inspect` 特征树有没有 `Shell`。`feat_draft` 的 `neutral` 可点选 `{point_mm,normal}`；`NO_FACE` 会列最大 6 张面。
+- 多边：`feat_fillet`/`feat_chamfer` 直接吃 `edges:[{origin_mm,direction_mm,radius_mm}]`，一轮只出一个「倒角1」；一条没中抛 `NO_EDGE`。**射线必须从零件外朝内打**：从边中点沿 +z 出发会穿过整个零件命中对侧同一条边（实测 4 条竖边只圆到 2 条、体积只减一半 38.63 vs 77.26）——把 `origin_mm` 放到体外（如 z=±85）再指向零件。`feat_shell` 回 ok 恒真，判成功看 `inspect` 特征树有没有 `Shell`。`feat_draft` 的 `neutral` 可点选 `{point_mm,normal}`；`NO_FACE` 会列最大 6 张面。
 
 ### 扫掠切除 / 螺旋 / 扭转
 - `feat_sweep_cut`（「切除-扫描」面板）：`profile`（草图名）或 `profile_type:"circular"`+`circular_diameter_mm`；`path` 给草图或 `螺旋线/涡状线N`（含「螺旋线」/helix 自动走 `REFERENCECURVES`，否则先试 SKETCH 会命中父草图那条圆）；可选 `thin`+`thickness_mm`/`thin_type`、`merge_smooth`、`start_matching`/`end_matching`、`guides`（mark=8）、`twist`+`twist_angle_deg`。回包 `removed_mm3`（≤0 抛 `SWEEP_CUT_EMPTY`）。选择 mark：(1,4)→失败退回 (0,0)。轮廓 mark=1、路径 mark=4。

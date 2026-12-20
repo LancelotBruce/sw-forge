@@ -1,0 +1,48 @@
+{
+  "recordedAt": "2026-12-20 22:17:28",
+  "recipe": "x[0,80] y[0,10] z[-80,80]",
+  "steps": [
+    {
+      "Step": "S1 基体 80x160x10",
+      "Volume": 128000.00000000001,
+      "Expect": 128000.0,
+      "Bbox": "80x10x160",
+      "Tail": "Tables[ConfigTableFolder],草图1[ProfileFeature],凸台-拉伸1[Extrusion]"
+    },
+    {
+      "Step": "S2 Ø16 通孔 through_all",
+      "Volume": 125989.38070170255,
+      "Expect": 125989.3807,
+      "Bbox": "80x10x160",
+      "Tail": "凸台-拉伸1[Extrusion],草图2[ProfileFeature],切除-拉伸1[ICE]"
+    },
+    {
+      "Step": "S3 孔阵列 x3 spacing20 沿z",
+      "Volume": 121968.14210510762,
+      "Expect": 121968.1421,
+      "Bbox": "80x10x160",
+      "Tail": "草图2[ProfileFeature],切除-拉伸1[ICE],阵列(线性)1[LPattern]"
+    },
+    {
+      "Step": "S4 四条竖边 R3",
+      "Volume": 121890.88544393069,
+      "Expect": 121890.8853,
+      "Bbox": "80x10x160",
+      "Tail": "切除-拉伸1[ICE],阵列(线性)1[LPattern],圆角1[Fillet]"
+    },
+    {
+      "Step": "S5 关于右视面镜像",
+      "Volume": 243781.77088786138,
+      "Expect": 243781.7706,
+      "Bbox": "160x10x160",
+      "Tail": "阵列(线性)1[LPattern],圆角1[Fillet],镜向1[MirrorSolid]"
+    },
+    {
+      "Step": "S6 剖面 on + remove",
+      "Volume": 243781.77088786138,
+      "Expect": 243781.7706,
+      "Bbox": "160x10x160",
+      "Tail": "阵列(线性)1[LPattern],圆角1[Fillet],镜向1[MirrorSolid]"
+    }
+  ]
+}
