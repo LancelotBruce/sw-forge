@@ -1,0 +1,1308 @@
+{
+  "schema": "sw-forge-contract/1",
+  "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
+  "counts": {
+    "tools": 88,
+    "ops": 92,
+    "mcpTools": 8,
+    "opOnly": 4,
+    "byPackage": {
+      "core": {
+        "tools": 52,
+        "ops": 55
+      },
+      "feature": {
+        "tools": 22,
+        "ops": 22
+      },
+      "surface": {
+        "tools": 6,
+        "ops": 6
+      },
+      "mesh": {
+        "tools": 3,
+        "ops": 4
+      },
+      "param": {
+        "tools": 5,
+        "ops": 5
+      }
+    }
+  },
+  "opOnly": [
+    "mesh_to_surface",
+    "ref_overlay",
+    "ref_trace",
+    "win_frame"
+  ],
+  "mcpTools": [
+    "sw_status",
+    "sw_doc",
+    "sw_build",
+    "sw_feat",
+    "sw_param",
+    "sw_view",
+    "sw_measure",
+    "sw_op"
+  ],
+  "tools": [
+    {
+      "name": "sw_doc_get_props",
+      "package": "core",
+      "file": "packages/core/lib/tools/props.js",
+      "ops": [
+        "get_props"
+      ]
+    },
+    {
+      "name": "sw_doc_material",
+      "package": "core",
+      "file": "packages/core/lib/tools/material.js",
+      "ops": [
+        "material"
+      ]
+    },
+    {
+      "name": "sw_doc_materials",
+      "package": "core",
+      "file": "packages/core/lib/tools/material.js",
+      "ops": [
+        "materials"
+      ]
+    },
+    {
+      "name": "sw_doc_set_props",
+      "package": "core",
+      "file": "packages/core/lib/tools/props.js",
+      "ops": [
+        "set_props"
+      ]
+    },
+    {
+      "name": "sw_dwg_annotate",
+      "package": "core",
+      "file": "packages/core/lib/tools/drawing.js",
+      "ops": [
+        "drawing_annotate"
+      ]
+    },
+    {
+      "name": "sw_dwg_bom",
+      "package": "core",
+      "file": "packages/core/lib/tools/bom.js",
+      "ops": [
+        "dwg_bom"
+      ]
+    },
+    {
+      "name": "sw_dwg_check",
+      "package": "core",
+      "file": "packages/core/lib/tools/gb.js",
+      "ops": [
+        "drawing_check"
+      ]
+    },
+    {
+      "name": "sw_dwg_detail_view",
+      "package": "core",
+      "file": "packages/core/lib/tools/dwg_detail.js",
+      "ops": [
+        "dwg_detail_view"
+      ]
+    },
+    {
+      "name": "sw_dwg_dimension",
+      "package": "core",
+      "file": "packages/core/lib/tools/drawing_dim.js",
+      "ops": [
+        "drawing_dimension"
+      ]
+    },
+    {
+      "name": "sw_dwg_dimensions",
+      "package": "core",
+      "file": "packages/core/lib/tools/drawing_dim.js",
+      "ops": [
+        "drawing_dimensions"
+      ]
+    },
+    {
+      "name": "sw_dwg_export",
+      "package": "core",
+      "file": "packages/core/lib/tools/drawing.js",
+      "ops": [
+        "drawing_export"
+      ]
+    },
+    {
+      "name": "sw_dwg_pick",
+      "package": "core",
+      "file": "packages/core/lib/tools/drawing_dim.js",
+      "ops": [
+        "drawing_pick"
+      ]
+    },
+    {
+      "name": "sw_dwg_read_bom",
+      "package": "core",
+      "file": "packages/core/lib/tools/bom.js",
+      "ops": [
+        "dwg_read_bom"
+      ]
+    },
+    {
+      "name": "sw_dwg_section",
+      "package": "core",
+      "file": "packages/core/lib/tools/drawing.js",
+      "ops": [
+        "drawing_section"
+      ]
+    },
+    {
+      "name": "sw_dwg_sheet",
+      "package": "core",
+      "file": "packages/core/lib/tools/dwg_sheet.js",
+      "ops": [
+        "dwg_sheet"
+      ]
+    },
+    {
+      "name": "sw_dwg_title",
+      "package": "core",
+      "file": "packages/core/lib/tools/drawing.js",
+      "ops": [
+        "drawing_title"
+      ]
+    },
+    {
+      "name": "sw_dwg_view",
+      "package": "core",
+      "file": "packages/core/lib/tools/drawing.js",
+      "ops": [
+        "drawing"
+      ]
+    },
+    {
+      "name": "sw_feat_chamfer",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_chamfer"
+      ]
+    },
+    {
+      "name": "sw_feat_cosmetic_thread",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "cosmetic_thread"
+      ]
+    },
+    {
+      "name": "sw_feat_dome",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_dome"
+      ]
+    },
+    {
+      "name": "sw_feat_draft",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_draft"
+      ]
+    },
+    {
+      "name": "sw_feat_edit_feature",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_edit"
+      ]
+    },
+    {
+      "name": "sw_feat_fillet",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_fillet"
+      ]
+    },
+    {
+      "name": "sw_feat_flex",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_flex"
+      ]
+    },
+    {
+      "name": "sw_feat_helix",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_helix"
+      ]
+    },
+    {
+      "name": "sw_feat_hole_std",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "hole_std"
+      ]
+    },
+    {
+      "name": "sw_feat_hole_table",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "hole_table"
+      ]
+    },
+    {
+      "name": "sw_feat_hole_toolbox",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "hole_wizard"
+      ]
+    },
+    {
+      "name": "sw_feat_hole_toolbox_table",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "hole_wizard_table"
+      ]
+    },
+    {
+      "name": "sw_feat_hole_wizard",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_hole"
+      ]
+    },
+    {
+      "name": "sw_feat_mirror",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_mirror"
+      ]
+    },
+    {
+      "name": "sw_feat_pattern",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_pattern"
+      ]
+    },
+    {
+      "name": "sw_feat_pick",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_pick"
+      ]
+    },
+    {
+      "name": "sw_feat_project_curve",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_project_curve"
+      ]
+    },
+    {
+      "name": "sw_feat_shell",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_shell"
+      ]
+    },
+    {
+      "name": "sw_feat_split_line",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_split_line"
+      ]
+    },
+    {
+      "name": "sw_feat_sweep_cut",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_sweep_cut"
+      ]
+    },
+    {
+      "name": "sw_feat_thread",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "thread"
+      ]
+    },
+    {
+      "name": "sw_feat_thread_table",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "thread_table"
+      ]
+    },
+    {
+      "name": "sw_forge_assembly",
+      "package": "core",
+      "file": "packages/core/lib/tools/assembly.js",
+      "ops": [
+        "assembly"
+      ]
+    },
+    {
+      "name": "sw_forge_axis",
+      "package": "core",
+      "file": "packages/core/lib/tools/geom.js",
+      "ops": [
+        "axis"
+      ]
+    },
+    {
+      "name": "sw_forge_bill_of_materials",
+      "package": "core",
+      "file": "packages/core/lib/tools/assembly.js",
+      "ops": [
+        "bom"
+      ]
+    },
+    {
+      "name": "sw_forge_build",
+      "package": "core",
+      "file": "packages/core/lib/tools/build.js",
+      "ops": [
+        "build"
+      ]
+    },
+    {
+      "name": "sw_forge_capture",
+      "package": "core",
+      "file": "packages/core/lib/tools/capture.js",
+      "ops": [
+        "capture"
+      ]
+    },
+    {
+      "name": "sw_forge_close",
+      "package": "core",
+      "file": "packages/core/lib/tools/document.js",
+      "ops": [
+        "close"
+      ]
+    },
+    {
+      "name": "sw_forge_design_study",
+      "package": "core",
+      "file": "packages/core/lib/tools/assembly.js",
+      "ops": [
+        "study"
+      ]
+    },
+    {
+      "name": "sw_forge_dev_close",
+      "package": "core",
+      "file": "packages/core/lib/tools/dev.js",
+      "ops": [
+        "dev_close"
+      ]
+    },
+    {
+      "name": "sw_forge_dev_gate",
+      "package": "core",
+      "file": "packages/core/lib/tools/dev.js",
+      "ops": [
+        "dev_gate"
+      ]
+    },
+    {
+      "name": "sw_forge_dev_list",
+      "package": "core",
+      "file": "packages/core/lib/tools/dev.js",
+      "ops": [
+        "dev_list"
+      ]
+    },
+    {
+      "name": "sw_forge_dev_new",
+      "package": "core",
+      "file": "packages/core/lib/tools/dev.js",
+      "ops": [
+        "dev_new"
+      ]
+    },
+    {
+      "name": "sw_forge_dfm_profiles",
+      "package": "core",
+      "file": "packages/core/lib/tools/dfm.js",
+      "ops": [
+        "dfm_profiles"
+      ]
+    },
+    {
+      "name": "sw_forge_dfm_review",
+      "package": "core",
+      "file": "packages/core/lib/tools/dfm.js",
+      "ops": [
+        "dfm_review"
+      ]
+    },
+    {
+      "name": "sw_forge_dimension",
+      "package": "core",
+      "file": "packages/core/lib/tools/dimension.js",
+      "ops": [
+        "dimension"
+      ]
+    },
+    {
+      "name": "sw_forge_export",
+      "package": "core",
+      "file": "packages/core/lib/tools/inspect.js",
+      "ops": [
+        "export"
+      ]
+    },
+    {
+      "name": "sw_forge_interference_detection",
+      "package": "core",
+      "file": "packages/core/lib/tools/assembly.js",
+      "ops": [
+        "interference"
+      ]
+    },
+    {
+      "name": "sw_forge_log",
+      "package": "core",
+      "file": "packages/core/lib/tools/log.js",
+      "ops": [
+        "journal"
+      ]
+    },
+    {
+      "name": "sw_forge_log_mark",
+      "package": "core",
+      "file": "packages/core/lib/tools/log.js",
+      "ops": [
+        "journal_mark"
+      ]
+    },
+    {
+      "name": "sw_forge_mass_properties",
+      "package": "core",
+      "file": "packages/core/lib/tools/inspect.js",
+      "ops": [
+        "inspect"
+      ]
+    },
+    {
+      "name": "sw_forge_new",
+      "package": "core",
+      "file": "packages/core/lib/tools/document.js",
+      "ops": [
+        "new"
+      ]
+    },
+    {
+      "name": "sw_forge_open",
+      "package": "core",
+      "file": "packages/core/lib/tools/document.js",
+      "ops": [
+        "open"
+      ]
+    },
+    {
+      "name": "sw_forge_ref_geometry",
+      "package": "core",
+      "file": "packages/core/lib/tools/capture.js",
+      "ops": [
+        "ref_geometry"
+      ]
+    },
+    {
+      "name": "sw_forge_ref_plane",
+      "package": "core",
+      "file": "packages/core/lib/tools/sketch.js",
+      "ops": [
+        "plane"
+      ]
+    },
+    {
+      "name": "sw_forge_save",
+      "package": "core",
+      "file": "packages/core/lib/tools/document.js",
+      "ops": [
+        "save"
+      ]
+    },
+    {
+      "name": "sw_forge_section",
+      "package": "core",
+      "file": "packages/core/lib/tools/geom.js",
+      "ops": [
+        "section"
+      ]
+    },
+    {
+      "name": "sw_forge_sheet_metal",
+      "package": "core",
+      "file": "packages/core/lib/tools/sheet_metal.js",
+      "ops": [
+        "sheet_metal"
+      ]
+    },
+    {
+      "name": "sw_forge_sketch_convert",
+      "package": "core",
+      "file": "packages/core/lib/tools/sketch_extra.js",
+      "ops": [
+        "sketch_convert"
+      ]
+    },
+    {
+      "name": "sw_forge_sketch_face",
+      "package": "core",
+      "file": "packages/core/lib/tools/sketch.js",
+      "ops": [
+        "sketch_face"
+      ]
+    },
+    {
+      "name": "sw_forge_sketch_lengths",
+      "package": "core",
+      "file": "packages/core/lib/tools/sketch_extra.js",
+      "ops": [
+        "sketch_lengths"
+      ]
+    },
+    {
+      "name": "sw_forge_sketch_mirror",
+      "package": "core",
+      "file": "packages/core/lib/tools/sketch_extra.js",
+      "ops": [
+        "sketch_mirror"
+      ]
+    },
+    {
+      "name": "sw_forge_sketch_offset",
+      "package": "core",
+      "file": "packages/core/lib/tools/sketch_extra.js",
+      "ops": [
+        "sketch_offset"
+      ]
+    },
+    {
+      "name": "sw_forge_status",
+      "package": "core",
+      "file": "packages/core/lib/tools/status.js",
+      "ops": [
+        "status"
+      ]
+    },
+    {
+      "name": "sw_forge_view",
+      "package": "core",
+      "file": "packages/core/lib/tools/inspect.js",
+      "ops": [
+        "view"
+      ]
+    },
+    {
+      "name": "sw_gate_census",
+      "package": "core",
+      "file": "packages/core/lib/tools/gate.js",
+      "ops": [
+        "census"
+      ]
+    },
+    {
+      "name": "sw_gb_lookup",
+      "package": "core",
+      "file": "packages/core/lib/tools/gb.js",
+      "ops": [
+        "gb_lookup"
+      ]
+    },
+    {
+      "name": "sw_mesh_compare",
+      "package": "mesh",
+      "file": "packages/mesh/lib/tools/mesh.js",
+      "ops": [
+        "mesh_compare"
+      ]
+    },
+    {
+      "name": "sw_mesh_import",
+      "package": "mesh",
+      "file": "packages/mesh/lib/tools/mesh.js",
+      "ops": [
+        "mesh_import"
+      ]
+    },
+    {
+      "name": "sw_mesh_info",
+      "package": "mesh",
+      "file": "packages/mesh/lib/tools/mesh.js",
+      "ops": [
+        "mesh_info"
+      ]
+    },
+    {
+      "name": "sw_param_check",
+      "package": "param",
+      "file": "packages/param/lib/tools/param.js",
+      "ops": [
+        "param_check"
+      ]
+    },
+    {
+      "name": "sw_param_config",
+      "package": "param",
+      "file": "packages/param/lib/tools/param.js",
+      "ops": [
+        "param_config"
+      ]
+    },
+    {
+      "name": "sw_param_equation",
+      "package": "param",
+      "file": "packages/param/lib/tools/param.js",
+      "ops": [
+        "param_equation"
+      ]
+    },
+    {
+      "name": "sw_param_list",
+      "package": "param",
+      "file": "packages/param/lib/tools/param.js",
+      "ops": [
+        "param_list"
+      ]
+    },
+    {
+      "name": "sw_param_set",
+      "package": "param",
+      "file": "packages/param/lib/tools/param.js",
+      "ops": [
+        "param_set"
+      ]
+    },
+    {
+      "name": "sw_surf_fill",
+      "package": "surface",
+      "file": "packages/surface/lib/tools/surface.js",
+      "ops": [
+        "surf_fill"
+      ]
+    },
+    {
+      "name": "sw_surf_knit",
+      "package": "surface",
+      "file": "packages/surface/lib/tools/surface.js",
+      "ops": [
+        "surf_stitch"
+      ]
+    },
+    {
+      "name": "sw_surf_loft",
+      "package": "surface",
+      "file": "packages/surface/lib/tools/surface.js",
+      "ops": [
+        "surf_loft"
+      ]
+    },
+    {
+      "name": "sw_surf_revolve",
+      "package": "surface",
+      "file": "packages/surface/lib/tools/surface.js",
+      "ops": [
+        "surf_revolve"
+      ]
+    },
+    {
+      "name": "sw_surf_sweep",
+      "package": "surface",
+      "file": "packages/surface/lib/tools/surface.js",
+      "ops": [
+        "surf_sweep"
+      ]
+    },
+    {
+      "name": "sw_surf_thicken",
+      "package": "surface",
+      "file": "packages/surface/lib/tools/surface.js",
+      "ops": [
+        "surf_thicken"
+      ]
+    }
+  ],
+  "ops": [
+    {
+      "name": "assembly",
+      "package": "core",
+      "file": "packages/core/py/ops_assembly.py",
+      "doc": "装配体组件账：list / insert / fix / float。"
+    },
+    {
+      "name": "axis",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "建基准轴：两个基准面求交（默认 上视 × 右视 → 沿 +Z 的 基准轴1）。"
+    },
+    {
+      "name": "bom",
+      "package": "core",
+      "file": "packages/core/py/ops_assembly.py",
+      "doc": "物料明细：按\"文件+配置\"聚合数量，附带固定/压缩状态。"
+    },
+    {
+      "name": "build",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": ""
+    },
+    {
+      "name": "capture",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "宽幅可控单视角截图（长件/工程图用）。"
+    },
+    {
+      "name": "census",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "只读清点：文档预算守卫的现状面板。不出判定、不阻断。"
+    },
+    {
+      "name": "close",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "先保存、再关闭。关掉文档把内存还回去——唯一会减文档数的 op。"
+    },
+    {
+      "name": "cosmetic_thread",
+      "package": "feature",
+      "file": "packages/feature/py/ops_cosmetic.py",
+      "doc": "给圆边加装饰螺纹线（牙线标注）。"
+    },
+    {
+      "name": "dev_close",
+      "package": "core",
+      "file": "packages/core/py/ops_dev.py",
+      "doc": "开发/调试用：关掉测试件/草稿。"
+    },
+    {
+      "name": "dev_gate",
+      "package": "core",
+      "file": "packages/core/py/ops_dev.py",
+      "doc": "试验预算闸：看本窗口余量 / 卡在哪；reset=true（必带 note）手动开新窗口。"
+    },
+    {
+      "name": "dev_list",
+      "package": "core",
+      "file": "packages/core/py/ops_dev.py",
+      "doc": "开发/调试用：列出测试件与还挂着的草稿，附带本窗口的预算余量。"
+    },
+    {
+      "name": "dev_new",
+      "package": "core",
+      "file": "packages/core/py/ops_dev.py",
+      "doc": "开发/调试用：建一个**当场命名并落盘**的测试件（受试验预算闸约束）。"
+    },
+    {
+      "name": "dfm_profiles",
+      "package": "core",
+      "file": "packages/core/py/ops_dfm.py",
+      "doc": "列出内置工艺档位（只读，不碰 SolidWorks）。"
+    },
+    {
+      "name": "dfm_review",
+      "package": "core",
+      "file": "packages/core/py/ops_dfm.py",
+      "doc": "对当前零件做 DFM 复核。参数是\"声明\"，几何由 SolidWorks 实测补。"
+    },
+    {
+      "name": "dimension",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "2.2 尺寸：AutoDimension2 基准线法标注 + 回读 + 净间距核对（可 annotate=false 纯读）。"
+    },
+    {
+      "name": "drawing",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "出工程图：把磁盘上的零件/装配投影成标准视图，放进一张新图纸。"
+    },
+    {
+      "name": "drawing_annotate",
+      "package": "core",
+      "file": "packages/core/py/ops_drawing.py",
+      "doc": "把模型尺寸导入工程图（界面「模型项目」）。"
+    },
+    {
+      "name": "drawing_check",
+      "package": "core",
+      "file": "packages/core/py/ops_gb.py",
+      "doc": "国标标注文本核查（纯文本，不碰 SolidWorks）。"
+    },
+    {
+      "name": "drawing_dimension",
+      "package": "core",
+      "file": "packages/core/py/ops_drawing.py",
+      "doc": "在工程图视图上建一条**真驱动**尺寸（不是只读注释）。"
+    },
+    {
+      "name": "drawing_dimensions",
+      "package": "core",
+      "file": "packages/core/py/ops_drawing.py",
+      "doc": "工程图尺寸清单：list / delete / move（含图纸视图上的草图尺寸）。"
+    },
+    {
+      "name": "drawing_export",
+      "package": "core",
+      "file": "packages/core/py/ops_drawing.py",
+      "doc": "把当前工程图导出为 DXF / DWG / PDF（激光切割、线切割外协下料）。"
+    },
+    {
+      "name": "drawing_pick",
+      "package": "core",
+      "file": "packages/core/py/ops_drawing.py",
+      "doc": "拾取工程图视图里的可标注实体（为建尺寸准备选择器）。"
+    },
+    {
+      "name": "drawing_section",
+      "package": "core",
+      "file": "packages/core/py/ops_drawing.py",
+      "doc": "在父视图上画剖切线并生成剖视图。"
+    },
+    {
+      "name": "drawing_title",
+      "package": "core",
+      "file": "packages/core/py/ops_drawing.py",
+      "doc": "复位图纸比例并写标题栏「名称/代号/材料」。"
+    },
+    {
+      "name": "dwg_bom",
+      "package": "core",
+      "file": "packages/core/py/ops_bom.py",
+      "doc": "在工程图视图上插 BOM 明细表（默认 GB 模板、右下角锚点、仅零件）。"
+    },
+    {
+      "name": "dwg_detail_view",
+      "package": "core",
+      "file": "packages/core/py/ops_detail.py",
+      "doc": "在父视图上画放大圆并生成局部放大视图。"
+    },
+    {
+      "name": "dwg_read_bom",
+      "package": "core",
+      "file": "packages/core/py/ops_bom.py",
+      "doc": "读工程图里的 BOM 表（特征树枚举，不依赖插入时的返回对象）。"
+    },
+    {
+      "name": "dwg_sheet",
+      "package": "core",
+      "file": "packages/core/py/ops_sheet.py",
+      "doc": "工程图多图纸：list 列 / new 新建 / activate 切换。"
+    },
+    {
+      "name": "export",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "导出 STL / STEP / PDF。只写目标文件，不动源文件。"
+    },
+    {
+      "name": "feat_chamfer",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "倒角选中边。args: width_mm（毫米），angle_deg（度，默认45）。"
+    },
+    {
+      "name": "feat_dome",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "圆顶（插入 → 特征 → 圆顶）。"
+    },
+    {
+      "name": "feat_draft",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "拔模（中性面拔模）。args:"
+    },
+    {
+      "name": "feat_edit",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "编辑已有特征参数。args: feature 名，以及要改的键值对。"
+    },
+    {
+      "name": "feat_fillet",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "圆角选中边。args: radius_mm（毫米），edges 由前置 pick 已选中。"
+    },
+    {
+      "name": "feat_flex",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "Flex 特征（插入 → 特征 → 弯曲）：把实体按三重轴做 弯曲/扭曲/锥削/伸展。"
+    },
+    {
+      "name": "feat_helix",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "螺旋线/涡状线（曲线特征，不是实体）。args:"
+    },
+    {
+      "name": "feat_hole",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "孔：在指定面上按点打圆孔（草图圆 + 切除几何等价，非标准件特征）。"
+    },
+    {
+      "name": "feat_mirror",
+      "package": "feature",
+      "file": "packages/feature/py/ops_mirror.py",
+      "doc": "一个入口两档：给了 feature/features → 特征镜像（合并进同一实体）；"
+    },
+    {
+      "name": "feat_pattern",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "线性或圆周阵列。args:"
+    },
+    {
+      "name": "feat_pick",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "选面或选边。面：给 point_mm 或 normal；边：给 origin_mm + direction_mm 射线。"
+    },
+    {
+      "name": "feat_project_curve",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "投影曲线：两张草图求交，或草图投影到面。"
+    },
+    {
+      "name": "feat_shell",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "抽壳选中面。args: thickness_mm（毫米），outward（布尔，默认 False）。"
+    },
+    {
+      "name": "feat_split_line",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "分割线（投影型）：把草图轮廓投到面上，把面切成几块。"
+    },
+    {
+      "name": "feat_sweep_cut",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "扫掠切除（扫掠刀体减料），参数与 SW「切除-扫描」面板对齐。args:"
+    },
+    {
+      "name": "gb_lookup",
+      "package": "core",
+      "file": "packages/core/py/ops_gb.py",
+      "doc": "查国标表（纯查表，零第三方依赖，不碰 SolidWorks）。"
+    },
+    {
+      "name": "get_props",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "读自定义属性（批量，可按名字过滤，可穿透到工程图的参考模型）。"
+    },
+    {
+      "name": "hole_std",
+      "package": "feature",
+      "file": "packages/feature/py/ops_hole_std.py",
+      "doc": "标准孔：GB/T 70.1 柱形沉孔 / GB/T 70.3 锥形沉孔(90°) / 光面通孔。"
+    },
+    {
+      "name": "hole_table",
+      "package": "feature",
+      "file": "packages/feature/py/ops_hole_std.py",
+      "doc": "把内置规格表整表吐出来（前端/文档/校验用）。"
+    },
+    {
+      "name": "hole_wizard",
+      "package": "feature",
+      "file": "packages/feature/py/ops_hole_wizard.py",
+      "doc": "异型孔向导打孔（Toolbox 标准孔特征），带解析自校验与几何回落。"
+    },
+    {
+      "name": "hole_wizard_table",
+      "package": "feature",
+      "file": "packages/feature/py/ops_hole_wizard.py",
+      "doc": "吐 GB 紧固件索引表（给上层/文档/排错用）。"
+    },
+    {
+      "name": "inspect",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": ""
+    },
+    {
+      "name": "interference",
+      "package": "core",
+      "file": "packages/core/py/ops_assembly.py",
+      "doc": "干涉检查：返回重叠组件对与重叠体积（mm³）。"
+    },
+    {
+      "name": "journal",
+      "package": "core",
+      "file": "packages/core/py/ops_log.py",
+      "doc": "读流水账。默认给最近一个 run 的最后 40 条；source=bridge 读桥层事件。"
+    },
+    {
+      "name": "journal_mark",
+      "package": "core",
+      "file": "packages/core/py/ops_log.py",
+      "doc": "在流水账里插一条标记，方便之后回看\"这一段是在干什么\"。"
+    },
+    {
+      "name": "material",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "指派零件材料（IPartDoc.SetMaterialPropertyName2）。"
+    },
+    {
+      "name": "materials",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "材料诊断：当前材料 + 解析 .sldmat 库内材料名 + 按 requested 给相近建议。"
+    },
+    {
+      "name": "mesh_compare",
+      "package": "mesh",
+      "file": "packages/mesh/py/ops_mesh.py",
+      "doc": "STL 包围盒 vs 活动文档实体包围盒，用于逆向验收。"
+    },
+    {
+      "name": "mesh_import",
+      "package": "mesh",
+      "file": "packages/mesh/py/ops_mesh.py",
+      "doc": "导入 STL。先设偏好再 LoadFile4，偏好决定它变成哪种体、按什么单位。"
+    },
+    {
+      "name": "mesh_info",
+      "package": "mesh",
+      "file": "packages/mesh/py/ops_mesh.py",
+      "doc": "解 STL 文件：面数、顶点数、包围盒，顺带报活动文档的实体包围盒。"
+    },
+    {
+      "name": "mesh_to_surface",
+      "package": "mesh",
+      "file": "packages/mesh/py/ops_mesh.py",
+      "doc": "网格拟合成曲面——**已封存**。"
+    },
+    {
+      "name": "new",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "新建文档。给了 name 就当场命名落盘，不留\"零件N\"这种没名字的壳。"
+    },
+    {
+      "name": "open",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": ""
+    },
+    {
+      "name": "param_check",
+      "package": "param",
+      "file": "packages/param/py/ops_param.py",
+      "doc": "交付前自查：重建 + 欠定义草图 + 特征统计。"
+    },
+    {
+      "name": "param_config",
+      "package": "param",
+      "file": "packages/param/py/ops_param.py",
+      "doc": ""
+    },
+    {
+      "name": "param_equation",
+      "package": "param",
+      "file": "packages/param/py/ops_param.py",
+      "doc": ""
+    },
+    {
+      "name": "param_list",
+      "package": "param",
+      "file": "packages/param/py/ops_param.py",
+      "doc": ""
+    },
+    {
+      "name": "param_set",
+      "package": "param",
+      "file": "packages/param/py/ops_param.py",
+      "doc": "批量改尺寸。写完立刻回读，目标是\"读回来的值等于你要的值\"。"
+    },
+    {
+      "name": "plane",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "基准面。四种模式："
+    },
+    {
+      "name": "ref_geometry",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "读/写参考几何显示开关：planes/sketches/origins/axes/curves/temp_axes。"
+    },
+    {
+      "name": "ref_overlay",
+      "package": "core",
+      "file": "packages/core/py/ops_ref.py",
+      "doc": "渲染图 vs 参考图轮廓叠图 + IoU/Dice/比例差（纯图像，不碰 SolidWorks）。"
+    },
+    {
+      "name": "ref_trace",
+      "package": "core",
+      "file": "packages/core/py/ops_ref.py",
+      "doc": "参考图轮廓提取 → 模型 mm 轮廓点（纯图像，不碰 SolidWorks）。"
+    },
+    {
+      "name": "save",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "没给 path：原地保存（Save2）。给了 path：另存（Extension.SaveAs）。"
+    },
+    {
+      "name": "section",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "剖面视图：任意基准面 / 任意实体平面 + 偏移 + 双轴旋转，看零件内部。"
+    },
+    {
+      "name": "set_props",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "写 / 删自定义属性（批量）。逐条回执，Add3、Delete2 的码原样带回来。"
+    },
+    {
+      "name": "sheet_metal",
+      "package": "core",
+      "file": "packages/core/py/ops_sheetmetal.py",
+      "doc": "钣金操作总入口。"
+    },
+    {
+      "name": "sketch_convert",
+      "package": "core",
+      "file": "packages/core/py/ops_sketch.py",
+      "doc": "转换实体引用：把实体边（或面边界）投影成当前草图里的图元。"
+    },
+    {
+      "name": "sketch_face",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "在实体面上画草图（0.5.0 新增，对应补齐清单 2.1）。"
+    },
+    {
+      "name": "sketch_lengths",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "枚举草图段长求和（mm），用于扫描路径展开长度自检。"
+    },
+    {
+      "name": "sketch_mirror",
+      "package": "core",
+      "file": "packages/core/py/ops_sketch.py",
+      "doc": "草图实体镜像：选中要镜像的图元 + 一条中心线，调 SketchMirror。"
+    },
+    {
+      "name": "sketch_offset",
+      "package": "core",
+      "file": "packages/core/py/ops_sketch.py",
+      "doc": "等距实体：把选中的草图图元等距偏移（ISketchManager.SketchOffset2）。"
+    },
+    {
+      "name": "status",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "链路 + SolidWorks 状态 + 文档面板。"
+    },
+    {
+      "name": "study",
+      "package": "core",
+      "file": "packages/core/py/ops_assembly.py",
+      "doc": "参数扫描：每个变体设一组尺寸、重建、读体积/包围盒，最后恢复原值。"
+    },
+    {
+      "name": "surf_fill",
+      "package": "surface",
+      "file": "packages/surface/py/ops_surface.py",
+      "doc": "填充曲面。闭合边界补面。"
+    },
+    {
+      "name": "surf_loft",
+      "package": "surface",
+      "file": "packages/surface/py/ops_surface.py",
+      "doc": "放样曲面。多轮廓依次放样。"
+    },
+    {
+      "name": "surf_revolve",
+      "package": "surface",
+      "file": "packages/surface/py/ops_surface.py",
+      "doc": "旋转曲面。草图绕轴转。"
+    },
+    {
+      "name": "surf_stitch",
+      "package": "surface",
+      "file": "packages/surface/py/ops_surface.py",
+      "doc": "缝合曲面，可尝试形成实体。"
+    },
+    {
+      "name": "surf_sweep",
+      "package": "surface",
+      "file": "packages/surface/py/ops_surface.py",
+      "doc": "扫描曲面。轮廓沿路径扫。"
+    },
+    {
+      "name": "surf_thicken",
+      "package": "surface",
+      "file": "packages/surface/py/ops_surface.py",
+      "doc": "曲面加厚成实体。"
+    },
+    {
+      "name": "thread",
+      "package": "feature",
+      "file": "packages/feature/py/ops_thread.py",
+      "doc": "实体螺纹：external（螺栓轴）/ internal（螺母孔）。单位 mm。"
+    },
+    {
+      "name": "thread_table",
+      "package": "feature",
+      "file": "packages/feature/py/ops_thread.py",
+      "doc": "吐内置螺纹规格表（前端 / 文档 / DFM 联动用）。"
+    },
+    {
+      "name": "view",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "看图。"
+    },
+    {
+      "name": "win_frame",
+      "package": "core",
+      "file": "packages/core/py/ops_frame.py",
+      "doc": "隐藏/恢复 SOLIDWORKS 主框架窗口（Win32 ShowWindow，不碰 COM）。"
+    }
+  ]
+}

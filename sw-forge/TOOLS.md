@@ -21,6 +21,8 @@
 > **工程图 2D 标注（2026-12-13 续）**：新增 3 个只走 Python 桥、未注册 JS 工具的 op——`drawing_pick`（视图内可见实体拾取）、`drawing_dimension`（同源双实体建尺寸 + 值自检回滚）、`drawing_dimensions`（列/删/移已有尺寸，含图纸视图）。详见 `packages/core/CHANGELOG.md` 的「工程图 2D 标注 P0」段与 G29。
 > **国标文本核查（2026-12-13 续）**：再新增 2 个只走 Python 桥、未注册 JS 工具的 op——`gb_lookup`（GB/T 1800.2-2020 极限偏差 / GB/T 1095-2003 键槽剖面查表）、`drawing_check`（标注文本国标核查，ERROR/WARN/INFO 清单）。零第三方依赖（纯 `re`），不碰 SolidWorks。**只判文字层**：文字压线/线宽分层/粗糙度符号朝向不判——SW 导出的 PDF 上实测 `thick_lines=0`、`roughness_symbols_detected=0`、白底遮罩为 0，硬判一张图会吐 24 条假 ERROR。
 > 桥 op **92 个**（桥直接读仓库；12-21 加 `win_frame` 后 91 → 92；12-20 加草图两 op `sketch_convert` / `sketch_offset` 后是 91；当日早些时候并入 `ref_trace` / `ref_overlay` 时是 89）。88 个注册工具与 92 个 op **不是一一对应**：工具层按包注册且名称与 op 不同名（`sw_forge_mass_properties` ↔ `inspect`、`sw_dwg_view` ↔ `drawing`），没配套 JS 工具的 op 一律走 `sw_op` 兜底。`scripts\count-tools.ps1` 实测差额只剩 4 个：`ref_trace` / `ref_overlay`（纯图像，故意不注册）+ `mesh_to_surface`（封存未注册，SW2024 的 `SurfaceFromMesh` 恒 errcode=-1）+ `win_frame`（K5 窗口控制，只走 Python 桥）。
+>
+> **单一契约（2026-12-21，K2）**：工具 / op / MCP 工具的唯一同源账本是仓库根 `contract.json`（由 `scripts\contract.py` 从代码扫描生成，纯标准库、任意 Python 3.9+ 可跑）：`ops`（92 个，名字/包/文件/摘要）、`tools`（88 个，名字/包/文件/调用的 op）、`mcpTools`（8 个）、`opOnly`（4 个）、`counts.byPackage`。`python scripts\contract.py --check` 校验契约与代码一致，并核对 README / TOOLS / SKILL 三份文档的计数、「只有 op」名单、TOOLS 工具清单覆盖与 SKILL op 覆盖；`--sync` 重写契约并把三份文档里的计数改对（名单缺新名字时如实报错不代写）。新增 op 只改 `ops_*.py` 一处再跑 `--sync`。
 
 > **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
 > `param_set` 回包带上包围盒前后值；`feat_pick` 回包带上每条边的中点与长度；`dimension` 支持 `sketch` 指定草图；
@@ -188,7 +190,7 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
 
 ## 验收状态
 
-- **88 个注册**（2026-12-20 按代码点过，口径见文首）：core 52 / feature 22 / surface 6 / mesh 3 / param 5；桥 91 个 op，只有 `ref_trace` / `ref_overlay`（纯图像）与封存的 `mesh_to_surface` 没有 JS 工具。`feat_edit` 受限（后期绑定 COM 下写入不持久）。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**；`dev_*` 四件与 `sw_feat_hole_toolbox(_table)` 只做过调用冒烟。质量属性在 G01–G19 全量回归中稳定回读。
+- **88 个注册**（口径以根目录 `contract.json` 为准，2026-12-21 起由 `scripts\contract.py` 校验）：core 52 / feature 22 / surface 6 / mesh 3 / param 5；桥 92 个 op，只有 `ref_trace` / `ref_overlay`（纯图像）、封存的 `mesh_to_surface` 与 `win_frame`（K5 窗口控制）没有 JS 工具。`feat_edit` 受限（后期绑定 COM 下写入不持久）。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**；`dev_*` 四件与 `sw_feat_hole_toolbox(_table)` 只做过调用冒烟。质量属性在 G01–G19 全量回归中稳定回读。
 - **2026-12-20 草图补缺 2 个已真机验收**（测试件 `测试_测试_草图转换等距_01_01`，60×30×10 板 + Ø12 圆柱合并成一体，实跑后已删；走桥 `/op` 入口 `swj.SW`）：
   - `sketch_convert` → 面点 `[20,0,5]` + `loops:"all"` + `face_point_mm:[20,0,5]`：一步新建面上草图 `草图33`（`createdSketch:true` `createdOn:"face@(20.00, 0.00, 5.00)"`），0 → 5 段（4 line 30/60 + 1 ARC 37.699，长 217.699），`edit:true` 时 `stillEditing:true`；`plane:"front"` + `edges:[[30,0,5],[0,15,5]]` → 新建 `草图34`、2 段 90.0 mm、缺省退出（`stillEditing:false`）；
   - `sketch_offset` → 编辑态续跑 `+2mm`（`edit:false`）：5 → 10 段（+5：外环 64×34、圆 r8 长 50.265），总长 217.699 → 463.965；按名进入 `-1mm`：10 → 20 段（+10，总长 899.363）；`both:true +1.5` → 2 → 6 段（270.0）；`cap:1, chain:false, segments:[1]` → +3 段（2 段 ARC 4.71 + 1 line）；`make_construction:true` → 源段 `ConstructionGeometry=true`、产物普通线；

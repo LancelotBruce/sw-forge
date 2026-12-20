@@ -85,3 +85,6 @@
 
 本仓对应约束：部署步骤只写在 `tools/sw-forge-bridge/README.md` 的"部署检查单"，
 其它文档只做链接，不复述步骤。
+
+工具 / op / MCP 工具的账本同理：唯一同源是根目录 `contract.json`（`scripts\contract.py` 从代码扫描生成），
+README / TOOLS / SKILL 里的计数只许用 `python scripts\contract.py --sync` 改，不手改；`--check` 是门禁。
