@@ -208,6 +208,22 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
 
   每步都拿理论与实测对差（`Emerge` 列），连跑两次全 0.00、PASS；`-Record` 重录基线，默认模式按 0.05 mm³ 容差比体积 + bbox 精确比 + 尾部特征名漂移提醒。配方刻意设计成"每步体积都能用公式整除"（偏置基体让镜像体积精确翻倍），所以基线不是"上次跑出来的数"，而是能解释的数。
   - 写脚本时被逼出来的一个真坑：`feat_fillet` 的射线若从边中点沿 **+z** 打，会穿过整个零件命中**对侧同一条边**，4 条竖边只圆到 2 条、体积只减一半（38.63 vs 77.26）。射线必须**从板外朝内**给（`origin_mm` 放到 z=±85，方向指向零件）。
+- **写操作文档守卫 K1 已落地（2026-12-20）**：`packages/core/py/doc_guard.py`，挂在 `run_op` 这一处派发点（91 个 op 统一生效，不散进各 op）。三道闸：
+  | 闸 | 触发条件 | 回包 code |
+  |---|---|---|
+  | 1 | 写 op 不带 `doc` | `DOC_REQUIRED` |
+  | 2 | `doc` 裸名同时匹配多个已打开文档 | `DOC_AMBIGUOUS`（列候选，要全路径） |
+  | 3 | 目标在 `SW_FORGE_WORK` 之外、且 size+mtime 与上次确认不同 | `USER_DOC_UNCONFIRMED`（加 `own_user_doc:true` 确认） |
+
+  写 op 口径：`_WRITE_EXACT` 列了 `build/sketch_face/sketch_convert/sketch_offset/sketch_mirror/dimension/plane/axis/section/save/material/set_props/sheet_metal/assembly/param_set/param_equation/param_config/cosmetic_thread`，前缀 `feat_/hole_/thread/surf_`；`drawing_*` 第一版不列（误伤成本高于收益）。
+  实机验收（2026-12-20 23:0x，SW2024 SP0.1）：
+  - `plane` / `feat_fillet` 不带 doc → `DOC_REQUIRED`，156/160 ms 拒掉，未碰 COM；
+  - 外部件（`tmp-guard\user_like.SLDPRT`）写 → `USER_DOC_UNCONFIRMED`（1.4–1.7 s，含激活）；带 `own_user_doc:true` → 通过并真建基准面（15.9 s）；再写不带确认 → 直接通过（9.5 s，指纹命中）；
+  - 手工改 mtime 模拟外部改动 → 重新 `USER_DOC_UNCONFIRMED`，绑定校验闭环成立；
+  - `save` 成功后自动刷新指纹（`after_op`），不会自己拦自己；
+  - 6 链 golden 回归 PASS，主链 6 步体积/bbox `Emerge` 全 0.00，未见误伤。
+  - 未能实机构造：`DOC_AMBIGUOUS`——SW2024 对同名件第二次 `open` 直接回 65536（已在打开），未保存的工程图没有路径、stem 参与不了匹配。该闸按 G26「图纸 vs 同名装配体」的真实历史保留为防御，逻辑走单测口径（`_reject_ambiguous`）而非实机。
+  - 排查开关：`SW_FORGE_DOC_GUARD=off`；账本 `$SW_FORGE_WORK\doc-acks.json`（`SW_FORGE_DOC_ACKS` 可覆盖）。
 - **工程图 2D 标注 G29 PASS**（2026-12-13，单跑 45 s）：拾取 6 边（36 边全解析 1.8 s）、H60/V40/R10 三条驱动尺寸、错 `expect_mm` 回滚到 0 条、`move` 落点跟随、`finalList.count==3`、PDF 61.5 KB。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸

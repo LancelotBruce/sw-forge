@@ -46,6 +46,7 @@ if _sw_exe_override:
 
 import sw_com  # noqa: E402
 import recorder  # noqa: E402
+import doc_guard  # noqa: E402
 
 VERSION = "0.2.3"
 
@@ -712,6 +713,10 @@ def run_op(ops, op, args):
                 )
             if not bool(args.get("force", False)) and op == "new":
                 _guard_new(args)
+        # 写操作文档守卫（K1）：没带 doc 不许落活动文档；裸名撞多件不许猜；
+        # 数据目录之外的件指纹变了要 own_user_doc 确认。只在写 op 上连 SW。
+        if doc_guard.needed(op, args):
+            doc_guard.check(_sw(args), op, args)
         reply = {"ok": True, "data": handler(args)}
     except sw_com.SwError as exc:
         # SwError 的消息自带 "CODE：说明" 前缀，拆开透传
@@ -738,6 +743,8 @@ def run_op(ops, op, args):
             REPEAT_NEW_SEQ["count"] += 1
         elif op in ("open", "save"):
             REPEAT_NEW_SEQ["count"] = 0
+        # 文档守卫：save 成功后刷新盘上指纹，别让自己的存盘触发下次确认。
+        doc_guard.after_op(op, args)
         # 归属簿：本桥弄出来的文档才允许后续自动关闭。
         # save 之后路径变了，重新登记一次（键从 untitled: 迁到路径）。
         # 对比派发前后的文档集合认领——只认活动文档会漏掉 drawing 建的工程图。

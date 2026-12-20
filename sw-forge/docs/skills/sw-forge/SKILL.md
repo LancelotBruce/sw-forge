@@ -51,7 +51,12 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 ## 铁律（硬性）
 
 1. **全局串行**：一把锁，别并发提交（SW 单实例，选中态全局；并发会让圆角加错边）。**这个 SW 不是只有你在用**：面板、宿主、别的会话都会自己发 `status`/`capture`，它们会改活动文档，也会让你排到 `BUSY`（实测 10 分钟窗口里 busy 拒绝 19 次、别人一次 `capture` 独占 36.9 s）。另有窗口/COM 客户端占着 SW 时重操作会明显变慢，先看 `health.op` 与占用，不是桥故障。
-2. **写操作一律显式带 `doc`**：`NewDocument` 出来的不一定是 `ActiveDoc`，而且**别的会话发一次 `status`/`capture` 就能把活动文档切走**——2026-12-20 因此把一刀凸台 + 一张草图建到了用户正在改的 `阐释者-v8` 上（删特征后按日志里上次的 1050367.1 对账，回读 1050367.125、实体 20 才确认复原）。`sketch`/`sketch_face`/`build`/`feat_*`/`section`/`dimension`/`save`/`close` 全部给 `doc`（标题或路径），永远别假设"活动文档是我那件"。
+2. **写操作一律显式带 `doc`（2026-12-20 起代码强制）**：`NewDocument` 出来的不一定是 `ActiveDoc`，而且**别的会话发一次 `status`/`capture` 就能把活动文档切走**——2026-12-20 因此把一刀凸台 + 一张草图建到了用户正在改的 `阐释者-v8` 上（删特征后按日志里上次的 1050367.1 对账，回读 1050367.125、实体 20 才确认复原）。`sketch_face`/`build`/`feat_*`/`hole_*`/`thread`/`surf_*`/`section`/`dimension`/`plane`/`axis`/`material`/`set_props`/`sheet_metal`/`assembly`/`param_set`/`param_equation`/`param_config`/`save` 全部给 `doc`（标题或路径），永远别假设"活动文档是我那件"。
+   - 三道闸（`packages/core/py/doc_guard.py`，在派发点执行，一处在全部 op 生效）：
+     - 不带 `doc` → `DOC_REQUIRED`，不再落到活动文档；
+     - 裸名同时匹配多个已打开文档 → `DOC_AMBIGUOUS`，要全路径（别猜）；
+     - 目标是 `SW_FORGE_WORK`（out/tests）之外的件、且盘上指纹（size+mtime）与上次确认不同 → `USER_DOC_UNCONFIRMED`，回包点名路径；确认就是这一件再加 `own_user_doc:true` 重发，之后指纹没变就不再打扰（自己 `save` 成功会自动刷新指纹）。
+   - 排查期可用 `SW_FORGE_DOC_GUARD=off` 关掉；账本 `$SW_FORGE_WORK\doc-acks.json`（`SW_FORGE_DOC_ACKS` 可改）。
 3. **建件即命名**：`new {name:"滚花螺母_v5"}` / `dev_new {name:"圆周阵列", purpose:"…"}` 当场 SaveAs 落盘——测试件落 `$SW_FORGE_WORK\tests\测试_<方向>_<NN>.SLDPRT`（`index` 可钉号），正式件 `名字_v<N>.SLDPRT` 落 `$SW_FORGE_WORK\out\`；重名回 `FILE_EXISTS`，要新件换号。
 4. **关件必须点名**：`close` 只认 `doc`（标题或路径）；不点名且没 `all:true` → `NEED_TARGET`；白名单外参数名（如 `title`）→ `BAD_REQUEST`（曾一次误关 3 个文档）。`delete:true` 只删 `$SW_FORGE_WORK\tests` 里的，别处 `NOT_TEST`。
 5. **开发期临时零件只走 `dev_*`**，不许裸 `new`。`dev_new` 进门过「试验预算闸」：
