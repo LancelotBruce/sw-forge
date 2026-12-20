@@ -215,6 +215,9 @@ TOOLS = [
         "name": "sw_feat",
         "description": "特征：fillet/chamfer/shell/mirror/pattern/helix/hole/hole_wizard/draft/edit/"
                        "project_curve/pick/split_line/sweep_cut/axis/suppress/unsuppress。"
+                       "edit=统一编辑已有特征（按类型分派）：圆角 radius、倒角 width、拉伸/切除 depth、"
+                       "抽壳 thickness（mm，也接受 *_mm 别名），scope=current/all/配置名，dry_run 可预演；"
+                       "写后回读+重建校验，失败自动恢复旧值；未接入类型会明确报错。"
                        "suppress/unsuppress=压缩/解除压缩特征或草图（args.names 一个或多个、"
                        "scope=current/all/配置名、dry_run 可先看；成功以回读状态为准，失败自动回滚）。"
                        "hole_wizard=Toolbox 真异形孔向导（HoleWizard5，带自校验/回落；"

@@ -2,6 +2,20 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-21（`feat_edit` 升级为统一特征编辑入口）
+
+把旧 `feat_edit`（只认圆角 radius / 倒角 width）升级为按特征类型分派的统一编辑入口：对外仍只有一个 `sw_feat_edit_feature` / `sw_feat op=edit` / 桥 `feat_edit`，不按类型复制独立编辑工具；新建入口保持 `sw_feat_<type>` 不变。以后新增特征工具的完成标准 = 新建 + 在 `_EDIT_STRATEGIES` 登记编辑策略 + 实机验证 + 文档/契约同步。
+
+- **已接入策略（单位 mm，接受 `*_mm` 别名）**：圆角 `radius`（D1）、倒角 `width`（D1）、拉伸/切除 `depth`（D1）、抽壳 `thickness`（D1）；公共参数 `scope`（current 默认 / all / 配置名）、`dry_run`（只预演不写入，回预演结果）。
+- **公共执行链**：`_edit_dim` 先 `feat.Parameter(Dn)` 再退回 `doc.Parameter(Dn@特征名)` → `IDimension.SetSystemValue3`（当前配置 `1`，全配置 `2`，指定配置 `VARIANT(VT_ARRAY|VT_BSTR,[name])`）→ `EditRebuild3` → 回读 `SystemValue` 容差比对（`max(1e-4, |target|*1e-6)` mm）+ `Extension.GetWhatsWrongCount`（零参方法按属性读）+ 体积/包围盒前后对比；任一步失败把已写入尺寸恢复旧值并重建，回 `EDIT_FAILED` 带 `已恢复旧值=是/否`，不谎报成功。`GetWhatsWrongCount` 用 `sw_com._value(doc.Extension, ...)`，旧实现直接加括号在 pywin32 属性式访问下恒得 None。
+- **未接入类型明确拒绝**：在 `_EDIT_UNSUPPORTED` 登记草图/拔模/阵列/旋转/孔/螺旋线/扫描/圆顶/Flex/螺纹/镜像/分割线/投影曲线/曲面/钣金及原因，返回 `EDIT_NOT_SUPPORTED` 并列出已接入类型，不冒充成功；原始尺寸仍可用 `sw_param_set`。未知字段、非正数、别名冲突在写前 `BAD_REQUEST`。
+- **实机验收（SW2024 SP0.1，桥 `/op`，临时件 `测试_edit_unified_01` / `测试_edit_rollback2_01`）**：
+  - 60×40×12 板：拉伸 `凸台-拉伸1` depth 10→12 → 体积 24000→28800、bbox 60×10×40→60×12×40、rebuildErrors 0；圆角 `圆角1` radius 2→3（dry_run 不改，真改体积 28789.699→28776.823）；倒角 `倒角1` width 1.5→2.5（体积 28763.323→28739.323）；抽壳 `抽壳1` thickness 1.5→2（体积 6613.694→8590.293 / 第二次件 6637.393→8618.969）。
+  - 失败回滚：对 `抽壳1` 写 thickness=500 → SolidWorks `GetWhatsWrongCount` 0→1，返回 `EDIT_FAILED：重建报错数增加（0 -> 1）；已恢复旧值=是`，随后 `param_list` 回读 `抽壳1` 仍为 2.0；圆角半径 50 在 60×40×12 板上 SW 仍判合法（体积 8618.969→7247.264，rebuildErrors 0），不误报失败。
+  - 校验路径：圆角传 `depth` → `BAD_REQUEST` 并列出可改字段；`radius=-1` → `BAD_REQUEST`；对 `草图1`（ProfileFeature）→ `EDIT_NOT_SUPPORTED`。
+  - 切除复测：单向切除（`build` cut `one_way:true`）`切除-拉伸2` depth 5→8 → 体积 28407.301→28171.681（Δ−235.619 = π·5²·3）、rebuildErrors 0、`geometryChanged:true`；双向盲切（默认 `one_way:false`）的 `D1` 朝草图外侧时尺寸回读 8 但体积/bbox 不变（D1 改了朝外方向，材料在内侧由另一方向控制），回包新增 `geometryChanged:false` 与 `warning` 明确提示，不冒充几何已变。
+- **JS / MCP / 文档**：`sw_feat_edit_feature` schema 增加 depth / thickness 及 `*_mm` 别名、scope、dry_run，输出带体积变化、`geometryChanged` 与 `warning`；`forge_mcp.py` `sw_feat` 描述同步；`README.md` / `TOOLS.md` / `packages/feature/README.md` / `docs/skills/sw-forge/SKILL.md` 清理“受限/写入不持久”旧口径；契约计数不变（88 工具 / 98 op / 8 MCP / 只有 op 10），`contract.py --check` OK。
+
 ## [未发布] 2026-12-21（新增 `feat_suppress` / `feat_unsuppress`：特征/草图压缩与解除压缩）
 
 新增 `feat_suppress` / `feat_unsuppress` 两个 op（`packages/feature/py/ops_feature.py`，桥 op 96 → **98**；只走 Python 桥，MCP 经 `sw_feat op=suppress/unsuppress` 或 `sw_op`，不注册 JS 工具）。用于非破坏、可逆地隔离失败特征、切换简化模型配置或测试配置变体。
@@ -568,7 +582,7 @@ V=27287.611020（理论 32000−3×π×25×20），误差 0.0000%。
 - `sw_feat_shell`：抽壳，IModelDoc2.InsertFeatureShell(Thickness, Outward)——已验证，2 mm 壳后体积 21616.10543605146 mm³
 - `sw_feat_pattern`：线性阵列 FeatureLinearPattern4（20 参）/ 圆周阵列 FeatureCircularPattern4（7 参）——均已验证
 - `sw_feat_hole`：front 平面圆孔（草图圆 + extrude cut）——已验证（4 孔 Ø8 贯通）
-- `sw_feat_edit`：**受限**，见下方「已知限制」
+- `sw_feat_edit`：**受限**，见下方「已知限制」（2026-12-21 已由统一编辑入口修复，见顶部条目）
 
 ### 关键实测结论
 - 阵列必须「母特征 mark=4 + 方向/轴 mark=1 且 append=True」；append=False 会清掉已选母特征。本机 `SelectionManager.CreateSelectData()` 报 `找不到成员`，避开。
@@ -581,6 +595,6 @@ V=27287.611020（理论 32000−3×π×25×20），误差 0.0000%。
 - 圆角 / 倒角 / 抽壳 / 阵列 / 孔 全依赖 `sw_feat_pick` 先选中对象
 
 ### 已知限制
-- `sw_feat_edit` **无法在本桥可靠修改圆角半径/倒角宽度**：后期绑定 CDispatch 下 `IFilletFeatureData2.DefaultRadius` 读得到（米值），但 `setattr` 读回不变；`AccessSelections` 返回 true 仍不持久，`ModifyDefinition` 用空 `VT_DISPATCH` 第三参返回 true 但体积/读回都不变，返回 false 的情况也不少；索引半径 API（GetRadiusAtIndex / SetRadiusAtIndex）本机不存在；倒角定义对象仅 `Type` 可读，Width/Distance/Angle 全 AttributeError。参考实现改 mate 限位能生效是因为那是另一类特征数据。**不要声称 feat_edit 改成功**。
+- `sw_feat_edit` **无法在本桥可靠修改圆角半径/倒角宽度**：后期绑定 CDispatch 下 `IFilletFeatureData2.DefaultRadius` 读得到（米值），但 `setattr` 读回不变；`AccessSelections` 返回 true 仍不持久，`ModifyDefinition` 用空 `VT_DISPATCH` 第三参返回 true 但体积/读回都不变，返回 false 的情况也不少；索引半径 API（GetRadiusAtIndex / SetRadiusAtIndex）本机不存在；倒角定义对象仅 `Type` 可读，Width/Distance/Angle 全 AttributeError。参考实现改 mate 限位能生效是因为那是另一类特征数据。**不要声称 feat_edit 改成功**。（2026-12-21 已改用 `IDimension.SetSystemValue3` 正路并升级为统一编辑入口，本段为历史记录）
 - `sw_feat_hole` 0.4.0 只在 front 平面（z=0），实体面草图留到 0.4.1
 - `sw_feat_pattern` 的 `direction_name` / `axis` 参数在 0.4.0 实际被忽略（方向/轴自动推导），保留仅为参数兼容

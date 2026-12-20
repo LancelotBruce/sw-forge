@@ -972,7 +972,7 @@
       "name": "feat_edit",
       "package": "feature",
       "file": "packages/feature/py/ops_feature.py",
-      "doc": "编辑已有特征参数。args: feature 名，以及要改的键值对。"
+      "doc": "统一特征编辑入口：按特征类型分发到已登记的编辑策略。"
     },
     {
       "name": "feat_fillet",

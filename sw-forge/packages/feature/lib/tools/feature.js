@@ -411,13 +411,25 @@ export function makeFeatureTools({ call }) {
   // ------------------------------------------------------------- edit
   tools.push(defineTool({
     name: 'sw_feat_edit_feature',
-    description: '改已有特征的圆角半径或倒角宽度。',
+    description:
+      '统一编辑已有特征（按特征类型分派编辑策略）：圆角 radius、倒角 width、' +
+      '拉伸/切除 depth、抽壳 thickness，单位 mm（也接受 radius_mm / width_mm / ' +
+      'depth_mm / thickness_mm 别名）。至少给一个字段；dry_run=true 只预演不写入；' +
+      '不支持的特征类型会明确报错并列出已接入类型。',
     parameters: {
       type: 'object',
       properties: {
-        feature: { type: 'string', description: '特征名（特征树里的准确名字）' },
-        radius: { type: 'number', description: '圆角半径，毫米' },
-        width: { type: 'number', description: '倒角宽度，毫米' },
+        feature: { type: 'string', description: '特征名（特征树里的准确名字，如「圆角1」）' },
+        radius: { type: 'number', description: '圆角半径，毫米（圆角特征）' },
+        radius_mm: { type: 'number', description: 'radius 的别名，毫米' },
+        width: { type: 'number', description: '倒角宽度，毫米（倒角特征）' },
+        width_mm: { type: 'number', description: 'width 的别名，毫米' },
+        depth: { type: 'number', description: '拉伸/切除深度，毫米（拉伸/切除特征）' },
+        depth_mm: { type: 'number', description: 'depth 的别名，毫米' },
+        thickness: { type: 'number', description: '抽壳厚度，毫米（抽壳特征）' },
+        thickness_mm: { type: 'number', description: 'thickness 的别名，毫米' },
+        scope: { type: 'string', description: '写哪个配置：current（默认）/all/配置名' },
+        dry_run: { type: 'boolean', description: 'true 只预演目标尺寸，不写入' },
         ...docProp,
       },
       required: ['feature'],
@@ -428,7 +440,13 @@ export function makeFeatureTools({ call }) {
     async execute(args, exec) {
       try {
         const d = await call('feat_edit', args, exec)
-        return { text: `特征 "${d.feature}" 已改：${d.changed.join('，')}；${d.message}` }
+        if (d.dryRun) return { text: d.message || `预演：特征 "${d.feature}" 未写入` }
+        const vol =
+          d.volumeDeltaMm3 !== undefined && d.volumeDeltaMm3 !== null
+            ? `；体积 ${round(d.volumeBeforeMm3)} → ${round(d.volumeAfterMm3)} mm³（Δ ${round(d.volumeDeltaMm3)}）`
+            : ''
+        const changed = Array.isArray(d.changed) ? d.changed.join('，') : ''
+        return { text: `特征 "${d.feature}" 已改：${changed}${vol}；${d.message}` }
       } catch (error) {
         return failure(error)
       }

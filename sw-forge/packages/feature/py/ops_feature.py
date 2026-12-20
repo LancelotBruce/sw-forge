@@ -18,7 +18,7 @@
 5. 圆角/倒角/抽壳作用于已选边/面，必须先用 pick 把对象选上。
    所以 pick 是 op1，其余全依赖 pick 选好的选择集。
 
-状态：0.4.0 + 投影（2026-12-13），11 个 op，实机待验收。
+状态：op 清单以文件末尾 OPS 为准；feat_edit 已升级为统一特征编辑入口（2026-12-21）。
 """
 
 import math
@@ -1500,105 +1500,557 @@ def feat_helix(args):
 
 # ------------------------------------------------------------ 操作：特征编辑
 
-def feat_edit(args):
-    """编辑已有特征参数。args: feature 名，以及要改的键值对。
-    支持：radius（圆角半径 mm）、width（倒角宽度 mm）。
+# swSetValueInConfiguration_e（与 ops_param 同一组常量）
+SET_THIS_CONFIG = 1
+SET_ALL_CONFIGS = 2
+SET_SPECIFIC_CONFIG = 3
 
-    SW2024 实测（2026-12-08）：
-      - 坏路：feat.GetDefinition 的 DefaultRadius 直接赋值**不进模型**；
-        AccessSelections/ModifyDefinition 链里 set 后回读仍是旧值，且随后
-        doc.Rebuild() 报「未选中的参数」。旧实现就卡在这条路上，一直谎报成功。
-      - 正路：feat.Parameter("D1").SetSystemValue3(米, 1, None) -> EditRebuild3，
-        与 sw_param_set 同一条已验证通路。写后回读 SystemValue，对不上就报
-        EDIT_FAILED，**不谎报成功**。
-    """
-    doc = _target_doc(_sw(args), args)
-    name = _need(args, "feature")
-    feat = _find_feature(doc, name)
-    if not feat:
-        raise sw_com.SwError("NOT_FOUND：找不到特征 %s" % name)
+# swDimensionType_e
+SW_DIM_ANGULAR = 3
 
-    kind = ""
+# 统一特征编辑策略表：每类「新建特征」在这里登记可编辑字段与尺寸名。
+# 现有新建入口保持不变；编辑统一走 feat_edit，按 GetTypeName2 分发到策略。
+# 字段名优先沿用旧 feat_edit 的 radius / width，同时接受 *_mm 别名（与新建工具对齐）。
+_EDIT_STRATEGIES = (
+    {
+        "key": "fillet",
+        "label": "圆角",
+        "exact": (),
+        "contains": ("fillet",),
+        "fields": (
+            {"name": "radius", "aliases": ("radius", "radius_mm"), "dim": "D1",
+             "unit": "mm", "positive": True, "label": "圆角半径"},
+        ),
+    },
+    {
+        "key": "chamfer",
+        "label": "倒角",
+        "exact": (),
+        "contains": ("chamfer",),
+        "fields": (
+            {"name": "width", "aliases": ("width", "width_mm"), "dim": "D1",
+             "unit": "mm", "positive": True, "label": "倒角宽度"},
+        ),
+    },
+    {
+        "key": "shell",
+        "label": "抽壳",
+        "exact": ("shell",),
+        "contains": ("shell",),
+        "fields": (
+            {"name": "thickness", "aliases": ("thickness", "thickness_mm"), "dim": "D1",
+             "unit": "mm", "positive": True, "label": "抽壳厚度"},
+        ),
+    },
+    {
+        "key": "extrude",
+        "label": "拉伸/切除",
+        # 本机 GetTypeName2 实测凸台-拉伸1 为 Extrusion；切除可能是 ICE / Cut / Cut-Extrude。
+        # 用精确集合避免把 Cut-Sweep 之类误判为拉伸切除。
+        "exact": ("extrusion", "extrude", "boss", "boss-extrude", "cut", "ice",
+                  "cut-extrude", "extrudedcut"),
+        "contains": ("extrusion", "extrude"),
+        "fields": (
+            {"name": "depth", "aliases": ("depth", "depth_mm"), "dim": "D1",
+             "unit": "mm", "positive": True, "label": "拉伸/切除深度"},
+        ),
+    },
+)
+
+# 已登记但暂未接入编辑策略的新建特征：给出明确原因，不冒充支持。
+_EDIT_UNSUPPORTED = (
+    {"key": "draft", "label": "拔模", "contains": ("draft",),
+     "reason": "拔模角尺寸与方向/中性面耦合，D 尺寸映射尚未实机确认"},
+    {"key": "pattern", "label": "阵列", "contains": ("pattern",),
+     "reason": "阵列的份数/间距在特征数据对象里，尺寸映射尚未实机确认"},
+    {"key": "revolve", "label": "旋转", "contains": ("revolv", "revolution"),
+     "reason": "旋转角度是角度尺寸，角度单位的写入/回读尚未接入"},
+    {"key": "hole", "label": "孔/异型孔", "contains": ("holewzd", "holewizard", "hole"),
+     "reason": "孔的直径/深度/沉头参数在孔向导定义里，不是单一 D 尺寸"},
+    {"key": "helix", "label": "螺旋线", "contains": ("helix", "spiral"),
+     "reason": "高度/螺距/圈数的 D 尺寸映射尚未实机确认"},
+    {"key": "sweep", "label": "扫描", "contains": ("sweep",),
+     "reason": "扫描切除/曲面参数不是单一标量尺寸"},
+    {"key": "dome", "label": "圆顶", "contains": ("dome",),
+     "reason": "圆顶高度映射尚未实机确认"},
+    {"key": "flex", "label": "弯曲", "contains": ("flex",),
+     "reason": "Flex 变形量映射尚未实机确认"},
+    {"key": "thread", "label": "螺纹", "contains": ("thread",),
+     "reason": "螺纹/装饰螺纹参数在螺纹定义里，不是单一 D 尺寸"},
+    {"key": "sketch", "label": "草图", "contains": ("profilefeature",),
+     "reason": "草图不是建模特征，改草图尺寸请用 sw_param_set 或草图编辑工具"},
+    {"key": "mirror", "label": "镜像", "contains": ("mirror",),
+     "reason": "镜像没有可标量编辑的尺寸"},
+    {"key": "split_line", "label": "分割线", "contains": ("splitline", "split_line"),
+     "reason": "分割线没有可标量编辑的尺寸"},
+    {"key": "project_curve", "label": "投影曲线", "contains": ("project", "projectioncurve"),
+     "reason": "投影曲线没有可标量编辑的尺寸"},
+    {"key": "surface", "label": "曲面特征", "contains": ("surf", "surface"),
+     "reason": "曲面特征编辑策略未接入"},
+    {"key": "sheet_metal", "label": "钣金特征",
+     "contains": ("sheetmetal", "baseflange", "edgeflange", "flatpattern",
+                  "miterflange", "hem", "jog", "processbend", "sketchbend"),
+     "reason": "钣金特征编辑策略未接入"},
+)
+
+
+def _edit_supported_summary():
+    parts = []
+    for st in _EDIT_STRATEGIES:
+        names = []
+        for f in st["fields"]:
+            names.append("/".join(f["aliases"]))
+        parts.append("%s(%s)" % (st["label"], ", ".join(names)))
+    return "；".join(parts)
+
+
+def _edit_match_strategy(kind):
+    low = str(kind or "").strip().lower()
+    if not low:
+        return None
+    for st in _EDIT_STRATEGIES:
+        if low in st.get("exact", ()) or any(tok in low for tok in st.get("contains", ())):
+            return st
+    return None
+
+
+def _edit_unsupported_reason(kind):
+    low = str(kind or "").strip().lower()
+    for item in _EDIT_UNSUPPORTED:
+        if any(tok in low for tok in item.get("contains", ())):
+            return item["label"], item["reason"]
+    return None, None
+
+
+def _edit_feature_type(feat):
+    for attr in ("GetTypeName2", "GetTypeName"):
+        try:
+            val = sw_com._value(feat, attr)
+            if val:
+                return str(val)
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+def _edit_dim_type(dim):
     try:
-        kind = str(feat.GetTypeName).lower()
+        val = sw_com._value(dim, "GetType")
+        if val is not None:
+            return int(val)
     except Exception:  # noqa: BLE001
         pass
+    return None
 
-    # 只支持圆角 radius / 倒角 width，两者都映射到特征的 D1 尺寸。
-    pending = []  # (label, target_mm)
-    if "radius" in args:
-        if "fillet" not in kind:
-            raise sw_com.SwError(
-                "EDIT_FAILED：特征 %s（%s）不是圆角，不能改 radius" % (name, kind or "?")
-            )
-        pending.append(("radius", float(args["radius"])))
-    if "width" in args:
-        if "chamfer" not in kind:
-            raise sw_com.SwError(
-                "EDIT_FAILED：特征 %s（%s）不是倒角，不能改 width" % (name, kind or "?")
-            )
-        pending.append(("width", float(args["width"])))
-    if not pending:
-        raise sw_com.SwError("BAD_REQUEST：没有可改的参数（支持 radius / width）")
 
-    # 先全部写入（不重建），记录写入前的旧值。
-    wrote = []
-    for label, target_mm in pending:
+def _edit_configs(doc):
+    try:
+        names = sw_com._value(doc, "GetConfigurationNames") or []
+    except Exception:  # noqa: BLE001
+        names = []
+    return [str(n) for n in names]
+
+
+def _edit_resolve_scope(doc, scope):
+    raw = str(scope or "current").strip()
+    if raw in ("", "current"):
+        return SET_THIS_CONFIG, None, "current"
+    if raw == "all":
+        return SET_ALL_CONFIGS, None, "all"
+    configs = _edit_configs(doc)
+    if raw not in configs:
+        raise sw_com.SwError(
+            "BAD_REQUEST：scope=%s 既不是 current/all，也不是已有配置（现有：%s）"
+            % (raw, ", ".join(configs) or "无")
+        )
+    try:
+        import pythoncom
+        from win32com.client import VARIANT
+        arr = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_BSTR, [raw])
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("COM_ERROR：构造配置数组失败（%s）" % exc) from exc
+    return SET_SPECIFIC_CONFIG, arr, raw
+
+
+def _edit_volume(doc):
+    try:
+        mp = sw_com.mass_properties(doc) or {}
+        vol = mp.get("volume_mm3")
+        return float(vol) if vol is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _edit_whats_wrong(doc):
+    try:
+        return int(sw_com._value(doc.Extension, "GetWhatsWrongCount"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _edit_feature_error(feat):
+    try:
+        val = sw_com._value(feat, "GetErrorCode2", False)
+        if isinstance(val, (tuple, list)) and val:
+            val = val[0]
+        return int(val) if val is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _edit_dim(doc, feat, name, dim_name):
+    """取特征尺寸：先 feat.Parameter(Dn)，再退回 doc.Parameter(Dn@特征名)。"""
+    try:
+        dim = feat.Parameter(dim_name)
+    except Exception:  # noqa: BLE001
+        dim = None
+    if dim is not None:
+        return dim
+    try:
+        return doc.Parameter("%s@%s" % (dim_name, name))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _edit_to_system(value, unit):
+    if unit == "mm":
+        return value * MM
+    if unit == "deg":
+        return math.radians(value)
+    if unit == "count":
+        return value
+    raise sw_com.SwError("BAD_REQUEST：不支持的单位 %s" % unit)
+
+
+def _edit_from_system(si_value, unit):
+    if unit == "mm":
+        return si_value / MM
+    if unit == "deg":
+        return math.degrees(si_value)
+    if unit == "count":
+        return si_value
+    raise sw_com.SwError("BAD_REQUEST：不支持的单位 %s" % unit)
+
+
+def _edit_tol(target):
+    return max(1e-4, abs(target) * 1e-6)
+
+
+def _edit_fmt(value, unit):
+    if unit == "mm":
+        return "%gmm" % value
+    if unit == "deg":
+        return "%g°" % value
+    return "%g" % value
+
+
+def _edit_rollback(doc, items, which, config_names):
+    """把已写入的尺寸恢复旧值并重建；回读确认恢复成功。"""
+    ok_all = True
+    for item in items:
         try:
-            dim = feat.Parameter("D1")
-        except Exception as exc:  # noqa: BLE001
-            raise sw_com.SwError("EDIT_FAILED：找不到特征 %s 的 D1 尺寸（%s）" % (name, exc)) from exc
-        if dim is None:
-            raise sw_com.SwError("EDIT_FAILED：找不到特征 %s 的 D1 尺寸" % name)
-        try:
-            before_mm = float(dim.SystemValue) * 1000.0
+            item["dim"].SetSystemValue3(item["before_si"], which, config_names)
         except Exception:  # noqa: BLE001
-            before_mm = float("nan")
-        try:
-            dim.SetSystemValue3(target_mm / 1000.0, 1, None)
-        except Exception as exc:  # noqa: BLE001
-            raise sw_com.SwError("EDIT_FAILED：写 %s=%smm 失败（%s）" % (label, target_mm, exc)) from exc
-        wrote.append((label, target_mm, before_mm))
-
-    # 统一重建一次（EditRebuild3 是实测可用的重建入口）。
+            ok_all = False
     try:
         sw_com._value(doc, "EditRebuild3")
-    except Exception as exc:  # noqa: BLE001
-        raise sw_com.SwError("EDIT_FAILED：重建失败（%s）" % exc) from exc
-
-    # 回读验证：写进去多少、读回来多少，对不上就报错，绝不谎报成功。
-    results = []
-    for label, target_mm, before_mm in wrote:
+    except Exception:  # noqa: BLE001
+        ok_all = False
+    for item in items:
         try:
-            after_mm = float(feat.Parameter("D1").SystemValue) * 1000.0
+            after_si = float(sw_com._value(item["dim"], "SystemValue"))
+            after_user = _edit_from_system(after_si, item["unit"])
+            if abs(after_user - item["before_user"]) > _edit_tol(item["before_user"]):
+                ok_all = False
         except Exception:  # noqa: BLE001
-            after_mm = float("nan")
-        ok = abs(after_mm - target_mm) <= max(1e-4, abs(target_mm) * 1e-6)
-        if not ok:
+            ok_all = False
+    return ok_all
+
+
+def feat_edit(args):
+    """统一特征编辑入口：按特征类型分发到已登记的编辑策略。
+
+    对外仍是一个工具/一个 op：
+      - op：`feat_edit`（桥），MCP：`sw_feat op=edit`，JS：`sw_feat_edit_feature`
+      - 现有支持：圆角 radius、倒角 width、拉伸/切除 depth、抽壳 thickness（单位 mm）
+      - 别名：radius_mm / width_mm / depth_mm / thickness_mm 等价
+      - scope：current（默认，与旧行为一致）/ all / 具体配置名
+      - dry_run：true 只读目标尺寸并预演，不写入
+
+    每次写入都走已验证的 `IDimension.SetSystemValue3` 正路（不走不生效的
+    FeatureData 直接赋值），并做：写前值保存 → 写后重建 → 回读比对 →
+    whatsWrong/体积检查；任一步失败自动恢复旧值并重建，绝不谎报成功。
+    """
+    doc = _target_doc(_sw(args), args)
+    name = str(_need(args, "feature") or "").strip()
+    if not name:
+        raise sw_com.SwError("BAD_REQUEST：feature 不能为空")
+
+    title = sw_com.doc_title(doc)
+    sw_com._activate_doc(doc, title)
+
+    # 常用场景是刚建完就改，最后特征快路径避免整树遍历。
+    feat = None
+    try:
+        last = sw_com._value(doc.Extension, "GetLastFeatureAdded")
+        if last is not None and str(sw_com._value(last, "Name")) == name:
+            feat = last
+    except Exception:  # noqa: BLE001
+        feat = None
+    if feat is None:
+        feat = _find_feature(doc, name)
+    if feat is None:
+        raise sw_com.SwError("NOT_FOUND：找不到特征 %s" % name)
+
+    kind = _edit_feature_type(feat)
+    low_kind = kind.lower()
+    strategy = _edit_match_strategy(low_kind)
+    if strategy is None:
+        label, reason = _edit_unsupported_reason(low_kind)
+        if label:
             raise sw_com.SwError(
-                "EDIT_FAILED：%s 写进去 %smm，读回来 %smm，对不上"
-                % (label, target_mm, after_mm)
+                "EDIT_NOT_SUPPORTED：特征 %s（%s，%s）暂未接入统一编辑：%s。"
+                "已接入：%s。需要直接改原始尺寸可用 sw_param_list 查名后走 sw_param_set。"
+                % (name, kind or "?", label, reason, _edit_supported_summary())
             )
-        results.append({
-            "label": label, "dim": "D1", "beforeMm": before_mm,
-            "afterMm": after_mm, "targetMm": target_mm,
+        raise sw_com.SwError(
+            "EDIT_NOT_SUPPORTED：特征 %s 的类型 %s 未登记编辑策略。已接入：%s。"
+            % (name, kind or "?", _edit_supported_summary())
+        )
+
+    # 把入参里的字段别名归并到策略字段；未知参数直接拒绝，避免静默忽略。
+    ignored = {"feature", "doc", "docProp", "scope", "dry_run", "dryRun", "launch"}
+    field_by_alias = {}
+    for spec in strategy["fields"]:
+        for alias in spec["aliases"]:
+            field_by_alias[alias] = spec
+
+    chosen = {}  # canonical name -> (spec, raw value, source alias)
+    for raw_key, raw_val in list(args.items()):
+        if raw_key in ignored:
+            continue
+        spec = field_by_alias.get(raw_key)
+        if spec is None:
+            allowed = ", ".join("/".join(s["aliases"]) for s in strategy["fields"])
+            raise sw_com.SwError(
+                "BAD_REQUEST：特征 %s（%s）不支持参数 %s；可改字段：%s"
+                % (name, strategy["label"], raw_key, allowed)
+            )
+        if raw_val is None or isinstance(raw_val, bool):
+            raise sw_com.SwError("BAD_REQUEST：%s 必须是数字" % raw_key)
+        try:
+            val = float(raw_val)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("BAD_REQUEST：%s 必须是数字" % raw_key) from exc
+        if not math.isfinite(val):
+            raise sw_com.SwError("BAD_REQUEST：%s 必须是有限数字" % raw_key)
+        if spec.get("positive") and val <= 0:
+            raise sw_com.SwError("BAD_REQUEST：%s 必须大于 0" % raw_key)
+        prev = chosen.get(spec["name"])
+        if prev is not None and abs(prev[1] - val) > _edit_tol(val):
+            raise sw_com.SwError(
+                "BAD_REQUEST：%s 和 %s 给了不同值（%g / %g）"
+                % (prev[2], raw_key, prev[1], val)
+            )
+        if prev is None:
+            chosen[spec["name"]] = (spec, val, raw_key)
+
+    if not chosen:
+        allowed = ", ".join("/".join(s["aliases"]) for s in strategy["fields"])
+        raise sw_com.SwError(
+            "BAD_REQUEST：没有可改的参数（特征 %s，可改：%s）" % (name, allowed)
+        )
+
+    which, config_names, scope_label = _edit_resolve_scope(doc, args.get("scope"))
+    dry_run = bool(args.get("dry_run", args.get("dryRun", False)))
+
+    plan = []
+    for canon, (spec, target_user, source_key) in chosen.items():
+        dim = _edit_dim(doc, feat, name, spec["dim"])
+        if dim is None:
+            raise sw_com.SwError(
+                "EDIT_FAILED：特征 %s 找不到尺寸 %s" % (name, spec["dim"])
+            )
+        dtype = _edit_dim_type(dim)
+        if spec["unit"] == "mm" and dtype == SW_DIM_ANGULAR:
+            raise sw_com.SwError(
+                "EDIT_FAILED：特征 %s 的 %s 是角度尺寸，不能按毫米改 %s"
+                % (name, spec["dim"], canon)
+            )
+        if spec["unit"] == "deg" and dtype is not None and dtype != SW_DIM_ANGULAR:
+            raise sw_com.SwError(
+                "EDIT_FAILED：特征 %s 的 %s 不是角度尺寸，不能按度改 %s"
+                % (name, spec["dim"], canon)
+            )
+        try:
+            before_si = float(sw_com._value(dim, "SystemValue"))
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError(
+                "EDIT_FAILED：读特征 %s 的 %s 失败（%s）" % (name, spec["dim"], exc)
+            ) from exc
+        before_user = _edit_from_system(before_si, spec["unit"])
+        target_si = _edit_to_system(target_user, spec["unit"])
+        plan.append({
+            "doc": doc, "field": canon, "aliasUsed": source_key,
+            "label": spec["label"], "dimName": spec["dim"], "dim": dim,
+            "unit": spec["unit"], "before_si": before_si, "before_user": before_user,
+            "target_si": target_si, "target_user": target_user,
         })
 
+    def _result_item(item, after_user=None, ok=True, error=None):
+        out = {
+            "label": item["field"],
+            "field": item["field"],
+            "dim": item["dimName"],
+            "beforeMm": item["before_user"],
+            "targetMm": item["target_user"],
+            "unit": item["unit"],
+            "ok": ok,
+        }
+        if after_user is not None:
+            out["afterMm"] = after_user
+        if error:
+            out["error"] = error
+        return out
+
+    if dry_run:
+        return {
+            "ok": True,
+            "op": "edit",
+            "dryRun": True,
+            "feature": name,
+            "featureType": kind or "?",
+            "strategy": strategy["key"],
+            "scope": scope_label,
+            "changed": [],
+            "results": [_result_item(it) for it in plan],
+            "message": "预演：%s 可改 %s（未写入）" % (
+                name,
+                ", ".join("%s: %s -> %s" % (
+                    it["field"], _edit_fmt(it["before_user"], it["unit"]),
+                    _edit_fmt(it["target_user"], it["unit"])) for it in plan),
+            ),
+        }
+
+    vol_before = _edit_volume(doc)
+    box_before = _part_box_mm(doc)
+    errs_before = _edit_whats_wrong(doc)
+    feat_err_before = _edit_feature_error(feat)
+
+    written = []
+    write_error = None
     try:
-        errs = int(doc.Extension.GetWhatsWrongCount())
-    except Exception:  # noqa: BLE001
-        errs = None
+        for item in plan:
+            written.append(item)  # 先记再写，写一半抛异常也要尝试恢复
+            item["dim"].SetSystemValue3(item["target_si"], which, config_names)
+    except Exception as exc:  # noqa: BLE001
+        write_error = exc
+
+    rebuild_error = None
+    rebuild_returned = None
+    if write_error is None:
+        try:
+            rebuild_returned = sw_com._value(doc, "EditRebuild3")
+        except Exception as exc:  # noqa: BLE001
+            rebuild_error = exc
+
+    results = []
+    check_failures = []
+    if write_error is None and rebuild_error is None:
+        errs_after = _edit_whats_wrong(doc)
+        feat_err_after = _edit_feature_error(feat)
+        for item in plan:
+            try:
+                after_si = float(sw_com._value(item["dim"], "SystemValue"))
+                after_user = _edit_from_system(after_si, item["unit"])
+            except Exception as exc:  # noqa: BLE001
+                after_user = None
+                check_failures.append("读回 %s 失败（%s）" % (item["dimName"], exc))
+                results.append(_result_item(item, ok=False, error="读回失败"))
+                continue
+            ok = abs(after_user - item["target_user"]) <= _edit_tol(item["target_user"])
+            results.append(_result_item(item, after_user=after_user, ok=ok,
+                                        error=None if ok else "写后回读对不上目标"))
+            if not ok:
+                check_failures.append(
+                    "%s 写入 %s，回读 %s"
+                    % (item["field"], _edit_fmt(item["target_user"], item["unit"]),
+                       _edit_fmt(after_user, item["unit"]))
+                )
+        if errs_after is not None and errs_before is not None and errs_after > errs_before:
+            check_failures.append("重建报错数增加（%s -> %s）" % (errs_before, errs_after))
+        if (feat_err_before is not None and feat_err_after is not None
+                and feat_err_after != 0 and feat_err_after != feat_err_before):
+            check_failures.append("特征错误码变成 %s" % feat_err_after)
+    else:
+        errs_after = None
+        for item in plan:
+            results.append(_result_item(item, ok=False, error="写入或重建失败"))
+
+    vol_after = _edit_volume(doc) if write_error is None and rebuild_error is None else None
+    if (vol_before is not None and vol_before > 1e-6
+            and vol_after is not None and vol_after <= 1e-6):
+        check_failures.append("体积掉到 0（%s -> %s）" % (vol_before, vol_after))
+    box_after = _part_box_mm(doc) if write_error is None and rebuild_error is None else None
+
+    if write_error is not None or rebuild_error is not None or check_failures:
+        rolled_back = _edit_rollback(doc, written, which, config_names)
+        details = []
+        if write_error is not None:
+            details.append("写入异常：%s" % write_error)
+        if rebuild_error is not None:
+            details.append("重建异常：%s" % rebuild_error)
+        details.extend(check_failures)
+        raise sw_com.SwError(
+            "EDIT_FAILED：特征 %s 编辑失败：%s；已恢复旧值=%s"
+            % (name, "；".join(details) or "未知原因", "是" if rolled_back else "否（请检查模型）")
+        )
+
+    changed = []
+    for r in results:
+        changed.append("%s=%s" % (r["field"], _edit_fmt(r["afterMm"], r["unit"])))
+    delta = None
+    volume_changed = None
+    if vol_before is not None and vol_after is not None:
+        delta = round(vol_after - vol_before, 3)
+        volume_changed = abs(vol_after - vol_before) > 1e-6
+    box_changed = None
+    if box_before and box_after:
+        ba, bb = box_before.get("size_mm") or [], box_after.get("size_mm") or []
+        if len(ba) == 3 and len(bb) == 3:
+            box_changed = any(abs(float(ba[i]) - float(bb[i])) > 1e-6 for i in range(3))
+    geometry_changed = None
+    if volume_changed is not None or box_changed is not None:
+        geometry_changed = bool(volume_changed) or bool(box_changed)
+    warning = None
+    if geometry_changed is False:
+        warning = ("尺寸已改并回读一致，但体积和包围盒均未变化；"
+                   "可能该尺寸不是当前端条件/方向的控制尺寸（例如双向切除 D1 朝外），"
+                   "或特征当前不影响实体")
+    msg = "特征 %s 已改：%s" % (name, ", ".join(changed))
+    if warning:
+        msg += "；⚠ " + warning
 
     return {
         "ok": True,
         "op": "edit",
+        "dryRun": False,
         "feature": name,
         "featureType": kind or "?",
-        "changed": ["%s=%smm" % (r["label"], r["afterMm"]) for r in results],
+        "strategy": strategy["key"],
+        "scope": scope_label,
+        "changed": changed,
         "results": results,
-        "rebuildErrors": errs,
-        "message": "特征 %s 已改：%s"
-                   % (name, ", ".join("%s=%smm" % (r["label"], r["afterMm"]) for r in results)),
+        "rebuildErrors": errs_after,
+        "rebuildReturned": rebuild_returned,
+        "volumeBeforeMm3": round(vol_before, 3) if vol_before is not None else None,
+        "volumeAfterMm3": round(vol_after, 3) if vol_after is not None else None,
+        "volumeDeltaMm3": delta,
+        "geometryChanged": geometry_changed,
+        "warning": warning,
+        "boxBeforeMm": (box_before or {}).get("size_mm"),
+        "boxAfterMm": (box_after or {}).get("size_mm"),
+        "message": msg,
     }
 
 

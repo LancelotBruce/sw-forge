@@ -145,7 +145,7 @@
 | `sw_mesh_compare` | 网格包围盒 vs 实体包围盒对比 |
 | `sw_mesh_to_surface` | **封存未注册**（不计入 81 个工具，op 名保留）：SW2024 的 `SurfaceFromMesh` 恒 errcode=-1，限定 SW2022 及以下 |
 
-### feature — `sw-forge-feature`（22 个：21 可用 + 1 受限；2026-12-14 补 `sw_feat_mirror`，2026-12-16 补 `sw_feat_hole_toolbox` / `sw_feat_hole_toolbox_table`，2026-12-20 补 `sw_feat_dome` / `sw_feat_sweep_cut` / `sw_feat_cosmetic_thread`）
+### feature — `sw-forge-feature`（22 个：全部可用；2026-12-14 补 `sw_feat_mirror`，2026-12-16 补 `sw_feat_hole_toolbox` / `sw_feat_hole_toolbox_table`，2026-12-20 补 `sw_feat_dome` / `sw_feat_sweep_cut` / `sw_feat_cosmetic_thread`，2026-12-21 起 `sw_feat_edit_feature` 升级为统一编辑入口）
 
 | 工具 | 能干什么 |
 | --- | --- |
@@ -161,7 +161,7 @@
 | `sw_feat_helix` | 螺旋线/涡状线（**内部 op 名 `feat_helix`**）：`diameter_mm`+`plane` 自动画圆，或直接给 `sketch`；`height_mm`/`pitch_mm`/`revolutions` 按 `height_type`（0 高+螺距 / 1 高+圈数 / 2 螺距+圈数）取两个。回包给 `heightMm`/`pitchMm`/`revolutions`/`partBoxMm`/`startPointMm`（起点模型坐标，直接喂 `sw_forge_ref_plane` 的 `point`）。曲线件读不了质量属性，验收看包围盒；`feat.GetDefinition()` 后期绑定不可用 | ✅ op 级已验证（`螺旋线/涡状线1`、`Helix`，h=50/32 与包围盒 Z 向吻合；起点回读 (10,0,0)） |
 | `sw_feat_thread` | **实体内外螺纹**（不依赖 Toolbox）：`mode=external` 自带毛坯圆柱再切螺旋牙槽（螺栓/丝杆）、`internal` 先打底孔再切（螺母/螺纹孔）；`fit_clearance_mm` 默认 0.15——外缩 d−cl、内放 d1+cl，两件总间隙正好 = cl，面向 3D 打印配合。M10×1.5 实测外螺纹 +0.26%、内螺纹 +0.02%（相对解析值），槽底宽 <0.35 mm 会被 SW 拒切 |
 | `sw_feat_thread_table` | 查内置实体螺纹表（GB/T 197）：d / d2 / d1 / d3 / P，纯数据 |
-| `sw_feat_edit_feature` | **受限**：本桥后期绑定 COM 下写入不持久，圆角半径/倒角宽度都改不了；需改参数请用 `sw_param_set` 或重建 |
+| `sw_feat_edit_feature` | **统一编辑已有特征**（按类型分派编辑策略）：圆角 `radius`（别名 `radius_mm`）、倒角 `width`（`width_mm`）、拉伸/切除 `depth`（`depth_mm`）、抽壳 `thickness`（`thickness_mm`），单位 mm；`scope`=current（默认）/all/配置名；`dry_run=true` 只预演。走已验证的 `IDimension.SetSystemValue3` 正路，写后回读 `SystemValue` + `EditRebuild3` + whatsWrong/体积校验，失败自动恢复旧值并重建；未接入类型明确报 `EDIT_NOT_SUPPORTED`（不冒充成功）。回包带 `geometryChanged`；尺寸改了但体积/bbox 未变时带 `warning`（如双向切除 D1 朝外）。 |
 | `sw_feat_project_curve` | 投影曲线：`sketch` + `sketch2`（两草图求交出 3D 曲线，扫掠路径常用）或 `sketch` + `face_point_mm`（草图投到面）。走 `IModelDoc2.InsertProjectedSketch2(Reverse)`（API 文档标 Obsolete，SW2024 COM 仍可调）。**2026-12-13 实测**：特征名「曲线1」、类型 `RefCurve`（不是 ProjectedCurve，按类型判成功会误报）；两张草图被占用后不能再拿去投影第二次，要新建草图 |
 | `sw_feat_split_line` | 分割线（投影型）：`sketch` + `faces[{point_mm,normal}]`，把草图轮廓投到面上切面。`InsertSplitLineProject(IsDirectional, FlipDir)`；Mark 配方 = 草图 4 / 面 1。**2026-12-13 实测**：箱体顶面 6 面→7 面、体积 160000 mm³ 不变；面用 `face.Select2(True,1)` 选不上，必须退回 `Extension.SelectByRay(..., mark=1)` |
 | `sw_feat_flex` | **Flex 弯曲/扭曲/锥削/伸展**（2026-12-17，内部 op 名 `feat_flex`）：走 `FeatureManager.InsertFlexFeature`（17 参，须先 `body.Select(False,1)`）。`type`=bend(0)/taper(1)/twist(2)/stretch(3)（**与 API 文档的 1/2 写反**）、`angle_deg` 度（内部转弧度）、`bend_axis`（红 X）/`twist_axis`（蓝 Z，兼修剪面法向）、`pivot_mm`（缺省 bbox 中心）、`left_trim_mm`/`right_trim_mm`（修剪面到三重轴原点距离，mm；缺省 = `GetExtremePoint(±tan)` 的精确极值——**不能用 bbox 算**，bbox 虚胖 0.0002mm，trim 差 0.0001 就可能出体积 0 坏壳）、`hard_edges`。实测：80×5×1000 直条 twist 180°→V 405442.22 bbox 109.34×93.16×1000；再 bend 360°（bend_axis [0,-1,0]）→ V 405453.66 bbox 363.12×80.85×383.03（= 莫比乌斯模板逐位一致）。回包 `warning` 非空 = 体积 0 坏壳。没有改已有 Flex 参数的 API |
@@ -221,7 +221,7 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
 
 ## 验收状态
 
-- **88 个注册**（口径以根目录 `contract.json` 为准，2026-12-21 起由 `scripts\contract.py` 校验）：core 35 / feature 22 / surface 6 / mesh 3 / param 5 / drawing 14 / sheetmetal 1 / analysis 2；桥 98 个 op，只有 `ref_trace` / `ref_overlay`（纯图像）、封存的 `mesh_to_surface`、`win_frame`（K5 窗口控制）、`feat_delete` / `feat_rename` / `sketch_cleanup` / `sketch_info`（12-21 清理/改名/回读四件，只走 Python 桥）与 `feat_suppress` / `feat_unsuppress`（12-21 压缩/解除压缩两件，只走 Python 桥）没有 JS 工具。`feat_edit` 受限（后期绑定 COM 下写入不持久）。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**；`dev_*` 四件与 `sw_feat_hole_toolbox(_table)` 只做过调用冒烟。质量属性在 G01–G19 全量回归中稳定回读。
+- **88 个注册**（口径以根目录 `contract.json` 为准，2026-12-21 起由 `scripts\contract.py` 校验）：core 35 / feature 22 / surface 6 / mesh 3 / param 5 / drawing 14 / sheetmetal 1 / analysis 2；桥 98 个 op，只有 `ref_trace` / `ref_overlay`（纯图像）、封存的 `mesh_to_surface`、`win_frame`（K5 窗口控制）、`feat_delete` / `feat_rename` / `sketch_cleanup` / `sketch_info`（12-21 清理/改名/回读四件，只走 Python 桥）与 `feat_suppress` / `feat_unsuppress`（12-21 压缩/解除压缩两件，只走 Python 桥）没有 JS 工具。`feat_edit` 已升级为统一编辑入口（圆角/倒角/拉伸切除/抽壳；未接入类型明确报 `EDIT_NOT_SUPPORTED`）。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**；`dev_*` 四件与 `sw_feat_hole_toolbox(_table)` 只做过调用冒烟。质量属性在 G01–G19 全量回归中稳定回读。
 - **2026-12-21 特征/草图压缩与解除压缩（`feat_suppress` / `feat_unsuppress`，只走 Python 桥 / MCP `sw_feat` 的 `suppress` / `unsuppress`）**：
   - API 语义（SW2024 SP0.1 实测）：`Feature.IsSuppressed` 是 bool 属性（加括号会 `TypeError`）；`IsSuppressed2(2, None)` 返回与 `GetConfigurationNames` 对齐的 tuple；`SetSuppression2(state, cfgOpt, cfgNames)` 中 `state` 0=压缩/1=解除，`cfgOpt` 1=仅活动配置、2=全部配置、3=指定配置（`cfgNames` 必须是 `VARIANT(VT_ARRAY|VT_BSTR, [names])`，传 Python list/tuple 或 `VT_VARIANT` 会返回 True 但静默无效）。
   - 系统节点保护：文件夹/原点不在 `tree_items`，改用 `list_features` 建索引识别；`实体(SolidBodyFolder)`、`原点(OriginProfileFeature)` 等直接 `BAD_REQUEST`。
@@ -428,7 +428,7 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
 2. **草图步骤偶发阻塞**（未复现）——需要复现才能定位；`build` 的 stderr step 日志已就位
 3. ~~**`param_equation` 语法对齐**~~——2026-12-10 实测 `Add2(-1, '"D1@草图2" = "D1@草图1" + 10', True)` 返回 1、`EvaluateAll` 后从动尺寸跟着改，已可用；重复添加同一式子会被拒（-1），属预期
 4. ~~**截图路径写死**~~——✅ 2026-12-20 核已解决：`shot.py` 的 `shots_dir()` 依次认 `hint` → 环境变量 `SW_FORGE_SHOTS_DIR` → 配置 `shots` → `$SW_FORGE_WORK\shots`（默认 `%LOCALAPPDATA%\sw-forge\shots`）
-5. **feature 0.4.1**：~~`sw_feat_hole_wizard` 支持实体面草图~~——实体面开孔走 `sketch_face` + `build(cut)`。~~异型孔向导因缺 Toolbox 放弃~~——**2026-12-16 Toolbox 接通后已封装成 `sw_feat_hole_toolbox` + `sw_feat_hole_toolbox_table`**（op `hole_wizard`，`engine=toolbox-wizard`，带体积自校验与失败回滚），柱沉/锥沉两档走真向导；**2026-12-21 又通了 `type=tap` / `type=pipetap` 盲孔/通孔真向导（装饰螺纹，回包 `threadProps`；盲孔底孔深必须大于螺纹深）**。**仍坏的仅非螺纹三类**：`type=hole`（紧固件 355 返回 None）、柱/锥沉 `end=blind`（恒定 −22937 mm³）、`end=through_both`（恒定 −19194 mm³），当前自动降级几何等效（几何对、但出图没有孔标注）；`sw_feat_edit_feature` 需另找可写回的圆角/倒角参数 API（当前后期绑定 COM 下写入不持久）；`direction_name`/`axis` 参数实际被忽略，需明确是否移除或实现
+5. **feature 0.4.1**：~~`sw_feat_hole_wizard` 支持实体面草图~~——实体面开孔走 `sketch_face` + `build(cut)`。~~异型孔向导因缺 Toolbox 放弃~~——**2026-12-16 Toolbox 接通后已封装成 `sw_feat_hole_toolbox` + `sw_feat_hole_toolbox_table`**（op `hole_wizard`，`engine=toolbox-wizard`，带体积自校验与失败回滚），柱沉/锥沉两档走真向导；**2026-12-21 又通了 `type=tap` / `type=pipetap` 盲孔/通孔真向导（装饰螺纹，回包 `threadProps`；盲孔底孔深必须大于螺纹深）**。**仍坏的仅非螺纹三类**：`type=hole`（紧固件 355 返回 None）、柱/锥沉 `end=blind`（恒定 −22937 mm³）、`end=through_both`（恒定 −19194 mm³），当前自动降级几何等效（几何对、但出图没有孔标注）；`sw_feat_edit_feature` 已接入圆角/倒角/拉伸切除/抽壳（其余类型待逐类登记策略）；`direction_name`/`axis` 参数实际被忽略，需明确是否移除或实现
 6. **放样垂直面矩形交互**——投影坐标与 loft 选择语义的交互未摸清，圆轮廓是绕开不是解决
 7. **边缘场景补测**——多配置文档、复杂选择集、大装配上下文
 8. **版本号纪律**——surface/mesh/param 三个包为对齐 Release 曾抬到 0.2.0，0.1.3 统一收口、0.1.4 再统一一次；以后只在发版时统一抬号，平时改动并进"未发布"段

@@ -3,7 +3,7 @@
 SOLIDWORKS 特征包：选择层 + 圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 孔 / 螺纹 / 螺旋线 / 投影曲线 / 分割线 / 特征编辑。
 需要 `sw-forge` 核心包提供 Python 桥通道。0.4.0 已真机 SW2024 验收，标准孔与实体螺纹 2026-12-11 补入，投影曲线与分割线 2026-12-13 补入（并入 0.1.5，待用户验收）。
 
-## 工具（15 个：14 个可用 + 1 个受限）
+## 工具（全部可用；数量以根目录 `contract.json` 为准）
 
 | 工具 | 作用 | 状态 |
 |---|---|---|
@@ -19,7 +19,7 @@ SOLIDWORKS 特征包：选择层 + 圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 
 | `sw_feat_thread` | 实体内外螺纹：`external` 自带毛坯切牙槽 / `internal` 打底孔再切，`fit_clearance_mm` 默认 0.15 | ✅ 已验证（G15/G16） |
 | `sw_feat_thread_table` | 查内置实体螺纹表（GB/T 197，纯数据） | ✅ |
 | `sw_feat_helix` | 螺旋线/涡状线（曲线件）：`diameter_mm`+`plane` 自动画圆，或给 `sketch`；高/螺距/圈数按 `height_type` 取两个；回包 `startPointMm` 可直接喂 `sw_forge_ref_plane` 取垂直轮廓面 | ✅ op 级已验证（包围盒 Z 向吻合；起点回读 (10,0,0)） |
-| `sw_feat_edit_feature` | 编辑已有特征（radius / width）+ 重建 | ⚠️ 受限：本桥下写入不持久，见下 |
+| `sw_feat_edit_feature` | 统一编辑已有特征（按类型分派）：圆角 radius / 倒角 width / 拉伸切除 depth / 抽壳 thickness（mm，接受 *_mm 别名）、scope、dry_run；写后回读+重建校验，失败自动恢复 | ✅ 已验证 |
 | `sw_feat_project_curve` | 投影曲线：两草图求交（`sketch` + `sketch2`）或草图投到面（`sketch` + `face_point_mm`）；特征类型 `RefCurve` | ✅ 草图求交已实测（曲线1，RefCurve） |
 | `sw_feat_split_line` | 分割线（投影型）：`sketch`（Mark 4）+ `faces`（Mark 1），把草图轮廓投到面上切面 | ✅ 已验证（箱体顶面 6→7 面，体积不变） |
 | `sw_feat_flex` | Flex 弯曲 / 扭曲 / 锥削 / 伸展（`type` bend/twist/taper/stretch，`angle_deg`，`bend_axis`/`twist_axis`/`pivot_mm`/`left_trim_mm`/`right_trim_mm`）；缺省 trim 取 `GetExtremePoint(±tan)` 的精确极值 | ✅ 已验证（twist 180° → bend 360° 复刻莫比乌斯模板：V 405453.66，bbox 363.12×80.85×383.03） |
@@ -40,7 +40,7 @@ SOLIDWORKS 特征包：选择层 + 圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 
 - 圆角 / 倒角 / 抽壳 / 阵列 / 孔 全依赖 "先选中再调用"：不先 pick，这些工具都会失败。
 - `sw_feat_pattern` 可选 `feature` 参数指定种子特征；线性方向取实体 +x 向直边，圆周轴取圆柱面自动建的基准轴；这两个参数当前被忽略，保留只为兼容。
 - `sw_feat_hole_wizard` 0.4.0 先只在 front 平面（z=0）上建草图 + 切除；实体面草图留到 0.4.1。
-- **`sw_feat_edit_feature` 受限**：本机后期绑定 COM 下，圆角 `DefaultRadius` 读得到但写不进去（`ModifyDefinition` 即便返回 true 也不持久），倒角定义对象仅 `Type` 可读；不要把它当作可用的编辑工具，需要改参数请用 `sw_param_set` 或重建新特征。
+- **`sw_feat_edit_feature` 统一入口**：对外只保留一个编辑工具/op/MCP 枚举，内部按 `GetTypeName2` 分派到 `_EDIT_STRATEGIES`；已接入圆角/倒角/拉伸切除/抽壳的标量尺寸。走 `IDimension.SetSystemValue3` + `EditRebuild3` + 回读校验（不再走不生效的 FeatureData 直接赋值），失败自动恢复旧值。回包带 `geometryChanged`，尺寸变了但体积/bbox 未变时带 `warning`（如双向切除 D1 朝外）。其余特征类型（阵列/旋转/拔模/孔/螺旋线/曲面/钣金等）已在代码登记但暂未接入，会返回 `EDIT_NOT_SUPPORTED`；需要直接改原始尺寸可用 `sw_param_set`。
 - 单位一律 mm / 度。
 - **投影曲线会占用草图**：同一张草图只能投影一次，第二次再传会报 `SELECT_FAILED`（树里仍看得见，容易误判没建上）；要新建草图。
 - **分割线的目标面只能按点选**：`face.Select2(True, 1)` 在箱体顶面返回 False，工具内部会自动退回 `Extension.SelectByRay(..., mark=1)`，所以 `point_mm` 必须真落在目标面上，可带 `normal` 提高命中率。

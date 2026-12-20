@@ -123,7 +123,8 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 **特征（feature，22）**
 - `feat_pick` — 选面/边（`faces`[{point_mm,normal}] / `edges`[{origin_mm,direction_mm,radius_mm}]）
-- `feat_fillet` / `feat_chamfer` — 倒圆/倒角（可直接吃 `edges[]`）；`feat_shell` `feat_draft` `feat_edit`
+- `feat_fillet` / `feat_chamfer` — 倒圆/倒角（可直接吃 `edges[]`）；`feat_shell` `feat_draft`
+- `feat_edit` — 统一编辑已有特征（`feature` 必填 + 以下至少一个）：圆角 `radius`、倒角 `width`、拉伸/切除 `depth`、抽壳 `thickness`（mm，也接受 `*_mm` 别名）；`scope`=current/all/配置名、`dry_run` 可预演；写后回读+重建校验，失败恢复旧值；未接入的类型明确报 `EDIT_NOT_SUPPORTED`；回包 `geometryChanged`，体积/bbox 未变时带 `warning`（双向切除 D1 朝外时不冒充几何已变）
 - `feat_mirror` — 镜像（`about`：别名/面名/{face_point_mm}，带预检）；`feat_pattern` — 线性/圆周（`feature` `features` `axis`…）；
 - `feat_helix`；`feat_sweep_cut` — 扫掠切除（见下）；`feat_dome` — 圆顶（`face_point_mm` `face_normal` `height_mm` `reverse` `elliptic`）
 - `feat_flex` — 弯曲/锥削/扭曲/伸展（`type` `angle_deg` `bend_axis` `twist_axis` `pivot_mm` `left_trim_mm` `right_trim_mm`）
