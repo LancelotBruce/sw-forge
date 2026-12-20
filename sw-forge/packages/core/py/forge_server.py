@@ -675,6 +675,19 @@ def load_ops():
 
 # ------------------------------------------------------------ 派发（唯一实现）
 
+# R5（2026-12-21）：掉线类基础设施错误带 retryable —— 让调用方/模型凭字段区分
+# "环境临时不可用，环境恢复后原样重发即可" 与 "参数/几何/文档错，重发也白搭"。
+# 只收这两种已实测会瞬时出现的：SW 退出/掉线（SW_NOT_RUNNING）、执行子进程退出
+# （CHILD_DEAD，下一次请求自动重启子进程，SW 里文档和实体不丢）。
+# TIMEOUT 不在此列：它有 K3 的 progress_age_sec/budget_s 证据链，先看证据再决定重发。
+_RETRYABLE_HINTS = {
+    "SW_NOT_RUNNING": "SolidWorks 已退出或掉线。桥每个 op 都重新 GetActiveObject，"
+                      "把 SW 重新打开后原样重发本条即可（不用重启桥、不用换参数）。",
+    "CHILD_DEAD": "执行子进程退了（不是 op 本身报错）。下一次请求会自动重启它，"
+                  "SW 里的文档和实体不丢；原样重发本条即可。",
+}
+
+
 def run_op(ops, op, args):
     """派发一个 op，返回结构化 reply（不带 id，由调用方补）。
 
@@ -729,6 +742,9 @@ def run_op(ops, op, args):
         text = str(exc)
         code, _, message = text.partition("：")
         reply = {"ok": False, "code": code or "SW_ERROR", "message": message or text}
+        if code in _RETRYABLE_HINTS:
+            reply["retryable"] = True
+            reply["retry_hint"] = _RETRYABLE_HINTS[code]
     except Exception as exc:  # noqa: BLE001
         log(traceback.format_exc())
         reply = {"ok": False, "code": "PY_ERROR",

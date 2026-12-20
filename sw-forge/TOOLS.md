@@ -306,6 +306,24 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
 
   6 链 golden 复跑 PASS（2516/3560/1275/1543/2555/1651 ms；S5 实体镜像 4775 → 2555 ms）。
   **踩坑**：① 顶层链 23 个节点里十几个是系统文件夹（Favorite/History/SolidBodyFolder…），`GetNextFeature` 单次 20–25 ms 是大头；② `GetLastFeatureAdded` 在 SW 没建出特征时返回**旧特征**不是 None，判"建没建出"必须比对前后名字变没变；③ `_top_features` 里 `GetTypeName2` 给的是 `RefPlane`/`MirrorPattern`/`ProfileFeature`/`ICE` 这类英文类型名。
+- **桥稳定性 R5 已落地（2026-12-21）**：改 `packages/core/py/forge_server.py`（`_RETRYABLE_HINTS` + `run_op` 的 `SwError` 分支）与 `tools/sw-forge-bridge/swd.py`（`_CHILD_DEAD_HINT`、`Child.call` 两处 `CHILD_DEAD` 回包、`Child.health()`）。
+  | 改动 | 内容 |
+  |---|---|
+  | 掉线错误带 `retryable` | `SW_NOT_RUNNING` / `CHILD_DEAD` 回包多 `retryable:true` + 一句 `retry_hint`（"把 SW 重新打开后原样重发本条即可" / "下一次请求会自动重启子进程，SW 里文档不丢；原样重发本条即可"）。`TIMEOUT` 故意不标（真超时，看 K3 的 `progress_age_sec`/`budget_s`） |
+  | `/health` 顶层补计数 | `pendingCount` / `busyCount`，与 `jobs.counters.pending/busy` 同源（**累计**值，daemon 重启清零）；实时有没有在跑看 `jobs.active` |
+  | 自动重连（本来就通，本轮核实） | `sw_com.connect()` 每次 op 都重新 `GetActiveObject`，没有缓存 COM 指针；子进程死了下一个请求 `ensure()` 直接重拉 |
+  | 裸子命令直通（12-16 已修，本轮复测） | `up/down/reload/log/events/health/ops/jobs/job` 在 `sw.ps1` 里 switch 直通，不再当 op 派发；`sw health` 正常出 JSON |
+
+  实机验收（SW2024 SP0.1；`测试_R5稳定_01` 已 `dev_close delete:true` 删）：
+  | 用例 | 结果 |
+  |---|---|
+  | build 跑到第 1 步时 `Stop-Process` 杀子进程 | 回包 `CHILD_DEAD` + `retryable:true` + `retry_hint`，**583 ms**（桥侧 829 ms） |
+  | 杀完立刻发下一条 `status` | ok=True，自动重拉新子进程（pid 45988 → 45832），docCount=1 |
+  | `window:0.001` 连发两条 `status` | 第 1 条 `pending:true`+jobId（`d9e6da52` → done/ok）；第 2 条 `BUSY`；`/health` 顶层 `pendingCount=1`、`busyCount=1`，与 `jobs.counters` 一致 |
+  | 离线 stub 抛 `SwError("SW_NOT_RUNNING：…")` 调 `run_op` | 回 `retryable:true` + `retry_hint`；`BAD_REQUEST` 不带这两键（SW 在跑没杀，`SW_NOT_RUNNING` 只做了离线映射验证） |
+
+  6 链 golden 复跑 PASS（2537/2485/1217/1127/1097/960 ms）。
+  **踩坑**：改 `swd.py` 必须 `sw.ps1 -Down` 再 `-Up`（`/reload` 不管 daemon）；`-Up` 后 child 懒加载，首个请求才起。
 - **工程图 2D 标注 G29 PASS**（2026-12-13，单跑 45 s）：拾取 6 边（36 边全解析 1.8 s）、H60/V40/R10 三条驱动尺寸、错 `expect_mm` 回滚到 0 条、`move` 落点跟随、`finalList.count==3`、PDF 61.5 KB。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸

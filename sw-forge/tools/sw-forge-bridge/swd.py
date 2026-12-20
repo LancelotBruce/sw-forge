@@ -11,6 +11,8 @@ sw_forge 本地常驻桥（豆包侧用）
   GET  /health          -> 子进程状态、pid、最近 stderr，以及 op 进展块
                            （op.name / elapsedSec / progress_age_sec /
                              progress_stalled / hint；只读，不干预）
+                           顶层 pendingCount / busyCount 为累计计数（同 jobs.counters）；
+                           CHILD_DEAD 回包带 retryable:true（子进程退出→下次请求自动重启）
   GET  /ops             -> 扫 ops_*.py 得到的 op 名单（不依赖子进程）
   POST /op   {"op":..,"args":{},"timeout":900,"window":25}
                         -> 窗口内跑完原样返回；超窗口回 {"pending":true,"jobId":..}
@@ -609,6 +611,12 @@ class ChildDied(RuntimeError):
     pass
 
 
+# R5（2026-12-21）：CHILD_DEAD 是瞬时错误——子进程退了可以重拉，SW 里的文档/实体不丢。
+# 回包带 retryable:true + 这句人话，调用方不用翻文档才知道"原样重发就行"。
+_CHILD_DEAD_HINT = ("执行子进程退了（不是 op 本身报错）。下一次请求会自动重启它，"
+                    "SW 里的文档和实体不丢；原样重发本条即可。")
+
+
 def op_dirs():
     """功能包的 py 目录（feature/surface/mesh/param）。forge_server 只会自动扫
     core/py 自己的 ops_*.py，别的包靠 SW_FORGE_OP_PATH 显式挂进来。
@@ -796,7 +804,8 @@ class Child:
                     self.proc.stdin.flush()
                 except Exception as exc:  # noqa: BLE001
                     self._kill_quiet("write_fail")
-                    return {"ok": False, "code": "CHILD_DEAD", "message": "写管道失败：%s" % exc}
+                    return {"ok": False, "code": "CHILD_DEAD", "retryable": True,
+                            "message": "写管道失败：%s" % exc, "retry_hint": _CHILD_DEAD_HINT}
 
                 deadline = time.time() + float(timeout)
                 while True:
@@ -812,8 +821,9 @@ class Child:
                     if line is None:
                         # EOF：子进程自己退了。stdout 里可能有非 JSON 的 print，宽容跳过。
                         self._kill_quiet("eof")
-                        return {"ok": False, "code": "CHILD_DEAD",
-                                "message": "子进程退出。stderr 尾巴：%s" % " | ".join(list(self.stderr_tail)[-6:])}
+                        return {"ok": False, "code": "CHILD_DEAD", "retryable": True,
+                                "message": "子进程退出。stderr 尾巴：%s" % " | ".join(list(self.stderr_tail)[-6:]),
+                                "retry_hint": _CHILD_DEAD_HINT}
                     line = line.strip()
                     if not line:
                         continue
@@ -847,6 +857,13 @@ class Child:
             "jobs": {"active": job_active_view(), "recent": len(_JOBS),
                      "windowSec": WINDOW_SEC,
                      "counters": dict(_COUNTS)},
+            # R5（2026-12-21）：两个高频计数提到顶层，排障时不用再钻 jobs.counters。
+            # 口径与 jobs.counters.pending/busy 同一个变量（daemon 启动起累计，重启清零）：
+            #   pendingCount —— 真的回过 {"pending":true} 的次数（窗口到点、op 转后台继续跑）
+            #   busyCount    —— 真的回过 BUSY 的次数（已有 op 在跑、本次被拒）
+            # 当前有没有 op 在跑看 jobs.active（active!=null 即忙）。
+            "pendingCount": _COUNTS["pending"],
+            "busyCount": _COUNTS["busy"],
             # 第三方机器上"桥起不来/连不上"九成是这五个值不对，一次摊开省得来回问
             "paths": {
                 "pyDir": str(PY_DIR),

@@ -54,7 +54,7 @@ HTTP(127.0.0.1)  ──▶  swd.py（常驻，纯标准库）  ──stdin/stdou
 
 ## HTTP 接口
 
-- `GET /health` → 子进程状态 + `op` 进展块 + `jobs` 活动位 + `paths` 自检段
+- `GET /health` → 子进程状态 + `op` 进展块 + `jobs` 活动位 + 顶层 `pendingCount`/`busyCount` + `paths` 自检段
 - `GET /ops` → 扫 `ops_*.py` 得到的 op 名单（不需要子进程）
 - `GET /log?n=60` → 子进程 stderr 尾巴
 - `GET /events?tail=40&kind=busy,reload&day=YYYYMMDD` → 桥层事件流水（提交/结束/BUSY/pending/stalled/reload/子进程启停与退出/守护进程异常）；同一份也落盘 `logs/bridge-events-YYYYMMDD.jsonl`，重启不丢。工具侧 `sw_forge_log source=bridge` 读的就是它
@@ -81,6 +81,9 @@ job 注册表是纯内存（TTL 30 分钟、上限 40 条），桥一重启就�
 （`submit` 收到几次 `/op`、`pending` 真回了几次异步回执、`busy` 真拒了几次），外加 `since` 清零时刻。
 只看 `/jobs` 是不够的——它只能证明「后台有 job 在跑」，证明不了调用方当时收到的是 `pending` 还是直接结果。
 daemon 重启计数清零，与 job 注册表同生命周期。
+`/health` 顶层另有同源的 `pendingCount` / `busyCount` 两个数，读起来不用再进 `jobs.counters`。
+
+**掉线错误带 `retryable`（R5）**：`CHILD_DEAD`（op 跑到一半子进程退了）回包带 `"retryable": true` 和一句 `retry_hint`——下一个请求会自动重拉子进程，SW 里的文档和实体不丢，原样重发即可。`SW_NOT_RUNNING`（SW 没开/掉了）由 `forge_server.py` 同样打 `retryable`+`retry_hint`：把 SW 重新打开后原样重发，不用重启桥。`TIMEOUT` 不带这个标（那是真超时，按预算证据判）。
 
 ## 排障顺序（第三方机器上按这个查）
 
