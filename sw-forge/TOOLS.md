@@ -187,7 +187,7 @@ op 在 feature 包 `packages/feature/py/ops_sketch.py`，JS 工具挂在 core `l
   - `sketch_convert` → 面点 `[20,0,5]` + `loops:"all"` + `face_point_mm:[20,0,5]`：一步新建面上草图 `草图33`（`createdSketch:true` `createdOn:"face@(20.00, 0.00, 5.00)"`），0 → 5 段（4 line 30/60 + 1 ARC 37.699，长 217.699），`edit:true` 时 `stillEditing:true`；`plane:"front"` + `edges:[[30,0,5],[0,15,5]]` → 新建 `草图34`、2 段 90.0 mm、缺省退出（`stillEditing:false`）；
   - `sketch_offset` → 编辑态续跑 `+2mm`（`edit:false`）：5 → 10 段（+5：外环 64×34、圆 r8 长 50.265），总长 217.699 → 463.965；按名进入 `-1mm`：10 → 20 段（+10，总长 899.363）；`both:true +1.5` → 2 → 6 段（270.0）；`cap:1, chain:false, segments:[1]` → +3 段（2 段 ARC 4.71 + 1 line）；`make_construction:true` → 源段 `ConstructionGeometry=true`、产物普通线；
   - 错误路径 `NO_TARGET` / `NO_SKETCH` / `SELECT_FAILED` / `BAD_REQUEST`（序号越界、distance=0、loops=inner 无 faces）均按顶层 `code` 返回，失败后 `ActiveSketch=None`、基准面仍 3 张、体积恒 18678.584 mm³。
-  - 备注：DSH 已安装副本（`E:\DevTools\dsh\profiles\desktop\node_modules`）截至本次仍是旧快照（比仓库少 39 处），JS 工具要进宿主工具目录需先跑 `scripts\diff-installed.ps1 -Apply`；桥直接读仓库，op 立即可用。
+  - 备注：JS 工具改动要进已安装副本（宿主 `node_modules`）需先跑 `scripts\diff-installed.ps1 -InstallRoot <宿主目录> -Apply`；桥直接读仓库，op 立即可用。
 - **2026-12-20 新增 5 个已真机验收**（测试件 `测试_工具补齐_01`，80×80×10 方块为基准，实跑后已删）：
   - `sw_forge_axis` → `基准轴1`，`nameVerified:true`；
   - `sw_forge_section` → `on:top` + `offset_mm:5` + `reverse:true` 出图与关剖面后同一视角对照，厚度切开、体积/bbox 不变；`{remove:true}` 秒回并清掉脏显示态；
@@ -219,16 +219,16 @@ op 在 feature 包 `packages/feature/py/ops_sketch.py`，JS 工具挂在 core `l
 1. **守卫真机拦截验收**——"连续 new 十次总数不超过 2"、"连续 open 三十个第 26 个被拒"两条完整验收需要干净会话；`_reclaim` 自动回收在触线时的实际行为也待真机确认
 2. **草图步骤偶发阻塞**（未复现）——需要复现才能定位；`build` 的 stderr step 日志已就位
 3. ~~**`param_equation` 语法对齐**~~——2026-12-10 实测 `Add2(-1, '"D1@草图2" = "D1@草图1" + 10', True)` 返回 1、`EvaluateAll` 后从动尺寸跟着改，已可用；重复添加同一式子会被拒（-1），属预期
-4. ~~**截图路径写死**~~——✅ 2026-12-20 核已解决：`shot.py` 的 `shots_dir()` 依次认 `hint` → 环境变量 `SW_FORGE_SHOTS_DIR` → 默认 `D:\DSH-MODELING\work\shots`
+4. ~~**截图路径写死**~~——✅ 2026-12-20 核已解决：`shot.py` 的 `shots_dir()` 依次认 `hint` → 环境变量 `SW_FORGE_SHOTS_DIR` → 配置 `shots` → `$SW_FORGE_WORK\shots`（默认 `%LOCALAPPDATA%\sw-forge\shots`）
 5. **feature 0.4.1**：~~`sw_feat_hole_wizard` 支持实体面草图~~——实体面开孔走 `sketch_face` + `build(cut)`。~~异型孔向导因缺 Toolbox 放弃~~——**2026-12-16 Toolbox 接通后已封装成 `sw_feat_hole_toolbox` + `sw_feat_hole_toolbox_table`**（op `hole_wizard`，`engine=toolbox-wizard`，带体积自校验与失败回滚），柱沉/锥沉两档走真向导；**仍坏的三档**：`type=hole`（紧固件 355 返回 None）、`end=blind`（恒定 −22937 mm³）、`end=through_both`（恒定 −19194 mm³），当前自动降级几何等效（几何对、但出图没有孔标注），要真 Toolbox 特征还需另找 `Value1..12` 参数组合；`sw_feat_edit_feature` 需另找可写回的圆角/倒角参数 API（当前后期绑定 COM 下写入不持久）；`direction_name`/`axis` 参数实际被忽略，需明确是否移除或实现
 6. **放样垂直面矩形交互**——投影坐标与 loft 选择语义的交互未摸清，圆轮廓是绕开不是解决
 7. **边缘场景补测**——多配置文档、复杂选择集、大装配上下文
 8. **版本号纪律**——surface/mesh/param 三个包为对齐 Release 曾抬到 0.2.0，0.1.3 统一收口、0.1.4 再统一一次；以后只在发版时统一抬号，平时改动并进"未发布"段
 9. **`close` 的落盘口径**——默认先存再关（0.3.0 已定）；未命名件的自动落盘位置走
-   `saveAs` / `outDir` / `SW_FORGE_OUT_DIR` / 默认 `D:\DSH-MODELING\work\out`，回收走
-   `SW_FORGE_RECLAIM_DIR`。要不要改成可配置进 profile 设置，待定
+   `saveAs` / `outDir` / `SW_FORGE_OUT_DIR` / 默认 `$SW_FORGE_WORK\out`，回收走
+   `SW_FORGE_RECLAIM_DIR`。路径统一由 `paths.py` + `scripts\install.ps1` 生成配置管理
 10. ~~**JS 侧改动待生效**~~——2026-12-10 已随两次重启加载（DSH host 01:15 起）；本版 JS 改动（description 统一、`sketch` 参数、snake 别名）仍需下次重启进工具目录
-11. **录制文件不会自己清**——`D:\DSH-MODELING\work\logs` 只增不删（一个 run 一个文件，超 6 MB 才换新）；
+11. **录制文件不会自己清**——`$SW_FORGE_WORK\logs` 只增不删（一个 run 一个文件，超 6 MB 才换新）；
     要不要按天数/总量清理，等实际攒出几十个 run 再定
 12. ~~**G17 落基线 + 重启核 52**~~——工程图工具随 0.1.5 同步，JS 侧已于 12-11 重启 dsh-tailcat-host 生效（现 53 工具）；**核对时发现 baseline 实际只有 18 条、G17 漏录**（它 PASS 靠的是代码里的硬断言，spec 只作记录），12-11 已补录，现 19 条齐全。
 13. ~~**元信息口径**~~——`TOOLS.md` / 根 README / 五包 README / core CHANGELOG 的 42→52 已于 `8916b0d` 对齐

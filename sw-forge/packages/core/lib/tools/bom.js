@@ -54,7 +54,7 @@ export function makeBomTools({ call }) {
           },
           template: {
             type: 'string',
-            description: 'BOM 表模板（.sldbomtbt）全路径。省略 = D:\\solidworks2024\\...\\chinese-simplified\\gb-bom-material.sldbomtbt',
+            description: 'BOM 表模板（.sldbomtbt）全路径。省略 = SolidWorks 安装目录 lang\\chinese-simplified\\gb-bom-material.sldbomtbt（SW_FORGE_BOM_TEMPLATE_DIR 可覆盖）',
           },
           useAnchorPoint: {
             type: 'boolean',

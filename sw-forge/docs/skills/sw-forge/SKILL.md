@@ -5,14 +5,14 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 # sw-forge（豆包侧）
 
-> 改实现/查 COM API 内幕（参数个数、dispid、实测数字、设计取舍）看 `D:\DSH-MODELING\repo\sw-forge\docs\skills\sw-forge\NOTES-internals.md`（旧版 SKILL 全文归档，不在豆包装机件里）。
+> 改实现/查 COM API 内幕（参数个数、dispid、实测数字、设计取舍）看仓库 `docs/skills/sw-forge/NOTES-internals.md`（旧版 SKILL 全文归档，不在豆包装机件里）。目录约定：`SW_FORGE_HOME` = 本仓库 sw-forge 目录，`SW_FORGE_WORK` = 数据目录（默认 `%LOCALAPPDATA%\sw-forge`），两者都可写进配置文件 `%APPDATA%\sw-forge\config.json`（见根 README「通用化设置」）。
 
 ## 入口
 
 ### 首选：豆包自定义连接器（MCP）
 
 `forge_mcp.py` 把全部 **91 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
-配置（换机/重建时）：命令 `D:\Python\python.exe`，参数 `D:\DSH-MODELING\repo\sw-forge\packages\core\py\forge_mcp.py`；日志 `D:\DSH-MODELING\work\logs\forge_mcp.log`。
+配置（换机/重建时）：命令填本机 Python（如 `python` 的绝对路径），参数填 `$SW_FORGE_HOME\packages\core\py\forge_mcp.py`，或直接填安装器生成的 `sw-forge-mcp.cmd`；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`。`scripts\install.ps1` 会写好配置和启动器。
 
 | 工具 | 干什么 |
 |---|---|
@@ -28,9 +28,9 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 - 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」，别再开一个；仍报就清掉 `%TEMP%\sw_forge_mcp.lock` 里遗留的 `python forge_mcp.py` 再重启。
 - 连接器页按钮点了不刷新、红标「运行失败」是客户端怪癖：请求其实已发出；红标点「重新启动」即恢复。
 
-### 兜底：本地 HTTP 桥（DSH 那套）
+### 兜底：本地 HTTP 桥
 
-地址 `http://127.0.0.1:47901`（仅回环）；能力代码 `D:\DSH-MODELING\repo\sw-forge\packages\core\py`；桥本体 `D:\DSH-MODELING\tools\sw-forge-bridge\swd.py`；CLI `...\sw.ps1`（`sw health` / `sw ops` / `sw reload`；桥没起：`& pwsh -NoProfile -File 'D:\DSH-MODELING\tools\sw-forge-bridge\sw.ps1' -Up`）。**别**用 `pwsh -File sw.ps1 <op>` 做连续调用（每进程多 1.5 s）。
+地址 `http://127.0.0.1:<端口>`（仅回环；默认 47901，实际端口见 `$SW_FORGE_HOME\tools\sw-forge-bridge\.bridge-port`）；能力代码 `$SW_FORGE_HOME\packages\core\py`；桥本体 `$SW_FORGE_HOME\tools\sw-forge-bridge\swd.py`；CLI `sw`（安装器生成的 `%SW_FORGE_WORK%\bin\sw.cmd`，或直接 `& pwsh -NoProfile -File "$env:SW_FORGE_HOME\tools\sw-forge-bridge\sw.ps1" -Up`；`sw health` / `sw ops` / `sw reload`）。**别**用 `pwsh -File sw.ps1 <op>` 做连续调用（每进程多 1.5 s）。
 
 ```powershell
 function SW {
@@ -43,15 +43,15 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 ```
 
 - 进度看 `GET /health` 的 `op` 块（`name/reqId/elapsedSec/progress_age_sec/signalCount/progress_stalled`），别轮询 `/op` 猜。`progress_stalled=true` **只是报告**（默认 180 s 无输出，`SW_BRIDGE_NO_PROGRESS_SEC` 可调），不杀不超时；「保存+出图」静默 5–10 分钟正常，先看 `signalCount` 涨没涨。
-- **长 op 的 `/op` 回包是受理包**：`{"ok":true,"pending":true,"jobId":"…","data":null}`（千面件 `inspect` 25 s+ 必现）→ `GET /job?jobId=…&wait=N` 取 `data.result`。封装先判 `pending` 再判 `ok`（`work/swj.py` 已处理）。
+- **长 op 的 `/op` 回包是受理包**：`{"ok":true,"pending":true,"jobId":"…","data":null}`（千面件 `inspect` 25 s+ 必现）→ `GET /job?jobId=…&wait=N` 取 `data.result`。调用方封装先判 `pending` 再判 `ok`，否则会把"受理"误当"完成"。
 - 超时默认 900 s；长任务（`study`、装配重建）请求体加 `"timeout": 1800`。
 
 ## 铁律（硬性）
 
 1. **全局串行**：一把锁，别并发提交（SW 单实例，选中态全局；并发会让圆角加错边）。**这个 SW 不是只有你在用**：面板、宿主、别的会话都会自己发 `status`/`capture`，它们会改活动文档，也会让你排到 `BUSY`（实测 10 分钟窗口里 busy 拒绝 19 次、别人一次 `capture` 独占 36.9 s）。另有窗口/COM 客户端占着 SW 时重操作会明显变慢，先看 `health.op` 与占用，不是桥故障。
 2. **写操作一律显式带 `doc`**：`NewDocument` 出来的不一定是 `ActiveDoc`，而且**别的会话发一次 `status`/`capture` 就能把活动文档切走**——2026-12-20 因此把一刀凸台 + 一张草图建到了用户正在改的 `阐释者-v8` 上（删特征后按日志里上次的 1050367.1 对账，回读 1050367.125、实体 20 才确认复原）。`sketch`/`sketch_face`/`build`/`feat_*`/`section`/`dimension`/`save`/`close` 全部给 `doc`（标题或路径），永远别假设"活动文档是我那件"。
-3. **建件即命名**：`new {name:"滚花螺母_v5"}` / `dev_new {name:"圆周阵列", purpose:"…"}` 当场 SaveAs 落盘——测试件落 `D:\DSH-MODELING\work\tests\测试_<方向>_<NN>.SLDPRT`（`index` 可钉号），正式件 `名字_v<N>.SLDPRT` 落 `out\`；重名回 `FILE_EXISTS`，要新件换号。
-4. **关件必须点名**：`close` 只认 `doc`（标题或路径）；不点名且没 `all:true` → `NEED_TARGET`；白名单外参数名（如 `title`）→ `BAD_REQUEST`（曾一次误关 3 个文档）。`delete:true` 只删 `work\tests` 里的，别处 `NOT_TEST`。
+3. **建件即命名**：`new {name:"滚花螺母_v5"}` / `dev_new {name:"圆周阵列", purpose:"…"}` 当场 SaveAs 落盘——测试件落 `$SW_FORGE_WORK\tests\测试_<方向>_<NN>.SLDPRT`（`index` 可钉号），正式件 `名字_v<N>.SLDPRT` 落 `$SW_FORGE_WORK\out\`；重名回 `FILE_EXISTS`，要新件换号。
+4. **关件必须点名**：`close` 只认 `doc`（标题或路径）；不点名且没 `all:true` → `NEED_TARGET`；白名单外参数名（如 `title`）→ `BAD_REQUEST`（曾一次误关 3 个文档）。`delete:true` 只删 `$SW_FORGE_WORK\tests` 里的，别处 `NOT_TEST`。
 5. **开发期临时零件只走 `dev_*`**，不许裸 `new`。`dev_new` 进门过「试验预算闸」：
 
    | op | JS 工具 | 干什么 |
@@ -61,12 +61,12 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
    | `dev_close` | `sw_forge_dev_close` | `{doc, delete?, stale?, all?}`；`stale:true` 清掉 tests 里没开着的 `测试_*.SLDPRT` |
    | `dev_gate` | `sw_forge_dev_gate` | 看闸（`allowNext`/`blockers`）；`{reset:true, note}` 开新窗 |
 
-   - `purpose` 必填（≤160 字）；每窗口默认 **4** 件（`SW_FORGE_TEST_BUDGET`），超了 `TEST_BUDGET`；`force:true` 必附 `why`，每窗 2 次（`TEST_FORCE_CAP`）；开着 ≥4 件 `TEST_OPEN_PILE`；tests 目录遗留 ≥12 件 `TEST_PILE`；窗口 30 分钟闲置自动重开；账本 `work\tests\_ledger.json`。
+   - `purpose` 必填（≤160 字）；每窗口默认 **4** 件（`SW_FORGE_TEST_BUDGET`），超了 `TEST_BUDGET`；`force:true` 必附 `why`，每窗 2 次（`TEST_FORCE_CAP`）；开着 ≥4 件 `TEST_OPEN_PILE`；tests 目录遗留 ≥12 件 `TEST_PILE`；窗口 30 分钟闲置自动重开；账本 `$SW_FORGE_WORK\tests\_ledger.json`。
    - 调参扫值：先量后算 → 同一件改参数 → 增开新件才记账；被 `TEST_BUDGET` 拦时按回包提示 `dev_gate {reset:true, note:"这一窗验什么"}`。
    - Python 探针：`with sw_com.scratch_part(sw) as doc:`（进程级上限 `SW_FORGE_SCRATCH_LIMIT`=2，账本 `%TEMP%\sw-forge-scratch\open.json`；硬杀遗留由 `dev_list`/`sweep_scratch_docs` 清）。
 6. **参数不确定就查源码**：`Grep` 该 op 函数里的 `args.get("…")`（op 名 = 函数名）。`capture` 的 `out_width/out_height/hide_refs/ref_kinds`、`materials.list_all` 只认 snake_case（驼峰静默丢）。`build` 的步骤键是 `op` 不是 `step`。
 7. **结果判读**：回包 `{ok,data,ms}` 或 `{ok:false,code,message,ms}`；`build` 步骤级失败外层仍 `ok:true`，看 `data.ok`/`created`。出错先看 `code` 再 `message`，别原样重试（`TIMEOUT` 后先 `census` 看现状）。扫描/阵列成功但体积没变会带 `warning` 或抛错（`SWEEP_CUT_EMPTY`、`PATTERN_FAILED`、`MIRROR_EMPTY`、`NO_EDGE`）。`check` 类 op 已有自检的别关掉（如 `drawing_dimension` 的 `expect_mm`）。
-8. **改代码后**：改 `packages\core\py\*.py` → `POST http://127.0.0.1:47901/reload`（或 `sw.ps1 -Reload`）→ 下一次 op 自动重建子进程。**reload 前先看 `health.op.name`**：有人（面板/别的会话）的 job 在跑时 `/reload` 回 409，不要 force、不要连发，等它跑完再 reload（reload 会重建子进程，正在跑的那单会被打断）。stderr 落 `D:\DSH-MODELING\work\logs\sw-bridge-stderr.log`（`GET /log?n=60`）。桥层事件（busy/pending/stalled/reload/child_spawn/child_exit）查 `journal source=bridge`（落 `logs\bridge-events-YYYYMMDD.jsonl`）。新加 op 往 `ops_*.py` 加 `@op` 函数即可，`/ops` 自动扫出。
+8. **改代码后**：改 `packages\core\py\*.py` → `POST http://127.0.0.1:47901/reload`（或 `sw.ps1 -Reload`）→ 下一次 op 自动重建子进程。**reload 前先看 `health.op.name`**：有人（面板/别的会话）的 job 在跑时 `/reload` 回 409，不要 force、不要连发，等它跑完再 reload（reload 会重建子进程，正在跑的那单会被打断）。stderr 落 `$SW_FORGE_WORK\logs\sw-bridge-stderr.log`（`GET /log?n=60`）。桥层事件（busy/pending/stalled/reload/child_spawn/child_exit）查 `journal source=bridge`（落 `$SW_FORGE_WORK\logs\bridge-events-YYYYMMDD.jsonl`）。新加 op 往 `ops_*.py` 加 `@op` 函数即可，`/ops` 自动扫出。
 9. 每轮任务开工/收尾各打一条 `journal_mark {note:"…"}`。
 10. **基准面节制（硬性）**：在已有零件的实体面上建草图优先用 `sketch_face`（给 `face_point_mm`+`face_normal`，直接建面上草图、不新增基准面）；孔位/凹槽/凸台等能落在现有平面或端面上的，一律不要在基准面上重画。只有确实需要悬空/特定角度平面时才用 `plane`，并复用已有基准面；禁止为试探、读轴向、调试观察批量建面，工作件不得残留无用基准面。
 

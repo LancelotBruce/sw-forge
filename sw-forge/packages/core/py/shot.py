@@ -48,6 +48,7 @@ import tempfile
 import time
 
 import sw_com
+import paths
 
 # swStandardViews_e（swconst.tlb 实测，勿改）。
 # 第三项是 ShowNamedView2 的 Name：SW 官方示例里标准视图叫 "*Top" / "*Isometric"
@@ -80,7 +81,9 @@ VIEW_LABEL_NOTE = (
     "以图中实际朝向为准，必要时改用 *Bottom/*Back 复核"
 )
 
-DEFAULT_SHOTS_DIR = r"D:\DSH-MODELING\work\shots"
+def _default_shots_dir() -> str:
+    """截图默认目录：$SW_FORGE_WORK\\shots（SW_FORGE_SHOTS_DIR / 配置文件可覆盖）。"""
+    return paths.shots_dir()
 
 # 视角切换之后等多久再截。切换是异步排进 SW 的 UI 线程的，立刻截会截到
 # "切了一半"的画面。慢机器可用环境变量调大。
@@ -110,8 +113,8 @@ CAPTURE_ZOOM = 2.5
 
 
 def shots_dir(hint: str = "") -> str:
-    raw = (hint or "").strip() or os.environ.get("SW_FORGE_SHOTS_DIR", "").strip()
-    return raw or DEFAULT_SHOTS_DIR
+    raw = (hint or "").strip()
+    return raw or _default_shots_dir()
 
 
 def parse_views(value) -> list:

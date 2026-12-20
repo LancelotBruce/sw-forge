@@ -38,8 +38,36 @@ def op(cls=None):
     return wrap
 
 
-BOM_TEMPLATE_DIR = r"D:\solidworks2024\SOLIDWORKS\lang\chinese-simplified"
-BOM_TEMPLATE_DEFAULT = os.path.join(BOM_TEMPLATE_DIR, "gb-bom-material.sldbomtbt")
+def _bom_template_dir():
+    """GB 明细表模板目录（不写死盘符）：
+    SW_FORGE_BOM_TEMPLATE_DIR > SolidWorks 安装目录\\lang\\chinese-simplified > ProgramData 下各版本。"""
+    env = os.environ.get("SW_FORGE_BOM_TEMPLATE_DIR", "").strip()
+    if env:
+        return os.path.expanduser(os.path.expandvars(env))
+    cands = []
+    try:
+        exe = sw_com._find_sw_exe()
+    except Exception:  # noqa: BLE001
+        exe = ""
+    if exe:
+        sw_dir = os.path.dirname(exe)
+        cands.append(os.path.join(sw_dir, "lang", "chinese-simplified"))
+        cands.append(os.path.join(sw_dir, "lang", "english"))
+    root = os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData", "SOLIDWORKS")
+    if os.path.isdir(root):
+        for ent in sorted(os.listdir(root), reverse=True):
+            d = os.path.join(root, ent, "lang", "chinese-simplified")
+            if os.path.isdir(d):
+                cands.append(d)
+    for d in cands:
+        if os.path.isdir(d) and os.path.isfile(os.path.join(d, "gb-bom-material.sldbomtbt")):
+            return d
+    return cands[0] if cands else ""
+
+
+def _bom_template_default():
+    d = _bom_template_dir()
+    return os.path.join(d, "gb-bom-material.sldbomtbt") if d else ""
 
 BOM_TYPES = {
     "parts": 1, "partsonly": 1, "parts_only": 1, "1": 1,
@@ -114,11 +142,13 @@ def _pick_view(drw, wanted):
 
 def _bom_template(raw):
     given = str(raw or "").strip()
-    path = _abs_path(given) if given else BOM_TEMPLATE_DEFAULT
-    if not os.path.isfile(path):
+    directory = _bom_template_dir()
+    path = _abs_path(given) if given else _bom_template_default()
+    if not path or not os.path.isfile(path):
         raise sw_com.SwError(
-            "NO_TEMPLATE：BOM 模板不存在 %s（GB 明细表模板在 %s 下叫 gb-bom-material.sldbomtbt）"
-            % (path, BOM_TEMPLATE_DIR))
+            "NO_TEMPLATE：BOM 模板不存在 %s（GB 明细表模板在 %s 下叫 gb-bom-material.sldbomtbt；"
+            "可传 template 或设 SW_FORGE_BOM_TEMPLATE_DIR 指定）"
+            % (path or "（未指定）", directory or r"SolidWorks 安装目录\lang\chinese-simplified"))
     return path
 
 

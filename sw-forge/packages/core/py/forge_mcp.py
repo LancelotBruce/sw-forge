@@ -15,7 +15,7 @@
 
 铁律
     1. stdio 模式的 stdout **只许出现 JSON-RPC**，一行一个；日志一律 stderr
-       并落 work/logs/forge_mcp.log。stdout 混一行字，整条连接就废。
+       并落 $SW_FORGE_WORK/logs/forge_mcp.log。stdout 混一行字，整条连接就废。
     2. 派发只有一个实现：forge_server.run_op。守卫、录制、归属簿都在那里，
        这个文件只做"工具名 → op 名"的翻译。
     3. 绝不自己启动 SolidWorks（除非 args.launch=true 由调用方明确要求）。
@@ -35,7 +35,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-os.environ.setdefault("SW_EXE", r"D:\solidworks2024\SOLIDWORKS\SLDWORKS.exe")
+
+import paths  # noqa: E402
+
+# SW_EXE 优先级：环境变量 > 配置文件 sw_exe > 留空交给 sw_com 自动探测。
+_sw_exe_override = paths.sw_exe()
+if _sw_exe_override:
+    os.environ.setdefault("SW_EXE", _sw_exe_override)
 
 PACKAGES = ("feature", "surface", "mesh", "param")
 
@@ -79,8 +85,8 @@ PROTOCOL_DEFAULT = "2024-11-05"
 PROTOCOL_SUPPORTED = ("2024-11-05", "2025-03-26", "2025-06-18")
 
 # 日志：客户端可能把 stderr 吞掉，所以再落一份文件，排障只看这个就够。
-LOG_PATH = Path(os.environ.get("SW_FORGE_MCP_LOG")
-                or r"D:\DSH-MODELING\work\logs\forge_mcp.log")
+# 默认 $SW_FORGE_WORK\logs\forge_mcp.log（SW_FORGE_MCP_LOG / 配置文件可覆盖）。
+LOG_PATH = Path(paths.mcp_log())
 
 
 def log(text):
@@ -415,7 +421,7 @@ def call_tool(name, args):
     except Exception:  # noqa: BLE001
         text = str(body)
     if len(text) > TEXT_LIMIT:
-        text = text[:TEXT_LIMIT] + "\n…（已截断，完整结果看 work/logs/forge_mcp.log）"
+        text = text[:TEXT_LIMIT] + "\n…（已截断，完整结果看 $SW_FORGE_WORK/logs/forge_mcp.log）"
     log("tools/call %s -> op=%s ok=%s %dms" % (name, op, ok, elapsed))
     return {"content": [{"type": "text", "text": text}], "isError": not ok}
 

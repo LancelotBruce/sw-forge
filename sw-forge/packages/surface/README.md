@@ -1,6 +1,6 @@
 # sw-forge-surface
 
-SolidWorks 曲面，给 DeepSeek Harness 用。系列里的第二包。
+SolidWorks 曲面工具包（Node 工具 + Python 桥 op）。系列里的第二包。
 
 六个工具，覆盖"从草图造面 → 缝起来 → 加厚成实体"这条主干。
 
@@ -24,9 +24,9 @@ SolidWorks 曲面，给 DeepSeek Harness 用。系列里的第二包。
 为什么不能自己起进程：SolidWorks 单实例，"选中了什么面"是全局状态。多个 Python 进程各连一次，一个包刚选好的面会被另一个包覆盖，圆角加到错的边上，而且返回值看不出来。
 
 ```powershell
-cd E:\DevTools\dsh\profiles\desktop
-npm install D:\DSH-MODELING\repo\sw-forge\packages\core
-npm install D:\DSH-MODELING\repo\sw-forge\packages\surface
+# 在宿主工程目录里（<本仓库路径> 换成本机克隆路径）
+npm install <本仓库路径>\sw-forge\packages\core
+npm install <本仓库路径>\sw-forge\packages\surface
 ```
 
 ---

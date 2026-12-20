@@ -3,6 +3,15 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [0.2.2] 2026-12-20（对外分发去本机路径：统一路径配置 + 安装器）
+
+- 新增 `packages/core/py/paths.py`：所有运行期目录从 `SW_FORGE_HOME`（代码根）与 `SW_FORGE_WORK`（数据根，默认 `%LOCALAPPDATA%\sw-forge`）派生；支持配置文件 `%APPDATA%\sw-forge\config.json`（`SW_FORGE_CONFIG` 可改路径），键 `home/work/python/sw_exe/bridge_port` 及 `out/shots/logs/tests/reclaim` 单项覆盖；优先级 **单项环境变量 > 配置 > `SW_FORGE_WORK` 派生 > 平台默认**。
+- 接入统一路径：`forge_server.py`（去掉硬编码 `SW_EXE`，改 `paths.sw_exe()`；回收目录走 `paths.reclaim_dir()`）、`forge_mcp.py`（同上 + 日志走 `paths.mcp_log()`）、`ops_doc.py`、`recorder.py`、`shot.py`、`inspect.js`（截图默认目录读环境变量/配置）、`swd.py`（日志/workDir + health.paths 增加 `workDir`/`configFile`，并给子进程传递 `SW_FORGE_WORK`）、`sw.ps1`（读配置 `python`/`bridge_port`）。
+- 模板目录不再写死盘符：`ops_bom.py` 的 GB 明细表模板按 `SW_FORGE_BOM_TEMPLATE_DIR` → 安装目录 `lang\chinese-simplified` → ProgramData 自动找；`sw_com.drawing_template_dir()` 同理（`SW_FORGE_DRAWING_TEMPLATE_DIR` 优先）。
+- 新增 `scripts/install.ps1`（UTF-8 BOM）：写配置、生成 `%SW_FORGE_WORK%\bin\sw.cmd` 与 `sw-forge-mcp.cmd`、校验 `pywin32`、可选 `-SetEnv` 写用户环境变量与 PATH、同步 SKILL.md、起桥并 `/health` 自检；`dump-sw-api.ps1` 的 interop 目录改自动探测，`-OutDir` 默认相对仓库。
+- 文档去本机路径：根 README 新增「安装与通用化设置」并更新快速开始；`sw-forge/README.md`、`TOOLS.md`、各包 README、`SKILL.md`、`SW2024-API-MAP.md` 改 `$SW_FORGE_WORK` / `<本仓库路径>` 口径；`packages/core/README.md` 旧计数 26/13 同步为 52/22。
+- 验证：`py_compile`（含 `-W error`）、`node scripts/check-syntax.mjs` 80/80；本机以 `install.ps1 -WorkDir <旧数据目录> -Python ...` 写配置并生成启动器，重启桥后 `health.paths.workDir` 正确、`ops=91`、`status`/`dev_list` 只读冒烟通过；`sw_com.drawing_template_dir()` / `ops_bom._bom_template_dir()` 实测均命中。
+
 ## [0.2.2] 2026-12-20（`sketch_extra.js` 补两个草图工具：转换实体引用 + 等距实体）
 
 - `packages/core/lib/tools/sketch_extra.js` 新增 `sw_forge_sketch_convert`（op `sketch_convert`，实现在 feature 包 `py/ops_sketch.py`）与 `sw_forge_sketch_offset`（op `sketch_offset`，同文件）。core 工具 50 → **52**，对外注册 86 → **88**，桥 op 89 → **91**（工具挂 core、op 归 feature，与 `sketch_mirror` 同先例）。

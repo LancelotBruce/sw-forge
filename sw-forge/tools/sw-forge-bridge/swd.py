@@ -50,6 +50,40 @@ HERE = Path(__file__).resolve().parent
 PORT_FILE = HERE / ".bridge-port"
 
 
+def _config_data() -> dict:
+    """读可选的配置文件（%APPDATA%\\sw-forge\\config.json 或 SW_FORGE_CONFIG）。
+    坏文件/不存在一律当空配置——桥不能因为配置读不了就起不来。"""
+    raw = os.environ.get("SW_FORGE_CONFIG", "").strip()
+    if raw:
+        cfg_path = Path(os.path.expanduser(os.path.expandvars(raw)))
+    else:
+        if os.name == "nt":
+            base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        else:
+            base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+        cfg_path = Path(base) / "sw-forge" / "config.json"
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _work_dir() -> Path:
+    """数据根：SW_FORGE_WORK > 配置 work > 平台默认（%LOCALAPPDATA%\\sw-forge / ~/.local/share/sw-forge）。"""
+    env_val = os.environ.get("SW_FORGE_WORK", "").strip()
+    if env_val:
+        return Path(os.path.expanduser(os.path.expandvars(env_val)))
+    cfg = str(_config_data().get("work") or "").strip()
+    if cfg:
+        return Path(os.path.expanduser(os.path.expandvars(cfg)))
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "sw-forge"
+
+
 def _find_py_dir() -> Path:
     """定位 packages/core/py（forge_server.py 所在目录）。
 
@@ -59,11 +93,17 @@ def _find_py_dir() -> Path:
     env_val = os.environ.get("SW_FORGE_PY_DIR", "").strip()
     if env_val:
         return Path(env_val)
+    home = os.environ.get("SW_FORGE_HOME", "").strip() or str(_config_data().get("home") or "").strip()
+    if home:
+        h = Path(os.path.expanduser(os.path.expandvars(home)))
+        for c in (h / "packages" / "core" / "py", h / "py"):
+            if (c / "forge_server.py").exists():
+                return c
     up1, up2 = HERE.parent, HERE.parent.parent
     cands = [
         up2 / "packages" / "core" / "py",                        # 桥在 <包>/tools/sw-forge-bridge
         up1 / "packages" / "core" / "py",
-        up2 / "repo" / "sw-forge" / "packages" / "core" / "py",   # 本机 DSH-MODELING/repo/...
+        up2 / "repo" / "sw-forge" / "packages" / "core" / "py",   # 源码仓常见布局
         up2 / "sw-forge" / "packages" / "core" / "py",
         up2 / "packages" / "py",
     ]
@@ -80,13 +120,10 @@ def _find_log_file() -> Path:
     env_val = os.environ.get("SW_BRIDGE_LOG", "").strip()
     if env_val:
         return Path(env_val)
-    # 往上找已存在的 work/logs（本机在 DSH-MODELING\work\logs，第三方可能没有）
-    for base in list(HERE.parents)[:4]:
-        d = base / "work" / "logs"
-        if d.is_dir():
-            return d / "sw-bridge-stderr.log"
-    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    return Path(base) / "sw-forge" / "logs" / "sw-bridge-stderr.log"
+    cfg_logs = str(_config_data().get("logs") or "").strip()
+    if cfg_logs:
+        return Path(os.path.expanduser(os.path.expandvars(cfg_logs))) / "sw-bridge-stderr.log"
+    return _work_dir() / "logs" / "sw-bridge-stderr.log"
 
 
 PY_DIR = _find_py_dir()
@@ -506,6 +543,9 @@ class Child:
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
+        # 配置文件里写了 work 时，把解析结果显式传给子进程（forge_server/recorder 按环境变量取）。
+        if not env.get("SW_FORGE_WORK", "").strip():
+            env["SW_FORGE_WORK"] = str(_work_dir())
         extra = op_dirs()
         if extra:
             env["SW_FORGE_OP_PATH"] = ";".join(extra)
@@ -682,6 +722,8 @@ class Child:
                 "pyDir": str(PY_DIR),
                 "childScript": str(self.script),
                 "opDirs": op_dirs(),
+                "workDir": str(_work_dir()),
+                "configFile": os.environ.get("SW_FORGE_CONFIG", "").strip() or "default",
                 "logFile": str(LOG_FILE),
                 "eventsDir": str(EVENTS_DIR),
                 "eventsFile": str(_event_path()),

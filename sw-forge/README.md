@@ -1,6 +1,6 @@
 # 联轴 / Coupling · sw-forge
 
-SolidWorks 建模桥，五个 DSH 插件包，共用一条 Python 通道、一个 SolidWorks 实例。
+SolidWorks 建模桥，五个工具包（Node JS 工具 + Python 桥 op），共用一条 Python 通道、一个 SolidWorks 实例。
 
 | 包 | 域 | 前缀 | 工具 |
 | --- | --- | --- | --- |
@@ -17,24 +17,31 @@ SolidWorks 建模桥，五个 DSH 插件包，共用一条 Python 通道、一�
 
 ## 安装
 
-本机 DSH profile 用 `file:` 依赖指向本仓（不是 npm 注册表）：
+推荐直接用通用安装器（写配置 + 生成启动器 + 同步技能 + 起桥自检，见根 README「安装与通用化设置」）：
 
 ```powershell
-cd E:\DevTools\dsh\profiles\desktop
-pnpm install          # package.json 里 5 条 file:D:/DSH-MODELING/repo/sw-forge/packages/<core|feature|surface|mesh|param>
+pwsh -NoProfile -File scripts\install.ps1
 ```
 
-装完重启 DSH。改 `lib/` 或 `index.js` 要重启；改 `py/` 走桥的 `sw reload`（有 op 在跑会被拒，`-Force` 才中断）。
+宿主里用 JS 工具包时，用 `file:` 依赖或本地路径指向本仓（不是 npm 注册表）：
+
+```powershell
+# 在宿主工程目录里
+npm install <本仓库路径>\sw-forge\packages\core
+npm install <本仓库路径>\sw-forge\packages\feature   # surface / mesh / param 同理
+```
+
+装完重启宿主。改 `lib/` 或 `index.js` 要重启；改 `py/` 走桥的 `sw reload`（有 op 在跑会被拒，`-Force` 才中断）。
 
 **改完之后、重载之前**先对一遍仓库与已安装副本的差异——`node_modules` 里放的是**实副本**，
 不同步就会出现"改了、重载了、没生效"：
 
 ```powershell
-pwsh -NoProfile -File scripts\diff-installed.ps1          # 逐文件 sha256 差异表，有差异退出码 1
-pwsh -NoProfile -File scripts\diff-installed.ps1 -Apply    # 只增改、不删除
+pwsh -NoProfile -File scripts\diff-installed.ps1 -InstallRoot <宿主 node_modules>
+pwsh -NoProfile -File scripts\diff-installed.ps1 -InstallRoot <宿主 node_modules> -Apply   # 只增改、不删除
 ```
 
-前置：Windows、SolidWorks 2024 已手动打开、Python `py -3`（3.12）并装了 `pywin32`。
+前置：Windows、SolidWorks 2024 已手动打开、Python 3.9+ 并装了 `pywin32`。
 桥的部署检查单在 `tools\sw-forge-bridge\README.md`（换机器只照那一份走）。
 
 ## 工程纪律
@@ -54,11 +61,15 @@ pwsh -NoProfile -File scripts\install-skill.ps1 -DryRun  # 只看差在哪
 
 落到 `%USERPROFILE%\Doubao\skills\sw-forge\SKILL.md`，豆包下次新开会话即生效。
 
-## 环境变量
+## 目录与配置
 
-- `SW_FORGE_OUT_DIR`：输出目录
-- `SW_FORGE_SHOTS_DIR`：截图目录
-- `SW_FORGE_LOG_DIR`：操作日志目录
+所有运行期目录由两根基推出（代码/文档不写死盘符）：
+
+- `SW_FORGE_HOME`：代码根（仓库的 `sw-forge/`），默认按脚本位置反推
+- `SW_FORGE_WORK`：数据根，默认 `%LOCALAPPDATA%\sw-forge`（含 `out` / `shots` / `logs` / `tests`）
+- 配置文件 `%APPDATA%\sw-forge\config.json`（`SW_FORGE_CONFIG` 可覆盖），键：`home` `work` `python` `sw_exe` `bridge_port` 及单项目录覆盖
+- 单项环境变量（优先级最高）：`SW_FORGE_OUT_DIR` `SW_FORGE_SHOTS_DIR` `SW_FORGE_LOG_DIR` `SW_FORGE_TEST_DIR` `SW_FORGE_RECLAIM_DIR` `SW_FORGE_PYTHON` `SW_EXE` `SW_BRIDGE_PORT`
+- SolidWorks 模板目录：`SW_FORGE_BOM_TEMPLATE_DIR` / `SW_FORGE_DRAWING_TEMPLATE_DIR`（不设则按安装目录自动找）
 
 ## 通道约束
 

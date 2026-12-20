@@ -1,12 +1,12 @@
 # sw-forge
 
-SolidWorks 插件，给 DeepSeek Harness 用。**系列里的核心包**。
+SolidWorks 工具包（Node 工具 + Python 桥 op）。**系列里的核心包**。
 
 五个包共用一条 Python 通道、一个 SolidWorks 实例：
 
 ```
-sw-forge            文档 / 建模 / 检查 / 装配 / DFM / 工程图   26 个工具   ← 本包，通道归它管
-sw-forge-feature    圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 孔 / 螺纹    13 个工具
+sw-forge            文档 / 建模 / 检查 / 装配 / DFM / 工程图   52 个工具   ← 本包，通道归它管
+sw-forge-feature    圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 孔 / 螺纹    22 个工具
 sw-forge-surface    曲面                        6 个工具
 sw-forge-mesh       网格与逆向                   3 个工具（+1 封存）
 sw-forge-param      参数 / 配置 / 方程式          5 个工具
@@ -21,7 +21,7 @@ sw-forge-param      参数 / 配置 / 方程式          5 个工具
 
 ---
 
-## 二十六个工具
+## 核心工具（节选，完整 52 个见仓库 TOOLS.md）
 
 | 工具 | 用途 |
 | --- | --- |
@@ -119,7 +119,7 @@ agent 循环里反复调 `new`，SolidWorks 里会堆出一排"零件 1、零件
 桥上的每一个 op 都自动落一行 JSONL，**录制钉在派发点上，不挂在某个工具上**——agent 忘了开录也照样有账。
 
 ```
-D:\DSH-MODELING\work\logs\run-20261208-162023-32436.jsonl     # env SW_FORGE_LOG_DIR 可改
+$SW_FORGE_WORK\logs\run-20261208-162023-32436.jsonl     # SW_FORGE_LOG_DIR / 配置文件 logs 可改
 ```
 
 - 一行一个 JSON：`t / run / seq / kind(session|op|step|mark) / op / args / ok / ms / code / msg / doc / mem / res`
@@ -167,8 +167,8 @@ sw_forge_build({
 sw_forge_mass_properties()
 
 // 5. 落盘、导出、看一眼
-sw_forge_save({ "path": "D:\\DSH-MODELING\\assets\\示例板.sldprt" })
-sw_forge_export({ "path": "D:\\DSH-MODELING\\assets\\示例板.stl" })
+sw_forge_save({ "path": "out\\示例板.sldprt" })
+sw_forge_export({ "path": "out\\示例板.stl" })
 sw_forge_view({})
 
 // 6. 收尾——不 close 就一直占内存，一个零件约 1.6 GB
@@ -278,13 +278,14 @@ pwsh -File .\scripts\dump-sw-api.ps1
 **本包必须先装**，另外四个功能包依赖它起通道。
 
 ```powershell
-cd E:\DevTools\dsh\profiles\desktop
-npm install D:\DSH-MODELING\repo\sw-forge\packages\core
+# 在宿主工程目录里（<本仓库路径> 换成本机克隆路径）
+npm install <本仓库路径>\sw-forge\packages\core
 ```
 
 要曲面/网格/参数时再依次加装 `packages\surface`、`packages\mesh`、`packages\param`。
+也可以先跑一次 `pwsh -NoProfile -File scripts\install.ps1` 写好配置/启动器（见根 README）。
 
-装完重启 DSH。改 `lib/` 或 `index.js` 要重启 DSH；改 `py/` 只需重启 Python 端。
+装完重启宿主。改 `lib/` 或 `index.js` 要重启宿主；改 `py/` 走 `sw reload` 即可。
 
 ---
 
@@ -305,6 +306,5 @@ status/census 文档面板 + 内存口径）。起因见 `CHANGELOG.md` 抬头�
 生成，装配层级与 94 特征可读。生命周期闭环也走通了七步（见 `CHANGELOG.md` 的验证小节），
 含"关闭后内存 3102 → 2867 MB"的实测回收。
 
-**已装进 profile 并在跑**（`E:\DevTools\dsh\profiles\desktop`，`file:` 依赖指向本仓库）。
-注意：改 `lib/` 或 `index.js` 要重启 DSH 才生效，改 `py/` 只需重启 Python 端。
+在宿主里装好后：改 `lib/` 或 `index.js` 要重启宿主才生效，改 `py/` 只需 `sw reload` 重启 Python 端。
 

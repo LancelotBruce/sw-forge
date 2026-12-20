@@ -6354,7 +6354,22 @@ def shell(doc, faces, thickness_mm, outward=False) -> dict[str, Any]:
 #     实际图形中心约 y=0.096）。布局经验值见 DRAWING_LAYOUT，改的时候看截图调。
 #   · 模型必须先落盘：CreateDrawViewFromModelView3 吃的是文件路径，没存盘的件出不了图。
 
-DRAWING_TEMPLATE_DIR = r"C:\ProgramData\SOLIDWORKS\SOLIDWORKS 2024\templates"
+def drawing_template_dir() -> str:
+    """工程图模板目录（不写死版本/路径）：SW_FORGE_DRAWING_TEMPLATE_DIR > ProgramData 下各版本 templates。"""
+    env = os.environ.get("SW_FORGE_DRAWING_TEMPLATE_DIR", "").strip()
+    if env:
+        return os.path.expanduser(os.path.expandvars(env))
+    root = os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData", "SOLIDWORKS")
+    cands = []
+    if os.path.isdir(root):
+        for ent in sorted(os.listdir(root), reverse=True):
+            t = os.path.join(root, ent, "templates")
+            if os.path.isdir(t):
+                cands.append(t)
+    for t in cands:
+        if os.path.isfile(os.path.join(t, "gb_a4.drwdot")):
+            return t
+    return cands[0] if cands else os.path.join(root, "SOLIDWORKS 2024", "templates")
 
 # 纸张关键字 → (模板文件名, 图幅 mm)
 DRAWING_TEMPLATES: dict[str, tuple[str, tuple[float, float]]] = {
@@ -6404,7 +6419,7 @@ def drawing_template_path(paper: str = "a4") -> tuple[str, tuple[float, float]]:
     key = str(paper or "a4").strip().lower()
     if key in DRAWING_TEMPLATES:
         name, size = DRAWING_TEMPLATES[key]
-        return os.path.join(DRAWING_TEMPLATE_DIR, name), size
+        return os.path.join(drawing_template_dir(), name), size
     if os.path.isfile(paper):
         return paper, (297.0, 210.0)
     raise SwError(

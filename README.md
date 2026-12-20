@@ -34,7 +34,7 @@
 - **按域拆包**：core / feature / surface / mesh / param 五个包各管一域，接口簇不同（`IFeatureManager.Feature*` / `I*FeatureData` 两步式 / `IMeshBody` / `IDimension`），按需装。
 - **文档生命周期管理**：`close` 先保存再关闭，自动回收内存；归属簿只关本桥动过的文档。
 - **可观测**：操作流水账、录制回放、桥健康检查与看门狗（只告警不杀进程）。
-- **三种接法**：HTTP 桥（`127.0.0.1:47901` 起自动让端口）、MCP（`python forge_mcp.py` stdio 或 `--http`）、命令行 `sw.cmd <op> '<json>'`。
+- **三种接法**：HTTP 桥（`127.0.0.1:47901` 起自动让端口）、MCP（`python forge_mcp.py` stdio 或 `--http`）、命令行 `sw <op> '<json>'`；目录全走配置/环境变量，换机只跑一次安装器。
 - **纯 Python + Node，无重量级依赖**：桥零第三方依赖；COM 侧只用 `pywin32`；纯图像 op 只用 Pillow。
 
 ## 前置条件
@@ -47,20 +47,66 @@
    ```
 3. **Node.js**（仅在宿主里装 JS 工具包时需要；纯命令行 / HTTP / MCP 调用不需要）。
 
+## 安装与通用化设置（换机不改代码）
+
+代码和文档里不写死盘符：所有目录都从两个根变量推出来。
+
+| 变量 | 含义 | 默认值 |
+| --- | --- | --- |
+| `SW_FORGE_HOME` | 代码根（仓库的 `sw-forge/` 目录） | 按脚本 / 模块自身位置反推 |
+| `SW_FORGE_WORK` | 数据根：`out` `shots` `logs` `tests` `reclaim` 都在它下面 | Windows `%LOCALAPPDATA%\sw-forge`；其他平台 `~/.local/share/sw-forge` |
+
+一次装好（写配置 + 生成启动器 + 同步技能 + 起桥自检）：
+
+```powershell
+pwsh -NoProfile -File sw-forge\scripts\install.ps1
+# 常用参数：
+#   -WorkDir <数据目录>   -Python <python.exe>   -SwExe <SLDWORKS.exe>   -Port <端口>
+#   -SetEnv（写用户环境变量并把 bin 加进 PATH）  -NoSkill  -NoStart  -DryRun（只打印计划）
+```
+
+安装器会：
+
+- 写配置文件 `%APPDATA%\sw-forge\config.json`（`SW_FORGE_CONFIG` 可改路径）；
+- 生成 `%SW_FORGE_WORK%\bin\sw.cmd`（命令行入口）和 `sw-forge-mcp.cmd`（MCP 入口，客户端直接填它）；
+- 校验 `pywin32`、可选同步 SKILL.md、启动桥并做 `/health` 自检。
+
+配置文件键（除路径外都可省，缺省走自动探测）：
+
+```json
+{
+  "home": "<sw-forge 仓库目录>",
+  "work": "<数据目录>",
+  "python": "<python.exe>",
+  "sw_exe": "<SLDWORKS.exe，可省；省了走注册表/常见目录探测>",
+  "bridge_port": 47901,
+  "out": "...", "shots": "...", "logs": "...", "tests": "...", "reclaim": "..."
+}
+```
+
+优先级：**单项环境变量 > config.json > `SW_FORGE_WORK` 派生 > 平台默认**。
+常用单项变量：`SW_FORGE_OUT_DIR` `SW_FORGE_SHOTS_DIR` `SW_FORGE_LOG_DIR` `SW_FORGE_TEST_DIR` `SW_FORGE_RECLAIM_DIR` `SW_FORGE_PYTHON` `SW_EXE` `SW_BRIDGE_PORT`；SolidWorks 模板目录可用 `SW_FORGE_BOM_TEMPLATE_DIR` / `SW_FORGE_DRAWING_TEMPLATE_DIR` 覆盖。
+
 ## 快速开始
 
 ```powershell
-# 1) 起桥并自检（先在桌面手动打开 SolidWorks）
-sw-forge\tools\sw-forge-bridge\sw.cmd up
-sw-forge\tools\sw-forge-bridge\sw.cmd health     # 核对 paths，child=down 正常，按需拉起
-sw-forge\tools\sw-forge-bridge\sw.cmd status '{}' # data.sw 应为「运行中」
+# 1) 安装（写配置 + 生成 sw / sw-forge-mcp 启动器）
+pwsh -NoProfile -File sw-forge\scripts\install.ps1
+# 若没加 -SetEnv，命令行用 $env:SW_FORGE_WORK\bin\sw.cmd（默认 %LOCALAPPDATA%\sw-forge\bin\sw.cmd）
 
-# 2) 直接干一次活（命令行）
-sw-forge\tools\sw-forge-bridge\sw.cmd new '{"type":"part"}'
-sw-forge\tools\sw-forge-bridge\sw.cmd build '{"steps":[{"op":"sketch","on":"top","entities":[{"type":"rectangle","corner":[0,0,0],"opposite":[60,0,40]}]},{"op":"extrude","sketch":"草图1","depth":8}]}'
-sw-forge\tools\sw-forge-bridge\sw.cmd inspect '{}'  # 体积应为 19,200 mm³
-sw-forge\tools\sw-forge-bridge\sw.cmd close '{}'
+# 2) 起桥并自检（先在桌面手动打开 SolidWorks）
+sw up
+sw health     # 核对 paths；child=down 正常，按需拉起
+sw status '{}' # data.sw 应为「运行中」
+
+# 3) 直接干一次活（命令行）
+sw new '{"type":"part"}'
+sw build '{"steps":[{"op":"sketch","on":"top","entities":[{"type":"rectangle","corner":[0,0,0],"opposite":[60,0,40]}]},{"op":"extrude","sketch":"草图1","depth":8}]}'
+sw inspect '{}'  # 体积应为 19,200 mm³
+sw close '{}'
 ```
+
+也可以不装启动器，直接用仓库里的 `sw-forge\tools\sw-forge-bridge\sw.cmd`（同样认配置与环境变量）。
 
 接到 AI 助手 / Agent 宿主有两种方式：
 
@@ -69,12 +115,12 @@ sw-forge\tools\sw-forge-bridge\sw.cmd close '{}'
   npm install <本仓库路径>\sw-forge\packages\core
   npm install <本仓库路径>\sw-forge\packages\feature   # surface / mesh / param 同理
   ```
-- **MCP**：`python sw-forge\packages\core\py\forge_mcp.py`（stdio，首选）或 `python forge_mcp.py --http 47910 --token XXX`。
+- **MCP**：`<python> sw-forge\packages\core\py\forge_mcp.py`（stdio，首选）或 `python forge_mcp.py --http 47910 --token XXX`；装了启动器可直接填 `sw-forge-mcp.cmd`。
 
 改 `py/` 后重载桥，不用重启宿主：
 
 ```powershell
-sw-forge\tools\sw-forge-bridge\sw.cmd reload
+sw reload
 ```
 
 桥、环境变量、HTTP 接口与排障见 [`sw-forge/tools/sw-forge-bridge/README.md`](sw-forge/tools/sw-forge-bridge/README.md)；给 AI 助手看的技能说明见 [`sw-forge/docs/skills/sw-forge/SKILL.md`](sw-forge/docs/skills/sw-forge/SKILL.md)。
@@ -114,8 +160,8 @@ sw_forge_close({})                         // 先存再关；不关就一直占�
 ```
 sw-forge/                   工具包根
 ├─ docs/                      SW2024 API 地基（api-index.json / SW2024-API-MAP.md）、CONVENTIONS.md、skills/sw-forge/SKILL.md
-├─ scripts/                   count-tools / diff-installed / check-syntax / install-skill / dump-sw-api
-├─ tools/sw-forge-bridge/     Python 桥与启停脚本（swd.py / sw.ps1）
+├─ scripts/                   count-tools / diff-installed / check-syntax / install-skill / install / dump-sw-api
+├─ tools/sw-forge-bridge/     Python 桥与启停脚本（swd.py / sw.ps1）；路径解析在 packages/core/py/paths.py
 ├─ packages/
 │  ├─ core/                   sw-forge           52 工具（通道归它）
 │  ├─ feature/                sw-forge-feature   22 工具

@@ -130,7 +130,7 @@ export function makeDocumentTools({ call }) {
           },
           outDir: {
             type: 'string',
-            description: '自动落盘目录，默认 work\\out；可用环境变量 SW_FORGE_OUT_DIR 覆盖。',
+            description: '自动落盘目录，默认 $SW_FORGE_WORK\\out；可用 SW_FORGE_OUT_DIR 或配置文件覆盖。',
           },
           force: {
             type: 'boolean',

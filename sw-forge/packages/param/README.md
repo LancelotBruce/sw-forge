@@ -1,6 +1,6 @@
 # sw-forge-param
 
-SolidWorks 参数与配置，给 DeepSeek Harness 用。系列里的第四包。
+SolidWorks 参数与配置工具包（Node 工具 + Python 桥 op）。系列里的第四包。
 
 五个工具，改的是**已经存在的模型**：同一张图改尺寸出系列件、切配置对比方案、交付前自查。
 
@@ -19,9 +19,9 @@ SolidWorks 参数与配置，给 DeepSeek Harness 用。系列里的第四包。
 必须先装并启用 `sw-forge`（核心包）。
 
 ```powershell
-cd E:\DevTools\dsh\profiles\desktop
-npm install D:\DSH-MODELING\repo\sw-forge\packages\core
-npm install D:\DSH-MODELING\repo\sw-forge\packages\param
+# 在宿主工程目录里（<本仓库路径> 换成本机克隆路径）
+npm install <本仓库路径>\sw-forge\packages\core
+npm install <本仓库路径>\sw-forge\packages\param
 ```
 
 ---

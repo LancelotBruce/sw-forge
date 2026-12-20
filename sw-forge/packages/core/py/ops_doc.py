@@ -24,6 +24,7 @@ import os
 import platform
 import time
 
+import paths
 import sw_com
 import shot
 from sw_forge_runtime import (
@@ -190,22 +191,18 @@ def open(args):
 
 
 def _out_dir(args):
-    """自动落盘的目录：参数 > 环境变量 > 工作区 out/。"""
+    """自动落盘的目录：参数 outDir > 环境变量 SW_FORGE_OUT_DIR > 配置 > $SW_FORGE_WORK/out。"""
     raw = str(sw_com.arg(args, "outDir") or "").strip()
     if not raw:
-        raw = os.environ.get("SW_FORGE_OUT_DIR", "").strip()
-    if not raw:
-        raw = r"D:\DSH-MODELING\work\out"
+        raw = paths.out_dir()
     return _abs_path(raw)
 
 
 def _tests_dir(args):
-    """测试件目录：参数 dir > 环境变量 > 工作区 work/tests。"""
+    """测试件目录：参数 dir > 环境变量 SW_FORGE_TEST_DIR > 配置 > $SW_FORGE_WORK/tests。"""
     raw = str(sw_com.arg(args, "dir") or "").strip()
     if not raw:
-        raw = os.environ.get("SW_FORGE_TEST_DIR", "").strip()
-    if not raw:
-        raw = r"D:\DSH-MODELING\work\tests"
+        raw = paths.tests_dir()
     return _abs_path(raw)
 
 
@@ -389,7 +386,7 @@ def close(args):
       untitled true 只关没落盘的（path 为空）——保守姿势。
       save     默认 true：有改动先保存。false 则不存直接关（等于丢弃改动）。
       saveAs   未命名文档的落盘路径。不传则自动存到 outDir。
-      outDir   自动落盘目录，默认 $SW_FORGE_OUT_DIR 或 D:\\DSH-MODELING\\work\\out。
+      outDir   自动落盘目录，默认 $SW_FORGE_OUT_DIR 或 $SW_FORGE_WORK/out（可用环境变量/配置文件改）。
       force    关不是本桥建的文档时必须显式传 true。
 
     2026-12-16 硬化的两条（都是实撞出来的）：

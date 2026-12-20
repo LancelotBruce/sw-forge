@@ -1,6 +1,6 @@
 # SolidWorks 2024 API 全貌
 
-导出时间：2026-12-06 08:23　来源：`D:\solidworks2024\SOLIDWORKS\api\redist`
+导出时间：2026-12-06 08:23　来源：`SolidWorks api\redist`（本机安装目录）
 
 接口 **1012** 个，方法 **16319** 个。全量签名在 `api-index.json`，本文只列建模用得上的。
 

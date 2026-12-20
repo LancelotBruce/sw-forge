@@ -36,16 +36,30 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-# 桥在哪 = 脚本自己所在目录。第三方机器上没有 D:\DSH-MODELING，只有这条能立住。
+# 桥在哪 = 脚本自己所在目录。别处克隆/解压到哪都能用，不依赖固定盘符。
 $Root = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $Daemon = Join-Path $Root 'swd.py'
 $PortFile = Join-Path $Root '.bridge-port'
 $BoundPort = $null
-# 端口：显式 SW_BRIDGE_PORT 只认它（与 swd.py 同一口径）；否则 47901 起占用了往后让 9 个
+# 可选配置文件：%APPDATA%\sw-forge\config.json（或 SW_FORGE_CONFIG）——python / bridge_port
+function Read-ForgeConfig {
+  try {
+    $cfgPath = if ($env:SW_FORGE_CONFIG) { $env:SW_FORGE_CONFIG }
+               elseif ($env:APPDATA) { Join-Path $env:APPDATA 'sw-forge\config.json' }
+               else { Join-Path $HOME '.config/sw-forge/config.json' }
+    if (Test-Path -LiteralPath $cfgPath) {
+      return (Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json)
+    }
+  } catch { }
+  return $null
+}
+$ForgeConfig = Read-ForgeConfig
+# 端口：显式 SW_BRIDGE_PORT 只认它（与 swd.py 同一口径）；其次配置 bridge_port；否则 47901 起占用了往后让 9 个
 if ($env:SW_BRIDGE_PORT -match '^\d+$') {
   $Port = [int]$env:SW_BRIDGE_PORT
   $PortCandidates = @($Port)
 } else {
+  if ($ForgeConfig -and $ForgeConfig.bridge_port -match '^\d+$') { $Port = [int]$ForgeConfig.bridge_port }
   $PortCandidates = @($Port) + @($Port..($Port + 9))
 }
 
@@ -115,6 +129,12 @@ function Resolve-Python {
       throw "SW_FORGE_PYTHON 指向的文件不存在：$($env:SW_FORGE_PYTHON)"
     }
     return @{ Exe = $env:SW_FORGE_PYTHON; Pre = @(); Label = 'SW_FORGE_PYTHON' }
+  }
+  if ($ForgeConfig -and $ForgeConfig.python) {
+    $cfgPy = [string]$ForgeConfig.python
+    if ($cfgPy -and (Test-Path -LiteralPath $cfgPy)) {
+      return @{ Exe = $cfgPy; Pre = @(); Label = 'config.python' }
+    }
   }
   $tries = @(
     @{ Exe = 'py';      Pre = @('-3'); Label = 'py -3' },

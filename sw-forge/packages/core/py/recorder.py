@@ -26,7 +26,7 @@
   res   回读摘要（体积/包围盒/新特征/落盘路径…）
   note  mark 行的说明
 
-文件落哪：`$SW_FORGE_LOG_DIR`，默认 `D:\\DSH-MODELING\\work\\logs`。
+文件落哪：`$SW_FORGE_LOG_DIR`，默认 `$SW_FORGE_WORK\\logs`（未设数据根时 %LOCALAPPDATA%\\sw-forge\\logs）。
 写盘策略：append + flush，每行一次；任何异常都吞掉——录制不该影响正事。
 """
 
@@ -36,6 +36,8 @@ import re
 import sys
 import threading
 import time
+
+import paths
 
 # 录制写入锁：MCP 的 HTTP 模式是 ThreadingHTTPServer，并发请求可能同时走到 record_op；
 # 同一进程里的 seq 递增、换分片、写行必须串行（一行一个 JSON 才不会被插花）。
@@ -72,8 +74,7 @@ def enabled() -> bool:
 
 
 def log_dir() -> str:
-    raw = str(os.environ.get("SW_FORGE_LOG_DIR", "")).strip()
-    return os.path.abspath(os.path.expanduser(raw or r"D:\DSH-MODELING\work\logs"))
+    return paths.logs_dir()
 
 
 def _open_run():

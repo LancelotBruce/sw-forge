@@ -36,9 +36,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-# 必须在 import sw_com 之前设：那边读的是模块级常量。
-# 这个安装路径不是标准位置（不在 Program Files），猜不出来就写死。
-os.environ.setdefault("SW_EXE", r"D:\solidworks2024\SOLIDWORKS\SLDWORKS.exe")
+import paths  # noqa: E402
+
+# SW_EXE 优先级：环境变量 > 配置文件 sw_exe > 留空交给 sw_com 走注册表/常见路径探测。
+# 旧版在这里写死过某个安装路径，对外分发会把别机器的探测链整个盖掉。
+_sw_exe_override = paths.sw_exe()
+if _sw_exe_override:
+    os.environ.setdefault("SW_EXE", _sw_exe_override)
 
 import sw_com  # noqa: E402
 import recorder  # noqa: E402
@@ -297,7 +301,7 @@ def _auto_save_untitled(doc):
     """把未命名的文档自动落盘到回收目录。返回 {ok, path, error}。
 
     守卫回收前必须走这一步：回收是为了腾名额，不是为了丢模型。
-    目录取 $SW_FORGE_RECLAIM_DIR，默认 D:\\DSH-MODELING\\work\\out。
+    目录取 $SW_FORGE_RECLAIM_DIR，默认 $SW_FORGE_WORK\\out。
     文件名用标题 + 时间戳，避开已有文件（绝不覆盖）。
     """
     out = {"ok": False, "path": "", "error": ""}
@@ -307,7 +311,7 @@ def _auto_save_untitled(doc):
         title = "未命名"
     bad = '<>:"/\\|?*'
     stem = "".join("_" if c in bad else c for c in title).strip(" .") or "未命名"
-    folder = _abs_path(os.environ.get("SW_FORGE_RECLAIM_DIR") or r"D:\DSH-MODELING\work\out")
+    folder = _abs_path(paths.reclaim_dir())
     try:
         os.makedirs(folder, exist_ok=True)
     except OSError as exc:

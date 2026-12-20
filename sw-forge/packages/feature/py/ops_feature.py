@@ -1155,7 +1155,7 @@ def feat_hole(args):
 
 HELIX_HEIGHT_TYPES = {
     # SolidWorks.Interop.swconst.swHelixDefinedBy_e
-    # （2026-12-12 用 D:\solidworks2024\SOLIDWORKS\SolidWorks.Interop.swconst.dll
+    # （2026-12-12 用安装目录下的 SolidWorks.Interop.swconst.dll
     #   反射核对，旧表把 0 和 2 写反了，见 CHANGELOG [0.1.5] 续 · 2026-12-12）
     0: "pitch_rev",      # 螺距 + 圈数（高度由二者算出）
     1: "height_rev",     # 高度 + 圈数（螺距由二者算出）

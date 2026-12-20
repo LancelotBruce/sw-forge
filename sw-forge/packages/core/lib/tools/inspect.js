@@ -5,8 +5,10 @@
  * 少任何一个都可能出现「体积一样但形状不一样」的假成功。
  */
 
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, join } from 'node:path'
 import { defineTool } from '../registry.js'
 import { textOnly, withImage, failure, verifyBlock } from './common.js'
 
@@ -117,8 +119,7 @@ export function makeDeliverTools({ call, ctx, getAttachments }) {
       timeoutMs: 120_000,
       async execute(args, exec) {
         try {
-          const target =
-            args.path || process.env.SW_FORGE_SHOTS_DIR || defaultShotPath()
+          const target = args.path || defaultShotPath()
           const d = await call('view', { ...args, path: target }, exec)
 
           const lines = [`看图：${d.path}（${d.width}×${d.height}，${fmtBytes(d.bytes)}）`]
@@ -200,9 +201,43 @@ function vec(value) {
   return `[${value.map((v) => (Number(v) || 0).toFixed(2)).join(', ')}]`
 }
 
+function readForgeConfig() {
+  try {
+    const explicit = (process.env.SW_FORGE_CONFIG || '').trim()
+    let file = explicit
+    if (!file) {
+      const base =
+        process.platform === 'win32'
+          ? process.env.APPDATA || join(homedir(), 'AppData', 'Roaming')
+          : process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
+      file = join(base, 'sw-forge', 'config.json')
+    }
+    const data = JSON.parse(readFileSync(file, 'utf8'))
+    return data && typeof data === 'object' ? data : {}
+  } catch {
+    return {}
+  }
+}
+
+/** 截图目录：SW_FORGE_SHOTS_DIR > 配置 shots > $SW_FORGE_WORK/shots > 平台默认。 */
+function defaultShotsDir() {
+  const env = (process.env.SW_FORGE_SHOTS_DIR || '').trim()
+  if (env) return env
+  const cfg = readForgeConfig()
+  if (cfg.shots) return String(cfg.shots)
+  let work = (process.env.SW_FORGE_WORK || '').trim() || (cfg.work ? String(cfg.work) : '')
+  if (!work) {
+    work =
+      process.platform === 'win32'
+        ? join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'sw-forge')
+        : join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'sw-forge')
+  }
+  return join(work, 'shots')
+}
+
 function defaultShotPath() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-  return `D:\\DSH-MODELING\\work\\shots\\look-${stamp}.png`
+  return join(defaultShotsDir(), `look-${stamp}.png`)
 }
 
 function fmtBytes(n) {

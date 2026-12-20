@@ -8,13 +8,35 @@
 # 说明：只读反射，不连 SolidWorks，不需要 SW 在运行。
 
 param(
-  [string]$RedistDir = 'D:\solidworks2024\SOLIDWORKS\api\redist',
-  [string]$OutDir    = 'D:\DSH-MODELING\repo\sw-forge\docs'
+  [string]$RedistDir = '',
+  [string]$OutDir    = (Join-Path $PSScriptRoot '..\docs')
 )
 
 $ErrorActionPreference = 'Stop'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
+# SolidWorks 安装目录不猜死：SW_REDIST_DIR > SW_EXE 同级的 api\redist > 各盘符常见位置
+if (-not $RedistDir) {
+  if ($env:SW_REDIST_DIR) {
+    $RedistDir = $env:SW_REDIST_DIR
+  } elseif ($env:SW_EXE) {
+    $RedistDir = Join-Path (Split-Path -Path $env:SW_EXE -Parent) 'api\redist'
+  } else {
+    $probe = @()
+    $probe += 'C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\api\redist'
+    foreach ($d in [System.IO.DriveInfo]::GetDrives()) {
+      if ($d.DriveType -eq 'Fixed') {
+        $probe += (Join-Path $d.Name 'solidworks2024\SOLIDWORKS\api\redist')
+        $probe += (Join-Path $d.Name 'SOLIDWORKS Corp\SOLIDWORKS\api\redist')
+        $probe += (Join-Path $d.Name 'Program Files\SOLIDWORKS Corp\SOLIDWORKS\api\redist')
+      }
+    }
+    $RedistDir = $probe | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'SolidWorks.Interop.sldworks.dll') } | Select-Object -First 1
+    if (-not $RedistDir) {
+      throw '找不到 SolidWorks Interop 程序集：用 -RedistDir 指定，或设 SW_REDIST_DIR / SW_EXE'
+    }
+  }
+}
 if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Path $OutDir -Force | Out-Null }
 
 Write-Host "加载 interop 程序集..."
@@ -85,7 +107,7 @@ function W($s) { [void]$sb.AppendLine($s) }
 
 W '# SolidWorks 2024 API 全貌'
 W ''
-W ('导出时间：' + (Get-Date -Format 'yyyy-MM-dd HH:mm') + '　来源：`D:\solidworks2024\SOLIDWORKS\api\redist`')
+W ('导出时间：' + (Get-Date -Format 'yyyy-MM-dd HH:mm') + '　来源：`SolidWorks api\redist`（本机安装目录）')
 W ''
 W ('接口 **{0}** 个，方法 **{1}** 个。全量签名在 `api-index.json`，本文只列建模用得上的。' -f $ifaces.Count, (($index | Measure-Object count -Sum).Sum))
 W ''

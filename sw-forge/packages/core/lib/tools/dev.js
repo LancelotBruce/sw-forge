@@ -18,7 +18,7 @@ export function makeDevTools({ call }) {
     defineTool({
       name: 'sw_forge_dev_new',
       description:
-        '开发/调试用：在 work\\tests 建一个命名测试件 测试_<name>_<NN>.SLDPRT。受「试验预算闸」约束：purpose 必填；每窗口默认最多新建 4 件（SW_FORGE_TEST_BUDGET），同时开着 ≥4 个或目录遗留 ≥12 个文件会被拒；确实必须新建才传 force:true + why。用完 dev_close {doc, delete:true} 连文件一起清。',
+        '开发/调试用：在 $SW_FORGE_WORK\\tests 建一个命名测试件 测试_<name>_<NN>.SLDPRT。受「试验预算闸」约束：purpose 必填；每窗口默认最多新建 4 件（SW_FORGE_TEST_BUDGET），同时开着 ≥4 个或目录遗留 ≥12 个文件会被拒；确实必须新建才传 force:true + why。用完 dev_close {doc, delete:true} 连文件一起清。',
       parameters: {
         type: 'object',
         properties: {
@@ -94,7 +94,7 @@ export function makeDevTools({ call }) {
         properties: {
           doc: { type: 'string', description: '要关的测试件标题或路径。省略等于 all。' },
           all: { type: 'boolean', description: '清空草稿账本里全部草稿，默认 false（但省略 doc 时自动按 true 处理）。' },
-          delete: { type: 'boolean', description: '关掉后连 work\\tests 里的文件一起删（只删测试目录）' },
+          delete: { type: 'boolean', description: '关掉后连 $SW_FORGE_WORK\\tests 里的文件一起删（只删测试目录）' },
           stale: { type: 'boolean', description: '不配 doc：一次删掉 tests 目录里当前没开着的全部 测试_*.SLDPRT' },
         },
         additionalProperties: false,

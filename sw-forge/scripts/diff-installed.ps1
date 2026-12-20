@@ -7,7 +7,7 @@
 # 用法：
 #   .\diff-installed.ps1                  # 自动找 node_modules，打表；有差异退出码 1
 #   .\diff-installed.ps1 -Apply           # 把仓库版本的差异文件复制到已安装目录（只增改，不删）
-#   .\diff-installed.ps1 -InstallRoot 'E:\DevTools\dsh\profiles\desktop\node_modules'
+#   .\diff-installed.ps1 -InstallRoot '<宿主目录>\node_modules'
 #
 # 环境变量：SW_FORGE_INSTALL_ROOT 指到 node_modules 目录；DSH_HOME 指到 dsh 安装根。
 
