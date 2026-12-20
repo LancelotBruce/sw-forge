@@ -976,7 +976,23 @@ def focus_doc(sw, name: str = ""):
                 f"ACTIVATE_FAILED：未能将活动文档切换到 {title!r}"
                 f"（当前活动文档是 {got!r}，可能有模态弹窗或文档被锁定）"
             )
-    raise SwError(f"DOC_NOT_OPEN：没有打开名为 {name!r} 的文档")
+    # R6：只说"没有打开名为 X 的文档"，调用方只能靠猜下一个 doc 该传什么。
+    # 把当前打开的都列出来（最多 6 个），一次就能改对。
+    titles = []
+    try:
+        for doc in open_documents(sw):
+            t = doc_title(doc) or "（未命名）"
+            if t not in titles:
+                titles.append(t)
+    except Exception:  # noqa: BLE001
+        pass
+    if titles:
+        extra = "；当前打开 %d 个：%s" % (len(titles), "、".join(titles[:6]))
+        if len(titles) > 6:
+            extra += " …"
+    else:
+        extra = "；当前没有打开任何文档"
+    raise SwError(f"DOC_NOT_OPEN：没有打开名为 {name!r} 的文档{extra}")
 
 
 def is_read_only(doc) -> bool:

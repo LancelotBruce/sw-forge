@@ -247,6 +247,25 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
 
   `TIMEOUT` 回包重写了，现在带 `budget_s` / `budget_source`（table/args/explicit/default/table_off）/ `elapsed_s` / `progress_age_sec` / 该 op 的实测 `p95, max`，并给一条二选一的 hint：最后 30 秒内还有输出→"像在干活，带 `budget_s=N` 重发"；早就静默→"先 `/log?n=50` 再决定"。新增 `GET /budgets`（整表）与 `GET /budgets?op=x`（单查），`/health` 的 `op` 段加了 `budgetSec`/`budgetSource`。
   实机验收：`build` 8 步 + `budget_s=5` → 5.0 s 回 `TIMEOUT`（`budget_source:"args"`、`progress_age_sec:1.2`）；杀进程后下一次 `status` 2 s 内自动重连，**SW 里文档与实体仍在**；6 链 golden 复跑 PASS（5091/4728/3220/2895/4315/1964 ms，无一步触顶）。**注意：改的是 daemon，`/reload` 不生效，必须 `sw.ps1 -Down` + `-Up` 重启桥。**
+- **交付回执 K4 + 调用侧错误提示 R6 已落地（2026-12-20）**：改 `packages/core/py/ops_doc.py`（`save`/`export` 回包 + 两个前置闸）与 `sw_com.focus_doc`。
+  | 改动 | 内容 |
+  |---|---|
+  | `save`/`export` 回包加 `receipt` | `{local_copy, size, mtime, sha256}`；`hash=false` 可跳过，超 `SHA256_MAX_MB=512` 自动跳过并标 `sha256_skipped:true`；原地保存另带 `ms` |
+  | 锁预检（R6） | 另存/导出到已存在目标前用写方式试开一次，被别的进程独占直接回 `FILE_LOCKED`；目标就是本文档自己的路径时跳过（SW 自己持句柄属正常） |
+  | `DOC_NOT_OPEN` 带清单（R6） | 回包附「当前打开 N 个：…」，最多列 6 个，不用再猜 doc 该传什么 |
+
+  实机验收（SW2024 SP0.1，`测试_receipt_01` 80×80×10）：
+  | 用例 | 结果 |
+  |---|---|
+  | `export` STEP | `size 15762`、`sha256 4fc22b1b…`，与 PowerShell `Get-FileHash` **完全一致** |
+  | `export` STL | `size 684`、`sha256 55254fea…`，与 `Get-FileHash` 一致 |
+  | `export hash=false` | `sha256:null` + `sha256_skipped:true` |
+  | `save` 原地（21 特征） | `bytes 82043`、`ms 580`、`receipt.sha256 219a5ee0…`；**关件后** `Get-FileHash` 复核一致 |
+  | 独占锁住 .step 再 export `overwrite:true` | **`FILE_LOCKED` 292 ms 返回**（以前要等 404 s 长尾才 `SAVE_FAILED`） |
+  | 解锁后同路径 overwrite | 正常，`sha256 f842aa9f…` 更新 |
+  | `plane` 带不存在的 doc | `DOC_NOT_OPEN：没有打开名为 '没这个件' 的文档；当前打开 1 个：测试_receipt_01.SLDPRT` |
+
+  6 链 golden 复跑 PASS（4084/4448/2650/2480/3919/1855 ms）。踩坑记录：本模块有 `def open(args)`（打开文档的 op），**模块级定义把内置 `open` 遮住了**，helper 里必须用 `io.open`，否则 `TypeError: open() takes 1 positional argument`。
 - **工程图 2D 标注 G29 PASS**（2026-12-13，单跑 45 s）：拾取 6 边（36 边全解析 1.8 s）、H60/V40/R10 三条驱动尺寸、错 `expect_mm` 回滚到 0 条、`move` 落点跟随、`finalList.count==3`、PDF 61.5 KB。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸

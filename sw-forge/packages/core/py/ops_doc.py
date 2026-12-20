@@ -20,6 +20,8 @@
 所以新增一个包只需要往自己的 py/ 里丢一个 ops_<域>.py，不用改主循环。
 """
 
+import hashlib
+import io
 import os
 import platform
 import time
@@ -34,6 +36,71 @@ from sw_forge_runtime import (
 import sw_forge_runtime
 
 OPS = {}
+
+# ---------------------------------------------------------------- 交付回执（K4）
+# 导出/保存只回一个路径的时候，调用方没法证明"我手上这份文件就是这次写出来的
+# 那一份"——12-16 实测 save 有 404 s 长尾 + 一次 SAVE_FAILED，事后只能靠体积
+# 猜。这里补 sha256 + size，交付可同源核验。
+#
+# 为什么带阈值：STL/装配体可能几百 MB，逐次全量哈希会把一次 0.7 s 的保存拖成
+# 好几秒。超过 SHA256_MAX_MB 就跳过并显式标记 sha256_skipped（宁可不给，也不
+# 让"回执"变成性能事故）；调用方要哈希可以带 hash=true 强制算。
+SHA256_MAX_MB = 512
+
+
+def _file_locked(path):
+    """目标文件被别的进程独占时为 True。
+
+    为什么要有（R6）：另存/导出到"曾经被 SW 打开过"的旧文件名时，句柄不会立刻
+    释放，SaveAs 只回「错误 None / 警告 None」，调用方要等到 404 s 长尾之后才看到
+    SAVE_FAILED。这里提前用写方式试开一次，把 6 分钟的空等变成 1 ms 的 FAILED。
+
+    注意用 io.open 不是 open：本模块自己有一个 `def open(args)`（打开文档那个 op），
+    模块级定义把内置 open 遮住了——这里踩过一次 TypeError（2026-12-20）。
+    """
+    if not os.path.exists(path):
+        return False
+    try:
+        with io.open(path, "r+b"):
+            return False
+    except OSError:
+        return True
+
+
+def _want_hash(args):
+    """args.hash：None=按大小自动决定；true/false=强制算/不算。"""
+    v = args.get("hash")
+    if v is None:
+        return None
+    return bool(v)
+
+
+def _receipt(path, want_hash=None):
+    """文件回执：{path, size, sha256, local_copy}。拿不到就少给字段，绝不抛错。"""
+    out = {"local_copy": path}
+    try:
+        st = os.stat(path)
+        out["size"] = st.st_size
+        out["mtime"] = int(st.st_mtime)
+    except OSError:
+        return out
+    if want_hash is None:
+        want_hash = st.st_size <= SHA256_MAX_MB * 1024 * 1024
+    if not want_hash:
+        out["sha256"] = None
+        out["sha256_skipped"] = True
+        return out
+    try:
+        h = hashlib.sha256()
+        with io.open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+        out["sha256"] = h.hexdigest()
+    except OSError as exc:
+        out["sha256"] = None
+        out["sha256_error"] = "%s: %s" % (type(exc).__name__, exc)
+    return out
+
 
 
 def op(cls=None):
@@ -627,6 +694,7 @@ def save(args):
             raise sw_com.SwError("SAVE_FAILED：SW 拒绝保存 %s（%s）" % (current, result["error"]))
         out = {"ok": True, "path": current, "bytes": os.path.getsize(current),
                "ms": result.get("ms")}
+        out["receipt"] = _receipt(current, _want_hash(args))
         if result.get("slow"):
             out["slow"] = True
             out["hint"] = result.get("hint")
@@ -636,6 +704,16 @@ def save(args):
     os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
     if os.path.exists(target) and not bool(args.get("overwrite", False)):
         raise sw_com.SwError("FILE_EXISTS：目标已存在 %s（要覆盖请传 overwrite=true）" % target)
+    # R6：覆盖一个"被别的进程占着"的旧文件，SaveAs 会静默失败并把调用方挂到长尾。
+    # 提前探一次锁；目标就是本文档自己的路径时跳过（SW 自己持有句柄属正常）。
+    if os.path.exists(target):
+        mine = os.path.normcase(os.path.abspath(sw_com.doc_path(doc) or "x"))
+        if os.path.normcase(target) != mine and _file_locked(target):
+            raise sw_com.SwError(
+                "FILE_LOCKED：目标 %s 正被别的进程占用（常见是 SW 打开过同名文件、"
+                "句柄没释放）。换一个文件名，或先关掉占用它的程序；"
+                "别用 overwrite 反复试——SaveAs 在这种状态下只回「错误 None」" % target
+            )
     result = _extension_save_as(doc, target)
     if not result["ok"]:
         hint = ""
@@ -648,7 +726,8 @@ def save(args):
             "SAVE_FAILED：另存失败 %s（错误 %s / 警告 %s）%s"
             % (target, result.get("errors"), result.get("warnings"), hint)
         )
-    return {"ok": True, "path": target, "bytes": result["bytes"]}
+    return {"ok": True, "path": target, "bytes": result["bytes"],
+            "receipt": _receipt(target, _want_hash(args))}
 
 
 @op
@@ -660,6 +739,14 @@ def export(args):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     if os.path.exists(path) and not bool(args.get("overwrite", False)):
         raise sw_com.SwError("FILE_EXISTS：目标已存在 %s（要覆盖请传 overwrite=true）" % path)
+    # R6：同 save 的锁预检。导出的目标通常是"上一轮导出的那份 STL"，最容易撞锁。
+    if os.path.exists(path):
+        mine = os.path.normcase(os.path.abspath(sw_com.doc_path(doc) or "x"))
+        if os.path.normcase(path) != mine and _file_locked(path):
+            raise sw_com.SwError(
+                "FILE_LOCKED：目标 %s 正被别的进程占用（常见是 SW/预览器打开过、句柄没释放）。"
+                "换文件名，或先关掉占用它的程序" % path
+            )
 
     result = _extension_save_as(doc, path)
     if not result["ok"]:
@@ -672,6 +759,7 @@ def export(args):
         "path": path,
         "bytes": result["bytes"],
         "format": os.path.splitext(path)[1].lower().lstrip("."),
+        "receipt": _receipt(path, _want_hash(args)),
     }
 
 
