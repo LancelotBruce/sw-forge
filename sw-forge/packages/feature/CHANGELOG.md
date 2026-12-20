@@ -2,6 +2,17 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-21（新增 `feat_suppress` / `feat_unsuppress`：特征/草图压缩与解除压缩）
+
+新增 `feat_suppress` / `feat_unsuppress` 两个 op（`packages/feature/py/ops_feature.py`，桥 op 96 → **98**；只走 Python 桥，MCP 经 `sw_feat op=suppress/unsuppress` 或 `sw_op`，不注册 JS 工具）。用于非破坏、可逆地隔离失败特征、切换简化模型配置或测试配置变体。
+
+- 参数：`doc`（必填，`feat_` 前缀走 doc_guard）、`names` 或 `name`（字符串或数组，去重、最多 50）、`scope`（默认 `current`，也支持 `all`、配置名字符串或配置名数组，兼容参数名 `configuration`）、`dry_run`。
+- 写入用 `Feature.SetSuppression2`：`state=0` 压缩 / `1` 解除；`cfgOpt=1` 仅活动配置、`2` 全部配置、`3` 指定配置（`ConfigNames` 必须传 `VARIANT(VT_ARRAY|VT_BSTR, [names])`，普通 list/tuple 或 `VT_VARIANT` 会返回 True 但静默无效）。写入后用 `IsSuppressed2(2, None)` 按 `GetConfigurationNames` 顺序逐配置回读；`IsSuppressed` 是 bool 属性（不能加括号调用）。
+- 系统节点保护：文件夹/原点不在 `tree_items`，改用 `list_features` 建索引识别；命中 `SolidBodyFolder` / `OriginProfileFeature` 等直接 `BAD_REQUEST`。
+- 回包：`ok` / `op`（suppress/unsuppress）/ `dryRun` / `scope` / `configurations` / `activeConfiguration` / `results`（requested/name/type/before/after/already/changed/ok/error）/ `changed` / `already` / `failed` / `missing` / `rolledBack` / `rollbackFailed` / `featureCountBefore|After` / `volumeBeforeMm3` / `volumeMm3` / `volumeDeltaMm3` / `solidCountBefore|solidCount` / `rebuildErrorsBefore|rebuildErrors` / `message`。任一目标实际修改失败时按配置恢复 `before` 并回 `rolledBack`。
+- 实机验收（SW2024 SP0.1，桥 `/op`，临时件 `零件124`，配置 `SuppCfg` / `默认`，体积 22000 mm³）：压缩 `凸台-拉伸3` → 体积 19200（Δ−2800），`inspect` 显示 `suppressedCount:1`；解除恢复 22000 / `suppressedCount:0`；`scope:"all"` 两配置同时压缩、`scope:"默认"` 仅解除单配置（活动配置仍压缩时体积不变）、`scope:["默认"]` 数组可用；`dry_run` 不改件；已处于目标状态记入 `already`；混合不存在名字时合法项处理并列出 `missing`；`实体` / `原点` 被 `BAD_REQUEST` 拒绝；不带 `doc` → `DOC_REQUIRED`。失败回滚路径仅完成代码实现，未在实机强制制造失败验证。
+- 文档/契约：`README.md` / `TOOLS.md` / `docs/skills/sw-forge/SKILL.md` 与 `contract.json` 同步为 88 工具 / 98 op / 只有 op 10；`inspect features:true` 增加 `suppressed` 与顶层 `suppressedCount`（见 core CHANGELOG）。
+
 ## [未发布] 2026-12-21（`hole_wizard` 接通真螺纹孔/锥管螺纹 + `sketch_cleanup` 不再误报 HoleWzd 孔位草图）
 
 - `hole_wizard` 新增 `type=tap`（GB 螺纹孔 fastener 359/358）与 `type=pipetap` 盲孔真向导路径，参数为 `size`、`end=blind/through`、`depth_mm`（底孔深度）、`thread_depth_mm`（螺纹深度）、`positions`/`face_point_mm`/`face_normal`、`fallback`（tap/pipetap 默认 false）。

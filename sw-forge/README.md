@@ -13,8 +13,8 @@ SolidWorks 建模桥，八个工具包（Node JS 工具 + Python 桥 op），共
 | sw-forge-sheetmetal | 钣金（基体法兰、褶边、展平） | `sw_forge_sheet_metal` | 1 |
 | sw-forge-analysis | DFM 工艺自检与分析校验 | `sw_forge_dfm_` | 2 |
 
-共 **88 个注册工具 / 桥 96 个 op**（口径按 2026-12-21 代码实读 + 桥 `/health` 的 `opCount`；草图补缺 `sketch_convert` / `sketch_offset` 与 12-21 的 `win_frame` 已计入）。
-8 个 op 只有 op、没注册 JS 工具：`ref_trace` / `ref_overlay`（纯图像，故意不注册，走 `sw_op`）+ `mesh_to_surface`（封存未注册）+ `win_frame`（隐藏/恢复 SW 主框架，K5，走 `sw_op`）+ `feat_delete` / `feat_rename` / `sketch_cleanup` / `sketch_info`（特征/草图清理、改名与草图回读，12-21 加，走 `sw_op`）。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
+共 **88 个注册工具 / 桥 98 个 op**（口径按 2026-12-21 代码实读 + 桥 `/health` 的 `opCount`；草图补缺 `sketch_convert` / `sketch_offset`、`win_frame` 与压缩/解除压缩 `feat_suppress` / `feat_unsuppress` 已计入）。
+10 个 op 只有 op、没注册 JS 工具：`ref_trace` / `ref_overlay`（纯图像，故意不注册，走 `sw_op`）+ `mesh_to_surface`（封存未注册）+ `win_frame`（隐藏/恢复 SW 主框架，K5，走 `sw_op`）+ `feat_delete` / `feat_rename` / `sketch_cleanup` / `sketch_info`（特征/草图清理、改名与草图回读）+ `feat_suppress` / `feat_unsuppress`（特征/草图压缩与解除压缩，12-21 加，走 `sw_op` / `sw_feat` 的 `suppress` / `unsuppress`）。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
 
 随时可复核（改完代码跑一下，文档对不上会直接告警）：`python scripts\contract.py --check`——唯一同源账本是根目录 `contract.json`（从代码扫描生成：工具→op 映射、op 摘要与所在文件、MCP 工具、只有 op 名单），同时核对本表、下文「只有 op」句和 TOOLS.md / SKILL.md 的计数与清单覆盖；新增 op 只改 `ops_*.py` 一处，再跑 `python scripts\contract.py --sync` 重写契约并把三份文档计数改对。旧的 `pwsh -NoProfile -File scripts\count-tools.ps1`（加 `-Json` 出机器可读结果）仍在，按代码实读 + 桥 `/ops` 现场对账。异形孔向导改动另跑 `node scripts\smoke-hole-toolbox.mjs`（工具层，不连 SW）和 `python scripts\regression_hole_wizard.py`（实机：M6/Rc3/8 真向导、等深保护、改名预检、`sketch_cleanup` 不误报孔位草图）。
 

@@ -609,3 +609,13 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
 - 基体法兰创建后特征树自动带 `SheetMetal` + `SMBaseFlange` + `FlatPattern`；`InsertSheetMetalHem` 前用 `SelectByID2("", "EDGE", x, y, z, False, 0, empty_dispatch(), 0)` 取边中点选边最稳。
 - `GetPartBox(False)` 本机返回 mm（`sw_com.part_box_mm` 即按此）；`GetBodies2` 第一参必须是 0。
 - 展平/折回：`SetBendState(2)` / `SetBendState(3)` 返回 0 成功，`GetBendState()` 2=展平、1/3=折叠态；GetPartBox 不随 bendState 变。
+
+## 压缩/解除压缩 feat_suppress / feat_unsuppress（2026-12-21 实机验收）
+
+- **API 语义（SW2024 SP0.1，pywin32 实测）**：
+  - `Feature.IsSuppressed` 是 bool 属性，加括号调用会 `TypeError`。
+  - `Feature.IsSuppressed2(2, None)` 返回 `tuple[bool]`，顺序与 `doc.GetConfigurationNames` 一致；`IsSuppressed2(1, ...)` 只反映活动配置，不按传入名字筛选。
+  - `Feature.SetSuppression2(state, config_opt, config_names)`：`state=0` 压缩 / `1` 解除压缩；`config_opt=1` 仅活动配置（`Config_names` 忽略，None 可）、`2` 全部配置（忽略 names）、`3` 指定配置。`config_opt=3` 时 `Config_names` 必须是 `VARIANT(pythoncom.VT_ARRAY|pythoncom.VT_BSTR, [names])`；传普通 Python list/tuple 或 `VT_VARIANT` 数组会返回 True 但静默无效。
+- **系统节点拒绝**：文件夹/原点不在 `sw_com.tree_items` 中，op 用 `sw_com.list_features` 建全量索引，命中 `TREE_SKIP_TYPES` / `TypeName2` 以 `Folder` 结尾 / `OriginProfileFeature` / `Origin` / 名"原点"时直接 `BAD_REQUEST`（实测 `实体(SolidBodyFolder)`、`原点(OriginProfileFeature)` 均被拒）。
+- **回读与回滚**：写入后按配置回读 `IsSuppressed2(2, None)`，`before/after` 对不上才计入 `changed`；全部修改失败时按配置恢复 `before` 并回 `rolledBack`（失败回滚路径未在实机强制制造失败验证）。
+- **实机验收（临时件 `零件124`，配置 `["SuppCfg", "默认"]`，活动配置 `SuppCfg`，体积 22000 mm³）**：压缩 `凸台-拉伸3` 后 19200（Δ−2800），`inspect` 得 `suppressedCount:1`、目标 `suppressed:true`；解除恢复 22000 / `suppressedCount:0`。`scope:"all"` 两配置同时 true；`scope:"默认"` 只解除"默认"（活动配置仍 true，体积不变）；`scope:["默认"]` 数组指定可用。`dry_run` 只报 `wouldChange`；已处于目标状态记 `already`；混合不存在名字时合法项处理并列出 `missing`；不带 `doc` → `DOC_REQUIRED`。

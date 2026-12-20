@@ -651,6 +651,7 @@ def inspect(args):
             data["originCount"] = sum(1 for f in feats
                                       if f.get("type") in ("OriginProfileFeature", "Origin")
                                       or f.get("name") == "原点")
+            data["suppressedCount"] = sum(1 for f in feats if f.get("suppressed") is True)
             data["modelingFeatureCount"] = (len(feats) - data["sketchCount"]
                                             - data["folderCount"] - data["originCount"])
             timing["featuresMs"] = round((time.perf_counter() - t_feat) * 1000, 1)

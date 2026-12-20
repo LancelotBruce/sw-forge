@@ -13,7 +13,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 把全部 **96 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
+`forge_mcp.py` 把全部 **98 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
 配置（换机/重建时）：命令填本机 Python（如 `python` 的绝对路径），参数填 `$SW_FORGE_HOME\packages\core\py\forge_mcp.py`，或直接填安装器生成的 `sw-forge-mcp.cmd`；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`。`scripts\install.ps1` 会写好配置和启动器。
 
 | 工具 | 干什么 |
@@ -21,11 +21,11 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_status` | 开工第一调：SW 在不在、pid、开着哪些文档、预算余量 |
 | `sw_doc` | `action=list/new/open/close/save/export/inspect`（new 只建空白零件） |
 | `sw_build` | 建模主入口：`steps[]` 只认 sketch/plane/extrude/cut/revolve/loft/sweep；extrude/cut 可带 `thin`；`atomic=true` 失败回滚 |
-| `sw_feat` | `op=fillet/chamfer/shell/mirror/pattern/helix/hole/hole_wizard/draft/edit/project_curve/pick/split_line/sweep_cut/axis/flex`；其余特征（dome、hole_std、thread、cosmetic_thread、feat_mirror 等）走 `sw_op` |
+| `sw_feat` | `op=fillet/chamfer/shell/mirror/pattern/helix/hole/hole_wizard/draft/edit/project_curve/pick/split_line/sweep_cut/axis/flex/suppress/unsuppress`；`suppress`/`unsuppress` 走 `feat_suppress`/`feat_unsuppress`（参数 `names` 一个或多个、`scope`=current/all/配置名/配置名数组、`dry_run`；`doc` 必填）；其余特征（dome、hole_std、thread、cosmetic_thread、feat_mirror 等）走 `sw_op` |
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
 | `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features` 特写）/ `section`（剖面是显示态不是特征） |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
-| `sw_op` | 兜底：任意 op 名 + 参数，96 个全覆盖（含 `win_frame`、`ref_trace`/`ref_overlay`、`dev_*` 等没注册 JS 工具的） |
+| `sw_op` | 兜底：任意 op 名 + 参数，98 个全覆盖（含 `win_frame`、`ref_trace`/`ref_overlay`、`feat_suppress`/`feat_unsuppress`、`dev_*` 等没注册 JS 工具的） |
 
 - 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」，别再开一个；仍报就清掉 `%TEMP%\sw_forge_mcp.lock` 里遗留的 `python forge_mcp.py` 再重启。
 - 连接器页按钮点了不刷新、红标「运行失败」是客户端怪癖：请求其实已发出；红标点「重新启动」即恢复。
@@ -85,7 +85,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 10. **基准面节制（硬性）**：在已有零件的实体面上建草图优先用 `sketch_face`（给 `face_point_mm`+`face_normal`，直接建面上草图、不新增基准面）；孔位/凹槽/凸台等能落在现有平面或端面上的，一律不要在基准面上重画。只有确实需要悬空/特定角度平面时才用 `plane`，并复用已有基准面；禁止为试探、读轴向、调试观察批量建面，工作件不得残留无用基准面。
 11. **特征语义规范（硬性）**：标准特征必须用对应工具生成——倒角用 `feat_chamfer`，圆角用 `feat_fillet`，阵列/镜像用 `feat_pattern`/`feat_mirror`；禁止用旋转切除、扫描切除、放样等冒充标准特征。简单通孔允许圆草图拉伸切除，标准孔/螺纹孔优先孔工具。非标准修形切除须单独命名并注明用途，不得占用“倒角/圆角”等标准特征名称。交付前核对特征树类型并附“特征工具声明”。
 
-## op 速查（96 个）
+## op 速查（98 个）
 
 **文档 / 视图 / 材料（ops_doc，23）**
 - `status` / `census` — 状态 / 只读清点（文档数、空壳、未保存、分布）
@@ -131,6 +131,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - 孔：`feat_hole`（`positions` `diameter_mm` `end` `depth_mm`）、`hole_std`（`type` `size` `fit` `positions`）、`hole_table`、`hole_wizard`（`type` `size` `end` `positions`）、`hole_wizard_table`
 - 螺纹：`thread` / `thread_table` / `cosmetic_thread`（`edge_point_mm` `size` `standard` `standard_type` `end_type` `depth_mm` `note`）
 - 清理/回读/改名（12-21 加，只有 op，`doc` 必填的写 op 见各条）：`feat_delete`（按名删特征/草图：`names` 列表或单个、`dry_run` 只查不删；回读树校验，回 `removed`/`blocked`/`missing`/特征数与体积前后对比）；`feat_rename`（`renames:[{from,to}]` 批量改特征/草图名，名字不能含 `/ \ : ? * " < > |`；回 `renamed`/`failed`/特征数与体积前后对比，HoleWzd 的顶层孔位草图也能改）；`sketch_cleanup`（清掉未被任何特征消耗的孤儿草图：`doc` 必填、`dry_run` 先看；回 `orphans`/`deleted`/体积对比；HoleWzd 的顶层孔位草图已识别为被消耗，不再误报）；`sketch_info`（只读回读草图图元：`sketch` 名 → 每段 `from`/`to`/`lengthMm`/`construction`/`kind`/`radiusMm`/`centerMm` + `centerlines`/`bboxMm`，坐标为草图局部 mm）
+- 压缩/解除压缩（12-21 加，只有 op；`sw_feat op=suppress/unsuppress` 或 `sw_op`）：`feat_suppress` / `feat_unsuppress`（`names`/`name` 一个或多个、`scope` 默认 `current` 也支持 `all`/配置名/配置名数组、`dry_run`；`doc` 必填；写入后用 `IsSuppressed2` 逐配置回读；文件夹/原点拒绝；失败按配置恢复 `before` 并回 `rolledBack`；回 `results`/`changed`/`already`/`failed`/`missing`/`volumeBeforeMm3`/`volumeMm3`/`volumeDeltaMm3`/`rebuildErrors`）；`inspect features:true` 特征项带 `suppressed`、顶层带 `suppressedCount`
 
 **钣金（1）**
 - `sheet_metal` — `action`: `info`（回读板厚/折弯半径/K/基体法兰/褶边/展平态）/ `base_flange`（选草图 `sketch?` + `thickness_mm` 必填 + `radius_mm?` 默认=板厚，`reverse` 反向加厚，走 `InsertSheetMetalBaseFlange` 旧 9 参；草图须为封闭轮廓）/ `hem`（褶边：`hem_type` open/closed/teardrop/rolled/double，`position` inside/outside，`length_mm` `gap_mm` `angle_deg` `radius_mm` `miter_gap_mm`，选边用 `edge_point_mm:[x,y,z]` 边中点模型坐标或 `edge_index`；合页卷边配方 `hem_type:"rolled", position:"inside", length_mm:10, gap_mm:10, angle_deg:300, radius_mm:6, miter_gap_mm:1`）/ `flatten` / `fold`（SetBendState 2/3）。铰链节豁口用普通 `build` 的 `cut` 即可
@@ -200,5 +201,5 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - `view` 出的是看板图，用 PNG/JPG；视角名只是候选（`*Top` 可能上下颠倒、`*Isometric` 可能不自洽）→ 拿 bbox 主轴核对。`view`/`capture` 出图前清选择集、两级关参考几何（文档级改了会标脏，出图先拍完再 save）。
 - 另存到「被 SW 占用过」的文件名静默 `SAVE_FAILED`（`save` 传 `path` 前先 `close doc=副本 save:false force:true` 再存；仍不行才关件杀 SW 重开）。
 - `open` 默认可写（`readOnly:true` 才只读）。
-- `inspect`：`diag:auto`（默认，面数 >150 跳过并说 `skipped:true` 不是失败）；`diag:on` 强制跑（千面件 139 s）；带缓存（同件二调 `cached:true`）；`features:false` 省 2.2 s；`timing` 三段定位慢在哪。千面件别逐步 `inspect`，用每刀 `removed_mm3` 求和验账。
+- `inspect`：`diag:auto`（默认，面数 >150 跳过并说 `skipped:true` 不是失败）；`diag:on` 强制跑（千面件 139 s）；带缓存（同件二调 `cached:true`）；`features:false` 省 2.2 s；`timing` 三段定位慢在哪。千面件别逐步 `inspect`，用每刀 `removed_mm3` 求和验账。`features:true` 时每个特征带 `suppressed`（bool/None），顶层带 `suppressedCount`。
 - stdout 只许 JSON（调试打 `file=sys.stderr`）。

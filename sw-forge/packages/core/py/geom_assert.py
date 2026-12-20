@@ -33,7 +33,10 @@ _ADD_EXEMPT = {"feat_pick", "feat_edit", "surf_stitch",
                "feat_delete",
                # 2026-12-21：改名只动 Feature.Name、不动几何，特征数/体积前后恒等
                # （前端盖 V2 每组 rename 都回 geom.ok=false + "特征数没增" 误报）。
-               "feat_rename"}
+               "feat_rename",
+               # 2026-12-21：压缩/解除压缩只切换特征开关，不新增节点；
+               # 用"必须多一个"判据会误报 geom.ok=false。
+               "feat_suppress", "feat_unsuppress"}
 
 
 def enabled() -> bool:

@@ -256,8 +256,8 @@ def get_status() -> SwStatus:
         return SwStatus(running=True, error=f"读取活动文档失败：{type(exc).__name__}: {exc}")
 
 
-def list_features(doc, limit: int = 200) -> list[dict[str, str]]:
-    features: list[dict[str, str]] = []
+def list_features(doc, limit: int = 200) -> list[dict[str, Any]]:
+    features: list[dict[str, Any]] = []
     feat = _value(doc, "FirstFeature")
     guard = 0
     while feat is not None and guard < limit:
@@ -270,7 +270,20 @@ def list_features(doc, limit: int = 200) -> list[dict[str, str]]:
             type_name = str(_value(feat, "GetTypeName2"))
         except Exception:  # noqa: BLE001
             type_name = "?"
-        features.append({"name": name, "type": type_name})
+        # 2026-12-21：压缩状态随树一起回读。IsSuppressed 在 pywin32 下是
+        # 属性式 bool（加括号会 TypeError）；读不到就给 None，不拿 False 冒充。
+        try:
+            suppressed = bool(_value(feat, "IsSuppressed"))
+        except Exception:  # noqa: BLE001
+            try:
+                raw = _value(feat, "IsSuppressed2", 1, None)
+                if isinstance(raw, (tuple, list)):
+                    suppressed = bool(raw[0]) if raw else None
+                else:
+                    suppressed = bool(raw)
+            except Exception:  # noqa: BLE001
+                suppressed = None
+        features.append({"name": name, "type": type_name, "suppressed": suppressed})
         try:
             feat = _value(feat, "GetNextFeature")
         except Exception:  # noqa: BLE001

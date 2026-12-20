@@ -2239,9 +2239,401 @@ def feat_delete(args):
     }
 
 
+# ------------------------------------------------------------ 操作：压缩 / 解除压缩
+
+_SUPPRESS_MAX = 50
+_SUPPRESS_REJECT_TYPES = {"OriginProfileFeature", "Origin"}
+
+
+def _config_names(doc):
+    """当前文档的全部配置名（顺序与 IsSuppressed2(swAllConfiguration) 对齐）。"""
+    try:
+        raw = sw_com._value(doc, "GetConfigurationNames")
+        return [str(n) for n in raw] if raw else []
+    except Exception as exc:  # noqa: BLE001
+        log("GetConfigurationNames 失败: %s" % exc)
+        return []
+
+
+def _config_variant(names):
+    try:
+        import pythoncom
+        from win32com.client import VARIANT
+        return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_BSTR, [str(n) for n in names])
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("COM_ERROR：构造配置数组失败（%s）" % exc)
+
+
+def _suppression_scope(doc, raw_scope):
+    """把 scope（current / all / 配置名 / 配置名数组）转成 SetSuppression2 的参数。
+
+    返回 (config_opt, config_names_arg, target_configs, all_configs)。
+      current → swThisConfiguration=1，Config_names 忽略（传 None 即可）；
+      all     → swAllConfiguration=2，Config_names 忽略；
+      具体名  → swSpecifyConfiguration=3，Config_names 必须是 VARIANT 字符串数组
+                （实测：直接传 Python list/tuple 或 VT_VARIANT 数组都静默无效）。
+    """
+    configs = _config_names(doc)
+    active = sw_com.doc_config(doc)
+    if isinstance(raw_scope, (list, tuple)):
+        wanted = [str(x).strip() for x in raw_scope if str(x).strip()]
+        if not wanted:
+            raise sw_com.SwError("BAD_REQUEST：scope 数组不能为空")
+    else:
+        text = str(raw_scope or "current").strip()
+        if text in ("", "current"):
+            if not active:
+                raise sw_com.SwError("COM_NULL：读不到活动配置名，无法按 current 压缩")
+            return 1, None, [active], configs
+        if text == "all":
+            if not configs:
+                raise sw_com.SwError("COM_NULL：读不到配置列表，无法按 all 压缩")
+            return 2, None, list(configs), configs
+        wanted = [text]
+
+    unknown = [n for n in wanted if n not in configs]
+    if unknown:
+        raise sw_com.SwError(
+            "BAD_REQUEST：scope 含不存在的配置 %s（现有：%s）"
+            % ("、".join(unknown), "、".join(configs) or "无")
+        )
+    wanted = list(dict.fromkeys(wanted))
+    return 3, _config_variant(wanted), wanted, configs
+
+
+def _suppression_states(doc, feat, configs):
+    """回读特征在各配置下的压缩状态：{配置名: bool|None}。"""
+    configs = list(configs or [])
+    if not configs:
+        configs = _config_names(doc)
+    try:
+        raw = sw_com._value(feat, "IsSuppressed2", 2, None)
+        if isinstance(raw, (tuple, list)):
+            vals = [bool(v) for v in raw]
+            if configs and len(vals) >= len(configs):
+                return {configs[i]: vals[i] for i in range(len(configs))}
+        elif isinstance(raw, bool) and len(configs) == 1:
+            return {configs[0]: raw}
+    except Exception as exc:  # noqa: BLE001
+        log("IsSuppressed2 失败: %s" % exc)
+    # 兜底：IsSuppressed 只反映活动配置；拿不到就记 None，不拿 False 冒充
+    try:
+        return {sw_com.doc_config(doc): bool(sw_com._value(feat, "IsSuppressed"))}
+    except Exception as exc:  # noqa: BLE001
+        log("IsSuppressed 失败: %s" % exc)
+        return {c: None for c in configs} or {"": None}
+
+
+def _call_suppress(feat, target_suppressed, config_opt, config_arg):
+    state = 0 if target_suppressed else 1  # swSuppressFeature=0 / swUnSuppressFeature=1
+    try:
+        ok = bool(sw_com._value(feat, "SetSuppression2", state, int(config_opt), config_arg))
+        return ok, None
+    except Exception as exc:  # noqa: BLE001
+        return False, "%s: %s" % (type(exc).__name__, exc)
+
+
+def _restore_suppression(feat, before):
+    """按配置逐个恢复到 before（回滚用；3=swSpecifyConfiguration）。"""
+    errors = []
+    for cfg, value in before.items():
+        if value is None:
+            continue
+        ok, err = _call_suppress(feat, bool(value), 3, _config_variant([cfg]))
+        if not ok:
+            errors.append("%s: %s" % (cfg, err or "SetSuppression2 返回 False"))
+    return errors
+
+
+def _whats_wrong(doc):
+    try:
+        return int(doc.Extension.GetWhatsWrongCount())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _solid_count(doc):
+    for call in (lambda: doc.GetBodies2(0, False),
+                 lambda: doc.Extension.GetBodies2(0, False)):
+        try:
+            raw = call()
+            return 0 if raw is None else len(list(raw))
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def _is_system_node(name, kind):
+    return (kind in sw_com.TREE_SKIP_TYPES
+            or str(kind or "").endswith("Folder")
+            or kind in _SUPPRESS_REJECT_TYPES
+            or name == "原点")
+
+
+def _suppress_common(args, op_name):
+    """feat_suppress / feat_unsuppress 的共用实现（直接 Feature.SetSuppression2）。"""
+    suppress = (op_name == "feat_suppress")
+    target = True if suppress else False
+    doc = _target_doc(_sw(args), args)
+    raw = args.get("names")
+    if raw is None:
+        raw = args.get("name")
+    if isinstance(raw, str):
+        names = [raw]
+    elif isinstance(raw, (list, tuple)):
+        names = list(raw)
+    else:
+        raise sw_com.SwError("BAD_REQUEST：names 必须是特征名或名字数组（收到 %r）" % (raw,))
+    names = list(dict.fromkeys(str(n).strip() for n in names if str(n).strip()))
+    if not names:
+        raise sw_com.SwError("BAD_REQUEST：names 不能为空")
+    if len(names) > _SUPPRESS_MAX:
+        raise sw_com.SwError("BAD_REQUEST：一次最多处理 %d 个（收到 %d 个）"
+                             % (_SUPPRESS_MAX, len(names)))
+
+    scope_opt, scope_arg, target_configs, all_configs = _suppression_scope(
+        doc, args.get("scope", args.get("configuration"))
+    )
+    dry = bool(args.get("dry_run"))
+
+    items = sw_com.tree_items(doc)
+    by_exact = {n: (n, k, f) for n, k, f in items}
+    by_low = {}
+    for n, k, f in items:
+        by_low.setdefault(n.lower(), []).append((n, k, f))
+    # tree_items 会跳过文件夹等系统节点，命中不了时会误报 missing；另建一份
+    # 顶层全量索引（含文件夹）用于明确拒绝，给出 "BAD_REQUEST + 节点类型"。
+    system_by_exact = {}
+    system_by_low = {}
+    try:
+        for row in sw_com.list_features(doc):
+            rn, rk = str(row.get("name") or ""), str(row.get("type") or "")
+            if _is_system_node(rn, rk):
+                system_by_exact[rn] = rk
+                system_by_low.setdefault(rn.lower(), []).append((rn, rk))
+    except Exception as exc:  # noqa: BLE001
+        log("列系统节点失败: %s" % exc)
+
+    present, missing, rejected = [], [], []
+    for req in names:
+        item = by_exact.get(req)
+        if item is None:
+            cand = by_low.get(req.lower()) or []
+            if len(cand) == 1:
+                item = cand[0]
+        if item is None:
+            sys_hit = None
+            if req in system_by_exact:
+                sys_hit = (req, system_by_exact[req])
+            else:
+                cand = system_by_low.get(req.lower()) or []
+                if len(cand) == 1:
+                    sys_hit = cand[0]
+            if sys_hit is not None:
+                rejected.append({"name": sys_hit[0], "type": sys_hit[1],
+                                 "why": "文件夹/系统节点不可压缩"})
+            else:
+                missing.append(req)
+            continue
+        real, kind, feat = item
+        if _is_system_node(real, kind):
+            rejected.append({"name": real, "type": kind, "why": "文件夹/系统节点不可压缩"})
+            continue
+        present.append((req, real, kind, feat))
+
+    if rejected:
+        raise sw_com.SwError(
+            "BAD_REQUEST：以下节点是文件夹/系统节点，不可压缩或解除压缩：%s"
+            % "、".join("%s(%s)" % (r["name"], r["type"]) for r in rejected)
+        )
+    if not present:
+        raise sw_com.SwError(
+            "NOT_FOUND：特征树里一个都没找到（%s）。先用 inspect {features:true} 核对真实名字"
+            % "、".join(names)
+        )
+
+    entries = []
+    for req, real, kind, feat in present:
+        states = _suppression_states(doc, feat, all_configs)
+        before = {c: states.get(c) for c in target_configs}
+        already = bool(before) and all(v is target for v in before.values())
+        entries.append({
+            "requested": req, "name": real, "type": kind, "feat": feat,
+            "before": before, "already": already, "after": None,
+            "changed": False, "ok": True, "error": None, "attempted": False,
+        })
+
+    def public(e):
+        return {
+            "requested": e["requested"], "name": e["name"], "type": e["type"],
+            "before": e["before"], "after": e["after"],
+            "already": e["already"], "changed": e["changed"],
+            "ok": e["ok"], "error": e["error"],
+        }
+
+    scope_label = ("current" if scope_opt == 1 else
+                   "all" if scope_opt == 2 else ",".join(target_configs))
+    if dry:
+        return {
+            "ok": True,
+            "op": "suppress" if suppress else "unsuppress",
+            "dryRun": True,
+            "scope": scope_label,
+            "configurations": target_configs,
+            "activeConfiguration": sw_com.doc_config(doc),
+            "results": [dict(public(e), wouldChange=(not e["already"])) for e in entries],
+            "missing": missing,
+            "message": "试运行：%d 个待检查，%d 个已在目标状态，%d 个不存在；未修改任何东西"
+                       % (len(entries), sum(1 for e in entries if e["already"]), len(missing)),
+        }
+
+    before_count = _feature_count(doc)
+    before_geom = _geom_snapshot(doc)
+    before_solids = _solid_count(doc)
+    before_errors = _whats_wrong(doc)
+
+    for e in entries:
+        if e["already"]:
+            e["after"] = dict(e["before"])
+            continue
+        e["attempted"] = True
+        ok_call, err = _call_suppress(e["feat"], target, scope_opt, scope_arg)
+        e["_callOk"] = ok_call
+        e["_callErr"] = err
+
+    def refresh_final():
+        for e in entries:
+            states = _suppression_states(doc, e["feat"], all_configs)
+            e["after"] = {c: states.get(c) for c in target_configs}
+            reached = bool(e["after"]) and all(v is target for v in e["after"].values())
+            if e["already"]:
+                e["changed"] = False
+                e["ok"] = True
+                e["error"] = None
+            elif e.get("_callOk") and reached:
+                e["changed"] = True
+                e["ok"] = True
+                e["error"] = None
+            else:
+                e["changed"] = any(e["after"].get(c) != e["before"].get(c) for c in target_configs)
+                e["ok"] = False
+                if not e.get("_callOk"):
+                    e["error"] = e.get("_callErr") or "SetSuppression2 返回 False"
+                elif not reached:
+                    e["error"] = "回读状态未达到目标（before=%s after=%s）" % (e["before"], e["after"])
+                else:
+                    e["error"] = e.get("_callErr") or "未知失败"
+
+    refresh_final()
+    failed = [e for e in entries if not e["ok"]]
+
+    rolled_back, rollback_failed = [], []
+    if failed:
+        # 有失败就尽力把本次已改动的特征恢复到操作前，避免留半截状态
+        for e in entries:
+            if not e["attempted"]:
+                continue
+            differs = any(e["after"].get(c) != e["before"].get(c) for c in target_configs)
+            if not differs:
+                continue
+            errs = _restore_suppression(e["feat"], e["before"])
+            if errs:
+                rollback_failed.append({"name": e["name"], "errors": errs})
+            else:
+                rolled_back.append(e["name"])
+        refresh_final()
+
+    after_count = _feature_count(doc)
+    after_geom = _geom_snapshot(doc)
+    after_solids = _solid_count(doc)
+    after_errors = _whats_wrong(doc)
+    before_vol = before_geom.get("volume_mm3")
+    after_vol = after_geom.get("volume_mm3")
+    delta_vol = None
+    if isinstance(before_vol, (int, float)) and isinstance(after_vol, (int, float)):
+        delta_vol = round(float(after_vol) - float(before_vol), 4)
+
+    changed_names = [e["name"] for e in entries if e["ok"] and e["changed"]]
+    already_names = [e["name"] for e in entries if e["already"]]
+    failed_names = [{"name": e["name"], "error": e["error"]} for e in failed]
+
+    notes = []
+    if failed:
+        notes.append("%d 个失败（%s）" % (len(failed), "、".join(e["name"] for e in failed)))
+    if rolled_back:
+        notes.append("已回滚 %d 个：%s" % (len(rolled_back), "、".join(rolled_back)))
+    if rollback_failed:
+        notes.append("回滚失败：%s" % "、".join(r["name"] for r in rollback_failed))
+    if missing:
+        notes.append("%d 个名字不存在：%s" % (len(missing), "、".join(missing)))
+    if delta_vol is not None and abs(delta_vol) > 1e-6:
+        notes.append("体积变化 %.3f mm³" % delta_vol)
+
+    verb = "压缩" if suppress else "解除压缩"
+    return {
+        "ok": not failed,
+        "op": "suppress" if suppress else "unsuppress",
+        "dryRun": False,
+        "scope": scope_label,
+        "configurations": target_configs,
+        "activeConfiguration": sw_com.doc_config(doc),
+        "results": [public(e) for e in entries],
+        "changed": changed_names,
+        "already": already_names,
+        "failed": failed_names,
+        "missing": missing,
+        "rolledBack": rolled_back,
+        "rollbackFailed": rollback_failed,
+        "featureCountBefore": before_count,
+        "featureCountAfter": after_count,
+        "volumeBeforeMm3": before_vol,
+        "volumeMm3": after_vol,
+        "volumeDeltaMm3": delta_vol,
+        "solidCountBefore": before_solids,
+        "solidCount": after_solids,
+        "rebuildErrorsBefore": before_errors,
+        "rebuildErrors": after_errors,
+        "message": ("%s：切换 %d 个（%s），原本已处于目标状态 %d 个%s"
+                    % (verb, len(changed_names), "、".join(changed_names) or "无",
+                       len(already_names),
+                       ("；" + "；".join(notes)) if notes else "")),
+    }
+
+
+def feat_suppress(args):
+    """压缩（suppress）一个或多个特征 / 草图。
+
+    args:
+      doc      必填（feat_ 前缀走 doc_guard）
+      names    特征名或名字数组（也认 name；最多 50 个）
+      scope    压缩范围：current（默认，活动配置）/ all（全部配置）/ 具体配置名或名字数组
+      dry_run  true 只回读当前状态与将会变化的项，不写
+
+    自证口径：
+      1. 写前逐个回读 before；写后重新 IsSuppressed2(swAllConfiguration) 回读 after；
+         after 必须每个目标配置都是 True 才算成功，SetSuppression2 的返回值不单独当成功。
+      2. 文件夹/Origin 等系统节点直接 BAD_REQUEST，不写任何东西；名字一个不存在 → NOT_FOUND；
+         缺失与其他合法名字同批时，缺失单列 missing，继续处理存在的。
+      3. 任一实际失败就把本次已改动的特征按配置逐个恢复到 before，并回读体积 / 实体数 /
+         重建错误数，回滚结果记在 rolledBack / rollbackFailed。
+    """
+    return _suppress_common(args, "feat_suppress")
+
+
+def feat_unsuppress(args):
+    """解除压缩（unsuppress）一个或多个特征 / 草图。
+
+    args 同 feat_suppress：doc 必填，names（或 name），scope（current/all/配置名），dry_run。
+    成功回读判据为各目标配置下 IsSuppressed2 均为 False；失败时同样按配置恢复 before。
+    """
+    return _suppress_common(args, "feat_unsuppress")
+
+
 OPS = {
     "feat_pick": feat_pick,
     "feat_delete": feat_delete,
+    "feat_suppress": feat_suppress,
+    "feat_unsuppress": feat_unsuppress,
     "feat_flex": feat_flex,
     "feat_fillet": feat_fillet,
     "feat_chamfer": feat_chamfer,

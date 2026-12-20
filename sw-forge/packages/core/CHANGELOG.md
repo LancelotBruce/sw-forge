@@ -3,10 +3,11 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
-## [未发布] 2026-12-21（回转轴兜底 + 材料/计数回包纠偏 + 切除失败现场提示）
+## [未发布] 2026-12-21（回转轴兜底 + 材料/计数回包纠偏 + 切除失败现场提示 + 压缩状态回读）
 
-前端盖 v1 收尾阶段暴露的四类"工具侧"问题，全部在 `sw_com.py`（另 `ops_doc.py` / `swd.py` 各一处）。几何本身没改，改的是失败可解释性。
+前端盖 v1 收尾阶段暴露的四类"工具侧"问题，全部在 `sw_com.py`（另 `ops_doc.py` / `swd.py` 各一处）。几何本身没改，改的是失败可解释性。同日晚补特征/草图压缩能力（`feat_suppress` / `feat_unsuppress` 在 feature 包）。
 
+- **压缩状态进入 `inspect` 与 MCP / 几何断言（2026-12-21）**：`sw_com.list_features` 每个特征条目新增 `suppressed`（`IsSuppressed` 回读，bool 或 None）；`ops_doc.inspect` 增加顶层 `suppressedCount`；`geom_assert._ADD_EXEMPT` 加入 `feat_suppress` / `feat_unsuppress`（压缩只切换 suppression 状态，特征数/实体数可不变，不能按"必须新增特征"判失败）；`forge_mcp.py` 的 `sw_feat` 枚举/描述与 `_FEAT_OP` 映射增加 `suppress` / `unsuppress`（映射到 `feat_suppress` / `feat_unsuppress`），`sw_op` 描述去掉过时的"完整 77 个"硬编码。实测（临时件 `零件124`）：压缩后 `inspect` 体积 22000 → 19200、`suppressedCount:1`、目标特征 `suppressed:true`；解除后恢复 22000 / `suppressedCount:0`。
 - **`revolve` 多配方兜底（`sw_com.py`）**：原来只选草图就调 `FeatureRevolve2`、轴靠 SW 自动推断、360° 只试一个方向。现在按 `plans` 顺序试四组配方：`(原方向, 不用轴)` → `(原方向, 显式选中心线作轴)` → 360° 时补 `(反向, 不用轴)` → `(反向, 用轴)`。新增 `_sketch_centerlines(profile_feature)`（`GetSpecificFeature2` → `GetSketchSegments` → `ConstructionGeometry=True` 过滤）与 `_centerline_brief()`；用轴时按中心线图元 `Select4(True, …)` 追加选中。`REVOLVE_FAILED` 文案改为带"试过 N 个配方 / 找到 M 条中心线（端点摘要）"。
 - **消融结论（推翻了"偏心中心线必然失败"的假设）**：右视面画偏心中心线（轴 y=10、不过原点）+ 单侧矩形 `y∈[20,30] z∈[10,30]`，五种选择配方（只选草图 / 草图+中心线 append / 草图 mark4 + 中心线 / 只选草图 reverse / 中心线先选）**全部成功**，体积均精确 18849.56 mm³。故本次只做"追加 fallback"，不替换已被 24 条链验证过的主路径。
 - **`read_material` 的 `after` 显示 `"texture"`**：刚赋完材质 SW 会把 `MaterialUserName` 回成 `texture/<default>/default/none` 占位值；现在识别该占位（含 `texture/` 前缀 / `none` 尾）即视为未刷新，回落到 `MaterialIdName` 拆名。实测 `material {name:"灰铸铁"}` → `after:"灰铸铁"`、`materialIdAfter:"solidworks materials|灰铸铁|12"`。

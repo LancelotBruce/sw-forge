@@ -214,7 +214,9 @@ TOOLS = [
     {
         "name": "sw_feat",
         "description": "特征：fillet/chamfer/shell/mirror/pattern/helix/hole/hole_wizard/draft/edit/"
-                       "project_curve/pick/split_line/sweep_cut/axis。"
+                       "project_curve/pick/split_line/sweep_cut/axis/suppress/unsuppress。"
+                       "suppress/unsuppress=压缩/解除压缩特征或草图（args.names 一个或多个、"
+                       "scope=current/all/配置名、dry_run 可先看；成功以回读状态为准，失败自动回滚）。"
                        "hole_wizard=Toolbox 真异形孔向导（HoleWizard5，带自校验/回落；"
                        "普通几何孔用 hole，完整孔型参数见 sw_op 的 hole_wizard 说明）。"
                        "sweep_cut=扫掠切除，照「切除-扫描」面板：profile（草图名）或 "
@@ -229,7 +231,7 @@ TOOLS = [
                 "op": {"type": "string",
                        "enum": ["fillet", "chamfer", "shell", "mirror", "pattern", "helix", "hole",
                                 "hole_wizard", "draft", "edit", "project_curve", "pick", "split_line",
-                                "sweep_cut", "axis", "flex"]},
+                                "sweep_cut", "axis", "flex", "suppress", "unsuppress"]},
                 "doc": {"type": "string"},
                 "args": dict(_OBJ, description="该特征的参数，见 sw_op 同名的 op 说明"),
             },
@@ -288,7 +290,7 @@ TOOLS = [
     },
     {
         "name": "sw_op",
-        "description": "兜底通道：直接调任意一个 op（完整 77 个都在）。用于上面 8 个覆盖不到的场景，"
+        "description": "兜底通道：直接调任意一个 op（全部 op 都在）。用于上面 8 个覆盖不到的场景，"
                        "如 drawing / dwg_* / mesh_* / surface / bom / journal / interference / os_* 等。"
                        "先确认 op 名与参数，拼错会返回 UNKNOWN_OP 并列出可用 op。",
         "inputSchema": {
@@ -306,7 +308,8 @@ _DOC_ACTION = {"list": "census", "new": "new", "open": "open", "close": "close",
                "save": "save", "export": "export", "inspect": "inspect"}
 _FEAT_OP = {k: "feat_" + k for k in
             ("fillet", "chamfer", "shell", "mirror", "pattern", "helix", "hole",
-             "draft", "edit", "project_curve", "pick", "split_line", "sweep_cut", "flex")}
+             "draft", "edit", "project_curve", "pick", "split_line", "sweep_cut", "flex",
+             "suppress", "unsuppress")}
 # axis / hole_wizard 不是 feat_ 前缀（op 名照旧）
 _FEAT_OP["axis"] = "axis"
 _FEAT_OP["hole_wizard"] = "hole_wizard"
