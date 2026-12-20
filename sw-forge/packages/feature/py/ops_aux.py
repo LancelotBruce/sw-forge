@@ -1,0 +1,313 @@
+# -*- coding: utf-8 -*-
+"""
+辅助/清理类 op：孤儿草图清扫 + 草图回读（2026-12-21 新增，补工具）。
+
+背景（前端盖 ZXZSB-002 建模复盘）：
+  · `sketch_face` 成功、后续 `build` 失败后，草图留在树里成孤儿
+    （草图17 / 草图19），树里越积越多还占编号；
+  · 排查回转失败 / 刀体失败时，没法回读草图的中心线位置、轮廓端点，
+    `inspect` 只给名字和类型。
+
+本模块只新增 op，不改任何既有 op 的行为：
+  sketch_cleanup  清掉未被任何特征消耗的孤儿草图（dry_run 可先看）
+  sketch_info     只读：列草图图元（类型/端点/半径/圆心/构造线）
+
+（按名删单个特征/草图的 `feat_delete` 已由另一路并行修工具加在
+ ops_feature.py，这里不重复定义。）
+
+docs 口径：
+  · sketch_cleanup 不在 doc_guard 的写名单里，所以**自己**强制要求 doc；
+  · sketch_info 是只读，`doc` 可省（落到活动文档）。
+"""
+
+import sw_com
+from sw_forge_runtime import _sw, _target_doc, _need, log
+
+
+OPS = {}
+
+
+def op(func):
+    OPS[func.__name__] = func
+    return func
+
+
+SKETCH_TYPES = ("ProfileFeature", "3DProfileFeature")
+
+# ------------------------------------------------------------ 内部
+
+def _value(doc, name, *args):
+    try:
+        return sw_com._value(doc, name, *args)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _top_features(doc):
+    """顶层特征表：[{name,type,feat}]，保持树序。
+
+    用 FeatureManager.GetFeatures(True)（与 sw_com.sketch_lengths 同源）：
+    只列顶层，不含文件夹里的子特征，顺序稳定。
+    """
+    fm = _value(doc, "FeatureManager")
+    feats = _value(fm, "GetFeatures", True) or []
+    out = []
+    for f in feats:
+        try:
+            name = str(sw_com._value(f, "Name"))
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            ftype = str(sw_com._value(f, "GetTypeName2"))
+        except Exception:  # noqa: BLE001
+            ftype = "?"
+        out.append({"name": name, "type": ftype, "feat": f})
+    return out
+
+
+def _consumed_names(doc):
+    """被别的特征当子特征吸进去的草图名集合（= 已消耗）。
+
+    2026-12-21 实测（前端盖_v1，66 个顶层节点）：`凸台-拉伸1` 的
+    `GetFirstSubFeature` → `草图1`；沿途 `GetNextSubFeature` 无回指。
+    仍加个 60 步护栏防异常链。
+    """
+    used = set()
+    for row in _top_features(doc):
+        try:
+            sub = sw_com._value(row["feat"], "GetFirstSubFeature")
+        except Exception:  # noqa: BLE001
+            sub = None
+        guard = 0
+        while sub is not None and guard < 60:
+            guard += 1
+            try:
+                sub_name = str(sw_com._value(sub, "Name"))
+                sub_type = str(sw_com._value(sub, "GetTypeName2"))
+            except Exception:  # noqa: BLE001
+                break
+            if sub_type in SKETCH_TYPES:
+                used.add(sub_name)
+            try:
+                sub = sw_com._value(sub, "GetNextSubFeature")
+            except Exception:  # noqa: BLE001
+                break
+    return used
+
+
+def _volume_mm3(doc):
+    try:
+        return float(sw_com.mass_properties(doc).get("volume_mm3"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _feature_count(doc):
+    try:
+        return int(sw_com._value(doc, "GetFeatureCount"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _doc_title(doc):
+    try:
+        return sw_com.doc_title(doc)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _point_mm(p):
+    """把 COM 点对象（IMathPoint / tuple）换成 [x,y] mm（草图局部）。"""
+    if p is None:
+        return None
+    vals = None
+    if isinstance(p, (tuple, list)) and len(p) >= 2:
+        vals = (p[0], p[1])
+    else:
+        for a, b in (("X", "Y"), ("x", "y")):
+            try:
+                vals = (float(getattr(p, a)), float(getattr(p, b)))
+                break
+            except Exception:  # noqa: BLE001
+                vals = None
+        if vals is None:
+            try:
+                arr = tuple(p.ArrayData)
+                vals = (arr[0], arr[1])
+            except Exception:  # noqa: BLE001
+                vals = None
+    if vals is None:
+        return None
+    try:
+        return [round(float(vals[0]) * 1000.0, 3), round(float(vals[1]) * 1000.0, 3)]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# ------------------------------------------------------------ op：孤儿草图清扫
+
+@op
+def sketch_cleanup(args):
+    """清理未被任何特征消耗的孤儿草图（sketch_face 成功但 build 失败留下的那类）。
+
+    args:
+      doc      必填（本 op 不在 doc_guard 写名单里，自己强制）
+      dry_run  true 只列出孤儿，不动模型
+
+    判据：顶层草图特征（ProfileFeature / 3DProfileFeature）的名字不出现在
+    任何顶层特征的子特征链（GetFirstSubFeature → GetNextSubFeature）里。
+    """
+    doc_arg = str(args.get("doc") or "").strip()
+    if not doc_arg:
+        raise sw_com.SwError(
+            "BAD_REQUEST：sketch_cleanup 会删草图，必须显式给 doc（文档标题或全路径）；"
+            "只想看有哪些孤儿草图请照样带 doc 再加 dry_run:true。")
+    doc = _target_doc(_sw(args), args)
+    if _value(doc, "GetType") not in (1, None):  # swDocPART = 1
+        raise sw_com.SwError("BAD_REQUEST：sketch_cleanup 只支持零件文档")
+    dry = bool(args.get("dry_run", False))
+
+    table = _top_features(doc)
+    consumed = _consumed_names(doc)
+    sketches = [row["name"] for row in table if row["type"] in SKETCH_TYPES]
+    orphans = [n for n in sketches if n not in consumed]
+    result = {
+        "doc": _doc_title(doc),
+        "sketchCount": len(sketches),
+        "consumedCount": len(sketches) - len(orphans),
+        "orphans": orphans,
+        "dryRun": dry,
+        "deleted": [],
+        "remaining": orphans,
+    }
+    if dry or not orphans:
+        return result
+
+    vol_before = _volume_mm3(doc)
+    removed = sw_com.rollback(doc, orphans) or []
+    table2 = _top_features(doc)
+    names2 = {row["name"] for row in table2}
+    result["deleted"] = [n for n in orphans if n not in names2]
+    result["remaining"] = [n for n in orphans if n in names2]
+    result["volumeBeforeMm3"] = vol_before
+    result["volumeAfterMm3"] = _volume_mm3(doc)
+    if vol_before is not None and result["volumeAfterMm3"] is not None:
+        result["volumeDeltaMm3"] = round(result["volumeAfterMm3"] - vol_before, 4)
+    result["removedRaw"] = removed
+    if result["remaining"]:
+        raise sw_com.SwError(
+            "CLEANUP_FAILED：%s 没删掉（已删 %s）" % (", ".join(result["remaining"]),
+                                                   ", ".join(result["deleted"]) or "-"))
+    return result
+
+
+# ------------------------------------------------------------ op：草图回读
+
+@op
+def sketch_info(args):
+    """只读：回读一张草图的图元清单（排查回转跨轴/轮廓漂移/中心线位置用）。
+
+    args:
+      sketch  草图名（必填；也认 name）
+      doc     可选，缺省落活动文档
+
+    坐标是**草图局部 mm**（GetSketchSegments 的原始口径，未做 ModelToSketch
+    反变换——反变换要先进草图态拿 ActiveSketch，只读 op 不碰编辑态）。
+    每段：from/to（端点 mm）、lengthMm、construction（是否构造线/中心线）、
+    kind（circle/arc/line/other，靠 GetRadius+IsCircle 推断）、radiusMm、centerMm。
+    """
+    doc = _target_doc(_sw(args), args)
+    name = str(_need(args, "sketch") or args.get("name")).strip()
+    table = _top_features(doc)
+    row = next((r for r in table if r["name"] == name), None)
+    if row is None:
+        row = next((r for r in table if r["name"].lower() == name.lower()), None)
+    if row is None and sw_com.find_feature(doc, name) is not None:
+        return {"name": name, "note": "找到同名特征但不是顶层条目（可能是被消耗草图的子节点）"}
+    if row is None:
+        avail = [r["name"] for r in table if r["type"] in SKETCH_TYPES]
+        raise sw_com.SwError("NOT_FOUND：找不到草图 %s（顶层草图：%s）"
+                             % (name, ", ".join(avail[:40]) or "无"))
+    if row["type"] not in SKETCH_TYPES:
+        raise sw_com.SwError("BAD_REQUEST：%s 不是草图（类型 %s）" % (row["name"], row["type"]))
+    try:
+        sketch = sw_com._value(row["feat"], "GetSpecificFeature2")
+        segs = list(sw_com._value(sketch, "GetSketchSegments") or [])
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("COM_NULL：读不到草图图元（%s: %s）" % (type(exc).__name__, exc)) from exc
+
+    out_segs = []
+    xs, ys = [], []
+    total = 0.0
+    n_construction = 0
+    for seg in segs:
+        item = {}
+        try:
+            s, e = sw_com._seg_endpoints_mm(seg)
+            item["from"] = [round(s[0], 3), round(s[1], 3)]
+            item["to"] = [round(e[0], 3), round(e[1], 3)]
+            xs += [s[0], e[0]]
+            ys += [s[1], e[1]]
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            ln = float(sw_com._value(seg, "GetLength")) * 1000.0
+            item["lengthMm"] = round(ln, 4)
+            total += ln
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            item["construction"] = bool(sw_com._value(seg, "ConstructionGeometry"))
+        except Exception:  # noqa: BLE001
+            item["construction"] = None
+        if item.get("construction"):
+            n_construction += 1
+        try:
+            item["rawType"] = int(sw_com._value(seg, "GetType"))
+        except Exception:  # noqa: BLE001
+            pass
+        radius = None
+        try:
+            radius = float(sw_com._value(seg, "GetRadius")) * 1000.0
+        except Exception:  # noqa: BLE001
+            radius = None
+        if radius is not None:
+            is_circle = None
+            try:
+                is_circle = bool(sw_com._value(seg, "IsCircle"))
+            except Exception:  # noqa: BLE001
+                is_circle = None
+            # 整圆的起/终点重合、弧不重合：用弧长≈2πR 再兜一层
+            ln = item.get("lengthMm")
+            if is_circle is None and ln is not None:
+                is_circle = abs(ln - 2 * 3.141592653589793 * radius) < 0.05
+            item["kind"] = "circle" if is_circle else "arc"
+            item["radiusMm"] = round(radius, 4)
+            try:
+                item["centerMm"] = _point_mm(sw_com._value(seg, "GetCenterPoint2"))
+            except Exception:  # noqa: BLE001
+                item["centerMm"] = None
+            # 圆弧只按端点算 bbox 会缩水（整圆起=终），用 圆心±R 补全
+            cm = item.get("centerMm")
+            if cm:
+                xs += [cm[0] - radius, cm[0] + radius]
+                ys += [cm[1] - radius, cm[1] + radius]
+        else:
+            item["kind"] = "line" if "rawType" in item else "other"
+        out_segs.append(item)
+
+    result = {
+        "name": row["name"],
+        "type": row["type"],
+        "segmentCount": len(out_segs),
+        "constructionCount": n_construction,
+        "lengthMm": round(total, 4),
+        "coordNote": "坐标是草图局部 mm（未做 ModelToSketch 反变换）",
+        "segments": out_segs,
+    }
+    if xs:
+        result["bboxMm"] = [round(min(xs), 3), round(min(ys), 3), round(max(xs), 3), round(max(ys), 3)]
+    cl = [s for s in out_segs if s.get("construction")]
+    if cl:
+        result["centerlines"] = [{"from": s.get("from"), "to": s.get("to")} for s in cl]
+    return result

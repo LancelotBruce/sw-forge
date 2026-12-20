@@ -3,9 +3,9 @@
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
     "tools": 88,
-    "ops": 92,
+    "ops": 95,
     "mcpTools": 8,
-    "opOnly": 4,
+    "opOnly": 7,
     "byPackage": {
       "core": {
         "tools": 52,
@@ -13,7 +13,7 @@
       },
       "feature": {
         "tools": 22,
-        "ops": 22
+        "ops": 25
       },
       "surface": {
         "tools": 6,
@@ -30,9 +30,12 @@
     }
   },
   "opOnly": [
+    "feat_delete",
     "mesh_to_surface",
     "ref_overlay",
     "ref_trace",
+    "sketch_cleanup",
+    "sketch_info",
     "win_frame"
   ],
   "mcpTools": [
@@ -933,6 +936,12 @@
       "doc": "倒角选中边。args: width_mm（毫米），angle_deg（度，默认45）。"
     },
     {
+      "name": "feat_delete",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "删特征 / 删草图（孤儿草图、试错残留、建错件的清理口）。"
+    },
+    {
       "name": "feat_dome",
       "package": "feature",
       "file": "packages/feature/py/ops_feature.py",
@@ -1203,6 +1212,12 @@
       "doc": "钣金操作总入口。"
     },
     {
+      "name": "sketch_cleanup",
+      "package": "feature",
+      "file": "packages/feature/py/ops_aux.py",
+      "doc": "清理未被任何特征消耗的孤儿草图（sketch_face 成功但 build 失败留下的那类）。"
+    },
+    {
       "name": "sketch_convert",
       "package": "core",
       "file": "packages/core/py/ops_sketch.py",
@@ -1213,6 +1228,12 @@
       "package": "core",
       "file": "packages/core/py/ops_doc.py",
       "doc": "在实体面上画草图（0.5.0 新增，对应补齐清单 2.1）。"
+    },
+    {
+      "name": "sketch_info",
+      "package": "feature",
+      "file": "packages/feature/py/ops_aux.py",
+      "doc": "只读：回读一张草图的图元清单（排查回转跨轴/轮廓漂移/中心线位置用）。"
     },
     {
       "name": "sketch_lengths",

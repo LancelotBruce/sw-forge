@@ -27,7 +27,10 @@ _DISABLED = {"0", "off", "false", "no"}
 # feat_edit 只改参数，都不增特征。
 _ADD_PREFIX = ("feat_", "hole_", "thread", "surf_")
 _ADD_EXACT = {"plane", "axis"}
-_ADD_EXEMPT = {"feat_pick", "feat_edit", "surf_stitch"}
+_ADD_EXEMPT = {"feat_pick", "feat_edit", "surf_stitch",
+               # 2026-12-21：删特征/删草图是**减少**特征，用"必须多一个"判据必然误杀
+               # （实测 feat_delete 删成功也回 geom.ok=false + "特征数没增"）。
+               "feat_delete"}
 
 
 def enabled() -> bool:

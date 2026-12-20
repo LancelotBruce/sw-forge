@@ -292,6 +292,12 @@ def read_material(doc) -> dict[str, Any]:
         pass
     # 写材料后 MaterialUserName 可能不刷新，但 MaterialIdName 会立刻变成
     # "库名|材料名|序号"，以它为准补出材料名。
+    # 2026-12-21：刚赋完材料时 MaterialUserName 会回一个怪值 "texture"（前端盖 v1
+    # 收尾实测：material.after 显示 texture，而 materialIdAfter 是
+    # "solidworks materials|灰铸铁|12"、密度 7200 都对）。这种占位值按"未刷新"处理，
+    # 别让它盖掉 MaterialIdName 里的真名。
+    if material.strip().lower() in ("texture", "<default>", "default", "none"):
+        material = ""
     if not material and material_id:
         parts = material_id.split("|")
         if len(parts) >= 2 and parts[1].strip():
@@ -573,6 +579,13 @@ def part_summary(max_features: int = 60) -> dict[str, Any]:
     try:
         features = list_features(doc)
         summary["featureCountFromTree"] = len(features)
+        # 2026-12-21：`features` 是**顶层链**，里面有文件夹（FtrFolder）、Origin、
+        # 实体/曲面实体文件夹这些非建模节点，拿 len() 当"特征数"会对不上账
+        # （前端盖 v1 的 68 = 66 节点含文件夹）。这里把口径拆开，别让人误读。
+        summary["treeNodeCount"] = len(features)
+        summary["sketchCount"] = sum(1 for f in features if f.get("type") == "ProfileFeature")
+        summary["folderCount"] = sum(1 for f in features if f.get("type") == "FtrFolder")
+        summary["modelingFeatureCount"] = len(features) - summary["sketchCount"] - summary["folderCount"]
         summary["features"] = features[:max_features]
         summary["featuresTruncated"] = len(features) > max_features
     except Exception as exc:  # noqa: BLE001
@@ -1623,6 +1636,80 @@ def part_box_mm(doc) -> dict[str, Any] | None:
         "max_mm": hi,
         "size_mm": [hi[i] - lo[i] for i in range(3)],
     }
+
+
+def _cyl_face_inventory(doc, face_limit: int = 1200, max_list: int = 10) -> dict[str, Any]:
+    """数一下件里有多少圆柱面（孔/轴），供 cut 失败时对账。
+
+    2026-12-21：F3/F5 两次 COM_NULL 根因完全不同（草图整块落在已有孔口里 /
+    刀底与 r=22 弧槽壁相切形成零厚度），SW 都只回同一句"草图没封闭"。这里给
+    **事实清单**（有几个圆柱面、多大直径），不回根因结论——判根因需要草图世界
+    坐标，代价高且容易误判。面数超上限就直接跳过，不拖慢主流程。
+    """
+    try:
+        bodies = []
+        for body_type, visible in ((0, False), (1, False)):
+            bodies = list(_value(doc, "GetBodies2", body_type, visible) or [])
+            if bodies:
+                break
+    except Exception:  # noqa: BLE001
+        return {"skipped": True, "reason": "取不到实体"}
+    per_body = []
+    total = 0
+    for body in bodies:
+        try:
+            cnt = int(_value(body, "GetFaceCount"))
+        except Exception:  # noqa: BLE001
+            try:
+                cnt = len(list(_value(body, "GetFaces") or []))
+            except Exception:  # noqa: BLE001
+                continue
+        per_body.append((body, cnt))
+        total += cnt
+    if total > face_limit:
+        return {"skipped": True, "faceCount": total,
+                "reason": f"面数 {total} 超过 {face_limit}，跳过圆柱面清点"}
+    dias: list[float] = []
+    for body, _cnt in per_body:
+        try:
+            faces = list(_value(body, "GetFaces") or [])
+        except Exception:  # noqa: BLE001
+            continue
+        for face in faces:
+            try:
+                surf = _value(face, "GetSurface")
+                if surf is None or not bool(_value(surf, "IsCylinder")):
+                    continue
+                params = list(_value(surf, "CylinderParams") or [])
+            except Exception:  # noqa: BLE001
+                continue
+            if len(params) >= 7:
+                dias.append(round(float(params[6]) * 2.0 * 1000.0, 2))
+    dias.sort()
+    return {"skipped": False, "faceCount": total, "solidCount": len(bodies),
+            "cylCount": len(dias), "diametersMm": dias[:max_list]}
+
+
+def _cut_failure_hint(doc, cut: bool) -> str:
+    """cut/extrude 返回空时的可执行提示（只在失败路径上付代价）。"""
+    parts: list[str] = []
+    box = part_box_mm(doc)
+    if box:
+        size = box.get("size_mm") or [0, 0, 0]
+        parts.append("件包围盒 %.1f×%.1f×%.1f mm" % (size[0], size[1], size[2]))
+    inv = _cyl_face_inventory(doc)
+    if inv.get("skipped"):
+        parts.append("圆柱面清点跳过（%s）" % inv.get("reason"))
+    elif inv.get("cylCount"):
+        parts.append("%d 个圆柱面，直径(mm) 前几个：%s" % (
+            inv["cylCount"], ", ".join(("%g" % d) for d in inv["diametersMm"])))
+    else:
+        parts.append("件里没有圆柱面")
+    parts.append(
+        "对照这两条：①轮廓是否整体落在上面某个 Ø 之内（落在已有孔口内，刀没有料可切）；"
+        "②刀底是否正好与某个面/圆柱壁相切（深度差 <0.01 mm 即零厚度，切不出来）"
+    )
+    return "；".join(parts)
 
 
 def geometry_snapshot(doc) -> dict[str, Any]:
@@ -4808,9 +4895,14 @@ def extrude(
                              reverse=reverse, merge=merge, draft_deg=draft_deg),
         )
     if feature is None:
+        try:
+            hint = _cut_failure_hint(doc, cut)
+        except Exception:  # noqa: BLE001
+            hint = ""
         raise SwError(
             "COM_NULL：SW 没有生成特征（" + "；".join(attempts) + "）。"
             "常见原因：草图没有封闭轮廓、草图被别的特征吃掉、或选中的不是草图"
+            + ("｜现场：" + hint if hint else "")
         )
     # 不再做前后树差集：`feature_names` 每次都是整棵树（含实体文件夹子特征），
     # 2026-12-10 实测一个盒子件上读一次 ~80 s，两次就把拉伸拖到 158 s。
@@ -5051,6 +5143,36 @@ def _pick_profile(doc, sketch_name: str, what: str):
     return profile
 
 
+def _sketch_centerlines(profile_feature) -> list:
+    """草图里的构造几何段（中心线）。取不到就回空表，绝不抛——它是"补轴"用的旁证。"""
+    try:
+        sk = _value(profile_feature, "GetSpecificFeature2")
+        segs = _value(sk, "GetSketchSegments") or []
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for seg in segs:
+        try:
+            if bool(_value(seg, "ConstructionGeometry")):
+                out.append(seg)
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def _centerline_brief(segs, limit: int = 4) -> str:
+    """中心线端点摘要（mm），给报错文案用：轴偏到哪一眼能看出来。"""
+    parts = []
+    for seg in list(segs)[:limit]:
+        try:
+            a = [round(float(v) * 1000.0, 2) for v in _value(seg, "GetStartPoint2")]
+            b = [round(float(v) * 1000.0, 2) for v in _value(seg, "GetEndPoint2")]
+            parts.append("%s→%s" % (a, b))
+        except Exception:  # noqa: BLE001
+            parts.append("?")
+    return "；".join(parts)
+
+
 def revolve(
     doc,
     sketch_name: str = "",
@@ -5105,12 +5227,34 @@ def revolve(
             t2 = 0.0
     attempts: list[str] = []
     feature = None
-    # 方向试错：绕中心线反向起转在真机上是常见失败源（轮廓在轴的哪一侧决定方向），
-    # 正反各试一次比让调用方猜 flip 更省事；谁成功就在返回里记谁。
-    for rev in ([bool(flip), not bool(flip)] if angle < 360.0 else [bool(flip)]):
+    # 2026-12-21 消融（probe_revolve_axis.py，偏心中心线 y=10 不过原点 + 一侧矩形）：
+    #   只选草图 mark0、草图mark0+中心线、草图mark4+中心线、只选草图+reverse、
+    #   中心线先选+草图后选 —— 五种配方**全部成功**，体积都精确 18849.56 mm³。
+    #   所以"偏心中心线"本身不是 REVOLVE_FAILED 的充分原因（F4 的真因未复现）。
+    # 但仍按"先最小、再补轴、最后反向"的顺序试：不替换已被验证的路径，
+    # 只在它失败时才把草图里的中心线显式选成回转轴（多中心线/轴是模型边时更确定）。
+    plans: list[tuple[bool, bool]] = [(bool(flip), False),
+                                      (bool(flip), True)]
+    if angle >= 360.0:
+        plans.append((not bool(flip), False))
+        plans.append((not bool(flip), True))
+    elif not bool(flip):
+        plans.extend([(True, False), (True, True)])
+    centerlines = _sketch_centerlines(profile)
+    for rev, use_axis in plans:
         _clear_selection(doc)
         if not _select(profile):
             raise SwError("COM_ERROR：选不中草图 %s" % profile_name)
+        axis_sel = False
+        if use_axis:
+            if not centerlines:
+                continue
+            try:
+                axis_sel = bool(centerlines[0].Select4(True, empty_dispatch()))
+            except Exception:  # noqa: BLE001
+                axis_sel = False
+            if not axis_sel:
+                continue
         args = (
             True,            # SingleDir
             True,            # IsSolid（要实体，不是曲面）
@@ -5127,16 +5271,18 @@ def revolve(
             thin_kind, t1 * MM, t2 * MM,   # ThinType + 两个薄壁厚度（m）
             bool(merge), True, True,
         )
-        attempts.append("FeatureRevolve2(angle=%g°, reverse=%s%s)"
-                        % (angle, rev, ", thin=%s/%g" % (thin_key, t1) if thin else ""))
+        attempts.append("FeatureRevolve2(angle=%g°, reverse=%s, axis=%s%s)"
+                        % (angle, rev, ("显式中心线" if axis_sel else "自动"),
+                           ", thin=%s/%g" % (thin_key, t1) if thin else ""))
         feature = _value(fm, "FeatureRevolve2", *args)
         if feature is not None:
             break
     if feature is None:
         raise SwError(
-            "REVOLVE_FAILED：SolidWorks 没能旋转草图 %s（试过 %d 次方向）。"
-            "草图里要有中心线，闭合轮廓要在中心线的一侧，不能跨轴。"
-            % (profile_name, len(attempts))
+            "REVOLVE_FAILED：SolidWorks 没能旋转草图 %s（试过 %d 个配方）。"
+            "草图里找到 %d 条中心线%s；闭合轮廓要在轴的一侧、不能跨轴，轮廓不能自交。"
+            % (profile_name, len(attempts), len(centerlines),
+               ("（%s）" % _centerline_brief(centerlines)) if centerlines else "")
         )
     try:
         fname = str(_value(feature, "Name"))

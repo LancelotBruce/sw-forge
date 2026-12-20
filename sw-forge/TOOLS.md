@@ -1,6 +1,6 @@
 # 工具一览与未竟目标
 
-2026-12-20 · sw-forge 五包 **88 个注册工具**（core 52 / feature 22 / surface 6 / mesh 3 / param 5）· 桥 **92 个 op**（4 个只有 op：`mesh_to_surface` 封存 + `ref_trace` / `ref_overlay` 纯图像 + `win_frame` 窗口控制〔12-21 加，K5〕）· 五包版本 **0.2.3** · 真机 SW2024 验收结论 · 28 条金样本全 PASS
+2026-12-20 · sw-forge 五包 **88 个注册工具**（core 52 / feature 22 / surface 6 / mesh 3 / param 5）· 桥 **95 个 op**（7 个只有 op：`mesh_to_surface` 封存 + `ref_trace` / `ref_overlay` 纯图像 + `win_frame` 窗口控制〔12-21 加，K5〕 + `feat_delete` 删特征/草图、`sketch_cleanup` 清孤儿草图、`sketch_info` 草图回读〔12-21 加，走 `sw_op`〕）· 五包版本 **0.2.3** · 真机 SW2024 验收结论 · 28 条金样本全 PASS
 
 > **本版口径（2026-12-20 续·草图补缺）**：新增 2 个 op——`sketch_convert`（转换实体引用，core 包 `py/ops_sketch.py`）与 `sketch_offset`（等距实体，同文件），并注册 JS 工具 `sw_forge_sketch_convert` / `sw_forge_sketch_offset`（core `lib/tools/sketch_extra.js`）。桥 op **89 → 91**，对外注册工具 **86 → 88**（core 50 → 52；feature JS 工具数不变，两个新 op 的工具挂 core 的 `sketch_extra.js`）。`sketch_mirror` 同日从 feature 迁回 core `py/ops_sketch.py`（core op 51 → 54、feature op 25 → 22，总数不变），只装 core 时三个草图工具不再缺 op。实机要点：`ISketchManager.ConvertEntities()` 在本机空转，真正生效的是 `SketchUseEdge3(Chain, InnerLoops)`——外环走 `(False, False)`、内环走 `(False, True)`（**True 只出内环**，不是文档说的外环+内环一起），没选中它也返回 True，判成功只能看段数增量；等距走 `SketchOffset2(Offset, BothDirections, Chain, CapEnds, MakeConstruction, AddDimensions)`，先选源草图段（`Select4`，类型 10），空选返回 False，闭合环正数=外扩、`MakeConstruction=1` 把**源图元**变构造线、新段插在 `GetSketchSegments` 列表前面。真机验收（测试件 `测试_测试_草图转换等距_01_01`，60×30×10 板 + Ø12 圆柱合并，前视面带内环）：`sketch_convert{face_point_mm:[20,0,5], faces:[[20,0,5]], loops:"all"}` 一步新建面上草图 `草图33` 并转入 5 段（4 line 60/30 + 1 ARC 37.699 = Ø12 圆）；`sketch_offset{+2mm}` 5 → 10 段（外环 60×30→64×34、圆 r6→r8，总长 217.699→463.965）；再 `-1mm` 10 → 20 段（总长 899.363，四条环各内缩 1）；`plane:"front"` + `edges:[[30,0,5],[0,15,5]]` → 2 段 90.0 mm；`both:true` +1.5 → 6 段 270.0；`cap:1, chain:false` → +3 段（两段 ARC 4.71 帽 + 1 线段）；错误路径 `NO_TARGET`/`NO_SKETCH`/`SELECT_FAILED`/`BAD_REQUEST` 齐全，且失败后都不残留草图编辑态/基准面、体积不变。
 
@@ -20,9 +20,9 @@
 > **材料与截图（2026-12-13 续）**：新增 5 个只走 Python 桥、未注册 JS 工具的 op——`material`（指派材料）、`materials`（材料库诊断/近似名）、`capture`（宽幅单视角截图）、`ref_geometry`（参考几何显示开关）、`sketch_lengths`（草图段长求和，API 米 → ×1000 mm）。
 > **工程图 2D 标注（2026-12-13 续）**：新增 3 个只走 Python 桥、未注册 JS 工具的 op——`drawing_pick`（视图内可见实体拾取）、`drawing_dimension`（同源双实体建尺寸 + 值自检回滚）、`drawing_dimensions`（列/删/移已有尺寸，含图纸视图）。详见 `packages/core/CHANGELOG.md` 的「工程图 2D 标注 P0」段与 G29。
 > **国标文本核查（2026-12-13 续）**：再新增 2 个只走 Python 桥、未注册 JS 工具的 op——`gb_lookup`（GB/T 1800.2-2020 极限偏差 / GB/T 1095-2003 键槽剖面查表）、`drawing_check`（标注文本国标核查，ERROR/WARN/INFO 清单）。零第三方依赖（纯 `re`），不碰 SolidWorks。**只判文字层**：文字压线/线宽分层/粗糙度符号朝向不判——SW 导出的 PDF 上实测 `thick_lines=0`、`roughness_symbols_detected=0`、白底遮罩为 0，硬判一张图会吐 24 条假 ERROR。
-> 桥 op **92 个**（桥直接读仓库；12-21 加 `win_frame` 后 91 → 92；12-20 加草图两 op `sketch_convert` / `sketch_offset` 后是 91；当日早些时候并入 `ref_trace` / `ref_overlay` 时是 89）。88 个注册工具与 92 个 op **不是一一对应**：工具层按包注册且名称与 op 不同名（`sw_forge_mass_properties` ↔ `inspect`、`sw_dwg_view` ↔ `drawing`），没配套 JS 工具的 op 一律走 `sw_op` 兜底。`scripts\count-tools.ps1` 实测差额只剩 4 个：`ref_trace` / `ref_overlay`（纯图像，故意不注册）+ `mesh_to_surface`（封存未注册，SW2024 的 `SurfaceFromMesh` 恒 errcode=-1）+ `win_frame`（K5 窗口控制，只走 Python 桥）。
+> 桥 op **95 个**（桥直接读仓库；12-21 先后加 `win_frame`（91 → 92）与清理/回读三件 `feat_delete` / `sketch_cleanup` / `sketch_info`（92 → 95）；12-20 加草图两 op `sketch_convert` / `sketch_offset` 后是 91；当日早些时候并入 `ref_trace` / `ref_overlay` 时是 89）。88 个注册工具与 95 个 op **不是一一对应**：工具层按包注册且名称与 op 不同名（`sw_forge_mass_properties` ↔ `inspect`、`sw_dwg_view` ↔ `drawing`），没配套 JS 工具的 op 一律走 `sw_op` 兜底。`scripts\count-tools.ps1` 实测差额 7 个：`ref_trace` / `ref_overlay`（纯图像，故意不注册）+ `mesh_to_surface`（封存未注册，SW2024 的 `SurfaceFromMesh` 恒 errcode=-1）+ `win_frame`（K5 窗口控制）+ `feat_delete` / `sketch_cleanup` / `sketch_info`（12-21 清理/回读三件，只走 Python 桥）。
 >
-> **单一契约（2026-12-21，K2）**：工具 / op / MCP 工具的唯一同源账本是仓库根 `contract.json`（由 `scripts\contract.py` 从代码扫描生成，纯标准库、任意 Python 3.9+ 可跑）：`ops`（92 个，名字/包/文件/摘要）、`tools`（88 个，名字/包/文件/调用的 op）、`mcpTools`（8 个）、`opOnly`（4 个）、`counts.byPackage`。`python scripts\contract.py --check` 校验契约与代码一致，并核对 README / TOOLS / SKILL 三份文档的计数、「只有 op」名单、TOOLS 工具清单覆盖与 SKILL op 覆盖；`--sync` 重写契约并把三份文档里的计数改对（名单缺新名字时如实报错不代写）。新增 op 只改 `ops_*.py` 一处再跑 `--sync`。
+> **单一契约（2026-12-21，K2）**：工具 / op / MCP 工具的唯一同源账本是仓库根 `contract.json`（由 `scripts\contract.py` 从代码扫描生成，纯标准库、任意 Python 3.9+ 可跑）：`ops`（95 个，名字/包/文件/摘要）、`tools`（88 个，名字/包/文件/调用的 op）、`mcpTools`（8 个）、`opOnly`（7 个）、`counts.byPackage`。`python scripts\contract.py --check` 校验契约与代码一致，并核对 README / TOOLS / SKILL 三份文档的计数、「只有 op」名单、TOOLS 工具清单覆盖与 SKILL op 覆盖；`--sync` 重写契约并把三份文档里的计数改对（名单缺新名字时如实报错不代写）。新增 op 只改 `ops_*.py` 一处再跑 `--sync`。
 
 > **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
 > `param_set` 回包带上包围盒前后值；`feat_pick` 回包带上每条边的中点与长度；`dimension` 支持 `sketch` 指定草图；
@@ -88,6 +88,16 @@
 | op | 能干什么 |
 | --- | --- |
 | `win_frame` | 隐藏/恢复 SOLIDWORKS 主框架（Win32 `ShowWindow`，不走 COM）。`action`：`status`（默认）看主框架 可见/最小化/标题/矩形；`hide` 藏起来并置「粘住」档（之后每个 op 收尾若 SW 又把主框架显示回来会自动再按回去——实测 `dev_new` 会）；`show` 按隐藏前状态放回（原来最小化就仍最小化，默认不抢前台；`activate:true` 才拉前台/最大化）。隐藏期间建件/建模/`view` 截图照常；`dev_gate`/`dev_new`/`dev_close` 不依赖窗口句柄。状态文件 `%TEMP%\sw-forge-frame-state.json` |
+
+### 特征/草图清理与回读 op（只走 Python 桥，未注册 JS 工具，2026-12-21 加）
+
+> 来由：前端盖 ZXZSB-002 建模收尾——`sketch_face` 成功、后续 `build` 失败留下孤儿草图（草图17/19）没有正规删除口；排查回转/刀体失败时又没法回读草图中心线位置与轮廓端点。`feat_delete` 在 `ops_feature.py`（另一路并行加），`sketch_cleanup` / `sketch_info` 在 `packages/feature/py/ops_aux.py`。
+
+| op | 能干什么 |
+| --- | --- |
+| `feat_delete` | 按名删特征/草图（`names` 列表或单个、`dry_run` 只查不删）。删除走 `sw_com.rollback`（每步回读特征树，真没了才记 `removed`）；回 `removed` / `blocked`（在却没删掉）/ `missing` / `featureCountBefore|After|Delta` / `volumeBeforeMm3` / `volumeMm3` / `volumeDeltaMm3`；名字一个都不存在 → `NOT_FOUND`。`feat_` 前缀 → 走 doc_guard（`doc` 必填） |
+| `sketch_cleanup` | 清掉**未被任何特征消耗**的孤儿草图（`sketch_face` 成功但 `build` 失败留下的那类）。`doc` 必填（不在 doc_guard 写名单里，op 自己拦）；`dry_run:true` 只列不删。判据：`FeatureManager.GetFeatures(True)` 列顶层，顶层草图名不在任何顶层特征的子特征链（`GetFirstSubFeature` → `GetNextSubFeature`，60 步护栏）里即孤儿；删除走 `sw_com.rollback`，回 `sketchCount` / `consumedCount` / `orphans` / `deleted` / `remaining` / `volumeBeforeMm3` / `volumeAfterMm3` / `volumeDeltaMm3`。只支持零件 |
+| `sketch_info` | 只读回读一张草图的图元（排障用：回转跨轴 / 轮廓漂移 / 中心线位置）。`sketch` 名必填、`doc` 可省。每段 `from`/`to`（mm）、`lengthMm`、`construction`（构造线/中心线）、`rawType`（`GetType` 原值）、`kind`（circle/arc/line/other，靠 `GetRadius`+`IsCircle` 推断）、`radiusMm`、`centerMm`；整体 `segmentCount` / `constructionCount` / `lengthMm` / `centerlines` / `bboxMm`（圆弧按 圆心±R 补全，整圆起=终不缩水）。**坐标是草图局部 mm**（未做 ModelToSketch 反变换——反变换要进编辑态拿 ActiveSketch，只读 op 不碰编辑态） |
 
 ### surface — `sw-forge-surface`（6 个，全过）
 
@@ -190,7 +200,12 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
 
 ## 验收状态
 
-- **88 个注册**（口径以根目录 `contract.json` 为准，2026-12-21 起由 `scripts\contract.py` 校验）：core 52 / feature 22 / surface 6 / mesh 3 / param 5；桥 92 个 op，只有 `ref_trace` / `ref_overlay`（纯图像）、封存的 `mesh_to_surface` 与 `win_frame`（K5 窗口控制）没有 JS 工具。`feat_edit` 受限（后期绑定 COM 下写入不持久）。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**；`dev_*` 四件与 `sw_feat_hole_toolbox(_table)` 只做过调用冒烟。质量属性在 G01–G19 全量回归中稳定回读。
+- **88 个注册**（口径以根目录 `contract.json` 为准，2026-12-21 起由 `scripts\contract.py` 校验）：core 52 / feature 22 / surface 6 / mesh 3 / param 5；桥 95 个 op，只有 `ref_trace` / `ref_overlay`（纯图像）、封存的 `mesh_to_surface`、`win_frame`（K5 窗口控制）与 `feat_delete` / `sketch_cleanup` / `sketch_info`（12-21 清理/回读三件，只走 Python 桥）没有 JS 工具。`feat_edit` 受限（后期绑定 COM 下写入不持久）。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**；`dev_*` 四件与 `sw_feat_hole_toolbox(_table)` 只做过调用冒烟。质量属性在 G01–G19 全量回归中稳定回读。
+- **2026-12-21 清理/回读三件（`feat_delete` / `sketch_cleanup` / `sketch_info`，只走 Python 桥）**：
+  - `feat_delete`（`ops_feature.py`）：经 `sw_com.rollback` 删（每步回读树，真没了才记 `removed`），回 `removed`/`blocked`/`missing`/特征数与体积前后对比；名字一个不在 → `NOT_FOUND`；`dry_run` 只报在不在。
+  - `sketch_cleanup`（`ops_aux.py`）：`FeatureManager.GetFeatures(True)` 列顶层 + 子特征链（`GetFirstSubFeature`→`GetNextSubFeature`）判已消耗；孤儿 = 顶层草图不在任何子特征链里。`doc` 必填；`dry_run` 先看；删除走 `sw_com.rollback`，回 `orphans`/`deleted`/`remaining` + 体积对比。
+  - `sketch_info`（`ops_aux.py`）：只读回读草图图元（`from`/`to`/`lengthMm`/`construction`/`rawType`/`kind`/`radiusMm`/`centerMm` + `centerlines`/`bboxMm`），坐标为草图局部 mm（未做 ModelToSketch 反变换）。
+  - 实测（2026-12-21，SW2024 SP0.1，走桥 `/op`）：`sketch_info{草图13}`（前端盖主孔回转草图）→ 11 段、constructionCount=1、中心线认出 `[0,5]→[0,-70]`；`sketch_info{草图20}` → circle r7.5 圆心 `[0,-49]`、bbox `[-7.5,-56.5,7.5,-41.5]`；`sketch_cleanup{doc:"前端盖_v1.SLDPRT", dry_run:true}` → 24 草图 / 24 已消耗 / `orphans:[]`；写路径在 dev 件 `测试_孤儿清扫测试_01`（40×20×8 板 6400 mm³ + 多余顶面草图）：dry → `orphans:["草图2"]` → 真删 → 体积不变、再调幂等 → `dev_close delete:true` 已清。错误路径：不带 doc → `BAD_REQUEST`；`sketch_info` 指向实体特征 → `BAD_REQUEST：…不是草图（类型 ICE）`；草图不存在 → `NOT_FOUND` 列可选名。
 - **2026-12-20 草图补缺 2 个已真机验收**（测试件 `测试_测试_草图转换等距_01_01`，60×30×10 板 + Ø12 圆柱合并成一体，实跑后已删；走桥 `/op` 入口 `swj.SW`）：
   - `sketch_convert` → 面点 `[20,0,5]` + `loops:"all"` + `face_point_mm:[20,0,5]`：一步新建面上草图 `草图33`（`createdSketch:true` `createdOn:"face@(20.00, 0.00, 5.00)"`），0 → 5 段（4 line 30/60 + 1 ARC 37.699，长 217.699），`edit:true` 时 `stillEditing:true`；`plane:"front"` + `edges:[[30,0,5],[0,15,5]]` → 新建 `草图34`、2 段 90.0 mm、缺省退出（`stillEditing:false`）；
   - `sketch_offset` → 编辑态续跑 `+2mm`（`edit:false`）：5 → 10 段（+5：外环 64×34、圆 r8 长 50.265），总长 217.699 → 463.965；按名进入 `-1mm`：10 → 20 段（+10，总长 899.363）；`both:true +1.5` → 2 → 6 段（270.0）；`cap:1, chain:false, segments:[1]` → +3 段（2 段 ARC 4.71 + 1 line）；`make_construction:true` → 源段 `ConstructionGeometry=true`、产物普通线；

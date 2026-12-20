@@ -2,6 +2,20 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-21（补工具：`sketch_cleanup` 孤儿草图清扫 + `sketch_info` 草图回读）
+
+新增 `packages/feature/py/ops_aux.py`（2 个 op，均只有 op、无 JS 工具，走 `sw_op`；桥 op 93 → **95**）。与另一路并行修的 `feat_delete`（在 `ops_feature.py`）互补，不重复定义。
+
+- `sketch_cleanup {doc, dry_run?}`：清掉**未被任何特征消耗**的孤儿草图（`sketch_face` 成功、后续 `build` 失败留下的那类）。`doc` 必填（本 op 不在 doc_guard 写名单里，自己拦）。判据：`FeatureManager.GetFeatures(True)` 列顶层，顶层草图名不在任何顶层特征的子特征链（`GetFirstSubFeature` → `GetNextSubFeature`，60 步护栏）里即孤儿；删除走 `sw_com.rollback`（内部回读树校验），回 `orphans` / `deleted` / `remaining` / `volumeBeforeMm3` / `volumeAfterMm3` / `volumeDeltaMm3`。只支持零件（`GetType()!=1` 拒）。
+- `sketch_info {sketch, doc?}`（只读）：回读一张草图的图元清单，排障用（回转跨轴 / 轮廓漂移 / 中心线位置）。每段 `from`/`to`（草图局部 mm，`_seg_endpoints_mm` 同源）、`lengthMm`、`construction`（`ConstructionGeometry`）、`rawType`（`GetType`）、`kind`（circle/arc/line/other，靠 `GetRadius`+`IsCircle` 推断，圆退化用弧长≈2πR 兜底）、`radiusMm`、`centerMm`（`GetCenterPoint2`）；整体回 `segmentCount` / `constructionCount` / `lengthMm` / `centerlines` / `bboxMm`（圆弧按 圆心±R 补全，避免整圆起=终缩水）。坐标是草图局部 mm，**没做** ModelToSketch 反变换（反变换要进编辑态拿 ActiveSketch，只读 op 不碰编辑态）。
+- `feat_delete`（`ops_feature.py`，同日补的真删验收）：40×20×10 板 + 一张没人消耗的圆草图（`tree=21 sketch=2 modeling=5 vol=8000`）→ `feat_delete{names:["草图2"]}` 回 `removed:["草图2"] / blocked:[] / missing:[] / featureCountDelta:-1 / volumeDeltaMm3:0 / geom.ok:true`，再 inspect 得 `tree=20 sketch=1 modeling=5`、体积仍 8000；名字全不存在 → `NOT_FOUND`；不带 `doc` → `DOC_REQUIRED`（`feat_` 前缀走 doc_guard）。
+- 实机验收（2026-12-21，SW2024 SP0.1，走桥 `/op`）：
+  - `sketch_info{sketch:"草图13"}`（前端盖主孔回转草图）→ 11 段、constructionCount=1，centerline `[0,5]→[0,-70]` 认出；整圆段 `草图20` → `kind:"circle"`, `radiusMm:7.5`, `centerMm:[0,-49]`，bbox 由 圆心±R 补全为 `[-7.5,-56.5,7.5,-41.5]`；
+  - `sketch_cleanup{doc:"前端盖_v1.SLDPRT", dry_run:true}` → `sketchCount:24, consumedCount:24, orphans:[]`（清理后的正式件全部被消耗，无孤儿）；
+  - 写路径（dev 件 `测试_孤儿清扫测试_01`：40×20×8 板 = 6400 mm³ + 一张多余顶面草图）→ dry_run `orphans:["草图2"]` → 真删 `deleted:["草图2"]`，体积 6400 → 6400（Δ0），再调幂等 `orphans:[]`；`dev_close delete:true` 已清；
+  - 错误路径：不带 doc → `BAD_REQUEST`（文案说明可加 dry_run:true）；`sketch_info` 指向实体特征 → `BAD_REQUEST：…不是草图（类型 ICE）`；不存在的草图 → `NOT_FOUND` 并列出可选草图名。
+- 文档：`scripts/contract.py --sync` 后手补 README / TOOLS 的「只有 op」句与 SKILL.md op 速查（feat_delete / sketch_cleanup / sketch_info），`contract.py --check` → OK（88 工具 / 95 op / 只有 op 7）。
+
 ## [0.2.3] 2026-12-20（版本对齐 + 草图 op 迁回 core）
 
 随五包统一 `0.2.2` → **`0.2.3`**。`ops_sketch.py`（`sketch_convert` / `sketch_offset`）与 `sketch_mirror` 已迁回 core `packages/core/py/ops_sketch.py`（JS 工具都在 core，op 留在本包会导致只装 core 缺 op）；本包 op 25 → **22**（`ops_mirror.py` 仅保留 `feat_mirror`），JS 工具仍 22 个。无其它功能变更。

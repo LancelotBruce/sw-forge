@@ -637,7 +637,22 @@ def inspect(args):
     if args.get("features", True):
         try:
             t_feat = time.perf_counter()
-            data["features"] = sw_com.list_features(doc)
+            feats = sw_com.list_features(doc)
+            data["features"] = feats
+            # 2026-12-21：`features` 是**顶层链**，文件夹/Origin/实体文件夹都在里面，
+            # 拿 len() 当"特征数"会对不上账（前端盖 v1 报 68，其中 8 个是文件夹节点）。
+            # 三个口径分开给，别再靠数数组长度下结论。
+            data["treeNodeCount"] = len(feats)
+            data["sketchCount"] = sum(1 for f in feats if f.get("type") == "ProfileFeature")
+            # 文件夹的 TypeName2 是 FavoriteFolder / SolidBodyFolder / MaterialFolder…，
+            # 没有统一的 "FtrFolder"，只能按后缀认。
+            data["folderCount"] = sum(1 for f in feats
+                                      if str(f.get("type") or "").endswith("Folder"))
+            data["originCount"] = sum(1 for f in feats
+                                      if f.get("type") in ("OriginProfileFeature", "Origin")
+                                      or f.get("name") == "原点")
+            data["modelingFeatureCount"] = (len(feats) - data["sketchCount"]
+                                            - data["folderCount"] - data["originCount"])
             timing["featuresMs"] = round((time.perf_counter() - t_feat) * 1000, 1)
         except Exception as exc:  # noqa: BLE001
             data["featuresError"] = str(exc)

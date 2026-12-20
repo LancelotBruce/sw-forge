@@ -2134,8 +2134,114 @@ def feat_flex(args):
     }
 
 
+# ------------------------------------------------------------ 操作：删特征
+
+def feat_delete(args):
+    """删特征 / 删草图（孤儿草图、试错残留、建错件的清理口）。
+
+    args:
+      names    : 特征名 或 名字数组（必填；按特征树里的 Name 精确匹配）
+      dry_run  : True 只回读报告"在不在"，不删（默认 False）
+
+    ── 为什么要有这个 op（2026-12-21，前端盖 v1 收尾时定的）
+    桥此前没有对外删特征的口子，清理前端盖特征树里两张失败尝试留下的孤儿草图
+    （草图17 / 草图19）只能另起一个 COM 进程直连 `sw_com.connect()` 调内部
+    `rollback()`，**绕过了桥的全局串行锁**——万一这时桥里还有 op 在跑，就是两路
+    同时操作同一个 SolidWorks 实例。包成 op 之后清理走正规队列。
+
+    自证口径：
+      1. 删除一律经 `sw_com.rollback()`，它每步删完**回读特征树**，`find_feature()
+         is None` 才记进 removed。只看 `EditDelete` 没抛异常是不作数的——2026-12-12
+         踩过两次"报删未删"（草图没真正选中时 SW 只弹"无任何一个所选的实体可被删除"）。
+      2. 名字**一个都不存在**时直接抛 NOT_FOUND，不静默成功（多半是名字写错，
+         或这张草图在别的文档里）。
+      3. 存在却没删掉的（被引用、被压缩、选不中）单列在 `blocked`，不冒充 removed。
+      4. 删前后回读特征数 / 体积 / 实体数，让调用方自己判断有没有连带删掉别的东西
+         ——删父特征会连坐子特征，体积也会掉，这两个数字是唯一的证据。
+    """
+    doc = _target_doc(_sw(args), args)
+    raw = args.get("names")
+    if raw is None:
+        raw = args.get("name")
+    if isinstance(raw, str):
+        names = [raw]
+    elif isinstance(raw, (list, tuple)):
+        names = list(raw)
+    else:
+        raise sw_com.SwError("BAD_REQUEST：names 必须是特征名或名字数组（收到 %r）" % (raw,))
+    names = [str(n).strip() for n in names if str(n).strip()]
+    if not names:
+        raise sw_com.SwError("BAD_REQUEST：names 不能为空")
+    if len(names) > 50:
+        raise sw_com.SwError("BAD_REQUEST：一次最多删 50 个（收到 %d 个）" % len(names))
+
+    present, missing = [], []
+    for name in names:
+        (present if _find_feature(doc, name) is not None else missing).append(name)
+    if not present:
+        raise sw_com.SwError(
+            "NOT_FOUND：特征树里一个都没找到（%s）。先用 inspect {features:true} 核对真实名字"
+            "（中文模板下是「草图17」这种，不带前缀）" % "、".join(names))
+
+    if bool(args.get("dry_run")):
+        return {
+            "ok": True,
+            "op": "delete",
+            "dryRun": True,
+            "present": present,
+            "missing": missing,
+            "message": "试运行：%d 个在树里、%d 个不存在，未删除任何东西"
+                       % (len(present), len(missing)),
+        }
+
+    before_count = _feature_count(doc)
+    before = _geom_snapshot(doc)
+    _clear_selection(doc)
+    removed = sw_com.rollback(doc, present)
+    _clear_selection(doc)
+    after_count = _feature_count(doc)
+    after = _geom_snapshot(doc)
+
+    blocked = [n for n in present if n not in removed]
+    before_vol = before.get("volume_mm3")
+    after_vol = after.get("volume_mm3")
+    delta_vol = None
+    if isinstance(before_vol, (int, float)) and isinstance(after_vol, (int, float)):
+        delta_vol = round(float(after_vol) - float(before_vol), 4)
+    count_delta = None
+    if before_count is not None and after_count is not None:
+        count_delta = int(after_count) - int(before_count)
+
+    note = []
+    if blocked:
+        note.append("有 %d 个没删掉（被引用/压缩/选不中）：%s" % (len(blocked), "、".join(blocked)))
+    if missing:
+        note.append("有 %d 个名字不存在：%s" % (len(missing), "、".join(missing)))
+    if delta_vol is not None and abs(delta_vol) > 1e-6:
+        note.append("体积变化 %.3f mm³（删父特征会连坐子特征，属正常）" % delta_vol)
+
+    return {
+        "ok": True,
+        "op": "delete",
+        "removed": removed,
+        "blocked": blocked,
+        "missing": missing,
+        "featureCountBefore": before_count,
+        "featureCountAfter": after_count,
+        "featureCountDelta": count_delta,
+        "volumeBeforeMm3": before_vol,
+        "volumeMm3": after_vol,
+        "volumeDeltaMm3": delta_vol,
+        "solids": after.get("solidCount"),
+        "message": "已删 %d/%d 个：%s%s" % (
+            len(removed), len(present), "、".join(removed) or "(无)",
+            ("；" + "；".join(note)) if note else ""),
+    }
+
+
 OPS = {
     "feat_pick": feat_pick,
+    "feat_delete": feat_delete,
     "feat_flex": feat_flex,
     "feat_fillet": feat_fillet,
     "feat_chamfer": feat_chamfer,

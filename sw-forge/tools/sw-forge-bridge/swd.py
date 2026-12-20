@@ -1032,6 +1032,11 @@ class Handler(BaseHTTPRequestHandler):
                 reply = job_submit(body.get("op"), body.get("args", {}),
                                    timeout=body.get("timeout"),
                                    window=body.get("window"))
+                # 2026-12-21：op 回包绝不允许是 null 裸体。历史上 journal_mark 偶发回
+                # 一个字面量 null，客户端 json.loads 出 None，驱动脚本被迫写 None→成功
+                # 的兼容分支。这里兜底成 {ok, data}，让它永远是对象。
+                if not isinstance(reply, dict):
+                    reply = {"ok": True, "data": reply}
                 reply["ms"] = int((time.perf_counter() - started) * 1000)
                 return self._send(200, reply)
             return self._send(404, {"ok": False, "code": "NO_ROUTE", "message": path})
