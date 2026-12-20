@@ -1,0 +1,42 @@
+{
+  "name": "sw-forge-drawing",
+  "version": "0.2.3",
+  "description": "SOLIDWORKS 工程图：标准视图、标题栏、尺寸标注、剖视图、局部放大、图纸管理、GB 明细表与国标查表。需要 sw-forge 核心包提供通道。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "lib/",
+    "py/",
+    "cordis.patch.yml",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "dsh": ">=0.2.1-rc.0",
+    "node": ">=20",
+    "os": ["win32"]
+  },
+  "peerDependencies": {
+    "sw-forge": "workspace:*"
+  },
+  "keywords": [
+    "solidworks",
+    "drawing",
+    "dwg",
+    "bom",
+    "gb",
+    "dimension",
+    "annotation"
+  ],
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

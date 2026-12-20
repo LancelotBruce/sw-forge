@@ -4,3 +4,6 @@ packages:
   - packages/surface
   - packages/mesh
   - packages/param
+  - packages/drawing
+  - packages/sheetmetal
+  - packages/analysis

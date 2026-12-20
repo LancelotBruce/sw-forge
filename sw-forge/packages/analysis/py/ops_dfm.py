@@ -18,12 +18,18 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 
 import sw_com
-from dfm import dfm_review as _engine
-from dfm.dfm_profiles import validate_profile as _validate_profile
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+from dfm import dfm_review as _engine  # noqa: E402
+from dfm.dfm_profiles import validate_profile as _validate_profile  # noqa: E402
 from sw_forge_runtime import _sw, _target_doc, _need, log
 
 OPS = {}

@@ -8,8 +8,8 @@
     "opOnly": 7,
     "byPackage": {
       "core": {
-        "tools": 52,
-        "ops": 55
+        "tools": 35,
+        "ops": 39
       },
       "feature": {
         "tools": 22,
@@ -26,6 +26,18 @@
       "param": {
         "tools": 5,
         "ops": 5
+      },
+      "drawing": {
+        "tools": 14,
+        "ops": 13
+      },
+      "sheetmetal": {
+        "tools": 1,
+        "ops": 1
+      },
+      "analysis": {
+        "tools": 2,
+        "ops": 2
       }
     }
   },
@@ -83,104 +95,104 @@
     },
     {
       "name": "sw_dwg_annotate",
-      "package": "core",
-      "file": "packages/core/lib/tools/drawing.js",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/drawing.js",
       "ops": [
         "drawing_annotate"
       ]
     },
     {
       "name": "sw_dwg_bom",
-      "package": "core",
-      "file": "packages/core/lib/tools/bom.js",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/bom.js",
       "ops": [
         "dwg_bom"
       ]
     },
     {
       "name": "sw_dwg_check",
-      "package": "core",
-      "file": "packages/core/lib/tools/gb.js",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/gb.js",
       "ops": [
         "drawing_check"
       ]
     },
     {
       "name": "sw_dwg_detail_view",
-      "package": "core",
-      "file": "packages/core/lib/tools/dwg_detail.js",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/dwg_detail.js",
       "ops": [
         "dwg_detail_view"
       ]
     },
     {
       "name": "sw_dwg_dimension",
-      "package": "core",
-      "file": "packages/core/lib/tools/drawing_dim.js",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/drawing_dim.js",
       "ops": [
         "drawing_dimension"
       ]
     },
     {
       "name": "sw_dwg_dimensions",
-      "package": "core",
-      "file": "packages/core/lib/tools/drawing_dim.js",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/drawing_dim.js",
       "ops": [
         "drawing_dimensions"
       ]
     },
     {
       "name": "sw_dwg_export",
-      "package": "core",
-      "file": "packages/core/lib/tools/drawing.js",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/drawing.js",
       "ops": [
         "drawing_export"
       ]
     },
     {
       "name": "sw_dwg_pick",
-      "package": "core",
-      "file": "packages/core/lib/tools/drawing_dim.js",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/drawing_dim.js",
       "ops": [
         "drawing_pick"
       ]
     },
     {
       "name": "sw_dwg_read_bom",
-      "package": "core",
-      "file": "packages/core/lib/tools/bom.js",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/bom.js",
       "ops": [
         "dwg_read_bom"
       ]
     },
     {
       "name": "sw_dwg_section",
-      "package": "core",
-      "file": "packages/core/lib/tools/drawing.js",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/drawing.js",
       "ops": [
         "drawing_section"
       ]
     },
     {
       "name": "sw_dwg_sheet",
-      "package": "core",
-      "file": "packages/core/lib/tools/dwg_sheet.js",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/dwg_sheet.js",
       "ops": [
         "dwg_sheet"
       ]
     },
     {
       "name": "sw_dwg_title",
-      "package": "core",
-      "file": "packages/core/lib/tools/drawing.js",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/drawing.js",
       "ops": [
         "drawing_title"
       ]
     },
     {
       "name": "sw_dwg_view",
-      "package": "core",
-      "file": "packages/core/lib/tools/drawing.js",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/drawing.js",
       "ops": [
         "drawing"
       ]
@@ -451,16 +463,16 @@
     },
     {
       "name": "sw_forge_dfm_profiles",
-      "package": "core",
-      "file": "packages/core/lib/tools/dfm.js",
+      "package": "analysis",
+      "file": "packages/analysis/lib/tools/dfm.js",
       "ops": [
         "dfm_profiles"
       ]
     },
     {
       "name": "sw_forge_dfm_review",
-      "package": "core",
-      "file": "packages/core/lib/tools/dfm.js",
+      "package": "analysis",
+      "file": "packages/analysis/lib/tools/dfm.js",
       "ops": [
         "dfm_review"
       ]
@@ -563,8 +575,8 @@
     },
     {
       "name": "sw_forge_sheet_metal",
-      "package": "core",
-      "file": "packages/core/lib/tools/sheet_metal.js",
+      "package": "sheetmetal",
+      "file": "packages/sheetmetal/lib/tools/sheet_metal.js",
       "ops": [
         "sheet_metal"
       ]
@@ -635,8 +647,8 @@
     },
     {
       "name": "sw_gb_lookup",
-      "package": "core",
-      "file": "packages/core/lib/tools/gb.js",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/gb.js",
       "ops": [
         "gb_lookup"
       ]
@@ -829,14 +841,14 @@
     },
     {
       "name": "dfm_profiles",
-      "package": "core",
-      "file": "packages/core/py/ops_dfm.py",
+      "package": "analysis",
+      "file": "packages/analysis/py/ops_dfm.py",
       "doc": "列出内置工艺档位（只读，不碰 SolidWorks）。"
     },
     {
       "name": "dfm_review",
-      "package": "core",
-      "file": "packages/core/py/ops_dfm.py",
+      "package": "analysis",
+      "file": "packages/analysis/py/ops_dfm.py",
       "doc": "对当前零件做 DFM 复核。参数是\"声明\"，几何由 SolidWorks 实测补。"
     },
     {
@@ -853,74 +865,74 @@
     },
     {
       "name": "drawing_annotate",
-      "package": "core",
-      "file": "packages/core/py/ops_drawing.py",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_drawing.py",
       "doc": "把模型尺寸导入工程图（界面「模型项目」）。"
     },
     {
       "name": "drawing_check",
-      "package": "core",
-      "file": "packages/core/py/ops_gb.py",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_gb.py",
       "doc": "国标标注文本核查（纯文本，不碰 SolidWorks）。"
     },
     {
       "name": "drawing_dimension",
-      "package": "core",
-      "file": "packages/core/py/ops_drawing.py",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_drawing.py",
       "doc": "在工程图视图上建一条**真驱动**尺寸（不是只读注释）。"
     },
     {
       "name": "drawing_dimensions",
-      "package": "core",
-      "file": "packages/core/py/ops_drawing.py",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_drawing.py",
       "doc": "工程图尺寸清单：list / delete / move（含图纸视图上的草图尺寸）。"
     },
     {
       "name": "drawing_export",
-      "package": "core",
-      "file": "packages/core/py/ops_drawing.py",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_drawing.py",
       "doc": "把当前工程图导出为 DXF / DWG / PDF（激光切割、线切割外协下料）。"
     },
     {
       "name": "drawing_pick",
-      "package": "core",
-      "file": "packages/core/py/ops_drawing.py",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_drawing.py",
       "doc": "拾取工程图视图里的可标注实体（为建尺寸准备选择器）。"
     },
     {
       "name": "drawing_section",
-      "package": "core",
-      "file": "packages/core/py/ops_drawing.py",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_drawing.py",
       "doc": "在父视图上画剖切线并生成剖视图。"
     },
     {
       "name": "drawing_title",
-      "package": "core",
-      "file": "packages/core/py/ops_drawing.py",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_drawing.py",
       "doc": "复位图纸比例并写标题栏「名称/代号/材料」。"
     },
     {
       "name": "dwg_bom",
-      "package": "core",
-      "file": "packages/core/py/ops_bom.py",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_bom.py",
       "doc": "在工程图视图上插 BOM 明细表（默认 GB 模板、右下角锚点、仅零件）。"
     },
     {
       "name": "dwg_detail_view",
-      "package": "core",
-      "file": "packages/core/py/ops_detail.py",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_detail.py",
       "doc": "在父视图上画放大圆并生成局部放大视图。"
     },
     {
       "name": "dwg_read_bom",
-      "package": "core",
-      "file": "packages/core/py/ops_bom.py",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_bom.py",
       "doc": "读工程图里的 BOM 表（特征树枚举，不依赖插入时的返回对象）。"
     },
     {
       "name": "dwg_sheet",
-      "package": "core",
-      "file": "packages/core/py/ops_sheet.py",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_sheet.py",
       "doc": "工程图多图纸：list 列 / new 新建 / activate 切换。"
     },
     {
@@ -1027,8 +1039,8 @@
     },
     {
       "name": "gb_lookup",
-      "package": "core",
-      "file": "packages/core/py/ops_gb.py",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_gb.py",
       "doc": "查国标表（纯查表，零第三方依赖，不碰 SolidWorks）。"
     },
     {
@@ -1207,8 +1219,8 @@
     },
     {
       "name": "sheet_metal",
-      "package": "core",
-      "file": "packages/core/py/ops_sheetmetal.py",
+      "package": "sheetmetal",
+      "file": "packages/sheetmetal/py/ops_sheetmetal.py",
       "doc": "钣金操作总入口。"
     },
     {

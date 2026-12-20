@@ -618,7 +618,7 @@ _CHILD_DEAD_HINT = ("执行子进程退了（不是 op 本身报错）。下一�
 
 
 def op_dirs():
-    """功能包的 py 目录（feature/surface/mesh/param）。forge_server 只会自动扫
+    """功能包的 py 目录（packages 下除 core 外的各包）。forge_server 只会自动扫
     core/py 自己的 ops_*.py，别的包靠 SW_FORGE_OP_PATH 显式挂进来。
     默认按 packages/*/py 实测扫描，避免每加一个包都要改这里。"""
     env_val = os.environ.get("SW_FORGE_OP_PATH", "").strip()

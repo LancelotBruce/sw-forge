@@ -44,7 +44,7 @@ function Get-OpNamesFromPy([string]$path) {
     return $names
 }
 
-$pkgs = @("core", "feature", "surface", "mesh", "param")
+$pkgs = @("core", "feature", "surface", "mesh", "param", "drawing", "sheetmetal", "analysis")
 $byPkg = [ordered]@{}
 $toolNames = New-Object System.Collections.Generic.List[string]
 

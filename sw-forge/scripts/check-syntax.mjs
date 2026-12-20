@@ -24,8 +24,8 @@ function walk(dir, out = []) {
   return out
 }
 
-// 版本一致性：五包 version、子包 peerDependencies、桥 VERSION 必须是同一个值
-const PKG_NAMES = ['core', 'feature', 'surface', 'mesh', 'param']
+// 版本一致性：八包 version、子包 peerDependencies、桥 VERSION 必须是同一个值
+const PKG_NAMES = ['core', 'feature', 'surface', 'mesh', 'param', 'drawing', 'sheetmetal', 'analysis']
 const coreJson = JSON.parse(readFileSync(join(PACKAGES, 'core', 'package.json'), 'utf8'))
 const VERSION = coreJson.version
 let vfail = 0
@@ -58,7 +58,7 @@ if (!bridge) {
   console.log(`  ok   桥 VERSION ${bridge[1]}`)
 }
 
-if (vfail === 0) console.log('  五包与桥同版本')
+if (vfail === 0) console.log(`  ${PKG_NAMES.length} 个包与桥同版本`)
 
 let fail = 0
 let total = 0

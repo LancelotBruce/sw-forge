@@ -6,7 +6,7 @@
 
 - sw-forge-{{TAG}}.zip：完整安装包（解压后运行 sw-forge\scripts\install.ps1）
 - sw-forge-bundle.zip：最新稳定安装包别名，供根目录 install.ps1 一键安装使用
-- sw-forge-{{VER}}.tgz 等五个 npm 包
+- sw-forge-{{VER}}.tgz 等八个 npm 包
 - SHA256SUMS.txt：SHA-256 校验和
 
 ## 一键安装

@@ -26,7 +26,7 @@ import os
 import re
 import sys
 
-PKGS = ["core", "feature", "surface", "mesh", "param"]
+PKGS = ["core", "feature", "surface", "mesh", "param", "drawing", "sheetmetal", "analysis"]
 SCHEMA = "sw-forge-contract/1"
 CONTRACT_REL = "contract.json"
 README_REL = "README.md"
@@ -272,10 +272,10 @@ def check_or_sync_readme(repo, contract, sync, problems):
 
 # ---------------------------------------------------------------- TOOLS
 
-TOOLS_HEAD_RE = (r"\*\*(\d+) 个注册工具\*\*（core \d+ / feature \d+ / surface \d+ / mesh \d+ / param \d+）"
+TOOLS_HEAD_RE = (r"\*\*(\d+) 个注册工具\*\*（[^）]*）"
                  r"· 桥 \*\*(\d+) 个 op\*\*（(\d+) 个只有 op：([^）]*)）")
 TOOLS_OPCOUNT_RE = r"桥 op \*\*(\d+) 个\*\*"
-TOOLS_ACCEPT_RE = (r"- \*\*(\d+) 个注册\*\*（[^）]*）：core \d+ / feature \d+ / surface \d+ / mesh \d+ / param \d+；"
+TOOLS_ACCEPT_RE = (r"- \*\*(\d+) 个注册\*\*（[^）]*）：([^；]*)；"
                    r"桥 (\d+) 个 op")
 
 
@@ -325,15 +325,16 @@ def check_or_sync_tools(repo, contract, sync, problems):
         problems.append("TOOLS.md：验收状态计数句命中 %d 处（应 1 处）" % len(ms3))
     else:
         m = ms3[0]
-        if m.group(1) != str(tools_n) or m.group(2) != str(ops_n):
+        if m.group(1) != str(tools_n) or m.group(3) != str(ops_n) or m.group(2) != pkgs_str:
             if sync:
                 seg = m.group(0)
                 seg = seg.replace("**%s 个注册**" % m.group(1), "**%d 个注册**" % tools_n, 1)
+                seg = seg.replace("）：%s；" % m.group(2), "）：%s；" % pkgs_str, 1)
                 seg = re.sub(r"桥 \d+ 个 op", "桥 %d 个 op" % ops_n, seg, count=1)
                 text = text[:m.start()] + seg + text[m.end():]
             else:
                 problems.append("TOOLS.md：验收状态计数 %s 工具 / %s op 与代码不一致（应为 %d / %d）"
-                                % (m.group(1), m.group(2), tools_n, ops_n))
+                                % (m.group(1), m.group(3), tools_n, ops_n))
 
     missing_tools = [t["name"] for t in contract["tools"] if ("`%s`" % t["name"]) not in text]
     if missing_tools:

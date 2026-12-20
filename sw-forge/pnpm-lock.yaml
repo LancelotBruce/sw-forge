@@ -33,3 +33,21 @@ importers:
       sw-forge:
         specifier: workspace:*
         version: link:../core
+
+  packages/drawing:
+    dependencies:
+      sw-forge:
+        specifier: workspace:*
+        version: link:../core
+
+  packages/sheetmetal:
+    dependencies:
+      sw-forge:
+        specifier: workspace:*
+        version: link:../core
+
+  packages/analysis:
+    dependencies:
+      sw-forge:
+        specifier: workspace:*
+        version: link:../core

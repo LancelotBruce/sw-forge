@@ -43,7 +43,7 @@ _sw_exe_override = paths.sw_exe()
 if _sw_exe_override:
     os.environ.setdefault("SW_EXE", _sw_exe_override)
 
-PACKAGES = ("feature", "surface", "mesh", "param")
+PACKAGES = ("feature", "surface", "mesh", "param", "drawing", "sheetmetal", "analysis")
 
 
 def _ensure_op_path():

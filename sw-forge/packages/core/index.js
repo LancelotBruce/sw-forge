@@ -1,12 +1,16 @@
 /**
  * sw-forge —— SolidWorks for DeepSeek Harness，核心包。
  *
- * 系列里四个包共用一个 SolidWorks 实例和一条 Python 通道：
+ * 八个包共用一个 SolidWorks 实例和一条 Python 通道（本包是核心包）：
  *
- *   sw-forge            文档与 IO：状态、新建、打开、建模、查质量、保存、导出、截图
+ *   sw-forge            核心：文档与 IO、建模、检查、装配、材料、参考图与开发闸
+ *   sw-forge-feature    特征：选择层、圆角/倒角/抽壳/阵列/孔/螺纹/特征编辑
  *   sw-forge-surface    曲面：旋转面、扫描面、放样面、填充面、缝合、加厚
- *   sw-forge-mesh       网格与逆向：STL 导入、网格体识别、拟合曲面、离散
+ *   sw-forge-mesh       网格与逆向：STL 导入、网格体识别、比对
  *   sw-forge-param      参数与配置：尺寸读写、配置管理、方程式、设计自查
+ *   sw-forge-drawing    工程图：视图、标注、剖视、明细表、国标查表
+ *   sw-forge-sheetmetal 钣金：基体法兰、褶边、展平与折回
+ *   sw-forge-analysis   分析：DFM 工艺自检与校验
  *
  * 为什么通道只由这个包起：SolidWorks 单实例，"当前选中的面/边"是全局状态。
  * 多个进程各连一次，一个包刚选好的面会被另一个包的选择覆盖。功能包只发 op 名进来。
@@ -26,22 +30,14 @@ import { makeStatusTool } from './lib/tools/status.js'
 import { makeDocumentTools } from './lib/tools/document.js'
 import { makeBuildTool } from './lib/tools/build.js'
 import { makeSketchTool, makePlaneTool } from './lib/tools/sketch.js'
-import { makeDrawingTool, makeDrawingEnhanceTools } from './lib/tools/drawing.js'
 import { makeDimensionTool } from './lib/tools/dimension.js'
 import { makeInspectTool, makeDeliverTools } from './lib/tools/inspect.js'
 import { makeGateTools } from './lib/tools/gate.js'
 import { makeLogTools } from './lib/tools/log.js'
 import { makeAssemblyTools } from './lib/tools/assembly.js'
-import { makeSheetMetalTools } from './lib/tools/sheet_metal.js'
-import { makeDfmTools } from './lib/tools/dfm.js'
 import { makePropsTools } from './lib/tools/props.js'
-import { makeBomTools } from './lib/tools/bom.js'
-import { makeSheetTools } from './lib/tools/dwg_sheet.js'
-import { makeDetailTools } from './lib/tools/dwg_detail.js'
 import { makeCaptureTools } from './lib/tools/capture.js'
 import { makeSketchExtraTools } from './lib/tools/sketch_extra.js'
-import { makeDrawingDimTools } from './lib/tools/drawing_dim.js'
-import { makeGbTools } from './lib/tools/gb.js'
 import { makeMaterialTools } from './lib/tools/material.js'
 import { makeDevTools } from './lib/tools/dev.js'
 import { makeGeomTools } from './lib/tools/geom.js'
@@ -65,10 +61,9 @@ export const Config = z.object({
 
 const GUIDE = [
   'SOLIDWORKS 文档与实体建模（sw_forge_*、sw_gate_census）。',
-  '工具功能：sw_forge_status 查连接状态；sw_forge_new 新建空文档；sw_forge_open 打开文档；sw_forge_save 保存或另存；sw_forge_close 保存并关闭；sw_forge_build 画草图并拉伸或切除；sw_forge_sketch_face 在实体面画草图；sw_forge_dimension 标注草图基准尺寸；sw_forge_mass_properties 读体积、质量、包围盒、特征与拓扑/回转体自检；sw_forge_view 四视角看板图（附拓扑诊断与回转体告警）；sw_forge_export 导出 STL、STEP、PDF；sw_forge_dfm_review 工艺自检（壁厚、成型空间、悬垂、孔径）；sw_forge_dfm_profiles 列内置工艺档位；sw_gate_census 清点打开的文档；sw_forge_log 读操作流水账；sw_forge_log_mark 写日志标记（每轮任务开工和收尾各打一条 note，如“开始做X”“X已完成/放弃”，便于之后回看流水账）；sw_forge_assembly 列或插入装配组件；sw_forge_interference_detection 查装配干涉；sw_forge_sheet_metal 钣金（基体法兰/褶边/展平/折回/读参数）；sw_forge_bill_of_materials 统计物料明细；sw_forge_design_study 批量试算尺寸变体。',
+  '工具功能：sw_forge_status 查连接状态；sw_forge_new 新建空文档；sw_forge_open 打开文档；sw_forge_save 保存或另存；sw_forge_close 保存并关闭；sw_forge_build 画草图并拉伸或切除；sw_forge_sketch_face 在实体面画草图；sw_forge_dimension 标注草图基准尺寸；sw_forge_mass_properties 读体积、质量、包围盒、特征与拓扑/回转体自检；sw_forge_view 四视角看板图（附拓扑诊断与回转体告警）；sw_forge_export 导出 STL、STEP、PDF；sw_gate_census 清点打开的文档；sw_forge_log 读操作流水账；sw_forge_log_mark 写日志标记（每轮任务开工和收尾各打一条 note，如“开始做X”“X已完成/放弃”，便于之后回看流水账）；sw_forge_assembly 列或插入装配组件；sw_forge_interference_detection 查装配干涉；sw_forge_bill_of_materials 统计物料明细；sw_forge_design_study 批量试算尺寸变体。',
   '自定义属性：sw_doc_get_props 批量读（可穿透工程图读参考模型、可看 SW 公式求值）；sw_doc_set_props 批量写/删（逐条回执，SW- 公式自动补引号）。',
-  '明细表：sw_dwg_bom 在装配体工程图视图上插 GB 明细表（默认仅零件 + 图纸锚点落标题栏上方，可 sheet 指定图纸、可顺手 autoBalloon）；sw_dwg_read_bom 按特征树读回表头与全部行（表头在底行也能正序读出，可 sheet 只读某张图纸）。',
-  '图纸与局部放大：sw_dwg_sheet 列/新建/切换图纸（paper=a0–a4，新建即把图纸比例压到你要的值）；sw_dwg_detail_view 在父视图上画放大圆生成局部放大图（label 省略自动 A、B、C，跳过 I/O）。',
+  '工程图/明细表/钣金/DFM 分别在 sw-forge-drawing、sw-forge-sheetmetal、sw-forge-analysis 包。',
   '开发草稿：sw_forge_dev_new 建临时探针件（登记进草稿账本，同时最多 2 个，超限自动关最老的）；sw_forge_dev_list 看账本；sw_forge_dev_close 关草稿（丢改动；all=true 清空）。探针测试件一律走这里，别用 sw_forge_new。',
 ].join('\n')
 
@@ -116,25 +111,16 @@ export async function apply(ctx, config) {
     makeBuildTool({ call }),
     makeSketchTool({ call }),
     makePlaneTool({ call }),
-    makeDrawingTool({ call }),
-    ...makeDrawingEnhanceTools({ call }),
     makeDimensionTool({ call }),
     makeInspectTool({ call }),
     ...makeDeliverTools({ call, ctx, getAttachments: () => attachmentsService }),
     ...makeGateTools({ call }),
     ...makeLogTools({ call }),
     ...makeAssemblyTools({ call }),
-  ...makeSheetMetalTools({ call }),
-    ...makeDfmTools({ call }),
     ...makePropsTools({ call }),
-    ...makeBomTools({ call }),
-    ...makeSheetTools({ call }),
-    ...makeDetailTools({ call }),
-    // 2026-12-14 补注：这五个文件把原先"只有 op、没有工具"的入口挂上来
+    // 2026-12-14 补注：这些文件把原先"只有 op、没有工具"的入口挂上来
     ...makeCaptureTools({ call, ctx, getAttachments: () => attachmentsService }),
     ...makeSketchExtraTools({ call }),
-    ...makeDrawingDimTools({ call }),
-    ...makeGbTools({ call }),
     ...makeMaterialTools({ call }),
     ...makeDevTools({ call }),
     ...makeGeomTools({ call }),

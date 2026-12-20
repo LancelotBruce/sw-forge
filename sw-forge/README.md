@@ -1,14 +1,17 @@
 # 联轴 / Coupling · sw-forge
 
-SolidWorks 建模桥，五个工具包（Node JS 工具 + Python 桥 op），共用一条 Python 通道、一个 SolidWorks 实例。
+SolidWorks 建模桥，八个工具包（Node JS 工具 + Python 桥 op），共用一条 Python 通道、一个 SolidWorks 实例。
 
 | 包 | 域 | 前缀 | 工具 |
 | --- | --- | --- | --- |
-| sw-forge | 文档、建模、检查、装配、DFM、工程图 | `sw_forge_` / `sw_gate_` / `sw_doc_` / `sw_dwg_` | 52 |
+| sw-forge | 核心：文档、建模、检查、装配、材料、参考图与开发闸 | `sw_forge_` / `sw_gate_` / `sw_doc_` | 35 |
 | sw-forge-feature | 圆角、倒角、抽壳、拔模、阵列、孔、螺纹 | `sw_feat_` | 22 |
 | sw-forge-surface | 曲面 | `sw_surf_` | 6 |
 | sw-forge-mesh | STL 导入与比对 | `sw_mesh_` | 3 |
 | sw-forge-param | 尺寸、配置、方程式 | `sw_param_` | 5 |
+| sw-forge-drawing | 工程图、明细表、国标查表 | `sw_dwg_` / `sw_gb_` | 14 |
+| sw-forge-sheetmetal | 钣金（基体法兰、褶边、展平） | `sw_forge_sheet_metal` | 1 |
+| sw-forge-analysis | DFM 工艺自检与分析校验 | `sw_forge_dfm_` | 2 |
 
 共 **88 个注册工具 / 桥 95 个 op**（口径按 2026-12-21 代码实读 + 桥 `/health` 的 `opCount`；草图补缺 `sketch_convert` / `sketch_offset` 与 12-21 的 `win_frame` 已计入）。
 7 个 op 只有 op、没注册 JS 工具：`ref_trace` / `ref_overlay`（纯图像，故意不注册，走 `sw_op`）+ `mesh_to_surface`（封存未注册）+ `win_frame`（隐藏/恢复 SW 主框架，K5，走 `sw_op`）+ `feat_delete` / `sketch_cleanup` / `sketch_info`（特征/草图清理与草图回读，12-21 加，走 `sw_op`）。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。

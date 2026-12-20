@@ -3,7 +3,7 @@
 #   pwsh -NoProfile -File scripts\build-release.ps1 -SourceRepo . -Tag v0.2.3 -OutDir dist
 #
 # SourceRepo 是 sw-forge 仓库根（下面有 sw-forge/ 目录和 LICENSE），也可以指向临时检出的 tag 目录。
-# 产物：完整 zip、稳定别名 zip、五个 npm tgz、SHA256SUMS.txt。
+# 产物：完整 zip、稳定别名 zip、八个 npm tgz、SHA256SUMS.txt。
 param(
     [Parameter(Mandatory = $true)]
     [string]$SourceRepo,
@@ -58,7 +58,9 @@ Get-ChildItem -LiteralPath $bundleRoot -Recurse -Force -File -Include *.pyc, *.p
 
 # 把 workspace:* 协议改写为具体版本号，让打包出的 npm 包和本地目录安装都能直接使用。
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-foreach ($pkg in @('feature', 'surface', 'mesh', 'param')) {
+$featurePackages = @('feature', 'surface', 'mesh', 'param', 'drawing', 'sheetmetal', 'analysis')
+$allPackages = @('core') + $featurePackages
+foreach ($pkg in $featurePackages) {
     $manifestPath = Join-Path $bundleRoot "packages\$pkg\package.json"
     if (Test-Path -LiteralPath $manifestPath) {
         $raw = [IO.File]::ReadAllText($manifestPath, [Text.Encoding]::UTF8)
@@ -94,7 +96,7 @@ $zipPath = Join-Path $out "sw-forge-$Tag.zip"
 Compress-Archive -LiteralPath $bundleRoot -DestinationPath $zipPath -Force
 Copy-Item -LiteralPath $zipPath -Destination (Join-Path $out 'sw-forge-bundle.zip') -Force
 
-foreach ($pkg in @('core', 'feature', 'surface', 'mesh', 'param')) {
+foreach ($pkg in $allPackages) {
     $pkgDir = Join-Path $bundleRoot "packages\$pkg"
     Push-Location -LiteralPath $pkgDir
     try {
