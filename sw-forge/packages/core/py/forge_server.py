@@ -47,6 +47,7 @@ if _sw_exe_override:
 import sw_com  # noqa: E402
 import recorder  # noqa: E402
 import doc_guard  # noqa: E402
+import geom_assert  # noqa: E402
 
 VERSION = "0.2.3"
 
@@ -698,6 +699,7 @@ def run_op(ops, op, args):
     started = time.perf_counter()
     # 归属簿快照：文档类 op 派发前先记下"现在开着哪些"，派发后新出现的认领谁。
     own_before = _own_snapshot(args) if op in _OWN_OPS else None
+    geom_ctx = None
     try:
         if op in ("new", "open", "mesh_import"):
             # 总数硬顶：放在 force 豁免之前，force=true 也不豁免——
@@ -715,8 +717,12 @@ def run_op(ops, op, args):
                 _guard_new(args)
         # 写操作文档守卫（K1）：没带 doc 不许落活动文档；裸名撞多件不许猜；
         # 数据目录之外的件指纹变了要 own_user_doc 确认。只在写 op 上连 SW。
-        if doc_guard.needed(op, args):
-            doc_guard.check(_sw(args), op, args)
+        if doc_guard.is_write(op):
+            _conn = _sw(args)
+            if doc_guard.needed(op, args):
+                doc_guard.check(_conn, op, args)
+            # 几何断言（K6）：写 op 前后各取一次特征数/实体数，只报告不抛错。
+            geom_ctx = geom_assert.begin(_conn, op, args, doc_guard.last_doc())
         reply = {"ok": True, "data": handler(args)}
     except sw_com.SwError as exc:
         # SwError 的消息自带 "CODE：说明" 前缀，拆开透传
@@ -727,6 +733,7 @@ def run_op(ops, op, args):
         log(traceback.format_exc())
         reply = {"ok": False, "code": "PY_ERROR",
                  "message": "%s: %s" % (type(exc).__name__, exc)}
+    geom_assert.end(geom_ctx, reply)
 
     LAST_OP["op"] = op
     LAST_OP["duration_ms"] = int((time.perf_counter() - started) * 1000)

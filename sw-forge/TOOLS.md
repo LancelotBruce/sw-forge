@@ -224,6 +224,17 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
   - 6 链 golden 回归 PASS，主链 6 步体积/bbox `Emerge` 全 0.00，未见误伤。
   - 未能实机构造：`DOC_AMBIGUOUS`——SW2024 对同名件第二次 `open` 直接回 65536（已在打开），未保存的工程图没有路径、stem 参与不了匹配。该闸按 G26「图纸 vs 同名装配体」的真实历史保留为防御，逻辑走单测口径（`_reject_ambiguous`）而非实机。
   - 排查开关：`SW_FORGE_DOC_GUARD=off`；账本 `$SW_FORGE_WORK\doc-acks.json`（`SW_FORGE_DOC_ACKS` 可覆盖）。
+- **每 op 几何断言 K6 最小版已落地（2026-12-20）**：`packages/core/py/geom_assert.py`，与文档守卫同挂 `run_op`，写 op 前后各取一次**特征数 + 实体数**（不取体积——千面件要 100+ s，日常每步承担不起）。结果写进 `data.geom`：`{features:[前,后], solids:[前,后], delta:{features,solids}, ok, ms, probe_ms}`；不通过时同时给 `data.warning`。**只报告不抛错**，理由同 `progress_stalled`：误杀会把能跑的路堵死，先攒数据。
+  期望增特征的 op：`feat_`（除 `feat_pick`/`feat_edit`）、`hole_`、`thread`、`surf_`（除 `surf_stitch`）、`plane`、`axis`；`build` 不在内（可能只跑草图步）。
+  实机验收（SW2024 SP0.1，2026-12-20 23:1x）：
+  | 用例 | geom | 说明 |
+  |---|---|---|
+  | `build` 80×80×10 板 | 特征 18→20、实体 0→1、`ok:true` | 草图1 + 凸台-拉伸1 |
+  | `feat_fillet` R3 一条竖边 | 特征 20→21、实体 1→1、`ok:true` | 1.4 s |
+  | `feat_shell` 壁厚 100（板厚 10） | 特征 21→21、`ok:false` + `warning` | **回 `ok:true` 的老毛病被当场点名**，这是本项最大收益 |
+  | `plane` 空件 | 特征 18→19、`probe_ms:61` | 两次快照纯开销 61 ms，占该 op 1.37 s 的 4.4% |
+
+  6 链 golden 回归复跑 PASS（`Emerge` 全 0.00），六步耗时与加断言前同档（5.9/4.8/4.0/3.2/4.4/2.1 s），未见额外开销。开关 `SW_FORGE_GEOM_ASSERT=off`。
 - **工程图 2D 标注 G29 PASS**（2026-12-13，单跑 45 s）：拾取 6 边（36 边全解析 1.8 s）、H60/V40/R10 三条驱动尺寸、错 `expect_mm` 回滚到 0 条、`move` 落点跟随、`finalList.count==3`、PDF 61.5 KB。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸

@@ -43,12 +43,17 @@ _WRITE_EXACT = {
 _WRITE_PREFIX = ("feat_", "hole_", "thread", "surf_")
 
 _ACKS = {"data": None}
-_PENDING = {"path": ""}
+_PENDING = {"path": "", "doc": None}
 
 
 def enabled() -> bool:
     raw = str(os.environ.get("SW_FORGE_DOC_GUARD", "")).strip().lower()
     return raw not in _DISABLED
+
+
+def last_doc():
+    """本次校验解析出来的文档对象，给 `geom_assert` 复用，避免重复激活。"""
+    return _PENDING.get("doc")
 
 
 def is_write(op: str) -> bool:
@@ -64,6 +69,7 @@ def needed(op, args) -> bool:
 def check(sw, op, args) -> str:
     """派发前的校验。通过返回 ''（或 user-doc-confirmed），被拦抛 SwError。"""
     _PENDING["path"] = ""
+    _PENDING["doc"] = None
     name = str(args.get("doc") or "").strip()
     if not name:
         raise sw_com.SwError(
@@ -74,6 +80,7 @@ def check(sw, op, args) -> str:
         )
     _reject_ambiguous(sw, name)
     doc = sw_com.focus_doc(sw, name)
+    _PENDING["doc"] = doc
     path = sw_com.doc_path(doc) or ""
     if not path:
         return ""  # 未命名的内存件没有盘上身份，指纹层无从校验
