@@ -49,6 +49,22 @@
 
 ## 安装与通用化设置（换机不改代码）
 
+### 一键安装（推荐）
+
+在 PowerShell 中运行：
+
+```powershell
+irm https://raw.githubusercontent.com/LancelotBruce/sw-forge/main/install.ps1 | iex
+```
+
+安装器会下载最新 Release 的 `sw-forge-bundle.zip`，解压到 `%LOCALAPPDATA%\sw-forge\app`，然后自动执行内置安装器（写配置、生成启动器、同步技能、起桥自检）。也可以先下载脚本再传参数：
+
+```powershell
+pwsh -NoProfile -File install.ps1 -NoStart -NoSkill
+```
+
+### 从源码安装
+
 代码和文档里不写死盘符：所有目录都从两个根变量推出来。
 
 | 变量 | 含义 | 默认值 |
@@ -158,7 +174,10 @@ sw_forge_close({})                         // 先存再关；不关就一直占�
 ## 仓库结构
 
 ```
-sw-forge/                   工具包根
+install.ps1                  一键安装器（下载最新 Release → 解压 → 调用内置安装脚本）
+scripts/                     build-release / release-notes-template（本仓发布工具）
+.github/workflows/release.yml 手动触发：按 tag 校验、构建并发布 Release 资产
+sw-forge/                    工具包根
 ├─ docs/                      SW2024 API 地基（api-index.json / SW2024-API-MAP.md）、CONVENTIONS.md、skills/sw-forge/SKILL.md
 ├─ scripts/                   count-tools / diff-installed / check-syntax / install-skill / install / dump-sw-api
 ├─ tools/sw-forge-bridge/     Python 桥与启停脚本（swd.py / sw.ps1）；路径解析在 packages/core/py/paths.py
@@ -169,9 +188,23 @@ sw-forge/                   工具包根
 │  ├─ mesh/                   sw-forge-mesh       3 工具（+1 封存）
 │  └─ param/                  sw-forge-param      5 工具
 ├─ TOOLS.md                   88 个工具逐项说明与验收状态
-└─ README.md                  本文件
+└─ README.md                  包内说明
 lessons/                      API 地基构建与链路冒烟复盘
-design/                       方案与设计稿
+```
+
+## 发行与发布
+
+每个版本在 GitHub Releases 提供以下资产：
+
+- `sw-forge-vX.Y.Z.zip`：完整安装包（解压后顶层目录为 `sw-forge/`）
+- `sw-forge-bundle.zip`：最新稳定安装包别名，供根目录 `install.ps1` 一键安装使用
+- `sw-forge-*.tgz`：五个 npm 包（`sw-forge` / `sw-forge-feature` / `sw-forge-surface` / `sw-forge-mesh` / `sw-forge-param`）
+- `SHA256SUMS.txt`：全部文件的 SHA-256 校验和
+
+发布流程在 `.github/workflows/release.yml`：在 Actions 中手动运行 `Release`，输入已有 tag，流水线会检出该 tag 的源码 → 跑语法/编译/工具计数校验 → 构建上述资产 → 上传到对应 Release。本地也可以直接构建：
+
+```powershell
+pwsh -NoProfile -File scripts\build-release.ps1 -SourceRepo . -Tag v0.2.3 -OutDir dist
 ```
 
 每个包自包含：`package.json` + `index.js` + `lib/` + `py/`。功能包 `lib/` 里那几个壳文件是刻意复制的，不走跨包 import——几十行，复制成本低于依赖解析失败时的排查成本。

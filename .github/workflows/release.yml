@@ -1,0 +1,84 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag，例如 v0.2.3"
+        required: true
+        default: "v0.2.3"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout release tooling
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Clone source at tag
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag }}"
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Tag 格式应为 v0.2.3，实际：$tag"
+          }
+          if (Test-Path -LiteralPath upstream) { Remove-Item -LiteralPath upstream -Recurse -Force }
+          git clone --depth 1 --branch $tag https://github.com/LancelotBruce/sw-forge.git upstream
+          if ($LASTEXITCODE -ne 0) { throw "克隆源码失败：$tag" }
+
+      - name: Validate source
+        shell: pwsh
+        run: |
+          Set-Location upstream/sw-forge
+          node scripts/check-syntax.mjs
+          if ($LASTEXITCODE -ne 0) { throw "check-syntax 失败" }
+          python -m compileall -q packages
+          if ($LASTEXITCODE -ne 0) { throw "py_compile 失败" }
+          pwsh -NoProfile -File scripts/count-tools.ps1
+          if ($LASTEXITCODE -ne 0) { throw "count-tools 失败" }
+
+      - name: Build release assets
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag }}"
+          pwsh -NoProfile -File scripts/build-release.ps1 -SourceRepo upstream -Tag $tag -OutDir dist
+          if ($LASTEXITCODE -ne 0) { throw "构建发行包失败" }
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ inputs.tag }}"
+          $assets = @(Get-ChildItem -LiteralPath dist -File |
+            Sort-Object Name |
+            ForEach-Object { $_.FullName })
+
+          & gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName 2>$null | Out-Null
+          $exists = ($LASTEXITCODE -eq 0)
+          if ($exists) {
+            & gh release upload $tag @assets --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw "上传 Release 资产失败" }
+          } else {
+            $ver = $tag.TrimStart('v')
+            $notes = "dist/release-notes.md"
+            $template = Get-Content -LiteralPath 'scripts/release-notes-template.md' -Raw -Encoding UTF8
+            $notesText = $template.Replace('{{TAG}}', $tag).Replace('{{VER}}', $ver)
+            $notesText | Set-Content -LiteralPath $notes -Encoding UTF8
+            & gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --title "sw-forge $tag" --notes-file $notes
+            if ($LASTEXITCODE -ne 0) { throw "创建 Release 失败" }
+          }
+          Write-Host "Release $tag 资产已发布。"

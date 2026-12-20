@@ -10,14 +10,20 @@ SolidWorks 建模桥，五个工具包（Node JS 工具 + Python 桥 op），共
 | sw-forge-mesh | STL 导入与比对 | `sw_mesh_` | 3 |
 | sw-forge-param | 尺寸、配置、方程式 | `sw_param_` | 5 |
 
-共 **88 个注册工具 / 桥 92 个 op**（口径按 2026-12-21 代码实读 + 桥 `/health` 的 `opCount`；草图补缺 `sketch_convert` / `sketch_offset` 与 12-21 的 `win_frame` 已计入）。
-4 个 op 只有 op、没注册 JS 工具：`ref_trace` / `ref_overlay`（纯图像，故意不注册，走 `sw_op`）+ `mesh_to_surface`（封存未注册）+ `win_frame`（隐藏/恢复 SW 主框架，K5，走 `sw_op`）。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
+共 **88 个注册工具 / 桥 95 个 op**（口径按 2026-12-21 代码实读 + 桥 `/health` 的 `opCount`；草图补缺 `sketch_convert` / `sketch_offset` 与 12-21 的 `win_frame` 已计入）。
+7 个 op 只有 op、没注册 JS 工具：`ref_trace` / `ref_overlay`（纯图像，故意不注册，走 `sw_op`）+ `mesh_to_surface`（封存未注册）+ `win_frame`（隐藏/恢复 SW 主框架，K5，走 `sw_op`）+ `feat_delete` / `sketch_cleanup` / `sketch_info`（特征/草图清理与草图回读，12-21 加，走 `sw_op`）。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
 
 随时可复核（改完代码跑一下，文档对不上会直接告警）：`python scripts\contract.py --check`——唯一同源账本是根目录 `contract.json`（从代码扫描生成：工具→op 映射、op 摘要与所在文件、MCP 工具、只有 op 名单），同时核对本表、下文「只有 op」句和 TOOLS.md / SKILL.md 的计数与清单覆盖；新增 op 只改 `ops_*.py` 一处，再跑 `python scripts\contract.py --sync` 重写契约并把三份文档计数改对。旧的 `pwsh -NoProfile -File scripts\count-tools.ps1`（加 `-Json` 出机器可读结果）仍在，按代码实读 + 桥 `/ops` 现场对账。
 
 ## 安装
 
-推荐直接用通用安装器（写配置 + 生成启动器 + 同步技能 + 起桥自检，见根 README「安装与通用化设置」）：
+推荐直接用通用安装器（写配置 + 生成启动器 + 同步技能 + 起桥自检）。外部用户可直接在 PowerShell 一键安装（下载最新 Release 后调用本安装器，见根 README「一键安装」）：
+
+```powershell
+irm https://raw.githubusercontent.com/LancelotBruce/sw-forge/main/install.ps1 | iex
+```
+
+从源码或已解压的安装包安装：
 
 ```powershell
 pwsh -NoProfile -File scripts\install.ps1

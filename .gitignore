@@ -8,6 +8,10 @@ design/
 # 临时/废弃草稿
 trash/
 
+# 发布构建产物
+dist/
+*.tgz
+
 # Python 编译缓存
 __pycache__/
 *.pyc
