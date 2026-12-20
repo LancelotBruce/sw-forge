@@ -4,13 +4,13 @@ SolidWorks 建模桥，五个 DSH 插件包，共用一条 Python 通道、一�
 
 | 包 | 域 | 前缀 | 工具 |
 | --- | --- | --- | --- |
-| sw-forge | 文档、建模、检查、装配、DFM、工程图 | `sw_forge_` / `sw_gate_` / `sw_doc_` / `sw_dwg_` | 50 |
+| sw-forge | 文档、建模、检查、装配、DFM、工程图 | `sw_forge_` / `sw_gate_` / `sw_doc_` / `sw_dwg_` | 52 |
 | sw-forge-feature | 圆角、倒角、抽壳、拔模、阵列、孔、螺纹 | `sw_feat_` | 22 |
 | sw-forge-surface | 曲面 | `sw_surf_` | 6 |
 | sw-forge-mesh | STL 导入与比对 | `sw_mesh_` | 3 |
 | sw-forge-param | 尺寸、配置、方程式 | `sw_param_` | 5 |
 
-共 **86 个注册工具 / 桥 89 个 op**（口径按 2026-12-20 代码实读 + 桥 `/health` 的 `opCount`）。
+共 **88 个注册工具 / 桥 91 个 op**（口径按 2026-12-20 代码实读 + 桥 `/health` 的 `opCount`；草图补缺 `sketch_convert` / `sketch_offset` 已计入）。
 3 个 op 只有 op、没注册 JS 工具：`ref_trace` / `ref_overlay`（纯图像，故意不注册，走 `sw_op`）+ `mesh_to_surface`（封存未注册）。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
 
 随时可复核（改完代码跑一下，文档对不上会直接告警）：pwsh -NoProfile -File scripts\count-tools.ps1（加 `-Json` 出机器可读结果）。

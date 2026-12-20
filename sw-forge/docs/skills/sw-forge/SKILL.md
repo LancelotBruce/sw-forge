@@ -11,7 +11,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 把全部 **89 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
+`forge_mcp.py` 把全部 **91 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
 配置（换机/重建时）：命令 `D:\Python\python.exe`，参数 `D:\DSH-MODELING\repo\sw-forge\packages\core\py\forge_mcp.py`；日志 `D:\DSH-MODELING\work\logs\forge_mcp.log`。
 
 | 工具 | 干什么 |
@@ -23,7 +23,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
 | `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features` 特写）/ `section`（剖面是显示态不是特征） |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
-| `sw_op` | 兜底：任意 op 名 + 参数，89 个全覆盖 |
+| `sw_op` | 兜底：任意 op 名 + 参数，91 个全覆盖 |
 
 - 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」，别再开一个；仍报就清掉 `%TEMP%\sw_forge_mcp.lock` 里遗留的 `python forge_mcp.py` 再重启。
 - 连接器页按钮点了不刷新、红标「运行失败」是客户端怪癖：请求其实已发出；红标点「重新启动」即恢复。
@@ -70,7 +70,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 9. 每轮任务开工/收尾各打一条 `journal_mark {note:"…"}`。
 10. **基准面节制（硬性）**：在已有零件的实体面上建草图优先用 `sketch_face`（给 `face_point_mm`+`face_normal`，直接建面上草图、不新增基准面）；孔位/凹槽/凸台等能落在现有平面或端面上的，一律不要在基准面上重画。只有确实需要悬空/特定角度平面时才用 `plane`，并复用已有基准面；禁止为试探、读轴向、调试观察批量建面，工作件不得残留无用基准面。
 
-## op 速查（89 个）
+## op 速查（91 个）
 
 **文档 / 视图 / 材料（ops_doc，23）**
 - `status` / `census` — 状态 / 只读清点（文档数、空壳、未保存、分布）
@@ -100,7 +100,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - `dwg_bom` / `dwg_read_bom` / `dwg_sheet`（`action`:list/new/activate）/ `dwg_detail_view`（`sheet` `view` `centerMm` `radiusMm` `placeMm` `scale` `label`）
 - `gb_lookup`（`zone`+`d` 或 `keywayD`）/ `drawing_check`（`texts` `material` `keyway` `sections` `datums`）——零依赖不碰 SW；只判文字层
 
-**特征（feature，23）**
+**特征（feature，25）**
 - `feat_pick` — 选面/边（`faces`[{point_mm,normal}] / `edges`[{origin_mm,direction_mm,radius_mm}]）
 - `feat_fillet` / `feat_chamfer` — 倒圆/倒角（可直接吃 `edges[]`）；`feat_shell` `feat_draft` `feat_edit`
 - `feat_mirror` — 镜像（`about`：别名/面名/{face_point_mm}，带预检）；`feat_pattern` — 线性/圆周（`feature` `features` `axis`…）；
@@ -109,6 +109,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - `feat_project_curve`（`sketch`+`sketch2` 求交 / `face_point_mm`+`normal` 投面）；`feat_split_line`（`sketch` `faces`）
 - 孔：`feat_hole`（`positions` `diameter_mm` `end` `depth_mm`）、`hole_std`（`type` `size` `fit` `positions`）、`hole_table`、`hole_wizard`（`type` `size` `end` `positions`）、`hole_wizard_table`
 - 螺纹：`thread` / `thread_table` / `cosmetic_thread`（`edge_point_mm` `size` `standard` `standard_type` `end_type` `depth_mm` `note`）；`sketch_mirror`
+- 草图补缺：`sketch_convert` — 转换实体引用（`faces` 面点 / `edges` 边点、`loops`:outer|inner|all、起头 `sketch`|`plane`|`face_point_mm`(+`face_normal`)、`edit` 缺省还原编辑态）；`sketch_offset` — 等距实体（`sketch` `distance` `flip` `both` `chain` `cap` `make_construction` `add_dimensions` `segments` `edit`）
 
 **钣金（1）**
 - `sheet_metal` — `action`: `info`（回读板厚/折弯半径/K/基体法兰/褶边/展平态）/ `base_flange`（选草图 `sketch?` + `thickness_mm` 必填 + `radius_mm?` 默认=板厚，`reverse` 反向加厚，走 `InsertSheetMetalBaseFlange` 旧 9 参；草图须为封闭轮廓）/ `hem`（褶边：`hem_type` open/closed/teardrop/rolled/double，`position` inside/outside，`length_mm` `gap_mm` `angle_deg` `radius_mm` `miter_gap_mm`，选边用 `edge_point_mm:[x,y,z]` 边中点模型坐标或 `edge_index`；合页卷边配方 `hem_type:"rolled", position:"inside", length_mm:10, gap_mm:10, angle_deg:300, radius_mm:6, miter_gap_mm:1`）/ `flatten` / `fold`（SetBendState 2/3）。铰链节豁口用普通 `build` 的 `cut` 即可
@@ -128,6 +129,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - **别在草图里转图形**（SW 在带实体件里会把旋转矩形改形 1.05°）：斜的靠 `plane` 建角度面（`{on:"top", axis:"基准轴1", angle_deg:30}`，`n` 即切向半径），再画轴对齐图形。`angle_deg=0` 会被拒（用 0.5）。
 - 草图阵列（与特征阵列两回事）：`build` 的 `sketch` 步加 `pattern`：`{"type":"linear","count_x":4,"spacing_x":20,"seeds":[2]}`（spacing 单位 mm）；圆周 `{"type":"circular","count":4,"angle":360,"center":[0,0,0]}`。阵列后段数没涨抛 `SKETCH_PATTERN_FAILED`。
 - 两个轮廓别放一张草图（`cut` 切不动，拆两张）；`FeatBox`/`Face2.GetBox` 对螺旋扫掠体虚胖，核对用 `GetTessTriangles`。
+- **转换实体引用 / 等距实体（2026-12-20 补）**：`ISketchManager.ConvertEntities()` 本机空转，走 `sketch_convert`（内部 `SketchUseEdge3(Chain, InnerLoops)`）：`faces` 给面上一点 mm（转面边界）、`edges` 给边附近一点 mm（射线选边逐条转）；`loops:"outer"` 默认外环/所选边、`"inner"` **只转内环**、`"all"` 外环+内环（两次调用，转换后 SW 会清选择集）；**没选中也返回 True，判成功只看 `added>0`**。草图态里 `SelectByID2 FACE` 只对与草图面平行/正对的面实测有效，垂直于草图面的面改给 `edges`。不在编辑态起头：`sketch`（已有草图名，含被消耗的草图）/ `plane`（front/top/right/基准面真名）/ `face_point_mm`（直接落在实体面，不建基准面）；`edit` 缺省=还原调用前编辑态（原不在编辑就退出）。等距 `sketch_offset`（`SketchOffset2`）：闭合环 **正数=外扩**、负数内缩；`chain` 默认 true 选一段带整圈；`both` 双向；`cap` 0 不封口/1 圆弧帽/2 直线帽（开放链）；`make_construction:true` 是把**源图元**变构造线；转换出来的引用边（line/arc）可直接当等距源；新段插在 `GetSketchSegments` 列表前面，别按序号认新旧。
 
 ### 基准面 / 基准轴
 - `axis {refs:["top","right"]}` → `基准轴1`（+Z），名字实读已校验（`nameVerified`）；`plane(axis=…)` 必须用真名。

@@ -1,8 +1,10 @@
 # 工具一览与未竟目标
 
-2026-12-20 · sw-forge 五包 **86 个注册工具**（core 50 / feature 22 / surface 6 / mesh 3 / param 5）· 桥 **89 个 op**（3 个只有 op：`mesh_to_surface` 封存 + `ref_trace` / `ref_overlay` 纯图像）· 五包版本 **0.2.2** · 真机 SW2024 验收结论 · 28 条金样本全 PASS
+2026-12-20 · sw-forge 五包 **88 个注册工具**（core 52 / feature 22 / surface 6 / mesh 3 / param 5）· 桥 **91 个 op**（3 个只有 op：`mesh_to_surface` 封存 + `ref_trace` / `ref_overlay` 纯图像）· 五包版本 **0.2.2** · 真机 SW2024 验收结论 · 28 条金样本全 PASS
 
-> **本版口径（2026-12-20 核对）**：以代码为准重新点过一遍——`packages/*/lib/**/*.js` 里 `name: 'sw_*'` 唯一值 **86** 个（core 50 / feature 22 / surface 6 / mesh 3 / param 5），`ops_*.py` 里 `@op` 装饰器与 `OPS` 字典合并正好 **89** 个。当晚补了 5 个此前只能 `sw_op` 裸调的 JS 工具：`sw_forge_axis` / `sw_forge_section`（core）、`sw_feat_dome` / `sw_feat_sweep_cut` / `sw_feat_cosmetic_thread`（feature），桥 op 数不变。此前"73 个工具（core 43 / feature 16）"的旧口径作废（该数与自身分节计数 25/16 也对不上，逐项无法复原）；能确认的漏登 6 个已补进下表：`sw_forge_dev_new` / `sw_forge_dev_list` / `sw_forge_dev_close` / `sw_forge_dev_gate`、`sw_feat_hole_toolbox` / `sw_feat_hole_toolbox_table`。版本一侧五包 `package.json` 与 `forge_server.VERSION` 统一 **0.2.2**，`v0.1.5` 只作历史。
+> **本版口径（2026-12-20 续·草图补缺）**：新增 2 个 op——`sketch_convert`（转换实体引用，feature 包 `py/ops_sketch.py`）与 `sketch_offset`（等距实体，同文件），并注册 JS 工具 `sw_forge_sketch_convert` / `sw_forge_sketch_offset`（core `lib/tools/sketch_extra.js`）。桥 op **89 → 91**，对外注册工具 **86 → 88**（core 50 → 52；feature JS 工具数不变，两个新 op 的工具挂 core 的 `sketch_extra.js`，与 `sketch_mirror` 同先例）。实机要点：`ISketchManager.ConvertEntities()` 在本机空转，真正生效的是 `SketchUseEdge3(Chain, InnerLoops)`——外环走 `(False, False)`、内环走 `(False, True)`（**True 只出内环**，不是文档说的外环+内环一起），没选中它也返回 True，判成功只能看段数增量；等距走 `SketchOffset2(Offset, BothDirections, Chain, CapEnds, MakeConstruction, AddDimensions)`，先选源草图段（`Select4`，类型 10），空选返回 False，闭合环正数=外扩、`MakeConstruction=1` 把**源图元**变构造线、新段插在 `GetSketchSegments` 列表前面。真机验收（测试件 `测试_测试_草图转换等距_01_01`，60×30×10 板 + Ø12 圆柱合并，前视面带内环）：`sketch_convert{face_point_mm:[20,0,5], faces:[[20,0,5]], loops:"all"}` 一步新建面上草图 `草图33` 并转入 5 段（4 line 60/30 + 1 ARC 37.699 = Ø12 圆）；`sketch_offset{+2mm}` 5 → 10 段（外环 60×30→64×34、圆 r6→r8，总长 217.699→463.965）；再 `-1mm` 10 → 20 段（总长 899.363，四条环各内缩 1）；`plane:"front"` + `edges:[[30,0,5],[0,15,5]]` → 2 段 90.0 mm；`both:true` +1.5 → 6 段 270.0；`cap:1, chain:false` → +3 段（两段 ARC 4.71 帽 + 1 线段）；错误路径 `NO_TARGET`/`NO_SKETCH`/`SELECT_FAILED`/`BAD_REQUEST` 齐全，且失败后都不残留草图编辑态/基准面、体积不变。
+
+> **本版口径（2026-12-20 核对）**：以代码为准重新点过一遍——`packages/*/lib/**/*.js` 里 `name: 'sw_*'` 唯一值 **86** 个（core 50 / feature 22 / surface 6 / mesh 3 / param 5），`ops_*.py` 里 `@op` 装饰器与 `OPS` 字典合并正好 **89** 个。（**已被上方「草图补缺」更新**：加 `sketch_convert` / `sketch_offset` 后工具 88 / op 91，core 52；本段其余核对结论仍有效。）当晚补了 5 个此前只能 `sw_op` 裸调的 JS 工具：`sw_forge_axis` / `sw_forge_section`（core）、`sw_feat_dome` / `sw_feat_sweep_cut` / `sw_feat_cosmetic_thread`（feature），桥 op 数不变。此前"73 个工具（core 43 / feature 16）"的旧口径作废（该数与自身分节计数 25/16 也对不上，逐项无法复原）；能确认的漏登 6 个已补进下表：`sw_forge_dev_new` / `sw_forge_dev_list` / `sw_forge_dev_close` / `sw_forge_dev_gate`、`sw_feat_hole_toolbox` / `sw_feat_hole_toolbox_table`。版本一侧五包 `package.json` 与 `forge_server.VERSION` 统一 **0.2.2**，`v0.1.5` 只作历史。
 
 > **本版口径（2026-12-19 续）**：新增 2 个只走 Python 桥、未注册 JS 工具的**纯图像参考 op**——`ref_trace`（参考图阈值/背景分割 → 连通域 → Moore 描边 → 平滑抽稀 → 模型 mm 轮廓点 JSON）与 `ref_overlay`（SolidWorks 渲染图 vs 参考图 → 轮廓提取 → 包围盒对齐 → 三栏叠图 PNG + IoU/Dice/精度/比例差 JSON）。桥 op **87 → 89**；纯图像不碰 COM，依赖 Pillow（与 `shot.py` 同款，缺装报 `PIL_MISSING`）。实测：同图自比 `IoU=1.0000`；v5 vs v6 正视 `IoU=0.9372 / Dice=0.9676 / 比例差 1.33%`；HanaGiri 护手裁切 665×610 提取单轮廓 141 点、预览通过；`FILE_NOT_FOUND` / `SEED_NOT_FOREGROUND` 均按顶层 `code` 返回。草图图元另新增 `ellipse`（见 core CHANGELOG，op 数不变）；按参考图重建外形时禁止用高密度 `polyline` 点列拟合，改用 `line`/`circle`/`arc`/`spline`/`ellipse` 真实几何图元。
 
@@ -18,7 +20,7 @@
 > **材料与截图（2026-12-13 续）**：新增 5 个只走 Python 桥、未注册 JS 工具的 op——`material`（指派材料）、`materials`（材料库诊断/近似名）、`capture`（宽幅单视角截图）、`ref_geometry`（参考几何显示开关）、`sketch_lengths`（草图段长求和，API 米 → ×1000 mm）。
 > **工程图 2D 标注（2026-12-13 续）**：新增 3 个只走 Python 桥、未注册 JS 工具的 op——`drawing_pick`（视图内可见实体拾取）、`drawing_dimension`（同源双实体建尺寸 + 值自检回滚）、`drawing_dimensions`（列/删/移已有尺寸，含图纸视图）。详见 `packages/core/CHANGELOG.md` 的「工程图 2D 标注 P0」段与 G29。
 > **国标文本核查（2026-12-13 续）**：再新增 2 个只走 Python 桥、未注册 JS 工具的 op——`gb_lookup`（GB/T 1800.2-2020 极限偏差 / GB/T 1095-2003 键槽剖面查表）、`drawing_check`（标注文本国标核查，ERROR/WARN/INFO 清单）。零第三方依赖（纯 `re`），不碰 SolidWorks。**只判文字层**：文字压线/线宽分层/粗糙度符号朝向不判——SW 导出的 PDF 上实测 `thick_lines=0`、`roughness_symbols_detected=0`、白底遮罩为 0，硬判一张图会吐 24 条假 ERROR。
-> 桥 op **89 个**（装机 = 仓库，2026-12-19 并入 `ref_trace` / `ref_overlay` 后）。86 个注册工具与 89 个 op **不是一一对应**：工具层按包注册且名称与 op 不同名（`sw_forge_mass_properties` ↔ `inspect`、`sw_dwg_view` ↔ `drawing`），没配套 JS 工具的 op 一律走 `sw_op` 兜底。`scripts\count-tools.ps1` 实测差额只剩 3 个：`ref_trace` / `ref_overlay`（纯图像，故意不注册）+ `mesh_to_surface`（封存未注册，SW2024 的 `SurfaceFromMesh` 恒 errcode=-1）。
+> 桥 op **91 个**（桥直接读仓库；2026-12-20 加草图两 op `sketch_convert` / `sketch_offset` 后；当日早些时候并入 `ref_trace` / `ref_overlay` 时是 89）。88 个注册工具与 91 个 op **不是一一对应**：工具层按包注册且名称与 op 不同名（`sw_forge_mass_properties` ↔ `inspect`、`sw_dwg_view` ↔ `drawing`），没配套 JS 工具的 op 一律走 `sw_op` 兜底。`scripts\count-tools.ps1` 实测差额只剩 3 个：`ref_trace` / `ref_overlay`（纯图像，故意不注册）+ `mesh_to_surface`（封存未注册，SW2024 的 `SurfaceFromMesh` 恒 errcode=-1）。
 
 > **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
 > `param_set` 回包带上包围盒前后值；`feat_pick` 回包带上每条边的中点与长度；`dimension` 支持 `sketch` 指定草图；
@@ -34,7 +36,7 @@
 
 ## 工具清单
 
-### core — `sw-forge`（50 个：下表 28 个主力 + 「2026-12-14 补注」11 个 + dev 闸 4 个 + 图纸明细/属性 7 个）
+### core — `sw-forge`（52 个：下表 28 个主力 + 「2026-12-14 补注」11 个 + dev 闸 4 个 + 图纸明细/属性 7 个 + 「2026-12-20 补注」草图两件 2 个）
 
 | 工具 | 能干什么 |
 | --- | --- |
@@ -144,6 +146,17 @@
 
 ---
 
+## 2026-12-20 补注（草图补缺 2 个：转换实体引用 + 等距实体）
+
+op 在 feature 包 `packages/feature/py/ops_sketch.py`，JS 工具挂在 core `lib/tools/sketch_extra.js`（与 `sketch_mirror` 同先例）；参数名与 op 一一对齐。
+
+| 工具 | op | 能干什么 |
+| --- | --- | --- |
+| `sw_forge_sketch_convert` | sketch_convert | **转换实体引用**（`SketchUseEdge3`；`ConvertEntities` 本机空转）。`faces`=[面上一点 mm] 转面边界、`edges`=[边附近一点 mm] 射线选边逐条转；`loops`=outer（默认，面→外边界/所选边）/ inner（面→只内环）/ all（先外环后内环，两次调用）。不在编辑态时用 `sketch`（已有草图名，含被拉伸消耗的草图）/ `plane`（front/top/right/基准面真名开新草图）/ `face_point_mm`(+可选 `face_normal`，直接在实体面上开新草图，不建基准面) 起头；`edit` 缺省还原调用前编辑态（原不在编辑就退出，草图留树）。回包 `sketch` `facesPicked` `edgesPicked` `missedFaces`/`missedEdges` `calls` `segmentsBefore/After` `added` `lengthAfterMm` `createdSketch/createdOn` `stillEditing`。判成功看 `added>0`（没选中时也返回 True）。草图态下点选面只对与草图面平行/正对的面实测有效，垂直于草图面的面请改给 `edges` 逐边选 |
+| `sw_forge_sketch_offset` | sketch_offset | **等距实体**（`SketchOffset2`）：先选源草图段再等距。`distance` mm（可负；闭合环正数=外扩，反了取负或 `flip:true`）；`both` 双向（默认 false）；`chain` 默认 true（选一段带整条连通环）；`cap` 开放链端帽 0 不封口（默认）/ 1 圆弧帽（每端 ARC，弧长 π·d/2）/ 2 直线帽（长 d）；`make_construction:true` 把**源图元**变构造线（产物仍是普通线）；`add_dimensions` 默认 false；`segments`=1 起序号（缺省=全部非构造线图元）；`sketch` 给草图名（不在编辑态时按名进入）；`edit` 缺省还原调用前编辑态。回包 `sourceSegments` `segmentsBefore/After` `added` `lengthBeforeMm/lengthAfterMm` `enteredSketch` `stillEditing`。判成功看 `added>0`（空选时 SketchOffset2 返回 False 且不建段）；新段插在 `GetSketchSegments` 列表**前面**，别按序号认新旧 |
+
+---
+
 ## 2026-12-14 补注（12 个，原来只有 op、没工具）
 
 这些工具的 op 早就通了，只是没注册成 JS 工具；参数名与 op 一一对齐，别再另造一套。
@@ -163,13 +176,18 @@
 | `sw_doc_materials` | materials | 材料诊断：当前材料、解析 `.sldmat` 清单（默认前 30，`list_all` 全量）、按 `requested` 给相近候选 |
 | `sw_feat_mirror` | feat_mirror | 绕基准面镜像实体（实体 +1、不自动合并）：`about` 镜像面、`body` 实体名或序号、`scope` 默认 0 |
 
-> 四个包各自一个 `lib/tools/*.js`：`capture.js`（capture+ref_geometry）、`sketch_extra.js`（两个草图类）、`drawing_dim.js`（三个工程图尺寸类）、`gb.js`（两个国标类）、`material.js`（两个材料类）；`sw_feat_mirror` 挂在 feature 的 `feature.js` 里。
+> 四个包各自一个 `lib/tools/*.js`：`capture.js`（capture+ref_geometry）、`sketch_extra.js`（四个草图类：lengths / mirror / convert / offset）、`drawing_dim.js`（三个工程图尺寸类）、`gb.js`（两个国标类）、`material.js`（两个材料类）；`sw_feat_mirror` 挂在 feature 的 `feature.js` 里。
 
 ---
 
 ## 验收状态
 
-- **86 个注册**（2026-12-20 按代码点过，口径见文首）：core 50 / feature 22 / surface 6 / mesh 3 / param 5；桥 89 个 op，只有 `ref_trace` / `ref_overlay`（纯图像）与封存的 `mesh_to_surface` 没有 JS 工具。`feat_edit` 受限（后期绑定 COM 下写入不持久）。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**；`dev_*` 四件与 `sw_feat_hole_toolbox(_table)` 只做过调用冒烟。质量属性在 G01–G19 全量回归中稳定回读。
+- **88 个注册**（2026-12-20 按代码点过，口径见文首）：core 52 / feature 22 / surface 6 / mesh 3 / param 5；桥 91 个 op，只有 `ref_trace` / `ref_overlay`（纯图像）与封存的 `mesh_to_surface` 没有 JS 工具。`feat_edit` 受限（后期绑定 COM 下写入不持久）。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**；`dev_*` 四件与 `sw_feat_hole_toolbox(_table)` 只做过调用冒烟。质量属性在 G01–G19 全量回归中稳定回读。
+- **2026-12-20 草图补缺 2 个已真机验收**（测试件 `测试_测试_草图转换等距_01_01`，60×30×10 板 + Ø12 圆柱合并成一体，实跑后已删；走桥 `/op` 入口 `swj.SW`）：
+  - `sketch_convert` → 面点 `[20,0,5]` + `loops:"all"` + `face_point_mm:[20,0,5]`：一步新建面上草图 `草图33`（`createdSketch:true` `createdOn:"face@(20.00, 0.00, 5.00)"`），0 → 5 段（4 line 30/60 + 1 ARC 37.699，长 217.699），`edit:true` 时 `stillEditing:true`；`plane:"front"` + `edges:[[30,0,5],[0,15,5]]` → 新建 `草图34`、2 段 90.0 mm、缺省退出（`stillEditing:false`）；
+  - `sketch_offset` → 编辑态续跑 `+2mm`（`edit:false`）：5 → 10 段（+5：外环 64×34、圆 r8 长 50.265），总长 217.699 → 463.965；按名进入 `-1mm`：10 → 20 段（+10，总长 899.363）；`both:true +1.5` → 2 → 6 段（270.0）；`cap:1, chain:false, segments:[1]` → +3 段（2 段 ARC 4.71 + 1 line）；`make_construction:true` → 源段 `ConstructionGeometry=true`、产物普通线；
+  - 错误路径 `NO_TARGET` / `NO_SKETCH` / `SELECT_FAILED` / `BAD_REQUEST`（序号越界、distance=0、loops=inner 无 faces）均按顶层 `code` 返回，失败后 `ActiveSketch=None`、基准面仍 3 张、体积恒 18678.584 mm³。
+  - 备注：DSH 已安装副本（`E:\DevTools\dsh\profiles\desktop\node_modules`）截至本次仍是旧快照（比仓库少 39 处），JS 工具要进宿主工具目录需先跑 `scripts\diff-installed.ps1 -Apply`；桥直接读仓库，op 立即可用。
 - **2026-12-20 新增 5 个已真机验收**（测试件 `测试_工具补齐_01`，80×80×10 方块为基准，实跑后已删）：
   - `sw_forge_axis` → `基准轴1`，`nameVerified:true`；
   - `sw_forge_section` → `on:top` + `offset_mm:5` + `reverse:true` 出图与关剖面后同一视角对照，厚度切开、体积/bbox 不变；`{remove:true}` 秒回并清掉脏显示态；

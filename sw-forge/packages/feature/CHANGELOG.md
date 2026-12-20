@@ -2,6 +2,20 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.2`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2`。
 
+## [0.2.2] 2026-12-20（草图补缺：`sketch_convert` 转换实体引用 + `sketch_offset` 等距实体）
+
+新增 `packages/feature/py/ops_sketch.py`（2 个 op，桥 op 89 → **91**）。JS 工具 `sw_forge_sketch_convert` / `sw_forge_sketch_offset` 挂在 core 的 `lib/tools/sketch_extra.js`（与 `sketch_mirror` 同先例），对外注册工具 86 → 88（core 50 → 52）。
+
+- `sketch_convert`：`ISketchManager.ConvertEntities()` 本机实测空转（返回 None、选择集不变、0 段；选面/选边都试过），真正生效的是 `SketchUseEdge3(Chain, InnerLoops)`（旧版 `SketchUseEdge2(Chain)` 仅作无 InnerLoops 时兜底）。`faces`=[面上一点 mm] 走 `Extension.SelectByID2("", "FACE", …)`，`edges`=[边附近一点 mm] 走 `Extension.SelectByRay(…, TypeWanted=1)`；`loops`=outer（默认 `(False, False)`：面→外边界 / 边→逐条 line / 混选亦可，实测边+面 → 5 段）/ inner（`(False, True)`：**只出内环**——带 Ø12 孔的前视面只出 1 段 ARC 37.7，不是 API 文档说的外环+内环一起）/ all（先外后内两次调用；转换成功后 SW 自己清空选择集，第二次必须重新选面）。**没选中目标也返回 True** → 判成功只看草图段数增量，`added<=0` 抛 `CONVERT_EMPTY`。起头三档：`sketch`（已有草图，含被「凸台-拉伸」消耗的草图1/2：选草图特征 `Select4` + `doc.EditSketch()`，实测可进、`ActiveSketch.GetName` 回草图名）/ `plane`（front/top/right/基准面真名：`select_plane` + `InsertSketch(True)`）/ `face_point_mm`(+可选 `face_normal`：`_sketch_face_core` 找面 → `Face.Select4` → `InsertSketch(True)`，直接落在实体面不建基准面）；`edit` 缺省=还原调用前编辑态（原不在编辑就退出、草图留树）。失败自动退出编辑态并回滚本次新建空草图；非草图态且选择为空时绝不调 `InsertSketch(True)`（会误建「基准面1」）。草图编辑态里 `SelectByID2 FACE` 只对与草图面平行/正对的面实测有效（垂直于草图面的顶面 3 个点全 False）→ 报错文案引导改给 `edges` 逐边选。
+- `sketch_offset`：`ISketchManager.SketchOffset2(Offset, BothDirections, Chain, CapEnds, MakeConstruction, AddDimensions)`（单位米；先选源草图段 `Select4(True, dispatch)`，选中类型 10；空选返回 False 且不建段）。参数 `distance`(mm，可负)/`flip`/`both`/`chain`(默认 true)/`cap`(0/1/2)/`make_construction`/`add_dimensions`/`segments`(1 起序号，缺省=全部非构造线)/`sketch`/`edit`。实测语义（前视面 40×20 矩形等）：闭合环正数=外扩（+2 → 44×24；−2 → 36×16）；`both=True`（+1.5 → 43×23 与 37×17）；`chain=True` 选 1 段带整圈（+4 段）、False 只偏该段（+1 段）；`cap` 仅开放链：0 不封口、1 每端 ARC 弧长 π·d/2（d=2→3.14，d=3→4.71）、2 每端 LINE 长 d（d=2→2.0）；`MakeConstruction=1` 把**源图元**变构造线（产物仍是普通线）；转换出来的引用边（line/arc）可直接当源（r6 圆 +1 → 43.98 = r7）；多个闭合环同选各自等距；新段插在 `GetSketchSegments` 列表**前面**，别按序号认新旧。`added<=0` 抛 `OFFSET_EMPTY`。
+- 实机验收（2026-12-20，SW2024 SP0.1；测试件 `测试_测试_草图转换等距_01_01`：60×30×10 板 + Ø12 圆柱合并成一实体，前视面带 Ø12 内环，体积 18678.584 mm³；走桥 `/op` 入口 `swj.SW`；验收后 `dev_close delete:true` 已清理）：
+  - `sketch_convert{face_point_mm:[20,0,5], faces:[[20,0,5]], loops:"all", edit:true}` → 一步新建面上草图 `草图33`（`createdSketch:true`, `createdOn:"face@(20.00, 0.00, 5.00)"`），0 → 5 段（4 line 30/60 + 1 ARC 37.699），`lengthAfterMm=217.699`，`stillEditing:true`；
+  - `sketch_offset{distance:2.0, edit:false}`（承接编辑态）→ 5 → 10 段（+5：外环 64×34 长 196 + 圆 r8 长 50.265），总长 217.699 → 463.965，退出后体积不变 18678.584；
+  - `sketch_offset{sketch:"草图33", distance:-1.0}`（按名 `EditSketch` 进入）→ 10 → 20 段（+10），总长 899.363（四条环各内缩 1：62×32、58×28、r7、r5）；
+  - `sketch_convert{plane:"front", edges:[[30,0,5],[0,15,5]]}`（`edit` 缺省）→ 新建 `草图34`、2 段 90.0 mm、退出；`sketch_offset{sketch:"草图34", distance:1.5, both:true}` → 2 → 6 段 270.0（31.5/61.5 与 28.5/58.5）；`cap:1, chain:false, segments:[1]` → +3 段（2 ARC 4.71 + 1 line）；`make_construction:true` → 源段 `ConstructionGeometry=true`、产物普通线（逐段 flags 核对）；
+  - 错误路径：`NO_TARGET`（无起头）、`NO_SKETCH`（草图不存在）、`SELECT_FAILED`（点不在实体上）、`BAD_REQUEST`（序号越界 / distance=0 / loops=inner 无 faces）均为顶层 `code`；每次失败后 `ActiveSketch=None`、基准面仍 3 张、体积恒 18678.584。
+  - 文档：`TOOLS.md`（88 工具 / 91 op + 2026-12-20 补注表）、`README.md`（52 / 88 / 91）、`docs/skills/sw-forge/SKILL.md`（op 速查 91、特征 25、草图小节补一段）同步；`docs/skills/sw-forge/NOTES-internals.md` 未动。
+
 ## [0.2.2] 2026-12-20（`feat_dome` / `feat_sweep_cut` / `cosmetic_thread` 注册成 JS 工具）
 
 三个 op 早就在跑，但一直没有 JS 工具、只能 `sw_op` 裸调。本次在 `lib/tools/feature.js` 末尾补齐，feature 工具 19 → 22（桥 op 数不变）。参数键按 op 源码逐一核对，不做猜测。

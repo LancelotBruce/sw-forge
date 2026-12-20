@@ -3,6 +3,14 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [0.2.2] 2026-12-20（`sketch_extra.js` 补两个草图工具：转换实体引用 + 等距实体）
+
+- `packages/core/lib/tools/sketch_extra.js` 新增 `sw_forge_sketch_convert`（op `sketch_convert`，实现在 feature 包 `py/ops_sketch.py`）与 `sw_forge_sketch_offset`（op `sketch_offset`，同文件）。core 工具 50 → **52**，对外注册 86 → **88**，桥 op 89 → **91**（工具挂 core、op 归 feature，与 `sketch_mirror` 同先例）。
+- 参数与 op 一一对齐。convert：`faces` `edges` `loops`(outer/inner/all) `sketch` `plane` `face_point_mm` `face_normal` `edit` `doc`；offset：`sketch` `distance` `flip` `both` `chain` `cap` `make_construction` `add_dimensions` `segments` `edit` `doc`。
+- 文本回包：convert 报选中面/边数、未命中点数、段数前后与 `+added`、新建于哪、是否仍在编辑态；offset 报源图元条数、段数与总长前后、是否仍在编辑态。
+- 验证：Node stub `call` 冒烟（`makeSketchExtraTools` → 四个工具名齐全、两新工具 execute 的 payload 映射与文案正确）；真机验收数字见 `packages/feature/CHANGELOG.md` 同日条目与 `TOOLS.md` 2026-12-20 补注（测试件 `测试_测试_草图转换等距_01_01`，验收后已删）。
+- 备注：未执行 `scripts\diff-installed.ps1 -Apply`——DSH 已安装副本（`E:\DevTools\dsh\profiles\desktop\node_modules`）仍是旧快照（比仓库少 39 处），宿主工具目录暂看不到这两个新工具；桥直接读仓库，两个 op 已立即可用。
+
 ## [0.2.2] 2026-12-20（`axis` / `section` 注册成 JS 工具 + 面上草图法向单位修复）
 
 - 新增 `packages/core/lib/tools/geom.js`：`sw_forge_axis`（内部 op `axis`，默认 top×right → 沿 +Z 的「基准轴1」，回包 `nameVerified`）与 `sw_forge_section`（内部 op `section`，基准面/实体面 + 偏移 + 面内双轴旋转 + `cap`/`zonal`/`transparent`/`clear`/`remove`，参数走白名单过滤再下发，避免 `undefined` 变 COM 参数）。core 工具 48 → 50。
