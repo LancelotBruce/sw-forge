@@ -1,6 +1,6 @@
 # 工具一览与未竟目标
 
-2026-12-20 · sw-forge 五包 **88 个注册工具**（core 52 / feature 22 / surface 6 / mesh 3 / param 5）· 桥 **91 个 op**（3 个只有 op：`mesh_to_surface` 封存 + `ref_trace` / `ref_overlay` 纯图像）· 五包版本 **0.2.3** · 真机 SW2024 验收结论 · 28 条金样本全 PASS
+2026-12-20 · sw-forge 五包 **88 个注册工具**（core 52 / feature 22 / surface 6 / mesh 3 / param 5）· 桥 **92 个 op**（4 个只有 op：`mesh_to_surface` 封存 + `ref_trace` / `ref_overlay` 纯图像 + `win_frame` 窗口控制〔12-21 加，K5〕）· 五包版本 **0.2.3** · 真机 SW2024 验收结论 · 28 条金样本全 PASS
 
 > **本版口径（2026-12-20 续·草图补缺）**：新增 2 个 op——`sketch_convert`（转换实体引用，core 包 `py/ops_sketch.py`）与 `sketch_offset`（等距实体，同文件），并注册 JS 工具 `sw_forge_sketch_convert` / `sw_forge_sketch_offset`（core `lib/tools/sketch_extra.js`）。桥 op **89 → 91**，对外注册工具 **86 → 88**（core 50 → 52；feature JS 工具数不变，两个新 op 的工具挂 core 的 `sketch_extra.js`）。`sketch_mirror` 同日从 feature 迁回 core `py/ops_sketch.py`（core op 51 → 54、feature op 25 → 22，总数不变），只装 core 时三个草图工具不再缺 op。实机要点：`ISketchManager.ConvertEntities()` 在本机空转，真正生效的是 `SketchUseEdge3(Chain, InnerLoops)`——外环走 `(False, False)`、内环走 `(False, True)`（**True 只出内环**，不是文档说的外环+内环一起），没选中它也返回 True，判成功只能看段数增量；等距走 `SketchOffset2(Offset, BothDirections, Chain, CapEnds, MakeConstruction, AddDimensions)`，先选源草图段（`Select4`，类型 10），空选返回 False，闭合环正数=外扩、`MakeConstruction=1` 把**源图元**变构造线、新段插在 `GetSketchSegments` 列表前面。真机验收（测试件 `测试_测试_草图转换等距_01_01`，60×30×10 板 + Ø12 圆柱合并，前视面带内环）：`sketch_convert{face_point_mm:[20,0,5], faces:[[20,0,5]], loops:"all"}` 一步新建面上草图 `草图33` 并转入 5 段（4 line 60/30 + 1 ARC 37.699 = Ø12 圆）；`sketch_offset{+2mm}` 5 → 10 段（外环 60×30→64×34、圆 r6→r8，总长 217.699→463.965）；再 `-1mm` 10 → 20 段（总长 899.363，四条环各内缩 1）；`plane:"front"` + `edges:[[30,0,5],[0,15,5]]` → 2 段 90.0 mm；`both:true` +1.5 → 6 段 270.0；`cap:1, chain:false` → +3 段（两段 ARC 4.71 帽 + 1 线段）；错误路径 `NO_TARGET`/`NO_SKETCH`/`SELECT_FAILED`/`BAD_REQUEST` 齐全，且失败后都不残留草图编辑态/基准面、体积不变。
 
@@ -20,7 +20,7 @@
 > **材料与截图（2026-12-13 续）**：新增 5 个只走 Python 桥、未注册 JS 工具的 op——`material`（指派材料）、`materials`（材料库诊断/近似名）、`capture`（宽幅单视角截图）、`ref_geometry`（参考几何显示开关）、`sketch_lengths`（草图段长求和，API 米 → ×1000 mm）。
 > **工程图 2D 标注（2026-12-13 续）**：新增 3 个只走 Python 桥、未注册 JS 工具的 op——`drawing_pick`（视图内可见实体拾取）、`drawing_dimension`（同源双实体建尺寸 + 值自检回滚）、`drawing_dimensions`（列/删/移已有尺寸，含图纸视图）。详见 `packages/core/CHANGELOG.md` 的「工程图 2D 标注 P0」段与 G29。
 > **国标文本核查（2026-12-13 续）**：再新增 2 个只走 Python 桥、未注册 JS 工具的 op——`gb_lookup`（GB/T 1800.2-2020 极限偏差 / GB/T 1095-2003 键槽剖面查表）、`drawing_check`（标注文本国标核查，ERROR/WARN/INFO 清单）。零第三方依赖（纯 `re`），不碰 SolidWorks。**只判文字层**：文字压线/线宽分层/粗糙度符号朝向不判——SW 导出的 PDF 上实测 `thick_lines=0`、`roughness_symbols_detected=0`、白底遮罩为 0，硬判一张图会吐 24 条假 ERROR。
-> 桥 op **91 个**（桥直接读仓库；2026-12-20 加草图两 op `sketch_convert` / `sketch_offset` 后；当日早些时候并入 `ref_trace` / `ref_overlay` 时是 89）。88 个注册工具与 91 个 op **不是一一对应**：工具层按包注册且名称与 op 不同名（`sw_forge_mass_properties` ↔ `inspect`、`sw_dwg_view` ↔ `drawing`），没配套 JS 工具的 op 一律走 `sw_op` 兜底。`scripts\count-tools.ps1` 实测差额只剩 3 个：`ref_trace` / `ref_overlay`（纯图像，故意不注册）+ `mesh_to_surface`（封存未注册，SW2024 的 `SurfaceFromMesh` 恒 errcode=-1）。
+> 桥 op **92 个**（桥直接读仓库；12-21 加 `win_frame` 后 91 → 92；12-20 加草图两 op `sketch_convert` / `sketch_offset` 后是 91；当日早些时候并入 `ref_trace` / `ref_overlay` 时是 89）。88 个注册工具与 92 个 op **不是一一对应**：工具层按包注册且名称与 op 不同名（`sw_forge_mass_properties` ↔ `inspect`、`sw_dwg_view` ↔ `drawing`），没配套 JS 工具的 op 一律走 `sw_op` 兜底。`scripts\count-tools.ps1` 实测差额只剩 4 个：`ref_trace` / `ref_overlay`（纯图像，故意不注册）+ `mesh_to_surface`（封存未注册，SW2024 的 `SurfaceFromMesh` 恒 errcode=-1）+ `win_frame`（K5 窗口控制，只走 Python 桥）。
 
 > **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
 > `param_set` 回包带上包围盒前后值；`feat_pick` 回包带上每条边的中点与长度；`dimension` 支持 `sketch` 指定草图；
@@ -80,6 +80,12 @@
 | --- | --- |
 | `ref_trace` | 参考图 → 轮廓 mm 点（可直接喂 `build` 的 `polyline`）。`crop`、`mode=threshold|bg`、`threshold`/`polarity`、`bg_tol`/`bg_color`、`component=largest|seed|all`（`seed_px`）、`min_area`、`connectivity`、`scale`（数字 / `{mm_per_px}` / `{p1_px,p2_px,length_mm}` 标定）、`origin_px`、`flip_y`、`offset_mm`、`mirror_x`、`smooth`/`smooth_passes`、`max_points`；`out` 写单轮廓平面点列（`all` 为嵌套列表），`preview_out` 写描边预览 PNG |
 | `ref_overlay` | 渲染图 vs 参考图叠图：各自支持 `crop`/`flip`/`rotate`/`mode`/`threshold`/`polarity`/`bg_tol`、`keep=largest|all`；`fit=stretch|contain|cover` 对齐；输出三栏 PNG（参考轮廓 / 模型对齐 / 黄重合·红仅参考·绿仅模型）与 `iou`/`dice`/`precision`/`recall`/`aspect_diff_pct`/`scale_aniso_pct`；`report_out` 落 JSON |
+
+### 窗口控制 op（只走 Python 桥，未注册 JS 工具，2026-12-21 加，K5）
+
+| op | 能干什么 |
+| --- | --- |
+| `win_frame` | 隐藏/恢复 SOLIDWORKS 主框架（Win32 `ShowWindow`，不走 COM）。`action`：`status`（默认）看主框架 可见/最小化/标题/矩形；`hide` 藏起来并置「粘住」档（之后每个 op 收尾若 SW 又把主框架显示回来会自动再按回去——实测 `dev_new` 会）；`show` 按隐藏前状态放回（原来最小化就仍最小化，默认不抢前台；`activate:true` 才拉前台/最大化）。隐藏期间建件/建模/`view` 截图照常；`dev_gate`/`dev_new`/`dev_close` 不依赖窗口句柄。状态文件 `%TEMP%\sw-forge-frame-state.json` |
 
 ### surface — `sw-forge-surface`（6 个，全过）
 
@@ -324,6 +330,32 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
 
   6 链 golden 复跑 PASS（2537/2485/1217/1127/1097/960 ms）。
   **踩坑**：改 `swd.py` 必须 `sw.ps1 -Down` 再 `-Up`（`/reload` 不管 daemon）；`-Up` 后 child 懒加载，首个请求才起。
+- **SW 主框架隐藏 K5 已落地（2026-12-21）**：新增 `packages/core/py/ops_frame.py`（op `win_frame`；1 个 op，未注册 JS 工具 → 走 `sw_op` / HTTP），`forge_server.run_op` 收尾加 `ops_frame.sticky_rehide()` 钩子。桥 op 91 → **92**。
+  | 改动 | 内容 |
+  |---|---|
+  | 隐藏/恢复 | `win_frame {action}`：`status` / `hide`（`ShowWindow(SW_HIDE)`）/ `show`（按隐藏前状态：原来最小化 → `SW_SHOWMINNOACTIVE`；非最小化 → `SW_SHOWNA` 不抢前台；`activate:true` 才 `SW_SHOW`+`SetForegroundWindow`） |
+  | 认主框架 | 顶层窗口 + 进程映像 `SLDWORKS.EXE` + 类名 `Afx:` 开头 + 还原矩形 ≥600×400（滤掉 hotWnd 等 Afx 小窗和 `Internet Explorer_Hidden`）→ 本机唯一命中 hwnd 266994 |
+  | 粘住 | 实测 `dev_new`（NewDocument）会把隐藏的主框架**重新显示成最小化**；`hide` 写 sticky → `run_op` 收尾 `sticky_rehide()` 再按回去；`show` 清 sticky。没开隐藏时只读一个小 json；实测 `status` 94 → 103 ms、`dev_new` 1234 ms（影响在 10 ms 级） |
+  | 与 `gate.window` 门禁 | 闸只认 `_ledger.json` + COM 文档列表，不依赖任何窗口句柄：隐藏状态下 `dev_gate`/`dev_new`/`dev_close` 全正常（见下表） |
+  | 截图 | 隐藏期间 `view` 走 SW 自己的 SaveBMP 照常出图（3 视角 PNG 112,814 B，图核过：板+孔清晰，非黑非空） |
+
+  实机验收（SW2024 SP0.1；`测试_K5隐藏_01..03`、`测试_K5粘住_01`、`测试_golden_01` 均 `dev_close delete:true` 或脚本自删；截图 `work\shots\k5_hidden_test.png` 已删）：
+  | 用例 | 结果 |
+  |---|---|
+  | 基线：SW 最小化在后台 → `dev_new`；SW 可见非最小化在后台 → `dev_new` | 前台窗口都没变成 SW（没抢焦点），SW 状态也没被改动（今天这两种情形没复现出「抢前台」；工具本身不依赖是否抢过） |
+  | `win_frame {action:"status"}` | ok，139 ms，hwnd 266994，`normalRect [-28,56,1572,1008]`，title `SOLIDWORKS Premium 2024 SP0.1` |
+  | `hide` | changed=true，~55 ms；复查 SLDWORKS 可见顶层窗口 0 个，前台仍非 SW；再 `hide` → changed=false「主框架本来就是隐藏的」 |
+  | 隐藏中 `status` / `build`（80×60×8 板 + Ø5 通孔）/ `inspect` | ok（94 / 2001 / 476 ms，体积 37771.68 mm³ 与解析一致 80·60·8−π·25·8） |
+  | 隐藏中 `view` iso+front+top | ok 5622 ms，PNG 112,814 B / 1400×1220，三格 fill 0.813 |
+  | 隐藏中 `dev_gate` / `dev_new` / `dev_close` | ok（59 / 1438 / 全 True），docCount 3→0，`测试_K5隐藏_*` 盘上无残留 |
+  | 隐藏中 `dev_new` 之后主框架是否仍隐藏 | 加 sticky 前：**重新变可见（最小化）**；加钩子后：`vis=False` 保持隐藏 |
+  | 隐藏中 golden 六链 | PASS，全程 SW 保持隐藏：928/919/257/266/266/183 ms（比可见时 2537/2485/1217/1127/1097/960 ms 还快，省了重绘） |
+  | `show`（藏前是最小化） | changed=true 53 ms，`vis=True iconic=True`，前台仍非 SW；再 `show` → changed=false「本来就可见」 |
+  | 非最小化 hide → show | hide 60 ms → show 52 ms（changed=true），`vis=True iconic=False`，前台全程非 SW（没抢焦点） |
+  | 参数校验 | `action:"bogus"` → `BAD_REQUEST`（列合法值）；未知参数 `foo` → `BAD_REQUEST` |
+
+  边界（诚实标注）：① 只在桥的 Python（`D:\Python`，带 pywin32）下可用，缺 pywin32 回 `WIN32_UNAVAILABLE`；② 没注册 JS 工具（注册工具仍 88 个），走 `sw_op` / `sw win_frame '{"action":"hide"}'`；③ 隐藏后用户看不见 SW 窗口（要不被它晃眼就 hide，想看就 show）；④ 隐藏态下 `save`/`export`/工程图/装配没单独测，只测了上表这些；⑤ 12-14 报告里「建件时 SW 抢前台」今天两种基线都没复现（前台是豆包/别的程序），所以「K5 能防抢焦点」是靠 ShowWindow 语义保证的，不是靠复现实验。
+  **踩坑**：① `ops_*.py` 里 `SwError` 在 `sw_com` 不在 `forge_server`——写成 `from forge_server import SwError` 会让整个 op 文件加载失败（日志 `加载 … 失败`，op 数少 1，别忽略）；② 恢复不能用 `SW_SHOW` 一把梭（会把最小化的 SW 拉回窗口并激活），要按隐藏前 `IsIconic` 分流；③ 隐藏状态是进程外文件 `%TEMP%\sw-forge-frame-state.json`，别手动删它——删了 sticky 就丢了，SW 会重新露出来（`show` 仍可用，只是按「非最小化」恢复）。
 - **工程图 2D 标注 G29 PASS**（2026-12-13，单跑 45 s）：拾取 6 边（36 边全解析 1.8 s）、H60/V40/R10 三条驱动尺寸、错 `expect_mm` 回滚到 0 条、`move` 落点跟随、`finalList.count==3`、PDF 61.5 KB。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸

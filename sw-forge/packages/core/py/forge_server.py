@@ -751,6 +751,15 @@ def run_op(ops, op, args):
                  "message": "%s: %s" % (type(exc).__name__, exc)}
     geom_assert.end(geom_ctx, reply)
 
+    # K5（2026-12-21）：win_frame hide 是「粘住」的。实测 dev_new（SW NewDocument）
+    # 会把隐藏的主框架重新显示成最小化 —— op 收尾时若仍在隐藏档就把它按回去。
+    # 没开隐藏时只读一个小 json；这里出任何错都不该影响 op 本身的结果。
+    try:
+        import ops_frame
+        ops_frame.sticky_rehide()
+    except Exception:  # noqa: BLE001
+        pass
+
     LAST_OP["op"] = op
     LAST_OP["duration_ms"] = int((time.perf_counter() - started) * 1000)
 

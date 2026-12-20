@@ -13,7 +13,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 把全部 **91 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
+`forge_mcp.py` 把全部 **92 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
 配置（换机/重建时）：命令填本机 Python（如 `python` 的绝对路径），参数填 `$SW_FORGE_HOME\packages\core\py\forge_mcp.py`，或直接填安装器生成的 `sw-forge-mcp.cmd`；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`。`scripts\install.ps1` 会写好配置和启动器。
 
 | 工具 | 干什么 |
@@ -25,7 +25,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
 | `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features` 特写）/ `section`（剖面是显示态不是特征） |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
-| `sw_op` | 兜底：任意 op 名 + 参数，91 个全覆盖 |
+| `sw_op` | 兜底：任意 op 名 + 参数，92 个全覆盖（含 `win_frame`、`ref_trace`/`ref_overlay`、`dev_*` 等没注册 JS 工具的） |
 
 - 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」，别再开一个；仍报就清掉 `%TEMP%\sw_forge_mcp.lock` 里遗留的 `python forge_mcp.py` 再重启。
 - 连接器页按钮点了不刷新、红标「运行失败」是客户端怪癖：请求其实已发出；红标点「重新启动」即恢复。
@@ -77,6 +77,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
    - **交付要有回执（2026-12-20 加，K4）**：`save`/`export` 回包带 `receipt = {local_copy, size, mtime, sha256}`。交付文件给用户时，从回执里抄 `sha256` 一起报（"这份就是这次写出来的那一份"），别只说路径。`hash=false` 可关；超 512 MB 自动跳过并标 `sha256_skipped`。
    - **`FILE_LOCKED` 不是可重试错误（R6）**：另存/导出到"被别的进程占着"的文件（常见是 SW 或预览器打开过、句柄没释放）会立刻回 `FILE_LOCKED`，别再带 `overwrite:true` 反复试——SaveAs 在这个状态下只回「错误 None」，以前会白等 404 s。换文件名，或先关掉占用它的程序。`DOC_NOT_OPEN` 现在会附「当前打开 N 个：…」，照那个清单改 `doc`。
    - **`view` 的 `views` 只有 10 个合法值（R6 收尾，2026-12-20）**：`iso/front/back/left/right/top/bottom/trimetric/dimetric`（中英文别名都认）。传 `section`/`剖面`/`detail` 之类会回 `BAD_REQUEST` 并点名「剖面用 op `section`，局部放大用 `drawing` 的视图落位」——别把它们塞进 `views`。
+   - **SW 窗口碍事就 `win_frame`（K5，2026-12-21 加，只走 op、无 JS 工具）**：`win_frame {action:"hide"}` 把 SW 主框架藏起来（后台建模不弹窗/不抢焦点，`hide` 是粘住的——`dev_new` 之后会自动再藏）；`{action:"show"}` 按原状态放回（默认不激活），`{action:"status"}` 查现状。`view`/`capture` 走 SaveBMP，不受隐藏影响。用户要看 SW 界面就别 hide，或先 show。
    - **掉线别慌（R5，2026-12-21）**：`SW_NOT_RUNNING` / `CHILD_DEAD` 回包带 `retryable:true` 和 `retry_hint`——前者把 SW 重新打开、后者直接**原样重发**（下一条请求会自动重拉子进程，SW 里文档和实体不丢），都不用重启桥、不用改参数。`GET /health` 顶层有 `pendingCount`/`busyCount`（累计：真回过 pending / 真拒过 BUSY 的次数，与 `jobs.counters` 同源）；要看"现在有没有在跑"看 `jobs.active`。
    - **写 op 回包带 `data.geom`（2026-12-20 加，K6）**：`{features:[前,后], solids:[前,后], delta:{features,solids}, ok, ms, probe_ms}`。`ok:false` 表示"这个 op 说成功，但特征树/实体数没按预期变"，同时会带 `data.warning` 文本。典型案例：`feat_shell` 壁厚大于板厚时照样回 `ok:true`，`geom` 直接指出「特征数没增（21→21）」。看到 `geom.ok:false` 就别信 op 自己的 ok，去 `inspect` 看特征树；别只因为 `warning` 就重试。快照开销约 30–60 ms/op（`probe_ms`），`SW_FORGE_GEOM_ASSERT=off` 可关。
 8. **改代码后**：改 `packages\core\py\*.py` → `POST http://127.0.0.1:47901/reload`（或 `sw.ps1 -Reload`）→ 下一次 op 自动重建子进程。**改 `tools\sw-forge-bridge\swd.py`（桥 daemon 本身）不归 `reload` 管**：必须 `sw.ps1 -Down` 再 `-Up`，否则改的东西一行都不生效（2026-12-20 实测踩过）。**reload 前先看 `health.op.name`**：有人（面板/别的会话）的 job 在跑时 `/reload` 回 409，不要 force、不要连发，等它跑完再 reload（reload 会重建子进程，正在跑的那单会被打断）。reload 完先跑 `pwsh -NoProfile -File scripts\golden-regression.ps1`（`build`/`cut`/`pattern`/`fillet`/`mirror`/`section` 六链，约 25 s，体积逐项对理论值），PASS 再往下做别的。stderr 落 `$SW_FORGE_WORK\logs\sw-bridge-stderr.log`（`GET /log?n=60`）。桥层事件（busy/pending/stalled/reload/child_spawn/child_exit）查 `journal source=bridge`（落 `$SW_FORGE_WORK\logs\bridge-events-YYYYMMDD.jsonl`）。新加 op 往 `ops_*.py` 加 `@op` 函数即可，`/ops` 自动扫出。
@@ -84,7 +85,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 10. **基准面节制（硬性）**：在已有零件的实体面上建草图优先用 `sketch_face`（给 `face_point_mm`+`face_normal`，直接建面上草图、不新增基准面）；孔位/凹槽/凸台等能落在现有平面或端面上的，一律不要在基准面上重画。只有确实需要悬空/特定角度平面时才用 `plane`，并复用已有基准面；禁止为试探、读轴向、调试观察批量建面，工作件不得残留无用基准面。
 11. **特征语义规范（硬性）**：标准特征必须用对应工具生成——倒角用 `feat_chamfer`，圆角用 `feat_fillet`，阵列/镜像用 `feat_pattern`/`feat_mirror`；禁止用旋转切除、扫描切除、放样等冒充标准特征。简单通孔允许圆草图拉伸切除，标准孔/螺纹孔优先孔工具。非标准修形切除须单独命名并注明用途，不得占用“倒角/圆角”等标准特征名称。交付前核对特征树类型并附“特征工具声明”。
 
-## op 速查（91 个）
+## op 速查（92 个）
 
 **文档 / 视图 / 材料（ops_doc，23）**
 - `status` / `census` — 状态 / 只读清点（文档数、空壳、未保存、分布）
@@ -106,6 +107,9 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 **纯图像参考（2，不碰 COM，依赖 Pillow）**
 - `ref_trace` — 参考图→轮廓 mm 点（`image` `crop` `mode`:threshold|bg、`threshold` `polarity` `bg_tol` `component`:largest|seed|all、`seed_px` `min_area` `connectivity` `scale` 数字/{mm_per_px}/{p1_px,p2_px,length_mm}、`origin_px` `flip_y` `offset_mm` `mirror_x` `smooth` `smooth_passes` `max_points` `out` `preview_out`）；`out` 单轮廓写 `[[x,y],...]` 可直接喂 `build`
 - `ref_overlay` — 渲染图 vs 参考图三栏叠图 + 指标（`model` `ref` `out` `report_out`；各自 `*_crop` `*_flip`:none|x|y|xy `*_rotate` `*_mode`:threshold|bg `threshold` `polarity` `bg_tol`；`fit`:stretch|contain|cover；回 `iou` `dice` `precision` `recall` `aspect_diff_pct` `scale_aniso_pct`）
+
+**窗口（1，Win32 `ShowWindow`，不碰 COM；没注册 JS 工具，走 `sw_op` / `sw win_frame '…'`）**
+- `win_frame` — 隐藏/恢复 SOLIDWORKS 主框架，后台建模不弹窗不抢焦点。`action`：`status`（默认，看可见/最小化/标题/矩形）| `hide` | `show`；`show` 可带 `activate:true`（默认不抢前台）。`hide` 后是**粘住**的：之后每个 op 收尾若 SW 又把主框架显示回来（实测 `dev_new` 会）会自动再按回去；`show` 按隐藏前状态放回（原最小化仍最小化）。隐藏期间 `build`/`inspect`/`view` 截图/`dev_gate`/`dev_new`/`dev_close` 照常（实机验过，golden 六链隐藏中 PASS）。状态文件 `%TEMP%\sw-forge-frame-state.json`
 
 **工程图 / 国标（13）**
 - `drawing_title`（`name` `code` `material` `scale`）；`drawing_annotate`（`types` `view` `allViews` `mergeSameDia` `diaToleranceMm` `markModel`）

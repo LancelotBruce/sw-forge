@@ -10,8 +10,8 @@ SolidWorks 建模桥，五个工具包（Node JS 工具 + Python 桥 op），共
 | sw-forge-mesh | STL 导入与比对 | `sw_mesh_` | 3 |
 | sw-forge-param | 尺寸、配置、方程式 | `sw_param_` | 5 |
 
-共 **88 个注册工具 / 桥 91 个 op**（口径按 2026-12-20 代码实读 + 桥 `/health` 的 `opCount`；草图补缺 `sketch_convert` / `sketch_offset` 已计入）。
-3 个 op 只有 op、没注册 JS 工具：`ref_trace` / `ref_overlay`（纯图像，故意不注册，走 `sw_op`）+ `mesh_to_surface`（封存未注册）。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
+共 **88 个注册工具 / 桥 92 个 op**（口径按 2026-12-21 代码实读 + 桥 `/health` 的 `opCount`；草图补缺 `sketch_convert` / `sketch_offset` 与 12-21 的 `win_frame` 已计入）。
+4 个 op 只有 op、没注册 JS 工具：`ref_trace` / `ref_overlay`（纯图像，故意不注册，走 `sw_op`）+ `mesh_to_surface`（封存未注册）+ `win_frame`（隐藏/恢复 SW 主框架，K5，走 `sw_op`）。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
 
 随时可复核（改完代码跑一下，文档对不上会直接告警）：pwsh -NoProfile -File scripts\count-tools.ps1（加 `-Json` 出机器可读结果）。
 
