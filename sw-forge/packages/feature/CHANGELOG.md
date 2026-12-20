@@ -1,6 +1,10 @@
 # sw-forge-feature CHANGELOG
 
-> **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.2`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2`。
+> **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
+
+## [0.2.3] 2026-12-20（版本对齐 + 草图 op 迁回 core）
+
+随五包统一 `0.2.2` → **`0.2.3`**。`ops_sketch.py`（`sketch_convert` / `sketch_offset`）与 `sketch_mirror` 已迁回 core `packages/core/py/ops_sketch.py`（JS 工具都在 core，op 留在本包会导致只装 core 缺 op）；本包 op 25 → **22**（`ops_mirror.py` 仅保留 `feat_mirror`），JS 工具仍 22 个。无其它功能变更。
 
 ## [0.2.2] 2026-12-20（草图补缺：`sketch_convert` 转换实体引用 + `sketch_offset` 等距实体）
 

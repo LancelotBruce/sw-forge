@@ -1,6 +1,6 @@
 # sw-forge
 
-![version](https://img.shields.io/badge/version-0.2.2-blue) ![platform](https://img.shields.io/badge/SolidWorks-2024-orange) ![python](https://img.shields.io/badge/Python-3.9%2B-green) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-0.2.3-blue) ![platform](https://img.shields.io/badge/SolidWorks-2024-orange) ![python](https://img.shields.io/badge/Python-3.9%2B-green) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **SolidWorks 自动化技能套件**：五个工具包、88 个工具 / 91 个底层操作（op），通过一条本地 Python COM 桥驱动 SolidWorks 2024 实例。给 AI 助手接上它，就能用一句话完成建模、改特征、调参数、装配检查、出工程图和导出图纸；也可以直接当命令行 / HTTP / MCP 接口用脚本调。
 
@@ -150,7 +150,7 @@ sw_forge_close({})                         // 先存再关；不关就一直占�
 
 ## 状态（2026-12-20）
 
-- **版本**：五包统一 `0.2.2`（`package.json` 与 `forge_server.VERSION` 同号）。逐版变更只在各包 `CHANGELOG.md` 里记，README 不再按版本号罗列。
+- **版本**：五包统一 `0.2.3`（`package.json` 与 `forge_server.VERSION` 同号，tag `v0.2.3`）。逐版变更只在各包 `CHANGELOG.md` 里记，README 不再按版本号罗列。
 - **规模**：88 个注册工具（core 52 / feature 22 / surface 6 / mesh 3 / param 5）/ 桥 91 个 op；`sw-forge\scripts\count-tools.ps1` 可一键复核，与文档不一致会直接告警。
 - **验收**：真机 SolidWorks 2024；金样本 28 条（G01–G28）；草图补缺（转换实体引用/等距实体）、基准轴、剖面视图、圆顶、扫掠切除、装饰螺纹等已实机验收，明细见 `sw-forge/TOOLS.md`。
 - **未竟**：Simulation（静力/流动/运动）未接；部分异型孔向导孔型降级几何等效；`feat_edit_feature` 受限；草图步骤偶发阻塞未复现。完整清单见 `sw-forge/TOOLS.md` 的「未竟目标」。

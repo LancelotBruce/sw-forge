@@ -3,14 +3,18 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
-## [0.2.2] 2026-12-20（跨包归属修复：草图 3 个 op 迁回 core）
+## [0.2.3] 2026-12-20（发版：对外分发路径通用化 + 草图 op 归属修复）
+
+五包版本 0.2.2 → **0.2.3**（`package.json` / `forge_server.VERSION` 同步），打 tag `v0.2.3`。本版包含以下两项（含同日分次提交的完整记录）：
+
+### 跨包归属修复：草图 3 个 op 迁回 core
 
 - 问题：core 的 `lib/tools/sketch_extra.js` 注册了 `sw_forge_sketch_convert` / `sw_forge_sketch_offset` / `sw_forge_sketch_mirror`，但对应 op 在 feature 包（`ops_sketch.py`、`ops_mirror.py`）；只装 core 时工具出现、调用即 `UNKNOWN_OP`，与 README「只装 core 就能跑」矛盾。
 - 修复：`packages/feature/py/ops_sketch.py` 整体迁到 `packages/core/py/ops_sketch.py`；`sketch_mirror` 从 `feature/py/ops_mirror.py` 摘出并入 core `ops_sketch.py`（补 `_seg_name` 小工具，复用该文件已有的 `_segments/_select_seg/_is_construction/_sketch_name`）；feature `ops_mirror.py` 只保留 `feat_mirror`。
 - 口径变化：op 归属 core 51 → **54**、feature 25 → **22**（总 op 仍 91，JS 工具仍 88：core 52 / feature 22）；SKILL.md、TOOLS.md 同步，装机 SKILL.md 已重装。
 - 验证：`py_compile` 通过；离线 `swd.scan_ops()` 复核 91 个 op（`ops_sketch.py` 在 core，feature `ops_mirror.py` 仅 `feat_mirror`）；`node scripts/check-syntax.mjs` 80/80。未动正在跑业务的桥，下次空窗 reload 后生效。
 
-## [0.2.2] 2026-12-20（对外分发去本机路径：统一路径配置 + 安装器）
+### 对外分发去本机路径：统一路径配置 + 安装器
 
 - 新增 `packages/core/py/paths.py`：所有运行期目录从 `SW_FORGE_HOME`（代码根）与 `SW_FORGE_WORK`（数据根，默认 `%LOCALAPPDATA%\sw-forge`）派生；支持配置文件 `%APPDATA%\sw-forge\config.json`（`SW_FORGE_CONFIG` 可改路径），键 `home/work/python/sw_exe/bridge_port` 及 `out/shots/logs/tests/reclaim` 单项覆盖；优先级 **单项环境变量 > 配置 > `SW_FORGE_WORK` 派生 > 平台默认**。
 - 接入统一路径：`forge_server.py`（去掉硬编码 `SW_EXE`，改 `paths.sw_exe()`；回收目录走 `paths.reclaim_dir()`）、`forge_mcp.py`（同上 + 日志走 `paths.mcp_log()`）、`ops_doc.py`、`recorder.py`、`shot.py`、`inspect.js`（截图默认目录读环境变量/配置）、`swd.py`（日志/workDir + health.paths 增加 `workDir`/`configFile`，并给子进程传递 `SW_FORGE_WORK`）、`sw.ps1`（读配置 `python`/`bridge_port`）。

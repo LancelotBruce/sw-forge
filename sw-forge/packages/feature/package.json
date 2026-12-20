@@ -1,6 +1,6 @@
 {
   "name": "sw-forge-feature",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "SOLIDWORKS 特征：选择层、圆角、倒角、抽壳、阵列、孔、投影曲线、分割线、特征编辑。需要 sw-forge 核心包提供通道。DeepSeek Harness plugin for SolidWorks feature modeling.",
   "type": "module",
   "main": "index.js",

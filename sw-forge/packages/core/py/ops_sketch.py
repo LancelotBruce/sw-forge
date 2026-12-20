@@ -44,7 +44,7 @@
      · 多个闭合环同时选（矩形 40×20 + 转换来的 60×30 矩形）各自等距（40×20→44×24，60×30→64×34）。
      · 新段插在 GetSketchSegments 列表**前面**（不是末尾）→ 不要按序号认新旧，只认段数/总长增量。
 
-状态：0.2.2，3 个 op（sketch_convert / sketch_offset / sketch_mirror），2026-12-20 实机验收。
+状态：0.2.3，3 个 op（sketch_convert / sketch_offset / sketch_mirror），2026-12-20 实机验收。
 归属：2026-12-20 从 feature 包迁回 core（对应 JS 工具 sw_forge_sketch_* 在 core，只装 core 才不会缺 op）。
 """
 

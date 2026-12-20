@@ -47,7 +47,7 @@ if _sw_exe_override:
 import sw_com  # noqa: E402
 import recorder  # noqa: E402
 
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 
 
 def log(text):
