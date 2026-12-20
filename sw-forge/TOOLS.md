@@ -1,4 +1,4 @@
-# 工具一览与未竟目标
+# 工具一览
 
 2026-12-20 · sw-forge 八包 **88 个注册工具**（core 35 / feature 22 / surface 6 / mesh 3 / param 5 / drawing 14 / sheetmetal 1 / analysis 2）· 桥 **98 个 op**（10 个只有 op：`mesh_to_surface` 封存 + `ref_trace` / `ref_overlay` 纯图像 + `win_frame` 窗口控制〔12-21 加，K5〕 + `feat_delete` 删特征/草图、`feat_rename` 批量改特征/草图名、`sketch_cleanup` 清孤儿草图、`sketch_info` 草图回读、`feat_suppress` / `feat_unsuppress` 特征/草图压缩与解除压缩〔12-21 加，走 `sw_op` / `sw_feat`〕）· 五包版本 **0.2.3** · 真机 SW2024 验收结论 · 28 条金样本全 PASS
 
@@ -422,25 +422,6 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
   build 体积/bbox/特征名与手算一致；原子回滚时"整体成功、单步没落地"能分开看见；
   `close` 记 `closed:["零件40"]` + `{open:2}`；录制默认常开，`SW_FORGE_LOG=0` 才关
 
-## 未竟目标
+## 优化项与待办
 
-1. **守卫真机拦截验收**——"连续 new 十次总数不超过 2"、"连续 open 三十个第 26 个被拒"两条完整验收需要干净会话；`_reclaim` 自动回收在触线时的实际行为也待真机确认
-2. **草图步骤偶发阻塞**（未复现）——需要复现才能定位；`build` 的 stderr step 日志已就位
-3. ~~**`param_equation` 语法对齐**~~——2026-12-10 实测 `Add2(-1, '"D1@草图2" = "D1@草图1" + 10', True)` 返回 1、`EvaluateAll` 后从动尺寸跟着改，已可用；重复添加同一式子会被拒（-1），属预期
-4. ~~**截图路径写死**~~——✅ 2026-12-20 核已解决：`shot.py` 的 `shots_dir()` 依次认 `hint` → 环境变量 `SW_FORGE_SHOTS_DIR` → 配置 `shots` → `$SW_FORGE_WORK\shots`（默认 `%LOCALAPPDATA%\sw-forge\shots`）
-5. **feature 0.4.1**：~~`sw_feat_hole_wizard` 支持实体面草图~~——实体面开孔走 `sketch_face` + `build(cut)`。~~异型孔向导因缺 Toolbox 放弃~~——**2026-12-16 Toolbox 接通后已封装成 `sw_feat_hole_toolbox` + `sw_feat_hole_toolbox_table`**（op `hole_wizard`，`engine=toolbox-wizard`，带体积自校验与失败回滚），柱沉/锥沉两档走真向导；**2026-12-21 又通了 `type=tap` / `type=pipetap` 盲孔/通孔真向导（装饰螺纹，回包 `threadProps`；盲孔底孔深必须大于螺纹深）**。**仍坏的仅非螺纹三类**：`type=hole`（紧固件 355 返回 None）、柱/锥沉 `end=blind`（恒定 −22937 mm³）、`end=through_both`（恒定 −19194 mm³），当前自动降级几何等效（几何对、但出图没有孔标注）；`sw_feat_edit_feature` 已接入圆角/倒角/拉伸切除/抽壳（其余类型待逐类登记策略）；`direction_name`/`axis` 参数实际被忽略，需明确是否移除或实现
-6. **放样垂直面矩形交互**——投影坐标与 loft 选择语义的交互未摸清，圆轮廓是绕开不是解决
-7. **边缘场景补测**——多配置文档、复杂选择集、大装配上下文
-8. **版本号纪律**——surface/mesh/param 三个包为对齐 Release 曾抬到 0.2.0，0.1.3 统一收口、0.1.4 再统一一次；以后只在发版时统一抬号，平时改动并进"未发布"段
-9. **`close` 的落盘口径**——默认先存再关（0.3.0 已定）；未命名件的自动落盘位置走
-   `saveAs` / `outDir` / `SW_FORGE_OUT_DIR` / 默认 `$SW_FORGE_WORK\out`，回收走
-   `SW_FORGE_RECLAIM_DIR`。路径统一由 `paths.py` + `scripts\install.ps1` 生成配置管理
-10. ~~**JS 侧改动待生效**~~——2026-12-10 已随两次重启加载（DSH host 01:15 起）；本版 JS 改动（description 统一、`sketch` 参数、snake 别名）仍需下次重启进工具目录
-11. **录制文件不会自己清**——`$SW_FORGE_WORK\logs` 只增不删（一个 run 一个文件，超 6 MB 才换新）；
-    要不要按天数/总量清理，等实际攒出几十个 run 再定
-12. ~~**G17 落基线 + 重启核 52**~~——工程图工具随 0.1.5 同步，JS 侧已于 12-11 重启 dsh-tailcat-host 生效（现 53 工具）；**核对时发现 baseline 实际只有 18 条、G17 漏录**（它 PASS 靠的是代码里的硬断言，spec 只作记录），12-11 已补录，现 19 条齐全。
-13. ~~**元信息口径**~~——`TOOLS.md` / 根 README / 五包 README / core CHANGELOG 的 42→52 已于 `8916b0d` 对齐
-14. ~~**未发布改动仍堆着**~~——✅ 2026-12-11 已收口：五包统一 `0.1.5`、各包 CHANGELOG 未发布段全部归并、`pnpm-lock.yaml` 已重算（内部 peer 改 `workspace:*`）、装机副本已 sync；tag `v0.1.5` 与 push 见发布记录。后续 `0.2.2` 收口见 core CHANGELOG 顶部；`feature`/`mesh`/`param`/`surface` 四包 CHANGELOG 的 0.2.2 段 2026-12-20 已补。
-
-
-
+所有优化项目、需求与验收待办统一维护在优化清单 `DSH-MODELING/docs/sw-forge项目优化清单.md`（M / F / Q 系列及历史 O / R / K 项），本文不再单独维护「未竟目标」清单。
