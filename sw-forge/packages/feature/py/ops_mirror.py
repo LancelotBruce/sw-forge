@@ -35,6 +35,8 @@
    SelectData.Mark 也行（两者实测等价）。
 """
 
+import time
+
 import sw_com
 from sw_forge_runtime import _sw, _target_doc, log
 
@@ -51,9 +53,107 @@ PLANE_ALIAS = {
 }
 
 
+def _top_features(doc, limit: int = 600):
+    """只走**顶层**特征链（不递归子特征）：基准面、镜向、拉伸、草图都在顶层。
+
+    为什么不用 sw_com.tree_items：那个要递归子特征链，在只有 5 个特征的试件上
+    一次就要 1.8–2.6 s（2026-12-21 实测）；feat_mirror 一次要读三趟（挑基准面
+    一趟、镜像前后各一趟），空镜像 13–20 s 里大半耗在这。顶层链只读
+    FirstFeature→GetNextFeature，几十到百毫秒级。
+    """
+    out = []
+    try:
+        feat = sw_com._value(doc, "FirstFeature")
+    except Exception:  # noqa: BLE001
+        return out
+    guard = 0
+    while feat is not None and guard < limit:
+        guard += 1
+        try:
+            name = str(sw_com._value(feat, "Name") or "")
+            kind = str(sw_com._value(feat, "GetTypeName2") or "")
+        except Exception:  # noqa: BLE001
+            break
+        out.append((name, kind, feat))
+        try:
+            feat = sw_com._value(feat, "GetNextFeature")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
 def _ref_planes(doc):
+    planes = [(name, feat) for name, kind, feat in _top_features(doc)
+              if kind == "RefPlane"]
+    if planes:
+        return planes
+    # 兜底：顶层一个都没读到就退回递归全树（慢但全）
     return [(name, feat) for name, kind, feat in sw_com.tree_items(doc)
             if kind == "RefPlane"]
+
+
+def _last_feature(doc):
+    """GetLastFeatureAdded 的 (名字, 类型, 特征对象)。读不到回 ("", "", None)。
+
+    一次 COM 读 5–10 ms，用来替代"镜像前后各扫一趟树"来判建没建出特征。
+    """
+    try:
+        ext = sw_com._value(doc, "Extension")
+        feat = sw_com._value(ext, "GetLastFeatureAdded")
+    except Exception:  # noqa: BLE001
+        return "", "", None
+    if feat is None:
+        return "", "", None
+    try:
+        name = str(sw_com._value(feat, "Name") or "")
+    except Exception:  # noqa: BLE001
+        name = ""
+    try:
+        kind = str(sw_com._value(feat, "GetTypeName2") or "")
+    except Exception:  # noqa: BLE001
+        kind = ""
+    return name, kind, feat
+
+
+def _delete_feature_fast(doc, name, feat=None):
+    """删刚建的特征（Select2 → EditDelete），跳过扫树。
+
+    跟 sw_com.rollback 的区别：那个用 find_feature（递归全树，实测 ~2 s/次，前后
+    两次 ~4.3 s）。这里优先用调用方已拿到的特征对象（GetLastFeatureAdded 的返回，
+    0 成本）；没给才走 _top_features 顶层链按名字找（一遍 ~0.9 s）。
+    删没删掉用 GetFeatureCount 回读校验（旧实现靠回读特征名，同样慢）。
+    返回 True=确认已删 / False=没删掉或找不到。
+    """
+    if not name:
+        return False
+    target = feat
+    if target is None:
+        for nm, _k, f in _top_features(doc):
+            if nm == name:
+                target = f
+                break
+    if target is None:
+        return False
+    try:
+        before = int(sw_com._value(doc, "GetFeatureCount"))
+    except Exception:  # noqa: BLE001
+        before = None
+    try:
+        sw_com._clear_selection(doc)
+        if not sw_com._select(target):
+            return False
+        sw_com._value(doc, "EditDelete")
+        sw_com._clear_selection(doc)
+    except Exception as exc:  # noqa: BLE001
+        log("镜像空壳删除失败：%s" % exc)
+        return False
+    try:
+        after = int(sw_com._value(doc, "GetFeatureCount"))
+    except Exception:  # noqa: BLE001
+        after = None
+    if before is not None and after is not None:
+        return after < before
+    return all(nm != name for nm, _k, _f in _top_features(doc))
 
 
 def _pick_plane(doc, about):
@@ -288,10 +388,31 @@ def feat_mirror_feature(args):
     ② 失败不留空壳：体积没变 → 删掉这次建的「镜向N」并抛 `MIRROR_EMPTY`
        （外层 ok:false，不再出现"外层 ok、data.ok=false"的双口径）。
     ③ about 可传实体平面 {"face_point_mm":[...]}（界面点选平面那一档）。
+
+    ── 2026-12-21 优化（R3：空镜像快速回滚）──────────────────────────────
+    ④ 不再扫树：顶层链遍历（FirstFeature→GetNextFeature，23 个顶层节点）在这台
+       机一趟 0.9–1.0 s（tree_items 递归全树 1.8–2.6 s）。原来一次 feat_mirror
+       要扫 3 趟树 + 回滚 sw_com.rollback 再 2 趟 → 空镜像白等 13–20 s。现在：
+       · 挑基准面走 `_top_features` 顶层链（不递归子特征）；
+       · 镜像前读 GetLastFeatureAdded 记下"最后一个特征"（5–20 ms），镜像后
+         再读一次：名字变没变 = 建没建出镜向特征；
+       · 体积差仍用 mass_properties 前后两次（空镜像判据不变）；
+       · 空壳删除用 `_delete_feature_fast`：直接用 GetLastFeatureAdded 返回的
+         特征对象 Select2→EditDelete，GetFeatureCount 前后回读校验，不再走
+         sw_com.rollback（find_feature 要递归扫树）；
+       · 失败路径不再为 mirrorFeatures 字段多扫一趟树（只在成功时才列）。
+    实测（60×40×10 板+Ø8 孔试件，2026-12-21）：
+       · 建了空壳→回滚：MIRROR_EMPTY 12367 ms → 1787 ms（内部判空 11 ms、
+         回滚 104 ms，其余是顶层链挑基准面 ~0.35–0.7 s + 桥固定开销）；
+       · 重复镜像（没建出特征）：6974–7402 ms → 729 ms。
+    回包新增 `timing` 分项（resolveAboutMs/massMs/insertMs/lastMs/mass1Ms/
+    verifyMs/topMs/rebuild…；失败时也写 stderr `MIRROR_EMPTY_TIMING`）。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
+    t_ref = time.perf_counter()
     ref = _resolve_about(doc, args.get("about"))
+    resolve_ms = int((time.perf_counter() - t_ref) * 1000)
     plane_name = ref.get("name") or ref.get("label")
 
     feats = args.get("features") or []
@@ -305,15 +426,31 @@ def feat_mirror_feature(args):
 
     geom = bool(args.get("geom_pattern", True))
     merge = bool(args.get("merge", True))
+
+    # ── R3（2026-12-21）：空镜像快速回滚 ──────────────────────────────────
+    # 流水里 4 次 MIRROR_EMPTY 每次要白等 13–20 s 才发现是空壳。拆开计时
+    # （5 特征试件）发现贵的是**扫树**，不是镜像本身：
+    #   sw_com.tree_items 一趟 1.8–2.6 s（递归子特征链）；一次 feat_mirror 原来
+    #   扫三趟（挑基准面 _ref_planes 一趟、镜像前 mirrors_before 一趟、镜像后
+    #   再一趟）；空壳回滚 sw_com.rollback 里的 find_feature 又递归扫两趟（~4.3 s）。
+    #   而 InsertMirrorFeature2 ~0.1 s、rebuild ~0.15 s、mass_properties 1–20 ms。
+    # 现在全换成便宜读数：
+    #   · 挑基准面：_top_features 只走顶层链（基准面必在顶层，见该函数说明）
+    #   · 镜像前后判"建没建出镜向特征"：GetLastFeatureAdded 名字变没变（一次 COM 读）
+    #   · 空壳删除：_delete_feature_fast（顶层链找对象 + GetFeatureCount 回读）
+    timing = {}
+    timing["resolveAboutMs"] = resolve_ms
+    t_all = time.perf_counter()
+    last0 = _last_feature(doc)
     center0 = None
+    t0 = time.perf_counter()
     try:
         mp0 = sw_com.mass_properties(doc) or {}
         v0 = mp0.get("volume_mm3")
         center0 = mp0.get("center_mm")
     except Exception:  # noqa: BLE001
         v0 = None
-    mirrors_before = {n for n, _k, _f in sw_com.tree_items(doc)
-                      if ("镜向" in str(n) or "Mirror" in str(n))}
+    timing["massMs"] = int((time.perf_counter() - t0) * 1000)
 
     doc.ClearSelection2(True)
     if ref["kind"] == "plane":
@@ -330,18 +467,33 @@ def feat_mirror_feature(args):
     if not picked:
         raise sw_com.SwError("SELECT_FAILED：特征 %r 一个都没选中" % feats)
 
+    t0 = time.perf_counter()
     feat = doc.FeatureManager.InsertMirrorFeature2(False, geom, merge, False, 0)
     sw_com.rebuild(doc)
+    timing["insertMs"] = int((time.perf_counter() - t0) * 1000)
 
+    t0 = time.perf_counter()
+    last1 = _last_feature(doc)
+    created = bool(last1[0]) and last1[0] != last0[0]
+    new_mirrors = [last1[0]] if created else []
+    t1 = time.perf_counter()
     try:
         v1 = (sw_com.mass_properties(doc) or {}).get("volume_mm3")
     except Exception:  # noqa: BLE001
         v1 = None
-    tree = sw_com.tree_items(doc)
-    mirrors = [n for n, _k, _f in tree if ("镜向" in str(n) or "Mirror" in str(n))]
-    new_mirrors = [n for n in mirrors if n not in mirrors_before]
     delta = (v1 - v0) if (v0 is not None and v1 is not None) else None
     failed = (delta is None) or abs(delta) < 1e-6
+    t2 = time.perf_counter()
+    timing["lastMs"] = int((t1 - t0) * 1000)
+    timing["mass1Ms"] = int((t2 - t1) * 1000)
+    timing["verifyMs"] = int((t2 - t0) * 1000)
+    # mirrorFeatures 字段只在成功回包里用；失败路径要马上回滚，不走这一趟顶层链
+    mirrors = []
+    if not failed:
+        t2b = time.perf_counter()
+        mirrors = [nm for nm, _k, _f in _top_features(doc)
+                   if ("镜向" in str(nm) or "Mirror" in str(nm))]
+        timing["topMs"] = int((time.perf_counter() - t2b) * 1000)
     result = {
         "mode": "feature",
         "plane": plane_name,
@@ -360,24 +512,33 @@ def feat_mirror_feature(args):
     except Exception:  # noqa: BLE001
         result["feature"] = new_mirrors[-1] if new_mirrors else ""
     if failed:
-        # 失败不留空壳：把这次建出的「镜向N」删掉
+        # 失败不留空壳：立刻把这次建出的「镜向N」删掉。
+        # 特征对象直接来自 GetLastFeatureAdded（new_feat），不再扫树找它。
         rolled = []
-        if new_mirrors:
+        t_rb = time.perf_counter()
+        for name in new_mirrors:
             try:
-                rolled = sw_com.rollback(doc, new_mirrors)
+                if _delete_feature_fast(doc, name, feat=last1[2]):
+                    rolled.append(name)
             except Exception as exc:  # noqa: BLE001
                 log("镜像空壳清理失败：%s" % exc)
+        timing["rollbackMs"] = int((time.perf_counter() - t_rb) * 1000)
+        timing["totalMs"] = int((time.perf_counter() - t_all) * 1000)
+        log("MIRROR_EMPTY_TIMING %s created=%s rolled=%s" % (timing, new_mirrors, rolled))
         if new_mirrors:
             hint = ("树里新建了 %s 但体积没变（ΔV=%s）：这次镜像是空壳，已回滚 %s。"
                     "常见原因：镜像面选错（过质心的另一张面，或特征与该面平行/就在面上）。"
-                    % (new_mirrors, result["volumeDeltaMm3"], rolled or "无"))
+                    % (new_mirrors, result["volumeDeltaMm3"], rolled or "无（删除没生效）"))
         else:
             hint = ("树里没建出新的镜向特征、体积也没变（ΔV=%s）：SW 没接受这次镜像。"
                     "常见原因：镜像面选错、特征与镜像面平行/重合，或这个镜像已经存在（重复镜像）。"
                     % result["volumeDeltaMm3"])
-        hint += "滚花螺母这种 60 份交叉沟的教程口径是 about:\"right\" + geom_pattern:true + merge:true"
+        hint += ("滚花螺母这种 60 份交叉沟的教程口径是 about:\"right\" + geom_pattern:true + merge:true"
+                 "（判空+回滚 %d ms）" % timing["totalMs"])
         log("特征镜像没出几何：%s → %s" % (picked, hint))
         raise sw_com.SwError("MIRROR_EMPTY：" + hint)
+    timing["totalMs"] = int((time.perf_counter() - t_all) * 1000)
+    result["timing"] = timing
     return result
 
 

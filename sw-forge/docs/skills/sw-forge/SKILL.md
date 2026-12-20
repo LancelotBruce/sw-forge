@@ -162,7 +162,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
   - **`PATTERN_PRECONDITION`（2026-12-20 加，R2）**：圆周阵列动 COM 之前先按 `π·外接圆直径/count` 算每份弧长，`count≥8` 且弧长 < 0.3 mm 直接拒（附"count 建议 ≤ N"）。看到这个码就是**参数本身不成立**，别减小 `attempts` 重试、也别原样重发：降 count、缩窄单份截面，或改线性/镜像。
   - **重试已自适应**：首次回空且耗时 ≥ 3 s（几何问题）不再重复试；只有"秒回"才重试到 `attempts` 次。
   - **母特征名打错**回 `NOT_FOUND` 并列出可当母特征的实体特征（`*Folder`/基准面/原点/草图已排除）——照清单抄名字，别 `inspect` 全树。
-- `feat_mirror`：`about` 不过质心抛 `SUSPECT_PLANE` 并给候选（`force:true` 或 `centroid_tol_mm` 可改）；体积没变自动回滚抛 `MIRROR_EMPTY`；回包带 `volumeBeforeMm3/AfterMm3/DeltaMm3`。
+- `feat_mirror`：`about` 不过质心抛 `SUSPECT_PLANE` 并给候选（`force:true` 或 `centroid_tol_mm` 可改）；体积没变自动回滚抛 `MIRROR_EMPTY`（**2026-12-21 起判空+回滚不扫树**：空壳 1.8 s / 没建出特征 0.4–0.7 s 内回，文案与成功回包都带 `timing` 分项毫秒）；回包带 `volumeBeforeMm3/AfterMm3/DeltaMm3`、`newMirrors`（本次新建的镜向名；SW 没建出时为空列表）。
 - 多边：`feat_fillet`/`feat_chamfer` 直接吃 `edges:[{origin_mm,direction_mm,radius_mm}]`，一轮只出一个「倒角1」；一条没中抛 `NO_EDGE`。**射线必须从零件外朝内打**：从边中点沿 +z 出发会穿过整个零件命中对侧同一条边（实测 4 条竖边只圆到 2 条、体积只减一半 38.63 vs 77.26）——把 `origin_mm` 放到体外（如 z=±85）再指向零件。`feat_shell` 回 ok 恒真，判成功看 `inspect` 特征树有没有 `Shell`。`feat_draft` 的 `neutral` 可点选 `{point_mm,normal}`；`NO_FACE` 会列最大 6 张面。
 
 ### 扫掠切除 / 螺旋 / 扭转

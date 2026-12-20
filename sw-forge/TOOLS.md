@@ -287,6 +287,25 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
 
   6 链 golden 复跑 PASS（5444/3834/3545/3109/4775/1822 ms）。
   **踩坑**：`sketch` 不是独立 op（只有 `sketch_face`/`sketch_convert`/… 这些），单独加一张草图要走 `build` 的 step；`InsertCutSwept5` 失败时会在件里留一张空草图（本次留下 `草图2<2>`…`<5>`），同一件上反复试扫掠会让特征树越来越乱。
+- **镜像空壳快速回滚 R3 已落地（2026-12-21）**：改 `packages/feature/py/ops_mirror.py`（新增 `_top_features` / `_last_feature` / `_delete_feature_fast`，`_ref_planes` 改走顶层链，`feat_mirror_feature` 主体改用新读数）。
+  | 改动 | 内容 |
+  |---|---|
+  | 不再扫树 | 顶层链遍历（`FirstFeature→GetNextFeature`，23 个顶层节点）这台机实测 0.9–1.0 s/趟，`tree_items` 递归全树 1.8–2.6 s/趟。原来一次 `feat_mirror` 要扫 3 趟 + 回滚 `sw_com.rollback`（`find_feature` 递归扫树两次）再 2 趟。现在基准面走 `_top_features`；"建没建出镜向特征"改看 `GetLastFeatureAdded` 名字变没变（5–20 ms） |
+  | 空壳直删 | 失败回滚换 `_delete_feature_fast`：直接用 `GetLastFeatureAdded` 返回的特征对象 `Select2 → EditDelete`，`GetFeatureCount` 前后回读校验，约 104 ms（原来 4277 ms） |
+  | 失败路径少扫一趟 | `mirrorFeatures` 全件列表只在成功回包里列（失败路径不再为它多走一趟顶层链） |
+  | 回包/日志带 `timing` | 成功回包带 `timing` 分项毫秒：`resolveAboutMs/massMs/insertMs/lastMs/mass1Ms/verifyMs/topMs/rollbackMs/totalMs`；失败写 stderr `MIRROR_EMPTY_TIMING`，文案附「判空+回滚 N ms」 |
+
+  实机验收（SW2024 SP0.1；`测试_R3_01`–`05` 与 `测试_镜像R3_01` 均 `close save:false` 后删除）：
+  | 用例 | 改前 | 改后 |
+  |---|---|---|
+  | 建出空壳→回滚（`测试_R3_05` 60×40×10 板+孔(45,0)，`geom_pattern:false`） | `MIRROR_EMPTY` **12367 ms**（回滚 4277 ms） | `MIRROR_EMPTY` **1787 ms**（内部：判空 11 ms、回滚 104 ms、挑基准面 675 ms） |
+  | 重复镜像（`测试_R3_01` 已有镜向1 后再镜像，没建出特征） | 6974–7402 ms | **729 ms**（内部 235 ms），树里 镜向1 不动、体积不变 |
+  | 成功特征镜像（`测试_镜像R3_01` about=right 切除-拉伸1） | — | `ok:true`，ΔV=-502.655，`newMirrors:["镜向1"]`，1199 ms（内部 581 ms） |
+  | 镜像面不过质心（about=top 不 force） | `SUSPECT_PLANE` | 977 ms，候选「前视基准面、右视基准面」 |
+  | about 传实体面 `{face_point_mm:[30,5,0]}` | — | `MIRROR_EMPTY` 385 ms，树里无残留空壳 |
+
+  6 链 golden 复跑 PASS（2516/3560/1275/1543/2555/1651 ms；S5 实体镜像 4775 → 2555 ms）。
+  **踩坑**：① 顶层链 23 个节点里十几个是系统文件夹（Favorite/History/SolidBodyFolder…），`GetNextFeature` 单次 20–25 ms 是大头；② `GetLastFeatureAdded` 在 SW 没建出特征时返回**旧特征**不是 None，判"建没建出"必须比对前后名字变没变；③ `_top_features` 里 `GetTypeName2` 给的是 `RefPlane`/`MirrorPattern`/`ProfileFeature`/`ICE` 这类英文类型名。
 - **工程图 2D 标注 G29 PASS**（2026-12-13，单跑 45 s）：拾取 6 边（36 边全解析 1.8 s）、H60/V40/R10 三条驱动尺寸、错 `expect_mm` 回滚到 0 条、`move` 落点跟随、`finalList.count==3`、PDF 61.5 KB。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸
