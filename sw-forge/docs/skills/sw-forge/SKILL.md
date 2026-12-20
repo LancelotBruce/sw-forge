@@ -100,7 +100,10 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - `dwg_bom` / `dwg_read_bom` / `dwg_sheet`（`action`:list/new/activate）/ `dwg_detail_view`（`sheet` `view` `centerMm` `radiusMm` `placeMm` `scale` `label`）
 - `gb_lookup`（`zone`+`d` 或 `keywayD`）/ `drawing_check`（`texts` `material` `keyway` `sections` `datums`）——零依赖不碰 SW；只判文字层
 
-**特征（feature，25）**
+**草图补缺（core，3）**
+- `sketch_convert` — 转换实体引用（`faces` 面点 / `edges` 边点、`loops`:outer|inner|all、起头 `sketch`|`plane`|`face_point_mm`(+`face_normal`)、`edit` 缺省还原编辑态）；`sketch_offset` — 等距实体（`sketch` `distance` `flip` `both` `chain` `cap` `make_construction` `add_dimensions` `segments` `edit`）；`sketch_mirror` — 草图实体镜像（`about` 镜像线、`entities` 图元、`edit` 留在编辑态）
+
+**特征（feature，22）**
 - `feat_pick` — 选面/边（`faces`[{point_mm,normal}] / `edges`[{origin_mm,direction_mm,radius_mm}]）
 - `feat_fillet` / `feat_chamfer` — 倒圆/倒角（可直接吃 `edges[]`）；`feat_shell` `feat_draft` `feat_edit`
 - `feat_mirror` — 镜像（`about`：别名/面名/{face_point_mm}，带预检）；`feat_pattern` — 线性/圆周（`feature` `features` `axis`…）；
@@ -108,8 +111,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - `feat_flex` — 弯曲/锥削/扭曲/伸展（`type` `angle_deg` `bend_axis` `twist_axis` `pivot_mm` `left_trim_mm` `right_trim_mm`）
 - `feat_project_curve`（`sketch`+`sketch2` 求交 / `face_point_mm`+`normal` 投面）；`feat_split_line`（`sketch` `faces`）
 - 孔：`feat_hole`（`positions` `diameter_mm` `end` `depth_mm`）、`hole_std`（`type` `size` `fit` `positions`）、`hole_table`、`hole_wizard`（`type` `size` `end` `positions`）、`hole_wizard_table`
-- 螺纹：`thread` / `thread_table` / `cosmetic_thread`（`edge_point_mm` `size` `standard` `standard_type` `end_type` `depth_mm` `note`）；`sketch_mirror`
-- 草图补缺：`sketch_convert` — 转换实体引用（`faces` 面点 / `edges` 边点、`loops`:outer|inner|all、起头 `sketch`|`plane`|`face_point_mm`(+`face_normal`)、`edit` 缺省还原编辑态）；`sketch_offset` — 等距实体（`sketch` `distance` `flip` `both` `chain` `cap` `make_construction` `add_dimensions` `segments` `edit`）
+- 螺纹：`thread` / `thread_table` / `cosmetic_thread`（`edge_point_mm` `size` `standard` `standard_type` `end_type` `depth_mm` `note`）
 
 **钣金（1）**
 - `sheet_metal` — `action`: `info`（回读板厚/折弯半径/K/基体法兰/褶边/展平态）/ `base_flange`（选草图 `sketch?` + `thickness_mm` 必填 + `radius_mm?` 默认=板厚，`reverse` 反向加厚，走 `InsertSheetMetalBaseFlange` 旧 9 参；草图须为封闭轮廓）/ `hem`（褶边：`hem_type` open/closed/teardrop/rolled/double，`position` inside/outside，`length_mm` `gap_mm` `angle_deg` `radius_mm` `miter_gap_mm`，选边用 `edge_point_mm:[x,y,z]` 边中点模型坐标或 `edge_index`；合页卷边配方 `hem_type:"rolled", position:"inside", length_mm:10, gap_mm:10, angle_deg:300, radius_mm:6, miter_gap_mm:1`）/ `flatten` / `fold`（SetBendState 2/3）。铰链节豁口用普通 `build` 的 `cut` 即可

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""镜像：草图实体镜像 + 实体镜像。
+"""镜像：实体镜像（feat_mirror）。草图镜像 sketch_mirror 已迁到 core/py/ops_sketch.py。
 
 ────────────────────────────────────────────────────────────
 本机 SW2024 SP0.1 实测事实（2026-12-12，全部为实机验证，不是文档抄的）
@@ -170,175 +170,6 @@ def _body_name(body):
         except Exception:  # noqa: BLE001
             continue
     return ""
-
-
-def _select_seg(seg, append):
-    """草图实体选中。SketchSegment 的 Select4 不一定存在，逐级退。"""
-    for meth, args in (("Select4", (bool(append), sw_com.empty_dispatch())),
-                       ("Select2", (bool(append), 0)),
-                       ("Select", (bool(append),))):
-        try:
-            return bool(getattr(seg, meth)(*args))
-        except Exception:  # noqa: BLE001
-            continue
-    return False
-
-
-def _is_construction(seg):
-    try:
-        return bool(sw_com._value(seg, "ConstructionGeometry"))
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def _seg_name(seg):
-    """草图实体没有 GetName（实测抛 AttributeError），逐级退。取不到就空串。"""
-    for attr in ("GetName", "Name", "GetID"):
-        try:
-            v = sw_com._value(seg, attr)
-            if v:
-                return str(v)
-        except Exception:  # noqa: BLE001
-            continue
-    return ""
-
-
-def _sketch_name(sk, args):
-    for attr in ("GetName", "Name"):
-        try:
-            v = sw_com._value(sk, attr)
-            if v:
-                return str(v)
-        except Exception:  # noqa: BLE001
-            continue
-    return str(args.get("sketch") or "活动草图")
-
-
-def _segments(sk):
-    try:
-        return list(sw_com._value(sk, "GetSketchSegments") or [])
-    except Exception as exc:  # noqa: BLE001
-        log("GetSketchSegments 失败：%s" % exc)
-        return []
-
-
-def sketch_mirror(args):
-    """草图实体镜像：选中要镜像的图元 + 一条中心线，调 SketchMirror。
-
-    args:
-      sketch: 草图名。不给就用当前正在编辑的草图；不在编辑态且没给名字直接报错
-      about: 当镜像线的草图实体。可给序号（1 起）或 "1"/"Line3"；
-             不给就取草图里第一条构造线（中心线）——这是最常见的用法
-      entities: 要镜像的图元序号数组，不给就镜像全部非构造线
-      edit: 镜像完是否留在草图编辑态，默认 True（方便接着画）
-
-    注意：镜像产生的新实体是 SW 自己加的，本函数不返回它们的坐标；
-    要核对数量就对比 entities 前后。
-    """
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-
-    sk = sw_com._value(doc.SketchManager, "ActiveSketch")
-    entered = False
-    if sk is None:
-        name = str(args.get("sketch") or "").strip()
-        if not name:
-            raise sw_com.SwError(
-                "NO_SKETCH：当前不在草图编辑状态，给 sketch 参数指定草图名")
-        feat = None
-        for n, _k, f in sw_com.tree_items(doc):
-            if n == name:
-                feat = f
-                break
-        if feat is None:
-            raise sw_com.SwError("NO_SKETCH：找不到草图 %r" % name)
-        try:
-            feat.Select4(False, sw_com.empty_dispatch())
-        except Exception:  # noqa: BLE001
-            pass
-        doc.EditSketch()
-        sk = sw_com._value(doc.SketchManager, "ActiveSketch")
-        if sk is None:
-            raise sw_com.SwError("NO_SKETCH：进不了草图 %r 的编辑态" % name)
-        entered = True
-
-    segs = _segments(sk)
-    if not segs:
-        raise sw_com.SwError("NO_SKETCH：草图里没有图元")
-
-    constructions = [s for s in segs if _is_construction(s)]
-    if not constructions:
-        raise sw_com.SwError(
-            "NO_MIRROR_LINE：草图里没有构造线/中心线，镜像需要一条轴线")
-
-    # 镜像线
-    about = args.get("about")
-    if about in (None, ""):
-        line = constructions[0]
-        line_tag = "第 %d 条构造线（默认）" % (segs.index(line) + 1)
-    else:
-        if isinstance(about, int) or (isinstance(about, str) and about.isdigit()):
-            idx = int(about) - 1
-            if idx < 0 or idx >= len(segs):
-                raise sw_com.SwError("BAD_REQUEST：about 序号 %s 超出草图实体范围 1..%d"
-                                     % (about, len(segs)))
-            line = segs[idx]
-            line_tag = "第 %s 条" % about
-        else:
-            picked = [s for s in segs if str(_seg_name(s)) == str(about)]
-            if not picked:
-                raise sw_com.SwError("NO_MIRROR_LINE：找不到名为 %r 的草图实体" % about)
-            line = picked[0]
-            line_tag = str(about)
-
-    # 要镜像的图元
-    wanted = args.get("entities")
-    if wanted:
-        targets = []
-        for item in list(wanted):
-            if isinstance(item, int) or (isinstance(item, str) and item.isdigit()):
-                idx = int(item) - 1
-                if 0 <= idx < len(segs):
-                    targets.append(segs[idx])
-            else:
-                for s in segs:
-                    if str(_seg_name(s)) == str(item):
-                        targets.append(s)
-                        break
-        if not targets:
-            raise sw_com.SwError("BAD_REQUEST：entities 一个都没匹配上草图实体")
-    else:
-        targets = [s for s in segs if not _is_construction(s)]
-
-    if not targets:
-        raise sw_com.SwError("NO_ENTITY：草图里只有构造线，没有可镜像的图元")
-
-    doc.ClearSelection2(True)
-    picked = sum(1 for s in targets if _select_seg(s, True))
-    line_sel = _select_seg(line, True)
-    if not line_sel:
-        raise sw_com.SwError("SELECT_FAILED：镜像线没选中（%s）" % line_tag)
-    if picked <= 0:
-        raise sw_com.SwError("SELECT_FAILED：要镜像的图元一个都没选中")
-
-    before = len(segs)
-    doc.SketchMirror()  # 零参数，靠选择集
-    after = len(_segments(sw_com._value(doc.SketchManager, "ActiveSketch")))
-
-    if not bool(args.get("edit", True)):
-        doc.SketchManager.InsertSketch(True)  # 退出草图
-        entered = entered  # 只是显式记录，退出与否都算完
-
-    return {
-        "sketch": _sketch_name(sk, args),
-        "mirrorAbout": line_tag,
-        "mirroredEntities": picked,
-        "segmentsBefore": before,
-        "segmentsAfter": after,
-        "added": after - before,
-        "enteredSketch": entered,
-        "stillEditing": bool(sw_com._value(doc.SketchManager, "ActiveSketch")),
-    }
 
 
 def feat_mirror(args):
@@ -559,6 +390,5 @@ def feat_mirror_dispatch(args):
 
 
 OPS = {
-    "sketch_mirror": sketch_mirror,
     "feat_mirror": feat_mirror_dispatch,
 }
