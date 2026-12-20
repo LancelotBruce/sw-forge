@@ -144,10 +144,15 @@ def parse_views(value) -> list:
             continue
         key = alias.get(item.lower(), item.lower())
         if key not in VIEWS:
-            raise sw_com.SwError(
-                "BAD_REQUEST：不认识的视角 %r。可选：%s"
-                % (item, " / ".join(VIEWS.keys()))
-            )
+            # R6（2026-12-20）：给合法枚举，并点明最常被误塞进来的那些
+            # （`["iso","section"]` 这类）不是视角，别让人瞎试。
+            hints = "可选：%s" % " / ".join(VIEWS.keys())
+            if key in ("section", "剖", "剖面", "剖视", "detail", "局部", "局部视图",
+                       "crop", "剖面图", "half", "半剖"):
+                hints += "。注意：剖面/局部视图不是视角——剖面用 op `section`，局部放大用 `drawing` 的视图落位"
+            else:
+                hints += "。只能是这 10 个（中英文别名都认，如 前视/俯视/等轴测）"
+            raise sw_com.SwError("BAD_REQUEST：不认识的视角 %r。%s" % (item, hints))
         if key in seen:
             continue
         seen.add(key)

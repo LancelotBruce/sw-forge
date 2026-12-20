@@ -266,6 +266,27 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
   | `plane` 带不存在的 doc | `DOC_NOT_OPEN：没有打开名为 '没这个件' 的文档；当前打开 1 个：测试_receipt_01.SLDPRT` |
 
   6 链 golden 复跑 PASS（4084/4448/2650/2480/3919/1855 ms）。踩坑记录：本模块有 `def open(args)`（打开文档的 op），**模块级定义把内置 `open` 遮住了**，helper 里必须用 `io.open`，否则 `TypeError: open() takes 1 positional argument`。
+- **阵列预检 R2 + 扫掠切除预检 R4 + `view` 枚举收尾 R6 已落地（2026-12-20）**：改 `packages/feature/py/ops_feature.py`、`packages/core/py/sw_com.py`、`packages/core/py/shot.py`。
+  | 改动 | 内容 |
+  |---|---|
+  | 圆周阵列参数预检（R2） | 动 COM 之前先算 `π·外径/count`：`count ≥ 8` 且每份弧长 < 0.3 mm 时直接回 `PATTERN_PRECONDITION`（附建议 count 上限）。阈值只定在"必然自相交"这一档，宁可漏报也不误杀 |
+  | 重试自适应（R2） | 首次回空且耗时 ≥ 3000 ms（几何问题）不再重试；只在"秒回"（状态/选择集问题）时才重试到默认 3 次 |
+  | 母特征名兜底（R2） | `找不到种子特征 X` 改成带候选：列特征树里可当母特征的实体特征（排除 `*Folder` 节点/基准面/原点/草图），最多 8 个 |
+  | 实体轮廓前置拒（R4） | `profile_type=solid` 在本机 100% 静默失败，原来要跑完整轮两套 mark 才报；现在进 COM 前直接回 `SWEEP_CUT_NO_SOLID_PROFILE` 并给替代路径 |
+  | 扫掠失败给候选（R4） | `SWEEP_CUT_FAILED` 附「当前件里可用的候选：草图 …；曲线 …」，同名副本 `草图1<2>` 只留一个、各最多 5 个；失败原因从一句话扩成三因清单 |
+  | `view` 合法枚举（R6） | 未知视角的 `BAD_REQUEST` 列全 10 个合法值；传 `section`/`剖面`/`detail` 这类时额外点明「剖面用 op `section`，局部放大用 `drawing` 的视图落位」 |
+
+  实机验收（`测试_R2R4_01` Ø10×10 圆柱，SW2024 SP0.1；测试件已删）：
+  | 用例 | 结果 |
+  |---|---|
+  | `feat_sweep_cut profile_type=solid` | `SWEEP_CUT_NO_SOLID_PROFILE` **668 ms**（原来要跑两套 mark 才回） |
+  | Ø10 排 120 份（每份弧长 0.262 mm） | `PATTERN_PRECONDITION` 712 ms，给出「count 建议 ≤ 104」 |
+  | 种子名写错 `凸台-拉伸9` | `NOT_FOUND`，候选只剩 `凸台-拉伸1`（首版混进 7 个 `*Folder` 节点，已按类型过滤） |
+  | 开口折线轮廓 × 螺旋路径 | `SWEEP_CUT_FAILED` 2.8 s，候选「草图 草图1、草图2、草图3；曲线 螺旋线/涡状线1」 |
+  | `view views=["iso","section"]` | `BAD_REQUEST` 644 ms，列 10 个合法值 + 指出剖面要用 op `section` |
+
+  6 链 golden 复跑 PASS（5444/3834/3545/3109/4775/1822 ms）。
+  **踩坑**：`sketch` 不是独立 op（只有 `sketch_face`/`sketch_convert`/… 这些），单独加一张草图要走 `build` 的 step；`InsertCutSwept5` 失败时会在件里留一张空草图（本次留下 `草图2<2>`…`<5>`），同一件上反复试扫掠会让特征树越来越乱。
 - **工程图 2D 标注 G29 PASS**（2026-12-13，单跑 45 s）：拾取 6 边（36 边全解析 1.8 s）、H60/V40/R10 三条驱动尺寸、错 `expect_mm` 回滚到 0 条、`move` 落点跟随、`finalList.count==3`、PDF 61.5 KB。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸

@@ -797,6 +797,46 @@ def _circular_pattern_hint(doc, count):
     return base
 
 
+# 母特征名打错时列候选（R2，2026-12-20）：流水里 1 次 `找不到种子特征 凸台-拉伸2`，
+# 回包只说"找不到"，调用方只能 inspect 全树重猜。
+# 只列**能当母特征**的实体特征：基准面/基准轴/原点/草图本身都排掉
+# （草图单独阵列没有意义，SW 也不认）。
+_NOT_SEED_TYPES = {
+    "RefPlane", "RefAxis", "RefPoint", "Origin", "OriginProfileFeature",
+    "ProfileFeature", "Sketch", "MateGroup", "Sensor", "Comment",
+    # 特征树顶部的 UI 文件夹节点（`*Folder`，如 EnvFolder 光源与相机、
+    # MaterialFolder 材质、ConfigTableFolder Tables）不是特征，不能当母特征。
+    "DetailCabinet",
+}
+
+
+def _pattern_seed_candidates(doc, limit: int = 8) -> list[str]:
+    """特征树里可当阵列母特征的名字，取最近建的 limit 个。"""
+    try:
+        feats = sw_com.list_features(doc)
+    except Exception as exc:  # noqa: BLE001
+        log("阵列母特征候选读取失败：%s" % exc)
+        return []
+    names = []
+    for item in feats:
+        name = str(item.get("name") or "")
+        typ = str(item.get("type") or "")
+        if not name or typ in _NOT_SEED_TYPES or typ.startswith("Sketch"):
+            continue
+        if typ.endswith("Folder"):  # 树顶部文件夹
+            continue
+        names.append(name)
+    return names[-limit:]
+
+
+def _seed_not_found(doc, name: str):
+    """种子特征找不到时的统一回包（带候选）。"""
+    cands = _pattern_seed_candidates(doc)
+    return sw_com.SwError(
+        "NOT_FOUND：找不到种子特征 %s。可当母特征的有：%s"
+        % (name, "、".join(cands) if cands else "（特征树里没有可阵列的实体特征）"))
+
+
 def feat_pattern(args):
     """线性或圆周阵列。args:
     kind: "linear" | "circular"
@@ -827,7 +867,7 @@ def feat_pattern(args):
         if seed is None:
             seed = _find_feature(doc, seed_name)
         if seed is None:
-            raise sw_com.SwError("NOT_FOUND：找不到种子特征 %s" % seed_name)
+            raise _seed_not_found(doc, seed_name)
     fm = doc.FeatureManager
 
     if kind == "linear":
@@ -935,6 +975,31 @@ def feat_pattern(args):
         else:
             angle_deg = float(_need(args, "spacing_mm"))  # 复用 spacing_mm 作为每份角度
             total_angle = angle_deg * float(count)
+
+        # ── R2 参数预检（2026-12-20）──────────────────────────────────────
+        # 失败样本 19 次里 15 次是 Pattern 返回空。其中最贵的一档是 count 与零件
+        # 尺寸根本不匹配：每份弧长不足 0.3 mm 时单份截面宽度一定超过弧长，
+        # 圆周阵列必然自相交，SW 只会白跑（流水里单次 0.4–61 s）再回空。
+        # 只拦这一档"必然不可能"，宁可漏报也不误杀：阈值定在 0.3 mm 且 count ≥ 8。
+        try:
+            _box = sw_com.part_box_mm(doc)
+            if _box and count >= 8:
+                _a, _b = sorted(_box["size_mm"])[:2]
+                _d = float(max(_a, _b))
+                if _d > 0:
+                    _arc = math.pi * _d / float(count)
+                    if _arc < 0.3:
+                        _maxn = int(math.floor(math.pi * _d / 0.3))
+                        raise sw_com.SwError(
+                            "PATTERN_PRECONDITION：count=%d 在 Ø%.1f mm 的件上每份弧长只有 "
+                            "%.3f mm（< 0.3 mm）。单份截面宽度一定大于弧长，圆周阵列会自相交，"
+                            "SW 建不出来。count 建议 ≤ %d（把每份弧长放到 0.3 mm 以上），"
+                            "或者改用线性阵列/镜像；要更密的纹路就缩窄单份截面再试。"
+                            % (count, _d, _arc, _maxn))
+        except sw_com.SwError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log("圆周阵列参数预检跳过：%s" % exc)
         flip = bool(args.get("flip", False))
         geometry_pattern = bool(args.get("geometry_pattern", False))
         axis_name = args.get("axis") or ""
@@ -959,7 +1024,7 @@ def feat_pattern(args):
                 continue
             extra_feat = _find_feature(doc, extra)
             if extra_feat is None:
-                raise sw_com.SwError("NOT_FOUND：找不到要阵列的特征 %s" % extra)
+                raise _seed_not_found(doc, extra)
             seeds.append(extra_feat)
         if not seeds:
             raise sw_com.SwError("PATTERN_FAILED：圆周阵列需要 feature 或 features 指定母特征")
@@ -1029,6 +1094,11 @@ def feat_pattern(args):
                 if result is not None:
                     break
                 _clear_selection(doc)
+                # R2（2026-12-20）：首次就算了几秒才回空，说明是几何问题（自相交），
+                # 再试同样的参数只是重复白耗（流水里单次 0.4–61 s）。
+                # 只在"秒回"（状态/选择集问题）时才值得重试。
+                if tries[-1]["ms"] >= 3000:
+                    break
                 time.sleep(0.2)
         finally:
             # 成没成都别把选择集留给下一个 op（这正是连续失败的来源）

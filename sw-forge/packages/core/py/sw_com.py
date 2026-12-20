@@ -5275,6 +5275,58 @@ def sweep(doc, profile: str = "", path: str = "") -> dict[str, Any]:
     }
 
 
+def _sweep_candidates(doc, limit: int = 5) -> dict[str, list[str]]:
+    """扫掠失败时给候选（R4，2026-12-20）。
+
+    流水里 15 次失败（7 次最后停在 `草图8`、4 次停在 `螺旋线/涡状线1`）回的
+    都是"轮廓要闭合/路径要连续"这类通则，调用方还得自己去特征树里翻名字。
+    这里按类型把能当轮廓的草图、能当路径的草图/曲线各列最多 limit 个。
+
+    同名副本 `草图1<2>` 与 `草图1` 只留一个（SW 里 `<n>` 是实例后缀，
+    列全了只会让清单变成噪声）。
+    """
+    sketches: list[str] = []
+    curves: list[str] = []
+    seen: set[str] = set()
+
+    def _add(bucket: list[str], name: str) -> None:
+        base = name.split("<")[0].strip().lower()
+        if not base or base in seen:
+            return
+        seen.add(base)
+        bucket.append(name)
+
+    try:
+        for item in list_features(doc):
+            name = str(item.get("name") or "")
+            typ = str(item.get("type") or "")
+            if not name:
+                continue
+            if typ == "ProfileFeature" or typ.startswith("Sketch"):
+                _add(sketches, name)
+            elif ("Curve" in typ) or ("Helix" in typ) or ("曲线" in name):
+                _add(curves, name)
+    except Exception as exc:  # noqa: BLE001
+        log("扫掠候选读取失败：%s" % exc)
+    return {"sketches": sketches[-limit:], "curves": curves[-limit:]}
+
+
+def _sweep_candidates_note(doc) -> str:
+    """候选清单拼成一句话；一个都没读到就回空串（别在错误消息里塞空括号）。"""
+    try:
+        cands = _sweep_candidates(doc)
+    except Exception:  # noqa: BLE001
+        return ""
+    parts = []
+    if cands.get("sketches"):
+        parts.append("草图 %s" % "、".join(cands["sketches"]))
+    if cands.get("curves"):
+        parts.append("曲线 %s" % "、".join(cands["curves"]))
+    if not parts:
+        return ""
+    return "当前件里可用的候选：" + "；".join(parts) + "。"
+
+
 def sweep_cut(doc, profile: str = "", path: str = "", thin: bool = False,
               thickness_mm: float = 0.0, thickness2_mm: float = 0.0,
               thin_type: int = 0, profile_type: str = "sketch",
@@ -5320,6 +5372,17 @@ def sweep_cut(doc, profile: str = "", path: str = "", thin: bool = False,
         raise SwError("BAD_REQUEST：扫掠切除需要 profile（草图名或实体名）")
     if not path:
         raise SwError("BAD_REQUEST：扫掠切除需要 path（草图或曲线特征）")
+    # ── R4 前置校验（2026-12-20）：已知注定失败的组合在动 COM 之前就拒 ─────────
+    # 实体轮廓这一档在本机 SW2024 SP0.1 上 100% 静默失败（2026-12-15 实测：选择集
+    # mark 0/1/4、BODYFEATURE、UseFeatScope/UseAutoSelect 四种组合、螺旋与草图路径
+    # 全试过，一律不建特征、体积不变）。原来要跑完整轮两套 mark 才在末尾报同一句，
+    # 现在直接在这里回，省掉整轮 COM（含两次选择 + 两次InsertCutSwept5）。
+    if kind_p in ("solid", "body", "实体", "实体轮廓"):
+        raise SwError(
+            "SWEEP_CUT_NO_SOLID_PROFILE：实体轮廓这一档在本机 SW2024 SP0.1 上"
+            "InsertCutSwept5 静默失败（SW 侧不认 body 当轮廓，实测选择本身是对的）。"
+            "改用草图轮廓（profile_type=sketch）或圆形轮廓（circular）——"
+            "把实体截面的边用「转换实体引用」投影到一张草图里，再用那张草图当轮廓。")
     try:
         vol_before = float(mass_properties(doc).get("volume_mm3") or 0.0)
     except Exception:  # noqa: BLE001
@@ -5411,19 +5474,19 @@ def sweep_cut(doc, profile: str = "", path: str = "", thin: bool = False,
         if name and (not before or name != before) and kind_name not in ("", "RefPlane", "ProfileFeature"):
             break  # 成了：这个 mark 槽位作数
     if not name or (before and name == before) or kind_name in ("", "RefPlane", "ProfileFeature"):
-        if kind_p in ("solid", "body", "实体", "实体轮廓"):
-            # 2026-12-15 实测：实体轮廓这一档在本机 SW2024 SP0.1 上 InsertCutSwept5
-            # **静默失败**（选择集 mark 0/1/4、BODYFEATURE、UseFeatScope/UseAutoSelect
-            # 四种组合、螺旋路径与草图路径都试过，一律不建特征、体积不变）。
-            # 选择本身是对的（SelectionManager 回 type=76 swSelSOLIDBODIES），
-            # 是 SW 侧不接受 body 当轮廓。别让人误以为是自己轮廓画错。
-            raise SwError(
-                "SWEEP_CUT_NO_SOLID_PROFILE：实体轮廓这一档在本机 SW2024 SP0.1 上"
-                "InsertCutSwept5 静默失败（体选择已成功，SW 侧不认 body 当轮廓）。"
-                "改用草图轮廓（profile_type=sketch）或圆形轮廓（circular）。")
+        # solid 那一档已在函数开头前置拒绝（R4），这里只剩草图/圆形轮廓两条路。
+        # R4：附带候选清单，别让人再去特征树里翻名字。
+        # 读树前先清选择集：选完草图/曲线后直接读特征树会阻塞（feat_helix 踩过）。
+        try:
+            _clear_selection(doc)
+        except Exception:  # noqa: BLE001
+            pass
         raise SwError(
             "SWEEP_CUT_FAILED：扫掠切除没成立（最后特征=%r/%r）。轮廓要闭合、"
-            "轮廓平面要垂直于路径起点、路径要连续。" % (name, kind_name))
+            "轮廓平面要垂直于路径起点、路径要连续。常见三因：① 轮廓草图没闭合"
+            "（有缺口/多段没接上）；② 轮廓草图不在路径起点、或所在平面与路径起点不垂直；"
+            "③ 路径自身断开（分段草图/曲线有缝），或路径穿过轮廓内部导致自相交。%s"
+            % (name, kind_name, _sweep_candidates_note(doc)))
     removed = 0.0
     try:
         vol_after = float(mass_properties(doc).get("volume_mm3") or 0.0)
