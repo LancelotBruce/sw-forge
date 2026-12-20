@@ -21,7 +21,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_status` | 开工第一调：SW 在不在、pid、开着哪些文档、预算余量 |
 | `sw_doc` | `action=list/new/open/close/save/export/inspect`（new 只建空白零件） |
 | `sw_build` | 建模主入口：`steps[]` 只认 sketch/plane/extrude/cut/revolve/loft/sweep；extrude/cut 可带 `thin`；`atomic=true` 失败回滚 |
-| `sw_feat` | `op=fillet/chamfer/shell/mirror/pattern/helix/hole/draft/edit/project_curve/pick/split_line/sweep_cut/axis/flex`；其余特征（dome、hole_std、hole_wizard、thread、cosmetic_thread、feat_mirror 等）走 `sw_op` |
+| `sw_feat` | `op=fillet/chamfer/shell/mirror/pattern/helix/hole/hole_wizard/draft/edit/project_curve/pick/split_line/sweep_cut/axis/flex`；其余特征（dome、hole_std、thread、cosmetic_thread、feat_mirror 等）走 `sw_op` |
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
 | `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features` 特写）/ `section`（剖面是显示态不是特征） |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
