@@ -1,6 +1,6 @@
 ---
 name: sw-forge
-description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024（建模、草图、特征、曲面、工程图、装配、BOM、干涉、DFM、STL/STEP/PDF 导出、四视图看板）。用户要求实际用 SolidWorks 建模/出图/检查模型，或查看 SW 当前文档状态时使用。首选 MCP 的 sw_* 工具；连接器没装才走 HTTP 桥。不含 DSH 插件安装与 SW 软件安装破解。
+description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024（建模、草图（含转换实体引用/等距）、特征、曲面、钣金、参数化、工程图、装配与配合、BOM、干涉、DFM、STL/STEP/PDF/DXF·DWG 导出、四视图看板、参考图对比）。用户要求实际用 SolidWorks 建模/出图/检查模型，或查看 SW 当前文档状态时使用。首选 MCP 的 sw_* 工具；连接器没装才走 HTTP 桥。不含 DSH 插件安装与 SW 软件安装破解。
 ---
 
 # sw-forge（豆包侧）
@@ -93,7 +93,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - `ref_trace` — 参考图→轮廓 mm 点（`image` `crop` `mode`:threshold|bg、`threshold` `polarity` `bg_tol` `component`:largest|seed|all、`seed_px` `min_area` `connectivity` `scale` 数字/{mm_per_px}/{p1_px,p2_px,length_mm}、`origin_px` `flip_y` `offset_mm` `mirror_x` `smooth` `smooth_passes` `max_points` `out` `preview_out`）；`out` 单轮廓写 `[[x,y],...]` 可直接喂 `build`
 - `ref_overlay` — 渲染图 vs 参考图三栏叠图 + 指标（`model` `ref` `out` `report_out`；各自 `*_crop` `*_flip`:none|x|y|xy `*_rotate` `*_mode`:threshold|bg `threshold` `polarity` `bg_tol`；`fit`:stretch|contain|cover；回 `iou` `dice` `precision` `recall` `aspect_diff_pct` `scale_aniso_pct`）
 
-**工程图 / 国标（9）**
+**工程图 / 国标（13）**
 - `drawing_title`（`name` `code` `material` `scale`）；`drawing_annotate`（`types` `view` `allViews` `mergeSameDia` `diaToleranceMm` `markModel`）
 - `drawing_section`（`view` `depthMm` `label` `reverse` `autoHatch` `notAligned`）；`drawing_export`（`format` `path` `overwrite`）
 - 2D 标注链：`drawing_pick`（`view` `boxMm` `stepMm` `types` `resolve`）→ `drawing_dimension`（`a` `b` `kind` `expect_mm` `tol_mm`）→ `drawing_dimensions`（`action`:list/delete/move）
@@ -120,6 +120,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - 曲面 6：`surf_revolve` `surf_sweep` `surf_loft` `surf_fill` `surf_stitch` `surf_thicken`
 - 网格 4：`mesh_import` `mesh_info` `mesh_compare` `mesh_to_surface`（封存不可用）
 - 参数 5：`param_list` `param_set` `param_config` `param_equation` `param_check`
+- 开发闸 4：`dev_new` `dev_list` `dev_close` `dev_gate`（用法见「铁律 5」）
 
 ## 主题速查与坑
 
