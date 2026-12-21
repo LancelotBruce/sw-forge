@@ -51,6 +51,7 @@ import geom_assert  # noqa: E402
 import work_card  # noqa: E402
 import plan_gate  # noqa: E402
 import capabilities  # noqa: E402
+import support_levels  # noqa: E402
 
 VERSION = "0.2.3"
 
@@ -825,6 +826,9 @@ def run_op(ops, op, args):
         log(traceback.format_exc())
         reply = {"ok": False, "code": "PY_ERROR",
                  "message": "%s: %s" % (type(exc).__name__, exc)}
+    # S2：非 stable op 成功回包非破坏性附带 support warning（不改 ok/data 主结构）；
+    # 放在 geom_assert 之前，让它把本段 warning 与几何注意事项合并到 data.warning。
+    support_levels.apply_warning(reply, op)
     geom_assert.end(geom_ctx, reply)
     # 开工卡状态挂进回包（只报告，不改 op 结果）。闸门自己出错不许影响主流程。
     try:

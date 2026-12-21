@@ -21,6 +21,7 @@
 import argparse
 import ast
 import glob
+import importlib.util
 import json
 import os
 import re
@@ -33,6 +34,10 @@ README_REL = "README.md"
 TOOLS_REL = "TOOLS.md"
 SKILL_REL = os.path.join("docs", "skills", "sw-forge", "SKILL.md")
 MCP_PY_REL = os.path.join("packages", "core", "py", "forge_mcp.py")
+SUPPORT_REL = os.path.join("packages", "core", "py", "support_levels.py")
+SUPPORT_LEVELS = ("stable", "beta", "experimental", "planned", "deprecated")
+SUPPORT_START = "<!-- support-levels:start -->"
+SUPPORT_END = "<!-- support-levels:end -->"
 
 
 # ---------------------------------------------------------------- 扫描
@@ -185,6 +190,150 @@ def build_contract(repo):
         "multiOpTools": multi_op_tools,
     }
     return contract, issues
+
+
+# ---------------------------------------------------------------- 支持等级（S2）
+
+def load_support_module(repo, problems):
+    """加载并校验 packages/core/py/support_levels.py（纯标准库、无副作用）。"""
+    path = os.path.join(repo, SUPPORT_REL)
+    if not os.path.isfile(path):
+        problems.append("support_levels.py 不存在（%s）" % SUPPORT_REL)
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("swforge_support_levels_contract", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception as exc:  # noqa: BLE001
+        problems.append("support_levels.py 加载/表内校验失败：%s" % exc)
+        return None
+    table = getattr(module, "SUPPORT", None)
+    if not isinstance(table, dict) or not table:
+        problems.append("support_levels.py：SUPPORT 必须是非空 dict")
+        return None
+    return module
+
+
+def validate_support_entries(table, registered, problems):
+    """校验支持等级表：结构与登记集合精确一一对应（每个 tool/op 恰好一条）。"""
+    table = table if isinstance(table, dict) else {}
+    keys = set(table)
+    registered = set(registered)
+    missing = sorted(registered - keys)
+    extra = sorted(keys - registered)
+    if missing:
+        problems.append("support_levels.py：缺登记 %d 项：%s" % (
+            len(missing), "、".join(missing[:20]) + ("…" if len(missing) > 20 else "")))
+    if extra:
+        problems.append("support_levels.py：多出未注册 %d 项：%s" % (
+            len(extra), "、".join(extra[:20]) + ("…" if len(extra) > 20 else "")))
+    for name in sorted(keys):
+        entry = table.get(name)
+        if not isinstance(name, str) or not name:
+            problems.append("support_levels.py：非法键 %r" % (name,))
+            continue
+        if not isinstance(entry, dict):
+            problems.append("support_levels.py：%s 的值必须是对象" % name)
+            continue
+        lv = entry.get("level")
+        if lv not in SUPPORT_LEVELS:
+            problems.append("support_levels.py：%s level=%r 不在 %s" % (
+                name, lv, "/".join(SUPPORT_LEVELS)))
+            continue
+        if lv != "stable" and not str(entry.get("reason") or "").strip():
+            problems.append("support_levels.py：%s（%s）缺 reason" % (name, lv))
+        if lv == "deprecated":
+            if not str(entry.get("since") or "").strip():
+                problems.append("support_levels.py：%s deprecated 缺 since" % name)
+            repl = str(entry.get("replacement") or "").strip()
+            if not repl:
+                problems.append("support_levels.py：%s deprecated 缺 replacement" % name)
+            elif repl == name or repl not in registered:
+                problems.append("support_levels.py：%s replacement=%s 未指向现存 tool/op" % (name, repl))
+
+
+def attach_support(contract, table):
+    """把支持等级写进 contract（每条 tool/op 的 support 字段 + 顶层摘要）。"""
+    counts = {
+        "tools": {lv: 0 for lv in SUPPORT_LEVELS},
+        "ops": {lv: 0 for lv in SUPPORT_LEVELS},
+        "total": {lv: 0 for lv in SUPPORT_LEVELS},
+    }
+    non_stable = {}
+    for section, key in (("tools", "tools"), ("ops", "ops")):
+        for item in contract.get(section) or []:
+            entry = table.get(item.get("name")) or {"level": "stable"}
+            slot = dict(entry)
+            item["support"] = slot
+            lv = slot.get("level")
+            if lv in counts[key]:
+                counts[key][lv] += 1
+                counts["total"][lv] += 1
+            if lv != "stable":
+                non_stable[item["name"]] = slot
+    contract["support"] = {
+        "source": SUPPORT_REL.replace("\\", "/"),
+        "levels": list(SUPPORT_LEVELS),
+        "counts": counts,
+        "nonStable": {k: non_stable[k] for k in sorted(non_stable)},
+    }
+    return contract
+
+
+def support_summary_block(contract):
+    sup = contract.get("support") or {}
+    counts = sup.get("counts") or {}
+    t = counts.get("tools") or {}
+    o = counts.get("ops") or {}
+    total = counts.get("total") or {}
+
+    def fmt(d):
+        return " / ".join("%s %d" % (lv, d.get(lv, 0)) for lv in SUPPORT_LEVELS if d.get(lv, 0) or lv in ("stable", "beta", "experimental", "deprecated"))
+
+    lines = [
+        SUPPORT_START,
+        "> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**："
+        "工具 %s · op %s · 合计 %s；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。" % (
+            fmt(t), fmt(o), fmt(total)),
+    ]
+    non = sup.get("nonStable") or {}
+    if non:
+        lines.append("> 非 stable：%s。" % "、".join("`%s`(%s)" % (k, v.get("level")) for k, v in non.items()))
+    lines.append(SUPPORT_END)
+    return "\n".join(lines)
+
+
+def check_or_sync_support_block(repo, rel, contract, sync, problems):
+    path = os.path.join(repo, rel)
+    if not os.path.isfile(path):
+        return
+    text = read_text(path)
+    block = support_summary_block(contract)
+    label = rel.replace("\\", "/")
+    starts = [m.start() for m in re.finditer(re.escape(SUPPORT_START), text)]
+    ends = [m.start() for m in re.finditer(re.escape(SUPPORT_END), text)]
+    if len(starts) == 1 and len(ends) == 1 and starts[0] < ends[0]:
+        end_pos = ends[0] + len(SUPPORT_END)
+        new = text[:starts[0]] + block + text[end_pos:]
+        if new != text:
+            if sync:
+                write_text(path, new)
+            else:
+                problems.append("%s：支持等级摘要与 support_levels.py 不一致（跑 --sync）" % label)
+        return
+    if starts or ends:
+        problems.append("%s：支持等级摘要标记不成对/重复（start=%d end=%d）" % (label, len(starts), len(ends)))
+        return
+    if not sync:
+        problems.append("%s：缺支持等级摘要标记（%s ... %s）" % (label, SUPPORT_START, SUPPORT_END))
+        return
+    # 首次插入：放在第一个二级标题之前（TOOLS 可能紧贴文首口径行）。
+    m = re.search(r"^## ", text, flags=re.M)
+    pos = m.start() if m else len(text)
+    prefix = text[:pos].rstrip("\n")
+    suffix = text[pos:]
+    new = prefix + "\n\n" + block + ("\n\n" + suffix if suffix else "\n")
+    write_text(path, new)
 
 
 # ---------------------------------------------------------------- 文档读写
@@ -417,6 +566,19 @@ def main():
         if issues[k]:
             problems.append("%s：%s" % (k, "、".join(issues[k])))
 
+    # 0) 支持等级单表（S2）：覆盖全部已注册 tool/op，结构/覆盖/替代项都在这里强制校验。
+    support_mod = load_support_module(repo, problems)
+    support_ok = support_mod is not None
+    if support_ok:
+        table = support_mod.SUPPORT
+        registered = {t["name"] for t in contract["tools"]} | {o["name"] for o in contract["ops"]}
+        before = len(problems)
+        validate_support_entries(table, registered, problems)
+        if len(problems) != before:
+            support_ok = False
+        else:
+            attach_support(contract, table)
+
     # 1) contract.json
     cpath = os.path.join(repo, CONTRACT_REL)
     old = None
@@ -428,12 +590,12 @@ def main():
             if not args.sync:
                 problems.append("contract.json 解析失败：%s" % e)
     if old != contract:
-        if args.sync:
+        if args.sync and support_ok:
             write_text(cpath, json.dumps(contract, ensure_ascii=False, indent=2) + "\n")
             actions.append("已写 contract.json（工具 %d / op %d / MCP %d / 只有 op %d）" % (
                 contract["counts"]["tools"], contract["counts"]["ops"],
                 contract["counts"]["mcpTools"], contract["counts"]["opOnly"]))
-        else:
+        elif not args.sync:
             if old is None:
                 problems.append("contract.json 不存在或不完整（跑一次 python scripts/contract.py --sync）")
             else:
@@ -445,6 +607,9 @@ def main():
     checks = {}
     check_or_sync_skill(repo, contract, checks, args.sync, problems)
     check_skill_coverage(contract, checks, problems)
+    if support_ok:
+        for rel in (README_REL, TOOLS_REL, SKILL_REL):
+            check_or_sync_support_block(repo, rel, contract, args.sync, problems)
 
     if args.json:
         print(json.dumps({
@@ -452,6 +617,7 @@ def main():
             "mode": "sync" if args.sync else "check",
             "repo": repo,
             "counts": contract["counts"],
+            "support": contract.get("support"),
             "opOnly": contract["opOnly"],
             "mcpTools": contract["mcpTools"],
             "issues": issues,
@@ -463,6 +629,14 @@ def main():
         pk = " / ".join("%s %d" % (p, c["byPackage"][p]["tools"]) for p in PKGS)
         print("扫描：工具 %d（%s）· op %d · MCP 工具 %d · 只有 op %d（%s）" % (
             c["tools"], pk, c["ops"], c["mcpTools"], c["opOnly"], ", ".join(contract["opOnly"])))
+        sup = contract.get("support")
+        if sup:
+            t = sup["counts"]["tools"]
+            o = sup["counts"]["ops"]
+            print("支持等级：工具 %s · op %s · 非 stable %d 项" % (
+                " / ".join("%s %d" % (lv, t.get(lv, 0)) for lv in SUPPORT_LEVELS if t.get(lv, 0)),
+                " / ".join("%s %d" % (lv, o.get(lv, 0)) for lv in SUPPORT_LEVELS if o.get(lv, 0)),
+                len(sup.get("nonStable") or {})))
         for a in actions:
             print("  [写] " + a)
         if problems:

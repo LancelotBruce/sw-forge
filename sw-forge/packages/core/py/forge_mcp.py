@@ -79,6 +79,8 @@ def _ensure_op_path():
 _ensure_op_path()
 
 import forge_server as fs  # noqa: E402
+import doc_guard  # noqa: E402
+import support_levels  # noqa: E402
 
 SERVER_NAME = "sw-forge"
 SERVER_VERSION = fs.VERSION
@@ -335,7 +337,8 @@ TOOLS = [
     {
         "name": "sw_search_tools",
         "description": "工具发现：用中英文关键词搜索可用的 MCP 工具与全部 op（含离线工具）。"
-                       "返回 name / kind(tool|op) / description 与调用方式；"
+                       "返回 name / kind(tool|op) / package / risk(read|write) / support_level / description 与调用方式；"
+                       "可按 pack（所属包）和 risk（any/read/write）过滤，先过滤再截断；deprecated 默认隐藏（精确按名查可找到）。"
                        "搜到后用 sw_describe_tool 看参数，再用 sw_call_tool 调用。",
         "inputSchema": {
             "type": "object",
@@ -345,6 +348,10 @@ TOOLS = [
                           "description": "返回条数上限，默认 8，最多 30"},
                 "kind": {"type": "string", "enum": ["all", "tool", "op"], "default": "all",
                          "description": "限定搜旧 MCP 工具、op 或全部"},
+                "pack": {"type": "string", "default": "any",
+                         "description": "所属包过滤：any（默认）或 core/feature/surface/mesh/param/drawing/sheetmetal/analysis"},
+                "risk": {"type": "string", "enum": ["any", "read", "write"], "default": "any",
+                         "description": "读写风险过滤：any（默认）/ read 只读 / write 写入"},
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -483,8 +490,77 @@ _LEGACY_NAMES = {tool["name"]: tool for tool in LEGACY_TOOLS}
 # 提示用：这些 op 不连 SolidWorks（搜到/查到时可放心离线调）。
 _OFFLINE_OPS = {
     "file_index", "file_rename", "delivery_audit", "library_part", "lookup_api",
-    "journal", "journal_mark",
+    "journal", "journal_mark", "measure", "ref_trace", "ref_overlay",
 }
+
+# S6：旧 MCP 工具的所属包与保守风险档（工具内混合读写时按 write 计，避免 risk=read 漏写）。
+_PACKAGES = ("core", "feature", "surface", "mesh", "param", "drawing", "sheetmetal", "analysis")
+_TOOL_PACKAGE = {
+    "sw_status": "core", "sw_doc": "core", "sw_build": "core", "sw_feat": "feature",
+    "sw_param": "param", "sw_view": "core", "sw_measure": "core", "sw_op": "core",
+}
+_TOOL_RISK = {
+    "sw_status": "read", "sw_doc": "write", "sw_build": "write", "sw_feat": "write",
+    "sw_param": "write", "sw_view": "write", "sw_measure": "read", "sw_op": "write",
+}
+
+
+def _package_from_path(path):
+    """把已加载 ops 函数的源文件路径归回包名（仓库布局与装机布局都认）。"""
+    if not path:
+        return "core"
+    try:
+        p = Path(path).resolve()
+    except Exception:  # noqa: BLE001
+        return "core"
+    parts = list(p.parts)
+    for i in range(len(parts) - 2):
+        if parts[i].lower() == "packages" and parts[i + 1].lower() in _PACKAGES:
+            return parts[i + 1].lower()
+    for name in (p.parent.parent.name, p.parent.name):
+        low = str(name).lower()
+        if low in _PACKAGES:
+            return low
+        if low == "sw-forge":
+            return "core"
+        if low.startswith("sw-forge-"):
+            cand = low[len("sw-forge-"):]
+            if cand in _PACKAGES:
+                return cand
+    return "core"
+
+
+def _op_package(name):
+    fn = OPS.get(name)
+    path = None
+    if fn is not None:
+        try:
+            path = inspect.getsourcefile(fn)
+        except Exception:  # noqa: BLE001
+            path = None
+    return _package_from_path(path)
+
+
+def _entry_meta(name, kind):
+    if kind == "tool":
+        pkg = _TOOL_PACKAGE.get(name, "core")
+        risk = _TOOL_RISK.get(name, "write")
+    else:
+        pkg = _op_package(name)
+        risk = "write" if doc_guard.is_write(name) else "read"
+    return {
+        "package": pkg,
+        "risk": risk,
+        "support_level": support_levels.level(name) or "stable",
+    }
+
+
+def _support_fields(name):
+    detail = support_levels.details(name) or {"level": "stable"}
+    return {
+        "support_level": detail.get("level", "stable"),
+        "support": detail,
+    }
 
 
 def _discovery_mode():
@@ -520,24 +596,32 @@ def _op_description(name, limit=360):
 def _catalog():
     rows = []
     for tool in LEGACY_TOOLS:
+        meta = _entry_meta(tool["name"], "tool")
         rows.append({
             "name": tool["name"],
             "kind": "tool",
             "description": tool.get("description", ""),
             "inputSchema": tool.get("inputSchema"),
             "offline": False,
+            "package": meta["package"],
+            "risk": meta["risk"],
+            "support_level": meta["support_level"],
         })
     for name in sorted(OPS):
+        meta = _entry_meta(name, "op")
         rows.append({
             "name": name,
             "kind": "op",
             "description": _op_description(name),
             "offline": name in _OFFLINE_OPS,
+            "package": meta["package"],
+            "risk": meta["risk"],
+            "support_level": meta["support_level"],
         })
     return rows
 
 
-def _search_catalog(query, limit=8, kind="all"):
+def _search_catalog(query, limit=8, kind="all", pack="any", risk="any"):
     q_low = str(query or "").strip().lower()
     tokens = [tok for tok in q_low.split() if tok]
     if not tokens:
@@ -545,11 +629,24 @@ def _search_catalog(query, limit=8, kind="all"):
     kind = str(kind or "all").strip().lower()
     if kind not in ("all", "tool", "op"):
         kind = "all"
+    pack = str(pack or "any").strip().lower()
+    if pack in ("", "all", "*"):
+        pack = "any"
+    risk = str(risk or "any").strip().lower()
+    if risk not in ("any", "read", "write"):
+        risk = "any"
     scored = []
     for entry in _catalog():
         if kind != "all" and entry["kind"] != kind:
             continue
+        # S6：先按包/风险过滤，再打分截断；deprecated 默认隐藏，只有精确按名才放行。
+        if pack != "any" and entry.get("package") != pack:
+            continue
+        if risk != "any" and entry.get("risk") != risk:
+            continue
         name_l = str(entry["name"]).lower()
+        if entry.get("support_level") == "deprecated" and q_low != name_l:
+            continue
         desc_l = str(entry.get("description") or "").lower()
         hay = name_l + " " + desc_l
         if q_low == name_l:
@@ -579,6 +676,9 @@ def _search_catalog(query, limit=8, kind="all"):
             "kind": entry["kind"],
             "description": entry.get("description", ""),
             "score": score,
+            "package": entry.get("package"),
+            "risk": entry.get("risk"),
+            "support_level": entry.get("support_level", "stable"),
         }
         if entry.get("offline"):
             row["offline"] = True
@@ -599,25 +699,39 @@ def _suggestions(text, limit=5):
 
 
 def _gateway_search(args):
-    query = str((args or {}).get("query") or "").strip()
+    args = args or {}
+    query = str(args.get("query") or "").strip()
     if not query:
         return _json_content({"ok": False, "code": "BAD_REQUEST",
                               "message": "query 不能为空（可搜中英文关键词，如 圆角 / fillet / 导出 STL）"}, True)
     try:
-        limit = int((args or {}).get("limit") or 8)
+        limit = int(args.get("limit") or 8)
     except (TypeError, ValueError):
         limit = 8
     limit = max(1, min(30, limit))
-    kind = str((args or {}).get("kind") or "all").strip().lower()
+    kind = str(args.get("kind") or "all").strip().lower()
     if kind not in ("all", "tool", "op"):
         return _json_content({"ok": False, "code": "BAD_REQUEST",
                               "message": "kind 只认 all / tool / op"}, True)
-    results, total = _search_catalog(query, limit=limit, kind=kind)
-    log("discovery search %r kind=%s -> %d/%d" % (query, kind, len(results), total))
+    pack = str(args.get("pack") or "any").strip().lower()
+    if pack in ("", "all", "*"):
+        pack = "any"
+    if pack != "any" and pack not in _PACKAGES:
+        return _json_content({"ok": False, "code": "BAD_REQUEST",
+                              "message": "pack 只认 any / %s" % " / ".join(_PACKAGES)}, True)
+    risk = str(args.get("risk") or "any").strip().lower()
+    if risk not in ("any", "read", "write"):
+        return _json_content({"ok": False, "code": "BAD_REQUEST",
+                              "message": "risk 只认 any / read / write"}, True)
+    results, total = _search_catalog(query, limit=limit, kind=kind, pack=pack, risk=risk)
+    log("discovery search %r kind=%s pack=%s risk=%s -> %d/%d" % (
+        query, kind, pack, risk, len(results), total))
     return _json_content({
         "ok": True,
         "query": query,
         "kind": kind,
+        "pack": pack,
+        "risk": risk,
         "total": total,
         "shown": len(results),
         "results": results,
@@ -634,22 +748,30 @@ def _gateway_describe(args):
         if tool["name"] == name:
             return _json_content({
                 "ok": True, "name": name, "kind": "gateway",
+                "pack": "core", "package": "core", "risk": "read",
+                "support_level": "stable", "support": {"level": "stable"},
                 "description": tool.get("description", ""),
                 "inputSchema": tool.get("inputSchema"),
                 "input_limit": "默认 search 模式 3 入口；SW_FORGE_MCP_DISCOVERY=full 可回退 8 工具直出。",
             })
     if name in _LEGACY_NAMES:
         tool = _LEGACY_NAMES[name]
-        return _json_content({
+        meta = _entry_meta(name, "tool")
+        body = {
             "ok": True, "name": name, "kind": "tool",
+            "pack": meta["package"], "package": meta["package"], "risk": meta["risk"],
             "description": tool.get("description", ""),
             "inputSchema": tool.get("inputSchema"),
             "callExample": {"tool": "sw_call_tool",
                             "arguments": {"name": name, "arguments": {}}},
-        })
+        }
+        body.update(_support_fields(name))
+        return _json_content(body)
     if name in OPS:
+        meta = _entry_meta(name, "op")
         body = {
             "ok": True, "name": name, "kind": "op",
+            "pack": meta["package"], "package": meta["package"], "risk": meta["risk"],
             "description": _op_description(name, limit=1600),
             "offline": name in _OFFLINE_OPS,
             "inputSchema": {
@@ -661,6 +783,7 @@ def _gateway_describe(args):
             "callExample": {"tool": "sw_call_tool",
                             "arguments": {"name": name, "arguments": {}}},
         }
+        body.update(_support_fields(name))
         return _json_content(body)
     return _json_content({
         "ok": False,
@@ -714,6 +837,13 @@ def _run_op_payload(display_name, op, payload):
     ok = bool(reply.get("ok"))
     if ok:
         body = reply.get("data")
+        # S2/S6：forge_server.run_op 已在 data(dict) 里合并 support warning；这里再兜底一次，
+        # 保证直呼旧工具/网关调用路径都能看到 warning，且不改 ok/data 主结构。
+        if isinstance(body, dict):
+            support_levels.merge_warning(body, op)
+            extra = str(reply.get("warning") or "").strip()
+            if extra:
+                body["warning"] = support_levels._append_text(body.get("warning"), extra)
     else:
         body = {"ok": False, "code": reply.get("code"),
                 "message": reply.get("message"), "op": op}

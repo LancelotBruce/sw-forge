@@ -42,6 +42,12 @@
 
 ---
 
+
+<!-- support-levels:start -->
+> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 93 / beta 3 / experimental 0 / deprecated 0 · op stable 101 / beta 7 / experimental 1 / deprecated 0 · 合计 stable 194 / beta 10 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
+> 非 stable：`feat_edit`(beta)、`feat_flex`(beta)、`feat_sweep_cut`(beta)、`mesh_to_surface`(experimental)、`motion`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`win_frame`(beta)。
+<!-- support-levels:end -->
+
 ## 工具清单
 
 ### core — `sw-forge`（下表 28 个主力 + 「2026-12-14 补注」11 个 + dev 闸 4 个 + 图纸明细/属性 7 个 + 「2026-12-20 补注」草图两件 2 个 + 「2026-12-21 补注」lookup_api 1 个 + 离线索引/重命名/交付审计 3 个 + 撤销/重做 2 个）

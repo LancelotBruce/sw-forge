@@ -9,6 +9,11 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 > 主文件只保留硬约束、工作流、路由与 op 索引；完整参数、失败回滚和坑位按需读 `references/`（同目录，全部细节已迁入，不丢信息）。实现内幕见 `NOTES-internals.md`（不在装机件里）。
 > 目录：`SW_FORGE_HOME` = 仓库 sw-forge 目录；`SW_FORGE_WORK` = 数据目录（默认 `%LOCALAPPDATA%\sw-forge`）；两者可写配置文件 `%APPDATA%\sw-forge\config.json`。
 
+<!-- support-levels:start -->
+> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 93 / beta 3 / experimental 0 / deprecated 0 · op stable 101 / beta 7 / experimental 1 / deprecated 0 · 合计 stable 194 / beta 10 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
+> 非 stable：`feat_edit`(beta)、`feat_flex`(beta)、`feat_sweep_cut`(beta)、`mesh_to_surface`(experimental)、`motion`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`win_frame`(beta)。
+<!-- support-levels:end -->
+
 ## 入口
 
 ### 首选：豆包自定义连接器（MCP）
@@ -17,8 +22,8 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 | 工具 | 干什么 |
 |---|---|
-| `sw_search_tools` | 工具发现：用中英文关键词搜索 8 个旧 MCP 工具 + 全部 op（含离线工具），回 `name`/`kind`/`description` 与调用提示；`limit` 1–30、`kind=all/tool/op` |
-| `sw_describe_tool` | 查看某个工具或 op 的用途与参数 schema / 调用示例（旧工具名、op 名、网关名都认）；未知名字回 `UNKNOWN_TOOL` + 候选建议 |
+| `sw_search_tools` | 工具发现：用中英文关键词搜索 8 个旧 MCP 工具 + 全部 op（含离线工具），回 `name`/`kind`/`package`/`risk`/`support_level`/`description` 与调用提示；`limit` 1–30、`kind=all/tool/op`、`pack=<包>`、`risk=any/read/write`（先过滤再截断；deprecated 默认隐藏，精确名可查） |
+| `sw_describe_tool` | 查看某个工具或 op 的用途与参数 schema / 调用示例（旧工具名、op 名、网关名都认），附 `pack`/`risk`/`support_level`；未知名字回 `UNKNOWN_TOOL` + 候选建议 |
 | `sw_call_tool` | 统一调用：`name` 给旧 MCP 工具名或任意 op 名（如 `feat_fillet` / `file_index` / `delivery_audit`），`arguments` 传参数对象；旧工具名/op 名也可直接 `tools/call` 直呼 |
 
 旧 8 个直呼入口（默认不在 `tools/list`，但仍可直接 `tools/call`，或用 `SW_FORGE_MCP_DISCOVERY=full` 直出）：

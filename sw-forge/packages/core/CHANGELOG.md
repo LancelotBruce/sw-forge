@@ -3,6 +3,10 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-22（S2+S6：工具支持等级单表 + 覆盖度报表 + 发现网关 pack/risk 过滤）
+
+新增 `packages/core/py/support_levels.py`：`stable / beta / experimental / planned / deprecated` 五级单表，覆盖全部 96 工具 + 109 op（205 条，导入时校验结构；非 stable 必填 reason，deprecated 必填 since 且 replacement 必须指向表内现存项）。当前 non-stable 11 项：beta 10（`feat_edit`/`sw_feat_edit_feature`、`feat_flex`/`sw_feat_flex`、`feat_sweep_cut`/`sw_feat_sweep_cut`、`motion`、`win_frame`、`ref_trace`、`ref_overlay`）+ experimental 1（`mesh_to_surface`）。`scripts/contract.py` 读取单表并把 `support` 写入 `contract.json`（每条 tool/op + 顶层计数/非 stable 摘要），`--check` 强制全覆盖/无多余/原因/替代项校验，`--sync` 同步到 README / TOOLS / SKILL 的 `<!-- support-levels:... -->` 摘要块；新增只读 `scripts/coverage_report.py` 输出分包支持等级覆盖与 COM 引用文本近似（明确声明非类型库精确覆盖率）。`forge_server.run_op` 对非 stable op 成功回包非破坏性追加 `warning`（顶层 + `data.warning`，不改变 `ok`/`data` 主结构；失败回包不追加），`forge_mcp._run_op_payload` 保留该 warning。`forge_mcp.py` 的 `_catalog()` 为每项加 `package`/`risk`（复用 `doc_guard.is_write`）/`offline`/`support_level`；`sw_search_tools` 新增 `pack`（8 包）与 `risk`（any/read/write）过滤，先过滤再截断，deprecated 默认隐藏但精确按名可查；`sw_describe_tool` 附 `pack`/`package`/`risk`/`support_level`/`support` 详情。离线验收：结构错误（缺 reason/since/replacement/悬空替代）均报错、96+109 覆盖校验缺/多均失败、非 stable stub 回包含 warning、stable/失败不追加、risk=read 不返回写项、pack=feature 只回 feature、默认精确名顺序不变、deprecated 隐藏/精确名可查、MCP 回包保留 warning 全 PASS；不新增工具/op，契约仍 96 工具 / 109 op / 3 MCP / 13 op-only。
+
 ## [未发布] 2026-12-22（S1：短 `SKILL.md` + `references/` 按需分层）
 
 `docs\skills\sw-forge\SKILL.md` 从 48,951 B 压到 14,984 B（≤16 KB 目标），只保留入口、铁律、标准工作流、场景路由、109 op 紧凑索引与高频坑速记；把完整 op 参数、失败回滚、实机坑迁入 `docs\skills\sw-forge\references\` 6 个主题文件：`sketch-datum.md` / `feature-edit.md` / `drawing.md` / `delivery-verify.md` / `troubleshooting.md` / `com-quirks.md`（旧主文件技术条目逐条核对保留，`NOTES-internals.md` 仍不装机）。`scripts\install-skill.ps1` 改为目录同步：主 `SKILL.md` + `references\*.md` 逐文件 SHA-256 对比、复制复核并清理目标目录多余 references；`-DryRun` 可预览。`contract.py --check` OK（96 工具 / 109 op / 3 MCP / 13 op-only），装机副本哈希一致。不新增工具/op。

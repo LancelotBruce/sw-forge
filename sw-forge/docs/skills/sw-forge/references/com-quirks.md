@@ -13,8 +13,8 @@
 
 | 工具 | 干什么 |
 |---|---|
-| `sw_search_tools` | 工具发现：用中英文关键词搜索 8 个旧 MCP 工具 + 全部 op（含离线工具），回 `name`/`kind`/`description` 与调用提示；`limit` 1–30、`kind=all/tool/op` |
-| `sw_describe_tool` | 查看某个工具或 op 的用途与参数 schema / 调用示例（旧工具名、op 名、网关名都认）；未知名字回 `UNKNOWN_TOOL` + 候选建议 |
+| `sw_search_tools` | 工具发现：用中英文关键词搜索 8 个旧 MCP 工具 + 全部 op（含离线工具），回 `name`/`kind`/`package`/`risk`/`support_level`/`description` 与调用提示；`limit` 1–30、`kind=all/tool/op`、`pack=<包>`、`risk=any/read/write`（先过滤再截断；deprecated 默认隐藏，精确名可查） |
+| `sw_describe_tool` | 查看某个工具或 op 的用途与参数 schema / 调用示例（旧工具名、op 名、网关名都认），附 `pack`/`risk`/`support_level`；未知名字回 `UNKNOWN_TOOL` + 候选建议 |
 | `sw_call_tool` | 统一调用：`name` 给旧 MCP 工具名或任意 op 名（如 `feat_fillet` / `file_index` / `delivery_audit`），`arguments` 传参数对象；旧工具名/op 名也可直接 `tools/call` 直呼 |
 
 旧 8 个直呼入口（默认不在 `tools/list`，但仍可直接 `tools/call`，或用 `SW_FORGE_MCP_DISCOVERY=full` 直出）：
