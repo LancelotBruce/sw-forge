@@ -48,6 +48,9 @@ import sw_com  # noqa: E402
 import recorder  # noqa: E402
 import doc_guard  # noqa: E402
 import geom_assert  # noqa: E402
+import work_card  # noqa: E402
+import plan_gate  # noqa: E402
+import capabilities  # noqa: E402
 
 VERSION = "0.2.3"
 
@@ -74,8 +77,14 @@ def record_event(op, args, reply, started_perf):
 # 功能包不必各自复制一份，行为也不会漂。
 
 def _sw(args):
-    """连上正在运行的 SolidWorks。launch=True 时由调用方明确要求才启动它。"""
-    return sw_com.connect(launch=bool(args.get("launch", False)))
+    """连上正在运行的 SolidWorks。launch=True 时由调用方明确要求才启动它。
+
+    M6 门禁：连接后先按 RevisionNumber 主版本判定；未列入已验收白名单时
+    抛 SW_HOST_VERSION_UNVERIFIED，run_op 会补 blocked=true / retryable=false。
+    """
+    sw = sw_com.connect(launch=bool(args.get("launch", False)))
+    capabilities.ensure(sw)
+    return sw
 
 
 def _target_doc(sw, args):
@@ -687,6 +696,21 @@ _RETRYABLE_HINTS = {
                   "SW 里的文档和实体不丢；原样重发本条即可。",
 }
 
+# M6：版本门禁是确定性拦截，不是临时环境故障——重发不会变好，必须换已验收
+# 版本或显式设置 SW_FORGE_ALLOW_UNVERIFIED_SW=1。
+_NON_RETRYABLE_HINTS = {
+    "SW_HOST_VERSION_UNVERIFIED": "当前 SolidWorks 主版本不在已验收白名单（默认 32 = SW2024）。"
+                                  "换用已验证版本；确认兼容可显式设 SW_FORGE_ALLOW_UNVERIFIED_SW=1 后重试。",
+    "SW_INSTANCE_MISMATCH": "目标文档的 PID / configuration / update_stamp 与绑定不一致，"
+                            "目标可能被切了实例/配置或被外部改动。确认要写当前目标时加 "
+                            "rebind_doc:true 重发；本桥不会自动改连前台或其他实例。",
+    "SW_DOCUMENT_STATE_UNAVAILABLE": "读不到当前文档的 PID / configuration / update_stamp，"
+                                     "无法验证写操作目标；先 status 确认 SW 与文档状态。",
+    "SW_COM_RESTORE_FAILED": "CommandInProgress 批量标志或图形刷新恢复失败（已回读校验）。"
+                              "先 status 确认 SW 是否还正常，必要时重开 SW；不要带病重试写操作。",
+    "SW_COM_BATCH_FAILED": "无法开启 CommandInProgress 批量标志；确认 SW 没有挂着对话框/命令后重试。",
+}
+
 
 def run_op(ops, op, args):
     """派发一个 op，返回结构化 reply（不带 id，由调用方补）。
@@ -713,7 +737,23 @@ def run_op(ops, op, args):
     # 归属簿快照：文档类 op 派发前先记下"现在开着哪些"，派发后新出现的认领谁。
     own_before = _own_snapshot(args) if op in _OWN_OPS else None
     geom_ctx = None
+    card_ctx = None
+    clean_args = args
+    plan_flag = False
+    digest_in = None
+    rebind_flag = False
     try:
+        # M2（2026-12-21）：preflight/digest 控制字段只在写 op 上合法；
+        # 先拆干净，后续 doc_guard / work_card / handler 都只看业务参数。
+        # M3（2026-12-21）：rebind_doc 同样只属于写 op 的控制字段，不进 handler/digest。
+        if doc_guard.is_write(op):
+            clean_args, plan_flag, digest_in = plan_gate.split_args(args)
+            clean_args, rebind_flag = doc_guard.split_args(clean_args)
+            if plan_flag and not str(clean_args.get("doc") or "").strip():
+                raise sw_com.SwError(
+                    "BAD_REQUEST：plan 预检要求显式给 doc（写操作必须绑定目标文档）")
+        elif "plan" in args or "plan_digest" in args or "rebind_doc" in args:
+            raise sw_com.SwError("BAD_REQUEST：plan / plan_digest / rebind_doc 只适用于写操作")
         if op in ("new", "open", "mesh_import"):
             # 总数硬顶：放在 force 豁免之前，force=true 也不豁免——
             # force 是单次豁免，不是无限配额（失控循环实测：probe 循环
@@ -731,12 +771,41 @@ def run_op(ops, op, args):
         # 写操作文档守卫（K1）：没带 doc 不许落活动文档；裸名撞多件不许猜；
         # 数据目录之外的件指纹变了要 own_user_doc 确认。只在写 op 上连 SW。
         if doc_guard.is_write(op):
-            _conn = _sw(args)
-            if doc_guard.needed(op, args):
-                doc_guard.check(_conn, op, args)
-            # 几何断言（K6）：写 op 前后各取一次特征数/实体数，只报告不抛错。
-            geom_ctx = geom_assert.begin(_conn, op, args, doc_guard.last_doc())
-        reply = {"ok": True, "data": handler(args)}
+            _conn = _sw(clean_args)
+            if doc_guard.needed(op, clean_args):
+                doc_guard.check(_conn, op, clean_args, rebind=rebind_flag)
+            _plan_doc = doc_guard.last_doc()
+            _plan_ident = doc_guard.last_identity()
+            if (plan_flag or digest_in) and _plan_doc is None:
+                _plan_doc = _target_doc(_conn, clean_args)
+            if plan_flag:
+                # 预检先把提交阶段会撞的开工卡闸门也校验掉（只读）；
+                # 否则会出现“预检通过、原样提交却 NO_WORK_CARD”。
+                work_card.begin(op, clean_args, _plan_doc)
+                # 预检：只做文档闸门 + 开工卡 + 静态参数校验，不跑几何断言/handler。
+                binder = plan_gate.doc_binder(clean_args, _plan_doc, _plan_ident)
+                reply = {"ok": True, "data": plan_gate.preflight(op, clean_args, binder)}
+            else:
+                if digest_in:
+                    binder = plan_gate.doc_binder(clean_args, _plan_doc, _plan_ident)
+                    plan_gate.verify(op, clean_args, binder, digest_in)
+                # 开工卡闸门（条 1/9）：缺卡或缺项按档位报告或拦；默认 warn 只提醒。
+                card_ctx = work_card.begin(op, clean_args, _plan_doc)
+                # 几何断言（K6）：写 op 前后各取一次特征数/实体数，只报告不抛错。
+                geom_ctx = geom_assert.begin(_conn, op, clean_args, _plan_doc)
+                # M4：写 op 在 handler 首次连 SW 时进入 command_batch，写期间暂停图形刷新，结束恢复并回读。
+                sw_com.begin_op_batch(op, doc=_plan_doc, pause_graphics=True)
+                try:
+                    reply = {"ok": True, "data": handler(clean_args)}
+                finally:
+                    sw_com.end_op_batch()
+        else:
+            # M4：多步 COM 读 op（inspect / census / param_list 等）开批量标志；视口/离线 op 已排除。
+            sw_com.begin_op_batch(op, doc=None, pause_graphics=False)
+            try:
+                reply = {"ok": True, "data": handler(clean_args)}
+            finally:
+                sw_com.end_op_batch()
     except sw_com.SwError as exc:
         # SwError 的消息自带 "CODE：说明" 前缀，拆开透传
         text = str(exc)
@@ -745,11 +814,20 @@ def run_op(ops, op, args):
         if code in _RETRYABLE_HINTS:
             reply["retryable"] = True
             reply["retry_hint"] = _RETRYABLE_HINTS[code]
+        elif code in _NON_RETRYABLE_HINTS:
+            reply["blocked"] = True
+            reply["retryable"] = False
+            reply["retry_hint"] = _NON_RETRYABLE_HINTS[code]
     except Exception as exc:  # noqa: BLE001
         log(traceback.format_exc())
         reply = {"ok": False, "code": "PY_ERROR",
                  "message": "%s: %s" % (type(exc).__name__, exc)}
     geom_assert.end(geom_ctx, reply)
+    # 开工卡状态挂进回包（只报告，不改 op 结果）。闸门自己出错不许影响主流程。
+    try:
+        work_card.end(card_ctx, reply)
+    except Exception:  # noqa: BLE001
+        log(traceback.format_exc())
 
     # K5（2026-12-21）：win_frame hide 是「粘住」的。实测 dev_new（SW NewDocument）
     # 会把隐藏的主框架重新显示成最小化 —— op 收尾时若仍在隐藏档就把它按回去。
@@ -770,18 +848,18 @@ def run_op(ops, op, args):
     # 连续新建计数：new 成功 +1；open / save 成功复位（打开原模型改
     # 正是要引导的路径，open 一次不该罚下一次 new）。被拒的 new
     # 不计数——拒绝本身就是拦截在工作。
-    if reply.get("ok"):
+    if reply.get("ok") and not plan_flag:
         if op == "new":
             REPEAT_NEW_SEQ["count"] += 1
         elif op in ("open", "save"):
             REPEAT_NEW_SEQ["count"] = 0
         # 文档守卫：save 成功后刷新盘上指纹，别让自己的存盘触发下次确认。
-        doc_guard.after_op(op, args)
+        doc_guard.after_op(op, clean_args)
         # 归属簿：本桥弄出来的文档才允许后续自动关闭。
         # save 之后路径变了，重新登记一次（键从 untitled: 迁到路径）。
         # 对比派发前后的文档集合认领——只认活动文档会漏掉 drawing 建的工程图。
         if op in _OWN_OPS:
-            _own_claim(args, own_before, op)
+            _own_claim(clean_args, own_before, op)
     return reply
 
 

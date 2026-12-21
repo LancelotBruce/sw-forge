@@ -1,0 +1,523 @@
+# -*- coding: utf-8 -*-
+"""
+D6 文档 / 模型组织（不连接 SolidWorks，不占用实机窗口）。
+
+file_index（只读）：
+  list     实时扫描目录，列出 SolidWorks 文档与常用模型文件
+  search   同 list，按 query 过滤文件名/相对路径（子串，大小写不敏感）
+  refresh  按当前目录状态写入 JSON 索引（默认 $SW_FORGE_WORK/doc-index.json）
+  index    读取已有 JSON 索引，按 query/extensions/limit 过滤
+
+file_rename（文件级重命名）：
+  对磁盘上的单个文件做同目录改名或同卷移动；默认不覆盖已有目标，
+  支持 dryRun 预检、overwrite 覆盖、newName 同目录改名；不改文件内容。
+
+只读工具 file_index 绝不改名/移动任何文件；唯一写盘是 refresh 原子写索引文件。
+默认扫描根 = $SW_FORGE_WORK；默认后缀 = .sldprt/.sldasm/.slddrw/.step/.stp/
+.stl/.igs/.iges/.3mf/.dxf/.dwg 等。extensions 传 ["*"] 可扫全部文件。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import uuid
+
+import paths
+
+OPS = {}
+
+DEFAULT_EXTS = (
+    "sldprt", "sldasm", "slddrw", "slddrt", "drwdot", "prtdot", "asmdot", "sldlfp",
+    "step", "stp", "stl", "igs", "iges", "3mf", "dxf", "dwg",
+)
+_SKIP_DIRS = {".git", ".svn", "node_modules", "__pycache__", ".venv", "venv"}
+_MAX_LIMIT = 5000
+_DEFAULT_LIMIT = 200
+_MAX_VISITED = 50000
+
+
+def op(func):
+    OPS[func.__name__] = func
+    return func
+
+
+def _bad(message):
+    import sw_com
+    raise sw_com.SwError("BAD_REQUEST：" + message)
+
+
+def _expand(raw):
+    return os.path.abspath(os.path.expanduser(os.path.expandvars(str(raw))))
+
+
+def _index_file(args=None):
+    args = args or {}
+    raw = str(args.get("indexFile") or os.environ.get("SW_FORGE_DOC_INDEX", "")).strip()
+    if raw:
+        return _expand(raw)
+    return _expand(os.path.join(paths.work_dir(), "doc-index.json"))
+
+
+def _parse_bool(value, default):
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _parse_limit(value, default, cap=_MAX_LIMIT):
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        n = default
+    return max(1, min(cap, n))
+
+
+def _parse_exts(value):
+    """None = 全部后缀；否则返回小写后缀集合（不含点）。"""
+    if value is None or value == "":
+        return set(DEFAULT_EXTS)
+    if isinstance(value, str):
+        pieces = [p.strip() for p in value.replace(";", ",").split(",")]
+    elif isinstance(value, (list, tuple)):
+        pieces = [str(p).strip() for p in value]
+    else:
+        pieces = [str(value).strip()]
+    cleaned = []
+    for piece in pieces:
+        if not piece:
+            continue
+        low = piece.lower()
+        if low in ("*", "all", "any"):
+            return None
+        cleaned.append(low.lstrip("."))
+    return set(cleaned) if cleaned else set(DEFAULT_EXTS)
+
+
+def _kind_of(ext):
+    if ext == "sldprt" or ext.endswith("prtdot"):
+        return "part"
+    if ext == "sldasm" or ext.endswith("asmdot"):
+        return "assembly"
+    if ext in ("slddrw", "slddrt", "drwdot") or ext.endswith("drwdot"):
+        return "drawing"
+    if ext in ("step", "stp", "igs", "iges"):
+        return "exchange"
+    if ext in ("stl", "3mf"):
+        return "mesh"
+    if ext in ("dxf", "dwg"):
+        return "cad2d"
+    return "other"
+
+
+def _iso_time(ts):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+
+
+def _scan(root, query, exts, limit, recursive=True, include_hidden=False,
+          include_dirs=False):
+    if not os.path.exists(root):
+        _bad("扫描根目录不存在：%s" % root)
+    if not os.path.isdir(root):
+        _bad("扫描根不是目录：%s" % root)
+    query_low = str(query or "").strip().lower()
+    entries = []
+    matched = 0
+    scanned = 0
+    visited_dirs = 0
+    visited_cap = False
+    root_depth = root.rstrip(os.sep).count(os.sep)
+
+    for current, dirnames, filenames in os.walk(root, followlinks=False):
+        depth = current.rstrip(os.sep).count(os.sep) - root_depth
+        if not recursive or depth >= 12:
+            dirnames[:] = []
+        else:
+            kept = []
+            for d in sorted(dirnames):
+                if d in _SKIP_DIRS:
+                    continue
+                if not include_hidden and d.startswith("."):
+                    continue
+                kept.append(d)
+            dirnames[:] = kept
+        visited_dirs += 1
+        if visited_dirs > _MAX_VISITED:
+            visited_cap = True
+            break
+
+        names = list(sorted(filenames))
+        if include_dirs:
+            names = list(sorted(dirnames)) + names
+        for name in names:
+            full = os.path.join(current, name)
+            if include_dirs and os.path.isdir(full):
+                ext = ""
+                kind = "directory"
+            else:
+                if not os.path.isfile(full):
+                    continue
+                if not include_hidden and name.startswith("."):
+                    continue
+                ext = os.path.splitext(name)[1].lower().lstrip(".")
+                if exts is not None and ext not in exts:
+                    continue
+                kind = _kind_of(ext)
+            scanned += 1
+            rel = os.path.relpath(full, root).replace("\\", "/")
+            if query_low and query_low not in name.lower() and query_low not in rel.lower():
+                continue
+            matched += 1
+            if len(entries) >= limit:
+                continue
+            try:
+                st = os.stat(full)
+                size = int(st.st_size)
+                mtime = _iso_time(st.st_mtime)
+            except OSError:
+                size = None
+                mtime = ""
+            entries.append({
+                "path": full,
+                "rel": rel,
+                "name": name,
+                "ext": ext,
+                "kind": kind,
+                "size": size,
+                "mtime": mtime,
+            })
+
+    return {
+        "root": root,
+        "query": str(query or ""),
+        "total": matched,
+        "shown": len(entries),
+        "scanned": scanned,
+        "truncated": bool(matched > len(entries) or visited_cap),
+        "visitedCap": visited_cap,
+        "entries": entries,
+    }
+
+
+def _by_kind(entries):
+    counts = {}
+    for row in entries:
+        key = row.get("kind") or "other"
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def _atomic_json(path, payload):
+    folder = os.path.dirname(path) or "."
+    os.makedirs(folder, exist_ok=True)
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _resolve_root(args):
+    raw = str(args.get("root") or "").strip()
+    if not raw:
+        return _expand(paths.work_dir())
+    return _expand(raw)
+
+
+@op
+def file_index(args):
+    """只读文档/模型组织：列出、检索或索引 SolidWorks 零件/装配/工程图与 STEP/STL/IGES/3MF/DXF/DWG 文件（list/search/refresh/index）。"""
+    args = args or {}
+    action = str(args.get("action") or "list").strip().lower()
+    if action not in ("list", "search", "refresh", "index"):
+        _bad("action 只认 list/search/refresh/index")
+
+    exts = _parse_exts(args.get("extensions"))
+    query = str(args.get("query") or "").strip()
+    recursive = _parse_bool(args.get("recursive"), True)
+    include_hidden = _parse_bool(args.get("includeHidden"), False)
+    include_dirs = _parse_bool(args.get("includeDirs"), False)
+    index_file = _index_file(args)
+    limit_default = 5000 if action == "refresh" else _DEFAULT_LIMIT
+    limit = _parse_limit(args.get("limit"), limit_default)
+
+    if action in ("list", "search"):
+        root = _resolve_root(args)
+        if action == "search" and not query:
+            _bad("search 必须给 query（可按文件名/相对路径子串检索）")
+        res = _scan(root, query, exts, limit, recursive, include_hidden, include_dirs)
+        return {
+            "ok": True,
+            "action": action,
+            "root": root,
+            "query": query,
+            "total": res["total"],
+            "shown": res["shown"],
+            "scanned": res["scanned"],
+            "truncated": res["truncated"],
+            "byKind": _by_kind(res["entries"]),
+            "entries": res["entries"],
+            "indexFile": index_file,
+            "note": "只读扫描；未修改/移动任何文件。",
+        }
+
+    if action == "refresh":
+        root = _resolve_root(args)
+        index_limit = _parse_limit(args.get("limit"), _MAX_LIMIT)
+        res = _scan(root, "", exts, index_limit, recursive, include_hidden, include_dirs)
+        payload = {
+            "version": 1,
+            "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "generatedTs": time.time(),
+            "root": root,
+            "recursive": recursive,
+            "includeHidden": include_hidden,
+            "includeDirs": include_dirs,
+            "extensions": sorted(exts) if exts is not None else ["*"],
+            "count": len(res["entries"]),
+            "totalMatched": res["total"],
+            "truncated": res["truncated"],
+            "byKind": _by_kind(res["entries"]),
+            "entries": res["entries"],
+        }
+        _atomic_json(index_file, payload)
+        shown_entries = res["entries"] if (not query) else [
+            row for row in res["entries"]
+            if query.lower() in row["name"].lower() or query.lower() in row["rel"].lower()
+        ]
+        shown_limit = _parse_limit(args.get("show"), _DEFAULT_LIMIT)
+        shown = shown_entries[:shown_limit]
+        return {
+            "ok": True,
+            "action": "refresh",
+            "root": root,
+            "indexFile": index_file,
+            "generatedAt": payload["generatedAt"],
+            "count": payload["count"],
+            "total": res["total"],
+            "shown": len(shown),
+            "scanned": res["scanned"],
+            "truncated": res["truncated"],
+            "byKind": payload["byKind"],
+            "entries": shown,
+            "note": "索引已原子写入；源文件未改动。",
+        }
+
+    # action == "index"
+    if not os.path.isfile(index_file):
+        return {
+            "ok": True,
+            "action": "index",
+            "indexFile": index_file,
+            "exists": False,
+            "root": _resolve_root(args),
+            "query": query,
+            "total": 0,
+            "shown": 0,
+            "byKind": {},
+            "entries": [],
+            "note": "索引尚不存在，请先调用 action=refresh。",
+        }
+    try:
+        with open(index_file, "r", encoding="utf-8") as fh:
+            payload = json.load(fh)
+    except Exception as exc:  # noqa: BLE001
+        _bad("索引文件读取/解析失败：%s（%s），请重新 refresh" % (index_file, exc))
+    rows = payload.get("entries")
+    if not isinstance(rows, list):
+        _bad("索引文件结构异常：缺少 entries 数组，请重新 refresh")
+    q = query.lower()
+    matched = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if exts is not None and str(row.get("ext") or "").lower() not in exts:
+            continue
+        if q:
+            hay = (str(row.get("name") or "") + " " + str(row.get("rel") or "")).lower()
+            if q not in hay:
+                continue
+        matched.append(row)
+    shown = matched[:limit]
+    return {
+        "ok": True,
+        "action": "index",
+        "indexFile": index_file,
+        "exists": True,
+        "root": payload.get("root") or _resolve_root(args),
+        "generatedAt": payload.get("generatedAt") or "",
+        "query": query,
+        "total": len(matched),
+        "shown": len(shown),
+        "storedCount": payload.get("count"),
+        "truncated": len(matched) > len(shown) or bool(payload.get("truncated")),
+        "byKind": _by_kind(shown),
+        "entries": shown,
+        "note": "只读读取索引；源文件未改动。",
+    }
+
+
+_RENAME_ALLOWED = {
+    "source", "path", "src", "from",
+    "target", "to", "dest", "destination", "newName", "new_name",
+    "overwrite", "dryRun", "dry_run",
+}
+
+
+def _file_error(code, message):
+    import sw_com
+    raise sw_com.SwError(code + "：" + message)
+
+
+def _first_arg(args, keys):
+    for key in keys:
+        value = args.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
+def _stamp(path):
+    st = os.stat(path)
+    mtime_ns = getattr(st, "st_mtime_ns", None)
+    if mtime_ns is None:
+        mtime_ns = int(st.st_mtime * 1e9)
+    return {
+        "path": path,
+        "name": os.path.basename(path),
+        "dir": os.path.dirname(path),
+        "ext": os.path.splitext(path)[1].lower().lstrip("."),
+        "sizeBytes": int(st.st_size),
+        "mtime": _iso_time(st.st_mtime),
+        "mtimeNs": int(mtime_ns),
+    }
+
+
+@op
+def file_rename(args):
+    """D6 文件级重命名/同卷移动（纯离线，不连 SW）：默认不覆盖，支持 newName 同目录改名、dryRun 预检、overwrite 覆盖。"""
+    args = args or {}
+    unknown = sorted(k for k in args if k not in _RENAME_ALLOWED)
+    if unknown:
+        _bad("file_rename 不认识参数 %s（可用：%s）"
+             % ("、".join(unknown), "、".join(sorted(_RENAME_ALLOWED))))
+
+    raw_source = _first_arg(args, ("source", "path", "src", "from"))
+    if not raw_source:
+        _bad("缺少 source（源文件路径；兼容 path/src/from）")
+    raw_target = _first_arg(args, ("target", "to", "dest", "destination"))
+    raw_new = _first_arg(args, ("newName", "new_name"))
+    if raw_target and raw_new:
+        _bad("target 与 newName 只能给一个（newName 表示同目录改名）")
+
+    source = _expand(raw_source)
+    if not os.path.exists(source):
+        _file_error("FILE_NOT_FOUND", "源文件不存在：%s" % source)
+    if os.path.isdir(source):
+        _bad("source 必须是文件，不能是目录：%s" % source)
+    if not os.path.isfile(source):
+        _bad("source 不是普通文件：%s" % source)
+
+    if raw_new:
+        if any(ch in raw_new for ch in ("/", "\\")) or raw_new in (".", ".."):
+            _bad("newName 只能是文件名，不能带路径分隔符；要换目录请用 target")
+        if raw_new in (".", "..") or raw_new.strip() == "":
+            _bad("newName 不能为空或 . / ..")
+        target = _expand(os.path.join(os.path.dirname(source), raw_new))
+    elif raw_target:
+        target = _expand(raw_target)
+    else:
+        _bad("缺少 target 或 newName（target 支持同卷移动/改名；newName 表示同目录改名）")
+
+    parent = os.path.dirname(target)
+    if not parent or not os.path.isdir(parent):
+        _file_error("DIR_NOT_FOUND", "目标目录不存在：%s" % (parent or target))
+    if not os.path.basename(target) or os.path.basename(target).strip() == "":
+        _bad("目标路径缺少文件名：%s" % target)
+    if target.endswith(("/", "\\")):
+        _bad("target 必须是文件路径，不能是目录：%s" % target)
+
+    overwrite = _parse_bool(args.get("overwrite"), False)
+    dry_run = _parse_bool(args.get("dryRun", args.get("dry_run")), False)
+    same_norm = os.path.normcase(os.path.normpath(source)) == os.path.normcase(os.path.normpath(target))
+    if same_norm and source == target:
+        _bad("源路径与目标路径相同：%s" % source)
+    case_only = same_norm and source != target
+
+    if not case_only and os.path.exists(target):
+        if os.path.isdir(target):
+            _file_error("TARGET_IS_DIR", "目标路径是目录，不能当文件覆盖：%s" % target)
+        if not overwrite:
+            _file_error("FILE_EXISTS",
+                        "目标已存在：%s（改名不允许静默覆盖；确认覆盖请传 overwrite:true）" % target)
+
+    before = _stamp(source)
+    planned = {
+        "ok": True,
+        "action": "rename",
+        "source": source,
+        "target": target,
+        "sameDir": os.path.normcase(parent) == os.path.normcase(os.path.dirname(source)),
+        "caseOnly": case_only,
+        "overwrite": overwrite,
+        "dryRun": dry_run,
+        "renamed": False,
+        "before": before,
+    }
+    if dry_run:
+        planned["note"] = "dryRun 预检通过，未改动磁盘。"
+        return planned
+
+    try:
+        if case_only:
+            # Windows 大小写不敏感：直接 rename 可能撞到自身；经同目录临时名两步改，失败回滚。
+            tmp = os.path.join(parent, ".file-rename-%s.tmp" % uuid.uuid4().hex[:12])
+            if os.path.exists(tmp):
+                _file_error("RENAME_FAILED", "临时文件名冲突：%s" % tmp)
+            os.rename(source, tmp)
+            try:
+                os.rename(tmp, target)
+            except Exception:
+                try:
+                    os.rename(tmp, source)
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
+        elif overwrite and os.path.exists(target):
+            os.replace(source, target)
+        else:
+            os.rename(source, target)
+    except OSError as exc:
+        winerr = getattr(exc, "winerror", None)
+        if winerr in (32, 33) or getattr(exc, "errno", None) in (13, 16):
+            _file_error("FILE_LOCKED",
+                        "文件被占用或没有权限：%s（SolidWorks 可能仍打开该件，关闭后再试）"
+                        % (source if os.path.exists(source) else target))
+        if getattr(exc, "errno", None) == 18:
+            _file_error("CROSS_DEVICE", "不支持跨磁盘卷重命名（请在同一卷内改名/移动）：%s → %s"
+                        % (source, target))
+        _file_error("RENAME_FAILED", "重命名失败：%s → %s（%s: %s）"
+                    % (source, target, type(exc).__name__, exc))
+
+    if not os.path.exists(target):
+        _file_error("RENAME_FAILED", "重命名返回后目标仍不存在：%s" % target)
+    after = _stamp(target)
+    source_still = False if case_only else os.path.exists(source)
+    planned.update({
+        "renamed": True,
+        "after": after,
+        "sourceStillExists": source_still,
+        "contentUnchanged": before["sizeBytes"] == after["sizeBytes"],
+        "note": "已重命名磁盘文件；若 SolidWorks 中仍打开旧件，请关闭后重新打开新路径。索引如已缓存，请记得 refresh。",
+    })
+    return planned

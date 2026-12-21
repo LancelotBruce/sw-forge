@@ -87,6 +87,21 @@ $doc = $made.data.path
 $title = $made.data.title
 Write-Host "测试件：$title" -ForegroundColor Cyan
 
+# 开工卡闸门（SW_FORGE_CARD_GATE=on）：测试件也要先落卡，否则 build 回 NO_WORK_CARD。
+# 卡放在工作根 cards\ 下，文件名用文档标题；收尾删测试件时一并删卡。
+$cardsDir = Join-Path (Split-Path (Split-Path $doc -Parent) -Parent) 'cards'
+New-Item -ItemType Directory -Force -Path $cardsDir | Out-Null
+$cardPath = Join-Path $cardsDir ($title + '.json')
+@{
+  version     = 1
+  part        = [IO.Path]::GetFileNameWithoutExtension($title)
+  solidCount  = 1
+  features    = @('凸台-拉伸1', '切除-拉伸1', '阵列(线性)1', '圆角1', '镜向1')
+  volumeMm3   = 243781.77
+  volumeTolPct = 2
+  note        = 'golden 六链回归测试件（脚本自动生成，收尾删除）'
+} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $cardPath -Encoding utf8
+
 # ---------------------------------------------------------------- 配方
 # 竖边：板的四个角 (x=0/80, z=-/+80)。射线必须从板外朝内打，否则沿 +z 会穿过
 # 整个零件命中对侧同一条边（实测只圆到 2 条边、体积只减一半）。
@@ -162,6 +177,7 @@ if (-not $failed) {
 # ---------------------------------------------------------------- 收尾
 if (-not $Keep) {
   $null = Invoke-Op 'dev_close' @{ doc = $doc; delete = $true }
+  Remove-Item -LiteralPath $cardPath -ErrorAction SilentlyContinue
   Write-Host "测试件已删除：$title"
 } else {
   Write-Host "测试件保留：$doc"

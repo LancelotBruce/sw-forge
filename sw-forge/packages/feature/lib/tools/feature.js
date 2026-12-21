@@ -414,7 +414,21 @@ export function makeFeatureTools({ call }) {
     description:
       '统一编辑已有特征（按特征类型分派编辑策略）：圆角 radius、倒角 width、' +
       '拉伸/切除 depth、抽壳 thickness（单位 mm，也接受 radius_mm / width_mm / ' +
-      'depth_mm / thickness_mm 别名）、旋转 angle / angle_deg（单位度，范围 (0, 360]）。' +
+      'depth_mm / thickness_mm 别名）、旋转 angle / angle_deg（单位度，范围 (0, 360]）、' +
+      '拔模 angle / angle_deg（单位度，范围 (0, 90)，仅改拔模角，方向/中性面需重建）、' +
+      '圆顶 height / height_mm（单位 mm，仅改圆顶高度，反向/椭圆/目标面需重建）、' +
+      '螺旋线 height / height_mm（高度 mm）、pitch / pitch_mm（螺距 mm）、' +
+      'revolutions / revolution / rev（圈数 >0，可小数；涡状线不含高度，仅 pitch/revolutions；' +
+      '仅 scope=current，单改派生量会按规则切换定义方式）、' +
+      '异型孔向导 HoleWzd size（规格字符串如 M6 / M8 / 3/8，走 ChangeStandard，未显式指定的标准派生尺寸会按新规格默认值重算）、' +
+      'diameter / diameter_mm（主孔径/底孔 mm）、depth / depth_mm（盲孔深度 mm）、' +
+      'thread_depth / thread_depth_mm（螺纹深度 mm）、' +
+      'counterbore_diameter / counterbore_diameter_mm 与 counterbore_depth / counterbore_depth_mm（柱形沉孔，mm）、' +
+      'countersink_diameter / countersink_diameter_mm（锥形沉孔直径 mm）与 countersink_angle / countersink_angle_deg（锥形沉孔总角度，度，(0,180)）；' +
+      '仅 scope=current；通孔不支持 depth，非螺纹不支持 thread_depth，非对应沉孔不支持沉头字段；' +
+      '线性阵列 count / instances (整数 >= 2) 与 spacing_mm / spacing (mm)、' +
+      '圆周阵列 count / instances (整数 >= 2) 与 total_angle_deg / angle_deg / angle (度，范围 (0, 360])；' +
+      '阵列的方向/轴/翻转/等分/几何图案需重建，不支持直接改。' +
       '至少给一个字段；dry_run=true 只预演不写入；不支持的特征类型会明确报错并列出已接入类型。',
     parameters: {
       type: 'object',
@@ -424,13 +438,41 @@ export function makeFeatureTools({ call }) {
         radius_mm: { type: 'number', description: 'radius 的别名，毫米' },
         width: { type: 'number', description: '倒角宽度，毫米（倒角特征）' },
         width_mm: { type: 'number', description: 'width 的别名，毫米' },
-        depth: { type: 'number', description: '拉伸/切除深度，毫米（拉伸/切除特征）' },
+        depth: { type: 'number', description: '拉伸/切除深度，毫米（拉伸/切除特征）；异型孔盲孔深度，毫米' },
         depth_mm: { type: 'number', description: 'depth 的别名，毫米' },
+        size: { type: 'string', description: '异型孔向导规格/螺纹规格，如 "M6" / "M8" / "3/8"（HoleWzd 特征）' },
+        diameter: { type: 'number', description: '异型孔向导主孔径/底孔径，毫米（HoleWzd 特征）' },
+        diameter_mm: { type: 'number', description: 'diameter 的别名，毫米' },
+        thread_depth: { type: 'number', description: '异型孔向导螺纹深度，毫米（仅螺纹孔 HoleWzd）' },
+        thread_depth_mm: { type: 'number', description: 'thread_depth 的别名，毫米' },
+        counterbore_diameter: { type: 'number', description: '柱形沉孔直径，毫米（仅柱沉孔 HoleWzd）' },
+        counterbore_diameter_mm: { type: 'number', description: 'counterbore_diameter 的别名，毫米' },
+        counterbore_depth: { type: 'number', description: '柱形沉孔深度，毫米（仅柱沉孔 HoleWzd）' },
+        counterbore_depth_mm: { type: 'number', description: 'counterbore_depth 的别名，毫米' },
+        countersink_diameter: { type: 'number', description: '锥形沉孔直径，毫米（仅锥沉孔 HoleWzd）' },
+        countersink_diameter_mm: { type: 'number', description: 'countersink_diameter 的别名，毫米' },
+        countersink_angle: { type: 'number', description: '锥形沉孔总角度，度，(0,180)（仅锥沉孔 HoleWzd）' },
+        countersink_angle_deg: { type: 'number', description: 'countersink_angle 的别名，度' },
         thickness: { type: 'number', description: '抽壳厚度，毫米（抽壳特征）' },
         thickness_mm: { type: 'number', description: 'thickness 的别名，毫米' },
-        angle: { type: 'number', description: '旋转角度，度（旋转特征，范围 (0, 360]）' },
+        angle: {
+          type: 'number',
+          description: '旋转/拔模/圆周阵列角度，度（旋转 (0,360]；拔模 (0,90)；圆周阵列 (0,360]）',
+        },
         angle_deg: { type: 'number', description: 'angle 的别名，度' },
-        scope: { type: 'string', description: '写哪个配置：current（默认）/all/配置名' },
+        total_angle_deg: { type: 'number', description: '圆周阵列总角度/角度，度，(0,360]' },
+        count: { type: 'number', description: '线性/圆周阵列份数，整数且 >= 2' },
+        instances: { type: 'number', description: 'count 的别名，整数且 >= 2' },
+        spacing_mm: { type: 'number', description: '线性阵列间距，毫米' },
+        spacing: { type: 'number', description: 'spacing_mm 的别名，毫米' },
+        height: { type: 'number', description: '圆顶高度 / 螺旋线高度，毫米（圆顶、螺旋线特征）' },
+        height_mm: { type: 'number', description: 'height 的别名，毫米' },
+        pitch: { type: 'number', description: '螺旋线/涡状线螺距，毫米' },
+        pitch_mm: { type: 'number', description: 'pitch 的别名，毫米' },
+        revolutions: { type: 'number', description: '螺旋线/涡状线圈数，>0（可小数）' },
+        revolution: { type: 'number', description: 'revolutions 的别名，圈' },
+        rev: { type: 'number', description: 'revolutions 的别名，圈' },
+        scope: { type: 'string', description: '写哪个配置：current（默认）/all/配置名；螺旋线与异型孔向导仅支持 current' },
         dry_run: { type: 'boolean', description: 'true 只预演目标尺寸，不写入' },
         ...docProp,
       },
@@ -573,7 +615,8 @@ export function makeFeatureTools({ call }) {
       'end=through 单侧贯通 / through_both 两侧贯通（仅沉孔/普孔）/ blind 盲孔（需 depth_mm；tap/pipetap 另需 thread_depth_mm，且盲孔 depth_mm 必须大于 thread_depth_mm）。' +
       'tap/pipetap 走真 HoleWzd 特征（size 如 M6 或 Rc3/8，后者自动归一为 3/8），默认 fallback=false，校验不过直接报错、不会用普通切除顶替；也不支持 force_geometry。' +
       'counterbore/countersink/hole 带解析自校验与失败回落（普通孔/柱锥沉盲孔/两侧贯通本机已知走几何等效）。' +
-      '回包带 feature / sketch（HoleWzd 特征与顶层孔位草图，可用 feat_rename 改成中文名）及 threadProps。单位 mm。',
+      '回包带 feature / sketch（HoleWzd 特征与顶层孔位草图，可用 feat_rename 改成中文名）及 threadProps。' +
+      'HoleWzd 建成后可用 sw_feat_edit_feature 改 size / diameter / depth / thread_depth / 沉头字段（仅 scope=current）。单位 mm。',
     parameters: {
       type: 'object',
       properties: {

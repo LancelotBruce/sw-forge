@@ -1045,6 +1045,29 @@ def _face_geometry(face):
             }
     except Exception:  # noqa: BLE001
         pass
+    try:
+        if surf.IsSphere:
+            p = surf.SphereParams
+            return {
+                "kind": "sphere",
+                "centerMm": [round(float(v) * MM, 4) for v in p[0:3]],
+                "radiusMm": round(float(p[3]) * MM, 4),
+            }
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if surf.IsTorus:
+            p = surf.TorusParams
+            return {
+                "kind": "torus",
+                "centerMm": [round(float(v) * MM, 4) for v in p[0:3]],
+                "axis": [round(float(v), 6) for v in p[3:6]],
+                "majorMm": round(float(p[6]) * MM, 4),
+                "minorMm": round(float(p[7]) * MM, 4),
+                "radiusMm": round(float(p[7]) * MM, 4),
+            }
+    except Exception:  # noqa: BLE001
+        pass
     return info
 
 
@@ -1087,20 +1110,44 @@ def _match_faces(comp, spec):
     """按几何谓词在组件里挑一个面。
 
     spec 可用键（都可省）：
-      kind         cylinder / plane
-      radiusMm     圆柱半径，容差 0.05
-      axis         圆柱轴向 [x,y,z]（允许反向）
-      normal       平面法向 [x,y,z]（允许反向）
+      kind         cylinder / plane / sphere / torus
+      radiusMm     圆柱或球半径；环面按 minor 半径匹配，容差 0.05
+      majorMm      环面 major 半径，容差 0.05
+      minorMm      环面 minor 半径，容差 0.05
+      axis         圆柱/环面轴向 [x,y,z]
+      normal       平面法向 [x,y,z]
+      pointMm      平面上的点 [x,y,z]（容差 0.1 mm，用于区分同法向的不同端面）
+      centerMm     球/环面中心 [x,y,z]（容差 0.1 mm）
+      allowAnti    false 时轴/法向只接受同向（默认 true，允许反向）
       horizontal   true 只认 |nz|≈1 的平面（找端面用，别拿侧面凑数）
       pick         first / min_z / max_z / min_radius / max_radius
     """
     spec = spec or {}
     kind = str(spec.get("kind") or "").strip().lower()
     radius = spec.get("radiusMm", spec.get("radius_mm"))
+    major = spec.get("majorMm", spec.get("major_mm"))
+    minor = spec.get("minorMm", spec.get("minor_mm"))
     horizontal = bool(spec.get("horizontal", False))
     axis = spec.get("axis")
     normal = spec.get("normal")
+    point = spec.get("pointMm", spec.get("point_mm"))
+    center = spec.get("centerMm", spec.get("center_mm"))
+    allow_anti = spec.get("allowAnti", spec.get("allow_anti", True))
     pick = str(spec.get("pick") or "first").strip().lower()
+
+    def _dir(got, want, anti_ok):
+        if anti_ok:
+            return _direction_match(got, want)
+        g = [float(x) for x in (got or [0.0, 0.0, 0.0])]
+        w = [float(x) for x in want]
+        nw = math.sqrt(sum(v * v for v in w)) or 1.0
+        w = [v / nw for v in w]
+        return all(abs(a - b) < 0.02 for a, b in zip(g, w))
+
+    def _near(got, want, tol=0.1):
+        if not got or len(got) < 3:
+            return False
+        return all(abs(float(a) - float(b)) <= tol for a, b in zip(got[:3], want[:3]))
 
     rows = []
     for face in _component_faces(comp):
@@ -1108,15 +1155,28 @@ def _match_faces(comp, spec):
         if kind and geo.get("kind") != kind:
             continue
         if radius is not None:
-            if geo.get("kind") != "cylinder":
+            if geo.get("kind") not in ("cylinder", "sphere", "torus"):
                 continue
-            if abs(float(geo["radiusMm"]) - float(radius)) > 0.05:
+            got_r = geo.get("radiusMm")
+            if got_r is None:
+                got_r = geo.get("minorMm")
+            if got_r is None or abs(float(got_r) - float(radius)) > 0.05:
+                continue
+        if major is not None:
+            if geo.get("kind") != "torus" or abs(float(geo.get("majorMm") or 0) - float(major)) > 0.05:
+                continue
+        if minor is not None:
+            if geo.get("kind") != "torus" or abs(float(geo.get("minorMm") or 0) - float(minor)) > 0.05:
                 continue
         if horizontal and geo.get("kind") == "plane" and abs(geo["normal"][2]) < 0.99:
             continue
-        if axis and not _direction_match(geo.get("axis") or [], axis):
+        if axis and not _dir(geo.get("axis") or [], axis, bool(allow_anti)):
             continue
-        if normal and not _direction_match(geo.get("normal") or [], normal):
+        if normal and not _dir(geo.get("normal") or [], normal, bool(allow_anti)):
+            continue
+        if point is not None and not _near(geo.get("pointMm"), point, 0.1):
+            continue
+        if center is not None and not _near(geo.get("centerMm"), center, 0.1):
             continue
         rows.append((face, geo))
 
@@ -1239,8 +1299,15 @@ def _mate(doc, args):
             ok = _select_face(face, index > 0)
             if geo.get("kind") == "cylinder":
                 refs.append("%s 圆柱面 r=%.2f" % (_comp_name(comp), geo["radiusMm"]))
-            else:
+            elif geo.get("kind") == "plane":
                 refs.append("%s 平面 z=%.2f" % (_comp_name(comp), geo["pointMm"][2]))
+            elif geo.get("kind") == "sphere":
+                refs.append("%s 球面 r=%.2f" % (_comp_name(comp), geo["radiusMm"]))
+            elif geo.get("kind") == "torus":
+                refs.append("%s 环面 major=%.2f minor=%.2f" % (
+                    _comp_name(comp), geo.get("majorMm", 0), geo.get("minorMm", 0)))
+            else:
+                refs.append("%s %s面" % (_comp_name(comp), geo.get("kind") or "未知"))
             if not ok:
                 raise sw_com.SwError(
                     "SELECT_FAILED：选不中组件 %s 的面（%s）。常见原因：这一批面"
@@ -1273,7 +1340,7 @@ def _mate(doc, args):
                                         angle_deg, angle_given)
 
     strike = (MATE_TYPES[mtype], align, False,
-              distance_mm * MM, distance_mm * MM, distance_mm * MM,
+              distance_mm / MM, distance_mm / MM, distance_mm / MM,
               0.0, 0.0,
               math.radians(angle_deg), math.radians(angle_deg), math.radians(angle_deg),
               False, False, 0)

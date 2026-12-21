@@ -129,6 +129,8 @@ def status(args):
     }
     if st.document:
         data["document"] = st.document
+    if st.extra:
+        data["instance"] = st.extra
     if st.error:
         data["notes"] = st.error
 

@@ -3,6 +3,44 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-21（M4：`ISldWorks.CommandInProgress` 批量标志 + 写时暂停图形刷新）
+
+`packages/core/py/sw_com.py` 新增线程本地 `command_batch(sw, doc=None, pause_graphics=False, op="")`、`recover_stale_batch(sw)`、`begin_op_batch` / `end_op_batch`、`com_batch_enabled` / `com_pause_graphics_enabled`、`batch_applicable`；`connect()` 统一收口到 `_finish_connect`（首次取到 SW 实例后先清陈旧标记，再进入 handler 预登记批量）。批内把 `ISldWorks.CommandInProgress` 置 True（若外部已为 True 则不抢、不覆盖）；写 op 同时把目标文档 `ActiveView.EnableGraphicsUpdate` 置 False，结束时恢复调 `GraphicsRedraw2()` 重绘；若进入前视图已由外部暂停则不接管不恢复。正常/异常退出均恢复并回读，恢复失败抛 `SW_COM_RESTORE_FAILED`、进入失败抛 `SW_COM_BATCH_FAILED`（`forge_server._NON_RETRYABLE_HINTS` 已加提示）。桥超时硬杀子进程来不及走 finally：进入批量前原子写 `$SW_FORGE_WORK\logs\com-batch-active.json`（`SW_FORGE_COM_BATCH_FILE` 可覆盖，含 version/childPid/swPid/op/started），正常退出删除；恢复失败保留；下一个子进程 `connect()` 时若 marker 写入进程 pid 已死则回读并把遗留 `CommandInProgress=True` 复位后删 marker，写入进程仍活着则跳过。默认开启，`SW_FORGE_COM_BATCH=0` 关闭批量、`SW_FORGE_COM_PAUSE_GRAPHICS=0` 关闭写时暂停；离线/文件生命周期/视口/运动/工程图等 op 排除（`new/open/close/dev_new/dev_close/save/export/mesh_import/view/capture/section/ref_geometry/motion/win_frame/drawing*/dwg_*` 与 `_COM_BATCH_SKIP` 清单），其余 `status`/`inspect`/`census`/`param_*`/`build`/`feat_*` 等走批量。`forge_server.run_op` 写分支 `begin_op_batch(op, doc=_plan_doc, pause_graphics=True)`、读分支 `begin_op_batch(op, doc=None, pause_graphics=False)`，`try/finally: end_op_batch()`。不新增工具/op，契约计数不变（96 / 108 / 3 / 12）。验收（SW2024 SP0.1 + Python 3.12）：离线 FakeSW 单测覆盖开关/回读、异常恢复、外部占用不抢、恢复失败抛 `SW_COM_RESTORE_FAILED` 并留 marker、后续 `recover_stale_batch` 清掉、嵌套共享；重载后 golden 六链 PASS；真实 A/B（临时件 80×60×5 底板 + 3 个 φ16 凸台，单实体体积 27015.9289/35811.6812 mm³，6 轮交替）：`param_set`（改 4 个拉伸深度）中位 2443.07→1812.32 ms（1.35×），`inspect{features:true}` 4652.83→521.75 ms（8.92×），每次 op 后 `CommandInProgress=False` 且无 marker；真实图形刷新探针 `EnableGraphicsUpdate` `True→False→True`；异常 `feat_edit` 不存在特征回 `NOT_FOUND` 后标志/标记已清；5 s 预算强杀 24 组草图+拉伸 `build` 后 `CommandInProgress=True`+marker 残留，下一次 `status` 新子进程 pid 49792 连接时自动恢复为 False 并删 marker。临时测试件/卡片/脚本已清，`doc-bindings.json` 为空，SW 最终 `CommandInProgress=False`、无 marker。
+
+## [未发布] 2026-12-21（M3：目标身份绑定 PID / configuration / update_stamp）
+
+新增写操作目标身份层（`packages/core/py/doc_guard.py`）：在 K1 的 path+size/mtime 指纹与 `own_user_doc` 之外，首次写某文档时把当前 COM 实例 PID（`ISldWorks.GetProcessID`，新增 `sw_com.sw_process_id`）、活动配置名（`doc_config`）、更新戳（`IModelDoc2.GetUpdateStamp`，新增 `sw_com.doc_update_stamp`）绑定到 `$SW_FORGE_WORK\doc-bindings.json`（`SW_FORGE_DOC_BINDINGS` 可改；未命名件按标题存进程内存）；之后每次写前核对，任一字段变化抛 `SW_INSTANCE_MISMATCH`（`blocked:true` / `retryable:false`），不自动改连前台或其他实例。确认写当前目标可在写 op 加控制字段 `rebind_doc:true`（由 `doc_guard.split_args` 在 handler 前剥离，仅写 op 合法，不进 handler/plan_digest）；写成功后 `after_op` 刷新绑定与盘上指纹，`dev_close` 关闭/删除测试件时调用 `doc_guard.forget(path)` 清绑定。`sw_com.get_status()` / `status` 回包新增 `document.processId` / `document.configuration` / `document.updateStamp`（无文档时 `instance.processId`）；`plan_gate.doc_binder` 纳入 `identity`，预检回包新增 `docIdentity`，预检后模型被更新提交旧摘要报 `PLAN_DIGEST_MISMATCH`；新增非重试提示 `SW_INSTANCE_MISMATCH` / `SW_DOCUMENT_STATE_UNAVAILABLE`。不新增工具/op，契约不变（96 工具 / 108 op / 3 MCP / 12 只有 op）。实机验收（SW2024 SP0.1，临时件 `测试_M3身份绑定_01`）：`status` 显示 processId=39504 / configuration=默认 / updateStamp=140；首次 build 成功绑定 updateStamp=142，后续写不再误拦；外部 `ShowConfiguration2("默认")` 切配置后写 op 被 `SW_INSTANCE_MISMATCH` 拦截（configuration 绑定=Cfg2 当前=默认），`rebind_doc:true` 重绑成功；外部直接改尺寸令 update_stamp 142→144 后写 op 被 `SW_INSTANCE_MISMATCH` 拦截（update_stamp 绑定=142 当前=144）；账本模拟 PID 漂移 99999→39504 经 `/reload` 后同样拦截并可重绑；`plan:true` 预检带 identity，模型写后 update_stamp 146→148 提交旧 digest 报 `PLAN_DIGEST_MISMATCH`；测试件/卡片已删，golden 六链 PASS、`contract.py --check` OK、语法 114/114。
+
+## [未发布] 2026-12-21（M2：写 op 计划预检 + `plan_digest` 两步提交最小版）
+
+新增 `packages/core/py/plan_gate.py`，由 `forge_server.run_op` 的写操作派发点统一接入（仅 `doc_guard.is_write(op)`）：显式 `plan:true` 只跑文档守卫 + `work_card.begin` 预检 + 静态参数校验（`build` 校验 steps 非空/≤60/步 op/草图非空与草图名），不调用 handler、不保存、不触发几何断言与成功后的 `doc_guard.after_op` / 归属簿记账；返回 `{plan:true, plan_digest, doc, docFingerprint, docIdentity, checks, summary}`。`plan_digest` 为 sha256（op + 规范化 args + 目标文档 ref/title/path/盘上 size+mtime_ns + M3 身份 `{processId, configuration, updateStamp}`），提交时同一 op/同 args（去掉 plan）加 `plan_digest`，参数、步骤顺序或目标变化即 `PLAN_DIGEST_MISMATCH` 且不执行；`plan` 与 `plan_digest` 同给、读 op 带控制字段均 `BAD_REQUEST`；不带控制字段的旧调用完全走原路径。`recorder.py` 计划预检/计划闸门拒绝不展开 `build` 的 step 行，并在 op 摘要中记 `plan/planDigest` 前缀。`forge_mcp.py` 的 `sw_build` schema/映射与 `packages/core/lib/tools/build.js` 的 `sw_forge_build` 增加 `plan`/`plan_digest` 并渲染预检结果；其余写 op 通过 `/op` / `sw_op` 通用可用。不新增工具/op，契约计数不变（96 工具 / 108 op / 3 MCP / 12 只有 op）。实机验收（SW2024 SP0.1，临时件 `测试_测试_M2计划预检_01_01`）：预检前后 solids=0 / modelingFeatureCount=4 / sketches=0 / 文件 size=41290 / mtime 完全不变；原样提交成功 solids 0→1、modelingFeatureCount 4→5、sketch 0→1、文件 size/mtime 不变；depth=20 预检后改 depth=21 提交被拒 `PLAN_DIGEST_MISMATCH` 且体积仍 785.398 mm³，同 digest 按 depth=20 提交成功体积 1570.796 mm³；缺开工卡时预检提前 `NO_WORK_CARD`；`feat_edit` 经统一闸门 `plan:true` 预检返回 digest 且体积不变；测试件与卡片已删；重载后 golden 六链 PASS、`contract.py --check` OK、语法 114/114。
+
+## [未发布] 2026-12-21（F9：`sw_feat` MCP 描述同步异型孔向导编辑）
+
+`packages/core/py/forge_mcp.py` 的 `sw_feat` 描述补 `edit` 对异型孔向导（`HoleWzd`：`size`/`diameter`/`depth`/`thread_depth`/`counterbore_*`/`countersink_*`，走 `IWizardHoleFeatureData2`+`ModifyDefinition`，仅 scope=current，规格变更可能重命名返回 `featureAfter`，`thread_depth` 可能被 SW 限幅并回读失败回滚）的字段与限制；不新增工具/op，契约计数仍 96 工具 / 108 op / 3 MCP / 12 只有 op。实现与实机验收见 `packages/feature/CHANGELOG.md` 顶部 F9 条目。
+
+## [未发布] 2026-12-21（F8：`sw_feat` MCP 描述同步螺旋线编辑）
+
+`packages/core/py/forge_mcp.py` 的 `sw_feat` 描述补 `edit` 对螺旋线/涡状线（`Helix`：`height`/`height_mm`、`pitch`/`pitch_mm`、`revolutions`/`revolution`/`rev`/`turns`，走 `HelixFeatureData`+`ModifyDefinition`，涡状线无高度，仅 `scope=current`）的字段与限制；不新增工具/op，契约计数仍 96 工具 / 108 op / 3 MCP / 12 只有 op。实现与实机验收见 `packages/feature/CHANGELOG.md` 顶部 F8 条目。
+
+## [未发布] 2026-12-21（D5 撤销/重做 + D6 文件级重命名）
+
+- **D5 撤销/重做**：新增 `packages/core/py/ops_history.py`（op `undo`/`redo`）与 `packages/core/lib/tools/history.js`（`sw_forge_undo`/`sw_forge_redo`），接入 `doc_guard._WRITE_EXACT`（必带 `doc`，在线程外写 op 同样经过开工卡/几何快照记录，但不强制新建特征）。`steps` 只收 1–50 整数；调 `IModelDoc2.EditUndo2(Int32)` / `EditRedo2(Int32)`，回执行前后快照（特征数/实体数/体积/面积/重心/包围盒/末端特征）、`changed`/`changedFields`/`delta` 与 `geom`。SW2024 SP0.1 实测：空栈或超栈深不抛异常、返回 None，故 `changed=false` 时附 `NO_CHANGE` warning，不假装成功；实机 40×30×10 凸台 + Ø10 深 4 切除（22 特征 11685.84 mm³）undo 1 → 21 特征 12000 mm³，undo 2 → 19 特征 0 实体，空栈再 undo changed=false，redo 对称恢复；缺 doc 报 `DOC_REQUIRED`，steps 0/51/非整数报 `BAD_REQUEST`。
+- **D6 文件级重命名**：`packages/core/py/ops_files.py` 新增离线 op `file_rename`，`packages/core/lib/tools/files.js` 新增 `sw_forge_file_rename`；`source`+`target` 或 `source`+`newName`，默认拒绝覆盖已有目标（`overwrite:true` 才覆盖），`dryRun` 只预检，拒绝目录源、目标目录不存在、未知参数；错误码 `FILE_NOT_FOUND`/`FILE_EXISTS`/`DIR_NOT_FOUND`/`FILE_LOCKED`/`CROSS_DEVICE`/`RENAME_FAILED`。实机：SW 打开测试件时改名被拒 `FILE_LOCKED`，关闭后改名成功（66523 B、mtime 不变、旧路径消失、`file_index search` 立即可见、重新打开体积 4800 mm³ 与特征树一致）；另验证覆盖、大小写改名、防覆盖与 dryRun。
+- 契约同步：工具 96（core 43）/ op 108 / MCP 3 / 只有 op 12；`contract.py --check`、`node scripts/check-syntax.mjs`、golden 六链通过；临时测试件与开工卡已清理。
+
+## [未发布] 2026-12-21（F6：`sw_feat` MCP 描述同步圆顶编辑）
+
+`packages/core/py/forge_mcp.py` 的 `sw_feat` 描述补 `edit` 对圆顶（`Dome`：`height`/`height_mm`，mm，写 D1）的字段及“仅改圆顶高度，反向/椭圆/目标面需重建”限制；不新增工具/op，契约计数仍 93 工具 / 105 op / 3 MCP / 12 只有 op。实现与实机验收见 `packages/feature/CHANGELOG.md` 顶部 F6 条目。
+
+## [未发布] 2026-12-21（F2：`sw_feat` MCP 描述同步阵列编辑）
+
+`packages/core/py/forge_mcp.py` 的 `sw_feat` 描述补 `edit` 对线性阵列（`LPattern`：`count`/`instances`、`spacing_mm`/`spacing`）与圆周阵列（`CirPattern`：`count`/`instances`、`total_angle_deg`/`angle_deg`/`angle`）的字段及“方向/轴/翻转/等分/几何图案需重建”限制；不新增工具/op，契约计数仍 93 工具 / 105 op / 3 MCP / 12 只有 op。实现与实机验收见 `packages/feature/CHANGELOG.md` 顶部 F2 条目。
+
+## [未发布] 2026-12-21（F1：`sw_feat` MCP 描述同步拔模编辑）
+
+`packages/core/py/forge_mcp.py` 的 `sw_feat` 描述补 `edit` 对 `Draft` 的 `angle/angle_deg`（度，范围 (0,90)，仅改拔模角，方向/中性面需重建）；不新增工具/op，契约计数仍 93 工具 / 105 op / 3 MCP / 12 只有 op。实现与实机验收见 `packages/feature/CHANGELOG.md` 顶部 F1 条目。
+
 ## [未发布] 2026-12-21（D4：实体布尔运算 op `combine`）
 
 新增 core `packages/core/py/ops_combine.py`（`OPS={"combine": combine}`，只有 op、未注册 JS 工具，走 `sw_op`/HTTP `/op`，必带 `doc`，仅零件），并接入写守卫 `doc_guard` 与几何断言 `geom_assert`（`work_card` 的 `combine` 登记已写入工作区并行文件，随该队列提交）。契约同步：op 与只有 op 各 +1（工具数与 MCP 入口数不变，以 `contract.py --sync` 为准）。
@@ -16,7 +54,6 @@
   - 空结果：不相交 subtract 四件 32000+8000=40000 → `COMBINE_EMPTY` 且回滚成功（`inspect` 仍 2 实体 / 40000 mm³、`modelingFeatureCount` 还原）；不相交 common → `COMBINE_FAILED` 且文档保持 2 实体 / 40000 mm³ / `modelingFeatureCount=6`。
 - 重载后 `golden-regression.ps1 -ResetGate` 六步全 PASS，`contract.py --check` OK；测试件与开工卡已关闭删除。
 
-
 ## [未发布] 2026-12-21（D1：装配位姿 `assembly` 扩 `move` / `rotate` / `explode` / `replace` / `remove`）
 
 不新增工具/op，`sw_forge_assembly` 扩 5 个 action（`packages/core/py/ops_assembly.py` + `lib/tools/assembly.js`），契约只同步 `assembly` 描述。`move`/`rotate` 默认只动浮动件，固定件要求先 `float`；`explode` 默认 `AutoExplode` 新建并显示，已有视图默认复用；`replace` 校验位姿保持；`remove` 支持单个与批量。
@@ -29,6 +66,43 @@
   - `remove`：单个 `4→3`；批量两个 `3→1`；不存在的组件回 `BAD_REQUEST`。
 - **实机修 bug**：`IComponent2.Select4(Append, SelectData, ShowPopup)` 的 `SelectData` 必须传空 DISPATCH；`_select_one` 原先传 `None` 导致 `replace`/`remove`（及 `fix`/`float`）选不中组件，改用 `sw_com.empty_dispatch()` 后通过。
 - 测试装配/零件与临时开工卡已关闭删除清理。
+
+## [未发布] 2026-12-21（离线队列：M5 收口 / M1 工具发现网关 / D6 只读文件索引 / M6 版本门禁 / G5 交付审计）
+
+本轮全部离线完成，**未启动或连接 SolidWorks**。契约同步：工具 **93**（core 40）/ op **104** / MCP 发现入口 **3**（`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）/ 只有 op **11**（不变）；`contract.py --check` OK、`check-syntax.mjs` 110/110 通过。
+
+- **M5 收口**：`lookup_api` / `sw_forge_lookup_api`（D7 离线 API 查证）此前已落地，本轮只把优化清单状态收口；D7 的 `selftest` 仍需实机窗口。
+- **M1 工具发现网关（`forge_mcp.py`）**：默认 `tools/list` 只暴露 `sw_search_tools` / `sw_describe_tool` / `sw_call_tool`；检索覆盖 8 个旧 MCP 工具 + 全部 104 个 op（中英文关键词、`kind=all/tool/op`、`limit` 1–30）；`sw_describe_tool` 回参数 schema / op 说明；`sw_call_tool` 可路由旧工具（经 `_map_tool`）与任意 op（经 `fs.run_op`），也支持直接 `tools/call` 直呼旧工具名/op 名；未知名字回结构化 `UNKNOWN_TOOL` + 候选建议；网关递归调用被拒。旧 8 工具保留 `LEGACY_TOOLS`，`SW_FORGE_MCP_DISCOVERY=full` 回退原列表。
+- **D6 只读文档/模型索引**：新增 `ops_files.py`（op `file_index`）与 `lib/tools/files.js`（`sw_forge_file_index`）。`action=list/search/refresh/index`：默认扫 `$SW_FORGE_WORK` 与常用 CAD 后缀，支持 `root`/`query`/`extensions`（`["*"]` 全扫）/`limit`/`recursive`/`includeHidden`/`includeDirs`/`indexFile`；`refresh` 原子写 `$SW_FORGE_WORK/doc-index.json`（`SW_FORGE_DOC_INDEX` 可覆盖）；只读，不改名不移动源文件、不连 SW。
+- **M6 capabilities 版本门禁**：新增 `capabilities.py`。`forge_server._sw()` 每次连接后读 `RevisionNumber` 并归一主版本（SW2024=32）；默认只放行已验收 `32`（本机 SW2024 SP0.1），其余版本抛 `SW_HOST_VERSION_UNVERIFIED`；`run_op` 对该错误补 `blocked:true`、`retryable:false`、`retry_hint`，并在 MCP 回包透传。可调项：`SW_FORGE_VERIFIED_SW_MAJORS`（逗号白名单）、`SW_FORGE_ALLOW_UNVERIFIED_SW=1`（显式放行）。
+- **G5 交付审计/证据新鲜度**：新增 `ops_delivery.py`（op `delivery_audit`）与 `lib/tools/audit.js`（`sw_forge_delivery_audit`）。`action=audit` 读取最近/指定 run 流水账，以最后一次几何变更 op 为基准检查 save/export/inspect/view 证据是否新鲜、近期失败 op，输出 verdict（pass/warn/fail/retired/empty）、`blockers`/`warnings`/`checks`/`affectedChecks` 与 `refreshHint`；`affected` 只回待刷新项；`retire` 必填 `reason`，写日志目录 `retired-runs.json`（`SW_FORGE_RETIRED_RUNS` 可覆盖，不删原 run 文件），`unretire` 可恢复。纯日志审计，不连 SW。
+- **离线验收**：`_offline_queue_accept.py` 全部 PASS（M6 假 SW 31 拦截/32 放行/环境变量放行；D6 过滤/隐藏/搜索/refresh/index/源文件 untouched/缺根 BAD_REQUEST；G5 未保存 fail、证据齐 pass、几何后失败 fail、退役/撤销/原文件保留、run_op 集成；M1 3/8 模式切换、中英文检索 `圆角`/`fillet`/`交付审计`、describe、未知候选、递归拒绝、离线 op 直调）；`_offline_queue_tools.mjs` JS 渲染 PASS。
+
+## [未发布] 2026-12-21（D9：本地标准件实体库 `library_part` / `sw_forge_library_part`）
+
+新增 core `packages/core/py/ops_library.py`（离线 op，不连 SW、不占实机窗口）与 `packages/core/lib/tools/library.js`，并随包附带 `packages/core/library/`（99 规格 / 14 族，20 MB 内；来源 dsh-cad-harness Apache-2.0，许可在 `library/licenses/`）。契约同步：工具 **91**（本轮累计 +2，D9 落地后 90 → 91；core 38）/ op **102**（累计 +2；D9 后 101 → 102）/ MCP **8** / 只有 op **11**（不变）。
+
+- **内容**：ISO/DIN 常用紧固件、轴承、O 形圈、挡圈、键、销、弹簧、轴环；每规格含 `fit`（装配/契约 LOD）与 `visual`（显示 LOD，部分 alias-fit）两档 STEP/STL + `part.json`（datums/bbox/体积/生成信息）。未搬 harness 其余 11 件项目/版本线工具。
+- **三个子操作**：`op=list` 按 family/package/query/lod 检索（query 同时匹配 id、规格、标准号、中文族名、标签、参数，支持 "内六角 M5"）；`op=get` 返回参数、datums、bbox/体积、双 LOD 绝对路径/哈希/存在性；`op=import` 校验目录 SHA-256 后把 STEP/STL 复制到 `$SW_FORGE_WORK/library_imports`（或 `outDir`），返回 `path`/`sha256`/`verified`/`libraryRef`，重复导入同内容标 `reused:true`。
+- **边界**：import 只做离线复制与校验，不自动开 SW；STEP 交给 `sw_forge_open` / `sw_forge_assembly`，STL 可直接喂 `sw_forge_measure` 或 `mesh_import`。`packages/core/package.json` 的 files 增加 `library/`。
+- **离线验收（未启动 SolidWorks）**：99 个规格 `get` 全部双 LOD 文件存在；`list family=iso4762` 7 条、`query="内六角 M5"` 命中 `iso4762.M5x16`；`import iso4762.M5x16 fit step` 产出 9695 字节、SHA-256 校验通过，二次导入 `reused:true`；非法 specId 回 `BAD_REQUEST` + 相近候选。
+
+## [未发布] 2026-12-21（D3：统一测量 op `measure` / `sw_forge_measure`）
+
+新增 core `packages/core/py/mesh_geom.py`（纯 numpy STL 几何内核）、`packages/core/py/ops_measure.py` 与 `packages/core/lib/tools/measure.js`，对应缺口表 D3 测量补全。契约同步：工具 **90**（+1，core 37）/ op **101**（+1）/ MCP **8** / 只有 op **11**；随后 D9 补到 91 / 102。
+
+- **四类测量一个入口**：`kind=angle`（方向/两点/探针最近面法向；输出 angleDeg/acuteDeg/supplementDeg、直线距离、公法线、交点、平行/垂直/共面）；`kind=gap`（两 STL 最近对，沿用 `mesh-vertex-exact` 与 AABB 剪枝，支持 `poseA`/`poseB` 四元数位姿）；`kind=thickness`（射线穿过 1~2 实体，输出材质段/间隙/最薄壁厚/是否起点在实体内；沿用 25 探针投票 + 交叉聚类，处理射线落在接缝/顶点上的漏交）；`kind=closest`（批量点到网格表面精确最近点，≤5000 点；只给两网格时等价于最近对）。
+- **离线与依赖**：只读 STL、不连 SolidWorks、不占实机窗口；SW 文档先用 `export` 导 STL。不引入 trimesh/scipy，仅依赖本机已有 numpy；`mesh_geom.py` 自带二进制/ASCII STL 解析、点到三角形精确最近点、射线求交、三方向奇偶点包含、1e-5mm 焊接边计数水密判定。
+- **离线验收（未启动 SolidWorks）**：10mm 立方体与间距 3mm 的第二块体 → `gap=3.0mm`、`pointA=[10,0,0]`、`pointB=[13,0,0]`、watertight 均 true；`closest` 外部点 `[20,0,10]→[10,0,10]` 距 10mm、`[-5,5,5]→[0,5,5]` 距 5mm；`angle` 方向 [1,0,0]/[0,1,0] 得 90°，探针得最近面法向 90°；`thickness` 穿过单块厚 10mm、穿过两块得两段 10mm+间隙 3mm（`thinnestSpanMm=10`、`probeAgreement=1`）；单块从内部起点得 10mm（`fromInsideSolid=true`）；接缝射线仍得 10mm（nudged 0）。
+
+## [未发布] 2026-12-21（D7：离线 API 查证 `lookup_api` / `sw_forge_lookup_api`）
+
+新增 core `packages/core/py/ops_lookup.py`（只读 op，不连 SW、不占实机窗口）与 `packages/core/lib/tools/lookup.js`（工具 `sw_forge_lookup_api`），对应缺口表 D7 的 `solidworks_lookup_api`（此项可直接移植）。`selftest` 需跑 SW 实机链路，仍在 D 队列里等窗口批量验收。契约同步：工具 **89** / op **100**（+1）/ MCP **8** / 只有 op **11**（不变）。
+
+- **纯离线、零新依赖**：读 `docs/api-index.json`（SW2024，1012 接口 / 16319 方法），并回退扫描本机 SolidWorks 安装目录 `*.tlb`（`sldworks.tlb`、`swmotionstudy.tlb`、`swconst.tlb`、`swpublished.tlb`、`SWRoutingLib.tlb`、`swdimxpert.tlb`、`swcommands.tlb`）；不发网络请求、不自动装依赖。
+- **查询方式**：`interface`+`member` 精确查（含枚举常量值，如 `swEndConditions_e.swEndCondBlind = 0`）；只给 `interface` 列成员（`limit` 截断并报总数）；只给 `member` 跨接口查同名；`query` 支持英文/中文任务词（内置常用机械别名，如「合并实体」→ `IFeatureManager.InsertCombineFeature`、「运动算例」→ `IMotionStudyManager.CreateMotionStudy`、「拉伸切除」→ `IFeatureManager.FeatureCut`）；多候选标 `ambiguous`，不猜。
+- **边界如实标注**：返回 `runtime_verified: false` 并提示"签名有定义 ≠ 本机实测可调"，本机偏差仍以 `docs/SW2024-API-MAP.md` 为准；索引与类型库都找不到时返回 `found:false` + 相近建议，不编造签名。
+- **离线验收（未启动 SolidWorks）**：`IFeatureManager.InsertCombineFeature`（索引）、`IMotionStudyManager.CreateMotionStudy`（`swmotionstudy.tlb`）、`swEndConditions_e.swEndCondBlind=0`（`swconst.tlb`）均精确命中；无 `docs/api-index.json` 时仅靠本机 tlb 可查精确签名并搜 `motion study`（115 候选）；无索引无 tlb 返回 `found:false` + 说明；空参数/非法接口名/超长 query 均回 `BAD_REQUEST`。`scripts/contract.py --check` OK；`scripts/check-syntax.mjs` 99/99 通过。
 
 ## [未发布] 2026-12-21（D2：Motion Study 运动算例 op `motion`）
 

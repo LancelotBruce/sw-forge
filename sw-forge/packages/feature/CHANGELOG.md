@@ -2,6 +2,51 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-21（`feat_edit` 接入异型孔向导 HoleWzd，F9）
+
+统一编辑入口新增 `hole_wizard`（`HoleWzd`）策略：支持 `size`（规格，走 `ChangeStandard(standard2, fastenerType2, size)`）、`diameter`/`diameter_mm`（按孔类型映射 `ThruTapDrillDiameter`/`TapDrillDiameter`/`ThruHoleDiameter`/`HoleDiameter`）、`depth`/`depth_mm`（盲孔底孔深）、`thread_depth`/`thread_depth_mm`、`counterbore_diameter`/`counterbore_depth`、`countersink_diameter`/`countersink_angle`（度，内部转弧度），仅支持 `scope=current`。`HoleWzd` 没有可走 `IDimension.SetSystemValue3` 的建模尺寸（`GetDefinition()` 返回 `IWizardHoleFeatureData2`），走 `AccessSelections(doc, empty_dispatch())` → 设字段 → `ModifyDefinition(def, doc, empty_dispatch())` → `ReleaseSelectionAccess` → `EditRebuild3` + fresh 回读校验；失败回滚旧规格与旧字段。预检禁止通孔改 depth、非螺纹改 thread_depth、非对应沉头字段、盲孔 `thread_depth >= depth`、柱/锥沉直径不大于主孔、柱沉深不小于盲孔深、锥角越界等。未新增工具/op，契约计数不变（96 工具 / 108 op / 3 MCP / 12 只有 op）。
+
+- **实机 API 结论（SW2024 SP0.1）**：螺纹通孔 M6（Type 48）、螺纹盲孔 M6（Type 46）、柱形沉头通孔 M8（Type 14）、锥形沉头通孔 M8（Type 44）字段映射见上；`ModifyDefinition` 第三参必须传空 DISPATCH。`ChangeStandard` 改规格会自动衍生底孔直径等标准尺寸（M6→M8 底孔 Ø5→6.8），并可能**改变特征名**（如 `M6 螺纹孔9`→`M8 螺纹孔7`）；响应现回 `featureAfter` 并在 message 提示，失败回滚后若名字变化，错误信息附「当前特征名=…」。SW 对 `ThreadDepth` 有可写上限（实测 depth20 时写 12 被截断为 9/10），写后回读不一致按失败回滚报 `EDIT_FAILED`（不静默接受截断）；仅改螺纹深度不改变实体孔形时 `geometryChanged=false`、`definitionChanged=true` + warning。设置属性后同一 definition 对象立即回读可能滞后，校验以 `ModifyDefinition` 后 fresh `GetDefinition()` 为准；不要显式设 `ThreadDiameter`。
+- **实机验收（SW2024 SP0.1，临时件 `测试_HoleWzd编辑探针_01`）**：`dry_run` 只预演；柱沉孔 `diameter=9/counterbore_diameter=16/counterbore_depth=7` → V 9006.98→9078.65（+71.669 mm³，`geometryChanged:true`，回读一致）；锥沉孔 `diameter=9.5/countersink_diameter=19/countersink_angle=100°` → V 9078.65→8973.54（−105.112 mm³，回读一致）；盲螺纹孔 `size=M8+depth=20+thread_depth=8` → V 8799.267 mm³，底孔 `derivedChanges` 5→6.8 mm，`featureAfter=M8 螺纹孔7` 并在 message 提示；仅改螺纹深 `6→5`（另一螺纹盲孔）`geometryChanged:false` + `definitionChanged:true` + warning；约束拒绝均 `BAD_REQUEST` 且不改几何（通孔改 depth、光孔改 thread_depth、锥沉孔给柱沉参数、`scope=all`、`thread_depth>=depth`、未知规格 `M99`）；超限 `thread_depth=12` → `EDIT_FAILED … 回读 10mm；已恢复旧值=是`，回滚后 V 与字段恢复 8799.267；改规格 M8→M6 同时超限失败 → 回滚旧规格，错误信息回报「当前特征名=M8 螺纹孔8」。临时件与开工卡已删除；重载后 golden 六链 PASS、`contract.py --check` OK（96 工具 / 108 op / 3 MCP / 12 只有 op）、`check-syntax.mjs` 113/113 通过。
+- 同步：`ops_feature.py`（策略/字段解析/回滚/校验/改名回报）、`feature.js` schema/描述、`index.js` GUIDE、`forge_mcp.py` `sw_feat` 描述、TOOLS/SKILL/NOTES/README/CHANGELOG/优化清单。
+
+## [未发布] 2026-12-21（`feat_edit` 接入螺旋线/涡状线，F8）
+
+统一编辑入口新增 `helix`（`Helix`）策略：`height`/`height_mm`（mm）、`pitch`/`pitch_mm`（mm）、`revolutions`/`revolution`/`rev`/`turns`（圈，>0，可小数）。Helix 没有高度/螺距/圈数 D 显示尺寸（仅一个起始角类 D7），不能走 `IDimension.SetSystemValue3`，改走 `IFeature.GetDefinition()` → `IHelixFeatureData`（DefinedBy 0/1/2/3，Height/Pitch 米，Revolution 圈）→ `ModifyDefinition(def, doc, empty_dispatch())` 自定义分支 `helix_data`；仅支持 `scope=current`，涡状线（DefinedBy=3）无高度、只改 pitch/revolutions。单改当前模式派生量会切换定义方式并保留一个既有量（0→2 改高度保螺距、1→0 改螺距保圈数、2→0 改圈数保螺距），多字段按所给量定模式，三量同时给必须满足 高=螺距×圈数。曲线件无体积/质心，`geometryChanged` 除包围盒外另计参数是否变化；失败回滚 `_helix_rollback` 用旧 DefinedBy+三量重写并回读校验。未新增工具/op，契约计数不变（96 工具 / 108 op / 3 MCP / 12 只有 op）。
+
+- **实机 API 结论（SW2024 SP0.1）**：`Helix` 的 `GetFirstDisplayDimension` 仅返回 `D7@螺旋线/涡状线N`（GetType=1，SystemValue=0，起始角类）；`GetDefinition()` 返回 `IHelixFeatureData`，`Height/Pitch/Revolution` 实测为米/米/圈；`ModifyDefinition` 第三参必须传空 DISPATCH，传 None 报“类型不匹配”。DefinedBy=2 改 Height 0.06→0.08 自动把 Revolution 3→4，bbox Z 60→80；DefinedBy=0 改 Height 被忽略、改 Pitch 联动 Height；DefinedBy=3 涡状线 Height 恒 0、改 Pitch/Rev 生效。
+- **实机验收（临时件 `测试_测试_螺旋线编辑_01_01`：曲线螺旋线 + 涡状线）**：`dry_run height=80` 只预演不改；`height_mm=80`（mode 2）回读高 80 / 螺距 20 / 4 圈，bbox Z 60→80，`geometryChanged:true`、rebuildErrors 0。`revolutions=6`（mode 2 派生量）→切 mode 0 保螺距 20，高 80→120、圈 4→6；`height=60`（mode 0 派生量）→切 mode 2 保螺距 20，圈 3、bbox Z 60；`pitch_mm=15`（mode 2 驱动量）→高 60 不变、圈 4，包围盒尺寸未变但 `geometryChanged:true`（参数已变）；`height=40 + rev=5` → mode 1 螺距 8；`pitch=10`（mode 1 派生）→ mode 0 保圈 5、高 50；`pitch=12 + rev=4` → mode 0 高 48；同值 `rev=3` 不切模式、`geometryChanged:false` + warning。涡状线 `pitch_mm=8 + revolutions=4` → DefinedBy=3 保持、height 0、bbox 随径向增大；涡状线 `height=20` → `BAD_REQUEST`；三量不一致 / `scope=all` / 未知参数 `diameter_mm` 均 `BAD_REQUEST` 且不改几何。**回滚**：直接调用 `_helix_rollback` 实测把 mode 0（高48/螺距16/3圈）改到 mode 2（72/24/3）后恢复 `ROLLBACK_OK=True`、三量与 bbox 逐项还原。临时件与开工卡已删除。
+- 同步：JS schema/描述、MCP `sw_feat` 描述、TOOLS/SKILL/NOTES/README/CHANGELOG/优化清单。
+
+## [未发布] 2026-12-21（`feat_edit` 接入圆顶高度，F6）
+
+统一编辑入口新增 `dome`（`Dome`）策略：圆顶特征可改 `height`（别名 `height_mm`），单位 mm，写 `D1@圆顶名`；反向/椭圆/目标面不在 D 尺寸里，传 `reverse`/`elliptic`/`face_point_mm`/`face_normal`/`face` 会明确 `BAD_REQUEST` 并提示需重建特征。未新增工具/op，契约计数不变（93 工具 / 105 op / 3 MCP / 12 只有 op）。
+
+- **实机 API 结论（SW2024 SP0.1）**：`InsertDome` 建出 `Dome`，仅 `D1@圆顶1` 一个尺寸：高度（`GetType()=0`、`GetSystemValue2=0.005 m = 5 mm`），`D2`–`D5` 均为 None，`GetDefinition()` 无定义对象；直接 `IDimension.SetSystemValue3` + `EditRebuild3` 可写并生效（5→8 mm：V 58666.694→65066.854，bbox 高 18.889→24.222；8→3 mm：V 54400.037，bbox 高 15.333）。
+- **实机验收（SW2024 SP0.1，临时件 60×80×10 方块 + 顶面圆顶高 5 mm）**：创建后 V 48000→58666.694 mm³，bbox 60×18.889×80，特征 `Dome`。`feat_edit`：`dry_run height=8` 只预演（V 保持 58666.694）；`height=8` → V 65066.854（Δ+6400.160，bbox 60×24.222×80，`geometryChanged:true`，rebuildErrors 0）；`height_mm=3` 别名 → V 54400.037（Δ−10666.818，bbox 60×15.333×80）；`height=5` 恢复 → V 58666.694、bbox 60×18.889×80，`param_list` 回读 5.0 mm。`height=0`、`height_mm=-1`、`reverse=true` 均 `BAD_REQUEST` 且不改几何。失败回滚沿用通用 `_edit_rollback` 链路，本轮未单独构造运行期失败。
+- 临时件 `测试_圆顶编辑_01.SLDPRT` 与开工卡已删除；重载后 golden 六链 PASS（S1–S6 基线一致），`contract.py --check` OK，`check-syntax.mjs` 111/111 通过。
+
+## [未发布] 2026-12-21（`feat_edit` 接入线性/圆周阵列，F2）
+
+统一编辑入口新增 `linear_pattern`（`LPattern`）与 `circular_pattern`（`CirPattern`）策略：线性阵列可改 `count`/`instances`（D1，整数 ≥ 2）与 `spacing_mm`/`spacing`（D3，mm）；圆周阵列可改 `count`/`instances`（D1，整数 ≥ 2）与 `total_angle_deg`/`angle_deg`/`angle`（D3，度，(0, 360]，等分模式下为总角度）。阵列方向/轴/翻转/等分/几何图案/母特征需重建，传 `axis`/`flip`/`equal_spacing`/`geometry_pattern`/`features` 会明确 `BAD_REQUEST`。
+
+- **策略与校验**：`_EDIT_STRATEGIES` 新增两策略；入参校验新增 `integer`（必须整数）与 `min`（份数下限 2）；`count` 尺寸校验 `IDimension.GetType()` 允许 None/2（本机实测 D1=2）。同时保留通用 `pattern` 未支持兜底（其他阵列形态返回 `EDIT_NOT_SUPPORTED` 并说明需重建）。未新增工具/op，契约计数不变（93 工具 / 105 op / 3 MCP / 12 只有 op）。
+- **实机 API 结论（SW2024 SP0.1）**：`FeatureLinearPattern4` 建出 `LPattern`，`D1@阵列(线性)N`=份数（GetType=2，SystemValue=3.0），`D3@阵列(线性)N`=第一方向间距（GetType=0，SystemValue=0.02 m = 20 mm）；`FeatureCircularPattern4` 建出 `CirPattern`，`D1@阵列(圆周)N`=份数（GetType=2，SystemValue=4.0），`D3@阵列(圆周)N`=角度（GetType=1，SystemValue=2π rad = 360°）。两者 `GetDefinition()` / `GetFirstDisplayDimension` 均不可用（“找不到成员”），但 `IDimension.SetSystemValue3` + `EditRebuild3` 直接生效。
+- **角度语义实测**：圆周阵列 D3 在 `equal_spacing=True` 时为总角度；同一 4 孔件把 D3 改为 180°/90°/270° 后仍为 4 个独立孔、体积不变而质心移动，确认实例在总角度内重新均布（非每份间隔）；`equal_spacing=False` 时同一尺寸代表每份间隔（由新建参数语义决定，编辑层直接写 D3）。
+- **实机验收（SW2024 SP0.1，三件临时件）**：
+  - 线性（80×160×10 板 + Ø16 通孔，初始 3 份/20 mm，V 121968.142）：`dry_run count=4 spacing_mm=25` 只预演；`count=4` → V 119957.523（Δ-2010.619）、`geometryChanged:true`；`spacing=25` 别名 → V 120218.498；`instances=3`+`spacing_mm=20` 双字段恢复 → V 121968.142。`count=1/0/2.5`、`spacing_mm=-1`、`axis`/`flip`/`total_angle_deg` 均 `BAD_REQUEST` 且不改几何。
+  - 圆周（前端面 Ø60×10 圆盘 + Ø6 通孔，初始 4 份/360°，V 27143.361）：`dry_run count=6 total_angle_deg=120` 只预演；`count=5` → V 26860.617（Δ-282.743）；`total_angle_deg=180` / `angle_deg=90` → 回读 180°/90°、体积不变、质心变化、`geometryChanged:true`；`instances=4`+`angle=360` 恢复 → V 27143.361。`count=1/1.5`、`angle=0/361/-10`、`axis`/`equal_spacing`/`spacing_mm` 错配均 `BAD_REQUEST` 且不改几何。
+  - `feat_edit` 的 `geometryChanged` 对比新增质心项（`centerBeforeMm`/`centerAfterMm`）：体积/bbox 不变但实例重排时不再误报；三者都未变才给 warning。失败回滚沿用 F1 已验证的通用 `_edit_rollback` 链路；本轮未单独构造运行期失败。
+  - 临时件 `测试_阵列编辑_01.SLDPRT` / `测试_阵列圆周_02.SLDPRT` / `测试_阵列圆周_03.SLDPRT` 与开工卡均已删除；重载后 golden 六链 PASS，`contract.py --check` OK，`check-syntax.mjs` 111/111 通过。
+
+## [未发布] 2026-12-21（`feat_edit` 接入拔模角度，F1）
+
+统一编辑入口新增拔模策略，`sw_feat_edit_feature` / `sw_feat op=edit` / 桥 `feat_edit` 对 `Draft` 特征可改 `angle`（别名 `angle_deg`），单位度，范围 (0, 90)，写 `D1@拔模名`。仅支持角度；中性面/方向/拔模面需重建特征。
+
+- **策略**：`_EDIT_STRATEGIES` 新增 `draft`：`exact=(draft, multifacedraft)`、`contains=(draft,)`，`dim="D1"`、`unit="deg"`、`positive=True`、`max=90.0`、`max_exclusive=True`；从 `_EDIT_UNSUPPORTED` 移除拔模；feat_edit 入参校验新增 `max_exclusive`（开区间上限）；JS/GUIDE/MCP/文档同步，契约计数不变（93 工具 / 105 op / 3 MCP / 12 只有 op）。
+- **实机 API 结论（SW2024 SP0.1）**：`InsertMultiFaceDraft` 产出的 `Draft` 特征 `D1@拔模1` 可经 `IDimension.SetSystemValue3` 修改并重建，`IDimension.GetType()` 返回 `1`（与 Revolution 同类，deg 校验放行 1/3/None）；`IFeature.GetDefinition()` 返回“找不到成员”，`GetSpecificFeature2` 也为 None，因此中性面/方向和拔模面没有可改写的定义对象；入参传 `neutral`/`flip`/`faces`/`prop_type` 时明确 `BAD_REQUEST` 并说明需重建。90° 在 SW 端不生效（回读仍是旧值），策略以开区间 (0, 90) 在前置校验拒绝。
+- **实机验收（临时件 60×40×10 板 + 底面中性 vertical 拔模 10°）**：初始 `拔模1` 4 面，V 25804.725 mm³、bbox 63.527×43.527×10；`dry_run angle=15` 只返回预演；`angle=15` → 回读 15°、V 26775.221（Δ+970.496）、bbox 65.359×45.359×10、rebuildErrors 0、`geometryChanged:true`；`angle_deg=10` 改回 V 25804.725。`angle=0` / `angle=90` / `angle=95`、`neutral`/`flip` 均 `BAD_REQUEST` 且不改几何。**回滚**：90° 在加前置开区间校验前实测触发 `EDIT_FAILED：angle[默认] 写入 90°，回读 15°；已恢复旧值=是`，随后 `inspect` 仍为 15° / 26775.221。测试件与开工卡已关闭删除；重载后 golden 六链 PASS，`contract.py --check` OK。
+
 ## [未发布] 2026-12-21（Q9 多配置 `feat_edit` 修复 + Q4 阵列参数收口 + F4 放样登记）
 
 `feat_edit` 的 `scope=配置名` / `scope=all` 首次真机验收暴露两个多配置写入缺陷，已修并复验；同批把 `feat_pattern` 的 `axis`/`direction_name` 说明收口，`_EDIT_UNSUPPORTED` 补登记 Loft。

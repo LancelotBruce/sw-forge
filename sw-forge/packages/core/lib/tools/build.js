@@ -226,7 +226,9 @@ const STEP = {
 export function makeBuildTool({ call }) {
   return defineTool({
     name: 'sw_forge_build',
-    description: '按图元列表画草图，再拉伸、切除、旋转、放样或扫掠成实体。',
+    description:
+      '按图元列表画草图，再拉伸、切除、旋转、放样或扫掠成实体。' +
+      '两步提交：先 plan=true 只预检拿 plan_digest（不改模型/不保存），再原样带 plan_digest 提交。',
     parameters: {
       type: 'object',
       properties: {
@@ -235,7 +237,15 @@ export function makeBuildTool({ call }) {
           type: 'boolean',
           description: '失败时是否回滚本次已建特征。默认 true。设 false 可以保留失败前的半成品排查。',
         },
-        doc: { type: 'string', description: '目标文档。省略时用当前活动文档。' },
+        doc: { type: 'string', description: '目标文档（写操作必须显式给标题或全路径）。' },
+        plan: {
+          type: 'boolean',
+          description: 'true=只预检：做文档/参数静态校验并返回 plan_digest，不改模型、不保存。',
+        },
+        plan_digest: {
+          type: 'string',
+          description: '预检拿到的摘要。带它提交时参数、顺序、目标文档必须与预检完全一致，否则 PLAN_DIGEST_MISMATCH。',
+        },
       },
       required: ['steps'],
       additionalProperties: false,
@@ -248,6 +258,20 @@ export function makeBuildTool({ call }) {
         if (!d.ok) {
           const rolled = d.rolled_back?.length ? `\n已回滚：${d.rolled_back.join(', ')}` : ''
           return { text: `建模失败：${d.error}${rolled}` }
+        }
+        if (d.plan) {
+          const digest = d.plan_digest || d.planDigest || ''
+          const summary = d.summary || {}
+          const lines = [
+            `预检通过（未改模型/未保存）：${d.op} → ${d.doc || ''}`,
+            `plan_digest：${digest}`,
+            `步骤数：${summary.steps ?? d.steps ?? '?'}`,
+          ]
+          if (Array.isArray(summary.stepOps) && summary.stepOps.length) {
+            lines.push(`步骤类型：${summary.stepOps.join(' → ')}`)
+          }
+          lines.push('提交时用相同 steps/doc/atomic，另加 plan_digest 并去掉 plan:true。')
+          return { text: lines.join('\n') }
         }
         const lines = [`${d.doc}：建了 ${d.created.length} 个特征（${d.duration_ms} ms）`]
         const created = d.created.map((c) => `${c.step}. ${c.name ?? c.type ?? '?'}`)

@@ -4,7 +4,7 @@ SolidWorks 建模桥，八个工具包（Node JS 工具 + Python 桥 op），共
 
 | 包 | 域 | 前缀 | 工具 |
 | --- | --- | --- | --- |
-| sw-forge | 核心：文档、建模、检查、装配、材料、参考图与开发闸 | `sw_forge_` / `sw_gate_` / `sw_doc_` | 35 |
+| sw-forge | 核心：文档、建模、检查、装配、材料、参考图与开发闸 | `sw_forge_` / `sw_gate_` / `sw_doc_` | 43 |
 | sw-forge-feature | 圆角、倒角、抽壳、拔模、阵列、孔、螺纹 | `sw_feat_` | 22 |
 | sw-forge-surface | 曲面 | `sw_surf_` | 6 |
 | sw-forge-mesh | STL 导入与比对 | `sw_mesh_` | 3 |
@@ -13,7 +13,7 @@ SolidWorks 建模桥，八个工具包（Node JS 工具 + Python 桥 op），共
 | sw-forge-sheetmetal | 钣金（基体法兰、褶边、展平） | `sw_forge_sheet_metal` | 1 |
 | sw-forge-analysis | DFM 工艺自检与分析校验 | `sw_forge_dfm_` | 2 |
 
-共 **88 个注册工具 / 桥 100 个 op**（口径按 2026-12-21 代码实读 + 桥 `/health` 的 `opCount`；草图补缺 `sketch_convert` / `sketch_offset`、`win_frame` 与压缩/解除压缩 `feat_suppress` / `feat_unsuppress` 已计入）。
+共 **96 个注册工具 / 桥 108 个 op**（口径按 2026-12-21 代码实读 + 桥 `/health` 的 `opCount`；草图补缺 `sketch_convert` / `sketch_offset`、`win_frame` 与压缩/解除压缩 `feat_suppress` / `feat_unsuppress`、离线队列 D6 `file_index` / `file_rename`、D5 `undo` / `redo`、G5 `delivery_audit` 已计入）。离线队列同时落地：M1 MCP 发现网关（默认 `tools/list` 3 入口：`sw_search_tools`/`sw_describe_tool`/`sw_call_tool`，`SW_FORGE_MCP_DISCOVERY=full` 回退旧 8 工具）、M6 `capabilities.py` 版本门禁（默认只放行 SW2024 major 32，未验证回 `SW_HOST_VERSION_UNVERIFIED` + `blocked:true`/`retryable:false`）、M5 `lookup_api` 文档收口；M2 计划预检 + `plan_digest` 两步提交最小版（`packages/core/py/plan_gate.py` 写 op 统一闸门：`plan:true` 预检不改模型/不保存，原样带 `plan_digest` 提交，改参报 `PLAN_DIGEST_MISMATCH`；`sw_forge_build` / MCP `sw_build` 已带字段，其余写 op 走 `/op` / `sw_op`；SW2024 SP0.1 实机验收 + golden PASS）、M3 文档目标身份绑定（`doc_guard.py` 写前核对 PID / configuration / `update_stamp`，变化报 `SW_INSTANCE_MISMATCH`，确认当前目标加 `rebind_doc:true`；`status` 回 PID/配置/更新戳；SW2024 SP0.1 实机验收 + golden PASS）、M4 COM 批量标志与写时暂停刷新（`sw_com.command_batch`：op 内 `ISldWorks.CommandInProgress=True` 合并连续 COM 刷新，写 op 暂停 `IModelView.EnableGraphicsUpdate` 并在结束恢复重绘；异常/超时强杀后的陈旧标志由下一次连接自动恢复并回读；`SW_FORGE_COM_BATCH=0` / `SW_FORGE_COM_PAUSE_GRAPHICS=0` 可关；SW2024 SP0.1 A/B：`param_set` 2.44s→1.81s（1.35×）、`inspect` 4.65s→0.52s（8.92×），golden PASS）。
 12 个 op 只有 op、没注册 JS 工具：`ref_trace` / `ref_overlay`（纯图像，故意不注册，走 `sw_op`）+ `mesh_to_surface`（封存未注册）+ `win_frame`（隐藏/恢复 SW 主框架，K5，走 `sw_op`）+ `feat_delete` / `feat_rename` / `sketch_cleanup` / `sketch_info`（特征/草图清理、改名与草图回读）+ `feat_suppress` / `feat_unsuppress`（特征/草图压缩与解除压缩，12-21 加，走 `sw_op` / `sw_feat` 的 `suppress` / `unsuppress`）+ `motion`（Motion Study 运动算例：list/create/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi，12-21 加，走 `sw_op`）+ `combine`（实体布尔运算：add 合并 / subtract 差 / common 交，D4，12-21 加，走 `sw_op`）。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
 
 随时可复核（改完代码跑一下，文档对不上会直接告警）：`python scripts\contract.py --check`——唯一同源账本是根目录 `contract.json`（从代码扫描生成：工具→op 映射、op 摘要与所在文件、MCP 工具、只有 op 名单），同时核对本表、下文「只有 op」句和 TOOLS.md / SKILL.md 的计数与清单覆盖；新增 op 只改 `ops_*.py` 一处，再跑 `python scripts\contract.py --sync` 重写契约并把三份文档计数改对。旧的 `pwsh -NoProfile -File scripts\count-tools.ps1`（加 `-Json` 出机器可读结果）仍在，按代码实读 + 桥 `/ops` 现场对账。异形孔向导改动另跑 `node scripts\smoke-hole-toolbox.mjs`（工具层，不连 SW）和 `python scripts\regression_hole_wizard.py`（实机：M6/Rc3/8 真向导、等深保护、改名预检、`sketch_cleanup` 不误报孔位草图）。
@@ -91,7 +91,7 @@ SolidWorks 单实例，"当前选中了哪个面、哪条边"是全局状态。�
 - Simulation：`cosworks.dll` 是纯 C++ 接口，需 `ISldWorks::LoadAddIn` 传 DLL 路径，不能靠 AddIn 自动加载
 - 只读文档跳过 `Save2`，否则模态框会卡死 SolidWorks 主线程（现在前置 `is_read_only` 守卫，直接回 `READ_ONLY_DOC`）
 - 草图步骤偶发阻塞（未复现，不加重试）
-- `sw_feat_edit_feature` 统一编辑已有特征：圆角/倒角/拉伸切除/抽壳/旋转已接入（旋转改 `angle`/`angle_deg`，度，(0,360]；写后回读+重建校验，失败自动恢复旧值）；其余特征类型暂未接入，原始尺寸可用 `sw_param_set` 或重建
+- `sw_feat_edit_feature` 统一编辑已有特征：圆角/倒角/拉伸切除/抽壳/旋转/拔模/圆顶/螺旋线/线性阵列/圆周阵列/异型孔向导已接入（旋转改 `angle`/`angle_deg`，度，(0,360]；拔模改 `angle`/`angle_deg`，度，(0,90)，仅改拔模角，方向/中性面需重建；圆顶改 `height`/`height_mm`，mm，仅改圆顶高度，反向/椭圆/目标面需重建；线性阵列改 `count`/`instances`、`spacing_mm`/`spacing`；圆周阵列改 `count`/`instances`、`total_angle_deg`/`angle_deg`/`angle`，度，(0,360]；阵列方向/轴/翻转/等分/几何图案需重建；异型孔向导 `HoleWzd` 改 `size`/`diameter`/`depth`/`thread_depth`/`counterbore_*`/`countersink_*`，仅 scope=current，走 `IWizardHoleFeatureData2`+`ModifyDefinition`，规格变更可能重命名并回 `featureAfter`；写后回读+重建校验，失败自动恢复旧值）；其余特征类型暂未接入，原始尺寸可用 `sw_param_set` 或重建
 - 参数命名历史包袱：几何参数 snake_case、文档级参数 camelCase；两种写法都收（`readOnly` / `read_only`），新工具建议统一 snake_case
 
 ## 仓库

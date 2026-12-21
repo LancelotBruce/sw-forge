@@ -184,30 +184,345 @@ def _start_sw_process() -> None:
     subprocess.Popen([exe], close_fds=True)
 
 
+def _finish_connect(sw):
+    """连接后收口：先处理上次异常中断留下的批量标志，再按需开启本次 op 的批量。"""
+    recover_stale_batch(sw)
+    _maybe_start_pending_batch(sw)
+    return sw
+
+
 def connect(launch: bool = False):
     win32com = _require_win32com()
+    sw = None
     if launch:
         try:
-            return win32com.GetActiveObject(PROGID)
+            sw = win32com.GetActiveObject(PROGID)
         except Exception:  # noqa: BLE001
             _start_sw_process()
-        deadline = time.time() + 120
-        last = None
-        while time.time() < deadline:
-            try:
-                return win32com.GetActiveObject(PROGID)
-            except Exception as exc:  # noqa: BLE001
-                last = exc
-                time.sleep(2.0)
-        raise SwError(f"启动 SolidWorks 超时（120s）：{last}")
+        if sw is None:
+            deadline = time.time() + 120
+            last = None
+            while time.time() < deadline:
+                try:
+                    sw = win32com.GetActiveObject(PROGID)
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last = exc
+                    time.sleep(2.0)
+            if sw is None:
+                raise SwError(f"启动 SolidWorks 超时（120s）：{last}")
+    else:
+        try:
+            sw = win32com.GetActiveObject(PROGID)
+        except Exception as exc:  # noqa: BLE001
+            raise SwError(
+                "SW_NOT_RUNNING：SolidWorks 没有运行（或与本次会话不在同一用户/完整性级别）。"
+                "请先手动打开 SOLIDWORKS 2024 并打开一个零件，再重试。"
+                f"（底层错误：{type(exc).__name__}: {exc}）"
+            ) from exc
+    return _finish_connect(sw)
+
+
+# ---------------------------------------------------------------- M4：COM 批量标志
+# 2026-12-21 依据 foggystar/Solidworks-MCP `scripts/sw_com.py` command_batch：
+# 在持锁的同步 op 内把 ISldWorks.CommandInProgress 置 True，让 SW 合并连续
+# COM 调用的宿主更新；写 op 另外暂停活动视图刷新（IModelView.EnableGraphicsUpdate
+# = False），结束时恢复并重绘。任何异常都恢复并回读；恢复失败保留标记并报
+# SW_COM_RESTORE_FAILED，禁止静默带病继续。超时是桥直接 kill 子进程，来不及走
+# finally，所以设标志前先落 `logs/com-batch-active.json`；下一个子进程连接时
+# 发现标记且原写入进程已死，就补做恢复并回读。
+
+_com_batch_thread = threading.local()
+_COM_BATCH_OFF = {"0", "off", "false", "no"}
+_COM_BATCH_SKIP = {
+    # 纯离线 / 不碰 COM（或由别的路径碰 COM，不需要批量标志）
+    "delivery_audit", "dev_gate", "dev_list", "dfm_profiles", "file_index",
+    "file_rename", "gb_lookup", "journal", "journal_mark", "library_part",
+    "lookup_api", "measure", "mesh_compare", "mesh_info", "mesh_to_surface",
+    "ref_overlay", "ref_trace", "win_frame",
+    # 文件生命周期 / 启动 / 切换实例，单独处理
+    "new", "open", "close", "dev_new", "dev_close", "save", "export", "mesh_import",
+    # 视口 / 显示 / 运动播放：不压刷新
+    "view", "capture", "section", "ref_geometry", "motion",
+    # 工程图一族先不批量（模板/图框/导出涉及 UI 与文件生命周期），后续再评估
+    "drawing", "drawing_export",
+}
+_COM_BATCH_SKIP_PREFIX = ("drawing", "dwg_")
+
+
+def com_batch_enabled() -> bool:
+    raw = str(os.environ.get("SW_FORGE_COM_BATCH", "")).strip().lower()
+    return raw not in _COM_BATCH_OFF
+
+
+def com_pause_graphics_enabled() -> bool:
+    raw = str(os.environ.get("SW_FORGE_COM_PAUSE_GRAPHICS", "")).strip().lower()
+    return raw not in _COM_BATCH_OFF
+
+
+def batch_applicable(op: str) -> bool:
+    name = str(op or "")
+    if not name or name in _COM_BATCH_SKIP:
+        return False
+    return not any(name.startswith(p) for p in _COM_BATCH_SKIP_PREFIX)
+
+
+def _com_batch_marker_file() -> str:
+    raw = os.environ.get("SW_FORGE_COM_BATCH_FILE", "").strip()
+    if raw:
+        return os.path.abspath(os.path.expanduser(raw))
     try:
-        return win32com.GetActiveObject(PROGID)
+        import paths
+        base = paths.logs_dir()
+    except Exception:  # noqa: BLE001
+        base = os.path.join(tempfile.gettempdir(), "sw-forge")
+    return os.path.join(base, "com-batch-active.json")
+
+
+def _marker_write(sw, op: str) -> bool:
+    path = _com_batch_marker_file()
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        payload = {
+            "version": 1,
+            "childPid": os.getpid(),
+            "swPid": sw_process_id(sw),
+            "op": str(op or ""),
+            "started": time.time(),
+        }
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+        return True
+    except Exception:  # noqa: BLE001
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+
+def _marker_clear() -> None:
+    try:
+        os.remove(_com_batch_marker_file())
+    except FileNotFoundError:
+        pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _pid_alive(pid) -> bool:
+    try:
+        pid = int(pid)
+    except Exception:  # noqa: BLE001
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _read_command_flag(sw):
+    """返回 (值, 是否可读)。读不到时值是 None，绝不把未知当作 False。"""
+    try:
+        return bool(_value(sw, "CommandInProgress")), True
+    except Exception:  # noqa: BLE001
+        return None, False
+
+
+def recover_stale_batch(sw) -> dict | None:
+    """处理上次进程被强杀/超时留下的 CommandInProgress=True 标记。
+
+    只在能证明标记是本桥旧子进程写下（或当前线程不在批量中且标记已在）
+    时才恢复；若写入进程仍活着，保持原状态不碰。恢复后回读确认 False。
+    """
+    if getattr(_com_batch_thread, "batch_application", None) is not None:
+        return None
+    path = _com_batch_marker_file()
+    if not os.path.isfile(path):
+        return None
+    data = {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+        if isinstance(raw, dict):
+            data = raw
+    except Exception:  # noqa: BLE001
+        data = {}
+    owner = data.get("childPid")
+    try:
+        owner_pid = int(owner) if owner is not None else None
+    except Exception:  # noqa: BLE001
+        owner_pid = None
+    if owner_pid is not None and owner_pid != os.getpid() and _pid_alive(owner_pid):
+        return None
+    try:
+        cur, ok = _read_command_flag(sw)
+        recovered = False
+        if ok and cur is True:
+            sw.CommandInProgress = False
+            after, ok2 = _read_command_flag(sw)
+            if not ok2 or after is not False:
+                raise RuntimeError(
+                    "CommandInProgress 回读仍为 %r（期望 False）" % (after,))
+            recovered = True
+        elif not ok:
+            raise RuntimeError("读不到 CommandInProgress")
+        _marker_clear()
+        return {"recovered": recovered, "was": cur, "op": data.get("op", "")}
     except Exception as exc:  # noqa: BLE001
-        raise SwError(
-            "SW_NOT_RUNNING：SolidWorks 没有运行（或与本次会话不在同一用户/完整性级别）。"
-            "请先手动打开 SOLIDWORKS 2024 并打开一个零件，再重试。"
-            f"（底层错误：{type(exc).__name__}: {exc}）"
-        ) from exc
+        raise SwError("SW_COM_RESTORE_FAILED：上次中断的 CommandInProgress 批量标志恢复失败：%s"
+                      % exc) from exc
+
+
+def _pause_graphics(doc):
+    """暂停 doc 活动视图刷新；返回 (prior, view)。不支持时返回 (None, None)。"""
+    try:
+        view = _value(doc, "ActiveView")
+        if view is None:
+            return None, None
+        try:
+            prior = bool(_value(view, "EnableGraphicsUpdate"))
+        except Exception:  # noqa: BLE001
+            return None, None
+        if prior is False:
+            # 别把别的调用方已经暂停的刷新误当成自己的，退出时不替它恢复。
+            return None, None
+        view.EnableGraphicsUpdate = False
+        after = bool(_value(view, "EnableGraphicsUpdate"))
+        if after is not False:
+            try:
+                view.EnableGraphicsUpdate = prior
+            except Exception:  # noqa: BLE001
+                pass
+            return None, None
+        return prior, view
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+def _restore_graphics(doc, view, prior) -> None:
+    err = None
+    try:
+        view.EnableGraphicsUpdate = prior
+        after = bool(_value(view, "EnableGraphicsUpdate"))
+        if after is not bool(prior):
+            raise RuntimeError("EnableGraphicsUpdate 回读 %r（期望 %r）" % (after, prior))
+    except Exception as exc:  # noqa: BLE001
+        err = exc
+    try:
+        if doc is not None:
+            attr = getattr(doc, "GraphicsRedraw2")
+            if type(attr).__name__ in ("method", "builtin_function_or_method"):
+                attr()
+            else:
+                attr
+    except Exception:  # noqa: BLE001
+        pass
+    if err is not None:
+        raise err
+
+
+@contextlib.contextmanager
+def command_batch(sw, doc=None, pause_graphics: bool = False, op: str = ""):
+    """在已连接的 SW 代理上集中执行一段同步 COM 调用（M4）。
+
+    - 外层已有 CommandInProgress=True（别的命令/对话框）时不碰，原样 yield。
+    - 嵌套批量共用外层标志；`SW_FORGE_COM_BATCH=0` 可整段关闭。
+    - 退出（含异常）恢复 CommandInProgress=False 并回读；失败抛
+      `SW_COM_RESTORE_FAILED`，不自动重试。
+    - `pause_graphics=True` 且给了 doc 时，只在写 op 期间暂停活动视图刷新，
+      退出恢复并重绘；失败同样报恢复错误。
+    """
+    if sw is None or not com_batch_enabled():
+        yield
+        return
+    if getattr(_com_batch_thread, "batch_application", None) is not None:
+        yield
+        return
+    prior, ok = _read_command_flag(sw)
+    if not ok or prior is not False:
+        # 读不到或已有别的命令在跑：保持原状态，不抢标志。
+        yield
+        return
+    if not _marker_write(sw, op):
+        # 落不下恢复标记就不设标志，避免子进程被超时杀掉后留下无法追踪的 True。
+        yield
+        return
+    _com_batch_thread.batch_application = sw
+    view = None
+    prior_gfx = None
+    try:
+        try:
+            sw.CommandInProgress = True
+            cur, ok = _read_command_flag(sw)
+            if not ok or cur is not True:
+                raise RuntimeError("设置后回读 %r（期望 True）" % (cur,))
+        except Exception as exc:  # noqa: BLE001
+            raise SwError("SW_COM_BATCH_FAILED：无法开启 CommandInProgress 批量标志：%s"
+                          % exc) from exc
+        if pause_graphics and doc is not None and com_pause_graphics_enabled():
+            prior_gfx, view = _pause_graphics(doc)
+        yield
+    finally:
+        _com_batch_thread.batch_application = None
+        restore_errors = []
+        if view is not None and prior_gfx is not None:
+            try:
+                _restore_graphics(doc, view, prior_gfx)
+            except Exception as exc:  # noqa: BLE001
+                restore_errors.append("EnableGraphicsUpdate: %s" % exc)
+        try:
+            sw.CommandInProgress = False
+            after, ok = _read_command_flag(sw)
+            if not ok or after is not False:
+                raise RuntimeError("回读 %r（期望 False）" % (after,))
+        except Exception as exc:  # noqa: BLE001
+            restore_errors.append("CommandInProgress: %s" % exc)
+        if restore_errors:
+            # 保留标记，让下一次连接/调用还能尝试恢复。
+            raise SwError("SW_COM_RESTORE_FAILED：恢复批量状态失败：%s"
+                          % "；".join(restore_errors))
+        _marker_clear()
+
+
+def begin_op_batch(op: str, doc=None, pause_graphics: bool = False) -> None:
+    """run_op 在调用 handler 前登记；handler 首次 connect() 时自动进入 command_batch。"""
+    _com_batch_thread.pending_batch = None
+    if not batch_applicable(op) or not com_batch_enabled():
+        return
+    _com_batch_thread.pending_batch = {
+        "op": str(op), "doc": doc, "pause_graphics": bool(pause_graphics), "started": False,
+    }
+
+
+def _maybe_start_pending_batch(sw) -> None:
+    pending = getattr(_com_batch_thread, "pending_batch", None)
+    if not pending or pending.get("started"):
+        return
+    if getattr(_com_batch_thread, "batch_application", None) is not None:
+        return
+    cm = command_batch(sw, doc=pending.get("doc"),
+                       pause_graphics=bool(pending.get("pause_graphics")), op=pending.get("op", ""))
+    cm.__enter__()
+    pending["started"] = True
+    _com_batch_thread.active_batch_cm = cm
+
+
+def end_op_batch() -> None:
+    """handler 返回/抛错后收口：退出批量、恢复刷新并回读标志。"""
+    _com_batch_thread.pending_batch = None
+    cm = getattr(_com_batch_thread, "active_batch_cm", None)
+    if cm is not None:
+        _com_batch_thread.active_batch_cm = None
+        cm.__exit__(None, None, None)
 
 
 def active_doc(sw):
@@ -235,12 +550,34 @@ def doc_config(doc) -> str:
         return ""
 
 
+def sw_process_id(sw) -> int | None:
+    """当前 COM 连接对应的 SLDWORKS.exe 进程 PID（ISldWorks.GetProcessID）。
+
+    和按进程名抓第一个的 `_sldworks_pid()` 不同：这里问的是 COM 实际连上的那个
+    实例，多开 SolidWorks 时不会把别的实例 PID 当成自己。读不到返回 None。
+    """
+    try:
+        return int(_value(sw, "GetProcessID"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def doc_update_stamp(doc) -> int | None:
+    """文档更新戳（IModelDoc2.GetUpdateStamp）。每次模型更新会变，读不到返回 None。"""
+    try:
+        return int(_value(doc, "GetUpdateStamp"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def get_status() -> SwStatus:
     try:
         sw = connect()
+        pid = sw_process_id(sw)
+        extra = {"processId": pid} if pid is not None else {}
         doc = sw.ActiveDoc
         if doc is None:
-            return SwStatus(running=True, error="SW 在运行，但当前没有打开的文档")
+            return SwStatus(running=True, error="SW 在运行，但当前没有打开的文档", extra=extra)
         doc_type = int(_value(doc, "GetType"))
         info = {
             "title": str(_value(doc, "GetTitle")),
@@ -248,8 +585,10 @@ def get_status() -> SwStatus:
             "type": DOC_TYPE_NAMES.get(doc_type, f"未知({doc_type})"),
             "typeId": doc_type,
             "configuration": doc_config(doc),
+            "processId": pid,
+            "updateStamp": doc_update_stamp(doc),
         }
-        return SwStatus(running=True, document=info)
+        return SwStatus(running=True, document=info, extra=extra)
     except SwError as exc:
         return SwStatus(running=False, error=str(exc))
     except Exception as exc:  # noqa: BLE001

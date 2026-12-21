@@ -2,6 +2,11 @@
 
 > 下面是搬出前的 SKILL.md 原文（592 行）。操作口径以 SKILL.md 为准，这里是内幕细节（COM API 参数个数、dispid、实测数字、设计取舍）。
 
+> **2026-12-21 追加：撤销/重做 + 文件级重命名（D5/D6）内幕**
+> - `IModelDoc2.EditUndo2(Int32 Steps) -> Void` / `EditRedo2(Int32 Steps) -> Void` 晚绑定可直调，成功也返回 `None`；**空栈/超栈深不抛异常、静默返回 None、文档不变**，所以 op 只能靠前后快照判 `changed`，返回 `NO_CHANGE` warning。`ClearUndoList` 存在但别动用户历史。
+> - 撤销按 SolidWorks 事务步进：40×30×10 凸台 + Ø10 深 4 切除共 22 特征、11685.84 mm³；undo 1 去掉切除剩 21 特征、12000 mm³（草图2仍在）；undo 2 连带撤掉凸台与依赖草图，余 19 特征、0 实体；redo 1 恢复凸台+草图2（12000），redo 2 恢复切除（11685.84）。steps 传 5 而栈仅 2 时只恢复到栈底，不报错。
+> - `file_rename` 纯 `os.rename`/`os.replace`：SolidWorks 正开着文件时 Windows 返回 winerror 32 → 映射 `FILE_LOCKED`；同目录大小写改名经同目录临时名两步走并失败回滚。改名不触碰 SW 内存文档，SW 里旧标题仍在，需关闭后按新路径重开；`doc-index.json` 若已缓存需重新 refresh。测试件改名后 `dev_close delete:true` 按新标题匹配不到旧账本 stem，需手工把该条 `deleted` 置 true（或改名前后同步账本）。
+
 > **2026-12-17 追加：限位角度配合（MateLimitPlanarAngleDim）内幕**
 > - 类型：`assembly {action:"mate", type:"limit_angle", min_angle_deg, max_angle_deg, angle_deg?, flip?, align?}`；合页实参 `a=页板B/right, b=页板A/right, min 0, max 180, flip:true`（等价 align=anti）→ `D1@LimitAngle` 0° 全开 180° 闭合（页板 B 自 −180° 转回 0°），越界值被 SW 静默夹在 [min,max]。
 > - 路线：`AddMate5` 建不出限位；必须 `doc.CreateMateData(6)` → `md.EntitiesToMate = VARIANT(pythoncom.VT_ARRAY|pythoncom.VT_DISPATCH, [obj1._oleobj_, obj2._oleobj_])`（Python list/tuple 静默无效，CreateMate 得到空/失败）→ `md.MinimumAngle/MaximumAngle/Angle`（弧度）/`FlipDimension`/`MateAlignment`（closest=2/aligned=0/anti=1）→ `doc.CreateMate(md)` 返回 mate，类型 `MateLimitPlanarAngleDim`，Interface `IAngleMateFeatureData`。
@@ -25,7 +30,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 |---|---|
 | `sw_status` | 开工第一调：SW 在不在、pid、开着哪些文档、预算余量 |
 | `sw_doc` | `action=list/new/open/close/save/export/inspect` |
-| `sw_build` | 建模主入口，`steps[]` 只认 sketch / plane / extrude / cut / revolve / loft / sweep；`extrude` 与 `cut` 都可带 `thin` 出薄壁 |
+| `sw_build` | 建模主入口，`steps[]` 只认 sketch / plane / extrude / cut / revolve / loft / sweep；`extrude` 与 `cut` 都可带 `thin` 出薄壁；M2 两步提交 `plan` / `plan_digest` |
 | `sw_feat` | `fillet/chamfer/shell/mirror/pattern/helix/hole/hole_std/hole_table/thread/cosmetic_thread/draft/edit/project_curve/pick/split_line/sweep_cut/axis` |
 | `sw_param` | `dimension/list/set/equation/config/check` |
 | `sw_view` | 出图（视角只是候选，见下方视角坑） |
@@ -106,7 +111,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `new` | 新建零件/装配/工程图；**给 `name` 就当场命名落盘**（见下"建件即命名"） | `type` `template` `name` `dir` `force` |
 | `open` | 打开已有文件 | `path` `lightweight` |
 | `close` | 先存再关，回收内存。**必须点名 `doc`，或显式 `all:true`**；参数名写错直接报错 | `doc` `all` `untitled` `save` `force` |
-| `build` | 草图+拉伸+切除，一次调用多步 | `steps` `atomic` |
+| `build` | 草图+拉伸+切除，一次调用多步 | `steps` `atomic`；统一写 op 闸门另认 `plan` / `plan_digest` |
 | `inspect` | 质量属性、包围盒、特征树、拓扑自检（默认 auto：面数≤150 或命中缓存才跑） | `features` `diag`(auto/on/off)；回包带 `timing`（分段耗时） |
 | `save` | 原地存；给路径就另存 | `path` `overwrite` |
 | `export` | STL / STEP / PDF | `path` `overwrite` |
@@ -487,7 +492,7 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
 - **长 op 的 `/op` 回包是"受理包"，不是结果**：`inspect` 在千面件上 25 s 以上会直接回
   `{"ok":true,"pending":true,"jobId":"…","data":null}`。必须 `GET /job?jobId=…&wait=N` 取
   `data.result`。**受理包本身也带 `ok:true`**，所以任何封装都要**先判 `pending`、再判 `ok`**
-  —— `work/swj.py` 2026-12-16 前就是顺序写反，长 op 读数恒为空，被误记成"`inspect` 回空包 / 体积 0"。
+  —— `tools/swj.py` 2026-12-16 前就是顺序写反，长 op 读数恒为空，被误记成"`inspect` 回空包 / 体积 0"。
   手工 curl 同理：见到 `pending:true` 就转 `/job`，别把空 `data` 当"模型崩了"。
 - **`inspect` 的拓扑自检（`diag`，2026-12-16 R1 优化）**：之前每次 `inspect` 都逐面走 COM 算
   `geometry_diag`，一次 20 s–130 s，千面件能把桥拖到 CHILD_DEAD。现在：
@@ -623,9 +628,50 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
 ## 统一特征编辑 feat_edit（2026-12-21 实机验收）
 
 - **入口唯一**：新建仍是 `sw_feat_<type>`，编辑统一走 `sw_feat_edit_feature` / `sw_feat op=edit` / 桥 `feat_edit`；内部 `_EDIT_STRATEGIES` 按 `GetTypeName2` 分发，不按类型复制独立编辑工具。新增特征工具的完成标准：新建 + 编辑策略登记 + 实机验证 + 文档/契约同步。
-- **已接入标量字段**：圆角 `radius`、倒角 `width`、拉伸/切除 `depth`、抽壳 `thickness`（均 mm，D1；也接受 `*_mm` 别名）；旋转 `angle` / `angle_deg`（度，D1，范围 (0,360]）；`scope=current/all/配置名`、`dry_run`。
-- **写入链**：`feat.Parameter("D1")`（退回 `doc.Parameter("D1@特征名")`）→ `IDimension.SetSystemValue3` → `EditRebuild3` → 回读 `SystemValue` 容差比对 + `GetWhatsWrongCount` + 体积/bbox 前后对比；失败恢复旧值并重建。回包带 `geometryChanged`（体积或 bbox 是否真变）；未变时带 `warning`（尺寸已改且回读一致，但可能该尺寸不是当前端条件/方向的控制尺寸），JS 输出也带告警，避免把“尺寸数值变了”误报成“几何变了”。
+- **已接入标量字段**：圆角 `radius`、倒角 `width`、拉伸/切除 `depth`、抽壳 `thickness`（均 mm，D1；也接受 `*_mm` 别名）；旋转 `angle` / `angle_deg`（度，D1，范围 (0,360]）；拔模角度；圆顶高度；线性/圆周阵列份数与间距/总角度；螺旋线/涡状线高度/螺距/圈数（F8，走 HelixFeatureData，仅 scope=current）；普通特征支持 `scope=current/all/配置名`、`dry_run`。
+- **写入链**：`feat.Parameter("D1")`（退回 `doc.Parameter("D1@特征名")`）→ `IDimension.SetSystemValue3` → `EditRebuild3` → 回读容差比对 + `GetWhatsWrongCount` + 体积/bbox 前后对比；失败恢复旧值并重建。回读/回滚按目标配置走 `GetSystemValue2(配置名)`（**不能只读活动配置的 `SystemValue`**：活动=默认时写 `scope=V` 会读回默认旧值并误回滚，Q9 实测）；`scope=all` 在本机 SW2024 SP0.1 用 `SET_ALL_CONFIGS=2` 写后非活动配置读回 0，现改为逐配置按 `SET_SPECIFIC_CONFIG=3` 写；回滚同样逐配置恢复各自旧值。只写非活动配置时不做活动配置体积对比（`geometryChanged:null`）。回包带 `geometryChanged`（体积或 bbox 是否真变）；未变时带 `warning`（尺寸已改且回读一致，但可能该尺寸不是当前端条件/方向的控制尺寸），JS 输出也带告警，避免把“尺寸数值变了”误报成“几何变了”。
 - **坑**：`doc.Extension.GetWhatsWrongCount` 在本机 pywin32 下按属性暴露，直接加括号会被 except 吞成 None；必须 `sw_com._value(doc.Extension, "GetWhatsWrongCount")` 才能拿到重建错误数（0→1 可检出抽壳厚度 500 的坏值并回滚）。`Feature.GetErrorCode2(False)` 的 byref 参数只做 best-effort，失败不影响主校验链。
 - **切除深度方向**：单向切除（`build` cut `one_way:true`）D1=深度，5→8 体积 28407.301→28171.681；双向盲切（默认 `one_way:false`）草图在外侧面上时 D1 朝外、改了不影响实体，回包 `geometryChanged:false` + `warning`。要改有效深度优先用单向切除，或看重建后几何告警。
 - **旋转角度（2026-12-21 实机）**：`GetTypeName2` 实测为 `Revolution`（不是 `Revolve`）；`D1@旋转1` 的 `SystemValue` 是弧度，270°→180°→90° 体积 56548.668→37699.112→18849.556、bbox 同步收缩。**坑**：该 D1 的 `IDimension.GetType()` 在本机 SW2024 SP0.1 返回 `1`（`swOrdinateDimension`），不是 `swAngularDimension=3`，角度校验放行 `1/3/None`。
-- **未接入**：拔模/阵列/孔/螺旋线/扫描/圆顶/Flex/螺纹/镜像/分割线/投影曲线/曲面/钣金/草图在 `_EDIT_UNSUPPORTED` 登记原因，返回 `EDIT_NOT_SUPPORTED`；原始尺寸可走 `sw_param_set`。
+- **螺旋线编辑（F8，2026-12-21 实机）**：`Helix` 的 `GetFirstDisplayDimension` 只有一个 `D7@螺旋线/涡状线N`（起始角类，GetType=1，SystemValue=0），高度/螺距/圈数不是 D 尺寸，不能走 `IDimension.SetSystemValue3`；改走 `feat.GetDefinition()` → `IHelixFeatureData`（`DefinedBy` 0 螺距+圈数 / 1 高度+圈数 / 2 高度+螺距 / 3 涡状线，`Height`/`Pitch` 米，`Revolution` 圈）→ `feat.ModifyDefinition(def, doc, empty_dispatch())`（第三参必须是空 DISPATCH，传 None 报“类型不匹配”），SW 按 `DefinedBy` 重算派生量（2 模式改 Pitch/Height 会改 Revolution；0 模式改 Height 被忽略；3 模式 Height 恒 0）。`feat_edit` 自定义 `helix_data` 分支：单改派生量自动切模式并保留一个既有量（0→2 改高保螺距、1→0 改螺距保圈数、2→0 改圈数保螺距），多字段按所给量定模式，三量同时给必须满足 高=螺距×圈数；涡状线拒 height；仅支持 scope=current。曲线件无体积/质心，`geometryChanged` 除包围盒外还看参数是否变化（保高度改螺距时包围盒不变但曲线真变了）。失败回滚 `_helix_rollback` 用旧 DefinedBy+三量重新 ModifyDefinition 并回读校验（已实机验证 0→2→0 恢复）。
+- **异型孔向导编辑（F9，2026-12-21 实机）**：`HoleWzd` 的 `GetDefinition()` 返回 `IWizardHoleFeatureData2`，没有可走 `IDimension.SetSystemValue3` 的建模尺寸（`GetFirstDisplayDimension` 仅 `D2@孔螺蚊线N`，取不到名称/值）。自定义分支 `hole_wizard_data`：`AccessSelections(doc, empty_dispatch())` → 设字段 → `ModifyDefinition(def, doc, empty_dispatch())` → `ReleaseSelectionAccess` → `EditRebuild3`；仅支持 `scope=current`。字段映射：`size` 走 `ChangeStandard(Standard2, FastenerType2, size)`；`diameter` 按 threaded/through 映射 `ThruTapDrillDiameter`/`TapDrillDiameter`/`ThruHoleDiameter`/`HoleDiameter`；`depth` 映射 `TapDrillDepth`/`HoleDepth`（通孔拒绝）；`thread_depth`→`ThreadDepth`；柱沉头 `CounterBoreDiameter`/`CounterBoreDepth`；锥沉头 `CounterSinkDiameter`/`CounterSinkAngle`（用户给度、内部转弧度）。预检：盲孔螺纹 `thread_depth < depth`、柱/锥沉直径大于主孔、盲孔柱沉深小于盲孔深、锥角 `(0,180)`；写后回读比对 + 不变量 + whatsWrong 增量 + 体积非零检查，失败回滚旧 size（再次 `ChangeStandard`）+ 旧 activeProps 并回读。**实机坑**：① `ChangeStandard`/`ModifyDefinition` 可能改特征名（M6 螺纹孔N→M8 螺纹孔M），响应回 `featureAfter` 并在 message 提示；失败回滚后名字也可能变，错误信息附「当前特征名=…」。② 同次写入 `depth=20 / thread_depth=12` 时 SW 把 `ThreadDepth` 截断到 9 mm，二次单写仍只到 10 mm（`ThreadDepth` 受当前/底孔深度内部上限约束），工具按回读校验失败回滚报 `EDIT_FAILED`，不静默接受截断值；验收可用 `depth=20 / thread_depth=8`。③ 在 `ModifyDefinition` 前用同一 definition 对象回读属性可能滞后（旧值），校验必须以重建后 fresh `GetDefinition()` 为准；不要显式设 `ThreadDiameter`（实测会把公称径带偏）。④ 仅改螺纹深度时体积/bbox/质心不变，`geometryChanged:false` + `definitionChanged:true` + warning 属正常。⑤ `ChangeStandard` 后未显式指定的标准派生尺寸会按新规格默认值重算（实机 M6→M8 后底孔 Ø5→6.8），回包 `derivedChanges` 标出。`hole_wizard.js`/`ops_hole_wizard.py` 的 `_fix_tap_definition` 同用 `empty_dispatch()` 作为第二/第三参，不要传 None。
+- **未接入**：扫描/放样/Flex/螺纹/镜像/分割线/投影曲线/曲面/钣金/草图在 `_EDIT_UNSUPPORTED` 登记原因，返回 `EDIT_NOT_SUPPORTED`；原始尺寸可走 `sw_param_set`。（异型孔、螺旋线、拔模、圆顶、线性/圆周阵列已接入，见上方 `feat_edit` 说明。）
+- **阵列参数（Q4，2026-12-21 收口）**：`feat_pattern` 的 `axis` 生效——线性是方向轴 `x/y/z` 或三分量向量（默认 x），圆周是参考轴名（留空自动建 Z 轴）；`direction_name` 已废弃，仅兼容旧调用保留，不再传给 `FeatureLinearPattern4`。
+
+## 计划预检 + `plan_digest` 两步提交（M2 最小版，2026-12-21 实机验收）
+
+- **落点**：新增 `packages/core/py/plan_gate.py`，在 `forge_server.run_op` 的写操作分支（`doc_guard.is_write(op)`）统一拦截，不逐个改 op。控制字段 `plan` / `plan_digest` 在 `doc_guard` 之后由 `plan_gate.split_args` 剥离，handler/work_card/geom_assert 只看到业务参数。
+- **预检（`plan:true`）**：只做 doc_guard 文档解析、`work_card.begin` 预检（缺卡/卡不合规在 `on` 档与提交同口径提前拒）和静态参数校验（`build`：steps 非空、≤60 步、每步是对象且 op 属 sketch/plane/extrude/cut/revolve/loft/sweep，sketch entities 非空，extrude/cut/revolve 必带 sketch；另外要求显式 `doc`）；不调 handler、不保存、不跑 `geom_assert`、成功后跳 `doc_guard.after_op` 与归属簿认领。
+- **digest**：sha256，输入 `{v:1, op, args, doc}`，其中 `args` 是去掉控制字段后的规范化 JSON（sort_keys），`doc=binder` 绑定 `ref`（doc 参数）、解析后的 `title`/`path`、盘上文件 `{size, mtime_ns}`（已保存件）与 M3 身份 `identity={processId, configuration, updateStamp}`；未命名件没有 file 字段。对象键序不影响摘要，但数值必须原样提交（`10` 与 `10.0` 会按不同 args 失配），任何值/步骤顺序/doc 变化都会失配。
+- **提交（`plan_digest`）**：同一 op、同一 args（去掉 `plan`）加 `plan_digest`，重算比对；不一致抛 `PLAN_DIGEST_MISMATCH` 且不执行、不改模型。`plan` 与 `plan_digest` 同时给 → `BAD_REQUEST`；读 op 带这两个字段 → `BAD_REQUEST`；不带控制字段的老调用完全走原路径。op 自带 `dry_run`（如 `feat_edit`）与 `plan` 互不替代，最小版不混用校验。
+- **录制**：`recorder.record_op` 对预检成功（`data.plan=true`）和计划闸门拒绝（失败且 args 带 plan/plan_digest）不展开 `build` 的 step 行；预检 op 摘要记 `plan:true` + `planDigest` 前 16 位；真正带 digest 提交成功仍正常展开 step 行。
+- **实机验收（SW2024 SP0.1，临时件 `测试_测试_M2计划预检_01_01`）**：基线 solids=0 / modelingFeatureCount=4 / sketchCount=0 / 文件 41290 B；`plan:true` 返回 64 位 digest 且上述四项与文件 mtime 完全不变；原样提交成功 solids 0→1、modelingFeatureCount 4→5、sketchCount 0→1、文件 size/mtime 不变；预检 depth=20 后改 depth=21 提交被拒 `PLAN_DIGEST_MISMATCH`，体积保持 785.398 mm³；同 digest 按 depth=20 提交成功体积 1570.796 mm³（π·5²·20）；缺开工卡预检提前 `NO_WORK_CARD`；`feat_edit` 经统一闸门 `plan:true` 预检返回 digest、体积保持 1570.796 mm³。测试件与卡片已删；重载后 golden 六链 PASS、`contract.py --check` OK、语法 114/114。
+- **边界（最小版）**：JS/MCP 工具层目前只给 `sw_forge_build` / `sw_build` 加 `plan`/`plan_digest`；其他写 op 已由 `run_op` 统一支持，但走 `/op` 或 MCP `sw_op` 传字段，JS 独立工具的 `additionalProperties:false` schema 尚未逐项开放。op 自带 `dry_run` 与 `plan` 的交互未做专门拒绝/组合语义；预检不做完整几何可行性检查（例如草图是否闭合、后续特征名是否已存在等仍由提交阶段 handler 判定）。
+
+## 目标身份绑定（M3，2026-12-21 实机验收）
+
+- **落点**：`packages/core/py/doc_guard.py` 在 K1 的 path+size/mtime 指纹与 `own_user_doc` 之外加第四道闸 `SW_INSTANCE_MISMATCH`，核对三层身份：`processId`（`sw_com.sw_process_id(sw)` = `ISldWorks.GetProcessID`，取 COM 实际连接实例，不是按进程名抓第一个）、`configuration`（`sw_com.doc_config(doc)` = `ConfigurationManager.ActiveConfiguration.Name`）、`updateStamp`（`sw_com.doc_update_stamp(doc)` = `IModelDoc2.GetUpdateStamp`）。新增辅助：`doc_guard.last_identity()`、`doc_guard.split_args()`、`doc_guard.forget()`。
+- **绑定时机**：首次写某文档时在当前目标上建立绑定；已保存件按规范路径键写入 `$SW_FORGE_WORK\doc-bindings.json`（`SW_FORGE_DOC_BINDINGS` 可改，格式 `{version:1, docs:{key:{path,title,processId,configuration,updateStamp,at}}}`），未命名件按标题存进程内存。已有 K1 ack 的用户件若还没有身份绑定，会在通过 K1 时补绑，不额外要求确认。
+- **写前核对**：`doc_guard.check` 解析 doc 后取当前三层身份，与绑定逐字段比对；任一变化抛 `SW_INSTANCE_MISMATCH`（`run_op` 映射 `blocked:true` / `retryable:false` 并附 `retry_hint`），不执行 handler、不改模型，也不自动改连前台或别的实例。读不到任一字段（PID None / configuration 空 / updateStamp None）抛 `SW_DOCUMENT_STATE_UNAVAILABLE`，不带无法验证的状态继续写。
+- **显式重绑**：任何写 op 可加控制字段 `rebind_doc:true`（`doc_guard.split_args` 在写分支剥离，合法值 true/false/1/0/yes/no 等；读 op 带它 `BAD_REQUEST`；非法值 `BAD_REQUEST`；不进 handler，也不进 plan args）。带它时允许当前身份覆盖绑定；若是用户件且指纹也不符，仍要走 `own_user_doc:true` 确认路径。
+- **写后刷新**：`doc_guard.after_op` 在成功写后重新读取当前三层身份刷新绑定（包括 `update_stamp`；例如 `param_config activate` 切配置、`param_set`/`build` 改模后不会自己拦自己），并保留 `save` 成功后的用户件盘上指纹确认。失败回滚或外部改动导致 update_stamp 变化时不刷新，下次写前会要求显式 `rebind_doc:true`。
+- **清理**：`dev_close` 关闭/删除测试件（含 `stale:true` 批量清）时调用 `doc_guard.forget(path)` 删除对应绑定，避免同名新测试件被旧账误拦；`golden-regression.ps1` 无需额外改账本即可重复跑。
+- **status / 计划摘要联动**：`sw_com.get_status()` 的 document 增加 `processId`/`configuration`/`updateStamp`；无文档时 `status` 的 `instance.processId` 仍可见；`plan_gate.doc_binder(..., identity)` 把 `identity` 放进 digest，预检回包新增 `docIdentity`。预检后若目标模型被其它写操作更新，旧 digest 提交在 `plan_gate.verify` 失配报 `PLAN_DIGEST_MISMATCH`（若先撞绑定则报 `SW_INSTANCE_MISMATCH`，同样不执行）。
+- **实机验收（SW2024 SP0.1，临时件 `测试_M3身份绑定_01`）**：`status` 回 processId=39504 / configuration=默认 / updateStamp=140；首次 `build` 成功并把绑定 updateStamp 刷到 142，之后 `param_config` 写操作不再误拦；外部 `win32com` `ShowConfiguration2("默认")` 从 Cfg2 切回默认后，下一次写 op 被 `SW_INSTANCE_MISMATCH` 拦截（`configuration 绑定=Cfg2 当前=默认`），加 `rebind_doc:true` 成功并重绑默认；外部直接改 `D1@凸台-拉伸1` 令 update_stamp 142→144 后，下一次写 op 被 `SW_INSTANCE_MISMATCH` 拦截（`update_stamp 绑定=142 当前=144`）；把账本 processId 改为 99999 并 `/reload` 清缓存后，写 op 被 `SW_INSTANCE_MISMATCH` 拦截（`PID 绑定=99999 当前=39504`），`rebind_doc:true` 恢复；`param_config plan:true` 预检 identity=updateStamp 146，桥内 `param_set` 改尺寸到 stamp 148 后提交旧 digest 报 `PLAN_DIGEST_MISMATCH`；读 op 带 `rebind_doc` / 非法值均 `BAD_REQUEST`。测试件与卡片已删；`/reload` 后 golden 六链 PASS、`contract.py --check` OK（96 工具 / 108 op / 3 MCP / 12 只有 op）、语法 114/114。
+
+## COM 批量标志 + 写时暂停刷新（M4，2026-12-21 实机验收）
+
+- **落点**：`packages/core/py/sw_com.py` 新增线程本地 `command_batch(sw, doc=None, pause_graphics=False, op="")`、`begin_op_batch` / `end_op_batch`、`batch_applicable`、`recover_stale_batch`，由 `forge_server.run_op` 在 handler 首次 `sw_com.connect()` 时自动进入（`_finish_connect` → `_maybe_start_pending_batch`），不新增工具/op 或参数。批量默认开启；`SW_FORGE_COM_BATCH=0`（off/false/no）可关，`SW_FORGE_COM_PAUSE_GRAPHICS=0` 可只关写时暂停。
+- **批量范围**：排除离线/纯文本、文件生命周期、视口/显示/运动、工程图 op（`dev_gate` / `dev_list` / `file_index` / `file_rename` / `gb_lookup` / `journal*` / `measure` / `lookup_api` / `library_part` / `dfm_profiles` / `mesh_*` / `ref_*` / `new` / `open` / `close` / `dev_new` / `dev_close` / `save` / `export` / `view` / `capture` / `section` / `ref_geometry` / `motion` / `win_frame` / `drawing*` / `dwg_*` 等，见 `_COM_BATCH_SKIP` 与前缀表）；其余核心 COM 读写 op（`status`、`inspect`、`census`、`param_*`、`build`、`feat_*` 等）进批量。写分支 `begin_op_batch(op, doc=_plan_doc, pause_graphics=True)`，读分支 `begin_op_batch(op, doc=None, pause_graphics=False)`，`finally: end_op_batch()`。
+- **标志语义**：批内把 `sw.CommandInProgress = True` 合并宿主刷新；若进入前外部已为 True，则不抢标志、不覆盖（退出也不复位）。写时取 `doc.ActiveView`，仅当 `EnableGraphicsUpdate` 为 True 时置 False；退出恢复 True 并调用 `doc.GraphicsRedraw2()` 重绘；若进入前已是 False（别人暂停的）则不接管、不恢复。正常/异常退出均恢复并回读；恢复失败抛 `SW_COM_RESTORE_FAILED`，进入失败抛 `SW_COM_BATCH_FAILED`（`_NON_RETRYABLE_HINTS` 已列，不重试）。异常发生在 handler 内由 `finally` 恢复；若桥超时硬杀子进程来不及 `finally`，由下一进程恢复。
+- **超时 marker**：进入批量前把 `{version, childPid, swPid, op, started}` 以临时文件+`os.replace` 原子写入 `$SW_FORGE_WORK\logs\com-batch-active.json`（`SW_FORGE_COM_BATCH_FILE` 可覆盖）；正常恢复删除，恢复失败保留。下一次 `connect()` 的 `_finish_connect` 调 `recover_stale_batch`：marker 写入进程 pid 已死才回读并把遗留 `CommandInProgress=True` 复位为 False 后删 marker；写入进程还活着则不碰；同一进程内当前不在批次的 marker 视为陈旧清掉。
+- **开发坑**：会话里启动 SW 实例、切换实例、文件生命周期、图形播放等不要全局 `AddToDB` 或批量，仍单独处理（本次按白名单外的排除表处理）。建 `doc` 绑定时别在主进程外造未关闭测试件；A/B 测试用独立 `SW_FORGE_HOME`/`SW_FORGE_WORK`/`SW_FORGE_LOG=0`/`SW_FORGE_CARD_GATE=on` 与独立 `SW_FORGE_DOC_BINDINGS`/`SW_FORGE_DOC_ACKS`/`SW_FORGE_COM_BATCH_FILE`，并把各功能包 `py` 目录加入 `SW_FORGE_OP_PATH`。
+- **离线 FakeSW 单测**：基本开关/回读、handler 抛异常恢复、外部已占 True 不抢、恢复失败抛 `SW_COM_RESTORE_FAILED` 且保留 marker、后续 `recover_stale_batch` 清掉、嵌套共享外层标志。
+- **实机验收（SW2024 SP0.1 + Python 3.12）**：
+  - 重载后 golden 六链 PASS（S1–S6 体积/bbox 与基线一致），golden 后外部读 `CommandInProgress=False`、无 marker。
+  - 真实刷新探针：进批前 `view.EnableGraphicsUpdate=True / cmd=False`；批内 `view=False / cmd=True`；退出后 `view=True / cmd=False`，marker 删除。
+  - 临时件 `测试_M4批量标志_01.SLDPRT`（80×60×5 底板 + 3×φ16 凸台，实体体积 27015.9289 / 35811.6812 mm³ 两尺寸档），同一 `forge_server.run_op` 交替 `SW_FORGE_COM_BATCH=0/1` 各 6 轮：`param_set`（4 个拉伸深度）关批量 `[2903.33, 2436.63, 2449.52, 2220.69, 2224.23, 2560.53]` ms 中位 2443.07，开 `[1896.62, 1805.87, 1770.67, 1818.78, 2031.75, 1601.36]` 中位 1812.32（1.35×）；`inspect{features:true}` 关 `[4716.43, 4816.98, 4706.85, 4013.82, 4598.8, 4260.51]` 中位 4652.83，开 `[739.31, 531.3, 589.86, 512.2, 502.22, 442.08]` 中位 521.75（8.92×）。每轮结束 `CommandInProgress=False`、marker 不存在。
+  - 异常：`feat_edit` 不存在特征回 `NOT_FOUND`，结束后 `CommandInProgress=False`、无 marker。
+  - 超时：24 组草图+拉伸 `build`（`atomic:false`, `timeout:5.0`）被强杀，返回 `TIMEOUT`（预算 5 秒用尽，子进程已杀）；期间及之后观测 `CommandInProgress=True`、marker 在；下一次 `status` 新子进程 pid 49792 `connect()` 自动恢复，之后 `CommandInProgress=False`、marker 不存在。
+  - 清理：`dev_close delete:true` 成功；测试件、卡片、临时 A/B 脚本已删；`dev_list tests=[]`；`doc-bindings.json` 空；最终 SW `CommandInProgress=False`、`ActiveDoc` 空、marker 不存在。
+- **显式 timeout 限制**：桥 `swd._resolve_budget` 只接受 `5.0 ≤ timeout ≤ 86400` 的显式值，传 1 秒会被忽略回落到 op 默认预算；测超时须给足步数且用 ≥5 秒预算。

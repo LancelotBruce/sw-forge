@@ -56,6 +56,15 @@ def op(func):
     return func
 
 
+def _forget_binding(path):
+    """测试件关掉/删掉后清掉 M3 身份绑定，避免同名新件被旧账误拦。"""
+    try:
+        import doc_guard
+        doc_guard.forget(path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _ledger_view(sw):
     items = sw_com._scratch_reconcile(sw)
     live = sw_com._scratch_live(sw)
@@ -391,7 +400,9 @@ def dev_close(args):
             if fn.lower() in live:
                 continue
             try:
-                os.remove(os.path.join(folder, fn))
+                fp = os.path.join(folder, fn)
+                os.remove(fp)
+                _forget_binding(fp)
                 removed.append(fn)
                 _mark_ledger_closed(folder, stem=os.path.splitext(fn)[0], deleted=True)
             except OSError as exc:  # noqa: PERF203
@@ -444,6 +455,7 @@ def dev_close(args):
         except OSError as exc:  # noqa: PERF203
             failed.append({"title": title, "error": "关了但删文件失败：%s" % exc})
     if closed and in_tests:
+        _forget_binding(path)
         _mark_ledger_closed(folder, title=title, stem=os.path.splitext(os.path.basename(path))[0],
                             deleted=bool(deleted))
     return {"ok": True, "closed": closed, "failed": failed, "deleted": deleted}

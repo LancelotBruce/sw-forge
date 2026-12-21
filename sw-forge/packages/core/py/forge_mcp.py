@@ -25,6 +25,7 @@
 
 import argparse
 import ctypes
+import inspect
 import json
 import os
 import sys
@@ -162,12 +163,14 @@ def drop_lock():
 
 
 # ------------------------------------------------------------ 工具表
-# 为什么只有 8 个而不是 64 个：单包 4~8 个工具时模型选得最准（12-09 的实测结论）。
-# 其余 op 走 sw_op 兜底，一个都不少；分组只是把最常用的搬到明面上。
+# M1（2026-12-21）：默认 tools/list 只暴露 3 个发现网关入口（search / describe / call），
+# 覆盖下面 8 个旧入口 + 全部 ops，压缩工具清单长度；SW_FORGE_MCP_DISCOVERY=full
+# 可回退旧 8 工具直出。旧 8 工具的名字仍然可以直接 tools/call（以及经 sw_call_tool 调），
+# 未知名字会得到结构化 UNKNOWN_TOOL + 候选建议。
 
 _OBJ = {"type": "object", "additionalProperties": True}
 
-TOOLS = [
+LEGACY_TOOLS = [
     {
         "name": "sw_status",
         "description": "开工第一调：SolidWorks 是否在跑、连接的是哪个 pid、当前打开哪些文档、"
@@ -196,6 +199,7 @@ TOOLS = [
         "name": "sw_build",
         "description": "建模主入口：按顺序跑 steps。每步 op 只认 sketch / plane / extrude / cut / "
                        "revolve / loft / sweep。尺寸一律 mm。atomic=true 时某步失败会回滚本次已建特征。"
+                       "两步提交：先 plan=true 只预检拿 plan_digest（不改模型/不保存），再原样带 plan_digest 提交。"
                        "坐标用 [x, y, z] mm 数组；圆用 {\"type\":\"circle\",\"center\":[..],\"radius\":3}。",
         "inputSchema": {
             "type": "object",
@@ -205,6 +209,10 @@ TOOLS = [
                                          "{\"op\":\"extrude\",\"sketch\":\"草图1\",\"depth\":10}]"},
                 "doc": {"type": "string"},
                 "atomic": {"type": "boolean", "default": True},
+                "plan": {"type": "boolean", "default": False,
+                         "description": "true=只预检不改模型，返回 plan_digest"},
+                "plan_digest": {"type": "string",
+                                "description": "预检拿到的摘要；带它提交时必须与预检参数/目标完全一致"},
                 "launch": {"type": "boolean", "default": False,
                            "description": "true 才允许自动启动 SolidWorks"},
             },
@@ -216,7 +224,21 @@ TOOLS = [
         "description": "特征：fillet/chamfer/shell/mirror/pattern/helix/hole/hole_wizard/draft/edit/"
                        "project_curve/pick/split_line/sweep_cut/axis/suppress/unsuppress。"
                        "edit=统一编辑已有特征（按类型分派）：圆角 radius、倒角 width、拉伸/切除 depth、"
-                       "抽壳 thickness（mm，也接受 *_mm 别名）、旋转 angle/angle_deg（度，范围 (0,360]），"
+                       "抽壳 thickness（mm，也接受 *_mm 别名）、旋转 angle/angle_deg（度，范围 (0,360]）、"
+                       "拔模 angle/angle_deg（度，范围 (0,90)，仅改拔模角，方向/中性面需重建）、"
+                       "圆顶 height/height_mm（mm，仅改圆顶高度，反向/椭圆/目标面需重建）、"
+                       "螺旋线 height/height_mm（mm）、pitch/pitch_mm（mm）、"
+                       "revolutions/revolution/rev/turns（圈，>0；涡状线无高度，只改 pitch/revolutions；"
+                       "仅 scope=current，单改派生量按规则切换定义方式，走 HelixFeatureData+ModifyDefinition）、"
+                       "异型孔向导 HoleWzd size（规格字符串如 M6/M8/3/8，走 ChangeStandard，未显式指定的标准派生尺寸按新规格默认值重算）、"
+                       "diameter/diameter_mm（主孔/底孔 mm）、depth/depth_mm（盲孔深 mm）、"
+                       "thread_depth/thread_depth_mm（螺纹深 mm）、counterbore_diameter/counterbore_depth（柱沉孔 mm）、"
+                       "countersink_diameter（mm）/countersink_angle/countersink_angle_deg（度，(0,180)）；"
+                       "HoleWzd 走 IWizardHoleFeatureData2+ModifyDefinition，仅 scope=current，通孔不支持 depth，"
+                       "非螺纹不支持 thread_depth，非对应沉孔不支持沉头字段；"
+                       "线性阵列 count/instances（整数>=2）与 spacing_mm/spacing（mm）、"
+                       "圆周阵列 count/instances（整数>=2）与 total_angle_deg/angle_deg/angle（度，(0,360]）；"
+                       "阵列方向/轴/翻转/等分/几何图案需重建；"
                        "scope=current/all/配置名，dry_run 可预演；"
                        "写后回读+重建校验，失败自动恢复旧值；未接入类型会明确报错。"
                        "suppress/unsuppress=压缩/解除压缩特征或草图（args.names 一个或多个、"
@@ -308,6 +330,57 @@ TOOLS = [
     },
 ]
 
+# 默认对外暴露的发现网关（3 个入口）。旧 8 工具保留在 LEGACY_TOOLS 供 full 模式与直呼。
+TOOLS = [
+    {
+        "name": "sw_search_tools",
+        "description": "工具发现：用中英文关键词搜索可用的 MCP 工具与全部 op（含离线工具）。"
+                       "返回 name / kind(tool|op) / description 与调用方式；"
+                       "搜到后用 sw_describe_tool 看参数，再用 sw_call_tool 调用。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "关键词，如 圆角 / fillet / 导出 STL / 交付审计"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 8,
+                          "description": "返回条数上限，默认 8，最多 30"},
+                "kind": {"type": "string", "enum": ["all", "tool", "op"], "default": "all",
+                         "description": "限定搜旧 MCP 工具、op 或全部"},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "sw_describe_tool",
+        "description": "查看一个工具或 op 的用途、参数 schema 与调用示例（支持旧 MCP 工具名与 op 名）。"
+                       "未知名字返回 UNKNOWN_TOOL 与候选建议。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "工具名或 op 名，如 sw_feat / feat_fillet / file_index"},
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "sw_call_tool",
+        "description": "统一调用入口：name 可以是旧 MCP 工具（sw_status/sw_doc/sw_build/sw_feat/sw_param/sw_view/sw_measure/sw_op）"
+                       "或任意 op 名（如 feat_fillet / file_index / delivery_audit），arguments 传对应参数。"
+                       "旧工具名也可直接 tools/call 直呼；未知名字返回 UNKNOWN_TOOL + 候选。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "要调用的工具名或 op 名"},
+                "arguments": {"type": "object", "additionalProperties": True,
+                              "description": "目标工具/op 的参数对象；省略为空对象"},
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+    },
+]
+
 _DOC_ACTION = {"list": "census", "new": "new", "open": "open", "close": "close",
                "save": "save", "export": "export", "inspect": "inspect"}
 _FEAT_OP = {k: "feat_" + k for k in
@@ -362,6 +435,9 @@ def _map_tool(name, args):
         payload["steps"] = steps
         if "atomic" in args:
             payload["atomic"] = bool(args["atomic"])
+        for key in ("plan", "plan_digest"):
+            if key in args:
+                payload[key] = args[key]
         return "build", payload
     if name == "sw_feat":
         key = str(args.get("op") or "").strip().lower()
@@ -402,6 +478,258 @@ TEXT_LIMIT = 60000
 # 是全局状态，两个请求同时跑必然互相踩。所有 op 调用一律串行。
 CALL_LOCK = threading.Lock()
 
+GATEWAY_NAMES = tuple(tool["name"] for tool in TOOLS)
+_LEGACY_NAMES = {tool["name"]: tool for tool in LEGACY_TOOLS}
+# 提示用：这些 op 不连 SolidWorks（搜到/查到时可放心离线调）。
+_OFFLINE_OPS = {
+    "file_index", "file_rename", "delivery_audit", "library_part", "lookup_api",
+    "journal", "journal_mark",
+}
+
+
+def _discovery_mode():
+    raw = str(os.environ.get("SW_FORGE_MCP_DISCOVERY", "")).strip().lower()
+    if raw in ("full", "legacy", "8"):
+        return "full"
+    return "search"
+
+
+def _effective_tools():
+    return LEGACY_TOOLS if _discovery_mode() == "full" else TOOLS
+
+
+def _json_content(body, is_error=False):
+    try:
+        text = json.dumps(body, ensure_ascii=False, indent=1, default=str)
+    except Exception:  # noqa: BLE001
+        text = str(body)
+    if len(text) > TEXT_LIMIT:
+        text = text[:TEXT_LIMIT] + "\n…（已截断，完整结果看 $SW_FORGE_WORK/logs/forge_mcp.log）"
+    return {"content": [{"type": "text", "text": text}], "isError": bool(is_error)}
+
+
+def _op_description(name, limit=360):
+    fn = OPS.get(name)
+    doc = inspect.getdoc(fn) if fn is not None else ""
+    text = " ".join((doc or "").split())
+    if not text:
+        return "op %s" % name
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _catalog():
+    rows = []
+    for tool in LEGACY_TOOLS:
+        rows.append({
+            "name": tool["name"],
+            "kind": "tool",
+            "description": tool.get("description", ""),
+            "inputSchema": tool.get("inputSchema"),
+            "offline": False,
+        })
+    for name in sorted(OPS):
+        rows.append({
+            "name": name,
+            "kind": "op",
+            "description": _op_description(name),
+            "offline": name in _OFFLINE_OPS,
+        })
+    return rows
+
+
+def _search_catalog(query, limit=8, kind="all"):
+    q_low = str(query or "").strip().lower()
+    tokens = [tok for tok in q_low.split() if tok]
+    if not tokens:
+        return [], 0
+    kind = str(kind or "all").strip().lower()
+    if kind not in ("all", "tool", "op"):
+        kind = "all"
+    scored = []
+    for entry in _catalog():
+        if kind != "all" and entry["kind"] != kind:
+            continue
+        name_l = str(entry["name"]).lower()
+        desc_l = str(entry.get("description") or "").lower()
+        hay = name_l + " " + desc_l
+        if q_low == name_l:
+            score = 1000
+        elif q_low in name_l:
+            score = 500
+        elif all(tok in hay for tok in tokens):
+            score = 200
+        elif len(tokens) > 1 and any(tok in name_l for tok in tokens):
+            score = 120
+        elif q_low in desc_l:
+            score = 80
+        elif any(tok in hay for tok in tokens):
+            score = 30
+        else:
+            continue
+        score += sum(25 for tok in tokens if tok in name_l)
+        score += sum(5 for tok in tokens if tok in desc_l)
+        scored.append((score, entry))
+    scored.sort(key=lambda item: (-item[0], 0 if item[1]["kind"] == "tool" else 1,
+                                  item[1]["name"]))
+    total = len(scored)
+    results = []
+    for score, entry in scored[:limit]:
+        row = {
+            "name": entry["name"],
+            "kind": entry["kind"],
+            "description": entry.get("description", ""),
+            "score": score,
+        }
+        if entry.get("offline"):
+            row["offline"] = True
+        row["callHint"] = (
+            "sw_call_tool(name=%r, arguments={...})" % entry["name"]
+        )
+        results.append(row)
+    return results, total
+
+
+def _suggestions(text, limit=5):
+    results, _total = _search_catalog(text, limit=limit, kind="all")
+    if results:
+        return [{"name": r["name"], "kind": r["kind"],
+                 "description": r["description"][:120]} for r in results]
+    return [{"name": t["name"], "kind": "tool",
+             "description": t.get("description", "")[:120]} for t in LEGACY_TOOLS[:limit]]
+
+
+def _gateway_search(args):
+    query = str((args or {}).get("query") or "").strip()
+    if not query:
+        return _json_content({"ok": False, "code": "BAD_REQUEST",
+                              "message": "query 不能为空（可搜中英文关键词，如 圆角 / fillet / 导出 STL）"}, True)
+    try:
+        limit = int((args or {}).get("limit") or 8)
+    except (TypeError, ValueError):
+        limit = 8
+    limit = max(1, min(30, limit))
+    kind = str((args or {}).get("kind") or "all").strip().lower()
+    if kind not in ("all", "tool", "op"):
+        return _json_content({"ok": False, "code": "BAD_REQUEST",
+                              "message": "kind 只认 all / tool / op"}, True)
+    results, total = _search_catalog(query, limit=limit, kind=kind)
+    log("discovery search %r kind=%s -> %d/%d" % (query, kind, len(results), total))
+    return _json_content({
+        "ok": True,
+        "query": query,
+        "kind": kind,
+        "total": total,
+        "shown": len(results),
+        "results": results,
+        "next": "用 sw_describe_tool(name) 看参数，再用 sw_call_tool(name, arguments) 调用。",
+    })
+
+
+def _gateway_describe(args):
+    name = str((args or {}).get("name") or "").strip()
+    if not name:
+        return _json_content({"ok": False, "code": "BAD_REQUEST",
+                              "message": "name 不能为空（工具名或 op 名）"}, True)
+    for tool in TOOLS:
+        if tool["name"] == name:
+            return _json_content({
+                "ok": True, "name": name, "kind": "gateway",
+                "description": tool.get("description", ""),
+                "inputSchema": tool.get("inputSchema"),
+                "input_limit": "默认 search 模式 3 入口；SW_FORGE_MCP_DISCOVERY=full 可回退 8 工具直出。",
+            })
+    if name in _LEGACY_NAMES:
+        tool = _LEGACY_NAMES[name]
+        return _json_content({
+            "ok": True, "name": name, "kind": "tool",
+            "description": tool.get("description", ""),
+            "inputSchema": tool.get("inputSchema"),
+            "callExample": {"tool": "sw_call_tool",
+                            "arguments": {"name": name, "arguments": {}}},
+        })
+    if name in OPS:
+        body = {
+            "ok": True, "name": name, "kind": "op",
+            "description": _op_description(name, limit=1600),
+            "offline": name in _OFFLINE_OPS,
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": True,
+                "properties": {},
+                "description": "op 参数对象；具体键见 op 说明，或直呼时按报错提示补参数。",
+            },
+            "callExample": {"tool": "sw_call_tool",
+                            "arguments": {"name": name, "arguments": {}}},
+        }
+        return _json_content(body)
+    return _json_content({
+        "ok": False,
+        "code": "UNKNOWN_TOOL",
+        "name": name,
+        "message": "没有这个工具或 op：%s" % name,
+        "suggestions": _suggestions(name, 5),
+    }, True)
+
+
+def _gateway_call(args):
+    args = args or {}
+    name = str(args.get("name") or "").strip()
+    if not name:
+        return _json_content({"ok": False, "code": "BAD_REQUEST",
+                              "message": "name 不能为空（要调用的工具名或 op 名）"}, True)
+    payload = args.get("arguments")
+    if payload is None:
+        payload = args.get("args")
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict):
+        return _json_content({"ok": False, "code": "BAD_REQUEST",
+                              "message": "arguments 必须是对象（JSON object）"}, True)
+    if name in GATEWAY_NAMES:
+        return _json_content({"ok": False, "code": "BAD_REQUEST",
+                              "message": "网关入口不能通过 sw_call_tool 递归调用，请直接调用 %s" % name}, True)
+    if name in _LEGACY_NAMES:
+        try:
+            op, op_payload = _map_tool(name, payload)
+        except ToolError as exc:
+            return _json_content({"ok": False, "code": "BAD_REQUEST",
+                                  "tool": name, "message": str(exc)}, True)
+        return _run_op_payload(name, op, op_payload)
+    if name in OPS:
+        return _run_op_payload(name, name, payload)
+    return _json_content({
+        "ok": False,
+        "code": "UNKNOWN_TOOL",
+        "name": name,
+        "message": "没有这个工具或 op：%s（先用 sw_search_tools 搜一下）" % name,
+        "suggestions": _suggestions(name, 5),
+    }, True)
+
+
+def _run_op_payload(display_name, op, payload):
+    started = time.perf_counter()
+    with CALL_LOCK:
+        reply = fs.run_op(OPS, op, payload)
+    elapsed = int((time.perf_counter() - started) * 1000)
+    ok = bool(reply.get("ok"))
+    if ok:
+        body = reply.get("data")
+    else:
+        body = {"ok": False, "code": reply.get("code"),
+                "message": reply.get("message"), "op": op}
+        # M6/R5：把结构化门禁/重试字段一并透传，调用方不用猜。
+        for key in ("retryable", "retry_hint", "blocked"):
+            if key in reply:
+                body[key] = reply[key]
+    try:
+        text = json.dumps(body, ensure_ascii=False, indent=1, default=str)
+    except Exception:  # noqa: BLE001
+        text = str(body)
+    if len(text) > TEXT_LIMIT:
+        text = text[:TEXT_LIMIT] + "\n…（已截断，完整结果看 $SW_FORGE_WORK/logs/forge_mcp.log）"
+    log("tools/call %s -> op=%s ok=%s %dms" % (display_name, op, ok, elapsed))
+    return {"content": [{"type": "text", "text": text}], "isError": not ok}
+
 
 def call_tool(name, args):
     if SECONDARY["on"]:
@@ -411,30 +739,28 @@ def call_tool(name, args):
                        "在豆包连接器页把这一个「重启」即可，别同时开两个。"
                        % SECONDARY["pid"]}, ensure_ascii=False)}],
             "isError": True}
-    try:
-        op, payload = _map_tool(name, args)
-    except ToolError as exc:
-        return {"content": [{"type": "text", "text": json.dumps(
-            {"ok": False, "code": "BAD_REQUEST", "message": str(exc)}, ensure_ascii=False)}],
-            "isError": True}
-
-    started = time.perf_counter()
-    with CALL_LOCK:
-        reply = fs.run_op(OPS, op, payload)
-    elapsed = int((time.perf_counter() - started) * 1000)
-    ok = bool(reply.get("ok"))
-    if ok:
-        body = reply.get("data")
-    else:
-        body = {"ok": False, "code": reply.get("code"), "message": reply.get("message"), "op": op}
-    try:
-        text = json.dumps(body, ensure_ascii=False, indent=1, default=str)
-    except Exception:  # noqa: BLE001
-        text = str(body)
-    if len(text) > TEXT_LIMIT:
-        text = text[:TEXT_LIMIT] + "\n…（已截断，完整结果看 $SW_FORGE_WORK/logs/forge_mcp.log）"
-    log("tools/call %s -> op=%s ok=%s %dms" % (name, op, ok, elapsed))
-    return {"content": [{"type": "text", "text": text}], "isError": not ok}
+    if name == "sw_search_tools":
+        return _gateway_search(args)
+    if name == "sw_describe_tool":
+        return _gateway_describe(args)
+    if name == "sw_call_tool":
+        return _gateway_call(args)
+    if name in _LEGACY_NAMES:
+        try:
+            op, payload = _map_tool(name, args)
+        except ToolError as exc:
+            return _json_content({"ok": False, "code": "BAD_REQUEST",
+                                  "tool": name, "message": str(exc)}, True)
+        return _run_op_payload(name, op, payload)
+    if name in OPS:
+        return _run_op_payload(name, name, args or {})
+    return _json_content({
+        "ok": False,
+        "code": "UNKNOWN_TOOL",
+        "name": name,
+        "message": "没有这个工具或 op：%s（先用 sw_search_tools 搜一下）" % name,
+        "suggestions": _suggestions(name, 5),
+    }, True)
 
 
 # ------------------------------------------------------------ JSON-RPC
@@ -461,7 +787,7 @@ def handle(req):
     if method == "ping":
         return {"jsonrpc": "2.0", "id": req_id, "result": {}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": _effective_tools()}}
     if method == "tools/call":
         name = str(params.get("name") or "")
         args = params.get("arguments") or {}
@@ -568,7 +894,8 @@ def main(argv=None):
     log("加载 %d 个 op：%s" % (len(OPS), "; ".join(Path(f).name for f, _ in sources)))
 
     if opts.list_tools:
-        for tool in TOOLS:
+        log("discovery 模式：%s（%d 个入口）" % (_discovery_mode(), len(_effective_tools())))
+        for tool in _effective_tools():
             print(tool["name"], "-", tool["description"][:60])
         return 0
 

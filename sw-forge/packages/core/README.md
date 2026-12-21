@@ -5,7 +5,7 @@ SolidWorks 工具包（Node 工具 + Python 桥 op）。**系列里的核心包*
 八个包共用一条 Python 通道、一个 SolidWorks 实例：
 
 ```
-sw-forge            核心：文档 / 建模 / 检查 / 装配 / 材料 / 开发闸   35 个工具   ← 本包，通道归它管
+sw-forge            核心：文档 / 建模 / 检查 / 装配 / 材料 / 开发闸 / 离线API查证   43 个工具   ← 本包，通道归它管
 sw-forge-feature    圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 孔 / 螺纹    22 个工具
 sw-forge-surface    曲面                        6 个工具
 sw-forge-mesh       网格与逆向                   3 个工具（+1 封存）
@@ -24,11 +24,17 @@ sw-forge-analysis   DFM 工艺自检与分析校验        2 个工具
 
 ---
 
-## 核心工具（节选，完整 35 个见仓库 TOOLS.md）
+## 核心工具（节选，完整 43 个见仓库 TOOLS.md）
 
 | 工具 | 用途 |
 | --- | --- |
 | `sw_forge_status` | 桥、SolidWorks、当前文档与**已开文档清单**、SW 占用的内存，开工前必查 |
+| `sw_forge_lookup_api` | **离线查 SolidWorks API**：接口+成员查签名/常量，或中英文关键词搜候选；只读 `docs/api-index.json` 与本机 `*.tlb`，不连 SW、不占实机窗口 |
+| `sw_forge_measure` | **离线 STL 测量（D3）**：`kind=angle`（角度/两直线/探针面法向）、`gap`（两实体最近间隙）、`thickness`（射线材质段/最薄壁厚，25 探针投票）、`closest`（点到网格最近点）；不连 SW，SW 文档先导出 STL |
+| `sw_forge_library_part` | **本地标准件库（D9）**：99 规格 / 14 族 ISO/DIN 常用件，`op=list/get/import`；`import` 校验 SHA-256 后复制 STEP/STL 到工作目录并返回 `libraryRef`，不连 SW |
+| `sw_forge_file_index` | **只读文档/模型索引（D6）**：`list/search/refresh/index` 扫描/筛选/缓存索引，不连 SW，不改名不移动源文件 |
+| `sw_forge_file_rename` | **文件级重命名/同卷移动（D6）**：纯离线，`source` + `target` 或 `newName`；默认不覆盖、支持 `dryRun`；SW 占用时报 `FILE_LOCKED` |
+| `sw_forge_undo` / `sw_forge_redo` | **撤销/重做（D5）**：必带 `doc`，`steps` 1–50；调 `EditUndo2`/`EditRedo2`，回前后快照与 `changed`（空栈静默时 `changed=false` + warning） |
 | `sw_forge_new` | 新建零件（用 SW 默认模板，不覆盖任何文件） |
 | `sw_forge_open` | 打开已有文件，默认只读（`readOnly` / `read_only` 都认）；打开即激活 |
 | `sw_forge_build` | 草图 + 拉伸 + 切除，一次调用最多 60 步 |
@@ -42,7 +48,7 @@ sw-forge-analysis   DFM 工艺自检与分析校验        2 个工具
 | `sw_gate_census` | 只读清点：文档总数、空壳、未保存、按类型分布、本桥建的、内存、最近 op 耗时 |
 | `sw_forge_dimension` | 自动打草图尺寸（AutoDimension2 基准线法），`sketch` 指定草图，失败回落只读核对 |
 | `sw_forge_sketch_face` | 在实体面上建草图（2026-12-10 实机验收：顶面 Φ10 通孔 V=30429.204，比值 1.0000） |
-| `sw_forge_assembly` | 装配：插零件/子装配、固定浮动、组件账、`mate` 建配合（基准面或**实体面**：圆柱/平面几何谓词） |
+| `sw_forge_assembly` | 装配：插零件/子装配、固定浮动、组件账、`mate` 建配合（基准面或**实体面**：圆柱/平面几何谓词）、位姿 `move`/`rotate`/`explode`/`replace`/`remove` |
 | `sw_forge_interference_detection` | 干涉检测：重叠组件对与重叠体积 |
 | `sw_forge_bill_of_materials` | BOM：按文件+配置聚合，数量与质量 |
 | `sw_forge_design_study` | 参数扫描：改尺寸→重建→读体积，≤50 变体，结束恢复原值 |
@@ -218,8 +224,10 @@ packages/core/
 │     └─ gate.js          sw_gate_census
 └─ py/
    ├─ forge_server.py     主循环 + op 自动发现 + 文档预算守卫 + 归属簿 + _reclaim
+   ├─ doc_guard.py        写操作文档守卫（doc 必填 / 防重名 / 用户件指纹确认 / M3 PID+配置+update_stamp 身份绑定）
+   ├─ plan_gate.py        M2 写 op 计划预检 + plan_digest 两步提交闸门
    ├─ ops_doc.py          十四个 op
-   └─ sw_com.py           COM 层（取自 dsh-sw-drawing，已验证）
+   └─ sw_com.py           COM 层（取自 dsh-sw-drawing，已验证；M4 批量标志/写时暂停刷新/超时 marker 恢复）
 ```
 
 仓库根还有 `docs/`（API 地基）和 `scripts/`（导出脚本），那是全系列共用的，不在本包内。

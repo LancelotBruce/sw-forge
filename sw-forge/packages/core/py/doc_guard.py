@@ -6,7 +6,7 @@
 别的会话的一次 status 或 capture 切走。铁律 2 写了「一律显式带 doc」，
 但代码层从来没有强制过——只有文档在喊，桥自己不做主。
 
-三道闸，全部在 `run_op` 派发前执行（一处生效，不散进 91 个 op）：
+四道闸，全部在 `run_op` 派发前执行（一处生效，不散进 91 个 op）：
 
 1. DOC_REQUIRED —— 写 op 没带 doc 直接拒，不再落活动文档。
 2. DOC_AMBIGUOUS —— doc 裸名同时匹配多个已打开文档时拒绝猜测，要全路径。
@@ -14,6 +14,12 @@
    指纹（size + mtime_ns）与上次确认时不同时，要求 `own_user_doc: true`。
    这是「绑定校验」：确认过就把指纹记下来，之后没变就不打扰；我们自己的
    save 成功后会刷新指纹，所以不会自己拦自己。
+4. SW_INSTANCE_MISMATCH（M3，2026-12-21）—— 目标身份绑定：
+   `{PID, configuration, update_stamp}`。第一次写某文档时记录当前身份到
+   `doc-bindings.json`；之后每次写前核对 COM 当前连的 SW 实例 PID
+   （ISldWorks.GetProcessID）、文档活动配置、`IModelDoc2.GetUpdateStamp`。
+   三者任一变化即结构化拒绝，不自动改连前台/别的实例。确认要写当前目标时
+   显式加 `rebind_doc:true` 重发；写成功后自动刷新绑定（包括 update_stamp）。
 
 关掉：环境变量 `SW_FORGE_DOC_GUARD=off`（排查期用）。
 
@@ -21,7 +27,10 @@
 - 「写 op」按名字判定，`feat_` / `hole_` / `thread` / `surf_` 走前缀，
   其余列在 `_WRITE_EXACT`。出图类 `drawing_*` 暂不列——它们改的是工程图
   文档，误伤成本高、收益低，先不放进第一版。
-- 未命名的内存件（没存过盘）没有盘上身份，指纹层跳过，只受前两道闸约束。
+- 未命名的内存件（没存过盘）没有盘上身份，K1 指纹层跳过，但 M3 身份仍以
+  标题为键保存在进程内存里（桥 reload 后重绑）。
+- 读不到 PID / configuration / update_stamp 时按 `SW_DOCUMENT_STATE_UNAVAILABLE`
+  拒绝，不带着无法验证的状态继续写。
 """
 
 import json
@@ -38,12 +47,19 @@ _WRITE_EXACT = {
     "build", "sketch", "sketch_face", "sketch_convert", "sketch_offset",
     "sketch_mirror", "dimension", "plane", "axis", "section", "save",
     "material", "set_props", "sheet_metal", "assembly", "motion",
-    "combine", "param_set", "param_equation", "param_config", "cosmetic_thread",
+    "combine", "undo", "redo", "param_set", "param_equation", "param_config",
+    "cosmetic_thread",
 }
 _WRITE_PREFIX = ("feat_", "hole_", "thread", "surf_")
 
+_IDENTITY_FIELDS = ("processId", "configuration", "updateStamp")
+_BOOL_TRUE = {"1", "true", "yes", "on", "y"}
+_BOOL_FALSE = {"0", "false", "no", "off", "n", ""}
+
 _ACKS = {"data": None}
-_PENDING = {"path": "", "doc": None}
+_BINDS = {"data": None}
+_UNTITLED_BINDS = {}
+_PENDING = {"path": "", "doc": None, "sw": None, "identity": None, "title": ""}
 
 
 def enabled() -> bool:
@@ -56,6 +72,12 @@ def last_doc():
     return _PENDING.get("doc")
 
 
+def last_identity():
+    """本次校验读到的目标身份（PID / configuration / update_stamp），给计划摘要复用。"""
+    ident = _PENDING.get("identity")
+    return dict(ident) if isinstance(ident, dict) else None
+
+
 def is_write(op: str) -> bool:
     return op in _WRITE_EXACT or op.startswith(_WRITE_PREFIX)
 
@@ -64,12 +86,27 @@ def needed(op, args) -> bool:
     return enabled() and is_write(str(op or ""))
 
 
-# ---------------------------------------------------------------- 三道闸
+def split_args(args):
+    """拆出 M3 控制字段 `rebind_doc`，返回 (clean_args, rebind_flag)。"""
+    clean = dict(args or {})
+    raw = clean.pop("rebind_doc", False)
+    if isinstance(raw, bool):
+        return clean, raw
+    if isinstance(raw, (int, float)):
+        return clean, bool(raw)
+    text = str(raw).strip().lower()
+    if text in _BOOL_TRUE:
+        return clean, True
+    if text in _BOOL_FALSE:
+        return clean, False
+    raise sw_com.SwError("BAD_REQUEST：rebind_doc 必须是布尔值（true/false）")
 
-def check(sw, op, args) -> str:
+
+# ---------------------------------------------------------------- 四道闸
+
+def check(sw, op, args, rebind=False) -> str:
     """派发前的校验。通过返回 ''（或 user-doc-confirmed），被拦抛 SwError。"""
-    _PENDING["path"] = ""
-    _PENDING["doc"] = None
+    _PENDING.update(path="", doc=None, sw=None, identity=None, title="")
     name = str(args.get("doc") or "").strip()
     if not name:
         raise sw_com.SwError(
@@ -80,20 +117,45 @@ def check(sw, op, args) -> str:
         )
     _reject_ambiguous(sw, name)
     doc = sw_com.focus_doc(sw, name)
+    title = sw_com.doc_title(doc) or ""
     _PENDING["doc"] = doc
+    _PENDING["sw"] = sw
+    _PENDING["title"] = title
     path = sw_com.doc_path(doc) or ""
-    if not path:
-        return ""  # 未命名的内存件没有盘上身份，指纹层无从校验
     _PENDING["path"] = path
-    if _inside_work(path):
+    identity = _capture_identity(sw, doc)
+    _PENDING["identity"] = identity
+
+    need_bind, mismatch = _identity_state(path, title, identity)
+    if mismatch:
+        if not rebind:
+            raise sw_com.SwError(
+                "SW_INSTANCE_MISMATCH：%s 的目标身份与上次绑定不一致，本次未执行。%s"
+                "目标可能被切了实例/配置，或被外部改过；本桥不会自动改连前台或别的实例。"
+                "确认要写当前这个目标，加 rebind_doc:true 重发。" % (op, _mismatch_text(mismatch))
+            )
+
+    if not path:
+        # 未命名内存件没有盘上身份：K1 不适用，但 M3 身份仍按标题在内存里绑定。
+        if need_bind or rebind:
+            _bind_set("", title, identity)
         return ""
+
+    if _inside_work(path):
+        if need_bind or rebind:
+            _bind_set(path, title, identity)
+        return ""
+
     cur = _fingerprint(path)
     ack = _acks().get(_key(path))
     if cur and isinstance(ack, dict) \
             and ack.get("size") == cur[0] and ack.get("mtime_ns") == cur[1]:
+        if need_bind or rebind:
+            _bind_set(path, title, identity)
         return ""
     if bool(args.get("own_user_doc", False)):
         _ack_set(path, cur)
+        _bind_set(path, title, identity)
         return "user-doc-confirmed"
     raise sw_com.SwError(
         "USER_DOC_UNCONFIRMED：%s 要改的是数据目录之外的件「%s」，"
@@ -103,22 +165,84 @@ def check(sw, op, args) -> str:
 
 
 def after_op(op, args) -> None:
-    """写成功后刷新指纹：我们自己存盘，不该让自己下次被拦。"""
-    if not enabled() or op != "save":
+    """写成功后刷新身份绑定与盘上指纹：我们自己写入/存盘，不该让自己下次被拦。"""
+    if not enabled():
         return
-    candidates = []
-    for raw in (_PENDING["path"], str(args.get("path") or "").strip()):
-        if raw:
-            p = os.path.abspath(raw)
-            if p not in candidates:
-                candidates.append(p)
-    for path in candidates:
-        if not _inside_work(path):
-            _ack_set(path, _fingerprint(path))
-    _PENDING["path"] = ""
+    try:
+        doc = _PENDING.get("doc")
+        sw = _PENDING.get("sw")
+        if doc is not None and sw is not None:
+            try:
+                identity = _capture_identity(sw, doc)
+                path = sw_com.doc_path(doc) or _PENDING.get("path") or ""
+                if op == "save" and not path:
+                    raw = str((args or {}).get("path") or "").strip()
+                    if raw:
+                        path = os.path.abspath(raw)
+                title = sw_com.doc_title(doc) or _PENDING.get("title") or ""
+                _bind_set(path, title, identity)
+                if path:
+                    _UNTITLED_BINDS.pop(_untitled_key(title), None)
+            except Exception:  # noqa: BLE001
+                pass
+        if op == "save":
+            candidates = []
+            for raw in (_PENDING.get("path"), str((args or {}).get("path") or "").strip()):
+                if raw:
+                    p = os.path.abspath(raw)
+                    if p not in candidates:
+                        candidates.append(p)
+            for path in candidates:
+                if not _inside_work(path):
+                    _ack_set(path, _fingerprint(path))
+    finally:
+        _PENDING.update(path="", doc=None, sw=None, identity=None, title="")
 
 
 # ---------------------------------------------------------------- 内部
+
+def _capture_identity(sw, doc):
+    pid = sw_com.sw_process_id(sw)
+    cfg = sw_com.doc_config(doc)
+    stamp = sw_com.doc_update_stamp(doc)
+    missing = []
+    if pid is None:
+        missing.append("PID")
+    if cfg == "":
+        missing.append("configuration")
+    if stamp is None:
+        missing.append("update_stamp")
+    if missing:
+        raise sw_com.SwError(
+            "SW_DOCUMENT_STATE_UNAVAILABLE：读取不到当前文档的目标身份字段（%s），"
+            "无法验证写操作目标，本次未执行。" % "、".join(missing)
+        )
+    return {"processId": int(pid), "configuration": str(cfg), "updateStamp": int(stamp)}
+
+
+def _identity_state(path, title, identity):
+    """返回 (need_bind, mismatch_list)。"""
+    prev = _bind_get(path, title)
+    if not isinstance(prev, dict):
+        return True, []
+    diffs = []
+    for field in _IDENTITY_FIELDS:
+        if prev.get(field) != identity.get(field):
+            diffs.append((field, prev.get(field), identity.get(field)))
+    return False, diffs
+
+
+def _mismatch_text(mismatch):
+    labels = {
+        "processId": "PID",
+        "configuration": "configuration",
+        "updateStamp": "update_stamp",
+    }
+    parts = []
+    for field, before, now in mismatch:
+        parts.append("%s 绑定=%s 当前=%s" % (labels.get(field, field), before, now))
+    return "（" + "；".join(parts) + "）"
+
 
 def _reject_ambiguous(sw, name: str) -> None:
     """裸名匹配到多个已打开文档就拒——focus_doc 会静默取第一个，正是隐患。"""
@@ -168,6 +292,10 @@ def _key(path: str) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 
+def _untitled_key(title: str) -> str:
+    return "untitled:" + str(title or "").strip().lower()
+
+
 def _ack_file() -> str:
     raw = str(os.environ.get("SW_FORGE_DOC_ACKS", "")).strip()
     if raw:
@@ -177,6 +305,17 @@ def _ack_file() -> str:
     except Exception:  # noqa: BLE001
         base = os.getcwd()
     return os.path.join(base, "doc-acks.json")
+
+
+def _bind_file() -> str:
+    raw = str(os.environ.get("SW_FORGE_DOC_BINDINGS", "")).strip()
+    if raw:
+        return os.path.abspath(os.path.expanduser(raw))
+    try:
+        base = paths.work_dir()
+    except Exception:  # noqa: BLE001
+        base = os.getcwd()
+    return os.path.join(base, "doc-bindings.json")
 
 
 def _acks() -> dict:
@@ -209,6 +348,73 @@ def _ack_set(path: str, fp) -> None:
         os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump({"version": 1, "docs": _acks()}, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, target)
+    except Exception:  # noqa: BLE001
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _binds() -> dict:
+    if _BINDS["data"] is not None:
+        return _BINDS["data"]
+    data = {}
+    try:
+        with open(_bind_file(), "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+        if isinstance(raw, dict):
+            inner = raw.get("docs")
+            data = inner if isinstance(inner, dict) else raw
+    except Exception:  # noqa: BLE001
+        data = {}
+    _BINDS["data"] = data if isinstance(data, dict) else {}
+    return _BINDS["data"]
+
+
+def _bind_get(path: str, title: str):
+    if path:
+        return _binds().get(_key(path))
+    return _UNTITLED_BINDS.get(_untitled_key(title))
+
+
+def _bind_set(path: str, title: str, identity: dict) -> None:
+    """记录/刷新目标身份绑定。写盘失败静默，进程内缓存仍生效。"""
+    entry = {
+        "path": os.path.abspath(path) if path else "",
+        "title": str(title or ""),
+        "processId": identity.get("processId"),
+        "configuration": identity.get("configuration"),
+        "updateStamp": identity.get("updateStamp"),
+        "at": int(time.time()),
+    }
+    if not path:
+        if title:
+            _UNTITLED_BINDS[_untitled_key(title)] = entry
+        return
+    _binds()[_key(path)] = entry
+    _write_binds()
+
+
+def forget(path: str) -> None:
+    """忘掉一个路径的身份绑定（测试件关闭/删除后调用，避免同名新件被旧账误拦）。"""
+    if not path:
+        return
+    key = _key(path)
+    data = _binds()
+    if key in data:
+        del data[key]
+        _write_binds()
+
+
+def _write_binds() -> None:
+    target = _bind_file()
+    tmp = target + ".tmp"
+    try:
+        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "docs": _binds()}, fh, ensure_ascii=False, indent=1)
         os.replace(tmp, target)
     except Exception:  # noqa: BLE001
         try:

@@ -12,6 +12,7 @@
     "index.js",
     "lib/",
     "py/",
+    "library/",
     "cordis.patch.yml",
     "README.md"
   ],

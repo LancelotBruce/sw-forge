@@ -683,6 +683,11 @@ class Child:
         extra = op_dirs()
         if extra:
             env["SW_FORGE_OP_PATH"] = ";".join(extra)
+        # 配置文件 card_gate（off/warn/on）→ 子进程开工卡闸门；环境变量已显式设了以环境变量为准。
+        if not env.get("SW_FORGE_CARD_GATE", "").strip():
+            gate = str(_config_data().get("card_gate") or "").strip()
+            if gate:
+                env["SW_FORGE_CARD_GATE"] = gate
         self.proc = subprocess.Popen(
             [sys.executable, str(self.script)],
             cwd=str(self.script.parent),

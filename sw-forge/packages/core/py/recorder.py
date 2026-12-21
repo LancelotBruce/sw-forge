@@ -339,6 +339,12 @@ def _brief_result(op, reply):
         return None
     data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
     out = {}
+    if data.get("plan"):
+        # 计划预检不是执行：只留 digest，不记体积/特征。
+        out["plan"] = True
+        if data.get("plan_digest"):
+            out["planDigest"] = str(data["plan_digest"])[:16]
+        return out
     if op == "build":
         vol = data.get("volumeMm3", data.get("volume_mm3"))
         if vol is not None:
@@ -458,6 +464,10 @@ def record_op(op: str, args: dict, reply: dict, started_perf: float):
         ms = None
 
     ok = bool(reply.get("ok"))
+    data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
+    is_plan = bool(data.get("plan"))
+    plan_rejected = (not ok) and isinstance(args, dict) and (
+        "plan" in args or "plan_digest" in args)
     entry = {
         "kind": "op",
         "op": op,
@@ -481,11 +491,11 @@ def record_op(op: str, args: dict, reply: dict, started_perf: float):
         entry["msg"] = message[:200]
     _write(entry)
 
-    # build 展开：一步一行，带上 SW 回读到的特征名
-    if op == "build":
+    # build 展开：一步一行，带上 SW 回读到的特征名；
+    # 计划预检/计划闸门拒绝没有真的执行，不展开成 step 行。
+    if op == "build" and not is_plan and not plan_rejected:
         steps = (args or {}).get("steps") or []
         created = []
-        data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
         if isinstance(data.get("created"), list):
             created = data["created"]
         for index, step in enumerate(steps, start=1):

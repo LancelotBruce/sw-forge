@@ -1601,24 +1601,165 @@ _EDIT_STRATEGIES = (
              "unit": "deg", "positive": True, "max": 360.0, "label": "旋转角度"},
         ),
     },
+    {
+        "key": "draft",
+        "label": "拔模",
+        # 本机 SW2024 SP0.1 实测：InsertMultiFaceDraft 建出的特征类型为 Draft，
+        # 拔模角是 D1@拔模N（SystemValue 为弧度；IDimension.GetType() 返回 1，
+        # 与 Revolution 同类，feat_edit 的 deg 校验放行 1/3/None）。
+        # 该特征 GetDefinition 返回“找不到成员”，中性面/方向/拔模面没有可改写的
+        # 定义对象，因此编辑策略只开放拔模角；方向/中性面需重建特征。
+        "exact": ("draft", "multifacedraft"),
+        "contains": ("draft",),
+        "fields": (
+            {"name": "angle", "aliases": ("angle", "angle_deg"), "dim": "D1",
+             "unit": "deg", "positive": True, "max": 90.0, "max_exclusive": True,
+             "label": "拔模角度"},
+        ),
+    },
+    {
+        "key": "linear_pattern",
+        "label": "线性阵列",
+        # 2026-12-21 F2 实机（SW2024 SP0.1）：FeatureLinearPattern4 建出的特征
+        # GetTypeName2=LPattern，GetDefinition/GetFirstDisplayDimension 均不可用；
+        # 但 IDimension 可直接读写且 SetSystemValue3 生效：
+        #   D1@阵列(线性)N = 份数（int，GetType=2，SystemValue=3.0）；
+        #   D3@阵列(线性)N = 第一方向间距（mm，GetType=0，SystemValue=0.02）。
+        "exact": ("lpattern", "linearpattern", "linear_pattern"),
+        "contains": ("lpattern",),
+        "fields": (
+            {"name": "count", "aliases": ("count", "instances"), "dim": "D1",
+             "unit": "count", "positive": True, "integer": True, "min": 2,
+             "label": "阵列份数"},
+            {"name": "spacing", "aliases": ("spacing_mm", "spacing", "distance_mm", "distance"),
+             "dim": "D3", "unit": "mm", "positive": True, "label": "阵列间距"},
+        ),
+    },
+    {
+        "key": "circular_pattern",
+        "label": "圆周阵列",
+        # 本机 SW2024 SP0.1 实测：FeatureCircularPattern4 建出 CirPattern；
+        #   D1@阵列(圆周)N = 份数（int，GetType=2，SystemValue=4.0）；
+        #   D3@阵列(圆周)N = 角度（GetType=1，SystemValue=2π 弧度 = 360°）。
+        # 等分模式（feat_pattern 默认 equal_spacing=True）下 D3 是总角度，改小后
+        # 实例在总角度内重新均布；不等分模式下同一尺寸代表每份间隔。
+        # 方向/轴/翻转/等分开关/几何图案不在 D 尺寸里，需重建。
+        "exact": ("cirpattern", "circularpattern", "circular_pattern"),
+        "contains": ("cirpattern",),
+        "fields": (
+            {"name": "count", "aliases": ("count", "instances"), "dim": "D1",
+             "unit": "count", "positive": True, "integer": True, "min": 2,
+             "label": "阵列份数"},
+            {"name": "angle", "aliases": ("total_angle_deg", "totalAngleDeg", "total_angle",
+                                           "angle_deg", "angle", "range_deg", "range",
+                                           "spacing_deg"),
+             "dim": "D3", "unit": "deg", "positive": True, "max": 360.0,
+             "label": "阵列角度"},
+        ),
+    },
+    {
+        "key": "helix",
+        "label": "螺旋线/涡状线",
+        # 2026-12-21 F8 实机（SW2024 SP0.1）：Helix 没有可改高度/螺距/圈数的 D 尺寸
+        # （GetFirstDisplayDimension 只有一个 D7=起始角/0 值，GetType=1 角度类），
+        # 三个建模参数在 IFeature.GetDefinition() 返回的 IHelixFeatureData 里：
+        #   DefinedBy(0 螺距+圈数 / 1 高度+圈数 / 2 高度+螺距 / 3 涡状线)，
+        #   Height(m) / Pitch(m) / Revolution(圈)，ModifyDefinition 后 SW 按
+        #   DefinedBy 自动重算被派生的一量（如 2 模式设 Pitch/Height，Revolution 跟随；
+        #   0 模式改 Height 会被忽略）。不能套 IDimension.SetSystemValue3，走 custom。
+        "exact": ("helix",),
+        "contains": ("helix", "spiral"),
+        "custom": "helix_data",
+        "fields": (
+            {"name": "height", "aliases": ("height", "height_mm"), "dim": "HelixData.Height",
+             "unit": "mm", "positive": True, "label": "螺旋线高度"},
+            {"name": "pitch", "aliases": ("pitch", "pitch_mm"), "dim": "HelixData.Pitch",
+             "unit": "mm", "positive": True, "label": "螺旋线螺距"},
+            {"name": "revolutions", "aliases": ("revolutions", "revolution", "rev", "turns"),
+             "dim": "HelixData.Revolution", "unit": "count", "positive": True,
+             "label": "螺旋线圈数"},
+        ),
+    },
+    {
+        "key": "hole_wizard",
+        "label": "异型孔向导(HoleWzd)",
+        # 2026-12-21 F9 实机（SW2024 SP0.1）：HoleWzd 的 GetDefinition 返回
+        # IWizardHoleFeatureData2（不是单一 D 尺寸），参数在定义对象里：
+        #   - 螺纹孔：盲孔 TapDrillDiameter/TapDrillDepth，通孔 ThruTapDrillDiameter/
+        #     ThruTapDrillDepth，ThreadDepth/ThreadDiameter；规格变更走 ChangeStandard。
+        #   - 柱形沉孔：CounterBoreDiameter/CounterBoreDepth；锥形沉孔：
+        #     CounterSinkDiameter/CounterSinkAngle（弧度）；主孔盲孔 HoleDiameter/HoleDepth，
+        #     通孔 ThruHoleDiameter/ThruHoleDepth。
+        # 统一走 AccessSelections → 改字段/ChangeStandard → ModifyDefinition → 重建；
+        # 不套 IDimension.SetSystemValue3，仅支持 scope=current。
+        "exact": ("holewzd",),
+        "contains": ("holewzd",),
+        "custom": "hole_wizard_data",
+        "fields": (
+            {"name": "size", "aliases": ("size", "fastener_size", "thread_size", "spec"),
+             "dim": "HoleWizard.FastenerSize", "unit": "text",
+             "label": "螺纹/紧固件规格"},
+            {"name": "diameter",
+             "aliases": ("diameter", "diameter_mm"),
+             "dim": "HoleWizard.Diameter", "unit": "mm", "positive": True,
+             "label": "主孔径/底孔径"},
+            {"name": "depth",
+             "aliases": ("depth", "depth_mm"),
+             "dim": "HoleWizard.Depth", "unit": "mm", "positive": True,
+             "label": "盲孔深度"},
+            {"name": "thread_depth",
+             "aliases": ("thread_depth", "thread_depth_mm"),
+             "dim": "HoleWizard.ThreadDepth", "unit": "mm", "positive": True,
+             "label": "螺纹深度"},
+            {"name": "counterbore_diameter",
+             "aliases": ("counterbore_diameter", "counterbore_diameter_mm",
+                         "cb_diameter", "cb_diameter_mm"),
+             "dim": "HoleWizard.CounterBoreDiameter", "unit": "mm", "positive": True,
+             "label": "柱形沉孔直径"},
+            {"name": "counterbore_depth",
+             "aliases": ("counterbore_depth", "counterbore_depth_mm",
+                         "cb_depth", "cb_depth_mm"),
+             "dim": "HoleWizard.CounterBoreDepth", "unit": "mm", "positive": True,
+             "label": "柱形沉孔深度"},
+            {"name": "countersink_diameter",
+             "aliases": ("countersink_diameter", "countersink_diameter_mm",
+                         "cs_diameter", "cs_diameter_mm"),
+             "dim": "HoleWizard.CounterSinkDiameter", "unit": "mm", "positive": True,
+             "label": "锥形沉孔直径"},
+            {"name": "countersink_angle",
+             "aliases": ("countersink_angle", "countersink_angle_deg",
+                         "cs_angle", "cs_angle_deg"),
+             "dim": "HoleWizard.CounterSinkAngle", "unit": "deg", "positive": True,
+             "max": 180.0, "max_exclusive": True,
+             "label": "锥形沉孔角度"},
+        ),
+    },
+    {
+        "key": "dome",
+        "label": "圆顶",
+        # 2026-12-21 F6 实机（SW2024 SP0.1）：InsertDome 建出 Dome；
+        #   D1@圆顶N = 圆顶高度（mm，GetType=0，SystemValue=0.005 m = 5 mm）。
+        # 反向/椭圆/目标面不在 D 尺寸里，需重建。
+        "exact": ("dome",),
+        "contains": ("dome",),
+        "fields": (
+            {"name": "height", "aliases": ("height", "height_mm"), "dim": "D1",
+             "unit": "mm", "positive": True, "label": "圆顶高度"},
+        ),
+    },
 )
 
 # 已登记但暂未接入编辑策略的新建特征：给出明确原因，不冒充支持。
 _EDIT_UNSUPPORTED = (
-    {"key": "draft", "label": "拔模", "contains": ("draft",),
-     "reason": "拔模角尺寸与方向/中性面耦合，D 尺寸映射尚未实机确认"},
     {"key": "pattern", "label": "阵列", "contains": ("pattern",),
-     "reason": "阵列的份数/间距在特征数据对象里，尺寸映射尚未实机确认"},
+     "reason": "只接入了线性阵列（LPattern）和圆周阵列（CirPattern）的份数与间距/角度；"
+               "其他阵列（草图驱动/表格驱动/填充等）需重建"},
     {"key": "hole", "label": "孔/异型孔", "contains": ("holewzd", "holewizard", "hole"),
-     "reason": "孔的直径/深度/沉头参数在孔向导定义里，不是单一 D 尺寸"},
-    {"key": "helix", "label": "螺旋线", "contains": ("helix", "spiral"),
-     "reason": "高度/螺距/圈数的 D 尺寸映射尚未实机确认"},
+     "reason": "HoleWzd（异型孔向导）已接入统一编辑；其他孔/旧式孔特征请按实际生成的树特征类型处理或重建"},
     {"key": "sweep", "label": "扫描", "contains": ("sweep",),
      "reason": "扫描切除/曲面参数不是单一标量尺寸"},
     {"key": "loft", "label": "放样", "contains": ("loft",),
      "reason": "截面/引导/起止约束不是单一标量尺寸，暂无标量编辑字段"},
-    {"key": "dome", "label": "圆顶", "contains": ("dome",),
-     "reason": "圆顶高度映射尚未实机确认"},
     {"key": "flex", "label": "弯曲", "contains": ("flex",),
      "reason": "Flex 变形量映射尚未实机确认"},
     {"key": "thread", "label": "螺纹", "contains": ("thread",),
@@ -1762,6 +1903,18 @@ def _edit_volume(doc):
         return None
 
 
+def _edit_center(doc):
+    """质心 mm；圆周阵列改角度时份数/体积/bbox 常不变，但实例重排会移动质心。"""
+    try:
+        mp = sw_com.mass_properties(doc) or {}
+        c = mp.get("center_mm")
+        if isinstance(c, (list, tuple)) and len(c) >= 3:
+            return [float(c[0]), float(c[1]), float(c[2])]
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def _edit_whats_wrong(doc):
     try:
         return int(sw_com._value(doc.Extension, "GetWhatsWrongCount"))
@@ -1866,14 +2019,1207 @@ def _edit_rollback(doc, items, which, config_names, active_name=""):
     return ok_all
 
 
+HELIX_MODES = {0: "pitch_rev", 1: "height_rev", 2: "height_pitch", 3: "spiral"}
+
+
+def _helix_read_def(feat):
+    try:
+        d = sw_com._value(feat, "GetDefinition")
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：读取螺旋线定义失败（%s）" % exc) from exc
+    if d is None:
+        raise sw_com.SwError("EDIT_FAILED：螺旋线 GetDefinition 返回空")
+    try:
+        mode = int(sw_com._value(d, "DefinedBy"))
+        height_mm = float(sw_com._value(d, "Height")) / MM
+        pitch_mm = float(sw_com._value(d, "Pitch")) / MM
+        rev = float(sw_com._value(d, "Revolution"))
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：读螺旋线定义字段失败（%s）" % exc) from exc
+    return {"definedBy": mode, "height_mm": height_mm, "pitch_mm": pitch_mm, "rev": rev}
+
+
+def _helix_apply_def(feat, doc, state):
+    try:
+        d = sw_com._value(feat, "GetDefinition")
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：写前读取螺旋线定义失败（%s）" % exc) from exc
+    if d is None:
+        raise sw_com.SwError("EDIT_FAILED：写前螺旋线 GetDefinition 返回空")
+    try:
+        d.DefinedBy = int(state["definedBy"])
+        d.Height = float(state["height_mm"]) * MM
+        d.Pitch = float(state["pitch_mm"]) * MM
+        d.Revolution = float(state["rev"])
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：设置螺旋线定义字段失败（%s）" % exc) from exc
+    try:
+        ok = feat.ModifyDefinition(d, doc, sw_com.empty_dispatch())
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：ModifyDefinition 抛异常（%s）" % exc) from exc
+    if not ok:
+        raise sw_com.SwError("EDIT_FAILED：ModifyDefinition 返回 False")
+
+
+def _helix_plan(cur, chosen, name):
+    """把用户给的目标字段折算成新的 HelixFeatureData（保持 高=螺距×圈数）。
+
+    单改某个当前模式下的派生量时切换到能让它驱动的模式，并保留一个既有量：
+      - 0(螺距+圈数) 下改高度：切 2(高度+螺距)，保留螺距，圈数随高度变；
+      - 1(高度+圈数) 下改螺距：切 0(螺距+圈数)，保留圈数，高度随螺距变；
+      - 2(高度+螺距) 下改圈数：切 0(螺距+圈数)，保留螺距，高度随圈数变。
+    其他情况保持当前模式由 SW 重算派生量；同时改两个及以上字段时按所给两量定模式。
+    涡状线(DefinedBy=3) 没有高度，只允许改螺距/圈数。
+    """
+    mode = int(cur["definedBy"])
+    if mode not in HELIX_MODES:
+        raise sw_com.SwError(
+            "EDIT_NOT_SUPPORTED：螺旋线 %s 的 DefinedBy=%r 不在 0/1/2/3 中，暂不支持编辑"
+            % (name, mode)
+        )
+    keys = set(chosen.keys())
+    vals = {k: float(chosen[k][1]) for k in keys}
+    cur_map = {"height": float(cur["height_mm"]),
+               "pitch": float(cur["pitch_mm"]),
+               "revolutions": float(cur["rev"])}
+    if all(abs(vals[k] - cur_map[k]) <= _edit_tol(cur_map[k]) for k in keys):
+        # 目标与原值相同：保持定义方式与三个量不动，别为了“重写一次”白切模式。
+        return dict(cur)
+
+    if mode == 3:
+        if "height" in keys:
+            raise sw_com.SwError(
+                "BAD_REQUEST：特征 %s 是涡状线（DefinedBy=3），没有高度参数；"
+                "只支持改 pitch_mm / revolutions" % name
+            )
+        h = 0.0
+        p = vals.get("pitch", float(cur["pitch_mm"]))
+        r = vals.get("revolutions", float(cur["rev"]))
+        if p <= 0 or r <= 0:
+            raise sw_com.SwError("BAD_REQUEST：涡状线的 pitch_mm 与 revolutions 必须 > 0")
+        return {"definedBy": 3, "height_mm": h, "pitch_mm": p, "rev": r}
+
+    h = float(cur["height_mm"])
+    p = float(cur["pitch_mm"])
+    r = float(cur["rev"])
+    if p <= 0 or r <= 0 or h <= 0:
+        raise sw_com.SwError(
+            "EDIT_FAILED：特征 %s 当前尺寸不一致（高 %s mm，螺距 %s mm，%s 圈），无法安全编辑"
+            % (name, h, p, r)
+        )
+
+    if len(keys) == 1:
+        key = next(iter(keys))
+        val = vals[key]
+        if key == "height":
+            if mode == 0:
+                mode, h, r = 2, val, val / p
+            elif mode == 1:
+                h, p = val, val / r
+            else:
+                h, r = val, val / p
+        elif key == "pitch":
+            if mode == 1:
+                mode, p, h = 0, val, val * r
+            elif mode == 0:
+                p, h = val, val * r
+            else:
+                p, r = val, h / val
+        elif key == "revolutions":
+            if mode == 2:
+                mode, r, h = 0, val, p * val
+            elif mode == 0:
+                r, h = val, p * val
+            else:
+                r, p = val, h / val
+    elif len(keys) == 2:
+        if keys == {"height", "pitch"}:
+            mode, h, p, r = 2, vals["height"], vals["pitch"], vals["height"] / vals["pitch"]
+        elif keys == {"height", "revolutions"}:
+            mode, h, r, p = 1, vals["height"], vals["revolutions"], vals["height"] / vals["revolutions"]
+        else:
+            mode, p, r, h = 0, vals["pitch"], vals["revolutions"], vals["pitch"] * vals["revolutions"]
+    else:
+        h, p, r = vals["height"], vals["pitch"], vals["revolutions"]
+        expect = p * r
+        if abs(h - expect) > max(1e-3, abs(h) * 1e-5):
+            raise sw_com.SwError(
+                "BAD_REQUEST：高度/螺距/圈数不一致（高度 %g != 螺距 %g × 圈数 %g = %g）；"
+                "三个量同时给时必须满足 高度 = 螺距 × 圈数" % (h, p, r, expect)
+            )
+        if mode not in (0, 1, 2):
+            mode = 2
+
+    if h <= 0 or p <= 0 or r <= 0:
+        raise sw_com.SwError(
+            "BAD_REQUEST：折算后的高度/螺距/圈数必须都 > 0（当前 %g / %g / %g）" % (h, p, r)
+        )
+    return {"definedBy": mode, "height_mm": h, "pitch_mm": p, "rev": r}
+
+
+def _helix_rollback(feat, doc, state):
+    ok_all = True
+    try:
+        _helix_apply_def(feat, doc, state)
+    except Exception:  # noqa: BLE001
+        ok_all = False
+    try:
+        sw_com._value(doc, "EditRebuild3")
+    except Exception:  # noqa: BLE001
+        ok_all = False
+    try:
+        after = _helix_read_def(feat)
+        if int(after["definedBy"]) != int(state["definedBy"]):
+            ok_all = False
+        if abs(float(after["height_mm"]) - float(state["height_mm"])) > _edit_tol(state["height_mm"]):
+            ok_all = False
+        if abs(float(after["pitch_mm"]) - float(state["pitch_mm"])) > _edit_tol(state["pitch_mm"]):
+            ok_all = False
+        if abs(float(after["rev"]) - float(state["rev"])) > _edit_tol(state["rev"]):
+            ok_all = False
+    except Exception:  # noqa: BLE001
+        ok_all = False
+    return ok_all
+
+
+def _feat_edit_helix(args, doc, feat, name, kind, strategy, chosen):
+    """F8：通过 IHelixFeatureData + IFeature::ModifyDefinition 编辑螺旋线。
+
+    Helix 没有高度/螺距/圈数的 D 显示尺寸（只有一个起始角类 D7），因此不能走
+    IDimension.SetSystemValue3。这里保留与普通 feat_edit 相同的写前快照、写后
+    重建/回读、错误码与包围盒检查、失败回滚；只支持 scope=current。
+    """
+    scope_raw = str(args.get("scope") or "current").strip()
+    if scope_raw not in ("", "current"):
+        raise sw_com.SwError(
+            "BAD_REQUEST：螺旋线通过 HelixFeatureData 修改，仅支持 scope=current"
+            "（当前配置）；不支持 scope=%s。请先切换到目标配置再编辑" % scope_raw
+        )
+    dry_run = bool(args.get("dry_run", args.get("dryRun", False)))
+    cur = _helix_read_def(feat)
+    target = _helix_plan(cur, chosen, name)
+
+    def _user_value(state, field):
+        if field == "height":
+            return float(state["height_mm"])
+        if field == "pitch":
+            return float(state["pitch_mm"])
+        return float(state["rev"])
+
+    plan_items = []
+    for field in chosen.keys():
+        spec, target_user, source_key = chosen[field]
+        plan_items.append({
+            "field": field,
+            "aliasUsed": source_key,
+            "label": spec["label"],
+            "dimName": spec["dim"],
+            "unit": spec["unit"],
+            "before_user": _user_value(cur, field),
+            "target_user": _user_value(target, field),
+        })
+
+    mode_before = int(cur["definedBy"])
+    mode_name_before = HELIX_MODES.get(mode_before, str(mode_before))
+    mode_name_after = HELIX_MODES.get(int(target["definedBy"]), str(target["definedBy"]))
+
+    if dry_run:
+        results = []
+        for it in plan_items:
+            results.append({
+                "label": it["field"],
+                "field": it["field"],
+                "dim": it["dimName"],
+                "beforeMm": it["before_user"],
+                "targetMm": it["target_user"],
+                "unit": it["unit"],
+                "ok": True,
+            })
+        return {
+            "ok": True,
+            "op": "edit",
+            "dryRun": True,
+            "feature": name,
+            "featureType": kind or "Helix",
+            "strategy": strategy["key"],
+            "scope": "current",
+            "configsEdited": [],
+            "changed": [],
+            "results": results,
+            "helixBefore": cur,
+            "helixAfter": target,
+            "helixDefinedByBefore": mode_name_before,
+            "helixDefinedByAfter": mode_name_after,
+            "message": "预演：%s 可改 %s（定义方式 %s -> %s，未写入）" % (
+                name,
+                ", ".join("%s: %s" % (
+                    it["field"], _edit_fmt(it["target_user"], it["unit"]))
+                    for it in plan_items),
+                mode_name_before, mode_name_after,
+            ),
+        }
+
+    vol_before = _edit_volume(doc)
+    center_before = _edit_center(doc)
+    box_before = _part_box_mm(doc)
+    errs_before = _edit_whats_wrong(doc)
+    feat_err_before = _edit_feature_error(feat)
+
+    write_error = None
+    try:
+        _helix_apply_def(feat, doc, target)
+    except Exception as exc:  # noqa: BLE001
+        write_error = exc
+
+    rebuild_error = None
+    rebuild_returned = None
+    if write_error is None:
+        try:
+            rebuild_returned = sw_com._value(doc, "EditRebuild3")
+        except Exception as exc:  # noqa: BLE001
+            rebuild_error = exc
+
+    after = None
+    errs_after = None
+    check_failures = []
+    if write_error is None and rebuild_error is None:
+        try:
+            after = _helix_read_def(feat)
+        except Exception as exc:  # noqa: BLE001
+            check_failures.append("读回螺旋线定义失败（%s）" % exc)
+        if after is not None:
+            if int(after["definedBy"]) != int(target["definedBy"]):
+                check_failures.append(
+                    "定义方式写入 %s，回读 %s"
+                    % (HELIX_MODES.get(int(target["definedBy"]), target["definedBy"]),
+                       HELIX_MODES.get(int(after["definedBy"]), after["definedBy"]))
+                )
+            for it in plan_items:
+                got = _user_value(after, it["field"])
+                if abs(got - it["target_user"]) > _edit_tol(it["target_user"]):
+                    check_failures.append(
+                        "%s 写入 %s，回读 %s"
+                        % (it["field"], _edit_fmt(it["target_user"], it["unit"]),
+                           _edit_fmt(got, it["unit"]))
+                    )
+            if int(after["definedBy"]) != 3:
+                if (float(after["height_mm"]) <= 0 or float(after["pitch_mm"]) <= 0
+                        or float(after["rev"]) <= 0):
+                    check_failures.append(
+                        "回读尺寸非正：高 %s mm，螺距 %s mm，%s 圈"
+                        % (after["height_mm"], after["pitch_mm"], after["rev"])
+                    )
+            else:
+                if float(after["pitch_mm"]) <= 0 or float(after["rev"]) <= 0:
+                    check_failures.append(
+                        "涡状线回读尺寸非正：螺距 %s mm，%s 圈"
+                        % (after["pitch_mm"], after["rev"])
+                    )
+        errs_after = _edit_whats_wrong(doc)
+        feat_err_after = _edit_feature_error(feat)
+        if errs_after is not None and errs_before is not None and errs_after > errs_before:
+            check_failures.append("重建报错数增加（%s -> %s）" % (errs_before, errs_after))
+        if (feat_err_before is not None and feat_err_after is not None
+                and feat_err_after != 0 and feat_err_after != feat_err_before):
+            check_failures.append("特征错误码变成 %s" % feat_err_after)
+
+    vol_after = _edit_volume(doc) if write_error is None and rebuild_error is None else None
+    center_after = _edit_center(doc) if write_error is None and rebuild_error is None else None
+    if (vol_before is not None and vol_before > 1e-6
+            and vol_after is not None and vol_after <= 1e-6):
+        check_failures.append("体积掉到 0（%s -> %s）" % (vol_before, vol_after))
+    box_after = _part_box_mm(doc) if write_error is None and rebuild_error is None else None
+
+    if write_error is not None or rebuild_error is not None or check_failures:
+        rolled_back = _helix_rollback(feat, doc, cur)
+        details = []
+        if write_error is not None:
+            details.append("写入异常：%s" % write_error)
+        if rebuild_error is not None:
+            details.append("重建异常：%s" % rebuild_error)
+        details.extend(check_failures)
+        raise sw_com.SwError(
+            "EDIT_FAILED：特征 %s 编辑失败：%s；已恢复旧值=%s"
+            % (name, "；".join(details) or "未知原因", "是" if rolled_back else "否（请检查模型）")
+        )
+
+    results = []
+    changed = []
+    param_changed = int(after["definedBy"]) != mode_before
+    for it in plan_items:
+        after_val = _user_value(after, it["field"])
+        unit = it["unit"]
+        if abs(after_val - it["before_user"]) > _edit_tol(it["before_user"]):
+            param_changed = True
+        results.append({
+            "label": it["field"],
+            "field": it["field"],
+            "dim": it["dimName"],
+            "beforeMm": it["before_user"],
+            "targetMm": it["target_user"],
+            "afterMm": after_val,
+            "unit": unit,
+            "ok": True,
+        })
+        changed.append("%s=%s" % (it["field"], _edit_fmt(after_val, unit)))
+
+    delta = None
+    volume_changed = None
+    if vol_before is not None and vol_after is not None:
+        delta = round(vol_after - vol_before, 3)
+        volume_changed = abs(vol_after - vol_before) > 1e-6
+    box_changed = None
+    if box_before and box_after:
+        ba, bb = box_before.get("size_mm") or [], box_after.get("size_mm") or []
+        if len(ba) == 3 and len(bb) == 3:
+            box_changed = any(abs(float(ba[i]) - float(bb[i])) > 1e-6 for i in range(3))
+    center_changed = None
+    if center_before and center_after:
+        center_changed = any(
+            abs(center_before[i] - center_after[i]) > 1e-4 for i in range(3))
+    geometry_changed = None
+    if volume_changed is not None or box_changed is not None or center_changed is not None:
+        geometry_changed = bool(volume_changed) or bool(box_changed) or bool(center_changed)
+    if param_changed:
+        # 曲线件没有体积/质心；改螺距但保持高度时包围盒也可能不变，
+        # 但螺旋线的圈数/节距已变，属于真实几何变化，不能误报为“没变”。
+        geometry_changed = True
+    warning = None
+    if geometry_changed is False:
+        warning = ("定义已写入并回读一致，但体积、包围盒和质心均未变化；"
+                   "可能目标值与原值相同，或该参数未改变曲线范围")
+    msg = "特征 %s 已改：%s" % (name, ", ".join(changed))
+    if int(after["definedBy"]) != mode_before:
+        msg += "（定义方式 %s → %s" % (mode_name_before, mode_name_after)
+    else:
+        msg += "（定义方式 %s" % mode_name_after
+    if int(after["definedBy"]) == 3:
+        msg += "；现 螺距 %gmm / %g 圈）" % (after["pitch_mm"], after["rev"])
+    else:
+        msg += "；现 高 %gmm / 螺距 %gmm / %g 圈）" % (
+            after["height_mm"], after["pitch_mm"], after["rev"])
+    if warning:
+        msg += "；⚠ " + warning
+
+    return {
+        "ok": True,
+        "op": "edit",
+        "dryRun": False,
+        "feature": name,
+        "featureType": kind or "Helix",
+        "strategy": strategy["key"],
+        "scope": "current",
+        "configsEdited": [],
+        "activeConfig": _edit_active_config(doc) or None,
+        "changed": changed,
+        "results": results,
+        "rebuildErrors": errs_after,
+        "rebuildReturned": rebuild_returned,
+        "volumeBeforeMm3": round(vol_before, 3) if vol_before is not None else None,
+        "volumeAfterMm3": round(vol_after, 3) if vol_after is not None else None,
+        "volumeDeltaMm3": delta,
+        "geometryChanged": geometry_changed,
+        "warning": warning,
+        "centerBeforeMm": center_before,
+        "centerAfterMm": center_after,
+        "boxBeforeMm": (box_before or {}).get("size_mm"),
+        "boxAfterMm": (box_after or {}).get("size_mm"),
+        "helixBefore": cur,
+        "helixAfter": after,
+        "helixDefinedByBefore": mode_name_before,
+        "helixDefinedByAfter": mode_name_after,
+        "message": msg,
+    }
+
+
+HOLEWZD_RAW_PROPS = (
+    "Diameter", "Depth", "HoleDiameter", "HoleDepth",
+    "ThruHoleDiameter", "ThruHoleDepth",
+    "TapDrillDiameter", "TapDrillDepth",
+    "ThruTapDrillDiameter", "ThruTapDrillDepth",
+    "ThreadDepth", "ThreadDiameter",
+    "CounterBoreDiameter", "CounterBoreDepth",
+    "CounterSinkDiameter", "CounterSinkAngle",
+)
+
+
+def _holewzd_float(d, prop):
+    try:
+        val = sw_com._value(d, prop)
+        return float(val) if val is not None else 0.0
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _holewzd_int(d, prop, default=0):
+    try:
+        val = sw_com._value(d, prop)
+        return int(val) if val is not None else default
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def _holewzd_text(d, prop):
+    try:
+        val = sw_com._value(d, prop)
+        return str(val) if val is not None else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _holewzd_snapshot(feat):
+    """读 HoleWzd 的 IWizardHoleFeatureData2，归一成可规划/可回读的状态。"""
+    try:
+        d = sw_com._value(feat, "GetDefinition")
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：读取异型孔定义失败（%s）" % exc) from exc
+    if d is None:
+        raise sw_com.SwError("EDIT_FAILED：异型孔向导 GetDefinition 返回空")
+    raw = {p: _holewzd_float(d, p) for p in HOLEWZD_RAW_PROPS}
+    size = _holewzd_text(d, "FastenerSize").strip()
+    standard = _holewzd_text(d, "Standard").strip()
+    standard2 = _holewzd_int(d, "Standard2")
+    fastener_type = _holewzd_text(d, "FastenerType").strip()
+    fastener_type2 = _holewzd_int(d, "FastenerType2")
+    hole_type = _holewzd_int(d, "Type")
+    end_condition = _holewzd_int(d, "EndCondition")
+    threaded = bool(
+        raw["TapDrillDiameter"] > 0 or raw["ThruTapDrillDiameter"] > 0
+        or raw["ThreadDepth"] > 0 or "螺纹" in fastener_type or "管螺纹" in fastener_type
+    )
+    through = end_condition in (1, 9)   # 1=ThroughAll, 9=ThroughAllBoth
+    has_counterbore = bool(
+        raw["CounterBoreDiameter"] > 1e-12 or raw["CounterBoreDepth"] > 1e-12
+        or "柱形沉" in fastener_type or "柱形沉头" in fastener_type
+    )
+    has_countersink = bool(
+        raw["CounterSinkDiameter"] > 1e-12 or raw["CounterSinkAngle"] > 1e-12
+        or "锥形沉" in fastener_type or "锥形沉头" in fastener_type
+    )
+    if threaded:
+        diameter_prop = "ThruTapDrillDiameter" if through else "TapDrillDiameter"
+    else:
+        diameter_prop = "ThruHoleDiameter" if through else "HoleDiameter"
+        if not through and raw[diameter_prop] <= 0 and raw["Diameter"] > 0:
+            diameter_prop = "Diameter"
+    depth_prop = None
+    if not through:
+        depth_prop = "TapDrillDepth" if threaded else "HoleDepth"
+        if not threaded and raw[depth_prop] <= 0 and raw["Depth"] > 0:
+            depth_prop = "Depth"
+    if has_counterbore:
+        hole_kind = "counterbore"
+    elif has_countersink:
+        hole_kind = "countersink"
+    elif threaded:
+        hole_kind = "pipetap" if ("/" in size or "管" in fastener_type) else "tap"
+    else:
+        hole_kind = "hole"
+    active_props = []
+
+    def _add_prop(prop):
+        if prop and prop not in active_props:
+            active_props.append(prop)
+
+    _add_prop(diameter_prop)
+    if through:
+        _add_prop("ThruTapDrillDepth" if threaded else "ThruHoleDepth")
+    else:
+        _add_prop(depth_prop)
+    if threaded:
+        _add_prop("ThreadDepth")
+    if has_counterbore:
+        _add_prop("CounterBoreDiameter")
+        _add_prop("CounterBoreDepth")
+    if has_countersink:
+        _add_prop("CounterSinkDiameter")
+        _add_prop("CounterSinkAngle")
+    return {
+        "size": size,
+        "standard": standard or str(standard2),
+        "standard2": standard2,
+        "fastenerType": fastener_type,
+        "fastenerType2": fastener_type2,
+        "typeCode": hole_type,
+        "endCondition": end_condition,
+        "through": through,
+        "threaded": threaded,
+        "hasCounterbore": has_counterbore,
+        "hasCountersink": has_countersink,
+        "holeKind": hole_kind,
+        "diameterProp": diameter_prop,
+        "depthProp": depth_prop,
+        "activeProps": active_props,
+        "raw": raw,
+    }
+
+
+def _holewzd_prop_for_field(snap, field):
+    if field == "diameter":
+        return snap["diameterProp"]
+    if field == "depth":
+        return snap["depthProp"]
+    if field == "thread_depth":
+        return "ThreadDepth" if snap["threaded"] else None
+    if field == "counterbore_diameter":
+        return "CounterBoreDiameter" if snap["hasCounterbore"] else None
+    if field == "counterbore_depth":
+        return "CounterBoreDepth" if snap["hasCounterbore"] else None
+    if field == "countersink_diameter":
+        return "CounterSinkDiameter" if snap["hasCountersink"] else None
+    if field == "countersink_angle":
+        return "CounterSinkAngle" if snap["hasCountersink"] else None
+    return None
+
+
+def _holewzd_user_value(snap, field):
+    if field == "size":
+        return snap["size"]
+    prop = _holewzd_prop_for_field(snap, field)
+    if not prop:
+        return None
+    raw = snap["raw"].get(prop)
+    if raw is None:
+        return None
+    if field == "countersink_angle":
+        return math.degrees(float(raw))
+    return float(raw) / MM
+
+
+def _holewzd_public(snap):
+    def _mm(prop):
+        return round(float(snap["raw"].get(prop, 0.0)) / MM, 6)
+
+    out = {
+        "featureType": "HoleWzd",
+        "holeKind": snap["holeKind"],
+        "standard": snap["standard"],
+        "standardIndex": snap["standard2"],
+        "fastenerType": snap["fastenerType"],
+        "fastenerTypeIndex": snap["fastenerType2"],
+        "typeCode": snap["typeCode"],
+        "endCondition": snap["endCondition"],
+        "through": snap["through"],
+        "threaded": snap["threaded"],
+        "size": snap["size"],
+        "diameterMm": _mm(snap["diameterProp"]),
+    }
+    if snap["depthProp"]:
+        out["depthMm"] = _mm(snap["depthProp"])
+    if snap["threaded"]:
+        out["threadDepthMm"] = _mm("ThreadDepth")
+        out["threadDiameterMm"] = _mm("ThreadDiameter")
+    if snap["hasCounterbore"]:
+        out["counterboreDiameterMm"] = _mm("CounterBoreDiameter")
+        out["counterboreDepthMm"] = _mm("CounterBoreDepth")
+    if snap["hasCountersink"]:
+        out["countersinkDiameterMm"] = _mm("CounterSinkDiameter")
+        out["countersinkAngleDeg"] = round(
+            math.degrees(float(snap["raw"].get("CounterSinkAngle", 0.0))), 6)
+    return out
+
+
+def _holewzd_summary(snap):
+    parts = ["%s %s" % (snap["holeKind"], snap["size"] or "?")]
+    if snap["diameterProp"]:
+        parts.append("主孔 Ø%gmm" % (snap["raw"][snap["diameterProp"]] / MM))
+    if snap["depthProp"]:
+        parts.append("深 %gmm" % (snap["raw"][snap["depthProp"]] / MM))
+    if snap["threaded"]:
+        parts.append("螺纹深 %gmm（公称 Ø%gmm）" % (
+            snap["raw"]["ThreadDepth"] / MM, snap["raw"]["ThreadDiameter"] / MM))
+    if snap["hasCounterbore"]:
+        parts.append("柱沉孔 Ø%gmm×%gmm" % (
+            snap["raw"]["CounterBoreDiameter"] / MM, snap["raw"]["CounterBoreDepth"] / MM))
+    if snap["hasCountersink"]:
+        parts.append("锥沉孔 Ø%gmm×%g°" % (
+            snap["raw"]["CounterSinkDiameter"] / MM,
+            math.degrees(snap["raw"]["CounterSinkAngle"])))
+    if snap["through"]:
+        parts.append("贯通")
+    return "，".join(parts)
+
+
+def _holewzd_fmt(value, unit):
+    if unit == "text":
+        return str(value)
+    return _edit_fmt(float(value), unit)
+
+
+def _holewzd_plan(snap, chosen, name):
+    """把入参折算成 HoleWzd 写入计划并做可用性/几何关系预检。"""
+    size_target = None
+    size_changed = False
+    if "size" in chosen:
+        size_target = str(chosen["size"][1]).strip()
+        if not size_target:
+            raise sw_com.SwError("BAD_REQUEST：size 不能为空")
+        size_changed = size_target.upper() != snap["size"].strip().upper()
+
+    sets = []
+    for field, (spec, val, alias) in chosen.items():
+        if field == "size":
+            continue
+        if field == "depth" and snap["through"]:
+            raise sw_com.SwError(
+                "BAD_REQUEST：特征 %s 是贯通孔，没有盲孔深度 depth 可改；"
+                "贯通深度由几何/贯穿条件决定（可改 diameter/沉头/螺纹参数）" % name)
+        if field == "thread_depth" and not snap["threaded"]:
+            raise sw_com.SwError(
+                "BAD_REQUEST：特征 %s 不是螺纹孔（%s），不能改 thread_depth"
+                % (name, snap["fastenerType"] or snap["holeKind"]))
+        if field.startswith("counterbore_") and not snap["hasCounterbore"]:
+            raise sw_com.SwError(
+                "BAD_REQUEST：特征 %s 不是柱形沉孔（%s），不能改 %s"
+                % (name, snap["holeKind"], field))
+        if field.startswith("countersink_") and not snap["hasCountersink"]:
+            raise sw_com.SwError(
+                "BAD_REQUEST：特征 %s 不是锥形沉孔（%s），不能改 %s"
+                % (name, snap["holeKind"], field))
+        prop = _holewzd_prop_for_field(snap, field)
+        if not prop:
+            raise sw_com.SwError(
+                "BAD_REQUEST：特征 %s 当前定义不支持字段 %s（孔型 %s）"
+                % (name, field, snap["holeKind"]))
+        if spec["unit"] == "mm":
+            target_si = float(val) * MM
+        elif spec["unit"] == "deg":
+            target_si = math.radians(float(val))
+        else:
+            raise sw_com.SwError("BAD_REQUEST：字段 %s 单位 %s 不支持" % (field, spec["unit"]))
+        sets.append({
+            "field": field,
+            "alias": alias,
+            "spec": spec,
+            "prop": prop,
+            "target_user": float(val),
+            "target_si": target_si,
+            "unit": spec["unit"],
+        })
+
+    # 预检：未改规格时，当前值 + 显式覆盖值可完整计算；
+    # 改规格时标准派生量由 ChangeStandard 决定，只校验用户显式同时给出的成对字段。
+    def _eff(field):
+        if field in chosen:
+            return float(chosen[field][1])
+        return _holewzd_user_value(snap, field)
+
+    explicit = set(chosen.keys())
+    if not size_changed:
+        diam = _eff("diameter") if snap["diameterProp"] else None
+        if snap["threaded"]:
+            if not snap["through"]:
+                if "depth" in explicit or "thread_depth" in explicit:
+                    depth = _eff("depth")
+                    td = _eff("thread_depth")
+                    if depth <= td + 1e-6:
+                        raise sw_com.SwError(
+                            "BAD_REQUEST：盲孔螺纹深度（%g mm）必须小于底孔深度（%g mm）；"
+                            "两者相等或更深会触发 SW2024 异型孔坏分支" % (td, depth))
+            elif "thread_depth" in explicit:
+                through_depth = float(snap["raw"].get("ThruTapDrillDepth", 0.0)) / MM
+                td = _eff("thread_depth")
+                if through_depth > 1e-9 and td > through_depth + 1e-6:
+                    raise sw_com.SwError(
+                        "BAD_REQUEST：通孔螺纹深度（%g mm）不能超过通孔深度（%g mm）；"
+                        "通孔螺纹深度会被 SW 截断到通孔深度" % (td, through_depth))
+        if snap["hasCounterbore"]:
+            cb_d = _eff("counterbore_diameter")
+            cb_h = _eff("counterbore_depth")
+            if cb_d <= diam + 1e-9:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：柱形沉孔直径（%g mm）必须大于主孔径（%g mm）；"
+                    "否则会切出无效/反转几何" % (cb_d, diam))
+            if not snap["through"] and ("counterbore_depth" in explicit or "depth" in explicit):
+                depth = _eff("depth")
+                if cb_h >= depth - 1e-6:
+                    raise sw_com.SwError(
+                        "BAD_REQUEST：柱形沉孔深度（%g mm）必须小于盲孔深度（%g mm）"
+                        % (cb_h, depth))
+        if snap["hasCountersink"]:
+            cs_d = _eff("countersink_diameter")
+            if cs_d <= diam + 1e-9:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：锥形沉孔直径（%g mm）必须大于主孔径（%g mm）"
+                    % (cs_d, diam))
+    else:
+        if (snap["threaded"] and not snap["through"]
+                and "depth" in explicit and "thread_depth" in explicit):
+            depth = float(chosen["depth"][1])
+            td = float(chosen["thread_depth"][1])
+            if depth <= td + 1e-6:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：盲孔螺纹深度（%g mm）必须小于底孔深度（%g mm）" % (td, depth))
+        if snap["hasCounterbore"] and "diameter" in explicit and "counterbore_diameter" in explicit:
+            diam = float(chosen["diameter"][1])
+            cb_d = float(chosen["counterbore_diameter"][1])
+            if cb_d <= diam + 1e-9:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：柱形沉孔直径（%g mm）必须大于主孔径（%g mm）" % (cb_d, diam))
+        if snap["hasCountersink"] and "diameter" in explicit and "countersink_diameter" in explicit:
+            diam = float(chosen["diameter"][1])
+            cs_d = float(chosen["countersink_diameter"][1])
+            if cs_d <= diam + 1e-9:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：锥形沉孔直径（%g mm）必须大于主孔径（%g mm）" % (cs_d, diam))
+
+    return {"size": size_target, "sizeChanged": size_changed, "sets": sets}
+
+
+def _holewzd_apply_def(feat, doc, plan, before):
+    try:
+        d = sw_com._value(feat, "GetDefinition")
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：写前读取异型孔定义失败（%s）" % exc) from exc
+    if d is None:
+        raise sw_com.SwError("EDIT_FAILED：写前异型孔 GetDefinition 返回空")
+    dd = sw_com.empty_dispatch()
+    try:
+        try:
+            d.AccessSelections(doc, dd)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("EDIT_FAILED：异型孔 AccessSelections 失败（%s）" % exc) from exc
+        if plan.get("sizeChanged"):
+            try:
+                changed = d.ChangeStandard(
+                    int(before["standard2"]), int(before["fastenerType2"]), plan["size"])
+            except Exception as exc:  # noqa: BLE001
+                raise sw_com.SwError(
+                    "BAD_REQUEST：规格 %s 不被当前标准/紧固件类型接受（%s）"
+                    % (plan["size"], str(exc)[:160])) from exc
+            if changed is False:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：规格 %s 不被当前标准/紧固件类型接受（ChangeStandard 返回 False）"
+                    % plan["size"])
+        for item in plan.get("sets", []):
+            try:
+                setattr(d, item["prop"], float(item["target_si"]))
+            except Exception as exc:  # noqa: BLE001
+                raise sw_com.SwError(
+                    "EDIT_FAILED：设置 %s=%s 失败（%s）"
+                    % (item["prop"], item["target_user"], exc)) from exc
+        try:
+            ok = feat.ModifyDefinition(d, doc, dd)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("EDIT_FAILED：异型孔 ModifyDefinition 抛异常（%s）" % exc) from exc
+        if not ok:
+            raise sw_com.SwError("EDIT_FAILED：异型孔 ModifyDefinition 返回 False")
+    finally:
+        try:
+            d.ReleaseSelectionAccess()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _holewzd_invariant_failures(snap):
+    fails = []
+    diam = float(snap["raw"].get(snap["diameterProp"], 0.0))
+    if diam <= 1e-9:
+        fails.append("主孔径非正（%s=%g）" % (snap["diameterProp"], diam / MM))
+    if snap["threaded"]:
+        td = float(snap["raw"].get("ThreadDepth", 0.0))
+        if td <= 1e-9:
+            fails.append("螺纹深度非正")
+        if not snap["through"]:
+            depth = float(snap["raw"].get(snap["depthProp"], 0.0))
+            if depth <= 1e-9:
+                fails.append("盲孔深度非正")
+            elif td > 1e-9 and depth <= td + 1e-6:
+                fails.append("螺纹深度（%g mm）必须小于底孔深度（%g mm）"
+                             % (td / MM, depth / MM))
+        else:
+            through_depth = float(snap["raw"].get("ThruTapDrillDepth", 0.0))
+            if through_depth > 1e-9 and td > through_depth + 1e-6:
+                fails.append("通孔螺纹深度（%g mm）超过通孔深度（%g mm）"
+                             % (td / MM, through_depth / MM))
+    if snap["hasCounterbore"]:
+        cb_d = float(snap["raw"].get("CounterBoreDiameter", 0.0))
+        cb_h = float(snap["raw"].get("CounterBoreDepth", 0.0))
+        if cb_d <= 1e-9:
+            fails.append("柱形沉孔直径非正")
+        elif cb_d <= diam + 1e-9:
+            fails.append("柱形沉孔直径（%g mm）不大于主孔径（%g mm）"
+                         % (cb_d / MM, diam / MM))
+        if cb_h <= 1e-9:
+            fails.append("柱形沉孔深度非正")
+        elif not snap["through"]:
+            depth = float(snap["raw"].get(snap["depthProp"], 0.0))
+            if depth > 1e-9 and cb_h >= depth - 1e-6:
+                fails.append("柱形沉孔深度（%g mm）不小于盲孔深度（%g mm）"
+                             % (cb_h / MM, depth / MM))
+    if snap["hasCountersink"]:
+        cs_d = float(snap["raw"].get("CounterSinkDiameter", 0.0))
+        ang = float(snap["raw"].get("CounterSinkAngle", 0.0))
+        if cs_d <= 1e-9:
+            fails.append("锥形沉孔直径非正")
+        elif cs_d <= diam + 1e-9:
+            fails.append("锥形沉孔直径（%g mm）不大于主孔径（%g mm）"
+                         % (cs_d / MM, diam / MM))
+        if ang <= 1e-9 or ang >= math.pi:
+            fails.append("锥形沉孔角度（%g°）必须在 (0, 180°) 内" % math.degrees(ang))
+    return fails
+
+
+def _holewzd_rollback(feat, doc, before):
+    ok_all = True
+    try:
+        d = sw_com._value(feat, "GetDefinition")
+        if d is None:
+            return False
+        dd = sw_com.empty_dispatch()
+        try:
+            d.AccessSelections(doc, dd)
+        except Exception:  # noqa: BLE001
+            return False
+        try:
+            cur_size = _holewzd_text(d, "FastenerSize").strip()
+            if cur_size.upper() != before["size"].strip().upper():
+                try:
+                    if not d.ChangeStandard(
+                            int(before["standard2"]), int(before["fastenerType2"]),
+                            before["size"]):
+                        ok_all = False
+                except Exception:  # noqa: BLE001
+                    ok_all = False
+            for prop in before.get("activeProps") or []:
+                if prop in before["raw"]:
+                    try:
+                        setattr(d, prop, float(before["raw"][prop]))
+                    except Exception:  # noqa: BLE001
+                        ok_all = False
+            try:
+                if not feat.ModifyDefinition(d, doc, dd):
+                    ok_all = False
+            except Exception:  # noqa: BLE001
+                ok_all = False
+        finally:
+            try:
+                d.ReleaseSelectionAccess()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            sw_com._value(doc, "EditRebuild3")
+        except Exception:  # noqa: BLE001
+            ok_all = False
+        after = _holewzd_snapshot(feat)
+        if after["size"].strip().upper() != before["size"].strip().upper():
+            ok_all = False
+        for prop in before.get("activeProps") or []:
+            old = float(before["raw"].get(prop, 0.0))
+            new = float(after["raw"].get(prop, 0.0))
+            if abs(new - old) > _edit_tol(old):
+                ok_all = False
+    except Exception:  # noqa: BLE001
+        ok_all = False
+    return ok_all
+
+
+def _holewzd_feat_name(feat):
+    try:
+        return str(sw_com._value(feat, "Name") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _feat_edit_hole_wizard(args, doc, feat, name, kind, strategy, chosen):
+    """F9：通过 IWizardHoleFeatureData2 + IFeature::ModifyDefinition 编辑 HoleWzd。
+
+    支持孔向导定义里的规格/孔径/深度/沉头/螺纹深度；不套 IDimension，
+    仅支持 scope=current。写后回读定义并做几何关系/体积/错误码检查，失败按原定义回滚。
+    """
+    scope_raw = str(args.get("scope") or "current").strip()
+    if scope_raw not in ("", "current"):
+        raise sw_com.SwError(
+            "BAD_REQUEST：异型孔向导通过 IWizardHoleFeatureData2 修改，仅支持 scope=current"
+            "（当前配置）；不支持 scope=%s" % scope_raw)
+    dry_run = bool(args.get("dry_run", args.get("dryRun", False)))
+    cur = _holewzd_snapshot(feat)
+    plan = _holewzd_plan(cur, chosen, name)
+    plan_set_by_field = {it["field"]: it for it in plan["sets"]}
+
+    plan_items = []
+    for field, (spec, _val, source_key) in chosen.items():
+        if field == "size":
+            plan_items.append({
+                "field": field,
+                "aliasUsed": source_key,
+                "label": spec["label"],
+                "prop": "FastenerSize",
+                "unit": "text",
+                "before": cur["size"],
+                "target": plan["size"],
+            })
+        else:
+            it = plan_set_by_field[field]
+            plan_items.append({
+                "field": field,
+                "aliasUsed": source_key,
+                "label": spec["label"],
+                "prop": it["prop"],
+                "unit": spec["unit"],
+                "before": _holewzd_user_value(cur, field),
+                "target": it["target_user"],
+            })
+
+    notes = []
+    if plan["sizeChanged"]:
+        notes.append("规格变更走 ChangeStandard；未显式指定的标准派生尺寸会按新规格的默认值重算")
+
+    if dry_run:
+        results = []
+        for item in plan_items:
+            results.append({
+                "label": item["label"],
+                "field": item["field"],
+                "prop": item["prop"],
+                "unit": item["unit"],
+                "before": item["before"],
+                "target": item["target"],
+                "ok": True,
+            })
+        msg = "预演：%s 可改 %s（未写入）" % (
+            name,
+            ", ".join("%s: %s" % (
+                it["field"], _holewzd_fmt(it["target"], it["unit"]))
+                for it in plan_items))
+        if notes:
+            msg += "；" + "；".join(notes)
+        return {
+            "ok": True,
+            "op": "edit",
+            "dryRun": True,
+            "feature": name,
+            "featureType": kind or "HoleWzd",
+            "strategy": strategy["key"],
+            "scope": "current",
+            "configsEdited": [],
+            "changed": [],
+            "results": results,
+            "holeBefore": _holewzd_public(cur),
+            "holeAfter": None,
+            "sizeChanged": plan["sizeChanged"],
+            "notes": notes,
+            "message": msg,
+        }
+
+    did_write = bool(plan["sizeChanged"] or plan["sets"])
+    vol_before = _edit_volume(doc)
+    center_before = _edit_center(doc)
+    box_before = _part_box_mm(doc)
+    errs_before = _edit_whats_wrong(doc)
+
+    write_error = None
+    rebuild_error = None
+    rebuild_returned = None
+    if did_write:
+        try:
+            _holewzd_apply_def(feat, doc, plan, cur)
+        except Exception as exc:  # noqa: BLE001
+            write_error = exc
+    if write_error is None and did_write:
+        try:
+            rebuild_returned = sw_com._value(doc, "EditRebuild3")
+        except Exception as exc:  # noqa: BLE001
+            rebuild_error = exc
+
+    after = None
+    errs_after = None
+    check_failures = []
+    if write_error is None and rebuild_error is None:
+        try:
+            after = _holewzd_snapshot(feat)
+        except Exception as exc:  # noqa: BLE001
+            check_failures.append("读回异型孔定义失败（%s）" % exc)
+        if after is not None:
+            for item in plan_items:
+                if item["field"] == "size":
+                    if str(after["size"]).strip().upper() != str(item["target"]).strip().upper():
+                        check_failures.append(
+                            "size 写入 %s，回读 %s" % (item["target"], after["size"]))
+                else:
+                    got = _holewzd_user_value(after, item["field"])
+                    if got is None:
+                        check_failures.append("%s 回读为空" % item["field"])
+                    elif abs(float(got) - float(item["target"])) > _edit_tol(float(item["target"])):
+                        check_failures.append(
+                            "%s 写入 %s，回读 %s"
+                            % (item["field"],
+                               _holewzd_fmt(item["target"], item["unit"]),
+                               _holewzd_fmt(got, item["unit"])))
+            check_failures.extend(_holewzd_invariant_failures(after))
+        if did_write:
+            errs_after = _edit_whats_wrong(doc)
+            if errs_after is not None and errs_before is not None and errs_after > errs_before:
+                check_failures.append("重建报错数增加（%s -> %s）" % (errs_before, errs_after))
+
+    vol_after = _edit_volume(doc) if write_error is None and rebuild_error is None else None
+    center_after = _edit_center(doc) if write_error is None and rebuild_error is None else None
+    if (vol_before is not None and vol_before > 1e-6
+            and vol_after is not None and vol_after <= 1e-6):
+        check_failures.append("体积掉到 0（%s -> %s）" % (vol_before, vol_after))
+    box_after = _part_box_mm(doc) if write_error is None and rebuild_error is None else None
+
+    if write_error is not None or rebuild_error is not None or check_failures:
+        bad_request = (write_error is not None
+                       and str(write_error).startswith("BAD_REQUEST：")
+                       and rebuild_error is None and not check_failures)
+        rolled_back = _holewzd_rollback(feat, doc, cur) if (did_write and not bad_request) else True
+        current_name = _holewzd_feat_name(feat) or name
+        details = []
+        if write_error is not None:
+            details.append("写入异常：%s" % write_error if not bad_request else str(write_error))
+        if rebuild_error is not None:
+            details.append("重建异常：%s" % rebuild_error)
+        details.extend(check_failures)
+        name_note = ("；当前特征名=%s" % current_name) if current_name != name else ""
+        if bad_request:
+            raise sw_com.SwError("%s（未写入模型）%s" % (str(write_error), name_note))
+        raise sw_com.SwError(
+            "EDIT_FAILED：特征 %s 编辑失败：%s；已恢复旧值=%s%s"
+            % (name, "；".join(details) or "未知原因",
+               "是" if rolled_back else "否（请检查模型）", name_note))
+
+    results = []
+    changed = []
+    definition_changed = False
+    for item in plan_items:
+        field = item["field"]
+        if field == "size":
+            after_val = after["size"]
+            if str(after_val).strip().upper() != str(item["before"]).strip().upper():
+                definition_changed = True
+        else:
+            after_val = _holewzd_user_value(after, field)
+            if after_val is not None and abs(float(after_val) - float(item["before"])) > _edit_tol(float(item["before"])):
+                definition_changed = True
+        results.append({
+            "label": item["label"],
+            "field": field,
+            "prop": item["prop"],
+            "unit": item["unit"],
+            "before": item["before"],
+            "target": item["target"],
+            "after": after_val,
+            "ok": True,
+        })
+        changed.append("%s=%s" % (field, _holewzd_fmt(after_val, item["unit"])))
+
+    derived_changes = []
+    chosen_fields = {it["field"] for it in plan_items}
+    for field in ("diameter", "depth", "thread_depth",
+                  "counterbore_diameter", "counterbore_depth",
+                  "countersink_diameter", "countersink_angle"):
+        if field in chosen_fields:
+            continue
+        b = _holewzd_user_value(cur, field)
+        a = _holewzd_user_value(after, field)
+        if a is None or b is None:
+            continue
+        if abs(float(a) - float(b)) > _edit_tol(float(b)):
+            derived_changes.append({
+                "field": field,
+                "before": b,
+                "after": a,
+                "unit": "deg" if field == "countersink_angle" else "mm",
+            })
+            definition_changed = True
+    if plan["sizeChanged"] and str(cur["size"]).strip().upper() != str(after["size"]).strip().upper():
+        definition_changed = True
+
+    delta = None
+    volume_changed = None
+    if vol_before is not None and vol_after is not None:
+        delta = round(vol_after - vol_before, 3)
+        volume_changed = abs(vol_after - vol_before) > 1e-6
+    box_changed = None
+    if box_before and box_after:
+        ba, bb = box_before.get("size_mm") or [], box_after.get("size_mm") or []
+        if len(ba) == 3 and len(bb) == 3:
+            box_changed = any(abs(float(ba[i]) - float(bb[i])) > 1e-6 for i in range(3))
+    center_changed = None
+    if center_before and center_after:
+        center_changed = any(
+            abs(center_before[i] - center_after[i]) > 1e-4 for i in range(3))
+    geometry_changed = None
+    if volume_changed is not None or box_changed is not None or center_changed is not None:
+        geometry_changed = bool(volume_changed) or bool(box_changed) or bool(center_changed)
+
+    warning = None
+    if not definition_changed and not geometry_changed:
+        warning = "目标值与原值相同，定义与实体几何均未变化"
+    elif definition_changed and not geometry_changed:
+        warning = ("定义已写入并回读一致，但体积、包围盒和质心均未变化；"
+                   "可能只改了螺纹深度等不改变实体孔形的参数（装饰螺纹/标注变化）")
+    name_after = _holewzd_feat_name(feat) or name
+    msg = "特征 %s 已改：%s（%s）" % (
+        name, ", ".join(changed), _holewzd_summary(after))
+    if derived_changes:
+        msg += "；随规格联动：" + ", ".join(
+            "%s %s→%s" % (
+                d["field"],
+                _holewzd_fmt(d["before"], d["unit"]),
+                _holewzd_fmt(d["after"], d["unit"]))
+            for d in derived_changes)
+    if notes:
+        msg += "；" + "；".join(notes)
+    if name_after != name:
+        msg += "；⚠ 规格变更后特征名已变为 %s，后续请用新名" % name_after
+    if warning:
+        msg += "；⚠ " + warning
+
+    return {
+        "ok": True,
+        "op": "edit",
+        "dryRun": False,
+        "feature": name,
+        "featureAfter": name_after,
+        "featureType": kind or "HoleWzd",
+        "strategy": strategy["key"],
+        "scope": "current",
+        "configsEdited": [],
+        "activeConfig": _edit_active_config(doc) or None,
+        "changed": changed,
+        "results": results,
+        "derivedChanges": derived_changes,
+        "rebuildErrors": errs_after,
+        "rebuildReturned": rebuild_returned,
+        "volumeBeforeMm3": round(vol_before, 3) if vol_before is not None else None,
+        "volumeAfterMm3": round(vol_after, 3) if vol_after is not None else None,
+        "volumeDeltaMm3": delta,
+        "geometryChanged": geometry_changed,
+        "definitionChanged": definition_changed,
+        "warning": warning,
+        "centerBeforeMm": center_before,
+        "centerAfterMm": center_after,
+        "boxBeforeMm": (box_before or {}).get("size_mm"),
+        "boxAfterMm": (box_after or {}).get("size_mm"),
+        "holeBefore": _holewzd_public(cur),
+        "holeAfter": _holewzd_public(after),
+        "sizeChanged": plan["sizeChanged"],
+        "notes": notes,
+        "message": msg,
+    }
+
+
 def feat_edit(args):
     """统一特征编辑入口：按特征类型分发到已登记的编辑策略。
 
     对外仍是一个工具/一个 op：
       - op：`feat_edit`（桥），MCP：`sw_feat op=edit`，JS：`sw_feat_edit_feature`
       - 现有支持：圆角 radius、倒角 width、拉伸/切除 depth、抽壳 thickness（单位 mm）、
-        旋转 angle / angle_deg（单位度，范围 (0, 360]）
-      - 别名：radius_mm / width_mm / depth_mm / thickness_mm 等价
+        旋转 angle / angle_deg（单位度，范围 (0, 360]）、
+        拔模 angle / angle_deg（单位度，范围 (0, 90)，仅改拔模角；方向/中性面不可直接编辑）、
+        线性阵列 count / instances（整数 ≥ 2，D1）与 spacing_mm / spacing（mm，D3）、
+        圆周阵列 count / instances（整数 ≥ 2，D1）与 total_angle_deg / angle_deg / angle（度，范围 (0, 360]，D3）、
+        圆顶 height / height_mm（单位 mm，D1，仅改高度；反向/椭圆/目标面不可直接编辑）、
+        螺旋线/涡状线 height / pitch / revolutions（mm、mm、圈；走 HelixFeatureData，
+        仅 scope=current；涡状线只支持 pitch/revolutions，单改派生量会切换定义方式）、
+        异型孔向导 HoleWzd size（规格字符串，走 ChangeStandard）、diameter / diameter_mm、
+        depth / depth_mm、thread_depth / thread_depth_mm、counterbore_diameter/counterbore_depth
+        （mm）、countersink_diameter（mm）/countersink_angle_deg（度）（走
+        IWizardHoleFeatureData2 + ModifyDefinition，仅 scope=current；通孔不支持 depth；
+        非螺纹不支持 thread_depth；非沉孔不支持对应沉头字段）
+      - 别名：radius_mm / width_mm / depth_mm / thickness_mm / pitch_mm / rev 等价
       - scope：current（默认，与旧行为一致）/ all / 具体配置名
       - dry_run：true 只读目标尺寸并预演，不写入
 
@@ -1931,11 +3277,50 @@ def feat_edit(args):
             continue
         spec = field_by_alias.get(raw_key)
         if spec is None:
+            if strategy["key"] == "draft" and raw_key in (
+                    "neutral", "flip", "faces", "prop_type"):
+                raise sw_com.SwError(
+                    "BAD_REQUEST：拔模特征 %s 当前只支持改角度 angle/angle_deg；"
+                    "中性面/方向/拔模面需重建特征（本机 InsertMultiFaceDraft 没有可改写的定义对象）"
+                    % name
+                )
+            if strategy["key"] in ("linear_pattern", "circular_pattern") and raw_key in (
+                    "axis", "direction", "direction_name", "flip", "flip2",
+                    "equal_spacing", "geometry_pattern", "features"):
+                raise sw_com.SwError(
+                    "BAD_REQUEST：阵列特征 %s 当前只支持改份数 count/instances 与%s；"
+                    "方向/轴/翻转/等分/几何图案/母特征需重建特征（本机阵列特征没有可改写的定义对象）"
+                    % (name, "间距 spacing_mm" if strategy["key"] == "linear_pattern"
+                       else "角度 total_angle_deg/angle_deg")
+                )
+            if strategy["key"] == "dome" and raw_key in (
+                    "reverse", "elliptic", "face_point_mm", "face_normal", "face"):
+                raise sw_com.SwError(
+                    "BAD_REQUEST：圆顶特征 %s 当前只支持改高度 height/height_mm；"
+                    "反向/椭圆/目标面需重建特征（本机 InsertDome 没有可改写的定义对象）"
+                    % name
+                )
             allowed = ", ".join("/".join(s["aliases"]) for s in strategy["fields"])
             raise sw_com.SwError(
                 "BAD_REQUEST：特征 %s（%s）不支持参数 %s；可改字段：%s"
                 % (name, strategy["label"], raw_key, allowed)
             )
+        if spec.get("unit") == "text":
+            if raw_val is None or isinstance(raw_val, (bool, list, dict)):
+                raise sw_com.SwError("BAD_REQUEST：%s 必须是非空字符串" % raw_key)
+            val = str(raw_val).strip()
+            if not val:
+                raise sw_com.SwError("BAD_REQUEST：%s 必须是非空字符串" % raw_key)
+            if len(val) > 64:
+                raise sw_com.SwError("BAD_REQUEST：%s 过长（最多 64 字符）" % raw_key)
+            prev = chosen.get(spec["name"])
+            if prev is not None and str(prev[1]).strip().upper() != val.upper():
+                raise sw_com.SwError(
+                    "BAD_REQUEST：%s 和 %s 给了不同值（%s / %s）"
+                    % (prev[2], raw_key, prev[1], val))
+            if prev is None:
+                chosen[spec["name"]] = (spec, val, raw_key)
+            continue
         if raw_val is None or isinstance(raw_val, bool):
             raise sw_com.SwError("BAD_REQUEST：%s 必须是数字" % raw_key)
         try:
@@ -1946,10 +3331,25 @@ def feat_edit(args):
             raise sw_com.SwError("BAD_REQUEST：%s 必须是有限数字" % raw_key)
         if spec.get("positive") and val <= 0:
             raise sw_com.SwError("BAD_REQUEST：%s 必须大于 0" % raw_key)
-        if spec.get("max") is not None and val > float(spec["max"]):
+        if spec.get("integer") and abs(val - round(val)) > 1e-9:
+            raise sw_com.SwError("BAD_REQUEST：%s 必须是整数（当前 %g）" % (raw_key, val))
+        if spec.get("integer"):
+            val = float(round(val))
+        if spec.get("min") is not None and val < float(spec["min"]):
             raise sw_com.SwError(
-                "BAD_REQUEST：%s 不能大于 %g（当前 %g）" % (raw_key, spec["max"], val)
+                "BAD_REQUEST：%s 不能小于 %g（当前 %g）" % (raw_key, float(spec["min"]), val)
             )
+        if spec.get("max") is not None:
+            limit = float(spec["max"])
+            if spec.get("max_exclusive"):
+                if val >= limit:
+                    raise sw_com.SwError(
+                        "BAD_REQUEST：%s 必须小于 %g（当前 %g）" % (raw_key, limit, val)
+                    )
+            elif val > limit:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：%s 不能大于 %g（当前 %g）" % (raw_key, limit, val)
+                )
         prev = chosen.get(spec["name"])
         if prev is not None and abs(prev[1] - val) > _edit_tol(val):
             raise sw_com.SwError(
@@ -1964,6 +3364,11 @@ def feat_edit(args):
         raise sw_com.SwError(
             "BAD_REQUEST：没有可改的参数（特征 %s，可改：%s）" % (name, allowed)
         )
+
+    if strategy.get("custom") == "helix_data":
+        return _feat_edit_helix(args, doc, feat, name, kind, strategy, chosen)
+    if strategy.get("custom") == "hole_wizard_data":
+        return _feat_edit_hole_wizard(args, doc, feat, name, kind, strategy, chosen)
 
     which, config_names, scope_label, target_configs, active_name = _edit_resolve_scope(
         doc, args.get("scope"))
@@ -1989,6 +3394,12 @@ def feat_edit(args):
         if spec["unit"] == "deg" and dtype not in (None, SW_DIM_ANGULAR, 1):
             raise sw_com.SwError(
                 "EDIT_FAILED：特征 %s 的 %s 不是角度尺寸（GetType=%r），不能按度改 %s"
+                % (name, spec["dim"], dtype, canon)
+            )
+        # 本机 SW2024 实测：LPattern/CirPattern 的份数尺寸 D1 GetType()=2。
+        if spec["unit"] == "count" and dtype not in (None, 2):
+            raise sw_com.SwError(
+                "EDIT_FAILED：特征 %s 的 %s 不是份数尺寸（GetType=%r），不能按整数改 %s"
                 % (name, spec["dim"], dtype, canon)
             )
         before_by_cfg = {}
@@ -2072,6 +3483,7 @@ def feat_edit(args):
         or active_name in target_configs
     )
     vol_before = _edit_volume(doc) if touches_active else None
+    center_before = _edit_center(doc) if touches_active else None
     box_before = _part_box_mm(doc) if touches_active else None
     errs_before = _edit_whats_wrong(doc)
     feat_err_before = _edit_feature_error(feat)
@@ -2167,6 +3579,10 @@ def feat_edit(args):
         _edit_volume(doc)
         if touches_active and write_error is None and rebuild_error is None else None
     )
+    center_after = (
+        _edit_center(doc)
+        if touches_active and write_error is None and rebuild_error is None else None
+    )
     if (vol_before is not None and vol_before > 1e-6
             and vol_after is not None and vol_after <= 1e-6):
         check_failures.append("体积掉到 0（%s -> %s）" % (vol_before, vol_after))
@@ -2202,12 +3618,19 @@ def feat_edit(args):
         ba, bb = box_before.get("size_mm") or [], box_after.get("size_mm") or []
         if len(ba) == 3 and len(bb) == 3:
             box_changed = any(abs(float(ba[i]) - float(bb[i])) > 1e-6 for i in range(3))
+    center_changed = None
+    if touches_active and center_before and center_after:
+        center_changed = any(
+            abs(center_before[i] - center_after[i]) > 1e-4 for i in range(3))
     geometry_changed = None
-    if touches_active and (volume_changed is not None or box_changed is not None):
-        geometry_changed = bool(volume_changed) or bool(box_changed)
+    if touches_active and (
+            volume_changed is not None or box_changed is not None
+            or center_changed is not None):
+        geometry_changed = (
+            bool(volume_changed) or bool(box_changed) or bool(center_changed))
     warning = None
     if geometry_changed is False:
-        warning = ("尺寸已改并回读一致，但体积和包围盒均未变化；"
+        warning = ("尺寸已改并回读一致，但体积、包围盒和质心均未变化；"
                    "可能该尺寸不是当前端条件/方向的控制尺寸（例如双向切除 D1 朝外），"
                    "或特征当前不影响实体")
     msg = "特征 %s 已改：%s" % (name, ", ".join(changed))
@@ -2237,6 +3660,8 @@ def feat_edit(args):
         "volumeDeltaMm3": delta,
         "geometryChanged": geometry_changed,
         "warning": warning,
+        "centerBeforeMm": center_before,
+        "centerAfterMm": center_after,
         "boxBeforeMm": (box_before or {}).get("size_mm"),
         "boxAfterMm": (box_after or {}).get("size_mm"),
         "message": msg,
