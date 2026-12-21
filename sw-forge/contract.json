@@ -3,13 +3,13 @@
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
     "tools": 88,
-    "ops": 98,
+    "ops": 99,
     "mcpTools": 8,
-    "opOnly": 10,
+    "opOnly": 11,
     "byPackage": {
       "core": {
         "tools": 35,
-        "ops": 39
+        "ops": 40
       },
       "feature": {
         "tools": 22,
@@ -47,6 +47,7 @@
     "feat_suppress",
     "feat_unsuppress",
     "mesh_to_surface",
+    "motion",
     "ref_overlay",
     "ref_trace",
     "sketch_cleanup",
@@ -1153,6 +1154,12 @@
       "package": "mesh",
       "file": "packages/mesh/py/ops_mesh.py",
       "doc": "网格拟合成曲面——**已封存**。"
+    },
+    {
+      "name": "motion",
+      "package": "core",
+      "file": "packages/core/py/ops_motion.py",
+      "doc": "运动算例（Motion Study）：list/create/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi。"
     },
     {
       "name": "new",

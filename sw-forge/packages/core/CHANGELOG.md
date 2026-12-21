@@ -3,6 +3,16 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-21（D2：Motion Study 运动算例 op `motion`）
+
+新增 core `packages/core/py/ops_motion.py`（只有 op，走 `sw_op` / HTTP `/op`，必带 `doc`，仅装配体），并加入 `doc_guard._WRITE_EXACT`。契约同步：工具 **88** / op **99**（+1）/ MCP **8** / 只有 op **11**（+1）。
+
+- **动作**：`list` / `create` / `rotary_motor` / `linear_motor` / `calculate` / `results` / `validate` / `play` / `stop` / `export_avi`。
+- **实机验收（SW2024 SP0.1，桥 `/op`）**：测试装配体上 `create` 新建 `D2验收算例`（4.0 s）→ `rotary_motor` 建 `D2旋转马达`（`AEMRotationalMotor`，60 rpm，`LoadReferences` tuple）→ `calculate`（0.435 s）→ `results` 采样转子 Transform2：0/0.5/1.0 s = 0°/81.127°/162.253° → `validate {component, require_motion:true}` **status=pass**（8 项 checks 全过）；`play`→`playing:true`、`stop`→`playing:false`。另建 `D2线性验收` 算例，`linear_motor` 建 `D2线性马达`（`AEMLinearMotor`，velocity=10）→ `calculate`（0.344 s）→ `results` 采样位移 0/5000/10000/20000 mm（0/0.5/1/2 s，即 10000 mm/s，内部按 m/s 计）。
+- **本机 SP0.1 限制（如实回报，不伪造）**：`GetAngularVelocity` / `GetEulerAngles` / `GetCMPosition` 等结果向量全 0；运动证据改用组件 `Transform2` 采样。`SaveToAVI` 快速返回 False 且不产文件，`export_avi` 回 `saved:false` + `message`（参数已应用，耗时 ~0.075 s）。
+- **巡检/校验**：`list` 回报 studyType/duration/active/playing/motorFeatureCount/reportedMotorCount/resultsAvailable/resultsOutOfDate；马达计数以 `GetMotionFeatures` 中 `typeName` 含 `motor` 为准（本机 `GetNumOfExternalMotors` 恒 0，不可靠）。`validate` 支持 `min_duration_seconds` / `min_motors` / `expected_study_type` / `require_results` / `require_motion` / `component`，输出 `status`、`checks`、`issues`、`summary`、`evidence`。
+- **回归/契约**：`/reload` 后六链 golden **PASS**；`contract.py --sync` 后 `--check` **OK**（README / TOOLS / SKILL 已补 `motion` 说明）。三件测试件已 `dev_close delete:true`，临时探针已清。
+
 ## [未发布] 2026-12-21（Q8：logs 目录清理策略落地）
 
 `$SW_FORGE_WORK\logs` 原样只增不删（仅 run 单文件 6 MB 换分片）。现明确四类日志的保留策略并落地 `run-*.jsonl` 自动清理：

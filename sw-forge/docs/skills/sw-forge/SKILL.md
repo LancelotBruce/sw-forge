@@ -13,7 +13,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 把全部 **98 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
+`forge_mcp.py` 把全部 **99 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
 配置（换机/重建时）：命令填本机 Python（如 `python` 的绝对路径），参数填 `$SW_FORGE_HOME\packages\core\py\forge_mcp.py`，或直接填安装器生成的 `sw-forge-mcp.cmd`；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`。`scripts\install.ps1` 会写好配置和启动器。
 
 | 工具 | 干什么 |
@@ -25,7 +25,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
 | `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features` 特写）/ `section`（剖面是显示态不是特征） |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
-| `sw_op` | 兜底：任意 op 名 + 参数，98 个全覆盖（含 `win_frame`、`ref_trace`/`ref_overlay`、`feat_suppress`/`feat_unsuppress`、`dev_*` 等没注册 JS 工具的） |
+| `sw_op` | 兜底：任意 op 名 + 参数，99 个全覆盖（含 `win_frame`、`ref_trace`/`ref_overlay`、`feat_suppress`/`feat_unsuppress`、`dev_*` 等没注册 JS 工具的） |
 
 - 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」，别再开一个；仍报就清掉 `%TEMP%\sw_forge_mcp.lock` 里遗留的 `python forge_mcp.py` 再重启。
 - 连接器页按钮点了不刷新、红标「运行失败」是客户端怪癖：请求其实已发出；红标点「重新启动」即恢复。
@@ -85,7 +85,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 10. **基准面节制（硬性）**：在已有零件的实体面上建草图优先用 `sketch_face`（给 `face_point_mm`+`face_normal`，直接建面上草图、不新增基准面）；孔位/凹槽/凸台等能落在现有平面或端面上的，一律不要在基准面上重画。只有确实需要悬空/特定角度平面时才用 `plane`，并复用已有基准面；禁止为试探、读轴向、调试观察批量建面，工作件不得残留无用基准面。
 11. **特征语义规范（硬性）**：标准特征必须用对应工具生成——倒角用 `feat_chamfer`，圆角用 `feat_fillet`，阵列/镜像用 `feat_pattern`/`feat_mirror`；禁止用旋转切除、扫描切除、放样等冒充标准特征。简单通孔允许圆草图拉伸切除，标准孔/螺纹孔优先孔工具。非标准修形切除须单独命名并注明用途，不得占用“倒角/圆角”等标准特征名称。交付前核对特征树类型并附“特征工具声明”。
 
-## op 速查（98 个）
+## op 速查（99 个）
 
 **文档 / 视图 / 材料（ops_doc，23）**
 - `status` / `census` — 状态 / 只读清点（文档数、空壳、未保存、分布）
@@ -138,7 +138,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - `sheet_metal` — `action`: `info`（回读板厚/折弯半径/K/基体法兰/褶边/展平态）/ `base_flange`（选草图 `sketch?` + `thickness_mm` 必填 + `radius_mm?` 默认=板厚，`reverse` 反向加厚，走 `InsertSheetMetalBaseFlange` 旧 9 参；草图须为封闭轮廓）/ `hem`（褶边：`hem_type` open/closed/teardrop/rolled/double，`position` inside/outside，`length_mm` `gap_mm` `angle_deg` `radius_mm` `miter_gap_mm`，选边用 `edge_point_mm:[x,y,z]` 边中点模型坐标或 `edge_index`；合页卷边配方 `hem_type:"rolled", position:"inside", length_mm:10, gap_mm:10, angle_deg:300, radius_mm:6, miter_gap_mm:1`）/ `flatten` / `fold`（SetBendState 2/3）。铰链节豁口用普通 `build` 的 `cut` 即可
 
 **其它**
-- 装配/BOM/日志：`assembly` `interference` `bom` `study`；`journal`（`run` `since` `tail` `only` / `source` `kind`）`journal_mark`；`dfm_review` `dfm_profiles`
+- 装配/BOM/日志：`assembly` `interference` `bom` `study`；`motion`（运动算例：`action`=list/create/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi，必带 `doc`）；`journal`（`run` `since` `tail` `only` / `source` `kind`）`journal_mark`；`dfm_review` `dfm_profiles`
   - `assembly action=mate`：对象 `{component,plane|face}`；`type` 含 `angle` 与 **`limit_angle`**（限位角度，需 `min_angle_deg`/`max_angle_deg`，可选 `angle_deg` 写 `D1@<mate>`，`flip`=翻转尺寸；合页配方：`a=页板B/right, b=页板A/right, 0..180, flip:true`）
 - 曲面 6：`surf_revolve` `surf_sweep` `surf_loft` `surf_fill` `surf_stitch` `surf_thicken`
 - 网格 4：`mesh_import` `mesh_info` `mesh_compare` `mesh_to_surface`（封存不可用）
@@ -196,6 +196,10 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - 显示态不是特征：体积/表面积/bbox 不变，判对错只有出图（`view`/`capture` 会带剖切）。
 - `reverse=false`（默认）切掉**基准面法向所指那一侧**（默认可能切光整件 → 加 `reverse:true`）。`on` 走基准面、`face_point_mm` 走实体平面（离线判，与视角无关）；点在曲面上报 `NOT_PLANAR`。
 - 剖完文档变脏：只看图就 `{"op":"section","args":{"remove":true}}` 再关。**别调 `GetFirstPlaneParameters()`**（一次即崩 SW）。
+
+### 运动算例 `motion`
+- 只作用于装配体，必带 `doc`；`action`：`list`（巡检全部算例）/ `create`（`study`、`duration` 默认 4s）/ `rotary_motor`（`shaft_component`+`shaft_radius_mm` 或 `shaft_face`、`rotor_component`+`rotor_radius_mm` 或 `rotor_face` 默认最大圆柱、`rpm` 默认 60、`motor_name`）/ `linear_motor`（`moving_component`、`direction_component`、可选 `direction_face`/`load_face`、`velocity` 默认 10、`motor_name`）/ `calculate`（`play` 默认 false）/ `results`（可给 `component` + `times`，采样 Transform2 转角与位移）/ `validate`（`expected_study_type`、`min_duration_seconds`、`min_motors`、`require_results`、`require_motion`、`component`）/ `play` / `stop` / `export_avi`（`path`，本机 SP0.1 的 `SaveToAVI` 恒回 `saved:false`）。
+- 本机实测：旋转马达 `AEMRotationalMotor`、线性马达 `AEMLinearMotor` 均可建并 `Calculate`；线性 `velocity=10` 实测位移 10000 mm/s（内部按 m/s 计）。结果采样以组件 `Transform2` 为准；`GetAngularVelocity`/`GetEulerAngles`/`GetCMPosition` 在本机 SP0.1 常全 0，不能单独当运动证据。未指定 `study` 时要求唯一或活动算例，多算例时必须点名。
 
 ### 显示 / 截图 / 保存
 - **特写抓拍（2026-12-20 加）**：整剑图里护手全宽只占约 530 px（全剑 2.47 px/mm，徽章 Ø41 mm≈101 px、X 笔画 2.85 mm≈7 px），别拿整剑图判断毫米级细节。`capture` 传 `zoom_features` 可把局部放大到约 27 px/mm：例 `{"view":"front","zoom_features":["徽章黑座"],"width":2400,"height":2400,"path":"...png"}` 专拍徽章；拍整个护手把各部件特征名都列上（左/右横条+左右翼+徽章+蛇舌）。回包看 `zoomMode/zoomFeatures/zoomMissing/box`，出图后 SW 视角自动回到 ZoomToFit。检查用图可另拍一张降低银 emission 的版本，避免白底高光糊掉轮廓——直接给 `capture` 传 `inspection:true`（默认配 `bg:"dark"`）即可：后台临时把背景设成纯色并把亮色实体换成中灰检查银，拍完自动还原（改文档级显示也会把文档标脏，拍完再统一 save）。

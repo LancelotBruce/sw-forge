@@ -1,0 +1,1142 @@
+# -*- coding: utf-8 -*-
+"""
+运动算例（Motion Study）：list / create / rotary_motor / linear_motor /
+calculate / results / validate / play / stop / export_avi。
+
+实机口径（SolidWorks 2024 SP0.1）：
+  - Motion Study 类型库 `swmotionstudy.tlb` 与主 SldWorks 库分开，先 EnsureModule。
+  - `GetMotionStudyManager`、`CreateMotionStudy`、`Activate`、`Calculate`、`Play`、
+    `Stop` 等零参成员在本机常表现为属性读取并带副作用；`SetDuration`、
+    `CreateDefinition`、`CreateFeature`、`SetTime` 是方法。统一兼容处理。
+  - `CreateDefinition(78)` 建旋转马达（AEMRotationalMotor），
+    `CreateDefinition(77)` 建线性马达（AEMLinearMotor）；必须先把目标算例 Activate。
+  - 本机 `SaveToAVI` 会快速返回 False（未产出文件），动作仍保留并如实回报；
+    动画验证以 `play/stop` 与 `results` 的组件位姿采样为准。
+  - 本机 `GetAngularVelocity` / `GetEulerAngles` 等结果向量读取全为 0，不能单独当
+    运动证据；`validate` 可用 component + require_motion 采样 Transform2 自证转动/位移。
+"""
+
+import math
+import os
+import time
+
+import pythoncom
+from win32com.client import VARIANT
+
+import sw_com
+from sw_forge_runtime import _target_doc, _need, _abs_path, log
+import ops_assembly as _asm
+
+ASSEMBLY = 2
+ROTARY_MOTOR = 78
+LINEAR_MOTOR = 77
+
+_TLB = {"loaded": False, "path": None, "error": None}
+
+
+def _ensure_motion_typelib():
+    if _TLB["loaded"]:
+        return _TLB["path"]
+    candidates = []
+    exe = getattr(sw_com, "SW_EXE", "") or ""
+    if exe:
+        candidates.append(os.path.join(os.path.dirname(exe), "swmotionstudy.tlb"))
+    for directory in str(os.environ.get("SOLIDWORKS_TYPELIB_DIRS", "")).split(os.pathsep):
+        if directory.strip():
+            candidates.append(os.path.join(directory.strip(), "swmotionstudy.tlb"))
+    candidates.extend([
+        r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\swmotionstudy.tlb",
+        r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS 2024\swmotionstudy.tlb",
+    ])
+    errors = []
+    seen = set()
+    for path in candidates:
+        try:
+            norm = os.path.normcase(os.path.abspath(path))
+        except Exception:  # noqa: BLE001
+            continue
+        if norm in seen or not os.path.isfile(path):
+            continue
+        seen.add(norm)
+        try:
+            tlb = pythoncom.LoadTypeLib(path)
+            guid, lcid, _syskind, major, minor, _flags = tlb.GetLibAttr()
+            import win32com.client.gencache as gencache
+            gencache.EnsureModule(guid, lcid, major, minor)
+            _TLB.update(loaded=True, path=path, error=None)
+            return path
+        except Exception as exc:  # noqa: BLE001
+            errors.append("%s: %s" % (path, exc))
+    _TLB["error"] = "; ".join(errors) or "未找到 swmotionstudy.tlb"
+    return None
+
+
+def _trigger(obj, name):
+    """读取零参成员；若某版本暴露成方法，则调用一次。"""
+    member = getattr(obj, name)
+    if type(member).__name__ in ("method", "builtin_function_or_method"):
+        return member()
+    return member
+
+
+def _invoke(obj, name, *args):
+    """兼容属性和方法；带参数时只走方法。"""
+    member = getattr(obj, name)
+    if args:
+        if callable(member):
+            return member(*args)
+        raise sw_com.SwError(
+            "COM_ERROR：%s 的成员 %s 不是方法，不能传参" % (type(obj).__name__, name)
+        )
+    if type(member).__name__ in ("method", "builtin_function_or_method"):
+        try:
+            return member()
+        except Exception as exc:  # noqa: BLE001
+            message = str(exc)
+            if ("-2147352573" in message or "找不到成员" in message
+                    or "Member not found" in message):
+                return member
+            raise
+    return member
+
+
+def _safe_float(value, default=0.0):
+    try:
+        return float(value)
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def _safe_int(value, default=0):
+    try:
+        return int(value or 0)
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def _as_list(value):
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return [value]
+
+
+def _round_list(value, nd=4):
+    return [round(float(v), nd) for v in value]
+
+
+def _manager(doc):
+    ext = doc.Extension
+    if ext is None:
+        raise sw_com.SwError("NO_EXTENSION：文档没有 Extension，无法访问 Motion Study")
+    mgr = _trigger(ext, "GetMotionStudyManager")
+    if mgr is None:
+        raise sw_com.SwError("MOTION_UNAVAILABLE：取不到 MotionStudyManager（需要装配体且 SW Motion 可用）")
+    return mgr
+
+
+def _study_names(mgr):
+    raw = _invoke(mgr, "GetMotionStudyNames")
+    return [str(x) for x in _as_list(raw) if x is not None]
+
+
+def _study_by_name(mgr, name):
+    study = _invoke(mgr, "GetMotionStudy", str(name))
+    if study is None:
+        raise sw_com.SwError("STUDY_NOT_FOUND：算例 %s 取不到对象" % name)
+    return study
+
+
+def _pick_study(mgr, args):
+    names = _study_names(mgr)
+    wanted = args.get("study") or args.get("study_name")
+    if wanted:
+        wanted = str(wanted)
+        if wanted not in names:
+            raise sw_com.SwError(
+                "STUDY_NOT_FOUND：找不到算例 %s（当前算例：%s）"
+                % (wanted, ", ".join(names) or "无")
+            )
+        return _study_by_name(mgr, wanted), names
+    if not names:
+        raise sw_com.SwError("NO_MOTION_STUDY：装配体还没有 Motion Study，先用 motion action=create")
+    for nm in names:
+        try:
+            st = _study_by_name(mgr, nm)
+            if bool(_invoke(st, "IsActive")):
+                return st, names
+        except Exception:  # noqa: BLE001
+            continue
+    if len(names) == 1:
+        return _study_by_name(mgr, names[0]), names
+    raise sw_com.SwError(
+        "STUDY_REQUIRED：有多个算例，请用 study=... 指定（当前算例：%s）" % ", ".join(names)
+    )
+
+
+def _activate(study):
+    try:
+        if bool(_invoke(study, "IsActive")):
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+    _trigger(study, "Activate")
+    time.sleep(0.02)
+    try:
+        if not bool(_invoke(study, "IsActive")):
+            _trigger(study, "Activate")
+            time.sleep(0.02)
+        if not bool(_invoke(study, "IsActive")):
+            raise sw_com.SwError("ACTIVATE_FAILED：Motion Study 激活后 IsActive 仍为 False")
+    except sw_com.SwError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("ACTIVATE_FAILED：%s" % exc)
+    return True
+
+
+def _stop(study):
+    try:
+        if bool(_invoke(study, "IsPlaying")):
+            _trigger(study, "Stop")
+            time.sleep(0.03)
+    except Exception as exc:  # noqa: BLE001
+        log("motion stop 失败：%s" % exc)
+    try:
+        return bool(_invoke(study, "IsPlaying"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _results_for(study):
+    study_type = _safe_int(_invoke(study, "StudyType"), 0)
+    try:
+        res = _invoke(study, "GetResults", study_type)
+    except Exception as exc:  # noqa: BLE001
+        return None, "%s: %s" % (type(exc).__name__, exc)
+    return res, None
+
+
+def _features(study):
+    try:
+        raw = _invoke(study, "GetMotionFeatures")
+    except Exception as exc:  # noqa: BLE001
+        return [], "%s: %s" % (type(exc).__name__, exc)
+    rows = []
+    for feature in _as_list(raw):
+        if feature is None:
+            continue
+        item = {"name": "", "typeId": 0, "typeName": ""}
+        try:
+            item["name"] = str(_invoke(feature, "Name") or "")
+        except Exception:  # noqa: BLE001
+            pass
+        type_name = ""
+        for getter in ("GetTypeName2", "GetTypeName"):
+            try:
+                value = _invoke(feature, getter)
+                if value:
+                    type_name = str(value)
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        item["typeName"] = type_name
+        try:
+            item["typeId"] = _safe_int(_invoke(feature, "GetType"), 0)
+        except Exception:  # noqa: BLE001
+            pass
+        rows.append(item)
+    return rows, None
+
+
+def _count_motors(features):
+    return sum(1 for item in features if "motor" in str(item.get("typeName") or "").lower())
+
+
+def _frame_rate(study):
+    try:
+        props = _invoke(study, "GetProperties", _safe_int(_invoke(study, "StudyType"), 1))
+        if props is None:
+            return None
+        return _safe_float(_invoke(props, "GetFrameRate"), 0.0)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _summary(study):
+    name = str(_invoke(study, "Name") or "")
+    study_type = _safe_int(_invoke(study, "StudyType"), 0)
+    duration = _safe_float(_invoke(study, "GetDuration"), 0.0)
+    active = bool(_invoke(study, "IsActive"))
+    playing = bool(_invoke(study, "IsPlaying"))
+    current_time = _safe_float(_invoke(study, "GetTime"), 0.0)
+    feat_count = _safe_int(_invoke(study, "GetMotionFeaturesCount"), 0)
+    features, feat_err = _features(study)
+    motor_feature_count = _count_motors(features)
+    try:
+        reported_motors = _safe_int(_invoke(study, "GetNumOfExternalMotors"), 0)
+    except Exception:  # noqa: BLE001
+        reported_motors = 0
+    try:
+        external_forces = _safe_int(_invoke(study, "GetNumOfExternalForces"), 0)
+    except Exception:  # noqa: BLE001
+        external_forces = 0
+    res, res_err = _results_for(study)
+    row = {
+        "name": name,
+        "studyType": study_type,
+        "durationSeconds": round(duration, 4),
+        "active": active,
+        "playing": playing,
+        "time": round(current_time, 4),
+        "frameRate": _frame_rate(study),
+        "featureCount": feat_count,
+        "motorFeatureCount": motor_feature_count,
+        "reportedMotorCount": reported_motors,
+        "motorCount": max(reported_motors, motor_feature_count),
+        "externalForceCount": external_forces,
+        "motionFeatures": features,
+        "resultsAvailable": res is not None,
+    }
+    if feat_err:
+        row["motionFeaturesError"] = feat_err
+    if res is not None:
+        try:
+            row["resultsOutOfDate"] = bool(_invoke(res, "IsOutOfDate"))
+        except Exception as exc:  # noqa: BLE001
+            row["resultsOutOfDate"] = None
+            row["resultsOutOfDateError"] = "%s: %s" % (type(exc).__name__, exc)
+    if res_err:
+        row["resultsError"] = res_err
+    return row
+
+
+def _face_brief(geo):
+    out = {}
+    for key in ("kind", "radiusMm", "pointMm", "axis", "normal"):
+        value = (geo or {}).get(key)
+        if value is None:
+            continue
+        if isinstance(value, (list, tuple)):
+            out[key] = _round_list(value, 4)
+        elif isinstance(value, (int, float)):
+            out[key] = round(float(value), 4)
+        else:
+            out[key] = value
+    return out
+
+
+def _face_from_args(comp, face_spec=None, radius_mm=None, default_kind="cylinder", label="面"):
+    spec = dict(face_spec) if isinstance(face_spec, dict) else {}
+    if radius_mm is not None and "radiusMm" not in spec and "radius_mm" not in spec:
+        spec["radiusMm"] = radius_mm
+    if default_kind and not spec.get("kind"):
+        spec["kind"] = default_kind
+    rad = spec.get("radiusMm", spec.get("radius_mm"))
+    if isinstance(rad, (list, tuple)):
+        if len(rad) != 2:
+            raise sw_com.SwError("BAD_REQUEST：%s 半径范围需为 [min, max] mm" % label)
+        lo, hi = float(rad[0]), float(rad[1])
+        filtered = dict(spec)
+        filtered.pop("radiusMm", None)
+        filtered.pop("radius_mm", None)
+        rows = []
+        for face in _asm._component_faces(comp):
+            geo = _asm._face_geometry(face)
+            if filtered.get("kind") and geo.get("kind") != filtered.get("kind"):
+                continue
+            radius = _safe_float(geo.get("radiusMm"), -1.0)
+            if radius < lo - 0.05 or radius > hi + 0.05:
+                continue
+            rows.append((face, geo))
+        if not rows:
+            raise sw_com.SwError(
+                "FACE_NOT_FOUND：组件 %s 没有半径在 [%g, %g] mm 的%s"
+                % (_asm._comp_name(comp), lo, hi, label)
+            )
+        pick = str(filtered.get("pick") or "max_radius").lower()
+        if pick == "min_radius":
+            return min(rows, key=lambda t: _safe_float(t[1].get("radiusMm"), 0.0))
+        return max(rows, key=lambda t: _safe_float(t[1].get("radiusMm"), 0.0))
+    try:
+        return _asm._match_faces(comp, spec)
+    except sw_com.SwError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("FACE_NOT_FOUND：组件 %s 的%s匹配失败（%s）" % (_asm._comp_name(comp), label, exc))
+
+
+def _corresponding(comp, face, label):
+    try:
+        obj = comp.GetCorresponding(face)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("CORRESPONDING_FAILED：%s 映射装配体上下文失败（%s）" % (label, exc))
+    if obj is None:
+        raise sw_com.SwError("CORRESPONDING_FAILED：%s 的 GetCorresponding 返回空" % label)
+    return obj
+
+
+def _resolve_component(doc, wanted, role="component"):
+    comps = _asm._components(doc, top_only=True)
+    wanted = str(wanted or "").strip()
+    if not wanted:
+        raise sw_com.SwError("BAD_REQUEST：%s 不能为空" % role)
+    names = [_asm._comp_name(c) for c in comps]
+    for comp, name in zip(comps, names):
+        if name == wanted:
+            return comp, name
+    hits = [c for c in comps if _asm._comp_name(c).split("-", 1)[0] == wanted]
+    if len(hits) == 1:
+        return hits[0], _asm._comp_name(hits[0])
+    hits = [c for c in comps if wanted in _asm._comp_name(c)]
+    if len(hits) == 1:
+        return hits[0], _asm._comp_name(hits[0])
+    if len(hits) > 1:
+        raise sw_com.SwError(
+            "COMPONENT_AMBIGUOUS：%s=%s 匹配到多个组件（%s），请写全名"
+            % (role, wanted, ", ".join(_asm._comp_name(c) for c in hits))
+        )
+    raise sw_com.SwError(
+        "COMPONENT_NOT_FOUND：找不到组件 %s=%s（可用：%s）"
+        % (role, wanted, ", ".join(names) or "无")
+    )
+
+
+def _set_load_references(md, refs):
+    variants = [
+        ("tuple", tuple(refs)),
+        ("list", list(refs)),
+        ("variant_variant", VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, list(refs))),
+        ("variant_dispatch", VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH, list(refs))),
+    ]
+    errors = []
+    for label, value in variants:
+        try:
+            md.LoadReferences = value
+            return label
+        except Exception as exc:  # noqa: BLE001
+            errors.append("%s: %s" % (label, exc))
+    raise sw_com.SwError("MOTOR_LOADREF_FAILED：设置 LoadReferences 失败（%s）" % "; ".join(errors))
+
+
+def _create_motor(study, def_type, direction_ref, relative_comp, load_ref,
+                  value, reverse=False, name=None):
+    _activate(study)
+    before_count = _safe_int(_invoke(study, "GetMotionFeaturesCount"), 0)
+    md = _invoke(study, "CreateDefinition", int(def_type))
+    if md is None:
+        raise sw_com.SwError("MOTOR_DEF_FAILED：CreateDefinition(%d) 返回空" % int(def_type))
+    md.DirectionReference = direction_ref
+    member = getattr(md, "ConstantSpeedMotor")
+    if not callable(member):
+        raise sw_com.SwError("MOTOR_SPEED_FAILED：ConstantSpeedMotor 不可调用")
+    member(float(value))
+    md.ReverseDirection = bool(reverse)
+    if relative_comp is not None:
+        md.RelativeComponent = relative_comp
+    loc_error = None
+    try:
+        md.Location = load_ref
+    except Exception as exc:  # noqa: BLE001
+        loc_error = str(exc)
+    ref_mode = _set_load_references(md, [load_ref])
+    velocity = _safe_float(_invoke(md, "Velocity"), float(value))
+    motor_type = _safe_int(_invoke(md, "MotorType"), -1)
+    motion_type = _safe_int(_invoke(md, "MotionType"), -1)
+    drive_type = _safe_int(_invoke(md, "DriveType"), -1)
+    feature = _invoke(study, "CreateFeature", md)
+    if feature is None:
+        raise sw_com.SwError("MOTOR_CREATE_FAILED：CreateFeature 返回空（末端引用可能未选中）")
+    rename_error = None
+    if name:
+        try:
+            feature.Name = str(name)
+        except Exception as exc:  # noqa: BLE001
+            rename_error = str(exc)
+    after_count = _safe_int(_invoke(study, "GetMotionFeaturesCount"), 0)
+    features, feat_err = _features(study)
+    feature_name = ""
+    feature_type = ""
+    try:
+        feature_name = str(_invoke(feature, "Name") or "")
+    except Exception:  # noqa: BLE001
+        pass
+    for getter in ("GetTypeName2", "GetTypeName"):
+        try:
+            got = _invoke(feature, getter)
+            if got:
+                feature_type = str(got)
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    if after_count <= before_count and not any(
+            str(f.get("name") or "") == feature_name for f in features):
+        raise sw_com.SwError(
+            "MOTOR_NOT_CREATED：特征数没有增加（%d → %d）%s"
+            % (before_count, after_count, ("，%s" % feat_err) if feat_err else "")
+        )
+    result = {
+        "motorName": feature_name,
+        "motorTypeName": feature_type,
+        "velocity": round(velocity, 4),
+        "reverse": bool(reverse),
+        "motorType": motor_type,
+        "motionType": motion_type,
+        "driveType": drive_type,
+        "loadReferenceMode": ref_mode,
+        "featureCountBefore": before_count,
+        "featureCountAfter": after_count,
+        "features": features,
+    }
+    if loc_error:
+        result["locationError"] = loc_error
+    if rename_error:
+        result["renameError"] = rename_error
+    return result
+
+
+def _component_transform(comp):
+    try:
+        transform = _invoke(comp, "Transform2")
+        data = _invoke(transform, "ArrayData")
+    except Exception:  # noqa: BLE001
+        return None
+    vals = [float(v) for v in _as_list(data)]
+    return vals if len(vals) >= 12 else None
+
+
+def _angle_translation(t0, t1):
+    if not t0 or not t1:
+        return 0.0, 0.0
+    dot = sum(float(a) * float(b) for a, b in zip(t0[:9], t1[:9]))
+    cos_theta = max(-1.0, min(1.0, (dot - 1.0) / 2.0))
+    angle_deg = math.degrees(math.acos(cos_theta))
+    dx = (float(t1[9]) - float(t0[9])) * 1000.0
+    dy = (float(t1[10]) - float(t0[10])) * 1000.0
+    dz = (float(t1[11]) - float(t0[11])) * 1000.0
+    dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    return angle_deg, dist
+
+
+def _vector_value(obj):
+    if obj is None:
+        return None
+    for name in ("ArrayData", "Value"):
+        try:
+            value = _invoke(obj, name)
+            if value is not None:
+                return _round_list(_as_list(value), 6)
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def _parse_times(args, duration, default):
+    raw = args.get("times", args.get("sample_times"))
+    if raw is None:
+        return list(default)
+    if isinstance(raw, (int, float)):
+        raw = [raw]
+    times = []
+    for item in _as_list(raw):
+        try:
+            times.append(float(item))
+        except Exception:  # noqa: BLE001
+            continue
+    return times or list(default)
+
+
+def _sample_motion(study, comp, times, include_vectors=False, include_matrix=False):
+    original_time = _safe_float(_invoke(study, "GetTime"), 0.0)
+    _activate(study)
+    _stop(study)
+    results, _res_err = _results_for(study)
+    rows = []
+    base_transform = None
+    try:
+        for idx, value in enumerate(times):
+            t = float(value)
+            _invoke(study, "SetTime", t)
+            time.sleep(0.05)
+            transform = _component_transform(comp)
+            if transform is None:
+                raise sw_com.SwError("TRANSFORM_READ_FAILED：读不到组件 Transform2")
+            if base_transform is None:
+                base_transform = transform
+            angle, dist = _angle_translation(base_transform, transform)
+            row = {
+                "time": round(t, 4),
+                "rotationFromStartDeg": round(angle, 3),
+                "translationFromStartMm": round(dist, 3),
+            }
+            if include_matrix:
+                row["matrix"] = _round_list(transform, 6)
+            if include_vectors and results is not None:
+                vectors = {}
+                for key, method in (
+                    ("eulerAngles", "GetEulerAngles"),
+                    ("angularVelocity", "GetAngularVelocity"),
+                    ("angularAcceleration", "GetAngularAcceleration"),
+                    ("cmPosition", "GetCMPosition"),
+                    ("linearVelocity", "GetLinearVelocity"),
+                ):
+                    try:
+                        vectors[key] = _vector_value(_invoke(results, method, t, comp))
+                    except Exception as exc:  # noqa: BLE001
+                        vectors[key] = "ERR: %s" % exc
+                row["apiVectors"] = vectors
+            rows.append(row)
+    finally:
+        try:
+            _invoke(study, "SetTime", original_time)
+        except Exception:  # noqa: BLE001
+            pass
+    max_angle = max([row["rotationFromStartDeg"] for row in rows] or [0.0])
+    max_dist = max([row["translationFromStartMm"] for row in rows] or [0.0])
+    return {
+        "component": _asm._comp_name(comp),
+        "samples": rows,
+        "maxRotationDeg": round(max_angle, 3),
+        "maxTranslationMm": round(max_dist, 3),
+        "moved": bool(max_angle > 0.05 or max_dist > 0.01),
+    }
+
+
+def _action_list(doc, args):
+    mgr = _manager(doc)
+    names = _study_names(mgr)
+    rows = []
+    for name in names:
+        try:
+            study = _study_by_name(mgr, name)
+            row = _summary(study)
+            row["name"] = name
+            row["available"] = True
+        except Exception as exc:  # noqa: BLE001
+            row = {"name": name, "available": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+        rows.append(row)
+    return {
+        "action": "list",
+        "assembly": sw_com.doc_title(doc),
+        "motionTypeLibrary": _TLB.get("path"),
+        "motionTypeLibraryError": _TLB.get("error"),
+        "studyCount": len(names),
+        "studies": rows,
+    }
+
+
+def _action_create(doc, args):
+    mgr = _manager(doc)
+    before = _study_names(mgr)
+    wanted = args.get("study") or args.get("name")
+    wanted = str(wanted).strip() if wanted else ""
+    if wanted and wanted in before:
+        raise sw_com.SwError("STUDY_EXISTS：算例 %s 已存在" % wanted)
+    study = _trigger(mgr, "CreateMotionStudy")
+    if study is None:
+        raise sw_com.SwError("CREATE_FAILED：CreateMotionStudy 返回空")
+    after = _study_names(mgr)
+    created_name = str(_invoke(study, "Name") or "")
+    if created_name not in after and len(after) <= len(before):
+        raise sw_com.SwError(
+            "CREATE_FAILED：CreateMotionStudy 后算例列表未增加（%s → %s）"
+            % (before, after)
+        )
+    duration = args.get("duration", args.get("duration_seconds", 4.0))
+    if duration is not None:
+        _invoke(study, "SetDuration", float(duration))
+    if wanted:
+        study.Name = wanted
+        created_name = wanted
+    _activate(study)
+    time.sleep(0.03)
+    row = _summary(study)
+    return {
+        "action": "create",
+        "created": True,
+        "newStudy": row.get("name") or created_name,
+        "studiesBefore": before,
+        "studiesAfter": _study_names(mgr),
+        "study": row,
+    }
+
+
+def _component_arg(args, keys, label):
+    for key in keys:
+        value = args.get(key)
+        if value:
+            return value
+    raise sw_com.SwError("BAD_REQUEST：缺少 %s（可用参数：%s）" % (label, " / ".join(keys)))
+
+
+def _action_rotary_motor(doc, args):
+    mgr = _manager(doc)
+    study, names = _pick_study(mgr, args)
+    _activate(study)
+    shaft_name = _component_arg(args, ("shaft_component", "shaft", "shaft_name", "base_component"), "shaft_component")
+    rotor_name = _component_arg(args, ("rotor_component", "rotor", "rotor_name", "moving_component"), "rotor_component")
+    shaft_comp, shaft_full = _resolve_component(doc, shaft_name, "shaft_component")
+    rotor_comp, rotor_full = _resolve_component(doc, rotor_name, "rotor_component")
+    shaft_spec = args.get("shaft_face")
+    shaft_radius = args.get("shaft_radius_mm", args.get("shaft_radius"))
+    if shaft_spec is None and shaft_radius is None:
+        raise sw_com.SwError(
+            "BAD_REQUEST：旋转马达需要 shaft_radius_mm（固定件/机架轴圆柱半径）或 shaft_face 面谓词"
+        )
+    shaft_face, shaft_geo = _face_from_args(
+        shaft_comp, shaft_spec, shaft_radius,
+        default_kind="cylinder", label="轴圆柱面",
+    )
+    rotor_spec = args.get("rotor_face")
+    rotor_radius = args.get("rotor_radius_mm", args.get("rotor_radius"))
+    if rotor_spec is None and rotor_radius is None:
+        rotor_spec = {"kind": "cylinder", "pick": "max_radius"}
+    rotor_face, rotor_geo = _face_from_args(
+        rotor_comp, rotor_spec, rotor_radius,
+        default_kind="cylinder", label="转子圆柱面",
+    )
+    direction_ref = _corresponding(shaft_comp, shaft_face, "轴圆柱面")
+    load_ref = _corresponding(rotor_comp, rotor_face, "转子圆柱面")
+    rpm = _safe_float(args.get("rpm", args.get("speed", 60.0)), 60.0)
+    reverse = bool(args.get("reverse", False))
+    motor_name = args.get("motor_name") or args.get("feature_name") or args.get("name")
+    created = _create_motor(study, ROTARY_MOTOR, direction_ref, shaft_comp, load_ref,
+                            rpm, reverse, motor_name)
+    time.sleep(0.03)
+    row = _summary(study)
+    return {
+        "action": "rotary_motor",
+        "study": row,
+        "availableStudies": names,
+        "shaftComponent": shaft_full,
+        "rotorComponent": rotor_full,
+        "shaftFace": _face_brief(shaft_geo),
+        "rotorFace": _face_brief(rotor_geo),
+        "rpm": round(rpm, 4),
+        **created,
+    }
+
+
+def _action_linear_motor(doc, args):
+    mgr = _manager(doc)
+    study, names = _pick_study(mgr, args)
+    _activate(study)
+    moving_name = _component_arg(
+        args, ("moving_component", "component", "rotor_component", "moving", "rotor"), "moving_component"
+    )
+    direction_name = args.get("direction_component") or args.get("reference_component") or args.get("base_component")
+    if not direction_name:
+        direction_name = moving_name
+    moving_comp, moving_full = _resolve_component(doc, moving_name, "moving_component")
+    direction_comp, direction_full = _resolve_component(doc, direction_name, "direction_component")
+    direction_spec = args.get("direction_face")
+    direction_radius = args.get("direction_radius_mm", args.get("direction_radius"))
+    if direction_spec is None and direction_radius is None:
+        direction_face, direction_geo = _face_from_args(
+            direction_comp, {"kind": "plane", "pick": "max_z"}, None,
+            default_kind="plane", label="方向参考面",
+        )
+    else:
+        direction_face, direction_geo = _face_from_args(
+            direction_comp, direction_spec, direction_radius,
+            default_kind="plane", label="方向参考面",
+        )
+    load_spec = args.get("load_face", args.get("moving_face"))
+    load_radius = args.get("load_radius_mm", args.get("moving_radius_mm", args.get("rotor_radius_mm")))
+    if load_spec is None and load_radius is None:
+        load_spec = {"kind": "cylinder", "pick": "max_radius"}
+    load_face, load_geo = _face_from_args(
+        moving_comp, load_spec, load_radius,
+        default_kind="cylinder", label="运动件载荷面",
+    )
+    direction_ref = _corresponding(direction_comp, direction_face, "方向参考面")
+    load_ref = _corresponding(moving_comp, load_face, "运动件载荷面")
+    velocity = _safe_float(args.get("velocity", args.get("speed", 10.0)), 10.0)
+    reverse = bool(args.get("reverse", False))
+    motor_name = args.get("motor_name") or args.get("feature_name") or args.get("name")
+    relative_comp = direction_comp
+    if args.get("relative_component"):
+        relative_comp, _ = _resolve_component(doc, args.get("relative_component"), "relative_component")
+    created = _create_motor(study, LINEAR_MOTOR, direction_ref, relative_comp, load_ref,
+                            velocity, reverse, motor_name)
+    time.sleep(0.03)
+    row = _summary(study)
+    return {
+        "action": "linear_motor",
+        "study": row,
+        "availableStudies": names,
+        "directionComponent": direction_full,
+        "movingComponent": moving_full,
+        "directionFace": _face_brief(direction_geo),
+        "loadFace": _face_brief(load_geo),
+        "velocity": round(velocity, 4),
+        "note": "线性马达特征创建路径已实机验证；速度单位随 SolidWorks 模型单位，建议用 results/validate 采样位移复核",
+        **created,
+    }
+
+
+def _action_calculate(doc, args):
+    mgr = _manager(doc)
+    study, names = _pick_study(mgr, args)
+    _activate(study)
+    _stop(study)
+    started = time.perf_counter()
+    raw = _trigger(study, "Calculate")
+    elapsed = time.perf_counter() - started
+    calculated = True if raw is None else bool(raw)
+    if not calculated:
+        raise sw_com.SwError("CALCULATE_FAILED：Motion Study Calculate 返回 False")
+    play = bool(args.get("play", False))
+    playing = bool(_invoke(study, "IsPlaying"))
+    if not play:
+        _stop(study)
+        playing = bool(_invoke(study, "IsPlaying"))
+    else:
+        time.sleep(0.05)
+        playing = bool(_invoke(study, "IsPlaying"))
+    row = _summary(study)
+    return {
+        "action": "calculate",
+        "calculated": calculated,
+        "elapsedSeconds": round(elapsed, 3),
+        "playing": playing,
+        "study": row,
+        "availableStudies": names,
+    }
+
+
+def _action_results(doc, args):
+    mgr = _manager(doc)
+    study, names = _pick_study(mgr, args)
+    row = _summary(study)
+    out = {
+        "action": "results",
+        "study": row,
+        "availableStudies": names,
+    }
+    comp_spec = args.get("component") or args.get("moving_component") or args.get("rotor_component")
+    if not comp_spec:
+        return out
+    comp, comp_full = _resolve_component(doc, comp_spec, "component")
+    duration = _safe_float(row.get("durationSeconds"), 0.0)
+    times = _parse_times(args, duration, [0.0, duration / 2.0, duration])
+    evidence = _sample_motion(
+        study, comp, times,
+        include_vectors=bool(args.get("include_vectors", False)),
+        include_matrix=bool(args.get("include_matrix", False)),
+    )
+    out["study"] = _summary(study)
+    out["component"] = comp_full
+    out["evidence"] = evidence
+    if args.get("include_vectors"):
+        out["vectorNote"] = "本机 SW2024 SP0.1 实测 GetAngularVelocity/GetEulerAngles 等 API 向量常返回 (0,0,0)；运动证据以 Transform2 采样为准"
+    return out
+
+
+def _action_validate(doc, args):
+    mgr = _manager(doc)
+    names = _study_names(mgr)
+    wanted = args.get("study") or args.get("study_name")
+    wanted = str(wanted) if wanted else None
+    min_duration = _safe_float(
+        args.get("min_duration_seconds", args.get("min_duration", 0.001)), 0.001
+    )
+    min_motors = _safe_int(
+        args.get("min_motors", args.get("min_motor_count", args.get("minimum_motor_count", 1))), 1
+    )
+    expected_type = args.get("expected_study_type", args.get("expected_type"))
+    require_results = bool(args.get("require_results", True))
+    require_motion = bool(args.get("require_motion", False))
+    checks = []
+    issues = []
+
+    def check(cid, passed, fail_message, success_message, study_name=None):
+        item = {
+            "id": cid,
+            "passed": bool(passed),
+            "message": success_message if passed else fail_message,
+        }
+        if study_name:
+            item["study"] = study_name
+        checks.append(item)
+        if not passed:
+            issues.append(fail_message)
+
+    target = None
+    if wanted:
+        if wanted in names:
+            target = _study_by_name(mgr, wanted)
+    else:
+        for nm in names:
+            try:
+                st = _study_by_name(mgr, nm)
+                if bool(_invoke(st, "IsActive")):
+                    target = st
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        if target is None and len(names) == 1:
+            target = _study_by_name(mgr, names[0])
+
+    check(
+        "study-present",
+        target is not None,
+        "未找到可用 Motion Study: %s" % (wanted or "（需指定 study，或保持恰有一个/活动的算例）"),
+        "已找到 Motion Study: %s" % (wanted or (names[0] if names else "")),
+    )
+    check(
+        "type-library",
+        bool(_TLB.get("path")),
+        "未确认 swmotionstudy.tlb，Motion 结果读取可能不完整（%s）" % (_TLB.get("error") or "unknown"),
+        "已确认 swmotionstudy.tlb: %s" % _TLB.get("path"),
+    )
+    evidence = None
+    summary = None
+    if target is not None:
+        summary = _summary(target)
+        sname = str(summary.get("name") or wanted or "")
+        duration = _safe_float(summary.get("durationSeconds"), 0.0)
+        motor_count = _safe_int(summary.get("motorCount"), 0)
+        check(
+            "duration",
+            duration >= min_duration,
+            "%s 时长 %gs 小于要求 %gs" % (sname, duration, min_duration),
+            "%s 时长 %gs 满足要求" % (sname, duration),
+            sname,
+        )
+        check(
+            "motor-count",
+            motor_count >= min_motors,
+            "%s 马达数量 %d 小于要求 %d" % (sname, motor_count, min_motors),
+            "%s 检测到 %d 个马达特征" % (sname, motor_count),
+            sname,
+        )
+        if expected_type is not None:
+            actual_type = _safe_int(summary.get("studyType"), 0)
+            check(
+                "study-type",
+                actual_type == _safe_int(expected_type, -1),
+                "%s StudyType=%d，期望 %s" % (sname, actual_type, expected_type),
+                "%s StudyType=%d 符合要求" % (sname, actual_type),
+                sname,
+            )
+        if require_results:
+            available = bool(summary.get("resultsAvailable"))
+            check(
+                "results-present",
+                available,
+                "%s 没有可读取的计算结果" % sname,
+                "%s 计算结果可读取" % sname,
+                sname,
+            )
+            check(
+                "results-fresh",
+                available and summary.get("resultsOutOfDate") is False,
+                "%s 结果不存在或已经过期，必须重新 Calculate" % sname,
+                "%s 结果存在且未过期" % sname,
+                sname,
+            )
+            if summary.get("resultsError"):
+                check(
+                    "results-readable",
+                    False,
+                    "%s 结果读取失败: %s" % (sname, summary["resultsError"]),
+                    "",
+                    sname,
+                )
+        if summary.get("motionFeaturesError"):
+            check(
+                "motion-features-readable",
+                False,
+                "%s 运动特征读取失败: %s" % (sname, summary["motionFeaturesError"]),
+                "",
+                sname,
+            )
+        comp_spec = args.get("component") or args.get("moving_component") or args.get("rotor_component")
+        if comp_spec:
+            comp, comp_full = _resolve_component(doc, comp_spec, "component")
+            duration = _safe_float(summary.get("durationSeconds"), 0.0)
+            default_times = [0.0, duration / 4.0, duration / 2.0, 3.0 * duration / 4.0, duration]
+            times = _parse_times(args, duration, default_times)
+            evidence = _sample_motion(
+                target, comp, times,
+                include_vectors=bool(args.get("include_vectors", False)),
+                include_matrix=False,
+            )
+            evidence["component"] = comp_full
+            if require_motion:
+                check(
+                    "motion-evidence",
+                    bool(evidence.get("moved")),
+                    "%s 在采样时刻未观察到运动（最大转角 %s°，最大位移 %s mm）"
+                    % (comp_full, evidence.get("maxRotationDeg"), evidence.get("maxTranslationMm")),
+                    "%s 观察到运动（最大转角 %s°，最大位移 %s mm）"
+                    % (comp_full, evidence.get("maxRotationDeg"), evidence.get("maxTranslationMm")),
+                    sname,
+                )
+            summary = _summary(target)
+    status = "pass" if checks and all(item["passed"] for item in checks) else "fail"
+    out = {
+        "action": "validate",
+        "status": status,
+        "checks": checks,
+        "issues": issues,
+        "matchedStudies": [summary.get("name")] if summary else [],
+        "requirements": {
+            "study": wanted,
+            "expectedStudyType": expected_type,
+            "minDurationSeconds": min_duration,
+            "minMotors": min_motors,
+            "requireResults": require_results,
+            "requireMotion": require_motion,
+        },
+        "summary": summary,
+    }
+    if evidence is not None:
+        out["evidence"] = evidence
+    return out
+
+
+def _action_play(doc, args):
+    mgr = _manager(doc)
+    study, names = _pick_study(mgr, args)
+    _activate(study)
+    _trigger(study, "Play")
+    time.sleep(0.08)
+    return {
+        "action": "play",
+        "study": str(_invoke(study, "Name") or ""),
+        "playing": bool(_invoke(study, "IsPlaying")),
+        "availableStudies": names,
+    }
+
+
+def _action_stop(doc, args):
+    mgr = _manager(doc)
+    study, names = _pick_study(mgr, args)
+    _activate(study)
+    _trigger(study, "Stop")
+    time.sleep(0.05)
+    return {
+        "action": "stop",
+        "study": str(_invoke(study, "Name") or ""),
+        "playing": bool(_invoke(study, "IsPlaying")),
+        "availableStudies": names,
+    }
+
+
+def _action_export_avi(doc, args):
+    mgr = _manager(doc)
+    study, names = _pick_study(mgr, args)
+    _activate(study)
+    _stop(study)
+    path = args.get("path") or args.get("avi") or args.get("output")
+    if not path:
+        raise sw_com.SwError("BAD_REQUEST：export_avi 需要 path（.avi 输出路径）")
+    path_out = _abs_path(str(path))
+    if not path_out.lower().endswith(".avi"):
+        path_out += ".avi"
+    if os.path.exists(path_out) and not bool(args.get("overwrite", False)):
+        raise sw_com.SwError("FILE_EXISTS：%s 已存在（overwrite:true 可覆盖）" % path_out)
+    parent = os.path.dirname(path_out)
+    if parent and not os.path.isdir(parent):
+        os.makedirs(parent, exist_ok=True)
+    params = _trigger(mgr, "CreateAVIParameter")
+    if params is None:
+        raise sw_com.SwError("AVI_PARAM_FAILED：CreateAVIParameter 返回空")
+    mapping = (
+        ("screen_width", "ScreenWidth"),
+        ("screen_height", "ScreenHeight"),
+        ("fps", "FramePerSecond"),
+        ("frame_rate", "FramePerSecond"),
+        ("save_entire_animation", "SaveEntireAnimation"),
+        ("start_time", "StartTime"),
+        ("end_time", "EndTime"),
+        ("preserve_ratio", "PreserveRatio"),
+        ("output_type", "OutputType"),
+        ("renderer_type", "RendererType"),
+        ("image_size", "ImageSize"),
+        ("motion_blur", "MotionBlur"),
+        ("blur_length", "BlurLength"),
+        ("blur_offset", "BlurOffset"),
+        ("aspect_ratio", "AspectRatio"),
+        ("screen_ratio", "ScreenRatio"),
+    )
+    applied = {}
+    for arg_key, prop in mapping:
+        if arg_key in args and args[arg_key] is not None:
+            try:
+                setattr(params, prop, args[arg_key])
+                applied[prop] = args[arg_key]
+            except Exception as exc:  # noqa: BLE001
+                applied[prop] = "ERR: %s" % exc
+    started = time.perf_counter()
+    try:
+        saved = bool(_invoke(study, "SaveToAVI", path_out, params))
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("AVI_EXPORT_FAILED：SaveToAVI 异常（%s: %s）" % (type(exc).__name__, exc))
+    elapsed = time.perf_counter() - started
+    exists = os.path.exists(path_out)
+    out = {
+        "action": "export_avi",
+        "study": str(_invoke(study, "Name") or ""),
+        "path": path_out,
+        "saved": saved,
+        "exists": exists,
+        "size": os.path.getsize(path_out) if exists else 0,
+        "elapsedSeconds": round(elapsed, 3),
+        "parametersApplied": applied,
+        "availableStudies": names,
+    }
+    if not saved or not exists or out["size"] <= 0:
+        out["message"] = "SaveToAVI 返回 False 或未产出文件；本机 SW2024 SP0.1 实测会快速返回 False，动画请先用 action=play/stop，运动证据用 action=results 采样"
+    return out
+
+
+def motion(args):
+    """运动算例（Motion Study）：list/create/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi。"""
+    args = args or {}
+    if not (args.get("doc") or args.get("path") or args.get("title")):
+        raise sw_com.SwError("DOC_REQUIRED：motion 必须显式带 doc（文档标题或路径），不要依赖活动文档")
+    sw = sw_com.connect()
+    doc = _target_doc(sw, args)
+    if doc is None:
+        raise sw_com.SwError("NO_ACTIVE_DOC：没有目标文档；先打开或新建装配体")
+    kind = _safe_int(sw_com._doc_type(doc), 0)
+    if kind != ASSEMBLY:
+        raise sw_com.SwError(
+            "WRONG_DOC_TYPE：motion 只作用于装配体，当前文档类型是 %s（1=零件 2=装配 3=工程图）"
+            % (kind or "未知")
+        )
+    _ensure_motion_typelib()
+    action = str(args.get("action") or "list").strip().lower().replace("-", "_")
+    if action in ("list", "inspect", "status"):
+        return _action_list(doc, args)
+    if action in ("create", "new", "new_study", "create_study"):
+        return _action_create(doc, args)
+    if action in ("rotary_motor", "rotary", "rotational_motor", "motor_rotary", "add_rotary_motor"):
+        return _action_rotary_motor(doc, args)
+    if action in ("linear_motor", "linear", "motor_linear", "add_linear_motor"):
+        return _action_linear_motor(doc, args)
+    if action in ("calculate", "calc", "compute"):
+        return _action_calculate(doc, args)
+    if action in ("results", "result", "summary"):
+        return _action_results(doc, args)
+    if action in ("validate", "check", "verify"):
+        return _action_validate(doc, args)
+    if action == "play":
+        return _action_play(doc, args)
+    if action == "stop":
+        return _action_stop(doc, args)
+    if action in ("export_avi", "save_avi", "avi"):
+        return _action_export_avi(doc, args)
+    raise sw_com.SwError(
+        "BAD_REQUEST：motion action=%s 不支持（可用：list/create/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi）"
+        % action
+    )
+
+
+OPS = {
+    "motion": motion,
+}
