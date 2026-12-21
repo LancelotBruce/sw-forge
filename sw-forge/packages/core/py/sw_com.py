@@ -236,7 +236,7 @@ _com_batch_thread = threading.local()
 _COM_BATCH_OFF = {"0", "off", "false", "no"}
 _COM_BATCH_SKIP = {
     # 纯离线 / 不碰 COM（或由别的路径碰 COM，不需要批量标志）
-    "delivery_audit", "dev_gate", "dev_list", "dfm_profiles", "file_index",
+    "delivery_audit", "verify_delivery", "dev_gate", "dev_list", "dfm_profiles", "file_index",
     "file_rename", "gb_lookup", "journal", "journal_mark", "library_part",
     "lookup_api", "measure", "mesh_compare", "mesh_info", "mesh_to_surface",
     "ref_overlay", "ref_trace", "win_frame",
@@ -699,6 +699,82 @@ def list_features(doc, limit: int = 200) -> list[dict[str, Any]]:
         except Exception:  # noqa: BLE001
             break
     return features
+
+
+def needs_rebuild(doc) -> Any:
+    """文档是否需要重建（True/False）；读不到返回 None，调用方别把 None 当 False。"""
+    try:
+        return bool(_value(doc.Extension, "NeedsRebuild2"))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return bool(_value(doc, "GetRebuildFlag"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _feature_error_one(feat):
+    """读一个特征的 GetErrorCode2；返回 (code, is_warning, err)。"""
+    try:
+        raw = _value(feat, "GetErrorCode2", False)
+        if isinstance(raw, (tuple, list)):
+            code = int(raw[0]) if raw else 0
+            is_warn = bool(raw[1]) if len(raw) > 1 else False
+        else:
+            code = int(getattr(raw, "value", raw) or 0)
+            is_warn = False
+        return code, is_warn, ""
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        flag = _byref_bool()
+        raw = feat.GetErrorCode2(flag)
+        code = int(raw[0]) if isinstance(raw, (tuple, list)) else int(raw or 0)
+        return code, bool(getattr(flag, "value", False)), ""
+    except Exception as exc:  # noqa: BLE001
+        return None, False, "%s: %s" % (type(exc).__name__, exc)
+
+
+def feature_errors(doc, limit: int = 1000) -> dict[str, Any]:
+    """逐特征读 GetErrorCode2，返回错误/警告清单；扫描失败时 ok=False。
+
+    GetErrorCode2 需要 ByRef IsWarning；gen_py 在纯值/ByRef 两种绑定下行为不同，
+    这里先试普通调用再试 ByRef。压缩特征不参与错误判定。
+    """
+    errors, warnings = [], []
+    try:
+        feat = _value(doc, "FirstFeature")
+        guard = 0
+        while feat is not None and guard < limit:
+            guard += 1
+            try:
+                name = str(_value(feat, "Name"))
+            except Exception:  # noqa: BLE001
+                name = "?"
+            try:
+                type_name = str(_value(feat, "GetTypeName2"))
+            except Exception:  # noqa: BLE001
+                type_name = "?"
+            try:
+                suppressed = bool(_value(feat, "IsSuppressed"))
+            except Exception:  # noqa: BLE001
+                suppressed = False
+            if not suppressed:
+                code, is_warn, err = _feature_error_one(feat)
+                if err:
+                    return {"ok": False, "errors": errors, "warnings": warnings,
+                            "error": "%s: %s" % (name, err)}
+                if code:
+                    row = {"name": name, "type": type_name, "code": int(code)}
+                    (warnings if is_warn else errors).append(row)
+            try:
+                feat = _value(feat, "GetNextFeature")
+            except Exception:  # noqa: BLE001
+                break
+        return {"ok": True, "errors": errors, "warnings": warnings, "error": ""}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "errors": errors, "warnings": warnings,
+                "error": "%s: %s" % (type(exc).__name__, exc)}
 
 
 def read_material(doc) -> dict[str, Any]:

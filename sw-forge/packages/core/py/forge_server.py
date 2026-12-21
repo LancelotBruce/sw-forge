@@ -811,6 +811,9 @@ def run_op(ops, op, args):
         text = str(exc)
         code, _, message = text.partition("：")
         reply = {"ok": False, "code": code or "SW_ERROR", "message": message or text}
+        # 少数验收类 op（如 verify_delivery）失败时仍要回传结构化证据。
+        if hasattr(exc, "data") and exc.data is not None:
+            reply["data"] = exc.data
         if code in _RETRYABLE_HINTS:
             reply["retryable"] = True
             reply["retry_hint"] = _RETRYABLE_HINTS[code]

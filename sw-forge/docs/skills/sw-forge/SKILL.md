@@ -13,7 +13,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 默认把全部 **108 个 op** 包成 **3 个 `sw_*` 工具**（3 个发现网关入口，工具列表更短；旧 8 个入口仍可直接 `tools/call` 直呼，`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）。客户端托管 STDIO，不用端口、不用自启。
+`forge_mcp.py` 默认把全部 **109 个 op** 包成 **3 个 `sw_*` 工具**（3 个发现网关入口，工具列表更短；旧 8 个入口仍可直接 `tools/call` 直呼，`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）。客户端托管 STDIO，不用端口、不用自启。
 配置：命令填本机 Python 绝对路径，参数填 `$SW_FORGE_HOME\packages\core\py\forge_mcp.py`，或直接填安装器生成的 `sw-forge-mcp.cmd`；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`。
 
 | 工具 | 干什么 |
@@ -33,7 +33,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
 | `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features`）/ `section`（剖面是显示态不是特征） |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
-| `sw_op` | 兜底：任意 op 名 + 参数，108 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
+| `sw_op` | 兜底：任意 op 名 + 参数，109 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
 
 - 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」，别再开一个；仍报就清掉 `%TEMP%\sw_forge_mcp.lock` 里遗留的 `python forge_mcp.py` 再重启。
 - 连接器页按钮点了不刷新、红标「运行失败」是客户端怪癖：请求其实已发出，点「重新启动」即恢复。
@@ -59,7 +59,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 ## 铁律（硬性）
 
 1. **全局串行**：一把锁，别并发提交（SW 单实例，选中态全局，并发会让圆角加错边）。这个 SW 不只你在用：面板、宿主、别的会话都会发 `status`/`capture`，会改活动文档、也会让你排到 `BUSY`，不是桥故障。
-2. **写操作一律显式带 `doc`**（代码强制）：`NewDocument` 出来的不一定是 `ActiveDoc`，别的会话一次 `status`/`capture` 就能把活动文档切走。`sketch_face`/`build`/`feat_*`/`hole_*`/`thread`/`surf_*`/`section`/`dimension`/`plane`/`axis`/`material`/`set_props`/`sheet_metal`/`assembly`/`param_*`/`combine`/`save` 全给 `doc`（标题或路径），永不假设"活动文档是我那件"。
+2. **写操作一律显式带 `doc`**（代码强制）：`NewDocument` 出来的不一定是 `ActiveDoc`，别的会话一次 `status`/`capture` 就能把活动文档切走。`sketch_face`/`build`/`feat_*`/`hole_*`/`thread`/`surf_*`/`section`/`dimension`/`plane`/`axis`/`material`/`set_props`/`sheet_metal`/`assembly`/`param_*`/`combine`/`verify_delivery`/`save` 全给 `doc`（标题或路径），永不假设"活动文档是我那件"。
    - 四道闸（`packages/core/py/doc_guard.py`，派发点统一执行）：不带 `doc` → `DOC_REQUIRED`；裸名匹配多个已打开文档 → `DOC_AMBIGUOUS`（要全路径，别猜）；目标是 `SW_FORGE_WORK` 之外的件且盘上指纹（size+mtime）与上次确认不同 → `USER_DOC_UNCONFIRMED`，确认为同一件再加 `own_user_doc:true` 重发；目标身份（COM 当前 SW 实例 PID / 活动 configuration / `update_stamp`）与上次绑定不一致 → `SW_INSTANCE_MISMATCH`（不自动改连前台或别的实例；确认写当前目标加 `rebind_doc:true` 重发，写成功后自动刷新绑定）。
    - 排查期可 `SW_FORGE_DOC_GUARD=off`；确认账本 `$SW_FORGE_WORK\doc-acks.json`（`SW_FORGE_DOC_ACKS` 可改），身份绑定账本 `$SW_FORGE_WORK\doc-bindings.json`（`SW_FORGE_DOC_BINDINGS` 可改）；读不到身份字段回 `SW_DOCUMENT_STATE_UNAVAILABLE`。
    - 计划两步提交（M2）：任意写 op 加 `plan:true` 先预检拿 `plan_digest`（文档守卫 + 开工卡预检 + 静态参数校验，不改模型/不保存），再同一 op、同一 args 去掉 `plan` 加 `plan_digest` 提交；参数、步骤顺序或目标文档（含 PID/configuration/update_stamp 身份）改动即 `PLAN_DIGEST_MISMATCH` 不执行。`plan` 与 `plan_digest` 不能同给，读 op 不能带；旧调用不带控制字段完全兼容。JS `sw_forge_build` / MCP `sw_build` 已带 `plan`/`plan_digest`，其余写 op 通过 `sw_op` / `/op` 通用可用。
@@ -86,7 +86,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 10. **基准面节制**：已有零件的实体面上画草图优先 `sketch_face`（`face_point_mm`+`face_normal`，不新增基准面）；孔位/凹槽/凸台等能落在现有平面或端面上的，不要在基准面上重画。确需悬空或特定角度平面才用 `plane`，并复用已有基准面；禁止为试探、读轴向、调试观察批量建面，工作件不留无用基准面。
 11. **特征语义规范**：倒角用 `feat_chamfer`、圆角用 `feat_fillet`、阵列/镜像用 `feat_pattern`/`feat_mirror`；禁止用旋转切除、扫描切除、放样冒充标准特征。简单通孔允许圆草图拉伸切除，标准孔/螺纹孔优先孔工具。非标准修形须单独命名并注明用途，不得占用"倒角/圆角"名称。保存/导出前自动跑 `audit_feature_semantics`，违规回 `FEATURE_SEMANTIC_VIOLATION`，不得用 `skip_feature_audit` 绕过。
 
-## op 速查（108 个）
+## op 速查（109 个）
 
 **查证（ops_lookup，1）**
 - `lookup_api` — 离线查证 SolidWorks API 签名/枚举常量（工具 `sw_forge_lookup_api`）：`interface`+`member` 精确查，`query` 英文/中文任务词搜候选（多候选不猜），不连 SW、不占实机窗口
@@ -100,7 +100,10 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 **离线文档索引 / 文件重命名 / 交付审计（core，3）**
 - `file_index` — 只读文档/模型组织（工具 `sw_forge_file_index`，D6）：`action=list/search/refresh/index`，`root`、`query`、`extensions`（`["*"]` 全扫）、`limit`、`recursive`、`includeHidden`、`includeDirs`、`indexFile`；`refresh` 原子写默认 `$SW_FORGE_WORK/doc-index.json`，不改名不移动源文件，不连 SW
 - `file_rename` — 文件级重命名/同卷移动（工具 `sw_forge_file_rename`，D6，纯离线）：`source` + `target` 或 `source` + `newName`；`overwrite` 默认 false（不静默覆盖），`dryRun` 只预检；返回改名前后路径/大小/`renamed`/`contentUnchanged`/`sourceStillExists`。文件被 SW 占用时报 `FILE_LOCKED`，关闭后再试；目标已存在报 `FILE_EXISTS`
-- `delivery_audit` — 交付审计 / 证据新鲜度（工具 `sw_forge_delivery_audit`，G5）：`action=audit/affected/retire/unretire`、`run`、`reason`（retire 必填）；纯读录制流水账，检查最后一次几何变更后的 save/export/inspect/view 是否新鲜、失败 op 与 verdict，退役元数据写日志目录 `retired-runs.json`（不删除原 run），不连 SW
+- `delivery_audit` — 交付审计 / 证据新鲜度（工具 `sw_forge_delivery_audit`，G5）：`action=audit/affected/retire/unretire`、`run`、`reason`（retire 必填）；纯读录制流水账，检查最后一次几何变更后的 save/export/inspect/view 是否新鲜、近期失败 op 与 verdict，**S4 起含 `fresh_verify`**（最后几何/导出之后须有成功 `verify_delivery`，且盘上 size/sha256 与核验回执一致，否则 `DELIVERY_STALE`）；退役元数据写日志目录 `retired-runs.json`（不删除原 run），不连 SW
+
+**交付证据链（core，1）**
+- `verify_delivery` — 交付证据核验（S4，只有 op 走 `sw_op`，写 op 必带 `doc`，仅零件）：`path`（省略=当前文档，须在最近 run 找到该路径 save/export 回执）、`reopen`（默认 false；true 时关闭并重开 `.sldprt`）、`keep_open`（默认 true）、`rel_tol`、`bbox_tol_mm`、`diag`。先比对盘上 size/mtime/sha256 与回执（不符 `DELIVERY_STALE`，无回执 `DELIVERY_RECEIPT_MISSING`）；重开时文档脏会拒绝，重开后比对体积/bbox/实体数/建模特征数/特征总数/待重建/特征错误/geometry_diag，不符 `DELIVERY_GEOMETRY_MISMATCH`，并写 `$SW_FORGE_WORK/logs/verify-receipts.json`。实机重开约 26–27 s，超 25 s 窗口会回 `pending`，按 jobId 轮询 `/job` 取结果，不要重复提交
 
 **撤销 / 重做（ops_history，2）**
 - `undo` — 撤销建模步骤（工具 `sw_forge_undo`，D5，写操作必带 `doc`）：`steps` 1–50 默认 1；调 `IModelDoc2.EditUndo2(steps)`，返回前后快照（特征数/实体数/体积/包围盒/末端特征）、`changed`、`delta`、`geom`。空栈或非建模操作 SW 静默返回：`changed=false` + `NO_CHANGE` warning
@@ -233,7 +236,8 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - `measure`：`kind=angle` 支持 `aDir`/`bDir`、`aPoints`/`bPoints`、`aProbe`/`bProbe`（+`meshA`/`meshB` 取最近三角面法向）；只给方向不给 origin 时直线锚在原点，回包 `anchoredAtOrigin`/warnings 会提醒。`kind=gap` 给 `meshA`+`meshB`（可选 `poseA`/`poseB` 四元数位姿）；`kind=thickness` 给 `from`+`direction`（`"+x"`/`"-x"`/向量）+ 1~2 网格，射线落在接缝/顶点时 25 探针投票会把命中线挪到微米级偏移并报 `nudgedMm`/`probeAgreement`；`kind=closest` 给 `mesh`+`points`（≤5000 点）或两网格。别忽视 `watertight=false` 与 warnings。
 - `library_part`：99 规格/14 族 ISO/DIN 常用件。`op=list`（`family`/`query`/`limit`）→ `op=get`（看 `params`/`datums`/`bboxMm`/`volumeMm3`/`lods`）→ `op=import`（`specId`、`lod=fit|visual`、`format=step|stl`、可选 `part`/`outDir`；校验 SHA-256 后复制到 `$SW_FORGE_WORK/library_imports` 并回 `path`/`libraryRef`）。import 不自动开 SW：STEP 交给 `sw_forge_open`/`sw_forge_assembly`，STL 可直接给 `sw_forge_measure` 或 `mesh_import`。装配/检查默认用 `fit`，`visual` 只做显示（可能 `mode=alias-fit`）。
 - `file_index`：默认扫 `$SW_FORGE_WORK` 与常用 CAD 后缀；`list/search` 实时只读扫描，`refresh` 把索引原子写到 `$SW_FORGE_WORK\doc-index.json`（可 `indexFile` / `SW_FORGE_DOC_INDEX`），`index` 查缓存索引。`extensions:["*"]` 可扫全部文件；隐藏目录默认跳过，`includeHidden:true` 才进；不修改/改名/移动源文件。
-- `delivery_audit`：交付前跑 `action=audit`（默认最近 run，或给 `run` 子串）：以最后一次几何变更 op 为基准，检查其后 `save`（缺失/过期会阻断 `GEOMETRY_UNSAVED`）、`export`、`inspect`、`view` 是否新鲜、近期失败 op（`FAILED_OP_AFTER_GEOMETRY`）；`affected` 只回需刷新的检查项与 `refreshHint`；`retire` 必须给 `reason`，只写 sidecar 元数据不删原文件，`unretire` 可恢复。
+- `delivery_audit`：交付前跑 `action=audit`（默认最近 run，或给 `run` 子串）：以最后一次几何变更 op 为基准，检查其后 `save`（缺失/过期会阻断 `GEOMETRY_UNSAVED`）、`export`、`inspect`、`view` 是否新鲜、近期失败 op（`FAILED_OP_AFTER_GEOMETRY`）；S4 起 `fresh_verify` 以 `max(最后几何 seq, 最后导出 seq)` 为锚点，要求之后有成功且 verdict 为 pass/warn 的 `verify_delivery`，且盘上文件仍存在、size 一致、sha256 与核验回执一致，缺失/过早/哈希不符追加 `DELIVERY_STALE` blocker 并给 `verify_delivery` refreshHint；`affected` 只回需刷新的检查项与 `refreshHint`；`retire` 必须给 `reason`，只写 sidecar 元数据不删原文件，`unretire` 可恢复。
+- `verify_delivery`：交付前生成可复核证据。`save hash=true`（或 export）拿回执后调用：`verify_delivery {doc, reopen:true}` 会关闭重开 `.sldprt`，比对待重建/特征错误/体积/bbox/实体与特征数，结果写入 `$SW_FORGE_WORK/logs/verify-receipts.json`；`reopen:false` 只核盘上文件与回执，不关文档。文档有未保存修改时拒绝关闭重开（先 `save`）。
 - **版本门禁（M6）**：`forge_server._sw()` 连上后读 `RevisionNumber` 主版本，默认只放行已验收 `32`（SW2024 SP0.1）；其他版本回 `SW_HOST_VERSION_UNVERIFIED`（`blocked:true`、`retryable:false`、带 `retry_hint`）。确认兼容可临时设 `SW_FORGE_ALLOW_UNVERIFIED_SW=1`，长期支持改 `capabilities.py` 白名单或 `SW_FORGE_VERIFIED_SW_MAJORS`。
 
 ### COM 批量标志与写时暂停刷新（M4）

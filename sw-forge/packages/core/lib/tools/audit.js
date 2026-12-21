@@ -36,7 +36,7 @@ export function makeDeliveryAuditTool({ call }) {
     name: 'sw_forge_delivery_audit',
     description:
       '交付审计 / 证据新鲜度（G5，纯离线读录制流水账，不连 SolidWorks）：action=audit 审计最近或指定 run，' +
-      '定位最后一次几何变更并检查其后的保存/导出/回读/看图证据是否新鲜、最近是否有失败 op，给出 verdict；' +
+      '定位最后一次几何变更并检查其后的保存/导出/回读/看图及 verify_delivery（fresh_verify：哈希仍与盘上一致）证据是否新鲜、最近是否有失败 op，给出 verdict；' +
       'action=affected 只返回需刷新的检查项；retire 需给 reason，把某 run 标为已退役（不删除原文件）；' +
       'unretire 可撤销退役。审计报告只读，可用于交付前确认证据链闭环。',
     parameters: {
@@ -94,19 +94,26 @@ export function makeDeliveryAuditTool({ call }) {
         lines.push(briefLine('最后导出', ev.lastExport))
         lines.push(briefLine('最后回读', ev.lastInspect))
         lines.push(briefLine('最后看图', ev.lastView))
+        lines.push(briefLine('最后核验', ev.lastVerify))
         if (ev.lastFailed) lines.push(briefLine('最后失败', ev.lastFailed))
 
         if (action === 'affected' || !(d.checks ?? []).length) {
           const affected = d.affectedChecks ?? []
           lines.push(`受影响检查项：${affected.length ? '' : '无'}`)
           for (const row of affected) {
-            lines.push(`- ${row.id} · ${row.label}（${row.status}）→ ${row.refreshHint}`)
+            lines.push(
+              `- ${row.id} · ${row.label}（${row.status}）` +
+                `${row.detail ? ` · ${row.detail}` : ''} → ${row.refreshHint}`,
+            )
           }
           if (d.retired) lines.push('（已退役 run 不计入受影响检查）')
         } else if ((d.checks ?? []).length) {
           lines.push('检查项：')
           for (const row of d.checks) {
-            lines.push(`  ${checkIcon(row)} ${row.id} · ${checkStatus(row)} · ${row.label}`)
+            lines.push(
+              `  ${checkIcon(row)} ${row.id} · ${checkStatus(row)} · ${row.label}` +
+                `${row.detail ? ` · ${row.detail}` : ''}`,
+            )
           }
         }
 

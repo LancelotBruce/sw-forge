@@ -48,7 +48,7 @@ _WRITE_EXACT = {
     "sketch_mirror", "dimension", "plane", "axis", "section", "save",
     "material", "set_props", "sheet_metal", "assembly", "motion",
     "combine", "undo", "redo", "param_set", "param_equation", "param_config",
-    "cosmetic_thread",
+    "cosmetic_thread", "verify_delivery",
 }
 _WRITE_PREFIX = ("feat_", "hole_", "thread", "surf_")
 

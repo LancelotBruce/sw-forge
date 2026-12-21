@@ -54,7 +54,7 @@ RUN = {"id": "", "base": "", "part": 0, "path": "", "seq": 0, "dir": "", "starte
 _RUN_FILE_RE = re.compile(r"^run-(\d{8}-\d{6}-\d+)(?:-b(\d+))?\.jsonl$")
 
 # 读内存是跨进程查询，每个 op 都做会把 1 ms 的 op 拖成 20 ms。只在这些 op 上读。
-_MILESTONE = {"new", "open", "save", "close", "build", "inspect", "export", "view"}
+_MILESTONE = {"new", "open", "save", "close", "build", "inspect", "export", "view", "verify_delivery"}
 
 # 单文件上限，超了就换新文件（一个 run 太长时至少不会写到几百 MB）
 _MAX_BYTES = 6 * 1024 * 1024
@@ -360,10 +360,31 @@ def _brief_result(op, reply):
             out["rolledBack"] = data.get("rolled_back")
     elif op == "new":
         out["title"] = data.get("doc") or data.get("title")
-    elif op in ("open", "save"):
+    elif op in ("open", "save", "export"):
         out["path"] = data.get("path")
         if data.get("bytes"):
             out["bytes"] = data.get("bytes")
+        receipt = data.get("receipt") if isinstance(data.get("receipt"), dict) else None
+        if receipt:
+            keep_receipt = {}
+            for key in ("local_copy", "size", "mtime", "sha256",
+                        "sha256_skipped", "sha256_error"):
+                if key in receipt:
+                    keep_receipt[key] = receipt[key]
+            if keep_receipt:
+                out["receipt"] = keep_receipt
+    elif op == "verify_delivery":
+        for key in ("path", "sha256", "size", "mtime", "reopened", "verdict",
+                    "receiptFile", "receiptFileError", "code", "rel_tol", "bbox_tol_mm"):
+            if data.get(key) is not None:
+                out[key] = data[key]
+        checks = data.get("checks")
+        if isinstance(checks, list):
+            out["checks"] = [
+                {k: row.get(k) for k in ("id", "ok", "status", "detail")
+                 if isinstance(row, dict) and row.get(k) is not None}
+                for row in checks[:24] if isinstance(row, dict)
+            ]
     elif op == "close":
         rows = data.get("closed")
         if isinstance(rows, list) and rows:
