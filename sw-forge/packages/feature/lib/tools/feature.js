@@ -614,7 +614,8 @@ export function makeFeatureTools({ call }) {
       'type=counterbore 柱形沉孔（GB/T 70.1）/ countersink 锥形沉孔（90°）/ hole 普通孔 / tap 螺纹孔（GB 螺纹孔，装饰螺纹）/ pipetap 锥管螺纹（Rc，装饰螺纹）。' +
       'end=through 单侧贯通 / through_both 两侧贯通（仅沉孔/普孔）/ blind 盲孔（需 depth_mm；tap/pipetap 另需 thread_depth_mm，且盲孔 depth_mm 必须大于 thread_depth_mm）。' +
       'tap/pipetap 走真 HoleWzd 特征（size 如 M6 或 Rc3/8，后者自动归一为 3/8），默认 fallback=false，校验不过直接报错、不会用普通切除顶替；也不支持 force_geometry。' +
-      'counterbore/countersink/hole 带解析自校验与失败回落（普通孔/柱锥沉盲孔/两侧贯通本机已知走几何等效）。' +
+      'counterbore/countersink/hole 全部端条件（through/through_both/blind）也走真 HoleWzd 特征，带解析自校验与失败回落；' +
+      '普通孔默认紧固件 356（螺钉间隙，size 如 M6）；钻孔大小 355 / 暗销孔 708 的 size 用 Øx.x（6.6 会自动归一为 Ø6.6）。' +
       '回包带 feature / sketch（HoleWzd 特征与顶层孔位草图，可用 feat_rename 改成中文名）及 threadProps。' +
       'HoleWzd 建成后可用 sw_feat_edit_feature 改 size / diameter / depth / thread_depth / 沉头字段（仅 scope=current）。单位 mm。',
     parameters: {
@@ -623,9 +624,9 @@ export function makeFeatureTools({ call }) {
         type: {
           type: 'string',
           enum: ['counterbore', 'countersink', 'hole', 'tap', 'pipetap'],
-          description: 'counterbore=柱形沉孔（默认，紧固件 361）；countersink=锥形沉孔（362）；hole=普通孔（355）；tap=M 螺纹孔（359，装饰螺纹）；pipetap=Rc 锥管螺纹（360，装饰螺纹）',
+          description: 'counterbore=柱形沉孔（默认，紧固件 361）；countersink=锥形沉孔（362）；hole=普通孔（默认 356 螺钉间隙；355=Ø 钻孔大小 / 357=螺纹钻孔 / 708=暗销孔）；tap=M 螺纹孔（359，装饰螺纹）；pipetap=Rc 锥管螺纹（360，装饰螺纹）',
         },
-        size: { type: 'string', description: '规格：柱/锥沉孔与普通孔如 M6 / M8；tap 如 M6 / M8；pipetap 如 Rc3/8（也接受 3/8，内部归一）' },
+        size: { type: 'string', description: '规格：柱/锥沉孔与普通孔（356/357）如 M6 / M8；普通孔 355/708 用 Øx.x 如 Ø6.6 / Ø6.0（6.6/Ø6.60 自动归一）；tap 如 M6 / M8；pipetap 如 Rc3/8（也接受 3/8，内部归一）' },
         fit: {
           type: 'string',
           enum: ['close', 'medium', 'loose'],
@@ -633,7 +634,7 @@ export function makeFeatureTools({ call }) {
         },
         fastener: {
           type: 'number',
-          description: 'GB 紧固件索引，默认按 type 取（柱沉孔 361 / 锥沉孔 362 / 普通孔 355 / tap 359 / pipetap 360）；查表用 sw_feat_hole_toolbox_table',
+          description: 'GB 紧固件索引，默认按 type 取（柱沉孔 361 / 锥沉孔 362 / 普通孔 356 / tap 359 / pipetap 360）；普通孔另可选 355 钻孔大小(Øx.x)/357 螺纹钻孔(Mx)/708 暗销孔(Øx.x)；查表用 sw_feat_hole_toolbox_table',
         },
         end: {
           type: 'string',
@@ -740,7 +741,7 @@ export function makeFeatureTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_feat_hole_toolbox_table',
-    description: '查 GB 紧固件索引表（异型孔向导用的 fastener 号：柱沉孔 361 内六角圆柱头 / 锥沉孔 362 / 普通孔 355 / tap 359 螺纹孔 / pipetap 360 锥管螺纹等）。',
+    description: '查 GB 紧固件索引表（异型孔向导用的 fastener 号：柱沉孔 361 内六角圆柱头 / 锥沉孔 362 / 普通孔默认 356 螺钉间隙，可选 355 钻孔大小(Øx.x)/357 螺纹钻孔/708 暗销孔 / tap 359 螺纹孔 / pipetap 360 锥管螺纹等）。',
     parameters: {
       type: 'object',
       properties: {

@@ -19,8 +19,11 @@ hole_std 是**自研几何等效**（画圆 + 切除），稳，但没有标准�
    但不建特征。点名字是 `Point{n}@草图名`。
 3. **同一直径/深度不敏感**：通孔（through all）走 GB 表默认值时，Value1..12
    全传 0 就对，SW 自己按标准取通孔径/沉孔径/沉孔深。
-4. **普通孔/柱锥沉孔盲孔（swEndCondBlind）在本机是坏的**：M6/M8、深度 1/3/6 mm
-   切出来的体积恒定不变且与板厚线性相关；这两类仍走几何等效。
+4. **Value1..Value12 的钻尖角必须显式给 118°**：柱/锥沉孔是 Value5、普通孔是 Value2。
+   盲孔（swEndCondBlind）与两侧贯通（swEndCondThroughAllBoth）不给时切出与尺寸无关的
+   恒定大块（M8 盲孔 −59799 mm³ / 两侧贯通同量级）；通孔（ThroughAll）该位固定传 0。
+   2026-12-22 补齐后，counterbore / countersink / hole 的 blind / through / through_both
+   全部走真 HoleWzd 特征；`fit` 写入 Value4（柱/锥沉）或 Value1（普通孔）。
 5. `GetFastenerTypes` 不可靠（一次成功之后恒 False），生产代码只用下面硬编码的
    GB 索引表，不再问 API。
 
@@ -46,7 +49,11 @@ hole_std 是**自研几何等效**（画圆 + 切除），稳，但没有标准�
 tap/pipetap 直接报 WIZARD_VERIFY_FAILED。已知无法给出解析值的档位只做松校验：
 体积必须为负、且不超过板体积的 60%。
 
-状态：2026-12-21，hole_wizard 支持 counterbore/countersink 通孔 + tap/pipetap 盲孔/通孔。
+2026-12-22：`type=hole` 默认紧固件改为 356（螺钉间隙，size=M6）；355（钻孔大小）只认
+`Ø6.6` 这类直径规格（会自动归一 `6.6`→`Ø6.6`），357（螺纹钻孔）自动借 TAP_DRILL_MM。
+
+状态：2026-12-22，hole_wizard 全部五类（counterbore/countersink/hole/tap/pipetap）
+的盲孔/单侧贯通/两侧贯通均走真 Toolbox 向导（带自校验与回落）。
 """
 
 import math
@@ -99,10 +106,10 @@ GB_FASTENERS = {
         366: "开槽沉头螺钉 GB/T 68",
     },
     "hole": {
-        355: "钻孔大小（默认）",
-        356: "螺钉间隙",
-        357: "螺纹钻孔",
-        708: "暗销孔",
+        355: "钻孔大小（size 需 Øx.x，如 Ø6.6）",
+        356: "螺钉间隙（默认，size 如 M6）",
+        357: "螺纹钻孔（size 如 M6）",
+        708: "暗销孔（size 如 Ø6.0）",
     },
     "tap": {
         359: "螺纹孔（装饰螺纹线，默认）",
@@ -112,7 +119,9 @@ GB_FASTENERS = {
         360: "锥形管螺纹",
     },
 }
-DEFAULT_FASTENER = {"counterbore": 361, "countersink": 362, "hole": 355,
+# 普通孔默认 356（螺钉间隙，规格 M6）——355 是钻孔大小表，只认 Øx.x。
+# 2026-12-22 实测：generic=2 + 355 + size=M6 会返回 None（规格不在该紧固件表里）。
+DEFAULT_FASTENER = {"counterbore": 361, "countersink": 362, "hole": 356,
                     "pipetap": 360, "tap": 359}
 
 # 支持孔型（2026-12-21 起 tap / pipetap 盲孔通向导，见文件尾 2026-12-21 实测）
@@ -181,6 +190,23 @@ def _pt3(p, what):
     return vals
 
 
+def _norm_drill_size(raw):
+    """把 6.6 / Ø 6.6 / Ø6.60 归一成 GB 钻孔大小表里的 Ø6.6。"""
+    s = str(raw or "").strip().replace(" ", "")
+    for ch in ("Ø", "ø", "Φ", "φ"):
+        if s.startswith(ch):
+            s = s[len(ch):]
+            break
+    try:
+        v = float(s)
+    except Exception:  # noqa: BLE001
+        return str(raw or "").strip()
+    txt = ("%.3f" % v).rstrip("0")
+    if txt.endswith("."):
+        txt += "0"
+    return "Ø" + txt
+
+
 def _resolve(args):
     kind = str(args.get("type") or "counterbore").strip().lower()
     if kind not in SUPPORTED_TYPES:
@@ -203,16 +229,6 @@ def _resolve(args):
     if fit not in FITS:
         raise sw_com.SwError("BAD_REQUEST：fit 只能是 %s，收到 %r" % (list(FITS), fit))
 
-    table = _specs().get("GB/T 70.1") if kind in ("counterbore", "countersink") else None
-    spec = None
-    if table is not None:
-        if size not in table:
-            raise sw_com.SwError(
-                "BAD_REQUEST：GB 没有规格 %r，可选 %s" % (size, list(table)))
-        spec = table[size]
-    elif size and kind == "hole":
-        spec = (_specs().get("GB/T 70.1") or {}).get(size)
-
     # 紧固件索引：允许显式覆盖（hardcode 表里的键才算数）
     raw_fastener = args.get("fastener")
     if raw_fastener is None:
@@ -230,6 +246,35 @@ def _resolve(args):
     if fastener is None:
         raise sw_com.SwError(
             "BAD_REQUEST：%s 没有默认紧固件索引，请显式给 fastener" % kind)
+
+    # 普通孔：355/708 是直径规格表（必须 Øx.x），356/357 是 M 规格。
+    if kind == "hole":
+        if fastener in (355, 708):
+            if size:
+                size = _norm_drill_size(size)
+                if not size.startswith("Ø") or len(size) < 3:
+                    raise sw_com.SwError(
+                        "BAD_REQUEST：type=hole + fastener=%s 是直径规格表，size 需形如 Ø6.6"
+                        "（已自动归一 6.6/Ø6.60）；要按 M6 打螺钉间隙孔请省略 fastener（默认 356）"
+                        % fastener)
+            elif not args.get("force_geometry"):
+                raise sw_com.SwError(
+                    "BAD_REQUEST：type=hole + fastener=%s 必须给直径规格 size（如 Ø6.6）" % fastener)
+        elif not size and not args.get("force_geometry"):
+            raise sw_com.SwError(
+                "BAD_REQUEST：type=hole 必须给 size（如 M6；钻孔大小 355 用 Ø6.6）")
+
+    table = None
+    spec = None
+    if kind in ("counterbore", "countersink"):
+        table = _specs().get("GB/T 70.1")
+        if table is not None:
+            if size not in table:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：GB 没有规格 %r，可选 %s" % (size, list(table)))
+            spec = table[size]
+    elif kind == "hole" and size and not size.startswith("Ø"):
+        spec = (_specs().get("GB/T 70.1") or {}).get(size)
 
     end = str(args.get("end") or "through").strip().lower()
     if end not in ENDS:
@@ -257,31 +302,48 @@ def _resolve(args):
                 % (depth_mm, thread_depth_mm))
 
     # 显式覆盖（回落几何与解析校验都用它）
-    through_d = args.get("through_dia_mm")
-    through_d = float(through_d) if through_d else (spec["through"][fit] if spec else None)
-    if kind == "tap" and not through_d:
-        through_d = TAP_DRILL_MM.get(size)
-        if not through_d:
-            raise sw_com.SwError(
-                "BAD_REQUEST：不知道 %s 的底孔直径，请给 through_dia_mm（已登记：%s）"
-                % (size, sorted(TAP_DRILL_MM)))
-    if kind == "pipetap" and not through_d:
-        through_d = PIPE_TAP_DRILL_MM.get(size)
-        if not through_d:
-            raise sw_com.SwError(
-                "BAD_REQUEST：不知道 %s 的底孔直径，请给 through_dia_mm（已登记：%s）"
-                % (size, sorted(PIPE_TAP_DRILL_MM)))
-    cb_d = args.get("cb_dia_mm")
-    cb_d = float(cb_d) if cb_d else (spec.get("cb_dia") if spec else None)
-    cb_h = args.get("cb_depth_mm")
-    cb_h = float(cb_h) if cb_h else (spec.get("cb_depth") if spec else None)
-    cs_angle = float(args.get("cs_angle_deg") or 90.0)
+    through_raw = args.get("through_dia_mm")
+    through_d = float(through_raw) if through_raw else None
+    if not through_d:
+        if kind == "hole":
+            if fastener in (355, 708) and size.startswith("Ø"):
+                try:
+                    through_d = float(size[1:])
+                except Exception:  # noqa: BLE001
+                    through_d = None
+            elif fastener == 357:
+                through_d = TAP_DRILL_MM.get(size)
+            elif spec:
+                through_d = spec["through"][fit]
+        elif kind == "tap":
+            through_d = TAP_DRILL_MM.get(size)
+            if not through_d:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：不知道 %s 的底孔直径，请给 through_dia_mm（已登记：%s）"
+                    % (size, sorted(TAP_DRILL_MM)))
+        elif kind == "pipetap":
+            through_d = PIPE_TAP_DRILL_MM.get(size)
+            if not through_d:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：不知道 %s 的底孔直径，请给 through_dia_mm（已登记：%s）"
+                    % (size, sorted(PIPE_TAP_DRILL_MM)))
+        elif spec:
+            through_d = spec["through"][fit]
+
+    cb_d_raw = args.get("cb_dia_mm")
+    cb_d = float(cb_d_raw) if cb_d_raw else (spec.get("cb_dia") if spec else None)
+    cb_h_raw = args.get("cb_depth_mm")
+    cb_h = float(cb_h_raw) if cb_h_raw else (spec.get("cb_depth") if spec else None)
+    cs_raw = args.get("cs_angle_deg")
+    cs_angle = float(cs_raw) if cs_raw else 90.0
 
     return {
         "kind": kind, "size": size, "fit": fit, "spec": spec,
         "fastener": fastener, "end": end, "depth_mm": depth_mm,
         "thread_depth_mm": thread_depth_mm,
         "through_d": through_d, "cb_d": cb_d, "cb_h": cb_h, "cs_angle": cs_angle,
+        "cb_d_explicit": bool(cb_d_raw), "cb_h_explicit": bool(cb_h_raw),
+        "cs_angle_explicit": bool(cs_raw),
     }
 
 
@@ -373,6 +435,43 @@ def _thread_values(cfg):
     return vals
 
 
+def _hole_values(cfg):
+    """柱/锥沉孔与普通孔的 Value1..Value12（长度单位 m，角度弧度）。
+
+    2026-12-22 实机探针（SW2024 SP0.1）：
+    - 柱沉孔：V1 沉孔径、V2 沉孔深、V3 头部间隙、V4 配合、V5 钻尖角。
+    - 锥沉孔：V1 锥孔径、V2 锥角、V3 头部间隙、V4 配合、V5 钻尖角。
+    - 普通孔：V1 配合、V2 钻尖角、V3..V7 近/远锥沉与偏移。
+    - 盲孔 / 两侧贯通必须给 118° 钻尖角，否则切出恒定大块；
+      单侧贯通该位要留 0（这些位置传 -1 会让 HoleWizard5 返回 None）。
+    - 未显式覆盖的沉头尺寸传 0，让 Toolbox 按 GB 标准表自己取。
+    """
+    v = [0.0] * 12
+    fit_idx = {"close": 0, "medium": 1, "loose": 2}[cfg["fit"]]
+    kind, end = cfg["kind"], cfg["end"]
+    need_angle = end != "through"
+    if kind == "counterbore":
+        if cfg.get("cb_d_explicit") and cfg.get("cb_d"):
+            v[0] = cfg["cb_d"] * MM
+        if cfg.get("cb_h_explicit") and cfg.get("cb_h"):
+            v[1] = cfg["cb_h"] * MM
+        v[3] = float(fit_idx)
+        if need_angle:
+            v[4] = math.radians(118.0)
+    elif kind == "countersink":
+        if cfg.get("cb_d_explicit") and cfg.get("cb_d"):
+            v[0] = cfg["cb_d"] * MM
+        v[1] = math.radians(cfg["cs_angle"])
+        v[3] = float(fit_idx)
+        if need_angle:
+            v[4] = math.radians(118.0)
+    elif kind == "hole":
+        v[0] = float(fit_idx)
+        if need_angle:
+            v[1] = math.radians(118.0)
+    return v
+
+
 def _fix_tap_definition(doc, feat, cfg):
     """修正 GB 螺纹孔创建瞬间为 0 的底孔直径（否则会切出灾难性大孔）。
 
@@ -459,9 +558,10 @@ def _wizard_attempt(doc, cfg, positions, face_point, normal, created):
     before = sw_com.mass_properties(doc).get("volume_mm3")
     is_thread = cfg["kind"] in ("tap", "pipetap")
     call_depth = cfg.get("call_depth_mm", cfg["depth_mm"])
+    values = _thread_values(cfg) if is_thread else _hole_values(cfg)
     feat = _holewizard5(doc, GENERIC_TYPES[cfg["kind"]], DEFAULT_STANDARD_INDEX,
                         cfg["fastener"], cfg["size"], ENDS[cfg["end"]], call_depth,
-                        values=_thread_values(cfg) if is_thread else None)
+                        values=values)
     if feat is None:
         raise sw_com.SwError("WIZARD_NO_FEATURE：HoleWizard5 返回 None（特征没建出来）")
     name = None
@@ -625,35 +725,14 @@ def hole_wizard(args):
         return True, "松校验通过（无解析值，只查了方向与量级）"
 
     cuts = []
-    # 什么时候不去碰向导：确认修不好的两条分支直接走几何，省时间也不留垃圾
-    skip_reason = None
-    if cfg["kind"] in ("tap", "pipetap"):
-        # 2026-12-21：螺纹孔/锥管螺纹盲孔已走通（见 _fix_tap_definition），一律走真向导
-        skip_reason = None
-    elif cfg["kind"] == "hole":
-        skip_reason = ("向导的普通孔档（generic=2 + 紧固件 355）本机实测 HoleWizard5 返回 None、"
-                       "建不出特征（2026-12-16 多次复现）")
-    elif cfg["end"] == "blind":
-        skip_reason = ("向导的盲孔档（swEndCondBlind）本机实测切出的体积与尺寸无关"
-                       "（恒定 −22937 mm³ 量级）")
-    elif cfg["end"] == "through_both":
-        skip_reason = ("向导的两侧贯通档（swEndCondThroughAllBoth）本机实测同样走进坏分支"
-                       "（切出恒定 −19194 mm³ 量级，与尺寸无关）")
-    use_wizard = not force_geometry and skip_reason is None
-
+    # 2026-12-22：五类孔的全部端条件都走真向导（盲孔/两侧贯通靠 _hole_values 的 118° 钻尖角）；
+    # 校验不过仍按 fallback 回落几何等效。
     if force_geometry:
         engine = "geometry-forced"
         res = _geometry_fallback(doc, cfg, positions, face_point, normal)
         cuts = res["cuts"]
         dV = res["dV"]
         notes.append("force_geometry=true：没碰 Toolbox，直接几何等效")
-    elif not use_wizard:
-        engine = "geometry-forced"
-        res = _geometry_fallback(doc, cfg, positions, face_point, normal)
-        cuts = res["cuts"]
-        dV = res["dV"]
-        notes.append("%s，本次直接走几何等效（几何正确，但不是 Toolbox 标准孔特征，"
-                     "工程图里不会有孔标注）" % skip_reason)
     else:
         created = []
         feat_name = None

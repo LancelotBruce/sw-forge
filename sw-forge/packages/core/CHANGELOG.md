@@ -3,6 +3,10 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-22（Q3：`hole_wizard` 真向导补齐普通孔 / 柱锥沉盲孔 / 两侧贯通）
+
+`packages/feature/py/ops_hole_wizard.py` 收口 Q3：柱/锥沉/普通孔的 `through` / `through_both` / `blind` 全部走真 `HoleWzd`（`engine=toolbox-wizard`），不再对 `type=hole`、沉孔盲孔、`through_both` 强制几何等效。根因是 `HoleWizard5` 的 `Value1..Value12` 未传钻尖角（柱/锥沉 Value5、普通孔 Value2）：`blind`/`through_both` 须显式传 118°（弧度），`through` 保持 0；`fit` 写入 Value4（柱/锥沉）或 Value1（普通孔）；显式 `cb_dia_mm`/`cb_depth_mm`/`cs_angle_deg` 传对应值，否则 0 交 Toolbox 查表。`type=hole` 默认紧固件改 356（螺钉间隙，size=M6）；355/708 是直径规格表只认 `Øx.x`（新增归一 6.6/Ø6.60→Ø6.6，给 M6 报 `BAD_REQUEST` 并提示默认 356）；357 仍为 M 规格；`force_geometry=true` 与 `fallback` 回落保留。SW2024 SP0.1 实机：120×80×20 方块 13 个 `type×end` 组合（柱沉/锥沉 M8、hole 356/357/355）全部 `engine=toolbox-wizard`、最终 `HoleWzd=13`/单实体/体积 177311.078 mm³，覆盖 `fit`/沉头显式值/非法 355+M6/`force_geometry` 用例全通过；新增 `scripts/regression_hole_wizard_q3.py` 实机回归 PASS（18 次调用、17 HoleWzd + 1 几何回落、最终体积 172339.930 mm³，临时件/开工卡自动清理）；`/reload` 后 golden 六链 PASS、`contract.py --check` OK、语法 114/114；不新增工具/op（96 / 108 / 3 / 12）。细节与实机数据见 `packages/feature/CHANGELOG.md` 顶部 Q3 条目。
+
 ## [未发布] 2026-12-22（Q1：文档预算守卫真机拦截验收，无代码改动）
 
 SW2024 SP0.1 实机（`/reload` 复位连续计数；用户当前 2 个吊钩文档保留未关闭）：连续裸 `new` ×10 → #1 新建空白件、#2 复用同空白件成功，#3–#10 全回 `DOC_BUDGET_REPEAT_NEW`，`#3` 的 `_reclaim` 自动收回 1 个未保存空白件，docCount 维持 2；命名 `new {name}` ×10 → 仅 `Q1_New_01`/`Q1_New_02` 成功（docCount 2→4），其余 8 次同码拒绝。`_reclaim` 先存后关实测：未命名件 `零件57` 建 20×10×5 实体（solids=1, dirty=true）+ 强制 `new` 得 `零件58`，第 3 次 `new` 被拦后自动落盘 `work\out\零件57-20261222-002056.SLDPRT`（61068 B）再关闭两件，回包含“已自动收回 2 个…先存了 1 个”。连续 `open` 30 个临时副本（基线 2 个用户文档）：23 成功、第 24 个起 `DOC_BUDGET_TOTAL`（当前 25/上限 25，`force` 同拒）共 7 拒，总数锁定 25，空基线等价第 26 个被拒。测试副本/回收件/卡片/归属条目均已清，最终 docCount=2；无代码变更，文档计数同步优化清单（待做 23 / 已完成 45，Q1 移入 5.3）。
