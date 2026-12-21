@@ -3,6 +3,10 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-22（Q1：文档预算守卫真机拦截验收，无代码改动）
+
+SW2024 SP0.1 实机（`/reload` 复位连续计数；用户当前 2 个吊钩文档保留未关闭）：连续裸 `new` ×10 → #1 新建空白件、#2 复用同空白件成功，#3–#10 全回 `DOC_BUDGET_REPEAT_NEW`，`#3` 的 `_reclaim` 自动收回 1 个未保存空白件，docCount 维持 2；命名 `new {name}` ×10 → 仅 `Q1_New_01`/`Q1_New_02` 成功（docCount 2→4），其余 8 次同码拒绝。`_reclaim` 先存后关实测：未命名件 `零件57` 建 20×10×5 实体（solids=1, dirty=true）+ 强制 `new` 得 `零件58`，第 3 次 `new` 被拦后自动落盘 `work\out\零件57-20261222-002056.SLDPRT`（61068 B）再关闭两件，回包含“已自动收回 2 个…先存了 1 个”。连续 `open` 30 个临时副本（基线 2 个用户文档）：23 成功、第 24 个起 `DOC_BUDGET_TOTAL`（当前 25/上限 25，`force` 同拒）共 7 拒，总数锁定 25，空基线等价第 26 个被拒。测试副本/回收件/卡片/归属条目均已清，最终 docCount=2；无代码变更，文档计数同步优化清单（待做 23 / 已完成 45，Q1 移入 5.3）。
+
 ## [未发布] 2026-12-21（R6-2：`loft` 可按基准面选轮廓 + 上视草图雷区）
 
 `packages/core/py/sw_com.py` 的 `loft` 新增 `planes`（build 步骤字段 `planes`，JS 侧 `sw_forge_build` 的 `planes` 已加 schema）：给一串基准面（`front/top/right` 短键或「基准面1」这类全名），按面自动挑**落在该面上**的草图，顺序即放样顺序；优先级 `profiles` > `planes` > 最后两张。判定靠新增 `_sketch_frames()` 读 `ProfileFeature.GetSpecificFeature2 → ISketch.ModelToSketchTransform.ArrayData`（不用进草图），`_plane_by_key()` 在**一次** `tree_items()` 结果里按名字/短键找 RefPlane，`ref_plane_axes()` 取面法向与原点；匹配条件：|法向点积| ≥ 0.9999 且草图原点沿面法向的距离 ≤ 0.2 mm。回包新增 `pickedBy:"plane-match"` 与 `planeMatches[{plane, sketch, normalDot, gapMm}]`；失败码 `LOFT_PLANE_NOT_FOUND` / `LOFT_PLANE_NO_AXES` / `LOFT_PROFILE_NOT_ON_PLANE` / `LOFT_PROFILE_DUPLICATE` / `LOFT_PROFILE_UNREADABLE` 都把树里草图与面法向列出来。`ModelToSketchTransform` 的**方向约定没定死**（名字是 model→sketch，但实测偏移面按字面算出的原点是负的），所以 `_sketch_frames` 同时返回两种解释，匹配时都试。
