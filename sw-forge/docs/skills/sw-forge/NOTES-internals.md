@@ -635,7 +635,8 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
   - `Feature.IsSuppressed2(2, None)` 返回 `tuple[bool]`，顺序与 `doc.GetConfigurationNames` 一致；`IsSuppressed2(1, ...)` 只反映活动配置，不按传入名字筛选。
   - `Feature.SetSuppression2(state, config_opt, config_names)`：`state=0` 压缩 / `1` 解除压缩；`config_opt=1` 仅活动配置（`Config_names` 忽略，None 可）、`2` 全部配置（忽略 names）、`3` 指定配置。`config_opt=3` 时 `Config_names` 必须是 `VARIANT(pythoncom.VT_ARRAY|pythoncom.VT_BSTR, [names])`；传普通 Python list/tuple 或 `VT_VARIANT` 数组会返回 True 但静默无效。
 - **系统节点拒绝**：文件夹/原点不在 `sw_com.tree_items` 中，op 用 `sw_com.list_features` 建全量索引，命中 `TREE_SKIP_TYPES` / `TypeName2` 以 `Folder` 结尾 / `OriginProfileFeature` / `Origin` / 名"原点"时直接 `BAD_REQUEST`（实测 `实体(SolidBodyFolder)`、`原点(OriginProfileFeature)` 均被拒）。
-- **回读与回滚**：写入后按配置回读 `IsSuppressed2(2, None)`，`before/after` 对不上才计入 `changed`；全部修改失败时按配置恢复 `before` 并回 `rolledBack`（失败回滚路径未在实机强制制造失败验证）。
+- **回读与回滚**：写入后按配置回读 `IsSuppressed2(2, None)`，`before/after` 对不上才计入 `changed`；全部修改失败时按配置恢复 `before` 并回 `rolledBack`。
+- **失败回滚实机验证（Q10，2026-12-22）**：临时件 `测试_测试_Q10_Suppress_Rollback_01_01`（80×60×10 方块 + Ø10 通孔，V=47214.6018 mm³、特征 22 / 实体 1），`feat_suppress {names:["切除-拉伸1","前视基准面"],scope:"current"}` → `data.ok=false`、`failed=[{name:"前视基准面",error:"回读状态未达到目标…"}]`、`rolledBack=["切除-拉伸1"]`、`rollbackFailed=[]`；回滚后 `inspect`：V=47214.6018（Δ0）、featureCount 22、solidCount 1、`suppressedCount=0`，`切除-拉伸1`/`前视基准面` 均 `suppressed=false`。注意顶层桥回包 `ok=true` 仅代表受理，操作失败看 `data.ok=false` 与 `failed[]`；`RefPlane` 节点未被系统节点过滤提前拒绝，可用来触发读写回读失败分支。
 - **实机验收（临时件 `零件124`，配置 `["SuppCfg", "默认"]`，活动配置 `SuppCfg`，体积 22000 mm³）**：压缩 `凸台-拉伸3` 后 19200（Δ−2800），`inspect` 得 `suppressedCount:1`、目标 `suppressed:true`；解除恢复 22000 / `suppressedCount:0`。`scope:"all"` 两配置同时 true；`scope:"默认"` 只解除"默认"（活动配置仍 true，体积不变）；`scope:["默认"]` 数组指定可用。`dry_run` 只报 `wouldChange`；已处于目标状态记 `already`；混合不存在名字时合法项处理并列出 `missing`；不带 `doc` → `DOC_REQUIRED`。
 
 ## 统一特征编辑 feat_edit（2026-12-21 实机验收）
