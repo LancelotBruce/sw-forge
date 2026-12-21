@@ -2254,6 +2254,36 @@ def _body_center_mm(doc) -> tuple[float, float, float]:
     return (0.0, 0.0, 0.0)
 
 
+def _local_body_center_mm(doc, pt) -> tuple[float, float, float]:
+    """含 pt / 离 pt 最近的实体包围盒中心（毫米）。
+
+    多实体文档里射线起点方向必须按"本件"中心算：用整文档包围盒中心时，
+    目标点在另一件眼里位于体内，起点会落进实体内部 → SelectByRay 命中错边或漏选
+    （2026-12-21 金样本合验实测：G08 圆角/倒角随其它实体位置漂移 107 mm³）。
+    IBody2.GetBodyBox 返回 [xmin,ymin,zmin,xmax,ymax,zmax]，单位米。
+    """
+    best = None
+    try:
+        bodies = _value(doc, "GetBodies2", 0, False) or []
+    except Exception:  # noqa: BLE001
+        bodies = []
+    for body in bodies:
+        try:
+            bb = list(_value(body, "GetBodyBox") or [])
+        except Exception:  # noqa: BLE001
+            continue
+        if len(bb) < 6:
+            continue
+        lo = [float(x) / MM for x in bb[:3]]
+        hi = [float(x) / MM for x in bb[3:6]]
+        dsq = sum(max(lo[i] - pt[i], 0.0, pt[i] - hi[i]) ** 2 for i in range(3))
+        if best is None or dsq < best[0]:
+            best = (dsq, [(lo[i] + hi[i]) / 2.0 for i in range(3)])
+    if best is not None:
+        return tuple(best[1])
+    return _body_center_mm(doc)
+
+
 def _pick_by_ray(doc, point_mm, type_wanted: int = 1, append: bool = False,
                  offset_mm: float = 5.0, radius_mm: float = 1.0, mark: int = 0) -> bool:
     """从**实体外部**朝 point_mm 打一条拾取射线，选中命中面/边。
@@ -2270,7 +2300,7 @@ def _pick_by_ray(doc, point_mm, type_wanted: int = 1, append: bool = False,
     TypeWanted: 1=边、2=面。
     """
     pt = [float(v) for v in point_mm][:3] + [0.0] * (3 - len(point_mm[:3]))
-    c = _body_center_mm(doc)
+    c = _local_body_center_mm(doc, pt)
     vec = [pt[0] - c[0], pt[1] - c[1], pt[2] - c[2]]
     norm = math.sqrt(sum(v * v for v in vec)) or 1.0
     unit = [v / norm for v in vec]
