@@ -32,6 +32,7 @@ sw_forge 本地常驻桥（豆包侧用）
 
 import collections
 import json
+import math
 import os
 import queue
 import re
@@ -577,11 +578,27 @@ def job_submit(op, args, timeout=None, window=None):
             _COUNTS["busy"] += 1
             cur_elapsed = round(time.time() - (cur.startedAt or cur.createdAt), 1)
             event("busy", op=op, activeOp=cur.op, activeJob=cur.id, elapsedSec=cur_elapsed)
-            # 忙是**正常状态**，不是错误：hint 必须把"别重发"写死，否则模型会把 BUSY 当失败去重试
-            return {"ok": False, "code": "BUSY", "busy": True, "jobId": cur.id, "op": cur.op,
+            # 忙是**正常状态**，不是错误：hint 必须把"别重发"写死，否则模型会把 BUSY 当失败去重试。
+            # R6（2026-12-21）：这个 jobId 是**别人的**在跑的 job，拿它去 /job 永远取不到本次调用的
+            # 结果（实测 GET /job 对别人已结束的 job 回 404 无 JSON 体）。所以显式给 ownJob:false、
+            # activeJobId、budgetLeftSec、retryAfterSec：调用方等一会儿原样重发就行，不要追 id。
+            # jobId 保留只为兼容老调用方，语义等于 activeJobId。
+            budget_total = float(cur.timeout or 0)
+            budget_left = max(0.0, budget_total - cur_elapsed) if budget_total else None
+            if budget_left is None:
+                retry = 3
+            else:
+                retry = int(max(1, min(20, math.ceil(budget_left / 4.0) or 1)))
+            return {"ok": False, "code": "BUSY", "busy": True,
+                    "jobId": cur.id, "activeJobId": cur.id, "ownJob": False,
+                    "op": cur.op, "activeOp": cur.op,
                     "elapsedSec": cur_elapsed,
-                    "hint": "忙：SolidWorks 单实例，一次只跑一个 op。别重发同一条命令，"
-                            "用 GET /job?jobId=%s 或 sw job %s 等它结束" % (cur.id, cur.id)}
+                    "budgetLeftSec": None if budget_left is None else round(budget_left, 1),
+                    "retryAfterSec": retry,
+                    "hint": "忙：SolidWorks 单实例，一次只跑一个 op。当前在跑的是**另一个请求**"
+                            "（job %s，%s，已 %.1fs），这个 jobId 不是你的，拿它取不到本次结果。"
+                            "等约 %ds 后把同一条命令原样重发即可；别连发、别改参数。"
+                            % (cur.id, cur.op, cur_elapsed, retry)}
         job = Job(op, args, budget, budget_source)
         _JOBS[job.id] = job
         _ACTIVE["id"] = job.id

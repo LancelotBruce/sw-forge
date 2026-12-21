@@ -5320,16 +5320,27 @@ def revolve(
 def loft(doc, profiles: list[str] | None = None) -> dict[str, Any]:
     """两张以上草图放样成实体。参数形状照 `Program.cs:1984` 的 InsertProtrusionBlend2。
 
-    不给 profiles 时取树里最后两张草图。轮廓必须闭合、且在不同平面上；
+    不给 profiles 时取树里**最后两张**草图。轮廓必须闭合、且在不同平面上；
     同平面两张草图会失败（这是 SolidWorks 的限制，不是我们的）。
+
+    R6（2026-12-21）：取最后两张是隐式规则，草图一插队就错位且事后看不出取的是谁。
+    现在回包带 `pickedBy`（explicit / tail-of-tree）与 `candidates`（当时树里的全部草图），
+    失败时报错也把候选列出来——照名字核对，别再靠猜。
     """
     _require_part(doc, "放样")
     names = [str(n) for n in (profiles or []) if str(n).strip()]
+    picked_by = "explicit"
+    candidates: list[str] = []
     if len(names) < 2:
-        sketches = [str(_value(feat, "Name")) for _n, kind, feat in tree_items(doc) if kind == "ProfileFeature"]
-        if len(sketches) < 2:
-            raise SwError("BAD_REQUEST：放样至少要两张草图（或显式传 profiles）")
-        names = sketches[-2:]
+        candidates = [str(_value(feat, "Name")) for _n, kind, feat in tree_items(doc)
+                      if kind == "ProfileFeature"]
+        if len(candidates) < 2:
+            raise SwError(
+                "BAD_REQUEST：放样至少要两张草图（树里只有 %d 张：%s；或显式传 profiles）"
+                % (len(candidates), ", ".join(candidates) or "无")
+            )
+        names = candidates[-2:]
+        picked_by = "tail-of-tree"
     # 同 sweep：不再做前后树差集（读一次树可能几十秒），成功后直接问最后特征。
     _clear_selection(doc)
     for index, name in enumerate(names):
@@ -5345,7 +5356,9 @@ def loft(doc, profiles: list[str] | None = None) -> dict[str, Any]:
     if feature is None:
         raise SwError(
             "LOFT_FAILED：SolidWorks 没能放样 %s。轮廓要闭合、在不同平面上，顺序要对。"
-            % " → ".join(names)
+            "（本次取轮廓方式=%s%s）"
+            % (" → ".join(names), picked_by,
+               "；树里全部草图：" + ", ".join(candidates) if candidates else "")
         )
     lname = str(_value(feature, "Name"))
     return {
@@ -5353,8 +5366,10 @@ def loft(doc, profiles: list[str] | None = None) -> dict[str, Any]:
         "name": lname,
         "type": "loft",
         "profiles": names,
+        "pickedBy": picked_by,
+        "candidates": candidates,
         "newFeatures": [lname],
-        "message": "放样 %d 个轮廓" % len(names),
+        "message": "放样 %d 个轮廓（%s）" % (len(names), picked_by),
     }
 
 
@@ -5826,6 +5841,12 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
             report["rolled_back"] = rollback(doc, names)
         try:
             report.update(geometry_snapshot(doc))
+            # R6（2026-12-21）：atomic 回滚后再读几何，体积是**回滚后**的，不是失败那一刻的。
+            # 不说清楚会被当成"失败步建出来一半的体积"去对账。
+            if report.get("rolled_back"):
+                report["geometryNote"] = ("几何量在回滚后回读：本次已建特征 %s 已删除，"
+                                          "volume 是回到调用前的值，不是失败步的中间状态"
+                                          % ", ".join(report["rolled_back"]))
         except Exception:  # noqa: BLE001
             pass
         report["duration_ms"] = int((time.perf_counter() - started) * 1000)
