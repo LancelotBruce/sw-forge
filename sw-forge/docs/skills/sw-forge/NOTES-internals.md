@@ -351,6 +351,19 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
 
 ## 坑
 
+- **放样取轮廓：别再靠"最后两张草图"**（2026-12-21 R6-2）。`loft` 现在支持
+  `planes:["front","基准面1"]` 按**基准面**选轮廓（`pickedBy="plane-match"`，回包
+  `planeMatches[{plane, sketch, normalDot, gapMm}]`），顺序由面给，中间插草图也不会错位。
+  判定用 `ProfileFeature.GetSpecificFeature2 → ISketch.ModelToSketchTransform.ArrayData`
+  （**不用进草图**）：法向点积 ≥ 0.9999 且草图原点沿法向偏移 ≤ 0.2 mm。
+  这份 ArrayData 的**方向约定没定死**（叫 ModelToSketch，但偏移面 z=30 的草图按字面算
+  原点是 (0,0,−30)），所以代码同时算"草图→模型"和"模型→草图"两种解释都试。
+- **放样雷区：多出来的草图建在"上视"面上就会失败**（2026-12-21 实测，反复复现）。
+  轮廓两张在前视 + 基准面1（Ø20→Ø8，体积 4900.585）本身没问题；只要**轮廓之外最后建的那张
+  草图落在上视面**，同一个 `InsertProtrusionBlend2` 就回 None——`profiles` 显式指定、压缩那张
+  草图、`EditRebuild3` 后重试都不救；同一张草图建在**前视或右视**上则完全正常；把上视草图
+  挪到轮廓**之前**建也正常。选择集点数确认是 2（不是多选）。现在 `loft` 会先核选择集点数、
+  回 None 再重建重试一次，仍失败才报 `LOFT_FAILED` 并在文案里点出这条雷区。
 - **全局串行**。桥用一把锁，不要并发提交——SW 单实例，"当前选中的面/边"是全局状态，并发会让圆角加到错的边上。
 - **`build` 的 `sketch` 步只认 front / top / right**（`on="face"` 会报 `COM_ERROR：选不中基准面 'face'`）。要在实体面上画，先单独调 `sketch_face`，再把草图名交给 `extrude` / `cut` 步——2026-12-13 实测，面上盲切朝材料内可用。
 - **批量自动跑脚本时先认领文档**。`NewDocument` 出来的文档不一定是 `ActiveDoc`（焦点可能还留在你正开着的那件上），这时按名字选基准面会落到别的文档上，症状是草图名对不上树（`SELECT_FAILED：选不中源草图 草图N`，单跑却必过）。跑之前显式激活并回读标题一致再开工。

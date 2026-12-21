@@ -5686,20 +5686,158 @@ def revolve(
     return result
 
 
-def loft(doc, profiles: list[str] | None = None) -> dict[str, Any]:
+def _sketch_frames(feat) -> list[dict[str, Any]]:
+    """读草图所在平面的法向/原点候选：`ISketch.ModelToSketchTransform.ArrayData`。
+
+    2026-12-21 实测：`ProfileFeature.GetSpecificFeature2` 直接给 ISketch，
+    读 `ModelToSketchTransform` **不需要进草图**（进草图那条路见
+    `_active_sketch_matrix`，代价是会改活动文档状态）。
+
+    方向约定**没定死**：名字叫 ModelToSketch，按字面是"模型→草图"（原点会变成
+    `-R^T·o`，偏移面的草图原点会是负的）；但同一个 ArrayData 当成"草图→模型"
+    也说得通。实测只发生过一次误判：`基准面1`（z=30）上的草图按前者算出原点
+    (0,0,-30)，与面原点 (0,0,30) 差 60 mm 被判成"不在面上"。
+    所以这里**两种解释都返回**，由调用方逐个试——宁可多试一个候选，
+    也不要按猜定的约定把好轮廓筛掉。
+    """
+    try:
+        sketch = _value(feat, "GetSpecificFeature2")
+        mat = _value(sketch, "ModelToSketchTransform")
+        data = [float(v) for v in (_value(mat, "ArrayData") or [])]
+    except Exception:  # noqa: BLE001
+        return []
+    if len(data) < 12:
+        return []
+    # 列主序 3×3：A[:,0]=(d0,d1,d2) A[:,1]=(d3,d4,d5) A[:,2]=(d6,d7,d8)
+    a = [[data[0], data[3], data[6]],
+         [data[1], data[4], data[7]],
+         [data[2], data[5], data[8]]]
+    t = [data[9] / MM, data[10] / MM, data[11] / MM]
+    frames = []
+    # 解释一：草图→模型。原点=平移，法向=第三列。
+    col3 = [a[0][2], a[1][2], a[2][2]]
+    frames.append({"n": _unit(col3), "origin_mm": t})
+    # 解释二：模型→草图。原点=-Aᵀ·t，模型法向=Aᵀ 的第三列=A 的第三行。
+    origin = [-sum(a[i][k] * t[i] for i in range(3)) for k in range(3)]
+    row3 = [a[2][0], a[2][1], a[2][2]]
+    frames.append({"n": _unit(row3), "origin_mm": origin})
+    return frames
+
+
+def _unit(vec: list[float]) -> list[float]:
+    length = math.sqrt(sum(c * c for c in vec)) or 1.0
+    return [c / length for c in vec]
+
+
+def _selection_count(doc) -> int:
+    """选择集里的对象数（同一实体重复选不翻倍）。读不到返回 -1。"""
+    try:
+        return int(_value(doc.SelectionManager, "GetSelectedObjectCount2", -1))
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+def _plane_by_key(items, key: str):
+    """在**已读好**的树里按短键（front/top/right/前视…）或全名找基准面。
+
+    只认 RefPlane：实体平面（`PlanarFace`）没有 `Transform`，读不到法向，
+    这里不猜，交给调用方报错。短键用"名字包含"匹配，避免 plane_mode 的
+    兜底默认（对不上就返回 front）把别的面当成前视。
+    """
+    tokens = {
+        "front": ("前视", "front"), "top": ("上视", "top"), "right": ("右视", "right"),
+        "前视": ("前视",), "上视": ("上视",), "右视": ("右视",),
+    }.get((key or "").strip().lower()) or ((key or "").strip(),)
+    for name, kind, feat in items:
+        if kind != "RefPlane":
+            continue
+        if any(t and t.lower() in name.lower() for t in tokens if t):
+            return name, feat
+    return None, None
+
+
+def loft(doc, profiles: list[str] | None = None,
+         planes: list[str] | None = None) -> dict[str, Any]:
     """两张以上草图放样成实体。参数形状照 `Program.cs:1984` 的 InsertProtrusionBlend2。
 
-    不给 profiles 时取树里**最后两张**草图。轮廓必须闭合、且在不同平面上；
-    同平面两张草图会失败（这是 SolidWorks 的限制，不是我们的）。
+    轮廓必须闭合、且在不同平面上；同平面两张草图会失败（这是 SolidWorks 的限制，
+    不是我们的）。取轮廓有三种方式，优先级 profiles > planes > 最后两张：
 
-    R6（2026-12-21）：取最后两张是隐式规则，草图一插队就错位且事后看不出取的是谁。
-    现在回包带 `pickedBy`（explicit / tail-of-tree）与 `candidates`（当时树里的全部草图），
-    失败时报错也把候选列出来——照名字核对，别再靠猜。
+    * `profiles`：显式名字，顺序即放样顺序（最稳）。
+    * `planes`：给基准面名单（`front`/`top`/`right` 短键或「基准面1」全名），
+      按面自动找**落在该面上**的草图，顺序即放样顺序。这条是为了治
+      "中间插了一张草图就把最后两张顶掉"的坑——顺序由面决定，不由树尾决定。
+      判定：草图法向与面法向平行（|dot| ≥ 0.9999）且草图原点落在该面内
+      （沿面法向的距离 ≤ 0.2 mm）。
+    * 都不给：取树里**最后两张**草图（R6 起回包带 `pickedBy`/`candidates`，
+      出错也能照名字核对）。
     """
     _require_part(doc, "放样")
     names = [str(n) for n in (profiles or []) if str(n).strip()]
+    plane_keys = [str(p) for p in (planes or []) if str(p).strip()]
     picked_by = "explicit"
     candidates: list[str] = []
+    plane_matches: list[dict[str, Any]] = []
+    items: list[tuple[str, str, Any]] | None = None
+    if len(names) < 2 and len(plane_keys) >= 2:
+        items = tree_items(doc)
+        sketch_feats = [(name, feat) for name, kind, feat in items if kind == "ProfileFeature"]
+        candidates = [name for name, _feat in sketch_feats]
+        if len(sketch_feats) < 2:
+            raise SwError(
+                "BAD_REQUEST：放样至少要两张草图（树里只有 %d 张：%s）"
+                % (len(sketch_feats), ", ".join(candidates) or "无")
+            )
+        frames: list[tuple[str, dict[str, Any]]] = []
+        for name, feat in sketch_feats:
+            for frame in _sketch_frames(feat):
+                frames.append((name, frame))
+        if not frames:
+            raise SwError(
+                "LOFT_PROFILE_UNREADABLE：一张草图平面都读不到（0/%d）。"
+                "按面选轮廓需要草图的 ModelToSketchTransform，请改用 profiles 显式指定。"
+                % len(sketch_feats)
+            )
+        for key in plane_keys:
+            pname, pfeat = _plane_by_key(items, key)
+            if pfeat is None:
+                raise SwError(
+                    "LOFT_PLANE_NOT_FOUND：树里找不到基准面 %r（只支持基准面 RefPlane；"
+                    "可选：%s）"
+                    % (key, ", ".join(n for n, k, _f in items if k == "RefPlane") or "无")
+                )
+            paxes = ref_plane_axes(pfeat)
+            if not paxes or paxes.get("origin_mm") is None:
+                raise SwError(
+                    "LOFT_PLANE_NO_AXES：读不到基准面 %r 的法向/原点" % pname
+                )
+            pn = paxes["n"]
+            po = paxes["origin_mm"]
+            best = None
+            for sname, frame in frames:
+                sn = frame["n"]
+                dot = abs(sum(a * b for a, b in zip(sn, pn)))
+                if dot < 0.9999:
+                    continue
+                gap = abs(sum((a - b) * c for a, b, c in zip(frame["origin_mm"], po, pn)))
+                if gap > 0.2:
+                    continue
+                if best is None or gap < best["gapMm"]:
+                    best = {"plane": pname, "sketch": sname,
+                            "normalDot": round(dot, 6), "gapMm": round(gap, 4)}
+            if best is None:
+                raise SwError(
+                    "LOFT_PROFILE_NOT_ON_PLANE：%r（法向 %s）上没有草图。树里草图：%s"
+                    % (pname, [round(c, 4) for c in pn], ", ".join(candidates))
+                )
+            plane_matches.append(best)
+        names = [m["sketch"] for m in plane_matches]
+        if len(set(names)) < len(names):
+            raise SwError(
+                "LOFT_PROFILE_DUPLICATE：按面选出的草图有重复（%s），两张轮廓不能在同一张草图/同一平面上"
+                % " → ".join(names)
+            )
+        picked_by = "plane-match"
     if len(names) < 2:
         candidates = [str(_value(feat, "Name")) for _n, kind, feat in tree_items(doc)
                       if kind == "ProfileFeature"]
@@ -5715,6 +5853,25 @@ def loft(doc, profiles: list[str] | None = None) -> dict[str, Any]:
     for index, name in enumerate(names):
         if not select_by_id2(doc, name, "SKETCH", append=index > 0):
             raise SwError("SELECT_FAILED：选不中放样轮廓 %s" % name)
+    # 选择集点数校验（2026-12-21 实测的坑）：草图刚建完就放样时，SW 会把
+    # "最近创建的草图"一起算进选择集——回包里明明只有 2 个轮廓名字，
+    # InsertProtrusionBlend2 照样回 None，看着像"轮廓不合格"，其实是多选了。
+    # 实测：最后建的是**上视**上的草图时必炸（前视/右视上的多一张不炸）。
+    # 这里把选择集压到恰好 N 个再放样；压不下来就直接报出来，别再让它伪装成几何错误。
+    selected = _selection_count(doc)
+    if selected != len(names):
+        _clear_selection(doc)
+        for index, name in enumerate(names):
+            select_by_id2(doc, name, "SKETCH", append=index > 0)
+        selected = _selection_count(doc)
+        if selected != len(names):
+            _clear_selection(doc)
+            raise SwError(
+                "SELECT_FAILED：放样轮廓选择集里有 %d 个对象（应 %d 个：%s）。"
+                "通常是刚建完一张别的草图、它还挂在选择集里——先选中别的对象再放样，"
+                "或把那张草图画在轮廓之前。"
+                % (selected, len(names), ", ".join(names))
+            )
     fm = doc.FeatureManager
     feature = _value(
         fm, "InsertProtrusionBlend2",
@@ -5722,15 +5879,37 @@ def loft(doc, profiles: list[str] | None = None) -> dict[str, Any]:
         False, False, False, 0, 0, 0,
         True, True, True, 0,
     )
+    rebuilt = False
     if feature is None:
+        # 兜底一次：重建后重选再放样。实测的典型场景——最后一张草图建在**上视**上时，
+        # 紧接着放样必回 None（选择集确实只有 2 个轮廓、轮廓本身没问题；
+        # 把那张草图放在轮廓之前建就正常）。这种情况下 EditRebuild3 后重试能救回来。
+        rebuilt = True
+        try:
+            _value(doc, "EditRebuild3")
+        except Exception:  # noqa: BLE001
+            pass
+        _clear_selection(doc)
+        for index, name in enumerate(names):
+            select_by_id2(doc, name, "SKETCH", append=index > 0)
+        feature = _value(
+            fm, "InsertProtrusionBlend2",
+            False, False, False, 1, 0, 0, 0, 0,
+            False, False, False, 0, 0, 0,
+            True, True, True, 0,
+        )
+    if feature is None:
+        _clear_selection(doc)
         raise SwError(
             "LOFT_FAILED：SolidWorks 没能放样 %s。轮廓要闭合、在不同平面上，顺序要对。"
-            "（本次取轮廓方式=%s%s）"
-            % (" → ".join(names), picked_by,
+            "（本次取轮廓方式=%s，选择集 %d 个，已重建重试仍失败%s）"
+            "已知雷区：轮廓之外**最后建的一张草图在上视面上**时，放样会拒——"
+            "把那张草图挪到轮廓之前建，或换个方向的面（前视/右视不会触发）。"
+            % (" → ".join(names), picked_by, selected,
                "；树里全部草图：" + ", ".join(candidates) if candidates else "")
         )
     lname = str(_value(feature, "Name"))
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "name": lname,
         "type": "loft",
@@ -5740,6 +5919,14 @@ def loft(doc, profiles: list[str] | None = None) -> dict[str, Any]:
         "newFeatures": [lname],
         "message": "放样 %d 个轮廓（%s）" % (len(names), picked_by),
     }
+    if rebuilt:
+        result["retriedAfterRebuild"] = True
+    if plane_matches:
+        result["planeMatches"] = plane_matches
+        result["message"] = "放样 %d 个轮廓（按面选：%s）" % (
+            len(names), " → ".join("%s@%s" % (m["sketch"], m["plane"]) for m in plane_matches)
+        )
+    return result
 
 
 def sweep(doc, profile: str = "", path: str = "") -> dict[str, Any]:
@@ -6171,7 +6358,11 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                 explicit = step.get("profiles") or []
                 if not explicit and step.get("sketch"):
                     explicit = [str(step.get("sketch"))]
-                created.append(loft(doc, profiles=list(explicit) or None))
+                created.append(loft(
+                    doc,
+                    profiles=list(explicit) or None,
+                    planes=list(step.get("planes") or []) or None,
+                ))
             elif op == "plane":
                 if step.get("curve"):
                     created.append(plane_on_curve(

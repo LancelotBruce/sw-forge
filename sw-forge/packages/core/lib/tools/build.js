@@ -216,6 +216,13 @@ const STEP = {
       items: { type: 'string' },
       description: 'loft 专用：参与放样的草图名，至少两个；省略时取最后两张草图。',
     },
+    planes: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'loft 专用：按基准面选轮廓（front/top/right 或「基准面1」这类全名），顺序即放样顺序。' +
+        '每面自动取落在这面上的草图，比"最后两张草图"更抗插队；与 profiles 同时给时 profiles 优先。',
+    },
     profile: { type: 'string', description: 'sweep 专用：轮廓草图名；省略时取最后一张草图。' },
     path: { type: 'string', description: 'sweep 专用：路径草图名；省略时取倒数第二张草图。' },
   },
