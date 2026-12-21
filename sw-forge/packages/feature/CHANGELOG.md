@@ -2,6 +2,14 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-21（`feat_edit` 接入旋转角度，F3）
+
+统一编辑入口新增旋转策略，`sw_feat_edit_feature` / `sw_feat op=edit` / 桥 `feat_edit` 对旋转特征可改 `angle`（别名 `angle_deg`），单位度，范围 (0, 360]，写 `D1@旋转名`。
+
+- **策略**：`_EDIT_STRATEGIES` 新增 `revolve`：`exact=(revolution, revolve, revolved, revolve_thin, revolve-cut)`、`contains=(revolv, revolution)`，`dim="D1"`、`unit="deg"`、`positive=True`、`max=360.0`；从 `_EDIT_UNSUPPORTED` 移除旋转项；feat_edit 入参校验增加 `max` 越界检查；JS/GUIDE/MCP 描述补 `angle`/`angle_deg`，契约计数不变。
+- **实机坑**：`GetTypeName2` 实测为 `Revolution`（不是 `Revolve`）；本机 SW2024 SP0.1 上 `D1@旋转1` 的 `IDimension.GetType()` 返回 `1`（`swOrdinateDimension`），不是 `swAngularDimension=3`，角度类型校验放行 `1/3/None`，错误文案保留 `GetType=` 便于诊断。
+- **实机验收（SW2024 SP0.1，临时件 `测试_旋转编辑验收_01`）**：前视中心线 + 10×20 离轴矩形旋转 270° → 体积 56548.668 mm³、bbox 50×40×50；`dry_run angle=180` 只预演不改；`angle_deg=180` → 体积 37699.112、bbox 50×40×25、rebuildErrors 0、`geometryChanged:true`；`angle=90` → 体积 18849.556、bbox 25×40×25；`param_list` 回读 `D1@旋转1` 对应 90°（1570.796）。`angle=0` / `angle=361` → `BAD_REQUEST`；传 `depth` → `BAD_REQUEST` 并列出可改字段 `angle/angle_deg`；测试件已关闭删除。
+
 ## [未发布] 2026-12-21（R6：`feat_fillet` / `feat_chamfer` 边数回执）
 
 圆角/倒角按**边**算，不按射线点算：两个 `edges` 点打在同一条边上只会倒一条边，旧回包 `edgesSelected` 记的是"射线命中条数"（含重复），看不出"以为倒了 4 条其实 3 条"。

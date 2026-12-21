@@ -623,8 +623,9 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
 ## 统一特征编辑 feat_edit（2026-12-21 实机验收）
 
 - **入口唯一**：新建仍是 `sw_feat_<type>`，编辑统一走 `sw_feat_edit_feature` / `sw_feat op=edit` / 桥 `feat_edit`；内部 `_EDIT_STRATEGIES` 按 `GetTypeName2` 分发，不按类型复制独立编辑工具。新增特征工具的完成标准：新建 + 编辑策略登记 + 实机验证 + 文档/契约同步。
-- **已接入标量字段**：圆角 `radius`、倒角 `width`、拉伸/切除 `depth`、抽壳 `thickness`（均 mm，D1；也接受 `*_mm` 别名）；`scope=current/all/配置名`、`dry_run`。
+- **已接入标量字段**：圆角 `radius`、倒角 `width`、拉伸/切除 `depth`、抽壳 `thickness`（均 mm，D1；也接受 `*_mm` 别名）；旋转 `angle` / `angle_deg`（度，D1，范围 (0,360]）；`scope=current/all/配置名`、`dry_run`。
 - **写入链**：`feat.Parameter("D1")`（退回 `doc.Parameter("D1@特征名")`）→ `IDimension.SetSystemValue3` → `EditRebuild3` → 回读 `SystemValue` 容差比对 + `GetWhatsWrongCount` + 体积/bbox 前后对比；失败恢复旧值并重建。回包带 `geometryChanged`（体积或 bbox 是否真变）；未变时带 `warning`（尺寸已改且回读一致，但可能该尺寸不是当前端条件/方向的控制尺寸），JS 输出也带告警，避免把“尺寸数值变了”误报成“几何变了”。
 - **坑**：`doc.Extension.GetWhatsWrongCount` 在本机 pywin32 下按属性暴露，直接加括号会被 except 吞成 None；必须 `sw_com._value(doc.Extension, "GetWhatsWrongCount")` 才能拿到重建错误数（0→1 可检出抽壳厚度 500 的坏值并回滚）。`Feature.GetErrorCode2(False)` 的 byref 参数只做 best-effort，失败不影响主校验链。
 - **切除深度方向**：单向切除（`build` cut `one_way:true`）D1=深度，5→8 体积 28407.301→28171.681；双向盲切（默认 `one_way:false`）草图在外侧面上时 D1 朝外、改了不影响实体，回包 `geometryChanged:false` + `warning`。要改有效深度优先用单向切除，或看重建后几何告警。
-- **未接入**：拔模/阵列/旋转/孔/螺旋线/扫描/圆顶/Flex/螺纹/镜像/分割线/投影曲线/曲面/钣金/草图在 `_EDIT_UNSUPPORTED` 登记原因，返回 `EDIT_NOT_SUPPORTED`；原始尺寸可走 `sw_param_set`。
+- **旋转角度（2026-12-21 实机）**：`GetTypeName2` 实测为 `Revolution`（不是 `Revolve`）；`D1@旋转1` 的 `SystemValue` 是弧度，270°→180°→90° 体积 56548.668→37699.112→18849.556、bbox 同步收缩。**坑**：该 D1 的 `IDimension.GetType()` 在本机 SW2024 SP0.1 返回 `1`（`swOrdinateDimension`），不是 `swAngularDimension=3`，角度校验放行 `1/3/None`。
+- **未接入**：拔模/阵列/孔/螺旋线/扫描/圆顶/Flex/螺纹/镜像/分割线/投影曲线/曲面/钣金/草图在 `_EDIT_UNSUPPORTED` 登记原因，返回 `EDIT_NOT_SUPPORTED`；原始尺寸可走 `sw_param_set`。

@@ -1440,7 +1440,7 @@ def feat_helix(args):
        在选中之前取，调用后先 `ClearSelection2` 再读一次树做差集。
     3. **曲线件不能被镜像特征镜像**（`InsertMirrorFeature2` 静默返回 None，
        还会把本特征重解成默认值）。要左右对称请走「草图内 转换实体引用 +
-       镜像实体」，见 `docs/紧箍咒-涡状线建模-操作记录-2026-12-12.md`。
+       镜像实体」，见 `docs/关于紧箍咒的经验总结报告.md`。
     """
     doc = _target_doc(_sw(args), args)
     height_type = int(args.get("height_type", 0))
@@ -1589,6 +1589,17 @@ _EDIT_STRATEGIES = (
              "unit": "mm", "positive": True, "label": "拉伸/切除深度"},
         ),
     },
+    {
+        "key": "revolve",
+        "label": "旋转",
+        # 本机 GetTypeName2 实测旋转1 为 Revolution；薄壁/切除旋转可能落到 Revolve/RevolveThin。
+        "exact": ("revolution", "revolve", "revolved", "revolve_thin", "revolve-cut"),
+        "contains": ("revolv", "revolution"),
+        "fields": (
+            {"name": "angle", "aliases": ("angle", "angle_deg"), "dim": "D1",
+             "unit": "deg", "positive": True, "max": 360.0, "label": "旋转角度"},
+        ),
+    },
 )
 
 # 已登记但暂未接入编辑策略的新建特征：给出明确原因，不冒充支持。
@@ -1597,8 +1608,6 @@ _EDIT_UNSUPPORTED = (
      "reason": "拔模角尺寸与方向/中性面耦合，D 尺寸映射尚未实机确认"},
     {"key": "pattern", "label": "阵列", "contains": ("pattern",),
      "reason": "阵列的份数/间距在特征数据对象里，尺寸映射尚未实机确认"},
-    {"key": "revolve", "label": "旋转", "contains": ("revolv", "revolution"),
-     "reason": "旋转角度是角度尺寸，角度单位的写入/回读尚未接入"},
     {"key": "hole", "label": "孔/异型孔", "contains": ("holewzd", "holewizard", "hole"),
      "reason": "孔的直径/深度/沉头参数在孔向导定义里，不是单一 D 尺寸"},
     {"key": "helix", "label": "螺旋线", "contains": ("helix", "spiral"),
@@ -1806,7 +1815,8 @@ def feat_edit(args):
 
     对外仍是一个工具/一个 op：
       - op：`feat_edit`（桥），MCP：`sw_feat op=edit`，JS：`sw_feat_edit_feature`
-      - 现有支持：圆角 radius、倒角 width、拉伸/切除 depth、抽壳 thickness（单位 mm）
+      - 现有支持：圆角 radius、倒角 width、拉伸/切除 depth、抽壳 thickness（单位 mm）、
+        旋转 angle / angle_deg（单位度，范围 (0, 360]）
       - 别名：radius_mm / width_mm / depth_mm / thickness_mm 等价
       - scope：current（默认，与旧行为一致）/ all / 具体配置名
       - dry_run：true 只读目标尺寸并预演，不写入
@@ -1880,6 +1890,10 @@ def feat_edit(args):
             raise sw_com.SwError("BAD_REQUEST：%s 必须是有限数字" % raw_key)
         if spec.get("positive") and val <= 0:
             raise sw_com.SwError("BAD_REQUEST：%s 必须大于 0" % raw_key)
+        if spec.get("max") is not None and val > float(spec["max"]):
+            raise sw_com.SwError(
+                "BAD_REQUEST：%s 不能大于 %g（当前 %g）" % (raw_key, spec["max"], val)
+            )
         prev = chosen.get(spec["name"])
         if prev is not None and abs(prev[1] - val) > _edit_tol(val):
             raise sw_com.SwError(
@@ -1911,10 +1925,13 @@ def feat_edit(args):
                 "EDIT_FAILED：特征 %s 的 %s 是角度尺寸，不能按毫米改 %s"
                 % (name, spec["dim"], canon)
             )
-        if spec["unit"] == "deg" and dtype is not None and dtype != SW_DIM_ANGULAR:
+        # 2026-12-21 实机（SW2024 SP0.1）：Revolution 的 D1@旋转1 用 IDimension.GetType()
+        # 返回 1（swOrdinateDimension），不是 swAngularDimension=3；本机角度尺寸实测返回 1，
+        # 放行 1，仅拦截明确读到线性/其它类型的情况。单位由旋转策略固定为 deg。
+        if spec["unit"] == "deg" and dtype not in (None, SW_DIM_ANGULAR, 1):
             raise sw_com.SwError(
-                "EDIT_FAILED：特征 %s 的 %s 不是角度尺寸，不能按度改 %s"
-                % (name, spec["dim"], canon)
+                "EDIT_FAILED：特征 %s 的 %s 不是角度尺寸（GetType=%r），不能按度改 %s"
+                % (name, spec["dim"], dtype, canon)
             )
         try:
             before_si = float(sw_com._value(dim, "SystemValue"))

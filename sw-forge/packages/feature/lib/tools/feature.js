@@ -413,9 +413,9 @@ export function makeFeatureTools({ call }) {
     name: 'sw_feat_edit_feature',
     description:
       '统一编辑已有特征（按特征类型分派编辑策略）：圆角 radius、倒角 width、' +
-      '拉伸/切除 depth、抽壳 thickness，单位 mm（也接受 radius_mm / width_mm / ' +
-      'depth_mm / thickness_mm 别名）。至少给一个字段；dry_run=true 只预演不写入；' +
-      '不支持的特征类型会明确报错并列出已接入类型。',
+      '拉伸/切除 depth、抽壳 thickness（单位 mm，也接受 radius_mm / width_mm / ' +
+      'depth_mm / thickness_mm 别名）、旋转 angle / angle_deg（单位度，范围 (0, 360]）。' +
+      '至少给一个字段；dry_run=true 只预演不写入；不支持的特征类型会明确报错并列出已接入类型。',
     parameters: {
       type: 'object',
       properties: {
@@ -428,6 +428,8 @@ export function makeFeatureTools({ call }) {
         depth_mm: { type: 'number', description: 'depth 的别名，毫米' },
         thickness: { type: 'number', description: '抽壳厚度，毫米（抽壳特征）' },
         thickness_mm: { type: 'number', description: 'thickness 的别名，毫米' },
+        angle: { type: 'number', description: '旋转角度，度（旋转特征，范围 (0, 360]）' },
+        angle_deg: { type: 'number', description: 'angle 的别名，度' },
         scope: { type: 'string', description: '写哪个配置：current（默认）/all/配置名' },
         dry_run: { type: 'boolean', description: 'true 只预演目标尺寸，不写入' },
         ...docProp,

@@ -91,7 +91,7 @@ SolidWorks 单实例，"当前选中了哪个面、哪条边"是全局状态。�
 - Simulation：`cosworks.dll` 是纯 C++ 接口，需 `ISldWorks::LoadAddIn` 传 DLL 路径，不能靠 AddIn 自动加载
 - 只读文档跳过 `Save2`，否则模态框会卡死 SolidWorks 主线程（现在前置 `is_read_only` 守卫，直接回 `READ_ONLY_DOC`）
 - 草图步骤偶发阻塞（未复现，不加重试）
-- `sw_feat_edit_feature` 统一编辑已有特征：圆角/倒角/拉伸切除/抽壳已接入（写后回读+重建校验，失败自动恢复旧值）；其余特征类型暂未接入，原始尺寸可用 `sw_param_set` 或重建
+- `sw_feat_edit_feature` 统一编辑已有特征：圆角/倒角/拉伸切除/抽壳/旋转已接入（旋转改 `angle`/`angle_deg`，度，(0,360]；写后回读+重建校验，失败自动恢复旧值）；其余特征类型暂未接入，原始尺寸可用 `sw_param_set` 或重建
 - 参数命名历史包袱：几何参数 snake_case、文档级参数 camelCase；两种写法都收（`readOnly` / `read_only`），新工具建议统一 snake_case
 
 ## 仓库
