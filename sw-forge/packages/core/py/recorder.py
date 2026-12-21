@@ -59,6 +59,73 @@ _MILESTONE = {"new", "open", "save", "close", "build", "inspect", "export", "vie
 # 单文件上限，超了就换新文件（一个 run 太长时至少不会写到几百 MB）
 _MAX_BYTES = 6 * 1024 * 1024
 
+
+def _log_keep_days() -> int:
+    try:
+        return max(1, int(os.environ.get("SW_FORGE_LOG_KEEP_DAYS", "30") or 30))
+    except (TypeError, ValueError):
+        return 30
+
+
+def _log_max_bytes() -> int:
+    try:
+        mb = float(os.environ.get("SW_FORGE_LOG_MAX_MB", "100") or 100)
+    except (TypeError, ValueError):
+        mb = 100.0
+    return max(1, int(mb * 1024 * 1024))
+
+
+def _prune_runs(folder: str, current_path: str = "") -> dict:
+    """Q8 日志清理：只清自己写的 run-*.jsonl，不动 bridge-events/stderr/mcp 日志。
+
+    策略：超过 SW_FORGE_LOG_KEEP_DAYS（默认 30 天）的删；剩下的总量超过
+    SW_FORGE_LOG_MAX_MB（默认 100 MB）时从最旧的开始删到上限内；当前 run 永不删。
+    任何异常吞掉，清理失败不影响录制。
+    """
+    out = {"removed": 0, "freedBytes": 0, "keptBytes": 0}
+    try:
+        cutoff = time.time() - _log_keep_days() * 86400
+        max_bytes = _log_max_bytes()
+        cur = os.path.abspath(current_path) if current_path else ""
+        files = []
+        for name in os.listdir(folder):
+            if not _RUN_FILE_RE.match(name):
+                continue
+            path = os.path.join(folder, name)
+            if cur and os.path.abspath(path) == cur:
+                continue
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            files.append((st.st_mtime, st.st_size, path))
+        files.sort(key=lambda item: item[0])
+        kept = []
+        for mtime, size, path in files:
+            if mtime < cutoff:
+                try:
+                    os.remove(path)
+                    out["removed"] += 1
+                    out["freedBytes"] += size
+                except OSError:
+                    kept.append((mtime, size, path))
+            else:
+                kept.append((mtime, size, path))
+        total = sum(size for _mtime, size, _path in kept)
+        while total > max_bytes and kept:
+            _mtime, size, path = kept.pop(0)
+            try:
+                os.remove(path)
+                out["removed"] += 1
+                out["freedBytes"] += size
+                total -= size
+            except OSError:
+                pass
+        out["keptBytes"] = total
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
 _OFF_VALUES = {"0", "off", "false", "no", "none"}
 
 
@@ -91,6 +158,7 @@ def _open_run():
     path = os.path.join(folder, "run-%s.jsonl" % run_id)
     RUN.update({"id": run_id, "base": run_id, "part": 0, "path": path, "seq": 0,
                 "dir": folder, "started": _now(), "session": False, "lastError": ""})
+    _prune_runs(folder, path)
     return True
 
 

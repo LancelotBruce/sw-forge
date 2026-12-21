@@ -3,6 +3,16 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-21（Q8：logs 目录清理策略落地）
+
+`$SW_FORGE_WORK\logs` 原样只增不删（仅 run 单文件 6 MB 换分片）。现明确四类日志的保留策略并落地 `run-*.jsonl` 自动清理：
+
+- **`run-*.jsonl`（recorder）**：每次开新 run 调 `_prune_runs`——mtime 超过 `SW_FORGE_LOG_KEEP_DAYS`（默认 30 天）的删除；剩余总量超过 `SW_FORGE_LOG_MAX_MB`（默认 100 MB）时从最旧开始删到上限内；当前 run 永不删；只匹配 `run-*.jsonl`，不动 `bridge-events-*` / `stderr` / `forge_mcp.log` / `owned-docs.json`。清理异常吞掉，不影响录制。
+- **`bridge-events-YYYYMMDD.jsonl`（swd）**：维持既有 30 天保留（`EVENT_KEEP_DAYS`）。
+- **`forge_mcp.log`（forge_mcp）**：维持既有 8 MB 轮转 `.1.log`。
+- **`sw-bridge-stderr.log`（swd）**：保留最近内容不自动删（排障主线，量小；`/log?n=` 只读内存尾巴）；超过 50 MB 可手工清空，本次不改守护进程本体（避免要求 `-Down/-Up`）。
+- 离线验收：临时目录放 40 天前 `run-*`、未到期两个 700 KB `run-*` 与 40 天前 `bridge-events-*`，设 `SW_FORGE_LOG_MAX_MB=1`、当前 run 受保护 → 删 2 个（旧 1 + 超量最旧 1），保留当前 run 与 `bridge-events-*`，`freedBytes=701000`，PASS。
+
 ## [未发布] 2026-12-21（R6：BUSY 回包语义 / loft 取轮廓可解释 / 回滚后几何口径）
 
 吊钩建模（`吊钩-v10.SLDPRT`，8 特征 1:1）收尾时按"工具侧优化清单"落的第二批，全部是**回包与失败语义**，不动几何：

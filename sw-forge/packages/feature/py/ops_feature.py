@@ -879,10 +879,9 @@ def feat_pattern(args):
     equal_spacing: 圆周 True=总角度平分，False=每份间隔
     flip / flip2: 布尔
     geometry_pattern: 布尔
-    axis: 圆周轴名（留空用 Z 轴）
-    axis: 线性方向轴 "x"/"y"/"z" 或三分量向量（2026-12-14 起不再写死 X）；圆周时是参考轴名
+    axis: 线性方向轴 "x"/"y"/"z" 或三分量向量（默认 x）；圆周时是参考轴名（留空自动建 Z 轴）
     attempts: 圆周阵列失败自动重试次数（默认 3，夹在 1..5）；每次都用干净选择集重来
-    direction_name: 线性方向辅助草图名（需先建）
+    direction_name: 已废弃（仅兼容保留，不再传给 SW；线性方向请用 axis）
     feature: 可选，种子特征名；给了就先按名字选中它（否则用当前选择集）
     """
     doc = _target_doc(_sw(args), args)
@@ -909,7 +908,9 @@ def feat_pattern(args):
         spacing1 = float(_need(args, "spacing_mm")) * MM
         flip1 = bool(args.get("flip", False))
         geometry_pattern = bool(args.get("geometry_pattern", False))
-        dname1 = args.get("direction_name") or ""
+        # Q4（2026-12-21）：direction_name 已废弃，仅兼容旧调用不报错；
+        # 线性方向只认 axis（x/y/z/向量），不再把该参数传给 FeatureLinearPattern4。
+        dname1 = ""
         if seed is None:
             raise sw_com.SwError("PATTERN_FAILED：线性阵列需要 feature 指定种子特征")
         # 本机 SW2024 实测（2026-12-08）：线性阵列必须同时选中
@@ -1614,6 +1615,8 @@ _EDIT_UNSUPPORTED = (
      "reason": "高度/螺距/圈数的 D 尺寸映射尚未实机确认"},
     {"key": "sweep", "label": "扫描", "contains": ("sweep",),
      "reason": "扫描切除/曲面参数不是单一标量尺寸"},
+    {"key": "loft", "label": "放样", "contains": ("loft",),
+     "reason": "截面/引导/起止约束不是单一标量尺寸，暂无标量编辑字段"},
     {"key": "dome", "label": "圆顶", "contains": ("dome",),
      "reason": "圆顶高度映射尚未实机确认"},
     {"key": "flex", "label": "弯曲", "contains": ("flex",),
@@ -1694,25 +1697,60 @@ def _edit_configs(doc):
     return [str(n) for n in names]
 
 
+def _edit_active_config(doc):
+    try:
+        active = sw_com._value(sw_com._value(doc, "GetActiveConfiguration"), "Name")
+        return str(active or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _edit_config_array(name):
+    try:
+        import pythoncom
+        from win32com.client import VARIANT
+        return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_BSTR, [name])
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("COM_ERROR：构造配置数组失败（%s）" % exc) from exc
+
+
+def _edit_read_si(dim, config_name, active_name=""):
+    """读指定配置的尺寸系统值：优先 IDimension.GetSystemValue2(配置名)。
+
+    只读 active 的 SystemValue 在多配置下会读错（2026-12-21 Q9 实测）：
+    活动配置是「默认」时写 scope=V，写完立刻读 SystemValue 仍是「默认」的旧值，
+    会把写成功误判成失败并回滚。GetSystemValue2 按配置名读，不切活动配置。
+    """
+    if config_name:
+        try:
+            val = sw_com._value(dim, "GetSystemValue2", config_name)
+            if val is not None:
+                return float(val)
+        except Exception:  # noqa: BLE001
+            pass
+        if active_name and config_name == active_name:
+            return float(sw_com._value(dim, "SystemValue"))
+        raise sw_com.SwError(
+            "EDIT_FAILED：读不到配置 %s 的尺寸值（GetSystemValue2 返回空）" % config_name
+        )
+    return float(sw_com._value(dim, "SystemValue"))
+
+
 def _edit_resolve_scope(doc, scope):
+    """返回 (which-configs 常量, 写入用配置数组, scope 标签, 目标配置名列表, 活动配置名)。"""
     raw = str(scope or "current").strip()
-    if raw in ("", "current"):
-        return SET_THIS_CONFIG, None, "current"
-    if raw == "all":
-        return SET_ALL_CONFIGS, None, "all"
     configs = _edit_configs(doc)
+    active = _edit_active_config(doc)
+    if raw in ("", "current"):
+        return SET_THIS_CONFIG, None, "current", ([active] if active else []), active
+    if raw == "all":
+        return SET_ALL_CONFIGS, None, "all", list(configs), active
     if raw not in configs:
         raise sw_com.SwError(
             "BAD_REQUEST：scope=%s 既不是 current/all，也不是已有配置（现有：%s）"
             % (raw, ", ".join(configs) or "无")
         )
-    try:
-        import pythoncom
-        from win32com.client import VARIANT
-        arr = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_BSTR, [raw])
-    except Exception as exc:  # noqa: BLE001
-        raise sw_com.SwError("COM_ERROR：构造配置数组失败（%s）" % exc) from exc
-    return SET_SPECIFIC_CONFIG, arr, raw
+    return SET_SPECIFIC_CONFIG, _edit_config_array(raw), raw, [raw], active
 
 
 def _edit_volume(doc):
@@ -1787,12 +1825,23 @@ def _edit_fmt(value, unit):
     return "%g" % value
 
 
-def _edit_rollback(doc, items, which, config_names):
-    """把已写入的尺寸恢复旧值并重建；回读确认恢复成功。"""
+def _edit_rollback(doc, items, which, config_names, active_name=""):
+    """把已写入的尺寸按配置恢复旧值并重建；回读确认恢复成功。"""
     ok_all = True
     for item in items:
+        before_by_cfg = item.get("before_by_cfg") or {}
         try:
-            item["dim"].SetSystemValue3(item["before_si"], which, config_names)
+            if before_by_cfg:
+                # 每个配置恢复自己的旧值：scope=all 时不同配置旧值可能不同，
+                # 不能用同一个 before_si 覆盖全部。
+                for cfg, before_si in before_by_cfg.items():
+                    if cfg:
+                        item["dim"].SetSystemValue3(
+                            before_si, SET_SPECIFIC_CONFIG, _edit_config_array(cfg))
+                    else:
+                        item["dim"].SetSystemValue3(before_si, which, config_names)
+            else:
+                item["dim"].SetSystemValue3(item["before_si"], which, config_names)
         except Exception:  # noqa: BLE001
             ok_all = False
     try:
@@ -1800,11 +1849,18 @@ def _edit_rollback(doc, items, which, config_names):
     except Exception:  # noqa: BLE001
         ok_all = False
     for item in items:
+        before_by_cfg = item.get("before_by_cfg") or {}
         try:
-            after_si = float(sw_com._value(item["dim"], "SystemValue"))
-            after_user = _edit_from_system(after_si, item["unit"])
-            if abs(after_user - item["before_user"]) > _edit_tol(item["before_user"]):
-                ok_all = False
+            if before_by_cfg:
+                for cfg, before_si in before_by_cfg.items():
+                    after_si = _edit_read_si(item["dim"], cfg, active_name)
+                    if abs(after_si - before_si) > _edit_tol(before_si):
+                        ok_all = False
+            else:
+                after_si = float(sw_com._value(item["dim"], "SystemValue"))
+                after_user = _edit_from_system(after_si, item["unit"])
+                if abs(after_user - item["before_user"]) > _edit_tol(item["before_user"]):
+                    ok_all = False
         except Exception:  # noqa: BLE001
             ok_all = False
     return ok_all
@@ -1909,7 +1965,9 @@ def feat_edit(args):
             "BAD_REQUEST：没有可改的参数（特征 %s，可改：%s）" % (name, allowed)
         )
 
-    which, config_names, scope_label = _edit_resolve_scope(doc, args.get("scope"))
+    which, config_names, scope_label, target_configs, active_name = _edit_resolve_scope(
+        doc, args.get("scope"))
+    edit_configs = list(target_configs) or [None]
     dry_run = bool(args.get("dry_run", args.get("dryRun", False)))
 
     plan = []
@@ -1933,22 +1991,33 @@ def feat_edit(args):
                 "EDIT_FAILED：特征 %s 的 %s 不是角度尺寸（GetType=%r），不能按度改 %s"
                 % (name, spec["dim"], dtype, canon)
             )
-        try:
-            before_si = float(sw_com._value(dim, "SystemValue"))
-        except Exception as exc:  # noqa: BLE001
-            raise sw_com.SwError(
-                "EDIT_FAILED：读特征 %s 的 %s 失败（%s）" % (name, spec["dim"], exc)
-            ) from exc
-        before_user = _edit_from_system(before_si, spec["unit"])
+        before_by_cfg = {}
+        before_by_cfg_user = {}
+        for cfg in edit_configs:
+            try:
+                bsi = _edit_read_si(dim, cfg, active_name)
+            except Exception as exc:  # noqa: BLE001
+                raise sw_com.SwError(
+                    "EDIT_FAILED：读特征 %s 的 %s 失败（配置 %s：%s）"
+                    % (name, spec["dim"], cfg or "active", exc)
+                ) from exc
+            before_by_cfg[cfg] = bsi
+            before_by_cfg_user[cfg] = _edit_from_system(bsi, spec["unit"])
+        primary_cfg = active_name if active_name in before_by_cfg else edit_configs[0]
+        before_si = before_by_cfg[primary_cfg]
+        before_user = before_by_cfg_user[primary_cfg]
         target_si = _edit_to_system(target_user, spec["unit"])
         plan.append({
             "doc": doc, "field": canon, "aliasUsed": source_key,
             "label": spec["label"], "dimName": spec["dim"], "dim": dim,
             "unit": spec["unit"], "before_si": before_si, "before_user": before_user,
             "target_si": target_si, "target_user": target_user,
+            "configs": edit_configs,
+            "before_by_cfg": before_by_cfg,
+            "before_by_cfg_user": before_by_cfg_user,
         })
 
-    def _result_item(item, after_user=None, ok=True, error=None):
+    def _result_item(item, after_user=None, ok=True, error=None, per_config=None):
         out = {
             "label": item["field"],
             "field": item["field"],
@@ -1960,11 +2029,21 @@ def feat_edit(args):
         }
         if after_user is not None:
             out["afterMm"] = after_user
+        if per_config is not None:
+            out["perConfig"] = per_config
         if error:
             out["error"] = error
         return out
 
     if dry_run:
+        plan_results = []
+        for it in plan:
+            per = [{
+                "config": cfg or "",
+                "beforeMm": it["before_by_cfg_user"][cfg],
+                "targetMm": it["target_user"],
+            } for cfg in it["configs"]]
+            plan_results.append(_result_item(it, per_config=per))
         return {
             "ok": True,
             "op": "edit",
@@ -1973,18 +2052,27 @@ def feat_edit(args):
             "featureType": kind or "?",
             "strategy": strategy["key"],
             "scope": scope_label,
+            "configsEdited": [c for c in target_configs if c],
             "changed": [],
-            "results": [_result_item(it) for it in plan],
-            "message": "预演：%s 可改 %s（未写入）" % (
+            "results": plan_results,
+            "message": "预演：%s 可改 %s（未写入；配置：%s）" % (
                 name,
                 ", ".join("%s: %s -> %s" % (
                     it["field"], _edit_fmt(it["before_user"], it["unit"]),
                     _edit_fmt(it["target_user"], it["unit"])) for it in plan),
+                ", ".join(c for c in target_configs if c) or "active",
             ),
         }
 
-    vol_before = _edit_volume(doc)
-    box_before = _part_box_mm(doc)
+    # 写的是非活动配置时，活动配置的体积/bbox 不会变；不能据此判“几何没变”。
+    touches_active = (
+        scope_label == "current"
+        or not target_configs
+        or not active_name
+        or active_name in target_configs
+    )
+    vol_before = _edit_volume(doc) if touches_active else None
+    box_before = _part_box_mm(doc) if touches_active else None
     errs_before = _edit_whats_wrong(doc)
     feat_err_before = _edit_feature_error(feat)
 
@@ -1993,7 +2081,18 @@ def feat_edit(args):
     try:
         for item in plan:
             written.append(item)  # 先记再写，写一半抛异常也要尝试恢复
-            item["dim"].SetSystemValue3(item["target_si"], which, config_names)
+            if scope_label == "all" and target_configs:
+                # 2026-12-21 Q9 实测：SetSystemValue3(值, SET_ALL_CONFIGS=2, None)
+                # 在本机 SW2024 SP0.1 写入后 GetSystemValue2(非活动配置) 读回 0；
+                # 逐配置按 SET_SPECIFIC_CONFIG 写，回读稳定。
+                for cfg in item["configs"]:
+                    if cfg:
+                        item["dim"].SetSystemValue3(
+                            item["target_si"], SET_SPECIFIC_CONFIG, _edit_config_array(cfg))
+                    else:
+                        item["dim"].SetSystemValue3(item["target_si"], which, config_names)
+            else:
+                item["dim"].SetSystemValue3(item["target_si"], which, config_names)
     except Exception as exc:  # noqa: BLE001
         write_error = exc
 
@@ -2011,23 +2110,49 @@ def feat_edit(args):
         errs_after = _edit_whats_wrong(doc)
         feat_err_after = _edit_feature_error(feat)
         for item in plan:
-            try:
-                after_si = float(sw_com._value(item["dim"], "SystemValue"))
-                after_user = _edit_from_system(after_si, item["unit"])
-            except Exception as exc:  # noqa: BLE001
-                after_user = None
-                check_failures.append("读回 %s 失败（%s）" % (item["dimName"], exc))
-                results.append(_result_item(item, ok=False, error="读回失败"))
-                continue
-            ok = abs(after_user - item["target_user"]) <= _edit_tol(item["target_user"])
-            results.append(_result_item(item, after_user=after_user, ok=ok,
-                                        error=None if ok else "写后回读对不上目标"))
-            if not ok:
-                check_failures.append(
-                    "%s 写入 %s，回读 %s"
-                    % (item["field"], _edit_fmt(item["target_user"], item["unit"]),
-                       _edit_fmt(after_user, item["unit"]))
-                )
+            per_cfg = []
+            read_error = None
+            item_ok = True
+            for cfg in item["configs"]:
+                try:
+                    after_si = _edit_read_si(item["dim"], cfg, active_name)
+                    after_user_cfg = _edit_from_system(after_si, item["unit"])
+                except Exception as exc:  # noqa: BLE001
+                    read_error = "读回配置 %s 失败（%s）" % (cfg or "active", exc)
+                    per_cfg.append({"config": cfg or "", "ok": False,
+                                    "error": str(exc)})
+                    item_ok = False
+                    check_failures.append("%s：%s" % (item["dimName"], read_error))
+                    continue
+                cfg_ok = abs(after_user_cfg - item["target_user"]) <= _edit_tol(
+                    item["target_user"])
+                per_cfg.append({
+                    "config": cfg or "",
+                    "afterMm": after_user_cfg,
+                    "ok": cfg_ok,
+                })
+                if not cfg_ok:
+                    item_ok = False
+                    check_failures.append(
+                        "%s[%s] 写入 %s，回读 %s"
+                        % (item["field"], cfg or "active",
+                           _edit_fmt(item["target_user"], item["unit"]),
+                           _edit_fmt(after_user_cfg, item["unit"]))
+                    )
+            primary_cfg = (
+                active_name if active_name in item["configs"] else item["configs"][0])
+            primary_after = None
+            for one in per_cfg:
+                if one.get("config") == (primary_cfg or "") and one.get("afterMm") is not None:
+                    primary_after = one["afterMm"]
+                    break
+            err = None
+            if read_error:
+                err = read_error
+            elif not item_ok:
+                err = "写后回读对不上目标"
+            results.append(_result_item(
+                item, after_user=primary_after, ok=item_ok, error=err, per_config=per_cfg))
         if errs_after is not None and errs_before is not None and errs_after > errs_before:
             check_failures.append("重建报错数增加（%s -> %s）" % (errs_before, errs_after))
         if (feat_err_before is not None and feat_err_after is not None
@@ -2038,14 +2163,21 @@ def feat_edit(args):
         for item in plan:
             results.append(_result_item(item, ok=False, error="写入或重建失败"))
 
-    vol_after = _edit_volume(doc) if write_error is None and rebuild_error is None else None
+    vol_after = (
+        _edit_volume(doc)
+        if touches_active and write_error is None and rebuild_error is None else None
+    )
     if (vol_before is not None and vol_before > 1e-6
             and vol_after is not None and vol_after <= 1e-6):
         check_failures.append("体积掉到 0（%s -> %s）" % (vol_before, vol_after))
-    box_after = _part_box_mm(doc) if write_error is None and rebuild_error is None else None
+    box_after = (
+        _part_box_mm(doc)
+        if touches_active and write_error is None and rebuild_error is None else None
+    )
 
     if write_error is not None or rebuild_error is not None or check_failures:
-        rolled_back = _edit_rollback(doc, written, which, config_names)
+        rolled_back = _edit_rollback(
+            doc, written, which, config_names, active_name=active_name)
         details = []
         if write_error is not None:
             details.append("写入异常：%s" % write_error)
@@ -2062,16 +2194,16 @@ def feat_edit(args):
         changed.append("%s=%s" % (r["field"], _edit_fmt(r["afterMm"], r["unit"])))
     delta = None
     volume_changed = None
-    if vol_before is not None and vol_after is not None:
+    if touches_active and vol_before is not None and vol_after is not None:
         delta = round(vol_after - vol_before, 3)
         volume_changed = abs(vol_after - vol_before) > 1e-6
     box_changed = None
-    if box_before and box_after:
+    if touches_active and box_before and box_after:
         ba, bb = box_before.get("size_mm") or [], box_after.get("size_mm") or []
         if len(ba) == 3 and len(bb) == 3:
             box_changed = any(abs(float(ba[i]) - float(bb[i])) > 1e-6 for i in range(3))
     geometry_changed = None
-    if volume_changed is not None or box_changed is not None:
+    if touches_active and (volume_changed is not None or box_changed is not None):
         geometry_changed = bool(volume_changed) or bool(box_changed)
     warning = None
     if geometry_changed is False:
@@ -2079,6 +2211,10 @@ def feat_edit(args):
                    "可能该尺寸不是当前端条件/方向的控制尺寸（例如双向切除 D1 朝外），"
                    "或特征当前不影响实体")
     msg = "特征 %s 已改：%s" % (name, ", ".join(changed))
+    if not touches_active:
+        msg += "（仅写入配置 %s；活动配置 %s 未变，未做体积对比）" % (
+            ", ".join(c for c in target_configs if c) or "?",
+            active_name or "?")
     if warning:
         msg += "；⚠ " + warning
 
@@ -2090,6 +2226,8 @@ def feat_edit(args):
         "featureType": kind or "?",
         "strategy": strategy["key"],
         "scope": scope_label,
+        "configsEdited": [c for c in target_configs if c],
+        "activeConfig": active_name or None,
         "changed": changed,
         "results": results,
         "rebuildErrors": errs_after,

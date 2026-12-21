@@ -2,6 +2,17 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-21（Q9 多配置 `feat_edit` 修复 + Q4 阵列参数收口 + F4 放样登记）
+
+`feat_edit` 的 `scope=配置名` / `scope=all` 首次真机验收暴露两个多配置写入缺陷，已修并复验；同批把 `feat_pattern` 的 `axis`/`direction_name` 说明收口，`_EDIT_UNSUPPORTED` 补登记 Loft。
+
+- **Q9 缺陷 1（指定配置写成功被误判失败）**：旧实现写完一律读活动配置的 `dim.SystemValue`。活动配置为「默认」时写 `scope=V`，回读拿的是「默认」的 15 mm，误报 `depth 写入 8mm，回读 15mm` 并回滚。现改为按目标配置逐个 `IDimension.GetSystemValue2(配置名)` 回读，不切活动配置；回包 `results[].perConfig` 列出每个配置的写后值，顶层带 `configsEdited`/`activeConfig`。
+- **Q9 缺陷 2（`scope=all` 写后非活动配置读回 0）**：本机 SW2024 SP0.1 上 `SetSystemValue3(值, SET_ALL_CONFIGS=2, None)` 后 `GetSystemValue2(非活动配置)` 返回 0；改为 `scope=all` 时逐配置按 `SET_SPECIFIC_CONFIG(3)` 写入，回读稳定。回滚也按配置各自恢复旧值（不同配置旧值不同时不互相覆盖）。
+- **非活动配置的几何口径**：只写非活动配置时，活动配置体积/bbox 本就不变，不再据此判 `geometryChanged:false` 或给 warning；回包 `geometryChanged:null`、体积字段 null，`message` 注明「仅写入配置 X；活动配置 Y 未变，未做体积对比」。
+- **Q4 `feat_pattern` 参数收口**：`axis` 线性为方向轴 `x/y/z`/向量、圆周为参考轴名（均生效）；`direction_name` 已废弃，仅兼容旧调用不报错，不再传给 `FeatureLinearPattern4`；JS schema/桥 docstring 同步。
+- **F4 放样登记**：`_EDIT_UNSUPPORTED` 补 `loft` 项，`feat_edit` 对放样返回 `EDIT_NOT_SUPPORTED` 并说明「截面/引导/起止约束不是单一标量尺寸」，不再落「未登记编辑策略」。
+- **实机验收（SW2024 SP0.1，临时件 `测试_测试_多配置编辑_01_01`：20×20×10 方块 + 配置 V）**：`scope=V depth=8`（活动=默认）→ `perConfig:[{V,afterMm:8,ok:true}]`，默认仍 15/体积 6000；切到 V 体积 3200；`scope=all depth=12` → perConfig V/默认 均 12、活动体积 6000→4800；切 V 体积 4800；`scope=不存在配置` / `depth=0` → `BAD_REQUEST` 不改值。**回滚实测**：修复中途 `scope=all` 触发 `depth[V] 写入 12mm，回读 0mm`，逐配置回滚后 V 仍 8 mm（3200）、默认仍 15 mm（6000），与写前逐配置值一致；测试件已关闭删除。
+
 ## [未发布] 2026-12-21（`feat_edit` 接入旋转角度，F3）
 
 统一编辑入口新增旋转策略，`sw_feat_edit_feature` / `sw_feat op=edit` / 桥 `feat_edit` 对旋转特征可改 `angle`（别名 `angle_deg`），单位度，范围 (0, 360]，写 `D1@旋转名`。
