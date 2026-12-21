@@ -1,0 +1,80 @@
+# sw-forge 参考：入口、桥、COM 行为与底层雷区
+
+> 何时读：连接 MCP/HTTP 桥、reload/重启桥、COM 批量刷新、win_frame、版本门禁，或怀疑 SW API 静默空转/假阳性时。
+> 主入口与硬约束见 ../SKILL.md；本文件保留迁出的完整参数与坑位，不删细节。
+
+## 入口与桥的完整说明
+## 入口
+
+### 首选：豆包自定义连接器（MCP）
+
+`forge_mcp.py` 默认把全部 **109 个 op** 包成 **3 个 `sw_*` 工具**（3 个发现网关入口，工具列表更短；旧 8 个入口仍可直接 `tools/call` 直呼，`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）。客户端托管 STDIO，不用端口、不用自启。
+配置：命令填本机 Python 绝对路径，参数填 `$SW_FORGE_HOME\packages\core\py\forge_mcp.py`，或直接填安装器生成的 `sw-forge-mcp.cmd`；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`。
+
+| 工具 | 干什么 |
+|---|---|
+| `sw_search_tools` | 工具发现：用中英文关键词搜索 8 个旧 MCP 工具 + 全部 op（含离线工具），回 `name`/`kind`/`description` 与调用提示；`limit` 1–30、`kind=all/tool/op` |
+| `sw_describe_tool` | 查看某个工具或 op 的用途与参数 schema / 调用示例（旧工具名、op 名、网关名都认）；未知名字回 `UNKNOWN_TOOL` + 候选建议 |
+| `sw_call_tool` | 统一调用：`name` 给旧 MCP 工具名或任意 op 名（如 `feat_fillet` / `file_index` / `delivery_audit`），`arguments` 传参数对象；旧工具名/op 名也可直接 `tools/call` 直呼 |
+
+旧 8 个直呼入口（默认不在 `tools/list`，但仍可直接 `tools/call`，或用 `SW_FORGE_MCP_DISCOVERY=full` 直出）：
+
+| 工具 | 干什么 |
+|---|---|
+| `sw_status` | 开工第一调：SW 在不在、pid、开着哪些文档、预算余量 |
+| `sw_doc` | `action=list/new/open/close/save/export/inspect`（new 只建空白零件） |
+| `sw_build` | 建模主入口：`steps[]` 只认 sketch/plane/extrude/cut/revolve/loft/sweep；extrude/cut 可带 `thin`；`atomic=true` 失败回滚；两步提交先 `plan:true` 预检拿 `plan_digest`，再原样带 `plan_digest` 提交 |
+| `sw_feat` | `op=fillet/chamfer/shell/mirror/pattern/helix/hole/hole_wizard/draft/edit/project_curve/pick/split_line/sweep_cut/axis/flex/suppress/unsuppress`；其余特征走 `sw_op` |
+| `sw_param` | `action=dimension/list/set/equation/config/check` |
+| `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features`）/ `section`（剖面是显示态不是特征） |
+| `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
+| `sw_op` | 兜底：任意 op 名 + 参数，109 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
+
+- 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」，别再开一个；仍报就清掉 `%TEMP%\sw_forge_mcp.lock` 里遗留的 `python forge_mcp.py` 再重启。
+- 连接器页按钮点了不刷新、红标「运行失败」是客户端怪癖：请求其实已发出，点「重新启动」即恢复。
+
+### 兜底：本地 HTTP 桥
+
+地址 `http://127.0.0.1:<端口>`（仅回环，默认 47901，实际端口见 `$SW_FORGE_HOME\tools\sw-forge-bridge\.bridge-port`）；能力代码 `$SW_FORGE_HOME\packages\core\py`；桥本体 `$SW_FORGE_HOME\tools\sw-forge-bridge\swd.py`；CLI `sw`（`%SW_FORGE_WORK%\bin\sw.cmd`，或 `& pwsh -NoProfile -File "$env:SW_FORGE_HOME\tools\sw-forge-bridge\sw.ps1" -Up`；`sw health` / `sw ops` / `sw reload`）。**别**用 `pwsh -File sw.ps1 <op>` 做连续调用（每进程多 1.5 s）。
+
+```powershell
+function SW {
+  param([string]$Op, [string]$ArgsJson = '{}')
+  $bytes = [Text.Encoding]::UTF8.GetBytes((@{ op = $Op; args = ($ArgsJson | ConvertFrom-Json) } | ConvertTo-Json -Depth 20 -Compress))
+  Invoke-RestMethod -Uri 'http://127.0.0.1:47901/op' -Method Post -Body $bytes -ContentType 'application/json; charset=utf-8'
+}
+SW 'census'
+SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
+```
+
+- 进度看 `GET /health` 的 `op` 块（`name/reqId/elapsedSec/progress_age_sec/signalCount/progress_stalled`），别轮询 `/op` 猜。`progress_stalled=true` 只是报告（默认 180 s 无输出，`SW_BRIDGE_NO_PROGRESS_SEC` 可调），不杀不超时。
+- **长 op 的 `/op` 回包是受理包** `{"ok":true,"pending":true,"jobId":"…","data":null}` → `GET /job?jobId=…&wait=N` 取 `data.result`。调用方先判 `pending` 再判 `ok`，否则会把"受理"当"完成"。
+- 超时默认 900 s；长任务（`study`、装配重建）请求体加 `"timeout":1800`。
+
+## 串行与连接
+1. **全局串行**：一把锁，别并发提交（SW 单实例，选中态全局，并发会让圆角加错边）。这个 SW 不只你在用：面板、宿主、别的会话都会发 `status`/`capture`，会改活动文档、也会让你排到 `BUSY`，不是桥故障。
+
+## 窗口、COM 批量与改代码后的重载
+   - **SW 窗口碍事就 `win_frame`**（只走 op）：`{action:"hide"}` 藏主框架（粘住，`dev_new` 后会再藏）、`{action:"show"}` 按原状态放回、`{action:"status"}` 查现状。`view`/`capture` 用 SaveBMP，不受隐藏影响。
+   - **COM 批量刷新（M4，自动）**：`run_op` 在 handler 内自动置 `ISldWorks.CommandInProgress=True` 合并刷新，写 op 同时暂停 `IModelView.EnableGraphicsUpdate` 并在退出恢复重绘；无需调用方加参数。外部已占用标志/已暂停视图时不抢。正常/异常退出自动恢复并回读；`SW_COM_RESTORE_FAILED` / `SW_COM_BATCH_FAILED` 不可重试。桥超时强杀子进程后标志可能遗留 True，下一个子进程 `connect()` 会按 `$SW_FORGE_WORK\logs\com-batch-active.json`（`SW_FORGE_COM_BATCH_FILE` 可改）自动恢复并回读，`status` 即可触发；排查开关 `SW_FORGE_COM_BATCH=0` / `SW_FORGE_COM_PAUSE_GRAPHICS=0`。文件生命周期/视口/运动/工程图 op 不进批量。
+8. **改代码后**：改 `packages\core\py\*.py` → `POST /reload`（或 `sw.ps1 -Reload`），下一次 op 自动重建子进程。**改桥本体 `tools\sw-forge-bridge\swd.py` 不归 reload 管**，必须 `sw.ps1 -Down` 再 `-Up`。`reload` 前看 `health.op.name`：有 job 在跑会回 409，不要 force、不要连发。reload 后先跑 `pwsh -NoProfile -File scripts\golden-regression.ps1`（六条链约 25 s），PASS 再继续。stderr 落 `$SW_FORGE_WORK\logs\sw-bridge-stderr.log`；桥层事件 `journal source=bridge`。新 op 往 `ops_*.py` 加 `@op` 函数，`/ops` 自动扫出；加完跑 `python scripts\contract.py --sync` 同步计数（`--check` 应回 OK）。
+
+**窗口（1，Win32，不碰 COM）**
+- `win_frame` — 隐藏/恢复 SW 主框架（`action`:status/hide/show，`show` 可带 `activate`）；状态文件 `%TEMP%\sw-forge-frame-state.json`
+
+## 底层 API 显式雷区索引
+- `GetLastFeatureAdded()` 扫掠失败可能给旧特征（核对 `created[0].name`）；`FeatBox`/`GetPartBox` 对螺旋/弯曲体虚胖（用 `GetTessTriangles`）。
+- `GetFirstPlaneParameters()` 一次即崩 SW，禁止调用；`GetAddInObject` 查 Toolbox 是假阴性。
+- `GetAngularVelocity`/`GetEulerAngles`/`GetCMPosition` 本机 SP0.1 常全 0，运动证据以 `Transform2` 为准；`SaveToAVI` 恒回 false。
+- `view` 视角名只是候选、`*Top` 可能颠倒、`*Isometric` 可能不自洽；拿 bbox 核对。
+- `feat_dome` 选面必须 mark=1；`feat_shell` 回 ok 恒真，查 `Shell`；`feat_flex` 枚举 0/1/2/3 与文档相反。
+
+### COM 批量标志与写时暂停刷新（M4）
+
+- 同步 op 自动用 `ISldWorks.CommandInProgress` 合并连续 COM 更新；写 op 期间暂停 `IModelView.EnableGraphicsUpdate`，结束/异常恢复并 `GraphicsRedraw2` 重绘。调用方无需传参，也没有新增工具/op。
+- 排除清单：离线/文件生命周期/视口截图/剖面/运动/工程图等（如 `new`、`open`、`close`、`save`、`export`、`view`、`capture`、`motion`、`drawing*`、`dwg_*`）不批量；`status`、`inspect`、`census`、`param_*`、`build`、`feat_*` 等走批量。
+- 超时遗留：桥硬杀子进程未走 `finally` 时，`$SW_FORGE_WORK\logs\com-batch-active.json` 保留；下一次子进程连接（任何 op，如 `status`）若写入 pid 已死，会把 `CommandInProgress` 复位为 False 并删 marker。若写入进程还活着则不碰。
+- 排障开关：`SW_FORGE_COM_BATCH=0` 关批量、`SW_FORGE_COM_PAUSE_GRAPHICS=0` 只关写时暂停图形、`SW_FORGE_COM_BATCH_FILE` 改 marker 路径；恢复失败 `SW_COM_RESTORE_FAILED` / 进入失败 `SW_COM_BATCH_FAILED`，不自动重试。
+- 实机 A/B（SW2024 SP0.1）：`param_set` 改 4 个尺寸中位 2.44→1.81 s（1.35×），`inspect{features:true}` 4.65→0.52 s（8.92×）；异常与 5 s 超时强杀后均自动恢复并回读 `CommandInProgress=False`。
+
+- **版本门禁（M6）**：`forge_server._sw()` 连上后读 `RevisionNumber` 主版本，默认只放行已验收 `32`（SW2024 SP0.1）；其他版本回 `SW_HOST_VERSION_UNVERIFIED`（`blocked:true`、`retryable:false`、带 `retry_hint`）。确认兼容可临时设 `SW_FORGE_ALLOW_UNVERIFIED_SW=1`，长期支持改 `capabilities.py` 白名单或 `SW_FORGE_VERIFIED_SW_MAJORS`。

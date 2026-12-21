@@ -1,0 +1,59 @@
+# sw-forge 参考：排障、核心 op 与结果判读
+
+> 何时读：回包失败/超时/文件锁/掉线、准备撤销重做或运动算例，或需要 status/new/open/build/inspect/view/capture 等核心 op 的完整参数时。
+> 主入口与硬约束见 ../SKILL.md；本文件保留迁出的完整参数与坑位，不删细节。
+
+## 核心 op 参数速查
+- `lookup_api` — 离线查证 SolidWorks API 签名/枚举常量（工具 `sw_forge_lookup_api`）：`interface`+`member` 精确查，`query` 英文/中文任务词搜候选（多候选不猜），不连 SW、不占实机窗口
+**查证（ops_lookup，1）**
+**撤销 / 重做（ops_history，2）**
+- `undo` — 撤销建模步骤（工具 `sw_forge_undo`，D5，写操作必带 `doc`）：`steps` 1–50 默认 1；调 `IModelDoc2.EditUndo2(steps)`，返回前后快照（特征数/实体数/体积/包围盒/末端特征）、`changed`、`delta`、`geom`。空栈或非建模操作 SW 静默返回：`changed=false` + `NO_CHANGE` warning
+- `redo` — 重做已撤销步骤（工具 `sw_forge_redo`，D5，写操作必带 `doc`）：`steps` 1–50；调 `IModelDoc2.EditRedo2(steps)`，返回快照与 `changed`/`delta`/`geom`；空栈时 `changed=false` + `NO_CHANGE` warning
+- `status` / `census` — 状态 / 只读清点（文档数、空壳、未保存、分布）
+- `new` — `type` `template` `name` `dir` `force`；`open` — `path` `lightweight` `readOnly`（默认可写）
+- `close` — `doc` `all` `untitled` `save` `force`；`save` — `doc` `path` `overwrite`；`export` — STL/STEP/PDF
+- `build` — 多步建模（`steps` `atomic`；M2 两步提交 `plan:true` 预检拿 `plan_digest` → 同 args 带 `plan_digest` 提交）；`inspect` — 质量属性/bbox/特征树/拓扑自检（`features` `diag`:auto/on/off，带 `timing`）
+- `view` — 四标准视角拼看板（`views` `path` `width` `quality` `annotate` `title` `cols`，带剖切）
+- `section` — 剖面（`on`/`face_point_mm` `offset_mm` `rot_x_deg` `rot_y_deg` `reverse` `cap` `graphics_only` `zonal` `clear` `remove` `second` `third`）
+- `capture` — 单视角截图（`view` `path`/`autoPath` `width` `out_width` `out_height` `hide_refs` `ref_kinds`；特写加 `zoom_features`；检查外观用 `bg`=dark/mid/light/#RRGGBB + `inspection:true`，拍完自动还原）
+**其它**
+- 装配/BOM/日志：`assembly` `interference` `bom` `study`；`motion`（运动算例：`action`=list/create/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi，必带 `doc`）；`journal`（`run` `since` `tail` `only` / `source` `kind`）`journal_mark`；`dfm_review` `dfm_profiles`
+  - `assembly action=mate`：对象 `{component,plane|face}`；`type` 含 `angle` 与限位 `limit_angle`（需 `min_angle_deg`/`max_angle_deg`，可选 `angle_deg`，`flip`=翻转尺寸）
+  - `assembly` 位姿 5 个 action（均只作用于装配体，必带 `doc`）：`move`（`component` + 绝对 `x/y/z` 或相对 `dx/dy/dz` mm，固定件先 `float`）/ `rotate`（`component` + `angle_deg`，`axis`=x/y/z/-x/-y/-z 默认 z，绕组件原点、装配坐标系右手法则）/ `explode`（自动创建并显示爆炸视图；已有默认复用，`new_view:true` 强制新建，`show:false`/`collapse:true` 收拢，`view` 指定视图，`auto` 默认 true）/ `replace`（`component` + `path` 新件路径，`config`/`replace_all`/`reattach_mates`，校验位姿保持）/ `remove`（`component` 或 `components[]` 删组件，`EditDelete` 失败退 `DeleteSelection2(0)`）
+- 开发闸 4：`dev_new` `dev_list` `dev_close` `dev_gate`
+
+## 文档守卫与计划预检
+2. **写操作一律显式带 `doc`**（代码强制）：`NewDocument` 出来的不一定是 `ActiveDoc`，别的会话一次 `status`/`capture` 就能把活动文档切走。`sketch_face`/`build`/`feat_*`/`hole_*`/`thread`/`surf_*`/`section`/`dimension`/`plane`/`axis`/`material`/`set_props`/`sheet_metal`/`assembly`/`param_*`/`combine`/`verify_delivery`/`save` 全给 `doc`（标题或路径），永不假设"活动文档是我那件"。
+   - 四道闸（`packages/core/py/doc_guard.py`，派发点统一执行）：不带 `doc` → `DOC_REQUIRED`；裸名匹配多个已打开文档 → `DOC_AMBIGUOUS`（要全路径，别猜）；目标是 `SW_FORGE_WORK` 之外的件且盘上指纹（size+mtime）与上次确认不同 → `USER_DOC_UNCONFIRMED`，确认为同一件再加 `own_user_doc:true` 重发；目标身份（COM 当前 SW 实例 PID / 活动 configuration / `update_stamp`）与上次绑定不一致 → `SW_INSTANCE_MISMATCH`（不自动改连前台或别的实例；确认写当前目标加 `rebind_doc:true` 重发，写成功后自动刷新绑定）。
+   - 排查期可 `SW_FORGE_DOC_GUARD=off`；确认账本 `$SW_FORGE_WORK\doc-acks.json`（`SW_FORGE_DOC_ACKS` 可改），身份绑定账本 `$SW_FORGE_WORK\doc-bindings.json`（`SW_FORGE_DOC_BINDINGS` 可改）；读不到身份字段回 `SW_DOCUMENT_STATE_UNAVAILABLE`。
+   - 计划两步提交（M2）：任意写 op 加 `plan:true` 先预检拿 `plan_digest`（文档守卫 + 开工卡预检 + 静态参数校验，不改模型/不保存），再同一 op、同一 args 去掉 `plan` 加 `plan_digest` 提交；参数、步骤顺序或目标文档（含 PID/configuration/update_stamp 身份）改动即 `PLAN_DIGEST_MISMATCH` 不执行。`plan` 与 `plan_digest` 不能同给，读 op 不能带；旧调用不带控制字段完全兼容。JS `sw_forge_build` / MCP `sw_build` 已带 `plan`/`plan_digest`，其余写 op 通过 `sw_op` / `/op` 通用可用。
+
+## 临时件与试验预算
+5. **临时零件只走 `dev_*`**，不许裸 `new`。`dev_new` 过「试验预算闸」：`purpose` 必填（≤160 字）；每窗默认 4 件（`SW_FORGE_TEST_BUDGET`），超了 `TEST_BUDGET`；`force:true` 必附 `why`，每窗 2 次（`TEST_FORCE_CAP`）；开着 ≥4 件 `TEST_OPEN_PILE`；tests 遗留 ≥12 件 `TEST_PILE`；窗口 30 分钟闲置自动重开；账本 `$SW_FORGE_WORK\tests\_ledger.json`。被拦时按提示 `dev_gate {reset:true,note:"这一窗验什么"}`。
+   - 相关 op：`dev_new` / `dev_list`（测试件、草稿、空壳、预算余量）/ `dev_close`（`doc,delete,stale,all`；`stale:true` 清掉没开着的 `测试_*.SLDPRT`）/ `dev_gate`（看 `allowNext`/`blockers`）。
+   - 调参扫值：先量后算 → 同一件改参数 → 增开新件才记账。
+   - Python 探针：`with sw_com.scratch_part(sw) as doc:`（进程级上限 `SW_FORGE_SCRATCH_LIMIT`=2，账本 `%TEMP%\sw-forge-scratch\open.json`；遗留由 `dev_list`/`sweep_scratch_docs` 清）。
+
+## 结果判读与错误恢复
+   - **按 op 定预算**：`status` 60 s、`build` 180 s、`inspect`/`feat_chamfer` 300 s、`save`/`assembly` 600 s（`GET /budgets?op=<op>`）。到点杀子进程，下次请求自动重启，文档与实体不丢。`TIMEOUT` 后先 `status` 看文档还在不在：`progress_age_sec` 小说明还在干活，件大就带 `args.budget_s` 重发；大说明真卡，`GET /log?n=50` 再决定 `/reload`。
+   - **`FILE_LOCKED` 不可重试**：目标被别的进程占着时立即回，别带 `overwrite:true` 反复试——换文件名或先关占用程序。`DOC_NOT_OPEN` 会附当前打开清单。
+   - **`view` 的 `views` 只有 9 个合法值**：`iso/front/back/left/right/top/bottom/trimetric/dimetric`（中英文别名都认）；`section`/`剖面`/`detail` 会 `BAD_REQUEST`（剖面用 op `section`，局部放大用 `drawing` 落位）。
+   - **掉线别慌**：`SW_NOT_RUNNING`/`CHILD_DEAD` 带 `retryable:true` 与 `retry_hint`——前者重开 SW，后者原样重发（自动重拉子进程），都不用重启桥、不用改参数。`jobs.active` 看当下有没有在跑。
+   - **写 op 回包带 `data.geom`**：`{features:[前,后],solids:[前,后],delta,ok,ms,probe_ms}`。`ok:false` = "op 说成功但特征树/实体数没按预期变"，同时带 `data.warning`。见 `geom.ok:false` 就别信 op 自己的 ok，去 `inspect`。开销 30–60 ms/op，`SW_FORGE_GEOM_ASSERT=off` 可关。
+   - 扫描/阵列成功但体积没变会带 `warning` 或抛 `SWEEP_CUT_EMPTY`/`PATTERN_FAILED`/`MIRROR_EMPTY`/`NO_EDGE`。`check` 类 op 已有的自检别关（如 `drawing_dimension` 的 `expect_mm`）。
+
+### 运动算例 `motion`
+- 只作用于装配体，必带 `doc`；`action`：`list`（巡检全部算例）/ `create`（`study`、`duration` 默认 4s）/ `rotary_motor`（`shaft_component`+`shaft_radius_mm` 或 `shaft_face`、`rotor_component`+`rotor_radius_mm` 或 `rotor_face` 默认最大圆柱、`rpm` 默认 60、`motor_name`）/ `linear_motor`（`moving_component`、`direction_component`、可选 `direction_face`/`load_face`、`velocity` 默认 10、`motor_name`）/ `calculate`（`play` 默认 false）/ `results`（可给 `component` + `times`，采样 Transform2 转角与位移）/ `validate`（`expected_study_type`、`min_duration_seconds`、`min_motors`、`require_results`、`require_motion`、`component`）/ `play` / `stop` / `export_avi`（`path`，本机 SP0.1 的 `SaveToAVI` 恒回 `saved:false`）。
+- 本机实测：旋转马达 `AEMRotationalMotor`、线性马达 `AEMLinearMotor` 均可建并 `Calculate`；线性 `velocity=10` 实测位移 10000 mm/s（内部按 m/s 计）。结果采样以组件 `Transform2` 为准；`GetAngularVelocity`/`GetEulerAngles`/`GetCMPosition` 在本机 SP0.1 常全 0，不能单独当运动证据。未指定 `study` 时要求唯一或活动算例，多算例时必须点名。
+
+### 撤销/重做 `undo` / `redo` 与文件重命名 `file_rename`
+- `undo`/`redo` 是写操作，必须显式带 `doc`；`steps` 1–50，默认 1。SW2024 的 `EditUndo2`/`EditRedo2` 按 SolidWorks 自己的事务步进（一次只撤一个特征，依赖草图可能连带撤掉），空栈或超栈深**不抛异常、返回 None**，所以回包用前后快照给 `changed`；`changed=false` 时附 `NO_CHANGE` warning，不要把空栈当成功回退。
+- 实机实测（40×30×10 凸台 + Ø10 深 4 切除）：撤销 1 步 → 特征 22→21、体积 11685.84→12000；再撤 1 步 → 19 特征、0 实体；空栈再撤 changed=false；重做对称恢复。不要用 `ClearUndoList` 清用户历史。
+- `file_rename` 是纯离线磁盘动作，不连 SW：`source` + `target`（同卷改路径/换目录）或 `source` + `newName`（同目录改名），默认拒绝覆盖已有目标（`overwrite:true` 才覆盖），`dryRun:true` 只预检。SolidWorks 正开着目标件时 Windows 会拒绝改名并回 `FILE_LOCKED`；先在 SW 中关闭该件，再改名，之后按新路径打开。改名后若曾 `file_index refresh`，索引需再 refresh。
+
+### 显示 / 截图 / 保存
+- 整件图分辨率不足以判毫米级细节，要看局部就传 `zoom_features`（一个或多个特征名）；回包看 `zoomMode/zoomFeatures/zoomMissing/box`，出图后视角自动回 ZoomToFit。未命中自动退回 `ViewZoomtofit2` 并报 `zoomMissing`。
+- `view` 出的是看板图（PNG/JPG）；视角名只是候选（`*Top` 可能上下颠倒、`*Isometric` 可能不自洽）→ 拿 bbox 主轴核对。出图前清选择集、关参考几何（改文档级显示会标脏，先拍完再 save）。
+- 另存到「被 SW 占用过」的文件名会静默 `SAVE_FAILED`（先 `close doc=副本 save:false force:true` 再存；仍不行才关件杀 SW 重开）。
+- `inspect`：`diag:auto`（默认，面数 >150 跳过并标 `skipped:true`，不是失败）；`diag:on` 强制跑（千面件极慢）；带缓存（同件二调 `cached:true`）；`features:false` 省 2.2 s；`timing` 三段定位慢在哪。千面件别逐步 `inspect`，用每刀 `removed_mm3` 求和验账。
+- stdout 只许 JSON（调试打 `file=sys.stderr`）。

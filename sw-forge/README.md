@@ -1,6 +1,6 @@
 # 联轴 / Coupling · sw-forge
 
-SolidWorks 2024 自动化技能套件 / 建模桥：八个工具包（Node JS 工具 + Python 桥 op），共 96 个注册工具、109 个桥 op，共用一条 Python 通道、一个 SolidWorks 实例，默认经 MCP 发现网关或本地 HTTP 桥调用。覆盖草图与特征建模、特征编辑、曲面、钣金、装配与运动算例、工程图 / BOM、参数配置及 DFM 自检，内置计划预检、文档身份绑定、版本门禁、几何回滚与交付审计。
+SolidWorks 2024 自动化技能套件 / 建模桥：模块化工具包（Node JS 工具 + Python 桥 op），共用一条 Python 通道、一个 SolidWorks 实例，默认经 MCP 发现网关或本地 HTTP 桥调用。覆盖草图与特征建模、特征编辑、曲面、钣金、装配与运动算例、工程图 / BOM、参数配置及 DFM 自检，内置计划预检、文档身份绑定、版本门禁、几何回滚与交付审计。
 
 | 包 | 域 | 前缀 | 工具 |
 | --- | --- | --- | --- |
@@ -60,15 +60,15 @@ pwsh -NoProfile -File scripts\diff-installed.ps1 -InstallRoot <宿主 node_modul
 
 ## 豆包侧技能（sw-forge）
 
-`docs\skills\sw-forge\SKILL.md` 是豆包用户技能的唯一源（讲连接器/MCP 怎么用、op 表、实机坑）。
-仓库只留这一份最新版，不存历史版本——要回旧版用 git。装进豆包：
+`docs\skills\sw-forge\` 是豆包用户技能的唯一源：主 `SKILL.md`（约 15 KB，只放入口/铁律/工作流/路由/op 索引/高频坑）+ `references\` 6 个主题文件（`sketch-datum` / `feature-edit` / `drawing` / `delivery-verify` / `troubleshooting` / `com-quirks`，按需读，完整参数与旧坑位 1:1 迁入）；`NOTES-internals.md` 只在仓库、不装进豆包。
+仓库只留这一份最新版，不存历史版本——要回旧版用 git。装进豆包（主文件与 references 一并同步并校验哈希）：
 
 ```powershell
 pwsh -NoProfile -File scripts\install-skill.ps1          # 装/更新（内容一致就不动）
 pwsh -NoProfile -File scripts\install-skill.ps1 -DryRun  # 只看差在哪
 ```
 
-落到 `%USERPROFILE%\Doubao\skills\sw-forge\SKILL.md`，豆包下次新开会话即生效。
+落到 `%USERPROFILE%\Doubao\skills\sw-forge\SKILL.md` 与 `references\*.md`，豆包下次新开会话即生效。
 
 ## 目录与配置
 
