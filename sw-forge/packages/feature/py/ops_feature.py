@@ -253,7 +253,22 @@ def _pick_edges_by_ray(doc, edges, origin_mm, direction_mm, radius_mm=0.5, appen
         return {"count": 1 if hit else 0, "edges": []}
 
 
+def _selected_edge_count(doc):
+    """当前选择集里的对象数（SW 自己的计数，重复选同一实体不会翻倍）。
+
+    R6（2026-12-21）：圆角/倒角按**边**算，不按射线点算——两个点打在同一条边上只会倒一条边。
+    以前回执里的 edgesSelected 是"射线命中条数"（含重复），看不出被合并。
+    `_edge_span_mm` 目前对这版 SW 回 None（mid/len 全空），所以拿不到边身份，
+    改用 SW 选择集自己的计数做去重口径。
+    """
+    try:
+        return int(doc.SelectionManager.GetSelectedObjectCount2(-1) or 0)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 # ------------------------------------------------------------ 辅助：特征树
+
 
 def _tree_items(doc):
     """返回特征树条目 [(name, kind, feature)]。"""
@@ -531,7 +546,17 @@ def feat_fillet(args):
     }
     if specs:
         out["edges"] = picked
-        out["message"] = "圆角 %s mm 一次应用到 %d 条边" % (radius_mm, len(picked))
+        # R6（2026-12-21）：圆角按**边**算，不按射线点算。两个点打在同一条边上只会倒一条边，
+        # 旧回包只有 edgesSelected（= 射线命中条数），看不出"以为倒了 4 条其实 3 条"。
+        sel = _selected_edge_count(doc)
+        out["edgePoints"] = len(specs)
+        out["edgesSelected"] = sel if sel is not None else len(picked)
+        out["edgesPicked"] = len(picked)
+        if sel is not None and sel < len(specs):
+            out["warning"] = ("%d 个射线点最终只选中 %d 条边：多个点落在同一条边上（圆角按边算），"
+                              "或有点没打到实体棱。核对 edges 里的 origin_mm/direction_mm，别当成功。"
+                              % (len(specs), sel))
+        out["message"] = "圆角 %s mm 一次应用到 %d 条边" % (radius_mm, out["edgesSelected"])
     return out
 
 
@@ -583,7 +608,16 @@ def feat_chamfer(args):
     }
     if specs:
         out["edges"] = picked
-        out["message"] = "倒角 %s mm × %s° 一次应用到 %d 条边" % (width_mm, angle_deg, len(picked))
+        sel = _selected_edge_count(doc)
+        out["edgePoints"] = len(specs)
+        out["edgesSelected"] = sel if sel is not None else len(picked)
+        out["edgesPicked"] = len(picked)
+        if sel is not None and sel < len(specs):
+            out["warning"] = ("%d 个射线点最终只选中 %d 条边：多个点落在同一条边上（倒角按边算），"
+                              "或有点没打到实体棱。核对 edges 里的 origin_mm/direction_mm，别当成功。"
+                              % (len(specs), sel))
+        out["message"] = "倒角 %s mm × %s° 一次应用到 %d 条边" % (width_mm, angle_deg,
+                                                              out["edgesSelected"])
     return out
 
 

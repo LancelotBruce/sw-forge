@@ -2,6 +2,14 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-21（R6：`feat_fillet` / `feat_chamfer` 边数回执）
+
+圆角/倒角按**边**算，不按射线点算：两个 `edges` 点打在同一条边上只会倒一条边，旧回包 `edgesSelected` 记的是"射线命中条数"（含重复），看不出"以为倒了 4 条其实 3 条"。
+
+- 新增 `_selected_edge_count(doc)`：直接读 SW 选择集 `SelectionManager.GetSelectedObjectCount2(-1)`（同一实体重复选中不会翻倍），作为去重口径。`_edge_span_mm` 对闭合边（圆）按设计返回 `None`，拿不到边身份，故不用中点做去重键。
+- `feat_fillet` / `feat_chamfer` 回包：`edgePoints`（传入射线点数）、`edgesSelected`（SW 实际选中边数，改成去重口径）、`edgesPicked`（射线命中条数），`edgesSelected < edgePoints` 时给 `warning` 让人核对 `origin_mm/direction_mm`；`message` 的边数也改成去重后的数。
+- 实机验收（Ø20×20 圆柱，两条**完全相同**的射线）：`edgePoints:2`、`edgesSelected:1`、`edgesPicked:2`、`warning` 命中"2 个射线点最终只选中 1 条边"，`message`「圆角 1.0 mm 一次应用到 1 条边」；六链金样本 S4（四条竖边 R3）仍 PASS、体积 121890.89 不变。
+
 ## [未发布] 2026-12-21（`feat_edit` 升级为统一特征编辑入口）
 
 把旧 `feat_edit`（只认圆角 radius / 倒角 width）升级为按特征类型分派的统一编辑入口：对外仍只有一个 `sw_feat_edit_feature` / `sw_feat op=edit` / 桥 `feat_edit`，不按类型复制独立编辑工具；新建入口保持 `sw_feat_<type>` 不变。以后新增特征工具的完成标准 = 新建 + 在 `_EDIT_STRATEGIES` 登记编辑策略 + 实机验证 + 文档/契约同步。
