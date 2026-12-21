@@ -13,7 +13,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 把全部 **99 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
+`forge_mcp.py` 把全部 **100 个 op** 包成 **8 个 `sw_*` 工具**；客户端托管 STDIO 进程，不用端口/自启。
 配置（换机/重建时）：命令填本机 Python（如 `python` 的绝对路径），参数填 `$SW_FORGE_HOME\packages\core\py\forge_mcp.py`，或直接填安装器生成的 `sw-forge-mcp.cmd`；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`。`scripts\install.ps1` 会写好配置和启动器。
 
 | 工具 | 干什么 |
@@ -25,7 +25,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
 | `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features` 特写）/ `section`（剖面是显示态不是特征） |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
-| `sw_op` | 兜底：任意 op 名 + 参数，99 个全覆盖（含 `win_frame`、`ref_trace`/`ref_overlay`、`feat_suppress`/`feat_unsuppress`、`dev_*` 等没注册 JS 工具的） |
+| `sw_op` | 兜底：任意 op 名 + 参数，100 个全覆盖（含 `win_frame`、`ref_trace`/`ref_overlay`、`feat_suppress`/`feat_unsuppress`、`dev_*` 等没注册 JS 工具的） |
 
 - 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」，别再开一个；仍报就清掉 `%TEMP%\sw_forge_mcp.lock` 里遗留的 `python forge_mcp.py` 再重启。
 - 连接器页按钮点了不刷新、红标「运行失败」是客户端怪癖：请求其实已发出；红标点「重新启动」即恢复。
@@ -51,7 +51,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 ## 铁律（硬性）
 
 1. **全局串行**：一把锁，别并发提交（SW 单实例，选中态全局；并发会让圆角加错边）。**这个 SW 不是只有你在用**：面板、宿主、别的会话都会自己发 `status`/`capture`，它们会改活动文档，也会让你排到 `BUSY`（实测 10 分钟窗口里 busy 拒绝 19 次、别人一次 `capture` 独占 36.9 s）。另有窗口/COM 客户端占着 SW 时重操作会明显变慢，先看 `health.op` 与占用，不是桥故障。
-2. **写操作一律显式带 `doc`（2026-12-20 起代码强制）**：`NewDocument` 出来的不一定是 `ActiveDoc`，而且**别的会话发一次 `status`/`capture` 就能把活动文档切走**——2026-12-20 因此把一刀凸台 + 一张草图建到了用户正在改的 `阐释者-v8` 上（删特征后按日志里上次的 1050367.1 对账，回读 1050367.125、实体 20 才确认复原）。`sketch_face`/`build`/`feat_*`/`hole_*`/`thread`/`surf_*`/`section`/`dimension`/`plane`/`axis`/`material`/`set_props`/`sheet_metal`/`assembly`/`param_set`/`param_equation`/`param_config`/`save` 全部给 `doc`（标题或路径），永远别假设"活动文档是我那件"。
+2. **写操作一律显式带 `doc`（2026-12-20 起代码强制）**：`NewDocument` 出来的不一定是 `ActiveDoc`，而且**别的会话发一次 `status`/`capture` 就能把活动文档切走**——2026-12-20 因此把一刀凸台 + 一张草图建到了用户正在改的 `阐释者-v8` 上（删特征后按日志里上次的 1050367.1 对账，回读 1050367.125、实体 20 才确认复原）。`sketch_face`/`build`/`feat_*`/`hole_*`/`thread`/`surf_*`/`section`/`dimension`/`plane`/`axis`/`material`/`set_props`/`sheet_metal`/`assembly`/`param_set`/`param_equation`/`param_config`/`combine`/`save` 全部给 `doc`（标题或路径），永远别假设"活动文档是我那件"。
    - 三道闸（`packages/core/py/doc_guard.py`，在派发点执行，一处在全部 op 生效）：
      - 不带 `doc` → `DOC_REQUIRED`，不再落到活动文档；
      - 裸名同时匹配多个已打开文档 → `DOC_AMBIGUOUS`，要全路径（别猜）；
@@ -85,7 +85,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 10. **基准面节制（硬性）**：在已有零件的实体面上建草图优先用 `sketch_face`（给 `face_point_mm`+`face_normal`，直接建面上草图、不新增基准面）；孔位/凹槽/凸台等能落在现有平面或端面上的，一律不要在基准面上重画。只有确实需要悬空/特定角度平面时才用 `plane`，并复用已有基准面；禁止为试探、读轴向、调试观察批量建面，工作件不得残留无用基准面。
 11. **特征语义规范（硬性）**：标准特征必须用对应工具生成——倒角用 `feat_chamfer`，圆角用 `feat_fillet`，阵列/镜像用 `feat_pattern`/`feat_mirror`；禁止用旋转切除、扫描切除、放样等冒充标准特征。简单通孔允许圆草图拉伸切除，标准孔/螺纹孔优先孔工具。非标准修形切除须单独命名并注明用途，不得占用“倒角/圆角”等标准特征名称。交付前核对特征树类型并附“特征工具声明”。
 
-## op 速查（99 个）
+## op 速查（100 个）
 
 **文档 / 视图 / 材料（ops_doc，23）**
 - `status` / `census` — 状态 / 只读清点（文档数、空壳、未保存、分布）
@@ -120,6 +120,9 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 **草图补缺（core，3）**
 - `sketch_convert` — 转换实体引用（`faces` 面点 / `edges` 边点、`loops`:outer|inner|all、起头 `sketch`|`plane`|`face_point_mm`(+`face_normal`)、`edit` 缺省还原编辑态）；`sketch_offset` — 等距实体（`sketch` `distance` `flip` `both` `chain` `cap` `make_construction` `add_dimensions` `segments` `edit`）；`sketch_mirror` — 草图实体镜像（`about` 镜像线、`entities` 图元、`edit` 留在编辑态）
+
+**布尔运算（core，1）**
+- `combine` — 实体布尔运算（D4，只有 op 走 `sw_op`，必带 `doc`，仅零件）：`operation`=add 合并 / subtract 差 / common 交（也认中文别名）；`main` 主实体（实体名或 1 起始序号，缺省取体积最大）、`tools` 工具体数组（缺省取其余全部实体）、`name` 可选改名。实机要点：`InsertCombineFeature` 首参吃 `swBodyOperationType_e`（Add=15903 / Subtract=15902 / Common=15901）；Add/Common 的 `MainBody` 须传空 DISPATCH、所有参与实体都放 `ToolVar`，Subtract 主实体走 `MainBody`、`ToolVar` 只放工具体。**坑**：Subtract 工具体与主实体完全不相交时 SW 仍建特征并把工具体吃掉但不减主实体 → op 按结果实体体积检测并回滚抛 `COMBINE_EMPTY`；Common 空交不建特征抛 `COMBINE_FAILED`（均无残留）。回包含前后实体数/体积、`bodiesAfter` 与 `geom` 断言。
 
 **特征（feature，22）**
 - `feat_pick` — 选面/边（`faces`[{point_mm,normal}] / `edges`[{origin_mm,direction_mm,radius_mm}]）

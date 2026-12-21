@@ -3,6 +3,20 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-21（D4：实体布尔运算 op `combine`）
+
+新增 core `packages/core/py/ops_combine.py`（`OPS={"combine": combine}`，只有 op、未注册 JS 工具，走 `sw_op`/HTTP `/op`，必带 `doc`，仅零件），并接入写守卫 `doc_guard` 与几何断言 `geom_assert`（`work_card` 的 `combine` 登记已写入工作区并行文件，随该队列提交）。契约同步：op 与只有 op 各 +1（工具数与 MCP 入口数不变，以 `contract.py --sync` 为准）。
+
+- **接口**：`operation`=add 合并 / subtract 差 / common 交（兼容 `merge/union/cut/intersect` 及中文别名）；`main` 主实体选择器（实体名或 1 起始序号，缺省取体积最大实体）；`tools` 工具体选择器数组（缺省取除主实体外全部实体）；可选 `name` 改组合特征名。回包 `feature`/`featureType`/`mainBody`/`toolBodies`/`bodyCountBefore`/`After`/`bodiesAfter`/`volumeBefore`/`After`/`Delta`/`featureCountBefore`/`After`/`created`/`geom`。错误码：`BAD_REQUEST`（缺/非法 operation、tools 为空或含主实体、主实体不存在/重名）、`NEED_MULTI_BODY`（不足 2 实体）、`NO_SOLID_BODY`、`WRONG_DOC_TYPE`、`COMBINE_EMPTY`、`COMBINE_FAILED`。
+- **实机 API 结论（SW2024 SP0.1）**：`IFeatureManager.InsertCombineFeature(OperationType, MainBody, ToolVar)` 首参是 **`swBodyOperationType_e`**（`SWBODYADD=15903` / `SWBODYCUT=15902` / `SWBODYINTERSECT=15901`），不是 `swCombineBodiesOperationType_e`（Add=0/Subtract=1/Common=2 仅用于 `ICombineBodiesFeatureData` 回读）。Add/Common 的 `MainBody` 传空 DISPATCH（`sw_com.empty_dispatch()`，Python `None` 会被早期绑定拒为类型不匹配），主实体+全部工具体放进 `ToolVar`；Subtract 的 `MainBody` 传主实体 IBody2，`ToolVar` 只放工具体；`ToolVar` 有效形态为 `VARIANT(VT_ARRAY|VT_DISPATCH, [body._oleobj_, ...])`。`IBody2.GetMassProperties(1.0)[3] × 1e9` 为实体体积 mm³。
+- **实机坑与回滚**：Subtract 工具体与主实体完全不相交时，SW 仍会建出 `CombineBodies` 并把工具体直接吃掉（总容积减少工具体积、实体数 -1，主实体本身体积不变），已按结果实体体积检测并 `EditDelete` 回滚特征、抛 `COMBINE_EMPTY`；Common 不相交时 `InsertCombineFeature` 返回 None、不建特征，抛 `COMBINE_FAILED` 且文档无改动（几何/特征数保持）。
+- **实机验收（SW2024 SP0.1，桥 `/op`，4 件临时多实体件）**：
+  - Add：3 个 40×40×20 方块 96000 mm³ → 不传 main/tools 默认合并为 1 实体 64000 mm³，bbox 60×20×60，`组合1`/`CombineBodies`，geom `features=+1/solids=-2`；单实体再调报 `NEED_MULTI_BODY`。
+  - Subtract/Common：3 实体 48000+32000+8000=88000 → subtract main `凸台-拉伸1` tools[`凸台-拉伸2`] 得 `组合1:24000`+`凸台-拉伸3:8000`（总 32000），再 common main `组合1` tools[`凸台-拉伸3`] 得 `组合2:8000`（总量 8000）；多工具体 subtract main `凸台-拉伸1` tools[`凸台-拉伸2`,`凸台-拉伸3`] + `name:"布尔_差"` → 实体 4→2、总 104000→24000，改名生效。参数错误分支 `BAD_REQUEST` / `BODY_NOT_FOUND`（含实体清单）均通过。
+  - 空结果：不相交 subtract 四件 32000+8000=40000 → `COMBINE_EMPTY` 且回滚成功（`inspect` 仍 2 实体 / 40000 mm³、`modelingFeatureCount` 还原）；不相交 common → `COMBINE_FAILED` 且文档保持 2 实体 / 40000 mm³ / `modelingFeatureCount=6`。
+- 重载后 `golden-regression.ps1 -ResetGate` 六步全 PASS，`contract.py --check` OK；测试件与开工卡已关闭删除。
+
+
 ## [未发布] 2026-12-21（D1：装配位姿 `assembly` 扩 `move` / `rotate` / `explode` / `replace` / `remove`）
 
 不新增工具/op，`sw_forge_assembly` 扩 5 个 action（`packages/core/py/ops_assembly.py` + `lib/tools/assembly.js`），契约只同步 `assembly` 描述。`move`/`rotate` 默认只动浮动件，固定件要求先 `float`；`explode` 默认 `AutoExplode` 新建并显示，已有视图默认复用；`replace` 校验位姿保持；`remove` 支持单个与批量。

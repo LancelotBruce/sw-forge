@@ -3,13 +3,13 @@
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
     "tools": 88,
-    "ops": 99,
+    "ops": 100,
     "mcpTools": 8,
-    "opOnly": 11,
+    "opOnly": 12,
     "byPackage": {
       "core": {
         "tools": 35,
-        "ops": 40
+        "ops": 41
       },
       "feature": {
         "tools": 22,
@@ -42,6 +42,7 @@
     }
   },
   "opOnly": [
+    "combine",
     "feat_delete",
     "feat_rename",
     "feat_suppress",
@@ -812,6 +813,12 @@
       "package": "core",
       "file": "packages/core/py/ops_doc.py",
       "doc": "先保存、再关闭。关掉文档把内存还回去——唯一会减文档数的 op。"
+    },
+    {
+      "name": "combine",
+      "package": "core",
+      "file": "packages/core/py/ops_combine.py",
+      "doc": "布尔运算（合并 / 差 / 交）。"
     },
     {
       "name": "cosmetic_thread",
