@@ -1,6 +1,6 @@
 # 联轴 / Coupling · sw-forge
 
-SolidWorks 建模桥，八个工具包（Node JS 工具 + Python 桥 op），共用一条 Python 通道、一个 SolidWorks 实例。
+SolidWorks 2024 自动化技能套件 / 建模桥：八个工具包（Node JS 工具 + Python 桥 op），共 96 个注册工具、108 个桥 op，共用一条 Python 通道、一个 SolidWorks 实例，默认经 MCP 发现网关或本地 HTTP 桥调用。覆盖草图与特征建模、特征编辑、曲面、钣金、装配与运动算例、工程图 / BOM、参数配置及 DFM 自检，内置计划预检、文档身份绑定、版本门禁、几何回滚与交付审计。
 
 | 包 | 域 | 前缀 | 工具 |
 | --- | --- | --- | --- |
