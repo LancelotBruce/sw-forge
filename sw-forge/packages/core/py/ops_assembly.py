@@ -2,7 +2,8 @@
 """
 装配 / 干涉 / BOM / 参数扫描 —— 核心包补的四个 op。
 
-  assembly      装配文档的组件账：list / insert / fix / float
+  assembly      装配文档的组件账与位姿：list / insert / fix / float / mate /
+                move / rotate / explode / replace / remove
   interference  干涉检查：重叠的组件对与重叠体积
   bom           物料明细：按"文件+配置"聚合数量
   study         参数扫描：一批尺寸变体跑一遍，读体积与包围盒，结束恢复原值
@@ -26,6 +27,7 @@ import os
 import time
 
 import pythoncom
+from win32com.client import VARIANT
 
 import sw_com
 from sw_forge_runtime import _target_doc, _need, _abs_path, log
@@ -124,13 +126,15 @@ def _comp_position(comp):
 
 
 def _select_one(doc, comp):
-    """只选这一个组件。Select4 的签名是 (Append, Callout, SelectData)。"""
+    """只选这一个组件。Select4(Append, SelectData, ShowPopup) 的 SelectData 必须传空 DISPATCH。"""
     try:
         doc.ClearSelection2(True)
     except Exception:  # noqa: BLE001
         pass
-    for call in (lambda: comp.Select4(False, None, False),
-                 lambda: comp.Select4(False, None)):
+    empty = sw_com.empty_dispatch()
+    for call in (lambda: comp.Select4(False, empty, False),
+                 lambda: comp.Select4(False, sw_com.empty_dispatch(), False),
+                 lambda: comp.Select4(False, None, False)):
         try:
             if call():
                 return True
@@ -155,10 +159,613 @@ def _snap(doc):
     return out
 
 
+def _raw_transform(comp):
+    """读组件 Transform2 的 16 个 double（前 9 个行主序 3×3 旋转，9~11 平移米）。"""
+    try:
+        data = sw_com._value(sw_com._value(comp, "Transform2"), "ArrayData")
+        vals = [float(v) for v in data]
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("COM_ERROR：读不到组件 Transform2（%s: %s）" % (type(exc).__name__, exc))
+    if len(vals) < 12:
+        raise sw_com.SwError("COM_ERROR：Transform2 只有 %d 个数，至少应有 12 个" % len(vals))
+    return vals
+
+
+def _max_diff(a, b, count=12):
+    return max(abs(float(a[i]) - float(b[i])) for i in range(min(count, len(a), len(b))))
+
+
+def _call0(obj, name):
+    member = getattr(obj, name)
+    if type(member).__name__ in ("method", "builtin_function_or_method"):
+        return member()
+    return member
+
+
+def _call_args(obj, name, *args):
+    member = getattr(obj, name)
+    if not callable(member):
+        raise sw_com.SwError("COM_ERROR：%s 的成员 %s 不是方法，不能传参" % (type(obj).__name__, name))
+    return member(*args)
+
+
+def _make_transform(sw, values):
+    """用 MathUtility.CreateTransform 构造 MathTransform，并回读确认。"""
+    utility = sw_com._value(sw, "GetMathUtility")
+    if utility is None:
+        raise sw_com.SwError("COM_ERROR：GetMathUtility 返回空，无法构造变换")
+    try:
+        utility._FlagAsMethod("CreateTransform")
+    except Exception:  # noqa: BLE001
+        pass
+    payload = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, tuple(float(v) for v in values))
+    errors = []
+    xform = None
+    for arg in (payload, tuple(float(v) for v in values)):
+        try:
+            xform = utility.CreateTransform(arg)
+            if xform is not None:
+                break
+        except Exception as exc:  # noqa: BLE001
+            errors.append("%s: %s" % (type(exc).__name__, exc))
+    if xform is None:
+        raise sw_com.SwError("COM_ERROR：CreateTransform 失败（%s）" % ("; ".join(errors) or "返回空"))
+    try:
+        actual = [float(v) for v in _call0(xform, "ArrayData")]
+        if len(actual) >= 12 and _max_diff(actual, values) > 1e-8:
+            raise sw_com.SwError("COM_ERROR：CreateTransform 回读与请求不一致")
+    except sw_com.SwError:
+        raise
+    except Exception:  # noqa: BLE001
+        pass
+    return xform
+
+
+def _apply_transform(doc, comp, values):
+    """把 16 个 double 的位姿写回组件。返回 (ok, method, detail)。"""
+    xform = _make_transform(sw_com.connect(), values)
+    attempts = (
+        ("SetTransformAndSolve3", lambda: comp.SetTransformAndSolve3(xform, False)),
+        ("SetTransformAndSolve2", lambda: comp.SetTransformAndSolve2(xform)),
+        ("Transform2=", lambda: setattr(comp, "Transform2", xform)),
+    )
+    detail = []
+    for label, fn in attempts:
+        try:
+            ret = fn()
+            try:
+                sw_com.rebuild(doc)
+            except Exception:  # noqa: BLE001
+                pass
+            now = _raw_transform(comp)
+            if _max_diff(now, values) <= 1e-6:
+                return True, label, ret
+            detail.append("%s 返回 %r，回读偏差 %.6g" % (label, ret, _max_diff(now, values)))
+        except Exception as exc:  # noqa: BLE001
+            detail.append("%s: %s: %s" % (label, type(exc).__name__, exc))
+    return False, None, "; ".join(detail)
+
+
+def _mat3_mul(a, b):
+    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+
+def _mat3_transpose(a):
+    return [[a[j][i] for j in range(3)] for i in range(3)]
+
+
+def _mat3_from_data(data):
+    return [[float(data[0 + 3 * i + j]) for j in range(3)] for i in range(3)]
+
+
+def _rot_axis_matrix(axis, angle_deg):
+    """右手法则绕单位轴旋转（行主序 3×3，列向量左乘）。"""
+    x, y, z = axis
+    rad = math.radians(float(angle_deg))
+    c, s = math.cos(rad), math.sin(rad)
+    t = 1.0 - c
+    return [
+        [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+        [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+        [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
+    ]
+
+
+def _parse_axis(value):
+    if isinstance(value, str):
+        key = value.strip().lower()
+        mapping = {
+            "x": (1.0, 0.0, 0.0), "+x": (1.0, 0.0, 0.0),
+            "y": (0.0, 1.0, 0.0), "+y": (0.0, 1.0, 0.0),
+            "z": (0.0, 0.0, 1.0), "+z": (0.0, 0.0, 1.0),
+            "-x": (-1.0, 0.0, 0.0), "-y": (0.0, -1.0, 0.0), "-z": (0.0, 0.0, -1.0),
+        }
+        if key in mapping:
+            return mapping[key]
+        raise sw_com.SwError("BAD_REQUEST：axis=%s 不认识（可选 x / y / z 或 [x,y,z]）" % value)
+    if isinstance(value, (list, tuple)) and len(value) == 3:
+        vec = [float(v) for v in value]
+        norm = math.sqrt(sum(v * v for v in vec))
+        if norm <= 1e-12:
+            raise sw_com.SwError("BAD_REQUEST：axis 不能是零向量")
+        return tuple(v / norm for v in vec)
+    if value is None:
+        return (0.0, 0.0, 1.0)
+    raise sw_com.SwError("BAD_REQUEST：axis 应是 x / y / z 或 [x,y,z]")
+
+
+def _signed_rotation_angle(old_data, new_data, axis):
+    """回读相对 old 绕 axis 的带符号旋转角，归一化到 [0, 360)。"""
+    r_old = _mat3_from_data(old_data)
+    r_new = _mat3_from_data(new_data)
+    delta = _mat3_mul(r_new, _mat3_transpose(r_old))
+    tr = delta[0][0] + delta[1][1] + delta[2][2]
+    cos_v = max(-1.0, min(1.0, (tr - 1.0) / 2.0))
+    skew = [delta[2][1] - delta[1][2], delta[0][2] - delta[2][0], delta[1][0] - delta[0][1]]
+    sin_v = sum(skew[i] * axis[i] for i in range(3)) / 2.0
+    deg = math.degrees(math.atan2(sin_v, cos_v))
+    return round(deg % 360.0, 4)
+
+
+def _rotation_delta_deg(a, b):
+    """两个旋转矩阵之间的无符号夹角（度，0~180）。"""
+    ra = _mat3_from_data(a)
+    rb = _mat3_from_data(b)
+    delta = _mat3_mul(rb, _mat3_transpose(ra))
+    tr = delta[0][0] + delta[1][1] + delta[2][2]
+    return round(math.degrees(math.acos(max(-1.0, min(1.0, (tr - 1.0) / 2.0)))), 4)
+
+
+def _one_component(doc, args, key="component", top_only=True):
+    wanted = args.get(key)
+    if wanted is None or (isinstance(wanted, str) and not wanted.strip()):
+        raise sw_com.SwError("BAD_REQUEST：缺少 %s（组件名，Name2 全名或零件名前缀）" % key)
+    if not isinstance(wanted, str):
+        raise sw_com.SwError("BAD_REQUEST：%s 只接受一个组件名字符串" % key)
+    comps = _components(doc, top_only=top_only)
+    hits, missing = _match_component(comps, [wanted])
+    if missing or not hits:
+        raise sw_com.SwError(
+            "BAD_REQUEST：找不到组件 %s（当前：%s）"
+            % (wanted, ", ".join(_comp_name(c) for c in comps) or "无")
+        )
+    return hits[0], comps
+
+
+def _comp_is_fixed(comp):
+    try:
+        return bool(sw_com._value(comp, "IsFixed"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _ensure_movable(comp, action_label):
+    fixed = _comp_is_fixed(comp)
+    if fixed:
+        raise sw_com.SwError(
+            "BAD_REQUEST：组件 %s 是固定件，%s 不会偷偷改约束；先 assembly action=float components=[\"%s\"]"
+            % (_comp_name(comp), action_label, _comp_name(comp))
+        )
+
+
+def _exploded_views(doc):
+    for name in ("GetExplodedViewNames", "GetExplodedViewNames2"):
+        try:
+            raw = _call0(doc, name)
+        except Exception:  # noqa: BLE001
+            continue
+        if raw is not None:
+            if isinstance(raw, (list, tuple)):
+                return [str(x) for x in raw if x is not None]
+            try:
+                return [str(x) for x in raw if x is not None]
+            except Exception:  # noqa: BLE001
+                pass
+    return []
+
+
+def _exploded_count(doc):
+    try:
+        return int(_call0(doc, "GetExplodedViewCount"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _is_exploded(doc):
+    try:
+        return bool(_call0(doc, "IsExploded"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _positions(doc):
+    return [{"name": _comp_name(c), "atMm": _comp_position(c)} for c in _components(doc, top_only=True)]
+
+
 # ------------------------------------------------------------ assembly
 
+def _move(doc, args):
+    comp, _ = _one_component(doc, args, top_only=bool(args.get("top", True)))
+    _ensure_movable(comp, "move")
+    old = _raw_transform(comp)
+    old_mm = [v * MM for v in old[9:12]]
+    abs_keys = ("x", "y", "z")
+    delta_keys = ("dx", "dy", "dz")
+    has_abs = any(args.get(k) is not None for k in abs_keys)
+    has_delta = any(args.get(k) is not None for k in delta_keys)
+    if not has_abs and not has_delta:
+        raise sw_com.SwError("BAD_REQUEST：move 至少给 x/y/z（绝对目标 mm）或 dx/dy/dz（相对位移 mm）")
+    values = list(old)
+    if has_abs:
+        for idx, key in enumerate(abs_keys):
+            if args.get(key) is not None:
+                values[9 + idx] = float(args.get(key)) / MM
+        mode = "absolute"
+    else:
+        for idx, key in enumerate(delta_keys):
+            if args.get(key) is not None:
+                values[9 + idx] = old[9 + idx] + float(args.get(key)) / MM
+        mode = "relative"
+    wanted_mm = [v * MM for v in values[9:12]]
+    ok, method, detail = _apply_transform(doc, comp, values)
+    now = _raw_transform(comp)
+    actual_mm = [v * MM for v in now[9:12]]
+    residual = [actual_mm[i] - wanted_mm[i] for i in range(3)]
+    if not ok or max(abs(v) for v in residual) > 0.05:
+        raise sw_com.SwError(
+            "COM_ERROR：移动 %s 失败或回读不符（目标 %s mm，实际 %s mm，%s）"
+            % (_comp_name(comp), [round(v, 2) for v in wanted_mm],
+               [round(v, 2) for v in actual_mm], detail or "位移未生效")
+        )
+    return {
+        "action": "move",
+        "component": _comp_info(comp),
+        "mode": mode,
+        "previousMm": [round(v, 2) for v in old_mm],
+        "requestedMm": [round(v, 2) for v in wanted_mm],
+        "atMm": [round(v, 2) for v in actual_mm],
+        "residualMm": [round(v, 4) for v in residual],
+        "appliedBy": method,
+        "snapshot": _snap(doc),
+    }
+
+
+def _rotate(doc, args):
+    comp, _ = _one_component(doc, args, top_only=bool(args.get("top", True)))
+    _ensure_movable(comp, "rotate")
+    if args.get("angle_deg") is None:
+        raise sw_com.SwError("BAD_REQUEST：rotate 需要 angle_deg（角度，右手法则，逆时针为正）")
+    angle = float(args.get("angle_deg"))
+    if not math.isfinite(angle):
+        raise sw_com.SwError("BAD_REQUEST：angle_deg 不是有限数值")
+    axis = _parse_axis(args.get("axis"))
+    old = _raw_transform(comp)
+    r_old = _mat3_from_data(old)
+    r_delta = _rot_axis_matrix(axis, angle)
+    r_new = _mat3_mul(r_delta, r_old)
+    values = list(old)
+    for i in range(3):
+        for j in range(3):
+            values[3 * i + j] = r_new[i][j]
+    ok, method, detail = _apply_transform(doc, comp, values)
+    now = _raw_transform(comp)
+    actual_deg = _signed_rotation_angle(old, now, axis)
+    expected = round(angle % 360.0, 4)
+    err = abs(((actual_deg - expected + 180.0) % 360.0) - 180.0)
+    pos_before = [round(v * MM, 2) for v in old[9:12]]
+    pos_after = [round(v * MM, 2) for v in now[9:12]]
+    if not ok or err > 0.2 or _max_diff(now[9:12], old[9:12], 3) > 0.05 / MM:
+        raise sw_com.SwError(
+            "COM_ERROR：旋转 %s 失败或回读不符（请求 %.2f°，回读 %.2f°，位置 %s→%s mm，%s）"
+            % (_comp_name(comp), angle, actual_deg, pos_before, pos_after, detail or "变换未生效")
+        )
+    return {
+        "action": "rotate",
+        "component": _comp_info(comp),
+        "axis": [round(v, 6) for v in axis],
+        "requestedDeg": round(angle, 4),
+        "actualDeg": actual_deg,
+        "residualDeg": round(err, 4),
+        "atMm": pos_after,
+        "appliedBy": method,
+        "snapshot": _snap(doc),
+    }
+
+
+def _explode(doc, args):
+    view_wanted = str(args.get("view") or "").strip()
+    want_show = bool(args.get("show", True))
+    if args.get("collapse") is not None:
+        want_show = not bool(args.get("collapse"))
+    prefer_new = bool(args.get("new_view", False))
+    prefer_auto = bool(args.get("auto", True))
+    positions_before = _positions(doc)
+    views_before = _exploded_views(doc)
+    count_before = _exploded_count(doc)
+    if view_wanted and view_wanted not in views_before:
+        raise sw_com.SwError(
+            "BAD_REQUEST：找不到爆炸视图 %s（当前：%s）"
+            % (view_wanted, ", ".join(views_before) or "无")
+        )
+    target = view_wanted
+    created = False
+    reused = False
+    method = ""
+    errors = []
+    if not target and not views_before:
+        need_create = True
+    elif not target and prefer_new:
+        need_create = True
+    elif not target and views_before:
+        need_create = False
+        target = views_before[-1]
+        reused = True
+    else:
+        need_create = False
+    if need_create:
+        methods = [("AutoExplode", "AutoExplode"), ("CreateExplodedView", "CreateExplodedView")]
+        if not prefer_auto:
+            methods.reverse()
+        for label, name in methods:
+            try:
+                ret = _call0(doc, name)
+                names_now = _exploded_views(doc)
+                count_now = _exploded_count(doc)
+                grew = names_now or (count_before is not None and count_now is not None and count_now > count_before)
+                if grew:
+                    created = True
+                    method = name
+                    if not target and names_now:
+                        target = names_now[-1]
+                    break
+                errors.append("%s→%r" % (name, ret))
+            except Exception as exc:  # noqa: BLE001
+                errors.append("%s: %s: %s" % (name, type(exc).__name__, exc))
+        if not created:
+            raise sw_com.SwError("COM_ERROR：创建爆炸视图失败（%s）" % ("; ".join(errors) or "无可用方法"))
+    views_after = _exploded_views(doc)
+    count_after = _exploded_count(doc)
+    if not target and views_after:
+        target = views_after[-1]
+    shown = False
+    show_error = None
+    if target or created:
+        try:
+            _call_args(doc, "ShowExploded2", bool(want_show), target or "")
+            shown = bool(want_show)
+        except Exception as exc:  # noqa: BLE001
+            show_error = "ShowExploded2: %s: %s" % (type(exc).__name__, exc)
+            try:
+                _call_args(doc, "ShowExploded", bool(want_show))
+                shown = bool(want_show)
+            except Exception as exc2:  # noqa: BLE001
+                show_error += "; ShowExploded: %s: %s" % (type(exc2).__name__, exc2)
+    try:
+        sw_com.rebuild(doc)
+    except Exception:  # noqa: BLE001
+        pass
+    is_exploded = _is_exploded(doc)
+    if show_error and want_show:
+        raise sw_com.SwError("COM_ERROR：爆炸视图已%s，但显示失败（%s）" % ("创建" if created else "存在", show_error))
+    return {
+        "action": "explode",
+        "assembly": sw_com.doc_title(doc),
+        "created": created,
+        "reused": reused,
+        "method": method,
+        "view": target,
+        "viewsBefore": views_before,
+        "viewsAfter": views_after,
+        "countBefore": count_before,
+        "countAfter": count_after,
+        "showRequested": bool(want_show),
+        "shown": shown if shown else (bool(want_show) and is_exploded is True),
+        "isExploded": is_exploded,
+        "showError": show_error,
+        "attempts": errors,
+        "positionsBeforeMm": positions_before,
+        "positionsAfterMm": _positions(doc),
+    }
+
+
+def _replace(doc, sw, args):
+    comp, comps_before = _one_component(doc, args, top_only=bool(args.get("top", True)))
+    old_info = _comp_info(comp)
+    old_name = old_info["name"]
+    old_path = old_info.get("path") or ""
+    new_path = _abs_path(_need(args, "path"))
+    if not os.path.exists(new_path):
+        raise sw_com.SwError("FILE_NOT_FOUND：%s 不存在" % new_path)
+    if not new_path.lower().endswith((".sldprt", ".sldasm")):
+        raise sw_com.SwError("BAD_REQUEST：替换目标必须是 .SLDPRT 或 .SLDASM（收到 %s）" % new_path)
+    if old_path and os.path.normcase(os.path.abspath(old_path)) == os.path.normcase(new_path):
+        raise sw_com.SwError("BAD_REQUEST：新文件与当前组件是同一个文件：%s" % new_path)
+    replacement_config = str(args.get("config") or "")
+    replace_all = bool(args.get("replace_all", False))
+    reattach = bool(args.get("reattach_mates", True))
+    use_config_choice = 1 if replacement_config else 0  # swReplaceComponentsConfiguration_e
+    old_raw = _raw_transform(comp)
+    names_before = [_comp_name(c) for c in comps_before]
+    count_before = len(comps_before)
+    if not _select_one(doc, comp):
+        raise sw_com.SwError("COM_ERROR：选不中要替换的组件 %s" % old_name)
+    loaded, opened_now = _ensure_loaded(sw, new_path)
+    if loaded is None:
+        raise sw_com.SwError("OPEN_FAILED：SW 载入替换件 %s 失败" % new_path)
+    returned = None
+    call_error = None
+    try:
+        try:
+            returned = doc.ReplaceComponents2(new_path, replacement_config, replace_all, use_config_choice, reattach)
+        except Exception as exc:  # noqa: BLE001
+            call_error = "%s: %s" % (type(exc).__name__, exc)
+    finally:
+        try:
+            doc.ClearSelection2(True)
+        except Exception:  # noqa: BLE001
+            pass
+        if opened_now:
+            try:
+                sw_com.close_document(sw, loaded, discard=True)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            sw_com._activate_doc(doc)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        sw_com.rebuild(doc)
+    except Exception:  # noqa: BLE001
+        pass
+    comps_after = _components(doc, top_only=bool(args.get("top", True)))
+    after_names = [_comp_name(c) for c in comps_after]
+    new_names = [n for n in after_names if n not in names_before]
+    new_comps = [c for c in comps_after if _comp_name(c) in new_names]
+    if not new_comps:
+        norm_new = os.path.normcase(new_path)
+        new_comps = [c for c in comps_after if os.path.normcase(str(_comp_info(c).get("path") or "")) == norm_new]
+    new_rows = []
+    preserved = None
+    drift_mm = None
+    rot_drift_deg = None
+    restored_by = None
+    for nc in new_comps:
+        raw = _raw_transform(nc)
+        drift_mm = round(max(abs(raw[9 + i] - old_raw[9 + i]) * MM for i in range(3)), 4)
+        rot_drift_deg = _rotation_delta_deg(old_raw, raw)
+        if drift_mm > 0.05 or rot_drift_deg > 0.2:
+            ok, how, detail = _apply_transform(doc, nc, old_raw)
+            try:
+                sw_com.rebuild(doc)
+            except Exception:  # noqa: BLE001
+                pass
+            raw2 = _raw_transform(nc)
+            drift_mm = round(max(abs(raw2[9 + i] - old_raw[9 + i]) * MM for i in range(3)), 4)
+            rot_drift_deg = _rotation_delta_deg(old_raw, raw2)
+            if ok and drift_mm <= 0.05 and rot_drift_deg <= 0.2:
+                restored_by = how
+            else:
+                new_rows.append({"restoreError": detail})
+        info = _comp_info(nc)
+        info["atMm"] = _comp_position(nc)
+        new_rows.append(info)
+    preserved = bool(new_rows) and drift_mm is not None and drift_mm <= 0.05 and rot_drift_deg <= 0.2
+    old_still_there = old_name in after_names
+    if not new_rows or (old_still_there and not new_names):
+        raise sw_com.SwError(
+            "COM_ERROR：替换 %s 失败（ReplaceComponents2 返回 %r%s；当前组件：%s）"
+            % (old_name, returned, ("；" + call_error) if call_error else "", ", ".join(after_names) or "无")
+        )
+    return {
+        "action": "replace",
+        "oldComponent": old_info,
+        "newComponents": new_rows,
+        "replacedCount": len(new_rows),
+        "returned": returned,
+        "callError": call_error,
+        "replaceAll": replace_all,
+        "reattachMates": reattach,
+        "countBefore": count_before,
+        "countAfter": len(comps_after),
+        "componentsAfter": after_names,
+        "positionPreserved": preserved,
+        "positionDriftMm": drift_mm,
+        "rotationDriftDeg": rot_drift_deg,
+        "restoredBy": restored_by,
+        "snapshot": _snap(doc),
+    }
+
+
+def _remove(doc, args):
+    top_only = bool(args.get("top", True))
+    names = []
+    if args.get("component"):
+        if isinstance(args.get("component"), str):
+            names = [args.get("component")]
+        else:
+            names = [str(x) for x in args.get("component") if x]
+    if args.get("components"):
+        if isinstance(args.get("components"), str):
+            names.extend([args.get("components")])
+        else:
+            names.extend([str(x) for x in args.get("components") if x])
+    if not names:
+        raise sw_com.SwError("BAD_REQUEST：remove 需要 component 或 components（要移除的组件名）")
+    comps_before = _components(doc, top_only=top_only)
+    hits, missing = _match_component(comps_before, names)
+    if missing:
+        raise sw_com.SwError(
+            "BAD_REQUEST：找不到组件 %s（当前：%s）"
+            % (", ".join(missing), ", ".join(_comp_name(c) for c in comps_before) or "无")
+        )
+    target_names = [_comp_name(c) for c in hits]
+    count_before = len(comps_before)
+    removed, failed = [], []
+    for name in target_names:
+        comps_now = _components(doc, top_only=top_only)
+        row_hits, _ = _match_component(comps_now, [name])
+        if not row_hits:
+            failed.append({"name": name, "why": "组件已不在列表中"})
+            continue
+        comp = row_hits[0]
+        if not _select_one(doc, comp):
+            failed.append({"name": name, "why": "选不中"})
+            continue
+        detail = []
+        try:
+            ret = doc.EditDelete()
+            detail.append("EditDelete=%r" % (ret,))
+        except Exception as exc:  # noqa: BLE001
+            detail.append("EditDelete: %s: %s" % (type(exc).__name__, exc))
+        try:
+            doc.ClearSelection2(True)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            sw_com.rebuild(doc)
+        except Exception:  # noqa: BLE001
+            pass
+        after_names = [_comp_name(c) for c in _components(doc, top_only=top_only)]
+        if name in after_names:
+            row_hits, _ = _match_component(_components(doc, top_only=top_only), [name])
+            if row_hits and _select_one(doc, row_hits[0]):
+                try:
+                    ext = doc.Extension
+                    ret2 = _call_args(ext, "DeleteSelection2", 0)  # swDelete_SelectedComponents
+                    detail.append("DeleteSelection2=%r" % (ret2,))
+                except Exception as exc:  # noqa: BLE001
+                    detail.append("DeleteSelection2: %s: %s" % (type(exc).__name__, exc))
+                try:
+                    doc.ClearSelection2(True)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    sw_com.rebuild(doc)
+                except Exception:  # noqa: BLE001
+                    pass
+                after_names = [_comp_name(c) for c in _components(doc, top_only=top_only)]
+        if name not in after_names:
+            removed.append(name)
+        else:
+            failed.append({"name": name, "why": "; ".join(detail) or "删除后组件仍在"})
+    if not removed:
+        raise sw_com.SwError(
+            "COM_ERROR：移除失败（%s）" % "; ".join("%s(%s)" % (f["name"], f["why"]) for f in failed)
+        )
+    comps_after = _components(doc, top_only=top_only)
+    return {
+        "action": "remove",
+        "removed": removed,
+        "failed": failed,
+        "countBefore": count_before,
+        "countAfter": len(comps_after),
+        "remaining": [_comp_name(c) for c in comps_after],
+        "snapshot": _snap(doc),
+    }
+
+
 def assembly(args):
-    """装配体组件账：list / insert / fix / float。"""
+    """装配体组件账与位姿：list / insert / fix / float / mate / move / rotate / explode / replace / remove。"""
     sw = sw_com.connect()
     doc = _target_doc(sw, args)
     if doc is None:
@@ -276,8 +883,23 @@ def assembly(args):
     if action == "mate":
         return _mate(doc, args)
 
+    if action == "move":
+        return _move(doc, args)
+
+    if action == "rotate":
+        return _rotate(doc, args)
+
+    if action == "explode":
+        return _explode(doc, args)
+
+    if action == "replace":
+        return _replace(doc, sw, args)
+
+    if action == "remove":
+        return _remove(doc, args)
+
     raise sw_com.SwError(
-        "BAD_REQUEST：action=%s 不认识（可选 list / insert / fix / float / mate）" % action
+        "BAD_REQUEST：action=%s 不认识（可选 list / insert / fix / float / mate / move / rotate / explode / replace / remove）" % action
     )
 
 

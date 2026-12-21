@@ -4,11 +4,15 @@
  * sw_forge_assembly 的 action：
  *   list / insert / fix / float —— 组件账
  *   mate —— 装配配合（2026-12-10 落地基准面；2026-12-11 补实体面；2026-12-17 补限位角度）
+ *   move / rotate / explode / replace / remove —— 装配位姿（2026-12-21 D1）
  *
  * mate 的两个对象可各写 plane（组件内基准面：前视/上视/右视）或 face
  * （实体面：按 kind/radiusMm/horizontal/pick 这些几何谓词筛）。同轴心配圆柱面，
  * 面重合配水平端面。别在同一次调用里把基准面和实体面混着用——两条选择路径
  * 分别走 SelectByID2 和 face.Select2，混用容易只选中一个。
+ *
+ * move/rotate 默认只动浮动组件，不会偷偷改固定约束；固定件先 action=float。
+ * explode 默认自动生成并显示爆炸视图（已有视图时复用最后一个）。
  */
 
 import { defineTool } from '../registry.js'
@@ -23,26 +27,42 @@ function round(n, digits = 2) {
 export function makeAssemblyTools({ call }) {
   const assembly = defineTool({
     name: 'sw_forge_assembly',
-    description: '列装配体组件，插入已有零件/子装配，固定或浮动组件，或在两个组件之间建配合（mate）。',
+    description: '装配体组件账与位姿：列组件、插零件/子装配、固定浮动、建配合（mate）、移动（move）、旋转（rotate）、爆炸视图（explode）、替换组件（replace）、移除组件（remove）。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'insert', 'fix', 'float', 'mate'],
-          description: '要做什么，默认 list；mate=建配合（对象支持基准面或实体面）',
+          enum: ['list', 'insert', 'fix', 'float', 'mate', 'move', 'rotate', 'explode', 'replace', 'remove'],
+          description: '要做什么，默认 list；move/rotate=移动/旋转组件（需先浮动）；explode=创建/显示爆炸视图；replace=替换组件；remove=移除组件',
         },
-        path: { type: 'string', description: 'insert 时必填：零件/子装配的绝对路径' },
-        x: { type: 'number', description: 'insert 的期望 X（mm）' },
-        y: { type: 'number', description: 'insert 的期望 Y（mm）' },
-        z: { type: 'number', description: 'insert 的期望 Z（mm）' },
-        config: { type: 'string', description: 'insert 时使用的配置名，留空用默认' },
+        path: { type: 'string', description: 'insert 时必填：零件/子装配的绝对路径；replace 时必填：替换后的新零件/子装配绝对路径' },
+        x: { type: 'number', description: 'insert 的期望 X（mm）；move 的绝对目标 X（mm，给了 x/y/z 就按绝对坐标，只给哪个改哪个）' },
+        y: { type: 'number', description: 'insert 的期望 Y（mm）；move 的绝对目标 Y（mm）' },
+        z: { type: 'number', description: 'insert 的期望 Z（mm）；move 的绝对目标 Z（mm）' },
+        dx: { type: 'number', description: 'move 的相对位移 ΔX（mm）；与 x/y/z 二选一' },
+        dy: { type: 'number', description: 'move 的相对位移 ΔY（mm）' },
+        dz: { type: 'number', description: 'move 的相对位移 ΔZ（mm）' },
+        config: { type: 'string', description: 'insert 时使用的配置名；replace 时替换件使用的配置名；留空用默认' },
+        component: { type: 'string', description: 'move/rotate/replace/remove 的目标组件名（Name2 全名或零件名前缀）' },
         components: {
           type: 'array',
           items: { type: 'string' },
-          description: 'fix/float 的目标组件名（Name2 全名或零件名前缀），空=全部',
+          description: 'fix/float/remove 的目标组件名（Name2 全名或零件名前缀），fix/float 空=全部',
         },
+        axis: {
+          type: 'string',
+          enum: ['x', 'y', 'z', '-x', '-y', '-z'],
+          description: 'rotate 的旋转轴（装配坐标系，右手法则逆时针为正），默认 z',
+        },
+        show: { type: 'boolean', description: 'explode 时是否显示爆炸视图，默认 true；false 即收拢' },
+        collapse: { type: 'boolean', description: 'explode 时 true 等于 show=false（收拢爆炸视图）' },
+        view: { type: 'string', description: 'explode 时指定要显示/收拢的爆炸视图名；省略用最后一个' },
+        new_view: { type: 'boolean', description: 'explode 时即使已有爆炸视图也强制新建一个，默认 false（已有则复用）' },
+        auto: { type: 'boolean', description: 'explode 时优先用 AutoExplode 自动生成步骤，默认 true（失败自动退 CreateExplodedView）' },
+        replace_all: { type: 'boolean', description: 'replace 时是否替换全部同文件实例，默认 false' },
+        reattach_mates: { type: 'boolean', description: 'replace 时尽量重新挂接配合，默认 true' },
         top: { type: 'boolean', description: '只看顶层组件，默认 true' },
         mate_type: {
           type: 'string',
@@ -183,6 +203,51 @@ export function makeAssemblyTools({ call }) {
           } else {
             lines.push('（配合数读不到：装配文档上 GetMates 在本机不可见）')
           }
+          return { text: lines.join('\n') }
+        }
+        if (d.action === 'move') {
+          const fmt = (p) => (p ? p.map((v) => round(v)).join(', ') : '未知')
+          const lines = [
+            `移动 ${d.component?.name}：${d.mode === 'absolute' ? '绝对定位' : '相对位移'}`,
+            `位置 ${fmt(d.previousMm)} → ${fmt(d.atMm)} mm（目标 ${fmt(d.requestedMm)} mm）`,
+          ]
+          if ((d.residualMm ?? []).some((v) => Math.abs(v) > 1e-6)) {
+            lines.push(`回读残差 ${d.residualMm.map((v) => round(v, 4)).join(', ')} mm`)
+          }
+          return { text: lines.join('\n') }
+        }
+        if (d.action === 'rotate') {
+          const lines = [
+            `旋转 ${d.component?.name}：绕 [${(d.axis ?? []).map((v) => round(v, 3)).join(', ')}] ${round(d.requestedDeg)}°`,
+            `回读 ${round(d.actualDeg)}°（残差 ${round(d.residualDeg, 3)}°），位置 ${(d.atMm ?? []).map((v) => round(v)).join(', ')} mm`,
+          ]
+          return { text: lines.join('\n') }
+        }
+        if (d.action === 'explode') {
+          const lines = [
+            `爆炸视图${d.created ? `已创建（${d.method}）` : d.reused ? '复用已有' : '已定位'}：${d.view || '(无名)'}`,
+            `视图数 ${d.countBefore ?? '?'} → ${d.countAfter ?? '?'}；当前爆炸状态 ${d.isExploded == null ? '读不到' : d.isExploded ? '已爆炸' : '未爆炸'}`,
+          ]
+          if (d.created || d.shown) lines.push(`显示：${d.shown ? '已显示' : '未显示'}`)
+          return { text: lines.join('\n') }
+        }
+        if (d.action === 'replace') {
+          const oldName = d.oldComponent?.name
+          const names = (d.newComponents ?? []).map((c) => c.name).join(', ')
+          const lines = [
+            `已替换 ${oldName} → ${names}`,
+            `位置保持 ${d.positionPreserved ? '是' : '否'}（位移偏差 ${d.positionDriftMm ?? '?'} mm，旋转偏差 ${d.rotationDriftDeg ?? '?'}°）`,
+            `组件数 ${d.countBefore} → ${d.countAfter}`,
+          ]
+          if (d.callError) lines.push(`ReplaceComponents2 调用异常：${d.callError}`)
+          return { text: lines.join('\n') }
+        }
+        if (d.action === 'remove') {
+          const lines = [`移除了 ${d.removed?.length ?? 0} 个组件：${(d.removed ?? []).join(', ') || '无'}`]
+          if ((d.failed ?? []).length) {
+            lines.push(`失败：${d.failed.map((f) => `${f.name}(${f.why})`).join(', ')}`)
+          }
+          lines.push(`组件数 ${d.countBefore} → ${d.countAfter}`)
           return { text: lines.join('\n') }
         }
         const skipped = (d.skipped ?? []).map((s) => `${s.name}(${s.why})`)

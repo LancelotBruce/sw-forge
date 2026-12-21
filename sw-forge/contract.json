@@ -775,7 +775,7 @@
       "name": "assembly",
       "package": "core",
       "file": "packages/core/py/ops_assembly.py",
-      "doc": "装配体组件账：list / insert / fix / float。"
+      "doc": "装配体组件账与位姿：list / insert / fix / float / mate / move / rotate / explode / replace / remove。"
     },
     {
       "name": "axis",

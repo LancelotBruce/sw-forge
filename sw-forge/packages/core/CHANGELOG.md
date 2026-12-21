@@ -3,6 +3,19 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-21（D1：装配位姿 `assembly` 扩 `move` / `rotate` / `explode` / `replace` / `remove`）
+
+不新增工具/op，`sw_forge_assembly` 扩 5 个 action（`packages/core/py/ops_assembly.py` + `lib/tools/assembly.js`），契约只同步 `assembly` 描述。`move`/`rotate` 默认只动浮动件，固定件要求先 `float`；`explode` 默认 `AutoExplode` 新建并显示，已有视图默认复用；`replace` 校验位姿保持；`remove` 支持单个与批量。
+
+- **实机验收（SW2024 SP0.1，桥 `/op`，4 件临时装配：固定底座 + 浮动滑块/销钉/盖板）**：
+  - `move` 相对 `dx:10,dy:-5,dz:3`：`40,0,15 → 50,-5,18`，残差 `0,0,0`；绝对 `x:45 → 45,-5,18`；固定底座被拒 `BAD_REQUEST`；`float` 后移动、`fix` 恢复通过。
+  - `rotate`：z +90° 回读 `actualDeg=90 residual=0`；x +30° 回读 30°；y −45° 回读 `315°`（等价 −45°，残差 0），位置不变；均由 `SetTransformAndSolve3` 生效。
+  - `explode`：`AutoExplode` 创建 `爆炸视图1`（count 0→1，`isExploded:true`），销钉 z `10→54.2`、底座 z `-5→83.39`；`show:false` 复用视图收拢，位置还原、`isExploded:false`；不存在的 `view` 回 `BAD_REQUEST`。
+  - `replace`：盖板→销钉、滑块→盖板均 `countBefore=countAfter=4`、`positionPreserved:true`、位姿偏差 `0mm/0deg`，新件落在原位（`60,0,15` / `45,-5,18`）；替换成当前同文件回 `BAD_REQUEST`。
+  - `remove`：单个 `4→3`；批量两个 `3→1`；不存在的组件回 `BAD_REQUEST`。
+- **实机修 bug**：`IComponent2.Select4(Append, SelectData, ShowPopup)` 的 `SelectData` 必须传空 DISPATCH；`_select_one` 原先传 `None` 导致 `replace`/`remove`（及 `fix`/`float`）选不中组件，改用 `sw_com.empty_dispatch()` 后通过。
+- 测试装配/零件与临时开工卡已关闭删除清理。
+
 ## [未发布] 2026-12-21（D2：Motion Study 运动算例 op `motion`）
 
 新增 core `packages/core/py/ops_motion.py`（只有 op，走 `sw_op` / HTTP `/op`，必带 `doc`，仅装配体），并加入 `doc_guard._WRITE_EXACT`。契约同步：工具 **88** / op **99**（+1）/ MCP **8** / 只有 op **11**（+1）。
