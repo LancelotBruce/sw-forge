@@ -3,6 +3,10 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-22（Q13：`param_set` 多配置逐配置读写/回滚共用 helper）
+
+`packages/core/py/sw_com.py` 新增配置常量 `SW_SET_THIS_CONFIG=1` / `SW_SET_ALL_CONFIGS=2` / `SW_SET_SPECIFIC_CONFIG=3` 与共用 helper：`doc_configs(doc)`、`config_variant(name)`、`read_dim_config_si(dim, config_name, active_name)`（优先 `GetSystemValue2`，活动配置为空时回退 `SystemValue`）、`write_dim_config_si(dim, value_si, config_name, which, config_names)`（指定配置走 `SET_SPECIFIC_CONFIG=3`）。`packages/feature/py/ops_feature.py`（Q9）与 `packages/param/py/ops_param.py`（Q13）统一改走这四个 helper，消除两处各写一套配置读写的漂移；不新增工具/op，契约计数不变（96 / 108 / 3 / 12）。`param_set` 侧修复与实机验收见 `packages/param/CHANGELOG.md` 顶部与 `docs/skills/sw-forge/NOTES-internals.md`。
+
 ## [未发布] 2026-12-22（Q3：`hole_wizard` 真向导补齐普通孔 / 柱锥沉盲孔 / 两侧贯通）
 
 `packages/feature/py/ops_hole_wizard.py` 收口 Q3：柱/锥沉/普通孔的 `through` / `through_both` / `blind` 全部走真 `HoleWzd`（`engine=toolbox-wizard`），不再对 `type=hole`、沉孔盲孔、`through_both` 强制几何等效。根因是 `HoleWizard5` 的 `Value1..Value12` 未传钻尖角（柱/锥沉 Value5、普通孔 Value2）：`blind`/`through_both` 须显式传 118°（弧度），`through` 保持 0；`fit` 写入 Value4（柱/锥沉）或 Value1（普通孔）；显式 `cb_dia_mm`/`cb_depth_mm`/`cs_angle_deg` 传对应值，否则 0 交 Toolbox 查表。`type=hole` 默认紧固件改 356（螺钉间隙，size=M6）；355/708 是直径规格表只认 `Øx.x`（新增归一 6.6/Ø6.60→Ø6.6，给 M6 报 `BAD_REQUEST` 并提示默认 356）；357 仍为 M 规格；`force_geometry=true` 与 `fallback` 回落保留。SW2024 SP0.1 实机：120×80×20 方块 13 个 `type×end` 组合（柱沉/锥沉 M8、hole 356/357/355）全部 `engine=toolbox-wizard`、最终 `HoleWzd=13`/单实体/体积 177311.078 mm³，覆盖 `fit`/沉头显式值/非法 355+M6/`force_geometry` 用例全通过；新增 `scripts/regression_hole_wizard_q3.py` 实机回归 PASS（18 次调用、17 HoleWzd + 1 几何回落、最终体积 172339.930 mm³，临时件/开工卡自动清理）；`/reload` 后 golden 六链 PASS、`contract.py --check` OK、语法 114/114；不新增工具/op（96 / 108 / 3 / 12）。细节与实机数据见 `packages/feature/CHANGELOG.md` 顶部 Q3 条目。

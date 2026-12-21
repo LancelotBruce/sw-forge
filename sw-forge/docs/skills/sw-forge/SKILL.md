@@ -165,7 +165,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
   - `assembly` 位姿 5 个 action（均只作用于装配体，必带 `doc`）：`move`（`component` + 绝对 `x/y/z` 或相对 `dx/dy/dz` mm，固定件先 `float`）/ `rotate`（`component` + `angle_deg`，`axis`=x/y/z/-x/-y/-z 默认 z，绕组件原点、装配坐标系右手法则）/ `explode`（自动创建并显示爆炸视图；已有默认复用，`new_view:true` 强制新建，`show:false`/`collapse:true` 收拢，`view` 指定视图，`auto` 默认 true）/ `replace`（`component` + `path` 新件路径，`config`/`replace_all`/`reattach_mates`，校验位姿保持）/ `remove`（`component` 或 `components[]` 删组件，`EditDelete` 失败退 `DeleteSelection2(0)`）
 - 曲面 6：`surf_revolve` `surf_sweep` `surf_loft` `surf_fill` `surf_stitch` `surf_thicken`
 - 网格 4：`mesh_import` `mesh_info` `mesh_compare` `mesh_to_surface`（封存不可用）
-- 参数 5：`param_list` `param_set` `param_config` `param_equation` `param_check`
+- 参数 5：`param_list` `param_set` `param_config` `param_equation` `param_check`（`param_set` 的 `scope=all`/配置名逐配置写入+回读，失败整批回滚；回包看 `results[].perConfig`、`rolledBack`、`rollbackFailed`）
 - 开发闸 4：`dev_new` `dev_list` `dev_close` `dev_gate`
 
 ## 主题速查与坑

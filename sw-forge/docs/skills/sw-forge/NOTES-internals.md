@@ -689,3 +689,10 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
   - 超时：24 组草图+拉伸 `build`（`atomic:false`, `timeout:5.0`）被强杀，返回 `TIMEOUT`（预算 5 秒用尽，子进程已杀）；期间及之后观测 `CommandInProgress=True`、marker 在；下一次 `status` 新子进程 pid 49792 `connect()` 自动恢复，之后 `CommandInProgress=False`、marker 不存在。
   - 清理：`dev_close delete:true` 成功；测试件、卡片、临时 A/B 脚本已删；`dev_list tests=[]`；`doc-bindings.json` 空；最终 SW `CommandInProgress=False`、`ActiveDoc` 空、marker 不存在。
 - **显式 timeout 限制**：桥 `swd._resolve_budget` 只接受 `5.0 ≤ timeout ≤ 86400` 的显式值，传 1 秒会被忽略回落到 op 默认预算；测超时须给足步数且用 ≥5 秒预算。
+
+## 参数多配置写入 param_set（Q13，2026-12-22 实机验收）
+
+- **共用 helper**：`sw_com.py` 新增 `doc_configs` / `config_variant` / `read_dim_config_si` / `write_dim_config_si`；`ops_feature.py`（Q9）与 `ops_param.py`（Q13）统一走"按配置名 `SET_SPECIFIC_CONFIG=3` 写 + `GetSystemValue2(配置名)` 读"。本机 SW2024 SP0.1 用 `SET_ALL_CONFIGS=2` 写非活动配置会读回 0；只读活动配置的 `SystemValue` 会把写入误判成失败/成功。
+- **param_set 语义**：`scope=current` 对活动配置；`scope=all` 枚举全部配置；`scope=<配置名>` 只写指定配置。写前逐配置读旧值（米），逐配置写入并立即回读；全部写完后 `EditRebuild3` 再逐配置复核一次。任一步写入异常/回读不一致/重建后漂移，整批已写配置按各自旧值恢复、重建并回读确认；回包 `ok=false`、`changed=0`、`rolledBack`、`rollbackFailed[]`、`failure{name,config,error}`，`results[].perConfig` 给 `{config,beforeMm,afterMm,ok,error}`（回滚后附 `restoredMm`/`restoreOk`）。无失败时 `ok=true`，`configsAffected` / `touchesActive` / `activeConfiguration` 同步返回；只写非活动配置时 `touchesActive=false`，`boxBeforeMm`/`boxAfterMm` 为 null，不做活动配置 bbox 对比。
+- **JS 输出**：`packages/param/lib/tools/param.js` 的 `sw_param_set` 在多配置时逐条打印配置明细；`data.ok=false` 时打印失败原因与回滚结果，不再只显示"改了 0 个尺寸"。
+- **实机验收（SW2024 SP0.1，临时件 `测试_Q13_MultiConfig_01` 40×30×10，三配置 默认/Cfg2/Cfg3）**：旧值 默认=10 / Cfg2=20 / Cfg3=30，`scope=all` 写 15 → perConfig 全 15（非活动配置不再为 0），活动 Cfg3 bbox 40×30×30→40×15×30、体积 18000；加方程式 `"D1@凸台-拉伸1"=25` 后 Cfg3 重建回读 25，触发整批回滚（Cfg2 18→15、默认 18→15、Cfg3 25→25，`rolledBack=true`、`rollbackFailed=[]`）；删方程式后 `scope=all` 写 16，切换 Cfg2/Cfg3/默认 体积均 19200、bbox 40×16×30。Q9 `feat_edit` scope=all 18mm / scope=Cfg2 19mm 回归通过（Cfg2 体积 22800）。离线 stub 单测 5 组（all 成功 / 回读失败回滚 / 写异常回滚 / 指定非活动 / current）PASS；测试件与开工卡已删；golden 六链 PASS、契约 OK（96 工具 / 108 op / 3 MCP / 12 只有 op）、语法 114/114。

@@ -550,6 +550,77 @@ def doc_config(doc) -> str:
         return ""
 
 
+# swSetValueInConfiguration_e（不是从 0 开始的连续值）
+SW_SET_THIS_CONFIG = 1
+SW_SET_ALL_CONFIGS = 2
+SW_SET_SPECIFIC_CONFIG = 3
+
+
+def doc_configs(doc) -> list[str]:
+    """按模型里的顺序返回全部配置名；失败返回空列表。"""
+    try:
+        names = _value(doc, "GetConfigurationNames") or []
+        return [str(n) for n in names]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def config_variant(name: str):
+    """构造 SetSystemValue3 / SetSuppression2 需要的单配置 BSTR 数组。"""
+    if pythoncom is None or VARIANT is None:
+        raise SwError("COM_ERROR：缺少 pywin32，无法构造配置数组")
+    try:
+        return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_BSTR, [str(name)])
+    except Exception as exc:  # noqa: BLE001
+        raise SwError("COM_ERROR：构造配置数组失败（%s）" % exc) from exc
+
+
+def read_dim_config_si(dim, config_name: str = "", active_name: str = "") -> float:
+    """读指定配置的尺寸系统值（米/弧度）。
+
+    多配置下必须按配置名走 IDimension.GetSystemValue2；只读 SystemValue
+    读到的是活动配置。SW2024 SP0.1 若 GetSystemValue2 对活动配置返回空，
+    再退回 SystemValue（只在配置名确实是活动配置时退回，避免读错配置）。
+    """
+    if config_name:
+        try:
+            val = _value(dim, "GetSystemValue2", config_name)
+            if val is not None:
+                return float(val)
+        except Exception:  # noqa: BLE001
+            pass
+        if active_name and config_name == active_name:
+            return float(_value(dim, "SystemValue"))
+        raise SwError(
+            "READ_DIM_FAILED：读不到配置 %s 的尺寸值（GetSystemValue2 返回空）"
+            % config_name
+        )
+    return float(_value(dim, "SystemValue"))
+
+
+def write_dim_config_si(
+    dim,
+    value_si: float,
+    config_name: str = "",
+    which: int | None = None,
+    config_names=None,
+):
+    """写尺寸系统值。给了 config_name 就按该配置 SET_SPECIFIC_CONFIG 写。
+
+    SW2024 SP0.1 实测：SetSystemValue3(..., SET_ALL_CONFIGS=2, None) 对非活动
+    配置会静默读回 0；逐配置 SET_SPECIFIC_CONFIG=3 写入/回读稳定（Q9/Q13）。
+    """
+    if config_name:
+        return dim.SetSystemValue3(
+            float(value_si), SW_SET_SPECIFIC_CONFIG, config_variant(config_name)
+        )
+    return dim.SetSystemValue3(
+        float(value_si),
+        SW_SET_THIS_CONFIG if which is None else which,
+        config_names,
+    )
+
+
 def sw_process_id(sw) -> int | None:
     """当前 COM 连接对应的 SLDWORKS.exe 进程 PID（ISldWorks.GetProcessID）。
 

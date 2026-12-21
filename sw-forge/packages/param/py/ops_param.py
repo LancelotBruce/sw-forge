@@ -220,25 +220,32 @@ def _rebuild_errors(doc):
         return None
 
 
-def _resolve_scope(scope, configurations):
-    """把 current / all / 具体配置名 转成 SetSystemValue3 的三个参数。"""
+def _resolve_scope(scope, configurations, active=""):
+    """把 scope 变成 (回包用标签, 目标配置名列表)。"""
     raw = str(scope or "current").strip()
     if raw in ("", "current"):
-        return SET_THIS, None
-    if raw == "all":
-        return SET_ALL, None
-    if raw not in configurations:
-        raise sw_com.SwError(
-            "BAD_REQUEST：scope=%s 既不是 current/all，也不是已有配置（现有：%s）"
-            % (raw, ", ".join(configurations) or "无")
-        )
-    try:
-        import pythoncom
-        from win32com.client import VARIANT
-        arr = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_BSTR, [raw])
-    except Exception as exc:  # noqa: BLE001
-        raise sw_com.SwError("COM_ERROR：构造配置数组失败（%s）" % exc)
-    return SET_SPECIFIC, arr
+        targets = [active] if active else [""]
+        label = "current"
+    elif raw == "all":
+        targets = list(configurations) if configurations else [active or ""]
+        label = "all"
+    else:
+        if raw not in configurations:
+            raise sw_com.SwError(
+                "BAD_REQUEST：scope=%s 既不是 current/all，也不是已有配置（现有：%s）"
+                % (raw, ", ".join(configurations) or "无")
+            )
+        targets = [raw]
+        label = raw
+    unique = []
+    for cfg in targets:
+        if cfg not in unique:
+            unique.append(cfg)
+    return label, unique
+
+
+def _tol_mm(target_mm):
+    return max(1e-4, abs(target_mm) * 1e-6)
 
 
 # ------------------------------------------------------------ 五个操作
@@ -267,92 +274,323 @@ def param_list(args):
 
 
 def param_set(args):
-    """批量改尺寸。写完立刻回读，目标是"读回来的值等于你要的值"。"""
+    """批量改尺寸：逐配置写入、立即按配置回读，失败时整批回滚。
+
+    SW2024 SP0.1 上 SET_ALL_CONFIGS=2 写非活动配置会读回 0（Q9/Q13 实测），
+    所以 scope=all / 指定配置时一律逐配置走 SET_SPECIFIC_CONFIG=3，
+    并用 GetSystemValue2(配置名) 回读；活动配置的 SystemValue 不能代表别的配置。
+    """
     sw = _sw(args)
     doc = _target_doc(sw, args)
     values = args.get("values") or []
     if not values:
         raise sw_com.SwError("BAD_REQUEST：values 不能为空")
 
-    configs, _active = _configurations(doc)
-    which, config_names = _resolve_scope(args.get("scope"), configs)
+    configs, active = _configurations(doc)
+    scope_label, target_configs = _resolve_scope(args.get("scope"), configs, active)
 
     title = sw_com.doc_title(doc)
     stem = os.path.splitext(title)[0]
     sw_com._activate_doc(doc, title)  # 别在"活动文档是别人"的时候改尺寸
 
-    results = []
-    changed = 0
-    box_before = sw_com.part_box_mm(doc)
-    for item in values:
+    touches_active = (
+        scope_label == "current"
+        or not active
+        or active in target_configs
+    )
+    box_before = sw_com.part_box_mm(doc) if touches_active else None
+
+    results = [None] * len(values)
+    prepared = []
+    for idx, item in enumerate(values):
         name = str(item.get("name") or "").strip()
+        res = {
+            "name": name,
+            "ok": False,
+            "beforeMm": None,
+            "afterMm": None,
+            "targetMm": None,
+            "error": None,
+        }
         try:
             target_mm = float(item.get("value"))
         except Exception:  # noqa: BLE001
-            results.append({"name": name, "ok": False, "error": "value 不是数字"})
+            res["error"] = "value 不是数字"
+            results[idx] = res
             continue
+        res["targetMm"] = target_mm
         if not name:
-            results.append({"name": "", "ok": False, "error": "缺 name"})
+            res["error"] = "缺 name"
+            results[idx] = res
             continue
         # 尺寸名后缀写着零件名：@别的零件 一律不写（2026-12-09 实测撞过一次跨文档写入）
         owner = name.rsplit("@", 1)[-1] if "@" in name else ""
         if (owner.endswith(".Part") or owner.endswith(".SLDPRT")) and owner.split(".")[0] != stem:
-            results.append({"name": name, "ok": False,
-                            "error": "这个尺寸属于别的文档（%s），拒绝跨文档写入" % owner})
+            res["error"] = "这个尺寸属于别的文档（%s），拒绝跨文档写入" % owner
+            results[idx] = res
             continue
 
         try:
             dim = doc.Parameter(name)
         except Exception as exc:  # noqa: BLE001
-            results.append({"name": name, "ok": False, "error": "取尺寸失败: %s" % exc})
+            res["error"] = "取尺寸失败: %s" % exc
+            results[idx] = res
             continue
         if dim is None:
-            results.append({"name": name, "ok": False, "error": "没有这个尺寸，先用 sw_param_list 查名字"})
+            res["error"] = "没有这个尺寸，先用 sw_param_list 查名字"
+            results[idx] = res
             continue
 
-        try:
-            before_mm = float(dim.SystemValue) * 1000.0
-        except Exception:  # noqa: BLE001
-            before_mm = float("nan")
-
-        try:
-            if config_names is None:
-                dim.SetSystemValue3(target_mm / 1000.0, which, None)
-            else:
-                dim.SetSystemValue3(target_mm / 1000.0, which, config_names)
-        except Exception as exc:  # noqa: BLE001
-            results.append({"name": name, "ok": False, "error": "写入失败: %s" % exc})
+        before_by_cfg = {}
+        read_error = None
+        for cfg in target_configs:
+            try:
+                before_si = sw_com.read_dim_config_si(dim, cfg, active)
+                before_by_cfg[cfg] = {
+                    "si": before_si,
+                    "mm": before_si * 1000.0,
+                }
+            except Exception as exc:  # noqa: BLE001
+                read_error = "读配置 %s 旧值失败: %s" % (cfg or active or "活动配置", exc)
+                break
+        if read_error:
+            res["error"] = read_error
+            results[idx] = res
             continue
 
-        # 回读：这是唯一能证明改成功的东西
-        try:
-            after_mm = float(dim.SystemValue) * 1000.0
-        except Exception:  # noqa: BLE001
-            after_mm = float("nan")
-
-        ok = abs(after_mm - target_mm) <= max(1e-4, abs(target_mm) * 1e-6)
-        if ok:
-            changed += 1
-        results.append({
-            "name": name,
-            "ok": ok,
-            "beforeMm": before_mm,
-            "afterMm": after_mm,
+        primary_cfg = active if active in before_by_cfg else target_configs[0]
+        res["beforeMm"] = before_by_cfg[primary_cfg]["mm"]
+        res["perConfig"] = [{
+            "config": cfg or active or "",
+            "beforeMm": before_by_cfg[cfg]["mm"],
             "targetMm": target_mm,
-            "error": None if ok else "写进去 %s，读回来 %s，对不上" % (target_mm, after_mm),
+            "afterMm": None,
+            "ok": False,
+            "error": "未写入",
+        } for cfg in target_configs]
+        results[idx] = res
+        prepared.append({
+            "idx": idx,
+            "result": res,
+            "dim": dim,
+            "target_mm": target_mm,
+            "target_si": target_mm / 1000.0,
+            "before_by_cfg": before_by_cfg,
+            "primary_cfg": primary_cfg,
         })
 
-    try:
-        sw_com._value(doc, "EditRebuild3")
-    except Exception:  # noqa: BLE001
-        pass
+    failure = None
+    written = []
+    for entry in prepared:
+        res = entry["result"]
+        per_cfg = res["perConfig"]
+        written.append(entry)  # 先记再写：写一半失败也要按旧值恢复整项
+        for j, cfg in enumerate(target_configs):
+            p = per_cfg[j]
+            try:
+                sw_com.write_dim_config_si(entry["dim"], entry["target_si"], cfg)
+            except Exception as exc:  # noqa: BLE001
+                p["error"] = "写入失败: %s" % exc
+                failure = {
+                    "entry": entry,
+                    "name": res["name"],
+                    "config": cfg or active or "",
+                    "error": p["error"],
+                }
+                break
+            try:
+                after_si = sw_com.read_dim_config_si(entry["dim"], cfg, active)
+                after_mm = after_si * 1000.0
+            except Exception as exc:  # noqa: BLE001
+                p["error"] = "写后回读失败: %s" % exc
+                failure = {
+                    "entry": entry,
+                    "name": res["name"],
+                    "config": cfg or active or "",
+                    "error": p["error"],
+                }
+                break
+            p["afterMm"] = after_mm
+            cfg_ok = abs(after_mm - entry["target_mm"]) <= _tol_mm(entry["target_mm"])
+            p["ok"] = cfg_ok
+            if not cfg_ok:
+                p["error"] = "写进去 %s，读回来 %s，对不上" % (
+                    entry["target_mm"], after_mm)
+                failure = {
+                    "entry": entry,
+                    "name": res["name"],
+                    "config": cfg or active or "",
+                    "error": p["error"],
+                }
+                break
+            p["error"] = None
+        if failure:
+            for p in per_cfg:
+                if p["afterMm"] is None and p["error"] == "未写入":
+                    p["error"] = "未写入：本次写入已中止"
+            for later in prepared:
+                if later["idx"] > entry["idx"]:
+                    later["result"]["error"] = "未执行：本次批量写入已因前序失败回滚"
+                    for p in later["result"].get("perConfig") or []:
+                        if p.get("error") == "未写入":
+                            p["error"] = "未执行"
+            break
 
-    box_after = sw_com.part_box_mm(doc)
+    if failure is None:
+        try:
+            sw_com._value(doc, "EditRebuild3")
+        except Exception as exc:  # noqa: BLE001
+            failure = {
+                "entry": None,
+                "name": "",
+                "config": "",
+                "error": "EditRebuild3 失败: %s" % exc,
+            }
+
+    if failure is None:
+        # 重建后再逐配置复核一次，避免方程式/重建把某一配置的值改掉
+        for entry in prepared:
+            res = entry["result"]
+            for j, cfg in enumerate(target_configs):
+                p = res["perConfig"][j]
+                try:
+                    after_si = sw_com.read_dim_config_si(entry["dim"], cfg, active)
+                    after_mm = after_si * 1000.0
+                except Exception as exc:  # noqa: BLE001
+                    p["ok"] = False
+                    p["error"] = "重建后回读失败: %s" % exc
+                    failure = {
+                        "entry": entry,
+                        "name": res["name"],
+                        "config": cfg or active or "",
+                        "error": p["error"],
+                    }
+                    break
+                p["afterMm"] = after_mm
+                cfg_ok = abs(after_mm - entry["target_mm"]) <= _tol_mm(entry["target_mm"])
+                p["ok"] = cfg_ok
+                p["error"] = None if cfg_ok else "写进去 %s，重建后读回 %s，对不上" % (
+                    entry["target_mm"], after_mm)
+                if not cfg_ok:
+                    failure = {
+                        "entry": entry,
+                        "name": res["name"],
+                        "config": cfg or active or "",
+                        "error": p["error"],
+                    }
+                    break
+            if failure:
+                break
+
+    if failure is not None:
+        rollback_failed = []
+        for entry in written:
+            for cfg in target_configs:
+                old = entry["before_by_cfg"][cfg]
+                try:
+                    sw_com.write_dim_config_si(entry["dim"], old["si"], cfg)
+                except Exception as exc:  # noqa: BLE001
+                    rollback_failed.append({
+                        "name": entry["result"]["name"],
+                        "config": cfg or active or "",
+                        "stage": "write",
+                        "error": str(exc),
+                    })
+        try:
+            sw_com._value(doc, "EditRebuild3")
+        except Exception as exc:  # noqa: BLE001
+            rollback_failed.append({
+                "name": "",
+                "config": "",
+                "stage": "rebuild",
+                "error": str(exc),
+            })
+        for entry in written:
+            res = entry["result"]
+            restore_ok = True
+            for j, cfg in enumerate(target_configs):
+                p = res["perConfig"][j]
+                old = entry["before_by_cfg"][cfg]
+                try:
+                    now_si = sw_com.read_dim_config_si(entry["dim"], cfg, active)
+                    now_mm = now_si * 1000.0
+                    cfg_restored = abs(now_mm - old["mm"]) <= _tol_mm(old["mm"])
+                    p["restoredMm"] = now_mm
+                    p["restoreOk"] = cfg_restored
+                    if not cfg_restored:
+                        restore_ok = False
+                        rollback_failed.append({
+                            "name": res["name"],
+                            "config": cfg or active or "",
+                            "stage": "verify",
+                            "error": "回滚后读回 %s，旧值 %s" % (now_mm, old["mm"]),
+                        })
+                except Exception as exc:  # noqa: BLE001
+                    p["restoredMm"] = None
+                    p["restoreOk"] = False
+                    restore_ok = False
+                    rollback_failed.append({
+                        "name": res["name"],
+                        "config": cfg or active or "",
+                        "stage": "verify",
+                        "error": "回滚后回读失败: %s" % exc,
+                    })
+            res["ok"] = False
+            res["rolledBack"] = restore_ok
+            primary_idx = target_configs.index(entry["primary_cfg"])
+            restored = res["perConfig"][primary_idx].get("restoredMm")
+            if restored is not None:
+                res["afterMm"] = restored
+            if entry is failure.get("entry"):
+                res["error"] = "写入失败（配置 %s）：%s；%s" % (
+                    failure["config"],
+                    failure["error"],
+                    "已回滚" if restore_ok else "回滚未完全成功，请检查模型",
+                )
+            else:
+                res["error"] = "已回滚（因 %s[%s] 失败：%s）" % (
+                    failure["name"], failure["config"], failure["error"])
+        rolled_back = len(rollback_failed) == 0
+        box_after = sw_com.part_box_mm(doc) if touches_active else None
+        return {
+            "ok": False,
+            "changed": 0,
+            "scope": scope_label,
+            "activeConfiguration": active or None,
+            "configsAffected": [c for c in target_configs if c],
+            "touchesActive": touches_active,
+            "results": results,
+            "rolledBack": rolled_back,
+            "rollbackFailed": rollback_failed,
+            "failure": {
+                "name": failure["name"],
+                "config": failure["config"],
+                "error": failure["error"],
+            },
+            "rebuildErrors": _rebuild_errors(doc),
+            "boxBeforeMm": (box_before or {}).get("size_mm"),
+            "boxAfterMm": (box_after or {}).get("size_mm"),
+        }
+
+    changed = 0
+    for entry in prepared:
+        res = entry["result"]
+        primary_idx = target_configs.index(entry["primary_cfg"])
+        res["ok"] = True
+        res["error"] = None
+        res["beforeMm"] = entry["before_by_cfg"][entry["primary_cfg"]]["mm"]
+        res["afterMm"] = res["perConfig"][primary_idx]["afterMm"]
+        changed += 1
+
+    box_after = sw_com.part_box_mm(doc) if touches_active else None
 
     return {
         "ok": True,
         "changed": changed,
-        "scope": str(args.get("scope") or "current"),
+        "scope": scope_label,
+        "activeConfiguration": active or None,
+        "configsAffected": [c for c in target_configs if c],
+        "touchesActive": touches_active,
         "results": results,
         "rebuildErrors": _rebuild_errors(doc),
         "boxBeforeMm": (box_before or {}).get("size_mm"),

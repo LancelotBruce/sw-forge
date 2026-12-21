@@ -191,7 +191,7 @@
 | --- | --- |
 | `sw_param_list` | 列出全部尺寸名：特征级走 `GetFirstDisplayDimension` 链，草图特征再补 `D1..Dn@{草图名}` 探测（`source: feature/sketch`）。改外形长宽前先看这里有没有草图尺寸 |
 | `sw_param_check` | 校验尺寸 |
-| `sw_param_set` | 改尺寸值（只认 `sw_param_list` 里出现的名字）；回包带 `boxBeforeMm`/`boxAfterMm`，直接看几何动没动 |
+| `sw_param_set` | 改尺寸值（只认 `sw_param_list` 里出现的名字）；`scope=all`/配置名逐配置 `SET_SPECIFIC` 写入 + `GetSystemValue2` 回读，失败整批回滚；回包带 `perConfig`、`rolledBack`/`rollbackFailed`、`boxBeforeMm`/`boxAfterMm`（仅动到活动配置时） |
 | `sw_param_config` | 配置管理 |
 | `sw_param_equation` | 方程式：`list` / `add` / `delete`。实测可用，`Add2(-1, '"D1@草图2" = "D1@草图1" + 10', True)` 返回 ≥0 即成功，重建后从动尺寸会跟着走 |
 

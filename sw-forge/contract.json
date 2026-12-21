@@ -1303,7 +1303,7 @@
       "name": "param_set",
       "package": "param",
       "file": "packages/param/py/ops_param.py",
-      "doc": "批量改尺寸。写完立刻回读，目标是\"读回来的值等于你要的值\"。"
+      "doc": "批量改尺寸：逐配置写入、立即按配置回读，失败时整批回滚。"
     },
     {
       "name": "plane",

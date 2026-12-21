@@ -2,6 +2,21 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/param/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。
 
+## [未发布] 2026-12-22（Q13：`param_set` 多配置逐配置写入/回读 + 失败整批回滚）
+
+### 修复
+- `param_set` 不再用 `SET_ALL_CONFIGS=2`（SW2024 SP0.1 写非活动配置会读回 0），也不再用活动配置的 `SystemValue` 判断写入结果。
+- `scope=all` 枚举全部配置，`scope=<配置名>` 只写指定配置，`scope=current` 只写活动配置；写前逐配置 `GetSystemValue2(配置名)` 记录米制旧值，逐配置 `SetSystemValue3(..., SET_SPECIFIC_CONFIG=3, [cfg])` 写入并立即 `GetSystemValue2(cfg)` 回读；全部写完后 `EditRebuild3` 再逐配置复核一次。
+- 任一配置写入异常/回读不一致/重建后漂移：整批已写配置按各自旧值逐配置恢复、重建并回读校验；回包 `ok=false`、`changed=0`、`rolledBack`、`rollbackFailed[]`、`failure{name,config,error}`。失败明细 `results[].perConfig` 带 `{config,beforeMm,afterMm,ok,error}`（回滚后附 `restoredMm`/`restoreOk`）。
+- 正常回包新增 `activeConfiguration` / `configsAffected` / `touchesActive` / `results[].perConfig`；只写非活动配置时 `touchesActive=false`，`boxBeforeMm`/`boxAfterMm` 为 null（不做活动配置 bbox 对比）。原有顶层 `beforeMm/afterMm/targetMm/error` 保留（取活动配置或首个目标配置）。
+- 底层 helper 抽到 `packages/core/py/sw_com.py`：`doc_configs` / `config_variant` / `read_dim_config_si` / `write_dim_config_si`，与 `ops_feature.py`（Q9）共用。
+- JS `sw_param_set` 在多配置时显示逐配置明细，`data.ok=false` 时显示失败原因与回滚结果。
+
+### 实机验收（SW2024 SP0.1）
+- 临时件 `测试_Q13_MultiConfig_01`（40×30×10，三配置 默认/Cfg2/Cfg3，旧值 10/20/30）：`scope=all` 写 15 → 三配置回读均 15，活动 Cfg3 bbox 40×30×30→40×15×30、体积 18000；非活动配置读回非 0。
+- 失败回滚：加方程式 `"D1@凸台-拉伸1"=25` 令 Cfg3 重建后回读 25 → Cfg2/默认 已写 18 回滚到 15，Cfg3 回滚到 25，`rolledBack=true`、`rollbackFailed=[]`；删除方程式后 `scope=all` 写 16，逐配置切换 Cfg2/Cfg3/默认 体积均 19200、bbox 40×16×30。
+- 离线 stub 单测 5 组（all 成功 / 回读失败回滚 / 写异常回滚 / 指定非活动 / current）PASS；Q9 `feat_edit` scope=all/specific 回归通过；测试件与开工卡已删；golden 六链 PASS、`contract.py --check` OK（96 工具 / 108 op / 3 MCP / 12 只有 op）、语法 114/114。
+
 ## [0.2.3] 2026-12-20（版本对齐）
 
 随五包统一 `0.2.2` → **`0.2.3`**，无独立功能变更；工具仍是 5 个（`sw_param_list` / `sw_param_check` / `sw_param_set` / `sw_param_config` / `sw_param_equation`）。

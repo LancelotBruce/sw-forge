@@ -1831,50 +1831,23 @@ def _edit_dim_type(dim):
 
 
 def _edit_configs(doc):
-    try:
-        names = sw_com._value(doc, "GetConfigurationNames") or []
-    except Exception:  # noqa: BLE001
-        names = []
-    return [str(n) for n in names]
+    return sw_com.doc_configs(doc)
 
 
 def _edit_active_config(doc):
-    try:
-        active = sw_com._value(sw_com._value(doc, "GetActiveConfiguration"), "Name")
-        return str(active or "")
-    except Exception:  # noqa: BLE001
-        return ""
+    return sw_com.doc_config(doc)
 
 
 def _edit_config_array(name):
-    try:
-        import pythoncom
-        from win32com.client import VARIANT
-        return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_BSTR, [name])
-    except Exception as exc:  # noqa: BLE001
-        raise sw_com.SwError("COM_ERROR：构造配置数组失败（%s）" % exc) from exc
+    return sw_com.config_variant(name)
 
 
 def _edit_read_si(dim, config_name, active_name=""):
-    """读指定配置的尺寸系统值：优先 IDimension.GetSystemValue2(配置名)。
-
-    只读 active 的 SystemValue 在多配置下会读错（2026-12-21 Q9 实测）：
-    活动配置是「默认」时写 scope=V，写完立刻读 SystemValue 仍是「默认」的旧值，
-    会把写成功误判成失败并回滚。GetSystemValue2 按配置名读，不切活动配置。
-    """
-    if config_name:
-        try:
-            val = sw_com._value(dim, "GetSystemValue2", config_name)
-            if val is not None:
-                return float(val)
-        except Exception:  # noqa: BLE001
-            pass
-        if active_name and config_name == active_name:
-            return float(sw_com._value(dim, "SystemValue"))
-        raise sw_com.SwError(
-            "EDIT_FAILED：读不到配置 %s 的尺寸值（GetSystemValue2 返回空）" % config_name
-        )
-    return float(sw_com._value(dim, "SystemValue"))
+    """读指定配置的尺寸系统值：共用 sw_com 的 GetSystemValue2 回退链。"""
+    try:
+        return sw_com.read_dim_config_si(dim, config_name, active_name)
+    except sw_com.SwError as exc:
+        raise sw_com.SwError("EDIT_FAILED：%s" % exc) from exc
 
 
 def _edit_resolve_scope(doc, scope):
@@ -1989,10 +1962,10 @@ def _edit_rollback(doc, items, which, config_names, active_name=""):
                 # 不能用同一个 before_si 覆盖全部。
                 for cfg, before_si in before_by_cfg.items():
                     if cfg:
-                        item["dim"].SetSystemValue3(
-                            before_si, SET_SPECIFIC_CONFIG, _edit_config_array(cfg))
+                        sw_com.write_dim_config_si(item["dim"], before_si, cfg)
                     else:
-                        item["dim"].SetSystemValue3(before_si, which, config_names)
+                        sw_com.write_dim_config_si(
+                            item["dim"], before_si, "", which=which, config_names=config_names)
             else:
                 item["dim"].SetSystemValue3(item["before_si"], which, config_names)
         except Exception:  # noqa: BLE001
@@ -3499,12 +3472,15 @@ def feat_edit(args):
                 # 逐配置按 SET_SPECIFIC_CONFIG 写，回读稳定。
                 for cfg in item["configs"]:
                     if cfg:
-                        item["dim"].SetSystemValue3(
-                            item["target_si"], SET_SPECIFIC_CONFIG, _edit_config_array(cfg))
+                        sw_com.write_dim_config_si(item["dim"], item["target_si"], cfg)
                     else:
-                        item["dim"].SetSystemValue3(item["target_si"], which, config_names)
+                        sw_com.write_dim_config_si(
+                            item["dim"], item["target_si"], "", which=which,
+                            config_names=config_names)
             else:
-                item["dim"].SetSystemValue3(item["target_si"], which, config_names)
+                sw_com.write_dim_config_si(
+                    item["dim"], item["target_si"], "", which=which,
+                    config_names=config_names)
     except Exception as exc:  # noqa: BLE001
         write_error = exc
 

@@ -84,6 +84,25 @@ export function makeParamTools({ call }) {
     async execute(args, exec) {
       try {
         const d = await call('param_set', args, exec)
+        const perCfgLines = (item) => (item.perConfig ?? []).map((p) => {
+          const status = p.ok ? '✓' : `✗ ${p.error ?? ''}`
+          const restored = p.restoreOk ? `（已恢复 ${round(p.restoredMm)} mm）` : ''
+          return `    ${p.config || '(活动配置)'}: ${round(p.beforeMm)} → ${p.afterMm == null ? '-' : round(p.afterMm)} mm ${status}${restored}`
+        })
+        if (d.ok === false) {
+          const lines = [`改尺寸失败（范围 ${d.scope ?? 'current'}）：${d.failure?.error ?? '未知错误'}`]
+          for (const item of d.results ?? []) {
+            if (!item.ok) lines.push(`  ${item.name || '(空)'}: ${item.error ?? ''}`)
+            if (item.perConfig?.length) lines.push(...perCfgLines(item))
+          }
+          if (d.rolledBack) {
+            lines.push('本次已写配置全部回滚，模型保持原值。')
+          } else {
+            const failed = (d.rollbackFailed ?? []).map((x) => `${x.name || '文档'}[${x.config || '-'}]: ${x.error}`)
+            lines.push(`回滚未完全成功，请检查模型：${failed.join('；') || '未知原因'}`)
+          }
+          return { text: lines.join('\n') }
+        }
         const lines = [`改了 ${d.changed ?? 0} 个尺寸（范围 ${d.scope ?? 'current'}）:`]
         for (const item of d.results ?? []) {
           if (item.ok) {
@@ -91,6 +110,7 @@ export function makeParamTools({ call }) {
           } else {
             lines.push(`  ${item.name}: 失败 ${item.error ?? ''}`)
           }
+          if ((item.perConfig?.length ?? 0) > 1) lines.push(...perCfgLines(item))
         }
         if (d.rebuildErrors !== undefined) {
           lines.push(d.rebuildErrors === 0 ? '重建无错误' : `重建错误 ${d.rebuildErrors} 处，检查刚才的值`)

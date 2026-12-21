@@ -7,7 +7,7 @@ SolidWorks 参数与配置工具包（Node 工具 + Python 桥 op）。系列里
 | 工具 | 用途 |
 | --- | --- |
 | `sw_param_list` | 列尺寸（名字/值/所属特征）、配置名、方程式 |
-| `sw_param_set` | 按名字批量改尺寸，改完回读核对 |
+| `sw_param_set` | 按名字批量改尺寸；逐配置写入并回读，失败整批回滚，回包含 `perConfig` 明细 |
 | `sw_param_config` | 列配置 / 切配置 / 新建配置 |
 | `sw_param_equation` | 方程式的列 / 加 / 删 |
 | `sw_param_check` | 重建 + 欠定义草图 + 特征统计 |
@@ -71,6 +71,11 @@ sw_param_check({})            // 交付前自查
 ```
 D1@Sketch1: 失败 写进去 80，读回来 60，对不上
 ```
+
+多配置（`scope=all` 或指定配置名）时不能只读活动配置的值：SW2024 SP0.1 上 `SET_ALL_CONFIGS=2`
+写非活动配置可能读回 0。现在每个配置单独 `SET_SPECIFIC_CONFIG=3` 写、立刻用
+`GetSystemValue2(配置名)` 回读，必要时整批按各配置旧值回滚；回包看 `perConfig`、
+`rolledBack`、`rollbackFailed`。
 
 这是唯一能证明改成功的证据。
 

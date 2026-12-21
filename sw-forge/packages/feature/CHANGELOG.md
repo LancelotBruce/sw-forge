@@ -2,6 +2,10 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-22（Q13：多配置尺寸读写改走 `sw_com` 共用 helper）
+
+`feat_edit` 的配置枚举/读取/写入/回滚改为复用 `sw_com.doc_configs` / `config_variant` / `read_dim_config_si` / `write_dim_config_si`（与 Q13 `param_set` 共用，行为不变）：`scope=all` / 指定配置仍逐配置 `SET_SPECIFIC_CONFIG=3` 写并用 `GetSystemValue2(配置名)` 回读，回滚按各配置旧值恢复。实机回归：同一多配置测试件（默认/Cfg2/Cfg3）`feat_edit` `scope=all` depth 16→18 三配置回读 18、体积 19200→21600；`scope=Cfg2` depth 18→19 只改 Cfg2，Cfg2 体积 22800、bbox 40×19×30；golden 六链 PASS、契约 OK（96 / 108 / 3 / 12）。
+
 ## [未发布] 2026-12-22（`hole_wizard` 真向导补齐：普通孔 / 柱锥沉盲孔 / 两侧贯通，Q3）
 
 `hole_wizard`（工具 `sw_feat_hole_toolbox`）剩余三类不再跳过向导：`type=hole`、柱/锥沉 `end=blind`、沉孔/普通孔 `end=through_both` 现全部走真 `HoleWzd` 特征（`engine=toolbox-wizard`）；仅 `force_geometry:true` 或自校验不通过且 `fallback` 放行时才回落几何等效（`engine=geometry-forced`）。
