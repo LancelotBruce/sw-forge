@@ -1758,8 +1758,12 @@ _EDIT_UNSUPPORTED = (
      "reason": "HoleWzd（异型孔向导）已接入统一编辑；其他孔/旧式孔特征请按实际生成的树特征类型处理或重建"},
     {"key": "sweep", "label": "扫描", "contains": ("sweep",),
      "reason": "扫描切除/曲面参数不是单一标量尺寸"},
-    {"key": "loft", "label": "放样", "contains": ("loft",),
-     "reason": "截面/引导/起止约束不是单一标量尺寸，暂无标量编辑字段"},
+    {"key": "loft", "label": "放样", "contains": ("loft", "blend"), "rebuild": True,
+     "reason": "放样为非标量定义特征：由截面草图/引导线/中心线/起止约束定义，无独立主控标量尺寸"
+               "（本机 GetTypeName2 实测为 Blend；ILoftFeatureData 的 Merge/AdvancedSmoothing/"
+               "StartTangentLength/StartConstraintDraftAngle 可写且回读稳定，但简单放样体积/包围盒不变；"
+               "截面/引导曲线为对象数组，切向/拔模/薄壁需配套引用，均非单一标量）；"
+               "请删除原特征后按新定义重建"},
     {"key": "flex", "label": "弯曲", "contains": ("flex",),
      "reason": "Flex 变形量映射尚未实机确认"},
     {"key": "thread", "label": "螺纹", "contains": ("thread",),
@@ -3201,6 +3205,8 @@ def feat_edit(args):
         （mm）、countersink_diameter（mm）/countersink_angle_deg（度）（走
         IWizardHoleFeatureData2 + ModifyDefinition，仅 scope=current；通孔不支持 depth；
         非螺纹不支持 thread_depth；非沉孔不支持对应沉头字段）
+      - 放样（本机 GetTypeName2=Blend）：ILoftFeatureData 无独立主控标量，明确返回
+        EDIT_NOT_SUPPORTED + “非标量定义特征，请删除原特征后按新定义重建”
       - 别名：radius_mm / width_mm / depth_mm / thickness_mm / pitch_mm / rev 等价
       - scope：current（默认，与旧行为一致）/ all / 具体配置名
       - dry_run：true 只读目标尺寸并预演，不写入

@@ -2,6 +2,10 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-22（F4：放样编辑终态，真实类型 `Blend` 显式删除重建）
+
+`ops_feature.py` 的 `_EDIT_UNSUPPORTED` 中 `loft` 项 `contains` 补上 `"blend"` 并标 `rebuild: True`：本机 SW2024 SP0.1 实测放样特征 `GetTypeName2()` 为 **`Blend`**（不是 `Loft`），此前会落到“类型 Blend 未登记编辑策略”；现在 `feat_edit` 统一返回 `EDIT_NOT_SUPPORTED：特征 放样1（Blend，放样）非标量定义特征，请删除重建：…请删除原特征后按新定义重建`。实机探测 `GetDefinition()` 为 `ILoftFeatureData`（76 成员）：`Profiles/GuideCurves/Centerline/PickPoints` 是对象数组，`Merge/AdvancedSmoothing/StartTangentLength/StartConstraintDraftAngle` 等标量字段对简单圆-圆放样可 `ModifyDefinition` 并回读一致但体积/bbox 均不变（无切向/引导引用时只是辅助开关），截面/引导/起止约束无独立主控标量，故不接入标量编辑。离线新增 `scripts/regression_loft_edit_f4.py` PASS；实机 `feat_edit` 验证通过（带额外 `depth=10` 也被不支持分支拦截，几何不变 19896.0477 mm³ / 1 实体）；`contract.py --check` OK（96 工具 / 113 op / 3 MCP / 17 op-only）、`check-syntax.mjs` 119/119，`/reload` 后 golden 六链 PASS。同步 `docs/skills/sw-forge/references/feature-edit.md`、`NOTES-internals.md`、`TOOLS.md`、`packages/feature/README.md`。无版本号变更。
+
 ## [未发布] 2026-12-22（F10–F12 收口：镜像/分割线/投影曲线编辑不支持项明确删除重建）
 
 `ops_feature.py` 的 `_EDIT_UNSUPPORTED` 中 `mirror`、`split_line`、`project_curve` 三项标记 `rebuild: True`，reason 统一为“非标量定义特征，无独立标量尺寸，请删除原特征后按新定义重建”；新增 `_edit_unsupported_is_rebuild(kind)`，`feat_edit` 不支持分支返回 `EDIT_NOT_SUPPORTED：…非标量定义特征，请删除重建：…` 文案，不再让调用方误以为可通过普通尺寸编辑处理。`support_levels.py` 原有 beta reason 已覆盖这三类，无需改动。离线回归：`scripts/regression_feature_edit_unsupported.py` PASS（helper + `feat_edit` 分支，覆盖 MirrorFeature/SplitLine/ProjectionCurve 等类型名，不连接 COM）；`contract.py --check` OK，`check-syntax.mjs` 118/118。无版本号变更。
