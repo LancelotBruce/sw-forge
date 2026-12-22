@@ -6,12 +6,13 @@
 ## op 参数速查
 - `drawing` — 出工程图（`model` `paper` `layout` `views` `scale` `save`）
 - `section` — 剖面（`on`/`face_point_mm` `offset_mm` `rot_x_deg` `rot_y_deg` `reverse` `cap` `graphics_only` `zonal` `clear` `remove` `second` `third`）
-**工程图 / 国标（13）**
+**工程图 / 国标（14）**
 - `drawing_title`（`name` `code` `material` `scale`）；`drawing_annotate`（`types` `view` `allViews` `mergeSameDia` `diaToleranceMm` `markModel`）
 - `drawing_section`（`view` `depthMm` `label` `reverse` `autoHatch` `notAligned`）；`drawing_export`（`format` `path` `overwrite`）
 - 2D 标注链：`drawing_pick`（`view` `boxMm` `stepMm` `types` `resolve`）→ `drawing_dimension`（`a` `b` `kind` `expect_mm` `tol_mm`）→ `drawing_dimensions`（`action`:list/delete/move）
 - `dwg_bom` / `dwg_read_bom` / `dwg_sheet`（`action`:list/new/activate）/ `dwg_detail_view`（`sheet` `view` `centerMm` `radiusMm` `placeMm` `scale` `label`）
 - `gb_lookup`（`zone`+`d` 或 `keywayD`）/ `drawing_check`（`texts` `material` `keyway` `sections` `datums`，零依赖只判文字层）
+- `drawing_review`（`doc` `marginMm` `includeModelDims` `scaleTol` `limit`，只读图面自检：视图比例/越界/原始 token/模型尺寸导入状态）
 
 ### 工程图
 - `drawing`：视图只认中文 `*前视/*上视/*右视/*等轴测`（英文名静默 None 且 0 s）；建完自动回图框（`viewFit`、`oversize`+`suggestedScale`）；`View.Position` 单位**米**，移完 `EditRebuild3` 再读 `GetOutline`。首次存盘可能很慢（>40 s 带 `slow:true`），二次毫秒级。

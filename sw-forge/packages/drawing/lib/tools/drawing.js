@@ -301,11 +301,95 @@ function makeExportTool({ call }) {
   })
 }
 
+/** 图面自检报告（只读、无弹窗）。 */
+function makeReviewTool({ call }) {
+  return defineTool({
+    name: 'sw_dwg_review',
+    description:
+      '工程图图面自检报告（只读、无弹窗、不改图不保存）：检查视图比例是否一致、'
+      + '视图是否超出图框/纸张、尺寸标注是否残留 <MOD-DIAM>/<MOD-RADIUS> 等原始 token、'
+      + '模型已标记尺寸是否已导入当前图纸。返回分项 checks 与问题清单；'
+      + '只做确定性规则，复杂 GD&T / DrawingSpec 不在本期范围。',
+    parameters: {
+      type: 'object',
+      properties: {
+        doc: { type: 'string', description: '目标图纸名或路径，留空用当前活动文档' },
+        marginMm: { type: 'number', description: '视图离纸边的安全边 mm，默认 4' },
+        includeModelDims: {
+          type: 'boolean',
+          description: '是否只读扫描参考模型尺寸标记并对照导入状态，默认 true',
+        },
+        scaleTol: { type: 'number', description: '视图比例一致性容差，默认 0.0001' },
+        limit: { type: 'integer', description: '问题清单里列出的尺寸名上限，默认 30' },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 90_000,
+    async execute(args, exec) {
+      try {
+        const r = await call('drawing_review', args, exec)
+        if (r.ok === false) return { text: `${r.code ?? 'REVIEW_FAILED'}: ${r.message ?? '自检失败'}` }
+        const s = r.summary ?? {}
+        const d = r.drawing ?? {}
+        const lines = []
+        const status = s.status === 'fail' ? '不合格' : (s.status === 'warn' ? '有提醒' : '通过')
+        lines.push(`图面自检${status}：${s.errors ?? 0} 错误 / ${s.warnings ?? 0} 提醒 / ${s.infos ?? 0} 提示（${d.sheet ?? '当前图纸'}）`)
+        const size = Array.isArray(d.sheetSizeMm) ? `${d.sheetSizeMm[0]}×${d.sheetSizeMm[1]} mm` : '幅面未知'
+        lines.push(`  图纸 ${d.title ?? '?'}：${size}，图纸比例 ${d.sheetScale ?? '?'}:1，视图 ${s.views ?? 0} 个，尺寸 ${s.dimensions ?? 0} 条`)
+
+        const checks = r.checks ?? {}
+        const vs = checks.viewScale
+        if (vs) {
+          lines.push(`- 视图比例：${checkLabel(vs.status)}${vs.distinctScales?.length ? `（${vs.distinctScales.join(':1 / ')}:1）` : ''}`)
+        }
+        const vb = checks.viewBounds
+        if (vb) {
+          lines.push(`- 视图越界：${checkLabel(vb.status)}（安全边 ${vb.marginMm} mm）`)
+        }
+        const dt = checks.dimensionText
+        if (dt) {
+          lines.push(`- 标注文本：${checkLabel(dt.status)}（扫描 ${dt.scanned ?? 0} 条）`)
+        }
+        const md = checks.modelDimensions
+        if (md) {
+          if (md.status === 'unavailable' || md.status === 'skipped') {
+            lines.push(`- 模型尺寸：跳过（${md.note ?? md.status}）`)
+          } else {
+            lines.push(`- 模型尺寸：${checkLabel(md.status)}（已标记 ${md.marked ?? 0}，已导入 ${md.imported ?? 0}，未标记 ${md.unmarked ?? 0}）`)
+            if ((md.missingMarked ?? []).length) {
+              lines.push(`  未导入：${md.missingMarked.slice(0, 8).join('、')}${(md.missingMarkedCount ?? 0) > 8 ? ` 等 ${md.missingMarkedCount} 条` : ''}`)
+            }
+          }
+        }
+
+        const issues = r.issues ?? []
+        for (const issue of issues.slice(0, 20)) {
+          lines.push(`  [${issue.severity}] ${issue.code}：${issue.message}`)
+        }
+        if (issues.length > 20) lines.push(`…共 ${issues.length} 条问题，只列前 20 条`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  })
+}
+
+function checkLabel(status) {
+  if (status === 'pass') return '通过'
+  if (status === 'warn') return '有提醒'
+  if (status === 'fail') return '不合格'
+  return status === 'skipped' ? '跳过' : (status ?? '未知')
+}
+
 export function makeDrawingEnhanceTools({ call }) {
   return [
     makeTitleTool({ call }),
     makeAnnotateTool({ call }),
     makeSectionTool({ call }),
     makeExportTool({ call }),
+    makeReviewTool({ call }),
   ]
 }

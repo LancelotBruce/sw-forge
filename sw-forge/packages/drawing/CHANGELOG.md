@@ -1,5 +1,11 @@
 # sw-forge-drawing CHANGELOG
 
+## [0.2.3] 续 · 2026-12-22（G1 图面自检报告）
+
+- 新增只读 op `drawing_review` 与工具 `sw_dwg_review`：不改图、不弹窗、不保存，检查视图比例一致性、视图轮廓越界（4 mm 安全边/纸边）、尺寸文本残留 `<MOD-DIAM>`/`<MOD-RADIUS>` 等原始 token、参考模型已标记/未标记尺寸与当前图纸导入状态。
+- 新增 `py/drawing_review.py`：纯规则 `build_report` 可离线回归，COM 读取集中在 `review_drawing`（只用 Getter，读失败降级为 skipped/unavailable）。
+- 离线回归 `scripts/regression_drawing_review_g1.py` 6/6 PASS。
+
 ## [0.2.3] 2026-12-21
 
 从 `sw-forge`（core）拆出独立工程图包，承接 14 个工具与对应 Python op，为后续工程图工具预留扩展位置。

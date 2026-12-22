@@ -8,14 +8,21 @@
   drawing_title    图纸比例复位 + 名称/代号/材料写入标题栏（图纸级/模型级双写）
   drawing_annotate InsertModelAnnotations4 导入已标记尺寸（可选先批量补标记）
   drawing_section  激活父视图画剖切线并生成剖视图（depth 必须贯穿、notAligned 自由落位）
+  drawing_review   只读图面自检（比例/越界/原始文本 token/模型尺寸导入状态）
 
-约定：本文件只做参数解析与结果整理，COM 细节全在 sw_com.py；不跨包 import。
+约定：本文件只做参数解析与结果整理，COM 细节在 sw_com.py / drawing_review.py；不跨包 import。
 """
 
 import os
 import re
+import sys
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 import sw_com
+import drawing_review as drawing_review_impl
 from sw_forge_runtime import (
     _sw, _target_doc, _need, _abs_path, _extension_save_as, log,
 )
@@ -276,6 +283,40 @@ def drawing_dimensions(args):
         position_mm=args.get("positionMm") or args.get("position_mm"),
         include_sheet=bool(args.get("includeSheet", True)),
         with_position=bool(args.get("withPosition", True)),
+    )
+
+
+@op
+def drawing_review(args):
+    """工程图图面自检（只读、无弹窗、不改图不保存）。
+
+    args:
+      doc: 目标图纸（名或路径）；留空用当前活动文档。
+      marginMm: 视图离纸边的安全边，默认 4.0 mm（0=只按纸边判越界）。
+      includeModelDims: 默认 true；只读扫描参考模型已标记/未标记尺寸，
+                        对照当前图纸是否已导入（不改 MarkedForDrawing）。
+      scaleTol: 视图比例一致性容差，默认 0.0001。
+      limit: 问题里列出的尺寸名上限，默认 30。
+
+    检查四类：视图比例一致性与图纸比例对照、视图轮廓是否超出图框/纸张、
+    尺寸文本是否残留 <MOD-DIAM>/<MOD-RADIUS> 等原始 token、模型已标记尺寸
+    是否已导入当前图纸。返回 checks 分项 + issues + summary，可直接给 agent
+    做收尾自检；复杂 GD&T / DrawingSpec 不在本期范围。
+    """
+    sw = _sw(args)
+    drw = _target_doc(sw, args)
+    if sw_com._doc_type(drw) != sw_com.SW_DOC_DRAWING:
+        raise sw_com.SwError(
+            "BAD_REQUEST：drawing_review 只对工程图有效（当前是 %s）"
+            % sw_com.DOC_TYPE_NAMES.get(sw_com._doc_type(drw), "未知"))
+    return drawing_review_impl.review_drawing(
+        drw,
+        margin_mm=float(args.get("marginMm") if args.get("marginMm") is not None
+                        else args.get("margin_mm", 4.0)),
+        include_model_dims=bool(args.get("includeModelDims",
+                                         args.get("include_model_dims", True))),
+        scale_tol=float(args.get("scaleTol", 0.0001)),
+        limit=int(args.get("limit", 30)),
     )
 
 

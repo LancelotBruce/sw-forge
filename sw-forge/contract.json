@@ -2,8 +2,8 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 96,
-    "ops": 113,
+    "tools": 97,
+    "ops": 114,
     "mcpTools": 3,
     "opOnly": 17,
     "byPackage": {
@@ -28,8 +28,8 @@
         "ops": 5
       },
       "drawing": {
-        "tools": 14,
-        "ops": 13
+        "tools": 15,
+        "ops": 14
       },
       "sheetmetal": {
         "tools": 1,
@@ -204,6 +204,17 @@
       "file": "packages/drawing/lib/tools/bom.js",
       "ops": [
         "dwg_read_bom"
+      ],
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "sw_dwg_review",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/drawing.js",
+      "ops": [
+        "drawing_review"
       ],
       "support": {
         "level": "stable"
@@ -1356,6 +1367,15 @@
       }
     },
     {
+      "name": "drawing_review",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_drawing.py",
+      "doc": "工程图图面自检（只读、无弹窗、不改图不保存）。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "drawing_section",
       "package": "drawing",
       "file": "packages/drawing/py/ops_drawing.py",
@@ -2175,21 +2195,21 @@
     ],
     "counts": {
       "tools": {
-        "stable": 93,
+        "stable": 94,
         "beta": 3,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
-        "stable": 105,
+        "stable": 106,
         "beta": 7,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
-        "stable": 198,
+        "stable": 200,
         "beta": 10,
         "experimental": 1,
         "planned": 0,
