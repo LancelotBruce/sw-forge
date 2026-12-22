@@ -351,19 +351,35 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
 
 ## 坑
 
-- **放样取轮廓：别再靠"最后两张草图"**（2026-12-21 R6-2）。`loft` 现在支持
-  `planes:["front","基准面1"]` 按**基准面**选轮廓（`pickedBy="plane-match"`，回包
-  `planeMatches[{plane, sketch, normalDot, gapMm}]`），顺序由面给，中间插草图也不会错位。
-  判定用 `ProfileFeature.GetSpecificFeature2 → ISketch.ModelToSketchTransform.ArrayData`
-  （**不用进草图**）：法向点积 ≥ 0.9999 且草图原点沿法向偏移 ≤ 0.2 mm。
-  这份 ArrayData 的**方向约定没定死**（叫 ModelToSketch，但偏移面 z=30 的草图按字面算
-  原点是 (0,0,−30)），所以代码同时算"草图→模型"和"模型→草图"两种解释都试。
-- **放样雷区：多出来的草图建在"上视"面上就会失败**（2026-12-21 实测，反复复现）。
-  轮廓两张在前视 + 基准面1（Ø20→Ø8，体积 4900.585）本身没问题；只要**轮廓之外最后建的那张
-  草图落在上视面**，同一个 `InsertProtrusionBlend2` 就回 None——`profiles` 显式指定、压缩那张
-  草图、`EditRebuild3` 后重试都不救；同一张草图建在**前视或右视**上则完全正常；把上视草图
-  挪到轮廓**之前**建也正常。选择集点数确认是 2（不是多选）。现在 `loft` 会先核选择集点数、
-  回 None 再重建重试一次，仍失败才报 `LOFT_FAILED` 并在文案里点出这条雷区。
+- **放样取轮廓：别再靠"最后两张草图"**（2026-12-21 R6-2；2026-12-22 Q5 收口）。
+  `loft` 支持 `planes:["front","基准面1"]` 按**基准面**选轮廓（`pickedBy="plane-match"`，
+  回包 `planeMatches[{plane, sketch, normalDot, gapMm}]`），顺序由面给，中间插草图也不会错位；
+  优先级 `profiles` > `planes` > 最后两张。判定用
+  `ProfileFeature.GetSpecificFeature2 → ISketch.ModelToSketchTransform.ArrayData`（**不用进草图**）：
+  法向点积 ≥ 0.9999 且草图原点沿法向偏移 ≤ 0.2 mm。
+- **`ModelToSketchTransform` 方向已定死：模型→草图**（2026-12-22 实机复核）。前 9 个是列主序
+  3×3 旋转 A，后 3 个是平移 t（米），草图原点在模型里 = `-Aᵀ·t`，模型法向 = A 的第三行。
+  实测 front 偏移 30 / top 偏移 25 / right 偏移 20 与实体上视面 y=15 的草图，算出的原点/法向
+  与 `RefPlane.Transform.ArrayData` / 实体面 `Normal` 全部一致（(0,0,30)/(0,25,0)/(20,0,0)/(0,15,0)）。
+  旧实现同时返回“草图→模型”的假原点，会把偏移面草图误配到同方向的另一张基准面
+  （如 y=15 的面草图 gap 0 误配成上视基准面 y=0），现已删掉假解释。
+- **实体平面上的草图可以放样，但 `planes` 不按实体面索引**（2026-12-22）：
+  `ISketch.GetReferenceEntity(byref)` 对实体面返回 LEntityType=2、`Normal` 可读、无 `GetTypeName2`；
+  其 `ModelToSketchTransform` 仍可读，所以显式 `profiles` 直接能放样（实机 box 顶面 y=15 Ø12 →
+  基准面1 y=25 Ø6：体积 36659.63 = 36000 + 659.73 理论，误差 0.015%）。`planes` 只认 RefPlane 名单，
+  若同法向实体面草图偏移 > 0.2 mm 配不上，抛 `LOFT_PROFILE_ON_FACE_UNSUPPORTED`，
+  提示改用 `profiles` 或建重合基准面（此前“PlanarFace 无 Transform”只指实体面没有
+  `IRefPlane.Transform`，不是没有 `ISketch.ModelToSketchTransform`）。
+- **放样雷区：多出来的草图建在“上视”面上就会失败**（2026-12-21 实测，反复复现）；
+  **2026-12-22 起在 `loft` 入口前置检查**。轮廓两张在前视 + 基准面1（Ø20→Ø8，体积 4900.585）
+  本身没问题；只要**轮廓之外最后建的那张草图落在上视面**，`InsertProtrusionBlend2` 就回 None——
+  `profiles` 显式指定、压缩那张草图、`EditRebuild3` 后重试都不救；同一张草图建在**前视或右视**
+  上则完全正常；把上视草图挪到轮廓**之前**建也正常。现在清选择/放样之前先扫顶层未压缩草图
+  （不递归子特征，毫秒级），命中就直接抛 `LOFT_TRAILING_TOP_SKETCH` 并给修复提示
+  （挪到轮廓前 / 改前视右视 / 只传 profiles 也绕不过），不再等 SW 静默回 None、不改文档。
+- **混合轮廓放样实测**（2026-12-22）：前视 40×20 矩形 + 基准面1(z=40) Ø16 圆，
+  `planes=["front","基准面1"]` → 单实体、`planeMatches` 两项 gap 0.0、体积 18780.88 mm³；
+  垂直面矩形按面选交互通过。
 - **全局串行**。桥用一把锁，不要并发提交——SW 单实例，"当前选中的面/边"是全局状态，并发会让圆角加到错的边上。
 - **`build` 的 `sketch` 步只认 front / top / right**（`on="face"` 会报 `COM_ERROR：选不中基准面 'face'`）。要在实体面上画，先单独调 `sketch_face`，再把草图名交给 `extrude` / `cut` 步——2026-12-13 实测，面上盲切朝材料内可用。
 - **批量自动跑脚本时先认领文档**。`NewDocument` 出来的文档不一定是 `ActiveDoc`（焦点可能还留在你正开着的那件上），这时按名字选基准面会落到别的文档上，症状是草图名对不上树（`SELECT_FAILED：选不中源草图 草图N`，单跑却必过）。跑之前显式激活并回读标题一致再开工。

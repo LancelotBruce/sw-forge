@@ -99,6 +99,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 - `sketch_convert` 没选中也返回 True，判成功只看 `added>0`；`plane` 负偏移必须 `flip:true`；轴必须落在基准面内。
 - `feat_dome` 选面 mark=1；`feat_shell` 回 ok 恒真，查 `Shell`；`feat_flex` 枚举 0/1/2/3 与文档相反且没有改参数 API。
 - `cut` 盲切默认双向，单向要 `one_way:true`+方向；穿壁孔用 `through_all_both`；`feat_pattern` 圆周先查 Z 轴，`PATTERN_PRECONDITION` 别重试。
+- `loft` 可选轮廓：`profiles` 显式最稳；`planes` 按基准面名单匹配（`LOFT_PROFILE_ON_FACE_UNSUPPORTED` 时实体面草图改用 `profiles`）；轮廓外最后一张草图在上视面会前置报 `LOFT_TRAILING_TOP_SKETCH`（挪到轮廓前或改前视/右视）。
 - `feat_sweep_cut` 实体轮廓本机不可用（`SWEEP_CUT_NO_SOLID_PROFILE`）；失败 `GetLastFeatureAdded` 可能是旧特征，核对新特征名。
 - 柱/锥沉盲孔须给 118° 钻尖角（Value5/Value2）；`type=hole` 默认 356，355/708 的 `size` 要 `Øx.x`；盲孔底孔深必须 > 螺纹深。
 - `drawing` 视图只认中文 `*前视/*上视/*右视/*等轴测`；`View.Position` 单位米；出图首次存盘可能 >40 s。

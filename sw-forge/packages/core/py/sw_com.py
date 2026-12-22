@@ -5849,18 +5849,25 @@ def revolve(
 
 
 def _sketch_frames(feat) -> list[dict[str, Any]]:
-    """读草图所在平面的法向/原点候选：`ISketch.ModelToSketchTransform.ArrayData`。
+    """读草图所在平面的法向/原点：`ISketch.ModelToSketchTransform.ArrayData`。
 
-    2026-12-21 实测：`ProfileFeature.GetSpecificFeature2` 直接给 ISketch，
-    读 `ModelToSketchTransform` **不需要进草图**（进草图那条路见
+    `ProfileFeature.GetSpecificFeature2` 直接给 ISketch，读
+    `ModelToSketchTransform` **不需要进草图**（进草图那条路见
     `_active_sketch_matrix`，代价是会改活动文档状态）。
 
-    方向约定**没定死**：名字叫 ModelToSketch，按字面是"模型→草图"（原点会变成
-    `-R^T·o`，偏移面的草图原点会是负的）；但同一个 ArrayData 当成"草图→模型"
-    也说得通。实测只发生过一次误判：`基准面1`（z=30）上的草图按前者算出原点
-    (0,0,-30)，与面原点 (0,0,30) 差 60 mm 被判成"不在面上"。
-    所以这里**两种解释都返回**，由调用方逐个试——宁可多试一个候选，
-    也不要按猜定的约定把好轮廓筛掉。
+    方向约定：`ModelToSketchTransform` 是**模型→草图**。前 9 个数是列主序 3×3
+    旋转矩阵 A（草图轴在模型里的方向），后 3 个数是平移 t（米），满足
+    `p_sketch = A·p_model + t`。因此草图原点（p_sketch=0）在模型里是
+    `-Aᵀ·t`，模型法向是 A 的第三行（即 Aᵀ 的第三列）。
+
+    2026-12-22 实机复核（SW2024 SP0.1）：
+      * front 偏移 30、top 偏移 25、right 偏移 20 的基准面草图原点分别算出
+        (0,0,30)/(0,25,0)/(20,0,0)，与 `RefPlane.Transform.ArrayData` 一致；
+      * 实体上视面（y=15）上的草图算出原点 (0,15,0)、法向 (0,1,0)，与
+        `GetReferenceEntity().Normal` 一致。
+    旧实现额外返回“草图→模型”的解释（把 t 当原点），在偏移面/实体面草图上
+    会凭空多出一个沿面法向错位的假原点，可能误匹配到另一张平行基准面
+    （如 y=15 的面草图误配成上视基准面 y=0）。现在只返回真解释。
     """
     try:
         sketch = _value(feat, "GetSpecificFeature2")
@@ -5875,15 +5882,9 @@ def _sketch_frames(feat) -> list[dict[str, Any]]:
          [data[1], data[4], data[7]],
          [data[2], data[5], data[8]]]
     t = [data[9] / MM, data[10] / MM, data[11] / MM]
-    frames = []
-    # 解释一：草图→模型。原点=平移，法向=第三列。
-    col3 = [a[0][2], a[1][2], a[2][2]]
-    frames.append({"n": _unit(col3), "origin_mm": t})
-    # 解释二：模型→草图。原点=-Aᵀ·t，模型法向=Aᵀ 的第三列=A 的第三行。
     origin = [-sum(a[i][k] * t[i] for i in range(3)) for k in range(3)]
-    row3 = [a[2][0], a[2][1], a[2][2]]
-    frames.append({"n": _unit(row3), "origin_mm": origin})
-    return frames
+    normal = _unit([a[2][0], a[2][1], a[2][2]])
+    return [{"n": normal, "origin_mm": origin}]
 
 
 def _unit(vec: list[float]) -> list[float]:
@@ -5918,6 +5919,173 @@ def _plane_by_key(items, key: str):
     return None, None
 
 
+def _variant_int(value) -> int | None:
+    """把 pywin32 的 byref VARIANT / 标量统一成 int；读不到返回 None。"""
+    if value is None:
+        return None
+    try:
+        raw = getattr(value, "value", value)
+        if isinstance(raw, (tuple, list)):
+            raw = raw[0] if raw else None
+        return int(raw) if raw is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _sketch_reference_info(feat) -> dict[str, Any]:
+    """读草图挂靠的参考实体：基准面（RefPlane）还是实体平面（PlanarFace）。
+
+    `ISketch.GetReferenceEntity(byref LEntityType)` 的实测结果（SW2024）：
+      * 基准面草图：实体是 Feature，`GetTypeName2()=="RefPlane"`，LEntityType=4；
+      * 实体平面草图：实体是 Face，`Normal` 可读、没有 `GetTypeName2`，LEntityType=2；
+        `ModelToSketchTransform` 仍有 16 个 double，但面部参考本身不是 RefPlane，
+        没有 `IRefPlane.Transform`，所以按基准面名单匹配时不能被当成 RefPlane。
+    """
+    out: dict[str, Any] = {"kind": "unknown", "entityType": None, "type": "", "normal": None}
+    try:
+        sketch = _value(feat, "GetSpecificFeature2")
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = f"{type(exc).__name__}: {exc}"
+        return out
+    if sketch is None:
+        return out
+    entity_type = _byref_int(0)
+    try:
+        entity = _value(sketch, "GetReferenceEntity", entity_type)
+    except Exception as exc:  # noqa: BLE001
+        out["entityType"] = _variant_int(entity_type)
+        out["error"] = f"{type(exc).__name__}: {exc}"
+        return out
+    out["entityType"] = _variant_int(entity_type)
+    if entity is None:
+        return out
+    try:
+        out["type"] = str(_value(entity, "GetTypeName2"))
+    except Exception:  # noqa: BLE001
+        out["type"] = ""
+    if out["type"] == "RefPlane":
+        out["kind"] = "refplane"
+        return out
+    # 实体平面：IFace2/Normal 是属性，返回 (nx, ny, nz)
+    try:
+        raw = _value(entity, "Normal")
+        vals = [float(v) for v in list(raw)][:3]
+        if len(vals) == 3 and sum(v * v for v in vals) > 1e-12:
+            out["kind"] = "planar_face"
+            out["normal"] = _unit(vals)
+            return out
+    except Exception:  # noqa: BLE001
+        pass
+    # 兼容 Normal 受 COM 包装影响读不出的情况：实测实体面固定是 2
+    if out["entityType"] == 2:
+        out["kind"] = "planar_face"
+    elif out["type"]:
+        out["kind"] = "other"
+    return out
+
+
+def _sketch_plane_normals(feat, ref_info: dict[str, Any] | None = None) -> list[list[float]]:
+    """草图平面法向候选：优先取参考面法向，再用 ModelToSketchTransform 兜底。"""
+    out: list[list[float]] = []
+    if ref_info and ref_info.get("normal"):
+        out.append(list(ref_info["normal"]))
+    for frame in _sketch_frames(feat):
+        normal = frame.get("n")
+        if normal and len(normal) >= 3:
+            out.append([float(c) for c in normal[:3]])
+    return out
+
+
+def _is_top_plane_normal(normal: list[float]) -> bool:
+    """是否上视方向（世界 Y 轴 ±）。前视法向 Z、右视法向 X，均不满足。"""
+    return len(normal) >= 3 and abs(float(normal[1])) >= 0.999
+
+
+def _feature_is_suppressed(feat) -> bool:
+    try:
+        return bool(_value(feat, "IsSuppressed"))
+    except Exception:  # noqa: BLE001
+        try:
+            raw = _value(feat, "IsSuppressed2", 1, None)
+            if isinstance(raw, (tuple, list)):
+                return bool(raw[0]) if raw else False
+            return bool(raw)
+        except Exception:  # noqa: BLE001
+            return False
+
+
+def _loft_sketch_entries(doc) -> list[tuple[str, Any]]:
+    """顶层链里未压缩的草图，保持创建顺序（loft 前置检查用）。
+
+    只走顶层 `GetNextFeature`，不递归子特征：用于放样的轮廓/插队草图都是未消费
+    的顶层草图；被特征消费的草图挂在别的特征下面，不可能是“轮廓之外最后一张”。
+    这样避开 `tree_items()` 对螺旋线/实体文件夹的昂贵递归（实测 J03 3.8 s → 毫秒级）。
+    """
+    out: list[tuple[str, Any]] = []
+    seen: set = set()
+    try:
+        feat = _value(doc, "FirstFeature")
+    except Exception:  # noqa: BLE001
+        return out
+    while feat is not None and len(seen) < 4000:
+        key = _feature_key(feat)
+        if key in seen:
+            break
+        seen.add(key)
+        try:
+            kind = str(_value(feat, "GetTypeName2"))
+        except Exception:  # noqa: BLE001
+            kind = ""
+        if kind == "ProfileFeature" and not _feature_is_suppressed(feat):
+            try:
+                name = str(_value(feat, "Name"))
+            except Exception:  # noqa: BLE001
+                name = "?"
+            out.append((name, feat))
+        try:
+            feat = _value(feat, "GetNextFeature")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
+def _loft_preflight_trailing_top(sketch_entries: list[tuple[str, Any]],
+                                 selected_names: list[str]) -> dict[str, Any] | None:
+    """放样雷区前置检查：轮廓之外最后一张草图在上视面时 SW 会静默回 None。
+
+    2026-12-21 R6-2 实测：轮廓（前视 + 基准面1）本身没问题，只要最后创建的是
+    轮廓外一张上视面草图，`InsertProtrusionBlend2` 就回 None（选择集确实是 2 个，
+    重建重试也无效）；把该草图挪到轮廓之前建即正常。这里在选对象/重建前拦下，
+    避免再等 SW 失败。
+    """
+    if not sketch_entries or not selected_names:
+        return None
+    selected = set(selected_names)
+    last_name, last_feat = sketch_entries[-1]
+    if last_name in selected:
+        return None
+    ref = _sketch_reference_info(last_feat)
+    top_normal = next((n for n in _sketch_plane_normals(last_feat, ref)
+                       if _is_top_plane_normal(n)), None)
+    if top_normal is None:
+        return None
+    return {"sketch": last_name,
+            "normal": [round(float(c), 4) for c in top_normal],
+            "referenceKind": ref.get("kind") or "unknown"}
+
+
+def _loft_face_sketch_hint(sketch_feats: list[tuple[str, Any]], limit: int = 4) -> str:
+    face_names = [name for name, feat in sketch_feats
+                  if _sketch_reference_info(feat).get("kind") == "planar_face"]
+    if not face_names:
+        return ""
+    shown = "、".join(face_names[:limit])
+    more = "" if len(face_names) <= limit else " 等 %d 张" % len(face_names)
+    return ("另发现画在实体平面上的草图：%s%s（PlanarFace 无 Transform，"
+            "按面匹配只认 RefPlane，可改用 profiles 显式指定或在基准面上重画）"
+            % (shown, more))
+
+
 def loft(doc, profiles: list[str] | None = None,
          planes: list[str] | None = None) -> dict[str, Any]:
     """两张以上草图放样成实体。参数形状照 `Program.cs:1984` 的 InsertProtrusionBlend2。
@@ -5941,6 +6109,7 @@ def loft(doc, profiles: list[str] | None = None,
     candidates: list[str] = []
     plane_matches: list[dict[str, Any]] = []
     items: list[tuple[str, str, Any]] | None = None
+    sketch_feats: list[tuple[str, Any]] | None = None
     if len(names) < 2 and len(plane_keys) >= 2:
         items = tree_items(doc)
         sketch_feats = [(name, feat) for name, kind, feat in items if kind == "ProfileFeature"]
@@ -5988,9 +6157,34 @@ def loft(doc, profiles: list[str] | None = None,
                     best = {"plane": pname, "sketch": sname,
                             "normalDot": round(dot, 6), "gapMm": round(gap, 4)}
             if best is None:
+                face_names = {name for name, feat in sketch_feats
+                              if _sketch_reference_info(feat).get("kind") == "planar_face"}
+                face_hits: list[tuple[str, float]] = []
+                for sname, frame in frames:
+                    if sname not in face_names:
+                        continue
+                    sn = frame["n"]
+                    dot = abs(sum(a * b for a, b in zip(sn, pn)))
+                    if dot < 0.9999:
+                        continue
+                    gap = abs(sum((a - b) * c for a, b, c in zip(frame["origin_mm"], po, pn)))
+                    face_hits.append((sname, gap))
+                if face_hits:
+                    face_hits.sort(key=lambda hit: hit[1])
+                    fname, fgap = face_hits[0]
+                    raise SwError(
+                        "LOFT_PROFILE_ON_FACE_UNSUPPORTED：基准面 %r（法向 %s）上没有可匹配的"
+                        "基准面草图；草图 %r 落在实体平面上（PlanarFace 无 Transform），"
+                        "与请求基准面法向一致但偏移 %.4f mm，planes 按 RefPlane 名单匹配不到它。"
+                        "修复：改用 profiles 显式指定该实体面草图（放样本身支持实体面草图），"
+                        "或在该位置新建/复用重合基准面后再按面选。"
+                        % (pname, [round(c, 4) for c in pn], fname, fgap)
+                    )
+                face_hint = _loft_face_sketch_hint(sketch_feats)
                 raise SwError(
-                    "LOFT_PROFILE_NOT_ON_PLANE：%r（法向 %s）上没有草图。树里草图：%s"
-                    % (pname, [round(c, 4) for c in pn], ", ".join(candidates))
+                    "LOFT_PROFILE_NOT_ON_PLANE：%r（法向 %s）上没有草图。树里草图：%s%s"
+                    % (pname, [round(c, 4) for c in pn], ", ".join(candidates),
+                       ("；" + face_hint) if face_hint else "")
                 )
             plane_matches.append(best)
         names = [m["sketch"] for m in plane_matches]
@@ -6001,8 +6195,10 @@ def loft(doc, profiles: list[str] | None = None,
             )
         picked_by = "plane-match"
     if len(names) < 2:
-        candidates = [str(_value(feat, "Name")) for _n, kind, feat in tree_items(doc)
-                      if kind == "ProfileFeature"]
+        if sketch_feats is None:
+            sketch_feats = [(name, feat) for name, kind, feat in tree_items(doc)
+                            if kind == "ProfileFeature"]
+        candidates = [name for name, _feat in sketch_feats]
         if len(candidates) < 2:
             raise SwError(
                 "BAD_REQUEST：放样至少要两张草图（树里只有 %d 张：%s；或显式传 profiles）"
@@ -6010,6 +6206,20 @@ def loft(doc, profiles: list[str] | None = None,
             )
         names = candidates[-2:]
         picked_by = "tail-of-tree"
+    # Q5 前置检查：轮廓之外最后一张草图在上视面时，SW 会静默回 None（连选择集都正常）。
+    # 在清选择/放样/重建之前拦下，直接给可读错误码与修复指引。
+    # 只扫顶层链（毫秒级），不为此再跑一次昂贵的 tree_items。
+    sketch_entries = _loft_sketch_entries(doc)
+    trail = _loft_preflight_trailing_top(sketch_entries, names)
+    if trail is not None:
+        raise SwError(
+            "LOFT_TRAILING_TOP_SKETCH：轮廓之外最后一张草图 %r 落在上视面"
+            "（法向 %s，参考类型 %s）。SolidWorks 放样在这种情况下会静默返回空结果"
+            "（即使选择集点数正常、重建重试也不行）。"
+            "修复：把 %r 挪到轮廓草图之前建，或改画在前视/右视/其他基准面；"
+            "只传 profiles 也绕不过这个雷区。本次未选择对象、未重建。"
+            % (trail["sketch"], trail["normal"], trail["referenceKind"], trail["sketch"])
+        )
     # 同 sweep：不再做前后树差集（读一次树可能几十秒），成功后直接问最后特征。
     _clear_selection(doc)
     for index, name in enumerate(names):
@@ -6043,9 +6253,8 @@ def loft(doc, profiles: list[str] | None = None,
     )
     rebuilt = False
     if feature is None:
-        # 兜底一次：重建后重选再放样。实测的典型场景——最后一张草图建在**上视**上时，
-        # 紧接着放样必回 None（选择集确实只有 2 个轮廓、轮廓本身没问题；
-        # 把那张草图放在轮廓之前建就正常）。这种情况下 EditRebuild3 后重试能救回来。
+        # 兜底一次：重建后重选再放样。注意：上视面草图雷区已在前置检查里拦下，
+        # 这里重试只处理其他偶发选择态残留（实测上视雷区重建重试无效，不能靠它兜）。
         rebuilt = True
         try:
             _value(doc, "EditRebuild3")

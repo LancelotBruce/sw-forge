@@ -3,6 +3,14 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-22（Q5：`loft` 垂直面矩形交互 / 实体面草图 / 上视尾草图前置检查）
+
+- **`_sketch_frames()` 方向定死为模型→草图**（修正 R6-2 的双解释误配）：`ModelToSketchTransform.ArrayData` 前 9 个数列主序 3×3 `A`、后 3 个平移 `t`，草图原点在模型里=`-Aᵀ·t`、模型法向=`A` 第三行。实机 SW2024 复核：front 偏移 30 / top 偏移 25 / right 偏移 20 与实体上视面 y=15 的草图分别算出 (0,0,30)/(0,25,0)/(20,0,0)/(0,15,0)，与 `RefPlane.Transform.ArrayData` / 实体面 `Normal` 一致。旧实现多返回“草图→模型”假原点，曾让 y=15 的实体面草图 gap=0 误配到上视基准面 y=0；已删除假解释。
+- **实体面草图放样实测可用**：`ISketch.GetReferenceEntity(byref)` 识别实体平面（LEntityType=2、`Normal` 可读、无 `GetTypeName2`），其 `ModelToSketchTransform` 仍可读。显式 `profiles` 直接放样成功：60×30×20 方块顶面 y=15 Ø12 → 基准面1(y=25) Ø6，体积 36659.633 = 36000 + 659.734 理论（误差 0.015%）。`planes` 只按 RefPlane 名单索引，不能直接按实体面选；同法向实体面草图偏移 >0.2 mm 配不上时抛 `LOFT_PROFILE_ON_FACE_UNSUPPORTED`，文案给出草图名/法向/偏移并提示改用 `profiles` 或建重合基准面（原“PlanarFace 无 Transform 故不支持”只针对 `IRefPlane.Transform`，结论作废）。
+- **上视尾草图雷区前置检查**：`loft` 在清选择/放样前扫顶层未压缩草图（只走顶层 `GetNextFeature`，不递归子特征，毫秒级），若轮廓之外最后一张草图法向为 ±Y（上视方向），直接抛 `LOFT_TRAILING_TOP_SKETCH`，文案点明“挪到轮廓之前建 / 改前视或右视 / 只传 profiles 也绕不过”，不选对象、不重建、不改文档；上视草图建在轮廓之前正常放样（实机体积 6534.280）。
+- **混合轮廓按面选实测通过**：前视 40×20 矩形 + 基准面1(z=40) Ø16 圆，`planes=["front","基准面1"]` → 单实体、`planeMatches` 两项 `normalDot=1.0 / gapMm=0.0`、体积 18780.880 mm³；垂直面矩形交互目标达成。
+- 新增离线回归 `scripts/regression_loft_q5.py`（ModelToSketchTransform 三组真值、上视尾草图拦截/不误拦、实体面 `planes` 专用错误码、planes 成功路径）；PASS。`check-syntax.mjs` 119/119，`contract.py --check` 计数不变（96 工具 / 113 op / 3 MCP / 17 只有 op）。不新增工具/op，版本仍 0.2.3。
+
 ## [未发布] 2026-12-22（D8：`check_retention` 设计约束保留检查，只读 op）
 
 - 新增 `packages/core/py/ops_retention.py` 注册只有 op 的 `check_retention`（core 54 op，走 `sw_op` / HTTP `/op`；必填/可选 `doc`，可选 `baseline`、`limit`；不改文档、不重建、不保存）。
