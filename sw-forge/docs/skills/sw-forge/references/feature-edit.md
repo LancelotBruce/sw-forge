@@ -4,6 +4,9 @@
 > 主入口与硬约束见 ../SKILL.md；本文件保留迁出的完整参数与坑位，不删细节。
 
 ## op 参数速查
+**只读体检（core，1）**
+- `check_retention` — 设计约束保留检查（D8，只有 op 走 `sw_op`，只读不重建不保存）：`doc` 可选（省略取活动文档）；`baseline` 可选，传上次 `check_retention` 返回（整包或 `snapshot`）、引用名列表或整数；`limit` 可选（默认 1000，1–5000 特征上限）。返回 `data.ok`（无失效配合/断链/错误特征才 true）、`beforeCount` / `afterCount` / `deltaCount`、`counts`、`brokenMates[]`、`brokenRefs[]`、`errorFeatures[]`、`newBrokenMates[]`、`newBrokenRefs[]`、`snapshot`；改参或 `feat_edit` 前先调一次留 `snapshot`，改后再传 `baseline` 可看新增失效项。正常零件不误报；外部参考按状态 Broken/OutOfContext/Dangling 或文件缺失判断链，配合按 `GetMates` 错误码/配合实体丢失 + `GetWhatsWrong` 兜底判失效。
+
 **布尔运算（core，1）**
 - `combine` — 实体布尔运算（D4，只有 op 走 `sw_op`，必带 `doc`，仅零件）：`operation`=add 合并 / subtract 差 / common 交（也认中文别名）；`main` 主实体（实体名或 1 起始序号，缺省取体积最大）、`tools` 工具体数组（缺省取其余全部实体）、`name` 可选改名。实机要点：`InsertCombineFeature` 首参吃 `swBodyOperationType_e`（Add=15903 / Subtract=15902 / Common=15901）；Add/Common 的 `MainBody` 须传空 DISPATCH、所有参与实体都放 `ToolVar`，Subtract 主实体走 `MainBody`、`ToolVar` 只放工具体。**坑**：Subtract 工具体与主实体完全不相交时 SW 仍建特征并把工具体吃掉但不减主实体 → op 按结果实体体积检测并回滚抛 `COMBINE_EMPTY`；Common 空交不建特征抛 `COMBINE_FAILED`（均无残留）。回包含前后实体数/体积、`bodiesAfter` 与 `geom` 断言。
 

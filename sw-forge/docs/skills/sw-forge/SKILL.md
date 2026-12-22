@@ -10,7 +10,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 > 目录：`SW_FORGE_HOME` = 仓库 sw-forge 目录；`SW_FORGE_WORK` = 数据目录（默认 `%LOCALAPPDATA%\sw-forge`）；两者可写配置文件 `%APPDATA%\sw-forge\config.json`。
 
 <!-- support-levels:start -->
-> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 93 / beta 3 / experimental 0 / deprecated 0 · op stable 104 / beta 7 / experimental 1 / deprecated 0 · 合计 stable 197 / beta 10 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
+> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 93 / beta 3 / experimental 0 / deprecated 0 · op stable 105 / beta 7 / experimental 1 / deprecated 0 · 合计 stable 198 / beta 10 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
 > 非 stable：`feat_edit`(beta)、`feat_flex`(beta)、`feat_sweep_cut`(beta)、`mesh_to_surface`(experimental)、`motion`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`win_frame`(beta)。
 <!-- support-levels:end -->
 
@@ -18,7 +18,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 默认把全部 **112 个 op** 包成 **3 个 `sw_*` 工具**（3 个发现网关入口，工具列表更短；旧 8 个入口仍可直接 `tools/call` 直呼，`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）。客户端托管 STDIO，不用端口、不用自启；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`。
+`forge_mcp.py` 默认把全部 **113 个 op** 包成 **3 个 `sw_*` 工具**（3 个发现网关入口，工具列表更短；旧 8 个入口仍可直接 `tools/call` 直呼，`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）。客户端托管 STDIO，不用端口、不用自启；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`。
 
 | 工具 | 干什么 |
 |---|---|
@@ -37,7 +37,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
 | `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features`）/ `section`（剖面是显示态不是特征） |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
-| `sw_op` | 兜底：任意 op 名 + 参数，112 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
+| `sw_op` | 兜底：任意 op 名 + 参数，113 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
 
 ### 兜底：本地 HTTP 桥
 
@@ -80,11 +80,11 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | 报错/超时/文件锁/掉线/预算、核心 op 参数、撤销重做、运动算例、显示截图保存、`inspect` 缓存 | `references/troubleshooting.md` |
 | MCP/HTTP 桥入口、reload/重启桥、COM 批量刷新、`win_frame`、底层 API 雷区 | `references/com-quirks.md` |
 
-## op 速查（112 个）
+## op 速查（113 个）
 
 > 所有 op 都可用 `sw_op`/`sw_call_tool` 调用；写 op 认 `plan`/`plan_digest`。参数细节与坑位查上表对应 reference。
 
-- **core（53）**：文档/视图/属性 `status` `census` `new` `open` `close` `save` `export` `inspect` `view` `capture` `section` `drawing` `get_props` `set_props` `material` `materials` `ref_geometry`；建模/草图/布尔 `build` `sketch_face` `sketch_convert` `sketch_offset` `sketch_mirror` `sketch_lengths` `dimension` `plane` `axis` `combine`；装配/运动/日志 `assembly` `interference` `bom` `study` `motion` `journal` `journal_mark`；离线/证据 `file_index` `file_rename` `measure` `library_part` `lookup_api` `ref_trace` `ref_overlay` `delivery_audit` `verify_delivery`；自检/健康/恢复 `selftest` `health_check` `recover`；撤销/窗口/开发闸 `undo` `redo` `win_frame` `dev_new` `dev_list` `dev_close` `dev_gate`
+- **core（54）**：文档/视图/属性 `status` `census` `new` `open` `close` `save` `export` `inspect` `view` `capture` `section` `drawing` `get_props` `set_props` `material` `materials` `ref_geometry`；只读保留检查 `check_retention`；建模/草图/布尔 `build` `sketch_face` `sketch_convert` `sketch_offset` `sketch_mirror` `sketch_lengths` `dimension` `plane` `axis` `combine`；装配/运动/日志 `assembly` `interference` `bom` `study` `motion` `journal` `journal_mark`；离线/证据 `file_index` `file_rename` `measure` `library_part` `lookup_api` `ref_trace` `ref_overlay` `delivery_audit` `verify_delivery`；自检/健康/恢复 `selftest` `health_check` `recover`；撤销/窗口/开发闸 `undo` `redo` `win_frame` `dev_new` `dev_list` `dev_close` `dev_gate`
 - **feature（28）**：`feat_pick` `feat_fillet` `feat_chamfer` `feat_shell` `feat_draft` `feat_edit` `feat_mirror` `feat_pattern` `feat_helix` `feat_sweep_cut` `feat_dome` `feat_flex` `feat_project_curve` `feat_split_line` `feat_hole` `hole_std` `hole_table` `hole_wizard` `hole_wizard_table` `thread` `thread_table` `cosmetic_thread` `feat_delete` `feat_rename` `sketch_cleanup` `sketch_info` `feat_suppress` `feat_unsuppress`
 - **drawing（13）**：`drawing_title` `drawing_annotate` `drawing_section` `drawing_export` `drawing_pick` `drawing_dimension` `drawing_dimensions` `dwg_bom` `dwg_read_bom` `dwg_sheet` `dwg_detail_view` `gb_lookup` `drawing_check`
 - **surface（6）**：`surf_revolve` `surf_sweep` `surf_loft` `surf_fill` `surf_stitch` `surf_thicken`

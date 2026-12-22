@@ -19,6 +19,7 @@ SUPPORT = {
     'build': {"level": 'stable'},
     'capture': {"level": 'stable'},
     'census': {"level": 'stable'},
+    'check_retention': {"level": 'stable'},
     'close': {"level": 'stable'},
     'combine': {"level": 'stable'},
     'cosmetic_thread': {"level": 'stable'},

@@ -3,6 +3,14 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-22（D8：`check_retention` 设计约束保留检查，只读 op）
+
+- 新增 `packages/core/py/ops_retention.py` 注册只有 op 的 `check_retention`（core 54 op，走 `sw_op` / HTTP `/op`；必填/可选 `doc`，可选 `baseline`、`limit`；不改文档、不重建、不保存）。
+- 口径：有效引用计数 = 未压缩特征的父级依赖边 + 健康外部文件引用 + 未压缩健康配合；遍历 `FirstFeature/GetNextFeature`、`GetParents` 统计特征树依赖；`ListExternalFileReferences2` 读取外部参考（状态 Broken/OutOfContext/Dangling 或磁盘文件缺失计入 `brokenRefs`）；装配遍历 `Component2.GetMates` 读配合错误码与配合实体 `ReferenceComponent`/`Reference` 是否丢失，并用 `Extension.GetWhatsWrong` 补齐配合/错误特征与来源特征名；`errorFeatures` 合并 `GetErrorCode2` 与 `GetWhatsWrong`（保留 code/codes、severity、sources）。
+- 返回 `{ok, beforeCount, afterCount, deltaCount, counts, brokenMates[], brokenRefs[], errorFeatures[], newBrokenMates[], newBrokenRefs[], snapshot, warnings}`；无 `baseline` 时 `beforeCount=afterCount=当前有效总数`；传上次返回（整包或 `snapshot`、`baseline` 整数或引用名列表）时 `beforeCount` 取上次数并给出新增失效项；`data.ok` 仅在无失效配合/断链/错误特征时为 true（顶层 op `ok` 仍表示检查执行成功）。
+- 离线回归 `scripts/regression_check_retention.py` 覆盖正常零件/装配、外部引用断链（缺失 + OutOfContext/Dangling）、失效配合与实体引用丢失、压缩配合忽略、`GetWhatsWrong` 兜底、baseline（整包/snapshot/整数/列表）、参数校验；PASS。
+- 实机（SW2024 SP0.1）：正常零件（草图+拉伸）`ok=true / validTotal=4 / featureRefs=4`；正常装配 `ok=true / mates=1`；加冲突距离配合后 `ok=false / before=4 after=3 delta=-1 / brokenMates=[重合1(warn), 距离1(error)] / newBrokenMates=[重合1,距离1]`；外部引用文件缺失重开后 `ok=false / brokenRefs=[测试_retention_probe_01]`（OutOfContext + exists=false）。`contract.py --check` OK（96 工具 / 113 op / 3 MCP / 17 只有 op；op stable 105 / beta 7 / experimental 1），`check-syntax.mjs` 118/118。
+
 ## [未发布] 2026-12-22（G2+F10–F12+Q7：DFM JSON 规则包、特征编辑重建指引、发版纪律文档）
 
 - **G2**：DFM 阈值检查改为可插拔 JSON 规则包（`packages/analysis/py/dfm/dfm_rules.py` + `rules/*.json`，active 包 `cnc`/`printability`/`sheet2d`，reserved 包 `edm`/`turning`）；`dfm_review` / `dfm_profiles` 支持 `rule_packs` 并返回 `rulePacks` / `effectiveRules`；JS 工具 schema 与文本输出同步；新增离线回归 `scripts/regression_dfm_rules.py` PASS。顶层 `status` 仍恒为 `review_required` / `blocked`。
