@@ -1802,6 +1802,9 @@ _EDIT_UNSUPPORTED = (
      "reason": "分割线为非标量定义特征（投影/轮廓面），无独立标量尺寸，请删除原特征后按新定义重建"},
     {"key": "project_curve", "label": "投影曲线", "contains": ("project", "projectioncurve"), "rebuild": True,
      "reason": "投影曲线为非标量定义特征（草图/投影面），无独立标量尺寸，请删除原特征后按新定义重建"},
+    {"key": "move_body", "label": "移动/复制实体", "contains": ("movecopybody", "movecopy"), "rebuild": True,
+     "reason": "移动/复制实体为非标量定义特征（实体选择/平移或旋转/旋转中心/复制份数），无独立标量尺寸，"
+               "请删除原特征后用 feat_move_body 按新定义重建"},
     {"key": "surface", "label": "曲面特征", "contains": ("surf", "surface"),
      "reason": "曲面特征编辑策略未接入"},
     {"key": "sheet_metal", "label": "钣金特征",
@@ -4600,6 +4603,329 @@ def feat_flex(args):
     }
 
 
+# ------------------------------------------------------------ 操作：实体变换（移动 / 复制实体）
+
+_MOVE_BODY_ACTIONS = ("move", "copy")
+_MOVE_BODY_MAX_COPIES = 100
+
+
+def _axis_angle_to_sw_rotation(axis, angle_rad):
+    """把「任意轴 + 右手角」换成 InsertMoveCopyBody2 的 (RotAngleX, RotAngleY, RotAngleZ)。
+
+    SW2024 实机探针（2026-12-23，测试_实体变换_01.SLDPRT）确认：
+      * 该 API 参数名虽叫 RotAngleX/Y/Z，实际依次是绕 +Z / +Y / +X 的右手旋转；
+      * 合成顺序 R = Rx(c) * Ry(b) * Rz(a)（先 a、再 b、最后 c）；
+      * 角度单位弧度，旋转中心 RotPointX/Y/Z 单位米。
+    把任意轴角先转成 Rodrigues 矩阵，再按 R = Rx(c) Ry(b) Rz(a) 分解回欧拉角。
+    """
+    x, y, z = axis
+    ca = math.cos(angle_rad)
+    sa = math.sin(angle_rad)
+    omc = 1.0 - ca
+    r00 = ca + x * x * omc
+    r01 = x * y * omc - z * sa
+    r02 = x * z * omc + y * sa
+    r10 = y * x * omc + z * sa
+    r11 = ca + y * y * omc
+    r12 = y * z * omc - x * sa
+    r20 = z * x * omc - y * sa
+    r21 = z * y * omc + x * sa
+    r22 = ca + z * z * omc
+
+    b = math.asin(max(-1.0, min(1.0, r02)))
+    cb = math.cos(b)
+    if abs(cb) > 1e-9:
+        a = math.atan2(-r01, r00)
+        c = math.atan2(-r12, r22)
+    else:
+        # 万向锁（sin b = ±1）：令 c=0，由 r10/r11 回收 a。
+        a = math.atan2(r10, r11)
+        c = 0.0
+    return a, b, c
+
+
+def _parse_move_body_request(args, body_count):
+    """校验并归一化 feat_move_body 参数（纯逻辑，离线回归可直接调用）。"""
+    if body_count <= 0:
+        raise sw_com.SwError("NO_BODY：活动文档没有实体体（GetBodies2 为空）")
+
+    action = str(args.get("action") or "move").strip().lower()
+    if action not in _MOVE_BODY_ACTIONS:
+        raise sw_com.SwError("BAD_REQUEST：action 只认 move / copy（收到 %r）" % action)
+
+    raw_copies = args.get("copies")
+    if raw_copies is None:
+        copies = 1
+    else:
+        if isinstance(raw_copies, bool) or not isinstance(raw_copies, (int, float)):
+            raise sw_com.SwError("BAD_REQUEST：copies 必须是 1–%d 的整数" % _MOVE_BODY_MAX_COPIES)
+        if float(raw_copies) != int(raw_copies):
+            raise sw_com.SwError("BAD_REQUEST：copies 必须是整数（收到 %r）" % raw_copies)
+        copies = int(raw_copies)
+    if action == "copy":
+        if copies < 1 or copies > _MOVE_BODY_MAX_COPIES:
+            raise sw_com.SwError(
+                "BAD_REQUEST：action=copy 时 copies 必须在 1–%d 之间（收到 %r）"
+                % (_MOVE_BODY_MAX_COPIES, raw_copies))
+    elif copies != 1:
+        raise sw_com.SwError("BAD_REQUEST：只有 action=copy 才能把 copies 设为 %d；move 请用 copies=1" % copies)
+
+    raw_indices = args.get("body_indices")
+    if raw_indices is None:
+        indices = list(range(body_count))
+    else:
+        if not isinstance(raw_indices, (list, tuple)) or not raw_indices:
+            raise sw_com.SwError("BAD_REQUEST：body_indices 必须是非空数组（1 起编号）")
+        indices = []
+        for item in raw_indices:
+            if isinstance(item, bool) or not isinstance(item, int):
+                raise sw_com.SwError("BAD_REQUEST：body_indices 只能放整数（收到 %r）" % (item,))
+            if item < 1 or item > body_count:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：body_indices 越界（收到 %d，当前实体数 %d）" % (item, body_count))
+            if item - 1 not in indices:
+                indices.append(item - 1)
+
+    translate_raw = args.get("translate_mm")
+    angle_raw = args.get("angle_deg")
+    axis_raw = args.get("axis")
+    pivot_raw = args.get("pivot_mm")
+
+    if translate_raw is not None and angle_raw is not None:
+        raise sw_com.SwError(
+            "BAD_REQUEST：SW 的移动/复制实体特征单次只能平移或旋转，不能同时给 "
+            "translate_mm 和 angle_deg；请分两次调用")
+    if translate_raw is None and angle_raw is None:
+        if axis_raw is not None or pivot_raw is not None:
+            raise sw_com.SwError("BAD_REQUEST：给了 axis / pivot_mm 但没给 angle_deg（旋转角度必填）")
+        raise sw_com.SwError("BAD_REQUEST：二者必填其一：translate_mm（平移向量 mm）或 angle_deg（旋转角度度）")
+
+    if translate_raw is not None:
+        vec = _vec3_arg(translate_raw, None, "translate_mm")
+        if math.sqrt(vec[0] ** 2 + vec[1] ** 2 + vec[2] ** 2) < 1e-9:
+            raise sw_com.SwError("BAD_REQUEST：translate_mm 不能是零向量")
+        return {
+            "action": action,
+            "copies": copies,
+            "body_indices": indices,
+            "mode": "translate",
+            "translate_mm": vec,
+            "rotation": None,
+        }
+
+    try:
+        if isinstance(angle_raw, bool):
+            raise ValueError("bool")
+        angle_deg = float(angle_raw)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("BAD_REQUEST：angle_deg 必须是数字") from exc
+    if abs(angle_deg) < 1e-9:
+        raise sw_com.SwError("BAD_REQUEST：angle_deg 不能为 0")
+    axis = _vec3_unit(_vec3_arg(axis_raw, (0.0, 0.0, 1.0), "axis"), "axis")
+    pivot = _vec3_arg(pivot_raw, None, "pivot_mm") if pivot_raw is not None else None
+    return {
+        "action": action,
+        "copies": copies,
+        "body_indices": indices,
+        "mode": "rotate",
+        "translate_mm": None,
+        "rotation": {"axis": axis, "angle_deg": angle_deg, "pivot_mm": pivot},
+    }
+
+
+def _bodies_bbox_center_mm(bodies):
+    """所选实体并集包围盒中心（mm）；GetBodyBox 返回米。读不到返回 None。"""
+    lo = [float("inf")] * 3
+    hi = [float("-inf")] * 3
+    for body in bodies:
+        try:
+            raw = sw_com._value(body, "GetBodyBox")
+            vals = [float(v) for v in raw] if raw is not None else []
+        except Exception:  # noqa: BLE001
+            vals = []
+        if len(vals) < 6:
+            return None
+        for i in range(3):
+            lo[i] = min(lo[i], vals[i] / MM)
+            hi[i] = max(hi[i], vals[i + 3] / MM)
+    return [(lo[i] + hi[i]) / 2.0 for i in range(3)]
+
+
+def feat_move_body(args):
+    """移动/复制实体（零件级实体变换，对应 SW「移动/复制实体」特征）。
+
+    args:
+      body_indices  要变换的实体编号（1 起，按 GetBodies2 顺序），省略=全部实体
+      action        move（默认，移动）/ copy（复制，保留原实体）
+      copies        action=copy 时新增的副本数（1–100，默认 1）；
+                    每份副本按同一变换的整数倍累积偏移/旋转
+      translate_mm  [dx,dy,dz] 平移向量（mm），与 angle_deg 二选一（SW 单特征不能同时平移+旋转）
+      angle_deg     绕 axis 的右手旋转角（度，可负），与 translate_mm 二选一
+      axis          旋转轴方向 [x,y,z]，默认 [0,0,1]
+      pivot_mm      旋转中心 [x,y,z]（mm），省略=所选实体包围盒中心
+      doc           目标文档（必填，文档守卫）
+    """
+    doc = _target_doc(_sw(args), args)
+    bodies = sw_com._value(doc, "GetBodies2", 0, True) or []
+    bodies = list(bodies)
+    if not bodies:
+        raise sw_com.SwError("NO_BODY：活动文档没有实体体（GetBodies2 为空）")
+
+    spec = _parse_move_body_request(args, len(bodies))
+    selected_bodies = [bodies[i] for i in spec["body_indices"]]
+    pivot = None
+    if spec["mode"] == "rotate":
+        pivot = spec["rotation"]["pivot_mm"]
+        if pivot is None:
+            pivot = _bodies_bbox_center_mm(selected_bodies)
+            if pivot is None:
+                raise sw_com.SwError("NO_BODY_BOX：读不到所选实体包围盒，请显式给 pivot_mm")
+        spec["rotation"]["pivot_mm"] = pivot
+
+    before_snap = _geom_snapshot(doc)
+    feature_before = _feature_count(doc)
+    body_before = len(bodies)
+
+    _clear_selection(doc)
+    for n, body in enumerate(selected_bodies):
+        try:
+            ok = bool(body.Select(n > 0, 1))
+        except Exception:  # noqa: BLE001
+            ok = False
+        if not ok:
+            _clear_selection(doc)
+            raise sw_com.SwError(
+                "SELECT_FAILED：选不中第 %d 个实体（body.Select 返回 False）"
+                % (spec["body_indices"][n] + 1))
+    try:
+        selected_count = int(sw_com._value(doc.SelectionManager, "GetSelectedObjectCount2", -1) or 0)
+    except Exception:  # noqa: BLE001
+        selected_count = len(selected_bodies)
+    if selected_count != len(selected_bodies):
+        _clear_selection(doc)
+        raise sw_com.SwError(
+            "SELECT_FAILED：要求选 %d 个实体，选择集实际 %d 个"
+            % (len(selected_bodies), selected_count))
+
+    is_copy = spec["action"] == "copy"
+    num_copies = spec["copies"] if is_copy else 1
+    try:
+        if spec["mode"] == "translate":
+            dx, dy, dz = [v * MM for v in spec["translate_mm"]]
+            feat = sw_com._value(
+                doc.FeatureManager, "InsertMoveCopyBody2",
+                dx, dy, dz, 0.0,
+                0.0, 0.0, 0.0,
+                0.0, 0.0, 0.0,
+                is_copy, num_copies,
+            )
+        else:
+            axis = spec["rotation"]["axis"]
+            a, b, c = _axis_angle_to_sw_rotation(axis, math.radians(spec["rotation"]["angle_deg"]))
+            px, py, pz = [v * MM for v in pivot]
+            feat = sw_com._value(
+                doc.FeatureManager, "InsertMoveCopyBody2",
+                0.0, 0.0, 0.0, 0.0,
+                px, py, pz,
+                a, b, c,
+                is_copy, num_copies,
+            )
+    except Exception as exc:  # noqa: BLE001
+        _clear_selection(doc)
+        raise sw_com.SwError("MOVE_BODY_FAILED：InsertMoveCopyBody2 调用失败（%s）" % exc) from exc
+    _clear_selection(doc)
+    try:
+        doc.ForceRebuild3(False)
+    except Exception:  # noqa: BLE001
+        pass
+
+    feature_after = _feature_count(doc)
+    name, ftype = _last_feature_info(doc)
+    if feat is not None:
+        try:
+            name = str(sw_com._value(feat, "Name")) or name
+        except Exception:  # noqa: BLE001
+            pass
+    after_bodies = list(sw_com._value(doc, "GetBodies2", 0, True) or [])
+    body_after = len(after_bodies)
+    expected_bodies = body_before + (len(selected_bodies) * num_copies if is_copy else 0)
+    grew = (feature_before is not None and feature_after is not None
+            and feature_after > feature_before)
+    if feat is None or (not grew and ftype != "MoveCopyBody"):
+        raise sw_com.SwError(
+            "MOVE_BODY_FAILED：InsertMoveCopyBody2 没建出特征（返回 %s，特征树 %s → %s，"
+            "最后特征 %s/%s，实体数 %d → %d）"
+            % ("None" if feat is None else "对象", feature_before, feature_after,
+               name or "空", ftype or "?", body_before, body_after))
+    if body_after != expected_bodies:
+        raise sw_com.SwError(
+            "MOVE_BODY_FAILED：实体数不符（操作前 %d，期望 %d，实际 %d；"
+            "action=%s copies=%d 选中 %d 个；特征 %s/%s）"
+            % (body_before, expected_bodies, body_after, spec["action"], num_copies,
+               len(selected_bodies), name or "?", ftype or "?"))
+
+    after_snap = _geom_snapshot(doc)
+    before_vol = before_snap.get("volume_mm3")
+    after_vol = after_snap.get("volume_mm3")
+    warning = None
+    if not is_copy and spec["mode"] == "translate" and before_vol and after_vol is not None:
+        if after_vol <= 0 or abs(after_vol - before_vol) / max(abs(before_vol), 1e-9) > 0.005:
+            warning = "平移后体积变化超过 0.5%，请核对是否只选中了预期实体"
+    if not is_copy and spec["mode"] == "rotate" and before_vol and after_vol is not None:
+        if after_vol <= 0 or abs(after_vol - before_vol) / max(abs(before_vol), 1e-9) > 0.005:
+            warning = "旋转后体积变化超过 0.5%，请核对旋转结果"
+    if is_copy and before_vol and after_vol is not None and after_vol <= before_vol:
+        warning = "复制后总体积没有增加，请核对实体数/质量属性"
+
+    bbox_before = (before_snap.get("bbox") or {}).get("size_mm")
+    bbox_after = (after_snap.get("bbox") or {}).get("size_mm")
+    out = {
+        "ok": True,
+        "op": "move_body",
+        "action": spec["action"],
+        "mode": spec["mode"],
+        "feature": name,
+        "featureType": ftype,
+        "bodyIndices": [i + 1 for i in spec["body_indices"]],
+        "bodyCountBefore": body_before,
+        "bodyCountAfter": body_after,
+        "copies": num_copies if is_copy else 0,
+        "featureCountBefore": feature_before,
+        "featureCountAfter": feature_after,
+        "volumeBeforeMm3": before_vol,
+        "volumeMm3": after_vol,
+        "centerBeforeMm": before_snap.get("center_mm"),
+        "centerAfterMm": after_snap.get("center_mm"),
+        "bboxBeforeMm": bbox_before,
+        "bboxAfterMm": bbox_after,
+        "warning": warning,
+    }
+    if spec["mode"] == "translate":
+        out["translationMm"] = [round(v, 6) for v in spec["translate_mm"]]
+        msg = "复制实体（平移）完成：平移 [%s] mm" if is_copy else "实体移动完成：平移 [%s] mm"
+        msg = msg % ", ".join("%.4g" % v for v in spec["translate_mm"])
+    else:
+        rot = spec["rotation"]
+        out["rotation"] = {
+            "axis": [round(v, 6) for v in rot["axis"]],
+            "angleDeg": rot["angle_deg"],
+            "pivotMm": [round(v, 4) for v in rot["pivot_mm"]],
+        }
+        msg = ("复制实体（旋转）完成：绕 [%s] 右手旋转 %.4g°（中心 %s mm）" if is_copy
+               else "实体旋转完成：绕 [%s] 右手旋转 %.4g°（中心 %s mm）")
+        msg = msg % (
+            ", ".join("%.4g" % v for v in rot["axis"]),
+            rot["angle_deg"],
+            ", ".join("%.4g" % v for v in rot["pivot_mm"]))
+    if is_copy:
+        msg += "，生成 %d 份副本，实体数 %d → %d" % (num_copies, body_before, body_after)
+    msg += "（特征 %s/%s）" % (name or "?", ftype or "?")
+    out["message"] = msg
+    if warning:
+        out["message"] += "；⚠ " + warning
+    return out
+
+
 # ------------------------------------------------------------ 操作：删特征
 
 def feat_delete(args):
@@ -5101,6 +5427,7 @@ OPS = {
     "feat_suppress": feat_suppress,
     "feat_unsuppress": feat_unsuppress,
     "feat_flex": feat_flex,
+    "feat_move_body": feat_move_body,
     "feat_fillet": feat_fillet,
     "feat_chamfer": feat_chamfer,
     "feat_shell": feat_shell,

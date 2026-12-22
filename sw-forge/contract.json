@@ -2,8 +2,8 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 97,
-    "ops": 114,
+    "tools": 98,
+    "ops": 115,
     "mcpTools": 3,
     "opOnly": 17,
     "byPackage": {
@@ -12,8 +12,8 @@
         "ops": 54
       },
       "feature": {
-        "tools": 22,
-        "ops": 28
+        "tools": 23,
+        "ops": 29
       },
       "surface": {
         "tools": 6,
@@ -417,6 +417,17 @@
       "file": "packages/feature/lib/tools/feature.js",
       "ops": [
         "feat_mirror"
+      ],
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "sw_feat_move_body",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_move_body"
       ],
       "support": {
         "level": "stable"
@@ -1533,6 +1544,15 @@
       }
     },
     {
+      "name": "feat_move_body",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "移动/复制实体（零件级实体变换，对应 SW「移动/复制实体」特征）。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "feat_pattern",
       "package": "feature",
       "file": "packages/feature/py/ops_feature.py",
@@ -2195,21 +2215,21 @@
     ],
     "counts": {
       "tools": {
-        "stable": 94,
+        "stable": 95,
         "beta": 3,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
-        "stable": 106,
+        "stable": 107,
         "beta": 7,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
-        "stable": 200,
+        "stable": 202,
         "beta": 10,
         "experimental": 1,
         "planned": 0,

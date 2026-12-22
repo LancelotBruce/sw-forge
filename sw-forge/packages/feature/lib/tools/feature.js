@@ -1254,5 +1254,85 @@ export function makeFeatureTools({ call }) {
     },
   }))
 
+  // ------------------------------------------------------------- move / copy body
+  tools.push(defineTool({
+    name: 'sw_feat_move_body',
+    description:
+      '移动/复制实体（零件级实体变换，对应 SW「移动/复制实体」特征）：按实体选择做平移或旋转，可复制多份。' +
+      'SW 单个移动/复制实体特征不能同时平移+旋转，需要分两次调用。' +
+      '平移给 translate_mm=[dx,dy,dz]（mm）；旋转给 angle_deg + axis（默认 Z 轴）+ pivot_mm（省略取所选实体包围盒中心）。' +
+      'body_indices 省略=全部实体（1 起编号）；action=copy 时 copies 为新增副本数（副本按变换的整数倍累积偏移/旋转）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        body_indices: {
+          type: 'array',
+          items: { type: 'integer', minimum: 1 },
+          description: '要变换的实体编号（1 起，按 GetBodies2 顺序）；省略=全部实体。',
+        },
+        action: {
+          type: 'string',
+          enum: ['move', 'copy'],
+          description: 'move=移动（默认）；copy=复制并保留原实体。',
+        },
+        copies: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 100,
+          description: 'action=copy 时新增的副本数量（默认 1）；move 只能用默认值。',
+        },
+        translate_mm: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: '平移向量 [dx,dy,dz] mm（非零）；与 angle_deg 二选一。',
+        },
+        axis: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: '旋转轴方向 [x,y,z]（默认 [0,0,1]）；仅旋转用。',
+        },
+        angle_deg: {
+          type: 'number',
+          description: '绕 axis 的右手旋转角度（度，可负，非零）；与 translate_mm 二选一。',
+        },
+        pivot_mm: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: '旋转中心 [x,y,z] mm；省略取所选实体包围盒中心。',
+        },
+        ...docProp,
+      },
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 60_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('feat_move_body', args, exec)
+        const isCopy = d.action === 'copy'
+        const lines = [d.message]
+        const bbox = Array.isArray(d.bboxAfterMm)
+          ? d.bboxAfterMm.map((v) => round(v)).join(' × ')
+          : ''
+        if (bbox) lines.push(`包围盒：${bbox} mm`)
+        if (d.bodyCountAfter !== undefined) {
+          lines.push(isCopy
+            ? `实体数 ${d.bodyCountBefore} → ${d.bodyCountAfter}（新增 ${d.copies} 份副本）`
+            : `实体数 ${d.bodyCountAfter}`)
+        }
+        if (d.warning) lines.push(`⚠ ${d.warning}`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
   return tools
 }

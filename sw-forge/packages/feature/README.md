@@ -23,6 +23,7 @@ SOLIDWORKS 特征包：选择层 + 圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 
 | `sw_feat_project_curve` | 投影曲线：两草图求交（`sketch` + `sketch2`）或草图投到面（`sketch` + `face_point_mm`）；特征类型 `RefCurve` | ✅ 草图求交已实测（曲线1，RefCurve） |
 | `sw_feat_split_line` | 分割线（投影型）：`sketch`（Mark 4）+ `faces`（Mark 1），把草图轮廓投到面上切面 | ✅ 已验证（箱体顶面 6→7 面，体积不变） |
 | `sw_feat_flex` | Flex 弯曲 / 扭曲 / 锥削 / 伸展（`type` bend/twist/taper/stretch，`angle_deg`，`bend_axis`/`twist_axis`/`pivot_mm`/`left_trim_mm`/`right_trim_mm`）；缺省 trim 取 `GetExtremePoint(±tan)` 的精确极值；建成后的 `Bending` 无 `GetDefinition`/专用数据对象，`D1/D2` 不驱动几何，`feat_edit` 返回 `EDIT_NOT_SUPPORTED` + 删除后用本工具重建指引 | ✅ 已验证（twist 180° → bend 360° 复刻莫比乌斯模板：V 405453.66，bbox 363.12×80.85×383.03） |
+| `sw_feat_move_body` | 零件级移动/复制实体（SW「移动/复制实体」`MoveCopyBody`）：`body_indices`（1 起，省略=全部实体）、`action=move/copy`、`copies`（1–100）、`translate_mm` 与 `angle_deg`+`axis`（默认 Z 轴）+`pivot_mm`（省略=所选实体包围盒中心）二选一；任意轴旋转内部按 SW2024 实测映射（RotAngleX/Y/Z 实为绕 Z/Y/X，合成 Rx·Ry·Rz）分解；SW 单特征不能同时平移+旋转，需分两次调用；`feat_edit` 对 `MoveCopyBody` 返回删除重建指引 | ✅ 已验证（1→3 实体、平移/旋转/任意轴旋转/复制均实机核对） |
 
 ## 使用顺序
 
