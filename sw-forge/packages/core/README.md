@@ -34,6 +34,7 @@ sw-forge-analysis   DFM 工艺自检与分析校验        2 个工具
 | `sw_forge_library_part` | **本地标准件库（D9）**：99 规格 / 14 族 ISO/DIN 常用件，`op=list/get/import`；`import` 校验 SHA-256 后复制 STEP/STL 到工作目录并返回 `libraryRef`，不连 SW |
 | `sw_forge_file_index` | **只读文档/模型索引（D6）**：`list/search/refresh/index` 扫描/筛选/缓存索引，不连 SW，不改名不移动源文件 |
 | `sw_forge_file_rename` | **文件级重命名/同卷移动（D6）**：纯离线，`source` + `target` 或 `newName`；默认不覆盖、支持 `dryRun`；SW 占用时报 `FILE_LOCKED` |
+| `sw_forge_file_folder` | **本地文件夹组织（D6）**：纯离线操作 `$SW_FORGE_WORK` 下真实目录（不建 `.folders.json`）；`action=list/create/rename/delete`，`delete` 只删空目录，支持 `dryRun` |
 | `sw_forge_undo` / `sw_forge_redo` | **撤销/重做（D5）**：必带 `doc`，`steps` 1–50；调 `EditUndo2`/`EditRedo2`，回前后快照与 `changed`（空栈静默时 `changed=false` + warning） |
 | `sw_forge_new` | 新建零件（用 SW 默认模板，不覆盖任何文件） |
 | `sw_forge_open` | 打开已有文件，默认只读（`readOnly` / `read_only` 都认）；打开即激活 |

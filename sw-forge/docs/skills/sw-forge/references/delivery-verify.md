@@ -7,9 +7,10 @@
 - `measure` — 离线 STL 测量四合一（工具 `sw_forge_measure`，不连 SW、不占实机窗口）：`kind=angle`（`aDir`/`bDir`、`aPoints`/`bPoints` 或 `aProbe`/`bProbe` + `meshA`/`meshB` 最近面法向，返回 angleDeg/acuteDeg/supplementDeg/直线距离/公法线/交点）；`kind=gap`（`meshA`+`meshB` 两网格最近距离与 pointA/pointB）；`kind=thickness`（`from`+`direction` + 1~2 个网格，返回材质段/间隙/最薄壁厚，25 探针投票）；`kind=closest`（`mesh`+`point`/`points` 点到网格最近点）。SolidWorks 文档先 `sw_forge_export` 出 STL；不水密网格会带 warnings
 **测量（ops_measure，1）**
 - `library_part` — 本地标准件实体库 99 规格/14 族（工具 `sw_forge_library_part`）：`op=list` 按 family/query 检索；`op=get` 看参数/datums/bbox/双 LOD 路径；`op=import` 校验 SHA-256 后复制 STEP/STL 到工作目录（默认 `$SW_FORGE_WORK/library_imports`，可给 `outDir`/`part`/`format=step|stl`/`lod=fit|visual`），不连 SW、不占实机窗口
-**离线文档索引 / 文件重命名 / 交付审计（core，3）**
+**离线文档索引 / 文件重命名 / 文件夹组织 / 交付审计（core，4）**
 - `file_index` — 只读文档/模型组织（工具 `sw_forge_file_index`，D6）：`action=list/search/refresh/index`，`root`、`query`、`extensions`（`["*"]` 全扫）、`limit`、`recursive`、`includeHidden`、`includeDirs`、`indexFile`；`refresh` 原子写默认 `$SW_FORGE_WORK/doc-index.json`，不改名不移动源文件，不连 SW
 - `file_rename` — 文件级重命名/同卷移动（工具 `sw_forge_file_rename`，D6，纯离线）：`source` + `target` 或 `source` + `newName`；`overwrite` 默认 false（不静默覆盖），`dryRun` 只预检；返回改名前后路径/大小/`renamed`/`contentUnchanged`/`sourceStillExists`。文件被 SW 占用时报 `FILE_LOCKED`，关闭后再试；目标已存在报 `FILE_EXISTS`
+- `file_folder` — 本地真实文件夹组织（工具 `sw_forge_file_folder`，D6，纯离线）：`action=list/create/rename/delete`；`root` 默认 `$SW_FORGE_WORK`，`path`/`to` 为 root 下相对路径（反斜杠自动转 `/`，拒绝绝对路径、`..` 与 Windows 非法字符）；`list` 统计各目录直接/含子目录 CAD 文件数与总数（可 `path` 限定子目录、`extensions`/`includeHidden`/`limit`）；`create` 建多级真实目录；`rename` 在 root 内改名/移动，支持 Windows 仅大小写改名；`delete` 只删空目录，非空报 `DIR_NOT_EMPTY`；`create`/`rename`/`delete` 均支持 `dryRun`；不写 `.folders.json`，不改目录内文件内容，移动具体文件用 `file_rename`
 - `delivery_audit` — 交付审计 / 证据新鲜度（工具 `sw_forge_delivery_audit`，G5）：`action=audit/affected/retire/unretire`、`run`、`reason`（retire 必填）；纯读录制流水账，检查最后一次几何变更后的 save/export/inspect/view 是否新鲜、近期失败 op 与 verdict，**S4 起含 `fresh_verify`**（最后几何/导出之后须有成功 `verify_delivery`，且盘上 size/sha256 与核验回执一致，否则 `DELIVERY_STALE`）；退役元数据写日志目录 `retired-runs.json`（不删除原 run），不连 SW
 
 **交付证据链（core，1）**

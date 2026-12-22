@@ -45,7 +45,7 @@ import { makeGeomTools } from './lib/tools/geom.js'
 import { makeLookupTool } from './lib/tools/lookup.js'
 import { makeMeasureTool } from './lib/tools/measure.js'
 import { makeLibraryTool } from './lib/tools/library.js'
-import { makeFileIndexTool, makeFileRenameTool } from './lib/tools/files.js'
+import { makeFileIndexTool, makeFileRenameTool, makeFileFolderTool } from './lib/tools/files.js'
 import { makeUndoTool, makeRedoTool } from './lib/tools/history.js'
 import { makeDeliveryAuditTool } from './lib/tools/audit.js'
 
@@ -110,7 +110,7 @@ const GUIDE = [
   'SOLIDWORKS 文档与实体建模（sw_forge_*、sw_gate_census）。',
   '工具功能：sw_forge_status 查连接状态；sw_forge_new 新建空文档；sw_forge_open 打开文档；sw_forge_save 保存或另存；sw_forge_close 保存并关闭；sw_forge_build 画草图并拉伸或切除；sw_forge_sketch_face 在实体面画草图；sw_forge_dimension 标注草图基准尺寸；sw_forge_mass_properties 读体积、质量、包围盒、特征与拓扑/回转体自检；sw_forge_view 四视角看板图（附拓扑诊断与回转体告警）；sw_forge_export 导出 STL、STEP、PDF；sw_gate_census 清点打开的文档；sw_forge_log 读操作流水账；sw_forge_log_mark 写日志标记（每轮任务开工和收尾各打一条 note，如“开始做X”“X已完成/放弃”，便于之后回看流水账）；sw_forge_assembly 列或插入装配组件；sw_forge_interference_detection 查装配干涉；sw_forge_bill_of_materials 统计物料明细；sw_forge_design_study 批量试算尺寸变体。',
   '自定义属性：sw_doc_get_props 批量读（可穿透工程图读参考模型、可看 SW 公式求值）；sw_doc_set_props 批量写/删（逐条回执，SW- 公式自动补引号）。',
-  '离线/审计：sw_forge_file_index 只读列出/检索/索引文档与模型文件（不连 SW）；sw_forge_file_rename 文件级重命名/同卷移动（不连 SW，默认不覆盖）；sw_forge_undo / sw_forge_redo 撤销/重做建模步骤（EditUndo2/EditRedo2，必须给 doc，返回 changed 与前后快照）；sw_forge_delivery_audit 读录制流水账做交付审计与证据新鲜度检查（不连 SW）；sw_forge_library_part 查/取/导入标准件实体。',
+  '离线/审计：sw_forge_file_index 只读列出/检索/索引文档与模型文件（不连 SW）；sw_forge_file_rename 文件级重命名/同卷移动（不连 SW，默认不覆盖）；sw_forge_file_folder 按本地真实目录管理模型文件夹（list/create/rename/delete，只删空目录，不连 SW）；sw_forge_undo / sw_forge_redo 撤销/重做建模步骤（EditUndo2/EditRedo2，必须给 doc，返回 changed 与前后快照）；sw_forge_delivery_audit 读录制流水账做交付审计与证据新鲜度检查（不连 SW）；sw_forge_library_part 查/取/导入标准件实体。',
   '工程图/明细表/钣金/DFM 分别在 sw-forge-drawing、sw-forge-sheetmetal、sw-forge-analysis 包。',
   '开发草稿：sw_forge_dev_new 建临时探针件（登记进草稿账本，同时最多 2 个，超限自动关最老的）；sw_forge_dev_list 看账本；sw_forge_dev_close 关草稿（丢改动；all=true 清空）。探针测试件一律走这里，别用 sw_forge_new。',
 ].join('\n')
@@ -160,6 +160,7 @@ export async function apply(ctx, config) {
     makeLibraryTool({ call }),
     makeFileIndexTool({ call }),
     makeFileRenameTool({ call }),
+    makeFileFolderTool({ call }),
     makeUndoTool({ call }),
     makeRedoTool({ call }),
     makeDeliveryAuditTool({ call }),

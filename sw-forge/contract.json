@@ -2,14 +2,14 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 98,
-    "ops": 115,
+    "tools": 99,
+    "ops": 116,
     "mcpTools": 3,
     "opOnly": 17,
     "byPackage": {
       "core": {
-        "tools": 43,
-        "ops": 54
+        "tools": 44,
+        "ops": 55
       },
       "feature": {
         "tools": 23,
@@ -694,6 +694,17 @@
       "file": "packages/core/lib/tools/inspect.js",
       "ops": [
         "export"
+      ],
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "sw_forge_file_folder",
+      "package": "core",
+      "file": "packages/core/lib/tools/files.js",
+      "ops": [
+        "file_folder"
       ],
       "support": {
         "level": "stable"
@@ -1636,6 +1647,15 @@
       }
     },
     {
+      "name": "file_folder",
+      "package": "core",
+      "file": "packages/core/py/ops_files.py",
+      "doc": "D6 本地文件夹组织（纯离线，不连 SW）：list/create/rename/delete 真实目录，root 默认 $SW_FORGE_WORK，delete 只删空目录。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "file_index",
       "package": "core",
       "file": "packages/core/py/ops_files.py",
@@ -2215,21 +2235,21 @@
     ],
     "counts": {
       "tools": {
-        "stable": 95,
+        "stable": 96,
         "beta": 3,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
-        "stable": 107,
+        "stable": 108,
         "beta": 7,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
-        "stable": 202,
+        "stable": 204,
         "beta": 10,
         "experimental": 1,
         "planned": 0,

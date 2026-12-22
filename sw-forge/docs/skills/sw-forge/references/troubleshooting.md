@@ -50,6 +50,7 @@
 - `undo`/`redo` 是写操作，必须显式带 `doc`；`steps` 1–50，默认 1。SW2024 的 `EditUndo2`/`EditRedo2` 按 SolidWorks 自己的事务步进（一次只撤一个特征，依赖草图可能连带撤掉），空栈或超栈深**不抛异常、返回 None**，所以回包用前后快照给 `changed`；`changed=false` 时附 `NO_CHANGE` warning，不要把空栈当成功回退。
 - 实机实测（40×30×10 凸台 + Ø10 深 4 切除）：撤销 1 步 → 特征 22→21、体积 11685.84→12000；再撤 1 步 → 19 特征、0 实体；空栈再撤 changed=false；重做对称恢复。不要用 `ClearUndoList` 清用户历史。
 - `file_rename` 是纯离线磁盘动作，不连 SW：`source` + `target`（同卷改路径/换目录）或 `source` + `newName`（同目录改名），默认拒绝覆盖已有目标（`overwrite:true` 才覆盖），`dryRun:true` 只预检。SolidWorks 正开着目标件时 Windows 会拒绝改名并回 `FILE_LOCKED`；先在 SW 中关闭该件，再改名，之后按新路径打开。改名后若曾 `file_index refresh`，索引需再 refresh。
+- `file_folder` 同样是纯离线真实目录操作：`root` 默认 `$SW_FORGE_WORK`，`path`/`to` 为 root 下相对路径；`create`/`rename`/`delete` 都可先 `dryRun:true` 预检。`delete` 只删空目录，非空回 `DIR_NOT_EMPTY` 并列出样本；目标已存在回 `DIR_EXISTS`，父目录不存在回 `DIR_NOT_FOUND`；越出 root / 绝对路径 / `..` / Windows 非法字符回 `BAD_REQUEST`。它不写 `.folders.json`，也不移动目录内文件；移动文件用 `file_rename`。
 
 ### 显示 / 截图 / 保存
 - 整件图分辨率不足以判毫米级细节，要看局部就传 `zoom_features`（一个或多个特征名）；回包看 `zoomMode/zoomFeatures/zoomMissing/box`，出图后视角自动回 ZoomToFit。未命中自动退回 `ViewZoomtofit2` 并报 `zoomMissing`。

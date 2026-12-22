@@ -24,7 +24,7 @@ if HERE not in sys.path:
 import contract as ct  # noqa: E402
 
 OFFLINE_OPS = {
-    "file_index", "file_rename", "delivery_audit", "library_part", "lookup_api",
+    "file_index", "file_rename", "file_folder", "delivery_audit", "library_part", "lookup_api",
     "journal", "journal_mark", "measure", "ref_trace", "ref_overlay",
 }
 

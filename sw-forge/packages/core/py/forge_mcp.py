@@ -489,7 +489,7 @@ GATEWAY_NAMES = tuple(tool["name"] for tool in TOOLS)
 _LEGACY_NAMES = {tool["name"]: tool for tool in LEGACY_TOOLS}
 # 提示用：这些 op 不连 SolidWorks（搜到/查到时可放心离线调）。
 _OFFLINE_OPS = {
-    "file_index", "file_rename", "delivery_audit", "library_part", "lookup_api",
+    "file_index", "file_rename", "file_folder", "delivery_audit", "library_part", "lookup_api",
     "journal", "journal_mark", "measure", "ref_trace", "ref_overlay",
 }
 
