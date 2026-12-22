@@ -1787,8 +1787,11 @@ _EDIT_UNSUPPORTED = (
                "StartTangentLength/StartConstraintDraftAngle 可写且回读稳定，但简单放样体积/包围盒不变；"
                "截面/引导曲线为对象数组，切向/拔模/薄壁需配套引用，均非单一标量）；"
                "请删除原特征后按新定义重建"},
-    {"key": "flex", "label": "弯曲", "contains": ("flex",),
-     "reason": "Flex 变形量映射尚未实机确认"},
+    {"key": "flex", "label": "弯曲", "contains": ("flex", "bending"), "rebuild": True,
+     "reason": "弯曲为非标量定义特征（本机 GetTypeName2 实测为 Bending）；"
+               "IFeature.GetDefinition/GetSpecificFeature2/GetChildren 均为空，无 IFlexFeatureData 或专用数据对象可用；"
+               "D1@弯曲N/D2@弯曲N 尺寸虽可 SetSystemValue3 写入并回读，但重建后包围盒/体积不变（不驱动几何）；"
+               "变形类型/角度/轴/三重轴原点/修剪距离/粗硬边线均无标量编辑入口，请删除原特征后用 feat_flex 按新定义重建"},
     {"key": "thread", "label": "螺纹", "contains": ("thread",),
      "reason": "螺纹/装饰螺纹参数在螺纹定义里，不是单一 D 尺寸"},
     {"key": "sketch", "label": "草图", "contains": ("profilefeature",),
@@ -3594,8 +3597,9 @@ def feat_edit(args):
         扫描切除；草图轮廓不支持）、twist_angle / twist_angle_deg / twist_deg / twist（度，
         走 ISweepFeatureData + ModifyDefinition，仅 scope=current；非 0 自动切
         ConstantTwistAlongPath(8)，其它方向/引导线/切向/薄壁需重建）
-      - 放样（本机 GetTypeName2=Blend）：ILoftFeatureData 无独立主控标量，明确返回
-        EDIT_NOT_SUPPORTED + “非标量定义特征，请删除原特征后按新定义重建”
+      - 放样（本机 GetTypeName2=Blend）、弯曲（本机 GetTypeName2=Bending）等非标量特征
+        明确返回 EDIT_NOT_SUPPORTED + “非标量定义特征，请删除原特征后按新定义重建”
+        （弯曲无 GetDefinition/专用数据对象，D1/D2 写入不改变几何；重建用 feat_flex）
       - 别名：radius_mm / width_mm / depth_mm / thickness_mm / pitch_mm / rev 等价
       - scope：current（默认，与旧行为一致）/ all / 具体配置名
       - dry_run：true 只读目标尺寸并预演，不写入
@@ -4393,6 +4397,10 @@ def feat_dome(args):
 #    → bbox [363.1, 80.8, 383.0] V 405454，与模板最终环逐位对上。
 #    折弯轴取反号会得到体积 0 的坏壳（ringB），所以这里不自动翻号。
 # 7. 方向/符号敏感，用户给的轴原样透传（单位化），不擅自改向。
+# 8. F7 实机（2026-12-22，SW2024 SP0.1，测试_弯曲编辑_01.SLDPRT）：Bending 特征
+#    IFeature.GetDefinition / GetSpecificFeature2 / GetChildren 均为空，无 IFlexFeatureData；
+#    D1@弯曲N / D2@弯曲N 可 SetSystemValue3 写入并回读，但包围盒/体积不变（不驱动几何），
+#    因此 feat_edit 走 _EDIT_UNSUPPORTED rebuild:True，改参数只能删除后用本 op 重建。
 
 _FLEX_TYPES = {"bend": 0, "taper": 1, "twist": 2, "stretch": 3}
 # 实测 Type 值与产品面板标签的对应（面板：折弯/扭曲/锥削/伸展）
@@ -4419,6 +4427,10 @@ def _vec3_unit(vec, name):
 
 def feat_flex(args):
     """Flex 特征（插入 → 特征 → 弯曲）：把实体按三重轴做 弯曲/扭曲/锥削/伸展。
+
+    注意：建成后的 Bending 特征没有 GetDefinition/专用数据对象，D1/D2 不能驱动几何；
+    统一编辑入口 feat_edit 会明确返回 EDIT_NOT_SUPPORTED + 删除重建指引。
+    改参数请删除原特征后用本 op 按新定义重建。
 
     args:
       type        bend（默认）/ twist / taper / stretch
