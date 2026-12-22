@@ -1766,12 +1766,12 @@ _EDIT_UNSUPPORTED = (
      "reason": "螺纹/装饰螺纹参数在螺纹定义里，不是单一 D 尺寸"},
     {"key": "sketch", "label": "草图", "contains": ("profilefeature",),
      "reason": "草图不是建模特征，改草图尺寸请用 sw_param_set 或草图编辑工具"},
-    {"key": "mirror", "label": "镜像", "contains": ("mirror",),
-     "reason": "镜像没有可标量编辑的尺寸"},
-    {"key": "split_line", "label": "分割线", "contains": ("splitline", "split_line"),
-     "reason": "分割线没有可标量编辑的尺寸"},
-    {"key": "project_curve", "label": "投影曲线", "contains": ("project", "projectioncurve"),
-     "reason": "投影曲线没有可标量编辑的尺寸"},
+    {"key": "mirror", "label": "镜像", "contains": ("mirror",), "rebuild": True,
+     "reason": "镜像为非标量定义特征（镜像面/源特征/实体），无独立标量尺寸，请删除原特征后按新定义重建"},
+    {"key": "split_line", "label": "分割线", "contains": ("splitline", "split_line"), "rebuild": True,
+     "reason": "分割线为非标量定义特征（投影/轮廓面），无独立标量尺寸，请删除原特征后按新定义重建"},
+    {"key": "project_curve", "label": "投影曲线", "contains": ("project", "projectioncurve"), "rebuild": True,
+     "reason": "投影曲线为非标量定义特征（草图/投影面），无独立标量尺寸，请删除原特征后按新定义重建"},
     {"key": "surface", "label": "曲面特征", "contains": ("surf", "surface"),
      "reason": "曲面特征编辑策略未接入"},
     {"key": "sheet_metal", "label": "钣金特征",
@@ -1807,6 +1807,15 @@ def _edit_unsupported_reason(kind):
         if any(tok in low for tok in item.get("contains", ())):
             return item["label"], item["reason"]
     return None, None
+
+
+def _edit_unsupported_is_rebuild(kind):
+    """@brief 判断不支持项是否应直接给出删除重建指引。"""
+    low = str(kind or "").strip().lower()
+    for item in _EDIT_UNSUPPORTED:
+        if any(tok in low for tok in item.get("contains", ())):
+            return bool(item.get("rebuild"))
+    return False
 
 
 def _edit_feature_type(feat):
@@ -3226,6 +3235,12 @@ def feat_edit(args):
     strategy = _edit_match_strategy(low_kind)
     if strategy is None:
         label, reason = _edit_unsupported_reason(low_kind)
+        if label and _edit_unsupported_is_rebuild(low_kind):
+            raise sw_com.SwError(
+                "EDIT_NOT_SUPPORTED：特征 %s（%s，%s）非标量定义特征，请删除重建：%s。"
+                "已接入：%s。"
+                % (name, kind or "?", label, reason, _edit_supported_summary())
+            )
         if label:
             raise sw_com.SwError(
                 "EDIT_NOT_SUPPORTED：特征 %s（%s，%s）暂未接入统一编辑：%s。"

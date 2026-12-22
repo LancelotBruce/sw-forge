@@ -135,8 +135,8 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `drawing_dimensions` | 列 / 删 / 移视图内已有尺寸（含图纸视图） | `action`(list/delete/move) `view` `name` `positionMm` `doc` |
 | `gb_lookup` | 查国标表：公差带极限偏差、平键键槽剖面（零依赖，不碰 SW） | `zone`+`d` 或 `keywayD` |
 | `drawing_check` | 标注文本国标核查，只判文字层错误（零依赖，不碰 SW） | `texts` `material` `keyway` `sections` `datums` |
-| `dfm_review` | 可制造性检查（规则引擎，不碰 COM 也能跑） | `process` `profile` |
-| `dfm_profiles` | 列可用工艺档 | `profiles` |
+| `dfm_review` | 可制造性检查（JSON 规则包引擎，不碰 COM 也能跑；`dfm/rules/*.json` 内置，`rule_packs` 可覆盖） | `process` `profiles` `rule_packs` |
+| `dfm_profiles` | 列可用工艺档与内置规则包摘要 | `profiles` / `rulePacks` `rulesDir` |
 | `journal` | 流水账：本次跑了什么、几毫秒；`source:"bridge"` 读桥层事件（BUSY 拒绝 / pending / 子进程生死 / reload / 看门狗） | `run` `since` `tail` `only` / `source` `kind` |
 | `journal_mark` | 在流水账里打标记（参数是 `note`）。**建议每轮任务开工/收尾各打一条**，回看时能直接看到每段在做什么 | `note` |
 | `assembly` | 装配：加零件、定位、配合 | `action` `components` `x` `y` `z` `top` `config` |

@@ -17,7 +17,7 @@
 - `section` — 剖面（`on`/`face_point_mm` `offset_mm` `rot_x_deg` `rot_y_deg` `reverse` `cap` `graphics_only` `zonal` `clear` `remove` `second` `third`）
 - `capture` — 单视角截图（`view` `path`/`autoPath` `width` `out_width` `out_height` `hide_refs` `ref_kinds`；特写加 `zoom_features`；检查外观用 `bg`=dark/mid/light/#RRGGBB + `inspection:true`，拍完自动还原）
 **其它**
-- 装配/BOM/日志：`assembly` `interference` `bom` `study`；`motion`（运动算例：`action`=list/create/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi，必带 `doc`）；`journal`（`run` `since` `tail` `only` / `source` `kind`）`journal_mark`；`dfm_review` `dfm_profiles`
+- 装配/BOM/日志：`assembly` `interference` `bom` `study`；`motion`（运动算例：`action`=list/create/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi，必带 `doc`）；`journal`（`run` `since` `tail` `only` / `source` `kind`）`journal_mark`；`dfm_review`（可传 `rule_packs` 自定义 JSON 规则包，报告回 `rulePacks` / `effectiveRules`）`dfm_profiles`（返回内置档位与规则包摘要）
   - `assembly action=mate`：对象 `{component,plane|face}`；`type` 含 `angle` 与限位 `limit_angle`（需 `min_angle_deg`/`max_angle_deg`，可选 `angle_deg`，`flip`=翻转尺寸）
   - `assembly` 位姿 5 个 action（均只作用于装配体，必带 `doc`）：`move`（`component` + 绝对 `x/y/z` 或相对 `dx/dy/dz` mm，固定件先 `float`）/ `rotate`（`component` + `angle_deg`，`axis`=x/y/z/-x/-y/-z 默认 z，绕组件原点、装配坐标系右手法则）/ `explode`（自动创建并显示爆炸视图；已有默认复用，`new_view:true` 强制新建，`show:false`/`collapse:true` 收拢，`view` 指定视图，`auto` 默认 true）/ `replace`（`component` + `path` 新件路径，`config`/`replace_all`/`reattach_mates`，校验位姿保持）/ `remove`（`component` 或 `components[]` 删组件，`EditDelete` 失败退 `DeleteSelection2(0)`）
 - 开发闸 4：`dev_new` `dev_list` `dev_close` `dev_gate`

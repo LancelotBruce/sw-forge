@@ -1,0 +1,15 @@
+{
+  "schema": "cadstudio.dfm-rules",
+  "version": "1.0",
+  "id": "turning",
+  "source": {
+    "type": "reserved",
+    "name": "车削规则占位",
+    "revision": "2026-12",
+    "reference": "待 DFM_PROCESSES 接入 turning 后补充"
+  },
+  "processes": ["turning"],
+  "description": "预留规则包：车削工艺尚未进入 DFM_PROCESSES，当前不参与任何判断。",
+  "state": "reserved",
+  "rules": {}
+}

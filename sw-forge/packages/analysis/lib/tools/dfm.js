@@ -64,6 +64,13 @@ const SOLID_INPUTS = {
       '**没有默认档位**：不传就只走基础规则，不隐式绑定任何具体设备。' +
       '多个档位按"能力交集"合并：最小要求取严、最大能力取小，后加载的不能放宽先前约束。',
   },
+  rule_packs: {
+    type: 'array',
+    description:
+      '可选自定义 DFM JSON 规则包（路径或对象，schema=cadstudio.dfm-rules 1.0）。同 id 覆盖内置包；' +
+      '省略时使用内置规则包（cnc / printability / sheet2d 为 active，edm / turning 为 reserved）。',
+    items: { oneOf: [{ type: 'string' }, { type: 'object' }] },
+  },
   holes: {
     type: 'array',
     description:
@@ -140,6 +147,8 @@ function renderReport(data) {
   } else if ((report.profiles ?? []).length) {
     lines.push('档位：全部不适用于当前工艺，已忽略')
   }
+  const packIds = (report.rulePacks ?? []).filter((p) => p.applicable).map((p) => p.id)
+  if (packIds.length) lines.push(`规则包 ${packIds.join(' + ')}（${Object.keys(report.effectiveRules ?? {}).length} 条规则）`)
 
   if (fail.length) {
     lines.push('不通过：')
@@ -205,7 +214,7 @@ export function makeDfmTools({ call }) {
     }),
     defineTool({
       name: 'sw_forge_dfm_profiles',
-      description: '列出内置工艺档位（id、适用工艺、阈值、指纹），不碰 SolidWorks。',
+      description: '列出内置工艺档位（id、适用工艺、阈值、指纹）与内置 DFM 规则包（active/reserved），不碰 SolidWorks。',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       output: textOnly,
       timeoutMs: 30_000,
@@ -231,6 +240,15 @@ export function makeDfmTools({ call }) {
               return `${key}=${text}`
             })
             lines.push(`      ${limits.join('  ')}`)
+          }
+          const packs = data.rulePacks ?? []
+          lines.push(`内置规则包 ${packs.length} 个（${data.rulesDir ?? ''}）`)
+          for (const item of packs) {
+            if (item.error) {
+              lines.push(`  ✗ ${item.file}：${item.error}`)
+              continue
+            }
+            lines.push(`  · ${item.id}（${item.state}/${item.processes.join('/')}）规则 ${(item.ruleIds ?? []).length} 条`)
           }
           return { text: lines.join('\n') }
         } catch (error) {

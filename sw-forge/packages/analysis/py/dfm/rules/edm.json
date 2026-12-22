@@ -1,0 +1,15 @@
+{
+  "schema": "cadstudio.dfm-rules",
+  "version": "1.0",
+  "id": "edm",
+  "source": {
+    "type": "reserved",
+    "name": "EDM 电火花规则占位",
+    "revision": "2026-12",
+    "reference": "待 DFM_PROCESSES 接入 edm 后补充"
+  },
+  "processes": ["edm"],
+  "description": "预留规则包：电火花工艺尚未进入 DFM_PROCESSES，当前不参与任何判断。",
+  "state": "reserved",
+  "rules": {}
+}

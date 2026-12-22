@@ -1,0 +1,54 @@
+{
+  "schema": "cadstudio.dfm-rules",
+  "version": "1.0",
+  "id": "printability",
+  "source": {
+    "type": "builtin",
+    "name": "3D 打印可打印性基础阈值",
+    "revision": "2026-12",
+    "reference": "抽离自 dfm_review.py 内置阈值，默认行为与原实现一致"
+  },
+  "processes": ["3d_printing"],
+  "description": "FDM/SLA 最小壁厚、成型空间与悬垂角提示。",
+  "state": "active",
+  "rules": {
+    "printing_min_wall": {
+      "type": "min_value",
+      "field": "wallThickness",
+      "thresholdField": "minimumWallThickness",
+      "threshold": 1.2,
+      "subprocessField": "subProcess",
+      "subprocessThresholds": {"sla": 0.8},
+      "severity": "high",
+      "passStatus": "pass",
+      "failStatus": "warning",
+      "missingStatus": "warning",
+      "passMessage": "壁厚 {value:g} mm 满足当前默认建议 {threshold:g} mm。",
+      "failMessage": "壁厚低于当前默认建议 {threshold:g} mm 或缺失。",
+      "missingMessage": "壁厚缺失，无法判断打印最小壁厚（当前建议 {threshold:g} mm）。"
+    },
+    "printing_build_volume": {
+      "type": "envelope_fit",
+      "field": "buildVolume",
+      "severity": "critical",
+      "passStatus": "pass",
+      "failStatus": "fail",
+      "missingStatus": "fail",
+      "passMessage": "模型包络位于打印机成型空间内。",
+      "failMessage": "模型包络超出打印机成型空间。",
+      "missingMessage": "缺少成型空间或模型包络，无法判断是否可打印。"
+    },
+    "printing_overhang": {
+      "type": "max_value",
+      "field": "maxUnsupportedOverhangDeg",
+      "threshold": 45,
+      "severity": "medium",
+      "passStatus": "pass",
+      "failStatus": "warning",
+      "missingStatus": "warning",
+      "passMessage": "悬垂角处于常见免支撑范围。",
+      "failMessage": "悬垂角超过 45°，通常需要支撑。",
+      "missingMessage": "未声明悬垂角/支撑策略，需要人工检查打印方向和支撑。"
+    }
+  }
+}

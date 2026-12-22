@@ -118,8 +118,8 @@
 
 | 工具 | 能干什么 |
 | --- | --- |
-| `sw_forge_dfm_review` | **工艺自检**：给壁厚、成型空间、悬垂角、孔径、折弯、割缝等阈值，返回 pass/warning/fail 清单。包络优先用 B-Rep 证据（文件 SHA-256 绑定，要求 `backend=solidworks_brep`、`producedThisRun=true`），未落盘时降级为参数估算。内置 4 档：`fdm-bambu-x1c` / `fdm-generic` / `sla-generic` / `cnc-3axis`。**顶层 `status` 恒为 `review_required` 或 `blocked`**，全 pass 也不给制造认证（设计如此）。G05 同款件 0.28 s |
-| `sw_forge_dfm_profiles` | 列出内置工艺档位（尺寸包络、最小壁厚、悬垂角、支持材料、阈值指纹），纯文件读取，不碰 SW |
+| `sw_forge_dfm_review` | **工艺自检**：给壁厚、成型空间、悬垂角、孔径、折弯、割缝等阈值，返回 pass/warning/fail 清单。包络优先用 B-Rep 证据（文件 SHA-256 绑定，要求 `backend=solidworks_brep`、`producedThisRun=true`），未落盘时降级为参数估算。内置 4 档：`fdm-bambu-x1c` / `fdm-generic` / `sla-generic` / `cnc-3axis`；阈值检查由可插拔 JSON 规则包驱动（内置 `cnc` / `printability` / `sheet2d` active，`edm` / `turning` reserved），可用 `rule_packs` 传自定义包。**顶层 `status` 恒为 `review_required` 或 `blocked`**，全 pass 也不给制造认证（设计如此）。G05 同款件 0.28 s |
+| `sw_forge_dfm_profiles` | 列出内置工艺档位（尺寸包络、最小壁厚、悬垂角、支持材料、阈值指纹）与内置 DFM 规则包摘要，纯文件读取，不碰 SW |
 
 ### 纯图像参考 op（只走 Python 桥，未注册 JS 工具）
 

@@ -1,0 +1,101 @@
+{
+  "schema": "cadstudio.dfm-rules",
+  "version": "1.0",
+  "id": "sheet2d",
+  "source": {
+    "type": "builtin",
+    "name": "钣金/激光 2D 制造基础阈值",
+    "revision": "2026-12",
+    "reference": "抽离自 dfm_review.py 内置阈值，默认行为与原实现一致"
+  },
+  "processes": ["sheet_metal", "laser_cutting"],
+  "description": "钣金折弯半径、K 因子、孔/板厚关系，以及激光割缝与最小孔槽。",
+  "state": "active",
+  "rules": {
+    "sheet_bend_radius": {
+      "type": "ratio_min",
+      "processes": ["sheet_metal"],
+      "field": "bendRadius",
+      "compareField": "wallThickness",
+      "ratio": 0.8,
+      "severity": "high",
+      "passStatus": "pass",
+      "failStatus": "warning",
+      "missingStatus": "warning",
+      "passMessage": "折弯内半径与板厚比例在常见可制造范围内。",
+      "failMessage": "折弯内半径小于 0.8 倍板厚或缺失，需要确认材料和折弯模具。",
+      "missingMessage": "折弯内半径或板厚缺失，需要确认材料和折弯模具。"
+    },
+    "sheet_k_factor": {
+      "type": "range",
+      "processes": ["sheet_metal"],
+      "field": "kFactor",
+      "min": 0.2,
+      "max": 0.55,
+      "severity": "critical",
+      "passStatus": "pass",
+      "failStatus": "fail",
+      "missingStatus": "fail",
+      "passMessage": "K 因子处于常见展开计算范围。",
+      "failMessage": "K 因子缺失或超出常见范围，展开长度不可复核。",
+      "missingMessage": "K 因子缺失，展开长度不可复核。"
+    },
+    "sheet_hole_vs_thickness": {
+      "type": "holes_min",
+      "processes": ["sheet_metal"],
+      "terms": [{"field": "wallThickness", "ratio": 1.0}, {"const": 1.0}],
+      "detailKey": "minimumHoleOrSlot",
+      "severity": "medium",
+      "passStatus": "pass",
+      "failStatus": "warning",
+      "missingStatus": "pass",
+      "passMessage": "孔径未小于板厚/1mm 建议值。",
+      "failMessage": "{count} 个孔径小于板厚/1mm 建议值。",
+      "missingMessage": "未识别孔特征，未触发板厚孔径提示。"
+    },
+    "laser_kerf_declared": {
+      "type": "field_positive",
+      "processes": ["laser_cutting"],
+      "field": "kerf",
+      "severity": "critical",
+      "passStatus": "pass",
+      "failStatus": "fail",
+      "missingStatus": "fail",
+      "passMessage": "已声明割缝 {value:g} mm。",
+      "failMessage": "缺少割缝 kerf，无法复核孔槽补偿。",
+      "missingMessage": "缺少割缝 kerf，无法复核孔槽补偿。"
+    },
+    "laser_kerf_ratio": {
+      "type": "ratio_max",
+      "processes": ["laser_cutting"],
+      "field": "kerf",
+      "compareField": "wallThickness",
+      "ratio": 0.35,
+      "whenPresent": ["kerf", "wallThickness"],
+      "severity": "medium",
+      "passStatus": "pass",
+      "failStatus": "warning",
+      "missingStatus": "pass",
+      "passMessage": "割缝相对板厚处于可复核范围。",
+      "failMessage": "割缝相对板厚偏大，需要确认机台参数。",
+      "missingMessage": "割缝相对板厚处于可复核范围。"
+    },
+    "laser_min_hole_slot": {
+      "type": "holes_min",
+      "processes": ["laser_cutting"],
+      "terms": [
+        {"field": "wallThickness", "ratio": 1.0},
+        {"field": "kerf", "ratio": 3.0},
+        {"const": 1.0}
+      ],
+      "detailKey": "minimumHoleOrSlot",
+      "severity": "medium",
+      "passStatus": "pass",
+      "failStatus": "warning",
+      "missingStatus": "pass",
+      "passMessage": "孔/槽特征未低于建议最小值 {minimum:g} mm。",
+      "failMessage": "{count} 个孔/槽特征低于建议最小值 {minimum:g} mm。",
+      "missingMessage": "未识别孔槽特征，未触发最小孔槽提示。"
+    }
+  }
+}

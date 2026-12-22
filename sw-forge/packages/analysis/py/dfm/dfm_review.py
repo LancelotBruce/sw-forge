@@ -18,8 +18,22 @@ from typing import Any
 
 try:
     from .dfm_profiles import DfmProfileError, load_profiles, merge_profiles
+    from .dfm_rules import (
+        DfmRuleError,
+        combine_rule_packs,
+        load_builtin_rule_packs,
+        load_rule_packs,
+        merge_rule_packs,
+    )
 except ImportError:  # pragma: no cover - 兼容直接执行 scripts/dfm_review.py
     from dfm_profiles import DfmProfileError, load_profiles, merge_profiles
+    from dfm_rules import (
+        DfmRuleError,
+        combine_rule_packs,
+        load_builtin_rule_packs,
+        load_rule_packs,
+        merge_rule_packs,
+    )
 
 
 DFM_PROCESSES = {"machining", "sheet_metal", "laser_cutting", "3d_printing", "injection_molding"}
@@ -462,173 +476,167 @@ def _common_checks(
     return checks
 
 
-def _machining_checks(
+def _rule_message(template: Any, ctx: dict[str, Any], fallback: str = "") -> str:
+    """@brief 安全渲染 JSON 规则包文案；缺占位符时回退到固定文案。"""
+    text = str(template or "").strip()
+    if not text:
+        return fallback
+    try:
+        return text.format(**ctx)
+    except (KeyError, ValueError, TypeError):
+        return fallback or text
+
+
+def _rule_threshold(rule: dict[str, Any], manufacturing: dict[str, Any]) -> float | None:
+    """@brief 取规则阈值：声明字段 > 子工艺阈值 > 规则包默认值。"""
+    threshold_field = rule.get("thresholdField")
+    if threshold_field:
+        supplied = _number(manufacturing.get(threshold_field))
+        if supplied is not None:
+            return supplied
+    overrides = rule.get("subprocessThresholds") or {}
+    if overrides:
+        sub = manufacturing.get(rule.get("subprocessField") or "subProcess") or manufacturing.get("process")
+        token = str(sub or "").strip().lower()
+        if token in overrides:
+            return float(overrides[token])
+    value = rule.get("threshold")
+    return float(value) if value is not None else None
+
+
+def _eval_rule(
+    rule: dict[str, Any],
     document: dict[str, Any],
     manufacturing: dict[str, Any],
-    brep_evidence: dict[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    """@brief CNC/机加工基础 DFM 检查。"""
-    checks = _common_checks(document, manufacturing, brep_evidence)
-    wall = _number(manufacturing.get("wallThickness"))
-    min_wall = _number(manufacturing.get("minimumWallThickness")) or 1.5
-    checks.append(
-        _check(
-            "machining_min_wall",
-            "pass" if wall is not None and wall >= min_wall else "fail",
-            "high",
-            f"最小壁厚/筋厚 {wall:g} mm，大于建议阈值 {min_wall:g} mm。" if wall is not None and wall >= min_wall else f"机加工壁厚低于建议阈值 {min_wall:g} mm 或缺失。",
-            wallThickness=wall,
-            minimumWallThickness=min_wall,
-        )
-    )
-    min_drill = _number(manufacturing.get("minimumDrillDiameter")) or 2.0
-    small_holes = [item for item in _hole_diameters(document) if item["diameter"] < min_drill]
-    checks.append(
-        _check(
-            "machining_min_drill",
-            "warning" if small_holes else "pass",
-            "medium",
-            f"{len(small_holes)} 个孔径低于建议最小钻孔 {min_drill:g} mm。" if small_holes else f"孔径未低于建议最小钻孔 {min_drill:g} mm。",
-            minimumDrillDiameter=min_drill,
-            smallHoles=small_holes or None,
-        )
-    )
-    if _number(manufacturing.get("internalCornerRadius")) is None:
-        checks.append(_check("machining_internal_corner_radius", "warning", "medium", "未声明内角半径/刀具半径，方形内角可能无法按模型直接加工。"))
-    else:
-        checks.append(_check("machining_internal_corner_radius", "pass", "medium", "已声明内角半径/刀具半径。", internalCornerRadius=_number(manufacturing.get("internalCornerRadius"))))
-    return checks
+    bounds: dict[str, Any],
+    holes: list[dict[str, Any]],
+) -> tuple[str, str, dict[str, Any]]:
+    """@brief 执行单条声明式规则，返回 status/message/evidence。"""
+    rule_type = rule["type"]
+    pass_status = rule["passStatus"]
+    fail_status = rule["failStatus"]
+    missing_status = rule["missingStatus"]
+    pass_message = rule["passMessage"]
+    fail_message = rule["failMessage"]
+    missing_message = rule["missingMessage"]
+
+    if rule_type in {"field_present", "field_positive"}:
+        field = rule["field"]
+        value = _number(manufacturing.get(field))
+        if value is None:
+            return missing_status, _rule_message(missing_message, {}, missing_message), {field: manufacturing.get(field)}
+        status = pass_status if value > 0 else missing_status
+        message = pass_message if status == pass_status else missing_message
+        return status, _rule_message(message, {field: value, "value": value}, message), {field: value}
+
+    if rule_type in {"min_value", "max_value"}:
+        field = rule["field"]
+        value = _number(manufacturing.get(field))
+        threshold = _rule_threshold(rule, manufacturing)
+        threshold_key = rule.get("thresholdField") or "threshold"
+        extra = {field: value, threshold_key: threshold}
+        ctx = {"field": field, "value": value, "threshold": threshold, "limit": threshold}
+        if value is None or threshold is None:
+            return missing_status, _rule_message(missing_message, ctx, missing_message), extra
+        passed = value >= threshold if rule_type == "min_value" else value <= threshold
+        status = pass_status if passed else fail_status
+        message = pass_message if passed else fail_message
+        return status, _rule_message(message, ctx, message), extra
+
+    if rule_type == "range":
+        field = rule["field"]
+        value = _number(manufacturing.get(field))
+        low, high = float(rule["min"]), float(rule["max"])
+        extra = {field: value, "min": low, "max": high}
+        ctx = {"field": field, "value": value, "min": low, "max": high}
+        if value is None:
+            return missing_status, _rule_message(missing_message, ctx, missing_message), extra
+        passed = low <= value <= high
+        status = pass_status if passed else fail_status
+        message = pass_message if passed else fail_message
+        return status, _rule_message(message, ctx, message), extra
+
+    if rule_type in {"ratio_min", "ratio_max"}:
+        field = rule["field"]
+        compare_field = rule["compareField"]
+        value = _number(manufacturing.get(field))
+        compare = _number(manufacturing.get(compare_field))
+        ratio = float(rule["ratio"])
+        extra = {field: value, compare_field: compare, "ratio": ratio}
+        ctx = {
+            "field": field, "value": value, "compareField": compare_field,
+            "compare": compare, "compareValue": compare, "ratio": ratio,
+        }
+        if value is None or compare is None:
+            return missing_status, _rule_message(missing_message, ctx, missing_message), extra
+        target = compare * ratio
+        passed = value >= target if rule_type == "ratio_min" else value <= target
+        status = pass_status if passed else fail_status
+        message = pass_message if passed else fail_message
+        return status, _rule_message(message, ctx, message), extra
+
+    if rule_type == "holes_min":
+        candidates: list[float] = []
+        threshold_field = rule.get("thresholdField")
+        if threshold_field:
+            supplied = _number(manufacturing.get(threshold_field))
+            if supplied is not None:
+                candidates.append(supplied)
+        if rule.get("threshold") is not None:
+            candidates.append(float(rule["threshold"]))
+        for term in rule.get("terms") or []:
+            if "const" in term:
+                candidates.append(float(term["const"]))
+            else:
+                field_value = _number(manufacturing.get(term["field"]))
+                if field_value is not None:
+                    candidates.append(field_value * float(term["ratio"]))
+        minimum = max(candidates) if candidates else None
+        detail_key = rule.get("detailKey") or ("minimumDrillDiameter" if threshold_field == "minimumDrillDiameter" else "minimum")
+        extra: dict[str, Any] = {detail_key: minimum}
+        ctx = {"minimum": minimum, "count": 0}
+        if minimum is None:
+            return missing_status, _rule_message(missing_message, ctx, missing_message), extra
+        small = [hole for hole in holes if hole["diameter"] < minimum]
+        ctx["count"] = len(small)
+        extra["smallHoles"] = small or None
+        status = fail_status if small else pass_status
+        message = fail_message if small else pass_message
+        return status, _rule_message(message, ctx, message), extra
+
+    if rule_type == "envelope_fit":
+        field = rule["field"]
+        capacity = _sequence_numbers(manufacturing.get(field))
+        size = [float(item) for item in (bounds.get("size") or [])] if bounds.get("available") else []
+        extra = {"modelSize": size, field: capacity, "bounds": bounds}
+        if not capacity or len(size) != 3:
+            return missing_status, _rule_message(missing_message, {}, missing_message), extra
+        passed = all(size[index] <= capacity[index] for index in range(3))
+        status = pass_status if passed else fail_status
+        message = pass_message if passed else fail_message
+        return status, _rule_message(message, {}, message), extra
+
+    return missing_status, _rule_message(missing_message, {}, missing_message), {}
 
 
-def _sheet_metal_checks(
+def _rule_checks(
     document: dict[str, Any],
     manufacturing: dict[str, Any],
-    brep_evidence: dict[str, Any] | None = None,
+    brep_evidence: dict[str, Any] | None,
+    rules: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """@brief 钣金基础 DFM 检查。"""
+    """@brief 执行 JSON 规则包对应的通用检查。"""
     checks = _common_checks(document, manufacturing, brep_evidence)
-    thickness = _number(manufacturing.get("wallThickness"))
-    bend = _number(manufacturing.get("bendRadius"))
-    k_factor = _number(manufacturing.get("kFactor"))
-    checks.append(
-        _check(
-            "sheet_bend_radius",
-            "pass" if thickness is not None and bend is not None and bend >= thickness * 0.8 else "warning",
-            "high",
-            "折弯内半径与板厚比例在常见可制造范围内。" if thickness is not None and bend is not None and bend >= thickness * 0.8 else "折弯内半径小于 0.8 倍板厚或缺失，需要确认材料和折弯模具。",
-            wallThickness=thickness,
-            bendRadius=bend,
-        )
-    )
-    checks.append(
-        _check(
-            "sheet_k_factor",
-            "pass" if k_factor is not None and 0.2 <= k_factor <= 0.55 else "fail",
-            "critical",
-            "K 因子处于常见展开计算范围。" if k_factor is not None and 0.2 <= k_factor <= 0.55 else "K 因子缺失或超出常见范围，展开长度不可复核。",
-            kFactor=k_factor,
-        )
-    )
-    min_hole = max(float(thickness or 0), 1.0)
-    small_holes = [item for item in _hole_diameters(document) if item["diameter"] < min_hole]
-    checks.append(
-        _check(
-            "sheet_hole_vs_thickness",
-            "warning" if small_holes else "pass",
-            "medium",
-            f"{len(small_holes)} 个孔径小于板厚/1mm 建议值。" if small_holes else "孔径未小于板厚/1mm 建议值。",
-            smallHoles=small_holes or None,
-        )
-    )
-    return checks
-
-
-def _laser_checks(
-    document: dict[str, Any],
-    manufacturing: dict[str, Any],
-    brep_evidence: dict[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    """@brief 激光切割基础 DFM 检查。"""
-    checks = _common_checks(document, manufacturing, brep_evidence)
-    thickness = _number(manufacturing.get("wallThickness"))
-    kerf = _number(manufacturing.get("kerf"))
-    checks.append(
-        _check(
-            "laser_kerf_declared",
-            "pass" if kerf is not None and kerf > 0 else "fail",
-            "critical",
-            f"已声明割缝 {kerf:g} mm。" if kerf else "缺少割缝 kerf，无法复核孔槽补偿。",
-            kerf=kerf,
-        )
-    )
-    if thickness is not None and kerf is not None:
-        checks.append(
-            _check(
-                "laser_kerf_ratio",
-                "warning" if kerf > thickness * 0.35 else "pass",
-                "medium",
-                "割缝相对板厚偏大，需要确认机台参数。" if kerf > thickness * 0.35 else "割缝相对板厚处于可复核范围。",
-                wallThickness=thickness,
-                kerf=kerf,
-            )
-        )
-    min_slot = max(float(thickness or 0), float(kerf or 0) * 3, 1.0)
-    small_holes = [item for item in _hole_diameters(document) if item["diameter"] < min_slot]
-    checks.append(
-        _check(
-            "laser_min_hole_slot",
-            "warning" if small_holes else "pass",
-            "medium",
-            f"{len(small_holes)} 个孔/槽特征低于建议最小值 {min_slot:g} mm。" if small_holes else f"孔/槽特征未低于建议最小值 {min_slot:g} mm。",
-            minimumHoleOrSlot=min_slot,
-            smallHoles=small_holes or None,
-        )
-    )
-    return checks
-
-
-def _printing_checks(
-    document: dict[str, Any],
-    manufacturing: dict[str, Any],
-    brep_evidence: dict[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    """@brief 3D 打印基础 DFM 检查。"""
-    checks = _common_checks(document, manufacturing, brep_evidence)
-    wall = _number(manufacturing.get("wallThickness"))
-    sub_process = str(manufacturing.get("subProcess") or manufacturing.get("process") or "").strip().lower()
-    recommended_wall = _number(manufacturing.get("minimumWallThickness")) or (0.8 if sub_process == "sla" else 1.2)
-    checks.append(
-        _check(
-            "printing_min_wall",
-            "pass" if wall is not None and wall >= recommended_wall else "warning",
-            "high",
-            f"壁厚 {wall:g} mm 满足当前默认建议 {recommended_wall:g} mm。" if wall is not None and wall >= recommended_wall else f"壁厚低于当前默认建议 {recommended_wall:g} mm 或缺失。",
-            wallThickness=wall,
-            minimumWallThickness=recommended_wall,
-        )
-    )
-    build = _sequence_numbers(manufacturing.get("buildVolume"))
     bounds = _bounds(document, brep_evidence)
-    if build and bounds.get("available"):
-        size = [float(item) for item in bounds.get("size", [])]
-        fits = len(size) == 3 and all(size[index] <= build[index] for index in range(3))
-        checks.append(
-            _check(
-                "printing_build_volume",
-                "pass" if fits else "fail",
-                "critical",
-                "模型包络位于打印机成型空间内。" if fits else "模型包络超出打印机成型空间。",
-                modelSize=size,
-                buildVolume=build,
-            )
-        )
-    else:
-        checks.append(_check("printing_build_volume", "fail", "critical", "缺少成型空间或模型包络，无法判断是否可打印。", buildVolume=build, bounds=bounds))
-    overhang = _number(manufacturing.get("maxUnsupportedOverhangDeg"))
-    if overhang is None:
-        checks.append(_check("printing_overhang", "warning", "medium", "未声明悬垂角/支撑策略，需要人工检查打印方向和支撑。"))
-    else:
-        checks.append(_check("printing_overhang", "warning" if overhang > 45 else "pass", "medium", "悬垂角超过 45°，通常需要支撑。" if overhang > 45 else "悬垂角处于常见免支撑范围。", maxUnsupportedOverhangDeg=overhang))
+    holes = _hole_diameters(document)
+    for rule_id, rule in rules.items():
+        present = rule.get("whenPresent") or []
+        if any(_number(manufacturing.get(field)) is None for field in present):
+            continue
+        status, message, extra = _eval_rule(rule, document, manufacturing, bounds, holes)
+        extra = dict(extra or {})
+        extra["rulePack"] = rule.get("_packId")
+        checks.append(_check(rule_id, status, rule["severity"], message, **extra))
     return checks
 
 
@@ -915,11 +923,13 @@ def build_dfm_report(
     process: str | None = None,
     profiles: list[str | Path | dict[str, Any]] | None = None,
     brep_evidence: str | Path | dict[str, Any] | None = None,
+    rule_packs: list[str | Path | dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """@brief 生成不依赖 CAD 软件的 DFM 复核报告。
 
     @param profiles 可选材料、设备或供应商能力 Profile；按能力交集合并。
     @param brep_evidence 可选 SolidWorks/OCCT B-Rep 测量证据或其 JSON 路径。
+    @param rule_packs 可选自定义 JSON 规则包；同 id 覆盖内置规则包。
     """
     source = Path(document_path).expanduser().resolve()
     try:
@@ -966,6 +976,8 @@ def build_dfm_report(
         "profiles": [],
         "effectiveProfileLimits": {},
         "profileViolations": [],
+        "rulePacks": [],
+        "effectiveRules": {},
         "brepEvidence": {"available": False, "verifiedSource": False},
         "generatedAt": _now_iso(),
         "sourceDocument": str(source),
@@ -1009,6 +1021,32 @@ def build_dfm_report(
         return report
     report["profiles"] = profile_records
     report["effectiveProfileLimits"] = effective_limits
+
+    try:
+        if isinstance(rule_packs, (str, Path, dict)):
+            rule_packs = [rule_packs]
+        builtin_packs = load_builtin_rule_packs()
+        custom_packs = load_rule_packs(rule_packs, allowed_root=source.parent)
+        combined_packs = combine_rule_packs(builtin_packs, custom_packs)
+        effective_rules, rule_records = merge_rule_packs(combined_packs, normalized_process)
+    except DfmRuleError as exc:
+        report.update(
+            {
+                "status": "blocked",
+                "error_code": "dfm_invalid_rule_pack",
+                "checks": [_check("dfm_rule_pack_validation", "fail", "critical", str(exc))],
+                "limitations": report["limitations"] + ["无效规则包未参与 DFM 判断。"],
+            }
+        )
+        return report
+    report["rulePacks"] = rule_records
+    report["effectiveRules"] = {
+        rule_id: dict(
+            {key: value for key, value in rule.items() if not key.startswith("_")},
+            packId=rule.get("_packId"),
+        )
+        for rule_id, rule in effective_rules.items()
+    }
 
     try:
         brep = _load_brep_evidence(brep_evidence, allowed_root=source.parent)
@@ -1066,6 +1104,23 @@ def build_dfm_report(
         )
         return report
 
+    if normalized_process != "injection_molding" and not effective_rules:
+        report.update(
+            {
+                "status": "blocked",
+                "error_code": "dfm_missing_rule_pack",
+                "checks": [
+                    _check(
+                        "dfm_rule_pack_selected",
+                        "fail",
+                        "critical",
+                        f"工艺 {normalized_process} 没有可用的 active 规则包。",
+                    )
+                ],
+            }
+        )
+        return report
+
     manufacturing_for_checks = dict(manufacturing)
     for name, minimum in (("minimumDraftAngleDeg", True), ("maximumRibWallRatio", False),
                           ("maximumWallThicknessVariation", False), ("minimumEjectorWaterClearance", True)):
@@ -1081,14 +1136,8 @@ def build_dfm_report(
     if effective_limits.get("minimumDrillDiameter") is not None:
         current = _number(manufacturing_for_checks.get("minimumDrillDiameter")) or 0
         manufacturing_for_checks["minimumDrillDiameter"] = max(current, effective_limits["minimumDrillDiameter"])
-    if normalized_process == "machining":
-        report["checks"] = _machining_checks(document, manufacturing_for_checks, brep)
-    elif normalized_process == "sheet_metal":
-        report["checks"] = _sheet_metal_checks(document, manufacturing_for_checks, brep)
-    elif normalized_process == "laser_cutting":
-        report["checks"] = _laser_checks(document, manufacturing_for_checks, brep)
-    elif normalized_process == "3d_printing":
-        report["checks"] = _printing_checks(document, manufacturing_for_checks, brep)
+    if normalized_process in {"machining", "sheet_metal", "laser_cutting", "3d_printing"}:
+        report["checks"] = _rule_checks(document, manufacturing_for_checks, brep, effective_rules)
     elif normalized_process == "injection_molding":
         report["checks"] = _injection_molding_checks(document, manufacturing_for_checks, brep)
         report["limitations"].append("注塑检查基于声明元数据，不自动识别真实拔模、倒扣或模流；阈值来自明确工艺/供应商约束。")
@@ -1109,9 +1158,16 @@ def write_dfm_report(
     process: str | None = None,
     profiles: list[str | Path | dict[str, Any]] | None = None,
     brep_evidence: str | Path | dict[str, Any] | None = None,
+    rule_packs: list[str | Path | dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """@brief 写出版本化 DFM 报告，并在返回值中附带 SHA-256 产物证据。"""
-    report = build_dfm_report(document_path, process=process, profiles=profiles, brep_evidence=brep_evidence)
+    report = build_dfm_report(
+        document_path,
+        process=process,
+        profiles=profiles,
+        brep_evidence=brep_evidence,
+        rule_packs=rule_packs,
+    )
     target = _versioned_target(Path(output_path).expanduser().resolve())
     target.parent.mkdir(parents=True, exist_ok=True)
     artifact = {
@@ -1137,6 +1193,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, required=True, help="版本化 DFM report JSON 输出路径")
     parser.add_argument("--process", choices=sorted(DFM_PROCESSES | {"auto", "CNC", "FDM", "SLA"}), default="auto")
     parser.add_argument("--profile", action="append", default=[], help="可重复指定 DFM Profile JSON，按能力交集合并")
+    parser.add_argument("--rules", action="append", default=[], help="可重复指定自定义 DFM 规则包 JSON，同 id 覆盖内置包")
     parser.add_argument("--brep-evidence", type=Path, help="可选 SolidWorks/OCCT B-Rep 证据 JSON")
     args = parser.parse_args(argv)
     result = write_dfm_report(
@@ -1145,6 +1202,7 @@ def main(argv: list[str] | None = None) -> int:
         process=args.process,
         profiles=args.profile,
         brep_evidence=args.brep_evidence,
+        rule_packs=args.rules,
     )
     text = json.dumps(result, ensure_ascii=False, indent=2)
     encoding = getattr(sys.stdout, "encoding", None)

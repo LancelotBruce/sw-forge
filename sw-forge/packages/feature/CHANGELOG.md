@@ -2,6 +2,10 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-22（F10–F12 收口：镜像/分割线/投影曲线编辑不支持项明确删除重建）
+
+`ops_feature.py` 的 `_EDIT_UNSUPPORTED` 中 `mirror`、`split_line`、`project_curve` 三项标记 `rebuild: True`，reason 统一为“非标量定义特征，无独立标量尺寸，请删除原特征后按新定义重建”；新增 `_edit_unsupported_is_rebuild(kind)`，`feat_edit` 不支持分支返回 `EDIT_NOT_SUPPORTED：…非标量定义特征，请删除重建：…` 文案，不再让调用方误以为可通过普通尺寸编辑处理。`support_levels.py` 原有 beta reason 已覆盖这三类，无需改动。离线回归：`scripts/regression_feature_edit_unsupported.py` PASS（helper + `feat_edit` 分支，覆盖 MirrorFeature/SplitLine/ProjectionCurve 等类型名，不连接 COM）；`contract.py --check` OK，`check-syntax.mjs` 118/118。无版本号变更。
+
 ## [未发布] 2026-12-22（Q13：多配置尺寸读写改走 `sw_com` 共用 helper）
 
 `feat_edit` 的配置枚举/读取/写入/回滚改为复用 `sw_com.doc_configs` / `config_variant` / `read_dim_config_si` / `write_dim_config_si`（与 Q13 `param_set` 共用，行为不变）：`scope=all` / 指定配置仍逐配置 `SET_SPECIFIC_CONFIG=3` 写并用 `GetSystemValue2(配置名)` 回读，回滚按各配置旧值恢复。实机回归：同一多配置测试件（默认/Cfg2/Cfg3）`feat_edit` `scope=all` depth 16→18 三配置回读 18、体积 19200→21600；`scope=Cfg2` depth 18→19 只改 Cfg2，Cfg2 体积 22800、bbox 40×19×30；golden 六链 PASS、契约 OK（96 / 108 / 3 / 12）。

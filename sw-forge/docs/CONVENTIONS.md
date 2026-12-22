@@ -88,3 +88,7 @@
 
 工具 / op / MCP 工具的账本同理：唯一同源是根目录 `contract.json`（`scripts\contract.py` 从代码扫描生成），
 README / TOOLS / SKILL 里的计数只许用 `python scripts\contract.py --sync` 改，不手改；`--check` 是门禁。
+
+## 7. 版本号与发版收口
+
+平时改动只写 CHANGELOG 的 `[未发布]` 段，**不抬任何版本号**；发版时再按 `docs/RELEASE.md` 统一修改根 `package.json`、8 个子包 `package.json`、`forge_server.VERSION`，并同步装机副本与豆包 skill。发版步骤与检查清单只维护在 `docs/RELEASE.md`，其他文档不复述。

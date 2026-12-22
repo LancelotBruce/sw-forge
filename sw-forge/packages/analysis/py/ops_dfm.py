@@ -29,6 +29,7 @@ if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
 from dfm import dfm_review as _engine  # noqa: E402
+from dfm import dfm_rules as _rules  # noqa: E402
 from dfm.dfm_profiles import validate_profile as _validate_profile  # noqa: E402
 from sw_forge_runtime import _sw, _target_doc, _need, log
 
@@ -349,6 +350,9 @@ def dfm_review(args):
         json.dump(document, handle, ensure_ascii=False, indent=2)
 
     profiles = _resolve_profiles(args.get("profiles") or args.get("profile") or [])
+    rule_packs = args.get("rule_packs") or args.get("rulePacks") or args.get("rules") or None
+    if isinstance(rule_packs, (str, dict)):
+        rule_packs = [rule_packs]
     report_path = os.path.join(out_dir, "dfm-%s-%s.json" % (_doc_key(doc).replace(".SLDPRT", ""), stamp))
 
     report = _engine.write_dfm_report(
@@ -357,6 +361,7 @@ def dfm_review(args):
         process=info.get("process") or process_raw or None,
         profiles=profiles,
         brep_evidence=brep,
+        rule_packs=rule_packs,
     )
     info["neutralDocument"] = doc_path
     info["elapsedMs"] = int((time.perf_counter() - started) * 1000)
@@ -393,4 +398,10 @@ def dfm_profiles(_args):
             "limits": profile["limits"],
             "sha256": profile["sha256"],
         })
-    return {"ok": True, "profiles": items, "dir": PROFILE_DIR}
+    return {
+        "ok": True,
+        "profiles": items,
+        "dir": PROFILE_DIR,
+        "rulePacks": _rules.list_builtin_rule_packs(),
+        "rulesDir": str(_rules.RULE_DIR),
+    }
