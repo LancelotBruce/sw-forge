@@ -44,10 +44,10 @@ def test_helpers() -> None:
         expect("非标量定义特征" in reason and "删除原特征后按新定义重建" in reason, f"{kind} 原因缺少重建指引: {reason}")
         expect(ops_feature._edit_unsupported_is_rebuild(kind) is True, f"{kind} 应标记 rebuild")
         expect(ops_feature._edit_match_strategy(kind) is None, f"{kind} 不应误匹配到已接入策略")
-    # 非 rebuild 项不受影响
-    label, _ = ops_feature._edit_unsupported_reason("Sweep")
-    expect(label == "扫描", "扫描仍应登记为不支持")
-    expect(ops_feature._edit_unsupported_is_rebuild("Sweep") is False, "扫描不应被标记为直接删除重建")
+    # 非 rebuild 项不受影响（Flex 尚未接入，仍是弯曲不支持项）
+    label, _ = ops_feature._edit_unsupported_reason("Flex")
+    expect(label == "弯曲", "弯曲仍应登记为不支持")
+    expect(ops_feature._edit_unsupported_is_rebuild("Flex") is False, "弯曲不应被标记为直接删除重建")
 
 
 class FakeExt:

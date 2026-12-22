@@ -39,10 +39,10 @@ def test_helpers() -> None:
                f"{kind} 原因缺少重建指引: {reason}")
         expect("ILoftFeatureData" in reason, f"{kind} 原因缺少字段探测结论: {reason}")
         expect(ops_feature._edit_unsupported_is_rebuild(kind) is True, f"{kind} 应标记 rebuild")
-    # 其他不支持项不受影响
-    label, _ = ops_feature._edit_unsupported_reason("Sweep")
-    expect(label == "扫描", "扫描仍应登记为不支持")
-    expect(ops_feature._edit_unsupported_is_rebuild("Sweep") is False, "扫描不应被标记为直接删除重建")
+    # 其他非 rebuild 不支持项不受影响（Flex 尚未接入，仍是弯曲不支持项）
+    label, _ = ops_feature._edit_unsupported_reason("Flex")
+    expect(label == "弯曲", f"弯曲仍应登记为不支持，实际: {label}")
+    expect(ops_feature._edit_unsupported_is_rebuild("Flex") is False, "弯曲不应被标记为直接删除重建")
 
 
 class FakeExt:

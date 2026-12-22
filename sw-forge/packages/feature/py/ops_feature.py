@@ -1735,6 +1735,29 @@ _EDIT_STRATEGIES = (
         ),
     },
     {
+        "key": "sweep",
+        "label": "扫描/扫描切除",
+        # 2026-12-22 F5 实机（SW2024 SP0.1）：扫描成实体 GetTypeName2=Sweep、
+        # 扫描切除 GetTypeName2=SweepCut；GetDefinition 均返回 ISweepFeatureData：
+        #   CircularProfile/CircularProfileDiameter（圆形轮廓，米；仅圆形轮廓有值），
+        #   TwistControlType + GetTwistAngle/SetTwistAngle（弧度；扭转角，常扭转=8），
+        #   其余 Merge/AdvancedSmoothing/切向/方向/引导线/薄壁等为辅助开关或引用对象。
+        # 实机 ModifyDefinition：圆形直径 4→6mm、扭转 0→0.5rad 均可改且回读一致。
+        "exact": ("sweep", "sweepcut"),
+        "contains": (),
+        "custom": "sweep_data",
+        "fields": (
+            {"name": "diameter",
+             "aliases": ("diameter", "diameter_mm", "circular_diameter_mm", "circular_diameter"),
+             "dim": "Sweep.CircularProfileDiameter", "unit": "mm", "positive": True,
+             "label": "圆形轮廓直径"},
+            {"name": "twist_angle",
+             "aliases": ("twist_angle", "twist_angle_deg", "twist_deg", "twist"),
+             "dim": "Sweep.TwistAngle", "unit": "deg",
+             "label": "扭转角度"},
+        ),
+    },
+    {
         "key": "dome",
         "label": "圆顶",
         # 2026-12-21 F6 实机（SW2024 SP0.1）：InsertDome 建出 Dome；
@@ -1756,8 +1779,8 @@ _EDIT_UNSUPPORTED = (
                "其他阵列（草图驱动/表格驱动/填充等）需重建"},
     {"key": "hole", "label": "孔/异型孔", "contains": ("holewzd", "holewizard", "hole"),
      "reason": "HoleWzd（异型孔向导）已接入统一编辑；其他孔/旧式孔特征请按实际生成的树特征类型处理或重建"},
-    {"key": "sweep", "label": "扫描", "contains": ("sweep",),
-     "reason": "扫描切除/曲面参数不是单一标量尺寸"},
+    {"key": "sweep", "label": "其他扫描", "contains": ("sweep",),
+     "reason": "Sweep/SweepCut 已接入统一编辑（圆形轮廓直径、扭转角）；曲面扫描或其他扫描变体暂未接入，请删除重建"},
     {"key": "loft", "label": "放样", "contains": ("loft", "blend"), "rebuild": True,
      "reason": "放样为非标量定义特征：由截面草图/引导线/中心线/起止约束定义，无独立主控标量尺寸"
                "（本机 GetTypeName2 实测为 Blend；ILoftFeatureData 的 Merge/AdvancedSmoothing/"
@@ -2414,6 +2437,367 @@ def _feat_edit_helix(args, doc, feat, name, kind, strategy, chosen):
         "helixAfter": after,
         "helixDefinedByBefore": mode_name_before,
         "helixDefinedByAfter": mode_name_after,
+        "message": msg,
+    }
+
+
+SWEEP_TWIST_CONSTANT = 8  # swTwistControlConstantTwistAlongPath（本机 swconst 实测）
+
+
+def _sweep_get(obj, name):
+    try:
+        val = sw_com._value(obj, name)
+    except Exception:  # noqa: BLE001
+        val = getattr(obj, name)
+    if callable(val):
+        try:
+            val = val()
+        except TypeError:
+            pass
+    return val
+
+
+def _sweep_read_def(feat):
+    """读取 ISweepFeatureData（Sweep / SweepCut 通用）。长度按 mm，扭转角按度。"""
+    try:
+        d = sw_com._value(feat, "GetDefinition")
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：读取扫描定义失败（%s）" % exc) from exc
+    if d is None:
+        raise sw_com.SwError("EDIT_FAILED：扫描 GetDefinition 返回空")
+    try:
+        circular = bool(_sweep_get(d, "CircularProfile"))
+        diameter_mm = float(_sweep_get(d, "CircularProfileDiameter") or 0.0) / MM
+        twist_type = int(_sweep_get(d, "TwistControlType") or 0)
+        twist_rad = float(_sweep_get(d, "GetTwistAngle") or 0.0)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：读扫描定义字段失败（%s）" % exc) from exc
+    return {
+        "circularProfile": circular,
+        "diameter_mm": diameter_mm,
+        "twistControlType": twist_type,
+        "twistAngleRad": twist_rad,
+        "twistAngleDeg": math.degrees(twist_rad),
+    }
+
+
+def _sweep_apply_def(feat, doc, state):
+    try:
+        d = sw_com._value(feat, "GetDefinition")
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：写前读取扫描定义失败（%s）" % exc) from exc
+    if d is None:
+        raise sw_com.SwError("EDIT_FAILED：写前扫描 GetDefinition 返回空")
+    try:
+        if state.get("circularProfile"):
+            d.CircularProfileDiameter = float(state["diameter_mm"]) * MM
+        d.TwistControlType = int(state.get("twistControlType") or 0)
+        d.SetTwistAngle(float(state.get("twistAngleRad") or 0.0))
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：设置扫描定义字段失败（%s）" % exc) from exc
+    try:
+        ok = feat.ModifyDefinition(d, doc, sw_com.empty_dispatch())
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：ModifyDefinition 抛异常（%s）" % exc) from exc
+    if not ok:
+        raise sw_com.SwError("EDIT_FAILED：ModifyDefinition 返回 False")
+
+
+def _sweep_plan(cur, chosen, name):
+    """把用户目标字段折算成新的 ISweepFeatureData 状态。
+
+    - diameter 只在圆形轮廓（CircularProfile=True，通常是 profile_type=circular 的
+      SweepCut）上生效；草图轮廓扫描没有圆形直径，明确拒绝。
+    - twist_angle：非 0 时切到 ConstantTwistAlongPath(8) 并写 SetTwistAngle(弧度)；
+      归 0 时清回 TwistControlType=0。其它方向/切向/引导线/薄壁字段不在这里改。
+    """
+    target = dict(cur)
+    if "diameter" in chosen:
+        if not cur.get("circularProfile"):
+            raise sw_com.SwError(
+                "EDIT_NOT_SUPPORTED：特征 %s 是草图轮廓扫描（CircularProfile=False），"
+                "没有圆形轮廓直径可改；请重建为 profile_type=circular 的扫描切除，"
+                "或改草图尺寸用 param_set" % name
+            )
+        target["diameter_mm"] = float(chosen["diameter"][1])
+    if "twist_angle" in chosen:
+        deg = float(chosen["twist_angle"][1])
+        target["twistAngleDeg"] = deg
+        target["twistAngleRad"] = math.radians(deg)
+        target["twistControlType"] = (
+            SWEEP_TWIST_CONSTANT if abs(deg) > _edit_tol(0.0) else 0
+        )
+    return target
+
+
+def _sweep_public(state):
+    return {
+        "circularProfile": bool(state.get("circularProfile")),
+        "diameterMm": round(float(state.get("diameter_mm") or 0.0), 6),
+        "twistAngleDeg": round(float(state.get("twistAngleDeg") or 0.0), 4),
+        "twistControlType": int(state.get("twistControlType") or 0),
+    }
+
+
+def _sweep_summary(state):
+    parts = []
+    if state.get("circularProfile"):
+        parts.append("圆形轮廓 Ø%gmm" % float(state.get("diameter_mm") or 0.0))
+    else:
+        parts.append("草图轮廓")
+    deg = float(state.get("twistAngleDeg") or 0.0)
+    if abs(deg) > _edit_tol(0.0):
+        parts.append("扭转 %g°" % round(deg, 4))
+    else:
+        parts.append("扭转 0°")
+    return "，".join(parts)
+
+
+def _sweep_rollback(feat, doc, state):
+    ok_all = True
+    try:
+        _sweep_apply_def(feat, doc, state)
+    except Exception:  # noqa: BLE001
+        ok_all = False
+    try:
+        sw_com._value(doc, "EditRebuild3")
+    except Exception:  # noqa: BLE001
+        ok_all = False
+    try:
+        after = _sweep_read_def(feat)
+        if bool(after.get("circularProfile")) != bool(state.get("circularProfile")):
+            ok_all = False
+        if state.get("circularProfile"):
+            if abs(float(after["diameter_mm"]) - float(state["diameter_mm"])) > _edit_tol(state["diameter_mm"]):
+                ok_all = False
+        if int(after["twistControlType"]) != int(state.get("twistControlType") or 0):
+            ok_all = False
+        if abs(float(after["twistAngleDeg"]) - float(state.get("twistAngleDeg") or 0.0)) > max(
+                1e-3, _edit_tol(float(state.get("twistAngleDeg") or 0.0))):
+            ok_all = False
+    except Exception:  # noqa: BLE001
+        ok_all = False
+    return ok_all
+
+
+def _feat_edit_sweep(args, doc, feat, name, kind, strategy, chosen):
+    """F5：通过 ISweepFeatureData + IFeature::ModifyDefinition 编辑 Scan/SweepCut。
+
+    支持字段：圆形轮廓直径（仅 CircularProfile=True 的扫描切除/圆形轮廓扫描）、
+    扭转角度（TwistControlType + SetTwistAngle）。仅支持 scope=current；
+    写后重建并回读字段/几何，失败按原定义回滚。
+    """
+    scope_raw = str(args.get("scope") or "current").strip()
+    if scope_raw not in ("", "current"):
+        raise sw_com.SwError(
+            "BAD_REQUEST：扫描通过 ISweepFeatureData 修改，仅支持 scope=current"
+            "（当前配置）；不支持 scope=%s。请先切换到目标配置再编辑" % scope_raw
+        )
+    dry_run = bool(args.get("dry_run", args.get("dryRun", False)))
+    cur = _sweep_read_def(feat)
+    target = _sweep_plan(cur, chosen, name)
+
+    def _user_value(state, field):
+        if field == "diameter":
+            return float(state["diameter_mm"])
+        return float(state["twistAngleDeg"])
+
+    plan_items = []
+    for field in chosen.keys():
+        spec, _target_user, source_key = chosen[field]
+        plan_items.append({
+            "field": field,
+            "aliasUsed": source_key,
+            "label": spec["label"],
+            "dimName": spec["dim"],
+            "unit": spec["unit"],
+            "before_user": _user_value(cur, field),
+            "target_user": _user_value(target, field),
+        })
+
+    if dry_run:
+        results = []
+        for it in plan_items:
+            results.append({
+                "label": it["field"],
+                "field": it["field"],
+                "dim": it["dimName"],
+                "beforeMm": it["before_user"],
+                "targetMm": it["target_user"],
+                "unit": it["unit"],
+                "ok": True,
+            })
+        return {
+            "ok": True,
+            "op": "edit",
+            "dryRun": True,
+            "feature": name,
+            "featureType": kind or "Sweep",
+            "strategy": strategy["key"],
+            "scope": "current",
+            "configsEdited": [],
+            "changed": [],
+            "results": results,
+            "sweepBefore": _sweep_public(cur),
+            "sweepAfter": _sweep_public(target),
+            "message": "预演：%s 可改 %s（%s，未写入）" % (
+                name,
+                ", ".join("%s: %s" % (
+                    it["field"], _edit_fmt(it["target_user"], it["unit"]))
+                    for it in plan_items),
+                _sweep_summary(target),
+            ),
+        }
+
+    vol_before = _edit_volume(doc)
+    center_before = _edit_center(doc)
+    box_before = _part_box_mm(doc)
+    errs_before = _edit_whats_wrong(doc)
+    feat_err_before = _edit_feature_error(feat)
+
+    write_error = None
+    try:
+        _sweep_apply_def(feat, doc, target)
+    except Exception as exc:  # noqa: BLE001
+        write_error = exc
+
+    rebuild_error = None
+    rebuild_returned = None
+    if write_error is None:
+        try:
+            rebuild_returned = sw_com._value(doc, "EditRebuild3")
+        except Exception as exc:  # noqa: BLE001
+            rebuild_error = exc
+
+    after = None
+    errs_after = None
+    check_failures = []
+    if write_error is None and rebuild_error is None:
+        try:
+            after = _sweep_read_def(feat)
+        except Exception as exc:  # noqa: BLE001
+            check_failures.append("读回扫描定义失败（%s）" % exc)
+        if after is not None:
+            if bool(after.get("circularProfile")) != bool(cur.get("circularProfile")):
+                check_failures.append("圆形轮廓状态被意外改变")
+            for it in plan_items:
+                got = _user_value(after, it["field"])
+                tol = max(1e-3, _edit_tol(it["target_user"])) if it["unit"] == "deg" else _edit_tol(it["target_user"])
+                if abs(got - it["target_user"]) > tol:
+                    check_failures.append(
+                        "%s 写入 %s，回读 %s"
+                        % (it["field"], _edit_fmt(it["target_user"], it["unit"]),
+                           _edit_fmt(got, it["unit"]))
+                    )
+            if "twist_angle" in chosen and int(after["twistControlType"]) != int(target["twistControlType"]):
+                check_failures.append(
+                    "扭转控制类型写入 %s，回读 %s"
+                    % (target["twistControlType"], after["twistControlType"])
+                )
+            if (after.get("circularProfile") and float(after["diameter_mm"]) <= 0
+                    and target.get("circularProfile") and cur.get("diameter_mm", 0) > 0):
+                check_failures.append("回读圆形轮廓直径非正：%s" % after["diameter_mm"])
+        errs_after = _edit_whats_wrong(doc)
+        feat_err_after = _edit_feature_error(feat)
+        if errs_after is not None and errs_before is not None and errs_after > errs_before:
+            check_failures.append("重建报错数增加（%s -> %s）" % (errs_before, errs_after))
+        if (feat_err_before is not None and feat_err_after is not None
+                and feat_err_after != 0 and feat_err_after != feat_err_before):
+            check_failures.append("特征错误码变成 %s" % feat_err_after)
+
+    vol_after = _edit_volume(doc) if write_error is None and rebuild_error is None else None
+    center_after = _edit_center(doc) if write_error is None and rebuild_error is None else None
+    if (vol_before is not None and vol_before > 1e-6
+            and vol_after is not None and vol_after <= 1e-6):
+        check_failures.append("体积掉到 0（%s -> %s）" % (vol_before, vol_after))
+    box_after = _part_box_mm(doc) if write_error is None and rebuild_error is None else None
+
+    if write_error is not None or rebuild_error is not None or check_failures:
+        rolled_back = _sweep_rollback(feat, doc, cur)
+        details = []
+        if write_error is not None:
+            details.append("写入异常：%s" % write_error)
+        if rebuild_error is not None:
+            details.append("重建异常：%s" % rebuild_error)
+        details.extend(check_failures)
+        raise sw_com.SwError(
+            "EDIT_FAILED：特征 %s 编辑失败：%s；已恢复旧值=%s"
+            % (name, "；".join(details) or "未知原因", "是" if rolled_back else "否（请检查模型）")
+        )
+
+    results = []
+    changed = []
+    definition_changed = False
+    for it in plan_items:
+        after_val = _user_value(after, it["field"])
+        if abs(after_val - it["before_user"]) > _edit_tol(it["before_user"]):
+            definition_changed = True
+        results.append({
+            "label": it["field"],
+            "field": it["field"],
+            "dim": it["dimName"],
+            "beforeMm": it["before_user"],
+            "targetMm": it["target_user"],
+            "afterMm": after_val,
+            "unit": it["unit"],
+            "ok": True,
+        })
+        changed.append("%s=%s" % (it["field"], _edit_fmt(after_val, it["unit"])))
+
+    delta = None
+    volume_changed = None
+    if vol_before is not None and vol_after is not None:
+        delta = round(vol_after - vol_before, 3)
+        volume_changed = abs(vol_after - vol_before) > 1e-6
+    box_changed = None
+    if box_before and box_after:
+        ba, bb = box_before.get("size_mm") or [], box_after.get("size_mm") or []
+        if len(ba) == 3 and len(bb) == 3:
+            box_changed = any(abs(float(ba[i]) - float(bb[i])) > 1e-6 for i in range(3))
+    center_changed = None
+    if center_before and center_after:
+        center_changed = any(
+            abs(center_before[i] - center_after[i]) > 1e-4 for i in range(3))
+    geometry_changed = None
+    if volume_changed is not None or box_changed is not None or center_changed is not None:
+        geometry_changed = bool(volume_changed) or bool(box_changed) or bool(center_changed)
+
+    warning = None
+    if not definition_changed and not geometry_changed:
+        warning = "目标值与原值相同，定义与实体几何均未变化"
+    elif definition_changed and not geometry_changed:
+        warning = ("定义已写入并回读一致，但体积、包围盒和质心均未变化；"
+                   "圆形截面扭转可能不改变实体外形，或该参数未影响当前扫描几何")
+    msg = "特征 %s 已改：%s（%s）" % (name, ", ".join(changed), _sweep_summary(after))
+    if warning:
+        msg += "；⚠ " + warning
+
+    return {
+        "ok": True,
+        "op": "edit",
+        "dryRun": False,
+        "feature": name,
+        "featureType": kind or "Sweep",
+        "strategy": strategy["key"],
+        "scope": "current",
+        "configsEdited": [],
+        "activeConfig": _edit_active_config(doc) or None,
+        "changed": changed,
+        "results": results,
+        "rebuildErrors": errs_after,
+        "rebuildReturned": rebuild_returned,
+        "volumeBeforeMm3": round(vol_before, 3) if vol_before is not None else None,
+        "volumeAfterMm3": round(vol_after, 3) if vol_after is not None else None,
+        "volumeDeltaMm3": delta,
+        "geometryChanged": geometry_changed,
+        "definitionChanged": definition_changed,
+        "warning": warning,
+        "centerBeforeMm": center_before,
+        "centerAfterMm": center_after,
+        "boxBeforeMm": (box_before or {}).get("size_mm"),
+        "boxAfterMm": (box_after or {}).get("size_mm"),
+        "sweepBefore": _sweep_public(cur),
+        "sweepAfter": _sweep_public(after),
         "message": msg,
     }
 
@@ -3204,7 +3588,12 @@ def feat_edit(args):
         depth / depth_mm、thread_depth / thread_depth_mm、counterbore_diameter/counterbore_depth
         （mm）、countersink_diameter（mm）/countersink_angle_deg（度）（走
         IWizardHoleFeatureData2 + ModifyDefinition，仅 scope=current；通孔不支持 depth；
-        非螺纹不支持 thread_depth；非沉孔不支持对应沉头字段）
+        非螺纹不支持 thread_depth；非沉孔不支持对应沉头字段）、
+        扫描/扫描切除 Sweep/SweepCut diameter / diameter_mm / circular_diameter_mm /
+        circular_diameter（仅 CircularProfile=True 的圆形轮廓，如 profile_type=circular 的
+        扫描切除；草图轮廓不支持）、twist_angle / twist_angle_deg / twist_deg / twist（度，
+        走 ISweepFeatureData + ModifyDefinition，仅 scope=current；非 0 自动切
+        ConstantTwistAlongPath(8)，其它方向/引导线/切向/薄壁需重建）
       - 放样（本机 GetTypeName2=Blend）：ILoftFeatureData 无独立主控标量，明确返回
         EDIT_NOT_SUPPORTED + “非标量定义特征，请删除原特征后按新定义重建”
       - 别名：radius_mm / width_mm / depth_mm / thickness_mm / pitch_mm / rev 等价
@@ -3361,6 +3750,8 @@ def feat_edit(args):
 
     if strategy.get("custom") == "helix_data":
         return _feat_edit_helix(args, doc, feat, name, kind, strategy, chosen)
+    if strategy.get("custom") == "sweep_data":
+        return _feat_edit_sweep(args, doc, feat, name, kind, strategy, chosen)
     if strategy.get("custom") == "hole_wizard_data":
         return _feat_edit_hole_wizard(args, doc, feat, name, kind, strategy, chosen)
 
