@@ -499,7 +499,12 @@ def record_op(op: str, args: dict, reply: dict, started_perf: float):
         "res": _brief_result(op, reply),
     }
     if ok:
-        facts = _doc_facts()
+        if op in ("health_check", "recover", "selftest"):
+            # G3/D7：自检/健康恢复 op 自己报告诊断快照；这里不 connect，避免
+            # 收尾 _doc_facts 触发 M4 自动恢复，破坏 health_check 的“只读不修”承诺。
+            facts = {}
+        else:
+            facts = _doc_facts()
         if op == "close" and (entry["res"] or {}).get("closed"):
             facts = {"open": _open_docs()}
         entry["doc"] = facts

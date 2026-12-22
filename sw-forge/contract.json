@@ -3,13 +3,13 @@
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
     "tools": 96,
-    "ops": 109,
+    "ops": 112,
     "mcpTools": 3,
-    "opOnly": 13,
+    "opOnly": 16,
     "byPackage": {
       "core": {
         "tools": 43,
-        "ops": 50
+        "ops": 53
       },
       "feature": {
         "tools": 22,
@@ -47,10 +47,13 @@
     "feat_rename",
     "feat_suppress",
     "feat_unsuppress",
+    "health_check",
     "mesh_to_surface",
     "motion",
+    "recover",
     "ref_overlay",
     "ref_trace",
+    "selftest",
     "sketch_cleanup",
     "sketch_info",
     "verify_delivery",
@@ -1619,6 +1622,15 @@
       }
     },
     {
+      "name": "health_check",
+      "package": "core",
+      "file": "packages/core/py/ops_health.py",
+      "doc": "只读诊断：离线环境 + SW 连接/版本/COM 标志/M4 marker/图形刷新/模态错误框。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "hole_std",
       "package": "feature",
       "file": "packages/feature/py/ops_hole_std.py",
@@ -1857,6 +1869,15 @@
       }
     },
     {
+      "name": "recover",
+      "package": "core",
+      "file": "packages/core/py/ops_health.py",
+      "doc": "安全无损恢复：关 SW 模态错误框、清遗留 CommandInProgress、恢复图形刷新。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "redo",
       "package": "core",
       "file": "packages/core/py/ops_history.py",
@@ -1910,6 +1931,15 @@
       "package": "core",
       "file": "packages/core/py/ops_doc.py",
       "doc": "剖面视图：任意基准面 / 任意实体平面 + 偏移 + 双轴旋转，看零件内部。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "selftest",
+      "package": "core",
+      "file": "packages/core/py/ops_health.py",
+      "doc": "端到端自检：离线环境 + SW COM 连接/版本门禁 + 只读文档读取。不改文档。",
       "support": {
         "level": "stable"
       }
@@ -2142,14 +2172,14 @@
         "deprecated": 0
       },
       "ops": {
-        "stable": 101,
+        "stable": 104,
         "beta": 7,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
-        "stable": 194,
+        "stable": 197,
         "beta": 10,
         "experimental": 1,
         "planned": 0,

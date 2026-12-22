@@ -240,6 +240,8 @@ _COM_BATCH_SKIP = {
     "file_rename", "gb_lookup", "journal", "journal_mark", "library_part",
     "lookup_api", "measure", "mesh_compare", "mesh_info", "mesh_to_surface",
     "ref_overlay", "ref_trace", "win_frame",
+    # D7/G3：自检与健康恢复自己管理 COM 状态，不能被 M4 批量包裹（否则 recover 改不了/自相矛盾）
+    "selftest", "health_check", "recover",
     # 文件生命周期 / 启动 / 切换实例，单独处理
     "new", "open", "close", "dev_new", "dev_close", "save", "export", "mesh_import",
     # 视口 / 显示 / 运动播放：不压刷新
@@ -337,6 +339,22 @@ def _read_command_flag(sw):
         return None, False
 
 
+def _set_command_flag(sw, value, attempts: int = 4):
+    """置 CommandInProgress 并回读；SW 偶发首读滞后（G3 实测），给短暂重试+回读。"""
+    want = bool(value)
+    cur, ok = _read_command_flag(sw)
+    for _ in range(max(1, attempts)):
+        sw.CommandInProgress = want
+        cur, ok = _read_command_flag(sw)
+        if ok and cur is want:
+            return cur, ok
+        time.sleep(0.1)
+        cur, ok = _read_command_flag(sw)
+        if ok and cur is want:
+            return cur, ok
+    return cur, ok
+
+
 def recover_stale_batch(sw) -> dict | None:
     """处理上次进程被强杀/超时留下的 CommandInProgress=True 标记。
 
@@ -367,8 +385,7 @@ def recover_stale_batch(sw) -> dict | None:
         cur, ok = _read_command_flag(sw)
         recovered = False
         if ok and cur is True:
-            sw.CommandInProgress = False
-            after, ok2 = _read_command_flag(sw)
+            after, ok2 = _set_command_flag(sw, False)
             if not ok2 or after is not False:
                 raise RuntimeError(
                     "CommandInProgress 回读仍为 %r（期望 False）" % (after,))
@@ -461,8 +478,7 @@ def command_batch(sw, doc=None, pause_graphics: bool = False, op: str = ""):
     prior_gfx = None
     try:
         try:
-            sw.CommandInProgress = True
-            cur, ok = _read_command_flag(sw)
+            cur, ok = _set_command_flag(sw, True)
             if not ok or cur is not True:
                 raise RuntimeError("设置后回读 %r（期望 True）" % (cur,))
         except Exception as exc:  # noqa: BLE001
@@ -480,8 +496,7 @@ def command_batch(sw, doc=None, pause_graphics: bool = False, op: str = ""):
             except Exception as exc:  # noqa: BLE001
                 restore_errors.append("EnableGraphicsUpdate: %s" % exc)
         try:
-            sw.CommandInProgress = False
-            after, ok = _read_command_flag(sw)
+            after, ok = _set_command_flag(sw, False)
             if not ok or after is not False:
                 raise RuntimeError("回读 %r（期望 False）" % (after,))
         except Exception as exc:  # noqa: BLE001

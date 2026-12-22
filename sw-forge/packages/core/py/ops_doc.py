@@ -26,6 +26,7 @@ import os
 import platform
 import time
 
+import capabilities
 import paths
 import sw_com
 import shot
@@ -138,6 +139,11 @@ def status(args):
     if st.running:
         try:
             sw = sw_com.connect()
+            # S5/G3：给 doctor --live / 健康诊断用的主机版本门禁快照；只读
+            try:
+                data["hostVersion"] = capabilities.evaluate(capabilities._read_revision(sw))
+            except Exception as exc:  # noqa: BLE001
+                data["hostVersionError"] = "%s: %s" % (type(exc).__name__, exc)
             census = _doc_census(sw)
             data["documents"] = census["documents"]
             data["docCount"] = census["total"]
