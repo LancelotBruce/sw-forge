@@ -96,8 +96,8 @@ TRANSFORMS: dict[str, list[tuple[str, str, int]]] = {
         ),
         ("# sw-forge（豆包侧使用手册）", "# sw-forge（SolidWorks 2024 自动化技能）", 1),
         (
-            r'''> 建模规范（条 1–12）已随 system prompt 每轮注入，条文源文件 `D:\DSH-MODELING\AGENTS.md`，本文件只讲工具怎么用。''',
-            r'''> 本技能为纯说明（instructions only）：不含脚本与二进制、不发起网络请求；实际驱动 SolidWorks 靠本机安装的 sw-forge 开源桥，前置与环境见文末「安装与前置」。''',
+            r'''> 建模规范（条 1–12）见下文，本文件同时讲工具怎么用。''',
+            r'''> 本技能为纯说明（instructions only）：不含脚本与二进制、不发起网络请求；建模规范（条 1–12）见下文；实际驱动 SolidWorks 靠本机安装的 sw-forge 开源桥，前置与环境见文末「安装与前置」。''',
             1,
         ),
         (
