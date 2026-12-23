@@ -765,7 +765,7 @@ def _remove(doc, args):
 
 
 def assembly(args):
-    """装配体组件账与位姿：list / insert / fix / float / mate / move / rotate / explode / replace / remove。"""
+    """装配体组件账与位姿：list / insert / fix / float / mate / gear_check / move / rotate / explode / replace / remove。"""
     sw = sw_com.connect()
     doc = _target_doc(sw, args)
     if doc is None:
@@ -883,6 +883,9 @@ def assembly(args):
     if action == "mate":
         return _mate(doc, args)
 
+    if action == "gear_check":
+        return _gear_check(doc, args)
+
     if action == "move":
         return _move(doc, args)
 
@@ -899,7 +902,7 @@ def assembly(args):
         return _remove(doc, args)
 
     raise sw_com.SwError(
-        "BAD_REQUEST：action=%s 不认识（可选 list / insert / fix / float / mate / move / rotate / explode / replace / remove）" % action
+        "BAD_REQUEST：action=%s 不认识（可选 list / insert / fix / float / mate / gear_check / move / rotate / explode / replace / remove）" % action
     )
 
 
@@ -1208,28 +1211,318 @@ def _drop_face_cache():
     _FACE_CACHE.clear()
 
 
+# ------------------------------------------------------------ 齿轮配合辅助
+
+GEAR_MATE_KIND = 10  # swMateType_e.swMateGEAR（SW2024 实测 AddMate5 kind=10）
+
+
+def _parse_gear_teeth(args):
+    """读齿轮配合的两个齿数：driver_teeth/driven_teeth，兼容 teeth_a/teeth_b。"""
+    def pick(*keys):
+        for key in keys:
+            if key in args and args.get(key) is not None:
+                return args.get(key)
+        return None
+    raw_a = pick("driver_teeth", "teeth_a", "a_teeth", "gear_numerator")
+    raw_b = pick("driven_teeth", "teeth_b", "b_teeth", "gear_denominator")
+    if raw_a is None or raw_b is None:
+        raise sw_com.SwError(
+            "BAD_REQUEST：gear 配合需要 driver_teeth 与 driven_teeth（或 teeth_a / teeth_b），"
+            '例如 {"type":"gear","driver_teeth":20,"driven_teeth":40,...}'
+        )
+    try:
+        ta, tb = float(raw_a), float(raw_b)
+    except (TypeError, ValueError):
+        raise sw_com.SwError("BAD_REQUEST：齿数必须是正数（收到 driver=%r driven=%r）" % (raw_a, raw_b))
+    if not (math.isfinite(ta) and math.isfinite(tb)) or ta <= 0 or tb <= 0:
+        raise sw_com.SwError("BAD_REQUEST：齿数必须是有限正数（收到 driver=%r driven=%r）" % (raw_a, raw_b))
+    return ta, tb
+
+
+def _gear_tooth_ratio_matches(teeth_a, teeth_b, numerator, denominator):
+    """AddMate5 回读的 IGearMateFeatureData 分子/分母方向会反过来，两种顺序都认。"""
+    try:
+        num, den = float(numerator), float(denominator)
+        ta, tb = float(teeth_a), float(teeth_b)
+    except (TypeError, ValueError):
+        return False
+    if min(num, den, ta, tb) <= 0:
+        return False
+    got = num / den
+    for want in (ta / tb, tb / ta):
+        if abs(got - want) <= 1e-6 * max(1.0, abs(want)):
+            return True
+    return False
+
+
+def _rotation_vector_deg(old_data, new_data):
+    """从前后 Transform2 的旋转矩阵算世界系旋转向量（度，方向=右手定则轴）。
+
+    返回 [rx, ry, rz]：范数是旋转角（度），方向是旋转轴。用于把驱动轴和从动轴的
+    转角投影到同一根轴上，从而同时核对传动比大小与正反方向。接近 0° 返回全 0。
+    """
+    r_old = _mat3_from_data(old_data)
+    r_new = _mat3_from_data(new_data)
+    delta = _mat3_mul(r_new, _mat3_transpose(r_old))
+    tr = delta[0][0] + delta[1][1] + delta[2][2]
+    cos_v = max(-1.0, min(1.0, (tr - 1.0) / 2.0))
+    angle = math.acos(cos_v)
+    if angle < 1e-10:
+        return [0.0, 0.0, 0.0]
+    skew = [
+        delta[2][1] - delta[1][2],
+        delta[0][2] - delta[2][0],
+        delta[1][0] - delta[0][1],
+    ]
+    sin_v = 0.5 * math.sqrt(sum(v * v for v in skew))
+    if sin_v > 1e-8:
+        norm = math.sqrt(sum(v * v for v in skew))
+        axis = [v / norm for v in skew]
+        deg = math.degrees(angle)
+        return [deg * axis[0], deg * axis[1], deg * axis[2]]
+    # 接近 180°：用 (R + I)/2 = uu^T 取最大对角列当轴（相位检查一般到不了 180°）
+    diag = [(delta[i][i] + 1.0) / 2.0 for i in range(3)]
+    k = max(range(3), key=lambda i: diag[i])
+    col = [(delta[i][k] + (1.0 if i == k else 0.0)) / 2.0 for i in range(3)]
+    norm = math.sqrt(sum(v * v for v in col))
+    if norm <= 1e-12:
+        return [0.0, 0.0, 0.0]
+    axis = [v / norm for v in col]
+    deg = math.degrees(angle)
+    return [deg * axis[0], deg * axis[1], deg * axis[2]]
+
+
+def _gear_phase_angles(args):
+    """齿轮相位检查的驱动角度列表（度）。phase 是驱动配合 D1 的绝对角度。
+
+    - phases_deg 给了就用给的列表（最多 24 个）；
+    - 否则用 [0, step, 2*step, ... samples*step]，step_deg 默认 15，samples 默认 4。
+    """
+    raw = args.get("phases_deg")
+    if raw is not None:
+        if not isinstance(raw, (list, tuple)) or not raw:
+            raise sw_com.SwError("BAD_REQUEST：phases_deg 必须是非空数组（单位度），如 [0, 15, 30, 45]")
+        if len(raw) > 24:
+            raise sw_com.SwError("BAD_REQUEST：phases_deg 最多 24 个相位（收到 %d 个）" % len(raw))
+        phases = []
+        for i, v in enumerate(raw):
+            try:
+                f = float(v)
+            except (TypeError, ValueError):
+                raise sw_com.SwError("BAD_REQUEST：phases_deg[%d]=%r 不是数字" % (i, v))
+            if not math.isfinite(f):
+                raise sw_com.SwError("BAD_REQUEST：phases_deg[%d] 不是有限数字" % i)
+            phases.append(f)
+        if max(abs(p) for p in phases) > 36000.0:
+            raise sw_com.SwError("BAD_REQUEST：phases_deg 超出 ±36000° 范围")
+        return phases
+    try:
+        step = float(args.get("step_deg", 15.0))
+        samples = int(args.get("samples", 4))
+    except (TypeError, ValueError):
+        raise sw_com.SwError("BAD_REQUEST：step_deg 必须是数字，samples 必须是整数")
+    if not math.isfinite(step) or abs(step) < 1e-9:
+        raise sw_com.SwError("BAD_REQUEST：step_deg 不能为 0（否则各相位相同，测不出传动比）")
+    if samples < 1 or samples > 20:
+        raise sw_com.SwError("BAD_REQUEST：samples 要在 1..20 之间（收到 %d）" % samples)
+    if abs(step) * samples > 36000.0:
+        raise sw_com.SwError("BAD_REQUEST：step_deg × samples 超出 ±36000° 范围")
+    return [0.0] + [step * i for i in range(1, samples + 1)]
+
+
+def _gear_expected_ratio(num, den, reverse, driver_index, driven_index):
+    """按回读定义算从动/驱动运动比（带符号）。
+
+    2026-12-23 SW2024 实测：AddMate5 传 (teethA=20, teethB=40) 后
+    IGearMateFeatureData 回读 Numerator=40 / Denominator=20（方向互换），
+    entity0 为驱动时实际 driven/driver = -Den/Num = -0.5（反向）。
+    Reverse=True（AddMate5 Flip=True）时方向取正。若驱动换成 entity1，则比值取倒数。
+    """
+    if {int(driver_index), int(driven_index)} != {0, 1}:
+        raise sw_com.SwError("COM_ERROR：齿轮配合实体索引异常（driver=%s driven=%s）" % (driver_index, driven_index))
+    num, den = float(num), float(den)
+    if min(num, den) <= 0:
+        raise sw_com.SwError("COM_ERROR：齿轮比非正（num=%s den=%s）" % (num, den))
+    ratio_mag = (den / num) if int(driver_index) == 0 else (num / den)
+    return ratio_mag * (1.0 if reverse else -1.0)
+
+
+def _gear_mate_info(feature):
+    """回读 MateGearDim 的齿数比、Reverse 与两个引用组件。"""
+    info = {
+        "feature": str(sw_com._value(feature, "Name") or ""),
+        "type": str(sw_com._value(feature, "GetTypeName2") or ""),
+        "readBack": False,
+        "numerator": None,
+        "denominator": None,
+        "ratio": None,
+        "reverse": None,
+        "entities": [],
+        "error": None,
+    }
+    try:
+        d = sw_com._value(feature, "GetDefinition")
+        if d is None:
+            info["error"] = "GetDefinition 返回空"
+        else:
+            num = float(sw_com._value(d, "GearRatioNumerator"))
+            den = float(sw_com._value(d, "GearRatioDenominator"))
+            info["numerator"] = num
+            info["denominator"] = den
+            info["ratio"] = round(num / den, 6) if den else None
+            info["reverse"] = bool(sw_com._value(d, "Reverse"))
+            info["readBack"] = True
+    except Exception as exc:  # noqa: BLE001
+        info["error"] = "%s: %s" % (type(exc).__name__, exc)
+    try:
+        sf = sw_com._value(feature, "GetSpecificFeature2")
+        if sf is not None:
+            cnt = int(sw_com._value(sf, "GetMateEntityCount") or 0)
+            ents = []
+            for i in range(cnt):
+                try:
+                    ent = sw_com._value(sf, "MateEntity", i)
+                except Exception:  # noqa: BLE001
+                    ent = sf.MateEntity(i)
+                comp = sw_com._value(ent, "ReferenceComponent") if ent is not None else None
+                ents.append(_comp_name(comp) if comp is not None else None)
+            info["entities"] = ents
+    except Exception as exc:  # noqa: BLE001
+        info["entityError"] = "%s: %s" % (type(exc).__name__, exc)
+    return info
+
+
+def _delete_feature_quiet(doc, feature):
+    """尽力删掉刚建出来的坏配合，避免失败后留下脏特征。返回 (ok, detail)。"""
+    if feature is None:
+        return False, "feature=None"
+    detail = []
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        ok = sw_com._value(feature, "Select2", True, 0)
+        if not ok:
+            return False, "Select2 返回 False"
+    except Exception as exc:  # noqa: BLE001
+        return False, "Select2: %s: %s" % (type(exc).__name__, exc)
+    for name in ("EditDelete", "DeleteSelection2"):
+        try:
+            if name == "DeleteSelection2":
+                sw_com._value(sw_com._value(doc, "Extension"), name, 0)
+            else:
+                sw_com._value(doc, name)
+            sw_com.rebuild(doc)
+            try:
+                doc.ClearSelection2(True)
+            except Exception:  # noqa: BLE001
+                pass
+            return True, name
+        except Exception as exc:  # noqa: BLE001
+            detail.append("%s: %s" % (name, exc))
+    return False, "; ".join(detail)
+
+
+def _mate_feature_by_name(doc, name):
+    """按名字取配合特征（MATE 类型）。tree_items 对隐藏的机械配合（如 MateGearDim）不完整，
+    但 SelectByID2(name, "MATE") + GetSelectedObject6 能拿回并验证类型。"""
+    if not name:
+        return None
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        ok = sw_com._value(
+            sw_com._value(doc, "Extension"), "SelectByID2",
+            name, "MATE", 0.0, 0.0, 0.0, False, 0, sw_com.empty_dispatch(), 0)
+        if not ok:
+            return None
+        sm = sw_com._value(doc, "SelectionManager")
+        obj = sw_com._value(sm, "GetSelectedObject6", 1, -1)
+        if obj is not None and str(sw_com._value(obj, "GetTypeName2") or "") == "MateGearDim":
+            return obj
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        try:
+            doc.ClearSelection2(True)
+        except Exception:  # noqa: BLE001
+            pass
+    return None
+
+
+def _find_gear_mate_feature(doc, name=None):
+    """找 MateGearDim；name 为空时返回全部候选 [(name, feature)]。
+
+    2026-12-23 实测：同一装配里先建角度配合再建齿轮配合时，MateGroup 的
+    GetFirstSubFeature/GetNextFeature 只列出角度1，树遍历看不到齿轮配合，
+    但 SelectByID2("齿轮配合1","MATE") 能选中并回读。因此先查树，再按 SW 默认
+    命名（齿轮配合N / GearMateN / Gear MateN）探测；用户改名后请显式传 gear_mate。
+    """
+    items = sw_com.tree_items(doc)
+    found = [(n, feat) for n, tp, feat in items if tp == "MateGearDim"]
+    if name is not None:
+        for n, feat in found:
+            if n == name:
+                return [(n, feat)]
+        feat = _mate_feature_by_name(doc, name)
+        return [(name, feat)] if feat is not None else []
+    if not found:
+        seen = set()
+        for fmt in ("齿轮配合%d", "GearMate%d", "Gear Mate%d"):
+            for i in range(1, 21):
+                candidate = fmt % i
+                if candidate in seen:
+                    continue
+                feat = _mate_feature_by_name(doc, candidate)
+                if feat is None:
+                    break
+                found.append((candidate, feat))
+                seen.add(candidate)
+    return found
+
+
 def _mate(doc, args):
-    """在两个组件的基准面之间建配合（v1 只认基准面）。
+    """在两个组件之间建配合：基准面/实体面配合 + 齿轮运动配合。
 
     a / b 两种写法都收：
       {"component": "Part1-1", "plane": "front"}
-      {"component": "Part1-1", "plane": "前视基准面"}
+      {"component": "Part1-1", "face": {"kind": "cylinder", "radiusMm": 25}}
     参数形状照 pan-318 `Program.cs:2192` 的 AddMate5（14 个位置入参 + 1 个 out errorStatus）。
+    mate_type=gear 时额外需要 driver_teeth / driven_teeth（或 teeth_a / teeth_b），
+    a/b 必须是两个组件的圆柱面；reverse 等价 AddMate5 的 Flip（回读 IGearMateFeatureData.Reverse）。
     """
     mtype = str(args.get("type") or args.get("mate_type") or "coincident").strip().lower().replace("-", "_")
     if mtype in ("limitangle", "angle_limit"):
         mtype = "limit_angle"
-    if mtype not in MATE_TYPES and mtype != "limit_angle":
+    if mtype in ("gear_mate", "gear_ratio", "gearmate"):
+        mtype = "gear"
+    if mtype not in MATE_TYPES and mtype not in ("limit_angle", "gear"):
         raise sw_com.SwError(
-            "BAD_REQUEST：type=%s 不支持（可选 %s / limit_angle）" % (mtype, " / ".join(sorted(MATE_TYPES)))
+            "BAD_REQUEST：type=%s 不支持（可选 %s / limit_angle / gear）"
+            % (mtype, " / ".join(sorted(MATE_TYPES)))
         )
+    gear_teeth = _parse_gear_teeth(args) if mtype == "gear" else None
     align_key = str(args.get("align") or "closest").strip().lower()
     align = MATE_ALIGNS.get(align_key, 2)
     flip = bool(args.get("flip", False))
     # pan-318 的约定：AddMate5 第 3 参（Flip）恒 false，翻转走 align=anti(1)。
-    if flip and args.get("align") is None:
-        align = MATE_ALIGNS["anti"]
-        align_key = "anti"
+    # 齿轮配合例外：AddMate5 的 Flip 直接对应 IGearMateFeatureData.Reverse；
+    # 用 reverse 或 flip 指定，不再改写成 align=anti。
+    if mtype == "gear":
+        reverse = args.get("reverse")
+        gear_flip = bool(reverse) if reverse is not None else flip
+        flip = gear_flip
+    else:
+        gear_flip = False
+        if flip and args.get("align") is None:
+            align = MATE_ALIGNS["anti"]
+            align_key = "anti"
+    if mtype == "gear" and args.get("align") is None:
+        align = MATE_ALIGNS["closest"]
+        align_key = "closest"
     distance_mm = float(args.get("distance_mm", args.get("distance", 0.0)) or 0.0)
     angle_given = ("angle_deg" in args) or ("angle" in args)
     angle_deg = float(args.get("angle_deg", args.get("angle", 0.0)) or 0.0)
@@ -1275,11 +1568,29 @@ def _mate(doc, args):
             )
         # side 里给的是 {"face": {...}} 就走实体面，给 plane 才走基准面。
         if isinstance(side.get("face"), dict):
+            if mtype == "gear" and str(side["face"].get("kind") or "").strip().lower() != "cylinder":
+                raise sw_com.SwError(
+                    "BAD_REQUEST：gear 配合的 a/b 只接受圆柱面"
+                    '（face:{"kind":"cylinder","radiusMm":25}）；平面基准面不能建齿轮配合'
+                )
             chosen.append((hit[0], ("face", side["face"])))
         else:
+            if mtype == "gear":
+                raise sw_com.SwError(
+                    "BAD_REQUEST：gear 配合的 a/b 需要各给一个圆柱面 face 对象"
+                    '（如 {"component":"gearA-1","face":{"kind":"cylinder","radiusMm":25}}），不能用 plane'
+                )
             chosen.append((hit[0], ("plane", str(side.get("plane") or "front"))))
     if _comp_name(chosen[0][0]) == _comp_name(chosen[1][0]):
         raise sw_com.SwError("BAD_REQUEST：a 与 b 指向同一个组件，配合至少需要两个组件")
+    if mtype == "gear":
+        fixed_flags = [_comp_is_fixed(comp) for comp, _sel in chosen]
+        if all(flag is True for flag in fixed_flags):
+            raise sw_com.SwError(
+                "BAD_REQUEST：gear 配合需要至少一个可动组件；a=%s、b=%s 都是固定件。"
+                "先 action=float 释放其中一个再建配合（失败前不会创建任何配合）"
+                % (_comp_name(chosen[0][0]), _comp_name(chosen[1][0]))
+            )
 
     # 选两个基准面：第一个不 append，第二个 append。
     # Callout 必须是**空 DISPATCH**：2026-12-10 实测 None / pythoncom.Empty /
@@ -1296,6 +1607,15 @@ def _mate(doc, args):
     for index, (comp, sel) in enumerate(chosen):
         if sel[0] == "face":
             face, geo = _match_faces(comp, sel[1])
+            if mtype == "gear" and geo.get("kind") != "cylinder":
+                try:
+                    doc.ClearSelection2(True)
+                except Exception:  # noqa: BLE001
+                    pass
+                raise sw_com.SwError(
+                    "BAD_REQUEST：gear 配合需要圆柱面，但 %s 命中的是 %s 面（%s）"
+                    % (_comp_name(comp), geo.get("kind") or "未知", geo)
+                )
             ok = _select_face(face, index > 0)
             if geo.get("kind") == "cylinder":
                 refs.append("%s 圆柱面 r=%.2f" % (_comp_name(comp), geo["radiusMm"]))
@@ -1333,6 +1653,10 @@ def _mate(doc, args):
             )
     selected = _selection_count(doc)
     mates_before = _mate_count(doc)
+
+    if mtype == "gear":
+        return _create_gear_mate(doc, chosen, refs, selected, mates_before,
+                                 align, align_key, gear_flip, gear_teeth)
 
     if mtype == "limit_angle":
         return _create_limit_angle_mate(doc, chosen, refs, selected, mates_before,
@@ -1550,6 +1874,144 @@ def _create_limit_angle_mate(doc, chosen, refs, selected, mates_before,
     }
 
 
+def _create_gear_mate(doc, chosen, refs, selected, mates_before,
+                      align, align_key, gear_flip, gear_teeth):
+    """齿轮运动配合（MateGearDim）：AddMate5 kind=10 + 回读 IGearMateFeatureData。
+
+    SW2024 SP0.1 实测（2026-12-23）：
+      · AddMate5 第 7/8 参传 driver_teeth / driven_teeth；建完要 EditRebuild/rebuild。
+      · 回读 GetDefinition() as IGearMateFeatureData：GearRatioNumerator /
+        GearRatioDenominator 与入参方向相反（传 20/40 回读 40/20），Reverse 即
+        AddMate5 的 Flip。NativeAudit 同样允许分子分母互换，这里按比例核对。
+      · 失败清理：只认新建的 MateGearDim；不是齿轮配合、回读失败或实体数不足时
+        立即删除该特征再报错，不把坏配合留在装配树里。
+    """
+    teeth_a, teeth_b = gear_teeth
+    before_names = set(n for n, _tp, _f in sw_com.tree_items(doc))
+    strike = (
+        GEAR_MATE_KIND, int(align), bool(gear_flip),
+        0.0, 0.0, 0.0,
+        float(teeth_a), float(teeth_b),
+        0.0, 0.0, 0.0,
+        False, False, 0,
+    )
+    payload = strike + (sw_com._byref_int(0),)
+    raw = None
+    call_error = None
+    try:
+        raw = sw_com._value(doc, "AddMate5", *payload)
+    except Exception as exc:  # noqa: BLE001
+        call_error = "%s: %s" % (type(exc).__name__, exc)
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+    _drop_face_cache()
+    try:
+        sw_com.rebuild(doc)
+    except Exception:  # noqa: BLE001
+        pass
+
+    feature = None
+    feature_name = ""
+    feature_type = ""
+    try:
+        last = sw_com._value(sw_com._value(doc, "Extension"), "GetLastFeatureAdded")
+    except Exception:  # noqa: BLE001
+        last = None
+    if last is not None:
+        ln = str(sw_com._value(last, "Name") or "")
+        lt = str(sw_com._value(last, "GetTypeName2") or "")
+        if ln and ln not in before_names:
+            feature, feature_name, feature_type = last, ln, lt
+    if feature is None or feature_type != "MateGearDim":
+        # last 不可靠时，在树里找本次新增的 MateGearDim；若只有新增的非齿轮特征则清掉
+        candidates = [(n, f) for n, f in _find_gear_mate_feature(doc) if n not in before_names]
+        if candidates:
+            feature_name, feature = candidates[0]
+            feature_type = "MateGearDim"
+    if feature is None or feature_type != "MateGearDim":
+        bad_deleted = None
+        if feature is not None and feature_name and feature_name not in before_names:
+            bad_deleted = _delete_feature_quiet(doc, feature)
+        after_names = [n for n, _tp, _f in sw_com.tree_items(doc)]
+        raise sw_com.SwError(
+            "MATE_FAILED：gear 配合没建成（选中 %d 个对象；AddMate5=%s%s；"
+            "新特征=%r/%r；新增坏特征清理=%s）。常见原因：两圆柱面不平行/不是同一齿轮节圆、"
+            "组件都已固定、或所选面不支持齿轮配合。当前配合特征：%s"
+            % (selected, "返回对象" if raw is not None else "None",
+               ("，异常 " + call_error) if call_error else "",
+               feature_name or "", feature_type or "",
+               bad_deleted or "无",
+               ", ".join(n for n in after_names if "配合" in n) or "无")
+        )
+
+    info = _gear_mate_info(feature)
+    problems = []
+    if not info.get("readBack"):
+        problems.append("齿数比/Reverse 回读失败（%s）" % (info.get("error") or "未知"))
+    if info.get("readBack") and not _gear_tooth_ratio_matches(
+            teeth_a, teeth_b, info.get("numerator"), info.get("denominator")):
+        problems.append(
+            "回读齿数比不一致（请求 driver/driven=%.6g/%.6g，回读 num/den=%s/%s）"
+            % (teeth_a, teeth_b, info.get("numerator"), info.get("denominator"))
+        )
+    if bool(info.get("reverse")) != bool(gear_flip):
+        problems.append("Reverse 不一致（请求 %s，回读 %s）" % (gear_flip, info.get("reverse")))
+    if len(info.get("entities") or []) < 2 or any(not x for x in info.get("entities")[:2]):
+        problems.append("两个引用组件回读不完整（entities=%r）" % (info.get("entities"),))
+    if problems:
+        deleted = _delete_feature_quiet(doc, feature)
+        raise sw_com.SwError(
+            "MATE_FAILED：gear 配合回读校验失败，已清理新建特征 %s（%s）：%s"
+            % (feature_name or "(无名)", deleted, "；".join(problems))
+        )
+
+    after = {}
+    for side, (comp, _sel) in zip(("a", "b"), chosen):
+        after[side] = _comp_position(comp)
+    definition = {
+        "gearRatioNumerator": info["numerator"],
+        "gearRatioDenominator": info["denominator"],
+        "serializedRatio": info["ratio"],
+        "reverse": info["reverse"],
+        "entities": info["entities"],
+        "readBack": True,
+    }
+    expected = None
+    try:
+        expected = _gear_expected_ratio(
+            info["numerator"], info["denominator"], info["reverse"], 0, 1)
+    except Exception:  # noqa: BLE001
+        expected = None
+    return {
+        "action": "mate",
+        "assembly": sw_com.doc_title(doc),
+        "type": "gear",
+        "align": align_key,
+        "flip": bool(gear_flip),
+        "reverse": bool(info["reverse"]),
+        "distance_mm": 0.0,
+        "angle_deg": 0.0,
+        "driver_teeth": teeth_a,
+        "driven_teeth": teeth_b,
+        "requestedTeethRatio": round(teeth_a / teeth_b, 6),
+        "toothRatioMatches": True,
+        "definition": definition,
+        "expectedDrivenOverDriver": round(expected, 6) if expected is not None else None,
+        "selection": refs,
+        "selectedCount": selected,
+        "mate": feature_name or "(未命名)",
+        "error": -1,
+        "errorName": "MateGearDim 已回读；out errorStatus 在 late binding 下不可读，不代表失败",
+        "matesBefore": mates_before,
+        "matesAfter": _mate_count(doc),
+        "componentsAfterMm": after,
+        "attempts": ["AddMate5(kind=10, num=driver_teeth, den=driven_teeth)"],
+        "snapshot": _snap(doc),
+    }
+
+
 def _mate_count(doc):
     """配合数。装配文档上 GetMates 在本机 late binding 里不可见，读不到就返回 None
     （不返回 -1 假装是数字）。"""
@@ -1652,6 +2114,11 @@ def interference(args):
     doc = _target_doc(sw, args)
     if doc is None:
         raise sw_com.SwError("NO_ACTIVE_DOC：没有活动文档")
+    return _interference_on_doc(doc, args)
+
+
+def _interference_on_doc(doc, args):
+    """对指定装配文档执行干涉检查（interference 与 gear_check 共用）。"""
     _require_assembly(doc, "干涉检查")
 
     try:
@@ -1731,6 +2198,363 @@ def interference(args):
         "optionsApplied": applied,
         "optionsIgnored": ignored,
         "verdict": "无干涉" if not rows else "有 %d 处干涉" % len(rows),
+    }
+
+
+# ------------------------------------------------------------ 齿轮相位干涉检查
+
+def _gear_pair_keys(rows):
+    keys = []
+    for row in rows or []:
+        names = tuple(sorted(str(c) for c in (row.get("components") or [])))
+        if names:
+            keys.append(names)
+    return keys
+
+
+def _gear_new_pairs(keys_now, baseline_keys, baseline_count, count_now):
+    """相对基线的新增干涉对；组件名缺失时用干涉对数量增量兜底。"""
+    new_keys = [list(k) for k in keys_now if k not in baseline_keys]
+    if count_now is None:
+        count_now = len(keys_now)
+    if baseline_count is None:
+        baseline_count = len(baseline_keys)
+    if count_now > baseline_count and len(new_keys) < (count_now - baseline_count):
+        for _ in range(count_now - baseline_count - len(new_keys)):
+            new_keys.append(["未命名干涉对(组件名读不到)"])
+    return new_keys
+
+
+def _gear_check(doc, args):
+    """驱动相位角并检查齿轮传动比与新增干涉。
+
+    phase_mate 是现有角度配合（通常建在 fixed 基准与驱动齿轮之间）的特征名；
+    phases_deg 是驱动尺寸 D1@<phase_mate> 的绝对角度（度），默认
+    [0, step, 2*step, ... samples*step]（step=15，samples=4）。
+    检查期间反复写参数并重建，逐相位读两轮转角、算传动比、跑干涉检查，
+    最后恢复初始相位与初始位姿。干涉检查会污染选择状态，所以必须在建完配合后再调用。
+    """
+    phase_raw = str(args.get("phase_mate") or "").strip()
+    if not phase_raw:
+        raise sw_com.SwError(
+            "BAD_REQUEST：gear_check 需要 phase_mate（角度配合特征名，如 '角度1'）"
+        )
+    phase_mate = phase_raw[3:] if phase_raw.lower().startswith("d1@") else phase_raw
+    param_name = "D1@" + phase_mate
+
+    items = sw_com.tree_items(doc)
+    phase_exists = any(n == phase_mate for n, _tp, _feat in items)
+    if not phase_exists:
+        mate_names = ["%s(%s)" % (n, tp) for n, tp, _feat in items
+                      if tp in ("MatePlanarAngleDim", "MateLimitPlanarAngleDim", "MateGearDim")
+                      or "Angle" in str(tp) or "配合" in str(n)]
+        raise sw_com.SwError(
+            "BAD_REQUEST：找不到相位驱动配合 %r（当前配合/相关特征：%s）。"
+            "gear_check 需要先用 action=mate mate_type=angle 建一个角度配合，"
+            "再用它的特征名作为 phase_mate" % (phase_mate, ", ".join(mate_names) or "无")
+        )
+    try:
+        _param(doc, param_name)
+    except sw_com.SwError:
+        raise sw_com.SwError(
+            "BAD_REQUEST：配合 %s 存在，但取不到驱动尺寸 %s；"
+            "当前可能是非驱动角度配合或尺寸名不同，先用 sw_param_list 核对" % (phase_mate, param_name)
+        )
+
+    gear_name = str(args.get("gear_mate") or "").strip()
+    if gear_name:
+        gear_hits = _find_gear_mate_feature(doc, gear_name)
+        if not gear_hits:
+            all_gears = [n for n, _f in _find_gear_mate_feature(doc)]
+            raise sw_com.SwError(
+                "BAD_REQUEST：找不到名为 %r 的 MateGearDim 齿轮配合（当前齿轮配合：%s）"
+                % (gear_name, ", ".join(all_gears) or "无")
+            )
+        gear_name, gear_feature = gear_hits[0]
+    else:
+        all_gears = _find_gear_mate_feature(doc)
+        if not all_gears:
+            raise sw_com.SwError(
+                "BAD_REQUEST：装配体里没有 MateGearDim 齿轮配合；"
+                "先 action=mate mate_type=gear 建齿轮配合（a/b 给两个圆柱面 + driver_teeth/driven_teeth）"
+            )
+        if len(all_gears) > 1:
+            raise sw_com.SwError(
+                "BAD_REQUEST：装配体里有多个齿轮配合（%s），请用 gear_mate 指定一个"
+                % ", ".join(n for n, _f in all_gears)
+            )
+        gear_name, gear_feature = all_gears[0]
+
+    info = _gear_mate_info(gear_feature)
+    if not info.get("readBack") or info.get("numerator") is None or info.get("denominator") is None:
+        raise sw_com.SwError(
+            "GEAR_MATE_UNREADABLE：齿轮配合 %s 的 IGearMateFeatureData 读不到（%s）"
+            % (gear_name, info.get("error") or "未知")
+        )
+    entities = info.get("entities") or []
+    if len(entities) < 2 or not entities[0] or not entities[1]:
+        raise sw_com.SwError(
+            "GEAR_MATE_UNREADABLE：齿轮配合 %s 的两个引用组件回读不完整（entities=%r）"
+            % (gear_name, entities)
+        )
+
+    comps = _components(doc, top_only=True)
+    comp_by_name = {_comp_name(c): c for c in comps}
+
+    def _resolve_role(value, role, default_index):
+        if value is not None and str(value).strip():
+            hits, missing = _match_component(comps, [str(value)])
+            if missing or not hits:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：找不到 %s 组件 %r（当前：%s）"
+                    % (role, value, ", ".join(_comp_name(c) for c in comps) or "无")
+                )
+            name = _comp_name(hits[0])
+            idx = None
+            for i, e in enumerate(entities[:2]):
+                if e == name:
+                    idx = i
+                    break
+            if idx is None:
+                for i, e in enumerate(entities[:2]):
+                    if e and e.split("-", 1)[0] == name.split("-", 1)[0]:
+                        idx = i
+                        break
+            if idx is None:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：%s=%s 不在齿轮配合 %s 的引用组件里（引用：%s）"
+                    % (role, name, gear_name, " / ".join(entities[:2]))
+                )
+            return name, idx
+        idx = default_index
+        name = entities[idx]
+        if name not in comp_by_name:
+            hits, _missing = _match_component(comps, [name])
+            if not hits:
+                raise sw_com.SwError(
+                    "GEAR_MATE_UNREADABLE：齿轮配合引用的 %s（%s）在当前组件列表里找不到"
+                    % (role, name)
+                )
+            name = _comp_name(hits[0])
+        return name, idx
+
+    driver_arg = args.get("driver_component")
+    driven_arg = args.get("driven_component")
+    if driver_arg is not None and str(driver_arg).strip():
+        driver_name, driver_index = _resolve_role(driver_arg, "driver_component", 0)
+    else:
+        driver_name, driver_index = _resolve_role(None, "driver_component", 0)
+    if driven_arg is not None and str(driven_arg).strip():
+        driven_name, driven_index = _resolve_role(driven_arg, "driven_component", 1 - driver_index)
+    else:
+        driven_name, driven_index = _resolve_role(None, "driven_component", 1 - driver_index)
+    if driver_index == driven_index:
+        raise sw_com.SwError(
+            "BAD_REQUEST：driver_component 与 driven_component 指向同一个齿轮配合实体（index=%d）"
+            % driver_index
+        )
+
+    expected_ratio = _gear_expected_ratio(
+        info["numerator"], info["denominator"], info["reverse"], driver_index, driven_index)
+    try:
+        ratio_tol = float(args.get("ratio_tolerance", args.get("ratio_tol", 0.01)))
+    except (TypeError, ValueError):
+        raise sw_com.SwError("BAD_REQUEST：ratio_tolerance 必须是正数（默认 0.01，即 1%）")
+    if not math.isfinite(ratio_tol) or ratio_tol <= 0:
+        raise sw_com.SwError("BAD_REQUEST：ratio_tolerance 必须是有限正数（默认 0.01）")
+    phases = _gear_phase_angles(args)
+    restore = args.get("restore", True) is not False
+    limit = int(args.get("limit") or 200)
+    coincident = bool(args.get("coincident", False))
+    inter_args = {"limit": limit, "coincident": coincident}
+
+    driver_comp = comp_by_name.get(driver_name)
+    driven_comp = comp_by_name.get(driven_name)
+    if driver_comp is None or driven_comp is None:
+        raise sw_com.SwError("COM_ERROR：取不到驱动/从动组件对象")
+    p0 = _param(doc, param_name)
+    initial_rad = float(sw_com._value(p0, "SystemValue"))
+    baseline_phase_deg = round(math.degrees(initial_rad), 4)
+    initial_driver = _raw_transform(driver_comp)
+    initial_driven = _raw_transform(driven_comp)
+
+    def _find_comp_now(name):
+        for c in _components(doc, top_only=True):
+            if _comp_name(c) == name:
+                return c
+        return None
+
+    baseline_inter = None
+    baseline_keys = set()
+    try:
+        baseline_inter = _interference_on_doc(doc, inter_args)
+        baseline_keys = set(_gear_pair_keys(baseline_inter.get("pairs")))
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError(
+            "COM_ERROR：基线位姿干涉检查失败（%s: %s）" % (type(exc).__name__, exc)
+        )
+
+    samples = []
+    issues = []
+    any_nonzero_motion = False
+    fatal = None
+    try:
+        for phase in phases:
+            p = _param(doc, param_name)
+            p.SystemValue = math.radians(float(phase))
+            sw_com.rebuild(doc)
+            p_read = _param(doc, param_name)
+            try:
+                readback_rad = float(sw_com._value(p_read, "SystemValue"))
+                readback_deg = round(math.degrees(readback_rad), 4)
+            except Exception:  # noqa: BLE001
+                readback_deg = None
+            cd = _find_comp_now(driver_name) or driver_comp
+            cf = _find_comp_now(driven_name) or driven_comp
+            cur_driver = _raw_transform(cd)
+            cur_driven = _raw_transform(cf)
+            rv_driver = _rotation_vector_deg(initial_driver, cur_driver)
+            rv_driven = _rotation_vector_deg(initial_driven, cur_driven)
+            driver_turn = math.sqrt(sum(v * v for v in rv_driver))
+            if driver_turn > 1e-5:
+                axis = [v / driver_turn for v in rv_driver]
+                driven_turn = sum(rv_driven[i] * axis[i] for i in range(3))
+                ratio = driven_turn / driver_turn
+                ratio_ok = abs(ratio - expected_ratio) <= ratio_tol * max(abs(expected_ratio), 1e-9)
+                any_nonzero_motion = True
+            else:
+                driven_turn = 0.0
+                ratio = None
+                is_baseline = abs(float(phase) - baseline_phase_deg) <= 1e-6
+                ratio_ok = None if is_baseline else False
+                if ratio_ok is False:
+                    issues.append(
+                        "相位 %.3f° 驱动件没转动（driverTurn=%.4f°），无法验证传动比"
+                        % (float(phase), driver_turn)
+                    )
+            try:
+                inter = _interference_on_doc(doc, inter_args)
+            except Exception as exc:  # noqa: BLE001
+                fatal = sw_com.SwError(
+                    "COM_ERROR：相位 %.3f° 干涉检查失败（%s: %s）"
+                    % (float(phase), type(exc).__name__, exc)
+                )
+                break
+            keys_now = _gear_pair_keys(inter.get("pairs"))
+            count_now = inter.get("count")
+            if count_now is None:
+                count_now = len(keys_now)
+            baseline_count = baseline_inter.get("count")
+            if baseline_count is None:
+                baseline_count = len(baseline_keys)
+            # late-bound 下 GetComponents2 可能拿不到组件名（pairs 里 components=[]），
+            # 这时用干涉对数量的增量兜底，不能把真实新增干涉当成"无新增"。
+            new_keys = _gear_new_pairs(keys_now, baseline_keys, baseline_count, count_now)
+            if new_keys:
+                issues.append(
+                    "相位 %.3f° 新增 %d 对干涉：%s"
+                    % (float(phase), len(new_keys), "; ".join("×".join(k) for k in new_keys))
+                )
+            if ratio_ok is False and ratio is not None:
+                issues.append(
+                    "相位 %.3f° 传动比超差：实测 %.6f，期望 %.6f（容差 %.2f%%）"
+                    % (float(phase), ratio, expected_ratio, ratio_tol * 100.0)
+                )
+            sample_ok = (ratio_ok is not False) and not new_keys
+            samples.append({
+                "phaseDeg": float(phase),
+                "paramDeg": readback_deg,
+                "driverTurnDeg": round(driver_turn, 4),
+                "drivenTurnDeg": round(driven_turn, 4),
+                "ratio": round(ratio, 6) if ratio is not None else None,
+                "ratioOk": ratio_ok,
+                "ratioError": round(ratio - expected_ratio, 6) if ratio is not None else None,
+                "interferenceCount": inter.get("count"),
+                "newPairs": new_keys,
+                "interferencePairs": inter.get("pairs"),
+                "ok": bool(sample_ok),
+            })
+    except Exception as exc:  # noqa: BLE001
+        fatal = exc
+
+    restore_result = {"ok": True, "skipped": not restore}
+    if restore:
+        try:
+            pr = _param(doc, param_name)
+            pr.SystemValue = initial_rad
+            sw_com.rebuild(doc)
+            back_rad = float(sw_com._value(_param(doc, param_name), "SystemValue"))
+            back_driver = _raw_transform(_find_comp_now(driver_name) or driver_comp)
+            back_driven = _raw_transform(_find_comp_now(driven_name) or driven_comp)
+            drift_driver = round(_max_diff(initial_driver, back_driver, 12), 9)
+            drift_driven = round(_max_diff(initial_driven, back_driven, 12), 9)
+            pose_tol = 1e-5
+            ok_restore = (
+                abs(back_rad - initial_rad) <= 1e-6
+                and drift_driver <= pose_tol and drift_driven <= pose_tol
+            )
+            restore_result = {
+                "ok": bool(ok_restore),
+                "requestedPhaseDeg": baseline_phase_deg,
+                "readbackPhaseDeg": round(math.degrees(back_rad), 4),
+                "driverPoseDrift": drift_driver,
+                "drivenPoseDrift": drift_driven,
+                "driverPoseRestored": drift_driver <= pose_tol,
+                "drivenPoseRestored": drift_driven <= pose_tol,
+            }
+            if not ok_restore:
+                issues.append(
+                    "恢复初始相位失败（回读 %.4f°，drift driver=%.2g / driven=%.2g）"
+                    % (math.degrees(back_rad), drift_driver, drift_driven)
+                )
+        except Exception as exc:  # noqa: BLE001
+            restore_result = {
+                "ok": False,
+                "error": "%s: %s" % (type(exc).__name__, exc),
+            }
+            issues.append("恢复初始相位异常：%s" % restore_result["error"])
+
+    if fatal is not None:
+        if isinstance(fatal, sw_com.SwError):
+            raise fatal
+        raise sw_com.SwError("COM_ERROR：gear_check 执行异常（%s: %s）" % (type(fatal).__name__, fatal))
+
+    if not any_nonzero_motion:
+        issues.append("所有相位下驱动件都没有转动（至少需要一个非零相位驱动角才能验证传动比）")
+    passed = bool(not issues and restore_result.get("ok") is True and all(s.get("ok") for s in samples))
+    return {
+        "action": "gear_check",
+        "assembly": sw_com.doc_title(doc),
+        "gearMate": gear_name,
+        "gearDefinition": {
+            "numerator": info["numerator"],
+            "denominator": info["denominator"],
+            "serializedRatio": info["ratio"],
+            "reverse": info["reverse"],
+            "entities": entities[:2],
+            "readBack": info["readBack"],
+        },
+        "phaseMate": phase_mate,
+        "driverComponent": driver_name,
+        "drivenComponent": driven_name,
+        "driverEntityIndex": driver_index,
+        "drivenEntityIndex": driven_index,
+        "expectedRatio": round(expected_ratio, 6),
+        "ratioTolerance": ratio_tol,
+        "baseline": {
+            "phaseDeg": baseline_phase_deg,
+            "interferenceCount": baseline_inter.get("count"),
+            "pairs": baseline_inter.get("pairs"),
+        },
+        "samples": samples,
+        "restored": restore_result,
+        "passed": passed,
+        "issues": issues,
+        "verdict": "通过" if passed else "未通过（%d 项问题）" % len(issues),
+        "note": "phases_deg 是相位驱动尺寸 D1@phase_mate 的绝对角度（度）；"
+                "传动比 = 从动轮带符号转角 / 驱动轮带符号转角；干涉按相对基线新增的组件对判定；"
+                "检查结束已恢复初始相位（除非 restore=false）。干涉检查会污染选择状态，"
+                "后续如需再建配合请新建/重开装配，不要在同文档紧接着 Select2。",
     }
 
 

@@ -3,7 +3,8 @@
  *
  * sw_forge_assembly 的 action：
  *   list / insert / fix / float —— 组件账
- *   mate —— 装配配合（2026-12-10 落地基准面；2026-12-11 补实体面；2026-12-17 补限位角度）
+ *   mate —— 装配配合（2026-12-10 落地基准面；2026-12-11 补实体面；2026-12-17 补限位角度；2026-12-23 补齿轮运动配合）
+ *   gear_check —— 齿轮相位驱动 + 传动比/新增干涉检查（2026-12-23 T1）
  *   move / rotate / explode / replace / remove —— 装配位姿（2026-12-21 D1）
  *
  * mate 的两个对象可各写 plane（组件内基准面：前视/上视/右视）或 face
@@ -27,15 +28,15 @@ function round(n, digits = 2) {
 export function makeAssemblyTools({ call }) {
   const assembly = defineTool({
     name: 'sw_forge_assembly',
-    description: '装配体组件账与位姿：列组件、插零件/子装配、固定浮动、建配合（mate）、移动（move）、旋转（rotate）、爆炸视图（explode）、替换组件（replace）、移除组件（remove）。',
+    description: '装配体组件账与位姿：列组件、插零件/子装配、固定浮动、建配合（mate，含 limit_angle 限位角度与 gear 齿轮运动配合）、齿轮相位干涉检查（gear_check）、移动（move）、旋转（rotate）、爆炸视图（explode）、替换组件（replace）、移除组件（remove）。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'insert', 'fix', 'float', 'mate', 'move', 'rotate', 'explode', 'replace', 'remove'],
-          description: '要做什么，默认 list；move/rotate=移动/旋转组件（需先浮动）；explode=创建/显示爆炸视图；replace=替换组件；remove=移除组件',
+          enum: ['list', 'insert', 'fix', 'float', 'mate', 'gear_check', 'move', 'rotate', 'explode', 'replace', 'remove'],
+          description: '要做什么，默认 list；mate=建配合（含 gear）；gear_check=驱动相位角度并检查齿轮传动比与新增干涉；move/rotate=移动/旋转组件（需先浮动）；explode=创建/显示爆炸视图；replace=替换组件；remove=移除组件',
         },
         path: { type: 'string', description: 'insert 时必填：零件/子装配的绝对路径；replace 时必填：替换后的新零件/子装配绝对路径' },
         x: { type: 'number', description: 'insert 的期望 X（mm）；move 的绝对目标 X（mm，给了 x/y/z 就按绝对坐标，只给哪个改哪个）' },
@@ -66,8 +67,8 @@ export function makeAssemblyTools({ call }) {
         top: { type: 'boolean', description: '只看顶层组件，默认 true' },
         mate_type: {
           type: 'string',
-          enum: ['coincident', 'concentric', 'perpendicular', 'parallel', 'tangent', 'distance', 'angle', 'limit_angle', 'lock', 'symmetric'],
-          description: 'mate 时的配合类型，默认 coincident（重合）；limit_angle=限位角度配合（需 min_angle_deg/max_angle_deg，a/b 顺序与 flip 决定角度从哪侧张开）',
+          enum: ['coincident', 'concentric', 'perpendicular', 'parallel', 'tangent', 'distance', 'angle', 'limit_angle', 'gear', 'lock', 'symmetric'],
+          description: 'mate 时的配合类型，默认 coincident（重合）；limit_angle=限位角度配合（需 min_angle_deg/max_angle_deg，a/b 顺序与 flip 决定角度从哪侧张开）；gear=齿轮运动配合（a/b 必须是圆柱面，需 driver_teeth/driven_teeth；reverse 控制同/反向）',
         },
         a: {
           type: 'object',
@@ -142,12 +143,31 @@ export function makeAssemblyTools({ call }) {
         angle_deg: { type: 'number', description: 'mate_type=angle 时的夹角（度）；mate_type=limit_angle 时可给初始驱动角（度），越界会被钳在限位区间内' },
         min_angle_deg: { type: 'number', description: 'mate_type=limit_angle 时下限（度），必填（如 0）' },
         max_angle_deg: { type: 'number', description: 'mate_type=limit_angle 时上限（度），必填（如 180）' },
-        flip: { type: 'boolean', description: '翻转配合方向（等 alignment 取 anti）；limit_angle 下即面板「翻转尺寸」FlipDimension' },
+        flip: { type: 'boolean', description: '翻转配合方向（等 alignment 取 anti）；limit_angle 下即面板「翻转尺寸」FlipDimension；gear 下等价 reverse（写入 IGearMateFeatureData.Reverse）' },
         align: {
           type: 'string',
           enum: ['closest', 'aligned', 'anti'],
           description: '对齐方式：closest=SW 自己选（默认）/ aligned=同向 / anti=反向',
         },
+        driver_teeth: { type: 'integer', minimum: 1, description: 'mate_type=gear 时驱动轮齿数（必填，或改用 teeth_a）' },
+        driven_teeth: { type: 'integer', minimum: 1, description: 'mate_type=gear 时从动轮齿数（必填，或改用 teeth_b）' },
+        teeth_a: { type: 'integer', minimum: 1, description: 'driver_teeth 的别名（a 面所在齿轮的齿数）' },
+        teeth_b: { type: 'integer', minimum: 1, description: 'driven_teeth 的别名（b 面所在齿轮的齿数）' },
+        reverse: { type: 'boolean', description: 'mate_type=gear 时反转齿轮方向（等价 AddMate5 Flip / IGearMateFeatureData.Reverse，默认 false）' },
+        gear_mate: { type: 'string', description: 'gear_check 时的齿轮配合特征名（如 齿轮配合1）；留空且只有一个 MateGearDim 时自动取它' },
+        phase_mate: { type: 'string', description: 'gear_check 时驱动用的角度配合特征名（如 角度1）；会写它的 D1@<name> 驱动尺寸，必填' },
+        phases_deg: {
+          type: 'array', items: { type: 'number' },
+          description: 'gear_check 时要驱动的绝对相位角列表（度，最多 24 个），例如 [0, 15, 30, 45]；留空按 step_deg/samples 生成',
+        },
+        step_deg: { type: 'number', description: 'gear_check 未给 phases_deg 时的相位步长（度），默认 15；不能为 0' },
+        samples: { type: 'integer', minimum: 1, maximum: 20, description: 'gear_check 未给 phases_deg 时的采样步数，默认 4；相位为 0 + step*i (i=1..samples)' },
+        driver_component: { type: 'string', description: 'gear_check 时驱动齿轮组件名；留空取齿轮配合的第 1 个引用组件（entity0）' },
+        driven_component: { type: 'string', description: 'gear_check 时从动齿轮组件名；留空取齿轮配合中另一个引用组件' },
+        ratio_tolerance: { type: 'number', description: 'gear_check 传动比相对容差，默认 0.01（1%）' },
+        restore: { type: 'boolean', description: 'gear_check 结束后是否恢复初始相位与位姿，默认 true' },
+        coincident: { type: 'boolean', description: 'gear_check 干涉检查时是否把贴合也算干涉，默认 false' },
+        limit: { type: 'integer', description: 'gear_check 每个相位干涉对返回上限，默认 200' },
         doc: { type: 'string', description: '目标装配文档；留空用当前活动文档' },
       },
     },
@@ -189,8 +209,12 @@ export function makeAssemblyTools({ call }) {
             `建了 ${d.type} 配合：${d.mate}（对齐 ${d.align}${d.flip ? '，翻转' : ''}）`,
             `选中 ${d.selectedCount} 个对象：${(d.selection ?? []).join(' × ') || '无'}`,
           ]
-          if (d.distance_mm) lines.push(`间距 ${round(d.distance_mm)} mm`)
-          if (d.type === 'limit_angle') {
+          if (d.type === 'gear') {
+            const def = d.definition ?? {}
+            lines.push(`齿数 驱动 ${round(d.driver_teeth)} / 从动 ${round(d.driven_teeth)}（请求比 ${round(d.requestedTeethRatio, 6)}）`)
+            lines.push(`回读 num/den=${round(def.gearRatioNumerator, 4)}/${round(def.gearRatioDenominator, 4)}（serializedRatio ${round(def.serializedRatio, 6)}），Reverse=${def.reverse}`)
+            lines.push(`引用组件：${(def.entities ?? []).join(' / ') || '未知'}；entity0→entity1 期望传动比 ${round(d.expectedDrivenOverDriver, 6)}（反向为负）`)
+          } else if (d.type === 'limit_angle') {
             lines.push(`限位角度 ${round(d.min_angle_deg)}° ~ ${round(d.max_angle_deg)}°（驱动尺寸 ${d.driving?.param || 'D1@' + d.mate}）`)
             if (d.driving?.angleDeg != null) {
               lines.push(`当前驱动角 ${round(d.driving.angleDeg)}°` +
@@ -203,6 +227,31 @@ export function makeAssemblyTools({ call }) {
           } else {
             lines.push('（配合数读不到：装配文档上 GetMates 在本机不可见）')
           }
+          return { text: lines.join('\n') }
+        }
+        if (d.action === 'gear_check') {
+          const gd = d.gearDefinition ?? {}
+          const lines = [
+            `齿轮相位检查：${d.passed ? '通过' : '未通过'}（${d.verdict}）`,
+            `齿轮配合 ${d.gearMate}：回读 num/den=${round(gd.numerator, 4)}/${round(gd.denominator, 4)}，Reverse=${gd.reverse}，引用 ${(gd.entities ?? []).join(' / ') || '未知'}`,
+            `相位驱动 ${d.phaseMate}：${d.driverComponent}(entity${d.driverEntityIndex}) → ${d.drivenComponent}(entity${d.drivenEntityIndex})，期望传动比 ${round(d.expectedRatio, 6)}（容差 ${round(d.ratioTolerance * 100, 2)}%）`,
+            `基线相位 ${round(d.baseline?.phaseDeg, 3)}°，基线干涉 ${d.baseline?.interferenceCount ?? '?'} 对`,
+          ]
+          for (const s of d.samples ?? []) {
+            const newPairs = (s.newPairs ?? []).map((p) => p.join('×')).join('; ')
+            const ratioText = s.ratio == null ? '—' : round(s.ratio, 6)
+            const ratioState = s.ratioOk === true ? 'OK' : s.ratioOk === false ? '超差' : '基线'
+            lines.push(
+              `  - 相位 ${round(s.phaseDeg, 2)}°（D1=${s.paramDeg == null ? '?' : round(s.paramDeg, 3)}°）：` +
+              `驱动 ${round(s.driverTurnDeg, 3)}°，从动 ${round(s.drivenTurnDeg, 3)}°，比值 ${ratioText} ${ratioState}；` +
+              `干涉 ${s.interferenceCount ?? '?'} 对${newPairs ? `（新增 ${newPairs}）` : ''}`
+            )
+          }
+          const r = d.restored ?? {}
+          lines.push(r.skipped
+            ? '恢复初始相位：已跳过（restore=false）'
+            : `恢复初始相位：${r.ok ? '是' : '否'}（回读 ${r.readbackPhaseDeg == null ? '?' : round(r.readbackPhaseDeg, 3)}°，位姿漂移 driver=${r.driverPoseDrift ?? '?'} / driven=${r.drivenPoseDrift ?? '?'}）`)
+          if ((d.issues ?? []).length) lines.push(`问题：${d.issues.join('；')}`)
           return { text: lines.join('\n') }
         }
         if (d.action === 'move') {

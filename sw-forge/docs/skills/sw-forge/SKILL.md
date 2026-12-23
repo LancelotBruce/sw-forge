@@ -108,4 +108,5 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 - `verify_delivery reopen:true` 实机约 26–27 s，超 25 s 会回 `pending`，按 jobId 轮询，不要重复提交；改任意字节 `delivery_audit` 报 `DELIVERY_STALE`。
 - 另存到被 SW 占用过的文件名会静默 `SAVE_FAILED`；`inspect diag:auto` 面数 >150 跳过不是失败；千面件别逐步 `inspect`。
 - `motion` 只作用于装配体，运动证据以 `Transform2` 为准；本机 `SaveToAVI` 恒回 false。
+- 齿轮配合 `assembly action=mate mate_type=gear`：a/b 必须是圆柱面 + `driver_teeth`/`driven_teeth`，至少一个组件可动；SW 回读分子/分母方向与入参相反，传动比要按 `IGearMateFeatureData` 定义与 entity 顺序核对。直接改组件 `Transform2` 不触发齿轮联动，相位检查用 `assembly action=gear_check` 写角度配合的 `D1@<phase_mate>`；先搭配合再 `gear_check`（干涉会污染后续 `Select2`），隐藏的 `MateGearDim` 用 `SelectByID2(name,"MATE")` 或显式 `gear_mate` 定位。
 - COM 批量刷新自动开启；强杀后遗留 marker 由下一次 `status` 自动恢复；`SW_COM_RESTORE_FAILED`/`SW_COM_BATCH_FAILED` 不可重试。

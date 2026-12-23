@@ -3,6 +3,13 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-23（T1：齿轮运动配合 + 相位干涉检查）
+
+- `packages/core/py/ops_assembly.py`：`sw_forge_assembly` 的 `mate` 新增 `mate_type=gear`（SW2024 `AddMate5(kind=10)`）：a/b 必须是两组件圆柱面，必填 `driver_teeth`/`driven_teeth`（兼容 `teeth_a`/`teeth_b` 等别名）；`reverse`（等价 `flip`）写入 `AddMate5` Flip / `IGearMateFeatureData.Reverse`。建完立即 rebuild，经 `GetLastFeatureAdded`/`SelectByID2("齿轮配合N","MATE")` 回读 `IGearMateFeatureData` 的 `GearRatioNumerator`/`GearRatioDenominator`/`Reverse` 与两个引用组件；齿数比允许回读分子分母互换校验（实测传 `20/40` 回读 `40/20`），双固定/同组件/非圆柱面在创建前拒绝，回读不符或非 `MateGearDim` 时删除新建坏特征并报 `MATE_FAILED`。
+- 新增 `assembly action=gear_check`：用现有角度配合 `phase_mate` 的 `D1@<phase_mate>` 驱动若干相位（`phases_deg` 或 `step_deg`+`samples`，默认 `0,15,30,45,60°`），逐相位重新取 `Parameter` 写角度并 rebuild，从 `Transform2` 算带符号旋转向量核对齿数比（`ratio_tolerance` 默认 1%，支持 `driver_component`/`driven_component` 指定，按 entity 顺序算期望比值），同时复用重构后的 `_interference_on_doc` 检查相对基线新增干涉（组件名在 late-bound 下缺失时按干涉对数量增量兜底），结束恢复初始相位并核对两轮位姿漂移（`restore:false` 可跳过）。干涉检查会污染同文档后续 `Select2` 选择状态，需在全部配合建完后调用。
+- `packages/core/lib/tools/assembly.js`：schema/输出同步 `gear` mate 与 `gear_check` action，新增 `driver_teeth`/`driven_teeth`/`teeth_a`/`teeth_b`/`reverse`/`gear_mate`/`phase_mate`/`phases_deg`/`step_deg`/`samples`/`driver_component`/`driven_component`/`ratio_tolerance`/`restore`/`coincident`/`limit`。`TOOLS.md`、`SKILL.md` 高频坑、`references/troubleshooting.md`、`contract.json` 已同步；不新增工具/op，计数保持 **100 工具 / 117 op / 3 MCP / 17 只有 op**。
+- 验收：新增离线回归 `scripts/regression_gear_mate_t1.py`（6 组：齿数解析/回读方向/期望比值/旋转向量/相位序列/新增干涉兜底）PASS；`check-syntax.mjs`、`contract.py --check`、`golden-regression.ps1` 六链与桥 `/reload` 后 HTTP `gear_check` PASS。**SW2024 SP0.1 实机**：两圆盘 r25/r50、20:40 齿轮配合建成 `齿轮配合1`/`MateGearDim`，回读 `num/den=40/20`、`entities=[gearA-1,gearB-1]`；角度配合驱动相位 `0/15/30/45°` 实测传动比稳定 `-0.5`（Reverse=False）/`+0.5`（Reverse=True），轨迹恢复初始相位且位姿漂移 `0.0`；保存重开后自动定位隐藏 `齿轮配合1` 并 `gear_check` 通过；带凸耳相位件在 `30°/45°` 与固定挡块新增干涉被判未通过且恢复相位；双固定/非圆柱面/缺齿数失败均不残留 `MateGearDim`。版本号未抬，仍按未发布记录。
+
 ## [未发布] 2026-12-23（Bug 上报包：离线 `bug_report` / `sw_forge_bug_report`，`.eml` 草稿 + 脱敏 zip）
 
 - 新增 `packages/core/py/ops_bug.py`（op `bug_report`，core 包，offline，stable）与 `packages/core/lib/tools/bug.js`（工具 `sw_forge_bug_report`，stable，已注册进 core `index.js` 与 guide）；`forge_mcp._OFFLINE_OPS` 加入 `bug_report`，`support_levels.py` 登记两条 stable，契约同步为 **100 工具 / 117 op / 3 MCP / 17 只有 op**（core 45 工具 / 56 op）。
