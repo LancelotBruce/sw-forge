@@ -24,7 +24,8 @@ D:\Python\python.exe -m pip install -r requirements.txt
 - **日志监控**：每 1 秒增量读取 `bridge-events-*.jsonl`、`run-*.jsonl`、`sw-bridge-stderr.log`、`forge_mcp.log`；按来源/级别筛选、搜索、查看原始行、复制；打开「多选」后可勾选多条日志，合并成一份 Bug 报告；新产生的错误/警告触发托盘通知，侧栏「日志监控」显示红色未读点，同一错误 60 秒内去重；点击日志行即标为已读，支持「全部已读」与「清除已读」（已清除日志会记录在本机 `forge-dock-log-state.json`，重启后不再显示）
 - **开发进度**：内嵌 SW Forge 技能树可视化，只读仓库 `contract.json`；按 `SW Forge → 能力包主干 → 功能分叉 → 技能叶` 展示 100 个注册工具与 17 个 op-only 技能，支持搜索、按能力包筛选、只看 beta / op-only / 封存、单包折叠与全部展开/折叠，悬停或点击技能叶查看 op、形态、等级与说明
 - **Bug 上报**：默认只显示标题、现象、反馈人邮箱三个字段，op/错误码/复现步骤/日志行数等收在「高级选项」里；表单/日志告警预填后生成 `report.md/json`、`bundle.zip`、`bug_report.eml`（离线 ops_bug 独立进程读取最新本机配置），历史报告双击打开所在目录；勾选隐私确认并填写反馈人邮箱后可点「发送报告」，由 ForgeDock 经 FlowForm 表单中转一键发送到固定收件人；不需要邮箱授权码或本机邮件软件，报告正文直接写入邮件（不随邮件发送附件，`bundle.zip` 保留在本机报告目录）
-- **设置与关于**：路径/配置展示（含 Bug 报告收件人）、Agent 接入检查与 MCP/skill 配置查看、版本信息、GitHub Releases 更新检查与发布页下载入口
+- **设置与关于**：路径/配置展示（含 Bug 报告收件人）、Agent 接入检查与 MCP/skill 配置查看、版本信息、GitHub Releases 更新检查与发布页下载入口；顶部可勾选「开发者模式」
+- **开发者模式（设置页勾选）**：开启后侧栏显示「开发者」页。本地实时扫描 `packages/**` 与 `scripts/contract.py`（不依赖 `contract.json` 是否同步），统计工具/op 数量；点「刷新本地 + 云端」或右上角「刷新状态」时先 `git fetch`，再只读扫描 `origin/main` 的代码，对比出「未上传」「有本地改动」「已上传」「云端独有」项；支持只看待处理项、复制未上传清单
 - **托盘**：关闭窗口收到托盘，右键可显示 / 查看日志与告警 / 生成 Bug 报告 / 退出；有未读告警时侧栏导航与托盘提示显示数量
 
 ## 边界
@@ -34,6 +35,7 @@ D:\Python\python.exe -m pip install -r requirements.txt
 - 开发进度页只读 `contract.json` 做可视化展示，不修改契约、不新增/执行 op；技能树视图属于辅助信息，不是建模能力入口
 - 日志监控只读本地日志文件：不写日志、不自动重启桥/重载/操作 SolidWorks；告警只提示，处置动作仍由用户点击
 - 日志监控只覆盖 SW Forge 自身日志与 `forge_mcp.log`；不读取豆包宿主/其他应用日志
+- 开发者模式只读：不自动 push、不运行 `contract.py --sync`、不 checkout 或修改工作区；云端扫描通过 `git fetch` + `git archive` 读取远端提交，fetch 失败时回退到上次同步的远端引用并明确提示
 - 不内嵌 AI 对话（仅 MCP / skill 接入入口）
 - 更新源固定为仓库 GitHub Releases（`LancelotBruce/sw-forge`）：检查更新只读取最新 Release 标签，下载按钮打开 Release 页面，不在程序内覆盖安装
 - 发送前需勾选隐私免责提示；点击「发送报告」由使用者主动触发，ForgeDock 经第三方表单中转（FlowForm）发送，报告内容会经过该服务；收件人固定走 `bug_report` 配置/常量，不回退到外部邮件客户端

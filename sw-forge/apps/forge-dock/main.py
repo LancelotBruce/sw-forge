@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""ForgeDock · 锻坞 —— SW Forge 桌面控制台（MVP）。
+"""ForgeDock · 锻坞 —— SW Forge 桌面旁路辅助工具。
 
 启动：pythonw.exe main.py
-功能：概览状态、桥控制、通用 op 操作台、实时日志监控、Bug 上报包、Agent/MCP 接入信息、托盘常驻。
+功能：概览状态、实时日志监控、Bug 上报包、Agent/MCP 接入信息、开发进度、开发者模式与托盘常驻。
 """
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QUrl
 
 import backend
+import devscan
 import monitor as log_monitor
 import skilltree
 import theme
@@ -67,6 +68,7 @@ PAGE_META = [
     ("开发进度", "SW Forge 技能树：能力包主干 → 功能分叉 → 技能叶"),
     ("设置与关于", "环境路径、Agent 接入、版本与更新"),
 ]
+DEV_PAGE_META = ("开发者", "本地工具实时扫描、云端仓库对比与未上传标记")
 PRESETS = [
     ("status · 当前文档状态", "status", "{}"),
     ("selftest · 端到端自检", "selftest", "{}"),
@@ -234,6 +236,15 @@ class ForgeDockWindow(QMainWindow):
         self._last_monitor_result = {}
         self._update_status_override = ""
         self._latest_release_url = backend.RELEASES_URL
+        self._dev_mode = False
+        self._load_ui_state()
+        self._dev_local = None
+        self._dev_remote = None
+        self._dev_compare = None
+        self._dev_scanning_local = False
+        self._dev_scanning_remote = False
+        self._dev_last_sig = None
+        self._dev_pending_at = None
         self._build_ui()
         self._build_tray()
         self._timer = QTimer(self)
@@ -244,10 +255,16 @@ class ForgeDockWindow(QMainWindow):
         self._monitor_timer.setInterval(1000)
         self._monitor_timer.timeout.connect(self.poll_monitor)
         self._monitor_timer.start()
+        self._dev_timer = QTimer(self)
+        self._dev_timer.setInterval(1000)
+        self._dev_timer.timeout.connect(self._poll_dev_changes)
+        self._apply_dev_mode_visibility()
         self._refresh_settings_view(self._settings_cache)
         self.refresh_bug_history()
         QTimer.singleShot(120, self.refresh_all)
         QTimer.singleShot(80, self.poll_monitor)
+        if self._dev_mode:
+            QTimer.singleShot(180, self._start_dev_scans)
         self.statusBar().showMessage("ForgeDock 已启动")
 
     # ---------------------------------------------------------------- UI
@@ -277,8 +294,8 @@ class ForgeDockWindow(QMainWindow):
         title_box.addWidget(self.page_sub)
         header.addLayout(title_box)
         header.addStretch(1)
-        self.refresh_btn = _button("刷新状态", ghost=True, tip="重新读取桥、SolidWorks、日志与 Bug 报告")
-        self.refresh_btn.clicked.connect(self.refresh_all)
+        self.refresh_btn = _button("刷新状态", ghost=True, tip="重新读取桥、SolidWorks、日志与 Bug 报告；开发者模式下同时刷新云端仓库")
+        self.refresh_btn.clicked.connect(self.on_manual_refresh)
         header.addWidget(self.refresh_btn)
         rv.addLayout(header)
 
@@ -288,6 +305,7 @@ class ForgeDockWindow(QMainWindow):
         self.stack.addWidget(self._build_logs_page())
         self.stack.addWidget(self._build_tree_page())
         self.stack.addWidget(self._build_settings_page())
+        self.stack.addWidget(self._build_dev_page())
         rv.addWidget(self.stack, 1)
         outer.addWidget(right, 1)
 
@@ -338,6 +356,18 @@ class ForgeDockWindow(QMainWindow):
             self.nav_buttons.append(btn)
             layout.addWidget(btn)
         self.nav_buttons[0].setChecked(True)
+        self.dev_nav_btn = QPushButton("  开发者")
+        self.dev_nav_btn.setObjectName("nav")
+        self.dev_nav_btn.setCheckable(True)
+        self.dev_nav_btn.setCursor(Qt.PointingHandCursor)
+        self.dev_nav_btn.setMinimumHeight(38)
+        self.dev_nav_btn.setToolTip("本地工具实时扫描、云端仓库对比与未上传标记")
+        self.dev_nav_btn.clicked.connect(lambda checked=False: self.switch_page(len(PAGE_META)))
+        self.nav_group.addButton(self.dev_nav_btn, len(PAGE_META))
+        self.nav_buttons.append(self.dev_nav_btn)
+        settings_btn = self.nav_buttons[len(PAGE_META) - 1]
+        layout.insertWidget(layout.indexOf(settings_btn), self.dev_nav_btn)
+        self.dev_nav_btn.hide()
         self.log_nav_btn = self.nav_buttons[2]
         layout.addStretch(1)
 
@@ -969,6 +999,20 @@ class ForgeDockWindow(QMainWindow):
         cv.setContentsMargins(0, 0, 6, 0)
         cv.setSpacing(12)
 
+        dev_card = QFrame()
+        dev_card.setObjectName("card")
+        dv = QVBoxLayout(dev_card)
+        dv.setContentsMargins(16, 14, 16, 14)
+        dv.setSpacing(6)
+        dv.addWidget(_section_title("开发者模式"))
+        self.dev_mode_checkbox = QCheckBox("开启开发者模式")
+        self.dev_mode_checkbox.toggled.connect(self._on_dev_mode_toggled)
+        dv.addWidget(self.dev_mode_checkbox)
+        dv.addWidget(_muted(
+            "开启后左侧显示「开发者」页：实时扫描本地 sw-forge 代码中的工具/op 数量，"
+            "与云端 origin/main 对比，并标记未上传或本地有改动的项。只读，不会自动推送或修改仓库。"))
+        cv.addWidget(dev_card)
+
         env_card = QFrame()
         env_card.setObjectName("card")
         ev = QVBoxLayout(env_card)
@@ -1089,6 +1133,108 @@ class ForgeDockWindow(QMainWindow):
         outer.addWidget(scroll)
         return page
 
+    def _build_dev_page(self) -> QWidget:
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        content = QWidget()
+        cv = QVBoxLayout(content)
+        cv.setContentsMargins(0, 0, 6, 0)
+        cv.setSpacing(12)
+
+        cards = QGridLayout()
+        cards.setHorizontalSpacing(12)
+        cards.setVerticalSpacing(12)
+        self.dev_card_local = StatCard("本地实扫", theme.COLORS["accent"])
+        self.dev_card_remote = StatCard("云端仓库", theme.COLORS["accent2"])
+        self.dev_card_diff = StatCard("未上传 / 待推送", theme.COLORS["err"])
+        self.dev_card_git = StatCard("Git 状态", theme.COLORS["purple"])
+        cards.addWidget(self.dev_card_local, 0, 0)
+        cards.addWidget(self.dev_card_remote, 0, 1)
+        cards.addWidget(self.dev_card_diff, 1, 0)
+        cards.addWidget(self.dev_card_git, 1, 1)
+        cards.setColumnStretch(0, 1)
+        cards.setColumnStretch(1, 1)
+        cv.addLayout(cards)
+
+        status_card = QFrame()
+        status_card.setObjectName("card")
+        sv = QVBoxLayout(status_card)
+        sv.setContentsMargins(16, 14, 16, 14)
+        sv.setSpacing(8)
+        sh = QHBoxLayout()
+        sh.addWidget(_section_title("扫描与云端同步"))
+        sh.addStretch(1)
+        self.dev_refresh_btn = _button("刷新本地 + 云端", primary=True,
+                                        tip="重新扫描本地工作区，并 git fetch 后扫描云端 origin/main")
+        self.dev_refresh_btn.clicked.connect(self._refresh_dev_both)
+        sh.addWidget(self.dev_refresh_btn)
+        self.dev_copy_btn = _button("复制未上传清单", ghost=True)
+        self.dev_copy_btn.clicked.connect(self.copy_dev_unuploaded)
+        sh.addWidget(self.dev_copy_btn)
+        sv.addLayout(sh)
+        self.dev_scan_label = _muted("本地实时扫描：等待开启")
+        sv.addWidget(self.dev_scan_label)
+        self.dev_remote_label = QLabel("云端仓库：尚未扫描")
+        self.dev_remote_label.setObjectName("mono")
+        self.dev_remote_label.setWordWrap(True)
+        self.dev_remote_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        sv.addWidget(self.dev_remote_label)
+        sv.addWidget(_muted(
+            "只读扫描：本地直接读取 packages/** 与 scripts/contract.py；云端通过 git fetch + "
+            "git archive 读取 origin/main，不 checkout、不修改文件、不自动推送。"))
+        cv.addWidget(status_card)
+
+        list_card = QFrame()
+        list_card.setObjectName("card")
+        lv = QVBoxLayout(list_card)
+        lv.setContentsMargins(16, 14, 16, 14)
+        lv.setSpacing(9)
+        lh = QHBoxLayout()
+        lh.addWidget(_section_title("本地工具 / op 明细"))
+        lh.addStretch(1)
+        filter_lbl = QLabel("筛选")
+        filter_lbl.setObjectName("muted")
+        lh.addWidget(filter_lbl)
+        self.dev_filter = QComboBox()
+        self.dev_filter.addItem("待处理（未上传 + 有本地改动）", "pending")
+        self.dev_filter.addItem("仅未上传", "unuploaded")
+        self.dev_filter.addItem("有本地改动", "uploaded_dirty")
+        self.dev_filter.addItem("全部本地项", "all")
+        self.dev_filter.addItem("已上传", "uploaded")
+        self.dev_filter.addItem("云端独有", "remote_only")
+        self.dev_filter.setMinimumWidth(220)
+        lh.addWidget(self.dev_filter)
+        lv.addLayout(lh)
+
+        self.dev_table = QTableWidget(0, 5)
+        self.dev_table.setHorizontalHeaderLabels(["状态", "名称", "类型", "能力包", "文件"])
+        self.dev_table.verticalHeader().setVisible(False)
+        self.dev_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.dev_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.dev_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.dev_table.setAlternatingRowColors(True)
+        header = self.dev_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.Stretch)
+        self.dev_table.setMinimumHeight(280)
+        lv.addWidget(self.dev_table, 1)
+        self.dev_table_hint = _muted("开启开发者模式后自动扫描本地工具并对比云端仓库。")
+        lv.addWidget(self.dev_table_hint)
+        self.dev_filter.currentIndexChanged.connect(self._render_dev_table)
+        cv.addWidget(list_card, 1)
+        cv.addStretch(1)
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        return page
+
     def _build_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             self.tray = None
@@ -1131,12 +1277,16 @@ class ForgeDockWindow(QMainWindow):
 
     # ---------------------------------------------------------------- page nav
     def switch_page(self, index: int):
-        if not 0 <= index < len(PAGE_META):
+        total = len(PAGE_META) + 1
+        if not 0 <= index < total:
             return
+        if index == len(PAGE_META) and not self._dev_mode:
+            return
+        meta = PAGE_META[index] if index < len(PAGE_META) else DEV_PAGE_META
         self.stack.setCurrentIndex(index)
         self.nav_buttons[index].setChecked(True)
-        self.page_title.setText(PAGE_META[index][0])
-        self.page_sub.setText(PAGE_META[index][1])
+        self.page_title.setText(meta[0])
+        self.page_sub.setText(meta[1])
         if index == 1:
             self.refresh_bug_history()
         elif index == 2:
@@ -1146,6 +1296,8 @@ class ForgeDockWindow(QMainWindow):
             self._reload_tree_data()
         elif index == 4:
             self._refresh_settings_view(backend.settings())
+        elif index == len(PAGE_META):
+            self._on_dev_page_shown()
 
     def show_from_tray(self):
         self._really_quit = False
@@ -1220,6 +1372,341 @@ class ForgeDockWindow(QMainWindow):
 
     def _refresh_soon(self, ms: int = 600):
         QTimer.singleShot(ms, self.refresh_all)
+
+    def on_manual_refresh(self):
+        self.refresh_all()
+        if self._dev_mode:
+            self._refresh_dev_both()
+
+    # ---------------------------------------------------------------- developer mode
+    def _ui_state_path(self) -> Path:
+        work = str(self._settings_cache.get("work") or "").strip()
+        base = (Path(os.path.expandvars(os.path.expanduser(work))) if work
+                else Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "sw-forge")
+        return base / "forge-dock-ui.json"
+
+    def _load_ui_state(self):
+        try:
+            path = self._ui_state_path()
+            if path.is_file():
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self._dev_mode = bool(raw.get("devMode"))
+        except Exception:  # noqa: BLE001
+            self._dev_mode = False
+
+    def _save_ui_state(self):
+        try:
+            path = self._ui_state_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {"version": 1, "devMode": bool(self._dev_mode)}
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _apply_dev_mode_visibility(self):
+        if hasattr(self, "dev_nav_btn"):
+            self.dev_nav_btn.setVisible(bool(self._dev_mode))
+        if hasattr(self, "dev_mode_checkbox"):
+            self.dev_mode_checkbox.blockSignals(True)
+            self.dev_mode_checkbox.setChecked(bool(self._dev_mode))
+            self.dev_mode_checkbox.blockSignals(False)
+        if hasattr(self, "dev_scan_label") and not self._dev_mode:
+            self.dev_scan_label.setText("本地实时扫描：未开启（在设置页勾选开发者模式）")
+
+    def _on_dev_mode_toggled(self, checked):
+        enabled = bool(checked)
+        if self._dev_mode == enabled:
+            return
+        self._dev_mode = enabled
+        self._save_ui_state()
+        self._apply_dev_mode_visibility()
+        if enabled:
+            self.statusBar().showMessage("开发者模式已开启，正在扫描本地与云端工具…")
+            self._start_dev_scans()
+        else:
+            self._dev_timer.stop()
+            self._dev_pending_at = None
+            if self.stack.currentIndex() == len(PAGE_META):
+                self.switch_page(len(PAGE_META) - 1)
+            self.statusBar().showMessage("开发者模式已关闭")
+
+    def _start_dev_scans(self):
+        if not self._dev_mode:
+            return
+        if hasattr(self, "_dev_timer") and not self._dev_timer.isActive():
+            self._dev_timer.start()
+        try:
+            self._dev_last_sig = devscan.local_signature(backend.REPO_ROOT)
+        except Exception:  # noqa: BLE001
+            self._dev_last_sig = None
+        self._dev_pending_at = None
+        self._scan_dev_local()
+        self._refresh_dev_remote()
+
+    def _on_dev_page_shown(self):
+        if not self._dev_mode:
+            return
+        self._render_dev_page()
+        if self._dev_local is None and not self._dev_scanning_local:
+            self._scan_dev_local()
+        if self._dev_remote is None and not self._dev_scanning_remote:
+            self._refresh_dev_remote()
+
+    def _poll_dev_changes(self):
+        if not self._dev_mode or self._dev_scanning_local:
+            return
+        try:
+            sig = devscan.local_signature(backend.REPO_ROOT)
+        except Exception:  # noqa: BLE001
+            return
+        now = time.monotonic()
+        if self._dev_last_sig is None:
+            self._dev_last_sig = sig
+            return
+        if sig != self._dev_last_sig:
+            self._dev_last_sig = sig
+            self._dev_pending_at = now
+        if self._dev_pending_at is not None and now - self._dev_pending_at >= 0.35:
+            self._dev_pending_at = None
+            self._scan_dev_local()
+
+    def _scan_dev_local(self):
+        if not self._dev_mode or self._dev_scanning_local:
+            return
+        self._dev_scanning_local = True
+        if hasattr(self, "dev_scan_label"):
+            self.dev_scan_label.setText("本地实时扫描：扫描中…")
+
+        def work():
+            return devscan.scan_local(backend.REPO_ROOT)
+
+        def done(result):
+            self._dev_scanning_local = False
+            if not self._dev_mode:
+                return
+            if isinstance(result, dict) and result.get("ok"):
+                self._dev_local = result
+                self._recompute_dev_compare()
+                self._render_dev_page()
+                c = result.get("counts") or {}
+                self.statusBar().showMessage("本地工具扫描完成：%s 工具 / %s op" % (c.get("tools", 0), c.get("ops", 0)))
+            else:
+                err = str((result or {}).get("error") or "本地扫描失败")
+                if hasattr(self, "dev_scan_label"):
+                    self.dev_scan_label.setText("本地实时扫描：失败 - " + err[:160])
+
+        def failed(msg):
+            self._dev_scanning_local = False
+            if self._dev_mode and hasattr(self, "dev_scan_label"):
+                self.dev_scan_label.setText("本地实时扫描：失败 - " + str(msg)[:160])
+
+        self.run_async(work, done, failed)
+
+    def _refresh_dev_both(self):
+        if not self._dev_mode:
+            return
+        self._scan_dev_local()
+        self._refresh_dev_remote()
+
+    def _refresh_dev_remote(self):
+        if not self._dev_mode or self._dev_scanning_remote:
+            return
+        self._dev_scanning_remote = True
+        if hasattr(self, "dev_refresh_btn"):
+            self.dev_refresh_btn.setEnabled(False)
+        if hasattr(self, "dev_remote_label"):
+            self.dev_remote_label.setText("云端仓库：正在 git fetch 并扫描 origin/main …")
+        self.statusBar().showMessage("开发者模式：正在同步云端仓库并扫描…")
+
+        def work():
+            return devscan.scan_remote(backend.REPO_ROOT, fetch=True)
+
+        def done(result):
+            self._dev_scanning_remote = False
+            if hasattr(self, "dev_refresh_btn"):
+                self.dev_refresh_btn.setEnabled(True)
+            if not self._dev_mode:
+                return
+            self._dev_remote = result if isinstance(result, dict) else {"ok": False, "error": "云端扫描返回为空"}
+            self._recompute_dev_compare()
+            self._render_dev_page()
+            if self._dev_remote.get("ok"):
+                self.statusBar().showMessage("云端仓库扫描完成：%s" % self._dev_remote.get("shortCommit", ""))
+            else:
+                msg = str(self._dev_remote.get("error") or self._dev_remote.get("fetchError") or "未知错误")
+                self.statusBar().showMessage("云端仓库扫描失败：" + msg[:140])
+
+        def failed(msg):
+            self._dev_scanning_remote = False
+            if hasattr(self, "dev_refresh_btn"):
+                self.dev_refresh_btn.setEnabled(True)
+            if self._dev_mode:
+                self._dev_remote = {"ok": False, "error": msg}
+                self._recompute_dev_compare()
+                self._render_dev_page()
+
+        self.run_async(work, done, failed)
+
+    def _recompute_dev_compare(self):
+        if self._dev_local and self._dev_local.get("ok"):
+            remote = self._dev_remote if (self._dev_remote and self._dev_remote.get("ok")) else None
+            self._dev_compare = devscan.compare(self._dev_local, remote)
+        else:
+            self._dev_compare = None
+
+    def _render_dev_page(self):
+        if not hasattr(self, "dev_card_local"):
+            return
+        local = self._dev_local
+        remote = self._dev_remote
+        comp = self._dev_compare
+
+        if local and local.get("ok"):
+            c = local.get("counts") or {}
+            self.dev_card_local.set_state(
+                "%s 工具 / %s op" % (c.get("tools", 0), c.get("ops", 0)),
+                "仅 op %s · MCP %s · 扫描 %s" % (c.get("opOnly", 0), c.get("mcpTools", 0), local.get("scannedAt", "?")),
+                "accent")
+            self.dev_scan_label.setText(
+                "本地实时扫描：已开启 · 最近扫描 %s · 工具 %s / op %s"
+                % (local.get("scannedAt", "?"), c.get("tools", 0), c.get("ops", 0)))
+        elif local and local.get("error"):
+            self.dev_card_local.set_state("扫描失败", str(local.get("error"))[:140], "err")
+            self.dev_scan_label.setText("本地实时扫描：失败 - " + str(local.get("error"))[:140])
+        else:
+            self.dev_card_local.set_state("—", "等待本地扫描…", "muted")
+
+        remote_ok = bool(remote and remote.get("ok"))
+        if remote_ok:
+            c = remote.get("counts") or {}
+            self.dev_card_remote.set_state(
+                "%s 工具 / %s op" % (c.get("tools", 0), c.get("ops", 0)),
+                "仅 op %s · %s @ %s" % (c.get("opOnly", 0), remote.get("ref", "origin/main"), remote.get("shortCommit") or "?"),
+                "accent")
+        elif remote and (remote.get("error") or remote.get("fetchError")):
+            self.dev_card_remote.set_state("云端不可用", str(remote.get("error") or remote.get("fetchError"))[:140], "warn")
+        else:
+            self.dev_card_remote.set_state("—", "等待云端扫描…", "muted")
+
+        if comp and local and local.get("ok"):
+            s = comp.get("summary") or {}
+            un = s.get("unuploaded") or {"total": 0, "tools": 0, "ops": 0}
+            dirty = s.get("uploadedDirty") or {"total": 0, "tools": 0, "ops": 0}
+            if not remote_ok:
+                self.dev_card_diff.set_state("待对比", "云端尚未成功扫描", "warn")
+            else:
+                self.dev_card_diff.set_state(
+                    "%d 项未上传" % un.get("total", 0),
+                    "工具 %d · op %d · 有本地改动 %d" % (un.get("tools", 0), un.get("ops", 0), dirty.get("total", 0)),
+                    "err" if un.get("total") else "ok")
+            if remote_ok:
+                ahead = remote.get("ahead")
+                behind = remote.get("behind")
+                if ahead:
+                    git_val = "领先 %s" % ahead
+                elif behind:
+                    git_val = "落后 %s" % behind
+                else:
+                    git_val = "已同步"
+                has_git_diff = bool((ahead or 0) or (behind or 0) or remote.get("dirty"))
+                self.dev_card_git.set_state(
+                    git_val,
+                    "%s @ %s · 工作区改动 %s" % (remote.get("ref", "origin/main"), remote.get("shortCommit") or "?", remote.get("dirty", 0)),
+                    "warn" if has_git_diff else "ok")
+            else:
+                self.dev_card_git.set_state("—", "云端仓库不可用", "muted")
+        else:
+            self.dev_card_diff.set_state("—", "等待扫描", "muted")
+            self.dev_card_git.set_state("—", "等待云端扫描", "muted")
+
+        if remote_ok:
+            lines = [
+                "云端引用：%s @ %s" % (remote.get("ref", "origin/main"), remote.get("shortCommit") or "?"),
+                "扫描时间：%s · 本地 HEAD 领先 %s / 落后 %s · 工作区改动 %s"
+                % (remote.get("scannedAt", "?"), remote.get("ahead"), remote.get("behind"), remote.get("dirty", 0)),
+            ]
+            if remote.get("remoteUrl"):
+                lines.append("远端：%s" % remote.get("remoteUrl"))
+            if remote.get("stale"):
+                lines.append("警告：本次 git fetch 失败，以下基于上次同步的远端引用：%s" % (remote.get("fetchError") or "未知错误"))
+            self.dev_remote_label.setText("\n".join(lines))
+        elif remote:
+            msg = remote.get("error") or remote.get("fetchError") or "未知错误"
+            self.dev_remote_label.setText("云端仓库：扫描失败\n%s" % msg)
+        else:
+            self.dev_remote_label.setText("云端仓库：尚未扫描")
+        self._render_dev_table()
+
+    def _render_dev_table(self):
+        if not hasattr(self, "dev_table"):
+            return
+        comp = self._dev_compare or {}
+        items = list(comp.get("items") or [])
+        remote_only = list(comp.get("remoteOnly") or [])
+        mode = self.dev_filter.currentData() if hasattr(self, "dev_filter") else "pending"
+        if mode == "pending":
+            rows = [r for r in items if r.get("status") in ("unuploaded", "uploaded_dirty", "unknown")]
+        elif mode == "unuploaded":
+            rows = [r for r in items if r.get("status") == "unuploaded"]
+        elif mode == "uploaded_dirty":
+            rows = [r for r in items if r.get("status") == "uploaded_dirty"]
+        elif mode == "all":
+            rows = items
+        elif mode == "uploaded":
+            rows = [r for r in items if r.get("status") == "uploaded"]
+        elif mode == "remote_only":
+            rows = remote_only
+        else:
+            rows = items
+
+        status_meta = {
+            "unuploaded": ("未上传", theme.COLORS["err"]),
+            "uploaded_dirty": ("有本地改动", theme.COLORS["warn"]),
+            "uploaded": ("已上传", theme.COLORS["ok"]),
+            "remote_only": ("云端独有", theme.COLORS["accent"]),
+            "unknown": ("待对比", theme.COLORS["muted"]),
+        }
+        self.dev_table.setRowCount(0)
+        for row in rows:
+            r = self.dev_table.rowCount()
+            self.dev_table.insertRow(r)
+            text, color = status_meta.get(row.get("status"), (str(row.get("status") or "—"), theme.COLORS["muted"]))
+            cells = [text, row.get("name", ""), "工具" if row.get("type") == "tool" else "op",
+                     row.get("package", ""), row.get("file", "")]
+            for col, value in enumerate(cells):
+                item = QTableWidgetItem(str(value or ""))
+                if col == 0:
+                    item.setForeground(QColor(color))
+                self.dev_table.setItem(r, col, item)
+
+        if not comp:
+            hint = "尚未扫描；开启开发者模式后自动刷新。"
+        else:
+            s = comp.get("summary") or {}
+            local_s = s.get("local") or {}
+            remote_s = s.get("remote") or {}
+            hint = "共显示 %d 项 · 本地 %s 工具 / %s op · 云端 %s 工具 / %s op" % (
+                len(rows), local_s.get("tools", 0), local_s.get("ops", 0),
+                remote_s.get("tools", "—"), remote_s.get("ops", "—"))
+        self.dev_table_hint.setText(hint)
+
+    def copy_dev_unuploaded(self):
+        comp = self._dev_compare or {}
+        rows = [r for r in (comp.get("items") or []) if r.get("status") in ("unuploaded", "uploaded_dirty")]
+        if not rows:
+            QApplication.clipboard().setText("未上传 / 待推送：无")
+            self.statusBar().showMessage("没有未上传或待推送项")
+            return
+        lines = ["未上传 / 待推送（%d 项）：" % len(rows)]
+        for r in rows:
+            label = "未上传" if r.get("status") == "unuploaded" else "有本地改动"
+            kind = "工具" if r.get("type") == "tool" else "op"
+            lines.append("[%s] %s %s (%s) %s" % (label, kind, r.get("name"), r.get("package"), r.get("file")))
+        QApplication.clipboard().setText("\n".join(lines))
+        self.statusBar().showMessage("已复制未上传 / 待推送清单：%d 项" % len(rows))
 
     def _apply_state(self, state: dict):
         h = state.get("health")
@@ -2400,6 +2887,16 @@ def run_selftest_cli() -> int:
         }
     except Exception as exc:  # noqa: BLE001
         tree_info = {"error": "%s: %s" % (type(exc).__name__, exc)}
+    try:
+        local_scan = devscan.scan_local(backend.REPO_ROOT)
+        dev_info = {
+            "ok": bool(local_scan.get("ok")),
+            "tools": (local_scan.get("counts") or {}).get("tools"),
+            "ops": (local_scan.get("counts") or {}).get("ops"),
+            "error": local_scan.get("error"),
+        }
+    except Exception as exc:  # noqa: BLE001
+        dev_info = {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
     out = {
         "launcherVersion": backend.LAUNCHER_VERSION,
         "repoRoot": str(backend.REPO_ROOT),
@@ -2415,6 +2912,7 @@ def run_selftest_cli() -> int:
         "bugs": len(backend.list_bugs()),
         "logMonitor": monitor_info,
         "skillTree": tree_info,
+        "devLocalScan": dev_info,
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
@@ -2427,7 +2925,7 @@ def main():
     for i, arg in enumerate(sys.argv):
         if arg == "--page" and i + 1 < len(sys.argv):
             mapping = {"overview": 0, "bug": 1, "logs": 2, "tree": 3, "progress": 3,
-                       "skilltree": 3, "settings": 4}
+                       "skilltree": 3, "settings": 4, "dev": 5, "developer": 5}
             page = mapping.get(sys.argv[i + 1].lower(), 0)
     _set_windows_app_id()
     app = QApplication(sys.argv)
