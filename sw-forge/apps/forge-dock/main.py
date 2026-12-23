@@ -197,6 +197,7 @@ class ForgeDockWindow(QMainWindow):
         self._monitor_polling = False
         self._log_events: list[dict] = []
         self._selected_log_event = None
+        self._checked_log_seqs: set = set()
         self._last_alert_event = None
         self._unread_alerts = 0
         self._last_monitor_result = {}
@@ -552,16 +553,15 @@ class ForgeDockWindow(QMainWindow):
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
         left_scroll.setFrameShape(QFrame.NoFrame)
-        left_scroll.setFixedWidth(450)
+        left_scroll.setFixedWidth(400)
         left_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         form_card = QFrame()
         form_card.setObjectName("card")
         fv = QVBoxLayout(form_card)
         fv.setContentsMargins(16, 14, 16, 14)
         fv.setSpacing(10)
-        fv.addWidget(_section_title("生成 Bug 报告"))
-        self.bug_intro_label = _muted(
-            "会收集环境、桥 health、最近失败 op 与脱敏日志；收件人固定，点“发送报告”后经中转直发，不需要邮箱授权码或本机邮件软件。")
+        fv.addWidget(_section_title("上报 Bug"))
+        self.bug_intro_label = _muted("只填标题、现象和邮箱即可发送。")
         fv.addWidget(self.bug_intro_label)
         self.bug_alert_banner = QFrame()
         self.bug_alert_banner.setObjectName("alertBanner")
@@ -573,7 +573,7 @@ class ForgeDockWindow(QMainWindow):
         self.bug_alert_label.setStyleSheet("color: #FF5C6C; font-weight: 700;")
         self.bug_alert_label.setWordWrap(True)
         abl.addWidget(self.bug_alert_label, 1)
-        self.bug_alert_prefill_btn = _button("用此错误生成报告", ghost=True)
+        self.bug_alert_prefill_btn = _button("填入此错误", ghost=True)
         self.bug_alert_prefill_btn.clicked.connect(self.on_use_last_alert_bug)
         abl.addWidget(self.bug_alert_prefill_btn)
         fv.addWidget(self.bug_alert_banner)
@@ -582,36 +582,49 @@ class ForgeDockWindow(QMainWindow):
         form.setVerticalSpacing(8)
         form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.bug_title = QLineEdit()
-        self.bug_title.setPlaceholderText("问题标题")
+        self.bug_title.setPlaceholderText("例如：feat_chamfer 倒角失败")
         form.addRow("标题", self.bug_title)
         self.bug_desc = QTextEdit()
-        self.bug_desc.setPlaceholderText("现象描述…")
-        self.bug_desc.setFixedHeight(66)
+        self.bug_desc.setPlaceholderText("发生了什么？…")
+        self.bug_desc.setFixedHeight(96)
         form.addRow("现象", self.bug_desc)
-        self.bug_severity = QComboBox()
-        self.bug_severity.addItems(["normal", "low", "high", "critical"])
-        form.addRow("严重级别", self.bug_severity)
-        self.bug_op = QLineEdit()
-        self.bug_op.setPlaceholderText("如 feat_edit")
-        form.addRow("组件 / op", self.bug_op)
-        self.bug_code = QLineEdit()
-        self.bug_code.setPlaceholderText("如 EDIT_NOT_SUPPORTED")
-        form.addRow("错误码", self.bug_code)
-        self.bug_msg = QLineEdit()
-        self.bug_msg.setPlaceholderText("错误信息")
-        form.addRow("错误信息", self.bug_msg)
-        self.bug_steps = QPlainTextEdit()
-        self.bug_steps.setPlaceholderText("每行一步…")
-        self.bug_steps.setFixedHeight(70)
-        form.addRow("复现步骤", self.bug_steps)
-        self.bug_expected = QLineEdit()
-        form.addRow("预期结果", self.bug_expected)
-        self.bug_actual = QLineEdit()
-        form.addRow("实际结果", self.bug_actual)
         self.bug_email = QLineEdit()
         self.bug_email.setPlaceholderText("必填；收件人可回复你")
         form.addRow("反馈人邮箱", self.bug_email)
         fv.addLayout(form)
+
+        self.bug_adv_toggle = QCheckBox("高级选项（op、错误码、复现步骤等）")
+        self.bug_adv_toggle.toggled.connect(self._toggle_bug_advanced)
+        fv.addWidget(self.bug_adv_toggle)
+        self.bug_adv_panel = QWidget()
+        adv = QVBoxLayout(self.bug_adv_panel)
+        adv.setContentsMargins(0, 0, 0, 0)
+        adv.setSpacing(8)
+        aform = QFormLayout()
+        aform.setHorizontalSpacing(10)
+        aform.setVerticalSpacing(8)
+        aform.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.bug_severity = QComboBox()
+        self.bug_severity.addItems(["normal", "low", "high", "critical"])
+        aform.addRow("严重级别", self.bug_severity)
+        self.bug_op = QLineEdit()
+        self.bug_op.setPlaceholderText("如 feat_edit")
+        aform.addRow("组件 / op", self.bug_op)
+        self.bug_code = QLineEdit()
+        self.bug_code.setPlaceholderText("如 EDIT_NOT_SUPPORTED")
+        aform.addRow("错误码", self.bug_code)
+        self.bug_msg = QLineEdit()
+        self.bug_msg.setPlaceholderText("错误信息")
+        aform.addRow("错误信息", self.bug_msg)
+        self.bug_steps = QPlainTextEdit()
+        self.bug_steps.setPlaceholderText("每行一步…")
+        self.bug_steps.setFixedHeight(70)
+        aform.addRow("复现步骤", self.bug_steps)
+        self.bug_expected = QLineEdit()
+        aform.addRow("预期结果", self.bug_expected)
+        self.bug_actual = QLineEdit()
+        aform.addRow("实际结果", self.bug_actual)
+        adv.addLayout(aform)
         opts = QHBoxLayout()
         self.bug_include_logs = QCheckBox("包含脱敏日志")
         self.bug_include_logs.setChecked(True)
@@ -621,23 +634,21 @@ class ForgeDockWindow(QMainWindow):
         self.bug_log_lines.setRange(0, 500)
         self.bug_log_lines.setValue(80)
         opts.addWidget(self.bug_log_lines)
-        self.bug_include_health = QCheckBox("探测桥 health")
+        self.bug_include_health = QCheckBox("附带环境探测")
         self.bug_include_health.setChecked(True)
         opts.addWidget(self.bug_include_health)
         opts.addStretch(1)
-        fv.addLayout(opts)
+        adv.addLayout(opts)
+        self.bug_adv_panel.setVisible(False)
+        fv.addWidget(self.bug_adv_panel)
+
         fv.addWidget(_muted(
-            "一键发送说明：报告会通过第三方表单中转（FlowForm）发到固定收件邮箱，不需要邮箱授权码或激活步骤。"
-            "中转服务会接触报告内容，请先确认下面的隐私提示。"))
-        fv.addWidget(_muted(
-            "隐私与免责提示：报告会包含环境信息、最近失败 op、脱敏日志（本地路径、用户名、邮箱、token 等会尽量替换）"
-            "以及你填写的内容，仍可能包含文档名、特征名、模型/图纸等业务信息。自动脱敏不能保证完全清除敏感内容，"
-            "请确认收件人和内容后再发送；发送动作由你在本界面点击“发送报告”完成，风险自负。"))
-        self.bug_privacy_ack = QCheckBox("我已阅读隐私提示，并同意生成和发送该报告")
+            "报告经 FlowForm 发给固定收件人；含脱敏日志，仍可能带文档名、特征名等业务信息。"))
+        self.bug_privacy_ack = QCheckBox("我已确认以上内容可以发送")
         self.bug_privacy_ack.toggled.connect(self._update_bug_send_state)
         fv.addWidget(self.bug_privacy_ack)
         bug_btns = QHBoxLayout()
-        self.bug_submit_btn = _button("生成报告并预览", ghost=True)
+        self.bug_submit_btn = _button("预览", ghost=True)
         self.bug_submit_btn.clicked.connect(self.on_generate_bug)
         self.bug_send_btn = _button("发送报告", primary=True)
         self.bug_send_btn.setEnabled(False)
@@ -645,6 +656,7 @@ class ForgeDockWindow(QMainWindow):
         bug_btns.addWidget(self.bug_submit_btn)
         bug_btns.addWidget(self.bug_send_btn, 1)
         fv.addLayout(bug_btns)
+        fv.addStretch(1)
         left_scroll.setWidget(form_card)
         layout.addWidget(left_scroll)
 
@@ -655,25 +667,19 @@ class ForgeDockWindow(QMainWindow):
         rv = QVBoxLayout(result_card)
         rv.setContentsMargins(16, 12, 16, 12)
         rv.setSpacing(8)
-        rh = QHBoxLayout()
-        rh.addWidget(_section_title("最新生成结果"))
-        rh.addStretch(1)
-        rv.addLayout(rh)
+        rv.addWidget(_section_title("发送结果"))
         self.bug_result = QPlainTextEdit()
         self.bug_result.setObjectName("logView")
         self.bug_result.setReadOnly(True)
         self.bug_result.setLineWrapMode(QPlainTextEdit.WidgetWidth)
-        self.bug_result.setMinimumHeight(160)
-        self.bug_result.setPlaceholderText("还没有生成报告。填好左侧表单后点“生成报告并查看”。")
+        self.bug_result.setMinimumHeight(180)
+        self.bug_result.setPlaceholderText("还没有报告。填好左侧后点“发送报告”。")
         rv.addWidget(self.bug_result)
         rb = QHBoxLayout()
-        self.bug_open_eml_btn = _button("打开 .eml", primary=True)
-        self.bug_open_eml_btn.clicked.connect(lambda: self.open_bug_file("eml"))
-        self.bug_open_dir_btn = _button("打开报告目录")
+        self.bug_open_dir_btn = _button("打开报告目录", primary=True)
         self.bug_open_dir_btn.clicked.connect(lambda: self.open_bug_file("dir"))
         self.bug_copy_btn = _button("复制摘要", ghost=True)
         self.bug_copy_btn.clicked.connect(self.copy_bug_summary)
-        rb.addWidget(self.bug_open_eml_btn)
         rb.addWidget(self.bug_open_dir_btn)
         rb.addWidget(self.bug_copy_btn)
         rb.addStretch(1)
@@ -694,17 +700,9 @@ class ForgeDockWindow(QMainWindow):
         hv.addLayout(hh)
         self.bug_history = QListWidget()
         self.bug_history.itemSelectionChanged.connect(self.on_bug_history_selected)
-        self.bug_history.itemDoubleClicked.connect(lambda *_: self.open_bug_file("eml"))
+        self.bug_history.itemDoubleClicked.connect(lambda *_: self.open_bug_file("dir", selected=True))
         hv.addWidget(self.bug_history, 1)
-        hb = QHBoxLayout()
-        self.hist_open_eml_btn = _button("打开选中 .eml")
-        self.hist_open_eml_btn.clicked.connect(lambda: self.open_bug_file("eml", selected=True))
-        self.hist_open_dir_btn = _button("打开选中目录", ghost=True)
-        self.hist_open_dir_btn.clicked.connect(lambda: self.open_bug_file("dir", selected=True))
-        hb.addWidget(self.hist_open_eml_btn)
-        hb.addWidget(self.hist_open_dir_btn)
-        hb.addStretch(1)
-        hv.addLayout(hb)
+        hv.addWidget(_muted("双击历史报告打开所在目录"))
         right.addWidget(hist_card, 1)
         layout.addLayout(right, 1)
         return page
@@ -751,6 +749,11 @@ class ForgeDockWindow(QMainWindow):
         self.log_only_abnormal.toggled.connect(self._render_log_table)
         controls.addWidget(self.log_only_abnormal)
 
+        self.log_multi = QCheckBox("多选")
+        self.log_multi.setToolTip("显示复选框，可勾选多条异常合并生成一份 Bug 报告")
+        self.log_multi.toggled.connect(self.on_log_multi_toggled)
+        controls.addWidget(self.log_multi)
+
         self.log_search = QLineEdit()
         self.log_search.setPlaceholderText("搜索 op / 错误码 / 内容…")
         self.log_search.textChanged.connect(self._render_log_table)
@@ -764,18 +767,22 @@ class ForgeDockWindow(QMainWindow):
         controls.addWidget(open_dir_btn)
         layout.addLayout(controls)
 
-        self.log_table = QTableWidget(0, 4)
-        self.log_table.setHorizontalHeaderLabels(["时间", "级别", "来源", "事件"])
+        self.log_table = QTableWidget(0, 5)
+        self.log_table.setHorizontalHeaderLabels(["选", "时间", "级别", "来源", "事件"])
         self.log_table.verticalHeader().setVisible(False)
         self.log_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.log_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.log_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.log_table.setAlternatingRowColors(True)
-        self.log_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.log_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
+        self.log_table.setColumnWidth(0, 36)
         self.log_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.log_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        self.log_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        self.log_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.log_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
+        self.log_table.setColumnHidden(0, True)
         self.log_table.itemSelectionChanged.connect(self.on_log_selected)
+        self.log_table.itemChanged.connect(self.on_log_item_changed)
         layout.addWidget(self.log_table, 1)
 
         detail_card = QFrame()
@@ -786,7 +793,7 @@ class ForgeDockWindow(QMainWindow):
         self.log_detail = QPlainTextEdit()
         self.log_detail.setObjectName("consoleOut")
         self.log_detail.setReadOnly(True)
-        self.log_detail.setPlaceholderText("选中一条日志查看详情")
+        self.log_detail.setPlaceholderText("选中一条日志查看详情；多选后可勾选多条合并发送")
         self.log_detail.setFixedHeight(100)
         dv.addWidget(self.log_detail)
         actions = QHBoxLayout()
@@ -795,6 +802,9 @@ class ForgeDockWindow(QMainWindow):
         self.log_bug_btn.setEnabled(False)
         self.log_bug_btn.clicked.connect(self.on_log_use_bug)
         actions.addWidget(self.log_bug_btn)
+        self.log_checked_label = _muted("")
+        self.log_checked_label.setVisible(False)
+        actions.addWidget(self.log_checked_label)
         copy_btn = _button("复制当前筛选结果", ghost=True)
         copy_btn.clicked.connect(self.on_copy_log_filtered)
         actions.addWidget(copy_btn)
@@ -1144,6 +1154,8 @@ class ForgeDockWindow(QMainWindow):
         self._last_monitor_result = result
         if result.get("initial") or not self._monitor_ready:
             self._log_events = list(result.get("initialEvents") or [])
+            self._checked_log_seqs.clear()
+            self._selected_log_event = None
             self._monitor_ready = True
             self._render_log_table()
             self._render_overview_logs()
@@ -1292,10 +1304,14 @@ class ForgeDockWindow(QMainWindow):
         if not hasattr(self, "log_table") or not hasattr(self, "log_detail"):
             return
         target_seq = self._selected_log_event.get("seq") if self._selected_log_event else None
+        multi = bool(self.log_multi.isChecked()) if hasattr(self, "log_multi") else False
         rows = self._filtered_log_events()
         shown = rows[-600:]
+        live_seqs = {ev.get("seq") for ev in self._log_events if ev.get("seq") is not None}
+        self._checked_log_seqs &= live_seqs
         self.log_table.setUpdatesEnabled(False)
         self.log_table.blockSignals(True)
+        self.log_table.setColumnHidden(0, not multi)
         self.log_table.clearContents()
         self.log_table.setRowCount(0)
         target_row = None
@@ -1306,14 +1322,19 @@ class ForgeDockWindow(QMainWindow):
             short_t = t[5:19] if len(t) >= 19 else t
             lvl = ev.get("level") or "info"
             lvl_text = log_monitor.LEVEL_LABELS.get(lvl, lvl)
+            chk = QTableWidgetItem("")
+            chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            chk.setCheckState(Qt.Checked if ev.get("seq") in self._checked_log_seqs else Qt.Unchecked)
+            chk.setToolTip("勾选后可合并生成一份 Bug 报告")
+            self.log_table.setItem(r, 0, chk)
             vals = [short_t, lvl_text, str(ev.get("sourceLabel") or ev.get("source") or ""),
                     str(ev.get("text") or "")]
             color = {"error": theme.COLORS["err"], "warn": theme.COLORS["warn"]}.get(lvl)
-            for c, text in enumerate(vals):
+            for c, text in enumerate(vals, 1):
                 item = QTableWidgetItem(text)
-                if c == 0:
+                if c == 1:
                     item.setData(Qt.UserRole, ev)
-                if color and c in (0, 1):
+                if color and c in (1, 2):
                     item.setForeground(QColor(color))
                 item.setToolTip(str(ev.get("raw") or text))
                 self.log_table.setItem(r, c, item)
@@ -1324,26 +1345,60 @@ class ForgeDockWindow(QMainWindow):
         else:
             self._selected_log_event = None
             self.log_detail.clear()
-            if hasattr(self, "log_bug_btn"):
-                self.log_bug_btn.setEnabled(False)
         self.log_table.blockSignals(False)
         self.log_table.setUpdatesEnabled(True)
+        self._update_log_bug_button()
         if target_row is not None:
-            self.log_table.scrollToItem(self.log_table.item(target_row, 0))
+            self.log_table.scrollToItem(self.log_table.item(target_row, 1))
         elif self.log_follow.isChecked() and self.log_table.rowCount():
             self.log_table.scrollToBottom()
+
+    def _update_log_bug_button(self):
+        if not hasattr(self, "log_bug_btn"):
+            return
+        multi = bool(self.log_multi.isChecked()) if hasattr(self, "log_multi") else False
+        if multi:
+            n = len(self._checked_log_seqs)
+            self.log_bug_btn.setText("合并生成 Bug 报告（已选 %d 条）" % n)
+            self.log_bug_btn.setEnabled(n > 0)
+            if hasattr(self, "log_checked_label"):
+                self.log_checked_label.setText("已勾选 %d 条异常，将合并成一份报告" % n)
+                self.log_checked_label.setVisible(True)
+        else:
+            self.log_bug_btn.setText("用选中日志生成 Bug 报告")
+            self.log_bug_btn.setEnabled(self._selected_log_event is not None)
+            if hasattr(self, "log_checked_label"):
+                self.log_checked_label.setVisible(False)
+
+    def on_log_multi_toggled(self, checked):
+        if not hasattr(self, "log_table"):
+            return
+        self._render_log_table()
+
+    def on_log_item_changed(self, item):
+        if item.column() != 0 or not hasattr(self, "log_multi") or not self.log_multi.isChecked():
+            return
+        ev_item = self.log_table.item(item.row(), 1)
+        ev = ev_item.data(Qt.UserRole) if ev_item else None
+        if not isinstance(ev, dict) or ev.get("seq") is None:
+            return
+        if item.checkState() == Qt.Checked:
+            self._checked_log_seqs.add(ev.get("seq"))
+        else:
+            self._checked_log_seqs.discard(ev.get("seq"))
+        self._update_log_bug_button()
 
     def on_log_selected(self):
         rows = self.log_table.selectionModel().selectedRows()
         if not rows:
             self._selected_log_event = None
             self.log_detail.clear()
-            self.log_bug_btn.setEnabled(False)
+            self._update_log_bug_button()
             return
-        item = self.log_table.item(rows[0].row(), 0)
+        item = self.log_table.item(rows[0].row(), 1)
         ev = item.data(Qt.UserRole) if item else None
         self._selected_log_event = ev if isinstance(ev, dict) else None
-        self.log_bug_btn.setEnabled(self._selected_log_event is not None)
+        self._update_log_bug_button()
         if not self._selected_log_event:
             self.log_detail.clear()
             return
@@ -1364,39 +1419,95 @@ class ForgeDockWindow(QMainWindow):
         self.log_detail.setPlainText("\n".join(lines))
 
     def _prefill_bug_from_event(self, ev: dict):
-        if not ev:
+        if ev:
+            self._prefill_bug_from_events([ev])
+
+    def _prefill_bug_from_events(self, events: list[dict]):
+        events = [e for e in (events or []) if isinstance(e, dict)]
+        if not events:
             return
         self.switch_page(2)
-        src = ev.get("sourceLabel") or ev.get("source") or "日志"
-        op = str(ev.get("op") or "")
-        code = str(ev.get("code") or "")
-        kind = str(ev.get("kind") or "")
-        title_tail = op or code or kind or "日志异常"
-        self.bug_title.setText(("[%s] %s" % (src, title_tail))[:80])
-        self.bug_desc.setPlainText(
-            "来自 ForgeDock 实时日志监控：\n时间：%s\n来源：%s\n内容：%s" % (
-                ev.get("t") or "", src, ev.get("text") or ""))
-        self.bug_severity.setCurrentText("high" if ev.get("level") == "error" else "normal")
-        self.bug_op.setText(op)
-        self.bug_code.setText(code)
-        self.bug_msg.setText(str(ev.get("text") or "")[:300])
-        self.bug_steps.setPlainText("复现对应操作\n在 ForgeDock「日志监控」页观察到该条日志")
-        self.bug_actual.setText(str(ev.get("text") or "")[:300])
+        first = events[0]
+        src = first.get("sourceLabel") or first.get("source") or "日志"
+        ops, codes = [], []
+        for ev in events:
+            op = str(ev.get("op") or "").strip()
+            code = str(ev.get("code") or "").strip()
+            if op and op not in ops:
+                ops.append(op)
+            if code and code not in codes:
+                codes.append(code)
+        if len(events) == 1:
+            ev = first
+            title_tail = str(ev.get("op") or ev.get("code") or ev.get("kind") or "日志异常")
+            title = "[%s] %s" % (src, title_tail)
+            desc = "来自 ForgeDock 实时日志监控：\n时间：%s\n来源：%s\n内容：%s" % (
+                ev.get("t") or "", src, ev.get("text") or "")
+            steps = "复现对应操作\n在 ForgeDock「日志监控」页观察到该条日志"
+            actual = str(ev.get("text") or "")[:300]
+        else:
+            title_tail = ops[0] if ops else (codes[0] if codes else "日志异常")
+            title = "[多日志] %d 条异常：%s" % (len(events), title_tail)
+            lines = ["来自 ForgeDock 实时日志监控（共 %d 条）：" % len(events)]
+            for i, ev in enumerate(events, 1):
+                meta = []
+                if ev.get("op"):
+                    meta.append("op=%s" % ev.get("op"))
+                if ev.get("code"):
+                    meta.append("code=%s" % ev.get("code"))
+                head = "[%d] %s | %s" % (
+                    i, ev.get("t") or "", ev.get("sourceLabel") or ev.get("source") or "")
+                if meta:
+                    head += " | " + " ".join(meta)
+                lines.append(head)
+                lines.append("内容：%s" % (ev.get("text") or ""))
+            desc = "\n".join(lines)
+            steps = "复现对应操作\n在 ForgeDock「日志监控」页勾选这 %d 条异常日志并合并上报" % len(events)
+            actual = "共 %d 条异常；首条：%s" % (len(events), str(first.get("text") or "")[:280])
+        self.bug_title.setText(title[:120])
+        self.bug_desc.setPlainText(desc)
+        self.bug_severity.setCurrentText(
+            "high" if any(ev.get("level") == "error" for ev in events) else "normal")
+        self.bug_op.setText(", ".join(ops)[:200])
+        self.bug_code.setText(", ".join(codes)[:200])
+        msg = str(first.get("text") or "")[:300]
+        if len(events) > 1:
+            msg = "共 %d 条；首条：%s" % (len(events), msg[:260])
+        self.bug_msg.setText(msg[:300])
+        self.bug_steps.setPlainText(steps)
+        self.bug_actual.setText(actual[:300])
+        if hasattr(self, "bug_adv_toggle"):
+            self.bug_adv_toggle.setChecked(False)
         if hasattr(self, "bug_privacy_ack"):
             self.bug_privacy_ack.setChecked(False)
 
+    def _checked_log_events(self) -> list[dict]:
+        if not self._checked_log_seqs:
+            return []
+        picked = [ev for ev in self._log_events if ev.get("seq") in self._checked_log_seqs]
+        picked.sort(key=lambda ev: (ev.get("seq") or 0))
+        return picked
+
     def on_log_use_bug(self):
+        if hasattr(self, "log_multi") and self.log_multi.isChecked():
+            events = self._checked_log_events()
+            if not events:
+                QMessageBox.information(self, "Bug 报告", "请先勾选要合并的日志。")
+                return
+            self._prefill_bug_from_events(events)
+            self.statusBar().showMessage("已合并 %d 条日志预填 Bug 表单" % len(events))
+            return
         ev = self._selected_log_event
         if not ev:
             return
-        self._prefill_bug_from_event(ev)
+        self._prefill_bug_from_events([ev])
         self.statusBar().showMessage("已用选中的日志预填 Bug 表单")
 
     def on_copy_log_filtered(self):
         lines = []
         for r in range(self.log_table.rowCount()):
             vals = []
-            for c in range(self.log_table.columnCount()):
+            for c in range(1, self.log_table.columnCount()):
                 item = self.log_table.item(r, c)
                 vals.append(item.text() if item else "")
             lines.append(" | ".join(vals))
@@ -1406,9 +1517,10 @@ class ForgeDockWindow(QMainWindow):
     def on_clear_log_view(self):
         self._log_events.clear()
         self._selected_log_event = None
+        self._checked_log_seqs.clear()
         self.log_detail.clear()
-        self.log_bug_btn.setEnabled(False)
         self.log_table.setRowCount(0)
+        self._update_log_bug_button()
         self.log_summary.setText("视图已清空，等待新日志…")
         self.overview_log.clear()
 
@@ -1747,6 +1859,10 @@ class ForgeDockWindow(QMainWindow):
         }
         return title, payload
 
+    def _toggle_bug_advanced(self, checked):
+        if hasattr(self, "bug_adv_panel"):
+            self.bug_adv_panel.setVisible(bool(checked))
+
     def _update_bug_send_state(self, *_):
         if not hasattr(self, "bug_send_btn"):
             return
@@ -1758,7 +1874,7 @@ class ForgeDockWindow(QMainWindow):
 
     def on_send_bug(self):
         if not self.bug_privacy_ack.isChecked():
-            QMessageBox.information(self, "需要确认隐私提示", "请先勾选“我已阅读隐私提示，并同意生成和发送该报告”。")
+            QMessageBox.information(self, "需要确认隐私提示", "请先勾选“我已确认以上内容可以发送”。")
             return
         reporter = self.bug_email.text().strip()
         if not reporter or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", reporter):
@@ -1788,7 +1904,7 @@ class ForgeDockWindow(QMainWindow):
         def done(data):
             self._bug_report_busy = False
             self.bug_submit_btn.setEnabled(True)
-            self.bug_submit_btn.setText("生成报告并预览")
+            self.bug_submit_btn.setText("预览")
             self._update_bug_send_state()
             self._last_bug_info = data or {}
             mail = data.get("mail") or {}
@@ -1847,7 +1963,7 @@ class ForgeDockWindow(QMainWindow):
         def failed(msg):
             self._bug_report_busy = False
             self.bug_submit_btn.setEnabled(True)
-            self.bug_submit_btn.setText("生成报告并预览")
+            self.bug_submit_btn.setText("预览")
             self._update_bug_send_state()
             self.statusBar().showMessage("生成 Bug 报告失败：%s" % msg[:160])
             QMessageBox.warning(self, "生成 Bug 报告失败", msg)
@@ -1922,9 +2038,7 @@ class ForgeDockWindow(QMainWindow):
         self.mcp_text.setPlainText(backend.mcp_config_text())
         if hasattr(self, "bug_intro_label"):
             self.bug_intro_label.setText(
-                "会收集环境、桥 health、最近失败 op 与脱敏日志；收件人固定为 %s；"
-                "点击“发送报告”后经表单中转直发，不需要邮箱授权码或本机邮件软件。"
-                % (cfg.get("bugMailTo") or "—"))
+                "只填标题、现象和邮箱即可发送。收件人：%s" % (cfg.get("bugMailTo") or "—"))
         default_update = (
             "ForgeDock %s（MVP） · SW Forge %s\n"
             "更新源：GitHub Releases · %s\n"

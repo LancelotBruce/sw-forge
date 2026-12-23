@@ -79,6 +79,8 @@ QListWidget::item:hover { background: #16233A; }
 QListWidget::item:selected { background: #223654; color: #FFFFFF; }
 QTableWidget::item { padding: 4px; }
 QTableWidget::item:selected { background: #223654; color: #FFFFFF; }
+QTableWidget::indicator { width: 15px; height: 15px; border-radius: 4px; border: 1px solid #3A4F73; background: #0D1728; }
+QTableWidget::indicator:checked { background: #FF7A1A; border-color: #FF7A1A; }
 QHeaderView::section {
     background: #16233A; border: none; border-bottom: 1px solid #23324D;
     padding: 6px; color: #9FB2D0; font-weight: 600;
