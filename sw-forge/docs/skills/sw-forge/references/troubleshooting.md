@@ -37,7 +37,7 @@
    - Python 探针：`with sw_com.scratch_part(sw) as doc:`（进程级上限 `SW_FORGE_SCRATCH_LIMIT`=2，账本 `%TEMP%\sw-forge-scratch\open.json`；遗留由 `dev_list`/`sweep_scratch_docs` 清）。
 
 ## 结果判读与错误恢复
-   - **日志监控分工**：日常实时监控/告警由 **ForgeDock 客户端**负责（只读增量监控 `bridge-events-*.jsonl`、`run-*.jsonl`、`sw-bridge-stderr.log`、`forge_mcp.log`；错误/警告托盘通知、日志页筛选、预填 Bug 报告）。**Agent 不要持续轮询日志，也不要另起后台监控**；只在收到失败/超时回包或需要历史证据时按需查一次：`GET /log?n=50`、`journal`、`/health`。客户端未运行（或跨环境）时同样走这条按需查询路径，不依赖客户端在线。
+   - **日志只按需查**：实时监控/告警由 ForgeDock 客户端负责；Agent 不持续轮询、不另起后台监控，只在失败/超时或需要历史证据时查一次 `GET /log?n=50` / `journal` / `health_check`。
    - **按 op 定预算**：`status` 60 s、`build` 180 s、`inspect`/`feat_chamfer` 300 s、`save`/`assembly` 600 s（`GET /budgets?op=<op>`）。到点杀子进程，下次请求自动重启，文档与实体不丢。`TIMEOUT` 后先 `status` 看文档还在不在：`progress_age_sec` 小说明还在干活，件大就带 `args.budget_s` 重发；大说明真卡，按需 `GET /log?n=50` 查一次再决定 `/reload`。
    - **`FILE_LOCKED` 不可重试**：目标被别的进程占着时立即回，别带 `overwrite:true` 反复试——换文件名或先关占用程序。`DOC_NOT_OPEN` 会附当前打开清单。
    - **`view` 的 `views` 只有 9 个合法值**：`iso/front/back/left/right/top/bottom/trimetric/dimetric`（中英文别名都认）；`section`/`剖面`/`detail` 会 `BAD_REQUEST`（剖面用 op `section`，局部放大用 `drawing` 落位）。

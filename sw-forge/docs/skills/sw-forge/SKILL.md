@@ -6,25 +6,20 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 # sw-forge（豆包侧使用手册）
 
 > 建模规范（条 1–12）已随 system prompt 每轮注入，条文源文件 `D:\DSH-MODELING\AGENTS.md`，本文件只讲工具怎么用。
-> 主文件只保留硬约束、工作流、路由与 op 索引；完整参数、失败回滚和坑位按需读 `references/`（同目录，全部细节已迁入，不丢信息）。实现内幕见 `NOTES-internals.md`（不在装机件里）。
+> 主文件只保留硬约束、工作流、路由与 op 索引；完整参数、失败回滚和坑位按需读 `references/`。
 > 目录：`SW_FORGE_HOME` = 仓库 sw-forge 目录；`SW_FORGE_WORK` = 数据目录（默认 `%LOCALAPPDATA%\sw-forge`）；两者可写配置文件 `%APPDATA%\sw-forge\config.json`。
+> 日志边界：实时监控/告警由 ForgeDock 客户端负责；Agent 不持续轮询，只在失败或需历史证据时按需查一次（`health_check` / `journal` / `GET /log?n=50`）。
 
 <!-- support-levels:start -->
 > **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 97 / beta 3 / experimental 0 / deprecated 0 · op stable 109 / beta 7 / experimental 1 / deprecated 0 · 合计 stable 206 / beta 10 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
 > 非 stable：`feat_edit`(beta)、`feat_flex`(beta)、`feat_sweep_cut`(beta)、`mesh_to_surface`(experimental)、`motion`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`win_frame`(beta)。
 <!-- support-levels:end -->
 
-## 职责分工（ForgeDock 客户端 ↔ 本 skill）
-
-- **ForgeDock 客户端（锻坞，桌面常驻）负责实时监控与告警**：后台增量监控 `bridge-events-*.jsonl`、`run-*.jsonl`、`sw-bridge-stderr.log`、`forge_mcp.log`，错误/警告弹托盘通知、显示未读角标与日志筛选页，并可用选中日志预填 Bug 报告。客户端只读，不重启桥、不操作 SolidWorks。
-- **本 skill / Agent 负责操作规范与按需处置**：工具选择、参数约束、建模规范、验收判据、失败后的停手/回滚/核验，以及收到失败回包或需要历史证据时**按需查一次** `status` / `health_check` / `journal` / `GET /log?n=50`。
-- **不要重复建设监控**：Agent 不在会话里持续轮询日志、不启动后台日志监控任务；实时告警界面归用户看。Agent 的判断以工具回包（`ok/code/message/geom/rollback`）和按需查询到的日志为准；ForgeDock 未运行或跨环境时，按需查询路径仍可用。
-
 ## 入口
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 默认把全部 **117 个 op** 包成 **3 个 `sw_*` 工具**（3 个发现网关入口，工具列表更短；旧 8 个入口仍可直接 `tools/call` 直呼，`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）。客户端托管 STDIO，不用端口、不用自启；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`（由 ForgeDock 实时监控；Agent 仅按需查询）。
+`forge_mcp.py` 默认把全部 **117 个 op** 包成 **3 个 `sw_*` 工具**（3 个发现网关入口，工具列表更短；旧 8 个入口仍可直接 `tools/call` 直呼，`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）。客户端托管 STDIO，不用端口、不用自启；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`（按需查询）。
 
 | 工具 | 干什么 |
 |---|---|
