@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -225,6 +226,9 @@ class ForgeDockWindow(QMainWindow):
         self._log_events: list[dict] = []
         self._selected_log_event = None
         self._checked_log_seqs: set = set()
+        self._read_log_keys: dict = {}
+        self._cleared_log_keys: dict = {}
+        self._load_log_state()
         self._last_alert_event = None
         self._unread_alerts = 0
         self._last_monitor_result = {}
@@ -781,6 +785,19 @@ class ForgeDockWindow(QMainWindow):
         self.log_checked_label = _muted("")
         self.log_checked_label.setVisible(False)
         actions.addWidget(self.log_checked_label)
+
+        self.log_read_all_btn = _button("全部已读", ghost=True)
+        self.log_read_all_btn.setToolTip("将当前筛选结果全部标记为已读")
+        self.log_read_all_btn.setEnabled(False)
+        self.log_read_all_btn.clicked.connect(self.on_mark_all_logs_read)
+        actions.addWidget(self.log_read_all_btn)
+
+        self.log_clear_read_btn = _button("清除已读", ghost=True)
+        self.log_clear_read_btn.setToolTip("从当前视图中移除已读日志；之后重启 ForgeDock 也不会再显示这些日志")
+        self.log_clear_read_btn.setEnabled(False)
+        self.log_clear_read_btn.clicked.connect(self.on_clear_read_logs)
+        actions.addWidget(self.log_clear_read_btn)
+
         copy_btn = _button("复制当前筛选结果", ghost=True)
         copy_btn.clicked.connect(self.on_copy_log_filtered)
         actions.addWidget(copy_btn)
@@ -1248,6 +1265,90 @@ class ForgeDockWindow(QMainWindow):
         self.poll_label.setText("最近刷新 " + time.strftime("%H:%M:%S"))
 
     # ---------------------------------------------------------------- log monitor
+    @staticmethod
+    def _log_event_key(ev: dict) -> str:
+        """稳定的事件指纹，用于跨重启记住已读/已清除日志。"""
+        raw = "\x1f".join([
+            str(ev.get("source") or ""),
+            str(ev.get("t") or "")[:19],
+            str(ev.get("level") or ""),
+            str(ev.get("op") or ""),
+            str(ev.get("code") or ""),
+            str(ev.get("text") or "")[:240],
+        ])
+        return hashlib.sha1(raw.encode("utf-8", errors="replace")).hexdigest()[:24]
+
+    def _log_state_path(self) -> Path:
+        work = str(self._settings_cache.get("work") or "").strip()
+        base = (Path(os.path.expandvars(os.path.expanduser(work))) if work
+                else Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "sw-forge")
+        return base / "forge-dock-log-state.json"
+
+    def _load_log_state(self):
+        read, cleared = {}, {}
+
+        def _as_map(value):
+            if isinstance(value, dict):
+                out = {}
+                for k, v in value.items():
+                    if isinstance(k, str) and k:
+                        out[k] = float(v) if isinstance(v, (int, float)) else 0.0
+                return out
+            if isinstance(value, list):
+                return {str(k): 0.0 for k in value if isinstance(k, str) and k}
+            return {}
+
+        try:
+            path = self._log_state_path()
+            if path.is_file():
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    read = _as_map(raw.get("read"))
+                    cleared = _as_map(raw.get("cleared"))
+        except Exception:  # noqa: BLE001
+            pass
+        self._read_log_keys = read
+        self._cleared_log_keys = cleared
+
+    def _save_log_state(self):
+        try:
+            path = self._log_state_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            limit = 4000
+
+            def _trim(mapping):
+                return {k: v for k, v in sorted(mapping.items(), key=lambda kv: kv[1])[-limit:]}
+
+            payload = {
+                "version": 1,
+                "read": _trim(self._read_log_keys),
+                "cleared": _trim(self._cleared_log_keys),
+            }
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _kept_log_events(self, events):
+        return [ev for ev in (events or [])
+                if isinstance(ev, dict) and self._log_event_key(ev) not in self._cleared_log_keys]
+
+    def _log_counts(self) -> dict:
+        counts = {"error": 0, "warn": 0, "info": 0, "total": len(self._log_events)}
+        for ev in self._log_events:
+            lvl = ev.get("level")
+            if lvl in counts and lvl != "total":
+                counts[lvl] += 1
+        return counts
+
+    def _unread_log_count(self, events=None) -> int:
+        rows = self._log_events if events is None else events
+        return sum(1 for ev in rows if self._log_event_key(ev) not in self._read_log_keys)
+
+    def _read_log_count(self) -> int:
+        return sum(1 for ev in self._log_events if self._log_event_key(ev) in self._read_log_keys)
+
     def poll_monitor(self):
         if self._monitor_polling:
             return
@@ -1273,7 +1374,7 @@ class ForgeDockWindow(QMainWindow):
             return
         self._last_monitor_result = result
         if result.get("initial") or not self._monitor_ready:
-            self._log_events = list(result.get("initialEvents") or [])
+            self._log_events = self._kept_log_events(result.get("initialEvents"))
             self._checked_log_seqs.clear()
             self._selected_log_event = None
             self._monitor_ready = True
@@ -1281,26 +1382,31 @@ class ForgeDockWindow(QMainWindow):
             self._render_overview_logs()
             self._update_log_summary(result)
             return
-        new_events = result.get("newEvents") or []
+        new_events = self._kept_log_events(result.get("newEvents"))
         if new_events:
             self._log_events.extend(new_events)
             if len(self._log_events) > 1500:
                 self._log_events = self._log_events[-1500:]
             self._render_log_table()
             self._render_overview_logs()
-        alerts = result.get("alerts") or []
+        alerts = self._kept_log_events(result.get("alerts"))
         if alerts:
             self._handle_log_alerts(alerts)
         self._update_log_summary(result)
 
-    def _update_log_summary(self, result: dict):
-        counts = result.get("counts") or {}
-        err = int(counts.get("error") or 0)
-        warn = int(counts.get("warn") or 0)
-        info = int(counts.get("info") or 0)
-        total = int(counts.get("total") or 0)
-        prefix = "" if result.get("logsDirExists") else "日志目录不存在 · "
-        self.log_summary.setText(prefix + "错误 %d · 警告 %d · 信息 %d · 共 %d 条" % (err, warn, info, total))
+    def _update_log_summary(self, result: dict | None = None):
+        if result is not None:
+            self._last_monitor_result = result
+        result = self._last_monitor_result or {}
+        counts = self._log_counts()
+        err = counts["error"]
+        warn = counts["warn"]
+        info = counts["info"]
+        total = counts["total"]
+        unread = self._unread_log_count()
+        prefix = "" if result.get("logsDirExists", True) else "日志目录不存在 · "
+        suffix = " · 未读 %d" % unread if unread else ""
+        self.log_summary.setText(prefix + "错误 %d · 警告 %d · 信息 %d · 共 %d 条%s" % (err, warn, info, total, suffix))
         self.overview_log_summary.setText("错误 %d · 警告 %d · 共 %d 条" % (err, warn, total))
         tips = ["日志目录：%s" % (result.get("logsDir") or "—")]
         for key, info_row in (result.get("sources") or {}).items():
@@ -1311,6 +1417,7 @@ class ForgeDockWindow(QMainWindow):
                 line += "（%s）" % (info_row.get("error") or "读取失败")
             tips.append(line)
         self.log_summary.setToolTip("\n".join(tips))
+        self._update_log_action_buttons()
 
     def _handle_log_alerts(self, alerts: list[dict]):
         if not alerts:
@@ -1442,6 +1549,7 @@ class ForgeDockWindow(QMainWindow):
             short_t = t[5:19] if len(t) >= 19 else t
             lvl = ev.get("level") or "info"
             lvl_text = log_monitor.LEVEL_LABELS.get(lvl, lvl)
+            is_read = self._log_event_key(ev) in self._read_log_keys
             chk = QTableWidgetItem("")
             chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
             chk.setCheckState(Qt.Checked if ev.get("seq") in self._checked_log_seqs else Qt.Unchecked)
@@ -1454,9 +1562,16 @@ class ForgeDockWindow(QMainWindow):
                 item = QTableWidgetItem(text)
                 if c == 1:
                     item.setData(Qt.UserRole, ev)
-                if color and c in (1, 2):
+                if is_read:
+                    item.setForeground(QColor("#5F718F"))
+                elif color and c in (1, 2):
                     item.setForeground(QColor(color))
-                item.setToolTip(str(ev.get("raw") or text))
+                if lvl in ("error", "warn") and not is_read:
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                state_tip = "已读（可点“清除已读”移除）" if is_read else "未读（点击该行即标记为已读）"
+                item.setToolTip(str(ev.get("raw") or text) + "\n状态：" + state_tip)
                 self.log_table.setItem(r, c, item)
             if target_seq is not None and ev.get("seq") == target_seq:
                 target_row = r
@@ -1468,10 +1583,24 @@ class ForgeDockWindow(QMainWindow):
         self.log_table.blockSignals(False)
         self.log_table.setUpdatesEnabled(True)
         self._update_log_bug_button()
+        self._update_log_action_buttons()
         if target_row is not None:
             self.log_table.scrollToItem(self.log_table.item(target_row, 1))
         elif self.log_follow.isChecked() and self.log_table.rowCount():
             self.log_table.scrollToBottom()
+
+    def _update_log_action_buttons(self):
+        if hasattr(self, "log_read_all_btn"):
+            filtered = self._filtered_log_events()
+            unread_filtered = self._unread_log_count(filtered)
+            self.log_read_all_btn.setEnabled(unread_filtered > 0)
+            self.log_read_all_btn.setToolTip(
+                "将当前筛选结果中的 %d 条未读日志标记为已读" % unread_filtered
+                if unread_filtered else "当前筛选结果没有未读日志")
+        if hasattr(self, "log_clear_read_btn"):
+            n = self._read_log_count()
+            self.log_clear_read_btn.setText("清除已读（%d）" % n if n else "清除已读")
+            self.log_clear_read_btn.setEnabled(n > 0)
 
     def _update_log_bug_button(self):
         if not hasattr(self, "log_bug_btn"):
@@ -1523,6 +1652,12 @@ class ForgeDockWindow(QMainWindow):
             self.log_detail.clear()
             return
         ev = self._selected_log_event
+        key = self._log_event_key(ev)
+        if key not in self._read_log_keys:
+            self._read_log_keys[key] = time.time()
+            self._save_log_state()
+            self._render_log_table()
+            self._update_log_summary()
         lines = [
             "时间：%s" % (ev.get("t") or ""),
             "级别：%s" % log_monitor.LEVEL_LABELS.get(ev.get("level"), ev.get("level") or ""),
@@ -1623,6 +1758,50 @@ class ForgeDockWindow(QMainWindow):
         self._prefill_bug_from_events([ev])
         self.statusBar().showMessage("已用选中的日志预填 Bug 表单")
 
+    def on_mark_all_logs_read(self):
+        targets = self._filtered_log_events()
+        now = time.time()
+        changed = 0
+        for ev in targets:
+            key = self._log_event_key(ev)
+            if key not in self._read_log_keys:
+                self._read_log_keys[key] = now
+                changed += 1
+        if not changed:
+            self.statusBar().showMessage("当前筛选结果没有未读日志")
+            return
+        self._save_log_state()
+        self._render_log_table()
+        self._update_log_summary()
+        self.statusBar().showMessage("已将 %d 条筛选结果标记为已读，可点“清除已读”移除" % changed)
+
+    def on_clear_read_logs(self):
+        to_clear = [ev for ev in self._log_events
+                    if self._log_event_key(ev) in self._read_log_keys]
+        if not to_clear:
+            self.statusBar().showMessage("没有已读日志可清除")
+            return
+        now = time.time()
+        removed_seqs = set()
+        for ev in to_clear:
+            key = self._log_event_key(ev)
+            self._read_log_keys.pop(key, None)
+            self._cleared_log_keys[key] = now
+            if ev.get("seq") is not None:
+                removed_seqs.add(ev.get("seq"))
+        self._save_log_state()
+        self._log_events = [ev for ev in self._log_events
+                            if self._log_event_key(ev) not in self._cleared_log_keys]
+        self._checked_log_seqs -= removed_seqs
+        if (self._selected_log_event is not None
+                and self._log_event_key(self._selected_log_event) in self._cleared_log_keys):
+            self._selected_log_event = None
+            self.log_detail.clear()
+        self._render_log_table()
+        self._render_overview_logs()
+        self._update_log_summary()
+        self.statusBar().showMessage("已清除 %d 条已读日志（重启后不再显示）" % len(to_clear))
+
     def on_copy_log_filtered(self):
         lines = []
         for r in range(self.log_table.rowCount()):
@@ -1641,6 +1820,7 @@ class ForgeDockWindow(QMainWindow):
         self.log_detail.clear()
         self.log_table.setRowCount(0)
         self._update_log_bug_button()
+        self._update_log_action_buttons()
         self.log_summary.setText("视图已清空，等待新日志…")
         self.overview_log.clear()
 
