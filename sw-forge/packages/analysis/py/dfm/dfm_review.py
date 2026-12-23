@@ -36,9 +36,14 @@ except ImportError:  # pragma: no cover - 兼容直接执行 scripts/dfm_review.
     )
 
 
-DFM_PROCESSES = {"machining", "sheet_metal", "laser_cutting", "3d_printing", "injection_molding"}
+DFM_PROCESSES = {
+    "machining", "sheet_metal", "laser_cutting", "3d_printing", "injection_molding",
+    "edm", "turning",
+}
 PROCESS_ALIASES = {
     "injection_molding": "injection_molding", "injection": "injection_molding", "注塑": "injection_molding",
+    "edm": "edm", "wire_edm": "edm", "wire-edm": "edm", "edm_wire": "edm", "电火花": "edm", "线切割": "edm",
+    "turning": "turning", "turn": "turning", "lathe": "turning", "车削": "turning",
     "auto": "auto",
     "cnc": "machining",
     "machining": "machining",
@@ -730,6 +735,8 @@ def _profile_checks(
         "sheet_metal": "formingEnvelope",
         "laser_cutting": "workEnvelope",
         "3d_printing": "buildVolume",
+        "edm": "workEnvelope",
+        "turning": "workEnvelope",
     }[process]
     capacity = limits.get(envelope_key) or limits.get("maximumEnvelope")
     if isinstance(capacity, list):
@@ -811,16 +818,18 @@ def _profile_checks(
                     violations=unavailable or None,
                 )
             )
+
+    if process in {"machining", "edm", "turning"}:
         minimum_corner = limits.get("minimumInternalCornerRadius")
         if minimum_corner is not None:
             actual_corner = _number(manufacturing.get("internalCornerRadius"))
             passed = actual_corner is not None and actual_corner >= minimum_corner
             checks.append(
                 _check(
-                    "profile_internal_corner_tooling",
+                    "profile_internal_corner_tooling" if process == "machining" else f"profile_{process}_internal_corner",
                     "pass" if passed else "fail",
                     "high",
-                    "内角半径适配可用刀具。" if passed else "内角半径小于 Profile 刀具能力或未声明。",
+                    "内角半径满足 Profile 工艺能力。" if passed else "内角半径小于 Profile 工艺能力或未声明。",
                     internalCornerRadius=actual_corner,
                     minimumInternalCornerRadius=minimum_corner,
                 )
@@ -838,12 +847,45 @@ def _profile_checks(
                     deep_holes.append({"id": feature.get("id"), "ratio": depth / diameter})
             checks.append(
                 _check(
-                    "profile_hole_depth_ratio",
+                    "profile_hole_depth_ratio" if process == "machining" else f"profile_{process}_hole_depth_ratio",
                     "fail" if deep_holes else "pass",
                     "high",
-                    "深径比满足刀具能力。" if not deep_holes else f"{len(deep_holes)} 个孔超出最大深径比。",
+                    "深径比满足 Profile 工艺能力。" if not deep_holes else f"{len(deep_holes)} 个孔超出最大深径比。",
                     maximumHoleDepthDiameterRatio=max_ratio,
                     violations=deep_holes or None,
+                )
+            )
+
+    if process in {"edm", "turning"}:
+        minimum_feature = limits.get("minimumHoleOrSlot")
+        if minimum_feature is not None:
+            violations = [hole for hole in _hole_diameters(document) if hole["diameter"] < minimum_feature]
+            checks.append(
+                _check(
+                    f"profile_{process}_minimum_feature",
+                    "fail" if violations else "pass",
+                    "high",
+                    "孔槽尺寸满足 Profile 工艺能力。" if not violations else f"{len(violations)} 个孔槽小于 Profile 最小孔槽。",
+                    minimumHoleOrSlot=minimum_feature,
+                    violations=violations or None,
+                )
+            )
+
+    if process == "edm":
+        kerf = _number(manufacturing.get("kerf"))
+        lower = limits.get("minimumKerf")
+        upper = limits.get("maximumKerf")
+        if lower is not None or upper is not None:
+            passed = kerf is not None and (lower is None or kerf >= lower) and (upper is None or kerf <= upper)
+            checks.append(
+                _check(
+                    "profile_edm_kerf",
+                    "pass" if passed else "fail",
+                    "high",
+                    "割缝位于 EDM Profile 范围内。" if passed else "割缝超出 EDM Profile 范围或未声明。",
+                    kerf=kerf,
+                    minimumKerf=lower,
+                    maximumKerf=upper,
                 )
             )
 
@@ -999,7 +1041,7 @@ def build_dfm_report(
                         "dfm_process_selected",
                         "fail",
                         "critical",
-                        "未指定受支持的制造工艺；可选 machining、sheet_metal、laser_cutting、3d_printing。",
+                        "未指定受支持的制造工艺；可选 machining、sheet_metal、laser_cutting、3d_printing、injection_molding、edm、turning。",
                     )
                 ],
             }
@@ -1136,7 +1178,10 @@ def build_dfm_report(
     if effective_limits.get("minimumDrillDiameter") is not None:
         current = _number(manufacturing_for_checks.get("minimumDrillDiameter")) or 0
         manufacturing_for_checks["minimumDrillDiameter"] = max(current, effective_limits["minimumDrillDiameter"])
-    if normalized_process in {"machining", "sheet_metal", "laser_cutting", "3d_printing"}:
+    if effective_limits.get("minimumHoleOrSlot") is not None:
+        current = _number(manufacturing_for_checks.get("minimumHoleOrSlot")) or 0
+        manufacturing_for_checks["minimumHoleOrSlot"] = max(current, effective_limits["minimumHoleOrSlot"])
+    if normalized_process in {"machining", "sheet_metal", "laser_cutting", "3d_printing", "edm", "turning"}:
         report["checks"] = _rule_checks(document, manufacturing_for_checks, brep, effective_rules)
     elif normalized_process == "injection_molding":
         report["checks"] = _injection_molding_checks(document, manufacturing_for_checks, brep)

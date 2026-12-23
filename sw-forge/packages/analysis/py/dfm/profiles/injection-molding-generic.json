@@ -1,0 +1,22 @@
+{
+  "schema": "cadstudio.dfm-profile",
+  "version": "1.0",
+  "id": "injection-molding-generic",
+  "source": {
+    "type": "generic",
+    "name": "通用注塑（800×600×400）",
+    "revision": "2026-12",
+    "reference": "built-in"
+  },
+  "processes": ["injection_molding"],
+  "description": "最大模具包络 800×600×400；主壁厚 ≥1.0 mm，拔模角 ≥1°，筋厚/主壁厚 ≤0.6，最大壁厚变化 ≤1.25，顶针/水路间距 ≥20 mm。",
+  "limits": {
+    "maximumEnvelope": [800, 600, 400],
+    "minimumWallThickness": 1.0,
+    "minimumDraftAngleDeg": 1.0,
+    "maximumRibWallRatio": 0.6,
+    "maximumWallThicknessVariation": 1.25,
+    "minimumEjectorWaterClearance": 20.0,
+    "allowedMaterials": ["ABS", "PP", "PC", "PA66", "POM", "PE"]
+  }
+}

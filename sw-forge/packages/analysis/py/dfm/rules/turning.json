@@ -3,13 +3,51 @@
   "version": "1.0",
   "id": "turning",
   "source": {
-    "type": "reserved",
-    "name": "车削规则占位",
+    "type": "builtin",
+    "name": "车削基础阈值",
     "revision": "2026-12",
-    "reference": "待 DFM_PROCESSES 接入 turning 后补充"
+    "reference": "通用工艺筛查阈值，具体机台/供应商能力由 Profile 收紧"
   },
   "processes": ["turning"],
-  "description": "预留规则包：车削工艺尚未进入 DFM_PROCESSES，当前不参与任何判断。",
-  "state": "reserved",
-  "rules": {}
+  "description": "车削最小壁厚、中心孔/槽最小值与内角刀尖圆角声明；通用阈值仅作风险筛查。",
+  "state": "active",
+  "rules": {
+    "turning_min_wall": {
+      "type": "min_value",
+      "field": "wallThickness",
+      "thresholdField": "minimumWallThickness",
+      "threshold": 0.8,
+      "severity": "high",
+      "passStatus": "pass",
+      "failStatus": "fail",
+      "missingStatus": "fail",
+      "passMessage": "壁厚 {value:g} mm 满足车削建议阈值 {threshold:g} mm。",
+      "failMessage": "车削壁厚低于建议阈值 {threshold:g} mm 或缺失。",
+      "missingMessage": "缺少壁厚声明，无法判断车削最小壁厚（建议阈值 {threshold:g} mm）。"
+    },
+    "turning_min_feature": {
+      "type": "holes_min",
+      "thresholdField": "minimumHoleOrSlot",
+      "threshold": 1.0,
+      "detailKey": "minimumHoleOrSlot",
+      "severity": "medium",
+      "passStatus": "pass",
+      "failStatus": "warning",
+      "missingStatus": "pass",
+      "passMessage": "孔槽尺寸未低于车削建议最小值 {minimum:g} mm。",
+      "failMessage": "{count} 个孔槽低于车削建议最小值 {minimum:g} mm。",
+      "missingMessage": "未识别孔槽特征，未触发车削最小孔槽提示。"
+    },
+    "turning_internal_corner_radius": {
+      "type": "field_present",
+      "field": "internalCornerRadius",
+      "severity": "medium",
+      "passStatus": "pass",
+      "failStatus": "pass",
+      "missingStatus": "warning",
+      "passMessage": "已声明内角半径/刀尖圆角。",
+      "failMessage": "已声明内角半径/刀尖圆角。",
+      "missingMessage": "未声明内角半径/刀尖圆角，内角与清根可加工性需人工确认。"
+    }
+  }
 }

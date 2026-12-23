@@ -1,5 +1,14 @@
 # sw-forge-analysis CHANGELOG
 
+## [未发布] 2026-12-23（DFM 工艺补齐：EDM / 车削 + 钣金/激光/注塑通用档）
+
+- 新增正式工艺 `edm`（别名 wire_edm / 线切割 / 电火花）与 `turning`（别名 turn / lathe / 车削），同步 `DFM_PROCESSES`、`PROCESS_ALIASES`、Profile 支持的工艺集合、JS 工具 `process` 枚举与错误文案。
+- 将内置规则包 `edm`、`turning` 由 `reserved` 空包改为 `active`：EDM 检查最小壁厚、最小孔槽、内角/丝径、割缝声明；车削检查最小壁厚、最小孔槽、刀尖圆角声明。
+- `_profile_checks` 扩展：EDM 支持 kerf 区间与最小孔槽、内角半径检查；车削支持最小孔槽、内角半径、最大孔深径比检查；`_rule_checks` 将 `minimumHoleOrSlot` 合并进有效阈值。
+- 新增 5 个内置通用 Profile：`edm-generic`、`turning-generic`、`sheet-metal-generic`、`laser-cutting-generic`、`injection-molding-generic`（内置档位从 4 个增至 9 个）；`ops_dfm` 补充对应别名（edm / wire-edm / turning / lathe / sheet / laser / injection 等）。
+- 文档与契约同步：`TOOLS.md`、`packages/analysis/README.md`、`packages/core/README.md`、`references/troubleshooting.md`；离线回归 `scripts/regression_dfm_rules.py` 扩展并 PASS。
+- 无版本号变更。
+
 ## [未发布] 2026-12-22（G2：DFM 可插拔 JSON 规则包）
 
 DFM 阈值检查从 `dfm_review.py` 硬编码抽成可插拔 JSON 规则包：新增 `py/dfm/dfm_rules.py`（schema `cadstudio.dfm-rules` 1.0，严格校验字段/类型/状态/消息模板，1 MiB 大小上限，路径越界拒绝）与 `py/dfm/rules/` 内置包。

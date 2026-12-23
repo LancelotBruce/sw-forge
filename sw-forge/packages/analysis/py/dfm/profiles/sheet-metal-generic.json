@@ -1,0 +1,22 @@
+{
+  "schema": "cadstudio.dfm-profile",
+  "version": "1.0",
+  "id": "sheet-metal-generic",
+  "source": {
+    "type": "generic",
+    "name": "通用钣金折弯（1200×800×400）",
+    "revision": "2026-12",
+    "reference": "built-in"
+  },
+  "processes": ["sheet_metal"],
+  "description": "成型包络 1200×800×400；板厚 0.8~6.0 mm，最小折弯半径 0.8 mm 且不小于 0.8 倍板厚；需声明 K 因子。",
+  "limits": {
+    "formingEnvelope": [1200, 800, 400],
+    "minimumWallThickness": 0.8,
+    "minimumThickness": 0.8,
+    "maximumThickness": 6.0,
+    "minimumBendRadius": 0.8,
+    "minimumBendRadiusRatio": 0.8,
+    "allowedMaterials": ["冷轧钢板", "镀锌钢板", "304不锈钢", "铝合金6061", "铜合金"]
+  }
+}

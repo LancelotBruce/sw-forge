@@ -12,7 +12,7 @@
 import { defineTool } from '../registry.js'
 import { textOnly, failure } from './common.js'
 
-const PROCESS_ENUM = ['3d_printing', 'machining', 'sheet_metal', 'laser_cutting', 'injection_molding']
+const PROCESS_ENUM = ['3d_printing', 'machining', 'sheet_metal', 'laser_cutting', 'injection_molding', 'edm', 'turning']
 
 // Schema 定稿（2026-12-10 夜，四条拍板，改之前先读这段）：
 //   1. material 升为必填 —— 材料是 DFM 工艺校验的基线前提，Schema 层直接拦，比让引擎进 blocked 省一轮交互；
@@ -30,7 +30,7 @@ const SOLID_INPUTS = {
     enum: PROCESS_ENUM,
     description:
       '制造工艺。3d_printing 走壁厚/成型空间/悬垂；machining 走壁厚/最小钻径/内角半径；' +
-      'sheet_metal 要 bendRadius 与 kFactor；laser_cutting 要 kerf。',
+      'sheet_metal 要 bendRadius 与 kFactor；laser_cutting 要 kerf；edm 走壁厚/孔槽/内角/割缝；turning 走壁厚/孔槽/内角/深径比。',
   },
   material: {
     type: 'string',
@@ -60,7 +60,7 @@ const SOLID_INPUTS = {
     type: 'array',
     items: { type: 'string' },
     description:
-      '工艺档位，可写别名（fdm / x1c / sla / cnc / fdm-generic / sla-generic / cnc-3axis）或 .json 绝对路径。' +
+      '工艺档位，可写别名（fdm / x1c / sla / cnc / edm / turning / sheet / laser / injection）或 .json 绝对路径。' +
       '**没有默认档位**：不传就只走基础规则，不隐式绑定任何具体设备。' +
       '多个档位按"能力交集"合并：最小要求取严、最大能力取小，后加载的不能放宽先前约束。',
   },
@@ -68,7 +68,7 @@ const SOLID_INPUTS = {
     type: 'array',
     description:
       '可选自定义 DFM JSON 规则包（路径或对象，schema=cadstudio.dfm-rules 1.0）。同 id 覆盖内置包；' +
-      '省略时使用内置规则包（cnc / printability / sheet2d 为 active，edm / turning 为 reserved）。',
+      '省略时使用内置规则包（cnc / printability / sheet2d / edm / turning 均为 active）。',
     items: { oneOf: [{ type: 'string' }, { type: 'object' }] },
   },
   holes: {
@@ -90,10 +90,10 @@ const SOLID_INPUTS = {
     },
   },
   minimumDrillDiameter: { type: 'number', description: '供应商最小钻径（mm），machining 用。' },
-  internalCornerRadius: { type: 'number', description: '内角半径/刀具半径（mm），machining 用。' },
+  internalCornerRadius: { type: 'number', description: '内角半径/刀尖圆角/电极丝半径（mm），machining / edm / turning 用。' },
   bendRadius: { type: 'number', description: '折弯内半径（mm），sheet_metal 用。' },
   kFactor: { type: 'number', description: 'K 因子（0.2~0.55），sheet_metal 用。' },
-  kerf: { type: 'number', description: '割缝（mm），laser_cutting 用。' },
+  kerf: { type: 'number', description: '割缝（mm），laser_cutting / edm 用。' },
   doc: { type: 'string', description: '目标文档标题；不给用当前活动文档。' },
 }
 

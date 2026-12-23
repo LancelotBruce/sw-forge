@@ -1,0 +1,22 @@
+{
+  "schema": "cadstudio.dfm-profile",
+  "version": "1.0",
+  "id": "edm-generic",
+  "source": {
+    "type": "generic",
+    "name": "通用电火花/线切割（500×400×300）",
+    "revision": "2026-12",
+    "reference": "built-in"
+  },
+  "processes": ["edm"],
+  "description": "行程 500×400×300；最小壁厚 0.8 mm、最小孔槽 0.5 mm、内角半径 0.2 mm；割缝按 0.15~0.4 mm 复核（线切割需声明丝径/补偿）。",
+  "limits": {
+    "workEnvelope": [500, 400, 300],
+    "minimumWallThickness": 0.8,
+    "minimumHoleOrSlot": 0.5,
+    "minimumInternalCornerRadius": 0.2,
+    "minimumKerf": 0.15,
+    "maximumKerf": 0.4,
+    "allowedMaterials": ["铝合金6061", "45钢", "304不锈钢", "硬质合金", "铜合金"]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "schema": "cadstudio.dfm-profile",
+  "version": "1.0",
+  "id": "turning-generic",
+  "source": {
+    "type": "generic",
+    "name": "通用车削（Φ200×400）",
+    "revision": "2026-12",
+    "reference": "built-in"
+  },
+  "processes": ["turning"],
+  "description": "最大回转直径 200 mm、长度 400 mm（包络按三轴排序校验）；最小壁厚 0.8 mm、最小孔槽 1.0 mm、刀尖圆角/内角半径 0.4 mm、孔深径比 5。",
+  "limits": {
+    "workEnvelope": [400, 200, 200],
+    "minimumWallThickness": 0.8,
+    "minimumHoleOrSlot": 1.0,
+    "minimumInternalCornerRadius": 0.4,
+    "maximumHoleDepthDiameterRatio": 5,
+    "allowedMaterials": ["铝合金6061", "45钢", "304不锈钢", "铜合金"]
+  }
+}

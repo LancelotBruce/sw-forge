@@ -1,0 +1,23 @@
+{
+  "schema": "cadstudio.dfm-profile",
+  "version": "1.0",
+  "id": "laser-cutting-generic",
+  "source": {
+    "type": "generic",
+    "name": "通用光纤激光切割（3000×1500）",
+    "revision": "2026-12",
+    "reference": "built-in"
+  },
+  "processes": ["laser_cutting"],
+  "description": "工作幅面 3000×1500×20；板厚 0.5~12 mm，割缝 0.1~0.5 mm，最小孔槽 0.5 mm；需声明 kerf。",
+  "limits": {
+    "workEnvelope": [3000, 1500, 20],
+    "minimumWallThickness": 0.5,
+    "minimumThickness": 0.5,
+    "maximumThickness": 12.0,
+    "minimumKerf": 0.1,
+    "maximumKerf": 0.5,
+    "minimumHoleOrSlot": 0.5,
+    "allowedMaterials": ["冷轧钢板", "镀锌钢板", "304不锈钢", "铝合金6061", "铜合金"]
+  }
+}

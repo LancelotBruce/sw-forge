@@ -71,12 +71,9 @@ def test_builtin_packs() -> None:
     packs = load_builtin_rule_packs()
     by_id = {pack["id"]: pack for pack in packs}
     expect(set(by_id) == {"cnc", "printability", "sheet2d", "edm", "turning"}, f"内置包集合不符: {sorted(by_id)}")
-    for pack_id in ("cnc", "printability", "sheet2d"):
+    for pack_id in ("cnc", "printability", "sheet2d", "edm", "turning"):
         expect(by_id[pack_id]["state"] == "active", f"{pack_id} 应为 active")
         expect(bool(by_id[pack_id]["rules"]), f"{pack_id} 活跃包不应为空")
-    for pack_id in ("edm", "turning"):
-        expect(by_id[pack_id]["state"] == "reserved", f"{pack_id} 应为 reserved")
-        expect(not by_id[pack_id]["rules"], f"{pack_id} 预留包应为空")
     listed = list_builtin_rule_packs()
     expect({item["id"] for item in listed} == set(by_id), "list_builtin_rule_packs 与加载结果不一致")
     effective, records = merge_rule_packs(packs, "machining")
@@ -91,6 +88,16 @@ def test_builtin_packs() -> None:
     effective, records = merge_rule_packs(packs, "3d_printing")
     expect({r["id"] for r in records if r["applicable"]} == {"printability"}, "3d_printing 不应命中其它包")
     expect(set(effective) == {"printing_min_wall", "printing_build_volume", "printing_overhang"}, "3d_printing 规则集合不符")
+    effective, records = merge_rule_packs(packs, "edm")
+    expect({r["id"] for r in records if r["applicable"]} == {"edm"}, "edm 只应命中 edm 包")
+    expect(set(effective) == {
+        "edm_min_wall", "edm_min_feature", "edm_internal_corner_radius", "edm_kerf_declared"
+    }, "edm 规则集合不符")
+    effective, records = merge_rule_packs(packs, "turning")
+    expect({r["id"] for r in records if r["applicable"]} == {"turning"}, "turning 只应命中 turning 包")
+    expect(set(effective) == {
+        "turning_min_wall", "turning_min_feature", "turning_internal_corner_radius"
+    }, "turning 规则集合不符")
 
 
 def test_process_reports(tmp: Path) -> None:
@@ -169,6 +176,84 @@ def test_process_reports(tmp: Path) -> None:
     checks = check_map(report)
     expect(checks["printing_min_wall"]["status"] == "pass", "SLA 壁厚 1.0 应 pass")
     expect(checks["printing_build_volume"]["status"] == "pass", "包络在成型空间内应 pass")
+
+    # edm：壁厚/孔槽/内角/割缝规则；加载 Profile 后阈值收紧并产出 Profile 检查
+    profiles_dir = ROOT / "packages" / "analysis" / "py" / "dfm" / "profiles"
+    doc = make_doc(
+        "edm",
+        {"material": "铝合金6061", "wallThickness": 0.6, "kerf": 0.2, "micro": 1},
+        [
+            {"id": "base", "type": "box", "parameters": {"length": 20, "width": 10, "height": 2}},
+            {"id": "h1", "type": "hole", "parameters": {"diameter": 0.4}},
+        ],
+    )
+    report = run_report(tmp, doc, "edm", profiles=[str(profiles_dir / "edm-generic.json")])
+    checks = check_map(report)
+    expect(report["status"] == "review_required", f"edm 顶层状态应为 review_required，实际 {report['status']}")
+    expect(rule_ids(report) == {
+        "edm_min_wall", "edm_min_feature", "edm_internal_corner_radius", "edm_kerf_declared"
+    }, "edm 有效规则不符")
+    expect(checks["edm_min_wall"]["status"] == "fail", "EDM 壁厚 0.6 应 fail")
+    expect(checks["edm_min_feature"]["status"] == "warning", "EDM 孔径 0.4 应 warning")
+    expect(checks["edm_internal_corner_radius"]["status"] == "warning", "缺内角半径应 warning")
+    expect(checks["edm_kerf_declared"]["status"] == "pass", "已声明 kerf 应 pass")
+    expect(checks["profile_edm_minimum_feature"]["status"] == "fail", "EDM Profile 最小孔槽应 fail")
+    expect(checks["profile_edm_kerf"]["status"] == "pass", "EDM Profile kerf 0.2 应 pass")
+    expect(not any(k.startswith(("sheet_", "laser_", "machining_", "turning_", "printing_")) for k in checks),
+           "edm 混入其它工艺检查")
+
+    # turning：壁厚/孔槽/内角规则；Profile 的深径比与深孔检查生效
+    doc = make_doc(
+        "turning",
+        {"material": "铝合金6061", "wallThickness": 1.2, "internalCornerRadius": 0.5},
+        [
+            {"id": "base", "type": "box", "parameters": {"length": 60, "width": 30, "height": 30}},
+            {"id": "h1", "type": "hole", "parameters": {"diameter": 6.0, "depth": 36.0}},
+        ],
+    )
+    report = run_report(tmp, doc, "turning", profiles=[str(profiles_dir / "turning-generic.json")])
+    checks = check_map(report)
+    expect(report["status"] == "review_required", f"turning 顶层状态应为 review_required，实际 {report['status']}")
+    expect(rule_ids(report) == {
+        "turning_min_wall", "turning_min_feature", "turning_internal_corner_radius"
+    }, "turning 有效规则不符")
+    expect(checks["turning_min_wall"]["status"] == "pass", "turning 壁厚 1.2 应 pass")
+    expect(checks["turning_min_feature"]["status"] == "pass", "turning 孔径 6.0 应 pass")
+    expect(checks["turning_internal_corner_radius"]["status"] == "pass", "已声明内角半径应 pass")
+    expect(checks["profile_turning_hole_depth_ratio"]["status"] == "fail", "深径比 6 > 5 应 fail")
+    expect(checks["profile_turning_internal_corner"]["status"] == "pass", "内角半径 0.5 >= 0.4 应 pass")
+    expect(not any(k.startswith(("sheet_", "laser_", "machining_", "edm_", "printing_")) for k in checks),
+           "turning 混入其它工艺检查")
+
+    # sheet_metal / laser_cutting / injection_molding：新增 Profile 均可加载并产生对应检查
+    doc = make_doc(
+        "sheet_metal",
+        {"material": "冷轧钢板", "wallThickness": 2.0, "bendRadius": 1.8, "kFactor": 0.4},
+    )
+    report = run_report(tmp, doc, "sheet-profile", profiles=[str(profiles_dir / "sheet-metal-generic.json")])
+    checks = check_map(report)
+    expect(checks["profile_material_capability"]["status"] == "pass", "钣金材料应匹配 Profile")
+    expect(checks["profile_bending_capability"]["status"] == "pass", "钣金折弯半径 1.8 应 pass")
+
+    doc = make_doc("laser_cutting", {"material": "冷轧钢板", "wallThickness": 2.0, "kerf": 0.2})
+    report = run_report(tmp, doc, "laser-profile", profiles=[str(profiles_dir / "laser-cutting-generic.json")])
+    checks = check_map(report)
+    expect(checks["profile_laser_kerf"]["status"] == "pass", "激光 kerf 0.2 应 pass")
+    expect(checks["profile_equipment_envelope"]["status"] == "pass", "激光包络应 pass")
+
+    doc = make_doc(
+        "injection_molding",
+        {
+            "material": "ABS", "wallThickness": 1.5, "draftAngleDeg": 1.5, "ribThickness": 0.8,
+            "maxWallThickness": 1.8, "ejectorWaterClearance": 25.0, "undercutCount": 0,
+            "gateOnCosmeticFace": False,
+        },
+    )
+    report = run_report(tmp, doc, "injection-profile", profiles=[str(profiles_dir / "injection-molding-generic.json")])
+    checks = check_map(report)
+    expect(checks["profile_material_capability"]["status"] == "pass", "注塑材料 ABS 应匹配 Profile")
+    expect(checks["injection_draft_angle"]["status"] == "pass", "注塑拔模角 1.5 >= 1 应 pass")
+    expect(checks["injection_rib_wall_ratio"]["status"] == "pass", "筋厚/壁厚 0.533 <= 0.6 应 pass")
 
 
 def test_custom_pack_override(tmp: Path) -> None:
@@ -325,6 +410,13 @@ def test_profiles_op() -> None:
     expect(result.get("ok") is True, "dfm_profiles 应返回 ok")
     expect(any(item.get("id") == "cnc" for item in result.get("rulePacks", [])), "dfm_profiles 未返回 rulePacks")
     expect(str(result.get("rulesDir", "")).endswith("dfm\\rules") or str(result.get("rulesDir", "")).endswith("dfm/rules"), "dfm_profiles rulesDir 不符")
+    profile_ids = {item.get("id") for item in result.get("profiles", [])}
+    for expected_id in ("edm-generic", "turning-generic", "sheet-metal-generic",
+                        "laser-cutting-generic", "injection-molding-generic"):
+        expect(expected_id in profile_ids, f"dfm_profiles 缺少档位 {expected_id}")
+    pack_states = {item.get("id"): item.get("state") for item in result.get("rulePacks", [])}
+    expect(pack_states.get("edm") == "active" and pack_states.get("turning") == "active",
+           "edm/turning 规则包应为 active")
 
 
 def main() -> int:

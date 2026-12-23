@@ -15,7 +15,10 @@ from typing import Any, Iterable
 PROFILE_SCHEMA = "cadstudio.dfm-profile"
 PROFILE_VERSION = "1.0"
 MAX_PROFILE_BYTES = 1024 * 1024
-SUPPORTED_PROCESSES = {"machining", "sheet_metal", "laser_cutting", "3d_printing", "injection_molding"}
+SUPPORTED_PROCESSES = {
+    "machining", "sheet_metal", "laser_cutting", "3d_printing", "injection_molding",
+    "edm", "turning",
+}
 TOP_LEVEL_FIELDS = {"schema", "version", "id", "source", "limits", "processes", "description"}
 SOURCE_FIELDS = {"type", "name", "revision", "reference"}
 LIMIT_FIELDS = {

@@ -2,7 +2,7 @@
 """
 工艺自检：把当前零件组装成 NeutralCadDocument，交给 dfm_review 复核。
 
-  dfm_review   声明式 DFM 复核（3D 打印 / CNC / 钣金 / 激光 / 注塑）
+  dfm_review   声明式 DFM 复核（3D 打印 / CNC / 钣金 / 激光 / 注塑 / EDM / 车削）
   dfm_profiles 列出内置工艺档位，不用盲猜名字
 
 为什么是"声明式"而不是"几何测量"：dfm_review 的设计边界就写在做它的那套
@@ -58,6 +58,16 @@ BUILTIN_ALIASES = {
     "cnc": "cnc-3axis",
     "machining": "cnc-3axis",
     "mill": "cnc-3axis",
+    "edm": "edm-generic",
+    "wire-edm": "edm-generic",
+    "turning": "turning-generic",
+    "lathe": "turning-generic",
+    "sheet": "sheet-metal-generic",
+    "sheet-metal": "sheet-metal-generic",
+    "laser": "laser-cutting-generic",
+    "laser-cutting": "laser-cutting-generic",
+    "injection": "injection-molding-generic",
+    "injection-molding": "injection-molding-generic",
 }
 
 # 特征名里出现 Φ10 / φ8.5 / D6 这类写法时当作孔径证据。

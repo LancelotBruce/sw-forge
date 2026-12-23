@@ -58,7 +58,7 @@ sw-forge-analysis   DFM 工艺自检与分析校验        2 个工具
 | `sw_dwg_annotate` | 模型尺寸导入（`InsertModelAnnotations4`），`markModel` 可先批量标记；默认把字面 `<MOD-DIAM>` 前缀规范化为真实 Ø（局部 Arial） |
 | `sw_dwg_section` | 剖视图：父视图上画剖切线 → 「剖面视图 A-A」，可设深度与自由放置 |
 | `sw_dwg_export` | 工程图导出 DXF/DWG/PDF；DXF 回传 LINE/CIRCLE/ARC/DIMENSION 图元计数，供激光/线切割外协下料 |
-| `sw_forge_dfm_review` | 工艺自检：壁厚/成型空间/悬垂/孔径/折弯/割缝，内置 4 档（bambu-x1c / fdm-generic / sla / cnc-3axis），`status` 恒为 `review_required` 或 `blocked` |
+| `sw_forge_dfm_review` | 工艺自检：壁厚/成型空间/悬垂/孔径/折弯/割缝，内置 9 档（bambu-x1c / fdm-generic / sla / cnc-3axis / edm-generic / turning-generic / sheet-metal-generic / laser-cutting-generic / injection-molding-generic），`status` 恒为 `review_required` 或 `blocked` |
 | `sw_forge_dfm_profiles` | 列出内置工艺档位与阈值指纹，纯文件读取 |
 
 **一个零件的完整流程是 `new → build → inspect → save → close`。** 不 close 就一直占着内存，

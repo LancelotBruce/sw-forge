@@ -3,13 +3,62 @@
   "version": "1.0",
   "id": "edm",
   "source": {
-    "type": "reserved",
-    "name": "EDM 电火花规则占位",
+    "type": "builtin",
+    "name": "EDM 电火花/线切割基础阈值",
     "revision": "2026-12",
-    "reference": "待 DFM_PROCESSES 接入 edm 后补充"
+    "reference": "通用工艺筛查阈值，具体机台/供应商能力由 Profile 收紧"
   },
   "processes": ["edm"],
-  "description": "预留规则包：电火花工艺尚未进入 DFM_PROCESSES，当前不参与任何判断。",
-  "state": "reserved",
-  "rules": {}
+  "description": "电火花/线切割最小壁厚、最小孔槽、内角半径与割缝声明；通用阈值仅作风险筛查。",
+  "state": "active",
+  "rules": {
+    "edm_min_wall": {
+      "type": "min_value",
+      "field": "wallThickness",
+      "thresholdField": "minimumWallThickness",
+      "threshold": 0.8,
+      "severity": "high",
+      "passStatus": "pass",
+      "failStatus": "fail",
+      "missingStatus": "fail",
+      "passMessage": "壁厚 {value:g} mm 满足 EDM 建议阈值 {threshold:g} mm。",
+      "failMessage": "EDM 壁厚低于建议阈值 {threshold:g} mm 或缺失。",
+      "missingMessage": "缺少壁厚声明，无法判断 EDM 最小壁厚（建议阈值 {threshold:g} mm）。"
+    },
+    "edm_min_feature": {
+      "type": "holes_min",
+      "thresholdField": "minimumHoleOrSlot",
+      "threshold": 0.5,
+      "detailKey": "minimumHoleOrSlot",
+      "severity": "medium",
+      "passStatus": "pass",
+      "failStatus": "warning",
+      "missingStatus": "pass",
+      "passMessage": "孔槽尺寸未低于 EDM 建议最小值 {minimum:g} mm。",
+      "failMessage": "{count} 个孔槽低于 EDM 建议最小值 {minimum:g} mm。",
+      "missingMessage": "未识别孔槽特征，未触发 EDM 最小孔槽提示。"
+    },
+    "edm_internal_corner_radius": {
+      "type": "field_present",
+      "field": "internalCornerRadius",
+      "severity": "medium",
+      "passStatus": "pass",
+      "failStatus": "pass",
+      "missingStatus": "warning",
+      "passMessage": "已声明内角半径/电极丝半径。",
+      "failMessage": "已声明内角半径/电极丝半径。",
+      "missingMessage": "未声明内角半径/电极丝半径，内角可加工性需人工确认。"
+    },
+    "edm_kerf_declared": {
+      "type": "field_positive",
+      "field": "kerf",
+      "severity": "medium",
+      "passStatus": "pass",
+      "failStatus": "warning",
+      "missingStatus": "warning",
+      "passMessage": "已声明割缝 {value:g} mm。",
+      "failMessage": "割缝声明无效，需确认电极/丝径补偿。",
+      "missingMessage": "未声明割缝 kerf；如为线切割，应补齐丝径与补偿参数。"
+    }
+  }
 }
