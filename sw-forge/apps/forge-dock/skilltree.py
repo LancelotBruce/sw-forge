@@ -1,0 +1,882 @@
+# -*- coding: utf-8 -*-
+"""SW Forge 开发进度 · 内嵌技能树。
+
+数据只读仓库根目录的 contract.json；本模块负责：
+  1. 把能力包 → 功能分叉 → 技能叶/op-only 技能整理成树；
+  2. 用 PySide6 自绘一张可折叠、可搜索、可悬停查看详情的流程树。
+ForgeDock 只是旁路展示，不执行任何建模 op，也不修改 contract.json。
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QRectF, QPointF, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QLinearGradient
+from PySide6.QtWidgets import QWidget, QToolTip
+
+import theme
+
+# 主干（能力包）→ 枝干（功能域）。叶节点顺序沿用人工整理后的阅读顺序；
+# 若 contract.json 以后新增技能，会落到对应包的「未归类」分支，不会崩。
+PACKAGES = [
+    {
+        "key": "core", "title": "core · sw-forge", "label": "core", "badge": "核心包",
+        "desc": "文档、草图与建模、装配、检查、材料、参考图与开发闸",
+        "color": "#3B82F6",
+        "branches": [
+            ("文档 · 文件 · 属性", [
+                "sw_forge_new", "sw_forge_open", "sw_forge_save", "sw_forge_close",
+                "sw_forge_status", "sw_forge_export", "sw_forge_file_index",
+                "sw_forge_file_rename", "sw_forge_file_folder",
+                "sw_doc_get_props", "sw_doc_set_props",
+            ]),
+            ("草图 · 基础建模", [
+                "sw_forge_build", "sw_forge_dimension", "sw_forge_sketch_face",
+                "sw_forge_sketch_convert", "sw_forge_sketch_offset",
+                "sw_forge_sketch_mirror", "sw_forge_sketch_lengths",
+                "sw_forge_ref_plane", "sw_forge_ref_geometry", "sw_forge_axis",
+                "combine",
+            ]),
+            ("装配 · 运动", [
+                "sw_forge_assembly", "sw_forge_interference_detection",
+                "sw_forge_bill_of_materials", "motion",
+            ]),
+            ("测量 · 检查 · 交付", [
+                "sw_forge_mass_properties", "sw_forge_measure",
+                "sw_forge_delivery_audit", "sw_forge_design_study",
+                "sw_gate_census", "check_retention", "verify_delivery",
+            ]),
+            ("视图 · 参考图", [
+                "sw_forge_view", "sw_forge_capture", "sw_forge_section",
+                "ref_trace", "ref_overlay", "win_frame",
+            ]),
+            ("材料 · 资料库", [
+                "sw_doc_material", "sw_doc_materials", "sw_forge_library_part",
+                "sw_forge_lookup_api",
+            ]),
+            ("开发 · 诊断 · 观测", [
+                "sw_forge_undo", "sw_forge_redo", "sw_forge_dev_new",
+                "sw_forge_dev_list", "sw_forge_dev_close", "sw_forge_dev_gate",
+                "sw_forge_log", "sw_forge_log_mark", "sw_forge_bug_report",
+                "health_check", "recover", "selftest",
+            ]),
+        ],
+    },
+    {
+        "key": "feature", "title": "feature · sw-forge-feature", "label": "feature", "badge": "特征包",
+        "desc": "圆角、倒角、抽壳、拔模、阵列、孔、螺纹、曲线与特征编辑",
+        "color": "#F59E0B",
+        "branches": [
+            ("特征编辑 · 树维护", [
+                "sw_feat_edit_feature", "feat_delete", "feat_rename",
+                "feat_suppress", "feat_unsuppress", "sketch_cleanup", "sketch_info",
+            ]),
+            ("修饰特征", [
+                "sw_feat_fillet", "sw_feat_chamfer", "sw_feat_shell",
+                "sw_feat_draft", "sw_feat_dome",
+            ]),
+            ("变形 · 阵列 · 实体操作", [
+                "sw_feat_flex", "sw_feat_move_body", "sw_feat_mirror", "sw_feat_pattern",
+            ]),
+            ("孔 · 螺纹", [
+                "sw_feat_hole_std", "sw_feat_hole_wizard", "sw_feat_hole_toolbox",
+                "sw_feat_hole_table", "sw_feat_hole_toolbox_table",
+                "sw_feat_thread", "sw_feat_thread_table", "sw_feat_cosmetic_thread",
+            ]),
+            ("曲线 · 扫掠", [
+                "sw_feat_helix", "sw_feat_project_curve", "sw_feat_split_line",
+                "sw_feat_sweep_cut",
+            ]),
+            ("辅助选择", ["sw_feat_pick"]),
+        ],
+    },
+    {
+        "key": "surface", "title": "surface · sw-forge-surface", "label": "surface", "badge": "曲面包",
+        "desc": "旋转、扫掠、放样、补面、缝合与加厚",
+        "color": "#06B6D4",
+        "branches": [
+            ("曲面生成", ["sw_surf_revolve", "sw_surf_sweep", "sw_surf_loft", "sw_surf_fill"]),
+            ("曲面处理", ["sw_surf_knit", "sw_surf_thicken"]),
+        ],
+    },
+    {
+        "key": "mesh", "title": "mesh · sw-forge-mesh", "label": "mesh", "badge": "网格包",
+        "desc": "STL 导入、三角面信息与包围盒比对",
+        "color": "#8B5CF6",
+        "branches": [
+            ("导入 · 信息", ["sw_mesh_import", "sw_mesh_info"]),
+            ("网格比对", ["sw_mesh_compare"]),
+            ("封存入口", ["mesh_to_surface"]),
+        ],
+    },
+    {
+        "key": "param", "title": "param · sw-forge-param", "label": "param", "badge": "参数包",
+        "desc": "尺寸读写、配置切换与方程式",
+        "color": "#10B981",
+        "branches": [
+            ("尺寸读写", ["sw_param_list", "sw_param_check", "sw_param_set"]),
+            ("配置 · 方程式", ["sw_param_config", "sw_param_equation"]),
+        ],
+    },
+    {
+        "key": "drawing", "title": "drawing · sw-forge-drawing", "label": "drawing", "badge": "工程图包",
+        "desc": "视图、标题栏、标注、明细表、国标查表与 DXF/DWG 导出",
+        "color": "#EC4899",
+        "branches": [
+            ("图纸 · 视图", [
+                "sw_dwg_view", "sw_dwg_sheet", "sw_dwg_section", "sw_dwg_detail_view",
+            ]),
+            ("标题 · 标注", [
+                "sw_dwg_title", "sw_dwg_pick", "sw_dwg_dimension",
+                "sw_dwg_dimensions", "sw_dwg_annotate",
+            ]),
+            ("明细表 · BOM", ["sw_dwg_bom", "sw_dwg_read_bom"]),
+            ("标准 · 审核", ["sw_gb_lookup", "sw_dwg_check", "sw_dwg_review"]),
+            ("导出", ["sw_dwg_export"]),
+        ],
+    },
+    {
+        "key": "sheetmetal", "title": "sheetmetal · sw-forge-sheetmetal", "label": "sheetmetal", "badge": "钣金包",
+        "desc": "基体法兰、褶边、展平与折回",
+        "color": "#84CC16",
+        "branches": [
+            ("钣金特征", ["sw_forge_sheet_metal"]),
+        ],
+    },
+    {
+        "key": "analysis", "title": "analysis · sw-forge-analysis", "label": "analysis", "badge": "分析包",
+        "desc": "DFM 工艺自检与内置工艺档位",
+        "color": "#EF4444",
+        "branches": [
+            ("DFM 工艺自检", ["sw_forge_dfm_profiles", "sw_forge_dfm_review"]),
+        ],
+    },
+]
+
+LEAF_STYLES = {
+    "stable": {"bg": "#0F261F", "border": "#245340", "text": "#B7ECD2", "dot": "#42D392"},
+    "beta": {"bg": "#2A1D10", "border": "#7A4B1E", "text": "#FFD2A6", "dot": "#FF9E3D"},
+    "op": {"bg": "#10213A", "border": "#264B7D", "text": "#B8D4FF", "dot": "#5AA7FF"},
+    "opbeta": {"bg": "#2A1D10", "border": "#A96624", "text": "#FFD2A6", "dot": "#FF9E3D", "dash": True},
+    "exp": {"bg": "#161D29", "border": "#46566D", "text": "#A8B6CA", "dot": "#8EA3C2", "dash": True},
+}
+
+
+def _status(registered: bool, level: str) -> str:
+    if registered:
+        return "beta" if level == "beta" else "stable"
+    if level == "experimental":
+        return "exp"
+    if level == "beta":
+        return "opbeta"
+    return "op"
+
+
+def _tag(registered: bool, level: str) -> str:
+    if registered:
+        return "beta" if level != "stable" else ""
+    if level == "experimental":
+        return "封存"
+    if level == "beta":
+        return "op-only·beta"
+    return "op-only"
+
+
+def _resolve_leaf(key: str, tools: dict, ops: dict, op_only: set) -> dict | None:
+    if key in tools:
+        tool = tools[key]
+        op_names = tool.get("ops") or []
+        op = op_names[0] if op_names else ""
+        level = str((tool.get("support") or {}).get("level") or "stable")
+        return {
+            "name": key,
+            "op": op,
+            "registered": True,
+            "level": level,
+            "status": _status(True, level),
+            "tag": _tag(True, level),
+            "package": tool.get("package") or "",
+            "doc": str((ops.get(op) or {}).get("doc") or ""),
+        }
+    if key in op_only:
+        op = ops.get(key) or {}
+        level = str((op.get("support") or {}).get("level") or "stable")
+        return {
+            "name": key,
+            "op": key,
+            "registered": False,
+            "level": level,
+            "status": _status(False, level),
+            "tag": _tag(False, level),
+            "package": op.get("package") or "",
+            "doc": str(op.get("doc") or ""),
+        }
+    return None
+
+
+def build_tree_data(contract: dict, version: str = "unknown", updated: str = "") -> dict:
+    """Build a stable tree model from contract.json.
+
+    Unknown/new contract entries are appended to their package's 未归类 branch.
+    Mapping entries no longer present in contract.json are skipped gracefully.
+    """
+    tools = {t["name"]: t for t in contract.get("tools") or [] if isinstance(t, dict) and t.get("name")}
+    ops = {o["name"]: o for o in contract.get("ops") or [] if isinstance(o, dict) and o.get("name")}
+    op_only = set(contract.get("opOnly") or [])
+    mcp_tools = list(contract.get("mcpTools") or [])
+
+    mapped: dict[str, set] = {}
+    packages_data = []
+    for pkg in PACKAGES:
+        pkey = pkg["key"]
+        used: set[str] = set()
+        branches = []
+        for bname, keys in pkg["branches"]:
+            leaves = []
+            for key in keys:
+                leaf = _resolve_leaf(key, tools, ops, op_only)
+                if leaf is None:
+                    continue
+                if leaf["package"] != pkey:
+                    continue
+                leaf["branch"] = bname
+                leaves.append(leaf)
+                used.add(key)
+            if leaves:
+                branches.append({"name": bname, "leaves": leaves})
+        mapped[pkey] = used
+        packages_data.append({
+            "key": pkey, "title": pkg["title"], "label": pkg["label"],
+            "badge": pkg["badge"], "desc": pkg["desc"], "color": pkg["color"],
+            "branches": branches,
+        })
+
+    # 回填 contract 中新增但人工分支未覆盖的条目（不影响既有映射）。
+    for pkey, pdata in zip(mapped, packages_data):
+        extras = []
+        for key in tools:
+            if tools[key].get("package") == pkey and key not in mapped[pkey]:
+                leaf = _resolve_leaf(key, tools, ops, op_only)
+                if leaf:
+                    leaf["branch"] = "未归类"
+                    extras.append(leaf)
+        for key in sorted(op_only):
+            if key in mapped[pkey]:
+                continue
+            leaf = _resolve_leaf(key, tools, ops, op_only)
+            if leaf and leaf["package"] == pkey:
+                leaf["branch"] = "未归类"
+                extras.append(leaf)
+        if extras:
+            pdata["branches"].append({"name": "未归类", "leaves": extras})
+
+    total_registered = total_op_only = 0
+    total_stable = total_beta = total_exp = 0
+    op_only_stable = op_only_beta = op_only_exp = 0
+    for pdata in packages_data:
+        leaves = [lf for b in pdata["branches"] for lf in b["leaves"]]
+        registered = sum(1 for lf in leaves if lf["registered"])
+        only = len(leaves) - registered
+        stable = sum(1 for lf in leaves if lf["status"] == "stable" or lf["status"] == "op")
+        beta = sum(1 for lf in leaves if lf["status"] in ("beta", "opbeta"))
+        exp = sum(1 for lf in leaves if lf["status"] == "exp")
+        op_only_stable += sum(1 for lf in leaves if lf["status"] == "op")
+        op_only_beta += sum(1 for lf in leaves if lf["status"] == "opbeta")
+        op_only_exp += exp
+        pdata["counts"] = {
+            "total": len(leaves), "registered": registered, "opOnly": only,
+            "stable": stable, "beta": beta, "experimental": exp,
+        }
+        total_registered += registered
+        total_op_only += only
+        total_stable += stable
+        total_beta += beta
+        total_exp += exp
+
+    tool_stable = sum(1 for t in tools.values() if (t.get("support") or {}).get("level", "stable") == "stable")
+    tool_beta = len(tools) - tool_stable
+    op_levels = [(o.get("support") or {}).get("level", "stable") for o in ops.values()]
+    op_stable = sum(1 for x in op_levels if x == "stable")
+    op_beta = sum(1 for x in op_levels if x == "beta")
+    op_exp = sum(1 for x in op_levels if x == "experimental")
+    return {
+        "version": str(version or "unknown"),
+        "updated": updated,
+        "counts": {
+            "packages": len(packages_data),
+            "tools": total_registered,
+            "ops": len(ops),
+            "leaves": total_registered + total_op_only,
+            "opOnly": total_op_only,
+            "toolStable": tool_stable,
+            "toolBeta": tool_beta,
+            "opStable": op_stable,
+            "opBeta": op_beta,
+            "opExp": op_exp,
+            "opOnlyStable": op_only_stable,
+            "opOnlyBeta": op_only_beta,
+            "opOnlyExp": op_only_exp,
+            "mcp": len(mcp_tools),
+            "stable": total_stable,
+            "beta": total_beta,
+            "experimental": total_exp,
+        },
+        "packages": packages_data,
+        "mcpTools": mcp_tools,
+    }
+
+
+def load_tree_data(contract_path: str | Path, package_json_path: str | Path | None = None) -> dict:
+    contract_path = Path(contract_path)
+    with open(contract_path, "r", encoding="utf-8-sig") as fh:
+        contract = json.load(fh)
+    version = "unknown"
+    if package_json_path:
+        try:
+            with open(Path(package_json_path), "r", encoding="utf-8-sig") as fh:
+                version = str(json.load(fh).get("version") or "unknown")
+        except Exception:  # noqa: BLE001
+            pass
+    updated = time.strftime("%Y-%m-%d", time.localtime(contract_path.stat().st_mtime))
+    return build_tree_data(contract, version=version, updated=updated)
+
+
+def _font(px: int, weight=QFont.Normal, mono: bool = False) -> QFont:
+    f = QFont("Cascadia Mono" if mono else "Microsoft YaHei UI")
+    f.setPixelSize(px)
+    f.setWeight(weight)
+    return f
+
+
+class SkillTreeCanvas(QWidget):
+    """Self-painted collapsible skill tree; fits viewport width and scrolls vertically."""
+
+    detailChanged = Signal(object)
+
+    C = theme.COLORS
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMouseTracking(True)
+        self._data: dict | None = None
+        self._query = ""
+        self._only_risk = False
+        self._pkg_filter = "all"
+        self._collapsed: set[str] = set()
+        self._hover_leaf: dict | None = None
+        self._selected_leaf: dict | None = None
+        self._layout: dict = {}
+        self._hits: list[tuple[str, object, QRectF]] = []
+        self._layout_width = -1
+
+        self._f_root_title = _font(17, QFont.Bold)
+        self._f_root_sub = _font(10)
+        self._f_pkg = _font(13, QFont.DemiBold)
+        self._f_badge = _font(9, QFont.DemiBold)
+        self._f_desc = _font(10)
+        self._f_meta = _font(10, QFont.DemiBold)
+        self._f_meta_small = _font(9)
+        self._f_branch = _font(10, QFont.DemiBold)
+        self._f_branch_cnt = _font(9)
+        self._f_leaf = _font(10, QFont.Normal, mono=True)
+        self._f_tag = _font(8, QFont.DemiBold)
+        self._f_mcp = _font(10, QFont.DemiBold, mono=True)
+        self._f_empty = _font(12)
+
+    # ---------------------------------------------------------------- data / filter API
+    def set_data(self, data: dict | None):
+        self._data = data
+        self._hover_leaf = None
+        self._selected_leaf = None
+        self.relayout(force=True)
+
+    def set_query(self, text: str):
+        q = (text or "").strip().lower()
+        if q != self._query:
+            self._query = q
+            if q:
+                self._collapsed.clear()
+            self.relayout(force=True)
+
+    def set_only_risk(self, checked: bool):
+        checked = bool(checked)
+        if checked != self._only_risk:
+            self._only_risk = checked
+            if checked:
+                self._collapsed.clear()
+            self.relayout(force=True)
+
+    def set_package_filter(self, key: str):
+        key = key or "all"
+        if key != self._pkg_filter:
+            self._pkg_filter = key
+            if key != "all":
+                self._collapsed.discard(key)
+            self.relayout(force=True)
+
+    def set_collapsed_all(self, collapsed: bool):
+        if not self._data:
+            return
+        if collapsed:
+            self._collapsed = {p["key"] for p in self._data["packages"]}
+        else:
+            self._collapsed.clear()
+        self.relayout(force=True)
+
+    # ---------------------------------------------------------------- filtering helpers
+    def _leaf_matches(self, leaf: dict, pkg: dict, branch_name: str) -> bool:
+        if self._only_risk and leaf["status"] not in ("beta", "opbeta", "op", "exp"):
+            return False
+        if not self._query:
+            return True
+        hay = " ".join([
+            leaf["name"], leaf["op"], leaf["level"], leaf["status"], leaf["tag"],
+            leaf["doc"], pkg["title"], pkg["badge"], branch_name,
+        ]).lower()
+        return self._query in hay
+
+    def _filtered_packages(self) -> list[dict]:
+        if not self._data:
+            return []
+        out = []
+        for pkg in self._data["packages"]:
+            if self._pkg_filter != "all" and pkg["key"] != self._pkg_filter:
+                continue
+            branches = []
+            matched = 0
+            for br in pkg["branches"]:
+                leaves = [lf for lf in br["leaves"] if self._leaf_matches(lf, pkg, br["name"])]
+                if leaves:
+                    branches.append({"name": br["name"], "leaves": leaves, "total": len(br["leaves"])})
+                    matched += len(leaves)
+            if (self._query or self._only_risk) and matched == 0:
+                continue
+            out.append({"pkg": pkg, "branches": branches, "matched": matched})
+        return out
+
+    # ---------------------------------------------------------------- layout
+    def relayout(self, force: bool = False):
+        width = self.width()
+        if width < 200:
+            return
+        if not force and width == self._layout_width:
+            return
+        self._layout_width = width
+        self._hits = []
+        if not self._data:
+            self._layout = {"height": 200, "empty": "正在读取 contract.json…"}
+            self.setFixedHeight(200)
+            self.update()
+            return
+
+        pad = 20
+        root_w, root_h = 360, 72
+        root = QRectF(pad, pad, root_w, root_h)
+        spine_x = pad + 24
+        card_x = spine_x + 30
+        card_w = max(600, width - card_x - pad)
+        y = root.bottom() + 28
+
+        pkgs_layout = []
+        filtered = self._filtered_packages()
+        for item in filtered:
+            pkg = item["pkg"]
+            branches = item["branches"]
+            collapsed = pkg["key"] in self._collapsed
+            counts = pkg["counts"]
+            header_h = 64
+            body_pad_top = 12
+            body_pad_bottom = 14
+            branch_w = 148
+            leaf_x_off = 24 + branch_w + 16
+            leaf_area_w = max(240, card_w - leaf_x_off - 14)
+            branch_gap = 12
+            chip_h = 24
+            row_gap = 5
+            col_gap = 7
+
+            branch_layouts = []
+            body_h = 0
+            if not collapsed and branches:
+                body_y = y + header_h
+                by = body_y + body_pad_top
+                for br in branches:
+                    # flow leaves into rows
+                    rows: list[list[tuple[dict, float, float]]] = []
+                    row: list[tuple[dict, float, float]] = []
+                    row_w = 0.0
+                    for leaf in br["leaves"]:
+                        lw = self._leaf_width(leaf, leaf_area_w)
+                        if row and row_w + lw > leaf_area_w + 1:
+                            rows.append(row)
+                            row = []
+                            row_w = 0.0
+                        row.append((leaf, lw, 0.0))
+                        row_w += lw + col_gap
+                    if row:
+                        rows.append(row)
+                    # assign x positions
+                    row_items = []
+                    for ri, r in enumerate(rows):
+                        x = card_x + leaf_x_off
+                        ry = by + ri * (chip_h + row_gap)
+                        for leaf, lw, _ in r:
+                            row_items.append((leaf, QRectF(x, ry, lw, chip_h)))
+                            x += lw + col_gap
+                    leaf_rows_h = len(rows) * chip_h + max(0, len(rows) - 1) * row_gap
+                    branch_h = max(40, leaf_rows_h)
+                    chip_rect = QRectF(card_x + 24, by, branch_w, 40)
+                    branch_layouts.append({
+                        "branch": br["name"], "total": br["total"], "visible": len(br["leaves"]),
+                        "chip": chip_rect, "leaves": row_items, "height": branch_h,
+                    })
+                    by += branch_h + branch_gap
+                if branch_layouts:
+                    body_h = (by - branch_gap) - body_y + body_pad_bottom
+            card_h = header_h + body_h
+            card_rect = QRectF(card_x, y, card_w, card_h)
+            header_rect = QRectF(card_x, y, card_w, header_h)
+            pkgs_layout.append({
+                "pkg": pkg, "rect": card_rect, "header": header_rect,
+                "collapsed": collapsed, "branches": branch_layouts,
+                "matched": item["matched"], "visible_total": sum(b["visible"] for b in branch_layouts),
+            })
+            self._hits.append(("pkg", pkg["key"], header_rect))
+            for bl in branch_layouts:
+                for leaf, lrect in bl["leaves"]:
+                    self._hits.append(("leaf", leaf, lrect))
+            y = card_rect.bottom() + 14
+
+        # MCP box at the bottom (not counted as leaves)
+        mcp_tools = self._data.get("mcpTools") or []
+        mcp_h = 50 if mcp_tools else 0
+        mcp_rect = QRectF(card_x, y, card_w, mcp_h) if mcp_tools else QRectF()
+        if mcp_tools:
+            y += mcp_h + 14
+
+        empty_text = ""
+        if not pkgs_layout:
+            empty_text = "没有匹配的技能，换个关键词或筛选条件试试。"
+            y += 60
+
+        total_h = max(200, int(y - 14 + pad))
+        self._layout = {
+            "height": total_h,
+            "root": root,
+            "spine_x": spine_x,
+            "packages": pkgs_layout,
+            "mcp": mcp_rect,
+            "mcp_tools": mcp_tools,
+            "empty": empty_text,
+            "root_center": QPointF(spine_x, root.bottom()),
+            "last_spine_y": (mcp_rect.center().y() if mcp_tools else
+                             (pkgs_layout[-1]["header"].center().y() if pkgs_layout else root.bottom())),
+        }
+        self.setFixedHeight(total_h)
+        self.update()
+
+    def _leaf_width(self, leaf: dict, max_w: float) -> float:
+        fm = QFontMetrics(self._f_leaf)
+        tw = fm.horizontalAdvance(leaf["name"])
+        tag_w = 0.0
+        if leaf["tag"]:
+            tag_w = QFontMetrics(self._f_tag).horizontalAdvance(leaf["tag"]) + 6
+        return float(min(max_w, 22 + tw + tag_w + 9))
+
+    # ---------------------------------------------------------------- paint helpers
+    def _rounded(self, p: QPainter, rect: QRectF, radius: float, bg: str | QColor | None,
+                 border: str | QColor | None = None, width: float = 1.0, dash: bool = False):
+        path = QPainterPath()
+        path.addRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+        if bg is not None:
+            p.fillPath(path, QColor(bg))
+        if border is not None:
+            pen = QPen(QColor(border), width)
+            if dash:
+                pen.setStyle(Qt.DashLine)
+                pen.setDashPattern([4, 3])
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+
+    def _text(self, p: QPainter, rect: QRectF, text: str, font: QFont, color: str,
+              align=Qt.AlignVCenter | Qt.AlignLeft):
+        p.setFont(font)
+        p.setPen(QColor(color))
+        p.drawText(rect, align, text)
+
+    def _elide(self, text: str, font: QFont, width: float) -> str:
+        return QFontMetrics(font).elidedText(text, Qt.ElideRight, max(10, int(width)))
+
+    def paintEvent(self, event):  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        p.fillRect(self.rect(), QColor("#0B1220"))
+        L = self._layout
+        if not L:
+            p.end()
+            return
+        if not self._data:
+            self._text(p, QRectF(0, 60, self.width(), 40), L.get("empty", ""),
+                       self._f_empty, self.C["muted"], Qt.AlignHCenter | Qt.AlignVCenter)
+            p.end()
+            return
+
+        root = L["root"]
+        spine_x = L["spine_x"]
+        # Root card
+        grad = QLinearGradient(root.topLeft(), root.bottomRight())
+        grad.setColorAt(0.0, QColor("#1A3158"))
+        grad.setColorAt(0.55, QColor("#13233F"))
+        grad.setColorAt(1.0, QColor("#0F1A2F"))
+        rpath = QPainterPath()
+        rpath.addRoundedRect(root.adjusted(0.5, 0.5, -0.5, -0.5), 15, 15)
+        p.fillPath(rpath, grad)
+        p.setPen(QPen(QColor("#31507C"), 1.2))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(rpath)
+        # Root accent dot
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(self.C["accent"]))
+        p.drawEllipse(QPointF(root.left() + 20, root.top() + 24), 4.5, 4.5)
+        self._text(p, QRectF(root.left() + 32, root.top() + 12, root.width() - 44, 24),
+                   "SW Forge 技能树", self._f_root_title, "#FFFFFF")
+        c = self._data["counts"]
+        sub = "v%s · %d 能力包 · %d 注册工具 · %d op-only · %d MCP" % (
+            self._data.get("version", "unknown"), c["packages"], c["tools"], c["opOnly"], c["mcp"])
+        self._text(p, QRectF(root.left() + 20, root.top() + 39, root.width() - 34, 20),
+                   sub, self._f_root_sub, "#C5D4EA")
+
+        # Trunk spine
+        if L["packages"] or L["mcp_tools"]:
+            p.setPen(QPen(QColor("#2A3C5A"), 2.0))
+            p.drawLine(QPointF(spine_x, root.bottom()), QPointF(spine_x, L["last_spine_y"]))
+            p.setBrush(QColor("#2A3C5A"))
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(QPointF(spine_x, root.bottom()), 3.0, 3.0)
+
+        # Packages
+        for pl in L["packages"]:
+            pkg = pl["pkg"]
+            card = pl["rect"]
+            header = pl["header"]
+            accent = QColor(pkg["color"])
+            # connector to package
+            mid_y = header.center().y()
+            p.setPen(QPen(QColor("#2A3C5A"), 1.6))
+            p.drawLine(QPointF(spine_x, mid_y), QPointF(card.left(), mid_y))
+            p.setPen(Qt.NoPen)
+            p.setBrush(accent)
+            p.drawEllipse(QPointF(spine_x, mid_y), 3.6, 3.6)
+
+            # card body + border
+            self._rounded(p, card, 13, "#111B2E", "#23324D", 1.0)
+            # accent bar
+            p.setPen(Qt.NoPen)
+            p.setBrush(accent)
+            p.drawRoundedRect(QRectF(card.left() + 12, card.top() + 12, 4, 40), 2, 2)
+
+            # title + badge
+            title_x = card.left() + 26
+            title_rect = QRectF(title_x, header.top() + 8, card.width() - 280, 22)
+            title = self._elide(pkg["title"], self._f_pkg, title_rect.width())
+            self._text(p, title_rect, title, self._f_pkg, "#FFFFFF")
+            tw = QFontMetrics(self._f_pkg).horizontalAdvance(title)
+            badge = pkg.get("badge") or ""
+            if badge:
+                bw = QFontMetrics(self._f_badge).horizontalAdvance(badge) + 14
+                badge_rect = QRectF(title_x + tw + 9, header.top() + 10, bw, 18)
+                self._rounded(p, badge_rect, 9, QColor(accent.red(), accent.green(), accent.blue(), 30),
+                              QColor(accent.red(), accent.green(), accent.blue(), 130), 1.0)
+                self._text(p, badge_rect, badge, self._f_badge, "#DCE7F7", Qt.AlignCenter)
+
+            desc_rect = QRectF(title_x, header.top() + 32, card.width() - 280, 20)
+            self._text(p, desc_rect, self._elide(pkg["desc"], self._f_desc, desc_rect.width()),
+                       self._f_desc, self.C["muted"])
+
+            # right meta
+            counts = pkg["counts"]
+            rm_w = 236
+            meta_rect = QRectF(card.right() - rm_w - 26, header.top() + 10, rm_w, 20)
+            meta = "%d 工具 + %d op-only" % (counts["registered"], counts["opOnly"])
+            self._text(p, meta_rect, meta, self._f_meta, "#D7E3F5", Qt.AlignVCenter | Qt.AlignRight)
+            meta2_rect = QRectF(card.right() - rm_w - 26, header.top() + 32, rm_w, 18)
+            if self._query or self._only_risk:
+                meta2 = "匹配 %d / 总 %d · stable %d" % (pl["visible_total"], counts["total"], counts["stable"])
+            else:
+                parts = ["stable %d" % counts["stable"]]
+                if counts["beta"]:
+                    parts.append("beta %d" % counts["beta"])
+                if counts["experimental"]:
+                    parts.append("exp %d" % counts["experimental"])
+                meta2 = " · ".join(parts)
+            if pl["collapsed"]:
+                meta2 += " · 已折叠"
+            self._text(p, meta2_rect, meta2, self._f_meta_small, self.C["muted"],
+                       Qt.AlignVCenter | Qt.AlignRight)
+            chevron = "▸" if pl["collapsed"] else "▾"
+            self._text(p, QRectF(card.right() - 22, header.top() + 20, 16, 20), chevron,
+                       self._f_meta, self.C["muted"], Qt.AlignCenter)
+
+            if not pl["collapsed"] and pl["branches"]:
+                # separator
+                p.setPen(QPen(QColor("#1D2B45"), 1.0))
+                p.drawLine(QPointF(card.left() + 1, header.bottom()), QPointF(card.right() - 1, header.bottom()))
+                # branch stem
+                stem_x = card.left() + 12
+                first_cy = pl["branches"][0]["chip"].center().y()
+                last_cy = pl["branches"][-1]["chip"].center().y()
+                p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 110), 1.4))
+                p.drawLine(QPointF(stem_x, first_cy), QPointF(stem_x, last_cy))
+                for bl in pl["branches"]:
+                    chip = bl["chip"]
+                    cy = chip.center().y()
+                    p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 110), 1.3))
+                    p.drawLine(QPointF(stem_x, cy), QPointF(chip.left(), cy))
+                    self._rounded(p, chip, 8, "#16243A", "#2A3C5A", 1.0)
+                    title_w = chip.width() - 16
+                    self._text(p, QRectF(chip.left() + 8, chip.top() + 4, title_w, 17),
+                               self._elide(bl["branch"], self._f_branch, title_w),
+                               self._f_branch, "#DDE8F6")
+                    if self._query or self._only_risk:
+                        cnt_text = "匹配 %d / 总 %d" % (bl["visible"], bl["total"])
+                    else:
+                        cnt_text = "%d 个技能" % bl["total"]
+                    self._text(p, QRectF(chip.left() + 8, chip.top() + 20, title_w, 15),
+                               cnt_text, self._f_branch_cnt, self.C["muted"])
+                    for leaf, lrect in bl["leaves"]:
+                        self._paint_leaf(p, leaf, lrect)
+
+        # MCP box
+        mcp = L.get("mcp")
+        if mcp and not mcp.isEmpty():
+            mid_y = mcp.center().y()
+            p.setPen(QPen(QColor("#2A3C5A"), 1.6))
+            p.drawLine(QPointF(spine_x, mid_y), QPointF(mcp.left(), mid_y))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#A78BFA"))
+            p.drawEllipse(QPointF(spine_x, mid_y), 3.6, 3.6)
+            self._rounded(p, mcp, 12, "#17172E", "#6E58B8", 1.2, dash=True)
+            x = mcp.left() + 16
+            self._text(p, QRectF(x, mcp.top() + 15, 150, 20),
+                       "MCP 发现入口 · %d" % len(L["mcp_tools"]), self._f_meta, "#C9B8FF")
+            x += 148
+            p.setFont(self._f_mcp)
+            fm = QFontMetrics(self._f_mcp)
+            for name in L["mcp_tools"]:
+                tw = fm.horizontalAdvance(name) + 18
+                if x + tw > mcp.right() - 12:
+                    break
+                cr = QRectF(x, mcp.center().y() - 11, tw, 22)
+                self._rounded(p, cr, 6, "#241E45", "#7B63CB", 1.0)
+                self._text(p, cr, name, self._f_mcp, "#D9CEFF", Qt.AlignCenter)
+                x += tw + 8
+            hint = "默认 tools/list 暴露，不计入技能叶"
+            self._text(p, QRectF(mcp.right() - 230, mcp.top() + 15, 218, 20), hint,
+                       self._f_meta_small, self.C["muted"], Qt.AlignVCenter | Qt.AlignRight)
+
+        if L.get("empty"):
+            self._text(p, QRectF(0, root.bottom() + 26, self.width(), 36), L["empty"],
+                       self._f_empty, self.C["muted"], Qt.AlignHCenter | Qt.AlignVCenter)
+        p.end()
+
+    def _paint_leaf(self, p: QPainter, leaf: dict, rect: QRectF):
+        st = LEAF_STYLES.get(leaf["status"], LEAF_STYLES["stable"])
+        is_hover = self._hover_leaf is not None and self._hover_leaf["name"] == leaf["name"]
+        is_selected = self._selected_leaf is not None and self._selected_leaf["name"] == leaf["name"]
+        bg = QColor(st["bg"])
+        border = QColor(st["border"])
+        if is_hover or is_selected:
+            bg = bg.lighter(125)
+            border = QColor("#FFFFFF") if is_hover else QColor(self.C["accent"])
+        pen_w = 1.5 if (is_selected or is_hover) else 1.0
+        self._rounded(p, rect, 6, bg, border, pen_w, dash=bool(st.get("dash")))
+        cy = rect.center().y()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(st["dot"]))
+        p.drawEllipse(QPointF(rect.left() + 10, cy), 3.0, 3.0)
+        name_rect = QRectF(rect.left() + 18, rect.top() + 2, rect.width() - 24, rect.height() - 4)
+        tag_w = 0.0
+        if leaf["tag"]:
+            fm_t = QFontMetrics(self._f_tag)
+            tag_w = fm_t.horizontalAdvance(leaf["tag"]) + 6
+            name_rect.setWidth(max(20, name_rect.width() - tag_w))
+            tag_rect = QRectF(rect.right() - 8 - tag_w + 6, rect.top() + 2, tag_w, rect.height() - 4)
+            self._text(p, tag_rect, leaf["tag"], self._f_tag, st["dot"], Qt.AlignVCenter | Qt.AlignRight)
+        name = self._elide(leaf["name"], self._f_leaf, name_rect.width())
+        self._text(p, name_rect, name, self._f_leaf, "#FFFFFF" if is_hover else st["text"])
+
+    # ---------------------------------------------------------------- mouse / tooltip
+    def _hit_at(self, pos: QPointF):
+        for kind, obj, rect in reversed(self._hits):
+            if rect.adjusted(-2, -2, 2, 2).contains(pos):
+                return kind, obj, rect
+        return None
+
+    def mouseMoveEvent(self, event):  # noqa: N802
+        pos = event.position()
+        hit = self._hit_at(pos)
+        leaf = hit[1] if hit and hit[0] == "leaf" else None
+        if hit:
+            self.setCursor(Qt.PointingHandCursor)
+        else:
+            self.setCursor(Qt.ArrowCursor)
+        if leaf is not self._hover_leaf:
+            self._hover_leaf = leaf
+            self.detailChanged.emit(leaf if leaf is not None else self._selected_leaf)
+            self.update()
+        if leaf is not None:
+            tip = "\n".join([
+                leaf["name"],
+                "op: %s" % leaf["op"],
+                "形态: %s" % ("注册工具" if leaf["registered"] else "op-only"),
+                "等级: %s" % leaf["level"],
+                "分支: %s / %s" % (leaf.get("package", ""), leaf.get("branch", "")),
+                ("说明: " + leaf["doc"]) if leaf["doc"] else "说明: —",
+            ])
+            QToolTip.showText(event.globalPosition().toPoint(), tip, self)
+        elif hit and hit[0] == "pkg":
+            pkg_key = hit[1]
+            collapsed = pkg_key in self._collapsed
+            QToolTip.showText(event.globalPosition().toPoint(),
+                              "点击%s能力包" % ("展开" if collapsed else "折叠"), self)
+        else:
+            QToolTip.hideText()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):  # noqa: N802
+        if self._hover_leaf is not None:
+            self._hover_leaf = None
+            self.detailChanged.emit(self._selected_leaf)
+            self.update()
+        QToolTip.hideText()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            hit = self._hit_at(event.position())
+            if hit:
+                kind, obj, _ = hit
+                if kind == "pkg":
+                    if obj in self._collapsed:
+                        self._collapsed.discard(obj)
+                    else:
+                        self._collapsed.add(obj)
+                    self._hover_leaf = None
+                    self.relayout(force=True)
+                    self.detailChanged.emit(self._selected_leaf)
+                    return
+                if kind == "leaf":
+                    self._selected_leaf = obj
+                    self.detailChanged.emit(obj)
+                    self.update()
+                    return
+        super().mousePressEvent(event)
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        if abs(self.width() - self._layout_width) > 2:
+            self.relayout(force=True)

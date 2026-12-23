@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import time
+from html import escape as html_escape
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QThreadPool, QRunnable, QObject, Signal, Slot, QSize
@@ -28,6 +29,7 @@ from PySide6.QtCore import QUrl
 
 import backend
 import monitor as log_monitor
+import skilltree
 import theme
 
 APP_DIR = Path(__file__).resolve().parent
@@ -37,6 +39,7 @@ PAGE_META = [
     ("概览", "桥、SolidWorks、Agent 接入状态与最近状态"),
     ("Bug 上报", "生成脱敏报告包，一键发送到固定收件人"),
     ("日志监控", "实时监控 SW 桥、SolidWorks 与 Agent MCP 日志"),
+    ("开发进度", "SW Forge 技能树：能力包主干 → 功能分叉 → 技能叶"),
     ("设置与关于", "环境路径、Agent 接入、版本与更新"),
 ]
 PRESETS = [
@@ -254,6 +257,7 @@ class ForgeDockWindow(QMainWindow):
         self.stack.addWidget(self._build_overview_page())
         self.stack.addWidget(self._build_bug_page())
         self.stack.addWidget(self._build_logs_page())
+        self.stack.addWidget(self._build_tree_page())
         self.stack.addWidget(self._build_settings_page())
         rv.addWidget(self.stack, 1)
         outer.addWidget(right, 1)
@@ -760,6 +764,188 @@ class ForgeDockWindow(QMainWindow):
         layout.addWidget(detail_card)
         return page
 
+    def _build_tree_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        stats = QHBoxLayout()
+        stats.setSpacing(10)
+        self.tree_cards = {}
+        for key, title, accent in [
+            ("packages", "能力包 · 主干", "accent2"),
+            ("tools", "注册工具 · 叶", "ok"),
+            ("ops", "全部 op", "accent"),
+            ("opOnly", "op-only 入口", "warn"),
+            ("mcp", "MCP 发现入口", "purple"),
+        ]:
+            card = StatCard(title, theme.COLORS[accent])
+            card.sub_label.setStyleSheet("font-size: 11px; color: #8EA3C2;")
+            self.tree_cards[key] = card
+            stats.addWidget(card, 1)
+        layout.addLayout(stats)
+
+        toolbar = QFrame()
+        toolbar.setObjectName("card")
+        tv = QVBoxLayout(toolbar)
+        tv.setContentsMargins(12, 10, 12, 10)
+        tv.setSpacing(8)
+
+        row1 = QHBoxLayout()
+        row1.setSpacing(8)
+        self.tree_search = QLineEdit()
+        self.tree_search.setPlaceholderText("搜索技能名 / op / 说明…")
+        self.tree_search.setFixedWidth(250)
+        row1.addWidget(self.tree_search)
+        self.tree_pkg_combo = QComboBox()
+        self.tree_pkg_combo.setFixedWidth(196)
+        row1.addWidget(self.tree_pkg_combo)
+        self.tree_only_risk = QCheckBox("只看 beta / op-only / 封存")
+        row1.addWidget(self.tree_only_risk)
+        row1.addStretch(1)
+        self.tree_expand_btn = _button("展开全部", ghost=True)
+        self.tree_collapse_btn = _button("折叠全部", ghost=True)
+        self.tree_reload_btn = _button("重新读取", ghost=True)
+        for btn in (self.tree_expand_btn, self.tree_collapse_btn, self.tree_reload_btn):
+            btn.setMinimumHeight(32)
+            row1.addWidget(btn)
+        tv.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.setSpacing(12)
+        legend = QLabel(
+            "<span style='color:#42D392'>●</span> stable　"
+            "<span style='color:#FF9E3D'>●</span> beta　"
+            "<span style='color:#5AA7FF'>●</span> op-only　"
+            "<span style='color:#8EA3C2'>●</span> experimental / 封存　"
+            "<span style='color:#A78BFA'>●</span> MCP"
+        )
+        legend.setStyleSheet("font-size: 11px; color: #B9C8DF;")
+        row2.addWidget(legend)
+        row2.addStretch(1)
+        tv.addLayout(row2)
+        layout.addWidget(toolbar)
+
+        self.tree_scroll = QScrollArea()
+        self.tree_scroll.setWidgetResizable(True)
+        self.tree_scroll.setFrameShape(QFrame.NoFrame)
+        self.tree_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.tree_scroll.setStyleSheet(
+            "QScrollArea { background: #0B1220; border: 1px solid #23324D; border-radius: 12px; }"
+        )
+        self.tree_canvas = skilltree.SkillTreeCanvas()
+        self.tree_scroll.setWidget(self.tree_canvas)
+        layout.addWidget(self.tree_scroll, 1)
+
+        detail_card = QFrame()
+        detail_card.setObjectName("card")
+        detail_card.setMinimumHeight(56)
+        detail_card.setMaximumHeight(64)
+        dv = QVBoxLayout(detail_card)
+        dv.setContentsMargins(14, 8, 14, 8)
+        self.tree_detail = QLabel("")
+        self.tree_detail.setTextFormat(Qt.RichText)
+        self.tree_detail.setWordWrap(True)
+        self.tree_detail.setStyleSheet("font-size: 12px; color: #C9D6E8;")
+        dv.addWidget(self.tree_detail)
+        layout.addWidget(detail_card)
+
+        self.tree_search.textChanged.connect(self._on_tree_search_changed)
+        self.tree_only_risk.toggled.connect(self._on_tree_risk_toggled)
+        self.tree_pkg_combo.currentIndexChanged.connect(self._on_tree_pkg_changed)
+        self.tree_expand_btn.clicked.connect(lambda: self.tree_canvas.set_collapsed_all(False))
+        self.tree_collapse_btn.clicked.connect(lambda: self.tree_canvas.set_collapsed_all(True))
+        self.tree_reload_btn.clicked.connect(self._reload_tree_data)
+        self.tree_canvas.detailChanged.connect(self._on_tree_detail)
+
+        self._tree_data = None
+        self._reload_tree_data()
+        return page
+
+    def _update_tree_stats(self, data: dict):
+        c = data["counts"]
+        self.tree_cards["packages"].set_state(
+            str(c["packages"]), "主干 → 枝干 → 技能叶", "accent2")
+        self.tree_cards["tools"].set_state(
+            str(c["tools"]), "stable %d / beta %d" % (c["toolStable"], c["toolBeta"]), "ok")
+        self.tree_cards["ops"].set_state(
+            str(c["ops"]), "stable %d · 其它 %d" % (
+                c["opStable"], c["opBeta"] + c["opExp"]), "accent")
+        self.tree_cards["opOnly"].set_state(
+            str(c["opOnly"]), "stable %d / beta %d / exp %d" % (
+                c["opOnlyStable"], c["opOnlyBeta"], c["opOnlyExp"]), "warn")
+        self.tree_cards["mcp"].set_state(
+            str(c["mcp"]), "发现入口 · 不计入技能叶", "purple")
+
+    def _reload_tree_data(self):
+        try:
+            data = skilltree.load_tree_data(
+                backend.REPO_ROOT / "contract.json", backend.REPO_ROOT / "package.json")
+        except Exception as exc:  # noqa: BLE001
+            self._tree_data = None
+            self.tree_canvas.set_data(None)
+            self.tree_detail.setText(
+                "<span style='color:#FF5C6C'>读取 contract.json 失败：%s</span>" % html_escape(str(exc)))
+            return
+        self._tree_data = data
+        self._update_tree_stats(data)
+        combo = self.tree_pkg_combo
+        previous = combo.currentData() or "all"
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("全部能力包 · %d" % data["counts"]["leaves"], "all")
+        for pkg in data["packages"]:
+            combo.addItem("%s · %s (%d)" % (pkg["label"], pkg["badge"], pkg["counts"]["total"]), pkg["key"])
+        idx = combo.findData(previous)
+        combo.setCurrentIndex(idx if idx >= 0 else 0)
+        combo.blockSignals(False)
+        self.tree_canvas.set_query(self.tree_search.text())
+        self.tree_canvas.set_only_risk(self.tree_only_risk.isChecked())
+        self.tree_canvas.set_package_filter(combo.currentData() or "all")
+        self.tree_canvas.set_data(data)
+        self._on_tree_detail(None)
+
+    def _on_tree_search_changed(self, text: str):
+        self.tree_canvas.set_query(text)
+
+    def _on_tree_risk_toggled(self, checked: bool):
+        self.tree_canvas.set_only_risk(checked)
+
+    def _on_tree_pkg_changed(self, _index: int):
+        self.tree_canvas.set_package_filter(self.tree_pkg_combo.currentData() or "all")
+
+    def _on_tree_detail(self, leaf):
+        if not leaf:
+            mcp = " / ".join((self._tree_data or {}).get("mcpTools") or [])
+            suffix = ("　MCP 发现入口：" + html_escape(mcp) + "（不计入技能叶）") if mcp else ""
+            self.tree_detail.setText(
+                "悬停或点击技能叶查看 op、形态、等级与说明；点击能力包标题可折叠。" + suffix)
+            return
+        badge = leaf.get("package", "")
+        if self._tree_data:
+            for pkg in self._tree_data["packages"]:
+                if pkg["key"] == leaf.get("package"):
+                    badge = pkg["badge"]
+                    break
+        doc = " ".join((leaf.get("doc") or "").split())
+        if len(doc) > 130:
+            doc = doc[:129] + "…"
+        form = "注册工具" if leaf.get("registered") else "op-only"
+        st = skilltree.LEAF_STYLES.get(leaf.get("status"), skilltree.LEAF_STYLES["stable"])
+        self.tree_detail.setText(
+            "<b style='color:#FFFFFF;font-size:13px'>%s</b>"
+            "　<span style='color:#8EA3C2'>op</span> <span style='font-family:Consolas'>%s</span>"
+            "　<span style='color:#8EA3C2'>形态</span> %s"
+            "　<span style='color:#8EA3C2'>等级</span> <span style='color:%s'>%s</span>"
+            "　<span style='color:#8EA3C2'>%s / %s</span><br>"
+            "<span style='color:#B9C8DF'>%s</span>" % (
+                html_escape(leaf.get("name", "")), html_escape(leaf.get("op", "")),
+                html_escape(form), st["dot"], html_escape(leaf.get("level", "")),
+                html_escape(badge), html_escape(leaf.get("branch", "")),
+                html_escape(doc or "—"),
+            ))
+
     def _build_settings_page(self) -> QWidget:
         page = QWidget()
         outer = QVBoxLayout(page)
@@ -941,11 +1127,13 @@ class ForgeDockWindow(QMainWindow):
         self.nav_buttons[index].setChecked(True)
         self.page_title.setText(PAGE_META[index][0])
         self.page_sub.setText(PAGE_META[index][1])
-        if index == 2:
+        if index == 1:
             self.refresh_bug_history()
-        elif index == 3:
+        elif index == 2:
             self._mark_alerts_read()
             self._render_log_table()
+        elif index == 3:
+            self._reload_tree_data()
         elif index == 4:
             self._refresh_settings_view(backend.settings())
 
@@ -2025,6 +2213,20 @@ def run_selftest_cli() -> int:
         }
     except Exception as exc:  # noqa: BLE001
         monitor_info = {"error": "%s: %s" % (type(exc).__name__, exc)}
+    try:
+        tree = skilltree.load_tree_data(
+            backend.REPO_ROOT / "contract.json", backend.REPO_ROOT / "package.json")
+        tree_info = {
+            "version": tree["version"],
+            "updated": tree["updated"],
+            "packages": tree["counts"]["packages"],
+            "tools": tree["counts"]["tools"],
+            "ops": tree["counts"]["ops"],
+            "opOnly": tree["counts"]["opOnly"],
+            "mcp": tree["counts"]["mcp"],
+        }
+    except Exception as exc:  # noqa: BLE001
+        tree_info = {"error": "%s: %s" % (type(exc).__name__, exc)}
     out = {
         "launcherVersion": backend.LAUNCHER_VERSION,
         "repoRoot": str(backend.REPO_ROOT),
@@ -2039,6 +2241,7 @@ def run_selftest_cli() -> int:
         "recentFailures": len(backend.recent_failures(5)),
         "bugs": len(backend.list_bugs()),
         "logMonitor": monitor_info,
+        "skillTree": tree_info,
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
@@ -2050,7 +2253,8 @@ def main():
     page = 0
     for i, arg in enumerate(sys.argv):
         if arg == "--page" and i + 1 < len(sys.argv):
-            mapping = {"overview": 0, "bug": 1, "logs": 2, "settings": 3}
+            mapping = {"overview": 0, "bug": 1, "logs": 2, "tree": 3, "progress": 3,
+                       "skilltree": 3, "settings": 4}
             page = mapping.get(sys.argv[i + 1].lower(), 0)
     app = QApplication(sys.argv)
     app.setApplicationName("ForgeDock")

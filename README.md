@@ -2,7 +2,7 @@
 
 ![version](https://img.shields.io/badge/version-0.2.3-blue) ![platform](https://img.shields.io/badge/SolidWorks-2024-orange) ![python](https://img.shields.io/badge/Python-3.9%2B-green) ![license](https://img.shields.io/badge/license-MIT-green)
 
-**面向 SolidWorks 2024 的自动化技能套件**：仓库分为两部分——**完整的 SW Forge 工具包**（主产品，负责建模、编辑、装配、出图与校验）和**可选的 ForgeDock 辅助 Dock**（旁路辅助，只负责更新检查、接入检查、日志监控与 Bug 上报）。
+**面向 SolidWorks 2024 的自动化技能套件**：仓库分为两部分——**完整的 SW Forge 工具包**（主产品，负责建模、编辑、装配、出图与校验）和**可选的 ForgeDock 辅助 Dock**（旁路辅助，只负责更新检查、接入检查、日志监控、开发进度展示与 Bug 上报）。
 
 SW Forge 通过一条本地 Python COM 桥驱动 SolidWorks 2024 实例。给 AI 助手接上它，就能用一句话完成建模、改特征、调参数、装配检查、出工程图和导出图纸；也可以直接当命令行 / HTTP / MCP 接口用脚本调。
 
@@ -13,7 +13,7 @@ SW Forge 通过一条本地 Python COM 桥驱动 SolidWorks 2024 实例。给 AI
 | 部分 | 定位 | 负责什么 | 是否必需 |
 | --- | --- | --- | --- |
 | **SW Forge 完整工具包** | 主产品 / 建模核心 | 本地桥、MCP / HTTP / CLI、八个能力包、Agent 技能与安装脚本；完成建模、编辑、装配、出图、校验与导出 | **必需**（建模能力都在这里） |
-| **ForgeDock · 锻坞** | 可选旁路辅助 Dock | GitHub Release 更新检查与下载入口、Agent 接入状态检查、只读实时日志监控与告警、Bug 上报 | **可选**（不安装、不启动都不影响建模） |
+| **ForgeDock · 锻坞** | 可选旁路辅助 Dock | GitHub Release 更新检查与下载入口、Agent 接入状态检查、只读实时日志监控与告警、开发进度技能树可视化、Bug 上报 | **可选**（不安装、不启动都不影响建模） |
 
 ForgeDock 不是建模控制台，不负责执行建模 op、启停或重载桥，也不管理 SolidWorks。它只是工具包旁边的监听、更新与上报助手；只使用 SW Forge 完整工具包即可完成全部建模工作。
 
@@ -194,7 +194,7 @@ sw-forge/                    工具包根
 ├─ docs/                      SW2024 API 地基（api-index.json / SW2024-API-MAP.md）、CONVENTIONS.md、skills/sw-forge/SKILL.md
 ├─ scripts/                   count-tools / diff-installed / check-syntax / install-skill / install / dump-sw-api
 ├─ tools/sw-forge-bridge/     Python 桥与启停脚本（swd.py / sw.ps1）；路径解析在 packages/core/py/paths.py
-├─ apps/forge-dock/           ForgeDock 锻坞（可选旁路辅助：更新检查、接入检查、日志监控、Bug 上报）
+├─ apps/forge-dock/           ForgeDock 锻坞（可选旁路辅助：更新检查、接入检查、日志监控、开发进度、Bug 上报）
 ├─ packages/
 │  ├─ core/                   sw-forge           核心：文档、建模、装配、检查与通道
 │  ├─ feature/                sw-forge-feature   特征与特征编辑
