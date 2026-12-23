@@ -2,7 +2,7 @@
 """ForgeDock · 锻坞 —— SW Forge 桌面控制台（MVP）。
 
 启动：pythonw.exe main.py
-功能：概览状态、桥控制、通用 op 操作台、Bug 上报包、Agent/MCP 接入信息、托盘常驻。
+功能：概览状态、桥控制、通用 op 操作台、实时日志监控、Bug 上报包、Agent/MCP 接入信息、托盘常驻。
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QUrl
 
 import backend
+import monitor as log_monitor
 import theme
 
 APP_DIR = Path(__file__).resolve().parent
@@ -35,6 +36,7 @@ PAGE_META = [
     ("概览", "桥、SolidWorks、Agent 与最近状态"),
     ("操作台", "调用任意 op；写操作仍走桥原有守卫"),
     ("Bug 上报", "生成脱敏报告包与 .eml 草稿，由本机邮件客户端发送"),
+    ("日志监控", "实时监控 SW 桥、SolidWorks 与 Agent MCP 日志"),
     ("设置与关于", "环境路径、Agent 接入与版本信息"),
 ]
 PRESETS = [
@@ -189,6 +191,13 @@ class ForgeDockWindow(QMainWindow):
         self._selected_failure = None
         self._ops_cache = []
         self._settings_cache = backend.settings()
+        self._monitor = log_monitor.LogMonitor(self._settings_cache.get("logs"))
+        self._monitor_ready = False
+        self._monitor_polling = False
+        self._log_events: list[dict] = []
+        self._selected_log_event = None
+        self._unread_alerts = 0
+        self._last_monitor_result = {}
         self._update_status_override = ""
         self._latest_release_url = backend.RELEASES_URL
         self._build_ui()
@@ -197,10 +206,15 @@ class ForgeDockWindow(QMainWindow):
         self._timer.setInterval(5000)
         self._timer.timeout.connect(self.refresh_all)
         self._timer.start()
+        self._monitor_timer = QTimer(self)
+        self._monitor_timer.setInterval(1000)
+        self._monitor_timer.timeout.connect(self.poll_monitor)
+        self._monitor_timer.start()
         self._refresh_settings_view(self._settings_cache)
         self._load_ops_list()
         self.refresh_bug_history()
         QTimer.singleShot(120, self.refresh_all)
+        QTimer.singleShot(80, self.poll_monitor)
         self.statusBar().showMessage("ForgeDock 已启动")
 
     # ---------------------------------------------------------------- UI
@@ -239,6 +253,7 @@ class ForgeDockWindow(QMainWindow):
         self.stack.addWidget(self._build_overview_page())
         self.stack.addWidget(self._build_console_page())
         self.stack.addWidget(self._build_bug_page())
+        self.stack.addWidget(self._build_logs_page())
         self.stack.addWidget(self._build_settings_page())
         rv.addWidget(self.stack, 1)
         outer.addWidget(right, 1)
@@ -290,6 +305,7 @@ class ForgeDockWindow(QMainWindow):
             self.nav_buttons.append(btn)
             layout.addWidget(btn)
         self.nav_buttons[0].setChecked(True)
+        self.log_nav_btn = self.nav_buttons[3]
         layout.addStretch(1)
 
         footer = QFrame()
@@ -424,15 +440,21 @@ class ForgeDockWindow(QMainWindow):
         lv.setContentsMargins(16, 12, 16, 12)
         lv.setSpacing(8)
         lh = QHBoxLayout()
-        lh.addWidget(_section_title("桥日志尾部"))
+        lh.addWidget(_section_title("实时日志（SW + Agent）"))
         lh.addStretch(1)
+        self.overview_log_summary = _muted("等待监控…")
+        lh.addWidget(self.overview_log_summary)
+        log_open_btn = _button("查看日志", ghost=True)
+        log_open_btn.clicked.connect(lambda: self.switch_page(3))
+        lh.addWidget(log_open_btn)
         lv.addLayout(lh)
         self.overview_log = QPlainTextEdit()
         self.overview_log.setObjectName("logView")
         self.overview_log.setReadOnly(True)
         self.overview_log.setLineWrapMode(QPlainTextEdit.WidgetWidth)
-        self.overview_log.setMaximumBlockCount(400)
+        self.overview_log.setMaximumBlockCount(300)
         self.overview_log.setMinimumHeight(220)
+        self.overview_log.setPlainText("等待日志监控…")
         lv.addWidget(self.overview_log, 1)
         lower.addWidget(log_card, 2)
         layout.addLayout(lower, 1)
@@ -653,6 +675,100 @@ class ForgeDockWindow(QMainWindow):
         layout.addLayout(right, 1)
         return page
 
+    def _build_logs_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        head.addWidget(_section_title("实时日志监控"))
+        self.log_summary = _muted("等待监控…")
+        head.addWidget(self.log_summary)
+        head.addStretch(1)
+        self.log_follow = QCheckBox("跟随最新")
+        self.log_follow.setChecked(True)
+        self.log_follow.toggled.connect(lambda checked: self._render_log_table() if checked else None)
+        head.addWidget(self.log_follow)
+        layout.addLayout(head)
+        layout.addWidget(_muted(
+            "只读增量监控：SW 桥事件、op 流水账、SolidWorks stderr、Agent MCP 日志；"
+            "仅新产生的错误/警告触发托盘告警，客户端不会自动重启桥或操作 SW。"))
+
+        controls = QHBoxLayout()
+        controls.setSpacing(8)
+        self.log_source = QComboBox()
+        self.log_source.addItem("全部来源", "all")
+        for key in ("sw_event", "sw_op", "sw_stderr", "agent"):
+            self.log_source.addItem(log_monitor.SOURCE_LABELS[key], key)
+        self.log_source.currentIndexChanged.connect(self._render_log_table)
+        controls.addWidget(self.log_source)
+
+        self.log_level = QComboBox()
+        self.log_level.addItem("全部级别", "all")
+        self.log_level.addItem("错误", "error")
+        self.log_level.addItem("警告", "warn")
+        self.log_level.addItem("信息", "info")
+        self.log_level.currentIndexChanged.connect(self._render_log_table)
+        controls.addWidget(self.log_level)
+
+        self.log_only_abnormal = QCheckBox("只看异常")
+        self.log_only_abnormal.toggled.connect(self._render_log_table)
+        controls.addWidget(self.log_only_abnormal)
+
+        self.log_search = QLineEdit()
+        self.log_search.setPlaceholderText("搜索 op / 错误码 / 内容…")
+        self.log_search.textChanged.connect(self._render_log_table)
+        controls.addWidget(self.log_search, 1)
+
+        clear_btn = _button("清空视图", ghost=True)
+        clear_btn.clicked.connect(self.on_clear_log_view)
+        controls.addWidget(clear_btn)
+        open_dir_btn = _button("打开日志目录", ghost=True)
+        open_dir_btn.clicked.connect(lambda: self._open_path(self._settings_cache.get("logs", "")))
+        controls.addWidget(open_dir_btn)
+        layout.addLayout(controls)
+
+        self.log_table = QTableWidget(0, 4)
+        self.log_table.setHorizontalHeaderLabels(["时间", "级别", "来源", "事件"])
+        self.log_table.verticalHeader().setVisible(False)
+        self.log_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.log_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.log_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.log_table.setAlternatingRowColors(True)
+        self.log_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.log_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.log_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.log_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        self.log_table.itemSelectionChanged.connect(self.on_log_selected)
+        layout.addWidget(self.log_table, 1)
+
+        detail_card = QFrame()
+        detail_card.setObjectName("card")
+        dv = QVBoxLayout(detail_card)
+        dv.setContentsMargins(12, 10, 12, 10)
+        dv.setSpacing(8)
+        self.log_detail = QPlainTextEdit()
+        self.log_detail.setObjectName("consoleOut")
+        self.log_detail.setReadOnly(True)
+        self.log_detail.setPlaceholderText("选中一条日志查看详情")
+        self.log_detail.setFixedHeight(100)
+        dv.addWidget(self.log_detail)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.log_bug_btn = _button("用选中日志生成 Bug 报告", primary=True)
+        self.log_bug_btn.setEnabled(False)
+        self.log_bug_btn.clicked.connect(self.on_log_use_bug)
+        actions.addWidget(self.log_bug_btn)
+        copy_btn = _button("复制当前筛选结果", ghost=True)
+        copy_btn.clicked.connect(self.on_copy_log_filtered)
+        actions.addWidget(copy_btn)
+        actions.addStretch(1)
+        dv.addLayout(actions)
+        layout.addWidget(detail_card)
+        return page
+
     def _build_settings_page(self) -> QWidget:
         page = QWidget()
         outer = QVBoxLayout(page)
@@ -802,10 +918,13 @@ class ForgeDockWindow(QMainWindow):
         reload_action.triggered.connect(self.on_reload_bridge)
         bug_action = QAction("生成 Bug 报告", self)
         bug_action.triggered.connect(self.show_bug_from_tray)
+        log_action = QAction("查看日志与告警", self)
+        log_action.triggered.connect(self.show_logs_from_tray)
         quit_action = QAction("退出", self)
         quit_action.triggered.connect(self.quit_app)
         menu.addAction(show_action)
         menu.addAction(reload_action)
+        menu.addAction(log_action)
         menu.addAction(bug_action)
         menu.addSeparator()
         menu.addAction(quit_action)
@@ -840,6 +959,9 @@ class ForgeDockWindow(QMainWindow):
         if index == 2:
             self.refresh_bug_history()
         elif index == 3:
+            self._mark_alerts_read()
+            self._render_log_table()
+        elif index == 4:
             self._refresh_settings_view(backend.settings())
 
     def show_from_tray(self):
@@ -858,6 +980,10 @@ class ForgeDockWindow(QMainWindow):
     def show_bug_from_tray(self):
         self.show_from_tray()
         self.switch_page(2)
+
+    def show_logs_from_tray(self):
+        self.show_from_tray()
+        self.switch_page(3)
 
     def on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.DoubleClick, QSystemTrayIcon.Trigger):
@@ -886,14 +1012,12 @@ class ForgeDockWindow(QMainWindow):
     def _collect_state(self):
         client = backend.BridgeClient()
         health = client.health(timeout=0.8)
-        logs = client.log_text(60) if health else "（桥未运行）"
         return {
             "health": health,
             "port": client.port,
             "sw": backend.solidworks_running(),
             "bugs": backend.list_bugs(),
             "fails": backend.recent_failures(12),
-            "logs": logs,
             "settings": backend.settings(),
         }
 
@@ -956,12 +1080,272 @@ class ForgeDockWindow(QMainWindow):
             self.card_bug.set_state("0 份", "还没有报告；失败后可一键生成", "muted")
 
         self._fill_failures(state.get("fails") or [])
-        logs = state.get("logs") or ""
-        if logs and logs != self.overview_log.toPlainText():
-            self.overview_log.setPlainText(logs)
-            self.overview_log.verticalScrollBar().setValue(self.overview_log.verticalScrollBar().maximum())
         self._refresh_settings_view(cfg)
         self.poll_label.setText("最近刷新 " + time.strftime("%H:%M:%S"))
+
+    # ---------------------------------------------------------------- log monitor
+    def poll_monitor(self):
+        if self._monitor_polling:
+            return
+        self._monitor_polling = True
+        initial = not self._monitor_ready
+        logs_dir = self._settings_cache.get("logs") or ""
+
+        def work():
+            if logs_dir:
+                self._monitor.set_logs_dir(logs_dir)
+            return self._monitor.poll(initial=initial)
+
+        self.run_async(work, self._on_monitor_result, self._on_monitor_error, self._end_monitor_poll)
+
+    def _end_monitor_poll(self):
+        self._monitor_polling = False
+
+    def _on_monitor_error(self, message: str):
+        self.statusBar().showMessage("日志监控失败：%s" % message[:140])
+
+    def _on_monitor_result(self, result):
+        if not isinstance(result, dict):
+            return
+        self._last_monitor_result = result
+        if result.get("initial") or not self._monitor_ready:
+            self._log_events = list(result.get("initialEvents") or [])
+            self._monitor_ready = True
+            self._render_log_table()
+            self._render_overview_logs()
+            self._update_log_summary(result)
+            return
+        new_events = result.get("newEvents") or []
+        if new_events:
+            self._log_events.extend(new_events)
+            if len(self._log_events) > 1500:
+                self._log_events = self._log_events[-1500:]
+            self._render_log_table()
+            self._render_overview_logs()
+        alerts = result.get("alerts") or []
+        if alerts:
+            self._handle_log_alerts(alerts)
+        self._update_log_summary(result)
+
+    def _update_log_summary(self, result: dict):
+        counts = result.get("counts") or {}
+        err = int(counts.get("error") or 0)
+        warn = int(counts.get("warn") or 0)
+        info = int(counts.get("info") or 0)
+        total = int(counts.get("total") or 0)
+        prefix = "" if result.get("logsDirExists") else "日志目录不存在 · "
+        self.log_summary.setText(prefix + "错误 %d · 警告 %d · 信息 %d · 共 %d 条" % (err, warn, info, total))
+        self.overview_log_summary.setText("错误 %d · 警告 %d · 共 %d 条" % (err, warn, total))
+        tips = ["日志目录：%s" % (result.get("logsDir") or "—")]
+        for key, info_row in (result.get("sources") or {}).items():
+            label = info_row.get("label") or log_monitor.SOURCE_LABELS.get(key, key)
+            row_path = info_row.get("path") or "未发现"
+            line = "%s：%s" % (label, row_path)
+            if not info_row.get("ok"):
+                line += "（%s）" % (info_row.get("error") or "读取失败")
+            tips.append(line)
+        self.log_summary.setToolTip("\n".join(tips))
+
+    def _handle_log_alerts(self, alerts: list[dict]):
+        if not alerts:
+            return
+        if self.stack.currentIndex() != 3:
+            self._unread_alerts += len(alerts)
+            self._update_nav_alert_badge()
+            self._update_tray_tooltip()
+        if not self.tray:
+            return
+        has_err = any(a.get("level") == "error" for a in alerts)
+        if self.isActiveWindow() and not has_err:
+            return
+        first = alerts[0]
+        body = "%s · %s" % (first.get("sourceLabel") or "", first.get("text") or "")
+        if len(alerts) > 1:
+            body += "（另有 %d 条）" % (len(alerts) - 1)
+        self.tray.showMessage(
+            "ForgeDock 日志告警",
+            body[:230],
+            QSystemTrayIcon.Critical if has_err else QSystemTrayIcon.Warning,
+            4500,
+        )
+
+    def _mark_alerts_read(self):
+        if self._unread_alerts:
+            self._unread_alerts = 0
+            self._update_nav_alert_badge()
+            self._update_tray_tooltip()
+
+    def _update_nav_alert_badge(self):
+        if not hasattr(self, "log_nav_btn"):
+            return
+        text = "  " + PAGE_META[3][0]
+        if self._unread_alerts > 0:
+            text += "  ● %d" % min(self._unread_alerts, 99)
+        self.log_nav_btn.setText(text)
+
+    def _update_tray_tooltip(self):
+        if not self.tray:
+            return
+        tip = "ForgeDock · 锻坞"
+        if self._unread_alerts > 0:
+            tip += " · %d 条未读告警" % self._unread_alerts
+        self.tray.setToolTip(tip)
+
+    def _render_overview_logs(self):
+        if not hasattr(self, "overview_log"):
+            return
+        lines = []
+        for ev in self._log_events[-120:]:
+            t = str(ev.get("t") or "")
+            short_t = t[11:19] if len(t) >= 19 else t
+            tag = {"error": "ERR ", "warn": "WARN", "info": "INFO"}.get(ev.get("level"), "INFO")
+            lines.append("%s %s [%s] %s" % (
+                short_t, tag, ev.get("sourceLabel") or ev.get("source") or "?", ev.get("text") or ""))
+        text = "\n".join(lines) or "暂无日志，等待 SW / Agent 活动…"
+        if text != self.overview_log.toPlainText():
+            self.overview_log.setPlainText(text)
+            self.overview_log.verticalScrollBar().setValue(
+                self.overview_log.verticalScrollBar().maximum())
+
+    def _filtered_log_events(self):
+        source = self.log_source.currentData() if hasattr(self, "log_source") else "all"
+        level = self.log_level.currentData() if hasattr(self, "log_level") else "all"
+        only_abnormal = bool(self.log_only_abnormal.isChecked()) if hasattr(self, "log_only_abnormal") else False
+        query = (self.log_search.text().strip().lower() if hasattr(self, "log_search") else "")
+        out = []
+        for ev in self._log_events:
+            if source and source != "all" and ev.get("source") != source:
+                continue
+            if level and level != "all" and ev.get("level") != level:
+                continue
+            if only_abnormal and ev.get("level") not in ("error", "warn"):
+                continue
+            if query:
+                hay = " ".join([
+                    str(ev.get("text") or ""), str(ev.get("op") or ""), str(ev.get("code") or ""),
+                    str(ev.get("sourceLabel") or ""), str(ev.get("kind") or ""), str(ev.get("t") or ""),
+                ]).lower()
+                if query not in hay:
+                    continue
+            out.append(ev)
+        return out
+
+    def _render_log_table(self):
+        if not hasattr(self, "log_table") or not hasattr(self, "log_detail"):
+            return
+        target_seq = self._selected_log_event.get("seq") if self._selected_log_event else None
+        rows = self._filtered_log_events()
+        shown = rows[-600:]
+        self.log_table.setUpdatesEnabled(False)
+        self.log_table.blockSignals(True)
+        self.log_table.clearContents()
+        self.log_table.setRowCount(0)
+        target_row = None
+        for ev in shown:
+            r = self.log_table.rowCount()
+            self.log_table.insertRow(r)
+            t = str(ev.get("t") or "")
+            short_t = t[5:19] if len(t) >= 19 else t
+            lvl = ev.get("level") or "info"
+            lvl_text = log_monitor.LEVEL_LABELS.get(lvl, lvl)
+            vals = [short_t, lvl_text, str(ev.get("sourceLabel") or ev.get("source") or ""),
+                    str(ev.get("text") or "")]
+            color = {"error": theme.COLORS["err"], "warn": theme.COLORS["warn"]}.get(lvl)
+            for c, text in enumerate(vals):
+                item = QTableWidgetItem(text)
+                if c == 0:
+                    item.setData(Qt.UserRole, ev)
+                if color and c in (0, 1):
+                    item.setForeground(QColor(color))
+                item.setToolTip(str(ev.get("raw") or text))
+                self.log_table.setItem(r, c, item)
+            if target_seq is not None and ev.get("seq") == target_seq:
+                target_row = r
+        if target_row is not None:
+            self.log_table.selectRow(target_row)
+        else:
+            self._selected_log_event = None
+            self.log_detail.clear()
+            if hasattr(self, "log_bug_btn"):
+                self.log_bug_btn.setEnabled(False)
+        self.log_table.blockSignals(False)
+        self.log_table.setUpdatesEnabled(True)
+        if target_row is not None:
+            self.log_table.scrollToItem(self.log_table.item(target_row, 0))
+        elif self.log_follow.isChecked() and self.log_table.rowCount():
+            self.log_table.scrollToBottom()
+
+    def on_log_selected(self):
+        rows = self.log_table.selectionModel().selectedRows()
+        if not rows:
+            self._selected_log_event = None
+            self.log_detail.clear()
+            self.log_bug_btn.setEnabled(False)
+            return
+        item = self.log_table.item(rows[0].row(), 0)
+        ev = item.data(Qt.UserRole) if item else None
+        self._selected_log_event = ev if isinstance(ev, dict) else None
+        self.log_bug_btn.setEnabled(self._selected_log_event is not None)
+        if not self._selected_log_event:
+            self.log_detail.clear()
+            return
+        ev = self._selected_log_event
+        lines = [
+            "时间：%s" % (ev.get("t") or ""),
+            "级别：%s" % log_monitor.LEVEL_LABELS.get(ev.get("level"), ev.get("level") or ""),
+            "来源：%s" % (ev.get("sourceLabel") or ev.get("source") or ""),
+        ]
+        if ev.get("op"):
+            lines.append("op：%s" % ev.get("op"))
+        if ev.get("code"):
+            lines.append("错误码：%s" % ev.get("code"))
+        lines.append("内容：%s" % (ev.get("text") or ""))
+        raw = str(ev.get("raw") or "")
+        if raw and raw != str(ev.get("text") or ""):
+            lines.append("原始：%s" % raw[:1400])
+        self.log_detail.setPlainText("\n".join(lines))
+
+    def on_log_use_bug(self):
+        ev = self._selected_log_event
+        if not ev:
+            return
+        self.switch_page(2)
+        src = ev.get("sourceLabel") or ev.get("source") or "日志"
+        op = str(ev.get("op") or "")
+        code = str(ev.get("code") or "")
+        kind = str(ev.get("kind") or "")
+        title_tail = op or code or kind or "日志异常"
+        self.bug_title.setText(("[%s] %s" % (src, title_tail))[:80])
+        self.bug_desc.setPlainText(
+            "来自 ForgeDock 实时日志监控：\n时间：%s\n来源：%s\n内容：%s" % (
+                ev.get("t") or "", src, ev.get("text") or ""))
+        self.bug_severity.setCurrentText("high" if ev.get("level") == "error" else "normal")
+        self.bug_op.setText(op)
+        self.bug_code.setText(code)
+        self.bug_msg.setText(str(ev.get("text") or "")[:300])
+        self.bug_steps.setPlainText("1. 复现对应操作\n2. 在 ForgeDock「日志监控」页观察到该条日志")
+        self.bug_actual.setText(str(ev.get("text") or "")[:300])
+        self.statusBar().showMessage("已用选中的日志预填 Bug 表单")
+
+    def on_copy_log_filtered(self):
+        lines = []
+        for r in range(self.log_table.rowCount()):
+            vals = []
+            for c in range(self.log_table.columnCount()):
+                item = self.log_table.item(r, c)
+                vals.append(item.text() if item else "")
+            lines.append(" | ".join(vals))
+        QApplication.clipboard().setText("\n".join(lines))
+        self.statusBar().showMessage("已复制 %d 条筛选结果" % len(lines))
+
+    def on_clear_log_view(self):
+        self._log_events.clear()
+        self._selected_log_event = None
+        self.log_detail.clear()
+        self.log_bug_btn.setEnabled(False)
+        self.log_table.setRowCount(0)
+        self.log_summary.setText("视图已清空，等待新日志…")
+        self.overview_log.clear()
 
     def _fill_failures(self, rows: list[dict]):
         self.fail_table.setRowCount(0)
@@ -1430,6 +1814,19 @@ def run_selftest_cli() -> int:
     cfg = backend.settings()
     client = backend.BridgeClient()
     h = client.health(timeout=1.0)
+    try:
+        mon = log_monitor.LogMonitor(cfg.get("logs"))
+        mon_result = mon.poll(initial=True)
+        monitor_info = {
+            "logsDir": mon_result.get("logsDir"),
+            "events": len(mon_result.get("initialEvents") or []),
+            "counts": mon_result.get("counts"),
+            "sources": {
+                k: bool(v.get("exists")) for k, v in (mon_result.get("sources") or {}).items()
+            },
+        }
+    except Exception as exc:  # noqa: BLE001
+        monitor_info = {"error": "%s: %s" % (type(exc).__name__, exc)}
     out = {
         "launcherVersion": backend.LAUNCHER_VERSION,
         "repoRoot": str(backend.REPO_ROOT),
@@ -1443,6 +1840,7 @@ def run_selftest_cli() -> int:
         "contractOps": len(backend.contract_ops()),
         "recentFailures": len(backend.recent_failures(5)),
         "bugs": len(backend.list_bugs()),
+        "logMonitor": monitor_info,
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
@@ -1454,7 +1852,7 @@ def main():
     page = 0
     for i, arg in enumerate(sys.argv):
         if arg == "--page" and i + 1 < len(sys.argv):
-            mapping = {"overview": 0, "console": 1, "bug": 2, "settings": 3}
+            mapping = {"overview": 0, "console": 1, "bug": 2, "logs": 3, "settings": 4}
             page = mapping.get(sys.argv[i + 1].lower(), 0)
     app = QApplication(sys.argv)
     app.setApplicationName("ForgeDock")
