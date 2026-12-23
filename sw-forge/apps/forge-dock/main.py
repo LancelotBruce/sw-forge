@@ -770,22 +770,6 @@ class ForgeDockWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
 
-        stats = QHBoxLayout()
-        stats.setSpacing(10)
-        self.tree_cards = {}
-        for key, title, accent in [
-            ("packages", "能力包 · 主干", "accent2"),
-            ("tools", "注册工具 · 叶", "ok"),
-            ("ops", "全部 op", "accent"),
-            ("opOnly", "op-only 入口", "warn"),
-            ("mcp", "MCP 发现入口", "purple"),
-        ]:
-            card = StatCard(title, theme.COLORS[accent])
-            card.sub_label.setStyleSheet("font-size: 11px; color: #8EA3C2;")
-            self.tree_cards[key] = card
-            stats.addWidget(card, 1)
-        layout.addLayout(stats)
-
         toolbar = QFrame()
         toolbar.setObjectName("card")
         tv = QVBoxLayout(toolbar)
@@ -863,21 +847,6 @@ class ForgeDockWindow(QMainWindow):
         self._reload_tree_data()
         return page
 
-    def _update_tree_stats(self, data: dict):
-        c = data["counts"]
-        self.tree_cards["packages"].set_state(
-            str(c["packages"]), "主干 → 枝干 → 技能叶", "accent2")
-        self.tree_cards["tools"].set_state(
-            str(c["tools"]), "stable %d / beta %d" % (c["toolStable"], c["toolBeta"]), "ok")
-        self.tree_cards["ops"].set_state(
-            str(c["ops"]), "stable %d · 其它 %d" % (
-                c["opStable"], c["opBeta"] + c["opExp"]), "accent")
-        self.tree_cards["opOnly"].set_state(
-            str(c["opOnly"]), "stable %d / beta %d / exp %d" % (
-                c["opOnlyStable"], c["opOnlyBeta"], c["opOnlyExp"]), "warn")
-        self.tree_cards["mcp"].set_state(
-            str(c["mcp"]), "发现入口 · 不计入技能叶", "purple")
-
     def _reload_tree_data(self):
         try:
             data = skilltree.load_tree_data(
@@ -889,7 +858,6 @@ class ForgeDockWindow(QMainWindow):
                 "<span style='color:#FF5C6C'>读取 contract.json 失败：%s</span>" % html_escape(str(exc)))
             return
         self._tree_data = data
-        self._update_tree_stats(data)
         combo = self.tree_pkg_combo
         previous = combo.currentData() or "all"
         combo.blockSignals(True)
