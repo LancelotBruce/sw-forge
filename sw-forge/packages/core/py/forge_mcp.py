@@ -229,6 +229,8 @@ LEGACY_TOOLS = [
                        "抽壳 thickness（mm，也接受 *_mm 别名）、旋转 angle/angle_deg（度，范围 (0,360]）、"
                        "拔模 angle/angle_deg（度，范围 (0,90)，仅改拔模角，方向/中性面需重建）、"
                        "圆顶 height/height_mm（mm，仅改圆顶高度，反向/椭圆/目标面需重建）、"
+                       "钣金基体法兰 SMBaseFlange thickness/thickness_mm（mm，走 IBaseFlangeFeatureData，仅 scope=current）、"
+                       "旋转曲面 RevolvRefSurf angle/angle_deg（度，(0,360]，走 ISurfRevolveFeatureData，仅 scope=current）、"
                        "螺旋线 height/height_mm（mm）、pitch/pitch_mm（mm）、"
                        "revolutions/revolution/rev/turns（圈，>0；涡状线无高度，只改 pitch/revolutions；"
                        "仅 scope=current，单改派生量按规则切换定义方式，走 HelixFeatureData+ModifyDefinition）、"

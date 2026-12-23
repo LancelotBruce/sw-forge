@@ -1591,6 +1591,39 @@ _EDIT_STRATEGIES = (
         ),
     },
     {
+        "key": "base_flange",
+        "label": "钣金基体法兰",
+        # 2026-12-23 P0 实机（SW2024 SP0.1）：本机基体法兰 GetTypeName2=SMBaseFlange，
+        # GetDefinition 返回 IBaseFlangeFeatureData；须改基体法兰特征本身（改外层
+        # SheetMetal 文件夹特征的 Thickness 几何不变）。AccessSelections 后改
+        # Thickness(米) + ModifyDefinition 可真正驱动体积/包围盒。
+        # 仅支持厚度；折弯半径/折弯系数/止裂槽等其它字段本轮不开放。
+        "exact": ("smbaseflange",),
+        "contains": (),
+        "custom": "base_flange_data",
+        "fields": (
+            {"name": "thickness", "aliases": ("thickness", "thickness_mm"),
+             "dim": "BaseFlange.Thickness", "unit": "mm", "positive": True,
+             "label": "钣金基体法兰厚度"},
+        ),
+    },
+    {
+        "key": "surface_revolve",
+        "label": "旋转曲面",
+        # 2026-12-23 P0 实机（SW2024 SP0.1）：本机旋转曲面 GetTypeName2=RevolvRefSurf，
+        # GetDefinition 返回 ISurfRevolveFeatureData；AccessSelections 后
+        # SetRevolutionAngle(True, 弧度) + ModifyDefinition 可真正驱动曲面几何。
+        # 先走 exact 精确匹配，避免被 revolve 策略的 contains=(revolv,) 抢走。
+        "exact": ("revolvrefsurf",),
+        "contains": (),
+        "custom": "surface_revolve_data",
+        "fields": (
+            {"name": "angle", "aliases": ("angle", "angle_deg"),
+             "dim": "SurfaceRevolve.Angle", "unit": "deg", "positive": True,
+             "max": 360.0, "label": "旋转曲面角度"},
+        ),
+    },
+    {
         "key": "revolve",
         "label": "旋转",
         # 本机 GetTypeName2 实测旋转1 为 Revolution；薄壁/切除旋转可能落到 Revolve/RevolveThin。
@@ -1806,11 +1839,11 @@ _EDIT_UNSUPPORTED = (
      "reason": "移动/复制实体为非标量定义特征（实体选择/平移或旋转/旋转中心/复制份数），无独立标量尺寸，"
                "请删除原特征后用 feat_move_body 按新定义重建"},
     {"key": "surface", "label": "曲面特征", "contains": ("surf", "surface"),
-     "reason": "曲面特征编辑策略未接入"},
+     "reason": "仅旋转曲面（RevolvRefSurf）角度已接入；其他曲面特征编辑策略未接入"},
     {"key": "sheet_metal", "label": "钣金特征",
      "contains": ("sheetmetal", "baseflange", "edgeflange", "flatpattern",
                   "miterflange", "hem", "jog", "processbend", "sketchbend"),
-     "reason": "钣金特征编辑策略未接入"},
+     "reason": "仅基体法兰（SMBaseFlange）厚度已接入；其他钣金特征编辑策略未接入"},
 )
 
 
@@ -1828,8 +1861,12 @@ def _edit_match_strategy(kind):
     low = str(kind or "").strip().lower()
     if not low:
         return None
+    # 精确类型名优先，避免例如 RevolvRefSurf 被 revolve 的 contains=("revolv",) 抢走。
     for st in _EDIT_STRATEGIES:
-        if low in st.get("exact", ()) or any(tok in low for tok in st.get("contains", ())):
+        if low in st.get("exact", ()):
+            return st
+    for st in _EDIT_STRATEGIES:
+        if any(tok in low for tok in st.get("contains", ())):
             return st
     return None
 
@@ -2584,6 +2621,426 @@ def _sweep_rollback(feat, doc, state):
     except Exception:  # noqa: BLE001
         ok_all = False
     return ok_all
+
+
+def _edit_def_call(obj, name, *args):
+    try:
+        return sw_com._value(obj, name, *args)
+    except Exception:
+        attr = getattr(obj, name)
+        return attr(*args) if callable(attr) else attr
+
+
+def _edit_signature_changed(a, b, tol=1e-4):
+    """比较曲面体/几何签名（列表/字典/数字递归，数字容差 tol）。"""
+    if isinstance(a, dict) and isinstance(b, dict):
+        if set(a.keys()) != set(b.keys()):
+            return True
+        return any(_edit_signature_changed(a[k], b[k], tol) for k in a)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        if len(a) != len(b):
+            return True
+        return any(_edit_signature_changed(x, y, tol) for x, y in zip(a, b))
+    if (isinstance(a, (int, float)) and isinstance(b, (int, float))
+            and not isinstance(a, bool) and not isinstance(b, bool)):
+        return abs(float(a) - float(b)) > tol
+    return a != b
+
+
+def _base_flange_read_def(feat):
+    """读取 SMBaseFlange 的 IBaseFlangeFeatureData 厚度（返回 mm）。"""
+    try:
+        d = sw_com._value(feat, "GetDefinition")
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：读取基体法兰定义失败（%s）" % exc) from exc
+    if d is None:
+        raise sw_com.SwError("EDIT_FAILED：基体法兰 GetDefinition 返回空")
+    try:
+        thickness_m = float(_edit_def_call(d, "Thickness") or 0.0)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：读基体法兰 Thickness 失败（%s）" % exc) from exc
+    return {"thickness_mm": thickness_m / MM}
+
+
+def _base_flange_apply_def(feat, doc, state):
+    """写 SMBaseFlange.Thickness：AccessSelections → 改值 → ModifyDefinition。"""
+    try:
+        d = sw_com._value(feat, "GetDefinition")
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：写前读取基体法兰定义失败（%s）" % exc) from exc
+    if d is None:
+        raise sw_com.SwError("EDIT_FAILED：写前基体法兰 GetDefinition 返回空")
+    dd = sw_com.empty_dispatch()
+    try:
+        try:
+            d.AccessSelections(doc, feat)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("EDIT_FAILED：基体法兰 AccessSelections 失败（%s）" % exc) from exc
+        try:
+            d.Thickness = float(state["thickness_mm"]) * MM
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("EDIT_FAILED：设置基体法兰 Thickness 失败（%s）" % exc) from exc
+        try:
+            ok = feat.ModifyDefinition(d, doc, dd)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("EDIT_FAILED：基体法兰 ModifyDefinition 抛异常（%s）" % exc) from exc
+        if not ok:
+            raise sw_com.SwError("EDIT_FAILED：基体法兰 ModifyDefinition 返回 False")
+    finally:
+        try:
+            d.ReleaseSelectionAccess()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _base_flange_plan(cur, chosen, name):
+    target = dict(cur)
+    target["thickness_mm"] = float(chosen["thickness"][1])
+    return target
+
+
+def _base_flange_user_value(state, field):
+    return float(state["thickness_mm"])
+
+
+def _base_flange_public(state):
+    return {"thicknessMm": round(float(state.get("thickness_mm") or 0.0), 6)}
+
+
+def _base_flange_summary(state):
+    return "厚度 %g mm" % round(float(state.get("thickness_mm") or 0.0), 4)
+
+
+def _surface_revolve_read_def(feat):
+    """读取 RevolvRefSurf 的 ISurfRevolveFeatureData 角度（度）。"""
+    try:
+        d = sw_com._value(feat, "GetDefinition")
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：读取旋转曲面定义失败（%s）" % exc) from exc
+    if d is None:
+        raise sw_com.SwError("EDIT_FAILED：旋转曲面 GetDefinition 返回空")
+    try:
+        fwd = float(_edit_def_call(d, "GetRevolutionAngle", True) or 0.0)
+        try:
+            rev = float(_edit_def_call(d, "GetRevolutionAngle", False) or 0.0)
+        except Exception:  # noqa: BLE001
+            rev = 0.0
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：读旋转曲面角度失败（%s）" % exc) from exc
+    return {
+        "angle_deg": math.degrees(fwd),
+        "reverse_angle_deg": math.degrees(rev),
+    }
+
+
+def _surface_revolve_apply_def(feat, doc, state):
+    """写 RevolvRefSurf 正向角度：AccessSelections → SetRevolutionAngle → ModifyDefinition。"""
+    try:
+        d = sw_com._value(feat, "GetDefinition")
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EDIT_FAILED：写前读取旋转曲面定义失败（%s）" % exc) from exc
+    if d is None:
+        raise sw_com.SwError("EDIT_FAILED：写前旋转曲面 GetDefinition 返回空")
+    dd = sw_com.empty_dispatch()
+    try:
+        try:
+            d.AccessSelections(doc, feat)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("EDIT_FAILED：旋转曲面 AccessSelections 失败（%s）" % exc) from exc
+        try:
+            _edit_def_call(d, "SetRevolutionAngle", True, math.radians(float(state["angle_deg"])))
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("EDIT_FAILED：设置旋转曲面角度失败（%s）" % exc) from exc
+        try:
+            ok = feat.ModifyDefinition(d, doc, dd)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("EDIT_FAILED：旋转曲面 ModifyDefinition 抛异常（%s）" % exc) from exc
+        if not ok:
+            raise sw_com.SwError("EDIT_FAILED：旋转曲面 ModifyDefinition 返回 False")
+    finally:
+        try:
+            d.ReleaseSelectionAccess()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _surface_revolve_plan(cur, chosen, name):
+    target = dict(cur)
+    target["angle_deg"] = float(chosen["angle"][1])
+    return target
+
+
+def _surface_revolve_user_value(state, field):
+    return float(state["angle_deg"])
+
+
+def _surface_revolve_public(state):
+    return {
+        "angleDeg": round(float(state.get("angle_deg") or 0.0), 4),
+        "reverseAngleDeg": round(float(state.get("reverse_angle_deg") or 0.0), 4),
+    }
+
+
+def _surface_revolve_summary(state):
+    return "角度 %g°" % round(float(state.get("angle_deg") or 0.0), 4)
+
+
+def _edit_surface_signature(doc):
+    """曲面体几何签名：每个曲面体的包围盒 + 面数 + 面积（用于判断曲面角度是否真变）。"""
+    try:
+        bodies = sw_com._value(doc, "GetBodies2", 1, True) or []
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for body in bodies:
+        box = []
+        try:
+            raw = sw_com._value(body, "GetBodyBox") or []
+            box = [round(float(x) / MM, 4) for x in list(raw)[:6]]
+        except Exception:  # noqa: BLE001
+            pass
+        faces = []
+        try:
+            faces = sw_com._value(body, "GetFaces") or []
+        except Exception:  # noqa: BLE001
+            faces = []
+        area = 0.0
+        for face in faces:
+            try:
+                area += float(sw_com._value(face, "GetArea") or 0.0) * 1e6
+            except Exception:  # noqa: BLE001
+                pass
+        out.append({
+            "boxMm": box,
+            "faces": len(faces),
+            "areaMm2": round(area, 4),
+        })
+    return out
+
+
+def _feat_edit_single_def(args, doc, feat, name, kind, strategy, chosen, *,
+                          feature_label, read_state, apply_state, plan_state,
+                          user_value, public_state, summary_state, geometry_fn=None):
+    """单字段定义对象编辑通用链（SMBaseFlange / RevolvRefSurf）。
+
+    只支持 scope=current；写后重建、fresh GetDefinition 回读、whatsWrong/几何对比，
+    失败按原定义回滚并回读确认。geometry_fn 用于曲面体这类体积为 0 的几何对比。
+    """
+    scope_raw = str(args.get("scope") or "current").strip()
+    if scope_raw not in ("", "current"):
+        raise sw_com.SwError(
+            "BAD_REQUEST：%s通过特征定义对象修改，仅支持 scope=current"
+            "（当前配置）；不支持 scope=%s。请先切换到目标配置再编辑"
+            % (feature_label, scope_raw)
+        )
+    dry_run = bool(args.get("dry_run", args.get("dryRun", False)))
+    cur = read_state(feat)
+    target = plan_state(cur, chosen, name)
+
+    plan_items = []
+    for field in chosen.keys():
+        spec, _target_user, source_key = chosen[field]
+        plan_items.append({
+            "field": field,
+            "aliasUsed": source_key,
+            "label": spec["label"],
+            "dimName": spec["dim"],
+            "unit": spec["unit"],
+            "before_user": user_value(cur, field),
+            "target_user": user_value(target, field),
+        })
+
+    if dry_run:
+        results = [{
+            "label": it["field"],
+            "field": it["field"],
+            "dim": it["dimName"],
+            "beforeMm": it["before_user"],
+            "targetMm": it["target_user"],
+            "unit": it["unit"],
+            "ok": True,
+        } for it in plan_items]
+        return {
+            "ok": True,
+            "op": "edit",
+            "dryRun": True,
+            "feature": name,
+            "featureType": kind or strategy["label"],
+            "strategy": strategy["key"],
+            "scope": "current",
+            "configsEdited": [],
+            "changed": [],
+            "results": results,
+            "definitionBefore": public_state(cur),
+            "definitionAfter": public_state(target),
+            "message": "预演：%s 可改 %s（%s，未写入）" % (
+                name,
+                ", ".join("%s: %s" % (
+                    it["field"], _edit_fmt(it["target_user"], it["unit"]))
+                    for it in plan_items),
+                summary_state(target),
+            ),
+        }
+
+    vol_before = _edit_volume(doc)
+    center_before = _edit_center(doc)
+    box_before = _part_box_mm(doc)
+    extra_before = geometry_fn(doc) if geometry_fn else None
+    errs_before = _edit_whats_wrong(doc)
+    feat_err_before = _edit_feature_error(feat)
+
+    write_error = None
+    try:
+        apply_state(feat, doc, target)
+    except Exception as exc:  # noqa: BLE001
+        write_error = exc
+
+    rebuild_error = None
+    rebuild_returned = None
+    if write_error is None:
+        try:
+            rebuild_returned = sw_com._value(doc, "EditRebuild3")
+        except Exception as exc:  # noqa: BLE001
+            rebuild_error = exc
+
+    after = None
+    errs_after = None
+    check_failures = []
+    if write_error is None and rebuild_error is None:
+        try:
+            after = read_state(feat)
+        except Exception as exc:  # noqa: BLE001
+            check_failures.append("读回定义失败（%s）" % exc)
+        if after is not None:
+            for it in plan_items:
+                got = user_value(after, it["field"])
+                tol = max(1e-3, _edit_tol(it["target_user"])) if it["unit"] == "deg" else _edit_tol(it["target_user"])
+                if abs(got - it["target_user"]) > tol:
+                    check_failures.append(
+                        "%s 写入 %s，回读 %s"
+                        % (it["field"], _edit_fmt(it["target_user"], it["unit"]),
+                           _edit_fmt(got, it["unit"]))
+                    )
+        errs_after = _edit_whats_wrong(doc)
+        feat_err_after = _edit_feature_error(feat)
+        if errs_after is not None and errs_before is not None and errs_after > errs_before:
+            check_failures.append("重建报错数增加（%s -> %s）" % (errs_before, errs_after))
+        if (feat_err_before is not None and feat_err_after is not None
+                and feat_err_after != 0 and feat_err_after != feat_err_before):
+            check_failures.append("特征错误码变成 %s" % feat_err_after)
+
+    vol_after = _edit_volume(doc) if write_error is None and rebuild_error is None else None
+    center_after = _edit_center(doc) if write_error is None and rebuild_error is None else None
+    if (vol_before is not None and vol_before > 1e-6
+            and vol_after is not None and vol_after <= 1e-6):
+        check_failures.append("体积掉到 0（%s -> %s）" % (vol_before, vol_after))
+    box_after = _part_box_mm(doc) if write_error is None and rebuild_error is None else None
+    extra_after = geometry_fn(doc) if (geometry_fn and write_error is None and rebuild_error is None) else None
+
+    if write_error is not None or rebuild_error is not None or check_failures:
+        rolled_back = True
+        try:
+            apply_state(feat, doc, cur)
+            sw_com._value(doc, "EditRebuild3")
+            restored = read_state(feat)
+            for it in plan_items:
+                tol = max(1e-3, _edit_tol(user_value(cur, it["field"]))) if it["unit"] == "deg" else _edit_tol(user_value(cur, it["field"]))
+                if abs(user_value(restored, it["field"]) - user_value(cur, it["field"])) > tol:
+                    rolled_back = False
+        except Exception:  # noqa: BLE001
+            rolled_back = False
+        details = []
+        if write_error is not None:
+            details.append("写入异常：%s" % write_error)
+        if rebuild_error is not None:
+            details.append("重建异常：%s" % rebuild_error)
+        details.extend(check_failures)
+        raise sw_com.SwError(
+            "EDIT_FAILED：特征 %s 编辑失败：%s；已恢复旧值=%s"
+            % (name, "；".join(details) or "未知原因", "是" if rolled_back else "否（请检查模型）")
+        )
+
+    results = []
+    changed = []
+    definition_changed = False
+    for it in plan_items:
+        after_val = user_value(after, it["field"])
+        if abs(after_val - it["before_user"]) > _edit_tol(it["before_user"]):
+            definition_changed = True
+        results.append({
+            "label": it["field"],
+            "field": it["field"],
+            "dim": it["dimName"],
+            "beforeMm": it["before_user"],
+            "targetMm": it["target_user"],
+            "afterMm": after_val,
+            "unit": it["unit"],
+            "ok": True,
+        })
+        changed.append("%s=%s" % (it["field"], _edit_fmt(after_val, it["unit"])))
+
+    delta = None
+    volume_changed = None
+    if vol_before is not None and vol_after is not None:
+        delta = round(vol_after - vol_before, 3)
+        volume_changed = abs(vol_after - vol_before) > 1e-6
+    box_changed = None
+    if box_before and box_after:
+        ba, bb = box_before.get("size_mm") or [], box_after.get("size_mm") or []
+        if len(ba) == 3 and len(bb) == 3:
+            box_changed = any(abs(float(ba[i]) - float(bb[i])) > 1e-6 for i in range(3))
+    center_changed = None
+    if center_before and center_after:
+        center_changed = any(
+            abs(center_before[i] - center_after[i]) > 1e-4 for i in range(3))
+    extra_changed = None
+    if geometry_fn and extra_before is not None and extra_after is not None:
+        extra_changed = _edit_signature_changed(extra_before, extra_after)
+    flags = [x for x in (volume_changed, box_changed, center_changed, extra_changed) if x is not None]
+    geometry_changed = any(flags) if flags else None
+
+    warning = None
+    if not definition_changed and not geometry_changed:
+        warning = "目标值与原值相同，定义与几何均未变化"
+    elif definition_changed and not geometry_changed:
+        warning = ("定义已写入并回读一致，但体积、包围盒、质心和曲面几何均未变化；"
+                   "该参数可能未影响当前特征几何")
+    msg = "特征 %s 已改：%s（%s）" % (name, ", ".join(changed), summary_state(after))
+    if warning:
+        msg += "；⚠ " + warning
+
+    out = {
+        "ok": True,
+        "op": "edit",
+        "dryRun": False,
+        "feature": name,
+        "featureType": kind or strategy["label"],
+        "strategy": strategy["key"],
+        "scope": "current",
+        "configsEdited": [],
+        "activeConfig": _edit_active_config(doc) or None,
+        "changed": changed,
+        "results": results,
+        "rebuildErrors": errs_after,
+        "rebuildReturned": rebuild_returned,
+        "volumeBeforeMm3": round(vol_before, 3) if vol_before is not None else None,
+        "volumeAfterMm3": round(vol_after, 3) if vol_after is not None else None,
+        "volumeDeltaMm3": delta,
+        "geometryChanged": geometry_changed,
+        "definitionChanged": definition_changed,
+        "warning": warning,
+        "centerBeforeMm": center_before,
+        "centerAfterMm": center_after,
+        "boxBeforeMm": (box_before or {}).get("size_mm"),
+        "boxAfterMm": (box_after or {}).get("size_mm"),
+        "definitionBefore": public_state(cur),
+        "definitionAfter": public_state(after),
+        "message": msg,
+    }
+    if geometry_fn:
+        out["geometrySignatureBefore"] = extra_before
+        out["geometrySignatureAfter"] = extra_after
+    return out
 
 
 def _feat_edit_sweep(args, doc, feat, name, kind, strategy, chosen):
@@ -3599,7 +4056,11 @@ def feat_edit(args):
         circular_diameter（仅 CircularProfile=True 的圆形轮廓，如 profile_type=circular 的
         扫描切除；草图轮廓不支持）、twist_angle / twist_angle_deg / twist_deg / twist（度，
         走 ISweepFeatureData + ModifyDefinition，仅 scope=current；非 0 自动切
-        ConstantTwistAlongPath(8)，其它方向/引导线/切向/薄壁需重建）
+        ConstantTwistAlongPath(8)，其它方向/引导线/切向/薄壁需重建）、
+        钣金基体法兰 SMBaseFlange thickness / thickness_mm（mm，走 IBaseFlangeFeatureData
+        + ModifyDefinition，仅 scope=current；只支持基体法兰特征，外层 SheetMetal 文件夹
+        特征会拒绝）、旋转曲面 RevolvRefSurf angle / angle_deg（度，范围 (0,360]，走
+        ISurfRevolveFeatureData + ModifyDefinition，仅 scope=current；其他曲面特征拒绝）
       - 放样（本机 GetTypeName2=Blend）、弯曲（本机 GetTypeName2=Bending）等非标量特征
         明确返回 EDIT_NOT_SUPPORTED + “非标量定义特征，请删除原特征后按新定义重建”
         （弯曲无 GetDefinition/专用数据对象，D1/D2 写入不改变几何；重建用 feat_flex）
@@ -3759,6 +4220,30 @@ def feat_edit(args):
         return _feat_edit_helix(args, doc, feat, name, kind, strategy, chosen)
     if strategy.get("custom") == "sweep_data":
         return _feat_edit_sweep(args, doc, feat, name, kind, strategy, chosen)
+    if strategy.get("custom") == "base_flange_data":
+        return _feat_edit_single_def(
+            args, doc, feat, name, kind, strategy, chosen,
+            feature_label="钣金基体法兰",
+            read_state=_base_flange_read_def,
+            apply_state=_base_flange_apply_def,
+            plan_state=_base_flange_plan,
+            user_value=_base_flange_user_value,
+            public_state=_base_flange_public,
+            summary_state=_base_flange_summary,
+            geometry_fn=None,
+        )
+    if strategy.get("custom") == "surface_revolve_data":
+        return _feat_edit_single_def(
+            args, doc, feat, name, kind, strategy, chosen,
+            feature_label="旋转曲面",
+            read_state=_surface_revolve_read_def,
+            apply_state=_surface_revolve_apply_def,
+            plan_state=_surface_revolve_plan,
+            user_value=_surface_revolve_user_value,
+            public_state=_surface_revolve_public,
+            summary_state=_surface_revolve_summary,
+            geometry_fn=_edit_surface_signature,
+        )
     if strategy.get("custom") == "hole_wizard_data":
         return _feat_edit_hole_wizard(args, doc, feat, name, kind, strategy, chosen)
 

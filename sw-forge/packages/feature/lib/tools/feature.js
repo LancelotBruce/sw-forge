@@ -417,6 +417,8 @@ export function makeFeatureTools({ call }) {
       'depth_mm / thickness_mm 别名）、旋转 angle / angle_deg（单位度，范围 (0, 360]）、' +
       '拔模 angle / angle_deg（单位度，范围 (0, 90)，仅改拔模角，方向/中性面需重建）、' +
       '圆顶 height / height_mm（单位 mm，仅改圆顶高度，反向/椭圆/目标面需重建）、' +
+      '钣金基体法兰 SMBaseFlange thickness / thickness_mm（单位 mm，走 IBaseFlangeFeatureData，仅 scope=current）、' +
+      '旋转曲面 RevolvRefSurf angle / angle_deg（单位度，范围 (0, 360]，走 ISurfRevolveFeatureData，仅 scope=current）、' +
       '螺旋线 height / height_mm（高度 mm）、pitch / pitch_mm（螺距 mm）、' +
       'revolutions / revolution / rev（圈数 >0，可小数；涡状线不含高度，仅 pitch/revolutions；' +
       '仅 scope=current，单改派生量会按规则切换定义方式）、' +
@@ -453,11 +455,11 @@ export function makeFeatureTools({ call }) {
         countersink_diameter_mm: { type: 'number', description: 'countersink_diameter 的别名，毫米' },
         countersink_angle: { type: 'number', description: '锥形沉孔总角度，度，(0,180)（仅锥沉孔 HoleWzd）' },
         countersink_angle_deg: { type: 'number', description: 'countersink_angle 的别名，度' },
-        thickness: { type: 'number', description: '抽壳厚度，毫米（抽壳特征）' },
+        thickness: { type: 'number', description: '抽壳厚度 / 钣金基体法兰厚度，毫米（抽壳、基体法兰特征）' },
         thickness_mm: { type: 'number', description: 'thickness 的别名，毫米' },
         angle: {
           type: 'number',
-          description: '旋转/拔模/圆周阵列角度，度（旋转 (0,360]；拔模 (0,90)；圆周阵列 (0,360]）',
+          description: '旋转 / 旋转曲面 / 拔模 / 圆周阵列角度，度（旋转与旋转曲面 (0,360]；拔模 (0,90)；圆周阵列 (0,360]）',
         },
         angle_deg: { type: 'number', description: 'angle 的别名，度' },
         total_angle_deg: { type: 'number', description: '圆周阵列总角度/角度，度，(0,360]' },
@@ -472,7 +474,7 @@ export function makeFeatureTools({ call }) {
         revolutions: { type: 'number', description: '螺旋线/涡状线圈数，>0（可小数）' },
         revolution: { type: 'number', description: 'revolutions 的别名，圈' },
         rev: { type: 'number', description: 'revolutions 的别名，圈' },
-        scope: { type: 'string', description: '写哪个配置：current（默认）/all/配置名；螺旋线与异型孔向导仅支持 current' },
+        scope: { type: 'string', description: '写哪个配置：current（默认）/all/配置名；螺旋线、异型孔向导、钣金基体法兰与旋转曲面仅支持 current' },
         dry_run: { type: 'boolean', description: 'true 只预演目标尺寸，不写入' },
         ...docProp,
       },
