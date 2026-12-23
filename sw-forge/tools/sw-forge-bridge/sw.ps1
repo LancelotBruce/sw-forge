@@ -30,6 +30,7 @@ param(
   [switch]$Events,
   [switch]$NoWait,
   [switch]$Force,
+  [Alias('help','h')][switch]$ShowHelp,
   [int]$Window = 0,
   [int]$JobWait = 0,
   [int]$Port = 47901
@@ -202,7 +203,25 @@ function Show-Json {
   $Obj | ConvertTo-Json -Depth 30
 }
 
+function Show-Usage {
+  Write-Host @'
+sw —— sw_forge 本地桥
+
+  sw health / sw ops / sw up / sw down / sw reload / sw log / sw events
+  sw jobs                     最近 job 列表
+  sw job <jobId> [-JobWait 秒] 查一个 job（-JobWait 20 等它跑完）
+  sw <op> '<args json>'        例: sw census '{}'
+                               例: sw inspect '{"doc":"当前"}'
+  sw <op> '<args>' -NoWait     长任务：窗口到点先拿 jobId，不干等
+  sw <op> '<args>' -Window 60  自定义窗口秒数（0 = 老的全阻塞行为，默认）
+
+端口 47901 起（占用自动后挪，实际端口见 .bridge-port）
+改完 py 代码：sw reload（有 op 在跑会被拒，确实要中断：sw reload -Force）
+'@
+}
+
 try {
+  if ($ShowHelp -or $Op -in @('help', '--help', '-h', '-?')) { Show-Usage; return }
   if ($Down)   { Stop-Bridge; return }
   if ($Up)     { Start-Bridge; return }
   if ($Ops)    { Start-Bridge; Show-Json (Invoke-Bridge GET '/ops'); return }
@@ -236,20 +255,7 @@ try {
   }
 
   if (-not $Op) {
-    Write-Host @'
-sw —— sw_forge 本地桥
-
-  sw health / sw ops / sw up / sw down / sw reload / sw log
-  sw jobs                     最近 job 列表
-  sw job <jobId> [-JobWait 秒] 查一个 job（-JobWait 20 等它跑完）
-  sw <op> '<args json>'        例: sw census '{}'
-                               例: sw inspect '{"doc":"当前"}'
-  sw <op> '<args>' -NoWait     长任务：窗口到点先拿 jobId，不干等
-  sw <op> '<args>' -Window 60  自定义窗口秒数（0 = 老的全阻塞行为，默认）
-
-端口 47901 起（占用自动后挪，实际端口见 .bridge-port）
-改完 py 代码：sw reload（有 op 在跑会被拒，确实要中断：sw reload -Force）
-'@
+    Show-Usage
     return
   }
 

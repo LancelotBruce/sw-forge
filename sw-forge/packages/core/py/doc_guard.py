@@ -48,9 +48,10 @@ _WRITE_EXACT = {
     "sketch_mirror", "dimension", "plane", "axis", "section", "save",
     "material", "set_props", "sheet_metal", "assembly", "motion",
     "combine", "undo", "redo", "param_set", "param_equation", "param_config",
-    "cosmetic_thread", "verify_delivery",
+    "cosmetic_thread", "verify_delivery", "sketch_cleanup",
 }
 _WRITE_PREFIX = ("feat_", "hole_", "thread", "surf_")
+_READ_DISPLAY_OPS = {"capture", "view"}
 
 _IDENTITY_FIELDS = ("processId", "configuration", "updateStamp")
 _BOOL_TRUE = {"1", "true", "yes", "on", "y"}
@@ -78,12 +79,27 @@ def last_identity():
     return dict(ident) if isinstance(ident, dict) else None
 
 
-def is_write(op: str) -> bool:
-    return op in _WRITE_EXACT or op.startswith(_WRITE_PREFIX)
+def is_write(op: str, args=None) -> bool:
+    """是否写 op；带 args 时识别按 action/dry_run 区分只读的混合 op。
+
+    不带 args 时仍按操作名保守判定（给风险展示用，assembly/sketch_cleanup
+    都算写）。run_op 传真实 args，所以：
+      - assembly 的 list/status/gear_check 是只读，不触发文档身份守卫；
+      - sketch_cleanup 只有 dry_run=true 才是只读，默认会删草图，算写。
+    """
+    name = str(op or "")
+    if isinstance(args, dict):
+        if name == "assembly":
+            action = str(args.get("action") or "list").strip().lower()
+            if action in ("list", "status", "gear_check"):
+                return False
+        if name == "sketch_cleanup" and bool(args.get("dry_run", False)):
+            return False
+    return name in _WRITE_EXACT or name.startswith(_WRITE_PREFIX)
 
 
 def needed(op, args) -> bool:
-    return enabled() and is_write(str(op or ""))
+    return enabled() and is_write(str(op or ""), args)
 
 
 def split_args(args):
@@ -197,6 +213,67 @@ def after_op(op, args) -> None:
                     _ack_set(path, _fingerprint(path))
     finally:
         _PENDING.update(path="", doc=None, sw=None, identity=None, title="")
+
+
+def begin_read_display(op, args):
+    """记录只读显示 op（capture/view）前的文档身份。
+
+    SW 的视角/缩放/显示状态变化也会把 IModelDoc2.GetUpdateStamp 加 2，
+    几何却没变。若不记录这段前后变化，截完图后的下一次写操作会被误判成
+    SW_INSTANCE_MISMATCH。只在 op 前身份与已有绑定完全一致时，才在 op 后
+    把 updateStamp 刷成新值；外部改动造成的失配仍然保留。
+    """
+    if not enabled() or str(op) not in _READ_DISPLAY_OPS:
+        return None
+    try:
+        sw = sw_com.connect()
+        raw = str((args or {}).get("doc") or "").strip()
+        doc = sw_com.focus_doc(sw, raw) if raw else sw_com.active_doc_or_none(sw)
+        if doc is None:
+            return None
+        return {
+            "path": sw_com.doc_path(doc) or "",
+            "title": sw_com.doc_title(doc) or "",
+            "stamp": sw_com.doc_update_stamp(doc),
+            "pid": sw_com.sw_process_id(sw),
+            "cfg": sw_com.doc_config(doc),
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def after_read_display(ctx) -> None:
+    if not ctx or not enabled():
+        return
+    try:
+        sw = sw_com.connect()
+        name = ctx.get("path") or ctx.get("title") or ""
+        if not name:
+            return
+        doc = sw_com.focus_doc(sw, name)
+        path = sw_com.doc_path(doc) or ""
+        title = sw_com.doc_title(doc) or ""
+        stamp = sw_com.doc_update_stamp(doc)
+        pid = sw_com.sw_process_id(sw)
+        cfg = sw_com.doc_config(doc)
+        prev = _bind_get(path, title)
+        if not isinstance(prev, dict):
+            return
+        if prev.get("updateStamp") != ctx.get("stamp"):
+            return
+        if prev.get("processId") != ctx.get("pid") or prev.get("processId") != pid:
+            return
+        if prev.get("configuration") != ctx.get("cfg") or prev.get("configuration") != cfg:
+            return
+        if stamp is None or stamp == prev.get("updateStamp"):
+            return
+        _bind_set(path, title, {
+            "processId": int(pid),
+            "configuration": str(cfg),
+            "updateStamp": int(stamp),
+        })
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------------------------------------------------------------- 内部

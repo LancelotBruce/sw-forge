@@ -1458,15 +1458,31 @@ def focus_doc(sw, name: str = ""):
     bare_lowered = bare.lower()
     bare_stem = os.path.splitext(bare)[0].lower()
 
+    def _path_key(value):
+        text = str(value or "").strip().strip('"')
+        if not text:
+            return ""
+        # 多次转义/拼接可能留下重复分隔符（如 out\\文件 或正反斜杠混用），
+        # 归一后再比路径，否则明明开着该文档也会误报 DOC_NOT_OPEN。
+        text = re.sub(r"[\\/]+", lambda _m: os.sep, text)
+        try:
+            text = os.path.normpath(text)
+        except Exception:  # noqa: BLE001
+            pass
+        return text.lower()
+
+    target_key = _path_key(bare)
+
     def _match(doc, allow_bare):
         title = doc_title(doc)
         path = doc_path(doc)
+        path_key = _path_key(path)
         stem = os.path.splitext(os.path.basename(path))[0].lower()
         if (
             lowered in (title.lower(), path.lower())
-            or path.lower().endswith(os.sep + lowered)
-            or os.path.basename(path).lower() == lowered
-            # 允许只给零件名（不带扩展名），如 doc=仪表盒底壳
+            or (target_key and path_key == target_key)
+            or (target_key and path_key.endswith(os.sep + target_key))
+            or os.path.basename(path_key) == os.path.basename(target_key)
             or stem == lowered
         ):
             return True

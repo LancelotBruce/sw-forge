@@ -87,6 +87,7 @@ class LogMonitor:
         self._seq = 0
         self._cursors = {}
         self._alert_seen = {}
+        self._op_error_seen = {}
         self._last_times = {}
         self._initialized = False
         self._last_error = ""
@@ -176,6 +177,7 @@ class LogMonitor:
         self._events.clear()
         self._seq = 0
         self._alert_seen = {}
+        self._op_error_seen = {}
         self._last_times = {}
         self._initialized = False
         self._last_error = ""
@@ -567,6 +569,19 @@ class LogMonitor:
             "raw": _short(raw, 1200),
             "alert": False,
         }
+        if (source in ("sw_event", "sw_op") and ev["level"] == "error"
+                and kind in ("job_end", "op") and op and ev["code"]):
+            # 同一次失败会同时写进 bridge-events(job_end) 和 run-*.jsonl(op)，
+            # 两个来源只显示一条，避免日志面板每次都成对刷红。
+            key = (ev["t"][:19], op, ev["code"])
+            prev = self._op_error_seen.get(key)
+            self._op_error_seen[key] = (source, now)
+            if len(self._op_error_seen) > 800:
+                self._op_error_seen = {
+                    k: v for k, v in self._op_error_seen.items() if now - v[1] <= 15.0
+                }
+            if prev and prev[0] != source and (now - prev[1]) <= 10.0:
+                return None
         if new and alert_candidate and ev["level"] in ("error", "warn"):
             key = alert_key or "%s|%s|%s" % (ev["code"], ev["op"], _short(ev["text"], 80))
             last = self._alert_seen.get(key, 0.0)

@@ -15,6 +15,15 @@
 - `packages/core/lib/tools/assembly.js`、`document.js`：schema 同步 `anchor/clamp/mate/drive_angle` 与 `rebind_doc/own_user_doc/plan/plan_digest/hash` 透传字段。未新增工具/op，计数不变。
 - 验收：`py_compile`/`check-syntax.mjs`；`golden-regression.ps1` PASS。SW2024 实机：临时装配体 `insert anchor=origin` 实测落在请求 `[10,20,30]` mm；同心+右视重合的铰链件 `rotate 30°` 成功且回读 30°，求解器平移重算透明回传；干涉对组件名 `["PhoneStands_M_底座-1","PhoneStands_M_靠背-1"]` 正常；限位 `LimitAngle1` 请求 100°→`clamped` 85°、`clamp:false`→`OUT_OF_RANGE`；`quality:"high"` 出图成功。位姿快照恢复在 PhoneStands 上实测从 45° 漂移恢复到 0° 平铺。交付装配体文件 hash 未改动，临时测试件/开工卡已清理。
 
+## [未发布] 2026-12-23（ForgeDock 日志复盘：帮助入口 / 路径归一 / 显示戳误拦 / 混合 op 守卫）
+
+- `packages/core/py/sw_com.py`：`focus_doc` 路径匹配前归一化目标与已打开文档路径（合并重复分隔符、统一正反斜杠、`normpath`、大小写不敏感），修复 `D:\...\out\\PhoneStands...` 这类重复反斜杠明明文档已打开却报 `DOC_NOT_OPEN`。
+- `packages/core/py/forge_server.py`：`op` 为 `--help` / `-h` / `help` 时返回用法信息，不再记 `UNKNOWN_OP`；`tools/sw-forge-bridge/sw.ps1` 增加 `--help/-h/help` 用法输出。
+- `packages/core/py/doc_guard.py`：`is_write(op,args)` 支持按参数细分：`assembly` 的 `list/status/gear_check` 视为只读；`sketch_cleanup` 纳入写操作（`dry_run:true` 时只读，默认会删草图必须走写守卫）；`sketch_cleanup` 写删不再绕过身份绑定。
+- `packages/core/py/forge_server.py`：非写 op 带 `rebind_doc` 时仅校验布尔格式并剥离（`export` 等只读导出不再报 `BAD_REQUEST`）；`plan/plan_digest` 仍只允许写 op。`doc_guard.begin_read_display/after_read_display` 记录 `capture/view` 前后的 `updateStamp`：若截前绑定仍匹配、只是视角/显示导致 stamp +2，则自动刷新绑定，避免截图后下一次写操作误报 `SW_INSTANCE_MISMATCH`；外部改动仍按原规则拦截。
+- `apps/forge-dock/monitor.py`：同一次失败同时写入桥事件 `job_end` 与 op 流水账时，日志面板按 `(时间秒, op, code)` 只显示一条，不再成对刷红。
+- 验收：`py_compile`、`contract.py --check` OK、`golden-regression.ps1` PASS；实机验证 `--help` 返回 usage、重复分隔符路径 `inspect` 成功、`export + rebind_doc` 成功、`assembly action=status` 只读成功、`sketch_cleanup` 读/写分支均成功、`capture` 后 `update_stamp 200→202` 绑定自动刷新且下一次 `save` 不带 `rebind_doc` 成功；`monitor` 合成双日志去重后仅 1 条。
+
 ## [未发布] 2026-12-23（T2：实体扫描凸台扭转参数 `twist` / `twist_angle_deg`）
 
 - `packages/core/py/sw_com.py`：新增 `_sweep_twist_options(twist, twist_angle_deg)` 统一归一化（`True→8`、`False→0`，非 0 角度自动切 8，负数/非数字/NaN/Inf 报 `BAD_REQUEST`）；`sweep()` 改走 `IFeatureManager.InsertProtrusionSwept4` 20 参重载（`TwistCtrlOption` / `TwistAngle` 弧度），选择槽位先 `(1,4)` 再 `(0,0)`，无扭转时保留旧 11 参回退；创建后回读 `TwistControlType`/`GetTwistAngle`，不符即删新建特征报 `SWEEP_FAILED`；回包新增 `twist`/`twistAngleDeg`/`twistAngleRad`/`twistReadback`/`selectionMarks`。`build` 的 `sweep` 步透传 `twist`/`twist_angle_deg`（兼容 `twist_angle`/`twist_deg` 别名）；`sweep_cut` 同步改用 `_sweep_twist_options`，修复此前 `twist=true` 变成整数 1 的问题。

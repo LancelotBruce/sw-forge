@@ -721,6 +721,15 @@ def run_op(ops, op, args):
     鬼故事就会重演。**任何守卫/记账逻辑只许改在这里。**
     """
     args = args or {}
+    if op in ("--help", "-h", "help"):
+        return {
+            "ok": True,
+            "data": {
+                "usage": "sw <op> '<args json>'；用 sw ops / GET /ops 查看全部 op，"
+                         "或 sw health 查看桥状态。",
+                "hint": "命令行帮助：sw --help；op 名单：sw ops。",
+            },
+        }
     handler = ops.get(op)
 
     if handler is None:
@@ -747,14 +756,20 @@ def run_op(ops, op, args):
         # M2（2026-12-21）：preflight/digest 控制字段只在写 op 上合法；
         # 先拆干净，后续 doc_guard / work_card / handler 都只看业务参数。
         # M3（2026-12-21）：rebind_doc 同样只属于写 op 的控制字段，不进 handler/digest。
-        if doc_guard.is_write(op):
+        is_write_op = doc_guard.is_write(op, args)
+        if is_write_op:
             clean_args, plan_flag, digest_in = plan_gate.split_args(args)
             clean_args, rebind_flag = doc_guard.split_args(clean_args)
             if plan_flag and not str(clean_args.get("doc") or "").strip():
                 raise sw_com.SwError(
                     "BAD_REQUEST：plan 预检要求显式给 doc（写操作必须绑定目标文档）")
-        elif "plan" in args or "plan_digest" in args or "rebind_doc" in args:
-            raise sw_com.SwError("BAD_REQUEST：plan / plan_digest / rebind_doc 只适用于写操作")
+        else:
+            if "plan" in args or "plan_digest" in args:
+                raise sw_com.SwError("BAD_REQUEST：plan / plan_digest 只适用于写操作")
+            if "rebind_doc" in args:
+                # rebind_doc 只是“确认当前目标”的控制位；对只读 op（如 export）
+                # 没有副作用，校验布尔格式后剥离即可，不为难调用方。
+                clean_args, _ = doc_guard.split_args(args)
         if op in ("new", "open", "mesh_import"):
             # 总数硬顶：放在 force 豁免之前，force=true 也不豁免——
             # force 是单次豁免，不是无限配额（失控循环实测：probe 循环
@@ -771,7 +786,7 @@ def run_op(ops, op, args):
                 _guard_new(args)
         # 写操作文档守卫（K1）：没带 doc 不许落活动文档；裸名撞多件不许猜；
         # 数据目录之外的件指纹变了要 own_user_doc 确认。只在写 op 上连 SW。
-        if doc_guard.is_write(op):
+        if is_write_op:
             _conn = _sw(clean_args)
             if doc_guard.needed(op, clean_args):
                 doc_guard.check(_conn, op, clean_args, rebind=rebind_flag)
@@ -802,11 +817,15 @@ def run_op(ops, op, args):
                     sw_com.end_op_batch()
         else:
             # M4：多步 COM 读 op（inspect / census / param_list 等）开批量标志；视口/离线 op 已排除。
+            # capture/view 会改视角/显示态并让 update_stamp +2（几何未变），
+            # 前后记录身份，避免下一次写操作被误判 SW_INSTANCE_MISMATCH。
+            read_display_ctx = doc_guard.begin_read_display(op, clean_args)
             sw_com.begin_op_batch(op, doc=None, pause_graphics=False)
             try:
                 reply = {"ok": True, "data": handler(clean_args)}
             finally:
                 sw_com.end_op_batch()
+                doc_guard.after_read_display(read_display_ctx)
     except sw_com.SwError as exc:
         # SwError 的消息自带 "CODE：说明" 前缀，拆开透传
         text = str(exc)
