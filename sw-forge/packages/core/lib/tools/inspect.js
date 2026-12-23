@@ -111,6 +111,13 @@ export function makeDeliverTools({ call, ctx, getAttachments }) {
           width: { type: 'number', description: '整张看板的像素宽，默认 1400。' },
           cols: { type: 'number', description: '每行几格，默认 2。' },
           annotate: { type: 'boolean', description: '是否把体积/包围盒写在图下方，默认 true。' },
+          quality: {
+            anyOf: [
+              { type: 'integer', minimum: 60, maximum: 95 },
+              { type: 'string', enum: ['low', 'medium', 'high'] },
+            ],
+            description: 'JPEG 质量：60~95 的整数或 low/medium/high 预设，默认 88（PNG 忽略）。',
+          },
           doc: { type: 'string', description: '目标文档。省略时用当前活动文档。' },
         },
         additionalProperties: false,

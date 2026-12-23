@@ -192,6 +192,26 @@ export function makeDocumentTools({ call }) {
             type: 'boolean',
             description: '另存目标已存在时是否覆盖，默认 false（拒绝覆盖，保护原文件）。',
           },
+          hash: {
+            type: 'boolean',
+            description: '保存后回读文件 sha256 回执，默认 true；交付时把 sha256 一起报。',
+          },
+          rebind_doc: {
+            type: 'boolean',
+            description: '确认要写当前目标（收到 SW_INSTANCE_MISMATCH 后重新绑定），默认 false。',
+          },
+          own_user_doc: {
+            type: 'boolean',
+            description: '确认这是用户自己开的文档（收到 USER_DOC_UNCONFIRMED 后放行），默认 false。',
+          },
+          plan: {
+            type: 'boolean',
+            description: '两步提交预检：只检查不执行，返回 plan_digest。',
+          },
+          plan_digest: {
+            type: 'string',
+            description: '两步提交：同参数预检后带 digest 正式提交。',
+          },
           doc: DOC,
         },
         additionalProperties: false,

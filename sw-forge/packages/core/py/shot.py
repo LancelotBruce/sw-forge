@@ -958,8 +958,37 @@ def _compose(cells, out_path, fmt, title, subtitle, cols, total_w, quality):
     return {"width": W, "height": H, "cellWidth": grid_w, "cellHeight": grid_h, "cols": cols}
 
 
+_QUALITY_PRESETS = {
+    "high": 95, "max": 95, "ultra": 95, "高": 95, "high_quality": 95,
+    "medium": 88, "normal": 88, "中": 88, "标准": 88,
+    "low": 72, "draft": 72, "低": 72,
+}
+
+
+def parse_quality(value, default=88):
+    """JPEG 质量归一化：接受 60~95 数值或 low/medium/high 预设。"""
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        q = int(round(float(value)))
+    else:
+        text = str(value).strip().lower()
+        if text in _QUALITY_PRESETS:
+            q = _QUALITY_PRESETS[text]
+        else:
+            try:
+                q = int(round(float(text)))
+            except Exception as exc:  # noqa: BLE001
+                raise sw_com.SwError(
+                    "BAD_REQUEST：quality 应是 60~95 的整数或 low/medium/high，收到 %r" % (value,)
+                ) from exc
+    return max(60, min(q, 95))
+
+
 def look(doc, out_path: str = "", views=None, total_w: int = 1400, cols: int = 2,
-         title: str = "", facts: dict = None, quality: int = 88,
+         title: str = "", facts: dict = None, quality=88,
          keep_bmp: bool = False, annotate: bool = True) -> dict:
     """主入口：逐视角切图取景 → 拼看板 → 返回路径与数字。"""
     _pil()  # 早失败：PIL 不在就别让 SW 白跑四遍
@@ -967,7 +996,7 @@ def look(doc, out_path: str = "", views=None, total_w: int = 1400, cols: int = 2
     chosen = parse_views(views)
     cols = max(1, min(int(cols or 2), len(chosen)))
     total_w = max(600, min(int(total_w or 1400), 2400))
-    quality = max(60, min(int(quality or 88), 95))
+    quality = parse_quality(quality, 88)
 
     # sw_forge_runtime 只在 forge_server 进程里存在（它把自己挂成这个别名），
     # 单独跑 shot.py 自测时按同样口径兜底。

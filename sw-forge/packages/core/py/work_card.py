@@ -201,6 +201,18 @@ def begin(op, args, doc):
                 expect = None
             actual = _solids(doc)
             if expect is not None and actual is not None and actual != expect:
+                # 仅草图阶段（0 实体）的中间 save：常见于 build 先把草图落盘、
+                # 下一步拉伸才出实体。卡是按最终件写的 solidCount=1，这里不能
+                # 一刀切把中间保存也拒了；放行但明确标注，最终交付仍要实体数达标。
+                if op == "save" and actual == 0 and expect >= 1:
+                    ctx["note"] = {
+                        "ok": True,
+                        "expectSolids": expect,
+                        "actualSolids": 0,
+                        "intermediate": True,
+                        "detail": "当前为仅草图阶段（0 实体），允许中间保存；出实体后仍需匹配 solidCount=%d" % expect,
+                    }
+                    return ctx
                 fix = ("规范条 9：单实体零件出现多实体立即回滚该步；若确实要多实体，"
                        "先改 %s 的 solidCount 再存。" % path)
                 if level == "on":
@@ -251,8 +263,12 @@ def end(ctx, reply) -> None:
             report["expectSolids"] = expect
         # solids 取不到时 geom_assert 给 -1（装配体等没有 Part 的实体口径）——按未知处理，不判违规。
         if actual is not None and actual >= 0 and expect is not None and actual != expect:
-            report["ok"] = False
-            report["actualSolids"] = actual
-            report["fix"] = ("规范条 9：单实体零件出现多实体立即回滚该步；若确实要"
-                             "多实体，先改 %s 的 solidCount 再继续。" % report["card"])
+            if isinstance(note, dict) and note.get("intermediate") and actual == 0:
+                report["ok"] = True
+                report.pop("fix", None)
+            else:
+                report["ok"] = False
+                report["actualSolids"] = actual
+                report["fix"] = ("规范条 9：单实体零件出现多实体立即回滚该步；若确实要"
+                                 "多实体，先改 %s 的 solidCount 再继续。" % report["card"])
     data["card"] = report

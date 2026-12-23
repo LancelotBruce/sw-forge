@@ -3020,9 +3020,15 @@ def insert_axis(doc, refs=None) -> dict[str, Any]:
 
 
 def select_plane(doc, name: str, feat=None) -> bool:
-    """选中基准面：有特征对象就 Select2，没有就按名字 SelectByID2（不读树）。"""
+    """选中基准面：有特征对象就先 Select2，失败再退回按名字 SelectByID2。
+
+    本机偶发窗口/命令状态让 RefPlane.Select2 回 False（同一时刻
+    SelectByID2(name,"PLANE") 正常）；仅试特征对象会误报选不中基准面，
+    所以保留名字兜底。
+    """
     if feat is not None:
-        return _select(feat)
+        if _select(feat):
+            return True
     return select_by_id2(doc, name, "PLANE", False)
 
 

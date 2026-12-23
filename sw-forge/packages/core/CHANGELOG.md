@@ -3,6 +3,18 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-23（PhoneStands 逆向反馈：装配配合与只读检查修复）
+
+- `packages/core/py/ops_assembly.py`：`assembly insert` 新增 `anchor:"origin"`（默认）按零件原点落到 `x/y/z`，校正 SolidWorks `AddComponent5` 自动按质心对齐导致传 0 落在 `-质心` 的问题；仍保留 `anchor:"centroid"` 走旧行为。回包 `component.atMm/requestedMm/anchor/placedBy` 如实反映实际位置。
+- `ops_assembly.py`：`_apply_transform` 增加 `rotation_only` 校验；`assembly rotate` 对带配合件的成功判定改为只核旋转矩阵（残差 ≤0.2°），求解器沿约束重算的平移以 `repositionedBySolver/translationAdjustedMm/note` 透明回传，不再误报 `COM_ERROR：回读不符`。
+- `ops_assembly.py`：`interference` 改从 `IInterference.Components` 属性取干涉对组件名（late-bound 下 `GetComponents2()/GetComponents()` 报 `<unknown>`），`pairs[].components` 恢复可用；干涉检查前快照顶层组件位姿与限位角度驱动值，检查后恢复并回传 `poseRestore`，避免只读检查触发半约束机构漂移。
+- 新增 `assembly action=drive_angle`（`mate` + `angle_deg`，`clamp` 默认 true）：读取限位角度配合的 `MinimumAngle/MaximumAngle`，越界时钳制并返回 `status:"clamped"`；`clamp:false` 返回 `OUT_OF_RANGE` 不写入；写后回读与目标差 >0.05° 时恢复旧值并报 `DRIVE_REJECTED`，不再静默停在旧值。`mate_type=limit_angle` 创建回包同步 `driving.status/readbackOk`。
+- `packages/core/py/shot.py`：`parse_quality` 接受 60~95 数值或 `low/medium/high` 预设（`high→95`、`medium→88`、`low→72`），修复 `view quality:"high"` 报 `int("high")`；`packages/core/lib/tools/inspect.js` 同步 `quality` 参数。
+- `packages/core/py/work_card.py`：`save` 在仅草图阶段（0 实体、卡写 `solidCount>=1`）允许中间保存并标注 `intermediate:true`，不再误报 `MULTI_SOLID_VIOLATION`（`export` 与多实体冲突仍拒）。
+- `packages/core/py/sw_com.py`：`select_plane` 在 `RefPlane.Select2` 回 False 时回退 `SelectByID2(name,"PLANE")`；实测窗口/命令状态偶发让特征对象选择失败，之前会误报 `选不中基准面 '上视基准面'`，现在按名字可选中。
+- `packages/core/lib/tools/assembly.js`、`document.js`：schema 同步 `anchor/clamp/mate/drive_angle` 与 `rebind_doc/own_user_doc/plan/plan_digest/hash` 透传字段。未新增工具/op，计数不变。
+- 验收：`py_compile`/`check-syntax.mjs`；`golden-regression.ps1` PASS。SW2024 实机：临时装配体 `insert anchor=origin` 实测落在请求 `[10,20,30]` mm；同心+右视重合的铰链件 `rotate 30°` 成功且回读 30°，求解器平移重算透明回传；干涉对组件名 `["PhoneStands_M_底座-1","PhoneStands_M_靠背-1"]` 正常；限位 `LimitAngle1` 请求 100°→`clamped` 85°、`clamp:false`→`OUT_OF_RANGE`；`quality:"high"` 出图成功。位姿快照恢复在 PhoneStands 上实测从 45° 漂移恢复到 0° 平铺。交付装配体文件 hash 未改动，临时测试件/开工卡已清理。
+
 ## [未发布] 2026-12-23（T2：实体扫描凸台扭转参数 `twist` / `twist_angle_deg`）
 
 - `packages/core/py/sw_com.py`：新增 `_sweep_twist_options(twist, twist_angle_deg)` 统一归一化（`True→8`、`False→0`，非 0 角度自动切 8，负数/非数字/NaN/Inf 报 `BAD_REQUEST`）；`sweep()` 改走 `IFeatureManager.InsertProtrusionSwept4` 20 参重载（`TwistCtrlOption` / `TwistAngle` 弧度），选择槽位先 `(1,4)` 再 `(0,0)`，无扭转时保留旧 11 参回退；创建后回读 `TwistControlType`/`GetTwistAngle`，不符即删新建特征报 `SWEEP_FAILED`；回包新增 `twist`/`twistAngleDeg`/`twistAngleRad`/`twistReadback`/`selectionMarks`。`build` 的 `sweep` 步透传 `twist`/`twist_angle_deg`（兼容 `twist_angle`/`twist_deg` 别名）；`sweep_cut` 同步改用 `_sweep_twist_options`，修复此前 `twist=true` 变成整数 1 的问题。

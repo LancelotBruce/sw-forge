@@ -3,7 +3,7 @@
 装配 / 干涉 / BOM / 参数扫描 —— 核心包补的四个 op。
 
   assembly      装配文档的组件账与位姿：list / insert / fix / float / mate /
-                move / rotate / explode / replace / remove
+                gear_check / drive_angle / move / rotate / explode / replace / remove
   interference  干涉检查：重叠的组件对与重叠体积
   bom           物料明细：按"文件+配置"聚合数量
   study         参数扫描：一批尺寸变体跑一遍，读体积与包围盒，结束恢复原值
@@ -221,8 +221,14 @@ def _make_transform(sw, values):
     return xform
 
 
-def _apply_transform(doc, comp, values):
-    """把 16 个 double 的位姿写回组件。返回 (ok, method, detail)。"""
+def _apply_transform(doc, comp, values, rotation_only=False):
+    """把 16 个 double 的位姿写回组件。返回 (ok, method, detail)。
+
+    rotation_only=True：只核对前 9 个旋转项。带配合件的 SetTransformAndSolve3
+    会让求解器沿铰链轴重新算出平移（例如绕非原点轴旋转后组件原点平移改变），
+    旧逻辑按全 12 项判失败、还会继续重试其余方法；旋转本身已经生效。此模式
+    交给调用方再用实际旋转角和位姿回读核对结果。
+    """
     xform = _make_transform(sw_com.connect(), values)
     attempts = (
         ("SetTransformAndSolve3", lambda: comp.SetTransformAndSolve3(xform, False)),
@@ -238,9 +244,13 @@ def _apply_transform(doc, comp, values):
             except Exception:  # noqa: BLE001
                 pass
             now = _raw_transform(comp)
-            if _max_diff(now, values) <= 1e-6:
+            if rotation_only:
+                diff = _max_diff(now[:9], values[:9], 9)
+            else:
+                diff = _max_diff(now, values)
+            if diff <= 1e-6:
                 return True, label, ret
-            detail.append("%s 返回 %r，回读偏差 %.6g" % (label, ret, _max_diff(now, values)))
+            detail.append("%s 返回 %r，回读偏差 %.6g" % (label, ret, diff))
         except Exception as exc:  # noqa: BLE001
             detail.append("%s: %s: %s" % (label, type(exc).__name__, exc))
     return False, None, "; ".join(detail)
@@ -447,19 +457,21 @@ def _rotate(doc, args):
     for i in range(3):
         for j in range(3):
             values[3 * i + j] = r_new[i][j]
-    ok, method, detail = _apply_transform(doc, comp, values)
+    ok, method, detail = _apply_transform(doc, comp, values, rotation_only=True)
     now = _raw_transform(comp)
     actual_deg = _signed_rotation_angle(old, now, axis)
     expected = round(angle % 360.0, 4)
     err = abs(((actual_deg - expected + 180.0) % 360.0) - 180.0)
     pos_before = [round(v * MM, 2) for v in old[9:12]]
     pos_after = [round(v * MM, 2) for v in now[9:12]]
-    if not ok or err > 0.2 or _max_diff(now[9:12], old[9:12], 3) > 0.05 / MM:
+    translation_drift = [round((now[9 + i] - old[9 + i]) * MM, 3) for i in range(3)]
+    repositioned = _max_diff(now[9:12], old[9:12], 3) > 0.05 / MM
+    if not ok or err > 0.2:
         raise sw_com.SwError(
             "COM_ERROR：旋转 %s 失败或回读不符（请求 %.2f°，回读 %.2f°，位置 %s→%s mm，%s）"
             % (_comp_name(comp), angle, actual_deg, pos_before, pos_after, detail or "变换未生效")
         )
-    return {
+    result = {
         "action": "rotate",
         "component": _comp_info(comp),
         "axis": [round(v, 6) for v in axis],
@@ -470,6 +482,143 @@ def _rotate(doc, args):
         "appliedBy": method,
         "snapshot": _snap(doc),
     }
+    if repositioned:
+        # 带配合的机构绕非原点轴旋转时，SetTransformAndSolve3 会由求解器重算平移；
+        # 这不是失败，但必须显式说明，避免调用方把位移当成组件飞了。
+        result["repositionedBySolver"] = True
+        result["translationAdjustedMm"] = translation_drift
+        result["note"] = "旋转已生效；带配合组件的位置由求解器沿约束重新计算，位置变化 %s mm" % translation_drift
+    return result
+
+
+def _limit_angle_bounds(feature):
+    """从限位角度配合读 (min_deg, max_deg, def)（拿不到返回 None）。"""
+    if feature is None:
+        return None
+    try:
+        d = sw_com._value(feature, "GetDefinition")
+        if d is None:
+            return None
+        lo = math.degrees(float(sw_com._value(d, "MinimumAngle")))
+        hi = math.degrees(float(sw_com._value(d, "MaximumAngle")))
+        if not (math.isfinite(lo) and math.isfinite(hi)) or hi <= lo:
+            return None
+        return lo, hi, d
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _drive_angle(doc, args):
+    """驱动角度配合/限位角度配合的 D1；越界给出明确 applied/clamped/rejected 状态。
+
+    旧行为：直接写 D1@LimitAngle1 超限（如上限 85° 写 100°）时 SW 静默不接受，
+    回读仍停在旧值，调用方以为写成功或以为被夹到 85°。这里在写前读限位定义：
+      · clamp=true（默认）：超限在 Python 侧钳到 [min,max]，回包 status=clamped；
+      · clamp=false：直接返回 OUT_OF_RANGE，不写；
+      · 写后回读与目标差 >0.05°：恢复旧值并报 DRIVE_REJECTED，不假装成功。
+    """
+    raw = str(args.get("mate") or args.get("param") or args.get("dimension") or "").strip()
+    if not raw:
+        raise sw_com.SwError(
+            "BAD_REQUEST：drive_angle 需要 mate（限位角度配合名，如 LimitAngle1，或 D1@LimitAngle1）"
+        )
+    low = raw.lower()
+    if low.startswith("d1@"):
+        param_name = raw
+        mate_name = raw[3:]
+    elif "@" in raw:
+        param_name = raw
+        mate_name = raw.split("@", 1)[1]
+    else:
+        mate_name = raw
+        param_name = "D1@" + raw
+    # 去掉可能带的文档后缀 D1@LimitAngle1@装配.Assembly → 配合名 LimitAngle1
+    if "@" in mate_name:
+        mate_name = mate_name.split("@", 1)[0]
+    if args.get("angle_deg") is None:
+        raise sw_com.SwError("BAD_REQUEST：drive_angle 需要 angle_deg（度）")
+    requested = float(args.get("angle_deg"))
+    if not math.isfinite(requested):
+        raise sw_com.SwError("BAD_REQUEST：angle_deg 不是有限数值")
+    clamp_raw = args.get("clamp", True)
+    if isinstance(clamp_raw, str):
+        clamp = clamp_raw.strip().lower() not in ("0", "false", "no", "off", "")
+    else:
+        clamp = bool(clamp_raw)
+
+    param = _param(doc, param_name)
+    prev_deg = None
+    try:
+        prev_deg = round(math.degrees(float(sw_com._value(param, "SystemValue"))), 4)
+    except Exception:  # noqa: BLE001
+        prev_deg = None
+
+    feature = _mate_feature_any_by_name(doc, mate_name)
+    bounds = _limit_angle_bounds(feature)
+    min_deg = max_deg = None
+    if bounds is not None:
+        min_deg, max_deg, _defn = bounds
+        if requested < min_deg - 1e-6 or requested > max_deg + 1e-6:
+            if not clamp:
+                raise sw_com.SwError(
+                    "OUT_OF_RANGE：请求 %.3f° 超出限位角度配合 %s 的范围 %.3f° ~ %.3f°，未写入；"
+                    "需要钳制请用 clamp=true（默认）" % (requested, mate_name, min_deg, max_deg)
+                )
+            target_deg = min(max(requested, min_deg), max_deg)
+            clamped = True
+        else:
+            target_deg = requested
+            clamped = False
+    else:
+        target_deg = requested
+        clamped = False
+
+    try:
+        param.SystemValue = math.radians(target_deg)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("COM_ERROR：写驱动尺寸 %s 失败（%s）" % (param_name, exc))
+    sw_com.rebuild(doc)
+    read_deg = None
+    try:
+        read_deg = round(math.degrees(float(sw_com._value(param, "SystemValue"))), 4)
+    except Exception:  # noqa: BLE001
+        read_deg = None
+    if read_deg is None or abs(read_deg - target_deg) > 0.05:
+        # 不把 SW 静默拒绝伪装成成功：能恢复就恢复旧值。
+        restored = False
+        if prev_deg is not None:
+            try:
+                param.SystemValue = math.radians(prev_deg)
+                sw_com.rebuild(doc)
+                restored = True
+            except Exception:  # noqa: BLE001
+                restored = False
+        raise sw_com.SwError(
+            "DRIVE_REJECTED：请求 %.3f°，目标 %.3f°，回读 %s°；SW 未接受该驱动值%s"
+            % (requested, target_deg, read_deg, "（已恢复旧值 %.3f°）" % prev_deg if restored else "")
+        )
+
+    status = "clamped" if clamped else "applied"
+    result = {
+        "action": "drive_angle",
+        "mate": mate_name,
+        "param": param_name,
+        "requestedDeg": round(requested, 4),
+        "targetDeg": round(target_deg, 4),
+        "appliedDeg": read_deg,
+        "previousDeg": prev_deg,
+        "clamped": clamped,
+        "status": status,
+        "accepted": True,
+        "minDeg": round(min_deg, 4) if min_deg is not None else None,
+        "maxDeg": round(max_deg, 4) if max_deg is not None else None,
+        "boundsRead": bounds is not None,
+        "snapshot": _snap(doc),
+    }
+    if clamped:
+        result["note"] = "请求 %.3f° 超出限位 [%.3f°, %.3f°]，已钳制为 %.3f°" % (
+            requested, min_deg, max_deg, target_deg)
+    return result
 
 
 def _explode(doc, args):
@@ -765,7 +914,7 @@ def _remove(doc, args):
 
 
 def assembly(args):
-    """装配体组件账与位姿：list / insert / fix / float / mate / gear_check / move / rotate / explode / replace / remove。"""
+    """装配体组件账与位姿：list / insert / fix / float / mate / gear_check / drive_angle / move / rotate / explode / replace / remove。"""
     sw = sw_com.connect()
     doc = _target_doc(sw, args)
     if doc is None:
@@ -798,6 +947,16 @@ def assembly(args):
         y = float(args.get("y") or 0.0) / MM
         z = float(args.get("z") or 0.0) / MM
         config = str(args.get("config") or "")
+        anchor_raw = str(args.get("anchor") or "origin").strip().lower()
+        if anchor_raw in ("part", "part_origin", "零件原点", "origin"):
+            anchor = "origin"
+        elif anchor_raw in ("center", "centroid", "质心", "包围盒中心"):
+            anchor = "centroid"
+        else:
+            raise sw_com.SwError(
+                "BAD_REQUEST：anchor=%s 不认识（可选 origin 零件原点 / centroid SW 默认质心对齐）"
+                % args.get("anchor")
+            )
         # AddComponent5 只对"本次会话已加载过"的文件有效：文件在磁盘上但没被 SW
         # 打开时，它静默返回 None、一个组件都不插；AddComponent 则返回 False。
         # 2026-12-10 实测（同一份 100×100×20 零件：未打开→None/count 0；
@@ -828,17 +987,42 @@ def assembly(args):
             if _comp_name(candidate) == _comp_name(comp):
                 fresh = candidate
                 break
-        info = _comp_info(fresh)
-        # 位置以读回来的变换为准，不回显请求值：AddComponent5 的定位会被
-        # SW 的自动对齐修正（实测传 0 却落在 -质心 处），回显请求值等于撒谎。
-        actual = _comp_position(fresh)
-        info["atMm"] = actual
-        info["requestedMm"] = [round(x * MM, 2), round(y * MM, 2), round(z * MM, 2)]
-        if actual is None:
-            info["positionNote"] = "读不到组件变换，位置未知；请在 SolidWorks 里确认"
+        requested_mm = [round(x * MM, 2), round(y * MM, 2), round(z * MM, 2)]
+        if anchor == "origin":
+            # AddComponent5 在本机会把组件按质心自动对齐（传 0 却落到 -质心），
+            # 与“x/y/z = 零件原点目标位置”的直觉相反。anchor=origin 时显式把
+            # 组件平移改回请求坐标，保留插入时的旋转（通常就是单位阵）。
+            current = _raw_transform(fresh)
+            wanted = list(current)
+            wanted[9], wanted[10], wanted[11] = x, y, z
+            placed_by = None
+            if _max_diff(current, wanted) > 1e-6:
+                ok, placed_by, detail = _apply_transform(doc, fresh, wanted)
+                now = _raw_transform(fresh)
+                if not ok or _max_diff(now[9:12], wanted[9:12], 3) > 0.05 / MM:
+                    raise sw_com.SwError(
+                        "INSERT_POSITION_FAILED：%s 已插入，但无法按 anchor=origin 落到请求位置 %s mm（实际 %s mm；%s）"
+                        % (_comp_name(fresh), requested_mm, _comp_position(fresh), detail or "变换未生效")
+                    )
+            info = _comp_info(fresh)
+            info["atMm"] = _comp_position(fresh)
+            info["requestedMm"] = requested_mm
+            info["anchor"] = anchor
+            if placed_by:
+                info["placedBy"] = placed_by
+        else:
+            info = _comp_info(fresh)
+            # 位置以读回来的变换为准，不回显请求值：AddComponent5 的定位会被
+            # SW 的自动对齐修正（实测传 0 却落在 -质心 处），回显请求值等于撒谎。
+            info["atMm"] = _comp_position(fresh)
+            info["requestedMm"] = requested_mm
+            info["anchor"] = anchor
+            if info["atMm"] is None:
+                info["positionNote"] = "读不到组件变换，位置未知；请在 SolidWorks 里确认"
         return {
             "action": "insert",
             "component": info,
+            "anchor": anchor,
             "count": len(_components(doc, top_only=top_only)),
         }
 
@@ -886,6 +1070,9 @@ def assembly(args):
     if action == "gear_check":
         return _gear_check(doc, args)
 
+    if action == "drive_angle":
+        return _drive_angle(doc, args)
+
     if action == "move":
         return _move(doc, args)
 
@@ -902,7 +1089,7 @@ def assembly(args):
         return _remove(doc, args)
 
     raise sw_com.SwError(
-        "BAD_REQUEST：action=%s 不认识（可选 list / insert / fix / float / mate / gear_check / move / rotate / explode / replace / remove）" % action
+        "BAD_REQUEST：action=%s 不认识（可选 list / insert / fix / float / mate / gear_check / drive_angle / move / rotate / explode / replace / remove）" % action
     )
 
 
@@ -1424,9 +1611,10 @@ def _delete_feature_quiet(doc, feature):
     return False, "; ".join(detail)
 
 
-def _mate_feature_by_name(doc, name):
-    """按名字取配合特征（MATE 类型）。tree_items 对隐藏的机械配合（如 MateGearDim）不完整，
-    但 SelectByID2(name, "MATE") + GetSelectedObject6 能拿回并验证类型。"""
+def _mate_feature_any_by_name(doc, name):
+    """按名字取任意类型的配合特征（MATE 类型）。tree_items 对隐藏的机械配合
+    （如 MateGearDim / 限位角度）不完整，SelectByID2(name, "MATE") +
+    GetSelectedObject6 能拿回并验证类型。"""
     if not name:
         return None
     try:
@@ -1441,7 +1629,7 @@ def _mate_feature_by_name(doc, name):
             return None
         sm = sw_com._value(doc, "SelectionManager")
         obj = sw_com._value(sm, "GetSelectedObject6", 1, -1)
-        if obj is not None and str(sw_com._value(obj, "GetTypeName2") or "") == "MateGearDim":
+        if obj is not None:
             return obj
     except Exception:  # noqa: BLE001
         return None
@@ -1450,6 +1638,14 @@ def _mate_feature_by_name(doc, name):
             doc.ClearSelection2(True)
         except Exception:  # noqa: BLE001
             pass
+    return None
+
+
+def _mate_feature_by_name(doc, name):
+    """按名字取 MateGearDim 齿轮配合特征。"""
+    obj = _mate_feature_any_by_name(doc, name)
+    if obj is not None and str(sw_com._value(obj, "GetTypeName2") or "") == "MateGearDim":
+        return obj
     return None
 
 
@@ -1806,8 +2002,10 @@ def _create_limit_angle_mate(doc, chosen, refs, selected, mates_before,
     driving = {
         "param": ("D1@" + mate_name) if mate_name else "",
         "requestedDeg": angle_deg if angle_given else None,
+        "targetDeg": clamped_angle if angle_given else None,
         "angleDeg": None,
         "clamped": False,
+        "status": "default" if not angle_given else "pending",
     }
     if angle_given and mate_name:
         try:
@@ -1829,6 +2027,16 @@ def _create_limit_angle_mate(doc, chosen, refs, selected, mates_before,
             read_deg = None
         driving["angleDeg"] = read_deg
         driving["clamped"] = abs(clamped_angle - angle_deg) > 1e-9
+        driving["status"] = "clamped" if driving["clamped"] else "applied"
+        driving["readbackOk"] = (
+            read_deg is not None and abs(read_deg - clamped_angle) <= 0.25
+        )
+        if not driving["readbackOk"]:
+            driving["status"] = "rejected"
+            driving["note"] = (
+                "请求 %.3f°，目标 %.3f°，SW 回读 %s°；驱动值可能未被限位配合接受"
+                % (angle_deg, clamped_angle, read_deg)
+            )
 
     definition = {}
     try:
@@ -2117,6 +2325,137 @@ def interference(args):
     return _interference_on_doc(doc, args)
 
 
+def _limit_angle_dimensions(doc, limit=40):
+    """探测限位角度配合的 D1 驱动尺寸（用于干涉/只读重建前后保位姿）。"""
+    found, seen = [], set()
+    for i in range(1, limit + 1):
+        for fmt in ("LimitAngle%d", "限制角度配合%d", "限位角度配合%d"):
+            name = fmt % i
+            if name in seen:
+                continue
+            try:
+                p = doc.Parameter("D1@" + name)
+            except Exception:  # noqa: BLE001
+                p = None
+            if p is not None:
+                seen.add(name)
+                found.append((name, p))
+                break
+    return found
+
+
+def _snapshot_pose_state(doc):
+    """干涉检查前记录顶层组件位姿 + 限位角度驱动值。
+
+    干涉检测在部分欠/半约束机构上会触发 SW 重新求解：组件位姿跳到限位区间
+    内另一个合法姿态，同时限位角度 D1 也跟着变。只读检查不该把装配体弄跑，
+    所以检查完按这份快照恢复（含 D1，否则只复位组件、下次重建又漂回去）。
+    """
+    comps = []
+    for comp in _components(doc, top_only=True):
+        try:
+            comps.append({"comp": comp, "name": _comp_name(comp), "values": _raw_transform(comp)})
+        except Exception:  # noqa: BLE001
+            continue
+    params = []
+    for name, param in _limit_angle_dimensions(doc):
+        try:
+            params.append({
+                "name": name,
+                "param": param,
+                "rad": float(sw_com._value(param, "SystemValue")),
+            })
+        except Exception:  # noqa: BLE001
+            continue
+    return {"components": comps, "params": params}
+
+
+def _restore_pose_state(doc, state):
+    """把组件位姿和限位角度驱动值恢复到快照；返回是否成功及恢复明细。"""
+    comps = state.get("components") or []
+    params = state.get("params") or []
+    restored_comps, restored_params, failed = [], [], []
+    for _pass in range(2):
+        for ent in params:
+            try:
+                now = float(sw_com._value(ent["param"], "SystemValue"))
+                if abs(now - ent["rad"]) > 1e-9:
+                    ent["param"].SystemValue = ent["rad"]
+                    if ent["name"] not in restored_params:
+                        restored_params.append(ent["name"])
+            except Exception as exc:  # noqa: BLE001
+                failed.append({"kind": "param", "name": ent["name"], "error": str(exc)})
+        for ent in comps:
+            try:
+                now = _raw_transform(ent["comp"])
+                if _max_diff(now, ent["values"]) > 1e-6:
+                    _ok, _method, _detail = _apply_transform(doc, ent["comp"], ent["values"])
+                    after = _raw_transform(ent["comp"])
+                    if _max_diff(after, ent["values"]) <= 1e-5 and ent["name"] not in restored_comps:
+                        restored_comps.append(ent["name"])
+            except Exception as exc:  # noqa: BLE001
+                failed.append({"kind": "component", "name": ent["name"], "error": str(exc)})
+        bad = []
+        for ent in comps:
+            try:
+                if _max_diff(_raw_transform(ent["comp"]), ent["values"]) > 1e-5:
+                    bad.append({"kind": "component", "name": ent["name"],
+                                "error": "恢复后位姿仍与检查前不一致"})
+            except Exception as exc:  # noqa: BLE001
+                bad.append({"kind": "component", "name": ent["name"], "error": str(exc)})
+        for ent in params:
+            try:
+                if abs(float(sw_com._value(ent["param"], "SystemValue")) - ent["rad"]) > 1e-9:
+                    bad.append({"kind": "param", "name": ent["name"],
+                                "error": "恢复后角度仍与检查前不一致"})
+            except Exception as exc:  # noqa: BLE001
+                bad.append({"kind": "param", "name": ent["name"], "error": str(exc)})
+        if not bad:
+            return {
+                "ok": True,
+                "componentsChecked": len(comps),
+                "componentsRestored": restored_comps,
+                "limitAnglesChecked": len(params),
+                "limitAnglesRestored": restored_params,
+                "failed": [],
+            }
+        failed.extend(bad)
+    return {
+        "ok": False,
+        "componentsChecked": len(comps),
+        "componentsRestored": restored_comps,
+        "limitAnglesChecked": len(params),
+        "limitAnglesRestored": restored_params,
+        "failed": failed,
+    }
+
+
+def _interference_component_names(item):
+    """取干涉对的两个组件名。
+
+    IInterference 的 get_Components 属性（dispid=3）在 late-bound COM 下
+    会直接返回两个 Component2 元组；旧的 GetComponents2()/GetComponents()
+    在 CDispatch 上会报 <unknown>.GetComponents2。按属性优先、方法兜底。
+    """
+    names = []
+    comps = None
+    try:
+        comps = sw_com._value(item, "Components")
+    except Exception:  # noqa: BLE001
+        comps = None
+    if comps is None:
+        for name in ("GetComponents2", "GetComponents"):
+            try:
+                comps = sw_com._value(item, name)
+                if comps is not None:
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+    for comp in (comps or []):
+        names.append(_comp_name(comp))
+    return names
+
+
 def _interference_on_doc(doc, args):
     """对指定装配文档执行干涉检查（interference 与 gear_check 共用）。"""
     _require_assembly(doc, "干涉检查")
@@ -2143,12 +2482,18 @@ def _interference_on_doc(doc, args):
         except Exception:  # noqa: BLE001
             ignored.append(name)
 
+    pose_state = _snapshot_pose_state(doc)
     started = time.perf_counter()
+    raw = None
+    check_error = None
     try:
         raw = _interferences(mgr)
     except Exception as exc:  # noqa: BLE001
-        raise sw_com.SwError("COM_ERROR：干涉检查失败（%s: %s）" % (type(exc).__name__, exc))
+        check_error = "COM_ERROR：干涉检查失败（%s: %s）" % (type(exc).__name__, exc)
     elapsed = time.perf_counter() - started
+    pose_restore = _restore_pose_state(doc, pose_state)
+    if check_error:
+        raise sw_com.SwError(check_error)
 
     if raw is None:
         # 拿不到结果数组时，用计数兜底：0 就是真的没有干涉，
@@ -2172,24 +2517,14 @@ def _interference_on_doc(doc, args):
             row["volumeMm3"] = round(float(sw_com._value(item, "Volume")) * 1e9, 3)
         except Exception:  # noqa: BLE001
             row["volumeMm3"] = None
-        names = []
-        try:
-            comps = item.GetComponents2()
-        except Exception:  # noqa: BLE001
-            try:
-                comps = item.GetComponents()
-            except Exception:  # noqa: BLE001
-                comps = None
-        for comp in (comps or []):
-            names.append(_comp_name(comp))
-        row["components"] = names
+        row["components"] = _interference_component_names(item)
         rows.append(row)
 
     total = 0.0
     for row in rows:
         total += row.get("volumeMm3") or 0.0
 
-    return {
+    result = {
         "assembly": sw_com.doc_title(doc),
         "pairs": rows,
         "count": len(rows),
@@ -2197,8 +2532,12 @@ def _interference_on_doc(doc, args):
         "seconds": round(elapsed, 2),
         "optionsApplied": applied,
         "optionsIgnored": ignored,
+        "poseRestore": pose_restore,
         "verdict": "无干涉" if not rows else "有 %d 处干涉" % len(rows),
     }
+    if not pose_restore.get("ok", True):
+        result["warning"] = "干涉检查后恢复原位姿/限位角度失败；装配体可能被求解器移动，请检查组件位置"
+    return result
 
 
 # ------------------------------------------------------------ 齿轮相位干涉检查

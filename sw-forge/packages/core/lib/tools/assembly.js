@@ -28,20 +28,29 @@ function round(n, digits = 2) {
 export function makeAssemblyTools({ call }) {
   const assembly = defineTool({
     name: 'sw_forge_assembly',
-    description: '装配体组件账与位姿：列组件、插零件/子装配、固定浮动、建配合（mate，含 limit_angle 限位角度与 gear 齿轮运动配合）、齿轮相位干涉检查（gear_check）、移动（move）、旋转（rotate）、爆炸视图（explode）、替换组件（replace）、移除组件（remove）。',
+    description: '装配体组件账与位姿：列组件、插零件/子装配、固定浮动、建配合（mate，含 limit_angle 限位角度与 gear 齿轮运动配合）、齿轮相位干涉检查（gear_check）、驱动角度配合（drive_angle，越界返回 clamped/rejected）、移动（move）、旋转（rotate）、爆炸视图（explode）、替换组件（replace）、移除组件（remove）。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'insert', 'fix', 'float', 'mate', 'gear_check', 'move', 'rotate', 'explode', 'replace', 'remove'],
-          description: '要做什么，默认 list；mate=建配合（含 gear）；gear_check=驱动相位角度并检查齿轮传动比与新增干涉；move/rotate=移动/旋转组件（需先浮动）；explode=创建/显示爆炸视图；replace=替换组件；remove=移除组件',
+          enum: ['list', 'insert', 'fix', 'float', 'mate', 'gear_check', 'drive_angle', 'move', 'rotate', 'explode', 'replace', 'remove'],
+          description: '要做什么，默认 list；mate=建配合（含 gear）；gear_check=驱动相位角度并检查齿轮传动比与新增干涉；drive_angle=驱动限位角度配合的 D1（越界默认钳制并返回 clamped）；move/rotate=移动/旋转组件（需先浮动）；explode=创建/显示爆炸视图；replace=替换组件；remove=移除组件',
         },
+        own_user_doc: { type: 'boolean', description: '确认这是用户自己开的文档（收到 USER_DOC_UNCONFIRMED 后放行），默认 false' },
+        rebind_doc: { type: 'boolean', description: '确认要写当前目标（收到 SW_INSTANCE_MISMATCH 后重新绑定），默认 false' },
+        plan: { type: 'boolean', description: '两步提交预检：只检查不执行，返回 plan_digest' },
+        plan_digest: { type: 'string', description: '两步提交：同参数预检后带 digest 正式提交' },
         path: { type: 'string', description: 'insert 时必填：零件/子装配的绝对路径；replace 时必填：替换后的新零件/子装配绝对路径' },
-        x: { type: 'number', description: 'insert 的期望 X（mm）；move 的绝对目标 X（mm，给了 x/y/z 就按绝对坐标，只给哪个改哪个）' },
-        y: { type: 'number', description: 'insert 的期望 Y（mm）；move 的绝对目标 Y（mm）' },
-        z: { type: 'number', description: 'insert 的期望 Z（mm）；move 的绝对目标 Z（mm）' },
+        x: { type: 'number', description: 'insert 的期望 X（mm）；anchor=origin（默认）按零件原点定位；move 的绝对目标 X（mm，给了 x/y/z 就按绝对坐标，只给哪个改哪个）' },
+        y: { type: 'number', description: 'insert 的期望 Y（mm）；anchor=origin（默认）按零件原点定位；move 的绝对目标 Y（mm）' },
+        z: { type: 'number', description: 'insert 的期望 Z（mm）；anchor=origin（默认）按零件原点定位；move 的绝对目标 Z（mm）' },
+        anchor: {
+          type: 'string',
+          enum: ['origin', 'centroid'],
+          description: 'insert 定位锚点：origin=零件原点落在 x/y/z（默认，会校正 SW AddComponent5 的质心自动对齐）；centroid=保留 SW 旧版质心对齐行为',
+        },
         dx: { type: 'number', description: 'move 的相对位移 ΔX（mm）；与 x/y/z 二选一' },
         dy: { type: 'number', description: 'move 的相对位移 ΔY（mm）' },
         dz: { type: 'number', description: 'move 的相对位移 ΔZ（mm）' },
@@ -140,7 +149,7 @@ export function makeAssemblyTools({ call }) {
           required: ['component'],
         },
         distance_mm: { type: 'number', description: 'mate_type=distance 时的间距（mm）' },
-        angle_deg: { type: 'number', description: 'mate_type=angle 时的夹角（度）；mate_type=limit_angle 时可给初始驱动角（度），越界会被钳在限位区间内' },
+        angle_deg: { type: 'number', description: 'mate_type=angle 时的夹角（度）；mate_type=limit_angle 时可给初始驱动角（度），越界会被钳在限位区间内；drive_angle 时为目标角度（度）' },
         min_angle_deg: { type: 'number', description: 'mate_type=limit_angle 时下限（度），必填（如 0）' },
         max_angle_deg: { type: 'number', description: 'mate_type=limit_angle 时上限（度），必填（如 180）' },
         flip: { type: 'boolean', description: '翻转配合方向（等 alignment 取 anti）；limit_angle 下即面板「翻转尺寸」FlipDimension；gear 下等价 reverse（写入 IGearMateFeatureData.Reverse）' },
@@ -156,6 +165,8 @@ export function makeAssemblyTools({ call }) {
         reverse: { type: 'boolean', description: 'mate_type=gear 时反转齿轮方向（等价 AddMate5 Flip / IGearMateFeatureData.Reverse，默认 false）' },
         gear_mate: { type: 'string', description: 'gear_check 时的齿轮配合特征名（如 齿轮配合1）；留空且只有一个 MateGearDim 时自动取它' },
         phase_mate: { type: 'string', description: 'gear_check 时驱动用的角度配合特征名（如 角度1）；会写它的 D1@<name> 驱动尺寸，必填' },
+        mate: { type: 'string', description: 'drive_angle 时的角度/限位角度配合特征名（如 LimitAngle1，或 D1@LimitAngle1）' },
+        clamp: { type: 'boolean', description: 'drive_angle 请求超出限位区间时是否钳到边界，默认 true；false 时直接报 OUT_OF_RANGE、不写入' },
         phases_deg: {
           type: 'array', items: { type: 'number' },
           description: 'gear_check 时要驱动的绝对相位角列表（度，最多 24 个），例如 [0, 15, 30, 45]；留空按 step_deg/samples 生成',
@@ -193,11 +204,14 @@ export function makeAssemblyTools({ call }) {
         if (d.action === 'insert') {
           const at = d.component?.atMm
           const want = d.component?.requestedMm ?? []
+          const anchor = d.anchor || d.component?.anchor || 'origin'
           const lines = [
-            `已插入 ${d.component?.name}（${d.component?.config || '?'}）`,
+            `已插入 ${d.component?.name}（${d.component?.config || '?'}，anchor=${anchor}）`,
             `文件 ${d.component?.path || '(未落盘)'}`,
             at ? `实际位置 ${at.map((v) => round(v)).join(', ')} mm` : d.component?.positionNote || '位置读不到',
-            `（请求位置 ${want.map((v) => round(v)).join(', ')} mm，SW 会自动对齐，以实际位置为准）`,
+            anchor === 'origin'
+              ? `（请求位置 ${want.map((v) => round(v)).join(', ')} mm，按零件原点放置）`
+              : `（请求位置 ${want.map((v) => round(v)).join(', ')} mm，centroid 模式以 SW 质心对齐后的实际位置为准）`,
             `现在共 ${d.count} 个组件`,
           ]
           return { text: lines.join('\n') }
@@ -217,8 +231,11 @@ export function makeAssemblyTools({ call }) {
           } else if (d.type === 'limit_angle') {
             lines.push(`限位角度 ${round(d.min_angle_deg)}° ~ ${round(d.max_angle_deg)}°（驱动尺寸 ${d.driving?.param || 'D1@' + d.mate}）`)
             if (d.driving?.angleDeg != null) {
-              lines.push(`当前驱动角 ${round(d.driving.angleDeg)}°` +
-                (d.driving.clamped ? `（请求 ${round(d.driving.requestedDeg)}°，被限位钳制）` : ''))
+              const st = d.driving.status || (d.driving.clamped ? 'clamped' : 'applied')
+              const suffix = st === 'clamped'
+                ? `（请求 ${round(d.driving.requestedDeg)}°，被限位钳制）`
+                : st === 'rejected' ? `（请求 ${round(d.driving.requestedDeg)}°，未接受）` : ''
+              lines.push(`当前驱动角 ${round(d.driving.angleDeg)}° ${st}${suffix}`)
             }
           } else if (d.angle_deg) lines.push(`夹角 ${round(d.angle_deg)} °`)
           lines.push(`配合后位置：a=${fmt(pos.a)}；b=${fmt(pos.b)} mm`)
@@ -254,6 +271,18 @@ export function makeAssemblyTools({ call }) {
           if ((d.issues ?? []).length) lines.push(`问题：${d.issues.join('；')}`)
           return { text: lines.join('\n') }
         }
+        if (d.action === 'drive_angle') {
+          const range = d.minDeg != null && d.maxDeg != null
+            ? `，限位 ${round(d.minDeg)}° ~ ${round(d.maxDeg)}°`
+            : '（未读到限位定义）'
+          const lines = [
+            `驱动 ${d.mate}（${d.param}）：${d.status}${range}`,
+            `请求 ${round(d.requestedDeg)}° → 目标 ${round(d.targetDeg)}° → 回读 ${round(d.appliedDeg)}°` +
+              (d.previousDeg != null ? `（原 ${round(d.previousDeg)}°）` : ''),
+          ]
+          if (d.note) lines.push(d.note)
+          return { text: lines.join('\n') }
+        }
         if (d.action === 'move') {
           const fmt = (p) => (p ? p.map((v) => round(v)).join(', ') : '未知')
           const lines = [
@@ -270,6 +299,9 @@ export function makeAssemblyTools({ call }) {
             `旋转 ${d.component?.name}：绕 [${(d.axis ?? []).map((v) => round(v, 3)).join(', ')}] ${round(d.requestedDeg)}°`,
             `回读 ${round(d.actualDeg)}°（残差 ${round(d.residualDeg, 3)}°），位置 ${(d.atMm ?? []).map((v) => round(v)).join(', ')} mm`,
           ]
+          if (d.repositionedBySolver) {
+            lines.push(`带配合求解器重算平移 ${(d.translationAdjustedMm ?? []).map((v) => round(v, 3)).join(', ')} mm（旋转已生效）`)
+          }
           return { text: lines.join('\n') }
         }
         if (d.action === 'explode') {
@@ -336,6 +368,11 @@ export function makeAssemblyTools({ call }) {
           }
         }
         if ((d.optionsIgnored ?? []).length) lines.push(`（本版不支持的选项：${d.optionsIgnored.join(', ')}）`)
+        const pr = d.poseRestore
+        if (pr && ((pr.componentsRestored ?? []).length || (pr.limitAnglesRestored ?? []).length)) {
+          lines.push(`检查前已恢复位姿（组件 ${pr.componentsRestored?.join(', ') || '无'}；限位角 ${pr.limitAnglesRestored?.join(', ') || '无'}）`)
+        }
+        if (d.warning) lines.push(`注意：${d.warning}`)
         return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)
