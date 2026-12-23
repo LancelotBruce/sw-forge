@@ -15,7 +15,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import uuid
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
@@ -361,37 +360,18 @@ def recent_failures(limit: int = 15) -> list[dict]:
 
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-FORMSUBMIT_AJAX = "https://formsubmit.co/ajax/%s"
-
-
-def _multipart_body(fields: dict, files: list[tuple[str, str, bytes, str]]):
-    boundary = "----ForgeDockBoundary" + uuid.uuid4().hex
-    chunks = []
-    for key, value in fields.items():
-        chunks.append(
-            ("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n" % (boundary, key)).encode("utf-8"))
-        chunks.append(str(value).encode("utf-8"))
-        chunks.append(b"\r\n")
-    for key, filename, data, content_type in files:
-        chunks.append((
-            "--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s\"\r\n"
-            "Content-Type: %s\r\n\r\n" % (boundary, key, filename, content_type)).encode("utf-8"))
-        chunks.append(data)
-        chunks.append(b"\r\n")
-    chunks.append(("--%s--\r\n" % boundary).encode("utf-8"))
-    return b"".join(chunks), "multipart/form-data; boundary=%s" % boundary
+FLOWFORM_ENDPOINT = "https://flowform.to/%s"
 
 
 def send_bug_via_relay(bug_dir: str, reporter_email: str = "") -> dict:
-    """One-click send via FormSubmit relay; no mailbox password/auth code needed."""
+    """One-click send via FlowForm relay; no mailbox password/auth code needed."""
     cfg = settings()
     to_addr = str(cfg.get("bugMailTo") or "").strip()
     if not _EMAIL_RE.match(to_addr):
         raise RuntimeError("Bug 报告收件人配置不正确：%r" % to_addr)
     folder = Path(bug_dir)
     report_md = folder / "report.md"
-    bundle = folder / "bundle.zip"
-    if not report_md.is_file() or not bundle.is_file():
+    if not report_md.is_file():
         raise RuntimeError("报告文件不完整：%s" % folder)
     mail = {}
     mail_json = folder / "mail.json"
@@ -402,27 +382,25 @@ def send_bug_via_relay(bug_dir: str, reporter_email: str = "") -> dict:
             mail = {}
     subject = str(mail.get("subject") or "SW Forge Bug Report")
     body = report_md.read_text(encoding="utf-8", errors="replace")
-    # Keep the web form readable; full details remain inside bundle.zip.
-    if len(body) > 120000:
-        body = body[:119000] + "\n\n...（正文过长已截断，完整报告见附件 bundle.zip）"
+    if len(body) > 100000:
+        body = body[:99000] + "\n\n...（正文过长已截断，完整报告保存在本机 Bug 报告目录）"
     fields = {
-        "_subject": subject,
-        "_captcha": "false",
-        "_template": "box",
+        "name": "ForgeDock 一键上报",
         "message": body,
+        "_subject": subject,
+        "_gotcha": "",
         "source": "ForgeDock 0.1.0 一键上报",
     }
     reporter = str(reporter_email or "").strip()
     if reporter and _EMAIL_RE.match(reporter):
         fields["email"] = reporter
-    files = [("attachment", "bundle.zip", bundle.read_bytes(), "application/zip")]
-    payload, content_type = _multipart_body(fields, files)
-    endpoint = FORMSUBMIT_AJAX % to_addr
+    payload = json.dumps(fields, ensure_ascii=False).encode("utf-8")
+    endpoint = FLOWFORM_ENDPOINT % urllib.parse.quote(to_addr, safe="@")
     req = urllib.request.Request(
         endpoint,
         data=payload,
         headers={
-            "Content-Type": content_type,
+            "Content-Type": "application/json",
             "Accept": "application/json",
             "User-Agent": "ForgeDock/0.1.0 (SW Forge bug report)",
         },
@@ -448,7 +426,7 @@ def send_bug_via_relay(bug_dir: str, reporter_email: str = "") -> dict:
         raise RuntimeError("一键发送被服务拒绝：%s" % (message or raw[:500]))
     return {
         "ok": True,
-        "via": "formsubmit",
+        "via": "flowform",
         "to": to_addr,
         "subject": subject,
         "message": message,

@@ -626,8 +626,8 @@ class ForgeDockWindow(QMainWindow):
         opts.addStretch(1)
         fv.addLayout(opts)
         fv.addWidget(_muted(
-            "一键发送说明：报告会通过第三方表单中转（FormSubmit）发到固定收件邮箱，不需要邮箱授权码。"
-            "首次发送可能需要收件箱点一次激活链接；之后即可直接送达。中转服务会接触报告内容，请先确认下面的隐私提示。"))
+            "一键发送说明：报告会通过第三方表单中转（FlowForm）发到固定收件邮箱，不需要邮箱授权码或激活步骤。"
+            "中转服务会接触报告内容，请先确认下面的隐私提示。"))
         fv.addWidget(_muted(
             "隐私与免责提示：报告会包含环境信息、最近失败 op、脱敏日志（本地路径、用户名、邮箱、token 等会尽量替换）"
             "以及你填写的内容，仍可能包含文档名、特征名、模型/图纸等业务信息。自动脱敏不能保证完全清除敏感内容，"
@@ -1806,18 +1806,16 @@ class ForgeDockWindow(QMainWindow):
                     response_note = relay.get("message") or ""
                     lines.extend([
                         "",
-                        "发送结果：已提交一键发送（FormSubmit 中转）",
+                        "发送结果：已提交一键发送（FlowForm 中转）",
                         "收件人：%s" % relay.get("to", mail.get("to", "?")),
                     ])
                     if response_note:
                         lines.append("服务回执：%s" % response_note)
-                    lines.append("提示：首次使用请检查收件箱里的 FormSubmit 激活邮件；激活后再发送一次即可直接送达。")
+                    lines.append("提示：请到收件邮箱查收（含垃圾箱）；报告正文已直接写入邮件。")
                     self.bug_privacy_ack.setChecked(False)
                     self.bug_result.setPlainText("\n".join(lines))
                     self.statusBar().showMessage("Bug 报告已提交发送：%s" % data.get("bugId", "?"))
-                    note = ("已提交一键发送到：%s\n\nBug ID：%s\n\n"
-                            "首次使用：请到收件邮箱查看 FormSubmit 的激活邮件，点一次确认链接；"
-                            "如果这次没收到报告，激活后再点一次“发送报告”即可。"
+                    note = ("已通过表单中转发送到：%s\n\nBug ID：%s\n正文已写入邮件，请到收件邮箱查收（含垃圾箱）。"
                             % (relay.get("to", mail.get("to", "?")), data.get("bugId", "?")))
                     if response_note:
                         note += "\n\n服务回执：" + response_note
