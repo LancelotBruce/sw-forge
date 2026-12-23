@@ -4,7 +4,7 @@
 
 用法（在 sw-forge 目录下，任意 Python 3.9+，纯标准库）：
     python scripts/contract.py            # 校验（只读）：contract.json 与代码一致、三份文档计数/名单一致
-    python scripts/contract.py --sync     # 生成 contract.json，并把 README / TOOLS / SKILL 里的计数改对
+    python scripts/contract.py --sync     # 生成 contract.json，并把 PACKAGES / TOOLS / SKILL 里的计数改对
     python scripts/contract.py --json     # 输出机器可读结果（可与 --check / --sync 组合）
     python scripts/contract.py --repo DIR # 指向别的 sw-forge 根（测试用）
 
@@ -15,7 +15,7 @@
     MCP 工具= packages/core/py/forge_mcp.py 的 TOOLS 列表里的 sw_* 名称
 
 新增一个 op 只改代码一处：写好 @op → 跑 `python scripts/contract.py --sync`。
-若新 op 没注册 JS 工具，还需在 SKILL.md「op 速查」和 README/TOOLS 的「只有 op」句里补名字
+若新 op 没注册 JS 工具，还需在 SKILL.md「op 速查」和 PACKAGES/TOOLS 的「只有 op」句里补名字
 （--sync 不会替你编描述，缺了会直接报出来，退出码 1）。
 """
 import argparse
@@ -30,7 +30,7 @@ import sys
 PKGS = ["core", "feature", "surface", "mesh", "param", "drawing", "sheetmetal", "analysis"]
 SCHEMA = "sw-forge-contract/1"
 CONTRACT_REL = "contract.json"
-README_REL = "README.md"
+PACKAGES_REL = os.path.join("docs", "PACKAGES.md")
 TOOLS_REL = "TOOLS.md"
 SKILL_REL = os.path.join("docs", "skills", "sw-forge", "SKILL.md")
 MCP_PY_REL = os.path.join("packages", "core", "py", "forge_mcp.py")
@@ -358,18 +358,18 @@ def sub_once(text, pattern, repl, label, problems, flags=0):
     return new, new != text
 
 
-# ---------------------------------------------------------------- README
+# ---------------------------------------------------------------- PACKAGES（docs/PACKAGES.md）
 
-README_TABLE_RE = re.compile(
+PKG_TABLE_RE = re.compile(
     r"^(\|\s*sw-forge(?P<suffix>-[a-z]+)?\s*\|.*\|\s*)(?P<n>\d+)(\s*\|\s*)$", re.M)
-README_TOTAL_RE = r"共 \*\*(\d+) 个注册工具 / 桥 (\d+) 个 op\*\*"
-README_OPONLY_RE = r"(\d+) 个 op 只有 op、没注册 JS 工具：([^\n]*)"
+PKG_TOTAL_RE = r"共 \*\*(\d+) 个注册工具 / 桥 (\d+) 个 op\*\*"
+PKG_OPONLY_RE = r"(\d+) 个 op 只有 op、没注册 JS 工具：([^\n]*)"
 
 
-def check_or_sync_readme(repo, contract, sync, problems):
-    path = os.path.join(repo, README_REL)
+def check_or_sync_packages(repo, contract, sync, problems):
+    path = os.path.join(repo, PACKAGES_REL)
     if not os.path.isfile(path):
-        problems.append("README.md 不存在")
+        problems.append("docs/PACKAGES.md 不存在")
         return
     text = read_text(path)
     tools_n = contract["counts"]["tools"]
@@ -384,36 +384,36 @@ def check_or_sync_readme(repo, contract, sync, problems):
             return m.group(0)
         return m.group(1) + str(n) + m.group(4)
 
-    new = README_TABLE_RE.sub(repl_table, text)
+    new = PKG_TABLE_RE.sub(repl_table, text)
     if new != text:
         if sync:
             text = new
         else:
-            problems.append("README.md：工具表每包数量与代码不一致")
+            problems.append("docs/PACKAGES.md：工具表每包数量与代码不一致")
 
-    new, changed = sub_once(text, README_TOTAL_RE, r"共 **%d 个注册工具 / 桥 %d 个 op**" % (tools_n, ops_n),
-                            "README.md 总计数", problems)
+    new, changed = sub_once(text, PKG_TOTAL_RE, r"共 **%d 个注册工具 / 桥 %d 个 op**" % (tools_n, ops_n),
+                            "docs/PACKAGES.md 总计数", problems)
     if changed:
         if sync:
             text = new
         else:
-            problems.append("README.md：总计数与代码不一致（应为 %d 工具 / %d op）" % (tools_n, ops_n))
+            problems.append("docs/PACKAGES.md：总计数与代码不一致（应为 %d 工具 / %d op）" % (tools_n, ops_n))
 
-    ms = list(re.finditer(README_OPONLY_RE, text))
+    ms = list(re.finditer(PKG_OPONLY_RE, text))
     if len(ms) != 1:
-        problems.append("README.md：『N 个 op 只有 op』句命中 %d 处（应 1 处）" % len(ms))
+        problems.append("docs/PACKAGES.md：『N 个 op 只有 op』句命中 %d 处（应 1 处）" % len(ms))
     else:
         m = ms[0]
         n_old = m.group(1)
         names_part = m.group(2)
         missing = [n for n in op_only if ("`%s`" % n) not in names_part]
         if missing:
-            problems.append("README.md：『只有 op』句缺名字 %s（请补说明）" % "、".join(missing))
+            problems.append("docs/PACKAGES.md：『只有 op』句缺名字 %s（请补说明）" % "、".join(missing))
         if n_old != str(len(op_only)):
             if sync and not missing:
                 text = text[:m.start(1)] + str(len(op_only)) + text[m.end(1):]
             elif not sync:
-                problems.append("README.md：『只有 op』数量 %s ≠ %d" % (n_old, len(op_only)))
+                problems.append("docs/PACKAGES.md：『只有 op』数量 %s ≠ %d" % (n_old, len(op_only)))
 
     if sync:
         write_text(path, text)
@@ -602,13 +602,13 @@ def main():
                 problems.append("contract.json 与代码扫描结果不一致（跑 python scripts/contract.py --sync）")
 
     # 2) 三份文档
-    check_or_sync_readme(repo, contract, args.sync, problems)
+    check_or_sync_packages(repo, contract, args.sync, problems)
     check_or_sync_tools(repo, contract, args.sync, problems)
     checks = {}
     check_or_sync_skill(repo, contract, checks, args.sync, problems)
     check_skill_coverage(contract, checks, problems)
     if support_ok:
-        for rel in (README_REL, TOOLS_REL, SKILL_REL):
+        for rel in (PACKAGES_REL, TOOLS_REL, SKILL_REL):
             check_or_sync_support_block(repo, rel, contract, args.sync, problems)
 
     if args.json:
@@ -645,7 +645,7 @@ def main():
                 print("  [!!] " + p)
             print("结果：不一致（%s）" % ("sync 后仍有需手补的项" if args.sync else "跑 --sync 可自动修计数/契约"))
         else:
-            print("契约 contract.json / README.md / TOOLS.md / SKILL.md：一致")
+            print("契约 contract.json / docs/PACKAGES.md / TOOLS.md / SKILL.md：一致")
             print("结果：OK")
 
     return 0 if not problems else 1
