@@ -35,6 +35,30 @@ import theme
 APP_DIR = Path(__file__).resolve().parent
 ICON_PATH = APP_DIR / "assets" / "forgedock.ico"
 PNG_PATH = APP_DIR / "assets" / "forgedock.png"
+APP_USER_MODEL_ID = "SWForge.ForgeDock.1"
+
+
+def _load_app_icon() -> QIcon:
+    icon = QIcon()
+    if ICON_PATH.is_file():
+        icon.addFile(str(ICON_PATH))
+    if PNG_PATH.is_file():
+        pix = QPixmap(str(PNG_PATH))
+        if not pix.isNull():
+            for size in (16, 24, 32, 48, 64, 128, 256):
+                icon.addPixmap(pix.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+    return icon
+
+
+def _set_windows_app_id():
+    """让 Windows 任务栏使用 ForgeDock 自己的图标/分组，而不是 pythonw.exe 的图标。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:  # noqa: BLE001
+        pass
 PAGE_META = [
     ("概览", "桥、SolidWorks、Agent 接入状态与最近状态"),
     ("Bug 上报", "生成脱敏报告包，一键发送到固定收件人"),
@@ -179,8 +203,9 @@ class ForgeDockWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("ForgeDock · 锻坞")
-        if ICON_PATH.is_file():
-            self.setWindowIcon(QIcon(str(ICON_PATH)))
+        app_icon = _load_app_icon()
+        if not app_icon.isNull():
+            self.setWindowIcon(app_icon)
         self.resize(1240, 820)
         self.setMinimumSize(1080, 720)
         self.client = backend.BridgeClient()
@@ -2224,17 +2249,19 @@ def main():
             mapping = {"overview": 0, "bug": 1, "logs": 2, "tree": 3, "progress": 3,
                        "skilltree": 3, "settings": 4}
             page = mapping.get(sys.argv[i + 1].lower(), 0)
+    _set_windows_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName("ForgeDock")
+    app.setApplicationDisplayName("ForgeDock · 锻坞")
     app.setOrganizationName("SW Forge")
     app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
     font = QFont("Microsoft YaHei UI", 10)
     app.setFont(font)
     app.setStyleSheet(theme.QSS)
-    icon_path = ICON_PATH if ICON_PATH.is_file() else PNG_PATH
-    if icon_path.is_file():
-        app.setWindowIcon(QIcon(str(icon_path)))
+    app_icon = _load_app_icon()
+    if not app_icon.isNull():
+        app.setWindowIcon(app_icon)
     server = single_instance_guard(app)
     if server is None:
         return 0
