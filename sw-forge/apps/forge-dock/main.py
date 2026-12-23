@@ -189,6 +189,8 @@ class ForgeDockWindow(QMainWindow):
         self._selected_failure = None
         self._ops_cache = []
         self._settings_cache = backend.settings()
+        self._update_status_override = ""
+        self._latest_release_url = backend.RELEASES_URL
         self._build_ui()
         self._build_tray()
         self._timer = QTimer(self)
@@ -751,15 +753,19 @@ class ForgeDockWindow(QMainWindow):
         self.update_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         uv.addWidget(self.update_label)
         ub = QHBoxLayout()
-        check_btn = _button("检查更新", ghost=True)
-        check_btn.clicked.connect(self.on_check_update)
-        open_repo_btn = _button("打开仓库目录", ghost=True)
+        self.update_check_btn = _button("检查更新", ghost=True)
+        self.update_check_btn.clicked.connect(self.on_check_update)
+        self.open_releases_btn = _button("打开发布页 / 下载", primary=True)
+        self.open_releases_btn.clicked.connect(self.on_open_releases)
+        open_repo_btn = _button("打开本地仓库目录", ghost=True)
         open_repo_btn.clicked.connect(lambda: self._open_path(str(backend.REPO_ROOT)))
-        ub.addWidget(check_btn)
+        ub.addWidget(self.update_check_btn)
+        ub.addWidget(self.open_releases_btn)
         ub.addWidget(open_repo_btn)
         ub.addStretch(1)
         uv.addLayout(ub)
-        uv.addWidget(_muted("更新通道尚未接入：后续增加 latest.json / GitHub Releases / 离线 zip 导入、SHA-256 校验与失败回滚；本版不执行下载。"))
+        uv.addWidget(_muted("下载与版本发布统一走 GitHub Releases（%s）；检查更新只读取最新 Release 标签，"
+                            "下载按钮打开 Release 页面，不在程序内覆盖安装。" % backend.GITHUB_REPO))
         cv.addWidget(update_card)
 
         about_card = QFrame()
@@ -1114,11 +1120,51 @@ class ForgeDockWindow(QMainWindow):
             self._open_path(cfg.get("home", ""))
 
     def on_check_update(self):
-        QMessageBox.information(
-            self, "检查更新",
-            "当前 ForgeDock %s · SW Forge %s。\n\n更新通道尚未接入：后续版本会增加 latest.json / "
-            "GitHub Releases / 离线 zip 导入、SHA-256 校验和失败回滚。本版不会下载或覆盖任何文件。"
-            % (backend.LAUNCHER_VERSION, backend.app_version()))
+        self.update_check_btn.setEnabled(False)
+        self.update_label.setText("正在查询 GitHub Releases…")
+        self.statusBar().showMessage("正在检查更新…")
+
+        def done(res):
+            self.update_check_btn.setEnabled(True)
+            res = res or {}
+            releases = res.get("releasesUrl") or backend.RELEASES_URL
+            if not res.get("ok"):
+                msg = "检查更新失败：%s\n发布页：%s" % (res.get("error") or "未知错误", releases)
+                self._update_status_override = msg
+                self.update_label.setText(msg)
+                self.statusBar().showMessage("检查更新失败")
+                QMessageBox.warning(self, "检查更新", msg)
+                return
+            tag = res.get("tag") or ("v" + str(res.get("version") or ""))
+            cur = res.get("currentVersion") or backend.app_version()
+            url = res.get("url") or releases
+            self._latest_release_url = url
+            if res.get("hasUpdate"):
+                msg = "发现新版本：%s（当前 %s）\n下载页面：%s" % (tag, cur, url)
+                self.statusBar().showMessage("发现新版本 %s" % tag)
+            else:
+                msg = "已是最新版本（当前 %s，最新 Release %s）\n发布页：%s" % (cur, tag, releases)
+                self.statusBar().showMessage("已是最新版本")
+            self._update_status_override = msg
+            self.update_label.setText(msg)
+            QMessageBox.information(self, "检查更新", msg)
+
+        def failed(msg):
+            self.update_check_btn.setEnabled(True)
+            msg = "检查更新失败：%s" % msg
+            self._update_status_override = msg + "\n发布页：" + backend.RELEASES_URL
+            self.update_label.setText(self._update_status_override)
+            self.statusBar().showMessage(msg[:140])
+            QMessageBox.warning(self, "检查更新", msg)
+
+        self.run_async(backend.check_latest_release, done, failed)
+
+    def on_open_releases(self):
+        url = self._latest_release_url or backend.RELEASES_URL
+        if QDesktopServices.openUrl(QUrl(url)):
+            self.statusBar().showMessage("已打开 Release 页面：%s" % url)
+        else:
+            QMessageBox.warning(self, "打开发布页失败", url)
 
     # ---------------------------------------------------------------- console
     def _load_ops_list(self):
@@ -1343,9 +1389,12 @@ class ForgeDockWindow(QMainWindow):
             "background: %s; color: #0B1220;" % (theme.COLORS["ok"] if skill_ok else theme.COLORS["warn"]))
         self.agent_path_label.setText("技能目录：%s\nMCP 脚本：%s" % (cfg.get("skillDir"), cfg.get("mcpScript")))
         self.mcp_text.setPlainText(backend.mcp_config_text())
-        self.update_label.setText(
-            "ForgeDock %s（MVP） · SW Forge %s\n更新状态：未接入更新源（不下载、不覆盖）"
-            % (backend.LAUNCHER_VERSION, cfg.get("repoVersion") or backend.app_version()))
+        default_update = (
+            "ForgeDock %s（MVP） · SW Forge %s\n"
+            "更新源：GitHub Releases · %s\n"
+            "状态：点击“检查更新”读取最新 Release；“打开发布页 / 下载”打开仓库 Release 页面。"
+            % (backend.LAUNCHER_VERSION, cfg.get("repoVersion") or backend.app_version(), backend.GITHUB_REPO))
+        self.update_label.setText(self._update_status_override or default_update)
 
 
 def single_instance_guard(app) -> QLocalServer | None:

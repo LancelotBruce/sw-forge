@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,9 @@ from pathlib import Path
 APP_DIR = Path(__file__).resolve().parent
 REPO_ROOT = APP_DIR.parents[1]
 LAUNCHER_VERSION = "0.1.0"
+GITHUB_REPO = "LancelotBruce/sw-forge"
+RELEASES_URL = "https://github.com/%s/releases" % GITHUB_REPO
+LATEST_RELEASE_URL = RELEASES_URL + "/latest"
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -446,6 +450,57 @@ def mcp_config_text() -> str:
     if env:
         server["env"] = env
     return json.dumps({"mcpServers": {"sw-forge": server}}, ensure_ascii=False, indent=2)
+
+
+def _version_tuple(version: str) -> tuple:
+    nums = [int(x) for x in re.findall(r"\d+", str(version or ""))]
+    return tuple(nums) if nums else (0,)
+
+
+def check_latest_release(timeout: float = 12.0) -> dict:
+    """Query the repository's GitHub Releases page (redirects to /releases/tag/<tag>).
+
+    Avoids the unauthenticated GitHub API rate limit; falls back to the release
+    page itself when the repository has no published release yet.
+    """
+    current = app_version()
+    req = urllib.request.Request(
+        LATEST_RELEASE_URL,
+        headers={"User-Agent": "ForgeDock/%s" % LAUNCHER_VERSION, "Accept": "text/html"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            final_url = resp.geturl() or LATEST_RELEASE_URL
+            html = _decode(resp.read(400000))
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "error": str(exc),
+            "currentVersion": current,
+            "releasesUrl": RELEASES_URL,
+            "url": RELEASES_URL,
+            "hasUpdate": False,
+        }
+    tag = ""
+    m = re.search(r"/releases/tag/([^/?#]+)", final_url)
+    if m:
+        tag = urllib.parse.unquote(m.group(1))
+    if not tag:
+        m = re.search(r"<title>\s*Release\s+([^\s—<]+)", html)
+        if m:
+            tag = m.group(1)
+    latest_version = tag.lstrip("vV") if tag else ""
+    has_update = bool(latest_version and _version_tuple(latest_version) > _version_tuple(current))
+    return {
+        "ok": bool(tag),
+        "tag": tag,
+        "version": latest_version,
+        "currentVersion": current,
+        "hasUpdate": has_update,
+        "url": final_url if tag else RELEASES_URL,
+        "releasesUrl": RELEASES_URL,
+        "error": "" if tag else "仓库暂未发布 Release",
+    }
 
 
 def pretty_json(obj) -> str:
