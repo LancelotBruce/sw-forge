@@ -29,6 +29,8 @@ D:\Python\python.exe -m pip install -r requirements.txt
 
 登录状态保存在工作目录的 `forge-dock-github.json`，其中 token 使用 Windows DPAPI 加密，不保存 GitHub 密码；`client_secret` 不进入客户端。
 
+完整登录流程、异常状态与边界见 [ForgeDock GitHub 身份登录流程（Device Flow）](../../docs/FORGEDOCK-GITHUB-LOGIN.md)。
+
 ## 当前功能
 
 - **概览**：桥在线/离线、SolidWorks 进程、Agent 技能安装状态、Bug 报告数、最近失败 op、实时日志流（只读状态，不提供启动/重载桥或执行 op）
