@@ -95,6 +95,9 @@ def settings() -> dict:
     except (TypeError, ValueError):
         port = 0
     skill_dir = Path.home() / "Doubao" / "skills" / "sw-forge"
+    bug_mail_to = (os.environ.get("SW_FORGE_BUG_MAIL_TO", "").strip()
+                   or str(cfg.get("bug_mail_to") or "").strip()
+                   or "lancelotbruce@users.noreply.github.com")
     return {
         "configPath": str(config_path()),
         "configExists": config_path().is_file(),
@@ -105,6 +108,7 @@ def settings() -> dict:
         "port": port,
         "logs": logs,
         "bugs": bugs,
+        "bugMailTo": bug_mail_to,
         "skillDir": str(skill_dir),
         "skillInstalled": (skill_dir / "SKILL.md").is_file(),
         "mcpScript": str(Path(home) / "packages" / "core" / "py" / "forge_mcp.py"),
@@ -388,16 +392,7 @@ def list_bugs() -> list[dict]:
 
 
 def generate_bug_report(payload: dict) -> dict:
-    """Prefer bridge op; if bridge is down call core ops_bug directly via subprocess."""
-    client = BridgeClient()
-    if client.health(timeout=0.6):
-        resp = client.call_op("bug_report", payload, timeout=60)
-        if isinstance(resp, dict) and resp.get("ok"):
-            return resp.get("data") or {}
-        if isinstance(resp, dict):
-            raise RuntimeError("%s：%s" % (resp.get("code") or "BUG_REPORT_FAILED",
-                                           resp.get("message") or resp.get("msg") or "生成失败"))
-        raise RuntimeError("bug_report 返回异常：%r" % (resp,))
+    """Run the offline bug_report op in a fresh process so local config is read live."""
     cfg = settings()
     py_dir = Path(cfg["home"]) / "packages" / "core" / "py"
     code = (
@@ -426,6 +421,41 @@ def generate_bug_report(payload: dict) -> dict:
             except Exception:  # noqa: BLE001
                 continue
     raise RuntimeError("无法解析 bug_report 返回：%s" % out[:400])
+
+
+def refresh_bug_mail(bug_dir: str) -> dict:
+    """Regenerate .eml for an existing report using the latest local mail config."""
+    eml = Path(bug_dir) / "bug_report.eml"
+    if not eml.is_file():
+        raise RuntimeError("找不到邮件草稿：%s" % eml)
+    cfg = settings()
+    py_dir = Path(cfg["home"]) / "packages" / "core" / "py"
+    payload = {"action": "email", "bugId": Path(bug_dir).name}
+    code = (
+        "import sys, json\n"
+        "sys.path.insert(0, %r)\n"
+        "import ops_bug\n"
+        "print(json.dumps(ops_bug.bug_report(json.loads(sys.stdin.read())), ensure_ascii=False))\n"
+    ) % str(py_dir)
+    env = os.environ.copy()
+    env.setdefault("SW_FORGE_CONFIG", cfg["configPath"])
+    proc = subprocess.run(
+        [cfg["python"], "-c", code], input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        cwd=str(REPO_ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        timeout=30, creationflags=CREATE_NO_WINDOW,
+    )
+    out = _decode(proc.stdout).strip()
+    err = _decode(proc.stderr).strip()
+    if proc.returncode != 0:
+        raise RuntimeError(err or out or "重新生成邮件草稿失败")
+    for line in reversed(out.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                return json.loads(line)
+            except Exception:  # noqa: BLE001
+                continue
+    raise RuntimeError("无法解析邮件草稿返回：%s" % out[:400])
 
 
 def sync_skill() -> tuple[int, str]:

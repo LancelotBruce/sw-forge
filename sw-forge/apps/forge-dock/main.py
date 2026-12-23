@@ -196,6 +196,7 @@ class ForgeDockWindow(QMainWindow):
         self._monitor_polling = False
         self._log_events: list[dict] = []
         self._selected_log_event = None
+        self._last_alert_event = None
         self._unread_alerts = 0
         self._last_monitor_result = {}
         self._update_status_override = ""
@@ -558,7 +559,23 @@ class ForgeDockWindow(QMainWindow):
         fv.setContentsMargins(16, 14, 16, 14)
         fv.setSpacing(10)
         fv.addWidget(_section_title("生成 Bug 报告"))
-        fv.addWidget(_muted("会收集环境、桥 health、最近失败 op 与脱敏日志；收件人固定，生成 .eml 草稿后由邮件客户端发送。"))
+        self.bug_intro_label = _muted(
+            "会收集环境、桥 health、最近失败 op 与脱敏日志；收件人固定，生成 .eml 草稿后由邮件客户端发送。")
+        fv.addWidget(self.bug_intro_label)
+        self.bug_alert_banner = QFrame()
+        self.bug_alert_banner.setObjectName("alertBanner")
+        self.bug_alert_banner.setVisible(False)
+        abl = QHBoxLayout(self.bug_alert_banner)
+        abl.setContentsMargins(10, 8, 10, 8)
+        abl.setSpacing(8)
+        self.bug_alert_label = QLabel("● 检测到新的错误告警")
+        self.bug_alert_label.setStyleSheet("color: #FF5C6C; font-weight: 700;")
+        self.bug_alert_label.setWordWrap(True)
+        abl.addWidget(self.bug_alert_label, 1)
+        self.bug_alert_prefill_btn = _button("用此错误生成报告", ghost=True)
+        self.bug_alert_prefill_btn.clicked.connect(self.on_use_last_alert_bug)
+        abl.addWidget(self.bug_alert_prefill_btn)
+        fv.addWidget(self.bug_alert_banner)
         form = QFormLayout()
         form.setHorizontalSpacing(10)
         form.setVerticalSpacing(8)
@@ -608,9 +625,22 @@ class ForgeDockWindow(QMainWindow):
         opts.addWidget(self.bug_include_health)
         opts.addStretch(1)
         fv.addLayout(opts)
-        self.bug_submit_btn = _button("生成报告并查看", primary=True)
+        fv.addWidget(_muted(
+            "隐私与免责提示：报告会包含环境信息、最近失败 op、脱敏日志（本地路径、用户名、邮箱、token 等会尽量替换）"
+            "以及你填写的内容，仍可能包含文档名、特征名、模型/图纸等业务信息。自动脱敏不能保证完全清除敏感内容，"
+            "请确认收件人和内容后再发送；最终发送动作由你在本机邮件程序中确认，风险自负。"))
+        self.bug_privacy_ack = QCheckBox("我已阅读隐私提示，并同意生成和发送该报告")
+        self.bug_privacy_ack.toggled.connect(self._update_bug_send_state)
+        fv.addWidget(self.bug_privacy_ack)
+        bug_btns = QHBoxLayout()
+        self.bug_submit_btn = _button("生成报告并预览", ghost=True)
         self.bug_submit_btn.clicked.connect(self.on_generate_bug)
-        fv.addWidget(self.bug_submit_btn)
+        self.bug_send_btn = _button("发送报告", primary=True)
+        self.bug_send_btn.setEnabled(False)
+        self.bug_send_btn.clicked.connect(self.on_send_bug)
+        bug_btns.addWidget(self.bug_submit_btn)
+        bug_btns.addWidget(self.bug_send_btn, 1)
+        fv.addLayout(bug_btns)
         left_scroll.setWidget(form_card)
         layout.addWidget(left_scroll)
 
@@ -795,7 +825,7 @@ class ForgeDockWindow(QMainWindow):
         keys = [
             ("configPath", "配置文件"), ("home", "SW Forge 程序目录"), ("work", "数据目录"),
             ("python", "Python"), ("swExe", "SolidWorks"), ("port", "桥端口"),
-            ("logs", "日志目录"), ("bugs", "Bug 报告目录"),
+            ("logs", "日志目录"), ("bugs", "Bug 报告目录"), ("bugMailTo", "Bug 报告收件人"),
         ]
         for row, (key, label) in enumerate(keys):
             lbl = QLabel(label)
@@ -1149,16 +1179,17 @@ class ForgeDockWindow(QMainWindow):
     def _handle_log_alerts(self, alerts: list[dict]):
         if not alerts:
             return
-        if self.stack.currentIndex() != 3:
-            self._unread_alerts += len(alerts)
-            self._update_nav_alert_badge()
-            self._update_tray_tooltip()
+        self._unread_alerts += len(alerts)
+        self._update_nav_alert_badge()
+        self._update_tray_tooltip()
+        first = alerts[-1]
+        self._last_alert_event = first
+        self._update_bug_alert_banner(first)
         if not self.tray:
             return
         has_err = any(a.get("level") == "error" for a in alerts)
         if self.isActiveWindow() and not has_err:
             return
-        first = alerts[0]
         body = "%s · %s" % (first.get("sourceLabel") or "", first.get("text") or "")
         if len(alerts) > 1:
             body += "（另有 %d 条）" % (len(alerts) - 1)
@@ -1168,6 +1199,26 @@ class ForgeDockWindow(QMainWindow):
             QSystemTrayIcon.Critical if has_err else QSystemTrayIcon.Warning,
             4500,
         )
+
+    def _update_bug_alert_banner(self, ev: dict | None = None):
+        if not hasattr(self, "bug_alert_banner"):
+            return
+        if not ev:
+            self.bug_alert_banner.setVisible(False)
+            return
+        src = ev.get("sourceLabel") or ev.get("source") or "日志"
+        target = ev.get("op") or ev.get("code") or ev.get("kind") or "异常"
+        text = "%s · %s · %s" % (src, target, ev.get("text") or "")
+        self.bug_alert_label.setText("● 检测到新错误：" + text[:180])
+        self.bug_alert_label.setToolTip(text)
+        self.bug_alert_banner.setVisible(True)
+
+    def on_use_last_alert_bug(self):
+        if not self._last_alert_event:
+            QMessageBox.information(self, "Bug 报告", "当前没有新的错误告警。")
+            return
+        self._prefill_bug_from_event(self._last_alert_event)
+        self.statusBar().showMessage("已用最新错误告警预填 Bug 表单")
 
     def _mark_alerts_read(self):
         if self._unread_alerts:
@@ -1181,6 +1232,9 @@ class ForgeDockWindow(QMainWindow):
         text = "  " + PAGE_META[3][0]
         if self._unread_alerts > 0:
             text += "  ● %d" % min(self._unread_alerts, 99)
+            self.log_nav_btn.setStyleSheet("color: #FF5C6C; font-weight: 800;")
+        else:
+            self.log_nav_btn.setStyleSheet("")
         self.log_nav_btn.setText(text)
 
     def _update_tray_tooltip(self):
@@ -1305,8 +1359,7 @@ class ForgeDockWindow(QMainWindow):
             lines.append("原始：%s" % raw[:1400])
         self.log_detail.setPlainText("\n".join(lines))
 
-    def on_log_use_bug(self):
-        ev = self._selected_log_event
+    def _prefill_bug_from_event(self, ev: dict):
         if not ev:
             return
         self.switch_page(2)
@@ -1325,6 +1378,14 @@ class ForgeDockWindow(QMainWindow):
         self.bug_msg.setText(str(ev.get("text") or "")[:300])
         self.bug_steps.setPlainText("1. 复现对应操作\n2. 在 ForgeDock「日志监控」页观察到该条日志")
         self.bug_actual.setText(str(ev.get("text") or "")[:300])
+        if hasattr(self, "bug_privacy_ack"):
+            self.bug_privacy_ack.setChecked(False)
+
+    def on_log_use_bug(self):
+        ev = self._selected_log_event
+        if not ev:
+            return
+        self._prefill_bug_from_event(ev)
         self.statusBar().showMessage("已用选中的日志预填 Bug 表单")
 
     def on_copy_log_filtered(self):
@@ -1660,7 +1721,7 @@ class ForgeDockWindow(QMainWindow):
         self.run_async(work, done, failed)
 
     # ---------------------------------------------------------------- bug page
-    def on_generate_bug(self):
+    def _bug_payload(self) -> tuple[str, dict]:
         title = self.bug_title.text().strip() or ("ForgeDock 反馈 " + time.strftime("%Y-%m-%d %H:%M"))
         payload = {
             "action": "create",
@@ -1680,13 +1741,36 @@ class ForgeDockWindow(QMainWindow):
             "includeHealth": self.bug_include_health.isChecked(),
             "openMail": False,
         }
+        return title, payload
+
+    def _update_bug_send_state(self, *_):
+        if not hasattr(self, "bug_send_btn"):
+            return
+        busy = bool(getattr(self, "_bug_report_busy", False))
+        self.bug_send_btn.setEnabled(bool(self.bug_privacy_ack.isChecked()) and not busy)
+
+    def on_generate_bug(self):
+        self._start_bug_report(send=False)
+
+    def on_send_bug(self):
+        if not self.bug_privacy_ack.isChecked():
+            QMessageBox.information(self, "需要确认隐私提示", "请先勾选“我已阅读隐私提示，并同意生成和发送该报告”。")
+            return
+        self._start_bug_report(send=True)
+
+    def _start_bug_report(self, send: bool = False):
+        title, payload = self._bug_payload()
+        self._bug_report_busy = True
         self.bug_submit_btn.setEnabled(False)
         self.bug_submit_btn.setText("正在生成…")
+        self._update_bug_send_state()
         self.statusBar().showMessage("正在生成 Bug 报告…")
 
         def done(data):
+            self._bug_report_busy = False
             self.bug_submit_btn.setEnabled(True)
-            self.bug_submit_btn.setText("生成报告并查看")
+            self.bug_submit_btn.setText("生成报告并预览")
+            self._update_bug_send_state()
             self._last_bug_info = data or {}
             mail = data.get("mail") or {}
             files = data.get("files") or {}
@@ -1703,13 +1787,29 @@ class ForgeDockWindow(QMainWindow):
                 "",
                 "说明：%s" % data.get("message", ""),
             ]
+            eml = data.get("emlPath") or files.get("eml") or ""
+            if send and eml:
+                ok, msg = backend.open_path(str(eml))
+                if ok:
+                    lines.append("发送方式：已打开 .eml 草稿；请在邮件程序中确认收件人后自行点击发送。")
+                    self.bug_privacy_ack.setChecked(False)
+                    note = ("报告已生成并交给本机邮件程序。\n收件人：%s\n\n请在邮件程序中确认内容后自行点击“发送”。"
+                            % mail.get("to", "?"))
+                    QMessageBox.information(self, "邮件草稿已打开", note)
+                else:
+                    lines.append("打开邮件草稿失败：%s" % msg)
+                    note = ("报告已生成，但无法自动打开邮件程序：%s\n\n请手动打开 .eml 草稿：\n%s"
+                            % (msg, eml))
+                    QMessageBox.warning(self, "请手动发送邮件草稿", note)
             self.bug_result.setPlainText("\n".join(lines))
             self.statusBar().showMessage("已生成 Bug 报告：%s" % data.get("bugId", "?"))
             self.refresh_bug_history()
 
         def failed(msg):
+            self._bug_report_busy = False
             self.bug_submit_btn.setEnabled(True)
-            self.bug_submit_btn.setText("生成报告并查看")
+            self.bug_submit_btn.setText("生成报告并预览")
+            self._update_bug_send_state()
             self.statusBar().showMessage("生成 Bug 报告失败：%s" % msg[:160])
             QMessageBox.warning(self, "生成 Bug 报告失败", msg)
 
@@ -1781,6 +1881,11 @@ class ForgeDockWindow(QMainWindow):
             "background: %s; color: #0B1220;" % (theme.COLORS["ok"] if skill_ok else theme.COLORS["warn"]))
         self.agent_path_label.setText("技能目录：%s\nMCP 脚本：%s" % (cfg.get("skillDir"), cfg.get("mcpScript")))
         self.mcp_text.setPlainText(backend.mcp_config_text())
+        if hasattr(self, "bug_intro_label"):
+            self.bug_intro_label.setText(
+                "会收集环境、桥 health、最近失败 op 与脱敏日志；收件人固定为 %s；"
+                "发送报告只生成并打开 .eml 草稿，由你在邮件客户端确认发送。"
+                % (cfg.get("bugMailTo") or "—"))
         default_update = (
             "ForgeDock %s（MVP） · SW Forge %s\n"
             "更新源：GitHub Releases · %s\n"

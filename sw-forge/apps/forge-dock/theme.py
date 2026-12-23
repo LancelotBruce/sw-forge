@@ -34,6 +34,7 @@ QFrame#statCard { background: #111B2E; border: 1px solid #23324D; border-radius:
 QFrame#sidebar { background: #0E1729; border-right: 1px solid #1D2B45; }
 QFrame#sidebarFooter { background: #111B2E; border: 1px solid #23324D; border-radius: 10px; }
 QFrame#hline { background: #23324D; max-height: 1px; border: none; }
+QFrame#alertBanner { background: #2A1620; border: 1px solid #6B2B3A; border-radius: 8px; }
 
 QPushButton {
     background: #1A2942; border: 1px solid #2D4162; border-radius: 8px;
