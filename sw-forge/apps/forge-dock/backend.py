@@ -5,20 +5,17 @@ No third-party dependencies here (only stdlib); the UI layer uses PySide6.
 """
 from __future__ import annotations
 
-import email
-from email import policy
 import json
 import os
 import re
 import shutil
-import smtplib
-import ssl
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
@@ -363,106 +360,99 @@ def recent_failures(limit: int = 15) -> list[dict]:
     return rows[:limit]
 
 
-SMTP_PRESETS = {
-    "gmail.com": ("smtp.gmail.com", 465),
-    "googlemail.com": ("smtp.gmail.com", 465),
-    "qq.com": ("smtp.qq.com", 465),
-    "foxmail.com": ("smtp.qq.com", 465),
-    "163.com": ("smtp.163.com", 465),
-    "126.com": ("smtp.126.com", 465),
-    "yeah.net": ("smtp.yeah.net", 465),
-    "sina.com": ("smtp.sina.com", 465),
-    "outlook.com": ("smtp.office365.com", 587),
-    "hotmail.com": ("smtp.office365.com", 587),
-    "live.com": ("smtp.office365.com", 587),
-}
-
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+FORMSUBMIT_AJAX = "https://formsubmit.co/ajax/%s"
 
 
-def smtp_preset(sender_email: str) -> tuple[str, int]:
-    addr = str(sender_email or "").strip().lower()
-    if "@" not in addr:
-        return "", 465
-    domain = addr.rsplit("@", 1)[1]
-    if domain in SMTP_PRESETS:
-        return SMTP_PRESETS[domain]
-    return "smtp.%s" % domain, 465
+def _multipart_body(fields: dict, files: list[tuple[str, str, bytes, str]]):
+    boundary = "----ForgeDockBoundary" + uuid.uuid4().hex
+    chunks = []
+    for key, value in fields.items():
+        chunks.append(
+            ("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n" % (boundary, key)).encode("utf-8"))
+        chunks.append(str(value).encode("utf-8"))
+        chunks.append(b"\r\n")
+    for key, filename, data, content_type in files:
+        chunks.append((
+            "--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s\"\r\n"
+            "Content-Type: %s\r\n\r\n" % (boundary, key, filename, content_type)).encode("utf-8"))
+        chunks.append(data)
+        chunks.append(b"\r\n")
+    chunks.append(("--%s--\r\n" % boundary).encode("utf-8"))
+    return b"".join(chunks), "multipart/form-data; boundary=%s" % boundary
 
 
-def send_bug_mail(bug_dir: str, sender_email: str, auth_code: str,
-                  smtp_host: str = "", smtp_port: int = 0) -> dict:
-    """Send an existing bug_report.eml through the built-in SMTP client."""
-    sender = str(sender_email or "").strip()
-    if not _EMAIL_RE.match(sender):
-        raise RuntimeError("发件邮箱格式不正确：%r" % sender_email)
-    code = str(auth_code or "")
-    if not code:
-        raise RuntimeError("缺少 SMTP 授权码/应用专用密码")
+def send_bug_via_relay(bug_dir: str, reporter_email: str = "") -> dict:
+    """One-click send via FormSubmit relay; no mailbox password/auth code needed."""
     cfg = settings()
     to_addr = str(cfg.get("bugMailTo") or "").strip()
     if not _EMAIL_RE.match(to_addr):
         raise RuntimeError("Bug 报告收件人配置不正确：%r" % to_addr)
-    eml = Path(bug_dir) / "bug_report.eml"
-    if not eml.is_file():
-        raise RuntimeError("找不到邮件草稿：%s" % eml)
-    with open(eml, "rb") as fh:
-        msg = email.message_from_binary_file(fh, policy=policy.default)
-    # Recipient is fixed by config; From must be the authenticated sender for Gmail/QQ/163.
-    if "To" in msg:
-        msg.replace_header("To", to_addr)
-    else:
-        msg["To"] = to_addr
-    if "From" in msg:
-        msg.replace_header("From", sender)
-    else:
-        msg["From"] = sender
-    if "X-Unsent" in msg:
-        del msg["X-Unsent"]
-
-    auto_host, auto_port = smtp_preset(sender)
-    host = str(smtp_host or "").strip() or auto_host
-    try:
-        port = int(smtp_port or 0) or auto_port or 465
-    except (TypeError, ValueError):
-        port = auto_port or 465
-    if not host:
-        raise RuntimeError("无法识别 SMTP 服务器，请手动填写 smtp_host")
+    folder = Path(bug_dir)
+    report_md = folder / "report.md"
+    bundle = folder / "bundle.zip"
+    if not report_md.is_file() or not bundle.is_file():
+        raise RuntimeError("报告文件不完整：%s" % folder)
+    mail = {}
+    mail_json = folder / "mail.json"
+    if mail_json.is_file():
+        try:
+            mail = json.loads(mail_json.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            mail = {}
+    subject = str(mail.get("subject") or "SW Forge Bug Report")
+    body = report_md.read_text(encoding="utf-8", errors="replace")
+    # Keep the web form readable; full details remain inside bundle.zip.
+    if len(body) > 120000:
+        body = body[:119000] + "\n\n...（正文过长已截断，完整报告见附件 bundle.zip）"
+    fields = {
+        "_subject": subject,
+        "_captcha": "false",
+        "_template": "box",
+        "message": body,
+        "source": "ForgeDock 0.1.0 一键上报",
+    }
+    reporter = str(reporter_email or "").strip()
+    if reporter and _EMAIL_RE.match(reporter):
+        fields["email"] = reporter
+    files = [("attachment", "bundle.zip", bundle.read_bytes(), "application/zip")]
+    payload, content_type = _multipart_body(fields, files)
+    endpoint = FORMSUBMIT_AJAX % to_addr
+    req = urllib.request.Request(
+        endpoint,
+        data=payload,
+        headers={
+            "Content-Type": content_type,
+            "Accept": "application/json",
+            "User-Agent": "ForgeDock/0.1.0 (SW Forge bug report)",
+        },
+        method="POST",
+    )
     t0 = time.time()
-    context = ssl.create_default_context()
     try:
-        if port == 465:
-            with smtplib.SMTP_SSL(host, port, timeout=30, context=context) as smtp:
-                smtp.login(sender, code)
-                smtp.send_message(msg, from_addr=sender, to_addrs=[to_addr])
-        else:
-            with smtplib.SMTP(host, port, timeout=30) as smtp:
-                smtp.ehlo()
-                try:
-                    smtp.starttls(context=context)
-                    smtp.ehlo()
-                except smtplib.SMTPNotSupportedError:
-                    pass
-                smtp.login(sender, code)
-                smtp.send_message(msg, from_addr=sender, to_addrs=[to_addr])
-    except smtplib.SMTPAuthenticationError as exc:
-        raise RuntimeError(
-            "发件邮箱认证失败：请检查邮箱地址，并使用 SMTP 授权码/应用专用密码"
-            "（Gmail 需开启两步验证后生成 App Password，QQ/163 使用独立授权码）；原始错误：%s"
-            % (getattr(exc, "smtp_error", b"") or exc)
-        ) from exc
-    except smtplib.SMTPRecipientsRefused as exc:
-        raise RuntimeError("收件人被 SMTP 服务器拒绝：%s" % exc) from exc
-    except (smtplib.SMTPException, OSError, ssl.SSLError) as exc:
-        raise RuntimeError("SMTP 发送失败（%s:%s）：%s" % (host, port, exc)) from exc
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            status = resp.status
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        raise RuntimeError("一键发送失败（HTTP %s）：%s" % (exc.code, detail)) from exc
+    except (urllib.error.URLError, OSError) as exc:
+        raise RuntimeError("一键发送失败（网络）：%s" % exc) from exc
+    try:
+        data = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        data = {"success": "true" if 200 <= status < 300 else "false", "message": raw[:500]}
+    ok = data.get("success") is True or str(data.get("success", "")).lower() == "true"
+    message = str(data.get("message") or "").strip()
+    if not ok:
+        raise RuntimeError("一键发送被服务拒绝：%s" % (message or raw[:500]))
     return {
         "ok": True,
-        "from": sender,
+        "via": "formsubmit",
         "to": to_addr,
-        "host": host,
-        "port": port,
+        "subject": subject,
+        "message": message,
         "seconds": round(time.time() - t0, 2),
-        "messageId": str(msg.get("Message-ID") or ""),
     }
 
 

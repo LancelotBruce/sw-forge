@@ -35,7 +35,7 @@ PNG_PATH = APP_DIR / "assets" / "forgedock.png"
 PAGE_META = [
     ("概览", "桥、SolidWorks、Agent 与最近状态"),
     ("操作台", "调用任意 op；写操作仍走桥原有守卫"),
-    ("Bug 上报", "生成脱敏报告包，由 ForgeDock 内置 SMTP 直接发送"),
+    ("Bug 上报", "生成脱敏报告包，一键发送到固定收件人"),
     ("日志监控", "实时监控 SW 桥、SolidWorks 与 Agent MCP 日志"),
     ("设置与关于", "环境路径、Agent 接入与版本信息"),
 ]
@@ -560,7 +560,7 @@ class ForgeDockWindow(QMainWindow):
         fv.setSpacing(10)
         fv.addWidget(_section_title("生成 Bug 报告"))
         self.bug_intro_label = _muted(
-            "会收集环境、桥 health、最近失败 op 与脱敏日志；收件人固定，内置 SMTP 直接发送，不依赖本机邮件软件。")
+            "会收集环境、桥 health、最近失败 op 与脱敏日志；收件人固定，点“发送报告”后经中转直发，不需要邮箱授权码或本机邮件软件。")
         fv.addWidget(self.bug_intro_label)
         self.bug_alert_banner = QFrame()
         self.bug_alert_banner.setObjectName("alertBanner")
@@ -608,7 +608,7 @@ class ForgeDockWindow(QMainWindow):
         self.bug_actual = QLineEdit()
         form.addRow("实际结果", self.bug_actual)
         self.bug_email = QLineEdit()
-        self.bug_email.setPlaceholderText("可选；留空则使用发件邮箱")
+        self.bug_email.setPlaceholderText("可选；填了会作为回复地址")
         form.addRow("反馈人邮箱", self.bug_email)
         fv.addLayout(form)
         opts = QHBoxLayout()
@@ -625,35 +625,9 @@ class ForgeDockWindow(QMainWindow):
         opts.addWidget(self.bug_include_health)
         opts.addStretch(1)
         fv.addLayout(opts)
-        fv.addWidget(_section_title("内置发信（SMTP）"))
-        smtp_form = QFormLayout()
-        smtp_form.setHorizontalSpacing(10)
-        smtp_form.setVerticalSpacing(8)
-        smtp_form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.bug_sender_email = QLineEdit()
-        self.bug_sender_email.setPlaceholderText("发送者邮箱，如 lancebruce100@gmail.com")
-        smtp_form.addRow("发件邮箱", self.bug_sender_email)
-        self.bug_smtp_password = QLineEdit()
-        self.bug_smtp_password.setEchoMode(QLineEdit.Password)
-        self.bug_smtp_password.setPlaceholderText("SMTP 授权码 / 应用专用密码（仅本次使用，不保存）")
-        smtp_form.addRow("授权码", self.bug_smtp_password)
-        self._smtp_host_auto = ""
-        self.bug_sender_email.textChanged.connect(self._auto_fill_smtp_host)
-        smtp_host_row = QHBoxLayout()
-        smtp_host_row.setSpacing(8)
-        self.bug_smtp_host = QLineEdit()
-        self.bug_smtp_host.setPlaceholderText("自动识别，如 smtp.gmail.com")
-        smtp_host_row.addWidget(self.bug_smtp_host, 1)
-        smtp_host_row.addWidget(QLabel("端口"))
-        self.bug_smtp_port = QSpinBox()
-        self.bug_smtp_port.setRange(1, 65535)
-        self.bug_smtp_port.setValue(465)
-        smtp_host_row.addWidget(self.bug_smtp_port)
-        smtp_form.addRow("SMTP 服务器", smtp_host_row)
-        fv.addLayout(smtp_form)
         fv.addWidget(_muted(
-            "说明：授权码只用于本次 SMTP 发送，不写入报告、日志或配置文件。Gmail 需开启两步验证并生成 App Password；"
-            "QQ/163 使用邮箱设置里的 SMTP 授权码。端口 465 走 SSL，587 走 STARTTLS。"))
+            "一键发送说明：报告会通过第三方表单中转（FormSubmit）发到固定收件邮箱，不需要邮箱授权码。"
+            "首次发送可能需要收件箱点一次激活链接；之后即可直接送达。中转服务会接触报告内容，请先确认下面的隐私提示。"))
         fv.addWidget(_muted(
             "隐私与免责提示：报告会包含环境信息、最近失败 op、脱敏日志（本地路径、用户名、邮箱、token 等会尽量替换）"
             "以及你填写的内容，仍可能包含文档名、特征名、模型/图纸等业务信息。自动脱敏不能保证完全清除敏感内容，"
@@ -1764,25 +1738,13 @@ class ForgeDockWindow(QMainWindow):
             "op": self.bug_op.text().strip(),
             "errorCode": self.bug_code.text().strip(),
             "errorMessage": self.bug_msg.text().strip(),
-            "reporterEmail": self.bug_email.text().strip() or self.bug_sender_email.text().strip(),
+            "reporterEmail": self.bug_email.text().strip(),
             "includeLogs": self.bug_include_logs.isChecked(),
             "logLines": int(self.bug_log_lines.value()),
             "includeHealth": self.bug_include_health.isChecked(),
             "openMail": False,
         }
         return title, payload
-
-    def _auto_fill_smtp_host(self, text: str):
-        if not hasattr(self, "bug_smtp_host"):
-            return
-        host, port = backend.smtp_preset(text)
-        if not host:
-            return
-        cur = self.bug_smtp_host.text().strip()
-        if not cur or cur == getattr(self, "_smtp_host_auto", ""):
-            self.bug_smtp_host.setText(host)
-            self.bug_smtp_port.setValue(port)
-            self._smtp_host_auto = host
 
     def _update_bug_send_state(self, *_):
         if not hasattr(self, "bug_send_btn"):
@@ -1797,42 +1759,24 @@ class ForgeDockWindow(QMainWindow):
         if not self.bug_privacy_ack.isChecked():
             QMessageBox.information(self, "需要确认隐私提示", "请先勾选“我已阅读隐私提示，并同意生成和发送该报告”。")
             return
-        sender = self.bug_sender_email.text().strip()
-        if not sender or "@" not in sender or "." not in sender.rsplit("@", 1)[-1]:
-            QMessageBox.information(self, "需要发件邮箱", "请在“发件邮箱”里填写完整邮箱地址，例如 lancebruce100@gmail.com。")
-            self.bug_sender_email.setFocus()
-            return
-        if not self.bug_smtp_password.text():
-            QMessageBox.information(
-                self, "需要 SMTP 授权码",
-                "内置发信需要发件邮箱的 SMTP 授权码/应用专用密码。\n\n"
-                "Gmail：开启两步验证后在 Google 账号里生成 App Password。\n"
-                "QQ/163：在邮箱设置里开启 SMTP 并生成授权码。\n\n"
-                "授权码只用于本次发送，不会保存到报告、日志或配置。")
-            self.bug_smtp_password.setFocus()
-            return
         self._start_bug_report(send=True)
 
     def _start_bug_report(self, send: bool = False):
         title, payload = self._bug_payload()
-        sender = self.bug_sender_email.text().strip()
-        auth_code = self.bug_smtp_password.text()
-        smtp_host = self.bug_smtp_host.text().strip()
-        smtp_port = int(self.bug_smtp_port.value())
+        reporter_email = payload.get("reporterEmail") or ""
         self._bug_report_busy = True
         self.bug_submit_btn.setEnabled(False)
         self.bug_submit_btn.setText("正在生成…")
         self._update_bug_send_state()
-        self.statusBar().showMessage("正在生成 Bug 报告并 SMTP 发送…" if send else "正在生成 Bug 报告…")
+        self.statusBar().showMessage("正在生成并一键发送 Bug 报告…" if send else "正在生成 Bug 报告…")
 
         def work():
             data = backend.generate_bug_report(payload)
             if send:
                 try:
-                    data["smtp"] = backend.send_bug_mail(
-                        data.get("dir", ""), sender, auth_code, smtp_host, smtp_port)
+                    data["relay"] = backend.send_bug_via_relay(data.get("dir", ""), reporter_email)
                 except Exception as exc:
-                    data["smtp"] = {"ok": False, "error": str(exc)}
+                    data["relay"] = {"ok": False, "error": str(exc)}
             return data
 
         def done(data):
@@ -1851,43 +1795,46 @@ class ForgeDockWindow(QMainWindow):
                 "主题：%s" % mail.get("subject", "?"),
                 "附件：%s" % ("bundle.zip 已内嵌（%s B）" % mail.get("attachmentBytes")
                              if mail.get("attachmentIncluded") else "未内嵌，请手动附上 bundle.zip"),
-                "反馈人邮箱：%s" % (mail.get("reporterEmail") or "未填（正文留填写位）"),
+                "反馈人邮箱：%s" % (mail.get("reporterEmail") or "未填"),
                 "EML：%s" % (data.get("emlPath") or files.get("eml") or "?"),
                 "",
                 "说明：%s" % data.get("message", ""),
             ]
             if send:
-                smtp = data.get("smtp") or {}
-                if smtp.get("ok"):
+                relay = data.get("relay") or {}
+                if relay.get("ok"):
+                    response_note = relay.get("message") or ""
                     lines.extend([
                         "",
-                        "发送结果：已发送",
-                        "发件人：%s" % smtp.get("from", sender),
-                        "收件人：%s" % smtp.get("to", mail.get("to", "?")),
-                        "SMTP：%s:%s" % (smtp.get("host", smtp_host), smtp.get("port", smtp_port)),
+                        "发送结果：已提交一键发送（FormSubmit 中转）",
+                        "收件人：%s" % relay.get("to", mail.get("to", "?")),
                     ])
+                    if response_note:
+                        lines.append("服务回执：%s" % response_note)
+                    lines.append("提示：首次使用请检查收件箱里的 FormSubmit 激活邮件；激活后再发送一次即可直接送达。")
                     self.bug_privacy_ack.setChecked(False)
-                    self.bug_smtp_password.clear()
                     self.bug_result.setPlainText("\n".join(lines))
-                    self.statusBar().showMessage("Bug 报告已发送：%s" % data.get("bugId", "?"))
-                    QMessageBox.information(
-                        self, "Bug 报告已发送",
-                        "已通过内置 SMTP 发送到：%s\n\nBug ID：%s\n请到收件邮箱查看。"
-                        % (smtp.get("to", mail.get("to", "?")), data.get("bugId", "?")))
+                    self.statusBar().showMessage("Bug 报告已提交发送：%s" % data.get("bugId", "?"))
+                    note = ("已提交一键发送到：%s\n\nBug ID：%s\n\n"
+                            "首次使用：请到收件邮箱查看 FormSubmit 的激活邮件，点一次确认链接；"
+                            "如果这次没收到报告，激活后再点一次“发送报告”即可。"
+                            % (relay.get("to", mail.get("to", "?")), data.get("bugId", "?")))
+                    if response_note:
+                        note += "\n\n服务回执：" + response_note
+                    QMessageBox.information(self, "报告已提交发送", note)
                 else:
-                    err = smtp.get("error") or "未知错误"
+                    err = relay.get("error") or "未知错误"
                     lines.extend([
                         "",
                         "发送结果：失败",
                         "错误：%s" % err,
-                        "报告已生成并保留；修正发件邮箱/授权码/网络后，可再次点击“发送报告”。",
+                        "报告已生成并保留；检查网络后可再次点击“发送报告”。",
                     ])
                     self.bug_result.setPlainText("\n".join(lines))
-                    self.statusBar().showMessage("报告已生成，SMTP 发送失败：%s" % err[:120])
+                    self.statusBar().showMessage("报告已生成，一键发送失败：%s" % err[:120])
                     QMessageBox.warning(
-                        self, "SMTP 发送失败",
-                        "报告已生成，但发送到 %s 失败：\n\n%s\n\n"
-                        "请检查发件邮箱、SMTP 授权码和网络后重试。"
+                        self, "一键发送失败",
+                        "报告已生成，但发送到 %s 失败：\n\n%s\n\n请检查网络后重试。"
                         % (mail.get("to", "?"), err))
             else:
                 self.bug_result.setPlainText("\n".join(lines))
@@ -1973,7 +1920,7 @@ class ForgeDockWindow(QMainWindow):
         if hasattr(self, "bug_intro_label"):
             self.bug_intro_label.setText(
                 "会收集环境、桥 health、最近失败 op 与脱敏日志；收件人固定为 %s；"
-                "填写发件邮箱和 SMTP 授权码后，由内置 SMTP 直接发送，不依赖本机邮件软件。"
+                "点击“发送报告”后经表单中转直发，不需要邮箱授权码或本机邮件软件。"
                 % (cfg.get("bugMailTo") or "—"))
         default_update = (
             "ForgeDock %s（MVP） · SW Forge %s\n"
