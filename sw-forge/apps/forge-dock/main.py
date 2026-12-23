@@ -843,9 +843,17 @@ class ForgeDockWindow(QMainWindow):
             self._refresh_settings_view(backend.settings())
 
     def show_from_tray(self):
+        self._really_quit = False
         self.showNormal()
         self.raise_()
         self.activateWindow()
+        try:
+            import ctypes
+            hwnd = int(self.winId())
+            ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            ctypes.windll.user32.SetForegroundWindow(hwnd)
+        except Exception:  # noqa: BLE001
+            pass
 
     def show_bug_from_tray(self):
         self.show_from_tray()
@@ -1469,14 +1477,21 @@ def main():
 
     if server is not None and hasattr(server, "newConnection"):
         def on_new_connection():
-            conn = server.nextPendingConnection()
-            if conn:
+            while server.hasPendingConnections():
+                conn = server.nextPendingConnection()
+                if not conn:
+                    break
                 try:
-                    conn.waitForReadyRead(150)
+                    conn.waitForReadyRead(80)
                     conn.readAll()
                 except Exception:  # noqa: BLE001
                     pass
                 win.show_from_tray()
+                try:
+                    conn.write(b"ok")
+                    conn.flush()
+                except Exception:  # noqa: BLE001
+                    pass
                 conn.disconnectFromServer()
         server.newConnection.connect(on_new_connection)
 
