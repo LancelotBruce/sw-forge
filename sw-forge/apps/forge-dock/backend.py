@@ -1,0 +1,455 @@
+# -*- coding: utf-8 -*-
+"""ForgeDock backend helpers: config, bridge HTTP client, bug reports, logs.
+
+No third-party dependencies here (only stdlib); the UI layer uses PySide6.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parent
+REPO_ROOT = APP_DIR.parents[1]
+LAUNCHER_VERSION = "0.1.0"
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+class BridgeError(RuntimeError):
+    pass
+
+
+def _decode(data: bytes) -> str:
+    if not data:
+        return ""
+    for enc in ("utf-8", "gbk", "mbcs"):
+        try:
+            return data.decode(enc)
+        except Exception:  # noqa: BLE001
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def _run(cmd, timeout=60, cwd=None, env=None):
+    proc = subprocess.run(
+        cmd, cwd=str(cwd) if cwd else None, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        timeout=timeout, creationflags=CREATE_NO_WINDOW,
+    )
+    return proc.returncode, _decode(proc.stdout)
+
+
+def config_path() -> Path:
+    raw = os.environ.get("SW_FORGE_CONFIG", "").strip()
+    if raw:
+        return Path(os.path.expandvars(os.path.expanduser(raw)))
+    appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+    return Path(appdata) / "sw-forge" / "config.json"
+
+
+def read_config() -> dict:
+    path = config_path()
+    try:
+        if path.is_file():
+            with open(path, "r", encoding="utf-8-sig") as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                return raw
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def settings() -> dict:
+    cfg = read_config()
+    home = (os.environ.get("SW_FORGE_HOME", "").strip()
+            or str(cfg.get("home") or "").strip()
+            or str(REPO_ROOT))
+    work = (os.environ.get("SW_FORGE_WORK", "").strip()
+            or str(cfg.get("work") or "").strip()
+            or str(Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "sw-forge"))
+    python = (os.environ.get("SW_FORGE_PYTHON", "").strip()
+              or str(cfg.get("python") or "").strip()
+              or sys.executable)
+    sw_exe = os.environ.get("SW_EXE", "").strip() or str(cfg.get("sw_exe") or "").strip()
+    logs = (os.environ.get("SW_FORGE_LOG_DIR", "").strip()
+            or str(cfg.get("logs") or "").strip()
+            or str(Path(work) / "logs"))
+    bugs = (os.environ.get("SW_FORGE_BUGS_DIR", "").strip()
+            or str(Path(work) / "bugs"))
+    port = 0
+    raw_port = os.environ.get("SW_BRIDGE_PORT", "").strip() or cfg.get("bridge_port")
+    try:
+        port = int(raw_port or 0)
+    except (TypeError, ValueError):
+        port = 0
+    skill_dir = Path.home() / "Doubao" / "skills" / "sw-forge"
+    return {
+        "configPath": str(config_path()),
+        "configExists": config_path().is_file(),
+        "home": home,
+        "work": work,
+        "python": python,
+        "swExe": sw_exe,
+        "port": port,
+        "logs": logs,
+        "bugs": bugs,
+        "skillDir": str(skill_dir),
+        "skillInstalled": (skill_dir / "SKILL.md").is_file(),
+        "mcpScript": str(Path(home) / "packages" / "core" / "py" / "forge_mcp.py"),
+        "bridgeScript": str(Path(home) / "tools" / "sw-forge-bridge" / "sw.ps1"),
+        "repoVersion": app_version(),
+    }
+
+
+def app_version() -> str:
+    try:
+        with open(REPO_ROOT / "package.json", "r", encoding="utf-8") as fh:
+            return str(json.load(fh).get("version") or "unknown")
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def _ps_exe() -> str:
+    return shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
+
+
+def run_powershell(script: str, args: list[str] | None = None, timeout: int = 60) -> tuple[int, str]:
+    cmd = [_ps_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
+    cmd.extend(args or [])
+    return _run(cmd, timeout=timeout, cwd=REPO_ROOT)
+
+
+class BridgeClient:
+    def __init__(self):
+        self.port: int | None = None
+        self._last_error: str = ""
+
+    def _candidates(self) -> list[int]:
+        cfg = settings()
+        out: list[int] = []
+        port_file = Path(cfg["home"]) / "tools" / "sw-forge-bridge" / ".bridge-port"
+        try:
+            if port_file.is_file():
+                raw = port_file.read_text(encoding="utf-8", errors="ignore").strip()
+                if raw.isdigit():
+                    out.append(int(raw))
+        except Exception:  # noqa: BLE001
+            pass
+        if cfg["port"]:
+            out.append(int(cfg["port"]))
+        base = cfg["port"] or 47901
+        out.extend(range(base, base + 10))
+        seen = set()
+        uniq = []
+        for p in out:
+            if p not in seen:
+                seen.add(p)
+                uniq.append(p)
+        return uniq
+
+    def _url(self, port: int, path: str) -> str:
+        return "http://127.0.0.1:%d%s" % (port, path)
+
+    def _request_port(self, port: int, method: str, path: str, payload=None, timeout=5.0):
+        data = None
+        headers = {}
+        if payload is not None:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json; charset=utf-8"
+        req = urllib.request.Request(self._url(port, path), data=data, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+    def _request(self, method: str, path: str, payload=None, timeout=5.0):
+        cands = []
+        if self.port:
+            cands.append(self.port)
+        for p in self._candidates():
+            if p not in cands:
+                cands.append(p)
+        last = ""
+        for port in cands:
+            try:
+                resp = self._request_port(port, method, path, payload, timeout=timeout)
+                self.port = port
+                self._last_error = ""
+                return resp
+            except Exception as exc:  # noqa: BLE001
+                last = "%s: %s" % (type(exc).__name__, exc)
+        self.port = None
+        self._last_error = last or "桥未运行"
+        raise BridgeError("桥不可用（%s）" % self._last_error)
+
+    def health(self, timeout: float = 1.0) -> dict | None:
+        try:
+            resp = self._request("GET", "/health", timeout=timeout)
+        except BridgeError:
+            return None
+        if not isinstance(resp, dict) or not resp.get("ok"):
+            return None
+        data = resp.get("data")
+        if not isinstance(data, dict) or data.get("daemon") != "up":
+            return None
+        return data
+
+    def get(self, path: str, timeout: float = 5.0):
+        return self._request("GET", path, timeout=timeout)
+
+    def post(self, path: str, payload=None, timeout: float = 30.0):
+        return self._request("POST", path, payload or {}, timeout=timeout)
+
+    def call_op(self, op: str, args: dict | None = None, timeout: float = 180.0) -> dict:
+        resp = self.post("/op", {"op": op, "args": args or {}}, timeout=min(timeout, 60.0))
+        if isinstance(resp, dict) and resp.get("pending"):
+            jid = resp.get("jobId")
+            if not jid:
+                return resp
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                wait = min(60, max(1, int(deadline - time.time())))
+                q = urllib.parse.urlencode({"jobId": jid, "wait": wait})
+                job = self.get("/job?" + q, timeout=timeout + 10)
+                data = job.get("data") if isinstance(job, dict) else None
+                if isinstance(data, dict) and data.get("result") is not None:
+                    return data["result"]
+                state = (data or {}).get("state") or (data or {}).get("status")
+                if state in ("done", "error", "failed") or (isinstance(job, dict) and job.get("ok") is False):
+                    return (data or {}).get("result") or job
+            raise BridgeError("op %s 超时（job %s 仍在后台运行）" % (op, jid))
+        return resp
+
+    def reload(self, timeout: float = 40.0) -> dict:
+        return self.post("/reload", {}, timeout=timeout)
+
+    def log_text(self, n: int = 80) -> str:
+        try:
+            resp = self.get("/log?n=%d" % n, timeout=3)
+            lines = (resp.get("data") or {}).get("lines") or []
+            return "\n".join(str(x) for x in lines)
+        except Exception as exc:  # noqa: BLE001
+            return "（日志不可用：%s）" % exc
+
+
+def start_bridge() -> tuple[int, str]:
+    cfg = settings()
+    script = Path(cfg["bridgeScript"])
+    if not script.is_file():
+        return 2, "找不到桥脚本：%s" % script
+    env = os.environ.copy()
+    env.setdefault("SW_FORGE_CONFIG", cfg["configPath"])
+    cmd = [_ps_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Up"]
+    proc = subprocess.run(cmd, cwd=str(REPO_ROOT), env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, timeout=45, creationflags=CREATE_NO_WINDOW)
+    return proc.returncode, _decode(proc.stdout)
+
+
+def stop_bridge() -> tuple[int, str]:
+    cfg = settings()
+    script = Path(cfg["bridgeScript"])
+    if not script.is_file():
+        return 2, "找不到桥脚本：%s" % script
+    return run_powershell(script, ["-Down"], timeout=30)
+
+
+def reload_bridge() -> tuple[bool, str]:
+    client = BridgeClient()
+    try:
+        resp = client.reload()
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)
+    if isinstance(resp, dict) and resp.get("ok"):
+        d = resp.get("data") or {}
+        return True, "桥已重载：pid=%s opCount=%s（%s ms）" % (
+            d.get("pid"), d.get("opCount"), d.get("waitedMs", "?"))
+    return False, json.dumps(resp, ensure_ascii=False)
+
+
+def solidworks_running() -> bool:
+    try:
+        code, out = _run(["tasklist", "/FI", "IMAGENAME eq SLDWORKS.exe", "/NH"], timeout=5)
+        return code == 0 and "SLDWORKS.EXE" in out.upper()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def open_sw() -> tuple[bool, str]:
+    cfg = settings()
+    exe = cfg["swExe"]
+    if not exe:
+        return False, "配置里没有 sw_exe，请先在 %s 里填写 SolidWorks 路径" % cfg["configPath"]
+    if not Path(exe).is_file():
+        return False, "sw_exe 不存在：%s" % exe
+    try:
+        os.startfile(exe)  # type: ignore[attr-defined]
+        return True, "已启动 SolidWorks：%s" % exe
+    except Exception as exc:  # noqa: BLE001
+        return False, "启动 SolidWorks 失败：%s" % exc
+
+
+def open_path(path: str | Path) -> tuple[bool, str]:
+    p = Path(path)
+    if not p.exists():
+        return False, "路径不存在：%s" % p
+    try:
+        os.startfile(str(p))  # type: ignore[attr-defined]
+        return True, "已打开：%s" % p
+    except Exception as exc:  # noqa: BLE001
+        return False, "打开失败：%s" % exc
+
+
+def contract_ops() -> list[dict]:
+    try:
+        with open(REPO_ROOT / "contract.json", "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        ops = data.get("ops") or []
+        return [o for o in ops if isinstance(o, dict) and o.get("name")]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def recent_failures(limit: int = 15) -> list[dict]:
+    cfg = settings()
+    logs = Path(cfg["logs"])
+    if not logs.is_dir():
+        return []
+    try:
+        files = sorted((p for p in logs.glob("run-*.jsonl") if p.is_file()),
+                       key=lambda p: p.stat().st_mtime, reverse=True)[:5]
+    except Exception:  # noqa: BLE001
+        return []
+    rows = []
+    for path in reversed(files):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                lines = fh.readlines()[-500:]
+        except Exception:  # noqa: BLE001
+            continue
+        for line in lines:
+            try:
+                rec = json.loads(line)
+            except Exception:  # noqa: BLE001
+                continue
+            if not isinstance(rec, dict) or rec.get("kind") != "op" or rec.get("ok") is not False:
+                continue
+            rows.append({
+                "time": rec.get("t") or "",
+                "op": rec.get("op") or "",
+                "code": rec.get("code") or "",
+                "message": rec.get("msg") or rec.get("message") or "",
+                "run": path.stem.replace("run-", ""),
+            })
+    # 新记录在前
+    rows.reverse()
+    return rows[:limit]
+
+
+def list_bugs() -> list[dict]:
+    cfg = settings()
+    root = Path(cfg["bugs"])
+    if not root.is_dir():
+        return []
+    out = []
+    for folder in root.iterdir():
+        if not folder.is_dir():
+            continue
+        rj = folder / "report.json"
+        if not rj.is_file():
+            continue
+        try:
+            with open(rj, "r", encoding="utf-8") as fh:
+                rep = json.load(fh)
+        except Exception:  # noqa: BLE001
+            continue
+        out.append({
+            "bugId": rep.get("bugId") or folder.name,
+            "title": rep.get("title") or "（无标题）",
+            "createdAt": rep.get("createdAt") or "",
+            "severity": rep.get("severity") or "normal",
+            "op": rep.get("op") or "",
+            "errorCode": rep.get("errorCode") or "",
+            "dir": str(folder),
+            "emlPath": str(folder / "bug_report.eml"),
+            "reportPath": str(rj),
+        })
+    out.sort(key=lambda r: str(r.get("createdAt") or ""), reverse=True)
+    return out
+
+
+def generate_bug_report(payload: dict) -> dict:
+    """Prefer bridge op; if bridge is down call core ops_bug directly via subprocess."""
+    client = BridgeClient()
+    if client.health(timeout=0.6):
+        resp = client.call_op("bug_report", payload, timeout=60)
+        if isinstance(resp, dict) and resp.get("ok"):
+            return resp.get("data") or {}
+        if isinstance(resp, dict):
+            raise RuntimeError("%s：%s" % (resp.get("code") or "BUG_REPORT_FAILED",
+                                           resp.get("message") or resp.get("msg") or "生成失败"))
+        raise RuntimeError("bug_report 返回异常：%r" % (resp,))
+    cfg = settings()
+    py_dir = Path(cfg["home"]) / "packages" / "core" / "py"
+    code = (
+        "import sys, json\n"
+        "sys.path.insert(0, %r)\n"
+        "import ops_bug\n"
+        "print(json.dumps(ops_bug.bug_report(json.loads(sys.stdin.read())), ensure_ascii=False))\n"
+    ) % str(py_dir)
+    env = os.environ.copy()
+    env.setdefault("SW_FORGE_CONFIG", cfg["configPath"])
+    proc = subprocess.run(
+        [cfg["python"], "-c", code], input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        cwd=str(REPO_ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        timeout=60, creationflags=CREATE_NO_WINDOW,
+    )
+    out = _decode(proc.stdout).strip()
+    err = _decode(proc.stderr).strip()
+    if proc.returncode != 0:
+        raise RuntimeError(err or out or "bug_report 子进程失败")
+    for line in reversed(out.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                data = json.loads(line)
+                return data
+            except Exception:  # noqa: BLE001
+                continue
+    raise RuntimeError("无法解析 bug_report 返回：%s" % out[:400])
+
+
+def sync_skill() -> tuple[int, str]:
+    cfg = settings()
+    script = Path(cfg["home"]) / "scripts" / "install-skill.ps1"
+    if not script.is_file():
+        return 2, "找不到技能同步脚本：%s" % script
+    return run_powershell(script, [], timeout=60)
+
+
+def mcp_config_text() -> str:
+    cfg = settings()
+    server = {
+        "command": cfg["python"],
+        "args": [cfg["mcpScript"]],
+    }
+    env = {}
+    for key in ("SW_FORGE_CONFIG", "SW_FORGE_HOME", "SW_FORGE_WORK"):
+        val = os.environ.get(key, "").strip()
+        if val:
+            env[key] = val
+    if env:
+        server["env"] = env
+    return json.dumps({"mcpServers": {"sw-forge": server}}, ensure_ascii=False, indent=2)
+
+
+def pretty_json(obj) -> str:
+    try:
+        return json.dumps(obj, ensure_ascii=False, indent=2)
+    except Exception:  # noqa: BLE001
+        return str(obj)
