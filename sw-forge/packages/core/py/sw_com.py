@@ -4197,7 +4197,7 @@ def ref_plane(doc, on: str = "front", distance_mm: float = 50.0, flip: bool = Fa
     if kind and kind != "RefPlane":
         rollback(doc, [name])
         raise SwError(f"REF_PLANE_FAILED：建出来的不是基准面（{name} 类型 {kind}）")
-    return {
+    out = {
         "op": "plane",
         "base": plane_name,
         "name": name,
@@ -4205,6 +4205,10 @@ def ref_plane(doc, on: str = "front", distance_mm: float = 50.0, flip: bool = Fa
         "distanceMm": float(distance_mm) * (-1 if flip else 1),
         "newFeatures": [name],
     }
+    axes = ref_plane_axes(feat)
+    if axes:
+        out["axes"] = axes
+    return out
 
 
 def ref_plane_axes(feat) -> dict[str, list[float]] | None:
@@ -5099,8 +5103,22 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
         # originMm 是同一个原点换算成 mm，给人看。
         result["transform"] = mat16
         try:
-            origin = _sketch_to_model(mat16, [[0.0, 0.0, 0.0]])[0]
-            result["originMm"] = [round(v, 6) for v in origin]
+            o, pu, pv, pn = _sketch_to_model(
+                mat16, [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+            result["originMm"] = [round(v, 6) for v in o]
+            # 2026-12-23：把草图局部轴显式翻成模型坐标（mm），每条轴是单位方向。
+            # 偏移基准面（尤其 top/right）的局部 u/v 常与标准面反向，2D entities
+            # 按 (u,v) 直接落进草图，调用方拿这个字段就不必靠拉伸后包围盒猜方向。
+            result["axes"] = {
+                "origin_mm": [round(v, 6) for v in o],
+                "u": [round(pu[i] - o[i], 6) for i in range(3)],
+                "v": [round(pv[i] - o[i], 6) for i in range(3)],
+                "n": [round(pn[i] - o[i], 6) for i in range(3)],
+                "convention": "sketch local (a,b) -> model = origin_mm + a*u + b*v",
+                "input2d": ("model_plane_xy（front: x,y / top: x,z / right: y,z）"
+                            if not is_3d and _plane_keyword(plane_name) is not None
+                            else "sketch_local_uv（自定义/偏移基准面按草图局部 u,v 直落）"),
+            }
         except Exception:  # noqa: BLE001
             pass
     return result
@@ -6350,13 +6368,44 @@ def loft(doc, profiles: list[str] | None = None,
     return result
 
 
-def sweep(doc, profile: str = "", path: str = "") -> dict[str, Any]:
+SWEEP_TWIST_CONSTANT = 8  # swTwistControlConstantTwistAlongPath（与 feat_sweep_cut 同源）
+
+
+def _sweep_twist_options(twist: Any = 0, twist_angle_deg: Any = 0.0) -> tuple[int, float]:
+    """归一化扫掠扭转参数：布尔 True→8；有角度但未给控制档→8；拒绝非法值。"""
+    if isinstance(twist, bool):
+        ctrl = SWEEP_TWIST_CONSTANT if twist else 0
+    else:
+        try:
+            ctrl = int(twist or 0)
+        except (TypeError, ValueError) as exc:
+            raise SwError("BAD_REQUEST：twist 必须是布尔或整数控制档（0 无扭转 / 8 沿路径恒定扭转）") from exc
+    if ctrl < 0:
+        raise SwError("BAD_REQUEST：twist 不能为负数（%r）" % (twist,))
+    try:
+        ang = float(twist_angle_deg or 0.0)
+    except (TypeError, ValueError) as exc:
+        raise SwError("BAD_REQUEST：twist_angle_deg 必须是数字（度）") from exc
+    if not math.isfinite(ang):
+        raise SwError("BAD_REQUEST：twist_angle_deg 不能是 NaN/Inf")
+    if abs(ang) > 1e-12 and ctrl == 0:
+        ctrl = SWEEP_TWIST_CONSTANT
+    return ctrl, ang
+
+
+def sweep(doc, profile: str = "", path: str = "", twist: Any = 0,
+          twist_angle_deg: float = 0.0) -> dict[str, Any]:
     """轮廓沿路径扫掠成实体。参数形状照 `Program.cs:2009` 的 InsertProtrusionSwept4。
 
     路径可以是一条**草图**，也可以是一条**曲线特征**（螺旋线这类）。2026-12-10 实测：
     螺旋线用 `SelectByID2(name, "SKETCH")` 选不上（返回 False），换成
     `"REFERENCECURVES"` 就能选上，`InsertProtrusionSwept4` 直接出 `扫描1`（类型 `Sweep`）。
     所以这里按 SKETCH → REFERENCECURVES 顺序兜底。
+
+    **扭转（T2，2026-12-23 SW2024 SP0.1 实测）**：必须走 `IFeatureManager.InsertProtrusionSwept4`
+    的 20 参重载（`IModelDoc2` 的 11 参旧版没有 TwistAngle 位）。`twist=8` 对应
+    `swTwistControlConstantTwistAlongPath`，扭转角 `twist_angle_deg` 度；`twist` 传 True 也归一化到 8，
+    只给非 0 角度会自动切 8。旧 `doc.InsertProtrusionSwept4` 仅在无扭转且 FeatureManager 失败时兜底。
 
     **几何前提**：轮廓平面要垂直于路径起点，否则扫出来的体积不可信
     （实测非垂直摆放时 V=626.57 mm³，而按 πr²·L 应有 3997.53）。要出真弹簧/螺纹，
@@ -6365,6 +6414,7 @@ def sweep(doc, profile: str = "", path: str = "") -> dict[str, Any]:
     _require_part(doc, "扫掠")
     profile = str(profile or "").strip()
     path = str(path or "").strip()
+    twist_ctrl, twist_deg = _sweep_twist_options(twist, twist_angle_deg)
     # 读树很贵（螺旋线在场时实测一次 100 s+），所以**只在名字没给全时读一次**，
     # 名字都给全就完全跳过；成功后的新特征名直接问 GetLastFeatureAdded，不再读树。
     if not profile or not path:
@@ -6380,50 +6430,147 @@ def sweep(doc, profile: str = "", path: str = "") -> dict[str, Any]:
     if not profile or not path:
         raise SwError("BAD_REQUEST：扫掠需要 profile 与 path（两张草图，或草图 + 曲线）")
     # 选之前不要读树：选完 N 个对象再读树会长时间阻塞（拔模 2026-12-10 实测 100 s+）。
-    _clear_selection(doc)
-    if not select_by_id2(doc, profile, "SKETCH", append=False):
-        raise SwError("SELECT_FAILED：选不中扫掠轮廓 %s" % profile)
-    path_kind = ""
-    # 螺旋线（以及任何曲线特征）必须先用 REFERENCECURVES 选：按 SKETCH 选会命中
-    # 它的父草图（那条圆），于是"沿路径扫掠"实际沿着圆走一圈 —— 实测 1.5 圈螺旋
-    # 只出 0.5 圈（V 2225.707 → 744.249，33.4%），且 bbox Z 从 8.0 涨到 13.7。
-    # 2026-12-14 定位：直接用 REFERENCECURVES 选同一条曲线，六组参数组合全 100%。
     curve_like = ("螺旋线" in path) or ("helix" in path.lower())
     kinds = (("REFERENCECURVES", "SKETCH") if curve_like
              else ("SKETCH", "REFERENCECURVES"))
-    for kind in kinds:
-        if select_by_id2(doc, path, kind, append=True):
-            path_kind = kind
-            break
-    if not path_kind:
-        raise SwError("SELECT_FAILED：选不中扫掠路径 %s（草图与曲线都没选中）" % path)
-    _value(doc, "InsertProtrusionSwept4",
-           True, False, 0, False, False, 0, 0, False, 0, 0, 0)
-    feature = None
+    before = ""
     try:
-        feature = _value(doc.Extension, "GetLastFeatureAdded")
+        before = str(_value(_value(doc.Extension, "GetLastFeatureAdded"), "Name") or "")
     except Exception:  # noqa: BLE001
+        before = ""
+
+    def _select_pair(pmark: int, kmark: int) -> str:
+        _clear_selection(doc)
+        if not select_by_id2(doc, profile, "SKETCH", append=False, mark=pmark):
+            raise SwError("SELECT_FAILED：选不中扫掠轮廓 %s" % profile)
+        pk = ""
+        for kind in kinds:
+            if select_by_id2(doc, path, kind, append=True, mark=kmark):
+                pk = kind
+                break
+        if not pk:
+            raise SwError("SELECT_FAILED：选不中扫掠路径 %s（草图与曲线都没选中）" % path)
+        return pk
+
+    def _last_sweep():
         feature = None
-    kind = ""
-    try:
-        kind = str(_value(feature, "GetTypeName2"))
-    except Exception:  # noqa: BLE001
-        kind = ""
-    if kind != "Sweep":
+        try:
+            feature = _value(doc.Extension, "GetLastFeatureAdded")
+        except Exception:  # noqa: BLE001
+            feature = None
+        name = str(_value(feature, "Name") or "") if feature is not None else ""
+        try:
+            ftype = str(_value(feature, "GetTypeName2") or "") if feature is not None else ""
+        except Exception:  # noqa: BLE001
+            ftype = ""
+        if name and (not before or name != before) and ftype == "Sweep":
+            return feature, name, ftype
+        return None, name, ftype
+
+    feature = None
+    name = ""
+    ftype = ""
+    path_kind = ""
+    used_marks = (0, 0)
+    last_error = ""
+    # 20 参 FeatureManager 重载：TwistCtrlOption 第 3 位、TwistAngle(弧度) 第 16 位。
+    # 选槽位优先 (1,4)，失败退回旧 (0,0)（与 feat_sweep_cut 同策略，实机两者都通）。
+    for pmark, kmark in ((1, 4), (0, 0)):
+        try:
+            path_kind = _select_pair(pmark, kmark)
+        except SwError as exc:
+            last_error = str(exc)
+            continue
+        try:
+            _value(doc.FeatureManager, "InsertProtrusionSwept4",
+                   True, False, int(twist_ctrl), False, False, 0, 0,
+                   False, 0.0, 0.0, 0, 0, True, True, True,
+                   math.radians(float(twist_deg)), False, False, 0.0, 0)
+        except Exception as exc:  # noqa: BLE001
+            last_error = "%s: %s" % (type(exc).__name__, exc)
+        feature, name, ftype = _last_sweep()
+        if feature is not None:
+            used_marks = (pmark, kmark)
+            break
+
+    # 旧版 IModelDoc2 11 参兜底只在无扭转时启用：旧签名没有 TwistAngle 位，不能假装修成功。
+    used_legacy = False
+    if feature is None and twist_ctrl == 0 and abs(twist_deg) <= 1e-12:
+        path_kind = _select_pair(0, 0)
+        try:
+            _value(doc, "InsertProtrusionSwept4",
+                   True, False, 0, False, False, 0, 0, False, 0, 0, 0)
+        except Exception as exc:  # noqa: BLE001
+            last_error = "%s: %s" % (type(exc).__name__, exc)
+        feature, name, ftype = _last_sweep()
+        if feature is not None:
+            used_marks = (0, 0)
+            used_legacy = True
+
+    if feature is None:
         raise SwError(
-            "SWEEP_FAILED：扫掠没成立（最后特征类型=%r）。路径要从轮廓平面出发、且是一条连续曲线。"
-            % (kind or "未知")
+            "SWEEP_FAILED：扫掠没成立（最后特征=%r/%r%s）。路径要从轮廓平面出发、"
+            "且是一条连续曲线；扭转需走 20 参 FeatureManager API。"
+            % (name or "", ftype or "未知", ("；" + last_error) if last_error else "")
         )
-    return {
+
+    # 回读扭转定义：请求了扭转就必须与请求一致，不一致删掉新建特征再报错（不留坏特征）。
+    read_ctrl = None
+    read_deg = None
+    try:
+        defn = _value(feature, "GetDefinition")
+        if defn is not None:
+            v = _value(defn, "TwistControlType")
+            read_ctrl = int(v or 0) if v is not None else 0
+            a = _value(defn, "GetTwistAngle")
+            read_deg = math.degrees(float(a or 0.0))
+    except Exception:  # noqa: BLE001
+        read_ctrl = None
+        read_deg = None
+    if twist_ctrl != 0 or abs(twist_deg) > 1e-12:
+        mismatch = (
+            read_ctrl is None or read_deg is None
+            or int(read_ctrl) != int(twist_ctrl)
+            or abs(float(read_deg) - float(twist_deg)) > 1e-3
+        )
+        if mismatch:
+            rollback(doc, [name])
+            raise SwError(
+                "SWEEP_FAILED：扭转参数回读不一致，已删除新建特征 %s"
+                "（请求 TwistControlType=%s / %.4f°，回读 %r / %r°）"
+                % (name, twist_ctrl, twist_deg,
+                   read_ctrl, round(read_deg, 4) if read_deg is not None else None)
+            )
+
+    message = "扫掠 %s 沿 %s（%s）" % (profile, path, path_kind)
+    if abs(twist_deg) > 1e-12:
+        message += "，扭转 %.4g°" % twist_deg
+    out: dict[str, Any] = {
         "ok": True,
-        "name": str(_value(feature, "Name")),
+        "name": name,
         "type": "sweep",
+        "featureType": ftype,
         "profile": profile,
         "path": path,
         "pathKind": path_kind,
-        "newFeatures": [str(_value(feature, "Name"))],
-        "message": "扫掠 %s 沿 %s（%s）" % (profile, path, path_kind),
+        "selectionMarks": {"profile": used_marks[0], "path": used_marks[1]},
+        "twist": int(twist_ctrl),
+        "twistAngleDeg": float(twist_deg),
+        "twistAngleRad": math.radians(float(twist_deg)),
+        "options": {
+            "twist": int(twist_ctrl),
+            "twistAngleDeg": float(twist_deg),
+            "legacyApi": bool(used_legacy),
+        },
+        "newFeatures": [name],
+        "message": message,
     }
+    if read_ctrl is not None and read_deg is not None:
+        out["twistReadback"] = {
+            "twistControlType": int(read_ctrl),
+            "twistAngleDeg": round(float(read_deg), 6),
+        }
+    return out
 
 
 def _sweep_candidates(doc, limit: int = 5) -> dict[str, list[str]]:
@@ -6512,6 +6659,7 @@ def sweep_cut(doc, profile: str = "", path: str = "", thin: bool = False,
     单看类型名会假阳性）；② 前后体积差必须 > 0（刀体没碰到材料就是空切）。
     """
     _require_part(doc, "扫掠切除")
+    twist_ctrl, twist_deg = _sweep_twist_options(twist, twist_angle_deg)
     profile = str(profile or "").strip()
     path = str(path or "").strip()
     kind_p = str(profile_type or "sketch").strip().lower()
@@ -6543,12 +6691,12 @@ def sweep_cut(doc, profile: str = "", path: str = "", thin: bool = False,
         before = str(_value(_value(doc.Extension, "GetLastFeatureAdded"), "Name") or "")
     except Exception:  # noqa: BLE001
         before = ""
-    args22 = (bool(propagate), bool(alignment), int(twist),
+    args22 = (bool(propagate), bool(alignment), int(twist_ctrl),
               bool(keep_tangency), bool(advanced_smoothing),
               int(start_matching), int(end_matching),
               bool(thin), float(thickness_mm) * MM, float(thickness2_mm) * MM, int(thin_type),
               int(path_align), bool(feat_scope), bool(auto_select),
-              math.radians(float(twist_angle_deg or 0.0)), bool(merge_smooth),
+              math.radians(float(twist_deg)), bool(merge_smooth),
               False, False, False,
               bool(circular), float(circular_diameter_mm) * MM, int(direction))
 
@@ -6665,8 +6813,8 @@ def sweep_cut(doc, profile: str = "", path: str = "", thin: bool = False,
             "thin": bool(thin), "thicknessMm": thickness_mm,
             "thickness2Mm": thickness2_mm, "thinType": int(thin_type),
             "mergeSmooth": bool(merge_smooth), "startMatching": int(start_matching),
-            "endMatching": int(end_matching), "twist": int(twist),
-            "twistAngleDeg": twist_angle_deg, "keepTangency": bool(keep_tangency),
+            "endMatching": int(end_matching), "twist": int(twist_ctrl),
+            "twistAngleDeg": float(twist_deg), "keepTangency": bool(keep_tangency),
             "advancedSmoothing": bool(advanced_smoothing), "alignment": bool(alignment),
         },
         "newFeatures": [name],
@@ -6799,10 +6947,17 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                         flip=bool(step.get("flip", False)),
                     ))
             elif op == "sweep":
+                twist_val = step.get("twist", 0)
+                twist_ang = step.get(
+                    "twist_angle_deg",
+                    step.get("twist_angle", step.get("twist_deg", 0.0)),
+                )
                 created.append(sweep(
                     doc,
                     profile=str(step.get("profile") or step.get("sketch") or ""),
                     path=str(step.get("path") or ""),
+                    twist=twist_val,
+                    twist_angle_deg=twist_ang if twist_ang is not None else 0.0,
                 ))
             else:
                 raise SwError(

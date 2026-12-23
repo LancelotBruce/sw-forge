@@ -225,6 +225,16 @@ const STEP = {
     },
     profile: { type: 'string', description: 'sweep 专用：轮廓草图名；省略时取最后一张草图。' },
     path: { type: 'string', description: 'sweep 专用：路径草图名；省略时取倒数第二张草图。' },
+    twist: {
+      anyOf: [{ type: 'boolean' }, { type: 'integer' }],
+      description:
+        'sweep 专用：沿路径扭转。true 等价于控制档 8（ConstantTwistAlongPath）；' +
+        '也可直接给整数（0 无扭转，8 沿路径恒定扭转）。省略时若 twist_angle_deg 非 0 自动切 8。',
+    },
+    twist_angle_deg: {
+      type: 'number',
+      description: 'sweep 专用：扭转总角度（度）。配合 twist=8 或单独给（自动切 8）。',
+    },
   },
   required: ['op'],
   additionalProperties: false,

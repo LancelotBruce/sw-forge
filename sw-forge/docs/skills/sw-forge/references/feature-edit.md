@@ -46,7 +46,7 @@
 - `feat_sweep_cut`：`profile`（草图名）或 `profile_type:"circular"`+`circular_diameter_mm`；`path` 给草图或 `螺旋线/涡状线N`（含「螺旋线」自动走 `REFERENCECURVES`）；可选 `thin`+`thickness_mm`/`thin_type`、`merge_smooth`、`start_matching`/`end_matching`、`guides`（mark=8）、`twist`+`twist_angle_deg`。回包 `removed_mm3`（≤0 抛 `SWEEP_CUT_EMPTY`）。mark：(1,4) 失败退回 (0,0)；轮廓 mark=1、路径 mark=4。建成后的扫描/扫描切除（`Sweep`/`SweepCut`）统一用 `feat_edit` 编辑：`diameter`/`diameter_mm`（仅圆形轮廓 `CircularProfile=True`，如 `profile_type:"circular"`）与 `twist_angle`/`twist_angle_deg`（度；非 0 切 ConstantTwistAlongPath=8，归 0 清回 0），走 `ISweepFeatureData` + `ModifyDefinition`，仅 scope=current；草图轮廓没有可改直径，传了会报 `EDIT_NOT_SUPPORTED`。
 - **实体轮廓本机不可用**（`InsertCutSwept5` 不建特征）→ 进 COM 之前就抛 `SWEEP_CUT_NO_SOLID_PROFILE`。改用草图轮廓：把实体截面边用 `sketch_convert` 投到草图再当 `profile`。
 - `SWEEP_CUT_FAILED` 会列候选与三因（轮廓没闭合 / 轮廓不在路径起点或平面不垂直 / 路径断开或穿轮廓自相交）。失败会在件里留空草图，反复试会让特征树变乱。
-- 扭转：路径草图必须**过主轴**（画在右视基准面上的竖线）；偏轴切线怎么扭都是直槽。判据：两端模型坐标落在主轴线上。
+- 扭转：路径草图必须**过主轴**（画在右视基准面上的竖线）；偏轴切线怎么扭都是直槽。判据：两端模型坐标落在主轴线上。`build` 的 `sweep` 步与 `feat_sweep_cut` 共用同一套扭转归一化：`twist=true`→档位 8、`false`→0，只给非 0 角度自动走 8；负数/非数字/NaN 在创建前报 `BAD_REQUEST`。`sweep` 凸台走 `IFeatureManager.InsertProtrusionSwept4` 20 参重载（仅无扭转且失败时回退旧 11 参），创建后回读 `TwistControlType` 与 `GetTwistAngle`，请求扭转但回读不符会自动删新特征报 `SWEEP_FAILED`；回包带 `twist`/`twistAngleDeg`/`twistReadback` 与 `selectionMarks`。
 - 扫掠失败 `GetLastFeatureAdded` 会给旧特征（假阳性）→ 核对 `created[0].name` 是新名。`feat_helix` 的 `startPointMm` 不认 `start_angle_deg`，起点恒在 0°。
 
 ### 孔

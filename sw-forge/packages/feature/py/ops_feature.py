@@ -1372,13 +1372,12 @@ def feat_sweep_cut(args):
     guides = args.get("guides")
     if isinstance(guides, str):
         guides = [guides]
-    # 扭转档：2026-12-16 从 swconst.tlb 导出，swTwistControlConstantTwistAlongPath = 8。
+    # 扭转档：统一由 sw_com._sweep_twist_options 归一化（True→8；有角度无档位→8）。
+    # 旧注释：2026-12-16 从 swconst.tlb 导出，swTwistControlConstantTwistAlongPath = 8。
     # 之前一直传 1..3（那是 FollowPath / KeepNormalConstant / 带引导线的档位），
     # 直线路径上这几种跟"无扭转"几何完全相同，所以体积一模一样，被误判成"参数无效"。
-    twist = int(args.get("twist", 0) or 0)
-    twist_deg = float(args.get("twist_angle_deg", 0.0) or 0.0)
-    if twist_deg and not twist:
-        twist = 8
+    twist = args.get("twist", 0)
+    twist_deg = args.get("twist_angle_deg", 0.0)
     return sw_com.sweep_cut(
         doc,
         profile=str(args.get("profile") or ""),

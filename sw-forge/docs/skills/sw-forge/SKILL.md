@@ -33,7 +33,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 |---|---|
 | `sw_status` | 开工第一调：SW 在不在、pid、开着哪些文档、预算余量 |
 | `sw_doc` | `action=list/new/open/close/save/export/inspect`（new 只建空白零件） |
-| `sw_build` | 建模主入口：`steps[]` 只认 sketch/plane/extrude/cut/revolve/loft/sweep；extrude/cut 可带 `thin`；`atomic=true` 失败回滚；两步提交先 `plan:true` 预检拿 `plan_digest`，再原样带 `plan_digest` 提交 |
+| `sw_build` | 建模主入口：`steps[]` 只认 sketch/plane/extrude/cut/revolve/loft/sweep；extrude/cut 可带 `thin`；`sweep` 可带 `twist`/`twist_angle_deg`；`atomic=true` 失败回滚；两步提交先 `plan:true` 预检拿 `plan_digest`，再原样带 `plan_digest` 提交 |
 | `sw_feat` | `op=fillet/chamfer/shell/mirror/pattern/helix/hole/hole_wizard/draft/edit/project_curve/pick/split_line/sweep_cut/axis/flex/suppress/unsuppress`；其余特征走 `sw_op` |
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
 | `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features`）/ `section`（剖面是显示态不是特征） |
@@ -103,6 +103,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 - `cut` 盲切默认双向，单向要 `one_way:true`+方向；穿壁孔用 `through_all_both`；`feat_pattern` 圆周先查 Z 轴，`PATTERN_PRECONDITION` 别重试。
 - `loft` 可选轮廓：`profiles` 显式最稳；`planes` 按基准面名单匹配（`LOFT_PROFILE_ON_FACE_UNSUPPORTED` 时实体面草图改用 `profiles`）；轮廓外最后一张草图在上视面会前置报 `LOFT_TRAILING_TOP_SKETCH`（挪到轮廓前或改前视/右视）。
 - `feat_sweep_cut` 实体轮廓本机不可用（`SWEEP_CUT_NO_SOLID_PROFILE`）；失败 `GetLastFeatureAdded` 可能是旧特征，核对新特征名。
+- 扫掠扭转只能用 `IFeatureManager.InsertProtrusionSwept4` 20 参（`TwistCtrlOption` 第 3 参、`TwistAngle` 第 16 参弧度）；旧的 `IModelDoc2.InsertProtrusionSwept4` 11 参无扭转位。选择槽位先试 `(1,4)`，再退 `(0,0)`；请求扭转但回读不符会删新特征报 `SWEEP_FAILED`。
 - 柱/锥沉盲孔须给 118° 钻尖角（Value5/Value2）；`type=hole` 默认 356，355/708 的 `size` 要 `Øx.x`；盲孔底孔深必须 > 螺纹深。
 - `drawing` 视图只认中文 `*前视/*上视/*右视/*等轴测`；`View.Position` 单位米；出图首次存盘可能 >40 s。
 - `section` 是显示态不是特征；只读图后 `remove:true`；**别调 `GetFirstPlaneParameters()`**（崩 SW）。

@@ -3,6 +3,18 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-23（T2：实体扫描凸台扭转参数 `twist` / `twist_angle_deg`）
+
+- `packages/core/py/sw_com.py`：新增 `_sweep_twist_options(twist, twist_angle_deg)` 统一归一化（`True→8`、`False→0`，非 0 角度自动切 8，负数/非数字/NaN/Inf 报 `BAD_REQUEST`）；`sweep()` 改走 `IFeatureManager.InsertProtrusionSwept4` 20 参重载（`TwistCtrlOption` / `TwistAngle` 弧度），选择槽位先 `(1,4)` 再 `(0,0)`，无扭转时保留旧 11 参回退；创建后回读 `TwistControlType`/`GetTwistAngle`，不符即删新建特征报 `SWEEP_FAILED`；回包新增 `twist`/`twistAngleDeg`/`twistAngleRad`/`twistReadback`/`selectionMarks`。`build` 的 `sweep` 步透传 `twist`/`twist_angle_deg`（兼容 `twist_angle`/`twist_deg` 别名）；`sweep_cut` 同步改用 `_sweep_twist_options`，修复此前 `twist=true` 变成整数 1 的问题。
+- `packages/feature/py/ops_feature.py`：`feat_sweep_cut` 改透传原始 `twist` 由 `sw_com._sweep_twist_options` 统一归一化；`packages/core/lib/tools/build.js`：`sweep` 步骤 schema 增加 `twist`（boolean/int）与 `twist_angle_deg`。`TOOLS.md`、`SKILL.md`、`references/troubleshooting.md`、`references/feature-edit.md`、`contract.json` 已同步；不新增工具/op，计数保持 **100 工具 / 117 op / 3 MCP / 17 只有 op**。
+- 验收：新增离线回归 `scripts/regression_sweep_twist_t2.py`（4 组：参数归一化/20 参正向调用与回读/旧重载回退与失败回滚/`build` 步骤透传）PASS；`regression_sweep_edit_f5.py` PASS；`check-syntax.mjs`、`contract.py --check`、`/reload` 后 `golden-regression.ps1` 六链 PASS。**SW2024 SP0.1 实机**：12×4 矩形沿 Z 60 直线扫掠，无扭转体积 2880 mm³、bbox 12×4×60；`twist=8, 90°` 体积 2879.9444、bbox 12.7066×12.7708×60；`45°/180°/-90°` 几何与回读均随动。桥端到端 `build`（两张草图+sweep `twist:true, 90°`）成功，回读 `twistControlType=8`、`twistAngleDeg=90`；`feat_edit` 改 90°→45° 几何随动（bbox 12.7330×11.3424×60.3620）且回读 `45°`；非法 `twist=-1` 时 `atomic` 回滚新建草图 3，体积回到改前值。版本号未抬，仍按未发布记录。
+
+## [未发布] 2026-12-23（STL 逆向反馈：草图局部轴显式化 + 网格导入限制字段）
+
+- `sw_com.sketch()` 回包新增 `axes {origin_mm,u,v,n,convention,input2d}`：用 `_sketch_to_model` 把草图局部 +u/+v/+n 翻成模型方向，局部 `(a,b)` → 模型 = `origin_mm + a*u + b*v`；`input2d` 区分标准面（2D 按模型平面坐标）与自定义/偏移面（2D 按草图局部 u,v 直落）。`ref_plane()` 额外回 `axes`（`RefPlane.Transform` 的 u/v/n/origin_mm）。实测上视偏移面 v=(0,0,-1)、右视偏移面 u=(0,0,-1)，可提前发现镜像。SW2024 实机探针（上视基准面 + 上视偏移 30）：草图回包轴与拉伸后包围盒完全一致；探针件/开工卡已清。
+- `packages/mesh/py/ops_mesh.py`：`mesh_import` 成功回包新增 `importForm`（`MacroFeature` / `MeshBody`）与 `meshPostProcessAvailable`；`LoadFile4` 失败错误码 1 补提示“同一 STL 可能已在 SW 中打开，先关掉原导入文档再重试”。同步更新 `docs/skills/sw-forge/references/sketch-datum.md`。实机验证：`mesh_import` 返回 `importForm=MacroFeature`、`meshPostProcessAvailable=false`，无网格体时提示仍保留。
+- 未改工具/op 计数（仍 100 工具 / 117 op / 3 MCP / 17 只有 op）；版本号未抬。
+
 ## [未发布] 2026-12-23（T1：齿轮运动配合 + 相位干涉检查）
 
 - `packages/core/py/ops_assembly.py`：`sw_forge_assembly` 的 `mate` 新增 `mate_type=gear`（SW2024 `AddMate5(kind=10)`）：a/b 必须是两组件圆柱面，必填 `driver_teeth`/`driven_teeth`（兼容 `teeth_a`/`teeth_b` 等别名）；`reverse`（等价 `flip`）写入 `AddMate5` Flip / `IGearMateFeatureData.Reverse`。建完立即 rebuild，经 `GetLastFeatureAdded`/`SelectByID2("齿轮配合N","MATE")` 回读 `IGearMateFeatureData` 的 `GearRatioNumerator`/`GearRatioDenominator`/`Reverse` 与两个引用组件；齿数比允许回读分子分母互换校验（实测传 `20/40` 回读 `40/20`），双固定/同组件/非圆柱面在创建前拒绝，回读不符或非 `MateGearDim` 时删除新建坏特征并报 `MATE_FAILED`。
