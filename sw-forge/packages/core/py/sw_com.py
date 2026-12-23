@@ -1211,18 +1211,26 @@ def empty_dispatch():
     return empty_dispatch._v
 
 
+_LAST_SELECT_ERROR = ""
+
+
 def select_by_id2(doc, name, kind, append: bool = False, mark: int = 0) -> bool:
     """按名字选对象，True/False，不抛异常。
 
     本机 pywin32 下 `SelectByID2` 的 Callout 必须给空 DISPATCH（见 empty_dispatch），
     否则无论选什么名字都返回失败/抛类型不匹配。
     """
+    global _LAST_SELECT_ERROR
     try:
         return bool(doc.Extension.SelectByID2(str(name), str(kind), 0.0, 0.0, 0.0,
                                              bool(append), int(mark), empty_dispatch(), 0))
     except Exception as exc:  # noqa: BLE001
-        log("SelectByID2(%s, %s) 失败: %s" % (name, kind, exc))
+        _LAST_SELECT_ERROR = "%s: %s" % (type(exc).__name__, exc)
         return False
+
+
+def last_select_error() -> str:
+    return _LAST_SELECT_ERROR
 
 
 def _doc_type(doc) -> int:
@@ -1546,6 +1554,29 @@ def is_dirty(doc) -> bool:
         return False
 
 
+def _ensure_rebuilt_before_save(doc) -> str:
+    """保存前无条件重建，返回错误文案（空串=可保存）。
+
+    SW 在文档仍处于待重建状态时调用 Save2/SaveAs 会弹
+    「您想在保存前重建文档吗？」模态框，把 COM 调用方挂死。
+    **不能只看 NeedsRebuild2**：2026-12-22 实机复现失败薄壁切除后
+    `NeedsRebuild2=False`、`GetSaveFlag=True`，但直接 Save2 仍弹该框挂住；
+    同文档先调 `EditRebuild3` 再 Save2 即 281 ms 正常落盘。
+    因此这里每次都先 EditRebuild3，重建后再查仍待重建才中止保存。
+    """
+    try:
+        ok = bool(_value(doc, "EditRebuild3"))
+    except Exception as exc:  # noqa: BLE001
+        return f"REBUILD_FAILED：保存前重建失败（{type(exc).__name__}: {exc}）"
+    if not ok:
+        return "REBUILD_FAILED：EditRebuild3 返回 False，已中止保存"
+    still = needs_rebuild(doc)
+    if still is True:
+        return ("NEEDS_REBUILD：保存前重建后文档仍处于待重建状态（请先修正特征错误）；"
+                "已中止保存，避免弹「保存前重建文档」模态框卡死")
+    return ""
+
+
 def save_in_place(doc) -> dict[str, Any]:
     """静默原地保存（已命名的文档）。返回 {ok, dirty, error}。
 
@@ -1553,6 +1584,9 @@ def save_in_place(doc) -> dict[str, Any]:
     0.3.0 之前本仓用 `bool(Save2(...))` 判断，成功时 rc=0 被当成 False，
     于是每次原地保存都误报 SAVE_FAILED —— 这个 bug 在这里一并绕开：
     先看 rc，再用 `GetSaveFlag` 回读确认脏标记真的落了，两道都过才算成功。
+
+    保存前先处理待重建状态（`EditRebuild3`），避免 SW 弹
+    「您想在保存前重建文档吗？」模态框卡住调用方。
 
     实测（SW2024 SP0.1，90366 字节的件、有未保存改动）：
       Save2(0) → rc=0，耗时 297 ms，GetSaveFlag True→False，文件 mtime 变。
@@ -1578,6 +1612,10 @@ def save_in_place(doc) -> dict[str, Any]:
         out["dirty"] = is_dirty(doc)
     except Exception:  # noqa: BLE001
         pass
+    rebuild_error = _ensure_rebuilt_before_save(doc)
+    if rebuild_error:
+        out["error"] = rebuild_error
+        return out
     try:
         import time as _time
         _t0 = _time.perf_counter()
@@ -1645,6 +1683,11 @@ def save_as(doc, path: str, backup: bool = True) -> dict[str, Any]:
         except OSError as exc:
             out["error"] = f"PATH_ERROR：目标目录建不出来（{exc}）"
             return out
+
+    rebuild_error = _ensure_rebuilt_before_save(doc)
+    if rebuild_error:
+        out["error"] = rebuild_error
+        return out
 
     try:
         current = doc_path(doc)
@@ -1735,6 +1778,13 @@ def close_document(sw, doc, discard: bool = True) -> dict[str, Any]:
         return out
     if not out["title"]:
         out["error"] = "拿不到标题"
+        return out
+
+    # 未显式 discard 时，脏文档不能直接 CloseDoc：SW 可能弹保存/重建确认框
+    # 把自动化调用挂死。必须先 save_in_place/save_as 把脏标记清掉。
+    if not discard and out["dirty"]:
+        out["error"] = ("SAVE_BEFORE_CLOSE_REQUIRED：文档仍有未保存改动；请先调 "
+                        "save_in_place/save_as 保存，或显式 discard=True 丢弃改动")
         return out
 
     if discard:

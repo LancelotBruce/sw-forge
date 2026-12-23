@@ -3,6 +3,10 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-22（保存前强制重建，避免关闭/保存弹「重建并保存」模态框卡死）
+
+- `sw_com.save_in_place` / `save_as` 保存前统一走 `_ensure_rebuilt_before_save(doc)`：**无条件先 `EditRebuild3`**（不依赖 `NeedsRebuild2`，实机失败薄壁切除后 `NeedsRebuild2=False` 但直接 `Save2` 仍弹模态框挂住），若重建失败或重建后仍待重建则返回 `REBUILD_FAILED` / `NEEDS_REBUILD` 并中止保存。另 `close_document(discard=False)` 遇到脏文档直接返回 `SAVE_BEFORE_CLOSE_REQUIRED`，不触发 CloseDoc 自动保存。**SW2024 实机**：失败薄壁切除后 `dirty=True / NeedsRebuild2=False`，`save_in_place` 379ms 成功落盘（旧行为挂死 >300s），随后关闭成功、无残留文档。
+
 ## [未发布] 2026-12-22（Q5：`loft` 垂直面矩形交互 / 实体面草图 / 上视尾草图前置检查）
 
 - **`_sketch_frames()` 方向定死为模型→草图**（修正 R6-2 的双解释误配）：`ModelToSketchTransform.ArrayData` 前 9 个数列主序 3×3 `A`、后 3 个平移 `t`，草图原点在模型里=`-Aᵀ·t`、模型法向=`A` 第三行。实机 SW2024 复核：front 偏移 30 / top 偏移 25 / right 偏移 20 与实体上视面 y=15 的草图分别算出 (0,0,30)/(0,25,0)/(20,0,0)/(0,15,0)，与 `RefPlane.Transform.ArrayData` / 实体面 `Normal` 一致。旧实现多返回“草图→模型”假原点，曾让 y=15 的实体面草图 gap=0 误配到上视基准面 y=0；已删除假解释。
