@@ -26,6 +26,7 @@
 
 ### 基准面 / 基准轴
 - `axis {refs:["top","right"]}` → `基准轴1`（+Z），`nameVerified` 实读；`plane(axis=…)` 必须用真名。
+- `plane` 回包带 `axes {u,v,n,origin_mm}`（`RefPlane.Transform` 实读）；`sketch` / `build` 的 sketch 回包带 `axes`：局部 `(a,b)` 落模型 = `origin_mm + a*u + b*v`，并标明 `input2d`（标准 front/top/right 的 2D 输入按模型平面坐标解释；自定义/偏移基准面的 2D 输入按草图局部 `u,v` 直落）。**偏移后 top/right 的局部轴常常反向**（实测上视偏移 v→−Z、右视偏移 u→−Z），在偏移面上画 2D 轮廓前先看 `axes`，否则轮廓会镜像到反侧。
 - `plane` 常用组合：`mid:[{on:"top"},{face_point_mm:[0,0,0]}]` 中面；`parallel_to`+`through_mm` 过点平行；`tangent_to`+`at_mm` 相切；两参考不平行报 `NOT_PARALLEL`。**负偏移必须给 `flip:true`**，否则面贴原地。
 - 绕轴转的轴必须落在基准面内：上视+Z 轴 90° 可成（n=(1,0,0)）；前视+Z 轴 90°/89° 一律 `REF_PLANE_FAILED`。
 - `plane(curve, point)` 建的是 3D 草图面：`sketch`/`sweep` 能吃，`extrude`/`cut` 不认（改走角度面或 `feat_sweep_cut`）。
