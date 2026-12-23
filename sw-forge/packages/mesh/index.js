@@ -27,7 +27,7 @@ export const Config = z.object({
 const GUIDE = [
   'SOLIDWORKS 网格与 STL（sw_mesh_*）。',
   '工具功能：sw_mesh_import 导入 STL；sw_mesh_info 读 STL 统计与包围盒；sw_mesh_compare 比对 STL 与实体包围盒。',
-  '逆向分析（纯离线）：sw_mesh_components 拆件统计；sw_mesh_slice 任意平面切片；sw_mesh_views 三视图出图；sw_mesh_shape_compare 三视图轮廓 IoU + 高度场差异对比。',
+  '逆向分析（纯离线）：sw_mesh_components 拆件统计；sw_mesh_slice 任意平面切片；sw_mesh_views 三视图出图；sw_mesh_shape_compare 三视图轮廓 IoU + 高度场差异对比；sw_mesh_convert 多格式网格转 STL/3MF（支持 OBJ/PLY/OFF/GLB/glTF，写后回读校验）。',
 ].join('\n')
 
 /**

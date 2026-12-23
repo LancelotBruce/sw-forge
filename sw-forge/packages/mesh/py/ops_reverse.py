@@ -10,12 +10,17 @@
 槽数、文件顺序或固定阈值。
 """
 
+import hashlib
 import math
 import os
 
+import numpy as np
+
 import sw_com
-from sw_forge_runtime import _abs_path, _need, log
+from sw_forge_runtime import _abs_path, _need, log, _sw
 import ref_analysis as ra
+import mesh_io_extra as mio
+import blender_mesh_io as bmio
 
 
 def _raise(exc):
@@ -262,9 +267,325 @@ def mesh_shape_compare(args):
     }
 
 
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _all_triangles(components):
+    parts = [np.asarray(c["triangles"], dtype=np.float64).reshape(-1, 3, 3) for c in components]
+    parts = [p for p in parts if len(p)]
+    if not parts:
+        return np.zeros((0, 3, 3), dtype=np.float64)
+    return np.concatenate(parts, axis=0)
+
+
+def _bbox_summary(tris):
+    if not len(tris):
+        return None, None
+    pts = tris.reshape(-1, 3)
+    mn = [float(v) for v in pts.min(axis=0)]
+    mx = [float(v) for v in pts.max(axis=0)]
+    return mn, mx
+
+
+def mesh_convert(args):
+    """离线多格式网格转换：任意已支持网格 -> STL / 3MF（mm），写后回读校验。
+
+    输入可读：STL / 3MF / OBJ / PLY / OFF / GLB / glTF。输出仅 .stl（合并网格）
+    或 .3mf（保留对象名/多组件），均写为 mm。CAD 实体（STEP/IGES/SLDPRT 等）
+    和 Blender 重格式不走这里，按报错提示分别走 SolidWorks / Blender 适配器。
+    """
+    src = _abs_path(_need(args, "path"))
+    dst = _abs_path(_need(args, "out"))
+    ext = os.path.splitext(dst)[1].lower()
+    if ext not in mio.WRITE_FORMATS:
+        raise sw_com.SwError("BAD_REQUEST：mesh_convert 只支持写出 .stl / .3mf，收到 %s" % ext)
+    if os.path.exists(dst) and not bool(args.get("overwrite", False)):
+        raise sw_com.SwError("FILE_EXISTS：目标已存在 %s（要覆盖请传 overwrite=true）" % dst)
+    unit_scale = args.get("unitScale")
+    if unit_scale is not None:
+        try:
+            unit_scale = float(unit_scale)
+        except (TypeError, ValueError):
+            raise sw_com.SwError("BAD_REQUEST：unitScale 必须是正数")
+        if unit_scale <= 0:
+            raise sw_com.SwError("BAD_REQUEST：unitScale 必须大于 0")
+    glb_unit = str(args.get("glbUnit") or "m").strip().lower()
+    src_ext = os.path.splitext(src)[1].lower()
+    try:
+        if src_ext in mio.EXTRA_MESH_EXTENSIONS:
+            loaded = mio.load_any_components(src, unit_scale=unit_scale, glb_unit=glb_unit)
+        else:
+            loaded = ra.load_mesh_components(src)
+            if unit_scale is not None and unit_scale != 1.0:
+                for c in loaded["components"]:
+                    c["triangles"] = np.asarray(c["triangles"], dtype=np.float64) * unit_scale
+    except Exception as exc:  # noqa: BLE001
+        _raise(exc)
+
+    comps = loaded["components"]
+    all_tris = _all_triangles(comps)
+    if not len(all_tris):
+        raise sw_com.SwError("BAD_REQUEST：源文件没有可转换的三角面")
+    expected_tris = int(len(all_tris))
+    exp_min, exp_max = _bbox_summary(all_tris)
+
+    try:
+        os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+        if ext == ".stl":
+            written = mio.write_stl(comps, dst)
+        else:
+            written = mio.write_3mf(comps, dst)
+    except Exception as exc:  # noqa: BLE001
+        _raise(exc)
+
+    # 写后回读校验（同行 export check 思路）：文件存在、面数一致、包围盒一致
+    try:
+        rb = ra.load_mesh_components(dst)
+        rb_tris = _all_triangles(rb["components"])
+        rb_min, rb_max = _bbox_summary(rb_tris)
+    except Exception as exc:  # noqa: BLE001
+        _raise(exc)
+    bbox_ok = (
+        exp_min is not None and rb_min is not None
+        and all(abs(exp_min[i] - rb_min[i]) <= 1e-3 for i in range(3))
+        and all(abs(exp_max[i] - rb_max[i]) <= 1e-3 for i in range(3))
+    )
+    readback_ok = int(len(rb_tris)) == expected_tris and bbox_ok
+    readback = {
+        "ok": readback_ok,
+        "format": rb.get("format"),
+        "components": len(rb["components"]),
+        "triangles": int(len(rb_tris)),
+        "bboxMinMm": rb_min,
+        "bboxMaxMm": rb_max,
+        "sizeMm": [round(rb_max[i] - rb_min[i], 6) for i in range(3)] if rb_min else None,
+    }
+    if not readback_ok:
+        raise sw_com.SwError(
+            "EXPORT_VERIFY_FAILED：写出后回读不一致（期望 %d 面 / bbox %s~%s，回读 %d 面 / %s~%s）" %
+            (expected_tris, exp_min, exp_max, len(rb_tris), rb_min, rb_max))
+
+    return {
+        "ok": True,
+        "path": os.path.abspath(src),
+        "outPath": os.path.abspath(dst),
+        "format": loaded.get("format"),
+        "outFormat": ext.lstrip("."),
+        "unit": loaded.get("unit"),
+        "unitScale": loaded.get("unit_scale", unit_scale if unit_scale is not None else 1.0),
+        "components": [
+            {"index": c.get("index", i), "name": c.get("name"), "triangles": int(len(c["triangles"]))}
+            for i, c in enumerate(comps)
+        ],
+        "triangleTotal": expected_tris,
+        "bboxMinMm": [round(v, 6) for v in exp_min],
+        "bboxMaxMm": [round(v, 6) for v in exp_max],
+        "sizeMm": [round(exp_max[i] - exp_min[i], 6) for i in range(3)],
+        "warnings": list(loaded.get("warnings") or []),
+        "receipt": {
+            "path": os.path.abspath(dst),
+            "bytes": os.path.getsize(dst),
+            "sha256": _sha256_file(dst),
+        },
+        "readback": readback,
+    }
+
+
+def blender_convert(args):
+    """可选 Blender 适配器：经本机 Blender 后台导入/导出 FBX / BLEND / glTF / OBJ / STL / PLY。
+
+    用于 `.blend/.fbx/.dae/.usd` 等重格式与本项目通用网格互转；输出若为
+    STL / OBJ / PLY / GLB / glTF，会顺带做一次离线回读校验并给回执。
+    未安装 Blender 时明确报 BLENDER_NOT_FOUND，不影响离线工具。
+    """
+    src = _abs_path(_need(args, "path"))
+    dst = _abs_path(_need(args, "out"))
+    if not os.path.isfile(src):
+        raise sw_com.SwError("FILE_NOT_FOUND：源文件不存在 %s" % src)
+    s_ext = os.path.splitext(src)[1].lower()
+    o_ext = os.path.splitext(dst)[1].lower()
+    if s_ext not in bmio.BLENDER_IMPORT_FORMATS:
+        raise sw_com.SwError(
+            "BAD_REQUEST：blender_convert 不支持导入 %s（支持：%s）" %
+            (s_ext, ", ".join(sorted(bmio.BLENDER_IMPORT_FORMATS))))
+    if o_ext not in bmio.BLENDER_EXPORT_FORMATS:
+        raise sw_com.SwError(
+            "BAD_REQUEST：blender_convert 不支持导出 %s（支持：%s）" %
+            (o_ext, ", ".join(sorted(bmio.BLENDER_EXPORT_FORMATS))))
+    if os.path.exists(dst) and not bool(args.get("overwrite", False)):
+        raise sw_com.SwError("FILE_EXISTS：目标已存在 %s（要覆盖请传 overwrite=true）" % dst)
+    timeout = args.get("timeoutSec", 300)
+    try:
+        timeout = float(timeout)
+    except (TypeError, ValueError):
+        raise sw_com.SwError("BAD_REQUEST：timeoutSec 必须是正数")
+    if timeout <= 0:
+        raise sw_com.SwError("BAD_REQUEST：timeoutSec 必须大于 0")
+    unit_scale = args.get("unitScale", 1.0)
+    try:
+        unit_scale = float(unit_scale)
+    except (TypeError, ValueError):
+        raise sw_com.SwError("BAD_REQUEST：unitScale 必须是正数")
+    if unit_scale <= 0:
+        raise sw_com.SwError("BAD_REQUEST：unitScale 必须大于 0")
+    try:
+        rep = bmio.convert_with_blender(src, dst, timeout_s=timeout, unit_scale=unit_scale)
+    except bmio.BlenderNotFoundError as exc:
+        raise sw_com.SwError("BLENDER_NOT_FOUND：%s" % exc)
+    except bmio.BlenderAdapterError as exc:
+        raise sw_com.SwError("BLENDER_FAILED：%s" % exc)
+
+    readback = None
+    note = None
+    if o_ext in bmio.OFFLINE_READBACK_FORMATS:
+        try:
+            rb_loaded = ra.load_mesh_components(dst)
+            rb_comps = rb_loaded.get("components") or []
+            rb_tris = _all_triangles(rb_comps)
+            rb_min, rb_max = _bbox_summary(rb_tris)
+            readback = {
+                "ok": len(rb_tris) > 0,
+                "format": rb_loaded.get("format"),
+                "components": len(rb_comps),
+                "triangles": int(len(rb_tris)),
+                "bboxMinMm": rb_min,
+                "bboxMaxMm": rb_max,
+                "sizeMm": [round(rb_max[i] - rb_min[i], 6) for i in range(3)] if rb_min else None,
+            }
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("EXPORT_VERIFY_FAILED：Blender 已导出但离线回读失败：%s" % exc)
+        if not readback["ok"]:
+            raise sw_com.SwError("EXPORT_VERIFY_FAILED：Blender 导出文件回读没有三角面")
+    else:
+        note = ("%s 不是离线网格格式，未做离线回读；需要比对时请再用 blender_convert "
+                "转到 .glb/.obj/.stl/.ply 或走 reference_check 的 Blender 路由" % o_ext)
+
+    return {
+        "ok": True,
+        "path": os.path.abspath(src),
+        "outPath": os.path.abspath(dst),
+        "format": s_ext.lstrip("."),
+        "outFormat": o_ext.lstrip("."),
+        "blenderVersion": rep.get("blenderVersion"),
+        "blenderExe": rep.get("blenderExe"),
+        "unitScale": rep.get("unitScale", unit_scale),
+        "objectCount": rep.get("objectCount"),
+        "objectNames": rep.get("objectNames") or [],
+        "vertices": rep.get("vertices"),
+        "polygons": rep.get("polygons"),
+        "receipt": {
+            "path": os.path.abspath(dst),
+            "bytes": os.path.getsize(dst),
+            "sha256": _sha256_file(dst),
+        },
+        "readback": readback,
+        "note": note,
+    }
+
+
+_CAD_IMPORT_EXTENSIONS = {".step", ".stp", ".igs", ".iges"}
+
+
+def cad_to_mesh(args):
+    """经 SolidWorks 导入外来 CAD 文件（STEP/IGES）并导出为 STL（mm），只做中转不改源文件。
+
+    OpenDoc6 对 STEP/STP/IGS/IGES 不可用（返回 2097152）；走
+    `GetImportFileData + LoadFile4` 导入为临时零件，导出 STL 后立即关闭。
+    写后回读 STL 面数/包围盒并返回回执；IGES 走同一路径，当前 STEP 已实机验证。
+    """
+    sw = _sw(args)
+    src = _abs_path(_need(args, "path"))
+    dst = _abs_path(_need(args, "out"))
+    if not os.path.isfile(src):
+        raise sw_com.SwError("FILE_NOT_FOUND：源文件不存在 %s" % src)
+    s_ext = os.path.splitext(src)[1].lower()
+    o_ext = os.path.splitext(dst)[1].lower()
+    if s_ext not in _CAD_IMPORT_EXTENSIONS:
+        raise sw_com.SwError(
+            "BAD_REQUEST：cad_to_mesh 目前只支持外来 CAD 导入格式 %s，收到 %s"
+            "（.sldprt/.sldasm 原生文档请走 doc_open + doc_export；"
+            ".x_t/.x_b/.sat 可先另存 STEP 或用原生 SW 打开）" %
+            ("/".join(sorted(_CAD_IMPORT_EXTENSIONS)), s_ext))
+    if o_ext != ".stl":
+        raise sw_com.SwError("BAD_REQUEST：cad_to_mesh 目前只输出 .stl（需要 3MF 请再走 mesh_convert），收到 %s" % o_ext)
+    if os.path.exists(dst) and not bool(args.get("overwrite", False)):
+        raise sw_com.SwError("FILE_EXISTS：目标已存在 %s（要覆盖请传 overwrite=true）" % dst)
+    os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+
+    doc = None
+    err_val = None
+    snapshot = {}
+    try:
+        doc, err_val = sw_com.import_foreign_document(sw, src)
+        try:
+            snap = sw_com.geometry_snapshot(doc) or {}
+            for key in ("volume_mm3", "surface_area_mm2", "bbox"):
+                if key in snap:
+                    snapshot[key] = snap[key]
+        except Exception as exc:  # noqa: BLE001
+            log("cad_to_mesh snapshot skipped: %s" % exc)
+        res = sw_com.save_as(doc, dst)
+        if not res.get("ok"):
+            raise sw_com.SwError(
+                "EXPORT_FAILED：STEP/IGES 导入成功但导出 STL 失败（错误 %s / 警告 %s）"
+                % (res.get("errors"), res.get("warnings")))
+    finally:
+        if doc is not None:
+            try:
+                sw_com.close_document(sw, doc, discard=True)
+            except Exception as exc:  # noqa: BLE001
+                log("cad_to_mesh close skipped: %s" % exc)
+
+    try:
+        rb = ra.load_mesh_components(dst)
+        rb_tris = _all_triangles(rb.get("components") or [])
+        rb_stats = ra.mesh_stats(rb_tris)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EXPORT_VERIFY_FAILED：CAD 已导入并导出，但 STL 离线回读失败：%s" % exc)
+    if not len(rb_tris):
+        raise sw_com.SwError("EXPORT_VERIFY_FAILED：导出的 STL 没有三角面：%s" % dst)
+
+    return {
+        "ok": True,
+        "path": os.path.abspath(src),
+        "outPath": os.path.abspath(dst),
+        "format": s_ext.lstrip("."),
+        "outFormat": "stl",
+        "unit": "mm",
+        "importErrors": err_val,
+        "snapshot": snapshot,
+        "triangleTotal": int(len(rb_tris)),
+        "bboxMinMm": rb_stats["bboxMin"],
+        "bboxMaxMm": rb_stats["bboxMax"],
+        "sizeMm": rb_stats["bboxSize"],
+        "receipt": {
+            "path": os.path.abspath(dst),
+            "bytes": os.path.getsize(dst),
+            "sha256": _sha256_file(dst),
+        },
+        "readback": {
+            "ok": True,
+            "format": rb.get("format"),
+            "components": len(rb.get("components") or []),
+            "triangles": int(len(rb_tris)),
+            "bboxMinMm": rb_stats["bboxMin"],
+            "bboxMaxMm": rb_stats["bboxMax"],
+            "sizeMm": rb_stats["bboxSize"],
+        },
+    }
+
+
 OPS = {
     "mesh_components": mesh_components,
     "mesh_slice": mesh_slice,
     "mesh_views": mesh_views,
     "mesh_shape_compare": mesh_shape_compare,
+    "mesh_convert": mesh_convert,
+    "blender_convert": blender_convert,
+    "cad_to_mesh": cad_to_mesh,
 }

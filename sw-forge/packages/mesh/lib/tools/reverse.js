@@ -190,5 +190,107 @@ export function makeReverseTools({ call }) {
     },
   }))
 
+  tools.push(defineTool({
+    name: 'sw_mesh_convert',
+    description: '离线多格式网格转换：STL / 3MF / OBJ / PLY / OFF / GLB / glTF → STL 或 3MF（mm）。写后自动回读校验面数与包围盒，返回输出路径、字节数与 SHA-256。CAD 实体/Blender 重格式不走这里（按提示走原生适配）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '源网格文件绝对路径（STL/3MF/OBJ/PLY/OFF/GLB/glTF）' },
+        out: { type: 'string', description: '输出文件绝对路径，扩展名 .stl（合并网格）或 .3mf（保留对象名/多组件）' },
+        unitScale: { type: 'number', description: '可选：源单位换算到 mm 的倍数（覆盖默认；glTF 默认米→mm ×1000）' },
+        glbUnit: { type: 'string', enum: ['m', 'cm', 'mm', 'in', 'ft'], description: 'GLB/glTF 源单位，默认 m（规范默认米→mm ×1000）' },
+        overwrite: { type: 'boolean', description: '目标已存在时是否覆盖，默认 false' },
+      },
+      required: ['path', 'out'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 180_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('mesh_convert', args, exec)
+        const lines = [
+          `已转换: ${d.path}（${d.format}，单位 ${d.unit ?? 'unitless'}，换算 ×${d.unitScale}）`,
+          `输出: ${d.outPath}（${d.outFormat}，${d.receipt?.bytes ?? '?'} 字节，SHA-256 ${d.receipt?.sha256 ?? '?'}）`,
+          `组件 ${d.components?.length ?? 0} 个 / 三角面 ${d.triangleTotal}；尺寸 ${fmtVec(d.sizeMm)} mm`,
+          `写后回读: ${d.readback?.ok ? '通过' : '未通过'}（${d.readback?.format}，${d.readback?.triangles} 面，${d.readback?.components} 组件）`,
+        ]
+        if (d.warnings && d.warnings.length) lines.push(`提示: ${d.warnings.join('；')}`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
+  tools.push(defineTool({
+    name: 'sw_cad_to_mesh',
+    description: '经 SolidWorks 导入外来 CAD 文件（STEP/STP/IGS/IGES）并导出为 STL（mm），自动回读校验面数与包围盒并返回回执；导入用临时文档，导出后立即关闭，不改源文件。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '源 CAD 文件绝对路径（.step/.stp/.igs/.iges）' },
+        out: { type: 'string', description: '输出 STL 绝对路径（.stl）' },
+        overwrite: { type: 'boolean', description: '目标已存在时是否覆盖，默认 false' },
+      },
+      required: ['path', 'out'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 180_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('cad_to_mesh', args, exec)
+        const lines = [
+          `已导入 ${d.path}（${d.format}）并导出: ${d.outPath}（${d.outFormat}）`,
+          `三角面 ${d.triangleTotal}；尺寸 ${fmtVec(d.sizeMm)} mm`,
+          `回执: ${d.receipt?.bytes} 字节，SHA-256 ${d.receipt?.sha256}`,
+          `写后回读: ${d.readback?.ok ? '通过' : '未通过'}（${d.readback?.format}，${d.readback?.triangles} 面）`,
+        ]
+        if (d.snapshot && d.snapshot.volume_mm3 != null) lines.push(`SolidWorks 实体体积: ${round(d.snapshot.volume_mm3, 3)} mm³`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
+tools.push(defineTool({
+    name: 'sw_blender_convert',
+    description: '可选 Blender 适配器：用本机 Blender 后台导入导出 BLEND / FBX / DAE / USD / GLB / glTF / OBJ / PLY / STL。用于 .blend/.fbx 等重格式与通用网格互转；导出为 STL/OBJ/PLY/GLB 时自动离线回读校验。未安装 Blender 会明确报 BLENDER_NOT_FOUND。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '源文件绝对路径（.blend/.fbx/.dae/.usd/.usdz/.glb/.gltf/.obj/.ply/.stl）' },
+        out: { type: 'string', description: '输出文件绝对路径（.blend/.fbx/.glb/.gltf/.obj/.ply/.stl）' },
+        overwrite: { type: 'boolean', description: '目标已存在时是否覆盖，默认 false' },
+        timeoutSec: { type: 'number', description: 'Blender 后台执行超时秒数，默认 300' },
+        unitScale: { type: 'number', description: '可选：导出前整体缩放倍数（默认 1）；源数值按 mm 而 Blender/glTF 按米解释时可传 0.001' },
+      },
+      required: ['path', 'out'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 360_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('blender_convert', args, exec)
+        const lines = [
+          `已转换: ${d.path}（${d.format}）→ ${d.outPath}（${d.outFormat}）`,
+          `Blender: ${d.blenderVersion || '未知版本'}（${d.blenderExe || '?'}）`,
+          `对象 ${d.objectCount} 个 / 顶点 ${d.vertices} / 多边形 ${d.polygons}；缩放 ×${d.unitScale ?? 1}；回执 ${d.receipt?.bytes} 字节，SHA-256 ${d.receipt?.sha256}`,
+        ]
+        if (d.readback) {
+          lines.push(`离线回读: ${d.readback.ok ? '通过' : '未通过'}（${d.readback.format}，${d.readback.triangles} 面，${d.readback.components} 组件，尺寸 ${fmtVec(d.readback.sizeMm)} mm）`)
+        }
+        if (d.note) lines.push(`说明: ${d.note}`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
   return tools
 }

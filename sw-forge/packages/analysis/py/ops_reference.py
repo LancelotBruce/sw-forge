@@ -31,6 +31,7 @@ import ref_analysis as ra
 
 _KIND_BY_EXT = {
     ".stl": "mesh", ".stla": "mesh", ".stlb": "mesh", ".3mf": "mesh",
+    ".obj": "mesh", ".ply": "mesh", ".off": "mesh", ".glb": "mesh", ".gltf": "mesh",
     ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image", ".bmp": "image", ".gif": "image",
     ".pdf": "drawing", ".dxf": "drawing", ".dwg": "drawing", ".svg": "drawing",
     ".md": "document", ".txt": "document", ".json": "document", ".csv": "document", ".docx": "document", ".xlsx": "document",

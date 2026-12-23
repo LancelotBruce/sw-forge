@@ -314,7 +314,7 @@ def parse_3mf(path):
 
 
 def load_mesh_components(path):
-    """读 STL / 3MF 为组件列表 [{'name', 'index', 'triangles', ...}]（mm）。"""
+    """读 STL / 3MF / OBJ / PLY / OFF / GLB / glTF 为组件列表 [{'name', 'index', 'triangles', ...}]（mm）。"""
     path = os.path.abspath(os.path.expanduser(str(path or "").strip()))
     if not path:
         raise RefAnalysisError("缺少网格文件路径")
@@ -354,8 +354,18 @@ def load_mesh_components(path):
             "path": path,
             "components": comps,
         }
+    # 多格式离线适配：OBJ / PLY / OFF / GLB / glTF（纯 Python + numpy，单位统一 mm）
+    import mesh_io_extra
+    if ext in mesh_io_extra.EXTRA_MESH_EXTENSIONS:
+        try:
+            loaded = mesh_io_extra.load_any_components(path)
+        except mesh_io_extra.MeshFormatError as exc:
+            raise RefAnalysisError(str(exc)) from exc
+        return loaded
     raise RefAnalysisError(
-        "不支持的网格格式 %s（当前纯离线解析支持 STL / 3MF；STEP/IGES/SLDPRT 请先在 SW 中导出 STL）" % ext)
+        "不支持的网格格式 %s（纯离线支持 STL / 3MF / OBJ / PLY / OFF / GLB / glTF；"
+        "STEP/IGES/SLDPRT 等 CAD 文件请先经 SolidWorks 原生导出 STL/3MF；"
+        "FBX/BLEND 等重格式需先用 Blender 转出通用网格）" % ext)
 
 
 def select_components(loaded, selector=None):

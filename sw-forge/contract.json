@@ -2,8 +2,8 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 105,
-    "ops": 122,
+    "tools": 108,
+    "ops": 125,
     "mcpTools": 3,
     "opOnly": 17,
     "byPackage": {
@@ -20,8 +20,8 @@
         "ops": 6
       },
       "mesh": {
-        "tools": 7,
-        "ops": 8
+        "tools": 10,
+        "ops": 11
       },
       "param": {
         "tools": 5,
@@ -66,6 +66,32 @@
     "sw_call_tool"
   ],
   "tools": [
+    {
+      "name": "sw_blender_convert",
+      "package": "mesh",
+      "file": "packages/mesh/lib/tools/reverse.js",
+      "ops": [
+        "blender_convert"
+      ],
+      "support": {
+        "level": "beta",
+        "reason": "对应 Blender 适配器：BLEND/FBX/DAE/USD 等与通用网格互转；依赖本机 Blender，Blender 5.3.1 实测通过",
+        "since": "0.2.4"
+      }
+    },
+    {
+      "name": "sw_cad_to_mesh",
+      "package": "mesh",
+      "file": "packages/mesh/lib/tools/reverse.js",
+      "ops": [
+        "cad_to_mesh"
+      ],
+      "support": {
+        "level": "beta",
+        "reason": "对应 SolidWorks 外来 CAD 导入：STEP/IGES → STL 并写后回读校验；STEP 已实机验证",
+        "since": "0.2.4"
+      }
+    },
     {
       "name": "sw_doc_get_props",
       "package": "core",
@@ -1038,8 +1064,21 @@
       ],
       "support": {
         "level": "beta",
-        "reason": "对应离线 mesh_components：STL/3MF 拆件统计；已离线合成与 PhoneStands 实测",
+        "reason": "对应离线 mesh_components：STL/3MF/OBJ/PLY/OFF/GLB/glTF 拆件统计；已离线合成与 PhoneStands 实测",
         "since": "0.2.3"
+      }
+    },
+    {
+      "name": "sw_mesh_convert",
+      "package": "mesh",
+      "file": "packages/mesh/lib/tools/reverse.js",
+      "ops": [
+        "mesh_convert"
+      ],
+      "support": {
+        "level": "beta",
+        "reason": "对应离线 mesh_convert：多格式网格转 STL/3MF 并写后回读校验；已离线合成与真实 GLB 样本实测",
+        "since": "0.2.4"
       }
     },
     {
@@ -1258,6 +1297,17 @@
       }
     },
     {
+      "name": "blender_convert",
+      "package": "mesh",
+      "file": "packages/mesh/py/ops_reverse.py",
+      "doc": "可选 Blender 适配器：经本机 Blender 后台导入/导出 FBX / BLEND / glTF / OBJ / STL / PLY。",
+      "support": {
+        "level": "beta",
+        "reason": "可选 Blender 适配器：BLEND/FBX/DAE/USD 等与通用网格互转；依赖本机 Blender，已在 Blender 5.3.1 实机验证 OBJ/FBX/BLEND/GLB/STL/PLY",
+        "since": "0.2.4"
+      }
+    },
+    {
       "name": "bom",
       "package": "core",
       "file": "packages/core/py/ops_assembly.py",
@@ -1282,6 +1332,17 @@
       "doc": "",
       "support": {
         "level": "stable"
+      }
+    },
+    {
+      "name": "cad_to_mesh",
+      "package": "mesh",
+      "file": "packages/mesh/py/ops_reverse.py",
+      "doc": "经 SolidWorks 导入外来 CAD 文件（STEP/IGES）并导出为 STL（mm），只做中转不改源文件。",
+      "support": {
+        "level": "beta",
+        "reason": "SolidWorks 经 GetImportFileData+LoadFile4 导入 STEP/IGES 并导出 STL，写后回读校验；STEP 已实机验证，IGES 同路径待样本",
+        "since": "0.2.4"
       }
     },
     {
@@ -1918,8 +1979,19 @@
       "doc": "",
       "support": {
         "level": "beta",
-        "reason": "离线 STL/3MF（含 Bambu production 扩展）拆件统计；几何口径已合成测试与 PhoneStands 三档 3MF 实测，更多 CAD 导出器格式待覆盖",
+        "reason": "离线 STL/3MF/OBJ/PLY/OFF/GLB/glTF 拆件统计；几何口径已合成测试与 PhoneStands 三档 3MF 实测，更多 CAD 导出器格式待覆盖",
         "since": "0.2.3"
+      }
+    },
+    {
+      "name": "mesh_convert",
+      "package": "mesh",
+      "file": "packages/mesh/py/ops_reverse.py",
+      "doc": "离线多格式网格转换：任意已支持网格 -> STL / 3MF（mm），写后回读校验。",
+      "support": {
+        "level": "beta",
+        "reason": "离线多格式网格转 STL/3MF（OBJ/PLY/OFF/GLB/glTF + 既有 STL/3MF），写后回读校验面数与包围盒；CAD 实体与 Blender 重格式走原生/外部适配器",
+        "since": "0.2.4"
       }
     },
     {
@@ -2376,27 +2448,37 @@
     "counts": {
       "tools": {
         "stable": 97,
-        "beta": 8,
+        "beta": 11,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
         "stable": 109,
-        "beta": 12,
+        "beta": 15,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
         "stable": 206,
-        "beta": 20,
+        "beta": 26,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       }
     },
     "nonStable": {
+      "blender_convert": {
+        "level": "beta",
+        "reason": "可选 Blender 适配器：BLEND/FBX/DAE/USD 等与通用网格互转；依赖本机 Blender，已在 Blender 5.3.1 实机验证 OBJ/FBX/BLEND/GLB/STL/PLY",
+        "since": "0.2.4"
+      },
+      "cad_to_mesh": {
+        "level": "beta",
+        "reason": "SolidWorks 经 GetImportFileData+LoadFile4 导入 STEP/IGES 并导出 STL，写后回读校验；STEP 已实机验证，IGES 同路径待样本",
+        "since": "0.2.4"
+      },
       "feat_edit": {
         "level": "beta",
         "reason": "统一编辑仅支持已接入的标量策略；圆角/倒角/拉伸/旋转/拔模/阵列/圆顶/螺旋线/异型孔/扫描/扫描切除/钣金基体法兰厚度/旋转曲面角度等已接入，镜像/分割线/投影曲线/放样/弯曲（Bending）等非标量特征返回删除重建指引，其他钣金/曲面特征明确拒绝",
@@ -2414,8 +2496,13 @@
       },
       "mesh_components": {
         "level": "beta",
-        "reason": "离线 STL/3MF（含 Bambu production 扩展）拆件统计；几何口径已合成测试与 PhoneStands 三档 3MF 实测，更多 CAD 导出器格式待覆盖",
+        "reason": "离线 STL/3MF/OBJ/PLY/OFF/GLB/glTF 拆件统计；几何口径已合成测试与 PhoneStands 三档 3MF 实测，更多 CAD 导出器格式待覆盖",
         "since": "0.2.3"
+      },
+      "mesh_convert": {
+        "level": "beta",
+        "reason": "离线多格式网格转 STL/3MF（OBJ/PLY/OFF/GLB/glTF + 既有 STL/3MF），写后回读校验面数与包围盒；CAD 实体与 Blender 重格式走原生/外部适配器",
+        "since": "0.2.4"
       },
       "mesh_shape_compare": {
         "level": "beta",
@@ -2457,6 +2544,16 @@
         "reason": "通用参考核验：网格参考自动量化，图片/图纸/文档/CAD 原生列为 unverified；阈值软配置默认不阻断，已离线实测",
         "since": "0.2.3"
       },
+      "sw_blender_convert": {
+        "level": "beta",
+        "reason": "对应 Blender 适配器：BLEND/FBX/DAE/USD 等与通用网格互转；依赖本机 Blender，Blender 5.3.1 实测通过",
+        "since": "0.2.4"
+      },
+      "sw_cad_to_mesh": {
+        "level": "beta",
+        "reason": "对应 SolidWorks 外来 CAD 导入：STEP/IGES → STL 并写后回读校验；STEP 已实机验证",
+        "since": "0.2.4"
+      },
       "sw_feat_edit_feature": {
         "level": "beta",
         "reason": "统一编辑仅支持已接入的标量策略；圆角/倒角/拉伸/旋转/拔模/阵列/圆顶/螺旋线/异型孔/扫描/扫描切除/钣金基体法兰厚度/旋转曲面角度等已接入，镜像/分割线/投影曲线/放样/弯曲（Bending）等非标量特征返回删除重建指引，其他钣金/曲面特征明确拒绝",
@@ -2474,8 +2571,13 @@
       },
       "sw_mesh_components": {
         "level": "beta",
-        "reason": "对应离线 mesh_components：STL/3MF 拆件统计；已离线合成与 PhoneStands 实测",
+        "reason": "对应离线 mesh_components：STL/3MF/OBJ/PLY/OFF/GLB/glTF 拆件统计；已离线合成与 PhoneStands 实测",
         "since": "0.2.3"
+      },
+      "sw_mesh_convert": {
+        "level": "beta",
+        "reason": "对应离线 mesh_convert：多格式网格转 STL/3MF 并写后回读校验；已离线合成与真实 GLB 样本实测",
+        "since": "0.2.4"
       },
       "sw_mesh_shape_compare": {
         "level": "beta",

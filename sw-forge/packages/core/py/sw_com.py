@@ -239,6 +239,7 @@ _COM_BATCH_SKIP = {
     "delivery_audit", "verify_delivery", "dev_gate", "dev_list", "dfm_profiles", "file_index",
     "file_rename", "gb_lookup", "journal", "journal_mark", "library_part",
     "lookup_api", "measure", "mesh_compare", "mesh_info", "mesh_to_surface",
+    "mesh_convert", "blender_convert", "cad_to_mesh",
     "ref_overlay", "ref_trace", "win_frame",
     # D7/G3：自检与健康恢复自己管理 COM 状态，不能被 M4 批量包裹（否则 recover 改不了/自相矛盾）
     "selftest", "health_check", "recover",
@@ -1436,6 +1437,58 @@ def open_document_by_path(sw, path: str, doc_type: int, options: int = 1):
         raise SwError("COM_ERROR：OpenDoc6 调用失败（%s: %s）"
                       % (type(last_error).__name__, str(last_error)[:160]))
     return None, 0, 0
+
+
+def import_foreign_document(sw, path: str):
+    """导入外来 CAD 文件（STEP/IGES 等）为临时 SolidWorks 文档。
+
+    OpenDoc6 对 STEP/STP/IGS/IGES 返回 2097152；实测走
+    `GetImportFileData(path)` 取默认导入选项，再 `LoadFile4(path, "r", importData, errors)`，
+    errors 用 byref I4，返回 ``(doc, errors_value)``。载入后文档是无路径临时零件
+    （标题 model.SLDPRT），调用方负责导出/关闭。
+    """
+    if VARIANT is None:
+        _require_win32com()
+    try:
+        import_data = _value(sw, "GetImportFileData", path)
+    except Exception as exc:  # noqa: BLE001
+        raise SwError("CAD_IMPORT_FAILED：GetImportFileData 失败（%s: %s）"
+                      % (type(exc).__name__, str(exc)[:160])) from exc
+    if import_data is None:
+        raise SwError("CAD_IMPORT_FAILED：SolidWorks 未返回导入选项（GetImportFileData=None）：%s" % path)
+    errors = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
+
+    def _call(target):
+        got = _value(target, "LoadFile4", path, "r", import_data, errors)
+        return got
+
+    last_error = None
+    doc = None
+    for attempt in ("bound", "dynamic"):
+        try:
+            if attempt == "bound":
+                doc = _call(sw)
+            else:
+                ole = getattr(sw, "_oleobj_", None)
+                if ole is None:
+                    raise SwError("CAD_IMPORT_FAILED：无法取得 SolidWorks 的 _oleobj_ 以重试 LoadFile4")
+                from win32com.client import dynamic as _win32_dynamic
+                dyn = _win32_dynamic.DumbDispatch(ole, "SldWorks.Application")
+                doc = _call(dyn)
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            if attempt == "bound":
+                continue
+            raise SwError("CAD_IMPORT_FAILED：LoadFile4 失败（%s: %s）"
+                          % (type(exc).__name__, str(exc)[:200])) from exc
+    if isinstance(doc, (tuple, list)):
+        vals = list(doc)
+        doc = vals[0] if vals else None
+    err_val = getattr(errors, "value", 0)
+    if doc is None:
+        raise SwError("CAD_IMPORT_FAILED：LoadFile4 未返回文档（errors=%s）：%s" % (err_val, path))
+    return doc, err_val
 
 
 def focus_doc(sw, name: str = ""):
