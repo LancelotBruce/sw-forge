@@ -5,10 +5,14 @@ No third-party dependencies here (only stdlib); the UI layer uses PySide6.
 """
 from __future__ import annotations
 
+import email
+from email import policy
 import json
 import os
 import re
 import shutil
+import smtplib
+import ssl
 import subprocess
 import sys
 import time
@@ -357,6 +361,109 @@ def recent_failures(limit: int = 15) -> list[dict]:
     # 新记录在前
     rows.reverse()
     return rows[:limit]
+
+
+SMTP_PRESETS = {
+    "gmail.com": ("smtp.gmail.com", 465),
+    "googlemail.com": ("smtp.gmail.com", 465),
+    "qq.com": ("smtp.qq.com", 465),
+    "foxmail.com": ("smtp.qq.com", 465),
+    "163.com": ("smtp.163.com", 465),
+    "126.com": ("smtp.126.com", 465),
+    "yeah.net": ("smtp.yeah.net", 465),
+    "sina.com": ("smtp.sina.com", 465),
+    "outlook.com": ("smtp.office365.com", 587),
+    "hotmail.com": ("smtp.office365.com", 587),
+    "live.com": ("smtp.office365.com", 587),
+}
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def smtp_preset(sender_email: str) -> tuple[str, int]:
+    addr = str(sender_email or "").strip().lower()
+    if "@" not in addr:
+        return "", 465
+    domain = addr.rsplit("@", 1)[1]
+    if domain in SMTP_PRESETS:
+        return SMTP_PRESETS[domain]
+    return "smtp.%s" % domain, 465
+
+
+def send_bug_mail(bug_dir: str, sender_email: str, auth_code: str,
+                  smtp_host: str = "", smtp_port: int = 0) -> dict:
+    """Send an existing bug_report.eml through the built-in SMTP client."""
+    sender = str(sender_email or "").strip()
+    if not _EMAIL_RE.match(sender):
+        raise RuntimeError("发件邮箱格式不正确：%r" % sender_email)
+    code = str(auth_code or "")
+    if not code:
+        raise RuntimeError("缺少 SMTP 授权码/应用专用密码")
+    cfg = settings()
+    to_addr = str(cfg.get("bugMailTo") or "").strip()
+    if not _EMAIL_RE.match(to_addr):
+        raise RuntimeError("Bug 报告收件人配置不正确：%r" % to_addr)
+    eml = Path(bug_dir) / "bug_report.eml"
+    if not eml.is_file():
+        raise RuntimeError("找不到邮件草稿：%s" % eml)
+    with open(eml, "rb") as fh:
+        msg = email.message_from_binary_file(fh, policy=policy.default)
+    # Recipient is fixed by config; From must be the authenticated sender for Gmail/QQ/163.
+    if "To" in msg:
+        msg.replace_header("To", to_addr)
+    else:
+        msg["To"] = to_addr
+    if "From" in msg:
+        msg.replace_header("From", sender)
+    else:
+        msg["From"] = sender
+    if "X-Unsent" in msg:
+        del msg["X-Unsent"]
+
+    auto_host, auto_port = smtp_preset(sender)
+    host = str(smtp_host or "").strip() or auto_host
+    try:
+        port = int(smtp_port or 0) or auto_port or 465
+    except (TypeError, ValueError):
+        port = auto_port or 465
+    if not host:
+        raise RuntimeError("无法识别 SMTP 服务器，请手动填写 smtp_host")
+    t0 = time.time()
+    context = ssl.create_default_context()
+    try:
+        if port == 465:
+            with smtplib.SMTP_SSL(host, port, timeout=30, context=context) as smtp:
+                smtp.login(sender, code)
+                smtp.send_message(msg, from_addr=sender, to_addrs=[to_addr])
+        else:
+            with smtplib.SMTP(host, port, timeout=30) as smtp:
+                smtp.ehlo()
+                try:
+                    smtp.starttls(context=context)
+                    smtp.ehlo()
+                except smtplib.SMTPNotSupportedError:
+                    pass
+                smtp.login(sender, code)
+                smtp.send_message(msg, from_addr=sender, to_addrs=[to_addr])
+    except smtplib.SMTPAuthenticationError as exc:
+        raise RuntimeError(
+            "发件邮箱认证失败：请检查邮箱地址，并使用 SMTP 授权码/应用专用密码"
+            "（Gmail 需开启两步验证后生成 App Password，QQ/163 使用独立授权码）；原始错误：%s"
+            % (getattr(exc, "smtp_error", b"") or exc)
+        ) from exc
+    except smtplib.SMTPRecipientsRefused as exc:
+        raise RuntimeError("收件人被 SMTP 服务器拒绝：%s" % exc) from exc
+    except (smtplib.SMTPException, OSError, ssl.SSLError) as exc:
+        raise RuntimeError("SMTP 发送失败（%s:%s）：%s" % (host, port, exc)) from exc
+    return {
+        "ok": True,
+        "from": sender,
+        "to": to_addr,
+        "host": host,
+        "port": port,
+        "seconds": round(time.time() - t0, 2),
+        "messageId": str(msg.get("Message-ID") or ""),
+    }
 
 
 def list_bugs() -> list[dict]:
