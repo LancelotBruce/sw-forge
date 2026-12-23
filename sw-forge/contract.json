@@ -2,8 +2,8 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 100,
-    "ops": 117,
+    "tools": 105,
+    "ops": 122,
     "mcpTools": 3,
     "opOnly": 17,
     "byPackage": {
@@ -20,8 +20,8 @@
         "ops": 6
       },
       "mesh": {
-        "tools": 3,
-        "ops": 4
+        "tools": 7,
+        "ops": 8
       },
       "param": {
         "tools": 5,
@@ -36,8 +36,8 @@
         "ops": 1
       },
       "analysis": {
-        "tools": 2,
-        "ops": 2
+        "tools": 3,
+        "ops": 3
       }
     }
   },
@@ -1030,6 +1030,19 @@
       }
     },
     {
+      "name": "sw_mesh_components",
+      "package": "mesh",
+      "file": "packages/mesh/lib/tools/reverse.js",
+      "ops": [
+        "mesh_components"
+      ],
+      "support": {
+        "level": "beta",
+        "reason": "对应离线 mesh_components：STL/3MF 拆件统计；已离线合成与 PhoneStands 实测",
+        "since": "0.2.3"
+      }
+    },
+    {
       "name": "sw_mesh_import",
       "package": "mesh",
       "file": "packages/mesh/lib/tools/mesh.js",
@@ -1049,6 +1062,45 @@
       ],
       "support": {
         "level": "stable"
+      }
+    },
+    {
+      "name": "sw_mesh_shape_compare",
+      "package": "mesh",
+      "file": "packages/mesh/lib/tools/reverse.js",
+      "ops": [
+        "mesh_shape_compare"
+      ],
+      "support": {
+        "level": "beta",
+        "reason": "对应离线 mesh_shape_compare：三视图 IoU/高度场/包围盒对比与差异图；非拓扑真值",
+        "since": "0.2.3"
+      }
+    },
+    {
+      "name": "sw_mesh_slice",
+      "package": "mesh",
+      "file": "packages/mesh/lib/tools/reverse.js",
+      "ops": [
+        "mesh_slice"
+      ],
+      "support": {
+        "level": "beta",
+        "reason": "对应离线 mesh_slice：任意轴向平面切片轮廓与面积；复杂自交/共面孔待扩展验证",
+        "since": "0.2.3"
+      }
+    },
+    {
+      "name": "sw_mesh_views",
+      "package": "mesh",
+      "file": "packages/mesh/lib/tools/reverse.js",
+      "ops": [
+        "mesh_views"
+      ],
+      "support": {
+        "level": "beta",
+        "reason": "对应离线 mesh_views：三视图轮廓 PNG，仅作视觉/人工复核证据",
+        "since": "0.2.3"
       }
     },
     {
@@ -1104,6 +1156,19 @@
       ],
       "support": {
         "level": "stable"
+      }
+    },
+    {
+      "name": "sw_reference_check",
+      "package": "analysis",
+      "file": "packages/analysis/lib/tools/reference.js",
+      "ops": [
+        "reference_check"
+      ],
+      "support": {
+        "level": "beta",
+        "reason": "对应 reference_check：通用参考集合核验；网格自动量化，图片/图纸/文档/CAD 列 unverified，阈值软配置",
+        "since": "0.2.3"
       }
     },
     {
@@ -1847,6 +1912,17 @@
       }
     },
     {
+      "name": "mesh_components",
+      "package": "mesh",
+      "file": "packages/mesh/py/ops_reverse.py",
+      "doc": "",
+      "support": {
+        "level": "beta",
+        "reason": "离线 STL/3MF（含 Bambu production 扩展）拆件统计；几何口径已合成测试与 PhoneStands 三档 3MF 实测，更多 CAD 导出器格式待覆盖",
+        "since": "0.2.3"
+      }
+    },
+    {
       "name": "mesh_import",
       "package": "mesh",
       "file": "packages/mesh/py/ops_mesh.py",
@@ -1865,6 +1941,28 @@
       }
     },
     {
+      "name": "mesh_shape_compare",
+      "package": "mesh",
+      "file": "packages/mesh/py/ops_reverse.py",
+      "doc": "",
+      "support": {
+        "level": "beta",
+        "reason": "离线三视图轮廓 IoU + 高度场 + 包围盒对比，仅投影形状证据，非 CAD 拓扑真值；已用 PhoneStands 数据验证",
+        "since": "0.2.3"
+      }
+    },
+    {
+      "name": "mesh_slice",
+      "package": "mesh",
+      "file": "packages/mesh/py/ops_reverse.py",
+      "doc": "",
+      "support": {
+        "level": "beta",
+        "reason": "离线轴对齐平面切片与闭合轮廓/面积计算；已用合成几何与 PhoneStands 实测，复杂自交/共面孔未全场景验证",
+        "since": "0.2.3"
+      }
+    },
+    {
       "name": "mesh_to_surface",
       "package": "mesh",
       "file": "packages/mesh/py/ops_mesh.py",
@@ -1872,6 +1970,17 @@
       "support": {
         "level": "experimental",
         "reason": "SW2024 SurfaceFromMesh 恒失败，已封存且未注册 JS 工具；仅保留 op 入口",
+        "since": "0.2.3"
+      }
+    },
+    {
+      "name": "mesh_views",
+      "package": "mesh",
+      "file": "packages/mesh/py/ops_reverse.py",
+      "doc": "",
+      "support": {
+        "level": "beta",
+        "reason": "离线三视图轮廓栅格出图，供人工/视觉复核；不是带材质光照的完整渲染",
         "since": "0.2.3"
       }
     },
@@ -2004,6 +2113,17 @@
       "support": {
         "level": "beta",
         "reason": "离线图像启发式描边，依赖参考图质量，输出仅作轮廓参考",
+        "since": "0.2.3"
+      }
+    },
+    {
+      "name": "reference_check",
+      "package": "analysis",
+      "file": "packages/analysis/py/ops_reference.py",
+      "doc": "通用参考核验：目标（网格）× 参考集（网格/图片/图纸/文档/CAD）→ 报告。",
+      "support": {
+        "level": "beta",
+        "reason": "通用参考核验：网格参考自动量化，图片/图纸/文档/CAD 原生列为 unverified；阈值软配置默认不阻断，已离线实测",
         "since": "0.2.3"
       }
     },
@@ -2256,21 +2376,21 @@
     "counts": {
       "tools": {
         "stable": 97,
-        "beta": 3,
+        "beta": 8,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
         "stable": 109,
-        "beta": 7,
+        "beta": 12,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
         "stable": 206,
-        "beta": 10,
+        "beta": 20,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
@@ -2292,9 +2412,29 @@
         "reason": "实体轮廓本机不可用（SWEEP_CUT_NO_SOLID_PROFILE）；仅空心/圆截面+路径场景已验证",
         "since": "0.2.3"
       },
+      "mesh_components": {
+        "level": "beta",
+        "reason": "离线 STL/3MF（含 Bambu production 扩展）拆件统计；几何口径已合成测试与 PhoneStands 三档 3MF 实测，更多 CAD 导出器格式待覆盖",
+        "since": "0.2.3"
+      },
+      "mesh_shape_compare": {
+        "level": "beta",
+        "reason": "离线三视图轮廓 IoU + 高度场 + 包围盒对比，仅投影形状证据，非 CAD 拓扑真值；已用 PhoneStands 数据验证",
+        "since": "0.2.3"
+      },
+      "mesh_slice": {
+        "level": "beta",
+        "reason": "离线轴对齐平面切片与闭合轮廓/面积计算；已用合成几何与 PhoneStands 实测，复杂自交/共面孔未全场景验证",
+        "since": "0.2.3"
+      },
       "mesh_to_surface": {
         "level": "experimental",
         "reason": "SW2024 SurfaceFromMesh 恒失败，已封存且未注册 JS 工具；仅保留 op 入口",
+        "since": "0.2.3"
+      },
+      "mesh_views": {
+        "level": "beta",
+        "reason": "离线三视图轮廓栅格出图，供人工/视觉复核；不是带材质光照的完整渲染",
         "since": "0.2.3"
       },
       "motion": {
@@ -2312,6 +2452,11 @@
         "reason": "离线图像启发式描边，依赖参考图质量，输出仅作轮廓参考",
         "since": "0.2.3"
       },
+      "reference_check": {
+        "level": "beta",
+        "reason": "通用参考核验：网格参考自动量化，图片/图纸/文档/CAD 原生列为 unverified；阈值软配置默认不阻断，已离线实测",
+        "since": "0.2.3"
+      },
       "sw_feat_edit_feature": {
         "level": "beta",
         "reason": "统一编辑仅支持已接入的标量策略；圆角/倒角/拉伸/旋转/拔模/阵列/圆顶/螺旋线/异型孔/扫描/扫描切除/钣金基体法兰厚度/旋转曲面角度等已接入，镜像/分割线/投影曲线/放样/弯曲（Bending）等非标量特征返回删除重建指引，其他钣金/曲面特征明确拒绝",
@@ -2325,6 +2470,31 @@
       "sw_feat_sweep_cut": {
         "level": "beta",
         "reason": "实体轮廓本机不可用（SWEEP_CUT_NO_SOLID_PROFILE）；仅空心/圆截面+路径场景已验证",
+        "since": "0.2.3"
+      },
+      "sw_mesh_components": {
+        "level": "beta",
+        "reason": "对应离线 mesh_components：STL/3MF 拆件统计；已离线合成与 PhoneStands 实测",
+        "since": "0.2.3"
+      },
+      "sw_mesh_shape_compare": {
+        "level": "beta",
+        "reason": "对应离线 mesh_shape_compare：三视图 IoU/高度场/包围盒对比与差异图；非拓扑真值",
+        "since": "0.2.3"
+      },
+      "sw_mesh_slice": {
+        "level": "beta",
+        "reason": "对应离线 mesh_slice：任意轴向平面切片轮廓与面积；复杂自交/共面孔待扩展验证",
+        "since": "0.2.3"
+      },
+      "sw_mesh_views": {
+        "level": "beta",
+        "reason": "对应离线 mesh_views：三视图轮廓 PNG，仅作视觉/人工复核证据",
+        "since": "0.2.3"
+      },
+      "sw_reference_check": {
+        "level": "beta",
+        "reason": "对应 reference_check：通用参考集合核验；网格自动量化，图片/图纸/文档/CAD 列 unverified，阈值软配置",
         "since": "0.2.3"
       },
       "win_frame": {

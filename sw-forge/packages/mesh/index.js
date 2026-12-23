@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { allTools } from './lib/registry.js'
 import { addOpsDir, makeCall } from './lib/link.js'
 import { makeMeshTools } from './lib/tools/mesh.js'
+import { makeReverseTools } from './lib/tools/reverse.js'
 
 export const name = 'sw-forge-mesh'
 
@@ -26,6 +27,7 @@ export const Config = z.object({
 const GUIDE = [
   'SOLIDWORKS 网格与 STL（sw_mesh_*）。',
   '工具功能：sw_mesh_import 导入 STL；sw_mesh_info 读 STL 统计与包围盒；sw_mesh_compare 比对 STL 与实体包围盒。',
+  '逆向分析（纯离线）：sw_mesh_components 拆件统计；sw_mesh_slice 任意平面切片；sw_mesh_views 三视图出图；sw_mesh_shape_compare 三视图轮廓 IoU + 高度场差异对比。',
 ].join('\n')
 
 /**
@@ -37,7 +39,7 @@ export async function apply(ctx, config) {
   addOpsDir(join(HERE, 'py'))
 
   const call = makeCall(config.timeoutSec)
-  const tools = makeMeshTools({ call })
+  const tools = [...makeMeshTools({ call }), ...makeReverseTools({ call })]
 
   ctx.inject(['tools'], (toolCtx) => {
     for (const tool of tools) {

@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { allTools } from './lib/registry.js'
 import { addOpsDir, makeCall } from './lib/link.js'
 import { makeDfmTools } from './lib/tools/dfm.js'
+import { makeReferenceTools } from './lib/tools/reference.js'
 
 export const name = 'sw-forge-analysis'
 
@@ -27,6 +28,7 @@ export const Config = z.object({
 const GUIDE = [
   'SW 可制造性分析与设计校验（sw_forge_dfm_*）。',
   '工具功能：sw_forge_dfm_review 按工艺档位检查壁厚、成型空间、悬垂角、孔径等阈值，返回 pass/warning/fail 清单；sw_forge_dfm_profiles 列出内置工艺档位。',
+  'sw_reference_check 是通用参考核验：目标网格 × 任意参考集合（STL/3MF 自动量化三视图投影/高度场/包围盒；图片、图纸、文档、CAD 原生登记 unverified），阈值软配置、默认不阻断。',
 ].join('\n')
 
 /**
@@ -40,7 +42,7 @@ export async function apply(ctx, config) {
   addOpsDir(opDir)
 
   const call = makeCall(config.timeoutSec)
-  const tools = makeDfmTools({ call })
+  const tools = [...makeDfmTools({ call }), ...makeReferenceTools({ call })]
 
   ctx.inject(['tools'], (toolCtx) => {
     for (const tool of tools) {

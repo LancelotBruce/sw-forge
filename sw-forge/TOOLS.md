@@ -1,6 +1,6 @@
 # 工具一览
 
-2026-12-22 · sw-forge 八包 **100 个注册工具**（core 45 / feature 23 / surface 6 / mesh 3 / param 5 / drawing 15 / sheetmetal 1 / analysis 2）· 桥 **117 个 op**（17 个只有 op：`mesh_to_surface` 封存 + `ref_trace` / `ref_overlay` 纯图像 + `win_frame` 窗口控制〔12-21 加，K5〕 + `check_retention` 设计约束保留检查〔D8，12-22 加，只读遍历特征树/装配配合/外部参考，统计有效引用计数并列出失效配合、断链参考与错误特征，走 `sw_op`〕 + `feat_delete` 删特征/草图、`feat_rename` 批量改特征/草图名、`sketch_cleanup` 清孤儿草图、`sketch_info` 草图回读、`feat_suppress` / `feat_unsuppress` 特征/草图压缩与解除压缩〔12-21 加，走 `sw_op` / `sw_feat`〕 + `motion` Motion Study 运动算例〔12-21 加，旋转/线性马达、计算、结果采样、校验、动画，走 `sw_op`〕 + `combine` 实体布尔运算〔D4，12-21 加，add 合并 / subtract 差 / common 交，走 `sw_op`〕 + `verify_delivery` 交付证据链〔S4，12-22 加，回执哈希 + 可选关闭重开核验，走 `sw_op`〕 + `selftest` / `health_check` / `recover` 自检、只读诊断与安全无损恢复〔D7/G3，12-22 加，走 `sw_op` / HTTP；配套 `scripts\doctor.py` 只读体检 S5〕）· 五包版本 **0.2.3** · 真机 SW2024 验收结论 · 28 条金样本全 PASS
+2026-12-22 · sw-forge 八包 **105 个注册工具**（core 45 / feature 23 / surface 6 / mesh 7 / param 5 / drawing 15 / sheetmetal 1 / analysis 3）· 桥 **122 个 op**（17 个只有 op：`mesh_to_surface` 封存 + `ref_trace` / `ref_overlay` 纯图像 + `win_frame` 窗口控制〔12-21 加，K5〕 + `check_retention` 设计约束保留检查〔D8，12-22 加，只读遍历特征树/装配配合/外部参考，统计有效引用计数并列出失效配合、断链参考与错误特征，走 `sw_op`〕 + `feat_delete` 删特征/草图、`feat_rename` 批量改特征/草图名、`sketch_cleanup` 清孤儿草图、`sketch_info` 草图回读、`feat_suppress` / `feat_unsuppress` 特征/草图压缩与解除压缩〔12-21 加，走 `sw_op` / `sw_feat`〕 + `motion` Motion Study 运动算例〔12-21 加，旋转/线性马达、计算、结果采样、校验、动画，走 `sw_op`〕 + `combine` 实体布尔运算〔D4，12-21 加，add 合并 / subtract 差 / common 交，走 `sw_op`〕 + `verify_delivery` 交付证据链〔S4，12-22 加，回执哈希 + 可选关闭重开核验，走 `sw_op`〕 + `selftest` / `health_check` / `recover` 自检、只读诊断与安全无损恢复〔D7/G3，12-22 加，走 `sw_op` / HTTP；配套 `scripts\doctor.py` 只读体检 S5〕）· 五包版本 **0.2.3** · 真机 SW2024 验收结论 · 28 条金样本全 PASS
 
 > **M2 计划预检（2026-12-21 实机）**：写 op 派发点新增统一两步提交闸门（`packages/core/py/plan_gate.py`，由 `forge_server.run_op` 接入）。先给 `plan:true`：只跑文档守卫 + 开工卡预检 + 静态参数校验（`build` 检查 steps 非空/≤60/步 op/草图实体等），不改模型、不保存、不跑 handler/几何断言，返回 `plan_digest`（sha256：op + 规范化 args + 目标文档 ref/title/path/盘上 size+mtime_ns + M3 身份 `{processId, configuration, updateStamp}`）。再同一 op、同一 args（去掉 `plan`）加 `plan_digest` 提交；参数、步骤顺序或目标文档变化即 `PLAN_DIGEST_MISMATCH` 且不执行。`plan` 与 `plan_digest` 同给、读 op 带控制字段均 `BAD_REQUEST`；旧调用不带控制字段完全兼容。JS `sw_forge_build` 与 MCP `sw_build` 已加 `plan`/`plan_digest`，其余写 op 通过 `/op` 或 MCP `sw_op` 通用可用。不新增工具/op，契约计数不变（96 / 108 / 3 / 12）。
 
@@ -26,7 +26,7 @@
 > **材料与截图（2026-12-13 续）**：新增 5 个只走 Python 桥、未注册 JS 工具的 op——`material`（指派材料）、`materials`（材料库诊断/近似名）、`capture`（宽幅单视角截图）、`ref_geometry`（参考几何显示开关）、`sketch_lengths`（草图段长求和，API 米 → ×1000 mm）。
 > **工程图 2D 标注（2026-12-13 续）**：新增 3 个只走 Python 桥、未注册 JS 工具的 op——`drawing_pick`（视图内可见实体拾取）、`drawing_dimension`（同源双实体建尺寸 + 值自检回滚）、`drawing_dimensions`（列/删/移已有尺寸，含图纸视图）。详见 `packages/core/CHANGELOG.md` 的「工程图 2D 标注 P0」段与 G29。
 > **国标文本核查（2026-12-13 续）**：再新增 2 个只走 Python 桥、未注册 JS 工具的 op——`gb_lookup`（GB/T 1800.2-2020 极限偏差 / GB/T 1095-2003 键槽剖面查表）、`drawing_check`（标注文本国标核查，ERROR/WARN/INFO 清单）。零第三方依赖（纯 `re`），不碰 SolidWorks。**只判文字层**：文字压线/线宽分层/粗糙度符号朝向不判——SW 导出的 PDF 上实测 `thick_lines=0`、`roughness_symbols_detected=0`、白底遮罩为 0，硬判一张图会吐 24 条假 ERROR。
-> 桥 op **117 个**（2026-12-22 加 `selftest` / `health_check` / `recover`：D7 端到端自检、G3 只读诊断与安全无损恢复，仍走 `sw_op` / HTTP；12-21 先后加 `win_frame`（91 → 92）、清理/回读四件 `feat_delete` / `feat_rename` / `sketch_cleanup` / `sketch_info`（92 → 96）与压缩两件 `feat_suppress` / `feat_unsuppress`（96 → 98）；12-20 加草图两 op `sketch_convert` / `sketch_offset` 后是 91；当日早些时候并入 `ref_trace` / `ref_overlay` 时是 89；12-21 后续加 `motion`、`combine` 到 105）。93 个注册工具与 105 个 op **不是一一对应**：工具层按包注册且名称与 op 不同名（`sw_forge_mass_properties` ↔ `inspect`、`sw_dwg_view` ↔ `drawing`），没配套 JS 工具的 op 一律走 `sw_op` 兜底（`sw_feat` 的 `suppress` / `unsuppress` 是 MCP 枚举入口）。`scripts\count-tools.ps1` 实测差额 12 个：`ref_trace` / `ref_overlay`（纯图像，故意不注册）+ `mesh_to_surface`（封存未注册，SW2024 的 `SurfaceFromMesh` 恒 errcode=-1）+ `win_frame`（K5 窗口控制）+ `feat_delete` / `feat_rename` / `sketch_cleanup` / `sketch_info`（12-21 清理/改名/回读四件）+ `feat_suppress` / `feat_unsuppress`（12-21 压缩/解除压缩两件，只走 Python 桥）+ `motion`（运动算例）+ `combine`（实体布尔运算，D4）。
+> 桥 op **122 个**（2026-12-22 加 `selftest` / `health_check` / `recover`：D7 端到端自检、G3 只读诊断与安全无损恢复，仍走 `sw_op` / HTTP；12-21 先后加 `win_frame`（91 → 92）、清理/回读四件 `feat_delete` / `feat_rename` / `sketch_cleanup` / `sketch_info`（92 → 96）与压缩两件 `feat_suppress` / `feat_unsuppress`（96 → 98）；12-20 加草图两 op `sketch_convert` / `sketch_offset` 后是 91；当日早些时候并入 `ref_trace` / `ref_overlay` 时是 89；12-21 后续加 `motion`、`combine` 到 105）。93 个注册工具与 105 个 op **不是一一对应**：工具层按包注册且名称与 op 不同名（`sw_forge_mass_properties` ↔ `inspect`、`sw_dwg_view` ↔ `drawing`），没配套 JS 工具的 op 一律走 `sw_op` 兜底（`sw_feat` 的 `suppress` / `unsuppress` 是 MCP 枚举入口）。`scripts\count-tools.ps1` 实测差额 12 个：`ref_trace` / `ref_overlay`（纯图像，故意不注册）+ `mesh_to_surface`（封存未注册，SW2024 的 `SurfaceFromMesh` 恒 errcode=-1）+ `win_frame`（K5 窗口控制）+ `feat_delete` / `feat_rename` / `sketch_cleanup` / `sketch_info`（12-21 清理/改名/回读四件）+ `feat_suppress` / `feat_unsuppress`（12-21 压缩/解除压缩两件，只走 Python 桥）+ `motion`（运动算例）+ `combine`（实体布尔运算，D4）。
 >
 > **单一契约（2026-12-21，K2）**：工具 / op / MCP 工具的唯一同源账本是仓库根 `contract.json`（由 `scripts\contract.py` 从代码扫描生成，纯标准库、任意 Python 3.9+ 可跑）：`ops`（105 个，名字/包/文件/摘要）、`tools`（93 个，名字/包/文件/调用的 op）、`mcpTools`（3 个）、`opOnly`（12 个）、`counts.byPackage`。`python scripts\contract.py --check` 校验契约与代码一致，并核对 README / TOOLS / SKILL 三份文档的计数、「只有 op」名单、TOOLS 工具清单覆盖与 SKILL op 覆盖；`--sync` 重写契约并把三份文档里的计数改对（名单缺新名字时如实报错不代写）。新增 op 只改 `ops_*.py` 一处再跑 `--sync`。
 
@@ -44,8 +44,8 @@
 
 
 <!-- support-levels:start -->
-> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 97 / beta 3 / experimental 0 / deprecated 0 · op stable 109 / beta 7 / experimental 1 / deprecated 0 · 合计 stable 206 / beta 10 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
-> 非 stable：`feat_edit`(beta)、`feat_flex`(beta)、`feat_sweep_cut`(beta)、`mesh_to_surface`(experimental)、`motion`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`win_frame`(beta)。
+> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 97 / beta 8 / experimental 0 / deprecated 0 · op stable 109 / beta 12 / experimental 1 / deprecated 0 · 合计 stable 206 / beta 20 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
+> 非 stable：`feat_edit`(beta)、`feat_flex`(beta)、`feat_sweep_cut`(beta)、`mesh_components`(beta)、`mesh_shape_compare`(beta)、`mesh_slice`(beta)、`mesh_to_surface`(experimental)、`mesh_views`(beta)、`motion`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`reference_check`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`sw_mesh_components`(beta)、`sw_mesh_shape_compare`(beta)、`sw_mesh_slice`(beta)、`sw_mesh_views`(beta)、`sw_reference_check`(beta)、`win_frame`(beta)。
 <!-- support-levels:end -->
 
 ## 工具清单
@@ -117,12 +117,13 @@
 | --- | --- |
 | `sw_forge_sheet_metal` | 钣金：`info` 读板厚/折弯半径/K/基体法兰/褶边/展平态；`base_flange` 从封闭草图建基体法兰（`thickness_mm` 必填，`radius_mm` 默认=板厚，`reverse` 反向加厚）；`hem` 沿边建褶边（`hem_type` open/closed/teardrop/rolled/double，`position` inside/outside，`length_mm`/`gap_mm`/`angle_deg`/`radius_mm`/`miter_gap_mm`；选边给 `edge_point_mm:[x,y,z]` 边中点模型坐标或 `edge_index`；合页卷边用 rolled+inside+300°）；`flatten`/`fold` 展平或折回 |
 
-### analysis — `sw-forge-analysis`（2 个：位置已留，后续分析/校验工具落这里；2026-12-21 从 core 拆出）
+### analysis — `sw-forge-analysis`（3 个：DFM 自检 + 通用参考核验；2026-12-21 从 core 拆出）
 
 | 工具 | 能干什么 |
 | --- | --- |
 | `sw_forge_dfm_review` | **工艺自检**：给壁厚、成型空间、悬垂角、孔径、折弯、割缝等阈值，返回 pass/warning/fail 清单。包络优先用 B-Rep 证据（文件 SHA-256 绑定，要求 `backend=solidworks_brep`、`producedThisRun=true`），未落盘时降级为参数估算。内置 9 档：`fdm-bambu-x1c` / `fdm-generic` / `sla-generic` / `cnc-3axis` / `edm-generic` / `turning-generic` / `sheet-metal-generic` / `laser-cutting-generic` / `injection-molding-generic`；支持 machining / sheet_metal / laser_cutting / 3d_printing / injection_molding / edm / turning。阈值检查由可插拔 JSON 规则包驱动（内置 `cnc` / `printability` / `sheet2d` / `edm` / `turning` 均为 active），可用 `rule_packs` 传自定义包。**顶层 `status` 恒为 `review_required` 或 `blocked`**，全 pass 也不给制造认证（设计如此）。G05 同款件 0.28 s |
 | `sw_forge_dfm_profiles` | 列出内置工艺档位（尺寸包络、最小壁厚、悬垂角、支持材料、阈值指纹）与内置 DFM 规则包摘要，纯文件读取，不碰 SW |
+| `sw_reference_check` | **通用参考核验**（离线，不碰 SW）：`target` 网格（STL/3MF）+ `references` 任意参考集合；按后缀识别 mesh / image / drawing / document / cad。网格参考自动比对三视图轮廓 IoU、高度场差值（平均/P95/最大/超容忍差面积）、包围盒尺寸差，输出差异三联图与 JSON 报告；图片、工程图/PDF/DXF、CAD 原生、文档统一登记 `unverified` 并写明复核方式。阈值全部软配置在 `policy.thresholds`（`iouMin` / `heightP95MaxMm` / `bboxDeltaMaxMm`），不填只出量化证据（`status=info`），默认不阻断；`blocking` 仅作报告字段。默认报告落 `$SW_FORGE_WORK/ref_check/<时间戳>/` |
 
 ### 纯图像参考 op（只走 Python 桥，未注册 JS 工具）
 
@@ -159,14 +160,18 @@
 | `sw_surf_knit` | 缝合曲面，可缝成实体 |
 | `sw_surf_thicken` | 曲面加厚成实体（12-10 夜打通；`thickness` 传**毫米**，`direction` side1=向内/side2/both） |
 
-### mesh — `sw-forge-mesh`（3 个，全过；`mesh_to_surface` 封存未注册，另有 1 项导入行为受限）
+### mesh — `sw-forge-mesh`（7 个：3 个原有 + 4 个离线逆向；`mesh_to_surface` 封存未注册）
 
 | 工具 | 能干什么 |
 | --- | --- |
 | `sw_mesh_import` | 打开 STL（SW2024 导入 0 体属正常行为） |
 | `sw_mesh_info` | 纯 Python 解 STL：三角面数、包围盒 |
 | `sw_mesh_compare` | 网格包围盒 vs 实体包围盒对比 |
-| `sw_mesh_to_surface` | **封存未注册**（不计入 81 个工具，op 名保留）：SW2024 的 `SurfaceFromMesh` 恒 errcode=-1，限定 SW2022 及以下 |
+| `sw_mesh_components` | 离线拆 STL / 3MF 组件（支持 Bambu/Orca production 扩展多文件与矩阵变换，读取对象名）：面数、顶点、包围盒、尺寸、面积、体积、水密；多组件给 `component` 可选单个 |
+| `sw_mesh_slice` | 离线任意 X/Y/Z 平面切片：闭合轮廓环、环数、面积、周长、UV 包围盒；`outPng` 输出切片轮廓拼图 |
+| `sw_mesh_views` | 离线三视图轮廓渲染（top/front/right）→ PNG + 各视图面积/范围，用于人工或视觉核对 |
+| `sw_mesh_shape_compare` | 离线两件网格形状对比：三视图轮廓 IoU、缺失/多余面积、高度场差值（平均/P95/最大/超阈值面积）、包围盒尺寸差；参考为多组件 3MF 时自动逐个比对取最佳；`outPng` 输出差异三联图 |
+| `sw_mesh_to_surface` | **封存未注册**（op 名保留）：SW2024 的 `SurfaceFromMesh` 恒 errcode=-1，限定 SW2022 及以下 |
 
 ### feature — `sw-forge-feature`（22 个：全部可用；2026-12-14 补 `sw_feat_mirror`，2026-12-16 补 `sw_feat_hole_toolbox` / `sw_feat_hole_toolbox_table`，2026-12-20 补 `sw_feat_dome` / `sw_feat_sweep_cut` / `sw_feat_cosmetic_thread`，2026-12-21 起 `sw_feat_edit_feature` 升级为统一编辑入口）
 
@@ -245,7 +250,7 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
 
 ## 验收状态
 
-- **100 个注册**（口径以根目录 `contract.json` 为准，2026-12-22 起由 `scripts\contract.py` 校验）：core 45 / feature 23 / surface 6 / mesh 3 / param 5 / drawing 15 / sheetmetal 1 / analysis 2；桥 117 个 op，只有 `ref_trace` / `ref_overlay`（纯图像）、封存的 `mesh_to_surface`、`win_frame`（K5 窗口控制）、`feat_delete` / `feat_rename` / `sketch_cleanup` / `sketch_info`（12-21 清理/改名/回读四件，只走 Python 桥）、`feat_suppress` / `feat_unsuppress`（12-21 压缩/解除压缩两件，只走 Python 桥）、`motion`、`combine`、`verify_delivery`（S4 交付证据核验，12-22 加，只走 `sw_op`）、`selftest` / `health_check` / `recover`（D7/G3 自检、只读诊断与安全无损恢复，12-22 加，只走 `sw_op` / HTTP；配套 `scripts\doctor.py` S5）没有 JS 工具。`feat_edit` 已升级为统一编辑入口（圆角/倒角/拉伸切除/抽壳/旋转/拔模/圆顶/螺旋线/线性阵列/圆周阵列/异型孔向导/扫描/扫描切除/钣金基体法兰厚度/旋转曲面角度；未接入类型明确报 `EDIT_NOT_SUPPORTED`，放样 `Blend`、弯曲 `Bending` 与镜像/分割线/投影曲线走显式删除重建）。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**；`dev_*` 四件与 `sw_feat_hole_toolbox(_table)` 只做过调用冒烟。质量属性在 G01–G19 全量回归中稳定回读。
+- **105 个注册**（口径以根目录 `contract.json` 为准，2026-12-22 起由 `scripts\contract.py` 校验）：core 45 / feature 23 / surface 6 / mesh 7 / param 5 / drawing 15 / sheetmetal 1 / analysis 3；桥 122 个 op，只有 `ref_trace` / `ref_overlay`（纯图像）、封存的 `mesh_to_surface`、`win_frame`（K5 窗口控制）、`feat_delete` / `feat_rename` / `sketch_cleanup` / `sketch_info`（12-21 清理/改名/回读四件，只走 Python 桥）、`feat_suppress` / `feat_unsuppress`（12-21 压缩/解除压缩两件，只走 Python 桥）、`motion`、`combine`、`verify_delivery`（S4 交付证据核验，12-22 加，只走 `sw_op`）、`selftest` / `health_check` / `recover`（D7/G3 自检、只读诊断与安全无损恢复，12-22 加，只走 `sw_op` / HTTP；配套 `scripts\doctor.py` S5）没有 JS 工具。`feat_edit` 已升级为统一编辑入口（圆角/倒角/拉伸切除/抽壳/旋转/拔模/圆顶/螺旋线/线性阵列/圆周阵列/异型孔向导/扫描/扫描切除/钣金基体法兰厚度/旋转曲面角度；未接入类型明确报 `EDIT_NOT_SUPPORTED`，放样 `Blend`、弯曲 `Bending` 与镜像/分割线/投影曲线走显式删除重建）。原先没工具的 12 个入口（capture / ref_geometry / sketch_lengths / sketch_mirror / 工程图三件 / 国标两件 / 材料两件 / feat_mirror）已注册，JS 侧只做了构造+渲染冒烟，**真机还没逐个打一轮**；`dev_*` 四件与 `sw_feat_hole_toolbox(_table)` 只做过调用冒烟。质量属性在 G01–G19 全量回归中稳定回读。
 - **2026-12-21 特征/草图压缩与解除压缩（`feat_suppress` / `feat_unsuppress`，只走 Python 桥 / MCP `sw_feat` 的 `suppress` / `unsuppress`）**：
   - API 语义（SW2024 SP0.1 实测）：`Feature.IsSuppressed` 是 bool 属性（加括号会 `TypeError`）；`IsSuppressed2(2, None)` 返回与 `GetConfigurationNames` 对齐的 tuple；`SetSuppression2(state, cfgOpt, cfgNames)` 中 `state` 0=压缩/1=解除，`cfgOpt` 1=仅活动配置、2=全部配置、3=指定配置（`cfgNames` 必须是 `VARIANT(VT_ARRAY|VT_BSTR, [names])`，传 Python list/tuple 或 `VT_VARIANT` 会返回 True 但静默无效）。
   - 系统节点保护：文件夹/原点不在 `tree_items`，改用 `list_features` 建索引识别；`实体(SolidBodyFolder)`、`原点(OriginProfileFeature)` 等直接 `BAD_REQUEST`。
