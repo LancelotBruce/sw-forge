@@ -24,12 +24,13 @@ from PySide6.QtWidgets import (
     QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QCheckBox, QListWidget,
     QListWidgetItem, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QMessageBox, QSystemTrayIcon, QMenu, QStatusBar, QDialog, QDialogButtonBox,
-    QSizePolicy, QButtonGroup,
+    QSizePolicy, QButtonGroup, QInputDialog,
 )
 from PySide6.QtCore import QUrl
 
 import backend
 import devscan
+import github_auth
 import monitor as log_monitor
 import skilltree
 import theme
@@ -202,6 +203,257 @@ class TextDialog(QDialog):
         layout.addLayout(row)
 
 
+class GitHubDeviceLoginDialog(QDialog):
+    """GitHub OAuth Device Flow 登录窗口。
+
+    只负责一次 GitHub 身份登录；授权成功后把 token 与用户信息交给回调。
+    轮询在后台线程执行，网络波动不会卡住界面。
+    """
+
+    def __init__(self, parent, client_id: str, on_success):
+        super().__init__(parent)
+        self.setWindowTitle("GitHub 身份登录")
+        self.setModal(True)
+        self.resize(540, 380)
+        self._client_id = str(client_id or "").strip()
+        self._on_success = on_success
+        self._workers = set()
+        self._closed = False
+        self._polling = False
+        self._poll_errors = 0
+        self._device_code = ""
+        self._user_code = ""
+        self._verification_uri = github_auth.DEVICE_VERIFY_URL
+        self._interval_ms = 5000
+        self._expires_at = 0.0
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._poll)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(12)
+        title = QLabel("GitHub 身份登录")
+        title.setObjectName("pageTitle")
+        layout.addWidget(title)
+        layout.addWidget(_muted(
+            "ForgeDock 使用 GitHub Device Flow 完成身份登录。"
+            "只保存公开的 client_id，不会接触你的 GitHub 密码。"))
+
+        code_card = QFrame()
+        code_card.setObjectName("card")
+        cv = QVBoxLayout(code_card)
+        cv.setContentsMargins(14, 12, 14, 12)
+        cv.setSpacing(6)
+        self._code_hint = _muted("正在向 GitHub 申请设备码…")
+        cv.addWidget(self._code_hint)
+        self._code_label = QLabel("—")
+        self._code_label.setStyleSheet(
+            "font-size: 28px; font-weight: 800; letter-spacing: 4px; color: #FFFFFF;")
+        self._code_label.setAlignment(Qt.AlignCenter)
+        self._code_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        cv.addWidget(self._code_label)
+        layout.addWidget(code_card)
+
+        self._status_label = _muted("请稍候…")
+        layout.addWidget(self._status_label)
+
+        row = QHBoxLayout()
+        self._copy_btn = _button("复制设备码", ghost=True)
+        self._copy_btn.clicked.connect(self._copy_code)
+        self._copy_btn.setEnabled(False)
+        self._open_btn = _button("打开 GitHub 登录页", primary=True)
+        self._open_btn.clicked.connect(self._open_browser)
+        self._open_btn.setEnabled(False)
+        row.addWidget(self._copy_btn)
+        row.addWidget(self._open_btn)
+        row.addStretch(1)
+        layout.addLayout(row)
+
+        bottom = QHBoxLayout()
+        self._retry_btn = _button("重新获取设备码")
+        self._retry_btn.clicked.connect(self._start)
+        self._retry_btn.hide()
+        bottom.addWidget(self._retry_btn)
+        bottom.addStretch(1)
+        cancel_btn = _button("取消", ghost=True)
+        cancel_btn.clicked.connect(self.reject)
+        bottom.addWidget(cancel_btn)
+        layout.addLayout(bottom)
+
+        QTimer.singleShot(0, self._start)
+
+    # ------------------------------------------------------------ threading
+    def _run(self, fn, on_done, on_error):
+        worker = Worker(fn)
+        worker.signals.done.connect(on_done)
+        worker.signals.error.connect(on_error)
+        worker.signals.finished.connect(lambda w=worker: self._workers.discard(w))
+        self._workers.add(worker)
+        QThreadPool.globalInstance().start(worker)
+
+    @staticmethod
+    def _safe(fn):
+        try:
+            return {"ok": True, "data": fn()}
+        except github_auth.GitHubAuthError as exc:
+            return {"ok": False, "code": exc.code, "message": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "code": "error", "message": "%s: %s" % (type(exc).__name__, exc)}
+
+    # ------------------------------------------------------------ flow
+    def _start(self):
+        if self._closed:
+            return
+        self._timer.stop()
+        self._polling = False
+        self._poll_errors = 0
+        self._device_code = ""
+        self._user_code = ""
+        self._code_label.setText("—")
+        self._code_label.setStyleSheet(
+            "font-size: 28px; font-weight: 800; letter-spacing: 4px; color: #FFFFFF;")
+        self._code_hint.setText("正在向 GitHub 申请设备码…")
+        self._status_label.setStyleSheet("")
+        self._status_label.setText("正在连接 GitHub…")
+        self._copy_btn.setEnabled(False)
+        self._open_btn.setEnabled(False)
+        self._retry_btn.hide()
+
+        def work():
+            return self._safe(lambda: github_auth.start_device_flow(self._client_id))
+
+        self._run(work, self._on_started, self._on_worker_error)
+
+    def _on_started(self, result: dict):
+        if self._closed:
+            return
+        if not isinstance(result, dict) or not result.get("ok"):
+            self._fail(str((result or {}).get("message") or "获取 GitHub 设备码失败"))
+            return
+        data = result.get("data") or {}
+        self._device_code = str(data.get("device_code") or "")
+        self._user_code = str(data.get("user_code") or "")
+        self._verification_uri = str(data.get("verification_uri") or github_auth.DEVICE_VERIFY_URL)
+        try:
+            self._interval_ms = max(5, int(data.get("interval") or 5)) * 1000
+        except (TypeError, ValueError):
+            self._interval_ms = 5000
+        try:
+            expires_in = max(60, int(data.get("expires_in") or 900))
+        except (TypeError, ValueError):
+            expires_in = 900
+        self._expires_at = time.time() + expires_in
+        self._code_label.setText(self._user_code or "—")
+        self._code_hint.setText("在 GitHub 设备登录页输入下面的代码：")
+        self._status_label.setText("已打开 GitHub 登录页；等待你输入设备码并确认授权…")
+        self._copy_btn.setEnabled(bool(self._user_code))
+        self._open_btn.setEnabled(True)
+        self._timer.start(self._interval_ms)
+        QTimer.singleShot(120, self._open_browser)
+
+    def _open_browser(self):
+        if self._closed:
+            return
+        if not QDesktopServices.openUrl(QUrl(self._verification_uri)):
+            self._status_label.setText(
+                "无法自动打开浏览器，请手动访问 %s 并输入设备码。" % self._verification_uri)
+
+    def _copy_code(self):
+        if self._user_code:
+            QApplication.clipboard().setText(self._user_code)
+            self._status_label.setText("设备码已复制到剪贴板。")
+
+    def _poll(self):
+        if self._closed or self._polling or not self._device_code:
+            return
+        if self._expires_at and time.time() > self._expires_at:
+            self._fail("设备码已过期，请点击“重新获取设备码”。")
+            return
+        self._polling = True
+        self._status_label.setText("等待 GitHub 授权确认…")
+
+        def work():
+            return self._safe(lambda: github_auth.poll_device_token(self._client_id, self._device_code))
+
+        self._run(work, self._on_poll, self._on_worker_error)
+
+    def _on_poll(self, result: dict):
+        self._polling = False
+        if self._closed:
+            return
+        if not isinstance(result, dict) or not result.get("ok"):
+            self._on_network_issue(str((result or {}).get("message") or "连接 GitHub 失败"))
+            return
+        self._poll_errors = 0
+        data = result.get("data") or {}
+        token = str(data.get("access_token") or "")
+        err = str(data.get("error") or "")
+        if token:
+            self._timer.stop()
+            scopes = str(data.get("scope") or github_auth.DEFAULT_SCOPE)
+            self._status_label.setText("GitHub 已授权，正在读取账号信息…")
+            self._code_hint.setText("授权成功，正在完成登录…")
+
+            def work():
+                return self._safe(lambda: github_auth.fetch_user(token))
+
+            self._run(work, lambda user_res: self._on_user(user_res, token, scopes),
+                      self._on_worker_error)
+            return
+        if err == "authorization_pending":
+            self._status_label.setText("尚未在 GitHub 确认，继续等待…")
+        elif err == "slow_down":
+            self._interval_ms += 5000
+            self._timer.setInterval(self._interval_ms)
+            self._status_label.setText("GitHub 要求放慢轮询，已自动调整等待间隔…")
+        elif err == "expired_token":
+            self._fail("设备码已过期，请点击“重新获取设备码”。")
+        elif err == "access_denied":
+            self._fail("你在 GitHub 上拒绝了授权。")
+        else:
+            self._fail("GitHub 返回错误：%s" % (data.get("error_description") or err or "未知错误"))
+
+    def _on_worker_error(self, message: str):
+        self._polling = False
+        if self._closed:
+            return
+        self._on_network_issue(str(message))
+
+    def _on_network_issue(self, message: str):
+        self._poll_errors += 1
+        if self._poll_errors >= 4:
+            self._fail("连接 GitHub 失败：%s" % message)
+            return
+        self._status_label.setText(
+            "网络波动，稍后自动重试（%d/4）：%s" % (self._poll_errors, message[:100]))
+
+    def _on_user(self, result: dict, token: str, scopes: str):
+        if self._closed:
+            return
+        if not isinstance(result, dict) or not result.get("ok"):
+            self._fail("读取 GitHub 身份失败：%s" % ((result or {}).get("message") or "未知错误"))
+            return
+        user = result.get("data") or {}
+        try:
+            self._on_success(token, user, scopes)
+        except Exception as exc:  # noqa: BLE001
+            self._fail("保存 GitHub 登录状态失败：%s" % exc)
+            return
+        self.accept()
+
+    def _fail(self, message: str):
+        self._timer.stop()
+        self._polling = False
+        self._status_label.setStyleSheet("color: %s;" % theme.COLORS["err"])
+        self._status_label.setText(message)
+        self._retry_btn.show()
+
+    def done(self, result):
+        self._closed = True
+        self._timer.stop()
+        super().done(result)
+
+
 class ForgeDockWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -237,7 +489,12 @@ class ForgeDockWindow(QMainWindow):
         self._update_status_override = ""
         self._latest_release_url = backend.RELEASES_URL
         self._dev_mode = False
+        self._github_client_id_saved = ""
+        self._github_session = {}
+        self._github_login_dialog = None
+        self._github_busy = False
         self._load_ui_state()
+        self._github_session = github_auth.load_session(self._github_session_path())
         self._dev_local = None
         self._dev_remote = None
         self._dev_compare = None
@@ -260,6 +517,7 @@ class ForgeDockWindow(QMainWindow):
         self._dev_timer.timeout.connect(self._poll_dev_changes)
         self._apply_dev_mode_visibility()
         self._refresh_settings_view(self._settings_cache)
+        self._render_github_auth_card()
         self.refresh_bug_history()
         QTimer.singleShot(120, self.refresh_all)
         QTimer.singleShot(80, self.poll_monitor)
@@ -999,6 +1257,45 @@ class ForgeDockWindow(QMainWindow):
         cv.setContentsMargins(0, 0, 6, 0)
         cv.setSpacing(12)
 
+        github_card = QFrame()
+        github_card.setObjectName("card")
+        gh = QVBoxLayout(github_card)
+        gh.setContentsMargins(16, 14, 16, 14)
+        gh.setSpacing(8)
+        gh_head = QHBoxLayout()
+        gh_head.addWidget(_section_title("GitHub 身份登录"))
+        gh_head.addStretch(1)
+        self.github_pill = QLabel("未登录")
+        self.github_pill.setObjectName("pill")
+        gh_head.addWidget(self.github_pill)
+        gh.addLayout(gh_head)
+        self.github_account_label = QLabel("尚未登录 GitHub")
+        self.github_account_label.setObjectName("mono")
+        self.github_account_label.setWordWrap(True)
+        self.github_account_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        gh.addWidget(self.github_account_label)
+        self.github_client_label = _muted("OAuth Client ID：未配置")
+        gh.addWidget(self.github_client_label)
+        gh_buttons = QHBoxLayout()
+        self.github_login_btn = _button("GitHub 登录", primary=True)
+        self.github_login_btn.clicked.connect(self._on_github_login)
+        self.github_verify_btn = _button("校验登录", ghost=True)
+        self.github_verify_btn.clicked.connect(self._on_github_verify)
+        self.github_logout_btn = _button("退出登录", danger=True)
+        self.github_logout_btn.clicked.connect(self._on_github_logout)
+        self.github_config_btn = _button("配置 Client ID", ghost=True)
+        self.github_config_btn.clicked.connect(self._on_github_config_client_id)
+        gh_buttons.addWidget(self.github_login_btn)
+        gh_buttons.addWidget(self.github_verify_btn)
+        gh_buttons.addWidget(self.github_logout_btn)
+        gh_buttons.addWidget(self.github_config_btn)
+        gh_buttons.addStretch(1)
+        gh.addLayout(gh_buttons)
+        gh.addWidget(_muted(
+            "免费版无需登录；这里先接入 GitHub 身份登录，后续再把它作为开发者模式的前置身份校验。"
+            "登录后本机会加密缓存身份，GitHub 网络波动时继续显示已登录，不会每次启动都重新登录。"))
+        cv.addWidget(github_card)
+
         dev_card = QFrame()
         dev_card.setObjectName("card")
         dv = QVBoxLayout(dev_card)
@@ -1378,6 +1675,192 @@ class ForgeDockWindow(QMainWindow):
         if self._dev_mode:
             self._refresh_dev_both()
 
+    # ---------------------------------------------------------------- GitHub auth
+    def _github_session_path(self) -> Path:
+        return self._ui_state_path().with_name("forge-dock-github.json")
+
+    def _github_client_id(self) -> str:
+        env = os.environ.get("SW_FORGE_GITHUB_CLIENT_ID", "").strip()
+        if env:
+            return env
+        saved = str(getattr(self, "_github_client_id_saved", "") or "").strip()
+        if saved:
+            return saved
+        return str((self._settings_cache or {}).get("githubClientId") or "").strip()
+
+    def _render_github_auth_card(self):
+        if not hasattr(self, "github_pill"):
+            return
+        session = self._github_session or {}
+        user = session.get("user") or {}
+        logged_in = bool(user.get("login"))
+        client_id = self._github_client_id()
+        busy = bool(self._github_busy)
+        if logged_in:
+            self.github_pill.setText("已登录")
+            self.github_pill.setStyleSheet(
+                "background: %s; color: #0B1220;" % theme.COLORS["ok"])
+            name = (" (%s)" % user.get("name")) if user.get("name") else ""
+            lines = ["GitHub：@%s%s" % (user.get("login"), name),
+                     "用户 ID：%s" % (user.get("id") or "—")]
+            if session.get("scopes"):
+                lines.append("授权范围：%s" % session.get("scopes"))
+            if session.get("error"):
+                lines.append("提示：%s" % session.get("error"))
+            self.github_account_label.setText("\n".join(lines))
+        else:
+            self.github_pill.setText("未登录")
+            self.github_pill.setStyleSheet(
+                "background: %s; color: #0B1220;" % theme.COLORS["warn"])
+            self.github_account_label.setText("尚未登录 GitHub")
+        if client_id:
+            masked = (client_id[:6] + "…" + client_id[-4:]) if len(client_id) > 12 else client_id
+            self.github_client_label.setText("OAuth Client ID：已配置（%s）" % masked)
+        else:
+            self.github_client_label.setText("OAuth Client ID：未配置（点“配置 Client ID”填写）")
+        self.github_login_btn.setText("重新登录" if logged_in else "GitHub 登录")
+        self.github_login_btn.setEnabled(not busy)
+        self.github_verify_btn.setVisible(logged_in)
+        self.github_verify_btn.setEnabled(logged_in and bool(session.get("hasToken")) and not busy)
+        if logged_in and not session.get("hasToken"):
+            self.github_verify_btn.setToolTip("本机没有可用令牌，请点击“重新登录”")
+        else:
+            self.github_verify_btn.setToolTip("联网向 GitHub 校验当前登录；网络失败时保留本地缓存")
+        self.github_logout_btn.setVisible(logged_in)
+        self.github_logout_btn.setEnabled(logged_in and not busy)
+        self.github_config_btn.setText("修改 Client ID" if client_id else "配置 Client ID")
+        self.github_config_btn.setEnabled(not busy)
+
+    def _show_github_client_help(self):
+        box = QMessageBox(self)
+        box.setWindowTitle("需要 GitHub OAuth Client ID")
+        box.setIcon(QMessageBox.Information)
+        box.setText("还没有配置 GitHub OAuth App 的 Client ID。")
+        box.setInformativeText(
+            "注册步骤：\n"
+            "1. 打开 GitHub Settings → Developer settings → OAuth Apps → New OAuth App\n"
+            "2. Application name 填 ForgeDock；Homepage URL 可填项目仓库地址\n"
+            "3. Authorization callback URL 填 http://127.0.0.1/\n"
+            "4. 勾选 Enable Device Flow，创建后复制 Client ID\n"
+            "5. 回到 ForgeDock 点“配置 Client ID”粘贴（Client ID 是公开信息，不是密码）")
+        open_btn = box.addButton("打开创建页面", QMessageBox.ActionRole)
+        box.addButton("知道了", QMessageBox.AcceptRole)
+        box.exec()
+        if box.clickedButton() is open_btn:
+            QDesktopServices.openUrl(QUrl("https://github.com/settings/applications/new"))
+
+    def _on_github_config_client_id(self):
+        current = self._github_client_id()
+        text, ok = QInputDialog.getText(
+            self, "GitHub OAuth Client ID",
+            "粘贴 GitHub OAuth App 的 Client ID（公开信息，不是密码）：",
+            QLineEdit.Normal, current)
+        if not ok:
+            return
+        value = text.strip()
+        if value and not re.fullmatch(r"[A-Za-z0-9_.-]{10,120}", value):
+            QMessageBox.warning(self, "GitHub OAuth Client ID", "Client ID 格式看起来不正确，请粘贴 GitHub 提供的完整 Client ID。")
+            return
+        self._github_client_id_saved = value
+        self._save_ui_state()
+        self._render_github_auth_card()
+        self.statusBar().showMessage("GitHub Client ID 已保存" if value else "已清除本地 GitHub Client ID")
+
+    def _on_github_login(self):
+        if self._github_busy:
+            return
+        client_id = self._github_client_id()
+        if not client_id:
+            self._show_github_client_help()
+            return
+        if self._github_login_dialog is not None and self._github_login_dialog.isVisible():
+            self._github_login_dialog.raise_()
+            self._github_login_dialog.activateWindow()
+            return
+        dlg = GitHubDeviceLoginDialog(self, client_id, self._on_github_login_success)
+        self._github_login_dialog = dlg
+        dlg.finished.connect(lambda _result, d=dlg: self._clear_github_dialog(d))
+        dlg.show()
+
+    def _clear_github_dialog(self, dialog):
+        if self._github_login_dialog is dialog:
+            self._github_login_dialog = None
+        self._render_github_auth_card()
+
+    def _on_github_login_success(self, token: str, user: dict, scopes: str):
+        session = github_auth.save_session(
+            self._github_session_path(), token, user, scopes or github_auth.DEFAULT_SCOPE)
+        self._github_session = session
+        self._render_github_auth_card()
+        login = (user or {}).get("login") or "GitHub 用户"
+        if session.get("error"):
+            QMessageBox.warning(self, "GitHub 登录", str(session.get("error")))
+        self.statusBar().showMessage("GitHub 已登录：@%s" % login)
+
+    def _on_github_verify(self):
+        if self._github_busy:
+            return
+        session = self._github_session or {}
+        token = str(session.get("token") or "")
+        if not token:
+            QMessageBox.information(self, "GitHub 登录", "本机没有可用的 GitHub 令牌，请点击“重新登录”重新授权。")
+            return
+        self._github_busy = True
+        self._render_github_auth_card()
+        self.statusBar().showMessage("正在向 GitHub 校验登录状态…")
+
+        def work():
+            try:
+                return {"ok": True, "user": github_auth.fetch_user(token)}
+            except github_auth.GitHubAuthError as exc:
+                return {"ok": False, "code": exc.code, "message": str(exc)}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "code": "error", "message": "%s: %s" % (type(exc).__name__, exc)}
+
+        def done(result):
+            self._github_busy = False
+            result = result if isinstance(result, dict) else {"ok": False, "message": "校验返回为空"}
+            if result.get("ok"):
+                try:
+                    self._github_session = github_auth.save_session(
+                        self._github_session_path(), token, result.get("user") or {},
+                        session.get("scopes") or github_auth.DEFAULT_SCOPE)
+                    self.statusBar().showMessage(
+                        "GitHub 身份校验通过：@%s" % ((result.get("user") or {}).get("login") or ""))
+                except Exception as exc:  # noqa: BLE001
+                    self.statusBar().showMessage("GitHub 校验通过，但本地缓存写入失败：%s" % str(exc)[:120])
+            elif result.get("code") == "unauthorized":
+                # 令牌失效/被撤销时保留已缓存的 GitHub 身份，不清空登录状态，避免用户感觉“掉线”。
+                self._github_session = github_auth.save_session(
+                    self._github_session_path(), "", session.get("user") or {},
+                    session.get("scopes") or github_auth.DEFAULT_SCOPE,
+                    session.get("loggedInAt") or None)
+                self._github_session["error"] = "GitHub 令牌已失效或被撤销，请点击“重新登录”重新授权。"
+                QMessageBox.information(self, "GitHub 登录", self._github_session["error"])
+            else:
+                self.statusBar().showMessage(
+                    "GitHub 暂时无法校验，继续使用本地缓存身份：%s" % str(result.get("message") or "")[:140])
+            self._render_github_auth_card()
+
+        def failed(message):
+            self._github_busy = False
+            self._render_github_auth_card()
+            self.statusBar().showMessage("GitHub 校验失败（保留本地缓存）：%s" % str(message)[:140])
+
+        self.run_async(work, done, failed)
+
+    def _on_github_logout(self):
+        answer = QMessageBox.question(
+            self, "退出 GitHub 登录",
+            "将删除本机缓存的 GitHub 登录信息，确定退出吗？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        github_auth.clear_session(self._github_session_path())
+        self._github_session = github_auth.load_session(self._github_session_path())
+        self._render_github_auth_card()
+        self.statusBar().showMessage("已退出 GitHub 登录")
+
     # ---------------------------------------------------------------- developer mode
     def _ui_state_path(self) -> Path:
         work = str(self._settings_cache.get("work") or "").strip()
@@ -1392,14 +1875,18 @@ class ForgeDockWindow(QMainWindow):
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
                     self._dev_mode = bool(raw.get("devMode"))
+                    self._github_client_id_saved = str(raw.get("githubClientId") or "").strip()
         except Exception:  # noqa: BLE001
             self._dev_mode = False
+            self._github_client_id_saved = ""
 
     def _save_ui_state(self):
         try:
             path = self._ui_state_path()
             path.parent.mkdir(parents=True, exist_ok=True)
             payload = {"version": 1, "devMode": bool(self._dev_mode)}
+            if getattr(self, "_github_client_id_saved", ""):
+                payload["githubClientId"] = str(self._github_client_id_saved).strip()
             tmp = path.with_suffix(path.suffix + ".tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(tmp, path)
@@ -2833,6 +3320,7 @@ class ForgeDockWindow(QMainWindow):
             "状态：点击“检查更新”读取最新 Release；“打开发布页 / 下载”打开仓库 Release 页面。"
             % (backend.LAUNCHER_VERSION, cfg.get("repoVersion") or backend.app_version(), backend.GITHUB_REPO))
         self.update_label.setText(self._update_status_override or default_update)
+        self._render_github_auth_card()
 
 
 def single_instance_guard(app) -> QLocalServer | None:
@@ -2897,6 +3385,12 @@ def run_selftest_cli() -> int:
         }
     except Exception as exc:  # noqa: BLE001
         dev_info = {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+    try:
+        gh_status = github_auth.auth_status(
+            github_auth.session_path(cfg.get("work") or ""),
+            cfg.get("githubClientId") or "")
+    except Exception as exc:  # noqa: BLE001
+        gh_status = {"error": "%s: %s" % (type(exc).__name__, exc)}
     out = {
         "launcherVersion": backend.LAUNCHER_VERSION,
         "repoRoot": str(backend.REPO_ROOT),
@@ -2913,6 +3407,7 @@ def run_selftest_cli() -> int:
         "logMonitor": monitor_info,
         "skillTree": tree_info,
         "devLocalScan": dev_info,
+        "githubAuth": gh_status,
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0

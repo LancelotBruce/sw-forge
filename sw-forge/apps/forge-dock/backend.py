@@ -98,6 +98,8 @@ def settings() -> dict:
     bug_mail_to = (os.environ.get("SW_FORGE_BUG_MAIL_TO", "").strip()
                    or str(cfg.get("bug_mail_to") or "").strip()
                    or "lancelotbruce@users.noreply.github.com")
+    github_client_id = (os.environ.get("SW_FORGE_GITHUB_CLIENT_ID", "").strip()
+                        or str(cfg.get("github_client_id") or cfg.get("githubClientId") or "").strip())
     return {
         "configPath": str(config_path()),
         "configExists": config_path().is_file(),
@@ -109,6 +111,7 @@ def settings() -> dict:
         "logs": logs,
         "bugs": bugs,
         "bugMailTo": bug_mail_to,
+        "githubClientId": github_client_id,
         "skillDir": str(skill_dir),
         "skillInstalled": (skill_dir / "SKILL.md").is_file(),
         "mcpScript": str(Path(home) / "packages" / "core" / "py" / "forge_mcp.py"),
