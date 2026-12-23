@@ -2,6 +2,10 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/mesh/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。
 
+## [未发布] 2026-12-23
+
+- `mesh_import` 成功回包新增 `importForm`（SW2024 常为 `MacroFeature`）与 `meshPostProcessAvailable`，明确“导入成功但 GetBodies2 枚举不到网格体，别继续调 mesh 后处理”；`LoadFile4` 错误码 1 补“同一 STL 可能已打开，先关原导入文档”的提示。`LoadFile4(path,"r",None,0)` 绑定修复保持。实机验证返回 `importForm=MacroFeature / meshPostProcessAvailable=false`。
+
 ## [0.2.3] 2026-12-20（版本对齐）
 
 随五包统一 `0.2.2` → **`0.2.3`**，无独立功能变更；工具仍是 3 个（`mesh_import` / `mesh_info` / `mesh_compare`），`mesh_to_surface` 继续封存未注册。

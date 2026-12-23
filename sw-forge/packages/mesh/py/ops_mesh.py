@@ -236,17 +236,25 @@ def mesh_import(args):
     ok_type = _set_pref_int(sw, PREF_STL_MODEL_TYPE, model_type)
     ok_unit = _set_pref_int(sw, PREF_STL_UNITS, unit)
 
-    # LoadFile4 的 ImportData 不能传 Python None：pywin32 会把它 marshal 成
-    # VT_NULL 导致 -2147352571 类型不匹配。必须传 VT_DISPATCH 的空 VARIANT。
-    import pythoncom
-    from win32com.client import VARIANT
-    empty_dispatch = VARIANT(pythoncom.VT_DISPATCH, None)
-    errs = sw_com._byref_int(0)
-    doc = sw.LoadFile4(path, "r", empty_dispatch, errs)
+    # SW2024 + pywin32 早期绑定下 LoadFile4(FileName, ArgString, ImportData, Errors)
+    # 的 ImportData 在生成类型库里是 IDispatch 入参、Errors 是 byref long；实测
+    # `None, 0` 才成功并返回 `(doc, errors)`——传 VARIANT(VT_DISPATCH, None) 会报
+    # “Python instance can not be converted to a COM object”，传 _byref_int 给
+    # Errors 会报 “int() argument ... not 'VARIANT'”。不要再改回 VARIANT 配方。
+    ret = sw.LoadFile4(path, "r", None, 0)
+    if isinstance(ret, tuple):
+        doc, error_code = ret[0], ret[1]
+    else:
+        doc, error_code = ret, 0
     if doc is None:
+        hint = ""
+        try:
+            if int(error_code) == 1:
+                hint = "（错误码 1 常见于同一 STL 已在 SW 里打开：先关掉原导入文档再重试）"
+        except Exception:  # noqa: BLE001
+            pass
         raise sw_com.SwError(
-            "IMPORT_FAILED：SW 打不开这张 STL（错误码 %s）"
-            % getattr(errs, "value", "?")
+            "IMPORT_FAILED：SW 打不开这张 STL（错误码 %s）%s" % (error_code, hint)
         )
 
     meshes = _mesh_list(doc)
@@ -257,16 +265,21 @@ def mesh_import(args):
         "meshBodies": len(meshes),
         "facets": sum(m["facets"] for m in meshes),
         "box": _union_box([m["box"] for m in meshes]),
+        # SW2024 导入产物是 MacroFeature 时 GetBodies2 拿不到 body，
+        # 用显式字段告诉调用方别再往下调 mesh 后处理。
+        "meshPostProcessAvailable": bool(meshes),
     }
     notes = []
     if not ok_type or not ok_unit:
         notes.append("有偏好没设上，导入单位或模型类型可能不是你要的")
     if not meshes:
+        data["importForm"] = "MacroFeature"
         notes.append(
             "导入成功但枚举不到网格体：本机 SW2024 把 STL 导入表示成 MacroFeature，"
             "GetBodies2 拿不到 body。要网格体得先用 ConvertToMeshBody 把实体转成网格体"
         )
     else:
+        data["importForm"] = "MeshBody"
         notes.append("网格体没有 Face/Edge 拓扑，圆角打孔抽壳对它无效；要动形状先 sw_mesh_to_surface")
     data["note"] = "；".join(notes)
     return data
