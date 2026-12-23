@@ -9,7 +9,7 @@
 ### 首选：豆包自定义连接器（MCP）
 
 `forge_mcp.py` 默认把全部 **109 个 op** 包成 **3 个 `sw_*` 工具**（3 个发现网关入口，工具列表更短；旧 8 个入口仍可直接 `tools/call` 直呼，`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）。客户端托管 STDIO，不用端口、不用自启。
-配置：命令填本机 Python 绝对路径，参数填 `$SW_FORGE_HOME\packages\core\py\forge_mcp.py`，或直接填安装器生成的 `sw-forge-mcp.cmd`；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`。
+配置：命令填本机 Python 绝对路径，参数填 `$SW_FORGE_HOME\packages\core\py\forge_mcp.py`，或直接填安装器生成的 `sw-forge-mcp.cmd`；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`（实时监控/告警归 ForgeDock 客户端，Agent 仅按需查询）。
 
 | 工具 | 干什么 |
 |---|---|
