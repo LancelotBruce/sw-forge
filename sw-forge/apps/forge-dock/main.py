@@ -34,11 +34,10 @@ APP_DIR = Path(__file__).resolve().parent
 ICON_PATH = APP_DIR / "assets" / "forgedock.ico"
 PNG_PATH = APP_DIR / "assets" / "forgedock.png"
 PAGE_META = [
-    ("概览", "桥、SolidWorks、Agent 与最近状态"),
-    ("操作台", "调用任意 op；写操作仍走桥原有守卫"),
+    ("概览", "桥、SolidWorks、Agent 接入状态与最近状态"),
     ("Bug 上报", "生成脱敏报告包，一键发送到固定收件人"),
     ("日志监控", "实时监控 SW 桥、SolidWorks 与 Agent MCP 日志"),
-    ("设置与关于", "环境路径、Agent 接入与版本信息"),
+    ("设置与关于", "环境路径、Agent 接入、版本与更新"),
 ]
 PRESETS = [
     ("status · 当前文档状态", "status", "{}"),
@@ -214,7 +213,6 @@ class ForgeDockWindow(QMainWindow):
         self._monitor_timer.timeout.connect(self.poll_monitor)
         self._monitor_timer.start()
         self._refresh_settings_view(self._settings_cache)
-        self._load_ops_list()
         self.refresh_bug_history()
         QTimer.singleShot(120, self.refresh_all)
         QTimer.singleShot(80, self.poll_monitor)
@@ -254,7 +252,6 @@ class ForgeDockWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.stack.addWidget(self._build_overview_page())
-        self.stack.addWidget(self._build_console_page())
         self.stack.addWidget(self._build_bug_page())
         self.stack.addWidget(self._build_logs_page())
         self.stack.addWidget(self._build_settings_page())
@@ -286,7 +283,7 @@ class ForgeDockWindow(QMainWindow):
         text_box.setSpacing(0)
         t = QLabel("ForgeDock")
         t.setObjectName("brandTitle")
-        s = QLabel("锻坞 · SW Forge 控制台")
+        s = QLabel("锻坞 · SW Forge 辅助坞")
         s.setObjectName("brandSub")
         text_box.addWidget(t)
         text_box.addWidget(s)
@@ -308,7 +305,7 @@ class ForgeDockWindow(QMainWindow):
             self.nav_buttons.append(btn)
             layout.addWidget(btn)
         self.nav_buttons[0].setChecked(True)
-        self.log_nav_btn = self.nav_buttons[3]
+        self.log_nav_btn = self.nav_buttons[2]
         layout.addStretch(1)
 
         footer = QFrame()
@@ -349,56 +346,6 @@ class ForgeDockWindow(QMainWindow):
             stats.addWidget(card, 0, i)
             stats.setColumnStretch(i, 1)
         layout.addLayout(stats)
-
-        actions = QFrame()
-        actions.setObjectName("card")
-        av = QVBoxLayout(actions)
-        av.setContentsMargins(16, 12, 16, 14)
-        av.setSpacing(10)
-        head = QHBoxLayout()
-        head.addWidget(_section_title("快捷操作"))
-        head.addStretch(1)
-        head.addWidget(_muted("全部通过本地桥执行，不直接操作 SolidWorks COM"))
-        av.addLayout(head)
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
-        start_btn = _button("启动桥", tip="调用 tools/sw-forge-bridge/sw.ps1 -Up")
-        start_btn.clicked.connect(self.on_start_bridge)
-        self.start_bridge_btn = start_btn
-        reload_btn = _button("重载桥")
-        reload_btn.clicked.connect(self.on_reload_bridge)
-        selftest_btn = _button("自检 selftest")
-        selftest_btn.clicked.connect(lambda: self.run_quick_op("selftest", {}))
-        health_btn = _button("健康检查 health_check")
-        health_btn.clicked.connect(lambda: self.run_quick_op("health_check", {}))
-        recover_btn = _button("恢复 dry-run")
-        recover_btn.clicked.connect(lambda: self.run_quick_op("recover", {"dry_run": True}))
-        sw_btn = _button("启动 SolidWorks")
-        sw_btn.clicked.connect(self.on_open_sw)
-        skill_btn = _button("同步技能")
-        skill_btn.clicked.connect(self.on_sync_skill)
-        bug_btn = _button("生成 Bug 报告", primary=True)
-        bug_btn.clicked.connect(lambda: self.switch_page(2))
-        copy_mcp_btn = _button("复制 MCP 配置", ghost=True)
-        copy_mcp_btn.clicked.connect(self.on_copy_mcp)
-        open_work_btn = _button("打开工作目录", ghost=True)
-        open_work_btn.clicked.connect(lambda: self._open_path(self._settings_cache.get("work", "")))
-        open_cfg_btn = _button("打开配置目录", ghost=True)
-        open_cfg_btn.clicked.connect(lambda: self._open_path(str(Path(self._settings_cache.get("configPath", "")).parent)))
-        refresh_btn = _button("刷新状态", ghost=True)
-        refresh_btn.clicked.connect(self.refresh_all)
-        buttons = [
-            start_btn, reload_btn, selftest_btn, health_btn,
-            recover_btn, sw_btn, skill_btn, bug_btn,
-            copy_mcp_btn, open_work_btn, open_cfg_btn, refresh_btn,
-        ]
-        for i, btn in enumerate(buttons):
-            grid.addWidget(btn, i // 4, i % 4)
-        for c in range(4):
-            grid.setColumnStretch(c, 1)
-        av.addLayout(grid)
-        layout.addWidget(actions)
 
         lower = QHBoxLayout()
         lower.setSpacing(12)
@@ -448,7 +395,7 @@ class ForgeDockWindow(QMainWindow):
         self.overview_log_summary = _muted("等待监控…")
         lh.addWidget(self.overview_log_summary)
         log_open_btn = _button("查看日志", ghost=True)
-        log_open_btn.clicked.connect(lambda: self.switch_page(3))
+        log_open_btn.clicked.connect(lambda: self.switch_page(2))
         lh.addWidget(log_open_btn)
         lv.addLayout(lh)
         self.overview_log = QPlainTextEdit()
@@ -858,9 +805,6 @@ class ForgeDockWindow(QMainWindow):
             btn = _button(text, ghost=True)
             btn.clicked.connect(lambda checked=False, k=key: self.open_env_dir(k))
             erow.addWidget(btn)
-        stop_btn = _button("停止桥", danger=True)
-        stop_btn.clicked.connect(self.on_stop_bridge)
-        erow.addWidget(stop_btn)
         erow.addStretch(1)
         ev.addLayout(erow)
         cv.addWidget(env_card)
@@ -935,8 +879,8 @@ class ForgeDockWindow(QMainWindow):
         bv.setSpacing(8)
         bv.addWidget(_section_title("关于 ForgeDock"))
         bv.addWidget(_muted(
-            "ForgeDock（锻坞）· SW Forge 桌面控制坞 MVP。关闭窗口会收起到系统托盘，"
-            "右键托盘图标可重新显示或退出。所有写操作仍由桥守卫，控制台不绕过权限与文档闸门。"))
+            "ForgeDock（锻坞）· SW Forge 旁路辅助工具：只做监听、更新检查与 Bug 上报，"
+            "不是建模必选组件。关闭窗口会收起到系统托盘，右键托盘图标可重新显示或退出。"))
         bb = QHBoxLayout()
         quit_btn = _button("退出 ForgeDock", danger=True)
         quit_btn.clicked.connect(self.quit_app)
@@ -958,8 +902,6 @@ class ForgeDockWindow(QMainWindow):
         menu = QMenu()
         show_action = QAction("显示 ForgeDock", self)
         show_action.triggered.connect(self.show_from_tray)
-        reload_action = QAction("重载桥", self)
-        reload_action.triggered.connect(self.on_reload_bridge)
         bug_action = QAction("生成 Bug 报告", self)
         bug_action.triggered.connect(self.show_bug_from_tray)
         log_action = QAction("查看日志与告警", self)
@@ -967,7 +909,6 @@ class ForgeDockWindow(QMainWindow):
         quit_action = QAction("退出", self)
         quit_action.triggered.connect(self.quit_app)
         menu.addAction(show_action)
-        menu.addAction(reload_action)
         menu.addAction(log_action)
         menu.addAction(bug_action)
         menu.addSeparator()
@@ -1023,11 +964,11 @@ class ForgeDockWindow(QMainWindow):
 
     def show_bug_from_tray(self):
         self.show_from_tray()
-        self.switch_page(2)
+        self.switch_page(1)
 
     def show_logs_from_tray(self):
         self.show_from_tray()
-        self.switch_page(3)
+        self.switch_page(2)
 
     def on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.DoubleClick, QSystemTrayIcon.Trigger):
@@ -1094,13 +1035,11 @@ class ForgeDockWindow(QMainWindow):
             self.card_bridge.set_state("在线", "127.0.0.1:%s · %s ops · PID %s" % (port, op_count, pid), "ok")
             self.side_dot.setStyleSheet("color: %s; font-size: 11px;" % theme.COLORS["ok"])
             self.side_bridge.setText("桥：在线 · %s ops" % op_count)
-            self.start_bridge_btn.setEnabled(False)
         else:
             self.client.port = None
-            self.card_bridge.set_state("离线", "未检测到本地桥，可点“启动桥”拉起", "err")
+            self.card_bridge.set_state("离线", "未检测到本地桥；Dock 只监听状态，不负责拉起", "err")
             self.side_dot.setStyleSheet("color: %s; font-size: 11px;" % theme.COLORS["err"])
             self.side_bridge.setText("桥：离线")
-            self.start_bridge_btn.setEnabled(True)
 
         sw_running = bool(state.get("sw"))
         sw_exe = cfg.get("swExe") or ""
@@ -1245,7 +1184,7 @@ class ForgeDockWindow(QMainWindow):
     def _update_nav_alert_badge(self):
         if not hasattr(self, "log_nav_btn"):
             return
-        text = "  " + PAGE_META[3][0]
+        text = "  " + PAGE_META[2][0]
         if self._unread_alerts > 0:
             text += "  ● %d" % min(self._unread_alerts, 99)
             self.log_nav_btn.setStyleSheet("color: #FF5C6C; font-weight: 800;")
@@ -1426,7 +1365,7 @@ class ForgeDockWindow(QMainWindow):
         events = [e for e in (events or []) if isinstance(e, dict)]
         if not events:
             return
-        self.switch_page(2)
+        self.switch_page(1)
         first = events[0]
         src = first.get("sourceLabel") or first.get("source") or "日志"
         ops, codes = [], []
@@ -1555,7 +1494,7 @@ class ForgeDockWindow(QMainWindow):
         if not self._selected_failure:
             return
         row = self._selected_failure
-        self.switch_page(2)
+        self.switch_page(1)
         self.bug_title.setText("%s 失败" % (row.get("op") or "op"))
         self.bug_desc.setPlainText("ForgeDock 捕获到最近失败 op，请补充现象与复现步骤。")
         self.bug_op.setText(str(row.get("op") or ""))
@@ -1599,7 +1538,8 @@ class ForgeDockWindow(QMainWindow):
                 self._refresh_soon(900)
 
         self.run_async(work, done, self._on_action_error)
-        self.start_bridge_btn.setEnabled(False)
+        if hasattr(self, "start_bridge_btn"):
+            self.start_bridge_btn.setEnabled(False)
 
     def on_stop_bridge(self):
         ans = QMessageBox.question(self, "停止桥", "确定停止本地桥吗？正在运行的 op 和 SW 子进程会随之退出。",
@@ -2110,7 +2050,7 @@ def main():
     page = 0
     for i, arg in enumerate(sys.argv):
         if arg == "--page" and i + 1 < len(sys.argv):
-            mapping = {"overview": 0, "console": 1, "bug": 2, "logs": 3, "settings": 4}
+            mapping = {"overview": 0, "bug": 1, "logs": 2, "settings": 3}
             page = mapping.get(sys.argv[i + 1].lower(), 0)
     app = QApplication(sys.argv)
     app.setApplicationName("ForgeDock")
