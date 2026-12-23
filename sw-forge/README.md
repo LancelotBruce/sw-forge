@@ -4,6 +4,8 @@ sw-forge 是一套面向 SolidWorks 2024 的自动化技能套件与本地建模
 
 每次写操作返回时会回读模型状态（实体数、体积、包围盒、特征树），结果不符时给出错误码并支持回滚；保存与导出返回带 SHA-256 的回执，交付前可重开核验。
 
+> **仓库分为两部分**：**完整工具包 SW Forge**（主产品、必需）负责桥、能力包、技能与建模全流程；**ForgeDock · 锻坞**（`apps/forge-dock/`，可选辅助）只负责更新检查、接入检查、只读日志监控与 Bug 上报，不承担建模，不安装也不影响工具包使用。
+
 > 项目仍在持续更新，部分功能尚未完成实机验证，接口与文档可能随版本调整。
 
 ## 能做什么
@@ -51,7 +53,7 @@ sw-forge 是一套面向 SolidWorks 2024 的自动化技能套件与本地建模
 
 - `packages/`：能力包（core 及 feature、surface、mesh、param、drawing、sheetmetal、analysis），各自包含 JS 工具层与 Python op 实现。
 - `tools/sw-forge-bridge/`：本地常驻 HTTP 桥（`swd.py`、`sw.ps1`），零第三方依赖，负责拉起并托管 Python 子进程。
-- `apps/forge-dock/`：可选的桌面控制台（概览、操作台、日志监控、Bug 上报、更新检查）；不安装不影响 MCP 与 HTTP 桥的使用。
+- `apps/forge-dock/`：**ForgeDock · 锻坞**，可选的桌面旁路辅助工具，只负责 GitHub Release 更新检查与下载入口、Agent 接入检查、只读实时日志监控、Bug 上报；不承担建模、执行 op 或启停/重载桥，不安装也不影响 MCP、HTTP 桥与技能使用。
 - `docs/skills/sw-forge/`：Agent 技能文档（SKILL.md 与 references）。
 - `scripts/`：安装、契约检查、回归、体检与打包脚本。
 
