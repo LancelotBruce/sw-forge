@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QCheckBox, QListWidget,
     QListWidgetItem, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QMessageBox, QSystemTrayIcon, QMenu, QStatusBar, QDialog, QDialogButtonBox,
-    QSizePolicy, QButtonGroup, QInputDialog,
+    QSizePolicy, QButtonGroup, QInputDialog, QFileDialog, QProgressBar,
 )
 from PySide6.QtCore import QUrl
 
@@ -63,9 +63,10 @@ def _set_windows_app_id():
     except Exception:  # noqa: BLE001
         pass
 PAGE_META = [
-    ("概览", "桥、SolidWorks、Agent 接入状态与最近状态"),
+    ("开始", "第一次使用从这里开始：下载仓库内容并检查就绪状态"),
     ("Bug 上报", "生成脱敏报告包，一键发送到固定收件人"),
     ("日志监控", "实时监控 SW 桥、SolidWorks 与 Agent MCP 日志"),
+    ("Agent 切换", "检测已接入的 SW Forge MCP，查看占用并切换到另一个 Agent"),
     ("开发进度", "SW Forge 技能树：能力包主干 → 功能分叉 → 技能叶"),
     ("设置与关于", "环境路径、Agent 接入、版本与更新"),
 ]
@@ -84,6 +85,10 @@ class WorkerSignals(QObject):
     done = Signal(object)
     error = Signal(str)
     finished = Signal()
+
+
+class ProgressBus(QObject):
+    progress = Signal(object)
 
 
 class Worker(QRunnable):
@@ -201,6 +206,57 @@ class TextDialog(QDialog):
         row.addWidget(copy_btn)
         row.addWidget(close_btn)
         layout.addLayout(row)
+
+
+class RepoDownloadDialog(QDialog):
+    """下载仓库内容前弹窗：确认/修改保存路径。"""
+
+    def __init__(self, parent, current_path: str, default_path: str):
+        super().__init__(parent)
+        self.setWindowTitle("下载仓库内容")
+        self.setModal(True)
+        self.resize(640, 230)
+        self._default_path = str(default_path or "")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(10)
+        layout.addWidget(_section_title("下载仓库内容"))
+        layout.addWidget(_muted(
+            "将从 GitHub 仓库 %s 下载 main 分支源码 ZIP，并解压为「%s」文件夹。"
+            % (backend.GITHUB_REPO, backend.DEFAULT_DOWNLOAD_REPO_NAME)))
+        path_row = QHBoxLayout()
+        self.path_edit = QLineEdit(str(current_path or default_path or ""))
+        self.path_edit.setPlaceholderText(default_path)
+        self.path_edit.setClearButtonEnabled(True)
+        browse_btn = _button("浏览…", ghost=True)
+        browse_btn.clicked.connect(self._browse)
+        path_row.addWidget(self.path_edit, 1)
+        path_row.addWidget(browse_btn)
+        layout.addLayout(path_row)
+        layout.addWidget(_muted(
+            "默认路径：%s（Dock 安装目录下的「%s」）"
+            % (default_path, backend.DEFAULT_DOWNLOAD_DIRNAME)))
+        layout.addWidget(_muted(
+            "确认后保存路径并开始下载；如果目标目录已存在，会先询问是否覆盖。"))
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel_btn = _button("取消", ghost=True)
+        cancel_btn.clicked.connect(self.reject)
+        self.download_btn = _button("下载", primary=True)
+        self.download_btn.clicked.connect(self.accept)
+        row.addWidget(cancel_btn)
+        row.addWidget(self.download_btn)
+        layout.addLayout(row)
+
+    def _browse(self):
+        current = self.path_edit.text().strip() or self._default_path
+        chosen = QFileDialog.getExistingDirectory(self, "选择仓库下载路径", current)
+        if chosen:
+            self.path_edit.setText(chosen)
+
+    def selected_path(self) -> str:
+        text = self.path_edit.text().strip()
+        return text or self._default_path
 
 
 class GitHubDeviceLoginDialog(QDialog):
@@ -486,10 +542,18 @@ class ForgeDockWindow(QMainWindow):
         self._last_alert_event = None
         self._unread_alerts = 0
         self._last_monitor_result = {}
+        self._last_agent_snapshot = {}
+        self._agent_busy = False
+        self._agent_view_sig = None
+        self._bridge_online = False
+        self._bridge_op_count = None
+        self._sw_running = False
+        self._repo_downloading = False
         self._update_status_override = ""
         self._latest_release_url = backend.RELEASES_URL
         self._dev_mode = False
         self._github_client_id_saved = ""
+        self._download_path = ""
         self._github_session = {}
         self._github_login_dialog = None
         self._github_busy = False
@@ -517,6 +581,7 @@ class ForgeDockWindow(QMainWindow):
         self._dev_timer.timeout.connect(self._poll_dev_changes)
         self._apply_dev_mode_visibility()
         self._refresh_settings_view(self._settings_cache)
+        self._refresh_start_state()
         self._render_github_auth_card()
         self.refresh_bug_history()
         QTimer.singleShot(120, self.refresh_all)
@@ -561,6 +626,7 @@ class ForgeDockWindow(QMainWindow):
         self.stack.addWidget(self._build_overview_page())
         self.stack.addWidget(self._build_bug_page())
         self.stack.addWidget(self._build_logs_page())
+        self.stack.addWidget(self._build_agents_page())
         self.stack.addWidget(self._build_tree_page())
         self.stack.addWidget(self._build_settings_page())
         self.stack.addWidget(self._build_dev_page())
@@ -644,9 +710,9 @@ class ForgeDockWindow(QMainWindow):
         row.addWidget(self.side_bridge)
         row.addStretch(1)
         fv.addLayout(row)
-        ver = QLabel("ForgeDock %s\nSW Forge %s" % (backend.LAUNCHER_VERSION, backend.app_version()))
-        ver.setObjectName("brandSub")
-        fv.addWidget(ver)
+        self.side_version = QLabel("ForgeDock %s\nSW Forge 检测中" % backend.LAUNCHER_VERSION)
+        self.side_version.setObjectName("brandSub")
+        fv.addWidget(self.side_version)
         layout.addWidget(footer)
         return side
 
@@ -656,19 +722,92 @@ class ForgeDockWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
 
+        hero = QFrame()
+        hero.setObjectName("card")
+        hero.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        hv = QVBoxLayout(hero)
+        hv.setContentsMargins(16, 14, 16, 14)
+        hv.setSpacing(6)
+        hhead = QHBoxLayout()
+        hhead.addWidget(_section_title("开始使用 Forge Dock"))
+        hhead.addStretch(1)
+        self.start_pill = QLabel("检查中")
+        self.start_pill.setObjectName("pill")
+        hhead.addWidget(self.start_pill)
+        hv.addLayout(hhead)
+        self.start_title = QLabel("正在检查环境…")
+        self.start_title.setStyleSheet("font-size: 20px; font-weight: 800; color: #FFFFFF;")
+        self.start_title.setWordWrap(True)
+        hv.addWidget(self.start_title)
+        self.start_desc = _muted("正在读取仓库、Agent、桥与 SolidWorks 状态…")
+        hv.addWidget(self.start_desc)
+        layout.addWidget(hero)
+
+        deploy_card = QFrame()
+        deploy_card.setObjectName("card")
+        deploy_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        dv = QVBoxLayout(deploy_card)
+        dv.setContentsMargins(16, 14, 16, 14)
+        dv.setSpacing(8)
+        dhead = QHBoxLayout()
+        dhead.addWidget(_section_title("第一步：下载仓库内容"))
+        dhead.addStretch(1)
+        self.start_deploy_pill = QLabel("待下载")
+        self.start_deploy_pill.setObjectName("pill")
+        dhead.addWidget(self.start_deploy_pill)
+        dv.addLayout(dhead)
+        self.download_path_label = QLabel("—")
+        self.download_path_label.setObjectName("mono")
+        self.download_path_label.setWordWrap(True)
+        self.download_path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        dv.addWidget(self.download_path_label)
+        self.download_status_label = _muted("尚未下载仓库内容。")
+        dv.addWidget(self.download_status_label)
+        self.download_progress = QProgressBar()
+        self.download_progress.setRange(0, 100)
+        self.download_progress.setValue(0)
+        self.download_progress.setTextVisible(True)
+        self.download_progress.setFormat("%p%")
+        self.download_progress.setFixedHeight(18)
+        self.download_progress.setStyleSheet(
+            "QProgressBar { border: 1px solid #2D4162; border-radius: 5px; background: #0D1728; "
+            "color: #E6EDF7; font-size: 11px; text-align: center; }"
+            "QProgressBar::chunk { background: #FF7A1A; border-radius: 4px; }")
+        self.download_progress.setVisible(False)
+        dv.addWidget(self.download_progress)
+        drow = QHBoxLayout()
+        self.download_repo_btn = _button("下载仓库内容", primary=True)
+        self.download_repo_btn.clicked.connect(self.on_download_repo)
+        self.download_path_btn = _button("设置下载路径", ghost=True)
+        self.download_path_btn.clicked.connect(self.on_set_download_path)
+        self.open_download_btn = _button("打开下载目录", ghost=True)
+        self.open_download_btn.clicked.connect(self.on_open_download_dir)
+        drow.addWidget(self.download_repo_btn)
+        drow.addWidget(self.download_path_btn)
+        drow.addWidget(self.open_download_btn)
+        drow.addStretch(1)
+        dv.addLayout(drow)
+        dv.addWidget(_muted(
+            "从 GitHub 下载 %s 的 main 分支源码，解压到下载路径下的 sw-forge 文件夹；"
+            "默认在 Dock 安装目录的「%s」文件夹。"
+            % (backend.GITHUB_REPO, backend.DEFAULT_DOWNLOAD_DIRNAME)))
+        layout.addWidget(deploy_card)
+
         stats = QGridLayout()
         stats.setHorizontalSpacing(12)
         stats.setVerticalSpacing(12)
-        self.card_bridge = StatCard("本地桥", theme.COLORS["accent2"])
-        self.card_sw = StatCard("SolidWorks", theme.COLORS["accent"])
+        self.card_repo = StatCard("仓库内容", theme.COLORS["accent2"])
         self.card_agent = StatCard("Agent 接入", theme.COLORS["purple"])
-        self.card_bug = StatCard("Bug 报告", theme.COLORS["ok"])
-        for i, card in enumerate((self.card_bridge, self.card_sw, self.card_agent, self.card_bug)):
+        self.card_bridge = StatCard("本地桥", theme.COLORS["accent"])
+        self.card_sw = StatCard("SolidWorks", theme.COLORS["ok"])
+        for i, card in enumerate((self.card_repo, self.card_agent, self.card_bridge, self.card_sw)):
             stats.addWidget(card, 0, i)
             stats.setColumnStretch(i, 1)
         layout.addLayout(stats)
 
-        lower = QHBoxLayout()
+        self.start_lower = QWidget()
+        lower = QHBoxLayout(self.start_lower)
+        lower.setContentsMargins(0, 0, 0, 0)
         lower.setSpacing(12)
         fail_card = QFrame()
         fail_card.setObjectName("card")
@@ -728,7 +867,12 @@ class ForgeDockWindow(QMainWindow):
         self.overview_log.setPlainText("等待日志监控…")
         lv.addWidget(self.overview_log, 1)
         lower.addWidget(log_card, 2)
-        layout.addLayout(lower, 1)
+        self.start_lower.setVisible(False)
+        layout.addWidget(self.start_lower, 0)
+        self._start_layout = layout
+        self._start_lower_index = layout.indexOf(self.start_lower)
+        layout.addStretch(1)
+        self._start_bottom_stretch_index = layout.count() - 1
         return page
 
     def _build_console_page(self) -> QWidget:
@@ -1094,6 +1238,239 @@ class ForgeDockWindow(QMainWindow):
         layout.addWidget(detail_card)
         return page
 
+    def _build_agents_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+
+        hero = QFrame()
+        hero.setObjectName("card")
+        hero.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        hv = QVBoxLayout(hero)
+        hv.setContentsMargins(16, 14, 16, 14)
+        hv.setSpacing(6)
+        hhead = QHBoxLayout()
+        hhead.addWidget(_section_title("Agent 占用与切换"))
+        hhead.addStretch(1)
+        self.agent_pill = QLabel("探测中")
+        self.agent_pill.setObjectName("pill")
+        hhead.addWidget(self.agent_pill)
+        hv.addLayout(hhead)
+        self.agent_summary = QLabel("正在扫描已接入的 SW Forge MCP 连接…")
+        self.agent_summary.setStyleSheet("font-size: 17px; font-weight: 800; color: #FFFFFF;")
+        self.agent_summary.setWordWrap(True)
+        hv.addWidget(self.agent_summary)
+        self.agent_sub = _muted("Dock 通过进程扫描 + 连接器注册心跳探测 Agent；点击「切换」会先通知目标接管，再关闭当前占用进程。")
+        hv.addWidget(self.agent_sub)
+        ctrl = QHBoxLayout()
+        self.agent_refresh_btn = _button("重新探测", ghost=True)
+        self.agent_refresh_btn.clicked.connect(self._on_agent_refresh)
+        ctrl.addWidget(self.agent_refresh_btn)
+        ctrl.addStretch(1)
+        hv.addLayout(ctrl)
+        layout.addWidget(hero)
+
+        table_card = QFrame()
+        table_card.setObjectName("card")
+        tv = QVBoxLayout(table_card)
+        tv.setContentsMargins(14, 12, 14, 12)
+        tv.setSpacing(8)
+        self.agent_table = QTableWidget(0, 5)
+        self.agent_table.setHorizontalHeaderLabels(
+            ["Agent", "MCP 进程 PID", "占用状态", "探针来源", "操作"])
+        self.agent_table.verticalHeader().setVisible(False)
+        self.agent_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.agent_table.setSelectionMode(QAbstractItemView.NoSelection)
+        self.agent_table.setFocusPolicy(Qt.NoFocus)
+        self.agent_table.setAlternatingRowColors(True)
+        header = self.agent_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.Stretch)
+        header.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        self.agent_table.setMinimumHeight(200)
+        tv.addWidget(self.agent_table)
+        layout.addWidget(table_card)
+
+        note = QFrame()
+        note.setObjectName("card")
+        nv = QVBoxLayout(note)
+        nv.setContentsMargins(14, 10, 14, 10)
+        nv.addWidget(_muted(
+            "切换说明：目标 Agent 需要先连上（它的 SW Forge 连接器已启动并在待命）。"
+            "切换时 Dock 会写入切换请求并终止当前占用 Agent 的 primary 进程，目标 Agent 的探针会自动接管锁；"
+            "「关闭连接」会终止该 Agent 的全部 SW Forge MCP 进程。"
+        ))
+        layout.addWidget(note)
+        layout.addStretch(1)
+
+        self._render_agent_state({})
+        return page
+
+    def _agent_display_label(self, agent_id: str) -> str:
+        for agent in (self._last_agent_snapshot or {}).get("agents") or []:
+            if agent.get("id") == agent_id:
+                return str(agent.get("label") or agent_id)
+        return str(backend._AGENT_LABELS.get(agent_id, agent_id))
+
+    def _render_agent_state(self, snap: dict):
+        self._last_agent_snapshot = snap or {}
+        snap = self._last_agent_snapshot
+        agents = snap.get("agents") or []
+        if self._agent_busy:
+            self.agent_pill.setText("处理中")
+            self.agent_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["warn"])
+        elif snap.get("primaryLabel"):
+            self.agent_pill.setText("占用中")
+            self.agent_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["ok"])
+        elif agents:
+            self.agent_pill.setText("待命")
+            self.agent_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["warn"])
+        else:
+            self.agent_pill.setText("未检测到")
+            self.agent_pill.setStyleSheet("background: #2A3C5A; color: #C9D6E8;")
+
+        if snap.get("primaryLabel"):
+            pid = snap.get("lockPid") or "?"
+            self.agent_summary.setText("当前占用：%s（PID %s）" % (snap.get("primaryLabel"), pid))
+        elif agents:
+            self.agent_summary.setText("检测到 %d 个 Agent 已连接，当前没有占用者" % len(agents))
+        elif snap.get("generatedAt"):
+            self.agent_summary.setText("未检测到正在运行的 SW Forge MCP 连接")
+        else:
+            self.agent_summary.setText("正在扫描已接入的 SW Forge MCP 连接…")
+
+        if agents:
+            parts = []
+            for agent in agents:
+                pids = ",".join(str(p) for p in (agent.get("pids") or []))
+                state = "占用中" if agent.get("primary") else "待命"
+                parts.append("%s（PID %s，%s）" % (agent.get("label"), pids, state))
+            self.agent_sub.setText("已连接：" + "　｜　".join(parts))
+        else:
+            self.agent_sub.setText(
+                "Dock 通过进程扫描 + 连接器注册心跳探测 Agent；点击「切换」会先通知目标接管，再关闭当前占用进程。")
+
+        rows = []
+        for agent in agents:
+            rows.append({
+                "id": agent.get("id"),
+                "label": agent.get("label"),
+                "pids": list(agent.get("pids") or []),
+                "primary": bool(agent.get("primary")),
+                "probe": agent.get("probe"),
+            })
+        sig = json.dumps({"rows": rows, "busy": bool(self._agent_busy)}, ensure_ascii=False, sort_keys=True)
+        if sig == self._agent_view_sig:
+            return
+        self._agent_view_sig = sig
+
+        table = self.agent_table
+        table.setRowCount(len(agents))
+        for row_idx, agent in enumerate(agents):
+            label = str(agent.get("label") or "未知 Agent")
+            pids = ", ".join(str(p) for p in (agent.get("pids") or []))
+            primary = bool(agent.get("primary"))
+            table.setItem(row_idx, 0, QTableWidgetItem(label))
+            table.setItem(row_idx, 1, QTableWidgetItem(pids or "—"))
+            status_item = QTableWidgetItem("占用中" if primary else "待命")
+            status_item.setForeground(QColor(theme.COLORS["ok"] if primary else theme.COLORS["muted"]))
+            table.setItem(row_idx, 2, status_item)
+            table.setItem(row_idx, 3, QTableWidgetItem(str(agent.get("probe") or "进程扫描")))
+            table.setRowHeight(row_idx, 48)
+
+            actions = QWidget()
+            av = QHBoxLayout(actions)
+            av.setContentsMargins(4, 2, 4, 2)
+            av.setSpacing(6)
+            switch_btn = _button("当前占用" if primary else "切换给 " + label, primary=not primary)
+            switch_btn.setMinimumHeight(30)
+            if primary or self._agent_busy:
+                switch_btn.setEnabled(False)
+            else:
+                switch_btn.clicked.connect(
+                    lambda checked=False, aid=str(agent.get("id") or ""): self._on_agent_switch(aid))
+            av.addWidget(switch_btn)
+            stop_btn = _button("关闭连接", danger=True)
+            stop_btn.setMinimumHeight(30)
+            if self._agent_busy:
+                stop_btn.setEnabled(False)
+            else:
+                stop_btn.clicked.connect(
+                    lambda checked=False, aid=str(agent.get("id") or ""): self._on_agent_stop(aid))
+            av.addWidget(stop_btn)
+            table.setCellWidget(row_idx, 4, actions)
+
+        self.agent_refresh_btn.setEnabled(not self._agent_busy)
+
+    def _apply_agent_snapshot(self, snap: dict):
+        self._render_agent_state(snap)
+
+    def _on_agent_refresh(self):
+        if self._agent_busy:
+            return
+        self.agent_refresh_btn.setEnabled(False)
+        self.statusBar().showMessage("正在探测已接入的 SW Forge MCP…")
+        self.run_async(
+            backend.agent_snapshot, self._apply_agent_snapshot, self._on_agent_action_error,
+            lambda: self.agent_refresh_btn.setEnabled(not self._agent_busy),
+        )
+
+    def _on_agent_switch(self, agent_id: str):
+        if self._agent_busy or not agent_id:
+            return
+        label = self._agent_display_label(agent_id)
+        self._agent_busy = True
+        self._render_agent_state(self._last_agent_snapshot)
+        self.statusBar().showMessage("正在把 SW Forge 占用切换到 %s…" % label)
+        self.run_async(
+            lambda: backend.switch_to_agent(agent_id),
+            self._on_agent_action_done,
+            self._on_agent_action_error,
+            self._on_agent_action_finished,
+        )
+
+    def _on_agent_stop(self, agent_id: str):
+        if self._agent_busy or not agent_id:
+            return
+        label = self._agent_display_label(agent_id)
+        answer = QMessageBox.question(
+            self, "关闭 Agent 连接",
+            "将终止 %s 的所有 SW Forge MCP 进程，确定关闭？" % label,
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self._agent_busy = True
+        self._render_agent_state(self._last_agent_snapshot)
+        self.statusBar().showMessage("正在关闭 %s 的 MCP 连接…" % label)
+        self.run_async(
+            lambda: backend.stop_agent(agent_id),
+            self._on_agent_action_done,
+            self._on_agent_action_error,
+            self._on_agent_action_finished,
+        )
+
+    def _on_agent_action_done(self, result: dict):
+        if not isinstance(result, dict):
+            return
+        if result.get("snapshot"):
+            self._render_agent_state(result.get("snapshot"))
+        msg = str(result.get("message") or result.get("error") or "")
+        if msg:
+            self.statusBar().showMessage(msg)
+        if not result.get("ok") and result.get("error"):
+            QMessageBox.warning(self, "ForgeDock", str(result.get("error")))
+
+    def _on_agent_action_error(self, message: str):
+        self.statusBar().showMessage("Agent 操作失败：%s" % message[:160])
+
+    def _on_agent_action_finished(self):
+        self._agent_busy = False
+        self._render_agent_state(self._last_agent_snapshot)
+
     def _build_tree_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -1388,7 +1765,7 @@ class ForgeDockWindow(QMainWindow):
         uv = QVBoxLayout(update_card)
         uv.setContentsMargins(16, 14, 16, 14)
         uv.setSpacing(8)
-        uv.addWidget(_section_title("更新与下载"))
+        uv.addWidget(_section_title("版本与更新"))
         self.update_label = QLabel("—")
         self.update_label.setWordWrap(True)
         self.update_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -1396,7 +1773,7 @@ class ForgeDockWindow(QMainWindow):
         ub = QHBoxLayout()
         self.update_check_btn = _button("检查更新", ghost=True)
         self.update_check_btn.clicked.connect(self.on_check_update)
-        self.open_releases_btn = _button("打开发布页 / 下载", primary=True)
+        self.open_releases_btn = _button("打开发布页", ghost=True)
         self.open_releases_btn.clicked.connect(self.on_open_releases)
         open_repo_btn = _button("打开本地仓库目录", ghost=True)
         open_repo_btn.clicked.connect(lambda: self._open_path(str(backend.REPO_ROOT)))
@@ -1405,8 +1782,9 @@ class ForgeDockWindow(QMainWindow):
         ub.addWidget(open_repo_btn)
         ub.addStretch(1)
         uv.addLayout(ub)
-        uv.addWidget(_muted("下载与版本发布统一走 GitHub Releases（%s）；检查更新只读取最新 Release 标签，"
-                            "下载按钮打开 Release 页面，不在程序内覆盖安装。" % backend.GITHUB_REPO))
+        uv.addWidget(_muted(
+            "版本发布与更新检查走 GitHub Releases（%s）；仓库内容下载与保存路径请在「开始」页操作。"
+            % backend.GITHUB_REPO))
         cv.addWidget(update_card)
 
         about_card = QFrame()
@@ -1590,8 +1968,11 @@ class ForgeDockWindow(QMainWindow):
             self._mark_alerts_read()
             self._render_log_table()
         elif index == 3:
-            self._reload_tree_data()
+            self._render_agent_state(self._last_agent_snapshot)
+            self._on_agent_refresh()
         elif index == 4:
+            self._reload_tree_data()
+        elif index == 5:
             self._refresh_settings_view(backend.settings())
         elif index == len(PAGE_META):
             self._on_dev_page_shown()
@@ -1651,6 +2032,7 @@ class ForgeDockWindow(QMainWindow):
             "bugs": backend.list_bugs(),
             "fails": backend.recent_failures(12),
             "settings": backend.settings(),
+            "agents": backend.agent_snapshot(),
         }
 
     def refresh_all(self):
@@ -1876,9 +2258,11 @@ class ForgeDockWindow(QMainWindow):
                 if isinstance(raw, dict):
                     self._dev_mode = bool(raw.get("devMode"))
                     self._github_client_id_saved = str(raw.get("githubClientId") or "").strip()
+                    self._download_path = str(raw.get("downloadPath") or "").strip()
         except Exception:  # noqa: BLE001
             self._dev_mode = False
             self._github_client_id_saved = ""
+            self._download_path = ""
 
     def _save_ui_state(self):
         try:
@@ -1887,6 +2271,8 @@ class ForgeDockWindow(QMainWindow):
             payload = {"version": 1, "devMode": bool(self._dev_mode)}
             if getattr(self, "_github_client_id_saved", ""):
                 payload["githubClientId"] = str(self._github_client_id_saved).strip()
+            if getattr(self, "_download_path", ""):
+                payload["downloadPath"] = str(self._download_path).strip()
             tmp = path.with_suffix(path.suffix + ".tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(tmp, path)
@@ -2200,42 +2586,52 @@ class ForgeDockWindow(QMainWindow):
         cfg = state.get("settings") or {}
         self._settings_cache = cfg
         if h:
+            self._bridge_online = True
             port = h.get("port") or state.get("port") or "?"
-            op_count = h.get("opCount", "?")
-            pid = h.get("pid", "?")
+            op_count = h.get("opCount")
+            pid = h.get("pid")
+            self._bridge_op_count = op_count
             self.client.port = int(port) if str(port).isdigit() else self.client.port
-            self.card_bridge.set_state("在线", "127.0.0.1:%s · %s ops · PID %s" % (port, op_count, pid), "ok")
+            extra = ""
+            if op_count not in (None, ""):
+                extra += " · %s ops" % op_count
+            if pid not in (None, ""):
+                extra += " · PID %s" % pid
+            self.card_bridge.set_state("在线", "127.0.0.1:%s%s" % (port, extra), "ok")
             self.side_dot.setStyleSheet("color: %s; font-size: 11px;" % theme.COLORS["ok"])
             self.side_bridge.setText("桥：在线 · %s ops" % op_count)
         else:
+            self._bridge_online = False
+            self._bridge_op_count = None
             self.client.port = None
             self.card_bridge.set_state("离线", "未检测到本地桥；Dock 只监听状态，不负责拉起", "err")
             self.side_dot.setStyleSheet("color: %s; font-size: 11px;" % theme.COLORS["err"])
             self.side_bridge.setText("桥：离线")
 
         sw_running = bool(state.get("sw"))
+        self._sw_running = sw_running
         sw_exe = cfg.get("swExe") or ""
         sw_sub = ("进程运行中 · " + Path(sw_exe).name) if sw_running and sw_exe else (
             "SLDWORKS.exe 运行中" if sw_running else ("已配置 sw_exe" if sw_exe else "未配置 sw_exe"))
         self.card_sw.set_state("运行中" if sw_running else "未启动", sw_sub, "ok" if sw_running else "muted")
 
         skill_ok = bool(cfg.get("skillInstalled"))
-        self.card_agent.set_state("已安装" if skill_ok else "未安装",
+        self.card_agent.set_state("已接入" if skill_ok else "未接入",
                                   "豆包技能目录已同步 · MCP 3 入口" if skill_ok else "可在设置页同步技能",
                                   "ok" if skill_ok else "warn")
 
-        bugs = state.get("bugs") or []
-        if bugs:
-            latest = bugs[0]
-            self.card_bug.set_state("%d 份" % len(bugs),
-                                    "%s · %s" % (latest.get("createdAt", "")[:16].replace("T", " "),
-                                                 latest.get("title", "（无标题）")[:28]),
-                                    "accent")
+        repo_target = backend.repo_download_target(self._download_dir_text())
+        repo_ok = repo_target.is_dir()
+        if repo_ok:
+            self.card_repo.set_state("已下载", str(repo_target), "ok")
         else:
-            self.card_bug.set_state("0 份", "还没有报告；失败后可一键生成", "muted")
+            self.card_repo.set_state("未下载", "下载 main 分支源码到 " + self._download_dir_text(), "warn")
 
         self._fill_failures(state.get("fails") or [])
+        if hasattr(self, "agent_table"):
+            self._render_agent_state(state.get("agents") or {})
         self._refresh_settings_view(cfg)
+        self._refresh_start_state()
         self.poll_label.setText("最近刷新 " + time.strftime("%H:%M:%S"))
 
     # ---------------------------------------------------------------- log monitor
@@ -2963,6 +3359,214 @@ class ForgeDockWindow(QMainWindow):
         elif key == "home":
             self._open_path(cfg.get("home", ""))
 
+    def _download_dir_text(self) -> str:
+        return self._download_path or str(backend.default_download_dir())
+
+    def _refresh_download_path_label(self):
+        if hasattr(self, "download_path_label"):
+            suffix = "（默认）" if not self._download_path else ""
+            self.download_path_label.setText("下载保存路径：%s%s" % (self._download_dir_text(), suffix))
+
+    def _refresh_start_state(self):
+        if not hasattr(self, "start_title"):
+            return
+        self._refresh_download_path_label()
+        repo_target = backend.repo_download_target(self._download_dir_text())
+        repo_ok = repo_target.is_dir()
+        repo_version = backend.read_repo_version(repo_target) if repo_ok else ""
+        version_label = ("v%s" % repo_version) if repo_version and repo_version != "unknown" else ""
+        version_suffix = ("（%s）" % version_label) if version_label else ""
+        skill_ok = bool((self._settings_cache or {}).get("skillInstalled"))
+        bridge_ok = bool(getattr(self, "_bridge_online", False))
+
+        if hasattr(self, "side_version"):
+            if repo_ok:
+                shown_version = repo_version if repo_version and repo_version != "unknown" else backend.app_version()
+                self.side_version.setText(
+                    "ForgeDock %s\nSW Forge %s" % (backend.LAUNCHER_VERSION, shown_version))
+            else:
+                self.side_version.setText(
+                    "ForgeDock %s\nSW Forge 未下载" % backend.LAUNCHER_VERSION)
+
+        if hasattr(self, "card_repo"):
+            if repo_ok:
+                sub = ("%s · %s" % (version_label, repo_target)) if version_label else str(repo_target)
+                self.card_repo.set_state("已下载", sub, "ok")
+            else:
+                self.card_repo.set_state("未下载", "下载 main 分支源码到 " + self._download_dir_text(), "warn")
+        if not getattr(self, "_repo_downloading", False) and hasattr(self, "download_status_label"):
+            self.download_status_label.setText(
+                "已下载仓库内容%s" % version_suffix if repo_ok else "尚未下载仓库内容。")
+        if hasattr(self, "start_lower"):
+            self.start_lower.setVisible(bool(repo_ok))
+        if hasattr(self, "_start_layout"):
+            self._start_layout.setStretch(self._start_lower_index, 1 if repo_ok else 0)
+            self._start_layout.setStretch(self._start_bottom_stretch_index, 0 if repo_ok else 1)
+        if hasattr(self, "start_deploy_pill"):
+            self.start_deploy_pill.setText("已下载" if repo_ok else "待下载")
+            self.start_deploy_pill.setStyleSheet(
+                "background: %s; color: #0B1220;" % (theme.COLORS["ok"] if repo_ok else theme.COLORS["warn"]))
+
+        if not repo_ok:
+            self.start_pill.setText("待部署")
+            self.start_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["warn"])
+            self.start_title.setText("尚未部署：先下载仓库内容")
+            self.start_desc.setText(
+                "第一次使用只需要完成第一步：确认保存路径，然后下载 GitHub main 分支源码。"
+                "完成后这里会继续提示接入与运行状态。")
+        elif not skill_ok:
+            self.start_pill.setText("待接入")
+            self.start_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["warn"])
+            self.start_title.setText("仓库内容已就绪%s，下一步接入 Agent" % version_suffix)
+            self.start_desc.setText(
+                "仓库已保存到：%s\n前往「设置与关于 → Agent 接入」同步技能；也可以先看下方桥和 SolidWorks 状态。"
+                % repo_target)
+        elif bridge_ok:
+            self.start_pill.setText("已就绪")
+            self.start_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["ok"])
+            self.start_title.setText("SW Forge 环境已就绪")
+            self.start_desc.setText(
+                "仓库 %s、Agent、本地桥均已就绪；下方显示最近失败 op 与实时日志。"
+                % (version_label or "内容"))
+        else:
+            self.start_pill.setText("待连接")
+            self.start_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["warn"])
+            self.start_title.setText("仓库与 Agent 已就绪，本地桥未连接")
+            self.start_desc.setText(
+                "仓库已保存到：%s%s\n启动 SolidWorks 或本地桥后，这里会自动更新为就绪状态。"
+                % (repo_target, version_suffix))
+
+    def on_open_download_dir(self):
+        target = Path(self._download_dir_text()).expanduser()
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "打开下载目录", "无法创建或访问下载目录：%s" % exc)
+            return
+        self._open_path(str(target))
+
+    def _on_repo_download_progress(self, payload):
+        if not hasattr(self, "download_progress"):
+            return
+        data = payload or {}
+        pct = data.get("percent")
+        text = data.get("text") or ""
+        self.download_progress.setVisible(True)
+        if pct is None:
+            self.download_progress.setRange(0, 0)
+            self.download_progress.setFormat("处理中…")
+        else:
+            value = max(0, min(100, int(pct)))
+            self.download_progress.setRange(0, 100)
+            self.download_progress.setValue(value)
+            self.download_progress.setFormat("%d%%" % value)
+        if text:
+            self.download_status_label.setText(text)
+
+    def _nearest_existing_dir(self, raw_path: str) -> str:
+        p = Path(raw_path).expanduser()
+        while not p.exists() and p.parent != p:
+            p = p.parent
+        return str(p if p.exists() else Path.home())
+
+    def on_set_download_path(self):
+        current = self._download_dir_text()
+        chosen = QFileDialog.getExistingDirectory(
+            self, "设置下载路径", self._nearest_existing_dir(current))
+        if not chosen:
+            return
+        self._download_path = str(Path(chosen).expanduser().resolve())
+        self._save_ui_state()
+        self._refresh_start_state()
+        if hasattr(self, "download_progress"):
+            self.download_progress.setVisible(False)
+            self.download_progress.setRange(0, 100)
+            self.download_progress.setValue(0)
+        if hasattr(self, "download_status_label"):
+            self.download_status_label.setText("下载路径已更新。")
+        self.statusBar().showMessage("下载路径已设置为：%s" % self._download_path)
+
+    def on_download_repo(self):
+        default_dir = str(backend.default_download_dir())
+        dlg = RepoDownloadDialog(self, self._download_dir_text(), default_dir)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        raw = dlg.selected_path()
+        try:
+            dest = backend.normalize_download_dir(raw).expanduser().resolve()
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "下载仓库内容", "下载路径无效：%s" % exc)
+            return
+        if dest.exists() and not dest.is_dir():
+            QMessageBox.warning(self, "下载仓库内容", "下载路径不是文件夹：\n%s" % dest)
+            return
+        self._download_path = str(dest)
+        self._save_ui_state()
+        self._refresh_start_state()
+
+        target = dest / backend.DEFAULT_DOWNLOAD_REPO_NAME
+        overwrite = False
+        if target.exists():
+            ans = QMessageBox.question(
+                self, "覆盖已有仓库",
+                "目标目录已存在：\n%s\n\n是否删除旧目录并重新下载覆盖？" % target,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ans != QMessageBox.Yes:
+                self.statusBar().showMessage("已取消下载；下载路径已保存：%s" % dest)
+                return
+            overwrite = True
+
+        self._repo_downloading = True
+        self.download_repo_btn.setEnabled(False)
+        self.download_path_btn.setEnabled(False)
+        self.download_progress.setVisible(True)
+        self.download_progress.setRange(0, 0)
+        self.download_progress.setFormat("准备中…")
+        self.download_status_label.setText("正在准备下载仓库内容到：%s …" % dest)
+        self.statusBar().showMessage("正在下载仓库内容…")
+        self._repo_progress_bus = ProgressBus(self)
+        self._repo_progress_bus.progress.connect(self._on_repo_download_progress)
+        progress_bus = self._repo_progress_bus
+
+        def work():
+            return backend.download_repository(
+                dest, overwrite=overwrite, progress=progress_bus.progress.emit)
+
+        def done(res):
+            res = res or {}
+            out_path = res.get("path") or str(target)
+            version = res.get("version") or backend.read_repo_version(out_path)
+            version_text = ("版本：v%s\n" % version) if version and version != "unknown" else ""
+            size_mb = (float(res.get("bytes") or 0) / 1024.0 / 1024.0)
+            msg = "下载完成：%s\n%s文件数：%s\n压缩包：%.1f MB" % (
+                out_path, version_text, res.get("files", "—"), size_mb)
+            self.download_progress.setVisible(True)
+            self.download_progress.setRange(0, 100)
+            self.download_progress.setValue(100)
+            self.download_progress.setFormat("100%")
+            self.download_status_label.setText(msg.replace("\n", " · "))
+            self._refresh_start_state()
+            self._refresh_soon(300)
+            self.statusBar().showMessage("仓库内容已下载到：%s" % out_path)
+            QMessageBox.information(self, "下载仓库内容", msg)
+
+        def failed(msg):
+            text = "下载仓库内容失败：%s" % msg
+            self.download_progress.setVisible(True)
+            self.download_progress.setRange(0, 100)
+            self.download_progress.setValue(0)
+            self.download_progress.setFormat("下载失败")
+            self.download_status_label.setText(text)
+            self.statusBar().showMessage(text[:140])
+            QMessageBox.warning(self, "下载仓库内容", text)
+
+        def finished():
+            self._repo_downloading = False
+            self.download_repo_btn.setEnabled(True)
+            self.download_path_btn.setEnabled(True)
+
+        self.run_async(work, done, failed, finished)
+
     def on_check_update(self):
         self.update_check_btn.setEnabled(False)
         self.update_label.setText("正在查询 GitHub Releases…")
@@ -3317,9 +3921,11 @@ class ForgeDockWindow(QMainWindow):
         default_update = (
             "ForgeDock %s（MVP） · SW Forge %s\n"
             "更新源：GitHub Releases · %s\n"
-            "状态：点击“检查更新”读取最新 Release；“打开发布页 / 下载”打开仓库 Release 页面。"
+            "状态：点击“检查更新”读取最新 Release；“打开发布页”打开仓库 Release 页面。"
+            "仓库内容下载与保存路径请在「开始」页操作。"
             % (backend.LAUNCHER_VERSION, cfg.get("repoVersion") or backend.app_version(), backend.GITHUB_REPO))
         self.update_label.setText(self._update_status_override or default_update)
+        self._refresh_download_path_label()
         self._render_github_auth_card()
 
 
@@ -3391,6 +3997,10 @@ def run_selftest_cli() -> int:
             cfg.get("githubClientId") or "")
     except Exception as exc:  # noqa: BLE001
         gh_status = {"error": "%s: %s" % (type(exc).__name__, exc)}
+    try:
+        agent_info = backend.agent_snapshot()
+    except Exception as exc:  # noqa: BLE001
+        agent_info = {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
     out = {
         "launcherVersion": backend.LAUNCHER_VERSION,
         "repoRoot": str(backend.REPO_ROOT),
@@ -3404,10 +4014,16 @@ def run_selftest_cli() -> int:
         "contractOps": len(backend.contract_ops()),
         "recentFailures": len(backend.recent_failures(5)),
         "bugs": len(backend.list_bugs()),
+        "downloadPath": {
+            "default": str(backend.default_download_dir()),
+            "targetName": backend.DEFAULT_DOWNLOAD_REPO_NAME,
+            "url": backend.REPO_ARCHIVE_URL,
+        },
         "logMonitor": monitor_info,
         "skillTree": tree_info,
         "devLocalScan": dev_info,
         "githubAuth": gh_status,
+        "agentSnapshot": agent_info,
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
@@ -3419,8 +4035,9 @@ def main():
     page = 0
     for i, arg in enumerate(sys.argv):
         if arg == "--page" and i + 1 < len(sys.argv):
-            mapping = {"overview": 0, "bug": 1, "logs": 2, "tree": 3, "progress": 3,
-                       "skilltree": 3, "settings": 4, "dev": 5, "developer": 5}
+            mapping = {"start": 0, "overview": 0, "bug": 1, "logs": 2, "agents": 3, "agent": 3,
+                   "tree": 4, "progress": 4, "skilltree": 4, "settings": 5,
+                   "dev": 6, "developer": 6}
             page = mapping.get(sys.argv[i + 1].lower(), 0)
     _set_windows_app_id()
     app = QApplication(sys.argv)

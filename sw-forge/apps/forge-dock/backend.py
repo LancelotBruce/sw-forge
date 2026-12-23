@@ -5,24 +5,31 @@ No third-party dependencies here (only stdlib); the UI layer uses PySide6.
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
 REPO_ROOT = APP_DIR.parents[1]
+INSTALL_ROOT = APP_DIR.parents[2]
 LAUNCHER_VERSION = "0.1.0"
 GITHUB_REPO = "LancelotBruce/sw-forge"
 RELEASES_URL = "https://github.com/%s/releases" % GITHUB_REPO
 LATEST_RELEASE_URL = RELEASES_URL + "/latest"
+REPO_ARCHIVE_URL = "https://github.com/%s/archive/refs/heads/main.zip" % GITHUB_REPO
+DEFAULT_DOWNLOAD_DIRNAME = "downloads"
+DEFAULT_DOWNLOAD_REPO_NAME = "sw-forge"
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -562,6 +569,336 @@ def mcp_config_text() -> str:
     return json.dumps({"mcpServers": {"sw-forge": server}}, ensure_ascii=False, indent=2)
 
 
+# ---------------------------------------------------------------- Agent MCP presence / switching
+
+_AGENT_ORDER = ("codex", "doubao", "cursor", "claude", "dsh")
+_AGENT_LABELS = {
+    "codex": "Codex",
+    "doubao": "豆包",
+    "cursor": "Cursor",
+    "claude": "Claude",
+    "dsh": "DSH",
+    "unknown": "未知 Agent",
+}
+
+
+def _pid_alive(pid: int) -> bool:
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = ctypes.windll.kernel32.OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == STILL_ACTIVE
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def agent_presence_dir(cfg: dict | None = None) -> Path:
+    cfg = cfg or settings()
+    return Path(cfg.get("work") or tempfile.gettempdir()) / "agents"
+
+
+def mcp_lock_path() -> Path:
+    raw = os.environ.get("SW_FORGE_MCP_LOCK", "").strip()
+    return Path(raw) if raw else Path(tempfile.gettempdir()) / "sw_forge_mcp.lock"
+
+
+def read_lock_pid() -> int:
+    path = mcp_lock_path()
+    try:
+        if path.is_file():
+            raw = path.read_text(encoding="utf-8", errors="ignore").strip()
+            if raw:
+                pid = int(raw.split()[0])
+                return pid if _pid_alive(pid) else 0
+    except Exception:  # noqa: BLE001
+        pass
+    return 0
+
+
+def _read_switch_request(cfg: dict | None = None) -> dict:
+    path = agent_presence_dir(cfg) / "switch-request.json"
+    try:
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(data, dict) and data.get("desiredAgent"):
+                return data
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _write_switch_request(agent_id: str, cfg: dict | None = None) -> None:
+    path = agent_presence_dir(cfg) / "switch-request.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    payload = {
+        "version": 1,
+        "desiredAgent": str(agent_id),
+        "requestedAt": time.time(),
+        "requestedBy": "ForgeDock",
+    }
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _clear_switch_request(cfg: dict | None = None) -> None:
+    path = agent_presence_dir(cfg) / "switch-request.json"
+    try:
+        if path.is_file():
+            path.unlink()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _scan_processes() -> dict[int, dict]:
+    script = (
+        "$ErrorActionPreference='SilentlyContinue'; "
+        "$ProgressPreference='SilentlyContinue'; "
+        "Get-CimInstance Win32_Process | "
+        "Select-Object ProcessId,ParentProcessId,Name,CommandLine | "
+        "ConvertTo-Json -Compress"
+    )
+    try:
+        code, out = _run([_ps_exe(), "-NoProfile", "-NonInteractive", "-Command", script], timeout=10)
+    except Exception:  # noqa: BLE001
+        return {}
+    if code != 0 or not out.strip():
+        return {}
+    try:
+        data = json.loads(out.strip())
+    except Exception:  # noqa: BLE001
+        return {}
+    rows = data if isinstance(data, list) else [data]
+    procs: dict[int, dict] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            pid = int(row.get("ProcessId") or 0)
+        except (TypeError, ValueError):
+            continue
+        if pid > 0:
+            procs[pid] = row
+    return procs
+
+
+def _infer_agent_from_chain(pid: int, procs: dict[int, dict]) -> tuple[str, str]:
+    cur = int(pid)
+    seen = set()
+    for _ in range(8):
+        if cur in seen:
+            break
+        seen.add(cur)
+        row = procs.get(cur) or {}
+        name = str(row.get("Name") or "").lower()
+        if "codex" in name:
+            return "codex", _AGENT_LABELS["codex"]
+        if "doubao" in name:
+            return "doubao", _AGENT_LABELS["doubao"]
+        if "cursor" in name:
+            return "cursor", _AGENT_LABELS["cursor"]
+        if "claude" in name:
+            return "claude", _AGENT_LABELS["claude"]
+        if "dsh" in name or "tailcat" in name:
+            return "dsh", _AGENT_LABELS["dsh"]
+        try:
+            parent = int(row.get("ParentProcessId") or 0)
+        except (TypeError, ValueError):
+            parent = 0
+        if parent <= 0 or parent == cur:
+            break
+        cur = parent
+    return "unknown", _AGENT_LABELS["unknown"]
+
+
+def _read_presence_files(cfg: dict) -> dict[int, dict]:
+    root = agent_presence_dir(cfg)
+    out: dict[int, dict] = {}
+    if not root.is_dir():
+        return out
+    for path in root.glob("pid-*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(data, dict):
+            continue
+        try:
+            pid = int(data.get("pid") or 0)
+        except (TypeError, ValueError):
+            continue
+        if pid > 0 and _pid_alive(pid):
+            out[pid] = data
+    return out
+
+
+def agent_snapshot() -> dict:
+    """扫描当前接上 SW Forge MCP 的 Agent：进程扫描 + 连接器注册心跳探针。"""
+    cfg = settings()
+    procs = _scan_processes()
+    lock_pid = read_lock_pid()
+    presence = _read_presence_files(cfg)
+
+    mcp_pids: set[int] = set()
+    for pid, row in procs.items():
+        cmd = str(row.get("CommandLine") or "")
+        if "forge_mcp.py" in cmd and "--list-tools" not in cmd:
+            mcp_pids.add(pid)
+    for pid in presence:
+        if _pid_alive(pid):
+            mcp_pids.add(pid)
+    if lock_pid and _pid_alive(lock_pid):
+        mcp_pids.add(lock_pid)
+
+    processes = []
+    groups: dict[str, dict] = {}
+    for pid in sorted(mcp_pids):
+        row = procs.get(pid) or {}
+        pres = presence.get(pid) or {}
+        if pres.get("agent"):
+            aid = str(pres.get("agent") or "").strip().lower() or "unknown"
+            label = str(pres.get("agentLabel") or "").strip() or _AGENT_LABELS.get(aid, aid)
+        else:
+            aid, label = _infer_agent_from_chain(pid, procs)
+        role = "primary" if pid == lock_pid else "secondary"
+        probe = "注册心跳 + 进程扫描" if pres else "进程扫描"
+        rec = {
+            "pid": pid,
+            "parentPid": row.get("ParentProcessId"),
+            "name": row.get("Name") or "",
+            "agent": aid,
+            "agentLabel": label,
+            "role": role,
+            "probe": probe,
+            "updatedAt": pres.get("updatedAt"),
+            "startedAt": pres.get("startedAt"),
+        }
+        processes.append(rec)
+        group = groups.setdefault(aid, {
+            "id": aid, "label": label, "connected": True, "primary": False,
+            "pids": [], "processes": [], "probe": probe,
+        })
+        group["pids"].append(pid)
+        group["processes"].append(rec)
+        if role == "primary":
+            group["primary"] = True
+            group["probe"] = probe
+
+    agents = sorted(
+        groups.values(),
+        key=lambda g: (_AGENT_ORDER.index(g["id"]) if g["id"] in _AGENT_ORDER else 99, g["label"].lower()),
+    )
+    primary_group = next((a for a in agents if a["primary"]), None)
+    return {
+        "ok": True,
+        "generatedAt": time.strftime("%H:%M:%S"),
+        "lockPid": lock_pid,
+        "primaryAgent": (primary_group or {}).get("id") or "",
+        "primaryLabel": (primary_group or {}).get("label") or "",
+        "agents": agents,
+        "processes": processes,
+        "switchRequest": _read_switch_request(cfg),
+    }
+
+
+def _terminate_pid(pid: int) -> bool:
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            code, _ = _run(["taskkill", "/PID", str(int(pid)), "/F"], timeout=8)
+            return code == 0
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        os.kill(int(pid), 15)
+        return True
+    except OSError:
+        return False
+
+
+def _wait_for_promotion(target_pids: set[int], timeout: float = 6.0) -> int:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        pid = read_lock_pid()
+        if pid and pid in target_pids:
+            return pid
+        time.sleep(0.25)
+    return 0
+
+
+def switch_to_agent(agent_id: str) -> dict:
+    """把 SW Forge 单实例占用切给指定 Agent：先写切换请求，再终止当前 primary。"""
+    aid = str(agent_id or "").strip().lower()
+    snap = agent_snapshot()
+    target = next((a for a in snap.get("agents") or [] if a.get("id") == aid), None)
+    if not target:
+        return {"ok": False, "error": "目标 Agent 当前未连接：请先在目标 Agent 中启用 SW Forge 连接器。", "snapshot": snap}
+    label = target.get("label") or aid
+    if target.get("primary"):
+        return {"ok": True, "message": "当前已由 %s 占用。" % label, "snapshot": snap}
+    current_pid = int(snap.get("lockPid") or 0)
+    _write_switch_request(aid)
+    if current_pid:
+        if not _terminate_pid(current_pid):
+            _clear_switch_request()
+            return {"ok": False, "error": "无法关闭当前占用进程 PID %d。" % current_pid, "snapshot": snap}
+    target_pids = {int(p) for p in (target.get("pids") or [])}
+    promoted_pid = _wait_for_promotion(target_pids, timeout=6.0)
+    _clear_switch_request()
+    time.sleep(0.35)
+    after = agent_snapshot()
+    if promoted_pid:
+        return {
+            "ok": True,
+            "message": "已切换到 %s（PID %d）。" % (label, promoted_pid),
+            "snapshot": after,
+        }
+    return {
+        "ok": False,
+        "error": "已释放当前占用，但 %s 未在超时内接管；请确认该连接器仍在运行。" % label,
+        "snapshot": after,
+    }
+
+
+def stop_agent(agent_id: str) -> dict:
+    """关闭某个 Agent 的所有 SW Forge MCP 连接进程。"""
+    aid = str(agent_id or "").strip().lower()
+    snap = agent_snapshot()
+    target = next((a for a in snap.get("agents") or [] if a.get("id") == aid), None)
+    if not target:
+        return {"ok": False, "error": "该 Agent 当前没有已连接的 SW Forge MCP 进程。", "snapshot": snap}
+    label = target.get("label") or aid
+    pids = [int(p) for p in (target.get("pids") or []) if int(p) > 0]
+    killed = [pid for pid in pids if _terminate_pid(pid)]
+    if _read_switch_request().get("desiredAgent") == aid:
+        _clear_switch_request()
+    time.sleep(0.35)
+    after = agent_snapshot()
+    if len(killed) == len(pids):
+        return {"ok": True, "message": "已关闭 %s 的 %d 个 MCP 进程。" % (label, len(killed)), "snapshot": after}
+    return {
+        "ok": bool(killed),
+        "message": "已关闭 %s 的 %d/%d 个 MCP 进程。" % (label, len(killed), len(pids)),
+        "error": "" if killed else "未能关闭 %s 的 MCP 进程。" % label,
+        "snapshot": after,
+    }
+
+
 def _version_tuple(version: str) -> tuple:
     nums = [int(x) for x in re.findall(r"\d+", str(version or ""))]
     return tuple(nums) if nums else (0,)
@@ -618,3 +955,141 @@ def pretty_json(obj) -> str:
         return json.dumps(obj, ensure_ascii=False, indent=2)
     except Exception:  # noqa: BLE001
         return str(obj)
+
+
+def default_download_dir() -> Path:
+    """默认下载目录：Dock 安装目录下的「downloads」文件夹。"""
+    return INSTALL_ROOT / DEFAULT_DOWNLOAD_DIRNAME
+
+
+def normalize_download_dir(raw: str | Path | None = None) -> Path:
+    text = str(raw or "").strip()
+    if not text:
+        return default_download_dir()
+    path = Path(os.path.expandvars(os.path.expanduser(text)))
+    return path
+
+
+def repo_download_target(download_dir: str | Path | None = None) -> Path:
+    """仓库内容解压后的目标目录（<下载路径>/sw-forge）。"""
+    return normalize_download_dir(download_dir) / DEFAULT_DOWNLOAD_REPO_NAME
+
+
+def read_repo_version(repo_dir: str | Path) -> str:
+    """读取指定仓库目录 package.json 里的版本号（兼容仓库根与内部 sw-forge 包根）。"""
+    root = Path(repo_dir)
+    candidates = [root / "package.json", root / DEFAULT_DOWNLOAD_REPO_NAME / "package.json"]
+    for p in candidates:
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                version = str(json.load(fh).get("version") or "")
+                if version:
+                    return version
+        except Exception:  # noqa: BLE001
+            continue
+    return "unknown"
+
+
+def download_repository(download_dir: str | Path | None = None,
+                        overwrite: bool = False,
+                        timeout: float = 120.0,
+                        progress=None) -> dict:
+    """从 GitHub 下载 main 分支源码 ZIP，自动解压到下载路径下的 sw-forge 文件夹。
+
+    progress 可选回调：接收 dict(stage, percent, text)，percent 为 0-100 或 None。
+    """
+    def emit(stage: str, percent, text: str):
+        if progress is None:
+            return
+        try:
+            progress({"stage": stage, "percent": percent, "text": text})
+        except Exception:  # noqa: BLE001
+            pass
+
+    dest = normalize_download_dir(download_dir).expanduser().resolve()
+    if dest.exists() and not dest.is_dir():
+        raise RuntimeError("下载路径不是文件夹：%s" % dest)
+    dest.mkdir(parents=True, exist_ok=True)
+
+    target = dest / DEFAULT_DOWNLOAD_REPO_NAME
+    if target.exists() and not overwrite:
+        raise FileExistsError("目标目录已存在：%s" % target)
+
+    staging_root = Path(tempfile.mkdtemp(prefix=".forge-dock-download-", dir=str(dest)))
+    zip_path = staging_root / "repository.zip"
+    try:
+        emit("download", 0, "正在连接 GitHub…")
+        req = urllib.request.Request(
+            REPO_ARCHIVE_URL,
+            headers={"User-Agent": "ForgeDock/%s" % LAUNCHER_VERSION, "Accept": "application/zip"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp, open(zip_path, "wb") as out:
+            try:
+                total = int(resp.headers.get("Content-Length") or 0)
+            except Exception:  # noqa: BLE001
+                total = 0
+            downloaded = 0
+            last_emit = 0.0
+            while True:
+                chunk = resp.read(1024 * 256)
+                if not chunk:
+                    break
+                out.write(chunk)
+                downloaded += len(chunk)
+                now = time.monotonic()
+                if now - last_emit >= 0.12:
+                    if total > 0:
+                        pct = int(downloaded * 80 / total)
+                        pct = max(0, min(80, pct))
+                        text = "正在下载仓库内容：%.1f / %.1f MB（%d%%）" % (
+                            downloaded / 1048576.0, total / 1048576.0, int(downloaded * 100 / total))
+                    else:
+                        pct = None
+                        text = "正在下载仓库内容：%.1f MB" % (downloaded / 1048576.0)
+                    emit("download", pct, text)
+                    last_emit = now
+        size = zip_path.stat().st_size
+        if size <= 0:
+            raise RuntimeError("下载到的仓库压缩包为空")
+        emit("download", 80, "下载完成，准备自动解压…")
+
+        extract_dir = staging_root / "extract"
+        extract_dir.mkdir()
+        root = extract_dir.resolve()
+        with zipfile.ZipFile(zip_path) as zf:
+            infos = zf.infolist()
+            for info in infos:
+                candidate = (extract_dir / info.filename).resolve()
+                if candidate != root and root not in candidate.parents:
+                    raise RuntimeError("压缩包包含非法路径：%s" % info.filename)
+            total_entries = len(infos) or 1
+            step = max(1, total_entries // 100)
+            for idx, info in enumerate(infos, 1):
+                zf.extract(info, extract_dir)
+                if idx == total_entries or idx % step == 0:
+                    pct = 80 + int(idx * 18 / total_entries)
+                    emit("extract", min(98, pct), "正在自动解压：%d / %d 个文件" % (idx, total_entries))
+
+        emit("extract", 99, "正在整理仓库目录…")
+        entries = [p for p in extract_dir.iterdir() if p.is_dir()]
+        src = entries[0] if len(entries) == 1 else extract_dir
+        if target.exists():
+            if target.is_dir():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+        shutil.move(str(src), str(target))
+        file_count = sum(1 for p in target.rglob("*") if p.is_file())
+        version = read_repo_version(target)
+        emit("done", 100, "下载并解压完成%s" % ((" · v%s" % version) if version != "unknown" else ""))
+        return {
+            "ok": True,
+            "path": str(target),
+            "downloadDir": str(dest),
+            "version": version,
+            "files": file_count,
+            "bytes": size,
+            "url": REPO_ARCHIVE_URL,
+        }
+    finally:
+        shutil.rmtree(staging_root, ignore_errors=True)

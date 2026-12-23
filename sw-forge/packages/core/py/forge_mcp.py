@@ -94,7 +94,8 @@ LOG_PATH = Path(paths.mcp_log())
 
 def log(text):
     line = "%s %s" % (time.strftime("%m-%d %H:%M:%S"), text)
-    print(line, file=sys.stderr, flush=True)
+    if not os.environ.get("SW_FORGE_LOG_QUIET"):
+        print(line, file=sys.stderr, flush=True)
     try:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         if LOG_PATH.exists() and LOG_PATH.stat().st_size > 8 * 1024 * 1024:
@@ -105,11 +106,31 @@ def log(text):
         pass
 
 
-# ------------------------------------------------------------ 单实例护栏
+# ------------------------------------------------------------ 单实例护栏 + Agent 探针
 
 LOCK_PATH = Path(os.environ.get("SW_FORGE_MCP_LOCK")
                  or os.path.join(os.environ.get("TEMP") or "/tmp", "sw_forge_mcp.lock"))
 SECONDARY = {"on": False, "pid": None}
+_AGENT = {"id": "unknown", "label": "Unknown Agent"}
+_STARTED_AT = time.time()
+_PRESENCE_LOCK = threading.Lock()
+_WATCH_STARTED = False
+_PRESENCE_WARNED = False
+
+if os.name == "nt":
+    class _PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", ctypes.c_ulong),
+            ("cntUsage", ctypes.c_ulong),
+            ("th32ProcessID", ctypes.c_ulong),
+            ("th32DefaultHeapID", ctypes.c_void_p),
+            ("th32ModuleID", ctypes.c_ulong),
+            ("cntThreads", ctypes.c_ulong),
+            ("th32ParentProcessID", ctypes.c_ulong),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", ctypes.c_ulong),
+            ("szExeFile", ctypes.c_wchar * 260),
+        ]
 
 
 def _pid_alive(pid):
@@ -136,18 +157,229 @@ def _pid_alive(pid):
         return False
 
 
-def take_lock():
-    """已有活实例就把自己标成 SECONDARY（照常应答，不碰 SW）。"""
+def _normalize_agent(raw):
+    text = str(raw or "").strip().lower()
+    if not text:
+        return None
+    if "codex" in text:
+        return "codex", "Codex"
+    if "doubao" in text or "豆包" in text:
+        return "doubao", "豆包"
+    if "cursor" in text:
+        return "cursor", "Cursor"
+    if "claude" in text:
+        return "claude", "Claude"
+    if "dsh" in text or "tailcat" in text:
+        return "dsh", "DSH"
+    if text not in ("python", "pythonw", "python.exe", "pythonw.exe", "powershell.exe", "pwsh.exe"):
+        return text, text
+    return None
+
+
+def _proc_image_name(pid):
+    if os.name != "nt" or pid <= 0:
+        return ""
     try:
-        if LOCK_PATH.exists():
-            raw = LOCK_PATH.read_text(encoding="utf-8", errors="ignore").strip()
-            pid = int(raw.split()[0]) if raw else 0
+        k32 = ctypes.windll.kernel32
+        handle = k32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = ctypes.c_ulong(1024)
+            if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return os.path.basename(buf.value)
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _parent_pid(pid):
+    if os.name != "nt" or pid <= 0:
+        return 0
+    try:
+        snap = ctypes.windll.kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+        if not snap or snap == ctypes.c_void_p(-1).value:
+            return 0
+        try:
+            entry = _PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(entry)
+            ok = ctypes.windll.kernel32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                if int(entry.th32ProcessID) == int(pid):
+                    return int(entry.th32ParentProcessID)
+                ok = ctypes.windll.kernel32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            ctypes.windll.kernel32.CloseHandle(snap)
+    except Exception:  # noqa: BLE001
+        pass
+    return 0
+
+
+def _detect_agent():
+    raw = os.environ.get("SW_FORGE_AGENT", "").strip()
+    if raw:
+        found = _normalize_agent(raw)
+        if found:
+            return found
+    if os.name == "nt":
+        pid = os.getpid()
+        seen = set()
+        for _ in range(6):
+            if pid in seen:
+                break
+            seen.add(pid)
+            found = _normalize_agent(_proc_image_name(pid))
+            if found:
+                return found
+            parent = _parent_pid(pid)
+            if parent <= 0 or parent == pid:
+                break
+            pid = parent
+    return "unknown", "Unknown Agent"
+
+
+def _agent_dir():
+    raw = os.environ.get("SW_FORGE_AGENT_DIR", "").strip()
+    if raw:
+        return Path(raw)
+    try:
+        return Path(paths.work_dir()) / "agents"
+    except Exception:  # noqa: BLE001
+        return Path(os.environ.get("TEMP") or ".") / "sw-forge-agents"
+
+
+def _presence_path():
+    return _agent_dir() / ("pid-%d.json" % os.getpid())
+
+
+def _switch_request_path():
+    return _agent_dir() / "switch-request.json"
+
+
+def _read_lock_pid():
+    try:
+        if not LOCK_PATH.exists():
+            return 0
+        raw = LOCK_PATH.read_text(encoding="utf-8", errors="ignore").strip()
+        return int(raw.split()[0]) if raw else 0
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _write_presence():
+    global _PRESENCE_WARNED
+    with _PRESENCE_LOCK:
+        try:
+            folder = _agent_dir()
+            folder.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "version": 1,
+                "pid": os.getpid(),
+                "parentPid": os.getppid(),
+                "agent": _AGENT["id"],
+                "agentLabel": _AGENT["label"],
+                "role": "secondary" if SECONDARY["on"] else "primary",
+                "primaryPid": SECONDARY["pid"] if SECONDARY["on"] else os.getpid(),
+                "startedAt": _STARTED_AT,
+                "updatedAt": time.time(),
+            }
+            path = _presence_path()
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception as exc:  # noqa: BLE001
+            if not _PRESENCE_WARNED:
+                _PRESENCE_WARNED = True
+                log("写 Agent 探针文件失败：%s" % exc)
+
+
+def _drop_presence():
+    try:
+        path = _presence_path()
+        if path.exists():
+            path.unlink()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _read_switch_request():
+    try:
+        path = _switch_request_path()
+        if not path.is_file():
+            return ""
+        data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+        if not isinstance(data, dict):
+            return ""
+        desired = str(data.get("desiredAgent") or "").strip().lower()
+        requested_at = float(data.get("requestedAt") or 0)
+        if desired and (not requested_at or time.time() - requested_at < 180):
+            return desired
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _clear_switch_request_if_self():
+    try:
+        if _read_switch_request() == _AGENT["id"]:
+            path = _switch_request_path()
+            if path.exists():
+                path.unlink()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _claim_lock_atomic():
+    try:
+        LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(LOCK_PATH), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        try:
+            os.write(fd, str(os.getpid()).encode("utf-8"))
+        finally:
+            os.close(fd)
+        return True
+    except FileExistsError:
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def take_lock():
+    """已有活实例就把自己标成 SECONDARY（照常应答，等待 Dock 切换或主实例退出）。"""
+    global _AGENT
+    detected = _detect_agent()
+    _AGENT = {"id": detected[0], "label": detected[1]}
+    try:
+        for _ in range(3):
+            if _claim_lock_atomic():
+                SECONDARY["on"] = False
+                SECONDARY["pid"] = None
+                log("取得 primary 锁：agent=%s pid=%d" % (_AGENT["id"], os.getpid()))
+                _write_presence()
+                return
+            pid = _read_lock_pid()
+            if not pid:
+                time.sleep(0.05)
+                pid = _read_lock_pid()
             if pid and pid != os.getpid() and _pid_alive(pid):
                 SECONDARY["on"] = True
                 SECONDARY["pid"] = pid
-                log("另一个实例正在用：pid=%d（本进程只应答 tools/list，不碰 SolidWorks）" % pid)
+                log("另一个实例正在用：pid=%d（本进程只应答 tools/list，不碰 SolidWorks；agent=%s）"
+                    % (pid, _AGENT["id"]))
+                _write_presence()
                 return
-        LOCK_PATH.write_text(str(os.getpid()), encoding="utf-8")
+            try:
+                if LOCK_PATH.exists():
+                    LOCK_PATH.unlink()
+            except Exception:  # noqa: BLE001
+                time.sleep(0.08)
+        SECONDARY["on"] = True
+        SECONDARY["pid"] = 0
+        log("取锁失败，按 secondary 待命（agent=%s）" % _AGENT["id"])
+        _write_presence()
     except Exception as exc:  # noqa: BLE001
         log("取锁失败（%s），按单实例继续" % exc)
 
@@ -162,6 +394,53 @@ def drop_lock():
                 LOCK_PATH.unlink()
     except Exception:  # noqa: BLE001
         pass
+
+
+def _watch_primary():
+    """secondary 定时探针：primary 退出且轮到本 Agent 时自动接管 primary 锁。"""
+    last_hb = 0.0
+    while True:
+        time.sleep(0.5)
+        try:
+            if SECONDARY["on"]:
+                pid = _read_lock_pid()
+                if not pid or not _pid_alive(pid):
+                    desired = _read_switch_request()
+                    if desired and desired != _AGENT["id"]:
+                        pass
+                    else:
+                        if LOCK_PATH.exists():
+                            stale = _read_lock_pid()
+                            if not stale or not _pid_alive(stale):
+                                try:
+                                    LOCK_PATH.unlink()
+                                except Exception:  # noqa: BLE001
+                                    pass
+                        if _claim_lock_atomic():
+                            SECONDARY["on"] = False
+                            SECONDARY["pid"] = None
+                            log("原 primary 已释放，本进程接管为 primary：pid=%d agent=%s"
+                                % (os.getpid(), _AGENT["id"]))
+                            _clear_switch_request_if_self()
+                            _write_presence()
+                elif pid != SECONDARY["pid"]:
+                    SECONDARY["pid"] = pid
+                    _write_presence()
+            now = time.monotonic()
+            if now - last_hb >= 2.0:
+                last_hb = now
+                _write_presence()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def start_primary_watch():
+    global _WATCH_STARTED
+    if _WATCH_STARTED:
+        return
+    _WATCH_STARTED = True
+    thread = threading.Thread(target=_watch_primary, name="sw-forge-primary-watch", daemon=True)
+    thread.start()
 
 
 # ------------------------------------------------------------ 工具表
@@ -868,7 +1147,7 @@ def call_tool(name, args):
         return {"content": [{"type": "text", "text": json.dumps({
             "ok": False, "code": "INSTANCE_BUSY",
             "message": "已有另一个连接器实例（pid=%s）在占用 SolidWorks。"
-                       "在豆包连接器页把这一个「重启」即可，别同时开两个。"
+                       "可在 Forge Dock → Agent 切换 中切换占用者，或重启当前连接器。"
                        % SECONDARY["pid"]}, ensure_ascii=False)}],
             "isError": True}
     if name == "sw_search_tools":
@@ -1032,6 +1311,7 @@ def main(argv=None):
         return 0
 
     take_lock()
+    start_primary_watch()
     try:
         # 录制：MCP 进程也走同一套流水账，启动即开 run + session 头行
         # （此前只靠 record_op 懒开文件，MCP 侧的 run 缺 session 第一行）。
@@ -1049,6 +1329,7 @@ def main(argv=None):
             serve_stdio()
     finally:
         drop_lock()
+        _drop_presence()
     return 0
 
 
