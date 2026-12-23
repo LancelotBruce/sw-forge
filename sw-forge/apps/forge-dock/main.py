@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -608,7 +609,7 @@ class ForgeDockWindow(QMainWindow):
         self.bug_actual = QLineEdit()
         form.addRow("实际结果", self.bug_actual)
         self.bug_email = QLineEdit()
-        self.bug_email.setPlaceholderText("可选；填了会作为回复地址")
+        self.bug_email.setPlaceholderText("必填；收件人可回复你")
         form.addRow("反馈人邮箱", self.bug_email)
         fv.addLayout(form)
         opts = QHBoxLayout()
@@ -1379,7 +1380,7 @@ class ForgeDockWindow(QMainWindow):
         self.bug_op.setText(op)
         self.bug_code.setText(code)
         self.bug_msg.setText(str(ev.get("text") or "")[:300])
-        self.bug_steps.setPlainText("1. 复现对应操作\n2. 在 ForgeDock「日志监控」页观察到该条日志")
+        self.bug_steps.setPlainText("复现对应操作\n在 ForgeDock「日志监控」页观察到该条日志")
         self.bug_actual.setText(str(ev.get("text") or "")[:300])
         if hasattr(self, "bug_privacy_ack"):
             self.bug_privacy_ack.setChecked(False)
@@ -1759,6 +1760,11 @@ class ForgeDockWindow(QMainWindow):
         if not self.bug_privacy_ack.isChecked():
             QMessageBox.information(self, "需要确认隐私提示", "请先勾选“我已阅读隐私提示，并同意生成和发送该报告”。")
             return
+        reporter = self.bug_email.text().strip()
+        if not reporter or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", reporter):
+            QMessageBox.information(self, "需要填写反馈人邮箱", "发送前请填写有效的反馈人邮箱，方便收件人回复你。")
+            self.bug_email.setFocus()
+            return
         self._start_bug_report(send=True)
 
     def _start_bug_report(self, send: bool = False):
@@ -1793,8 +1799,7 @@ class ForgeDockWindow(QMainWindow):
                 "目录：%s" % data.get("dir", "?"),
                 "收件人（固定）：%s" % mail.get("to", "?"),
                 "主题：%s" % mail.get("subject", "?"),
-                "附件：%s" % ("bundle.zip 已内嵌（%s B）" % mail.get("attachmentBytes")
-                             if mail.get("attachmentIncluded") else "未内嵌，请手动附上 bundle.zip"),
+                "附件：bundle.zip 保留在本机报告目录（FlowForm 仅发送报告正文）",
                 "反馈人邮箱：%s" % (mail.get("reporterEmail") or "未填"),
                 "EML：%s" % (data.get("emlPath") or files.get("eml") or "?"),
                 "",

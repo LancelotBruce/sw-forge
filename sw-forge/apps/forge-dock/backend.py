@@ -382,6 +382,8 @@ def send_bug_via_relay(bug_dir: str, reporter_email: str = "") -> dict:
             mail = {}
     subject = str(mail.get("subject") or "SW Forge Bug Report")
     body = report_md.read_text(encoding="utf-8", errors="replace")
+    body = ("【发送通道说明】本邮件经 FlowForm 表单中转发送，仅包含报告正文，不随邮件发送附件；"
+            "bundle.zip（含脱敏日志）保留在反馈人本机的 Bug 报告目录中。\n\n" + body)
     if len(body) > 100000:
         body = body[:99000] + "\n\n...（正文过长已截断，完整报告保存在本机 Bug 报告目录）"
     fields = {
