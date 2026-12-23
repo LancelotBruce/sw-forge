@@ -2,14 +2,14 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 99,
-    "ops": 116,
+    "tools": 100,
+    "ops": 117,
     "mcpTools": 3,
     "opOnly": 17,
     "byPackage": {
       "core": {
-        "tools": 44,
-        "ops": 55
+        "tools": 45,
+        "ops": 56
       },
       "feature": {
         "tools": 23,
@@ -551,6 +551,17 @@
       "file": "packages/core/lib/tools/assembly.js",
       "ops": [
         "bom"
+      ],
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "sw_forge_bug_report",
+      "package": "core",
+      "file": "packages/core/lib/tools/bug.js",
+      "ops": [
+        "bug_report"
       ],
       "support": {
         "level": "stable"
@@ -1186,6 +1197,15 @@
       "package": "core",
       "file": "packages/core/py/ops_assembly.py",
       "doc": "物料明细：按\"文件+配置\"聚合数量，附带固定/压缩状态。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "bug_report",
+      "package": "core",
+      "file": "packages/core/py/ops_bug.py",
+      "doc": "生成可邮件发送的本地 Bug 报告包（离线，不连 SolidWorks）。action=create/list/show/email；收件人固定、不自动发信。",
       "support": {
         "level": "stable"
       }
@@ -2235,21 +2255,21 @@
     ],
     "counts": {
       "tools": {
-        "stable": 96,
+        "stable": 97,
         "beta": 3,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
-        "stable": 108,
+        "stable": 109,
         "beta": 7,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
-        "stable": 204,
+        "stable": 206,
         "beta": 10,
         "experimental": 1,
         "planned": 0,

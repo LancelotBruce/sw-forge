@@ -3,6 +3,14 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-23（Bug 上报包：离线 `bug_report` / `sw_forge_bug_report`，`.eml` 草稿 + 脱敏 zip）
+
+- 新增 `packages/core/py/ops_bug.py`（op `bug_report`，core 包，offline，stable）与 `packages/core/lib/tools/bug.js`（工具 `sw_forge_bug_report`，stable，已注册进 core `index.js` 与 guide）；`forge_mcp._OFFLINE_OPS` 加入 `bug_report`，`support_levels.py` 登记两条 stable，契约同步为 **100 工具 / 117 op / 3 MCP / 17 只有 op**（core 45 工具 / 56 op）。
+- `action=create` 收集标题/描述/复现步骤/预期/实际/严重级别/组件/op/错误码/错误信息/`reporterEmail`，附环境（版本/Python/OS）、桥 `/health`（1 s 超时，失败不挡报告）、最近 5 个 run 的失败 op 摘要、最近日志脱敏尾部；落 `$SW_FORGE_WORK\bugs\<bugId>\`：`report.md`、`report.json`、`bundle.zip`（`logs/` 放脱敏日志）、`bug_report.eml`、`mail.json`。`list`/`show` 查历史，`email` 可重出 `.eml` 或补填反馈人邮箱。
+- 邮件是草稿不是自动发信：`.eml` 带 `X-Unsent:1`，由使用者本机邮件客户端打开确认后发出；收件人写死常量 `BUG_MAIL_TO_DEFAULT`（当前 `lancelotbruce@users.noreply.github.com`，本机可配置 `bug_mail_to` 或测试环境变量 `SW_FORGE_BUG_MAIL_TO` 覆盖，**入参不接受 `to`/`recipient`**）；`reporterEmail` 可选，填了写入正文与 `Reply-To`，不填正文留填写位；客户端不保存 SMTP 凭据。`open_mail` 仅调系统默认程序打开，失败只回提示。
+- 脱敏覆盖 JSON 转义路径、盘符/UNC 路径、用户目录与用户名、邮箱、`token`/`password`/`secret`/`api_key`/`authorization` 与 `Bearer`；日志默认每文件尾部 80 行（`log_lines` 0–500），附件超过 15 MB 不内嵌并提示手动附。
+- 验收：`scripts/regression_bug_report.py` 离线 9 组断言 PASS（create/固定收件人/脱敏/.eml 结构/list/show/email/无邮箱/非法邮箱/入参改收件人被拒）；`check-syntax.mjs` 122/122；`contract.py --check` OK；桥 `/reload` 后 `opCount=117`，HTTP 实测 `create`/`list`/`show`/`email` 通过，联调测试目录已清理；`golden-regression.ps1` 六链 PASS。未做真实外部电脑与真实邮件收发验证；版本仍 0.2.3，不抬版本号。
+
 ## [未发布] 2026-12-22（保存前强制重建，避免关闭/保存弹「重建并保存」模态框卡死）
 
 - `sw_com.save_in_place` / `save_as` 保存前统一走 `_ensure_rebuilt_before_save(doc)`：**无条件先 `EditRebuild3`**（不依赖 `NeedsRebuild2`，实机失败薄壁切除后 `NeedsRebuild2=False` 但直接 `Save2` 仍弹模态框挂住），若重建失败或重建后仍待重建则返回 `REBUILD_FAILED` / `NEEDS_REBUILD` 并中止保存。另 `close_document(discard=False)` 遇到脏文档直接返回 `SAVE_BEFORE_CLOSE_REQUIRED`，不触发 CloseDoc 自动保存。**SW2024 实机**：失败薄壁切除后 `dirty=True / NeedsRebuild2=False`，`save_in_place` 379ms 成功落盘（旧行为挂死 >300s），随后关闭成功、无残留文档。

@@ -58,3 +58,9 @@
 - 另存到「被 SW 占用过」的文件名会静默 `SAVE_FAILED`（先 `close doc=副本 save:false force:true` 再存；仍不行才关件杀 SW 重开）。
 - `inspect`：`diag:auto`（默认，面数 >150 跳过并标 `skipped:true`，不是失败）；`diag:on` 强制跑（千面件极慢）；带缓存（同件二调 `cached:true`）；`features:false` 省 2.2 s；`timing` 三段定位慢在哪。千面件别逐步 `inspect`，用每刀 `removed_mm3` 求和验账。
 - stdout 只许 JSON（调试打 `file=sys.stderr`）。
+
+### Bug 上报包 `bug_report` / `sw_forge_bug_report`
+- 纯离线，不连 SolidWorks、不自动发信、不保存 SMTP 密码。`action=create` 收集 `title`/`description`/`steps`/`expected`/`actual`/`severity`/`component`/`op`/`errorCode`/`errorMessage`/`reporterEmail`，附环境、桥 `/health`（1 s 超时，不挡报告）、最近失败 op 与脱敏日志尾部。
+- 产物落在 `$SW_FORGE_WORK\bugs\<bugId>\`：`report.md`、`report.json`、`bundle.zip`（脱敏日志在 `logs/`）、`bug_report.eml`、`mail.json`。日志里的盘符/UNC 路径、用户名、邮箱、`token`/`password`/`secret`/`api_key`/`Authorization`/`Bearer` 都会替换为 `<PATH>`/`<USER>`/`<EMAIL>`/`<REDACTED>`。
+- `.eml` 带 `X-Unsent:1`，Outlook 等邮件客户端会当未发送草稿打开；收件人硬编码为 `BUG_MAIL_TO_DEFAULT`（当前 `lancelotbruce@users.noreply.github.com`，本机可用配置 `bug_mail_to` 或测试环境变量 `SW_FORGE_BUG_MAIL_TO` 覆盖，**工具入参不接受收件人**）。使用者自己的发件地址由邮箱客户端带出；`reporterEmail` 可选，填了会写进正文与 `Reply-To`，不填则正文留一行让使用者补填。
+- 外部电脑没有配置 SMTP 也能用：先 `create` 生成 `.eml` 和 `bundle.zip`，再在邮件客户端打开 `.eml` 确认后发送；`openMail:true` 可尝试调系统默认邮件客户端打开（失败只回 `opened:false` 与提示，不影响报告生成）。`list` / `show` 查历史，`email` 可按已有报告重出 `.eml`（可补填 `reporter_email`）。
