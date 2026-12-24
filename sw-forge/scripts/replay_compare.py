@@ -330,6 +330,70 @@ def compare_facts(template, replay, thresholds=None, confirmed_face_merge=False,
     return report
 
 
+def summarize_sync_events(sync_events):
+    """汇总 T17 rebuild_sync 日志，供联合报告与 A/B 对比使用。"""
+    events = [e for e in (sync_events or []) if isinstance(e, dict)]
+    elapsed = [int(e.get("elapsed_ms") or 0) for e in events]
+    waits = [e.get("wait_ms") for e in events if e.get("wait_ms") is not None]
+    slowest = None
+    if events:
+        idx = max(range(len(events)), key=lambda i: elapsed[i])
+        slowest = {"step_id": events[idx].get("step_id", ""),
+                   "elapsed_ms": elapsed[idx]}
+    steps = []
+    for e, ms in zip(events, elapsed):
+        steps.append({
+            "step_id": e.get("step_id", ""),
+            "expected_type": e.get("expected_type"),
+            "elapsed_ms": ms,
+            "wait_ms": e.get("wait_ms"),
+            "polls": int(e.get("polls") or 0),
+            "tree_scanned": bool(e.get("tree_scanned")),
+        })
+    return {
+        "sync_count": len(events),
+        "sync_total_ms": sum(elapsed),
+        "sync_wait_ms": sum(int(w) for w in waits) if waits else 0,
+        "poll_total": sum(s["polls"] for s in steps),
+        "tree_scans": sum(1 for s in steps if s["tree_scanned"]),
+        "slowest_step": slowest,
+        "steps": steps,
+    }
+
+
+def build_replay_report(template, replay, sync_events=None, checkpoint=None,
+                        elapsed_s=None, wait_mode=None, thresholds=None,
+                        confirmed_face_merge=False, confirmed_edge_merge=False,
+                        extra=None):
+    """把 T15 对比结论与 T17 同步/检查点执行信息合成一份联合报告。"""
+    report = compare_facts(
+        template, replay, thresholds=thresholds,
+        confirmed_face_merge=confirmed_face_merge,
+        confirmed_edge_merge=confirmed_edge_merge)
+    if hasattr(checkpoint, "resume_info"):
+        checkpoint = checkpoint.resume_info()
+    execution = summarize_sync_events(sync_events)
+    execution.update({
+        "wait_mode": wait_mode,
+        "elapsed_s": elapsed_s,
+        "checkpoint": checkpoint or {},
+    })
+    if extra:
+        execution["extra"] = dict(extra)
+    report["execution"] = execution
+    return report
+
+
+def write_report(path, report):
+    """原子写联合报告，避免中途失败留下半截 JSON。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(str(tmp), str(path))
+    return str(path)
+
+
 def _print_report(report):
     print("L1=%s  L2=%s  overall=%s" % (
         report["verdict"]["L1"], report["verdict"]["L2"], report["verdict"]["overall"]))
@@ -360,6 +424,10 @@ def main(argv=None):
     ap.add_argument("--face-dev-mm", type=float, default=None)
     ap.add_argument("--overshoot-mm", type=float, default=None)
     ap.add_argument("--key-dim-mm", type=float, default=None)
+    ap.add_argument("--sync-log", default="", help="T17 同步日志 JSON（对象数组，或含 sync 数组的对象）")
+    ap.add_argument("--checkpoint", default="", help="T17 检查点 resume_info JSON")
+    ap.add_argument("--elapsed-s", type=float, default=None, help="重放总耗时（秒）")
+    ap.add_argument("--wait-mode", default="", help="等待模式标签，如 sync / legacy")
     args = ap.parse_args(argv)
     template = json.loads(Path(args.template).read_text(encoding="utf-8-sig"))
     replay = json.loads(Path(args.replay).read_text(encoding="utf-8-sig"))
@@ -368,13 +436,26 @@ def main(argv=None):
         "area_pct": args.area_pct, "face_deviation_mm": args.face_dev_mm,
         "overshoot_mm": args.overshoot_mm, "key_dimension_mm": args.key_dim_mm,
     }
-    report = compare_facts(template, replay, thresholds=thresholds,
-                           confirmed_face_merge=args.confirmed_face_merge,
-                           confirmed_edge_merge=args.confirmed_edge_merge)
+    if args.sync_log or args.checkpoint or args.elapsed_s is not None or args.wait_mode:
+        sync_events = []
+        if args.sync_log:
+            raw = json.loads(Path(args.sync_log).read_text(encoding="utf-8-sig"))
+            sync_events = raw.get("sync", []) if isinstance(raw, dict) else raw
+        checkpoint = {}
+        if args.checkpoint:
+            checkpoint = json.loads(Path(args.checkpoint).read_text(encoding="utf-8-sig"))
+        report = build_replay_report(
+            template, replay, sync_events=sync_events, checkpoint=checkpoint,
+            elapsed_s=args.elapsed_s, wait_mode=args.wait_mode or None,
+            thresholds=thresholds,
+            confirmed_face_merge=args.confirmed_face_merge,
+            confirmed_edge_merge=args.confirmed_edge_merge)
+    else:
+        report = compare_facts(template, replay, thresholds=thresholds,
+                               confirmed_face_merge=args.confirmed_face_merge,
+                               confirmed_edge_merge=args.confirmed_edge_merge)
     if args.out:
-        out = Path(args.out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_report(args.out, report)
     _print_report(report)
     ok = report["verdict"]["L1"] == "PASS"
     if args.require_l2:

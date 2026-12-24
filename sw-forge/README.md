@@ -85,3 +85,4 @@ SolidWorks 单实例，"当前选中了哪个面、哪条边" 是全局状态，
 - 开发约定见 `docs/CONVENTIONS.md`，发版与版本号纪律见 `docs/RELEASE.md`。
 - 技能文档唯一源为 `docs\skills\sw-forge\`；`scripts\install-skill.ps1` 负责同步到本机 Agent 技能目录，`scripts\build-public-skill.py` 用于生成对外分发的脱敏技能包。
 - 回归与体检：`scripts\golden-regression.ps1`、`scripts\doctor.py`、`scripts\coverage_report.py`。
+- 逐特征重放的同步、检查点与 T15/T17 联合报告接线见 [docs/replay-sync.md](docs/replay-sync.md)；船锚实机夹具为 `scripts\replay_anchor_t16_t18.py`。
