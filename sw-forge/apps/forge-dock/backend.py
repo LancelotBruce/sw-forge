@@ -104,9 +104,10 @@ def settings() -> dict:
               or str(cfg.get("python") or "").strip()
               or sys.executable)
     sw_exe = os.environ.get("SW_EXE", "").strip() or str(cfg.get("sw_exe") or "").strip()
-    sw_progid = (os.environ.get("SW_PROGID", "").strip()
-                 or str(cfg.get("sw_progid") or "").strip()
-                 or "SldWorks.Application")
+    sw_progid_env = os.environ.get("SW_PROGID", "").strip()
+    sw_progid_cfg = str(cfg.get("sw_progid") or "").strip()
+    sw_progid_explicit = bool(sw_progid_env or sw_progid_cfg)
+    sw_progid = sw_progid_env or sw_progid_cfg or "SldWorks.Application"
     sw_progid_expected = _expected_sw_progid(sw_exe)
     logs = (os.environ.get("SW_FORGE_LOG_DIR", "").strip()
             or str(cfg.get("logs") or "").strip()
@@ -134,6 +135,7 @@ def settings() -> dict:
         "swExe": sw_exe,
         "swProgid": sw_progid,
         "swProgidExpected": sw_progid_expected,
+        "swProgidExplicit": sw_progid_explicit,
         "port": port,
         "logs": logs,
         "bugs": bugs,

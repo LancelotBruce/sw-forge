@@ -4221,7 +4221,9 @@ class ForgeDockWindow(QMainWindow):
         sw_progid = str(cfg.get("swProgid") or "")
         expected_progid = str(cfg.get("swProgidExpected") or "")
         sw_progid_mismatch = bool(
-            expected_progid and sw_progid.lower() != expected_progid.lower())
+            cfg.get("swProgidExplicit")
+            and expected_progid
+            and sw_progid.lower() != expected_progid.lower())
         for key, lbl in self.env_labels.items():
             val = cfg.get(key, "")
             if key == "port":
