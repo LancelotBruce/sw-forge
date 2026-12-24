@@ -275,6 +275,95 @@ def _select_segment_by_id(doc, sketch_name, seg, append, mark):
     return _select_id(doc, full, "EXTSKETCHSEGMENT", x, y, z, append, mark)
 
 
+def _prime_contour_selection(doc, contour, mark=1):
+    """让 SelectionManager 先认一次轮廓段组，再选 IContour。
+
+    SW2024 SP0.1 实机（2026-12-25）：新画的草图第一次直接
+    IContour.Select(False, mark) 选出的类型 96 对象交给 InsertFillSurface2
+    会返回空特征（虽然同时会生成 草图N<x> 派生草图）；先把这张轮廓的段
+    用 Select2 + SELOBJGROUP 成组、清选择，再 IContour.Select，填充曲面
+    才稳定成功。仅作为 sketch_contour 选择前的预热，不改几何。
+    """
+    try:
+        csegs = list(_val(contour, "GetSketchSegments") or [])
+        if not csegs:
+            return False
+        sw_com._clear_selection(doc)
+        m = int(mark) or 1
+        for i, seg in enumerate(csegs):
+            try:
+                seg.Select2(i > 0, m)
+            except Exception:  # noqa: BLE001
+                pass
+        _select_id(doc, "Unknown", "SELOBJGROUP", 0.0, 0.0, 0.0, False, m)
+        sw_com._clear_selection(doc)
+        return True
+    except Exception:  # noqa: BLE001
+        try:
+            sw_com._clear_selection(doc)
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+
+def _edge_endpoints_m(edge):
+    try:
+        pr = _val(edge, "GetCurveParams2")
+        return ([float(pr[0]), float(pr[1]), float(pr[2])],
+                [float(pr[3]), float(pr[4]), float(pr[5])])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _point_segment_dist_m(p, a, b):
+    ab = [b[i] - a[i] for i in range(3)]
+    den = sum(v * v for v in ab)
+    if den <= 1e-18:
+        return math.sqrt(sum((p[i] - a[i]) ** 2 for i in range(3)))
+    t = sum((p[i] - a[i]) * ab[i] for i in range(3)) / den
+    t = max(0.0, min(1.0, t))
+    q = [a[i] + t * ab[i] for i in range(3)]
+    return math.sqrt(sum((p[i] - q[i]) ** 2 for i in range(3)))
+
+
+def _find_edge_by_point(doc, point_m, tol_mm=0.8):
+    """按点找直边：SelectByID2 受当前视角/遮挡影响时会失败，这里几何兜底。"""
+    tol = tol_mm * sw_com.MM
+    best = None
+    for typ in (1, 0):
+        try:
+            bodies = _val(doc, "GetBodies2", typ, True) or []
+        except Exception:  # noqa: BLE001
+            bodies = []
+        for body in bodies:
+            try:
+                edges = _val(body, "GetEdges") or []
+            except Exception:  # noqa: BLE001
+                edges = []
+            for edge in edges:
+                ep = _edge_endpoints_m(edge)
+                if not ep:
+                    continue
+                d = _point_segment_dist_m(point_m, ep[0], ep[1])
+                if best is None or d < best[0]:
+                    best = (d, edge)
+    if best is not None and best[0] <= tol:
+        return best[1]
+    return None
+
+
+def _select_edge_direct(doc, edge, mark, append):
+    try:
+        sm = doc.SelectionManager
+        sd = _val(sm, "CreateSelectData")
+        if sd is None:
+            return False
+        sd.Mark = int(mark or 0)
+        return bool(_val(edge, "Select4", bool(append), sd))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def select(doc, selector, mark=0, append=False, default_kind="feature",
            allow_id_fallback=True, allow_group_fallback=True,
            allow_seg_fallback=True):
@@ -403,18 +492,32 @@ def select(doc, selector, mark=0, append=False, default_kind="feature",
             point_mm = _seg_point_mm(csegs[0])
         x, y, z = _sketch_to_model_raw(feat, point_mm)
         ok = False
+        via = ""
+        # IContour.Select(append, mark) 在 SW2024 实机可用（选择类型 96），
+        # 比 SelectByID2("SKETCHCONTOUR") 稳，优先走它。
         try:
-            doc.SelectionManager.EnableContourSelection = True
-            ok = _select_id(doc, sketch_name, "SKETCHCONTOUR", x, y, z, append, mark)
-        finally:
+            if not append:
+                _prime_contour_selection(doc, contour, mark)
+            if bool(contour.Select(bool(append), int(mark))):
+                ok = True
+                via = "CONTOUR.SELECT"
+        except Exception:  # noqa: BLE001
+            ok = False
+        if not ok:
             try:
-                doc.SelectionManager.EnableContourSelection = False
-            except Exception:  # noqa: BLE001
-                pass
+                doc.SelectionManager.EnableContourSelection = True
+                ok = _select_id(doc, sketch_name, "SKETCHCONTOUR", x, y, z, append, mark)
+                if ok:
+                    via = "SKETCHCONTOUR"
+            finally:
+                try:
+                    doc.SelectionManager.EnableContourSelection = False
+                except Exception:  # noqa: BLE001
+                    pass
         if ok:
             return {"kind": kind, "sketch": sketch_name, "index": idx,
                     "closed": _bool(contour, "IsClosed"),
-                    "mark": int(mark), "via": "SKETCHCONTOUR",
+                    "mark": int(mark), "via": via,
                     "label": "%s#轮廓%d" % (sketch_name, idx)}
         if allow_group_fallback and csegs:
             # 开放轮廓不能直接走 SKETCHCONTOUR 时，退化为同 mark 的选择组
@@ -447,10 +550,20 @@ def select(doc, selector, mark=0, append=False, default_kind="feature",
                     "edge": ("EDGE",), "face": ("FACE",)}
         before_count = _select_count(doc)
         ok = False
-        for api_kind in kind_map[kind]:
-            ok = _select_id(doc, name, api_kind, x, y, z, append, mark)
-            if ok:
-                break
+        via = kind.upper()
+        # 按点选边优先走几何匹配 + Edge.Select4：SelectByID2 走视口拾取，遮挡/投影
+        # 重叠时可能返回 True 却选到别的边或重复选中（2026-12-25 实机踩到）。
+        if kind == "edge" and point is not None:
+            edge = _find_edge_by_point(doc, [x, y, z])
+            if edge is not None and _select_edge_direct(doc, edge, mark, append):
+                ok = _select_count(doc) > before_count if append else _select_count(doc) >= 1
+                if ok:
+                    via = "EDGE.Select4"
+        if not ok:
+            for api_kind in kind_map[kind]:
+                ok = _select_id(doc, name, api_kind, x, y, z, append, mark)
+                if ok:
+                    break
         # 有些版本返回 False 但选择集计数已变，用计数兜底
         if not ok and _select_count(doc) > before_count:
             ok = True
@@ -470,7 +583,7 @@ def select(doc, selector, mark=0, append=False, default_kind="feature",
                 % (kind, (" %s" % name) if name else "", mark, kind,
                    "、".join(cand) if cand else "（无）"))
         return {"kind": kind, "name": name or kind, "mark": int(mark),
-                "via": kind.upper(), "label": name or kind}
+                "via": via, "label": name or kind}
 
     raise sw_com.SwError(
         "BAD_REQUEST：不支持的选择器类型 %s；可用 feature/sketch/sketch_segment/"

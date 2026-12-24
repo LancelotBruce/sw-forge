@@ -593,6 +593,25 @@ def surf_fill(args):
             else:
                 log("边界 %s 没选上，继续" % selector)
 
+    if boundaries and picked_boundaries < len(boundaries):
+        raise sw_com.SwError(
+            "SELECT_FAILED：填充边界只选上 %d/%d（%s）"
+            % (picked_boundaries, len(boundaries), "、".join(boundary_labels) or "无"))
+
+    # sketch_contour 选中后是 IContour（SW 选择类型 96），InsertFillSurface2 仅在
+    # 显式把该对象作为 VPatchBoundaries 传入时才认（官方 Insert Fill-surface 示例）；
+    # 只放选择集/传 EMPTY 会返回空特征，2026-12-25 实机确认。
+    contour_sel_obj = None
+    for selector in boundaries:
+        if isinstance(selector, dict):
+            skind = str(selector.get("kind") or selector.get("type") or "sketch_segment").lower()
+            if skind in ("sketch_contour", "sketchcontour", "contour"):
+                try:
+                    contour_sel_obj = doc.SelectionManager.GetSelectedObject6(1, boundary_mark)
+                except Exception:  # noqa: BLE001
+                    contour_sel_obj = None
+                break
+
     constraint_labels = []
     for selector in constraints:
         if isinstance(selector, dict):
@@ -621,7 +640,11 @@ def surf_fill(args):
 
     fm = doc.FeatureManager
     # (Resolutions, Options, VPatchBoundaries, VCurvatureControlType, VFaces, VConstraintCurves)
-    feat = fm.InsertFillSurface2(resolution, options, empty, empty, empty, empty)
+    if contour_sel_obj is not None:
+        feat = fm.InsertFillSurface2(resolution, options, contour_sel_obj,
+                                     0 if boundary_mark != 513 else 1, empty, empty)
+    else:
+        feat = fm.InsertFillSurface2(resolution, options, empty, empty, empty, empty)
     detail = "边界 %s（mark%s）" % (
         "、".join(boundary_labels) if boundary_labels else "沿用当前选择集", boundary_mark)
     detail += "，resolution=%s，options=%s" % (resolution, options)
