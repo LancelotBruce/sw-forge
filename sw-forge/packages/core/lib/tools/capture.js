@@ -22,10 +22,26 @@ export function makeCaptureTools({ call, ctx, getAttachments }) {
       name: 'sw_forge_capture',
       description:
         '单视角截图到 PNG。可控制 SW 渲染尺寸、画布尺寸、退档留边、按轮廓裁剪，' +
-        '并临时隐藏参考几何（基准面/草图/原点/轴），拍完自动还原。',
+        '并临时隐藏参考几何（基准面/草图/原点/轴），拍完自动还原。' +
+        'scope=window 可抓 SolidWorks 主窗整窗，scope=statusbar 抓底部状态栏（验收“完全定义”）。',
       parameters: {
         type: 'object',
         properties: {
+          scope: {
+            type: 'string',
+            enum: ['viewport', 'window', 'statusbar'],
+            description:
+              'viewport（默认）渲染视图抓拍；window 抓整个 SolidWorks 主窗；' +
+              'statusbar 只抓窗口底部状态栏（需先在草图编辑态）。',
+          },
+          status_height: {
+            type: 'number',
+            description: 'scope=statusbar 时底部裁剪高度（像素），默认 140。',
+          },
+          settle_ms: {
+            type: 'number',
+            description: 'scope=window/statusbar 置前后的等待毫秒，默认 300。',
+          },
           view: {
             type: 'string',
             description: '视角：iso/front/back/left/right/top/bottom/trimetric/dimetric，默认 front。',
@@ -53,9 +69,16 @@ export function makeCaptureTools({ call, ctx, getAttachments }) {
       async execute(args, exec) {
         try {
           const d = await call('capture', args, exec)
+          const scope = d.scope ?? args.scope ?? 'viewport'
+          const label = scope === 'viewport' ? (d.view ?? args.view ?? 'front') : scope
           const lines = [
-            `截图 ${d.view ?? args.view}：${d.path}（${d.width}×${d.height}，${fmtBytes(d.bytes)}）`,
+            `截图 ${label}：${d.path}（${d.width}×${d.height}，${fmtBytes(d.bytes)}）`,
           ]
+          if (d.window) {
+            lines.push(
+              `窗口：${d.window.title}${d.window.titleMatched ? '' : '（标题未匹配目标文档）'}`,
+            )
+          }
           if (d.zoomRounds !== undefined) lines.push(`留边：退档 ${d.zoomRounds} 次`)
           if (d.clipped) lines.push('注意：退到上限仍贴边（clipped=true），放宽 width/height 或加 zoom_out')
           if (Array.isArray(d.box)) lines.push(`主体框 ${d.box.join(' / ')}`)

@@ -3835,18 +3835,84 @@ def _draw_entities(sm, entities: list[dict[str, Any]]):
 CONSTRAINT_TOKENS: dict[str, str] = {
     "tangent": "sgTANGENT",
     "concentric": "sgCONCENTRIC",
+    "coincident": "sgCOINCIDENT",
     "collinear": "sgCOLINEAR",
     "horizontal": "sgHORIZONTAL",
     "vertical": "sgVERTICAL",
     "parallel": "sgPARALLEL",
     "perpendicular": "sgPERPENDICULAR",
-    "equal": "sgEQUAL",
+    "equal": "sgSAMELENGTH",
     "symmetric": "sgSYMMETRIC",
     "midpoint": "sgATMIDDLE",
     "fix": "sgFIXED",
 }
 # 只作用于单个段的约束（不需要 b）。
 _SINGLE_SEGMENT_CONSTRAINTS = {"horizontal", "vertical", "fix"}
+
+# ---- 只读回读用的枚举映射（swconst.tlb 实机核对，2026-12-24）----
+# 关系类型码 -> 用户友好名；与上面 CONSTRAINT_TOKENS 的键保持一致（14=equal）。
+SKETCH_RELATION_TYPE_NAMES: dict[int, str] = {
+    0: "invalid", 1: "distance", 2: "angle", 3: "radius", 4: "horizontal",
+    5: "vertical", 6: "tangent", 7: "parallel", 8: "perpendicular",
+    9: "coincident", 10: "concentric", 11: "symmetric", 12: "midpoint",
+    13: "atIntersect", 14: "equal", 15: "diameter", 16: "offsetEdge",
+    17: "fixed", 18: "arcAngle90", 19: "arcAngle180", 20: "arcAngle270",
+    21: "arcAngleTop", 22: "arcAngleBottom", 23: "arcAngleLeft",
+    24: "arcAngleRight", 25: "horizontalPoints", 26: "verticalPoints",
+    27: "collinear", 28: "coradial", 29: "snapGrid", 30: "snapLength",
+    31: "snapAngle", 32: "useEdge", 33: "ellipseAngle90",
+    34: "ellipseAngle180", 35: "ellipseAngle270", 36: "ellipseAngleTop",
+    37: "ellipseAngleBottom", 38: "ellipseAngleLeft", 39: "ellipseAngleRight",
+    40: "pierce", 41: "doubleDistance", 42: "mergePoints", 43: "angle3Point",
+    44: "arcLength", 45: "normal", 46: "normalPoints", 47: "sketchOffset",
+    48: "alongX", 49: "alongY", 50: "alongZ", 51: "alongXPoints",
+    52: "alongYPoints", 53: "alongZPoints", 54: "parallelYZ", 55: "parallelZX",
+    56: "intersection", 57: "patterned", 58: "isobypoint", 59: "sameIsoparam",
+    60: "fitSpline", 61: "equalCurvature", 62: "equalTangent", 63: "tangentFace",
+    64: "alongX3D", 65: "alongY3D", 66: "alongXPoints3D", 67: "alongYPoints3D",
+    68: "traction", 69: "beltTraction", 70: "blockFixedLock",
+    71: "blockNormalLock", 72: "blockRotateLock", 73: "fakeSlotConstraint",
+    74: "fixedSlot", 75: "sameSlots", 76: "linearPatternCount",
+    77: "circularPatternCount", 78: "radialOffset", 79: "planarOffset",
+    80: "equalCurv3DAlign", 81: "flangeFaceDist", 82: "conicRho", 83: "c3Touch",
+    84: "doubleAngle", 85: "sameCurveLength",
+}
+
+# swConstrainedStatus_e
+SKETCH_CONSTRAINED_STATUS_NAMES: dict[int, str] = {
+    1: "unknown", 2: "underConstrained", 3: "fullyConstrained",
+    4: "overConstrained", 5: "noSolution", 6: "invalidSolution",
+    7: "autosolveOff",
+}
+SKETCH_CONSTRAINED_STATUS_LABELS: dict[int, str] = {
+    1: "未知", 2: "欠定义", 3: "完全定义", 4: "过定义",
+    5: "无解", 6: "无效解", 7: "自动求解关闭",
+}
+
+# swDimensionType_e（DisplayDimension.GetType 返回值）
+SKETCH_DIMENSION_TYPE_NAMES: dict[int, str] = {
+    0: "unknown", 1: "ordinate", 2: "linear", 3: "angular", 4: "arcLength",
+    5: "radial", 6: "diameter", 7: "horizontalOrdinate", 8: "verticalOrdinate",
+    9: "zAxis", 10: "chamfer", 11: "horizontalLinear", 12: "verticalLinear",
+    13: "scalar", 14: "radialLinear", 15: "diametricLinear", 16: "angularOrdinate",
+}
+
+# swArcEndCondition_e
+SKETCH_ARC_END_CONDITIONS: dict[int, str] = {
+    0: "none", 1: "center", 2: "min", 3: "max",
+}
+
+# swSketchRelationEntityTypes_e
+SKETCH_RELATION_ENTITY_TYPE_NAMES: dict[int, str] = {
+    0: "unknown", 1: "subSketch", 2: "point", 3: "line", 4: "arc",
+    5: "ellipse", 6: "parabola", 7: "spline", 8: "hatch", 9: "text",
+    10: "plane", 11: "cylinder", 12: "sphere", 13: "surface", 14: "dimension",
+}
+
+# swDimensionDrivenState_e
+DIMENSION_DRIVEN_STATE_NAMES: dict[int, str] = {
+    0: "unknown", 1: "driven", 2: "driving",
+}
 
 
 def _resolve_constraint_segment(entity_segments, ref, what: str):
@@ -3872,6 +3938,308 @@ def _resolve_constraint_segment(entity_segments, ref, what: str):
             f"seg={sub} 越界"
         )
     return segs[sub]
+
+
+def _sketch_object_name(obj, fallback: str = "") -> str:
+    """草图/草图特征对象名（GetName/Name 逐级试）；取不到回 fallback。"""
+    if obj is None:
+        return fallback
+    for attr in ("GetName", "Name"):
+        try:
+            v = _value(obj, attr)
+            if v:
+                return str(v)
+        except Exception:  # noqa: BLE001
+            continue
+    return fallback
+
+
+def _sketch_point_xyz_mm(pt) -> list[float]:
+    """SketchPoint / 点对象 -> 草图局部 [x,y,z] mm（API 坐标是米）。"""
+    if isinstance(pt, (tuple, list)):
+        vals = [float(v) for v in pt[:3]]
+    else:
+        vals = []
+        for attr in ("X", "Y", "Z"):
+            try:
+                vals.append(float(_value(pt, attr)))
+            except Exception:  # noqa: BLE001
+                vals.append(0.0)
+    while len(vals) < 3:
+        vals.append(0.0)
+    return [round(vals[0] * 1000.0, 6), round(vals[1] * 1000.0, 6), round(vals[2] * 1000.0, 6)]
+
+
+def _sketch_points(sk) -> list[Any]:
+    try:
+        return list(_value(sk, "GetSketchPoints2") or [])
+    except Exception:  # noqa: BLE001
+        try:
+            return list(_value(sk, "GetSketchPoints") or [])
+        except Exception:  # noqa: BLE001
+            return []
+
+
+def _find_sketch_point_near(sk, coord_mm, tol_mm: float, what: str):
+    """在 ActiveSketch 的点里找离 coord_mm 最近的一个，超出容差报 BAD_REQUEST。"""
+    pts = _sketch_points(sk)
+    if not pts:
+        raise SwError(f"BAD_REQUEST：{what} 按坐标找点时当前草图没有点")
+    want = [float(v) for v in coord_mm]
+    while len(want) < 3:
+        want.append(0.0)
+    cands = []
+    nearest = None
+    for idx, pt in enumerate(pts):
+        xyz = _sketch_point_xyz_mm(pt)
+        d = math.sqrt((xyz[0] - want[0]) ** 2 + (xyz[1] - want[1]) ** 2
+                      + (xyz[2] - want[2]) ** 2)
+        if nearest is None or d < nearest[0]:
+            nearest = (d, idx, pt, xyz)
+        if d <= tol_mm:
+            cands.append((d, idx, pt, xyz))
+    if not cands:
+        d, idx, _pt, xyz = nearest
+        raise SwError(
+            f"BAD_REQUEST：{what} 在坐标 {want[:3]} mm 附近 {tol_mm} mm 内找不到草图点"
+            f"（最近点 #{idx} {xyz[:2]}，距离 {round(d, 4)} mm）"
+        )
+    cands.sort(key=lambda t: (t[0], t[1]))
+    d, idx, pt, xyz = cands[0]
+    return pt, {
+        "kind": "point",
+        "via": "coordinate",
+        "pointIndex": idx,
+        "pointMm": xyz[:2],
+        "distanceMm": round(d, 6),
+        "matchedCount": len(cands),
+    }
+
+
+def _point_from_segment_feature(sk, seg, field: str, what: str):
+    """取段端点/圆心对应的 SketchPoint（优先 GetXxxPoint2，退到 tuple 坐标匹配）。"""
+    methods = {
+        "center": ("GetCenterPoint2", "GetCenterPoint"),
+        "start": ("GetStartPoint2", "GetStartPoint"),
+        "end": ("GetEndPoint2", "GetEndPoint"),
+    }[field]
+    val = None
+    via = methods[0]
+    for meth in methods:
+        try:
+            val = _value(seg, meth)
+            if val is not None:
+                via = meth
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    if val is None:
+        raise SwError(f"BAD_REQUEST：{what} 取不到段的 {field} 点")
+    if isinstance(val, (tuple, list)):
+        # 普通端点返回 tuple（米）；换回 SketchPoint 对象以便 Select2。
+        pt, info = _find_sketch_point_near(sk, _sketch_point_xyz_mm(val), 0.05, what)
+        info["via"] = f"{via}->coordinate"
+        return pt, info
+    xyz = _sketch_point_xyz_mm(val)
+    idx = None
+    try:
+        for i, p in enumerate(_sketch_points(sk)):
+            q = _sketch_point_xyz_mm(p)
+            if (abs(q[0] - xyz[0]) < 1e-3 and abs(q[1] - xyz[1]) < 1e-3
+                    and abs(q[2] - xyz[2]) < 1e-3):
+                idx = i
+                break
+    except Exception:  # noqa: BLE001
+        pass
+    info = {"kind": "point", "via": via, "pointMm": xyz[:2]}
+    if idx is not None:
+        info["pointIndex"] = idx
+    return val, info
+
+
+def _resolve_constraint_target(sk, entity_segments, ref, what: str):
+    """把约束 a/b 解析成 (COM对象, kind, 说明)。
+
+    支持：
+      整数 / {"index":i,"seg":j}   -> 草图段（原行为）
+      {"point": i}                 -> 第 i 个 SketchPoint（0 起，GetSketchPoints2 顺序）
+      {"point": [x,y]| [x,y,z]}    -> 草图局部坐标最近的 SketchPoint（默认容差 0.05 mm；
+                                      可加 tolerance_mm/tol）
+      {"center_of": 实体引用}      -> 该圆/圆弧的圆心点（也认 arc_center）
+      {"endpoint_of": 实体引用, "which":"start"|"end"} -> 该段起点/终点
+      {"sketch_point": ...}        -> point 的别名
+    """
+    if not isinstance(ref, dict):
+        seg = _resolve_constraint_segment(entity_segments, ref, what)
+        return seg, "segment", {"kind": "segment", "via": "entity", "entity": ref}
+
+    if "point" in ref or "sketch_point" in ref:
+        spec = ref.get("point", ref.get("sketch_point"))
+        if isinstance(spec, dict):
+            # 允许 {"point": {"center_of": 0}} / {"point": {"endpoint_of":0,...}}
+            inner = dict(spec)
+            if "tolerance_mm" in ref and "tolerance_mm" not in inner:
+                inner["tolerance_mm"] = ref["tolerance_mm"]
+            if "tol" in ref and "tol" not in inner:
+                inner["tol"] = ref["tol"]
+            return _resolve_constraint_target(sk, entity_segments, inner, what)
+        if isinstance(spec, (list, tuple)):
+            tol_raw = ref.get("tolerance_mm", ref.get("tol", 0.05))
+            try:
+                tol = float(tol_raw)
+            except (TypeError, ValueError):
+                raise SwError(f"BAD_REQUEST：{what}.tolerance_mm 必须是数字")
+            if tol < 0:
+                raise SwError(f"BAD_REQUEST：{what}.tolerance_mm 不能为负")
+            pt, info = _find_sketch_point_near(sk, spec, tol, what)
+            return pt, "point", info
+        if isinstance(spec, bool):
+            raise SwError(f"BAD_REQUEST：{what}.point 不支持布尔值")
+        try:
+            idx = int(spec)
+        except (TypeError, ValueError):
+            raise SwError(
+                f"BAD_REQUEST：{what}.point 只认点索引、[x,y] 坐标，或 center_of/endpoint_of 对象")
+        pts = _sketch_points(sk)
+        if idx < 0 or idx >= len(pts):
+            raise SwError(
+                f"BAD_REQUEST：{what}.point={idx} 越界（当前草图共 {len(pts)} 个点，0 起）")
+        xyz = _sketch_point_xyz_mm(pts[idx])
+        return pts[idx], "point", {
+            "kind": "point", "via": "index", "pointIndex": idx, "pointMm": xyz[:2]}
+
+    if "center_of" in ref or "arc_center" in ref:
+        inner = ref.get("center_of", ref.get("arc_center"))
+        seg = _resolve_constraint_segment(entity_segments, inner, f"{what}.center_of")
+        pt, info = _point_from_segment_feature(sk, seg, "center", f"{what}.center_of")
+        return pt, "point", info
+
+    if "endpoint_of" in ref:
+        inner = ref.get("endpoint_of")
+        which = str(ref.get("which") or "start").strip().lower()
+        if which in ("first", "from", "p1"):
+            which = "start"
+        if which in ("last", "to", "p2"):
+            which = "end"
+        if which not in ("start", "end"):
+            raise SwError(f"BAD_REQUEST：{what}.which 只认 start/end")
+        seg = _resolve_constraint_segment(entity_segments, inner, f"{what}.endpoint_of")
+        pt, info = _point_from_segment_feature(sk, seg, which, f"{what}.endpoint_of")
+        info["endpoint"] = which
+        return pt, "point", info
+
+    if "index" in ref or "seg" in ref:
+        seg = _resolve_constraint_segment(entity_segments, ref, what)
+        return seg, "segment", {"kind": "segment", "via": "entity", "entity": ref}
+
+    raise SwError(
+        f"BAD_REQUEST：{what} 引用格式不支持；可用实体下标/{{index,seg}}，"
+        '或 {"point":i}/{"point":[x,y]}/{"center_of":i}/{"endpoint_of":i,"which":"start"}')
+
+
+def _ensure_sketch_editing(doc, sm=None, sketch_name: str = "", what: str = "",
+                           allow_reenter: bool = True):
+    """确保当前在草图编辑态；丢失时尝试重进已知草图，失败则显式报错。
+
+    背景：部分命令（如 EditRebuild3）会退出草图编辑态；后续 Select/SketchAddConstraints/
+    尺寸创建在非编辑态下可能静默无效。这里绝不假装成功：能自动重进就重进并回报 recovered，
+    否则抛 SKETCH_NOT_ACTIVE。
+    """
+    sm = sm or _value(doc, "SketchManager")
+    sk = None
+    try:
+        sk = _value(sm, "ActiveSketch")
+    except Exception:  # noqa: BLE001
+        sk = None
+    info = {
+        "what": what,
+        "activeBefore": sk is not None,
+        "recovered": False,
+        "sketch": _sketch_object_name(sk, sketch_name),
+    }
+    if sk is not None:
+        return sk, info
+    if not allow_reenter:
+        raise SwError(
+            "SKETCH_NOT_ACTIVE：%s 需要草图编辑态，但 ActiveSketch 为空" % (what or "当前操作"))
+    # 先试最后添加的特征（新建草图场景最快，不扫特征树）
+    feat = None
+    via = ""
+    try:
+        last = _value(doc.Extension, "GetLastFeatureAdded")
+    except Exception:  # noqa: BLE001
+        last = None
+    if last is not None:
+        try:
+            lname = str(_value(last, "Name"))
+            ltype = str(_value(last, "GetTypeName2"))
+        except Exception:  # noqa: BLE001
+            lname, ltype = "", ""
+        is_sketch = ltype == "ProfileFeature" or "Sketch" in ltype or "Profile" in ltype
+        if is_sketch and (not sketch_name or lname == sketch_name or sketch_name in lname):
+            feat, via = last, "lastFeature"
+            sketch_name = lname or sketch_name
+    if feat is None and sketch_name:
+        try:
+            _clear_selection(doc)
+            ok = bool(_value(doc, "SelectByID2", sketch_name, "SKETCH",
+                             0.0, 0.0, 0.0, False, 0, None, 0))
+            if ok:
+                # SelectByID2 之后无需再取 Feature 对象，EditSketch 直接进选中草图
+                via = "selectByName"
+            else:
+                for n, kind, f in tree_items(doc):
+                    if n == sketch_name or (kind == "ProfileFeature" and sketch_name in n):
+                        feat, via = f, "tree"
+                        break
+        except Exception:  # noqa: BLE001
+            feat = None
+    if via == "selectByName":
+        try:
+            _value(doc, "EditSketch")
+        except Exception as exc:  # noqa: BLE001
+            raise SwError(
+                f"SKETCH_NOT_ACTIVE：%s 时 ActiveSketch 为空，"
+                f"重新进入草图 {sketch_name!r} 失败（{type(exc).__name__}: {exc}）"
+                % (what or "当前操作")) from exc
+    elif feat is not None:
+        try:
+            _clear_selection(doc)
+            try:
+                picked = bool(feat.Select4(False, empty_dispatch()))
+            except Exception:  # noqa: BLE001
+                picked = bool(feat.Select2(False, 0))
+            if not picked:
+                raise SwError("选不中草图特征")
+            _value(doc, "EditSketch")
+        except Exception as exc:  # noqa: BLE001
+            raise SwError(
+                f"SKETCH_NOT_ACTIVE：%s 时 ActiveSketch 为空，"
+                f"重新进入草图 {sketch_name!r} 失败（{type(exc).__name__}: {exc}）"
+                % (what or "当前操作")) from exc
+    else:
+        raise SwError(
+            "SKETCH_NOT_ACTIVE：%s 时 ActiveSketch 为空，且%s找不到可重新进入的草图；"
+            "请勿在退出草图后继续加约束/尺寸"
+            % (what or "当前操作",
+               f"草图 {sketch_name!r}" if sketch_name else "未指定草图名"))
+    try:
+        sk = _value(sm, "ActiveSketch")
+    except Exception:  # noqa: BLE001
+        sk = None
+    if sk is None:
+        raise SwError(
+            "SKETCH_NOT_ACTIVE：%s 时 ActiveSketch 为空，尝试重新进入%s后仍为空"
+            % (what or "当前操作", f"草图 {sketch_name!r}" if sketch_name else "草图"))
+    info.update({"recovered": True, "sketch": _sketch_object_name(sk, sketch_name),
+                 "via": via})
+    try:
+        sys.stderr.write("sw_forge sketch: %s 草图编辑态丢失，已重新进入 %s（%s）\n" %
+                         (what or "sketch", info["sketch"], via))
+        sys.stderr.flush()
+    except Exception:  # noqa: BLE001
+        pass
+    return sk, info
 
 
 def _select_sketch_segment(seg, append: bool) -> bool:
@@ -3904,24 +4272,30 @@ def _sketch_relation_types(sk) -> list[int]:
     return types
 
 
-def _apply_sketch_constraints(doc, sm, entity_segments, constraints) -> dict[str, Any]:
+def _apply_sketch_constraints(doc, sm, entity_segments, constraints,
+                              sketch_name: str | None = None) -> dict[str, Any]:
     """在草图编辑态内逐条加几何关系。
 
+    a/b 既可以是原实体引用（整数 / {"index":i,"seg":j}），也可以是点级引用：
+      {"point": i} / {"point": [x,y]} / {"center_of": 实体引用} /
+      {"endpoint_of": 实体引用, "which": "start"|"end"}。
     SW 的 SketchAddConstraints 无返回值、对"已满足/非法名"不抛异常，所以：
-      - 调用前校验约束名与实体下标（非法直接 BAD_REQUEST，不进 SW）；
-      - 每条记录 selected / 关系类型增量 / 错误；
-      - 不因为单条约束失败而中断整张草图（几何仍可拉伸），但失败必须在回包里可见。
+      - 调用前校验约束名与引用（非法直接 BAD_REQUEST，不进 SW）；
+      - 每条记录 selected / 目标说明 / 关系类型增量 / 错误；
+      - 不因为单条约束失败而中断整张草图（几何仍可拉伸），但失败必须在回包里可见；
+      - 若 ActiveSketch 丢失（例如中途触发重建退出草图），自动尝试重进已知草图，
+        重进失败则显式抛 SKETCH_NOT_ACTIVE，绝不假装成功。
     """
     if not constraints:
         return {"requested": 0, "applied": 0, "failed": 0, "items": [],
-                "relationCount": None, "constrainedStatus": None}
+                "relationCount": None, "constrainedStatus": None, "editState": None}
     if not isinstance(constraints, list):
         raise SwError("BAD_REQUEST：constraints 必须是数组")
-    sk = _value(sm, "ActiveSketch")
-    before_types = _sketch_relation_types(sk) if sk is not None else []
-    items: list[dict[str, Any]] = []
-    applied = 0
-    failed = 0
+    sk, edit_state = _ensure_sketch_editing(
+        doc, sm, sketch_name or "", "constraints", allow_reenter=True)
+
+    # 先把全部约束解析/校验完，避免一半合法一半参数错的尴尬。
+    parsed: list[dict[str, Any]] = []
     for i, c in enumerate(constraints):
         if not isinstance(c, dict):
             raise SwError(f"BAD_REQUEST：constraints[{i}] 必须是对象")
@@ -3932,50 +4306,79 @@ def _apply_sketch_constraints(doc, sm, entity_segments, constraints) -> dict[str
                 f"BAD_REQUEST：不支持的约束类型 {ctype!r}；"
                 f"可用 {sorted(CONSTRAINT_TOKENS)}"
             )
-        try:
-            seg_a = _resolve_constraint_segment(entity_segments, c.get("a"), f"constraints[{i}].a")
-        except SwError:
-            raise
-        seg_b = None
+        obj_a, kind_a, info_a = _resolve_constraint_target(
+            sk, entity_segments, c.get("a"), f"constraints[{i}].a")
+        obj_b = kind_b = info_b = None
         if ctype not in _SINGLE_SEGMENT_CONSTRAINTS:
             if c.get("b") is None:
-                raise SwError(f"BAD_REQUEST：{ctype} 约束需要 b（第二个实体）")
-            seg_b = _resolve_constraint_segment(entity_segments, c.get("b"), f"constraints[{i}].b")
+                raise SwError(f"BAD_REQUEST：{ctype} 约束需要 b（第二个实体或点）")
+            obj_b, kind_b, info_b = _resolve_constraint_target(
+                sk, entity_segments, c.get("b"), f"constraints[{i}].b")
+        parsed.append({"i": i, "type": ctype, "token": token,
+                       "obj_a": obj_a, "kind_a": kind_a, "info_a": info_a,
+                       "obj_b": obj_b, "kind_b": kind_b, "info_b": info_b})
+
+    before_types = _sketch_relation_types(sk)
+    items: list[dict[str, Any]] = []
+    applied = 0
+    failed = 0
+    for p in parsed:
+        i = p["i"]
+        ctype = p["type"]
+        token = p["token"]
+        # 每条之前确认仍在草图编辑态；丢了就试重进，重不进直接报错（不静默算成功）
+        try:
+            sk, cur_state = _ensure_sketch_editing(
+                doc, sm, edit_state.get("sketch") or sketch_name or "",
+                f"constraints[{i}]", allow_reenter=True)
+        except SwError as exc:
+            raise SwError(
+                f"SKETCH_EDIT_STATE_LOST：加第 {i} 条 {ctype} 约束前 ActiveSketch 丢失，"
+                f"自动重进失败（{exc}）") from exc
+        if cur_state.get("recovered"):
+            edit_state["recovered"] = True
+            edit_state.setdefault("recoveredAt", []).append(i)
+            # 换进重进后的草图对象：关系基线以当前为准，避免误报新增
+            before_types = _sketch_relation_types(sk)
         doc.ClearSelection2(True)
-        ok_a = _select_sketch_segment(seg_a, False)
+        ok_a = _select_sketch_segment(p["obj_a"], False)
         ok_b = True
-        if seg_b is not None:
-            ok_b = _select_sketch_segment(seg_b, True)
+        if p["obj_b"] is not None:
+            ok_b = _select_sketch_segment(p["obj_b"], True)
         if not (ok_a and ok_b):
             failed += 1
             items.append({"index": i, "type": ctype, "token": token,
-                          "status": "select_failed", "selected": [ok_a, ok_b]})
+                          "status": "select_failed", "selected": [ok_a, ok_b],
+                          "targets": [p["info_a"], p["info_b"]]})
             continue
         try:
             doc.SketchAddConstraints(token)
         except Exception as exc:  # noqa: BLE001
             failed += 1
             items.append({"index": i, "type": ctype, "token": token,
-                          "status": "error", "error": f"{type(exc).__name__}: {exc}"})
+                          "status": "error", "error": f"{type(exc).__name__}: {exc}",
+                          "targets": [p["info_a"], p["info_b"]]})
             continue
         # SW 对"本就满足"的约束不新增关系，这不算失败；只记录是否有新增类型。
-        after_types = _sketch_relation_types(sk) if sk is not None else []
+        after_types = _sketch_relation_types(sk)
         new_types = [t for t in after_types if t not in before_types]
         before_types = after_types
         applied += 1
         items.append({"index": i, "type": ctype, "token": token,
-                      "status": "accepted", "newRelationTypes": new_types})
+                      "status": "accepted", "newRelationTypes": new_types,
+                      "selected": [ok_a, ok_b], "targetKinds": [p["kind_a"], p["kind_b"]],
+                      "targets": [p["info_a"], p["info_b"]]})
     relation_count = len(before_types)
     constrained_status = None
     if sk is not None:
         try:
-            v = getattr(sk, "GetConstrainedStatus", None)
-            constrained_status = int(v() if callable(v) else v)
+            raw = _value(sk, "GetConstrainedStatus")
+            constrained_status = int(raw) if raw is not None else None
         except Exception:  # noqa: BLE001
             constrained_status = None
     return {"requested": len(constraints), "applied": applied, "failed": failed,
             "items": items, "relationCount": relation_count,
-            "constrainedStatus": constrained_status}
+            "constrainedStatus": constrained_status, "editState": edit_state}
 
 
 # ---------------------------------------------------------------------------
@@ -4002,6 +4405,69 @@ DIMENSION_KINDS: dict[str, tuple[str, bool, str]] = {
     "angle": ("AddDimension2", True, "deg"),
 }
 _DIM_INPUT_TOGGLE = 10  # swUserPreferenceToggle_e.swInputDimValOnCreate
+
+# 草图尺寸「弧端条件」：SetArcEndCondition(Index, Condition) 的入参映射。
+# 实机（钩形草图 240 尺寸）验证：Index=1 条件 Min -> GetArcEndCondition 回读 [2, 0]。
+_ARC_END_INDEX: dict[str, int] = {
+    "1": 1, "first": 1, "start": 1, "起点": 1,
+    "2": 2, "second": 2, "end": 2, "终点": 2,
+}
+_ARC_END_CONDITION_CODES: dict[str, int] = {
+    "none": 0, "0": 0, "无": 0,
+    "center": 1, "1": 1, "圆心": 1,
+    "min": 2, "2": 2, "最小": 2,
+    "max": 3, "3": 3, "最大": 3,
+}
+
+
+def _parse_arc_end_condition(raw, where: str) -> dict[str, Any] | None:
+    """解析 dimensions[i].arc_end_condition。
+
+    规范写法：{"index": 1, "condition": "min"}（index 1=起点端/2=终点端；
+    condition 取 none/center/min/max 或 0..3）。也认 {start:...}/{end:...} 单端写法。
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        raw = {"index": raw[0], "condition": raw[1]}
+    if not isinstance(raw, dict):
+        raise SwError(
+            f"BAD_REQUEST：{where} 要是对象，如 {{\"index\":1,\"condition\":\"min\"}}"
+        )
+    # {start:"min"} / {end:"center"} 单端写法
+    if "condition" not in raw and ("start" in raw or "end" in raw):
+        keys = [k for k in ("start", "end") if k in raw]
+        if len(keys) != 1:
+            raise SwError(f"BAD_REQUEST：{where} 不能同时给 start 和 end")
+        key = keys[0]
+        raw = {"index": key, "condition": raw[key]}
+    if "index" not in raw or ("condition" not in raw and "value" not in raw):
+        raise SwError(
+            f"BAD_REQUEST：{where} 需要 index(1=起点端/2=终点端) 和 condition"
+            "（none/center/min/max 或 0..3）"
+        )
+    idx_raw = str(raw.get("index")).strip().lower()
+    try:
+        index = _ARC_END_INDEX[idx_raw]
+    except KeyError:
+        raise SwError(
+            f"BAD_REQUEST：{where}.index={raw.get('index')!r} 不合法，只认 1/2 或 start/end"
+        )
+    cond_raw = raw.get("condition", raw.get("value"))
+    if isinstance(cond_raw, bool):
+        raise SwError(f"BAD_REQUEST：{where}.condition 不支持布尔值")
+    cond_key = str(cond_raw).strip().lower()
+    if cond_key not in _ARC_END_CONDITION_CODES:
+        raise SwError(
+            f"BAD_REQUEST：{where}.condition={cond_raw!r} 不合法，"
+            "只认 none/center/min/max 或 0..3"
+        )
+    code = _ARC_END_CONDITION_CODES[cond_key]
+    return {
+        "index": index,
+        "condition": code,
+        "conditionName": SKETCH_ARC_END_CONDITIONS.get(code, str(code)),
+    }
 
 
 def _dim_read_value(dim, unit: str) -> float | None:
@@ -4058,15 +4524,18 @@ def _dim_default_text_mm(kind: str, a_pts, b_pts) -> list[float]:
     return [round(cx + 10.0, 3), round(cy + 10.0, 3)]
 
 
-def _apply_sketch_dimensions(doc, entity_segments, dimensions) -> dict[str, Any]:
+def _apply_sketch_dimensions(doc, entity_segments, dimensions,
+                             sm=None, sketch_name: str | None = None) -> dict[str, Any]:
     """在草图编辑态内逐条建驱动尺寸并可选改值。
 
     与约束一致：非法类型/越界下标在碰 SW 前直接 BAD_REQUEST；单条失败不中断
     整张草图，但在 items 里可见。建尺寸期间临时关闭“创建时输入值”模态框，
-    结束（含异常）恢复原偏好。
+    结束（含异常）恢复原偏好。ActiveSketch 丢失时先尝试重进已知草图，
+    重进失败直接抛 SKETCH_NOT_ACTIVE。
     """
     if not dimensions:
-        return {"requested": 0, "created": 0, "failed": 0, "items": []}
+        return {"requested": 0, "created": 0, "failed": 0, "items": [],
+                "editState": None}
     if not isinstance(dimensions, list):
         raise SwError("BAD_REQUEST：dimensions 必须是数组")
 
@@ -4101,8 +4570,17 @@ def _apply_sketch_dimensions(doc, entity_segments, dimensions) -> dict[str, Any]
                     and all(isinstance(v, (int, float)) for v in text)):
                 raise SwError(f"BAD_REQUEST：dimensions[{i}].text 必须是 [x,y]（mm）")
             text = [float(text[0]), float(text[1])]
+        aec = _parse_arc_end_condition(
+            d.get("arc_end_condition", d.get("arcEndCondition")),
+            f"dimensions[{i}].arc_end_condition",
+        )
         parsed.append({"i": i, "kind": kind, "method": method, "unit": unit,
-                       "seg_a": seg_a, "seg_b": seg_b, "value": value, "text": text})
+                       "seg_a": seg_a, "seg_b": seg_b, "value": value, "text": text,
+                       "aec": aec})
+
+    sm = sm or _value(doc, "SketchManager")
+    sk, edit_state = _ensure_sketch_editing(
+        doc, sm, sketch_name or "", "dimensions", allow_reenter=True)
 
     # 关“创建尺寸时输入值”模态框。注意偏好开关在 ISldWorks 应用对象上，
     # 不是 IModelDoc2（在 doc 上调会静默失败，2026-12-12 零件62 实测）。
@@ -4160,10 +4638,19 @@ def _apply_sketch_dimensions(doc, entity_segments, dimensions) -> dict[str, Any]
     items: list[dict[str, Any]] = []
     created = 0
     failed = 0
+    aec_applied = 0
     try:
         for p in parsed:
             i = p["i"]
             kind = p["kind"]
+            # 编辑态保护放在 try 外：重进失败必须抛 SKETCH_NOT_ACTIVE，
+            # 不能被下面的通用 except 吞成一条普通 failed item。
+            sk, cur_state = _ensure_sketch_editing(
+                doc, sm, edit_state.get("sketch") or sketch_name or "",
+                f"dimensions[{i}]", allow_reenter=True)
+            if cur_state.get("recovered"):
+                edit_state["recovered"] = True
+                edit_state.setdefault("recoveredAt", []).append(i)
             try:
                 a_pts = _seg_endpoints_mm(p["seg_a"])
                 b_pts = _seg_endpoints_mm(p["seg_b"]) if p["seg_b"] is not None else None
@@ -4205,13 +4692,55 @@ def _apply_sketch_dimensions(doc, entity_segments, dimensions) -> dict[str, Any]
                     name = str(dim.FullName)
                 except Exception:  # noqa: BLE001
                     pass
+                aec_result = None
+                if p["aec"] is not None:
+                    want_idx = p["aec"]["index"]
+                    want_code = p["aec"]["condition"]
+                    aec_result = {
+                        "index": want_idx,
+                        "requested": p["aec"]["conditionName"],
+                        "condition": want_code,
+                        "returnCode": None,
+                        "readback": None,
+                        "readbackNames": None,
+                        "ok": False,
+                    }
+                    if dim is None:
+                        aec_result["error"] = "dimension object unavailable"
+                    else:
+                        try:
+                            rc = int(_value(dim, "SetArcEndCondition", want_idx, want_code))
+                            aec_result["returnCode"] = rc
+                        except Exception as exc:  # noqa: BLE001
+                            rc = None
+                            aec_result["returnCode"] = f"error:{type(exc).__name__}: {exc}"
+                        try:
+                            rb = [int(_value(dim, "GetArcEndCondition", 1)),
+                                  int(_value(dim, "GetArcEndCondition", 2))]
+                            aec_result["readback"] = rb
+                            aec_result["readbackNames"] = [
+                                SKETCH_ARC_END_CONDITIONS.get(v, str(v)) for v in rb
+                            ]
+                            aec_result["ok"] = bool(
+                                isinstance(rc, int) and rc == 0
+                                and rb[want_idx - 1] == want_code
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            aec_result["readbackError"] = f"{type(exc).__name__}: {exc}"
+                            # 回读不了时只能信 SetArcEndCondition 的返回值
+                            aec_result["ok"] = bool(isinstance(rc, int) and rc == 0)
+                    if aec_result["ok"]:
+                        aec_applied += 1
                 created += 1
-                items.append({
+                item = {
                     "index": i, "type": kind, "method": p["method"], "name": name,
                     "status": "created", "unit": p["unit"],
                     "before": before, "requested": p["value"], "after": after,
                     "setValueReturn": set_rc,
-                })
+                }
+                if aec_result is not None:
+                    item["arcEndCondition"] = aec_result
+                items.append(item)
             except Exception as exc:  # noqa: BLE001
                 failed += 1
                 items.append({"index": i, "type": kind, "status": "error",
@@ -4225,7 +4754,8 @@ def _apply_sketch_dimensions(doc, entity_segments, dimensions) -> dict[str, Any]
                 pass
 
     return {"requested": len(parsed), "created": created, "failed": failed,
-            "items": items}
+            "arcEndConditionApplied": aec_applied, "items": items,
+            "editState": edit_state}
 
 
 def ref_plane(doc, on: str = "front", distance_mm: float = 50.0, flip: bool = False) -> dict[str, Any]:
@@ -5019,6 +5549,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
         mat16 = _sketch_matrix(sm)
     except Exception:  # noqa: BLE001
         mat16 = None
+    active_sketch_name = _sketch_object_name(active)
     if projected is None:
         # 自定义基准面：这一步才拿得到真实变换（垫在 InsertSketch 之后，
         # 失败一律退出草图 + 回滚半成品，别把文档留在草图模式）
@@ -5096,7 +5627,8 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
     if constraints:
         try:
             constraints_result = _apply_sketch_constraints(
-                doc, sm, entity_segments, constraints)
+                doc, sm, entity_segments, constraints,
+                sketch_name=active_sketch_name or None)
         except SwError:
             # 约束参数非法：退出并回滚半成品草图，与画实体失败同处理
             try:
@@ -5113,7 +5645,9 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
     dimensions_result = None
     if dimensions:
         try:
-            dimensions_result = _apply_sketch_dimensions(doc, entity_segments, dimensions)
+            dimensions_result = _apply_sketch_dimensions(
+                doc, entity_segments, dimensions,
+                sm=sm, sketch_name=active_sketch_name or None)
         except SwError:
             # 尺寸参数非法：退出并回滚半成品草图，与约束失败同处理
             try:
@@ -5337,6 +5871,7 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
         _value(sm, "InsertSketch", True)
     except Exception as exc:  # noqa: BLE001
         raise SwError(f"COM_ERROR：进不了面上草图（{type(exc).__name__}: {exc}）") from exc
+    active_sketch_name = _sketch_object_name(_value(sm, "ActiveSketch"))
     mat16 = None
     try:
         mat16 = _sketch_matrix(sm)
@@ -5372,7 +5907,8 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
     if constraints:
         try:
             constraints_result = _apply_sketch_constraints(
-                doc, sm, entity_segments, constraints)
+                doc, sm, entity_segments, constraints,
+                sketch_name=active_sketch_name or None)
         except SwError:
             try:
                 _value(sm, "InsertSketch", True)
@@ -5391,7 +5927,9 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
     dimensions_result = None
     if dimensions:
         try:
-            dimensions_result = _apply_sketch_dimensions(doc, entity_segments, dimensions)
+            dimensions_result = _apply_sketch_dimensions(
+                doc, entity_segments, dimensions,
+                sm=sm, sketch_name=active_sketch_name or None)
         except SwError:
             try:
                 _value(sm, "InsertSketch", True)
@@ -7330,6 +7868,39 @@ def _activate_doc(doc, title: str | None = None) -> bool:
         return False
 
 
+def iter_display_dimensions(feat, limit: int = 512):
+    """只读遍历一个特征挂的显示尺寸（DisplayDimension）。
+
+    2026-12-24 修：原先 `_display_dims` 按 `dd.GetNext3()` 往下走，但本机 SW2024
+    的 DisplayDimension.GetNext3 是 None（属性式访问拿到空），链子在第一个尺寸后
+    就断了，整份零件只回读到 1 个尺寸。遍历下一条必须用
+    `IFeature.GetNextDisplayDimension(当前 DisplayDimension)`；实机在钩形草图
+    上验证能完整拿到 D1..D9 共 9 个尺寸。
+    """
+    try:
+        dd = _value(feat, "GetFirstDisplayDimension")
+    except Exception:  # noqa: BLE001
+        return
+    guard = 0
+    while dd is not None and guard < limit:
+        guard += 1
+        yield dd
+        nxt = None
+        try:
+            nxt = _value(feat, "GetNextDisplayDimension", dd)
+        except Exception:  # noqa: BLE001
+            nxt = None
+        if nxt is None:
+            # 老路径兜底（部分版本/接口可能仍只暴露 GetNext3）
+            try:
+                nxt = _value(dd, "GetNext3")
+            except Exception:  # noqa: BLE001
+                nxt = None
+        if nxt is None:
+            break
+        dd = nxt
+
+
 def _display_dims(doc, limit: int = 512) -> list[dict[str, Any]]:
     """遍历特征树收集显示尺寸（名 + 值 mm）。
 
@@ -7341,11 +7912,9 @@ def _display_dims(doc, limit: int = 512) -> list[dict[str, Any]]:
     seen: set[str] = set()
     f = _value(doc, "FirstFeature")
     while f is not None and len(dims) < limit:
-        try:
-            dd = _value(f, "GetFirstDisplayDimension")
-        except Exception:  # noqa: BLE001
-            dd = None
-        while dd is not None and len(dims) < limit:
+        for dd in iter_display_dimensions(f, limit=max(1, limit - len(dims))):
+            if len(dims) >= limit:
+                break
             try:
                 dim = _value(dd, "GetDimension2", 0)
                 if dim is not None:
@@ -7358,10 +7927,6 @@ def _display_dims(doc, limit: int = 512) -> list[dict[str, Any]]:
                         })
             except Exception:  # noqa: BLE001
                 pass
-            try:
-                dd = _value(dd, "GetNext3")
-            except Exception:  # noqa: BLE001
-                dd = None
         try:
             f = _value(f, "GetNextFeature")
         except Exception:  # noqa: BLE001

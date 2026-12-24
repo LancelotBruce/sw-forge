@@ -5,6 +5,10 @@
 
 ## op 参数速查
 - `dimension` — 草图驱动尺寸（`sketch` `annotate` `expect_mm`）
+- 草图 `dimensions[]`（`sketch`/`sketch_face`/`build` 的 sketch 步）每条可带 `arc_end_condition`：`{"index":1,"condition":"min"}`（index 1=起点端/2=终点端，也认 start/end；condition=`none`/`center`/`min`/`max` 或 `0..3`），用于把水平/竖直/距离尺寸量到圆弧端点；回包 `items[].arcEndCondition` 带 Set/Get 回读结果
+- 草图 `constraints[]` 点级引用：`a`/`b` 除实体下标或 `{"index":i,"seg":j}` 外，可用 `{"point":i}`（`GetSketchPoints2` 下标 0 起）、`{"point":[x,y]}`（草图局部 mm，容差 `tolerance_mm`/`tol` 默认 0.05）、`{"center_of":实体引用}`、`{"endpoint_of":实体引用,"which":"start"|"end"}`；支持 `coincident`（两点/点线重合）、`fix`（固定实体或点）、`midpoint`（`a` 线段 + `b` 点引用）。回包 `constraints.items[].targets` 注明解析到的点索引/坐标，`constraints.editState` 记录是否自动重进草图。`symmetric` 需三对象暂未开放
+- 草图编辑态保护：`sketch`/`sketch_face` 的约束/尺寸以及 `sketch_convert`/`sketch_offset`/`sketch_mirror` 会在关键步骤检查 `ActiveSketch`；编辑态丢失时自动重进已知草图并在回包 `editState`/`editGuard` 标记 `recovered:true`，无法重进直接抛 `SKETCH_NOT_ACTIVE`，不会静默当成功
+- `capture` 验收界面状态：`scope=window` 抓 SolidWorks 主窗整窗，`scope=statusbar` 抓窗口底部状态栏（`status_height` 默认 140）；不自动进/退草图编辑态，验收“完全定义”需先进入草图编辑态
 - `plane` — 基准面（`on` `distance_mm` `axis` `angle_deg` `flip` `mid` `parallel_to` `tangent_to` `through_mm` `at_mm` `curve` `point`）
 - `axis` — 基准轴（`refs`）；`sketch_face` — 面上开草图（`face_point_mm` `face_normal` `entities` `constraints` `dimensions`）
 - `sketch_lengths` — 草图段长求和 mm（`name`）

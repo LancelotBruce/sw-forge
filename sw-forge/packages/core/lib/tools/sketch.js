@@ -12,6 +12,72 @@
 import { defineTool } from '../registry.js'
 import { textOnly, failure } from './common.js'
 
+const SKETCH_ENTITY_REF = {
+  oneOf: [
+    { type: 'integer', minimum: 0 },
+    {
+      type: 'object',
+      properties: {
+        index: { type: 'integer', minimum: 0 },
+        seg: { type: 'integer', minimum: 0 },
+      },
+      required: ['index'],
+      additionalProperties: false,
+    },
+  ],
+}
+
+// 约束引用：实体（整数/{index,seg}）或点级引用（point/center_of/endpoint_of）。
+const SKETCH_CONSTRAINT_REF = {
+  description:
+    '实体引用（整数或 {"index":i,"seg":j}），或点引用：' +
+    '{"point":i}（GetSketchPoints2 下标，0 起）、{"point":[x,y]}（草图局部 mm）、' +
+    '{"center_of":实体引用}、{"endpoint_of":实体引用,"which":"start"|"end"}',
+  oneOf: [
+    ...SKETCH_ENTITY_REF.oneOf,
+    {
+      type: 'object',
+      properties: {
+        point: { type: 'integer', minimum: 0 },
+      },
+      required: ['point'],
+      additionalProperties: false,
+    },
+    {
+      type: 'object',
+      properties: {
+        point: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 2,
+          maxItems: 3,
+        },
+        tolerance_mm: { type: 'number', minimum: 0 },
+        tol: { type: 'number', minimum: 0 },
+      },
+      required: ['point'],
+      additionalProperties: false,
+    },
+    {
+      type: 'object',
+      properties: {
+        center_of: SKETCH_ENTITY_REF,
+      },
+      required: ['center_of'],
+      additionalProperties: false,
+    },
+    {
+      type: 'object',
+      properties: {
+        endpoint_of: SKETCH_ENTITY_REF,
+        which: { type: 'string', enum: ['start', 'end'] },
+      },
+      required: ['endpoint_of'],
+      additionalProperties: false,
+    },
+  ],
+}
+
 export function makeSketchTool({ call }) {
   return defineTool({
     name: 'sw_forge_sketch_face',
@@ -73,8 +139,8 @@ export function makeSketchTool({ call }) {
         constraints: {
           type: 'array',
           description:
-            '几何关系（退出草图前施加）。a/b 为 entities 下标；' +
-            'tangent/concentric/collinear/parallel/perpendicular/equal 需要两个实体，' +
+            '几何关系（退出草图前施加）。a/b 为 entities 下标或点级引用（point/center_of/endpoint_of）；' +
+            'tangent/concentric/collinear/parallel/perpendicular/equal/coincident/midpoint 需要两个对象，' +
             'horizontal/vertical/fix 只给 a。多段实体可用 {"index":i,"seg":j} 指定段。' +
             '端点坐标相同会自动重合，无需显式声明。',
           items: {
@@ -84,39 +150,11 @@ export function makeSketchTool({ call }) {
                 type: 'string',
                 enum: [
                   'tangent', 'concentric', 'collinear', 'horizontal', 'vertical',
-                  'parallel', 'perpendicular', 'equal', 'fix',
+                  'parallel', 'perpendicular', 'equal', 'coincident', 'midpoint', 'fix',
                 ],
               },
-              a: {
-                description: '第一个实体：整数下标，或 {"index":i,"seg":j}',
-                oneOf: [
-                  { type: 'integer', minimum: 0 },
-                  {
-                    type: 'object',
-                    properties: {
-                      index: { type: 'integer', minimum: 0 },
-                      seg: { type: 'integer', minimum: 0 },
-                    },
-                    required: ['index'],
-                    additionalProperties: false,
-                  },
-                ],
-              },
-              b: {
-                description: '第二个实体（horizontal/vertical/fix 省略）',
-                oneOf: [
-                  { type: 'integer', minimum: 0 },
-                  {
-                    type: 'object',
-                    properties: {
-                      index: { type: 'integer', minimum: 0 },
-                      seg: { type: 'integer', minimum: 0 },
-                    },
-                    required: ['index'],
-                    additionalProperties: false,
-                  },
-                ],
-              },
+              a: SKETCH_CONSTRAINT_REF,
+              b: SKETCH_CONSTRAINT_REF,
             },
             required: ['type', 'a'],
             additionalProperties: false,
@@ -127,7 +165,8 @@ export function makeSketchTool({ call }) {
           description:
             '驱动尺寸（退出草图前施加）。radius/diameter/length 只给 a；' +
             'horizontal/vertical/distance/angle 给 a+b。value 为目标值（mm，角度为度），' +
-            '省略只建不改；text 为文字落点 [x,y] mm，省略自动。',
+            '省略只建不改；text 为文字落点 [x,y] mm，省略自动。' +
+            'arc_end_condition 可选，控制尺寸量到圆弧哪一端：{"index":1,"condition":"min"}。',
           items: {
             type: 'object',
             properties: {
@@ -172,6 +211,28 @@ export function makeSketchTool({ call }) {
                 minItems: 2,
                 maxItems: 2,
               },
+              arc_end_condition: {
+                type: 'object',
+                description:
+                  '圆弧尺寸端点条件：index 为 1(起点端)/2(终点端) 或 start/end，' +
+                  'condition 为 none/center/min/max 或 0..3。',
+                properties: {
+                  index: {
+                    oneOf: [
+                      { type: 'integer', enum: [1, 2] },
+                      { type: 'string', enum: ['start', 'end', 'first', 'second'] },
+                    ],
+                  },
+                  condition: {
+                    oneOf: [
+                      { type: 'string', enum: ['none', 'center', 'min', 'max'] },
+                      { type: 'integer', enum: [0, 1, 2, 3] },
+                    ],
+                  },
+                },
+                required: ['index', 'condition'],
+                additionalProperties: false,
+              },
             },
             required: ['type', 'a'],
             additionalProperties: false,
@@ -215,6 +276,13 @@ export function makeSketchTool({ call }) {
             if (it.status === 'created') {
               const val = it.unit === 'deg' ? `${it.after}°` : `${it.after} mm`
               lines.push(`  ✓ [${it.index}] ${it.type} ${it.name || ''} = ${val}`)
+              if (it.arcEndCondition) {
+                const ae = it.arcEndCondition
+                lines.push(
+                  `    ↳ 弧端条件 index=${ae.index} ${ae.requested} ` +
+                    `${ae.ok ? '已生效' : '未确认'}${Array.isArray(ae.readback) ? `（回读 ${ae.readback.join('/')}）` : ''}`,
+                )
+              }
             } else {
               lines.push(`  ✗ [${it.index}] ${it.type}: ${it.status} ${it.error || ''}`)
             }

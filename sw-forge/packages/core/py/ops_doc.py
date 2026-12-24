@@ -1431,25 +1431,52 @@ def capture(args):
     bg（dark/mid/light/#RRGGBB）+ inspection=true：检查用临时显示——把背景切成
     纯色、把亮色实体（银/白）换成低 emission 中灰检查银，避免白底高光糊掉轮廓；
     拍完自动还原，不写入模型（inspection 未给 bg 时默认 dark）。
+    scope=viewport（默认）走上面的视图渲染抓拍；scope=window 抓 SolidWorks 主窗
+    整窗（含工具栏/图形区/底部状态栏）；scope=statusbar 只裁窗口底部状态栏，
+    status_height 指定裁剪高度（像素，默认 140）。窗口/状态栏模式不会进入或退出
+    草图编辑态，要验收“完全定义”请先在草图编辑态下调用。
     返回 clipped（退到上限仍贴边）、box、zoomRounds、zoomMode、zoomFeatures、
-    bgApplied、inspection、inspectedBodies、notes。
+    bgApplied、inspection、inspectedBodies、notes（window/statusbar 返回 window 信息）。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
+    scope = str(args.get("scope") or args.get("capture_scope") or "viewport").strip().lower()
+    if scope in ("whole", "full", "screen"):
+        scope = "window"
+    if scope in ("status", "status_bar"):
+        scope = "statusbar"
+    if scope not in ("viewport", "window", "statusbar"):
+        raise sw_com.SwError("BAD_REQUEST：scope 只支持 viewport/window/statusbar")
     view = str(args.get("view") or "front").strip()
     out = str(args.get("path") or "").strip()
     auto_path = not out
     if auto_path:
         # 2026-12-16：不给路径不再报 BAD_REQUEST（生产流水里光这一条就废了 5 次调用）。
-        # 默认落到 outDir：<文档标题>-<视角>-<时间戳>.png，返回里带 path，够复用了。
+        # 默认落到 outDir：<文档标题>-<视角/范围>-<时间戳>.png，返回里带 path，够复用了。
         stamp = time.strftime("%Y%m%d-%H%M%S")
         try:
             stem = _safe_stem(sw_com.doc_title(doc)) or "capture"
         except Exception:  # noqa: BLE001
             stem = "capture"
-        out = os.path.join(_out_dir(args), "%s-%s-%s.png" % (stem, _safe_stem(view) or "view", stamp))
+        label = view if scope == "viewport" else scope
+        out = os.path.join(_out_dir(args), "%s-%s-%s.png" % (stem, _safe_stem(label) or "view", stamp))
     out = _abs_path(out)
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    if scope != "viewport":
+        notes = []
+        data = shot.capture_window(
+            doc, out, app=sw, scope=scope,
+            status_height=_as_int(args, "status_height", 140),
+            settle_ms=_as_int(args, "settle_ms", 300),
+            notes=notes,
+        )
+        data["op"] = "capture"
+        data["doc"] = sw_com.doc_title(doc)
+        data["scope"] = scope
+        if auto_path:
+            data["autoPath"] = True
+            data["note"] = "没给 path，自动落到 %s（下次想固定位置就传 path）" % out
+        return data
 
     width = _as_int(args, "width", 2400)
     height = _as_int(args, "height", 1000)

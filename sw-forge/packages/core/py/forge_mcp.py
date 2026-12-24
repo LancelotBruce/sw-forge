@@ -94,7 +94,8 @@ LOG_PATH = Path(paths.mcp_log())
 
 def log(text):
     line = "%s %s" % (time.strftime("%m-%d %H:%M:%S"), text)
-    print(line, file=sys.stderr, flush=True)
+    if not os.environ.get("SW_FORGE_LOG_QUIET"):
+        print(line, file=sys.stderr, flush=True)
     try:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         if LOG_PATH.exists() and LOG_PATH.stat().st_size > 8 * 1024 * 1024:

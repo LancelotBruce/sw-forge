@@ -833,6 +833,145 @@ def capture_single(doc, view: str, out_path: str, app=None,
     }
 
 
+def capture_window(doc, out_path: str, app=None, scope: str = "window",
+                   status_height: int = 140, settle_ms: int = 300,
+                   notes: list | None = None) -> dict:
+    """截 SolidWorks 主窗口整窗或底部状态栏（真实桌面抓取）。
+
+    用于验收右下角“完全定义/欠定义”等界面状态；不会进入/退出草图编辑态。
+    通过枚举标题含 SOLIDWORKS 的可见顶层窗口定位主窗，激活目标文档后
+    把窗口置前，再按实际 DPI 缩放映射窗口矩形，从全屏桌面抓图里裁剪。
+    """
+    scope = str(scope or "window").strip().lower()
+    if scope in ("whole", "full", "screen"):
+        scope = "window"
+    if scope in ("status", "status_bar"):
+        scope = "statusbar"
+    if scope not in ("window", "statusbar"):
+        raise sw_com.SwError("BAD_REQUEST：scope 只支持 viewport/window/statusbar")
+    notes = notes if notes is not None else []
+    try:
+        import win32con
+        import win32api
+        import win32gui
+        from PIL import ImageGrab
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError(
+            "WINDOW_CAPTURE_UNAVAILABLE：桌面窗口截图需要 pywin32 和 Pillow（%s）"
+            % type(exc).__name__
+        )
+
+    doc_title = ""
+    try:
+        doc_title = sw_com.doc_title(doc) or ""
+    except Exception:  # noqa: BLE001
+        doc_title = ""
+    activated = False
+    if doc_title:
+        try:
+            activated = bool(sw_com._activate_doc(doc, doc_title))
+        except Exception:  # noqa: BLE001
+            activated = False
+        if activated:
+            time.sleep(0.15)
+
+    cands = []
+
+    def _enum(hwnd, _):
+        if not win32gui.IsWindowVisible(hwnd):
+            return True
+        if win32gui.GetWindowTextLength(hwnd) <= 0:
+            return True
+        title = win32gui.GetWindowText(hwnd) or ""
+        cls = win32gui.GetClassName(hwnd) or ""
+        if "SOLIDWORKS" not in title.upper() and "SOLIDWORKS" not in cls.upper():
+            return True
+        score = 0
+        if doc_title and doc_title.lower() in title.lower():
+            score += 100
+        if "SOLIDWORKS" in title.upper():
+            score += 20
+        if cls.upper().startswith("SOLIDWORKS"):
+            score += 10
+        cands.append((score, hwnd, title, cls))
+        return True
+
+    win32gui.EnumWindows(_enum, None)
+    if not cands:
+        raise sw_com.SwError("WINDOW_NOT_FOUND：没找到可见的 SolidWorks 主窗口")
+    cands.sort(key=lambda x: x[0], reverse=True)
+    score, hwnd, win_title, win_cls = cands[0]
+    title_matched = bool(doc_title and doc_title.lower() in win_title.lower())
+    if doc_title and not title_matched:
+        notes.append("窗口标题未包含目标文档名 %r（当前标题 %r），仍按唯一 SolidWorks 主窗抓取"
+                     % (doc_title, win_title))
+
+    try:
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        win32gui.BringWindowToTop(hwnd)
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception as exc:  # noqa: BLE001
+        notes.append("窗口置前失败（%s: %s），按当前桌面叠放抓取" % (type(exc).__name__, exc))
+    if settle_ms > 0:
+        time.sleep(settle_ms / 1000.0)
+
+    rect = win32gui.GetWindowRect(hwnd)
+    full = ImageGrab.grab(all_screens=True)
+    # 进程可能没声明 DPI aware：GetWindowRect 给逻辑像素，ImageGrab 给物理像素。
+    # 用逻辑虚拟屏尺寸与实际图像宽高的比值得出缩放，避免 2x 屏只截到左上角。
+    vx = win32api.GetSystemMetrics(76)
+    vy = win32api.GetSystemMetrics(77)
+    vw = win32api.GetSystemMetrics(78)
+    vh = win32api.GetSystemMetrics(79)
+    scale_x = (full.width / vw) if vw > 0 else 1.0
+    scale_y = (full.height / vh) if vh > 0 else 1.0
+    x1 = int(round((rect[0] - vx) * scale_x))
+    y1 = int(round((rect[1] - vy) * scale_y))
+    x2 = int(round((rect[2] - vx) * scale_x))
+    y2 = int(round((rect[3] - vy) * scale_y))
+    x1 = max(0, min(full.width - 1, x1))
+    y1 = max(0, min(full.height - 1, y1))
+    x2 = max(x1 + 1, min(full.width, x2))
+    y2 = max(y1 + 1, min(full.height, y2))
+    img = full.crop((x1, y1, x2, y2))
+    full_w, full_h = img.width, img.height
+    status_crop = None
+    if scope == "statusbar":
+        try:
+            sh = max(1, int(status_height))
+        except (TypeError, ValueError):
+            sh = 140
+        top = max(0, img.height - sh)
+        img = img.crop((0, top, img.width, img.height))
+        status_crop = {"top": top, "height": img.height, "requestedHeight": sh}
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    img.save(out_path)
+    return {
+        "path": out_path,
+        "width": img.width,
+        "height": img.height,
+        "scope": scope,
+        "window": {
+            "hwnd": int(hwnd),
+            "title": win_title,
+            "className": win_cls,
+            "titleMatched": title_matched,
+            "logicalRect": list(rect),
+            "physicalRect": [x1, y1, x2, y2],
+            "scale": [round(scale_x, 4), round(scale_y, 4)],
+            "windowSize": [full_w, full_h],
+            "activated": activated,
+        },
+        "statusbar": status_crop,
+        "bytes": os.path.getsize(out_path) if os.path.exists(out_path) else 0,
+        "notes": notes,
+    }
+
+
 def _cell_image(raw_path: str, box, cell_w: int, cell_h: int, out_path: str):
     """按轮廓裁掉背景，等比缩放进格子、居中摆放。
 

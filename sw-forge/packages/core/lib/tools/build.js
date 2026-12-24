@@ -83,29 +83,136 @@ const ENTITY_REF = {
   ],
 }
 
+const POINT_REF = {
+  oneOf: [
+    {
+      type: 'object',
+      properties: {
+        point: { type: 'integer', minimum: 0, description: 'GetSketchPoints2 下标（0 起）' },
+      },
+      required: ['point'],
+      additionalProperties: false,
+    },
+    {
+      type: 'object',
+      properties: {
+        point: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 2,
+          maxItems: 3,
+          description: '草图局部坐标 [x,y] mm，按容差匹配最近的 SketchPoint',
+        },
+        tolerance_mm: { type: 'number', minimum: 0, description: '坐标匹配容差 mm，默认 0.05' },
+        tol: { type: 'number', minimum: 0, description: 'tolerance_mm 的别名' },
+      },
+      required: ['point'],
+      additionalProperties: false,
+    },
+    {
+      type: 'object',
+      properties: {
+        center_of: {
+          oneOf: [
+            { type: 'integer', minimum: 0 },
+            {
+              type: 'object',
+              properties: {
+                index: { type: 'integer', minimum: 0 },
+                seg: { type: 'integer', minimum: 0 },
+              },
+              required: ['index'],
+              additionalProperties: false,
+            },
+          ],
+          description: '取该圆/圆弧的圆心点',
+        },
+      },
+      required: ['center_of'],
+      additionalProperties: false,
+    },
+    {
+      type: 'object',
+      properties: {
+        endpoint_of: {
+          oneOf: [
+            { type: 'integer', minimum: 0 },
+            {
+              type: 'object',
+              properties: {
+                index: { type: 'integer', minimum: 0 },
+                seg: { type: 'integer', minimum: 0 },
+              },
+              required: ['index'],
+              additionalProperties: false,
+            },
+          ],
+          description: '取该段的起点或终点',
+        },
+        which: { type: 'string', enum: ['start', 'end'], description: '默认 start' },
+      },
+      required: ['endpoint_of'],
+      additionalProperties: false,
+    },
+  ],
+}
+
+// 约束引用：实体（整数/{index,seg}）或点级引用（point/center_of/endpoint_of）。
+const CONSTRAINT_REF = {
+  description:
+    '实体引用（整数或 {"index":i,"seg":j}），或点引用：' +
+    '{"point":i}（0 起点下标）、{"point":[x,y]}（草图局部 mm）、' +
+    '{"center_of":实体引用}、{"endpoint_of":实体引用,"which":"start"|"end"}',
+  oneOf: [...ENTITY_REF.oneOf, ...POINT_REF.oneOf],
+}
+
 const CONSTRAINT = {
   type: 'object',
   description:
-    '草图几何关系（退出草图前施加）。a/b 为 entities 下标；' +
-    'tangent/concentric/collinear/parallel/perpendicular/equal 需要两个实体，' +
+    '草图几何关系（退出草图前施加）。a/b 可以是实体下标，也可以是点级引用（用于 coincident/midpoint/fix 到点）；' +
+    'tangent/concentric/collinear/parallel/perpendicular/equal/coincident/midpoint 需要两个对象，' +
     'horizontal/vertical/fix 只给 a。端点重合在坐标完全相同时由 SW 自动推断，无需显式声明。',
   properties: {
     type: {
       type: 'string',
       enum: [
         'tangent', 'concentric', 'collinear', 'horizontal', 'vertical',
-        'parallel', 'perpendicular', 'equal', 'fix',
+        'parallel', 'perpendicular', 'equal', 'coincident', 'midpoint', 'fix',
       ],
       description:
         'tangent=相切（直线-圆弧/圆弧-圆弧）；concentric=同心（两圆/弧）；' +
         'collinear=共线；horizontal/vertical=水平/竖直；parallel/perpendicular=平行/垂直；' +
-        'equal=等半径/等长；fix=固定（仅用于明确锚点，勿批量伪造完全定义）。' +
-        '对称/中点/端点重合暂不支持（端点坐标相同会自动重合）。',
+        'equal=等半径/等长；coincident=重合（两个点，或点与线）；' +
+        'midpoint=中点（a=线段，b=点引用）；fix=固定（可给实体或点引用，仅用于明确锚点，勿批量伪造完全定义）。' +
+        '对称（symmetric）需要三个对象，暂未开放。',
     },
-    a: ENTITY_REF,
-    b: ENTITY_REF,
+    a: CONSTRAINT_REF,
+    b: CONSTRAINT_REF,
   },
   required: ['type', 'a'],
+  additionalProperties: false,
+}
+
+const ARC_END_CONDITION = {
+  type: 'object',
+  description:
+    '圆弧尺寸端点条件：index 为 1(起点端)/2(终点端) 或 start/end，' +
+    'condition 为 none/center/min/max 或 0..3。',
+  properties: {
+    index: {
+      oneOf: [
+        { type: 'integer', enum: [1, 2] },
+        { type: 'string', enum: ['start', 'end', 'first', 'second'] },
+      ],
+    },
+    condition: {
+      oneOf: [
+        { type: 'string', enum: ['none', 'center', 'min', 'max'] },
+        { type: 'integer', enum: [0, 1, 2, 3] },
+      ],
+    },
+  },
+  required: ['index', 'condition'],
   additionalProperties: false,
 }
 
@@ -134,6 +241,7 @@ const DIMENSION = {
       maxItems: 2,
       description: '尺寸文字位置 [x,y] mm（草图坐标），省略自动摆放。',
     },
+    arc_end_condition: ARC_END_CONDITION,
   },
   required: ['type', 'a'],
   additionalProperties: false,
@@ -164,15 +272,15 @@ const STEP = {
       type: 'array',
       items: CONSTRAINT,
       description:
-        'sketch 专用：几何关系列表（相切/同心/共线/水平等），在退出草图前施加。' +
-        'a/b 用 entities 下标引用；约束失败不会中断草图，但会在返回的 constraints 里列出。',
+        'sketch 专用：几何关系列表（相切/同心/共线/水平/重合/中点等），在退出草图前施加。' +
+        'a/b 用 entities 下标或点级引用（point/center_of/endpoint_of）；约束失败不会中断草图，但会在返回的 constraints 里列出。',
     },
     dimensions: {
       type: 'array',
       items: DIMENSION,
       description:
         'sketch 专用：驱动尺寸列表（半径/直径/长度/水平/竖直/距离/角度），退出草图前施加。' +
-        'a/b 用 entities 下标引用；单条失败不中断草图，在返回的 dimensions 里列出。',
+        'a/b 用 entities 下标引用，可选 arc_end_condition 控制圆弧尺寸端点；单条失败不中断草图，在返回的 dimensions 里列出。',
     },
     sketch: {
       type: 'string',

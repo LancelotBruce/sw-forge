@@ -2,6 +2,14 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-24（工具完善第 2 步：`sketch_info` 扩展状态/几何关系/尺寸清单）
+
+- `packages/feature/py/ops_aux.py`：`sketch_info` 保持只读并兼容原有字段，新增：
+  - `constrainedStatus`（`ISketch.GetConstrainedStatus` 原值）+ `constrainedStatusName` + `constrainedStatusLabel`（中文）+ `fullyConstrained`（仅 `3=完全定义` 为 true）；附 `statusNote` 说明是内存实时回读、未保存/重开。
+  - `relationCount` / `relations[]` / `relationSummary`：逐条列几何关系 `type` / `typeName` / `entityCount` / `entityTypes` / `entityTypeNames` / `entities[]`（点给 `pointMm`，线和圆弧给 `from`/`to`/`lengthMm`/`construction`，圆弧另给 `radiusMm`/`centerMm`），以及 `suppressed`。
+  - `dimensionCount` / `dimensions[]` / `dimensionSummary`：通过 `sw_com.iter_display_dimensions(feat)` 遍历本草图显示尺寸，逐条给 `name`（如 `D1@草图1`）/ `fullName` / `valueMm` / `dimensionType` / `dimensionTypeName` / `isReference` / `drivenState` / `driving`，弧端尺寸另给 `arcEndConditions` 与 `arcEndConditionNames`。
+- 实机验证（SW2024 SP0.1，E 仓库代码直连）：`钩形草图_完全定义.SLDPRT / 草图1` → `constrainedStatus=3`、`fullyConstrained=true`、22 条关系（tangent×5、coincident×2、equal×1、fixed×3、vertical×1、horizontal×1、distance×5、radius×4）、9 个尺寸（linear×5、radial×4，D2 带 `min` 弧端条件）；欠定义反例 `零件15.SLDPRT / 草图1` → `constrainedStatus=2` 欠定义、19 条关系、8 个尺寸。两例均未保存或修改文档。
+
 ## [未发布] 2026-12-23（P0 后续：钣金基体法兰厚度 / 旋转曲面角度接入 `feat_edit`）
 
 `ops_feature.py` 新增统一编辑策略 `base_flange`（exact `SMBaseFlange`，字段 `thickness`/`thickness_mm`，mm，positive，custom `base_flange_data`）与 `surface_revolve`（exact `RevolvRefSurf`，字段 `angle`/`angle_deg`，度，positive，max 360，custom `surface_revolve_data`）；`_edit_match_strategy` 改为先遍历全部 exact 再匹配 contains，避免 `RevolvRefSurf` 被 `revolve` 的 `contains=("revolv",)` 抢走。新增通用定义对象编辑链 `_feat_edit_single_def`：仅支持 `scope=current`，支持 `dry_run`，写前读旧定义 → `AccessSelections(doc, feat)` → 改字段 → `ModifyDefinition(def, doc, empty_dispatch())` → `ReleaseSelectionAccess` → `EditRebuild3` → fresh `GetDefinition` 回读 → whatsWrong/特征错误码检查；失败按原定义回滚并回读确认。响应含 `definitionBefore`/`definitionAfter`/`definitionChanged`/`geometryChanged`，曲面另附 `geometrySignatureBefore/After`。

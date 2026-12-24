@@ -10,7 +10,7 @@
 
 本模块只新增 op，不改任何既有 op 的行为：
   sketch_cleanup  清掉未被任何特征消耗的孤儿草图（dry_run 可先看）
-  sketch_info     只读：列草图图元（类型/端点/半径/圆心/构造线）
+  sketch_info     只读：列草图图元 + 约束状态 + 几何关系 + 尺寸清单
 
 （按名删单个特征/草图的 `feat_delete` 已由另一路并行修工具加在
  ops_feature.py，这里不重复定义。）
@@ -155,6 +155,218 @@ def _point_mm(p):
         return None
 
 
+# ------------------------------------------------------------ 内部：草图状态/关系/尺寸回读
+
+def _relation_type_name(code):
+    return sw_com.SKETCH_RELATION_TYPE_NAMES.get(code, "type_%d" % code)
+
+
+def _relation_entity_type_name(code):
+    return sw_com.SKETCH_RELATION_ENTITY_TYPE_NAMES.get(code, "type_%d" % code)
+
+
+def _relation_entity_info(ent, typ):
+    """把几何关系里的一个实体转成可读几何描述（不承诺内部段序号）。"""
+    code = int(typ)
+    item = {
+        "entityType": code,
+        "entityTypeName": _relation_entity_type_name(code),
+    }
+    if ent is None:
+        return item
+    if code == 2:  # point
+        pt = _point_mm(ent)
+        if pt is not None:
+            item["pointMm"] = pt
+        return item
+    # line / arc 等段实体都支持端点、长度、构造标志
+    try:
+        start, end = sw_com._seg_endpoints_mm(ent)
+        item["from"] = [round(start[0], 3), round(start[1], 3)]
+        item["to"] = [round(end[0], 3), round(end[1], 3)]
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        item["lengthMm"] = round(float(sw_com._value(ent, "GetLength")) * 1000.0, 4)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        construction = sw_com._value(ent, "ConstructionGeometry")
+        if construction is not None:
+            item["construction"] = bool(construction)
+    except Exception:  # noqa: BLE001
+        pass
+    if code == 4:  # arc
+        try:
+            item["radiusMm"] = round(float(sw_com._value(ent, "GetRadius")) * 1000.0, 4)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            cm = _point_mm(sw_com._value(ent, "GetCenterPoint2"))
+            if cm is not None:
+                item["centerMm"] = cm
+        except Exception:  # noqa: BLE001
+            pass
+    return item
+
+
+def _sketch_status_info(sketch):
+    raw = _value(sketch, "GetConstrainedStatus")
+    if raw is None:
+        return {
+            "constrainedStatus": None,
+            "constrainedStatusName": None,
+            "constrainedStatusLabel": None,
+            "fullyConstrained": None,
+        }
+    try:
+        code = int(raw)
+    except Exception:  # noqa: BLE001
+        return {
+            "constrainedStatus": None,
+            "constrainedStatusName": None,
+            "constrainedStatusLabel": None,
+            "fullyConstrained": None,
+        }
+    return {
+        "constrainedStatus": code,
+        "constrainedStatusName": sw_com.SKETCH_CONSTRAINED_STATUS_NAMES.get(code, "status_%d" % code),
+        "constrainedStatusLabel": sw_com.SKETCH_CONSTRAINED_STATUS_LABELS.get(code, "未知状态"),
+        "fullyConstrained": code == 3,
+    }
+
+
+def _sketch_relations_info(sketch):
+    try:
+        rm = sw_com._value(sketch, "RelationManager")
+        rels = list(sw_com._value(rm, "GetRelations", 0) or [])
+    except Exception:  # noqa: BLE001
+        return {"relationCount": None, "relations": [], "relationSummary": {}}
+
+    relations = []
+    summary = {}
+    for idx, rel in enumerate(rels):
+        try:
+            code = int(sw_com._value(rel, "GetRelationType"))
+        except Exception:  # noqa: BLE001
+            continue
+        name = _relation_type_name(code)
+        summary[name] = summary.get(name, 0) + 1
+        try:
+            raw_types = list(sw_com._value(rel, "GetEntitiesType") or [])
+            types = [int(t) for t in raw_types]
+        except Exception:  # noqa: BLE001
+            types = []
+        try:
+            raw_ents = list(sw_com._value(rel, "GetEntities") or [])
+        except Exception:  # noqa: BLE001
+            raw_ents = []
+        entities = []
+        for j, typ in enumerate(types):
+            ent = raw_ents[j] if j < len(raw_ents) else None
+            entities.append(_relation_entity_info(ent, typ))
+        try:
+            count_raw = sw_com._value(rel, "GetEntitiesCount")
+            entity_count = int(count_raw) if count_raw is not None else len(entities)
+        except Exception:  # noqa: BLE001
+            entity_count = len(entities)
+        item = {
+            "index": idx,
+            "type": code,
+            "typeName": name,
+            "entityCount": entity_count,
+            "entityTypes": types,
+            "entityTypeNames": [_relation_entity_type_name(t) for t in types],
+            "entities": entities,
+        }
+        try:
+            suppressed = sw_com._value(rel, "Suppressed")
+            if suppressed is not None:
+                item["suppressed"] = bool(suppressed)
+        except Exception:  # noqa: BLE001
+            pass
+        relations.append(item)
+
+    return {
+        "relationCount": len(relations),
+        "relations": relations,
+        "relationSummary": summary,
+    }
+
+
+def _sketch_dimensions_info(feat):
+    dims = []
+    summary = {}
+    for dd in sw_com.iter_display_dimensions(feat):
+        try:
+            dim = sw_com._value(dd, "GetDimension2", 0)
+        except Exception:  # noqa: BLE001
+            dim = None
+        if dim is None:
+            continue
+        try:
+            value_mm = round(float(sw_com._value(dim, "SystemValue")) * 1000.0, 4)
+        except Exception:  # noqa: BLE001
+            value_mm = None
+        try:
+            selection_name = str(sw_com._value(dd, "GetNameForSelection") or "")
+        except Exception:  # noqa: BLE001
+            selection_name = ""
+        try:
+            full_name = str(sw_com._value(dim, "FullName") or "")
+        except Exception:  # noqa: BLE001
+            full_name = ""
+        dd_type = _value(dd, "GetType")
+        if dd_type is None:
+            dd_type = _value(dim, "GetType")
+        try:
+            type_code = int(dd_type) if dd_type is not None else None
+        except Exception:  # noqa: BLE001
+            type_code = None
+        type_name = (sw_com.SKETCH_DIMENSION_TYPE_NAMES.get(type_code, "type_%d" % type_code)
+                     if type_code is not None else "unknown")
+        summary[type_name] = summary.get(type_name, 0) + 1
+        short_from_full = full_name.split("@", 2)[0] if full_name else ""
+        item = {
+            "name": selection_name or short_from_full,
+            "fullName": full_name,
+            "valueMm": value_mm,
+            "dimensionType": type_code,
+            "dimensionTypeName": type_name,
+        }
+        is_ref = _value(dim, "IsReference")
+        if is_ref is not None:
+            item["isReference"] = bool(is_ref)
+        try:
+            driven_raw = sw_com._value(dim, "DrivenState")
+            if driven_raw is not None:
+                driven_code = int(driven_raw)
+                item["drivenState"] = sw_com.DIMENSION_DRIVEN_STATE_NAMES.get(
+                    driven_code, "state_%d" % driven_code)
+                item["driving"] = driven_code == 2
+        except Exception:  # noqa: BLE001
+            pass
+        # 弧长/弧端尺寸的端点条件（SetArcEndCondition 的回读）：[起点, 终点]
+        conds = []
+        for cond_idx in (1, 2):
+            try:
+                conds.append(int(sw_com._value(dim, "GetArcEndCondition", cond_idx)))
+            except Exception:  # noqa: BLE001
+                conds.append(0)
+        if any(conds):
+            item["arcEndConditions"] = conds
+            item["arcEndConditionNames"] = [
+                sw_com.SKETCH_ARC_END_CONDITIONS.get(c, "state_%d" % c) for c in conds
+            ]
+        dims.append(item)
+
+    return {
+        "dimensionCount": len(dims),
+        "dimensions": dims,
+        "dimensionSummary": summary,
+    }
+
+
 # ------------------------------------------------------------ op：孤儿草图清扫
 
 @op
@@ -216,7 +428,7 @@ def sketch_cleanup(args):
 
 @op
 def sketch_info(args):
-    """只读：回读一张草图的图元清单（排查回转跨轴/轮廓漂移/中心线位置用）。
+    """只读：回读一张草图的图元清单 + 约束状态 + 几何关系 + 尺寸清单。
 
     args:
       sketch  草图名（必填；也认 name）
@@ -226,6 +438,16 @@ def sketch_info(args):
     反变换——反变换要先进草图态拿 ActiveSketch，只读 op 不碰编辑态）。
     每段：from/to（端点 mm）、lengthMm、construction（是否构造线/中心线）、
     kind（circle/arc/line/other，靠 GetRadius+IsCircle 推断）、radiusMm、centerMm。
+
+    2026-12-24 扩展（工具完善第 2 步）：
+      · constrainedStatus / constrainedStatusName / constrainedStatusLabel /
+        fullyConstrained：直接读 ISketch.GetConstrainedStatus（3=完全定义）；
+      · relationCount / relations / relationSummary：逐条列几何关系的类型码、
+        友好名、实体类型及几何描述（端点/半径/圆心，点给 pointMm）；
+      · dimensionCount / dimensions / dimensionSummary：逐条列草图显示尺寸的
+        名称、当前值 mm、类型、驱动/从动状态，以及弧端条件；
+      · statusNote：说明状态是当前内存实时回读，未做保存/重开复核（保持只读，
+        不保存也不关闭文档）。
     """
     doc = _target_doc(_sw(args), args)
     name = str(_need(args, "sketch") or args.get("name")).strip()
@@ -316,6 +538,14 @@ def sketch_info(args):
         "coordNote": "坐标是草图局部 mm（未做 ModelToSketch 反变换）",
         "segments": out_segs,
     }
+    # 2026-12-24：约束状态 / 几何关系 / 尺寸清单（只读回读）
+    result.update(_sketch_status_info(sketch))
+    result.update(_sketch_relations_info(sketch))
+    result.update(_sketch_dimensions_info(row["feat"]))
+    result["statusNote"] = (
+        "constrainedStatus 为当前内存中草图的实时回读，未保存也未重开文档；"
+        "如需落盘复核，请先保存并重新打开后再调用 sketch_info。"
+    )
     if xs:
         result["bboxMm"] = [round(min(xs), 3), round(min(ys), 3), round(max(xs), 3), round(max(ys), 3)]
     cl = [s for s in out_segs if s.get("construction")]

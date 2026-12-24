@@ -12,7 +12,7 @@
    取网格体"的路径，在本机都不可用。
 2. `SurfaceFromMesh` 在本机 SW2024 所有参数组合返回 -1（导入体、
    ConvertToMeshBody 造出的网格体、球体网格均实测）。这条路径需要
-   SW2022 及以下版本——**mesh_to_surface 因此封存**，不是待修。
+   SW2022 及以下版本——**mesh_to_surface 属于版本不适配**，保留入口不删。
 3. 网格本来就是文件格式：STL 的面数、包围盒、法向纯 Python 就能解
    （二进制 84+50*N 字节，ASCII 逐行 token）。所以 `mesh_info` /
    `mesh_compare` 改成**直接解析 STL 文件**：依赖从"SW 版本行为"
@@ -20,7 +20,7 @@
    SW 那边只负责给目标实体的包围盒，两边一比就完事。
 
 状态：0.2.0，23 个 op 实机验收 21 通过（mesh 两工具走文件解析复活，
-mesh_to_surface 封存）。
+mesh_to_surface 版本不适配）。
 """
 
 import os
@@ -325,7 +325,7 @@ def mesh_info(args):
 
 
 def mesh_to_surface(args):
-    """网格拟合成曲面——**已封存**。
+    """网格拟合成曲面——**版本不适配，入口保留**。
 
     SurfaceFromMesh 是唯一能把网格变成可加工几何的口子，但本机 SW2024
     实测所有参数组合（导入体 / ConvertToMeshBody 造出的网格体 / 球体网格，
@@ -333,9 +333,9 @@ def mesh_to_surface(args):
     这条路径需要 SW2022 及以下版本。本工具不再尝试调用，如实报版本限制。
     """
     raise sw_com.SwError(
-        "SURFACE_SEALED：SurfaceFromMesh 在本机 SW2024 所有参数组合返回 -1"
+        "SURFACE_SEALED：版本不适配——SurfaceFromMesh 在本机 SW2024 所有参数组合返回 -1"
         "（导入体、ConvertToMeshBody 造出的网格体、球体网格均实测）。"
-        "这条路径需要 SW2022 及以下版本，本机不可用——此工具封存，不建议再试"
+        "这条路径需要 SW2022 及以下版本，本机不可用；入口保留，不建议再试"
     )
 
 

@@ -8,7 +8,7 @@ SolidWorks 网格与逆向工具包（Node 工具 + Python 桥 op）。系列里
 | --- | --- | --- |
 | `sw_mesh_import` | 导入 STL，指定模型类型与单位 | 可用（导入体不可枚举是事实） |
 | `sw_mesh_info` | 解 STL 文件：面数、顶点数、包围盒 | 可用（纯 Python 解文件） |
-| `sw_mesh_to_surface` | 网格拟合曲面（`SurfaceFromMesh`） | **封存**（SW2024 不支持） |
+| `sw_mesh_to_surface` | 网格拟合曲面（`SurfaceFromMesh`） | **版本不适配**（SW2024 不兼容，入口保留） |
 | `sw_mesh_compare` | STL 包围盒 vs 实体包围盒，逆向验收 | 可用（纯 Python 解文件） |
 
 ---
@@ -24,7 +24,7 @@ SolidWorks 网格与逆向工具包（Node 工具 + Python 桥 op）。系列里
    枚举不到任何网格体）。凡是"导入后再从 SW 里取网格体"的路径在本机都不可用。
 2. **`SurfaceFromMesh` 在本机 SW2024 所有参数组合返回 -1**（导入体、`ConvertToMeshBody`
    造出的网格体、球体网格均实测）。这条路径需要 **SW2022 及以下版本**——
-   `sw_mesh_to_surface` 因此封存，不是待修。
+   `sw_mesh_to_surface` 属于版本不适配，入口保留不删。
 
 所以这个包改了活法：**网格本来就是文件格式**。`sw_mesh_info` / `sw_mesh_compare`
 改成**纯 Python 直接解 STL 文件**（二进制 84+50×N 字节，ASCII 逐行 token）——
