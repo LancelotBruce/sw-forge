@@ -469,6 +469,17 @@ def close(args):
          于是"没点名"→关掉全部 3 个文档（含不归它的活件）。
       2. 不点名且没 all=true → 报 NEED_TARGET 并列出当前文档，不再默默全关。
     """
+    # 2026-12-24：title 是有意废弃的字段（曾被静默忽略，未点名时误关过全部文档），
+    # 不做别名兼容；但要直接告诉调用方正确写法，避免 MCP/Agent 反复试错。
+    if "title" in args:
+        raise sw_com.SwError(
+            "BAD_REQUEST：close 用 doc 定位文档，不接受 title（历史上 title 被忽略并"
+            "导致误关全部文档，已刻意拒绝）。请改传 doc=「文档标题或完整路径」。")
+    if "delete" in args:
+        raise sw_com.SwError(
+            "BAD_REQUEST：close 只关闭文档、不删除磁盘文件。清理测试件请用 "
+            "dev_close {doc=「标题」, delete=true}（仅允许删测试目录内文件）；"
+            "保留改动后关闭用 close {doc, save:true}，丢弃改动用 close {doc, save:false}。")
     _check_args(args, {"doc", "all", "untitled", "save", "saveAs", "outDir",
                        "force", "launch"}, "close")
     sw = _sw(args)

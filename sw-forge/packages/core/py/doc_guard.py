@@ -125,11 +125,24 @@ def check(sw, op, args, rebind=False) -> str:
     _PENDING.update(path="", doc=None, sw=None, identity=None, title="")
     name = str(args.get("doc") or "").strip()
     if not name:
+        # 2026-12-24：只给“用 status 看”还不够，多会话/排队时调用方要反复试。
+        # 异常路径上顺手列出当前打开的标题（枚举失败不影响原拦截）。
+        doc_hint = ""
+        try:
+            opened = [str(sw_com.doc_title(d) or "").strip()
+                      for d in sw_com.open_documents(sw)]
+            opened = [t for t in opened if t][:10]
+            if opened:
+                doc_hint = ("\n当前打开的文档：%s。把其中一个标题作为 doc 传入；"
+                            "若列表为空，先 open/dev_new 建目标件。"
+                            % "、".join(opened))
+        except Exception:  # noqa: BLE001
+            doc_hint = ""
         raise sw_com.SwError(
             "DOC_REQUIRED：%s 是写操作，必须显式给 doc（文档标题或全路径）。"
             "不带 doc 会落到「当前活动文档」，而活动文档会被面板或别的会话的"
             "一次 status/capture 切走——2026-12-20 就是这样把特征建到了用户"
-            "正式件上。先用 status 看有哪些文档，再把 doc 写明。" % op
+            "正式件上。先用 status 看有哪些文档，再把 doc 写明。" % op + doc_hint
         )
     _reject_ambiguous(sw, name)
     doc = sw_com.focus_doc(sw, name)

@@ -386,6 +386,15 @@ def dev_close(args):
     delete=true 连落盘文件一起删——只删测试目录里的，别处一律不碰。
     stale=true（不配 doc）：一次删掉测试目录里当前没开着的 测试_*.SLDPRT。
     """
+    # 2026-12-24：dev_close 是测试件的丢弃式清理（close_document(discard=True)，
+    # delete=true 还会删测试目录文件），没有 save 参数。明确引导到 close，避免
+    # 调用方传 save:false 时只得到一句“不认识 save”而不知道该怎么关。
+    if "save" in args:
+        raise sw_com.SwError(
+            "BAD_REQUEST：dev_close 是测试件的丢弃式清理，关闭时不保存改动，"
+            "因此没有 save 参数。要保存后关闭请用 close {doc=「标题」, save:true}；"
+            "要丢弃未保存改动直接关闭，请用 close {doc, save:false}"
+            "（非本桥创建的文档还需 force:true）。")
     ops_doc._check_args(args, {"doc", "title", "all", "delete", "stale", "launch"}, "dev_close")
     sw = _sw(args)
     title = str(args.get("doc") or args.get("title") or "").strip()

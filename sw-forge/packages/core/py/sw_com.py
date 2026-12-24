@@ -6968,7 +6968,7 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                         reverse=bool(step.get("reverse", False)),
                         merge=bool(step.get("merge", True)),
                         cap_ends=bool(step.get("cap_ends", False)),
-                        draft_deg=float(step.get("draft", 0.0) or 0.0),
+                        draft_deg=float((step.get("draft") if step.get("draft") is not None else step.get("draft_deg", 0.0)) or 0.0),
                         cut=(op == "cut"),
                     ))
                 else:
@@ -6980,7 +6980,7 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                     cut=(op == "cut") or bool(step.get("cut", False)),
                     reverse=bool(step.get("reverse", False)),
                     merge=bool(step.get("merge", True)),
-                    draft_deg=float(step.get("draft", 0.0) or 0.0),
+                    draft_deg=float((step.get("draft") if step.get("draft") is not None else step.get("draft_deg", 0.0)) or 0.0),
                     # one_way：cut 只朝一侧切（不加就是老的双向盲切）
                     one_way=bool(step.get("one_way", False)),
                 ))
