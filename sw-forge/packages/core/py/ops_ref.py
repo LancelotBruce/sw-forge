@@ -10,6 +10,8 @@
 实测路径见 packages/core/CHANGELOG.md 的 2026-12-19 条目。
 """
 
+import hashlib
+import json
 import math
 import os
 import sys
@@ -381,31 +383,248 @@ def _smooth_circular(pts, window=7, passes=3):
     return current
 
 
-def _parse_scale(args):
-    """解析 scale：数字 / {p1_px,p2_px,length_mm} / {mm_per_px}；也接受 scale_mm_per_px。"""
-    raw = args.get("scale", args.get("scale_mm_per_px"))
-    if raw in (None, ""):
-        return 1.0
-    if isinstance(raw, (int, float, str)):
-        val = _num(raw, 1.0, "scale")
-        if val <= 0:
-            _fail("BAD_REQUEST", "scale 必须 > 0")
-        return val
+def _present(value):
+    return value is not None and value != ""
+
+
+def _parse_scale_details(args):
+    """解析 scale / span 标定，返回 {mm_per_px, mode, anchor_mm, note}。
+
+    scale 可为数字 / {mm_per_px} / {p1_px,p2_px,length_mm}；span 是两点标定别名，
+    也接受 [x1,y1,x2,y2,length_mm] 五元数组。scale 与 span 互斥。
+    """
+    has_span = _present(args.get("span"))
+    has_scale = _present(args.get("scale")) or _present(args.get("scale_mm_per_px"))
+    if has_span and has_scale:
+        _fail("BAD_REQUEST", "scale 与 span 只能提供一个")
+    raw = args.get("span") if has_span else args.get("scale")
+    if not _present(raw):
+        raw = args.get("scale_mm_per_px")
+    if not _present(raw):
+        return {"mm_per_px": 1.0, "mode": "none", "anchor_mm": None,
+                "note": "未提供 scale/span/quad，默认 1 mm/px"}
+
+    def span_result(p1, p2, length, label):
+        vals = [p1[0], p1[1], p2[0], p2[1], length]
+        if not all(math.isfinite(float(v)) for v in vals):
+            _fail("BAD_REQUEST", "%s 标定数值必须有限" % label)
+        dist = math.hypot(float(p1[0]) - float(p2[0]), float(p1[1]) - float(p2[1]))
+        if dist <= 1e-9 or length <= 0:
+            _fail("BAD_REQUEST", "%s 标定失败：两点重合或 length_mm<=0" % label)
+        return {"mm_per_px": float(length) / dist, "mode": "span",
+                "anchor_mm": float(length), "note": "同平面两点实际间距"}
+
+    if isinstance(raw, (list, tuple)):
+        if len(raw) != 5:
+            _fail("BAD_REQUEST", "span 五元数组应为 [x1,y1,x2,y2,length_mm]，收到 %r" % (raw,))
+        vals = [_num(v, 0, "span") for v in raw]
+        return span_result((vals[0], vals[1]), (vals[2], vals[3]), vals[4], "span")
     if isinstance(raw, dict):
         if raw.get("mm_per_px") not in (None, ""):
             val = _num(raw.get("mm_per_px"), 1.0, "scale.mm_per_px")
-            if val <= 0:
-                _fail("BAD_REQUEST", "scale.mm_per_px 必须 > 0")
-            return val
+            if not math.isfinite(val) or val <= 0:
+                _fail("BAD_REQUEST", "scale.mm_per_px 必须 > 0 且有限")
+            return {"mm_per_px": val, "mode": "scale", "anchor_mm": None,
+                    "note": "显式 mm/px 比例"}
         if all(k in raw for k in ("p1_px", "p2_px", "length_mm")):
             p1 = _pair(raw.get("p1_px"), [0, 0], "scale.p1_px")
             p2 = _pair(raw.get("p2_px"), [0, 0], "scale.p2_px")
             length = _num(raw.get("length_mm"), 0, "scale.length_mm")
-            dist = ((p1[0] - p2[0]) ** 2 + (p1[1] - p2[1]) ** 2) ** 0.5
-            if dist <= 1e-9 or length <= 0:
-                _fail("BAD_REQUEST", "scale 标定失败：p1_px/p2_px 重合或 length_mm<=0")
-            return length / dist
-    _fail("BAD_REQUEST", "scale 只能是数字、{mm_per_px} 或 {p1_px,p2_px,length_mm}")
+            return span_result(p1, p2, length, "scale")
+    if isinstance(raw, (int, float, str)):
+        val = _num(raw, 1.0, "scale")
+        if not math.isfinite(val) or val <= 0:
+            _fail("BAD_REQUEST", "scale 必须 > 0 且有限")
+        return {"mm_per_px": val, "mode": "scale", "anchor_mm": None,
+                "note": "显式 mm/px 比例"}
+    _fail("BAD_REQUEST", "scale 只能是数字、{mm_per_px}、{p1_px,p2_px,length_mm}；span 可为同结构或五元数组")
+
+
+def _parse_scale(args):
+    """兼容旧调用：只返回 mm_per_px。"""
+    return _parse_scale_details(args)["mm_per_px"]
+
+
+def _parse_quad(value, source_size):
+    """校验 quad=[x1,y1,x2,y2,x3,y3,x4,y4]（左上/右上/右下/左下）并返回四点。"""
+    if not isinstance(value, (list, tuple)) or len(value) != 8:
+        _fail("BAD_REQUEST", "quad 必须是 [x1,y1,x2,y2,x3,y3,x4,y4] 八元数组")
+    vals = []
+    for i, v in enumerate(value):
+        num = _num(v, 0, "quad[%d]" % i)
+        if not math.isfinite(num):
+            _fail("BAD_REQUEST", "quad[%d] 必须是有限数字" % i)
+        vals.append(num)
+    pts = [(vals[0], vals[1]), (vals[2], vals[3]),
+           (vals[4], vals[5]), (vals[6], vals[7])]
+    w, h = source_size
+    for i, (x, y) in enumerate(pts):
+        if not (0 <= x < w and 0 <= y < h):
+            _fail("BAD_REQUEST", "quad 第 %d 个角点 (%.3f,%.3f) 超出原图范围 %dx%d"
+                  % (i + 1, x, y, w, h))
+    crosses = []
+    for i in range(4):
+        ax, ay = pts[i]
+        bx, by = pts[(i + 1) % 4]
+        cx, cy = pts[(i + 2) % 4]
+        crosses.append((bx - ax) * (cy - by) - (by - ay) * (cx - bx))
+    if any(c <= 1e-6 for c in crosses):
+        _fail("BAD_REQUEST", "quad 四角须按左上、右上、右下、左下顺序围成凸四边形")
+    area = 0.5 * abs(sum(pts[i][0] * pts[(i + 1) % 4][1]
+                         - pts[(i + 1) % 4][0] * pts[i][1] for i in range(4)))
+    if area <= 400.0:
+        _fail("BAD_REQUEST", "quad 四角围成面积过小（%.1f px²，需 >400）" % area)
+    return pts
+
+
+def _parse_face_size(value):
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        _fail("BAD_REQUEST", "face_size_mm 必须是 [宽,高] 两个数字（mm）")
+    w = _num(value[0], 0, "face_size_mm[0]")
+    h = _num(value[1], 0, "face_size_mm[1]")
+    if not (math.isfinite(w) and math.isfinite(h)) or w <= 0 or h <= 0:
+        _fail("BAD_REQUEST", "face_size_mm 宽高必须为正且有限")
+    if max(w, h) / min(w, h) >= 60.0:
+        _fail("BAD_REQUEST", "face_size_mm 宽高比过大（需 <60）")
+    return w, h
+
+
+def _solve_linear(a, b):
+    n = len(b)
+    m = [list(a[i]) + [b[i]] for i in range(n)]
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda r: abs(m[r][col]))
+        if abs(m[pivot][col]) < 1e-12:
+            return None
+        if pivot != col:
+            m[col], m[pivot] = m[pivot], m[col]
+        pv = m[col][col]
+        for j in range(col, n + 1):
+            m[col][j] /= pv
+        for r in range(n):
+            if r == col:
+                continue
+            fac = m[r][col]
+            if abs(fac) <= 1e-15:
+                continue
+            for j in range(col, n + 1):
+                m[r][j] -= fac * m[col][j]
+    return [m[i][n] for i in range(n)]
+
+
+def _perspective_coeffs(dst_pts, src_pts):
+    """求 Pillow PERSPECTIVE 系数：输出/校正坐标 → 输入原图坐标。"""
+    a, b = [], []
+    for (u, v), (x, y) in zip(dst_pts, src_pts):
+        a.append([u, v, 1.0, 0.0, 0.0, 0.0, -u * x, -v * x])
+        b.append(x)
+        a.append([0.0, 0.0, 0.0, u, v, 1.0, -u * y, -v * y])
+        b.append(y)
+    sol = _solve_linear(a, b)
+    if sol is None or not all(math.isfinite(v) for v in sol):
+        _fail("BAD_REQUEST", "quad 四点无法求出有效透视变换")
+    return tuple(sol)
+
+
+def _border_bg_color(im):
+    w, h = im.size
+    pts = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1),
+           (w // 2, 0), (w // 2, h - 1), (0, h // 2), (w - 1, h // 2)]
+    vals = [im.getpixel(p) for p in pts]
+    return tuple(sorted(v[c] for v in vals)[len(vals) // 2] for c in range(3))
+
+
+def _rectify_image(im, quad_pts, face_w, face_h):
+    """quad + face_size_mm → 正视图；返回 (校正图, rectified_size_px, mm_per_px)。"""
+    Image, _, _, _, _ = _pil()
+    mm_per_px = max(face_w, face_h) / 1800.0
+    face_w_px = face_w / mm_per_px
+    face_h_px = face_h / mm_per_px
+    margin = 100.0
+    dst_pts = [(margin, margin), (margin + face_w_px, margin),
+               (margin + face_w_px, margin + face_h_px),
+               (margin, margin + face_h_px)]
+    coeffs = _perspective_coeffs(dst_pts, quad_pts)
+    canvas_w = int(201 + round(face_w_px))
+    canvas_h = int(201 + round(face_h_px))
+    bg = _border_bg_color(im)
+    try:
+        out = im.transform((canvas_w, canvas_h), Image.Transform.PERSPECTIVE, coeffs,
+                           resample=Image.Resampling.BICUBIC, fillcolor=bg)
+    except TypeError:
+        out = im.transform((canvas_w, canvas_h), Image.Transform.PERSPECTIVE, coeffs,
+                           resample=Image.Resampling.BICUBIC)
+    return out, [canvas_w, canvas_h], mm_per_px
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _build_ref_plan(image_path, source_size, crop, calibration, scale_info,
+                    mm_per_px, features, args, smooth, smooth_passes,
+                    max_points, tolerance_px):
+    """组装 T6 识图计划中间层（数值 + 来源标签，不执行公式）。"""
+    cal_mode = calibration["mode"]
+    given = cal_mode != "none"
+    params = {
+        "Scale": {
+            "value": float(mm_per_px),
+            "unit": "mm/px",
+            "source": "given" if given else "assumed",
+            "note": (scale_info.get("note") if given else
+                     "未提供 scale/span/quad，按 1 mm/px 假定（估算值）"),
+        }
+    }
+    if scale_info.get("anchor_mm") is not None:
+        params["Ref"] = {
+            "value": float(scale_info["anchor_mm"]),
+            "unit": "mm",
+            "source": "given",
+            "note": "校正矩形宽度" if cal_mode == "quad" else "同平面两点实际间距",
+        }
+    assumptions = []
+    if not given:
+        assumptions.append("未提供 scale/span/quad，按 1 mm/px 假定比例；绝对尺寸为估算值，需实测或补充标定")
+    mode_name = str(args.get("mode", "threshold") or "threshold")
+    if mode_name.strip().lower() in ("bg", "background", "bg_flood"):
+        assumptions.append("分割：mode=%s, bg_tol=%s；背景色差影响边界位置" %
+                           (args.get("mode", "threshold"), args.get("bg_tol", 14)))
+    else:
+        assumptions.append("分割：mode=%s, threshold=%s, polarity=%s；阈值与极性影响边界位置" %
+                           (args.get("mode", "threshold"), args.get("threshold", 180),
+                            args.get("polarity", "bright")))
+    assumptions.append("轮廓处理：smooth=%d, smooth_passes=%d, max_points=%d, tolerance_px=%s" %
+                       (smooth, smooth_passes, max_points, tolerance_px))
+    if cal_mode == "quad":
+        assumptions.append("quad 透视校正后 pixel_space=rectified，points_px 为校正画布像素")
+    unknowns = [
+        "厚度 Thickness 未在 ref_trace 中推断",
+        "背面结构与隐藏边未显示",
+        "孔深/槽深/台阶深度未推断",
+        "材料与表面处理未指定",
+    ]
+    return {
+        "schema": "sw-forge.ref-plan.v1",
+        "version": 1,
+        "units": "mm",
+        "mode": "dimensioned" if given else "reference",
+        "source": {
+            "image": image_path,
+            "sha256": _sha256_file(image_path),
+            "size_px": list(source_size),
+            "crop_px": crop,
+        },
+        "calibration": calibration,
+        "params": params,
+        "assumptions": assumptions,
+        "unknowns": unknowns,
+        "features": features,
+    }
 
 
 def _font(size, bold=False):
@@ -728,7 +947,10 @@ def ref_trace(args):
       min_area       最小连通域面积 px（默认 32）
       connectivity   4（默认）| 8
       scale          mm/px；或 {mm_per_px}；或 {p1_px,p2_px,length_mm} 用已知长度标定
-      origin_px      [ox,oy] 原图坐标里的模型原点（默认 [0,0]）
+      span           两点标定别名：{p1_px,p2_px,length_mm} 或 [x1,y1,x2,y2,length_mm]；与 scale 互斥
+      quad           [x1,y1,x2,y2,x3,y3,x4,y4] 原图四角（左上/右上/右下/左下），透视校正到正视图
+      face_size_mm   [宽,高] 校正平面的真实尺寸 mm；与 quad 必须同时提供，且与 crop/scale/span 互斥
+      origin_px      [ox,oy] 模型原点（普通/span 模式为原图坐标；quad 模式为校正画布像素；默认 [0,0]）
       flip_y         默认 true（图片 y 向下 → 模型 y 向上）
       offset_mm      [dx,dy] 额外平移（默认 [0,0]）
       mirror_x       默认 false；true 时 x → -x（镜像对称件取右翼用）
@@ -738,8 +960,9 @@ def ref_trace(args):
       tolerance_px   基元拟合误差门槛，工作图像素（默认 1.8；poly 兜底不拒绝）
       round_dp       小数位（默认 2）
       out            可选，写 JSON：单轮廓写 [[x,y],...]，all 时写 [[[x,y],...],...]
+      plan_out       可选，写完整识图计划 JSON（T6 plan）
       preview_out    可选，写叠加轮廓的预览 PNG
-      max_side       可选，先把原图等比缩到最长边 <= max_side（默认 0 不缩）
+      max_side       可选，先把原图（或校正图）等比缩到最长边 <= max_side（默认 0 不缩）
 
     返回兼容旧字段；新增：
       features[]     轮廓基元（outer 在前、随后其内部孔 hole）：
@@ -747,11 +970,48 @@ def ref_trace(args):
                       angle, length, width, points, fit:{rms_px,max_px}}
                      type=circle|slot|rect|poly；几何量为模型 mm；角度为模型坐标长轴角（度）
       contour_roles  与 features 一一对应的 ["outer"|"hole", ...]
+      calibration    {mode:"quad"|"span"|"scale"|"none", quad_px, face_size_mm,
+                      mm_per_px, rectified_size_px, pixel_space:"rectified"|"original"}
+      pixel_space    同 calibration.pixel_space；quad 模式 points_px 为校正画布像素
+      plan           T6 识图计划中间层：schema/version/units/mode/source/calibration/
+                     params/assumptions/unknowns/features（不执行公式）
     """
     Image, _, ImageDraw, _, _ = _pil()
     image_path = _as_path(args.get("image"), "image")
-    crop = _crop_box(args.get("crop"))
-    im, source_size, crop_origin = _load_rgb(image_path, crop=crop)
+    raw_quad = args.get("quad")
+    raw_face = args.get("face_size_mm")
+    has_quad = _present(raw_quad)
+    has_face = _present(raw_face)
+    if has_quad != has_face:
+        _fail("BAD_REQUEST", "quad 与 face_size_mm 必须同时提供")
+    quad_pts = None
+    quad_flat = None
+    face_size = None
+    rectified_size = None
+    if has_quad:
+        if _present(args.get("crop")):
+            _fail("BAD_REQUEST", "quad 透视校正已限定平面，不能与 crop 同时使用")
+        if (_present(args.get("scale")) or _present(args.get("span"))
+                or _present(args.get("scale_mm_per_px"))):
+            _fail("BAD_REQUEST", "quad/face_size_mm 不能与 scale/span 同时使用")
+        if _present(args.get("seed_px")):
+            _fail("BAD_REQUEST", "quad 校正模式不支持 seed_px，请用 component=largest 或 all")
+        im, source_size, crop_origin = _load_rgb(image_path, crop=None)
+        quad_pts = _parse_quad(raw_quad, source_size)
+        face_w, face_h = _parse_face_size(raw_face)
+        face_size = [face_w, face_h]
+        quad_flat = [float(v) for p in quad_pts for v in p]
+        im, rectified_size, mm_per_px_quad = _rectify_image(im, quad_pts, face_w, face_h)
+        crop = None
+        crop_origin = [0, 0]
+        scale_info = {"mm_per_px": mm_per_px_quad, "mode": "quad",
+                      "anchor_mm": float(face_w), "note": "quad/face_size_mm 透视校正"}
+        mm_per_px = mm_per_px_quad
+    else:
+        crop = _crop_box(args.get("crop"))
+        im, source_size, crop_origin = _load_rgb(image_path, crop=crop)
+        scale_info = _parse_scale_details(args)
+        mm_per_px = scale_info["mm_per_px"]
     max_side = _int(args.get("max_side", 0), 0, "max_side")
     scaled = False
     scale_ratio = 1.0
@@ -782,7 +1042,15 @@ def ref_trace(args):
     selected = _select_components(mask, keep=keep, seed_px=seed,
                                   min_area=min_area, connectivity=connectivity,
                                   seed_label=seed_label)
-    mm_per_px = _parse_scale(args)
+    calibration = {
+        "mode": scale_info["mode"],
+        "quad_px": quad_flat,
+        "face_size_mm": face_size,
+        "mm_per_px": mm_per_px,
+        "rectified_size_px": rectified_size,
+        "pixel_space": "rectified" if has_quad else "original",
+    }
+    pixel_space = calibration["pixel_space"]
     origin = _pair(args.get("origin_px"), [0, 0], "origin_px")
     offset = _pair(args.get("offset_mm", args.get("offset")), [0, 0], "offset_mm")
     flip_y = args.get("flip_y", True)
@@ -873,7 +1141,6 @@ def ref_trace(args):
     out_path = None
     if args.get("out") not in (None, ""):
         out_path = _as_path(args.get("out"), "out", must_exist=False)
-        import json
         payload = contours[0]["points_mm"] if single else [c["points_mm"] for c in contours]
         with open(out_path, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, ensure_ascii=False)
@@ -912,8 +1179,18 @@ def ref_trace(args):
             base = _fit_down(base, 1200)
         base.save(preview_path, "PNG")
 
+    plan = _build_ref_plan(
+        image_path, source_size, crop, calibration, scale_info, mm_per_px,
+        features, args, smooth, smooth_passes, max_points, tolerance_px)
+    plan_path = None
+    if args.get("plan_out") not in (None, ""):
+        plan_path = _as_path(args.get("plan_out"), "plan_out", must_exist=False)
+        with open(plan_path, "w", encoding="utf-8") as fh:
+            json.dump(plan, fh, ensure_ascii=False, indent=2)
+
     data = {
         "out": out_path,
+        "plan_out": plan_path,
         "preview": preview_path,
         "contour_count": len(contours),
         "point_count": contours[0]["point_count"] if single else sum(c["point_count"] for c in contours),
@@ -931,6 +1208,9 @@ def ref_trace(args):
         "flip_y": flip_y,
         "mirror_x": mirror_x,
         "mode": mode,
+        "calibration": calibration,
+        "pixel_space": pixel_space,
+        "plan": plan,
     }
     return data
 

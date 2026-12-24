@@ -10,6 +10,7 @@
   - 三视图轮廓 IoU、高度场差值、包围盒差
   - mesh_components / mesh_slice / mesh_views / mesh_shape_compare 四个 op
   - ref_trace 参数化轮廓拟合：圆/矩形/圆角矩形/长圆槽/多边形 + 内孔 outer/hole 层级
+  - ref_trace T5/T6：quad 透视校正、span 标定、calibration 与 plan/plan_out 中间层
   - reference_check 通用参考集合（mesh/image/document/cad）与软阈值/不阻断语义
 """
 
@@ -309,8 +310,118 @@ def main():
             abs(by_type["rect"]["h"] - 50.0) <= 1.0, by_type["rect"]
         assert all(h["contour_id"] == 0 for h in rpl["features"])
 
+        # 7. T5/T6：quad 透视校正 + span 标定 + plan/plan_out 中间层
+        import hashlib
+        plan_out = os.path.join(trace_dir, "quad_plan.json")
+        quad_img = Image.new("L", (1200, 900), 0)
+        ImageDraw.Draw(quad_img).polygon(
+            [(200, 150), (1000, 120), (1050, 700), (120, 760)], fill=255)
+        quad_path = os.path.join(trace_dir, "quad.png")
+        quad_img.save(quad_path)
+        rq = opsref.ref_trace({
+            "image": quad_path, "mode": "threshold", "threshold": 128,
+            "polarity": "bright",
+            "quad": [200, 150, 1000, 120, 1050, 700, 120, 760],
+            "face_size_mm": [100, 60], "plan_out": plan_out,
+        })
+        cal = rq["calibration"]
+        assert cal["mode"] == "quad" and cal["pixel_space"] == "rectified", cal
+        assert cal["quad_px"] == [200.0, 150.0, 1000.0, 120.0,
+                                  1050.0, 700.0, 120.0, 760.0], cal
+        assert cal["face_size_mm"] == [100.0, 60.0], cal
+        assert rq["pixel_space"] == "rectified"
+        assert cal["rectified_size_px"] and max(cal["rectified_size_px"]) >= 1200, cal
+        qbb = rq["contours"][0]["bbox_mm"]
+        assert abs((qbb[2] - qbb[0]) - 100.0) <= 0.5, qbb
+        assert abs((qbb[3] - qbb[1]) - 60.0) <= 0.5, qbb
+        qf = rq["features"][0]
+        assert abs(qf["w"] - 100.0) <= 0.5 and abs(qf["h"] - 60.0) <= 0.5, qf
+
+        plan = rq["plan"]
+        for key in ("schema", "version", "units", "mode", "source", "calibration",
+                    "params", "assumptions", "unknowns", "features"):
+            assert key in plan, key
+        assert plan["schema"] == "sw-forge.ref-plan.v1" and plan["units"] == "mm"
+        assert plan["mode"] == "dimensioned"
+        assert plan["source"]["size_px"] == [1200, 900]
+        with open(quad_path, "rb") as fh:
+            expect_sha = hashlib.sha256(fh.read()).hexdigest()
+        assert plan["source"]["sha256"] == expect_sha
+        assert plan["calibration"] == cal
+        assert plan["params"]["Scale"]["source"] == "given", plan["params"]
+        assert abs(plan["params"]["Scale"]["value"] - 100.0 / 1800.0) < 1e-9
+        assert plan["params"]["Ref"]["value"] == 100.0 and \
+            plan["params"]["Ref"]["source"] == "given", plan["params"]
+        assert not any("未提供 scale/span/quad" in s for s in plan["assumptions"])
+        assert any("厚度" in s for s in plan["unknowns"])
+        assert len(plan["features"]) == len(rq["features"])
+        assert os.path.isfile(plan_out)
+        with open(plan_out, "r", encoding="utf-8") as fh:
+            saved_plan = json.load(fh)
+        assert saved_plan["schema"] == "sw-forge.ref-plan.v1"
+        assert saved_plan["source"]["sha256"] == expect_sha
+
+        # span 标定别名（五元数组） + plan 来源标签
+        span_im = Image.new("L", (400, 300), 0)
+        ImageDraw.Draw(span_im).rectangle([80, 80, 280, 180], fill=255)
+        span_path = os.path.join(trace_dir, "span.png")
+        span_im.save(span_path)
+        rspan = opsref.ref_trace({
+            "image": span_path, "mode": "threshold", "threshold": 128,
+            "polarity": "bright", "span": [0, 0, 100, 0, 50],
+        })
+        assert rspan["calibration"]["mode"] == "span"
+        assert rspan["calibration"]["pixel_space"] == "original"
+        sf = rspan["features"][0]
+        assert abs(sf["w"] - 100.0) <= 1.0 and abs(sf["h"] - 50.0) <= 1.0, sf
+        assert rspan["plan"]["mode"] == "dimensioned"
+        assert rspan["plan"]["params"]["Scale"]["source"] == "given"
+        assert rspan["plan"]["params"]["Ref"]["value"] == 50.0
+        assert rspan["plan"]["params"]["Ref"]["source"] == "given"
+
+        # 无标定（默认）→ reference 模式，Scale assumed + 假设 + 厚度未知
+        rnone = opsref.ref_trace({
+            "image": span_path, "mode": "threshold", "threshold": 128,
+            "polarity": "bright",
+        })
+        pnone = rnone["plan"]
+        assert rnone["calibration"]["mode"] == "none"
+        assert rnone["calibration"]["pixel_space"] == "original"
+        assert pnone["mode"] == "reference"
+        assert pnone["params"]["Scale"]["source"] == "assumed"
+        assert abs(pnone["params"]["Scale"]["value"] - 1.0) < 1e-12
+        assert any("未提供 scale/span/quad" in s for s in pnone["assumptions"])
+        assert any("厚度" in s for s in pnone["unknowns"])
+        assert pnone["features"][0]["type"] == "rect"
+
+        # 非法 quad：倒序、非凸、缺 face_size、与 crop/scale 并用均拒绝
+        base_bad = {"image": quad_path, "mode": "threshold", "threshold": 128,
+                    "polarity": "bright"}
+
+        def expect_bad(extra, why):
+            args = dict(base_bad)
+            args.update(extra)
+            try:
+                opsref.ref_trace(args)
+            except Exception as exc:  # noqa: BLE001
+                assert "BAD_REQUEST" in str(exc), (why, str(exc))
+                return
+            raise AssertionError("应报 BAD_REQUEST：" + why)
+
+        expect_bad({"quad": [120, 760, 1050, 700, 1000, 120, 200, 150],
+                    "face_size_mm": [100, 60]}, "四角倒序")
+        expect_bad({"quad": [200, 150, 1000, 120, 1050, 700, 750, 323],
+                    "face_size_mm": [100, 60]}, "非凸四边形")
+        expect_bad({"quad": [200, 150, 1000, 120, 1050, 700, 120, 760]},
+                   "缺 face_size_mm")
+        expect_bad({"quad": [200, 150, 1000, 120, 1050, 700, 120, 760],
+                    "face_size_mm": [100, 60], "crop": [0, 0, 300, 300]},
+                   "quad+crop")
+        expect_bad({"quad": [200, 150, 1000, 120, 1050, 700, 120, 760],
+                    "face_size_mm": [100, 60], "scale": 0.1}, "quad+scale")
+
         print("PASS: regression_ref_tools 全部通过（几何/3MF/切片/投影/四 op/"
-              "ref_trace 基元拟合/通用参考核验）")
+              "ref_trace 基元拟合/T5 透视与标定/T6 plan/通用参考核验）")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

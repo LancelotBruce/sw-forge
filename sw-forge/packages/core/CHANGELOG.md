@@ -3,6 +3,14 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-24（T5+T6：`ref_trace` 透视校正/尺度标定 + 识图计划中间层）
+
+- `packages/core/py/ops_ref.py`（T5）：新增 `span` 两点标定别名（支持 `{p1_px,p2_px,length_mm}` 与 `[x1,y1,x2,y2,length_mm]`，与 `scale` 互斥）；`_parse_scale_details` 统一解析并返回 `mm_per_px/mode/anchor_mm/note`。新增 `quad`（左上/右上/右下/左下四角）+ `face_size_mm`：校验角点在原图内、凸四边形/顺序、面积 >400 px²、宽高为正且比例 <60；纯 Python 解 8×8 单应矩阵，Pillow `PERSPECTIVE` + BICUBIC 校正到 1800 px 长边（四面留 100 px 边），`mm_per_px=max(W,H)/1800`；与 `crop`/`scale`/`span`/`seed_px` 互斥。
+- 回包新增 `calibration:{mode:"quad"|"span"|"scale"|"none", quad_px, face_size_mm, mm_per_px, rectified_size_px, pixel_space:"rectified"|"original"}` 与顶层 `pixel_space`；`quad` 模式 `points_px`/`bbox_px` 为校正画布像素，`origin_px` 按校正画布坐标解释。旧无 `quad` 路径几何输出不变。
+- `packages/core/py/ops_ref.py`（T6）：新增 `_build_ref_plan` 与回包 `plan`：`schema:"sw-forge.ref-plan.v1"`、`version:1`、`units:"mm"`、`mode:"reference"|"dimensioned"`、`source:{image,sha256,size_px,crop_px}`、`calibration`、`params`（`Scale` 带 `given|assumed` 来源；有参考锚点时加 `Ref`）、`assumptions`（默认 1 mm/px、分割阈值/极性、平滑/抽稀参数、quad 像素空间）、`unknowns`（厚度/背面/孔深/材料）、`features`（复用 T4 结果）。新增可选 `plan_out` 写完整 plan JSON；原 `out` 仍只写轮廓点列。
+- `scripts/regression_ref_tools.py`：新增 T5/T6 回归——Pillow 1200×900 梯形 `quad` 校正后 100×60 mm 轮廓宽高误差 ≤0.5 mm、`calibration` 字段完整；`span` 五元数组标定 0.5 mm/px 后 200×100 px 矩形→100×50 mm；无标定默认 `reference` + `Scale assumed` + 假设/厚度 unknown；倒序/非凸/缺 `face_size_mm`/与 `crop`/`scale` 并用均报 `BAD_REQUEST`；`plan_out` JSON 与源图 sha256 校验；PASS。
+- `TOOLS.md` 同步 `span`/`quad`/`face_size_mm`/`plan_out`/`calibration`/`pixel_space`/`plan`；不新增工具/op，计数保持 **108 工具 / 125 op / 3 MCP / 17 op-only / 8 包**。验收：`python scripts/regression_ref_tools.py` PASS；`py_compile`、`scripts/contract.py --check` OK。
+
 ## [未发布] 2026-12-24（T4：`ref_trace` 参数化轮廓拟合 + 内孔层级）
 
 - `packages/core/py/ops_ref.py`：`ref_trace` 新增纯 Python 轮廓拟合与孔洞层级，不引入 OpenCV/Shapely。拟合顺序 `circle → slot → rect（含圆角 r 搜索）→ poly`，每项带 `fit:{rms_px,max_px}`；误差门槛由 `tolerance_px`（默认 1.8px）控制，复用 `_moore_boundary` / `_smooth_circular` 与最小面积外接矩形/凸包/圆角矩形 SDF 残差。孔洞在所选连通域 bbox 内取反做连通域，保留不触 bbox 边界的内部孔。
