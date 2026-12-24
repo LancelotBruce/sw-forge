@@ -60,7 +60,7 @@ class FakeSegment:
         if self._sm is not None:
             if not append:
                 self._sm.items = []
-            self._sm.items.append((self._name, "SKETCHSEGMENT", int(mark), 10))
+            self._sm.items.append((self._name, "SKETCHSEGMENT", int(mark), 24))
         return True
 
 
@@ -146,8 +146,15 @@ class FakeSelectionManager:
     def GetSelectedObjectType3(self, index, _mark):
         return self.items[index - 1][3] if 0 < index <= len(self.items) else 0
 
-    def GetSelectedObjectMark(self, index, _mark):
+    def GetSelectedObjectMark(self, index, _mark=None):
         return self.items[index - 1][2] if 0 < index <= len(self.items) else -1
+
+    def SetSelectedObjectMark(self, index, mark, action):
+        if not (0 < index <= len(self.items)):
+            return False
+        name, kind, _old, typ = self.items[index - 1]
+        self.items[index - 1] = (name, kind, int(mark) if int(action) in (0, 1) else 0, typ)
+        return True
 
     def AddSelectionListObject(self, _obj, _callout):
         self.items.append(("obj", "OBJECT", 0, 51))
@@ -173,10 +180,14 @@ class FakeExtension:
         if not append:
             sm.items = []
         if kind == "SELOBJGROUP":
-            # 多段合并成一个选择组对象
-            if sm.items:
-                seg_names = [it[0] for it in sm.items]
-                sm.items = [("|".join(seg_names), "SELOBJGROUP", int(mark), 123)]
+            # SW2024 实机：只有所选草图段都是 mark=1、且成组也传 mark=1 才成功，
+            # 生成 type=155 的选择组对象（保留其它非草图段选择）；成组后可用
+            # SetSelectedObjectMark 改到目标 mark（引导线用 2）。
+            segs = [it for it in sm.items if it[3] == 24 and it[2] == 1]
+            others = [it for it in sm.items if not (it[3] == 24 and it[2] == 1)]
+            if segs and int(mark) == 1:
+                seg_names = [it[0] for it in segs]
+                sm.items = others + [("|".join(seg_names), "SELOBJGROUP", 1, 155)]
                 return True
             return False
         if kind == "SKETCHCONTOUR":
@@ -262,6 +273,11 @@ class FakeDoc:
         self.SelectionManager.items = []
         return True
 
+    def InsertLoftRefSurface2(self, *args):
+        self.loft_calls = getattr(self, "loft_calls", [])
+        self.loft_calls.append(tuple(args))
+        return None
+
 
 class FakeBody:
     def __init__(self, name):
@@ -309,6 +325,19 @@ def test_semantic_select():
     expect(doc.SelectionManager.GetSelectedObjectCount2(-1) == 1, "选择组未合并成 1 个对象")
     group_call = doc.Extension.calls[-1]
     expect(group_call["name"] == "Unknown" and group_call["kind"] == "SELOBJGROUP", "选择组成组调用错误: %r" % group_call)
+    expect(group_call["mark"] == 1, "选择组成组应固定用 mark=1: %r" % group_call)
+    expect(doc.SelectionManager.items[-1][3] == 155 and doc.SelectionManager.items[-1][2] == 1,
+           "选择组未生成 type=155/mark=1 对象: %r" % (doc.SelectionManager.items,))
+
+    # 3b) 选择组改 mark=2（引导线场景）：段仍以 mark=1 成组，再 SetSelectedObjectMark 改 2
+    doc.SelectionManager.items = []
+    info = ss.select(doc, {"kind": "sketch_group", "sketch": "草图1",
+                           "segments": ["直线1", "圆弧1"], "name": "引导组"}, mark=2)
+    expect(info["via"] == "SELOBJGROUP" and info["mark"] == 2, "引导选择组 mark 失败: %r" % info)
+    expect(seg_line.selected[-2] == (False, 1) and seg_arc.selected[-1] == (True, 1),
+           "成组前草图段应按 mark=1 选中: line=%r arc=%r" % (seg_line.selected, seg_arc.selected))
+    expect(doc.SelectionManager.items[-1][3] == 155 and doc.SelectionManager.items[-1][2] == 2,
+           "选择组应改到 mark=2: %r" % (doc.SelectionManager.items,))
 
     # 4) 错误回包要列候选（草图片段名）
     doc.SelectionManager.items = []
@@ -323,6 +352,22 @@ def test_semantic_select():
     doc.SelectionManager.items = []
     info = ss.select(doc, "草图1", mark=1, default_kind="sketch")
     expect(info["kind"] == "sketch" and info["via"] == "FEATURE", "字符串旧语义回退失败: %r" % info)
+
+    # 6) 面 / 曲面体 / 边：覆盖模板圆顶面、镜向对象、填充边界的统一选择器
+    doc2 = FakeDoc(body_names=["曲面-放样2"], edge_points={(0.0, 0.0, 0.0)})
+    info = ss.select(doc2, {"kind": "surface_body", "name": "曲面-放样2"}, mark=1)
+    expect(info["kind"] == "surface_body" and info["via"] == "SURFACE_BODY", "曲面体选择失败: %r" % info)
+    doc2.SelectionManager.items = []
+    info = ss.select(doc2, {"kind": "face", "point": [0, 0, 0]}, mark=1)
+    expect(info["kind"] == "face" and info["via"] == "FACE", "按点选面失败: %r" % info)
+    doc2.SelectionManager.items = []
+    info = ss.select(doc2, {"kind": "edge", "point": [0, 0, 0]}, mark=1)
+    expect(info["kind"] == "edge" and info["via"] == "EDGE", "按点选边失败: %r" % info)
+    try:
+        ss.select(doc2, {"kind": "surface_body", "name": "不存在体"}, mark=1)
+        raise AssertionError("不存在的曲面体应失败")
+    except sw_com.SwError as exc:
+        expect("SELECT_FAILED" in str(exc) and "曲面-放样2" in str(exc), "曲面体失败缺候选: %s" % exc)
 
 
 def with_ops_fakes(doc, report_name="FakeFeature"):
@@ -438,11 +483,59 @@ def test_net_blend():
         restore_ops(orig)
 
 
+def test_surf_loft_guides():
+    line = FakeSegment("直线1", 0, (0.02, 0.0, 0.0), (0.04, 0.02, 0.0))
+    arc = FakeSegment("圆弧1", 1, (0.0, 0.02, 0.0), (0.0, -0.02, 0.0), 0.04)
+    sk1 = FakeSketch([line, arc], [FakeContour([arc], closed=True)])
+    sk2 = FakeSketch([FakeSegment("圆弧2", 1, (0.0, 0.0, 0.02), (0.0, 0.0, -0.02), 0.02)])
+    f1 = FakeFeature("草图1", "ProfileFeature", sketch=sk1)
+    f2 = FakeFeature("草图2", "ProfileFeature", sketch=sk2)
+    doc = FakeDoc(features=[f1, f2])
+    f1._sm = doc.SelectionManager
+    f2._sm = doc.SelectionManager
+    line._sm = doc.SelectionManager
+    arc._sm = doc.SelectionManager
+    orig = with_ops_fakes(doc, "曲面-放样1")
+    try:
+        out = ops.surf_loft({
+            "profiles": ["草图1", "草图2"],
+            "guides": [{"kind": "sketch_group", "sketch": "草图1",
+                        "segments": ["直线1", "圆弧1"], "name": "引导组"}],
+        })
+        expect(out["ok"], "surf_loft 回包异常: %r" % out)
+        expect(getattr(doc, "loft_calls", []) == [(False, True, True, 1.0, 0, 0)],
+               "InsertLoftRefSurface2 参数错误: %r" % getattr(doc, "loft_calls", None))
+        items = doc.SelectionManager.items
+        expect(len(items) == 3, "应保留 2 个轮廓 + 1 个引导选择组: %r" % (items,))
+        expect([(it[1], it[2], it[3]) for it in items] ==
+               [("FEATURE", 1, 22), ("FEATURE", 1, 22), ("SELOBJGROUP", 2, 155)],
+               "轮廓 mark=1 + 引导选择组 mark=2 不对: %r" % (items,))
+        group_calls = [c for c in doc.Extension.calls if c["kind"] == "SELOBJGROUP"]
+        expect(group_calls and group_calls[-1]["mark"] == 1, "引导成组应先按 mark=1 成组: %r" % group_calls)
+        expect(line.selected[-1] == (True, 1) and arc.selected[-1] == (True, 1),
+               "引导段应追加选择且 mark=1: line=%r arc=%r" % (line.selected, arc.selected))
+
+        # 引导线选不中必须抛 SELECT_FAILED 并列候选，不能静默退化成无引导
+        before = len(getattr(doc, "loft_calls", []))
+        try:
+            ops.surf_loft({
+                "profiles": ["草图1", "草图2"],
+                "guides": [{"kind": "sketch_segment", "sketch": "草图1", "name": "不存在段"}],
+            })
+            raise AssertionError("错误引导线应失败")
+        except sw_com.SwError as exc:
+            expect("SELECT_FAILED" in str(exc) and "直线1" in str(exc), "引导线失败缺候选: %s" % exc)
+        expect(len(getattr(doc, "loft_calls", [])) == before, "引导线失败后不应调用 InsertLoftRefSurface2")
+    finally:
+        restore_ops(orig)
+
+
 def main():
     test_semantic_select()
     test_fill()
     test_net_blend()
-    print("PASS  regression_surface_t16_t18: T16 语义选择器 / surf_fill 参数 / surf_net_blend")
+    test_surf_loft_guides()
+    print("PASS  regression_surface_t16_t18: T16 语义选择器 / surf_fill 参数 / surf_net_blend / surf_loft 引导线 mark=2")
 
 
 if __name__ == "__main__":

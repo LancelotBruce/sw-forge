@@ -3,33 +3,33 @@
   "name": "双钩船锚-逐特征重放_T16T18",
   "source": {
     "path": "E:\\Desktop\\双钩船锚-逐特征重放_T16T18.SLDPRT",
-    "sha256": "ed58896987195245eeae25984b92b096e8cece26788ca528d975347474951454"
+    "sha256": "4b7a749fc003a249c67e687859b2a12efe4285e253786c3a4220d124bffcccc1"
   },
   "doc": {
     "title": "双钩船锚-逐特征重放_T16T18.SLDPRT",
     "solids": 1,
     "surface_bodies": 0,
-    "faces": 57,
-    "edges": 117,
+    "faces": 22,
+    "edges": 41,
     "bbox_mm": {
       "min": [
-        -555.0466910737708,
-        -365.04950678166824,
-        -122.91666332105927
+        -555.040826921448,
+        -365.0477286052207,
+        -122.9706144357738
       ],
       "max": [
-        555.0468269172952,
+        555.0843991763587,
         935.0,
-        122.92538180890878
+        123.01244666000376
       ],
       "size": [
-        1110.0935179910662,
-        1300.0495067816682,
-        245.84204512996806
+        1110.1252260978067,
+        1300.0477286052208,
+        245.98306109577754
       ]
     },
-    "volume_mm3": 71788470.876,
-    "area_mm2": 1605746.356,
+    "volume_mm3": 70723196.141,
+    "area_mm2": 1590586.609,
     "rebuild_ok": true,
     "bad_folders": [],
     "open_doc_titles": [
@@ -38,8 +38,8 @@
     "extra_docs": []
   },
   "structure": {
-    "tree_count": 31,
-    "sketch_count": 10,
+    "tree_count": 30,
+    "sketch_count": 9,
     "major_feature_types": [
       "BlendRefSurface",
       "FillRefSurface",
@@ -156,10 +156,6 @@
         "kind": "ProfileFeature"
       },
       {
-        "name": "草图8",
-        "kind": "ProfileFeature"
-      },
-      {
         "name": "放样1",
         "kind": "Blend"
       },
@@ -172,7 +168,7 @@
         "kind": "MirrorPattern"
       },
       {
-        "name": "草图9",
+        "name": "草图8",
         "kind": "ProfileFeature"
       },
       {

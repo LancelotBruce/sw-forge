@@ -117,7 +117,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 - `sketch_convert` 没选中也返回 True，判成功只看 `added>0`；`plane` 负偏移必须 `flip:true`；轴必须落在基准面内。
 - `feat_dome` 选面 mark=1；`feat_shell` 回 ok 恒真，查 `Shell`；`feat_flex` 枚举 0/1/2/3 与文档相反且没有改参数 API。
 - `feat_move_body` 旋转参数名 `RotAngleX/Y/Z` 实测分别绕 +Z/+Y/+X（合成 `Rx·Ry·Rz`）；单特征不能同时平移+旋转，需分两次调用；`feat_edit` 对 `MoveCopyBody` 返回删除重建。
-- 曲面 T16/T18（2026-12-24）：`surf_loft` 支持整草图/子轮廓/草图段/SelectionManager 选择组；`surf_fill` 开放 resolution 1–3/options/curvature/constraintCurves；`surf_net_blend` 只开放 surface_body/edge/face（草图整圆直调 InsertNetBlend2 会让 SW2024 SP0.1 崩溃，入口已拒绝）。
+- 曲面 T16/T18（2026-12-25）：`surf_loft` 支持整草图/子轮廓/草图段/SelectionManager 选择组；引导线 mark=2，选择组先段 mark=1 成组再 `SetSelectedObjectMark` 改 mark（同草图只建一次组）；`surf_fill` 开放 resolution 1–3/options/curvature/constraintCurves（模板侧填充 resolution=1、optimizeSurface=True）；`surf_net_blend` 只开放 surface_body/edge/face（草图整圆直调 InsertNetBlend2 会让 SW2024 SP0.1 崩溃，入口已拒绝）。
 - `cut` 盲切默认双向，单向要 `one_way:true`+方向；穿壁孔用 `through_all_both`；`feat_pattern` 圆周先查 Z 轴，`PATTERN_PRECONDITION` 别重试。
 - `loft` 可选轮廓：`profiles` 显式最稳；`planes` 按基准面名单匹配（`LOFT_PROFILE_ON_FACE_UNSUPPORTED` 时实体面草图改用 `profiles`）；轮廓外最后一张草图在上视面会前置报 `LOFT_TRAILING_TOP_SKETCH`（挪到轮廓前或改前视/右视）。
 - `feat_sweep_cut` 实体轮廓本机不可用（`SWEEP_CUT_NO_SOLID_PROFILE`）；失败 `GetLastFeatureAdded` 可能是旧特征，核对新特征名。

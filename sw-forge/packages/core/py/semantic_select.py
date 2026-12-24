@@ -214,6 +214,30 @@ def _select_count(doc):
         return 0
 
 
+def _selection_mark(doc, index):
+    """读第 index（1 基）个已选对象的 mark；兼容 1 参/2 参签名。"""
+    sm = doc.SelectionManager
+    for args in ((int(index),), (int(index), -1)):
+        try:
+            return int(_val(sm, "GetSelectedObjectMark", *args))
+        except Exception:  # noqa: BLE001
+            continue
+    return -1
+
+
+def _retag_selection_item(doc, index, mark):
+    """把已选对象改到指定 mark；SW2024 的 SetSelectedObjectMark 正常返回 True。"""
+    sm = doc.SelectionManager
+    for action in (0, 1, 2):
+        try:
+            _val(sm, "SetSelectedObjectMark", int(index), int(mark), int(action))
+        except Exception:  # noqa: BLE001
+            continue
+        if _selection_mark(doc, index) == int(mark):
+            return True
+    return False
+
+
 def _select_id(doc, name, kind, x, y, z, append, mark):
     try:
         return bool(doc.Extension.SelectByID2(
@@ -289,13 +313,14 @@ def _prime_contour_selection(doc, contour, mark=1):
         if not csegs:
             return False
         sw_com._clear_selection(doc)
-        m = int(mark) or 1
+        # 实机（2026-12-25）：SELOBJGROUP 只在“段 mark=1 + 成组 mark=1”时返回 True，
+        # 传 2/4 会失败并留下未成组段；这里固定用 mark=1 预热即可。
         for i, seg in enumerate(csegs):
             try:
-                seg.Select2(i > 0, m)
+                seg.Select2(i > 0, 1)
             except Exception:  # noqa: BLE001
                 pass
-        _select_id(doc, "Unknown", "SELOBJGROUP", 0.0, 0.0, 0.0, False, m)
+        _select_id(doc, "Unknown", "SELOBJGROUP", 0.0, 0.0, 0.0, True, 1)
         sw_com._clear_selection(doc)
         return True
     except Exception:  # noqa: BLE001
@@ -435,26 +460,36 @@ def select(doc, selector, mark=0, append=False, default_kind="feature",
                 "BAD_REQUEST：sketch_group 需要 segments 数组；候选段：%s"
                 % "、".join(_candidate_segments_cache(segments)))
         picked = []
+        # SW2024 SP0.1 实机：SELOBJGROUP 只有在“段先按 mark=1 选中、成组也传 mark=1”
+        # 时才成功（返回 True，并生成 type=155 的选择组对象）；若段或成组直接传 2/4
+        # 会返回 False 甚至把 SW 留在脏选择集。成组后用 SetSelectedObjectMark 改到
+        # 目标 mark，就能把选择组作为引导线（mark=2）使用。
         for idx, item in enumerate(wanted):
             seg = _find_segment_simple(doc, sketch_name, segments, item)
             try:
-                ok = bool(seg.Select2(bool(append) if idx == 0 else True, int(mark)))
+                ok = bool(seg.Select2(bool(append) if idx == 0 else True, 1))
             except Exception:  # noqa: BLE001
                 ok = False
             if not ok:
                 raise sw_com.SwError(
-                    "SELECT_FAILED：选择组里选不中段 %s@%s（mark=%s）；候选段：%s"
-                    % (item, sketch_name, mark, "、".join(_candidate_segments_cache(segments))))
+                    "SELECT_FAILED：选择组里选不中段 %s@%s（mark=1）；候选段：%s"
+                    % (item, sketch_name, "、".join(_candidate_segments_cache(segments))))
             picked.append(_seg_name(seg))
-        before_group = _select_count(doc)
-        ok = _select_id(doc, "Unknown", "SELOBJGROUP", 0.0, 0.0, 0.0, True, mark)
-        if not ok and not (_select_count(doc) > before_group):
+        ok = _select_id(doc, "Unknown", "SELOBJGROUP", 0.0, 0.0, 0.0, True, 1)
+        if not ok:
             raise sw_com.SwError(
-                "SELECT_FAILED：段已选但 SELOBJGROUP 成组失败（草图 %s，段 %s，mark=%s）"
-                % (sketch_name, "、".join(picked), mark))
+                "SELECT_FAILED：段已选但 SELOBJGROUP 成组失败（草图 %s，段 %s，成组 mark=1）"
+                % (sketch_name, "、".join(picked)))
+        group_index = _select_count(doc)
+        target_mark = int(mark)
+        if group_index > 0 and target_mark and target_mark != 1:
+            if not _retag_selection_item(doc, group_index, target_mark):
+                raise sw_com.SwError(
+                    "SELECT_FAILED：选择组已成组但改 mark 失败（草图 %s，段 %s，目标 mark=%s）"
+                    % (sketch_name, "、".join(picked), mark))
         return {"kind": kind, "name": str(raw.get("name") or ""),
                 "sketch": sketch_name, "segments": picked,
-                "mark": int(mark), "via": "SELOBJGROUP",
+                "mark": target_mark, "via": "SELOBJGROUP",
                 "label": "%s[%s]" % (raw.get("name") or "选择组", "、".join(picked))}
 
     if kind == "sketch_contour":
@@ -639,10 +674,11 @@ def describe_selection(doc):
     for i in range(1, count + 1):
         item = {"index": i}
         for key, call in (("type", ("GetSelectedObjectType3", i, -1)),
-                          ("mark", ("GetSelectedObjectMark", i, -1))):
+                          ("mark", ("GetSelectedObjectMark", i))):
             try:
                 item[key] = _val(sm, *call)
             except Exception:  # noqa: BLE001
-                pass
+                if key == "mark":
+                    item[key] = _selection_mark(doc, i)
         items.append(item)
     return {"count": count, "items": items}

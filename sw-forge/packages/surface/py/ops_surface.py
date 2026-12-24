@@ -455,6 +455,8 @@ def surf_loft(args):
       * {"kind":"sketch_contour","sketch":"草图1","index":1}
       * {"kind":"sketch_group","sketch":"草图1","segments":["直线1","直线2"]}
     选择组可直接作为放样轮廓（实机：SELOBJGROUP 后 InsertLoftRefSurface2 成功）。
+    引导线使用 mark=2（2026-12-25 实机：mark=4 会得到多个 D 形面，mark=2 才与模板
+    引导放样面积一致）；引导线选择失败会直接抛 SELECT_FAILED，不再静默降级。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -483,12 +485,16 @@ def surf_loft(args):
     guide_labels = []
     for selector in _selector_list(args.get("guides")):
         try:
+            # 实机（2026-12-25）：曲面放样 InsertLoftRefSurface2 的引导线 mark=2。
+            # mark=4 会把引导链拆成多个 D 形面；mark=8/不加引导则退化成无引导曲面。
             info = semantic_select.select(
-                doc, selector, mark=4, append=True,
+                doc, selector, mark=2, append=True,
                 default_kind="sketch", allow_group_fallback=True)
             guide_labels.append(info.get("label") or semantic_select.label_of(selector))
         except Exception as exc:  # noqa: BLE001
-            log("引导线 %s 没选上，继续（%s）" % (semantic_select.label_of(selector), exc))
+            raise sw_com.SwError(
+                "SELECT_FAILED：选不中引导线 %s（%s）"
+                % (semantic_select.label_of(selector), exc)) from exc
 
     before_count = _feature_count(doc)
     before_name = _feat_name(_last_feature(doc))
@@ -499,7 +505,7 @@ def surf_loft(args):
     doc.InsertLoftRefSurface2(closed, keep_tangency, force_non_rational, tess, 0, 0)
     detail = "轮廓 %s（全部 mark1）" % "、".join(profile_labels)
     if guide_labels:
-        detail += "；引导线 %s（mark4）" % "、".join(guide_labels)
+        detail += "；引导线 %s（mark2）" % "、".join(guide_labels)
     feat = _new_feature_or_fail(doc, before_count, before_name, "放样曲面", detail,
                                 before_names=before_names)
     return _report(doc, feat)
