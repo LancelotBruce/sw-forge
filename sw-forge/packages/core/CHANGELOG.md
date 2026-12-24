@@ -3,6 +3,16 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-24（T7：`ref_trace` 孔组 patterns 推断）
+
+- `packages/core/py/ops_ref.py`：新增 opt-in `patterns`（默认 false）与可选 `pattern_tol_mm`（默认自适应 `max(0.2, 2.5*px_mm)` mm）。对同一父轮廓内 `role=hole` 且 `type=circle` 的同径孔分桶：
+  - `grid`：4 个同径孔构成轴对齐或旋转的 2×2 矩形孔组（校验四角/直角/中心对称，记录 `nx/ny/dx/dy/angle/max_error_mm`）；
+  - `polar`：≥3 个同径孔近似圆周均布（复数向量法拟合圆心/节圆半径/首孔角，记录 `count/radius/start/start_deg/max_error_mm`）；
+  - 位于父轮廓中心的同径孔不计入孔组推断；未命中的孔与超差孔组保持独立，**绝不删除或吸收原 `features[]` 孔**。
+- 回包仅在 `patterns=true` 时新增 `patterns[]`（含 `kind/d/hole_ids/max_error_mm`）及匹配孔的 `pattern/pattern_id/pattern_index/pattern_of`；`plan` 同步带 `patterns` 与 `patterns=true` 假设说明；不传 `patterns` 时字段与旧版完全一致。
+- `scripts/regression_ref_tools.py`：新增 T7 回归——4 孔板 → `grid`（110×80 mm，d≈12 mm）、6 孔法兰 → `polar`（count=6，radius≈55 mm，start≈0）、扰动一孔超差 → `patterns=[]` 且 4 孔全部保留独立、不传 `patterns` 不出现新字段；PASS。
+- `TOOLS.md` 同步 `patterns`/`pattern_tol_mm` 与回包字段；不新增工具/op，计数保持 **108 工具 / 125 op / 3 MCP / 17 op-only / 8 包**。验收：`python scripts/regression_ref_tools.py` PASS；`py_compile`、`scripts/contract.py --check` OK。
+
 ## [未发布] 2026-12-24（T5+T6：`ref_trace` 透视校正/尺度标定 + 识图计划中间层）
 
 - `packages/core/py/ops_ref.py`（T5）：新增 `span` 两点标定别名（支持 `{p1_px,p2_px,length_mm}` 与 `[x1,y1,x2,y2,length_mm]`，与 `scale` 互斥）；`_parse_scale_details` 统一解析并返回 `mm_per_px/mode/anchor_mm/note`。新增 `quad`（左上/右上/右下/左下四角）+ `face_size_mm`：校验角点在原图内、凸四边形/顺序、面积 >400 px²、宽高为正且比例 <60；纯 Python 解 8×8 单应矩阵，Pillow `PERSPECTIVE` + BICUBIC 校正到 1800 px 长边（四面留 100 px 边），`mm_per_px=max(W,H)/1800`；与 `crop`/`scale`/`span`/`seed_px` 互斥。

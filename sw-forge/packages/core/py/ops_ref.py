@@ -387,6 +387,14 @@ def _present(value):
     return value is not None and value != ""
 
 
+def _flag(value, default=False):
+    if value is None or value == "":
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() not in ("false", "0", "no", "off")
+    return bool(value)
+
+
 def _parse_scale_details(args):
     """解析 scale / span 标定，返回 {mm_per_px, mode, anchor_mm, note}。
 
@@ -565,9 +573,195 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
+def _pattern_match_error(points, expected, tol):
+    """实际孔位与预期孔位的唯一匹配；匹配失败返回 None，否则返回最大偏差 mm。"""
+    n = len(points)
+    if n != len(expected) or n == 0:
+        return None
+    match = [-1] * n
+
+    def augment(i, seen):
+        px, py = points[i]
+        for j, (ex, ey) in enumerate(expected):
+            if j in seen:
+                continue
+            if math.hypot(px - ex, py - ey) <= tol + 1e-9:
+                seen.add(j)
+                if match[j] == -1 or augment(match[j], seen):
+                    match[j] = i
+                    return True
+        return False
+
+    for i in range(n):
+        if not augment(i, set()):
+            return None
+    worst = 0.0
+    for j, i in enumerate(match):
+        ex, ey = expected[j]
+        px, py = points[i]
+        worst = max(worst, math.hypot(px - ex, py - ey))
+    return worst
+
+
+def _grid_pattern(points, tol):
+    """4 个同径孔 → 2×2 四角矩形孔组（支持轴对齐或旋转矩形）。"""
+    if len(points) != 4:
+        return None
+    cx = sum(p[0] for p in points) / 4.0
+    cy = sum(p[1] for p in points) / 4.0
+    xs = sorted(p[0] for p in points)
+    ys = sorted(p[1] for p in points)
+    xl = (xs[0] + xs[1]) / 2.0
+    xr = (xs[2] + xs[3]) / 2.0
+    yb = (ys[0] + ys[1]) / 2.0
+    yt = (ys[2] + ys[3]) / 2.0
+    dx = xr - xl
+    dy = yt - yb
+    if dx > tol and dy > tol:
+        expected = [(xl, yb), (xr, yb), (xr, yt), (xl, yt)]
+        err = _pattern_match_error(points, expected, tol)
+        if err is not None:
+            return {"nx": 2, "ny": 2, "dx": dx, "dy": dy,
+                    "angle": 0.0, "max_error_mm": err}
+
+    # 旋转矩形：按极角排序后检查平行四边形 + 直角，再与中心矩形预期点匹配。
+    order = sorted(points, key=lambda p: math.atan2(p[1] - cy, p[0] - cx))
+    p0, p1, p2, p3 = order
+    e1 = (p1[0] - p0[0], p1[1] - p0[1])
+    e2 = (p3[0] - p0[0], p3[1] - p0[1])
+    l1 = math.hypot(*e1)
+    l2 = math.hypot(*e2)
+    if l1 <= 2.0 * tol or l2 <= 2.0 * tol:
+        return None
+    dot = e1[0] * e2[0] + e1[1] * e2[1]
+    if abs(dot) / min(l1, l2) > tol:
+        return None
+    exp = [(cx - e1[0] / 2.0 - e2[0] / 2.0, cy - e1[1] / 2.0 - e2[1] / 2.0),
+           (cx + e1[0] / 2.0 - e2[0] / 2.0, cy + e1[1] / 2.0 - e2[1] / 2.0),
+           (cx + e1[0] / 2.0 + e2[0] / 2.0, cy + e1[1] / 2.0 + e2[1] / 2.0),
+           (cx - e1[0] / 2.0 + e2[0] / 2.0, cy - e1[1] / 2.0 + e2[1] / 2.0)]
+    err = _pattern_match_error(points, exp, tol)
+    if err is None:
+        return None
+    dx, dy = l1, l2
+    angle = math.degrees(math.atan2(e1[1], e1[0]))
+    while angle > 45.0:
+        angle -= 90.0
+        dx, dy = dy, dx
+    while angle <= -45.0:
+        angle += 90.0
+        dx, dy = dy, dx
+    if abs(angle) < 1e-9:
+        angle = 0.0
+    return {"nx": 2, "ny": 2, "dx": dx, "dy": dy,
+            "angle": angle, "max_error_mm": err}
+
+
+def _polar_pattern(points, tol):
+    """同径孔 → 圆周均布孔组；返回 count/radius/start（度，归一化到首个扇区）。"""
+    n = len(points)
+    if n < 3:
+        return None
+    cx = sum(p[0] for p in points) / n
+    cy = sum(p[1] for p in points) / n
+    rel = [(p[0] - cx, p[1] - cy) for p in points]
+    radii = [math.hypot(x, y) for x, y in rel]
+    mean_r = sum(radii) / n
+    if mean_r <= tol:
+        return None
+    angles = [math.atan2(y, x) for x, y in rel]
+    s = sum(math.sin(n * a) for a in angles)
+    c = sum(math.cos(n * a) for a in angles)
+    if abs(s) < 1e-12 and abs(c) < 1e-12:
+        return None
+    phi = math.atan2(s, c) / n
+    step = 2.0 * math.pi / n
+    expected = [(cx + mean_r * math.cos(phi + k * step),
+                 cy + mean_r * math.sin(phi + k * step)) for k in range(n)]
+    err = _pattern_match_error(points, expected, tol)
+    if err is None:
+        return None
+    period = 360.0 / n
+    start = math.degrees(phi) % period
+    if start > period - 1e-6 or abs(start) < 1e-6:
+        start = 0.0
+    return {"count": n, "radius": mean_r, "start": start,
+            "max_error_mm": err, "center_mm": [cx, cy]}
+
+
+def _detect_hole_patterns(features, round_dp, px_mm, pattern_tol_mm=None):
+    """T7：对同父轮廓、同径的 circle 孔做 opt-in 孔组推断；绝不删除或吸收原孔。"""
+    by_parent = {}
+    for f in features:
+        if f.get("role") != "hole" or f.get("type") != "circle":
+            continue
+        if f.get("d") is None or f.get("x") is None or f.get("y") is None:
+            continue
+        by_parent.setdefault(f.get("parent_id"), []).append(f)
+    outer_by_id = {f.get("id"): f for f in features if f.get("role") == "outer"}
+
+    patterns = []
+    for parent_id, holes in by_parent.items():
+        hs = sorted(holes, key=lambda h: (h["d"], h["id"]))
+        clusters = []
+        cur = []
+        for h in hs:
+            if cur:
+                mean_d = sum(x["d"] for x in cur) / len(cur)
+                d_tol = max(4.0 * px_mm, 0.03 * mean_d)
+                if abs(h["d"] - mean_d) > d_tol:
+                    clusters.append(cur)
+                    cur = []
+            cur.append(h)
+        if cur:
+            clusters.append(cur)
+
+        for cl in clusters:
+            if len(cl) < 3:
+                continue
+            mean_d = sum(x["d"] for x in cl) / len(cl)
+            tol = (pattern_tol_mm if pattern_tol_mm is not None
+                   else max(2.5 * px_mm, 0.2))
+            ring = cl
+            outer = outer_by_id.get(parent_id)
+            if (len(cl) >= 4 and outer is not None
+                    and outer.get("x") is not None and outer.get("y") is not None):
+                ocx, ocy = float(outer["x"]), float(outer["y"])
+                kept = [x for x in cl
+                        if math.hypot(float(x["x"]) - ocx, float(x["y"]) - ocy) > tol]
+                if len(kept) >= 3 and len(kept) < len(cl):
+                    ring = kept
+            if len(ring) < 3:
+                continue
+            pts = [(float(x["x"]), float(x["y"])) for x in ring]
+            grid = _grid_pattern(pts, tol) if len(ring) == 4 else None
+            if grid is not None:
+                rec = {"kind": "grid"}
+                rec.update(grid)
+            else:
+                polar = _polar_pattern(pts, tol)
+                if polar is None:
+                    continue
+                rec = {"kind": "polar"}
+                rec.update(polar)
+            rec["d"] = sum(x["d"] for x in ring) / len(ring)
+            rec["hole_ids"] = sorted(x["id"] for x in ring)
+            if rec.get("kind") == "polar":
+                rec["start_deg"] = rec.get("start")
+            for key in ("dx", "dy", "d", "radius", "start", "start_deg", "max_error_mm"):
+                if rec.get(key) is not None:
+                    rec[key] = round(float(rec[key]), 3)
+            if "angle" in rec and rec["angle"] is not None:
+                rec["angle"] = round(float(rec["angle"]), round_dp)
+            if "center_mm" in rec:
+                rec["center_mm"] = [round(float(v), round_dp) for v in rec["center_mm"]]
+            patterns.append(rec)
+    return patterns
+
+
 def _build_ref_plan(image_path, source_size, crop, calibration, scale_info,
                     mm_per_px, features, args, smooth, smooth_passes,
-                    max_points, tolerance_px):
+                    max_points, tolerance_px, patterns=None):
     """组装 T6 识图计划中间层（数值 + 来源标签，不执行公式）。"""
     cal_mode = calibration["mode"]
     given = cal_mode != "none"
@@ -588,6 +782,11 @@ def _build_ref_plan(image_path, source_size, crop, calibration, scale_info,
             "note": "校正矩形宽度" if cal_mode == "quad" else "同平面两点实际间距",
         }
     assumptions = []
+    if patterns is not None:
+        if patterns:
+            assumptions.append("patterns=true：推断出 %d 组同径孔组（opt-in 推断，非唯一解，需结合原图复核）" % len(patterns))
+        else:
+            assumptions.append("patterns=true：未找到满足容差的同径孔组，全部保留为独立孔")
     if not given:
         assumptions.append("未提供 scale/span/quad，按 1 mm/px 假定比例；绝对尺寸为估算值，需实测或补充标定")
     mode_name = str(args.get("mode", "threshold") or "threshold")
@@ -608,7 +807,7 @@ def _build_ref_plan(image_path, source_size, crop, calibration, scale_info,
         "孔深/槽深/台阶深度未推断",
         "材料与表面处理未指定",
     ]
-    return {
+    plan = {
         "schema": "sw-forge.ref-plan.v1",
         "version": 1,
         "units": "mm",
@@ -625,6 +824,9 @@ def _build_ref_plan(image_path, source_size, crop, calibration, scale_info,
         "unknowns": unknowns,
         "features": features,
     }
+    if patterns is not None:
+        plan["patterns"] = patterns
+    return plan
 
 
 def _font(size, bold=False):
@@ -958,6 +1160,10 @@ def ref_trace(args):
       smooth_passes  圆滑遍数（默认 3）
       max_points     抽稀后的最大点数（默认 120；<=0 不抽稀）
       tolerance_px   基元拟合误差门槛，工作图像素（默认 1.8；poly 兜底不拒绝）
+      patterns        可选，默认 false；true 时对同父轮廓同径圆孔做 2×2 矩形孔组 /
+                      圆周均布孔组推断（opt-in，不删除/不吸收原孔，仅在 patterns
+                      和匹配孔的 pattern/pattern_id/pattern_index/pattern_of 中记录）
+      pattern_tol_mm 可选，孔组容差 mm（默认自适应 max(0.2, 2.5px_mm)）
       round_dp       小数位（默认 2）
       out            可选，写 JSON：单轮廓写 [[x,y],...]，all 时写 [[[x,y],...],...]
       plan_out       可选，写完整识图计划 JSON（T6 plan）
@@ -975,9 +1181,18 @@ def ref_trace(args):
       pixel_space    同 calibration.pixel_space；quad 模式 points_px 为校正画布像素
       plan           T6 识图计划中间层：schema/version/units/mode/source/calibration/
                      params/assumptions/unknowns/features（不执行公式）
+      patterns       仅 patterns=true 时返回：推断出的 grid/polar 孔组列表
+                     （grid: kind/nx/ny/dx/dy；polar: kind/count/radius/start；
+                      均带 d/hole_ids/max_error_mm）
     """
     Image, _, ImageDraw, _, _ = _pil()
     image_path = _as_path(args.get("image"), "image")
+    patterns_on = _flag(args.get("patterns", False))
+    pattern_tol = None
+    if _present(args.get("pattern_tol_mm")):
+        pattern_tol = _num(args.get("pattern_tol_mm"), 0.2, "pattern_tol_mm")
+        if not math.isfinite(pattern_tol) or pattern_tol <= 0:
+            _fail("BAD_REQUEST", "pattern_tol_mm 必须 > 0 且有限")
     raw_quad = args.get("quad")
     raw_face = args.get("face_size_mm")
     has_quad = _present(raw_quad)
@@ -1137,6 +1352,18 @@ def ref_trace(args):
             contour_roles.append("hole")
             feature_id += 1
 
+    patterns = None
+    if patterns_on:
+        patterns = _detect_hole_patterns(features, round_dp, px_mm,
+                                         pattern_tol_mm=pattern_tol)
+        for pidx, pat in enumerate(patterns):
+            for f in features:
+                if f["id"] in pat["hole_ids"]:
+                    f["pattern_id"] = pidx
+                    f["pattern_index"] = pidx
+                    f["pattern_of"] = pat["kind"]
+                    f["pattern"] = dict(pat)
+
     single = len(contours) == 1
     out_path = None
     if args.get("out") not in (None, ""):
@@ -1181,7 +1408,8 @@ def ref_trace(args):
 
     plan = _build_ref_plan(
         image_path, source_size, crop, calibration, scale_info, mm_per_px,
-        features, args, smooth, smooth_passes, max_points, tolerance_px)
+        features, args, smooth, smooth_passes, max_points, tolerance_px,
+        patterns=patterns)
     plan_path = None
     if args.get("plan_out") not in (None, ""):
         plan_path = _as_path(args.get("plan_out"), "plan_out", must_exist=False)
@@ -1212,6 +1440,8 @@ def ref_trace(args):
         "pixel_space": pixel_space,
         "plan": plan,
     }
+    if patterns is not None:
+        data["patterns"] = patterns
     return data
 
 

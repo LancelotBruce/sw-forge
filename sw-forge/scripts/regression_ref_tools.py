@@ -11,11 +11,13 @@
   - mesh_components / mesh_slice / mesh_views / mesh_shape_compare 四个 op
   - ref_trace 参数化轮廓拟合：圆/矩形/圆角矩形/长圆槽/多边形 + 内孔 outer/hole 层级
   - ref_trace T5/T6：quad 透视校正、span 标定、calibration 与 plan/plan_out 中间层
+  - ref_trace T7：patterns 孔组推断（2×2 grid / polar，超差退化且不吸收原孔）
   - reference_check 通用参考集合（mesh/image/document/cad）与软阈值/不阻断语义
 """
 
 import importlib.util
 import json
+import math
 import os
 import shutil
 import sys
@@ -394,6 +396,78 @@ def main():
         assert any("厚度" in s for s in pnone["unknowns"])
         assert pnone["features"][0]["type"] == "rect"
 
+        # 8. T7 patterns：4 孔板 grid / 6 孔法兰 polar / 扰动超差退化为独立孔
+        grid_im = Image.new("L", (500, 400), 0)
+        gd = ImageDraw.Draw(grid_im)
+        gd.rectangle([40, 40, 460, 360], fill=255)
+        for cx, cy in [(140, 120), (360, 120), (140, 280), (360, 280)]:
+            gd.ellipse([cx - 12, cy - 12, cx + 12, cy + 12], fill=0)
+        grid_path = os.path.join(trace_dir, "patterns_grid.png")
+        grid_im.save(grid_path)
+        rgrid = opsref.ref_trace({
+            "image": grid_path, "mode": "threshold", "threshold": 128,
+            "polarity": "bright", "scale": {"mm_per_px": 0.5},
+            "patterns": True,
+        })
+        gp = rgrid["patterns"]
+        assert len(gp) == 1 and gp[0]["kind"] == "grid", gp
+        assert gp[0]["nx"] == 2 and gp[0]["ny"] == 2, gp[0]
+        assert abs(gp[0]["dx"] - 110.0) <= 1.0 and abs(gp[0]["dy"] - 80.0) <= 1.0, gp[0]
+        assert abs(gp[0]["d"] - 12.0) <= 1.0, gp[0]
+        gholes = [h for h in rgrid["features"] if h["role"] == "hole"]
+        assert len(gholes) == 4 and all(h.get("pattern", {}).get("kind") == "grid" for h in gholes)
+        assert set(gp[0]["hole_ids"]) == {h["id"] for h in gholes}
+        assert any("patterns=true" in s for s in rgrid["plan"]["assumptions"])
+        assert rgrid["plan"]["patterns"] == gp
+
+        # 不传 patterns：不出现 patterns/pattern 字段，旧调用行为不变
+        rgrid_plain = opsref.ref_trace({
+            "image": grid_path, "mode": "threshold", "threshold": 128,
+            "polarity": "bright", "scale": {"mm_per_px": 0.5},
+        })
+        assert "patterns" not in rgrid_plain and "patterns" not in rgrid_plain["plan"]
+        assert all("pattern" not in h for h in rgrid_plain["features"])
+
+        # 6 孔圆周均布 → polar
+        flange_im = Image.new("L", (400, 400), 0)
+        fd = ImageDraw.Draw(flange_im)
+        fd.ellipse([40, 40, 360, 360], fill=255)
+        for k in range(6):
+            ang = k * math.pi / 3.0
+            cx = 200 + 110 * math.cos(ang)
+            cy = 200 + 110 * math.sin(ang)
+            fd.ellipse([cx - 15, cy - 15, cx + 15, cy + 15], fill=0)
+        flange_path = os.path.join(trace_dir, "patterns_flange.png")
+        flange_im.save(flange_path)
+        rfl = opsref.ref_trace({
+            "image": flange_path, "mode": "threshold", "threshold": 128,
+            "polarity": "bright", "scale": {"mm_per_px": 0.5},
+            "patterns": True,
+        })
+        fp = rfl["patterns"]
+        assert len(fp) == 1 and fp[0]["kind"] == "polar", fp
+        assert fp[0]["count"] == 6 and abs(fp[0]["radius"] - 55.0) <= 1.5, fp[0]
+        assert abs(fp[0]["start"]) <= 1.0, fp[0]
+        assert len([h for h in rfl["features"] if h["role"] == "hole"]) == 6
+        assert set(fp[0]["hole_ids"]) == {h["id"] for h in rfl["features"] if h["role"] == "hole"}
+
+        # 扰动一孔超过容差 → 放弃推断，保留全部独立孔
+        bad_im = Image.new("L", (500, 400), 0)
+        bd = ImageDraw.Draw(bad_im)
+        bd.rectangle([40, 40, 460, 360], fill=255)
+        for cx, cy in [(140, 120), (360, 120), (140, 280), (360, 300)]:
+            bd.ellipse([cx - 12, cy - 12, cx + 12, cy + 12], fill=0)
+        bad_path = os.path.join(trace_dir, "patterns_bad.png")
+        bad_im.save(bad_path)
+        rbad = opsref.ref_trace({
+            "image": bad_path, "mode": "threshold", "threshold": 128,
+            "polarity": "bright", "scale": {"mm_per_px": 0.5},
+            "patterns": True,
+        })
+        assert rbad["patterns"] == [], rbad["patterns"]
+        bholes = [h for h in rbad["features"] if h["role"] == "hole"]
+        assert len(bholes) == 4 and all("pattern" not in h for h in bholes)
+
         # 非法 quad：倒序、非凸、缺 face_size、与 crop/scale 并用均拒绝
         base_bad = {"image": quad_path, "mode": "threshold", "threshold": 128,
                     "polarity": "bright"}
@@ -421,7 +495,7 @@ def main():
                     "face_size_mm": [100, 60], "scale": 0.1}, "quad+scale")
 
         print("PASS: regression_ref_tools 全部通过（几何/3MF/切片/投影/四 op/"
-              "ref_trace 基元拟合/T5 透视与标定/T6 plan/通用参考核验）")
+              "ref_trace 基元拟合/T5 透视与标定/T6 plan/T7 孔组 patterns/通用参考核验）")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
