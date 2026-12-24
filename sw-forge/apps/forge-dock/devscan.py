@@ -20,6 +20,7 @@ from pathlib import Path
 GIT_TIMEOUT = 20
 FETCH_TIMEOUT = 30
 _GIT_ENV = {"GIT_TERMINAL_PROMPT": "0"}
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 # ---------------------------------------------------------------- git helpers
@@ -37,6 +38,7 @@ def _run_git(cwd, args, *, timeout=GIT_TIMEOUT, binary=False):
         encoding=None if binary else "utf-8",
         errors=None if binary else "replace",
         timeout=timeout,
+        creationflags=CREATE_NO_WINDOW,
     )
 
 
@@ -352,7 +354,9 @@ def local_signature(repo):
     packages = repo / "packages"
     if packages.is_dir():
         for dirpath, dirnames, filenames in os.walk(packages):
-            dirnames[:] = sorted(d for d in dirnames if d not in {"__pycache__", "node_modules", ".git"})
+            # library 是标准件数据（无工具/op 代码），跳过可避免每次签名都遍历数百个零件目录。
+            dirnames[:] = sorted(d for d in dirnames
+                                 if d not in {"__pycache__", "node_modules", ".git", "library"})
             for fn in sorted(filenames):
                 if not fn.endswith((".js", ".py")):
                     continue
