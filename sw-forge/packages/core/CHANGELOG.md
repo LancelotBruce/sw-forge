@@ -3,6 +3,13 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-24（T9：`ref_trace` 拟合诊断叠图与 report_out）
+
+- `packages/core/py/ops_ref.py`：`preview_out` 诊断增强——外轮廓/孔按 `role` 分色，叠加拟合基元轮廓（`circle` / 含圆角的 `rect` / `slot` / `poly`），在每个特征中心标 `id` 与 `rms/max` 像素误差，标题栏标轮廓数/特征数/总点数；新增 `_model_to_preview_px`（mm 模型坐标逆变换回裁切/缩放后的工作图像素，兼容 `mirror_x`/`offset`/`origin_px`/`flip_y`/`crop`/`max_side`）与 `_primitive_outline_mm`。
+- 新增可选 `report_out`：写诊断报告 JSON `{source_sha256, calibration, plan, features, assumptions, warnings}`，绑定源图 sha256；平面模式 `warnings` 记录 `patterns=true` 无孔组退化与 `poly` 拟合超出 `tolerance_px` 兜底；`mode=turn` 同样支持 `report_out`。`out` 仍只写点列；不重写 `ref_overlay`（三栏对照/IoU/Dice 职责不变，文档说明分工：`ref_trace` 逐特征拟合、`ref_overlay` 整体叠图）。
+- `scripts/regression_ref_tools.py`：新增 T9 回归——Pillow 画带 2 圆孔 + 1 长圆槽板件，断言 `features` 含 `rect/slot/circle` 且均带 `fit`、`out` 仍为纯点列、`report_out` 字段齐全且 `source_sha256/calibration/plan/features/assumptions` 与回包一致、预览 PNG 保留分色像素、旧 `preview_out` 调用不破（`report_out=None`）、`patterns=true` 退化写入 `warnings`；`mode=turn` 的 `report_out` 同步断言；PASS。
+- `TOOLS.md` 同步 `report_out`、`preview_out` 增强与 `ref_trace`/`ref_overlay` 分工；不新增工具/op，计数保持 **108 工具 / 125 op / 3 MCP / 17 op-only / 8 包**。验收：`python scripts/regression_ref_tools.py` PASS；`py_compile`、`scripts/contract.py --check` OK。
+
 ## [未发布] 2026-12-24（T8：`ref_trace` 回转侧影 mode=turn → 回转截面）
 
 - `packages/core/py/ops_ref.py`：新增 `mode:"turn"`（别名 `turning`/`revolve`，或 `turn:true`）与可选 `bore_mm`；与 `patterns` 互斥。仅取最大前景连通域（`component` 在 turn 分支按 largest 处理）：

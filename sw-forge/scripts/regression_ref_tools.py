@@ -13,6 +13,7 @@
   - ref_trace T5/T6：quad 透视校正、span 标定、calibration 与 plan/plan_out 中间层
   - ref_trace T7：patterns 孔组推断（2×2 grid / polar，超差退化且不吸收原孔）
   - ref_trace T8：mode=turn 回转侧影（阶梯轴 section_mm/turning/bore_mm，异常图拒绝）
+  - ref_trace T9：拟合诊断叠图（role 分色/拟合基元/特征 id 与残差）与 report_out 哈希绑定报告
   - reference_check 通用参考集合（mesh/image/document/cad）与软阈值/不阻断语义
 """
 
@@ -479,10 +480,11 @@ def main():
         shaft_im.save(shaft_path)
         turn_out = os.path.join(trace_dir, "turn_section.json")
         turn_plan_out = os.path.join(trace_dir, "turn_plan.json")
+        turn_report_out = os.path.join(trace_dir, "turn_report.json")
         rshaft = opsref.ref_trace({
             "image": shaft_path, "mode": "turn", "threshold": 128,
             "polarity": "bright", "scale": {"mm_per_px": 0.1},
-            "out": turn_out, "plan_out": turn_plan_out,
+            "out": turn_out, "plan_out": turn_plan_out, "report_out": turn_report_out,
         })
         sec = rshaft["section_mm"]
         assert rshaft["mode"] == "turn"
@@ -510,6 +512,17 @@ def main():
             assert json.load(fh) == sec
         with open(turn_plan_out, "r", encoding="utf-8") as fh:
             assert json.load(fh)["features"][0]["type"] == "revolve_section"
+        assert rshaft["report_out"] == turn_report_out and os.path.isfile(turn_report_out)
+        with open(shaft_path, "rb") as fh:
+            shaft_sha = hashlib.sha256(fh.read()).hexdigest()
+        with open(turn_report_out, "r", encoding="utf-8") as fh:
+            tr = json.load(fh)
+        assert set(tr.keys()) == {"source_sha256", "calibration", "plan",
+                                  "features", "assumptions", "warnings"}, tr.keys()
+        assert tr["source_sha256"] == shaft_sha and tr["plan"]["source"]["sha256"] == shaft_sha
+        assert tr["calibration"] == rshaft["calibration"] and tr["features"] == rshaft["features"]
+        assert tr["assumptions"] == rshaft["plan"]["assumptions"]
+        assert isinstance(tr["warnings"], list)
 
         # turn:true 等价于 mode=turn
         rshaft2 = opsref.ref_trace({
@@ -562,6 +575,78 @@ def main():
         # turn 与 patterns 互斥
         expect_turn_bad(shaft_im, {"patterns": True}, "patterns_conflict")
 
+        # 10. T9 拟合诊断叠图 + report_out（平面：rect + 槽 + 2 圆孔）
+        t9_im = Image.new("L", (520, 380), 0)
+        td = ImageDraw.Draw(t9_im)
+        td.rectangle([50, 50, 470, 330], fill=255)
+        td.ellipse([110, 110, 160, 160], fill=0)
+        td.ellipse([360, 110, 410, 160], fill=0)
+        td.rounded_rectangle([170, 200, 350, 260], radius=30, fill=0)
+        t9_path = os.path.join(trace_dir, "diag_plate.png")
+        t9_im.save(t9_path)
+        t9_out = os.path.join(trace_dir, "diag_out.json")
+        t9_plan_out = os.path.join(trace_dir, "diag_plan.json")
+        t9_preview = os.path.join(trace_dir, "diag_preview.png")
+        t9_report = os.path.join(trace_dir, "diag_report.json")
+        r9 = opsref.ref_trace({
+            "image": t9_path, "mode": "threshold", "threshold": 128,
+            "polarity": "bright", "scale": {"mm_per_px": 0.5},
+            "out": t9_out, "plan_out": t9_plan_out,
+            "preview_out": t9_preview, "report_out": t9_report,
+        })
+        assert r9["report_out"] == t9_report and os.path.isfile(t9_report)
+        assert r9["preview"] == t9_preview and os.path.isfile(t9_preview)
+        assert {f["type"] for f in r9["features"]} >= {"rect", "slot", "circle"}, r9["features"]
+        assert all("fit" in f and "rms_px" in f["fit"] and "max_px" in f["fit"]
+                   for f in r9["features"])
+        # out 仍只写点列，不承载 report
+        with open(t9_out, "r", encoding="utf-8") as fh:
+            t9_points = json.load(fh)
+        assert isinstance(t9_points, list) and t9_points and isinstance(t9_points[0], list)
+        # report 绑定源图哈希，字段齐全且与回包一致
+        with open(t9_path, "rb") as fh:
+            t9_sha = hashlib.sha256(fh.read()).hexdigest()
+        with open(t9_report, "r", encoding="utf-8") as fh:
+            t9_rep = json.load(fh)
+        assert list(t9_rep.keys()) == ["source_sha256", "calibration", "plan",
+                                       "features", "assumptions", "warnings"]
+        assert t9_rep["source_sha256"] == t9_sha
+        assert t9_rep["plan"]["source"]["sha256"] == t9_sha
+        assert t9_rep["calibration"] == r9["calibration"]
+        assert t9_rep["plan"] == r9["plan"]
+        assert t9_rep["features"] == r9["features"]
+        assert t9_rep["assumptions"] == r9["plan"]["assumptions"]
+        assert isinstance(t9_rep["warnings"], list)
+        # 预览 PNG 可读且保留分色（非灰度）
+        from PIL import Image as _Img
+        with _Img.open(t9_preview) as pv:
+            assert pv.format == "PNG" and pv.size[0] > 100 and pv.size[1] > 100, pv.size
+            rgb = pv.convert("RGB")
+            arr9 = np.asarray(rgb)
+            colored = int(np.count_nonzero(
+                (arr9[..., 0] != arr9[..., 1]) | (arr9[..., 1] != arr9[..., 2])))
+        assert colored > 200, colored
+        # 旧 preview_out 调用（不传 report_out）不破
+        t9_legacy = os.path.join(trace_dir, "diag_legacy_preview.png")
+        r9l = opsref.ref_trace({
+            "image": t9_path, "mode": "threshold", "threshold": 128,
+            "polarity": "bright", "scale": {"mm_per_px": 0.5},
+            "preview_out": t9_legacy,
+        })
+        assert r9l["preview"] == t9_legacy and os.path.isfile(t9_legacy)
+        assert r9l["report_out"] is None
+        # patterns=true 但无孔组 → warnings 记录退化
+        t9_bad = os.path.join(trace_dir, "diag_patterns_warn.json")
+        r9w = opsref.ref_trace({
+            "image": bad_path, "mode": "threshold", "threshold": 128,
+            "polarity": "bright", "scale": {"mm_per_px": 0.5},
+            "patterns": True, "report_out": t9_bad,
+        })
+        assert r9w["patterns"] == []
+        with open(t9_bad, "r", encoding="utf-8") as fh:
+            t9_warn = json.load(fh)
+        assert any("patterns" in w for w in t9_warn["warnings"]), t9_warn["warnings"]
+
         # 非法 quad：倒序、非凸、缺 face_size、与 crop/scale 并用均拒绝
         base_bad = {"image": quad_path, "mode": "threshold", "threshold": 128,
                     "polarity": "bright"}
@@ -590,7 +675,7 @@ def main():
 
         print("PASS: regression_ref_tools 全部通过（几何/3MF/切片/投影/四 op/"
               "ref_trace 基元拟合/T5 透视与标定/T6 plan/T7 孔组 patterns/"
-              "T8 turn 回转截面/通用参考核验）")
+              "T8 turn 回转截面/T9 诊断叠图与 report/通用参考核验）")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

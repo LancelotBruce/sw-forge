@@ -1288,6 +1288,87 @@ def _feature_record(fid, role, parent_id, contour_id, res, round_dp):
     return rec
 
 
+def _model_to_preview_px(mx, my, scale_ratio, crop_origin, origin, offset,
+                         mm_per_px, flip_y, mirror_x):
+    """模型 mm → 裁切/缩放后的工作图（预览画布）像素坐标。"""
+    if mirror_x:
+        mx = -mx
+    gx = (mx - offset[0]) / mm_per_px + origin[0]
+    my0 = (my - offset[1]) / mm_per_px
+    gy = (origin[1] - my0) if flip_y else (origin[1] + my0)
+    return ((gx - crop_origin[0]) * scale_ratio,
+            (gy - crop_origin[1]) * scale_ratio)
+
+
+def _primitive_outline_mm(feat):
+    """按拟合结果生成基元轮廓（模型 mm 点列，闭合前不重复起点）。"""
+    t = feat.get("type")
+    cx = feat.get("x")
+    cy = feat.get("y")
+    if cx is None or cy is None:
+        pts = feat.get("points")
+        return [[float(p[0]), float(p[1])] for p in pts] if pts else []
+    cx = float(cx)
+    cy = float(cy)
+    if t == "circle":
+        r = feat.get("r")
+        if r is None and feat.get("d") is not None:
+            r = float(feat["d"]) / 2.0
+        if r is None or float(r) <= 0:
+            return []
+        r = float(r)
+        return [[cx + r * math.cos(2.0 * math.pi * k / 48.0),
+                 cy + r * math.sin(2.0 * math.pi * k / 48.0)] for k in range(48)]
+    if t == "rect":
+        w = float(feat.get("w") or 0.0)
+        h = float(feat.get("h") or 0.0)
+        if w <= 0 or h <= 0:
+            return []
+        ang = math.radians(float(feat.get("angle") or 0.0))
+        ux, uy = math.cos(ang), math.sin(ang)
+        vx, vy = -uy, ux
+        rr = min(max(float(feat.get("r") or 0.0), 0.0), w / 2.0, h / 2.0)
+        locals_ = []
+        if rr > 1e-9:
+            corners = [(w / 2.0 - rr, h / 2.0 - rr, 0.0),
+                       (-w / 2.0 + rr, h / 2.0 - rr, 90.0),
+                       (-w / 2.0 + rr, -h / 2.0 + rr, 180.0),
+                       (w / 2.0 - rr, -h / 2.0 + rr, 270.0)]
+            for ccx, ccy, start in corners:
+                for k in range(7):
+                    th = math.radians(start + 90.0 * k / 6.0)
+                    locals_.append((ccx + rr * math.cos(th), ccy + rr * math.sin(th)))
+        else:
+            locals_ = [(w / 2.0, h / 2.0), (-w / 2.0, h / 2.0),
+                       (-w / 2.0, -h / 2.0), (w / 2.0, -h / 2.0)]
+        return [[cx + lu * ux + lv * vx, cy + lu * uy + lv * vy]
+                for lu, lv in locals_]
+    if t == "slot":
+        length = float(feat.get("length") or 0.0)
+        width = float(feat.get("width") or feat.get("h") or 0.0)
+        if length <= 0 or width <= 0:
+            return []
+        hr = width / 2.0
+        straight = max(0.0, (length - width) / 2.0)
+        ang = math.radians(float(feat.get("angle") or 0.0))
+        ux, uy = math.cos(ang), math.sin(ang)
+        vx, vy = -uy, ux
+        locals_ = []
+        for k in range(13):
+            th = -math.pi / 2.0 + math.pi * k / 12.0
+            locals_.append((straight + hr * math.cos(th), hr * math.sin(th)))
+        for k in range(13):
+            th = math.pi / 2.0 + math.pi * k / 12.0
+            locals_.append((-straight + hr * math.cos(th), hr * math.sin(th)))
+        return [[cx + lu * ux + lv * vx, cy + lu * uy + lv * vy]
+                for lu, lv in locals_]
+    if t == "poly":
+        pts = feat.get("points") or []
+        return [[float(p[0]), float(p[1])] for p in pts]
+    pts = feat.get("points")
+    return [[float(p[0]), float(p[1])] for p in pts] if pts else []
+
+
 @op
 def ref_trace(args):
     """参考图轮廓提取 → 模型 mm 轮廓点（纯图像，不碰 SolidWorks）。
@@ -1325,7 +1406,10 @@ def ref_trace(args):
       round_dp       小数位（默认 2）
       out            可选，写 JSON：单轮廓写 [[x,y],...]，all 时写 [[[x,y],...],...]
       plan_out       可选，写完整识图计划 JSON（T6 plan）
-      preview_out    可选，写叠加轮廓的预览 PNG
+      report_out     可选，写诊断报告 JSON：{source_sha256, calibration, plan,
+                     features, assumptions, warnings}（T9）
+      preview_out    可选，写诊断叠图 PNG：外轮廓/孔按 role 着色、叠加拟合基元、
+                     每个特征中心标 id 与 rms/max 误差、标题栏列轮廓数/特征数/点数
       max_side       可选，先把原图（或校正图）等比缩到最长边 <= max_side（默认 0 不缩）
 
     返回兼容旧字段；新增：
@@ -1348,6 +1432,8 @@ def ref_trace(args):
                      bore_mm, length_mm, max_radius_mm, min_radius_mm, columns,
                      axis_center_px}
       features       mode=turn 时为 [{id, role:"outer", type:"revolve_section", points:section_mm, ...}]
+      report_out     T9 诊断报告路径（若传入）；文件含 source_sha256/calibration/plan/
+                     features/assumptions/warnings，绑定源图哈希
     """
     Image, _, ImageDraw, _, _ = _pil()
     image_path = _as_path(args.get("image"), "image")
@@ -1492,6 +1578,19 @@ def ref_trace(args):
             plan_path = _as_path(args.get("plan_out"), "plan_out", must_exist=False)
             with open(plan_path, "w", encoding="utf-8") as fh:
                 json.dump(plan, fh, ensure_ascii=False, indent=2)
+        report_path = None
+        if args.get("report_out") not in (None, ""):
+            report_path = _as_path(args.get("report_out"), "report_out", must_exist=False)
+            report = {
+                "source_sha256": plan["source"]["sha256"],
+                "calibration": calibration,
+                "plan": plan,
+                "features": features,
+                "assumptions": plan["assumptions"],
+                "warnings": [],
+            }
+            with open(report_path, "w", encoding="utf-8") as fh:
+                json.dump(report, fh, ensure_ascii=False, indent=2)
         preview_path = None
         if args.get("preview_out") not in (None, ""):
             preview_path = _as_path(args.get("preview_out"), "preview_out", must_exist=False)
@@ -1509,6 +1608,7 @@ def ref_trace(args):
         data = {
             "out": out_path,
             "plan_out": plan_path,
+            "report_out": report_path,
             "preview": preview_path,
             "contour_count": 1,
             "point_count": len(section_mm),
@@ -1626,7 +1726,7 @@ def ref_trace(args):
     preview_path = None
     if args.get("preview_out") not in (None, ""):
         preview_path = _as_path(args.get("preview_out"), "preview_out", must_exist=False)
-        # 预览画在裁切后的原图上；若开启 max_side 缩放，坐标按 scale_ratio 缩回工作图。
+        # 预览画在裁切/缩放后的工作图上；轮廓与拟合基元统一经模型坐标反算回工作图像素。
         base = im.copy()
         draw = ImageDraw.Draw(base)
         palette = [(255, 64, 64), (64, 220, 120), (255, 210, 64), (80, 170, 255)]
@@ -1636,6 +1736,8 @@ def ref_trace(args):
                 gx = lx - crop_origin[0]
                 gy = ly - crop_origin[1]
                 pts.append((gx * scale_ratio, gy * scale_ratio))
+            if len(pts) < 2:
+                continue
             pts.append(pts[0])
             color = palette[ci % len(palette)]
             try:
@@ -1645,10 +1747,58 @@ def ref_trace(args):
             if len(pts) <= 220:
                 for px, py in pts:
                     draw.ellipse([px - 2, py - 2, px + 2, py + 2], fill=color)
-        caption = "ref_trace: %d contour(s), %d pts" % (
-            len(contours), sum(c["point_count"] for c in contours))
+        # T9：外轮廓与孔分色画拟合基元 + 中心标 id/残差
+        label_font = _font(12)
+        for f in features:
+            is_hole = f.get("role") == "hole"
+            color = (255, 170, 64) if is_hole else (64, 220, 120)
+            outline = _primitive_outline_mm(f)
+            if len(outline) >= 2:
+                pts = []
+                for pmx, pmy in outline:
+                    wx, wy = _model_to_preview_px(
+                        pmx, pmy, scale_ratio, crop_origin, origin, offset,
+                        mm_per_px, flip_y, mirror_x)
+                    pts.append((wx, wy))
+                try:
+                    draw.line(pts + [pts[0]], fill=color, width=2)
+                except Exception:  # noqa: BLE001
+                    pass
+            cx, cy = f.get("x"), f.get("y")
+            if cx is None or cy is None:
+                continue
+            px, py = _model_to_preview_px(
+                float(cx), float(cy), scale_ratio, crop_origin, origin, offset,
+                mm_per_px, flip_y, mirror_x)
+            try:
+                draw.ellipse([px - 3, py - 3, px + 3, py + 3], fill=color)
+            except Exception:  # noqa: BLE001
+                pass
+            if label_font is None:
+                continue
+            fit = f.get("fit") or {}
+            label = "#%d %s e=%.2f/%.2f" % (
+                int(f.get("id", 0)), str(f.get("type", "?")),
+                float(fit.get("rms_px", 0.0)), float(fit.get("max_px", 0.0)))
+            try:
+                tx, ty = int(px + 4), int(py - 16)
+                tb = draw.textbbox((tx, ty), label, font=label_font)
+                if tb[2] > base.width - 2:
+                    tx = max(2, base.width - (tb[2] - tb[0]) - 4)
+                if tb[3] > base.height - 2:
+                    ty = max(2, base.height - (tb[3] - tb[1]) - 4)
+                tb = draw.textbbox((tx, ty), label, font=label_font)
+                draw.rectangle([tb[0] - 2, tb[1] - 1, tb[2] + 2, tb[3] + 1],
+                               fill=(16, 18, 24))
+                draw.text((tx, ty), label, font=label_font, fill=color)
+            except Exception:  # noqa: BLE001
+                pass
+        total_pts = sum(c["point_count"] for c in contours)
+        caption = "ref_trace: %d contour(s), %d feature(s), %d pts" % (
+            len(contours), len(features), total_pts)
         try:
-            draw.rectangle([0, 0, min(base.width, 460), 26], fill=(16, 18, 24))
+            bar_h = 28
+            draw.rectangle([0, 0, base.width, bar_h], fill=(16, 18, 24))
             font = _font(15, bold=True)
             if font:
                 draw.text((8, 4), caption, font=font, fill=(240, 244, 250))
@@ -1667,10 +1817,34 @@ def ref_trace(args):
         plan_path = _as_path(args.get("plan_out"), "plan_out", must_exist=False)
         with open(plan_path, "w", encoding="utf-8") as fh:
             json.dump(plan, fh, ensure_ascii=False, indent=2)
+    report_path = None
+    if args.get("report_out") not in (None, ""):
+        report_path = _as_path(args.get("report_out"), "report_out", must_exist=False)
+        warnings = []
+        if patterns_on and not patterns:
+            warnings.append("patterns=true 未识别到满足容差的同径孔组，全部保留为独立孔")
+        for f in features:
+            fit = f.get("fit") or {}
+            if (f.get("type") == "poly"
+                    and float(fit.get("max_px", 0.0)) > float(tolerance_px)):
+                warnings.append(
+                    "feature #%d poly 拟合 max=%.3fpx 超过 tolerance_px=%.2f，已回落为 poly 兜底"
+                    % (int(f.get("id", 0)), float(fit.get("max_px", 0.0)), float(tolerance_px)))
+        report = {
+            "source_sha256": plan["source"]["sha256"],
+            "calibration": calibration,
+            "plan": plan,
+            "features": features,
+            "assumptions": plan["assumptions"],
+            "warnings": warnings,
+        }
+        with open(report_path, "w", encoding="utf-8") as fh:
+            json.dump(report, fh, ensure_ascii=False, indent=2)
 
     data = {
         "out": out_path,
         "plan_out": plan_path,
+        "report_out": report_path,
         "preview": preview_path,
         "contour_count": len(contours),
         "point_count": contours[0]["point_count"] if single else sum(c["point_count"] for c in contours),
