@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "name": "双钩船锚模板（只读探测）",
+  "source": {
+    "path": "E:\\Desktop\\双钩船锚模板.SLDPRTDOT",
+    "sha256": "5d0aa6fec750ab7a5d5beb3cd1d92b0bed65565ae9d5c3605e2bc66a187097d6"
+  },
+  "doc": {
+    "title": "双钩船锚模板.SLDPRTDOT",
+    "solids": 1,
+    "surface_bodies": 0,
+    "faces": 21,
+    "edges": 45,
+    "bbox_mm": {
+      "min": [
+        -555.5712,
+        -365.0123,
+        -122.6101
+      ],
+      "max": [
+        555.5712,
+        935.0,
+        122.6101
+      ],
+      "size": [
+        1111.1424,
+        1300.0123,
+        245.2202
+      ]
+    },
+    "volume_mm3": 70739297.859,
+    "area_mm2": 1590766.642,
+    "rebuild_ok": true,
+    "bad_folders": []
+  },
+  "structure": {
+    "tree_count": 28,
+    "sketch_count": 7,
+    "major_feature_types": [
+      "BlendRefSurface",
+      "FillRefSurface",
+      "MirrorSolid",
+      "ExtruRefSurface",
+      "NetBlend",
+      "FillRefSurface",
+      "FillRefSurface",
+      "SewRefSurface",
+      "Blend",
+      "Dome",
+      "MirrorPattern",
+      "Revolution"
+    ],
+    "features": [
+      {
+        "name": "注释",
+        "kind": "NotesAreaFtrFolder"
+      },
+      {
+        "name": "环境光源",
+        "kind": "AmbientLight"
+      },
+      {
+        "name": "前视基准面",
+        "kind": "RefPlane"
+      },
+      {
+        "name": "上视基准面",
+        "kind": "RefPlane"
+      },
+      {
+        "name": "右视基准面",
+        "kind": "RefPlane"
+      },
+      {
+        "name": "原点",
+        "kind": "OriginProfileFeature"
+      },
+      {
+        "name": "Configuration Table",
+        "kind": "NativeConfigurationTableFeature"
+      },
+      {
+        "name": "草图1",
+        "kind": "ProfileFeature"
+      },
+      {
+        "name": "基准面1",
+        "kind": "RefPlane"
+      },
+      {
+        "name": "草图2",
+        "kind": "ProfileFeature"
+      },
+      {
+        "name": "草图3",
+        "kind": "ProfileFeature"
+      },
+      {
+        "name": "曲面-放样2",
+        "kind": "BlendRefSurface"
+      },
+      {
+        "name": "曲面填充1",
+        "kind": "FillRefSurface"
+      },
+      {
+        "name": "草图2<3>",
+        "kind": "ProfileFeature"
+      },
+      {
+        "name": "镜向1",
+        "kind": "MirrorSolid"
+      },
+      {
+        "name": "草图4",
+        "kind": "ProfileFeature"
+      },
+      {
+        "name": "曲面-拉伸1",
+        "kind": "ExtruRefSurface"
+      },
+      {
+        "name": "边界-曲面1",
+        "kind": "NetBlend"
+      },
+      {
+        "name": "曲面填充2",
+        "kind": "FillRefSurface"
+      },
+      {
+        "name": "曲面填充3",
+        "kind": "FillRefSurface"
+      },
+      {
+        "name": "曲面-缝合1",
+        "kind": "SewRefSurface"
+      },
+      {
+        "name": "基准面2",
+        "kind": "RefPlane"
+      },
+      {
+        "name": "草图5",
+        "kind": "ProfileFeature"
+      },
+      {
+        "name": "放样1",
+        "kind": "Blend"
+      },
+      {
+        "name": "圆顶1",
+        "kind": "Dome"
+      },
+      {
+        "name": "镜向2",
+        "kind": "MirrorPattern"
+      },
+      {
+        "name": "草图6",
+        "kind": "ProfileFeature"
+      },
+      {
+        "name": "旋转1",
+        "kind": "Revolution"
+      }
+    ]
+  },
+  "l2": {
+    "constraint_count": null,
+    "driven_dimension_count": null,
+    "max_face_deviation_mm": null,
+    "intermediate_overshoot_mm": 0.0,
+    "key_dimensions": {}
+  }
+}
