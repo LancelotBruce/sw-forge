@@ -85,9 +85,10 @@ def drawing_title(args):
     """复位图纸比例并写标题栏「名称/代号/材料」。
 
     args:
-      name/code/material: 标题栏字段（gb_a4 真实链接名就是这三个；"图样名称"等不被引用）
+      name/code/material: 标题栏字段（gb_a2/gb_a4 标题栏实际是 $PRPSHEET
+        链接注释，值最终由 drawing_title_notes 直接写入 INote 并回读确认）
       scale: 图纸比例，默认 1.0；传 null 跳过比例复位
-      model: 模型文件路径（可选，用于模型级 $PRPSHEET 双写；不给则只写图纸级）
+      model: 模型文件路径（可选，用于模型级属性双写；不给则只写图纸级+标题栏注释）
     """
     sw = _sw(args)
     drw = _target_doc(sw, args)
@@ -103,7 +104,7 @@ def drawing_title(args):
             out["sheetScale"] = {"error": "%s: %s" % (type(exc).__name__, str(exc)[:120])}
 
     if any(args.get(k) not in (None, "") for k in ("name", "code", "material")):
-        out["titleLinks"] = sw_com.drawing_link_title(
+        links = sw_com.drawing_link_title(
             drw,
             name=args.get("name"),
             code=args.get("code"),
@@ -111,6 +112,12 @@ def drawing_title(args):
             model_path=model_path,
             sw=sw,
         )
+        out["titleLinks"] = links
+        notes = links.get("notes") if isinstance(links, dict) else None
+        out["titleApplied"] = bool(notes.get("verified")) if isinstance(notes, dict) else False
+        if isinstance(notes, dict) and notes.get("unresolvedFields"):
+            out["titleWarning"] = ("标题栏注释未找到或未回读成功：%s"
+                                   % "、".join(notes.get("unresolvedFields") or []))
     return out
 
 
@@ -297,11 +304,17 @@ def drawing_review(args):
                         对照当前图纸是否已导入（不改 MarkedForDrawing）。
       scaleTol: 视图比例一致性容差，默认 0.0001。
       limit: 问题里列出的尺寸名上限，默认 30。
+      expectedViewCount / expectedViews: 期望模型视图数量/名称列表；用于出图验收，
+                        比如四视图传 expectedViewCount=4，缺视图会报 VIEW_MISSING。
+      expectTitle: {"name":"...","code":"...","material":"..."} 或中文键
+                        {"名称":"...","代号":"...","材料":"..."}；给了就核对标题栏
+                        注释里是否出现期望值，同时始终检测占位文字（图样名称/
+                        图样代号/<未指定>）和未解析的 $PRP 链接。
 
-    检查四类：视图比例一致性与图纸比例对照、视图轮廓是否超出图框/纸张、
-    尺寸文本是否残留 <MOD-DIAM>/<MOD-RADIUS> 等原始 token、模型已标记尺寸
-    是否已导入当前图纸。返回 checks 分项 + issues + summary，可直接给 agent
-    做收尾自检；复杂 GD&T / DrawingSpec 不在本期范围。
+    检查七类：视图数量/名称完整性、视图比例一致性与图纸比例对照、视图轮廓是否
+    超出图框/纸张、尺寸文本是否残留 <MOD-DIAM>/<MOD-RADIUS> 等原始 token、
+    模型已标记尺寸是否已导入、标题栏占位/期望字段、标题栏注释可读性。返回
+    checks 分项 + issues + summary，可直接给 agent 做收尾自检。
     """
     sw = _sw(args)
     drw = _target_doc(sw, args)
@@ -309,6 +322,13 @@ def drawing_review(args):
         raise sw_com.SwError(
             "BAD_REQUEST：drawing_review 只对工程图有效（当前是 %s）"
             % sw_com.DOC_TYPE_NAMES.get(sw_com._doc_type(drw), "未知"))
+    expected_views = args.get("expectedViews", args.get("expected_views"))
+    if isinstance(expected_views, str):
+        expected_views = [x.strip() for x in expected_views.split(",") if x.strip()]
+    exp_count = args.get("expectedViewCount", args.get("expected_view_count"))
+    expect_title = args.get("expectTitle", args.get("expect_title"))
+    if exp_count is None and isinstance(expected_views, (list, tuple)):
+        exp_count = len(expected_views)
     return drawing_review_impl.review_drawing(
         drw,
         margin_mm=float(args.get("marginMm") if args.get("marginMm") is not None
@@ -317,6 +337,9 @@ def drawing_review(args):
                                          args.get("include_model_dims", True))),
         scale_tol=float(args.get("scaleTol", 0.0001)),
         limit=int(args.get("limit", 30)),
+        expected_views=expected_views if isinstance(expected_views, (list, tuple)) else None,
+        expected_view_count=int(exp_count) if exp_count is not None else None,
+        expect_title=expect_title if isinstance(expect_title, dict) else None,
     )
 
 

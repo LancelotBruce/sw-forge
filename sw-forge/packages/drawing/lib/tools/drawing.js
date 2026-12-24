@@ -27,11 +27,12 @@ export function makeDrawingTool({ call }) {
   return defineTool({
     name: 'sw_dwg_view',
     description:
-      '出工程图：把已存盘的零件/装配投影成标准视图（前/上/右/等轴测等），放进一张 A4/A3 新图纸。'
+      '出工程图：把已存盘的零件/装配投影成标准视图（前/上/右/等轴测等），放进一张 A4/A3/A2 等新图纸。'
       + '模型没存盘会报 MODEL_NOT_SAVED，先 save 再出图。'
       + '出完是脏文档：要留就传 save 给路径，不要就 close({"doc":"...","save":false})。'
-      + '视图名只认中文 `*前视` 这类本地化名，英文名静默失败——这条已在 py 侧做成候选链。'
-      + '可顺带传 name/code/material 写标题栏（gb_a4 真实字段名），并自动把图纸比例复位到 1:1。',
+      + '默认按视图真实轮廓自动排版并避让右下标题栏；传 layout 则按手动坐标落位。'
+      + '可顺带传 name/code/material 写标题栏（gb 模板 $PRPSHEET 注释直接改写并回读验证）；'
+      + 'autoAnnotate=true 可顺带导入模型尺寸（默认关）。',
     parameters: {
       type: 'object',
       properties: {
@@ -57,8 +58,21 @@ export function makeDrawingTool({ call }) {
         },
         layout: {
           type: 'object',
-          description: '覆盖落位，{"front":[x_mm,y_mm], ...}；不给就用内置 A4/A3 布局',
+          description: '覆盖自动落位，{"front":[x_mm,y_mm], ...}；不传默认自动排版',
         },
+        autoLayout: {
+          type: 'boolean',
+          description: '未传 layout 时是否自动排版，默认 true；false 退回旧默认落位+越界推回',
+        },
+        layoutMarginMm: { type: 'number', description: '自动布局离纸边安全边 mm，默认 10' },
+        gapMm: { type: 'number', description: '自动布局视图间距 mm，默认 12' },
+        autoAnnotate: {
+          type: 'boolean',
+          description: '出图后导入模型尺寸（模型项目），默认 false；开启时默认先补 MarkedForDrawing',
+        },
+        annotateTypes: { type: 'integer', description: '自动标注类型位掩码，默认 32768（仅已标记）；8=全部尺寸' },
+        markModel: { type: 'boolean', description: 'autoAnnotate 时先补 MarkedForDrawing，默认 true' },
+        eliminateDuplicates: { type: 'boolean', description: '自动标注去重，默认 true' },
         name: { type: 'string', description: '标题栏「名称」（零件名），可选' },
         code: { type: 'string', description: '标题栏「代号」（图号），可选' },
         material: { type: 'string', description: '标题栏「材料」，如 Q235，可选' },
@@ -69,7 +83,7 @@ export function makeDrawingTool({ call }) {
       additionalProperties: false,
     },
     output: textOnly,
-    timeoutMs: 120_000,
+    timeoutMs: 180_000,
     async execute(args, exec) {
       try {
         const d = await call('drawing', args, exec)
@@ -82,8 +96,26 @@ export function makeDrawingTool({ call }) {
         if (d.sheetScale) {
           lines.push(`图纸比例：${d.sheetScale.scale ?? '?'}:1${d.sheetScale.error ? `（复位失败：${d.sheetScale.error}）` : ''}`)
         }
+        if (d.autoLayout && d.autoLayout.mode && d.autoLayout.mode !== 'skipped') {
+          const al = d.autoLayout
+          lines.push(`自动布局：${al.mode}，移动 ${al.movedCount ?? 0} 个视图，间距 ${al.gapMm ?? '?'} mm`
+            + (al.overflow ? '（幅面偏紧/有溢出）' : '')
+            + ((al.overlapsTitleBlock || []).length ? `，与标题栏重叠：${al.overlapsTitleBlock.join('、')}` : ''))
+          for (const w of al.warnings || []) lines.push(`  [WARN] ${w}`)
+        }
+        if (d.titleLinks?.notes) {
+          const n = d.titleLinks.notes
+          lines.push(`标题栏图面回读：${n.verified ? '已生效' : `未完全生效（未匹配：${(n.unresolvedFields || []).join('、') || '?'}）`}`)
+        }
         if (d.titleLinks?.drawing && Object.keys(d.titleLinks.drawing).length) {
-          lines.push(`标题栏：${Object.entries(d.titleLinks.drawing).map(([k, v]) => `${k}=${v}`).join('，')}`)
+          lines.push(`标题栏属性：${Object.entries(d.titleLinks.drawing).map(([k, v]) => `${k}=${v}`).join('，')}`)
+        }
+        if (d.annotate) {
+          if (d.annotate.error) lines.push(`自动标注失败：${d.annotate.error}`)
+          else {
+            lines.push(`自动标注：导入 ${d.annotate.inserted ?? 0} 个`
+              + (d.annotate.diameterSymbols?.count ? `，Ø 规范化 ${d.annotate.diameterSymbols.count} 个` : ''))
+          }
         }
         lines.push(`模型 ${d.model}`)
         if (d.saved) lines.push(`已存 ${d.saved}`)
@@ -102,8 +134,9 @@ function makeTitleTool({ call }) {
     name: 'sw_dwg_title',
     description:
       '对当前工程图复位图纸比例并写标题栏「名称/代号/材料」。'
-      + 'gb_a4 模板真实链接字段就是这三个（"图样名称/图样代号/图号"不被引用）；'
-      + '模型已打开时会同时写模型级 $PRPSHEET。写完自动重建刷新。',
+      + 'gb_a2/gb_a4 标题栏实际是 $PRPSHEET 链接注释：本工具会直接改写对应 INote '
+      + '并重建回读确认（titleApplied/notes.verified），不再只写属性就返回成功；'
+      + '模型已打开时仍同步模型级属性。',
     parameters: {
       type: 'object',
       properties: {
@@ -111,7 +144,7 @@ function makeTitleTool({ call }) {
         code: { type: 'string', description: '标题栏代号（图号）' },
         material: { type: 'string', description: '标题栏材料，如 Q235' },
         scale: { type: 'number', description: '图纸比例，默认 1；传 null 跳过比例复位' },
-        model: { type: 'string', description: '模型路径（可选，用于模型级双写）' },
+        model: { type: 'string', description: '模型路径（可选，用于模型级属性双写）' },
         doc: { type: 'string', description: '目标图纸名或路径，留空用当前活动文档' },
       },
       required: [],
@@ -126,9 +159,17 @@ function makeTitleTool({ call }) {
         if (r.sheetScale) lines.push(`比例 ${r.sheetScale.scale}:1`)
         const t = r.titleLinks?.drawing || {}
         if (Object.keys(t).length) {
-          lines.push(`标题栏 ${Object.entries(t).map(([k, v]) => `${k}=${v}`).join('，')}`)
+          lines.push(`标题栏属性 ${Object.entries(t).map(([k, v]) => `${k}=${v}`).join('，')}`)
+        }
+        const n = r.titleLinks?.notes
+        if (n) {
+          lines.push(`标题栏图面回读：${n.verified ? '已生效' : `未完全生效（未匹配：${(n.unresolvedFields || []).join('、') || '?'}）`}`)
+          for (const c of n.changed || []) {
+            lines.push(`  ${c.field}：${c.before} → ${c.after}（${c.ok ? 'OK' : '未回读'}）`)
+          }
         }
         if (r.titleLinks?.modelOpen) lines.push('模型级属性已同步（$PRPSHEET）')
+        if (r.titleWarning) lines.push(`[WARN] ${r.titleWarning}`)
         return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)
@@ -306,10 +347,10 @@ function makeReviewTool({ call }) {
   return defineTool({
     name: 'sw_dwg_review',
     description:
-      '工程图图面自检报告（只读、无弹窗、不改图不保存）：检查视图比例是否一致、'
-      + '视图是否超出图框/纸张、尺寸标注是否残留 <MOD-DIAM>/<MOD-RADIUS> 等原始 token、'
-      + '模型已标记尺寸是否已导入当前图纸。返回分项 checks 与问题清单；'
-      + '只做确定性规则，复杂 GD&T / DrawingSpec 不在本期范围。',
+      '工程图图面自检报告（只读、无弹窗、不改图不保存）：检查视图数量/名称完整性、'
+      + '视图比例是否一致、视图是否超出图框/纸张、尺寸标注是否残留 <MOD-DIAM>/<MOD-RADIUS> 等原始 token、'
+      + '模型已标记尺寸是否已导入当前图纸，以及标题栏占位文字（图样名称/图样代号/<未指定>）'
+      + '和期望标题字段是否生效。可传 expectedViewCount/expectedViews/expectTitle 做验收。',
     parameters: {
       type: 'object',
       properties: {
@@ -318,6 +359,16 @@ function makeReviewTool({ call }) {
         includeModelDims: {
           type: 'boolean',
           description: '是否只读扫描参考模型尺寸标记并对照导入状态，默认 true',
+        },
+        expectedViewCount: { type: 'integer', description: '期望模型视图数量，如四视图传 4' },
+        expectedViews: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '期望视图名称列表（如 ["工程图视图1","工程图视图2"]），缺项报 VIEW_MISSING',
+        },
+        expectTitle: {
+          type: 'object',
+          description: '期望标题栏字段，{"name":"...","code":"...","material":"..."}（也接受中文键 名称/代号/材料）',
         },
         scaleTol: { type: 'number', description: '视图比例一致性容差，默认 0.0001' },
         limit: { type: 'integer', description: '问题清单里列出的尺寸名上限，默认 30' },
@@ -340,6 +391,11 @@ function makeReviewTool({ call }) {
         lines.push(`  图纸 ${d.title ?? '?'}：${size}，图纸比例 ${d.sheetScale ?? '?'}:1，视图 ${s.views ?? 0} 个，尺寸 ${s.dimensions ?? 0} 条`)
 
         const checks = r.checks ?? {}
+        const vc = checks.viewCompleteness
+        if (vc && vc.status !== 'skipped') {
+          lines.push(`- 视图完整性：${checkLabel(vc.status)}（实际 ${vc.actualCount ?? 0} 个${vc.expectedCount != null ? `，期望 ${vc.expectedCount} 个` : ''}）`)
+          if ((vc.missingNames || []).length) lines.push(`  缺少：${vc.missingNames.join('、')}`)
+        }
         const vs = checks.viewScale
         if (vs) {
           lines.push(`- 视图比例：${checkLabel(vs.status)}${vs.distinctScales?.length ? `（${vs.distinctScales.join(':1 / ')}:1）` : ''}`)
@@ -361,6 +417,16 @@ function makeReviewTool({ call }) {
             if ((md.missingMarked ?? []).length) {
               lines.push(`  未导入：${md.missingMarked.slice(0, 8).join('、')}${(md.missingMarkedCount ?? 0) > 8 ? ` 等 ${md.missingMarkedCount} 条` : ''}`)
             }
+          }
+        }
+        const tb = checks.titleBlock
+        if (tb) {
+          if (tb.status === 'skipped') {
+            lines.push(`- 标题栏：跳过（${tb.note ?? '未读取' }）`)
+          } else {
+            lines.push(`- 标题栏：${checkLabel(tb.status)}（检查 ${tb.scannedNotes ?? 0} 条相关注释，占位 ${(tb.placeholders || []).length} 处，未解析链接 ${(tb.unresolvedLinks || []).length} 处）`)
+            if ((tb.missingFields || []).length) lines.push(`  缺少字段：${tb.missingFields.join('、')}`)
+            for (const p of tb.placeholders || []) lines.push(`  占位：${p.text}（${p.note ?? '?'}）`)
           }
         }
 

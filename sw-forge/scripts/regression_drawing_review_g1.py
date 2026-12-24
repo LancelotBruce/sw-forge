@@ -132,6 +132,63 @@ def test_limit_truncates_names() -> None:
     expect(len(mc["missingMarked"]) == 2, "limit=2 时输出名单应截断")
 
 
+def test_title_block_and_view_acceptance() -> None:
+    sheet, views, dims, md = base()
+    title_ok = {
+        "available": True, "noteCount": 60,
+        "notes": [
+            {"name": "细节项目221", "text": "双钩船锚", "propertyLink": "双钩船锚"},
+            {"name": "细节项目222", "text": "ANCHOR-T16T18", "propertyLink": "ANCHOR-T16T18"},
+            {"name": "细节项目230", "text": "材质 45钢", "propertyLink": "材质 45钢"},
+        ],
+    }
+    r = build_report(sheet, views, dims, md,
+                     expected_views=["工程图视图1", "工程图视图2"],
+                     expected_view_count=2,
+                     expect_title={"name": "双钩船锚", "code": "ANCHOR-T16T18",
+                                   "material": "45钢"},
+                     title_block=title_ok)
+    expect(r["checks"]["titleBlock"]["status"] == "pass", f"标题栏应 pass：{r['issues']}")
+    expect(r["checks"]["viewCompleteness"]["status"] == "pass", "视图完整性应 pass")
+    expect(r["summary"]["status"] == "pass", f"验收应 pass：{r['issues']}")
+
+    title_bad = {
+        "available": True, "noteCount": 60,
+        "notes": [
+            {"name": "细节项目221", "text": "“图样名称”",
+             "propertyLink": '$PRPSHEET:"名称"'},
+            {"name": "细节项目222", "text": "“图样代号”",
+             "propertyLink": '$PRPSHEET:"代号"'},
+            {"name": "细节项目230", "text": "材质 <未指定>",
+             "propertyLink": '$PRPSHEET:"材料"'},
+        ],
+    }
+    r2 = build_report(sheet, views, dims, md,
+                      expected_view_count=4,
+                      expect_title={"名称": "双钩船锚", "代号": "ANCHOR-T16T18"},
+                      title_block=title_bad)
+    found = codes(r2)
+    expect("TITLE_PLACEHOLDER" in found, "应报标题栏占位")
+    expect("TITLE_FIELD_MISSING" in found, "应报期望字段缺失")
+    expect("VIEW_MISSING" in found, "应报视图数量不符")
+    expect(r2["checks"]["titleBlock"]["status"] == "fail", "标题栏应 fail")
+    expect(r2["checks"]["viewCompleteness"]["status"] == "fail", "视图完整性应 fail")
+    expect(r2["summary"]["status"] == "fail" and not r2["summary"]["passed"],
+           "有 ERROR 应 fail")
+
+
+def test_title_link_unresolved() -> None:
+    sheet, views, dims, md = base()
+    title_bad = {
+        "available": True, "noteCount": 10,
+        "notes": [{"name": "n1", "text": '$PRPSHEET:"名称"',
+                   "propertyLink": '$PRPSHEET:"名称"'}],
+    }
+    r = build_report(sheet, views, dims, md, title_block=title_bad)
+    expect("TITLE_LINK_UNRESOLVED" in codes(r), "未解析公式应报 TITLE_LINK_UNRESOLVED")
+    expect(r["checks"]["titleBlock"]["status"] == "fail", "标题栏应 fail")
+
+
 def main() -> None:
     tests = [
         test_clean_pass,
@@ -140,6 +197,8 @@ def main() -> None:
         test_no_views_and_missing_sheet_size,
         test_model_unavailable_and_margin_zero,
         test_limit_truncates_names,
+        test_title_block_and_view_acceptance,
+        test_title_link_unresolved,
     ]
     for fn in tests:
         fn()

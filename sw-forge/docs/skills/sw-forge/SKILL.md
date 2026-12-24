@@ -123,7 +123,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 - `feat_sweep_cut` 实体轮廓本机不可用（`SWEEP_CUT_NO_SOLID_PROFILE`）；失败 `GetLastFeatureAdded` 可能是旧特征，核对新特征名。
 - 扫掠扭转只能用 `IFeatureManager.InsertProtrusionSwept4` 20 参（`TwistCtrlOption` 第 3 参、`TwistAngle` 第 16 参弧度）；旧的 `IModelDoc2.InsertProtrusionSwept4` 11 参无扭转位。选择槽位先试 `(1,4)`，再退 `(0,0)`；请求扭转但回读不符会删新特征报 `SWEEP_FAILED`。
 - 柱/锥沉盲孔须给 118° 钻尖角（Value5/Value2）；`type=hole` 默认 356，355/708 的 `size` 要 `Øx.x`；盲孔底孔深必须 > 螺纹深。
-- `drawing` 视图只认中文 `*前视/*上视/*右视/*等轴测`；`View.Position` 单位米；出图首次存盘可能 >40 s。
+- `drawing` 视图只认中文 `*前视/*上视/*右视/*等轴测`；`View.Position` 单位米；出图首次存盘可能 >40 s。默认自动排版并避让标题栏（`autoLayout:false` 或传 `layout` 走旧落位）；标题栏看 `titleLinks.notes.verified`/`titleApplied` 回读；`autoAnnotate:true` 可选顺带导入尺寸；`drawing_review` 传 `expectedViewCount`/`expectedViews`/`expectTitle` 验收视图完整性与标题栏占位/期望字段。
 - `section` 是显示态不是特征；只读图后 `remove:true`；**别调 `GetFirstPlaneParameters()`**（崩 SW）。
 - `verify_delivery reopen:true` 实机约 26–27 s，超 25 s 会回 `pending`，按 jobId 轮询，不要重复提交；改任意字节 `delivery_audit` 报 `DELIVERY_STALE`。
 - 另存到被 SW 占用过的文件名会静默 `SAVE_FAILED`；`inspect diag:auto` 面数 >150 跳过不是失败；千面件别逐步 `inspect`。

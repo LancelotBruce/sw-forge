@@ -45,13 +45,20 @@ def build_report(sheet: dict[str, Any] | None = None,
                  model_dims: dict[str, Any] | None = None,
                  margin_mm: float = 4.0,
                  scale_tol: float = _EPS,
-                 limit: int = 30) -> dict[str, Any]:
+                 limit: int = 30,
+                 expected_views: list[str] | None = None,
+                 expected_view_count: int | None = None,
+                 expect_title: dict[str, Any] | None = None,
+                 title_block: dict[str, Any] | None = None) -> dict[str, Any]:
     """把只读采集结果规整成自检报告（纯函数，离线可测）。
 
     sheet: {name, sizeMm:[w,h], scale, ...}
     views: [{name,typeName,kind,outlineMm,scale,dimCount}]
     dims:  [{name,view,viewKind,valueMm,dimType,textMm,texts:[...]}]
     model_dims: {model,path,scanned,marked,unmarked,dimensions:[{name,marked,...}]}
+    title_block: {available, noteCount, notes:[{name,text,propertyLink}]}
+    expected_views / expected_view_count: 出图验收期望的视图名/数量
+    expect_title: {name/code/material 或 名称/代号/材料} 标题栏期望值
     """
     views = [v for v in (views or []) if isinstance(v, dict)]
     model_views = [v for v in views if v.get("kind") != "sheet"]
@@ -60,6 +67,41 @@ def build_report(sheet: dict[str, Any] | None = None,
     margin_mm = max(0.0, float(margin_mm or 0.0))
     limit = max(1, int(limit or 30))
     issues: list[dict[str, Any]] = []
+
+    # ---------------- 0) 视图数量/名称完整性 ----------------
+    exp_names = [str(x) for x in (expected_views or []) if str(x).strip()]
+    exp_count = int(expected_view_count) if expected_view_count is not None else None
+    view_presence_issues: list[dict[str, Any]] = []
+    present_names = [str(v.get("name") or "") for v in model_views]
+    missing_views = [n for n in exp_names if n not in present_names]
+    count_mismatch = exp_count is not None and len(model_views) != exp_count
+    if count_mismatch or missing_views:
+        if count_mismatch:
+            view_presence_issues.append(_issue(
+                "ERROR", "VIEW_MISSING",
+                "模型视图数量不符：期望 %d 个，实际 %d 个（%s）"
+                % (exp_count, len(model_views), "、".join(present_names) or "无"),
+                expectedCount=exp_count, actualCount=len(model_views),
+                present=present_names, missing=missing_views,
+            ))
+        else:
+            view_presence_issues.append(_issue(
+                "ERROR", "VIEW_MISSING",
+                "缺少期望视图：%s（实际：%s）"
+                % ("、".join(missing_views), "、".join(present_names) or "无"),
+                missing=missing_views, present=present_names,
+            ))
+    check_requested = bool(exp_names) or exp_count is not None
+    view_presence_check = {
+        "status": ("fail" if view_presence_issues else "pass") if check_requested else "skipped",
+        "expectedCount": exp_count if exp_count is not None else (len(exp_names) if exp_names else None),
+        "expectedNames": exp_names or None,
+        "actualCount": len(model_views),
+        "presentNames": present_names,
+        "missingNames": missing_views,
+        "issues": view_presence_issues,
+    }
+    issues.extend(view_presence_issues)
 
     # ---------------- 1) 视图比例一致性 ----------------
     scale_views = []
@@ -262,6 +304,76 @@ def build_report(sheet: dict[str, Any] | None = None,
             }
             issues.extend(model_issues)
 
+    # ---------------- 5) 标题栏占位/期望字段/链接状态 ----------------
+    title_issues: list[dict[str, Any]] = []
+    title_check: dict[str, Any]
+    if isinstance(title_block, dict) and title_block.get("available"):
+        notes = [n for n in (title_block.get("notes") or []) if isinstance(n, dict)]
+        placeholders: list[dict[str, Any]] = []
+        unresolved: list[dict[str, Any]] = []
+        for n in notes:
+            text = str(n.get("text") or "")
+            link = str(n.get("propertyLink") or "")
+            is_placeholder = bool(re.search(r"图样(?:名称|代号|图号)|<\s*未指定\s*>", text))
+            if is_placeholder:
+                placeholders.append({"note": n.get("name"), "text": text, "link": link})
+                title_issues.append(_issue(
+                    "ERROR", "TITLE_PLACEHOLDER",
+                    "标题栏仍是模板占位文字「%s」（注释 %s）"
+                    % (text, n.get("name") or "?"),
+                    note=n.get("name"), text=text, propertyLink=link,
+                ))
+            # 文本里直接露出 $PRP/$PRPSHEET 公式，说明链接没求值/写坏。
+            if "$PRP" in text.upper():
+                unresolved.append({"note": n.get("name"), "text": text, "link": link})
+                title_issues.append(_issue(
+                    "ERROR", "TITLE_LINK_UNRESOLVED",
+                    "标题栏注释 %s 文本仍是未解析公式「%s」"
+                    % (n.get("name") or "?", text),
+                    note=n.get("name"), text=text, propertyLink=link,
+                ))
+
+        exp_raw = expect_title if isinstance(expect_title, dict) else {}
+        exp_map: dict[str, str] = {}
+        for canonical, aliases in (("名称", ("名称", "name", "title")),
+                                   ("代号", ("代号", "code", "number")),
+                                   ("材料", ("材料", "material"))):
+            for alias in aliases:
+                val = exp_raw.get(alias)
+                if val not in (None, ""):
+                    exp_map[canonical] = str(val)
+                    break
+        combined_texts = [str(n.get("text") or "") for n in notes]
+        found_fields: dict[str, str] = {}
+        missing_fields: list[str] = []
+        for field, expected in exp_map.items():
+            hit = next((t for t in combined_texts if expected in t), "")
+            if hit:
+                found_fields[field] = hit
+            else:
+                missing_fields.append(field)
+                title_issues.append(_issue(
+                    "ERROR", "TITLE_FIELD_MISSING",
+                    "标题栏未找到期望字段 %s=「%s」" % (field, expected),
+                    field=field, expected=expected,
+                ))
+        title_check = {
+            "status": "fail" if title_issues else "pass",
+            "noteCount": int(title_block.get("noteCount") or len(notes)),
+            "scannedNotes": len(notes),
+            "fields": found_fields,
+            "expected": exp_map or None,
+            "missingFields": missing_fields,
+            "placeholders": placeholders,
+            "unresolvedLinks": unresolved,
+            "issues": title_issues,
+        }
+    else:
+        note = (title_block.get("note") if isinstance(title_block, dict) else None) \
+            or "未读取标题栏注释"
+        title_check = {"status": "skipped", "note": note, "issues": []}
+    issues.extend(title_issues)
+
     # ---------------- 汇总 ----------------
     if not model_views:
         msg = "当前图纸没有任何模型视图"
@@ -295,10 +407,12 @@ def build_report(sheet: dict[str, Any] | None = None,
             "marginMm": margin_mm,
         },
         "checks": {
+            "viewCompleteness": view_presence_check,
             "viewScale": view_scale_check,
             "viewBounds": view_bounds_check,
             "dimensionText": dim_text_check,
             "modelDimensions": model_check,
+            "titleBlock": title_check,
         },
         "issues": issues,
         "summary": summary,
@@ -461,8 +575,51 @@ def _collect_model_dims(drw) -> dict[str, Any]:
     }
 
 
+def _collect_title_block(drw, expected_values: list[str] | None = None) -> dict[str, Any]:
+    """只读读图纸格式/标题栏注释（GetFirstView().GetNotes）。
+
+    返回标题相关注释：text 是显示文字，propertyLink 是原始公式（如
+    ``$PRPSHEET:"名称"``）。只保留可能属于标题栏的注释，避免把 90+ 个
+    图框分区号/表格文字全塞进报告。模板占位文字被 SetText 改掉后不再
+    含关键字，因此同时保留命中 expectTitle 期望值的注释，保证验收可回读。
+    """
+    import sw_com  # noqa: PLC0415
+
+    try:
+        view = sw_com._value(drw, "GetFirstView")
+        raw_notes = sw_com._value(view, "GetNotes")
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "note": "读取图纸注释失败：%s: %s" % (
+            type(exc).__name__, str(exc)[:120]), "notes": []}
+    if raw_notes is None:
+        return {"available": False, "note": "当前图纸没有可读注释（GetNotes 为空）", "notes": []}
+    try:
+        seq = list(raw_notes)
+    except TypeError:
+        seq = [raw_notes]
+    keys = ("图样", "名称", "代号", "材料", "材质", "未指定", "PRPSHEET", "$PRPSHEET")
+    expected_vals = [str(v) for v in (expected_values or []) if v not in (None, "")]
+    notes: list[dict[str, Any]] = []
+    for n in seq:
+        rec = {"name": "", "text": "", "propertyLink": ""}
+        for key, attr in (("name", "GetName"), ("text", "GetText"),
+                          ("propertyLink", "PropertyLinkedText")):
+            try:
+                val = sw_com._value(n, attr)
+            except Exception:  # noqa: BLE001
+                val = ""
+            rec[key] = str(val) if val is not None else ""
+        hay = rec["text"] + " " + rec["propertyLink"]
+        if any(k in hay for k in keys) or any(v in rec["text"] for v in expected_vals):
+            notes.append(rec)
+    return {"available": True, "noteCount": len(seq), "notes": notes}
+
+
 def review_drawing(drw, margin_mm: float = 4.0, include_model_dims: bool = True,
-                   scale_tol: float = _EPS, limit: int = 30) -> dict[str, Any]:
+                   scale_tol: float = _EPS, limit: int = 30,
+                   expected_views: list[str] | None = None,
+                   expected_view_count: int | None = None,
+                   expect_title: dict[str, Any] | None = None) -> dict[str, Any]:
     """对当前活动图纸做只读自检，返回 ``build_report`` 结果。
 
     严禁调用重建、重绘、激活视图/图纸、设置 MarkedForDrawing、保存等写接口；
@@ -484,5 +641,20 @@ def review_drawing(drw, margin_mm: float = 4.0, include_model_dims: bool = True,
         sheet["dimReadError"] = "%s: %s" % (type(exc).__name__, str(exc)[:120])
     model_dims = _collect_model_dims(drw) if include_model_dims else {
         "available": False, "note": "includeModelDims=false，跳过", "scanned": 0, "dimensions": []}
+    expect_vals: list[str] = []
+    if isinstance(expect_title, dict):
+        for v in expect_title.values():
+            if v not in (None, ""):
+                s = str(v)
+                if s not in expect_vals:
+                    expect_vals.append(s)
+    try:
+        title_block = _collect_title_block(drw, expect_vals)
+    except Exception as exc:  # noqa: BLE001
+        title_block = {"available": False, "note": "%s: %s" % (
+            type(exc).__name__, str(exc)[:120]), "notes": []}
     return build_report(sheet=sheet, views=views, dims=dims, model_dims=model_dims,
-                        margin_mm=margin_mm, scale_tol=scale_tol, limit=limit)
+                        margin_mm=margin_mm, scale_tol=scale_tol, limit=limit,
+                        expected_views=expected_views,
+                        expected_view_count=expected_view_count,
+                        expect_title=expect_title, title_block=title_block)

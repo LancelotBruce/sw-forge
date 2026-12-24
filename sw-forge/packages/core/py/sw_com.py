@@ -560,10 +560,28 @@ def active_doc_or_none(sw):
 
 
 def doc_config(doc) -> str:
+    """活动配置名；工程图没有模型配置，退回当前图纸名作稳定身份。
+
+    工程图的 ConfigurationManager.ActiveConfiguration 在 SW2024 下为空，
+    旧实现返回 ""，导致 doc_guard 的 M3 身份校验把 save 等写操作误拦成
+    SW_DOCUMENT_STATE_UNAVAILABLE。工程图按当前图纸名 `图纸:<name>`
+    作为 configuration 身份，换图纸会触发身份不一致，语义同样成立。
+    """
     try:
-        return str(doc.ConfigurationManager.ActiveConfiguration.Name)
+        cfg = str(doc.ConfigurationManager.ActiveConfiguration.Name)
+        if cfg:
+            return cfg
     except Exception:  # noqa: BLE001
-        return ""
+        pass
+    try:
+        if _doc_type(doc) == SW_DOC_DRAWING:
+            sheet = _value(doc, "GetCurrentSheet")
+            name = str(_value(sheet, "GetName") or "")
+            if name:
+                return "图纸:%s" % name
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
 
 
 # swSetValueInConfiguration_e（不是从 0 开始的连续值）
@@ -3233,8 +3251,8 @@ _PLANE_HINT = {
     "top": "上视基准面 y=0，请写 [x, 0, z] 或 2D [u, v]（落点 (u, 0, +v)）",
     "right": "右视基准面 x=0，请写 [0, y, z] 或 2D [u, v]（落点 (0, u, +v)）",
 }
-_OFF_PLANE_EPS_MM = 1e-3    # 1 µm
-_DEGENERATE_EPS_MM = 1e-3   # 1 µm（= 1e-6 m）
+_OFF_PLANEeps_MM = 1e-3    # 1 µm
+_DEGENERATEeps_MM = 1e-3   # 1 µm（= 1e-6 m）
 
 
 def _plane_keyword(name: str) -> str | None:
@@ -3276,7 +3294,7 @@ def _collinear_2d(pts: list[list[float]], eps: float) -> bool:
 def _check_degenerate(item: dict[str, Any], mode: str) -> None:
     """投影后的图元是否已退化；退化就抛 DEGENERATE_PROFILE，绝不进 SW 建草图。"""
     kind = str(item.get("type", "")).strip().lower()
-    eps = _DEGENERATE_EPS_MM
+    eps = _DEGENERATEeps_MM
 
     def pts2(*fields: str) -> list[list[float]]:
         out: list[list[float]] = []
@@ -3409,7 +3427,7 @@ def _project_entities(entities: list[dict[str, Any]], on: str) -> list[dict[str,
         vals = [float(v) for v in p]
         if len(vals) == 3 and strict:
             axis = _PLANE_DROP_AXIS[mode]
-            if abs(vals[axis]) > _OFF_PLANE_EPS_MM:
+            if abs(vals[axis]) > _OFF_PLANEeps_MM:
                 shown = raw if raw is not None else p
                 raise SwError(
                     f"POINT_OFF_PLANE：点 {shown} 不在{_PLANE_CN[mode]}上"
@@ -8610,6 +8628,279 @@ def _fit_views_in_sheet(drw, made: list[dict[str, Any]], paper_size, margin_mm: 
     return report
 
 
+def _view_objects_by_name(drw) -> dict[str, Any]:
+    """枚举图纸视图 COM 对象（跳过图纸本身），按视图名索引。"""
+    out: dict[str, Any] = {}
+    try:
+        vv = _value(drw, "GetFirstView")
+    except Exception:  # noqa: BLE001
+        return out
+    guard = 0
+    while vv is not None and guard < 200:
+        guard += 1
+        try:
+            name = str(_value(vv, "Name") or "")
+        except Exception:  # noqa: BLE001
+            name = ""
+        if name and not name.startswith("图纸"):
+            out[name] = vv
+        try:
+            vv = _value(vv, "GetNextView")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
+def _auto_layout_views(drw, made: list[dict[str, Any]], paper_size,
+                       margin_mm: float = 10.0, gap_mm: float = 12.0) -> dict[str, Any]:
+    """按实际视图轮廓自动排版（标准三视图对齐 + 避让右下标题栏）。
+
+    与旧 _fit_views_in_sheet 的区别：旧逻辑只把越界视图推回纸内，默认落位重叠
+    或等轴测图偏移时不管；这里先量每个视图真实 outline（mm），按
+    front/top/right/iso 的标准关系重新排：前视与上视同中心 X、前视与右视同中心 Y，
+    等轴测放右侧，块整体居中，并预留右下角标题栏区域。非四标准视图走网格排版。
+    只移动视图，不改比例；放不下时报告 overflow/layoutWarnings，不硬缩。
+    """
+    if not paper_size:
+        return {"mode": "skipped", "views": [], "movedCount": 0}
+    width_mm, height_mm = float(paper_size[0]), float(paper_size[1])
+    margin = max(0.0, float(margin_mm))
+    gap = max(0.0, float(gap_mm))
+    avail_w = width_mm - 2.0 * margin
+    avail_h = height_mm - 2.0 * margin
+    if avail_w <= 0 or avail_h <= 0:
+        return {"mode": "skipped", "views": [], "movedCount": 0,
+                "note": "图纸幅面小于安全边，跳过自动布局"}
+
+    objs = _view_objects_by_name(drw)
+    kind_of = {str(h.get("view")): str(h.get("kind") or h.get("view"))
+               for h in made if h.get("view")}
+    items: list[dict[str, Any]] = []
+    for name, view in objs.items():
+        if name not in kind_of:
+            continue
+        outline = _view_outline_mm(view)
+        if not outline:
+            continue
+        items.append({
+            "name": name, "kind": kind_of[name],
+            "outline": outline,
+            "w": max(0.0, outline[2] - outline[0]),
+            "h": max(0.0, outline[3] - outline[1]),
+        })
+    if not items:
+        return {"mode": "skipped", "views": [], "movedCount": 0,
+                "note": "没有可读取 outline 的模型视图"}
+
+    kinds = {it["kind"] for it in items}
+    by_kind = {it["kind"]: it for it in items}
+    std_set = {"front", "top", "right", "iso"}
+    # 标题栏预留区（右下角）：A2≈180×60，小图按幅面缩小；只用于避让判断。
+    reserve_w = min(180.0, max(80.0, width_mm * 0.34))
+    reserve_h = min(60.0, max(36.0, height_mm * 0.15))
+    reserve = [width_mm - margin - reserve_w, margin,
+               width_mm - margin, margin + reserve_h]
+    layout_warnings: list[str] = []
+    eps = 1e-6
+
+    desired: dict[str, list[float]] = {}
+    mode = "grid"
+    block_mm: dict[str, float] | None = None
+    overflow = False
+    if kinds and kinds.issubset(std_set) and "front" in by_kind:
+        front = by_kind["front"]
+        top = by_kind.get("top")
+        right = by_kind.get("right")
+        iso = by_kind.get("iso")
+        col1_w = max(front["w"], top["w"] if top else 0.0)
+        col1_h = front["h"] + ((gap + top["h"]) if top else 0.0)
+        total_w = col1_w
+        if right:
+            total_w += gap + right["w"]
+        if iso:
+            total_w += gap + iso["w"]
+        # 上视只叠在前视下方；右视/等轴测可以比前视+上视更高，不能把它们
+        # 的整高再加一遍 gap+top，否则 A2 船锚 354.8 mm 会被误算成 417.8 mm。
+        total_h = max(col1_h, right["h"] if right else 0.0,
+                      iso["h"] if iso else 0.0)
+        if total_w <= avail_w + eps and total_h <= avail_h + eps:
+            mode = "standard"
+            left = margin + max(0.0, (avail_w - total_w) / 2.0)
+            bottom = margin + max(0.0, (avail_h - total_h) / 2.0)
+            rel: dict[str, list[float]] = {}
+
+            def _put(kind, x0, y0, item):
+                rel[kind] = [x0, y0, x0 + item["w"], y0 + item["h"]]
+
+            front_y0 = bottom + ((gap + top["h"]) if top else 0.0)
+            fx0 = left
+            _put("front", fx0, front_y0, front)
+            if top:
+                fcx = fx0 + front["w"] / 2.0
+                _put("top", fcx - top["w"] / 2.0, bottom, top)
+            cur_x = left + col1_w + gap
+            if right:
+                front_cy = front_y0 + front["h"] / 2.0
+                _put("right", cur_x, front_cy - right["h"] / 2.0, right)
+                cur_x += right["w"] + gap
+            if iso:
+                block_cy = bottom + total_h / 2.0
+                _put("iso", cur_x, block_cy - iso["h"] / 2.0, iso)
+            # 标题栏避让：逐个视图检查右下预留区；能单独上移就让开，不再
+            # 为省等轴测的空间把整块顶出纸外。移不动的记 warning。
+            for kind, rect in list(rel.items()):
+                if (rect[2] > reserve[0] and rect[0] < reserve[2]
+                        and rect[3] > reserve[1] and rect[1] < reserve[3]):
+                    need = reserve[3] - rect[1]
+                    if rect[3] + need <= height_mm - margin + eps:
+                        rect[1] += need
+                        rect[3] += need
+                    else:
+                        layout_warnings.append(
+                            "%s 与右下标题栏预留区重叠约 %.1f mm，纸面高度不足无法完全避让"
+                            % (by_kind[kind]["name"], need))
+            for kind, rect in rel.items():
+                desired[by_kind[kind]["name"]] = list(rect)
+            block_mm = {"left": round(left, 2), "bottom": round(bottom, 2),
+                        "width": round(total_w, 2), "height": round(total_h, 2)}
+        else:
+            overflow = True
+            layout_warnings.append(
+                "标准视图总尺寸 %.1f×%.1f mm 超出可用区 %.1f×%.1f mm，已退回网格排版"
+                % (total_w, total_h, avail_w, avail_h))
+
+    if mode == "grid":
+        order_key = {"front": 0, "top": 1, "right": 2, "bottom": 3,
+                     "left": 4, "back": 5, "iso": 6}
+        seq = sorted(items, key=lambda it: (order_key.get(it["kind"], 20),
+                                             it["name"]))
+        rows: list[list[dict[str, Any]]] = []
+        cur: list[dict[str, Any]] = []
+        cur_w = 0.0
+        for it in seq:
+            add = it["w"] + (gap if cur else 0.0)
+            if cur and cur_w + add > avail_w + eps:
+                rows.append(cur)
+                cur = [it]
+                cur_w = it["w"]
+            else:
+                cur.append(it)
+                cur_w += add
+        if cur:
+            rows.append(cur)
+        row_ws = [sum(it["w"] for it in row) + gap * (len(row) - 1) for row in rows]
+        row_hs = [max(it["h"] for it in row) for row in rows]
+        total_w = max(row_ws) if row_ws else 0.0
+        total_h = sum(row_hs) + gap * (len(rows) - 1 if rows else 0)
+        if total_w > avail_w + eps or total_h > avail_h + eps:
+            overflow = True
+            layout_warnings.append(
+                "网格排版总尺寸 %.1f×%.1f mm 超出可用区 %.1f×%.1f mm，部分视图可能越界"
+                % (total_w, total_h, avail_w, avail_h))
+        left = margin + max(0.0, (avail_w - total_w) / 2.0)
+        block_top = height_mm - margin - max(0.0, (avail_h - total_h) / 2.0)
+        # 网格从顶部往下排；y 轴向上，所以 row 底 = row 顶 - row_h。
+        for row, rw, rh in zip(rows, row_ws, row_hs):
+            x = left + max(0.0, (total_w - rw) / 2.0)
+            row_bottom = block_top - rh
+            for it in row:
+                y0 = row_bottom + (rh - it["h"]) / 2.0
+                desired[it["name"]] = [x, y0, x + it["w"], y0 + it["h"]]
+                x += it["w"] + gap
+            block_top -= rh + gap
+            # 若与右下标题栏预留区重叠，把该行整体上移（在纸内能移多少移多少）。
+            row_names = [it["name"] for it in row]
+            hit = False
+            shift = 0.0
+            for nm in row_names:
+                r = desired[nm]
+                if (r[2] > reserve[0] and r[0] < reserve[2]
+                        and r[3] > reserve[1] and r[1] < reserve[3]):
+                    hit = True
+                    shift = max(shift, r[3] - reserve[1])
+            if hit and shift > eps:
+                top_room = max(0.0, height_mm - margin - max(
+                    desired[nm][3] for nm in row_names))
+                dy = min(shift, top_room)
+                for nm in row_names:
+                    r = desired[nm]
+                    desired[nm] = [r[0], r[1] + dy, r[2], r[3] + dy]
+                if shift - dy > eps:
+                    layout_warnings.append(
+                        "网格布局与右下标题栏仍有约 %.1f mm 重叠空间不足" % (shift - dy))
+        block_mm = {"left": round(left, 2),
+                    "bottom": round(min(r[1] for r in desired.values()), 2),
+                    "width": round(total_w, 2), "height": round(total_h, 2)}
+
+    # 应用平移：View.Position 是米；平移量由 outline 差值（mm）算最稳。
+    moves: list[dict[str, Any]] = []
+    moved_names: set[str] = set()
+    for it in items:
+        name = it["name"]
+        dest = desired.get(name)
+        if not dest:
+            continue
+        cur = it["outline"]
+        dx = dest[0] - cur[0]
+        dy = dest[1] - cur[1]
+        rec = {"name": name, "kind": it["kind"],
+               "fromOutlineMm": cur,
+               "targetOutlineMm": [round(dest[0], 2), round(dest[1], 2),
+                                   round(dest[2], 2), round(dest[3], 2)],
+               "movedMm": [round(dx, 2), round(dy, 2)]}
+        if abs(dx) > 0.01 or abs(dy) > 0.01:
+            try:
+                view = objs[name]
+                pos = _value(view, "Position") or (0.0, 0.0, 0.0)
+                px, py = float(pos[0]) / MM, float(pos[1]) / MM
+                view.Position = VARIANT(
+                    pythoncom.VT_ARRAY | pythoncom.VT_R8,
+                    ((px + dx) * MM, (py + dy) * MM, 0.0))
+                moved_names.add(name)
+            except Exception as exc:  # noqa: BLE001
+                rec["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+        moves.append(rec)
+
+    if moved_names:
+        try:
+            drw.EditRebuild3()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            drw.GraphicsRedraw2()
+        except Exception:  # noqa: BLE001
+            pass
+        after_objs = _view_objects_by_name(drw)
+        for rec in moves:
+            nm = rec["name"]
+            if nm in after_objs:
+                try:
+                    rec["outlineAfterMm"] = _view_outline_mm(after_objs[nm])
+                except Exception:  # noqa: BLE001
+                    pass
+    # 最终再检查与标题栏预留区的重叠（只报告，不改）。
+    final_overlap = []
+    for rec in moves:
+        r = rec.get("outlineAfterMm") or rec.get("targetOutlineMm")
+        if not r:
+            continue
+        if r[2] > reserve[0] and r[0] < reserve[2] and r[3] > reserve[1] and r[1] < reserve[3]:
+            final_overlap.append(rec["name"])
+    return {
+        "mode": mode,
+        "paperMm": [round(width_mm, 2), round(height_mm, 2)],
+        "marginMm": round(margin, 2),
+        "gapMm": round(gap, 2),
+        "titleBlockReserveMm": [round(x, 2) for x in reserve],
+        "blockMm": block_mm,
+        "views": moves,
+        "movedCount": len(moved_names),
+        "overflow": overflow,
+        "overlapsTitleBlock": final_overlap,
+        "warnings": layout_warnings,
+    }
+
+
 def drawing_from_model(
     sw,
     model_path: str,
@@ -8622,6 +8913,13 @@ def drawing_from_model(
     title: str | None = None,
     code: str | None = None,
     material: str | None = None,
+    auto_layout: bool | None = None,
+    layout_margin_mm: float = 10.0,
+    layout_gap_mm: float = 12.0,
+    auto_annotate: bool = False,
+    annotate_types: int = 32768,
+    mark_model: bool = True,
+    eliminate_duplicates: bool = True,
 ) -> dict[str, Any]:
     """从磁盘上的零件/装配投影出标准视图，返回图纸与每个视图的落位。
 
@@ -8644,6 +8942,7 @@ def drawing_from_model(
                       % ("、".join(unknown), " / ".join(DRAWING_VIEW_NAMES)))
 
     key = str(paper).strip().lower()
+    do_auto_layout = (layout is None) if auto_layout is None else bool(auto_layout)
     spots = dict((layout or {}).get("spots") or {}) if isinstance(layout, dict) else {}
     if isinstance(layout, dict) and not spots:
         spots = {k: v for k, v in layout.items() if isinstance(v, (list, tuple)) and len(v) >= 2}
@@ -8744,23 +9043,56 @@ def drawing_from_model(
         except Exception as exc:  # noqa: BLE001
             sheet_scale = {"error": f"{type(exc).__name__}: {str(exc)[:120]}"}
 
-    # 落位兜底：默认落位只按比例猜，不按真实轮廓，Ø220 这类大件会跑到图框外。
-    # 越界就平移回来（只动越界方向，不重排整张图）。
+    # 落位：默认走自动排版（按真实轮廓对齐 + 避开右下标题栏），显式 layout
+    # 或 autoLayout=false 时沿用旧 _fit_views_in_sheet 的“仅推回越界视图”兜底。
+    auto_layout_report = None
+    if do_auto_layout:
+        try:
+            auto_layout_report = _auto_layout_views(
+                drw, made, paper_size,
+                margin_mm=float(layout_margin_mm),
+                gap_mm=float(layout_gap_mm))
+        except Exception as exc:  # noqa: BLE001
+            auto_layout_report = {"mode": "error",
+                                  "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
     try:
         view_fit = _fit_views_in_sheet(drw, made, paper_size)
     except Exception as exc:  # noqa: BLE001
         view_fit = [{"error": f"{type(exc).__name__}: {str(exc)[:120]}"}]
 
-    # 标题栏联动：gb_a4 模板真实链接字段是"名称/代号/材料"（差异化写入实验定案，
-    # "图样名称/图样代号/图号"均不被引用）。图纸级 + 模型级 $PRPSHEET 双写最稳。
+    # 标题栏联动：gb_a2/gb_a4 模板标题栏是 $PRPSHEET 链接注释，必须直接改
+    # INote 才能在图面显示；drawing_link_title 内会回读验证（notes.verified）。
     title_links = None
     if any(x is not None and str(x) != "" for x in (title, code, material)):
         try:
             title_links = drawing_link_title(
                 drw, name=title, code=code, material=material,
-                model_path=model_path, sw=sw)
+                model_path=model_path, sw=sw, write_model=False)
         except Exception as exc:  # noqa: BLE001
             title_links = {"error": f"{type(exc).__name__}: {str(exc)[:120]}"}
+
+    # 可选自动尺寸导入（对应界面「模型项目」）；默认关闭，避免不改标题栏的出图
+    # 场景突然多出一堆尺寸。autoAnnotate=true 时默认先补 MarkedForDrawing。
+    annotate_report = None
+    if auto_annotate:
+        try:
+            model_doc = None
+            try:
+                model_doc = drawing_referenced_model(drw).get("doc")
+            except Exception:  # noqa: BLE001
+                model_doc = None
+            annotate_report = drawing_import_dimensions(
+                drw, view_name=(made[0]["view"] if made else None),
+                all_views=True, types=int(annotate_types),
+                eliminate_duplicates=bool(eliminate_duplicates),
+                model_doc=model_doc, mark_model=bool(mark_model))
+            try:
+                annotate_report["diameterSymbols"] = drawing_normalize_diameter_symbols(drw)
+            except Exception as exc:  # noqa: BLE001
+                annotate_report["diameterSymbols"] = {
+                    "error": f"{type(exc).__name__}: {str(exc)[:120]}"}
+        except Exception as exc:  # noqa: BLE001
+            annotate_report = {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
 
     saved = None
     if save_path:
@@ -8786,7 +9118,9 @@ def drawing_from_model(
         "attempts": attempts,
         "sheetScale": sheet_scale,
         "titleLinks": title_links,
+        "autoLayout": auto_layout_report,
         "viewFit": view_fit,
+        "annotate": annotate_report,
         "saved": saved,
     }
 
@@ -8871,13 +9205,163 @@ def _find_open_model(sw, model_path: str | None):
     return None
 
 
+def _drawing_sheet_notes(drw) -> list[Any]:
+    """读图纸格式/标题栏里的全部注释（GetFirstView().GetNotes，只读）。
+
+    gb_a2/gb_a4 的「图样名称 / 图样代号 / 材料」是图纸格式注释，不在
+    Sheet.TitleBlock 特性里（本机 Sheet.TitleBlock 返回 None）；首视图即图纸本身，
+    GetNotes 能拿到 94 条注释，其中标题栏字段的 PropertyLinkedText 是
+    ``$PRPSHEET:"名称"`` 这类公式。GetText 返回的是已解析/占位后的显示文字。
+    """
+    try:
+        view = _value(drw, "GetFirstView")
+        notes = _value(view, "GetNotes")
+    except Exception:  # noqa: BLE001
+        return []
+    if notes is None:
+        return []
+    try:
+        return [n for n in notes if n is not None]
+    except TypeError:
+        return [notes]
+
+
+def _note_record(note) -> dict[str, Any]:
+    rec: dict[str, Any] = {"name": "", "text": "", "propertyLink": ""}
+    for key, attr in (("name", "GetName"), ("text", "GetText"),
+                      ("propertyLink", "PropertyLinkedText")):
+        try:
+            val = _value(note, attr)
+        except Exception:  # noqa: BLE001
+            val = ""
+        rec[key] = str(val) if val is not None else ""
+    return rec
+
+
+def _title_field_of_note(text: str, link: str) -> str | None:
+    """按显示文本或属性链接识别标题栏字段；不识别的注释返回 None。"""
+    text = str(text or "")
+    link = str(link or "")
+    if "图样名称" in text or "图样名称" in link:
+        return "名称"
+    if "图样代号" in text or "图样代号" in link:
+        return "代号"
+    if (("材质" in text or "材料" in text)
+            and ("未指定" in text or "<未指定>" in text)):
+        return "材料"
+    for key in re.findall(r'\$PRP(?:SHEET)?\s*:\s*"([^"]+)"', link):
+        if key in ("名称", "图样名称"):
+            return "名称"
+        if key in ("代号", "图样代号"):
+            return "代号"
+        if key in ("材料", "材质"):
+            return "材料"
+    return None
+
+
+def drawing_title_notes(drw, name: str | None = None, code: str | None = None,
+                        material: str | None = None) -> dict[str, Any]:
+    """直接改写图纸格式里的标题栏注释，确保图面真正显示名称/代号/材料。
+
+    背景（2026-12-25 双钩船锚实机）：gb_a2 模板标题栏三格是
+    ``$PRPSHEET:"名称" / "代号" / "材料"`` 链接；旧 drawing_link_title 只写
+    图纸级自定义属性，模型没打开时标题栏仍是占位文字「图样名称 / 图样代号 /
+    材质 <未指定>」，但 API 返回成功。这里按 PropertyLinkedText 或占位文字定位
+    具体 INote，用 INote.SetText 写入最终文字并重建回读确认，只改工程图自身，
+    不改源零件；模板若换字段名，unresolvedFields 会明确暴露。
+    """
+    values: dict[str, str] = {}
+    if name not in (None, ""):
+        values["名称"] = str(name)
+    if code not in (None, ""):
+        values["代号"] = str(code)
+    if material not in (None, ""):
+        mat = str(material).strip()
+        values["材料"] = mat if mat.startswith("材质") else "材质 %s" % mat
+
+    notes = _drawing_sheet_notes(drw)
+    if not notes:
+        return {
+            "available": False,
+            "values": values,
+            "changed": [],
+            "already": [],
+            "unresolvedFields": sorted(values),
+            "verified": False,
+            "note": "当前图纸/模板没有可读取的标题栏注释（GetFirstView().GetNotes 为空）",
+        }
+
+    targets: list[tuple[str, str, str, str]] = []  # noteName, field, old, new
+    unchanged: list[dict[str, Any]] = []
+    for n in notes:
+        rec = _note_record(n)
+        field = _title_field_of_note(rec["text"], rec["propertyLink"])
+        if not field or field not in values:
+            continue
+        new_text = values[field]
+        if rec["text"] == new_text:
+            unchanged.append({"note": rec["name"], "field": field,
+                              "text": rec["text"]})
+            targets.append((rec["name"], field, rec["text"], new_text))
+            continue
+        try:
+            n.SetText(new_text)
+            targets.append((rec["name"], field, rec["text"], new_text))
+        except Exception as exc:  # noqa: BLE001
+            targets.append((rec["name"], field, rec["text"],
+                            "__ERROR__:%s: %s" % (type(exc).__name__, str(exc)[:120])))
+
+    try:
+        _value(drw, "EditRebuild3")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        drw.GraphicsRedraw2()
+    except Exception:  # noqa: BLE001
+        pass
+
+    after_by_name: dict[str, dict[str, Any]] = {}
+    for n in _drawing_sheet_notes(drw):
+        rec = _note_record(n)
+        if rec["name"]:
+            after_by_name[rec["name"]] = rec
+
+    changed: list[dict[str, Any]] = []
+    matched_fields: set[str] = set()
+    for note_name, field, old, new in targets:
+        after = after_by_name.get(note_name, {}).get("text", "")
+        ok = (after == new and not new.startswith("__ERROR__"))
+        if ok:
+            matched_fields.add(field)
+        changed.append({
+            "note": note_name, "field": field, "before": old,
+            "value": new, "after": after, "ok": ok,
+        })
+
+    unresolved = sorted(f for f in values if f not in matched_fields)
+    verified = bool(values) and not unresolved
+    return {
+        "available": True,
+        "values": values,
+        "changed": changed,
+        "already": unchanged,
+        "matchedFields": sorted(matched_fields),
+        "unresolvedFields": unresolved,
+        "verified": verified,
+    }
+
+
 def drawing_link_title(drw, name: str | None = None, code: str | None = None,
                        material: str | None = None, model_path: str | None = None,
-                       sw=None) -> dict[str, Any]:
-    """写标题栏联动字段「名称/代号/材料」。
+                       sw=None, write_model: bool = True) -> dict[str, Any]:
+    """写标题栏「名称/代号/材料」并确保图面显示生效。
 
-    图纸级（CustomPropertyManager("")）必写；若模型已在同一会话打开，再写模型级，
-    让 $PRPSHEET 链接也能解析。写完重建+重绘触发标题栏刷新。
+    先写图纸级自定义属性（兼容旧行为）；模型已打开且 write_model=True 时同步
+    模型级属性（drawing op 默认不写，避免参考零件变脏后保存工程图触发
+    「必须保存零部件文档」模态框）。gb_a2/gb_a4 模板实际显示的是
+    ``$PRPSHEET`` 链接注释，因此再直接改写对应 INote 并回读确认
+    （见 drawing_title_notes）。返回值 notes.verified 是“图面确实生效”的
+    判据，不再只看 Add3 返回。
     """
     mapping = {"名称": name, "代号": code, "材料": material}
     dcpm = drw.Extension.CustomPropertyManager("")
@@ -8885,7 +9369,7 @@ def drawing_link_title(drw, name: str | None = None, code: str | None = None,
 
     model_written: dict[str, str] = {}
     model_open = False
-    if sw is not None:
+    if sw is not None and write_model:
         model_doc = _find_open_model(sw, model_path)
         if model_doc is not None:
             model_open = True
@@ -8895,6 +9379,7 @@ def drawing_link_title(drw, name: str | None = None, code: str | None = None,
             except Exception as exc:  # noqa: BLE001
                 model_written = {"error": f"{type(exc).__name__}: {str(exc)[:100]}"}
 
+    notes = drawing_title_notes(drw, name=name, code=code, material=material)
     try:
         _value(drw, "EditRebuild3")
     except Exception:  # noqa: BLE001
@@ -8907,7 +9392,13 @@ def drawing_link_title(drw, name: str | None = None, code: str | None = None,
         "drawing": drawing_written,
         "model": model_written,
         "modelOpen": model_open,
+        "notes": notes,
+        "verified": bool(notes.get("verified")) if mapping_has_value(mapping) else True,
     }
+
+
+def mapping_has_value(mapping: dict[str, Any]) -> bool:
+    return any(v is not None and str(v) != "" for v in mapping.values())
 
 
 def mark_model_dimensions_for_drawing(model_doc) -> dict[str, int]:

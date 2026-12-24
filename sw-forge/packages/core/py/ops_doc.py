@@ -1089,9 +1089,19 @@ def drawing(args):
       views: 视图列表，默认 ["front","top","right","iso"]；
              可选 front/back/left/right/top/bottom/iso/dimetric/trimetric/current
       paper: a4（默认）/a4p/a3/a2/a1/a0，或 .drwdot 全路径
-      layout: {"front":[x_mm,y_mm], ...} 覆盖默认落位；也可以 {"spots":{...}} 形式
+      layout: {"front":[x_mm,y_mm], ...} 覆盖自动落位；也可以 {"spots":{...}} 形式。
+              不传时默认自动布局（按真实轮廓对齐并避开右下标题栏）；显式传 layout 则
+              按传入坐标落位，仍保留越界推回兜底。
+      autoLayout: 默认 true（仅 layout 未传时）；传 false 可退回旧默认落位+越界推回。
+      layoutMarginMm / gapMm: 自动布局安全边（默认 10 mm）/ 视图间距（默认 12 mm）
+      autoAnnotate: 默认 false；true 出图后直接导入模型尺寸（模型项目）。
+      annotateTypes: 自动标注类型位掩码，默认 32768=仅已标记尺寸；8=全部尺寸。
+      markModel: autoAnnotate=true 时是否先补 MarkedForDrawing，默认 true。
+      eliminateDuplicates: 自动标注去重，默认 true。
       save: 图纸另存路径（可选；不给我就只留在内存里，由调用方决定存或关）
       scale: 视图比例，默认 1.0（1:1）。模板默认会给 2:1，六十字的件直接顶到图框边
+      name/title、code、material: 可选，出图时直接写标题栏（gb 模板真实字段名），
+              并回读验证图面标题栏注释是否已从占位文字变成真实内容。
 
     视图名只认本地化名（中文 `*前视` 这类），英文名会静默返回 None —— 候选链在
     sw_com.DRAWING_VIEW_NAMES 里，`attempts` 会把每次尝试和耗时都吐出来，便于排查。
@@ -1115,6 +1125,10 @@ def drawing(args):
     save_path = args.get("save")
     if save_path:
         save_path = _abs_path(save_path)
+    auto_layout = args.get("autoLayout")
+    if auto_layout is None:
+        auto_layout = args.get("auto_layout")
+    auto_annotate = bool(args.get("autoAnnotate", args.get("auto_annotate", False)))
     return sw_com.drawing_from_model(
         sw, model, views=views, paper=paper,
         layout=args.get("layout"), save_path=save_path,
@@ -1122,6 +1136,20 @@ def drawing(args):
         # 不传 scale 时用 1:1（不是 None）——传 None 会让"压回 1:1"那段整段跳过，
         # 视图就会停在模板默认的 2:1 上（踩过一次：出图全是放大的）。
         scale=(1.0 if args.get("scale") is None else float(args.get("scale"))),
+        title=(args.get("title") if args.get("title") not in (None, "")
+               else args.get("name")),
+        code=args.get("code"),
+        material=args.get("material"),
+        auto_layout=auto_layout,
+        layout_margin_mm=float(args.get(
+            "layoutMarginMm", args.get("layout_margin_mm", 10.0))),
+        layout_gap_mm=float(args.get("gapMm", args.get("layout_gap_mm", 12.0))),
+        auto_annotate=auto_annotate,
+        annotate_types=int(args.get(
+            "annotateTypes", args.get("annotate_types", 32768))),
+        mark_model=bool(args.get("markModel", args.get("mark_model", True))),
+        eliminate_duplicates=bool(args.get(
+            "eliminateDuplicates", args.get("eliminate_duplicates", True))),
     )
 
 
