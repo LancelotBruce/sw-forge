@@ -23,6 +23,7 @@ import difflib
 import json
 import math
 import os
+import paths
 import re
 import sys
 import tempfile
@@ -47,7 +48,7 @@ SW_DOC_DRAWING = 3
 
 DOC_TYPE_NAMES = {SW_DOC_PART: "零件", SW_DOC_ASSEMBLY: "装配体", SW_DOC_DRAWING: "工程图"}
 
-PROGID = "SldWorks.Application"
+PROGID = paths.sw_progid()
 DEFAULT_MATERIAL_DB = "solidworks materials.sldmat"
 
 
@@ -217,7 +218,7 @@ def connect(launch: bool = False):
         except Exception as exc:  # noqa: BLE001
             raise SwError(
                 "SW_NOT_RUNNING：SolidWorks 没有运行（或与本次会话不在同一用户/完整性级别）。"
-                "请先手动打开 SOLIDWORKS 2024 并打开一个零件，再重试。"
+                f"请先手动打开目标版本的 SOLIDWORKS（当前 ProgID：{PROGID}）并打开一个零件，再重试。"
                 f"（底层错误：{type(exc).__name__}: {exc}）"
             ) from exc
     return _finish_connect(sw)
@@ -1491,7 +1492,7 @@ def import_foreign_document(sw, path: str):
                 if ole is None:
                     raise SwError("CAD_IMPORT_FAILED：无法取得 SolidWorks 的 _oleobj_ 以重试 LoadFile4")
                 from win32com.client import dynamic as _win32_dynamic
-                dyn = _win32_dynamic.DumbDispatch(ole, "SldWorks.Application")
+                dyn = _win32_dynamic.DumbDispatch(ole, PROGID)
                 doc = _call(dyn)
             break
         except Exception as exc:  # noqa: BLE001

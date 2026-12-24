@@ -17,7 +17,7 @@
   reclaim   out           SW_FORGE_RECLAIM_DIR   守卫回收前自动落盘
 
 可选配置文件：%APPDATA%\\sw-forge\\config.json（或 SW_FORGE_CONFIG 指定），
-键：home / work / python / sw_exe / bridge_port（以及 out/shots/logs/tests/reclaim 单项覆盖）。
+键：home / work / python / sw_exe / sw_progid / bridge_port（以及 out/shots/logs/tests/reclaim 单项覆盖）。
 
 优先级：单项环境变量 > 配置文件 > SW_FORGE_WORK 派生 > 平台默认。
 本机如需把数据放别的目录：设 SW_FORGE_WORK=D:/data/sw-forge（或跑 install.ps1 -WorkDir 写进配置）。
@@ -183,6 +183,15 @@ def sw_exe() -> str:
     return _expand(cfg) if cfg else ""
 
 
+def sw_progid() -> str:
+    """SW_PROGID 环境变量 > 配置 sw_progid > 默认 SldWorks.Application。"""
+    env = os.environ.get("SW_PROGID", "").strip()
+    if env:
+        return env
+    cfg = _cfg_str("sw_progid")
+    return cfg or "SldWorks.Application"
+
+
 def python_exe() -> str:
     env = os.environ.get("SW_FORGE_PYTHON", "").strip()
     if env:
@@ -212,5 +221,6 @@ def report() -> dict:
         "tests": tests_dir(),
         "reclaim": reclaim_dir(),
         "swExe": sw_exe(),
+        "swProgid": sw_progid(),
         "python": python_exe(),
     }

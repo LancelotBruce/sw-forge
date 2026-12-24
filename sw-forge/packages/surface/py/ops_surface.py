@@ -64,7 +64,7 @@ def _select_first(ext, name, kinds, mark, append=False, doc=None):
     if doc is None:
         try:
             import win32com.client as _wc
-            doc = _wc.GetActiveObject("SldWorks.Application").ActiveDocument
+            doc = _wc.GetActiveObject(sw_com.PROGID).ActiveDocument
         except Exception:  # noqa: BLE001
             doc = None
     if doc is not None:

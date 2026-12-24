@@ -273,27 +273,30 @@ def check_com_registration():
         return _mk("com_progid", "fail", "WINREG_UNAVAILABLE",
                    "无法导入 winreg：%s" % exc,
                    "使用 Windows 官方 Python 运行体检。")
+    progid = paths.sw_progid()
     try:
-        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"SldWorks.Application\CLSID") as key:
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, progid + r"\CLSID") as key:
             clsid, _ = winreg.QueryValueEx(key, None)
     except OSError as exc:
         return _mk(
             "com_progid", "fail", "COM_NOT_REGISTERED",
-            "COM ProgID SldWorks.Application 未注册（%s）" % exc,
-            "重新运行 SolidWorks 安装修复，或确认 SldWorks.Application 的 CLSID 已注册；"
-            "必要时以管理员身份注册 COM 组件。",
+            "COM ProgID %s 未注册（%s）" % (progid, exc),
+            "重新运行 SolidWorks 安装修复，或确认 %s 的 CLSID 已注册；"
+            "必要时以管理员身份注册 COM 组件。" % progid,
+            progid=progid,
         )
     clsid = str(clsid or "").strip()
     if not clsid:
         return _mk(
             "com_progid", "fail", "COM_NOT_REGISTERED",
-            "SldWorks.Application\\CLSID 为空",
+            "%s\\CLSID 为空" % progid,
             "重新运行 SolidWorks 安装修复/注册 COM。",
+            progid=progid,
         )
     return _mk(
         "com_progid", "ok", "",
-        "COM ProgID SldWorks.Application 已注册（CLSID %s）" % clsid,
-        "", clsid=clsid,
+        "COM ProgID %s 已注册（CLSID %s）" % (progid, clsid),
+        "", clsid=clsid, progid=progid,
     )
 
 
@@ -312,7 +315,7 @@ def check_config_file():
         return _mk(
             "config", "fail", "CONFIG_INVALID",
             "配置文件无法解析：%s（%s: %s）" % (path, type(exc).__name__, exc),
-            "修正或删除该 JSON 文件；可用键：home、work、python、sw_exe、bridge_port、out/shots/logs/tests/reclaim。",
+            "修正或删除该 JSON 文件；可用键：home、work、python、sw_exe、sw_progid、bridge_port、out/shots/logs/tests/reclaim。",
             path=path, exists=True,
         )
     if not isinstance(data, dict):

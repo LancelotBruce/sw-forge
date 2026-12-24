@@ -80,6 +80,18 @@ def read_config() -> dict:
     return {}
 
 
+def _expected_sw_progid(sw_exe: str) -> str:
+    """从安装目录名推断版本化 COM ProgID（仅用于环境页一致性提示）。"""
+    match = re.search(r"(?:solidworks|sw)[\s_-]*(\d{4})", str(sw_exe or ""), re.IGNORECASE)
+    if not match:
+        return ""
+    year = int(match.group(1))
+    major = year - 1992
+    if not 2010 <= year <= 2100:
+        return ""
+    return "SldWorks.Application.%d" % major
+
+
 def settings() -> dict:
     cfg = read_config()
     home = (os.environ.get("SW_FORGE_HOME", "").strip()
@@ -92,6 +104,10 @@ def settings() -> dict:
               or str(cfg.get("python") or "").strip()
               or sys.executable)
     sw_exe = os.environ.get("SW_EXE", "").strip() or str(cfg.get("sw_exe") or "").strip()
+    sw_progid = (os.environ.get("SW_PROGID", "").strip()
+                 or str(cfg.get("sw_progid") or "").strip()
+                 or "SldWorks.Application")
+    sw_progid_expected = _expected_sw_progid(sw_exe)
     logs = (os.environ.get("SW_FORGE_LOG_DIR", "").strip()
             or str(cfg.get("logs") or "").strip()
             or str(Path(work) / "logs"))
@@ -116,6 +132,8 @@ def settings() -> dict:
         "work": work,
         "python": python,
         "swExe": sw_exe,
+        "swProgid": sw_progid,
+        "swProgidExpected": sw_progid_expected,
         "port": port,
         "logs": logs,
         "bugs": bugs,

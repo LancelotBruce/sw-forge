@@ -1934,7 +1934,7 @@ class ForgeDockWindow(QMainWindow):
         self.env_labels = {}
         keys = [
             ("configPath", "配置文件"), ("home", "SW Forge 程序目录"), ("work", "数据目录"),
-            ("python", "Python"), ("swExe", "SolidWorks"), ("port", "桥端口"),
+            ("python", "Python"), ("swExe", "SolidWorks"), ("swProgid", "SolidWorks ProgID"), ("port", "桥端口"),
             ("logs", "日志目录"), ("bugs", "Bug 报告目录"), ("bugMailTo", "Bug 报告收件人"),
         ]
         for row, (key, label) in enumerate(keys):
@@ -4218,10 +4218,20 @@ class ForgeDockWindow(QMainWindow):
         if not cfg:
             return
         self._settings_cache = cfg
+        sw_progid = str(cfg.get("swProgid") or "")
+        expected_progid = str(cfg.get("swProgidExpected") or "")
+        sw_progid_mismatch = bool(
+            expected_progid and sw_progid.lower() != expected_progid.lower())
         for key, lbl in self.env_labels.items():
             val = cfg.get(key, "")
             if key == "port":
                 val = str(val) if val else "自动（读 .bridge-port / 47901+）"
+            if key == "swProgid":
+                if sw_progid_mismatch:
+                    val = "%s  ⚠ 建议 %s" % (sw_progid or "（未配置）", expected_progid)
+                    lbl.setStyleSheet("color: %s;" % theme.COLORS["warn"])
+                else:
+                    lbl.setStyleSheet("")
             lbl.setText(str(val) if val else "（未配置）")
         skill_ok = bool(cfg.get("skillInstalled"))
         self.skill_pill.setText("已安装" if skill_ok else "未安装")
