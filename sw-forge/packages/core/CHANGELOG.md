@@ -1,7 +1,37 @@
 # 版本记录
 
+## [未发布] 2026-12-24（T16/T18：统一语义选择器 `semantic_select.py` + support_levels 补登记）
+
+- 新增 `packages/core/py/semantic_select.py`：统一语义选择器基础层，支持整特征/整草图、`sketch_segment`（`EXTSKETCHSEGMENT` 段名@草图名 + 点选）、`sketch_contour`（`SKETCHCONTOUR`，1 基轮廓序号，按 `ModelToSketchTransform` 反变换模型点，开放轮廓可退化选择组）、`sketch_group`（逐段 `Select2` 后 `SELECTBYID2("Unknown","SELOBJGROUP")` 成组）、`surface_body`/`edge`/`face`（按名或模型点 mm）；失败报 `SELECT_FAILED` 并附候选特征/草图段/轮廓；`describe_selection` 回读选择对象类型/mark。`allow_seg_fallback` 可在边界曲面路径禁用 `SketchSegment.Select2` 回退（避免高 mark 走错路径）。
+- `packages/core/py/support_levels.py`：补登记 `surf_net_blend` / `sw_surf_net_blend`（stable），同时补上既有 `surf_extrude` / `surf_planar`（stable）以消除契约校验缺口。
+- 离线回归 `scripts/regression_surface_t16_t18.py` 覆盖选择器、填充参数与边界曲面调用；实机 T16/T18 见 `packages/surface/CHANGELOG.md`。
+
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
+
+## [未发布] 2026-12-24（工具完善第二批：点级草图约束 + 草图编辑态保护）
+
+- `packages/core/py/sw_com.py`：
+  - `CONSTRAINT_TOKENS` 补 `coincident: "sgCOINCIDENT"`；`_apply_sketch_constraints` 的 `a`/`b` 改由 `_resolve_constraint_target` 解析，既支持原来的实体下标/`{index,seg}`，也支持点级引用：`{"point": i}`（`GetSketchPoints2` 0 起下标）、`{"point":[x,y]}`（草图局部 mm，按 `_find_sketch_point_near` 容差匹配，默认 0.05mm，可配 `tolerance_mm`/`tol`）、`{"center_of": 实体引用}`（`GetCenterPoint2`）、`{"endpoint_of": 实体引用, "which":"start"|"end"}`（`GetStartPoint2`/`GetEndPoint2`）。`_SINGLE_SEGMENT_CONSTRAINTS` 仍为 horizontal/vertical/fix，`fix` 可接收点引用；`midpoint` 走 `sgATMIDDLE`（a 线段 + b 点引用）。回包每条附 `targets`/`targetKinds`（点索引、点坐标、解析方式）与 `editState`；`symmetric` 需三对象，暂不开放。
+  - 新增 `_sketch_object_name`、`_sketch_point_xyz_mm`、`_sketch_points`、`_find_sketch_point_near`、`_point_from_segment_feature`、`_resolve_constraint_target`、`_ensure_sketch_editing`。`_ensure_sketch_editing` 在 `SketchManager.ActiveSketch` 为空时依次用 `Extension.GetLastFeatureAdded`（类型为草图）→ 按草图名 `SelectByID2("SKETCH")` → `tree_items` 回退重进，重进成功回包标 `recovered:true`/`via`，失败抛 `SKETCH_NOT_ACTIVE`（不静默继续）。
+  - `_apply_sketch_constraints` 与 `_apply_sketch_dimensions` 在预校验参数后、每条约束/尺寸前调用 `_ensure_sketch_editing`；尺寸重进失败在 `try` 外直接抛 `SKETCH_NOT_ACTIVE`，不会被单条失败吞掉。`sketch` / `sketch_on_face` 捕获当前草图名传入两个 helper，回包分别带 `constraints.editState` / `dimensions.editState`。
+- `packages/core/py/ops_sketch.py`：新增 `_ensure_editing` / `_new_edit_guard` / `_guard_editing`；`sketch_convert`、`sketch_offset`、`sketch_mirror` 在进入后、选面/选边前、核心调用后读段前检查 `ActiveSketch`，丢失时按已知草图名 `_enter_existing` 重进并在回包 `editGuard{recovered,recoveredAt,sketch}` 记录，重进失败抛 `SKETCH_NOT_ACTIVE`（mirror 改用 `_enter_existing` 进入已有草图，不再手写树扫描）。
+- `packages/core/lib/tools/sketch.js` + `build.js`：约束 `enum` 补 `coincident`/`midpoint`，`a`/`b` schema 增加点引用对象（`point` 整数/坐标、`tolerance_mm`/`tol`、`center_of`、`endpoint_of`+`which`）；`build.js` 的 `DIMENSION` 补 `arc_end_condition` 并与 `sketch.js` 同步说明；`sketch.js` 增加 `SKETCH_CONSTRAINT_REF`，`build.js` 增加 `POINT_REF`/`CONSTRAINT_REF`/`ARC_END_CONDITION`。
+- 实机验收（SW2024 SP0.1，临时件）：`coincident` 用 `endpoint_of` 选两点 → 第二线起点从 (30,10) 移到 (20,0)；`midpoint` 选线 3 + `center_of` 圆 2 → 圆心从 (100,20) 移到线段中点 (20,40)，新增关系类型 12；`fix` 用坐标 `{"point":[40,-30],"tolerance_mm":0.1}` 与下标 `{"point":0}` 均接受并生成类型 17；同草图 `radius` 尺寸正常创建并改值 10→12。编辑态保护：结束草图后直接调 `_apply_sketch_constraints` / `_apply_sketch_dimensions`，均自动重进 `草图1`（`recovered:true`、`via:"lastFeature"`）并成功施加 `horizontal` / 长度尺寸；不存在的草图名抛 `SKETCH_NOT_ACTIVE`。`TOOLS.md` 与 `docs/skills/sw-forge/references/sketch-datum.md` 同步。不新增工具/op，计数不变。
+
+## [未发布] 2026-12-24（工具完善第 3+4 步：尺寸弧端条件 + `capture` 整窗/状态栏截图）
+
+- `packages/core/py/sw_com.py`：`_apply_sketch_dimensions` 的每条尺寸新增可选 `arc_end_condition`（也认 `arcEndCondition`），规范写法 `{"index":1,"condition":"min"}`：`index` 认 `1`/`start` 与 `2`/`end`，`condition` 认 `none`/`center`/`min`/`max` 或 `0..3`，也支持 `{start:"min"}`/`{end:"center"}` 单端写法；非法值在碰 SolidWorks 前报 `BAD_REQUEST`。建完尺寸后调用 `IDimension.SetArcEndCondition(index, code)` 并立即用 `GetArcEndCondition(1/2)` 回读，结果写入每条 `items[].arcEndCondition`（`index`/`requested`/`condition`/`returnCode`/`readback`/`readbackNames`/`ok`），顶层汇总 `arcEndConditionApplied`。`sketch` / `sketch_face` / `build` 的 sketch 步共用该链路，因此重建含圆弧尺寸的草图不必再手写 `Parameter("D2@草图1").SetArcEndCondition(1,2)`。
+- `packages/core/py/shot.py`：新增 `capture_window(doc, out_path, scope="window"|"statusbar", status_height=140, settle_ms=300)`：激活目标文档 → 枚举标题含 `SOLIDWORKS` 的可见主窗（优先标题含目标文档名）→ 置前 → 用逻辑虚拟屏与 `ImageGrab(all_screens=True)` 实际图像尺寸的比值换算 DPI 缩放 → 裁整窗或底部状态栏。返回 `window{hwnd,title,titleMatched,logicalRect,physicalRect,scale,activated}` 与 `statusbar{top,height}`。
+- `packages/core/py/ops_doc.py` + `packages/core/lib/tools/capture.js`：`capture` 新增 `scope=viewport`（默认，原渲染抓拍不变）/ `window`（SolidWorks 主窗整窗）/ `statusbar`（底部状态栏，可配 `status_height`、`settle_ms`）；`path` 自动命名按范围落 `<文档>-window-<时间>.png` / `<文档>-statusbar-<时间>.png`。`scope=window/statusbar` 不进入或退出草图编辑态。
+- `packages/core/lib/tools/sketch.js`：`sw_forge_sketch_face` 的 `dimensions[]` schema 补 `arc_end_condition`（`index` 1/2 或 start/end，`condition` none/center/min/max 或 0..3），回显行附回读结果。
+- 实机验收（SW2024 SP0.1，桥 `/reload` 后）：临时草图 `line + arc` 施加 `horizontal` 尺寸并带 `arc_end_condition:{"index":1,"condition":"min"}` → `arcEndConditionApplied=1`、`returnCode=0`、回读 `[2,0]` / `["min","none"]`、`ok=true`；`capture{scope:"window"}` 得 3200×1904 整窗 PNG（`scale=[2.0,2.0]`、`titleMatched=true`），`capture{scope:"statusbar"}` 得 3200×140 状态栏裁图，肉眼可见右下角“欠定义 在编辑 零件”。不新增工具/op，计数不变。
+
+## [未发布] 2026-12-24（修复草图 `equal` 约束无效 + 草图只读回读枚举修复）
+
+- `packages/core/py/sw_com.py`：`CONSTRAINT_TOKENS["equal"]` 由 `sgEQUAL` 改为 **`sgSAMELENGTH`**。此前名字错误被 SolidWorks 静默忽略，草图等长约束不会新增关系；实机临时件验证：两条线 190/200mm 应用 `equal` 后生成关系类型 `14`，长度变为 190/190。
+- `packages/core/py/sw_com.py`：新增 `iter_display_dimensions(feat)`，按 `IFeature.GetNextDisplayDimension(当前 DisplayDimension)` 遍历特征显示尺寸；修复 `_display_dims` 原先依赖 `DisplayDimension.GetNext3()`（本机 SW2024 返回空）导致每个特征只回读到第一个尺寸的问题——钩形草图实测从 1 个恢复为完整 **9 个**（D1..D9）。
+- `packages/core/py/sw_com.py`：补充只读枚举映射 `SKETCH_RELATION_TYPE_NAMES` / `SKETCH_CONSTRAINED_STATUS_NAMES` / `SKETCH_CONSTRAINED_STATUS_LABELS` / `SKETCH_DIMENSION_TYPE_NAMES` / `SKETCH_ARC_END_CONDITIONS` / `SKETCH_RELATION_ENTITY_TYPE_NAMES` / `DIMENSION_DRIVEN_STATE_NAMES`（按本机 `swconst.tlb` 枚举核对）。
 
 ## [未发布] 2026-12-24（T9：`ref_trace` 拟合诊断叠图与 report_out）
 

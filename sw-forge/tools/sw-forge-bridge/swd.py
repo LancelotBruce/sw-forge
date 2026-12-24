@@ -162,7 +162,7 @@ OP_BUDGET_SEC_BY_OP = {
     "feat_dome": 60, "feat_shell": 60, "feat_draft": 60, "feat_flex": 60,
     "feat_edit": 60, "feat_hole": 60, "cosmetic_thread": 60,
     "surf_loft": 60, "surf_thicken": 60, "surf_sweep": 60,
-    "surf_revolve": 60, "surf_stitch": 60,
+    "surf_revolve": 60, "surf_stitch": 60, "surf_net_blend": 60,
     # 工程图/装配/DFM
     "drawing": 120, "drawing_export": 120, "drawing_annotate": 60,
     "drawing_title": 60, "drawing_dimension": 60, "drawing_dimensions": 60,

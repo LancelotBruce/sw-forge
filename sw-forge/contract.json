@@ -2,10 +2,10 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 108,
-    "ops": 125,
+    "tools": 109,
+    "ops": 128,
     "mcpTools": 3,
-    "opOnly": 17,
+    "opOnly": 19,
     "byPackage": {
       "core": {
         "tools": 45,
@@ -16,8 +16,8 @@
         "ops": 29
       },
       "surface": {
-        "tools": 6,
-        "ops": 6
+        "tools": 7,
+        "ops": 9
       },
       "mesh": {
         "tools": 10,
@@ -57,6 +57,8 @@
     "selftest",
     "sketch_cleanup",
     "sketch_info",
+    "surf_extrude",
+    "surf_planar",
     "verify_delivery",
     "win_frame"
   ],
@@ -1244,6 +1246,17 @@
       }
     },
     {
+      "name": "sw_surf_net_blend",
+      "package": "surface",
+      "file": "packages/surface/lib/tools/surface.js",
+      "ops": [
+        "surf_net_blend"
+      ],
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "sw_surf_revolve",
       "package": "surface",
       "file": "packages/surface/lib/tools/surface.js",
@@ -2038,10 +2051,10 @@
       "name": "mesh_to_surface",
       "package": "mesh",
       "file": "packages/mesh/py/ops_mesh.py",
-      "doc": "网格拟合成曲面——**已封存**。",
+      "doc": "网格拟合成曲面——**版本不适配，入口保留**。",
       "support": {
         "level": "experimental",
-        "reason": "SW2024 SurfaceFromMesh 恒失败，已封存且未注册 JS 工具；仅保留 op 入口",
+        "reason": "版本不适配：SW2024 SurfaceFromMesh 恒失败，需 SW2022 及以下；未注册 JS 工具，仅保留 op 入口",
         "since": "0.2.3"
       }
     },
@@ -2275,7 +2288,7 @@
       "name": "sketch_info",
       "package": "feature",
       "file": "packages/feature/py/ops_aux.py",
-      "doc": "只读：回读一张草图的图元清单（排查回转跨轴/轮廓漂移/中心线位置用）。",
+      "doc": "只读：回读一张草图的图元清单 + 约束状态 + 几何关系 + 尺寸清单。",
       "support": {
         "level": "stable"
       }
@@ -2326,6 +2339,15 @@
       }
     },
     {
+      "name": "surf_extrude",
+      "package": "surface",
+      "file": "packages/surface/py/ops_surface.py",
+      "doc": "曲面拉伸（FeatureExtruRefSurface3），可选两端封盖直接成实体。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "surf_fill",
       "package": "surface",
       "file": "packages/surface/py/ops_surface.py",
@@ -2338,7 +2360,25 @@
       "name": "surf_loft",
       "package": "surface",
       "file": "packages/surface/py/ops_surface.py",
-      "doc": "放样曲面。多轮廓依次放样。",
+      "doc": "放样曲面（真正的曲面特征 InsertLoftRefSurface2，不是实体凸台放样）。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "surf_net_blend",
+      "package": "surface",
+      "file": "packages/surface/py/ops_surface.py",
+      "doc": "边界曲面（NetBlend，T18）。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "surf_planar",
+      "package": "surface",
+      "file": "packages/surface/py/ops_surface.py",
+      "doc": "平面区域：把一张闭合的平面草图直接补成一张平面曲面。",
       "support": {
         "level": "stable"
       }
@@ -2447,21 +2487,21 @@
     ],
     "counts": {
       "tools": {
-        "stable": 97,
+        "stable": 98,
         "beta": 11,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
-        "stable": 109,
+        "stable": 112,
         "beta": 15,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
-        "stable": 206,
+        "stable": 210,
         "beta": 26,
         "experimental": 1,
         "planned": 0,
@@ -2516,7 +2556,7 @@
       },
       "mesh_to_surface": {
         "level": "experimental",
-        "reason": "SW2024 SurfaceFromMesh 恒失败，已封存且未注册 JS 工具；仅保留 op 入口",
+        "reason": "版本不适配：SW2024 SurfaceFromMesh 恒失败，需 SW2022 及以下；未注册 JS 工具，仅保留 op 入口",
         "since": "0.2.3"
       },
       "mesh_views": {

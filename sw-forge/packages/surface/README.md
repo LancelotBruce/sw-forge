@@ -2,16 +2,19 @@
 
 SolidWorks 曲面工具包（Node 工具 + Python 桥 op）。系列里的第二包。
 
-六个工具，覆盖"从草图造面 → 缝起来 → 加厚成实体"这条主干。
+七个工具，覆盖"从草图造面 → 放样/填充/边界 → 缝起来 → 加厚成实体"这条主干。
 
 | 工具 | 用途 |
 | --- | --- |
 | `sw_surf_revolve` | 草图绕轴转出曲面 |
 | `sw_surf_sweep` | 轮廓沿路径扫出曲面（支持圆形轮廓） |
-| `sw_surf_loft` | 多轮廓放样 |
-| `sw_surf_fill` | 闭合边界补面 |
+| `sw_surf_loft` | 多轮廓/子轮廓/草图段/SelectionManager 选择组放样 |
+| `sw_surf_fill` | 闭合边界补面（T18：开放分辨率 1–3、Options 位掩码、曲率控制边界与约束曲线） |
+| `sw_surf_net_blend` | 边界曲面 NetBlend（T18：曲面体/边/面，官方方向 mark 与曲线/方向数据） |
 | `sw_surf_knit` | 缝合，可缝成实体 |
 | `sw_surf_thicken` | 曲面加厚成实体 |
+
+另有只走 `sw_op`、未注册 JS 工具的 `surf_planar`（闭合平面草图补成平面曲面）与 `surf_extrude`（曲面拉伸，可选封盖成实体）。
 
 ---
 
@@ -33,7 +36,7 @@ npm install <本仓库路径>\sw-forge\packages\surface
 
 ## 用法
 
-这些工具只认**草图名**，不认坐标。
+这些工具以**草图/特征/曲面体/边/面名字或语义选择器**为主，不靠射线猜面。T16 起 `sw_surf_loft` 支持同一草图内的子轮廓/草图段/选择组：
 
 ```jsonc
 // 先有草图（core 的 sw_forge_build 画，或打开已有件）
@@ -68,6 +71,7 @@ sw_forge_mass_properties({})
 
 ## 状态
 
-0.1.0 的六个工具**全部未在真机 SolidWorks 上跑过**。实机验证时重点看两件事：mark 惯例对不对、`InsertRevolvedRefSurface` 是否接受"草图 + 轴"这种选法。
-
+0.1.0 的六个工具已在后续版本逐项实机验证；2026-12-24 T16/T18 实机（SW2024 SP0.1）：
+`surf_loft` 子轮廓/选择组放样、`surf_fill` 参数化、`surf_net_blend` 两块平面曲面体（曲面/实体）全部通过。
+`surf_net_blend` 的草图曲线路径在整圆测试时曾触发 SW 崩溃，当前入口只开放 `surface_body`/`edge`/`face`。
 详细取舍和已知问题见 `CHANGELOG.md`。

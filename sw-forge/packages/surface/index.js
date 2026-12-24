@@ -1,7 +1,7 @@
 /**
  * sw-forge-surface —— 曲面。
  *
- * 六个工具：旋转面、扫描面、放样面、填充面、缝合、加厚。
+ * 七个工具：旋转面、扫描面、放样面、填充面、边界曲面、缝合、加厚。
  * Python 那半边不在这里，在 py/ops_surface.py，由核心包的 forge_server 加载。
  *
  * 依赖：sw-forge 核心包必须先装并启用——它起 Python 进程、按住那条通道。
@@ -26,7 +26,7 @@ export const Config = z.object({
 
 const GUIDE = [
   'SOLIDWORKS 曲面（sw_surf_*）。',
-  '工具功能：sw_surf_revolve 旋转曲面；sw_surf_sweep 扫描曲面；sw_surf_loft 放样曲面；sw_surf_fill 填充曲面；sw_surf_knit 缝合曲面；sw_surf_thicken 曲面加厚成实体。',
+  '工具功能：sw_surf_revolve 旋转曲面；sw_surf_sweep 扫描曲面；sw_surf_loft 放样曲面（支持语义选择器/选择组）；sw_surf_fill 填充曲面（支持 Options/分辨率/曲率控制）；sw_surf_net_blend 边界曲面；sw_surf_knit 缝合曲面；sw_surf_thicken 曲面加厚成实体。',
 ].join('\n')
 
 /**

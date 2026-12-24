@@ -31,6 +31,7 @@
 
 import math
 
+import semantic_select
 import sw_com
 from sw_forge_runtime import _sw, _target_doc, _need, log
 
@@ -424,6 +425,22 @@ def surf_sweep(args):
     return _report(doc, feat)
 
 
+def _selector_list(raw):
+    """把 profiles / boundaries 这类列表统一成 list（单个字符串/对象也接受）。"""
+    if raw is None:
+        return []
+    if isinstance(raw, (str, dict)):
+        raw = [raw]
+    out = []
+    for item in raw:
+        if isinstance(item, str):
+            if item.strip():
+                out.append(item.strip())
+        elif isinstance(item, dict):
+            out.append(item)
+    return out
+
+
 def surf_loft(args):
     """放样曲面（真正的曲面特征 InsertLoftRefSurface2，不是实体凸台放样）。
 
@@ -431,34 +448,47 @@ def surf_loft(args):
     `InsertLoftRefSurface2(False, True, True, 1.0, 0, 0)` 生成「曲面-放样1」/
     BlendRefSurface；方法返回 None，必须用 GetLastFeatureAdded 回读。
     旧实现误用 InsertProtrusionBlend2（实体凸台/合并），会生成实体而不是曲面。
+
+    T16（2026-12-24）：profiles / guides 支持统一语义选择器：
+      * 字符串保持旧语义（整特征/整草图）
+      * {"kind":"sketch_segment","sketch":"草图1","name":"直线1"}
+      * {"kind":"sketch_contour","sketch":"草图1","index":1}
+      * {"kind":"sketch_group","sketch":"草图1","segments":["直线1","直线2"]}
+    选择组可直接作为放样轮廓（实机：SELOBJGROUP 后 InsertLoftRefSurface2 成功）。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
-    profiles = [str(p) for p in (args.get("profiles") or [])]
+    profiles = _selector_list(args.get("profiles"))
     if len(profiles) < 2:
-        raise sw_com.SwError("BAD_REQUEST：profiles 至少要两个草图")
+        raise sw_com.SwError("BAD_REQUEST：profiles 至少要两个轮廓（草图或语义选择器）")
     closed = bool(args.get("closed", False))
     keep_tangency = bool(args.get("keepTangency", True))
     force_non_rational = bool(args.get("forceNonRational", True))
     tess = float(args.get("tessToleranceFactor", 1.0) or 1.0)
 
-    ext = doc.Extension
     sw_com._clear_selection(doc)
-
+    profile_labels = []
     # 真机配方：放样轮廓全部 mark=1（不是 1,2,3…）。
-    for index, name in enumerate(profiles):
-        ok, _ = _select_first(ext, name, ["SKETCH"], 1, append=index > 0, doc=doc)
-        if not ok:
+    for index, selector in enumerate(profiles):
+        try:
+            info = semantic_select.select(
+                doc, selector, mark=1, append=index > 0,
+                default_kind="sketch", allow_group_fallback=True)
+        except sw_com.SwError as exc:
             raise sw_com.SwError(
-                "SELECT_FAILED：选不中第 %d 张轮廓 %s。放样要求每张轮廓都是独立草图"
-                % (index + 1, name)
-            )
+                "SELECT_FAILED：选不中第 %d 个放样轮廓 %s（%s）"
+                % (index + 1, semantic_select.label_of(selector), exc)) from exc
+        profile_labels.append(info.get("label") or semantic_select.label_of(selector))
 
-    guides = [str(g) for g in (args.get("guides") or []) if str(g).strip()]
-    for name in guides:
-        ok, _ = _select_first(ext, name, ["SKETCH", "EDGE"], 4, append=True, doc=doc)
-        if not ok:
-            log("引导线 %s 没选上，继续" % name)
+    guide_labels = []
+    for selector in _selector_list(args.get("guides")):
+        try:
+            info = semantic_select.select(
+                doc, selector, mark=4, append=True,
+                default_kind="sketch", allow_group_fallback=True)
+            guide_labels.append(info.get("label") or semantic_select.label_of(selector))
+        except Exception as exc:  # noqa: BLE001
+            log("引导线 %s 没选上，继续（%s）" % (semantic_select.label_of(selector), exc))
 
     before_count = _feature_count(doc)
     before_name = _feat_name(_last_feature(doc))
@@ -467,26 +497,120 @@ def surf_loft(args):
     # 注意是 IModelDoc2.InsertLoftRefSurface2（doc 上），不是 FeatureManager 上；
     # 写 fm.InsertLoftRefSurface2 会报 AttributeError: <unknown>.InsertLoftRefSurface2。
     doc.InsertLoftRefSurface2(closed, keep_tangency, force_non_rational, tess, 0, 0)
-    detail = "轮廓 %s（全部 mark1）" % "、".join(profiles)
+    detail = "轮廓 %s（全部 mark1）" % "、".join(profile_labels)
+    if guide_labels:
+        detail += "；引导线 %s（mark4）" % "、".join(guide_labels)
     feat = _new_feature_or_fail(doc, before_count, before_name, "放样曲面", detail,
                                 before_names=before_names)
     return _report(doc, feat)
 
 
 def surf_fill(args):
-    """填充曲面。闭合边界补面。"""
+    """填充曲面。闭合边界补面。
+
+    T18（2026-12-24）开放 InsertFillSurface2 参数：
+      * resolution 1/2/3（旧 32 兼容为 3）
+      * options 位掩码 或 optimizeSurface/tryToFormSolid/mergeResult/
+        reverseDirection/reverseSurface 布尔开关
+      * boundaries 支持语义选择器与字符串；curvature=contact/tangent
+        时边界 mark 用 257/513（按 SW 官方文档）
+      * constraintCurves 用 mark=4 选择（语义选择器或字符串）
+    """
     sw = _sw(args)
     doc = _target_doc(sw, args)
-    names = [str(n) for n in (args.get("boundaries") or []) if str(n).strip()]
-    resolution = int(args.get("resolution") or 32)
+    boundaries = _selector_list(args.get("boundaries"))
+    raw_res = args.get("resolution")
+    if raw_res is None:
+        resolution = 3
+    else:
+        try:
+            resolution = int(raw_res)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("BAD_REQUEST：resolution 必须是整数 1/2/3") from exc
+        if resolution == 32:
+            resolution = 3  # 旧默认 32 不是官方档位，按旧意图取最高档
+        if resolution not in (1, 2, 3):
+            raise sw_com.SwError(
+                "BAD_REQUEST：resolution 只能是 1/2/3（曲面填充分辨率；旧值 32 兼容为 3），收到 %s"
+                % raw_res)
+
+    curvature = str(args.get("curvature") or "").strip().lower()
+    if curvature in ("contact", "swcontact", "0", "接触"):
+        boundary_mark = 257
+    elif curvature in ("tangent", "swtangent", "1", "相切"):
+        boundary_mark = 513
+    elif curvature in ("", "none", "free", "default"):
+        boundary_mark = 1
+    else:
+        raise sw_com.SwError(
+            "BAD_REQUEST：curvature 只能为空、contact 或 tangent（收到 %r）" % curvature)
+
+    raw_options = args.get("options")
+    if raw_options is None:
+        options = 0
+        if bool(args.get("optimizeSurface", args.get("optimize", False))):
+            options |= 1
+        if bool(args.get("tryToFormSolid", args.get("formSolid", False))):
+            options |= 2
+        if bool(args.get("mergeResult", args.get("merge", False))):
+            options |= 4
+        if bool(args.get("reverseDirection", False)):
+            options |= 8
+        if bool(args.get("reverseSurface", False)):
+            options |= 16
+    else:
+        try:
+            options = int(raw_options)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("BAD_REQUEST：options 必须是整数位掩码") from exc
+        if options < 0:
+            raise sw_com.SwError("BAD_REQUEST：options 不能为负（收到 %s）" % options)
+
+    constraints = _selector_list(args.get("constraintCurves"))
 
     ext = doc.Extension
-    if names:
+    if boundaries or constraints:
         sw_com._clear_selection(doc)
-        for index, name in enumerate(names):
-            ok, _ = _select_first(ext, name, ["EDGE", "SKETCH", "REFERENCE"], 1, append=index > 0, doc=doc)
+    picked_boundaries = 0
+    boundary_labels = []
+    for selector in boundaries:
+        if isinstance(selector, dict):
+            mark = int(selector.get("mark") or boundary_mark)
+            try:
+                info = semantic_select.select(
+                    doc, selector, mark=mark, append=picked_boundaries > 0,
+                    default_kind="sketch_segment", allow_group_fallback=False)
+                boundary_labels.append(info.get("label") or semantic_select.label_of(selector))
+                picked_boundaries += 1
+            except sw_com.SwError as exc:
+                log("边界 %s 没选上，继续（%s）" % (semantic_select.label_of(selector), exc))
+        else:
+            ok, _ = _select_first(ext, selector, ["EDGE", "SKETCH", "REFERENCE"],
+                                  boundary_mark, append=picked_boundaries > 0, doc=doc)
+            if ok:
+                boundary_labels.append(selector)
+                picked_boundaries += 1
+            else:
+                log("边界 %s 没选上，继续" % selector)
+
+    constraint_labels = []
+    for selector in constraints:
+        if isinstance(selector, dict):
+            try:
+                info = semantic_select.select(
+                    doc, selector, mark=4, append=True,
+                    default_kind="sketch_segment", allow_group_fallback=False)
+                constraint_labels.append(info.get("label") or semantic_select.label_of(selector))
+            except sw_com.SwError as exc:
+                raise sw_com.SwError(
+                    "SELECT_FAILED：约束曲线 %s 没选上（%s）"
+                    % (semantic_select.label_of(selector), exc)) from exc
+        else:
+            ok, _ = _select_first(ext, selector, ["EDGE", "SKETCH", "REFERENCE"],
+                                  4, append=True, doc=doc)
             if not ok:
-                log("边界 %s 没选上，继续" % name)
+                raise sw_com.SwError("SELECT_FAILED：约束曲线 %s 没选上" % selector)
+            constraint_labels.append(selector)
 
     try:
         import pythoncom
@@ -497,10 +621,172 @@ def surf_fill(args):
 
     fm = doc.FeatureManager
     # (Resolutions, Options, VPatchBoundaries, VCurvatureControlType, VFaces, VConstraintCurves)
-    feat = fm.InsertFillSurface2(resolution, 0, empty, empty, empty, empty)
-    detail = "边界 %s" % ("、".join(names) if names else "沿用当前选择集")
+    feat = fm.InsertFillSurface2(resolution, options, empty, empty, empty, empty)
+    detail = "边界 %s（mark%s）" % (
+        "、".join(boundary_labels) if boundary_labels else "沿用当前选择集", boundary_mark)
+    detail += "，resolution=%s，options=%s" % (resolution, options)
+    if constraint_labels:
+        detail += "，约束曲线 %s（mark4）" % "、".join(constraint_labels)
     _fail_feature(feat, "填充曲面", detail)
     return _report(doc, feat)
+
+
+_NETBLEND_CURVE_MARKS = {
+    1: ([8193, 16385, 24577], [12289, 24577]),
+    2: ([8194, 16386, 24578], [16386, 28674]),
+}
+
+
+def _netblend_selector(doc, selector):
+    """边界曲面的曲线选择器归一化：字符串可给 段名@草图名 / 单段草图名 / 曲面体名。"""
+    if isinstance(selector, dict):
+        return selector
+    text = str(selector or "").strip()
+    if not text:
+        raise sw_com.SwError("BAD_REQUEST：边界曲线选择器不能为空")
+    if "@" in text:
+        raise sw_com.SwError(
+            "BAD_REQUEST：surf_net_blend 不接受草图段名 %s；当前只开放曲面体/边/面选择器"
+            % text)
+    feat = sw_com.find_feature(doc, text)
+    if feat is not None:
+        kind = semantic_select._feature_type(feat)
+        raise sw_com.SwError(
+            "BAD_REQUEST：%s 是特征（%s），不是曲面体/边/面；surf_net_blend 当前只开放 "
+            "surface_body / edge / face 选择器，草图请改用 surf_loft"
+            % (text, kind or "未知类型"))
+    return {"kind": "surface_body", "name": text}
+
+
+def surf_net_blend(args):
+    """边界曲面（NetBlend，T18）。
+
+    InsertNetBlend2 的曲线选择 mark 严格按 SOLIDWORKS 官方文档：
+      * 草图曲线 / 面：方向1 8193/16385/24577，方向2 8194/16386/24578
+      * 3D 草图选择组 SELOBJGROUP：方向1 12289/24577，方向2 16386/28674
+    每个方向最多 3 条曲线；默认 CreateSolid=False（Type=2 曲面）。
+    调用前先完成全部选择并设置曲线/方向数据，任一选择失败直接抛错，不进入 SW API。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    raw_d1 = _selector_list(args.get("direction1", args.get("curves1")))
+    raw_d2 = _selector_list(args.get("direction2", args.get("curves2")))
+    if not raw_d1 and not raw_d2:
+        raise sw_com.SwError("BAD_REQUEST：surf_net_blend 需要 direction1 或 direction2 曲线")
+    if len(raw_d1) > 3 or len(raw_d2) > 3:
+        raise sw_com.SwError(
+            "BAD_REQUEST：每个方向最多 3 条曲线（官方 mark 档位限制），"
+            "direction1=%d，direction2=%d" % (len(raw_d1), len(raw_d2)))
+
+    create_solid = bool(args.get("createSolid", args.get("solid", False)))
+    merge = bool(args.get("merge", args.get("mergeBody", False)))
+    feature_scope = bool(args.get("featureScope", False))
+    auto_select = bool(args.get("autoSelect", True))
+    tess = float(args.get("tessToleranceFactor", 0.0001) or 0.0001)
+    force_non_rational = bool(args.get("forceNonRational", True))
+    influence1 = int(args.get("influence1", 32))
+    influence2 = int(args.get("influence2", 32))
+    trim1 = bool(args.get("trim1", False))
+    trim2 = bool(args.get("trim2", False))
+    closed1 = bool(args.get("closed1", False))
+    closed2 = bool(args.get("closed2", False))
+
+    sw_com._clear_selection(doc)
+    selected = {1: [], 2: []}
+    for direction, raw_items in ((1, raw_d1), (2, raw_d2)):
+        normal_marks, group_marks = _NETBLEND_CURVE_MARKS[direction]
+        for index, raw_sel in enumerate(raw_items):
+            sel = _netblend_selector(doc, raw_sel)
+            kind = str(sel.get("kind") or sel.get("type") or "").strip().lower()
+            kind = semantic_select._KIND_ALIASES.get(kind, kind)
+            # 2026-12-24 实机：草图整圆作为边界曲线直接调 InsertNetBlend2 会让
+            # SW2024 SP0.1 崩溃（服务器出现意外情况）。在找到安全配方前，边界曲面
+            # 只开放曲面体/边/面三类几何选择器；T16 的草图段/轮廓/选择组仍用于放样/填充。
+            if kind not in ("surface_body", "edge", "face"):
+                raise sw_com.SwError(
+                    "BAD_REQUEST：surf_net_blend 当前只开放 surface_body / edge / face 选择器"
+                    "（收到 %s）。草图曲线/选择组路径在 SW2024 SP0.1 实机曾触发崩溃，"
+                    "暂未开放；可先用 surf_planar / surf_extrude / surf_loft 生成曲面，"
+                    "再按曲面体或边选择，或改用 surf_loft 选草图轮廓。" % (kind or "空"))
+            if kind == "sketch_group":
+                if index >= len(group_marks):
+                    raise sw_com.SwError(
+                        "BAD_REQUEST：方向%d的选择组最多 %d 组（官方 mark 档位）"
+                        % (direction, len(group_marks)))
+                mark = int(sel.get("mark") or group_marks[index])
+            else:
+                if index >= len(normal_marks):
+                    raise sw_com.SwError(
+                        "BAD_REQUEST：方向%d最多 %d 条曲线（官方 mark 档位）"
+                        % (direction, len(normal_marks)))
+                mark = int(sel.get("mark") or normal_marks[index])
+            try:
+                info = semantic_select.select(
+                    doc, sel, mark=mark, append=True,
+                    default_kind="sketch_segment", allow_group_fallback=False,
+                    allow_id_fallback=True, allow_seg_fallback=False)
+            except sw_com.SwError as exc:
+                raise sw_com.SwError(
+                    "SELECT_FAILED：方向%d第%d条边界曲线 %s 没选上（mark=%s；%s）"
+                    % (direction, index + 1, semantic_select.label_of(sel), mark, exc)) from exc
+            selected[direction].append({
+                "selector": sel,
+                "info": info,
+                "mark": mark,
+                "tangentType": int(sel.get("tangentType", 0)),
+                "draftAngle": float(sel.get("draftAngle", 0.0) or 0.0),
+                "tangentLength": float(sel.get("tangentLength", 1.0) or 1.0),
+                "tangentLengthApplyAll": bool(sel.get("tangentLengthApplyAll", True)),
+            })
+
+    n1 = len(selected[1])
+    n2 = len(selected[2])
+    fm = doc.FeatureManager
+    for direction in (1, 2):
+        for idx, item in enumerate(selected[direction]):
+            sel = item["selector"]
+            draft_rad = math.radians(item["draftAngle"])
+            try:
+                fm.SetNetBlendCurveData(
+                    direction - 1, idx, item["tangentType"], draft_rad,
+                    item["tangentLength"], item["tangentLengthApplyAll"])
+            except Exception as exc:  # noqa: BLE001
+                raise sw_com.SwError(
+                    "COM_ERROR：SetNetBlendCurveData 方向%d曲线%d 设置失败（%s）"
+                    % (direction, idx, exc)) from exc
+        try:
+            fm.SetNetBlendDirectionData(
+                direction - 1,
+                influence1 if direction == 1 else influence2,
+                1 if (trim1 if direction == 1 else trim2) else 0,
+                closed1 if direction == 1 else closed2,
+                False)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError(
+                "COM_ERROR：SetNetBlendDirectionData 方向%d 设置失败（%s）"
+                % (direction, exc)) from exc
+
+    before_count = _feature_count(doc)
+    before_name = _feat_name(_last_feature(doc))
+    before_names = _feature_names(doc)
+    # 参数顺序按官方 InsertNetBlend2：
+    # (Type, NCurvesDir1, NCurvesDir2, HasCenterline, TessTolFactor, WantsSolid,
+    #  MergeBody, FeatureScope, AutoSelect, Thin, Thickness1, Thickness2,
+    #  ReverseThickness, ThinSolidType, UseSharedThickness, CapEnds, EndThickness,
+    #  AutoFillet, FilletRadius, ForceNonRational, CreateSolid)
+    fm.InsertNetBlend2(
+        2, n1, n2, False, tess, False, merge, feature_scope, auto_select,
+        False, -1.0, -1.0, False, -1, False, False, -1.0, False, -1.0,
+        force_non_rational, create_solid)
+    labels1 = [x["info"].get("label") or semantic_select.label_of(x["selector"])
+               for x in selected[1]]
+    labels2 = [x["info"].get("label") or semantic_select.label_of(x["selector"])
+               for x in selected[2]]
+    detail = "方向1 %s；方向2 %s；createSolid=%s" % (
+        "、".join(labels1) or "（空）", "、".join(labels2) or "（空）", create_solid)
+    feat = _new_feature_or_fail(doc, before_count, before_name, "边界曲面", detail,
+                                before_names=before_names)
+    return _report(doc, feat, note="边界曲面（NetBlend）：%s" % detail)
 
 
 def surf_stitch(args):
@@ -682,6 +968,7 @@ OPS = {
     "surf_sweep": surf_sweep,
     "surf_loft": surf_loft,
     "surf_fill": surf_fill,
+    "surf_net_blend": surf_net_blend,
     "surf_stitch": surf_stitch,
     "surf_thicken": surf_thicken,
     "surf_planar": surf_planar,

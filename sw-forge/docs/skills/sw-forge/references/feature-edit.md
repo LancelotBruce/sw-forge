@@ -21,12 +21,14 @@
 - `feat_project_curve`（`sketch`+`sketch2` 求交 / `face_point_mm`+`normal` 投面）；`feat_split_line`（`sketch` `faces`）
 - 孔：`feat_hole`（`positions` `diameter_mm` `end` `depth_mm`）、`hole_std`（`type` `size` `fit` `positions`）、`hole_table`、`hole_wizard`（`type` `size` `end` `positions`）、`hole_wizard_table`
 - 螺纹：`thread` / `thread_table` / `cosmetic_thread`（`edge_point_mm` `size` `standard` `standard_type` `end_type` `depth_mm` `note`）
-- 清理/回读/改名：`feat_delete`（`names` `dry_run`；回 `removed`/`blocked`/`missing` 与前后特征数体积）；`feat_rename`（`renames:[{from,to}]`，名字不能含 `/ \ : ? * " < > |`；HoleWzd 顶层孔位草图也能改）；`sketch_cleanup`（清孤儿草图，`dry_run` 先看；HoleWzd 孔位草图已识别为被消耗）；`sketch_info`（只读回读草图图元：`sketch` → 每段 `from`/`to`/`lengthMm`/`construction`/`kind`/`radiusMm`/`centerMm` + `centerlines`/`bboxMm`，草图局部 mm）
+- 清理/回读/改名：`feat_delete`（`names` `dry_run`；回 `removed`/`blocked`/`missing` 与前后特征数体积）；`feat_rename`（`renames:[{from,to}]`，名字不能含 `/ \ : ? * " < > |`；HoleWzd 顶层孔位草图也能改）；`sketch_cleanup`（清孤儿草图，`dry_run` 先看；HoleWzd 孔位草图已识别为被消耗）；`sketch_info`（只读回读草图：`sketch` → 图元 `from`/`to`/`lengthMm`/`construction`/`kind`/`radiusMm`/`centerMm` + `centerlines`/`bboxMm`，草图局部 mm；另有 `constrainedStatus`/`constrainedStatusLabel`/`fullyConstrained`、`relations[]`/`relationSummary`、`dimensions[]`/`dimensionSummary`，12-24 扩展）
 - 压缩/解除：`feat_suppress` / `feat_unsuppress`（`names`/`name`、`scope` 默认 current 也支持 all/配置名/数组、`dry_run`；`doc` 必填；写后 `IsSuppressed2` 逐配置回读；文件夹/原点拒绝；失败按配置恢复 `before` 并回 `rolledBack`）；`inspect features:true` 每项带 `suppressed`，顶层带 `suppressedCount`
 
 **钣金（1）**
 - `sheet_metal` — `action`：`info` / `base_flange`（`sketch?` + `thickness_mm` 必填 + `radius_mm?` 默认=板厚，`reverse`，草图须封闭轮廓）/ `hem`（`hem_type` open/closed/teardrop/rolled/double、`position` inside/outside、`length_mm` `gap_mm` `angle_deg` `radius_mm` `miter_gap_mm`，选边用 `edge_point_mm` 或 `edge_index`）/ `flatten` / `fold`。铰链节豁口用普通 `cut`
-- 曲面 6：`surf_revolve` `surf_sweep` `surf_loft` `surf_fill` `surf_stitch` `surf_thicken`
+- 曲面 9：`surf_revolve` `surf_sweep` `surf_loft` `surf_fill` `surf_net_blend` `surf_stitch` `surf_thicken` `surf_planar` `surf_extrude`
+  - T16 语义选择器：`surf_loft` 的 `profiles`/`guides` 支持字符串整草图，或对象选择器 `{"kind":"sketch_contour","sketch":"草图1","index":1}`、`{"kind":"sketch_segment","sketch":"草图1","name":"直线1"}`、`{"kind":"sketch_group","sketch":"草图1","segments":["直线1","直线2"],"name":"打开组<1>"}`（SelectionManager 选择组，等价界面“打开组<1>”）；失败回包列候选段/轮廓。实机 2026-12-24 通过轮廓放样、选择组放样、草图段选择。
+  - T18 填充/边界：`surf_fill` 开放 `resolution` 1–3（旧 32 兼容为 3）、`options` 位掩码（1 优化曲面/2 成实体/4 合并/8 反向方向/16 反向曲面）或布尔开关、`curvature`（contact→边界 mark257，tangent→mark513）、`constraintCurves`（mark4）；`surf_net_blend` 封装 `InsertNetBlend2` + `SetNetBlendCurveData`/`SetNetBlendDirectionData`，方向1 mark 8193/16385/24577、方向2 8194/16386/24578，支持曲面体/边/面选择器（边/面用 `point` mm 或 name），`createSolid` 默认 false。**2026-12-24 实机教训**：SW2024 SP0.1 用草图整圆作为边界曲线直接调 `InsertNetBlend2` 两次均触发崩溃（服务器意外情况），当前在 op 入口拒绝 sketch_segment/sketch_contour/sketch_group，先用 `surf_planar`/`surf_extrude`/`surf_loft` 生成曲面再用曲面体/边选择；官方示例两块平面曲面体已实机通过（曲面与实体两种模式）。
 - 网格 4：`mesh_import` `mesh_info` `mesh_compare` `mesh_to_surface`（封存不可用）
 - 参数 5：`param_list` `param_set` `param_config` `param_equation` `param_check`（`param_set` 的 `scope=all`/配置名逐配置写入+回读，失败整批回滚；回包看 `results[].perConfig`、`rolledBack`、`rollbackFailed`）
 

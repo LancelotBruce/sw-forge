@@ -2,6 +2,15 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/surface/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。
 
+## [未发布] 2026-12-24（T16/T18：统一语义选择器 + 填充参数 + 边界曲面）
+
+- 新增 `packages/core/py/semantic_select.py`（T16 基础层）：统一语义选择器，支持整特征/整草图、`sketch_segment`（`EXTSKETCHSEGMENT`，按 `段名@草图名` + 点选）、`sketch_contour`（`SKETCHCONTOUR`，按 1 基轮廓序号 + `ModelToSketchTransform` 反变换模型点，开放轮廓可退化选择组）、`sketch_group`（逐段 `Select2` 后 `SelectByID2("Unknown","SELOBJGROUP",...,mark,...)`）、`surface_body`/`edge`/`face`（按名或模型点 mm）；失败报 `SELECT_FAILED` 并附候选特征/草图段/轮廓。
+- `surf_loft`（T16）：`profiles`/`guides` 接受字符串或语义选择器，不再要求每张轮廓是独立整草图；回包 `note` 列实际选中的段/轮廓/选择组。实机 SW2024 SP0.1 通过：偏移面两张草图各选子轮廓放样成功；选择组＋整草图放样成功；`sketch_segment` 选择选中 `EXTSKETCHSEGMENT`。
+- `surf_fill`（T18）：`resolution` 开放 1–3（旧 32 兼容为 3，其他值拒绝）；`options` 位掩码或 `optimizeSurface`/`tryToFormSolid`/`mergeResult`/`reverseDirection`/`reverseSurface` 布尔开关；`curvature=contact/tangent` 边界 mark 257/513；`constraintCurves` mark 4；边界支持语义选择器。实机通过轮廓边界 + options=1 + res=2，旧字符串边界 + 32 兼容通过。
+- 新增 `surf_net_blend`（T18，JS 工具 `sw_surf_net_blend`）：封装 `InsertNetBlend2` + `SetNetBlendCurveData` + `SetNetBlendDirectionData`；方向1 mark 8193/16385/24577、方向2 8194/16386/24578；`createSolid` 默认 false；回包走 `_report`。实机官方示例（两块平面曲面体）通过：`createSolid=false` 生成 `边界-曲面1` 曲面体，`createSolid=true` 生成 1 实体（体积约 1,090,928.6 mm³）。
+- **已知限制（稳定性优先）**：SW2024 SP0.1 用两块草图整圆作边界曲线直接调 `InsertNetBlend2` 曾两次触发 SolidWorks 崩溃（`服务器出现意外情况` / RPC 不可用）。当前 `surf_net_blend` 在入口拒绝 `sketch_segment`/`sketch_contour`/`sketch_group`，只开放 `surface_body`/`edge`/`face`；实机 `edge` 选择器按点选中放样曲面边（选择类型 51，与模板 `边界-曲面1` 的 D1 参考边一致）。
+- 工具数 6 → **7**（surface），新增离线回归 `scripts/regression_surface_t16_t18.py`（语义选择器/填充参数/边界曲面参数与拒绝路径）；`support_levels.py` 补登记 `surf_net_blend`/`sw_surf_net_blend` 及既有 `surf_extrude`/`surf_planar`；`contract.json`/文档已同步。
+
 ## [0.2.3] 2026-12-20（版本对齐）
 
 随五包统一 `0.2.2` → **`0.2.3`**，无独立功能变更。
