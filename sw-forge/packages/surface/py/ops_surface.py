@@ -259,13 +259,87 @@ def _report(doc, feat, note=""):
     return data
 
 
+def _feat_name(feat):
+    try:
+        return str(sw_com._value(feat, "Name") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _feat_type(feat):
+    try:
+        return str(sw_com._value(feat, "GetTypeName2") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _last_feature(doc):
+    """取刚新增的最后一个特征。曲面 API 很多返回 None，只认这个回读。"""
+    try:
+        return sw_com._value(doc.Extension, "GetLastFeatureAdded")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _feature_count(doc):
+    try:
+        return int(sw_com._value(doc, "GetFeatureCount") or 0)
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+def _feature_names(doc):
+    """顶层特征名列表（按树顺序）。用来对比 op 前后真正新增了哪个特征。"""
+    out = []
+    try:
+        f = sw_com._value(doc, "FirstFeature")
+        while f is not None:
+            try:
+                out.append(str(sw_com._value(f, "Name") or ""))
+            except Exception:  # noqa: BLE001
+                pass
+            f = sw_com._value(f, "GetNextFeature")
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _new_feature_or_fail(doc, before_count, before_name, what, detail,
+                         before_names=None):
+    after_names = _feature_names(doc)
+    added = [n for n in after_names if n not in (before_names or [])]
+    feat = None
+    # 优先取顶特征树里真正新增的特征；GetLastFeatureAdded 在部分曲面操作后
+    # 会指向临时草图（实测 surf_extrude 返回「草图1<2>」而树里是「曲面-拉伸1」）。
+    for n in reversed(added):
+        try:
+            cand = doc.FeatureByName(n)
+        except Exception:  # noqa: BLE001
+            cand = None
+        if cand is not None:
+            feat = cand
+            break
+    if feat is None:
+        feat = _last_feature(doc)
+    name = _feat_name(feat)
+    after = _feature_count(doc)
+    if feat is None or not name or (before_count >= 0 and after >= 0 and after <= before_count) \
+            or name == before_name:
+        raise sw_com.SwError(
+            "FEATURE_FAILED：%s 没生成（%s；特征树 %s → %s，最后特征 %r，新增 %r）。"
+            "多半是选择集/草图不闭合或截面不兼容"
+            % (what, detail, before_count, after, name, added)
+        )
+    return feat
+
+
 def _fail_feature(feat, what, detail):
     if feat is None:
         raise sw_com.SwError("FEATURE_FAILED：%s 没生成（%s）。多半是选择集不对，先用 sw_forge_mass_properties 看特征树" % (what, detail))
     return feat
 
 
-# ------------------------------------------------------------ 六个操作
+# ------------------------------------------------------------ 八个操作
 
 def surf_revolve(args):
     """旋转曲面。草图绕轴转。"""
@@ -351,18 +425,27 @@ def surf_sweep(args):
 
 
 def surf_loft(args):
-    """放样曲面。多轮廓依次放样。"""
+    """放样曲面（真正的曲面特征 InsertLoftRefSurface2，不是实体凸台放样）。
+
+    2026-12-24 实机（SOLIDWORKS 2024）：两张圆草图各 SELECT mark=1 后调
+    `InsertLoftRefSurface2(False, True, True, 1.0, 0, 0)` 生成「曲面-放样1」/
+    BlendRefSurface；方法返回 None，必须用 GetLastFeatureAdded 回读。
+    旧实现误用 InsertProtrusionBlend2（实体凸台/合并），会生成实体而不是曲面。
+    """
     sw = _sw(args)
     doc = _target_doc(sw, args)
     profiles = [str(p) for p in (args.get("profiles") or [])]
     if len(profiles) < 2:
         raise sw_com.SwError("BAD_REQUEST：profiles 至少要两个草图")
+    closed = bool(args.get("closed", False))
+    keep_tangency = bool(args.get("keepTangency", True))
+    force_non_rational = bool(args.get("forceNonRational", True))
+    tess = float(args.get("tessToleranceFactor", 1.0) or 1.0)
 
     ext = doc.Extension
     sw_com._clear_selection(doc)
 
-    # 真机验证：InsertProtrusionBlend2 要求所有轮廓都用 mark=1（不是 1,2,3…）。
-    # 用递增 mark 时 SW 静默返回 None、不生成特征。
+    # 真机配方：放样轮廓全部 mark=1（不是 1,2,3…）。
     for index, name in enumerate(profiles):
         ok, _ = _select_first(ext, name, ["SKETCH"], 1, append=index > 0, doc=doc)
         if not ok:
@@ -377,19 +460,16 @@ def surf_loft(args):
         if not ok:
             log("引导线 %s 没选上，继续" % name)
 
-    fm = doc.FeatureManager
-    # (Closed, KeepTangency, ForceNonRational, TessToleranceFactor,
-    #  StartMatchingType, EndMatchingType, StartTangentLength, EndTangentLength,
-    #  StartTangentDir, EndTangentDir, IsThinBody, Thickness1, Thickness2, ThinType,
-    #  Merge, UseFeatScope, UseAutoSelect, GuideCurveInfluence)
-    feat = fm.InsertProtrusionBlend2(
-        bool(args.get("closed", False)), True, True, 1.0,
-        0, 0, 0.0, 0.0,
-        False, False, False, 0.0, 0.0, 0,
-        False, False, False, 0,
-    )
+    before_count = _feature_count(doc)
+    before_name = _feat_name(_last_feature(doc))
+    before_names = _feature_names(doc)
+    # (Closed, KeepTangency, ForceNonRational, TessToleranceFactor, StartMatchingType, EndMatchingType)
+    # 注意是 IModelDoc2.InsertLoftRefSurface2（doc 上），不是 FeatureManager 上；
+    # 写 fm.InsertLoftRefSurface2 会报 AttributeError: <unknown>.InsertLoftRefSurface2。
+    doc.InsertLoftRefSurface2(closed, keep_tangency, force_non_rational, tess, 0, 0)
     detail = "轮廓 %s（全部 mark1）" % "、".join(profiles)
-    _fail_feature(feat, "放样曲面", detail)
+    feat = _new_feature_or_fail(doc, before_count, before_name, "放样曲面", detail,
+                                before_names=before_names)
     return _report(doc, feat)
 
 
@@ -501,6 +581,102 @@ def surf_thicken(args):
     return _report(doc, feat)
 
 
+def surf_planar(args):
+    """平面区域：把一张闭合的平面草图直接补成一张平面曲面。
+
+    2026-12-24 实机：选中闭合草图（Sketch, mark0）后，动态 COM 上
+    `doc.InsertPlanarRefSurface` 是布尔属性（不是方法），直接调用会报
+    `'bool' object is not callable`；用 sw_com._value 读属性即可。成功生成
+    「曲面-基准面N」/ PlanarSurface，无返回值，靠 GetLastFeatureAdded 回读。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    sketch = str(_need(args, "sketch"))
+    ext = doc.Extension
+    sw_com._clear_selection(doc)
+    ok = _select(ext, sketch, "SKETCH", 0, False)
+    if not ok:
+        ok, _ = _select_first(ext, sketch, ["SKETCH"], 0, doc=doc)
+    if not ok:
+        raise sw_com.SwError(
+            "SELECT_FAILED：选不中闭合草图 %s（平面区域要求草图闭合且共面）" % sketch)
+
+    before_count = _feature_count(doc)
+    before_name = _feat_name(_last_feature(doc))
+    before_names = _feature_names(doc)
+    made = bool(sw_com._value(doc, "InsertPlanarRefSurface"))
+    feat = _new_feature_or_fail(doc, before_count, before_name, "平面区域",
+                                "草图 %s，SW 返回 %s" % (sketch, made),
+                                before_names=before_names)
+    return _report(doc, feat, note="平面区域（草图 %s）" % sketch)
+
+
+def surf_extrude(args):
+    """曲面拉伸（FeatureExtruRefSurface3），可选两端封盖直接成实体。
+
+    2026-12-24 实机配方（SOLIDWORKS 2024）：
+      - 单向：Sd=True，D1=D2=d → 从草图平面向法向拉伸 d；
+      - 对称：Sd=False，D1=D2=d/2 → 两侧各 d/2（总深度 depth）；
+      - CapEnd1/CapEnd2=True 时，闭合草图直接生成封闭实体（返回仍为 None，
+        特征类型 ExtruRefSurface，但 GetBodies2(0) 得到 1 个实体）。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    sketch = str(_need(args, "sketch"))
+    raw_depth = args.get("depth")
+    if raw_depth is None:
+        raw_depth = args.get("depthMm", args.get("depth_mm"))
+    if raw_depth is None:
+        raise sw_com.SwError("BAD_REQUEST：surf_extrude 需要 depth（mm，总深度 > 0）")
+    depth = float(raw_depth)
+    if depth <= 0:
+        raise sw_com.SwError("BAD_REQUEST：depth 必须大于 0")
+
+    direction = str(args.get("direction") or ("both" if args.get("both") else "one")).strip().lower()
+    if direction in ("both", "symmetric", "sym", "mid", "two", "两侧对称"):
+        symmetric = True
+    elif direction in ("one", "single", "oneway", "单向"):
+        symmetric = False
+    else:
+        raise sw_com.SwError("BAD_REQUEST：direction 只能是 one（单向）或 both（两侧对称）")
+    cap = bool(args.get("cap", False))
+    reverse = bool(args.get("reverse", False))
+    if cap and not symmetric:
+        raise sw_com.SwError(
+            "BAD_REQUEST：surf_extrude 的 cap=true 目前只支持 direction=both（两侧对称）。"
+            "2026-12-24 实测单向 Sd=True + CapEnd1/CapEnd2=True 仍只生成曲面不封盖；"
+            "要实体请改 direction=both，或拉伸后用 surf_stitch/平面区域封盖")
+
+    ext = doc.Extension
+    sw_com._clear_selection(doc)
+    ok = _select(ext, sketch, "SKETCH", 0, False)
+    if not ok:
+        ok, _ = _select_first(ext, sketch, ["SKETCH"], 0, doc=doc)
+    if not ok:
+        raise sw_com.SwError("SELECT_FAILED：选不中草图 %s" % sketch)
+
+    d = (depth * 0.5 if symmetric else depth) * sw_com.MM
+    fm = doc.FeatureManager
+    before_count = _feature_count(doc)
+    before_name = _feat_name(_last_feature(doc))
+    before_names = _feature_names(doc)
+    # (Sd, Dir, StartCond, OffsetVal, T1, T2, D1, D2, Dchk1, Dchk2,
+    #  Ddir1, Ddir2, Dang1, Dang2, OffsetReverse1, OffsetReverse2,
+    #  TranslateSurface1, TranslateSurface2, CapEnd1, CapEnd2,
+    #  DeleteOriginalFace, KnitResult)
+    fm.FeatureExtruRefSurface3(
+        not symmetric, reverse, 0, 0.0, 0, 0, d, d,
+        False, False, False, False, 0.0, 0.0,
+        False, False, False, False,
+        cap, cap, False, False,
+    )
+    detail = "草图 %s，%s深度 %s mm%s" % (
+        sketch, "两侧对称" if symmetric else "单向", depth, "，封盖成实体" if cap else "")
+    feat = _new_feature_or_fail(doc, before_count, before_name, "曲面拉伸", detail,
+                                before_names=before_names)
+    return _report(doc, feat, note="曲面拉伸：%s" % detail)
+
+
 OPS = {
     "surf_revolve": surf_revolve,
     "surf_sweep": surf_sweep,
@@ -508,4 +684,6 @@ OPS = {
     "surf_fill": surf_fill,
     "surf_stitch": surf_stitch,
     "surf_thicken": surf_thicken,
+    "surf_planar": surf_planar,
+    "surf_extrude": surf_extrude,
 }
