@@ -1,6 +1,6 @@
 {
   "name": "sw-forge-sheetmetal",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "SOLIDWORKS 钣金：读参数、基体法兰、褶边、展平与折回；预留后续钣金工具扩展位。需要 sw-forge 核心包提供通道。",
   "type": "module",
   "main": "index.js",

@@ -3,6 +3,12 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [0.2.4] 2026-12-24（发版：12-21～12-24 未发布内容收口 + ForgeDock Agent 探针与切换）
+
+- 八包、根 workspace `package.json` 与 `forge_server.VERSION` 统一 `0.2.3` → **`0.2.4`**，打 tag `v0.2.4`。
+- 汇总 2026-12-21～12-24 的未发布改动：ForgeDock 新增 Agent 占用探针与切换页（注册心跳 + 进程扫描 + 锁 PID，支持切换与关闭连接）；ForgeDock 日志复盘修复；SW 端齿轮配合 `gear` / `gear_check`、扫描凸台 `twist`、STL 逆向反馈与草图局部轴显式化等。
+- 发行包由 GitHub Actions `Release` 工作流从 tag `v0.2.4` 重新构建，包含完整 zip、稳定别名 zip、八个 npm tgz 与 SHA256SUMS.txt。
+
 ## [未发布] 2026-12-23（PhoneStands 逆向反馈：装配配合与只读检查修复）
 
 - `packages/core/py/ops_assembly.py`：`assembly insert` 新增 `anchor:"origin"`（默认）按零件原点落到 `x/y/z`，校正 SolidWorks `AddComponent5` 自动按质心对齐导致传 0 落在 `-质心` 的问题；仍保留 `anchor:"centroid"` 走旧行为。回包 `component.atMm/requestedMm/anchor/placedBy` 如实反映实际位置。

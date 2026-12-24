@@ -1,6 +1,6 @@
 {
   "name": "sw-forge-analysis",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "SOLIDWORKS 可制造性分析与设计校验：DFM 工艺自检与内置工艺档位；预留干涉、壁厚、拔模等分析工具扩展位。需要 sw-forge 核心包提供通道。",
   "type": "module",
   "main": "index.js",
