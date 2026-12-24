@@ -129,7 +129,7 @@
 
 | op | 能干什么 |
 | --- | --- |
-| `ref_trace` | 参考图 → 轮廓 mm 点（可直接喂 `build` 的 `polyline`）。`crop`、`mode=threshold|bg`、`threshold`/`polarity`、`bg_tol`/`bg_color`、`component=largest|seed|all`（`seed_px`）、`min_area`、`connectivity`、`scale`（数字 / `{mm_per_px}` / `{p1_px,p2_px,length_mm}` 标定）、`origin_px`、`flip_y`、`offset_mm`、`mirror_x`、`smooth`/`smooth_passes`、`max_points`；`out` 写单轮廓平面点列（`all` 为嵌套列表），`preview_out` 写描边预览 PNG |
+| `ref_trace` | 参考图 → 轮廓 mm 点（可直接喂 `build` 的 `polyline`）+ 参数化基元。`crop`、`mode=threshold|bg`、`threshold`/`polarity`、`bg_tol`/`bg_color`、`component=largest|seed|all`（`seed_px`）、`min_area`、`connectivity`、`scale`（数字 / `{mm_per_px}` / `{p1_px,p2_px,length_mm}` 标定）、`origin_px`、`flip_y`、`offset_mm`、`mirror_x`、`smooth`/`smooth_passes`、`max_points`、`tolerance_px`（基元拟合门槛，默认 1.8px）；新增 `features[]`（`circle/slot/rect` 含圆角 `r` / `poly`，`role=outer|hole`，带 `fit:{rms_px,max_px}`，孔洞挂 `parent_id`）与 `contour_roles[]`，保留旧 `points_mm`/`points_px`/`contours` 兼容；`out` 写单轮廓平面点列（`all` 为嵌套列表），`preview_out` 写描边预览 PNG |
 | `ref_overlay` | 渲染图 vs 参考图叠图：各自支持 `crop`/`flip`/`rotate`/`mode`/`threshold`/`polarity`/`bg_tol`、`keep=largest|all`；`fit=stretch|contain|cover` 对齐；输出三栏 PNG（参考轮廓 / 模型对齐 / 黄重合·红仅参考·绿仅模型）与 `iou`/`dice`/`precision`/`recall`/`aspect_diff_pct`/`scale_aniso_pct`；`report_out` 落 JSON |
 
 ### 窗口控制 op（只走 Python 桥，未注册 JS 工具，2026-12-21 加，K5）

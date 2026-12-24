@@ -3,6 +3,13 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-24（T4：`ref_trace` 参数化轮廓拟合 + 内孔层级）
+
+- `packages/core/py/ops_ref.py`：`ref_trace` 新增纯 Python 轮廓拟合与孔洞层级，不引入 OpenCV/Shapely。拟合顺序 `circle → slot → rect（含圆角 r 搜索）→ poly`，每项带 `fit:{rms_px,max_px}`；误差门槛由 `tolerance_px`（默认 1.8px）控制，复用 `_moore_boundary` / `_smooth_circular` 与最小面积外接矩形/凸包/圆角矩形 SDF 残差。孔洞在所选连通域 bbox 内取反做连通域，保留不触 bbox 边界的内部孔。
+- 返回兼容旧字段 `points_mm` / `points_px` / `contours` / `out` / `preview_out`；新增 `features[]`（`id, role=outer|hole, parent_id, contour_id, type, x, y, w, h, d, r, angle, length, width, points, fit`，模型 mm）与 `contour_roles[]`（与 `features` 一一对应）、`feature_count` / `hole_count` / `tolerance_px`。`rect` 角度归一到 `(-45°,45°]`，`slot` 输出长轴 `angle`。
+- `scripts/regression_ref_tools.py`：新增 `ref_trace` 离线回归（Pillow 动态画圆/矩形/圆角矩形/长圆槽/L 形多边形/带圆+方两孔的板件），断言基元类型、尺寸误差 ≤1px、孔洞 `role=hole` 与 `parent_id`、旧字段与 `out`/`preview_out` 兼容；PASS。
+- `TOOLS.md` 同步 `ref_trace` 新参数与返回；不新增工具/op，计数保持 **108 工具 / 125 op / 3 MCP / 17 op-only / 8 包**。验收：`python scripts/regression_ref_tools.py` PASS；`scripts/contract.py --check` OK。
+
 ## [未发布] 2026-12-23（PhoneStands 逆向反馈：装配配合与只读检查修复）
 
 - `packages/core/py/ops_assembly.py`：`assembly insert` 新增 `anchor:"origin"`（默认）按零件原点落到 `x/y/z`，校正 SolidWorks `AddComponent5` 自动按质心对齐导致传 0 落在 `-质心` 的问题；仍保留 `anchor:"centroid"` 走旧行为。回包 `component.atMm/requestedMm/anchor/placedBy` 如实反映实际位置。

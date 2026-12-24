@@ -9,6 +9,7 @@
   - 3MF production 扩展多文件 + component 矩阵变换 + 对象名元数据
   - 三视图轮廓 IoU、高度场差值、包围盒差
   - mesh_components / mesh_slice / mesh_views / mesh_shape_compare 四个 op
+  - ref_trace 参数化轮廓拟合：圆/矩形/圆角矩形/长圆槽/多边形 + 内孔 outer/hole 层级
   - reference_check 通用参考集合（mesh/image/document/cad）与软阈值/不阻断语义
 """
 
@@ -42,6 +43,7 @@ def _load(name, rel):
 
 rev = _load("reg_ops_reverse", r"packages\mesh\py\ops_reverse.py")
 refop = _load("reg_ops_reference", r"packages\analysis\py\ops_reference.py")
+opsref = _load("reg_ops_ref", r"packages\core\py\ops_ref.py")
 
 
 def box_tris(sx, sy, sz):
@@ -179,7 +181,7 @@ def main():
 
         # 5. reference_check 通用参考集 + 软策略
         img = os.path.join(tmp, "ref.png")
-        from PIL import Image
+        from PIL import Image, ImageDraw
         Image.new("RGB", (32, 24), "white").save(img)
         doc = os.path.join(tmp, "requirements.txt")
         with open(doc, "w", encoding="utf-8") as fh:
@@ -225,7 +227,90 @@ def main():
         assert r6["ok"] and r6["overallStatus"] == "fail"
         assert r6["blocked"] is True  # 仅报告字段，仍返回完整 evidence
         assert r6["report"]["references"][0]["status"] == "fail"
-        print("PASS: regression_ref_tools 全部通过（几何/3MF/切片/投影/四 op/通用参考核验）")
+
+        # 6. ref_trace 参数化轮廓拟合（T4）：基元 + 孔洞层级 + 旧字段兼容
+        trace_dir = os.path.join(tmp, "trace")
+        os.makedirs(trace_dir, exist_ok=True)
+
+        def trace_case(name, draw, size=(360, 260), **extra):
+            im = Image.new("L", size, 0)
+            draw(ImageDraw.Draw(im))
+            path = os.path.join(trace_dir, name + ".png")
+            im.save(path)
+            args = {"image": path, "mode": "threshold", "threshold": 128,
+                    "polarity": "bright", "scale": {"mm_per_px": 1.0}}
+            args.update(extra)
+            return opsref.ref_trace(args)
+
+        # 圆 + 旧字段/out/preview 兼容
+        out_json = os.path.join(trace_dir, "circle.json")
+        prev_png = os.path.join(trace_dir, "circle_preview.png")
+        rc = trace_case("circle", lambda d: d.ellipse([80, 60, 180, 160], fill=255),
+                        out=out_json, preview_out=prev_png)
+        assert rc["contour_count"] == 1 and rc["contour_roles"] == ["outer"]
+        assert rc["points"] and rc["contours"][0]["points_mm"]
+        assert rc["contours"][0]["point_count"] > 0
+        assert os.path.isfile(out_json) and os.path.isfile(prev_png)
+        with open(out_json, "r", encoding="utf-8") as fh:
+            saved_pts = json.load(fh)
+        assert isinstance(saved_pts, list) and len(saved_pts) == rc["contours"][0]["point_count"]
+        fc = rc["features"][0]
+        assert fc["role"] == "outer" and fc["type"] == "circle", fc
+        assert abs(fc["d"] - 100.0) <= 1.0 and abs(fc["r"] - 50.0) <= 0.5, fc
+        assert fc["fit"]["rms_px"] <= 1.0 and fc["fit"]["max_px"] > 0, fc
+
+        # 矩形
+        rr = trace_case("rect", lambda d: d.rectangle([60, 70, 260, 170], fill=255))
+        fr = rr["features"][0]
+        assert fr["type"] == "rect" and fr["r"] == 0.0, fr
+        assert abs(fr["w"] - 200.0) <= 1.0 and abs(fr["h"] - 100.0) <= 1.0, fr
+        assert abs(fr["angle"]) <= 0.5, fr
+
+        # 圆角矩形
+        rg = trace_case("roundrect", lambda d: d.rounded_rectangle(
+            [70, 80, 270, 180], radius=15, fill=255))
+        fg = rg["features"][0]
+        assert fg["type"] == "rect", fg
+        assert abs(fg["w"] - 200.0) <= 1.0 and abs(fg["h"] - 100.0) <= 1.0, fg
+        assert abs(fg["r"] - 15.0) <= 1.0, fg
+
+        # 长圆槽
+        rs = trace_case("slot", lambda d: d.rounded_rectangle(
+            [60, 90, 260, 150], radius=30, fill=255))
+        fs = rs["features"][0]
+        assert fs["type"] == "slot", fs
+        assert abs(fs["length"] - 200.0) <= 1.0 and abs(fs["width"] - 60.0) <= 1.0, fs
+        assert abs(fs["r"] - 30.0) <= 1.0 and abs(fs["angle"]) <= 0.5, fs
+
+        # 多边形（L 形凹多边形兜底）
+        rp = trace_case("poly", lambda d: d.polygon(
+            [(60, 60), (200, 60), (200, 110), (130, 110), (130, 200), (60, 200)], fill=255))
+        fp = rp["features"][0]
+        assert fp["type"] == "poly" and len(fp["points"]) >= 3, fp
+        assert fp["fit"]["rms_px"] >= 0 and fp["fit"]["max_px"] >= 0
+
+        # 带两个内孔的板件：outer + 2 holes，孔径/孔位尺寸与父子关系
+        def draw_plate(d):
+            d.rectangle([60, 60, 340, 240], fill=255)
+            d.ellipse([110, 100, 160, 150], fill=0)
+            d.rectangle([240, 140, 290, 190], fill=0)
+
+        rpl = trace_case("plate", draw_plate)
+        assert rpl["contour_count"] == 1
+        assert rpl["contour_roles"] == ["outer", "hole", "hole"], rpl["contour_roles"]
+        f_out = rpl["features"][0]
+        holes = [f for f in rpl["features"] if f["role"] == "hole"]
+        assert f_out["type"] == "rect" and len(holes) == 2
+        assert all(h["parent_id"] == f_out["id"] for h in holes)
+        by_type = {h["type"]: h for h in holes}
+        assert set(by_type) == {"circle", "rect"}, holes
+        assert abs(by_type["circle"]["d"] - 50.0) <= 1.0, by_type["circle"]
+        assert abs(by_type["rect"]["w"] - 50.0) <= 1.0 and \
+            abs(by_type["rect"]["h"] - 50.0) <= 1.0, by_type["rect"]
+        assert all(h["contour_id"] == 0 for h in rpl["features"])
+
+        print("PASS: regression_ref_tools 全部通过（几何/3MF/切片/投影/四 op/"
+              "ref_trace 基元拟合/通用参考核验）")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

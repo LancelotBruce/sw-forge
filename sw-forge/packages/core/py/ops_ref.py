@@ -10,6 +10,7 @@
 实测路径见 packages/core/CHANGELOG.md 的 2026-12-19 条目。
 """
 
+import math
 import os
 import sys
 
@@ -423,6 +424,293 @@ def _font(size, bold=False):
         return None
 
 
+def _work_to_model(lx, ly, scale_ratio, crop_origin, origin, offset,
+                   mm_per_px, flip_y, mirror_x):
+    """工作图像素坐标 → 模型 mm 坐标（与 ref_trace 旧逻辑一致）。"""
+    gx = lx / scale_ratio + crop_origin[0]
+    gy = ly / scale_ratio + crop_origin[1]
+    mx = (gx - origin[0]) * mm_per_px + offset[0]
+    my = ((origin[1] - gy) if flip_y else (gy - origin[1])) * mm_per_px + offset[1]
+    if mirror_x:
+        mx = -mx
+    return mx, my
+
+
+def _convex_hull(pts):
+    """单调链凸包（点集去重，返回逆时针顶点）。"""
+    uniq = sorted(set((round(float(p[0]), 9), round(float(p[1]), 9)) for p in pts))
+    if len(uniq) <= 1:
+        return uniq
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower = []
+    for p in uniq:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 1e-12:
+            lower.pop()
+        lower.append(p)
+    upper = []
+    for p in reversed(uniq):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 1e-12:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
+
+
+def _min_area_rect(pts):
+    """最小面积外接矩形；返回中心、长边 w/短边 h、长轴方向与角度（度）。"""
+    hull = _convex_hull(pts)
+    if len(hull) < 2:
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        return {"cx": (min(xs) + max(xs)) / 2.0, "cy": (min(ys) + max(ys)) / 2.0,
+                "w": max(xs) - min(xs), "h": max(ys) - min(ys), "angle": 0.0,
+                "ux": 1.0, "uy": 0.0, "vx": 0.0, "vy": 1.0}
+    best = None
+    n = len(hull)
+    for i in range(n):
+        ax, ay = hull[i]
+        bx, by = hull[(i + 1) % n]
+        dx, dy = bx - ax, by - ay
+        length = math.hypot(dx, dy)
+        if length <= 1e-12:
+            continue
+        ux, uy = dx / length, dy / length
+        vx, vy = -uy, ux
+        minu = maxu = hull[0][0] * ux + hull[0][1] * uy
+        minv = maxv = hull[0][0] * vx + hull[0][1] * vy
+        for px, py in hull[1:]:
+            pu = px * ux + py * uy
+            pv = px * vx + py * vy
+            if pu < minu:
+                minu = pu
+            elif pu > maxu:
+                maxu = pu
+            if pv < minv:
+                minv = pv
+            elif pv > maxv:
+                maxv = pv
+        area = (maxu - minu) * (maxv - minv)
+        if best is None or area < best["area"] - 1e-12:
+            best = {"area": area, "minu": minu, "maxu": maxu,
+                    "minv": minv, "maxv": maxv, "ux": ux, "uy": uy,
+                    "vx": vx, "vy": vy}
+    if best is None:
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        return {"cx": (min(xs) + max(xs)) / 2.0, "cy": (min(ys) + max(ys)) / 2.0,
+                "w": max(xs) - min(xs), "h": max(ys) - min(ys), "angle": 0.0,
+                "ux": 1.0, "uy": 0.0, "vx": 0.0, "vy": 1.0}
+    w = best["maxu"] - best["minu"]
+    h = best["maxv"] - best["minv"]
+    cu = (best["maxu"] + best["minu"]) / 2.0
+    cv = (best["maxv"] + best["minv"]) / 2.0
+    ux, uy = best["ux"], best["uy"]
+    vx, vy = best["vx"], best["vy"]
+    cx = cu * ux + cv * vx
+    cy = cu * uy + cv * vy
+    if w < h:
+        w, h = h, w
+        ux, uy = vx, vy
+        vx, vy = -uy, ux
+    angle = math.degrees(math.atan2(uy, ux))
+    if angle <= -90.0:
+        angle += 180.0
+    elif angle > 90.0:
+        angle -= 180.0
+    if abs(angle) < 1e-9:
+        angle = 0.0
+    return {"cx": cx, "cy": cy, "w": w, "h": h, "angle": angle,
+            "ux": ux, "uy": uy, "vx": vx, "vy": vy}
+
+
+def _fit_stats_mm(residuals, px_mm):
+    n = float(len(residuals)) or 1.0
+    rms = math.sqrt(sum(r * r for r in residuals) / n) / px_mm
+    mx = max(abs(r) for r in residuals) / px_mm
+    return rms, mx
+
+
+def _accepts_fit(rms_px, max_px, short_side_px, tol_px):
+    return (rms_px <= min(tol_px * 0.65, max(0.65, short_side_px * 0.014))
+            and max_px <= max(tol_px, 1.3))
+
+
+def _round_rect_residual(local_abs, w, h, radius):
+    """圆角矩形 SDF 残差；radius=w/h 特例即长圆槽。"""
+    hw = w / 2.0
+    hh = h / 2.0
+    out = []
+    for au, av in local_abs:
+        qx = au - hw + radius
+        qy = av - hh + radius
+        sd = math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - radius
+        out.append(sd)
+    return out
+
+
+def _fit_polyline_error(raw_mm, poly_mm, px_mm):
+    """原始轮廓点到闭多段线最近距离（mm→px）。"""
+    m = len(poly_mm)
+    if m < 2:
+        return 0.0, 0.0
+    far = []
+    for px, py in raw_mm:
+        best = None
+        for i in range(m):
+            ax, ay = poly_mm[i]
+            bx, by = poly_mm[(i + 1) % m]
+            vx, vy = bx - ax, by - ay
+            den = vx * vx + vy * vy
+            if den <= 1e-18:
+                d2 = (px - ax) ** 2 + (py - ay) ** 2
+            else:
+                t = ((px - ax) * vx + (py - ay) * vy) / den
+                if t < 0.0:
+                    t = 0.0
+                elif t > 1.0:
+                    t = 1.0
+                qx, qy = ax + t * vx, ay + t * vy
+                d2 = (px - qx) ** 2 + (py - qy) ** 2
+            if best is None or d2 < best:
+                best = d2
+        far.append(math.sqrt(best))
+    return _fit_stats_mm(far, px_mm)
+
+
+def _fit_primitive(raw_mm, poly_mm, px_mm, tol_px):
+    """圆 → 长圆槽 → 矩形（含圆角 r 搜索）→ 多边形；返回几何 + px 误差。"""
+    rect = _min_area_rect(raw_mm)
+    w, h, angle = rect["w"], rect["h"], rect["angle"]
+    ux, uy = rect["ux"], rect["uy"]
+    vx, vy = rect["vx"], rect["vy"]
+    cx, cy = rect["cx"], rect["cy"]
+    local_abs = []
+    for px, py in raw_mm:
+        du, dv = px - cx, py - cy
+        local_abs.append((abs(du * ux + dv * uy), abs(du * vx + dv * vy)))
+
+    # 1) 圆
+    if abs(w - h) < max(1.5 * px_mm, 0.015 * max(w, h)):
+        radii = [math.hypot(px - cx, py - cy) for px, py in raw_mm]
+        mean_r = sum(radii) / len(radii)
+        resid = [r - mean_r for r in radii]
+        err = _fit_stats_mm(resid, px_mm)
+        if _accepts_fit(err[0], err[1], h / px_mm, tol_px):
+            return {"type": "circle", "x": cx, "y": cy,
+                    "d": 2.0 * mean_r, "r": mean_r,
+                    "fit": {"rms_px": err[0], "max_px": err[1]}}
+
+    # 2) 长圆槽（两端半圆 + 直边）
+    if w > h + px_mm:
+        resid = _round_rect_residual(local_abs, w, h, h / 2.0)
+        err = _fit_stats_mm(resid, px_mm)
+        if _accepts_fit(err[0], err[1], h / px_mm, tol_px):
+            return {"type": "slot", "x": cx, "y": cy,
+                    "length": w, "width": h, "r": h / 2.0,
+                    "angle": angle, "w": w, "h": h,
+                    "fit": {"rms_px": err[0], "max_px": err[1]}}
+
+    # 3) 矩形 / 圆角矩形
+    sharp_resid = _round_rect_residual(local_abs, w, h, 0.0)
+    err = _fit_stats_mm(sharp_resid, px_mm)
+    r = 0.0
+    if not _accepts_fit(err[0], err[1], h / px_mm, tol_px):
+        max_diag = max(au + av for au, av in local_abs) if local_abs else 0.0
+        setback = (w + h) / 2.0 - max_diag
+        seed = min(h / 2.0, max(0.0, setback / (2.0 - math.sqrt(2.0))))
+        lo = max(0.0, seed - 4.0 * px_mm)
+        hi = min(h / 2.0, seed + 4.0 * px_mm)
+        best_r, best_err = 0.0, err
+        for i in range(33):
+            cand = lo + (hi - lo) * (i / 32.0) if hi > lo else lo
+            ce = _fit_stats_mm(_round_rect_residual(local_abs, w, h, cand), px_mm)
+            if ce[0] < best_err[0]:
+                best_r, best_err = cand, ce
+        r, err = best_r, best_err
+    if _accepts_fit(err[0], err[1], h / px_mm, tol_px) and r < h / 2.0 - 0.5 * px_mm:
+        out_w, out_h, out_angle = w, h, angle
+        if out_angle > 45.0:
+            out_w, out_h = out_h, out_w
+            out_angle -= 90.0
+        elif out_angle <= -45.0:
+            out_w, out_h = out_h, out_w
+            out_angle += 90.0
+        if abs(out_angle) < 1e-9:
+            out_angle = 0.0
+        return {"type": "rect", "x": cx, "y": cy, "w": out_w, "h": out_h,
+                "r": 0.0 if abs(r) < 0.05 * px_mm else r, "angle": out_angle,
+                "fit": {"rms_px": err[0], "max_px": err[1]}}
+
+    # 4) 多边形兜底：沿用现有平滑/抽稀点列
+    poly = poly_mm if poly_mm else list(raw_mm)
+    rms, mx = _fit_polyline_error(raw_mm, poly, px_mm)
+    xs = [p[0] for p in raw_mm]
+    ys = [p[1] for p in raw_mm]
+    return {"type": "poly", "x": (min(xs) + max(xs)) / 2.0,
+            "y": (min(ys) + max(ys)) / 2.0,
+            "w": max(xs) - min(xs), "h": max(ys) - min(ys),
+            "points": list(poly), "fit": {"rms_px": rms, "max_px": mx}}
+
+
+def _find_holes(mask, comp, min_area, connectivity):
+    """在单个前景连通域的 bbox 内取反，返回不触 bbox 边界的内部孔洞连通域。"""
+    x0, y0, x1, y1 = comp["bbox"]
+    w, h = x1 - x0, y1 - y0
+    if w <= 2 or h <= 2:
+        return []
+    buf = bytearray(w * h)
+    mask_w = mask.width
+    for idx in comp["pixels"]:
+        gx = idx % mask_w
+        gy = idx // mask_w
+        buf[(gy - y0) * w + (gx - x0)] = 255
+    inv_bytes = bytes(0 if v else 255 for v in buf)
+    Image, _, _, _, _ = _pil()
+    inv = Image.frombytes("L", (w, h), inv_bytes)
+    holes = []
+    for hc in _components(inv, min_area, connectivity):
+        hx0, hy0, hx1, hy1 = hc["bbox"]
+        if hx0 <= 0 or hy0 <= 0 or hx1 >= w or hy1 >= h:
+            continue
+        pixels = []
+        for idx in hc["pixels"]:
+            px = idx % w
+            py = idx // w
+            pixels.append((py + y0) * mask_w + (px + x0))
+        holes.append({
+            "area": hc["area"],
+            "bbox": [hx0 + x0, hy0 + y0, hx1 + x0, hy1 + y0],
+            "pixels": pixels,
+        })
+    return holes
+
+
+def _feature_record(fid, role, parent_id, contour_id, res, round_dp):
+    rec = {
+        "id": fid,
+        "role": role,
+        "parent_id": parent_id,
+        "contour_id": contour_id,
+        "type": res["type"],
+        "x": None, "y": None, "w": None, "h": None, "d": None, "r": None,
+        "angle": None, "length": None, "width": None, "points": None,
+    }
+    for key in ("x", "y", "w", "h", "d", "r", "angle", "length", "width"):
+        if res.get(key) is not None:
+            rec[key] = round(float(res[key]), round_dp)
+    if res.get("points") is not None:
+        rec["points"] = [[round(float(p[0]), round_dp), round(float(p[1]), round_dp)]
+                         for p in res["points"]]
+    fit = res.get("fit") or {}
+    rec["fit"] = {
+        "rms_px": round(float(fit.get("rms_px", 0.0)), 3),
+        "max_px": round(float(fit.get("max_px", 0.0)), 3),
+    }
+    return rec
+
+
 @op
 def ref_trace(args):
     """参考图轮廓提取 → 模型 mm 轮廓点（纯图像，不碰 SolidWorks）。
@@ -447,10 +735,18 @@ def ref_trace(args):
       smooth         圆滑窗口（奇数，默认 7）；<3 关闭
       smooth_passes  圆滑遍数（默认 3）
       max_points     抽稀后的最大点数（默认 120；<=0 不抽稀）
+      tolerance_px   基元拟合误差门槛，工作图像素（默认 1.8；poly 兜底不拒绝）
       round_dp       小数位（默认 2）
       out            可选，写 JSON：单轮廓写 [[x,y],...]，all 时写 [[[x,y],...],...]
       preview_out    可选，写叠加轮廓的预览 PNG
       max_side       可选，先把原图等比缩到最长边 <= max_side（默认 0 不缩）
+
+    返回兼容旧字段；新增：
+      features[]     轮廓基元（outer 在前、随后其内部孔 hole）：
+                     {id, role, parent_id, contour_id, type, x, y, w, h, d, r,
+                      angle, length, width, points, fit:{rms_px,max_px}}
+                     type=circle|slot|rect|poly；几何量为模型 mm；角度为模型坐标长轴角（度）
+      contour_roles  与 features 一一对应的 ["outer"|"hole", ...]
     """
     Image, _, ImageDraw, _, _ = _pil()
     image_path = _as_path(args.get("image"), "image")
@@ -496,29 +792,39 @@ def ref_trace(args):
     smooth = _int(args.get("smooth", 7), 7, "smooth")
     smooth_passes = _int(args.get("smooth_passes", 3), 3, "smooth_passes")
     max_points = _int(args.get("max_points", 120), 120, "max_points")
+    tolerance_px = _num(args.get("tolerance_px", args.get("tolerance")), 1.8,
+                        "tolerance_px")
+    if tolerance_px <= 0:
+        _fail("BAD_REQUEST", "tolerance_px 必须 > 0")
     round_dp = _int(args.get("round_dp", 2), 2, "round_dp")
+    px_mm = mm_per_px / scale_ratio
 
     contours = []
+    features = []
+    contour_roles = []
+    feature_id = 0
     for cid, comp in enumerate(selected):
         cmask = _comp_mask(comp, mask.size)
         boundary = _moore_boundary(cmask)
-        pts = [[float(x), float(y)] for x, y in boundary]
-        pts = _smooth_circular(pts, smooth, smooth_passes)
+        raw_work = [[float(x), float(y)] for x, y in boundary]
+        raw_mm = [_work_to_model(lx, ly, scale_ratio, crop_origin, origin, offset,
+                                 mm_per_px, flip_y, mirror_x) for lx, ly in raw_work]
+        pts = _smooth_circular(list(raw_work), smooth, smooth_passes)
         if max_points > 0 and len(pts) > max_points:
             step = max(1, len(pts) // max_points)
             pts = pts[::step]
         px_global = []
         mm_pts = []
+        poly_mm = []
         for lx, ly in pts:
             # 工作图坐标 → 原图坐标（/scale_ratio 抵消 max_side 缩放）。
             gx = lx / scale_ratio + crop_origin[0]
             gy = ly / scale_ratio + crop_origin[1]
             px_global.append([round(gx, 2), round(gy, 2)])
-            mx = (gx - origin[0]) * mm_per_px + offset[0]
-            my = ((origin[1] - gy) if flip_y else (gy - origin[1])) * mm_per_px + offset[1]
-            if mirror_x:
-                mx = -mx
+            mx, my = _work_to_model(lx, ly, scale_ratio, crop_origin, origin, offset,
+                                    mm_per_px, flip_y, mirror_x)
             mm_pts.append([round(mx, round_dp), round(my, round_dp)])
+            poly_mm.append([mx, my])
         bx = [p[0] for p in mm_pts]
         by = [p[1] for p in mm_pts]
         bbox_local = comp["bbox"]
@@ -535,6 +841,33 @@ def ref_trace(args):
             "bbox_mm": [round(min(bx), round_dp), round(min(by), round_dp),
                         round(max(bx), round_dp), round(max(by), round_dp)],
         })
+        outer_res = _fit_primitive(raw_mm, poly_mm, px_mm, tolerance_px)
+        features.append(_feature_record(feature_id, "outer", None, cid,
+                                        outer_res, round_dp))
+        contour_roles.append("outer")
+        outer_feature_id = feature_id
+        feature_id += 1
+
+        # 同一连通域 bbox 内取反 → 不触边的内部孔洞，逐个拟合并挂在 outer 下。
+        for hcomp in _find_holes(mask, comp, min_area, connectivity):
+            hcmask = _comp_mask(hcomp, mask.size)
+            hboundary = _moore_boundary(hcmask)
+            hraw_work = [[float(x), float(y)] for x, y in hboundary]
+            hraw_mm = [_work_to_model(lx, ly, scale_ratio, crop_origin, origin, offset,
+                                      mm_per_px, flip_y, mirror_x)
+                       for lx, ly in hraw_work]
+            hpts = _smooth_circular(list(hraw_work), smooth, smooth_passes)
+            if max_points > 0 and len(hpts) > max_points:
+                hstep = max(1, len(hpts) // max_points)
+                hpts = hpts[::hstep]
+            hpoly_mm = [_work_to_model(lx, ly, scale_ratio, crop_origin, origin,
+                                       offset, mm_per_px, flip_y, mirror_x)
+                        for lx, ly in hpts]
+            hole_res = _fit_primitive(hraw_mm, hpoly_mm, px_mm, tolerance_px)
+            features.append(_feature_record(feature_id, "hole", outer_feature_id,
+                                            cid, hole_res, round_dp))
+            contour_roles.append("hole")
+            feature_id += 1
 
     single = len(contours) == 1
     out_path = None
@@ -586,6 +919,11 @@ def ref_trace(args):
         "point_count": contours[0]["point_count"] if single else sum(c["point_count"] for c in contours),
         "points": contours[0]["points_mm"] if single else None,
         "contours": contours,
+        "features": features,
+        "contour_roles": contour_roles,
+        "feature_count": len(features),
+        "hole_count": sum(1 for r in contour_roles if r == "hole"),
+        "tolerance_px": tolerance_px,
         "source_size": source_size,
         "crop_px": crop,
         "scale_mm_per_px": mm_per_px,
