@@ -12,6 +12,7 @@
   - ref_trace 参数化轮廓拟合：圆/矩形/圆角矩形/长圆槽/多边形 + 内孔 outer/hole 层级
   - ref_trace T5/T6：quad 透视校正、span 标定、calibration 与 plan/plan_out 中间层
   - ref_trace T7：patterns 孔组推断（2×2 grid / polar，超差退化且不吸收原孔）
+  - ref_trace T8：mode=turn 回转侧影（阶梯轴 section_mm/turning/bore_mm，异常图拒绝）
   - reference_check 通用参考集合（mesh/image/document/cad）与软阈值/不阻断语义
 """
 
@@ -468,6 +469,99 @@ def main():
         bholes = [h for h in rbad["features"] if h["role"] == "hole"]
         assert len(bholes) == 4 and all("pattern" not in h for h in bholes)
 
+        # 9. T8 mode=turn：阶梯轴侧影 → 回转截面 section_mm + turning + bore_mm
+        shaft_im = Image.new("L", (480, 280), 0)
+        sd = ImageDraw.Draw(shaft_im)
+        sd.rectangle([40, 70, 159, 190], fill=255)   # 半径 60 px ≈ 6.0 mm
+        sd.rectangle([160, 85, 279, 175], fill=255)  # 半径 45 px ≈ 4.5 mm
+        sd.rectangle([280, 100, 399, 160], fill=255)  # 半径 30 px ≈ 3.0 mm
+        shaft_path = os.path.join(trace_dir, "turn_shaft.png")
+        shaft_im.save(shaft_path)
+        turn_out = os.path.join(trace_dir, "turn_section.json")
+        turn_plan_out = os.path.join(trace_dir, "turn_plan.json")
+        rshaft = opsref.ref_trace({
+            "image": shaft_path, "mode": "turn", "threshold": 128,
+            "polarity": "bright", "scale": {"mm_per_px": 0.1},
+            "out": turn_out, "plan_out": turn_plan_out,
+        })
+        sec = rshaft["section_mm"]
+        assert rshaft["mode"] == "turn"
+        assert len(sec) == 6 and abs(sec[0][0] + 18.0) <= 0.2 and abs(sec[-1][0] - 18.0) <= 0.2, sec
+        assert abs(sec[0][1] - 6.0) <= 0.2 and abs(sec[1][1] - 6.0) <= 0.2, sec
+        assert any(abs(p[0] + 6.0) <= 0.2 and abs(p[1] - 4.5) <= 0.2 for p in sec), sec
+        assert any(abs(p[0] - 6.0) <= 0.2 and abs(p[1] - 3.0) <= 0.2 for p in sec), sec
+        assert all(abs(p[0]) <= 18.2 for p in sec) and all(p[1] > 0 for p in sec)
+        assert [p[0] for p in sec] == sorted(p[0] for p in sec)
+        tinfo = rshaft["turning"]
+        assert tinfo["axis"] == "x" and tinfo["bore_mm"] is None, tinfo
+        assert abs(tinfo["length_mm"] - 36.0) <= 0.2, tinfo
+        assert abs(tinfo["max_radius_mm"] - 6.0) <= 0.2 and abs(tinfo["min_radius_mm"] - 3.0) <= 0.2, tinfo
+        assert tinfo["symmetry_max_px"] <= 3.0 and tinfo["symmetry_mean_px"] <= 1.0, tinfo
+        ft = rshaft["features"][0]
+        assert ft["type"] == "revolve_section" and ft["points"] == sec, ft
+        assert rshaft["contour_count"] == 1 and rshaft["point_count"] == len(sec)
+        tplan = rshaft["plan"]
+        assert tplan["mode"] == "dimensioned" and tplan["params"]["Scale"]["source"] == "given"
+        assert "Bore" not in tplan["params"]
+        assert tplan["features"][0]["type"] == "revolve_section" and tplan["features"][0]["points"] == sec
+        assert any("实心" in s for s in tplan["assumptions"])
+        assert os.path.isfile(turn_out) and os.path.isfile(turn_plan_out)
+        with open(turn_out, "r", encoding="utf-8") as fh:
+            assert json.load(fh) == sec
+        with open(turn_plan_out, "r", encoding="utf-8") as fh:
+            assert json.load(fh)["features"][0]["type"] == "revolve_section"
+
+        # turn:true 等价于 mode=turn
+        rshaft2 = opsref.ref_trace({
+            "image": shaft_path, "turn": True, "threshold": 128,
+            "polarity": "bright", "scale": {"mm_per_px": 0.1},
+        })
+        assert rshaft2["mode"] == "turn" and rshaft2["section_mm"] == sec
+
+        # bore_mm：写入 plan.params.Bore(given)，section 两端补到 bore/2
+        rbore = opsref.ref_trace({
+            "image": shaft_path, "mode": "turn", "threshold": 128,
+            "polarity": "bright", "scale": {"mm_per_px": 0.1}, "bore_mm": 4.0,
+        })
+        bsec = rbore["section_mm"]
+        assert bsec[0] == [-18.0, 2.0] and bsec[-1] == [18.0, 2.0], bsec
+        assert rbore["turning"]["bore_mm"] == 4.0
+        borep = rbore["plan"]["params"]["Bore"]
+        assert borep["value"] == 4.0 and borep["source"] == "given", borep
+        assert any("bore_mm=4.000" in s for s in rbore["plan"]["assumptions"])
+
+        def expect_turn_bad(im, extra, why):
+            path = os.path.join(trace_dir, "turn_bad_%s.png" % why)
+            im.save(path)
+            args = {"image": path, "mode": "turn", "threshold": 128,
+                    "polarity": "bright", "scale": {"mm_per_px": 0.1}}
+            args.update(extra)
+            try:
+                opsref.ref_trace(args)
+            except Exception as exc:  # noqa: BLE001
+                assert "BAD_REQUEST" in str(exc), (why, str(exc))
+                return
+            raise AssertionError("应拒绝：" + why)
+
+        # 不对称：第二段整体下移
+        asym_im = Image.new("L", (480, 280), 0)
+        ad = ImageDraw.Draw(asym_im)
+        ad.rectangle([40, 70, 159, 190], fill=255)
+        ad.rectangle([160, 95, 279, 185], fill=255)
+        ad.rectangle([280, 100, 399, 160], fill=255)
+        expect_turn_bad(asym_im, {}, "asymmetric")
+
+        # 内孔/空洞
+        hole_im = shaft_im.copy()
+        ImageDraw.Draw(hole_im).rectangle([200, 120, 220, 140], fill=0)
+        expect_turn_bad(hole_im, {}, "hole")
+
+        # 通孔大于最小外径
+        expect_turn_bad(shaft_im, {"bore_mm": 7.0}, "bore_big")
+
+        # turn 与 patterns 互斥
+        expect_turn_bad(shaft_im, {"patterns": True}, "patterns_conflict")
+
         # 非法 quad：倒序、非凸、缺 face_size、与 crop/scale 并用均拒绝
         base_bad = {"image": quad_path, "mode": "threshold", "threshold": 128,
                     "polarity": "bright"}
@@ -495,7 +589,8 @@ def main():
                     "face_size_mm": [100, 60], "scale": 0.1}, "quad+scale")
 
         print("PASS: regression_ref_tools 全部通过（几何/3MF/切片/投影/四 op/"
-              "ref_trace 基元拟合/T5 透视与标定/T6 plan/T7 孔组 patterns/通用参考核验）")
+              "ref_trace 基元拟合/T5 透视与标定/T6 plan/T7 孔组 patterns/"
+              "T8 turn 回转截面/通用参考核验）")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

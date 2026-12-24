@@ -759,9 +759,138 @@ def _detect_hole_patterns(features, round_dp, px_mm, pattern_tol_mm=None):
     return patterns
 
 
+def _rdp_polyline(points, eps):
+    """开放折线 Ramer-Douglas-Peucker 抽稀（mm）。"""
+    n = len(points)
+    if n <= 2:
+        return list(points)
+    keep = [False] * n
+    keep[0] = keep[-1] = True
+    stack = [(0, n - 1)]
+    while stack:
+        a, b = stack.pop()
+        if b <= a + 1:
+            continue
+        ax, ay = points[a]
+        bx, by = points[b]
+        vx, vy = bx - ax, by - ay
+        den = vx * vx + vy * vy
+        best = -1.0
+        idx = -1
+        for i in range(a + 1, b):
+            px, py = points[i]
+            if den <= 1e-18:
+                d = math.hypot(px - ax, py - ay)
+            else:
+                t = ((px - ax) * vx + (py - ay) * vy) / den
+                if t < 0.0:
+                    t = 0.0
+                elif t > 1.0:
+                    t = 1.0
+                d = math.hypot(px - (ax + t * vx), py - (ay + t * vy))
+            if d > best:
+                best = d
+                idx = i
+        if best > eps and idx > a:
+            keep[idx] = True
+            stack.append((a, idx))
+            stack.append((idx, b))
+    return [p for p, k in zip(points, keep) if k]
+
+
+def _build_turn_section(mask, comp, min_area, connectivity, px_mm, bore_mm, round_dp):
+    """T8：由单个水平对称实心侧影逐列求外半径，生成回转截面 section_mm。"""
+    w_img, _ = mask.size
+    x0, y0, x1, y1 = comp["bbox"]
+    w = x1 - x0
+    h = y1 - y0
+    if w <= 0 or h <= 0:
+        _fail("BAD_REQUEST", "回转侧影包围盒为空")
+    holes = _find_holes(mask, comp, min_area, connectivity)
+    if holes:
+        _fail("BAD_REQUEST",
+              "mode=turn 只接受单个实心侧影：检测到 %d 个内孔/空洞；请改用平面模式或手工处理"
+              % len(holes))
+
+    counts = [0] * w
+    mins = [h] * w
+    maxs = [-1] * w
+    for idx in comp["pixels"]:
+        gx = idx % w_img
+        gy = idx // w_img
+        ix = gx - x0
+        iy = gy - y0
+        counts[ix] += 1
+        if iy < mins[ix]:
+            mins[ix] = iy
+        if iy > maxs[ix]:
+            maxs[ix] = iy
+
+    top = []
+    bottom = []
+    for i in range(w):
+        if counts[i] <= 0:
+            _fail("BAD_REQUEST", "回转侧影第 %d 列没有前景（断裂/空列），无法逐列求外半径" % (x0 + i))
+        ti = mins[i]
+        bi = h - 1 - maxs[i]
+        if counts[i] != h - ti - bi:
+            _fail("BAD_REQUEST",
+                  "回转侧影第 %d 列存在遮挡/凹入或竖向不连续，无法逐列求外半径" % (x0 + i))
+        top.append(ti)
+        bottom.append(bi)
+
+    syms = [abs(top[i] - bottom[i]) for i in range(w)]
+    max_sym = max(syms)
+    mean_sym = sum(syms) / len(syms)
+    limit_max = max(3.0, h * 0.02)
+    limit_mean = max(1.0, h * 0.005)
+    if max_sym > limit_max + 1e-9 or mean_sym > limit_mean + 1e-9:
+        _fail("BAD_REQUEST",
+              "上下轮廓不关于水平轴对称（max=%.2fpx mean=%.2fpx，阈值 max<=%.2f mean<=%.2f）；请确认视图和轴线，或改用平面模式"
+              % (max_sym, mean_sym, limit_max, limit_mean))
+
+    radius_px = [(h - top[i] - bottom[i]) / 2.0 for i in range(w)]
+    samples = []
+    for i, r in enumerate(radius_px):
+        if i == 0 or abs(r - radius_px[i - 1]) > 1e-9:
+            samples.append((i - w / 2.0, r))
+        if i + 1 == w or abs(r - radius_px[i + 1]) > 1e-9:
+            samples.append((i + 1 - w / 2.0, r))
+    pts_mm = [(u * px_mm, r * px_mm) for u, r in samples]
+    pts_mm = _rdp_polyline(pts_mm, max(0.02, 0.5 * px_mm))
+    min_r_mm = min(radius_px) * px_mm
+    max_r_mm = max(radius_px) * px_mm
+    if bore_mm is not None:
+        if not math.isfinite(bore_mm) or bore_mm < 0:
+            _fail("BAD_REQUEST", "bore_mm 必须是 >= 0 的有限数字")
+        if bore_mm >= 2.0 * min_r_mm:
+            _fail("BAD_REQUEST", "bore_mm=%.3f 必须小于最小外径 %.3f" % (bore_mm, 2.0 * min_r_mm))
+
+    pts = [[round(float(u), round_dp), round(float(v), round_dp)] for u, v in pts_mm]
+    if bore_mm is not None:
+        half_bore = round(bore_mm / 2.0, round_dp)
+        pts = [[pts[0][0], half_bore]] + pts + [[pts[-1][0], half_bore]]
+    if len(pts) < 2 or len(pts) > 200:
+        _fail("BAD_REQUEST", "回转截面点数 %d 不合理（需 2~200），请先简化侧影或检查遮挡" % len(pts))
+
+    length_mm = w * px_mm
+    turning = {
+        "axis": "x",
+        "symmetry_max_px": round(float(max_sym), 3),
+        "symmetry_mean_px": round(float(mean_sym), 3),
+        "bore_mm": None if bore_mm is None else round(float(bore_mm), round_dp),
+        "length_mm": round(float(length_mm), round_dp),
+        "max_radius_mm": round(float(max_r_mm), round_dp),
+        "min_radius_mm": round(float(min_r_mm), round_dp),
+        "columns": int(w),
+        "axis_center_px": [round(x0 + w / 2.0, 2), round(y0 + h / 2.0, 2)],
+    }
+    return pts, turning
+
+
 def _build_ref_plan(image_path, source_size, crop, calibration, scale_info,
                     mm_per_px, features, args, smooth, smooth_passes,
-                    max_points, tolerance_px, patterns=None):
+                    max_points, tolerance_px, patterns=None, turn=None):
     """组装 T6 识图计划中间层（数值 + 来源标签，不执行公式）。"""
     cal_mode = calibration["mode"]
     given = cal_mode != "none"
@@ -781,32 +910,57 @@ def _build_ref_plan(image_path, source_size, crop, calibration, scale_info,
             "source": "given",
             "note": "校正矩形宽度" if cal_mode == "quad" else "同平面两点实际间距",
         }
+    turn_bore = None
+    if turn is not None and turn.get("bore_mm") is not None:
+        turn_bore = float(turn["bore_mm"])
+        params["Bore"] = {
+            "value": turn_bore,
+            "unit": "mm",
+            "source": "given",
+            "note": "轴向通孔直径",
+        }
     assumptions = []
     if patterns is not None:
         if patterns:
             assumptions.append("patterns=true：推断出 %d 组同径孔组（opt-in 推断，非唯一解，需结合原图复核）" % len(patterns))
         else:
             assumptions.append("patterns=true：未找到满足容差的同径孔组，全部保留为独立孔")
+    if turn is not None:
+        assumptions.append("回转侧影：水平轴回转对称，半径按逐列上下边界均值拟合，截面为折线近似")
+        assumptions.append("逐列连续性校验通过；对称判定 symmetry_max_px=%s / symmetry_mean_px=%s" %
+                           (turn.get("symmetry_max_px"), turn.get("symmetry_mean_px")))
+        if turn_bore is not None:
+            assumptions.append("bore_mm=%.3f 为显式给定轴向通孔，section 两端补至 bore/2" % turn_bore)
+        else:
+            assumptions.append("未提供 bore_mm，按实心回转体处理（侧影不可见轴向孔）")
     if not given:
         assumptions.append("未提供 scale/span/quad，按 1 mm/px 假定比例；绝对尺寸为估算值，需实测或补充标定")
-    mode_name = str(args.get("mode", "threshold") or "threshold")
-    if mode_name.strip().lower() in ("bg", "background", "bg_flood"):
-        assumptions.append("分割：mode=%s, bg_tol=%s；背景色差影响边界位置" %
-                           (args.get("mode", "threshold"), args.get("bg_tol", 14)))
+    if turn is None:
+        mode_name = str(args.get("mode", "threshold") or "threshold")
+        if mode_name.strip().lower() in ("bg", "background", "bg_flood"):
+            assumptions.append("分割：mode=%s, bg_tol=%s；背景色差影响边界位置" %
+                               (args.get("mode", "threshold"), args.get("bg_tol", 14)))
+        else:
+            assumptions.append("分割：mode=%s, threshold=%s, polarity=%s；阈值与极性影响边界位置" %
+                               (args.get("mode", "threshold"), args.get("threshold", 180),
+                                args.get("polarity", "bright")))
+        assumptions.append("轮廓处理：smooth=%d, smooth_passes=%d, max_points=%d, tolerance_px=%s" %
+                           (smooth, smooth_passes, max_points, tolerance_px))
+        if cal_mode == "quad":
+            assumptions.append("quad 透视校正后 pixel_space=rectified，points_px 为校正画布像素")
+        unknowns = [
+            "厚度 Thickness 未在 ref_trace 中推断",
+            "背面结构与隐藏边未显示",
+            "孔深/槽深/台阶深度未推断",
+            "材料与表面处理未指定",
+        ]
     else:
-        assumptions.append("分割：mode=%s, threshold=%s, polarity=%s；阈值与极性影响边界位置" %
-                           (args.get("mode", "threshold"), args.get("threshold", 180),
-                            args.get("polarity", "bright")))
-    assumptions.append("轮廓处理：smooth=%d, smooth_passes=%d, max_points=%d, tolerance_px=%s" %
-                       (smooth, smooth_passes, max_points, tolerance_px))
-    if cal_mode == "quad":
-        assumptions.append("quad 透视校正后 pixel_space=rectified，points_px 为校正画布像素")
-    unknowns = [
-        "厚度 Thickness 未在 ref_trace 中推断",
-        "背面结构与隐藏边未显示",
-        "孔深/槽深/台阶深度未推断",
-        "材料与表面处理未指定",
-    ]
+        unknowns = [
+            "侧面不可见的内部结构未推断",
+            "未提供 bore_mm 时轴向孔按实心处理",
+            "键槽/螺纹/局部凹槽等非回转特征未推断",
+            "材料与表面处理未指定",
+        ]
     plan = {
         "schema": "sw-forge.ref-plan.v1",
         "version": 1,
@@ -826,6 +980,8 @@ def _build_ref_plan(image_path, source_size, crop, calibration, scale_info,
     }
     if patterns is not None:
         plan["patterns"] = patterns
+    if turn is not None:
+        plan["turning"] = turn
     return plan
 
 
@@ -1139,7 +1295,9 @@ def ref_trace(args):
     args:
       image          必填，参考图路径
       crop           [x0,y0,x1,y1] 原图像素裁切
-      mode           threshold（默认）| bg；bg 按背景色差取前景
+      mode           threshold（默认）| bg；bg 按背景色差取前景；turn/turning/revolve 走 T8 回转侧影分支
+      turn           可选，默认 false；true 等价于 mode:"turn"
+      bore_mm        可选，mode=turn 的轴向通孔直径 mm；不给按实心
       threshold      阈值 0..255（mode=threshold，默认 180）
       polarity       bright（默认，>=阈值）| dark（<=阈值）
       bg_tol         背景色差容忍度（mode=bg，默认 14）
@@ -1184,6 +1342,12 @@ def ref_trace(args):
       patterns       仅 patterns=true 时返回：推断出的 grid/polar 孔组列表
                      （grid: kind/nx/ny/dx/dy；polar: kind/count/radius/start；
                       均带 d/hole_ids/max_error_mm）
+      section_mm     仅 mode=turn 时返回：回转截面 [[x_mm, r_mm], ...]，x 轴向居中、
+                     半径以中心轴 y=0 为正；有 bore_mm 时两端补至 bore/2
+      turning        仅 mode=turn 时返回：{axis:"x", symmetry_max_px, symmetry_mean_px,
+                     bore_mm, length_mm, max_radius_mm, min_radius_mm, columns,
+                     axis_center_px}
+      features       mode=turn 时为 [{id, role:"outer", type:"revolve_section", points:section_mm, ...}]
     """
     Image, _, ImageDraw, _, _ = _pil()
     image_path = _as_path(args.get("image"), "image")
@@ -1234,9 +1398,16 @@ def ref_trace(args):
         scale_ratio = float(max_side) / float(max(im.size))
         im = _fit_down(im, max_side)
         scaled = True
-    mode = args.get("mode", "threshold")
+    raw_mode = args.get("mode", "threshold")
+    mode_key = str(raw_mode or "threshold").strip().lower()
+    mode_is_turn = mode_key in ("turn", "turning", "revolve")
+    turn_on = _flag(args.get("turn", False)) or mode_is_turn
+    if turn_on and patterns_on:
+        _fail("BAD_REQUEST", "mode=turn/turn 与 patterns 互斥，不能同时使用")
+    seg_mode = "threshold" if mode_is_turn else raw_mode
+    mode = seg_mode
     mask = _build_mask(
-        im, mode=mode,
+        im, mode=seg_mode,
         threshold=args.get("threshold", 180),
         polarity=args.get("polarity", "bright"),
         bg_tol=args.get("bg_tol", 14),
@@ -1281,6 +1452,87 @@ def ref_trace(args):
         _fail("BAD_REQUEST", "tolerance_px 必须 > 0")
     round_dp = _int(args.get("round_dp", 2), 2, "round_dp")
     px_mm = mm_per_px / scale_ratio
+
+    if turn_on:
+        bore_mm = None
+        if _present(args.get("bore_mm")):
+            bore_mm = _num(args.get("bore_mm"), 0.0, "bore_mm")
+            if not math.isfinite(bore_mm) or bore_mm < 0:
+                _fail("BAD_REQUEST", "bore_mm 必须是 >= 0 的有限数字")
+        comps_turn = _select_components(mask, keep="largest", min_area=min_area,
+                                        connectivity=connectivity)
+        comp_t = comps_turn[0]
+        section_mm, turning = _build_turn_section(
+            mask, comp_t, min_area, connectivity, px_mm, bore_mm, round_dp)
+        features = [{
+            "id": 0, "role": "outer", "parent_id": None, "contour_id": 0,
+            "type": "revolve_section",
+            "x": 0.0, "y": 0.0,
+            "w": turning["length_mm"],
+            "h": round(2.0 * turning["max_radius_mm"], round_dp),
+            "d": None, "r": None, "angle": None,
+            "length": turning["length_mm"],
+            "width": round(2.0 * turning["max_radius_mm"], round_dp),
+            "points": section_mm,
+            "fit": {"rms_px": turning["symmetry_mean_px"],
+                    "max_px": turning["symmetry_max_px"]},
+        }]
+        contour_roles = ["outer"]
+        plan = _build_ref_plan(
+            image_path, source_size, crop, calibration, scale_info, mm_per_px,
+            features, args, smooth, smooth_passes, max_points, tolerance_px,
+            patterns=None, turn=turning)
+        out_path = None
+        if args.get("out") not in (None, ""):
+            out_path = _as_path(args.get("out"), "out", must_exist=False)
+            with open(out_path, "w", encoding="utf-8") as fh:
+                json.dump(section_mm, fh, ensure_ascii=False)
+        plan_path = None
+        if args.get("plan_out") not in (None, ""):
+            plan_path = _as_path(args.get("plan_out"), "plan_out", must_exist=False)
+            with open(plan_path, "w", encoding="utf-8") as fh:
+                json.dump(plan, fh, ensure_ascii=False, indent=2)
+        preview_path = None
+        if args.get("preview_out") not in (None, ""):
+            preview_path = _as_path(args.get("preview_out"), "preview_out", must_exist=False)
+            base = im.copy()
+            draw = ImageDraw.Draw(base)
+            tx0, ty0, tx1, ty1 = comp_t["bbox"]
+            cy_px = ty0 + (ty1 - ty0) / 2.0
+            cx_px = tx0 + (tx1 - tx0) / 2.0
+            draw.line([(tx0, cy_px), (tx1, cy_px)], fill=(255, 210, 64), width=2)
+            for sign in (-1.0, 1.0):
+                poly = [(cx_px + p[0] / px_mm, cy_px + sign * p[1] / px_mm) for p in section_mm]
+                if len(poly) >= 2:
+                    draw.line(poly, fill=(80, 170, 255), width=2)
+            base.save(preview_path, "PNG")
+        data = {
+            "out": out_path,
+            "plan_out": plan_path,
+            "preview": preview_path,
+            "contour_count": 1,
+            "point_count": len(section_mm),
+            "points": section_mm,
+            "contours": [],
+            "features": features,
+            "contour_roles": contour_roles,
+            "feature_count": 1,
+            "hole_count": 0,
+            "tolerance_px": tolerance_px,
+            "source_size": source_size,
+            "crop_px": crop,
+            "scale_mm_per_px": mm_per_px,
+            "origin_px": origin,
+            "flip_y": flip_y,
+            "mirror_x": mirror_x,
+            "mode": "turn",
+            "calibration": calibration,
+            "pixel_space": pixel_space,
+            "plan": plan,
+            "section_mm": section_mm,
+            "turning": turning,
+        }
+        return data
 
     contours = []
     features = []

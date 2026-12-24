@@ -3,6 +3,17 @@
 
 > **版本口径（2026-12-17）**：本次把工作区积压的 2026-12-16～17 改动统一随 **0.2.2** 入库；五个子包的 `package.json`、根 workspace `package.json` 与 `forge_server.VERSION` 全部统一为 `0.2.2`（此前 `0.1.5` / `0.1.9` 口径作废）。
 
+## [未发布] 2026-12-24（T8：`ref_trace` 回转侧影 mode=turn → 回转截面）
+
+- `packages/core/py/ops_ref.py`：新增 `mode:"turn"`（别名 `turning`/`revolve`，或 `turn:true`）与可选 `bore_mm`；与 `patterns` 互斥。仅取最大前景连通域（`component` 在 turn 分支按 largest 处理）：
+  - 校验单个实心侧影：内部孔洞、空列/竖向不连续（遮挡/凹入）、上下不关于水平轴对称（阈值 `max<=max(3, h*2%)`、`mean<=max(1, h*0.5%)`）均报 `BAD_REQUEST`；
+  - 逐列取上下边界求半径 `radius=(h-top-bottom)/2`，按恒定半径段边界生成阶梯折线（`x=i-w/2` 轴向居中）并做 RDP 抽稀（≤200 点），输出 `section_mm:[[x_mm,r_mm],...]`（y=0 为中心轴，半径为正，按 x 排序）；
+  - `bore_mm` 非空且 `<` 最小外径时写入 `plan.params.Bore`（`source:"given"`），section 两端补 `[首x, bore/2]`/`[末x, bore/2]`；不给按实心并写入 assumptions；
+  - 回包新增 `section_mm`、`turning:{axis:"x", symmetry_max_px, symmetry_mean_px, bore_mm, length_mm, max_radius_mm, min_radius_mm, columns, axis_center_px}`；`features=[{type:"revolve_section", points:section_mm, ...}]`；`plan.features` 同步并带 `plan.turning`；`out` 写 section JSON，`plan_out` 写 plan，`preview_out` 画中心轴+截面预览。
+  - 平面模式（threshold/bg）路径完全不变。
+- `scripts/regression_ref_tools.py`：新增 T8 回归——Pillow 画 3 段阶梯轴（半径约 6/4.5/3 mm，长 36 mm，0.1 mm/px），断言 `section_mm` 阶梯端点/半径误差 ≤0.2 mm、`turning` 轴与对称性、`features[0].type=revolve_section`、`out`/`plan_out`；`turn:true` 等价；`bore_mm=4` 两端补 `[-18,2]`/`[18,2]` 且 `plan.params.Bore source=given`；不对称、内孔、通孔过大、与 `patterns` 并用均报 `BAD_REQUEST`；PASS。
+- `TOOLS.md` 同步 `mode=turn`/`turn`/`bore_mm`/`section_mm`/`turning`；不新增工具/op，计数保持 **108 工具 / 125 op / 3 MCP / 17 op-only / 8 包**。验收：`python scripts/regression_ref_tools.py` PASS；`py_compile`、`scripts/contract.py --check` OK。
+
 ## [未发布] 2026-12-24（T7：`ref_trace` 孔组 patterns 推断）
 
 - `packages/core/py/ops_ref.py`：新增 opt-in `patterns`（默认 false）与可选 `pattern_tol_mm`（默认自适应 `max(0.2, 2.5*px_mm)` mm）。对同一父轮廓内 `role=hole` 且 `type=circle` 的同径孔分桶：
