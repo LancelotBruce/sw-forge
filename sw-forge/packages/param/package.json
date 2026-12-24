@@ -1,6 +1,6 @@
 {
   "name": "sw-forge-param",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "SOLIDWORKS 参数与配置：尺寸读写、配置管理、方程式、设计自查。需要 sw-forge 核心包提供通道。DeepSeek Harness plugin for SolidWorks parameters and configurations.",
   "type": "module",
   "main": "index.js",

@@ -1,6 +1,6 @@
 {
   "name": "sw-forge-drawing",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "SOLIDWORKS 工程图：标准视图、标题栏、尺寸标注、剖视图、局部放大、图纸管理、GB 明细表与国标查表。需要 sw-forge 核心包提供通道。",
   "type": "module",
   "main": "index.js",

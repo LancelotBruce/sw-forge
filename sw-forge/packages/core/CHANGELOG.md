@@ -75,6 +75,11 @@
 - 返回兼容旧字段 `points_mm` / `points_px` / `contours` / `out` / `preview_out`；新增 `features[]`（`id, role=outer|hole, parent_id, contour_id, type, x, y, w, h, d, r, angle, length, width, points, fit`，模型 mm）与 `contour_roles[]`（与 `features` 一一对应）、`feature_count` / `hole_count` / `tolerance_px`。`rect` 角度归一到 `(-45°,45°]`，`slot` 输出长轴 `angle`。
 - `scripts/regression_ref_tools.py`：新增 `ref_trace` 离线回归（Pillow 动态画圆/矩形/圆角矩形/长圆槽/L 形多边形/带圆+方两孔的板件），断言基元类型、尺寸误差 ≤1px、孔洞 `role=hole` 与 `parent_id`、旧字段与 `out`/`preview_out` 兼容；PASS。
 - `TOOLS.md` 同步 `ref_trace` 新参数与返回；不新增工具/op，计数保持 **108 工具 / 125 op / 3 MCP / 17 op-only / 8 包**。验收：`python scripts/regression_ref_tools.py` PASS；`scripts/contract.py --check` OK。
+## [0.2.4] 2026-12-24（发版：12-21～12-24 未发布内容收口 + ForgeDock Agent 探针与切换）
+
+- 八包、根 workspace `package.json` 与 `forge_server.VERSION` 统一 `0.2.3` → **`0.2.4`**，打 tag `v0.2.4`。
+- 汇总 2026-12-21～12-24 的未发布改动：ForgeDock 新增 Agent 占用探针与切换页（注册心跳 + 进程扫描 + 锁 PID，支持切换与关闭连接）；ForgeDock 日志复盘修复；SW 端齿轮配合 `gear` / `gear_check`、扫描凸台 `twist`、STL 逆向反馈与草图局部轴显式化等。
+- 发行包由 GitHub Actions `Release` 工作流从 tag `v0.2.4` 重新构建，包含完整 zip、稳定别名 zip、八个 npm tgz 与 SHA256SUMS.txt。
 
 ## [未发布] 2026-12-23（PhoneStands 逆向反馈：装配配合与只读检查修复）
 

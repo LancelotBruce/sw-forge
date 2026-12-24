@@ -1,7 +1,7 @@
 {
   "name": "sw-forge-workspace",
   "private": true,
-  "version": "0.2.3",
+  "version": "0.2.4",
   "type": "module",
   "description": "sw-forge：SolidWorks 2024 自动化技能套件 / 建模桥，模块化工具包经 MCP 或本地 HTTP 桥驱动建模、编辑、出图与分析。仓库根，不发布。",
   "workspaces": [
