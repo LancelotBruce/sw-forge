@@ -310,6 +310,147 @@ def test_revolve_direction_receipt():
     assert out["directionVerified"] is True
 
 
+def test_model_to_sketch_and_assembly_pose():
+    # 上视面偏移 25 mm 草图的 ModelToSketchTransform（列主序模型→草图）：
+    # u=(1,0,0), v=(0,0,-1), n=(0,1,0), 原点 (0,0,25) mm
+    mat = [1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0.025, 0, 1, 0, 0, 0]
+    mf = spatial.frame_from_model_to_sketch(mat)
+    assert _vec_near(mf["u"], [1, 0, 0])
+    assert _vec_near(mf["v"], [0, 0, -1])
+    assert _vec_near(mf["n"], [0, 1, 0])
+    assert _vec_near(mf["origin_mm"], [0, 0, 25])
+    assert mf["rightHanded"] is True
+
+    # 装配 Transform2：行主序旋转 + 平移米；绕 Z 90° 时局部 u 指向 +Y
+    pos = spatial.pose_from_transform2([
+        0, -1, 0, 1, 0, 0, 0, 0, 1,
+        0.01, 0.02, 0.03, 0, 0, 0, 1,
+    ])
+    assert _vec_near(pos["origin_mm"], [10, 20, 30])
+    assert _vec_near(pos["u"], [0, 1, 0])
+    assert _vec_near(pos["v"], [-1, 0, 0])
+    assert _vec_near(pos["n"], [0, 0, 1])
+    assert pos["rightHanded"] is True
+
+    base = spatial.make_frame([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1])
+    delta = spatial.pose_delta(base, pos)
+    assert _vec_near(delta["translationMm"], [10, 20, 30], 1e-4)
+    assert _near(delta["rotationDeg"], 90.0, 1e-3)
+    assert _vec_near(delta["rotationAxis"], [0, 0, 1], 1e-4)
+    assert _vec_near(spatial.rotate_vector([1, 0, 0], [0, 0, 1], 90), [0, 1, 0], 1e-5)
+
+    for raw in ([1, 2, 3], [1, 0, 0]):
+        try:
+            spatial.frame_from_model_to_sketch(raw)
+        except spatial.SpatialError:
+            pass
+        else:
+            raise AssertionError("expected SpatialError for bad ModelToSketchTransform")
+
+
+def test_resolve_linear_direction():
+    f = spatial.make_frame([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1])
+    rp = spatial.resolve_linear_direction("+n", f)
+    assert rp["reverse"] is False and _near(rp["dot"], 1.0)
+    rn = spatial.resolve_linear_direction("-n", f)
+    assert rn["reverse"] is True and _near(rn["dot"], -1.0) and _vec_near(rn["vector"], [0, 0, -1])
+    rw = spatial.resolve_linear_direction("-z", f)
+    assert rw["reverse"] is True and rw["frameRelative"] is False
+    rv = spatial.resolve_linear_direction([0, 0, -2], f)
+    assert rv["reverse"] is True and _vec_near(rv["vector"], [0, 0, -1])
+
+    for call, code in (
+        (lambda: spatial.resolve_linear_direction("+u", f), "DIRECTION_IN_PLANE"),
+        (lambda: spatial.resolve_linear_direction("+x", f), "DIRECTION_IN_PLANE"),
+        (lambda: spatial.resolve_linear_direction("+n", None), "NO_FRAME"),
+        (lambda: spatial.resolve_linear_direction("sideways", f), "BAD_DIRECTION"),
+    ):
+        try:
+            call()
+        except spatial.SpatialError as exc:
+            assert exc.code == code, "got %s want %s" % (exc.code, code)
+        else:
+            raise AssertionError("expected %s" % code)
+
+    rep = spatial.readback_direction(True, True, True, f)
+    rep = spatial.apply_resolved_direction(rep, rn)
+    assert rep["direction"]["requested"]["request"] == "-n"
+    assert rep["direction"]["requested"]["resolvedReverse"] is True
+    assert rep["direction"]["source"] == "canonical_direction"
+    assert rep["directionFlipped"] is False
+
+
+class _SketchXform:
+    def __init__(self, mat):
+        self._mat = mat
+
+    def GetSpecificFeature2(self):
+        return _Prop(ModelToSketchTransform=_Prop(ArrayData=self._mat))
+
+
+def test_extrude_canonical_direction():
+    mat = [1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0.025, 0, 1, 0, 0, 0]
+    profile = _SketchXform(mat)
+    profile.Name = "草图1"
+    feat = _Feat(name="拉伸1", type_name="Extrusion", reverse=True)
+    fm = _FM(extrude_impl=lambda *a: feat)
+    doc = _Doc(fm, feat)
+    # direction="-n" 相对草图法向 (0,1,0) → reverse=True，与写入一致
+    out = _with_fakes(doc, profile, lambda: sw_com.extrude(
+        doc, sketch_name="草图1", depth_mm=10, end="blind", direction="-n"))
+    assert out["requestedReverse"] is True and out["actualReverse"] is True
+    assert out["reverse"] is False  # 老字段保留输入值
+    assert out["directionFlipped"] is False
+    assert out["spatialFrame"]["n"] == [0.0, 1.0, 0.0]
+    assert out["spatialFrame"]["origin_mm"] == [0.0, 0.0, 25.0]
+    assert out["direction"]["requested"]["request"] == "-n"
+    assert _vec_near(out["direction"]["requested"]["vector"], [0, -1, 0])
+    assert _vec_near(out["direction"]["actual"]["vector"], [0, -1, 0])
+    assert out["directionResolved"]["reverse"] is True
+
+    # 世界轴方向：-y 等价 -n；+x 与法向垂直，必须在进 COM 前报错
+    calls_before = len(fm.calls)
+    try:
+        _with_fakes(doc, profile, lambda: sw_com.extrude(
+            doc, sketch_name="草图1", depth_mm=10, direction="+x"))
+    except sw_com.SwError as exc:
+        assert str(exc).startswith("DIRECTION_IN_PLANE：")
+    else:
+        raise AssertionError("垂直草图法向的方向应被写前拦截")
+    assert len(fm.calls) == calls_before
+
+
+def test_move_body_and_assembly_pose_adapters():
+    feature_py = os.path.join(ROOT, "packages", "feature", "py")
+    if feature_py not in sys.path:
+        sys.path.append(feature_py)
+    import forge_server  # noqa: F401  # 安装 sw_forge_runtime 别名
+    import ops_assembly  # noqa: E402
+    import ops_feature  # noqa: E402
+
+    tr = ops_feature._move_body_pose_readback(
+        {"center_mm": [0, 0, 0]}, {"center_mm": [10, 0, 0]},
+        {"mode": "translate", "translate_mm": [10, 0, 0]}, False, 1, 1)
+    assert tr["verified"] is True and _near(tr["readback"]["maxErrorMm"], 0.0)
+    wrong = ops_feature._move_body_pose_readback(
+        {"center_mm": [0, 0, 0]}, {"center_mm": [-10, 0, 0]},
+        {"mode": "translate", "translate_mm": [10, 0, 0]}, False, 1, 1)
+    assert wrong["verified"] is False and wrong["readback"]["maxErrorMm"] > 1
+
+    rot = ops_feature._move_body_pose_readback(
+        {"center_mm": [10, 0, 0]}, {"center_mm": [0, 10, 0]},
+        {"mode": "rotate", "rotation": {"axis": [0, 0, 1], "angle_deg": 90, "pivot_mm": [0, 0, 0]}},
+        False, 1, 1)
+    assert rot["verified"] is True and _vec_near(rot["readback"]["expectedCenterDeltaMm"], [-10, 10, 0], 1e-3)
+    # 非全选移动（多实体只动其中一个）无法用整件质心核对，应诚实返回 None
+    assert ops_feature._move_body_pose_readback(
+        {"center_mm": [0, 0, 0]}, {"center_mm": [5, 0, 0]},
+        {"mode": "translate", "translate_mm": [10, 0, 0]}, False, 1, 2) is None
+
+    p = ops_assembly._spatial_pose([1, 0, 0, 0, 1, 0, 0, 0, 1, 0.01, 0.02, 0.03, 0, 0, 0, 1])
+    assert p and _vec_near(p["origin_mm"], [10, 20, 30])
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

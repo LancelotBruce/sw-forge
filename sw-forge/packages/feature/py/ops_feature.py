@@ -26,6 +26,7 @@ import os
 import time
 
 import sw_com
+import spatial
 from sw_forge_runtime import _sw, _target_doc, _need, _abs_path, log
 
 MM = 0.001  # 米→毫米换算（SW 内部用米）
@@ -5958,6 +5959,52 @@ def _bodies_bbox_center_mm(bodies):
     return [(lo[i] + hi[i]) / 2.0 for i in range(3)]
 
 
+def _move_body_pose_readback(before_snap, after_snap, spec, is_copy,
+                             selected_count, body_count):
+    """T30：单实体/全体移动后，用几何中心回读核对刚体位移是否与请求一致。"""
+    if is_copy or selected_count != body_count:
+        return None
+    cb = before_snap.get("center_mm")
+    ca = after_snap.get("center_mm")
+    if not (isinstance(cb, (list, tuple)) and isinstance(ca, (list, tuple))
+            and len(cb) >= 3 and len(ca) >= 3):
+        return None
+    actual = [float(ca[i]) - float(cb[i]) for i in range(3)]
+    if spec["mode"] == "translate":
+        requested = [float(v) for v in spec["translate_mm"]]
+        expected = requested
+        req = {"type": "translate", "translationMm": [round(v, 6) for v in requested]}
+    else:
+        rot = spec["rotation"]
+        pivot = [float(v) for v in rot["pivot_mm"]]
+        rel = [float(cb[i]) - pivot[i] for i in range(3)]
+        rotated = spatial.rotate_vector(rel, rot["axis"], rot["angle_deg"])
+        expected = [rotated[i] - rel[i] for i in range(3)]
+        req = {
+            "type": "rotate",
+            "axis": [round(float(v), 6) for v in rot["axis"]],
+            "angleDeg": float(rot["angle_deg"]),
+            "pivotMm": [round(v, 4) for v in pivot],
+        }
+    err = [actual[i] - expected[i] for i in range(3)]
+    max_err = max(abs(v) for v in err)
+    tol_mm = 0.05
+    return {
+        "schema": spatial.SCHEMA,
+        "kind": "rigid_body_delta",
+        "request": req,
+        "readback": {
+            "centerBeforeMm": [round(float(v), 4) for v in cb[:3]],
+            "centerAfterMm": [round(float(v), 4) for v in ca[:3]],
+            "actualCenterDeltaMm": [round(v, 4) for v in actual],
+            "expectedCenterDeltaMm": [round(v, 4) for v in expected],
+            "maxErrorMm": round(max_err, 4),
+            "toleranceMm": tol_mm,
+        },
+        "verified": bool(max_err <= tol_mm),
+    }
+
+
 def feat_move_body(args):
     """移动/复制实体（零件级实体变换，对应 SW「移动/复制实体」特征）。
 
@@ -6084,6 +6131,15 @@ def feat_move_body(args):
     if is_copy and before_vol and after_vol is not None and after_vol <= before_vol:
         warning = "复制后总体积没有增加，请核对实体数/质量属性"
 
+    spatial_report = _move_body_pose_readback(
+        before_snap, after_snap, spec, is_copy,
+        len(selected_bodies), body_before)
+    if spatial_report is not None and not spatial_report["verified"]:
+        pose_warning = (
+            "刚体位移回读偏差 %.3f mm（容差 %.2f mm），请核对移动/旋转是否生效"
+            % (spatial_report["readback"]["maxErrorMm"],
+               spatial_report["readback"]["toleranceMm"]))
+        warning = (warning + "；" + pose_warning) if warning else pose_warning
     bbox_before = (before_snap.get("bbox") or {}).get("size_mm")
     bbox_after = (after_snap.get("bbox") or {}).get("size_mm")
     out = {
@@ -6105,6 +6161,7 @@ def feat_move_body(args):
         "centerAfterMm": after_snap.get("center_mm"),
         "bboxBeforeMm": bbox_before,
         "bboxAfterMm": bbox_after,
+        "spatial": spatial_report,
         "warning": warning,
     }
     if spec["mode"] == "translate":

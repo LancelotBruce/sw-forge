@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from math import atan2, degrees, hypot, sqrt
+from math import acos, atan2, degrees, hypot, sqrt
 from typing import Any
 
 SCHEMA = "t30.v1"
@@ -131,6 +131,95 @@ def frame_from_transform(mat16: Any, source: str = "sw_transform") -> dict[str, 
     return make_frame(origin, data[0:3], data[3:6], data[6:9], source=source)
 
 
+def frame_from_model_to_sketch(mat16: Any, source: str = "sw_model_to_sketch") -> dict[str, Any]:
+    """SW `ISketch.ModelToSketchTransform` 16 元 → 草图在模型里的 Frame（mm）。
+
+    与 `frame_from_transform` 不是同一个约定，不能混用：
+      * `ModelToSketchTransform` 是 模型→草图：`p_sketch = A·p_model + t`；
+        前 9 个数按列主序存 A，后 3 个数是平移 t（米）。
+      * 草图局部轴（x/y/z）在模型里的方向是 Aᵀ 的列，也就是 A 的三行：
+            u = row0(A) = (d0, d3, d6)
+            v = row1(A) = (d1, d4, d7)
+            n = row2(A) = (d2, d5, d8)
+      * 草图原点在模型里是 `-Aᵀ·t`（mm）。
+    与 `sw_com._sketch_frames` 的模型→草图解释一致（2026-12-22 实机复核）。
+    """
+    if not isinstance(mat16, (list, tuple)) or len(mat16) < 12:
+        raise SpatialError("BAD_TRANSFORM", "需要至少 12 个数的变换矩阵")
+    d = [float(x) for x in mat16[:12]]
+    a = [
+        [d[0], d[3], d[6]],
+        [d[1], d[4], d[7]],
+        [d[2], d[5], d[8]],
+    ]
+    t_mm = [d[9] * 1000.0, d[10] * 1000.0, d[11] * 1000.0]
+    origin = [-sum(a[i][k] * t_mm[i] for i in range(3)) for k in range(3)]
+    return make_frame(
+        origin, a[0], a[1], a[2], source=source,
+        convention="model_mm = origin_mm + a*u + b*v + c*n (from SW ModelToSketchTransform)",
+    )
+
+
+def pose_from_transform2(mat16: Any, source: str = "sw_assembly_transform2") -> dict[str, Any]:
+    """SW `IComponent2.Transform2` 16 元 → 装配世界 Frame（mm）。
+
+    `ops_assembly._raw_transform` 的既有约定：前 9 个数是**行主序** 3×3 旋转 R，
+    列向量左乘；9..11 是平移（米），`p_assembly = R·p_local + t`。
+    因此组件局部轴在装配里的方向是 R 的三列：
+        u = col0(R) = (d0, d3, d6)
+        v = col1(R) = (d1, d4, d7)
+        n = col2(R) = (d2, d5, d8)
+    装配坐标（mm）= origin_mm + a*u + b*v + c*n。
+    """
+    if not isinstance(mat16, (list, tuple)) or len(mat16) < 12:
+        raise SpatialError("BAD_TRANSFORM", "需要至少 12 个数的变换矩阵")
+    d = [float(x) for x in mat16[:12]]
+    r = [
+        [d[0], d[1], d[2]],
+        [d[3], d[4], d[5]],
+        [d[6], d[7], d[8]],
+    ]
+    origin = [d[9] * 1000.0, d[10] * 1000.0, d[11] * 1000.0]
+    return make_frame(
+        origin, [r[0][0], r[1][0], r[2][0]], [r[0][1], r[1][1], r[2][1]],
+        [r[0][2], r[1][2], r[2][2]], source=source,
+        convention="assembly_mm = origin_mm + a*u + b*v + c*n (SW Transform2 row-major)",
+    )
+
+
+def _frame_rot_matrix(frame: dict[str, Any]) -> list[list[float]]:
+    return [[float(frame[key][i]) for key in ("u", "v", "n")] for i in range(3)]
+
+
+def _mat3_mul_local(a: list[list[float]], b: list[list[float]]) -> list[list[float]]:
+    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+
+def pose_delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """两个 Frame/Pose 的相对变化：平移 mm + 旋转角/轴（用于位姿回读核对）。"""
+    translation = [float(after["origin_mm"][i]) - float(before["origin_mm"][i]) for i in range(3)]
+    rb = _frame_rot_matrix(before)
+    ra = _frame_rot_matrix(after)
+    rbt = [[rb[j][i] for j in range(3)] for i in range(3)]  # R_before^T
+    rel = _mat3_mul_local(ra, rbt)
+    trace = rel[0][0] + rel[1][1] + rel[2][2]
+    cos_theta = max(-1.0, min(1.0, (trace - 1.0) / 2.0))
+    angle = degrees(acos(cos_theta))
+    axis: list[float] | None = None
+    if angle > 1e-6:
+        s = 2.0 * sqrt(max(0.0, 1.0 - cos_theta * cos_theta))
+        if s > 1e-9:
+            raw = [rel[2][1] - rel[1][2], rel[0][2] - rel[2][0], rel[1][0] - rel[0][1]]
+            axis = _round_vec(vec_unit([v / s for v in raw], "rotationAxis"))
+    return {
+        "schema": SCHEMA,
+        "translationMm": _round_vec(translation, 4),
+        "translationDistanceMm": round(vec_norm(translation), 4),
+        "rotationDeg": round(angle, 4),
+        "rotationAxis": axis,
+    }
+
+
 def frame_from_axes(axes: Any, source: str = "sw_axes") -> dict[str, Any] | None:
     """把已有回包里的 `axes` 字典升级成标准 `spatialFrame`。"""
     if not isinstance(axes, dict):
@@ -225,6 +314,74 @@ def direction_from_reverse(reverse: bool, frame: dict[str, Any] | None = None,
         "frameRelative": True,
         "resolvedIn": "frame",
     }
+
+
+def rotate_vector(vec: Any, axis: Any, angle_deg: float) -> list[float]:
+    """绕单位轴右手旋转矢量（ Rodrigues，纯计算，用于位姿回读核对）。"""
+    v = _finite_vec(vec, "vector")
+    k = vec_unit(axis, "axis")
+    rad = float(angle_deg) * 3.141592653589793 / 180.0
+    # 用 math 的 sin/cos，避免依赖调用方精度
+    from math import cos, sin
+    c, s = cos(rad), sin(rad)
+    dot = vec_dot(k, v)
+    cross = vec_cross(k, v)
+    return [round(v[i] * c + cross[i] * s + k[i] * dot * (1.0 - c), 6) for i in range(3)]
+
+
+def resolve_linear_direction(spec: Any, frame: dict[str, Any] | None = None,
+                             base_axis: str = "+n") -> dict[str, Any]:
+    """把线性拉伸/切除的统一 direction 请求解析成老 `reverse` 布尔值。
+
+    `base_axis` 是正方向参考轴（默认草图法向 +n）。方向矢量与参考轴垂直时
+    无法判定朝哪边拉伸/切除，直接抛 `DIRECTION_IN_PLANE`，不替调用方猜。
+    """
+    vec = direction_vector(spec, frame)
+    if frame is None:
+        if isinstance(spec, str) and spec.strip().lower().replace(" ", "").lstrip("+-") in _AXIS_KEYS:
+            raise SpatialError("NO_FRAME", "方向 %r 相对 Frame，需要先提供 spatialFrame" % (spec,))
+        base = direction_vector(base_axis, None) if base_axis.lstrip("+-") in ("x", "y", "z") else [0.0, 0.0, 1.0]
+    else:
+        base = direction_vector(base_axis, frame)
+    dot = vec_dot(vec, base)
+    if abs(dot) < 1e-6:
+        raise SpatialError(
+            "DIRECTION_IN_PLANE",
+            "方向 %r 与参考轴 %s 垂直（dot=%.6f），无法确定线性拉伸/切除朝向" % (spec, base_axis, dot),
+        )
+    desc = describe_direction(spec, frame)
+    return {
+        "schema": SCHEMA,
+        "request": desc["request"],
+        "vector": desc["vector"],
+        "baseAxis": base_axis,
+        "baseVector": _round_vec(base),
+        "dot": round(dot, 6),
+        "reverse": dot < 0.0,
+        "frameRelative": desc["frameRelative"],
+        "resolvedIn": desc["resolvedIn"],
+    }
+
+
+def apply_resolved_direction(report: dict[str, Any], resolved: dict[str, Any] | None) -> dict[str, Any]:
+    """把统一 direction 请求并入 readback_direction 的 direction.requested。"""
+    if resolved is None:
+        return report
+    req = dict(report["direction"]["requested"])
+    req.update({
+        "request": resolved["request"],
+        "vector": resolved["vector"],
+        "frameRelative": resolved["frameRelative"],
+        "resolvedIn": resolved["resolvedIn"],
+        "resolvedReverse": bool(resolved["reverse"]),
+        "dot": resolved["dot"],
+        "baseAxis": resolved["baseAxis"],
+    })
+    report = dict(report)
+    report["direction"] = dict(report["direction"])
+    report["direction"]["requested"] = req
+    report["direction"]["source"] = "canonical_direction"
+    return report
 
 
 def compare_legacy_direction(requested_reverse: bool, actual_reverse: bool,

@@ -6042,6 +6042,32 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
     return out
 
 
+def _profile_spatial_frame(profile) -> dict[str, Any] | None:
+    """T30：草图特征的 ModelToSketchTransform → 草图在模型里的标准 Frame（mm）。"""
+    if profile is None:
+        return None
+    try:
+        sketch = _value(profile, "GetSpecificFeature2")
+        mat = _value(sketch, "ModelToSketchTransform")
+        data = [float(v) for v in (_value(mat, "ArrayData") or [])]
+        return spatial.frame_from_model_to_sketch(data, source="profile_model_to_sketch")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _resolve_spatial_direction(reverse: bool, direction: Any,
+                               frame: dict[str, Any] | None,
+                               base_axis: str = "+n") -> tuple[bool, dict[str, Any] | None]:
+    """T30：direction（+n/-n/+u…/世界轴/矢量）优先于老 reverse；非法方向写前阻断。"""
+    if direction is None:
+        return bool(reverse), None
+    try:
+        resolved = spatial.resolve_linear_direction(direction, frame, base_axis)
+    except spatial.SpatialError as exc:
+        raise SwError("%s：%s" % (exc.code, exc.message)) from exc
+    return bool(resolved["reverse"]), resolved
+
+
 def _read_definition_reverse(feature) -> bool | None:
     """从特征定义回读 ReverseDir（只读、尽力而为；读不到返回 None，不猜）。"""
     if feature is None:
@@ -6115,6 +6141,7 @@ def extrude(
     merge: bool = True,
     draft_deg: float = 0.0,
     one_way: bool = False,
+    direction: Any = None,
 ) -> dict[str, Any]:
     """拉伸/切除。cut=True 时用的是切除配方（Sd=False，两侧同端条件）。
 
@@ -6145,6 +6172,9 @@ def extrude(
         profile_name = str(_value(profile, "Name"))
     except Exception:  # noqa: BLE001
         profile_name = sketch_name
+    spatial_frame = _profile_spatial_frame(profile)
+    requested_reverse, resolved_direction = _resolve_spatial_direction(
+        reverse, direction, spatial_frame, "+n")
     _clear_selection(doc)
     if not _select(profile):
         raise SwError("COM_ERROR：选不中草图")
@@ -6152,7 +6182,7 @@ def extrude(
     fm = doc.FeatureManager
     feature = None
     attempts: list[str] = []
-    used_reverse = bool(reverse)
+    used_reverse = bool(requested_reverse)
     used_single = None
     used_method = ""
     if cut:
@@ -6169,7 +6199,7 @@ def extrude(
             combos = ((False, False), (True, False), (False, True), (True, True))
         for single, rev in combos:
             end2 = end1 if not single else END_BLIND
-            actual_rev = bool(rev or reverse)
+            actual_rev = bool(rev or requested_reverse)
             # 标签要打**实际**传下去的 Dir（rev or reverse），否则日志会骗人：
             # 2026-12-13 三通管单向切调 reverse=true 成功，method 却写 reverse=False。
             attempts.append(f"FeatureCut4(single={single}, end={end}, d={float(depth_mm):g}mm, reverse={actual_rev})")
@@ -6249,8 +6279,9 @@ def extrude(
         feat_type = ""
     readback_rev = _read_definition_reverse(feat)
     dir_report = spatial.readback_direction(
-        bool(reverse), used_reverse, readback_rev, None, "+n",
+        bool(requested_reverse), used_reverse, readback_rev, spatial_frame, "+n",
         source=("feature_definition" if readback_rev is not None else "write_arguments"))
+    dir_report = spatial.apply_resolved_direction(dir_report, resolved_direction)
     out = {
         "op": "cut" if cut else "extrude",
         "name": name,
@@ -6259,6 +6290,7 @@ def extrude(
         "end": end,
         "depth_mm": float(depth_mm),
         "reverse": bool(reverse),
+        "requestedReverse": bool(requested_reverse),
         "actualReverse": bool(used_reverse),
         "actualSingle": used_single,
         "directionMethod": used_method,
@@ -6272,6 +6304,11 @@ def extrude(
         "readbackReverse": dir_report["readbackReverse"],
         "readbackConsistent": dir_report["readbackConsistent"],
     }
+    if spatial_frame is not None:
+        out["spatialFrame"] = spatial_frame
+    if resolved_direction is not None:
+        out["directionInput"] = direction
+        out["directionResolved"] = resolved_direction
     if dir_report["directionFlipped"]:
         out["warning"] = (
             "方向回执：请求 %s，实际写入 %s（SW 兜底换向），directionFlipped=true"
@@ -6353,6 +6390,7 @@ def extrude_thin(
     cap_ends: bool = False,
     draft_deg: float = 0.0,
     cut: bool = False,
+    direction: Any = None,
 ) -> dict[str, Any]:
     """薄壁拉伸 / 薄壁切除：按给定壁厚长成壳，或沿轮廓切出一圈等宽槽。
 
@@ -6386,6 +6424,9 @@ def extrude_thin(
         profile_name = str(_value(profile, "Name"))
     except Exception:  # noqa: BLE001
         profile_name = sketch_name
+    spatial_frame = _profile_spatial_frame(profile)
+    requested_reverse, resolved_direction = _resolve_spatial_direction(
+        reverse, direction, spatial_frame, "+n")
     _clear_selection(doc)
     if not _select(profile):
         raise SwError("COM_ERROR：选不中草图 %s" % profile_name)
@@ -6394,14 +6435,15 @@ def extrude_thin(
         feat = _value(
             doc.FeatureManager, "FeatureCutThin2",
             *_cut_thin_args(depth=depth, thk1=t1 * MM, thk2=t2 * MM,
-                            reverse=reverse, cap_ends=cap_ends,
+                            reverse=requested_reverse, cap_ends=cap_ends,
                             draft_deg=draft_deg),
         )
     else:
         feat = _value(
             doc.FeatureManager, "FeatureExtrusionThin2",
-            *_thin_args(depth=depth, thk1=t1 * MM, thk2=t2 * MM, reverse=reverse,
-                        merge=merge, cap_ends=cap_ends, draft_deg=draft_deg),
+            *_thin_args(depth=depth, thk1=t1 * MM, thk2=t2 * MM,
+                        reverse=requested_reverse, merge=merge,
+                        cap_ends=cap_ends, draft_deg=draft_deg),
         )
     if feat is None:
         raise SwError(
@@ -6468,8 +6510,9 @@ def extrude_thin(
         feat_type = ""
     readback_rev = _read_definition_reverse(feat)
     dir_report = spatial.readback_direction(
-        bool(reverse), bool(reverse), readback_rev, None, "+n",
+        bool(requested_reverse), bool(requested_reverse), readback_rev, spatial_frame, "+n",
         source=("feature_definition" if readback_rev is not None else "write_arguments"))
+    dir_report = spatial.apply_resolved_direction(dir_report, resolved_direction)
     out = {
         "op": "cut_thin" if cut else "extrude_thin",
         "name": name,
@@ -6485,7 +6528,8 @@ def extrude_thin(
         "thin": applied,
         "notes": notes,
         "reverse": bool(reverse),
-        "actualReverse": bool(reverse),
+        "requestedReverse": bool(requested_reverse),
+        "actualReverse": bool(requested_reverse),
         "direction": dir_report["direction"],
         "directionFlipped": dir_report["directionFlipped"],
         "directionVerified": dir_report["directionVerified"],
@@ -6493,10 +6537,15 @@ def extrude_thin(
         "readbackReverse": dir_report["readbackReverse"],
         "readbackConsistent": dir_report["readbackConsistent"],
     }
+    if spatial_frame is not None:
+        out["spatialFrame"] = spatial_frame
+    if resolved_direction is not None:
+        out["directionInput"] = direction
+        out["directionResolved"] = resolved_direction
     if dir_report["readbackConsistent"] is False:
         out["warning"] = (
             "方向回读不一致：写入 reverse=%s，特征定义回读 reverse=%s"
-            % (bool(reverse), bool(readback_rev)))
+            % (bool(requested_reverse), bool(readback_rev)))
     return out
 
 
@@ -6577,6 +6626,7 @@ def revolve(
         profile_name = str(_value(profile, "Name"))
     except Exception:  # noqa: BLE001
         profile_name = sketch_name
+    spatial_frame = _profile_spatial_frame(profile)
     fm = doc.FeatureManager
     thin_key = ""
     t1 = float(thickness_mm or 0.0)
@@ -6665,7 +6715,7 @@ def revolve(
         fname = ""
     readback_rev = _read_definition_reverse(feature)
     dir_report = spatial.readback_direction(
-        bool(flip), used_rev, readback_rev, None, "+n",
+        bool(flip), used_rev, readback_rev, spatial_frame, "+n",
         source=("feature_definition" if readback_rev is not None else "write_arguments"))
     direction_relevant = angle < 360.0
     result = {
@@ -6689,6 +6739,8 @@ def revolve(
         "readbackReverse": dir_report["readbackReverse"],
         "readbackConsistent": dir_report["readbackConsistent"],
     }
+    if spatial_frame is not None:
+        result["spatialFrame"] = spatial_frame
     if result["directionFlipped"] and direction_relevant:
         result["warning"] = (
             "方向回执：请求 flip=%s，实际写入 reverse=%s（SW 兜底换向），"
@@ -7682,6 +7734,7 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                         cap_ends=bool(step.get("cap_ends", False)),
                         draft_deg=float((step.get("draft") if step.get("draft") is not None else step.get("draft_deg", 0.0)) or 0.0),
                         cut=(op == "cut"),
+                        direction=step.get("direction"),
                     ))
                 else:
                     created.append(extrude(
@@ -7695,6 +7748,7 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                     draft_deg=float((step.get("draft") if step.get("draft") is not None else step.get("draft_deg", 0.0)) or 0.0),
                     # one_way：cut 只朝一侧切（不加就是老的双向盲切）
                     one_way=bool(step.get("one_way", False)),
+                    direction=step.get("direction"),
                 ))
             elif op == "revolve":
                 created.append(revolve(

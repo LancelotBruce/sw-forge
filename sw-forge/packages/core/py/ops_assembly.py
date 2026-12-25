@@ -30,6 +30,7 @@ import pythoncom
 from win32com.client import VARIANT
 
 import sw_com
+import spatial
 from sw_forge_runtime import _target_doc, _need, _abs_path, log
 
 MM = 1000.0  # SolidWorks 内部长度单位是米，对外一律 mm
@@ -169,6 +170,14 @@ def _raw_transform(comp):
     if len(vals) < 12:
         raise sw_com.SwError("COM_ERROR：Transform2 只有 %d 个数，至少应有 12 个" % len(vals))
     return vals
+
+
+def _spatial_pose(raw):
+    """T30：Transform2 16 元 → 统一 Frame/Pose（失败返回 None，不冒充成功）。"""
+    try:
+        return spatial.pose_from_transform2(raw, source="assembly_transform2")
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _max_diff(a, b, count=12):
@@ -427,7 +436,14 @@ def _move(doc, args):
             % (_comp_name(comp), [round(v, 2) for v in wanted_mm],
                [round(v, 2) for v in actual_mm], detail or "位移未生效")
         )
-    return {
+    pose_before = _spatial_pose(old)
+    pose_after = _spatial_pose(now)
+    pose_delta = (spatial.pose_delta(pose_before, pose_after)
+                  if pose_before and pose_after else None)
+    rotation_drift = None if pose_delta is None else pose_delta.get("rotationDeg")
+    pose_verified = bool(pose_delta is not None and rotation_drift is not None
+                         and rotation_drift <= 0.1)
+    result = {
         "action": "move",
         "component": _comp_info(comp),
         "mode": mode,
@@ -435,9 +451,16 @@ def _move(doc, args):
         "requestedMm": [round(v, 2) for v in wanted_mm],
         "atMm": [round(v, 2) for v in actual_mm],
         "residualMm": [round(v, 4) for v in residual],
+        "spatialPoseBefore": pose_before,
+        "spatialPoseAfter": pose_after,
+        "spatialDelta": pose_delta,
+        "poseVerified": pose_verified,
         "appliedBy": method,
         "snapshot": _snap(doc),
     }
+    if pose_delta is not None and not pose_verified:
+        result["warning"] = "平移回读伴随 %.3f° 旋转漂移，请核对该组件约束（poseVerified=false）" % rotation_drift
+    return result
 
 
 def _rotate(doc, args):
@@ -471,6 +494,10 @@ def _rotate(doc, args):
             "COM_ERROR：旋转 %s 失败或回读不符（请求 %.2f°，回读 %.2f°，位置 %s→%s mm，%s）"
             % (_comp_name(comp), angle, actual_deg, pos_before, pos_after, detail or "变换未生效")
         )
+    pose_before = _spatial_pose(old)
+    pose_after = _spatial_pose(now)
+    pose_delta = (spatial.pose_delta(pose_before, pose_after)
+                  if pose_before and pose_after else None)
     result = {
         "action": "rotate",
         "component": _comp_info(comp),
@@ -479,6 +506,10 @@ def _rotate(doc, args):
         "actualDeg": actual_deg,
         "residualDeg": round(err, 4),
         "atMm": pos_after,
+        "spatialPoseBefore": pose_before,
+        "spatialPoseAfter": pose_after,
+        "spatialDelta": pose_delta,
+        "poseVerified": bool(pose_delta is not None and err <= 0.2),
         "appliedBy": method,
         "snapshot": _snap(doc),
     }

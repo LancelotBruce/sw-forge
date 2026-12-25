@@ -295,6 +295,15 @@ const STEP = {
       description: '终止条件，默认 blind（给定深度）。through_all 会忽略 depth。',
     },
     reverse: { type: 'boolean', description: '反向拉伸/切除。' },
+    direction: {
+      anyOf: [
+        { type: 'string' },
+        { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+      ],
+      description:
+        'T30 统一方向：+n/-n/+u/-u/+v/-v（相对草图参考系）或 +x/-x/+y/-y/+z/-z（世界轴），' +
+        '也可传三元矢量 [x,y,z]。给了 direction 优先于 reverse；与草图法向垂直会报错。',
+    },
     merge: { type: 'boolean', description: '是否与已有实体合并，默认 true。切除时忽略。' },
     draft: { type: 'number', description: '拔模角，度。默认 0。' },
     thin: {
