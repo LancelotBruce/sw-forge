@@ -11,7 +11,7 @@ forge_server —— sw-forge 系列唯一的 Python 半边。
   3. 自动发现各包丢进来的 ops_*.py，合并成一张操作表
 
 操作表怎么来的：
-  - 本文件旁边的 ops_*.py（核心包自己的 ops_doc.py）
+  - 本文件旁边的 ops_*.py（核心包自己的 ops_document.py / ops_props.py / ops_view.py / ops_sketch_datum.py）
   - 环境变量 SW_FORGE_OP_PATH 里各目录的 ops_*.py（功能包，分号分隔）
 
 功能包要加操作，只需要往自己的 py/ 里丢一个 ops_<域>.py，导出 OPS 字典，

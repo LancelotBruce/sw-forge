@@ -152,7 +152,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `dwg_detail_view` | 局部放大视图（自动编号 A、B…） | `sheet` `view` `centerMm` `radiusMm` `placeMm` `scale` `style` `label` |
 | `study` | 参数扫描（改参数→重建→量体积） | `variants` `restore` |
 
-参数不确定时，直接看源码：`Grep` 该 op 函数里的 `args.get("...")`。op 名就是函数名，分散在 `ops_doc.py` / `ops_drawing.py` / `ops_assembly.py` / `ops_bom.py` / `ops_sheet.py` / `ops_detail.py` / `ops_dfm.py` / `ops_log.py`。
+参数不确定时，直接看源码：`Grep` 该 op 函数里的 `args.get("...")`。op 名就是函数名，分散在 `ops_document.py` / `ops_props.py` / `ops_view.py` / `ops_sketch_datum.py` / `ops_drawing.py` / `ops_assembly.py` / `ops_bom.py` / `ops_sheet.py` / `ops_detail.py` / `ops_dfm.py` / `ops_log.py`。
 
 ## 投影（2026-12-13 实机验收，feature 包）
 

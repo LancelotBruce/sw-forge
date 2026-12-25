@@ -2,7 +2,7 @@
 """
 工程图增强：标题栏联动、模型尺寸自动导入、剖视图。
 
-与 ops_doc.drawing（出四视图）配套，三个 op 都作用在**当前活动的工程图文档**上
+与 ops_document.drawing（出四视图）配套，三个 op 都作用在**当前活动的工程图文档**上
 （出图后活动文档就是图纸）。底层实机结论见 sw_com.py 工程图增强段注释。
 
   drawing_title    图纸比例复位 + 名称/代号/材料写入标题栏（图纸级/模型级双写）
@@ -54,7 +54,7 @@ def _count_dxf_entities(path):
 
 
 def op(cls=None):
-    """注册装饰器（与 ops_doc 同款）。"""
+    """注册装饰器（与文档类 op 同款）。"""
     def wrap(func):
         OPS[func.__name__[3:] if func.__name__.startswith("op_") else func.__name__] = func
         return func

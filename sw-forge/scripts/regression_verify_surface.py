@@ -16,7 +16,7 @@ if p not in sys.path:
 
 import forge_server  # noqa: E402,F401  # 安装 sw_forge_runtime 别名
 import ops_delivery  # noqa: E402
-import ops_doc  # noqa: E402
+import ops_document  # noqa: E402
 import sw_com  # noqa: E402
 
 
@@ -175,12 +175,12 @@ def test_take_snapshot_includes_surface_count():
         def GetBodies2(self, body_type, visible_only):
             return [] if body_type == 0 else [self.body]
 
-    orig_inspect = ops_doc.inspect
+    orig_inspect = ops_document.inspect
     orig_fe = sw_com.feature_errors
     orig_nr = sw_com.needs_rebuild
-    orig_inspect_attr = ops_delivery._take_snapshot.__globals__.get("ops_doc")
+    orig_inspect_attr = ops_delivery._take_snapshot.__globals__.get("ops_document")
     try:
-        ops_doc.inspect = lambda args: {
+        ops_document.inspect = lambda args: {
             "volume_mm3": None,
             "bbox": {"min_mm": [0, 0, 0], "max_mm": [1, 1, 1], "size_mm": [1, 1, 1]},
             "solidCount": 0,
@@ -192,7 +192,7 @@ def test_take_snapshot_includes_surface_count():
         sw_com.needs_rebuild = lambda doc_obj: False
         snap = ops_delivery._take_snapshot(None, "fake.SLDPRT", FakeDoc())
     finally:
-        ops_doc.inspect = orig_inspect
+        ops_document.inspect = orig_inspect
         sw_com.feature_errors = orig_fe
         sw_com.needs_rebuild = orig_nr
         _ = orig_inspect_attr

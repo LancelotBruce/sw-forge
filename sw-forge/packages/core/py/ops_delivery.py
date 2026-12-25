@@ -273,8 +273,8 @@ def _surface_only(snap):
 
 
 def _take_snapshot(sw, doc_ref, doc_obj, diag="auto"):
-    import ops_doc
-    data = ops_doc.inspect({"doc": doc_ref, "features": True, "diag": diag})
+    import ops_document
+    data = ops_document.inspect({"doc": doc_ref, "features": True, "diag": diag})
     if not isinstance(data, dict):
         raise sw_com.SwError("SNAPSHOT_FAILED：inspect 没返回数据")
     features = data.get("features") if isinstance(data.get("features"), list) else []

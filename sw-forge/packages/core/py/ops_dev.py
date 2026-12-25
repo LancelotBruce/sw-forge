@@ -32,7 +32,7 @@ import json
 import os
 import time
 
-import ops_doc
+import doc_helpers
 import sw_com
 from sw_forge_runtime import _sw, _own_add, _doc_census, log
 
@@ -51,7 +51,7 @@ _GATE_ENV = {
 
 
 def op(func):
-    """注册装饰器（与 ops_doc 同款：函数名原样做 op 名）。"""
+    """注册装饰器（与文档类 op 同款：函数名原样做 op 名）。"""
     OPS[func.__name__] = func
     return func
 
@@ -230,10 +230,10 @@ def dev_new(args):
       purpose  一句话：这一件验什么（如 "验证 LIFT=2.0 时 B1 端面漂移角"）
     可选：index 指定编号；force:true + why 越过窗口预算（每窗口有上限）。
     """
-    ops_doc._check_args(args, {"name", "title", "index", "type", "template",
+    doc_helpers._check_args(args, {"name", "title", "index", "type", "template",
                                "dir", "launch", "purpose", "force", "why"}, "dev_new")
     sw = _sw(args)
-    direction = ops_doc._doc_name(args)
+    direction = doc_helpers._doc_name(args)
     if not direction:
         raise sw_com.SwError(
             'BAD_REQUEST：dev_new 必须带名字 name="测试方向"（如 name:"圆周阵列"），'
@@ -248,7 +248,7 @@ def dev_new(args):
     why = str(args.get("why") or "").strip()
     force = bool(args.get("force", False))
 
-    folder = ops_doc._tests_dir(args)
+    folder = doc_helpers._tests_dir(args)
     cfg = _gate_cfg()
     data = _ledger_load(folder)
     win = _window_for_write(data, cfg)
@@ -257,10 +257,10 @@ def dev_new(args):
     if blocks:
         raise sw_com.SwError("；".join(blocks))
 
-    stem = ops_doc._test_stem(folder, direction, args.get("index"))
+    stem = doc_helpers._test_stem(folder, direction, args.get("index"))
     kind = str(args.get("type") or "part").strip().lower()
     res = sw_com.new_document(sw, kind=kind, template=str(args.get("template") or ""))
-    out = ops_doc._attach_name(sw, res, stem, folder, kind=kind)
+    out = doc_helpers._attach_name(sw, res, stem, folder, kind=kind)
 
     # 记账：通过闸才记；失败了不计预算
     now = time.time()
@@ -292,9 +292,9 @@ def dev_new(args):
 @op
 def dev_gate(args):
     """试验预算闸：看本窗口余量 / 卡在哪；reset=true（必带 note）手动开新窗口。"""
-    ops_doc._check_args(args, {"reset", "note", "dir", "launch"}, "dev_gate")
+    doc_helpers._check_args(args, {"reset", "note", "dir", "launch"}, "dev_gate")
     sw = _sw(args)
-    folder = ops_doc._tests_dir(args)
+    folder = doc_helpers._tests_dir(args)
     cfg = _gate_cfg()
     data = _ledger_load(folder)
     if bool(args.get("reset", False)):
@@ -342,11 +342,11 @@ def dev_list(args):
     except Exception:  # noqa: BLE001
         docs = []
     untitled = [d.get("title") for d in docs if not d.get("path")]
-    folder = ops_doc._tests_dir(args).lower()
+    folder = doc_helpers._tests_dir(args).lower()
     tests = [{"title": d.get("title"), "path": d.get("path"), "dirty": d.get("dirty")}
              for d in docs if str(d.get("path") or "").lower().startswith(folder)]
     cfg = _gate_cfg()
-    win = _window_read(_ledger_load(ops_doc._tests_dir(args)), cfg)
+    win = _window_read(_ledger_load(doc_helpers._tests_dir(args)), cfg)
     return {
         "ok": True,
         "scratch": rows,
@@ -354,7 +354,7 @@ def dev_list(args):
         "scratchLimit": sw_com._scratch_limit(),
         "tests": tests,
         "testCount": len(tests),
-        "testDir": ops_doc._tests_dir(args),
+        "testDir": doc_helpers._tests_dir(args),
         "untitledOpen": untitled,
         "gate": {"used": int(win.get("used") or 0), "budget": cfg["budget"],
                  "remain": max(0, cfg["budget"] - int(win.get("used") or 0))},
@@ -395,12 +395,12 @@ def dev_close(args):
             "因此没有 save 参数。要保存后关闭请用 close {doc=「标题」, save:true}；"
             "要丢弃未保存改动直接关闭，请用 close {doc, save:false}"
             "（非本桥创建的文档还需 force:true）。")
-    ops_doc._check_args(args, {"doc", "title", "all", "delete", "stale", "launch"}, "dev_close")
+    doc_helpers._check_args(args, {"doc", "title", "all", "delete", "stale", "launch"}, "dev_close")
     sw = _sw(args)
     title = str(args.get("doc") or args.get("title") or "").strip()
     close_all = bool(args.get("all", False)) or not title
     want_delete = bool(args.get("delete", False))
-    folder = ops_doc._tests_dir(args)
+    folder = doc_helpers._tests_dir(args)
 
     if bool(args.get("stale", False)) and not title:
         live = {base.lower() for _, base in _open_test_docs(sw, folder)}

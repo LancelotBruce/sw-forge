@@ -51,7 +51,7 @@ MIN_W, MIN_H = 600, 400
 
 
 def op(func):
-    """注册装饰器（与 ops_doc 同款：函数名原样做 op 名）。"""
+    """注册装饰器（与文档类 op 同款：函数名原样做 op 名）。"""
     OPS[func.__name__] = func
     return func
 

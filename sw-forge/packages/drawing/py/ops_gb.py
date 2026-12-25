@@ -24,7 +24,7 @@ OPS = {}
 
 
 def op(func):
-    """注册装饰器（与 ops_drawing / ops_doc 同款）。"""
+    """注册装饰器（与 ops_drawing / 文档类 op 同款）。"""
     OPS[func.__name__] = func
     return func
 

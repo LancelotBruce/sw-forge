@@ -1,0 +1,329 @@
+# -*- coding: utf-8 -*-
+"""自定义属性与材料 op：get_props / set_props / material / materials。
+
+从 ops_doc.py 按职责拆出；对外 op 名与参数保持不变。
+"""
+
+import os
+
+import sw_com
+from sw_forge_runtime import _sw, _target_doc
+from doc_helpers import make_op_registry
+
+OPS, op = make_op_registry()
+
+
+# ---------------------------------------------------------------- 自定义属性读写
+# 契约（2026-12-13 实测定案，探针见 work\probe_props_api*.py）：
+#   读：get_props  → 每项 {name,type,value,resolvedValue,isLink}，isLink 用
+#       value != resolved 或 value 以 "SW- 开头判定，不依赖不可靠的 wasResolved。
+#   写：set_props  → 逐条回执 {name,action,ok,code,...}，Add3=0 / Delete2=0 才算成功。
+#   公式：值以 SW- 开头且未包双引号时自动补引号，否则 SW 只存字符串、永不求值。
+
+_PROP_TYPE_ALIASES = {
+    "text": sw_com.PROP_TYPE_TEXT, "string": sw_com.PROP_TYPE_TEXT,
+    "number": sw_com.PROP_TYPE_NUMBER, "int": sw_com.PROP_TYPE_NUMBER,
+    "integer": sw_com.PROP_TYPE_NUMBER,
+    "double": sw_com.PROP_TYPE_DOUBLE, "float": sw_com.PROP_TYPE_DOUBLE,
+    "date": sw_com.PROP_TYPE_DATE,
+    "yesno": sw_com.PROP_TYPE_YESNO, "yes/no": sw_com.PROP_TYPE_YESNO,
+    "bool": sw_com.PROP_TYPE_YESNO, "boolean": sw_com.PROP_TYPE_YESNO,
+}
+
+def _prop_type_of(value):
+    """按 Python 类型定 Add3 的 FieldType 与要传的值。
+
+    bool 必须先判（它是 int 的子类）：是否型只认字符串 "Yes"/"No"，
+    传 True/1 会被 SW 一律落成 "No"（2026-12-13 实测）。
+    """
+    if isinstance(value, bool):
+        return sw_com.PROP_TYPE_YESNO, ("Yes" if value else "No"), None
+    if isinstance(value, int):
+        return sw_com.PROP_TYPE_NUMBER, value, None
+    if isinstance(value, float):
+        return sw_com.PROP_TYPE_DOUBLE, value, None
+    payload, note = _prop_text(value)
+    return sw_com.PROP_TYPE_TEXT, payload, note
+
+def _prop_text(value):
+    """字符串值：SW- 公式自动补双引号（不带引号 SW 不求值）。返回 (payload, note)。"""
+    text = "" if value is None else str(value)
+    body = text.strip()
+    if len(body) >= 2 and body.startswith('"') and body.endswith('"'):
+        return text, None
+    if body[:3].upper() == "SW-" and "@" in body:
+        return '"%s"' % body, "已自动补双引号（SW 公式不带引号不会求值）"
+    return text, None
+
+def _prop_type_from_arg(raw, default=sw_com.PROP_TYPE_TEXT):
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        return default
+    if isinstance(raw, int):
+        return int(raw)
+    key = str(raw).strip().lower()
+    if key.isdigit():
+        return int(key)
+    if key not in _PROP_TYPE_ALIASES:
+        raise sw_com.SwError(
+            "BAD_REQUEST：不认识的属性类型 %r。可用：text / number / double / date / yesno，"
+            "或直接给 30 / 3 / 5 / 64 / 11" % raw)
+    return _PROP_TYPE_ALIASES[key]
+
+def _prop_is_link(raw: str, resolved: str) -> bool:
+    """判一条属性是不是"链接/公式"。
+
+    契约口径是 value != resolved 或 value 以 `"SW-` 开头；但 double 型会被 SW 规范化
+    （写 12.5 → 存 "12.500000"、求值 "12.5"），纯比字符串会把每个数值属性都误标成链接。
+    所以两边都能解析成数时按数值比，其余情况仍按字符串比。
+    """
+    if raw.lstrip().startswith('"SW-'):
+        return True
+    if raw == resolved:
+        return False
+    try:
+        a, b = float(raw), float(resolved)
+    except (TypeError, ValueError):
+        return True
+    return abs(a - b) > 1e-9 * max(1.0, abs(a))
+
+def _prop_target(sw, args):
+    """取属性读写的目标文档。model=drawing 时穿透到视图的参考模型。"""
+    doc = _target_doc(sw, args)
+    mode = str(args.get("model") or "self").strip().lower()
+    if mode == "self":
+        return doc, "self", None
+    if mode != "drawing":
+        raise sw_com.SwError("BAD_REQUEST：model 只能是 self / drawing，收到 %r" % mode)
+    hit = sw_com.drawing_referenced_model(doc)
+    return hit["doc"], "drawing", hit
+
+@op
+def get_props(args):
+    """读自定义属性（批量，可按名字过滤，可穿透到工程图的参考模型）。
+
+    includeEmpty 默认 false：零件模板自带的 GB 标题栏预置键有 24 个，
+    大半是空格子，不滤掉返回值就没法用。
+    """
+    sw = _sw(args)
+    doc, via, hit = _prop_target(sw, args)
+    config = str(args.get("config") or "")
+    want_resolved = bool(args.get("resolved", True))
+    include_empty = bool(args.get("includeEmpty", False))
+    names = args.get("names") or []
+    if isinstance(names, str):
+        names = [names]
+    wanted = [str(n) for n in names if str(n).strip()]
+
+    cpm = sw_com.custom_props_manager(doc, config)
+    rows = sw_com.custom_props_list(cpm)
+    items = []
+    for row in rows:
+        if wanted and row["name"] not in wanted:
+            continue
+        raw_value = row["value"]
+        entry = {
+            "name": row["name"],
+            "type": row["type"],
+            "value": raw_value,
+            "resolvedValue": raw_value,
+            "isLink": False,
+        }
+        if want_resolved:
+            got = sw_com.custom_prop_get(cpm, row["name"])
+            if got["found"]:
+                entry["resolvedValue"] = got["resolved"]
+                entry["isLink"] = _prop_is_link(raw_value, got["resolved"])
+        else:
+            # 不求值时只能靠字面判链接：SW 存公式一定带引号包住 "SW-…
+            entry["isLink"] = raw_value.lstrip().startswith('"SW-')
+        items.append(entry)
+
+    if not include_empty:
+        items = [i for i in items
+                 if i["value"].strip() != "" or i["isLink"]]
+
+    missing = [n for n in wanted if n not in {i["name"] for i in items}]
+    for name in missing:
+        items.append({"name": name, "type": None, "value": None,
+                      "resolvedValue": None, "isLink": False, "missing": True})
+
+    return {
+        "ok": True,
+        "op": "get_props",
+        "doc": sw_com.doc_title(doc),
+        "path": sw_com.doc_path(doc),
+        "via": via,
+        "view": (hit or {}).get("view"),
+        "config": config,
+        "resolved": want_resolved,
+        "includeEmpty": include_empty,
+        "totalAll": len(rows),
+        "count": len(items),
+        "missing": missing,
+        "props": items,
+    }
+
+@op
+def set_props(args):
+    """写 / 删自定义属性（批量）。逐条回执，Add3、Delete2 的码原样带回来。
+
+    不按"整体 ok"报成功：Add3 静默失败是不抛异常的，批量写完不看逐条码等于没写。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    config = str(args.get("config") or "")
+    overwrite = bool(args.get("overwrite", True))
+    props = args.get("props") or {}
+    typed = args.get("propsTyped") or []
+    deletes = args.get("delete") or []
+    if isinstance(props, str) or isinstance(typed, str) or isinstance(deletes, str):
+        raise sw_com.SwError("BAD_REQUEST：props 要字典、propsTyped / delete 要数组")
+    if not props and not typed and not deletes:
+        raise sw_com.SwError("BAD_REQUEST：props / propsTyped / delete 至少要给一个")
+
+    cpm = sw_com.custom_props_manager(doc, config)
+    results = []
+
+    def _record(name, action, code, ftype=None, value=None, note=None):
+        item = {"name": str(name), "action": action, "ok": code == 0, "code": code}
+        if ftype is not None:
+            item["type"] = ftype
+        if value is not None:
+            item["value"] = value
+        if note:
+            item["note"] = note
+        if code == 1:
+            item["error"] = ("值型或类型不被接受（Add3=1）。数字只收整数，小数要用 double，"
+                             "是否型要传 \"Yes\"/\"No\"" if action == "set"
+                             else "属性不存在（Delete2=1）")
+        elif code == 2:
+            item["error"] = "属性已存在且 overwrite=false（Add3=2）"
+        elif code != 0:
+            item["error"] = "%s 返回 %s" % ("Add3" if action == "set" else "Delete2", code)
+        results.append(item)
+
+    for name, value in props.items():
+        ftype, payload, note = _prop_type_of(value)
+        code = sw_com.custom_prop_add(cpm, name, payload, ftype, overwrite)
+        _record(name, "set", code, ftype, payload, note)
+
+    for spec in typed:
+        if not isinstance(spec, dict) or not str(spec.get("name") or "").strip():
+            raise sw_com.SwError("BAD_REQUEST：propsTyped 每项必须是 {name, value, type}")
+        ftype = _prop_type_from_arg(spec.get("type"))
+        payload = spec.get("value")
+        if ftype == sw_com.PROP_TYPE_YESNO and isinstance(payload, bool):
+            payload = "Yes" if payload else "No"
+        if ftype == sw_com.PROP_TYPE_TEXT:
+            payload, pnote = _prop_text(payload)
+        else:
+            pnote = None
+        code = sw_com.custom_prop_add(cpm, spec["name"], payload, ftype, overwrite)
+        _record(spec["name"], "set", code, ftype, payload, pnote)
+
+    for name in deletes:
+        code = sw_com.custom_prop_delete(cpm, name)
+        _record(name, "delete", code)
+
+    done = sum(1 for r in results if r["ok"])
+    return {
+        "ok": done == len(results),
+        "op": "set_props",
+        "doc": sw_com.doc_title(doc),
+        "path": sw_com.doc_path(doc),
+        "config": config,
+        "overwrite": overwrite,
+        "summary": {"total": len(results), "done": done,
+                    "failed": len(results) - done},
+        "results": results,
+    }
+
+@op
+def material(args):
+    """指派零件材料（IPartDoc.SetMaterialPropertyName2）。
+
+    name 为材料名（如 "45钢"）；database 可空，走默认 solidworks materials.sldmat。
+    回包带 before/after/config/changed；质量属性密度由材料库决定。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    name = str(args.get("name") or args.get("material") or "").strip()
+    if not name:
+        raise sw_com.SwError("BAD_REQUEST：material/name 不能为空")
+    database = str(args.get("database") or "").strip()
+    load_info = None
+    # SW2024 没有可直接加载外部材料库的 API（LoadMaterialDatabase 不存在）。
+    # 这里先解析库内材料名：若目标名不在库里，失败时能直接给相近候选。
+    if database and os.path.isfile(database):
+        try:
+            db_names = sw_com.parse_material_names(database)
+            load_info = {
+                "path": database,
+                "materialCount": len(db_names),
+                "nameInDb": name in db_names,
+                "suggestions": sw_com.suggest_material_names(name, db_names),
+            }
+        except Exception as exc:  # noqa: BLE001
+            load_info = {"path": database,
+                         "parse_error": f"{type(exc).__name__}: {exc}"}
+    result = sw_com.set_material(doc, name, database=database)
+    # 全路径未命中时，用文件名（SW 已加载该库）再试一次
+    if not result.get("changed") and database and os.path.isfile(database):
+        base = os.path.basename(database)
+        try:
+            result2 = sw_com.set_material(doc, name, database=base)
+            result2["retry_basename"] = base
+            if result2.get("changed"):
+                result = result2
+        except Exception as exc:  # noqa: BLE001
+            result["basename_error"] = f"{type(exc).__name__}: {exc}"
+    result["op"] = "material"
+    result["doc"] = sw_com.doc_title(doc)
+    if load_info is not None:
+        result["load"] = load_info
+    return result
+
+@op
+def materials(args):
+    """材料诊断：当前材料 + 解析 .sldmat 库内材料名 + 按 requested 给相近建议。
+
+    database 传库文件绝对路径时解析其全部材料名；requested 给目标牌号时回
+    nameInDb 与 suggestions。注意 SW2024 没有"加载外部材料库"的 API：外部库需
+    放入材料目录（工具>选项>文件位置>材料数据库）后重启 SW，或在 UI 中添加。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    database = str(args.get("database") or "").strip()
+    requested = str(args.get("requested") or args.get("name") or "").strip()
+
+    out = {
+        "current": sw_com.read_material(doc),
+        "database": database or sw_com.DEFAULT_MATERIAL_DB,
+    }
+    if database and os.path.isfile(database):
+        try:
+            names = sw_com.parse_material_names(database)
+            out["materialCount"] = len(names)
+            # 库可能有几百条，默认只回前 30；要全量传 list_all=true
+            if bool(args.get("list_all")):
+                out["names"] = names
+            else:
+                out["names"] = names[:30]
+                out["namesTruncated"] = len(names) > 30
+            if requested:
+                out["requested"] = requested
+                out["nameInDb"] = requested in names
+                out["suggestions"] = sw_com.suggest_material_names(requested, names)
+        except Exception as exc:  # noqa: BLE001
+            out["parseError"] = f"{type(exc).__name__}: {exc}"
+    elif database:
+        out["databaseError"] = "文件不存在：%s" % database
+
+    out["loadNote"] = (
+        "SW2024 未暴露加载外部材料库的 API（ISldWorks.LoadMaterialDatabase 不存在）；"
+        "要让自定义库可被 SetMaterialPropertyName2 使用，请把 .sldmat 放入材料目录"
+        "（工具>选项>文件位置>材料数据库）后重启 SW。"
+    )
+    return out

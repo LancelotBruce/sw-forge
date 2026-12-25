@@ -1,5 +1,11 @@
 # 版本记录
 
+## [未发布] 2026-12-26（阶段 A：core 内部模块拆分，`ops_doc.py` 拆为 4 个 ops 模块 + `doc_helpers`）
+
+- 拆分 `packages/core/py/ops_doc.py`（1,906 行 / 24 op）：共享辅助提取到 `doc_helpers.py`；op 按职责拆到 `ops_document.py`（11 个：`status` / `new` / `open` / `close` / `census` / `build` / `doc_tree` / `inspect` / `save` / `export` / `drawing`）、`ops_props.py`（4 个：`get_props` / `set_props` / `material` / `materials`）、`ops_view.py`（3 个：`view` / `section` / `capture`）、`ops_sketch_datum.py`（6 个：`dimension` / `plane` / `axis` / `sketch_face` / `ref_geometry` / `sketch_lengths`）；各模块通过 `make_op_registry()` 导出独立 `OPS`，原 `ops_doc.py` 删除。
+- 同步 `ops_dev.py`（改引 `doc_helpers`）、`ops_delivery.py` 与 `scripts/regression_verify_surface.py`（改引 `ops_document`）；`drawing` op 继续由 core 加载，保持 `sw_dwg_view` 兼容；更新 `contract.json`、core README、`NOTES-internals.md` 及相关注释；拆分约定归档到 `docs/CONVENTIONS.md` 第 1 节。
+- 不改包边界/工具名/op 名/参数/接口：99 工具 / 137 op / 3 MCP / 38 opOnly 不变，core 60 op 名字集合与参数零变化。`contract.py --check`、`check-syntax.mjs` 134/134、`smoke-hole-toolbox.mjs`、`regression_bug_report.py`、`regression_verify_surface.py` 均通过；运行副本已同步，桥 reload 后 `ready:true, opCount:137`，ForgeDock 重启正常。
+
 ## [未发布] 2026-12-26（T32：交付物文件级新鲜度基线）
 
 - 新增 `packages/core/py/artifact_ledger.py`（纯离线，不碰 COM，无生产依赖变更）：补 G5 `delivery_audit` 的日志盲区。`snapshot(roots, extensions=None, limit=5000, include_hidden=False, max_hash_bytes=512MB)` 对显式指定目录做只读扫描，记录 `schema_version="sw-forge.artifact-ledger.v1"`、`entries[{path,root,rel,name,ext,size,mtime_ns,sha256,hash_skipped,...}]`、`complete`、`truncated`、`errors`；跳过链接/junction/reparse point 与隐藏项，超大文件只标 `hash_skipped` 不哈希。

@@ -19,11 +19,11 @@
 `sw_bridge.py` + `mode_gate.py` 占了全仓 38 MB 的 3.8%，却是改动最集中的两个文件：
 每次重构都在这两个文件里动刀，动刀又制造新的耦合。**膨胀不是"代码多"，是"改动半径失控"。**
 
-本仓现状（2026-12-14 实测，`diff-installed.ps1` 同批数据）：
+本仓现状（2026-12-26 更新，`diff-installed.ps1` 同批数据）：
 
 | 文件 | 行数 | 判定 |
 | --- | --- | --- |
-| `packages/core/py/sw_com.py` | 7 417 / 350 KB | **已越线 2.5 倍，待拆** |
+| `packages/core/py/sw_com.py` | 13 221 / 571 KB | **已越线 4.4 倍，待拆** |
 | `packages/feature/py/ops_feature.py` | 1 223 | 安全 |
 | `packages/core/py/dfm/dfm_review.py` | 1 066 | 安全 |
 
@@ -35,6 +35,36 @@
 
 `sw_com.py` 的建议切法：按 `草图 / 特征 / 装配 / 工程图 / 读数` 五段拆，`sw_com.py` 只留连接与错误码翻译。
 **拆分前先补齐该段的行为快照**（同类 op 的入参/出参各跑一遍存 JSON），否则拆完没法证明行为没变。
+
+### 1.1 core 拆分执行约定（2026-12-26 定稿，阶段 A 已完成）
+
+**基线口径**：**99 工具**（core 30）/ **137 op** / **3 MCP** / **38 opOnly**；8 个包（core / feature / surface / mesh / param / drawing / sheetmetal / analysis）。core 共 **60 op**，其中 core 自身 opOnly **29 个**。`drawing` op 由 core 的 `ops_document.py` 提供、被 drawing 包 `sw_dwg_view` 调用，必须保留在 core 加载链路，不得下放或改名。
+
+**前置治理（已完成，不重复混入下一步）**：
+
+- 第一批命名消歧（commit `d94b611`）：`sw_forge_measure` → `sw_forge_measure_mesh`；孔工具改名 `sw_feat_hole_simple` / `sw_feat_hole_wizard` / `sw_feat_hole_wizard_table`。旧 JS 名不留别名，MCP op 名不变。
+- 第二批入口瘦身（commit `aee9a9a`）：15 个低频开发/日志/文件/运维 JS 工具下沉为 opOnly；工具 114 → 99（core 45 → 30，opOnly 23 → 38），op 137 不变；按约定本地提交、未 push。
+
+**阶段 A：core 内部模块拆分（2026-12-26 已落地）**
+
+- **范围铁律**：只拆 core 内部模块，不改包边界、工具名、op 名、参数、MCP/桥接口，不改“只装 core 就能跑”的承诺。`sw_com.py`、`forge_server.py`、`forge_mcp.py`、`recorder.py`、`doc_guard.py`、`plan_gate.py`、`work_card.py`、`paths.py`、`support_levels.py` 等公共底座留在 core。
+- **原 `ops_doc.py`（1,906 行 / 24 op）拆为**：
+  - `doc_helpers.py`：文档类 op 共享辅助（参数白名单、文档名、tests 目录与测试件命名、附件命名、hash/回执、保存前关闭、`make_op_registry()`），不带 `@op`；
+  - `ops_document.py`（11 个 op）：`status` / `new` / `open` / `close` / `census` / `build` / `doc_tree` / `inspect` / `save` / `export` / `drawing`；
+  - `ops_props.py`（4 个 op）：`get_props` / `set_props` / `material` / `materials`；
+  - `ops_view.py`（3 个 op）：`view` / `section` / `capture`；
+  - `ops_sketch_datum.py`（6 个 op）：`dimension` / `plane` / `axis` / `sketch_face` / `ref_geometry` / `sketch_lengths`。
+- **自动发现约定**：每个 `ops_*.py` 通过 `OPS, op = make_op_registry()` 各自导出独立 `OPS` 字典，不允许跨文件共用或重复注册 op 名；`ops_doc.py` 拆空后删除。`ops_dev.py` 改引 `doc_helpers`，`ops_delivery.py` 与 `scripts/regression_verify_surface.py` 改引 `ops_document`。
+- **验收门禁**（以后继续拆 core 同样适用）：`python scripts/contract.py --check`；`node scripts/check-syntax.mjs`；`node scripts/smoke-hole-toolbox.mjs`；`python scripts/regression_bug_report.py`；`python scripts/regression_verify_surface.py`；核对 core 60 op 名字集合与参数零变化、计数保持 99 / 137 / 3 / 38、`drawing` op 仍可加载、ForgeDock 技能树 `classificationIssues=0`；同步运行副本 `D:\Forge Dock\sw-forge` 后 `POST 127.0.0.1:47901/reload` 返回 `ready:true, opCount:137` 并重启 ForgeDock；本地 commit，不主动 push。
+
+**阶段 B（暂缓，未经重新确认不执行）**
+
+- 现阶段不新增 `sw-forge-assembly` 等独立包：`ops_assembly.py` 原设计明确只操作当前活动文档，拆包会增加 bundles 配置与 DSH 重启成本，并破坏“只装 core 就能跑”的承诺。
+- 只有同时满足以下条件才重新评估：阶段 A 后 core 仍明显过大或职责混杂；用户明确接受安装形态变化；新增包在 DSH bundles、ForgeDock 技能树、安装脚本与发布流程中的成本可接受。候选顺序可先看 assembly（`assembly.js` 3 工具 + `ops_assembly.py` 4 op + `ops_motion.py` 1 op），但必须单独确认，不能自动执行。
+
+**变更记录**
+
+- 2026-12-26：初版定稿；阶段 A 落地并归档到本节，原独立方案记录删除。后续方案变更只在本条下追加日期、原因和确认人，不静默改口径。
 
 ## 2. 事故写进代码注释，带日期 / 时长 / 根因
 

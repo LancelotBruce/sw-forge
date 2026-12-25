@@ -215,7 +215,11 @@ packages/core/
    ├─ forge_server.py     主循环 + op 自动发现 + 文档预算守卫 + 归属簿 + _reclaim
    ├─ doc_guard.py        写操作文档守卫（doc 必填 / 防重名 / 用户件指纹确认 / M3 PID+配置+update_stamp 身份绑定）
    ├─ plan_gate.py        M2 写 op 计划预检 + plan_digest 两步提交闸门
-   ├─ ops_doc.py          十四个 op
+   ├─ doc_helpers.py      文档类 op 共享辅助（路径/命名/参数校验/回执/保存前关闭）
+   ├─ ops_document.py     文档生命周期、检查、保存导出、工程图四视图（11 个 op）
+   ├─ ops_props.py        自定义属性与材料（4 个 op）
+   ├─ ops_view.py         看图、剖切与截图（3 个 op）
+   ├─ ops_sketch_datum.py 尺寸、基准、草图面与参考几何（6 个 op）
    └─ sw_com.py           COM 层（取自 dsh-sw-drawing，已验证；M4 批量标志/写时暂停刷新/超时 marker 恢复）
 ```
 

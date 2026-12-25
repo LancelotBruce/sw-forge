@@ -1212,7 +1212,7 @@
     {
       "name": "axis",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_sketch_datum.py",
       "doc": "建基准轴：两个基准面求交（默认 上视 × 右视 → 沿 +Z 的 基准轴1）。",
       "support": {
         "level": "stable"
@@ -1250,7 +1250,7 @@
     {
       "name": "build",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_document.py",
       "doc": "",
       "support": {
         "level": "stable"
@@ -1270,7 +1270,7 @@
     {
       "name": "capture",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_view.py",
       "doc": "宽幅可控单视角截图（长件/工程图用）。",
       "support": {
         "level": "stable"
@@ -1279,7 +1279,7 @@
     {
       "name": "census",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_document.py",
       "doc": "只读清点：文档预算守卫的现状面板。不出判定、不阻断。",
       "support": {
         "level": "stable"
@@ -1297,7 +1297,7 @@
     {
       "name": "close",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_document.py",
       "doc": "先保存、再关闭。关掉文档把内存还回去——唯一会减文档数的 op。",
       "support": {
         "level": "stable"
@@ -1409,7 +1409,7 @@
     {
       "name": "dimension",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_sketch_datum.py",
       "doc": "2.2 尺寸：AutoDimension2 基准线法标注 + 回读 + 净间距核对（可 annotate=false 纯读）。",
       "support": {
         "level": "stable"
@@ -1418,7 +1418,7 @@
     {
       "name": "doc_tree",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_document.py",
       "doc": "轻量读取当前文档的真实特征树（只走特征链，不做几何/拓扑诊断）。",
       "support": {
         "level": "stable"
@@ -1427,7 +1427,7 @@
     {
       "name": "drawing",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_document.py",
       "doc": "出工程图：把磁盘上的零件/装配投影成标准视图，放进一张新图纸。",
       "support": {
         "level": "stable"
@@ -1580,7 +1580,7 @@
     {
       "name": "export",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_document.py",
       "doc": "导出 STL / STEP / PDF。只写目标文件，不动源文件。",
       "support": {
         "level": "stable"
@@ -1811,7 +1811,7 @@
     {
       "name": "get_props",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_props.py",
       "doc": "读自定义属性（批量，可按名字过滤，可穿透到工程图的参考模型）。",
       "support": {
         "level": "stable"
@@ -1865,7 +1865,7 @@
     {
       "name": "inspect",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_document.py",
       "doc": "",
       "support": {
         "level": "stable"
@@ -1919,7 +1919,7 @@
     {
       "name": "material",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_props.py",
       "doc": "指派零件材料（IPartDoc.SetMaterialPropertyName2）。",
       "support": {
         "level": "stable"
@@ -1928,7 +1928,7 @@
     {
       "name": "materials",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_props.py",
       "doc": "材料诊断：当前材料 + 解析 .sldmat 库内材料名 + 按 requested 给相近建议。",
       "support": {
         "level": "stable"
@@ -2050,7 +2050,7 @@
     {
       "name": "new",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_document.py",
       "doc": "新建文档。给了 name 就当场命名落盘，不留\"零件N\"这种没名字的壳。",
       "support": {
         "level": "stable"
@@ -2059,7 +2059,7 @@
     {
       "name": "open",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_document.py",
       "doc": "",
       "support": {
         "level": "stable"
@@ -2113,7 +2113,7 @@
     {
       "name": "plane",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_sketch_datum.py",
       "doc": "基准面。四种模式：",
       "support": {
         "level": "stable"
@@ -2149,7 +2149,7 @@
     {
       "name": "ref_geometry",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_sketch_datum.py",
       "doc": "读/写参考几何显示开关：planes/sketches/origins/axes/curves/temp_axes。",
       "support": {
         "level": "stable"
@@ -2191,7 +2191,7 @@
     {
       "name": "save",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_document.py",
       "doc": "没给 path：原地保存（Save2）。给了 path：另存（Extension.SaveAs）。",
       "support": {
         "level": "stable"
@@ -2200,7 +2200,7 @@
     {
       "name": "section",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_view.py",
       "doc": "剖面视图：任意基准面 / 任意实体平面 + 偏移 + 双轴旋转，看零件内部。",
       "support": {
         "level": "stable"
@@ -2218,7 +2218,7 @@
     {
       "name": "set_props",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_props.py",
       "doc": "写 / 删自定义属性（批量）。逐条回执，Add3、Delete2 的码原样带回来。",
       "support": {
         "level": "stable"
@@ -2254,7 +2254,7 @@
     {
       "name": "sketch_face",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_sketch_datum.py",
       "doc": "在实体面上画草图（0.5.0 新增，对应补齐清单 2.1）。",
       "support": {
         "level": "stable"
@@ -2272,7 +2272,7 @@
     {
       "name": "sketch_lengths",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_sketch_datum.py",
       "doc": "枚举草图段长求和（mm），用于扫描路径展开长度自检。",
       "support": {
         "level": "stable"
@@ -2299,7 +2299,7 @@
     {
       "name": "status",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_document.py",
       "doc": "链路 + SolidWorks 状态 + 文档面板。",
       "support": {
         "level": "stable"
@@ -2454,7 +2454,7 @@
     {
       "name": "view",
       "package": "core",
-      "file": "packages/core/py/ops_doc.py",
+      "file": "packages/core/py/ops_view.py",
       "doc": "看图。",
       "support": {
         "level": "stable"

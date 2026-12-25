@@ -1844,7 +1844,7 @@ def close_document(sw, doc, discard: bool = True) -> dict[str, Any]:
     `discard=True`（默认）先 `SetSaveFlag()` 清脏标记再关——**等于放弃改动**。
     0.3.1 起这个默认值只给"守卫回收"这类明确不需要内容的场景用；
     正常调用方应该先存盘（`save_in_place` / Extension.SaveAs）再关，
-    见 ops_doc.close 的 `save` 参数。传 `discard=False` 时不清脏标记。
+    见 ops_document.close 的 `save` 参数。传 `discard=False` 时不清脏标记。
 
     **只能用 CloseDoc。** `IModelDoc2.Close()` 在本机 SW2024 上会把整个
     SLDWORKS 打死：实测 `(-2147023170, '远程过程调用失败。')`，紧接着
