@@ -556,6 +556,7 @@ class ForgeDockWindow(QMainWindow):
         self._feature_tree_last_ok = 0.0
         self._ft_item_by_key: dict = {}
         self._ft_keys_by_name: dict = {}
+        self._ft_expanded_keys: set = set()
         self._action_view_syncing = False
         self._last_agent_snapshot = {}
         self._agent_busy = False
@@ -1357,6 +1358,14 @@ class ForgeDockWindow(QMainWindow):
         ft_head.setSpacing(8)
         ft_head.addWidget(_section_title("特征树"))
         ft_head.addStretch(1)
+        self.ft_expand_btn = _button("展开", ghost=True)
+        self.ft_expand_btn.setToolTip("展开全部特征及其下的草图")
+        self.ft_expand_btn.clicked.connect(self.expand_all_features)
+        ft_head.addWidget(self.ft_expand_btn)
+        self.ft_collapse_btn = _button("折叠", ghost=True)
+        self.ft_collapse_btn.setToolTip("折叠所有子节点，只保留顶层特征；点特征前的箭头可单独展开")
+        self.ft_collapse_btn.clicked.connect(self.collapse_all_features)
+        ft_head.addWidget(self.ft_collapse_btn)
         self.ft_refresh_btn = _button("刷新", ghost=True)
         self.ft_refresh_btn.setToolTip("重新从 SolidWorks 读取当前文档的真实特征树")
         self.ft_refresh_btn.clicked.connect(lambda: self.refresh_feature_tree(manual=True))
@@ -1367,10 +1376,14 @@ class ForgeDockWindow(QMainWindow):
         self.ft_tree.setHeaderHidden(True)
         self.ft_tree.setColumnCount(1)
         self.ft_tree.setIndentation(16)
+        self.ft_tree.setRootIsDecorated(True)
+        self.ft_tree.setItemsExpandable(True)
         self.ft_tree.setUniformRowHeights(True)
         self.ft_tree.setSelectionMode(QAbstractItemView.SingleSelection)
         self.ft_tree.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.ft_tree.itemSelectionChanged.connect(self.on_feature_tree_selected)
+        self.ft_tree.itemExpanded.connect(self._on_feature_tree_expanded)
+        self.ft_tree.itemCollapsed.connect(self._on_feature_tree_collapsed)
         lv.addWidget(self.ft_tree, 1)
         left.setMinimumWidth(230)
         splitter.addWidget(left)
@@ -1586,6 +1599,9 @@ class ForgeDockWindow(QMainWindow):
         parent = item.parent()
         while parent is not None:
             parent.setExpanded(True)
+            parent_key = self._tree_item_key(parent)
+            if parent_key:
+                self._ft_expanded_keys.add(parent_key)
             parent = parent.parent()
         self.ft_tree.setCurrentItem(item)
         item.setSelected(True)
@@ -1596,6 +1612,37 @@ class ForgeDockWindow(QMainWindow):
             "key": str(item.data(0, Qt.UserRole) or ""),
         }
         return True
+
+    @staticmethod
+    def _tree_item_key(item) -> str:
+        if item is None:
+            return ""
+        return str(item.data(0, Qt.UserRole) or item.data(0, Qt.UserRole + 1) or "")
+
+    def _on_feature_tree_expanded(self, item):
+        key = self._tree_item_key(item)
+        if key and item.childCount() > 0:
+            self._ft_expanded_keys.add(key)
+
+    def _on_feature_tree_collapsed(self, item):
+        key = self._tree_item_key(item)
+        if key:
+            self._ft_expanded_keys.discard(key)
+
+    def expand_all_features(self):
+        if not hasattr(self, "ft_tree"):
+            return
+        self.ft_tree.expandAll()
+        self._ft_expanded_keys = {
+            key for key, item in self._ft_item_by_key.items()
+            if item.childCount() > 0
+        }
+
+    def collapse_all_features(self):
+        if not hasattr(self, "ft_tree"):
+            return
+        self.ft_tree.collapseAll()
+        self._ft_expanded_keys.clear()
 
     def _clear_tree_selection(self):
         if not hasattr(self, "ft_tree"):
@@ -1711,6 +1758,7 @@ class ForgeDockWindow(QMainWindow):
                 self.ft_tree.blockSignals(False)
             self._ft_item_by_key = {}
             self._ft_keys_by_name = {}
+            self._ft_expanded_keys.clear()
             return
         if hasattr(self, "ft_sub"):
             self.ft_sub.setText("特征树读取失败：%s" % (message or code or "未知错误")[:100])
@@ -1735,6 +1783,7 @@ class ForgeDockWindow(QMainWindow):
             bits.append("更新 " + (read_at[11:19] if len(read_at) >= 19 else read_at))
         self.ft_sub.setText(" · ".join(bits))
 
+        previous_expanded = set(self._ft_expanded_keys)
         self.ft_tree.blockSignals(True)
         self.ft_tree.clear()
         self._ft_item_by_key = {}
@@ -1769,10 +1818,15 @@ class ForgeDockWindow(QMainWindow):
                         add_nodes(item, children)
 
             add_nodes(self.ft_tree, nodes)
-            if int(data.get("count") or len(nodes)) <= 120:
-                self.ft_tree.expandAll()
-            else:
-                self.ft_tree.expandToDepth(1)
+            # 默认只显示顶层特征（新节点本身就是折叠的）；特征下挂的草图/子特征
+            # 点箭头再展开。自动刷新时保留用户已展开的节点，避免刷新后弹回去。
+            valid_expanded = set()
+            for key in previous_expanded:
+                item = self._ft_item_by_key.get(key)
+                if item is not None and item.childCount() > 0:
+                    item.setExpanded(True)
+                    valid_expanded.add(key)
+            self._ft_expanded_keys = valid_expanded
         self.ft_tree.blockSignals(False)
 
         restore_name = ""
