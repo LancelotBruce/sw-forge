@@ -1,5 +1,10 @@
 # 版本记录
 
+## [未发布] 2026-12-26（T13：空间几何指纹内核原型）
+
+- 新增 `packages/core/py/geom_fingerprint.py`（`t13.v1`，纯计算，不碰 COM）：吸收 `solidworks-automation-skill` 两级指纹方向并重构为三层——刚体不变/面边顺序无关的 `shapeHash`（`topologyHash` + `metricsHash`；只收体积/面积/实体数与面/边内禀描述子，剥掉中心/法向/轴向/特征名/历史）、独立 Frame `poseHash`（复用 `spatial`，支持 SW `transform16`）、Hungarian 一对一容错匹配 `match_entities`（位置/角度/尺寸硬门槛，未匹配虚拟列，仅在换候选仍可行时报 `ambiguous`）；`diff_fingerprints` 输出哈希变化、数值 delta 与位姿差。
+- 新增离线回归 `scripts/regression_geom_fingerprint.py`：8 项 PASS（hash 稳定、形状对位姿/顺序不变、几何变化区分、diff/位姿差、Transform2→Frame、非贪心一对一、门槛/增删/改半径、对称歧义）。不改 `geom_assert.py` 默认轻量快照，不新增工具/op、无生产依赖变更；实机夹具 `scripts/regression_war_fingerprint.py`（`deep_snapshot(doc)` + 10 个代表写操作）待下一步。
+
 ## [未发布] 2026-12-26（第一批工具治理：消除命名歧义）
 
 - JS 工具改名（只改工具名与说明，op 名/参数/功能不变，数量仍为 114 工具 / 137 op）：`sw_forge_measure` → `sw_forge_measure_mesh`（明确是离线 STL 网格测量；SW 质量属性对应 `sw_forge_mass_properties` / op `inspect`）。同步 `support_levels.py`、ForgeDock 技能树、`TOOLS.md`、core README / 库说明、`delivery-verify.md`、`library.js` / `ops_library.py` 提示文案。
