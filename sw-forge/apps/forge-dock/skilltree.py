@@ -25,7 +25,7 @@ import theme
 PACKAGES = [
     {
         "key": "core", "title": "核心基础", "label": "核心基础", "tech": "sw-forge", "badge": "核心包",
-        "desc": "文档读写、草图与建模、装配、检查、材料、参考图与诊断",
+        "desc": "文档读写、草图与建模、装配检查、材料、视图交付与开发诊断",
         "color": "#3B82F6",
         "branches": [
             ("文件与文档", "新建、打开、保存、导出、属性与文件索引", [
@@ -42,16 +42,20 @@ PACKAGES = [
             ("参考几何", "基准面、参考几何与基准轴", [
                 "sw_forge_ref_plane", "sw_forge_ref_geometry", "sw_forge_axis",
             ]),
-            ("装配与实体", "装配、干涉检查、BOM、运动算例与实体布尔", [
+            ("编辑与撤销", "撤销与重做", [
+                "sw_forge_undo", "sw_forge_redo",
+            ]),
+            ("装配、运动与实体", "装配、干涉检查、BOM、运动算例与实体布尔", [
                 "sw_forge_assembly", "sw_forge_interference_detection",
                 "sw_forge_bill_of_materials", "motion", "combine",
             ]),
-            ("测量与检查", "质量、测量、设计研究、交付审计与保留检查", [
-                "sw_forge_mass_properties", "sw_forge_measure",
-                "sw_forge_delivery_audit", "sw_forge_design_study",
-                "sw_gate_census", "check_retention", "verify_delivery",
+            ("测量与分析", "质量、测量与设计研究", [
+                "sw_forge_mass_properties", "sw_forge_measure", "sw_forge_design_study",
             ]),
-            ("视图与参考图", "视图、截图、剖面、参考图描线与叠加", [
+            ("交付核验", "交付审计、保留检查、闸门统计与交付证据核验", [
+                "sw_forge_delivery_audit", "sw_gate_census", "check_retention", "verify_delivery",
+            ]),
+            ("视图、截图与参考图", "视图、截图、剖面、参考图描线与叠加、窗口控制", [
                 "sw_forge_view", "sw_forge_capture", "sw_forge_section",
                 "ref_trace", "ref_overlay", "win_frame",
             ]),
@@ -59,16 +63,15 @@ PACKAGES = [
                 "sw_doc_material", "sw_doc_materials", "sw_forge_library_part",
                 "sw_forge_lookup_api",
             ]),
-            ("编辑与撤销", "撤销与重做", [
-                "sw_forge_undo", "sw_forge_redo",
-            ]),
             ("模板逆向", "模板特征树/草图/尺寸提取与派生重建", [
                 "template_reverse",
             ]),
-            ("开发与诊断", "开发闸、日志、Bug 上报、健康检查与自检恢复", [
+            ("开发与日志", "开发闸会话、日志标记与 Bug 上报", [
                 "sw_forge_dev_new", "sw_forge_dev_list", "sw_forge_dev_close",
-                "sw_forge_dev_gate", "sw_forge_log", "sw_forge_log_mark",
-                "sw_forge_bug_report", "health_check", "recover", "selftest",
+                "sw_forge_dev_gate", "sw_forge_log", "sw_forge_log_mark", "sw_forge_bug_report",
+            ]),
+            ("诊断与恢复", "环境健康检查、模态框恢复与端到端自检", [
+                "health_check", "recover", "selftest",
             ]),
         ],
     },
@@ -77,7 +80,7 @@ PACKAGES = [
         "desc": "圆角、倒角、抽壳、拔模、阵列、孔、螺纹、曲线与特征编辑",
         "color": "#F59E0B",
         "branches": [
-            ("特征编辑与树维护", "重命名/删除/压缩特征，清理与回读草图", [
+            ("特征树与草图维护", "重命名/删除/压缩特征，清理与回读草图", [
                 "sw_feat_edit_feature", "feat_delete", "feat_rename",
                 "feat_suppress", "feat_unsuppress", "sketch_cleanup", "sketch_info",
             ]),
@@ -97,19 +100,23 @@ PACKAGES = [
                 "sw_feat_helix", "sw_feat_project_curve", "sw_feat_split_line",
                 "sw_feat_sweep_cut",
             ]),
-            ("辅助选择", "按条件选取面、边或实体", ["sw_feat_pick"]),
+            ("选择与探针", "按条件选取面、边或实体，以及模型空间点探针", [
+                "sw_feat_pick", "sw_feat_probe",
+            ]),
         ],
     },
     {
         "key": "surface", "title": "曲面建模", "label": "曲面建模", "tech": "sw-forge-surface", "badge": "曲面包",
-        "desc": "旋转、扫掠、放样、补面、缝合与加厚",
+        "desc": "旋转、扫掠、放样、补面、缝合、剪裁与加厚",
         "color": "#06B6D4",
         "branches": [
-            ("曲面生成", "旋转、扫掠、放样、填充、平面区域与曲面拉伸", [
+            ("曲面生成", "旋转、扫掠、放样、填充、边界曲面、平面区域与曲面拉伸", [
                 "sw_surf_revolve", "sw_surf_sweep", "sw_surf_loft", "sw_surf_fill",
-                "surf_planar", "surf_extrude",
+                "sw_surf_net_blend", "surf_planar", "surf_extrude",
             ]),
-            ("曲面处理", "缝合曲面与加厚成实体", ["sw_surf_knit", "sw_surf_thicken"]),
+            ("曲面处理", "缝合、剪裁与加厚成实体", [
+                "sw_surf_knit", "sw_surf_trim", "sw_surf_thicken",
+            ]),
         ],
     },
     {
@@ -120,13 +127,15 @@ PACKAGES = [
             ("导入与转换", "多格式网格导入、CAD/Blender 转换与格式转换", [
                 "sw_mesh_import", "sw_blender_convert", "sw_cad_to_mesh", "sw_mesh_convert",
             ]),
-            ("信息与拆件", "网格信息、连通分量与切片", [
+            ("信息、拆件与切片", "网格信息、连通分量与切片", [
                 "sw_mesh_info", "sw_mesh_components", "sw_mesh_slice",
             ]),
             ("比对与视图", "网格比对、外形比对与多视图", [
                 "sw_mesh_compare", "sw_mesh_shape_compare", "sw_mesh_views",
             ]),
-            ("版本不适配", "网格转曲面：SW2024 不兼容，需 SW2022 及以下", ["mesh_to_surface"]),
+            ("网格转曲面", "网格拟合成曲面；当前版本不适配，入口保留", [
+                "mesh_to_surface",
+            ]),
         ],
     },
     {
@@ -137,26 +146,34 @@ PACKAGES = [
             ("尺寸读写", "列出、检查与设置模型尺寸", [
                 "sw_param_list", "sw_param_check", "sw_param_set",
             ]),
-            ("配置与方程式", "配置切换与方程式读写", ["sw_param_config", "sw_param_equation"]),
+            ("配置与方程式", "配置切换与方程式读写", [
+                "sw_param_config", "sw_param_equation",
+            ]),
         ],
     },
     {
         "key": "drawing", "title": "工程图", "label": "工程图", "tech": "sw-forge-drawing", "badge": "工程图包",
-        "desc": "视图、标题栏、标注、明细表、国标查表与 DXF/DWG 导出",
+        "desc": "视图、标题栏、尺寸公差、粗糙度/基准、明细表、国标查表与 DXF/DWG 导出",
         "color": "#EC4899",
         "branches": [
             ("图纸与视图", "新建图纸、投影视图、剖视与局部视图", [
                 "sw_dwg_view", "sw_dwg_sheet", "sw_dwg_section", "sw_dwg_detail_view",
             ]),
-            ("标注与注释", "标题栏、尺寸标注与注释", [
-                "sw_dwg_title", "sw_dwg_pick", "sw_dwg_dimension",
-                "sw_dwg_dimensions", "sw_dwg_annotate",
+            ("尺寸与公差", "拾取视图实体、尺寸标注、尺寸清单与公差/配合", [
+                "sw_dwg_pick", "sw_dwg_dimension", "sw_dwg_dimensions", "sw_dwg_tolerance",
             ]),
-            ("明细表", "插入与读取 BOM 明细表", ["sw_dwg_bom", "sw_dwg_read_bom"]),
-            ("国标与审核", "GB 查表、图纸检查与审核", [
+            ("标题与注释", "标题栏、模型尺寸导入、表面粗糙度与基准标签", [
+                "sw_dwg_title", "sw_dwg_annotate", "sw_dwg_roughness", "sw_dwg_datum",
+            ]),
+            ("明细表", "插入与读取 BOM 明细表", [
+                "sw_dwg_bom", "sw_dwg_read_bom",
+            ]),
+            ("国标与审核", "GB 查表、图纸检查与只读审核", [
                 "sw_gb_lookup", "sw_dwg_check", "sw_dwg_review",
             ]),
-            ("导出", "导出 DXF/DWG 图纸", ["sw_dwg_export"]),
+            ("导出", "导出 DXF/DWG 图纸", [
+                "sw_dwg_export",
+            ]),
         ],
     },
     {
@@ -164,18 +181,22 @@ PACKAGES = [
         "desc": "基体法兰、褶边、展平与折回",
         "color": "#84CC16",
         "branches": [
-            ("钣金特征", "基体法兰、褶边、展平与折回", ["sw_forge_sheet_metal"]),
+            ("钣金成形与展开", "基体法兰、褶边、展平与折回的钣金总入口", [
+                "sw_forge_sheet_metal",
+            ]),
         ],
     },
     {
         "key": "analysis", "title": "工艺分析", "label": "工艺分析", "tech": "sw-forge-analysis", "badge": "分析包",
-        "desc": "DFM 工艺自检、内置工艺档位与参考核验",
+        "desc": "可制造性（DFM）工艺自检、内置工艺档位与参考核验",
         "color": "#EF4444",
         "branches": [
-            ("DFM 工艺自检", "内置工艺档位与设计工艺审查", [
+            ("工艺自检", "内置工艺档位（DFM）与可制造性复核", [
                 "sw_forge_dfm_profiles", "sw_forge_dfm_review",
             ]),
-            ("参考核验", "参考图/尺寸与建模结果对照核验", ["sw_reference_check"]),
+            ("参考核验", "参考图/尺寸与建模结果对照核验", [
+                "sw_reference_check",
+            ]),
         ],
     },
 ]
@@ -187,6 +208,41 @@ LEAF_STYLES = {
     "opbeta": {"bg": "#2A1D10", "border": "#A96624", "text": "#FFD2A6", "dot": "#FF9E3D", "dash": True},
     "exp": {"bg": "#161D29", "border": "#46566D", "text": "#A8B6CA", "dot": "#8EA3C2", "dash": True},
 }
+
+
+def classification_issues(contract: dict) -> list[str]:
+    """检查 PACKAGES 与 contract 的映射一致性：漏分、错包、重复。
+
+    返回中文问题列表；空列表表示分类与当前 contract 完全对齐。
+    新增工具若还没登记到 PACKAGES，会作为「未归类」出现在树里，同时在这里被列出。
+    """
+    tools = {t["name"]: t for t in contract.get("tools") or [] if isinstance(t, dict) and t.get("name")}
+    ops = {o["name"]: o for o in contract.get("ops") or [] if isinstance(o, dict) and o.get("name")}
+    op_only = set(contract.get("opOnly") or [])
+    valid = set(tools) | op_only
+    issues: list[str] = []
+    seen: dict[str, str] = {}
+    for pkg in PACKAGES:
+        pkey = pkg["key"]
+        for spec in pkg["branches"]:
+            bname = spec[0]
+            keys = spec[2] if len(spec) >= 3 else spec[1]
+            for key in keys:
+                where = f"{pkey}/{bname}"
+                if key not in valid:
+                    issues.append(f"{where}: 未知条目 {key}")
+                    continue
+                actual = tools[key].get("package") if key in tools else (ops.get(key) or {}).get("package")
+                if actual and actual != pkey:
+                    issues.append(f"{where}: {key} 属于 {actual} 包，不应挂在 {pkey} 包")
+                if key in seen:
+                    issues.append(f"{key} 重复归类：{seen[key]} 与 {where}")
+                else:
+                    seen[key] = where
+    for key in sorted(valid - set(seen)):
+        actual = tools[key].get("package") if key in tools else (ops.get(key) or {}).get("package")
+        issues.append(f"{actual or '?'}: 工具未归类 {key}")
+    return issues
 
 
 def _status(registered: bool, level: str) -> str:
@@ -327,6 +383,9 @@ def build_tree_data(contract: dict, version: str = "unknown", updated: str = "")
         total_beta += beta
         total_exp += exp
 
+    unclassified = sum(
+        len(b["leaves"]) for p in packages_data for b in p["branches"] if b["name"] == "未归类"
+    )
     tool_stable = sum(1 for t in tools.values() if (t.get("support") or {}).get("level", "stable") == "stable")
     tool_beta = len(tools) - tool_stable
     op_levels = [(o.get("support") or {}).get("level", "stable") for o in ops.values()]
@@ -354,9 +413,11 @@ def build_tree_data(contract: dict, version: str = "unknown", updated: str = "")
             "stable": total_stable,
             "beta": total_beta,
             "experimental": total_exp,
+            "unclassified": unclassified,
         },
         "packages": packages_data,
         "mcpTools": mcp_tools,
+        "classificationIssues": classification_issues(contract),
     }
 
 
