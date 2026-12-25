@@ -682,6 +682,9 @@ class ForgeDockWindow(QMainWindow):
         self._dev_timer = QTimer(self)
         self._dev_timer.setInterval(2000)
         self._dev_timer.timeout.connect(self._poll_dev_changes)
+        self._dev_remote_timer = QTimer(self)
+        self._dev_remote_timer.setInterval(15000)
+        self._dev_remote_timer.timeout.connect(self._poll_dev_remote)
         self._tree_timer = QTimer(self)
         self._tree_timer.setInterval(2000)
         self._tree_timer.timeout.connect(self._poll_tree_changes)
@@ -3400,6 +3403,7 @@ class ForgeDockWindow(QMainWindow):
             self._start_dev_scans()
         else:
             self._dev_timer.stop()
+            self._dev_remote_timer.stop()
             self._dev_pending_at = None
             if self.stack.currentIndex() == len(PAGE_META):
                 self.switch_page(len(PAGE_META) - 1)
@@ -3410,6 +3414,8 @@ class ForgeDockWindow(QMainWindow):
             return
         if hasattr(self, "_dev_timer") and not self._dev_timer.isActive():
             self._dev_timer.start()
+        if hasattr(self, "_dev_remote_timer") and not self._dev_remote_timer.isActive():
+            self._dev_remote_timer.start()
         self._dev_last_sig = None
         self._dev_pending_at = None
         self._scan_dev_local()
@@ -3421,7 +3427,7 @@ class ForgeDockWindow(QMainWindow):
         self._render_dev_page()
         if self._dev_local is None and not self._dev_scanning_local:
             self._scan_dev_local()
-        if self._dev_remote is None and not self._dev_scanning_remote:
+        if not self._dev_scanning_remote:
             self._refresh_dev_remote()
 
     def _poll_dev_changes(self):
@@ -3451,6 +3457,13 @@ class ForgeDockWindow(QMainWindow):
             self._dev_sig_scanning = False
 
         self.run_async(work, done, failed)
+
+    def _poll_dev_remote(self):
+        if not self._dev_mode or self._dev_scanning_remote:
+            return
+        if self.stack.currentIndex() != len(PAGE_META):
+            return
+        self._refresh_dev_remote()
 
     def _scan_dev_local(self):
         if not self._dev_mode or self._dev_scanning_local:
