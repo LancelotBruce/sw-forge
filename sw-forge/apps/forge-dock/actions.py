@@ -1369,6 +1369,113 @@ def translate_events_with_meta(events: list[dict]) -> tuple[list[dict], list[dic
     return _translate_core(events)
 
 
+_SOLIDWORKS_DOC_EXTS = (".sldprt", ".sldasm", ".slddrw")
+
+
+def _basename(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return text.replace("/", "\\").rsplit("\\", 1)[-1].strip()
+
+
+def _doc_name_from_value(value: Any) -> str:
+    name = _basename(value)
+    if name.lower().endswith(_SOLIDWORKS_DOC_EXTS):
+        return name
+    return ""
+
+
+def _find_doc_name(value: Any, depth: int = 0) -> str:
+    if value is None or depth > 4:
+        return ""
+    if isinstance(value, dict):
+        for key in ("doc", "docPath", "document", "part", "title"):
+            found = _doc_name_from_value(value.get(key))
+            if found:
+                return found
+        for key in ("args", "res", "end", "submit", "raw", "data", "result"):
+            if key in value:
+                found = _find_doc_name(value.get(key), depth + 1)
+                if found:
+                    return found
+        return ""
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith(("{", "[")):
+            try:
+                return _find_doc_name(json.loads(text), depth + 1)
+            except Exception:  # noqa: BLE001
+                return ""
+        return ""
+    if isinstance(value, list):
+        for item in value[:8]:
+            found = _find_doc_name(item, depth + 1)
+            if found:
+                return found
+    return ""
+
+
+def action_doc_name(action: dict) -> str:
+    """动作所属零件名（优先 action.doc，其次从 raw 嵌套记录里找）。"""
+    if not isinstance(action, dict):
+        return ""
+    direct = _basename(action.get("doc"))
+    if direct:
+        return direct
+    return _find_doc_name(action.get("raw"))
+
+
+def filter_actions_for_current_doc(actions: list[dict], current_doc: str) -> list[dict]:
+    """只保留当前零件最近一段连续动作；旧零件记录不进入右侧动作流。
+
+    允许当前零件动作之间夹杂没有文档字段的桥接/Agent 动作；遇到明确属于
+    其他零件的动作时截断。当前零件还没产生动作、只有尾部未知文档动作时，
+    保留尾部未知动作，避免刚打开零件时把已发生的调用全隐藏。
+    """
+    items = list(actions or [])
+    wanted = _basename(current_doc).lower()
+    if not wanted or wanted == "未打开零件":
+        return []
+    docs = [action_doc_name(a).lower() for a in items]
+    times = [_parse_ts(a.get("time")) for a in items]
+    matches = [idx for idx, name in enumerate(docs) if name == wanted]
+    if not matches:
+        start = len(items)
+        while start > 0 and docs[start - 1] == "":
+            start -= 1
+        return items[start:] if start < len(items) else []
+
+    def _near(idx_a: int, idx_b: int, limit: float = 120.0) -> bool:
+        a, b = times[idx_a], times[idx_b]
+        if a is None or b is None:
+            return True
+        return abs(b - a) <= limit
+
+    anchor = matches[-1]
+    start = anchor
+    while start > 0:
+        prev_doc = docs[start - 1]
+        if prev_doc == wanted:
+            start -= 1
+            continue
+        if prev_doc == "" and _near(start - 1, start, 30.0):
+            start -= 1
+            continue
+        break
+    end = anchor
+    while end + 1 < len(items):
+        next_doc = docs[end + 1]
+        if next_doc == wanted:
+            end += 1
+            continue
+        if next_doc == "" and _near(end, end + 1):
+            end += 1
+            continue
+        break
+    return items[start:end + 1]
+
+
 def action_feature_names(action: dict) -> list[str]:
     return [str(r.get("name") or "") for r in action.get("features") or [] if r.get("name")]
 

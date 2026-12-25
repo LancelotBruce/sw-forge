@@ -1568,10 +1568,38 @@ class ForgeDockWindow(QMainWindow):
         self._render_unattributed_alerts()
         self._render_action_stream()
 
+    def _current_part_name(self) -> str:
+        if not hasattr(self, "ft_title"):
+            return ""
+        title = self.ft_title.text().strip()
+        if not title or title == "未打开零件":
+            return ""
+        return title
+
+    def _current_part_actions(self) -> list[dict]:
+        """右侧动作流只展示当前零件最近一段动作。"""
+        if not hasattr(self, "ft_title"):
+            return list(self._action_rows)
+        part = self._current_part_name()
+        if not part:
+            return []
+        return action_log.filter_actions_for_current_doc(self._action_rows, part)
+
     def _render_unattributed_alerts(self):
         if not hasattr(self, "action_unmatched_alert"):
             return
         alerts = getattr(self, "_unattributed_alerts", []) or []
+        if hasattr(self, "ft_title"):
+            current_actions = self._current_part_actions()
+            if not current_actions:
+                alerts = []
+            else:
+                times = [str(a.get("time") or "") for a in current_actions
+                         if str(a.get("time") or "")]
+                if times:
+                    cutoff = min(times)
+                    alerts = [a for a in alerts
+                              if str(a.get("time") or "") >= cutoff]
         if not alerts:
             self.action_unmatched_alert.setVisible(False)
             return
@@ -1674,7 +1702,7 @@ class ForgeDockWindow(QMainWindow):
         hide_readonly = bool(self.action_hide_readonly.isChecked()) if hasattr(self, "action_hide_readonly") else False
         query = self.action_search.text().strip().lower() if hasattr(self, "action_search") else ""
         out = []
-        for action in self._action_rows:
+        for action in self._current_part_actions():
             if only_problems and not action_log.action_is_problem(action):
                 continue
             if hide_readonly and action.get("readOnly"):
@@ -1700,17 +1728,20 @@ class ForgeDockWindow(QMainWindow):
             return
         err = 0
         warn = 0
-        for action in self._action_rows:
+        for action in self._current_part_actions():
             severity = action_log.action_severity(action)
             if severity == "error":
                 err += 1
             elif severity == "warn":
                 warn += 1
+        part = self._current_part_name()
+        part_tip = ("当前零件：%s\n只统计这个零件的动作，旧零件记录不在这里显示。"
+                    % part) if part else "当前未识别到活动零件，右侧动作流为空。"
         c = theme.COLORS
         if not err and not warn:
             self.action_problem_summary.setText(
                 "<span style='color:%s; font-weight:700'>✔ 无错误/告警</span>" % c["ok"])
-            self.action_problem_summary.setToolTip("当前动作流中没有错误、失败、拦截或伴随提示音/弹窗告警的动作")
+            self.action_problem_summary.setToolTip(part_tip + "\n当前零件动作流中没有错误、失败、拦截或伴随提示音/弹窗告警的动作")
             return
         parts = []
         if err:
@@ -1721,7 +1752,7 @@ class ForgeDockWindow(QMainWindow):
                 "<span style='color:%s; font-weight:800'>⚠ 告警 %d</span>" % (c["warn"], warn))
         self.action_problem_summary.setText(" · ".join(parts))
         self.action_problem_summary.setToolTip(
-            "错误 %d 条（红色），告警 %d 条（黄色）。勾选“只看错误/告警”只显示这些动作。"
+            part_tip + "\n错误 %d 条（红色），告警 %d 条（黄色）。勾选“只看错误/告警”只显示这些动作。"
             % (err, warn)
         )
 
@@ -1729,6 +1760,7 @@ class ForgeDockWindow(QMainWindow):
         if not hasattr(self, "action_list"):
             return
         self._update_action_problem_summary()
+        current_actions = self._current_part_actions()
         rows = self._filtered_actions()
         shown = rows[-500:]
         self._action_visible = shown
@@ -1786,7 +1818,12 @@ class ForgeDockWindow(QMainWindow):
         if self.action_follow.isChecked() and self.action_list.count():
             self.action_list.scrollToBottom()
 
-        total = len(self._action_rows)
+        total = len(current_actions)
+        part = self._current_part_name()
+        self.action_count.setToolTip(
+            ("当前零件：%s\n只显示这个零件的动作，旧零件记录不在这里显示；原始日志仍保留。" % part)
+            if part else "当前未识别到活动零件，右侧动作流为空；原始日志仍保留。"
+        )
         if self.action_only_problems.isChecked():
             self.action_count.setText("错误/告警 %d / 动作 %d" % (len(rows), total))
         elif len(rows) != total:
@@ -1909,7 +1946,7 @@ class ForgeDockWindow(QMainWindow):
         self._selected_feature = {"key": key, "name": name}
         matches = [a for a in self._action_visible
                    if action_log.action_matches_feature(a, name, key)]
-        all_matches = [a for a in self._action_rows
+        all_matches = [a for a in self._current_part_actions()
                        if action_log.action_matches_feature(a, name, key)]
         if matches:
             action = matches[-1]
@@ -2004,6 +2041,8 @@ class ForgeDockWindow(QMainWindow):
             self._ft_item_by_key = {}
             self._ft_keys_by_name = {}
             self._ft_expanded_keys.clear()
+            if hasattr(self, "action_list"):
+                self._render_action_stream()
             return
         if hasattr(self, "ft_sub"):
             self.ft_sub.setText("特征树读取失败：%s" % (message or code or "未知错误")[:100])
@@ -2014,6 +2053,7 @@ class ForgeDockWindow(QMainWindow):
         data = self._feature_tree_data or {}
         nodes = data.get("nodes") if isinstance(data.get("nodes"), list) else []
         title = str(data.get("title") or "").strip() or "未打开零件"
+        previous_title = self.ft_title.text().strip()
         self.ft_title.setText(title)
         bits: list[str] = []
         if data.get("docType"):
@@ -2085,6 +2125,8 @@ class ForgeDockWindow(QMainWindow):
             self._select_feature_in_tree(restore_name)
         else:
             self._clear_tree_selection()
+        if title != previous_title and hasattr(self, "action_list"):
+            self._render_action_stream()
 
     def _build_agents_page(self) -> QWidget:
         page = QWidget()
