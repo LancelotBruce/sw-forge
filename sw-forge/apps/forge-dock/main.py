@@ -1321,6 +1321,14 @@ class ForgeDockWindow(QMainWindow):
         self.action_count = QLabel("等待动作…")
         self.action_count.setObjectName("actionCount")
         bar.addWidget(self.action_count)
+        self.action_unmatched_alert = QLabel("")
+        self.action_unmatched_alert.setVisible(False)
+        self.action_unmatched_alert.setStyleSheet(
+            "color: %s; font-weight: 700;" % theme.COLORS["warn"])
+        self.action_unmatched_alert.setToolTip(
+            "这些 SolidWorks 提示音/弹窗发生时，没有检测到正在执行的 AI 工具动作"
+            "（可能是手动操作或非桥接工具触发）；它们只保留在原始日志里，不作为动作步骤显示。")
+        bar.addWidget(self.action_unmatched_alert)
         bar.addStretch(1)
 
         self.action_hide_readonly = QCheckBox("隐藏只读动作")
@@ -1461,8 +1469,34 @@ class ForgeDockWindow(QMainWindow):
                 self.refresh_feature_tree()
 
     def _rebuild_actions(self):
-        self._action_rows = action_log.translate_events(self._log_events)
+        self._action_rows, self._unattributed_alerts = action_log.translate_events_with_meta(self._log_events)
+        self._render_unattributed_alerts()
         self._render_action_stream()
+
+    def _render_unattributed_alerts(self):
+        if not hasattr(self, "action_unmatched_alert"):
+            return
+        alerts = getattr(self, "_unattributed_alerts", []) or []
+        if not alerts:
+            self.action_unmatched_alert.setVisible(False)
+            return
+        labels = []
+        for alert in alerts:
+            label = str(alert.get("label") or "告警")
+            if label not in labels:
+                labels.append(label)
+        kind_text = "/".join(labels[:2]) if labels else "告警"
+        self.action_unmatched_alert.setText(
+            "⚠ %d 次%s未对应到工具动作" % (len(alerts), kind_text))
+        tips = ["以下提示音/弹窗发生时未检测到 AI 工具在执行（只保留在原始日志）："]
+        for alert in alerts[-8:]:
+            short_t = str(alert.get("time") or "")[11:19]
+            text = str(alert.get("text") or alert.get("label") or "告警").strip()
+            tips.append("  %s  %s" % (short_t, text))
+        if len(alerts) > 8:
+            tips.append("  …另有 %d 条" % (len(alerts) - 8))
+        self.action_unmatched_alert.setToolTip("\n".join(tips))
+        self.action_unmatched_alert.setVisible(True)
 
     @staticmethod
     def _format_action_item(action: dict) -> str:
@@ -1505,6 +1539,19 @@ class ForgeDockWindow(QMainWindow):
             lines.append("文档：" + str(action.get("doc")))
         if action.get("message"):
             lines.append("说明：" + str(action.get("message")))
+        alerts = action.get("alerts") or []
+        if alerts:
+            lines.append("")
+            lines.append("伴随告警（发生在本次动作执行期间）：")
+            for alert in alerts:
+                short_t = str(alert.get("time") or "")[11:19]
+                label = str(alert.get("label") or "告警")
+                text = str(alert.get("text") or "").strip()
+                lines.append("  • %s%s%s" % (
+                    (short_t + "  ") if short_t else "",
+                    label,
+                    ("：" + text) if text else "",
+                ))
         lines.append("")
         lines.append("原始记录：")
         try:
@@ -1528,6 +1575,7 @@ class ForgeDockWindow(QMainWindow):
                     str(action.get("doc") or ""),
                     str(action.get("action") or ""),
                     str(action.get("statusLabel") or ""),
+                    str(action.get("alertSummary") or ""),
                     " ".join(action_log.action_feature_names(action)),
                 ]).lower()
                 if query not in hay:
@@ -1550,7 +1598,9 @@ class ForgeDockWindow(QMainWindow):
             item = QListWidgetItem(self._format_action_item(action))
             item.setData(Qt.UserRole, action)
             status = action.get("status")
-            if status in ("failed", "guarded", "error"):
+            if action.get("alerts"):
+                color = theme.COLORS["warn"]
+            elif status in ("failed", "guarded", "error"):
                 color = theme.COLORS["err"]
             elif status in ("rolled_back", "warn"):
                 color = theme.COLORS["warn"]
@@ -1559,13 +1609,15 @@ class ForgeDockWindow(QMainWindow):
             else:
                 color = theme.COLORS["text"]
             item.setForeground(QColor(color))
-            if status in ("ok", "warn", "error") and not action.get("readOnly"):
+            if (status in ("ok", "warn", "error") and not action.get("readOnly")) or action.get("alerts"):
                 font = item.font()
                 font.setBold(True)
                 item.setFont(font)
             tip = action_log.action_display_line(action)
             if action.get("message"):
                 tip += "\n" + str(action.get("message"))
+            if action.get("alertSummary"):
+                tip += "\n伴随告警：" + str(action.get("alertSummary"))
             item.setToolTip(tip)
             self.action_list.addItem(item)
             if selected_id and action.get("id") == selected_id:
@@ -1611,10 +1663,7 @@ class ForgeDockWindow(QMainWindow):
             self._clear_tree_selection()
             self._selected_feature = None
             if hasattr(self, "action_link_hint"):
-                if action.get("category") == "alert":
-                    self.action_link_hint.setText("系统告警事件，不涉及模型特征")
-                else:
-                    self.action_link_hint.setText("该动作不涉及模型特征（只读动作或文档级操作）")
+                self.action_link_hint.setText("该动作不涉及模型特征（只读动作或文档级操作）")
             return
         target_name = refs[0]
         if self._select_feature_in_tree(target_name):

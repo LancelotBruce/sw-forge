@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime
 from typing import Any
 
 
@@ -505,65 +506,159 @@ def _translate_build_step(rec: dict, ev: dict) -> dict | None:
     }
 
 
-def _translate_alert(ev: dict) -> dict | None:
-    """把 SolidWorks 弹窗/提示音/崩溃等系统告警翻译成动作流可见的一行。"""
-    level = str(ev.get("level") or "warn").strip().lower()
-    kind = str(ev.get("kind") or "").strip().lower()
-    text = str(ev.get("text") or "").strip()
-    if not text and not kind:
+def _parse_ts(value: Any) -> float | None:
+    text = str(value or "").strip()
+    if not text:
         return None
-    if kind == "sw_sound":
-        title = "SolidWorks 提示音"
-        summary = text.replace("SolidWorks 提示音", "", 1).strip(" ·")
-    elif kind.startswith("sw_error_dialog") or kind.startswith("sw_warning_dialog"):
-        if kind.endswith("_startup"):
-            title = "SolidWorks 弹窗（启动时已存在）"
-            summary = text.replace("SolidWorks 弹窗（启动时已存在）", "", 1).strip(" ·")
+    for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt).timestamp()
+        except ValueError:
+            pass
+    return None
+
+
+def _raw_dict(ev: dict) -> dict:
+    raw = ev.get("raw")
+    for _ in range(2):
+        if isinstance(raw, dict):
+            return raw
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except Exception:  # noqa: BLE001
+                return {}
         else:
-            title = "SolidWorks 错误弹窗" if level == "error" else "SolidWorks 警告弹窗"
-            summary = text[len("SolidWorks 弹窗"):].strip(" ·") if text.startswith("SolidWorks 弹窗") else text
-    elif "crash" in kind or "hang" in kind:
-        title = "SolidWorks 崩溃/无响应"
-        summary = text.replace("SolidWorks 崩溃/卡死事件", "", 1).strip(" ·")
-    elif "dialog" in kind:
-        title = "SolidWorks 弹窗"
-        summary = text
-    else:
-        title = "SolidWorks 告警"
-        summary = text
-    if summary == title:
-        summary = ""
-    if level == "error":
-        status, status_label = "error", "错误"
-    elif level in ("warn", "guard"):
-        status, status_label = "warn", "警告"
-    else:
-        status, status_label = "info", "提示"
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _alert_ts(ev: dict) -> float | None:
+    """提示音/弹窗事件的精确时间：优先 raw.ts，其次事件 t。"""
+    raw = ev.get("raw")
+    for _ in range(3):
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except Exception:  # noqa: BLE001
+                break
+        if not isinstance(raw, dict):
+            break
+        try:
+            ts = float(raw.get("ts"))
+            if ts > 1_000_000_000:
+                return ts
+        except (TypeError, ValueError):
+            pass
+        raw = raw.get("raw")
+    return _parse_ts(ev.get("t"))
+
+
+def _alert_kind_label(ev: dict) -> str:
+    kind = str(ev.get("kind") or "").strip().lower()
+    level = str(ev.get("level") or "").strip().lower()
+    if kind == "sw_sound":
+        return "提示音"
+    if "crash" in kind or "hang" in kind:
+        return "崩溃"
+    if "dialog" in kind:
+        if level == "error":
+            return "错误弹窗"
+        if level == "warn":
+            return "警告弹窗"
+        return "弹窗"
+    return "告警"
+
+
+def _alert_payload(ev: dict) -> dict:
     return {
         "id": "seq:%s" % ev.get("seq", ""),
         "seq": ev.get("seq"),
         "time": str(ev.get("t") or ""),
+        "ts": _alert_ts(ev),
+        "level": str(ev.get("level") or "warn"),
+        "kind": str(ev.get("kind") or ""),
+        "label": _alert_kind_label(ev),
+        "text": _brief_text(ev.get("text") or "", 300),
+        "raw": ev.get("raw") or "",
+    }
+
+
+def _stamp_exec_window(action: dict, rec: dict | None = None) -> None:
+    # 事件 t 只有秒级精度；raw 记录里的 t 带毫秒，归因时优先用 raw。
+    end = _parse_ts(rec.get("t")) if isinstance(rec, dict) else None
+    if end is None:
+        end = _parse_ts(action.get("time"))
+    if end is None:
+        return
+    ms = None
+    if isinstance(rec, dict) and rec.get("ms") is not None:
+        try:
+            ms = float(rec.get("ms"))
+        except (TypeError, ValueError):
+            ms = None
+    start = end - (ms / 1000.0 if ms is not None and ms > 0 else 0.0)
+    action["_execStart"] = start
+    action["_execEnd"] = end
+
+
+def _collect_build_windows(events: list[dict]) -> dict[tuple[str, str], tuple[float, float]]:
+    """build 父记录覆盖所有 step 的执行时间窗，用于把告警归因到具体步骤。"""
+    wins: dict[tuple[str, str], tuple[float, float]] = {}
+    for ev in events or []:
+        if str(ev.get("source") or "") != "sw_op":
+            continue
+        rec = _raw_dict(ev)
+        if str(rec.get("kind") or "") != "op" or str(rec.get("op") or "").strip().lower() != "build":
+            continue
+        end = _parse_ts(rec.get("t") or ev.get("t"))
+        if end is None:
+            continue
+        try:
+            ms = float(rec.get("ms") or 0)
+        except (TypeError, ValueError):
+            ms = 0.0
+        key = (str(rec.get("run") or ""), str(rec.get("t") or "")[:19])
+        wins[key] = (end - ms / 1000.0, end)
+    return wins
+
+
+def _translate_sw_event_failure(ev: dict) -> dict | None:
+    """桥事件里的失败/超时作为兜底动作，避免 run 日志缺失时看不到是哪个工具失败。"""
+    kind = str(ev.get("kind") or "").strip().lower()
+    if kind not in ("job_end", "timeout", "stalled"):
+        return None
+    rec = _raw_dict(ev)
+    op = str((rec.get("op") if rec else "") or ev.get("op") or "").strip().lower()
+    if not op or op == "doc_tree":
+        return None
+    if kind == "job_end" and rec.get("ok") is not False:
+        return None
+    if kind != "job_end" and str(ev.get("level") or "") not in ("warn", "error"):
+        return None
+    title, category, read_only = OP_SPECS.get(op, ("执行操作 %s" % op, "feature", False))
+    status = "guarded" if str(ev.get("level") or "") == "guard" else "failed"
+    msg = rec.get("msg") or rec.get("message") or ev.get("text") or ""
+    action = {
+        "id": "seq:%s" % ev.get("seq", ""),
+        "seq": ev.get("seq"),
+        "time": str(ev.get("t") or rec.get("t") or ""),
         "doc": "",
-        "action": "alert:%s" % (kind or "sw_alert"),
-        "tool": "",
+        "action": op,
+        "tool": tool_name_for_op(op),
         "title": title,
-        "summary": _brief_text(summary),
+        "summary": _brief_text(msg),
         "features": [],
         "status": status,
-        "statusLabel": status_label,
-        "durationMs": None,
-        "category": "alert",
-        "readOnly": False,
-        "raw": {
-            "source": ev.get("source") or "sw_alert",
-            "kind": kind,
-            "level": level,
-            "time": ev.get("t") or "",
-            "text": text,
-            "raw": ev.get("raw") or "",
-        },
-        "message": "",
+        "statusLabel": STATUS_LABELS.get(status, status),
+        "durationMs": rec.get("ms") if kind == "job_end" else None,
+        "category": category,
+        "readOnly": read_only,
+        "raw": rec or {"raw": str(ev.get("raw") or "")[:1200]},
+        "message": _brief_text(msg),
     }
+    _stamp_exec_window(action, rec)
+    return action
 
 
 def translate_event(ev: dict) -> dict | None:
@@ -572,7 +667,10 @@ def translate_event(ev: dict) -> dict | None:
         return None
     source = str(ev.get("source") or "")
     if source == "sw_alert":
-        return _translate_alert(ev)
+        # SolidWorks 提示音/弹窗不是独立动作，稍后按执行时间窗挂到对应动作上
+        return None
+    if source == "sw_event":
+        return _translate_sw_event_failure(ev)
     if source != "sw_op":
         return None
     kind = str(ev.get("kind") or "")
@@ -685,15 +783,162 @@ def _brief_text(text: Any, limit: int = 180) -> str:
     return s
 
 
+def _action_key_without_sw_event(action: dict) -> tuple[str, str, float | None]:
+    return (
+        str(action.get("action") or ""),
+        str(action.get("opStatus") or action.get("status") or ""),
+        _parse_ts(action.get("time")),
+    )
+
+
+def _dedupe_sw_event_actions(actions: list[dict]) -> list[dict]:
+    """同一次失败若 sw_op 与 sw_event 都在，保留 sw_op（动作流权威来源）。"""
+    op_keys = [
+        _action_key_without_sw_event(a)
+        for a in actions
+        if a.get("_source") == "sw_op"
+    ]
+    out: list[dict] = []
+    for action in actions:
+        if action.get("_source") == "sw_event":
+            op_name, _status, ts = _action_key_without_sw_event(action)
+            duplicate = False
+            for op_key, _op_status, op_ts in op_keys:
+                if op_key == op_name and ts is not None and op_ts is not None and abs(ts - op_ts) <= 2.0:
+                    duplicate = True
+                    break
+            if duplicate:
+                continue
+        out.append(action)
+    return out
+
+
+def _attach_alerts(actions: list[dict], alerts: list[dict]) -> set[str]:
+    """把 SolidWorks 提示音/弹窗挂到告警发生时正在执行（或刚结束）的动作上。
+
+    不生成独立告警动作行；找不到执行中的动作时返回未归属的告警集合，由界面单独提示。
+    """
+    matched: set[str] = set()
+    for alert in alerts:
+        at = alert.get("ts")
+        if at is None:
+            continue
+        candidates = []
+        for idx, action in enumerate(actions):
+            start = action.get("_execStart")
+            end = action.get("_execEnd")
+            if start is None or end is None:
+                continue
+            # 时间窗：操作执行期间，或操作刚结束后极短时间内触发的系统声音
+            if not (start - 0.05 <= at <= end + 0.75):
+                continue
+            exact = start <= at <= end + 0.05
+            op_status = str(action.get("opStatus") or action.get("status") or "")
+            failed_or_guarded = op_status in ("failed", "guarded", "rolled_back", "error")
+            candidates.append((
+                0 if exact else 1,
+                0 if failed_or_guarded else 1,
+                1 if action.get("buildStep") else 0,  # 失败 build 优先挂到父动作
+                1 if action.get("readOnly") else 0,
+                abs(at - end),
+                action.get("seq") or 0,
+                idx,
+                action,
+            ))
+        if not candidates:
+            continue
+        candidates.sort(key=lambda row: row[:7])
+        action = candidates[0][-1]
+        action.setdefault("alerts", []).append({k: v for k, v in alert.items() if k != "ts"})
+        matched.add(str(alert.get("id") or ""))
+
+    for action in actions:
+        alerts_for_action = action.get("alerts") or []
+        if not alerts_for_action:
+            continue
+        op_status = str(action.get("status") or "")
+        op_label = str(action.get("statusLabel") or STATUS_LABELS.get(op_status, op_status))
+        action["opStatus"] = op_status
+        action["opStatusLabel"] = op_label
+        action["hasAlert"] = True
+        action["alertCount"] = len(alerts_for_action)
+        labels: list[str] = []
+        for alert in alerts_for_action:
+            label = str(alert.get("label") or "告警")
+            if label not in labels:
+                labels.append(label)
+        if len(alerts_for_action) == 1:
+            alert_label = "伴随" + labels[0]
+        else:
+            alert_label = "伴随 %d 次%s" % (
+                len(alerts_for_action), "/".join(labels[:2]))
+        action["alertLabel"] = alert_label
+        action["status"] = "warn"
+        action["statusLabel"] = ("%s · %s" % (op_label, alert_label)) if op_label else alert_label
+        action["alertSummary"] = "；".join(
+            "%s %s" % (str(al.get("time") or "")[11:19], al.get("text") or al.get("label") or "告警")
+            for al in alerts_for_action
+        )
+    return matched
+
+
+def _translate_core(events: list[dict]) -> tuple[list[dict], list[dict]]:
+    events = list(events or [])
+    build_windows = _collect_build_windows(events)
+    actions: list[dict] = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        source = str(ev.get("source") or "")
+        if source == "sw_alert":
+            continue
+        action = translate_event(ev)
+        if not action:
+            continue
+        action["_source"] = source
+        if action.get("buildStep"):
+            rec = _raw_dict(ev)
+            key = (str(rec.get("run") or ""), str(rec.get("t") or "")[:19])
+            window = build_windows.get(key)
+            if window:
+                action["_execStart"], action["_execEnd"] = window
+        else:
+            rec = _raw_dict(ev)
+            _stamp_exec_window(action, rec)
+        actions.append(action)
+
+    actions = _dedupe_sw_event_actions(actions)
+    alerts = [_alert_payload(ev) for ev in events
+              if isinstance(ev, dict) and str(ev.get("source") or "") == "sw_alert"]
+    matched = _attach_alerts(actions, alerts)
+
+    # 只有落在已载入动作时间范围内的告警，才在动作页提示“未对应到工具动作”；
+    # 更早的历史告警只留在原始日志里。
+    action_times = [t for t in (_parse_ts(a.get("time")) for a in actions) if t is not None]
+    unattributed: list[dict] = []
+    if action_times:
+        lo, hi = min(action_times), max(action_times)
+        for alert in alerts:
+            if str(alert.get("id") or "") in matched:
+                continue
+            at = alert.get("ts")
+            if at is None or not (lo - 5.0 <= at <= hi + 5.0):
+                continue
+            unattributed.append({k: v for k, v in alert.items() if k != "ts"})
+
+    actions.sort(key=lambda a: (a.get("time") or "", a.get("seq") or 0))
+    return actions, unattributed
+
+
 def translate_events(events: list[dict]) -> list[dict]:
     """按时间顺序翻译 monitor 事件列表。"""
-    out: list[dict] = []
-    for ev in events or []:
-        action = translate_event(ev)
-        if action:
-            out.append(action)
-    out.sort(key=lambda a: (a.get("time") or "", a.get("seq") or 0))
-    return out
+    actions, _unattributed = _translate_core(events)
+    return actions
+
+
+def translate_events_with_meta(events: list[dict]) -> tuple[list[dict], list[dict]]:
+    """翻译动作并返回未归属告警列表，供界面提示使用。"""
+    return _translate_core(events)
 
 
 def action_feature_names(action: dict) -> list[str]:

@@ -617,7 +617,7 @@ class LogMonitor:
                 )
 
             paths = self._discover_locked()
-            for key in ("sw_event", "sw_op", "sw_stderr", "agent"):
+            for key in ("sw_op", "sw_event", "sw_stderr", "agent"):
                 candidates = paths.get(key) or []
                 target = candidates[-1] if candidates else None
                 label = SOURCE_LABELS.get(key, key)
@@ -1334,13 +1334,22 @@ class LogMonitor:
             # 两个来源只显示一条，避免日志面板每次都成对出现。
             key = (ev["t"][:19], op, ev["code"])
             prev = self._op_error_seen.get(key)
-            self._op_error_seen[key] = (source, now)
+            self._op_error_seen[key] = (source, now, ev["seq"])
             if len(self._op_error_seen) > 800:
                 self._op_error_seen = {
                     k: v for k, v in self._op_error_seen.items() if now - v[1] <= 15.0
                 }
             if prev and prev[0] != source and (now - prev[1]) <= 10.0:
-                return None
+                if source == "sw_op" and prev[0] == "sw_event":
+                    # sw_op 是动作流权威来源：保留它；若同一条 sw_event 还在缓存里，撤掉副本
+                    prev_seq = prev[2] if len(prev) > 2 else None
+                    if prev_seq:
+                        self._events = deque(
+                            (e for e in self._events if e.get("seq") != prev_seq),
+                            maxlen=self._max_events,
+                        )
+                else:
+                    return None
         if new and alert_candidate and ev["level"] in ("error", "warn"):
             key = alert_key or "%s|%s|%s" % (ev["code"], ev["op"], _short(ev["text"], 80))
             last = self._alert_seen.get(key, 0.0)
