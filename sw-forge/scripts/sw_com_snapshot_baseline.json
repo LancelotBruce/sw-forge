@@ -1,0 +1,1369 @@
+{
+  "schema": 1,
+  "static": {
+    "functionCount": 335,
+    "classCount": 2,
+    "constantCount": 86,
+    "functions": {
+      "_activate_doc": {
+        "signature": "(doc, title: 'str | None' = None) -> 'bool'"
+      },
+      "_activate_doc_by_name": {
+        "signature": "(sw, name: 'str') -> 'bool'"
+      },
+      "_active_matches": {
+        "signature": "(sw, wanted: 'str') -> 'bool'"
+      },
+      "_apply_sketch_constraints": {
+        "signature": "(doc, sm, entity_segments, constraints, sketch_name: 'str | None' = None) -> 'dict[str, Any]'"
+      },
+      "_apply_sketch_dimensions": {
+        "signature": "(doc, entity_segments, dimensions, sm=None, sketch_name: 'str | None' = None) -> 'dict[str, Any]'"
+      },
+      "_arc_ccw": {
+        "signature": "(p_from, p_through, p_to) -> 'int'"
+      },
+      "_auto_axis": {
+        "signature": "(doc)"
+      },
+      "_auto_layout_views": {
+        "signature": "(drw, made: 'list[dict[str, Any]]', paper_size, margin_mm: 'float' = 10.0, gap_mm: 'float' = 12.0) -> 'dict[str, Any]'"
+      },
+      "_autodimension_baseline": {
+        "signature": "(doc, seg_a, seg_b, sketch: 'str | None' = None) -> 'dict[str, Any]'"
+      },
+      "_body_center_mm": {
+        "signature": "(doc) -> 'tuple[float, float, float]'"
+      },
+      "_byref_bool": {
+        "signature": "()"
+      },
+      "_byref_bstr": {
+        "signature": "()"
+      },
+      "_byref_int": {
+        "signature": "(value: 'int' = 0)"
+      },
+      "_byref_variant": {
+        "signature": "()"
+      },
+      "_centerline_brief": {
+        "signature": "(segs, limit: 'int' = 4) -> 'str'"
+      },
+      "_check_degenerate": {
+        "signature": "(item: 'dict[str, Any]', mode: 'str') -> 'None'"
+      },
+      "_circumcircle_mm": {
+        "signature": "(p1, p2, p3) -> 'tuple[float, float, float]'"
+      },
+      "_clear_selection": {
+        "signature": "(doc) -> 'None'"
+      },
+      "_cluster_axes": {
+        "signature": "(axes, tol_mm)"
+      },
+      "_collinear_2d": {
+        "signature": "(pts: 'list[list[float]]', eps: 'float') -> 'bool'"
+      },
+      "_com_batch_marker_file": {
+        "signature": "() -> 'str'"
+      },
+      "_curve_circle_mm": {
+        "signature": "(entity)"
+      },
+      "_cut_args": {
+        "signature": "(*, single: 'bool', end1: 'int', end2: 'int', depth: 'float', reverse: 'bool', draft_deg: 'float') -> 'tuple'"
+      },
+      "_cut_failure_hint": {
+        "signature": "(doc, cut: 'bool') -> 'str'"
+      },
+      "_cut_thin_args": {
+        "signature": "(*, depth: 'float', thk1: 'float', thk2: 'float', reverse: 'bool', cap_ends: 'bool', draft_deg: 'float') -> 'tuple'"
+      },
+      "_cyl_face_inventory": {
+        "signature": "(doc, face_limit: 'int' = 1200, max_list: 'int' = 10) -> 'dict[str, Any]'"
+      },
+      "_delete_dim_by_name": {
+        "signature": "(drw, name: 'str') -> 'bool'"
+      },
+      "_diag_cache_key": {
+        "signature": "(doc, volume_mm3=None, features=None) -> 'str'"
+      },
+      "_dim_default_text_mm": {
+        "signature": "(kind: 'str', a_pts, b_pts) -> 'list[float]'"
+      },
+      "_dim_read_value": {
+        "signature": "(dim, unit: 'str') -> 'float | None'"
+      },
+      "_display_dim_counts_by_dia": {
+        "signature": "(drw, tol: 'float' = 0.01) -> 'list[dict[str, Any]]'"
+      },
+      "_display_dims": {
+        "signature": "(doc, limit: 'int' = 512) -> 'list[dict[str, Any]]'"
+      },
+      "_doc_stem": {
+        "signature": "(doc) -> 'str'"
+      },
+      "_doc_type": {
+        "signature": "(doc) -> 'int'"
+      },
+      "_draw_entities": {
+        "signature": "(sm, entities: 'list[dict[str, Any]]')"
+      },
+      "_draw_entities_raw": {
+        "signature": "(sm, entities: 'list[dict[str, Any]]')"
+      },
+      "_drawing_sheet_notes": {
+        "signature": "(drw) -> 'list[Any]'"
+      },
+      "_drawing_views": {
+        "signature": "(drw) -> 'list[dict[str, Any]]'"
+      },
+      "_dwg_activate_and_select_edge": {
+        "signature": "(drw, view, target)"
+      },
+      "_dwg_ann_base": {
+        "signature": "(ann, view_name: 'str', vtype: 'int') -> 'dict[str, Any]'"
+      },
+      "_dwg_ann_delete": {
+        "signature": "(drw, ann) -> 'bool'"
+      },
+      "_dwg_ann_name_diff": {
+        "signature": "(all_recs, before_names: 'set[str]')"
+      },
+      "_dwg_ann_pos_mm": {
+        "signature": "(ann)"
+      },
+      "_dwg_ann_redraw": {
+        "signature": "(drw) -> 'None'"
+      },
+      "_dwg_ann_targets": {
+        "signature": "(name: 'str', names) -> 'list[str]'"
+      },
+      "_dwg_app": {
+        "signature": "(app=None)"
+      },
+      "_dwg_collect_datum": {
+        "signature": "(drw) -> 'list[dict[str, Any]]'"
+      },
+      "_dwg_collect_sf": {
+        "signature": "(drw) -> 'list[dict[str, Any]]'"
+      },
+      "_dwg_datum_label": {
+        "signature": "(value) -> 'str'"
+      },
+      "_dwg_datum_state": {
+        "signature": "(tag, ann, view_name: 'str', vtype: 'int') -> 'dict[str, Any]'"
+      },
+      "_dwg_dim_collect": {
+        "signature": "(drw, include_sheet: 'bool' = True, with_position: 'bool' = True) -> 'list[dict[str, Any]]'"
+      },
+      "_dwg_log": {
+        "signature": "(msg: 'str') -> 'None'"
+      },
+      "_dwg_mid_mm": {
+        "signature": "(geo, view) -> 'list[float]'"
+      },
+      "_dwg_public": {
+        "signature": "(rec: 'dict[str, Any]') -> 'dict[str, Any]'"
+      },
+      "_dwg_sf_state": {
+        "signature": "(sf, ann, view_name: 'str', vtype: 'int') -> 'dict[str, Any]'"
+      },
+      "_dwg_sf_symbol_type": {
+        "signature": "(value) -> 'int'"
+      },
+      "_dwg_sf_text": {
+        "signature": "(ra=None, text: 'str' = '') -> 'str'"
+      },
+      "_dwg_target": {
+        "signature": "(view, spec, resolve_limit: 'int' = 400)"
+      },
+      "_dwg_tol_close": {
+        "signature": "(a, b, eps: 'float' = 0.0006) -> 'bool'"
+      },
+      "_dwg_tol_read_fit": {
+        "signature": "(tol, dim)"
+      },
+      "_dwg_tol_read_number": {
+        "signature": "(tol, which: 'str')"
+      },
+      "_dwg_tol_redraw": {
+        "signature": "(drw) -> 'None'"
+      },
+      "_dwg_tol_restore": {
+        "signature": "(drw, dim, state: 'dict[str, Any]') -> 'None'"
+      },
+      "_dwg_tol_set_values": {
+        "signature": "(tol, min_m: 'float', max_m: 'float') -> 'bool'"
+      },
+      "_dwg_tol_state": {
+        "signature": "(dim) -> 'dict[str, Any]'"
+      },
+      "_dwg_view_list": {
+        "signature": "(drw) -> 'list'"
+      },
+      "_empty_callout": {
+        "signature": "()"
+      },
+      "_ensure_rebuilt_before_save": {
+        "signature": "(doc) -> 'str'"
+      },
+      "_ensure_sketch_editing": {
+        "signature": "(doc, sm=None, sketch_name: 'str' = '', what: 'str' = '', allow_reenter: 'bool' = True)"
+      },
+      "_entity_geom": {
+        "signature": "(entity, xform, scale: 'float' = 1.0) -> 'dict[str, Any]'"
+      },
+      "_entity_id": {
+        "signature": "(entity)"
+      },
+      "_extrusion_args": {
+        "signature": "(*, single: 'bool', end1: 'int', end2: 'int', depth: 'float', reverse: 'bool', merge: 'bool', draft_deg: 'float') -> 'tuple'"
+      },
+      "_face_box_m": {
+        "signature": "(face)"
+      },
+      "_face_is_planar": {
+        "signature": "(face)"
+      },
+      "_face_plane": {
+        "signature": "(face)"
+      },
+      "_feature_error_one": {
+        "signature": "(feat)"
+      },
+      "_feature_is_suppressed": {
+        "signature": "(feat) -> 'bool'"
+      },
+      "_feature_key": {
+        "signature": "(feat)"
+      },
+      "_find_open_model": {
+        "signature": "(sw, model_path: 'str | None')"
+      },
+      "_find_sketch_point_near": {
+        "signature": "(sk, coord_mm, tol_mm: 'float', what: 'str')"
+      },
+      "_find_sw_exe": {
+        "signature": "() -> 'str'"
+      },
+      "_finish_connect": {
+        "signature": "(sw)"
+      },
+      "_fit_views_in_sheet": {
+        "signature": "(drw, made: 'list[dict[str, Any]]', paper_size, margin_mm: 'float' = 4.0)"
+      },
+      "_inside_outline": {
+        "signature": "(pt, outline) -> 'bool'"
+      },
+      "_is_top_plane_normal": {
+        "signature": "(normal: 'list[float]') -> 'bool'"
+      },
+      "_line_endpoint_m": {
+        "signature": "(raw: 'dict[str, Any]', a_m: 'tuple[float, float, float]', kind: 'str') -> 'tuple[float, float, float]'"
+      },
+      "_local_body_center_mm": {
+        "signature": "(doc, pt) -> 'tuple[float, float, float]'"
+      },
+      "_loft_face_sketch_hint": {
+        "signature": "(sketch_feats: 'list[tuple[str, Any]]', limit: 'int' = 4) -> 'str'"
+      },
+      "_loft_preflight_trailing_top": {
+        "signature": "(sketch_entries: 'list[tuple[str, Any]]', selected_names: 'list[str]') -> 'dict[str, Any] | None'"
+      },
+      "_loft_sketch_entries": {
+        "signature": "(doc) -> 'list[tuple[str, Any]]'"
+      },
+      "_marker_clear": {
+        "signature": "() -> 'None'"
+      },
+      "_marker_write": {
+        "signature": "(sw, op: 'str') -> 'bool'"
+      },
+      "_match_segment": {
+        "signature": "(segs, want_endpoints, tol=0.01)"
+      },
+      "_maybe_start_pending_batch": {
+        "signature": "(sw) -> 'None'"
+      },
+      "_model_hole_diameter_counts": {
+        "signature": "(model_doc, tol: 'float' = 0.01) -> 'dict[float, int]'"
+      },
+      "_model_to_sketch_local": {
+        "signature": "(mat16, pts_mm)"
+      },
+      "_mt_map": {
+        "signature": "(data, p_mm)"
+      },
+      "_mvm": {
+        "signature": "(doc)"
+      },
+      "_normalize_line_mm": {
+        "signature": "(line) -> 'tuple[tuple[float, float], tuple[float, float]]'"
+      },
+      "_note_record": {
+        "signature": "(note) -> 'dict[str, Any]'"
+      },
+      "_offset_plane_from": {
+        "signature": "(doc, ref: 'dict[str, Any]', dist_mm: 'float', label: 'str') -> 'dict[str, Any]'"
+      },
+      "_open_documents_via_chain": {
+        "signature": "(sw) -> 'list'"
+      },
+      "_own_dims": {
+        "signature": "(doc, dims: 'list[dict[str, Any]]', stem: 'str | None' = None) -> 'list[dict[str, Any]]'"
+      },
+      "_parse_arc_end_condition": {
+        "signature": "(raw, where: 'str') -> 'dict[str, Any] | None'"
+      },
+      "_pause_graphics": {
+        "signature": "(doc)"
+      },
+      "_pick_by_ray": {
+        "signature": "(doc, point_mm, type_wanted: 'int' = 1, append: 'bool' = False, offset_mm: 'float' = 5.0, radius_mm: 'float' = 1.0, mark: 'int' = 0) -> 'bool'"
+      },
+      "_pick_plane": {
+        "signature": "(doc, on: 'str')"
+      },
+      "_pick_profile": {
+        "signature": "(doc, sketch_name: 'str', what: 'str')"
+      },
+      "_picked_objects": {
+        "signature": "(doc) -> 'list'"
+      },
+      "_pid_alive": {
+        "signature": "(pid) -> 'bool'"
+      },
+      "_planar_face_at": {
+        "signature": "(doc, point_mm, tol_mm: 'float' = 0.05)"
+      },
+      "_plane_by_key": {
+        "signature": "(items, key: 'str')"
+      },
+      "_plane_keyword": {
+        "signature": "(name: 'str') -> 'str | None'"
+      },
+      "_point": {
+        "signature": "(p) -> 'tuple[float, float, float]'"
+      },
+      "_point_from_segment_feature": {
+        "signature": "(sk, seg, field: 'str', what: 'str')"
+      },
+      "_point_line_dist": {
+        "signature": "(p, o, d)"
+      },
+      "_precheck_revolve_sketch": {
+        "signature": "(profile_feature) -> 'dict[str, Any]'"
+      },
+      "_pref_toggle": {
+        "signature": "(app, code: 'int', value=None)"
+      },
+      "_profile_spatial_frame": {
+        "signature": "(profile) -> 'dict[str, Any] | None'"
+      },
+      "_project_entities": {
+        "signature": "(entities: 'list[dict[str, Any]]', on: 'str') -> 'list[dict[str, Any]]'"
+      },
+      "_project_entities_via_transform": {
+        "signature": "(entities: 'list[dict[str, Any]]', mat16) -> 'list[dict[str, Any]]'"
+      },
+      "_read_command_flag": {
+        "signature": "(sw)"
+      },
+      "_read_definition_reverse": {
+        "signature": "(feature) -> 'bool | None'"
+      },
+      "_rect_corners_3pt_mm": {
+        "signature": "(p1, p2, p3) -> 'list[tuple[float, float, float]]'"
+      },
+      "_rect_corners_center_mm": {
+        "signature": "(center, corner) -> 'list[tuple[float, float, float]]'"
+      },
+      "_rectangle_corners_mm": {
+        "signature": "(raw: 'dict[str, Any]') -> 'list[tuple[float, float, float]]'"
+      },
+      "_redraw": {
+        "signature": "(doc)"
+      },
+      "_ref_constraint_name": {
+        "signature": "(value: 'int') -> 'str'"
+      },
+      "_ref_plane_of": {
+        "signature": "(doc, ref: 'dict[str, Any]') -> 'tuple[list[float], float, str]'"
+      },
+      "_require_part": {
+        "signature": "(doc, what: 'str' = '这个操作') -> 'None'"
+      },
+      "_require_part_or_assembly": {
+        "signature": "(doc)"
+      },
+      "_require_selection": {
+        "signature": "(doc)"
+      },
+      "_require_win32com": {
+        "signature": "()"
+      },
+      "_resolve_constraint_segment": {
+        "signature": "(entity_segments, ref, what: 'str')"
+      },
+      "_resolve_constraint_target": {
+        "signature": "(sk, entity_segments, ref, what: 'str')"
+      },
+      "_resolve_spatial_direction": {
+        "signature": "(reverse: 'bool', direction: 'Any', frame: 'dict[str, Any] | None', base_axis: 'str' = '+n') -> 'tuple[bool, dict[str, Any] | None]'"
+      },
+      "_restore_graphics": {
+        "signature": "(doc, view, prior) -> 'None'"
+      },
+      "_scratch_atexit": {
+        "signature": "() -> 'None'"
+      },
+      "_scratch_limit": {
+        "signature": "() -> 'int'"
+      },
+      "_scratch_live": {
+        "signature": "(sw) -> 'dict'"
+      },
+      "_scratch_load": {
+        "signature": "() -> 'list'"
+      },
+      "_scratch_reconcile": {
+        "signature": "(sw) -> 'list'"
+      },
+      "_scratch_registry_path": {
+        "signature": "() -> 'str'"
+      },
+      "_scratch_save": {
+        "signature": "(items: 'list') -> 'None'"
+      },
+      "_sec_call_create": {
+        "signature": "(mv, data) -> 'bool'"
+      },
+      "_sec_call_remove": {
+        "signature": "(mv) -> 'bool'"
+      },
+      "_sec_color": {
+        "signature": "(value)"
+      },
+      "_sec_get": {
+        "signature": "(data, name)"
+      },
+      "_sec_log": {
+        "signature": "(msg)"
+      },
+      "_sec_new_data": {
+        "signature": "(mv)"
+      },
+      "_sec_ole": {
+        "signature": "(obj)"
+      },
+      "_sec_set": {
+        "signature": "(data, name, value)"
+      },
+      "_section_fill": {
+        "signature": "(data, prefix, spec)"
+      },
+      "_section_plane_object": {
+        "signature": "(doc, args)"
+      },
+      "_seg_dist2d": {
+        "signature": "(p, a, b) -> 'float'"
+      },
+      "_seg_endpoints_mm": {
+        "signature": "(seg) -> 'tuple[tuple[float, float], tuple[float, float]]'"
+      },
+      "_seg_is_horizontal": {
+        "signature": "(seg)"
+      },
+      "_select": {
+        "signature": "(feat) -> 'bool'"
+      },
+      "_select_by_point": {
+        "signature": "(doc, pt_mm, kind: 'str' = 'EDGE', append: 'bool' = False) -> 'bool'"
+      },
+      "_select_entity": {
+        "signature": "(ent, append: 'bool' = False, view=None) -> 'bool'"
+      },
+      "_select_face_at": {
+        "signature": "(doc, point_mm, append: 'bool' = False, mark: 'int' = 0) -> 'bool'"
+      },
+      "_select_sketch_segment": {
+        "signature": "(seg, append: 'bool') -> 'bool'"
+      },
+      "_select_sketch_segments": {
+        "signature": "(doc, endpoints_a, endpoints_b)"
+      },
+      "_selection_count": {
+        "signature": "(doc) -> 'int | None'"
+      },
+      "_selection_types": {
+        "signature": "(doc) -> 'list'"
+      },
+      "_set_command_flag": {
+        "signature": "(sw, value, attempts: 'int' = 4)"
+      },
+      "_set_custom_properties": {
+        "signature": "(cpm, mapping: 'dict[str, Any]') -> 'dict[str, str]'"
+      },
+      "_sketch_centerlines": {
+        "signature": "(profile_feature) -> 'list'"
+      },
+      "_sketch_face_core": {
+        "signature": "(doc, point_mm=None, normal=None)"
+      },
+      "_sketch_frames": {
+        "signature": "(feat) -> 'list[dict[str, Any]]'"
+      },
+      "_sketch_matrix": {
+        "signature": "(sm)"
+      },
+      "_sketch_normal": {
+        "signature": "(mat16)"
+      },
+      "_sketch_object_name": {
+        "signature": "(obj, fallback: 'str' = '') -> 'str'"
+      },
+      "_sketch_pattern": {
+        "signature": "(sm, doc, entity_segments, entities, spec: 'dict[str, Any]') -> 'dict[str, Any]'"
+      },
+      "_sketch_plane_normals": {
+        "signature": "(feat, ref_info: 'dict[str, Any] | None' = None) -> 'list[list[float]]'"
+      },
+      "_sketch_point_xyz_mm": {
+        "signature": "(pt) -> 'list[float]'"
+      },
+      "_sketch_points": {
+        "signature": "(sk) -> 'list[Any]'"
+      },
+      "_sketch_profile_segments_mm": {
+        "signature": "(profile_feature) -> 'dict[str, Any] | None'"
+      },
+      "_sketch_reference_info": {
+        "signature": "(feat) -> 'dict[str, Any]'"
+      },
+      "_sketch_relation_types": {
+        "signature": "(sk) -> 'list[int]'"
+      },
+      "_sketch_seg_count": {
+        "signature": "(sm) -> 'int | None'"
+      },
+      "_sketch_seg_point2_mm": {
+        "signature": "(seg, getter: 'str') -> 'list[float] | None'"
+      },
+      "_sketch_to_model": {
+        "signature": "(mat16, pts_mm)"
+      },
+      "_sldworks_pid": {
+        "signature": "() -> 'int | None'"
+      },
+      "_start_sw_process": {
+        "signature": "() -> 'None'"
+      },
+      "_sweep_candidates": {
+        "signature": "(doc, limit: 'int' = 5) -> 'dict[str, list[str]]'"
+      },
+      "_sweep_candidates_note": {
+        "signature": "(doc) -> 'str'"
+      },
+      "_sweep_twist_options": {
+        "signature": "(twist: 'Any' = 0, twist_angle_deg: 'Any' = 0.0) -> 'tuple[int, float]'"
+      },
+      "_template_guess": {
+        "signature": "(kind: 'str') -> 'str'"
+      },
+      "_thin_args": {
+        "signature": "(*, depth: 'float', thk1: 'float', thk2: 'float', reverse: 'bool', merge: 'bool', cap_ends: 'bool', draft_deg: 'float') -> 'tuple'"
+      },
+      "_title_field_of_note": {
+        "signature": "(text: 'str', link: 'str') -> 'str | None'"
+      },
+      "_unit": {
+        "signature": "(vec: 'list[float]') -> 'list[float]'"
+      },
+      "_value": {
+        "signature": "(obj, name: 'str', *args)"
+      },
+      "_variant_int": {
+        "signature": "(value) -> 'int | None'"
+      },
+      "_vcross": {
+        "signature": "(a, b)"
+      },
+      "_vdot": {
+        "signature": "(a, b)"
+      },
+      "_view_dimension_count": {
+        "signature": "(view) -> 'int | None'"
+      },
+      "_view_find": {
+        "signature": "(drw, name: 'str' = '', first_model: 'bool' = True)"
+      },
+      "_view_meta": {
+        "signature": "(view) -> 'tuple[str, int]'"
+      },
+      "_view_objects_by_name": {
+        "signature": "(drw) -> 'dict[str, Any]'"
+      },
+      "_view_outline_mm": {
+        "signature": "(view)"
+      },
+      "_view_transform": {
+        "signature": "(view)"
+      },
+      "_visible_entities": {
+        "signature": "(view, kind: 'str') -> 'list'"
+      },
+      "_vnorm": {
+        "signature": "(a)"
+      },
+      "_vsub": {
+        "signature": "(a, b)"
+      },
+      "_vunit": {
+        "signature": "(a)"
+      },
+      "_watchdog_dialogs": {
+        "signature": "()"
+      },
+      "_xy": {
+        "signature": "(p) -> 'tuple[float, float, float]'"
+      },
+      "_xyz_mm": {
+        "signature": "(p, div: 'float' = 0.001) -> 'tuple[float, float, float]'"
+      },
+      "active_doc": {
+        "signature": "(sw)"
+      },
+      "active_doc_or_none": {
+        "signature": "(sw)"
+      },
+      "arg": {
+        "signature": "(args, key: 'str', default=None)"
+      },
+      "base_plane_feats": {
+        "signature": "(doc, limit: 'int' = 3) -> 'list[tuple[str, Any]]'"
+      },
+      "base_planes": {
+        "signature": "(doc) -> 'list[tuple[str, Any]]'"
+      },
+      "batch_applicable": {
+        "signature": "(op: 'str') -> 'bool'"
+      },
+      "begin_op_batch": {
+        "signature": "(op: 'str', doc=None, pause_graphics: 'bool' = False) -> 'None'"
+      },
+      "build": {
+        "signature": "(doc, steps: 'list[dict[str, Any]]', atomic: 'bool' = True) -> 'dict[str, Any]'"
+      },
+      "chamfer": {
+        "signature": "(doc, edges, width_mm, angle_deg=45.0) -> 'dict[str, Any]'"
+      },
+      "close_document": {
+        "signature": "(sw, doc, discard: 'bool' = True) -> 'dict[str, Any]'"
+      },
+      "close_scratch_part": {
+        "signature": "(sw, doc) -> 'dict'"
+      },
+      "com_batch_enabled": {
+        "signature": "() -> 'bool'"
+      },
+      "com_pause_graphics_enabled": {
+        "signature": "() -> 'bool'"
+      },
+      "command_batch": {
+        "signature": "(sw, doc=None, pause_graphics: 'bool' = False, op: 'str' = '')"
+      },
+      "config_variant": {
+        "signature": "(name: 'str')"
+      },
+      "connect": {
+        "signature": "(launch: 'bool' = False)"
+      },
+      "custom_prop_add": {
+        "signature": "(cpm, name: 'str', value, ftype: 'int' = 30, overwrite: 'bool' = True) -> 'int'"
+      },
+      "custom_prop_delete": {
+        "signature": "(cpm, name: 'str') -> 'int'"
+      },
+      "custom_prop_get": {
+        "signature": "(cpm, name: 'str', use_cached: 'bool' = False) -> 'dict[str, Any]'"
+      },
+      "custom_props_list": {
+        "signature": "(cpm) -> 'list[dict[str, Any]]'"
+      },
+      "custom_props_manager": {
+        "signature": "(doc, config: 'str' = '')"
+      },
+      "default_template": {
+        "signature": "(sw, kind: 'str') -> 'str'"
+      },
+      "dimension": {
+        "signature": "(doc, seg_a, seg_b, expect_mm=None, annotate=True, sketch: 'str | None' = None) -> 'dict[str, Any]'"
+      },
+      "doc_config": {
+        "signature": "(doc) -> 'str'"
+      },
+      "doc_configs": {
+        "signature": "(doc) -> 'list[str]'"
+      },
+      "doc_path": {
+        "signature": "(doc) -> 'str'"
+      },
+      "doc_title": {
+        "signature": "(doc) -> 'str'"
+      },
+      "doc_update_stamp": {
+        "signature": "(doc) -> 'int | None'"
+      },
+      "drawing_collect_dimension_values": {
+        "signature": "(drw) -> 'list[dict[str, Any]]'"
+      },
+      "drawing_create_section": {
+        "signature": "(drw, parent_view: 'str', line_mm, place_mm, label: 'str' = 'A', depth_mm: 'float' = 200.0, not_aligned: 'bool' = True, reverse: 'bool' = False, auto_hatch: 'bool' = True) -> 'dict[str, Any]'"
+      },
+      "drawing_datum": {
+        "signature": "(drw, action: 'str' = 'add', name: 'str' = '', names=None, label='A', target=None, view_name: 'str' = '', position_mm=None) -> 'dict[str, Any]'"
+      },
+      "drawing_dimension": {
+        "signature": "(drw, a, b=None, kind: 'str' = 'auto', text_mm=None, expect_mm=None, tol_mm: 'float' = 0.05, view_name: 'str' = '', app=None, offset_mm=None) -> 'dict[str, Any]'"
+      },
+      "drawing_dimensions": {
+        "signature": "(drw, action: 'str' = 'list', view_name: 'str' = '', name: 'str' = '', names=None, position_mm=None, include_sheet: 'bool' = True, with_position: 'bool' = True) -> 'dict[str, Any]'"
+      },
+      "drawing_from_model": {
+        "signature": "(sw, model_path: 'str', views: 'list[str] | tuple' = ('front', 'top', 'right', 'iso'), paper: 'str' = 'a4', layout: 'dict | None' = None, save_path: 'str | None' = None, saver=None, scale: 'float | None' = 1.0, title: 'str | None' = None, code: 'str | None' = None, material: 'str | None' = None, auto_layout: 'bool | None' = None, layout_margin_mm: 'float' = 10.0, layout_gap_mm: 'float' = 12.0, auto_annotate: 'bool' = False, annotate_types: 'int' = 32768, mark_model: 'bool' = True, eliminate_duplicates: 'bool' = True) -> 'dict[str, Any]'"
+      },
+      "drawing_import_dimensions": {
+        "signature": "(drw, view_name: 'str | None' = None, all_views: 'bool' = True, types: 'int' = 32768, eliminate_duplicates: 'bool' = True, model_doc=None, mark_model: 'bool' = False) -> 'dict[str, Any]'"
+      },
+      "drawing_link_title": {
+        "signature": "(drw, name: 'str | None' = None, code: 'str | None' = None, material: 'str | None' = None, model_path: 'str | None' = None, sw=None, write_model: 'bool' = True) -> 'dict[str, Any]'"
+      },
+      "drawing_merge_diameter_annotations": {
+        "signature": "(drw, dia_tolerance_mm: 'float' = 0.01, model_doc=None) -> 'dict[str, Any]'"
+      },
+      "drawing_normalize_diameter_symbols": {
+        "signature": "(drw, font_name: 'str' = 'Arial') -> 'dict[str, Any]'"
+      },
+      "drawing_pick": {
+        "signature": "(drw, view_name: 'str' = '', types=None, resolve: 'str' = 'lazy', resolve_limit: 'int' = 48, near_mm=None, tol_mm: 'float' = 2.0, direction: 'str' = 'any', min_length_mm=None, max_length_mm=None) -> 'dict[str, Any]'"
+      },
+      "drawing_referenced_model": {
+        "signature": "(drw) -> 'dict[str, Any]'"
+      },
+      "drawing_roughness": {
+        "signature": "(drw, action: 'str' = 'add', name: 'str' = '', names=None, ra=None, text: 'str' = '', symbol_type='machining', target=None, view_name: 'str' = '', position_mm=None, offset_mm=None) -> 'dict[str, Any]'"
+      },
+      "drawing_set_sheet_scale": {
+        "signature": "(drw, scale: 'float' = 1.0) -> 'dict[str, Any]'"
+      },
+      "drawing_template_dir": {
+        "signature": "() -> 'str'"
+      },
+      "drawing_template_path": {
+        "signature": "(paper: 'str' = 'a4') -> 'tuple[str, tuple[float, float]]'"
+      },
+      "drawing_title_notes": {
+        "signature": "(drw, name: 'str | None' = None, code: 'str | None' = None, material: 'str | None' = None) -> 'dict[str, Any]'"
+      },
+      "drawing_tolerance": {
+        "signature": "(drw, action: 'str' = 'set', name: 'str' = '', spec: 'dict[str, Any] | None' = None, nominal_mm=None) -> 'dict[str, Any]'"
+      },
+      "drawing_views": {
+        "signature": "(drw, include_sheet: 'bool' = True) -> 'list[dict[str, Any]]'"
+      },
+      "empty_dispatch": {
+        "signature": "()"
+      },
+      "end_op_batch": {
+        "signature": "() -> 'None'"
+      },
+      "extrude": {
+        "signature": "(doc, sketch_name: 'str' = '', depth_mm: 'float' = 10.0, end: 'str' = 'blind', cut: 'bool' = False, reverse: 'bool' = False, merge: 'bool' = True, draft_deg: 'float' = 0.0, one_way: 'bool' = False, direction: 'Any' = None) -> 'dict[str, Any]'"
+      },
+      "extrude_thin": {
+        "signature": "(doc, sketch_name: 'str' = '', depth_mm: 'float' = 10.0, thickness_mm: 'float' = 2.0, thickness2_mm: 'float' = 0.0, thin_type: 'str' = 'one_direction', reverse: 'bool' = False, merge: 'bool' = True, cap_ends: 'bool' = False, draft_deg: 'float' = 0.0, cut: 'bool' = False, direction: 'Any' = None) -> 'dict[str, Any]'"
+      },
+      "face_view_candidates": {
+        "signature": "(normal_mm=None) -> 'list[str]'"
+      },
+      "feature_errors": {
+        "signature": "(doc, limit: 'int' = 1000) -> 'dict[str, Any]'"
+      },
+      "feature_names": {
+        "signature": "(doc) -> 'list[str]'"
+      },
+      "fillet": {
+        "signature": "(doc, edges, radius_mm) -> 'dict[str, Any]'"
+      },
+      "find_feature": {
+        "signature": "(doc, name: 'str')"
+      },
+      "focus_doc": {
+        "signature": "(sw, name: 'str' = '')"
+      },
+      "geometry_diag": {
+        "signature": "(doc, force: 'bool' = False, cache_key: 'str' = None, volume_mm3=None, features=None, auto_face_limit: 'int' = 150) -> 'dict[str, Any]'"
+      },
+      "geometry_snapshot": {
+        "signature": "(doc) -> 'dict[str, Any]'"
+      },
+      "get_custom_properties": {
+        "signature": "(cpm) -> 'dict[str, str]'"
+      },
+      "get_status": {
+        "signature": "() -> 'SwStatus'"
+      },
+      "hole": {
+        "signature": "(doc, points, diameter_mm, end='through_all', depth_mm=None) -> 'dict[str, Any]'"
+      },
+      "import_foreign_document": {
+        "signature": "(sw, path: 'str')"
+      },
+      "insert_axis": {
+        "signature": "(doc, refs=None) -> 'dict[str, Any]'"
+      },
+      "is_dirty": {
+        "signature": "(doc) -> 'bool'"
+      },
+      "is_read_only": {
+        "signature": "(doc) -> 'bool'"
+      },
+      "iter_display_dimensions": {
+        "signature": "(feat, limit: 'int' = 512)"
+      },
+      "last_select_error": {
+        "signature": "() -> 'str'"
+      },
+      "list_features": {
+        "signature": "(doc, limit: 'int' = 200) -> 'list[dict[str, Any]]'"
+      },
+      "loft": {
+        "signature": "(doc, profiles: 'list[str] | None' = None, planes: 'list[str] | None' = None, guides: 'list[str] | None' = None, keep_tangency: 'bool | None' = None, guide_influence: 'int' = 0) -> 'dict[str, Any]'"
+      },
+      "mapping_has_value": {
+        "signature": "(mapping: 'dict[str, Any]') -> 'bool'"
+      },
+      "mark_model_dimensions_for_drawing": {
+        "signature": "(model_doc) -> 'dict[str, int]'"
+      },
+      "mass_properties": {
+        "signature": "(doc) -> 'dict[str, Any]'"
+      },
+      "needs_rebuild": {
+        "signature": "(doc) -> 'Any'"
+      },
+      "new_document": {
+        "signature": "(sw, kind: 'str' = 'part', template: 'str' = '') -> 'dict[str, Any]'"
+      },
+      "new_scratch_part": {
+        "signature": "(sw, kind: 'str' = 'part', template: 'str' = '')"
+      },
+      "open_document_by_path": {
+        "signature": "(sw, path: 'str', doc_type: 'int', options: 'int' = 1)"
+      },
+      "open_documents": {
+        "signature": "(sw) -> 'list'"
+      },
+      "open_titles": {
+        "signature": "(sw) -> 'list[str]'"
+      },
+      "parse_material_names": {
+        "signature": "(path: 'str') -> 'list[str]'"
+      },
+      "part_box_mm": {
+        "signature": "(doc) -> 'dict[str, Any] | None'"
+      },
+      "part_summary": {
+        "signature": "(max_features: 'int' = 60) -> 'dict[str, Any]'"
+      },
+      "pattern": {
+        "signature": "(doc, feature, kind='linear', count=2, spacing_mm=10.0, angle_deg=0.0, equal_spacing=True, flip=False, flip2=False, geometry_pattern=False) -> 'dict[str, Any]'"
+      },
+      "plane_mode": {
+        "signature": "(name: 'str') -> 'str'"
+      },
+      "plane_on_curve": {
+        "signature": "(doc, curve: 'str' = '', point_mm=None, reverse: 'bool' = False) -> 'dict[str, Any]'"
+      },
+      "read_dim_config_si": {
+        "signature": "(dim, config_name: 'str' = '', active_name: 'str' = '') -> 'float'"
+      },
+      "read_material": {
+        "signature": "(doc) -> 'dict[str, Any]'"
+      },
+      "rebuild": {
+        "signature": "(doc) -> 'bool | None'"
+      },
+      "rebuild_report": {
+        "signature": "(doc) -> 'dict[str, Any]'"
+      },
+      "recover_stale_batch": {
+        "signature": "(sw) -> 'dict | None'"
+      },
+      "ref_plane": {
+        "signature": "(doc, on: 'str' = 'front', distance_mm: 'float' = 50.0, flip: 'bool' = False) -> 'dict[str, Any]'"
+      },
+      "ref_plane_angle": {
+        "signature": "(doc, on: 'str' = '上视', axis: 'str' = '', angle_deg: 'float' = 45.0, flip: 'bool' = False) -> 'dict[str, Any]'"
+      },
+      "ref_plane_axes": {
+        "signature": "(feat) -> 'dict[str, list[float]] | None'"
+      },
+      "ref_plane_midplane": {
+        "signature": "(doc, ref_a: 'dict[str, Any]', ref_b: 'dict[str, Any]') -> 'dict[str, Any]'"
+      },
+      "ref_plane_multi": {
+        "signature": "(doc, refs: 'list[dict[str, Any]]', flip: 'bool' = False) -> 'dict[str, Any]'"
+      },
+      "ref_plane_through": {
+        "signature": "(doc, base: 'dict[str, Any]', point_mm, mode: 'str' = 'parallel') -> 'dict[str, Any]'"
+      },
+      "restore_ref_geometry": {
+        "signature": "(app, old: 'dict | None') -> 'None'"
+      },
+      "restore_ref_geometry_doc": {
+        "signature": "(doc, old: 'dict | None') -> 'None'"
+      },
+      "revolve": {
+        "signature": "(doc, sketch_name: 'str' = '', angle_deg: 'float' = 360.0, flip: 'bool' = False, cut: 'bool' = False, merge: 'bool' = True, thin: 'bool' = False, thickness_mm: 'float' = 0.0, thickness2_mm: 'float' = 0.0, thin_type: 'str' = 'one_direction') -> 'dict[str, Any]'"
+      },
+      "rollback": {
+        "signature": "(doc, names: 'list[str]') -> 'list[str]'"
+      },
+      "same_document": {
+        "signature": "(a, b) -> 'bool'"
+      },
+      "save_as": {
+        "signature": "(doc, path: 'str', backup: 'bool' = True) -> 'dict[str, Any]'"
+      },
+      "save_in_place": {
+        "signature": "(doc) -> 'dict[str, Any]'"
+      },
+      "scratch_part": {
+        "signature": "(sw, kind: 'str' = 'part', template: 'str' = '')"
+      },
+      "section_view": {
+        "signature": "(doc, args=None) -> 'dict[str, Any]'"
+      },
+      "select_by_id2": {
+        "signature": "(doc, name, kind, append: 'bool' = False, mark: 'int' = 0) -> 'bool'"
+      },
+      "select_face_with_view_retry": {
+        "signature": "(doc, point_mm, normal_mm=None, append: 'bool' = False, mark: 'int' = 1) -> 'tuple[bool, str | None]'"
+      },
+      "select_plane": {
+        "signature": "(doc, name: 'str', feat=None) -> 'bool'"
+      },
+      "set_material": {
+        "signature": "(doc, material: 'str', database: 'str' = '') -> 'dict[str, Any]'"
+      },
+      "set_ref_geometry": {
+        "signature": "(app, hide: 'dict | None' = None) -> 'dict[str, dict]'"
+      },
+      "set_ref_geometry_doc": {
+        "signature": "(doc, hide: 'dict | None' = None) -> 'dict[str, dict]'"
+      },
+      "shell": {
+        "signature": "(doc, faces, thickness_mm, outward=False) -> 'dict[str, Any]'"
+      },
+      "sketch": {
+        "signature": "(doc, on: 'str' = 'front', entities: 'list[dict[str, Any]] | None' = None, constraints: 'list[dict[str, Any]] | None' = None, dimensions: 'list[dict[str, Any]] | None' = None, pattern: 'dict[str, Any] | None' = None, rotate_deg: 'float | None' = None) -> 'dict[str, Any]'"
+      },
+      "sketch_dimension_circles": {
+        "signature": "(doc, sketch_name: 'str', expected_dia_mm: 'float | None' = None) -> 'dict[str, Any]'"
+      },
+      "sketch_lengths": {
+        "signature": "(doc, only_name: 'str' = '') -> 'list[dict]'"
+      },
+      "sketch_on_face": {
+        "signature": "(doc, point_mm=None, normal=None, entities=None, constraints=None, dimensions=None)"
+      },
+      "suggest_material_names": {
+        "signature": "(requested: 'str', names: 'list[str]', limit: 'int' = 8) -> 'list[dict]'"
+      },
+      "sw_memory_mb": {
+        "signature": "() -> 'int | None'"
+      },
+      "sw_process_id": {
+        "signature": "(sw) -> 'int | None'"
+      },
+      "sweep": {
+        "signature": "(doc, profile: 'str' = '', path: 'str' = '', twist: 'Any' = 0, twist_angle_deg: 'float' = 0.0) -> 'dict[str, Any]'"
+      },
+      "sweep_cut": {
+        "signature": "(doc, profile: 'str' = '', path: 'str' = '', thin: 'bool' = False, thickness_mm: 'float' = 0.0, thickness2_mm: 'float' = 0.0, thin_type: 'int' = 0, profile_type: 'str' = 'sketch', circular_diameter_mm: 'float' = 0.0, guides: 'list[str] | None' = None, merge_smooth: 'bool' = False, start_matching: 'int' = 0, end_matching: 'int' = 0, twist: 'int' = 0, twist_angle_deg: 'float' = 0.0, keep_tangency: 'bool' = False, advanced_smoothing: 'bool' = False, alignment: 'bool' = False, path_align: 'int' = 0, propagate: 'bool' = True, feat_scope: 'bool' = True, auto_select: 'bool' = True, direction: 'int' = 0) -> 'dict[str, Any]'"
+      },
+      "sweep_scratch_docs": {
+        "signature": "(sw, pid=None) -> 'dict'"
+      },
+      "to_json": {
+        "signature": "(data: 'Any') -> 'str'"
+      },
+      "tree_items": {
+        "signature": "(doc) -> 'list[tuple[str, str, Any]]'"
+      },
+      "view_display_toggle": {
+        "signature": "(app, key: 'str', value: 'bool | None' = None) -> 'bool'"
+      },
+      "write_dim_config_si": {
+        "signature": "(dim, value_si: 'float', config_name: 'str' = '', which: 'int | None' = None, config_names=None)"
+      }
+    },
+    "classes": {
+      "SwError": {
+        "signature": "?"
+      },
+      "SwStatus": {
+        "signature": "(running: 'bool', document: 'dict[str, Any] | None' = None, error: 'str | None' = None, extra: 'dict[str, Any]' = <factory>) -> None",
+        "dataclassFields": [
+          "running",
+          "document",
+          "error",
+          "extra"
+        ]
+      }
+    },
+    "constants": {
+      "CONSTRAINT_TOKENS": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"coincident\", \"sgCOINCIDENT\"], [\"collinear\", \"sgCOLINEAR\"], [\"concentric\", \"sgCONCENTRIC\"], [\"equal\", \"sgSAMELENGTH\"], [\"fix\", \"sgFIXED\"], [\"horizontal\", \"sgHORIZONTAL\"], [\"midpoint\", \"sgATMIDDLE\"], [\"parallel\", \"sgPARALLEL\"], [\"perpendicular\", \"sgPERPENDICULAR\"], [\"symmetric\", \"sgSYMMETRIC\"], [\"tangent\", \"sgTANGENT\"], [\"vertical\", \"sgVERTICAL\"]]}"
+      },
+      "DEFAULT_MATERIAL_DB": {
+        "type": "str",
+        "repr": "\"solidworks materials.sldmat\""
+      },
+      "DIAG_AUTO_FACE_LIMIT": {
+        "type": "int",
+        "repr": "150"
+      },
+      "DIMENSION_DRIVEN_STATE_NAMES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[0, \"unknown\"], [1, \"driven\"], [2, \"driving\"]]}"
+      },
+      "DIMENSION_KINDS": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"angle\", {\"__type__\": \"tuple\", \"items\": [\"AddDimension2\", true, \"deg\"]}], [\"diameter\", {\"__type__\": \"tuple\", \"items\": [\"AddDiameterDimension2\", false, \"mm\"]}], [\"distance\", {\"__type__\": \"tuple\", \"items\": [\"AddDimension2\", true, \"mm\"]}], [\"horizontal\", {\"__type__\": \"tuple\", \"items\": [\"AddHorizontalDimension2\", true, \"mm\"]}], [\"length\", {\"__type__\": \"tuple\", \"items\": [\"AddDimension2\", false, \"mm\"]}], [\"radius\", {\"__type__\": \"tuple\", \"items\": [\"AddRadialDimension2\", false, \"mm\"]}], [\"vertical\", {\"__type__\": \"tuple\", \"items\": [\"AddVerticalDimension2\", true, \"mm\"]}]]}"
+      },
+      "DOC_TYPE_NAMES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[1, \"零件\"], [2, \"装配体\"], [3, \"工程图\"]]}"
+      },
+      "DRAWING_LAYOUT": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"a3\", {\"__type__\": \"dict\", \"items\": [[\"front\", {\"__type__\": \"tuple\", \"items\": [105.0, 160.0]}], [\"iso\", {\"__type__\": \"tuple\", \"items\": [310.0, 180.0]}], [\"right\", {\"__type__\": \"tuple\", \"items\": [185.0, 160.0]}], [\"top\", {\"__type__\": \"tuple\", \"items\": [105.0, 215.0]}]]}], [\"a4\", {\"__type__\": \"dict\", \"items\": [[\"front\", {\"__type__\": \"tuple\", \"items\": [75.0, 110.0]}], [\"iso\", {\"__type__\": \"tuple\", \"items\": [215.0, 128.0]}], [\"right\", {\"__type__\": \"tuple\", \"items\": [135.0, 110.0]}], [\"top\", {\"__type__\": \"tuple\", \"items\": [75.0, 150.0]}]]}]]}"
+      },
+      "DRAWING_TEMPLATES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"a0\", {\"__type__\": \"tuple\", \"items\": [\"gb_a0.drwdot\", {\"__type__\": \"tuple\", \"items\": [1189.0, 841.0]}]}], [\"a1\", {\"__type__\": \"tuple\", \"items\": [\"gb_a1.drwdot\", {\"__type__\": \"tuple\", \"items\": [841.0, 594.0]}]}], [\"a2\", {\"__type__\": \"tuple\", \"items\": [\"gb_a2.drwdot\", {\"__type__\": \"tuple\", \"items\": [594.0, 420.0]}]}], [\"a3\", {\"__type__\": \"tuple\", \"items\": [\"gb_a3.drwdot\", {\"__type__\": \"tuple\", \"items\": [420.0, 297.0]}]}], [\"a4\", {\"__type__\": \"tuple\", \"items\": [\"gb_a4.drwdot\", {\"__type__\": \"tuple\", \"items\": [297.0, 210.0]}]}], [\"a4p\", {\"__type__\": \"tuple\", \"items\": [\"gb_a4p.drwdot\", {\"__type__\": \"tuple\", \"items\": [210.0, 297.0]}]}]]}"
+      },
+      "DRAWING_TITLE_FIELDS": {
+        "type": "tuple",
+        "repr": "{\"__type__\": \"tuple\", \"items\": [\"名称\", \"代号\", \"材料\"]}"
+      },
+      "DRAWING_VIEW_NAMES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"back\", {\"__type__\": \"list\", \"items\": [\"*后视\", \"*Back\"]}], [\"bottom\", {\"__type__\": \"list\", \"items\": [\"*下视\", \"*Bottom\"]}], [\"current\", {\"__type__\": \"list\", \"items\": [\"*当前模型视图\", \"*Current Model View\"]}], [\"dimetric\", {\"__type__\": \"list\", \"items\": [\"*二等轴测\", \"*Dimetric\"]}], [\"front\", {\"__type__\": \"list\", \"items\": [\"*前视\", \"*Front\"]}], [\"iso\", {\"__type__\": \"list\", \"items\": [\"*等轴测\", \"*Isometric\"]}], [\"left\", {\"__type__\": \"list\", \"items\": [\"*左视\", \"*Left\"]}], [\"right\", {\"__type__\": \"list\", \"items\": [\"*右视\", \"*Right\"]}], [\"top\", {\"__type__\": \"list\", \"items\": [\"*上视\", \"*Top\"]}], [\"trimetric\", {\"__type__\": \"list\", \"items\": [\"*三等轴测\", \"*Trimetric\"]}]]}"
+      },
+      "DWG_DIM_MAKERS": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"auto\", \"AddDimension2\"], [\"diameter\", \"AddDiameterDimension2\"], [\"horizontal\", \"AddHorizontalDimension2\"], [\"radius\", \"AddRadialDimension2\"], [\"vertical\", \"AddVerticalDimension2\"]]}"
+      },
+      "DWG_VISIBLE_TYPES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"EDGE\", 1], [\"FACE\", 2], [\"SKETCHSEG\", 10], [\"VERTEX\", 3]]}"
+      },
+      "END_BLIND": {
+        "type": "int",
+        "repr": "0"
+      },
+      "END_CONDITIONS": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"blind\", 0], [\"mid_plane\", 6], [\"through_all\", 1], [\"through_all_both\", 9]]}"
+      },
+      "END_MID_PLANE": {
+        "type": "int",
+        "repr": "6"
+      },
+      "END_THROUGH_ALL": {
+        "type": "int",
+        "repr": "1"
+      },
+      "END_THROUGH_ALL_BOTH": {
+        "type": "int",
+        "repr": "9"
+      },
+      "MM": {
+        "type": "float",
+        "repr": "0.001"
+      },
+      "PREF_DEFAULT_TEMPLATE": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"assembly\", 9], [\"drawing\", 10], [\"part\", 8]]}"
+      },
+      "PREF_INPUT_DIM_ON_CREATE": {
+        "type": "int",
+        "repr": "10"
+      },
+      "PROGID": {
+        "type": "str"
+      },
+      "PROP_REPLACE": {
+        "type": "int",
+        "repr": "1"
+      },
+      "PROP_TYPE_DATE": {
+        "type": "int",
+        "repr": "64"
+      },
+      "PROP_TYPE_DOUBLE": {
+        "type": "int",
+        "repr": "5"
+      },
+      "PROP_TYPE_NUMBER": {
+        "type": "int",
+        "repr": "3"
+      },
+      "PROP_TYPE_TEXT": {
+        "type": "int",
+        "repr": "30"
+      },
+      "PROP_TYPE_YESNO": {
+        "type": "int",
+        "repr": "11"
+      },
+      "SCRATCH_LIMIT_DEFAULT": {
+        "type": "int",
+        "repr": "2"
+      },
+      "SKETCH_ARC_END_CONDITIONS": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[0, \"none\"], [1, \"center\"], [2, \"min\"], [3, \"max\"]]}"
+      },
+      "SKETCH_CONSTRAINED_STATUS_LABELS": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[1, \"未知\"], [2, \"欠定义\"], [3, \"完全定义\"], [4, \"过定义\"], [5, \"无解\"], [6, \"无效解\"], [7, \"自动求解关闭\"]]}"
+      },
+      "SKETCH_CONSTRAINED_STATUS_NAMES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[1, \"unknown\"], [2, \"underConstrained\"], [3, \"fullyConstrained\"], [4, \"overConstrained\"], [5, \"noSolution\"], [6, \"invalidSolution\"], [7, \"autosolveOff\"]]}"
+      },
+      "SKETCH_DIMENSION_TYPE_NAMES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[0, \"unknown\"], [1, \"ordinate\"], [10, \"chamfer\"], [11, \"horizontalLinear\"], [12, \"verticalLinear\"], [13, \"scalar\"], [14, \"radialLinear\"], [15, \"diametricLinear\"], [16, \"angularOrdinate\"], [2, \"linear\"], [3, \"angular\"], [4, \"arcLength\"], [5, \"radial\"], [6, \"diameter\"], [7, \"horizontalOrdinate\"], [8, \"verticalOrdinate\"], [9, \"zAxis\"]]}"
+      },
+      "SKETCH_RELATION_ENTITY_TYPE_NAMES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[0, \"unknown\"], [1, \"subSketch\"], [10, \"plane\"], [11, \"cylinder\"], [12, \"sphere\"], [13, \"surface\"], [14, \"dimension\"], [2, \"point\"], [3, \"line\"], [4, \"arc\"], [5, \"ellipse\"], [6, \"parabola\"], [7, \"spline\"], [8, \"hatch\"], [9, \"text\"]]}"
+      },
+      "SKETCH_RELATION_TYPE_NAMES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[0, \"invalid\"], [1, \"distance\"], [10, \"concentric\"], [11, \"symmetric\"], [12, \"midpoint\"], [13, \"atIntersect\"], [14, \"equal\"], [15, \"diameter\"], [16, \"offsetEdge\"], [17, \"fixed\"], [18, \"arcAngle90\"], [19, \"arcAngle180\"], [2, \"angle\"], [20, \"arcAngle270\"], [21, \"arcAngleTop\"], [22, \"arcAngleBottom\"], [23, \"arcAngleLeft\"], [24, \"arcAngleRight\"], [25, \"horizontalPoints\"], [26, \"verticalPoints\"], [27, \"collinear\"], [28, \"coradial\"], [29, \"snapGrid\"], [3, \"radius\"], [30, \"snapLength\"], [31, \"snapAngle\"], [32, \"useEdge\"], [33, \"ellipseAngle90\"], [34, \"ellipseAngle180\"], [35, \"ellipseAngle270\"], [36, \"ellipseAngleTop\"], [37, \"ellipseAngleBottom\"], [38, \"ellipseAngleLeft\"], [39, \"ellipseAngleRight\"], [4, \"horizontal\"], [40, \"pierce\"], [41, \"doubleDistance\"], [42, \"mergePoints\"], [43, \"angle3Point\"], [44, \"arcLength\"], [45, \"normal\"], [46, \"normalPoints\"], [47, \"sketchOffset\"], [48, \"alongX\"], [49, \"alongY\"], [5, \"vertical\"], [50, \"alongZ\"], [51, \"alongXPoints\"], [52, \"alongYPoints\"], [53, \"alongZPoints\"], [54, \"parallelYZ\"], [55, \"parallelZX\"], [56, \"intersection\"], [57, \"patterned\"], [58, \"isobypoint\"], [59, \"sameIsoparam\"], [6, \"tangent\"], [60, \"fitSpline\"], [61, \"equalCurvature\"], [62, \"equalTangent\"], [63, \"tangentFace\"], [64, \"alongX3D\"], [65, \"alongY3D\"], [66, \"alongXPoints3D\"], [67, \"alongYPoints3D\"], [68, \"traction\"], [69, \"beltTraction\"], [7, \"parallel\"], [70, \"blockFixedLock\"], [71, \"blockNormalLock\"], [72, \"blockRotateLock\"], [73, \"fakeSlotConstraint\"], [74, \"fixedSlot\"], [75, \"sameSlots\"], [76, \"linearPatternCount\"], [77, \"circularPatternCount\"], [78, \"radialOffset\"], [79, \"planarOffset\"], [8, \"perpendicular\"], [80, \"equalCurv3DAlign\"], [81, \"flangeFaceDist\"], [82, \"conicRho\"], [83, \"c3Touch\"], [84, \"doubleAngle\"], [85, \"sameCurveLength\"], [9, \"coincident\"]]}"
+      },
+      "SWEEP_TWIST_CONSTANT": {
+        "type": "int",
+        "repr": "8"
+      },
+      "SW_DOC_ASSEMBLY": {
+        "type": "int",
+        "repr": "2"
+      },
+      "SW_DOC_DRAWING": {
+        "type": "int",
+        "repr": "3"
+      },
+      "SW_DOC_PART": {
+        "type": "int",
+        "repr": "1"
+      },
+      "SW_EXE": {
+        "type": "str"
+      },
+      "SW_SEL_DIMENSIONS": {
+        "type": "int",
+        "repr": "14"
+      },
+      "SW_SEL_EDGES": {
+        "type": "int",
+        "repr": "1"
+      },
+      "SW_SEL_FACES": {
+        "type": "int",
+        "repr": "2"
+      },
+      "SW_SEL_SKETCHSEGS": {
+        "type": "int",
+        "repr": "10"
+      },
+      "SW_SEL_VERTICES": {
+        "type": "int",
+        "repr": "3"
+      },
+      "SW_SET_ALL_CONFIGS": {
+        "type": "int",
+        "repr": "2"
+      },
+      "SW_SET_SPECIFIC_CONFIG": {
+        "type": "int",
+        "repr": "3"
+      },
+      "SW_SET_THIS_CONFIG": {
+        "type": "int",
+        "repr": "1"
+      },
+      "TEMPLATE_NAMES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"assembly\", {\"__type__\": \"tuple\", \"items\": [\"gb_assembly.asmdot\", \"assembly.asmdot\"]}], [\"drawing\", {\"__type__\": \"tuple\", \"items\": [\"gb.drwdot\", \"drawing.drwdot\"]}], [\"part\", {\"__type__\": \"tuple\", \"items\": [\"gb_part.prtdot\", \"part.prtdot\"]}]]}"
+      },
+      "THIN_TYPES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"mid_plane\", 2], [\"one_direction\", 0], [\"opposite\", 1], [\"two_direction\", 3]]}"
+      },
+      "TREE_SKIP_TYPES": {
+        "type": "set",
+        "repr": "{\"__type__\": \"set\", \"items\": [\"CamerasFolder\", \"CommentFolder\", \"CommentsFolder\", \"ConfigTableFolder\", \"DetailCabinet\", \"DocsFolder\", \"EnvFolder\", \"EqnFolder\", \"FavoriteFolder\", \"HistoryFolder\", \"InkMarkupFolder\", \"LightsFolder\", \"MaterialFolder\", \"ScenesFolder\", \"SelectionSetFolder\", \"SensorFolder\", \"SolidBodyFolder\", \"SurfaceBodyFolder\", \"Tables\"]}"
+      },
+      "VIEW_PREF_TOGGLES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"axes\", 4], [\"curves\", 195], [\"origins\", 6], [\"planes\", 5], [\"sketches\", 196], [\"temp_axes\", 7]]}"
+      },
+      "VIEW_TYPE_NAMES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[1, \"sheet\"], [10, \"alternate\"], [2, \"section\"], [3, \"detail\"], [4, \"projected\"], [5, \"auxiliary\"], [6, \"standard\"], [7, \"named\"], [8, \"relative\"], [9, \"detached\"]]}"
+      },
+      "VIEW_TYPE_SHEET": {
+        "type": "int",
+        "repr": "1"
+      },
+      "_ARC_END_CONDITION_CODES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"0\", 0], [\"1\", 1], [\"2\", 2], [\"3\", 3], [\"center\", 1], [\"max\", 3], [\"min\", 2], [\"none\", 0], [\"圆心\", 1], [\"无\", 0], [\"最大\", 3], [\"最小\", 2]]}"
+      },
+      "_ARC_END_INDEX": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"1\", 1], [\"2\", 2], [\"end\", 2], [\"first\", 1], [\"second\", 2], [\"start\", 1], [\"终点\", 2], [\"起点\", 1]]}"
+      },
+      "_COM_BATCH_OFF": {
+        "type": "set",
+        "repr": "{\"__type__\": \"set\", \"items\": [\"0\", \"false\", \"no\", \"off\"]}"
+      },
+      "_COM_BATCH_SKIP": {
+        "type": "set",
+        "repr": "{\"__type__\": \"set\", \"items\": [\"blender_convert\", \"cad_to_mesh\", \"capture\", \"close\", \"delivery_audit\", \"dev_close\", \"dev_gate\", \"dev_list\", \"dev_new\", \"dfm_profiles\", \"drawing\", \"drawing_export\", \"export\", \"file_index\", \"file_rename\", \"gb_lookup\", \"health_check\", \"journal\", \"journal_mark\", \"library_part\", \"lookup_api\", \"measure\", \"mesh_compare\", \"mesh_convert\", \"mesh_import\", \"mesh_info\", \"mesh_to_surface\", \"motion\", \"new\", \"open\", \"recover\", \"ref_geometry\", \"ref_overlay\", \"ref_trace\", \"save\", \"section\", \"selftest\", \"verify_delivery\", \"view\", \"win_frame\"]}"
+      },
+      "_COM_BATCH_SKIP_PREFIX": {
+        "type": "tuple",
+        "repr": "{\"__type__\": \"tuple\", \"items\": [\"drawing\", \"dwg_\"]}"
+      },
+      "_DEGENERATEeps_MM": {
+        "type": "float",
+        "repr": "0.001"
+      },
+      "_DIAG_CACHE": {
+        "type": "dict"
+      },
+      "_DIAG_CACHE_MAX": {
+        "type": "int",
+        "repr": "12"
+      },
+      "_DIM_INPUT_TOGGLE": {
+        "type": "int",
+        "repr": "10"
+      },
+      "_DWG_ATTACH_OFFSET_MM": {
+        "type": "tuple",
+        "repr": "{\"__type__\": \"tuple\", \"items\": [12.0, 12.0]}"
+      },
+      "_DWG_DATUM_STYLES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[0, \"default\"], [1, \"square\"], [2, \"round_gb\"]]}"
+      },
+      "_DWG_FIT_TYPE_NAMES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[0, \"user\"], [1, \"clearance\"], [2, \"transitional\"], [3, \"press\"]]}"
+      },
+      "_DWG_SF_SYM_NAMES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[0, \"basic\"], [1, \"machining\"], [2, \"no_machining\"]]}"
+      },
+      "_DWG_SF_SYM_TYPES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"basic\", 0], [\"dont_machine\", 2], [\"machining\", 1], [\"machining_required\", 1], [\"machiningrequired\", 1], [\"no_machining\", 2], [\"nomachining\", 2]]}"
+      },
+      "_DWG_TOL_TYPE_NAMES": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[0, \"none\"], [1, \"basic\"], [10, \"block\"], [11, \"general\"], [2, \"bilateral\"], [3, \"limit\"], [4, \"symmetric\"], [5, \"min\"], [6, \"max\"], [7, \"fit\"], [8, \"fitWithTol\"], [9, \"fitOnly\"]]}"
+      },
+      "_FACE_VIEW_BY_NORMAL": {
+        "type": "tuple",
+        "repr": "{\"__type__\": \"tuple\", \"items\": [{\"__type__\": \"tuple\", \"items\": [{\"__type__\": \"tuple\", \"items\": [0.0, 1.0, 0.0]}, \"*上视\"]}, {\"__type__\": \"tuple\", \"items\": [{\"__type__\": \"tuple\", \"items\": [0.0, -1.0, 0.0]}, \"*下视\"]}, {\"__type__\": \"tuple\", \"items\": [{\"__type__\": \"tuple\", \"items\": [0.0, 0.0, 1.0]}, \"*前视\"]}, {\"__type__\": \"tuple\", \"items\": [{\"__type__\": \"tuple\", \"items\": [0.0, 0.0, -1.0]}, \"*后视\"]}, {\"__type__\": \"tuple\", \"items\": [{\"__type__\": \"tuple\", \"items\": [1.0, 0.0, 0.0]}, \"*右视\"]}, {\"__type__\": \"tuple\", \"items\": [{\"__type__\": \"tuple\", \"items\": [-1.0, 0.0, 0.0]}, \"*左视\"]}]}"
+      },
+      "_FACE_VIEW_ORDER": {
+        "type": "tuple",
+        "repr": "{\"__type__\": \"tuple\", \"items\": [\"*上视\", \"*前视\", \"*右视\", \"*下视\", \"*后视\", \"*左视\"]}"
+      },
+      "_LAST_SELECT_ERROR": {
+        "type": "str"
+      },
+      "_OFF_PLANEeps_MM": {
+        "type": "float",
+        "repr": "0.001"
+      },
+      "_PLANE_AXIS_NAME": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"front\", \"z\"], [\"right\", \"x\"], [\"top\", \"y\"]]}"
+      },
+      "_PLANE_CN": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"front\", \"前视基准面\"], [\"right\", \"右视基准面\"], [\"top\", \"上视基准面\"]]}"
+      },
+      "_PLANE_DROP_AXIS": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"front\", 2], [\"right\", 0], [\"top\", 1]]}"
+      },
+      "_PLANE_HINT": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"front\", \"前视基准面 z=0，请写 [x, y, 0] 或 2D [u, v]（落点 (u, v, 0)）\"], [\"right\", \"右视基准面 x=0，请写 [0, y, z] 或 2D [u, v]（落点 (0, u, +v)）\"], [\"top\", \"上视基准面 y=0，请写 [x, 0, z] 或 2D [u, v]（落点 (u, 0, +v)）\"]]}"
+      },
+      "_PLANE_KEYS": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"front\", 0], [\"right\", 2], [\"top\", 1], [\"上视\", 1], [\"前视\", 0], [\"右视\", 2]]}"
+      },
+      "_PLANE_STD_NORMALS": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"front\", {\"__type__\": \"list\", \"items\": [0.0, 0.0, 1.0]}], [\"right\", {\"__type__\": \"list\", \"items\": [1.0, 0.0, 0.0]}], [\"top\", {\"__type__\": \"list\", \"items\": [0.0, 1.0, 0.0]}]]}"
+      },
+      "_PROCESS_QUERY_LIMITED_INFORMATION": {
+        "type": "int"
+      },
+      "_PROCESS_VM_READ": {
+        "type": "int"
+      },
+      "_REF_PLANE_CONSTRAINTS": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"angle\", 16], [\"coincident\", 4], [\"distance\", 8], [\"mid\", 128], [\"midplane\", 128], [\"parallel\", 1], [\"perpendicular\", 2], [\"project\", 64], [\"tangent\", 32]]}"
+      },
+      "_SECTION_DISPID": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"ExcludeSelectedItems\", 30], [\"FirstColor\", 13], [\"FirstOffset\", 4], [\"FirstPlane\", 1], [\"FirstReverseDirection\", 16], [\"FirstRotationX\", 7], [\"FirstRotationY\", 10], [\"GraphicsOnlySection\", 25], [\"KeepCapColor\", 24], [\"Redraw\", 23], [\"SecondColor\", 14], [\"SecondOffset\", 5], [\"SecondPlane\", 2], [\"SecondReverseDirection\", 17], [\"SecondRotationX\", 8], [\"SecondRotationY\", 11], [\"SectionTransparentItemsTransparent\", 33], [\"SectionedZones\", 28], [\"SelectiveSection\", 29], [\"ShowSectionCap\", 19], [\"ThirdColor\", 15], [\"ThirdOffset\", 6], [\"ThirdPlane\", 3], [\"ThirdReverseDirection\", 18], [\"ThirdRotationX\", 9], [\"ThirdRotationY\", 12], [\"TransparencyValue\", 34], [\"TransparentSection\", 32], [\"ZonalSection\", 27]]}"
+      },
+      "_SECTION_FACES": {
+        "type": "tuple",
+        "repr": "{\"__type__\": \"tuple\", \"items\": [\"First\", \"Second\", \"Third\"]}"
+      },
+      "_SECTION_VT": {
+        "type": "dict",
+        "repr": "{\"__type__\": \"dict\", \"items\": [[\"ExcludeSelectedItems\", 11], [\"FirstColor\", 3], [\"FirstOffset\", 5], [\"FirstPlane\", 9], [\"FirstReverseDirection\", 11], [\"FirstRotationX\", 5], [\"FirstRotationY\", 5], [\"GraphicsOnlySection\", 11], [\"KeepCapColor\", 11], [\"Redraw\", 11], [\"SecondColor\", 3], [\"SecondOffset\", 5], [\"SecondPlane\", 9], [\"SecondReverseDirection\", 11], [\"SecondRotationX\", 5], [\"SecondRotationY\", 5], [\"SectionTransparentItemsTransparent\", 11], [\"SectionedZones\", 3], [\"SelectiveSection\", 11], [\"ShowSectionCap\", 11], [\"ThirdColor\", 3], [\"ThirdOffset\", 5], [\"ThirdPlane\", 9], [\"ThirdReverseDirection\", 11], [\"ThirdRotationX\", 5], [\"ThirdRotationY\", 5], [\"TransparencyValue\", 5], [\"TransparentSection\", 11], [\"ZonalSection\", 11]]}"
+      },
+      "_SINGLE_SEGMENT_CONSTRAINTS": {
+        "type": "set",
+        "repr": "{\"__type__\": \"set\", \"items\": [\"fix\", \"horizontal\", \"vertical\"]}"
+      },
+      "_com_batch_thread": {
+        "type": "_local"
+      }
+    }
+  },
+  "updatedAt": "2026-12-26 05:52:02"
+}
