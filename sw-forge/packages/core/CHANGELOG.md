@@ -1,5 +1,12 @@
 # 版本记录
 
+## [未发布] 2026-12-26（`sw_com.py` 拆分：10 个职责模块 + 兼容门面）
+
+- 将 `packages/core/py/sw_com.py`（13,221 行 / 571 KB）拆为 `sw_core.py`（784）、`sw_document.py`（1,137）、`sw_read.py`（1,142）、`sw_datum.py`（951）、`sw_sketch.py`（2,300）、`sw_dimension.py`（534）、`sw_feature.py`（2,197）、`sw_view.py`（567）、`sw_drawing.py`（2,029）、`sw_drawing_anno.py`（1,851），全部低于 3000 行；`sw_com.py`（521 行）保留为兼容门面，显式 re-export 全部 335 函数 / 2 类 / 86 常量，并以 ModuleType 子类在 `sw_com.X = fake` 时同步持有同名全局的子模块，保证既有 `sw_com.<attr>` 调用与 monkeypatch 回归透明。
+- 去除同名重复的死定义 `_selection_count`（保留实际生效的 11277 版本并移入 `sw_core.py`）；依赖方向无环：`sw_core → sw_document → sw_read → sw_datum → sw_sketch → sw_dimension → sw_feature`，`sw_datum → sw_view`，`sw_dimension → sw_drawing → sw_drawing_anno`。
+- 新增 `scripts/snapshot_sw_com.py` 与 `scripts/sw_com_snapshot_baseline.json`：`--static` 静态 API 快照 + `--live` 17 条桥 `/op` 分段配方；实机（SW2025）拆分前后 live 均 PASS，拆分后 `--static` PASS。
+- 不改包边界/工具名/op 名/参数/MCP/桥接口：99 工具 / 137 op / 3 MCP / 38 opOnly 不变。`contract.py --check`、`check-syntax.mjs` 148/148、`smoke-hole-toolbox.mjs`、相关 monkeypatch/离线回归均 PASS；ForgeDock 技能树 `classificationIssues=[]`；运行副本 reload 返回 `ready:true, opCount:137`，重载后 live 快照与 `regression_hole_wizard` 实机 PASS。拆分约定归档到 `docs/CONVENTIONS.md` 第 1.2 节。
+
 ## [未发布] 2026-12-26（T33/T34/T35：验证汇总、恢复建议、评测口径离线件）
 
 - **T33** 新增 `packages/core/py/verification_summary.py`：纯离线聚合 `blocked > fail > warn > pass`；required fail/blocked 覆盖顶层 pass，optional fail 降为 warn；未知/空/缺失来源/执行异常→blocked；`completion_allowed = status==pass and not manual_review_required`；提供 `verify_delivery` / `delivery_audit` / `dfm_review` 只读适配，以及 T32 `artifact_ledger.diff_artifacts` 的 `adapt_artifact_freshness` 适配。离线回归 `scripts/regression_verification_summary.py` 10 项 PASS（含 T32 联动）；未改现有验证器与工具/op。

@@ -23,9 +23,10 @@
 
 | 文件 | 行数 | 判定 |
 | --- | --- | --- |
-| `packages/core/py/sw_com.py` | 13 221 / 571 KB | **已越线 4.4 倍，待拆** |
-| `packages/feature/py/ops_feature.py` | 1 223 | 安全 |
-| `packages/core/py/dfm/dfm_review.py` | 1 066 | 安全 |
+| `packages/core/py/sw_com.py` | 521 | 安全（兼容门面，详见 1.2） |
+| `packages/core/py/sw_sketch.py` | 2,300 | 安全（本次拆分最大模块） |
+| `packages/feature/py/ops_feature.py` | 1,223 | 安全 |
+| `packages/core/py/dfm/dfm_review.py` | 1,066 | 安全 |
 
 拆分判据（满足任一条就拆，不必凑满三条）：
 
@@ -33,7 +34,7 @@
 2. 同一文件被两类不相关 op 引用（如草图 / 工程图）；
 3. 一次改动要在文件里跳 4 个以上不相邻区段。
 
-`sw_com.py` 的建议切法：按 `草图 / 特征 / 装配 / 工程图 / 读数` 五段拆，`sw_com.py` 只留连接与错误码翻译。
+`sw_com.py` 已按职责拆为 10 个模块 + 兼容门面，`sw_com.py` 只做兼容导出与 monkeypatch 代理，`sw_core.py` 承担连接、错误码与 COM 底座。详见 1.2。
 **拆分前先补齐该段的行为快照**（同类 op 的入参/出参各跑一遍存 JSON），否则拆完没法证明行为没变。
 
 ### 1.1 core 拆分执行约定（2026-12-26 定稿，阶段 A 已完成）
@@ -65,6 +66,37 @@
 **变更记录**
 
 - 2026-12-26：初版定稿；阶段 A 落地并归档到本节，原独立方案记录删除。后续方案变更只在本条下追加日期、原因和确认人，不静默改口径。
+
+### 1.2 `sw_com.py` 拆分（2026-12-26 已落地）
+
+**边界**：只拆 core 内部模块，不改包边界、工具名、op 名、参数、MCP/桥接口；`sw_com` 对外导出面（含私有 helper）保持不变，既有 166 处 `sw_com.<attr>` 调用与回归脚本 monkeypatch 不改。基线仍为 **99 工具 / 137 op / 3 MCP / 38 opOnly**，core 60 op 参数零变化；阶段 B「新增 `sw-forge-assembly` 独立包」继续暂缓。
+
+**模块划分（全部低于 3000 行）**：
+
+| 模块 | 行数 | 职责 |
+| --- | --- | --- |
+| `sw_core.py` | 784 | 连接/错误码/常量/COM 批处理；`_value`、`_byref_*`、`select_by_id2`、`_doc_type`、`_require_part*`、`_select`、`_point`、`_xy`、`_sketch_face_core`、生效版 `_selection_count`、`sw_process_id` |
+| `sw_document.py` | 1,137 | 文档生命周期：active/config、open/focus/save/close、scratch、memory/pid、`new_document`、`get_status`、`needs_rebuild` |
+| `sw_read.py` | 1,142 | features、特征树、mass/bbox、`part_summary`、`geometry_snapshot/diag`、`rollback`、材料与自定义属性 |
+| `sw_datum.py` | 951 | 基准面/轴、`select_plane`、`ref_plane*`、`plane_on_curve`、`face_view_candidates` |
+| `sw_sketch.py` | 2,300 | 草图 2D 几何/投影/实体绘制/约束/尺寸应用、`sketch`、`sketch_on_face`、共享段辅助 |
+| `sw_dimension.py` | 534 | `dimension`、自动标注、`iter_display_dimensions`、`_activate_doc` |
+| `sw_feature.py` | 2,197 | extrude/revolve/loft/sweep、`build`、`rebuild`、hole/pattern/fillet/chamfer/shell |
+| `sw_view.py` | 567 | 参考几何显示、`view_display_toggle`、`section_view` 及剖面辅助 |
+| `sw_drawing.py` | 2,029 | 工程图模板/视图/布局/`drawing_from_model`/标题栏/尺寸导入、视图底层辅助 |
+| `sw_drawing_anno.py` | 1,851 | 工程图 2D 拾取/尺寸/公差/粗糙度/基准，单向依赖 `sw_drawing` |
+| `sw_com.py` | 521 | 兼容门面：显式 re-export 全部 335 函数 / 2 类 / 86 常量；`__setattr__` 把 `sw_com.X = fake` 同步到持有同名全局的各子模块（无同名时广播到全部子模块，兼容运行期注入 `log`） |
+
+**断环与去重**：依赖方向为 `sw_core → sw_document → sw_read → sw_datum → sw_sketch → sw_dimension → sw_feature`，并有 `sw_datum → sw_view`、`sw_dimension → sw_drawing → sw_drawing_anno`，无反向循环。`sw_process_id` 移入 core；`needs_rebuild` 移入 document；`_point`/`_xy`/`_sketch_face_core` 移入 core；`rollback` 归 read；原 10742–10936 视图辅助归 drawing。同名重复定义的 `_selection_count` 只保留实际生效的 11277 版本（`int | None`）并移入 core，6954 死定义删除。模块源码 AST 与原 `sw_com.py` 对应节点逐项比对一致（唯一删除项为死函数）。
+
+**行为快照与验收**：
+
+- `scripts/snapshot_sw_com.py`：`--static` 对比 API 形状与常量（335 / 2 / 86）；`--live` 通过桥 `/op` 跑 17 条固定配方（特征主链、草图/基准/读数、参考几何、剖面 on/off、属性、保存、工程图、最终 inspect），测试件 `dev_new` 创建并在 finally `dev_close delete=true` 清理。基线在 `scripts/sw_com_snapshot_baseline.json`。
+- 2026-12-26 实机（SW2025）验收：拆分前录制并复核 live 基线 PASS；拆分后 `--static` PASS、`--live` PASS（17 条一致）、`contract.py --check` OK（99 / 137 / 3 / 38）、`check-syntax.mjs` 148/148、`smoke-hole-toolbox.mjs` PASS；`regression_bug_report`、`regression_verify_surface`、`regression_annotation_t26`、`regression_tolerance_t25`、`regression_loft_q5`、`regression_spatial_t30`、`regression_sweep_twist_t2`、`regression_feature_edit_unsupported`、`regression_flex_edit_f7`、`regression_loft_edit_f4`、`regression_sweep_edit_f5`、`regression_sheetmetal_surface_edit`、`regression_check_retention`、`regression_replay_t15_t17` 等 monkeypatch/离线回归均 PASS；ForgeDock 技能树计数 99 / 137 / 3 / 38、`unclassified=0`、`classificationIssues=[]`；同步运行副本后 `POST 127.0.0.1:47901/reload` 返回 `ready:true, opCount:137`，重载后 live 快照与 `regression_hole_wizard` 实机 PASS。
+
+**变更记录**：
+
+- 2026-12-26：`sw_com.py` 拆分落地并归档到本节，原独立草案文件删除。以后只追加日期、原因和确认人，不静默改口径。
 
 ## 2. 事故写进代码注释，带日期 / 时长 / 根因
 

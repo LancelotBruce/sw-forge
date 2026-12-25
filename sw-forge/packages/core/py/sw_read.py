@@ -1,0 +1,1142 @@
+"""SolidWorks 特征/特征树/测量/属性与材料读取（sw_com 拆分模块）。"""
+from __future__ import annotations
+
+import atexit
+import contextlib
+import difflib
+import json
+import math
+import os
+import paths
+import re
+import spatial
+import sys
+import tempfile
+import threading
+import time
+import uuid
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from typing import Any
+
+try:  # pywin32 缺失时留给 _require_win32com 报可读的错
+    import pythoncom
+    import win32com.client
+    from win32com.client import VARIANT
+except Exception:  # noqa: BLE001
+    pythoncom = None  # type: ignore[assignment]
+    VARIANT = None  # type: ignore[assignment]
+
+from sw_core import (
+    DEFAULT_MATERIAL_DB,
+    DOC_TYPE_NAMES,
+    MM,
+    SW_DOC_PART,
+    SwError,
+    TREE_SKIP_TYPES,
+    _byref_bool,
+    _byref_bstr,
+    _byref_int,
+    _byref_variant,
+    _clear_selection,
+    _doc_type,
+    _select,
+    _value,
+    connect,
+)
+from sw_document import (
+    active_doc,
+    doc_config,
+    doc_path,
+    doc_title,
+)
+
+def list_features(doc, limit: int = 200) -> list[dict[str, Any]]:
+    features: list[dict[str, Any]] = []
+    feat = _value(doc, "FirstFeature")
+    guard = 0
+    while feat is not None and guard < limit:
+        guard += 1
+        try:
+            name = str(_value(feat, "Name"))
+        except Exception:  # noqa: BLE001
+            name = "?"
+        try:
+            type_name = str(_value(feat, "GetTypeName2"))
+        except Exception:  # noqa: BLE001
+            type_name = "?"
+        # 2026-12-21：压缩状态随树一起回读。IsSuppressed 在 pywin32 下是
+        # 属性式 bool（加括号会 TypeError）；读不到就给 None，不拿 False 冒充。
+        try:
+            suppressed = bool(_value(feat, "IsSuppressed"))
+        except Exception:  # noqa: BLE001
+            try:
+                raw = _value(feat, "IsSuppressed2", 1, None)
+                if isinstance(raw, (tuple, list)):
+                    suppressed = bool(raw[0]) if raw else None
+                else:
+                    suppressed = bool(raw)
+            except Exception:  # noqa: BLE001
+                suppressed = None
+        features.append({"name": name, "type": type_name, "suppressed": suppressed})
+        try:
+            feat = _value(feat, "GetNextFeature")
+        except Exception:  # noqa: BLE001
+            break
+    return features
+
+
+def _feature_error_one(feat):
+    """读一个特征的 GetErrorCode2；返回 (code, is_warning, err)。"""
+    try:
+        raw = _value(feat, "GetErrorCode2", False)
+        if isinstance(raw, (tuple, list)):
+            code = int(raw[0]) if raw else 0
+            is_warn = bool(raw[1]) if len(raw) > 1 else False
+        else:
+            code = int(getattr(raw, "value", raw) or 0)
+            is_warn = False
+        return code, is_warn, ""
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        flag = _byref_bool()
+        raw = feat.GetErrorCode2(flag)
+        code = int(raw[0]) if isinstance(raw, (tuple, list)) else int(raw or 0)
+        return code, bool(getattr(flag, "value", False)), ""
+    except Exception as exc:  # noqa: BLE001
+        return None, False, "%s: %s" % (type(exc).__name__, exc)
+
+
+def feature_errors(doc, limit: int = 1000) -> dict[str, Any]:
+    """逐特征读 GetErrorCode2，返回错误/警告清单；扫描失败时 ok=False。
+
+    GetErrorCode2 需要 ByRef IsWarning；gen_py 在纯值/ByRef 两种绑定下行为不同，
+    这里先试普通调用再试 ByRef。压缩特征不参与错误判定。
+    """
+    errors, warnings = [], []
+    try:
+        feat = _value(doc, "FirstFeature")
+        guard = 0
+        while feat is not None and guard < limit:
+            guard += 1
+            try:
+                name = str(_value(feat, "Name"))
+            except Exception:  # noqa: BLE001
+                name = "?"
+            try:
+                type_name = str(_value(feat, "GetTypeName2"))
+            except Exception:  # noqa: BLE001
+                type_name = "?"
+            try:
+                suppressed = bool(_value(feat, "IsSuppressed"))
+            except Exception:  # noqa: BLE001
+                suppressed = False
+            if not suppressed:
+                code, is_warn, err = _feature_error_one(feat)
+                if err:
+                    return {"ok": False, "errors": errors, "warnings": warnings,
+                            "error": "%s: %s" % (name, err)}
+                if code:
+                    row = {"name": name, "type": type_name, "code": int(code)}
+                    (warnings if is_warn else errors).append(row)
+            try:
+                feat = _value(feat, "GetNextFeature")
+            except Exception:  # noqa: BLE001
+                break
+        return {"ok": True, "errors": errors, "warnings": warnings, "error": ""}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "errors": errors, "warnings": warnings,
+                "error": "%s: %s" % (type(exc).__name__, exc)}
+
+
+def read_material(doc) -> dict[str, Any]:
+    """材料名与材料库标识（空字符串表示未指定材料）。"""
+    material = ""
+    material_id = ""
+    try:
+        material = str(_value(doc, "MaterialUserName"))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        material_id = str(_value(doc, "MaterialIdName"))
+    except Exception:  # noqa: BLE001
+        pass
+    # 写材料后 MaterialUserName 可能不刷新，但 MaterialIdName 会立刻变成
+    # "库名|材料名|序号"，以它为准补出材料名。
+    # 2026-12-21：刚赋完材料时 MaterialUserName 会回一个怪值 "texture"（前端盖 v1
+    # 收尾实测：material.after 显示 texture，而 materialIdAfter 是
+    # "solidworks materials|灰铸铁|12"、密度 7200 都对）。这种占位值按"未刷新"处理，
+    # 别让它盖掉 MaterialIdName 里的真名。
+    if material.strip().lower() in ("texture", "<default>", "default", "none"):
+        material = ""
+    if not material and material_id:
+        parts = material_id.split("|")
+        if len(parts) >= 2 and parts[1].strip():
+            material = parts[1].strip()
+    return {
+        "material": material,
+        "materialId": material_id,
+        "config": doc_config(doc),
+        "assigned": bool(material or material_id),
+    }
+
+
+def parse_material_names(path: str) -> list[str]:
+    """解析 .sldmat 里的材料名（UTF-8/UTF-16 都能吃，ET 按 BOM/声明识别）。
+
+    SW 材料库是 XML：材料条目通常是 ``<material name="...">``，个别版本把名字
+    放在子元素 ``<name>``。两种都收，去重保序。
+    """
+    with open(path, "rb") as fh:
+        data = fh.read()
+    root = ET.fromstring(data)
+    names: list[str] = []
+    seen: set[str] = set()
+    for mat in root.iter("material"):
+        nm = (mat.get("name") or "").strip()
+        if not nm:
+            child = mat.find("name")
+            if child is not None and child.text:
+                nm = child.text.strip()
+        if nm and nm not in seen:
+            seen.add(nm)
+            names.append(nm)
+    return names
+
+
+def suggest_material_names(requested: str, names: list[str], limit: int = 8) -> list[dict]:
+    """材料名模糊匹配：子串包含优先，其次 difflib 相似度，再补牌号数字命中。
+
+    中文牌号（45钢）和库内英文名（AISI 1045）字面相似度低，但数字 token 相同，
+    所以额外用 ``\\d+`` 命中兜底，给出"牌号数字相近"的候选。
+    """
+    q = (requested or "").strip().lower()
+    q_digits = set(re.findall(r"\d+", q))
+    scored: list[tuple[float, str, str]] = []
+    for n in names:
+        nl = n.lower()
+        score = 0.0
+        reason = ""
+        if q and q in nl:
+            score = 0.9 + 0.1 * (len(q) / max(1, len(nl)))
+            reason = "名称包含"
+        else:
+            ratio = difflib.SequenceMatcher(None, q, nl).ratio()
+            if ratio < 0.5 and q_digits:
+                n_digits = set(re.findall(r"\d+", nl))
+                if q_digits & n_digits:
+                    ratio = max(ratio, 0.55)
+                    reason = "牌号数字相近"
+            if ratio >= 0.45:
+                score = ratio
+                reason = "名称相似"
+        if score > 0:
+            scored.append((score, n, reason))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [{"name": n, "score": round(s, 3), "reason": r}
+            for s, n, r in scored[:limit]]
+
+
+def set_material(doc, material: str, database: str = "") -> dict[str, Any]:
+    if not material or not material.strip():
+        raise SwError("material 不能为空")
+    before = read_material(doc)
+    config = before["config"] or "默认"
+    db = database or DEFAULT_MATERIAL_DB
+    api_return = None
+    try:
+        api_return = _value(doc, "SetMaterialPropertyName2", config, db, material)
+    except Exception as exc:  # noqa: BLE001
+        raise SwError(
+            f"写入材料失败：{type(exc).__name__}: {exc}；"
+            f"参数=({config!r}, {db!r}, {material!r})"
+        ) from exc
+    after = read_material(doc)
+    changed = after["material"] != before["material"]
+    result: dict[str, Any] = {
+        "before": before["material"],
+        "after": after["material"],
+        "materialIdBefore": before.get("materialId", ""),
+        "materialIdAfter": after.get("materialId", ""),
+        "requested": material,
+        "database": db,
+        "config": config,
+        "apiReturn": api_return,
+        "changed": changed,
+    }
+    # 静默失败（API 返回 False 或材料名没变）时，尽量给出可操作的诊断：
+    # 库文件能解析就列相近名；外部库没加载时说明 SW2024 无直接加载 API。
+    if not changed:
+        db_path = db if os.path.isfile(db) else ""
+        if db_path:
+            try:
+                names = parse_material_names(db_path)
+                result["dbMaterialCount"] = len(names)
+                result["nameInDb"] = material in names
+                result["suggestions"] = suggest_material_names(material, names)
+            except Exception as exc:  # noqa: BLE001
+                result["dbParseError"] = f"{type(exc).__name__}: {exc}"
+        result["hint"] = (
+            "SetMaterialPropertyName2 未生效。常见原因：①材料名与库内不完全一致"
+            "（全/半角、空格、牌号写法）；②外部 .sldmat 未加载——SW2024 没有可直接"
+            "加载外部材料库的 API，需把库放进材料目录后重启 SW，或在"
+            "「工具>选项>文件位置>材料数据库」添加后再指派。"
+        )
+    return result
+
+
+def sketch_lengths(doc, only_name: str = "") -> list[dict]:
+    """枚举顶层草图（2D/3D），逐段求长度并求和（mm）。
+
+    扫描路径的展开长度可直接用它核对：``FeatureManager.GetFeatures(True)`` 取顶层
+    特征，草图特征 ``GetSpecificFeature2`` 得 ISketch，``GetSketchSegments`` 后
+    每段 ``GetLength``。only_name 非空时只返回同名草图。
+    """
+    fm = _value(doc, "FeatureManager")
+    feats = _value(fm, "GetFeatures", True) or []
+    out: list[dict] = []
+    for f in feats:
+        try:
+            fname = str(_value(f, "Name"))
+            ftype = str(_value(f, "GetTypeName2"))
+        except Exception:  # noqa: BLE001
+            continue
+        if ftype not in ("ProfileFeature", "3DProfileFeature"):
+            continue
+        if only_name and fname != only_name:
+            continue
+        seg_count = 0
+        total = 0.0
+        seg_detail: list[dict] = []
+        try:
+            sketch = _value(f, "GetSpecificFeature2")
+            segs = _value(sketch, "GetSketchSegments") or []
+            for seg in segs:
+                try:
+                    # SW API 长度单位是米，对外统一成 mm
+                    seg_len = float(_value(seg, "GetLength")) * 1000.0
+                    total += seg_len
+                    seg_count += 1
+                    # 逐段端点也带上：轮廓被 SW 自动推理改形时，光看总长看不出来
+                    try:
+                        a = [round(float(v) * 1000.0, 3) for v in _value(seg, "GetStartPoint2")]
+                        b = [round(float(v) * 1000.0, 3) for v in _value(seg, "GetEndPoint2")]
+                    except Exception:  # noqa: BLE001
+                        a = b = None
+                    seg_detail.append({"len": round(seg_len, 3), "from": a, "to": b})
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception as exc:  # noqa: BLE001
+            out.append({"name": fname, "type": ftype, "segments": 0,
+                        "length_mm": None, "error": f"{type(exc).__name__}: {exc}"})
+            continue
+        out.append({"name": fname, "type": ftype, "segments": seg_count,
+                    "segDetail": seg_detail,
+                    "length_mm": round(total, 4)})
+    return out
+
+
+def part_summary(max_features: int = 60) -> dict[str, Any]:
+    try:
+        sw = connect()
+        doc = active_doc(sw)
+    except SwError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    try:
+        doc_type = int(_value(doc, "GetType"))
+    except Exception:  # noqa: BLE001
+        doc_type = 0
+    summary: dict[str, Any] = {
+        "ok": True,
+        "title": str(_value(doc, "GetTitle")),
+        "path": str(_value(doc, "GetPathName")),
+        "type": DOC_TYPE_NAMES.get(doc_type, f"未知({doc_type})"),
+        "configuration": doc_config(doc),
+    }
+    try:
+        summary["featureCount"] = int(_value(doc, "GetFeatureCount"))
+    except Exception:  # noqa: BLE001
+        summary["featureCount"] = None
+    try:
+        features = list_features(doc)
+        summary["featureCountFromTree"] = len(features)
+        # 2026-12-21：`features` 是**顶层链**，里面有文件夹（FtrFolder）、Origin、
+        # 实体/曲面实体文件夹这些非建模节点，拿 len() 当"特征数"会对不上账
+        # （前端盖 v1 的 68 = 66 节点含文件夹）。这里把口径拆开，别让人误读。
+        summary["treeNodeCount"] = len(features)
+        summary["sketchCount"] = sum(1 for f in features if f.get("type") == "ProfileFeature")
+        summary["folderCount"] = sum(1 for f in features if f.get("type") == "FtrFolder")
+        summary["modelingFeatureCount"] = len(features) - summary["sketchCount"] - summary["folderCount"]
+        summary["features"] = features[:max_features]
+        summary["featuresTruncated"] = len(features) > max_features
+    except Exception as exc:  # noqa: BLE001
+        summary["featureError"] = f"{type(exc).__name__}: {exc}"
+    try:
+        summary["material"] = read_material(doc)
+    except Exception as exc:  # noqa: BLE001
+        summary["materialError"] = str(exc)
+    return summary
+
+
+def _feature_key(feat):
+    """特征去重键。优先 GetID，退化到 (名字, 类型)。"""
+    try:
+        return ("id", int(_value(feat, "GetID")))
+    except Exception:  # noqa: BLE001
+        try:
+            return ("nm", str(_value(feat, "Name")), str(_value(feat, "GetTypeName2")))
+        except Exception:  # noqa: BLE001
+            return ("obj", id(feat))
+
+
+def tree_items(doc) -> list[tuple[str, str, Any]]:
+    """特征树里（去掉文件夹）的 (名字, 类型, 特征对象)，保持树里的顺序。
+
+    **必须递归子特征**：SolidWorks 把实体/曲面特征挂在「实体」「曲面实体」两个
+    文件夹的**子特征链**上，只走顶层 `GetNextFeature` 会完全看不到它们
+    （2026-12-10 实测：一个旋转曲面零件的顶层链表只有 19 个节点，里面没有
+    「曲面-旋转1」，于是 `find_feature` 返回 None、`_select_bodies` 一个体都选不上）。
+    """
+    items: list[tuple[str, str, Any]] = []
+    seen: set = set()
+    budget = [0]
+
+    def walk(first):
+        feat = first
+        while feat is not None and budget[0] < 4000:
+            budget[0] += 1
+            key = _feature_key(feat)
+            if key in seen:
+                # 2026-12-10 实测：SW 的父子链会回指——「凸台-拉伸1」的子链里是
+                # 「草图1」，而草图1 的 GetNextFeature 又回到顶层的凸台，递归会
+                # 一路套到深 139 层、撞满 4000 节点预算（单次 tree_items 79 s）。
+                # 见过就跳过，递归深度因此被特征总数钳住。
+                try:
+                    feat = _value(feat, "GetNextFeature")
+                except Exception:  # noqa: BLE001
+                    return
+                continue
+            seen.add(key)
+            try:
+                name = str(_value(feat, "Name"))
+            except Exception:  # noqa: BLE001
+                name = "?"
+            try:
+                kind = str(_value(feat, "GetTypeName2"))
+            except Exception:  # noqa: BLE001
+                kind = "?"
+            try:
+                sub = _value(feat, "GetFirstSubFeature")
+            except Exception:  # noqa: BLE001
+                sub = None
+            if kind not in TREE_SKIP_TYPES:
+                items.append((name, kind, feat))
+            if sub is not None:
+                walk(sub)  # 体特征在文件夹的子链里（顺序：先父后子，尽量贴近树的时序）
+            try:
+                feat = _value(feat, "GetNextFeature")
+            except Exception:  # noqa: BLE001
+                break
+
+    try:
+        walk(_value(doc, "FirstFeature"))
+    except Exception:  # noqa: BLE001
+        pass
+    return items
+
+
+def feature_names(doc) -> list[str]:
+    return [name for name, _kind, _feat in tree_items(doc)]
+
+
+def find_feature(doc, name: str):
+    lowered = name.strip().lower()
+    for item_name, _kind, feat in tree_items(doc):
+        if item_name.lower() == lowered:
+            return feat
+    return None
+
+
+def mass_properties(doc) -> dict[str, Any]:
+    """体积/质量/表面积/重心。单位统一成 mm / kg / mm2。"""
+    raw = None
+    try:
+        raw = _value(doc, "GetMassProperties2", _byref_int(0))
+    except Exception:  # noqa: BLE001
+        raw = None
+    if raw is None:
+        try:
+            raw = _value(doc, "GetMassProperties")
+        except Exception as exc:  # noqa: BLE001
+            raise SwError(f"COM_NULL：读不到质量属性（{type(exc).__name__}: {exc}）") from exc
+    if raw is None:
+        raise SwError("COM_NULL：读不到质量属性")
+    vals = [float(v) for v in raw]
+    if len(vals) < 6:
+        raise SwError(f"COM_ERROR：质量属性返回 {len(vals)} 个数，少于 6 个")
+    volume_m3 = vals[3]
+    density = (vals[5] / volume_m3) if volume_m3 else 0.0
+    return {
+        "volume_mm3": volume_m3 * 1e9,
+        "surface_area_mm2": vals[4] * 1e6,
+        "mass_kg": vals[5],
+        "density_kg_m3": density,
+        "center_mm": [vals[0] / MM, vals[1] / MM, vals[2] / MM],
+    }
+
+
+def part_box_mm(doc) -> dict[str, Any] | None:
+    """包围盒（mm）。GetPartBox(False) 给文档单位，本机是 mm。"""
+    try:
+        raw = _value(doc, "GetPartBox", False)
+    except Exception:  # noqa: BLE001
+        return None
+    if raw is None:
+        return None
+    try:
+        vals = [float(v) for v in raw]
+    except Exception:  # noqa: BLE001
+        return None
+    if len(vals) < 6:
+        return None
+    lo = vals[0:3]
+    hi = vals[3:6]
+    return {
+        "min_mm": lo,
+        "max_mm": hi,
+        "size_mm": [hi[i] - lo[i] for i in range(3)],
+    }
+
+
+def _cyl_face_inventory(doc, face_limit: int = 1200, max_list: int = 10) -> dict[str, Any]:
+    """数一下件里有多少圆柱面（孔/轴），供 cut 失败时对账。
+
+    2026-12-21：F3/F5 两次 COM_NULL 根因完全不同（草图整块落在已有孔口里 /
+    刀底与 r=22 弧槽壁相切形成零厚度），SW 都只回同一句"草图没封闭"。这里给
+    **事实清单**（有几个圆柱面、多大直径），不回根因结论——判根因需要草图世界
+    坐标，代价高且容易误判。面数超上限就直接跳过，不拖慢主流程。
+    """
+    try:
+        bodies = []
+        for body_type, visible in ((0, False), (1, False)):
+            bodies = list(_value(doc, "GetBodies2", body_type, visible) or [])
+            if bodies:
+                break
+    except Exception:  # noqa: BLE001
+        return {"skipped": True, "reason": "取不到实体"}
+    per_body = []
+    total = 0
+    for body in bodies:
+        try:
+            cnt = int(_value(body, "GetFaceCount"))
+        except Exception:  # noqa: BLE001
+            try:
+                cnt = len(list(_value(body, "GetFaces") or []))
+            except Exception:  # noqa: BLE001
+                continue
+        per_body.append((body, cnt))
+        total += cnt
+    if total > face_limit:
+        return {"skipped": True, "faceCount": total,
+                "reason": f"面数 {total} 超过 {face_limit}，跳过圆柱面清点"}
+    dias: list[float] = []
+    for body, _cnt in per_body:
+        try:
+            faces = list(_value(body, "GetFaces") or [])
+        except Exception:  # noqa: BLE001
+            continue
+        for face in faces:
+            try:
+                surf = _value(face, "GetSurface")
+                if surf is None or not bool(_value(surf, "IsCylinder")):
+                    continue
+                params = list(_value(surf, "CylinderParams") or [])
+            except Exception:  # noqa: BLE001
+                continue
+            if len(params) >= 7:
+                dias.append(round(float(params[6]) * 2.0 * 1000.0, 2))
+    dias.sort()
+    return {"skipped": False, "faceCount": total, "solidCount": len(bodies),
+            "cylCount": len(dias), "diametersMm": dias[:max_list]}
+
+
+def _cut_failure_hint(doc, cut: bool) -> str:
+    """cut/extrude 返回空时的可执行提示（只在失败路径上付代价）。"""
+    parts: list[str] = []
+    box = part_box_mm(doc)
+    if box:
+        size = box.get("size_mm") or [0, 0, 0]
+        parts.append("件包围盒 %.1f×%.1f×%.1f mm" % (size[0], size[1], size[2]))
+    inv = _cyl_face_inventory(doc)
+    if inv.get("skipped"):
+        parts.append("圆柱面清点跳过（%s）" % inv.get("reason"))
+    elif inv.get("cylCount"):
+        parts.append("%d 个圆柱面，直径(mm) 前几个：%s" % (
+            inv["cylCount"], ", ".join(("%g" % d) for d in inv["diametersMm"])))
+    else:
+        parts.append("件里没有圆柱面")
+    parts.append(
+        "对照这两条：①轮廓是否整体落在上面某个 Ø 之内（落在已有孔口内，刀没有料可切）；"
+        "②刀底是否正好与某个面/圆柱壁相切（深度差 <0.01 mm 即零厚度，切不出来）"
+    )
+    return "；".join(parts)
+
+
+def geometry_snapshot(doc) -> dict[str, Any]:
+    """自校验用的那一组数：体积、质量、表面积、包围盒。
+
+    键名保持 snake_case 原样（volume_mm3 / surface_area_mm2 / mass_kg /
+    center_mm / bbox），shot.py 与 run_golden.py 都按这套读。
+    失败不抛：写 massError / bboxError 让上层显式报出来，特征树照旧能看。
+    """
+    out: dict[str, Any] = {}
+    try:
+        out.update(mass_properties(doc))
+    except SwError as exc:
+        out["massError"] = str(exc)
+    # GetPartBox 只在 IPartDoc 上有；工程图/装配体调它必然报接口缺失，
+    # 那种失败会掩盖真正的几何问题，所以先按文档类型挡一道。
+    if _doc_type(doc) == SW_DOC_PART:
+        box = part_box_mm(doc)
+        if box is not None:
+            out["bbox"] = box
+        else:
+            out["bboxError"] = "GetPartBox 返回空（空壳零件或无实体）"
+    return out
+
+
+def _vsub(a, b):
+    return [a[i] - b[i] for i in range(3)]
+
+
+def _vdot(a, b):
+    return sum(a[i] * b[i] for i in range(3))
+
+
+def _vcross(a, b):
+    return [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+
+
+def _vnorm(a):
+    return math.sqrt(_vdot(a, a)) or 1.0
+
+
+def _vunit(a):
+    n = _vnorm(a)
+    return [x / n for x in a]
+
+
+def _point_line_dist(p, o, d):
+    """点 p 到过 o、方向 d 的直线的距离（mm，入参已为 mm）。"""
+    w = _vsub(p, o)
+    c = _vcross(w, d)
+    return math.sqrt(_vdot(c, c)) / _vnorm(d)
+
+
+def _cluster_axes(axes, tol_mm):
+    """把柱/锥面的轴按"方向平行 + 轴线共线"聚成组。
+
+    axes: [{"origin":[mm], "dir":[单位向量], "radius_mm":float, "kind":str}]
+    返回 [{"direction","origin_mm","count","radii_mm"}]，半径去重升序、最多 12 个。
+    """
+    groups = []
+    for ax in axes:
+        d = ax["dir"]
+        o = ax["origin"]
+        placed = False
+        for g in groups:
+            gd = g["dir"]
+            if abs(_vdot(d, gd)) < 0.995:  # 夹角约 >5.7°，不算平行
+                continue
+            if _point_line_dist(o, g["origin"], gd) > tol_mm:
+                continue  # 平行但不共线（如吊钩环轴与直杆轴），另立一组
+            if _vdot(d, gd) < 0:
+                d = [-x for x in d]
+            g["members"].append(ax)
+            g["dir"] = _vunit([gd[i] + d[i] for i in range(3)])
+            placed = True
+            break
+        if not placed:
+            groups.append({"dir": list(d), "origin": list(o), "members": [ax]})
+
+    out = []
+    for g in groups:
+        radii = sorted({
+            round(float(m.get("radius_mm") or 0.0), 3)
+            for m in g["members"]
+            if m.get("radius_mm")
+        })
+        out.append({
+            "direction": [round(x, 4) for x in g["dir"]],
+            "origin_mm": [round(x, 3) for x in g["origin"]],
+            "count": len(g["members"]),
+            "radii_mm": radii[:12],
+        })
+    return out
+
+
+_DIAG_CACHE: dict = {}
+
+
+_DIAG_CACHE_MAX = 12
+
+
+DIAG_AUTO_FACE_LIMIT = 150
+
+
+def _diag_cache_key(doc, volume_mm3=None, features=None) -> str:
+    """拓扑自检的缓存签名。任何一项取不到就留空——宁可少命中也不串结果。"""
+    title = doc_title(doc) or ""
+    path = doc_path(doc) or ""
+    parts = [title, path]
+    if path and os.path.isfile(path):
+        try:
+            st = os.stat(path)
+            parts += [str(st.st_mtime_ns), str(st.st_size)]
+        except Exception:  # noqa: BLE001
+            pass
+    if features is None:
+        try:
+            features = list_features(doc)
+        except Exception:  # noqa: BLE001
+            features = None
+    if isinstance(features, list):
+        parts.append(",".join(str(f.get("name") if isinstance(f, dict) else f) for f in features))
+    else:
+        parts.append("?")
+    if volume_mm3 is None:
+        try:
+            volume_mm3 = mass_properties(doc).get("volume_mm3")
+        except Exception:  # noqa: BLE001
+            volume_mm3 = None
+    parts.append("" if volume_mm3 is None else "%.3f" % float(volume_mm3))
+    return "|".join(parts)
+
+
+def geometry_diag(doc, force: bool = False, cache_key: str = None,
+                  volume_mm3=None, features=None,
+                  auto_face_limit: int = DIAG_AUTO_FACE_LIMIT) -> dict[str, Any]:
+    """零件拓扑与回转体倾向诊断。
+
+    只做只读遍历，任何单项失败都跳过/降级，整体不抛（调用方也包了 try）。
+    非零件文档返回 skipped。单位统一 mm / mm²。
+
+    force=False 且面数 > auto_face_limit 时直接返回 skipped（带 hint），
+    不进去逐面走 COM；force=True 强制跑并写缓存。
+    """
+    if _doc_type(doc) != SW_DOC_PART:
+        return {"ok": False, "skipped": True, "reason": "仅零件文档可做拓扑诊断"}
+
+    key = cache_key if cache_key is not None else _diag_cache_key(
+        doc, volume_mm3=volume_mm3, features=features)
+    cached = _DIAG_CACHE.get(key)
+    if cached is not None:
+        out = dict(cached)
+        out["cached"] = True
+        return out
+
+    bodies = []
+    for body_type, visible in ((0, False), (1, False)):
+        try:
+            bodies = list(_value(doc, "GetBodies2", body_type, visible) or [])
+            if bodies:
+                break
+        except Exception:  # noqa: BLE001
+            continue
+
+    # 判"要不要跑"只看计数属性，**不取面数组**（2026-12-16 改）。
+    # 实测（滚花螺母_v4，1749 面）：GetFaceCount 15.5 ms / GetEdgeCount 2.8 ms /
+    # GetVertexCount 12 ms，而 body.GetFaces 取整个数组要 29–45 s（轻化件要先把几何
+    # 全解析出来）。原来为了数面去取数组，复杂件上光这一步就几分钟——流水里 inspect
+    # p99 187 s、最慢 266 s 基本都耗在这里，而且明明是要"跳过"却先付了最贵的代价。
+    t_counts = time.perf_counter()
+    per_body = []  # [[body, face_count, faces(真要跑时才填)]]
+    face_probe = 0
+    for body in bodies:
+        cnt = None
+        try:
+            cnt = int(_value(body, "GetFaceCount"))
+        except Exception:  # noqa: BLE001
+            cnt = None
+        if cnt is None:
+            try:  # 兜底：没有计数属性时才取数组（老版本/异常实体）
+                cnt = len(list(_value(body, "GetFaces") or []))
+            except Exception:  # noqa: BLE001
+                continue
+        per_body.append([body, cnt, None])
+        face_probe += cnt
+    counts_ms = (time.perf_counter() - t_counts) * 1000
+    if not force and face_probe > auto_face_limit:
+        return {
+            "ok": False,
+            "skipped": True,
+            "face_count": face_probe,
+            "reason": "面数 %d 超过自动上限 %d：拓扑自检默认跳过（复杂件上要几十秒到几分钟）。"
+                      "确实需要时传 diag=true（op 侧 force=true）；算过一次会缓存，下次同件秒回。"
+                      % (face_probe, auto_face_limit),
+            "hint": "diag=true",
+            "timings": {"countMs": round(counts_ms, 1), "scanMs": 0.0},
+        }
+
+    # 真要跑了才取面数组（≤ auto_face_limit 时这一步才付出代价）
+    t_faces = time.perf_counter()
+    for item in per_body:
+        try:
+            item[2] = list(_value(item[0], "GetFaces") or [])
+        except Exception:  # noqa: BLE001
+            item[2] = []
+    faces_ms = (time.perf_counter() - t_faces) * 1000
+    scan_started = time.perf_counter()
+
+    kinds = ("plane", "cylinder", "cone", "sphere", "torus", "freeform")
+    counts = {k: 0 for k in kinds}
+    areas = {k: 0.0 for k in kinds}
+    axes = []
+    cyl_radii, cone_radii, torus_major, torus_minor = [], [], [], []
+    inner_loops = outer_loops = 0
+    plane_inner_loops = 0
+    face_total = edge_total = vertex_total = 0
+
+    done_faces = 0
+    last_log = 0.0
+    for body, body_faces, faces in per_body:
+        # 边/顶点也走计数属性：GetEdges/GetVertices 数组同样是数分钟级（4688 边 / 2940 顶点）
+        try:
+            edge_total += int(_value(body, "GetEdgeCount"))
+        except Exception:  # noqa: BLE001
+            try:
+                edge_total += len(list(_value(body, "GetEdges") or []))
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            vertex_total += int(_value(body, "GetVertexCount"))
+        except Exception:  # noqa: BLE001
+            try:
+                vertex_total += len(list(_value(body, "GetVertices") or []))
+            except Exception:  # noqa: BLE001
+                pass
+
+        for face in faces:
+            done_faces += 1
+            now = time.time()
+            if done_faces == 1 or now - last_log >= 2.0:
+                last_log = now
+                try:
+                    print("inspect diag: 面 %d/%d" % (done_faces, face_probe),
+                          file=sys.stderr, flush=True)
+                except Exception:  # noqa: BLE001
+                    pass
+            face_total += 1
+            area_mm2 = 0.0
+            try:
+                area_mm2 = float(_value(face, "GetArea") or 0.0) * 1e6
+            except Exception:  # noqa: BLE001
+                pass
+
+            kind = "freeform"
+            surf = None
+            try:
+                surf = _value(face, "GetSurface")
+            except Exception:  # noqa: BLE001
+                surf = None
+            if surf is not None:
+                for flag, label in (
+                    ("IsPlane", "plane"),
+                    ("IsCylinder", "cylinder"),
+                    ("IsCone", "cone"),
+                    ("IsSphere", "sphere"),
+                    ("IsTorus", "torus"),
+                ):
+                    try:
+                        if bool(_value(surf, flag)):
+                            kind = label
+                            break
+                    except Exception:  # noqa: BLE001
+                        continue
+
+                # 参数读取失败不影响面型/面积统计。
+                try:
+                    if kind == "cylinder":
+                        p = list(_value(surf, "CylinderParams"))
+                        if len(p) >= 7:
+                            o = [p[0] / MM, p[1] / MM, p[2] / MM]
+                            d = _vunit([p[3], p[4], p[5]])
+                            r = float(p[6]) / MM
+                            axes.append({"origin": o, "dir": d, "radius_mm": r, "kind": kind})
+                            cyl_radii.append(round(r, 3))
+                    elif kind == "cone":
+                        # 本机 ConeParams 实测 8 个：origin(3)+axis(3)+radius1+halfAngle；
+                        # 没有 radius2（由高度与半角推出）；ConeParams2 才是 11 个。
+                        p = list(_value(surf, "ConeParams"))
+                        if len(p) >= 8:
+                            o = [p[0] / MM, p[1] / MM, p[2] / MM]
+                            d = _vunit([p[3], p[4], p[5]])
+                            r1 = float(p[6]) / MM
+                            axes.append({"origin": o, "dir": d,
+                                         "radius_mm": r1, "kind": kind})
+                            cone_radii.append(round(r1, 3))
+                    elif kind == "torus":
+                        p = list(_value(surf, "TorusParams"))
+                        if len(p) >= 8:
+                            torus_major.append(round(float(p[6]) / MM, 3))
+                            torus_minor.append(round(float(p[7]) / MM, 3))
+                except Exception:  # noqa: BLE001
+                    pass
+
+            counts[kind] += 1
+            areas[kind] += area_mm2
+
+            try:
+                for loop in list(_value(face, "GetLoops") or []):
+                    try:
+                        if bool(_value(loop, "IsOuter")):
+                            outer_loops += 1
+                        else:
+                            inner_loops += 1
+                            # 柱/锥面的内环是曲面边界（如圆柱另一端），不等于孔；
+                            # 只有平面上的内环才是端面孔口（通孔两端各一个）。
+                            if kind == "plane":
+                                plane_inner_loops += 1
+                    except Exception:  # noqa: BLE001
+                        continue
+            except Exception:  # noqa: BLE001
+                pass
+
+    total_area = sum(areas.values())
+    revolved_area = areas["cylinder"] + areas["cone"]
+    revolved_ratio = (revolved_area / total_area) if total_area > 0 else 0.0
+    freeform_ratio = (areas["freeform"] / total_area) if total_area > 0 else 0.0
+
+    box = part_box_mm(doc) or {}
+    size = box.get("size_mm") or [0.0, 0.0, 0.0]
+    max_dim = max(size) if size else 0.0
+    tol_mm = max(1.0, min(10.0, 0.005 * max_dim)) if max_dim > 0 else 1.0
+
+    axis_groups = _cluster_axes(axes, tol_mm)
+    revolved_faces = counts["cylinder"] + counts["cone"]
+    axisymmetric_likely = (
+        revolved_faces >= 2
+        and len(axis_groups) == 1
+        and revolved_ratio >= 0.45
+        and freeform_ratio < 0.25
+    )
+    bent_likely = (
+        not axisymmetric_likely
+        and (len(axis_groups) >= 2 or freeform_ratio >= 0.25)
+    )
+
+    warnings: list[str] = []
+    if axisymmetric_likely:
+        warnings.append(
+            "疑似轴对称回转体：%d 个柱/锥面共 1 条轴、回转面面积占比 %.0f%%、"
+            "自由曲面占比 %.0f%%。若目标含弯曲钩身/侧向回勾/吊环，旋转建模无法表达，"
+            "应改用 sweep 扫掠钩身 + 吊环凸轮廓旋转 + 组合合并（参考 local-patches.md "
+            "挂钩重做任务单）。"
+            % (revolved_faces, revolved_ratio * 100, freeform_ratio * 100)
+        )
+
+    def _uniq(seq, limit=12):
+        out = []
+        for x in seq:
+            if x not in out:
+                out.append(x)
+        return out[:limit]
+
+    summary = [
+        "拓扑：实体 %d / 面 %d / 边 %d / 顶点 %d；面型 平面%d 圆柱%d 圆锥%d 球%d "
+        "环面%d 自由曲面%d"
+        % (len(bodies), face_total, edge_total, vertex_total,
+           counts["plane"], counts["cylinder"], counts["cone"], counts["sphere"],
+           counts["torus"], counts["freeform"]),
+    ]
+    if axis_groups:
+        parts = []
+        for g in axis_groups:
+            radii = (" R=" + "/".join(str(r) for r in g["radii_mm"][:6])) if g["radii_mm"] else ""
+            parts.append("%d 面%s" % (g["count"], radii))
+        summary.append("柱锥轴组 %d（容差 %.1fmm）：%s"
+                       % (len(axis_groups), tol_mm, "；".join(parts)))
+    else:
+        summary.append("柱锥轴组 0（无解析柱/锥面）")
+    summary.append(
+        "端面孔口(平面内环) %d、曲面边界内环 %d、外环 %d；环面 %d（可能是吊环或圆角）；"
+        "回转面积占比 %.0f%%、自由曲面 %.0f%%"
+        % (plane_inner_loops, inner_loops - plane_inner_loops, outer_loops,
+           counts["torus"], revolved_ratio * 100, freeform_ratio * 100)
+    )
+    if bent_likely:
+        summary.append("存在多轴柱/锥或较高自由曲面占比，可能是弯曲/扫掠/放样件（信息项，非错误）")
+    summary.extend(warnings)
+
+    result = {
+        "ok": True,
+        "body_count": len(bodies),
+        "face_count": face_total,
+        "edge_count": edge_total,
+        "vertex_count": vertex_total,
+        "face_types": counts,
+        "area_mm2": {k: round(v, 1) for k, v in areas.items()},
+        "cylinder_radii_mm": _uniq(cyl_radii),
+        "cone_radii_mm": _uniq(cone_radii),
+        "torus_major_radii_mm": _uniq(torus_major),
+        "torus_minor_radii_mm": _uniq(torus_minor),
+        "axis_groups": axis_groups,
+        "axis_tol_mm": round(tol_mm, 3),
+        "inner_loops": plane_inner_loops,
+        "all_inner_loops": inner_loops,
+        "outer_loops": outer_loops,
+        "revolved_area_ratio": round(revolved_ratio, 3),
+        "freeform_area_ratio": round(freeform_ratio, 3),
+        "axisymmetric_likely": axisymmetric_likely,
+        "bent_likely": bent_likely,
+        "warnings": warnings,
+        "summary": summary,
+        # 分阶段耗时（2026-12-16）：出问题时不用再猜是"数面贵"还是"逐面扫贵"
+        "timings": {
+            "countMs": round(counts_ms, 1),
+            "facesMs": round(faces_ms, 1),
+            "scanMs": round((time.perf_counter() - scan_started) * 1000, 1),
+        },
+    }
+    # 写缓存（简单 FIFO，最多 _DIAG_CACHE_MAX 条）
+    try:
+        _DIAG_CACHE[key] = result
+        while len(_DIAG_CACHE) > _DIAG_CACHE_MAX:
+            _DIAG_CACHE.pop(next(iter(_DIAG_CACHE)))
+    except Exception:  # noqa: BLE001
+        pass
+    return result
+
+
+def rollback(doc, names: list[str]) -> list[str]:
+    """按名字倒序删掉本次建的特征（一步失败整步撤销的后半截）。
+
+    **每一步都回读特征树校验**：旧实现只要 `EditDelete` 没抛异常就把名字记成"已删"，
+    但草图这类对象在"没真正选中"时会弹「无任何一个所选的实体可被删除」并空跑，
+    于是出现"报删未删"（2026-12-12 踩过两次：草图2 / 草图5 都留在了树里）。
+    """
+    removed: list[str] = []
+    for name in reversed(names):
+        feat = find_feature(doc, name)
+        if feat is None:
+            continue
+        try:
+            _clear_selection(doc)
+            if not _select(feat):
+                continue
+            _value(doc, "EditDelete")
+            _clear_selection(doc)
+            if find_feature(doc, name) is None:   # 回读校验：真没了才记
+                removed.append(name)
+        except Exception:  # noqa: BLE001
+            continue
+    return removed
+
+
+PROP_TYPE_TEXT = 30
+
+
+PROP_TYPE_NUMBER = 3
+
+
+PROP_TYPE_DOUBLE = 5
+
+
+PROP_TYPE_DATE = 64
+
+
+PROP_TYPE_YESNO = 11
+
+
+PROP_REPLACE = 1
+
+
+def custom_props_manager(doc, config: str = ""):
+    """取 CustomPropertyManager。config="" 是全局（自定义），给配置名就是配置特定。"""
+    return _value(doc.Extension, "CustomPropertyManager", str(config or ""))
+
+
+def custom_props_list(cpm) -> list[dict[str, Any]]:
+    """枚举全部属性 [{name, type, value}]。value 是**原始存储值**，永不求值。"""
+    try:
+        names, types, values = _byref_variant(), _byref_variant(), _byref_variant()
+        cpm.GetAll(names, types, values)
+    except Exception as exc:  # noqa: BLE001
+        raise SwError("PROP_READ_FAILED：枚举自定义属性失败（%s）" % exc) from exc
+    ns = list(names.value or ())
+    ts = list(types.value or ())
+    vs = list(values.value or ())
+    return [
+        {
+            "name": str(name),
+            "type": (ts[i] if i < len(ts) else None),
+            "value": ("" if i >= len(vs) or vs[i] is None else str(vs[i])),
+        }
+        for i, name in enumerate(ns)
+    ]
+
+
+def custom_prop_get(cpm, name: str, use_cached: bool = False) -> dict[str, Any]:
+    """读单条属性，同时拿原始值与求值结果。
+
+    返回 {code, found, value, resolved, wasResolved, linkTo}；code 为本机实测语义：
+    2=找到、1=没找到。wasResolved 不可靠（裸表达式也返 True），调用方不要拿它判求值。
+    """
+    name = str(name)
+    errors: list[str] = []
+
+    def _pack(code, val, res, was, link):
+        code_n = int(code) if isinstance(code, (int, bool)) else None
+        return {
+            "code": code_n,
+            "found": (code_n == 2) if code_n is not None else bool(val or res),
+            "value": "" if val is None else str(val),
+            "resolved": "" if res is None else str(res),
+            "wasResolved": bool(was),
+            "linkTo": bool(link),
+        }
+
+    try:  # ① 动态包装
+        val, res, was, link = _byref_bstr(), _byref_bstr(), _byref_bool(), _byref_bool()
+        code = cpm.Get6(name, bool(use_cached), val, res, was, link)
+        return _pack(code, val.value, res.value, was.value, link.value)
+    except Exception as exc:  # noqa: BLE001
+        errors.append("dynamic=%s: %s" % (type(exc).__name__, str(exc)[:80]))
+
+    try:  # ② gen_py 早期绑定
+        raw = cpm.Get6(name, bool(use_cached), "", "", False, False)
+        if isinstance(raw, (list, tuple)) and len(raw) >= 5:
+            return _pack(raw[0], raw[1], raw[2], raw[3], raw[4])
+        errors.append("early=返回不是 5 元组：%r" % (raw,))
+    except Exception as exc:  # noqa: BLE001
+        errors.append("early=%s: %s" % (type(exc).__name__, str(exc)[:80]))
+
+    raise SwError("PROP_READ_FAILED：读属性 %s 失败（%s）" % (name, "；".join(errors)))
+
+
+def custom_prop_add(cpm, name: str, value, ftype: int = PROP_TYPE_TEXT,
+                    overwrite: bool = True) -> int:
+    """写属性。返回 Add3 的原始码：0 成功 / 1 被拒 / 2 已存在未覆盖。"""
+    try:
+        code = cpm.Add3(str(name), int(ftype), value,
+                        PROP_REPLACE if overwrite else 0)
+    except Exception as exc:  # noqa: BLE001
+        raise SwError("PROP_WRITE_FAILED：写属性 %s 异常（%s: %s）"
+                      % (name, type(exc).__name__, str(exc)[:120])) from exc
+    return int(code) if isinstance(code, (int, bool)) else -1
+
+
+def custom_prop_delete(cpm, name: str) -> int:
+    """删属性。返回 Delete2 原始码：0 删掉 / 1 不存在。"""
+    try:
+        code = cpm.Delete2(str(name))
+    except Exception as exc:  # noqa: BLE001
+        raise SwError("PROP_DELETE_FAILED：删属性 %s 异常（%s: %s）"
+                      % (name, type(exc).__name__, str(exc)[:120])) from exc
+    return int(code) if isinstance(code, (int, bool)) else -1
