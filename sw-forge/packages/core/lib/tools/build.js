@@ -420,6 +420,14 @@ export function makeBuildTool({ call }) {
               }
             }
           }
+          if (c && c.directionFlipped) {
+            const req = c.direction?.requested?.request || (c.reverse ? '-n' : '+n')
+            const act = c.direction?.actual?.request || (c.actualReverse ? '-n' : '+n')
+            lines.push(`⚠ ${c.step}. ${c.name || c.type || '?'}：方向被 SW 兜底换向（请求 ${req} → 实际 ${act}）`)
+          }
+          if (c && c.warning) {
+            lines.push(`⚠ ${c.step}. ${c.name || c.type || '?'}：${c.warning}`)
+          }
         }
         const tail = verifyBlock(d)
         if (tail) lines.push(tail)

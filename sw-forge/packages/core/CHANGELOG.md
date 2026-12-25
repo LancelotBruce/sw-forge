@@ -1,5 +1,11 @@
 # 版本记录
 
+## [未发布] 2026-12-26（T30：空间位姿与方向统一切片）
+
+- 新增 `packages/core/py/spatial.py`（`t30.v1`，纯计算）：统一 Frame（`origin_mm + 正交 u/v/n`，校验正交/手性）与方向描述（`+n/-n/+u/-u/+v/-v`、世界轴/三元矢量）；提供 SW 16 元变换/`axes` → `spatialFrame`；老 `reverse`/`flip` 折算为 `direction {requested, actual, flipped}`；写后回读引擎 `readback_direction`；三点圆弧解析 `analyze_arc`（ccw/cw、扫角、优弧、退化报错）与草图写前预检 `precheck_entities`（圆弧参数、非构造轮廓闭合/断口）。
+- `packages/core/py/sw_com.py`：`sketch` / `sketch_face` 在进入草图前拦截退化圆弧与非法圆弧参数（`SPATIAL_PRECHECK_FAILED`，不进 COM），回包新增 `spatialPrecheck` 与 `spatialFrame`；`ref_plane` / 偏移辅助路径 / `ref_plane_angle` / `ref_plane_multi` 回包新增 `spatialFrame`；`extrude`（含 cut 多配方兜底）、`revolve`、`extrude_thin` 回包新增 `direction`、`directionFlipped`、`directionVerified`、`directionSource`、`readbackReverse`、`readbackConsistent`，兜底换向/回读不一致时带 `warning`；旧字段 `reverse`/`flip` 与回包字段保持兼容。`build` 的 `created[]` 自动透传这些字段，`packages/core/lib/tools/build.js` 在文本结果中显式打印方向换向/告警。
+- 离线回归：新增 `scripts/regression_spatial_t30.py`（Frame/方向、圆弧方向/扫角、闭合/断口/退化、sketch 写前阻断、extrude/revolve 兜底换向与回读回执），PASS；`contract.py --check` OK；`check-syntax.mjs` 133/133 OK；`regression_ref_tools.py` PASS。未新增工具/op，契约计数仍 113 工具 / 133 op / 3 MCP / 20 op-only。
+
 ## [未发布] 2026-12-26（T14：模型能力预检与纯文本诚实降级）
 
 - 新增 `packages/core/py/vision_gate.py`：所有 op 可带可选控制字段 `capabilities`（`vision:"yes"|"no"|"delegated"`，可选 `sw_bridge`/`shell`/`reviewer`）；`split_capabilities` 在 `forge_server.run_op` 写入前剥离，不进 handler / `plan_digest`，缺省不阻塞老调用。输入含图片/PDF 时回包挂 `data.visionPreflight`；建模写 op 命中看图任务且 `vision=no` 回 `NEEDS_VISION`（`blocked:true`/`retryable:false`，带 `data.visionPreflight`）；`ref_trace`/`ref_overlay`/`reference_check` 作为离线视觉工具允许 `vision=no` 委托代看。

@@ -25,6 +25,7 @@ import math
 import os
 import paths
 import re
+import spatial
 import sys
 import tempfile
 import threading
@@ -4832,6 +4833,11 @@ def ref_plane(doc, on: str = "front", distance_mm: float = 50.0, flip: bool = Fa
     axes = ref_plane_axes(feat)
     if axes:
         out["axes"] = axes
+    if axes:
+        try:
+            out["spatialFrame"] = spatial.frame_from_axes(axes, source="refplane_transform")
+        except spatial.SpatialError as exc:
+            out["spatialFrameError"] = "%s：%s" % (exc.code, exc.message)
     return out
 
 
@@ -4985,7 +4991,7 @@ def ref_plane_multi(doc, refs: list[dict[str, Any]], flip: bool = False) -> dict
         except Exception:  # noqa: BLE001
             pass
         axes = ref_plane_axes(feat)
-    return {
+    out = {
         "op": "plane",
         "mode": "multi",
         "refs": [
@@ -4997,6 +5003,12 @@ def ref_plane_multi(doc, refs: list[dict[str, Any]], flip: bool = False) -> dict
         "axes": axes,
         "newFeatures": [name],
     }
+    if axes:
+        try:
+            out["spatialFrame"] = spatial.frame_from_axes(axes, source="refplane_transform")
+        except spatial.SpatialError as exc:
+            out["spatialFrameError"] = "%s：%s" % (exc.code, exc.message)
+    return out
 
 
 def _ref_constraint_name(value: int) -> str:
@@ -5085,7 +5097,7 @@ def _offset_plane_from(doc, ref: dict[str, Any], dist_mm: float, label: str) -> 
         except Exception:  # noqa: BLE001
             pass
         axes = ref_plane_axes(feat)
-    return {
+    out = {
         "op": "plane",
         "base": label,
         "name": name,
@@ -5093,6 +5105,12 @@ def _offset_plane_from(doc, ref: dict[str, Any], dist_mm: float, label: str) -> 
         "axes": axes,
         "newFeatures": [name],
     }
+    if axes:
+        try:
+            out["spatialFrame"] = spatial.frame_from_axes(axes, source="refplane_transform")
+        except spatial.SpatialError as exc:
+            out["spatialFrameError"] = "%s：%s" % (exc.code, exc.message)
+    return out
 
 
 def ref_plane_midplane(doc, ref_a: dict[str, Any], ref_b: dict[str, Any]) -> dict[str, Any]:
@@ -5203,7 +5221,7 @@ def ref_plane_angle(doc, on: str = "上视", axis: str = "", angle_deg: float = 
             except Exception:  # noqa: BLE001
                 pass
         axes = ref_plane_axes(feat)
-    return {
+    out = {
         "op": "plane",
         "mode": "angle",
         "base": plane_name,
@@ -5214,6 +5232,12 @@ def ref_plane_angle(doc, on: str = "上视", axis: str = "", angle_deg: float = 
         "axes": axes,
         "newFeatures": [name],
     }
+    if axes:
+        try:
+            out["spatialFrame"] = spatial.frame_from_axes(axes, source="refplane_transform")
+        except spatial.SpatialError as exc:
+            out["spatialFrameError"] = "%s：%s" % (exc.code, exc.message)
+    return out
 
 
 def _sketch_to_model(mat16, pts_mm):
@@ -5526,6 +5550,15 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
     得出 4 段 60 mm），再调用 IModelDoc2::SketchModifyRotate 整张草图旋转。
     """
     _require_part(doc, "草图")
+    # T30：画前预检（圆弧三点是否可解、方向/扫角、开放轮廓如实报告），
+    # 参数级错误在 InsertSketch 之前就拦住，不把 SW 留在草图模式里。
+    try:
+        spatial_precheck = spatial.precheck_entities(entities or [])
+    except spatial.SpatialError as exc:
+        raise SwError("%s：%s" % (exc.code, exc.message)) from exc
+    if not spatial_precheck["ok"]:
+        raise SwError("SPATIAL_PRECHECK_FAILED：%s"
+                      % "；".join(spatial_precheck["errors"]))
     # 3D 草图（2026-12-14 起）：on="3d" 走 Insert3DSketch，不选基准面、不投影。
     # 3D 样条（spline3）必须在这里画——二维草图里 CreateSpline3 什么都生不出来。
     is_3d = str(on or "").strip().lower() in ("3d", "3dsketch", "3d_sketch", "three_d")
@@ -5725,11 +5758,17 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
         "dimensions": dimensions_result,
         "pattern": pattern_result,
         "rotateDeg": rotate_result,
+        "spatialPrecheck": spatial_precheck,
     }
     if mat16:
         # transform 是草图坐标系（16 double，m 单位）——螺旋线靠它算起点，
         # originMm 是同一个原点换算成 mm，给人看。
         result["transform"] = mat16
+        try:
+            result["spatialFrame"] = spatial.frame_from_transform(
+                mat16, source="sketch_active_transform")
+        except spatial.SpatialError as exc:
+            result["spatialFrameError"] = "%s：%s" % (exc.code, exc.message)
         try:
             o, pu, pv, pn = _sketch_to_model(
                 mat16, [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
@@ -5868,6 +5907,14 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
     模型坐标投影成草图局部坐标 → _draw_entities 画 → 加约束 → 退出。
     """
     _require_part(doc, "面上草图")
+    # T30：与 sketch 同一套写前预检，参数错误不进入面上草图。
+    try:
+        spatial_precheck = spatial.precheck_entities(entities or [])
+    except spatial.SpatialError as exc:
+        raise SwError("%s：%s" % (exc.code, exc.message)) from exc
+    if not spatial_precheck["ok"]:
+        raise SwError("SPATIAL_PRECHECK_FAILED：%s"
+                      % "；".join(spatial_precheck["errors"]))
     found, err = _sketch_face_core(doc, point_mm, normal)
     if found is None:
         raise SwError(err or "NO_FACE")
@@ -5975,7 +6022,7 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
         new_sketch = ""
     if not new_sketch:
         raise SwError("COM_ERROR：面上草图退出后没拿到新草图特征（最后特征不是草图）")
-    return {
+    out = {
         "op": "sketch_face",
         "face_normal": found["normal"],
         "face_center_mm": found["center_mm"],
@@ -5984,7 +6031,33 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
         "segments": sum(counts.values()),
         "constraints": constraints_result,
         "dimensions": dimensions_result,
+        "spatialPrecheck": spatial_precheck,
     }
+    if mat16:
+        try:
+            out["spatialFrame"] = spatial.frame_from_transform(
+                mat16, source="sketch_face_active_transform")
+        except spatial.SpatialError as exc:
+            out["spatialFrameError"] = "%s：%s" % (exc.code, exc.message)
+    return out
+
+
+def _read_definition_reverse(feature) -> bool | None:
+    """从特征定义回读 ReverseDir（只读、尽力而为；读不到返回 None，不猜）。"""
+    if feature is None:
+        return None
+    for getter in ("GetDefinition", "GetSpecificFeature2"):
+        try:
+            data = _value(feature, getter)
+        except Exception:  # noqa: BLE001
+            continue
+        if data is None:
+            continue
+        try:
+            return bool(_value(data, "ReverseDir"))
+        except Exception:  # noqa: BLE001
+            continue
+    return None
 
 
 def _extrusion_args(*, single: bool, end1: int, end2: int, depth: float,
@@ -6079,6 +6152,9 @@ def extrude(
     fm = doc.FeatureManager
     feature = None
     attempts: list[str] = []
+    used_reverse = bool(reverse)
+    used_single = None
+    used_method = ""
     if cut:
         end1 = END_THROUGH_ALL if cond == END_THROUGH_ALL_BOTH else cond
         # 面上草图（sketch_on_face）的法向指向实体外，through_all 朝外切不到
@@ -6093,15 +6169,19 @@ def extrude(
             combos = ((False, False), (True, False), (False, True), (True, True))
         for single, rev in combos:
             end2 = end1 if not single else END_BLIND
+            actual_rev = bool(rev or reverse)
             # 标签要打**实际**传下去的 Dir（rev or reverse），否则日志会骗人：
             # 2026-12-13 三通管单向切调 reverse=true 成功，method 却写 reverse=False。
-            attempts.append(f"FeatureCut4(single={single}, end={end}, d={float(depth_mm):g}mm, reverse={rev or reverse})")
+            attempts.append(f"FeatureCut4(single={single}, end={end}, d={float(depth_mm):g}mm, reverse={actual_rev})")
             feature = _value(
                 fm, "FeatureCut4",
                 *_cut_args(single=single, end1=end1, end2=end2,
-                           depth=depth, reverse=rev or reverse, draft_deg=draft_deg),
+                           depth=depth, reverse=actual_rev, draft_deg=draft_deg),
             )
             if feature is not None:
+                used_reverse = actual_rev
+                used_single = bool(single)
+                used_method = "cut"
                 break
         if feature is None and end == "through_all":
             # through_all 全部落空时，退回盲切并把深度取到实体包围盒最大尺寸
@@ -6121,6 +6201,9 @@ def extrude(
                 *_cut_args(single=False, end1=END_BLIND, end2=END_BLIND,
                            depth=fallback * MM, reverse=False, draft_deg=draft_deg),
             )
+            used_reverse = False
+            used_single = False
+            used_method = "through_all_blind_fallback"
             if feature is None:
                 raise SwError(
                     "COM_NULL：面上草图的切除只能朝面法向（向外）切，材料在"
@@ -6136,8 +6219,10 @@ def extrude(
         feature = _value(
             fm, "FeatureExtrusion3",
             *_extrusion_args(single=single, end1=end1, end2=end2, depth=depth,
-                             reverse=reverse, merge=merge, draft_deg=draft_deg),
+                             reverse=used_reverse, merge=merge, draft_deg=draft_deg),
         )
+        used_single = bool(single)
+        used_method = "extrude"
     if feature is None:
         try:
             hint = _cut_failure_hint(doc, cut)
@@ -6162,7 +6247,11 @@ def extrude(
         feat_type = str(_value(feat, "GetTypeName2")) if feat is not None else ""
     except Exception:  # noqa: BLE001
         feat_type = ""
-    return {
+    readback_rev = _read_definition_reverse(feat)
+    dir_report = spatial.readback_direction(
+        bool(reverse), used_reverse, readback_rev, None, "+n",
+        source=("feature_definition" if readback_rev is not None else "write_arguments"))
+    out = {
         "op": "cut" if cut else "extrude",
         "name": name,
         "type": feat_type,
@@ -6170,10 +6259,29 @@ def extrude(
         "end": end,
         "depth_mm": float(depth_mm),
         "reverse": bool(reverse),
+        "actualReverse": bool(used_reverse),
+        "actualSingle": used_single,
+        "directionMethod": used_method,
         "merge": bool(merge) and not cut,
         "oneWay": bool(one_way) and bool(cut),
         "method": attempts[-1],
+        "direction": dir_report["direction"],
+        "directionFlipped": dir_report["directionFlipped"],
+        "directionVerified": dir_report["directionVerified"],
+        "directionSource": dir_report["directionSource"],
+        "readbackReverse": dir_report["readbackReverse"],
+        "readbackConsistent": dir_report["readbackConsistent"],
     }
+    if dir_report["directionFlipped"]:
+        out["warning"] = (
+            "方向回执：请求 %s，实际写入 %s（SW 兜底换向），directionFlipped=true"
+            % (dir_report["direction"]["requested"]["request"],
+               dir_report["direction"]["actual"]["request"]))
+    if dir_report["readbackConsistent"] is False:
+        out["warning"] = (
+            "方向回读不一致：写入 reverse=%s，特征定义回读 reverse=%s"
+            % (bool(used_reverse), bool(readback_rev)))
+    return out
 
 
 # 薄壁类型：IExtrudeFeatureData2.ThinWallType
@@ -6358,7 +6466,11 @@ def extrude_thin(
         feat_type = str(_value(feat, "GetTypeName2"))
     except Exception:  # noqa: BLE001
         feat_type = ""
-    return {
+    readback_rev = _read_definition_reverse(feat)
+    dir_report = spatial.readback_direction(
+        bool(reverse), bool(reverse), readback_rev, None, "+n",
+        source=("feature_definition" if readback_rev is not None else "write_arguments"))
+    out = {
         "op": "cut_thin" if cut else "extrude_thin",
         "name": name,
         "type": feat_type or ("CutThin" if cut else "ExtruThin"),
@@ -6372,7 +6484,20 @@ def extrude_thin(
         "merge": bool(merge),
         "thin": applied,
         "notes": notes,
+        "reverse": bool(reverse),
+        "actualReverse": bool(reverse),
+        "direction": dir_report["direction"],
+        "directionFlipped": dir_report["directionFlipped"],
+        "directionVerified": dir_report["directionVerified"],
+        "directionSource": dir_report["directionSource"],
+        "readbackReverse": dir_report["readbackReverse"],
+        "readbackConsistent": dir_report["readbackConsistent"],
     }
+    if dir_report["readbackConsistent"] is False:
+        out["warning"] = (
+            "方向回读不一致：写入 reverse=%s，特征定义回读 reverse=%s"
+            % (bool(reverse), bool(readback_rev)))
+    return out
 
 
 def _pick_profile(doc, sketch_name: str, what: str):
@@ -6471,6 +6596,9 @@ def revolve(
             t2 = 0.0
     attempts: list[str] = []
     feature = None
+    used_rev = bool(flip)
+    used_axis = False
+    used_plan_index = -1
     # 2026-12-21 消融（probe_revolve_axis.py，偏心中心线 y=10 不过原点 + 一侧矩形）：
     #   只选草图 mark0、草图mark0+中心线、草图mark4+中心线、只选草图+reverse、
     #   中心线先选+草图后选 —— 五种配方**全部成功**，体积都精确 18849.56 mm³。
@@ -6485,7 +6613,7 @@ def revolve(
     elif not bool(flip):
         plans.extend([(True, False), (True, True)])
     centerlines = _sketch_centerlines(profile)
-    for rev, use_axis in plans:
+    for plan_index, (rev, use_axis) in enumerate(plans):
         _clear_selection(doc)
         if not _select(profile):
             raise SwError("COM_ERROR：选不中草图 %s" % profile_name)
@@ -6520,6 +6648,9 @@ def revolve(
                            ", thin=%s/%g" % (thin_key, t1) if thin else ""))
         feature = _value(fm, "FeatureRevolve2", *args)
         if feature is not None:
+            used_rev = bool(rev)
+            used_axis = bool(axis_sel)
+            used_plan_index = plan_index
             break
     if feature is None:
         raise SwError(
@@ -6532,6 +6663,11 @@ def revolve(
         fname = str(_value(feature, "Name"))
     except Exception:  # noqa: BLE001
         fname = ""
+    readback_rev = _read_definition_reverse(feature)
+    dir_report = spatial.readback_direction(
+        bool(flip), used_rev, readback_rev, None, "+n",
+        source=("feature_definition" if readback_rev is not None else "write_arguments"))
+    direction_relevant = angle < 360.0
     result = {
         "ok": True,
         "name": fname,
@@ -6541,7 +6677,26 @@ def revolve(
         "attempts": attempts,
         "newFeatures": [fname] if fname else [],
         "message": "旋转 %s°：%s" % (angle, fname or "(未命名特征)"),
+        "flip": bool(flip),
+        "actualFlip": bool(used_rev),
+        "actualAxis": "explicit_centerline" if used_axis else "auto",
+        "directionPlanIndex": used_plan_index,
+        "directionRelevant": direction_relevant,
+        "direction": dir_report["direction"],
+        "directionFlipped": dir_report["directionFlipped"],
+        "directionVerified": dir_report["directionVerified"],
+        "directionSource": dir_report["directionSource"],
+        "readbackReverse": dir_report["readbackReverse"],
+        "readbackConsistent": dir_report["readbackConsistent"],
     }
+    if result["directionFlipped"] and direction_relevant:
+        result["warning"] = (
+            "方向回执：请求 flip=%s，实际写入 reverse=%s（SW 兜底换向），"
+            "directionFlipped=true" % (bool(flip), bool(used_rev)))
+    if dir_report["readbackConsistent"] is False:
+        result["warning"] = (
+            "方向回读不一致：写入 reverse=%s，特征定义回读 reverse=%s"
+            % (bool(used_rev), bool(readback_rev)))
     if thin:
         result.update({"thin": True, "thin_type": thin_key,
                        "thickness_mm": t1, "thickness2_mm": t2})
