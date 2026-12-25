@@ -2,13 +2,14 @@
 """
 capabilities —— SolidWorks 主机版本门禁（M6，离线逻辑 + 入口判定）。
 
-已验收基线：SolidWorks 2024（RevisionNumber 主版本 32，本机 SP0.1）。
+已验收基线：SolidWorks 2024（RevisionNumber 主版本 32，本机 SP0.1）与
+SolidWorks 2025（主版本 33，本机 SP5.0）。
 入口在 `forge_server._sw()` 每次连接后判定；未列入已验收主版本时直接抛
 `SW_HOST_VERSION_UNVERIFIED`（run_op 会补 blocked=true / retryable=false），
 不执行任何写文档 op。
 
 可调项（环境变量）：
-  SW_FORGE_VERIFIED_SW_MAJORS  逗号分隔的主版本白名单，默认 "32"（SW2024）
+  SW_FORGE_VERIFIED_SW_MAJORS  逗号分隔的主版本白名单，默认 "32,33"（SW2024/SW2025）
   SW_FORGE_ALLOW_UNVERIFIED_SW=1  显式放行未验证版本（单次试验用，不建议长期开）
 """
 
@@ -17,7 +18,7 @@ from __future__ import annotations
 import os
 import re
 
-DEFAULT_VERIFIED_MAJORS = (32,)
+DEFAULT_VERIFIED_MAJORS = (32, 33)
 _YEAR_BASE = 1992  # SW2024 = 32
 _VERSION_LABELS = {
     26: "SolidWorks 2018",
@@ -107,7 +108,7 @@ def evaluate(raw):
         "label": label,
         "verifiedMajors": verified,
         "verifiedLabels": [label_of(m) for m in verified],
-        "testedBaseline": "SolidWorks 2024 SP0.1 (major 32)",
+        "testedBaseline": "SolidWorks 2024 SP0.1 (major 32) / SolidWorks 2025 SP5.0 (major 33)",
     }
     if not allowed:
         out["message"] = (
@@ -145,7 +146,7 @@ def describe():
         "verifiedMajors": verified,
         "verifiedLabels": [label_of(m) for m in verified],
         "allowUnverified": allow_unverified(),
-        "testedBaseline": "SolidWorks 2024 SP0.1 (major 32)",
+        "testedBaseline": "SolidWorks 2024 SP0.1 (major 32) / SolidWorks 2025 SP5.0 (major 33)",
     }
 
 

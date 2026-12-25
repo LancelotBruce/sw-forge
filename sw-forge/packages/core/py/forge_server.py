@@ -700,7 +700,7 @@ _RETRYABLE_HINTS = {
 # M6：版本门禁是确定性拦截，不是临时环境故障——重发不会变好，必须换已验收
 # 版本或显式设置 SW_FORGE_ALLOW_UNVERIFIED_SW=1。
 _NON_RETRYABLE_HINTS = {
-    "SW_HOST_VERSION_UNVERIFIED": "当前 SolidWorks 主版本不在已验收白名单（默认 32 = SW2024）。"
+    "SW_HOST_VERSION_UNVERIFIED": "当前 SolidWorks 主版本不在已验收白名单（默认 32/33 = SW2024/2025）。"
                                   "换用已验证版本；确认兼容可显式设 SW_FORGE_ALLOW_UNVERIFIED_SW=1 后重试。",
     "SW_INSTANCE_MISMATCH": "目标文档的 PID / configuration / update_stamp 与绑定不一致，"
                             "目标可能被切了实例/配置或被外部改动。确认要写当前目标时加 "

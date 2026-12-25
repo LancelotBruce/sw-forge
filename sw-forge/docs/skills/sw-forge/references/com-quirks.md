@@ -77,4 +77,4 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - 排障开关：`SW_FORGE_COM_BATCH=0` 关批量、`SW_FORGE_COM_PAUSE_GRAPHICS=0` 只关写时暂停图形、`SW_FORGE_COM_BATCH_FILE` 改 marker 路径；恢复失败 `SW_COM_RESTORE_FAILED` / 进入失败 `SW_COM_BATCH_FAILED`，不自动重试。
 - 实机 A/B（SW2024 SP0.1）：`param_set` 改 4 个尺寸中位 2.44→1.81 s（1.35×），`inspect{features:true}` 4.65→0.52 s（8.92×）；异常与 5 s 超时强杀后均自动恢复并回读 `CommandInProgress=False`。
 
-- **版本门禁（M6）**：`forge_server._sw()` 连上后读 `RevisionNumber` 主版本，默认只放行已验收 `32`（SW2024 SP0.1）；其他版本回 `SW_HOST_VERSION_UNVERIFIED`（`blocked:true`、`retryable:false`、带 `retry_hint`）。确认兼容可临时设 `SW_FORGE_ALLOW_UNVERIFIED_SW=1`，长期支持改 `capabilities.py` 白名单或 `SW_FORGE_VERIFIED_SW_MAJORS`。
+- **版本门禁（M6）**：`forge_server._sw()` 连上后读 `RevisionNumber` 主版本，默认只放行已验收 `32/33`（SW2024 SP0.1 / SW2025 SP5.0）；其他版本回 `SW_HOST_VERSION_UNVERIFIED`（`blocked:true`、`retryable:false`、带 `retry_hint`）。确认兼容可临时设 `SW_FORGE_ALLOW_UNVERIFIED_SW=1`，长期支持改 `capabilities.py` 白名单或 `SW_FORGE_VERIFIED_SW_MAJORS`。
