@@ -31,6 +31,7 @@ SUPPORT = {
     'dev_new': {"level": 'stable'},
     'dfm_profiles': {"level": 'stable'},
     'dfm_review': {"level": 'stable'},
+    'doc_tree': {"level": 'stable'},
     'dimension': {"level": 'stable'},
     'drawing': {"level": 'stable'},
     'drawing_annotate': {"level": 'stable'},

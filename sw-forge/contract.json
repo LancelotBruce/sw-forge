@@ -3,13 +3,13 @@
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
     "tools": 113,
-    "ops": 132,
+    "ops": 133,
     "mcpTools": 3,
-    "opOnly": 19,
+    "opOnly": 20,
     "byPackage": {
       "core": {
         "tools": 45,
-        "ops": 56
+        "ops": 57
       },
       "feature": {
         "tools": 24,
@@ -44,6 +44,7 @@
   "opOnly": [
     "check_retention",
     "combine",
+    "doc_tree",
     "feat_delete",
     "feat_rename",
     "feat_suppress",
@@ -1529,6 +1530,15 @@
       }
     },
     {
+      "name": "doc_tree",
+      "package": "core",
+      "file": "packages/core/py/ops_doc.py",
+      "doc": "轻量读取当前文档的真实特征树（只走特征链，不做几何/拓扑诊断）。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "drawing",
       "package": "core",
       "file": "packages/core/py/ops_doc.py",
@@ -2574,14 +2584,14 @@
         "deprecated": 0
       },
       "ops": {
-        "stable": 116,
+        "stable": 117,
         "beta": 15,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
-        "stable": 218,
+        "stable": 219,
         "beta": 26,
         "experimental": 1,
         "planned": 0,

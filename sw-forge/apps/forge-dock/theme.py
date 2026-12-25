@@ -77,6 +77,22 @@ QListWidget, QTableWidget {
 QListWidget::item { padding: 5px 6px; border-radius: 4px; }
 QListWidget::item:hover { background: #16233A; }
 QListWidget::item:selected { background: #223654; color: #FFFFFF; }
+QTreeWidget {
+    background: #0D1728; border: 1px solid #23324D; border-radius: 8px;
+    outline: none; padding: 4px;
+}
+QTreeWidget::item { padding: 4px 2px; border-radius: 4px; }
+QTreeWidget::item:hover { background: #16233A; }
+QTreeWidget::item:selected { background: #223654; color: #FFFFFF; }
+QTabWidget::pane {
+    border: 1px solid #23324D; border-radius: 10px; background: #111B2E; top: -1px;
+}
+QTabBar::tab {
+    background: transparent; color: #8EA3C2; padding: 7px 16px;
+    border: none; font-weight: 600;
+}
+QTabBar::tab:hover { color: #FFFFFF; }
+QTabBar::tab:selected { color: #FFFFFF; border-bottom: 2px solid #FF7A1A; }
 QTableWidget::item { padding: 4px; }
 QTableWidget::item:selected { background: #223654; color: #FFFFFF; }
 QTableWidget::indicator { width: 15px; height: 15px; border-radius: 4px; border: 1px solid #3A4F73; background: #0D1728; }

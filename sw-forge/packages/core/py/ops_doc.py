@@ -631,6 +631,124 @@ def build(args):
 
 
 @op
+def doc_tree(args):
+    """轻量读取当前文档的真实特征树（只走特征链，不做几何/拓扑诊断）。
+
+    ForgeDock 的左侧特征树用它；和 inspect 分开是为了避免 inspect 的几何快照
+    与拓扑自检拖慢界面刷新。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    if doc is None:
+        raise sw_com.SwError("NO_DOC：没有活动文档")
+    doc_type = sw_com._doc_type(doc)
+    active = sw_com.active_doc_or_none(sw)
+    title = sw_com.doc_title(doc)
+    active_title = sw_com.doc_title(active) if active is not None else ""
+    seen: set = set()
+    state = {"count": 0, "truncated": False}
+    budget = 4000
+    max_depth = 64
+
+    def _value(obj, name, *call_args):
+        return sw_com._value(obj, name, *call_args)
+
+    def _suppressed(feat):
+        try:
+            return bool(_value(feat, "IsSuppressed"))
+        except Exception:  # noqa: BLE001
+            try:
+                raw = _value(feat, "IsSuppressed2", 1, None)
+                if isinstance(raw, (tuple, list)):
+                    return bool(raw[0]) if raw else None
+                return bool(raw)
+            except Exception:  # noqa: BLE001
+                return None
+
+    def _node_key(feat, name, type_name):
+        try:
+            fid = int(_value(feat, "GetID"))
+            return "id:%s" % fid, fid
+        except Exception:  # noqa: BLE001
+            return "nm:%s|%s" % (name, type_name), None
+
+    skip_types = getattr(sw_com, "TREE_SKIP_TYPES", set())
+    skip_types = set(skip_types) | {
+        "ReferenceCoordinateSystem", "OriginProfileFeature", "Origin",
+        "NotesAreaFtrFolder", "AmbientLight", "DirectionalLight",
+        "SpotLight", "PointLight", "NativeConfigurationTableFeature",
+    }
+
+    def walk_chain(first, depth):
+        nodes = []
+        feat = first
+        while feat is not None:
+            if state["count"] >= budget or depth > max_depth:
+                state["truncated"] = True
+                break
+            try:
+                name = str(_value(feat, "Name"))
+            except Exception:  # noqa: BLE001
+                name = "?"
+            try:
+                type_name = str(_value(feat, "GetTypeName2"))
+            except Exception:  # noqa: BLE001
+                type_name = "?"
+            key, fid = _node_key(feat, name, type_name)
+            if key in seen:
+                # 子特征链会回指父节点/顶层；子链里遇到已见节点就停，
+                # 不能把父节点的下一个顶层特征误收成子节点。
+                if depth > 0:
+                    break
+                try:
+                    feat = _value(feat, "GetNextFeature")
+                except Exception:  # noqa: BLE001
+                    break
+                continue
+            seen.add(key)
+            state["count"] += 1
+            try:
+                sub = _value(feat, "GetFirstSubFeature")
+            except Exception:  # noqa: BLE001
+                sub = None
+            children = walk_chain(sub, depth + 1) if sub is not None else []
+            if type_name not in skip_types:
+                kind = "sketch" if "Profile" in type_name else "feature"
+                node = {
+                    "key": key,
+                    "name": name,
+                    "type": type_name,
+                    "kind": kind,
+                    "suppressed": _suppressed(feat),
+                    "children": children,
+                }
+                if fid is not None:
+                    node["id"] = fid
+                nodes.append(node)
+            else:
+                # 文件夹节点不展示，但里面的真实特征提上来
+                nodes.extend(children)
+            try:
+                feat = _value(feat, "GetNextFeature")
+            except Exception:  # noqa: BLE001
+                break
+        return nodes
+
+    nodes = walk_chain(_value(doc, "FirstFeature"), 0)
+    return {
+        "ok": True,
+        "title": title,
+        "path": sw_com.doc_path(doc),
+        "docType": sw_com.DOC_TYPE_NAMES.get(doc_type, "未知"),
+        "active": bool(active_title and active_title == title),
+        "nodes": nodes,
+        "count": state["count"],
+        "truncated": bool(state["truncated"]),
+        "readAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+@op
 def inspect(args):
     sw = _sw(args)
     doc = _target_doc(sw, args)

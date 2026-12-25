@@ -25,9 +25,11 @@ from PySide6.QtWidgets import (
     QListWidgetItem, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QMessageBox, QSystemTrayIcon, QMenu, QStatusBar, QDialog, QDialogButtonBox,
     QSizePolicy, QButtonGroup, QInputDialog, QFileDialog, QProgressBar,
+    QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem,
 )
 from PySide6.QtCore import QUrl
 
+import actions as action_log
 import backend
 import devscan
 import github_auth
@@ -544,6 +546,17 @@ class ForgeDockWindow(QMainWindow):
         self._last_alert_event = None
         self._unread_alerts = 0
         self._last_monitor_result = {}
+        # 动作视图 + 特征树
+        self._action_rows: list[dict] = []
+        self._action_visible: list[dict] = []
+        self._selected_action = None
+        self._selected_feature = None
+        self._feature_tree_data: dict = {}
+        self._feature_tree_loading = False
+        self._feature_tree_last_ok = 0.0
+        self._ft_item_by_key: dict = {}
+        self._ft_keys_by_name: dict = {}
+        self._action_view_syncing = False
         self._last_agent_snapshot = {}
         self._agent_busy = False
         self._agent_view_sig = None
@@ -585,6 +598,9 @@ class ForgeDockWindow(QMainWindow):
         self._monitor_timer.setInterval(1000)
         self._monitor_timer.timeout.connect(self.poll_monitor)
         self._monitor_timer.start()
+        self._ft_refresh_timer = QTimer(self)
+        self._ft_refresh_timer.setSingleShot(True)
+        self._ft_refresh_timer.timeout.connect(self.refresh_feature_tree)
         self._dev_timer = QTimer(self)
         self._dev_timer.setInterval(2000)
         self._dev_timer.timeout.connect(self._poll_dev_changes)
@@ -1149,23 +1165,12 @@ class ForgeDockWindow(QMainWindow):
         layout.addLayout(right, 1)
         return page
 
-    def _build_logs_page(self) -> QWidget:
+    def _build_raw_logs_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(10)
 
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        head.addWidget(_section_title("实时日志监控"))
-        self.log_summary = _muted("等待监控…")
-        head.addWidget(self.log_summary)
-        head.addStretch(1)
-        self.log_follow = QCheckBox("跟随最新")
-        self.log_follow.setChecked(True)
-        self.log_follow.toggled.connect(lambda checked: self._render_log_table() if checked else None)
-        head.addWidget(self.log_follow)
-        layout.addLayout(head)
         layout.addWidget(_muted(
             "只读增量监控：SW 桥事件、op 流水账、SolidWorks stderr、SolidWorks 报错/警告弹窗、提示音与崩溃事件、"
             "Agent MCP 日志，并监控日志来源自身健康；仅新产生的错误/警告触发托盘告警，"
@@ -1193,6 +1198,11 @@ class ForgeDockWindow(QMainWindow):
         self.log_only_abnormal = QCheckBox("只看异常")
         self.log_only_abnormal.toggled.connect(self._render_log_table)
         controls.addWidget(self.log_only_abnormal)
+
+        self.log_follow = QCheckBox("跟随最新")
+        self.log_follow.setChecked(True)
+        self.log_follow.toggled.connect(lambda checked: self._render_log_table() if checked else None)
+        controls.addWidget(self.log_follow)
 
         self.log_multi = QCheckBox("多选")
         self.log_multi.setToolTip("显示复选框，可勾选多条异常合并生成一份 Bug 报告")
@@ -1270,6 +1280,512 @@ class ForgeDockWindow(QMainWindow):
         dv.addLayout(actions)
         layout.addWidget(detail_card)
         return page
+
+    def _build_logs_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        head.addWidget(_section_title("实时概览"))
+        self.log_summary = _muted("等待监控…")
+        head.addWidget(self.log_summary)
+        head.addStretch(1)
+        layout.addLayout(head)
+
+        self.log_tabs = QTabWidget()
+        self.action_tab = self._build_actions_tab()
+        self.raw_log_tab = self._build_raw_logs_tab()
+        self.log_tabs.addTab(self.action_tab, "AI 动作")
+        self.log_tabs.addTab(self.raw_log_tab, "原始日志")
+        self.log_tabs.currentChanged.connect(self._on_log_tab_changed)
+        layout.addWidget(self.log_tabs, 1)
+        return page
+
+    def _build_actions_tab(self) -> QWidget:
+        tab = QWidget()
+        outer = QVBoxLayout(tab)
+        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setSpacing(8)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self.action_count = _muted("等待动作…")
+        bar.addWidget(self.action_count)
+        bar.addStretch(1)
+
+        self.action_hide_readonly = QCheckBox("隐藏只读动作")
+        self.action_hide_readonly.setToolTip("隐藏检查模型、查看状态等不修改模型的只读动作")
+        self.action_hide_readonly.toggled.connect(self._render_action_stream)
+        bar.addWidget(self.action_hide_readonly)
+
+        self.action_follow = QCheckBox("跟随最新")
+        self.action_follow.setChecked(True)
+        self.action_follow.toggled.connect(
+            lambda checked: self._scroll_action_to_latest() if checked else None)
+        bar.addWidget(self.action_follow)
+
+        self.action_search = QLineEdit()
+        self.action_search.setPlaceholderText("搜索动作 / 特征 / 零件…")
+        self.action_search.textChanged.connect(self._render_action_stream)
+        bar.addWidget(self.action_search, 1)
+        outer.addLayout(bar)
+
+        self.action_link_hint = _muted("点右侧动作会在左侧定位特征；点左侧特征会定位对应动作。")
+        outer.addWidget(self.action_link_hint)
+
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setChildrenCollapsible(False)
+
+        left = QFrame()
+        left.setObjectName("card")
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(12, 10, 12, 12)
+        lv.setSpacing(6)
+        lv.addWidget(_muted("当前零件"))
+        self.ft_title = QLabel("未打开零件")
+        self.ft_title.setStyleSheet("font-size: 17px; font-weight: 800; color: #FFFFFF;")
+        self.ft_title.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.ft_title.setToolTip("当前 SolidWorks 正在编辑的零件名称")
+        lv.addWidget(self.ft_title)
+        self.ft_sub = _muted("等待读取特征树…")
+        lv.addWidget(self.ft_sub)
+
+        ft_head = QHBoxLayout()
+        ft_head.setSpacing(8)
+        ft_head.addWidget(_section_title("特征树"))
+        ft_head.addStretch(1)
+        self.ft_refresh_btn = _button("刷新", ghost=True)
+        self.ft_refresh_btn.setToolTip("重新从 SolidWorks 读取当前文档的真实特征树")
+        self.ft_refresh_btn.clicked.connect(lambda: self.refresh_feature_tree(manual=True))
+        ft_head.addWidget(self.ft_refresh_btn)
+        lv.addLayout(ft_head)
+
+        self.ft_tree = QTreeWidget()
+        self.ft_tree.setHeaderHidden(True)
+        self.ft_tree.setColumnCount(1)
+        self.ft_tree.setIndentation(16)
+        self.ft_tree.setUniformRowHeights(True)
+        self.ft_tree.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.ft_tree.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.ft_tree.itemSelectionChanged.connect(self.on_feature_tree_selected)
+        lv.addWidget(self.ft_tree, 1)
+        left.setMinimumWidth(230)
+        splitter.addWidget(left)
+
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(8)
+        self.action_list = QListWidget()
+        self.action_list.setWordWrap(True)
+        self.action_list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.action_list.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.action_list.setSpacing(2)
+        self.action_list.currentItemChanged.connect(self.on_action_item_changed)
+        rv.addWidget(self.action_list, 1)
+
+        detail_card = QFrame()
+        detail_card.setObjectName("card")
+        dv = QVBoxLayout(detail_card)
+        dv.setContentsMargins(10, 8, 10, 10)
+        dv.setSpacing(6)
+        dv.addWidget(_muted("动作详情（含原始技术信息，排障时看这里）"))
+        self.action_detail = QPlainTextEdit()
+        self.action_detail.setObjectName("consoleOut")
+        self.action_detail.setReadOnly(True)
+        self.action_detail.setFixedHeight(108)
+        self.action_detail.setPlaceholderText("选中一条动作查看详情与原始记录")
+        dv.addWidget(self.action_detail)
+        rv.addWidget(detail_card)
+
+        splitter.addWidget(right)
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
+        splitter.setSizes([310, 650])
+        outer.addWidget(splitter, 1)
+        return tab
+
+    def _on_log_tab_changed(self, index: int):
+        if not hasattr(self, "log_tabs"):
+            return
+        if self.log_tabs.widget(index) is getattr(self, "action_tab", None):
+            self._render_action_stream()
+            if not self._feature_tree_data or (time.time() - self._feature_tree_last_ok > 5.0):
+                self.refresh_feature_tree()
+
+    def _rebuild_actions(self):
+        self._action_rows = action_log.translate_events(self._log_events)
+        self._render_action_stream()
+
+    @staticmethod
+    def _format_action_item(action: dict) -> str:
+        t = str(action.get("time") or "")
+        short_t = t[11:19] if len(t) >= 19 else t
+        head = (short_t + "  " if short_t else "") + str(action.get("title") or "操作")
+        refs = action_log.action_feature_names(action)
+        if refs:
+            head += "「%s」" % "、".join(refs[:2])
+        meta: list[str] = []
+        summary = str(action.get("summary") or "").strip()
+        if summary:
+            meta.append(summary)
+        status = str(action.get("statusLabel") or "").strip()
+        if status:
+            meta.append(status)
+        ms = action.get("durationMs")
+        if isinstance(ms, (int, float)):
+            meta.append("%d ms" % int(ms))
+        return head + ("\n    " + " · ".join(meta) if meta else "")
+
+    @staticmethod
+    def _action_detail_text(action: dict) -> str:
+        lines = ["%s  [%s]" % (action.get("title") or "操作", action.get("statusLabel") or "")]
+        summary = str(action.get("summary") or "").strip()
+        if summary:
+            lines.append(summary)
+        refs = action_log.action_feature_names(action)
+        if refs:
+            lines.append("涉及特征：" + "、".join(refs))
+        if action.get("doc"):
+            lines.append("文档：" + str(action.get("doc")))
+        if action.get("message"):
+            lines.append("说明：" + str(action.get("message")))
+        lines.append("")
+        lines.append("原始记录：")
+        try:
+            lines.append(json.dumps(action.get("raw") or {}, ensure_ascii=False, indent=2))
+        except Exception:  # noqa: BLE001
+            lines.append(str(action.get("raw") or ""))
+        return "\n".join(lines)
+
+    def _filtered_actions(self) -> list[dict]:
+        hide_readonly = bool(self.action_hide_readonly.isChecked()) if hasattr(self, "action_hide_readonly") else False
+        query = self.action_search.text().strip().lower() if hasattr(self, "action_search") else ""
+        out = []
+        for action in self._action_rows:
+            if hide_readonly and action.get("readOnly"):
+                continue
+            if query:
+                hay = " ".join([
+                    str(action.get("title") or ""),
+                    str(action.get("summary") or ""),
+                    str(action.get("doc") or ""),
+                    str(action.get("action") or ""),
+                    str(action.get("statusLabel") or ""),
+                    " ".join(action_log.action_feature_names(action)),
+                ]).lower()
+                if query not in hay:
+                    continue
+            out.append(action)
+        return out
+
+    def _render_action_stream(self):
+        if not hasattr(self, "action_list"):
+            return
+        rows = self._filtered_actions()
+        shown = rows[-500:]
+        self._action_visible = shown
+        selected_id = self._selected_action.get("id") if isinstance(self._selected_action, dict) else None
+        self.action_list.blockSignals(True)
+        self.action_list.setUpdatesEnabled(False)
+        self.action_list.clear()
+        target_row = None
+        for action in shown:
+            item = QListWidgetItem(self._format_action_item(action))
+            item.setData(Qt.UserRole, action)
+            status = action.get("status")
+            if status in ("failed", "guarded"):
+                color = theme.COLORS["err"]
+            elif status == "rolled_back":
+                color = theme.COLORS["warn"]
+            elif action.get("readOnly"):
+                color = theme.COLORS["muted"]
+            else:
+                color = theme.COLORS["text"]
+            item.setForeground(QColor(color))
+            if status == "ok" and not action.get("readOnly"):
+                font = item.font()
+                font.setBold(True)
+                item.setFont(font)
+            tip = action_log.action_display_line(action)
+            if action.get("message"):
+                tip += "\n" + str(action.get("message"))
+            item.setToolTip(tip)
+            self.action_list.addItem(item)
+            if selected_id and action.get("id") == selected_id:
+                target_row = self.action_list.count() - 1
+        if target_row is not None:
+            self.action_list.setCurrentRow(target_row)
+            self.action_list.scrollToItem(self.action_list.item(target_row))
+        elif selected_id:
+            # 选中的动作被筛选隐藏了：清掉选中态，避免详情和列表错位
+            self._selected_action = None
+            if hasattr(self, "action_detail"):
+                self.action_detail.clear()
+        if self.action_follow.isChecked() and self.action_list.count():
+            self.action_list.scrollToBottom()
+        self.action_list.setUpdatesEnabled(True)
+        self.action_list.blockSignals(False)
+
+        total = len(self._action_rows)
+        if len(rows) != total:
+            self.action_count.setText("动作 %d / %d" % (len(rows), total))
+        else:
+            self.action_count.setText("动作 %d" % total)
+
+    def _scroll_action_to_latest(self):
+        if hasattr(self, "action_list") and self.action_list.count():
+            self.action_list.scrollToBottom()
+
+    def on_action_item_changed(self, current, previous):
+        if self._action_view_syncing or current is None:
+            return
+        action = current.data(Qt.UserRole)
+        if isinstance(action, dict):
+            self._apply_action_selection(action, sync_tree=True)
+
+    def _apply_action_selection(self, action: dict, sync_tree: bool = True):
+        self._selected_action = action
+        if hasattr(self, "action_detail"):
+            self.action_detail.setPlainText(self._action_detail_text(action))
+        if not sync_tree:
+            return
+        refs = action_log.action_feature_names(action)
+        if not refs:
+            self._clear_tree_selection()
+            self._selected_feature = None
+            if hasattr(self, "action_link_hint"):
+                self.action_link_hint.setText("该动作不涉及模型特征（只读动作或文档级操作）")
+            return
+        target_name = refs[0]
+        if self._select_feature_in_tree(target_name):
+            self._selected_feature = {"name": target_name, "key": ""}
+            if hasattr(self, "action_link_hint"):
+                self.action_link_hint.setText("动作「%s」→ 特征「%s」" % (action.get("title"), target_name))
+        else:
+            self._clear_tree_selection()
+            if hasattr(self, "action_link_hint"):
+                self.action_link_hint.setText(
+                    "动作「%s」提到特征「%s」，但左侧当前特征树里没有找到（可能已删除、改名，或属于其他文档）"
+                    % (action.get("title"), target_name))
+
+    def _select_feature_in_tree(self, feature_name: str) -> bool:
+        if not hasattr(self, "ft_tree"):
+            return False
+        keys = self._ft_keys_by_name.get(str(feature_name or "").strip().lower()) or []
+        if not keys:
+            return False
+        item = self._ft_item_by_key.get(keys[0])
+        if item is None:
+            return False
+        self.ft_tree.blockSignals(True)
+        self.ft_tree.clearSelection()
+        parent = item.parent()
+        while parent is not None:
+            parent.setExpanded(True)
+            parent = parent.parent()
+        self.ft_tree.setCurrentItem(item)
+        item.setSelected(True)
+        self.ft_tree.scrollToItem(item)
+        self.ft_tree.blockSignals(False)
+        self._selected_feature = {
+            "name": str(item.data(0, Qt.UserRole + 1) or feature_name),
+            "key": str(item.data(0, Qt.UserRole) or ""),
+        }
+        return True
+
+    def _clear_tree_selection(self):
+        if not hasattr(self, "ft_tree"):
+            return
+        self.ft_tree.blockSignals(True)
+        self.ft_tree.clearSelection()
+        self.ft_tree.setCurrentItem(None)
+        self.ft_tree.blockSignals(False)
+
+    def on_feature_tree_selected(self):
+        if self._action_view_syncing or not hasattr(self, "ft_tree"):
+            return
+        items = self.ft_tree.selectedItems()
+        if not items:
+            return
+        item = items[0]
+        name = str(item.data(0, Qt.UserRole + 1) or "")
+        key = str(item.data(0, Qt.UserRole) or "")
+        self._selected_feature = {"key": key, "name": name}
+        matches = [a for a in self._action_visible
+                   if action_log.action_matches_feature(a, name, key)]
+        all_matches = [a for a in self._action_rows
+                       if action_log.action_matches_feature(a, name, key)]
+        if matches:
+            action = matches[-1]
+            self._action_view_syncing = True
+            for idx in range(self.action_list.count()):
+                list_item = self.action_list.item(idx)
+                data = list_item.data(Qt.UserRole)
+                if isinstance(data, dict) and data.get("id") == action.get("id"):
+                    self.action_list.setCurrentRow(idx)
+                    self.action_list.scrollToItem(list_item)
+                    break
+            self._action_view_syncing = False
+            self._apply_action_selection(action, sync_tree=False)
+            if hasattr(self, "action_link_hint"):
+                extra = "（共 %d 条，显示最新）" % len(matches) if len(matches) > 1 else ""
+                self.action_link_hint.setText(
+                    "特征「%s」← 动作「%s」%s" % (name, action.get("title"), extra))
+        elif all_matches:
+            if hasattr(self, "action_link_hint"):
+                self.action_link_hint.setText(
+                    "特征「%s」关联 %d 条动作，但当前被筛选条件隐藏" % (name, len(all_matches)))
+        else:
+            self._selected_action = None
+            self.action_list.blockSignals(True)
+            self.action_list.clearSelection()
+            self.action_list.setCurrentRow(-1)
+            self.action_list.blockSignals(False)
+            if hasattr(self, "action_detail"):
+                self.action_detail.setPlainText(
+                    "特征「%s」\n\n已加载的日志里没有找到与它关联的 AI 动作；"
+                    "可能是手动创建、较早的操作，或者日志已清空。" % name)
+            if hasattr(self, "action_link_hint"):
+                self.action_link_hint.setText("特征「%s」暂无关联 AI 动作记录" % name)
+
+    def _schedule_feature_tree_refresh(self, delay: int = 700):
+        if hasattr(self, "_ft_refresh_timer"):
+            self._ft_refresh_timer.start(max(50, int(delay)))
+
+    def refresh_feature_tree(self, manual: bool = False):
+        if self._feature_tree_loading:
+            if manual:
+                self._schedule_feature_tree_refresh(400)
+            return
+        if not hasattr(self, "client"):
+            return
+        self._feature_tree_loading = True
+        if hasattr(self, "ft_refresh_btn"):
+            self.ft_refresh_btn.setEnabled(False)
+        if hasattr(self, "ft_sub") and not self._feature_tree_data:
+            self.ft_sub.setText("正在读取特征树…")
+
+        def work():
+            return self.client.call_op("doc_tree", {}, timeout=25)
+
+        def done(resp):
+            self._feature_tree_loading = False
+            if hasattr(self, "ft_refresh_btn"):
+                self.ft_refresh_btn.setEnabled(True)
+            if not isinstance(resp, dict) or not resp.get("ok", False):
+                code = str(resp.get("code") or "") if isinstance(resp, dict) else ""
+                msg = str(resp.get("message") or "读取失败") if isinstance(resp, dict) else "读取失败"
+                self._on_feature_tree_failed(code, msg)
+                return
+            data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+            if data.get("ok") is False:
+                self._on_feature_tree_failed("", str(data.get("message") or "读取失败"))
+                return
+            self._feature_tree_data = data
+            self._feature_tree_last_ok = time.time()
+            self._render_feature_tree()
+
+        def failed(message):
+            self._feature_tree_loading = False
+            if hasattr(self, "ft_refresh_btn"):
+                self.ft_refresh_btn.setEnabled(True)
+            self._on_feature_tree_failed("", str(message))
+
+        self.run_async(work, done, failed)
+
+    def _on_feature_tree_failed(self, code: str, message: str):
+        if code == "NO_DOC" or "没有活动文档" in message:
+            self._feature_tree_data = {}
+            self._feature_tree_last_ok = time.time()
+            if hasattr(self, "ft_title"):
+                self.ft_title.setText("未打开零件")
+            if hasattr(self, "ft_sub"):
+                self.ft_sub.setText("SolidWorks 没有活动文档")
+            if hasattr(self, "ft_tree"):
+                self.ft_tree.blockSignals(True)
+                self.ft_tree.clear()
+                self.ft_tree.blockSignals(False)
+            self._ft_item_by_key = {}
+            self._ft_keys_by_name = {}
+            return
+        if hasattr(self, "ft_sub"):
+            self.ft_sub.setText("特征树读取失败：%s" % (message or code or "未知错误")[:100])
+
+    def _render_feature_tree(self):
+        if not hasattr(self, "ft_tree"):
+            return
+        data = self._feature_tree_data or {}
+        nodes = data.get("nodes") if isinstance(data.get("nodes"), list) else []
+        title = str(data.get("title") or "").strip() or "未打开零件"
+        self.ft_title.setText(title)
+        bits: list[str] = []
+        if data.get("docType"):
+            bits.append(str(data.get("docType")))
+        if data.get("count") is not None:
+            bits.append("%s 个节点" % data.get("count"))
+        bits.append("后台文档" if data.get("active") is False else "当前活动")
+        if data.get("truncated"):
+            bits.append("树较大，已截断")
+        read_at = str(data.get("readAt") or "")
+        if read_at:
+            bits.append("更新 " + (read_at[11:19] if len(read_at) >= 19 else read_at))
+        self.ft_sub.setText(" · ".join(bits))
+
+        self.ft_tree.blockSignals(True)
+        self.ft_tree.clear()
+        self._ft_item_by_key = {}
+        self._ft_keys_by_name = {}
+        if not nodes:
+            placeholder = QTreeWidgetItem(["（空特征树）"])
+            placeholder.setFlags(Qt.NoItemFlags)
+            self.ft_tree.addTopLevelItem(placeholder)
+        else:
+            def add_nodes(parent, items):
+                for node in items or []:
+                    if not isinstance(node, dict):
+                        continue
+                    key = str(node.get("key") or "")
+                    name = str(node.get("name") or "?")
+                    kind = str(node.get("kind") or "feature")
+                    text = ("◇ " if kind == "sketch" else "◆ ") + name
+                    if node.get("suppressed"):
+                        text += "（压缩）"
+                    item = QTreeWidgetItem(parent, [text])
+                    item.setData(0, Qt.UserRole, key)
+                    item.setData(0, Qt.UserRole + 1, name)
+                    tip = name + " · " + str(node.get("type") or "")
+                    if node.get("suppressed"):
+                        tip += " · 已压缩"
+                    item.setToolTip(0, tip)
+                    if key:
+                        self._ft_item_by_key[key] = item
+                    self._ft_keys_by_name.setdefault(name.strip().lower(), []).append(key)
+                    children = node.get("children") or []
+                    if children:
+                        add_nodes(item, children)
+
+            add_nodes(self.ft_tree, nodes)
+            if int(data.get("count") or len(nodes)) <= 120:
+                self.ft_tree.expandAll()
+            else:
+                self.ft_tree.expandToDepth(1)
+        self.ft_tree.blockSignals(False)
+
+        restore_name = ""
+        if isinstance(self._selected_action, dict):
+            refs = action_log.action_feature_names(self._selected_action)
+            if refs:
+                restore_name = refs[0]
+        if not restore_name and isinstance(self._selected_feature, dict):
+            restore_name = str(self._selected_feature.get("name") or "")
+        if restore_name:
+            self._select_feature_in_tree(restore_name)
+        else:
+            self._clear_tree_selection()
 
     def _build_agents_page(self) -> QWidget:
         page = QWidget()
@@ -2292,6 +2808,8 @@ class ForgeDockWindow(QMainWindow):
 
     def on_manual_refresh(self):
         self.refresh_all()
+        if self.stack.currentIndex() == 2:
+            self.refresh_feature_tree(manual=True)
         if self.stack.currentIndex() == 4:
             self._reload_tree_data(force=True)
         if self._dev_mode:
@@ -3037,7 +3555,9 @@ class ForgeDockWindow(QMainWindow):
             self._monitor_ready = True
             self._render_log_table()
             self._render_overview_logs()
+            self._rebuild_actions()
             self._update_log_summary(result)
+            self._schedule_feature_tree_refresh(300)
             alerts = self._kept_log_events(result.get("alerts"))
             if alerts:
                 self._handle_log_alerts(alerts)
@@ -3049,6 +3569,9 @@ class ForgeDockWindow(QMainWindow):
                 self._log_events = self._log_events[-3000:]
             self._render_log_table()
             self._render_overview_logs()
+            self._rebuild_actions()
+            if any(ev.get("source") == "sw_op" and ev.get("op") != "doc_tree" for ev in new_events):
+                self._schedule_feature_tree_refresh(700)
         alerts = self._kept_log_events(result.get("alerts"))
         if alerts:
             self._handle_log_alerts(alerts)

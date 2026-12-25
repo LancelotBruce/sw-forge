@@ -477,7 +477,7 @@ def record_op(op: str, args: dict, reply: dict, started_perf: float):
     README 就会变成"我读了 40 次"；journal_mark 的正文已经由 record_mark
     写成 mark 行，再记一条 op 行等于同一件事占两行。
     """
-    if op in ("journal", "journal_mark"):
+    if op in ("journal", "journal_mark", "doc_tree"):
         return
     try:
         ms = int((time.perf_counter() - started_perf) * 1000)
