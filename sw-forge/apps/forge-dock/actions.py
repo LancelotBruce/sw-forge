@@ -505,9 +505,75 @@ def _translate_build_step(rec: dict, ev: dict) -> dict | None:
     }
 
 
+def _translate_alert(ev: dict) -> dict | None:
+    """把 SolidWorks 弹窗/提示音/崩溃等系统告警翻译成动作流可见的一行。"""
+    level = str(ev.get("level") or "warn").strip().lower()
+    kind = str(ev.get("kind") or "").strip().lower()
+    text = str(ev.get("text") or "").strip()
+    if not text and not kind:
+        return None
+    if kind == "sw_sound":
+        title = "SolidWorks 提示音"
+        summary = text.replace("SolidWorks 提示音", "", 1).strip(" ·")
+    elif kind.startswith("sw_error_dialog") or kind.startswith("sw_warning_dialog"):
+        if kind.endswith("_startup"):
+            title = "SolidWorks 弹窗（启动时已存在）"
+            summary = text.replace("SolidWorks 弹窗（启动时已存在）", "", 1).strip(" ·")
+        else:
+            title = "SolidWorks 错误弹窗" if level == "error" else "SolidWorks 警告弹窗"
+            summary = text[len("SolidWorks 弹窗"):].strip(" ·") if text.startswith("SolidWorks 弹窗") else text
+    elif "crash" in kind or "hang" in kind:
+        title = "SolidWorks 崩溃/无响应"
+        summary = text.replace("SolidWorks 崩溃/卡死事件", "", 1).strip(" ·")
+    elif "dialog" in kind:
+        title = "SolidWorks 弹窗"
+        summary = text
+    else:
+        title = "SolidWorks 告警"
+        summary = text
+    if summary == title:
+        summary = ""
+    if level == "error":
+        status, status_label = "error", "错误"
+    elif level in ("warn", "guard"):
+        status, status_label = "warn", "警告"
+    else:
+        status, status_label = "info", "提示"
+    return {
+        "id": "seq:%s" % ev.get("seq", ""),
+        "seq": ev.get("seq"),
+        "time": str(ev.get("t") or ""),
+        "doc": "",
+        "action": "alert:%s" % (kind or "sw_alert"),
+        "tool": "",
+        "title": title,
+        "summary": _brief_text(summary),
+        "features": [],
+        "status": status,
+        "statusLabel": status_label,
+        "durationMs": None,
+        "category": "alert",
+        "readOnly": False,
+        "raw": {
+            "source": ev.get("source") or "sw_alert",
+            "kind": kind,
+            "level": level,
+            "time": ev.get("t") or "",
+            "text": text,
+            "raw": ev.get("raw") or "",
+        },
+        "message": "",
+    }
+
+
 def translate_event(ev: dict) -> dict | None:
     """把一条 monitor 事件翻译成动作；不是动作来源则返回 None。"""
-    if not isinstance(ev, dict) or ev.get("source") != "sw_op":
+    if not isinstance(ev, dict):
+        return None
+    source = str(ev.get("source") or "")
+    if source == "sw_alert":
+        return _translate_alert(ev)
+    if source != "sw_op":
         return None
     kind = str(ev.get("kind") or "")
     if kind == "step":

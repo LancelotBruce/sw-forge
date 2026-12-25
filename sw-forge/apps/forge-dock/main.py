@@ -1550,16 +1550,16 @@ class ForgeDockWindow(QMainWindow):
             item = QListWidgetItem(self._format_action_item(action))
             item.setData(Qt.UserRole, action)
             status = action.get("status")
-            if status in ("failed", "guarded"):
+            if status in ("failed", "guarded", "error"):
                 color = theme.COLORS["err"]
-            elif status == "rolled_back":
+            elif status in ("rolled_back", "warn"):
                 color = theme.COLORS["warn"]
             elif action.get("readOnly"):
                 color = theme.COLORS["muted"]
             else:
                 color = theme.COLORS["text"]
             item.setForeground(QColor(color))
-            if status == "ok" and not action.get("readOnly"):
+            if status in ("ok", "warn", "error") and not action.get("readOnly"):
                 font = item.font()
                 font.setBold(True)
                 item.setFont(font)
@@ -1611,7 +1611,10 @@ class ForgeDockWindow(QMainWindow):
             self._clear_tree_selection()
             self._selected_feature = None
             if hasattr(self, "action_link_hint"):
-                self.action_link_hint.setText("该动作不涉及模型特征（只读动作或文档级操作）")
+                if action.get("category") == "alert":
+                    self.action_link_hint.setText("系统告警事件，不涉及模型特征")
+                else:
+                    self.action_link_hint.setText("该动作不涉及模型特征（只读动作或文档级操作）")
             return
         target_name = refs[0]
         if self._select_feature_in_tree(target_name):
