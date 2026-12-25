@@ -6,6 +6,20 @@
 
 仓库分为两部分：**完整的 SW Forge 工具包**（主产品，负责建模、编辑、装配、出图与校验）和**可选的 ForgeDock · 锻坞**（旁路辅助，只负责更新检查、接入检查、日志监控、开发进度展示与 Bug 上报，不承担建模）。
 
+## 架构简图
+
+```text
+AI Agent / MCP 客户端 / 命令行
+            ↓  MCP（STDIO） / 本地 HTTP 桥（127.0.0.1:47901） / sw 命令
+        sw-forge 能力包
+            ↓  统一桥串行调用
+     SolidWorks 2025（COM）
+            ↓  回读实体数 / 体积 / 包围盒 / 特征树
+        校验结果 / 失败回滚
+```
+
+核心思路：**让 AI 直接调用后端建模能力完成特征，不模拟鼠标键盘点界面。**
+
 ## 现在支持哪些功能
 
 - **零件建模与编辑**：草图、草图面、基准面/基准轴、拉伸、旋转、放样、扫掠、圆角、倒角、抽壳、拔模、阵列、镜像、异形孔向导、螺纹、布尔运算、特征压缩/解除、撤销/重做。
@@ -57,6 +71,37 @@
    - **本地 HTTP 桥**：向 `http://127.0.0.1:47901/op` 提交 `{"op":"<名称>","args":{...}}`；命令行入口为 `sw <op> '<json>'`。
 4. 验证：`sw health` 查看桥状态，`sw status '{}'` 确认已连上运行中的 SolidWorks。
 
+## 快速开始
+
+先在桌面手动打开 SolidWorks 2025，再执行一次最小建模流程：
+
+```powershell
+sw new '{"type":"part"}'
+sw build '{"steps":[{"op":"sketch","on":"top","entities":[{"type":"rectangle","corner":[0,0,0],"opposite":[60,0,40]}]},{"op":"extrude","sketch":"草图1","depth":8}]}'
+sw inspect '{}'        # 体积应为 19,200 mm³
+sw save '{"path":"out.sldprt"}'
+sw export '{"path":"out.step"}'
+sw close '{}'
+```
+
+也可以直接把需求交给已接入的 AI Agent，例如：**“建一个 60×40×8 的板并导出 STEP”**，由 Agent 调用 sw-forge 技能完成建模、回读校验与导出。
+
+## ForgeDock · 锻坞（可选）
+
+ForgeDock 是 sw-forge 旁边的桌面辅助工具，**不装也不影响建模**：
+
+- 左侧显示 SolidWorks 真实特征树（支持折叠与展开），右侧显示 AI 执行的动作流，方便看懂 AI 每一步做了什么。
+- 只读日志监控与 SolidWorks 弹窗/提示音告警，支持把告警归因到触发它的工具动作。
+- Agent 接入检查、开发进度技能树、GitHub Release 更新检查与 Bug 上报。
+
+启动方式（需先安装 `PySide6-Essentials`）：
+
+```powershell
+python sw-forge\apps\forge-dock\main.py
+```
+
+ForgeDock 不承担建模、不执行 op、不管理 SolidWorks。
+
 ## 仓库结构
 
 - `install.ps1`：根目录一键安装器。
@@ -72,6 +117,15 @@
 - `SW_FORGE_WORK`：数据根，默认 `%LOCALAPPDATA%\sw-forge`
 - 配置文件：`%APPDATA%\sw-forge\config.json`（`SW_FORGE_CONFIG` 可覆盖）
 - 单项环境变量：`SW_FORGE_OUT_DIR`、`SW_FORGE_SHOTS_DIR`、`SW_FORGE_LOG_DIR`、`SW_FORGE_TEST_DIR`、`SW_FORGE_PYTHON`、`SW_EXE`、`SW_BRIDGE_PORT`
+
+## 常见问题
+
+- **桥连不上 / `sw status` 显示未连接**：先手动打开 SolidWorks 2025，再执行 `sw health`；需要时用 `sw up` 拉起桥。
+- **端口 47901 被占用**：安装时传 `-Port <端口>`，或改 `config.json` 的 `bridge_port` / 环境变量 `SW_BRIDGE_PORT`。
+- **MCP 客户端里看不到工具**：确认命令填本机 Python、参数填 `sw-forge\packages\core\py\forge_mcp.py`，或直接填安装器生成的 `sw-forge-mcp.cmd`。
+- **改了桥的 Python 代码不生效**：执行 `sw reload` 重载桥，不用重启 Agent 宿主。
+- **版本不匹配**：当前只适配并放行 SolidWorks 2025；SolidWorks 版本不对会被版本门禁拦截。
+- **想看日志或排障**：日志与运行数据默认在 `%LOCALAPPDATA%\sw-forge` 下。
 
 ## 参与开发
 
