@@ -1,5 +1,15 @@
 # sw-forge-drawing CHANGELOG
 
+## [未发布] 2026-12-25（T26 表面粗糙度与基准标注 · SW2025 SP5.0 实机验收通过）
+
+- 新增 op `drawing_roughness` / `drawing_datum` 与 JS 工具 `sw_dwg_roughness` / `sw_dwg_datum`：
+  - `sw_dwg_roughness`：`action=add/list/delete`；`ra`（如 `3.2` → `"Ra 3.2"`）或 `text`，`symbolType=basic/machining/no_machining`；给 `target`（`sw_dwg_pick` 的边选择器）时挂边并带引线，不给时建独立符号并必须给 `positionMm`；写后回读文本/类型/挂接/位置，不一致或 `SetPosition` 失败自动回滚并报 `ANNOT_READBACK_MISMATCH` / `ANNOT_POSITION_FAILED`。
+  - `sw_dwg_datum`：`action=add/list/delete`；`label` 默认 `A`，支持 A/B/C 等 1-4 位字母数字；必须给 `target` 选视图边，`InsertDatumTag2()` 后 `SetLabel` 并回读 `GetLabel`；`positionMm` 可选（挂接标签受边约束，实际落点以回包为准）。
+  - 删除统一用 `IAnnotation.Select2(False, 0)` + `EditDelete()`；列表出口剥离内部 COM 引用。
+- `packages/core/py/sw_com.py`：实机校准 `InsertSurfaceFinishSymbol3`（LocX/LocY 常落原点，必须 `Annotation.SetPosition` 摆位）、`InsertDatumTag2`、`ISFSymbol.GetText(5)`、`IDatumTag.GetLabel/SetLabel`、挂接符号/基准随视图移动、`Annotation.SetPosition` 对基准标签的边约束。
+- SW2025 SP5.0 实机验收（本机 SW2024 已软封）：独立 Ra 3.2（basic）、挂边 Ra 1.6（machining）、默认落点 Ra 0.8（machining）与基准 A/B/C 创建/清单回读通过；PDF 文本与图面可见；移动 `工程图视图1` (+10,+5)mm 时挂接粗糙度与基准同量跟随，图纸1 独立符号与另一视图基准不动；删除挂接符号与基准后清单数量 3→2、PDF 同步消失。
+- 离线回归 `scripts/regression_annotation_t26.py` 4/4 PASS；支持等级 `drawing_roughness` / `drawing_datum` / `sw_dwg_roughness` / `sw_dwg_datum` 升 stable。
+
 ## [未发布] 2026-12-25（T25 尺寸公差与配合标注 · SW2025 SP5.0 实机验收通过）
 
 - 新增 op `drawing_tolerance` 与 JS 工具 `sw_dwg_tolerance`：给工程图已有尺寸对象写/读/清除公差（`IDimensionTolerance`）：`symmetric`（±value）/ `bilateral` / `limit` / `fit`（H7/g6，可 `fitMode=symbolOnly`）/ `basic` / `clear`；写后强制回读，不一致尝试恢复原公差并报 `TOL_READBACK_MISMATCH`。

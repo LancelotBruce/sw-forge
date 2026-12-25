@@ -339,6 +339,67 @@ def drawing_tolerance(args):
 
 
 @op
+def drawing_roughness(args):
+    """表面粗糙度符号（ISFSymbol）：add / list / delete（原生符号，不盖文字）。
+
+    args:
+      action: add（默认）/ list / delete
+      ra: 粗糙度值（μm，如 3.2 → "Ra 3.2"）
+      text: 直接给粗糙度文本（如 "Ra 3.2"），优先于 ra
+      symbolType: basic / machining（默认）/ no_machining
+      target: 视图实体选择器 {"type":"EDGE","index":N}（先用 sw_dwg_pick）
+              给了就挂到边上并带引线；不给 = 独立符号，必须给 positionMm
+      positionMm: 符号标注位置 [x,y] 图纸 mm；挂接时省略默认落在边中点右上 12mm
+      offsetMm: 挂接时在边中点上的偏移 [dx,dy]
+      view: 目标视图名（省略 = 第一个模型视图/列表不过滤）
+      name / names: delete 的标注名（action=list 返回）
+      doc: 工程图文档；省略用活动文档
+    """
+    sw = _sw(args)
+    drw = _target_doc(sw, args)
+    return sw_com.drawing_roughness(
+        drw,
+        action=str(args.get("action") or "add"),
+        name=str(args.get("name") or ""),
+        names=args.get("names"),
+        ra=args.get("ra"),
+        text=str(args.get("text") or ""),
+        symbol_type=args.get("symbolType", args.get("symbol_type", "machining")),
+        target=args.get("target"),
+        view_name=str(args.get("view") or ""),
+        position_mm=args.get("positionMm", args.get("position_mm")),
+        offset_mm=args.get("offsetMm", args.get("offset_mm")),
+    )
+
+
+@op
+def drawing_datum(args):
+    """工程图基准标签（IDatumTag）：add / list / delete，支持 A/B/C 等标签。
+
+    args:
+      action: add（默认）/ list / delete
+      label: 基准字母/代号（默认 A；1-4 位字母数字，如 A/B/C）
+      target: 视图实体选择器 {"type":"EDGE","index":N}（add 必填）
+      view: 目标视图名（省略 = 第一个模型视图）
+      positionMm: 可选标注位置 [x,y] 图纸 mm（挂接标签实际落点以回读为准）
+      name / names: delete 的标注名（action=list 返回）
+      doc: 工程图文档；省略用活动文档
+    """
+    sw = _sw(args)
+    drw = _target_doc(sw, args)
+    return sw_com.drawing_datum(
+        drw,
+        action=str(args.get("action") or "add"),
+        name=str(args.get("name") or ""),
+        names=args.get("names"),
+        label=args.get("label", "A"),
+        target=args.get("target"),
+        view_name=str(args.get("view") or ""),
+        position_mm=args.get("positionMm", args.get("position_mm")),
+    )
+
+
+@op
 def drawing_review(args):
     """工程图图面自检（只读、无弹窗、不改图不保存）。
 

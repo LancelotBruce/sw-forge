@@ -11466,6 +11466,643 @@ def drawing_tolerance(drw, action: str = "set", name: str = "",
                 readbackVerified=not bool(after.get("readbackWarning")))
 
 
+# ================= 工程图：表面粗糙度与基准标签（T26） =================
+# 2026-12-25 SW2025 SP5.0 实机探测结论：
+# - InsertSurfaceFinishSymbol3 传 LocX/LocY 常常落回原点；必须用
+#   Annotation.SetPosition(x_m, y_m, 0) 摆位（米制），摆完仍保持挂接。
+# - 先选中视图边再 InsertSurfaceFinishSymbol3(..., LeaderType=1, ...) 即挂到边上；
+#   不选实体时落在当前视图（图纸1）上，IsAttached=False。
+# - InsertDatumTag2 需要先选中视图边；默认标签 A，SetLabel 可改；
+#   挂接的基准标签 SetPosition 只保证能推动标注位置，Y 可能受边约束。
+# - DatumTag 没有 GetText；标签统一用 GetLabel/SetLabel 回读。
+# - 删除标注：IAnnotation.Select2(False, 0) 选中后 IModelDoc2.EditDelete()。
+
+_DWG_SF_SYM_TYPES = {
+    "basic": 0,
+    "machining": 1, "machining_required": 1, "machiningrequired": 1,
+    "no_machining": 2, "nomachining": 2, "dont_machine": 2,
+}
+_DWG_SF_SYM_NAMES = {0: "basic", 1: "machining", 2: "no_machining"}
+_DWG_DATUM_STYLES = {0: "default", 1: "square", 2: "round_gb"}
+_DWG_ATTACH_OFFSET_MM = (12.0, 12.0)
+
+
+def _dwg_ann_redraw(drw) -> None:
+    try:
+        _value(drw, "GraphicsRedraw2")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _dwg_view_list(drw) -> list:
+    out = []
+    try:
+        view = _value(drw, "GetFirstView")
+    except Exception:  # noqa: BLE001
+        return out
+    guard = 0
+    while view is not None and guard < 64:
+        guard += 1
+        out.append(view)
+        try:
+            view = _value(view, "GetNextView")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
+def _dwg_ann_pos_mm(ann):
+    try:
+        pos = _xyz_mm(_value(ann, "GetPosition"))
+        return [round(pos[0], 4), round(pos[1], 4)]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _dwg_ann_base(ann, view_name: str, vtype: int) -> dict[str, Any]:
+    name = ""
+    try:
+        name = str(_value(ann, "GetName") or "")
+    except Exception:  # noqa: BLE001
+        pass
+    attached_count = 0
+    try:
+        attached_count = int(_value(ann, "GetAttachedEntityCount2") or 0)
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "name": name,
+        "view": view_name,
+        "viewType": vtype,
+        "viewKind": "sheet" if vtype == VIEW_TYPE_SHEET else "model",
+        "attached": attached_count > 0,
+        "attachedCount": attached_count,
+        "positionMm": _dwg_ann_pos_mm(ann),
+    }
+
+
+def _dwg_sf_state(sf, ann, view_name: str, vtype: int) -> dict[str, Any]:
+    rec = _dwg_ann_base(ann, view_name, vtype)
+    stype = None
+    for meth in ("GetSymbolType", "GetSymbol"):
+        try:
+            val = _value(sf, meth)
+            if val is not None:
+                stype = int(val)
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    texts: dict[str, str] = {}
+    for idx, key in (
+        (1, "materialAllowance"), (2, "productionMethod"),
+        (3, "samplingLength"), (4, "otherRoughness"),
+        (5, "maxRoughness"), (6, "minRoughness"),
+        (7, "roughnessSpacing"),
+    ):
+        try:
+            val = str(_value(sf, "GetText", idx) or "").strip()
+        except Exception:  # noqa: BLE001
+            continue
+        if val:
+            texts[key] = val
+    try:
+        is_attached = bool(_value(sf, "IsAttached"))
+        rec["isAttached"] = is_attached
+        rec["attached"] = bool(rec["attached"] or is_attached)
+    except Exception:  # noqa: BLE001
+        pass
+    rec.update({
+        "symbolType": stype,
+        "symbolTypeName": _DWG_SF_SYM_NAMES.get(stype, str(stype) if stype is not None else None),
+        "text": texts.get("maxRoughness", ""),
+        "texts": texts,
+    })
+    return rec
+
+
+def _dwg_datum_state(tag, ann, view_name: str, vtype: int) -> dict[str, Any]:
+    rec = _dwg_ann_base(ann, view_name, vtype)
+    label = None
+    try:
+        label = str(_value(tag, "GetLabel") or "").strip()
+    except Exception:  # noqa: BLE001
+        label = None
+    style = None
+    try:
+        style = int(_value(tag, "GetDisplayStyle"))
+    except Exception:  # noqa: BLE001
+        style = None
+    rec.update({
+        "label": label,
+        "displayStyle": style,
+        "displayStyleName": _DWG_DATUM_STYLES.get(style, str(style) if style is not None else None),
+    })
+    return rec
+
+
+def _dwg_public(rec: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in rec.items() if not str(k).startswith("_")}
+
+
+def _dwg_collect_sf(drw) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for view in _dwg_view_list(drw):
+        vname, vtype = _view_meta(view)
+        items = None
+        try:
+            raw = _value(view, "GetSFSymbols")
+            if raw is not None:
+                items = list(raw) if isinstance(raw, (list, tuple)) else [raw]
+        except Exception:  # noqa: BLE001
+            items = None
+        if items is None:
+            items = []
+            try:
+                cnt = int(_value(view, "GetSFSymbolCount") or 0)
+                if cnt > 0:
+                    raw = _value(view, "IGetSFSymbols", cnt)
+                    if raw is not None:
+                        items = list(raw) if isinstance(raw, (list, tuple)) else [raw]
+            except Exception:  # noqa: BLE001
+                items = []
+        for sf in (items or []):
+            if sf is None:
+                continue
+            try:
+                ann = _value(sf, "GetAnnotation")
+            except Exception:  # noqa: BLE001
+                ann = None
+            if ann is None:
+                continue
+            rec = _dwg_sf_state(sf, ann, vname, vtype)
+            rec["_sf"] = sf
+            rec["_ann"] = ann
+            out.append(rec)
+    return out
+
+
+def _dwg_collect_datum(drw) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for view in _dwg_view_list(drw):
+        vname, vtype = _view_meta(view)
+        items: list = []
+        try:
+            raw = _value(view, "GetDatumTags")
+            if raw is not None:
+                items = list(raw) if isinstance(raw, (list, tuple)) else [raw]
+        except Exception:  # noqa: BLE001
+            items = []
+        if not items:
+            try:
+                cnt = int(_value(view, "GetDatumTagCount") or 0)
+                if cnt > 0:
+                    tag = _value(view, "GetFirstDatumTag")
+                    guard = 0
+                    while tag is not None and guard < 64:
+                        guard += 1
+                        items.append(tag)
+                        try:
+                            tag = _value(tag, "GetNext")
+                        except Exception:  # noqa: BLE001
+                            break
+            except Exception:  # noqa: BLE001
+                pass
+        for tag in items:
+            if tag is None:
+                continue
+            try:
+                ann = _value(tag, "GetAnnotation")
+            except Exception:  # noqa: BLE001
+                ann = None
+            if ann is None:
+                continue
+            rec = _dwg_datum_state(tag, ann, vname, vtype)
+            rec["_tag"] = tag
+            rec["_ann"] = ann
+            out.append(rec)
+    return out
+
+
+def _dwg_ann_delete(drw, ann) -> bool:
+    """选中并删除一条标注（粗糙度符号/基准标签共用）。"""
+    try:
+        _value(drw, "ClearSelection2", True)
+    except Exception:  # noqa: BLE001
+        pass
+    ok = False
+    try:
+        ok = bool(_value(ann, "Select2", False, 0))
+    except Exception:  # noqa: BLE001
+        ok = False
+    if not ok:
+        try:
+            if int(_selection_count(drw) or 0) < 1:
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        _value(drw, "EditDelete")
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        try:
+            _value(drw, "ClearSelection2", True)
+        except Exception:  # noqa: BLE001
+            pass
+    return True
+
+
+def _dwg_mid_mm(geo, view) -> list[float]:
+    pts = list((geo or {}).get("ptsMm") or [])
+    if pts:
+        if len(pts) >= 2:
+            return [(float(pts[0][0]) + float(pts[1][0])) / 2.0,
+                    (float(pts[0][1]) + float(pts[1][1])) / 2.0]
+        return [float(pts[0][0]), float(pts[0][1])]
+    outline = _view_outline_mm(view) or [0, 0, 0, 0]
+    return [(outline[0] + outline[2]) / 2.0, (outline[1] + outline[3]) / 2.0]
+
+
+def _dwg_activate_and_select_edge(drw, view, target):
+    """解析并选中视图里的实体；返回 (ent, geom)。与 drawing_dimension 同款激活/兜底。"""
+    vname, _ = _view_meta(view)
+    try:
+        cur = _value(drw, "ActiveDrawingView")
+        cur_name = str(_value(cur, "Name") or "") if cur is not None else ""
+    except Exception:  # noqa: BLE001
+        cur_name = ""
+    if cur_name != vname:
+        try:
+            _value(drw, "ActivateView", vname)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        _value(drw, "ClearSelection2", True)
+    except Exception:  # noqa: BLE001
+        pass
+    ent, geo = _dwg_target(view, target)
+    ok = _select_entity(ent, False, view)
+    cnt = _selection_count(drw)
+    if (not ok) or (cnt is not None and cnt < 1):
+        try:
+            ok2 = bool(view.SelectEntity(ent, False))
+        except Exception:  # noqa: BLE001
+            ok2 = False
+        cnt2 = _selection_count(drw)
+        if (not ok2) or (cnt2 is not None and cnt2 < 1):
+            raise SwError("PICK_FAILED：没选中视图实体（选择器 %r，选中数 %s）"
+                          % (target, cnt2 if cnt2 is not None else cnt))
+    return ent, geo
+
+
+def _dwg_sf_text(ra=None, text: str = "") -> str:
+    raw_text = str(text or "").strip()
+    if raw_text:
+        return raw_text
+    if ra is None:
+        raise SwError("BAD_REQUEST：必须给 ra（如 3.2，单位 μm）或 text（如 \"Ra 3.2\"）")
+    if isinstance(ra, bool):
+        raise SwError("BAD_REQUEST：ra 必须是数字或字符串（收到 bool）")
+    if isinstance(ra, (int, float)):
+        val = float(ra)
+        if val <= 0:
+            raise SwError("BAD_REQUEST：ra 必须 > 0（收到 %r）" % ra)
+        return "Ra %g" % val
+    s = str(ra).strip()
+    if not s:
+        raise SwError("BAD_REQUEST：ra 不能为空")
+    if re.match(r"^ra\s*", s, re.IGNORECASE):
+        rest = s[2:].strip()
+        if not rest:
+            raise SwError("BAD_REQUEST：ra 缺少数值（收到 %r）" % ra)
+        return "Ra " + rest
+    return "Ra " + s
+
+
+def _dwg_sf_symbol_type(value) -> int:
+    if value is None or str(value).strip() == "":
+        return 1
+    raw = str(value).strip().lower().replace("-", "_").replace(" ", "_")
+    if raw.isdigit():
+        code = int(raw)
+        if code in _DWG_SF_SYM_NAMES:
+            return code
+    if raw in _DWG_SF_SYM_TYPES:
+        return _DWG_SF_SYM_TYPES[raw]
+    raise SwError("BAD_REQUEST：symbolType 只认 %s（收到 %r）"
+                  % ("/".join(("basic", "machining", "no_machining")), value))
+
+
+def _dwg_datum_label(value) -> str:
+    raw = str(value if value is not None and str(value).strip() else "A").strip().upper()
+    if not re.match(r"^[A-Z0-9]{1,4}$", raw):
+        raise SwError("BAD_REQUEST：基准标签只认 1-4 位字母/数字（如 A/B/C），收到 %r" % value)
+    return raw
+
+
+def _dwg_ann_name_diff(all_recs, before_names: set[str]):
+    return [r for r in all_recs if r.get("name") and r["name"] not in before_names]
+
+
+def _dwg_ann_targets(name: str, names) -> list[str]:
+    targets: list[str] = []
+    if names:
+        if isinstance(names, str):
+            names = [names]
+        for item in names:
+            s = str(item or "").strip()
+            if s:
+                targets.append(s)
+    if str(name or "").strip():
+        targets.insert(0, str(name).strip())
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in targets:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    if not out:
+        raise SwError("BAD_REQUEST：delete 必须给 name 或 names（先用 action=list 看标注名）")
+    return out
+
+
+def drawing_roughness(drw, action: str = "add", name: str = "", names=None,
+                      ra=None, text: str = "", symbol_type="machining",
+                      target=None, view_name: str = "",
+                      position_mm=None, offset_mm=None) -> dict[str, Any]:
+    """工程图表面粗糙度符号（ISFSymbol）：add / list / delete。
+
+    add：
+      - 给 target（与 sw_dwg_pick 同款的 {"type":"EDGE","index":N}）时先选中边，
+        用 LeaderType=1 挂到边上并带引线，IsAttached=True；
+      - 不给 target 时建独立符号，必须给 positionMm；
+      - positionMm 是符号标注位置（图纸 mm），更新用 Annotation.SetPosition；
+        挂接符号不给 positionMm 时默认放在所选边中点右上 12mm。
+      - 写后强制回读文本、符号类型、挂接状态与位置，不一致回滚并报
+        ANNOT_READBACK_MISMATCH。
+    """
+    if _doc_type(drw) != SW_DOC_DRAWING:
+        raise SwError("BAD_REQUEST：drawing_roughness 只对工程图有效（当前是 %s）"
+                      % DOC_TYPE_NAMES.get(_doc_type(drw), "未知"))
+    act = str(action or "add").strip().lower()
+    if act not in ("add", "list", "delete"):
+        raise SwError("BAD_REQUEST：action 只认 add / list / delete（收到 %r）" % action)
+
+    if act == "list":
+        recs = _dwg_collect_sf(drw)
+        want_view = str(view_name or "").strip()
+        if want_view:
+            recs = [r for r in recs if r.get("view") == want_view]
+        items = [_dwg_public(r) for r in recs]
+        return {"ok": True, "action": "list", "kind": "roughness",
+                "items": items, "count": len(items)}
+
+    if act == "delete":
+        targets = _dwg_ann_targets(name, names)
+        recs = _dwg_collect_sf(drw)
+        before = len(recs)
+        by_name = {r["name"]: r for r in recs if r.get("name")}
+        deleted: list[str] = []
+        missing: list[str] = []
+        failed: list[str] = []
+        for target_name in targets:
+            rec = by_name.get(target_name)
+            if rec is None:
+                missing.append(target_name)
+                continue
+            if _dwg_ann_delete(drw, rec["_ann"]):
+                deleted.append(target_name)
+            else:
+                failed.append(target_name)
+        _dwg_ann_redraw(drw)
+        after_recs = _dwg_collect_sf(drw)
+        after_names = {r.get("name") for r in after_recs}
+        still_present = [n for n in deleted if n in after_names]
+        return {"ok": bool(deleted) and not missing and not failed and not still_present,
+                "action": "delete", "kind": "roughness",
+                "deleted": deleted, "missing": missing, "failed": failed,
+                "stillPresent": still_present,
+                "before": before, "after": len(after_recs)}
+
+    # ---------------- add ----------------
+    want_text = _dwg_sf_text(ra, text)
+    sym_code = _dwg_sf_symbol_type(symbol_type)
+    view = None
+    ent = None
+    geo = {}
+    pos: list[float] | None = None
+    if target is not None:
+        view = _view_find(drw, str(view_name or ""))
+        ent, geo = _dwg_activate_and_select_edge(drw, view, target)
+        if position_mm is not None:
+            pos = [float(position_mm[0]), float(position_mm[1])]
+        else:
+            mid = _dwg_mid_mm(geo, view)
+            off = _DWG_ATTACH_OFFSET_MM
+            if offset_mm is not None:
+                off = (float(offset_mm[0]), float(offset_mm[1]))
+            pos = [mid[0] + off[0], mid[1] + off[1]]
+    else:
+        if position_mm is None:
+            raise SwError("BAD_REQUEST：不挂边（没给 target）时必须给 positionMm（符号落点）")
+        pos = [float(position_mm[0]), float(position_mm[1])]
+
+    before = _dwg_collect_sf(drw)
+    before_names = {r.get("name") for r in before if r.get("name")}
+    created_ann = None
+    created_name = ""
+    try:
+        ext = _value(drw, "Extension")
+        if ext is None:
+            raise SwError("ANNOT_ADD_FAILED：取不到工程图 Extension，无法 InsertSurfaceFinishSymbol3")
+        leader_type = 1 if target is not None else 0
+        sf = _value(ext, "InsertSurfaceFinishSymbol3",
+                    sym_code, leader_type, 0.0, 0.0, 0.0,
+                    0, 0,
+                    "", "", "", "",
+                    want_text, "", "")
+        if sf is None:
+            raise SwError("ANNOT_ADD_FAILED：InsertSurfaceFinishSymbol3 返回空（符号没建成）")
+        ann = _value(sf, "GetAnnotation")
+        if ann is None:
+            raise SwError("ANNOT_ADD_FAILED：新建粗糙度符号取不到 IAnnotation")
+        created_ann = ann
+        created_name = str(_value(ann, "GetName") or "")
+        if not created_name or created_name in before_names:
+            raise SwError("ANNOT_ADD_FAILED：没有拿到新标注名（%r 已存在或为空）" % created_name)
+
+        ok_pos = bool(_value(ann, "SetPosition", pos[0] * 0.001, pos[1] * 0.001, 0.0))
+        if not ok_pos:
+            raise SwError("ANNOT_POSITION_FAILED：SetPosition(%g, %g)mm 返回 False"
+                          % (pos[0], pos[1]))
+        _dwg_ann_redraw(drw)
+
+        after = _dwg_collect_sf(drw)
+        rec = next((r for r in after if r.get("name") == created_name), None)
+        if rec is None:
+            raise SwError("ANNOT_READBACK_MISMATCH：新建符号 %s 回读不到" % created_name)
+        want_attached = target is not None
+        mismatch = None
+        if rec.get("text") != want_text:
+            mismatch = "文本 期望 %r，回读 %r" % (want_text, rec.get("text"))
+        elif rec.get("symbolType") != sym_code:
+            mismatch = "符号类型 期望 %s(%s)，回读 %s(%s)" % (
+                sym_code, _DWG_SF_SYM_NAMES.get(sym_code),
+                rec.get("symbolType"), rec.get("symbolTypeName"))
+        elif bool(rec.get("attached")) != want_attached:
+            mismatch = "挂接状态 期望 %s，回读 %s（attachedCount=%s）" % (
+                want_attached, rec.get("attached"), rec.get("attachedCount"))
+        else:
+            got_pos = rec.get("positionMm")
+            if (not got_pos or abs(got_pos[0] - pos[0]) > 0.75
+                    or abs(got_pos[1] - pos[1]) > 0.75):
+                mismatch = "位置 期望 (%g, %g)mm，回读 %s" % (pos[0], pos[1], got_pos)
+        if mismatch:
+            raise SwError("ANNOT_READBACK_MISMATCH：%s（已回滚新建符号）" % mismatch)
+
+        item = _dwg_public(rec)
+        return {
+            "ok": True, "action": "add", "kind": "roughness",
+            "name": created_name, "view": rec.get("view"),
+            "item": item, "readbackVerified": True,
+            "requestedText": want_text, "requestedSymbolType": sym_code,
+            "positionMm": pos, "before": len(before), "after": len(after),
+        }
+    except SwError:
+        if created_ann is not None:
+            _dwg_ann_delete(drw, created_ann)
+        raise
+    except Exception as exc:  # noqa: BLE001
+        if created_ann is not None:
+            _dwg_ann_delete(drw, created_ann)
+        raise SwError("ANNOT_ADD_FAILED：新建粗糙度符号异常（%s: %s）"
+                      % (type(exc).__name__, str(exc)[:160]))
+    finally:
+        try:
+            _value(drw, "ClearSelection2", True)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def drawing_datum(drw, action: str = "add", name: str = "", names=None,
+                  label="A", target=None, view_name: str = "",
+                  position_mm=None) -> dict[str, Any]:
+    """工程图基准标签（IDatumTag）：add / list / delete。
+
+    add 必须给 target（视图边实体选择器，与 sw_dwg_pick 同款）；先选中边再
+    InsertDatumTag2()，随后 SetLabel 写 A/B/C 并回读。
+    positionMm 可选：挂接标签的位置会受所选边约束，实际落点以回读为准。
+    """
+    if _doc_type(drw) != SW_DOC_DRAWING:
+        raise SwError("BAD_REQUEST：drawing_datum 只对工程图有效（当前是 %s）"
+                      % DOC_TYPE_NAMES.get(_doc_type(drw), "未知"))
+    act = str(action or "add").strip().lower()
+    if act not in ("add", "list", "delete"):
+        raise SwError("BAD_REQUEST：action 只认 add / list / delete（收到 %r）" % action)
+
+    if act == "list":
+        recs = _dwg_collect_datum(drw)
+        want_view = str(view_name or "").strip()
+        if want_view:
+            recs = [r for r in recs if r.get("view") == want_view]
+        items = [_dwg_public(r) for r in recs]
+        return {"ok": True, "action": "list", "kind": "datum",
+                "items": items, "count": len(items)}
+
+    if act == "delete":
+        targets = _dwg_ann_targets(name, names)
+        recs = _dwg_collect_datum(drw)
+        before = len(recs)
+        by_name = {r["name"]: r for r in recs if r.get("name")}
+        deleted: list[str] = []
+        missing: list[str] = []
+        failed: list[str] = []
+        for target_name in targets:
+            rec = by_name.get(target_name)
+            if rec is None:
+                missing.append(target_name)
+                continue
+            if _dwg_ann_delete(drw, rec["_ann"]):
+                deleted.append(target_name)
+            else:
+                failed.append(target_name)
+        _dwg_ann_redraw(drw)
+        after_recs = _dwg_collect_datum(drw)
+        after_names = {r.get("name") for r in after_recs}
+        still_present = [n for n in deleted if n in after_names]
+        return {"ok": bool(deleted) and not missing and not failed and not still_present,
+                "action": "delete", "kind": "datum",
+                "deleted": deleted, "missing": missing, "failed": failed,
+                "stillPresent": still_present,
+                "before": before, "after": len(after_recs)}
+
+    # ---------------- add ----------------
+    if target is None:
+        raise SwError("BAD_REQUEST：基准标签必须给 target（先用 sw_dwg_pick 选边）")
+    want_label = _dwg_datum_label(label)
+    view = _view_find(drw, str(view_name or ""))
+    _dwg_activate_and_select_edge(drw, view, target)
+    before = _dwg_collect_datum(drw)
+    before_names = {r.get("name") for r in before if r.get("name")}
+    created_ann = None
+    created_name = ""
+    try:
+        tag = _value(drw, "InsertDatumTag2")
+        if tag is None:
+            raise SwError("ANNOT_ADD_FAILED：InsertDatumTag2 返回空（基准标签没建成）")
+        ann = _value(tag, "GetAnnotation")
+        if ann is None:
+            raise SwError("ANNOT_ADD_FAILED：新建基准标签取不到 IAnnotation")
+        created_ann = ann
+        created_name = str(_value(ann, "GetName") or "")
+        if not created_name or created_name in before_names:
+            raise SwError("ANNOT_ADD_FAILED：没有拿到新标注名（%r 已存在或为空）" % created_name)
+        if not bool(_value(tag, "SetLabel", want_label)):
+            raise SwError("ANNOT_ADD_FAILED：SetLabel(%r) 返回 False" % want_label)
+        if position_mm is not None:
+            px, py = float(position_mm[0]), float(position_mm[1])
+            if not bool(_value(ann, "SetPosition", px * 0.001, py * 0.001, 0.0)):
+                raise SwError("ANNOT_POSITION_FAILED：SetPosition(%g, %g)mm 返回 False"
+                              % (px, py))
+        _dwg_ann_redraw(drw)
+
+        after = _dwg_collect_datum(drw)
+        rec = next((r for r in after if r.get("name") == created_name), None)
+        if rec is None:
+            raise SwError("ANNOT_READBACK_MISMATCH：新建基准标签 %s 回读不到" % created_name)
+        mismatch = None
+        if rec.get("label") != want_label:
+            mismatch = "标签 期望 %r，回读 %r" % (want_label, rec.get("label"))
+        elif not bool(rec.get("attached")):
+            mismatch = "挂接状态 期望 True，回读 False（attachedCount=%s）" % rec.get("attachedCount")
+        if mismatch:
+            raise SwError("ANNOT_READBACK_MISMATCH：%s（已回滚新建基准标签）" % mismatch)
+
+        item = _dwg_public(rec)
+        return {
+            "ok": True, "action": "add", "kind": "datum",
+            "name": created_name, "view": rec.get("view"),
+            "item": item, "readbackVerified": True,
+            "requestedLabel": want_label,
+            "positionMm": item.get("positionMm"),
+            "before": len(before), "after": len(after),
+        }
+    except SwError:
+        if created_ann is not None:
+            _dwg_ann_delete(drw, created_ann)
+        raise
+    except Exception as exc:  # noqa: BLE001
+        if created_ann is not None:
+            _dwg_ann_delete(drw, created_ann)
+        raise SwError("ANNOT_ADD_FAILED：新建基准标签异常（%s: %s）"
+                      % (type(exc).__name__, str(exc)[:160]))
+    finally:
+        try:
+            _value(drw, "ClearSelection2", True)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
                       expect_mm=None, tol_mm: float = 0.05, view_name: str = "",
                       app=None, offset_mm=None) -> dict[str, Any]:

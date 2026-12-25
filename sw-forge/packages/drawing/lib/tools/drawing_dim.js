@@ -1,5 +1,6 @@
 /**
- * 工程图尺寸四件：拾取实体、建一条尺寸、管一张尺寸清单、写/读公差与配合。
+ * 工程图尺寸与标注工具：拾取实体、建一条尺寸、管一张尺寸清单、写/读公差与配合，
+ * 以及表面粗糙度符号（sw_dwg_roughness）与基准标签（sw_dwg_datum）。
  *
  * 顺序是死的：先 pick 拿到 {"type":"EDGE","index":N}，再喂给 dimension 的 a/b，
  * 最后用 dimensions 看清单/挪位置，或喂给 tolerance 的 name 写公差。
@@ -287,7 +288,163 @@ export function makeDrawingDimTools({ call }) {
         }
       },
     }),
+
+    defineTool({
+      name: 'sw_dwg_roughness',
+      description:
+        '创建/读取/删除工程图表面粗糙度符号（SolidWorks 原生 ISFSymbol，不是盖文字）。' +
+        '给 target 时挂到视图边并带引线，不给 target 时建独立符号（必须给 positionMm）。' +
+        '写后强制回读文本/符号类型/挂接状态/位置，不一致自动回滚。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', description: 'add（默认）/ list / delete。' },
+          ra: {
+            type: ['number', 'string'],
+            description: '粗糙度值（μm），如 3.2 会写成 "Ra 3.2"；也可直接写 "Ra 1.6"。',
+          },
+          text: { type: 'string', description: '直接指定粗糙度文本（如 "Ra 3.2"），优先于 ra。' },
+          symbolType: {
+            type: 'string',
+            description: 'basic / machining（默认）/ no_machining。',
+          },
+          target: {
+            type: 'object',
+            description: '要挂接的视图实体 {"type":"EDGE","index":N}（先用 sw_dwg_pick）。',
+          },
+          view: { type: 'string', description: '目标视图名；省略 = 第一个模型视图/列表不过滤。' },
+          positionMm: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 2,
+            maxItems: 2,
+            description: '符号标注位置 [x,y] 图纸 mm；挂接时省略默认在边中点右上 12mm。',
+          },
+          offsetMm: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 2,
+            maxItems: 2,
+            description: '挂接时在边中点上的偏移 [dx,dy]（给了 positionMm 就不用它）。',
+          },
+          name: { type: 'string', description: 'delete 的目标标注名（如 "DetailItem32"）。' },
+          names: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'delete 的批量目标标注名。',
+          },
+          doc: { type: 'string', description: '工程图文档。省略时用当前活动文档。' },
+        },
+        additionalProperties: false,
+      },
+      output: textOnly,
+      timeoutMs: 90_000,
+      async execute(args, exec) {
+        try {
+          const d = await call('drawing_roughness', args, exec)
+          if (d.ok === false) return { text: `${d.code ?? 'ROUGHNESS_FAILED'}: ${d.message ?? '失败'}` }
+          if (d.action === 'list') return { text: formatSymbolList(d, '粗糙度符号') }
+          if (d.action === 'delete') return { text: formatSymbolDelete(d) }
+          const it = d.item ?? {}
+          const bits = [
+            `已创建粗糙度符号 ${d.name}（${d.view ?? it.view ?? '?'}）：${it.text ?? d.requestedText ?? '?'}`,
+            it.attached ? '已挂接到边' : '独立符号',
+          ]
+          if (Array.isArray(it.positionMm)) bits.push(`位置 ${it.positionMm.map((v) => round(v)).join(', ')} mm`)
+          if (it.texts && Object.keys(it.texts).length > 1) {
+            const others = Object.entries(it.texts)
+              .filter(([k]) => k !== 'maxRoughness')
+              .map(([k, v]) => `${k}=${v}`)
+            if (others.length) bits.push(`其他文本 ${others.join('，')}`)
+          }
+          bits.push('回读校验通过')
+          return { text: bits.join('；') }
+        } catch (error) {
+          return failure(error)
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'sw_dwg_datum',
+      description:
+        '创建/读取/删除工程图基准标签（SolidWorks 原生 IDatumTag，基准 A/B/C）。' +
+        'add 必须给 target（先用 sw_dwg_pick 选视图边）；写后回读标签与挂接状态，不一致自动回滚。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', description: 'add（默认）/ list / delete。' },
+          label: { type: 'string', description: '基准标签（默认 A；如 A/B/C，1-4 位字母数字）。' },
+          target: {
+            type: 'object',
+            description: '要挂接的视图实体 {"type":"EDGE","index":N}（add 必填，先用 sw_dwg_pick）。',
+          },
+          view: { type: 'string', description: '目标视图名；省略 = 第一个模型视图/列表不过滤。' },
+          positionMm: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 2,
+            maxItems: 2,
+            description: '可选标注位置 [x,y] 图纸 mm；挂接标签受边约束，落点以回读为准。',
+          },
+          name: { type: 'string', description: 'delete 的目标标注名（如 "DetailItem35"）。' },
+          names: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'delete 的批量目标标注名。',
+          },
+          doc: { type: 'string', description: '工程图文档。省略时用当前活动文档。' },
+        },
+        additionalProperties: false,
+      },
+      output: textOnly,
+      timeoutMs: 90_000,
+      async execute(args, exec) {
+        try {
+          const d = await call('drawing_datum', args, exec)
+          if (d.ok === false) return { text: `${d.code ?? 'DATUM_FAILED'}: ${d.message ?? '失败'}` }
+          if (d.action === 'list') return { text: formatSymbolList(d, '基准标签', true) }
+          if (d.action === 'delete') return { text: formatSymbolDelete(d) }
+          const it = d.item ?? {}
+          const bits = [
+            `已创建基准标签 ${d.name}（${d.view ?? it.view ?? '?'}）：基准 ${it.label ?? d.requestedLabel ?? '?'}`,
+            it.attached ? '已挂接到边' : '未挂接',
+          ]
+          if (Array.isArray(it.positionMm)) bits.push(`位置 ${it.positionMm.map((v) => round(v)).join(', ')} mm`)
+          bits.push('回读校验通过')
+          return { text: bits.join('；') }
+        } catch (error) {
+          return failure(error)
+        }
+      },
+    }),
   ]
+}
+
+function formatSymbolList(d, title, datum = false) {
+  const items = d.items ?? []
+  if (!items.length) return `这张工程图上没有${title}`
+  const lines = [`共 ${items.length} 个${title}`]
+  for (const it of items.slice(0, 30)) {
+    const bits = [it.name ?? '?', `[${it.view ?? '?'}]`]
+    if (datum) bits.push(`基准 ${it.label ?? '?'}`)
+    else bits.push(it.text ?? '?')
+    bits.push(it.attached ? '挂边' : '独立')
+    if (Array.isArray(it.positionMm)) bits.push(`(${it.positionMm.map((v) => round(v)).join(',')})`)
+    lines.push(`- ${bits.join('，')}`)
+  }
+  if (items.length > 30) lines.push(`…共 ${items.length} 个，只列前 30 个`)
+  return lines.join('\n')
+}
+
+function formatSymbolDelete(d) {
+  const deleted = d.deleted ?? []
+  const lines = [`已删 ${deleted.length} 个${deleted.length ? `：${deleted.join(', ')}` : ''}`]
+  if ((d.missing ?? []).length) lines.push(`没找到：${d.missing.join(', ')}`)
+  if ((d.failed ?? []).length) lines.push(`删除失败：${d.failed.join(', ')}`)
+  if ((d.stillPresent ?? []).length) lines.push(`删了但还在：${d.stillPresent.join(', ')}`)
+  if (d.before !== undefined) lines.push(`数量 ${d.before} → ${d.after}`)
+  return lines.join('\n')
 }
 
 function round(n) {

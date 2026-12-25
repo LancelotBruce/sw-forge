@@ -2,8 +2,8 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 111,
-    "ops": 130,
+    "tools": 113,
+    "ops": 132,
     "mcpTools": 3,
     "opOnly": 19,
     "byPackage": {
@@ -28,8 +28,8 @@
         "ops": 5
       },
       "drawing": {
-        "tools": 16,
-        "ops": 15
+        "tools": 18,
+        "ops": 17
       },
       "sheetmetal": {
         "tools": 1,
@@ -172,6 +172,17 @@
       }
     },
     {
+      "name": "sw_dwg_datum",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/drawing_dim.js",
+      "ops": [
+        "drawing_datum"
+      ],
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "sw_dwg_detail_view",
       "package": "drawing",
       "file": "packages/drawing/lib/tools/dwg_detail.js",
@@ -243,6 +254,17 @@
       "file": "packages/drawing/lib/tools/drawing.js",
       "ops": [
         "drawing_review"
+      ],
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "sw_dwg_roughness",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/drawing_dim.js",
+      "ops": [
+        "drawing_roughness"
       ],
       "support": {
         "level": "stable"
@@ -1534,6 +1556,15 @@
       }
     },
     {
+      "name": "drawing_datum",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_drawing.py",
+      "doc": "工程图基准标签（IDatumTag）：add / list / delete，支持 A/B/C 等标签。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "drawing_dimension",
       "package": "drawing",
       "file": "packages/drawing/py/ops_drawing.py",
@@ -1574,6 +1605,15 @@
       "package": "drawing",
       "file": "packages/drawing/py/ops_drawing.py",
       "doc": "工程图图面自检（只读、无弹窗、不改图不保存）。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "drawing_roughness",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_drawing.py",
+      "doc": "表面粗糙度符号（ISFSymbol）：add / list / delete（原生符号，不盖文字）。",
       "support": {
         "level": "stable"
       }
@@ -2527,21 +2567,21 @@
     ],
     "counts": {
       "tools": {
-        "stable": 100,
+        "stable": 102,
         "beta": 11,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
-        "stable": 114,
+        "stable": 116,
         "beta": 15,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
-        "stable": 214,
+        "stable": 218,
         "beta": 26,
         "experimental": 1,
         "planned": 0,
