@@ -13,6 +13,48 @@ import json
 import os
 from typing import Any
 
+
+def _load_op_tool_map() -> dict[str, str]:
+    """读取 sw-forge 契约，把桥 op 反查成技能树里的工具名。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.normpath(os.path.join(here, "..", "..", "contract.json")),
+        os.path.normpath(os.path.join(here, "..", "..", "..", "sw-forge", "contract.json")),
+    ]
+    for path in candidates:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:  # noqa: BLE001
+            continue
+        mapping: dict[str, str] = {}
+        for tool in data.get("tools") or []:
+            name = str(tool.get("name") or "").strip()
+            if not name:
+                continue
+            for op_name in tool.get("ops") or []:
+                key = str(op_name or "").strip().lower()
+                if key and key not in mapping:
+                    mapping[key] = name
+        if mapping:
+            return mapping
+    return {}
+
+
+OP_TO_TOOL = _load_op_tool_map()
+
+
+def tool_name_for_op(op: str) -> str:
+    key = str(op or "").strip().lower()
+    if not key:
+        return ""
+    if key in OP_TO_TOOL:
+        return OP_TO_TOOL[key]
+    if key == "build":
+        return "sw_forge_build"
+    return key
+
+
 # op -> (中文动作标题, 分类, 是否只读)
 # 分类只用于界面筛选和样式：feature / sketch / doc / drawing / read / system
 OP_SPECS: dict[str, tuple[str, str, bool]] = {
@@ -447,6 +489,7 @@ def _translate_build_step(rec: dict, ev: dict) -> dict | None:
         "time": str(ev.get("t") or rec.get("t") or ""),
         "doc": _doc_for_record(rec, {}, {}, ev),
         "action": "build:%s" % op,
+        "tool": tool_name_for_op(str(rec.get("op") or "build")),
         "title": title,
         "summary": summary,
         "features": refs,
@@ -485,6 +528,7 @@ def translate_event(ev: dict) -> dict | None:
             "time": str(ev.get("t") or rec.get("t") or ""),
             "doc": _doc_for_record(rec, {}, {}, ev),
             "action": "mark",
+            "tool": tool_name_for_op("journal_mark"),
             "title": "阶段标记",
             "summary": note,
             "features": [],
@@ -526,6 +570,7 @@ def translate_event(ev: dict) -> dict | None:
             "time": str(ev.get("t") or rec.get("t") or ""),
             "doc": _doc_for_record(rec, args, res, ev),
             "action": "build:%s" % ("plan" if res.get("plan") else "failed"),
+            "tool": tool_name_for_op("build"),
             "title": title,
             "summary": summary,
             "features": refs,
@@ -553,6 +598,7 @@ def translate_event(ev: dict) -> dict | None:
         "time": str(ev.get("t") or rec.get("t") or ""),
         "doc": _doc_for_record(rec, args, res, ev),
         "action": op,
+        "tool": tool_name_for_op(op),
         "title": title,
         "summary": summary,
         "features": refs,
@@ -600,7 +646,13 @@ def action_matches_feature(action: dict, feature_name: str, feature_key: str = "
 
 def action_display_line(action: dict) -> str:
     """单行动作摘要（用于搜索、调试与导出）。"""
-    bits = [str(action.get("title") or "")]
+    bits = []
+    tool = str(action.get("tool") or "")
+    title = str(action.get("title") or "")
+    if tool:
+        bits.append(tool)
+    if title and title != tool:
+        bits.append(title)
     refs = action_feature_names(action)
     if refs:
         bits.append("「%s」" % "、".join(refs[:2]))

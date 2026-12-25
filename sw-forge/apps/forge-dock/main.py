@@ -1329,7 +1329,7 @@ class ForgeDockWindow(QMainWindow):
         bar.addWidget(self.action_follow)
 
         self.action_search = QLineEdit()
-        self.action_search.setPlaceholderText("搜索动作 / 特征 / 零件…")
+        self.action_search.setPlaceholderText("搜索工具 / 动作 / 特征 / 零件…")
         self.action_search.textChanged.connect(self._render_action_stream)
         bar.addWidget(self.action_search, 1)
         outer.addLayout(bar)
@@ -1437,11 +1437,16 @@ class ForgeDockWindow(QMainWindow):
     def _format_action_item(action: dict) -> str:
         t = str(action.get("time") or "")
         short_t = t[11:19] if len(t) >= 19 else t
-        head = (short_t + "  " if short_t else "") + str(action.get("title") or "操作")
-        refs = action_log.action_feature_names(action)
-        if refs:
-            head += "「%s」" % "、".join(refs[:2])
+        tool = str(action.get("tool") or "").strip()
+        title = str(action.get("title") or "操作").strip()
+        head = (short_t + "  " if short_t else "") + (tool or title)
         meta: list[str] = []
+        if title and title != (tool or title):
+            display_title = title
+            refs = action_log.action_feature_names(action)
+            if refs:
+                display_title += "「%s」" % "、".join(refs[:2])
+            meta.append(display_title)
         summary = str(action.get("summary") or "").strip()
         if summary:
             meta.append(summary)
@@ -1455,7 +1460,10 @@ class ForgeDockWindow(QMainWindow):
 
     @staticmethod
     def _action_detail_text(action: dict) -> str:
-        lines = ["%s  [%s]" % (action.get("title") or "操作", action.get("statusLabel") or "")]
+        tool = str(action.get("tool") or "").strip()
+        title = str(action.get("title") or "操作").strip()
+        head = ("%s · %s" % (tool, title)) if tool and tool != title else title
+        lines = ["%s  [%s]" % (head, action.get("statusLabel") or "")]
         summary = str(action.get("summary") or "").strip()
         if summary:
             lines.append(summary)
@@ -1483,6 +1491,7 @@ class ForgeDockWindow(QMainWindow):
                 continue
             if query:
                 hay = " ".join([
+                    str(action.get("tool") or ""),
                     str(action.get("title") or ""),
                     str(action.get("summary") or ""),
                     str(action.get("doc") or ""),
