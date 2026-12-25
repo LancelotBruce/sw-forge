@@ -116,7 +116,7 @@ def _geom(key, cl):
     # 曾试过"牙型整体径向平移 cl/2"把牙深做成恒等 0.92，结果扫掠直接返回 None：
     # 消融显示病根是槽底宽（0.92 深时 = 0.2501），不是深度 ——
     # h0.737/w0.4615 成功、h0.920/w0.4615 也成功、h0.920/w0.2501 与 h0.850/w0.3302 全失败。
-    # 槽底一旦窄过约 0.35 mm，InsertCutSwept4 就拒切（见 tests/scripts/dbg12.py）。
+    # 槽底一旦窄过约 0.35 mm，InsertCutSwept4 就拒切（见 tests/scripts/dbg/dbg12.py）。
     h_int = (d - d_bore) / 2.0
     w_bot_int = w_top - 2 * h_int * TAN30
     return {

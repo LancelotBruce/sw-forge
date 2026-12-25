@@ -1583,7 +1583,7 @@ pdf=65907B title={'名称':'沉孔板','代号':'G18-001','材料':'Q235'}`。
   3. 装配文档上 `doc.SelectionManager` 在 late binding 里不暴露 `ClearSelection2`、`doc.GetMates` /
      `doc.GetAssembly` 也取不到——清选择用 `doc.ClearSelection2`，`AddMate5` 直接调 `doc` 即可
      （不必拿 AssemblyDoc），配合数无法读，只能报 `null`。
-- 实机验收（2026-12-10，`tests\scripts\probe_mate.py`）：两块 60×40×10 板，A 在原点、B 沿 +X 偏 100 mm
+- 实机验收（2026-12-10，`tests\scripts\probe\probe_mate.py`）：两块 60×40×10 板，A 在原点、B 沿 +X 偏 100 mm
   （干涉 0）→ 两板「右视基准面」coincident → 特征 **`重合1`**，选中 2 个基准面，
   **B 从 x=70 被拉到 x=-30（位移 100 mm）**，两板完全重合。
   观察：配合把两板拉到完全重合后，`interference` 报 0 处——配合件之间的"完全重合"被 SW 当
@@ -1622,10 +1622,10 @@ pdf=65907B title={'名称':'沉孔板','代号':'G18-001','材料':'Q235'}`。
   两个 op 现在抛**明确错误码** `THICKEN_NO_BODY` / `SEW_NO_BODY`，不再报误导性的"曲面体一个都没选上"。
 
 ### 实测（2026-12-10 第四次增补）
-- `tests\scripts\probe_surface.py`：front 面 25×20 矩形 + Y 向中心线 → `surf_revolve` 360°
+- `tests\scripts\probe\probe_surface.py`：front 面 25×20 矩形 + Y 向中心线 → `surf_revolve` 360°
   → `feature: 曲面-旋转1`、`bodies: 1`（按名字选中）、`areaMm2: null`（曲面无质量属性，正常）。
   `surf_thicken` → `THICKEN_NO_BODY`（已知限制，非回归）。总判定 PASS。
-- `tests\scripts\probe_dir.py` 结论：`pywin32` 动态分发的 `dir()` 返回 0 个方法，无法反射枚举 API，
+- `tests\scripts\probe\probe_dir.py` 结论：`pywin32` 动态分发的 `dir()` 返回 0 个方法，无法反射枚举 API，
   参数个数只能靠"逐个数消融"试出来（本轮对 `FeatureBossThicken` / `InsertSewRefSurface` /
   `SelectByRay` 都用了这个方法）。
 
