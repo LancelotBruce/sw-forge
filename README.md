@@ -127,6 +127,10 @@ ForgeDock 不承担建模、不执行 op、不管理 SolidWorks。
 - **版本不匹配**：当前只适配并放行 SolidWorks 2025；SolidWorks 版本不对会被版本门禁拦截。
 - **想看日志或排障**：日志与运行数据默认在 `%LOCALAPPDATA%\sw-forge` 下。
 
+## 作者寄语
+
+本来是打算在 DSH 上面开发的，但豆包的免费额度实在太诱人了，最终还是在豆包上完成了部署和开发。
+
 ## 参与开发
 
 - 契约与计数：`python sw-forge\scripts\contract.py --check`
