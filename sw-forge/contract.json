@@ -2,8 +2,8 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 109,
-    "ops": 128,
+    "tools": 110,
+    "ops": 129,
     "mcpTools": 3,
     "opOnly": 19,
     "byPackage": {
@@ -12,8 +12,8 @@
         "ops": 56
       },
       "feature": {
-        "tools": 23,
-        "ops": 29
+        "tools": 24,
+        "ops": 30
       },
       "surface": {
         "tools": 7,
@@ -478,6 +478,17 @@
       "file": "packages/feature/lib/tools/feature.js",
       "ops": [
         "feat_pick"
+      ],
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "sw_feat_probe",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "probe"
       ],
       "support": {
         "level": "stable"
@@ -2153,6 +2164,15 @@
       }
     },
     {
+      "name": "probe",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "按模型空间点探测最近的面/边/顶点（只读，不修改选择集和模型）。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "recover",
       "package": "core",
       "file": "packages/core/py/ops_health.py",
@@ -2487,21 +2507,21 @@
     ],
     "counts": {
       "tools": {
-        "stable": 98,
+        "stable": 99,
         "beta": 11,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
-        "stable": 112,
+        "stable": 113,
         "beta": 15,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
-        "stable": 210,
+        "stable": 212,
         "beta": 26,
         "experimental": 1,
         "planned": 0,

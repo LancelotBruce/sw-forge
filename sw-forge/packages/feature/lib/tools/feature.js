@@ -21,13 +21,73 @@ function fmtPt(p) {
   return `(${p.map((v) => Math.round(v * 100) / 100).join(', ')})`
 }
 
+const SURFACE_LABEL = {
+  plane: '平面', cylinder: '圆柱面', cone: '圆锥面',
+  sphere: '球面', torus: '环面', freeform: '自由曲面',
+}
+const CURVE_LABEL = { line: '直线', circle: '圆/圆弧', other: '其他曲线' }
+
+function fmtFeature(feature) {
+  if (!feature?.name) return ''
+  return feature.type ? `${feature.name}（${feature.type}）` : feature.name
+}
+
+function fmtCandidate(c) {
+  const bits = []
+  if (c.surface_type) bits.push(SURFACE_LABEL[c.surface_type] ?? c.surface_type)
+  if (c.curve_type) bits.push(CURVE_LABEL[c.curve_type] ?? c.curve_type)
+  if (c.area_mm2 !== undefined) bits.push(`面积 ${Math.round(c.area_mm2)} mm²`)
+  if (c.length_mm !== undefined) bits.push(`长 ${c.length_mm} mm`)
+  if (Array.isArray(c.normal)) bits.push(`法向 ${fmtPt(c.normal)}`)
+  if (c.feature?.name) bits.push(`特征 ${c.feature.name}`)
+  const tail = bits.length > 0 ? `，${bits.join('，')}` : ''
+  return `距 ${c.distance_mm} mm${tail}`
+}
+
+function fmtProbeEntity(e) {
+  if (!e) return []
+  const lines = []
+  if (e.kind === 'face') {
+    if (e.surface_type) lines.push(`面类型: ${SURFACE_LABEL[e.surface_type] ?? e.surface_type}`)
+    if (e.normal) lines.push(`法向: ${fmtPt(e.normal)}`)
+    if (e.area_mm2 !== undefined) lines.push(`面积: ${Math.round(e.area_mm2 * 100) / 100} mm²`)
+    if (e.diameter_mm !== undefined) lines.push(`直径: ${e.diameter_mm} mm（半径 ${e.radius_mm} mm）`)
+    else if (e.radius_mm !== undefined) lines.push(`半径: ${e.radius_mm} mm`)
+    if (e.half_angle_deg !== undefined) lines.push(`半锥角: ${e.half_angle_deg}°`)
+    if (e.axis_origin_mm) {
+      lines.push(`轴线过点: ${fmtPt(e.axis_origin_mm)}，方向: ${fmtPt(e.axis_dir)}`)
+    }
+    if (e.shape_center_mm) lines.push(`曲面中心: ${fmtPt(e.shape_center_mm)}`)
+    if (e.major_radius_mm !== undefined) lines.push(`环面主半径: ${e.major_radius_mm} mm，次半径: ${e.minor_radius_mm} mm`)
+  } else if (e.kind === 'edge') {
+    if (e.curve_type) lines.push(`边类型: ${CURVE_LABEL[e.curve_type] ?? e.curve_type}`)
+    if (e.length_mm !== undefined) lines.push(`长度: ${e.length_mm} mm`)
+    if (e.radius_mm !== undefined) lines.push(`半径: ${e.radius_mm} mm（直径 ${e.diameter_mm} mm）`)
+    if (e.center_mm) lines.push(`圆心: ${fmtPt(e.center_mm)}`)
+    if (e.start_mm) lines.push(`起点: ${fmtPt(e.start_mm)}，终点: ${fmtPt(e.end_mm)}`)
+  } else if (e.kind === 'vertex') {
+    lines.push(`顶点: ${fmtPt(e.point_mm ?? e.closest_point_mm)}`)
+  }
+  const feat = fmtFeature(e.feature)
+  if (feat) lines.push(`所属特征: ${feat}`)
+  return lines
+}
+
+function fmtCandidates(cands) {
+  const lines = []
+  for (const [i, c] of (cands ?? []).entries()) {
+    lines.push(`  候选${i + 1}: ${fmtCandidate(c)}`)
+  }
+  return lines
+}
+
 export function makeFeatureTools({ call }) {
   const tools = []
 
-  // ------------------------------------------------------------- pick
+  // ------------------------------------------------------------- probe（只读）
   tools.push(defineTool({
-    name: 'sw_feat_pick',
-    description: '按点、法向或射线选中一张面或一条边。',
+    name: 'sw_feat_probe',
+    description: '只读探测：按模型空间一点 [x,y,z] mm 查询附近/落在点上的面、边、顶点，返回最近点、距离、面类型/法向/面积或圆柱轴/直径、边类型/长度/圆心、所属特征。不改选择集和模型；坐标不确定、想知道某点是哪张面/哪条边/哪个孔时先用它。',
     parameters: {
       type: 'object',
       properties: {
@@ -36,7 +96,55 @@ export function makeFeatureTools({ call }) {
           items: { type: 'number' },
           minItems: 3,
           maxItems: 3,
-          description: '模型空间 [x,y,z] mm，选面时用（距面最近的点胜出）',
+          description: '要探测的模型空间点 [x,y,z]（mm）',
+        },
+        kind: {
+          type: 'string',
+          enum: ['auto', 'face', 'edge', 'vertex'],
+          description: '只查某类实体：auto（默认，面/边/顶点一起比，距离相同优先顶点→边→面）/ face / edge / vertex',
+        },
+        tolerance_mm: { type: 'number', description: '命中容差，毫米，默认 0.5；距离大于容差返回 hit=false 并列出最近候选' },
+        ...docProp,
+      },
+      required: ['point_mm'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 60_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('probe', args, exec)
+        const lines = [`probe: ${d.message}`]
+        lines.push(`探测点: ${fmtPt(d.point_mm)}，容差: ${d.tolerance_mm} mm`)
+        if (d.hit && d.entity) {
+          lines.push(`最近点: ${fmtPt(d.entity.closest_point_mm)}，距离: ${d.distance_mm} mm`)
+          lines.push(...fmtProbeEntity(d.entity))
+        }
+        if (!d.hit && Array.isArray(d.nearest) && d.nearest.length > 0) {
+          lines.push('最近候选（按距离）:')
+          lines.push(...fmtCandidates(d.nearest.slice(0, 5)))
+        }
+        lines.push(`实体数: 面 ${d.counts?.faces ?? 0} / 边 ${d.counts?.edges ?? 0} / 顶点 ${d.counts?.vertices ?? 0}`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
+  // ------------------------------------------------------------- pick
+  tools.push(defineTool({
+    name: 'sw_feat_pick',
+    description: '按点或法向选中一张/多张面，或按射线选中边。选面按“点是否落在面内/到面最近距离 ≤ tolerance_mm（默认 0.5）”判定，不再只按面中心距离；未命中会报最近候选。只查几何不选中对象请用 sw_feat_probe。',
+    parameters: {
+      type: 'object',
+      properties: {
+        point_mm: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: '模型空间 [x,y,z] mm，选面时用：点须落在面内或距面 ≤ tolerance_mm',
         },
         normal: {
           type: 'array',
@@ -44,6 +152,10 @@ export function makeFeatureTools({ call }) {
           minItems: 3,
           maxItems: 3,
           description: '法向量，选面时用（与面法向点积 > 0.98 的面胜出）',
+        },
+        tolerance_mm: {
+          type: 'number',
+          description: '点选面的容差（mm），默认 0.5：点到面的最近距离超过容差就不选，并返回最近候选提示',
         },
         origin_mm: {
           type: 'array',
@@ -74,6 +186,20 @@ export function makeFeatureTools({ call }) {
             additionalProperties: false,
           },
         },
+        faces: {
+          type: 'array',
+          description: '一次选多张面：[{point_mm,normal,tolerance_mm}, ...]',
+          items: {
+            type: 'object',
+            properties: {
+              point_mm: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+              normal: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+              tolerance_mm: { type: 'number' },
+            },
+            required: ['point_mm'],
+            additionalProperties: false,
+          },
+        },
         ...docProp,
       },
       additionalProperties: false,
@@ -84,10 +210,27 @@ export function makeFeatureTools({ call }) {
       try {
         const d = await call('feat_pick', args, exec)
         const lines = [`pick: ${d.op}，${d.message}`]
+        const renderFace = (f) => {
+          const out = []
+          if (f.center_mm) out.push(`中心: ${fmtPt(f.center_mm)}`)
+          if (f.normal) out.push(`法向: ${fmtPt(f.normal)}`)
+          if (f.area_mm2 !== undefined && f.area_mm2 !== null) out.push(`面积: ${Math.round(f.area_mm2)} mm²`)
+          if (f.surface_type) out.push(`面类型: ${SURFACE_LABEL[f.surface_type] ?? f.surface_type}`)
+          if (f.distance_mm !== undefined && f.distance_mm !== null) {
+            out.push(`距给定点: ${f.distance_mm} mm${f.closest_point_mm ? `，最近点 ${fmtPt(f.closest_point_mm)}` : ''}`)
+          }
+          if (Array.isArray(f.candidates) && f.candidates.length > 1) {
+            out.push('候选（按距点排序）:')
+            out.push(...fmtCandidates(f.candidates))
+          }
+          return out
+        }
         if (d.face) {
-          lines.push(`中心: ${fmtPt(d.face.center_mm)}`)
-          lines.push(`法向: ${fmtPt(d.face.normal)}`)
-          lines.push(`面积: ${Math.round(d.face.area_mm2)} mm²`)
+          lines.push(...renderFace(d.face))
+        }
+        for (const [i, f] of (d.faces ?? []).entries()) {
+          lines.push(`面 ${i + 1}:`)
+          lines.push(...renderFace(f).map((s) => `  ${s}`))
         }
         if (d.selected !== undefined) lines.push(`选中边: ${d.selected} 条`)
         for (const e of (d.edges ?? []).slice(0, 8)) {

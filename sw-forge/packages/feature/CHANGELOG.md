@@ -2,6 +2,12 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-25（T31：独立只读 `probe` / `sw_feat_probe` + `feat_pick` 点选面优化）
+
+- 新增只读 op `probe`（`feature/py/ops_feature.py`）与 JS 工具 `sw_feat_probe`（`feature/lib/tools/feature.js`）：按模型空间 `point_mm` 查所在/最近面、边、顶点；`IFace2/IEdge/IVertex.GetClosestPointOn` 计算最近点和距离（平面面 `GetClosestPointOn` 失败时退化为平面投影），面返回 `surface_type`/`normal`/`area_mm2`（圆柱/圆锥另给 `axis_origin_mm`/`axis_dir`/`radius_mm`/`diameter_mm`，球/环给曲面中心与半径），边返回 `curve_type`/`length_mm`/`radius_mm`/`center_mm`/`start_mm`/`end_mm`，顶点返回 `point_mm`；特征归属：面 `GetFeature`，边/顶点经 coedge→loop→face 回溯相邻面特征并去重；`kind=auto/face/edge/vertex`、`tolerance_mm`（默认 0.5）；`hit=false` 时返回 `nearest` 最近候选；不调用 `ClearSelection2`/`Select*`，不改选择集与模型（op 名不带 `feat_` 前缀，也不触发写操作文档守卫）。
+- `feat_pick` 点选面：`_find_face` 从“法向过滤 + 面中心到点距离”改为 `GetClosestPointOn` 求点到面最近距离，点须落在面内或 `distance ≤ tolerance_mm`（默认 0.5；可用 `tolerance_mm`/`faces[].tolerance_mm` 传入）；未命中报 `NO_FACE_AT_POINT` 并列出最近 3 张候选（距离/类型/面积/法向/特征），成功回包 `face`/`faces[]` 新增 `distance_mm`/`closest_point_mm`/`surface_type`/`in_tolerance`/`candidates`；只给 `normal` 的旧选面路径保持原样，下游 `_find_face` 调用兼容。
+- 同步 `support_levels.py`、`contract.json`、`TOOLS.md`、`docs/PACKAGES.md`、`docs/skills/sw-forge/SKILL.md`、`packages/feature/README.md`；`feature/index.js` GUIDE 补 `sw_feat_probe` 与 `sw_feat_pick` 新口径。离线伪 COM 几何回归（面/边/顶点/圆柱/容差/候选/多面/法向过滤/只读不清理选择集）全部通过；实机复核待做。无版本号变更。
+
 ## [未发布] 2026-12-24（工具完善第 2 步：`sketch_info` 扩展状态/几何关系/尺寸清单）
 
 - `packages/feature/py/ops_aux.py`：`sketch_info` 保持只读并兼容原有字段，新增：

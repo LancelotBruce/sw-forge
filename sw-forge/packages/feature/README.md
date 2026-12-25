@@ -7,7 +7,8 @@ SOLIDWORKS 特征包：选择层 + 圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 
 
 | 工具 | 作用 | 状态 |
 |---|---|---|
-| `sw_feat_pick` | 选面（point_mm / normal）或选边（origin_mm + direction_mm 射线） | ✅ 已验证 |
+| `sw_feat_probe` | **只读空间点探针**：按 `point_mm` 查所在/最近的面、边、顶点，返回最近点、距离、面类型/法向/面积/圆柱轴与直径、边类型/长度/圆心、所属特征与最近候选；`kind`（auto/face/edge/vertex）+ `tolerance_mm`（默认 0.5）；不改选择集和模型 | ✅ 离线伪 COM 回归通过（待实机复核） |
+| `sw_feat_pick` | 选面（point_mm / normal）或选边（origin_mm + direction_mm 射线）；**2026-12-25 T31**：点选面按“点落在面内/到面最近距离 ≤ `tolerance_mm`（默认 0.5）”判定，`point_mm` 不再只比面中心距离；未命中报最近候选，成功回包带 `distance_mm`/`closest_point_mm`/`candidates` | ✅ 已验证（T31 待实机复核） |
 | `sw_feat_fillet` | 圆角（radius_mm），Options=2（SW2024 实测必填） | ✅ 已验证 |
 | `sw_feat_chamfer` | 倒角（width_mm × angle_deg），ChamferType=1（SW2024 实测必填） | ✅ 已验证 |
 | `sw_feat_shell` | 抽壳（thickness_mm × outward），IModelDoc2.InsertFeatureShell | ✅ 已验证 |

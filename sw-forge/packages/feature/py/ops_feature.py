@@ -109,11 +109,622 @@ def _body_faces(doc):
     return faces
 
 
-def _find_face(doc, point_mm=None, normal=None):
-    """按法向 + 最近点选面。point_mm/normal 均为模型空间 mm。
+# ------------------------------------------------------------ 辅助：模型空间点探针
 
-    策略：先按法向点积 > 0.98 过滤，再按 center 到 point 距离排序；
-    没给 normal 时按面积降序取最大；都没给时报 BAD_REQUEST。
+PROBE_DEFAULT_TOL_MM = 0.5
+PROBE_KINDS = ("auto", "face", "edge", "vertex")
+PROBE_KIND_ALIASES = {
+    "": "auto", "auto": "auto", "all": "auto", "any": "auto",
+    "face": "face", "faces": "face", "surface": "face", "surfaces": "face",
+    "edge": "edge", "edges": "edge",
+    "vertex": "vertex", "vertices": "vertex", "point": "vertex", "points": "vertex",
+}
+PROBE_KIND_ORDER = {"vertex": 0, "edge": 1, "face": 2}
+PROBE_SURFACE_LABELS = {
+    "plane": "平面",
+    "cylinder": "圆柱面",
+    "cone": "圆锥面",
+    "sphere": "球面",
+    "torus": "环面",
+    "freeform": "自由曲面",
+}
+PROBE_CURVE_LABELS = {"line": "直线", "circle": "圆/圆弧", "other": "其他曲线"}
+
+
+def _parse_point_mm(value, name="point_mm"):
+    """校验并返回模型空间点 [x,y,z]（mm）。"""
+    if not isinstance(value, (list, tuple)) or len(value) < 3:
+        raise sw_com.SwError("BAD_REQUEST：%s 必须是模型空间 [x,y,z]（mm）" % name)
+    try:
+        return [float(value[0]), float(value[1]), float(value[2])]
+    except Exception:  # noqa: BLE001
+        raise sw_com.SwError("BAD_REQUEST：%s 必须是三个数字（mm）" % name)
+
+
+def _round_pt(pt, digits=4):
+    return [round(float(v), digits) for v in pt[:3]]
+
+
+def _dist3_mm(a, b):
+    return math.sqrt(sum((float(a[i]) - float(b[i])) ** 2 for i in range(3)))
+
+
+def _closest_point_mm(entity, point_mm):
+    """实体上离 point_mm 最近的点（mm）；COM 读不到返回 None。"""
+    try:
+        raw = sw_com._value(entity, "GetClosestPointOn",
+                            float(point_mm[0]) * MM,
+                            float(point_mm[1]) * MM,
+                            float(point_mm[2]) * MM)
+    except Exception:  # noqa: BLE001
+        return None
+    if raw is None:
+        return None
+    try:
+        got = sw_com._xyz_mm(raw)
+        return [float(got[0]), float(got[1]), float(got[2])]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _point_box_dist_mm(pt, box_mm):
+    """点到包围盒的最近距离（mm），用于大模型的面预剪枝。"""
+    if not box_mm or len(box_mm) < 6:
+        return 0.0
+    d2 = 0.0
+    for i, lo, hi in ((0, box_mm[0], box_mm[3]), (1, box_mm[1], box_mm[4]), (2, box_mm[2], box_mm[5])):
+        v = float(pt[i])
+        if v < lo:
+            d2 += (lo - v) ** 2
+        elif v > hi:
+            d2 += (v - hi) ** 2
+    return math.sqrt(d2)
+
+
+def _face_surface(face):
+    """(surface对象, 类型名, Identity)。平面/圆柱/圆锥/球/环/自由曲面。"""
+    surf = None
+    try:
+        surf = sw_com._value(face, "GetSurface")
+    except Exception:  # noqa: BLE001
+        surf = None
+    kind = "freeform"
+    ident = None
+    if surf is not None:
+        for flag, label in (
+            ("IsPlane", "plane"),
+            ("IsCylinder", "cylinder"),
+            ("IsCone", "cone"),
+            ("IsSphere", "sphere"),
+            ("IsTorus", "torus"),
+        ):
+            try:
+                if bool(sw_com._value(surf, flag)):
+                    kind = label
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        try:
+            ident = int(sw_com._value(surf, "Identity"))
+        except Exception:  # noqa: BLE001
+            ident = None
+        if kind == "freeform" and ident is not None:
+            kind = {
+                4001: "plane", 4002: "cylinder", 4003: "cone",
+                4004: "sphere", 4005: "torus", 4006: "freeform",
+            }.get(ident, "freeform")
+    return surf, kind, ident
+
+
+def _surface_geom_mm(surf, kind):
+    """曲面的轴/半径等可读几何（mm）；读不到就不写，不编造。"""
+    out = {}
+    if surf is None:
+        return out
+    try:
+        if kind == "cylinder":
+            p = [float(v) for v in sw_com._value(surf, "CylinderParams")]
+            if len(p) >= 7:
+                out["axis_origin_mm"] = _round_pt([p[0] / MM, p[1] / MM, p[2] / MM])
+                out["axis_dir"] = [round(v, 6) for v in p[3:6]]
+                out["radius_mm"] = round(p[6] / MM, 4)
+                out["diameter_mm"] = round(p[6] / MM * 2.0, 4)
+        elif kind == "cone":
+            p = [float(v) for v in sw_com._value(surf, "ConeParams")]
+            if len(p) >= 8:
+                out["axis_origin_mm"] = _round_pt([p[0] / MM, p[1] / MM, p[2] / MM])
+                out["axis_dir"] = [round(v, 6) for v in p[3:6]]
+                out["radius_mm"] = round(p[6] / MM, 4)
+                out["half_angle_deg"] = round(math.degrees(p[7]), 4)
+        elif kind == "sphere":
+            p = [float(v) for v in sw_com._value(surf, "SphereParams")]
+            if len(p) == 4:
+                out["shape_center_mm"] = _round_pt([p[0] / MM, p[1] / MM, p[2] / MM])
+                out["radius_mm"] = round(p[3] / MM, 4)
+                out["diameter_mm"] = round(p[3] / MM * 2.0, 4)
+        elif kind == "torus":
+            p = [float(v) for v in sw_com._value(surf, "TorusParams")]
+            if len(p) >= 8:
+                out["shape_center_mm"] = _round_pt([p[0] / MM, p[1] / MM, p[2] / MM])
+                out["axis_dir"] = [round(v, 6) for v in p[3:6]]
+                out["major_radius_mm"] = round(p[6] / MM, 4)
+                out["minor_radius_mm"] = round(p[7] / MM, 4)
+    except Exception:  # noqa: BLE001
+        return out
+    return out
+
+
+def _face_normal(face, surf=None, kind=None):
+    """面法向（只对平面有意义）；读不到返回 None。"""
+    if kind is not None and kind != "plane":
+        return None
+    try:
+        n = [float(v) for v in sw_com._value(face, "Normal")][:3]
+        if len(n) == 3 and any(abs(v) > 1e-12 for v in n):
+            return [round(v, 6) for v in n]
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        pc = sw_com._face_plane(face)
+        if pc:
+            n = [float(v) for v in pc[0]][:3]
+            if len(n) == 3:
+                return [round(v, 6) for v in n]
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _feature_meta(feat):
+    """特征对象 → {name, type}；空对象返回 None。"""
+    if feat is None:
+        return None
+    name, kind = "", ""
+    try:
+        name = str(sw_com._value(feat, "Name") or "")
+    except Exception:  # noqa: BLE001
+        name = ""
+    try:
+        kind = str(sw_com._value(feat, "GetTypeName2") or "")
+    except Exception:  # noqa: BLE001
+        try:
+            kind = str(sw_com._value(feat, "Type") or "")
+        except Exception:  # noqa: BLE001
+            kind = ""
+    if not name and not kind:
+        return None
+    return {"name": name, "type": kind}
+
+
+def _edge_adjacent_faces(edge):
+    faces = []
+    try:
+        coedges = sw_com._value(edge, "GetCoEdges") or []
+    except Exception:  # noqa: BLE001
+        coedges = []
+    if not isinstance(coedges, (list, tuple)):
+        coedges = [coedges]
+    for co in coedges:
+        try:
+            loop = sw_com._value(co, "GetLoop")
+            face = sw_com._value(loop, "GetFace") if loop is not None else None
+        except Exception:  # noqa: BLE001
+            face = None
+        if face is not None:
+            faces.append(face)
+    return faces
+
+
+def _entity_features(entity, kind):
+    """实体所在特征（面→GetFeature；边/顶点→经相邻面回溯），去重。"""
+    raw = []
+    if kind == "face":
+        try:
+            raw.append(sw_com._value(entity, "GetFeature"))
+        except Exception:  # noqa: BLE001
+            pass
+    elif kind == "edge":
+        for face in _edge_adjacent_faces(entity):
+            try:
+                raw.append(sw_com._value(face, "GetFeature"))
+            except Exception:  # noqa: BLE001
+                continue
+    elif kind == "vertex":
+        try:
+            edges = sw_com._value(entity, "GetEdges") or []
+        except Exception:  # noqa: BLE001
+            edges = []
+        for edge in list(edges)[:4]:
+            for face in _edge_adjacent_faces(edge):
+                try:
+                    raw.append(sw_com._value(face, "GetFeature"))
+                except Exception:  # noqa: BLE001
+                    continue
+    out, seen = [], set()
+    for feat in raw:
+        meta = _feature_meta(feat)
+        if not meta:
+            continue
+        key = (meta.get("name"), meta.get("type"))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(meta)
+    return out
+
+
+def _edge_endpoints_mm(edge):
+    try:
+        v1 = sw_com._value(edge, "GetStartVertex")
+        v2 = sw_com._value(edge, "GetEndVertex")
+        if v1 is None or v2 is None:
+            return None, None
+        a = sw_com._xyz_mm(sw_com._value(v1, "GetPoint"))
+        b = sw_com._xyz_mm(sw_com._value(v2, "GetPoint"))
+        if a is None or b is None:
+            return None, None
+        return list(a), list(b)
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+def _edge_length_mm(edge):
+    """边长度（mm）：优先曲线参数区间积分，退化为两端直线距离。"""
+    try:
+        cpd = sw_com._value(edge, "GetCurveParams3")
+        if cpd is not None:
+            lo = float(sw_com._value(cpd, "UMinValue"))
+            hi = float(sw_com._value(cpd, "UMaxValue"))
+            curve = sw_com._value(edge, "GetCurve")
+            if curve is not None:
+                val = sw_com._value(curve, "GetLength", lo, hi)
+                if val is not None:
+                    return round(abs(float(val)) / MM, 4)
+    except Exception:  # noqa: BLE001
+        pass
+    span = _edge_span_mm(edge)
+    if span:
+        return float(span["len_mm"])
+    a, b = _edge_endpoints_mm(edge)
+    if a is not None and b is not None:
+        return round(_dist3_mm(a, b), 4)
+    return None
+
+
+def _edge_curve_meta(edge):
+    """边曲线类型 + 圆/弧半径中心（读不到就给 None，不编造）。"""
+    curve_type = "other"
+    try:
+        curve = sw_com._value(edge, "GetCurve")
+        if curve is not None:
+            if bool(sw_com._value(curve, "IsLine")):
+                curve_type = "line"
+            elif bool(sw_com._value(curve, "IsCircle")):
+                curve_type = "circle"
+    except Exception:  # noqa: BLE001
+        pass
+    out = {"curve_type": curve_type}
+    circ = sw_com._curve_circle_mm(edge)
+    if circ:
+        if circ.get("radiusMm") is not None:
+            out["radius_mm"] = round(float(circ["radiusMm"]), 4)
+            out["diameter_mm"] = round(float(circ["radiusMm"]) * 2.0, 4)
+        if circ.get("centerMm") is not None:
+            out["center_mm"] = _round_pt(circ["centerMm"])
+    return out
+
+
+def _probe_bodies(doc):
+    """探针枚举的实体：优先可见实体，退化全部实体。"""
+    bodies = []
+    try:
+        bodies = list(sw_com._value(doc, "GetBodies2", 0, True) or [])
+    except Exception:  # noqa: BLE001
+        bodies = []
+    if not bodies:
+        try:
+            bodies = list(sw_com._value(doc, "GetBodies2", -1, False) or [])
+        except Exception:  # noqa: BLE001
+            bodies = []
+    return bodies
+
+
+def _keep_top(items, item, limit):
+    items.append(item)
+    items.sort(key=lambda x: x.get("_dist", 1e18))
+    if len(items) > limit:
+        del items[limit:]
+
+
+def _enrich_face_info(face, info):
+    box = None
+    try:
+        box = list(sw_com._value(face, "GetBox") or [])
+    except Exception:  # noqa: BLE001
+        box = None
+    if len(box) >= 6:
+        box_mm = [float(v) / MM for v in box[:6]]
+        info["box_mm"] = [round(v, 3) for v in box_mm]
+        info["center_mm"] = _round_pt([
+            (box_mm[0] + box_mm[3]) / 2.0,
+            (box_mm[1] + box_mm[4]) / 2.0,
+            (box_mm[2] + box_mm[5]) / 2.0,
+        ])
+    try:
+        area = float(sw_com._value(face, "GetArea")) * 1e6
+        info["area_mm2"] = round(area, 3)
+    except Exception:  # noqa: BLE001
+        pass
+    surf, kind, ident = _face_surface(face)
+    info["surface_type"] = kind
+    if ident is not None:
+        info["surface_identity"] = ident
+    if kind == "plane":
+        normal = _face_normal(face, surf, kind)
+        if normal:
+            info["normal"] = normal
+    else:
+        info.update(_surface_geom_mm(surf, kind))
+    feats = _entity_features(face, "face")
+    if feats:
+        info["feature"] = feats[0]
+        info["features"] = feats
+
+
+def _probe_faces(bodies, point_mm, limit=6):
+    items = []
+    total = 0
+    for body in bodies:
+        try:
+            faces = sw_com._value(body, "GetFaces") or []
+        except Exception:  # noqa: BLE001
+            continue
+        for face in faces:
+            total += 1
+            box_mm = None
+            try:
+                raw_box = list(sw_com._value(face, "GetBox") or [])
+                if len(raw_box) >= 6:
+                    box_mm = [float(v) / MM for v in raw_box[:6]]
+            except Exception:  # noqa: BLE001
+                box_mm = None
+            if box_mm is not None and len(items) >= limit:
+                if _point_box_dist_mm(point_mm, box_mm) > items[-1]["_dist"] + 1e-4:
+                    continue
+            cp = _closest_point_mm(face, point_mm)
+            approx = False
+            if cp is None:
+                plane = sw_com._face_plane(face)
+                if plane:
+                    n, p0, _area = plane
+                    pt_m = [float(v) * MM for v in point_mm[:3]]
+                    d = sum((pt_m[i] - p0[i]) * n[i] for i in range(3))
+                    cp = [(pt_m[i] - d * n[i]) / MM for i in range(3)]
+                elif box_mm is not None:
+                    cp = [
+                        min(max(point_mm[i], box_mm[i]), box_mm[i + 3])
+                        for i in range(3)
+                    ]
+                    approx = True
+                else:
+                    continue
+            dist = _dist3_mm(cp, point_mm)
+            info = {
+                "_obj": face,
+                "_dist": dist,
+                "kind": "face",
+                "distance_mm": round(dist, 4),
+                "closest_point_mm": _round_pt(cp),
+            }
+            if approx:
+                info["approx"] = True
+            if box_mm is not None:
+                info["_box_mm"] = box_mm
+            _keep_top(items, info, limit)
+    for info in items:
+        _enrich_face_info(info["_obj"], info)
+    return items, total
+
+
+def _enrich_edge_info(edge, info):
+    length = _edge_length_mm(edge)
+    if length is not None:
+        info["length_mm"] = length
+    info.update(_edge_curve_meta(edge))
+    a, b = _edge_endpoints_mm(edge)
+    if a is not None and b is not None:
+        info["start_mm"] = _round_pt(a)
+        info["end_mm"] = _round_pt(b)
+        info["mid_mm"] = _round_pt([(a[i] + b[i]) / 2.0 for i in range(3)], 2)
+    feats = _entity_features(edge, "edge")
+    if feats:
+        info["feature"] = feats[0]
+        info["features"] = feats
+
+
+def _probe_edges(bodies, point_mm, limit=4):
+    items = []
+    total = 0
+    for body in bodies:
+        try:
+            edges = sw_com._value(body, "GetEdges") or []
+        except Exception:  # noqa: BLE001
+            continue
+        for edge in edges:
+            total += 1
+            cp = _closest_point_mm(edge, point_mm)
+            if cp is None:
+                continue
+            dist = _dist3_mm(cp, point_mm)
+            info = {
+                "_obj": edge,
+                "_dist": dist,
+                "kind": "edge",
+                "distance_mm": round(dist, 4),
+                "closest_point_mm": _round_pt(cp),
+            }
+            _keep_top(items, info, limit)
+    for info in items:
+        _enrich_edge_info(info["_obj"], info)
+    return items, total
+
+
+def _enrich_vertex_info(vertex, info):
+    feats = _entity_features(vertex, "vertex")
+    if feats:
+        info["feature"] = feats[0]
+        info["features"] = feats
+
+
+def _probe_vertices(bodies, point_mm, limit=4):
+    items = []
+    total = 0
+    for body in bodies:
+        try:
+            vertices = sw_com._value(body, "GetVertices") or []
+        except Exception:  # noqa: BLE001
+            continue
+        for vertex in vertices:
+            total += 1
+            try:
+                raw_p = sw_com._value(vertex, "GetPoint")
+                if raw_p is None:
+                    continue
+                p = list(sw_com._xyz_mm(raw_p))
+            except Exception:  # noqa: BLE001
+                continue
+            dist = _dist3_mm(p, point_mm)
+            info = {
+                "_obj": vertex,
+                "_dist": dist,
+                "kind": "vertex",
+                "distance_mm": round(dist, 4),
+                "point_mm": _round_pt(p),
+                "closest_point_mm": _round_pt(p),
+            }
+            _keep_top(items, info, limit)
+    for info in items:
+        _enrich_vertex_info(info["_obj"], info)
+    return items, total
+
+
+def _public_entity(info):
+    if not info:
+        return None
+    return {k: v for k, v in info.items() if not str(k).startswith("_")}
+
+
+def _probe_collect(doc, point_mm):
+    bodies = _probe_bodies(doc)
+    faces, nf = _probe_faces(bodies, point_mm)
+    edges, ne = _probe_edges(bodies, point_mm)
+    vertices, nv = _probe_vertices(bodies, point_mm)
+    return {
+        "faces": faces, "edges": edges, "vertices": vertices,
+        "counts": {"faces": nf, "edges": ne, "vertices": nv},
+    }
+
+
+def _candidate_brief(c):
+    bits = []
+    surf = c.get("surface_type")
+    if surf:
+        bits.append(PROBE_SURFACE_LABELS.get(surf, surf))
+    ctype = c.get("curve_type")
+    if ctype:
+        bits.append(PROBE_CURVE_LABELS.get(ctype, ctype))
+    if c.get("area_mm2") is not None:
+        bits.append("面积 %.2f mm²" % float(c["area_mm2"]))
+    if c.get("length_mm") is not None:
+        bits.append("长 %.2f mm" % float(c["length_mm"]))
+    if c.get("normal"):
+        bits.append("法向 (%s)" % ", ".join("%g" % v for v in c["normal"][:3]))
+    feat = c.get("feature")
+    if isinstance(feat, dict) and feat.get("name"):
+        bits.append("特征 %s" % feat["name"])
+    return "距 %.3f mm%s" % (float(c.get("distance_mm") or 0.0),
+                            ("（%s）" % "，".join(bits)) if bits else "")
+
+
+def _face_measure(doc, face_info, point_mm):
+    """(最近点 mm, 距离 mm, 是否近似)。点不在面上时最近点取面/包围盒近似。"""
+    face = face_info["face"]
+    cp = _closest_point_mm(face, point_mm)
+    approx = False
+    if cp is None:
+        plane = sw_com._face_plane(face)
+        if plane:
+            n, p0, _area = plane
+            pt_m = [float(v) * MM for v in point_mm[:3]]
+            d = sum((pt_m[i] - p0[i]) * n[i] for i in range(3))
+            cp = [(pt_m[i] - d * n[i]) / MM for i in range(3)]
+        else:
+            box = face_info.get("box_mm")
+            if box:
+                cp = [min(max(point_mm[i], box[i]), box[i + 3]) for i in range(3)]
+                approx = True
+            else:
+                c = face_info.get("center_mm")
+                cp = list(c) if c is not None else None
+                approx = True
+    if cp is None:
+        return None, float("inf"), True
+    return cp, _dist3_mm(cp, point_mm), approx
+
+
+def _face_point_candidates(doc, point_mm, normal=None, tolerance_mm=None, limit=6):
+    """点附近的候选面：按离散面最近距离排序（不再只看面中心距离）。"""
+    faces = _body_faces(doc)
+    if not faces:
+        return []
+    cands = []
+    for f in faces:
+        if normal is not None:
+            fn = f["normal"]
+            dot = abs(fn[0] * normal[0] + fn[1] * normal[1] + fn[2] * normal[2])
+            if dot < 0.98:
+                continue
+        cp, dist, approx = _face_measure(doc, f, point_mm)
+        if cp is None:
+            continue
+        item = dict(f)
+        item["_dist"] = dist
+        item["distance_mm"] = round(dist, 4)
+        item["closest_point_mm"] = _round_pt(cp)
+        if approx:
+            item["approx"] = True
+        cands.append(item)
+    cands.sort(key=lambda c: (c["_dist"], -float(c.get("area_mm2") or 0.0)))
+    top = cands[:limit] if limit else cands
+    for item in top:
+        surf, kind, ident = _face_surface(item["face"])
+        item["surface_type"] = kind
+        if ident is not None:
+            item["surface_identity"] = ident
+        feats = _entity_features(item["face"], "face")
+        if feats:
+            item["feature"] = feats[0]
+            item["features"] = feats
+    return top
+
+
+def _public_candidate(c):
+    """feat_pick 的候选面回包（去掉 COM 对象/内部键，保留关键几何）。"""
+    out = {}
+    for key in ("distance_mm", "closest_point_mm", "surface_type", "area_mm2",
+                "normal", "center_mm", "box_mm", "feature", "approx"):
+        if c.get(key) is not None:
+            out[key] = c[key]
+    return out
+
+
+def _find_face(doc, point_mm=None, normal=None, tolerance_mm=None):
+    """按法向 + 点与面的关系选面。point_mm/normal 均为模型空间 mm。
+
+    2026-12-25 T31：给了 point_mm 时不再按“面中心到点的距离”排序，而是用
+    IFace2.GetClosestPointOn 求点到面的最近距离/最近点；点必须落在面内或
+    距面 ≤ tolerance_mm（默认 0.5 mm）。找不到时报最近候选，便于纠正坐标。
+    只给 normal 的旧路径保持不变（仍按法向点积、同向里取点积最大）。
     """
     faces = _body_faces(doc)
     if not faces:
@@ -122,26 +733,49 @@ def _find_face(doc, point_mm=None, normal=None):
     if normal is None and point_mm is None:
         return None, "BAD_REQUEST：必须给 point 或 normal 之一"
 
-    scored = []
-    for f in faces:
-        score = 0.0
-        if normal is not None:
+    if point_mm is None:
+        scored = []
+        for f in faces:
             fn = f["normal"]
             dot = abs(fn[0] * normal[0] + fn[1] * normal[1] + fn[2] * normal[2])
             if dot < 0.98:
                 continue
-            score += dot
-        if point_mm is not None:
-            c = f["center_mm"]
-            d = math.sqrt(sum((c[i] - point_mm[i]) ** 2 for i in range(3)))
-            score = score - d * 0.001  # 距离越小越好
-        scored.append((score, f))
+            scored.append((dot, f))
+        if not scored:
+            return None, "NO_FACE：没有面的法向与给定法向一致（点积 > 0.98）"
+        scored.sort(key=lambda t: t[0], reverse=True)
+        return scored[0][1], None
 
-    if not scored:
-        return None, "NO_FACE：没有面的法向与给定法向一致（点积 > 0.98）"
+    try:
+        pt = _parse_point_mm(point_mm)
+    except sw_com.SwError as exc:
+        return None, str(exc)
+    tol = PROBE_DEFAULT_TOL_MM if tolerance_mm is None else float(tolerance_mm)
+    if tol < 0:
+        return None, "BAD_REQUEST：tolerance_mm 不能为负"
 
-    scored.sort(key=lambda t: t[0], reverse=True)
-    return scored[0][1], None
+    cands = _face_point_candidates(doc, pt, normal=normal, limit=8)
+    if not cands:
+        if normal is not None:
+            return None, "NO_FACE：没有面的法向与给定法向一致（点积 > 0.98）"
+        return None, "NO_FACE：活动文档里没有可枚举的面"
+
+    inside = [c for c in cands if c["_dist"] <= tol + 1e-6]
+    if not inside:
+        hint = "；".join("%s %s" % (PROBE_SURFACE_LABELS.get(c.get("surface_type"), c.get("surface_type") or "面"),
+                                    _candidate_brief(c)) for c in cands[:3])
+        return None, (
+            "NO_FACE_AT_POINT：点 (%s) 在容差 %.3f mm 内没有面。最近候选：%s。"
+            "可用 sw_feat_probe 查看该点周围实体，或检查坐标/加大 tolerance_mm。"
+            % (", ".join("%.3f" % v for v in pt), tol, hint)
+        )
+
+    best = inside[0]
+    info = dict(best)
+    info["face"] = best["face"]
+    info["in_tolerance"] = True
+    info["candidates"] = [_public_candidate(c) for c in cands[:3]]
+    return info, None
 
 
 def _to_sketch_space(pt_mm, mat):
@@ -386,6 +1020,78 @@ def _ensure_ref_axis(doc):
     return fresh[-1], True
 
 
+# ------------------------------------------------------------ 操作：probe（只读）
+
+def _probe_kind_label(info):
+    kind = info.get("kind")
+    if kind == "face":
+        return "面（%s）" % PROBE_SURFACE_LABELS.get(info.get("surface_type"), info.get("surface_type") or "面")
+    if kind == "edge":
+        return "边（%s）" % PROBE_CURVE_LABELS.get(info.get("curve_type"), info.get("curve_type") or "边")
+    if kind == "vertex":
+        return "顶点"
+    return "实体"
+
+
+def probe(args):
+    """按模型空间点探测最近的面/边/顶点（只读，不修改选择集和模型）。"""
+    doc = _target_doc(_sw(args), args)
+    raw_point = args.get("point_mm")
+    if raw_point is None:
+        raw_point = args.get("at_mm") if args.get("at_mm") is not None else args.get("point")
+    point_mm = _parse_point_mm(raw_point)
+    raw_kind = str(args.get("kind") or args.get("target") or "auto").strip().lower()
+    kind = PROBE_KIND_ALIASES.get(raw_kind)
+    if kind is None:
+        raise sw_com.SwError("BAD_REQUEST：kind 只能是 auto/face/edge/vertex（收到 %r）" % raw_kind)
+    tol_raw = args.get("tolerance_mm")
+    if tol_raw in (None, ""):
+        tol = PROBE_DEFAULT_TOL_MM
+    else:
+        try:
+            tol = float(tol_raw)
+        except Exception:  # noqa: BLE001
+            raise sw_com.SwError("BAD_REQUEST：tolerance_mm 必须是数字（mm）")
+    if tol < 0:
+        raise sw_com.SwError("BAD_REQUEST：tolerance_mm 不能为负")
+
+    data = _probe_collect(doc, point_mm)
+    groups = {"face": data["faces"], "edge": data["edges"], "vertex": data["vertices"]}
+    if kind == "auto":
+        pool = list(data["faces"]) + list(data["edges"]) + list(data["vertices"])
+    else:
+        pool = list(groups[kind])
+    pool.sort(key=lambda it: (it["_dist"], PROBE_KIND_ORDER.get(it["kind"], 9)))
+    best = pool[0] if pool else None
+    hit = bool(best is not None and best["_dist"] <= tol + 1e-6)
+    nearest = [_public_entity(it) for it in pool[:5]]
+    out = {
+        "ok": True,
+        "op": "probe",
+        "point_mm": _round_pt(point_mm),
+        "kind_requested": kind,
+        "tolerance_mm": round(tol, 4),
+        "hit": hit,
+        "kind": best["kind"] if hit else "none",
+        "entity": _public_entity(best) if hit else None,
+        "distance_mm": best["distance_mm"] if best is not None else None,
+        "nearest": nearest,
+        "counts": data["counts"],
+    }
+    if hit:
+        out["feature"] = best.get("feature")
+        out["features"] = best.get("features") or ([best["feature"]] if best.get("feature") else [])
+        out["message"] = "命中%s，距探测点 %.3f mm（容差 %.3f mm）" % (
+            _probe_kind_label(best), float(best["distance_mm"]), tol)
+    elif best is not None:
+        out["message"] = "未命中：容差 %.3f mm 内没有%s；最近 %s %s" % (
+            tol, {"face": "面", "edge": "边", "vertex": "顶点"}.get(kind, "实体"),
+            _probe_kind_label(best), _candidate_brief(best))
+    else:
+        out["message"] = "未命中：文档里没有可枚举的面/边/顶点"
+    return out
+
+
 # ------------------------------------------------------------ 操作：pick
 
 def feat_pick(args):
@@ -395,24 +1101,32 @@ def feat_pick(args):
 
     # 多面选择（2026-12-13 新增）：faces=[{point_mm,normal}, ...]。
     # 第一张不追加、其余 append，最后一次性交给抽壳/拔模这类"要移除多个面"的特征。
-    # 旧的单面调用（point_mm / normal）行为完全不变。
+    # 旧的单面调用（point_mm / normal）行为完全不变；2026-12-25 T31 起按点到面
+    # 最近距离 + 容差选面，回包附 distance_mm / closest_point_mm / candidates。
     many = args.get("faces")
     if isinstance(many, list) and many:
         picked = []
         for idx, spec in enumerate(many, start=1):
             if not isinstance(spec, dict):
                 raise sw_com.SwError("BAD_REQUEST：faces 每一项必须是 {point_mm,normal}")
-            info, err = _find_face(doc, spec.get("point_mm"), spec.get("normal"))
+            tol = spec.get("tolerance_mm", args.get("tolerance_mm"))
+            info, err = _find_face(doc, spec.get("point_mm"), spec.get("normal"), tolerance_mm=tol)
             if err:
-                raise sw_com.SwError(err)
+                raise sw_com.SwError("第 %d 张面：%s" % (idx, err))
             face = info["face"] if isinstance(info, dict) else info
             if not _select_face(face, append=(idx > 1)):
                 raise sw_com.SwError("SELECT_FAILED：第 %d 张面选不中" % idx)
-            picked.append({
+            item = {
                 "center_mm": info.get("center_mm") if isinstance(info, dict) else None,
                 "area_mm2": info.get("area_mm2") if isinstance(info, dict) else None,
                 "normal": info.get("normal") if isinstance(info, dict) else None,
-            })
+            }
+            if isinstance(info, dict):
+                for key in ("surface_type", "distance_mm", "closest_point_mm",
+                            "in_tolerance", "candidates"):
+                    if info.get(key) is not None:
+                        item[key] = info[key]
+            picked.append(item)
         return {
             "ok": True,
             "op": "pick_faces",
@@ -480,22 +1194,31 @@ def feat_pick(args):
         }
 
     # 选面
-    face_info, err = _find_face(doc, point_mm, normal)
+    face_info, err = _find_face(doc, point_mm, normal, tolerance_mm=args.get("tolerance_mm"))
     if err:
         raise sw_com.SwError(err)
     face = face_info["face"] if isinstance(face_info, dict) else face_info
     if not _select_face(face):
         raise sw_com.SwError("SELECT_FAILED：面找到了但选不中")
+    face_out = {
+        "box_mm": face_info.get("box_mm") if isinstance(face_info, dict) else None,
+        "center_mm": face_info.get("center_mm") if isinstance(face_info, dict) else None,
+        "area_mm2": face_info.get("area_mm2") if isinstance(face_info, dict) else None,
+        "normal": face_info.get("normal") if isinstance(face_info, dict) else None,
+    }
+    if isinstance(face_info, dict):
+        for key in ("surface_type", "distance_mm", "closest_point_mm",
+                    "in_tolerance", "candidates"):
+            if face_info.get(key) is not None:
+                face_out[key] = face_info[key]
+    msg = "面已选中"
+    if isinstance(face_info, dict) and point_mm is not None and face_info.get("distance_mm") is not None:
+        msg = "面已选中（距给定点 %.3f mm）" % float(face_info["distance_mm"])
     return {
         "ok": True,
         "op": "pick_face",
-        "face": {
-            "box_mm": face_info.get("box_mm") if isinstance(face_info, dict) else None,
-            "center_mm": face_info.get("center_mm") if isinstance(face_info, dict) else None,
-            "area_mm2": face_info.get("area_mm2") if isinstance(face_info, dict) else None,
-            "normal": face_info.get("normal") if isinstance(face_info, dict) else None,
-        },
-        "message": "面已选中",
+        "face": face_out,
+        "message": msg,
     }
 
 
@@ -5906,6 +6629,7 @@ def feat_unsuppress(args):
 
 
 OPS = {
+    "probe": probe,
     "feat_pick": feat_pick,
     "feat_delete": feat_delete,
     "feat_suppress": feat_suppress,
