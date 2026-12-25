@@ -785,30 +785,88 @@ class LogMonitor:
             self._source_health[key] = state
         return state
 
+    def _log_folders_locked(self):
+        """返回要监视的日志目录：主日志目录 + 同机其他 sw-forge 工作目录。
+
+        同一台机器可能同时运行 SW2024/2025 两套桥（例如默认 sw-forge 与
+        sw-forge-2025/work），每套桥的 run-*.jsonl 都写在自己的 logs 目录里。
+        只盯主目录会漏掉真正在干活的另一套桥，动作流就只剩空白或旧记录。
+        """
+        folders = []
+        seen = set()
+
+        def add(path):
+            if not path:
+                return
+            try:
+                p = Path(path).resolve()
+            except Exception:  # noqa: BLE001
+                return
+            key = str(p).lower()
+            if key in seen or not p.is_dir():
+                return
+            seen.add(key)
+            folders.append(p)
+
+        primary = self._logs_dir
+        add(primary)
+        local = os.environ.get("LOCALAPPDATA") or ""
+        if primary and local:
+            try:
+                local_path = Path(local).resolve()
+                under_local = primary.resolve().is_relative_to(local_path)
+            except Exception:  # noqa: BLE001
+                under_local = False
+            if under_local:
+                try:
+                    for root in sorted(local_path.glob("sw-forge*")):
+                        if root.is_dir():
+                            add(root / "logs")
+                            add(root / "work" / "logs")
+                except Exception:  # noqa: BLE001
+                    pass
+        return folders
+
     def _discover_locked(self):
         out = {"sw_event": [], "sw_op": [], "sw_stderr": [], "agent": []}
-        folder = self._logs_dir
-        if not folder or not folder.is_dir():
+        folders = self._log_folders_locked()
+        if not folders:
             return out
         for key, pattern in (("sw_event", "bridge-events-*.jsonl"), ("sw_op", "run-*.jsonl")):
             files = []
-            try:
-                for p in folder.glob(pattern):
-                    try:
-                        if p.is_file():
+            seen_paths = set()
+            for folder in folders:
+                try:
+                    for p in folder.glob(pattern):
+                        try:
+                            if not p.is_file():
+                                continue
+                            pstr = str(p.resolve())
+                            if pstr in seen_paths:
+                                continue
+                            seen_paths.add(pstr)
                             files.append((p.stat().st_mtime, p.name, p))
-                    except OSError:
-                        continue
-            except Exception:  # noqa: BLE001
-                files = []
-            files.sort(key=lambda row: (row[0], row[1]))
+                        except OSError:
+                            continue
+                except Exception:  # noqa: BLE001
+                    continue
+            files.sort(key=lambda row: (row[0], row[1], str(row[2])))
             out[key] = [row[2] for row in files]
-        stderr_path = folder / "sw-bridge-stderr.log"
-        if stderr_path.is_file():
-            out["sw_stderr"] = [stderr_path]
-        mcp_path = folder / "forge_mcp.log"
-        if mcp_path.is_file():
-            out["agent"] = [mcp_path]
+        for key, filename in (("sw_stderr", "sw-bridge-stderr.log"), ("agent", "forge_mcp.log")):
+            files = []
+            seen_paths = set()
+            for folder in folders:
+                p = folder / filename
+                try:
+                    if p.is_file():
+                        pstr = str(p.resolve())
+                        if pstr not in seen_paths:
+                            seen_paths.add(pstr)
+                            files.append((p.stat().st_mtime, folder.name, p))
+                except OSError:
+                    continue
+            files.sort(key=lambda row: (row[0], row[1], str(row[2])))
+            out[key] = [row[2] for row in files]
         return out
 
     @staticmethod
@@ -816,59 +874,77 @@ class LogMonitor:
         return (getattr(stat, "st_dev", 0), getattr(stat, "st_ino", 0))
 
     def _read_source_locked(self, key, candidates, initial_mode=False):
-        """读取一个来源。发现新文件时先补读旧文件尾行，再切到最新文件。"""
-        target = Path(candidates[-1])
-        cur = self._cursors.setdefault(key, {"active": None, "files": {}})
+        """读取一个来源；每个日志目录各跟踪自己的最新文件。
+
+        各目录的桥进程独立轮转 run-*.jsonl，不能共用一个“当前文件”，否则
+        两个工作目录交替写入时会来回切文件、重复读或漏读。这里按父目录分组，
+        每个目录只追自己的最新文件；同目录出现新 run 文件时先把旧文件读到底，
+        再从新文件开头读起，保证启动阶段的动作也不丢。
+        """
+        cur = self._cursors.setdefault(key, {"files": {}, "dir_active": {}})
         files = cur.setdefault("files", {})
+        dir_active = cur.setdefault("dir_active", {})
         events = []
-        active = cur.get("active")
-        if not active:
-            cur["active"] = str(target)
-            fc = files.setdefault(str(target), {"offset": 0, "file_id": None, "tail": initial_mode})
-            events.extend(self._read_file_locked(key, target, fc, initial_mode=initial_mode))
-            return events
-        if active != str(target):
-            old_path = Path(active)
-            old_fc = files.get(active)
-            if old_fc is not None and old_path.is_file():
-                try:
-                    events.extend(self._read_file_locked(key, old_path, old_fc, initial_mode=False))
-                except OSError:
-                    pass
-            files.pop(active, None)
-            cand_strs = [str(p) for p in candidates]
-            if active in cand_strs:
-                drain = candidates[cand_strs.index(active) + 1:]
-            else:
-                drain = [target]
-            for path in drain:
-                pstr = str(path)
-                fc = files.get(pstr)
-                is_target = pstr == str(target)
-                if fc is None:
-                    fc = {"offset": 0, "file_id": None, "tail": False}
-                    files[pstr] = fc
-                if path.is_file():
+
+        latest_by_dir = {}
+        for raw_path in candidates or []:
+            path = Path(raw_path)
+            try:
+                path = path.resolve()
+            except Exception:  # noqa: BLE001
+                pass
+            # candidates 已按 (mtime, name) 升序，后出现的即该目录最新文件
+            latest_by_dir[str(path.parent)] = path
+
+        active_paths = set()
+        for dir_key, target in latest_by_dir.items():
+            pstr = str(target)
+            active_paths.add(pstr)
+            old_active = dir_active.get(dir_key)
+            if old_active and old_active != pstr:
+                old_path = Path(old_active)
+                old_fc = files.get(old_active)
+                if old_fc is not None and old_path.is_file():
                     try:
-                        events.extend(self._read_file_locked(key, path, fc, initial_mode=False))
+                        old_fc["tail"] = False
+                        events.extend(self._read_file_locked(
+                            key, old_path, old_fc, initial_mode=False))
                     except OSError:
                         pass
-            cur["active"] = str(target)
-            events.insert(0, self._make_event(
-                key, level="info", kind="rotate",
-                text="已切换日志文件：%s（旧文件已先补读到末尾）" % target.name,
-                raw="", new=not initial_mode, alert_candidate=False,
-            ))
-            # 只保留活跃文件与最近候选文件游标，避免长时间运行后无限增长。
-            keep = {str(target)}
-            for p in candidates[-8:]:
+                events.append(self._make_event(
+                    key, level="info", kind="rotate",
+                    text="已切换日志文件：%s（旧文件已先补读到末尾）" % target.name,
+                    raw="", new=not initial_mode, alert_candidate=False,
+                ))
+            fc = files.get(pstr)
+            if fc is None:
+                # 首轮只读每个目录最新文件的尾部做基线；之后新出现的文件从头读，
+                # 这样新桥启动后立刻产生的动作不会被跳过。
+                tail_first = bool(initial_mode and not old_active)
+                fc = {"offset": 0, "file_id": None, "tail": tail_first}
+                files[pstr] = fc
+            if target.is_file():
+                try:
+                    events.extend(self._read_file_locked(
+                        key, target, fc, initial_mode=initial_mode))
+                except OSError:
+                    continue
+            dir_active[dir_key] = pstr
+
+        # 只保留活跃文件与最近候选文件游标，避免长时间运行后无限增长。
+        keep = set(active_paths)
+        for p in (candidates or [])[-16:]:
+            try:
+                keep.add(str(Path(p).resolve()))
+            except Exception:  # noqa: BLE001
                 keep.add(str(p))
-            for pstr in list(files):
-                if pstr not in keep:
-                    files.pop(pstr, None)
-            return events
-        fc = files.setdefault(active, {"offset": 0, "file_id": None, "tail": initial_mode})
-        events.extend(self._read_file_locked(key, Path(active), fc, initial_mode=initial_mode))
+        for pstr in list(files):
+            if pstr not in keep:
+                files.pop(pstr, None)
+        valid_dirs = {str(Path(p).resolve().parent) for p in (candidates or []) if Path(p).exists()}
+        for d in list(dir_active):
+            if d not in valid_dirs:
+                dir_active.pop(d, None)
         return events
 
     def _read_file_locked(self, key, path, cur, initial_mode=False):
