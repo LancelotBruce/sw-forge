@@ -16,7 +16,7 @@ from html import escape as html_escape
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QThreadPool, QRunnable, QObject, Signal, Slot, QSize
-from PySide6.QtGui import QIcon, QPixmap, QFont, QColor, QDesktopServices, QAction
+from PySide6.QtGui import QIcon, QPixmap, QFont, QFontMetrics, QColor, QDesktopServices, QAction, QPainter, QPen
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QVBoxLayout,
@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QMessageBox, QSystemTrayIcon, QMenu, QStatusBar, QDialog, QDialogButtonBox,
     QSizePolicy, QButtonGroup, QInputDialog, QFileDialog, QProgressBar,
-    QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem,
+    QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QStyledItemDelegate,
 )
 from PySide6.QtCore import QUrl
 
@@ -511,6 +511,45 @@ class GitHubDeviceLoginDialog(QDialog):
         self._closed = True
         self._timer.stop()
         super().done(result)
+
+
+class ActionItemDelegate(QStyledItemDelegate):
+    """为错误/告警/执行中动作绘制整行底色和左侧色条，便于快速扫视。"""
+
+    def sizeHint(self, option, index):
+        text = str(index.data(Qt.DisplayRole) or "")
+        view = self.parent()
+        try:
+            width = max(220, int(view.viewport().width()) - 44)
+        except Exception:  # noqa: BLE001
+            width = max(220, int(option.rect.width()) - 44)
+        font = index.data(Qt.FontRole)
+        metrics = QFontMetrics(font) if isinstance(font, QFont) else option.fontMetrics
+        bounds = metrics.boundingRect(0, 0, width, 10000, Qt.TextWordWrap, text)
+        return QSize(width, max(44, bounds.height() + 22))
+
+    def paint(self, painter, option, index):
+        severity = str(index.data(Qt.UserRole + 1) or "")
+        palette = {
+            "error": (theme.COLORS.get("errBg", "#2A1620"), theme.COLORS.get("err", "#FF5C6C")),
+            "warn": (theme.COLORS.get("warnBg", "#2B2414"), theme.COLORS.get("warn", "#F5C451")),
+            "running": (theme.COLORS.get("runningBg", "#16243A"), theme.COLORS.get("accent", "#4DA3FF")),
+        }
+        bg, accent = palette.get(severity, ("", ""))
+        if bg:
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            rect = option.rect.adjusted(2, 1, -2, -1)
+            painter.setPen(QPen(QColor(accent), 1))
+            painter.setBrush(QColor(bg))
+            painter.drawRoundedRect(rect, 8, 8)
+            bar = rect.adjusted(4, 6, 0, -6)
+            bar.setWidth(4)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(accent))
+            painter.drawRoundedRect(bar, 2, 2)
+            painter.restore()
+        super().paint(painter, option, index)
 
 
 class ForgeDockWindow(QMainWindow):
@@ -1317,19 +1356,18 @@ class ForgeDockWindow(QMainWindow):
         outer.setSpacing(10)
 
         bar = QHBoxLayout()
-        bar.setSpacing(14)
+        bar.setSpacing(10)
         self.action_count = QLabel("等待动作…")
         self.action_count.setObjectName("actionCount")
         bar.addWidget(self.action_count)
-        self.action_unmatched_alert = QLabel("")
-        self.action_unmatched_alert.setVisible(False)
-        self.action_unmatched_alert.setStyleSheet(
-            "color: %s; font-weight: 700;" % theme.COLORS["warn"])
-        self.action_unmatched_alert.setToolTip(
-            "这些 SolidWorks 提示音/弹窗发生时，没有检测到正在执行的 AI 工具动作"
-            "（可能是手动操作或非桥接工具触发）；它们只保留在原始日志里，不作为动作步骤显示。")
-        bar.addWidget(self.action_unmatched_alert)
         bar.addStretch(1)
+
+        self.action_only_problems = QCheckBox("只看错误/告警")
+        self.action_only_problems.setObjectName("errorFilterCheck")
+        self.action_only_problems.setToolTip(
+            "只显示失败、已拦截、回滚/警告，以及伴随 SolidWorks 提示音/弹窗告警的动作")
+        self.action_only_problems.toggled.connect(self._render_action_stream)
+        bar.addWidget(self.action_only_problems)
 
         self.action_hide_readonly = QCheckBox("隐藏只读动作")
         self.action_hide_readonly.setToolTip("隐藏检查模型、查看状态等不修改模型的只读动作")
@@ -1345,15 +1383,32 @@ class ForgeDockWindow(QMainWindow):
         self.action_search = QLineEdit()
         self.action_search.setPlaceholderText("搜索工具 / 动作 / 特征 / 零件…")
         self.action_search.setClearButtonEnabled(True)
-        self.action_search.setMinimumWidth(230)
+        self.action_search.setMinimumWidth(200)
         self.action_search.setMinimumHeight(34)
         self.action_search.textChanged.connect(self._render_action_stream)
         bar.addWidget(self.action_search, 1)
         outer.addLayout(bar)
 
-        self.action_link_hint = _muted("点右侧动作会在左侧定位特征；点左侧特征会定位对应动作。")
+        info_bar = QHBoxLayout()
+        info_bar.setSpacing(10)
+        self.action_problem_summary = QLabel("")
+        self.action_problem_summary.setObjectName("problemSummary")
+        self.action_problem_summary.setTextFormat(Qt.RichText)
+        self.action_problem_summary.setToolTip("当前动作流里的错误与告警数量；勾选上方“只看错误/告警”可只看这些记录")
+        info_bar.addWidget(self.action_problem_summary)
+        self.action_unmatched_alert = QLabel("")
+        self.action_unmatched_alert.setVisible(False)
+        self.action_unmatched_alert.setStyleSheet(
+            "color: %s; font-weight: 700;" % theme.COLORS["warn"])
+        self.action_unmatched_alert.setToolTip(
+            "这些 SolidWorks 提示音/弹窗发生时，没有检测到正在执行的 AI 工具动作"
+            "（可能是手动操作或非桥接工具触发）；它们只保留在原始日志里，不作为动作步骤显示。")
+        info_bar.addWidget(self.action_unmatched_alert)
+        info_bar.addStretch(1)
+        self.action_link_hint = _muted("点右侧动作可在左侧定位特征，反之亦然。")
         self.action_link_hint.setContentsMargins(2, 0, 2, 0)
-        outer.addWidget(self.action_link_hint)
+        info_bar.addWidget(self.action_link_hint)
+        outer.addLayout(info_bar)
 
         splitter = QSplitter(Qt.Horizontal)
         splitter.setChildrenCollapsible(False)
@@ -1419,7 +1474,9 @@ class ForgeDockWindow(QMainWindow):
 
         self.action_list = QListWidget()
         self.action_list.setObjectName("actionList")
+        self.action_list.setItemDelegate(ActionItemDelegate(self.action_list))
         self.action_list.setWordWrap(True)
+        self.action_list.setTextElideMode(Qt.ElideNone)
         self.action_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.action_list.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.action_list.setSpacing(3)
@@ -1521,7 +1578,9 @@ class ForgeDockWindow(QMainWindow):
         ms = action.get("durationMs")
         if isinstance(ms, (int, float)):
             meta.append("%d ms" % int(ms))
-        return head + ("\n    " + " · ".join(meta) if meta else "")
+        severity = action_log.action_severity(action)
+        mark = {"error": "✖ ", "warn": "⚠ ", "running": "▶ "}.get(severity, "")
+        return mark + head + ("\n    " + " · ".join(meta) if meta else "")
 
     @staticmethod
     def _action_detail_text(action: dict) -> str:
@@ -1561,10 +1620,16 @@ class ForgeDockWindow(QMainWindow):
         return "\n".join(lines)
 
     def _filtered_actions(self) -> list[dict]:
+        only_problems = (
+            bool(self.action_only_problems.isChecked())
+            if hasattr(self, "action_only_problems") else False
+        )
         hide_readonly = bool(self.action_hide_readonly.isChecked()) if hasattr(self, "action_hide_readonly") else False
         query = self.action_search.text().strip().lower() if hasattr(self, "action_search") else ""
         out = []
         for action in self._action_rows:
+            if only_problems and not action_log.action_is_problem(action):
+                continue
             if hide_readonly and action.get("readOnly"):
                 continue
             if query:
@@ -1583,9 +1648,40 @@ class ForgeDockWindow(QMainWindow):
             out.append(action)
         return out
 
+    def _update_action_problem_summary(self):
+        if not hasattr(self, "action_problem_summary"):
+            return
+        err = 0
+        warn = 0
+        for action in self._action_rows:
+            severity = action_log.action_severity(action)
+            if severity == "error":
+                err += 1
+            elif severity == "warn":
+                warn += 1
+        c = theme.COLORS
+        if not err and not warn:
+            self.action_problem_summary.setText(
+                "<span style='color:%s; font-weight:700'>✔ 无错误/告警</span>" % c["ok"])
+            self.action_problem_summary.setToolTip("当前动作流中没有错误、失败、拦截或伴随提示音/弹窗告警的动作")
+            return
+        parts = []
+        if err:
+            parts.append(
+                "<span style='color:%s; font-weight:800'>✖ 错误 %d</span>" % (c["err"], err))
+        if warn:
+            parts.append(
+                "<span style='color:%s; font-weight:800'>⚠ 告警 %d</span>" % (c["warn"], warn))
+        self.action_problem_summary.setText(" · ".join(parts))
+        self.action_problem_summary.setToolTip(
+            "错误 %d 条（红色），告警 %d 条（黄色）。勾选“只看错误/告警”只显示这些动作。"
+            % (err, warn)
+        )
+
     def _render_action_stream(self):
         if not hasattr(self, "action_list"):
             return
+        self._update_action_problem_summary()
         rows = self._filtered_actions()
         shown = rows[-500:]
         self._action_visible = shown
@@ -1598,20 +1694,25 @@ class ForgeDockWindow(QMainWindow):
             item = QListWidgetItem(self._format_action_item(action))
             item.setData(Qt.UserRole, action)
             status = action.get("status")
-            if action.get("alerts"):
-                color = theme.COLORS["warn"]
-            elif status in ("failed", "guarded", "error"):
+            severity = action_log.action_severity(action)
+            item.setData(Qt.UserRole + 1, severity)
+            bg = None
+            if severity == "error":
                 color = theme.COLORS["err"]
-            elif status in ("rolled_back", "warn"):
+                bg = theme.COLORS["errBg"]
+            elif severity == "warn":
                 color = theme.COLORS["warn"]
-            elif status == "running":
+                bg = theme.COLORS["warnBg"]
+            elif severity == "running":
                 color = theme.COLORS["accent"]
-            elif action.get("readOnly"):
+                bg = theme.COLORS["runningBg"]
+            elif severity == "readonly":
                 color = theme.COLORS["muted"]
             else:
                 color = theme.COLORS["text"]
             item.setForeground(QColor(color))
-            if (status in ("ok", "warn", "error", "running") and not action.get("readOnly")) or action.get("alerts"):
+            if severity in ("error", "warn", "running") or (
+                    status == "ok" and not action.get("readOnly")):
                 font = item.font()
                 font.setBold(True)
                 item.setFont(font)
@@ -1632,14 +1733,17 @@ class ForgeDockWindow(QMainWindow):
             self._selected_action = None
             if hasattr(self, "action_detail"):
                 self.action_detail.clear()
-        if self.action_follow.isChecked() and self.action_list.count():
-            self.action_list.scrollToBottom()
         self.action_list.setUpdatesEnabled(True)
         self.action_list.blockSignals(False)
+        self.action_list.doItemsLayout()
+        if self.action_follow.isChecked() and self.action_list.count():
+            self.action_list.scrollToBottom()
 
         total = len(self._action_rows)
-        if len(rows) != total:
-            self.action_count.setText("动作 %d / %d" % (len(rows), total))
+        if self.action_only_problems.isChecked():
+            self.action_count.setText("错误/告警 %d / 动作 %d" % (len(rows), total))
+        elif len(rows) != total:
+            self.action_count.setText("显示 %d / 动作 %d" % (len(rows), total))
         else:
             self.action_count.setText("动作 %d" % total)
 

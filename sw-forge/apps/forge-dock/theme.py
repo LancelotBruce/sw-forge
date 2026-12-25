@@ -13,6 +13,9 @@ COLORS = {
     "ok": "#42D392",
     "warn": "#F5C451",
     "err": "#FF5C6C",
+    "warnBg": "#2B2414",
+    "errBg": "#2A1620",
+    "runningBg": "#16243A",
     "purple": "#A78BFA",
 }
 
@@ -39,6 +42,10 @@ QFrame#overviewBar { background: #111B2E; border: 1px solid #23324D; border-radi
 QLabel#actionCount {
     background: #16233A; color: #DCE8FA; border: 1px solid #2A3C5A;
     border-radius: 11px; padding: 4px 12px; font-size: 12px; font-weight: 700;
+}
+QLabel#problemSummary {
+    background: #141F32; border: 1px solid #2A3C5A; border-radius: 10px;
+    padding: 4px 10px; font-size: 12px;
 }
 
 QPushButton {
@@ -116,6 +123,9 @@ QTableCornerButton::section { background: #16233A; border: none; }
 QCheckBox { spacing: 6px; color: #C9D6E8; }
 QCheckBox::indicator { width: 16px; height: 16px; border-radius: 4px; border: 1px solid #3A4F73; background: #0D1728; }
 QCheckBox::indicator:checked { background: #FF7A1A; border-color: #FF7A1A; }
+QCheckBox#errorFilterCheck { color: #D7E3F5; font-weight: 600; }
+QCheckBox#errorFilterCheck:checked { color: #FFB4BD; font-weight: 800; }
+QCheckBox#errorFilterCheck::indicator:checked { background: #FF5C6C; border-color: #FF5C6C; }
 QScrollBar:vertical { background: #0D1728; width: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: #2A3C5A; min-height: 28px; border-radius: 5px; }
 QScrollBar::handle:vertical:hover { background: #3E5A82; }

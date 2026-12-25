@@ -1398,3 +1398,37 @@ def action_display_line(action: dict) -> str:
     if action.get("summary"):
         bits.append(str(action.get("summary")))
     return " · ".join(x for x in bits if x)
+
+
+PROBLEM_STATUSES = frozenset(("failed", "guarded", "error", "rolled_back", "warn"))
+
+
+def action_severity(action: dict) -> str:
+    """返回动作行的展示等级：error / warn / running / readonly / ok。"""
+    if not isinstance(action, dict):
+        return "ok"
+    # 伴随提示音/弹窗的动作沿用现有黄色告警语义，优先于原始成功/失败状态。
+    if action.get("alerts"):
+        return "warn"
+    status = str(action.get("status") or "").strip().lower()
+    op_status = str(action.get("opStatus") or "").strip().lower()
+    if status in ("failed", "guarded", "error") or op_status in ("failed", "guarded", "error"):
+        return "error"
+    if status in ("warn", "rolled_back") or op_status in ("warn", "rolled_back"):
+        return "warn"
+    if status == "running":
+        return "running"
+    if action.get("readOnly"):
+        return "readonly"
+    return "ok"
+
+
+def action_is_problem(action: dict) -> bool:
+    """是否属于错误报告：失败/拦截/回滚/警告，或伴随提示音/弹窗告警。"""
+    if not isinstance(action, dict):
+        return False
+    if action.get("alerts"):
+        return True
+    status = str(action.get("status") or "").strip().lower()
+    op_status = str(action.get("opStatus") or "").strip().lower()
+    return status in PROBLEM_STATUSES or op_status in PROBLEM_STATUSES
