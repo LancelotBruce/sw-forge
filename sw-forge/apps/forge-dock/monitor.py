@@ -1126,6 +1126,10 @@ class LogMonitor:
         elif kind == "job_submit":
             detail = "提交 op %s · budget=%ss · source=%s" % (
                 op, rec.get("timeout", "?"), rec.get("budgetSource", "?"))
+        elif kind == "op_request":
+            keys = rec.get("argKeys") or []
+            detail = "收到 op %s 请求%s" % (
+                op or "?", (" · 参数键：" + "、".join(str(k) for k in keys[:8])) if keys else "")
         elif kind == "child_spawn":
             detail = "SW 子进程启动 pid=%s" % rec.get("childPid", "?")
         elif kind == "child_ready":
@@ -1266,6 +1270,41 @@ class LogMonitor:
         m_op = re.search(r"\bop=([A-Za-z0-9_]+)", msg)
         if m_op:
             op = m_op.group(1)
+        # forge_mcp.py 的全程调用记录：进入工具先写 START，结束/异常必写 END。
+        m_start = re.search(
+            r"tool_call START id=(\d+) tool=(\S+) target=(\S+) args=(.*)$", msg)
+        if m_start:
+            cid, tool, target, arg_text = m_start.groups()
+            disp = target if target not in ("-", "") else tool
+            detail = "Agent 启动工具 %s%s · 参数 %s" % (
+                disp,
+                ("（入口 %s）" % tool) if target not in ("-", "") and target != tool else "",
+                _short(arg_text, 220),
+            )
+            return self._make_event(
+                "agent", level="info", kind="mcp_start", text=detail, raw=line, t=t,
+                op=(target if target not in ("-", "") else ""), new=new,
+            )
+        m_end = re.search(
+            r"tool_call END id=(\d+) tool=(\S+) target=(\S+) ok=(\w+) code=(\S+) elapsed_ms=(\d+)",
+            msg)
+        if m_end:
+            cid, tool, target, ok_word, code, ms = m_end.groups()
+            ok = ok_word.lower() in ("true", "1", "yes", "ok")
+            disp = target if target not in ("-", "") else tool
+            level = "info"
+            alert = False
+            if not ok:
+                level = "error" if code.upper() in ("EXCEPTION", "TIMEOUT") else "warn"
+                alert = level == "error"
+            detail = "Agent 工具 %s %s · code=%s · %sms" % (
+                disp, "完成" if ok else "失败", code, ms)
+            return self._make_event(
+                "agent", level=level, kind="mcp_end", text=detail, raw=line, t=t,
+                op=(target if target not in ("-", "") else ""), code="" if ok else code,
+                new=new, alert_candidate=alert,
+                alert_key="mcp_end:%s:%s" % (target, code),
+            )
         level = "info"
         kind = "mcp"
         alert = False

@@ -559,10 +559,14 @@ def job_submit(op, args, timeout=None, window=None):
     timeout=None 表示"按 op 表定"（K3）。显式给值仍最高优先——老脚本传 900 的行为不变。
     """
     if not op or not isinstance(op, str):
+        event("bad_request", method="POST", route="/op",
+              op=str(op or "")[:80], message="op 必须是非空字符串")
         return {"ok": False, "code": "BAD_REQUEST", "message": "op 必须是非空字符串"}
     if args is None:
         args = {}
     if not isinstance(args, dict):
+        event("bad_request", method="POST", route="/op",
+              op=str(op)[:80], message="args 必须是对象")
         return {"ok": False, "code": "BAD_REQUEST", "message": "args 必须是对象"}
     budget, budget_source = _resolve_budget(op, args, timeout)
     try:
@@ -1054,6 +1058,11 @@ class Handler(BaseHTTPRequestHandler):
                       waitedMs=res.get("waitedMs"), opCount=res.get("opCount"))
                 return self._send(200, {"ok": True, "data": res})
             if path == "/op":
+                # 入口先落一条 op_request：哪怕后面 job_submit 校验失败、桥忙或
+                # 子进程出错，也能回答“刚才动的是哪个工具”。
+                _req_args = body.get("args") if isinstance(body, dict) else None
+                event("op_request", op=str((body.get("op") if isinstance(body, dict) else "") or ""),
+                      argKeys=sorted(_req_args)[:12] if isinstance(_req_args, dict) else [])
                 reply = job_submit(body.get("op"), body.get("args", {}),
                                    timeout=body.get("timeout"),
                                    window=body.get("window"))

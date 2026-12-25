@@ -1604,12 +1604,14 @@ class ForgeDockWindow(QMainWindow):
                 color = theme.COLORS["err"]
             elif status in ("rolled_back", "warn"):
                 color = theme.COLORS["warn"]
+            elif status == "running":
+                color = theme.COLORS["accent"]
             elif action.get("readOnly"):
                 color = theme.COLORS["muted"]
             else:
                 color = theme.COLORS["text"]
             item.setForeground(QColor(color))
-            if (status in ("ok", "warn", "error") and not action.get("readOnly")) or action.get("alerts"):
+            if (status in ("ok", "warn", "error", "running") and not action.get("readOnly")) or action.get("alerts"):
                 font = item.font()
                 font.setBold(True)
                 item.setFont(font)

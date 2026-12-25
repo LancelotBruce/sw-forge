@@ -26,6 +26,7 @@
 import argparse
 import ctypes
 import inspect
+import itertools
 import json
 import os
 import sys
@@ -1142,7 +1143,85 @@ def _run_op_payload(display_name, op, payload):
     return {"content": [{"type": "text", "text": text}], "isError": not ok}
 
 
+_TOOL_CALL_SEQ = itertools.count(1)
+_TOOL_CALL_SEQ_LOCK = threading.Lock()
+
+
+def _next_tool_call_id():
+    with _TOOL_CALL_SEQ_LOCK:
+        return next(_TOOL_CALL_SEQ)
+
+
+def _token(value, limit=80):
+    """日志字段只留单行不带空格的一小段，方便 monitor 用正则稳定解析。"""
+    text = "".join(str(value or "").split())
+    if not text:
+        return "-"
+    return text[:limit]
+
+
+def _summarize_call_args(args, limit=500):
+    try:
+        text = json.dumps(args if isinstance(args, (dict, list)) else {},
+                          ensure_ascii=False, default=str, separators=(",", ":"))
+    except Exception:  # noqa: BLE001
+        text = str(args)
+    text = " ".join(text.split())
+    if len(text) > limit:
+        text = text[:limit - 1] + "…"
+    return text or "{}"
+
+
+def _call_target(name, args):
+    if name == "sw_call_tool" and isinstance(args, dict):
+        return str(args.get("name") or "").strip() or "-"
+    return str(name or "").strip() or "-"
+
+
+def _result_code(result):
+    """从 MCP 工具回包里取业务 code（取不到就留空），只用于日志摘要。"""
+    try:
+        content = result.get("content") if isinstance(result, dict) else None
+        if not content:
+            return ""
+        first = content[0] if isinstance(content, list) and content else None
+        text = first.get("text") if isinstance(first, dict) else ""
+        data = json.loads(text) if isinstance(text, str) and text.lstrip().startswith("{") else None
+        if isinstance(data, dict):
+            return str(data.get("code") or "").strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
 def call_tool(name, args):
+    """所有 MCP 工具调用的唯一入口：进函数先记 START，结束/异常必记 END。
+
+    之前只在 fs.run_op 返回后才写日志，遇到调用被取消、卡住、进程退出或
+    桥没回包时整条调用完全消失；现在 START 先落盘，失败也能定位到具体工具。
+    """
+    call_id = _next_tool_call_id()
+    tool = _token(name or "?")
+    target = _token(_call_target(name, args))
+    args_text = _summarize_call_args(args)
+    started = time.perf_counter()
+    log("tool_call START id=%d tool=%s target=%s args=%s" % (call_id, tool, target, args_text))
+    try:
+        result = _call_tool_inner(name, args)
+    except Exception as exc:  # noqa: BLE001
+        elapsed = int((time.perf_counter() - started) * 1000)
+        log("tool_call END id=%d tool=%s target=%s ok=false code=EXCEPTION elapsed_ms=%d error=%s: %s"
+            % (call_id, tool, target, elapsed, type(exc).__name__, str(exc)[:240]))
+        raise
+    elapsed = int((time.perf_counter() - started) * 1000)
+    ok = not bool(result.get("isError")) if isinstance(result, dict) else True
+    code = _token(_result_code(result) or ("OK" if ok else "ERROR"), 60)
+    log("tool_call END id=%d tool=%s target=%s ok=%s code=%s elapsed_ms=%d"
+        % (call_id, tool, target, "true" if ok else "false", code, elapsed))
+    return result
+
+
+def _call_tool_inner(name, args):
     if SECONDARY["on"]:
         return {"content": [{"type": "text", "text": json.dumps({
             "ok": False, "code": "INSTANCE_BUSY",

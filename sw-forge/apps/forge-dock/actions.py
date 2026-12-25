@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime
 from typing import Any
 
@@ -206,6 +207,7 @@ STATUS_LABELS = {
     "failed": "失败",
     "guarded": "已拦截",
     "rolled_back": "已回滚",
+    "running": "执行中",
 }
 
 
@@ -670,7 +672,9 @@ def translate_event(ev: dict) -> dict | None:
         # SolidWorks 提示音/弹窗不是独立动作，稍后按执行时间窗挂到对应动作上
         return None
     if source == "sw_event":
-        return _translate_sw_event_failure(ev)
+        # 桥事件统一在 _translate_bridge_jobs 里按 job 合并成一条动作
+        # （提交即显示执行中，结束再变成功/失败；重复的由 sw_op 去重）。
+        return None
     if source != "sw_op":
         return None
     kind = str(ev.get("kind") or "")
@@ -813,6 +817,426 @@ def _dedupe_sw_event_actions(actions: list[dict]) -> list[dict]:
     return out
 
 
+def _op_spec_for(op: str) -> tuple[str, str, bool]:
+    key = str(op or "").strip().lower()
+    return OP_SPECS.get(key, ("执行操作 %s" % key, "feature", False))
+
+
+def _parse_brief_ms(rec: dict) -> float | None:
+    try:
+        return float(rec.get("ms")) if rec.get("ms") is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _translate_bridge_jobs(events: list[dict]) -> list[dict]:
+    """把桥的 job_submit / job_end / timeout / stalled 合成一条动作。
+
+    提交就先显示“工具名 + 执行中”，即使 SW 一直没回成功信号也能看到是谁在跑；
+    如果 run 日志里已有对应 sw_op，后续由 _dedupe_bridge_job_actions 去掉这条兜底。
+    """
+    jobs: dict[str, dict] = {}
+    order: list[str] = []
+    requests: list[tuple[dict, dict]] = []
+    for ev in events or []:
+        if not isinstance(ev, dict) or str(ev.get("source") or "") != "sw_event":
+            continue
+        kind = str(ev.get("kind") or "").strip().lower()
+        if kind == "op_request":
+            rec = _raw_dict(ev)
+            op = str(rec.get("op") or ev.get("op") or "").strip().lower()
+            if op and op != "doc_tree":
+                requests.append((ev, rec))
+            continue
+        if kind not in ("job_submit", "job_end", "timeout", "stalled"):
+            continue
+        rec = _raw_dict(ev)
+        op = str(rec.get("op") or ev.get("op") or "").strip().lower()
+        job_id = str(rec.get("job") or rec.get("jobId") or "").strip()
+        if not job_id:
+            job_id = "evt:%s:%s" % (op, ev.get("seq") or "")
+        if job_id not in jobs:
+            jobs[job_id] = {
+                "job": job_id, "op": op, "submit": None, "submitEv": None,
+                "end": None, "endEv": None, "issue": None,
+            }
+            order.append(job_id)
+        item = jobs[job_id]
+        if op and not item["op"]:
+            item["op"] = op
+        if kind == "job_submit":
+            if item["submit"] is None:
+                item["submit"] = rec
+                item["submitEv"] = ev
+        elif kind == "job_end":
+            item["end"] = rec
+            item["endEv"] = ev
+        elif item["issue"] is None:
+            item["issue"] = (kind, rec, ev)
+
+    out: list[dict] = []
+    for job_id in order:
+        item = jobs[job_id]
+        op = item["op"]
+        if not op or op == "doc_tree":
+            continue
+        submit = item["submit"] or {}
+        submit_ev = item["submitEv"] or item["endEv"] or (
+            item["issue"][2] if item["issue"] else None)
+        if submit_ev is None:
+            continue
+        end = item["end"] or {}
+        end_ev = item["endEv"]
+        issue = item["issue"]
+        start_t = str(submit.get("t") or submit_ev.get("t") or "")
+        start_ts = _parse_ts(start_t)
+        end_t = str(end.get("t") or "")
+        end_ts = _parse_ts(end_t)
+        title, category, read_only = _op_spec_for(op)
+        status = "running"
+        status_label = "执行中 · 尚未返回"
+        summary = "已提交给 SolidWorks 桥，等待返回"
+        message = ""
+        duration = None
+        raw = {"job": job_id, "op": op, "submit": submit or None}
+
+        if item["end"] is not None:
+            ok = end.get("ok") is not False
+            duration = _parse_brief_ms(end)
+            raw["end"] = end
+            if ok:
+                status = "ok"
+                status_label = STATUS_LABELS["ok"]
+                summary = "桥已回报完成"
+            else:
+                code = str(end.get("code") or "").strip()
+                status = "guarded" if str(end_ev.get("level") or "") == "guard" else "failed"
+                status_label = STATUS_LABELS.get(status, status)
+                message = _brief_text(end.get("msg") or end.get("message") or "")
+                summary = ("未完成" + (" · " + code if code else "")
+                           + (" · " + message if message else ""))
+        elif issue is not None:
+            kind, rec, ev = issue
+            status = "failed"
+            status_label = "超时" if kind == "timeout" else "卡住"
+            raw["issue"] = rec
+            msg = _brief_text(rec.get("msg") or rec.get("message") or "")
+            summary = ("执行超时" if kind == "timeout" else "长时间无输出") + (
+                " · " + msg if msg else "")
+            message = msg
+            end_ts = _parse_ts(str(rec.get("t") or ev.get("t") or ""))
+
+        action = {
+            "id": "seq:%s" % (submit_ev.get("seq") if submit_ev else ""),
+            "seq": submit_ev.get("seq") if submit_ev else None,
+            "time": start_t or str(submit_ev.get("t") or ""),
+            "doc": "",
+            "action": op,
+            "tool": tool_name_for_op(op),
+            "title": title,
+            "summary": summary,
+            "features": [],
+            "status": status,
+            "statusLabel": status_label,
+            "durationMs": duration,
+            "category": category,
+            "readOnly": read_only,
+            "raw": raw,
+            "message": message,
+            "_source": "sw_event",
+            "_jobId": job_id,
+            "_op": op,
+        }
+        if start_ts is not None:
+            action["_execStart"] = start_ts
+            if end_ts is not None:
+                action["_execEnd"] = end_ts
+            else:
+                try:
+                    budget = float(submit.get("timeout") or 0)
+                except (TypeError, ValueError):
+                    budget = 0.0
+                action["_execEnd"] = start_ts + (
+                    min(max(budget, 5.0), 300.0) if budget else 300.0)
+            action["_running"] = status == "running"
+        out.append(action)
+
+    # 入口已收到请求、但没形成 job_submit（参数被拒、桥忙、连接中断）也要留动作。
+    job_spans: dict[str, list[tuple[float | None, float | None]]] = {}
+    for _jid, item in jobs.items():
+        sub = item["submit"] or {}
+        sub_ev = item["submitEv"]
+        if sub_ev is None:
+            continue
+        ts = _parse_ts(str(sub.get("t") or sub_ev.get("t") or ""))
+        job_spans.setdefault(item["op"], []).append((ts, ts))
+    for ev, rec in requests:
+        op = str(rec.get("op") or ev.get("op") or "").strip().lower()
+        req_t = str(rec.get("t") or ev.get("t") or "")
+        req_ts = _parse_ts(req_t)
+        covered = False
+        for sub_ts, _ in job_spans.get(op, []):
+            if sub_ts is not None and req_ts is not None and -1.0 <= (sub_ts - req_ts) <= 5.0:
+                covered = True
+                break
+        if covered:
+            continue
+        title, category, read_only = _op_spec_for(op)
+        keys = rec.get("argKeys") or []
+        action = {
+            "id": "seq:%s" % ev.get("seq", ""),
+            "seq": ev.get("seq"),
+            "time": req_t or str(ev.get("t") or ""),
+            "doc": "",
+            "action": op,
+            "tool": tool_name_for_op(op),
+            "title": title,
+            "summary": "桥收到请求，但没有成功提交执行" + (
+                " · 参数键：" + "、".join(str(k) for k in keys[:6]) if keys else ""),
+            "features": [],
+            "status": "guarded",
+            "statusLabel": "未提交",
+            "durationMs": None,
+            "category": category,
+            "readOnly": read_only,
+            "raw": rec,
+            "message": "请求在桥入口被拒、桥忙或连接中断，SW 没有执行这一步",
+            "_source": "sw_event",
+            "_jobId": "req:%s" % ev.get("seq", ""),
+            "_op": op,
+        }
+        if req_ts is not None:
+            action["_execStart"] = req_ts
+            action["_execEnd"] = req_ts + 1.0
+        out.append(action)
+    return out
+
+
+def _dedupe_bridge_job_actions(actions: list[dict]) -> list[dict]:
+    """有 sw_op 权威记录时，不再保留桥 job 的兜底动作。"""
+    sw_ops = [a for a in actions if a.get("_source") == "sw_op"]
+    out: list[dict] = []
+    for action in actions:
+        if action.get("_source") == "sw_event" and action.get("_jobId"):
+            op = str(action.get("_op") or action.get("action") or "").lower()
+            start = action.get("_execStart")
+            end = action.get("_execEnd")
+            duplicate = False
+            for src in sw_ops:
+                src_op = str(src.get("action") or "").lower()
+                src_tool = str(src.get("tool") or "").lower()
+                same_op = bool(op) and (
+                    src_op == op
+                    or (op == "build" and (src_op.startswith("build:") or src_tool == "sw_forge_build"))
+                    or (src.get("_op") and str(src.get("_op")).lower() == op)
+                )
+                if not same_op:
+                    continue
+                src_start = src.get("_execStart")
+                src_end = src.get("_execEnd")
+                if src_start is None or src_end is None:
+                    ts = _parse_ts(src.get("time"))
+                    if ts is None:
+                        continue
+                    src_start = src_end = ts
+                if start is None:
+                    continue
+                if src_start <= (end if end is not None else start) + 3.0 and src_end >= start - 3.0:
+                    duplicate = True
+                    break
+            if duplicate:
+                continue
+        out.append(action)
+    return out
+
+
+_AGENT_START_RE = re.compile(
+    r"tool_call START id=(\d+) tool=(\S+) target=(\S+) args=(.*)$")
+_AGENT_END_RE = re.compile(
+    r"tool_call END id=(\d+) tool=(\S+) target=(\S+) ok=(\w+) code=(\S+) elapsed_ms=(\d+)")
+
+
+def _parse_agent_call_event(ev: dict) -> dict | None:
+    raw = str(ev.get("raw") or ev.get("text") or "")
+    m = _AGENT_START_RE.search(raw)
+    if m:
+        cid, tool, target, args_text = m.groups()
+        return {
+            "id": cid, "phase": "start", "tool": tool,
+            "target": "" if target == "-" else target,
+            "args": args_text, "ok": None, "code": "", "elapsedMs": None,
+        }
+    m = _AGENT_END_RE.search(raw)
+    if m:
+        cid, tool, target, ok_word, code, ms = m.groups()
+        return {
+            "id": cid, "phase": "end", "tool": tool,
+            "target": "" if target == "-" else target,
+            "args": "", "ok": ok_word.lower() in ("true", "1", "yes", "ok"),
+            "code": code, "elapsedMs": int(ms),
+        }
+    return None
+
+
+def _translate_agent_calls(events: list[dict]) -> list[dict]:
+    """MCP 工具调用兜底动作：工具一启动就能看到，没走到桥/没回包也留下来。"""
+    calls: dict[str, dict] = {}
+    order: list[str] = []
+    for ev in events or []:
+        if not isinstance(ev, dict) or str(ev.get("source") or "") != "agent":
+            continue
+        if str(ev.get("kind") or "") not in ("mcp_start", "mcp_end"):
+            continue
+        parsed = _parse_agent_call_event(ev)
+        if not parsed:
+            continue
+        cid = parsed["id"]
+        if cid not in calls:
+            calls[cid] = {"id": cid, "tool": parsed["tool"], "target": parsed["target"],
+                          "args": parsed["args"], "startEv": None, "endEv": None,
+                          "startParsed": None, "endParsed": None}
+            order.append(cid)
+        item = calls[cid]
+        if parsed["tool"] != "-":
+            item["tool"] = parsed["tool"]
+        if parsed["target"]:
+            item["target"] = parsed["target"]
+        if parsed["phase"] == "start":
+            if item["startEv"] is None:
+                item["startEv"] = ev
+                item["startParsed"] = parsed
+                if parsed["args"]:
+                    item["args"] = parsed["args"]
+            elif parsed["args"] and parsed["args"] != "{}":
+                item["args"] = parsed["args"]
+        else:
+            item["endEv"] = ev
+            item["endParsed"] = parsed
+
+    out: list[dict] = []
+    for cid in order:
+        item = calls[cid]
+        start_ev = item["startEv"]
+        end_ev = item["endEv"]
+        first_ev = start_ev or end_ev
+        if first_ev is None:
+            continue
+        target = item["target"] or item["tool"]
+        low = target.strip().lower()
+        op = ""
+        if low in OP_SPECS or low in OP_TO_TOOL:
+            op = low
+        elif item["tool"].strip().lower() in OP_SPECS:
+            op = item["tool"].strip().lower()
+        if op:
+            title, category, read_only = _op_spec_for(op)
+            display_tool = tool_name_for_op(op)
+        elif target.lower().startswith("sw_"):
+            title, category, read_only = "调用工具", "system", False
+            display_tool = target
+        else:
+            title, category, read_only = "调用工具 %s" % target, "system", False
+            display_tool = target
+
+        start_t = str((start_ev or end_ev).get("t") or "")
+        start_ts = _parse_ts(start_t)
+        end_t = str(end_ev.get("t") or "") if end_ev is not None else ""
+        end_ts = _parse_ts(end_t) if end_t else None
+        status = "running"
+        status_label = "执行中 · 尚未返回"
+        summary = "Agent 已发起工具调用"
+        if item["args"] and item["args"] != "{}":
+            summary += " · 参数 " + str(item["args"])[:180]
+        message = ""
+        duration = None
+        raw = {
+            "callId": cid, "tool": item["tool"], "target": target,
+            "args": item["args"],
+            "start": start_ev.get("raw") if start_ev else None,
+            "end": end_ev.get("raw") if end_ev else None,
+        }
+        if item["endParsed"] is not None:
+            parsed = item["endParsed"]
+            duration = parsed.get("elapsedMs")
+            if parsed.get("ok"):
+                status = "ok"
+                status_label = STATUS_LABELS["ok"]
+                summary = "工具调用完成"
+            else:
+                status = "failed"
+                status_label = STATUS_LABELS["failed"]
+                code = str(parsed.get("code") or "")
+                message = _brief_text(code)
+                summary = "工具调用失败" + (" · " + code if code else "")
+
+        action = {
+            "id": "seq:%s" % first_ev.get("seq", ""),
+            "seq": first_ev.get("seq"),
+            "time": start_t,
+            "doc": "",
+            "action": op or ("agent:%s" % target),
+            "tool": display_tool,
+            "title": title,
+            "summary": summary,
+            "features": [],
+            "status": status,
+            "statusLabel": status_label,
+            "durationMs": duration,
+            "category": category,
+            "readOnly": read_only,
+            "raw": raw,
+            "message": message,
+            "_source": "agent",
+            "_callId": cid,
+            "_target": target,
+            "_op": op or low,
+        }
+        if start_ts is not None:
+            action["_execStart"] = start_ts
+            action["_execEnd"] = end_ts if end_ts is not None else start_ts + 300.0
+            action["_running"] = status == "running"
+        out.append(action)
+    return out
+
+
+def _dedupe_agent_call_actions(actions: list[dict]) -> list[dict]:
+    """只要桥/run 日志已经给出了这次动作，就只保留权威动作，不重复。"""
+    downstream = [a for a in actions if a.get("_source") in ("sw_op", "sw_event")]
+    out: list[dict] = []
+    for action in actions:
+        if action.get("_source") == "agent":
+            target = str(action.get("_target") or "").lower()
+            tool = str(action.get("tool") or "").lower()
+            start = action.get("_execStart")
+            end = action.get("_execEnd")
+            duplicate = False
+            for src in downstream:
+                src_op = str(src.get("_op") or src.get("action") or "").lower()
+                src_tool = str(src.get("tool") or "").lower()
+                src_start = src.get("_execStart")
+                src_end = src.get("_execEnd")
+                if src_start is None or src_end is None:
+                    ts = _parse_ts(src.get("time"))
+                    if ts is None:
+                        continue
+                    src_start = src_end = ts
+                if start is not None and end is not None:
+                    if not (src_start <= end + 2.0 and src_end >= start - 2.0):
+                        continue
+                same = bool(target) and (
+                    target == src_op or target == src_tool
+                    or (action.get("_op") and action.get("_op") == src_op)
+                    or (tool and tool == src_tool)
+                )
+                if same:
+                    duplicate = True
+                    break
+            if duplicate:
+                continue
+        out.append(action)
+    return out
+
+
 def _attach_alerts(actions: list[dict], alerts: list[dict]) -> set[str]:
     """把 SolidWorks 提示音/弹窗挂到告警发生时正在执行（或刚结束）的动作上。
 
@@ -908,6 +1332,10 @@ def _translate_core(events: list[dict]) -> tuple[list[dict], list[dict]]:
         actions.append(action)
 
     actions = _dedupe_sw_event_actions(actions)
+    actions.extend(_translate_bridge_jobs(events))
+    actions.extend(_translate_agent_calls(events))
+    actions = _dedupe_bridge_job_actions(actions)
+    actions = _dedupe_agent_call_actions(actions)
     alerts = [_alert_payload(ev) for ev in events
               if isinstance(ev, dict) and str(ev.get("source") or "") == "sw_alert"]
     matched = _attach_alerts(actions, alerts)
