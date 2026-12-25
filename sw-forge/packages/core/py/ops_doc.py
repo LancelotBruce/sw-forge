@@ -645,8 +645,7 @@ def doc_tree(args):
     active = sw_com.active_doc_or_none(sw)
     title = sw_com.doc_title(doc)
     active_title = sw_com.doc_title(active) if active is not None else ""
-    seen: set = set()
-    state = {"count": 0, "truncated": False}
+    state = {"visited": 0, "visible": 0, "truncated": False}
     budget = 4000
     max_depth = 64
 
@@ -675,66 +674,130 @@ def doc_tree(args):
     skip_types = getattr(sw_com, "TREE_SKIP_TYPES", set())
     skip_types = set(skip_types) | {
         "ReferenceCoordinateSystem", "OriginProfileFeature", "Origin",
-        "NotesAreaFtrFolder", "AmbientLight", "DirectionalLight",
+        "NotesAreaFtrFolder", "AnnotationViewFeat", "FtrFolder",
+        "AmbientLight", "DirectionLight", "DirectionalLight",
         "SpotLight", "PointLight", "NativeConfigurationTableFeature",
     }
 
-    def walk_chain(first, depth):
-        nodes = []
-        feat = first
-        while feat is not None:
-            if state["count"] >= budget or depth > max_depth:
-                state["truncated"] = True
-                break
-            try:
-                name = str(_value(feat, "Name"))
-            except Exception:  # noqa: BLE001
-                name = "?"
-            try:
-                type_name = str(_value(feat, "GetTypeName2"))
-            except Exception:  # noqa: BLE001
-                type_name = "?"
-            key, fid = _node_key(feat, name, type_name)
-            if key in seen:
-                # 子特征链会回指父节点/顶层；子链里遇到已见节点就停，
-                # 不能把父节点的下一个顶层特征误收成子节点。
-                if depth > 0:
-                    break
-                try:
-                    feat = _value(feat, "GetNextFeature")
-                except Exception:  # noqa: BLE001
-                    break
-                continue
-            seen.add(key)
-            state["count"] += 1
-            try:
-                sub = _value(feat, "GetFirstSubFeature")
-            except Exception:  # noqa: BLE001
-                sub = None
-            children = walk_chain(sub, depth + 1) if sub is not None else []
-            if type_name not in skip_types:
-                kind = "sketch" if "Profile" in type_name else "feature"
-                node = {
-                    "key": key,
-                    "name": name,
-                    "type": type_name,
-                    "kind": kind,
-                    "suppressed": _suppressed(feat),
-                    "children": children,
-                }
-                if fid is not None:
-                    node["id"] = fid
-                nodes.append(node)
-            else:
-                # 文件夹节点不展示，但里面的真实特征提上来
-                nodes.extend(children)
-            try:
-                feat = _value(feat, "GetNextFeature")
-            except Exception:  # noqa: BLE001
-                break
-        return nodes
+    def _feature_info(feat):
+        try:
+            name = str(_value(feat, "Name"))
+        except Exception:  # noqa: BLE001
+            name = "?"
+        try:
+            type_name = str(_value(feat, "GetTypeName2"))
+        except Exception:  # noqa: BLE001
+            type_name = "?"
+        key, fid = _node_key(feat, name, type_name)
+        return key, name, type_name, fid
 
-    nodes = walk_chain(_value(doc, "FirstFeature"), 0)
+    def _sub_features(feat, limit: int = 120):
+        """沿 GetNextSubFeature 读子特征链（不能用 GetNextFeature，会串到顶层）。"""
+        try:
+            sub = _value(feat, "GetFirstSubFeature")
+        except Exception:  # noqa: BLE001
+            sub = None
+        seen_sub: set = set()
+        count = 0
+        while sub is not None and count < limit:
+            count += 1
+            try:
+                skey, _, _, _ = _feature_info(sub)
+            except Exception:  # noqa: BLE001
+                break
+            if skey in seen_sub:
+                break
+            seen_sub.add(skey)
+            yield sub
+            try:
+                sub = _value(sub, "GetNextSubFeature")
+            except Exception:  # noqa: BLE001
+                break
+
+    # 顶层链里同时会列出被吸收到特征底下的草图（例如“曲面-扫描1”的子特征“草图1”
+    # 仍会出现在 FirstFeature/GetNextFeature 链里）。先收集所有被别的特征挂成
+    # 子特征的 key，避免它们既作为顶层露出、又丢掉子层级。
+    top_feats = []
+    seen_top: set = set()
+    try:
+        feat = _value(doc, "FirstFeature")
+    except Exception:  # noqa: BLE001
+        feat = None
+    while feat is not None and len(top_feats) < budget:
+        key, _, _, _ = _feature_info(feat)
+        if key in seen_top:
+            break
+        seen_top.add(key)
+        top_feats.append(feat)
+        try:
+            feat = _value(feat, "GetNextFeature")
+        except Exception:  # noqa: BLE001
+            break
+
+    claimed: set = set()
+    claim_seen: set = set()
+
+    def collect_claimed(feat, depth: int = 0):
+        if feat is None or depth > max_depth:
+            return
+        key, _, _, _ = _feature_info(feat)
+        if key in claim_seen:
+            return
+        claim_seen.add(key)
+        for sub in _sub_features(feat):
+            skey, _, _, _ = _feature_info(sub)
+            claimed.add(skey)
+            collect_claimed(sub, depth + 1)
+
+    for feat in top_feats:
+        collect_claimed(feat)
+
+    placed: set = set()
+
+    def build_feature(feat, depth: int):
+        if feat is None:
+            return []
+        if state["visited"] >= budget or depth > max_depth:
+            state["truncated"] = True
+            return []
+        key, name, type_name, fid = _feature_info(feat)
+        if key in placed:
+            return []
+        placed.add(key)
+        state["visited"] += 1
+
+        if type_name in skip_types:
+            # 文件夹节点不展示，但里面的真实特征提上来
+            out = []
+            for sub in _sub_features(feat):
+                out.extend(build_feature(sub, depth))
+            return out
+
+        children = []
+        for sub in _sub_features(feat):
+            children.extend(build_feature(sub, depth + 1))
+
+        kind = "sketch" if "Profile" in type_name else "feature"
+        node = {
+            "key": key,
+            "name": name,
+            "type": type_name,
+            "kind": kind,
+            "suppressed": _suppressed(feat),
+            "children": children,
+        }
+        if fid is not None:
+            node["id"] = fid
+        state["visible"] += 1
+        return [node]
+
+    nodes = []
+    for feat in top_feats:
+        key, _, _, _ = _feature_info(feat)
+        if key in claimed:
+            continue
+        nodes.extend(build_feature(feat, 0))
+
     return {
         "ok": True,
         "title": title,
@@ -742,7 +805,7 @@ def doc_tree(args):
         "docType": sw_com.DOC_TYPE_NAMES.get(doc_type, "未知"),
         "active": bool(active_title and active_title == title),
         "nodes": nodes,
-        "count": state["count"],
+        "count": state["visible"],
         "truncated": bool(state["truncated"]),
         "readAt": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
