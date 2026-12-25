@@ -21,7 +21,7 @@
 - `fit` 用于装配、测量、间隙检查；`visual` 仅用于显示（螺纹/滚珠/真实弹簧圈等装饰细节）。
 - 尺寸为标称表（`dimensionSource` 写在各自的 `part.json` 中），不是合规认证证书。
 - 导入前会校验目录记录的 SHA-256，不匹配即拒绝复制。
-- STEP 可交给 `sw_forge_open` / `sw_forge_assembly` 导入 SolidWorks；STL 可直接喂 `sw_forge_measure` 或 `mesh_import`。
+- STEP 可交给 `sw_forge_open` / `sw_forge_assembly` 导入 SolidWorks；STL 可直接喂 `sw_forge_measure_mesh` 或 `mesh_import`。
 
 ## 来源与许可
 

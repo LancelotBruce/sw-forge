@@ -25,7 +25,7 @@ export function makeLibraryTool({ call }) {
       '轴承、O 型圈、压缩弹簧、轴环等；随包附带 STEP/STL 实体与 part.json）。' +
       'op=list 按 family/package/query/lod 检索；op=get 看参数、datums、bbox/体积、fit/visual 路径与哈希；' +
       'op=import 校验 SHA-256 后把 STEP/STL 复制到工作目录并返回 libraryRef（不连 SolidWorks，不占实机窗口）。' +
-      'fit 用于装配/检查，visual 仅显示；import 后用 sw_forge_open / sw_forge_assembly 导入 STEP，STL 可直接给 sw_forge_measure。',
+      'fit 用于装配/检查，visual 仅显示；import 后用 sw_forge_open / sw_forge_assembly 导入 STEP，STL 可直接给 sw_forge_measure_mesh。',
     parameters: {
       type: 'object',
       properties: {

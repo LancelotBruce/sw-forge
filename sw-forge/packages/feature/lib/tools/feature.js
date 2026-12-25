@@ -453,8 +453,10 @@ export function makeFeatureTools({ call }) {
 
   // ------------------------------------------------------------- hole
   tools.push(defineTool({
-    name: 'sw_feat_hole_wizard',
-    description: '在给定点打圆孔。',
+    name: 'sw_feat_hole_simple',
+    description:
+      '在给定点打简单圆孔（草图圆 + 切除；仅支持 front 平面，非异型孔向导）。' +
+      '要 Toolbox 异型孔/标准件孔用 sw_feat_hole_wizard；要自研参数化沉孔用 sw_feat_hole_std。',
     parameters: {
       type: 'object',
       properties: {
@@ -753,7 +755,7 @@ export function makeFeatureTools({ call }) {
 
   // ------------------------------------------------------------- 异型孔向导（Toolbox）
   tools.push(defineTool({
-    name: 'sw_feat_hole_toolbox',
+    name: 'sw_feat_hole_wizard',
     description:
       '用 SolidWorks 自带的**异型孔向导（Toolbox 标准孔特征）**打孔 —— 出图能直接标「M6 柱形沉头孔」「M6 螺纹孔」「3/8 Rc 螺纹孔」。' +
       'type=counterbore 柱形沉孔（GB/T 70.1）/ countersink 锥形沉孔（90°）/ hole 普通孔 / tap 螺纹孔（GB 螺纹孔，装饰螺纹）/ pipetap 锥管螺纹（Rc，装饰螺纹）。' +
@@ -779,7 +781,7 @@ export function makeFeatureTools({ call }) {
         },
         fastener: {
           type: 'number',
-          description: 'GB 紧固件索引，默认按 type 取（柱沉孔 361 / 锥沉孔 362 / 普通孔 356 / tap 359 / pipetap 360）；普通孔另可选 355 钻孔大小(Øx.x)/357 螺纹钻孔(Mx)/708 暗销孔(Øx.x)；查表用 sw_feat_hole_toolbox_table',
+          description: 'GB 紧固件索引，默认按 type 取（柱沉孔 361 / 锥沉孔 362 / 普通孔 356 / tap 359 / pipetap 360）；普通孔另可选 355 钻孔大小(Øx.x)/357 螺纹钻孔(Mx)/708 暗销孔(Øx.x)；查表用 sw_feat_hole_wizard_table',
         },
         end: {
           type: 'string',
@@ -885,7 +887,7 @@ export function makeFeatureTools({ call }) {
   }))
 
   tools.push(defineTool({
-    name: 'sw_feat_hole_toolbox_table',
+    name: 'sw_feat_hole_wizard_table',
     description: '查 GB 紧固件索引表（异型孔向导用的 fastener 号：柱沉孔 361 内六角圆柱头 / 锥沉孔 362 / 普通孔默认 356 螺钉间隙，可选 355 钻孔大小(Øx.x)/357 螺纹钻孔/708 暗销孔 / tap 359 螺纹孔 / pipetap 360 锥管螺纹等）。',
     parameters: {
       type: 'object',

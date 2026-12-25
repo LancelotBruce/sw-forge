@@ -426,7 +426,7 @@ def _import_spec(catalog: dict, args: dict) -> dict:
         "params": detail.get("params"),
         "libraryRef": library_ref,
         "note": "离线复制并校验 SHA-256；STEP 可交给 sw_forge_open / sw_forge_assembly 导入，"
-                "STL 可直接喂 sw_forge_measure 或 mesh_import。未连接 SolidWorks。",
+                "STL 可直接喂 sw_forge_measure_mesh 或 mesh_import。未连接 SolidWorks。",
     }
 
 

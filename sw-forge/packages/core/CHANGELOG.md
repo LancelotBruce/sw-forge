@@ -1,5 +1,11 @@
 # 版本记录
 
+## [未发布] 2026-12-26（第一批工具治理：消除命名歧义）
+
+- JS 工具改名（只改工具名与说明，op 名/参数/功能不变，数量仍为 114 工具 / 137 op）：`sw_forge_measure` → `sw_forge_measure_mesh`（明确是离线 STL 网格测量；SW 质量属性对应 `sw_forge_mass_properties` / op `inspect`）。同步 `support_levels.py`、ForgeDock 技能树、`TOOLS.md`、core README / 库说明、`delivery-verify.md`、`library.js` / `ops_library.py` 提示文案。
+- 修正 `ops_delivery.py` 交付核验的 `refreshTool` / `refreshHint` 误指向 `sw_forge_measure`（op=inspect）的问题，改为 `sw_forge_mass_properties`；`ops_doc.py` 注释里的旧简单孔工具名同步为 `sw_feat_hole_simple`。
+- 旧 JS 工具名不保留兼容别名；MCP 侧继续使用 op 名（`measure` / `inspect`），不受影响。
+
 ## [未发布] 2026-12-26（T30：空间位姿与方向统一切片）
 
 - 新增 `packages/core/py/spatial.py`（`t30.v1`，纯计算）：统一 Frame（`origin_mm + 正交 u/v/n`，校验正交/手性）与方向描述（`+n/-n/+u/-u/+v/-v`、世界轴/三元矢量）；提供 SW 16 元变换/`axes` → `spatialFrame`；老 `reverse`/`flip` 折算为 `direction {requested, actual, flipped}`；写后回读引擎 `readback_direction`；三点圆弧解析 `analyze_arc`（ccw/cw、扫角、优弧、退化报错）与草图写前预检 `precheck_entities`（圆弧参数、非构造轮廓闭合/断口）。

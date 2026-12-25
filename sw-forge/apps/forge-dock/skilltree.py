@@ -50,7 +50,7 @@ PACKAGES = [
                 "sw_forge_bill_of_materials", "motion", "combine",
             ]),
             ("测量与分析", "质量、测量与设计研究", [
-                "sw_forge_mass_properties", "sw_forge_measure", "sw_forge_design_study",
+                "sw_forge_mass_properties", "sw_forge_measure_mesh", "sw_forge_design_study",
             ]),
             ("交付核验", "交付审计、保留检查、闸门统计与交付证据核验", [
                 "sw_forge_delivery_audit", "sw_gate_census", "check_retention", "verify_delivery",
@@ -92,8 +92,8 @@ PACKAGES = [
                 "sw_feat_flex", "sw_feat_move_body", "sw_feat_mirror", "sw_feat_pattern",
             ]),
             ("孔与螺纹", "异形孔、标准孔、孔表、螺纹与装饰螺纹", [
-                "sw_feat_hole_std", "sw_feat_hole_wizard", "sw_feat_hole_toolbox",
-                "sw_feat_hole_table", "sw_feat_hole_toolbox_table",
+                "sw_feat_hole_std", "sw_feat_hole_simple", "sw_feat_hole_wizard",
+                "sw_feat_hole_table", "sw_feat_hole_wizard_table",
                 "sw_feat_thread", "sw_feat_thread_table", "sw_feat_cosmetic_thread",
             ]),
             ("曲线与扫掠", "螺旋线、投影曲线、分割线与扫掠切除", [

@@ -769,7 +769,7 @@ def _audit(run=""):
         export_check = _check("fresh_export", "导出回执晚于最近几何变更", "export",
                               last_export, geom_seq, "sw_forge_export", "export")
         inspect_check = _check("fresh_inspect", "回读检查晚于最近几何变更", "inspect",
-                               last_inspect, geom_seq, "sw_forge_measure", "inspect")
+                               last_inspect, geom_seq, "sw_forge_mass_properties", "inspect")
         view_check = _check("fresh_view", "看图证据晚于最近几何变更", "view",
                             last_view, geom_seq, "sw_forge_view", "view")
         checks.extend([save_check, export_check, inspect_check, view_check])
@@ -812,9 +812,9 @@ def _audit(run=""):
             "seq": _seq_of(late_failed[-1]) if late_failed else None,
             "op": late_failed[-1].get("op") if late_failed else "",
             "t": late_failed[-1].get("t") if late_failed else "",
-            "refreshTool": "sw_forge_measure",
+            "refreshTool": "sw_forge_mass_properties",
             "refreshOp": "inspect",
-            "refreshHint": "先修复失败 op，再 sw_forge_measure（op=inspect）回读",
+            "refreshHint": "先修复失败 op，再 sw_forge_mass_properties（op=inspect）回读",
         }
         checks.append(late_failed_check)
         if late_failed:

@@ -2,6 +2,11 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-26（第一批工具治理：孔工具命名消歧）
+
+- JS 工具改名（op 名、参数、功能不变，feature 仍为 24 个工具）：原 `sw_feat_hole_wizard`（仅 front 平面简单圆孔）→ **`sw_feat_hole_simple`**；原 `sw_feat_hole_toolbox`（Toolbox 异型孔向导）→ **`sw_feat_hole_wizard`**；原 `sw_feat_hole_toolbox_table`（GB 紧固件索引表）→ **`sw_feat_hole_wizard_table`**。`sw_feat_hole_std`（自研参数化标准孔）/ `sw_feat_hole_table` 不变。
+- 同步 `feature.js` 说明、`feature/index.js` 指南、`packages/feature/README.md`、`support_levels.py`、ForgeDock 技能树、`TOOLS.md`、`NOTES-internals.md` 与 `scripts/smoke-hole-toolbox.mjs`；旧 JS 工具名不保留兼容别名，MCP 侧继续走 op 名 `feat_hole` / `hole_wizard` / `hole_wizard_table`。
+
 ## [未发布] 2026-12-25（T31：独立只读 `probe` / `sw_feat_probe` + `feat_pick` 点选面优化）
 
 - 新增只读 op `probe`（`feature/py/ops_feature.py`）与 JS 工具 `sw_feat_probe`（`feature/lib/tools/feature.js`）：按模型空间 `point_mm` 查所在/最近面、边、顶点；`IFace2/IEdge/IVertex.GetClosestPointOn` 计算最近点和距离（平面面 `GetClosestPointOn` 失败时退化为平面投影），面返回 `surface_type`/`normal`/`area_mm2`（圆柱/圆锥另给 `axis_origin_mm`/`axis_dir`/`radius_mm`/`diameter_mm`，球/环给曲面中心与半径），边返回 `curve_type`/`length_mm`/`radius_mm`/`center_mm`/`start_mm`/`end_mm`，顶点返回 `point_mm`；特征归属：面 `GetFeature`，边/顶点经 coedge→loop→face 回溯相邻面特征并去重；`kind=auto/face/edge/vertex`、`tolerance_mm`（默认 0.5）；`hit=false` 时返回 `nearest` 最近候选；不调用 `ClearSelection2`/`Select*`，不改选择集与模型（op 名不带 `feat_` 前缀，也不触发写操作文档守卫）。

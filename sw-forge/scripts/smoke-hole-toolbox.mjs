@@ -1,5 +1,5 @@
 /**
- * sw_feat_hole_toolbox / _table 工具层冒烟（不连 SolidWorks）。
+ * sw_feat_hole_wizard / _table 工具层冒烟（不连 SolidWorks）。
  * node scripts/smoke-hole-toolbox.mjs
  *
  * 防回归点：
@@ -61,8 +61,8 @@ const fakeCall = async (op, args) => {
 const tools = makeFeatureTools({ call: fakeCall })
 const byName = new Map(tools.map((t) => [t.name, t]))
 
-const hw = byName.get('sw_feat_hole_toolbox')
-assert.ok(hw, '缺 sw_feat_hole_toolbox')
+const hw = byName.get('sw_feat_hole_wizard')
+assert.ok(hw, '缺 sw_feat_hole_wizard')
 assert.deepEqual(hw.parameters.properties.type.enum,
   ['counterbore', 'countersink', 'hole', 'tap', 'pipetap'])
 assert.ok(hw.parameters.properties.thread_depth_mm, '缺 thread_depth_mm 参数')
@@ -70,8 +70,8 @@ assert.ok(hw.parameters.properties.thread_depth_mm.description.includes('必须�
 assert.ok(hw.description.includes('thread_depth_mm'))
 assert.ok(hw.description.includes('pipetap'))
 
-const table = byName.get('sw_feat_hole_toolbox_table')
-assert.ok(table, '缺 sw_feat_hole_toolbox_table')
+const table = byName.get('sw_feat_hole_wizard_table')
+assert.ok(table, '缺 sw_feat_hole_wizard_table')
 assert.deepEqual(table.parameters.properties.type.enum,
   ['counterbore', 'countersink', 'hole', 'tap', 'pipetap'])
 

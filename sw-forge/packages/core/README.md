@@ -30,7 +30,7 @@ sw-forge-analysis   DFM 工艺自检与分析校验        2 个工具
 | --- | --- |
 | `sw_forge_status` | 桥、SolidWorks、当前文档与**已开文档清单**、SW 占用的内存，开工前必查 |
 | `sw_forge_lookup_api` | **离线查 SolidWorks API**：接口+成员查签名/常量，或中英文关键词搜候选；只读 `docs/api-index.json` 与本机 `*.tlb`，不连 SW、不占实机窗口 |
-| `sw_forge_measure` | **离线 STL 测量（D3）**：`kind=angle`（角度/两直线/探针面法向）、`gap`（两实体最近间隙）、`thickness`（射线材质段/最薄壁厚，25 探针投票）、`closest`（点到网格最近点）；不连 SW，SW 文档先导出 STL |
+| `sw_forge_measure_mesh` | **离线 STL 网格测量（D3）**：`kind=angle`（角度/两直线/探针面法向）、`gap`（两实体最近间隙）、`thickness`（射线材质段/最薄壁厚，25 探针投票）、`closest`（点到网格最近点）；不连 SW，SW 文档先导出 STL；SW 质量/体积用 `sw_forge_mass_properties` |
 | `sw_forge_library_part` | **本地标准件库（D9）**：99 规格 / 14 族 ISO/DIN 常用件，`op=list/get/import`；`import` 校验 SHA-256 后复制 STEP/STL 到工作目录并返回 `libraryRef`，不连 SW |
 | `sw_forge_file_index` | **只读文档/模型索引（D6）**：`list/search/refresh/index` 扫描/筛选/缓存索引，不连 SW，不改名不移动源文件 |
 | `sw_forge_file_rename` | **文件级重命名/同卷移动（D6）**：纯离线，`source` + `target` 或 `newName`；默认不覆盖、支持 `dryRun`；SW 占用时报 `FILE_LOCKED` |

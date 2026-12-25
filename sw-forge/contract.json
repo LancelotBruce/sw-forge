@@ -422,6 +422,17 @@
       }
     },
     {
+      "name": "sw_feat_hole_simple",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "feat_hole"
+      ],
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "sw_feat_hole_std",
       "package": "feature",
       "file": "packages/feature/lib/tools/feature.js",
@@ -444,7 +455,7 @@
       }
     },
     {
-      "name": "sw_feat_hole_toolbox",
+      "name": "sw_feat_hole_wizard",
       "package": "feature",
       "file": "packages/feature/lib/tools/feature.js",
       "ops": [
@@ -455,22 +466,11 @@
       }
     },
     {
-      "name": "sw_feat_hole_toolbox_table",
+      "name": "sw_feat_hole_wizard_table",
       "package": "feature",
       "file": "packages/feature/lib/tools/feature.js",
       "ops": [
         "hole_wizard_table"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
-      "name": "sw_feat_hole_wizard",
-      "package": "feature",
-      "file": "packages/feature/lib/tools/feature.js",
-      "ops": [
-        "feat_hole"
       ],
       "support": {
         "level": "stable"
@@ -886,7 +886,7 @@
       }
     },
     {
-      "name": "sw_forge_measure",
+      "name": "sw_forge_measure_mesh",
       "package": "core",
       "file": "packages/core/lib/tools/measure.js",
       "ops": [

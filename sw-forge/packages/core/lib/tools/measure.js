@@ -1,5 +1,5 @@
 /**
- * sw_forge_measure —— D3 测量补全：角度 / 间隙 / 壁厚 / 最近点（离线 STL）。
+ * sw_forge_measure_mesh —— D3 测量补全：角度 / 间隙 / 壁厚 / 最近点（离线 STL 网格测量）。
  *
  * 一个工具按 kind 分四类，全部只读 STL、不连 SolidWorks、不占实机窗口：
  *   angle     两方向/两直线/探针最近面法向之间的角度、直线距离、公法线、交点
@@ -50,9 +50,9 @@ function poseSchema(description) {
 
 export function makeMeasureTool({ call }) {
   return defineTool({
-    name: 'sw_forge_measure',
+    name: 'sw_forge_measure_mesh',
     description:
-      '离线几何测量（只读 STL，不连 SolidWorks）：kind=angle 测角度/直线距离/公法线/交点；' +
+      '离线 STL 网格测量（只读 STL，不连 SolidWorks；不是 SolidWorks 质量属性，质量和体积用 sw_forge_mass_properties）：kind=angle 测角度/直线距离/公法线/交点；' +
       'kind=gap 测两 STL 实体最近间隙与最近点；kind=thickness 测一条射线穿过 1~2 个实体的材质段/间隙/最薄壁厚 ' +
       '（25 探针投票避开接缝漏交）；kind=closest 测点到 STL 表面的精确最近点。' +
       'SolidWorks 文档先 sw_forge_export 导出 STL；结果带 watertight 与 warnings，别忽略不水密告警。',
