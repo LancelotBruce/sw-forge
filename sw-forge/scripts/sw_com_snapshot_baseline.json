@@ -1365,5 +1365,327 @@
       }
     }
   },
-  "updatedAt": "2026-12-26 05:52:02"
+  "updatedAt": "2026-12-26 06:01:35",
+  "live": {
+    "cases": [
+      {
+        "id": "S1_base",
+        "ok": true,
+        "measure": {
+          "ok": true,
+          "volume_mm3": 128000.0,
+          "bbox_size_mm": [
+            80.0,
+            10.0,
+            160.0
+          ],
+          "solidCount": 1,
+          "treeNodeCount": 20,
+          "sketchCount": 1,
+          "modelingFeatureCount": 5,
+          "tail": [
+            "Tables[ConfigTableFolder]",
+            "草图1[ProfileFeature]",
+            "凸台-拉伸1[Extrusion]"
+          ],
+          "diag": {
+            "ok": true,
+            "body_count": 1,
+            "face_count": 6,
+            "edge_count": 12,
+            "vertex_count": 8,
+            "axisymmetric_likely": false,
+            "bent_likely": false
+          }
+        }
+      },
+      {
+        "id": "S2_hole",
+        "ok": true,
+        "measure": {
+          "ok": true,
+          "volume_mm3": 125989.3807,
+          "bbox_size_mm": [
+            80.0,
+            10.0,
+            160.0
+          ],
+          "solidCount": 1,
+          "treeNodeCount": 22,
+          "sketchCount": 2,
+          "modelingFeatureCount": 6,
+          "tail": [
+            "凸台-拉伸1[Extrusion]",
+            "草图2[ProfileFeature]",
+            "切除-拉伸1[ICE]"
+          ],
+          "diag": {
+            "ok": true,
+            "body_count": 1,
+            "face_count": 7,
+            "edge_count": 14,
+            "vertex_count": 8,
+            "axisymmetric_likely": false,
+            "bent_likely": false
+          }
+        }
+      },
+      {
+        "id": "S3_pattern",
+        "ok": true,
+        "measure": {
+          "ok": true,
+          "volume_mm3": 121968.1421,
+          "bbox_size_mm": [
+            80.0,
+            10.0,
+            160.0
+          ],
+          "solidCount": 1,
+          "treeNodeCount": 23,
+          "sketchCount": 2,
+          "modelingFeatureCount": 7,
+          "tail": [
+            "草图2[ProfileFeature]",
+            "切除-拉伸1[ICE]",
+            "阵列(线性)1[LPattern]"
+          ],
+          "diag": {
+            "ok": true,
+            "body_count": 1,
+            "face_count": 9,
+            "edge_count": 18,
+            "vertex_count": 8,
+            "axisymmetric_likely": false,
+            "bent_likely": true
+          }
+        }
+      },
+      {
+        "id": "S4_fillet",
+        "ok": true,
+        "measure": {
+          "ok": true,
+          "volume_mm3": 121890.8854,
+          "bbox_size_mm": [
+            80.0,
+            10.0,
+            160.0
+          ],
+          "solidCount": 1,
+          "treeNodeCount": 24,
+          "sketchCount": 2,
+          "modelingFeatureCount": 8,
+          "tail": [
+            "切除-拉伸1[ICE]",
+            "阵列(线性)1[LPattern]",
+            "圆角1[Fillet]"
+          ],
+          "diag": {
+            "ok": true,
+            "body_count": 1,
+            "face_count": 13,
+            "edge_count": 30,
+            "vertex_count": 16,
+            "axisymmetric_likely": false,
+            "bent_likely": true
+          }
+        }
+      },
+      {
+        "id": "S5_mirror",
+        "ok": true,
+        "measure": {
+          "ok": true,
+          "volume_mm3": 243781.7709,
+          "bbox_size_mm": [
+            160.0,
+            10.0,
+            160.0
+          ],
+          "solidCount": 2,
+          "treeNodeCount": 25,
+          "sketchCount": 2,
+          "modelingFeatureCount": 9,
+          "tail": [
+            "阵列(线性)1[LPattern]",
+            "圆角1[Fillet]",
+            "镜向1[MirrorSolid]"
+          ],
+          "diag": {
+            "ok": true,
+            "body_count": 2,
+            "face_count": 26,
+            "edge_count": 60,
+            "vertex_count": 32,
+            "axisymmetric_likely": false,
+            "bent_likely": true
+          }
+        }
+      },
+      {
+        "id": "D1_plane",
+        "data": {
+          "ok": true,
+          "name": "基准面1",
+          "axes": {
+            "u": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "v": [
+              0.0,
+              0.0,
+              -1.0
+            ],
+            "n": [
+              0.0,
+              1.0,
+              0.0
+            ],
+            "origin_mm": [
+              0.0,
+              20.0,
+              0.0
+            ]
+          }
+        }
+      },
+      {
+        "id": "D2_axis",
+        "data": {
+          "ok": true,
+          "name": "基准轴1"
+        }
+      },
+      {
+        "id": "D3_sketch_lengths",
+        "data": {
+          "ok": true,
+          "total_mm": 530.2655,
+          "sketchCount": 2
+        }
+      },
+      {
+        "id": "R1_ref_geometry",
+        "data": {
+          "ok": true,
+          "toggles": {
+            "axes": false,
+            "planes": false,
+            "origins": false,
+            "temp_axes": false,
+            "curves": false,
+            "sketches": false
+          }
+        }
+      },
+      {
+        "id": "V1_section_on",
+        "data": {
+          "ok": true
+        }
+      },
+      {
+        "id": "V1_section_off",
+        "data": {
+          "ok": true
+        }
+      },
+      {
+        "id": "P1_set_props",
+        "data": {
+          "ok": true,
+          "summary": {
+            "total": 1,
+            "done": 1,
+            "failed": 0
+          }
+        }
+      },
+      {
+        "id": "P2_get_props",
+        "data": {
+          "ok": true,
+          "count": 1,
+          "value": "core-split"
+        }
+      },
+      {
+        "id": "P3_del_props",
+        "data": {
+          "ok": true,
+          "summary": {
+            "total": 1,
+            "done": 1,
+            "failed": 0
+          }
+        }
+      },
+      {
+        "id": "F1_save",
+        "data": {
+          "ok": true
+        }
+      },
+      {
+        "id": "F2_drawing",
+        "data": {
+          "ok": true,
+          "paperMm": [
+            297.0,
+            210.0
+          ],
+          "sheetScale": {
+            "sheet": "图纸1",
+            "scale": 1.0
+          },
+          "viewCount": 4,
+          "viewNames": [
+            "工程图视图1",
+            "工程图视图2",
+            "工程图视图3",
+            "工程图视图4"
+          ],
+          "viewObjects": [
+            "None:工程图视图1",
+            "None:工程图视图2",
+            "None:工程图视图3",
+            "None:工程图视图4"
+          ]
+        }
+      },
+      {
+        "id": "Z_final_measure",
+        "data": {
+          "ok": true,
+          "volume_mm3": 243781.7709,
+          "bbox_size_mm": [
+            160.0,
+            10.0,
+            160.0
+          ],
+          "solidCount": 2,
+          "treeNodeCount": 27,
+          "sketchCount": 2,
+          "modelingFeatureCount": 11,
+          "tail": [
+            "镜向1[MirrorSolid]",
+            "基准面1[RefPlane]",
+            "基准轴1[RefAxis]"
+          ],
+          "diag": {
+            "ok": true,
+            "body_count": 2,
+            "face_count": 26,
+            "edge_count": 60,
+            "vertex_count": 32,
+            "axisymmetric_likely": false,
+            "bent_likely": true
+          }
+        }
+      }
+    ]
+  }
 }
