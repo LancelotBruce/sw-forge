@@ -2,13 +2,13 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 114,
+    "tools": 99,
     "ops": 137,
     "mcpTools": 3,
-    "opOnly": 23,
+    "opOnly": 38,
     "byPackage": {
       "core": {
-        "tools": 45,
+        "tools": 30,
         "ops": 60
       },
       "feature": {
@@ -42,8 +42,14 @@
     }
   },
   "opOnly": [
+    "bug_report",
+    "census",
     "check_retention",
     "combine",
+    "dev_close",
+    "dev_gate",
+    "dev_list",
+    "dev_new",
     "diag_clear",
     "diag_tint",
     "doc_tree",
@@ -51,15 +57,24 @@
     "feat_rename",
     "feat_suppress",
     "feat_unsuppress",
+    "file_folder",
+    "file_index",
+    "file_rename",
     "health_check",
+    "journal",
+    "journal_mark",
+    "lookup_api",
     "mesh_to_surface",
     "motion",
     "recover",
+    "ref_geometry",
     "ref_overlay",
     "ref_trace",
     "selftest",
     "sketch_cleanup",
     "sketch_info",
+    "sketch_lengths",
+    "study",
     "surf_extrude",
     "surf_planar",
     "template_reverse",
@@ -633,17 +648,6 @@
       }
     },
     {
-      "name": "sw_forge_bug_report",
-      "package": "core",
-      "file": "packages/core/lib/tools/bug.js",
-      "ops": [
-        "bug_report"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
       "name": "sw_forge_build",
       "package": "core",
       "file": "packages/core/lib/tools/build.js",
@@ -682,61 +686,6 @@
       "file": "packages/core/lib/tools/audit.js",
       "ops": [
         "delivery_audit"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
-      "name": "sw_forge_design_study",
-      "package": "core",
-      "file": "packages/core/lib/tools/assembly.js",
-      "ops": [
-        "study"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
-      "name": "sw_forge_dev_close",
-      "package": "core",
-      "file": "packages/core/lib/tools/dev.js",
-      "ops": [
-        "dev_close"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
-      "name": "sw_forge_dev_gate",
-      "package": "core",
-      "file": "packages/core/lib/tools/dev.js",
-      "ops": [
-        "dev_gate"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
-      "name": "sw_forge_dev_list",
-      "package": "core",
-      "file": "packages/core/lib/tools/dev.js",
-      "ops": [
-        "dev_list"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
-      "name": "sw_forge_dev_new",
-      "package": "core",
-      "file": "packages/core/lib/tools/dev.js",
-      "ops": [
-        "dev_new"
       ],
       "support": {
         "level": "stable"
@@ -787,39 +736,6 @@
       }
     },
     {
-      "name": "sw_forge_file_folder",
-      "package": "core",
-      "file": "packages/core/lib/tools/files.js",
-      "ops": [
-        "file_folder"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
-      "name": "sw_forge_file_index",
-      "package": "core",
-      "file": "packages/core/lib/tools/files.js",
-      "ops": [
-        "file_index"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
-      "name": "sw_forge_file_rename",
-      "package": "core",
-      "file": "packages/core/lib/tools/files.js",
-      "ops": [
-        "file_rename"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
       "name": "sw_forge_interference_detection",
       "package": "core",
       "file": "packages/core/lib/tools/assembly.js",
@@ -836,39 +752,6 @@
       "file": "packages/core/lib/tools/library.js",
       "ops": [
         "library_part"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
-      "name": "sw_forge_log",
-      "package": "core",
-      "file": "packages/core/lib/tools/log.js",
-      "ops": [
-        "journal"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
-      "name": "sw_forge_log_mark",
-      "package": "core",
-      "file": "packages/core/lib/tools/log.js",
-      "ops": [
-        "journal_mark"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
-      "name": "sw_forge_lookup_api",
-      "package": "core",
-      "file": "packages/core/lib/tools/lookup.js",
-      "ops": [
-        "lookup_api"
       ],
       "support": {
         "level": "stable"
@@ -924,17 +807,6 @@
       "file": "packages/core/lib/tools/history.js",
       "ops": [
         "redo"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
-      "name": "sw_forge_ref_geometry",
-      "package": "core",
-      "file": "packages/core/lib/tools/capture.js",
-      "ops": [
-        "ref_geometry"
       ],
       "support": {
         "level": "stable"
@@ -1007,17 +879,6 @@
       }
     },
     {
-      "name": "sw_forge_sketch_lengths",
-      "package": "core",
-      "file": "packages/core/lib/tools/sketch_extra.js",
-      "ops": [
-        "sketch_lengths"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
       "name": "sw_forge_sketch_mirror",
       "package": "core",
       "file": "packages/core/lib/tools/sketch_extra.js",
@@ -1067,17 +928,6 @@
       "file": "packages/core/lib/tools/inspect.js",
       "ops": [
         "view"
-      ],
-      "support": {
-        "level": "stable"
-      }
-    },
-    {
-      "name": "sw_gate_census",
-      "package": "core",
-      "file": "packages/core/lib/tools/gate.js",
-      "ops": [
-        "census"
       ],
       "support": {
         "level": "stable"
@@ -2633,7 +2483,7 @@
     ],
     "counts": {
       "tools": {
-        "stable": 103,
+        "stable": 88,
         "beta": 11,
         "experimental": 0,
         "planned": 0,
@@ -2647,7 +2497,7 @@
         "deprecated": 0
       },
       "total": {
-        "stable": 221,
+        "stable": 206,
         "beta": 29,
         "experimental": 1,
         "planned": 0,

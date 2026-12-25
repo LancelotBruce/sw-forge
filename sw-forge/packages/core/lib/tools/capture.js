@@ -1,10 +1,7 @@
 /**
- * 截图与参考几何显示。
+ * 截图工具（公开工具治理：ref_geometry 已下沉为 opOnly）。
  *
- * 两个原来只活在 op 层的入口，补成工具：
- *   capture      单视角宽幅截图（长件、工程图用；view 是 2×2 看板，这个是单张）
- *   ref_geometry 参考几何显示开关（基准面/草图/原点/轴/曲线），截图前后自己恢复
- *
+ * capture 单视角宽幅截图（长件、工程图用；view 是 2×2 看板，这个是单张）。
  * capture 会把基准面/草图/原点/轴临时藏掉再拍，结束后还原——所以别在
  * 等待截图的中途手动改显示设置，否则还原值会被你改的值顶掉。
  */
@@ -13,8 +10,6 @@ import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { defineTool } from '../registry.js'
 import { textOnly, withImage, failure } from './common.js'
-
-const REF_KEYS = ['planes', 'sketches', 'origins', 'axes', 'curves', 'temp_axes']
 
 export function makeCaptureTools({ call, ctx, getAttachments }) {
   return [
@@ -106,64 +101,6 @@ export function makeCaptureTools({ call, ctx, getAttachments }) {
             }
           } catch (error) {
             return { text: `${lines.join('\n')}\n（图已落盘，但没能送进对话：${error.message}）` }
-          }
-        } catch (error) {
-          return failure(error)
-        }
-      },
-    }),
-
-    defineTool({
-      name: 'sw_forge_ref_geometry',
-      description:
-        '查或改参考几何的显示开关（基准面/草图/原点/轴/曲线/临时轴）。' +
-        '截图被异常中断后显示没还原时，用 action=show 一次性恢复。',
-      parameters: {
-        type: 'object',
-        properties: {
-          action: {
-            type: 'string',
-            description: 'status（默认，只读）/ hide / show / set（set 时用下面的布尔键显式给值）。',
-          },
-          kinds: {
-            type: 'array',
-            items: { type: 'string' },
-            description: `要处理的类别，默认全部：${REF_KEYS.join(' / ')}。`,
-          },
-          planes: { type: 'boolean', description: 'action=set 时：基准面是否显示。' },
-          sketches: { type: 'boolean', description: 'action=set 时：草图是否显示。' },
-          origins: { type: 'boolean', description: 'action=set 时：原点是否显示。' },
-          axes: { type: 'boolean', description: 'action=set 时：基准轴是否显示。' },
-          curves: { type: 'boolean', description: 'action=set 时：曲线是否显示。' },
-          temp_axes: { type: 'boolean', description: 'action=set 时：临时轴是否显示。' },
-          doc: { type: 'string', description: '目标文档。省略时用当前活动文档。' },
-        },
-        additionalProperties: false,
-      },
-      output: textOnly,
-      timeoutMs: 60_000,
-      async execute(args, exec) {
-        try {
-          const d = await call('ref_geometry', args, exec)
-          const toggles = d.toggles ?? {}
-          if (d.action === 'status') {
-            const shown = Object.entries(toggles).filter(([, v]) => v === true).map(([k]) => k)
-            const hidden = Object.entries(toggles).filter(([, v]) => v !== true).map(([k]) => k)
-            return {
-              text: `参考几何：显示 ${shown.length ? shown.join('/') : '（无）'}；隐藏 ${
-                hidden.length ? hidden.join('/') : '（无）'
-              }`,
-            }
-          }
-          const changed = Object.entries(d.changed ?? {})
-          return {
-            text:
-              `参考几何已 ${d.action}：` +
-              (changed.length
-                ? changed
-                    .map(([k, v]) => `${k} ${v?.before}→${v?.after}`)
-                    .join('，')
-                : '没有可改的类别（kinds 全不认识）'),
           }
         } catch (error) {
           return failure(error)

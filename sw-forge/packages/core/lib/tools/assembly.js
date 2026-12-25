@@ -409,57 +409,5 @@ export function makeAssemblyTools({ call }) {
     },
   })
 
-  const study = defineTool({
-    name: 'sw_forge_design_study',
-    description: '批量试算尺寸变体，输出体积、质量和包围盒。',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        variants: {
-          type: 'array',
-          description: '变体列表，最多 50 个',
-          items: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              label: { type: 'string', description: '这个变体的名字，如 "t=10"' },
-              dims: {
-                type: 'object',
-                additionalProperties: { type: 'number' },
-                description: '尺寸全名 → mm 值',
-              },
-            },
-            required: ['dims'],
-          },
-        },
-        restore: { type: 'boolean', description: '结束后恢复原值，默认 true；只在明确要保留最后一次结果时才传 false' },
-        doc: { type: 'string', description: '目标文档；留空用当前活动文档' },
-      },
-      required: ['variants'],
-    },
-    output: textOnly,
-    timeoutMs: 600_000,
-    async execute(args, exec) {
-      try {
-        const d = await call('study', args, exec)
-        const lines = [`${d.document}：${d.count} 个变体，共 ${d.seconds} s`]
-        for (const row of d.variants ?? []) {
-          const dims = Object.entries(row.dims ?? {}).map(([k, v]) => `${k}=${v}`).join(' ')
-          lines.push(
-            `  ${row.label}: ${dims} → 体积 ${round(row.volumeMm3, 1)} mm³` +
-              (row.bboxMm ? `，包围盒 ${row.bboxMm.map((v) => round(v)).join('×')}` : '') +
-              `，重建 ${row.rebuild ? 'OK' : '有错'}，${row.seconds} s`,
-          )
-        }
-        if (d.restored) lines.push(`恢复后体积 ${round(d.restored.volumeMm3, 1)} mm³（应等于扫描前）`)
-        else lines.push('未恢复：尺寸停在最后一个变体（restore=false）')
-        return { text: lines.join('\n') }
-      } catch (error) {
-        return failure(error)
-      }
-    },
-  })
-
-  return [assembly, interference, bom, study]
+  return [assembly, interference, bom]
 }

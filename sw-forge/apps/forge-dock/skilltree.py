@@ -28,19 +28,19 @@ PACKAGES = [
         "desc": "文档读写、草图与建模、装配检查、材料、视图交付与开发诊断",
         "color": "#3B82F6",
         "branches": [
-            ("文件与文档", "新建、打开、保存、导出、属性与文件索引", [
+            ("文件与文档", "新建、打开、保存、导出、属性与文件组织", [
                 "sw_forge_new", "sw_forge_open", "sw_forge_save", "sw_forge_close",
-                "sw_forge_status", "sw_forge_export", "sw_forge_file_index",
-                "sw_forge_file_rename", "sw_forge_file_folder",
+                "sw_forge_status", "sw_forge_export",
                 "sw_doc_get_props", "sw_doc_set_props",
+                "file_index", "file_rename", "file_folder",
             ]),
             ("草图与建模", "草图绘制、尺寸、转换/偏移/镜像与拉伸建模", [
                 "sw_forge_build", "sw_forge_dimension", "sw_forge_sketch_face",
                 "sw_forge_sketch_convert", "sw_forge_sketch_offset",
-                "sw_forge_sketch_mirror", "sw_forge_sketch_lengths",
+                "sw_forge_sketch_mirror", "sketch_lengths",
             ]),
-            ("参考几何", "基准面、参考几何与基准轴", [
-                "sw_forge_ref_plane", "sw_forge_ref_geometry", "sw_forge_axis",
+            ("参考几何", "基准面、基准轴与参考几何", [
+                "sw_forge_ref_plane", "sw_forge_axis", "ref_geometry",
             ]),
             ("编辑与撤销", "撤销与重做", [
                 "sw_forge_undo", "sw_forge_redo",
@@ -49,29 +49,30 @@ PACKAGES = [
                 "sw_forge_assembly", "sw_forge_interference_detection",
                 "sw_forge_bill_of_materials", "motion", "combine",
             ]),
-            ("测量与分析", "质量、测量与设计研究", [
-                "sw_forge_mass_properties", "sw_forge_measure_mesh", "sw_forge_design_study",
+            ("测量与分析", "质量属性、离线网格测量、设计研究与特征树回读", [
+                "sw_forge_mass_properties", "sw_forge_measure_mesh",
+                "study", "doc_tree",
             ]),
             ("交付核验", "交付审计、保留检查、闸门统计与交付证据核验", [
-                "sw_forge_delivery_audit", "sw_gate_census", "check_retention", "verify_delivery",
+                "sw_forge_delivery_audit", "census", "check_retention", "verify_delivery",
             ]),
             ("视图、截图与参考图", "视图、截图、剖面、参考图描线与叠加、窗口控制", [
                 "sw_forge_view", "sw_forge_capture", "sw_forge_section",
                 "ref_trace", "ref_overlay", "win_frame",
             ]),
-            ("材料与资料库", "材料读写、库零件与 API 查表", [
+            ("材料与资料库", "材料读写、标准件库与离线 API 查证", [
                 "sw_doc_material", "sw_doc_materials", "sw_forge_library_part",
-                "sw_forge_lookup_api",
+                "lookup_api",
             ]),
             ("模板逆向", "模板特征树/草图/尺寸提取与派生重建", [
                 "template_reverse",
             ]),
-            ("开发与日志", "开发闸会话、日志标记与 Bug 上报", [
-                "sw_forge_dev_new", "sw_forge_dev_list", "sw_forge_dev_close",
-                "sw_forge_dev_gate", "sw_forge_log", "sw_forge_log_mark", "sw_forge_bug_report",
+            ("开发与日志", "开发闸会话、日志标记与 Bug 上报（opOnly）", [
+                "dev_new", "dev_list", "dev_close", "dev_gate",
+                "journal", "journal_mark", "bug_report",
             ]),
-            ("诊断与恢复", "环境健康检查、模态框恢复与端到端自检", [
-                "health_check", "recover", "selftest",
+            ("诊断与恢复", "环境健康检查、模态框恢复、端到端自检与诊断着色", [
+                "health_check", "recover", "selftest", "diag_tint", "diag_clear",
             ]),
         ],
     },

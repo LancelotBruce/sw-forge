@@ -97,8 +97,8 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | op | 工具 | op | 工具 |
 |---|---|---|---|
 | `capture` | `sw_forge_capture` | `drawing_pick` | `sw_dwg_pick` |
-| `ref_geometry` | `sw_forge_ref_geometry` | `drawing_dimension` | `sw_dwg_dimension` |
-| `sketch_lengths` | `sw_forge_sketch_lengths` | `drawing_dimensions` | `sw_dwg_dimensions` |
+| `ref_geometry` | opOnly（原 `sw_forge_ref_geometry` 已下沉） | `drawing_dimension` | `sw_dwg_dimension` |
+| `sketch_lengths` | opOnly（原 `sw_forge_sketch_lengths` 已下沉） | `drawing_dimensions` | `sw_dwg_dimensions` |
 | `sketch_mirror` | `sw_forge_sketch_mirror` | `gb_lookup` | `sw_gb_lookup` |
 | `material` | `sw_doc_material` | `drawing_check` | `sw_dwg_check` |
 | `materials` | `sw_doc_materials` | `feat_mirror` | `sw_feat_mirror` |
@@ -255,16 +255,16 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 3. 下一次 op 请求自动重建子进程，新代码生效
 4. 子进程 stderr 落在 `D:\DSH-MODELING\work\logs\sw-bridge-stderr.log`，也可以 `GET /log?n=60`
 
-**桥自己的事查事件流水**（`sw_forge_log source=bridge`，落盘 `logs\bridge-events-YYYYMMDD.jsonl`，重启不丢、留 30 天）：提交/结束（ok、code、耗时）、`busy`（被谁挡住、挡了多久）、`pending`（窗口到点）、`stalled`（看门狗判无输出）、`reload` / `reload_denied`、`child_spawn` / `child_ready`（几个 op、启动多久）/ `child_exit`（返回码、预期原因还是 `died` 意外、末几行 stderr）。「刚才那步怎么没跑 / 为什么被拒 / 子进程怎么死的」先看这里，别先怀疑 trim 了 SW。命令行等价物：`sw events`。
+**桥自己的事查事件流水**（op `journal source=bridge`，opOnly；原 `sw_forge_log` 已下沉，落盘 `logs\bridge-events-YYYYMMDD.jsonl`，重启不丢、留 30 天）：提交/结束（ok、code、耗时）、`busy`（被谁挡住、挡了多久）、`pending`（窗口到点）、`stalled`（看门狗判无输出）、`reload` / `reload_denied`、`child_spawn` / `child_ready`（几个 op、启动多久）/ `child_exit`（返回码、预期原因还是 `died` 意外、末几行 stderr）。「刚才那步怎么没跑 / 为什么被拒 / 子进程怎么死的」先看这里，别先怀疑 trim 了 SW。命令行等价物：`sw events`。
 
 **开发期临时零件走 SW Forge 的「开发草稿」工具（`dev_*` op / `sw_forge_dev_*`），不许裸 `sw.NewDocument` / `sw_forge_new`**（2026-12-16 定，之前探针堆了 16 个「零件N」没关被用户点名）：
 
 | op | JS 工具 | 干什么 |
 |---|---|---|
-| `dev_new` | `sw_forge_dev_new` | **建件即命名**：`{name:"圆周阵列", purpose:"这一件验什么"}` → `work\tests\测试_圆周阵列_01.SLDPRT`（编号自动往下排，`index` 可指定）。不给 `name` 或 `purpose` 直接报错。**受试验预算闸约束**（见下） |
-| `dev_list` | `sw_forge_dev_list` | 看现状：测试件有哪些（标题/路径/脏）、草稿账本还挂着什么、有没有没名字的空壳、本窗口预算余量 |
-| `dev_close` | `sw_forge_dev_close` | 关指定测试件（`doc`，标题或路径都认）；`delete:true` 连文件一起删——**只删 `work\tests` 里的**，别处一律 `NOT_TEST`；`stale:true`（不配 doc）一次删掉 tests 目录里当前没开着的全部 `测试_*.SLDPRT`；`all:true` 才清草稿账本 |
-| `dev_gate` | `sw_forge_dev_gate` | **试验预算闸**：看本窗口已建几个 / 还剩几个 / 卡在哪（`allowNext`、`blockers`）；`reset:true` + `note` 手动开新窗口 |
+| `dev_new` | opOnly | **建件即命名**：`{name:"圆周阵列", purpose:"这一件验什么"}` → `work\tests\测试_圆周阵列_01.SLDPRT`（编号自动往下排，`index` 可指定）。不给 `name` 或 `purpose` 直接报错。**受试验预算闸约束**（见下） |
+| `dev_list` | opOnly | 看现状：测试件有哪些（标题/路径/脏）、草稿账本还挂着什么、有没有没名字的空壳、本窗口预算余量 |
+| `dev_close` | opOnly | 关指定测试件（`doc`，标题或路径都认）；`delete:true` 连文件一起删——**只删 `work\tests` 里的**，别处一律 `NOT_TEST`；`stale:true`（不配 doc）一次删掉 tests 目录里当前没开着的全部 `测试_*.SLDPRT`；`all:true` 才清草稿账本 |
+| `dev_gate` | opOnly | **试验预算闸**：看本窗口已建几个 / 还剩几个 / 卡在哪（`allowNext`、`blockers`）；`reset:true` + `note` 手动开新窗口 |
 
 **试验预算闸（2026-12-17 定，dev_new 必过）**：原先的文档预算守卫只拦 `new/open`，`dev_new` 全绕过；而且它数「当前开着的文档数」——「建一件→测完关掉→再建一件」的循环永远不触发（实撞：8 字形莫比乌斯环调参一晚 dev_new 连开 26 件）。现在 `dev_new` 进门就过闸：
 - `purpose` 必填（一句话说清这一件验什么，≤160 字），不写清直接 `BAD_REQUEST`；

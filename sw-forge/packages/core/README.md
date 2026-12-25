@@ -5,14 +5,14 @@ SolidWorks 工具包（Node 工具 + Python 桥 op）。**系列里的核心包*
 八个包共用一条 Python 通道、一个 SolidWorks 实例：
 
 ```
-sw-forge            核心：文档 / 建模 / 检查 / 装配 / 材料 / 开发闸 / 离线API查证   43 个工具   ← 本包，通道归它管
-sw-forge-feature    圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 孔 / 螺纹    22 个工具
-sw-forge-surface    曲面                        6 个工具
-sw-forge-mesh       网格与逆向                   3 个工具（+1 封存）
+sw-forge            核心：文档 / 建模 / 检查 / 装配 / 材料 / 测量            30 个工具   ← 本包，通道归它管
+sw-forge-feature    圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 孔 / 螺纹    24 个工具
+sw-forge-surface    曲面                        8 个工具
+sw-forge-mesh       网格与逆向                   10 个工具（+1 封存）
 sw-forge-param      参数 / 配置 / 方程式          5 个工具
-sw-forge-drawing    工程图 / 明细表 / 国标        14 个工具
+sw-forge-drawing    工程图 / 明细表 / 国标        18 个工具
 sw-forge-sheetmetal 钣金                          1 个工具
-sw-forge-analysis   DFM 工艺自检与分析校验        2 个工具
+sw-forge-analysis   DFM 工艺自检与分析校验        3 个工具
 ```
 
 **本包必须先装。** 它起 Python 进程、持有唯一的桥；另外七个包只发 op 名进来，不自起进程——
@@ -24,17 +24,13 @@ sw-forge-analysis   DFM 工艺自检与分析校验        2 个工具
 
 ---
 
-## 核心工具（节选，完整 43 个见仓库 TOOLS.md）
+## 核心工具（节选，完整 30 个见仓库 TOOLS.md；另有 15 个开发/日志/文件/运维 op 已下沉 opOnly）
 
 | 工具 | 用途 |
 | --- | --- |
 | `sw_forge_status` | 桥、SolidWorks、当前文档与**已开文档清单**、SW 占用的内存，开工前必查 |
-| `sw_forge_lookup_api` | **离线查 SolidWorks API**：接口+成员查签名/常量，或中英文关键词搜候选；只读 `docs/api-index.json` 与本机 `*.tlb`，不连 SW、不占实机窗口 |
 | `sw_forge_measure_mesh` | **离线 STL 网格测量（D3）**：`kind=angle`（角度/两直线/探针面法向）、`gap`（两实体最近间隙）、`thickness`（射线材质段/最薄壁厚，25 探针投票）、`closest`（点到网格最近点）；不连 SW，SW 文档先导出 STL；SW 质量/体积用 `sw_forge_mass_properties` |
 | `sw_forge_library_part` | **本地标准件库（D9）**：99 规格 / 14 族 ISO/DIN 常用件，`op=list/get/import`；`import` 校验 SHA-256 后复制 STEP/STL 到工作目录并返回 `libraryRef`，不连 SW |
-| `sw_forge_file_index` | **只读文档/模型索引（D6）**：`list/search/refresh/index` 扫描/筛选/缓存索引，不连 SW，不改名不移动源文件 |
-| `sw_forge_file_rename` | **文件级重命名/同卷移动（D6）**：纯离线，`source` + `target` 或 `newName`；默认不覆盖、支持 `dryRun`；SW 占用时报 `FILE_LOCKED` |
-| `sw_forge_file_folder` | **本地文件夹组织（D6）**：纯离线操作 `$SW_FORGE_WORK` 下真实目录（不建 `.folders.json`）；`action=list/create/rename/delete`，`delete` 只删空目录，支持 `dryRun` |
 | `sw_forge_undo` / `sw_forge_redo` | **撤销/重做（D5）**：必带 `doc`，`steps` 1–50；调 `EditUndo2`/`EditRedo2`，回前后快照与 `changed`（空栈静默时 `changed=false` + warning） |
 | `sw_forge_new` | 新建零件（用 SW 默认模板，不覆盖任何文件） |
 | `sw_forge_open` | 打开已有文件，默认只读（`readOnly` / `read_only` 都认）；打开即激活 |
@@ -44,22 +40,11 @@ sw-forge-analysis   DFM 工艺自检与分析校验        2 个工具
 | `sw_forge_close` | **先保存再关，回收内存**：只关本桥动过的，`all` / `untitled` / `save` / `force` 控范围 |
 | `sw_forge_export` | STL / STEP / PDF，只写目标文件 |
 | `sw_forge_view` | 四视角看板 PNG：藏实体拍纯背景做轮廓取景，2×2 拼板带体积/包围盒标注 |
-| `sw_forge_log` | 读流水账：`view=timeline` 逐步时间线 / `view=summary` 分段汇总；`source=bridge` 读桥层事件（BUSY/pending/子进程生死/reload） |
-| `sw_forge_log_mark` | 往流水账里插一条人工标记，不动模型 |
-| `sw_gate_census` | 只读清点：文档总数、空壳、未保存、按类型分布、本桥建的、内存、最近 op 耗时 |
 | `sw_forge_dimension` | 自动打草图尺寸（AutoDimension2 基准线法），`sketch` 指定草图，失败回落只读核对 |
 | `sw_forge_sketch_face` | 在实体面上建草图（2026-12-10 实机验收：顶面 Φ10 通孔 V=30429.204，比值 1.0000） |
 | `sw_forge_assembly` | 装配：插零件/子装配、固定浮动、组件账、`mate` 建配合（基准面或**实体面**：圆柱/平面几何谓词）、位姿 `move`/`rotate`/`explode`/`replace`/`remove` |
 | `sw_forge_interference_detection` | 干涉检测：重叠组件对与重叠体积 |
 | `sw_forge_bill_of_materials` | BOM：按文件+配置聚合，数量与质量 |
-| `sw_forge_design_study` | 参数扫描：改尺寸→重建→读体积，≤50 变体，结束恢复原值 |
-| `sw_dwg_view` | 工程图四视图：已存盘零件 → A4 图纸，本地化视图名候选链 + 1:1 比例，可 `save` 落盘 |
-| `sw_dwg_title` | 标题栏：`SetupSheet5` 复位图纸比例 + 写「名称/代号/材料」 |
-| `sw_dwg_annotate` | 模型尺寸导入（`InsertModelAnnotations4`），`markModel` 可先批量标记；默认把字面 `<MOD-DIAM>` 前缀规范化为真实 Ø（局部 Arial） |
-| `sw_dwg_section` | 剖视图：父视图上画剖切线 → 「剖面视图 A-A」，可设深度与自由放置 |
-| `sw_dwg_export` | 工程图导出 DXF/DWG/PDF；DXF 回传 LINE/CIRCLE/ARC/DIMENSION 图元计数，供激光/线切割外协下料 |
-| `sw_forge_dfm_review` | 工艺自检：壁厚/成型空间/悬垂/孔径/折弯/割缝，内置 9 档（bambu-x1c / fdm-generic / sla / cnc-3axis / edm-generic / turning-generic / sheet-metal-generic / laser-cutting-generic / injection-molding-generic），`status` 恒为 `review_required` 或 `blocked` |
-| `sw_forge_dfm_profiles` | 列出内置工艺档位与阈值指纹，纯文件读取 |
 
 **一个零件的完整流程是 `new → build → inspect → save → close`。** 不 close 就一直占着内存，
 一个零件约 1.6 GB。
@@ -81,7 +66,7 @@ agent 循环里反复调 `new`，SolidWorks 里会堆出一排"零件 1、零件
 - 阈值走环境变量：`SW_FORGE_DOC_BUDGET`（默认 25）、`SW_FORGE_BLANK_BUDGET`（默认 3）
 - **触线时先自动回收再判定**：`_reclaim()` 收掉归属簿里认得且未落盘的，收完低于上限就放行。
   只收本桥建的东西——落盘的和用户手开的一律不碰
-- 想看清现状用 `sw_gate_census`（只读，不阻断）
+- 想看清现状用 op `census`（原 JS 工具已下沉 opOnly；只读，不阻断）
 
 ---
 
@@ -135,7 +120,7 @@ $SW_FORGE_WORK\logs\run-20261208-162023-32436.jsonl     # SW_FORGE_LOG_DIR / 配
 - 一行一个 JSON：`t / run / seq / kind(session|op|step|mark) / op / args / ok / ms / code / msg / doc / mem / res`
 - **`build` 展开成 1 条 op + N 条 step**：模型"做了几步"按 step 算，step 上带 SW 回读的特征名（`草图1` / `凸台-拉伸1`）
 - **被守卫拦下的请求也留痕**：`DOC_BUDGET_REPEAT_NEW` / `SW_BUSY` 同样占一行，"为什么被拦"本身就是复盘材料
-- 读回放：`sw_forge_log`（`view=timeline` 逐步 / `view=summary` 按段汇总），打标记：`sw_forge_log_mark`
+- 读回放：op `journal`（`view=timeline` 逐步 / `view=summary` 按段汇总），打标记：op `journal_mark`（原 JS 工具已下沉 opOnly）
 - 关掉录制：env `SW_FORGE_LOG=0`；读流水账的两个 op 不记自己，免得"我读了 40 次"
 
 
@@ -222,7 +207,10 @@ packages/core/
 │     ├─ document.js      new / open / save / close
 │     ├─ build.js         build
 │     ├─ inspect.js       inspect / export / view
-│     └─ gate.js          sw_gate_census
+│     ├─ props.js / measure.js / geom.js / capture.js
+│     ├─ dimension.js / sketch.js / sketch_extra.js
+│     ├─ assembly.js / material.js / library.js
+│     └─ history.js / audit.js
 └─ py/
    ├─ forge_server.py     主循环 + op 自动发现 + 文档预算守卫 + 归属簿 + _reclaim
    ├─ doc_guard.py        写操作文档守卫（doc 必填 / 防重名 / 用户件指纹确认 / M3 PID+配置+update_stamp 身份绑定）

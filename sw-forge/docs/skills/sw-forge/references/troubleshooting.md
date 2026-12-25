@@ -4,7 +4,7 @@
 > 主入口与硬约束见 ../SKILL.md；本文件保留迁出的完整参数与坑位，不删细节。
 
 ## 核心 op 参数速查
-- `lookup_api` — 离线查证 SolidWorks API 签名/枚举常量（工具 `sw_forge_lookup_api`）：`interface`+`member` 精确查，`query` 英文/中文任务词搜候选（多候选不猜），不连 SW、不占实机窗口
+- `lookup_api` — 离线查证 SolidWorks API 签名/枚举常量（op `lookup_api`，opOnly）：`interface`+`member` 精确查，`query` 英文/中文任务词搜候选（多候选不猜），不连 SW、不占实机窗口
 **查证（ops_lookup，1）**
 **撤销 / 重做（ops_history，2）**
 - `undo` — 撤销建模步骤（工具 `sw_forge_undo`，D5，写操作必带 `doc`）：`steps` 1–50 默认 1；调 `IModelDoc2.EditUndo2(steps)`，返回前后快照（特征数/实体数/体积/包围盒/末端特征）、`changed`、`delta`、`geom`。空栈或非建模操作 SW 静默返回：`changed=false` + `NO_CHANGE` warning
@@ -62,7 +62,7 @@
 - `inspect`：`diag:auto`（默认，面数 >150 跳过并标 `skipped:true`，不是失败）；`diag:on` 强制跑（千面件极慢）；带缓存（同件二调 `cached:true`）；`features:false` 省 2.2 s；`timing` 三段定位慢在哪。千面件别逐步 `inspect`，用每刀 `removed_mm3` 求和验账。
 - stdout 只许 JSON（调试打 `file=sys.stderr`）。
 
-### Bug 上报包 `bug_report` / `sw_forge_bug_report`
+### Bug 上报包 `bug_report`（opOnly）
 - 纯离线，不连 SolidWorks、不自动发信、不保存 SMTP 密码。`action=create` 收集 `title`/`description`/`steps`/`expected`/`actual`/`severity`/`component`/`op`/`errorCode`/`errorMessage`/`reporterEmail`，附环境、桥 `/health`（1 s 超时，不挡报告）、最近失败 op 与脱敏日志尾部。
 - 产物落在 `$SW_FORGE_WORK\bugs\<bugId>\`：`report.md`、`report.json`、`bundle.zip`（脱敏日志在 `logs/`）、`bug_report.eml`、`mail.json`。日志里的盘符/UNC 路径、用户名、邮箱、`token`/`password`/`secret`/`api_key`/`Authorization`/`Bearer` 都会替换为 `<PATH>`/`<USER>`/`<EMAIL>`/`<REDACTED>`。
 - `.eml` 带 `X-Unsent:1`，Outlook 等邮件客户端会当未发送草稿打开；收件人硬编码为 `BUG_MAIL_TO_DEFAULT`（当前 `lancelotbruce@users.noreply.github.com`，本机可用配置 `bug_mail_to` 或测试环境变量 `SW_FORGE_BUG_MAIL_TO` 覆盖，**工具入参不接受收件人**）。使用者自己的发件地址由邮箱客户端带出；`reporterEmail` 可选，填了会写进正文与 `Reply-To`，不填则正文留一行让使用者补填。
