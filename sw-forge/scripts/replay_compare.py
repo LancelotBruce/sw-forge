@@ -216,7 +216,7 @@ def compare_facts(template, replay, thresholds=None, confirmed_face_merge=False,
                "pass", rfaces, tfaces, detail="已确认的合并映射生效")
     else:
         _check(checks, "L2", "faces_equal", "面数 1:1（或已确认合并映射）",
-               "fail", rfaces, tfaces, detail="多出 %+d 个面" % faces_delta)
+               "fail", rfaces, tfaces, detail="比模板 %+d 个面" % faces_delta)
 
     tedges, redges = tdoc.get("edges"), rdoc.get("edges")
     edges_delta = (int(redges) - int(tedges)) if (tedges is not None and redges is not None) else None
@@ -231,7 +231,7 @@ def compare_facts(template, replay, thresholds=None, confirmed_face_merge=False,
                "pass", redges, tedges, detail="已确认的合并映射生效")
     else:
         _check(checks, "L2", "edges_equal", "边数 1:1（或已确认合并映射）",
-               "fail", redges, tedges, detail="多出 %+d 条边" % edges_delta)
+               "fail", redges, tedges, detail="比模板 %+d 条边" % edges_delta)
 
     fdev = _num(rl2.get("max_face_deviation_mm"))
     fdev_tol = float(th["face_deviation_mm"])
@@ -253,7 +253,7 @@ def compare_facts(template, replay, thresholds=None, confirmed_face_merge=False,
     else:
         _check(checks, "L2", "sketch_count", "草图数量一致",
                "fail", rsketches, tsketches,
-               detail="多出 %d 个草图" % (int(rsketches) - int(tsketches)))
+               detail="比模板 %+d 个草图" % (int(rsketches) - int(tsketches)))
 
     for key, label in (("constraint_count", "草图约束数量一致"),
                        ("driven_dimension_count", "驱动尺寸数量一致")):

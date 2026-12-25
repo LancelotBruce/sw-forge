@@ -48,10 +48,10 @@ def test_t15_anchor_fixture():
     _assert(_by_id(rep, "sketch_count")["status"] == "fail", "草图数差应 FAIL")
     _assert(_by_id(rep, "intermediate_overshoot_mm")["status"] == "fail", "外鼓应 FAIL")
     _assert(_by_id(rep, "max_face_deviation_mm")["status"] == "unverified", "缺面偏差应 unverified")
-    _assert(rep["deltas"]["faces_delta"] == 36, "面数差应 +36")
-    _assert(rep["deltas"]["edges_delta"] == 72, "边数差应 +72")
-    _assert(rep["deltas"]["sketches_delta"] == 3, "草图差应 +3")
-    return "anchor: L1=PASS L2=FAIL overall=FAIL (faces +36, edges +72, sketches +3)"
+    _assert(rep["deltas"]["faces_delta"] == 1, "面数差应 +1")
+    _assert(rep["deltas"]["edges_delta"] == -4, "边数差应 -4")
+    _assert(rep["deltas"]["sketches_delta"] == 2, "草图差应 +2")
+    return "anchor: L1=PASS L2=FAIL overall=FAIL (faces +1, edges -4, sketches +2)"
 
 
 def test_t15_tamper_volume_fails_l1():
@@ -66,18 +66,32 @@ def test_t15_tamper_volume_fails_l1():
     return "tamper volume +5%%: L1=FAIL volume_pct=%.4f%%" % c["actual"]
 
 
-def test_t15_tamper_face_and_folder_fail():
+def test_t15_tamper_face_fails_l2():
     t = _load("anchor_template_facts.json")
     r = _load("anchor_replay_t16t18_facts.json")
     bad = copy.deepcopy(r)
     bad["doc"]["faces"] = bad["doc"]["faces"] + 1
+    rep = compare_facts(t, bad)
+    _assert(rep["verdict"]["L1"] == "PASS", "只改错面数不应影响 L1")
+    _assert(rep["verdict"]["L2"] == "FAIL", "改错面数应 L2 FAIL")
+    faces = _by_id(rep, "faces_equal")
+    _assert(faces["status"] == "fail" and faces["actual"] == 23 and faces["expected"] == 21,
+            "面数应为 23 / 模板 21，实际 %s" % faces)
+    _assert(rep["deltas"]["faces_delta"] == 2, "篡改后面数差应 +2")
+    return "tamper face +1: L1=PASS L2=FAIL faces=%s/%s delta=%s" % (
+        faces["actual"], faces["expected"], rep["deltas"]["faces_delta"])
+
+
+def test_t15_bad_folder_fails_l1():
+    t = _load("anchor_template_facts.json")
+    r = _load("anchor_replay_t16t18_facts.json")
+    bad = copy.deepcopy(r)
     bad["doc"]["bad_folders"] = ["文件夹6"]
     rep = compare_facts(t, bad)
     _assert(rep["verdict"]["L1"] == "FAIL", "残余文件夹应 L1 FAIL")
-    _assert(rep["verdict"]["L2"] == "FAIL", "改错面数应 L2 FAIL")
+    _assert(rep["verdict"]["L2"] == "FAIL", "船锚夹具 L2 仍应按基线 FAIL")
     _assert(_by_id(rep, "no_bad_folders")["status"] == "fail", "bad_folders 应 fail")
-    _assert(_by_id(rep, "faces_equal")["actual"] == 58, "面数应为 58")
-    return "tamper face +1/folder: L1=FAIL L2=FAIL faces_delta=%s" % rep["deltas"]["faces_delta"]
+    return "tamper bad folder: L1=FAIL no_bad_folders=fail"
 
 
 def test_t15_all_pass_case():
@@ -99,6 +113,30 @@ def test_t15_all_pass_case():
     rep = compare_facts(t, r)
     _assert(rep["verdict"]["overall"] == "PASS", "全匹配应 PASS: %s" % rep["verdict"])
     return "all-pass synthetic: L1=PASS L2=PASS"
+
+
+def test_t15_cli_gate_and_report():
+    import subprocess
+    tmp = Path(tempfile.mkdtemp(prefix="replay_gate_t15_"))
+    try:
+        out = tmp / "report.json"
+        base = [
+            sys.executable, str(SCRIPTS / "replay_compare.py"),
+            "--template", str(SCRIPTS / "replay_fixtures" / "anchor_template_facts.json"),
+            "--replay", str(SCRIPTS / "replay_fixtures" / "anchor_replay_t16t18_facts.json"),
+            "--out", str(out),
+        ]
+        p_l1 = subprocess.run(base, capture_output=True)
+        _assert(p_l1.returncode == 0, "默认只卡 L1，应返回 0，实际 %s" % p_l1.returncode)
+        rep = json.loads(out.read_text(encoding="utf-8"))
+        _assert(rep["verdict"] == {"L1": "PASS", "L2": "FAIL", "overall": "FAIL"},
+                "CLI 报告 verdict 不符: %s" % rep["verdict"])
+        _assert(not Path(str(out) + ".tmp").exists(), "CLI 输出不应残留 .tmp")
+        p_l2 = subprocess.run(base + ["--require-l2"], capture_output=True)
+        _assert(p_l2.returncode == 1, "--require-l2 应返回 1，实际 %s" % p_l2.returncode)
+        return "cli gate: default rc=0, --require-l2 rc=1, report L1=PASS L2=FAIL"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 class _Clock:
@@ -264,8 +302,10 @@ def main(argv=None):
     tests = [
         ("T15 anchor fixture", test_t15_anchor_fixture),
         ("T15 tamper volume", test_t15_tamper_volume_fails_l1),
-        ("T15 tamper face/folder", test_t15_tamper_face_and_folder_fail),
+        ("T15 tamper face", test_t15_tamper_face_fails_l2),
+        ("T15 bad folder", test_t15_bad_folder_fails_l1),
         ("T15 all-pass", test_t15_all_pass_case),
+        ("T15 cli gate", test_t15_cli_gate_and_report),
         ("T17 sync stable", test_t17_sync_waits_until_stable),
         ("T17 sync timeout", test_t17_sync_timeout_reports_step_and_checkpoint),
         ("T17 sync exception", test_t17_sync_rebuild_exception),

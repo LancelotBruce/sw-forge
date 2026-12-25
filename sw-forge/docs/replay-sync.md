@@ -99,7 +99,7 @@ python scripts\replay_compare.py --template template_facts.json --replay replay_
 说明：
 
 - 本轮 A/B 为了只比较等待策略，legacy 模式也复用了检查点与报告接线；旧手写脚本没有这两项。
-- 本轮验收时用户自己的船锚零件与工程图仍打开，因此 T15 联合报告中的 `no_extra_docs` 如实为 FAIL；除此之外 L1 其余 9 项全部 PASS（体积偏差 0.0228%、面积偏差 0.0113%、bbox 最大偏差 0.5304 mm、模板未变、无坏文件夹）。L2 仍按旧夹具期望报面/边/草图差异，属于 T15 范围。
+- 本轮验收时用户自己的船锚零件与工程图仍打开，因此 T15 联合报告中的 `no_extra_docs` 如实为 FAIL；除此之外 L1 其余 9 项全部 PASS（体积偏差 0.0228%、面积偏差 0.0113%、bbox 最大偏差 0.5304 mm、模板未变、无坏文件夹）。T18 收敛后的新夹具基线为面 `+1`、边 `-4`、草图 `+2`，L2 按预期 FAIL（另有中间外鼓与未采集项）。
 - 同步结果文件：`%LOCALAPPDATA%\sw-forge\tests\t17_ab\sync\report.json`；legacy 对照：`%LOCALAPPDATA%\sw-forge\tests\t17_ab\legacy\report.json`。
 
 复跑命令（输出与检查点都落在 `%LOCALAPPDATA%\sw-forge\tests\`，不会写用户桌面文件）：
@@ -114,6 +114,9 @@ python scripts\replay_anchor_t16_t18.py
 ## 6. 验证命令
 
 ```powershell
+# 全量离线回归（T15 对比门 6 项 + T17 同步/检查点 5 项，共 11 项）
+python scripts\regression_replay_t15_t17.py
+
 # T17 专项离线回归（5 项）
 python scripts\regression_replay_t15_t17.py --only T17
 
@@ -122,4 +125,4 @@ python -m py_compile scripts\replay_sync.py scripts\replay_compare.py scripts\re
 python scripts\contract.py --check
 ```
 
-> 全量 `regression_replay_t15_t17.py` 里的两条 T15 船锚旧夹具期望（2026-12-25 时仍写 +36 面/+72 边）属于 T15 待推进项，不在 T17 收口范围内改动。
+> T15 已于 2026-12-25 收口：船锚夹具期望更新到 T18 收敛后的基线（面 +1 / 边 -4 / 草图 +2），并补齐面数篡改、残余文件夹、CLI 退出码与全匹配用例；全量离线回归 11/11 PASS。`replay_compare.py` 仍是测试/夹具侧独立脚本，不被生产 op 导入。
