@@ -699,6 +699,9 @@ class Child:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            # swd.py 可能以 DETACHED_PROCESS 方式运行；不加 CREATE_NO_WINDOW 时，
+            # 控制台版 python.exe 会为 forge_server.py 新分配一个可见黑框。
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         self.q = queue.Queue()
         self.started_at = time.time()
