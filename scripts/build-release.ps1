@@ -3,7 +3,7 @@
 #   pwsh -NoProfile -File scripts\build-release.ps1 -SourceRepo . -Tag v0.2.3 -OutDir dist
 #
 # SourceRepo 是 sw-forge 仓库根（下面有 sw-forge/ 目录和 LICENSE），也可以指向临时检出的 tag 目录。
-# 产物：完整 zip、稳定别名 zip、八个 npm tgz、SHA256SUMS.txt。
+# 产物：完整 zip、稳定别名 zip、脱敏纯工具包 lite zip（不含 ForgeDock）、八个 npm tgz、SHA256SUMS.txt。
 param(
     [Parameter(Mandatory = $true)]
     [string]$SourceRepo,
@@ -29,7 +29,7 @@ if ([string]$corePkg.version -ne $version) {
     throw "版本不一致：tag $Tag，core package.json 为 $($corePkg.version)"
 }
 
-foreach ($tool in @('node', 'npm')) {
+foreach ($tool in @('node', 'npm', 'python')) {
     if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
         throw "缺少命令：$tool"
     }
@@ -108,6 +108,14 @@ foreach ($pkg in $allPackages) {
 }
 
 Remove-Item -LiteralPath $stage -Recurse -Force
+
+# 脱敏纯工具包（不含 ForgeDock）：复用公开技能包构建器的精确改写与禁用词扫描。
+$liteZip = Join-Path $out "sw-forge-lite-$Tag.zip"
+$publicBuilder = Join-Path $swForge 'scripts\build-public-skill.py'
+& python $publicBuilder -o $liteZip
+if ($LASTEXITCODE -ne 0) { throw "脱敏纯工具包构建失败" }
+$liteStage = Join-Path $out "sw-forge-lite-$Tag"
+if (Test-Path -LiteralPath $liteStage) { Remove-Item -LiteralPath $liteStage -Recurse -Force }
 
 $files = Get-ChildItem -LiteralPath $out -File |
     Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |

@@ -61,16 +61,16 @@ SOURCE_EXCLUDE_SUFFIXES = (".pyc", ".pyo")
 # ---------------------------------------------------------------- 精确改写表
 # file -> [(old, new, expected_count), ...]；old 必须原文命中，否则构建报错。
 NEW_DESCRIPTION = (
-    'description: "sw-forge is a SolidWorks 2024 automation skill package for AI agents on '
+    'description: "sw-forge is a SolidWorks 2025 automation skill package for AI agents on '
     "Windows, including the local Python bridge and server source. It drives SolidWorks on the "
     "same machine through MCP or a loopback HTTP bridge: sketching, parts, features, surfaces, "
     "sheet metal, parameters, assemblies, drawings and BOM, DFM checks, and STL/STEP/PDF/DXF/DWG "
     "export. It runs locally over COM and 127.0.0.1 and does not download remote code. Requires "
-    "licensed SolidWorks 2024, Windows 10/11 x64, Python 3.9+ with pywin32, and a writable "
-    "install directory. 中文：sw-forge 是面向 SolidWorks 2024 的本地自动化技能包，随包附带本地桥与"
+    "SolidWorks 2025, Windows 10/11 x64, Python 3.9+ with pywin32, and a writable "
+    "install directory. 中文：sw-forge 是基于 SolidWorks 2025 的本地自动化技能包，随包附带本地桥与"
     "服务端 Python 源码；通过 MCP 或回环 HTTP 桥驱动本机 SolidWorks，完成建模、装配、出图与校验。"
     "代码仅在本机运行，通过本机 COM 与 127.0.0.1 通信，不下载远程代码。前置：Windows 10/11 x64、"
-    '正版 SolidWorks 2024、Python 3.9+ 与 pywin32、可写安装目录。"'
+    'SolidWorks 2025、Python 3.9+ 与 pywin32、可写安装目录。"'
 )
 
 REQUIREMENTS_SECTION = """
@@ -78,7 +78,7 @@ REQUIREMENTS_SECTION = """
 ## 安装与前置（Requirements）
 
 - **操作系统**：Windows 10/11（x64）。
-- **SolidWorks**：本机已安装并能手动打开零件的正版 SolidWorks 2024（当前在 2024 SP0.1 上完成实机验证；其他主版本默认被版本门禁拦截，需显式放行）。
+- **SolidWorks**：本机已安装并能手动打开零件的 SolidWorks 2025。
 - **Python**：3.9 及以上，安装 `pywin32`（`python -m pip install pywin32`，`import win32com.client` 通过）。
 - **SolidWorks 数据**：Toolbox 标准件库可用（异形孔向导与标准件查表依赖）。
 - **权限**：当前用户可写技能包解压目录与数据目录（默认 `%APPDATA%\\sw-forge`、`%LOCALAPPDATA%\\sw-forge`）。
@@ -113,6 +113,11 @@ TRANSFORMS: dict[str, list[tuple[str, str, int]]] = {
         (
             r'''description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024（建模、草图（含转换实体引用/等距）、特征、倒角、圆角、滚花、阵列、镜像、特征树核验、曲面、钣金、参数化、工程图、装配与配合、BOM、干涉、DFM、STL/STEP/PDF/DXF·DWG 导出、四视图看板、参考图对比）。用户要求实际用 SolidWorks 建模/出图/修改模型/检查模型，或查看 SW 当前文档状态时使用。首选 MCP 的 sw_* 工具；连接器没装才走 HTTP 桥。不含 DSH 插件安装与 SW 软件安装破解。''',
             NEW_DESCRIPTION,
+            1,
+        ),
+        (
+            r'''；ForgeDock 特征树读取 `doc_tree`；''',
+            r'''；特征树只读读取 `doc_tree`；''',
             1,
         ),
         ("# sw-forge（豆包侧使用手册）", "# sw-forge（SolidWorks 2024 自动化技能）", 1),
@@ -184,6 +189,10 @@ SOURCE_REPLACEMENTS: list[tuple[str, str]] = [
     (
         r'''#   5) 同步 SKILL.md 到豆包技能目录（-NoSkill 跳过）''',
         r'''#   5) 同步 SKILL.md 到指定技能目录（-NoSkill 跳过）''',
+    ),
+    (
+        r'''    ForgeDock 的左侧特征树用它；和 inspect 分开是为了避免 inspect 的几何快照''',
+        r'''    特征树界面读取用它；和 inspect 分开是为了避免 inspect 的几何快照''',
     ),
     (
         r'''BUG_MAIL_TO_DEFAULT = "lancelotbruce@users.noreply.github.com"''',
