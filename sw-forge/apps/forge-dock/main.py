@@ -632,7 +632,7 @@ class ForgeDockWindow(QMainWindow):
 
         right = QWidget()
         rv = QVBoxLayout(right)
-        rv.setContentsMargins(22, 18, 22, 8)
+        rv.setContentsMargins(24, 18, 24, 12)
         rv.setSpacing(14)
         header = QHBoxLayout()
         header.setSpacing(12)
@@ -1169,8 +1169,8 @@ class ForgeDockWindow(QMainWindow):
     def _build_raw_logs_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(10)
+        layout.setContentsMargins(16, 14, 16, 16)
+        layout.setSpacing(12)
 
         layout.addWidget(_muted(
             "只读增量监控：SW 桥事件、op 流水账、SolidWorks stderr、SolidWorks 报错/警告弹窗、提示音与崩溃事件、"
@@ -1179,7 +1179,7 @@ class ForgeDockWindow(QMainWindow):
             "不修改 SW 原日志，也不自动重启桥或操作 SW。"))
 
         controls = QHBoxLayout()
-        controls.setSpacing(8)
+        controls.setSpacing(10)
         self.log_source = QComboBox()
         self.log_source.addItem("全部来源", "all")
         for key in ("sw_event", "sw_op", "sw_stderr", "sw_alert", "agent", "monitor"):
@@ -1212,6 +1212,8 @@ class ForgeDockWindow(QMainWindow):
 
         self.log_search = QLineEdit()
         self.log_search.setPlaceholderText("搜索 op / 错误码 / 内容…")
+        self.log_search.setClearButtonEnabled(True)
+        self.log_search.setMinimumHeight(34)
         self.log_search.textChanged.connect(self._render_log_table)
         controls.addWidget(self.log_search, 1)
 
@@ -1244,13 +1246,13 @@ class ForgeDockWindow(QMainWindow):
         detail_card = QFrame()
         detail_card.setObjectName("card")
         dv = QVBoxLayout(detail_card)
-        dv.setContentsMargins(12, 10, 12, 10)
+        dv.setContentsMargins(14, 10, 14, 12)
         dv.setSpacing(8)
         self.log_detail = QPlainTextEdit()
         self.log_detail.setObjectName("consoleOut")
         self.log_detail.setReadOnly(True)
         self.log_detail.setPlaceholderText("选中一条日志查看详情；多选后可勾选多条合并发送")
-        self.log_detail.setFixedHeight(100)
+        self.log_detail.setFixedHeight(116)
         dv.addWidget(self.log_detail)
         actions = QHBoxLayout()
         actions.setSpacing(8)
@@ -1286,15 +1288,18 @@ class ForgeDockWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(12)
 
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        head.addWidget(_section_title("实时概览"))
+        overview = QFrame()
+        overview.setObjectName("overviewBar")
+        ov = QHBoxLayout(overview)
+        ov.setContentsMargins(14, 9, 14, 9)
+        ov.setSpacing(14)
+        ov.addWidget(_section_title("实时概览"))
         self.log_summary = _muted("等待监控…")
-        head.addWidget(self.log_summary)
-        head.addStretch(1)
-        layout.addLayout(head)
+        self.log_summary.setMinimumHeight(20)
+        ov.addWidget(self.log_summary, 1)
+        layout.addWidget(overview)
 
         self.log_tabs = QTabWidget()
         self.action_tab = self._build_actions_tab()
@@ -1308,12 +1313,13 @@ class ForgeDockWindow(QMainWindow):
     def _build_actions_tab(self) -> QWidget:
         tab = QWidget()
         outer = QVBoxLayout(tab)
-        outer.setContentsMargins(10, 10, 10, 10)
-        outer.setSpacing(8)
+        outer.setContentsMargins(16, 14, 16, 16)
+        outer.setSpacing(10)
 
         bar = QHBoxLayout()
-        bar.setSpacing(8)
-        self.action_count = _muted("等待动作…")
+        bar.setSpacing(14)
+        self.action_count = QLabel("等待动作…")
+        self.action_count.setObjectName("actionCount")
         bar.addWidget(self.action_count)
         bar.addStretch(1)
 
@@ -1330,32 +1336,43 @@ class ForgeDockWindow(QMainWindow):
 
         self.action_search = QLineEdit()
         self.action_search.setPlaceholderText("搜索工具 / 动作 / 特征 / 零件…")
+        self.action_search.setClearButtonEnabled(True)
+        self.action_search.setMinimumWidth(230)
+        self.action_search.setMinimumHeight(34)
         self.action_search.textChanged.connect(self._render_action_stream)
         bar.addWidget(self.action_search, 1)
         outer.addLayout(bar)
 
         self.action_link_hint = _muted("点右侧动作会在左侧定位特征；点左侧特征会定位对应动作。")
+        self.action_link_hint.setContentsMargins(2, 0, 2, 0)
         outer.addWidget(self.action_link_hint)
 
         splitter = QSplitter(Qt.Horizontal)
         splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(12)
 
         left = QFrame()
         left.setObjectName("card")
         lv = QVBoxLayout(left)
-        lv.setContentsMargins(12, 10, 12, 12)
-        lv.setSpacing(6)
+        lv.setContentsMargins(16, 14, 16, 14)
+        lv.setSpacing(8)
         lv.addWidget(_muted("当前零件"))
         self.ft_title = QLabel("未打开零件")
-        self.ft_title.setStyleSheet("font-size: 17px; font-weight: 800; color: #FFFFFF;")
+        self.ft_title.setStyleSheet("font-size: 18px; font-weight: 800; color: #FFFFFF;")
+        self.ft_title.setWordWrap(True)
         self.ft_title.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.ft_title.setToolTip("当前 SolidWorks 正在编辑的零件名称")
         lv.addWidget(self.ft_title)
         self.ft_sub = _muted("等待读取特征树…")
         lv.addWidget(self.ft_sub)
 
+        sep = QFrame()
+        sep.setObjectName("hline")
+        sep.setFixedHeight(1)
+        lv.addWidget(sep)
+
         ft_head = QHBoxLayout()
-        ft_head.setSpacing(8)
+        ft_head.setSpacing(6)
         ft_head.addWidget(_section_title("特征树"))
         ft_head.addStretch(1)
         self.ft_expand_btn = _button("展开", ghost=True)
@@ -1375,7 +1392,7 @@ class ForgeDockWindow(QMainWindow):
         self.ft_tree = QTreeWidget()
         self.ft_tree.setHeaderHidden(True)
         self.ft_tree.setColumnCount(1)
-        self.ft_tree.setIndentation(16)
+        self.ft_tree.setIndentation(18)
         self.ft_tree.setRootIsDecorated(True)
         self.ft_tree.setItemsExpandable(True)
         self.ft_tree.setUniformRowHeights(True)
@@ -1385,39 +1402,53 @@ class ForgeDockWindow(QMainWindow):
         self.ft_tree.itemExpanded.connect(self._on_feature_tree_expanded)
         self.ft_tree.itemCollapsed.connect(self._on_feature_tree_collapsed)
         lv.addWidget(self.ft_tree, 1)
-        left.setMinimumWidth(230)
+        left.setMinimumWidth(250)
         splitter.addWidget(left)
 
-        right = QWidget()
-        rv = QVBoxLayout(right)
-        rv.setContentsMargins(0, 0, 0, 0)
-        rv.setSpacing(8)
+        right_split = QSplitter(Qt.Vertical)
+        right_split.setChildrenCollapsible(False)
+        right_split.setHandleWidth(12)
+
         self.action_list = QListWidget()
+        self.action_list.setObjectName("actionList")
         self.action_list.setWordWrap(True)
         self.action_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.action_list.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.action_list.setSpacing(2)
+        self.action_list.setSpacing(3)
+        self.action_list.setMinimumHeight(160)
         self.action_list.currentItemChanged.connect(self.on_action_item_changed)
-        rv.addWidget(self.action_list, 1)
+        right_split.addWidget(self.action_list)
 
         detail_card = QFrame()
         detail_card.setObjectName("card")
+        detail_card.setMinimumHeight(128)
         dv = QVBoxLayout(detail_card)
-        dv.setContentsMargins(10, 8, 10, 10)
-        dv.setSpacing(6)
-        dv.addWidget(_muted("动作详情（含原始技术信息，排障时看这里）"))
+        dv.setContentsMargins(14, 10, 14, 12)
+        dv.setSpacing(8)
+        detail_head = QHBoxLayout()
+        detail_head.setSpacing(8)
+        detail_head.addWidget(_section_title("动作详情"))
+        detail_sub = _muted("排障用 · 含原始记录")
+        detail_sub.setWordWrap(False)
+        detail_sub.setToolTip("排障时查看完整原始技术记录")
+        detail_head.addWidget(detail_sub)
+        detail_head.addStretch(1)
+        dv.addLayout(detail_head)
         self.action_detail = QPlainTextEdit()
         self.action_detail.setObjectName("consoleOut")
         self.action_detail.setReadOnly(True)
-        self.action_detail.setFixedHeight(108)
+        self.action_detail.setMinimumHeight(54)
         self.action_detail.setPlaceholderText("选中一条动作查看详情与原始记录")
-        dv.addWidget(self.action_detail)
-        rv.addWidget(detail_card)
+        dv.addWidget(self.action_detail, 1)
+        right_split.addWidget(detail_card)
+        right_split.setStretchFactor(0, 1)
+        right_split.setStretchFactor(1, 0)
+        right_split.setSizes([430, 150])
 
-        splitter.addWidget(right)
+        splitter.addWidget(right_split)
         splitter.setStretchFactor(0, 2)
-        splitter.setStretchFactor(1, 3)
-        splitter.setSizes([310, 650])
+        splitter.setStretchFactor(1, 5)
+        splitter.setSizes([335, 665])
         outer.addWidget(splitter, 1)
         return tab
 
@@ -3651,18 +3682,33 @@ class ForgeDockWindow(QMainWindow):
         info = counts["info"]
         total = counts["total"]
         unread = self._unread_log_count()
-        prefix = "" if result.get("logsDirExists", True) else "日志目录不存在 · "
-        suffix = " · 未读 %d" % unread if unread else ""
+        c = theme.COLORS
+        def _count(label, value, color=""):
+            if value and color:
+                return "%s <span style='color:%s; font-weight:700'>%s</span>" % (label, color, value)
+            return "%s %s" % (label, value)
+
+        prefix = ("<span style='color:%s'>日志目录不存在</span> · " % c["err"]) if not result.get("logsDirExists", True) else ""
+        parts = [
+            _count("错误", err, c["err"]),
+            _count("已拦截", guard, c["purple"]),
+            _count("警告", warn, c["warn"]),
+            _count("信息", info),
+            _count("共", total),
+        ]
+        parts[-1] = "%s 条" % parts[-1]
         health = result.get("health") or {}
         total_src = int(health.get("total") or 0)
         ok_src = int(health.get("ok") or 0)
+        if unread:
+            parts.append(_count("未读", unread))
         if total_src:
             if ok_src < total_src:
-                suffix += " · 来源异常 %d/%d" % (total_src - ok_src, total_src)
+                parts.append("<span style='color:%s'>来源异常 %d/%d</span>" % (
+                    c["err"], total_src - ok_src, total_src))
             else:
-                suffix += " · 来源正常 %d" % total_src
-        self.log_summary.setText(
-            prefix + "错误 %d · 已拦截 %d · 警告 %d · 信息 %d · 共 %d 条%s" % (err, guard, warn, info, total, suffix))
+                parts.append("<span style='color:%s'>来源正常 %d</span>" % (c["ok"], total_src))
+        self.log_summary.setText(prefix + " · ".join(parts))
         self.overview_log_summary.setText(
             "错误 %d · 已拦截 %d · 警告 %d · 共 %d 条" % (err, guard, warn, total))
         tips = ["日志目录：%s" % (result.get("logsDir") or "—")]

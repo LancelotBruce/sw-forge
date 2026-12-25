@@ -35,6 +35,11 @@ QFrame#sidebar { background: #0E1729; border-right: 1px solid #1D2B45; }
 QFrame#sidebarFooter { background: #111B2E; border: 1px solid #23324D; border-radius: 10px; }
 QFrame#hline { background: #23324D; max-height: 1px; border: none; }
 QFrame#alertBanner { background: #2A1620; border: 1px solid #6B2B3A; border-radius: 8px; }
+QFrame#overviewBar { background: #111B2E; border: 1px solid #23324D; border-radius: 10px; }
+QLabel#actionCount {
+    background: #16233A; color: #DCE8FA; border: 1px solid #2A3C5A;
+    border-radius: 11px; padding: 4px 12px; font-size: 12px; font-weight: 700;
+}
 
 QPushButton {
     background: #1A2942; border: 1px solid #2D4162; border-radius: 8px;
@@ -75,20 +80,26 @@ QListWidget, QTableWidget {
     alternate-background-color: #111B2E; gridline-color: #1E2C44; outline: none;
 }
 QListWidget::item { padding: 5px 6px; border-radius: 4px; }
+QListWidget#actionList {
+    background: #111B2E; border: 1px solid #23324D; border-radius: 12px; padding: 8px;
+}
+QListWidget#actionList::item { padding: 8px 12px; border-radius: 8px; margin: 1px 0; }
+QListWidget#actionList::item:selected { background: #223654; color: #FFFFFF; }
+QListWidget#actionList::item:hover { background: #16233A; }
 QListWidget::item:hover { background: #16233A; }
 QListWidget::item:selected { background: #223654; color: #FFFFFF; }
 QTreeWidget {
     background: #0D1728; border: 1px solid #23324D; border-radius: 8px;
-    outline: none; padding: 4px;
+    outline: none; padding: 8px 6px;
 }
-QTreeWidget::item { padding: 4px 2px; border-radius: 4px; }
+QTreeWidget::item { padding: 6px 4px; border-radius: 4px; }
 QTreeWidget::item:hover { background: #16233A; }
 QTreeWidget::item:selected { background: #223654; color: #FFFFFF; }
 QTabWidget::pane {
     border: 1px solid #23324D; border-radius: 10px; background: #111B2E; top: -1px;
 }
 QTabBar::tab {
-    background: transparent; color: #8EA3C2; padding: 7px 16px;
+    background: transparent; color: #8EA3C2; padding: 9px 18px;
     border: none; font-weight: 600;
 }
 QTabBar::tab:hover { color: #FFFFFF; }
