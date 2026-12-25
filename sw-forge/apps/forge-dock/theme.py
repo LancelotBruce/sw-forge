@@ -90,7 +90,7 @@ QListWidget::item { padding: 5px 6px; border-radius: 4px; }
 QListWidget#actionList {
     background: #111B2E; border: 1px solid #23324D; border-radius: 12px; padding: 8px;
 }
-QListWidget#actionList::item { padding: 8px 12px; border-radius: 8px; margin: 1px 0; }
+QListWidget#actionList::item { padding: 3px 10px; border-radius: 8px; margin: 0; }
 QListWidget#actionList::item:selected { background: #223654; color: #FFFFFF; }
 QListWidget#actionList::item:hover { background: #16233A; }
 QListWidget::item:hover { background: #16233A; }

@@ -520,13 +520,13 @@ class ActionItemDelegate(QStyledItemDelegate):
         text = str(index.data(Qt.DisplayRole) or "")
         view = self.parent()
         try:
-            width = max(220, int(view.viewport().width()) - 44)
+            width = max(200, int(view.viewport().width()) - 36)
         except Exception:  # noqa: BLE001
-            width = max(220, int(option.rect.width()) - 44)
+            width = max(200, int(option.rect.width()) - 36)
         font = index.data(Qt.FontRole)
         metrics = QFontMetrics(font) if isinstance(font, QFont) else option.fontMetrics
         bounds = metrics.boundingRect(0, 0, width, 10000, Qt.TextWordWrap, text)
-        return QSize(width, max(44, bounds.height() + 22))
+        return QSize(width, max(30, bounds.height() + 12))
 
     def paint(self, painter, option, index):
         severity = str(index.data(Qt.UserRole + 1) or "")
@@ -550,6 +550,44 @@ class ActionItemDelegate(QStyledItemDelegate):
             painter.drawRoundedRect(bar, 2, 2)
             painter.restore()
         super().paint(painter, option, index)
+
+
+def _format_duration_ms(ms) -> str:
+    if not isinstance(ms, (int, float)):
+        return ""
+    if ms < 1000:
+        return "%d ms" % int(round(ms))
+    if ms < 60000:
+        return "%.1f s" % (ms / 1000.0)
+    return "%dm%02ds" % (int(ms // 60000), int((ms % 60000) // 1000))
+
+
+def _compact_action_status(action: dict) -> str:
+    """动作列表里只留短状态，完整状态与说明放动作详情。"""
+    status = str(action.get("status") or "").strip().lower()
+    status_label = str(action.get("statusLabel") or "").strip()
+    alerts = action.get("alerts") or []
+    if alerts:
+        base = str(action.get("opStatusLabel") or "成功").strip()
+        labels: list[str] = []
+        for alert in alerts:
+            label = str(alert.get("label") or "告警").strip()
+            if label and label not in labels:
+                labels.append(label)
+        alert_text = "/".join(labels[:2]) if labels else "告警"
+        if len(alerts) > 1:
+            alert_text += "×%d" % len(alerts)
+        return (base + " · " if base else "") + alert_text
+    if status == "running":
+        return "未返回"
+    if status == "ok":
+        return "成功"
+    if status in ("failed", "guarded", "rolled_back", "warn", "error"):
+        return status_label or {
+            "failed": "失败", "guarded": "已拦截", "rolled_back": "已回滚",
+            "warn": "告警", "error": "错误",
+        }.get(status, status)
+    return status_label or status
 
 
 class ForgeDockWindow(QMainWindow):
@@ -1479,14 +1517,14 @@ class ForgeDockWindow(QMainWindow):
         self.action_list.setTextElideMode(Qt.ElideNone)
         self.action_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.action_list.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.action_list.setSpacing(3)
+        self.action_list.setSpacing(2)
         self.action_list.setMinimumHeight(160)
         self.action_list.currentItemChanged.connect(self.on_action_item_changed)
         right_split.addWidget(self.action_list)
 
         detail_card = QFrame()
         detail_card.setObjectName("card")
-        detail_card.setMinimumHeight(128)
+        detail_card.setMinimumHeight(104)
         dv = QVBoxLayout(detail_card)
         dv.setContentsMargins(14, 10, 14, 12)
         dv.setSpacing(8)
@@ -1508,7 +1546,7 @@ class ForgeDockWindow(QMainWindow):
         right_split.addWidget(detail_card)
         right_split.setStretchFactor(0, 1)
         right_split.setStretchFactor(1, 0)
-        right_split.setSizes([430, 150])
+        right_split.setSizes([470, 120])
 
         splitter.addWidget(right_split)
         splitter.setStretchFactor(0, 2)
@@ -1557,30 +1595,34 @@ class ForgeDockWindow(QMainWindow):
 
     @staticmethod
     def _format_action_item(action: dict) -> str:
+        """列表行只保留：时间 · 工具 · 特征/动作 · 短状态 · 用时。"""
         t = str(action.get("time") or "")
         short_t = t[11:19] if len(t) >= 19 else t
         tool = str(action.get("tool") or "").strip()
         title = str(action.get("title") or "操作").strip()
-        head = (short_t + "  " if short_t else "") + (tool or title)
-        meta: list[str] = []
-        if title and title != (tool or title):
-            display_title = title
-            refs = action_log.action_feature_names(action)
-            if refs:
-                display_title += "「%s」" % "、".join(refs[:2])
-            meta.append(display_title)
-        summary = str(action.get("summary") or "").strip()
-        if summary:
-            meta.append(summary)
-        status = str(action.get("statusLabel") or "").strip()
-        if status:
-            meta.append(status)
-        ms = action.get("durationMs")
-        if isinstance(ms, (int, float)):
-            meta.append("%d ms" % int(ms))
+        head = tool or title
+        if (tool and title and title != tool
+                and not title.startswith("执行操作 ")
+                and not title.startswith("调用工具 ")):
+            head = "%s（%s）" % (tool, title)
+        parts: list[str] = [head] if head else []
+        refs = action_log.action_feature_names(action)
+        if refs:
+            shown = refs[:2]
+            feat_text = "、".join(shown)
+            if len(refs) > len(shown):
+                feat_text += " +%d" % (len(refs) - len(shown))
+            parts.append(feat_text)
+        status_text = _compact_action_status(action)
+        if status_text:
+            parts.append(status_text)
+        duration_text = _format_duration_ms(action.get("durationMs"))
+        if duration_text:
+            parts.append(duration_text)
         severity = action_log.action_severity(action)
         mark = {"error": "✖ ", "warn": "⚠ ", "running": "▶ "}.get(severity, "")
-        return mark + head + ("\n    " + " · ".join(meta) if meta else "")
+        time_text = (short_t + "  ") if short_t else ""
+        return mark + time_text + " · ".join(parts)
 
     @staticmethod
     def _action_detail_text(action: dict) -> str:
@@ -1588,9 +1630,14 @@ class ForgeDockWindow(QMainWindow):
         title = str(action.get("title") or "操作").strip()
         head = ("%s · %s" % (tool, title)) if tool and tool != title else title
         lines = ["%s  [%s]" % (head, action.get("statusLabel") or "")]
+        if action.get("time"):
+            lines.append("时间：" + str(action.get("time")))
+        duration_text = _format_duration_ms(action.get("durationMs"))
+        if duration_text:
+            lines.append("用时：" + duration_text)
         summary = str(action.get("summary") or "").strip()
         if summary:
-            lines.append(summary)
+            lines.append("摘要：" + summary)
         refs = action_log.action_feature_names(action)
         if refs:
             lines.append("涉及特征：" + "、".join(refs))
