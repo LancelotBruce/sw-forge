@@ -1,5 +1,12 @@
 # sw-forge-drawing CHANGELOG
 
+## [未发布] 2026-12-25（T25 尺寸公差与配合标注 · 待实机验收）
+
+- 新增 op `drawing_tolerance` 与 JS 工具 `sw_dwg_tolerance`：给工程图已有尺寸对象写/读/清除公差（`IDimensionTolerance`）：`symmetric`（±value）/ `bilateral` / `limit` / `fit`（H7/g6，可 `fitMode=symbolOnly`）/ `basic` / `clear`；写后强制回读，不一致尝试恢复原公差并报 `TOL_READBACK_MISMATCH`。
+- 新增纯函数模块 `packages/drawing/py/tolerance_spec.py`：入参归一化 + GB/T 1800.2 配合极限偏差/间隙过盈范围（复用 `gb_check.lookup_iso_tol`，查不到不猜）。
+- `packages/core/py/sw_com.py`：新增 `drawing_tolerance()`，按 FullName 定位尺寸，读写 `dim.Tolerance`；上下偏差内部按米写入、回包按 mm。
+- 离线回归 `scripts/regression_tolerance_t25.py` 6/6 PASS。真机验收（真实公差标注、回读、PDF 不丢、尺寸移动跟随）待 SolidWorks 窗口空档补跑；当前支持等级标 beta。
+
 ## [未发布] 2026-12-25（工程图出图四项优化）
 
 - `core/py/sw_com.py`：`doc_config()` 对无配置的工程图回退 `图纸:<当前图纸名>`，修复 `save` 被 `SW_DOCUMENT_STATE_UNAVAILABLE` 误拦；新增 `drawing_title_notes()` / `_title_field_of_note()`，按 `$PRPSHEET` 链接与占位文本匹配标题栏注释并逐个 `INote.SetText`，重建重绘后回读确认；`drawing_from_model()` 新增 `auto_layout`（默认按真实轮廓自动排版并避让右下标题栏）、`auto_annotate`/`annotate_types`/`mark_model`/`eliminate_duplicates`（出图后直接导入模型尺寸并归一 Ø 符号）；`drawing_link_title` 新增 `write_model`，`drawing` op 默认不写模型级属性，避免参考零件变脏后保存工程图弹出“必须保存零部件文档”模态框。

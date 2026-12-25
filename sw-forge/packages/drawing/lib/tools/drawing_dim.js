@@ -1,8 +1,9 @@
 /**
- * 工程图尺寸三件：拾取实体、建一条尺寸、管一张尺寸清单。
+ * 工程图尺寸四件：拾取实体、建一条尺寸、管一张尺寸清单、写/读公差与配合。
  *
  * 顺序是死的：先 pick 拿到 {"type":"EDGE","index":N}，再喂给 dimension 的 a/b，
- * 最后用 dimensions 看清单或挪位置。跳过 pick 直接猜 index，选中态会静默失败。
+ * 最后用 dimensions 看清单/挪位置，或喂给 tolerance 的 name 写公差。
+ * 跳过 pick 直接猜 index，选中态会静默失败。
  *
  * 建尺寸前桥会把「创建时弹数值框」关掉（swInputDimValOnCreate=10），
  * 不关的话调用会挂在模态框上——这个闸门在 Python 侧，别在 JS 再关一遍。
@@ -222,10 +223,113 @@ export function makeDrawingDimTools({ call }) {
         }
       },
     }),
+
+    defineTool({
+      name: 'sw_dwg_tolerance',
+      description:
+        '给工程图上已有的真实尺寸写/读尺寸公差或配合代号（Ø30H7/g6、Ø20±0.05）。' +
+        '先用 sw_dwg_dimensions action=list 拿 FullName；支持对称/上下偏差/极限/配合代号，' +
+        '写后强制回读校验，配合代号可附 GB/T 1800.2 极限偏差。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', description: 'set（默认）/ get / clear。' },
+          name: { type: 'string', description: '目标尺寸 FullName（如 "D1@工程图视图1"）。' },
+          kind: {
+            type: 'string',
+            description: 'set 时的公差类型：symmetric（±value）/ bilateral / limit / fit / basic / clear。',
+          },
+          value: { type: 'number', description: 'symmetric 的 ± 值（mm），如 0.05。' },
+          upper: { type: 'number', description: 'bilateral/limit 的上偏差（mm，带符号），如 +0.05。' },
+          lower: { type: 'number', description: 'bilateral/limit 的下偏差（mm，带符号），如 -0.05。' },
+          hole: { type: 'string', description: 'fit 的孔公差带，如 H7。' },
+          shaft: { type: 'string', description: 'fit 的轴公差带，如 g6。' },
+          fit: { type: 'string', description: '也可合并写 fit="H7/g6"（替代 hole/shaft）。' },
+          fitMode: {
+            type: 'string',
+            description: 'fit 显示方式：withTol（默认，代号+数值）/ symbolOnly（只显示代号）。',
+          },
+          nominalMm: {
+            type: 'number',
+            description: 'fit 查 GB/T 1800.2 表用的名义尺寸；省略取该尺寸当前值。',
+          },
+          doc: { type: 'string', description: '工程图文档。省略时用当前活动文档。' },
+        },
+        required: ['name'],
+        additionalProperties: false,
+      },
+      output: textOnly,
+      timeoutMs: 90_000,
+      async execute(args, exec) {
+        try {
+          const d = await call('drawing_tolerance', args, exec)
+          if (d.ok === false) return { text: `${d.code ?? 'TOL_FAILED'}: ${d.message ?? '失败'}` }
+          const t = d.tolerance ?? d.after ?? {}
+          const lines = []
+          if (d.action === 'get') {
+            lines.push(`尺寸 ${d.name}：${describeTol(t)}`)
+          } else if (d.action === 'clear') {
+            lines.push(`已清除尺寸 ${d.name} 的公差（当前：${describeTol(t)}）`)
+          } else {
+            lines.push(`已写入尺寸 ${d.name} 公差：${describeTol(t)}`)
+            lines.push('回读校验：' + (d.readbackVerified === false ? '未完整核验（见下）' : '通过'))
+          }
+          if (d.dimValueMm !== null && d.dimValueMm !== undefined) {
+            lines.push(`公称值 ${round(d.dimValueMm)} mm`)
+          }
+          if (t.readbackWarning) lines.push(`注意：${t.readbackWarning}`)
+          if (d.gb) lines.push(formatGb(d.gb))
+          return { text: lines.join('\n') }
+        } catch (error) {
+          return failure(error)
+        }
+      },
+    }),
   ]
 }
 
 function round(n) {
   const v = Number(n)
   return Number.isFinite(v) ? Math.round(v * 100) / 100 : n
+}
+
+function signed(n) {
+  const v = Number(n)
+  if (!Number.isFinite(v)) return '—'
+  return `${v > 0 ? '+' : ''}${Math.round(v * 1000) / 1000}`
+}
+
+function describeTol(t) {
+  const type = Number(t?.type)
+  if (type === 0) return '无公差'
+  if (type === 1) return '基本尺寸（无上下偏差）'
+  if (type === 4) {
+    const v = t.maxMm ?? (t.minMm !== null && t.minMm !== undefined ? Math.abs(t.minMm) : null)
+    return `对称 ±${v ?? '?'} mm（上 ${signed(t.maxMm)} / 下 ${signed(t.minMm)} mm）`
+  }
+  if (type === 2) return `双向公差 上 ${signed(t.maxMm)} / 下 ${signed(t.minMm)} mm`
+  if (type === 3) return `极限公差 上 ${signed(t.maxMm)} / 下 ${signed(t.minMm)} mm（相对公称值）`
+  if (type === 8 || type === 9) {
+    const code = t.fit ?? [t.hole, t.shaft].filter(Boolean).join('/')
+    const mode = type === 8 ? '带偏差值' : '仅代号'
+    const vals =
+      t.minMm !== null && t.minMm !== undefined
+        ? `，SolidWorks 回读下 ${signed(t.minMm)} / 上 ${signed(t.maxMm)} mm`
+        : ''
+    return `配合 ${code || '?'}（${mode}${vals}）`
+  }
+  return `${t?.typeName ?? '未知公差'}（type=${t?.type ?? '?'}）`
+}
+
+function formatGb(gb) {
+  if (!gb || gb.status !== 'ok') {
+    return `GB 查表：${gb?.message ?? '未执行'}`
+  }
+  const h = gb.hole ?? {}
+  const s = gb.shaft ?? {}
+  const cls = { clearance: '间隙配合', interference: '过盈配合', transition: '过渡配合' }[gb.fitClass] ?? gb.fitClass
+  return (
+    `${gb.std} Φ${round(gb.nominalMm)}：${h.zone} 上 ${h.upper_str} / 下 ${h.lower_str}，` +
+    `${s.zone} 上 ${s.upper_str} / 下 ${s.lower_str}；${cls}，间隙 ${signed(gb.clearanceMinMm)} ~ ${signed(gb.clearanceMaxMm)} mm`
+  )
 }

@@ -2,8 +2,8 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 110,
-    "ops": 129,
+    "tools": 111,
+    "ops": 130,
     "mcpTools": 3,
     "opOnly": 19,
     "byPackage": {
@@ -28,8 +28,8 @@
         "ops": 5
       },
       "drawing": {
-        "tools": 15,
-        "ops": 14
+        "tools": 16,
+        "ops": 15
       },
       "sheetmetal": {
         "tools": 1,
@@ -279,6 +279,19 @@
       ],
       "support": {
         "level": "stable"
+      }
+    },
+    {
+      "name": "sw_dwg_tolerance",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/drawing_dim.js",
+      "ops": [
+        "drawing_tolerance"
+      ],
+      "support": {
+        "level": "beta",
+        "reason": "待 SW2024 实机验收：公差写入/回读、PDF 导出不丢、移动跟随",
+        "since": "0.2.4"
       }
     },
     {
@@ -1586,6 +1599,17 @@
       }
     },
     {
+      "name": "drawing_tolerance",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_drawing.py",
+      "doc": "给工程图上的真实尺寸写/读尺寸公差或配合代号（IDimensionTolerance）。",
+      "support": {
+        "level": "beta",
+        "reason": "待 SW2024 实机验收：公差写入/回读、PDF 导出不丢、移动跟随",
+        "since": "0.2.4"
+      }
+    },
+    {
       "name": "dwg_bom",
       "package": "drawing",
       "file": "packages/drawing/py/ops_bom.py",
@@ -2508,21 +2532,21 @@
     "counts": {
       "tools": {
         "stable": 99,
-        "beta": 11,
+        "beta": 12,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
         "stable": 113,
-        "beta": 15,
+        "beta": 16,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
         "stable": 212,
-        "beta": 26,
+        "beta": 28,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
@@ -2537,6 +2561,11 @@
       "cad_to_mesh": {
         "level": "beta",
         "reason": "SolidWorks 经 GetImportFileData+LoadFile4 导入 STEP/IGES 并导出 STL，写后回读校验；STEP 已实机验证，IGES 同路径待样本",
+        "since": "0.2.4"
+      },
+      "drawing_tolerance": {
+        "level": "beta",
+        "reason": "待 SW2024 实机验收：公差写入/回读、PDF 导出不丢、移动跟随",
         "since": "0.2.4"
       },
       "feat_edit": {
@@ -2612,6 +2641,11 @@
       "sw_cad_to_mesh": {
         "level": "beta",
         "reason": "对应 SolidWorks 外来 CAD 导入：STEP/IGES → STL 并写后回读校验；STEP 已实机验证",
+        "since": "0.2.4"
+      },
+      "sw_dwg_tolerance": {
+        "level": "beta",
+        "reason": "待 SW2024 实机验收：公差写入/回读、PDF 导出不丢、移动跟随",
         "since": "0.2.4"
       },
       "sw_feat_edit_feature": {

@@ -6,10 +6,10 @@
 ## op 参数速查
 - `drawing` — 出工程图（`model` `paper` `layout` `views` `scale` `save` `name` `code` `material`；自动布局默认开：`autoLayout` `layoutMarginMm` `gapMm`；自动尺寸：`autoAnnotate` `annotateTypes` `markModel` `eliminateDuplicates`）
 - `section` — 剖面（`on`/`face_point_mm` `offset_mm` `rot_x_deg` `rot_y_deg` `reverse` `cap` `graphics_only` `zonal` `clear` `remove` `second` `third`）
-**工程图 / 国标（14）**
+**工程图 / 国标（15）**
 - `drawing_title`（`name` `code` `material` `scale`；回包 `titleLinks.notes` 为图面 INote 改写与回读，`titleApplied` 为最终确认）；`drawing_annotate`（`types` `view` `allViews` `mergeSameDia` `diaToleranceMm` `markModel`）
 - `drawing_section`（`view` `depthMm` `label` `reverse` `autoHatch` `notAligned`）；`drawing_export`（`format` `path` `overwrite`）
-- 2D 标注链：`drawing_pick`（`view` `boxMm` `stepMm` `types` `resolve`）→ `drawing_dimension`（`a` `b` `kind` `expect_mm` `tol_mm`）→ `drawing_dimensions`（`action`:list/delete/move）
+- 2D 标注链：`drawing_pick`（`view` `boxMm` `stepMm` `types` `resolve`）→ `drawing_dimension`（`a` `b` `kind` `expect_mm` `tol_mm`）→ `drawing_dimensions`（`action`:list/delete/move）→ `drawing_tolerance`（`action`:set/get/clear；`name` + `kind`:symmetric(±`value`)/bilateral/limit(`upper`+`lower`)/fit(`hole`+`shaft` 或 `fit`="H7/g6", `fitMode`:withTol/symbolOnly)/basic/clear；写后回读，fit 命中 GB/T 1800.2 时回包 `gb`）
 - `dwg_bom` / `dwg_read_bom` / `dwg_sheet`（`action`:list/new/activate）/ `dwg_detail_view`（`sheet` `view` `centerMm` `radiusMm` `placeMm` `scale` `label`）
 - `gb_lookup`（`zone`+`d` 或 `keywayD`）/ `drawing_check`（`texts` `material` `keyway` `sections` `datums`，零依赖只判文字层）
 - `drawing_review`（`doc` `marginMm` `includeModelDims` `scaleTol` `limit` `expectedViewCount` `expectedViews` `expectTitle`，只读图面自检：视图完整性/比例/越界/原始 token/模型尺寸导入状态/标题栏占位与期望字段）
@@ -24,6 +24,7 @@
 - `save`：`doc_config` 对无配置的工程图回退用 `图纸:<当前图纸名>` 作为文档身份，`op=save` 不再被 `SW_DOCUMENT_STATE_UNAVAILABLE` 误拦。
 - 明细表/多图纸/局部放大：`dwg_bom`（`TopLevelOnly(2)` 出空表已拒绝）；BOM 归属靠 `GetSpecificFeature2().GetAnnotation().Owner`，已封装；`dwg_sheet {action:new}` 建完会 `SetScale`；`dwg_detail_view` 自动回压位置。锚点 `gb_a2` 落 (584,66)；新建图纸格式只有 (10,287)，回包 `anchorNote` 提示改 `useAnchorPoint=false` + `xMm/yMm`。多图纸后标题变「文件名 - 图纸N」，`doc` 传路径最稳。
 - 2D 标注：`a`/`b` 传 `drawing_pick` 的行或 `{"index":3}`/`{"type":"EDGE","index":3}`（`kind=radius/diameter` 只给 `a`）；`expect_mm` 一定给（超 `tol_mm` 删刚建尺寸并抛 `DIM_VALUE_MISMATCH`）；两实体必须同源（`MIXED_ENTITY_SOURCE`）；同一条边选两次成不了垂直尺寸。坐标是列主序 3×4 + 比例。
+- **尺寸公差（T25，待实机验收）**：`sw_dwg_dimensions` 先拿 FullName，再 `sw_dwg_tolerance`。底层是 `dd.GetDimension2(0).Tolerance`（`IDimensionTolerance`）：`Type` 用 `swTolType_e`（0 none / 1 basic / 2 bilateral / 3 limit / 4 symmetric / 8 fitWithTol / 9 fitOnly）；上下偏差 `SetValues2(min_m, max_m, 1, "")` 单位**米**，回读 `GetMinValue/GetMaxValue` ×1000 为 mm；配合写 `SetFitValues(HoleFit, ShaftFit)`，回读 `GetHoleFitValue/GetShaftFitValue`。写后必须回读（不一致回滚），导出 PDF 后复核不丢、移动尺寸后标注跟随。
 
 ### 剖面视图 `section`
 - 显示态不是特征：体积/表面积/bbox 不变，判对错只有出图。

@@ -11184,6 +11184,283 @@ def drawing_dimensions(drw, action: str = "list", view_name: str = "",
             "detail": before_after}
 
 
+_DWG_TOL_TYPE_NAMES = {
+    0: "none", 1: "basic", 2: "bilateral", 3: "limit", 4: "symmetric",
+    5: "min", 6: "max", 7: "metric", 8: "fitWithTol", 9: "fitOnly",
+    10: "block", 11: "general",
+}
+_DWG_FIT_TYPE_NAMES = {
+    0: "user", 1: "clearance", 2: "transitional", 3: "press",
+}
+
+
+def _dwg_tol_read_number(tol, which: str):
+    """读 IDimensionTolerance 的 Min/Max（米）。优先无 out 参数的 GetXxxValue，
+    兼容 GetXxxValue2 的 (状态, 值) 元组返回。"""
+    for meth in ("Get%sValue" % which, "Get%sValue2" % which):
+        try:
+            attr = getattr(tol, meth)
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            res = attr() if type(attr).__name__ in ("method", "builtin_function_or_method") else attr
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(res, (int, float)) and not isinstance(res, bool):
+            return float(res)
+        if isinstance(res, (tuple, list)):
+            nums = [float(x) for x in res
+                    if isinstance(x, (int, float)) and not isinstance(x, bool)]
+            if len(nums) == 1:
+                return nums[0]
+            if len(nums) >= 2:
+                # 状态位通常是 0/1；公差值在米单位下远小于 1
+                if nums[0] in (0.0, 1.0) and nums[1] not in (0.0, 1.0):
+                    return nums[1]
+                if nums[1] in (0.0, 1.0) and nums[0] not in (0.0, 1.0):
+                    return nums[0]
+                return nums[1] if meth.endswith("2") else nums[0]
+    return None
+
+
+def _dwg_tol_read_fit(tol, dim):
+    """读配合代号，返回 (hole, shaft)；读不到返回 (None, None)。"""
+    hole = shaft = None
+    try:
+        val = _value(tol, "GetHoleFitValue")
+        hole = str(val or "").strip() or None
+    except Exception:  # noqa: BLE001
+        try:
+            hole = str(getattr(tol, "HoleFitValue", "") or "").strip() or None
+        except Exception:  # noqa: BLE001
+            hole = None
+    try:
+        val = _value(tol, "GetShaftFitValue")
+        shaft = str(val or "").strip() or None
+    except Exception:  # noqa: BLE001
+        try:
+            shaft = str(getattr(tol, "ShaftFitValue", "") or "").strip() or None
+        except Exception:  # noqa: BLE001
+            shaft = None
+    if hole is None and shaft is None:
+        try:
+            combined = str(_value(dim, "GetToleranceFitValues") or "").strip()
+        except Exception:  # noqa: BLE001
+            combined = ""
+        if combined:
+            parts = re.split(r"\s*/\s*|\s+", combined, maxsplit=1)
+            if len(parts) == 2:
+                hole, shaft = parts[0].strip() or None, parts[1].strip() or None
+    return hole, shaft
+
+
+def _dwg_tol_state(dim) -> dict[str, Any]:
+    """读取 IDimension.FullName 对应尺寸的公差状态（mm）。"""
+    tol = _value(dim, "Tolerance")
+    if tol is None:
+        raise SwError("NO_TOLERANCE_OBJECT：这条尺寸没有 IDimensionTolerance 对象")
+    type_code = int(_value(tol, "Type"))
+    state: dict[str, Any] = {
+        "type": type_code,
+        "typeName": _DWG_TOL_TYPE_NAMES.get(type_code, str(type_code)),
+        "minMm": None,
+        "maxMm": None,
+        "hole": None,
+        "shaft": None,
+        "fit": None,
+        "fitType": None,
+        "fitTypeName": None,
+    }
+    if type_code in (2, 3, 4, 8, 9):
+        min_m = _dwg_tol_read_number(tol, "Min")
+        max_m = _dwg_tol_read_number(tol, "Max")
+        if min_m is not None:
+            state["minMm"] = round(min_m * 1000.0, 4)
+        if max_m is not None:
+            state["maxMm"] = round(max_m * 1000.0, 4)
+    if type_code in (8, 9):
+        hole, shaft = _dwg_tol_read_fit(tol, dim)
+        state["hole"] = hole
+        state["shaft"] = shaft
+        if hole and shaft:
+            state["fit"] = "%s/%s" % (hole, shaft)
+        try:
+            fit_type = int(_value(tol, "FitType"))
+            state["fitType"] = fit_type
+            state["fitTypeName"] = _DWG_FIT_TYPE_NAMES.get(fit_type, str(fit_type))
+        except Exception:  # noqa: BLE001
+            pass
+    if state["type"] in (2, 3, 4):
+        state["upperMm"] = state["maxMm"]
+        state["lowerMm"] = state["minMm"]
+    return state
+
+
+def _dwg_tol_redraw(drw) -> None:
+    try:
+        _value(drw, "GraphicsRedraw2")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _dwg_tol_set_values(tol, min_m: float, max_m: float) -> bool:
+    """写上下偏差（米）。SetValues2 优先，失败再退 SetValues。"""
+    try:
+        ok = bool(_value(tol, "SetValues2", min_m, max_m, 1, ""))
+    except Exception:  # noqa: BLE001
+        ok = False
+    if ok:
+        return True
+    try:
+        return bool(_value(tol, "SetValues", min_m, max_m))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _dwg_tol_restore(drw, dim, state: dict[str, Any]) -> None:
+    """尽力恢复到写入前状态，避免失败时图面留下半套标注。"""
+    try:
+        tol = _value(dim, "Tolerance")
+        setattr(tol, "Type", int(state["type"]))
+        if state["type"] in (2, 3, 4) and state.get("minMm") is not None and state.get("maxMm") is not None:
+            _dwg_tol_set_values(tol, state["minMm"] / 1000.0, state["maxMm"] / 1000.0)
+        elif state["type"] in (8, 9) and (state.get("hole") or state.get("shaft")):
+            try:
+                _value(tol, "SetFitValues", state.get("hole") or "", state.get("shaft") or "")
+            except Exception:  # noqa: BLE001
+                pass
+        _dwg_tol_redraw(drw)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _dwg_tol_close(a, b, eps: float = 0.0006) -> bool:
+    return a is not None and b is not None and abs(float(a) - float(b)) <= eps
+
+
+def drawing_tolerance(drw, action: str = "set", name: str = "",
+                      spec: dict[str, Any] | None = None,
+                      nominal_mm=None) -> dict[str, Any]:
+    """读写/清除工程图尺寸公差（IDimensionTolerance）。
+
+    action:
+      get   只读当前公差（类型、上下偏差、配合代号）
+      set   按 spec 写入：symmetric / bilateral / limit / fit / basic / clear
+      clear 清除公差（swTolNONE）
+
+    写公差前先按 FullName 找到真实尺寸对象；写入后强制回读，不匹配就回滚并报
+    TOL_READBACK_MISMATCH；SolidWorks 拒绝写入报 TOL_SET_FAILED。
+    """
+    if _doc_type(drw) != SW_DOC_DRAWING:
+        raise SwError("BAD_REQUEST：drawing_tolerance 只对工程图有效（当前是 %s）"
+                      % DOC_TYPE_NAMES.get(_doc_type(drw), "未知"))
+    act = str(action or "set").strip().lower()
+    if act not in ("get", "set", "clear"):
+        raise SwError("BAD_REQUEST：action 只认 get / set / clear（收到 %r）" % action)
+    target = str(name or "").strip()
+    if not target:
+        raise SwError("BAD_REQUEST：必须给 name（尺寸 FullName）")
+
+    dims = _dwg_dim_collect(drw, include_sheet=True, with_position=False)
+    rec = next((d for d in dims if d["name"] == target), None)
+    if rec is None:
+        raise SwError("DIM_NOT_FOUND：没找到尺寸 %r（先用 sw_dwg_dimensions action=list 看 FullName）"
+                      % target)
+    if rec.get("dd") is None:
+        raise SwError("DIM_NOT_FOUND：尺寸 %r 没有可用的显示对象" % target)
+    dim = _value(rec["dd"], "GetDimension2", 0)
+    if dim is None:
+        raise SwError("DIM_NOT_FOUND：尺寸 %r 取不到 IDimension" % target)
+
+    before = _dwg_tol_state(dim)
+    base = {"action": act, "name": target, "view": rec.get("view"),
+            "dimValueMm": rec.get("valueMm")}
+
+    if act == "get":
+        return dict(base, ok=True, tolerance=before, before=before)
+
+    if act == "clear":
+        spec = {"kind": "clear", "tolType": 0}
+    if not isinstance(spec, dict):
+        raise SwError("BAD_REQUEST：set 缺少已归一化的公差规格")
+
+    kind = str(spec.get("kind") or "").strip().lower()
+    expected_type = int(spec.get("tolType", 0))
+    tol = _value(dim, "Tolerance")
+    if tol is None:
+        raise SwError("NO_TOLERANCE_OBJECT：这条尺寸没有 IDimensionTolerance 对象")
+
+    try:
+        setattr(tol, "Type", expected_type)
+        if kind in ("symmetric", "bilateral", "limit"):
+            min_m = float(spec["minMm"]) / 1000.0
+            max_m = float(spec["maxMm"]) / 1000.0
+            ok = _dwg_tol_set_values(tol, min_m, max_m)
+            if not ok:
+                _dwg_tol_restore(drw, dim, before)
+                raise SwError("TOL_SET_FAILED：SolidWorks 拒绝写入 %s 公差 %+g/%+g mm"
+                              % (kind, spec["minMm"], spec["maxMm"]))
+        elif kind in ("fit", "fit_only"):
+            try:
+                ok = bool(_value(tol, "SetFitValues",
+                                 str(spec.get("hole") or ""), str(spec.get("shaft") or "")))
+            except Exception as exc:  # noqa: BLE001
+                _dwg_tol_restore(drw, dim, before)
+                raise SwError("TOL_SET_FAILED：SetFitValues 调用失败（%s）" % exc)
+            if not ok:
+                _dwg_tol_restore(drw, dim, before)
+                raise SwError("TOL_SET_FAILED：SolidWorks 拒绝写入配合代号 %s"
+                              % spec.get("fitDisplay", ""))
+        elif kind in ("basic", "clear"):
+            pass
+        else:
+            raise SwError("BAD_REQUEST：未知公差 kind %r" % kind)
+    except SwError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        _dwg_tol_restore(drw, dim, before)
+        raise SwError("TOL_SET_FAILED：写公差异常（%s）" % exc)
+
+    _dwg_tol_redraw(drw)
+    after = _dwg_tol_state(dim)
+
+    # ---------- 强制回读校验 ----------
+    mismatch = None
+    if after["type"] != expected_type:
+        mismatch = "公差类型 期望 %s(%d)，回读 %s(%d)" % (
+            _DWG_TOL_TYPE_NAMES.get(expected_type, "?"), expected_type,
+            after["typeName"], after["type"])
+    elif kind == "symmetric":
+        val = float(spec["valueMm"])
+        got_max = after.get("maxMm")
+        got_min = after.get("minMm")
+        ok_min = _dwg_tol_close(got_min, -val) or _dwg_tol_close(got_min, val)
+        if not (_dwg_tol_close(got_max, val) and ok_min):
+            mismatch = "对称公差 期望 ±%g mm，回读 min=%s / max=%s mm" % (val, got_min, got_max)
+    elif kind in ("bilateral", "limit"):
+        if not (_dwg_tol_close(after.get("minMm"), spec["minMm"])
+                and _dwg_tol_close(after.get("maxMm"), spec["maxMm"])):
+            mismatch = "公差 期望 下 %+g / 上 %+g mm，回读 下 %s / 上 %s mm" % (
+                spec["minMm"], spec["maxMm"], after.get("minMm"), after.get("maxMm"))
+    elif kind in ("fit", "fit_only"):
+        want_h = str(spec.get("hole") or "").strip()
+        want_s = str(spec.get("shaft") or "").strip()
+        got_h = after.get("hole")
+        got_s = after.get("shaft")
+        if (got_h is None and got_s is None):
+            # 个别 SW 版本/pywin32 组合读不回 GetHoleFitValue；写入已成功，明确标未核验
+            after["readbackWarning"] = "回读不到孔/轴配合代号，需用 get 或界面复核"
+        elif (got_h or "").casefold() != want_h.casefold() or (got_s or "").casefold() != want_s.casefold():
+            mismatch = "配合代号 期望 %s/%s，回读 %s/%s" % (want_h, want_s, got_h, got_s)
+
+    if mismatch:
+        _dwg_tol_restore(drw, dim, before)
+        raise SwError("TOL_READBACK_MISMATCH：%s（已尝试恢复原公差）" % mismatch)
+
+    return dict(base, ok=True, tolerance=after, before=before, after=after,
+                readbackVerified=not bool(after.get("readbackWarning")))
+
+
 def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
                       expect_mm=None, tol_mm: float = 0.05, view_name: str = "",
                       app=None, offset_mm=None) -> dict[str, Any]:

@@ -15,6 +15,7 @@ SOLIDWORKS 工程图包：标准视图、标题栏、模型尺寸导入、2D 标
 | `sw_dwg_pick` | 在视图内拾取可标注实体 |
 | `sw_dwg_dimension` | 建一条驱动尺寸并自检 |
 | `sw_dwg_dimensions` | 列出 / 删除 / 移动已有尺寸 |
+| `sw_dwg_tolerance` | 给已有尺寸写/读/清除公差或配合代号（Ø30H7/g6、Ø20±0.05），附 GB 查表（待实机验收） |
 | `sw_dwg_bom` | 在装配体工程图插入 GB 明细表 |
 | `sw_dwg_read_bom` | 按特征树读回明细表 |
 | `sw_dwg_sheet` | 列出 / 新建 / 切换图纸 |

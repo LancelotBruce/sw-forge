@@ -23,6 +23,7 @@ if _THIS_DIR not in sys.path:
 
 import sw_com
 import drawing_review as drawing_review_impl
+import tolerance_spec
 from sw_forge_runtime import (
     _sw, _target_doc, _need, _abs_path, _extension_save_as, log,
 )
@@ -291,6 +292,49 @@ def drawing_dimensions(args):
         include_sheet=bool(args.get("includeSheet", True)),
         with_position=bool(args.get("withPosition", True)),
     )
+
+
+@op
+def drawing_tolerance(args):
+    """给工程图上的真实尺寸写/读尺寸公差或配合代号（IDimensionTolerance）。
+
+    args:
+      action: set（默认）/ get / clear
+      name: 目标尺寸 FullName（先用 sw_dwg_dimensions action=list 查）
+      kind: symmetric（±value）/ bilateral（upper+lower）/ limit（upper+lower）
+            / fit（hole+shaft 或 fit="H7/g6"）/ basic / clear
+      value: 对称公差 ±值（mm）
+      upper / lower: 上/下偏差（mm，带符号；下偏差 <= 上偏差）
+      hole / shaft: 配合代号（如 H7 / g6）；也可用 fit="H7/g6"
+      fitMode: withTol（默认，显示代号+数值）/ symbolOnly（只显示代号）
+      nominalMm: 查 GB/T 1800.2 用的名义尺寸；省略取尺寸当前值（fit 时）
+      doc: 工程图文档；省略用活动文档
+
+    写后强制回读，不一致会回滚并报 TOL_READBACK_MISMATCH。
+    配合代号命中 GB/T 1800.2 表时，回包附 gb（孔/轴极限偏差与间隙/过盈范围）。
+    """
+    sw = _sw(args)
+    drw = _target_doc(sw, args)
+    try:
+        spec = tolerance_spec.normalize_request(args)
+    except ValueError as exc:
+        raise sw_com.SwError("BAD_REQUEST：%s" % exc)
+    result = sw_com.drawing_tolerance(
+        drw,
+        action=spec["action"],
+        name=spec["name"],
+        spec=spec,
+        nominal_mm=spec.get("nominalMm"),
+    )
+    tol = result.get("tolerance") or result.get("after") or {}
+    if result.get("ok") and tol.get("type") in (8, 9) and tol.get("hole") and tol.get("shaft"):
+        result["gb"] = tolerance_spec.resolve_fit_gb(
+            tol["hole"], tol["shaft"], spec.get("nominalMm") or result.get("dimValueMm"))
+    elif result.get("ok") and spec.get("kind") in ("fit", "fit_only"):
+        result["gb"] = tolerance_spec.resolve_fit_gb(
+            spec.get("hole"), spec.get("shaft"),
+            spec.get("nominalMm") or result.get("dimValueMm"))
+    return result
 
 
 @op
