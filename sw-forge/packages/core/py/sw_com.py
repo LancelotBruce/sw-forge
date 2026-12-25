@@ -6561,6 +6561,78 @@ def _pick_profile(doc, sketch_name: str, what: str):
     return profile
 
 
+def _sketch_seg_point2_mm(seg, getter: str) -> list[float] | None:
+    """读草图段的 2D 点（米→mm）；点/元组都兼容，读不到返回 None。"""
+    try:
+        val = _value(seg, getter)
+    except Exception:  # noqa: BLE001
+        return None
+    if val is None:
+        return None
+    try:
+        if isinstance(val, (tuple, list)) and len(val) >= 2:
+            return [float(val[0]) * 1000.0, float(val[1]) * 1000.0]
+        for ax, ay in (("X", "Y"), ("x", "y")):
+            try:
+                return [float(getattr(val, ax)) * 1000.0, float(getattr(val, ay)) * 1000.0]
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _sketch_profile_segments_mm(profile_feature) -> dict[str, Any] | None:
+    """T30：把草图段读成局部 2D mm 列表，分离中心线（构造线）与轮廓段。"""
+    if profile_feature is None:
+        return None
+    try:
+        sk = _value(profile_feature, "GetSpecificFeature2")
+        segs = _value(sk, "GetSketchSegments") or []
+    except Exception:  # noqa: BLE001
+        return None
+    centerlines: list[dict[str, Any]] = []
+    profile: list[dict[str, Any]] = []
+    for seg in segs:
+        try:
+            is_construction = bool(_value(seg, "ConstructionGeometry"))
+        except Exception:  # noqa: BLE001
+            is_construction = False
+        item: dict[str, Any] = {
+            "from": _sketch_seg_point2_mm(seg, "GetStartPoint2"),
+            "to": _sketch_seg_point2_mm(seg, "GetEndPoint2"),
+        }
+        center = _sketch_seg_point2_mm(seg, "GetCenterPoint2")
+        if center is not None:
+            item["center"] = center
+        try:
+            length_mm = float(_value(seg, "GetLength")) * 1000.0
+            if math.isfinite(length_mm) and length_mm > 0:
+                item["lengthMm"] = length_mm
+        except Exception:  # noqa: BLE001
+            pass
+        (centerlines if is_construction else profile).append(item)
+    return {"centerlines": centerlines, "profile": profile}
+
+
+def _precheck_revolve_sketch(profile_feature) -> dict[str, Any]:
+    data = _sketch_profile_segments_mm(profile_feature)
+    if data is None:
+        return {
+            "schema": spatial.SCHEMA, "ok": True, "available": False,
+            "axisCount": 0, "errors": [],
+            "warnings": ["草图段不可读，跳过旋转轮廓侧别预检"],
+        }
+    try:
+        return spatial.precheck_revolve(data.get("profile") or [], data.get("centerlines") or [])
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "schema": spatial.SCHEMA, "ok": True, "available": False,
+            "axisCount": 0, "errors": [],
+            "warnings": ["旋转轮廓预检异常，已放行由 SW 校验：%s: %s" % (type(exc).__name__, exc)],
+        }
+
+
 def _sketch_centerlines(profile_feature) -> list:
     """草图里的构造几何段（中心线）。取不到就回空表，绝不抛——它是"补轴"用的旁证。"""
     try:
@@ -6627,6 +6699,12 @@ def revolve(
     except Exception:  # noqa: BLE001
         profile_name = sketch_name
     spatial_frame = _profile_spatial_frame(profile)
+    revolve_precheck = _precheck_revolve_sketch(profile)
+    if revolve_precheck and not revolve_precheck.get("ok", True):
+        raise SwError(
+            "REVOLVE_PRECHECK_FAILED：旋转轮廓未通过写前预检（草图 %s）：%s"
+            % (profile_name, "；".join(revolve_precheck.get("errors") or ["轮廓侧别不成立"]))
+        )
     fm = doc.FeatureManager
     thin_key = ""
     t1 = float(thickness_mm or 0.0)
@@ -6741,6 +6819,7 @@ def revolve(
     }
     if spatial_frame is not None:
         result["spatialFrame"] = spatial_frame
+    result["revolvePrecheck"] = revolve_precheck
     if result["directionFlipped"] and direction_relevant:
         result["warning"] = (
             "方向回执：请求 flip=%s，实际写入 reverse=%s（SW 兜底换向），"

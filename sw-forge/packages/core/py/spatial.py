@@ -604,3 +604,260 @@ def precheck_entities(entities: Any) -> dict[str, Any]:
         "errors": errors,
         "warnings": warnings,
     }
+
+
+# ---------------------------------------------------------------------------
+# 旋转轮廓写前预检：中心线侧别 / 跨轴
+# ---------------------------------------------------------------------------
+
+def _seg_xy(raw: Any) -> list[float] | None:
+    if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+        return None
+    try:
+        return [float(raw[0]), float(raw[1])]
+    except (TypeError, ValueError):
+        return None
+
+
+def analyze_revolve_profile(profile_segments: Any, axis_start: Any, axis_end: Any,
+                            tol_mm: float = 1e-6) -> dict[str, Any]:
+    """绕单根中心线做旋转轮廓写前预检（草图局部 2D mm）。
+
+    轮廓必须整体位于旋转轴同一侧，允许贴着轴（贴轴边/端点合法，例如圆柱
+    的母线）；以下情况在进入 SW 前报错：
+      * 某段两端跨到轴两侧；
+      * 多段轮廓分布到轴两侧；
+      * 圆/圆弧的整圆跨轴且未落在单侧（完整圆圆心到轴距离 < 半径）。
+    只做 2D 侧别判定，不判断闭合/自交（闭合由 precheck_entities 负责）。
+    """
+    a = _seg_xy(axis_start)
+    b = _seg_xy(axis_end)
+    if a is None or b is None:
+        raise SpatialError("REVOLVE_AXIS_DEGENERATE", "中心线端点缺失或不是二维坐标")
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = hypot(dx, dy)
+    if length < 1e-9:
+        raise SpatialError("REVOLVE_AXIS_DEGENERATE", "中心线长度为 0，不能作为旋转轴")
+    ux, uy = dx / length, dy / length
+    tol = max(float(tol_mm), 1e-9)
+
+    def signed_offset(p: list[float]) -> float:
+        return (p[0] - a[0]) * (-uy) + (p[1] - a[1]) * ux
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    segment_reports: list[dict[str, Any]] = []
+    sides: set[str] = set()
+    touches = False
+    crosses = False
+    min_dist: float | None = None
+    max_dist: float | None = None
+    analyzed = 0
+    segments = profile_segments if isinstance(profile_segments, (list, tuple)) else []
+
+    for idx, raw in enumerate(segments):
+        if not isinstance(raw, dict):
+            warnings.append("轮廓段 #%d 不是对象，已跳过" % idx)
+            continue
+        p1 = _seg_xy(raw.get("from"))
+        p2 = _seg_xy(raw.get("to"))
+        center = _seg_xy(raw.get("center"))
+        radius_raw = raw.get("radius")
+        radius = None
+        if isinstance(radius_raw, (int, float)):
+            radius = abs(float(radius_raw))
+
+        # 整圆：没有两个不同端点，但有圆心 + 半径（或弧长换算半径）
+        full_circle = False
+        if center is not None:
+            if radius is None and p1 is not None:
+                radius = hypot(p1[0] - center[0], p1[1] - center[1])
+            if radius is None and isinstance(raw.get("lengthMm"), (int, float)):
+                length_mm = float(raw["lengthMm"])
+                if length_mm > 0:
+                    radius = length_mm / (2.0 * 3.141592653589793)
+            same_end = (p1 is not None and p2 is not None
+                        and hypot(p1[0] - p2[0], p1[1] - p2[1]) <= tol)
+            if radius is not None and radius > tol and (p1 is None or p2 is None or same_end):
+                full_circle = True
+
+        if full_circle and center is not None and radius is not None:
+            d = signed_offset(center)
+            ad = abs(d)
+            side = "onAxis" if ad <= tol else ("positive" if d > 0 else "negative")
+            item: dict[str, Any] = {
+                "index": idx, "kind": "circle", "centerOffsetMm": round(d, 6),
+                "radiusMm": round(radius, 6), "side": side,
+            }
+            analyzed += 1
+            lo = max(0.0, ad - radius)
+            hi = ad + radius
+            min_dist = lo if min_dist is None else min(min_dist, lo)
+            max_dist = hi if max_dist is None else max(max_dist, hi)
+            if ad < radius - tol:
+                crosses = True
+                errors.append(
+                    "轮廓段 #%d（圆）跨过旋转轴：圆心距轴 %.4g mm < 半径 %.4g mm"
+                    % (idx, ad, radius))
+                item["side"] = "crossAxis"
+            elif abs(ad - radius) <= tol:
+                touches = True
+                item["touchesAxis"] = True
+            if item["side"] != "crossAxis":
+                sides.add(item["side"])
+            segment_reports.append(item)
+            continue
+
+        if p1 is None or p2 is None:
+            warnings.append("轮廓段 #%d 缺少端点坐标，已跳过" % idx)
+            continue
+        s1, s2 = signed_offset(p1), signed_offset(p2)
+        analyzed += 1
+        dmin = min(abs(s1), abs(s2))
+        dmax = max(abs(s1), abs(s2))
+        min_dist = dmin if min_dist is None else min(min_dist, dmin)
+        max_dist = dmax if max_dist is None else max(max_dist, dmax)
+        item = {
+            "index": idx,
+            "fromOffsetMm": round(s1, 6),
+            "toOffsetMm": round(s2, 6),
+        }
+        opposite = (s1 > tol and s2 < -tol) or (s1 < -tol and s2 > tol)
+        if opposite:
+            crosses = True
+            item["side"] = "crossAxis"
+            errors.append(
+                "轮廓段 #%d 跨过旋转轴：起点偏移 %+.4g mm、终点偏移 %+.4g mm"
+                % (idx, s1, s2))
+        elif abs(s1) <= tol and abs(s2) <= tol:
+            item["side"] = "onAxis"
+            touches = True
+            sides.add("onAxis")
+        elif abs(s1) <= tol or abs(s2) <= tol:
+            touches = True
+            sign = s1 if abs(s1) > tol else s2
+            item["side"] = "positive" if sign > 0 else "negative"
+            item["touchesAxis"] = True
+            sides.add(item["side"])
+        else:
+            item["side"] = "positive" if s1 > 0 else "negative"
+            sides.add(item["side"])
+
+        # 圆弧包围圆跨轴但两端同侧：不直接判死，提示人工确认
+        if ("center" in raw and center is not None and radius is None
+                and p1 is not None and "from" in raw):
+            radius = hypot(p1[0] - center[0], p1[1] - center[1])
+            if radius > tol and abs(signed_offset(center)) < radius - tol and not opposite:
+                warnings.append(
+                    "轮廓段 #%d（圆弧）包围圆跨轴但两端同侧，侧别需人工确认" % idx)
+        segment_reports.append(item)
+
+    positive = "positive" in sides
+    negative = "negative" in sides
+    both_sides = positive and negative
+    if both_sides:
+        crosses = True
+        errors.append("轮廓同时分布在旋转轴两侧（正侧与负侧都有几何）")
+    if analyzed == 0:
+        return {
+            "schema": SCHEMA,
+            "ok": True,
+            "available": False,
+            "axis": {
+                "start": _round_vec(a, 6), "end": _round_vec(b, 6),
+                "direction": [round(ux, 6), round(uy, 6)], "lengthMm": round(length, 6),
+            },
+            "profile": {"segmentCount": len(segments), "analyzed": 0,
+                        "side": None, "crossesAxis": False, "touchesAxis": False,
+                        "minDistanceToAxisMm": None, "maxDistanceToAxisMm": None},
+            "segments": [],
+            "errors": [],
+            "warnings": warnings + ["草图没有可分析的非构造轮廓段，跳过旋转轮廓侧别预检"],
+        }
+    if sides <= {"onAxis"} and not crosses:
+        errors.append("轮廓全部落在旋转轴上，无法绕轴生成实体")
+    all_sides = sides - {"onAxis"}
+    if not all_sides:
+        side_summary = "onAxis"
+    elif len(all_sides) == 1:
+        side_summary = next(iter(all_sides))
+    else:
+        side_summary = "bothSides"
+    return {
+        "schema": SCHEMA,
+        "ok": not errors,
+        "available": True,
+        "axis": {
+            "start": _round_vec(a, 6), "end": _round_vec(b, 6),
+            "direction": [round(ux, 6), round(uy, 6)], "lengthMm": round(length, 6),
+        },
+        "profile": {
+            "segmentCount": len(segments),
+            "analyzed": analyzed,
+            "side": side_summary,
+            "crossesAxis": crosses,
+            "touchesAxis": touches,
+            "minDistanceToAxisMm": None if min_dist is None else round(min_dist, 6),
+            "maxDistanceToAxisMm": None if max_dist is None else round(max_dist, 6),
+        },
+        "segments": segment_reports,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def precheck_revolve(profile_segments: Any, centerlines: Any,
+                     tol_mm: float = 1e-6) -> dict[str, Any]:
+    """草图旋转预检入口：从候选中心线里逐条验证轮廓侧别。
+
+    单中心线：直接给出侧别报告；多中心线：任一中心线通过即 ok（并记录
+    axisIndex/axisCount），全部失败才阻断，避免把可用草图误杀。
+    """
+    cls = centerlines if isinstance(centerlines, (list, tuple)) else []
+    valid: list[tuple[int, list[float], list[float]]] = []
+    for idx, cl in enumerate(cls):
+        if not isinstance(cl, dict):
+            continue
+        a = _seg_xy(cl.get("from"))
+        b = _seg_xy(cl.get("to"))
+        if a is not None and b is not None and hypot(b[0] - a[0], b[1] - a[1]) > 1e-9:
+            valid.append((idx, a, b))
+    if not valid:
+        return {
+            "schema": SCHEMA, "ok": True, "available": False,
+            "axisCount": 0, "errors": [],
+            "warnings": ["草图中未找到可用中心线（构造线段），跳过旋转轮廓侧别预检"],
+        }
+    reports = []
+    for axis_idx, a, b in valid:
+        try:
+            rep = analyze_revolve_profile(profile_segments, a, b, tol_mm=tol_mm)
+        except SpatialError as exc:
+            rep = {
+                "schema": SCHEMA, "ok": False, "available": False,
+                "axis": {"start": a, "end": b},
+                "profile": {"segmentCount": len(profile_segments or []), "analyzed": 0,
+                            "side": None, "crossesAxis": False, "touchesAxis": False,
+                            "minDistanceToAxisMm": None, "maxDistanceToAxisMm": None},
+                "segments": [],
+                "errors": ["%s：%s" % (exc.code, exc.message)], "warnings": [],
+            }
+        rep = dict(rep)
+        rep["axisCount"] = len(valid)
+        rep["axisIndex"] = axis_idx
+        reports.append(rep)
+    passing = [r for r in reports if r.get("ok")]
+    if passing:
+        chosen = dict(passing[0])
+        if len(valid) > 1:
+            chosen["warnings"] = list(chosen.get("warnings") or []) + [
+                "发现 %d 条中心线，按第 %d 条预检通过" % (len(valid), chosen["axisIndex"])]
+        return chosen
+    first = dict(reports[0])
+    first["ok"] = False
+    first["errors"] = [
+        "第 %d 条中心线：%s" % (r.get("axisIndex"), "；".join(r.get("errors") or ["预检失败"]))
+        for r in reports
+    ]
+    first["axisResults"] = reports
+    return first

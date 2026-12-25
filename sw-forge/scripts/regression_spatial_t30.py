@@ -451,6 +451,151 @@ def test_move_body_and_assembly_pose_adapters():
     assert p and _vec_near(p["origin_mm"], [10, 20, 30])
 
 
+def test_revolve_profile_precheck():
+    axis = ([0, 0], [0, 10])
+    # 单侧闭合轮廓贴着轴：允许
+    touching = [
+        {"from": [0, 0], "to": [0, 10]},       # 贴轴边
+        {"from": [0, 10], "to": [5, 10]},
+        {"from": [5, 10], "to": [5, 0]},
+        {"from": [5, 0], "to": [0, 0]},
+    ]
+    rep = spatial.analyze_revolve_profile(touching, *axis)
+    assert rep["ok"] is True and rep["available"] is True
+    assert rep["profile"]["touchesAxis"] is True
+    assert rep["profile"]["side"] == "negative"
+    assert rep["profile"]["crossesAxis"] is False
+    assert rep["profile"]["minDistanceToAxisMm"] == 0.0
+
+    # 单段跨轴：必须报错
+    cross = spatial.analyze_revolve_profile([
+        {"from": [5, 5], "to": [-5, 5]},
+    ], *axis)
+    assert cross["ok"] is False and cross["profile"]["crossesAxis"] is True
+    assert "跨过旋转轴" in cross["errors"][0]
+
+    # 多段分别位于两侧（没有单段跨轴）也必须报错
+    both = spatial.analyze_revolve_profile([
+        {"from": [5, 0], "to": [5, 10]},
+        {"from": [-5, 0], "to": [-5, 10]},
+    ], *axis)
+    assert both["ok"] is False and both["profile"]["side"] == "bothSides"
+    assert any("两侧" in e for e in both["errors"])
+
+    # 整圆跨轴 / 整圆单侧
+    circle_cross = spatial.analyze_revolve_profile([
+        {"center": [0, 5], "radius": 3},
+    ], *axis)
+    assert circle_cross["ok"] is False and circle_cross["profile"]["crossesAxis"] is True
+    circle_ok = spatial.analyze_revolve_profile([
+        {"center": [10, 5], "radius": 3},
+    ], *axis)
+    assert circle_ok["ok"] is True and circle_ok["profile"]["side"] == "negative"
+    assert _near(circle_ok["profile"]["minDistanceToAxisMm"], 7.0)
+
+    # 全部落在轴上：不能生成实体
+    on_axis = spatial.analyze_revolve_profile([
+        {"from": [0, 0], "to": [0, 10]},
+    ], *axis)
+    assert on_axis["ok"] is False and any("全部落在旋转轴上" in e for e in on_axis["errors"])
+
+    # 多中心线：任意一条能通过就放行并标注 axisIndex
+    multi = spatial.precheck_revolve(
+        [{"center": [10, 5], "radius": 3}],
+        [{"from": [0, 0], "to": [0, 10]}, {"from": [10, 0], "to": [10, 10]}],
+    )
+    assert multi["ok"] is True and multi["axisCount"] == 2 and multi["axisIndex"] == 0
+    assert any("2 条中心线" in w for w in multi["warnings"])
+
+    # 无中心线 / 退化轴：跳过预检，不冒充已检查
+    none = spatial.precheck_revolve([{"from": [5, 0], "to": [5, 10]}], [])
+    assert none["ok"] is True and none["available"] is False
+    deg = spatial.precheck_revolve(
+        [{"from": [5, 0], "to": [5, 10]}], [{"from": [0, 0], "to": [0, 0]}])
+    assert deg["ok"] is True and deg["axisCount"] == 0
+    try:
+        spatial.analyze_revolve_profile([{"from": [5, 0], "to": [5, 10]}], [0, 0], [0, 0])
+    except spatial.SpatialError as exc:
+        assert exc.code == "REVOLVE_AXIS_DEGENERATE"
+    else:
+        raise AssertionError("expected REVOLVE_AXIS_DEGENERATE")
+
+
+class _Seg:
+    def __init__(self, start, end, construction=False, center=None):
+        self._start = start
+        self._end = end
+        self.ConstructionGeometry = construction
+        self._center = center
+
+    def GetStartPoint2(self):
+        return self._start
+
+    def GetEndPoint2(self):
+        return self._end
+
+    def GetCenterPoint2(self):
+        if self._center is None:
+            raise RuntimeError("no center")
+        return self._center
+
+    def GetLength(self):
+        raise RuntimeError("no length")
+
+
+class _SegSketch:
+    def __init__(self, segs):
+        self._segs = segs
+
+    def GetSketchSegments(self):
+        return self._segs
+
+
+class _SegProfile:
+    Name = "旋转草图"
+
+    def __init__(self, segs):
+        self._sk = _SegSketch(segs)
+
+    def GetSpecificFeature2(self):
+        return self._sk
+
+
+def test_revolve_precheck_blocks_before_com():
+    crossing_profile = _SegProfile([
+        _Seg((0, 0), (0, 0.01), construction=True),          # 中心线 y 轴
+        _Seg((0.005, 0.005), (-0.005, 0.005)),               # 跨轴轮廓
+    ])
+    feat = _Feat(name="旋转1", type_name="Revolution", reverse=False)
+    fm = _FM(revolve_impl=lambda *a: feat)
+    doc = _Doc(fm, feat)
+    try:
+        _with_fakes(doc, crossing_profile, lambda: sw_com.revolve(doc, sketch_name="旋转草图", angle_deg=360))
+    except sw_com.SwError as exc:
+        assert str(exc).startswith("REVOLVE_PRECHECK_FAILED：")
+        assert "跨过旋转轴" in str(exc)
+    else:
+        raise AssertionError("跨轴轮廓应在进入 SW 前被拦截")
+    assert len(fm.calls) == 0
+
+    # 合法单侧轮廓：通过预检并正常进入 FeatureRevolve2，回包带 revolvePrecheck
+    valid_profile = _SegProfile([
+        _Seg((0, 0), (0, 0.01), construction=True),
+        _Seg((0, 0), (0.005, 0)),
+        _Seg((0.005, 0), (0.005, 0.01)),
+        _Seg((0.005, 0.01), (0, 0.01)),
+    ])
+    fm2 = _FM(revolve_impl=lambda *a: feat)
+    doc2 = _Doc(fm2, feat)
+    out = _with_fakes(doc2, valid_profile, lambda: sw_com.revolve(
+        doc2, sketch_name="旋转草图", angle_deg=180))
+    assert out["ok"] is True
+    assert out["revolvePrecheck"]["ok"] is True
+    assert out["revolvePrecheck"]["profile"]["side"] == "negative"
+    assert out["revolvePrecheck"]["profile"]["touchesAxis"] is True
+    assert len(fm2.calls) >= 1
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
