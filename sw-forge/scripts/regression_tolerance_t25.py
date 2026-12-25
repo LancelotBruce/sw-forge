@@ -150,8 +150,8 @@ def test_normalize():
 
     spec = ts.normalize_request({"name": "D1@图纸1", "kind": "fit", "hole": "H7",
                                  "shaft": "g6", "fitMode": "symbolOnly"})
-    expect(spec["tolType"] == 9 and spec["fitMode"] == "symbolOnly",
-           "仅代号配合应为 type=9：%s" % spec)
+    expect(spec["tolType"] == 7 and spec["fitMode"] == "symbolOnly",
+           "仅代号配合应为 type=7（swTolFIT）：%s" % spec)
 
     spec = ts.normalize_request({"name": "D1@图纸1", "kind": "basic"})
     expect(spec["tolType"] == 1, "basic 应为 type=1")
@@ -234,10 +234,10 @@ def test_set_get_clear():
         spec = ts.normalize_request({"name": dim.FullName, "kind": "fit", "hole": "H7",
                                      "shaft": "g6", "fitMode": "symbolOnly"})
         r = sw_com.drawing_tolerance(drw, "set", dim.FullName, spec)
-        expect(r["after"]["type"] == 9 and r["after"]["fit"] == "H7/g6",
+        expect(r["after"]["type"] == 7 and r["after"]["fit"] == "H7/g6",
                "仅代号配合回读不对：%s" % r["after"])
         g = sw_com.drawing_tolerance(drw, "get", dim.FullName)
-        expect(g["tolerance"]["type"] == 9 and g["tolerance"]["hole"] == "H7",
+        expect(g["tolerance"]["type"] == 7 and g["tolerance"]["hole"] == "H7",
                "get 配合应回读孔/轴：%s" % g)
 
         # 基本 / 清除

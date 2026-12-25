@@ -11186,7 +11186,7 @@ def drawing_dimensions(drw, action: str = "list", view_name: str = "",
 
 _DWG_TOL_TYPE_NAMES = {
     0: "none", 1: "basic", 2: "bilateral", 3: "limit", 4: "symmetric",
-    5: "min", 6: "max", 7: "metric", 8: "fitWithTol", 9: "fitOnly",
+    5: "min", 6: "max", 7: "fit", 8: "fitWithTol", 9: "fitOnly",
     10: "block", 11: "general",
 }
 _DWG_FIT_TYPE_NAMES = {
@@ -11271,14 +11271,14 @@ def _dwg_tol_state(dim) -> dict[str, Any]:
         "fitType": None,
         "fitTypeName": None,
     }
-    if type_code in (2, 3, 4, 8, 9):
+    if type_code in (2, 3, 4, 7, 8, 9):
         min_m = _dwg_tol_read_number(tol, "Min")
         max_m = _dwg_tol_read_number(tol, "Max")
         if min_m is not None:
             state["minMm"] = round(min_m * 1000.0, 4)
         if max_m is not None:
             state["maxMm"] = round(max_m * 1000.0, 4)
-    if type_code in (8, 9):
+    if type_code in (7, 8, 9):
         hole, shaft = _dwg_tol_read_fit(tol, dim)
         state["hole"] = hole
         state["shaft"] = shaft
@@ -11324,11 +11324,16 @@ def _dwg_tol_restore(drw, dim, state: dict[str, Any]) -> None:
         setattr(tol, "Type", int(state["type"]))
         if state["type"] in (2, 3, 4) and state.get("minMm") is not None and state.get("maxMm") is not None:
             _dwg_tol_set_values(tol, state["minMm"] / 1000.0, state["maxMm"] / 1000.0)
-        elif state["type"] in (8, 9) and (state.get("hole") or state.get("shaft")):
+        elif state["type"] in (7, 8, 9) and (state.get("hole") or state.get("shaft")):
             try:
                 _value(tol, "SetFitValues", state.get("hole") or "", state.get("shaft") or "")
             except Exception:  # noqa: BLE001
                 pass
+            if state.get("fitType") is not None:
+                try:
+                    setattr(tol, "FitType", int(state["fitType"]))
+                except Exception:  # noqa: BLE001
+                    pass
         _dwg_tol_redraw(drw)
     except Exception:  # noqa: BLE001
         pass

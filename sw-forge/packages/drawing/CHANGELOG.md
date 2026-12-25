@@ -1,11 +1,12 @@
 # sw-forge-drawing CHANGELOG
 
-## [未发布] 2026-12-25（T25 尺寸公差与配合标注 · 待实机验收）
+## [未发布] 2026-12-25（T25 尺寸公差与配合标注 · SW2025 SP5.0 实机验收通过）
 
 - 新增 op `drawing_tolerance` 与 JS 工具 `sw_dwg_tolerance`：给工程图已有尺寸对象写/读/清除公差（`IDimensionTolerance`）：`symmetric`（±value）/ `bilateral` / `limit` / `fit`（H7/g6，可 `fitMode=symbolOnly`）/ `basic` / `clear`；写后强制回读，不一致尝试恢复原公差并报 `TOL_READBACK_MISMATCH`。
 - 新增纯函数模块 `packages/drawing/py/tolerance_spec.py`：入参归一化 + GB/T 1800.2 配合极限偏差/间隙过盈范围（复用 `gb_check.lookup_iso_tol`，查不到不猜）。
 - `packages/core/py/sw_com.py`：新增 `drawing_tolerance()`，按 FullName 定位尺寸，读写 `dim.Tolerance`；上下偏差内部按米写入、回包按 mm。
-- 离线回归 `scripts/regression_tolerance_t25.py` 6/6 PASS。真机验收（真实公差标注、回读、PDF 不丢、尺寸移动跟随）待 SolidWorks 窗口空档补跑；当前支持等级标 beta。
+- SW2025 SP5.0 实机验收（本机 SW2024 已软封）：对称/双向/极限/配合写入回读、basic/clear、PDF 导出不丢（对称/双向/极限/配合四类及右侧视图均在）、`drawing_dimensions move` 移动 120 尺寸后 `±0.05` 同点跟随；发现 `swTolFITTOLONLY(9)` 在普通尺寸 PDF 中不显示 H7/g6，已把 `fitMode=symbolOnly` 改走 `swTolFIT(7)` 并补 type=7 回读（PDF 恢复显示 H7/g6）。
+- 离线回归 `scripts/regression_tolerance_t25.py` 6/6 PASS；支持等级 `drawing_tolerance` / `sw_dwg_tolerance` 升 stable。
 
 ## [未发布] 2026-12-25（工程图出图四项优化）
 

@@ -5,7 +5,7 @@
   - symmetric：对称 ±value（mm）
   - bilateral：上/下偏差（mm，带符号；下偏差 <= 上偏差）
   - limit：极限公差（同上下偏差，写回 IDimensionTolerance）
-  - fit：孔/轴配合代号（H7/g6），可选是否显示数值（fitWithTol / fitOnly）
+  - fit：孔/轴配合代号（H7/g6）；withTol=swTolFITWITHTOL(8)，symbolOnly=swTolFIT(7)
   - basic / clear：基本尺寸 / 去掉公差
 
 GB/T 1800.2 查表只用于回读校验与提示，不替代 SolidWorks 的真实标注。
@@ -22,8 +22,9 @@ TOL_BASIC = 1
 TOL_BILATERAL = 2
 TOL_LIMIT = 3
 TOL_SYMMETRIC = 4
+TOL_FIT = 7          # swTolFIT（与 swTolMETRIC 同值；仅配合代号，SW 图面显示 H7/g6）
 TOL_FIT_WITH_TOL = 8
-TOL_FIT_ONLY = 9
+TOL_FIT_ONLY = 9     # swTolFITTOLONLY（读取兼容；SW2025 普通尺寸图面可能不显示代号）
 
 TOL_TYPE_NAMES = {
     TOL_NONE: "none",
@@ -33,7 +34,7 @@ TOL_TYPE_NAMES = {
     TOL_SYMMETRIC: "symmetric",
     5: "min",
     6: "max",
-    7: "metric",
+    TOL_FIT: "fit",
     TOL_FIT_WITH_TOL: "fitWithTol",
     TOL_FIT_ONLY: "fitOnly",
     10: "block",
@@ -183,7 +184,9 @@ def normalize_request(args):
     return {
         "action": "set", "name": name,
         "kind": "fit" if fit_mode == "withTol" else "fit_only",
-        "tolType": TOL_FIT_WITH_TOL if fit_mode == "withTol" else TOL_FIT_ONLY,
+        # 实机 SW2025：swTolFIT(7) 图面显示 H7/g6；swTolFITTOLONLY(9) 普通尺寸图面不显示代号，
+        # 所以“仅代号”走 swTolFIT(7)。
+        "tolType": TOL_FIT_WITH_TOL if fit_mode == "withTol" else TOL_FIT,
         "fitMode": fit_mode, "hole": hole, "shaft": shaft,
         "fitDisplay": "%s/%s" % (hole, shaft),
         "nominalMm": nominal,

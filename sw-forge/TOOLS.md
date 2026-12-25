@@ -48,8 +48,8 @@
 
 
 <!-- support-levels:start -->
-> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 99 / beta 12 / experimental 0 / deprecated 0 · op stable 113 / beta 16 / experimental 1 / deprecated 0 · 合计 stable 212 / beta 28 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
-> 非 stable：`blender_convert`(beta)、`cad_to_mesh`(beta)、`drawing_tolerance`(beta)、`feat_edit`(beta)、`feat_flex`(beta)、`feat_sweep_cut`(beta)、`mesh_components`(beta)、`mesh_convert`(beta)、`mesh_shape_compare`(beta)、`mesh_slice`(beta)、`mesh_to_surface`(experimental)、`mesh_views`(beta)、`motion`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`reference_check`(beta)、`sw_blender_convert`(beta)、`sw_cad_to_mesh`(beta)、`sw_dwg_tolerance`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`sw_mesh_components`(beta)、`sw_mesh_convert`(beta)、`sw_mesh_shape_compare`(beta)、`sw_mesh_slice`(beta)、`sw_mesh_views`(beta)、`sw_reference_check`(beta)、`win_frame`(beta)。
+> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 100 / beta 11 / experimental 0 / deprecated 0 · op stable 114 / beta 15 / experimental 1 / deprecated 0 · 合计 stable 214 / beta 26 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
+> 非 stable：`blender_convert`(beta)、`cad_to_mesh`(beta)、`feat_edit`(beta)、`feat_flex`(beta)、`feat_sweep_cut`(beta)、`mesh_components`(beta)、`mesh_convert`(beta)、`mesh_shape_compare`(beta)、`mesh_slice`(beta)、`mesh_to_surface`(experimental)、`mesh_views`(beta)、`motion`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`reference_check`(beta)、`sw_blender_convert`(beta)、`sw_cad_to_mesh`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`sw_mesh_components`(beta)、`sw_mesh_convert`(beta)、`sw_mesh_shape_compare`(beta)、`sw_mesh_slice`(beta)、`sw_mesh_views`(beta)、`sw_reference_check`(beta)、`win_frame`(beta)。
 <!-- support-levels:end -->
 
 ## 工具清单
@@ -107,7 +107,7 @@
 | `sw_dwg_pick` | 工程图视图内拾可标注实体（EDGE/VERTEX/FACE/SKETCHSEG），`nearMm` 就近排序、`direction` 按横竖过滤。回包 `{type,index}` 喂 `sw_dwg_dimension` |
 | `sw_dwg_dimension` | 在视图上建一条真驱动尺寸：`a`/`b` 双实体（须同源）、`kind`=auto/horizontal/vertical/diameter/radius；给 `expectMm` 自检，超差自动删掉这条 |
 | `sw_dwg_dimensions` | 尺寸清单：`action`=list/delete/move，`view` 限定视图，`includeSheet` 默认把图纸视图的草图尺寸也算上 |
-| `sw_dwg_tolerance` | 尺寸公差/配合代号（IDimensionTolerance）：`action`=set/get/clear；`kind`=symmetric(±value)/bilateral/limit/fit/basic/clear，`fit` 支持 `H7/g6`；写后强制回读，不一致回滚；fit 附 GB/T 1800.2 极限偏差与间隙/过盈范围（待 SW2024 实机验收） |
+| `sw_dwg_tolerance` | 尺寸公差/配合代号（IDimensionTolerance）：`action`=set/get/clear；`kind`=symmetric(±value)/bilateral/limit/fit/basic/clear，`fit` 支持 `H7/g6`；写后强制回读，不一致回滚；fit 附 GB/T 1800.2 极限偏差与间隙/过盈范围（SW2025 SP5.0 实机验收通过） |
 | `sw_dwg_bom` | 装配体工程图插入 GB 明细表（默认仅零件、图纸锚点落标题栏上方，`sheet` 指定图纸，可 `autoBalloon` 自动球标） |
 | `sw_dwg_read_bom` | 按特征树读回明细表表头与全部行（表头在底行也能正序读出，`sheet` 限定图纸） |
 | `sw_dwg_sheet` | 图纸管理：`action=list/new/activate`，`paper` 选 a0–a4，新建后把图纸比例压到指定值 |

@@ -247,7 +247,9 @@ export function makeDrawingDimTools({ call }) {
           fit: { type: 'string', description: '也可合并写 fit="H7/g6"（替代 hole/shaft）。' },
           fitMode: {
             type: 'string',
-            description: 'fit 显示方式：withTol（默认，代号+数值）/ symbolOnly（只显示代号）。',
+            description:
+              'fit 显示方式：withTol（默认，swTolType=8 Fit with tolerance）/ ' +
+              'symbolOnly（swTolType=7 Fit，仅配合代号）。',
           },
           nominalMm: {
             type: 'number',
@@ -309,9 +311,9 @@ function describeTol(t) {
   }
   if (type === 2) return `双向公差 上 ${signed(t.maxMm)} / 下 ${signed(t.minMm)} mm`
   if (type === 3) return `极限公差 上 ${signed(t.maxMm)} / 下 ${signed(t.minMm)} mm（相对公称值）`
-  if (type === 8 || type === 9) {
+  if (type === 7 || type === 8 || type === 9) {
     const code = t.fit ?? [t.hole, t.shaft].filter(Boolean).join('/')
-    const mode = type === 8 ? '带偏差值' : '仅代号'
+    const mode = type === 8 ? '带公差配合' : type === 7 ? '仅配合代号' : '仅配合公差数值'
     const vals =
       t.minMm !== null && t.minMm !== undefined
         ? `，SolidWorks 回读下 ${signed(t.minMm)} / 上 ${signed(t.maxMm)} mm`

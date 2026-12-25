@@ -306,7 +306,8 @@ def drawing_tolerance(args):
       value: 对称公差 ±值（mm）
       upper / lower: 上/下偏差（mm，带符号；下偏差 <= 上偏差）
       hole / shaft: 配合代号（如 H7 / g6）；也可用 fit="H7/g6"
-      fitMode: withTol（默认，显示代号+数值）/ symbolOnly（只显示代号）
+      fitMode: withTol（默认，swTolType=8 Fit with tolerance）/ symbolOnly（swTolType=7
+               Fit，仅配合代号；SW2025 实测两者 PDF 图面均显示 H7/g6，孔轴偏差看回包/GB 表）
       nominalMm: 查 GB/T 1800.2 用的名义尺寸；省略取尺寸当前值（fit 时）
       doc: 工程图文档；省略用活动文档
 
