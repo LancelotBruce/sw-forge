@@ -1,5 +1,10 @@
 # 版本记录
 
+## [0.2.5] 2026-12-26（发版：SolidWorks 2025 适配与日志监控动作视图）
+
+- 八包、根 workspace `package.json`、`forge_server.VERSION` 与 README 徽章统一 `0.2.4` → **`0.2.5`**，打 tag `v0.2.5`。
+- 汇总 2026-12-24～26 的核心改动：适配 SolidWorks 2025（版本门禁放行 major 33）；工程图新增尺寸公差与配合标注（T25）、表面粗糙度与基准标注（T26）；新增独立只读空间点探针 `sw_feat_probe` 并优化 `feat_pick`（T31）；ForgeDock 日志监控新增「AI 动作 + 真实特征树」联动视图、特征树折叠、动作标题显示技能工具名、工具调用入口先落日志与告警归因；技能树分类整理；README 重写为 2025 功能、部署、特色与开发状态说明。
+
 ## [未发布] 2026-12-24（T16/T18：统一语义选择器 `semantic_select.py` + support_levels 补登记）
 
 - 新增 `packages/core/py/semantic_select.py`：统一语义选择器基础层，支持整特征/整草图、`sketch_segment`（`EXTSKETCHSEGMENT` 段名@草图名 + 点选）、`sketch_contour`（`SKETCHCONTOUR`，1 基轮廓序号，按 `ModelToSketchTransform` 反变换模型点，开放轮廓可退化选择组）、`sketch_group`（逐段 `Select2` 后 `SELECTBYID2("Unknown","SELOBJGROUP")` 成组）、`surface_body`/`edge`/`face`（按名或模型点 mm）；失败报 `SELECT_FAILED` 并附候选特征/草图段/轮廓；`describe_selection` 回读选择对象类型/mark。`allow_seg_fallback` 可在边界曲面路径禁用 `SketchSegment.Select2` 回退（避免高 mark 走错路径）。

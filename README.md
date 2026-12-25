@@ -1,6 +1,6 @@
 # sw-forge
 
-![version](https://img.shields.io/badge/version-0.2.4-blue) ![platform](https://img.shields.io/badge/SolidWorks-2025-orange) ![python](https://img.shields.io/badge/Python-3.9%2B-green) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-0.2.5-blue) ![platform](https://img.shields.io/badge/SolidWorks-2025-orange) ![python](https://img.shields.io/badge/Python-3.9%2B-green) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **基于 SolidWorks 2025 的自动化技能套件与本地建模桥**：让 AI Agent 直接驱动本机 SolidWorks 完成建模、编辑、装配、出图与校验。
 

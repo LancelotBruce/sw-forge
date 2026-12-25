@@ -20,7 +20,7 @@ sw-forge-analysis   DFM 工艺自检与分析校验        2 个工具
 
 0.1.0 做的是**基础闭环**：从新建一个零件，到画出几何、核对尺寸、落盘、导出、截图。0.1.4 起再加上参数化（改尺寸/方程式联动）、装配、干涉与 BOM。
 
-![status](https://img.shields.io/badge/version-0.2.4-blue) ![status](https://img.shields.io/badge/实机验证-SW2024首轮联调-brightgreen)
+![status](https://img.shields.io/badge/version-0.2.5-blue) ![status](https://img.shields.io/badge/实机验证-SW2024首轮联调-brightgreen)
 
 ---
 

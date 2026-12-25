@@ -53,7 +53,7 @@ import plan_gate  # noqa: E402
 import capabilities  # noqa: E402
 import support_levels  # noqa: E402
 
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 
 
 def log(text):
