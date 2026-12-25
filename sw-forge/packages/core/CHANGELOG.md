@@ -1,5 +1,11 @@
 # 版本记录
 
+## [未发布] 2026-12-26（T33/T34/T35：验证汇总、恢复建议、评测口径离线件）
+
+- **T33** 新增 `packages/core/py/verification_summary.py`：纯离线聚合 `blocked > fail > warn > pass`；required fail/blocked 覆盖顶层 pass，optional fail 降为 warn；未知/空/缺失来源/执行异常→blocked；`completion_allowed = status==pass and not manual_review_required`；提供 `verify_delivery` / `delivery_audit` / `dfm_review` 只读适配，以及 T32 `artifact_ledger.diff_artifacts` 的 `adapt_artifact_freshness` 适配。离线回归 `scripts/regression_verification_summary.py` 10 项 PASS（含 T32 联动）；未改现有验证器与工具/op。
+- **T34** 新增 `packages/core/py/recovery_policy.py`：纯离线错误分类与决策建议（retry / fallback / replan / user_action / block / fail），输出固定 `CAPABILITY_GAP`；policy_blocked 永不 retry/fallback，未知错误默认 fail，重试上限默认 2；`scripts/regression_recovery_policy.py` 8 项 PASS（50+ 表驱动用例）。不改 `sw_op` 返回语义、不自动重试/降级。
+- **T35** 新增 `packages/core/py/eval_summary.py`、`scripts/regression_eval_summary.py`（5 项 PASS，含 0 泄漏/1 泄漏夹具与 nominal 分母隔离）、`scripts/regression_eval_fault_injection.py`（8 项 PASS / 10 个注入用例，假成功检测率 1.0、逃逸率 0）；新增真机验收记录模板 `E:\SW Forge\docs\真机验收记录模板.md` 与 T13/T30 离线回归报告 `E:\SW Forge\docs\评测汇总-T13-T30-2026-12-26.json`（21 个 nominal，首通率 1.0，robustness 分母 0）。不改生产 `sw_op` / MCP。
+
 ## [未发布] 2026-12-26（阶段 A：core 内部模块拆分，`ops_doc.py` 拆为 4 个 ops 模块 + `doc_helpers`）
 
 - 拆分 `packages/core/py/ops_doc.py`（1,906 行 / 24 op）：共享辅助提取到 `doc_helpers.py`；op 按职责拆到 `ops_document.py`（11 个：`status` / `new` / `open` / `close` / `census` / `build` / `doc_tree` / `inspect` / `save` / `export` / `drawing`）、`ops_props.py`（4 个：`get_props` / `set_props` / `material` / `materials`）、`ops_view.py`（3 个：`view` / `section` / `capture`）、`ops_sketch_datum.py`（6 个：`dimension` / `plane` / `axis` / `sketch_face` / `ref_geometry` / `sketch_lengths`）；各模块通过 `make_op_registry()` 导出独立 `OPS`，原 `ops_doc.py` 删除。
