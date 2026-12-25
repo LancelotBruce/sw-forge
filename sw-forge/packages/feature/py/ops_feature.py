@@ -77,11 +77,14 @@ def _clear_selection(doc):
         pass
 
 
-def _body_faces(doc):
-    """枚举活动文档的全部面，返回 (face, info) 列表。"""
+def _body_faces(doc, include_surfaces=False):
+    """枚举活动文档的实体面；include_surfaces=True 时连曲面体的面一起枚举。"""
     faces = []
+    bodies = []
     try:
-        bodies = sw_com._value(doc, "GetBodies2", 0, True) or []
+        bodies.extend(sw_com._value(doc, "GetBodies2", 0, True) or [])
+        if include_surfaces:
+            bodies.extend(sw_com._value(doc, "GetBodies2", 1, True) or [])
     except Exception as exc:  # noqa: BLE001
         log("GetBodies2 失败: %s" % exc)
         return faces
@@ -97,7 +100,10 @@ def _body_faces(doc):
                 box = list(sw_com._value(face, "GetBox") or [])
                 center = [(box[0] + box[3]) / 2, (box[1] + box[4]) / 2, (box[2] + box[5]) / 2]
                 area = sw_com._value(face, "GetArea")
-                normal = list(sw_com._value(face, "Normal") or [0, 0, 1])
+                try:
+                    normal = list(sw_com._value(face, "Normal") or [0, 0, 1])
+                except Exception:  # noqa: BLE001
+                    normal = [0, 0, 1]
                 faces.append({
                     "face": face,
                     "box_mm": [v / MM for v in box],
@@ -673,9 +679,10 @@ def _face_measure(doc, face_info, point_mm):
     return cp, _dist3_mm(cp, point_mm), approx
 
 
-def _face_point_candidates(doc, point_mm, normal=None, tolerance_mm=None, limit=6):
+def _face_point_candidates(doc, point_mm, normal=None, tolerance_mm=None, limit=6,
+                           include_surfaces=False):
     """点附近的候选面：按离散面最近距离排序（不再只看面中心距离）。"""
-    faces = _body_faces(doc)
+    faces = _body_faces(doc, include_surfaces=include_surfaces)
     if not faces:
         return []
     cands = []
@@ -719,7 +726,8 @@ def _public_candidate(c):
     return out
 
 
-def _find_face(doc, point_mm=None, normal=None, tolerance_mm=None):
+def _find_face(doc, point_mm=None, normal=None, tolerance_mm=None,
+               include_surfaces=False):
     """按法向 + 点与面的关系选面。point_mm/normal 均为模型空间 mm。
 
     2026-12-25 T31：给了 point_mm 时不再按“面中心到点的距离”排序，而是用
@@ -727,7 +735,7 @@ def _find_face(doc, point_mm=None, normal=None, tolerance_mm=None):
     距面 ≤ tolerance_mm（默认 0.5 mm）。找不到时报最近候选，便于纠正坐标。
     只给 normal 的旧路径保持不变（仍按法向点积、同向里取点积最大）。
     """
-    faces = _body_faces(doc)
+    faces = _body_faces(doc, include_surfaces=include_surfaces)
     if not faces:
         return None, "NO_FACE：活动文档里没有可枚举的面"
 
@@ -755,7 +763,8 @@ def _find_face(doc, point_mm=None, normal=None, tolerance_mm=None):
     if tol < 0:
         return None, "BAD_REQUEST：tolerance_mm 不能为负"
 
-    cands = _face_point_candidates(doc, pt, normal=normal, limit=8)
+    cands = _face_point_candidates(doc, pt, normal=normal, limit=8,
+                                   include_surfaces=include_surfaces)
     if not cands:
         if normal is not None:
             return None, "NO_FACE：没有面的法向与给定法向一致（点积 > 0.98）"
@@ -5423,6 +5432,62 @@ def feat_project_curve(args):
     }
 
 
+def _promote_construction_segments(doc, sketch_name):
+    """把草图中参与特征的构造几何临时转成普通几何。
+
+    SolidWorks 官方规则：草图用于创建特征时构造几何会被忽略；分割线投影
+    也不会切构造圆弧/直线。为兼容“教程里画成构造线但实际要求投影切面”
+    的场景，本函数只把普通构造段（Style != -1）改成普通几何；中心线
+    （CreateCenterLine 生成，Style == -1）保持构造，避免把它们投到面上
+    多切出竖直线/水平线。
+
+    改动落在原草图并保留普通几何状态：实测切回构造后重建会让分割线失效。
+    """
+    feat = _find_feature(doc, sketch_name)
+    if feat is None:
+        raise sw_com.SwError("SELECT_FAILED：找不到草图 %s，无法转换构造线" % sketch_name)
+    try:
+        sketch = feat.GetSpecificFeature2
+        segs = list(sw_com._value(sketch, "GetSketchSegments") or [])
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError(
+            "BAD_REQUEST：读不到草图 %s 的线段（%s）" % (sketch_name, exc)
+        ) from exc
+    promoted, skipped = [], []
+    for seg in segs:
+        try:
+            is_const = bool(sw_com._value(seg, "ConstructionGeometry"))
+        except Exception:  # noqa: BLE001
+            continue
+        if not is_const:
+            continue
+        try:
+            style = int(sw_com._value(seg, "Style"))
+        except Exception:  # noqa: BLE001
+            style = 4
+        try:
+            name = str(sw_com._value(seg, "GetName") or "")
+        except Exception:  # noqa: BLE001
+            name = ""
+        if style == -1:
+            # 中心线默认样式（-1），始终保持构造几何
+            skipped.append(name)
+            continue
+        try:
+            # 属性不能走 _value(..., 值)：那是 getattr 取属性，不接受 setter 参数
+            seg.ConstructionGeometry = False
+            if not bool(seg.ConstructionGeometry):
+                promoted.append(name)
+        except Exception:  # noqa: BLE001
+            pass
+    if promoted:
+        try:
+            doc.ForceRebuild3(False)
+        except Exception:  # noqa: BLE001
+            pass
+    return promoted, skipped
+
+
 def feat_split_line(args):
     """分割线（投影型）：把草图轮廓投到面上，把面切成几块。
 
@@ -5431,6 +5496,10 @@ def feat_split_line(args):
       faces        [{"point_mm": [x,y,z], "normal": [x,y,z]}] 目标面，Mark=1
       directional  布尔，False=双向投影（默认），True=单向
       flip         布尔，仅 directional=True 有效，控制沿法向还是反法向
+      includeConstruction 布尔，默认 False。SolidWorks 默认忽略构造几何；
+                    设 True 时先把草图里的普通构造线/弧转成普通几何（中心线
+                    保持构造），再创建投影分割线；原草图会保留普通几何状态，
+                    否则后续重建分割线会失效。
     """
     doc = _target_doc(_sw(args), args)
     src = str(_need(args, "sketch")).strip()
@@ -5439,10 +5508,24 @@ def feat_split_line(args):
         raise sw_com.SwError("BAD_REQUEST：faces 不能为空（每项给 point_mm，可带 normal）")
     directional = bool(args.get("directional", False))
     flip = bool(args.get("flip", False))
+    include_construction = bool(
+        sw_com.arg(args, "includeConstruction", False)
+        or sw_com.arg(args, "projectConstruction", False)
+    )
 
-    faces_before = len(_body_faces(doc))
+    faces_before = len(_body_faces(doc, include_surfaces=True))
     before_count = _feature_count(doc)
+    before_names = set()
+    cursor = sw_com._value(doc, "FirstFeature")
+    while cursor is not None:
+        before_names.add(str(sw_com._value(cursor, "Name")))
+        cursor = sw_com._value(cursor, "GetNextFeature")
     _clear_selection(doc)
+
+    promoted, skipped_centerlines = [], []
+    if include_construction:
+        promoted, skipped_centerlines = _promote_construction_segments(doc, src)
+        _clear_selection(doc)
 
     if not _select_sketch_mark(doc, src, 4, append=False):
         raise sw_com.SwError("SELECT_FAILED：选不中草图 %s（或没能带上 Mark=4）" % src)
@@ -5454,7 +5537,7 @@ def feat_split_line(args):
             point, normal = spec.get("point_mm"), spec.get("normal")
         else:
             point, normal = spec, None
-        found, err = _find_face(doc, point, normal)
+        found, err = _find_face(doc, point, normal, include_surfaces=True)
         if found is None:
             raise sw_com.SwError("NO_FACE：第 %d 个目标面找不到（%s）" % (index, err))
         # 同 feat_project_curve：_find_face 返回 dict，必须解包成 IFace2。
@@ -5486,9 +5569,21 @@ def feat_split_line(args):
             "SPLIT_FAILED：InsertSplitLineProject 调用失败（%s）" % exc
         ) from exc
 
-    faces_after = len(_body_faces(doc))
+    faces_after = len(_body_faces(doc, include_surfaces=True))
     after_count = _feature_count(doc)
     name, kind = _last_feature_info(doc)
+    # InsertSplitLineProject 是 void，GetLastFeatureAdded 在部分版本会指到旧草图；
+    # 以特征树新增项为准。
+    cursor = sw_com._value(doc, "FirstFeature")
+    while cursor is not None:
+        nm = str(sw_com._value(cursor, "Name"))
+        if nm not in before_names:
+            name = nm
+            try:
+                kind = str(sw_com._value(cursor, "GetTypeName2"))
+            except Exception:  # noqa: BLE001
+                pass
+        cursor = sw_com._value(cursor, "GetNextFeature")
     grew = faces_after > faces_before
     if not grew and not (before_count is not None and after_count is not None
                          and after_count > before_count):
@@ -5506,6 +5601,10 @@ def feat_split_line(args):
         "selectMethods": methods,
         "directional": directional,
         "flip": flip,
+        "includeConstruction": include_construction,
+        "promotedConstructionSegments": promoted,
+        "promotedConstructionCount": len(promoted),
+        "skippedCenterlines": skipped_centerlines,
         "feature": name,
         "featureType": kind,
         "facesBefore": faces_before,
@@ -5513,8 +5612,10 @@ def feat_split_line(args):
         "featureCountBefore": before_count,
         "featureCountAfter": after_count,
         "volumeMm3": snap.get("volume_mm3"),
-        "message": "分割线 %s 已生成：%d 张面参与，面数 %d → %d"
-                   % (name or "?", picked, faces_before, faces_after),
+        "message": "分割线 %s 已生成：%d 张面参与，面数 %d → %d%s"
+                   % (name or "?", picked, faces_before, faces_after,
+                      "；已把 %d 段构造几何转为普通几何" % len(promoted)
+                      if promoted else ""),
     }
 
 
@@ -5551,10 +5652,15 @@ def feat_dome(args):
     before_count = _feature_count(doc)
     before_snap = _geom_snapshot(doc)
     _clear_selection(doc)
-    hit = sw_com._select_face_at(doc, center, append=False, mark=1)
+    # 2026-12-25：SelectByID2("FACE") 按当前视角拾取，面背对镜头会选不中（实测默认等轴测
+    # 下选 +Y 圆端面 SELECT_FAILED，切 "*上视" 后立刻成功）。失败时自动转视图重试一次。
+    hit, view_used = sw_com.select_face_with_view_retry(
+        doc, center, normal_mm=(normal or found.get("normal")), append=False, mark=1)
     if not hit:
         raise sw_com.SwError(
-            "SELECT_FAILED：mark=1 的 SelectByID2 没选中面（center=%s）" % (center,))
+            "SELECT_FAILED：mark=1 的 SelectByID2 没选中面（center=%s；已自动切"
+            "上/前/右/下/后/左六个标准视图重试仍不行，检查点是否真在面内、法向是否给对）"
+            % (center,))
 
     try:
         doc.InsertDome(height_mm * MM, reverse, elliptic)
@@ -5580,6 +5686,7 @@ def feat_dome(args):
         "reverse": reverse,
         "elliptic": elliptic,
         "faceCenterMm": center,
+        "viewSwitchedTo": view_used,
         "featureCountBefore": before_count,
         "featureCountAfter": after_count,
         "volumeBeforeMm3": before_snap.get("volume_mm3"),

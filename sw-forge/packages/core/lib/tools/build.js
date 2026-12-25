@@ -340,6 +340,23 @@ const STEP = {
         'loft 专用：按基准面选轮廓（front/top/right 或「基准面1」这类全名），顺序即放样顺序。' +
         '每面自动取落在这面上的草图，比"最后两张草图"更抗插队；与 profiles 同时给时 profiles 优先。',
     },
+    guides: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'loft 专用：引导线草图名（mark=2）。每条引导线必须是单独一张草图、且两端都落在首尾轮廓上；' +
+        '一张草图里塞多条引导链 SW 会直接拒（回 None），要按链拆开。给了 guides 默认 keep_tangency=true，' +
+        '否则带引导放样会碎成大量小面。',
+    },
+    keep_tangency: {
+      type: 'boolean',
+      description: 'loft 专用：引导线切向保持（InsertProtrusionBlend2 第 2 参）。省略时=给了 guides 就 true，否则 false。',
+    },
+    guide_influence: {
+      type: 'integer',
+      enum: [0, 1, 2],
+      description: 'loft 专用：引导线影响（GuideCurveInfluence）。0（默认）与 1 体积一致，2 明显变瘦。',
+    },
     profile: { type: 'string', description: 'sweep 专用：轮廓草图名；省略时取最后一张草图。' },
     path: { type: 'string', description: 'sweep 专用：路径草图名；省略时取倒数第二张草图。' },
     twist: {

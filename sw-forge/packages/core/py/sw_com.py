@@ -3815,6 +3815,18 @@ def _draw_entities_raw(sm, entities: list[dict[str, Any]]):
                 f"BAD_REQUEST：不支持的实体类型 {kind!r}"
                 "（可用 line/centerline/rectangle/circle/arc/ellipse/spline/spline_eq/spline_eq3/spline3/polyline/point）"
             )
+        # 任意草图实体（含圆弧）可显式设 construction:true 转为构造几何；
+        # 不能只靠 centerline 类型，因为 CreateCenterLine 只支持直线。
+        if raw.get("construction"):
+            if kind == "point":
+                raise SwError("BAD_REQUEST：point 不支持 construction")
+            for seg in segs:
+                try:
+                    seg.ConstructionGeometry = True
+                except Exception as exc:  # noqa: BLE001
+                    raise SwError(
+                        f"SKETCH_CONSTRUCTION_FAILED：{kind} 设为构造几何失败（"
+                        f"{type(exc).__name__}: {exc}）") from exc
         counts[kind] = counts.get(kind, 0) + 1
         entity_segments.append(segs)
     return counts, entity_segments
@@ -4894,6 +4906,60 @@ def _select_face_at(doc, point_mm, append: bool = False, mark: int = 0) -> bool:
             bool(append), int(mark), empty_dispatch(), 0))
     except Exception:  # noqa: BLE001
         return False
+
+
+# 2026-12-25：SelectByID2("FACE") 是**按当前视角射线拾取**的——目标面背对镜头时
+# 即使点确实在面内也会选不中（feat_dome 在默认等轴测下选 +Y 圆端面实测 SELECT_FAILED，
+# ShowNamedView2("*上视") 后同一个点立刻选中）。以下两张表把面法向映射到能看见它的标准视图。
+_FACE_VIEW_BY_NORMAL = (
+    ((0.0, 1.0, 0.0), "*上视"), ((0.0, -1.0, 0.0), "*下视"),
+    ((0.0, 0.0, 1.0), "*前视"), ((0.0, 0.0, -1.0), "*后视"),
+    ((1.0, 0.0, 0.0), "*右视"), ((-1.0, 0.0, 0.0), "*左视"),
+)
+_FACE_VIEW_ORDER = ("*上视", "*前视", "*右视", "*下视", "*后视", "*左视")
+
+
+def face_view_candidates(normal_mm=None) -> list[str]:
+    """能看见法向为 normal_mm 的面的标准视图，最正的排前面；没给法向则按默认顺序。"""
+    if not normal_mm:
+        return list(_FACE_VIEW_ORDER)
+    try:
+        n = [float(v) for v in list(normal_mm)[:3]]
+    except Exception:  # noqa: BLE001
+        return list(_FACE_VIEW_ORDER)
+    ln = math.sqrt(sum(v * v for v in n))
+    if ln <= 1e-12:
+        return list(_FACE_VIEW_ORDER)
+    n = [v / ln for v in n]
+    scored = []
+    for vec, vname in _FACE_VIEW_BY_NORMAL:
+        dot = sum(a * b for a, b in zip(n, vec))
+        scored.append((-dot, _FACE_VIEW_ORDER.index(vname), vname))
+    scored.sort()
+    return [vname for _d, _i, vname in scored]
+
+
+def select_face_with_view_retry(doc, point_mm, normal_mm=None, append: bool = False,
+                                mark: int = 1) -> tuple[bool, str | None]:
+    """按点选面，背视图失败时自动切到能看见它的标准视图重试。
+
+    返回 (是否选中, 用过的视图名)。第一次就在当前视图选中时视图名为 None（不动视角）。
+    成功后不切回原视图（SW 没有便宜可靠的"原名视图"可回读）。
+    """
+    if _select_face_at(doc, point_mm, append=append, mark=mark):
+        return True, None
+    for vname in face_view_candidates(normal_mm):
+        try:
+            _value(doc, "ShowNamedView2", vname, -1)
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            _clear_selection(doc)
+        except Exception:  # noqa: BLE001
+            pass
+        if _select_face_at(doc, point_mm, append=append, mark=mark):
+            return True, vname
+    return False, None
 
 
 def ref_plane_multi(doc, refs: list[dict[str, Any]], flip: bool = False) -> dict[str, Any]:
@@ -7073,7 +7139,10 @@ def _loft_face_sketch_hint(sketch_feats: list[tuple[str, Any]], limit: int = 4) 
 
 
 def loft(doc, profiles: list[str] | None = None,
-         planes: list[str] | None = None) -> dict[str, Any]:
+         planes: list[str] | None = None,
+         guides: list[str] | None = None,
+         keep_tangency: bool | None = None,
+         guide_influence: int = 0) -> dict[str, Any]:
     """两张以上草图放样成实体。参数形状照 `Program.cs:1984` 的 InsertProtrusionBlend2。
 
     轮廓必须闭合、且在不同平面上；同平面两张草图会失败（这是 SolidWorks 的限制，
@@ -7091,6 +7160,15 @@ def loft(doc, profiles: list[str] | None = None,
     _require_part(doc, "放样")
     names = [str(n) for n in (profiles or []) if str(n).strip()]
     plane_keys = [str(p) for p in (planes or []) if str(p).strip()]
+    guide_names = [str(g) for g in (guides or []) if str(g).strip()]
+    # 2026-12-25 实测（零件15 臂放样）：
+    # * 引导线选择标记用 mark=2；mark=4 会得到另一种形状，mark=0/8 等于没引导；
+    #   一张整草图里塞两条引导链（草图1 整张）SW 直接回 None，要拆成每链一张草图。
+    # * 有引导线时 KeepTangency 必须 True：实测 KT=False 碎成 30 个面，KT=True 得 12 面。
+    # * GuideCurveInfluence：0 与 1 结果同（体积一致），2 明显变瘦，默认 0。
+    if keep_tangency is None:
+        keep_tangency = bool(guide_names)
+    influence = int(guide_influence or 0)
     picked_by = "explicit"
     candidates: list[str] = []
     plane_matches: list[dict[str, Any]] = []
@@ -7208,34 +7286,44 @@ def loft(doc, profiles: list[str] | None = None,
         )
     # 同 sweep：不再做前后树差集（读一次树可能几十秒），成功后直接问最后特征。
     _clear_selection(doc)
+    # 带引导线时轮廓要打 mark=1（2026-12-25 实测：轮廓 mark=0 + 引导 mark=2 回 None，
+    # 轮廓 mark=1 + 引导 mark=2 成功；无引导时保持原来的 mark=0 不动）。
+    pmark = 1 if guide_names else 0
     for index, name in enumerate(names):
-        if not select_by_id2(doc, name, "SKETCH", append=index > 0):
+        if not select_by_id2(doc, name, "SKETCH", append=index > 0, mark=pmark):
             raise SwError("SELECT_FAILED：选不中放样轮廓 %s" % name)
+    for gname in guide_names:
+        if not select_by_id2(doc, gname, "SKETCH", append=True, mark=2):
+            raise SwError("SELECT_FAILED：选不中放样引导线 %s" % gname)
+    expected_sel = len(names) + len(guide_names)
     # 选择集点数校验（2026-12-21 实测的坑）：草图刚建完就放样时，SW 会把
     # "最近创建的草图"一起算进选择集——回包里明明只有 2 个轮廓名字，
     # InsertProtrusionBlend2 照样回 None，看着像"轮廓不合格"，其实是多选了。
     # 实测：最后建的是**上视**上的草图时必炸（前视/右视上的多一张不炸）。
     # 这里把选择集压到恰好 N 个再放样；压不下来就直接报出来，别再让它伪装成几何错误。
     selected = _selection_count(doc)
-    if selected != len(names):
+    if selected != expected_sel:
         _clear_selection(doc)
         for index, name in enumerate(names):
-            select_by_id2(doc, name, "SKETCH", append=index > 0)
+            select_by_id2(doc, name, "SKETCH", append=index > 0, mark=pmark)
+        for gname in guide_names:
+            select_by_id2(doc, gname, "SKETCH", append=True, mark=2)
         selected = _selection_count(doc)
-        if selected != len(names):
+        if selected != expected_sel:
             _clear_selection(doc)
             raise SwError(
-                "SELECT_FAILED：放样轮廓选择集里有 %d 个对象（应 %d 个：%s）。"
+                "SELECT_FAILED：放样选择集里有 %d 个对象（应 %d 个：轮廓 %s%s）。"
                 "通常是刚建完一张别的草图、它还挂在选择集里——先选中别的对象再放样，"
                 "或把那张草图画在轮廓之前。"
-                % (selected, len(names), ", ".join(names))
+                % (selected, expected_sel, ", ".join(names),
+                   ("；引导线 " + ", ".join(guide_names)) if guide_names else "")
             )
     fm = doc.FeatureManager
     feature = _value(
         fm, "InsertProtrusionBlend2",
-        False, False, False, 1, 0, 0, 0, 0,
+        False, bool(keep_tangency), False, 1, 0, 0, 0, 0,
         False, False, False, 0, 0, 0,
-        True, True, True, 0,
+        True, True, True, influence,
     )
     rebuilt = False
     if feature is None:
@@ -7248,21 +7336,28 @@ def loft(doc, profiles: list[str] | None = None,
             pass
         _clear_selection(doc)
         for index, name in enumerate(names):
-            select_by_id2(doc, name, "SKETCH", append=index > 0)
+            select_by_id2(doc, name, "SKETCH", append=index > 0, mark=pmark)
+        for gname in guide_names:
+            select_by_id2(doc, gname, "SKETCH", append=True, mark=2)
         feature = _value(
             fm, "InsertProtrusionBlend2",
-            False, False, False, 1, 0, 0, 0, 0,
+            False, bool(keep_tangency), False, 1, 0, 0, 0, 0,
             False, False, False, 0, 0, 0,
-            True, True, True, 0,
+            True, True, True, influence,
         )
     if feature is None:
         _clear_selection(doc)
         raise SwError(
             "LOFT_FAILED：SolidWorks 没能放样 %s。轮廓要闭合、在不同平面上，顺序要对。"
+            "%s"
             "（本次取轮廓方式=%s，选择集 %d 个，已重建重试仍失败%s）"
             "已知雷区：轮廓之外**最后建的一张草图在上视面上**时，放样会拒——"
             "把那张草图挪到轮廓之前建，或换个方向的面（前视/右视不会触发）。"
-            % (" → ".join(names), picked_by, selected,
+            % (" → ".join(names),
+               ("带引导线（%s）失败常见：每条引导链必须单独一张草图、两端都落在首尾轮廓上"
+                "（整张草图里塞两条链 SW 回 None）；引导线可用 mark=2 选中、轮廓 mark=1。"
+                % "、".join(guide_names)) if guide_names else "",
+               picked_by, selected,
                "；树里全部草图：" + ", ".join(candidates) if candidates else "")
         )
     lname = str(_value(feature, "Name"))
@@ -7271,10 +7366,15 @@ def loft(doc, profiles: list[str] | None = None,
         "name": lname,
         "type": "loft",
         "profiles": names,
+        "guides": guide_names,
+        "keepTangency": bool(keep_tangency),
+        "guideCurveInfluence": influence,
         "pickedBy": picked_by,
         "candidates": candidates,
         "newFeatures": [lname],
-        "message": "放样 %d 个轮廓（%s）" % (len(names), picked_by),
+        "message": "放样 %d 个轮廓（%s）%s" % (
+            len(names), picked_by,
+            ("，带引导线 " + "、".join(guide_names)) if guide_names else ""),
     }
     if rebuilt:
         result["retriedAfterRebuild"] = True
@@ -7851,6 +7951,10 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                     doc,
                     profiles=list(explicit) or None,
                     planes=list(step.get("planes") or []) or None,
+                    guides=list(step.get("guides") or []) or None,
+                    keep_tangency=(bool(step.get("keep_tangency"))
+                                   if step.get("keep_tangency") is not None else None),
+                    guide_influence=int(step.get("guide_influence", 0) or 0),
                 ))
             elif op == "plane":
                 if step.get("curve"):

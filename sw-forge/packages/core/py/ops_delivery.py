@@ -218,6 +218,60 @@ def _summarize_diag(diag):
     return out
 
 
+def _bodies(doc_obj, body_type):
+    """零件实体/曲面体列表；读不到返回 None。"""
+    for call in (
+        lambda: doc_obj.GetBodies2(body_type, False),
+        lambda: doc_obj.Extension.GetBodies2(body_type, False),
+        lambda: doc_obj.GetBodies2(body_type, True),
+    ):
+        try:
+            got = call()
+            return [] if got is None else list(got)
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def _body_count(doc_obj, body_type):
+    """零件实体/曲面体数量。body_type: 0=实体体，1=曲面体。读不到返回 -1。"""
+    bodies = _bodies(doc_obj, body_type)
+    return -1 if bodies is None else len(bodies)
+
+
+def _bodies_bbox_mm(bodies):
+    """曲面体/实体体 GetBodyBox（米）并集包围盒（mm）；读不全返回 None。"""
+    if not bodies:
+        return None
+    lo = [float("inf")] * 3
+    hi = [float("-inf")] * 3
+    for body in bodies:
+        try:
+            raw = sw_com._value(body, "GetBodyBox")
+            vals = [float(v) for v in raw] if raw is not None else []
+        except Exception:  # noqa: BLE001
+            return None
+        if len(vals) < 6:
+            return None
+        for i in range(3):
+            lo[i] = min(lo[i], vals[i] * 1000.0)
+            hi[i] = max(hi[i], vals[i + 3] * 1000.0)
+    if not any(hi[i] > lo[i] for i in range(3)):
+        return None
+    return {"min_mm": lo, "max_mm": hi,
+            "size_mm": [hi[i] - lo[i] for i in range(3)]}
+
+
+def _surface_only(snap):
+    """纯曲面件：没有实体体，但有曲面体。"""
+    if not isinstance(snap, dict):
+        return False
+    solid = snap.get("solidCount")
+    surface = snap.get("surfaceBodyCount")
+    return (isinstance(solid, int) and solid == 0
+            and isinstance(surface, int) and surface > 0)
+
+
 def _take_snapshot(sw, doc_ref, doc_obj, diag="auto"):
     import ops_doc
     data = ops_doc.inspect({"doc": doc_ref, "features": True, "diag": diag})
@@ -225,10 +279,20 @@ def _take_snapshot(sw, doc_ref, doc_obj, diag="auto"):
         raise sw_com.SwError("SNAPSHOT_FAILED：inspect 没返回数据")
     features = data.get("features") if isinstance(data.get("features"), list) else []
     fe = sw_com.feature_errors(doc_obj)
+    surface_count = _body_count(doc_obj, 1)
+    body_bbox = None
+    if data.get("solidCount") == 0 and surface_count > 0:
+        # 纯曲面件 GetPartBox 偶发与重开后不一致；补一份曲面体包围盒并集做旁证
+        surface_bodies = _bodies(doc_obj, 1)
+        if surface_bodies:
+            body_bbox = _bodies_bbox_mm(surface_bodies)
     snap = {
         "volume_mm3": data.get("volume_mm3"),
         "bbox": data.get("bbox"),
+        "bodyBBox": body_bbox,
         "solidCount": data.get("solidCount"),
+        # 纯曲面件没有实体体积，solidCount=0 时靠曲面体数证明“不是空壳、重开后曲面还在”
+        "surfaceBodyCount": surface_count,
         "modelingFeatureCount": data.get("modelingFeatureCount"),
         "featureCount": len(features),
         "geometry_diag": _summarize_diag(data.get("geometry_diag")),
@@ -283,16 +347,25 @@ def _compare_snapshots(before, after, rel_tol, bbox_tol):
             return None
 
     bvol, avol = _num(before.get("volume_mm3")), _num(after.get("volume_mm3"))
-    checks.append(_check_row("volume_positive", avol is not None and avol > 0,
-                             ">0", after.get("volume_mm3")))
-    if bvol is None or avol is None:
-        checks.append(_check_row("volume_match", False, before.get("volume_mm3"),
-                                 after.get("volume_mm3"), "体积缺失"))
+    surface_only = _surface_only(before) and _surface_only(after)
+    if surface_only:
+        checks.append(_check_row("volume_positive", True, "不适用（纯曲面件）",
+                                 after.get("volume_mm3"),
+                                 "纯曲面件没有实体，跳过实体体积 >0 判据"))
+        checks.append(_check_row("volume_match", True, before.get("volume_mm3"),
+                                 after.get("volume_mm3"),
+                                 "纯曲面件没有实体，跳过体积对比（改看曲面体数量）"))
     else:
-        diff = abs(avol - bvol)
-        ok = diff <= max(abs(bvol), 1.0) * rel_tol
-        checks.append(_check_row("volume_match", ok, round(bvol, 6), round(avol, 6),
-                                 "Δ=%.6f mm3（rel_tol=%g）" % (diff, rel_tol)))
+        checks.append(_check_row("volume_positive", avol is not None and avol > 0,
+                                 ">0", after.get("volume_mm3")))
+        if bvol is None or avol is None:
+            checks.append(_check_row("volume_match", False, before.get("volume_mm3"),
+                                     after.get("volume_mm3"), "体积缺失"))
+        else:
+            diff = abs(avol - bvol)
+            ok = diff <= max(abs(bvol), 1.0) * rel_tol
+            checks.append(_check_row("volume_match", ok, round(bvol, 6), round(avol, 6),
+                                     "Δ=%.6f mm3（rel_tol=%g）" % (diff, rel_tol)))
 
     bbox_b, bbox_a = _bbox_tuple(before.get("bbox")), _bbox_tuple(after.get("bbox"))
     if bbox_b is None or bbox_a is None:
@@ -300,17 +373,42 @@ def _compare_snapshots(before, after, rel_tol, bbox_tol):
                                  after.get("bbox"), "包围盒缺失"))
     else:
         diff = max(abs(x - y) for x, y in zip(bbox_b, bbox_a))
-        checks.append(_check_row("bbox_match", diff <= bbox_tol, None, None,
-                                 "最大差 %.6f mm（bbox_tol_mm=%g）" % (diff, bbox_tol)))
+        bbox_ok = diff <= bbox_tol
+        bbox_detail = "最大差 %.6f mm（bbox_tol_mm=%g）" % (diff, bbox_tol)
+        if not bbox_ok and surface_only:
+            # GetPartBox 在纯曲面件上重开前后可能口径漂移；若曲面体并集包围盒一致，按一致通过
+            bb_b, bb_a = _bbox_tuple(before.get("bodyBBox")), _bbox_tuple(after.get("bodyBBox"))
+            if bb_b is not None and bb_a is not None:
+                body_diff = max(abs(x - y) for x, y in zip(bb_b, bb_a))
+                if body_diff <= bbox_tol:
+                    bbox_ok = True
+                    bbox_detail = (
+                        "GetPartBox 最大差 %.6f mm（重开口径漂移）；"
+                        "纯曲面件按曲面体包围盒并集核对一致，最大差 %.6f mm（bbox_tol_mm=%g）"
+                        % (diff, body_diff, bbox_tol))
+                else:
+                    bbox_detail += "；曲面体包围盒并集最大差 %.6f mm" % body_diff
+        checks.append(_check_row("bbox_match", bbox_ok, None, None, bbox_detail))
 
-    for key in ("solidCount", "modelingFeatureCount", "featureCount"):
+    keys = ["solidCount", "surfaceBodyCount", "modelingFeatureCount", "featureCount"]
+    for key in keys:
+        if key == "surfaceBodyCount" and key not in before and key not in after:
+            continue
         bv, av = before.get(key), after.get(key)
         ok = bv is not None and av is not None and bv == av
         checks.append(_check_row(key + "_match", ok, bv, av))
-    checks.append(_check_row("solid_count_positive",
-                             isinstance(after.get("solidCount"), int)
-                             and after.get("solidCount") > 0,
-                             ">0", after.get("solidCount")))
+    after_solid = after.get("solidCount")
+    after_surface = after.get("surfaceBodyCount")
+    if _surface_only(after):
+        checks.append(_check_row("solid_count_positive", True, "不适用（纯曲面件）",
+                                 after_solid, "纯曲面件没有实体，改查曲面体数量"))
+        checks.append(_check_row("surface_count_positive",
+                                 isinstance(after_surface, int) and after_surface > 0,
+                                 ">0", after_surface))
+    else:
+        checks.append(_check_row("solid_count_positive",
+                                 isinstance(after_solid, int) and after_solid > 0,
+                                 ">0", after_solid))
 
     nr = after.get("needsRebuild")
     checks.append(_check_row("needs_rebuild_clear", nr is False, False, nr,
@@ -340,6 +438,79 @@ def _compare_snapshots(before, after, rel_tol, bbox_tol):
                 and bdiag.get("body_count") == adiag.get("body_count"))
         checks.append(_check_row("geometry_diag_match", same, bdiag, adiag))
     return checks
+
+
+def _check_diag_color(doc, receipt, checks, phase, allow_color_override):
+    """verify_delivery 的诊断着色门禁（建模规范条 13）：带诊断状态/材质覆盖默认拒绝交付。
+
+    既看 sidecar 诊断态，也全量扫描面/体材质覆盖；reopen 前后各查一次，确保内存和
+    盘上重开的文件都干净。模型本身需要正式配色时用 allow_color_override=true 放行。
+    """
+    import ops_diag
+    try:
+        st = ops_diag.color_state(doc)
+    except Exception as exc:  # noqa: BLE001
+        checks.append(_check_row("diag_color_clean", False, True, False,
+                                 "诊断着色状态扫描失败：%s" % exc))
+        receipt["checks"] = checks
+        _raise_verify(receipt, "DIAG_COLOR_SCAN_FAILED",
+                      "扫描诊断着色/材质覆盖失败：%s" % exc)
+    gate = receipt.setdefault("diagColorGate", {
+        "checked": True,
+        "allowColorOverride": bool(allow_color_override),
+        "phases": [],
+    })
+    phases = gate.setdefault("phases", [])
+    if phase not in phases:
+        phases.append(phase)
+    gate.update({
+        "clean": bool(st.get("clean")),
+        "skipped": bool(st.get("skipped")),
+        "tintActive": bool(st.get("tintActive")),
+        "overrideCount": int(st.get("overrideCount") or 0),
+        "faceOverrides": list(st.get("faceOverrides") or [])[:20],
+        "bodyOverrides": list(st.get("bodyOverrides") or [])[:20],
+    })
+    if st.get("skipped"):
+        checks.append(_check_row("diag_color_clean", True, "clean", "skipped",
+                                 st.get("reason") or "工程图跳过材质门禁"))
+        receipt["checks"] = checks
+        return
+    if st.get("scanError"):
+        checks.append(_check_row("diag_color_clean", False, True, False,
+                                 "面/体材质覆盖扫描失败：%s" % st.get("scanError")))
+        receipt["checks"] = checks
+        _raise_verify(receipt, "DIAG_COLOR_SCAN_FAILED",
+                      "扫描面/体材质覆盖失败：%s" % st.get("scanError"))
+    n = int(st.get("overrideCount") or 0)
+    if st.get("tintActive"):
+        detail = "诊断着色状态仍为 active（%d 个面/体带材质覆盖，阶段=%s）" % (n, phase)
+        checks.append(_check_row("diag_color_clean", False, 0, n, detail))
+        receipt["checks"] = checks
+        _raise_verify(
+            receipt, "DIAG_TINT_ACTIVE",
+            "当前文档仍有诊断着色（%s）。先 diag_clear 清色 → save 保存干净件 → 重新 verify_delivery；"
+            "带诊断色不能交付。" % detail)
+    if n:
+        if allow_color_override:
+            checks.append(_check_row("diag_color_clean", True, 0, n,
+                                     "模型正式配色材质覆盖（allow_color_override=true，阶段=%s）" % phase,
+                                     status="warn"))
+        else:
+            detail = ("发现 %d 个面/体带材质覆盖（阶段=%s；面 %s；体 %s）；"
+                      "先 diag_clear 清理并回读干净，若确为模型正式外观配色则传 allow_color_override=true"
+                      % (n, phase,
+                         ", ".join(str(v) for v in (st.get("faceOverrides") or [])[:8]) or "无",
+                         ", ".join(str(v) for v in (st.get("bodyOverrides") or [])[:8]) or "无"))
+            checks.append(_check_row("diag_color_clean", False, 0, n, detail))
+            receipt["checks"] = checks
+            _raise_verify(
+                receipt, "DIAG_COLOR_RESIDUE",
+                "当前文档仍有 %d 个面/体带材质覆盖（阶段=%s）。先 diag_clear 清色 → save → 重新 "
+                "verify_delivery；若属于正式外观配色，传 allow_color_override=true。" % (n, phase))
+    checks.append(_check_row("diag_color_clean", True, 0, 0,
+                             "无诊断着色/材质覆盖（阶段=%s）" % phase))
+    receipt["checks"] = checks
 
 
 def _raise_verify(receipt, code, message):
@@ -414,6 +585,70 @@ def _normalize_records(records):
     return out
 
 
+def _diag_row_key(row):
+    """取一条录制记录对应的文档键（优先规范路径，没有则退回标题）。"""
+    doc = row.get("doc") if isinstance(row.get("doc"), dict) else {}
+    res = row.get("res") if isinstance(row.get("res"), dict) else {}
+    args = row.get("args") if isinstance(row.get("args"), dict) else {}
+    path = doc.get("path") or res.get("path") or args.get("doc") or ""
+    path = str(path or "").strip()
+    if path and (os.path.isabs(path) or os.path.sep in path or "/" in path):
+        try:
+            return "path:" + os.path.normcase(os.path.abspath(_expand(path)))
+        except Exception:  # noqa: BLE001
+            pass
+    title = str(doc.get("title") or "").strip()
+    return ("title:" + title) if title else ""
+
+
+def _doc_label_from_key(key):
+    text = str(key or "")
+    if text.startswith("path:"):
+        return os.path.basename(text[5:])
+    if text.startswith("title:"):
+        return text[6:]
+    return text
+
+
+def _diag_audit_state(ops):
+    """离线审计本 run 的诊断着色流水：最后是 tint 未 clear 则阻断，带色看图只作记录。"""
+    states = {}
+    diagnostic_views = []
+    any_diag = False
+    for row in ops:
+        op = str(row.get("op") or "")
+        ok = bool(row.get("ok"))
+        res = row.get("res") if isinstance(row.get("res"), dict) else {}
+        key = _diag_row_key(row)
+        pending_keys = {k for k, v in states.items() if v.get("pending")}
+        if op == "diag_tint" and ok:
+            any_diag = True
+            st = states.setdefault(key, {})
+            st.update({"pending": True, "lastTint": row})
+        elif op == "diag_clear" and ok:
+            any_diag = True
+            st = states.setdefault(key, {})
+            # 兼容旧记录：ok 的 diag_clear 且没返回 clean=false 即视为已清
+            if res.get("clean") is not False:
+                st.update({"pending": False, "lastClear": row})
+        elif op in _VIEW_OPS and ok:
+            is_diag = (res.get("diagnosticColor") is True or
+                       res.get("colorGate") == "bypass_diagnostic")
+            if not is_diag and not res.get("colorGate") and pending_keys:
+                # 旧版本看板/截图没有门禁字段：若当时诊断态还挂着，就算带色图
+                is_diag = (key in pending_keys) if key else bool(pending_keys)
+            if is_diag:
+                any_diag = True
+                diagnostic_views.append(row)
+    pending = [(k, v) for k, v in states.items() if v.get("pending")]
+    return {
+        "any": any_diag,
+        "pending": pending,
+        "states": states,
+        "diagnosticViews": diagnostic_views,
+    }
+
+
 def _check(check_id, label, target, last, geom_seq, refresh_tool, refresh_op):
     """对比 target 记录是否晚于最后一次几何变更。"""
     target_seq = _seq_of(last) if last else 0
@@ -450,8 +685,8 @@ def _empty_result(action, run="", reason=""):
         "checks": [],
         "affectedChecks": [],
         "evidence": {"lastGeom": None, "lastSave": None, "lastExport": None,
-                     "lastInspect": None, "lastView": None, "lastClose": None,
-                     "lastVerify": None},
+                     "lastInspect": None, "lastView": None, "lastDiagnosticView": None,
+                     "lastClose": None, "lastVerify": None},
         "counts": {"records": 0, "ops": 0, "failedOps": 0, "steps": 0, "marks": 0},
         "retiredFile": _retired_file(),
         "note": reason or "还没有录制流水账；先用桥跑一次 op 或设 SW_FORGE_LOG=1。",
@@ -479,6 +714,8 @@ def _audit(run=""):
            if r.get("kind") == "op" and str(r.get("op") or "") not in _SELF_OPS]
     steps = [r for r in records if r.get("kind") == "step"]
     marks = [r for r in records if r.get("kind") == "mark"]
+    diag_info = _diag_audit_state(ops)
+    diag_view_seqs = {_seq_of(r) for r in diag_info["diagnosticViews"]}
 
     def _last(pred):
         for row in reversed(ops):
@@ -495,7 +732,18 @@ def _audit(run=""):
     last_save = _last(lambda r: r.get("op") == "save" and r.get("ok"))
     last_export = _last(lambda r: _is_export(r.get("op")) and r.get("ok"))
     last_inspect = _last(lambda r: r.get("op") == "inspect" and r.get("ok"))
-    last_view = _last(lambda r: str(r.get("op") or "") in _VIEW_OPS and r.get("ok"))
+    last_view = None
+    last_diag_view = None
+    for row in reversed(ops):
+        if str(row.get("op") or "") not in _VIEW_OPS or not row.get("ok"):
+            continue
+        if _seq_of(row) in diag_view_seqs:
+            if last_diag_view is None:
+                last_diag_view = row
+        elif last_view is None:
+            last_view = row
+        if last_view is not None and last_diag_view is not None:
+            break
     last_close = _last(lambda r: r.get("op") == "close" and r.get("ok"))
     last_file_evidence = None
     for row in reversed(ok_ops):
@@ -595,6 +843,55 @@ def _audit(run=""):
                            sorted({str(r.get("op")) for r in failed_ops}))),
             "ops": [r.get("op") for r in failed_ops],
         })
+
+    # 诊断着色流水检查（建模规范条 13）：离线看最后一条 diag_tint 是否有关联的 diag_clear。
+    if diag_info.get("any"):
+        pending = diag_info.get("pending") or []
+        tint_rows = [v.get("lastTint") for _k, v in pending if v.get("lastTint")]
+        clear_rows = [v.get("lastClear") for v in diag_info["states"].values()
+                      if v.get("lastClear")]
+        last_tint_row = max(tint_rows, key=_seq_of) if tint_rows else None
+        last_clear_row = max(clear_rows, key=_seq_of) if clear_rows else None
+        ref_row = last_tint_row if pending else (last_clear_row or last_tint_row)
+        diag_check = {
+            "id": "diag_color_clean",
+            "label": "诊断着色已清理（无未清理的 diag_tint）",
+            "ok": not pending,
+            "status": "fresh" if not pending else "stale",
+            "seq": _seq_of(ref_row) if ref_row else None,
+            "op": "diag_tint" if pending else "diag_clear",
+            "t": (ref_row or {}).get("t") or "",
+            "detail": ("有 %d 个文档最后仍是诊断着色未清（%s）" % (
+                len(pending), ", ".join(
+                    ((_doc_label_from_key(k)) or "当前文档") for k, _v in pending)))
+                if pending else "最近诊断着色已由 diag_clear 清理",
+            "refreshTool": "sw_op",
+            "refreshOp": "diag_clear",
+            "refreshHint": "sw_op（op=diag_clear，doc=<目标文档>）→ sw_forge_save（op=save）→ "
+                           "sw_op（op=verify_delivery，doc=<目标文档>，reopen=true）",
+        }
+        checks.append(diag_check)
+        if pending:
+            blockers.append({
+                "code": "DIAG_TINT_ACTIVE",
+                "message": "录制流水账显示 diag_tint 之后没有成功的 diag_clear（%d 个文档）；"
+                           "带诊断色不得交付。先 diag_clear 清色 → save → verify_delivery。"
+                           % len(pending),
+                "seq": _seq_of(last_tint_row) if last_tint_row else None,
+                "op": "diag_tint",
+                "refresh": diag_check["refreshHint"],
+            })
+        if last_diag_view and (last_view is None or
+                               _seq_of(last_diag_view) > _seq_of(last_view)):
+            warnings.append({
+                "code": "VIEW_IS_DIAGNOSTIC",
+                "message": "最近一次看图/截图证据是带诊断色图（seq=%s）；只能内部校验，不得当成品图交付。"
+                           "先 diag_clear 清色，再重新 capture/view 取干净图。"
+                           % _seq_of(last_diag_view),
+                "seq": _seq_of(last_diag_view),
+                "op": last_diag_view.get("op") or "capture",
+                "refresh": "sw_forge_view（op=view 或 capture，不带 allow_diag_color）",
+            })
 
     export_seq = _seq_of(last_export) if last_export else 0
     verify_anchor = max(geom_seq, export_seq)
@@ -701,6 +998,7 @@ def _audit(run=""):
         "lastView": _brief(last_view),
         "lastClose": _brief(last_close),
         "lastVerify": _brief(last_verify_any),
+        "lastDiagnosticView": _brief(last_diag_view) if last_diag_view else None,
         "lastFailed": _brief(failed_ops[-1]) if failed_ops else None,
         "geomSeq": geom_seq,
         "verifyAnchorSeq": verify_anchor,
@@ -733,7 +1031,7 @@ def _audit(run=""):
 
 @op
 def verify_delivery(args):
-    """交付证据核验（S4）：比对最近 save/export 回执与盘上 size/mtime/sha256；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。"""
+    """交付证据核验（S4）：比对最近 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次，带色默认拒交付，正式外观传 allow_color_override=true）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。"""
     args = args or {}
     doc_ref = str(args.get("doc") or "").strip()
     if not doc_ref:
@@ -826,6 +1124,11 @@ def verify_delivery(args):
             (" " + row["detail"]) if row.get("detail") else "") for row in bad)
         _raise_verify(receipt, "DELIVERY_STALE", "盘上文件与回执不一致：%s" % detail)
 
+    # 诊断着色门禁（条 13）：带诊断色/材质覆盖默认拒绝交付；reopen 前先在当前文档查一次，
+    # reopen 后再对盘上重开的文档查一次，防止清理后没保存导致盘上仍带色。
+    allow_color_override = bool(args.get("allow_color_override"))
+    _check_diag_color(doc, receipt, checks, "memory", allow_color_override)
+
     if not reopen:
         return _return_verify(receipt)
 
@@ -901,6 +1204,7 @@ def verify_delivery(args):
         checks.append(_check_row("reopen_warnings", True, 0, warns,
                                  "OpenDoc6 返回非零警告码", status="warn"))
     receipt["checks"] = checks
+    _check_diag_color(reopened_doc, receipt, checks, "after_reopen", allow_color_override)
 
     # 恢复打开状态：keep_open=true 保持重开后的文档；false 关闭它；若原先活动的是别的件则切回去。
     try:

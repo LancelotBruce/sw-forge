@@ -288,7 +288,6 @@ export function makeDrawingDimTools({ call }) {
         }
       },
     }),
-
     defineTool({
       name: 'sw_dwg_roughness',
       description:
@@ -421,32 +420,6 @@ export function makeDrawingDimTools({ call }) {
   ]
 }
 
-function formatSymbolList(d, title, datum = false) {
-  const items = d.items ?? []
-  if (!items.length) return `这张工程图上没有${title}`
-  const lines = [`共 ${items.length} 个${title}`]
-  for (const it of items.slice(0, 30)) {
-    const bits = [it.name ?? '?', `[${it.view ?? '?'}]`]
-    if (datum) bits.push(`基准 ${it.label ?? '?'}`)
-    else bits.push(it.text ?? '?')
-    bits.push(it.attached ? '挂边' : '独立')
-    if (Array.isArray(it.positionMm)) bits.push(`(${it.positionMm.map((v) => round(v)).join(',')})`)
-    lines.push(`- ${bits.join('，')}`)
-  }
-  if (items.length > 30) lines.push(`…共 ${items.length} 个，只列前 30 个`)
-  return lines.join('\n')
-}
-
-function formatSymbolDelete(d) {
-  const deleted = d.deleted ?? []
-  const lines = [`已删 ${deleted.length} 个${deleted.length ? `：${deleted.join(', ')}` : ''}`]
-  if ((d.missing ?? []).length) lines.push(`没找到：${d.missing.join(', ')}`)
-  if ((d.failed ?? []).length) lines.push(`删除失败：${d.failed.join(', ')}`)
-  if ((d.stillPresent ?? []).length) lines.push(`删了但还在：${d.stillPresent.join(', ')}`)
-  if (d.before !== undefined) lines.push(`数量 ${d.before} → ${d.after}`)
-  return lines.join('\n')
-}
-
 function round(n) {
   const v = Number(n)
   return Number.isFinite(v) ? Math.round(v * 100) / 100 : n
@@ -491,4 +464,30 @@ function formatGb(gb) {
     `${gb.std} Φ${round(gb.nominalMm)}：${h.zone} 上 ${h.upper_str} / 下 ${h.lower_str}，` +
     `${s.zone} 上 ${s.upper_str} / 下 ${s.lower_str}；${cls}，间隙 ${signed(gb.clearanceMinMm)} ~ ${signed(gb.clearanceMaxMm)} mm`
   )
+}
+
+function formatSymbolList(d, title, datum = false) {
+  const items = d.items ?? []
+  if (!items.length) return `这张工程图上没有${title}`
+  const lines = [`共 ${items.length} 个${title}`]
+  for (const it of items.slice(0, 30)) {
+    const bits = [it.name ?? '?', `[${it.view ?? '?'}]`]
+    if (datum) bits.push(`基准 ${it.label ?? '?'}`)
+    else bits.push(it.text ?? '?')
+    bits.push(it.attached ? '挂边' : '独立')
+    if (Array.isArray(it.positionMm)) bits.push(`(${it.positionMm.map((v) => round(v)).join(',')})`)
+    lines.push(`- ${bits.join('，')}`)
+  }
+  if (items.length > 30) lines.push(`…共 ${items.length} 个，只列前 30 个`)
+  return lines.join('\n')
+}
+
+function formatSymbolDelete(d) {
+  const deleted = d.deleted ?? []
+  const lines = [`已删 ${deleted.length} 个${deleted.length ? `：${deleted.join(', ')}` : ''}`]
+  if ((d.missing ?? []).length) lines.push(`没找到：${d.missing.join(', ')}`)
+  if ((d.failed ?? []).length) lines.push(`删除失败：${d.failed.join(', ')}`)
+  if ((d.stillPresent ?? []).length) lines.push(`删了但还在：${d.stillPresent.join(', ')}`)
+  if (d.before !== undefined) lines.push(`数量 ${d.before} → ${d.after}`)
+  return lines.join('\n')
 }

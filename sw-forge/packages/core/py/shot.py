@@ -1126,6 +1126,29 @@ def parse_quality(value, default=88):
     return max(60, min(q, 95))
 
 
+def _resolve_out_path(out_path) -> tuple[str, str]:
+    """解析 view 看板输出路径与格式；空路径先落默认 shots 目录再校验后缀。"""
+    raw = str(out_path or "").strip()
+    out_path = ""
+    if raw:
+        # sw_forge_runtime 只在 forge_server 进程里存在（它把自己挂成这个别名），
+        # 单独跑 shot.py 自测时按同样口径兜底。
+        try:
+            from sw_forge_runtime import _abs_path
+            out_path = _abs_path(raw)
+        except Exception:  # noqa: BLE001
+            out_path = os.path.abspath(os.path.expanduser(raw))
+    if not out_path:
+        # 不能把空字符串直接送 os.path.abspath：那会变成 cwd，后缀检查再报
+        # “输出只支持 .png / .jpg，收到 ''”，看起来像扩展名错误，实际是没给路径。
+        out_path = os.path.join(shots_dir(), "look-%s.png" % time.strftime("%Y%m%d-%H%M%S"))
+    ext = os.path.splitext(out_path)[1].lower().lstrip(".")
+    if ext not in ("png", "jpg", "jpeg"):
+        raise sw_com.SwError(
+            "BAD_REQUEST：输出只支持 .png / .jpg，收到 %r（path=%r）" % (ext, out_path))
+    return out_path, "jpg" if ext in ("jpg", "jpeg") else "png"
+
+
 def look(doc, out_path: str = "", views=None, total_w: int = 1400, cols: int = 2,
          title: str = "", facts: dict = None, quality=88,
          keep_bmp: bool = False, annotate: bool = True) -> dict:
@@ -1136,22 +1159,7 @@ def look(doc, out_path: str = "", views=None, total_w: int = 1400, cols: int = 2
     cols = max(1, min(int(cols or 2), len(chosen)))
     total_w = max(600, min(int(total_w or 1400), 2400))
     quality = parse_quality(quality, 88)
-
-    # sw_forge_runtime 只在 forge_server 进程里存在（它把自己挂成这个别名），
-    # 单独跑 shot.py 自测时按同样口径兜底。
-    try:
-        from sw_forge_runtime import _abs_path
-        out_path = _abs_path(out_path)
-    except Exception:  # noqa: BLE001
-        out_path = os.path.abspath(os.path.expanduser(out_path))
-
-    if not out_path:
-        out_path = os.path.join(shots_dir(), "look-%s.png" % time.strftime("%Y%m%d-%H%M%S"))
-
-    ext = os.path.splitext(out_path)[1].lower().lstrip(".")
-    if ext not in ("png", "jpg", "jpeg"):
-        raise sw_com.SwError("BAD_REQUEST：输出只支持 .png / .jpg，收到 %r" % ext)
-    fmt = "jpg" if ext in ("jpg", "jpeg") else "png"
+    out_path, fmt = _resolve_out_path(out_path)
 
     if os.path.exists(out_path):
         try:

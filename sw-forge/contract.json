@@ -2,22 +2,22 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 113,
-    "ops": 133,
+    "tools": 114,
+    "ops": 137,
     "mcpTools": 3,
-    "opOnly": 20,
+    "opOnly": 23,
     "byPackage": {
       "core": {
         "tools": 45,
-        "ops": 57
+        "ops": 60
       },
       "feature": {
         "tools": 24,
         "ops": 30
       },
       "surface": {
-        "tools": 7,
-        "ops": 9
+        "tools": 8,
+        "ops": 10
       },
       "mesh": {
         "tools": 10,
@@ -44,6 +44,8 @@
   "opOnly": [
     "check_retention",
     "combine",
+    "diag_clear",
+    "diag_tint",
     "doc_tree",
     "feat_delete",
     "feat_rename",
@@ -60,6 +62,7 @@
     "sketch_info",
     "surf_extrude",
     "surf_planar",
+    "template_reverse",
     "verify_delivery",
     "win_frame"
   ],
@@ -1333,6 +1336,17 @@
       "support": {
         "level": "stable"
       }
+    },
+    {
+      "name": "sw_surf_trim",
+      "package": "surface",
+      "file": "packages/surface/lib/tools/surface.js",
+      "ops": [
+        "surf_trim"
+      ],
+      "support": {
+        "level": "stable"
+      }
     }
   ],
   "ops": [
@@ -1518,6 +1532,28 @@
       "doc": "对当前零件做 DFM 复核。参数是\"声明\"，几何由 SolidWorks 实测补。",
       "support": {
         "level": "stable"
+      }
+    },
+    {
+      "name": "diag_clear",
+      "package": "core",
+      "file": "packages/core/py/ops_diag.py",
+      "doc": "清除诊断着色（条 13）：扫描全部面/体清掉所有临时材质覆盖，回读确认 clean。",
+      "support": {
+        "level": "beta",
+        "reason": "新增诊断清色：扫描面/体清材质覆盖并回读，当前仅在 SW2025 曲面件实测",
+        "since": "0.2.4"
+      }
+    },
+    {
+      "name": "diag_tint",
+      "package": "core",
+      "file": "packages/core/py/ops_diag.py",
+      "doc": "诊断着色（条 13）：给面/体临时上色辅助分面识读，返回颜色映射清单并登记诊断态。",
+      "support": {
+        "level": "beta",
+        "reason": "新增诊断着色：面/体临时上色用于分面校验，当前仅在 SW2025 曲面件实测",
+        "since": "0.2.4"
       }
     },
     {
@@ -2510,6 +2546,26 @@
       }
     },
     {
+      "name": "surf_trim",
+      "package": "surface",
+      "file": "packages/surface/py/ops_surface.py",
+      "doc": "曲面剪裁（标准剪裁；支持自动交叉曲线 + Surface Split Options）。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "template_reverse",
+      "package": "core",
+      "file": "packages/core/py/ops_template.py",
+      "doc": "模板逆向 / 重建。",
+      "support": {
+        "level": "beta",
+        "reason": "待装转正：模板逆向清单（特征树/草图段含弧转向与过点/驱动尺寸/基准面）+ 断链接派生重建；重建是几何级派生等价，不是逐特征重画",
+        "since": "0.2.4"
+      }
+    },
+    {
       "name": "thread",
       "package": "feature",
       "file": "packages/feature/py/ops_thread.py",
@@ -2540,7 +2596,7 @@
       "name": "verify_delivery",
       "package": "core",
       "file": "packages/core/py/ops_delivery.py",
-      "doc": "交付证据核验（S4）：比对最近 save/export 回执与盘上 size/mtime/sha256；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。",
+      "doc": "交付证据核验（S4）：比对最近 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次，带色默认拒交付，正式外观传 allow_color_override=true）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写",
       "support": {
         "level": "stable"
       }
@@ -2577,22 +2633,22 @@
     ],
     "counts": {
       "tools": {
-        "stable": 102,
+        "stable": 103,
         "beta": 11,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
-        "stable": 117,
-        "beta": 15,
+        "stable": 118,
+        "beta": 18,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
-        "stable": 219,
-        "beta": 26,
+        "stable": 221,
+        "beta": 29,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
@@ -2607,6 +2663,16 @@
       "cad_to_mesh": {
         "level": "beta",
         "reason": "SolidWorks 经 GetImportFileData+LoadFile4 导入 STEP/IGES 并导出 STL，写后回读校验；STEP 已实机验证，IGES 同路径待样本",
+        "since": "0.2.4"
+      },
+      "diag_clear": {
+        "level": "beta",
+        "reason": "新增诊断清色：扫描面/体清材质覆盖并回读，当前仅在 SW2025 曲面件实测",
+        "since": "0.2.4"
+      },
+      "diag_tint": {
+        "level": "beta",
+        "reason": "新增诊断着色：面/体临时上色用于分面校验，当前仅在 SW2025 曲面件实测",
         "since": "0.2.4"
       },
       "feat_edit": {
@@ -2728,6 +2794,11 @@
         "level": "beta",
         "reason": "对应 reference_check：通用参考集合核验；网格自动量化，图片/图纸/文档/CAD 列 unverified，阈值软配置",
         "since": "0.2.3"
+      },
+      "template_reverse": {
+        "level": "beta",
+        "reason": "待装转正：模板逆向清单（特征树/草图段含弧转向与过点/驱动尺寸/基准面）+ 断链接派生重建；重建是几何级派生等价，不是逐特征重画",
+        "since": "0.2.4"
       },
       "win_frame": {
         "level": "beta",

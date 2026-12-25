@@ -991,6 +991,10 @@ def view(args):
 
     仍然不抓窗口：SW 图形区是 OpenGL，PrintWindow 抓出来是黑的；抓屏要抢前台
     而且会带进别人的窗口。特征树/工具栏那部分由 inspect 的 features 文本覆盖。
+    诊断着色门禁（条 13）：与 capture 相同，默认拒拍带诊断色/材质覆盖的模型
+    （DIAG_TINT_ACTIVE / DIAG_COLOR_RESIDUE）；内部校验图传 allow_diag_color=true
+    （回包 diagnosticColor=true），临时色可 auto_clear_diag=true 先清再拍，正式配色传
+    allow_color_override=true；回包附 colorGate 状态。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -1014,6 +1018,9 @@ def view(args):
         facts = sw_com.geometry_snapshot(doc)
     except Exception as exc:  # noqa: BLE001
         log("view 取几何数字失败: %s" % exc)
+
+    # 看板图同样属于交付预览：与 capture 共用诊断着色门禁（条 13），带色默认拒出图。
+    gate = _diag_color_gate(doc, args, "view")
 
     title = str(args.get("title") or "").strip()
     if not title:
@@ -1041,9 +1048,11 @@ def view(args):
     except Exception as exc:  # noqa: BLE001
         log("view 隐藏参考几何失败: %s" % exc)
 
+    raw_path = str(args.get("path") or "").strip()
+    auto_path = not raw_path
     result = shot.look(
         doc,
-        out_path=str(args.get("path") or "").strip(),
+        out_path=raw_path,
         views=args.get("views"),
         total_w=args.get("width") or 1400,
         cols=args.get("cols") or 2,
@@ -1053,6 +1062,9 @@ def view(args):
         keep_bmp=bool(sw_com.arg(args, "keepBmp", False)),
         annotate=bool(args.get("annotate", True)),
     )
+    if auto_path:
+        result["autoPath"] = True
+        result["note"] = "没给 path，自动落到 %s（下次想固定位置就传 path）" % result.get("path")
     if ref_before_doc:
         try:
             sw_com.restore_ref_geometry_doc(doc, ref_before_doc)
@@ -1070,7 +1082,7 @@ def view(args):
     except Exception as exc:  # noqa: BLE001
         log("view geometry_diag 失败: %s" % exc)
         result["geometryDiagError"] = str(exc)
-    return result
+    return _merge_gate_fields(result, gate)
 
 
 # ---------------------------------------------------------------------------
@@ -1623,6 +1635,35 @@ def _as_int(args, key, default):
         return default
 
 
+def _diag_color_gate(doc, args, phase):
+    """出图/看板前的诊断着色门禁（建模规范条 13）：带色默认拒拍，需显式放行。"""
+    import ops_diag
+    return ops_diag.color_gate(
+        doc,
+        allow_diag_color=bool(args.get("allow_diag_color")),
+        allow_color_override=bool(args.get("allow_color_override")),
+        auto_clear=bool(args.get("auto_clear_diag")),
+        phase=phase,
+    )
+
+
+def _merge_gate_fields(data, gate):
+    """把门禁结果挂到回包里，便于审计和调用方确认是否带诊断色。"""
+    if not isinstance(data, dict) or not isinstance(gate, dict):
+        return data
+    data["colorGate"] = gate.get("status")
+    if gate.get("diagnosticColor"):
+        data["diagnosticColor"] = True
+    if gate.get("formalColors"):
+        data["formalColors"] = True
+    if gate.get("cleared"):
+        data["diagCleared"] = gate["cleared"]
+    warnings = gate.get("warnings") or []
+    if warnings:
+        data["colorGateWarning"] = "；".join(str(w) for w in warnings)
+    return data
+
+
 @op
 def capture(args):
     """宽幅可控单视角截图（长件/工程图用）。
@@ -1646,6 +1687,10 @@ def capture(args):
     草图编辑态，要验收“完全定义”请先在草图编辑态下调用。
     返回 clipped（退到上限仍贴边）、box、zoomRounds、zoomMode、zoomFeatures、
     bgApplied、inspection、inspectedBodies、notes（window/statusbar 返回 window 信息）。
+    诊断着色门禁（条 13）：默认扫描诊断态与面/体材质覆盖，带色拒拍
+    （DIAG_TINT_ACTIVE / DIAG_COLOR_RESIDUE）；内部校验图显式 allow_diag_color=true
+    （回包 diagnosticColor=true，只能内部看），确认临时色传 auto_clear_diag=true 先清再拍，
+    模型正式配色传 allow_color_override=true。回包附 colorGate 状态。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -1656,6 +1701,11 @@ def capture(args):
         scope = "statusbar"
     if scope not in ("viewport", "window", "statusbar"):
         raise sw_com.SwError("BAD_REQUEST：scope 只支持 viewport/window/statusbar")
+    # 诊断着色门禁（条 13）：默认拒拍带色模型；内部校验图显式 allow_diag_color=true，
+    # 确认是临时色可 auto_clear_diag=true 先清再拍，模型正式配色传 allow_color_override=true。
+    gate = None
+    if scope != "statusbar":
+        gate = _diag_color_gate(doc, args, "capture")
     view = str(args.get("view") or "front").strip()
     out = str(args.get("path") or "").strip()
     auto_path = not out
@@ -1685,7 +1735,7 @@ def capture(args):
         if auto_path:
             data["autoPath"] = True
             data["note"] = "没给 path，自动落到 %s（下次想固定位置就传 path）" % out
-        return data
+        return _merge_gate_fields(data, gate)
 
     width = _as_int(args, "width", 2400)
     height = _as_int(args, "height", 1000)
@@ -1744,7 +1794,7 @@ def capture(args):
     if auto_path:
         data["autoPath"] = True
         data["note"] = "没给 path，自动落到 %s（下次想固定位置就传 path）" % out
-    return data
+    return _merge_gate_fields(data, gate)
 
 
 @op

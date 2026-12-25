@@ -14,6 +14,7 @@
 | `sw_cad_to_mesh` / `cad_to_mesh` | SolidWorks 外来 CAD 中转：STEP / STP / IGS / IGES → `.stl`（mm）。走 `GetImportFileData + LoadFile4` 导入临时零件（OpenDoc6 对外来 CAD 返回 2097152），导出后立即关闭不改源文件；STL 写后离线回读校验面数/包围盒并返回回执。STEP 已实机验证，IGES 同路径待样本。 |
 | `sw_blender_convert` / `blender_convert` | 可选 Blender 适配器：`BLEND / FBX / DAE / USD / USDZ / GLB / glTF / OBJ / PLY / STL` 与 `.blend/.fbx/.glb/.gltf/.obj/.ply/.stl` 互转。用本机 Blender 后台执行（`SW_FORGE_BLENDER` / `BLENDER_EXE` 可指定可执行文件），可选 `unitScale` 导出前整体缩放；输出为 STL/OBJ/PLY/GLB/glTF 时自动离线回读校验；未安装 Blender 报 `BLENDER_NOT_FOUND`。 |
 | `sw_reference_check` / `reference_check` | 通用参考核验：`target`（任意已支持网格）+ `references` 任意参考集合，按后缀识别 `mesh / image / drawing / document / cad`。 |
+| `template_reverse`（op only，走 `sw_op` / HTTP `/op`） | 模板逆向与重建：只读提取 SLDPRT/SLDPRTDOT 的特征树、父子关系、草图段（直线/圆弧/圆+构造线，mm；圆弧带 `rotationDir` 转向、`mid_mm` 过点、`sweepDeg` 带符号扫掠角、`isCircle`）、驱动尺寸（D1..D 与值）、基准面变换及实体/曲面体统计，回 `sw_forge.reverse_manifest/v1`；`mode:"rebuild"` 用断链接派生把源特征树与实体实例化到独立 `.SLDPRT`，删除临时源副本后重开目标件，逐项核验实体/曲面数、包围盒、体积、面积、面/边数与结构摘要，并写 `.manifest.json` 报告。当前是几何级派生重建（保留原特征树与尺寸，不是从零逐特征重画），详见下方说明。 |
 
 ## 格式与单位口径
 
@@ -36,6 +37,16 @@
 3. 快速对比两个版本：`sw_mesh_shape_compare {targetPath:"v2.stl", referencePath:"源.3mf", referenceComponent:"Medium", outPng:"..."}`。
 4. 外来 CAD / Blender 文件做参考：`sw_cad_to_mesh {path:"参考.step", out:"参考.stl"}` 或 `sw_blender_convert {path:"参考.fbx", out:"参考.glb"}`，把结果加进 `references`；3MF 交付格式再走 `sw_mesh_convert`。
 5. 建模收尾：把 `reference_check.json` / 差异图与 `verify_delivery`、`delivery_audit` 证据一起作为验收依据；`unverified` 项不得在报告里写成“已核验”。
+6. 模板逆向/重建：`sw_op template_reverse {source:"E:\\...模板.SLDPRTDOT", out:"E:\\...重建.SLDPRT", mode:"rebuild", manifestOut:"E:\\...manifest.json"}`。只要特征树/草图段/尺寸清单用 `mode:"extract"`；`overwrite:true` 才允许覆盖已存在的 `out`，源文件只读不改。
+
+## template_reverse 口径
+
+- 模板只读：先复制到临时 `.SLDPRT` 打开提取，源文件字节/哈希不变；结束后恢复原来的活动文档（不改其未保存状态）。
+- 回包与清单：`summary.featureCount/coreFeatureCount/sketchCount/dimensionCount/structureDigest` 与完整 `features[]`（每张草图的 `segments[]`、`dims[]`）都会落盘到 `manifestOut`（rebuild 默认 `<out>.manifest.json`），含源/重建两份清单与 `compare.checks[]`。
+- 草图段口径（圆弧方向，2026-12-25 补）：`rotationDir` = `ISketchArc.GetRotationDir`（+1 逆时针 / -1 顺时针，草图局部 xy 系）；`mid_mm` = 按转向算的弧中点（过点，草图 mm）；`sweepDeg` = 带符号扫掠角（逆时针为正）；整圆带 `isCircle:true` / `fullCircle:true`、`sweepDeg=360`。半圆（≈180°）只靠 start/end/radius/length 有二义（两条候选弧弧长半径完全一样），优弧按弧长能判但半圆不能——重建一律按 `mid_mm` 定鼓向，别再按弧长猜。
+- 重建方式：`IPartDoc.InsertPart2(source_copy, 1|512)`（导入实体 + 断链接），生成独立 `.SLDPRT`；随后删除临时源副本再重开目标件 `ForceRebuild3`，比较实体/曲面数、实体包围盒、体积、面积、总面数、总边数与结构摘要（草图段+尺寸）。`solidBoxMm` 只比实体体，不拿含草图的 `partBox` 比。
+- 限制：当前是**几何级派生重建**，保留原特征树（输出树比源件多 `BrokenDerivedPartFolder` 包裹项，故 `featureCount` +2，但 `coreFeatureCount` 与 `structureDigest` 一致）和全部草图尺寸；不是从零逐特征重画，也不保证把复杂曲面链改写成另一套独立参数化特征序列。目标格式只支持 `.SLDPRT`（SW2024 直接另存 `.SLDPRTDOT` 会被拒绝）。
+- 已知实测：双钩船锚模板（7 草图 / 25 驱动尺寸 / 12 个实体+曲面特征 / 旋转1），重建件体积与面积差 0 mm³/mm²、实体包围盒差 0 mm、总面 21、总边 45，全部 checks 通过。
 
 ## 口径限制
 

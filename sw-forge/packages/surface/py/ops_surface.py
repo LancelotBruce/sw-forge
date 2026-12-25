@@ -30,6 +30,7 @@
 """
 
 import math
+import time
 
 import semantic_select
 import sw_com
@@ -106,6 +107,34 @@ def _sheet_bodies(doc):
     except Exception as exc:  # noqa: BLE001
         log("曲面特征枚举失败: %s" % exc)
     return out
+
+
+def _solid_count(doc):
+    """文档里的实体体数量；读不到返回 -1（不猜、不抛）。"""
+    for getter in (
+        lambda: doc.GetBodies2(0, False),
+        lambda: doc.Extension.GetBodies2(0, False),
+        lambda: doc.GetBodies2(0, True),
+    ):
+        try:
+            got = getter()
+            return 0 if got is None else len(list(got))
+        except Exception:  # noqa: BLE001
+            continue
+    return -1
+
+
+def _stitch_formed_solid(before, after):
+    """formSolid=true 是否真的新增了实体。
+
+    两次都读得到时要求实体数严格增加（避免“原有 1 个实体、缝完仍是 1 个”的假成功）；
+    只有操作后读数且大于 0 也认；读数不可用返回 None（保留旧行为，不误杀）。
+    """
+    if after < 0:
+        return None
+    if before >= 0:
+        return after > before
+    return after > 0
 
 
 def _body_name(body):
@@ -385,10 +414,21 @@ def surf_revolve(args):
 
 
 def surf_sweep(args):
-    """扫描曲面。轮廓沿路径扫。"""
+    """扫描曲面。轮廓沿路径扫。
+
+    2026-12-25 实机（SW2025）：圆形轮廓扫描（circularProfile=true, diameter 单位 mm）
+    内部按米传给 CircularProfileDiameter；UseFeatScope/UseAutoSelect/BMergeSmoothFaces
+    跟官方示例取 True。路径只选草图的一部分时用 `sketch_contour`（闭合轮廓）或
+    `sketch_group`；其中 **圆形轮廓扫描的路径底层必须是 SELOBJGROUP 选择组
+    （界面「闭合组」，type=155）**。多轮廓草图里 `sketch_contour` 走 IContour
+    type=96 时，SW2025 的 InsertSweepSurface3 会静默把路径当第一个轮廓（选下方
+    Arc2 却生成上方 Ø90 环）；现在 circularProfile 下自动把 `sketch_contour`
+    的段名转成 `sketch_group` 再按 mark4 成组，两个闭合轮廓都能落到各自位置。
+    直接选单段 EXTSKETCHSEGMENT mark4（不成组）仍不稳定。
+    """
     sw = _sw(args)
     doc = _target_doc(sw, args)
-    path = str(_need(args, "path"))
+    raw_path = args.get("path")
     profile = str(args.get("profile") or "").strip()
     circular = bool(sw_com.arg(args, "circularProfile", False))
     diameter = float(args.get("diameter") or 10.0)
@@ -405,9 +445,35 @@ def surf_sweep(args):
         if not ok:
             raise sw_com.SwError("SELECT_FAILED：选不中轮廓草图 %s" % profile)
 
-    ok, _ = _select_first(ext, path, ["SKETCH"], 4, append=bool(profile), doc=doc)
-    if not ok:
-        raise sw_com.SwError("SELECT_FAILED：选不中路径草图 %s" % path)
+    if isinstance(raw_path, dict):
+        # 支持只选整张草图的一部分：sketch_contour（闭合轮廓）/ sketch_segment / sketch_group
+        path_sel = raw_path
+        path_kind = str(raw_path.get("kind") or "sketch_contour").strip().lower()
+        if circular and path_kind in ("sketch_contour", "sketchcontour", "contour"):
+            # SW2025 实机：圆形轮廓扫描路径必须用选择组（界面「闭合组」）；
+            # IContour(type=96) 在多轮廓草图里会被 InsertSweepSurface3 当第一个轮廓。
+            sketch_name = str(raw_path.get("sketch") or "").strip()
+            if not sketch_name:
+                raise sw_com.SwError("BAD_REQUEST：sketch_contour 路径需要 sketch 名")
+            seg_names = semantic_select.contour_segment_names(
+                doc, sketch_name, raw_path.get("index", raw_path.get("contour", 1)))
+            path_sel = {"kind": "sketch_group", "sketch": sketch_name,
+                        "segments": seg_names}
+        try:
+            pinfo = semantic_select.select(
+                doc, path_sel, mark=4, append=bool(profile),
+                default_kind="sketch_contour", allow_group_fallback=True)
+        except sw_com.SwError as exc:
+            raise sw_com.SwError(
+                "SELECT_FAILED：选不中路径 %s（%s）"
+                % (semantic_select.label_of(raw_path), exc)) from exc
+        path_label = pinfo.get("label") or semantic_select.label_of(raw_path)
+    else:
+        path = str(_need(args, "path"))
+        ok, _ = _select_first(ext, path, ["SKETCH"], 4, append=bool(profile), doc=doc)
+        if not ok:
+            raise sw_com.SwError("SELECT_FAILED：选不中路径草图 %s" % path)
+        path_label = path
 
     fm = doc.FeatureManager
     # (Propagate, TwistCtrlOption, KeepTangency, BAdvancedSmoothing,
@@ -415,12 +481,23 @@ def surf_sweep(args):
     #  TwistAngle, BMergeSmoothFaces, CircularProfile, CircularProfileDiameter, Direction)
     # 2026-12-16 实机：TwistCtrlOption 写死 0 时 twist 不生效（bbox 仍 120.8 而非 130.4）；
     # 有 twist 时切到 swTwistControlConstantTwistAlongPath = 8（同 feat_sweep_cut 的档位）。
-    feat = fm.InsertSweepSurface3(
-        True, (8 if twist else 0), True, True,
-        0, 0, 0, False, False,
-        math.radians(twist), False, circular, diameter, 0,
-    )
-    detail = "轮廓 %s mark1，路径 %s mark4" % (profile or "圆形", path)
+    if circular:
+        # 圆形轮廓扫描：API 直径是米；官方示例 UseFeatScope/UseAutoSelect/BMergeSmoothFaces=True
+        feat = fm.InsertSweepSurface3(
+            False, (8 if twist else 0), True, True,
+            0, 0, 0, True, True,
+            math.radians(twist), True, True, diameter * sw_com.MM, 0,
+        )
+    else:
+        feat = fm.InsertSweepSurface3(
+            True, (8 if twist else 0), True, True,
+            0, 0, 0, False, False,
+            math.radians(twist), False, False, 0, 0,
+        )
+    detail = "轮廓 %s，路径 %s mark4" % (
+        profile or ("圆形轮廓 Ø%gmm" % diameter), path_label)
+    if feat is None:
+        detail += "；当时选择集=%s" % (semantic_select.describe_selection(doc),)
     _fail_feature(feat, "扫描曲面", detail)
     return _report(doc, feat)
 
@@ -687,41 +764,12 @@ def _netblend_selector(doc, selector):
     return {"kind": "surface_body", "name": text}
 
 
-def surf_net_blend(args):
-    """边界曲面（NetBlend，T18）。
+_NETBLEND_RETRY_SLEEP = 0.18
 
-    InsertNetBlend2 的曲线选择 mark 严格按 SOLIDWORKS 官方文档：
-      * 草图曲线 / 面：方向1 8193/16385/24577，方向2 8194/16386/24578
-      * 3D 草图选择组 SELOBJGROUP：方向1 12289/24577，方向2 16386/28674
-    每个方向最多 3 条曲线；默认 CreateSolid=False（Type=2 曲面）。
-    调用前先完成全部选择并设置曲线/方向数据，任一选择失败直接抛错，不进入 SW API。
-    """
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-    raw_d1 = _selector_list(args.get("direction1", args.get("curves1")))
-    raw_d2 = _selector_list(args.get("direction2", args.get("curves2")))
-    if not raw_d1 and not raw_d2:
-        raise sw_com.SwError("BAD_REQUEST：surf_net_blend 需要 direction1 或 direction2 曲线")
-    if len(raw_d1) > 3 or len(raw_d2) > 3:
-        raise sw_com.SwError(
-            "BAD_REQUEST：每个方向最多 3 条曲线（官方 mark 档位限制），"
-            "direction1=%d，direction2=%d" % (len(raw_d1), len(raw_d2)))
 
-    create_solid = bool(args.get("createSolid", args.get("solid", False)))
-    merge = bool(args.get("merge", args.get("mergeBody", False)))
-    feature_scope = bool(args.get("featureScope", False))
-    auto_select = bool(args.get("autoSelect", True))
-    tess = float(args.get("tessToleranceFactor", 0.0001) or 0.0001)
-    force_non_rational = bool(args.get("forceNonRational", True))
-    influence1 = int(args.get("influence1", 32))
-    influence2 = int(args.get("influence2", 32))
-    trim1 = bool(args.get("trim1", False))
-    trim2 = bool(args.get("trim2", False))
-    closed1 = bool(args.get("closed1", False))
-    closed2 = bool(args.get("closed2", False))
-
-    sw_com._clear_selection(doc)
-    selected = {1: [], 2: []}
+def _netblend_prepare(doc, raw_d1, raw_d2):
+    """校验并规范化边界曲线；在尝试重试之前只做一次，避免参数错被当成抖动重试。"""
+    prepared = {1: [], 2: []}
     for direction, raw_items in ((1, raw_d1), (2, raw_d2)):
         normal_marks, group_marks = _NETBLEND_CURVE_MARKS[direction]
         for index, raw_sel in enumerate(raw_items):
@@ -749,6 +797,17 @@ def surf_net_blend(args):
                         "BAD_REQUEST：方向%d最多 %d 条曲线（官方 mark 档位）"
                         % (direction, len(normal_marks)))
                 mark = int(sel.get("mark") or normal_marks[index])
+            prepared[direction].append((sel, kind, mark))
+    return prepared
+
+
+def _netblend_select_curves(doc, prepared):
+    """按方向/顺序选中全部曲线，并在调用 SW API 前核对数量与 mark。"""
+    sw_com._clear_selection(doc)
+    selected = {1: [], 2: []}
+    expected_marks = []
+    for direction in (1, 2):
+        for index, (sel, _kind, mark) in enumerate(prepared[direction]):
             try:
                 info = semantic_select.select(
                     doc, sel, mark=mark, append=True,
@@ -758,6 +817,7 @@ def surf_net_blend(args):
                 raise sw_com.SwError(
                     "SELECT_FAILED：方向%d第%d条边界曲线 %s 没选上（mark=%s；%s）"
                     % (direction, index + 1, semantic_select.label_of(sel), mark, exc)) from exc
+            expected_marks.append(mark)
             selected[direction].append({
                 "selector": sel,
                 "info": info,
@@ -767,13 +827,34 @@ def surf_net_blend(args):
                 "tangentLength": float(sel.get("tangentLength", 1.0) or 1.0),
                 "tangentLengthApplyAll": bool(sel.get("tangentLengthApplyAll", True)),
             })
+    got = _selection_count(doc)
+    if got != len(expected_marks):
+        raise sw_com.SwError(
+            "SELECT_FAILED：边界曲线选择集数量不对（期望 %d，实际 %d；mark=%s）"
+            % (len(expected_marks), got, expected_marks))
+    actual_marks = [
+        semantic_select._selection_mark(doc, i)
+        for i in range(1, len(expected_marks) + 1)
+    ]
+    # 某些早期绑定下 GetSelectedObjectMark 读不到会统一 -1；读得到时必须逐项吻合，
+    # 否则 SetNetBlendCurveData 即使写入，InsertNetBlend2 也会静默不生成特征。
+    if any(m >= 0 for m in actual_marks) and sorted(actual_marks) != sorted(expected_marks):
+        raise sw_com.SwError(
+            "SELECT_FAILED：边界曲线选择 mark 不一致（期望 %s，实际 %s）"
+            % (expected_marks, actual_marks))
+    return selected
 
+
+def _surf_net_blend_once(doc, prepared, *, create_solid, merge, feature_scope,
+                         auto_select, tess, force_non_rational,
+                         influence1, influence2, trim1, trim2, closed1, closed2,
+                         ctx=None):
+    selected = _netblend_select_curves(doc, prepared)
     n1 = len(selected[1])
     n2 = len(selected[2])
     fm = doc.FeatureManager
     for direction in (1, 2):
         for idx, item in enumerate(selected[direction]):
-            sel = item["selector"]
             draft_rad = math.radians(item["draftAngle"])
             try:
                 fm.SetNetBlendCurveData(
@@ -795,9 +876,24 @@ def surf_net_blend(args):
                 "COM_ERROR：SetNetBlendDirectionData 方向%d 设置失败（%s）"
                 % (direction, exc)) from exc
 
+    labels1 = [x["info"].get("label") or semantic_select.label_of(x["selector"])
+               for x in selected[1]]
+    labels2 = [x["info"].get("label") or semantic_select.label_of(x["selector"])
+               for x in selected[2]]
+    detail = "方向1 %s；方向2 %s；createSolid=%s；marks=%s" % (
+        "、".join(labels1) or "（空）", "、".join(labels2) or "（空）",
+        create_solid, [item["mark"] for d in (1, 2) for item in selected[d]])
     before_count = _feature_count(doc)
     before_name = _feat_name(_last_feature(doc))
     before_names = _feature_names(doc)
+    if ctx is not None:
+        ctx.update({
+            "ready": True,
+            "before_count": before_count,
+            "before_name": before_name,
+            "before_names": before_names,
+            "detail": detail,
+        })
     # 参数顺序按官方 InsertNetBlend2：
     # (Type, NCurvesDir1, NCurvesDir2, HasCenterline, TessTolFactor, WantsSolid,
     #  MergeBody, FeatureScope, AutoSelect, Thin, Thickness1, Thickness2,
@@ -807,15 +903,113 @@ def surf_net_blend(args):
         2, n1, n2, False, tess, False, merge, feature_scope, auto_select,
         False, -1.0, -1.0, False, -1, False, False, -1.0, False, -1.0,
         force_non_rational, create_solid)
-    labels1 = [x["info"].get("label") or semantic_select.label_of(x["selector"])
-               for x in selected[1]]
-    labels2 = [x["info"].get("label") or semantic_select.label_of(x["selector"])
-               for x in selected[2]]
-    detail = "方向1 %s；方向2 %s；createSolid=%s" % (
-        "、".join(labels1) or "（空）", "、".join(labels2) or "（空）", create_solid)
     feat = _new_feature_or_fail(doc, before_count, before_name, "边界曲面", detail,
                                 before_names=before_names)
     return _report(doc, feat, note="边界曲面（NetBlend）：%s" % detail)
+
+
+def surf_net_blend(args):
+    """边界曲面（NetBlend，T18）。
+
+    InsertNetBlend2 的曲线选择 mark 严格按 SOLIDWORKS 官方文档：
+      * 草图曲线 / 面：方向1 8193/16385/24577，方向2 8194/16386/24578
+      * 3D 草图选择组 SELOBJGROUP：方向1 12289/24577，方向2 16386/28674
+    每个方向最多 3 条曲线；默认 CreateSolid=False（Type=2 曲面）。
+    调用前先完成全部选择并设置曲线/方向数据，任一选择失败直接抛错，不进入 SW API。
+    `retries` 默认 1：仅在 SELECT_FAILED / FEATURE_FAILED 时清选择集、重新激活文档
+    后整轮重试一次，用来吸收复杂曲面件上偶发的选边/特征回读抖动。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    raw_d1 = _selector_list(args.get("direction1", args.get("curves1")))
+    raw_d2 = _selector_list(args.get("direction2", args.get("curves2")))
+    if not raw_d1 and not raw_d2:
+        raise sw_com.SwError("BAD_REQUEST：surf_net_blend 需要 direction1 或 direction2 曲线")
+    if len(raw_d1) > 3 or len(raw_d2) > 3:
+        raise sw_com.SwError(
+            "BAD_REQUEST：每个方向最多 3 条曲线（官方 mark 档位限制），"
+            "direction1=%d，direction2=%d" % (len(raw_d1), len(raw_d2)))
+
+    create_solid = bool(args.get("createSolid", args.get("solid", False)))
+    merge = bool(args.get("merge", args.get("mergeBody", False)))
+    feature_scope = bool(args.get("featureScope", False))
+    auto_select = bool(args.get("autoSelect", True))
+    tess = float(args.get("tessToleranceFactor", 0.0001) or 0.0001)
+    force_non_rational = bool(args.get("forceNonRational", True))
+    influence1 = int(args.get("influence1", 32))
+    influence2 = int(args.get("influence2", 32))
+    trim1 = bool(args.get("trim1", False))
+    trim2 = bool(args.get("trim2", False))
+    closed1 = bool(args.get("closed1", False))
+    closed2 = bool(args.get("closed2", False))
+
+    raw_retries = sw_com.arg(args, "retries", 1)
+    try:
+        retries = int(raw_retries)
+    except (TypeError, ValueError) as exc:
+        raise sw_com.SwError("BAD_REQUEST：retries 必须是 0–2 的整数") from exc
+    if retries < 0 or retries > 2:
+        raise sw_com.SwError("BAD_REQUEST：retries 只能是 0–2（默认 1）")
+
+    prepared = _netblend_prepare(doc, raw_d1, raw_d2)
+    max_attempts = retries + 1
+    for attempt in range(1, max_attempts + 1):
+        ctx = {}
+        try:
+            out = _surf_net_blend_once(
+                doc, prepared,
+                create_solid=create_solid, merge=merge, feature_scope=feature_scope,
+                auto_select=auto_select, tess=tess, force_non_rational=force_non_rational,
+                influence1=influence1, influence2=influence2,
+                trim1=trim1, trim2=trim2, closed1=closed1, closed2=closed2,
+                ctx=ctx)
+            out["attempts"] = attempt
+            out["retriesUsed"] = attempt - 1
+            if attempt > 1 and out.get("note"):
+                out["note"] += "（第 %d 次尝试成功）" % attempt
+            return out
+        except sw_com.SwError as exc:
+            try:
+                sw_com._clear_selection(doc)
+            except Exception:  # noqa: BLE001
+                pass
+            msg = str(exc)
+            # 特征可能其实已经落地、只是 GetLastFeatureAdded/特征树回读慢一拍：
+            # 重试前先隔一会儿只复查特征树，查到就按成功返回，避免重复插入；
+            # 确认不到才清选择集重新整轮选择+插入。
+            if msg.startswith("FEATURE_FAILED") and ctx.get("ready"):
+                try:
+                    sw_com._activate_doc(doc)
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(_NETBLEND_RETRY_SLEEP)
+                try:
+                    feat = _new_feature_or_fail(
+                        doc, ctx["before_count"], ctx["before_name"], "边界曲面",
+                        ctx["detail"], before_names=ctx["before_names"])
+                except sw_com.SwError as recheck_exc:
+                    exc = recheck_exc
+                    msg = str(exc)
+                else:
+                    out = _report(doc, feat,
+                                  note="边界曲面（NetBlend）：%s（延迟回读确认成功）"
+                                  % ctx["detail"])
+                    out["attempts"] = attempt
+                    out["retriesUsed"] = attempt - 1
+                    if attempt > 1 and out.get("note"):
+                        out["note"] += "（第 %d 次尝试成功）" % attempt
+                    return out
+            retryable = msg.startswith(("SELECT_FAILED", "FEATURE_FAILED"))
+            if attempt >= max_attempts or not retryable:
+                if attempt > 1:
+                    raise sw_com.SwError(
+                        "%s（边界曲面共尝试 %d 次仍失败）" % (msg, attempt)) from exc
+                raise
+            try:
+                sw_com._activate_doc(doc)
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(_NETBLEND_RETRY_SLEEP)
 
 
 def surf_stitch(args):
@@ -838,6 +1032,7 @@ def surf_stitch(args):
         before = int(sw_com._value(doc, "GetFeatureCount") or 0)
     except Exception:  # noqa: BLE001
         before = -1
+    solid_before = _solid_count(doc)
     # (UseGapFilters, TryToFormSolid, MergeEntities, KnitTolerance, MaxValueForGapRange)
     feat = fm.InsertSewRefSurface(True, form_solid, True, tol, max(tol * 10.0, tol + 0.01))
     try:
@@ -850,8 +1045,34 @@ def surf_stitch(args):
             "（特征树 %s → %s，没新增 SewRefSurface）。先确认各曲面确实共边/间隙在公差内；"
             "已缝过的曲面再缝会撞名失效。" % (count, tol, form_solid, before, after)
         )
-    note = "缝成实体" if form_solid else "仍为曲面"
-    return _report(doc, feat, note=note)
+    if form_solid:
+        # TryToFormSolid=True 在曲面仍有开口/缝隙超公差时不会失败，而是静默降级成曲面缝合；
+        # 只看特征数增长会把这种情况当成功返回。这里按实体数增加与否再判一次。
+        try:
+            sw_com._value(doc, "EditRebuild3")
+        except Exception:  # noqa: BLE001
+            pass
+        solid_after = _solid_count(doc)
+        formed = _stitch_formed_solid(solid_before, solid_after)
+        if formed is False:
+            feat_name = _feat_name(feat) or _feat_name(_last_feature(doc)) or "?"
+            raise sw_com.SwError(
+                "SEW_NO_SOLID：已生成缝合特征 %s，但 formSolid=true 后实体数没有增加"
+                "（%s → %s；公差 %s mm），所选曲面没有闭合成实体（仍有开口、间隙超过公差或曲面方向不一致）。"
+                "如果只是要把曲面缝在一起，请显式传 formSolid=false；这次不能按实体成功返回。"
+                % (feat_name, solid_before, solid_after, tol)
+            )
+        note = "缝成实体"
+        if solid_after >= 0:
+            note += "（实体 %s → %s）" % (solid_before if solid_before >= 0 else "?", solid_after)
+    else:
+        solid_after = solid_before
+        note = "仍为曲面"
+    data = _report(doc, feat, note=note)
+    if form_solid:
+        data["solidCountBefore"] = solid_before
+        data["solidCount"] = solid_after
+    return data
 
 
 def surf_thicken(args):
@@ -931,7 +1152,9 @@ def surf_extrude(args):
 
     2026-12-24 实机配方（SOLIDWORKS 2024）：
       - 单向：Sd=True，D1=D2=d → 从草图平面向法向拉伸 d；
-      - 对称：Sd=False，D1=D2=d/2 → 两侧各 d/2（总深度 depth）；
+      - 对称：Sd=False，D1=D2=d/2 → 两侧各 d/2（总深度 depth）；注意 both 是**绕草图平面
+        两侧对称**，不是从草图向单侧全跨：要从 x=225 伸到 x=-225（全跨 450）得用
+        direction:"one", reverse:true, depth:450（2026-12-25 零件15 实测踩过）；
       - CapEnd1/CapEnd2=True 时，闭合草图直接生成封闭实体（返回仍为 None，
         特征类型 ExtruRefSurface，但 GetBodies2(0) 得到 1 个实体）。
     """
@@ -992,6 +1215,352 @@ def surf_extrude(args):
     return _report(doc, feat, note="曲面拉伸：%s" % detail)
 
 
+def _trim_tool_candidates(kind_hint):
+    """剪裁工具候选选择类型。sketch / plane / curve / surface 优先，其余按常用顺序兜底。"""
+    hint = str(kind_hint or "").strip().lower()
+    table = {
+        "sketch": ["SKETCH"],
+        "2d": ["SKETCH"],
+        "3d": ["SKETCH"],
+        "sketch3d": ["SKETCH"],
+        "平面": ["PLANE"],
+        "plane": ["PLANE"],
+        "curve": ["REFERENCECURVES", "CURVE", "SKETCH"],
+        "曲线": ["REFERENCECURVES", "CURVE", "SKETCH"],
+        "surface": ["SURFACEBODY", "SURFACEBODYFEATURE"],
+        "surface_body": ["SURFACEBODY", "SURFACEBODYFEATURE"],
+        "曲面": ["SURFACEBODY", "SURFACEBODYFEATURE"],
+    }
+    if hint in table:
+        return table[hint]
+    return ["SKETCH", "PLANE", "REFERENCECURVES", "CURVE", "SURFACEBODY"]
+
+
+def _select_trim_tool(doc, name, kind_hint=""):
+    """选中剪裁工具特征/实体，返回实际使用的选择类型。
+
+    2026-12-25 SW2025 实测要点：标准剪裁 + Split all + Remove selections 时，
+    必须**先选中剪裁工具，再调用 PreTrimSurface**。PreTrimSurface 会清掉界面
+    选择集，但内部已记住剪裁工具；随后直接 PostTrimSurface 即可生成 `曲面-剪裁1`。
+    如果先调用 PreTrimSurface 再选工具，PostTrimSurface 会返回 None。
+    """
+    ext = doc.Extension
+    for kind in _trim_tool_candidates(kind_hint):
+        sw_com._clear_selection(doc)
+        try:
+            _select(ext, name, kind, 0, False)
+        except Exception:  # noqa: BLE001
+            pass
+        if _selection_count(doc) > 0:
+            return kind
+    # Feature.Select2 兜底（多文档下 SelectByID2 的 Callout 偶发不稳）
+    sw_com._clear_selection(doc)
+    ok, used = _select_first(ext, name, ["SKETCH", "PLANE", "REFERENCECURVES",
+                                         "CURVE", "SURFACEBODY"], 0, append=False, doc=doc)
+    if ok and _selection_count(doc) > 0:
+        return used or "FEATURE"
+    sw_com._clear_selection(doc)
+    return ""
+
+
+def _create_intersection_sketch(doc, body_names):
+    """选两个/多个相交曲面体，调用 Sketch3DIntersections 生成 3D 草图，返回新草图名。"""
+    before = _feature_names(doc)
+    count = _select_bodies(doc, body_names, mark=0)
+    if count < 2:
+        sw_com._clear_selection(doc)
+        raise sw_com.SwError(
+            "SELECT_FAILED：自动交叉曲线至少要在两个相交曲面体上做（实际选中 %d 个：%s）"
+            % (count, "、".join(body_names)))
+    try:
+        doc.Sketch3DIntersections()
+    except Exception as exc:  # noqa: BLE001
+        sw_com._clear_selection(doc)
+        raise sw_com.SwError("FEATURE_FAILED：Sketch3DIntersections 调用失败（%s）" % exc) from exc
+    after = _feature_names(doc)
+    added = [n for n in after if n not in before]
+    picked = ""
+    for n in reversed(added):
+        f = sw_com.find_feature(doc, n)
+        if f is not None and "3DProfile" in _feat_type(f):
+            picked = n
+            break
+    if not picked and added:
+        picked = added[-1]
+    sw_com._clear_selection(doc)
+    if not picked:
+        raise sw_com.SwError(
+            "FEATURE_FAILED：两个曲面没有生成交叉曲线（Sketch3DIntersections 未新增特征）。"
+            "请确认所选曲面体确实相交，且 names 都是曲面体名")
+    return picked
+
+
+def _read_trim_definition(feat):
+    """回读 TrimRefSurface 的公开定义信息（剪裁类型/工具数/保留片数）。
+
+    注：SolidWorks API 的 ISurfaceTrimFeatureData 不暴露 Surface Split Options
+    （Split all / Natural）的 getter；这两个选项靠 PreTrimSurface 入参落上，
+    这里只能回读特征定义中公开的字段 + 外部几何校验。
+    """
+    info = {}
+    try:
+        if hasattr(feat, "_FlagAsMethod"):
+            feat._FlagAsMethod("GetDefinition")
+        fdef = feat.GetDefinition()
+        if fdef is None:
+            return info
+        for key, method, cast in (
+            ("trimType", "GetType", int),
+            ("trimToolCount", "GetTrimToolsCount", int),
+            ("piecesToKeepCount", "GetPiecesToKeepCount", int),
+        ):
+            try:
+                info[key] = cast(sw_com._value(fdef, method))
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+    return info
+
+
+def _parse_trim_piece_points(raw, label):
+    """解析剪裁片参考点（模型坐标 mm）为 [[x,y,z], ...]。
+
+    支持三种写法：[x,y,z]、{"point_mm":[x,y,z]}、{"point":[x,y,z]}。
+    """
+    if raw is None:
+        return []
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        raise sw_com.SwError(
+            "BAD_REQUEST：%s 必须是点列表，例如 [[0,2,6],[0,8,6]]（模型坐标 mm）" % label)
+    pts = []
+    for idx, item in enumerate(raw, 1):
+        val = item
+        if isinstance(item, dict):
+            val = item.get("point_mm", item.get("point"))
+        if not isinstance(val, (list, tuple)) or len(val) != 3:
+            raise sw_com.SwError(
+                "BAD_REQUEST：%s 第 %d 个点必须是 [x,y,z]（模型坐标 mm）" % (label, idx))
+        try:
+            xyz = [float(val[0]), float(val[1]), float(val[2])]
+        except (TypeError, ValueError) as exc:
+            raise sw_com.SwError(
+                "BAD_REQUEST：%s 第 %d 个点必须是数字" % (label, idx)) from exc
+        if any(math.isnan(v) or math.isinf(v) for v in xyz):
+            raise sw_com.SwError(
+                "BAD_REQUEST：%s 第 %d 个点含 NaN/Inf" % (label, idx))
+        pts.append(xyz)
+    return pts
+
+
+def _select_trim_pieces(doc, points):
+    """按模型坐标点选剪裁片（Remove/Keep 由 PreTrimSurface 的 remove_picked 决定）。
+
+    2026-12-25 SW2025 实测：PreTrimSurface 之后，Trim PropertyManager 只认带模型坐标的
+    `SelectByID2("", "SURFACEBODY", x, y, z, True, 0, empty_dispatch(), 0)` 写进内部
+    Pieces 列表；即便返回 False、SelectionManager 不显示，PostTrimSurface 仍会按这些点
+    精确选中对应小片。`SelectByRay` 选整个 body 不被剪裁面板接收（曾导致 Post 返回 None）。
+    点坐标是模型坐标 mm，即使被另一曲面体遮挡也能命中对应片。
+    """
+    ext = doc.Extension
+    callout = sw_com.empty_dispatch()
+    picked = []
+    for idx, pt in enumerate(points, 1):
+        try:
+            ext.SelectByID2(
+                "", "SURFACEBODY",
+                float(pt[0]) * sw_com.MM,
+                float(pt[1]) * sw_com.MM,
+                float(pt[2]) * sw_com.MM,
+                True, 0, callout, 0)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError(
+                "SELECT_FAILED：选剪裁片点 #%d %s 调用异常（%s）" % (idx, pt, exc)) from exc
+        picked.append(pt)
+    return picked
+
+
+def surf_trim(args):
+    """曲面剪裁（标准剪裁；支持自动交叉曲线 + Surface Split Options）。
+
+    两种入口：
+      1) 自动交叉曲线（推荐，对应「八字环曲面」第 4 步）：
+         `bodies=["曲面-扫描1","曲面-扫描2"]`，不传 tool；内部先用
+         Sketch3DIntersections 生成 3D 草图，再拿它作剪裁工具。
+      2) 显式剪裁工具：`tool="草图23"`（或平面/曲线/曲面体名），
+         `toolKind` 可选 sketch/plane/curve/surface 强制类型。
+
+    选片点（Remove/Keep selections 必须）：
+      - `points` 或 `removePoints`（Remove 模式）：落在要移除片上的模型坐标 [x,y,z] mm。
+      - `points` 或 `keepPoints`（Keep 模式）：落在要保留片上的模型坐标 [x,y,z] mm。
+      示例：八字环第 4 步 Remove 两个重叠小片 → `points=[[0,2,6],[0,8,6]]`。
+
+    关键 API 实机校准（SW2025，2026-12-25）：
+      - `PreTrimSurface(BMutualTrimIn, BSplitSystemIn, BSplitLinearIn, BRemovePickedIn)`
+        中 **BSplitSystemIn 语义与界面 Split all 相反**：
+        docs: True=让 SW 决定哪些曲面被剪；False=剪所有可能曲面（= 界面勾选 Split all）。
+        本 op 的 `splitAll` 默认 True，因此传给 API 的是 `not splitAll`（=False）。
+      - `splitType="natural"`（默认）→ BSplitLinearIn=False；`"linear"` → True。
+      - `removePicked=True`（默认）→ Remove selections；False → Keep selections。
+      - 剪裁工具必须先选中再调 PreTrimSurface；PreTrimSurface 会清空选择集，
+        但内部保留工具状态；随后用 SelectByID2 点坐标选片，再 PostTrimSurface(sew)。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    raw_bodies = args.get("bodies") or []
+    if isinstance(raw_bodies, str):
+        raw_bodies = [raw_bodies]
+    bodies = [str(x).strip() for x in raw_bodies if str(x).strip()]
+    tool = str(args.get("tool") or args.get("trimTool") or args.get("trim_tool") or "").strip()
+    kind_hint = str(sw_com.arg(args, "toolKind", "") or "").strip().lower()
+    intersections = sw_com.arg(args, "intersections", None)
+    if intersections is None:
+        intersections = sw_com.arg(args, "createIntersection", None)
+    if intersections is None:
+        intersections = not bool(tool)
+    intersections = bool(intersections)
+    if tool and intersections:
+        raise sw_com.SwError("BAD_REQUEST：tool 与 intersections/createIntersection 只能二选一")
+    if not tool and not intersections:
+        raise sw_com.SwError("BAD_REQUEST：需要 tool（剪裁工具名）或 bodies（≥2 个相交曲面，自动生成交叉曲线）")
+    if intersections and len(bodies) < 2:
+        raise sw_com.SwError("BAD_REQUEST：自动交叉曲线需要 bodies 至少 2 个相交曲面体名")
+
+    split_all = bool(sw_com.arg(args, "splitAll", True))
+    split_type_raw = sw_com.arg(args, "splitType", "natural")
+    split_type = str(split_type_raw or "natural").strip().lower()
+    if split_type in ("natural", "自然", "0", "false"):
+        linear = False
+    elif split_type in ("linear", "line", "线性", "1", "true"):
+        linear = True
+    else:
+        raise sw_com.SwError("BAD_REQUEST：splitType 只能是 natural（默认）或 linear")
+    remove_picked = bool(sw_com.arg(args, "removePicked", True))
+    sew = bool(sw_com.arg(args, "sew", False))
+
+    # 选片点：Remove/Keep 模式由 PreTrimSurface 决定语义，点在目标片模型坐标（mm）上。
+    # 兼容通用 points / piecePoints 与显式 removePoints / keepPoints。
+    generic_raw = sw_com.arg(args, "points", None)
+    if generic_raw is None:
+        generic_raw = sw_com.arg(args, "piecePoints", None)
+    if remove_picked:
+        wrong_raw = sw_com.arg(args, "keepPoints", None)
+        if wrong_raw:
+            raise sw_com.SwError(
+                "BAD_REQUEST：removePicked=true 时选片点用 points/removePoints，不要传 keepPoints")
+        specific_raw = sw_com.arg(args, "removePoints", None)
+        specific_label = "removePoints"
+    else:
+        wrong_raw = sw_com.arg(args, "removePoints", None)
+        if wrong_raw:
+            raise sw_com.SwError(
+                "BAD_REQUEST：removePicked=false 时选片点用 points/keepPoints，不要传 removePoints")
+        specific_raw = sw_com.arg(args, "keepPoints", None)
+        specific_label = "keepPoints"
+    piece_points = _parse_trim_piece_points(specific_raw, specific_label)
+    generic_points = _parse_trim_piece_points(generic_raw, "points")
+    if piece_points and generic_points and piece_points != generic_points:
+        raise sw_com.SwError(
+            "BAD_REQUEST：同时传了 %s 与 points/piecePoints 且内容不同，请只留一组" % specific_label)
+    if not piece_points:
+        piece_points = generic_points
+
+    created_sketch = ""
+    if intersections:
+        created_sketch = _create_intersection_sketch(doc, bodies)
+        tool = created_sketch
+
+    def _cleanup_intersection():
+        if created_sketch:
+            try:
+                sw_com.rollback(doc, [created_sketch])
+            except Exception:  # noqa: BLE001
+                pass
+            sw_com._clear_selection(doc)
+
+    used_kind = _select_trim_tool(doc, tool, kind_hint)
+    if not used_kind:
+        _cleanup_intersection()
+        raise sw_com.SwError(
+            "SELECT_FAILED：选不中剪裁工具 %s（试过 SKETCH/PLANE/REFERENCECURVES/CURVE/SURFACEBODY；"
+            "可传 toolKind 指定 sketch/plane/curve/surface）" % tool)
+
+    before_trim = _feature_names(doc)
+    fm = doc.FeatureManager
+    # API 参数顺序与语义见 docstring；BSplitSystemIn 与界面 Split all 相反。
+    pre_ok = bool(fm.PreTrimSurface(False, not split_all, linear, remove_picked))
+    if not pre_ok:
+        sw_com._clear_selection(doc)
+        _cleanup_intersection()
+        raise sw_com.SwError("PRETRIM_FAILED：PreTrimSurface 返回 False（剪裁工具 %s）" % tool)
+
+    picked_points = []
+    if piece_points:
+        try:
+            picked_points = _select_trim_pieces(doc, piece_points)
+        except Exception:
+            sw_com._clear_selection(doc)
+            _cleanup_intersection()
+            raise
+    try:
+        feat = fm.PostTrimSurface(sew)
+    except Exception as exc:  # noqa: BLE001
+        sw_com._clear_selection(doc)
+        _cleanup_intersection()
+        raise sw_com.SwError("POSTTRIM_FAILED：PostTrimSurface 异常（%s）" % exc) from exc
+
+    after_trim = _feature_names(doc)
+    added = [n for n in after_trim if n not in before_trim]
+    if feat is None:
+        for n in reversed(added):
+            f = sw_com.find_feature(doc, n)
+            if f is not None and "Trim" in _feat_type(f):
+                feat = f
+                break
+    if feat is None:
+        _cleanup_intersection()
+        raise sw_com.SwError(
+            "FEATURE_FAILED：PostTrimSurface 没生成剪裁特征（工具 %s；新增特征 %r）。"
+            "常见原因：剪裁工具没有切到任何曲面、或不闭合/歧义导致无法决定保留哪片；"
+            "Remove/Keep selections 还需要用 points（或 removePoints/keepPoints）给出落在"
+            "每片要选剪裁片上的模型坐标点（mm）；"
+            "用相交曲面自动交叉曲线（省略 tool + 传 bodies）时最稳" % (tool, added))
+
+    mode_note = "Remove selections" if remove_picked else "Keep selections"
+    if picked_points:
+        mode_note += "（点选 %d 片）" % len(picked_points)
+    note = "曲面剪裁：工具 %s%s；Split all=%s，%s，%s" % (
+        tool,
+        "（自动交叉曲线）" if created_sketch else "",
+        "开" if split_all else "关",
+        "Natural" if not linear else "Linear",
+        mode_note,
+    )
+    data = _report(doc, feat, note=note)
+    data["trimTool"] = tool
+    data["trimToolKind"] = used_kind
+    if created_sketch:
+        data["intersectionSketch"] = created_sketch
+    data["piecePointsMm"] = [[round(float(v), 6) for v in p] for p in picked_points]
+    data["piecePointCount"] = len(picked_points)
+    data["options"] = {
+        "splitAll": split_all,
+        "splitType": "natural" if not linear else "linear",
+        "removePicked": remove_picked,
+        "sew": sew,
+    }
+    info = _read_trim_definition(feat)
+    if info:
+        data["trimDefinition"] = info
+    try:
+        data["surfaceBodyCount"] = len(doc.GetBodies2(1, True) or [])
+    except Exception:  # noqa: BLE001
+        pass
+    return data
+
+
 OPS = {
     "surf_revolve": surf_revolve,
     "surf_sweep": surf_sweep,
@@ -1002,4 +1571,5 @@ OPS = {
     "surf_thicken": surf_thicken,
     "surf_planar": surf_planar,
     "surf_extrude": surf_extrude,
+    "surf_trim": surf_trim,
 }

@@ -13,7 +13,7 @@
 - `new` — `type` `template` `name` `dir` `force`；`open` — `path` `lightweight` `readOnly`（默认可写）
 - `close` — `doc` `all` `untitled` `save` `force`；`save` — `doc` `path` `overwrite`；`export` — STL/STEP/PDF
 - `build` — 多步建模（`steps` `atomic`；`sweep` 步可带 `twist`/`twist_angle_deg`；M2 两步提交 `plan:true` 预检拿 `plan_digest` → 同 args 带 `plan_digest` 提交）；`inspect` — 质量属性/bbox/特征树/拓扑自检（`features` `diag`:auto/on/off，带 `timing`）
-- `view` — 四标准视角拼看板（`views` `path` `width` `quality` `annotate` `title` `cols`，带剖切）
+- `view` — 四标准视角拼看板（`views` `path` 可省，省则自动落默认 shots 目录并回 `autoPath`；`width` `quality` `annotate` `title` `cols`，带剖切）
 - `section` — 剖面（`on`/`face_point_mm` `offset_mm` `rot_x_deg` `rot_y_deg` `reverse` `cap` `graphics_only` `zonal` `clear` `remove` `second` `third`）
 - `capture` — 单视角截图（`view` `path`/`autoPath` `width` `out_width` `out_height` `hide_refs` `ref_kinds`；特写加 `zoom_features`；检查外观用 `bg`=dark/mid/light/#RRGGBB + `inspection:true`，拍完自动还原）
 **其它**

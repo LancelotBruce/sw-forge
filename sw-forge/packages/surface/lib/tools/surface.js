@@ -1,5 +1,5 @@
 /**
- * 曲面的七个工具。
+ * 曲面的八个工具。
  *
  * 共同前提（都写进 description，模型不用猜）：
  *   1. SolidWorks 已经开着，并且活动文档是一个零件。
@@ -271,7 +271,8 @@ export function makeSurfaceTools({ call }) {
     name: 'sw_surf_net_blend',
     description:
       '边界曲面（NetBlend）。按两个方向的曲面体/边/面生成边界曲面；' +
-      '默认生成曲面，createSolid=true 尝试生成实体。每方向最多 3 条（官方 mark 档位）。',
+      '默认生成曲面，createSolid=true 尝试生成实体。每方向最多 3 条（官方 mark 档位）；' +
+      '选边/特征回读偶发抖动时默认自动重试 1 次（retries 0–2）。',
     parameters: {
       type: 'object',
       properties: {
@@ -299,6 +300,10 @@ export function makeSurfaceTools({ call }) {
         trim2: { type: 'boolean', description: '方向2 TrimCurves，默认 false' },
         closed1: { type: 'boolean', description: '方向1 BlendClosed，默认 false' },
         closed2: { type: 'boolean', description: '方向2 BlendClosed，默认 false' },
+        retries: {
+          type: 'integer', minimum: 0, maximum: 2,
+          description: '仅在 SELECT_FAILED / FEATURE_FAILED 时整轮重试次数，默认 1（0=不重试）',
+        },
         ...docProp,
       },
       additionalProperties: false,
@@ -325,7 +330,10 @@ export function makeSurfaceTools({ call }) {
           items: { type: 'string' },
           description: '要缝的曲面体名，可选；留空表示全部曲面体',
         },
-        formSolid: { type: 'boolean', description: '是否尝试形成实体，默认 true' },
+        formSolid: {
+          type: 'boolean',
+          description: '是否尝试形成实体，默认 true；为 true 但实体数没增加会报 SEW_NO_SOLID，只要曲面请传 false',
+        },
         tolerance: { type: 'number', description: '缝合公差 mm，默认 0.01' },
         ...docProp,
       },
@@ -370,6 +378,79 @@ export function makeSurfaceTools({ call }) {
     async execute(args, exec) {
       try {
         return { text: describe(await call('surf_thicken', args, exec)) }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
+  tools.push(defineTool({
+    name: 'sw_surf_trim',
+    description:
+      '剪裁曲面（标准剪裁）。可传剪裁工具名，或省略 tool 只传两个相交曲面体 bodies 自动生成 3D 交叉曲线；' +
+      '默认 Surface Split Options = Split all + Natural、Remove selections。' +
+      'Remove/Keep selections 需用 points 传落在要选中剪裁片上的模型坐标点 [x,y,z] mm（Remove 模式选待移除片，Keep 模式选保留片）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        tool: {
+          type: 'string',
+          description: '剪裁工具名（草图/3D草图/平面/曲线/曲面体）；和 intersections=true 二选一',
+        },
+        toolKind: {
+          type: 'string',
+          enum: ['sketch', 'plane', 'curve', 'surface'],
+          description: '可选：强制剪裁工具的选择类型，默认按 SKETCH→PLANE→CURVE→SURFACEBODY 自动试',
+        },
+        bodies: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '相交曲面体名列表（至少 2 个）；省略 tool 时自动用它们生成 3D 交叉曲线再剪裁',
+        },
+        intersections: {
+          type: 'boolean',
+          description: 'true=由 bodies 自动生成 3D 交叉曲线作剪裁工具；不传 tool 时默认 true',
+        },
+        splitAll: {
+          type: 'boolean',
+          description: 'Surface Split Options → Split all，默认 true（底层 BSplitSystemIn 取反）',
+        },
+        splitType: {
+          type: 'string',
+          enum: ['natural', 'linear'],
+          description: 'Surface Split Options → Natural（默认）或 Linear',
+        },
+        removePicked: {
+          type: 'boolean',
+          description: 'true=Remove selections（默认），false=Keep selections',
+        },
+        points: {
+          type: 'array',
+          items: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 3,
+            maxItems: 3,
+          },
+          description:
+            '剪裁片参考点 [x,y,z]（模型坐标，mm），每个点落在要选中的剪裁片上：' +
+            'removePicked=true 时为 Pieces to Remove，false 时为 Pieces to Keep；' +
+            'Remove/Keep selections 必须提供。例：[[0,2,6],[0,8,6]]',
+        },
+        sew: {
+          type: 'boolean',
+          description: '是否缝合剪裁结果，默认 false',
+        },
+        ...docProp,
+      },
+      required: ['doc'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 180_000,
+    async execute(args, exec) {
+      try {
+        return { text: describe(await call('surf_trim', args, exec)) }
       } catch (error) {
         return failure(error)
       }

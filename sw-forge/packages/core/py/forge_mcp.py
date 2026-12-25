@@ -569,6 +569,8 @@ LEGACY_TOOLS = [
                        "action=capture 单视角抓拍，args 支持 view/path/width/height/out_width/out_height/"
                        "zoom_features（特写取景，一个或多个特征名；放大护手等局部细节）、"
                        "bg（dark/mid/light/#RRGGBB 检查背景）、inspection（临时低 emission 检查银材质，拍完还原）；"
+                       "诊断着色门禁：默认拒拍带诊断色/材质覆盖的模型（DIAG_TINT_ACTIVE/DIAG_COLOR_RESIDUE），"
+                       "内部校验图传 allow_diag_color:true、临时色可 auto_clear_diag:true 先清再拍、正式配色传 allow_color_override:true；"
                        "action=section 先给模型加一个剖面视图（任意基准面或任意实体的平面 + 偏移 + "
                        "绕面内双轴旋转），再自己调一次 view 出图看内部。"
                        "剖面是显示状态不是特征，体积/面数不会变，只有图能当证据。"

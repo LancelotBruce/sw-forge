@@ -255,11 +255,18 @@ def _check_plane_through_centroid(doc, ref, args, center=None):
            "、".join(candidates) or "（无）"))
 
 
-def _bodies(doc):
+_BODY_KINDS = {
+    0: {"label": "solid", "select": "SOLIDBODY", "cn": "实体"},
+    1: {"label": "surface", "select": "SURFACEBODY", "cn": "曲面体"},
+}
+
+
+def _bodies(doc, body_type=0):
+    """body_type：0=实体、1=曲面体（GetBodies2 的 swBodyType_e）。"""
     try:
-        return list(sw_com._value(doc, "GetBodies2", 0, True) or [])
+        return list(sw_com._value(doc, "GetBodies2", int(body_type), True) or [])
     except Exception as exc:  # noqa: BLE001
-        log("GetBodies2 失败：%s" % exc)
+        log("GetBodies2(%s) 失败：%s" % (body_type, exc))
         return []
 
 
@@ -272,14 +279,122 @@ def _body_name(body):
     return ""
 
 
+def _body_area_mm2(body):
+    """一个体所有面的面积和（mm²）；读不到回 None。曲面体镜像前后回读用。"""
+    try:
+        faces = list(sw_com._value(body, "GetFaces") or [])
+    except Exception:  # noqa: BLE001
+        return None
+    total = 0.0
+    ok = False
+    for face in faces:
+        try:
+            a = sw_com._value(face, "GetArea")
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(a, (int, float)):
+            total += float(a) * 1e6
+            ok = True
+    return total if ok else None
+
+
+def _resolve_mirror_target(doc, body_arg, bt_arg):
+    """挑要镜像的体（实体 or 曲面体），返回 {body, name, body_type, pool}。
+
+    bt_arg: "solid" / "surface" / "auto"（默认 auto）。auto 口径：body 给了名字
+    且只在曲面体里命中 → 曲面体；否则有实体走实体，没实体只有曲面体走曲面体。
+    旧调用只传 body 不带 body_type 时行为与以前一致（实体优先）。
+    """
+    key = str(bt_arg or "auto").strip().lower()
+    alias = {"": None, "auto": None, "solid": 0, "solids": 0, "实体": 0,
+             "surface": 1, "surfaces": 1, "曲面": 1, "曲面体": 1}
+    if key not in alias:
+        raise sw_com.SwError(
+            "BAD_REQUEST：body_type 只支持 solid / surface / auto，收到 %r" % bt_arg)
+    want = alias[key]
+    solids = _bodies(doc, 0)
+    surfaces = _bodies(doc, 1) if want in (None, 1) else []
+    named = body_arg not in (None, "") and not (
+        isinstance(body_arg, int) or (isinstance(body_arg, str) and str(body_arg).isdigit()))
+    if want == 0:
+        if not solids:
+            raise sw_com.SwError("NO_BODY：文档里没有实体，没什么可镜像的")
+        pool, bt = solids, 0
+    elif want == 1:
+        if not surfaces:
+            raise sw_com.SwError("NO_BODY：文档里没有曲面体，没什么可镜像的")
+        pool, bt = surfaces, 1
+    elif named and any(_body_name(b) == str(body_arg) for b in surfaces) \
+            and not any(_body_name(b) == str(body_arg) for b in solids):
+        pool, bt = surfaces, 1
+    elif solids:
+        pool, bt = solids, 0
+    elif surfaces:
+        pool, bt = surfaces, 1
+    else:
+        raise sw_com.SwError("NO_BODY：文档里既没有实体也没有曲面体，没什么可镜像的")
+
+    if body_arg in (None, ""):
+        target = pool[0]
+        name = _body_name(target)
+    elif isinstance(body_arg, int) or (isinstance(body_arg, str) and str(body_arg).isdigit()):
+        idx = int(body_arg) - 1
+        if idx < 0 or idx >= len(pool):
+            raise sw_com.SwError("BAD_REQUEST：body 序号 %s 超出%s范围 1..%d"
+                                 % (body_arg, _BODY_KINDS[bt]["cn"], len(pool)))
+        target = pool[idx]
+        name = _body_name(target)
+    else:
+        wanted = str(body_arg)
+        target = None
+        for b in pool:
+            if _body_name(b) == wanted:
+                target = b
+                break
+        if target is None:
+            other = _BODY_KINDS[1 - bt]
+            others = _bodies(doc, 1 - bt)
+            hint = ""
+            if others:
+                hint = "；%s里有：%s（要镜像它请传 body_type:\"%s\"）" % (
+                    other["cn"], [_body_name(b) for b in others], other["label"])
+            raise sw_com.SwError("NO_BODY：在%s里找不到 %r，现有：%s%s"
+                                 % (_BODY_KINDS[bt]["cn"], wanted,
+                                    [_body_name(b) for b in pool], hint))
+        name = wanted
+    return {"body": target, "name": name, "body_type": bt, "pool": pool}
+
+
+def _select_mirror_body(doc, target):
+    """选中要镜像的体（append=True, mark=256）。先按名字 SelectByID2（实体走
+    SOLIDBODY / 曲面体走 SURFACEBODY），名字选不中退回 IBody2.Select(append, mark)。"""
+    bt = target["body_type"]
+    name = target["name"]
+    if name:
+        try:
+            if sw_com.select_by_id2(doc, name, _BODY_KINDS[bt]["select"], True, MARK_BODY):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        return bool(target["body"].Select(True, MARK_BODY))
+    except Exception as exc:  # noqa: BLE001
+        log("IBody2.Select 选%s失败：%s" % (_BODY_KINDS[bt]["cn"], exc))
+        return False
+
+
 def feat_mirror(args):
-    """实体镜像：绕基准面把实体镜像出一份（等价于「镜像特征」的几何结果）。
+    """镜像体：绕镜像面把实体或曲面体镜像出一份（等价于「镜像实体」的几何结果）。
 
     args:
-      about: 镜像面。front/top/right 或基准面真名（如 "基准面1"），默认 right
-      body:  要镜像的实体。给名字（通常就是基体特征名，如「凸台-拉伸1」）或 1 起的序号；
-             不给就取第一个实体
-      scope: 0=只镜像选中的实体（默认，干净结果）；1/2 会把其它实体卷进来，一般别用
+      about:      镜像面。front/top/right 或基准面真名（如 "基准面1"），默认 right
+      body:       要镜像的体。给名字（实体通常就是基体特征名，如「凸台-拉伸1」；
+                  曲面体用曲面特征名）或 1 起的序号；不给就取第一个
+      bodies:     多个体一次镜像（同一类型；列表或逗号分隔串）。给了它就忽略 body
+      body_type:  要镜像的体类型："solid" / "surface" / "auto"，默认 auto（body
+                  名字只在曲面体里命中、或文档只有曲面体时走曲面体，其余走实体）
+      scope:      0=只镜像选中的体（默认，干净结果）；1/2 会把其它体卷进来，一般别用
+      knit:       曲面体镜像时 InsertMirrorFeature2 的 BKnit 参数，默认 false
 
     为什么不用 BMirrorBody=False 的"特征镜像"：见文件头第 2 条，本机建出来是空壳。
     想要"镜像后合成一个实体"，镜像完再调 sw_forge_assembly 的合并，或直接用
@@ -290,76 +405,90 @@ def feat_mirror(args):
     ref = _resolve_about(doc, args.get("about"))
     plane_name = ref.get("name") or ref.get("label")
 
-    bodies = _bodies(doc)
-    if not bodies:
-        raise sw_com.SwError("NO_BODY：文档里没有实体，没什么可镜像的")
-
-    body_arg = args.get("body")
-    if body_arg in (None, ""):
-        target = bodies[0]
-        body_name = _body_name(target)
-    elif isinstance(body_arg, int) or (isinstance(body_arg, str) and str(body_arg).isdigit()):
-        idx = int(body_arg) - 1
-        if idx < 0 or idx >= len(bodies):
-            raise sw_com.SwError("BAD_REQUEST：body 序号 %s 超出实体范围 1..%d"
-                                 % (body_arg, len(bodies)))
-        target = bodies[idx]
-        body_name = _body_name(target)
+    bt_arg = args.get("body_type", args.get("bodyType"))
+    # 2026-12-25：支持 bodies 一次镜像多个体（源件「镜向1」就是一个特征同时镜像了
+    # 放样曲面 + D 形盖面两个曲面体；之前只接受单 body，只能拆成两次调用）。
+    bodies_arg = args.get("bodies")
+    multi = None
+    if isinstance(bodies_arg, (list, tuple)):
+        multi = [str(b) for b in bodies_arg if str(b).strip()]
+    elif isinstance(bodies_arg, str) and bodies_arg.strip():
+        multi = [seg.strip() for seg in bodies_arg.split(",") if seg.strip()]
+    if multi:
+        first = _resolve_mirror_target(doc, multi[0], bt_arg)
+        bt = first["body_type"]
+        pool = first["pool"]
+        targets = [first]
+        for nm in multi[1:]:
+            targets.append(_resolve_mirror_target(doc, nm, "surface" if bt == 1 else "solid"))
     else:
-        wanted = str(body_arg)
-        target = None
-        body_name = wanted
-        for b in bodies:
-            if _body_name(b) == wanted:
-                target = b
-                break
-        if target is None:
-            raise sw_com.SwError(
-                "NO_BODY：找不到实体 %r，现有：%s" % (wanted, [_body_name(b) for b in bodies]))
+        targets = [_resolve_mirror_target(doc, args.get("body"), bt_arg)]
+        bt = targets[0]["body_type"]
+        pool = targets[0]["pool"]
+    body_names = [t["name"] for t in targets]
+    body_name = "、".join(body_names)
+    kind_cn = _BODY_KINDS[bt]["cn"]
 
     scope = int(args.get("scope", 0))
-    before_bodies = len(bodies)
+    knit = bool(args.get("knit", False))
+    before_bodies = len(pool)
+    before_area = None
+    if bt == 1:
+        before_area = sum((_body_area_mm2(b) or 0.0) for b in pool)
 
     doc.ClearSelection2(True)
     if ref["kind"] == "plane":
         _check_plane_through_centroid(doc, ref, args)
         picked_ref = sw_com.select_by_id2(doc, plane_name, "PLANE", False, MARK_PLANE)
     else:
-        picked_ref = sw_com._select_face_at(doc, ref["point_mm"], append=False, mark=MARK_PLANE)
+        picked_ref, _ref_view = sw_com.select_face_with_view_retry(
+            doc, ref["point_mm"], append=False, mark=MARK_PLANE)
     if not picked_ref:
         raise sw_com.SwError("SELECT_FAILED：镜像面 %r 选不中" % plane_name)
-    if not sw_com.select_by_id2(doc, body_name, "SOLIDBODY", True, MARK_BODY):
-        raise sw_com.SwError("SELECT_FAILED：实体 %r 选不中（名字要用基体特征名）" % body_name)
+    for target in targets:
+        if not _select_mirror_body(doc, target):
+            raise sw_com.SwError(
+                "SELECT_FAILED：%s %r 选不中（实体名用基体特征名，曲面体用曲面特征名）"
+                % (kind_cn, target["name"]))
 
-    # BMerge 必须 False：单实体上合并必失败（文件头第 3 条）
-    feat = doc.FeatureManager.InsertMirrorFeature2(True, False, False, False, scope)
+    # BMerge 必须 False：单实体上合并必失败（文件头第 3 条）；曲面体同理，BKnit 默认不勾
+    feat = doc.FeatureManager.InsertMirrorFeature2(True, False, False, knit, scope)
     sw_com.rebuild(doc)
 
-    after = _bodies(doc)
+    after = _bodies(doc, bt)
     added = len(after) - before_bodies
     if added <= 0:
         raise sw_com.SwError(
-            "MIRROR_FAILED：镜像没产生新实体（BMerge 必须是 False；"
-            "scope 用 0；镜像面与实体别共面重叠）")
+            "MIRROR_FAILED：镜像没产生新%s（期望 +%d，实际 +%d；BMerge 必须是 False；"
+            "scope 用 0；镜像面与被镜像体重叠；bodies 多体时每个体都必须选中）"
+            % (kind_cn, len(targets), added))
 
     result = {
+        "bodyType": _BODY_KINDS[bt]["label"],
         "mirrored": added,
         "plane": plane_name,
         "source": body_name,
+        "sources": body_names,
         "scope": scope,
         "bodiesBefore": before_bodies,
         "bodiesAfter": len(after),
         "bodies": [_body_name(b) for b in after],
     }
+    if bt == 1:
+        after_area = sum((_body_area_mm2(b) or 0.0) for b in after)
+        result["knit"] = knit
+        result["surfaceAreaBeforeMm2"] = round(before_area, 1)
+        result["surfaceAreaAfterMm2"] = round(after_area, 1)
     try:
         result["feature"] = str(sw_com._value(feat, "Name") or "")
     except Exception:  # noqa: BLE001
         pass
-    try:
-        props = sw_com.mass_properties(doc)
-        result["volumeMm3"] = round(props.get("volume_mm3") or 0, 1)
-    except Exception as exc:  # noqa: BLE001
-        log("镜像后质量属性读取失败：%s" % exc)
+    if bt == 0:
+        try:
+            props = sw_com.mass_properties(doc)
+            result["volumeMm3"] = round(props.get("volume_mm3") or 0, 1)
+        except Exception as exc:  # noqa: BLE001
+            log("镜像后质量属性读取失败：%s" % exc)
     return result
 
 
@@ -372,7 +501,8 @@ def feat_mirror_feature(args):
                     也可给实体平面：{"face_point_mm":[x,y,z]}（mm，落在平面上的点）
       feature:      要镜像的特征名（单个，如「切除-扫描1」）
       features:     同上，列表（多选时按 mark=1 依次累加）
-      geom_pattern: 勾「几何体阵列」，默认 True（教程就勾了这个）
+      geom_pattern: 勾「几何体阵列」。省略时自动：含圆顶/放样/边界/扫描类特征 → False
+                    （几何体阵列会把镜像的圆顶/放样重解走样），其余 → True
       merge:        合并实体，默认 True（特征镜像的常态）
       force:        True=跳过"镜像面不过质心"的预检（绕偏置面镜像时才用）
       centroid_tol_mm: 预检容差（mm），默认 max(0.05, 外廓尺寸×1%)
@@ -424,7 +554,25 @@ def feat_mirror_feature(args):
     if not feats:
         raise sw_com.SwError("BAD_REQUEST：要镜像哪个特征？给 feature 或 features")
 
-    geom = bool(args.get("geom_pattern", True))
+    geom_arg = args.get("geom_pattern")
+    geom_auto = False
+    if geom_arg is None:
+        # 2026-12-25（零件15 镜向2 实测）：放样/圆顶这类曲面特征，勾「几何体阵列」镜像后
+        # 形状会走样（镜像圆顶 5580.13、y 只到 213.29），不勾才与源件逐位一致（5270.73、
+        # y 到 225.64）。未显式给 geom_pattern 时：含 Dome/Blend/Boundary/Sweep 自动 False。
+        kinds = []
+        for nm in feats:
+            try:
+                kinds.append(str(sw_com._value(doc.FeatureByName(nm), "GetTypeName2") or ""))
+            except Exception:  # noqa: BLE001
+                kinds.append("")
+        sensitive = any(("Dome" in k or "Blend" in k or "Boundary" in k or "Sweep" in k
+                         or any(w in nm for w in ("圆顶", "放样", "边界", "扫描")))
+                        for k, nm in zip(kinds, feats))
+        geom = not sensitive
+        geom_auto = True
+    else:
+        geom = bool(geom_arg)
     merge = bool(args.get("merge", True))
 
     # ── R3（2026-12-21）：空镜像快速回滚 ──────────────────────────────────
@@ -457,7 +605,8 @@ def feat_mirror_feature(args):
         _check_plane_through_centroid(doc, ref, args, center0)
         picked_ref = sw_com.select_by_id2(doc, plane_name, "PLANE", False, MARK_PLANE)
     else:
-        picked_ref = sw_com._select_face_at(doc, ref["point_mm"], append=False, mark=MARK_PLANE)
+        picked_ref, _ref_view = sw_com.select_face_with_view_retry(
+            doc, ref["point_mm"], append=False, mark=MARK_PLANE)
     if not picked_ref:
         raise sw_com.SwError("SELECT_FAILED：镜像面 %r 选不中" % plane_name)
     picked = []
@@ -499,6 +648,7 @@ def feat_mirror_feature(args):
         "plane": plane_name,
         "features": picked,
         "geomPattern": geom,
+        "geomPatternAuto": geom_auto,
         "merge": merge,
         "mirrorFeatures": mirrors,
         "newMirrors": new_mirrors,

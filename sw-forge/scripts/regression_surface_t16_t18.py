@@ -236,12 +236,36 @@ class FakeNetBlendFM:
         return FakeFeature("边界-曲面1", "NetBlend")
 
 
+class FakeSewFM:
+    def __init__(self, doc, *, feature_name="曲面-缝合1", add_feature=True, add_solid=False):
+        self.doc = doc
+        self.feature_name = feature_name
+        self.add_feature = add_feature
+        self.add_solid = add_solid
+        self.calls = []
+
+    def InsertSewRefSurface(self, use_gap, try_solid, merge, tol, max_gap):
+        self.calls.append((bool(use_gap), bool(try_solid), bool(merge),
+                           float(tol), float(max_gap)))
+        feat = FakeFeature(self.feature_name, "SewRefSurface")
+        if not self.add_feature:
+            return feat
+        if self.doc._features:
+            self.doc._features[-1].next = feat
+        self.doc._features.append(feat)
+        self.doc.Extension.last_feature_added = feat
+        if self.add_solid:
+            self.doc.solid_names.append("缝合实体1")
+        return feat
+
+
 class FakeDoc:
-    def __init__(self, features=None, body_names=None, edge_points=None):
+    def __init__(self, features=None, body_names=None, edge_points=None, solid_names=None):
         self.SelectionManager = FakeSelectionManager(self)
         self.Extension = FakeExtension(self)
         self.FeatureManager = None
         self.body_names = list(body_names or [])
+        self.solid_names = list(solid_names or [])
         self.edge_points = edge_points
         self._features = list(features or [])
         for i, feat in enumerate(self._features):
@@ -265,8 +289,10 @@ class FakeDoc:
         return len(self._features)
 
     def GetBodies2(self, kind, visible_only=True):
+        if kind == 0:
+            return tuple(FakeBody(n) for n in self.solid_names)
         if kind != 1:
-            return () if kind == 0 else ()
+            return ()
         return tuple(FakeBody(n) for n in self.body_names)
 
     def ClearSelection2(self, _flag=True):
@@ -483,6 +509,208 @@ def test_net_blend():
         restore_ops(orig)
 
 
+def test_net_blend_stability():
+    """2026-12-26：复杂曲面件偶发选边/回读抖动时的重试与诊断。"""
+    base_args = {
+        "direction1": [{"kind": "surface_body", "name": "曲面-基准面1"}],
+        "direction2": [{"kind": "edge", "point": [0, 0, 50]}],
+    }
+
+    # 1) 首次按点选边失手：清选择集、重新激活后整轮重试成功
+    doc = FakeDoc(body_names=["曲面-基准面1"], edge_points={(0.0, 0.0, 0.05)})
+    doc.FeatureManager = FakeNetBlendFM()
+    orig_ops = with_ops_fakes(doc, "边界-曲面1")
+    orig_select = doc.Extension.SelectByID2
+    state = {"edge_calls": 0}
+
+    def flaky_select(*args, **kwargs):
+        kind = args[1] if len(args) > 1 else ""
+        if kind == "EDGE":
+            state["edge_calls"] += 1
+            if state["edge_calls"] == 1:
+                return False
+        return orig_select(*args, **kwargs)
+
+    doc.Extension.SelectByID2 = flaky_select
+    try:
+        out = ops.surf_net_blend(dict(base_args, retries=1))
+        expect(out.get("attempts") == 2 and out.get("retriesUsed") == 1,
+               "选边失败后应整轮重试一次: %r" % (out,))
+        expect("第 2 次尝试成功" in out.get("note", ""), "回包缺少重试成功说明: %r" % out)
+        expect(len([c for c in doc.FeatureManager.calls if c[0] == "InsertNetBlend2"]) == 1,
+               "选边阶段失败前不应调用 InsertNetBlend2")
+        expect(state["edge_calls"] == 2, "首次选边失败后应重试一次: %r" % state)
+    finally:
+        restore_ops(orig_ops)
+
+    # 2) 特征树回读慢一拍：同一次尝试内短暂复查即可成功
+    doc = FakeDoc(body_names=["曲面-基准面1"], edge_points={(0.0, 0.0, 0.05)})
+    doc.FeatureManager = FakeNetBlendFM()
+    orig_ops = with_ops_fakes(doc, "边界-曲面1")
+    real_new_feature = ops._new_feature_or_fail
+    state = {"calls": 0}
+
+    def transient_once(*a, **k):
+        state["calls"] += 1
+        if state["calls"] == 1:
+            raise sw_com.SwError("FEATURE_FAILED：stub 特征树尚未更新")
+        return real_new_feature(*a, **k)
+
+    ops._new_feature_or_fail = transient_once
+    try:
+        out = ops.surf_net_blend(dict(base_args, retries=1))
+        expect(out.get("attempts") == 1 and out.get("retriesUsed") == 0,
+               "延迟复查成功不应触发整轮重试: %r" % (out,))
+        expect(state["calls"] == 2, "应复查一次特征树: %r" % state)
+        expect(len([c for c in doc.FeatureManager.calls if c[0] == "InsertNetBlend2"]) == 1,
+               "延迟复查不应重复插入特征")
+    finally:
+        restore_ops(orig_ops)
+
+    # 3) 复查仍失败：清选择集后外层再试一轮；首次插入失败才允许第二次插入
+    doc = FakeDoc(body_names=["曲面-基准面1"], edge_points={(0.0, 0.0, 0.05)})
+    doc.FeatureManager = FakeNetBlendFM()
+    orig_ops = with_ops_fakes(doc, "边界-曲面1")
+    real_new_feature = ops._new_feature_or_fail
+    state = {"calls": 0}
+
+    def transient_twice(*a, **k):
+        state["calls"] += 1
+        if state["calls"] <= 2:
+            raise sw_com.SwError("FEATURE_FAILED：stub 边界曲面未生成")
+        return real_new_feature(*a, **k)
+
+    ops._new_feature_or_fail = transient_twice
+    try:
+        out = ops.surf_net_blend(dict(base_args, retries=1))
+        expect(out.get("attempts") == 2 and out.get("retriesUsed") == 1,
+               "复查仍失败应重试一轮: %r" % (out,))
+        blend_calls = [c for c in doc.FeatureManager.calls if c[0] == "InsertNetBlend2"]
+        expect(len(blend_calls) == 2, "重试应重新选择并插入一次: %d" % len(blend_calls))
+        marks = [c["mark"] for c in doc.Extension.calls if c["kind"] in ("SURFACEBODY", "EDGE")]
+        expect(marks == [8193, 8194, 8193, 8194], "重试应重新选择且 mark 一致: %r" % marks)
+    finally:
+        restore_ops(orig_ops)
+
+    # 4) 重试耗尽保留原错误码前缀并带上总尝试次数；参数错误不重试
+    doc = FakeDoc(body_names=["曲面-基准面1"], edge_points={(9.0, 9.0, 9.0)})
+    doc.FeatureManager = FakeNetBlendFM()
+    orig_ops = with_ops_fakes(doc, "边界-曲面1")
+    try:
+        try:
+            ops.surf_net_blend(dict(base_args, retries=1))
+            raise AssertionError("重试耗尽应失败")
+        except sw_com.SwError as exc:
+            msg = str(exc)
+            expect(msg.startswith("SELECT_FAILED：") and "共尝试 2 次" in msg,
+                   "重试耗尽错误码/次数不对: %s" % msg)
+        for bad in (-1, 3, "x"):
+            try:
+                ops.surf_net_blend(dict(base_args, retries=bad))
+                raise AssertionError("非法 retries 应拒绝: %r" % (bad,))
+            except sw_com.SwError as exc:
+                expect(str(exc).startswith("BAD_REQUEST："), "retries 拒绝原因不对: %s" % exc)
+    finally:
+        restore_ops(orig_ops)
+
+    # 5) 按点找边失败时要给出最近边的距离和中点，不再只说（无）
+    class _DiagEdge:
+        def GetCurveParams2(self):
+            # 起点/终点（米）+ 参数区间
+            return (0.0, 0.0, 0.0, 0.0, 0.0, 0.001, 0.0, 1.0)
+
+    class _DiagBody:
+        Name = "曲面-诊断体"
+
+        def GetEdges(self):
+            return (_DiagEdge(),)
+
+    body = _DiagBody()
+
+    class _DiagDoc(FakeDoc):
+        def GetBodies2(self, kind, visible_only=True):
+            return (body,) if kind == 1 else ()
+
+    doc = _DiagDoc(edge_points={(9.0, 9.0, 9.0)})
+    try:
+        ss.select(doc, {"kind": "edge", "point": [5, 0, 0]}, mark=1)
+        raise AssertionError("5mm 外的边不应匹配")
+    except sw_com.SwError as exc:
+        msg = str(exc)
+        expect(msg.startswith("SELECT_FAILED：") and "距5.00mm@" in msg,
+               "按点找边失败缺最近距离/中点诊断: %s" % msg)
+
+
+def test_surf_stitch_postcheck():
+    """2026-12-26：formSolid=true 必须真新增实体，不能把静默降级当成功。"""
+    # 1) 生成了缝合特征但没形成实体 → SEW_NO_SOLID
+    doc = FakeDoc(body_names=["曲面-缝合1", "曲面-缝合2"])
+    doc.FeatureManager = FakeSewFM(doc, add_solid=False)
+    orig = with_ops_fakes(doc, "曲面-缝合1")
+    try:
+        try:
+            ops.surf_stitch({"bodies": ["曲面-缝合1", "曲面-缝合2"],
+                             "formSolid": True, "tolerance": 0.05})
+            raise AssertionError("formSolid=true 但实体数没增加应失败")
+        except sw_com.SwError as exc:
+            msg = str(exc)
+            expect(msg.startswith("SEW_NO_SOLID"), "错误码不对: %s" % msg)
+            expect("0 → 0" in msg and "formSolid=false" in msg, "实体数/建议文案不对: %s" % msg)
+        expect(doc.FeatureManager.calls == [(True, True, True, 0.05, 0.5)],
+               "InsertSewRefSurface 参数错误: %r" % doc.FeatureManager.calls)
+    finally:
+        restore_ops(orig)
+
+    # 2) 真的新增实体 → 成功并带实体数前后
+    doc = FakeDoc(body_names=["曲面-缝合1", "曲面-缝合2"])
+    doc.FeatureManager = FakeSewFM(doc, add_solid=True)
+    orig = with_ops_fakes(doc, "曲面-缝合1")
+    try:
+        out = ops.surf_stitch({"bodies": ["曲面-缝合1", "曲面-缝合2"], "formSolid": True})
+        expect(out["ok"] and out.get("solidCountBefore") == 0 and out.get("solidCount") == 1,
+               "成功回包实体数不对: %r" % out)
+        expect("缝成实体" in out.get("note", ""), "成功 note 不对: %r" % out)
+    finally:
+        restore_ops(orig)
+
+    # 3) formSolid=false 保持旧行为：只缝成曲面也成功
+    doc = FakeDoc(body_names=["曲面-缝合1", "曲面-缝合2"])
+    doc.FeatureManager = FakeSewFM(doc, add_solid=False)
+    orig = with_ops_fakes(doc, "曲面-缝合1")
+    try:
+        out = ops.surf_stitch({"bodies": ["曲面-缝合1", "曲面-缝合2"], "formSolid": False})
+        expect(out["ok"] and "仍为曲面" in out.get("note", ""), "formSolid=false 回包不对: %r" % out)
+    finally:
+        restore_ops(orig)
+
+    # 4) 文档原有 1 个实体、缝完仍只有 1 个 → 仍然算没形成新实体
+    doc = FakeDoc(body_names=["曲面-缝合1", "曲面-缝合2"], solid_names=["已有实体1"])
+    doc.FeatureManager = FakeSewFM(doc, add_solid=False)
+    orig = with_ops_fakes(doc, "曲面-缝合1")
+    try:
+        try:
+            ops.surf_stitch({"bodies": ["曲面-缝合1", "曲面-缝合2"], "formSolid": True})
+            raise AssertionError("实体数 1→1 应失败")
+        except sw_com.SwError as exc:
+            expect(str(exc).startswith("SEW_NO_SOLID") and "1 → 1" in str(exc),
+                   "已有实体不变时应报 SEW_NO_SOLID: %s" % exc)
+    finally:
+        restore_ops(orig)
+
+    # 5) 特征树都没新增 → 仍走原来的 SEW_NO_BODY
+    doc = FakeDoc(body_names=["曲面-缝合1", "曲面-缝合2"])
+    doc.FeatureManager = FakeSewFM(doc, add_feature=False)
+    orig = with_ops_fakes(doc, "曲面-缝合1")
+    try:
+        try:
+            ops.surf_stitch({"bodies": ["曲面-缝合1", "曲面-缝合2"], "formSolid": True})
+            raise AssertionError("没新增特征应失败")
+        except sw_com.SwError as exc:
+            expect(str(exc).startswith("SEW_NO_BODY"), "没新增特征应报 SEW_NO_BODY: %s" % exc)
+    finally:
+        restore_ops(orig)
+
+
 def test_surf_loft_guides():
     line = FakeSegment("直线1", 0, (0.02, 0.0, 0.0), (0.04, 0.02, 0.0))
     arc = FakeSegment("圆弧1", 1, (0.0, 0.02, 0.0), (0.0, -0.02, 0.0), 0.04)
@@ -534,8 +762,10 @@ def main():
     test_semantic_select()
     test_fill()
     test_net_blend()
+    test_net_blend_stability()
+    test_surf_stitch_postcheck()
     test_surf_loft_guides()
-    print("PASS  regression_surface_t16_t18: T16 语义选择器 / surf_fill 参数 / surf_net_blend / surf_loft 引导线 mark=2")
+    print("PASS  regression_surface_t16_t18: T16 语义选择器 / surf_fill 参数 / surf_net_blend / 稳定性重试 / surf_stitch 实体回读 / surf_loft 引导线 mark=2")
 
 
 if __name__ == "__main__":

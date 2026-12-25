@@ -424,12 +424,29 @@ def _brief_result(op, reply):
             out["sketch"] = str(data.get("sketch") or data.get("feature"))
         if data.get("plane") or data.get("on"):
             out["on"] = str(data.get("plane") or data.get("on"))
-    elif op in ("inspect", "view"):
+    elif op == "diag_tint":
+        for key in ("path", "active", "applied", "verifiedCount", "mode", "scope"):
+            if data.get(key) is not None:
+                out[key] = data[key]
+    elif op == "diag_clear":
+        for key in ("path", "clean", "cleared", "facesWithOverrideBefore",
+                    "bodiesWithOverrideBefore", "remainingOverrideCount",
+                    "stateCleared", "active"):
+            if data.get(key) is not None:
+                out[key] = data[key]
+    elif op in ("inspect", "view", "capture"):
         vol = data.get("volumeMm3", data.get("volume_mm3"))
         if vol is not None:
             out["volume"] = round(float(vol), 1)
         if data.get("path"):
             out["path"] = data.get("path")
+        # 诊断着色门禁留痕（建模规范条 13）：区分干净成图 / 内部带色校验图 / 正式配色。
+        if data.get("colorGate") is not None:
+            out["colorGate"] = data.get("colorGate")
+        if data.get("diagnosticColor") is not None:
+            out["diagnosticColor"] = bool(data.get("diagnosticColor"))
+        if data.get("formalColors") is not None:
+            out["formalColors"] = bool(data.get("formalColors"))
         # 拓扑自检状态（2026-12-16）：跳过 / 命中缓存 / 实算，回看耗时分布时一眼可辨。
         diag = data.get("geometry_diag")
         if isinstance(diag, dict):

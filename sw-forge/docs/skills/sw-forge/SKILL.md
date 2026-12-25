@@ -1,28 +1,28 @@
 ---
 name: sw-forge
-description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024（建模、草图（含转换实体引用/等距）、特征、倒角、圆角、滚花、阵列、镜像、特征树核验、曲面、钣金、参数化、工程图、装配与配合、BOM、干涉、DFM、STL/STEP/PDF/DXF·DWG 导出、四视图看板、参考图对比）。用户要求实际用 SolidWorks 建模/出图/修改模型/检查模型，或查看 SW 当前文档状态时使用。首选 MCP 的 sw_* 工具；连接器没装才走 HTTP 桥。不含 DSH 插件安装与 SW 软件安装破解。
+description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025（建模、草图（含转换实体引用/等距）、特征、倒角、圆角、滚花、阵列、镜像、特征树核验、曲面、钣金、参数化、工程图、装配与配合、BOM、干涉、DFM、STL/STEP/PDF/DXF·DWG 导出、四视图看板、参考图对比）。用户要求实际用 SolidWorks 建模/出图/修改模型/检查模型，或查看 SW 当前文档状态时使用。首选 MCP 的 sw_* 工具；连接器没装才走 HTTP 桥。不含 DSH 插件安装与 SW 软件安装破解。
 ---
 
 # sw-forge（豆包侧使用手册）
 
-> 建模规范（条 1–12）见下文，本文件同时讲工具怎么用。
+> 建模规范（条 1–13）见下文，本文件同时讲工具怎么用。
 > 主文件只保留硬约束、工作流、路由与 op 索引；完整参数、失败回滚和坑位按需读 `references/`。
 > 目录：`SW_FORGE_HOME` = 仓库 sw-forge 目录；`SW_FORGE_WORK` = 数据目录（默认 `%LOCALAPPDATA%\sw-forge`）；两者可写配置文件 `%APPDATA%\sw-forge\config.json`。
 > 日志边界：实时监控/告警由 ForgeDock 客户端负责；Agent 不持续轮询，只在失败或需历史证据时按需查一次（`health_check` / `journal` / `GET /log?n=50`）。
 
 <!-- support-levels:start -->
-> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 102 / beta 11 / experimental 0 / deprecated 0 · op stable 117 / beta 15 / experimental 1 / deprecated 0 · 合计 stable 219 / beta 26 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
-> 非 stable：`blender_convert`(beta)、`cad_to_mesh`(beta)、`feat_edit`(beta)、`feat_flex`(beta)、`feat_sweep_cut`(beta)、`mesh_components`(beta)、`mesh_convert`(beta)、`mesh_shape_compare`(beta)、`mesh_slice`(beta)、`mesh_to_surface`(experimental)、`mesh_views`(beta)、`motion`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`reference_check`(beta)、`sw_blender_convert`(beta)、`sw_cad_to_mesh`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`sw_mesh_components`(beta)、`sw_mesh_convert`(beta)、`sw_mesh_shape_compare`(beta)、`sw_mesh_slice`(beta)、`sw_mesh_views`(beta)、`sw_reference_check`(beta)、`win_frame`(beta)。
+> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 103 / beta 11 / experimental 0 / deprecated 0 · op stable 118 / beta 18 / experimental 1 / deprecated 0 · 合计 stable 221 / beta 29 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
+> 非 stable：`blender_convert`(beta)、`cad_to_mesh`(beta)、`diag_clear`(beta)、`diag_tint`(beta)、`feat_edit`(beta)、`feat_flex`(beta)、`feat_sweep_cut`(beta)、`mesh_components`(beta)、`mesh_convert`(beta)、`mesh_shape_compare`(beta)、`mesh_slice`(beta)、`mesh_to_surface`(experimental)、`mesh_views`(beta)、`motion`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`reference_check`(beta)、`sw_blender_convert`(beta)、`sw_cad_to_mesh`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`sw_mesh_components`(beta)、`sw_mesh_convert`(beta)、`sw_mesh_shape_compare`(beta)、`sw_mesh_slice`(beta)、`sw_mesh_views`(beta)、`sw_reference_check`(beta)、`template_reverse`(beta)、`win_frame`(beta)。
 <!-- support-levels:end -->
 
-## 建模规范（条 1–12）
+## 建模规范（条 1–13）
 
 > 条文编号固定；SOP、报告、交付说明一律引用编号（如"条 8 未过"）。
 1. **判据前置**：任何建模动作前先写验收判据——目标特征树（名称+顺序+依赖）、实体数、体积理论值与容差、包围盒、关键几何；判据落开工卡 `work\cards\<文档名>.json`（必填 `part`/`solidCount`/`features`），缺卡拒 `NO_WORK_CARD`，实体数不符拒 `MULTI_SOLID_VIOLATION`。
 2. **参考与尺寸**：有实物或教程先量关键比例；没有则写明"尺寸按比例自拟"及依据，不凭手感给数。
 3. **特征树先规划**：先定每个特征的名称、顺序、依赖链、参数初值；名称与目标 1:1，每处顺序能说明依赖关系。
-4. **特征纪律**：倒角/圆角/阵列/镜像用 `feat_chamfer`/`feat_fillet`/`feat_pattern`/`feat_mirror`，禁止用拉伸/旋转/扫描切除/放样冒充；标准孔/螺纹孔优先孔工具，非标准修形单独命名。**特征树尽量短小，能合并的同类操作尽量合并**：同面、同方向、同深度、形状相近且仅位置不同的小特征（如多个简单孔/槽/凸台/肋板）优先画到同一张草图，用一次拉伸/切除或阵列完成；只有跨面、跨深度或后续处理不同才拆开。
-5. **基准面节制**：实体面上画草图用 `sketch_face`（`face_point_mm`+`face_normal`），能落在现有面/端面的不另建基准面；禁止为试探、读轴向、调试批量建面，不留废面。
+4. **特征纪律**：倒角/圆角/阵列/镜像用 `feat_chamfer`/`feat_fillet`/`feat_pattern`/`feat_mirror`，禁止用拉伸/旋转/扫描切除/放样冒充；标准孔/螺纹孔优先孔工具，简单通孔允许用圆草图拉伸切除；非标准修形单独命名并注明用途，不得占用“倒角/圆角”名称。**特征树尽量短小，能合并的同类操作尽量合并**：同面、同方向、同深度、形状相近且仅位置不同的小特征（如多个简单孔/槽/凸台/肋板）优先画到同一张草图，用一次拉伸/切除或阵列完成；只有跨面、跨深度或后续处理不同才拆开。
+5. **基准面节制**：实体面上画草图用 `sketch_face`（`face_point_mm`+`face_normal`），能落在现有面/端面的不另建基准面，孔位/凹槽/凸台不要在基准面上重画；确需悬空或特定角度平面才用 `plane`，并复用已有基准面；禁止为试探、读轴向、调试批量建面，不留废面。
 6. **一步一保存**：每完成一个特征、修改或尺寸变更立即 `save`；保存门禁自动跑 `audit_feature_semantics`，出现 `FEATURE_SEMANTIC_VIOLATION` 必须用对应特征工具重建，不得传 `skip_feature_audit` 绕过。
 7. **干净基线与显式定位**：失败或放弃的尝试回滚到最近已验证保存态再重来，不在残留中间态上叠加；定位对象按特征树结构反推，不靠特征/草图编号或工具回包名称。
 8. **每步四项回读**：特征树、实体数、体积、包围盒；任一项不符即该步失败并按条 7 回滚。回包不作结果依据，失败调用后必须回读确认参数未被改动。
@@ -30,12 +30,13 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 10. **停手判定**：同一处连续两次修正无效、桥或 COM 报错无法绕过、几何结果明显错误且无可用手段纠正，任一命中即终止本轮。
 11. **停手动作**：不再试第三条路、不换参数硬凑、不留半成品文档；保留最近一次已验证保存态。
 12. **报告必写**：零件建模结束就写（成功、勉强可用、中途终止都算），存 `$SW_FORGE_WORK\reports\关于<零件名>的经验总结报告.md`（`reports` 目录不存在由执行者新建，不得写入用户自己的项目目录），五段：做到了什么 / 停在哪一步 / 根因判断 / 定论性做法 / 涉及的工具与参数；中途终止须写停点和保存态路径。
+13. **诊断着色仅用于校验**：特征不明显、看不清分面时可临时给面/边/体加区分颜色辅助识读与核验，但颜色只是诊断态，不得进入交付件。交付前必须清掉所有临时颜色/材质覆盖、恢复默认外观，重新抓图确认干净后再交付零件和预览；带色截图只作内部对照，不得当成品图交出。`capture`/`view` 默认拒拍带色模型（`DIAG_TINT_ACTIVE`/`DIAG_COLOR_RESIDUE`），内部校验图须显式 `allow_diag_color:true`（回包 `diagnosticColor:true`），确认临时色可用 `auto_clear_diag:true` 先清再拍，正式配色用 `allow_color_override:true`；`verify_delivery` 重开前后各扫一次并默认拒交带色件，`delivery_audit` 对未 `diag_clear` 的 `diag_tint` 直接阻断。细则见 `references/delivery-verify.md`。
 
 ## 入口
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 默认把全部 **133 个 op** 包成 **3 个 `sw_*` 工具**（3 个发现网关入口，工具列表更短；旧 8 个入口仍可直接 `tools/call` 直呼，`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）。客户端托管 STDIO，不用端口、不用自启；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`（按需查询）。
+`forge_mcp.py` 默认把全部 **137 个 op** 包成 **3 个 `sw_*` 工具**（3 个发现网关入口，工具列表更短；旧 8 个入口仍可直接 `tools/call` 直呼，`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）。客户端托管 STDIO，不用端口、不用自启；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`（按需查询）。
 
 | 工具 | 干什么 |
 |---|---|
@@ -54,7 +55,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
 | `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features`）/ `section`（剖面是显示态不是特征） |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
-| `sw_op` | 兜底：任意 op 名 + 参数，133 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
+| `sw_op` | 兜底：任意 op 名 + 参数，137 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
 
 ### 兜底：本地 HTTP 桥
 
@@ -65,17 +66,16 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 ## 铁律（硬性）
 
+> 只列操作层硬约束与入口判读；建模判据、交付验收以「建模规范」为准。编号固定（下游引用铁律 2/8）。
 1. **全局串行**：一把锁，别并发提交（SW 单实例，选中态全局）。这个 SW 不只你在用：面板、宿主、别的会话也会发 `status`/`capture`，会改活动文档、也会让你排到 `BUSY`，不是桥故障。
 2. **写操作一律显式带 `doc`**（代码强制）：`sketch_face`/`build`/`feat_*`/`hole_*`/`thread`/`surf_*`/`section`/`dimension`/`plane`/`axis`/`material`/`set_props`/`sheet_metal`/`assembly`/`param_*`/`combine`/`verify_delivery`/`save` 全给 `doc`（标题或路径），永不假设“活动文档是我那件”。四道闸：`DOC_REQUIRED` → `DOC_AMBIGUOUS`（给全路径）→ `USER_DOC_UNCONFIRMED`（确认同一件加 `own_user_doc:true`）→ `SW_INSTANCE_MISMATCH`（PID/configuration/update_stamp 变了，确认当前目标加 `rebind_doc:true`；不自动改连）。排查期可 `SW_FORGE_DOC_GUARD=off`。任意写 op 支持 `plan:true` 两步预检拿 `plan_digest`，同 op/同 args 去 `plan` 带 `plan_digest` 提交；改参/换序/换目标回 `PLAN_DIGEST_MISMATCH`。细则见 `references/troubleshooting.md`。
 3. **建件即命名**：`new {name:"滚花螺母_v5"}` / `dev_new {name,purpose}` 当场 SaveAs 落盘——测试件落 `$SW_FORGE_WORK\tests\测试_<方向>_<NN>.SLDPRT`（`index` 可钉号），正式件 `名字_v<N>.SLDPRT` 落 `$SW_FORGE_WORK\out\`；重名回 `FILE_EXISTS`，换号。
 4. **关件必须点名**：`close` 只认 `doc`；不点名且无 `all:true` → `NEED_TARGET`；白名单外参数名 → `BAD_REQUEST`。`delete:true` 只删 `$SW_FORGE_WORK\tests` 里的，别处 `NOT_TEST`。
 5. **临时零件只走 `dev_*`**，不许裸 `new`。`dev_new` 过试验预算闸：`purpose` 必填（≤160 字）；每窗默认 4 件、`force:true` 须附 `why` 且每窗 2 次；开着 ≥4 件 `TEST_OPEN_PILE`、tests 遗留 ≥12 件 `TEST_PILE`；被拦按提示 `dev_gate {reset:true,note:"这一窗验什么"}`。调参扫值先量后算、同一件改参数；Python 探针用 `sw_com.scratch_part(sw)`。细则见 `references/troubleshooting.md`。
 6. **参数不确定就查源码/工具 schema**：`Grep` 该 op 函数里的 `args.get("…")`（op 名 = 函数名）或 `sw_describe_tool`。`capture` 的 `out_width/out_height/hide_refs/ref_kinds`、`materials.list_all` 只认 snake_case（驼峰静默丢）；`build` 步骤键是 `op` 不是 `step`。
-7. **结果判读与交付**：回包 `{ok,data,ms}` 或 `{ok:false,code,message,ms}`；`build` 步骤级失败外层仍 `ok:true`，看 `data.ok`/`created`。出错先看 `code` 再 `message`，别原样重试；`FILE_LOCKED` 不可重试；`SW_NOT_RUNNING`/`CHILD_DEAD` 按 `retryable`/`retry_hint` 处理；`view` 的 `views` 只有 `iso/front/back/left/right/top/bottom/trimetric/dimetric` 9 个合法值。写 op 回包带 `data.geom`，`geom.ok:false` 去 `inspect` 复核；`save`/`export` 回包带 `receipt={local_copy,size,mtime,sha256}`，交付时必须把 `sha256` 一起报；交付前跑 `verify_delivery`（重开核验）→ `delivery_audit`（`fresh_verify` 哈希/顺序双检）。当前开工卡 `card_gate=on`，几何写 op/save 前需有开工卡。完整错误恢复、预算、开工卡见 `references/troubleshooting.md` 与 `references/delivery-verify.md`。
+7. **结果判读**：回包 `{ok,data,ms}` 或 `{ok:false,code,message,ms}`；`build` 步骤级失败外层仍 `ok:true`，看 `data.ok`/`created`。出错先看 `code` 再 `message`，别原样重试；`FILE_LOCKED` 不可重试；`SW_NOT_RUNNING`/`CHILD_DEAD` 按 `retryable`/`retry_hint` 处理；`view` 的 `views` 只有 `iso/front/back/left/right/top/bottom/trimetric/dimetric` 9 个合法值。写 op 回包带 `data.geom`，`geom.ok:false` 去 `inspect` 复核；`save`/`export` 回执留 `sha256`，交付与四视图按条 9，复验流程见标准工作流 5。当前开工卡 `card_gate=on`，几何写 op/save 前需有开工卡。完整错误恢复、预算、开工卡见 `references/troubleshooting.md` 与 `references/delivery-verify.md`。
 8. **改代码后**：改 `packages\core\py\*.py` → `POST /reload`（或 `sw.ps1 -Reload`），下一次 op 自动重建子进程。**改桥本体 `tools\sw-forge-bridge\swd.py` 不归 reload 管**，必须 `sw.ps1 -Down` 再 `-Up`。`reload` 前看 `health.op.name`：有 job 在跑会回 409，不要 force、不要连发。reload 后先跑 `pwsh -NoProfile -File scripts\golden-regression.ps1`（六条链约 25 s），PASS 再继续。新 op 往 `ops_*.py` 加 `@op` 后跑 `python scripts\contract.py --sync`（`--check` 应回 OK）。细则见 `references/com-quirks.md`。
 9. **每轮任务开工/收尾各打一条 `journal_mark {note:"…"}`**。
-10. **基准面节制**：已有零件的实体面上画草图优先 `sketch_face`（`face_point_mm`+`face_normal`，不新增基准面）；孔位/凹槽/凸台能落在现有平面或端面上的，不要在基准面上重画。确需悬空或特定角度平面才用 `plane`，并复用已有基准面；禁止为试探、读轴向、调试观察批量建面，工作件不留无用基准面。
-11. **特征语义规范**：倒角用 `feat_chamfer`、圆角用 `feat_fillet`、阵列/镜像用 `feat_pattern`/`feat_mirror`；禁止用旋转切除、扫描切除、放样冒充标准特征。简单通孔允许圆草图拉伸切除，标准孔/螺纹孔优先孔工具。非标准修形须单独命名并注明用途，不得占用“倒角/圆角”名称。保存/导出前自动跑 `audit_feature_semantics`，违规回 `FEATURE_SEMANTIC_VIOLATION`，不得用 `skip_feature_audit` 绕过。
 
 ## 识图与纯文本降级（T14）
 
@@ -107,14 +107,14 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | 逆向拆件/切片/三视图、`mesh_*` 离线网格工具、通用参考核验 `reference_check`（任意参考集、软阈值、unverified 清单） | `references/reverse.md` |
 | MCP/HTTP 桥入口、reload/重启桥、COM 批量刷新、`win_frame`、底层 API 雷区 | `references/com-quirks.md` |
 
-## op 速查（133 个）
+## op 速查（137 个）
 
 > 所有 op 都可用 `sw_op`/`sw_call_tool` 调用；写 op 认 `plan`/`plan_digest`。参数细节与坑位查上表对应 reference。
 
-- **core（57）**：文档/视图/属性 `status` `census` `new` `open` `close` `save` `export` `inspect` `view` `capture` `section` `drawing` `get_props` `set_props` `material` `materials` `ref_geometry`；只读保留检查 `check_retention`；ForgeDock 特征树读取 `doc_tree`；建模/草图/布尔 `build` `sketch_face` `sketch_convert` `sketch_offset` `sketch_mirror` `sketch_lengths` `dimension` `plane` `axis` `combine`；装配/运动/日志 `assembly` `interference` `bom` `study` `motion` `journal` `journal_mark`；离线/证据 `file_index` `file_rename` `file_folder` `measure` `library_part` `lookup_api` `ref_trace` `ref_overlay` `delivery_audit` `verify_delivery` `bug_report`；自检/健康/恢复 `selftest` `health_check` `recover`；撤销/窗口/开发闸 `undo` `redo` `win_frame` `dev_new` `dev_list` `dev_close` `dev_gate`
+- **core（60）**：文档/视图/属性 `status` `census` `new` `open` `close` `save` `export` `inspect` `view` `capture` `section` `drawing` `get_props` `set_props` `material` `materials` `ref_geometry`；诊断着色 `diag_tint` `diag_clear`（条 13：临时上色校验、交付前清色回读，详见 `references/delivery-verify.md`）；只读保留检查 `check_retention`；ForgeDock 特征树读取 `doc_tree`；建模/草图/布尔 `build` `sketch_face` `sketch_convert` `sketch_offset` `sketch_mirror` `sketch_lengths` `dimension` `plane` `axis` `combine`；装配/运动/日志 `assembly` `interference` `bom` `study` `motion` `journal` `journal_mark`；离线/证据 `file_index` `file_rename` `file_folder` `measure` `library_part` `lookup_api` `ref_trace` `ref_overlay` `delivery_audit` `verify_delivery` `bug_report` `template_reverse`（模板逆向）；自检/健康/恢复 `selftest` `health_check` `recover`；撤销/窗口/开发闸 `undo` `redo` `win_frame` `dev_new` `dev_list` `dev_close` `dev_gate`
 - **feature（30）**：`probe` `feat_pick` `feat_fillet` `feat_chamfer` `feat_shell` `feat_draft` `feat_edit` `feat_mirror` `feat_pattern` `feat_helix` `feat_sweep_cut` `feat_dome` `feat_flex` `feat_move_body` `feat_project_curve` `feat_split_line` `feat_hole` `hole_std` `hole_table` `hole_wizard` `hole_wizard_table` `thread` `thread_table` `cosmetic_thread` `feat_delete` `feat_rename` `sketch_cleanup` `sketch_info` `feat_suppress` `feat_unsuppress`
 - **drawing（17）**：`drawing_title` `drawing_annotate` `drawing_section` `drawing_export` `drawing_pick` `drawing_dimension` `drawing_dimensions` `drawing_tolerance` `drawing_roughness` `drawing_datum` `dwg_bom` `dwg_read_bom` `dwg_sheet` `dwg_detail_view` `gb_lookup` `drawing_check` `drawing_review`
-- **surface（9）**：`surf_revolve` `surf_sweep` `surf_loft`（支持语义选择器/选择组）`surf_fill`（开放 Options/分辨率/曲率控制）`surf_net_blend`（边界曲面）`surf_stitch` `surf_thicken` `surf_planar` `surf_extrude`
+- **surface（10）**：`surf_revolve` `surf_sweep` `surf_loft`（支持语义选择器/选择组）`surf_fill`（开放 Options/分辨率/曲率控制）`surf_net_blend`（边界曲面）`surf_stitch` `surf_thicken` `surf_planar` `surf_extrude` `surf_trim`（标准剪裁，支持相交曲面自动 3D 交叉曲线、Remove/Keep selections 用 `points` 点坐标选片，默认 Split all + Natural）
 - **mesh（11）**：`mesh_import` `mesh_info` `mesh_compare` `mesh_to_surface`（版本不适配）；离线逆向 `mesh_components` `mesh_slice` `mesh_views` `mesh_shape_compare` `mesh_convert`（多格式转 STL/3MF，写后回读）；外部适配 `cad_to_mesh`（STEP/IGES→STL）`blender_convert`（BLEND/FBX 等经 Blender 互转）
 - **param（5）**：`param_list` `param_set` `param_config` `param_equation` `param_check`（`param_set` 多配置逐配置回读，失败整批回滚，见 `results[].perConfig`/`rolledBack`/`rollbackFailed`）
 - **sheetmetal（1）**：`sheet_metal`
@@ -126,9 +126,14 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 - `sketch_convert` 没选中也返回 True，判成功只看 `added>0`；`plane` 负偏移必须 `flip:true`；轴必须落在基准面内。
 - `feat_dome` 选面 mark=1；`feat_shell` 回 ok 恒真，查 `Shell`；`feat_flex` 枚举 0/1/2/3 与文档相反且没有改参数 API。
 - `feat_move_body` 旋转参数名 `RotAngleX/Y/Z` 实测分别绕 +Z/+Y/+X（合成 `Rx·Ry·Rz`）；单特征不能同时平移+旋转，需分两次调用；`feat_edit` 对 `MoveCopyBody` 返回删除重建。
-- 曲面 T16/T18（2026-12-25）：`surf_loft` 支持整草图/子轮廓/草图段/SelectionManager 选择组；引导线 mark=2，选择组先段 mark=1 成组再 `SetSelectedObjectMark` 改 mark（同草图只建一次组）；`surf_fill` 开放 resolution 1–3/options/curvature/constraintCurves（模板侧填充 resolution=1、optimizeSurface=True）；`surf_net_blend` 只开放 surface_body/edge/face（草图整圆直调 InsertNetBlend2 会让 SW2024 SP0.1 崩溃，入口已拒绝）。
+- `feat_split_line` 默认遵循 SolidWorks 规则忽略构造几何；教程草图把要参与投影的圆弧/直线画成了构造线时，传 `includeConstruction:true`（会把普通构造段转普通几何，中心线保持构造；回包看 `promotedConstructionSegments`）。
+- 曲面 T16/T18（2026-12-25）：`surf_loft` 支持整草图/子轮廓/草图段/SelectionManager 选择组；引导线 mark=2，选择组先段 mark=1 成组再 `SetSelectedObjectMark` 改 mark（同草图只建一次组）；`surf_fill` 开放 resolution 1–3/options/curvature/constraintCurves（模板侧填充 resolution=1、optimizeSurface=True）；`surf_net_blend` 只开放 surface_body/edge/face（草图整圆直调 InsertNetBlend2 会让 SW2024 SP0.1 崩溃，入口已拒绝）；2026-12-26 起 `surf_net_blend` 默认 `retries:1`（0–2）吸收选边/特征回读抖动，选边失败报最近边距离与中点，特征失败先延迟复查树避免重复插入。
+- `template_reverse` 草图弧段新增 `rotationDir`(+1 逆时针/-1 顺时针)/`mid_mm`/`sweepDeg`/`isCircle`：半圆、优弧按 `mid_mm` 定鼓向，别按弧长猜；`feat_mirror` 传 `body_type:"surface"`（默认 auto 也会自动识别）可镜像曲面体，回 `bodyType`/`surfaceAreaBeforeMm2`/`surfaceAreaAfterMm2`。
 - `cut` 盲切默认双向，单向要 `one_way:true`+方向；穿壁孔用 `through_all_both`；`feat_pattern` 圆周先查 Z 轴，`PATTERN_PRECONDITION` 别重试。
 - `loft` 可选轮廓：`profiles` 显式最稳；`planes` 按基准面名单匹配（`LOFT_PROFILE_ON_FACE_UNSUPPORTED` 时实体面草图改用 `profiles`）；轮廓外最后一张草图在上视面会前置报 `LOFT_TRAILING_TOP_SKETCH`（挪到轮廓前或改前视/右视）。
+- `loft` 带引导线：`guides:["草图A","草图B"]`（每条引导链必须单独一张草图、两端都要落在首尾轮廓上；整张草图里塞两条链 SW 回 None）。给了 guides 自动 `keep_tangency=true`（否则碎成 20+ 面）并给轮廓打 mark=1；`guide_influence` 0/1 一致、2 明显变瘦。
+- `feat_mirror` 分两档：不带 `feature/features` = 体镜像（可给 `bodies` 列表一次镜像多个同类型体，回 `sources`）；带 `feature/features` = 特征镜像并合并（等价源件「镜向N」）。特征镜像 `geom_pattern` 省略时自动：含圆顶/放样/边界/扫描 → false，其余 → true（勾了几何体阵列会重解走样，零件15 实测镜像圆顶 5580.13 vs 5270.73）。
+- `feat_dome` 选面靠 `SelectByID2("FACE")`（按当前视角拾取，mark=1）；目标面背对镜头时 op 会自动切标准视图重试（回包 `viewSwitchedTo` 记切到哪个视图）；`select_face_with_view_retry` 也给镜像面按点选面用。
 - `feat_sweep_cut` 实体轮廓本机不可用（`SWEEP_CUT_NO_SOLID_PROFILE`）；失败 `GetLastFeatureAdded` 可能是旧特征，核对新特征名。
 - 扫掠扭转只能用 `IFeatureManager.InsertProtrusionSwept4` 20 参（`TwistCtrlOption` 第 3 参、`TwistAngle` 第 16 参弧度）；旧的 `IModelDoc2.InsertProtrusionSwept4` 11 参无扭转位。选择槽位先试 `(1,4)`，再退 `(0,0)`；请求扭转但回读不符会删新特征报 `SWEEP_FAILED`。
 - 柱/锥沉盲孔须给 118° 钻尖角（Value5/Value2）；`type=hole` 默认 356，355/708 的 `size` 要 `Øx.x`；盲孔底孔深必须 > 螺纹深。

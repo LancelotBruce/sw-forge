@@ -1118,6 +1118,10 @@ export function makeFeatureTools({ call }) {
         },
         directional: { type: 'boolean', description: 'true=单向投影，false=双向（默认 false）' },
         flip: { type: 'boolean', description: '单向时的反方向，默认 false' },
+        includeConstruction: {
+          type: 'boolean',
+          description: 'true=投影前把草图里的普通构造几何（圆弧/直线，不含中心线）转为普通几何并回写；默认 false（遵循 SolidWorks 忽略构造几何）',
+        },
         ...docProp,
       },
       required: ['sketch', 'faces'],
@@ -1143,20 +1147,50 @@ export function makeFeatureTools({ call }) {
   tools.push(defineTool({
     name: 'sw_feat_mirror',
     description:
-      '绕基准面把实体镜像出一份（实体数 +1，合成一个实体要另外合并）。' +
-      '镜像面必须给基准面（front/top/right 或真名）——镜像面的方向由它定，' +
-      '给实体平面会变成面镜像的另一套行为。',
+      '两档：① 不传 feature/features = 体镜像：绕基准面把实体或曲面体镜像出独立的一份（体数 +1，合成一个实体要另外合并）。' +
+      '可一次镜像多个同类型体：bodies（列表或逗号串），给了就忽略 body。' +
+      '镜像面给基准面（front/top/right 或真名）——给实体面请用对象或 op 的 about face_point_mm。' +
+      '② 传 feature/features = 特征镜像（合并进同一实体，等价源件里的「镜向N」）：geom_pattern 控制几何体阵列，' +
+      '省略时自动（含圆顶/放样/边界/扫描 → false，其余 → true；圆顶/放样勾了几何体阵列会重解走样），merge 默认 true。' +
+      'body_type 默认 auto：有实体走实体；body 名字只命中曲面体、或文档只有曲面体时走曲面体（也可显式 solid / surface）。',
     parameters: {
       type: 'object',
       properties: {
         about: { type: 'string', description: '镜像面：front/top/right 或基准面真名（如「基准面1」），默认 right' },
         body: {
           type: 'string',
-          description: '要镜像的实体名（通常就是基体特征名，如「凸台-拉伸1」）或 1 起序号。省略取第一个实体。',
+          description: '要镜像的体名（实体通常就是基体特征名，如「凸台-拉伸1」；曲面体用曲面特征名）或 1 起序号。省略取第一个。',
+        },
+        bodies: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '体镜像：一次镜像多个同类型体（曲面体给曲面特征名）。给了它就忽略 body。',
+        },
+        feature: { type: 'string', description: '特征镜像：要镜像的单个特征名（给了就走特征镜像档）' },
+        features: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '特征镜像：要镜像的多个特征名（如 ["放样18","圆顶1"]）',
+        },
+        geom_pattern: {
+          type: 'boolean',
+          description: '特征镜像：几何体阵列。省略时自动：含圆顶/放样/边界/扫描 → false，其余 → true',
+        },
+        merge: { type: 'boolean', description: '特征镜像：合并实体，默认 true' },
+        force: { type: 'boolean', description: '特征镜像：跳过「镜像面不过质心」预检，默认 false' },
+        centroid_tol_mm: { type: 'number', description: '特征镜像：质心预检容差 mm' },
+        body_type: {
+          type: 'string',
+          enum: ['auto', 'solid', 'surface'],
+          description: '要镜像的体类型：auto（默认）/ solid / surface。',
         },
         scope: {
           type: 'number',
-          description: '0=只镜像选中实体（默认，干净结果）；1/2 会把其它实体卷进来，一般别用。',
+          description: '0=只镜像选中体（默认，干净结果）；1/2 会把其它体卷进来，一般别用。',
+        },
+        knit: {
+          type: 'boolean',
+          description: '曲面体镜像时 InsertMirrorFeature2 的 BKnit 参数，默认 false。',
         },
         ...docProp,
       },
@@ -1167,12 +1201,23 @@ export function makeFeatureTools({ call }) {
     async execute(args, exec) {
       try {
         const d = await call('feat_mirror', args, exec)
+        if (d.mode === 'feature') {
+          const lines = [
+            `特征镜像完成：绕「${d.plane}」，特征 [${(d.features || []).join('、')}] → 新建「${d.feature || (d.newMirrors || []).join('、') || '镜向'}」`,
+            `几何体阵列=${d.geomPattern}${d.geomPatternAuto ? '（自动）' : ''}，合并=${d.merge}，体积 ${d.volumeBeforeMm3} → ${d.volumeAfterMm3} mm³（Δ${d.volumeDeltaMm3}）`,
+          ]
+          return { text: lines.join('\n') }
+        }
+        const isSurface = d.bodyType === 'surface'
         const lines = [
-          `镜像完成：绕「${d.plane}」，实体「${d.source}」→ ${d.bodiesAfter} 个实体（+${d.mirrored}）`,
+          `镜像完成：绕「${d.plane}」，${isSurface ? '曲面体' : '实体'}「${d.source}」→ ${d.bodiesAfter} 个${isSurface ? '曲面体' : '实体'}（+${d.mirrored}）`,
         ]
         if (d.feature) lines.push(`特征「${d.feature}」`)
+        if (isSurface && d.surfaceAreaBeforeMm2 != null) {
+          lines.push(`曲面面积 ${d.surfaceAreaBeforeMm2} → ${d.surfaceAreaAfterMm2} mm²`)
+        }
         if (d.volumeMm3) lines.push(`当前体积 ${Math.round(d.volumeMm3 * 100) / 100} mm³`)
-        lines.push('两个实体是分开的：要合成一个得再合并，镜像不会自动合并')
+        lines.push('两份体是分开的：要合成一个得再合并，镜像不会自动合并')
         return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)

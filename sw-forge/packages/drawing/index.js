@@ -3,8 +3,7 @@
  *
  * 工具：sw_dwg_view / sw_dwg_title / sw_dwg_annotate / sw_dwg_section /
  * sw_dwg_export / sw_dwg_pick / sw_dwg_dimension / sw_dwg_dimensions /
- * sw_dwg_tolerance / sw_dwg_roughness / sw_dwg_datum / sw_dwg_bom /
- * sw_dwg_read_bom / sw_dwg_sheet /
+ * sw_dwg_tolerance / sw_dwg_roughness / sw_dwg_datum / sw_dwg_bom / sw_dwg_read_bom / sw_dwg_sheet /
  * sw_dwg_detail_view / sw_gb_lookup / sw_dwg_check / sw_dwg_review。
  * Python 那半边在 py/ops_*.py，由核心包的 forge_server 加载。
  *

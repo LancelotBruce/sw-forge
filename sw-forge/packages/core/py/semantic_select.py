@@ -268,6 +268,43 @@ def _contours_brief(sketch, limit=20):
     return out
 
 
+def contour_segment_names(doc, sketch_name, index):
+    """按 1 基索引读取草图子轮廓包含的段名（供需要选择组的 op 转换）。
+
+    2026-12-25 SW2025 实机：圆形轮廓扫描的路径框是「闭合组」，底层要
+    SELOBJGROUP 生成的选择组（type=155）；多轮廓草图里 IContour.Select
+    （type=96）虽然 SelectionManager 显示选中的是目标段，但
+    InsertSweepSurface3 会静默用第一个轮廓。此处只做只读拆名，
+    由调用方交给 sketch_group 选择器成组。
+    """
+    sketch_name = str(sketch_name or "").strip()
+    feat, sketch = _sketch_object(doc, sketch_name)
+    contours = _sketch_contours(sketch)
+    if not contours:
+        raise sw_com.SwError(
+            "SELECT_FAILED：草图 %s 没有可用轮廓；候选段：%s"
+            % (sketch_name, "、".join(_segments_brief(sketch))))
+    try:
+        idx = int(index)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("BAD_REQUEST：sketch_contour.index 必须是 1 基整数") from exc
+    if idx < 1 or idx > len(contours):
+        raise sw_com.SwError(
+            "SELECT_FAILED：草图 %s 只有 %d 个子轮廓，索引 %d 越界；候选轮廓：%s"
+            % (sketch_name, len(contours), idx, "、".join(_contours_brief(sketch))))
+    contour = contours[idx - 1]
+    try:
+        csegs = list(_val(contour, "GetSketchSegments") or [])
+    except Exception:  # noqa: BLE001
+        csegs = []
+    names = [_seg_name(s) for s in csegs if _seg_name(s)]
+    if not names:
+        raise sw_com.SwError(
+            "SELECT_FAILED：草图 %s 子轮廓 #%d 没有可读段；候选段：%s"
+            % (sketch_name, idx, "、".join(_segments_brief(sketch))))
+    return names
+
+
 def _select_feature(doc, name, mark, append):
     feat = sw_com.find_feature(doc, name)
     if feat is not None:
@@ -351,10 +388,41 @@ def _point_segment_dist_m(p, a, b):
     return math.sqrt(sum((p[i] - q[i]) ** 2 for i in range(3)))
 
 
-def _find_edge_by_point(doc, point_m, tol_mm=0.8):
-    """按点找直边：SelectByID2 受当前视角/遮挡影响时会失败，这里几何兜底。"""
-    tol = tol_mm * sw_com.MM
-    best = None
+def _edge_polyline_m(edge, samples=24):
+    """取边真实曲线上的采样点（米）；圆弧按弦长近似误差 <0.1 mm。"""
+    ep = _edge_endpoints_m(edge)
+    if not ep:
+        return None
+    try:
+        pr = _val(edge, "GetCurveParams2")
+        t0, t1 = float(pr[6]), float(pr[7])
+        curve = _val(edge, "GetCurve")
+        pts = []
+        for i in range(samples + 1):
+            t = t0 + (t1 - t0) * i / float(samples)
+            q = _val(curve, "Evaluate2", t, 0)
+            pts.append([float(q[0]), float(q[1]), float(q[2])])
+        if len(pts) >= 2 and all(math.isfinite(v) for p in pts for v in p):
+            return pts
+    except Exception:  # noqa: BLE001
+        pass
+    return [ep[0], ep[1]]
+
+
+def _point_polyline_dist_m(p, pts):
+    return min(_point_segment_dist_m(p, pts[i], pts[i + 1])
+               for i in range(len(pts) - 1))
+
+
+def _nearest_edges_by_point(doc, point_m, limit=4):
+    """按点到真实曲线的距离返回最近的若干条边（升序）。
+
+    2026-12-26：边界曲面在复杂曲面件上偶发按点选边失手，报“候选edge：（无）”
+    没有任何可救信息。这里同时保留最近距离和曲线中点坐标，失败时能把候选边
+    打出来，便于调用方校正点或判断是不是激活/枚举闪烁。
+    """
+    best = []
+    seq = 0
     for typ in (1, 0):
         try:
             bodies = _val(doc, "GetBodies2", typ, True) or []
@@ -366,14 +434,35 @@ def _find_edge_by_point(doc, point_m, tol_mm=0.8):
             except Exception:  # noqa: BLE001
                 edges = []
             for edge in edges:
-                ep = _edge_endpoints_m(edge)
-                if not ep:
+                pts = _edge_polyline_m(edge)
+                if not pts:
                     continue
-                d = _point_segment_dist_m(point_m, ep[0], ep[1])
-                if best is None or d < best[0]:
-                    best = (d, edge)
-    if best is not None and best[0] <= tol:
-        return best[1]
+                d = _point_polyline_dist_m(point_m, pts)
+                seq += 1
+                best.append((d, seq, edge, pts))
+                if len(best) > max(1, int(limit)):
+                    best.sort(key=lambda row: (row[0], row[1]))
+                    best = best[:max(1, int(limit))]
+    best.sort(key=lambda row: (row[0], row[1]))
+    return best[:max(1, int(limit))]
+
+
+def _edge_candidates_brief(cands):
+    out = []
+    for dist, _seq, _edge, pts in cands:
+        mid = pts[len(pts) // 2]
+        out.append("距%.2fmm@[%.1f,%.1f,%.1f]mm" % (
+            dist / sw_com.MM,
+            mid[0] / sw_com.MM, mid[1] / sw_com.MM, mid[2] / sw_com.MM))
+    return "、".join(out) if out else "（无）"
+
+
+def _find_edge_by_point(doc, point_m, tol_mm=0.8):
+    """按点找边：用真实曲线采样点距离（不能用首尾弦，圆弧中点在弦外）。"""
+    tol = tol_mm * sw_com.MM
+    cands = _nearest_edges_by_point(doc, point_m, limit=1)
+    if cands and cands[0][0] <= tol:
+        return cands[0][2]
     return None
 
 
@@ -590,10 +679,24 @@ def select(doc, selector, mark=0, append=False, default_kind="feature",
         # 重叠时可能返回 True 却选到别的边或重复选中（2026-12-25 实机踩到）。
         if kind == "edge" and point is not None:
             edge = _find_edge_by_point(doc, [x, y, z])
-            if edge is not None and _select_edge_direct(doc, edge, mark, append):
+            direct_ok = False
+            if edge is not None:
+                direct_ok = _select_edge_direct(doc, edge, mark, append)
+            if direct_ok:
                 ok = _select_count(doc) > before_count if append else _select_count(doc) >= 1
                 if ok:
                     via = "EDGE.Select4"
+            if not direct_ok:
+                # 刚做过镜像/删除面的曲面件偶发枚举不到边；重新激活后最多再扫一次。
+                try:
+                    sw_com._activate_doc(doc)
+                except Exception:  # noqa: BLE001
+                    pass
+                edge = _find_edge_by_point(doc, [x, y, z])
+                if edge is not None and _select_edge_direct(doc, edge, mark, append):
+                    ok = _select_count(doc) > before_count if append else _select_count(doc) >= 1
+                    if ok:
+                        via = "EDGE.Select4.recheck"
         if not ok:
             for api_kind in kind_map[kind]:
                 ok = _select_id(doc, name, api_kind, x, y, z, append, mark)
@@ -604,6 +707,7 @@ def select(doc, selector, mark=0, append=False, default_kind="feature",
             ok = True
         if not ok:
             cand = []
+            cand_text = ""
             if kind == "surface_body":
                 try:
                     for body in (_val(doc, "GetBodies2", 1, True) or []):
@@ -613,10 +717,16 @@ def select(doc, selector, mark=0, append=False, default_kind="feature",
                             pass
                 except Exception:  # noqa: BLE001
                     pass
+            elif kind == "edge" and point is not None:
+                try:
+                    cand_text = _edge_candidates_brief(
+                        _nearest_edges_by_point(doc, [x, y, z], limit=3))
+                except Exception:  # noqa: BLE001
+                    cand_text = ""
             raise sw_com.SwError(
                 "SELECT_FAILED：选不中 %s%s（mark=%s）；候选%s：%s"
                 % (kind, (" %s" % name) if name else "", mark, kind,
-                   "、".join(cand) if cand else "（无）"))
+                   cand_text or ("、".join(cand) if cand else "（无）")))
         return {"kind": kind, "name": name or kind, "mark": int(mark),
                 "via": via, "label": name or kind}
 
