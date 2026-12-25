@@ -1,5 +1,12 @@
 # 版本记录
 
+## [未发布] 2026-12-26（T14：模型能力预检与纯文本诚实降级）
+
+- 新增 `packages/core/py/vision_gate.py`：所有 op 可带可选控制字段 `capabilities`（`vision:"yes"|"no"|"delegated"`，可选 `sw_bridge`/`shell`/`reviewer`）；`split_capabilities` 在 `forge_server.run_op` 写入前剥离，不进 handler / `plan_digest`，缺省不阻塞老调用。输入含图片/PDF 时回包挂 `data.visionPreflight`；建模写 op 命中看图任务且 `vision=no` 回 `NEEDS_VISION`（`blocked:true`/`retryable:false`，带 `data.visionPreflight`）；`ref_trace`/`ref_overlay`/`reference_check` 作为离线视觉工具允许 `vision=no` 委托代看。
+- `packages/core/py/work_card.py`：开工卡可选 `capabilities`（校验，值非法写问题）与 `references`（图片/PDF 参考数组）；`forge_server._vision_preflight` 在读/写与 `plan:true` 分支统一接入 `visionPreflight`；`_NON_RETRYABLE_HINTS` 补 `NEEDS_VISION` 说明。
+- `packages/core/py/ops_ref.py`：`_build_ref_plan` 的 T6 `sw-forge.ref-plan.v1` 扩展 `dimension_ledger`（分类 `exact`/`inferred`/`designer-choice`/`unsupported`，含标定参数、像素拟合特征、opt-in 孔组、未知项）、`dimension_ledger_summary` 四类计数与 `marker_only` 未执行项（`status:"marker_only"`、`executed:false`），不另起 schema。
+- 文档：新增 `docs/skills/sw-forge/references/vision-preflight.md`；`SKILL.md` 增“识图与纯文本降级（T14）”入口与路由；`references/sketch-datum.md` 加指针；`TOOLS.md` 补说明。`scripts/regression_ref_tools.py` 增 T14 用例（yes/no/delegated、缺省兼容、开工卡内嵌、真实 `run_op` 回包、四类账本与 marker-only、`NEEDS_VISION` 阻断），离线 PASS。
+
 ## [0.2.5] 2026-12-26（发版：SolidWorks 2025 适配与日志监控动作视图）
 
 - 八包、根 workspace `package.json`、`forge_server.VERSION` 与 README 徽章统一 `0.2.4` → **`0.2.5`**，打 tag `v0.2.5`。

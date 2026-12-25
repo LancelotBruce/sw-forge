@@ -888,6 +888,126 @@ def _build_turn_section(mask, comp, min_area, connectivity, px_mm, bore_mm, roun
     return pts, turning
 
 
+def _ledger_row(item_id, measure, value, unit, classification, source,
+                evidence="", note="", feature_id=None, feature_type=None,
+                role=None, details=None):
+    row = {
+        "id": item_id,
+        "measure": measure,
+        "value": value,
+        "unit": unit,
+        "classification": classification,
+        "source": source,
+        "evidence": evidence,
+        "note": note,
+    }
+    if feature_id is not None:
+        row["feature_id"] = feature_id
+    if feature_type is not None:
+        row["feature_type"] = feature_type
+    if role is not None:
+        row["role"] = role
+    if details is not None:
+        row["details"] = details
+    return row
+
+
+def _feature_ledger_rows(features):
+    """把逐特征拟合量转成 inferred 账本行（不是图纸真值，依赖标定）。"""
+    rows = []
+    for feat in features or []:
+        if not isinstance(feat, dict):
+            continue
+        fid = feat.get("id")
+        ftype = str(feat.get("type") or "unknown")
+        role = feat.get("role")
+        fit = feat.get("fit") or {}
+        evidence = "像素拟合 rms=%spx max=%spx" % (
+            fit.get("rms_px", "?"), fit.get("max_px", "?"))
+        note = "由参考图轮廓拟合得出；绝对尺寸依赖 Scale 标定，需结合尺寸表/原图复核"
+
+        def add(measure, value, unit="mm"):
+            try:
+                num = float(value)
+            except (TypeError, ValueError):
+                return
+            if not math.isfinite(num):
+                return
+            rows.append(_ledger_row(
+                "feature:%s:%s" % (fid, measure), measure, round(num, 6), unit,
+                "inferred", "pixel_fit", evidence=evidence, note=note,
+                feature_id=fid, feature_type=ftype, role=role))
+
+        if ftype == "circle":
+            add("diameter", feat.get("d"))
+        elif ftype == "slot":
+            add("length", feat.get("length"))
+            add("width", feat.get("width"))
+            add("end_radius", feat.get("r"))
+        elif ftype == "rect":
+            add("width", feat.get("w"))
+            add("height", feat.get("h"))
+            if feat.get("r") not in (None, 0, 0.0):
+                add("corner_radius", feat.get("r"))
+        elif ftype == "poly":
+            add("bbox_width", feat.get("w"))
+            add("bbox_height", feat.get("h"))
+        elif ftype == "revolve_section":
+            add("length", feat.get("length", feat.get("w")))
+            if feat.get("width") is not None:
+                add("max_diameter", feat.get("width"))
+            elif feat.get("h") is not None:
+                add("max_diameter", 2.0 * feat["h"])
+    return rows
+
+
+def _build_dimension_ledger(params, features, patterns, unknowns):
+    """T14：尺寸账本（exact / inferred / designer-choice / unsupported）+ marker-only 清单。"""
+    rows = []
+    for name, param in (params or {}).items():
+        if not isinstance(param, dict):
+            continue
+        given = str(param.get("source") or "") == "given"
+        rows.append(_ledger_row(
+            "param:%s" % name, str(name), param.get("value"), param.get("unit"),
+            "exact" if given else "inferred",
+            "given" if given else "assumed",
+            evidence=str(param.get("note") or ""),
+            note=("图纸/调用方显式给定" if given else
+                  "未标定按假定比例推算；须实测或补充标定后才能当精确尺寸")))
+    rows.extend(_feature_ledger_rows(features))
+    for index, pat in enumerate(patterns or []):
+        kind = str((pat or {}).get("kind") if isinstance(pat, dict) else "pattern")
+        rows.append(_ledger_row(
+            "pattern:%d" % index, "%s_hole_pattern" % kind, None, "mm",
+            "designer-choice", "patterns_opt_in",
+            evidence="patterns=true 推断出 %s 孔组（opt-in，非唯一解）" % kind,
+            note="孔组布局是可选推断；采用即视为设计选择，须结合原图复核",
+            details=pat))
+    for index, text in enumerate(unknowns or [], start=1):
+        rows.append(_ledger_row(
+            "unsupported:%d" % index, "unresolved_%d" % index, None, None,
+            "unsupported", "not_recognized",
+            evidence=str(text),
+            note="参考图不能确定；须尺寸表/图纸/实测或人工决策，不得猜值"))
+    summary = {"exact": 0, "inferred": 0, "designer-choice": 0, "unsupported": 0}
+    for row in rows:
+        summary[row["classification"]] = summary.get(row["classification"], 0) + 1
+    markers = []
+    for row in rows:
+        if row["classification"] != "unsupported":
+            continue
+        markers.append({
+            "id": "marker:%s" % row["id"],
+            "item": row["evidence"] or row["measure"],
+            "classification": row["classification"],
+            "status": "marker_only",
+            "executed": False,
+            "note": "仅登记，未执行；不得在特征树/验收报告里写成已完成",
+        })
+    return rows, summary, markers
+
+
 def _build_ref_plan(image_path, source_size, crop, calibration, scale_info,
                     mm_per_px, features, args, smooth, smooth_passes,
                     max_points, tolerance_px, patterns=None, turn=None):
@@ -961,6 +1081,8 @@ def _build_ref_plan(image_path, source_size, crop, calibration, scale_info,
             "键槽/螺纹/局部凹槽等非回转特征未推断",
             "材料与表面处理未指定",
         ]
+    dimension_ledger, ledger_summary, marker_only = _build_dimension_ledger(
+        params, features, patterns, unknowns)
     plan = {
         "schema": "sw-forge.ref-plan.v1",
         "version": 1,
@@ -977,6 +1099,9 @@ def _build_ref_plan(image_path, source_size, crop, calibration, scale_info,
         "assumptions": assumptions,
         "unknowns": unknowns,
         "features": features,
+        "dimension_ledger": dimension_ledger,
+        "dimension_ledger_summary": ledger_summary,
+        "marker_only": marker_only,
     }
     if patterns is not None:
         plan["patterns"] = patterns
@@ -1422,7 +1547,10 @@ def ref_trace(args):
                       mm_per_px, rectified_size_px, pixel_space:"rectified"|"original"}
       pixel_space    同 calibration.pixel_space；quad 模式 points_px 为校正画布像素
       plan           T6 识图计划中间层：schema/version/units/mode/source/calibration/
-                     params/assumptions/unknowns/features（不执行公式）
+                     params/assumptions/unknowns/features；T14 增
+                     dimension_ledger / dimension_ledger_summary（exact、inferred、
+                     designer-choice、unsupported）与 marker_only（未执行项仅登记，
+                     executed=false）
       patterns       仅 patterns=true 时返回：推断出的 grid/polar 孔组列表
                      （grid: kind/nx/ny/dx/dy；polar: kind/count/radius/start；
                       均带 d/hole_ids/max_error_mm）

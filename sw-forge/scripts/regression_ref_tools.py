@@ -15,6 +15,7 @@
   - ref_trace T8：mode=turn 回转侧影（阶梯轴 section_mm/turning/bore_mm，异常图拒绝）
   - ref_trace T9：拟合诊断叠图（role 分色/拟合基元/特征 id 与残差）与 report_out 哈希绑定报告
   - reference_check 通用参考集合（mesh/image/document/cad）与软阈值/不阻断语义
+  - T14：视觉能力预检（vision=yes/no/delegated）、纯文本看图阻断、T6 plan 尺寸账本与 marker-only
 """
 
 import importlib.util
@@ -36,6 +37,8 @@ for p in (CORE, os.path.join(ROOT, "packages", "mesh", "py"), os.path.join(ROOT,
 import forge_server  # noqa: F401,E402  提供 sw_forge_runtime
 import numpy as np  # noqa: E402
 import ref_analysis as ra  # noqa: E402
+import vision_gate as vg  # noqa: E402
+import work_card  # noqa: E402
 
 
 def _load(name, rel):
@@ -364,6 +367,19 @@ def main():
             saved_plan = json.load(fh)
         assert saved_plan["schema"] == "sw-forge.ref-plan.v1"
         assert saved_plan["source"]["sha256"] == expect_sha
+        # T14：尺寸账本（四类）与 marker-only 并入 T6 plan，不另起 schema
+        assert "dimension_ledger" in plan and "marker_only" in plan, plan.keys()
+        ls = plan["dimension_ledger_summary"]
+        assert set(ls) == {"exact", "inferred", "designer-choice", "unsupported"}, ls
+        assert ls["exact"] >= 1 and ls["inferred"] >= 1 and ls["unsupported"] >= 1, ls
+        assert any(r["classification"] == "exact" and r["measure"] == "Scale"
+                   for r in plan["dimension_ledger"]), plan["dimension_ledger"][:3]
+        assert any(r["classification"] == "inferred" and r.get("feature_id") == 0
+                   for r in plan["dimension_ledger"]), plan["dimension_ledger"]
+        assert plan["marker_only"] and all(
+            m["status"] == "marker_only" and m["executed"] is False
+            for m in plan["marker_only"]), plan["marker_only"]
+        assert saved_plan["dimension_ledger"] == plan["dimension_ledger"]
 
         # span 标定别名（五元数组） + plan 来源标签
         span_im = Image.new("L", (400, 300), 0)
@@ -418,6 +434,12 @@ def main():
         assert abs(gp[0]["d"] - 12.0) <= 1.0, gp[0]
         gholes = [h for h in rgrid["features"] if h["role"] == "hole"]
         assert len(gholes) == 4 and all(h.get("pattern", {}).get("kind") == "grid" for h in gholes)
+        # T14：孔组作为 designer-choice 账本行；四类账本在带 pattern 的 plan 中齐全
+        lgs = rgrid["plan"]["dimension_ledger_summary"]
+        assert all(lgs[k] > 0 for k in ("exact", "inferred", "designer-choice", "unsupported")), lgs
+        assert any(r["classification"] == "designer-choice"
+                   and r["measure"] == "grid_hole_pattern"
+                   for r in rgrid["plan"]["dimension_ledger"]), rgrid["plan"]["dimension_ledger"]
         assert set(gp[0]["hole_ids"]) == {h["id"] for h in gholes}
         assert any("patterns=true" in s for s in rgrid["plan"]["assumptions"])
         assert rgrid["plan"]["patterns"] == gp
@@ -673,9 +695,98 @@ def main():
         expect_bad({"quad": [200, 150, 1000, 120, 1050, 700, 120, 760],
                     "face_size_mm": [100, 60], "scale": 0.1}, "quad+scale")
 
+        # 10. T14：能力预检 / 纯文本诚实降级 / 开工卡可选 capabilities
+        caps = vg.normalize_capabilities({
+            "vision": "no", "sw_bridge": True, "shell": "false",
+            "reviewer": "vision-reviewer",
+        })
+        assert caps["vision"] == "no" and caps["shell"] is False, caps
+        assert vg.normalize_capabilities({"vision": "yes"})["vision"] == "yes"
+        assert vg.normalize_capabilities({"vision": "delegated"})["vision"] == "delegated"
+        clean, split_caps = vg.split_capabilities({
+            "image": "plate.png", "capabilities": {"vision": "no"},
+        })
+        assert "capabilities" not in clean and split_caps["vision"] == "no"
+        try:
+            vg.split_capabilities({"capabilities": {"vision": "maybe"}})
+            raise AssertionError("vision=maybe 应报 BAD_REQUEST")
+        except vg.VisionError as exc:
+            assert exc.code == "BAD_REQUEST" and "vision" in str(exc), str(exc)
+
+        # 纯文本声明 vision=no + 看图任务 → 明确阻断并给出索要尺寸表/委托话术
+        vp_no = vg.evaluate(
+            "build", {"doc": "Part1", "steps": [{"op": "extrude", "sketch": "Sketch1"}]},
+            {"vision": "no"}, {"references": ["plate.png"]})
+        assert vp_no["status"] == "needs_vision" and vp_no["blocked"] is True
+        assert vp_no["allowed"] is False and "尺寸表" in vp_no["message"], vp_no
+        assert vg.evaluate(
+            "build", {"doc": "Part1", "reference_image": "plate.pdf"}, {"vision": "no"}
+        )["blocked"] is True
+        # 多模态 / 显式委托 reviewer 可正常进入建模
+        vp_yes = vg.evaluate(
+            "build", {"doc": "Part1"}, {"vision": "yes"}, {"references": ["plate.png"]})
+        assert vp_yes["status"] == "ready" and vp_yes["allowed"] is True
+        vp_del = vg.evaluate(
+            "build", {"doc": "Part1"},
+            {"vision": "delegated", "reviewer": "vision-reviewer"},
+            {"references": ["plate.png"]})
+        assert vp_del["status"] == "delegated" and vp_del["allowed"] is True
+        assert "warning" not in vp_del, vp_del
+        vp_del_warn = vg.evaluate(
+            "build", {"doc": "Part1"}, {"vision": "delegated"},
+            {"references": ["plate.png"]})
+        assert vp_del_warn["allowed"] is True and "reviewer" in vp_del_warn["warning"]
+        # 缺省不阻塞老任务：无图 → not_applicable；有图但未声明 → allowed + warning
+        assert vg.evaluate("build", {"doc": "Part1", "steps": []}, None)["status"] == "not_applicable"
+        vp_unknown = vg.evaluate("build", {"doc": "Part1"}, None, {"references": ["plate.png"]})
+        assert vp_unknown["status"] == "unknown" and vp_unknown["allowed"] is True
+        assert "warning" in vp_unknown
+        # 开工卡内嵌 capabilities 同样生效
+        assert vg.evaluate(
+            "build", {"doc": "Part1"}, None,
+            {"references": ["plate.png"], "capabilities": {"vision": "no"}}
+        )["blocked"] is True
+        # ref_trace 等离线视觉工具允许纯文本模型委托使用（不要求模型直接看图）
+        assert vg.evaluate("ref_trace", {"image": "plate.png"}, {"vision": "no"})["status"] == "delegated"
+        # 真实 run_op 入口：capabilities 被剥离不进 handler，回包挂 visionPreflight
+        e2e = forge_server.run_op({"ref_trace": opsref.ref_trace}, "ref_trace", {
+            "image": span_path, "mode": "threshold", "threshold": 128,
+            "polarity": "bright", "scale": {"mm_per_px": 0.5},
+            "capabilities": {"vision": "no", "sw_bridge": False, "shell": True},
+        })
+        assert e2e.get("ok") is True, e2e
+        evp = e2e["data"].get("visionPreflight") or {}
+        assert evp.get("status") == "delegated" and evp.get("vision") == "no", evp
+        assert evp.get("imageRefs") == [span_path], evp
+        assert e2e["data"]["plan"]["dimension_ledger_summary"]["exact"] >= 1
+        # 写 op 的预检阻断：NEEDS_VISION + 结构化 data.visionPreflight
+        try:
+            forge_server._vision_preflight(
+                "build", {"doc": "Part1", "steps": [{"op": "extrude", "sketch": "Sketch1"}]},
+                {"vision": "no"}, {"references": ["plate.png"]})
+            raise AssertionError("应报 NEEDS_VISION")
+        except Exception as exc:  # noqa: BLE001
+            assert "NEEDS_VISION" in str(exc), str(exc)
+            assert exc.data["visionPreflight"]["status"] == "needs_vision", exc.data
+        # 开工卡可选 capabilities 校验（非法值写问题，不破坏老卡）
+        bad_card = os.path.join(trace_dir, "bad_caps_card.json")
+        with open(bad_card, "w", encoding="utf-8") as fh:
+            json.dump({"part": "p", "solidCount": 1, "features": ["F1"],
+                       "capabilities": {"vision": "maybe"}}, fh)
+        _, card_probs = work_card.load(bad_card)
+        assert any("capabilities" in p for p in card_probs), card_probs
+        good_card = os.path.join(trace_dir, "good_caps_card.json")
+        with open(good_card, "w", encoding="utf-8") as fh:
+            json.dump({"part": "p", "solidCount": 1, "features": ["F1"],
+                       "capabilities": {"vision": "no"},
+                       "references": ["plate.png"]}, fh)
+        _, good_probs = work_card.load(good_card)
+        assert good_probs == [], good_probs
+
         print("PASS: regression_ref_tools 全部通过（几何/3MF/切片/投影/四 op/"
               "ref_trace 基元拟合/T5 透视与标定/T6 plan/T7 孔组 patterns/"
-              "T8 turn 回转截面/T9 诊断叠图与 report/通用参考核验）")
+              "T8 turn 回转截面/T9 诊断叠图与 report/通用参考核验/"
+              "T14 视觉预检与尺寸账本）")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

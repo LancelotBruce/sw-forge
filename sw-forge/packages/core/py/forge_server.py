@@ -50,6 +50,7 @@ import doc_guard  # noqa: E402
 import geom_assert  # noqa: E402
 import work_card  # noqa: E402
 import plan_gate  # noqa: E402
+import vision_gate  # noqa: E402
 import capabilities  # noqa: E402
 import support_levels  # noqa: E402
 
@@ -710,7 +711,25 @@ _NON_RETRYABLE_HINTS = {
     "SW_COM_RESTORE_FAILED": "CommandInProgress 批量标志或图形刷新恢复失败（已回读校验）。"
                               "先 status 确认 SW 是否还正常，必要时重开 SW；不要带病重试写操作。",
     "SW_COM_BATCH_FAILED": "无法开启 CommandInProgress 批量标志；确认 SW 没有挂着对话框/命令后重试。",
+    "NEEDS_VISION": "当前运行时声明 capabilities.vision=no，不能直接看图；"
+                    "请向用户索要尺寸表/特征清单、委托能看图的 reviewer，或先用 ref_trace "
+                    "产出 plan/尺寸账本后再建模，不要猜图。",
 }
+
+
+def _vision_preflight(op, args, cap_decl, card=None):
+    """T14：算预检结果；声明 vision=no 且命中看图任务时立刻 NEEDS_VISION 阻断。"""
+    try:
+        vp = vision_gate.evaluate(op, args, cap_decl, card)
+    except vision_gate.VisionError as exc:
+        raise sw_com.SwError("BAD_REQUEST：%s" % exc)
+    try:
+        vision_gate.enforce(vp)
+    except vision_gate.VisionError as exc:
+        err = sw_com.SwError("%s：%s" % (exc.code or "NEEDS_VISION", exc))
+        err.data = {"visionPreflight": vp}
+        raise err
+    return vp
 
 
 def run_op(ops, op, args):
@@ -752,14 +771,22 @@ def run_op(ops, op, args):
     plan_flag = False
     digest_in = None
     rebind_flag = False
+    cap_decl = None
+    vision_preflight = None
     try:
         # M2（2026-12-21）：preflight/digest 控制字段只在写 op 上合法；
         # 先拆干净，后续 doc_guard / work_card / handler 都只看业务参数。
         # M3（2026-12-21）：rebind_doc 同样只属于写 op 的控制字段，不进 handler/digest。
+        # T14（2026-12-26）：capabilities 只作调用方运行时声明，所有 op 均可带，
+        # 剥离后不进 handler/digest；缺省完全兼容老调用。
         is_write_op = doc_guard.is_write(op, args)
         if is_write_op:
             clean_args, plan_flag, digest_in = plan_gate.split_args(args)
             clean_args, rebind_flag = doc_guard.split_args(clean_args)
+            try:
+                clean_args, cap_decl = vision_gate.split_capabilities(clean_args)
+            except vision_gate.VisionError as exc:
+                raise sw_com.SwError("BAD_REQUEST：%s" % exc)
             if plan_flag and not str(clean_args.get("doc") or "").strip():
                 raise sw_com.SwError(
                     "BAD_REQUEST：plan 预检要求显式给 doc（写操作必须绑定目标文档）")
@@ -770,6 +797,12 @@ def run_op(ops, op, args):
                 # rebind_doc 只是“确认当前目标”的控制位；对只读 op（如 export）
                 # 没有副作用，校验布尔格式后剥离即可，不为难调用方。
                 clean_args, _ = doc_guard.split_args(args)
+            else:
+                clean_args = args
+            try:
+                clean_args, cap_decl = vision_gate.split_capabilities(clean_args)
+            except vision_gate.VisionError as exc:
+                raise sw_com.SwError("BAD_REQUEST：%s" % exc)
         if op in ("new", "open", "mesh_import"):
             # 总数硬顶：放在 force 豁免之前，force=true 也不豁免——
             # force 是单次豁免，不是无限配额（失控循环实测：probe 循环
@@ -797,16 +830,22 @@ def run_op(ops, op, args):
             if plan_flag:
                 # 预检先把提交阶段会撞的开工卡闸门也校验掉（只读）；
                 # 否则会出现“预检通过、原样提交却 NO_WORK_CARD”。
-                work_card.begin(op, clean_args, _plan_doc)
+                plan_card_ctx = work_card.begin(op, clean_args, _plan_doc)
+                plan_card = plan_card_ctx.get("card") if isinstance(plan_card_ctx, dict) else None
+                vision_preflight = _vision_preflight(op, clean_args, cap_decl, plan_card)
                 # 预检：只做文档闸门 + 开工卡 + 静态参数校验，不跑几何断言/handler。
                 binder = plan_gate.doc_binder(clean_args, _plan_doc, _plan_ident)
                 reply = {"ok": True, "data": plan_gate.preflight(op, clean_args, binder)}
+                if vision_gate.is_active(vision_preflight):
+                    reply["data"]["visionPreflight"] = vision_preflight
             else:
                 if digest_in:
                     binder = plan_gate.doc_binder(clean_args, _plan_doc, _plan_ident)
                     plan_gate.verify(op, clean_args, binder, digest_in)
                 # 开工卡闸门（条 1/9）：缺卡或缺项按档位报告或拦；默认 warn 只提醒。
                 card_ctx = work_card.begin(op, clean_args, _plan_doc)
+                card = card_ctx.get("card") if isinstance(card_ctx, dict) else None
+                vision_preflight = _vision_preflight(op, clean_args, cap_decl, card)
                 # 几何断言（K6）：写 op 前后各取一次特征数/实体数，只报告不抛错。
                 geom_ctx = geom_assert.begin(_conn, op, clean_args, _plan_doc)
                 # M4：写 op 在 handler 首次连 SW 时进入 command_batch，写期间暂停图形刷新，结束恢复并回读。
@@ -815,10 +854,13 @@ def run_op(ops, op, args):
                     reply = {"ok": True, "data": handler(clean_args)}
                 finally:
                     sw_com.end_op_batch()
+                if vision_gate.is_active(vision_preflight) and isinstance(reply.get("data"), dict):
+                    reply["data"]["visionPreflight"] = vision_preflight
         else:
             # M4：多步 COM 读 op（inspect / census / param_list 等）开批量标志；视口/离线 op 已排除。
             # capture/view 会改视角/显示态并让 update_stamp +2（几何未变），
             # 前后记录身份，避免下一次写操作被误判 SW_INSTANCE_MISMATCH。
+            vision_preflight = _vision_preflight(op, clean_args, cap_decl, None)
             read_display_ctx = doc_guard.begin_read_display(op, clean_args)
             sw_com.begin_op_batch(op, doc=None, pause_graphics=False)
             try:
@@ -826,6 +868,8 @@ def run_op(ops, op, args):
             finally:
                 sw_com.end_op_batch()
                 doc_guard.after_read_display(read_display_ctx)
+            if vision_gate.is_active(vision_preflight) and isinstance(reply.get("data"), dict):
+                reply["data"]["visionPreflight"] = vision_preflight
     except sw_com.SwError as exc:
         # SwError 的消息自带 "CODE：说明" 前缀，拆开透传
         text = str(exc)

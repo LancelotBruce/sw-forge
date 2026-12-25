@@ -14,6 +14,7 @@
 - `sketch_lengths` — 草图段长求和 mm（`name`）
 - `ref_geometry` — 参考几何显示开关（`action`:status/hide/show/set、`kinds`…）
 **纯图像参考（2，不碰 COM，依赖 Pillow）**
+> 识图能力预检 `capabilities`、纯文本看图停手话术、`plan.dimension_ledger` / `marker_only` 见 `vision-preflight.md`。
 - `ref_trace` — 参考图→轮廓 mm 点（`image` `crop` `mode` `threshold` `polarity` `bg_tol` `component` `seed_px` `min_area` `connectivity` `scale` `origin_px` `flip_y` `offset_mm` `mirror_x` `smooth` `smooth_passes` `max_points` `out` `preview_out`）；`out` 单轮廓写 `[[x,y],…]` 可直接喂 `build`
 - `ref_overlay` — 渲染图 vs 参考图三栏叠图 + 指标（`model` `ref` `out` `report_out`，各自 `*_crop`/`*_flip`/`*_rotate`/`*_mode`，`fit`:stretch/contain/cover；回 `iou` `dice` `precision` `recall` `aspect_diff_pct` `scale_aniso_pct`）
 **草图补缺（core，3）**

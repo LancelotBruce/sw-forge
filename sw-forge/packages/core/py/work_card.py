@@ -29,6 +29,10 @@
 必填：part / solidCount / features（非空数组）。体积与包围盒缺了只提醒，
 不拦——它们常要等第一次回读才有数。
 
+可选（T14）：`capabilities`（vision / sw_bridge / shell / reviewer）与
+`references`（图片/PDF 参考路径）。图片任务卡声明 `capabilities.vision="no"` 时，
+写操作会在视觉预检处被 `NEEDS_VISION` 拦住；缺省不阻塞老卡。
+
 口径：闸门只认卡，不猜意图；内部异常一律放行，只在回包里留一行备注——闸门
 自己不许把桥搞挂。
 """
@@ -38,6 +42,7 @@ import os
 
 import paths
 import sw_com
+import vision_gate
 
 
 _MODES = {"off": "off", "0": "off", "false": "off", "no": "off",
@@ -134,6 +139,14 @@ def load(path: str):
         else:
             if count < 1:
                 problems.append("solidCount 至少为 1")
+    if "capabilities" in card:
+        try:
+            vision_gate.normalize_capabilities(card.get("capabilities"))
+        except vision_gate.VisionError as exc:
+            problems.append("capabilities 不合规：%s" % exc)
+    if "references" in card and card.get("references") is not None:
+        if not isinstance(card.get("references"), (str, list, tuple)):
+            problems.append("references 要是路径字符串或路径数组")
     return card, problems
 
 

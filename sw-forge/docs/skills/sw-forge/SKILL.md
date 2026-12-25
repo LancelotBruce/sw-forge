@@ -77,6 +77,14 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 10. **基准面节制**：已有零件的实体面上画草图优先 `sketch_face`（`face_point_mm`+`face_normal`，不新增基准面）；孔位/凹槽/凸台能落在现有平面或端面上的，不要在基准面上重画。确需悬空或特定角度平面才用 `plane`，并复用已有基准面；禁止为试探、读轴向、调试观察批量建面，工作件不留无用基准面。
 11. **特征语义规范**：倒角用 `feat_chamfer`、圆角用 `feat_fillet`、阵列/镜像用 `feat_pattern`/`feat_mirror`；禁止用旋转切除、扫描切除、放样冒充标准特征。简单通孔允许圆草图拉伸切除，标准孔/螺纹孔优先孔工具。非标准修形须单独命名并注明用途，不得占用“倒角/圆角”名称。保存/导出前自动跑 `audit_feature_semantics`，违规回 `FEATURE_SEMANTIC_VIOLATION`，不得用 `skip_feature_audit` 绕过。
 
+## 识图与纯文本降级（T14）
+
+- 输入含图片 / PDF 时，先声明运行时能否看图：任意 op 或开工卡可带可选 `capabilities:{vision:"yes"|"no"|"delegated", reviewer?, sw_bridge?, shell?}`；不传不阻塞老任务。
+- **纯文本模型不能直接看图**：收到“看这张图建模”且 `vision=no` 时停在识图步骤，索要尺寸表 / 特征清单，或委托能看图的 reviewer，或调用 `ref_trace` 生成 plan / 尺寸账本；不得凭文件名、图注或猜测直接建模（写 op 会回 `NEEDS_VISION`）。
+- `ref_trace` / `ref_overlay` / `reference_check` 是离线视觉工具，纯文本模型可把图片交给它们代看（`capabilities.vision=no` 时回 `visionPreflight.status="delegated"`，不拦截）。
+- `ref_trace` 的 plan 带 `dimension_ledger`（`exact` / `inferred` / `designer-choice` / `unsupported`）、`dimension_ledger_summary` 与 `marker_only`；未执行的切除 / 倒角 / 槽只能标 `marker_only`（`executed:false`），不得写成已完成。
+- 细节与标准停手话术见 `references/vision-preflight.md`。
+
 ## 标准工作流
 
 1. `status` 看 SW/文档/预算 → 新建或打开目标；临时件用 `dev_new`（先确认开工卡/试验窗口）。
@@ -91,6 +99,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 | 场景 | 读哪个文件 |
 |---|---|
 | 画/改草图、选草图面、建基准面/轴、参考图描轮廓、`sketch_convert`/`sketch_offset`/`sketch_mirror` | `references/sketch-datum.md` |
+| 参考图 / PDF 识图、纯文本模型看图任务、`capabilities` 预检、尺寸账本 / marker-only | `references/vision-preflight.md` |
 | `feat_edit`/阵列/镜像/孔/螺纹/弯曲/扫掠/压缩/钣金/布尔/曲面/网格/参数编辑，或失败回滚/空结果 | `references/feature-edit.md` |
 | 工程图、2D 标注、BOM/多图纸/局部放大、国标查表、剖面视图 | `references/drawing.md` |
 | 保存/导出回执、`verify_delivery`、`delivery_audit`、`fresh_verify`、开工卡、离线 `measure`/`library_part`/`file_index`、版本门禁 | `references/delivery-verify.md` |
