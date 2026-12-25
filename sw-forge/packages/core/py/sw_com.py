@@ -6135,7 +6135,13 @@ def _resolve_spatial_direction(reverse: bool, direction: Any,
 
 
 def _read_definition_reverse(feature) -> bool | None:
-    """从特征定义回读 ReverseDir（只读、尽力而为；读不到返回 None，不猜）。"""
+    """从特征定义回读反向位（只读、尽力而为；读不到返回 None，不猜）。
+
+    2026-12-26 实机复核（SW 2025）：IExtrudeFeatureData2 / IRevolveFeatureData2
+    的正式属性名是 ``ReverseDirection``；旧代码写成 ``ReverseDir`` 会导致
+    GetDefinition 成功但取属性失败，回执一直是 readbackReverse=null。
+    ``ReverseDir`` 仅作兼容兜底。
+    """
     if feature is None:
         return None
     for getter in ("GetDefinition", "GetSpecificFeature2"):
@@ -6145,10 +6151,11 @@ def _read_definition_reverse(feature) -> bool | None:
             continue
         if data is None:
             continue
-        try:
-            return bool(_value(data, "ReverseDir"))
-        except Exception:  # noqa: BLE001
-            continue
+        for prop in ("ReverseDirection", "ReverseDir"):
+            try:
+                return bool(_value(data, prop))
+            except Exception:  # noqa: BLE001
+                continue
     return None
 
 

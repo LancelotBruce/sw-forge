@@ -596,6 +596,18 @@ def test_revolve_precheck_blocks_before_com():
     assert len(fm2.calls) >= 1
 
 
+def test_definition_reverse_uses_sw_property_name():
+    # 2026-12-26 实机：SW 正式属性是 ReverseDirection；只写 ReverseDir 会静默读成 None。
+    class _Def:
+        ReverseDirection = True
+
+    class _Feat:
+        def GetDefinition(self):
+            return _Def()
+
+    assert sw_com._read_definition_reverse(_Feat()) is True
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
