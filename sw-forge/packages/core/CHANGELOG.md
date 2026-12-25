@@ -1,5 +1,11 @@
 # 版本记录
 
+## [未发布] 2026-12-26（T32：交付物文件级新鲜度基线）
+
+- 新增 `packages/core/py/artifact_ledger.py`（纯离线，不碰 COM，无生产依赖变更）：补 G5 `delivery_audit` 的日志盲区。`snapshot(roots, extensions=None, limit=5000, include_hidden=False, max_hash_bytes=512MB)` 对显式指定目录做只读扫描，记录 `schema_version="sw-forge.artifact-ledger.v1"`、`entries[{path,root,rel,name,ext,size,mtime_ns,sha256,hash_skipped,...}]`、`complete`、`truncated`、`errors`；跳过链接/junction/reparse point 与隐藏项，超大文件只标 `hash_skipped` 不哈希。
+- `diff_artifacts(baseline, current, expected)` 输出三态 `producedThisRun`（同路径哈希变化/完整基线覆盖的新文件 → `true`；同路径同哈希 → `false`；无基线 / legacy / 不完整 / 截断 / 无哈希 / 未被 roots+extensions 覆盖 → `null`）与门禁结果：`false` → `ARTIFACT_STALE` fail，缺失 → `ARTIFACT_MISSING` fail，`null` → `ARTIFACT_FRESHNESS_UNKNOWN` warn + 人工复核，全部 `true` 才 `pass`/`completion_allowed=true`。未改现有 `sw_op` / `delivery_audit` / `verify_delivery` 行为，不新增工具/op，不改变契约计数。
+- 新增离线回归 `scripts/regression_artifact_ledger.py`：8 项 PASS（schema/排序/只读/隐藏项、三态与门禁、无基线、legacy/不完整/截断基线、当前快照截断与缺失、超大跳过哈希、roots/extensions 覆盖边界、根目录错误与空 expected）。实机集成验收留待后续评估接入。
+
 ## [未发布] 2026-12-26（T13：空间几何指纹内核原型）
 
 - 新增 `packages/core/py/geom_fingerprint.py`（`t13.v1`，纯计算，不碰 COM）：吸收 `solidworks-automation-skill` 两级指纹方向并重构为三层——刚体不变/面边顺序无关的 `shapeHash`（`topologyHash` + `metricsHash`；只收体积/面积/实体数与面/边内禀描述子，剥掉中心/法向/轴向/特征名/历史）、独立 Frame `poseHash`（复用 `spatial`，支持 SW `transform16`）、Hungarian 一对一容错匹配 `match_entities`（位置/角度/尺寸硬门槛，未匹配虚拟列，仅在换候选仍可行时报 `ambiguous`）；`diff_fingerprints` 输出哈希变化、数值 delta 与位姿差。
