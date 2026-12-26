@@ -10,6 +10,7 @@ import platform
 import time
 
 import capabilities
+import export_pack
 import sw_com
 import sw_forge_runtime
 from sw_forge_runtime import (
@@ -835,35 +836,23 @@ def save(args):
 
 @op
 def export(args):
-    """导出 STL / STEP / PDF。只写目标文件，不动源文件。"""
+    """导出单个/批量文件与 Pack&Go：STL/STEP/IGES/Parasolid/ACIS/PDF/DXF/DWG/eDrawings/图片/原生副本。"""
+    mode = export_pack.detect_mode(args or {})
+    if mode == "batch":
+        return export_pack.batch_export(args or {}, _sw)
+    if mode == "pack_and_go":
+        return export_pack.pack_and_go_op(args or {}, _sw, _target_doc)
+    path = _abs_path(_need(args, "path"))
+    ext = export_pack.normalize_export_extension(os.path.splitext(path)[1])
+    quality = export_pack.parse_stl_quality(args)
+    sheets = export_pack.parse_pdf_sheets(args.get("sheets"))
+    export_pack.validate_single_options(ext, quality, sheets)
     sw = _sw(args)
     doc = _target_doc(sw, args)
-    path = _abs_path(_need(args, "path"))
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    if os.path.exists(path) and not bool(args.get("overwrite", False)):
-        raise sw_com.SwError("FILE_EXISTS：目标已存在 %s（要覆盖请传 overwrite=true）" % path)
-    # R6：同 save 的锁预检。导出的目标通常是"上一轮导出的那份 STL"，最容易撞锁。
-    if os.path.exists(path):
-        mine = os.path.normcase(os.path.abspath(sw_com.doc_path(doc) or "x"))
-        if os.path.normcase(path) != mine and _file_locked(path):
-            raise sw_com.SwError(
-                "FILE_LOCKED：目标 %s 正被别的进程占用（常见是 SW/预览器打开过、句柄没释放）。"
-                "换文件名，或先关掉占用它的程序" % path
-            )
-
-    result = _extension_save_as(doc, path)
-    if not result["ok"]:
-        raise sw_com.SwError(
-            "EXPORT_FAILED：导出失败 %s（错误 %s / 警告 %s）"
-            % (path, result.get("errors"), result.get("warnings"))
-        )
-    return {
-        "ok": True,
-        "path": path,
-        "bytes": result["bytes"],
-        "format": os.path.splitext(path)[1].lower().lstrip("."),
-        "receipt": _receipt(path, _want_hash(args)),
-    }
+    return export_pack.export_single_doc(
+        sw, doc, path, ext,
+        overwrite=bool(args.get("overwrite", False)),
+        quality=quality, sheets=sheets, want_hash=_want_hash(args))
 
 @op
 def drawing(args):

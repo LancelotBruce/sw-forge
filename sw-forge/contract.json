@@ -1592,7 +1592,7 @@
       "name": "export",
       "package": "core",
       "file": "packages/core/py/ops_document.py",
-      "doc": "导出 STL / STEP / PDF。只写目标文件，不动源文件。",
+      "doc": "导出单个/批量文件与 Pack&Go：STL/STEP/IGES/Parasolid/ACIS/PDF/DXF/DWG/eDrawings/图片/原生副本。",
       "support": {
         "level": "stable"
       }

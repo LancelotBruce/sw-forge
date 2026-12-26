@@ -87,15 +87,67 @@ export function makeDeliverTools({ call, ctx, getAttachments }) {
   return [
     defineTool({
       name: 'sw_forge_export',
-      description: '把当前文档导出为 STL、STEP、PDF 等文件。',
+      description:
+        '导出单个文档（STL、STEP、IGES、Parasolid、ACIS、PDF、DXF、DWG、eDrawings、图片、原生副本）、批量导出多个文件/多配置，或用 pack_and_go 打包当前模型及依赖。',
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: '目标文件全路径。扩展名决定格式。' },
+          mode: {
+            type: 'string',
+            enum: ['single', 'batch', 'pack_and_go'],
+            description:
+              'single（默认，单文件）；batch（按 sources/formats/output_dir 批量导出，可配合 configurations 多配置）；pack_and_go（打包当前已保存模型及依赖）。',
+          },
+          path: { type: 'string', description: '单文件导出的目标全路径。扩展名决定格式。' },
           overwrite: { type: 'boolean', description: '目标已存在时是否覆盖，默认 false。' },
-          doc: { type: 'string', description: '目标文档。省略时用当前活动文档。' },
+          doc: { type: 'string', description: '目标文档（single/pack_and_go）。省略时用当前活动文档。' },
+          quality: {
+            type: 'string',
+            enum: ['coarse', 'fine'],
+            description: 'STL 精度（仅 .stl 导出生效，导出后恢复原文档设置）。',
+          },
+          sheets: {
+            type: 'string',
+            enum: ['all', 'active'],
+            description: '工程图 PDF 导出图纸范围：all 全部图纸 / active 当前图纸；省略按 SW 默认。',
+          },
+          sources: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'batch 模式源文件全路径数组（.sldprt/.sldasm/.slddrw，最多 200 个）。',
+          },
+          formats: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'batch 模式导出格式数组（如 ["step","igs","stl"]，默认 ["step"]）；按声明支持的原生扩展名校验。',
+          },
+          output_dir: { type: 'string', description: 'batch / pack_and_go 输出目录。' },
+          close_documents: {
+            type: 'boolean',
+            description: 'batch 模式导出后关闭本轮新打开的源文档，默认 true；已打开的文档不关闭。',
+          },
+          configurations: {
+            anyOf: [
+              { type: 'boolean' },
+              { type: 'string' },
+              { type: 'array', items: { type: 'string' } },
+            ],
+            description:
+              'batch 模式多配置导出：true 或 "all" 导出全部配置，也可给配置名数组；输出名为 <stem>__<配置>.<ext>。',
+          },
+          include_drawings: { type: 'boolean', description: 'pack_and_go：包含关联工程图，默认 true。' },
+          include_simulation_results: { type: 'boolean', description: 'pack_and_go：包含仿真结果，默认 false。' },
+          include_toolbox_components: { type: 'boolean', description: 'pack_and_go：包含 Toolbox 件，默认 true。' },
+          include_suppressed: { type: 'boolean', description: 'pack_and_go：包含压缩件，默认 false。' },
+          flatten: { type: 'boolean', description: 'pack_and_go：全部平铺到输出目录，默认 false。' },
+          fallback_policy: {
+            type: 'string',
+            enum: ['stage_dependencies', 'blocked'],
+            description: 'pack_and_go：原生接口不可用或漏包时，依赖暂存（默认）或严格失败。',
+          },
+          hash: { type: 'boolean', description: '是否强制计算/跳过产物 sha256；省略按文件大小自动决定。' },
         },
-        required: ['path'],
         additionalProperties: false,
       },
       output: textOnly,
@@ -103,7 +155,33 @@ export function makeDeliverTools({ call, ctx, getAttachments }) {
       async execute(args, exec) {
         try {
           const d = await call('export', args, exec)
-          return { text: `已导出 ${d.format.toUpperCase()}：${d.path}（${fmtBytes(d.bytes)}）` }
+          const mode = d.mode || 'single'
+          if (mode === 'pack_and_go') {
+            const backend = d.backend === 'native' ? '原生 Pack and Go' : '依赖暂存（非原生，需复核）'
+            const lines = [
+              `Pack&Go 完成（${backend}）：${d.producedCount ?? d.outputs?.length ?? 0} 个文件 → ${d.output_dir}`,
+            ]
+            if (d.fallbackReason) lines.push(`原生接口回退原因：${d.fallbackReason}`)
+            for (const w of d.warnings || []) lines.push(`注意：${w}`)
+            return { text: lines.join('\n') }
+          }
+          if (mode === 'batch') {
+            const s = d.summary || {}
+            const lines = [
+              `批量导出：成功 ${s.succeeded ?? 0}/${s.outputs ?? 0} 个输出（文档 ${s.documents ?? 0} 个）→ ${d.output_dir}`,
+            ]
+            const failed = []
+            for (const doc of d.documents || []) {
+              if (doc.error) failed.push(`${basename(doc.source || '')}：${doc.error}`)
+              for (const out of doc.outputs || []) {
+                if (!out.success) failed.push(`${out.path || out.format || basename(doc.source || '')}：${out.error || '失败'}`)
+              }
+            }
+            for (const line of failed.slice(0, 8)) lines.push(`失败：${line}`)
+            if (failed.length > 8) lines.push(`……另有 ${failed.length - 8} 个失败输出`)
+            return { text: lines.join('\n') }
+          }
+          return { text: `已导出 ${String(d.format || '').toUpperCase()}：${d.path}（${fmtBytes(d.bytes)}）` }
         } catch (error) {
           return failure(error)
         }

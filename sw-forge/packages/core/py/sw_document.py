@@ -970,7 +970,8 @@ def save_in_place(doc, rebuilt: bool = False) -> dict[str, Any]:
     return out
 
 
-def save_as(doc, path: str, backup: bool = True, rebuilt: bool = False) -> dict[str, Any]:
+def save_as(doc, path: str, backup: bool = True, rebuilt: bool = False,
+            options: int = 1, export_data=None) -> dict[str, Any]:
     """另存到指定路径：`ModelDocExtension.SaveAs` + `Options=1`(Silent)。
 
     为什么必须有它（2026-12-13 实测定论）：
@@ -987,6 +988,8 @@ def save_as(doc, path: str, backup: bool = True, rebuilt: bool = False) -> dict[
     删成功但 SaveAs 失败会永久丢件。
 
     返回 `{ok, path, bytes, errors, warnings, backup, error}`；失败不抛。
+    `options` 默认 1（Silent，保持旧行为）；导出副本可传 3（Silent|SaveCopy）
+    并给 `export_data`（如工程图 PDF 的 GetExportFileData(1)）。
     """
     out: dict[str, Any] = {"ok": False, "path": "", "bytes": 0, "errors": None,
                            "warnings": None, "backup": "", "error": ""}
@@ -1052,8 +1055,9 @@ def save_as(doc, path: str, backup: bool = True, rebuilt: bool = False) -> dict[
     errs = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)  # type: ignore[union-attr]
     warns = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)  # type: ignore[union-attr]
     null = VARIANT(pythoncom.VT_DISPATCH, None)  # type: ignore[union-attr]
+    data = null if export_data is None else export_data
     try:
-        rc = doc.Extension.SaveAs(target, 0, 1, null, errs, warns)
+        rc = doc.Extension.SaveAs(target, 0, int(options), data, errs, warns)
         out["errors"] = getattr(errs, "value", None)
         out["warnings"] = getattr(warns, "value", None)
     except Exception as exc:  # noqa: BLE001

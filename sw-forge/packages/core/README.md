@@ -38,7 +38,7 @@ sw-forge-analysis   DFM 工艺自检与分析校验        3 个工具
 | `sw_forge_mass_properties` | 体积、面积、重心、包围盒、特征树 |
 | `sw_forge_save` | 原地保存，或给路径另存；只读文档直接回 `READ_ONLY_DOC`，不卡桥 |
 | `sw_forge_close` | **先保存再关，回收内存**：只关本桥动过的，`all` / `untitled` / `save` / `force` 控范围 |
-| `sw_forge_export` | STL / STEP / PDF，只写目标文件 |
+| `sw_forge_export` | 单文件导出（STL/STEP/IGES/Parasolid/ACIS/PDF/DXF/DWG/eDrawings/图片/原生副本）、批量/多配置导出、轻量 Pack&Go；只写目标文件 |
 | `sw_forge_view` | 四视角看板 PNG：藏实体拍纯背景做轮廓取景，2×2 拼板带体积/包围盒标注 |
 | `sw_forge_dimension` | 自动打草图尺寸（AutoDimension2 基准线法），`sketch` 指定草图，失败回落只读核对 |
 | `sw_forge_sketch_face` | 在实体面上建草图（2026-12-10 实机验收：顶面 Φ10 通孔 V=30429.204，比值 1.0000） |

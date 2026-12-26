@@ -1,6 +1,6 @@
 ---
 name: sw-forge
-description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025（建模、草图（含转换实体引用/等距）、特征、倒角、圆角、滚花、阵列、镜像、特征树核验、曲面、钣金、参数化、工程图、装配与配合、BOM、干涉、DFM、STL/STEP/PDF/DXF·DWG 导出、四视图看板、参考图对比）。用户要求实际用 SolidWorks 建模/出图/修改模型/检查模型，或查看 SW 当前文档状态时使用。首选 MCP 的 sw_* 工具；连接器没装才走 HTTP 桥。不含 DSH 插件安装与 SW 软件安装破解。
+description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025（建模、草图（含转换实体引用/等距）、特征、倒角、圆角、滚花、阵列、镜像、特征树核验、曲面、钣金、参数化、工程图、装配与配合、BOM、干涉、DFM、STL/STEP/IGES/Parasolid/ACIS/PDF/DXF·DWG/eDrawings/图片/原生副本导出、批量与多配置导出、轻量 Pack&Go、四视图看板、参考图对比）。用户要求实际用 SolidWorks 建模/出图/修改模型/检查模型，或查看 SW 当前文档状态时使用。首选 MCP 的 sw_* 工具；连接器没装才走 HTTP 桥。不含 DSH 插件安装与 SW 软件安装破解。
 ---
 
 # sw-forge（豆包侧使用手册）

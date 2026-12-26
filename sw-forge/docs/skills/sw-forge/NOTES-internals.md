@@ -115,7 +115,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `build` | 草图+拉伸+切除，一次调用多步 | `steps` `atomic`；统一写 op 闸门另认 `plan` / `plan_digest` |
 | `inspect` | 质量属性、包围盒、特征树、拓扑自检（默认 auto：面数≤150 或命中缓存才跑） | `features` `diag`(auto/on/off)；回包带 `timing`（分段耗时） |
 | `save` | 原地存；给路径就另存 | `path` `overwrite` |
-| `export` | STL / STEP / PDF | `path` `overwrite` |
+| `export` | 单文件/批量/多配置导出与 Pack&Go（STL/STEP/IGES/Parasolid/ACIS/PDF/DXF/DWG/eDrawings/图片/原生副本） | `path` `quality` `sheets` `overwrite`；batch：`sources` `formats` `output_dir` `configurations` `close_documents`；pack：`output_dir` `include_*` `flatten` `fallback_policy` |
 | `view` | 四标准视角拼成一张 PNG/JPG 看板（**带剖切**，剖面靠 `section` 设） | `views` `path` `width` `quality` `annotate` `title` `cols` |
 | `section` | **剖面视图**：任意基准面 / 任意实体平面 + 偏移 + 双轴旋转，看内部（见下节） | `on` `face_point_mm` `offset_mm` `rot_x_deg` `rot_y_deg` `reverse` `cap` `cap_color` `graphics_only` `zonal` `transparent` `clear` `remove` `second` `third` |
 | `dimension` | 草图驱动尺寸 | `sketch` `annotate` `expect_mm` |

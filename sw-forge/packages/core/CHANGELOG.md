@@ -1,5 +1,19 @@
 # 版本记录
 
+## [未发布] 2026-12-26（P4：导出格式补全、批量/多配置导出与轻量 Pack&Go）
+
+- `export`（`sw_forge_export`）扩展为三种模式，不新增工具/op（仍 100 工具 / 138 op）：
+  - `single`：按扩展名白名单导出 STL、STEP/STP、IGES/IGS、Parasolid（`.x_t`/`.x_b`）、ACIS（`.sat`）、PDF、DXF/DWG、eDrawings（`.eprt`/`.easm`/`.edrw`）、图片（`.jpg`/`.jpeg`/`.png`/`.tif`/`.tiff`）、原生副本（`.sldprt`/`.sldasm`/`.slddrw`）。旧 `.stl`/`.step`/`.pdf` 无新参数时保留原 `SaveAs Options=1` 行为；带 `quality=coarse|fine` 的 STL 会临时写 `swSTLQuality(78)` 并在 `finally` 恢复原值；工程图 PDF 支持 `sheets=all|active`（`GetExportFileData(1)` + `SetSheets`，未传时维持旧默认）。新格式与批量导出走 `SaveAs Options=3 (Silent|SaveCopy)`，不改变源文档路径。
+  - `batch`：`sources` + `formats` + `output_dir`，可给 `configurations=true/"all"/[配置名]` 导出多配置（输出 `<stem>__<配置>.<ext>`，逐配置 `ShowConfiguration2` 并恢复原配置）、`stl_quality`/`quality`、`sheets`、`overwrite`、`close_documents`；逐个输出记录成功/失败与回执，单点失败不拖垮全部，尺寸/时间戳检测本轮真实产物，重复输出路径先拦截（`DUPLICATE_OUTPUT`），只关闭本轮新打开的源文档并恢复原活动文档。
+  - `pack_and_go`：`output_dir` + `include_drawings/include_simulation_results/include_toolbox_components/include_suppressed/flatten/fallback_policy`；原生 `IModelDocExtension.GetPackAndGo` + `SavePackAndGo` 优先（含 byref Dispatch 兜底），原生不可用/状态码非零/未产出时按 `GetDependencies2` 生成依赖暂存包（保留相对目录或 `flatten`、写 `pack-and-go-manifest.json` 与逐文件 sha256），明确返回 `backend=staged_dependencies`、`manualReviewRequired=true` 与 limitations，绝不冒充原生；`fallback_policy=blocked` 时严格失败；非空目录未 `overwrite` 报 `FILE_EXISTS`。
+- `packages/core/py/export_pack.py` 新增纯校验/批量/Pack&Go 实现；`sw_document.save_as` 增加可选 `options`（默认 1）与 `export_data`（默认空 DISPATCH），旧调用行为不变。
+- 格式边界按参考项目实际实现确定：`solidworks-automation-skill` 与 `dshworks-dsh-solidworks` 已验证上述扩展名；OBJ/3MF/BREP/SVG 没有原生 SaveAs 证据，统一报 `BAD_REQUEST` 并提示改用 STL/STEP，不用改名假支持。`sw_dwg_export` 原有 DXF/DWG/PDF 行为不变；工程图其他格式与批量走 `sw_forge_export`。
+- 同步 JS schema/输出、`TOOLS.md`、`packages/core/README.md`、`NOTES-internals.md`、`contract.json` 的 `export` 摘要。
+- 离线回归 `scripts/regression_export_p4.py` PASS：覆盖格式白名单/拒绝 OBJ 等、单文件旧行为与 STL 精度恢复/PDF sheets、多配置批量导出与失败隔离/重复输出拦截、Pack&Go 原生成功与失败回退/过滤/非空目录保护/blocked 策略。
+
+### 实机验收
+- **未验收**（截至 2026-12-26）：离线回归与 `py_compile` / `node --check` 通过；SolidWorks 当前被其他会话占用，实机 IGES/Parasolid/ACIS/eDrawings/图片导出、PDF sheets、多配置/批量与原生 Pack&Go 待空闲后补验。
+
 ## [未发布] 2026-12-26（P3：BOM 完整语义与导出）
 
 - `bom`（`sw_forge_bill_of_materials`）新增 `mode=top|parts`：`top` 只数顶层组件（默认，兼容旧行为）；`parts` 递归展开子装配只计零件，子装配被跳过时整棵子树不计；旧参数 `top=false` 仍兼容映射 `parts`。
