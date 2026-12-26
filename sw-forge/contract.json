@@ -1531,7 +1531,7 @@
       "name": "drawing_export",
       "package": "drawing",
       "file": "packages/drawing/py/ops_drawing.py",
-      "doc": "把当前工程图导出为 DXF / DWG / PDF（激光切割、线切割外协下料）。",
+      "doc": "把当前工程图导出为 DXF / DWG / PDF / SVG（外协下料 / 矢量预览）。",
       "support": {
         "level": "stable"
       }

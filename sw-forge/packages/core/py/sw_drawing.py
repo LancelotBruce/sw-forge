@@ -1938,6 +1938,19 @@ def _view_meta(view) -> tuple[str, int]:
     return name, vtype
 
 
+def _view_annotation_count(view):
+    """IView 注解总数；老版本缺 GetAnnotationCount 时退回 GetAnnotations 长度。"""
+    try:
+        return int(_value(view, "GetAnnotationCount"))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        raw = _value(view, "GetAnnotations")
+        return len(list(raw)) if raw is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def drawing_views(drw, include_sheet: bool = True) -> list[dict[str, Any]]:
     """遍历图纸所有视图（从 `GetFirstView` 起，**默认含图纸本身**）。
 
@@ -1945,6 +1958,9 @@ def drawing_views(drw, include_sheet: bool = True) -> list[dict[str, Any]]:
     `not vname.startswith("图纸")` 把图纸过滤掉，于是图纸草图上标的尺寸
     （实测 图纸1 上就有 3 条）永远读不到。这里改用 `IView.Type`
     （1 = swDrawingSheet，反射 DLL 确认）判定，不再靠中文名字猜。
+
+    P9：每视图补齐 positionMm（3 维，mm，centerMm 保留前两维兼容）、
+    scaleRatio/useSheetScale/orientation 与 annotationCount（IView 注解数）。
     """
     out: list[dict[str, Any]] = []
     try:
@@ -1962,18 +1978,41 @@ def drawing_views(drw, include_sheet: bool = True) -> list[dict[str, Any]]:
             "typeName": VIEW_TYPE_NAMES.get(vtype, "view"),
             "kind": kind,
             "outlineMm": _view_outline_mm(view),
+            "positionMm": None,
             "centerMm": None,
             "scale": None,
+            "scaleRatio": None,
+            "useSheetScale": None,
+            "orientation": None,
+            "annotationCount": None,
             "dimCount": None,
         }
         try:
-            rec["centerMm"] = [round(v, 4) for v in _xyz_mm(_value(view, "Position"))][:2]
+            pos = [round(v, 4) for v in _xyz_mm(_value(view, "Position"))]
+            rec["positionMm"] = pos
+            rec["centerMm"] = pos[:2]
         except Exception:  # noqa: BLE001
             pass
         try:
             rec["scale"] = round(float(_value(view, "ScaleDecimal")), 6)
         except Exception:  # noqa: BLE001
             pass
+        try:
+            ratio = _value(view, "ScaleRatio")
+            if ratio is not None:
+                rec["scaleRatio"] = [round(float(v), 6) for v in ratio] \
+                    if isinstance(ratio, (tuple, list)) else round(float(ratio), 6)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            rec["useSheetScale"] = bool(_value(view, "UseSheetScale"))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            rec["orientation"] = str(_value(view, "GetOrientationName") or "") or None
+        except Exception:  # noqa: BLE001
+            pass
+        rec["annotationCount"] = _view_annotation_count(view)
         try:
             rec["dimCount"] = int(_value(view, "GetDisplayDimensionCount"))
         except Exception:  # noqa: BLE001

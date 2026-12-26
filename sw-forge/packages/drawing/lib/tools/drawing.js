@@ -293,24 +293,24 @@ function makeSectionTool({ call }) {
   })
 }
 
-/** 导出 DXF/DWG/PDF（外协下料）。 */
+/** 导出 DXF/DWG/PDF/SVG（外协下料/预览）。 */
 function makeExportTool({ call }) {
   return defineTool({
     name: 'sw_dwg_export',
     description:
-      '把当前工程图导出为 DXF/DWG（激光切割、线切割外协直接下料）或 PDF。'
-      + 'path 扩展名决定格式（.dxf/.dwg/.pdf），也可用 format 显式指定。'
+      '把当前工程图导出为 DXF/DWG（激光切割、线切割外协直接下料）、PDF 或 SVG（矢量预览）。'
+      + 'path 扩展名决定格式（.dxf/.dwg/.pdf/.svg），也可用 format 显式指定；SVG 先导出 DXF 再离线转矢量。'
       + 'DXF 会回传 LINE/CIRCLE/ARC/DIMENSION 等图元计数，确认导出的是带几何的图纸。',
     parameters: {
       type: 'object',
       properties: {
         path: {
           type: 'string',
-          description: '导出全路径，如 D:\\out\\plate.dxf（.dxf/.dwg/.pdf）',
+          description: '导出全路径，如 D:\\out\\plate.dxf（.dxf/.dwg/.pdf/.svg）',
         },
         format: {
           type: 'string',
-          enum: ['dxf', 'dwg', 'pdf'],
+          enum: ['dxf', 'dwg', 'pdf', 'svg'],
           description: '可选，默认按 path 扩展名推断',
         },
         overwrite: { type: 'boolean', description: '默认 true，覆盖已存在文件' },
@@ -334,6 +334,9 @@ function makeExportTool({ call }) {
             + ` / DIMENSION ${e.dimension ?? 0}（共 ${e.total ?? 0}）`,
           )
         }
+        if (r.format === 'svg') {
+          lines.push(`SVG 图元：${r.svg?.primitives ?? 0}（源 DXF 图元 ${r.svg?.sourceTotal ?? 0}）`)
+        }
         return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)
@@ -350,7 +353,8 @@ function makeReviewTool({ call }) {
       '工程图图面自检报告（只读、无弹窗、不改图不保存）：检查视图数量/名称完整性、'
       + '视图比例是否一致、视图是否超出图框/纸张、尺寸标注是否残留 <MOD-DIAM>/<MOD-RADIUS> 等原始 token、'
       + '模型已标记尺寸是否已导入当前图纸，以及标题栏占位文字（图样名称/图样代号/<未指定>）'
-      + '和期望标题字段是否生效。可传 expectedViewCount/expectedViews/expectTitle 做验收。',
+      + '和期望标题字段是否生效。同时返回每视图清单（name/type/positionMm/scale/annotationCount/dimCount）。'
+      + '可传 expectedViewCount/expectedViews/expectTitle 做验收。',
     parameters: {
       type: 'object',
       properties: {
@@ -389,6 +393,19 @@ function makeReviewTool({ call }) {
         lines.push(`图面自检${status}：${s.errors ?? 0} 错误 / ${s.warnings ?? 0} 提醒 / ${s.infos ?? 0} 提示（${d.sheet ?? '当前图纸'}）`)
         const size = Array.isArray(d.sheetSizeMm) ? `${d.sheetSizeMm[0]}×${d.sheetSizeMm[1]} mm` : '幅面未知'
         lines.push(`  图纸 ${d.title ?? '?'}：${size}，图纸比例 ${d.sheetScale ?? '?'}:1，视图 ${s.views ?? 0} 个，尺寸 ${s.dimensions ?? 0} 条`)
+
+        const vlist = Array.isArray(r.views) ? r.views : []
+        if (vlist.length) {
+          lines.push(`- 视图清单（${vlist.length} 个，含图纸）：`)
+          for (const v of vlist.slice(0, 16)) {
+            const pos = Array.isArray(v.positionMm) && v.positionMm.length >= 2
+              ? `(${v.positionMm[0] ?? '?'}, ${v.positionMm[1] ?? '?'})`
+              : '?'
+            const kind = v.kind === 'sheet' ? '/图纸' : ''
+            lines.push(`  ${v.name} [${v.typeName ?? v.type ?? 'view'}${kind}] 位置 ${pos} mm，比例 ${v.scale ?? '?'}:1，注解 ${v.annotationCount ?? '?'}，尺寸 ${v.dimCount ?? '?'}`)
+          }
+          if (vlist.length > 16) lines.push(`  …共 ${vlist.length} 个视图`)
+        }
 
         const checks = r.checks ?? {}
         const vc = checks.viewCompleteness

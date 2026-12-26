@@ -39,6 +39,48 @@ def _issue(severity: str, code: str, message: str, **extra) -> dict[str, Any]:
     return item
 
 
+def _normalize_view(raw: dict[str, Any], index: int) -> dict[str, Any]:
+    """规整每视图清单项（P9）：位置/比例/注解数缺省值显式输出。"""
+    pos = raw.get("positionMm")
+    if not isinstance(pos, (list, tuple)) or len(pos) < 2:
+        pos = raw.get("centerMm")
+    if isinstance(pos, (list, tuple)):
+        pos_out = [_r(x, 4) for x in pos]
+    else:
+        pos_out = None
+    outline = raw.get("outlineMm")
+    outline_out = [_r(x, 4) for x in outline] \
+        if isinstance(outline, (list, tuple)) else None
+    ann = raw.get("annotationCount", raw.get("annotation_count"))
+    try:
+        ann_out = int(ann) if ann is not None else None
+    except (TypeError, ValueError):
+        ann_out = None
+    dim = raw.get("dimCount", raw.get("displayDimensionCount"))
+    try:
+        dim_out = int(dim) if dim is not None else None
+    except (TypeError, ValueError):
+        dim_out = None
+    scale = raw.get("scale", raw.get("scaleDecimal"))
+    vtype = raw.get("type", raw.get("typeNo"))
+    return {
+        "index": int(raw.get("index", index)),
+        "name": str(raw.get("name") or ""),
+        "type": vtype,
+        "typeName": raw.get("typeName") or "view",
+        "kind": raw.get("kind") or "model",
+        "positionMm": pos_out,
+        "centerMm": pos_out[:2] if pos_out else None,
+        "outlineMm": outline_out,
+        "scale": _r(scale, 6),
+        "scaleRatio": raw.get("scaleRatio"),
+        "useSheetScale": raw.get("useSheetScale"),
+        "orientation": raw.get("orientation"),
+        "annotationCount": ann_out,
+        "dimCount": dim_out,
+    }
+
+
 def build_report(sheet: dict[str, Any] | None = None,
                  views: list[dict[str, Any]] | None = None,
                  dims: list[dict[str, Any]] | None = None,
@@ -61,6 +103,7 @@ def build_report(sheet: dict[str, Any] | None = None,
     expect_title: {name/code/material 或 名称/代号/材料} 标题栏期望值
     """
     views = [v for v in (views or []) if isinstance(v, dict)]
+    view_list = [_normalize_view(v, i) for i, v in enumerate(views)]
     model_views = [v for v in views if v.get("kind") != "sheet"]
     dims = [d for d in (dims or []) if isinstance(d, dict)]
     sheet = sheet if isinstance(sheet, dict) else {}
@@ -407,6 +450,12 @@ def build_report(sheet: dict[str, Any] | None = None,
             "marginMm": margin_mm,
         },
         "checks": {
+            "viewList": {
+                "status": "pass" if view_list else "skipped",
+                "count": len(view_list),
+                "modelCount": len(model_views),
+                "views": view_list,
+            },
             "viewCompleteness": view_presence_check,
             "viewScale": view_scale_check,
             "viewBounds": view_bounds_check,
@@ -414,6 +463,7 @@ def build_report(sheet: dict[str, Any] | None = None,
             "modelDimensions": model_check,
             "titleBlock": title_check,
         },
+        "views": view_list,
         "issues": issues,
         "summary": summary,
     }

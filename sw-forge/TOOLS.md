@@ -96,7 +96,7 @@
 | `sw_dwg_title` | **标题栏与图纸比例**：复位图纸比例（`scale` 默认 1，传 `null` 跳过）并写标题栏「名称/代号/材料」，可选 `model` 做模型级双写。**12-25 起**：直接改写标题栏 `$PRPSHEET` 链接注释并重建回读，回包 `titleApplied`/`titleLinks.notes.verified` 为 true 才算图面生效；未匹配字段回 `titleWarning`。G18 实测 `sheet=1.0`、`title={'名称':'沉孔板','代号':'G18-001','材料':'Q235'}` |
 | `sw_dwg_annotate` | **模型尺寸导入**（界面「模型项目」）：`InsertModelAnnotations4`，`view` 入口视图、`allViews` 默认 true、`types` 位掩码（默认 32768=仅已标记，8=全部）、`eliminateDuplicates`、`markModel` 先把模型尺寸批量标记为用于工程图。新增 `mergeSameDia`（默认 false，true=同视图同径孔合并成一条 `N×Øx`：`SetText` 改前缀 + `GetAnnotation().Select2`+`EditDelete` 删冗余，回包带 `merge:{enabled,groups:[{dia,count,text,nSource,drawingCount,modelCount,leader}],removed,added,after,verified,skipped,errors}`；`nSource`="drawing" 表示 N 取图面条数、"model" 表示图面仅 1 条时由模型同径数补回；`verified` 三态：无可合并项且无错误为 null（并置 `skipped=true`）、合并后每径恰 1 条为 true、有错误或条数不为 1 为 false）、`diaToleranceMm`（默认 0.01）。G18 实测导入 3 条；G20 实测 `3×Ø6.6`+`2×Ø10`，每径全图 1 条；G21 反例（2 孔 + 1 同径凸台、markModel=false）验证 N 不被凸台放大 |
 | `sw_dwg_section` | **剖视图**：在父视图上画剖切线并生成剖视，`parentView`、`points`（父视图模型坐标两点）、`center`（图纸坐标）、`label`（默认 A → 「剖面视图 A-A」）、`depthMm`（默认 200）、`notAligned`。G18 实测 `total` 4→5、PDF 65,907 B |
-| `sw_dwg_export` | 工程图导出：`format` 选 DXF 或 DWG，`view` 限定视图，`save` 给输出路径；只导工程图不导模型 |
+| `sw_dwg_export` | 工程图导出：`format` 选 DXF / DWG / PDF / SVG，`view` 限定视图，`save` 给输出路径；SVG 先导临时 DXF 再离线转矢量；只导工程图不导模型 |
 | `sw_dwg_pick` | 工程图视图内拾可标注实体（EDGE/VERTEX/FACE/SKETCHSEG），`nearMm` 就近排序、`direction` 按横竖过滤。回包 `{type,index}` 喂 `sw_dwg_dimension` |
 | `sw_dwg_dimension` | 在视图上建一条真驱动尺寸：`a`/`b` 双实体（须同源）、`kind`=auto/horizontal/vertical/diameter/radius；给 `expectMm` 自检，超差自动删掉这条 |
 | `sw_dwg_dimensions` | 尺寸清单：`action`=list/delete/move，`view` 限定视图，`includeSheet` 默认把图纸视图的草图尺寸也算上 |
@@ -109,13 +109,13 @@
 | `sw_dwg_detail_view` | 局部放大视图：在父视图画放大圆生成，`label` 省略自动 A/B/C 并跳过 I/O |
 | `sw_gb_lookup` | 纯查表（不碰 SW）：`zone`+`d` 查公差带极限偏差（GB/T 1800.2-2020）；`keyway_d` 查平键键槽 b/h/t1/t2（GB/T 1095-2003） |
 | `sw_dwg_check` | 国标审图（不碰 SW）：纯文本模式 20 类规则（乱码/旧标准号/尺寸语法与重复 Φ/螺纹孔写法/螺纹深度/材料与硬度/旧布氏代号/调质+高 HRC/偏差颠倒/粗糙度句式/GD&T 未声明基准/剖视配对/剖视字母撞基准/键槽）；传 `file` 时按离线文件审图覆盖全部 64 类规则（PDF/DXF/位图，支持 `tilesDir`）。 |
-| `sw_dwg_review` | **图面自检报告（只读、无弹窗、不保存）**：检查视图完整性（`expectedViewCount`/`expectedViews` 缺项报 `VIEW_MISSING`）、视图比例是否一致、`GetOutline` 是否越过 4 mm 安全边/纸边、显示尺寸是否残留 `<MOD-DIAM>`/`<MOD-RADIUS>` 等原始 token、参考模型已标记尺寸是否已导入当前图纸、标题栏占位（`TITLE_PLACEHOLDER`）/未解析公式（`TITLE_LINK_UNRESOLVED`）/期望字段（`expectTitle`，缺报 `TITLE_FIELD_MISSING`）；返回分项 `checks`、`issues`、`summary`，不改图/不标尺寸 |
+| `sw_dwg_review` | **图面自检报告（只读、无弹窗、不保存）**：检查视图完整性（`expectedViewCount`/`expectedViews` 缺项报 `VIEW_MISSING`）、视图比例是否一致、`GetOutline` 是否越过 4 mm 安全边/纸边、显示尺寸是否残留 `<MOD-DIAM>`/`<MOD-RADIUS>` 等原始 token、参考模型已标记尺寸是否已导入当前图纸、标题栏占位（`TITLE_PLACEHOLDER`）/未解析公式（`TITLE_LINK_UNRESOLVED`）/期望字段（`expectTitle`，缺报 `TITLE_FIELD_MISSING`）；返回分项 `checks`、`issues`、`summary` 与每视图清单 `views`（name/type/typeName/positionMm/scale/annotationCount/dimCount），不改图/不标尺寸 |
 
 ### sheetmetal — `sw-forge-sheetmetal`（1 个：位置已留，后续钣金工具落这里；2026-12-21 从 core 拆出）
 
 | 工具 | 能干什么 |
 | --- | --- |
-| `sw_forge_sheet_metal` | 钣金：`info` 读板厚/折弯半径/K/基体法兰/褶边/展平态；`base_flange` 从封闭草图建基体法兰（`thickness_mm` 必填，`radius_mm` 默认=板厚，`reverse` 反向加厚）；`hem` 沿边建褶边（`hem_type` open/closed/teardrop/rolled/double，`position` inside/outside，`length_mm`/`gap_mm`/`angle_deg`/`radius_mm`/`miter_gap_mm`；选边给 `edge_point_mm:[x,y,z]` 边中点模型坐标或 `edge_index`；合页卷边用 rolled+inside+300°）；`flatten`/`fold` 展平或折回 |
+| `sw_forge_sheet_metal` | 钣金：`info` 读板厚/折弯半径/K/基体法兰/褶边/展平态；`base_flange` 从封闭草图建基体法兰（`thickness_mm` 必填，`radius_mm` 默认=板厚，`reverse` 反向加厚）；`hem` 沿边建褶边（`hem_type` open/closed/teardrop/rolled/double，`position` inside/outside，`length_mm`/`gap_mm`/`angle_deg`/`radius_mm`/`miter_gap_mm`；选边给 `edge_point_mm:[x,y,z]` 边中点模型坐标或 `edge_index`；合页卷边用 rolled+inside+300°）；`flatten`/`fold` 展平或折回；`flatten` 可带 `exportDxf`（及 `overwrite`/`includeBendLines`/`includeSketches`/`includeHiddenEdges`/`mergeCoplanarFaces`/`includeBoundingBox`/`alignment`）导出 2D 展开 DXF（零件须已保存） |
 
 ### analysis — `sw-forge-analysis`（3 个：DFM 自检 + 通用参考核验；2026-12-21 从 core 拆出）
 

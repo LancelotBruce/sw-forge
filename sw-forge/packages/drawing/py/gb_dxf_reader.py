@@ -33,10 +33,11 @@ class _Namespace:
 
 
 class _Entity:
-    def __init__(self, etype, pairs, doc=None):
+    def __init__(self, etype, pairs, doc=None, vertices=None):
         self._etype = etype
         self._pairs = pairs
         self._doc = doc
+        self._vertices = vertices or []
         self.dxf = _Namespace(self._build_attrs())
 
     def dxftype(self):
@@ -50,6 +51,27 @@ class _Entity:
 
     def _all(self, code):
         return [v for c, v in self._pairs if c == code]
+
+    def _points_from_codes(self, cx, cy):
+        """按 repeated x/y 组码收集点列表（SPLINE/SOLID 等）。"""
+        pts = []
+        cur = None
+        for c, v in self._pairs:
+            if c == cx:
+                if cur is not None:
+                    pts.append((cur[0], cur[1]))
+                try:
+                    cur = [float(v), 0.0]
+                except (TypeError, ValueError):
+                    cur = [0.0, 0.0]
+            elif c == cy and cur is not None:
+                try:
+                    cur[1] = float(v)
+                except (TypeError, ValueError):
+                    pass
+        if cur is not None:
+            pts.append((cur[0], cur[1]))
+        return pts
 
     def _num(self, code, default=0.0):
         raw = self._first(code)
@@ -80,12 +102,46 @@ class _Entity:
             attrs["rotation"] = self._num(50, 0.0)
             attrs["char_height"] = self._num(40, 3.5) or 3.5
             attrs["height"] = attrs["char_height"]
+        elif code == "CIRCLE":
+            attrs["center"] = Point(self._num(10), self._num(20), self._num(30))
+            attrs["radius"] = self._num(40, 0.0)
+        elif code == "ARC":
+            attrs["center"] = Point(self._num(10), self._num(20), self._num(30))
+            attrs["radius"] = self._num(40, 0.0)
+            attrs["start_angle"] = self._num(50, 0.0)
+            attrs["end_angle"] = self._num(51, 360.0)
+        elif code == "ELLIPSE":
+            attrs["center"] = Point(self._num(10), self._num(20), self._num(30))
+            attrs["major_axis"] = Point(self._num(11, 1.0), self._num(21, 0.0), self._num(31, 0.0))
+            attrs["ratio"] = self._num(40, 1.0)
+            attrs["start_param"] = self._num(41, 0.0)
+            attrs["end_param"] = self._num(42, math.tau)
+        elif code == "SPLINE":
+            attrs["control_points"] = self._points_from_codes(10, 20)
+            attrs["fit_points"] = self._points_from_codes(11, 21)
+            attrs["degree"] = int(self._num(71, 3))
+            attrs["knots"] = [float(x) for x in self._all(40)]
+            attrs["closed"] = bool(int(self._num(70, 0)) & 1)
+        elif code == "POLYLINE":
+            pts = []
+            for vpairs in self._vertices:
+                vals = dict(vpairs)
+                try:
+                    pts.append((float(vals.get(10, 0.0)), float(vals.get(20, 0.0)),
+                                float(vals.get(42, 0.0))))
+                except (TypeError, ValueError):
+                    pts.append((0.0, 0.0, 0.0))
+            attrs["points"] = pts
+            attrs["closed"] = bool(int(self._num(70, 0)) & 1)
+        elif code == "SOLID":
+            attrs["points"] = self._points_from_codes(10, 20)
         elif code == "LWPOLYLINE":
             attrs["points"] = self._parse_lwpolyline()
         elif code == "HATCH":
             attrs["pattern_angle"] = self._num(52, 45.0)
         elif code == "DIMENSION":
             attrs["text"] = str(self._first(1, "") or "")
+            attrs["block_name"] = str(self._first(2, "") or "")
             attrs["insert"] = Point(self._num(10), self._num(20), self._num(30))
             tx, ty = self._first(11), self._first(21)
             if tx in (None, "") or ty in (None, ""):
@@ -162,7 +218,13 @@ class _Entity:
                     continue
                 if c in (10, 11, 12) and i + 1 < len(pairs) and pairs[i + 1][0] == c + 10:
                     # 成对坐标转换（10/20、11/21、12/22）
-                    nx, ny = xf(float(v), float(pairs[i + 1][1]))
+                    # ELLIPSE 的 11/21 是相对圆心的长轴向量，只做旋转/缩放不做平移
+                    if etype == "ELLIPSE" and c == 11:
+                        vx, vy = float(v) * sx, float(pairs[i + 1][1]) * sy
+                        nx = vx * cr - vy * sr
+                        ny = vx * sr + vy * cr
+                    else:
+                        nx, ny = xf(float(v), float(pairs[i + 1][1]))
                     new_pairs.append((c, format(nx, ".12g")))
                     new_pairs.append((c + 10, format(ny, ".12g")))
                     i += 2
@@ -172,7 +234,12 @@ class _Entity:
                     i += 1
                     continue
                 if c == 40:
-                    new_pairs.append((c, format(float(v) * abs(sy), ".12g")))
+                    if etype in ("CIRCLE", "ARC"):
+                        new_pairs.append((c, format(float(v) * abs(sy), ".12g")))
+                    elif etype in ("TEXT", "MTEXT"):
+                        new_pairs.append((c, format(float(v) * abs(sy), ".12g")))
+                    else:
+                        new_pairs.append((c, v))  # ELLIPSE ratio / SPLINE knots 不缩放
                     i += 1
                     continue
                 if c in (41, 42):
@@ -282,8 +349,20 @@ def readfile(path):
                 cur_entities.append((etype, pairs))
     doc = _Document(blocks, [])
     if "ENTITIES" in sections:
-        for etype, pairs in _chunk_entities(sections["ENTITIES"]):
+        chunks = _chunk_entities(sections["ENTITIES"])
+        i = 0
+        while i < len(chunks):
+            etype, pairs = chunks[i]
+            i += 1
             if etype in ("ENDSEC", "EOF"):
                 continue
-            doc.entities.append(_Entity(etype, pairs, doc))
+            vertices = None
+            if etype == "POLYLINE":
+                vertices = []
+                while i < len(chunks) and chunks[i][0] == "VERTEX":
+                    vertices.append(chunks[i][1])
+                    i += 1
+                if i < len(chunks) and chunks[i][0] == "SEQEND":
+                    i += 1
+            doc.entities.append(_Entity(etype, pairs, doc, vertices=vertices))
     return doc

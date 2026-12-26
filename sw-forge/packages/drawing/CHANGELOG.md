@@ -1,5 +1,11 @@
 # sw-forge-drawing CHANGELOG
 
+## [未发布] 2026-12-26（P9：工程图视图清单与 SVG 导出）
+- `drawing_review` 顶层新增 `views`、`checks.viewList`：逐视图输出 `name/type/typeName/kind/positionMm/centerMm/outlineMm/scale/scaleRatio/useSheetScale/orientation/annotationCount/dimCount`；`sw_dwg_review` 文本同步打印视图清单；纯离线 `build_report` 兼容旧输入（缺 `positionMm` 时从 `centerMm` 回退）。
+- `drawing_export` / `sw_dwg_export` 新增 `svg` 格式：SW `SaveAs` 先导临时 DXF，再由新增纯标准库 `dxf_svg.py` 转独立 SVG（支持 LINE/CIRCLE/ARC/LWPOLYLINE 凸度/SPLINE/ELLIPSE/SOLID/TEXT/MTEXT/HATCH 边界/INSERT/DIMENSION 块展开，自动包围盒与 mm 尺寸）；临时 DXF 用后清理，不改变 `sw_document.save_as` 原生白名单。
+- 扩展 `gb_dxf_reader.py`：补 CIRCLE/ARC/ELLIPSE/SPLINE/POLYLINE/SOLID 几何属性与 DIMENSION 块名，保持原审图调用兼容。
+- 离线回归 `scripts/regression_p9_drawing_export.py` 5/5 PASS、`regression_drawing_review_g1.py` 8/8 PASS；实机导出 SVG/视图书签字段待 SolidWorks 空闲补验。
+
 ## [未发布] 2026-12-26（T40 第五批：C/D 类离线矢量与位图全量本地适配，64/64 收口）
 
 - 新增本地适配模块（移植自 `gb-drawing-kit`，MIT，保留来源说明）：

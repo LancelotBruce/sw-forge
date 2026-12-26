@@ -1,5 +1,9 @@
 # 版本记录
 
+## [未发布] 2026-12-26（P9：工程图视图清单、SVG 与钣金展平 DXF 的公共 COM 支撑）
+- `sw_drawing.drawing_views()` 补每视图清单字段：`positionMm`（3 维 mm，`centerMm` 保留前两维兼容）、`scaleRatio`/`useSheetScale`/`orientation` 与 `annotationCount`（`IView.GetAnnotationCount()`，缺接口时退回 `GetAnnotations` 长度）；`drawing_review` 顶层 `views` 与 `checks.viewList` 逐项输出，兼容旧字段与旧报告结构。
+- 离线回归 `scripts/regression_p9_drawing_export.py` 5/5 PASS（含假 IView 字段、review 报告清单、DXF→SVG、dwg_export SVG、钣金 flatten 导出）；实机验收待 SolidWorks 空闲补验，本地 commit 未 push。
+
 ## [未发布] 2026-12-26（T34：失败回包结构化恢复建议）
 - `forge_server.run_op` 三个失败出口（`UNKNOWN_OP` 早退、`POLICY_BLOCKED` 只读闸早退、`SwError`/`PY_ERROR` 主异常）统一经 `_attach_recovery` 补 `recovery` 字段，内容由 `recovery_policy.decide` 产出：`schema_version/error_kind/decision/retryable/max_retries/reasons`，能力缺口时附 `capability_gap`。**只给建议，不自动重试/换路/重规划**；成功回包、已带 `recovery` 的回包原样不动，策略内部异常一律吞掉只记 stderr，绝不改 `code`/`message`/`data`/`retryable` 既有语义。`SW_FORGE_RECOVERY_HINTS=0` 整体关闭（默认开）。
 - `recovery_policy` 码表补齐保存/文档类：`SAVE_PRECHECK_FAILED`/`EMPTY_OUTPUT`/`REBUILD_FAILED`/`REBUILD_PENDING`/`FEATURE_ERRORS`/`VERIFICATION_UNAVAILABLE`/`NO_VALID_SOLID` 归 `verification_failed → replan`（改完再存，不是致命失败）；`DOC_REQUIRED`/`DOC_AMBIGUOUS`/`DOC_NOT_OPEN`/`DOC_TARGET_REQUIRED` 与 `FILE_EXISTS`/`FILE_LOCKED` 归 `invalid_argument → replan`（补 doc / 换路径）。`UNKNOWN_OP` 等能力码额外把 op 名作为 `capability_gap.missing` 回报。

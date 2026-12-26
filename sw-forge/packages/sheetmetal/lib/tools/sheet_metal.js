@@ -6,7 +6,7 @@
  *   base_flange 由封闭草图生成基体法兰（板厚 / 折弯半径 / 加厚方向）
  *   hem         选一条边建褶边：open / closed / teardrop / rolled / double
  *               （合页铰链节就是 rolled 卷边；边用 edge_point_mm 边中点坐标最稳）
- *   flatten     展平（SetBendState 2）
+ *   flatten     展平（SetBendState 2）；传 exportDxf 同时导出 2D 展开 DXF
  *   fold        折回（SetBendState 3）
  *
  * 切除铰链节等后续加工仍用 sw_forge_extrude（cut:true），对钣金件有效。
@@ -24,7 +24,7 @@ function round(n, digits = 2) {
 export function makeSheetMetalTools({ call }) {
   const sheetMetal = defineTool({
     name: 'sw_forge_sheet_metal',
-    description: '钣金：从草图建基体法兰、沿边建褶边（开口/闭合/泪滴/卷边/双折）、展平或折回钣金，以及读取钣金参数。',
+    description: '钣金：从草图建基体法兰、沿边建褶边（开口/闭合/泪滴/卷边/双折）、展平或折回钣金，以及读取钣金参数；flatten 可同时导出 2D 展开 DXF。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -68,6 +68,21 @@ export function makeSheetMetalTools({ call }) {
           type: 'integer',
           description: 'hem 选边：没有 edge_point_mm 时按实体边线序号选（0 起，GetEdges 顺序）',
         },
+        exportDxf: {
+          type: 'string',
+          description: 'flatten 可选：展平后导出 2D 展开 DXF 的全路径（如 D:\\\\out\\\\flat.dxf；零件须已保存）',
+        },
+        overwrite: { type: 'boolean', description: 'exportDxf 目标已存在时是否覆盖，默认 true' },
+        includeBendLines: { type: 'boolean', description: '展开 DXF 是否输出折弯线，默认 true' },
+        includeSketches: { type: 'boolean', description: '展开 DXF 是否输出草图，默认 false' },
+        includeHiddenEdges: { type: 'boolean', description: '展开 DXF 是否输出隐藏边，默认 false' },
+        mergeCoplanarFaces: { type: 'boolean', description: '展开 DXF 是否合并共面，默认 false' },
+        includeBoundingBox: { type: 'boolean', description: '展开 DXF 是否输出外包围框，默认 false' },
+        alignment: {
+          type: 'array',
+          items: { type: 'number' },
+          description: '展开 DXF 的 12 个对齐参数（默认全 0）',
+        },
       },
     },
     output: textOnly,
@@ -96,10 +111,21 @@ export function makeSheetMetalTools({ call }) {
         }
         if (d.action === 'flatten' || d.action === 'fold') {
           const label = d.action === 'flatten' ? '展平' : '折回'
-          return {
-            text: `${label}完成：bendState ${d.bendStateBefore ?? '?'} → ${d.bendStateAfter ?? '?'}` +
+          const lines = [
+            `${label}完成：bendState ${d.bendStateBefore ?? '?'} → ${d.bendStateAfter ?? '?'}` +
               `（当前${d.flattened ? '展平' : '折叠'}态；SetBendState 返回 ${d.returnCode}）`,
+          ]
+          if (d.dxf?.ok) {
+            const x = d.dxf
+            const e = x.entities ?? {}
+            lines.push(`已导出 2D 展开 DXF：${x.path}（${x.bytes} B）`)
+            lines.push(`  导出选项：折弯线 ${x.includeBendLines ? '开' : '关'} / 草图 ${x.includeSketches ? '开' : '关'}` +
+              ` / 隐藏边 ${x.includeHiddenEdges ? '开' : '关'} / 合并共面 ${x.mergeCoplanarFaces ? '开' : '关'}` +
+              ` / 外框 ${x.includeBoundingBox ? '开' : '关'}（options=${x.options}）`)
+            lines.push(`  图元：LINE ${e.line ?? 0} / CIRCLE ${e.circle ?? 0} / ARC ${e.arc ?? 0}` +
+              ` / LWPOLYLINE ${e.lwpolyline ?? 0}（共 ${e.total ?? 0}）`)
           }
+          return { text: lines.join('\n') }
         }
         const sm = d.sheetMetal
         if (!sm) return { text: '当前零件不是钣金件（没有 SheetMetal 特征）。' }

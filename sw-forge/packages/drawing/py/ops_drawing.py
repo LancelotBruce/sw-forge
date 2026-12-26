@@ -16,6 +16,7 @@
 import os
 import re
 import sys
+import tempfile
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
@@ -23,6 +24,7 @@ if _THIS_DIR not in sys.path:
 
 import sw_com
 import drawing_review as drawing_review_impl
+import dxf_svg
 import tolerance_spec
 from sw_forge_runtime import (
     _sw, _target_doc, _need, _abs_path, _extension_save_as, log,
@@ -488,32 +490,34 @@ def drawing_section(args):
 
 @op
 def drawing_export(args):
-    """把当前工程图导出为 DXF / DWG / PDF（激光切割、线切割外协下料）。
+    """把当前工程图导出为 DXF / DWG / PDF / SVG（外协下料 / 矢量预览）。
 
     args:
-      path: 目标全路径，扩展名决定格式（.dxf/.dwg/.pdf）。
-      format: 可选 dxf/dwg/pdf；不给则按 path 扩展名推断。
+      path: 目标全路径，扩展名决定格式（.dxf/.dwg/.pdf/.svg）。
+      format: 可选 dxf/dwg/pdf/svg；不给则按 path 扩展名推断。
       overwrite: 默认 true（覆盖旧文件；SaveAs 内部另有备份回滚）。
       doc: 目标图纸，留空用当前活动文档。
 
     DXF 是文本格式，额外回传 entities（LINE/CIRCLE/ARC/DIMENSION 等计数），
     用于确认导出的是带几何的图纸而不是空壳；DWG 为二进制，只回字节数。
+    SVG 走「SW 先导出临时 DXF → 离线 dxf_svg 转矢量」，不改变原生
+    SaveAs 白名单；返回 svg（primitives/bbox/sourceTotal）与源 DXF 图元计数。
     """
     sw = _sw(args)
     drw = _target_doc(sw, args)
 
     path = str(args.get("path") or "").strip()
     if not path:
-        raise sw_com.SwError("BAD_REQUEST：导出必须给 path（.dxf/.dwg/.pdf）")
+        raise sw_com.SwError("BAD_REQUEST：导出必须给 path（.dxf/.dwg/.pdf/.svg）")
     path = _abs_path(path)
 
     fmt = str(args.get("format") or "").strip().lower()
     if not fmt:
         ext = os.path.splitext(path)[1].lstrip(".").lower()
-        fmt = {"dxf": "dxf", "dwg": "dwg", "pdf": "pdf"}.get(ext, ext)
-    if fmt not in ("dxf", "dwg", "pdf"):
+        fmt = {"dxf": "dxf", "dwg": "dwg", "pdf": "pdf", "svg": "svg"}.get(ext, ext)
+    if fmt not in ("dxf", "dwg", "pdf", "svg"):
         raise sw_com.SwError(
-            "BAD_REQUEST：format 只支持 dxf/dwg/pdf，收到 %r" % fmt)
+            "BAD_REQUEST：format 只支持 dxf/dwg/pdf/svg，收到 %r" % fmt)
 
     want_ext = "." + fmt
     if os.path.splitext(path)[1].lower() != want_ext:
@@ -525,6 +529,44 @@ def drawing_export(args):
     if os.path.exists(path) and not bool(args.get("overwrite", True)):
         raise sw_com.SwError(
             "FILE_EXISTS：目标已存在 %s（overwrite=true 可覆盖）" % path)
+
+    if fmt == "svg":
+        fd, dxf_tmp = tempfile.mkstemp(prefix="sw_forge_svg_", suffix=".dxf",
+                                       dir=parent or None)
+        os.close(fd)
+        try:
+            result = _extension_save_as(drw, dxf_tmp)
+            if not result.get("ok"):
+                raise sw_com.SwError(
+                    "EXPORT_FAILED：SVG 前置导出 DXF 失败（错误 %s / 警告 %s）"
+                    % (result.get("errors"), result.get("warnings")))
+            entities = _count_dxf_entities(dxf_tmp)
+            conv = dxf_svg.dxf_to_svg(dxf_tmp, path)
+            if not conv.get("ok"):
+                raise sw_com.SwError(conv.get("error") or "EXPORT_FAILED：DXF 转 SVG 失败")
+            return {
+                "ok": True,
+                "drawing": sw_com.doc_title(drw),
+                "path": path,
+                "format": "svg",
+                "bytes": conv.get("bytes") or (
+                    os.path.getsize(path) if os.path.exists(path) else 0),
+                "entities": entities,
+                "svg": {
+                    "primitives": conv.get("primitives", 0),
+                    "texts": conv.get("texts", 0),
+                    "sourceTotal": conv.get("sourceTotal", 0),
+                    "skipped": conv.get("skipped", {}),
+                    "bbox": conv.get("bbox"),
+                    "sizeMm": conv.get("sizeMm"),
+                },
+            }
+        finally:
+            try:
+                if os.path.exists(dxf_tmp):
+                    os.remove(dxf_tmp)
+            except OSError:
+                pass
 
     result = _extension_save_as(drw, path)
     if not result.get("ok"):

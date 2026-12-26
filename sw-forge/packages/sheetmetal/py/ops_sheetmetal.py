@@ -25,6 +25,9 @@
 """
 
 import math
+import os
+import re
+import uuid
 
 import sw_com
 from sw_forge_runtime import _sw, _target_doc
@@ -431,6 +434,169 @@ def _action_hem(doc, args):
     return result
 
 
+# ExportToDWG2 常量（swExportToDWG_e / 钣金导出选项，沿用 solidworks-automation-skill
+# 的实机调用参数：ExportType=1 钣金展开，Alignment 为 12 个 double）。
+SW_EXPORT_TO_DWG_SHEET_METAL = 1
+SM_EXPORT_GEOMETRY = 1
+SM_EXPORT_HIDDEN_EDGES = 2
+SM_EXPORT_BEND_LINES = 4
+SM_EXPORT_SKETCHES = 8
+SM_EXPORT_MERGE_COPLANAR_FACES = 16
+SM_EXPORT_BOUNDING_BOX = 2048
+
+_DXF_ENTITIES = (
+    "LINE", "CIRCLE", "ARC", "SPLINE", "ELLIPSE", "DIMENSION",
+    "TEXT", "MTEXT", "INSERT", "HATCH", "LWPOLYLINE", "POLYLINE",
+)
+
+
+def _count_dxf_entities(path):
+    """best-effort 统计展开 DXF 的图元数，用于确认不是空文件。"""
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            txt = f.read()
+    except OSError:
+        return {}
+    counts = {}
+    for ent in _DXF_ENTITIES:
+        n = len(re.findall(r"(?m)^\s*%s\s*$" % ent, txt))
+        if n:
+            counts[ent.lower()] = n
+    counts["total"] = sum(v for k, v in counts.items() if k != "total")
+    return counts
+
+
+def _alignment_variant(alignment):
+    """ExportToDWG2 的 12 元素 double 对齐数组（COM VARIANT）。"""
+    values = tuple(alignment) if alignment is not None else (0.0,) * 12
+    if len(values) != 12:
+        raise sw_com.SwError(
+            "BAD_REQUEST：alignment 必须是 12 个数值（收到 %d 个）" % len(values))
+    try:
+        nums = tuple(float(v) for v in values)
+    except (TypeError, ValueError) as exc:
+        raise sw_com.SwError("BAD_REQUEST：alignment 只能包含数值") from exc
+    pythoncom = getattr(sw_com, "pythoncom", None)
+    variant = getattr(sw_com, "VARIANT", None)
+    if pythoncom is None or variant is None:
+        return nums
+    return variant(pythoncom.VT_ARRAY | pythoncom.VT_R8, nums)
+
+
+def _export_flat_pattern_dxf(doc, args, raw_path, label="flatten"):
+    """钣金展平后导出 2D flat pattern DXF（ExportToDWG2 原生展开几何+折弯线）。"""
+    path = os.path.abspath(os.path.expanduser(str(raw_path or "").strip()))
+    if not path:
+        raise sw_com.SwError("BAD_REQUEST：exportDxf 需要输出 .dxf 路径")
+    if os.path.splitext(path)[1].lower() != ".dxf":
+        raise sw_com.SwError(
+            "BAD_REQUEST：exportDxf 需要 .dxf 扩展名（收到 %s）" % path)
+    try:
+        model_path = str(sw_com._value(doc, "GetPathName") or "")
+    except Exception:  # noqa: BLE001
+        model_path = ""
+    if not model_path:
+        raise sw_com.SwError(
+            "SAVE_REQUIRED：导出展开 DXF 前必须先保存钣金零件（GetPathName 为空）")
+
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    if os.path.exists(path) and not bool(args.get("overwrite", True)):
+        raise sw_com.SwError(
+            "FILE_EXISTS：目标已存在 %s（overwrite=true 可覆盖）" % path)
+
+    options = SM_EXPORT_GEOMETRY
+    include_bend = bool(args.get("includeBendLines", True))
+    include_sketch = bool(args.get("includeSketches", False))
+    include_hidden = bool(args.get("includeHiddenEdges", False))
+    merge_coplanar = bool(args.get("mergeCoplanarFaces", False))
+    include_bbox = bool(args.get("includeBoundingBox", False))
+    if include_bend:
+        options |= SM_EXPORT_BEND_LINES
+    if include_sketch:
+        options |= SM_EXPORT_SKETCHES
+    if include_hidden:
+        options |= SM_EXPORT_HIDDEN_EDGES
+    if merge_coplanar:
+        options |= SM_EXPORT_MERGE_COPLANAR_FACES
+    if include_bbox:
+        options |= SM_EXPORT_BOUNDING_BOX
+    alignment = list(args.get("alignment") or [0.0] * 12)
+    align_arg = _alignment_variant(alignment)
+
+    bak = ""
+    existed = os.path.exists(path)
+    if existed:
+        bak = path + ".export-backup-" + uuid.uuid4().hex[:12]
+        try:
+            os.rename(path, bak)
+        except OSError as exc:
+            raise sw_com.SwError(
+                "FILE_LOCKED：目标文件不可替换 %s（%s）" % (path, exc)) from exc
+
+    def rollback():
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            pass
+        if bak and os.path.exists(bak):
+            try:
+                os.rename(bak, path)
+            except OSError:
+                pass
+
+    try:
+        rc = sw_com._value(
+            doc, "ExportToDWG2",
+            path,                       # OutputPath
+            model_path,                 # ModelPath（已保存的零件）
+            SW_EXPORT_TO_DWG_SHEET_METAL,
+            True,                       # IncludeHidden?（沿用参考调用 True）
+            align_arg,                  # 12 double alignment
+            False,                      # IncludeSketch?（选项位控制）
+            False,
+            int(options),
+            None,
+        )
+    except Exception as exc:  # noqa: BLE001
+        rollback()
+        raise sw_com.SwError(
+            "EXPORT_FAILED：ExportToDWG2 调用失败（%s: %s）"
+            % (type(exc).__name__, str(exc)[:200])) from exc
+
+    exists = os.path.exists(path)
+    size = os.path.getsize(path) if exists else 0
+    if not rc or not exists or size <= 0:
+        rollback()
+        raise sw_com.SwError(
+            "EXPORT_FAILED：钣金展开 DXF 未生成（rc=%r, exists=%s, bytes=%d）。"
+            "请确认零件已保存且当前为展平态（flatten），目标路径可写。"
+            % (rc, exists, size))
+    if bak and os.path.exists(bak):
+        try:
+            os.remove(bak)
+        except OSError:
+            pass
+    entities = _count_dxf_entities(path)
+    return {
+        "ok": True,
+        "path": path,
+        "bytes": size,
+        "label": label,
+        "exportType": SW_EXPORT_TO_DWG_SHEET_METAL,
+        "options": options,
+        "includeBendLines": include_bend,
+        "includeSketches": include_sketch,
+        "includeHiddenEdges": include_hidden,
+        "mergeCoplanarFaces": merge_coplanar,
+        "includeBoundingBox": include_bbox,
+        "alignment": list(alignment),
+        "entities": entities,
+    }
+
+
 def _action_bend_state(doc, args, target_state, label):
     if not any(k == "SheetMetal" for _n, k, _f in _tree(doc)):
         raise sw_com.SwError(
@@ -464,6 +630,10 @@ def _action_bend_state(doc, args, target_state, label):
         "bendStateAfter": after,
         "flattened": after == 2,
     }
+    raw_dxf = (args.get("exportDxf") or args.get("dxfPath") or args.get("dxf_path")
+               or args.get("dxf"))
+    if raw_dxf and target_state == 2:
+        result["dxf"] = _export_flat_pattern_dxf(doc, args, raw_dxf, label=label)
     result.update(_snapshot(doc))
     return result
 
@@ -478,7 +648,10 @@ def sheet_metal(args):
       hem         选一条边建褶边：{hem_type, position?, reverse?, length_mm?,
                   gap_mm?, angle_deg?, radius_mm?, miter_gap_mm?,
                   edge_point_mm:[x,y,z] | edge_index}
-      flatten     展平（SetBendState 2）
+      flatten     展平（SetBendState 2）；传 exportDxf 可同时导出 2D 展开 DXF：
+                  {exportDxf:"D:\\out\\flat.dxf", overwrite?, includeBendLines?,
+                   includeSketches?, includeHiddenEdges?, mergeCoplanarFaces?,
+                   includeBoundingBox?, alignment?[12]}
       fold        折叠（SetBendState 3）
     """
     args = args or {}
