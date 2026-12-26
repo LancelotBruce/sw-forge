@@ -21,7 +21,10 @@
   ok    true/false；只有 op 行有意义
   ms    耗时
   code  失败码（DOC_BUDGET_BLANK / SW_BUSY …）
-  doc   {title, path, dirty, solids}
+  doc   {title, path, dirty, solids}（成功 op 的操作后快照）
+  targetDocKey  目标文档归属键（优先 args.doc 归一为 name:<文件名小写>；失败行也保留）
+  targetDocRef  原始 args.doc（截断 260 字符）
+  targetDoc     失败且无 args.doc 时尽力回读的活动文档快照（兜底归属）
   mem   SolidWorks 进程内存 MB（只在里程碑 op 上读，别把每个 op 都拖慢）
   res   回读摘要（体积/包围盒/新特征/落盘路径…）
   note  mark 行的说明
@@ -485,6 +488,32 @@ def start_session(version: str, op_count: int, ops_dir: str):
     return RUN["path"]
 
 
+def _doc_key_from_ref(ref):
+    """文档引用归一成审计归属键（文件名小写；裸文件名与全路径同键）。"""
+    text = str(ref or "").strip()
+    if not text:
+        return ""
+    if os.path.isabs(text) or os.path.sep in text or "/" in text:
+        try:
+            return "name:" + os.path.basename(os.path.normpath(os.path.expandvars(os.path.expanduser(text)))).lower()
+        except Exception:  # noqa: BLE001
+            pass
+    name = text.replace("\\", "/").rstrip("/").split("/")[-1].strip()
+    return ("name:" + name.lower()) if name else ""
+
+
+def _doc_key_from_facts(facts):
+    if not isinstance(facts, dict):
+        return ""
+    path = str(facts.get("path") or "").strip()
+    if path:
+        key = _doc_key_from_ref(path)
+        if key:
+            return key
+    title = str(facts.get("title") or "").strip()
+    return ("title:" + title.lower()) if title else ""
+
+
 def record_op(op: str, args: dict, reply: dict, started_perf: float):
     """一次 op 派发结束就记一条；build 额外展开成 N 条 step。
 
@@ -503,6 +532,7 @@ def record_op(op: str, args: dict, reply: dict, started_perf: float):
 
     ok = bool(reply.get("ok"))
     data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
+    doc_ref = str((args or {}).get("doc") or "").strip() if isinstance(args, dict) else ""
     is_plan = bool(data.get("plan"))
     plan_rejected = (not ok) and isinstance(args, dict) and (
         "plan" in args or "plan_digest" in args)
@@ -532,6 +562,21 @@ def record_op(op: str, args: dict, reply: dict, started_perf: float):
     else:
         message = str(reply.get("message") or "")
         entry["msg"] = message[:200]
+        facts = {}
+    # 归属键（T32 误报隔离）：派发前目标优先（args.doc），失败记录也保留；
+    # 没有显式目标时退回文档快照（失败时尽力取一次当前活动文档）。
+    target_key = _doc_key_from_ref(doc_ref) if doc_ref else ""
+    if not target_key and facts:
+        target_key = _doc_key_from_facts(facts)
+    if not target_key and not ok and op not in ("health_check", "recover", "selftest"):
+        fallback = _doc_facts()
+        if fallback:
+            entry["targetDoc"] = fallback
+            target_key = _doc_key_from_facts(fallback)
+    if target_key:
+        entry["targetDocKey"] = target_key
+    if doc_ref:
+        entry["targetDocRef"] = doc_ref[:260]
     _write(entry)
 
     # build 展开：一步一行，带上 SW 回读到的特征名；

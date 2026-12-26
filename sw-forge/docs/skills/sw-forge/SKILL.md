@@ -93,7 +93,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 2. 写前不确定先 `plan:true` 预检；几何从草图/草图面/基准开始，改尺寸/特征用 `feat_edit` 或 `param_set`。
 3. 每步失败先看 `code`/`rollback`/`geom`，用 `inspect`（质量属性/bbox/特征树，按需 `features`/`diag`）确认实体数、体积、bbox、特征。
 4. `save {doc, hash:true}` 或 `export` 拿回执（`sha256` 记入交付报告）。
-5. 交付前：`verify_delivery {doc, reopen:true}`（非重开场景用 `reopen:false`/`path`）+ `delivery_audit {action:"audit"}`；有 blocker 按 `affectedChecks[].refreshHint` 刷新后重验。
+5. 交付前：`verify_delivery {doc, reopen:true}`（非重开场景用 `reopen:false`/`path`）+ `delivery_audit {action:"audit", doc:"<目标文档>"}`（共享桥必须带 doc 隔离其他会话记录；`EVIDENCE_VIEW_BLOCKED`/`ENVIRONMENT_BUSY` 为占用阻塞，待空闲补 view；有 blocker 按 `affectedChecks[].refreshHint` 刷新后重验）。
 6. 收尾：关闭/删除临时件、检查临时卡；`journal_mark` 记结果；需要新会话/重载时遵守铁律 8。
 
 ## 决策路由（按需读 references）

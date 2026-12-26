@@ -10,7 +10,10 @@ verify_delivery（写 op，需要 doc；会按需关闭并重开零件）：
 
 delivery_audit（纯离线读录制流水账，不连接 SolidWorks）：
   audit     审计最近/指定 run：几何/保存/导出/回读/看图 + fresh_verify（要求最后一次
-            几何或导出之后有成功 verify_delivery，且盘上 sha256 仍与回执一致）
+            几何或导出之后有成功 verify_delivery，且盘上 sha256 仍与回执一致）。
+            支持可选 doc（标题或路径）按目标文档隔离：共享 run 中其他文档/无归属
+            的失败放 scope.excludedFailedOps，不计入本件；SW_BUSY 等环境占用单列
+            environmentBusyOps，不混入几何失败（view 占用降级 EVIDENCE_VIEW_BLOCKED）
   affected  只返回失败/过期检查项（affectedChecks）与建议刷新调用
   retire    把指定 run 标记为「已退役/不纳入交付」（必须给 reason；不删除原文件）
   unretire  撤销退役标记（可恢复）
@@ -46,6 +49,8 @@ _EXPORT_EXACT = {"export"}
 _EXPORT_PREFIXES = ("dwg_export", "mesh_export", "sm_export")
 _VIEW_OPS = {"view", "capture"}
 _SELF_OPS = {"delivery_audit", "journal", "journal_mark"}
+# 共享 SolidWorks 被占用/命令在跑：属于环境阻塞，不是本件几何失败。
+_ENV_BUSY_CODES = {"SW_BUSY", "SW_COM_BUSY", "COM_BUSY", "BUSY"}
 
 
 def op(func):
@@ -692,33 +697,111 @@ def _normalize_records(records):
     return out
 
 
-def _diag_row_key(row):
-    """取一条录制记录对应的文档键（优先规范路径，没有则退回标题）。"""
-    doc = row.get("doc") if isinstance(row.get("doc"), dict) else {}
-    res = row.get("res") if isinstance(row.get("res"), dict) else {}
+def _doc_key_from_ref(ref):
+    """把文档入参（全路径/裸文件名/标题）归一成同一把键，供跨记录归因。
+
+    失败记录通常没有操作后的 doc 快照，args.doc 也常是裸文件名；
+    成功记录则是完整路径。统一按文件名小写做键，二者才能互相对上。
+    """
+    text = str(ref or "").strip()
+    if not text:
+        return ""
+    try:
+        if os.path.isabs(text) or os.path.sep in text or "/" in text:
+            return "name:" + os.path.basename(os.path.normpath(_expand(text))).lower()
+    except Exception:  # noqa: BLE001
+        pass
+    name = text.replace("\\", "/").rstrip("/").split("/")[-1].strip()
+    return ("name:" + name.lower()) if name else ""
+
+
+def _row_doc_key(row):
+    """一条 op 记录归属的文档键。
+
+    优先级：录制时写入的 targetDocKey（派发前目标）→ args.doc → targetDoc 兜底
+    → 成功后的 doc 快照（path 优先，title 兜底）。
+    不能只依赖 doc 快照：共享桥上另一个会话切换活动文档后，操作后的快照可能张冠李戴。
+    """
+    row = row if isinstance(row, dict) else {}
+    explicit = str(row.get("targetDocKey") or "").strip()
+    if explicit:
+        return explicit
     args = row.get("args") if isinstance(row.get("args"), dict) else {}
-    path = doc.get("path") or res.get("path") or args.get("doc") or ""
-    path = str(path or "").strip()
-    if path and (os.path.isabs(path) or os.path.sep in path or "/" in path):
-        try:
-            return "path:" + os.path.normcase(os.path.abspath(_expand(path)))
-        except Exception:  # noqa: BLE001
-            pass
+    ref = str(args.get("doc") or "").strip()
+    if ref:
+        key = _doc_key_from_ref(ref)
+        if key:
+            return key
+    target = row.get("targetDoc") if isinstance(row.get("targetDoc"), dict) else {}
+    if target:
+        key = _doc_key_from_ref(target.get("path") or target.get("ref") or "")
+        if key:
+            return key
+        title = str(target.get("title") or "").strip()
+        if title:
+            return "title:" + title.lower()
+    doc = row.get("doc") if isinstance(row.get("doc"), dict) else {}
+    path = str(doc.get("path") or "").strip()
+    if path:
+        key = _doc_key_from_ref(path)
+        if key:
+            return key
     title = str(doc.get("title") or "").strip()
-    return ("title:" + title) if title else ""
+    if title:
+        return "title:" + title.lower()
+    res = row.get("res") if isinstance(row.get("res"), dict) else {}
+    for field in ("docPath", "doc"):
+        key = _doc_key_from_ref(res.get(field) or "")
+        if key:
+            return key
+    return ""
+
+
+def _diag_row_key(row):
+    """取一条录制记录对应的文档键（兼容旧调用名）。"""
+    return _row_doc_key(row)
+
+
+def _is_env_busy_row(row):
+    return str((row or {}).get("code") or "").strip().upper() in _ENV_BUSY_CODES
+
+
+def _resolve_audit_scope_key(ops, explicit_doc):
+    """确定本次审计的目标文档键与来源；不能唯一确定时退回旧的整 run 口径。"""
+    if str(explicit_doc or "").strip():
+        return _doc_key_from_ref(explicit_doc), "explicit"
+    for row in reversed(ops):
+        if row.get("op") != "verify_delivery" or not row.get("ok"):
+            continue
+        res = row.get("res") if isinstance(row.get("res"), dict) else {}
+        key = _row_doc_key(row) or _doc_key_from_ref(res.get("path") or "")
+        if key:
+            return key, "lastVerify"
+    for row in reversed(ops):
+        if row.get("op") != "save" or not row.get("ok"):
+            continue
+        key = _row_doc_key(row)
+        if key:
+            return key, "lastSave"
+    keys = {key for key in (_row_doc_key(row) for row in ops) if key}
+    if len(keys) == 1:
+        return next(iter(keys)), "singleDoc"
+    return "", ""
 
 
 def _later_same_op_success(failed, ops):
     """同一文档上，失败 op 之后是否已有同名 op 成功重试（返回那条成功记录）。"""
     fseq = _seq_of(failed)
     fop = str(failed.get("op") or "")
-    fkey = _diag_row_key(failed)
+    fkey = _row_doc_key(failed)
+    if not fkey:
+        return None
     for row in ops:
         if _seq_of(row) <= fseq or not row.get("ok"):
             continue
         if str(row.get("op") or "") != fop:
             continue
-        if _diag_row_key(row) != fkey:
+        if _row_doc_key(row) != fkey:
             continue
         return row
     return None
@@ -731,7 +814,8 @@ def _later_fresh_verify_success(failed, last_verify_ok, verify_anchor):
     vseq = _seq_of(last_verify_ok)
     if vseq <= _seq_of(failed) or vseq <= verify_anchor:
         return None
-    if _diag_row_key(last_verify_ok) != _diag_row_key(failed):
+    fkey = _row_doc_key(failed)
+    if not fkey or _row_doc_key(last_verify_ok) != fkey:
         return None
     return last_verify_ok
 
@@ -761,6 +845,8 @@ def _doc_label_from_key(key):
         return os.path.basename(text[5:])
     if text.startswith("title:"):
         return text[6:]
+    if text.startswith("name:"):
+        return text[5:]
     return text
 
 
@@ -848,7 +934,7 @@ def _empty_result(action, run="", reason=""):
     return info
 
 
-def _audit(run=""):
+def _audit(run="", doc=""):
     try:
         recent = recorder.runs(1)
     except Exception:  # noqa: BLE001
@@ -864,10 +950,41 @@ def _audit(run=""):
     records = _normalize_records(raw_records)
 
     session = next((r for r in records if r.get("kind") == "session"), None)
-    ops = [r for r in records
-           if r.get("kind") == "op" and str(r.get("op") or "") not in _SELF_OPS]
+    all_ops = [r for r in records
+               if r.get("kind") == "op" and str(r.get("op") or "") not in _SELF_OPS]
     steps = [r for r in records if r.get("kind") == "step"]
     marks = [r for r in records if r.get("kind") == "mark"]
+
+    scope_ref = str(doc or "").strip()
+    scope_key, scope_source = _resolve_audit_scope_key(all_ops, scope_ref)
+    if scope_key:
+        ops = []
+        excluded_ops = []
+        for row in all_ops:
+            if _row_doc_key(row) == scope_key:
+                ops.append(row)
+            else:
+                excluded_ops.append(row)
+    else:
+        ops = list(all_ops)
+        excluded_ops = []
+    unattributed_ops = [row for row in excluded_ops if not _row_doc_key(row)]
+    excluded_failed_ops = [row for row in excluded_ops if not row.get("ok")]
+    scope_info = {
+        "doc": scope_ref or _doc_label_from_key(scope_key),
+        "docKey": scope_key,
+        "source": scope_source,
+        "mode": "doc" if scope_key else "run",
+        "matchedOps": len(ops),
+        "excludedOps": len(excluded_ops),
+        "unattributedOps": len(unattributed_ops),
+        "unattributedFailedOps": len([row for row in unattributed_ops if not row.get("ok")]),
+        "excludedFailedOps": [
+            {"seq": _seq_of(row), "op": row.get("op"), "code": row.get("code") or "",
+             "docKey": _row_doc_key(row)}
+            for row in excluded_failed_ops[:20]
+        ],
+    }
     diag_info = _diag_audit_state(ops)
     diag_view_seqs = {_seq_of(r) for r in diag_info["diagnosticViews"]}
 
@@ -915,12 +1032,23 @@ def _audit(run=""):
     export_seq = _seq_of(last_export) if last_export else 0
     verify_anchor = max(geom_seq, export_seq)
     failed_ops = [r for r in ops if not r.get("ok")]
-    resolved_failed = _resolve_failed_ops(failed_ops, ops, last_verify_ok, verify_anchor)
-    unresolved_failed = [r for r in failed_ops if id(r) not in resolved_failed]
+    env_failed_ops = [r for r in failed_ops if _is_env_busy_row(r)]
+    hard_failed_ops = [r for r in failed_ops if not _is_env_busy_row(r)]
+    resolved_failed = _resolve_failed_ops(hard_failed_ops, ops, last_verify_ok, verify_anchor)
+    unresolved_failed = [r for r in hard_failed_ops if id(r) not in resolved_failed]
 
     checks = []
     blockers = []
     warnings = []
+    view_blocked = False
+    view_blocked_rows = []
+    if scope_key and scope_ref and not ops:
+        blockers.append({
+            "code": "AUDIT_SCOPE_NOT_FOUND",
+            "message": "指定审计文档 %s 在本次 run 流水里没有匹配记录；请核对 doc 或 run。" % scope_ref,
+            "doc": scope_ref,
+            "docKey": scope_key,
+        })
     if last_geom:
         save_check = _check("fresh_save", "保存晚于最近几何变更", "save",
                             last_save, geom_seq, "sw_forge_save", "save")
@@ -930,6 +1058,22 @@ def _audit(run=""):
                                last_inspect, geom_seq, "sw_forge_mass_properties", "inspect")
         view_check = _check("fresh_view", "看图证据晚于最近几何变更", "view",
                             last_view, geom_seq, "sw_forge_view", "view")
+        view_blocked_rows = [
+            r for r in env_failed_ops
+            if str(r.get("op") or "") in _VIEW_OPS and _seq_of(r) > geom_seq
+        ]
+        view_blocked = bool(view_blocked_rows and not view_check["ok"])
+        if view_blocked:
+            blocked_row = view_blocked_rows[-1]
+            view_check["status"] = "blocked"
+            view_check["blockedByEnvironment"] = True
+            view_check["blockedBySeq"] = _seq_of(blocked_row)
+            view_check["blockedByCode"] = blocked_row.get("code") or ""
+            view_check["detail"] = (
+                "最近一次看图尝试（seq=%s %s）被环境占用阻断（%s），未取到新图；"
+                "这不是本件几何失败，待 SolidWorks 空闲后重试 view。"
+                % (_seq_of(blocked_row), blocked_row.get("op"), blocked_row.get("code") or "")
+            )
         checks.extend([save_check, export_check, inspect_check, view_check])
         if not save_check["ok"]:
             blockers.append({
@@ -955,13 +1099,27 @@ def _audit(run=""):
                 "refresh": export_check["refreshHint"],
             })
         if not view_check["ok"]:
-            warnings.append({
-                "code": "EVIDENCE_VIEW_STALE",
-                "message": "最后一次几何变更之后没有成功看图证据。",
-                "seq": geom_seq,
-                "refresh": view_check["refreshHint"],
-            })
-        late_failed_all = [r for r in failed_ops if _seq_of(r) > geom_seq]
+            if view_blocked:
+                blocked_row = view_blocked_rows[-1]
+                warnings.append({
+                    "code": "EVIDENCE_VIEW_BLOCKED",
+                    "message": "最后一次几何变更之后看图尝试（seq=%s %s）因 SolidWorks 环境占用（%s）未执行，"
+                               "未取到新图；不属于本件几何失败，待空闲后重试 view。"
+                               % (_seq_of(blocked_row), blocked_row.get("op"),
+                                  blocked_row.get("code") or ""),
+                    "seq": _seq_of(blocked_row),
+                    "op": blocked_row.get("op"),
+                    "environmentBusy": True,
+                    "refresh": view_check["refreshHint"],
+                })
+            else:
+                warnings.append({
+                    "code": "EVIDENCE_VIEW_STALE",
+                    "message": "最后一次几何变更之后没有成功看图证据。",
+                    "seq": geom_seq,
+                    "refresh": view_check["refreshHint"],
+                })
+        late_failed_all = [r for r in hard_failed_ops if _seq_of(r) > geom_seq]
         late_failed = [r for r in late_failed_all if id(r) not in resolved_failed]
         late_resolved = [
             {"seq": _seq_of(r), "op": r.get("op"),
@@ -1060,6 +1218,23 @@ def _audit(run=""):
                 "op": last_diag_view.get("op") or "capture",
                 "refresh": "sw_forge_view（op=view 或 capture，不带 allow_diag_color）",
             })
+
+    # 环境占用（如共享 SW 被其他会话/对话框占用）单列，不混入本件几何失败；
+    # 已由 EVIDENCE_VIEW_BLOCKED 表达的 view 占用不重复告警。
+    env_uncovered = [
+        r for r in env_failed_ops
+        if not (view_blocked and str(r.get("op") or "") in _VIEW_OPS)
+    ]
+    if env_uncovered:
+        warnings.append({
+            "code": "ENVIRONMENT_BUSY",
+            "message": "SolidWorks 环境占用导致 %d 条 op 未执行（%s）；未计入本件几何失败，待空闲后重试。"
+                       % (len(env_uncovered), ", ".join(
+                           sorted({str(r.get("op")) for r in env_uncovered}))),
+            "ops": [r.get("op") for r in env_uncovered],
+            "codes": sorted({str(r.get("code") or "") for r in env_uncovered}),
+            "environmentBusy": True,
+        })
 
     if verify_anchor:
         v_seq = _seq_of(last_verify_ok) if last_verify_ok else 0
@@ -1176,6 +1351,10 @@ def _audit(run=""):
             {"seq": _seq_of(r), "op": r.get("op"), "code": r.get("code") or ""}
             for r in unresolved_failed
         ],
+        "environmentBusyOps": [
+            {"seq": _seq_of(r), "op": r.get("op"), "code": r.get("code") or ""}
+            for r in env_failed_ops
+        ],
         "geomSeq": geom_seq,
         "verifyAnchorSeq": verify_anchor,
     }
@@ -1184,6 +1363,7 @@ def _audit(run=""):
         "action": "audit",
         "run": resolved,
         "path": bundle.get("path") or "",
+        "scope": scope_info,
         "retired": retired,
         "retiredInfo": retired_info or None,
         "verdict": verdict,
@@ -1198,6 +1378,9 @@ def _audit(run=""):
             "failedOps": len(failed_ops),
             "resolvedFailedOps": len(resolved_failed),
             "unresolvedFailedOps": len(unresolved_failed),
+            "environmentBusyOps": len(env_failed_ops),
+            "excludedOps": len(excluded_ops),
+            "unattributedOps": len(unattributed_ops),
             "steps": len(steps),
             "marks": len(marks),
         },
@@ -1494,12 +1677,13 @@ def delivery_audit(args):
     if action not in ("audit", "affected", "retire", "unretire"):
         _bad("action 只认 audit/affected/retire/unretire")
     run = str(args.get("run") or "").strip()
+    doc = str(args.get("doc") or "").strip()
 
     if action == "audit":
-        return _audit(run)
+        return _audit(run, doc)
 
     if action == "affected":
-        result = _audit(run)
+        result = _audit(run, doc)
         result["action"] = "affected"
         result["affectedOnly"] = True
         return result

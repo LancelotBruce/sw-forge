@@ -1,5 +1,11 @@
 # 版本记录
 
+## [未发布] 2026-12-26（T32：delivery_audit 共享 run 并发误报隔离）
+- 归属隔离：`recorder.record_op` 在 op 记录新增 `targetDocKey`（优先 `args.doc` 归一成 `name:<文件名小写>`，失败行也保留；无 `args.doc` 的失败行尽力回读活动文档记入 `targetDoc` 兜底），`targetDocRef` 保留原始引用；成功行不再只靠操作后 `doc` 快照归因。
+- 审计隔离：`delivery_audit`（audit/affected）新增可选 `doc`（标题/路径/裸文件名）；`_audit` 先解析目标文档键（显式 doc → 最近成功 verify_delivery → 最近成功 save → 单文档回退），把 `ops` 切成目标文档与 external/unattributed；`last_geom/save/export/inspect/view/verify`、`failed_ops`、`diag_tint`、`verify_anchor` 全部只在目标文档切片上计算，其他文档失败只进 `scope.excludedFailedOps`，无归属失败只计数不扣本件；显式 doc 在本 run 无记录时阻断 `AUDIT_SCOPE_NOT_FOUND`。`_diag_row_key` 改用同一 `_row_doc_key`（`targetDocKey` → `args.doc` → `targetDoc` → `doc.path/title`），裸文件名与全路径同键，自身失败后同名 op 重试成功可正确消解。
+- 环境占用分流：`SW_BUSY`/`SW_COM_BUSY`/`COM_BUSY`/`BUSY` 归 `environmentBusyOps`，不计入 `FAILED_OPS_PRESENT`/`FAILED_OP_AFTER_GEOMETRY`；最近看图尝试被占用阻断时 `fresh_view` 标 `status=blocked` 并告警 `EVIDENCE_VIEW_BLOCKED`（不谎称 fresh，也不冒充几何失败），其他环境占用未覆盖时单独告警 `ENVIRONMENT_BUSY`。真实目标文档失败仍按原规则阻断/告警。
+- 回归：新增 `scripts/regression_delivery_audit_scope.py` 6/6 PASS（跨文档/无归属隔离、targetDocKey 重试消解、他件真实失败单独审计仍检出、diag_tint 按文档隔离、scope 未命中阻断、录制失败行归属/args.doc 优先）；既有 `regression_delivery_audit_transient.py` 4/4、`regression_delivery_audit_diag.py` 3/3、`regression_verify_receipt_recent_runs.py` 8/8、`regression_verify_surface.py`、`regression_verification_summary.py` 10/10 全部 PASS；`contract.py --check` OK（103 工具 / 142 op 不变）。真实共享 run `20261226-170506-39972` 离线重放：按 `锥形玻璃壶_v1.SLDPRT` 审计 verdict=warn、blockers=[]，`drawing_dimension` 两条失败进外部/无归属，本件 `feat_fillet`(52→68)/`save`(53→58) 已消解，`view SW_BUSY` 降级 `EVIDENCE_VIEW_BLOCKED`，仅保留真实缺证据的 `EVIDENCE_EXPORT_STALE`。**实机验收：未验收**（`delivery_audit` 纯离线，待运行副本同步/reload 后经桥复核）。
+
 ## [未发布] 2026-12-26（P9：工程图视图清单、SVG 与钣金展平 DXF 的公共 COM 支撑）
 - `sw_drawing.drawing_views()` 补每视图清单字段：`positionMm`（3 维 mm，`centerMm` 保留前两维兼容）、`scaleRatio`/`useSheetScale`/`orientation` 与 `annotationCount`（`IView.GetAnnotationCount()`，缺接口时退回 `GetAnnotations` 长度）；`drawing_review` 顶层 `views` 与 `checks.viewList` 逐项输出，兼容旧字段与旧报告结构。
 - 离线回归 `scripts/regression_p9_drawing_export.py` 5/5 PASS（含假 IView 字段、review 报告清单、DXF→SVG、dwg_export SVG、钣金 flatten 导出）；实机验收待 SolidWorks 空闲补验，本地 commit 未 push。
