@@ -948,6 +948,17 @@ def save_in_place(doc, rebuilt: bool = False) -> dict[str, Any]:
     if out["dirty"]:
         out["error"] = "Save2 报成功但文档仍有未保存改动"
         return out
+    # 空文件判失败：Save2 报成功但磁盘文件 0 字节，不能当成功交付。
+    try:
+        size = int(os.path.getsize(doc_path(doc)))
+    except OSError as exc:
+        out["error"] = f"OUTPUT_SIZE_UNAVAILABLE：保存后读不到文件大小（{exc}）"
+        return out
+    if size <= 0:
+        out["bytes"] = size
+        out["error"] = f"EMPTY_OUTPUT：Save2 报成功但文件为 {size} 字节（{doc_path(doc)}）"
+        return out
+    out["bytes"] = size
     out["ok"] = True
     # 慢存盘提示：工程图首次存盘要整图重建（#4 手轮实测 212 706 ms，SW 界面
     # 全程无响应），调用方 120 s 前台超时后容易误判"还在跑"。把耗时说清楚，
@@ -1059,9 +1070,18 @@ def save_as(doc, path: str, backup: bool = True, rebuilt: bool = False) -> dict[
             errors_nonzero = bool(errors_val)
     # SaveAs 的 Errors 是错误码，不是警告；rc 真且文件存在但 errors 非零，
     # 说明 SW 自己报了写盘失败/内容不完整，不能当成功交付。
-    out["ok"] = bool(rc) and os.path.exists(target) and not errors_nonzero
+    file_exists = os.path.exists(target)
+    size = None
+    size_error = ""
+    if file_exists:
+        try:
+            size = int(os.path.getsize(target))
+        except OSError as exc:
+            size_error = f"{type(exc).__name__}: {exc}"
+    out["ok"] = (bool(rc) and file_exists and not errors_nonzero
+                 and not size_error and size is not None and size > 0)
     if out["ok"]:
-        out["bytes"] = os.path.getsize(target)
+        out["bytes"] = size
         if bak and os.path.exists(bak):
             try:
                 os.remove(bak)
@@ -1070,10 +1090,19 @@ def save_as(doc, path: str, backup: bool = True, rebuilt: bool = False) -> dict[
     else:
         rollback()
         if not out["error"]:
-            if errors_nonzero and bool(rc) and os.path.exists(target):
+            if errors_nonzero and bool(rc) and file_exists:
                 out["error"] = (
                     f"SaveAs 报错（errors={out['errors']} / warnings={out['warnings']}），"
                     "已回滚目标文件，避免把半成品当成功")
+            elif size_error:
+                out["error"] = (
+                    f"OUTPUT_SIZE_UNAVAILABLE：SaveAs 后读不到目标文件大小（{size_error}），"
+                    "已回滚目标文件")
+            elif size == 0:
+                out["error"] = (
+                    f"EMPTY_OUTPUT：SaveAs 报成功但目标文件为 0 字节"
+                    f"（errors={out['errors']}, warnings={out['warnings']}），"
+                    "已回滚目标文件，避免把空文件当成功")
             else:
                 out["error"] = (
                     f"SaveAs 返回 {rc!r} 且目标不存在（errors={out['errors']}, warnings={out['warnings']}）")

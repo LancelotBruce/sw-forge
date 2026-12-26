@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""离线回归：保存前验证（复用 snapshot、避免二次重建）+ SaveAs errors 判失败（不连 SolidWorks）。"""
+"""离线回归：保存前验证（复用 snapshot、避免二次重建）+ SaveAs errors/空文件判失败（不连 SolidWorks）。"""
 
 import os
 import sys
@@ -176,6 +176,75 @@ def test_save_as_errors_nonzero_is_failure():
             assert os.path.getsize(target) == len(b"fake-sldprt")
         finally:
             _restore(sw_document, saved_swd)
+
+
+def test_save_as_and_export_empty_output_is_failure():
+    class FakeVariant:
+        def __init__(self, vt, value=None):
+            self.value = value
+
+    fake_pycom = SimpleNamespace(VT_BYREF=1, VT_I4=2, VT_DISPATCH=5)
+    with tempfile.TemporaryDirectory() as td:
+        target = os.path.join(td, "x.stl")
+
+        class EmptyDoc:
+            GetPathName = os.path.join(td, "old.SLDPRT")
+
+            class Extension:
+                @staticmethod
+                def SaveAs(name, version, options, export_data, errs, warns):
+                    with open(name, "wb"):
+                        pass
+                    errs.value = 0
+                    warns.value = 0
+                    return True
+
+        saved_swd = _patch(sw_document,
+                           pythoncom=fake_pycom,
+                           VARIANT=FakeVariant,
+                           _ensure_rebuilt_before_save=lambda doc: "")
+        try:
+            # 新目标：0 字节判失败并删掉半成品
+            bad = sw_document.save_as(EmptyDoc(), target, rebuilt=True)
+            assert bad["ok"] is False and bad["error"].startswith("EMPTY_OUTPUT"), bad
+            assert not os.path.exists(target), "空文件应回滚删除"
+            # 导出同样走 save_as：_extension_save_as 委托路径也必须拒绝 0 字节
+            bad_export = fs._extension_save_as(EmptyDoc(), target, rebuilt=True)
+            assert bad_export["ok"] is False and bad_export["error"].startswith("EMPTY_OUTPUT"), bad_export
+            assert not os.path.exists(target)
+            # 已有目标：空输出必须回滚并恢复旧文件，备份不残留
+            with open(target, "wb") as fh:
+                fh.write(b"old-good-file")
+            bad2 = sw_document.save_as(EmptyDoc(), target, rebuilt=True)
+            assert bad2["ok"] is False and bad2["error"].startswith("EMPTY_OUTPUT"), bad2
+            with open(target, "rb") as fh:
+                assert fh.read() == b"old-good-file"
+            assert not any(n.startswith("x.stl.saveas-backup-") for n in os.listdir(td))
+        finally:
+            _restore(sw_document, saved_swd)
+
+
+def test_save_in_place_empty_output_is_failure():
+    with tempfile.TemporaryDirectory() as td:
+        target = os.path.join(td, "x.SLDPRT")
+        with open(target, "wb") as fh:
+            fh.write(b"fake-sldprt")
+        saved = _patch(sw_document,
+                       is_read_only=lambda doc: False,
+                       doc_path=lambda doc: target,
+                       is_dirty=lambda doc: False,
+                       _ensure_rebuilt_before_save=lambda doc: "",
+                       _value=lambda doc, name, *args: 0)
+        try:
+            good = sw_document.save_in_place(object())
+            assert good["ok"] is True and good["bytes"] == len(b"fake-sldprt"), good
+            # 模拟 SW 报成功但把文件写成 0 字节
+            open(target, "wb").close()
+            bad = sw_document.save_in_place(object())
+            assert bad["ok"] is False and bad["error"].startswith("EMPTY_OUTPUT"), bad
+            assert bad["bytes"] == 0
+        finally:
+            _restore(sw_document, saved)
 
 
 def main():
