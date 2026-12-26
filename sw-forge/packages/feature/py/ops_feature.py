@@ -862,7 +862,24 @@ def _ray_top_tolerance(args, allow_radius_legacy=False, allow_tolerance=True):
     return None
 
 
-def _edge_pick_info(edge, origin_mm=None, edge_index=None):
+def _edge_adjacent_surface_types(edge):
+    """命中边两侧面的曲面类型；读不到就返回空列表，不阻断选边。"""
+    try:
+        faces = list(sw_com._value(edge, "GetTwoAdjacentFaces2") or [])
+    except Exception:  # noqa: BLE001
+        return []
+    kinds = []
+    for face in faces[:2]:
+        try:
+            _, kind, _ = _face_surface(face)
+        except Exception:  # noqa: BLE001
+            continue
+        if kind and kind not in kinds:
+            kinds.append(kind)
+    return kinds
+
+
+def _edge_pick_info(edge, origin_mm=None, edge_index=None, with_adjacency=False):
     """单条命中边的身份信息：优先端点中点/长度，失败时用最近点兜底。"""
     span = _edge_span_mm(edge)
     out = dict(span) if span else {"mid_mm": None, "len_mm": None}
@@ -877,6 +894,14 @@ def _edge_pick_info(edge, origin_mm=None, edge_index=None):
             out["originDistMm"] = round(_dist3_mm(hit, origin_mm), 3)
     if edge_index is not None:
         out["edgeIndex"] = int(edge_index)
+    if with_adjacency:
+        kinds = _edge_adjacent_surface_types(edge)
+        if kinds:
+            out["adjacentSurfaceTypes"] = kinds
+            # 圆弧圆角面是 torus；它旁边的边界边多是既有圆角的切向边，
+            # 拿来直接再倒圆角通常会被 SW 返回空（见 T24 锥形玻璃壶现场）。
+            if "torus" in kinds:
+                out["suspectedFilletTangentEdge"] = True
     return out
 
 
@@ -978,7 +1003,7 @@ def _pick_edges_by_ray(doc, edges, origin_mm, direction_mm, radius_mm=0.5, appen
             info = None
             try:
                 sel_obj = mgr.GetSelectedObject6(i, -1)
-                info = _edge_pick_info(sel_obj, origin_mm)
+                info = _edge_pick_info(sel_obj, origin_mm, with_adjacency=True)
             except Exception:  # noqa: BLE001
                 info = None
             picked.append(info or {"mid_mm": None, "len_mm": None})
@@ -1000,6 +1025,95 @@ def _selected_edge_count(doc):
         return int(doc.SelectionManager.GetSelectedObjectCount2(-1) or 0)
     except Exception:  # noqa: BLE001
         return None
+
+
+def _edge_selection_brief(edge_selections):
+    """把每条射线的命中结果压成一行，用于阻断/失败错误说明。"""
+    parts = []
+    for item in edge_selections or []:
+        selected = item.get("selected") or []
+        label = "射线%s" % item.get("index")
+        if not selected:
+            parts.append("%s未新增边" % label)
+            continue
+        hits = []
+        for info in selected[:3]:
+            mid = info.get("mid_mm") if info.get("mid_mm") is not None else info.get("hit_mm")
+            desc = "mid=%s len=%s" % (mid, info.get("len_mm"))
+            kinds = info.get("adjacentSurfaceTypes") or []
+            if kinds:
+                desc += " 邻面=%s" % "/".join(kinds)
+            hits.append(desc)
+        parts.append("%s新增%d条(%s)" % (label, len(selected), "；".join(hits)))
+    return "；".join(parts)
+
+
+def _preflight_edge_ray_selection(specs, picked, edge_selections, noun, doc):
+    """写前核对 edges[] 射线与实体选择集是否一一对应；不满足则零改动阻断。
+
+    允许单条射线显式放大容差选中多条边（selected > rays），但要求每条射线都新增边
+    且总选中边数不少于射线数；重复命中同边/漏选（selected < rays 或某条射线新增 0 条）
+    在调用 FeatureFillet3 / InsertFeatureChamfer 之前阻断，避免半成功特征。
+    """
+    missing = [item for item in edge_selections
+               if int(item.get("selectedCount") or 0) == 0]
+    sel = _selected_edge_count(doc)
+    actual = sel if sel is not None else len(picked)
+    if missing or actual < len(specs):
+        brief = _edge_selection_brief(edge_selections)
+        hints = "；".join(
+            _format_candidate_hint(item)
+            for item in (missing or edge_selections))
+        _clear_selection(doc)
+        exc = sw_com.SwError(
+            "EDGE_SELECTION_INCOMPLETE：%s edges 给了 %d 条射线，最终选中 %d 条边"
+            "（期望每条射线各新增 1 条边），已阻断且未创建%s特征；%s。%s。"
+            "请检查 origin_mm/direction_mm 是否重复命中同一边或漏选，"
+            "可先用 feat_pick 确认每条射线各命中一条边。"
+            % (noun, len(specs), actual, noun, brief, hints))
+        exc.data = {
+            "edgePoints": len(specs),
+            "edgesSelected": actual,
+            "edgesPicked": len(picked),
+            "edgeSelections": edge_selections,
+            "raysWithoutNewEdge": [item.get("index") for item in missing],
+        }
+        raise exc
+    return actual
+
+
+def _edge_feature_failure_error(code, base_message, edge_selections, noun, doc):
+    """特征 API 返回空时带出命中边信息与疑似切向边提示，并清空选择集。"""
+    selected_count = _selected_edge_count(doc)
+    brief = _edge_selection_brief(edge_selections)
+    tangent = []
+    for item in edge_selections or []:
+        for info in item.get("selected") or []:
+            if info.get("suspectedFilletTangentEdge"):
+                tangent.append({
+                    "ray": item.get("index"),
+                    "mid_mm": info.get("mid_mm") if info.get("mid_mm") is not None else info.get("hit_mm"),
+                    "adjacentSurfaceTypes": info.get("adjacentSurfaceTypes") or [],
+                })
+    _clear_selection(doc)
+    msg = "%s：%s" % (code, base_message)
+    if brief:
+        msg += "；本次选中边：" + brief
+    if tangent:
+        msg += ("；命中边邻接 torus 圆角面，疑似既有圆角切向边，不能直接再用%s处理；"
+                "请改用 feat_pick 从型腔/外侧斜向选目标棱边并核对 hit_mm，"
+                "或换一条不经过切边的射线" % noun)
+    elif edge_selections:
+        msg += "；请核对命中边中点/邻面，或用 feat_pick 从非切向方向重新选边"
+    elif selected_count is not None:
+        msg += "；当前选择集有 %d 条边，请先用 feat_pick 确认命中边中点/邻面再重试" % selected_count
+    exc = sw_com.SwError(msg)
+    exc.data = {
+        "edgesSelected": selected_count,
+        "edgeSelections": edge_selections or [],
+        "suspectedTangentEdges": tangent,
+    }
+    return exc
 
 
 # ------------------------------------------------------------ 辅助：特征树
@@ -1504,15 +1618,23 @@ def feat_fillet(args):
             hints = "；".join(_format_candidate_hint(item) for item in edge_selections)
             raise sw_com.SwError(
                 "NO_EDGE：%d 条射线一条边都没打中，没东西可圆角（%s）" % (len(specs), hints))
+        _preflight_edge_ray_selection(specs, picked, edge_selections, "圆角", doc)
 
     # 当前选择集里的边：由前置 sw_feat_pick 通过 SelectByRay 已选中，
     # SelectByRay 的 Append 会把命中的边放进 SW 的选择集，FeatureFillet3
     # 直接作用于当前选择。SW 本机没有“取当前选择集列表”的公开 API，
     # 所以不再需要传 edge_indices——调用方先 pick，再 fillet。
     r = radius_mm * MM
+    feature_count_before = _feature_count(doc)
     result = fm.FeatureFillet3(2, r, 0, 0, 0, 0, 0, 0, None, None, None, None, None, None)
     if result is None:
-        raise sw_com.SwError("FILLET_FAILED：FeatureFillet3 返回空（Options 必须是 2，半径 %smm）" % radius_mm)
+        exc = _edge_feature_failure_error(
+            "FILLET_FAILED",
+            "FeatureFillet3 返回空（Options 必须是 2，半径 %smm）" % radius_mm,
+            edge_selections if specs else [], "圆角", doc)
+        exc.data["featureCountBefore"] = feature_count_before
+        exc.data["featureCountAfter"] = _feature_count(doc)
+        raise exc
     out = {
         "ok": True,
         "op": "fillet",
@@ -1589,12 +1711,20 @@ def feat_chamfer(args):
             hints = "；".join(_format_candidate_hint(item) for item in edge_selections)
             raise sw_com.SwError(
                 "NO_EDGE：%d 条射线一条边都没打中，没东西可倒角（%s）" % (len(specs), hints))
+        _preflight_edge_ray_selection(specs, picked, edge_selections, "倒角", doc)
 
     w = width_mm * MM
     ang = math.radians(angle_deg)
+    feature_count_before = _feature_count(doc)
     result = fm.InsertFeatureChamfer(1, 1, w, ang, w, 0, 0, 0)
     if result is None:
-        raise sw_com.SwError("CHAMFER_FAILED：InsertFeatureChamfer 返回空（ChamferType 必须是 1）")
+        exc = _edge_feature_failure_error(
+            "CHAMFER_FAILED",
+            "InsertFeatureChamfer 返回空（ChamferType 必须是 1）",
+            edge_selections if specs else [], "倒角", doc)
+        exc.data["featureCountBefore"] = feature_count_before
+        exc.data["featureCountAfter"] = _feature_count(doc)
+        raise exc
     out = {
         "ok": True,
         "op": "chamfer",

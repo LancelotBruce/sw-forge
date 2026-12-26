@@ -2,6 +2,14 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-26（T24：feat_fillet / feat_chamfer 选边写前预检与切向边诊断）
+
+对照工具缺口清单：`solidworks-automation-skill` 的 `solidworks_fillet` / `solidworks_chamfer` 采用 B-Rep 几何筛选 + `dry_run` 预览 + 空选择不创建特征，避免静默继续；但其 `references/edge-selection.md` 也明确“曲面间相切边（例如已有圆角产生的切边）会被当普通边返回，连续倒圆角可能选中前一组切边”，未自动解决多射线重复命中/切向边误选。按本地现场补齐：
+
+- `feat_fillet` / `feat_chamfer` 的 `edges[]` 在调用特征 API 前做写前预检：核对每条射线均有新增边且选择集边数不少于射线数。重复命中同一边/漏选不再生成半成功特征，直接 `EDGE_SELECTION_INCOMPLETE`（零改动、清选择集，错误 `data` 带 `edgeSelections`/`candidates`/`raysWithoutNewEdge`）；保留单条射线显式大容差选中多条边（`selected > rays`）的旧行为与 warning。
+- 命中边信息新增 `adjacentSurfaceTypes`（两侧面类型）与 `suspectedFilletTangentEdge`（邻接 `torus` 圆角面时标记疑似切向边）；`FeatureFillet3` / `InsertFeatureChamfer` 返回空时错误附命中边中点/长度/邻面、疑似切向边与改用 `feat_pick` 斜向选边提示，清空选择集，`data` 回传 `edgeSelections`/`suspectedTangentEdges`/`featureCountBefore`/`featureCountAfter`。
+- 新增离线回归 `scripts/regression_fillet_edge_preflight.py`（6 例 PASS：同边重复阻断、双射线成功、漏选候选提示、倒角同预检、torus 切向边失败诊断、前后特征数）；`scripts/regression_fillet_ray_tolerance.py` PASS；`scripts/contract.py --check` OK。未改参数/契约/版本；实机复核待 SW 空闲。
+
 ## [未发布] 2026-12-26（feat_fillet 射线容差不再继承圆角半径 + 命中/候选回执）
 
 - `feat_fillet` 多边模式每条射线的选边容差默认 `0.3mm`，优先读 `edges[i].ray_radius_mm`/`tolerance_mm`（旧字段 `radius_mm` 按射线容差解释），其次顶层显式 `ray_radius_mm`/`tolerance_mm`；**顶层 `radius_mm`（成品圆角半径）不再作为回退容差**（2026-12-26 圆盘提手座_v1 实测 R16 圆角因回退到 radius_mm 把 4mm 外的棱边一起抓进来）。
