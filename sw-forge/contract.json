@@ -3,9 +3,9 @@
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
     "tools": 101,
-    "ops": 139,
+    "ops": 140,
     "mcpTools": 3,
-    "opOnly": 38,
+    "opOnly": 39,
     "byPackage": {
       "core": {
         "tools": 31,
@@ -13,7 +13,7 @@
       },
       "feature": {
         "tools": 25,
-        "ops": 31
+        "ops": 32
       },
       "surface": {
         "tools": 8,
@@ -55,6 +55,7 @@
     "doc_tree",
     "feat_delete",
     "feat_rename",
+    "feat_rib",
     "feat_suppress",
     "feat_unsuppress",
     "file_folder",
@@ -1748,6 +1749,17 @@
       }
     },
     {
+      "name": "feat_rib",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "筋特征：把开放草图轮廓沿法向生成筋（IFeatureManager.InsertRib）。",
+      "support": {
+        "level": "beta",
+        "reason": "新增筋特征（InsertRib）；支持整草图/草图段选择、单双侧与拔模参数，已按支座练习件实机建模验证",
+        "since": "0.2.5"
+      }
+    },
+    {
       "name": "feat_shell",
       "package": "feature",
       "file": "packages/feature/py/ops_feature.py",
@@ -2531,14 +2543,14 @@
       },
       "ops": {
         "stable": 120,
-        "beta": 18,
+        "beta": 19,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
         "stable": 210,
-        "beta": 29,
+        "beta": 30,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
@@ -2574,6 +2586,11 @@
         "level": "beta",
         "reason": "仅验证基础弯曲创建；Bending 无 GetDefinition/专用数据对象，D1/D2 不驱动几何，改变形参数请删除后用 feat_flex 重建",
         "since": "0.2.3"
+      },
+      "feat_rib": {
+        "level": "beta",
+        "reason": "新增筋特征（InsertRib）；支持整草图/草图段选择、单双侧与拔模参数，已按支座练习件实机建模验证",
+        "since": "0.2.5"
       },
       "feat_sweep_cut": {
         "level": "beta",
