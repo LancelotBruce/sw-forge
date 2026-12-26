@@ -144,6 +144,21 @@ def main():
         "build 预检：第 2 步 extrude 含有不支持的字段：foo",
     )
 
+    # 典型误写 depth_mm：必须报错并给出最近合法字段 depth，不能静默走默认值。
+    try:
+        build_spec.validate_build_steps([{"op": "extrude", "depth_mm": 12}])
+    except build_spec.BuildSpecError as exc:
+        msg = str(exc)
+        expect("depth_mm" in msg and "是否想写 depth？" in msg, msg)
+    else:
+        raise AssertionError("depth_mm should be rejected")
+    expect_raises(
+        lambda: plan_gate.preflight(
+            "build", {"doc": "Fake.Part", "steps": [{"op": "extrude", "depth_mm": 12}]},
+            {"title": "Fake.Part"}),
+        "是否想写 depth？",
+    )
+
     doc = FakeDoc()
     calls = {"sketch": 0}
 

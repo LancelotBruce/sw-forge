@@ -408,11 +408,25 @@ def check_or_sync_packages(repo, contract, sync, problems):
         names_part = m.group(2)
         missing = [n for n in op_only if ("`%s`" % n) not in names_part]
         if missing:
-            problems.append("docs/PACKAGES.md：『只有 op』句缺名字 %s（请补说明）" % "、".join(missing))
-        if n_old != str(len(op_only)):
-            if sync and not missing:
+            if sync:
+                docmap = {o["name"]: (o.get("doc") or "新增 op").rstrip("。；") for o in contract["ops"]}
+                marker = "。只装 core"
+                pos = names_part.find(marker)
+                if pos < 0:
+                    problems.append("docs/PACKAGES.md：『只有 op』句找不到『。只装 core』插入点，缺名字 %s"
+                                    % "、".join(missing))
+                else:
+                    add = " + ".join("`%s`（%s，走 `sw_op`）" % (n, docmap.get(n) or "新增 op")
+                                     for n in missing)
+                    new_names = names_part[:pos] + " + " + add + names_part[pos:]
+                    new_seg = "%d 个 op 只有 op、没注册 JS 工具：%s" % (len(op_only), new_names)
+                    text = text[:m.start()] + new_seg + text[m.end():]
+            else:
+                problems.append("docs/PACKAGES.md：『只有 op』句缺名字 %s（请补说明）" % "、".join(missing))
+        if n_old != str(len(op_only)) and not (sync and missing):
+            if sync:
                 text = text[:m.start(1)] + str(len(op_only)) + text[m.end(1):]
-            elif not sync:
+            else:
                 problems.append("docs/PACKAGES.md：『只有 op』数量 %s ≠ %d" % (n_old, len(op_only)))
 
     if sync:
@@ -445,11 +459,16 @@ def check_or_sync_tools(repo, contract, sync, problems):
         problems.append("TOOLS.md：文首口径行命中 %d 处（应 1 处）" % len(ms))
     else:
         m = ms[0]
-        missing = [n for n in op_only if ("`%s`" % n) not in m.group(4)]
+        names_part = m.group(4)
+        missing = [n for n in op_only if ("`%s`" % n) not in names_part]
         if missing:
-            problems.append("TOOLS.md：文首『只有 op』缺名字 %s（请补说明）" % "、".join(missing))
+            if sync:
+                add = " + ".join("`%s`" % n for n in missing)
+                names_part = (names_part.rstrip() + " + " + add) if names_part.strip() else add
+            else:
+                problems.append("TOOLS.md：文首『只有 op』缺名字 %s（请补说明）" % "、".join(missing))
         want = "**%d 个注册工具**（%s）· 桥 **%d 个 op**（%d 个只有 op：%s）" % (
-            tools_n, pkgs_str, ops_n, len(op_only), m.group(4))
+            tools_n, pkgs_str, ops_n, len(op_only), names_part)
         if m.group(0) != want:
             if sync:
                 text = text[:m.start()] + want + text[m.end():]
@@ -527,6 +546,34 @@ def check_or_sync_skill(repo, contract, checks, sync, problems):
              "MCP 包装计数")
     want_sub(SKILL_FALLBACK_RE, r"兜底：任意 op 名 + 参数，%d 个全覆盖" % ops_n, "sw_op 全覆盖计数")
     want_sub(SKILL_HEAD_RE, r"## op 速查（%d 个）" % ops_n, "op 速查标题", re.M)
+
+    # 新增 op 自动补进对应能力包速查行（只追加名字并更新行首计数，不编描述）。
+    for pkg in PKGS:
+        expected = [o["name"] for o in contract["ops"] if o["package"] == pkg]
+        pattern = re.compile(r"^- \*\*%s（(\d+)）\*\*：([^\n]*)$" % re.escape(pkg), re.M)
+        ms = list(pattern.finditer(text))
+        if len(ms) != 1:
+            problems.append("SKILL.md：%s 速查行命中 %d 处（应 1 处）" % (pkg, len(ms)))
+            continue
+        m = ms[0]
+        old_n = m.group(1)
+        body = m.group(2)
+        missing = [n for n in expected if ("`%s`" % n) not in body]
+        if missing:
+            if sync:
+                body = body.rstrip() + " " + " ".join("`%s`" % n for n in missing)
+            else:
+                problems.append("SKILL.md：%s 速查行缺 %d 个 op：%s"
+                                % (pkg, len(missing), "、".join(missing)))
+        if old_n != str(len(expected)):
+            if sync:
+                new_line = "- **%s（%d）**：%s" % (pkg, len(expected), body)
+                text = text[:m.start()] + new_line + text[m.end():]
+            elif not missing:
+                problems.append("SKILL.md：%s 速查行计数 %s ≠ %d" % (pkg, old_n, len(expected)))
+        elif sync and missing:
+            new_line = "- **%s（%d）**：%s" % (pkg, len(expected), body)
+            text = text[:m.start()] + new_line + text[m.end():]
 
     checks["skillText"] = text
     if sync:

@@ -531,6 +531,90 @@ def _http_json(url, payload=None, timeout=5.0):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _windows_session_id(pid):
+    """只读查询 Windows 进程 SessionId；非 Windows/失败返回 None。"""
+    if not _IS_WIN or not pid:
+        return None
+    try:
+        sid = ctypes.c_ulong()
+        ok = ctypes.windll.kernel32.ProcessIdToSessionId(int(pid), ctypes.byref(sid))
+        return int(sid.value) if ok else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _find_process_pids(image_name):
+    """按可执行文件名枚举 PID（只读 tasklist；失败返回空列表）。"""
+    if not _IS_WIN or not image_name:
+        return []
+    import csv
+    import io
+    import subprocess
+
+    out = []
+    try:
+        cp = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq %s" % image_name, "/FO", "CSV", "/NH"],
+            capture_output=True, text=True, errors="ignore", timeout=5.0,
+        )
+        for row in csv.reader(io.StringIO(cp.stdout or "")):
+            if len(row) >= 2 and row[0].strip().lower() == image_name.lower():
+                pid_text = row[1].strip()
+                if pid_text.isdigit():
+                    out.append(int(pid_text))
+    except Exception:  # noqa: BLE001
+        return []
+    return sorted(set(out))
+
+
+def _probe_sw_session(bridge_pid, status_data, port):
+    """检测桥进程与 SolidWorks 进程是否在同一 Windows 登录会话。
+
+    不同 SessionId 时 COM 往往连不上/桥误报 SW_NOT_RUNNING，且很难从普通日志看出；
+    这里只读对比，不启动/关闭任何进程。拿不到会话信息时返回 None（不制造噪音）。
+    """
+    bridge_sid = _windows_session_id(bridge_pid)
+    if bridge_sid is None:
+        return None
+    sw_pids = []
+    inst = (status_data or {}).get("instance") or {}
+    pid = inst.get("processId")
+    if isinstance(pid, int) and pid > 0:
+        sw_pids.append(pid)
+    sw_pids.extend(_find_process_pids("SLDWORKS.exe"))
+    sw_pids = sorted(set(sw_pids))
+    if not sw_pids:
+        return None
+    pairs = [(p, _windows_session_id(p)) for p in sw_pids]
+    known = [(p, sid) for p, sid in pairs if sid is not None]
+    if not known:
+        return None
+    mismatched = [(p, sid) for p, sid in known if sid != bridge_sid]
+    if mismatched:
+        sw_desc = ", ".join("pid=%s(Session %s)" % (p, sid) for p, sid in known)
+        exe = find_sw_exe() or r"<SolidWorks安装目录>\SOLIDWORKS\SLDWORKS.exe"
+        remediation = (
+            "桥与 SolidWorks 不在同一个 Windows 会话：桥 pid=%s 在 Session %s，%s。"
+            "COM 会连不上或桥误判 SW_NOT_RUNNING。请先关闭其它会话里的 SOLIDWORKS，"
+            "然后在桥所在会话的 PowerShell 执行：Start-Process '%s'（不要用 computer_use_tool 启动，"
+            "它可能落到另一个 SessionId）。"
+            % (bridge_pid, bridge_sid, sw_desc, exe)
+        )
+        return _mk(
+            "sw_session", "fail", "SW_SESSION_MISMATCH",
+            "SolidWorks 与桥不在同一 Windows 会话（桥 Session %s：%s）" % (bridge_sid, sw_desc),
+            remediation, port=port, bridgePid=bridge_pid, bridgeSessionId=bridge_sid,
+            swProcesses=[{"pid": p, "sessionId": sid} for p, sid in known],
+        )
+    sw_desc = ", ".join("pid=%s" % p for p, _ in known)
+    return _mk(
+        "sw_session", "ok", "",
+        "桥与 SolidWorks 处于同一 Windows 会话（SessionId=%s，SW %s）" % (bridge_sid, sw_desc),
+        "", port=port, bridgePid=bridge_pid, bridgeSessionId=bridge_sid,
+        swProcesses=[{"pid": p, "sessionId": sid} for p, sid in known],
+    )
+
+
 def _bridge_op(port, op_name, args=None, timeout=20, window=12):
     base = "http://127.0.0.1:%d" % port
     payload = {"op": op_name, "args": args or {}, "timeout": timeout, "window": window}
@@ -589,19 +673,30 @@ def probe_live_checks(port=None):
         checks.append(_mk("sw_live", "fail", reply.get("code") or "BRIDGE_STATUS_FAILED",
                           "桥 status 探测失败：%s" % reply.get("message", reply),
                           "按桥错误码处理后重试；不要强杀用户文档。", port=port))
+        sess = _probe_sw_session(hdata.get("pid"), {}, port)
+        if sess:
+            checks.append(sess)
         return checks
     data = reply.get("data") or {}
     sw_text = str(data.get("sw") or "")
-    if "运行中" not in sw_text and "运行" not in sw_text:
+    # 注意不能写成 `"运行" in sw_text`：中文“未运行”也包含“运行”，会把未连接误判为运行中。
+    sw_connected = ("运行中" in sw_text) and not any(
+        neg in sw_text for neg in ("未运行", "未连接", "未启动"))
+    if not sw_connected:
         checks.append(_mk("sw_live", "fail", "SW_NOT_RUNNING",
                           "SolidWorks 未连接（status: %s；%s）" % (sw_text, data.get("notes", "")),
-                          "手动打开 SolidWorks 2024 后重试；体检不会自动启动/关闭 SW。", port=port))
+                          "先看同次体检的 sw_session（会话不一致会误报未运行）；"
+                          "若会话不一致，请在桥所在会话的 PowerShell 用 Start-Process 启动 SLDWORKS.exe，"
+                          "不要用 computer_use_tool 启动；体检本身不会自动启动/关闭 SW。", port=port))
     else:
         checks.append(_mk(
             "sw_live", "ok", "",
             "SolidWorks 运行中；已打开文档 %s 个（只读探测，未改文档）" % data.get("docCount", 0),
             "", port=port, docCount=data.get("docCount", 0), processId=(data.get("instance") or {}).get("processId"),
         ))
+    sess = _probe_sw_session(hdata.get("pid"), data, port)
+    if sess:
+        checks.append(sess)
     hv = data.get("hostVersion")
     if isinstance(hv, dict):
         if hv.get("allowed"):

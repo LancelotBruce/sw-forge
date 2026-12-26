@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import difflib
 import math
 
 
@@ -47,6 +48,41 @@ def _is_num(value):
 
 def _is_int(value):
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _suggest_field(name, allowed):
+    """给误写字段一个最近合法字段提示（如 depth_mm → depth）。"""
+    fields = sorted(allowed - {"op"})
+    if not fields:
+        return ""
+    # 先做单位后缀降级，避免 depth_mm 被模糊匹配到 draft 等无关字段
+    base = name.strip()
+    for suffix in ("_mm", "_deg", "_degrees"):
+        if base.lower().endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    if base in allowed and base != "op":
+        return base
+    matches = difflib.get_close_matches(name, fields, n=1, cutoff=0.6)
+    if matches:
+        return matches[0]
+    return ""
+
+
+def _unknown_fields_message(op, unknown, allowed):
+    parts = []
+    has_suggestion = False
+    for name in unknown:
+        tip = _suggest_field(name, allowed)
+        if tip:
+            parts.append("%s（是否想写 %s？）" % (name, tip))
+            has_suggestion = True
+        else:
+            parts.append(name)
+    msg = "含有不支持的字段：%s" % "、".join(parts)
+    if not has_suggestion:
+        msg += "；%s 支持字段：%s" % (op, ", ".join(sorted(allowed - {"op"})))
+    return msg
 
 
 def _opt_str(step, key, idx, *, allow_empty=True):
@@ -213,7 +249,8 @@ def validate_build_steps(steps):
                   % (idx, step.get("op")))
         unknown = sorted(set(step) - _ALLOWED[op])
         if unknown:
-            _fail("第 %d 步 %s 含有不支持的字段：%s" % (idx, op, ", ".join(unknown)))
+            _fail("第 %d 步 %s %s" % (
+                idx, op, _unknown_fields_message(op, unknown, _ALLOWED[op])))
         if op == "sketch":
             _validate_sketch(step, idx)
         elif op == "plane":
