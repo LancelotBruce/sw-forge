@@ -1,0 +1,325 @@
+# -*- coding: utf-8 -*-
+"""T42 离线回归：尺寸文字归一/prefix/suffix/text、螺纹合并、Annotation 删除回退。
+
+不连接 SolidWorks，用内存假 COM 对象验证逻辑与回读。
+
+用法：
+    D:\\Python\\python.exe scripts\\regression_t42_dim_text.py
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CORE_PY = ROOT / "packages" / "core" / "py"
+if str(CORE_PY) not in sys.path:
+    sys.path.insert(0, str(CORE_PY))
+
+import drawing_dim_text as dt  # noqa: E402
+import sw_drawing as sw_dwg  # noqa: E402
+import sw_drawing_anno as anno  # noqa: E402
+
+
+def expect(cond: bool, msg: str) -> None:
+    if not cond:
+        raise AssertionError(msg)
+
+
+def test_normalize_tokens() -> None:
+    expect(dt.normalize_dimension_text("<MOD-DIAM>120") == "Ø120", "直径 token 归一")
+    expect(dt.normalize_dimension_text("<MOD-RADIUS>16") == "R16", "半径 token 归一")
+    expect(dt.normalize_dimension_text("TRUE R") == "R", "TRUE R 归一")
+    expect(dt.normalize_dimension_text("True  R") == "R", "大小写/空格 TRUE R 归一")
+    expect(dt.normalize_dimension_text("ØM8") == "M8", "ØM8 归一为 M8")
+    expect(dt.normalize_dimension_text("3×ØM8") == "3×M8", "3×ØM8 归一为 3×M8")
+    expect(not dt.has_bad_dimension_text("R16"), "干净文字不应判脏")
+    expect(dt.has_bad_dimension_text("<MOD-DIAM>"), "残留 token 应判脏")
+    expect(dt.has_bad_dimension_text("TRUE R"), "TRUE R 应判脏")
+    expect(dt.has_bad_dimension_text("3×ØM8"), "ØM 螺纹应判脏")
+
+
+def test_plan_dimension_text() -> None:
+    p = dt.plan_dimension_text(current_prefix="TRUE R", current_suffix="")
+    expect(p["prefix"] == "R", f"应自动把 TRUE R 改成 R：{p}")
+    expect(p["changed"] == ["prefix"], "应只改 prefix")
+    p = dt.plan_dimension_text(current_prefix="<MOD-DIAM>", current_suffix="")
+    expect(p["prefix"] == "Ø" and p["changed"] == ["prefix"], "应改 <MOD-DIAM>")
+    p = dt.plan_dimension_text(current_prefix="Ø", current_suffix="",
+                               prefix="3×", suffix="M8")
+    expect(p["prefix"] == "3×" and p["suffix"] == "M8", f"显式前缀后缀应生效：{p}")
+    p = dt.plan_dimension_text(current_prefix="Ø", current_suffix="M8")
+    expect(p["prefix"] == "" and p["suffix"] == "M8",
+           f"prefix=Ø + suffix=M8 应归一为 M8（不拼出 ØM8）：{p}")
+    expect(p["changed"] == ["prefix"], f"应只清掉 prefix 的 Ø：{p}")
+    p = dt.plan_dimension_text(prefix="3×Ø", suffix="M8")
+    expect(p["prefix"] == "3×" and p["suffix"] == "M8",
+           f"显式 3×Ø + M8 应归一为 3×M8：{p}")
+    p = dt.plan_dimension_text(current_prefix="", current_suffix="", current_all="",
+                               text="3×ØM8")
+    expect(p["all"] == "3×M8" and p["textOverride"], f"text 覆盖应归一：{p}")
+    try:
+        dt.plan_dimension_text(prefix="3×", text="3×M8")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("text 与 prefix 同时给应报错")
+
+
+def test_merge_callout_plan() -> None:
+    thread_suffix = dt.plan_merge_callout(3, 7.8, prefix="Ø", suffix="M8")
+    expect(thread_suffix["text"] == "3×M8", f"suffix 螺纹应输出 3×M8：{thread_suffix}")
+    expect(thread_suffix["prefix"] == "3×" and thread_suffix["suffix"] == "M8",
+           "应保留 suffix M8、只改前缀为 3×")
+    expect(thread_suffix["thread"] and not dt.has_bad_dimension_text(
+        thread_suffix["prefix"] + thread_suffix["suffix"]), "螺纹文字不应带 ØM")
+    thread_prefix = dt.plan_merge_callout(3, 7.8, prefix="ØM8", suffix="")
+    expect(thread_prefix["text"] == "3×M8", f"prefix 螺纹应输出 3×M8：{thread_prefix}")
+    thread_pitch = dt.plan_merge_callout(4, 7.8, prefix="Ø", suffix="M8×1.25")
+    expect(thread_pitch["text"] == "4×M8×1.25", f"带螺距应保留：{thread_pitch}")
+    plain = dt.plan_merge_callout(3, 6.6, prefix="Ø", suffix="")
+    expect(plain["text"] == "3×Ø6.6" and not plain["thread"],
+           f"光孔仍为 3×Ø6.6：{plain}")
+
+
+class FakeDD:
+    def __init__(self, prefix="", suffix="", all_text="", name="D1@草图1", value=7.8):
+        self.prefix = prefix
+        self.suffix = suffix
+        self.all_text = all_text
+        self.name = name
+        self.value = value
+        self.format_called = False
+        self.set_fail = False
+        self.ann = None
+
+    def GetText(self, which):
+        if int(which) == 1:
+            return self.prefix
+        if int(which) == 2:
+            return self.suffix
+        return self.all_text
+
+    def SetText(self, which, value):
+        if self.set_fail:
+            raise RuntimeError("SetText failed")
+        if int(which) == 1:
+            self.prefix = value
+        elif int(which) == 2:
+            self.suffix = value
+        else:
+            self.all_text = value
+        return True
+
+    def SetTextFormat(self, which, tf):
+        self.format_called = True
+        return True
+
+    def GetDimension2(self, idx):
+        return FakeDim(self.value * 0.001)
+
+    def GetAnnotation(self):
+        return self.ann
+
+    @property
+    def display(self):
+        return self.prefix + self.suffix
+
+
+class FakeDim:
+    def __init__(self, value_m):
+        self.SystemValue = value_m
+        self.FullName = "D1@草图1"
+
+
+class FakeAnn:
+    def __init__(self, drw, dd):
+        self.drw = drw
+        self.dd = dd
+        self.selected = False
+
+    def Select2(self, flag, opt):
+        self.selected = True
+        self.drw.selected = self.dd
+        return True
+
+
+class FakeView:
+    def __init__(self, dds):
+        self.dds = dds
+
+    @property
+    def Name(self):
+        return "工程图视图1"
+
+    @property
+    def Type(self):
+        return 6
+
+    def GetDisplayDimensionCount(self):
+        return len(self.dds)
+
+    def GetDisplayDimensions(self):
+        return list(self.dds)
+
+    def GetNextView(self):
+        return None
+
+
+class FakeExt:
+    def DeleteSelection2(self, opt):
+        return False
+
+
+class FakeDRW:
+    def __init__(self, dds):
+        self.view = FakeView(dds)
+        self.selected = None
+        self.deleted = []
+        self.Extension = FakeExt()
+
+    def GetFirstView(self):
+        return self.view
+
+    def ClearSelection2(self, flag):
+        self.selected = None
+        return True
+
+    def EditDelete(self):
+        if self.selected in self.view.dds:
+            self.view.dds.remove(self.selected)
+            self.deleted.append(self.selected.name)
+        return True
+
+    def EditRebuild3(self):
+        return True
+
+    def GraphicsRedraw2(self):
+        return True
+
+
+def make_dim_dd(name, prefix="", suffix="", value=7.8):
+    return FakeDD(prefix=prefix, suffix=suffix, all_text="", name=name, value=value)
+
+
+def attach_anns(drw):
+    for dd in drw.view.dds:
+        dd.ann = FakeAnn(drw, dd)
+
+
+def test_apply_dimension_text() -> None:
+    dd = FakeDD(prefix="TRUE R")
+    info = anno.apply_dimension_text_to_dd(dd)
+    expect(dd.prefix == "R", f"TRUE R 应改成 R：{dd.prefix}")
+    expect(info["normalized"] and info["changed"] == ["prefix"], f"回包不对：{info}")
+    dd2 = FakeDD(prefix="<MOD-DIAM>")
+    anno.apply_dimension_text_to_dd(dd2)
+    expect(dd2.prefix == "Ø", f"<MOD-DIAM> 应改成 Ø：{dd2.prefix}")
+    dd3 = FakeDD(prefix="Ø", suffix="")
+    info3 = anno.apply_dimension_text_to_dd(dd3, prefix="3×", suffix="M8")
+    expect(dd3.prefix == "3×" and dd3.suffix == "M8", "显式 prefix/suffix 应写入")
+    expect(info3["prefix"] == "3×" and info3["suffix"] == "M8", "应回读 prefix/suffix")
+    dd4 = FakeDD(prefix="Ø", suffix="M8")
+    info4 = anno.apply_dimension_text_to_dd(dd4, text="3×ØM8")
+    expect(dd4.all_text == "3×M8" and info4["textOverride"], "text 覆盖应归一为 3×M8")
+    bad = FakeDD(prefix="<MOD-DIAM>")
+    bad.SetText = lambda which, value: True  # 假成功但不落值
+    try:
+        anno.apply_dimension_text_to_dd(bad)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("SetText 假成功导致回读仍脏，应报错")
+    bad2 = FakeDD(prefix="Ø")
+    bad2.SetText = lambda which, value: True  # 旧值干净但也没写进去
+    try:
+        anno.apply_dimension_text_to_dd(bad2, prefix="3×")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("SetText 假成功导致回读与目标不一致，应报错")
+
+
+def test_merge_thread_and_plain() -> None:
+    # 3 条螺纹：prefix=Ø, suffix=M8 → 保留 3×M8，不出现 3×ØM8
+    thread_dds = [make_dim_dd("D%d@孔螺纹线%d" % (i, i), prefix="Ø", suffix="M8")
+                  for i in (1, 2, 3)]
+    drw = FakeDRW(thread_dds)
+    attach_anns(drw)
+    out = sw_dwg.drawing_merge_diameter_annotations(drw)
+    expect(out["verified"] is True and not out["errors"], f"螺纹合并应 verified：{out}")
+    g = out["groups"][0]
+    expect(g["text"] == "3×M8" and g["isThread"] and g["prefix"] == "3×"
+           and g["suffix"] == "M8", f"螺纹组合应 3×M8：{g}")
+    expect(out["removed"] == 2 and len(thread_dds) == 1, "应删掉 2 条冗余")
+    remain = thread_dds[0]
+    expect(remain.prefix == "3×" and remain.suffix == "M8"
+           and not dt.has_bad_dimension_text(remain.display),
+           f"保留尺寸显示应为 3×M8：{remain.display}")
+
+    # 2 条光孔：prefix=Ø, suffix="" → 3×Ø6.6 逻辑仍保留（n=2）
+    plain_dds = [make_dim_dd("D%d@草图1" % i, prefix="Ø", suffix="", value=6.6)
+                 for i in (1, 2)]
+    drw2 = FakeDRW(plain_dds)
+    attach_anns(drw2)
+    out2 = sw_dwg.drawing_merge_diameter_annotations(drw2)
+    g2 = out2["groups"][0]
+    expect(g2["text"] == "2×Ø6.6" and not g2["isThread"], f"光孔仍应 N×Ø：{g2}")
+    expect(plain_dds[0].prefix == "2×Ø" and len(drw2.view.dds) == 1,
+           "光孔保留条前缀应为 2×Ø 且仅剩 1 条")
+
+
+def test_legacy_normalize_path() -> None:
+    dd = make_dim_dd("D1@草图1", prefix="Ø", suffix="M8")
+    drw = FakeDRW([dd])
+    out = sw_dwg.drawing_normalize_diameter_symbols(drw)
+    expect(out["count"] == 1 and len(out["fixed"]) == 1, f"应修 1 条：{out}")
+    expect(dd.prefix == "" and dd.suffix == "M8" and dd.display == "M8",
+           f"annotate 归一后应显示 M8：{dd.display}")
+    expect(out["fixed"][0]["old"] == "ØM8" and out["fixed"][0]["new"] == "M8",
+           f"fixed 记录应可读：{out['fixed'][0]}")
+    dd2 = make_dim_dd("D2@草图1", prefix="TRUE R", suffix="")
+    drw2 = FakeDRW([dd2])
+    out2 = sw_dwg.drawing_normalize_diameter_symbols(drw2)
+    expect(dd2.prefix == "R" and out2["count"] == 1,
+           f"annotate 也归一 TRUE R：{dd2.prefix} / {out2}")
+
+
+def test_delete_fallback_annotation() -> None:
+    dd = make_dim_dd("D2@孔螺纹线2")
+    drw = FakeDRW([dd])
+    drw.selected = None
+    dd.ann = FakeAnn(drw, dd)
+    old_select = anno.select_by_id2
+    old_collect = anno._dwg_dim_collect
+    try:
+        anno.select_by_id2 = lambda *a, **k: False
+        anno._dwg_dim_collect = lambda drw_, include_sheet=True, with_position=True: (
+            [{"name": dd.name, "dd": dd}] if drw_.view.dds else [])
+        ok = anno._delete_dim_by_name(drw, dd.name)
+        expect(ok and not drw.view.dds, "SelectByID2 失败时应走 Annotation.Select2+EditDelete")
+        expect(drw.deleted == [dd.name], f"应调用 EditDelete 删掉目标：{drw.deleted}")
+    finally:
+        anno.select_by_id2 = old_select
+        anno._dwg_dim_collect = old_collect
+
+
+def main() -> None:
+    tests = [
+        test_normalize_tokens,
+        test_plan_dimension_text,
+        test_merge_callout_plan,
+        test_apply_dimension_text,
+        test_merge_thread_and_plain,
+        test_legacy_normalize_path,
+        test_delete_fallback_annotation,
+    ]
+    for fn in tests:
+        fn()
+        print("PASS", fn.__name__)
+    print(f"T42 dim text offline regression: {len(tests)}/{len(tests)} PASS")
+
+
+if __name__ == "__main__":
+    main()

@@ -244,10 +244,15 @@ def drawing_dimension(args):
       expectMm: 期望值（mm）；给了就回读 SystemValue×1000 自检，
                 超差自动删掉刚建这条并报 DIM_VALUE_MISMATCH。
       tolMm: 期望容差，默认 0.05 mm。
+      prefix / suffix: 可选，前缀/后缀文字（如 prefix="3×" 或 suffix="M8"）；
+                不给则自动归一 <MOD-DIAM>→Ø、<MOD-RADIUS>→R、TRUE R→R、ØM8→M8。
+      text: 可选，整条显示文字覆盖；不能与 prefix/suffix 同时给。
+      fontName: 含 Ø/R 时局部文字字体，默认 Arial（不写文档全局字体）。
 
     内置闸门：建尺寸前把 swInputDimValOnCreate（=10）关掉（finally 恢复），
     选中态用 Select4 + GetSelectedObjectCount2 双校验，双实体必须同源，
-    新尺寸按 FullName 差分锁定后再 SetPosition。
+    新尺寸按 FullName 差分锁定后再 SetPosition；T42 建完后自动归一符号并回读，
+    文字写入失败会删掉刚建尺寸并报 DIM_TEXT_FAILED（回包带 dimensionText）。
     """
     sw = _sw(args)
     drw = _target_doc(sw, args)
@@ -267,6 +272,10 @@ def drawing_dimension(args):
         view_name=str(args.get("view") or ""),
         app=sw,
         offset_mm=args.get("offsetMm"),
+        prefix=args.get("prefix"),
+        suffix=args.get("suffix"),
+        text=args.get("text"),
+        font_name=str(args.get("fontName") or args.get("font_name") or "Arial"),
     )
 
 

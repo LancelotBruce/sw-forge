@@ -56,6 +56,7 @@ from sw_drawing import (
     _xyz_mm,
     drawing_views,
 )
+import drawing_dim_text
 
 def _visible_entities(view, kind: str) -> list:
     """`GetVisibleEntities2(空DISPATCH, type)` 直取可见实体。
@@ -588,20 +589,206 @@ def _dwg_dim_collect(drw, include_sheet: bool = True,
     return out
 
 
-def _delete_dim_by_name(drw, name: str) -> bool:
-    """按精确名删一条显示尺寸（`SelectByID2(..,"DIMENSION")` + DeleteSelection2(0)）。
+def _display_dim_get_text(dd, which: int) -> str:
+    try:
+        val = _value(dd, "GetText", int(which))
+    except Exception:  # noqa: BLE001
+        try:
+            val = dd.GetText(int(which))
+        except Exception:  # noqa: BLE001
+            val = ""
+    return "" if val is None else str(val)
 
-    比 D1..D5 名字爆破稳：爆破会连带删掉别人建的尺寸。
-    """
+
+def _display_dim_set_text(dd, which: int, value: str) -> bool:
     try:
-        if not select_by_id2(drw, name, "DIMENSION"):
+        _value(dd, "SetText", int(which), str(value))
+        return True
+    except Exception:  # noqa: BLE001
+        try:
+            dd.SetText(int(which), str(value))
+            return True
+        except Exception:  # noqa: BLE001
             return False
+
+
+def _dimension_text_format(drw, font_name: str = "Arial"):
+    if not font_name:
+        return None
+    tf = None
+    try:
+        tf = drw.Extension.GetUserPreferenceTextFormat(1, 0)
     except Exception:  # noqa: BLE001
+        try:
+            tf = _value(drw.Extension, "GetUserPreferenceTextFormat", 1, 0)
+        except Exception:  # noqa: BLE001
+            tf = None
+    if tf is None:
+        return None
+    try:
+        tf.TypeFaceName = str(font_name)
+    except Exception:  # noqa: BLE001
+        try:
+            _set = getattr(tf, "TypeFaceName")
+            _ = _set
+            setattr(tf, "TypeFaceName", str(font_name))
+        except Exception:  # noqa: BLE001
+            pass
+    return tf
+
+
+def apply_dimension_text_to_dd(dd, prefix: Any = None, suffix: Any = None,
+                               text: Any = None, text_format=None) -> dict[str, Any]:
+    """对一条 IDisplayDimension 做文字归一/自定义并回读（T42）。
+
+    使用 swDimensionTextParts_e：1=Prefix、2=Suffix、0=All（仅 SetText 用）。
+    自动归一：``<MOD-DIAM>``→Ø、``<MOD-RADIUS>``→R、``TRUE R``→R、``ØM8``→M8。
+    写后若回读仍残留原始 token/TRUE R/ØM，或 SetText 失败，抛 RuntimeError。
+    """
+    cur_prefix = _display_dim_get_text(dd, 1)
+    cur_suffix = _display_dim_get_text(dd, 2)
+    cur_all = _display_dim_get_text(dd, 0)
+    plan = drawing_dim_text.plan_dimension_text(
+        cur_prefix, cur_suffix, cur_all,
+        prefix=prefix, suffix=suffix, text=text)
+    targets = {"prefix": plan["prefix"], "suffix": plan["suffix"]}
+    if plan.get("textOverride"):
+        targets = {"all": plan["all"]}
+    for field, val in targets.items():
+        if val and drawing_dim_text.has_bad_dimension_text(val):
+            raise ValueError("TEXT_UNSAFE：%s 归一后仍残留异常文字 %r" % (field, val))
+
+    for op in plan["operations"]:
+        if not _display_dim_set_text(dd, int(op["which"]), str(op["value"])):
+            raise RuntimeError("SetText(%s=%s) 失败" % (op["which"], op["field"]))
+
+    if text_format is not None:
+        probe = plan.get("all") if plan.get("textOverride") else (
+            (plan.get("prefix") or "") + (plan.get("suffix") or ""))
+        if probe and ("Ø" in probe or "R" in probe):
+            try:
+                _value(dd, "SetTextFormat", 0, text_format)
+            except Exception:  # noqa: BLE001
+                try:
+                    dd.SetTextFormat(0, text_format)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    rb_prefix = _display_dim_get_text(dd, 1)
+    rb_suffix = _display_dim_get_text(dd, 2)
+    rb_all = _display_dim_get_text(dd, 0)
+    check_items = ([("all", rb_all)] if plan.get("textOverride")
+                   else [("prefix", rb_prefix), ("suffix", rb_suffix)])
+    if plan.get("textOverride"):
+        if rb_all != plan["all"]:
+            raise RuntimeError("TEXT_READBACK_MISMATCH：all 回读 %r，期望 %r"
+                               % (rb_all, plan["all"]))
+    else:
+        if plan["prefix"] != cur_prefix and rb_prefix != plan["prefix"]:
+            raise RuntimeError("TEXT_READBACK_MISMATCH：prefix 回读 %r，期望 %r"
+                               % (rb_prefix, plan["prefix"]))
+        if plan["suffix"] != cur_suffix and rb_suffix != plan["suffix"]:
+            raise RuntimeError("TEXT_READBACK_MISMATCH：suffix 回读 %r，期望 %r"
+                               % (rb_suffix, plan["suffix"]))
+    for field, val in check_items:
+        if val and drawing_dim_text.has_bad_dimension_text(val):
+            raise RuntimeError("TEXT_READBACK_DIRTY：%s 回读仍含异常文字 %r"
+                               % (field, val))
+    if plan.get("textOverride"):
+        # text 模式由 SetText(0) 整条覆盖；底层 prefix/suffix 可能仍是旧 token，
+        # 不要把它们回填到回包里当“归一后的文字”。
+        return {
+            "prefix": None,
+            "suffix": None,
+            "all": rb_all,
+            "textOverride": True,
+            "normalized": True,
+            "changed": plan["changed"],
+            "applied": plan["operations"],
+            "readback": {"prefix": rb_prefix, "suffix": rb_suffix, "all": rb_all},
+        }
+    return {
+        "prefix": rb_prefix if plan["prefix"] != cur_prefix else plan["prefix"],
+        "suffix": rb_suffix if plan["suffix"] != cur_suffix else plan["suffix"],
+        "all": None,
+        "textOverride": False,
+        "normalized": bool(plan["operations"]),
+        "changed": plan["changed"],
+        "applied": plan["operations"],
+        "readback": {"prefix": rb_prefix, "suffix": rb_suffix, "all": rb_all},
+    }
+
+
+def _delete_dim_by_annotation(drw, rec: dict[str, Any]) -> bool:
+    """删除模型导入的显示尺寸：走 IAnnotation.Select2(True,0) + drw.EditDelete()。
+
+    实机 2026-12-26：``SelectByID2(...,"DIMENSION")`` 对 ``D2@孔螺纹线2`` 这类
+    模型导入标注选不中；Annotation 直接选中再 EditDelete 才有效。
+    """
+    dd = rec.get("dd")
+    name = str(rec.get("name") or "")
+    if dd is None:
         return False
     try:
-        return bool(drw.Extension.DeleteSelection2(0))
+        ann = _value(dd, "GetAnnotation")
     except Exception:  # noqa: BLE001
         return False
+    if ann is None:
+        return False
+    try:
+        _value(drw, "ClearSelection2", True)
+    except Exception:  # noqa: BLE001
+        pass
+    selected = False
+    for flag in (True, False):
+        try:
+            if bool(_value(ann, "Select2", flag, 0)):
+                selected = True
+                break
+        except Exception:  # noqa: BLE001
+            try:
+                if bool(ann.Select2(flag, 0)):
+                    selected = True
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+    if not selected:
+        return False
+    try:
+        _value(drw, "EditDelete")
+    except Exception:  # noqa: BLE001
+        try:
+            drw.EditDelete()
+        except Exception:  # noqa: BLE001
+            return False
+    # 删除成功后该 FullName 不应再出现在全图显示尺寸里。
+    try:
+        left = {d["name"] for d in _dwg_dim_collect(drw, include_sheet=True,
+                                                   with_position=False)}
+        return bool(name) and name not in left
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _delete_dim_by_name(drw, name: str) -> bool:
+    """按精确名删一条显示尺寸（SelectByID2 优先，模型标注走 Annotation 回退）。"""
+    try:
+        if select_by_id2(drw, name, "DIMENSION"):
+            try:
+                if bool(drw.Extension.DeleteSelection2(0)):
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        dims = _dwg_dim_collect(drw, include_sheet=True, with_position=False)
+    except Exception:  # noqa: BLE001
+        dims = []
+    rec = next((d for d in dims if d.get("name") == name), None)
+    if rec is None:
+        return False
+    return _delete_dim_by_annotation(drw, rec)
 
 
 def drawing_dimensions(drw, action: str = "list", view_name: str = "",
@@ -1614,7 +1801,8 @@ def drawing_datum(drw, action: str = "add", name: str = "", names=None,
 
 def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
                       expect_mm=None, tol_mm: float = 0.05, view_name: str = "",
-                      app=None, offset_mm=None) -> dict[str, Any]:
+                      app=None, offset_mm=None, prefix=None, suffix=None,
+                      text=None, font_name: str = "Arial") -> dict[str, Any]:
     """在工程图视图上建一条真驱动尺寸（`drawing_dimension` 的底座）。
 
     闸门（顺序照做，少一步就会踩对应的坑）：
@@ -1627,11 +1815,17 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
       ④ 建完按 `FullName` 与建前快照做差分，锁定**这一条**新尺寸再 SetPosition，
          绝不按名字前缀去猜，免得把别人的 D1 挪走；
       ⑤ 给了 expectMm 就回读 SystemValue×1000 自检，超差自动删掉刚建这条
-         并返回 DIM_VALUE_MISMATCH（图面不留污染）。
+         并返回 DIM_VALUE_MISMATCH（图面不留污染）；
+      ⑥ T42：建完统一尺寸文字——自动把 `<MOD-DIAM>`→Ø、`<MOD-RADIUS>`→R、
+         `TRUE R`→R、`ØM8`→M8；可选 prefix/suffix 覆盖，或 text 整条覆盖
+         （text 不能与 prefix/suffix 同给）；写后回读，失败则回滚刚建尺寸并报
+         DIM_TEXT_FAILED。
 
     返回 {ok, name, valueMm, expectMm, deltaMm, view, kind, textMm,
-          rolledBack, elapsedMs}
+          dimensionText, rolledBack, elapsedMs}
     """
+    if text is not None and (prefix is not None or suffix is not None):
+        raise SwError("BAD_REQUEST：text 不能与 prefix/suffix 同时给")
     kind_key = str(kind or "auto").strip().lower()
     if kind_key not in DWG_DIM_MAKERS:
         raise SwError("BAD_REQUEST：kind 只认 %s（收到 %r）"
@@ -1693,6 +1887,7 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
     created_name = ""
     value_mm = None
     rolled_back = False
+    text_report: dict[str, Any] | None = None
     sel_attempts: list[dict[str, Any]] = []
     sel_order = ""
     try:
@@ -1810,6 +2005,17 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
                               "差 %.4f > %.4f；已删除刚建这条（rolledBack=%s）"
                               % (created_name, value_mm, float(expect_mm),
                                  delta, float(tol_mm), rolled_back))
+
+        # T42：建完统一尺寸文字（自动归一 <MOD-DIAM>/TRUE R/ØM，支持 prefix/suffix/text）
+        try:
+            tf = _dimension_text_format(drw, font_name)
+            text_report = apply_dimension_text_to_dd(
+                dd, prefix=prefix, suffix=suffix, text=text, text_format=tf)
+        except Exception as exc:  # noqa: BLE001
+            if _delete_dim_by_name(drw, created_name):
+                rolled_back = True
+            raise SwError("DIM_TEXT_FAILED：%s 文本归一/写入失败：%s（rolledBack=%s）"
+                          % (created_name, str(exc)[:180], rolled_back))
     finally:
         if old_pref is not None:
             _pref_toggle(app_obj, PREF_INPUT_DIM_ON_CREATE, old_pref)
@@ -1842,6 +2048,7 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
         "maker": DWG_DIM_MAKERS[kind_key],
         "requestedTextMm": [round(pos[0], 4), round(pos[1], 4)],
         "textMm": text_after,
+        "dimensionText": text_report,
         "expectationApplied": expect_mm is not None,
         "rolledBack": rolled_back,
         "inputDimPopupSuppressed": True,

@@ -19,6 +19,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Any
 
+import drawing_dim_text
+
 try:  # pywin32 缺失时留给 _require_win32com 报可读的错
     import pythoncom
     import win32com.client
@@ -1304,21 +1306,32 @@ def drawing_normalize_diameter_symbols(drw, font_name: str = "Arial") -> dict[st
             for dd in (dds or []):
                 try:
                     prefix = _value(dd, "GetText", 1) or ""
-                    if "<MOD-DIAM>" not in prefix and "<MOD-RADIUS>" not in prefix:
+                    try:
+                        suffix = _value(dd, "GetText", 2) or ""
+                    except Exception:  # noqa: BLE001
+                        suffix = ""
+                    # T42：统一走纯规则规划，除 <MOD-DIAM>/<MOD-RADIUS> 外，
+                    # 也归一 TRUE R、ØM8→M8（含 prefix=Ø + suffix=M8 跨字段写法）。
+                    plan = drawing_dim_text.plan_dimension_text(prefix, suffix)
+                    if not plan["operations"]:
                         continue
                     dim = _value(dd, "GetDimension2", 0)
                     val = round(float(dim.SystemValue) * 1000.0, 3) if dim else None
-                    new_prefix = (prefix
-                                 .replace("<MOD-DIAM>", "Ø")
-                                 .replace("<MOD-RADIUS>", "R"))
-                    dd.SetText(1, new_prefix)
+                    if plan["prefix"] != prefix:
+                        dd.SetText(1, plan["prefix"])
+                    if plan["suffix"] != suffix:
+                        dd.SetText(2, plan["suffix"])
                     if tf is not None:
                         try:
                             dd.SetTextFormat(0, tf)
                         except Exception:  # noqa: BLE001
                             pass
                     fixed.append({"view": vname, "value_mm": val,
-                                  "old": prefix, "new": new_prefix})
+                                  "old": prefix + suffix,
+                                  "oldPrefix": prefix, "oldSuffix": suffix,
+                                  "new": plan["prefix"] + plan["suffix"],
+                                  "newPrefix": plan["prefix"],
+                                  "newSuffix": plan["suffix"]})
                 except Exception:  # noqa: BLE001
                     pass
         try:
@@ -1428,6 +1441,8 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
         ``dd.GetAnnotation().Select2(True, 0)`` 再 ``drw.EditDelete()``。
       - ``dd.Visible`` 与 ``ann.Visible=False`` 都不影响 PDF 输出，不能当删除用。
       - 保留条用 ``IDisplayDimension.SetText(1, "N×Ø")`` 改前缀，数值由主尺寸自动追加。
+      - T42（2026-12-26）：螺纹尺寸常是 prefix=Ø / suffix=M8；只改前缀会拼成
+        ``3×ØM8``。按 prefix/suffix 识别 M 规格后，螺纹组合输出 ``3×M8``。
 
     只动 annotate 已导入的显示尺寸：不重导、不改 types / eliminateDuplicates、不碰几何。
     默认由 ``ops_drawing.drawing_annotate`` 的 ``mergeSameDia=false`` 关闭，保证旧用例零变化。
@@ -1523,11 +1538,28 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
         if n < 2:
             # 图面 1 条且模型也数不到第二条：裸 Ø 无需加前缀，也不算合并组
             continue
-        text = "%d×Ø%g" % (n, dia)
+        texts: list[tuple[str, str]] = []
+        for _, _dd in items:
+            try:
+                _p = _value(_dd, "GetText", 1)
+                _s = _value(_dd, "GetText", 2)
+            except Exception:  # noqa: BLE001
+                _p, _s = "", ""
+            texts.append(("" if _p is None else str(_p),
+                          "" if _s is None else str(_s)))
+        thread_spec = drawing_dim_text.find_thread_spec(
+            *[t for pair in texts for t in pair])
+        lead_prefix, lead_suffix = texts[0]
+        plan = drawing_dim_text.plan_merge_callout(
+            n, dia, lead_prefix, lead_suffix, thread_spec=thread_spec)
+        text = plan["text"]
         out["groups"].append({
             "dia": dia, "count": n,
             "drawingCount": drawing_count, "modelCount": model_count,
             "nSource": n_source, "text": text,
+            "isThread": bool(plan["thread"]),
+            "threadSpec": plan["threadSpec"],
+            "prefix": plan["prefix"], "suffix": plan["suffix"],
         })
         # 冗余条：GetAnnotation().Select2 + EditDelete（只留第一条）；
         # 删除失败必须进 errors，不能静默吞掉——否则回包 groups 说已合并、
@@ -1562,10 +1594,12 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
                 except Exception as exc:  # noqa: BLE001
                     out["errors"].append("dia %g: 删除异常: %s" % (
                         dia, str(exc)[:120]))
-        # 保留条改前缀（n>=2 才加，裸 Ø 保持不变）
+        # 保留条改前缀（普通孔 N×Ø，螺纹 N×M；必要时同步归一后缀）
         if n >= 2:
             try:
-                items[0][1].SetText(1, "%d×Ø" % n)
+                items[0][1].SetText(1, plan["prefix"])
+                if plan["suffix"] != lead_suffix:
+                    items[0][1].SetText(2, plan["suffix"])
             except Exception as exc:  # noqa: BLE001
                 out["errors"].append("dia %g: SetText 失败: %s" % (
                     dia, str(exc)[:120]))
