@@ -96,6 +96,7 @@ class FakeFM:
 
     def InsertRib(self, *args):
         self.doc.insert_calls += 1
+        self.doc.last_insert_args = args
         hook = self.doc.on_insert
         if hook:
             hook(self.doc, args)
@@ -338,6 +339,24 @@ def main():
         finally:
             restore()
 
+    def case_segment_mode_passes_zero_reference_index():
+        def on_insert(doc, args):
+            doc.add("Rib1", "Rib")
+            doc.snap = {"volume_mm3": 120.0}
+
+        doc = make_doc(segments=[FakeSegment(1)], on_insert=on_insert)
+        restore, _ = patch_ops(doc)
+        try:
+            out = ops_feature.feat_rib(
+                {"sketch": "草图1", "thickness_mm": 8,
+                 "selection": "segment", "reference_edge_index": 1})
+            expect(out["ok"] is True, out)
+            expect(out["selection"] == "segment:1", out)
+            expect(doc.last_insert_args[3] == 0,
+                   f"InsertRib ReferenceEdgeIndex 应为 0，实际 {doc.last_insert_args[3]}")
+        finally:
+            restore()
+
     def case_volume_unavailable_success_with_warning():
         def on_insert(doc, args):
             doc.add("Rib1", "Rib")
@@ -363,6 +382,7 @@ def main():
         ("zero_or_negative_volume_delta_rolls_back", case_zero_volume_delta_rolls_back),
         ("negative_volume_delta_rolls_back", case_negative_volume_delta_rolls_back),
         ("success_returns_new_rib_name", case_success_returns_rib_name),
+        ("segment_mode_passes_zero_reference_index", case_segment_mode_passes_zero_reference_index),
         ("volume_unavailable_succeeds_with_warning", case_volume_unavailable_success_with_warning),
     ]
     for name, fn in cases:
