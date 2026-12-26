@@ -1,5 +1,12 @@
 # 版本记录
 
+## [未发布] 2026-12-26（verify_delivery 跨 run 回执查找）
+
+- `verify_delivery` 的回执查找从“最近一个 run”扩展为“最近 10 个 run”：先查当前/最近 run，未命中时按修改时间从新到旧继续回看；同 run 内取该路径最后一次成功的 `save`/`export` 回执。桥热重载或异常终止后再次核验已保存文件，无需先重新 `save`。
+- 核验回执 `expected` 新增 `receiptRun` 记录回执来源 run；缺失报错与 `receipt_exists` detail 明确说明已查最近 10 个 run。
+- 离线回归 `scripts/regression_verify_receipt_recent_runs.py` PASS：覆盖当前 run 命中、历史 run 回落、多 run 取最新、回看上限、失败 save 跳过、跨文档忽略、损坏 run 跳过与源码接线。
+- 已用真实日志验证：当前最新 run 无 save 时，可从上一 run（`20261226-141933-37728`）找回 `两圆柱相交_30_v1.SLDPRT` 的保存回执。
+
 ## [未发布] 2026-12-26（P5：质量属性与测量数据补全）
 
 - `sw_read.mass_properties(doc, include_inertia=True)` / `inspect`（`sw_forge_mass_properties`）补惯性张量：走 `IModelDocExtension.CreateMassProperty()` + `IMassProperty.GetMomentOfInertia(0)`，返回 `moment_of_inertia_kg_mm2`（3×3，kg·mm²，SI 值 ×1e6）；读取失败写 `inertia_warning`、字段置 None，不破坏体积/质量/质心等旧字段。默认 `include_inertia=False`，其他 op 调用 `mass_properties` 保持原开销；只有 `inspect` 传 True。

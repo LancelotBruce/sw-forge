@@ -178,14 +178,11 @@ def _disk_facts(path):
     }
 
 
-def _latest_file_receipt(path):
-    """在最近一个 run 里找指定路径最近一次成功的 save/export 回执。"""
-    try:
-        bundle = recorder.read()
-    except Exception:  # noqa: BLE001
-        return None
-    want = _norm_path(path)
-    for row in reversed(_normalize_records(bundle.get("records") or [])):
+_RECEIPT_LOOKBACK_RUNS = 10
+
+
+def _receipt_from_records(records, want):
+    for row in reversed(_normalize_records(records or [])):
         if row.get("kind") != "op" or not row.get("ok"):
             continue
         op_name = str(row.get("op") or "")
@@ -205,6 +202,44 @@ def _latest_file_receipt(path):
             "t": row.get("t") or "",
         }
     return None
+
+
+def _latest_file_receipt(path):
+    """在最近若干 run 里找指定路径最近一次成功的 save/export 回执。
+
+    当前 run 没命中时继续往前查最近 _RECEIPT_LOOKBACK_RUNS 个 run（按修改时间
+    倒序），这样桥热重载/异常终止后再次 verify 已保存文件不必重新 save。
+    """
+    want = _norm_path(path)
+    limit = max(1, int(_RECEIPT_LOOKBACK_RUNS))
+    try:
+        recent = recorder.runs(limit=limit) or []
+    except Exception:  # noqa: BLE001
+        recent = []
+    if recent:
+        seen = set()
+        for item in recent[:limit]:
+            run = str((item or {}).get("run") or "")
+            if run in seen:
+                continue
+            seen.add(run)
+            try:
+                bundle = recorder.read(run=run)
+            except Exception:  # noqa: BLE001
+                continue
+            found = _receipt_from_records(bundle.get("records") or [], want)
+            if found:
+                found["run"] = str(bundle.get("run") or run)
+                return found
+        return None
+    try:
+        bundle = recorder.read()
+    except Exception:  # noqa: BLE001
+        return None
+    found = _receipt_from_records(bundle.get("records") or [], want)
+    if found:
+        found["run"] = str(bundle.get("run") or "")
+    return found
 
 
 def _summarize_diag(diag):
@@ -1102,7 +1137,7 @@ def _audit(run=""):
 
 @op
 def verify_delivery(args):
-    """交付证据核验（S4）：比对最近 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次，带色默认拒交付，正式外观传 allow_color_override=true）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。"""
+    """交付证据核验（S4）：比对最近若干 run 的 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次，带色默认拒交付，正式外观传 allow_color_override=true）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。"""
     args = args or {}
     doc_ref = str(args.get("doc") or "").strip()
     if not doc_ref:
@@ -1166,9 +1201,11 @@ def verify_delivery(args):
     lookup = _latest_file_receipt(facts["path"])
     if not lookup:
         receipt["checks"] = [_check_row("receipt_exists", False, True, False,
-                                        "最近 run 里没有该路径的 save/export 回执")]
+                                        "最近 %d 个 run 里没有该路径的 save/export 回执"
+                                        % max(1, int(_RECEIPT_LOOKBACK_RUNS)))]
         _raise_verify(receipt, "DELIVERY_RECEIPT_MISSING",
-                      "没有找到该路径的 save/export 回执；先保存/导出并保留 receipt")
+                      "最近 %d 个 run 没有找到该路径的 save/export 回执；先保存/导出并保留 receipt"
+                      % max(1, int(_RECEIPT_LOOKBACK_RUNS)))
     exp = lookup["receipt"]
     receipt["expected"] = {
         "receipt": {k: exp.get(k) for k in ("local_copy", "size", "mtime", "sha256",
@@ -1176,6 +1213,7 @@ def verify_delivery(args):
         "receiptSeq": lookup["seq"],
         "receiptOp": lookup["op"],
         "receiptTime": lookup["t"],
+        "receiptRun": lookup.get("run") or "",
     }
     checks = []
     exp_sha = exp.get("sha256")

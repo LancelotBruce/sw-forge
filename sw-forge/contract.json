@@ -2486,7 +2486,7 @@
       "name": "verify_delivery",
       "package": "core",
       "file": "packages/core/py/ops_delivery.py",
-      "doc": "交付证据核验（S4）：比对最近 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次，带色默认拒交付，正式外观传 allow_color_override=true）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写",
+      "doc": "交付证据核验（S4）：比对最近若干 run 的 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次，带色默认拒交付，正式外观传 allow_color_override=true）；reopen=true 时关闭并重开零件，核验体积/bbox/特",
       "support": {
         "level": "stable"
       }
