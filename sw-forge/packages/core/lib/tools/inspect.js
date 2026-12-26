@@ -16,7 +16,7 @@ export function makeInspectTool({ call }) {
   return defineTool({
     name: 'sw_forge_mass_properties',
     description:
-      '读文档的体积、质量、包围盒和特征清单；可选拓扑/回转体自检（默认 auto：面数 ≤150 或命中缓存才跑，结果按模型签名缓存）。',
+      '读文档的体积、质量、质心、惯性张量（3×3，kg·mm²）、包围盒和特征清单；可选拓扑/回转体自检（默认 auto：面数 ≤150 或命中缓存才跑，结果按模型签名缓存）。',
     parameters: {
       type: 'object',
       properties: {
@@ -61,6 +61,12 @@ export function makeInspectTool({ call }) {
           lines.push(`包围盒范围 min=${vec(box.min_mm)} max=${vec(box.max_mm)} mm`)
         }
         if (isTriple(d.center_mm)) lines.push(`重心 ${vec(d.center_mm)} mm`)
+        if (Array.isArray(d.moment_of_inertia_kg_mm2)) {
+          lines.push('惯性张量 kg·mm²（3×3）：')
+          for (const row of d.moment_of_inertia_kg_mm2) lines.push(`  [${row.map((v) => Number(v).toFixed(3)).join(', ')}]`)
+        } else if (d.inertia_warning) {
+          lines.push(`惯性张量读取失败：${d.inertia_warning}`)
+        }
         if (d.solidCount === 0) lines.push('提示：当前零件实体数为 0（空壳文档）')
         const geoError = d.massError ?? d.geometryError
         if (geoError) lines.push(`几何读取失败：${geoError}`)

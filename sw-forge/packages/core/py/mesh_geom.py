@@ -374,3 +374,543 @@ def snap_to_surface(mesh: Mesh, point):
         "normal": mesh.normals[int(face[0])],
         "faceId": int(face[0]),
     }
+
+
+# ---------------------------------------------------------------- 网格整体统计 / 水密 / genus / 截面
+
+
+def _mesh_edges(faces: np.ndarray) -> np.ndarray:
+    if faces.size == 0:
+        return np.empty((0, 2), dtype=np.int64)
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]], axis=0)
+    edges.sort(axis=1)
+    return np.unique(edges, axis=0)
+
+
+def _vertex_roots(vertex_count: int, edges: np.ndarray) -> np.ndarray:
+    parent = np.arange(vertex_count, dtype=np.int64)
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = int(parent[x])
+        return x
+
+    for a, b in edges:
+        ra, rb = find(int(a)), find(int(b))
+        if ra != rb:
+            parent[rb] = ra
+    return np.array([find(i) for i in range(vertex_count)], dtype=np.int64)
+
+
+def topology_stats(mesh: Mesh) -> dict:
+    """水密/边界边/非流形边/壳体数/Euler 特征/总 genus。
+
+    genus 只在严格水密（每条边恰好 2 面）且连通壳体为可定向闭曲面时定义；
+    不满足条件返回 None，不用 0 冒充。多壳体用 χ = 2·shells − 2·genus_total。
+    """
+    faces = mesh._welded_faces
+    edges = _mesh_edges(faces)
+    v_count = int(len(mesh.vertices))
+    f_count = int(len(faces))
+    e_count = int(len(edges))
+    boundary = 0
+    nonmanifold = 0
+    if e_count:
+        all_edges = np.concatenate(
+            [faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]], axis=0
+        )
+        all_edges.sort(axis=1)
+        _, counts = np.unique(all_edges, axis=0, return_counts=True)
+        boundary = int(np.sum(counts == 1))
+        nonmanifold = int(np.sum(counts > 2))
+    roots = _vertex_roots(v_count, edges)
+    shells = 0
+    if f_count:
+        face_roots = roots[faces[:, 0]]
+        shells = int(len(np.unique(face_roots)))
+    euler = int(v_count - e_count + f_count)
+    watertight = bool(mesh.watertight)
+    genus = None
+    if watertight and shells > 0:
+        numer = 2 * shells - euler
+        if numer >= 0 and numer % 2 == 0:
+            genus = int(numer // 2)
+    return {
+        "vertexCount": v_count,
+        "triangleCount": f_count,
+        "edgeCount": e_count,
+        "boundaryEdgeCount": boundary,
+        "nonManifoldEdgeCount": nonmanifold,
+        "shellCount": shells,
+        "watertight": watertight,
+        "eulerCharacteristic": euler,
+        "genus": genus,
+    }
+
+
+def part_stats(mesh: Mesh) -> dict:
+    """网格整体几何真值：体积/表面积/质心/bbox + 拓扑水密/genus。"""
+    topo = topology_stats(mesh)
+    tris = mesh.triangles
+    faces = mesh._welded_faces
+    v0, v1, v2 = tris[:, 0, :], tris[:, 1, :], tris[:, 2, :]
+    cross = np.cross(v1 - v0, v2 - v0)
+    area = float(0.5 * np.sum(np.linalg.norm(cross, axis=1)))
+
+    # 每个连通壳体单独算有向体积，避免壳体内外朝向不一致时相互抵消。
+    roots = _vertex_roots(int(len(mesh.vertices)), _mesh_edges(faces))
+    face_roots = roots[faces[:, 0]] if len(faces) else np.empty(0, dtype=np.int64)
+    vol_terms = np.einsum("ij,ij->i", v0, np.cross(v1, v2)) / 6.0
+    centroid_terms = (v0 + v1 + v2) / 4.0
+    volume_total = 0.0
+    moment = np.zeros(3, dtype=np.float64)
+    for root in np.unique(face_roots):
+        mask = face_roots == root
+        signed = float(np.sum(vol_terms[mask]))
+        vol_abs = abs(signed)
+        volume_total += vol_abs
+        if vol_abs > 1e-12:
+            c_shell = np.sum(centroid_terms[mask] * vol_terms[mask, None], axis=0) / signed
+            moment += c_shell * vol_abs
+    centroid = (moment / volume_total) if volume_total > 1e-12 else np.mean(mesh.vertices, axis=0)
+    lo, hi = mesh.bounds[0], mesh.bounds[1]
+    out = {
+        "triangleCount": int(mesh.triangle_count),
+        "vertexCount": topo["vertexCount"],
+        "watertight": topo["watertight"],
+        "genus": topo["genus"],
+        "shellCount": topo["shellCount"],
+        "eulerCharacteristic": topo["eulerCharacteristic"],
+        "boundaryEdgeCount": topo["boundaryEdgeCount"],
+        "nonManifoldEdgeCount": topo["nonManifoldEdgeCount"],
+        "volumeMm3": float(volume_total),
+        "surfaceAreaMm2": area,
+        "centroidMm": centroid,
+        "bbox": {
+            "minMm": lo,
+            "maxMm": hi,
+            "sizeMm": hi - lo,
+        },
+    }
+    return out
+
+
+def _plane_basis(normal: np.ndarray):
+    n = np.asarray(normal, dtype=np.float64).reshape(3)
+    norm = float(np.linalg.norm(n))
+    if not math.isfinite(norm) or norm <= 1e-12:
+        raise MeshError("截面法向不能为零向量")
+    n = n / norm
+    helper = np.array([1.0, 0.0, 0.0]) if abs(n[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    u = np.cross(n, helper)
+    u = u / float(np.linalg.norm(u))
+    v = np.cross(n, u)
+    return n, u, v
+
+
+def _poly_area2(points: np.ndarray) -> float:
+    if len(points) < 3:
+        return 0.0
+    x, y = points[:, 0], points[:, 1]
+    return 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
+
+
+def _poly_centroid2(points: np.ndarray) -> np.ndarray:
+    if len(points) == 0:
+        return np.zeros(2)
+    if len(points) < 3:
+        return np.mean(points, axis=0)
+    x, y = points[:, 0], points[:, 1]
+    cross = x * np.roll(y, -1) - np.roll(x, -1) * y
+    a6 = float(np.sum(cross))
+    if abs(a6) <= 1e-12:
+        return np.mean(points, axis=0)
+    cx = float(np.sum((x + np.roll(x, -1)) * cross)) / (3.0 * a6)
+    cy = float(np.sum((y + np.roll(y, -1)) * cross)) / (3.0 * a6)
+    return np.array([cx, cy])
+
+
+def _point_in_poly(pt: np.ndarray, poly: np.ndarray) -> bool:
+    x, y = float(pt[0]), float(pt[1])
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = float(poly[i, 0]), float(poly[i, 1])
+        x2, y2 = float(poly[(i + 1) % n, 0]), float(poly[(i + 1) % n, 1])
+        if (y1 > y) != (y2 > y):
+            xin = (x2 - x1) * (y - y1) / (y2 - y1) + x1
+            if x < xin:
+                inside = not inside
+    return inside
+
+
+def _trace_segments(points3d: dict, segments: list):
+    """把无向线段图拆成闭合环与开放链（碰到分支时优先直行）。"""
+    adj = {k: [] for k in points3d}
+    for seg_id, (a, b) in enumerate(segments):
+        adj[a].append((seg_id, b))
+        adj[b].append((seg_id, a))
+    unused = set(range(len(segments)))
+
+    def walk(start, first_edge, nxt):
+        unused.discard(first_edge)
+        path = [start]
+        prev, cur = start, nxt
+        closed = False
+        while True:
+            path.append(cur)
+            if cur == start:
+                closed = True
+                break
+            cands = [(ei, nb) for ei, nb in adj.get(cur, []) if ei in unused]
+            if not cands:
+                break
+            if len(cands) == 1:
+                ei, nb = cands[0]
+            else:
+                dprev = points3d[cur] - points3d[prev]
+                nprev = float(np.linalg.norm(dprev))
+                best = None
+                for ei, nb in cands:
+                    dnb = points3d[nb] - points3d[cur]
+                    nlen = float(np.linalg.norm(dnb))
+                    if nprev <= 1e-15 or nlen <= 1e-15:
+                        score = -2.0
+                    else:
+                        score = float(np.dot(dprev / nprev, dnb / nlen))
+                    if best is None or score > best[0]:
+                        best = (score, ei, nb)
+                _, ei, nb = best
+            unused.discard(ei)
+            prev, cur = cur, nb
+        return path, closed
+
+    paths = []
+    # 先从度 1 的端点走出开放链，剩下的都是环。
+    while True:
+        start = None
+        for key in points3d:
+            live = [e for e, _ in adj.get(key, []) if e in unused]
+            if len(live) == 1:
+                start = key
+                break
+        if start is None:
+            break
+        edge = next(e for e, _ in adj[start] if e in unused)
+        seg = segments[edge]
+        nxt = seg[1] if seg[0] == start else seg[0]
+        paths.append(walk(start, edge, nxt))
+
+    while unused:
+        edge = next(iter(unused))
+        seg = segments[edge]
+        paths.append(walk(seg[0], edge, seg[1]))
+    return paths
+
+
+def _section_svg(loops: list, bounds) -> str:
+    min_u, min_v, max_u, max_v = bounds
+    w = max(max_u - min_u, 1e-6)
+    h = max(max_v - min_v, 1e-6)
+    pad = 0.05 * max(w, h)
+    width = w + 2 * pad
+    height = h + 2 * pad
+
+    def xy(pt):
+        return pt[0] - min_u + pad, (max_v - pt[1]) + pad
+
+    paths = []
+    for loop in loops:
+        pts = loop.get("_pts2")
+        if pts is None or len(pts) < 2:
+            continue
+        coords = [xy(p) for p in pts]
+        d = "M " + " L ".join("%.4f %.4f" % (x, y) for x, y in coords)
+        if loop["closed"]:
+            d += " Z"
+        paths.append((loop["kind"], d))
+    out = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.4f %.4f" width="800" height="%d">'
+        % (width, height, max(200, int(800 * height / width))),
+        '<g fill="#dbeafe" fill-rule="evenodd" stroke="#1d4ed8" stroke-width="%g">' % (max(width, height) / 800.0),
+    ]
+    for kind, d in paths:
+        if kind == "open":
+            out.append('<path d="%s" fill="none"/>' % d)
+        else:
+            out.append('<path d="%s"/>' % d)
+    out.append("</g></svg>")
+    return "".join(out)
+
+
+def section_mesh(mesh: Mesh, point, normal, include_svg: bool = False) -> dict:
+    """平面截网格：闭合环/孔/面积/周长/孔心孔距，可选 SVG。
+
+    平面过 point、法向 normal，单位 mm。网格不水密或有共面三角面时在
+    warnings 中显式说明；面积只统计闭合环，不用开放链凑数。
+    """
+    p0 = np.asarray(point, dtype=np.float64).reshape(3)
+    if not np.all(np.isfinite(p0)):
+        raise MeshError("截面点不能含 NaN/Inf")
+    n, u, v = _plane_basis(normal)
+    tris = mesh.triangles
+    d = np.einsum("ijk,k->ij", tris - p0[None, None, :], n)
+    scale = float(np.linalg.norm(mesh.bounds[1] - mesh.bounds[0]))
+    eps = max(1e-9, scale * 1e-9)
+    zero = np.abs(d) <= eps
+    pos = d > eps
+    neg = d < -eps
+    coplanar_mask = zero.all(axis=1)
+    coplanar = int(np.sum(coplanar_mask))
+    mixed_mask = (~(pos.all(axis=1) | neg.all(axis=1))) & (~coplanar_mask)
+    mixed_ids = np.flatnonzero(mixed_mask)
+
+    weld = 1e-5
+    quant_points = {}
+    segments = []
+
+    def qkey(p):
+        return (
+            int(round(float(p[0]) / weld)),
+            int(round(float(p[1]) / weld)),
+            int(round(float(p[2]) / weld)),
+        )
+
+    def add_point(p):
+        key = qkey(p)
+        if key not in quant_points:
+            quant_points[key] = np.asarray(p, dtype=np.float64).copy()
+        return key
+
+    for tid in mixed_ids:
+        tri = tris[tid]
+        dt = d[tid]
+        pts = []
+        for a, b in ((0, 1), (1, 2), (2, 0)):
+            da, db = float(dt[a]), float(dt[b])
+            pa, pb = tri[a], tri[b]
+            if zero[tid, a] and zero[tid, b]:
+                pts.append(pa)
+                pts.append(pb)
+            elif zero[tid, a]:
+                pts.append(pa)
+            elif zero[tid, b]:
+                pts.append(pb)
+            elif (da > 0 and db < 0) or (da < 0 and db > 0):
+                t = da / (da - db)
+                pts.append(pa + t * (pb - pa))
+        if len(pts) < 2:
+            continue
+        # 去重（同一点只在 weld 容差内保留一个）
+        uniq = []
+        for pt in pts:
+            if all(float(np.linalg.norm(np.asarray(pt) - np.asarray(q))) > weld for q in uniq):
+                uniq.append(pt)
+        if len(uniq) < 2:
+            continue
+        # 三交点（共面边 + 另一条交线）时取最远一对，避免退化成两条重复段
+        if len(uniq) > 2:
+            best = None
+            for i in range(len(uniq)):
+                for j in range(i + 1, len(uniq)):
+                    dist = float(np.linalg.norm(np.asarray(uniq[i]) - np.asarray(uniq[j])))
+                    if best is None or dist > best[0]:
+                        best = (dist, i, j)
+            if best is None or best[0] <= weld:
+                continue
+            uniq = [uniq[best[1]], uniq[best[2]]]
+        if float(np.linalg.norm(np.asarray(uniq[0]) - np.asarray(uniq[1]))) <= weld:
+            continue
+        keys = [add_point(pt) for pt in uniq]
+        if keys[0] == keys[1]:
+            continue
+        seg = tuple(sorted(keys))
+        if seg not in segments:
+            segments.append(seg)
+
+    warnings = []
+    if not mesh.watertight:
+        warnings.append("网格不水密：截面环可能断裂或不闭合，面积/孔结果需复核")
+    if coplanar:
+        warnings.append("有 %d 个三角面与截面共面，已跳过；若截面正好贴合外表面，建议把平面点沿法向平移 0.01 mm 再测" % coplanar)
+    if not segments:
+        warnings.append("截面平面与网格没有交线")
+
+    paths = _trace_segments(quant_points, segments) if segments else []
+    loops_raw = []
+    open_chains = []
+    for path, closed in paths:
+        # path 最后一节点在闭合时等于首节点；输出时去掉重复尾点
+        if closed and len(path) > 1 and path[-1] == path[0]:
+            path = path[:-1]
+        pts3 = [quant_points[k] for k in path]
+        pts2 = np.array([[(p - p0) @ u, (p - p0) @ v] for p in pts3], dtype=np.float64)
+        if closed and len(pts2) >= 3:
+            area_signed = _poly_area2(pts2)
+            if area_signed < 0:
+                pts2 = pts2[::-1].copy()
+                pts3 = pts3[::-1]
+                area_signed = -area_signed
+            if area_signed <= 1e-9:
+                closed = False
+            else:
+                perim = float(np.sum(np.linalg.norm(pts2 - np.roll(pts2, -1, axis=0), axis=1)))
+                c2 = _poly_centroid2(pts2)
+                c3 = p0 + u * c2[0] + v * c2[1]
+                loops_raw.append({
+                    "closed": True,
+                    "kind": "loop",
+                    "area": float(area_signed),
+                    "perimeter": perim,
+                    "center2": c2,
+                    "center3": c3,
+                    "pts2": pts2,
+                    "pts3": pts3,
+                })
+                continue
+        if len(pts2) >= 2:
+            perim = float(np.sum(np.linalg.norm(np.diff(pts2, axis=0), axis=1)))
+            c2 = np.mean(pts2, axis=0)
+            c3 = p0 + u * c2[0] + v * c2[1]
+            open_chains.append({
+                "closed": False,
+                "kind": "open",
+                "area": None,
+                "perimeter": perim,
+                "center2": c2,
+                "center3": c3,
+                "pts2": pts2,
+                "pts3": pts3,
+            })
+
+    closed_loops = [l for l in loops_raw if l["closed"]]
+    # 按面积从大到小，保证父环先于子环
+    closed_loops.sort(key=lambda l: l["area"], reverse=True)
+    n_closed = len(closed_loops)
+    parent = [None] * n_closed
+    for i in range(n_closed):
+        candidates = []
+        pt = closed_loops[i]["pts2"][0]
+        for j in range(n_closed):
+            if i == j:
+                continue
+            if closed_loops[j]["area"] <= closed_loops[i]["area"] + 1e-9:
+                continue
+            if _point_in_poly(pt, closed_loops[j]["pts2"]):
+                candidates.append(j)
+        if candidates:
+            parent[i] = min(candidates, key=lambda j: closed_loops[j]["area"])
+    depth_cache = {}
+
+    def depth_of(i):
+        if i in depth_cache:
+            return depth_cache[i]
+        dval = 0 if parent[i] is None else depth_of(parent[i]) + 1
+        depth_cache[i] = dval
+        return dval
+
+    labels = []
+    for i in range(n_closed):
+        depth = depth_of(i)
+        labels.append("hole" if depth % 2 == 1 else "outer")
+
+    loops_out = []
+    holes_out = []
+    for i, loop in enumerate(closed_loops):
+        kind = labels[i]
+        lid = i
+        center = loop["center3"]
+        holes_children = []
+        if kind == "outer":
+            holes_children = [j for j in range(n_closed) if parent[j] == i and labels[j] == "hole"]
+        net_area = loop["area"] - sum(closed_loops[j]["area"] for j in holes_children) if kind == "outer" else loop["area"]
+        item = {
+            "id": lid,
+            "kind": kind,
+            "closed": True,
+            "parentId": parent[i],
+            "areaMm2": float(loop["area"]),
+            "netAreaMm2": float(net_area),
+            "perimeterMm": float(loop["perimeter"]),
+            "centerMm": center,
+            "holeIds": holes_children,
+            "pointCount": int(len(loop["pts3"])),
+            "pointsMm": loop["pts3"],
+            "_pts2": loop["pts2"],
+        }
+        loops_out.append(item)
+        if kind == "hole":
+            eq_d = 2.0 * math.sqrt(max(loop["area"], 0.0) / math.pi)
+            holes_out.append({
+                "loopId": lid,
+                "parentId": parent[i],
+                "centerMm": center,
+                "areaMm2": float(loop["area"]),
+                "perimeterMm": float(loop["perimeter"]),
+                "equivalentDiameterMm": float(eq_d),
+            })
+    for chain in open_chains:
+        loops_out.append({
+            "id": len(loops_out),
+            "kind": "open",
+            "closed": False,
+            "parentId": None,
+            "areaMm2": None,
+            "netAreaMm2": None,
+            "perimeterMm": float(chain["perimeter"]),
+            "centerMm": chain["center3"],
+            "holeIds": [],
+            "pointCount": int(len(chain["pts3"])),
+            "pointsMm": chain["pts3"],
+            "_pts2": chain["pts2"],
+        })
+        warnings.append("截面存在开放链（%d 段，%.3f mm），已保留但不计入面积" % (
+            max(len(chain["pts3"]) - 1, 0), chain["perimeter"]))
+    hole_dists = []
+    for i in range(len(holes_out)):
+        for j in range(i + 1, len(holes_out)):
+            a = np.asarray(holes_out[i]["centerMm"])
+            b = np.asarray(holes_out[j]["centerMm"])
+            hole_dists.append({
+                "a": holes_out[i]["loopId"],
+                "b": holes_out[j]["loopId"],
+                "distanceMm": float(np.linalg.norm(b - a)),
+                "deltaMm": b - a,
+            })
+    outer_area = sum(l["areaMm2"] for l in loops_out if l["kind"] == "outer" and l["closed"])
+    hole_area = sum(l["areaMm2"] for l in loops_out if l["kind"] == "hole" and l["closed"])
+    net_area = outer_area - hole_area
+    total_perim = sum(l["perimeterMm"] for l in loops_out)
+
+    result = {
+        "planePointMm": p0,
+        "planeNormal": n,
+        "uAxis": u,
+        "vAxis": v,
+        "loopCount": int(len(loops_out)),
+        "closedLoopCount": int(len(closed_loops)),
+        "openChainCount": int(len(open_chains)),
+        "outerCount": int(sum(1 for l in loops_out if l["kind"] == "outer")),
+        "holeCount": int(len(holes_out)),
+        "outerAreaMm2": float(outer_area),
+        "holeAreaMm2": float(hole_area),
+        "netAreaMm2": float(net_area),
+        "totalPerimeterMm": float(total_perim),
+        "loops": loops_out,
+        "holes": holes_out,
+        "holeCentersMm": [h["centerMm"] for h in holes_out],
+        "holeDistancesMm": hole_dists,
+        "coplanarTriangleCount": coplanar,
+        "warnings": warnings,
+    }
+    if include_svg and loops_out:
+        all_pts = np.vstack([l["_pts2"] for l in loops_out])
+        bounds = (
+            float(all_pts[:, 0].min()), float(all_pts[:, 1].min()),
+            float(all_pts[:, 0].max()), float(all_pts[:, 1].max()),
+        )
+        result["svg"] = _section_svg(loops_out, bounds)
+    for loop in loops_out:
+        loop.pop("_pts2", None)
+    return result

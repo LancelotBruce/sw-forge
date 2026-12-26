@@ -507,8 +507,58 @@ def find_feature(doc, name: str):
     return None
 
 
-def mass_properties(doc) -> dict[str, Any]:
-    """体积/质量/表面积/重心。单位统一成 mm / kg / mm2。"""
+def _read_moment_of_inertia_kg_mm2(doc):
+    """读质量惯性张量（3×3 对称，kg·mm²）。
+
+    优先走官方推荐的 `IModelDocExtension.CreateMassProperty()` +
+    `IMassProperty.GetMomentOfInertia(0)`；SW 返回 SI 单位 kg·m²，转 kg·mm²
+    乘 1e6。读不到返回 (None, 原因)，不编造零矩阵。
+    """
+    try:
+        ext = _value(doc, "Extension")
+        if ext is None:
+            return None, "文档没有 Extension，读不到 IMassProperty"
+        mp = _value(ext, "CreateMassProperty")
+        if mp is None:
+            return None, "CreateMassProperty 返回空对象"
+        raw = None
+        err = None
+        try:
+            raw = _value(mp, "GetMomentOfInertia", 0)
+        except Exception as exc:  # noqa: BLE001
+            err = exc
+        if raw is None:
+            try:
+                member = getattr(mp, "GetMomentOfInertia")
+                raw = member(0) if callable(member) else member
+            except Exception as exc:  # noqa: BLE001
+                err = err or exc
+        if raw is None:
+            return None, "GetMomentOfInertia 返回空（%s）" % (err or "无详情")
+        # 少数代理会把数组包一层 tuple；递归拆到 9 个数为止。
+        vals = raw
+        for _ in range(3):
+            if isinstance(vals, (list, tuple)) and len(vals) == 1 and isinstance(vals[0], (list, tuple)):
+                vals = vals[0]
+            else:
+                break
+        try:
+            nums = [float(v) for v in vals]
+        except Exception as exc:  # noqa: BLE001
+            return None, "GetMomentOfInertia 结果不是 9 个数字（%s）" % exc
+        if len(nums) != 9 or not all(math.isfinite(v) for v in nums):
+            return None, "GetMomentOfInertia 返回 %d 个值（期望 9 个有限数字）" % len(nums)
+        tensor = [
+            [round(nums[row * 3 + col] * 1_000_000.0, 6) for col in range(3)]
+            for row in range(3)
+        ]
+        return tensor, None
+    except Exception as exc:  # noqa: BLE001
+        return None, "%s: %s" % (type(exc).__name__, exc)
+
+
+def mass_properties(doc, include_inertia: bool = False) -> dict[str, Any]:
+    """体积/质量/表面积/重心；可选惯性张量（单位统一成 mm / kg / mm2）。"""
     raw = None
     try:
         raw = _value(doc, "GetMassProperties2", _byref_int(0))
@@ -526,13 +576,19 @@ def mass_properties(doc) -> dict[str, Any]:
         raise SwError(f"COM_ERROR：质量属性返回 {len(vals)} 个数，少于 6 个")
     volume_m3 = vals[3]
     density = (vals[5] / volume_m3) if volume_m3 else 0.0
-    return {
+    out = {
         "volume_mm3": volume_m3 * 1e9,
         "surface_area_mm2": vals[4] * 1e6,
         "mass_kg": vals[5],
         "density_kg_m3": density,
         "center_mm": [vals[0] / MM, vals[1] / MM, vals[2] / MM],
     }
+    if include_inertia:
+        tensor, inertia_err = _read_moment_of_inertia_kg_mm2(doc)
+        out["moment_of_inertia_kg_mm2"] = tensor
+        if inertia_err:
+            out["inertia_warning"] = "惯性矩读取失败：%s" % inertia_err
+    return out
 
 
 def part_box_mm(doc) -> dict[str, Any] | None:
@@ -632,7 +688,7 @@ def _cut_failure_hint(doc, cut: bool) -> str:
     return "；".join(parts)
 
 
-def geometry_snapshot(doc) -> dict[str, Any]:
+def geometry_snapshot(doc, include_inertia: bool = False) -> dict[str, Any]:
     """自校验用的那一组数：体积、质量、表面积、包围盒。
 
     键名保持 snake_case 原样（volume_mm3 / surface_area_mm2 / mass_kg /
@@ -641,7 +697,7 @@ def geometry_snapshot(doc) -> dict[str, Any]:
     """
     out: dict[str, Any] = {}
     try:
-        out.update(mass_properties(doc))
+        out.update(mass_properties(doc, include_inertia=include_inertia))
     except SwError as exc:
         out["massError"] = str(exc)
     # GetPartBox 只在 IPartDoc 上有；工程图/装配体调它必然报接口缺失，

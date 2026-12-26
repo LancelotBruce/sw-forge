@@ -132,6 +132,66 @@ export function makeFeatureTools({ call }) {
     },
   }))
 
+  // ------------------------------------------------------------- list_edges（全量枚举，只读）
+  tools.push(defineTool({
+    name: 'sw_feat_list_edges',
+    description: '全量枚举模型边线（可选同时枚举面），返回每条边的长度、曲线类型、直径/圆心、起终点/中点、方向、所属特征；面返回类型、法向、面积、中心/包围盒与所属特征。只读，不改选择集和模型；做圆角/倒角/拔模前先用它查看可用边线，不要靠猜坐标。',
+    parameters: {
+      type: 'object',
+      properties: {
+        kind: {
+          type: 'string',
+          enum: ['edges', 'faces', 'both'],
+          description: '枚举对象：edges 只列边线（默认）；faces 只列面；both 边和面都列。',
+        },
+        include_faces: { type: 'boolean', description: '兼容别名：true 追加面枚举。' },
+        limit: { type: 'integer', description: '可选：仅返回前 N 条（边/面分别截断）；省略或 0 返回全部。' },
+        body_index: { type: 'integer', description: '可选：只枚举指定实体序号（从 0 开始）。' },
+        ...docProp,
+      },
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 120_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('list_edges', args, exec)
+        const lines = [`枚举：边 ${d.edgeCount ?? 0} 条 · 面 ${d.faceCount ?? 0} 张 · 实体 ${d.bodyCount ?? 0} 个`]
+        for (const e of d.edges ?? []) {
+          const bits = []
+          if (e.curve_type) bits.push(CURVE_LABEL[e.curve_type] ?? e.curve_type)
+          if (e.length_mm !== undefined) bits.push(`长 ${e.length_mm} mm`)
+          if (e.diameter_mm !== undefined) bits.push(`Ø${e.diameter_mm}`)
+          else if (e.radius_mm !== undefined) bits.push(`R${e.radius_mm}`)
+          if (e.center_mm) bits.push(`圆心 ${fmtPt(e.center_mm)}`)
+          if (e.start_mm && e.end_mm) bits.push(`${fmtPt(e.start_mm)}→${fmtPt(e.end_mm)}`)
+          if (e.direction) bits.push(`方向 ${fmtPt(e.direction)}`)
+          const feat = fmtFeature(e.feature)
+          if (feat) bits.push(`特征 ${feat}`)
+          lines.push(`  边#${e.index} [体${e.body_index}/边${e.edge_index}] ${bits.join(' · ') || '（无几何）'}`)
+        }
+        for (const f of d.faces ?? []) {
+          const bits = []
+          if (f.surface_type) bits.push(SURFACE_LABEL[f.surface_type] ?? f.surface_type)
+          if (f.area_mm2 !== undefined) bits.push(`面积 ${Math.round(f.area_mm2 * 100) / 100} mm²`)
+          if (f.normal) bits.push(`法向 ${fmtPt(f.normal)}`)
+          if (f.diameter_mm !== undefined) bits.push(`Ø${f.diameter_mm}`)
+          else if (f.radius_mm !== undefined) bits.push(`R${f.radius_mm}`)
+          if (f.center_mm) bits.push(`中心 ${fmtPt(f.center_mm)}`)
+          const feat = fmtFeature(f.feature)
+          if (feat) bits.push(`特征 ${feat}`)
+          lines.push(`  面#${f.index} [体${f.body_index}/面${f.face_index}] ${bits.join(' · ') || '（无几何）'}`)
+        }
+        if (d.truncated) lines.push('（已按 limit 截断；省略 limit 或设 0 查看全部）')
+        if (d.note) lines.push(`说明：${d.note}`)
+        for (const err of d.errors ?? []) lines.push(`⚠ ${err}`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
   // ------------------------------------------------------------- pick
   tools.push(defineTool({
     name: 'sw_feat_pick',

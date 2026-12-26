@@ -603,7 +603,7 @@ def inspect(args):
     timing: dict = {}
     try:
         t_snap = time.perf_counter()
-        data.update(sw_com.geometry_snapshot(doc))
+        data.update(sw_com.geometry_snapshot(doc, include_inertia=True))
         timing["snapshotMs"] = round((time.perf_counter() - t_snap) * 1000, 1)
     except Exception as exc:  # noqa: BLE001
         log("geometry_snapshot 失败: %s" % exc)

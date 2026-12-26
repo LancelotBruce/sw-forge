@@ -1102,6 +1102,119 @@ def probe(args):
     return out
 
 
+# ------------------------------------------------------------ 操作：list_edges（全量枚举，只读）
+
+def _list_bool(value, default=False):
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off", ""):
+        return False
+    return default
+
+
+def list_edges(args):
+    """全量枚举模型边线（可选同时枚举面），只读，不修改选择集和模型。
+
+    args:
+      kind: edges（默认）| faces | both
+      include_faces / faces: 布尔别名，追加面枚举
+      limit: 可选上限（>0 才截断输出列表；总数与 truncated 仍完整返回）
+      body_index: 可选只枚举指定实体序号
+      doc: 目标文档
+    """
+    doc = _target_doc(_sw(args), args)
+    raw_kind = str(args.get("kind") or "edges").strip().lower()
+    if raw_kind not in ("edge", "edges", "face", "faces", "both", "all"):
+        raise sw_com.SwError("BAD_REQUEST：kind 只能是 edges/faces/both（收到 %r）" % raw_kind)
+    want_edges = raw_kind in ("edge", "edges", "both", "all")
+    want_faces = raw_kind in ("face", "faces", "both", "all")
+    if _list_bool(args.get("include_faces"), False) or _list_bool(args.get("faces"), False):
+        want_faces = True
+    if not want_edges and not want_faces:
+        want_edges = True
+    body_filter = args.get("body_index")
+    if body_filter in (None, ""):
+        body_idx = None
+    else:
+        try:
+            body_idx = int(body_filter)
+        except Exception:  # noqa: BLE001
+            raise sw_com.SwError("BAD_REQUEST：body_index 必须是整数")
+    limit = 0
+    if args.get("limit") not in (None, ""):
+        try:
+            limit = int(args.get("limit"))
+        except Exception:  # noqa: BLE001
+            raise sw_com.SwError("BAD_REQUEST：limit 必须是整数")
+        if limit < 0:
+            raise sw_com.SwError("BAD_REQUEST：limit 不能为负")
+    bodies = _probe_bodies(doc)
+    edges_out, faces_out, errors = [], [], []
+    for bi, body in enumerate(bodies):
+        if body_idx is not None and bi != body_idx:
+            continue
+        if want_edges:
+            try:
+                edges = list(sw_com._value(body, "GetEdges") or [])
+            except Exception as exc:  # noqa: BLE001
+                edges = []
+                errors.append("体 %d 读取边线失败：%s" % (bi, exc))
+            for ei, edge in enumerate(edges):
+                info = {
+                    "kind": "edge",
+                    "index": len(edges_out),
+                    "body_index": bi,
+                    "edge_index": ei,
+                }
+                _enrich_edge_info(edge, info)
+                if info.get("curve_type") == "line" and info.get("start_mm") and info.get("end_mm"):
+                    d = [info["end_mm"][i] - info["start_mm"][i] for i in range(3)]
+                    n = math.sqrt(sum(v * v for v in d))
+                    if n > 1e-12:
+                        info["direction"] = [round(v / n, 6) for v in d]
+                edges_out.append(info)
+        if want_faces:
+            try:
+                faces = list(sw_com._value(body, "GetFaces") or [])
+            except Exception as exc:  # noqa: BLE001
+                faces = []
+                errors.append("体 %d 读取面失败：%s" % (bi, exc))
+            for fi, face in enumerate(faces):
+                info = {
+                    "kind": "face",
+                    "index": len(faces_out),
+                    "body_index": bi,
+                    "face_index": fi,
+                }
+                _enrich_face_info(face, info)
+                faces_out.append(info)
+    out = {
+        "ok": True,
+        "op": "list_edges",
+        "bodyCount": len(bodies),
+        "edgeCount": len(edges_out),
+        "faceCount": len(faces_out),
+        "edges": edges_out[:limit] if limit else edges_out,
+        "faces": faces_out[:limit] if limit else faces_out,
+    }
+    if limit:
+        out["truncated"] = bool(len(edges_out) > limit or len(faces_out) > limit)
+    if errors:
+        out["errors"] = errors
+    if not bodies:
+        out["note"] = "活动文档没有可枚举的实体（确认是零件且有实体）"
+    elif want_edges and not edges_out:
+        out["note"] = "实体上没有可枚举的边线"
+    return out
+
+
 # ------------------------------------------------------------ 操作：pick
 
 def feat_pick(args):
@@ -6794,6 +6907,7 @@ def feat_unsuppress(args):
 
 OPS = {
     "probe": probe,
+    "list_edges": list_edges,
     "feat_pick": feat_pick,
     "feat_delete": feat_delete,
     "feat_suppress": feat_suppress,

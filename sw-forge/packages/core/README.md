@@ -6,7 +6,7 @@ SolidWorks 工具包（Node 工具 + Python 桥 op）。**系列里的核心包*
 
 ```
 sw-forge            核心：文档 / 建模 / 检查 / 装配 / 材料 / 测量            30 个工具   ← 本包，通道归它管
-sw-forge-feature    圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 孔 / 螺纹    24 个工具
+sw-forge-feature    圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 孔 / 螺纹    25 个工具
 sw-forge-surface    曲面                        8 个工具
 sw-forge-mesh       网格与逆向                   10 个工具（+1 封存）
 sw-forge-param      参数 / 配置 / 方程式          5 个工具
@@ -29,13 +29,13 @@ sw-forge-analysis   DFM 工艺自检与分析校验        3 个工具
 | 工具 | 用途 |
 | --- | --- |
 | `sw_forge_status` | 桥、SolidWorks、当前文档与**已开文档清单**、SW 占用的内存，开工前必查 |
-| `sw_forge_measure_mesh` | **离线 STL 网格测量（D3）**：`kind=angle`（角度/两直线/探针面法向）、`gap`（两实体最近间隙）、`thickness`（射线材质段/最薄壁厚，25 探针投票）、`closest`（点到网格最近点）；不连 SW，SW 文档先导出 STL；SW 质量/体积用 `sw_forge_mass_properties` |
+| `sw_forge_measure_mesh` | **离线 STL 网格测量（D3/P5）**：`kind=angle`（角度/两直线/探针面法向）、`gap`（两实体最近间隙）、`thickness`（射线材质段/最薄壁厚，25 探针投票）、`closest`（点到网格最近点）、`distance`（两点距离/分量差/中点）、`part`（体积/表面积/质心/包围盒/水密/genus/壳体/Euler）、`section`（平面截面闭合环/孔心/孔距/面积/周长，可选 SVG）；不连 SW，SW 文档先导出 STL；SW 质量/体积用 `sw_forge_mass_properties` |
 | `sw_forge_library_part` | **本地标准件库（D9）**：99 规格 / 14 族 ISO/DIN 常用件，`op=list/get/import`；`import` 校验 SHA-256 后复制 STEP/STL 到工作目录并返回 `libraryRef`，不连 SW |
 | `sw_forge_undo` / `sw_forge_redo` | **撤销/重做（D5）**：必带 `doc`，`steps` 1–50；调 `EditUndo2`/`EditRedo2`，回前后快照与 `changed`（空栈静默时 `changed=false` + warning） |
 | `sw_forge_new` | 新建零件（用 SW 默认模板，不覆盖任何文件） |
 | `sw_forge_open` | 打开已有文件，默认只读（`readOnly` / `read_only` 都认）；打开即激活 |
 | `sw_forge_build` | 草图 + 拉伸 + 切除，一次调用最多 60 步 |
-| `sw_forge_mass_properties` | 体积、面积、重心、包围盒、特征树 |
+| `sw_forge_mass_properties` | 体积、面积、重心、惯性张量（3×3 kg·mm²，失败给 `inertia_warning`）、包围盒、特征树 |
 | `sw_forge_save` | 原地保存，或给路径另存；只读文档直接回 `READ_ONLY_DOC`，不卡桥 |
 | `sw_forge_close` | **先保存再关，回收内存**：只关本桥动过的，`all` / `untitled` / `save` / `force` 控范围 |
 | `sw_forge_export` | 单文件导出（STL/STEP/IGES/Parasolid/ACIS/PDF/DXF/DWG/eDrawings/图片/原生副本）、批量/多配置导出、轻量 Pack&Go；只写目标文件 |

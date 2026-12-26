@@ -700,20 +700,137 @@ def _measure_closest(args: dict) -> dict:
     }
 
 
+# ---------------------------------------------------------------- 两点距离 / 整体统计 / 截面
+
+def _jsonable(obj, digits: int = 4):
+    """把 numpy 数组/标量转成可 JSON 序列化结构，浮点按 digits 四舍五入。"""
+    if isinstance(obj, dict):
+        return {k: _jsonable(v, digits) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_jsonable(v, digits) for v in obj]
+    if isinstance(obj, np.ndarray):
+        return [_jsonable(v, digits) for v in obj.tolist()]
+    if isinstance(obj, (np.bool_,)):
+        return bool(obj)
+    if isinstance(obj, (np.integer,)):
+        return int(obj)
+    if isinstance(obj, (np.floating, float)):
+        val = float(obj)
+        if not math.isfinite(val):
+            return None
+        rounded = round(val, digits)
+        return 0.0 if rounded == 0 else rounded
+    return obj
+
+
+def _truthy(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _measure_distance(args: dict) -> dict:
+    raw_a = args.get("pointA")
+    raw_b = args.get("pointB")
+    if raw_a is None or raw_b is None:
+        pts = args.get("points")
+        if isinstance(pts, (list, tuple)) and len(pts) == 2:
+            raw_a, raw_b = pts[0], pts[1]
+    if raw_a is None or raw_b is None:
+        _bad("distance 需要 pointA 和 pointB 两个 [x,y,z] 点（或 points 恰好两个点）")
+    pa = _vec3(raw_a, "pointA")
+    pb = _vec3(raw_b, "pointB")
+    delta = pb - pa
+    dist = float(np.linalg.norm(delta))
+    return {
+        "kind": "distance",
+        "pointA": _r4v(pa),
+        "pointB": _r4v(pb),
+        "deltaMm": _r4v(delta),
+        "absoluteDeltaMm": _r4v(np.abs(delta)),
+        "distanceMm": _round(dist, 4),
+        "midpointMm": _r4v((pa + pb) / 2.0),
+    }
+
+
+def _measure_part(args: dict) -> dict:
+    raw_mesh = args.get("mesh")
+    if raw_mesh in (None, ""):
+        a_raw, _b_raw = _mesh_pair(args)
+        raw_mesh = a_raw
+    if raw_mesh in (None, ""):
+        _bad("part 需要 mesh（或 meshA/meshes[0]）STL 路径")
+    mesh = _load(raw_mesh, "mesh")
+    stats = mg.part_stats(mesh)
+    warnings = []
+    if not stats["watertight"]:
+        warnings.append(
+            "网格不水密（%d 条边界边、%d 条非流形边），genus 不可定义；体积/质心按有向四面体累计仅供参考"
+            % (stats["boundaryEdgeCount"], stats["nonManifoldEdgeCount"])
+        )
+    elif stats["genus"] is None:
+        warnings.append("网格水密但 Euler 特征不是闭合可定向曲面的偶数形式，genus 不可定义")
+    out = {"kind": "part", "mesh": mesh.path, "warnings": warnings}
+    out.update(_jsonable(stats, 4))
+    return out
+
+
+def _measure_section(args: dict) -> dict:
+    raw_mesh = args.get("mesh")
+    if raw_mesh in (None, ""):
+        a_raw, _b_raw = _mesh_pair(args)
+        raw_mesh = a_raw
+    if raw_mesh in (None, ""):
+        _bad("section 需要 mesh（或 meshA/meshes[0]）STL 路径")
+    mesh = _load(raw_mesh, "mesh")
+    raw_normal = args.get("planeNormal")
+    if raw_normal is None:
+        raw_normal = args.get("sectionNormal") if args.get("sectionNormal") is not None else args.get("normal")
+    if raw_normal is None:
+        _bad("section 需要 planeNormal（截面法向 [x,y,z]，非零向量）")
+    raw_point = args.get("planePoint")
+    if raw_point is None:
+        raw_point = args.get("sectionPoint")
+    if raw_point is None:
+        raw_point = args.get("planeOrigin")
+    point = np.zeros(3, dtype=float) if raw_point is None else _vec3(raw_point, "planePoint")
+    normal = _vec3(raw_normal, "planeNormal")
+    if float(np.linalg.norm(normal)) <= 1e-12:
+        _bad("planeNormal 不能为零向量")
+    include_svg = _truthy(args.get("includeSvg")) or _truthy(args.get("svg"))
+    try:
+        res = mg.section_mesh(mesh, point, normal, include_svg=include_svg)
+    except mg.MeshError as exc:
+        _bad(str(exc))
+    out = _jsonable(res, 4)
+    out["kind"] = "section"
+    out["mesh"] = mesh.path
+    out["watertight"] = bool(mesh.watertight)
+    return out
+
+
 # ---------------------------------------------------------------- 统一入口
 
 @op
 def measure(args: dict) -> dict:
-    """统一测量入口：kind=angle（角度/两直线）/gap（两 STL 间隙）/thickness（射线方向壁厚/跨件间隙）/closest（点到网格最近点）。离线只读 STL，不连 SolidWorks。"""
+    """统一测量入口：kind=angle（角度/两直线）/gap（两 STL 间隙）/thickness（射线方向壁厚/跨件间隙）/closest（点到网格最近点）/distance（两点距离）/part（网格体积/面积/质心/水密/genus）/section（平面截面闭合环/孔/面积/周长/可选 SVG）。离线只读 STL，不连 SolidWorks。"""
     if not isinstance(args, dict):
         _bad("参数必须是对象")
     kind = str(args.get("kind") or args.get("action") or "").strip().lower()
-    if kind not in ("angle", "gap", "thickness", "closest"):
-        _bad('kind 必填，可选 "angle" | "gap" | "thickness" | "closest"（收到 %r）' % (args.get("kind"),))
+    if kind not in ("angle", "gap", "thickness", "closest", "distance", "part", "section"):
+        _bad('kind 必填，可选 "angle" | "gap" | "thickness" | "closest" | "distance" | "part" | "section"（收到 %r）' % (args.get("kind"),))
     if kind == "angle":
         return _measure_angle(args)
     if kind == "gap":
         return _gap(args)
     if kind == "thickness":
         return _measure_thickness(args)
+    if kind == "distance":
+        return _measure_distance(args)
+    if kind == "part":
+        return _measure_part(args)
+    if kind == "section":
+        return _measure_section(args)
     return _measure_closest(args)

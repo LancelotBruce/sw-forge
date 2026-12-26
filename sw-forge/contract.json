@@ -2,8 +2,8 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 100,
-    "ops": 138,
+    "tools": 101,
+    "ops": 139,
     "mcpTools": 3,
     "opOnly": 38,
     "byPackage": {
@@ -12,8 +12,8 @@
         "ops": 61
       },
       "feature": {
-        "tools": 24,
-        "ops": 30
+        "tools": 25,
+        "ops": 31
       },
       "surface": {
         "tools": 8,
@@ -497,6 +497,17 @@
       "file": "packages/feature/lib/tools/feature.js",
       "ops": [
         "hole_wizard_table"
+      ],
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "sw_feat_list_edges",
+      "package": "feature",
+      "file": "packages/feature/lib/tools/feature.js",
+      "ops": [
+        "list_edges"
       ],
       "support": {
         "level": "stable"
@@ -1919,6 +1930,15 @@
       }
     },
     {
+      "name": "list_edges",
+      "package": "feature",
+      "file": "packages/feature/py/ops_feature.py",
+      "doc": "全量枚举模型边线（可选同时枚举面），只读，不修改选择集和模型。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "lookup_api",
       "package": "core",
       "file": "packages/core/py/ops_lookup.py",
@@ -1949,7 +1969,7 @@
       "name": "measure",
       "package": "core",
       "file": "packages/core/py/ops_measure.py",
-      "doc": "统一测量入口：kind=angle（角度/两直线）/gap（两 STL 间隙）/thickness（射线方向壁厚/跨件间隙）/closest（点到网格最近点）。离线只读 STL，不连 SolidWorks。",
+      "doc": "统一测量入口：kind=angle（角度/两直线）/gap（两 STL 间隙）/thickness（射线方向壁厚/跨件间隙）/closest（点到网格最近点）/distance（两点距离）/part（网格体积/面积/质心/水密/genus）/section（平面截面闭合环/孔/面积/周长/可选 SVG）。离线只读 ST",
       "support": {
         "level": "stable"
       }
@@ -2503,21 +2523,21 @@
     ],
     "counts": {
       "tools": {
-        "stable": 89,
+        "stable": 90,
         "beta": 11,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
-        "stable": 119,
+        "stable": 120,
         "beta": 18,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
-        "stable": 208,
+        "stable": 210,
         "beta": 29,
         "experimental": 1,
         "planned": 0,

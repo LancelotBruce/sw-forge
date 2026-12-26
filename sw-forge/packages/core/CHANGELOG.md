@@ -1,5 +1,15 @@
 # 版本记录
 
+## [未发布] 2026-12-26（P5：质量属性与测量数据补全）
+
+- `sw_read.mass_properties(doc, include_inertia=True)` / `inspect`（`sw_forge_mass_properties`）补惯性张量：走 `IModelDocExtension.CreateMassProperty()` + `IMassProperty.GetMomentOfInertia(0)`，返回 `moment_of_inertia_kg_mm2`（3×3，kg·mm²，SI 值 ×1e6）；读取失败写 `inertia_warning`、字段置 None，不破坏体积/质量/质心等旧字段。默认 `include_inertia=False`，其他 op 调用 `mass_properties` 保持原开销；只有 `inspect` 传 True。
+- `measure`（`sw_forge_measure_mesh`）新增三种 kind，全部离线只读 STL、不连 SolidWorks：
+  - `distance`：`pointA`/`pointB`（或 `points` 两点）返回 `distanceMm`、`deltaMm`、`absoluteDeltaMm`、`midpointMm`。
+  - `part`：返回 `volumeMm3`、`surfaceAreaMm2`、`centroidMm`、`bbox`、`watertight`、`boundaryEdgeCount`、`nonManifoldEdgeCount`、`shellCount`、`eulerCharacteristic`、`genus`（仅水密闭曲面定义；开放网格给 None + warning）。
+  - `section`：平面截 STL 返回闭合环/开放链、外环/孔分类、`outerAreaMm2`/`holeAreaMm2`/`netAreaMm2`、`perimeterMm`、`holes`（孔心/等效直径）、`holeCentersMm`、`holeDistancesMm`（孔心两两距离）、`pointsMm`；`includeSvg=true` 返回 `svg` 字符串。平面共面三角面/不水密/开放链均显式写入 `warnings`，不用假数据补齐；截面几何来自导出 STL，`section` 显示视图 op 保持原样。
+- `mesh_geom.py` 新增 `topology_stats` / `part_stats` / `section_mesh`：焊接顶点边计数水密判定、壳体连通分量、Euler 特征与总 genus、按壳体有向体积求和/质心、平面求交线段图追踪闭合环与嵌套孔分类、可选 SVG。
+- 离线回归 `scripts/regression_measure_p5.py` PASS；`py_compile` / `node --check` 通过。实机验收：未验收（SolidWorks 被其他会话占用；惯性 API 实机量纲/坐标、截面导出 STL 联调待空闲补验）。
+
 ## [未发布] 2026-12-26（P4：导出格式补全、批量/多配置导出与轻量 Pack&Go）
 
 - `export`（`sw_forge_export`）扩展为三种模式，不新增工具/op（仍 100 工具 / 138 op）：

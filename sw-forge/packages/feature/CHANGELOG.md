@@ -2,6 +2,12 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-26（P5：新增全量边/面枚举 `list_edges` / `sw_feat_list_edges`）
+
+- 新增只读 op `list_edges`（`packages/feature/py/ops_feature.py`）与 JS 工具 `sw_feat_list_edges`（`packages/feature/lib/tools/feature.js`）：全量枚举模型边线（`kind=edges`，默认）/面（`faces`）/两者（`both`，也认 `include_faces`/`faces` 布尔别名）；边复用现有 `_enrich_edge_info` 返回长度、曲线类型、圆/弧半径直径、圆心、起终点/中点、直线方向、所属特征；面复用 `_enrich_face_info` 返回类型、法向、面积、中心/包围盒、曲面几何、所属特征；支持 `body_index` 与 `limit`（只截断输出列表，`edgeCount`/`faceCount` 总数与 `truncated` 完整返回）。不改选择集、不改模型；实体缺失/读取失败写入 `note`/`errors`，不抛假成功。
+- 同步 `support_levels.py`、`contract.json`、`TOOLS.md`、`docs/PACKAGES.md`、`docs/skills/sw-forge/SKILL.md`、`packages/feature/README.md`；feature 工具 24→25。
+- 离线伪 COM 回归并入 `scripts/regression_measure_p5.py` PASS（边/面字段、body_index、limit、非法 kind 拒绝）；实机验收：未验收（待空闲补验）。
+
 ## [未发布] 2026-12-26（第一批工具治理：孔工具命名消歧）
 
 - JS 工具改名（op 名、参数、功能不变，feature 仍为 24 个工具）：原 `sw_feat_hole_wizard`（仅 front 平面简单圆孔）→ **`sw_feat_hole_simple`**；原 `sw_feat_hole_toolbox`（Toolbox 异型孔向导）→ **`sw_feat_hole_wizard`**；原 `sw_feat_hole_toolbox_table`（GB 紧固件索引表）→ **`sw_feat_hole_wizard_table`**。`sw_feat_hole_std`（自研参数化标准孔）/ `sw_feat_hole_table` 不变。
