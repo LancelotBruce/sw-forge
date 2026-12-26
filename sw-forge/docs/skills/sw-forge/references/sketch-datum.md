@@ -23,6 +23,7 @@
 ### 草图
 - 实体 12 种：`line` `centerline` `rectangle` `circle` `arc` `ellipse` `polyline` `point` + `spline`（过点，`simulate_natural_ends`）、`spline_eq`（y=f(x)）、`spline_eq3`（首尾重合不算闭合轮廓，要补弦或拆两段）、`spline3`（只配 `on:"3d"`）。`ellipse` 写法 `{"type":"ellipse","center":[x,y],"major_radius":a,"minor_radius":b,"rotation_deg":θ}` 或 `center`+`major_point`+`minor_point`（SW2024 走 9 参 `CreateEllipse`）。
 - 按参考图重建外形禁止用高密度 `polyline` 拟合：直边用 `line`、圆弧用 `arc`/`circle`、自由曲线用低控制点 `spline`、椭圆用 `ellipse`。样条会过冲，bbox 大千分之几。
+- `build` 的显式草图名有写前预检（2026-12-26）：extrude/cut/revolve/loft 的 `sketch`/`profiles` 与 sweep 的 `profile`/`path` 在写入前核对；首步前有缺失直接拦下（不写不回滚），回包 `precheck:true`、`modelUntouched:true`、`availableSketches`、`suggestedSketches`，错误码 `SKETCH_NOT_FOUND` 并提示最接近名称（如传 `草图4` 实际 `草图5`）；同一批前面有 sketch 步时等生成真实名后在下一步前核对；省略 `sketch` 仍用最新草图。
 - `sketch` 已统一关推理（`AddToDB`），弧走 10 参 `CreateArc`。`build` 的 `sketch` 步同样支持 `on`/`coords`；已有零件的实体面上画草图一律优先 `sketch_face`；仅悬空自定义基准面才用 `sketch {on:"基准面N"}`，读不到变换报 `SKETCH_TRANSFORM_FAILED`。
 - **草图点坐标语义 `coords`（2026-12-26）**：`sketch` 步/`build` 的 sketch 步支持 `coords: "auto"|"local"|"model"`（默认 `auto`）。
   - `local`：二维 `[u,v]` 或 `[u,v,0]` 一律按草图局部坐标落点，不做模型投影（3 元第三分量必须 ≈0，否则 `BAD_REQUEST`）。

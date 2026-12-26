@@ -1192,6 +1192,8 @@ def look(doc, out_path: str = "", views=None, total_w: int = 1400, cols: int = 2
             raise sw_com.SwError("FILE_LOCKED：看图目标删不掉 %s（%s）" % (out_path, exc))
 
     started = time.time()
+    _t_start = time.perf_counter()
+    _timing = {"views": [], "composeMs": 0.0, "shadowMs": 0.0}
     tmp_dir = tempfile.mkdtemp(prefix="swforge-look-")
     cells, notes, failed = [], [], []
 
@@ -1202,14 +1204,23 @@ def look(doc, out_path: str = "", views=None, total_w: int = 1400, cols: int = 2
     cap_w, cap_h = int(cell_w * CAPTURE_ZOOM), int(cell_h * CAPTURE_ZOOM)
 
     # 关掉落影再量：影子和零件贴在一起，会把"占多少画面"量虚。
+    _t = time.perf_counter()
     shadow_old = _floor_shadows(doc, False)
+    _timing["shadowMs"] += round((time.perf_counter() - _t) * 1000.0, 1)
     try:
         for view in chosen:
             raw = os.path.join(tmp_dir, "raw-%s.bmp" % view)
+            _tv = time.perf_counter()
             try:
                 fill, box = _framed_capture(doc, view, raw, cap_w, cap_h, notes)
+                _tc = time.perf_counter()
                 cell_path = os.path.join(tmp_dir, "cell-%s.png" % view)
                 _cell_image(raw, box, cell_w, cell_h, cell_path)
+                _timing["views"].append({
+                    "view": view,
+                    "captureMs": round((_tc - _tv) * 1000.0, 1),
+                    "cellMs": round((time.perf_counter() - _tc) * 1000.0, 1),
+                })
                 cells.append({
                     "view": view,
                     "label": VIEWS[view][1],
@@ -1226,11 +1237,15 @@ def look(doc, out_path: str = "", views=None, total_w: int = 1400, cols: int = 2
             )
 
         subtitle = _facts_text(facts) if annotate else ""
+        _t = time.perf_counter()
         lay = _compose(cells, out_path, fmt, title or "", subtitle, min(cols, len(cells)),
                        total_w, quality)
+        _timing["composeMs"] = round((time.perf_counter() - _t) * 1000.0, 1)
     finally:
         if shadow_old is not None:
+            _t = time.perf_counter()
             _floor_shadows(doc, shadow_old)
+            _timing["shadowMs"] += round((time.perf_counter() - _t) * 1000.0, 1)
         if keep_bmp:
             keep_dir = shots_dir()
             os.makedirs(keep_dir, exist_ok=True)
@@ -1256,6 +1271,7 @@ def look(doc, out_path: str = "", views=None, total_w: int = 1400, cols: int = 2
         "viewNote": VIEW_LABEL_NOTE,
         "facts": subtitle,
         "elapsedMs": int((time.time() - started) * 1000),
+        "timing": dict(_timing, totalMs=round((time.perf_counter() - _t_start) * 1000.0, 1)),
     }
     if failed:
         data["failed"] = failed

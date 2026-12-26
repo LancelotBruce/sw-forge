@@ -236,7 +236,7 @@ def extrude(
 
     profile = find_feature(doc, sketch_name) if sketch_name else None
     if sketch_name and profile is None:
-        raise SwError(f"NO_ACTIVE_DOC：找不到草图 {sketch_name!r}")
+        raise _sketch_ref_error(doc, sketch_name, "草图", "extrude")
     if profile is None:
         sketches = [feat for _name, kind, feat in tree_items(doc) if kind == "ProfileFeature"]
         if not sketches:
@@ -647,7 +647,9 @@ def _pick_profile(doc, sketch_name: str, what: str):
         if sketches:
             profile = sketches[-1]
     if profile is None:
-        raise SwError(f"NO_ACTIVE_DOC：找不到{what}用的草图 {sketch_name!r}")
+        if sketch_name:
+            raise _sketch_ref_error(doc, sketch_name, "草图", what or "特征")
+        raise SwError(f"NO_ACTIVE_DOC：零件里没有草图（{what}找不到可用轮廓）")
     return profile
 
 
@@ -1896,8 +1898,13 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
         build_spec.validate_build_steps(steps)
     except build_spec.BuildSpecError as exc:
         raise SwError(f"BAD_REQUEST：{exc}") from exc
-    created: list[dict[str, Any]] = []
     started = time.perf_counter()
+    try:
+        _initial_sketches, known_names, tree_ok = _precheck_build_sketch_refs(doc, steps)
+    except _SketchRefError as exc:
+        return _missing_sketch_failure(
+            doc_title(doc), exc, (time.perf_counter() - started) * 1000)
+    created: list[dict[str, Any]] = []
     before_counts = _build_counts(doc) if atomic else None
     current_step: dict[str, Any] = {"index": None, "op": None}
     try:
@@ -1906,6 +1913,9 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                 raise SwError(f"BAD_REQUEST：第 {index} 步不是对象")
             op = str(step.get("op", "")).strip().lower()
             current_step = {"index": index, "op": op}
+            if op != "sketch" and tree_ok:
+                # 同批前面有 sketch 步时，用 SW 刚生成的真实草图名再核对一次。
+                _check_step_sketch_refs(doc, step, index, known_names)
             # 卡死诊断：真挂住时从 stderr 最后一格就知道是哪一步、哪个草图。
             # stderr 不进 stdout 协议，加它没有风险。
             if op == "sketch":
@@ -2020,6 +2030,9 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                     "（本版支持 sketch / plane / extrude / cut / revolve / loft / sweep）"
                 )
             created[-1]["step"] = index
+            new_name = str((created[-1] or {}).get("name") or "").strip()
+            if new_name:
+                known_names.add(new_name.casefold())
     except Exception as exc:  # noqa: BLE001 - 非 SwError 也必须回滚，不能把半成品留在文档里
         if isinstance(exc, SwError):
             error_text = str(exc)
@@ -2033,6 +2046,11 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
             "created": created,
             "doc": doc_title(doc),
         }
+        if isinstance(exc, _SketchRefError):
+            report["errorType"] = "SwError"
+            report["sketchRefError"] = True
+            report["availableSketches"] = list(exc.available)
+            report["suggestedSketches"] = list(exc.suggested)
         if atomic:
             names = _build_created_names(created)
             removed: list[str] = []
@@ -2321,3 +2339,181 @@ def shell(doc, faces, thickness_mm, outward=False) -> dict[str, Any]:
         raise SwError("COM_NULL：抽壳没生成")
     return {"op": "shell", "name": str(_value(feat, "Name")),
             "thickness_mm": float(thickness_mm), "outward": bool(outward)}
+
+class _SketchRefError(SwError):
+    """build 草图名预检/解析失败；带上候选信息供回包结构化展示。"""
+
+    def __init__(self, message, step_index=None, op="", requested="",
+                 available=None, suggested=None):
+        super().__init__(message)
+        self.step_index = step_index
+        self.op = op
+        self.requested = requested
+        self.available = list(available or [])
+        self.suggested = list(suggested or [])
+
+
+def _build_name_sets(doc):
+    sketches: list[str] = []
+    all_names: set[str] = set()
+    ok = True
+    try:
+        items = tree_items(doc)
+    except Exception:  # noqa: BLE001
+        items = []
+        ok = False
+    for name, kind, _feat in items:
+        text = str(name)
+        all_names.add(text.casefold())
+        if kind == "ProfileFeature" and text not in sketches:
+            sketches.append(text)
+    return sketches, all_names, ok
+
+
+def _build_sketch_suggestions(requested: str, sketches: list[str]) -> list[str]:
+    requested = str(requested or "").strip()
+    if not requested:
+        return []
+    out: list[str] = []
+
+    def add(name):
+        if name in sketches and name not in out:
+            out.append(name)
+
+    def _num_key(text):
+        m = re.match(r"^\s*(草图|Sketch)\s*(\d+)\s*$", text or "", flags=re.I)
+        if not m:
+            return None
+        return (m.group(1).casefold(), int(m.group(2)))
+
+    want = _num_key(requested)
+    if want:
+        same = []
+        for name in sketches:
+            got = _num_key(name)
+            if got and got[0] == want[0]:
+                same.append((abs(got[1] - want[1]), 0 if got[1] >= want[1] else 1, got[1], name))
+        for _gap, _side, _num, name in sorted(same):
+            add(name)
+    for name in difflib.get_close_matches(requested, sketches, n=2, cutoff=0.3):
+        add(name)
+    return out[:3]
+
+
+def _build_sketch_refs(step: dict[str, Any]):
+    """返回某一步显式引用的草图/轮廓名：[(label, name, 可省略自动取最新)]。"""
+    op = str(step.get("op") or "").strip().lower()
+    refs: list[tuple[str, str, bool]] = []
+
+    def add(label, raw, can_omit=True):
+        if isinstance(raw, str) and raw.strip():
+            refs.append((label, raw.strip(), can_omit))
+
+    if op in ("extrude", "cut", "revolve"):
+        add("sketch", step.get("sketch"), True)
+    elif op == "loft":
+        profiles = step.get("profiles")
+        if isinstance(profiles, list) and profiles:
+            for i, p in enumerate(profiles, start=1):
+                add("profiles[%d]" % i, p, True)
+        else:
+            add("sketch", step.get("sketch"), True)
+    elif op == "sweep":
+        add("profile", step.get("profile") or step.get("sketch"), True)
+        raw_path = step.get("path")
+        if isinstance(raw_path, str) and raw_path.strip():
+            refs.append(("path", raw_path.strip(), False))
+    return refs
+
+
+def _sketch_ref_error(doc, requested, what="", op="", step_index=None):
+    sketches, _all_names, tree_ok = _build_name_sets(doc)
+    suggested = _build_sketch_suggestions(requested, sketches)
+    where = ""
+    if step_index is not None:
+        where = "第 %d 步 %s 的" % (step_index, op or "特征")
+    elif op:
+        where = "%s 的" % op
+    msg = "SKETCH_NOT_FOUND：%s%s %r 不存在" % (where, what or "草图", requested)
+    if suggested:
+        msg += "；最接近：%s" % "、".join(suggested)
+    if sketches:
+        msg += "；可用草图：%s" % "、".join(sketches)
+        latest = sketches[-1]
+        if "path" not in (what or ""):
+            msg += "（省略 sketch 时默认使用最新草图 %s）" % latest
+    elif tree_ok:
+        msg += "；树里当前没有草图"
+    else:
+        msg += "；特征树读取失败，无法列可用草图"
+    return _SketchRefError(
+        msg, step_index=step_index, op=op or "", requested=requested,
+        available=sketches, suggested=suggested)
+
+
+def _check_step_sketch_refs(doc, step, step_index, known_names=None):
+    """执行某步前核对显式草图名是否存在；known_names 为当前可用特征名集合。"""
+    refs = _build_sketch_refs(step)
+    if known_names is None:
+        _sketches, known_names, tree_ok = _build_name_sets(doc)
+        if not tree_ok:
+            return refs
+    op = str(step.get("op") or "").strip().lower()
+    for label, name, _can_omit in refs:
+        if name.casefold() in known_names:
+            continue
+        # created 名可能没回读全：缺名时只对这一个名字复查一次特征树，避免误拦。
+        try:
+            if find_feature(doc, name) is not None:
+                known_names.add(name.casefold())
+                continue
+        except Exception:  # noqa: BLE001
+            pass
+        # 直接指定了名字却不存在：给出可用草图和最近名称，不让 COM 先写坏再回滚。
+        if label == "path":
+            # 路径也可能是曲线特征；错误提示用草图候选兜底。
+            raise _sketch_ref_error(doc, name, "path", op, step_index)
+        raise _sketch_ref_error(doc, name, "草图/" + label, op, step_index)
+    return refs
+
+
+def _precheck_build_sketch_refs(doc, steps):
+    """build 写前预检：有缺失草图名且此前没有本批 sketch 步骤时直接拦下。
+
+    同一批里前面有 sketch 步时，新草图名要等 SW 实际生成后才能核对，留给执行
+    循环在下一步前调用 _check_step_sketch_refs。返回初始
+    (sketches, known_names, tree_ok)；特征树读取失败时 tree_ok=False，跳过预检
+    交给各 op 自己报错，避免短暂 COM 抖动把正常 build 误拦。
+    """
+    sketches, known_names, tree_ok = _build_name_sets(doc)
+    if not tree_ok:
+        return sketches, known_names, tree_ok
+    prior_sketch = False
+    for index, step in enumerate(steps, start=1):
+        op = str(step.get("op") or "").strip().lower()
+        if op == "sketch":
+            prior_sketch = True
+            continue
+        if prior_sketch:
+            continue
+        _check_step_sketch_refs(doc, step, index, known_names)
+    return sketches, known_names, tree_ok
+
+
+def _missing_sketch_failure(doc_title_value, error, duration_ms):
+    return {
+        "ok": False,
+        "error": str(error),
+        "errorType": "SwError",
+        "failedStep": {"index": getattr(error, "step_index", None),
+                       "op": getattr(error, "op", "") or None},
+        "created": [],
+        "doc": doc_title_value,
+        "precheck": True,
+        "modelUntouched": True,
+        "availableSketches": list(getattr(error, "available", []) or []),
+        "suggestedSketches": list(getattr(error, "suggested", []) or []),
+        "rolled_back": [],
+        "rollbackResidual": [],
+        "duration_ms": int(duration_ms),
+    }

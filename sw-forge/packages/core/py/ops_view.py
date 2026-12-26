@@ -67,6 +67,13 @@ def view(args):
     allow_diag_color=true（回包 diagnosticColor=true），临时色可 auto_clear_diag=true
     先清再拍，调色板同色但确属正式配色传 allow_color_override=true；回包附 colorGate。
     """
+    _t_start = time.perf_counter()
+    timing: dict[str, Any] = {}
+
+    def _mark(key, t0):
+        timing[key] = round((time.perf_counter() - t0) * 1000.0, 1)
+
+    _t = time.perf_counter()
     sw = _sw(args)
     doc = _target_doc(sw, args)
     dirty_before = None
@@ -88,16 +95,22 @@ def view(args):
         raise
     except Exception:  # noqa: BLE001
         pass
+    _mark("resolveMs", _t)
 
+    _t = time.perf_counter()
     facts = {}
     try:
         facts = sw_com.geometry_snapshot(doc)
     except Exception as exc:  # noqa: BLE001
         log("view 取几何数字失败: %s" % exc)
+    _mark("geometryMs", _t)
 
     # 看板图同样属于交付预览：与 capture 共用诊断着色门禁（条 13），带色默认拒出图。
+    _t = time.perf_counter()
     gate = _diag_color_gate(doc, args, "view")
+    _mark("gateMs", _t)
 
+    _t = time.perf_counter()
     title = str(args.get("title") or "").strip()
     if not title:
         try:
@@ -123,7 +136,9 @@ def view(args):
             doc, {"planes": False, "sketches": False, "origins": False, "axes": False})
     except Exception as exc:  # noqa: BLE001
         log("view 隐藏参考几何失败: %s" % exc)
+    _mark("prepMs", _t)
 
+    _t = time.perf_counter()
     raw_path = str(args.get("path") or "").strip()
     auto_path = not raw_path
     result = shot.look(
@@ -138,6 +153,9 @@ def view(args):
         keep_bmp=bool(sw_com.arg(args, "keepBmp", False)),
         annotate=bool(args.get("annotate", True)),
     )
+    _mark("shotMs", _t)
+    look_timing = result.pop("timing", None)
+    _t = time.perf_counter()
     if auto_path:
         result["autoPath"] = True
         result["note"] = "没给 path，自动落到 %s（下次想固定位置就传 path）" % result.get("path")
@@ -151,6 +169,8 @@ def view(args):
             sw_com.restore_ref_geometry(sw, ref_before)
         except Exception as exc:  # noqa: BLE001
             log("view 还原参考几何失败: %s" % exc)    # 看板之外再附一份拓扑自检：图可能送不进无视觉模型的对话，文本结论必须在。
+    _mark("restoreMs", _t)
+    _t = time.perf_counter()
     try:
         if sw_com._doc_type(doc) == sw_com.SW_DOC_PART:
             result["geometry_diag"] = sw_com.geometry_diag(
@@ -158,11 +178,14 @@ def view(args):
     except Exception as exc:  # noqa: BLE001
         log("view geometry_diag 失败: %s" % exc)
         result["geometryDiagError"] = str(exc)
+    _mark("geometryDiagMs", _t)
+    _t = time.perf_counter()
     dirty_after = None
     try:
         dirty_after = bool(sw_com.is_dirty(doc))
     except Exception:  # noqa: BLE001
         dirty_after = None
+    _mark("dirtyCheckMs", _t)
     dirty_fields = shot.dirty_state_fields(dirty_before, dirty_after, "view")
     result.update(dirty_fields)
     if dirty_fields.get("dirtyNotice"):
@@ -172,6 +195,9 @@ def view(args):
         if dirty_fields["dirtyNotice"] not in notes:
             notes.append(dirty_fields["dirtyNotice"])
         result["notes"] = notes
+    timing["look"] = look_timing
+    timing["totalMs"] = round((time.perf_counter() - _t_start) * 1000.0, 1)
+    result["timing"] = timing
     return _merge_gate_fields(result, gate)
 
 # ---------------------------------------------------------------------------

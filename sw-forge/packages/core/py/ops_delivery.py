@@ -164,6 +164,50 @@ def _store_verify_receipt(receipt):
     return path
 
 
+def _verify_ms_since(t0):
+    return round((time.perf_counter() - t0) * 1000.0, 1)
+
+
+def _finalize_verify_timing(receipt):
+    """给 verify 回执补 totalMs；去掉内部计时起点，避免写进回执文件。"""
+    started = receipt.pop("_startedAtPerf", None)
+    timing = receipt.get("timing") if isinstance(receipt.get("timing"), dict) else None
+    if timing is not None and started is not None:
+        timing["totalMs"] = _verify_ms_since(started)
+    return timing
+
+
+def _previous_verify_receipt(path):
+    """读同路径上次 verify_delivery 回执（只用于 opt-in reuse_reopen_if_unchanged）。"""
+    try:
+        data = _load_json(_verify_receipts_file(), {})
+        records = data.get("records") if isinstance(data, dict) else {}
+        if not isinstance(records, dict):
+            return None
+        rec = records.get(_norm_path(path))
+        return dict(rec) if isinstance(rec, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _reopen_reuse_decision(prev, facts):
+    """判断能否复用上次 reopen 回执；返回 (bool, reason)。"""
+    if not isinstance(prev, dict):
+        return False, "no_previous_verify"
+    if not prev.get("reopened"):
+        return False, "previous_not_reopened"
+    if not prev.get("ok") or prev.get("verdict") not in ("pass", "warn"):
+        return False, "previous_verify_not_ok"
+    if prev.get("sha256") != facts.get("sha256"):
+        return False, "sha256_changed"
+    if prev.get("size") != facts.get("size") or prev.get("mtime") != facts.get("mtime"):
+        return False, "stat_changed"
+    prev_path = str(prev.get("path") or "")
+    if prev_path and _norm_path(prev_path) != _norm_path(facts.get("path") or ""):
+        return False, "path_changed"
+    return True, "hash_unchanged"
+
+
 def _disk_facts(path):
     st = os.stat(path)
     h = hashlib.sha256()
@@ -572,20 +616,28 @@ def _raise_verify(receipt, code, message):
     receipt["ok"] = False
     receipt["verdict"] = "fail"
     receipt["code"] = code
+    timing = _finalize_verify_timing(receipt)
+    _t = time.perf_counter()
     try:
         receipt["receiptFile"] = _store_verify_receipt(receipt)
     except Exception as exc:  # noqa: BLE001
         receipt["receiptFileError"] = "%s: %s" % (type(exc).__name__, exc)
+    if timing is not None:
+        timing["persistMs"] = _verify_ms_since(_t)
     exc = sw_com.SwError("%s：%s" % (code, message))
     exc.data = receipt
     raise exc
 
 
 def _return_verify(receipt):
+    timing = _finalize_verify_timing(receipt)
+    _t = time.perf_counter()
     try:
         receipt["receiptFile"] = _store_verify_receipt(receipt)
     except Exception as exc:  # noqa: BLE001
         receipt["receiptFileError"] = "%s: %s" % (type(exc).__name__, exc)
+    if timing is not None:
+        timing["persistMs"] = _verify_ms_since(_t)
     return receipt
 
 
@@ -1157,11 +1209,12 @@ def _audit(run=""):
 
 @op
 def verify_delivery(args):
-    """交付证据核验（S4）：比对最近若干 run 的 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次；诊断来源阻断，非诊断正式外观如 Hole Wizard 白色孔壁按 formal 告警放行；调色板同色但确认是正式配色时传 allow_color_override=true 豁免）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。"""
+    """交付证据核验（S4）：比对最近若干 run 的 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次；诊断来源阻断，非诊断正式外观如 Hole Wizard 白色孔壁按 formal 告警放行；调色板同色但确认是正式配色时传 allow_color_override=true 豁免）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。回执带 timing 分阶段耗时（focus/statHash/receiptLookup/memoryDiag/snapshotBefore/close/open/snapshotAfter/compare/afterDiag/restore/persist/total）；reopen=true 且 reuse_reopen_if_unchanged=true 时，若盘上 sha256/size/mtime 与上次成功 reopen 回执一致则复用该回执并标 reopenSkipped=true（默认 false，完整重开）。"""
     args = args or {}
     doc_ref = str(args.get("doc") or "").strip()
     if not doc_ref:
         raise sw_com.SwError("BAD_REQUEST：verify_delivery 必须给 doc（文档标题或全路径）")
+    _started = time.perf_counter()
     try:
         rel_tol = float(args.get("rel_tol", 1e-5))
         bbox_tol = float(args.get("bbox_tol_mm", 0.01))
@@ -1174,7 +1227,9 @@ def verify_delivery(args):
     reopen = bool(args.get("reopen", False))
     keep_open = bool(args.get("keep_open", True))
     diag_arg = args.get("diag", "auto")
+    reuse_reopen_if_unchanged = bool(args.get("reuse_reopen_if_unchanged", False))
 
+    _t_focus = time.perf_counter()
     sw = _sw(args)
     doc = sw_com.focus_doc(sw, doc_ref)
     title = sw_com.doc_title(doc) or ""
@@ -1199,6 +1254,13 @@ def verify_delivery(args):
         "bbox_tol_mm": bbox_tol,
         "verifiedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
+    timing = {"focusMs": _verify_ms_since(_t_focus)}
+    receipt["timing"] = timing
+    receipt["_startedAtPerf"] = _started
+
+    def _mark(key, t0):
+        timing[key] = _verify_ms_since(t0)
+
     if not target_path:
         checks = [_check_row("file_exists", False, True, False, "文档未保存，没有盘上文件")]
         receipt["checks"] = checks
@@ -1207,18 +1269,22 @@ def verify_delivery(args):
         receipt["actual"] = {"exists": False}
         receipt["checks"] = [_check_row("file_exists", False, True, False, "文件不存在")]
         _raise_verify(receipt, "DELIVERY_STALE", "文件不存在：%s" % target_path)
+    _t = time.perf_counter()
     try:
         facts = _disk_facts(target_path)
     except OSError as exc:
         receipt["checks"] = [_check_row("file_readable", False, True, False, str(exc))]
         _raise_verify(receipt, "DELIVERY_STALE", "读不了盘上文件：%s" % exc)
+    _mark("statHashMs", _t)
     receipt["path"] = facts["path"]
     receipt["sha256"] = facts["sha256"]
     receipt["size"] = facts["size"]
     receipt["mtime"] = facts["mtime"]
     receipt["actual"] = {"file": facts}
 
+    _t = time.perf_counter()
     lookup = _latest_file_receipt(facts["path"])
+    _mark("receiptLookupMs", _t)
     if not lookup:
         receipt["checks"] = [_check_row("receipt_exists", False, True, False,
                                         "最近 %d 个 run 里没有该路径的 save/export 回执"
@@ -1256,7 +1322,9 @@ def verify_delivery(args):
     # 诊断着色门禁（条 13）：带诊断色/材质覆盖默认拒绝交付；reopen 前先在当前文档查一次，
     # reopen 后再对盘上重开的文档查一次，防止清理后没保存导致盘上仍带色。
     allow_color_override = bool(args.get("allow_color_override"))
+    _t = time.perf_counter()
     _check_diag_color(doc, receipt, checks, "memory", allow_color_override)
+    _mark("memoryDiagMs", _t)
 
     if not reopen:
         return _return_verify(receipt)
@@ -1280,24 +1348,63 @@ def verify_delivery(args):
                       "文档有未保存改动，拒绝关闭重开以免丢修改；先 save 再 verify_delivery"
                       "（view/capture 的显示开关也会导致变脏，补一次 save 即可）")
 
+    # opt-in 快速校验：只有显式传 reuse_reopen_if_unchanged 才可能跳过重开；
+    # 必须同路径、哈希/size/mtime 全与上次成功 reopen 回执一致，默认行为不变。
+    if reuse_reopen_if_unchanged:
+        _t = time.perf_counter()
+        prev_verify = _previous_verify_receipt(facts["path"])
+        _mark("previousVerifyMs", _t)
+        reusable, reuse_reason = _reopen_reuse_decision(prev_verify, facts)
+        if reusable:
+            receipt["reopened"] = False
+            receipt["reopenSkipped"] = True
+            receipt["reopenSkippedReason"] = reuse_reason
+            receipt["reopenReuse"] = {
+                "verifiedAt": prev_verify.get("verifiedAt") or "",
+                "sha256": prev_verify.get("sha256"),
+                "size": prev_verify.get("size"),
+                "mtime": prev_verify.get("mtime"),
+                "verdict": prev_verify.get("verdict"),
+                "reopened": True,
+                "receiptFile": prev_verify.get("receiptFile") or _verify_receipts_file(),
+            }
+            checks.append(_check_row(
+                "reopen_reused", True, facts["sha256"], prev_verify.get("sha256"),
+                "盘上文件哈希/size/mtime 与上次成功 reopen 回执一致，按 reuse_reopen_if_unchanged "
+                "复用该回执（上次核验 %s）；本次未重新关闭/重开，要重验几何传 "
+                "reuse_reopen_if_unchanged=false"
+                % (prev_verify.get("verifiedAt") or "?")))
+            receipt["checks"] = checks
+            if any(row.get("status") == "warn" for row in checks) \
+                    or prev_verify.get("verdict") == "warn":
+                receipt["verdict"] = "warn"
+            return _return_verify(receipt)
+        receipt["reopenReuseMiss"] = reuse_reason
+        receipt["reopenReuseMissDetail"] = (
+            "上次 reopen 回执不可复用（%s），已退回完整关闭重开核验" % reuse_reason)
+
     prev_doc = sw_com.active_doc_or_none(sw)
     prev_path = ""
     try:
         prev_path = sw_com.doc_path(prev_doc) if prev_doc is not None else ""
     except Exception:  # noqa: BLE001
         prev_path = ""
+    _t = time.perf_counter()
     try:
         before = _take_snapshot(sw, doc_path, doc, diag_arg)
     except Exception as exc:  # noqa: BLE001
         checks.append(_check_row("snapshot_before", False, True, False, str(exc)))
         receipt["checks"] = checks
         _raise_verify(receipt, "DELIVERY_REOPEN_FAILED", "关闭前快照失败：%s" % exc)
+    _mark("snapshotBeforeMs", _t)
     receipt["expected"]["snapshot"] = before
 
+    _t = time.perf_counter()
     try:
         close_res = sw_com.close_document(sw, doc, discard=False)
     except Exception as exc:  # noqa: BLE001
         close_res = {"closed": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+    _mark("closeMs", _t)
     if not close_res.get("closed"):
         checks.append(_check_row("close_before_reopen", False, True, False,
                                  str(close_res.get("error") or "close_document 未关闭")))
@@ -1306,6 +1413,7 @@ def verify_delivery(args):
 
     errs = warns = None
     reopened_doc = None
+    _t = time.perf_counter()
     try:
         reopened_doc, errs, warns = sw_com.open_document_by_path(
             sw, facts["path"], sw_com.SW_DOC_PART, 1)
@@ -1313,6 +1421,7 @@ def verify_delivery(args):
         checks.append(_check_row("reopen", False, 0, None, str(exc)))
         receipt["checks"] = checks
         _raise_verify(receipt, "DELIVERY_REOPEN_FAILED", "OpenDoc6 重开异常：%s" % exc)
+    _mark("openMs", _t)
     receipt["reopenErrors"] = errs
     receipt["reopenWarnings"] = warns
     reopen_ok = reopened_doc is not None and int(errs or 0) == 0
@@ -1323,23 +1432,32 @@ def verify_delivery(args):
         _raise_verify(receipt, "DELIVERY_REOPEN_FAILED",
                       "OpenDoc6 重开失败（errors=%s warnings=%s）" % (errs, warns))
     receipt["reopened"] = True
+    _t = time.perf_counter()
     sw_com._activate_doc(reopened_doc)
+    _mark("activateMs", _t)
 
+    _t = time.perf_counter()
     try:
         after = _take_snapshot(sw, facts["path"], reopened_doc, diag_arg)
     except Exception as exc:  # noqa: BLE001
         checks.append(_check_row("snapshot_after", False, True, False, str(exc)))
         receipt["checks"] = checks
         _raise_verify(receipt, "DELIVERY_REOPEN_FAILED", "重开后的 inspect 快照失败：%s" % exc)
+    _mark("snapshotAfterMs", _t)
     receipt["actual"]["snapshot"] = after
+    _t = time.perf_counter()
     checks.extend(_compare_snapshots(before, after, rel_tol, bbox_tol))
+    _mark("compareMs", _t)
     if int(warns or 0) != 0:
         checks.append(_check_row("reopen_warnings", True, 0, warns,
                                  "OpenDoc6 返回非零警告码", status="warn"))
     receipt["checks"] = checks
+    _t = time.perf_counter()
     _check_diag_color(reopened_doc, receipt, checks, "after_reopen", allow_color_override)
+    _mark("afterDiagMs", _t)
 
     # 恢复打开状态：keep_open=true 保持重开后的文档；false 关闭它；若原先活动的是别的件则切回去。
+    _t = time.perf_counter()
     try:
         if keep_open:
             sw_com.focus_doc(sw, facts["path"])
@@ -1354,6 +1472,7 @@ def verify_delivery(args):
             receipt["activeRestored"] = True
     except Exception as exc:  # noqa: BLE001
         receipt["restoreWarning"] = "%s: %s" % (type(exc).__name__, exc)
+    _mark("restoreMs", _t)
 
     if any(row.get("status") == "warn" for row in checks):
         receipt["verdict"] = "warn"

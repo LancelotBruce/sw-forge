@@ -12,8 +12,8 @@
 - `status` / `census` — 状态 / 只读清点（文档数、空壳、未保存、分布）；文档明细含配置/单位/材质/路径/更新摘要（`updateStamp`、`dirty`、`fileMtime`、`fileSize`），单项失败降级为 `*Error`
 - `new` — `type` `template` `name` `dir` `force`；`open` — `path` `lightweight` `readOnly`（默认可写）
 - `close` — `doc` `all` `untitled` `save` `force`；`save` — `doc` `path` `overwrite`；`export` — STL/STEP/PDF
-- `build` — 多步建模（`steps` `atomic`；`sweep` 步可带 `twist`/`twist_angle_deg`；M2 两步提交 `plan:true` 预检拿 `plan_digest` → 同 args 带 `plan_digest` 提交）；`inspect` — 质量属性/bbox/特征树/拓扑自检（`features` `diag`:auto/on/off，带 `timing`；顶层另带配置/单位/材质/路径/更新摘要 `updateStamp`/`dirty`/`fileMtime`/`fileSize`；`holes` 默认 true，只读异型孔 `HoleWzd` 清单 `holes[]` + `holeCount`/`holePositionCount`，含孔型/规格/深度/螺纹深度/沉孔/孔位，`holes:false` 可跳过）
-- `view` — 四标准视角拼看板（`views` `path` 可省，省则自动落默认 shots 目录并回 `autoPath`；`width` `quality` `annotate` `title` `cols`，带剖切）
+- `build` — 多步建模（`steps` `atomic`；`sweep` 步可带 `twist`/`twist_angle_deg`；M2 两步提交 `plan:true` 预检拿 `plan_digest` → 同 args 带 `plan_digest` 提交；显式 `sketch`/`profiles`/`path` 名在写入前预检，缺失回 `SKETCH_NOT_FOUND` 并带 `availableSketches`/`suggestedSketches`/`sketchRefError`，省略 `sketch` 仍取最新草图）；`inspect` — 质量属性/bbox/特征树/拓扑自检（`features` `diag`:auto/on/off，带 `timing`；顶层另带配置/单位/材质/路径/更新摘要 `updateStamp`/`dirty`/`fileMtime`/`fileSize`；`holes` 默认 true，只读异型孔 `HoleWzd` 清单 `holes[]` + `holeCount`/`holePositionCount`，含孔型/规格/深度/螺纹深度/沉孔/孔位，`holes:false` 可跳过）
+- `view` — 四标准视角拼看板（`views` `path` 可省，省则自动落默认 shots 目录并回 `autoPath`；`width` `quality` `annotate` `title` `cols`，带剖切；回包 `timing` 分阶段耗时，含 `resolveMs`/`geometryMs`/`gateMs`/`prepMs`/`shotMs`/`restoreMs`/`geometryDiagMs`/`dirtyCheckMs`/`totalMs`，`timing.look.views[]` 有逐视角 `captureMs`/`cellMs` 与 `composeMs`）
 - `section` — 剖面（`on`/`face_point_mm` `offset_mm` `rot_x_deg` `rot_y_deg` `reverse` `cap` `graphics_only` `zonal` `clear` `remove` `second` `third`）
 - `capture` — 单视角截图（`view` `path`/`autoPath` `width` `out_width` `out_height` `hide_refs` `ref_kinds`；特写加 `zoom_features`；检查外观用 `bg`=dark/mid/light/#RRGGBB + `inspection:true`，拍完自动还原）
 **其它**
@@ -26,7 +26,7 @@
 
 ## 文档守卫与计划预检
 2. **写操作一律显式带 `doc`**（代码强制）：`NewDocument` 出来的不一定是 `ActiveDoc`，别的会话一次 `status`/`capture` 就能把活动文档切走。`sketch_face`/`build`/`feat_*`/`hole_*`/`thread`/`surf_*`/`section`/`dimension`/`plane`/`axis`/`material`/`set_props`/`units`/`sheet_metal`/`assembly`/`param_*`/`combine`/`verify_delivery`/`save` 全给 `doc`（标题或路径），永不假设"活动文档是我那件"。
-   - 四道闸（`packages/core/py/doc_guard.py`，派发点统一执行）：不带 `doc` → `DOC_REQUIRED`；裸名匹配多个已打开文档 → `DOC_AMBIGUOUS`（要全路径，别猜）；目标是 `SW_FORGE_WORK` 之外的件且盘上指纹（size+mtime）与上次确认不同 → `USER_DOC_UNCONFIRMED`，确认为同一件再加 `own_user_doc:true` 重发；目标身份（COM 当前 SW 实例 PID / 活动 configuration / `update_stamp`）与上次绑定不一致 → `SW_INSTANCE_MISMATCH`（不自动改连前台或别的实例；确认写当前目标加 `rebind_doc:true` 重发，写成功后自动刷新绑定）。
+   - 四道闸（`packages/core/py/doc_guard.py`，派发点统一执行）：不带 `doc` → `DOC_REQUIRED`；裸名匹配多个已打开文档 → `DOC_AMBIGUOUS`（要全路径，别猜）；目标是 `SW_FORGE_WORK` 之外的件且盘上指纹（size+mtime）与上次确认不同 → `USER_DOC_UNCONFIRMED`，确认为同一件再加 `own_user_doc:true` 重发；目标身份（COM 当前 SW 实例 PID / 活动 configuration / `update_stamp`）与上次绑定不一致 → `SW_INSTANCE_MISMATCH`（常见于独立进程 `sw_com.rollback`/`sw_com.save` 改了同一件使 `update_stamp` 变化；不自动改连前台或别的实例；确认目标无误后加 `rebind_doc:true` 重发，写成功后自动刷新绑定）。
    - 排查期可 `SW_FORGE_DOC_GUARD=off`；确认账本 `$SW_FORGE_WORK\doc-acks.json`（`SW_FORGE_DOC_ACKS` 可改），身份绑定账本 `$SW_FORGE_WORK\doc-bindings.json`（`SW_FORGE_DOC_BINDINGS` 可改）；读不到身份字段回 `SW_DOCUMENT_STATE_UNAVAILABLE`。
    - 计划两步提交（M2）：任意写 op 加 `plan:true` 先预检拿 `plan_digest`（文档守卫 + 开工卡预检 + 静态参数校验，不改模型/不保存），再同一 op、同一 args 去掉 `plan` 加 `plan_digest` 提交；参数、步骤顺序或目标文档（含 PID/configuration/update_stamp 身份）改动即 `PLAN_DIGEST_MISMATCH` 不执行。`plan` 与 `plan_digest` 不能同给，读 op 不能带；旧调用不带控制字段完全兼容。JS `sw_forge_build` / MCP `sw_build` 已带 `plan`/`plan_digest`，其余写 op 通过 `sw_op` / `/op` 通用可用。
 
@@ -57,7 +57,7 @@
 
 ### 显示 / 截图 / 保存
 - 整件图分辨率不足以判毫米级细节，要看局部就传 `zoom_features`（一个或多个特征名）；回包看 `zoomMode/zoomFeatures/zoomMissing/box`，出图后视角自动回 ZoomToFit。未命中自动退回 `ViewZoomtofit2` 并报 `zoomMissing`。
-- `view` 出的是看板图（PNG/JPG）；视角名只是候选（`*Top` 可能上下颠倒、`*Isometric` 可能不自洽）→ 拿 bbox 主轴核对。出图前清选择集、关参考几何（改文档级显示会标脏，先拍完再 save）。
+- `verify_delivery` 回执带 `timing` 分阶段耗时（`statHashMs`/`receiptLookupMs`/`memoryDiagMs`/`snapshotBeforeMs`/`closeMs`/`openMs`/`snapshotAfterMs`/`compareMs`/`afterDiagMs`/`restoreMs`/`persistMs`/`totalMs`）；`reopen:true` 加 `reuse_reopen_if_unchanged:true` 时，若盘上 sha256/size/mtime 与上次成功 reopen 回执一致则跳过重开并回 `reopenSkipped:true`/`reopenReuse`，默认 false 不改验证结论。`view` 出的是看板图（PNG/JPG）；视角名只是候选（`*Top` 可能上下颠倒、`*Isometric` 可能不自洽）→ 拿 bbox 主轴核对。出图前清选择集、关参考几何（改文档级显示会标脏，先拍完再 save）。
 - 另存到「被 SW 占用过」的文件名会静默 `SAVE_FAILED`（先 `close doc=副本 save:false force:true` 再存；仍不行才关件杀 SW 重开）。
 - `inspect`：`diag:auto`（默认，面数 >150 跳过并标 `skipped:true`，不是失败）；`diag:on` 强制跑（千面件极慢）；带缓存（同件二调 `cached:true`）；`features:false` 省 2.2 s；`holes:false` 跳过异型孔巡检（默认 true，`holes[]` 中 `positions` 为模型 mm；若标 `positionSpace:"sketch-local"` 则是拿不到草图变换时的局部坐标）；`timing` 分阶段定位慢在哪。千面件别逐步 `inspect`，用每刀 `removed_mm3` 求和验账。
 - stdout 只许 JSON（调试打 `file=sys.stderr`）。

@@ -179,6 +179,98 @@ def main():
     expect(calls["sketch"] == 0, f"validation ran too late: {calls}")
     expect(not no_rollback["called"], "rollback should not run when preflight rejects")
 
+    # --- P2：build 草图名写前预检（缺失名提前拦下，不写不带回滚） ---
+    pre_doc = FakeDoc()
+    pre_doc.feature_nodes = [("草图1", "ProfileFeature"), ("草图3", "ProfileFeature"), ("草图5", "ProfileFeature")]
+    pre_calls = {"extrude": 0, "rollback": 0}
+
+    def pre_tree(doc):
+        return [(n, k, None) for n, k in getattr(doc, "feature_nodes", [])]
+
+    def pre_extrude(doc, **kwargs):
+        pre_calls["extrude"] += 1
+        return {"name": "Boss1", "type": "extrude"}
+
+    pre = with_patches({
+        "_require_part": lambda doc, what: None,
+        "doc_title": lambda doc: "Fake.Part",
+        "tree_items": pre_tree,
+        "extrude": pre_extrude,
+        "rollback": lambda doc, names: pre_calls.__setitem__("rollback", pre_calls["rollback"] + 1) or [],
+    }, lambda: sw_feature.build(pre_doc, [
+        {"op": "extrude", "depth": 10, "sketch": "草图4"},
+    ]))
+    expect(pre["ok"] is False and pre["precheck"] is True, pre)
+    expect("SKETCH_NOT_FOUND" in pre["error"], pre)
+    expect("最接近：草图5" in pre["error"], pre)
+    expect("可用草图：草图1、草图3、草图5" in pre["error"], pre)
+    expect("省略 sketch" in pre["error"], pre)
+    expect(pre["failedStep"] == {"index": 1, "op": "extrude"}, pre)
+    expect(pre["availableSketches"] == ["草图1", "草图3", "草图5"], pre)
+    expect(pre["suggestedSketches"][0] == "草图5", pre)
+    expect(pre["created"] == [] and pre_calls["extrude"] == 0 and pre_calls["rollback"] == 0, pre_calls)
+
+    # 省略 sketch 仍取最新草图（草图5），不被预检误伤。
+    omit_doc = FakeDoc()
+    omit_doc.feature_nodes = [("草图1", "ProfileFeature"), ("草图5", "ProfileFeature")]
+    omit_calls = []
+    omit = with_patches({
+        "_require_part": lambda doc, what: None,
+        "doc_title": lambda doc: "Fake.Part",
+        "geometry_snapshot": lambda doc: {"volume_mm3": 7.5},
+        "tree_items": pre_tree,
+        "extrude": lambda doc, **kw: (omit_calls.append(kw.get("sketch_name")) or
+                                      {"name": "Boss1", "type": "extrude"}),
+        "rollback": lambda doc, names: [],
+    }, lambda: sw_feature.build(omit_doc, [{"op": "extrude", "depth": 10}]))
+    expect(omit["ok"] is True, omit)
+    expect(omit_calls == [""], omit_calls)
+
+    # 同批前面有 sketch 步：真实生成 草图5 后，下一步显式写 草图4 才被拦（带可用/最近提示），并正常回滚。
+    rt_doc = FakeDoc()
+    rt_doc.feature_nodes = [("草图1", "ProfileFeature")]
+    rt_rb = []
+
+    def rt_sketch(doc, **kwargs):
+        doc.feature_nodes.append(("草图5", "ProfileFeature"))
+        return {"name": "草图5", "type": "sketch"}
+
+    def rt_rollback(doc, names):
+        rt_rb.append(list(names))
+        for name in list(names):
+            doc.feature_nodes = [x for x in doc.feature_nodes if x[0] != name]
+        return list(names)
+
+    rt = with_patches({
+        "_require_part": lambda doc, what: None,
+        "doc_title": lambda doc: "Fake.Part",
+        "geometry_snapshot": lambda doc: {"volume_mm3": 0.0},
+        "tree_items": pre_tree,
+        "sketch": rt_sketch,
+        "extrude": pre_extrude,
+        "rollback": rt_rollback,
+    }, lambda: sw_feature.build(rt_doc, [
+        {"op": "sketch", "entities": [{"type": "circle"}]},
+        {"op": "extrude", "depth": 10, "sketch": "草图4"},
+    ]))
+    expect(rt["ok"] is False and rt.get("sketchRefError") is True, rt)
+    expect("最接近：草图5" in rt["error"] and "可用草图：草图1、草图5" in rt["error"], rt)
+    expect(rt["failedStep"] == {"index": 2, "op": "extrude"}, rt)
+    expect(rt_rb == [["草图5"]], rt_rb)
+    expect(pre_calls["extrude"] == 0, "runtime 预检失败不应进入 extrude")
+    # 特征树瞬间读取失败：不把正常 build 误拦，留给对应 op 自己解析。
+    tr_doc = FakeDoc()
+    tr = with_patches({
+        "_require_part": lambda doc, what: None,
+        "doc_title": lambda doc: "Fake.Part",
+        "geometry_snapshot": lambda doc: {"volume_mm3": 1.0},
+        "tree_items": lambda doc: (_ for _ in ()).throw(RuntimeError("tree busy")),
+        "extrude": lambda doc, **kw: {"name": "Boss1", "type": "extrude"},
+        "rollback": lambda doc, names: [],
+    }, lambda: sw_feature.build(tr_doc, [
+        {"op": "extrude", "depth": 10, "sketch": "草图4"},
+    ]))
+    expect(tr["ok"] is True, "树读取失败应跳过预检而不是误拦正常 build: %r" % (tr,))
     # 正常 build 兼容：省略 sketch 用默认草图；回包字段保持。
     success_calls = {"extrude": 0}
 

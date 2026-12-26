@@ -18,8 +18,9 @@
    `{PID, configuration, update_stamp}`。第一次写某文档时记录当前身份到
    `doc-bindings.json`；之后每次写前核对 COM 当前连的 SW 实例 PID
    （ISldWorks.GetProcessID）、文档活动配置、`IModelDoc2.GetUpdateStamp`。
-   三者任一变化即结构化拒绝，不自动改连前台/别的实例。确认要写当前目标时
-   显式加 `rebind_doc:true` 重发；写成功后自动刷新绑定（包括 update_stamp）。
+   三者任一变化即结构化拒绝，不自动改连前台/别的实例。独立进程执行
+   `sw_com.rollback`/`sw_com.save` 改了同一件也会让 update_stamp 变化。确认
+   目标无误后加 `rebind_doc:true` 重发；写成功后自动刷新绑定（包括 update_stamp）。
 
 关掉：环境变量 `SW_FORGE_DOC_GUARD=off`（排查期用）。
 
@@ -201,8 +202,10 @@ def check(sw, op, args, rebind=False) -> str:
         if not rebind:
             raise sw_com.SwError(
                 "SW_INSTANCE_MISMATCH：%s 的目标身份与上次绑定不一致，本次未执行。%s"
-                "目标可能被切了实例/配置，或被外部改过；本桥不会自动改连前台或别的实例。"
-                "确认要写当前这个目标，加 rebind_doc:true 重发。" % (op, _mismatch_text(mismatch))
+                "常见原因：目标被切了实例/配置，或外部独立进程（如 sw_com.rollback、"
+                "sw_com.save）改过文档使 update_stamp 变化；本桥不会自动改连前台或别的实例。"
+                "确认目标无误后加 rebind_doc:true 重发（写成功会自动刷新绑定）。"
+                % (op, _mismatch_text(mismatch))
             )
 
     if not path:

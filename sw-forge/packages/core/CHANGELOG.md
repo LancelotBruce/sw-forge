@@ -1,5 +1,11 @@
 # 版本记录
 
+## [未发布] 2026-12-26（P2/P3：build 草图名预检、绑定失配提示、view/verify 耗时与快速复用）
+- `build` 显式草图名写前预检：`extrude/cut/revolve/loft` 的 `sketch`/`profiles` 与 `sweep` 的 `profile`/`path` 在写入前核对；首步前缺名直接回 `SKETCH_NOT_FOUND`（`precheck:true`/`modelUntouched:true`、`availableSketches`、`suggestedSketches`、最接近名称提示），不再先写后回滚；同一批前面有 sketch 步时用 SW 实际生成名在下一步前核对；省略 `sketch` 仍取最新草图。`extrude`/`_pick_profile` 的直接缺名错误同步带候选与省略提示。
+- `doc_guard` 的 `SW_INSTANCE_MISMATCH` 文案明确：独立进程 `sw_com.rollback`/`sw_com.save` 改文档会使 `update_stamp` 变化；确认目标无误后加 `rebind_doc:true` 重发并自动刷新绑定。排障/COM 文档同步。
+- 性能观测：`view` 回包新增 `timing` 分阶段耗时（`resolveMs`/`geometryMs`/`gateMs`/`prepMs`/`shotMs`/`restoreMs`/`geometryDiagMs`/`dirtyCheckMs`/`totalMs`，`timing.look` 含逐视角 `captureMs`/`cellMs`、`composeMs`/`shadowMs`）；`verify_delivery` 回执新增 `timing`（`focusMs`/`statHashMs`/`receiptLookupMs`/`memoryDiagMs`/`snapshotBeforeMs`/`closeMs`/`openMs`/`snapshotAfterMs`/`compareMs`/`afterDiagMs`/`restoreMs`/`persistMs`/`totalMs`）。
+- opt-in 快速校验：`verify_delivery` 新增 `reuse_reopen_if_unchanged`（默认 false，不改默认验证结论）；`reopen:true` 且同路径 sha256/size/mtime 与上次成功 reopen 回执一致时跳过重开，回 `reopenSkipped:true`/`reopenReuse`/`reopen_reused` 检查；哈希变化或旧回执不可复用自动退回完整重开并记 `reopenReuseMiss`。
+- 离线回归：`regression_build_preflight_rollback.py` 补 3 例；新增 `regression_binding_rebind_hint.py`、`regression_verify_timing_reuse.py` 均 PASS；既有 verify/view/diag 回归 PASS。**未实机验收**：SolidWorks 实机 build 缺名预检、view/verify timing 与同哈希复用待 SW 空闲补验；本地 commit 未 push，D 运行副本未同步。
 ## [未发布] 2026-12-26（P6：inspect 异型孔巡检）
 - `sw_read.hole_features(doc)` 接入 `inspect`：按特征树读取 `HoleWzd` 的 `IWizardHoleFeatureData2`，返回 `holes[]`（`name/type/size/standard/diameterMm/depthMm/threadDepthMm/threadDiameterMm/counterbore/countersink/positions/positionCount/positionSpace/sketch/suppressed` 等），顶层新增 `holeCount` / `holePositionCount`；单孔定义读取失败按条目降级 `error`，不拖垮整份回包。
 - 孔位优先取 `GetSketchPoints()` 并用链接孔位草图的 `ModelToSketchTransform` 反算回模型 mm（与 `sw_datum._sketch_to_model` 同一行向量布局）；无变换时明确标 `positionSpace:"sketch-local"`。只读，不新增工具/op/创建入口，保留 `hole_wizard` 创建链。

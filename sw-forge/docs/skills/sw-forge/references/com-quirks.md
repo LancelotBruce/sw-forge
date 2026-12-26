@@ -78,3 +78,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - 实机 A/B（SW2024 SP0.1）：`param_set` 改 4 个尺寸中位 2.44→1.81 s（1.35×），`inspect{features:true}` 4.65→0.52 s（8.92×）；异常与 5 s 超时强杀后均自动恢复并回读 `CommandInProgress=False`。
 
 - **版本门禁（M6）**：`forge_server._sw()` 连上后读 `RevisionNumber` 主版本，默认只放行已验收 `32`（SW2024 SP0.1）；其他版本回 `SW_HOST_VERSION_UNVERIFIED`（`blocked:true`、`retryable:false`、带 `retry_hint`）。确认兼容可临时设 `SW_FORGE_ALLOW_UNVERIFIED_SW=1`，长期支持改 `capabilities.py` 白名单或 `SW_FORGE_VERIFIED_SW_MAJORS`。
+
+### 绑定失配（SW_INSTANCE_MISMATCH）与外部修改
+
+- 独立进程执行 `sw_com.rollback` / `sw_com.save` 等改了同一文档后，桥侧身份绑定里的 `updateStamp`（update_stamp）会变化；下一次桥写 op 报 `SW_INSTANCE_MISMATCH` 是保护，不是故障。核对目标无误后，在调用参数里加 `rebind_doc:true` 重发即可（写成功后自动刷新绑定，不需要每次带）。不要用关闭 `SW_FORGE_DOC_GUARD` 绕过。
