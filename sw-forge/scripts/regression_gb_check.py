@@ -42,6 +42,7 @@ def test_clean_samples() -> None:
         "Φ20(0/-0.02)",
         "Ra 1.6 Rsm 0.1",
         "其余倒角 C1",
+        "□ 5",
     ]
     for text in clean:
         found = codes_for(text)
@@ -116,6 +117,35 @@ def test_thread_depth_conflict() -> None:
            "底孔深 > 螺纹深不应报")
 
 
+def test_garbled_and_section_pairs() -> None:
+    for text in ("工件\ufffd", "□", "M10□"):
+        expect("GARBLED_TEXT" in codes_for(text),
+               f"{text!r} 应报乱码/缺字占位")
+    expect("GARBLED_TEXT" not in codes_for("□ 5"),
+           "方框后跟数字（如方钢尺寸）不应误报")
+
+    warn = gb_check.check_texts(texts=[], sections=["A"], section_views=[])["issues"]
+    expect(len(warn) == 1 and warn[0]["code"] == "SECTION_UNPAIRED_LABEL"
+           and warn[0]["severity"] == "WARN",
+           f"仅有剖切符号 A 应报 1 条 WARN：{warn}")
+    err = gb_check.check_texts(texts=[], sections=[], section_views=["B—B"])["issues"]
+    expect(len(err) == 1 and err[0]["code"] == "SECTION_UNPAIRED_LABEL"
+           and err[0]["severity"] == "ERROR",
+           f"仅有剖视图标题 B—B 应报 1 条 ERROR：{err}")
+    paired = gb_check.check_texts(
+        texts=[], sections=["A"], section_views=["A—A"])["issues"]
+    expect(not paired, f"配对完整不应报错：{paired}")
+    both = gb_check.check_texts(
+        texts=[], sections=["A"], section_views=["B—B"])["issues"]
+    expect(len(both) == 2 and {i["severity"] for i in both} == {"WARN", "ERROR"},
+           f"A 缺标题 + B 缺剖切符号应各报 1 条：{both}")
+    # 未传 sectionViews 时不启用配对，兼容既有 sections 调用
+    legacy = gb_check.check_texts(
+        texts=[], sections=["A—A"], datums=["A"])["issues"]
+    expect(all(i["code"] != "SECTION_UNPAIRED_LABEL" for i in legacy),
+           f"未传 sectionViews 不应新增配对告警：{legacy}")
+
+
 def test_drawing_check_op() -> None:
     report = ops_gb.drawing_check({"texts": ["ΦΦ20", "220HBS"]})
     expect(report.get("ok") is True, f"drawing_check 应 ok：{report}")
@@ -126,9 +156,27 @@ def test_drawing_check_op() -> None:
            and "check_hardness_symbol" in report["rules"]
            and "check_tolerance_order" in report["rules"]
            and "check_roughness_extra_param" in report["rules"]
-           and "check_roughness_old_standard" in report["rules"],
+           and "check_roughness_old_standard" in report["rules"]
+           and "check_garbled_text" in report["rules"],
            f"rules 应列出新规则：{report['rules']}")
     expect(callable(gb_check.check_decimal_qty), "旧函数名 check_decimal_qty 应保留")
+
+    paired = ops_gb.drawing_check({
+        "texts": ["45HRC"], "sections": ["A"], "sectionViews": ["A—A"],
+    })
+    expect(paired.get("ok") is True and paired["summary"]["errors"] == 0
+           and paired["summary"]["warnings"] == 0,
+           f"sectionViews 配对完整不应报：{paired}")
+    unpaired = ops_gb.drawing_check({
+        "texts": ["45HRC"], "sections": ["A"], "sectionViews": ["B—B"],
+    })
+    expect(unpaired["summary"]["errors"] == 1 and unpaired["summary"]["warnings"] == 1,
+           f"A 缺标题 + B—B 缺剖切符号应 1 ERROR + 1 WARN：{unpaired['summary']}")
+    legacy = ops_gb.drawing_check({
+        "texts": ["45HRC"], "sections": ["A"], "datums": ["A"],
+    })
+    expect(all(i["code"] != "SECTION_UNPAIRED_LABEL" for i in legacy["issues"]),
+           f"不传 sectionViews 时保持既有行为：{legacy['issues']}")
 
 
 def main() -> None:
@@ -139,6 +187,7 @@ def main() -> None:
         ("roughness_and_gdt", test_roughness_and_gdt),
         ("tolerance_order_and_roughness", test_tolerance_order_and_roughness),
         ("thread_depth_conflict", test_thread_depth_conflict),
+        ("garbled_and_section_pairs", test_garbled_and_section_pairs),
         ("drawing_check_op", test_drawing_check_op),
     ]
     failed = 0

@@ -6,7 +6,8 @@
 判死**的国标错误：公差带极限偏差写错、引用了已换版的标准号、孔与螺纹公差混写、
 材料牌号与铸件工艺矛盾、键槽尺寸不合表、基准字母与剖切字母重名、硬度写法、
 尺寸语法/前缀、旧硬度代号、调质与高 HRC 矛盾、粗糙度句式歧义、GD&T 误加 Φ、
-盲螺孔底孔深度矛盾、极限偏差上下颠倒、粗糙度附加参数单用、旧“其余”注法。
+盲螺孔底孔深度矛盾、极限偏差上下颠倒、粗糙度附加参数单用、旧“其余”注法、
+乱码/缺字占位符、剖切符号与剖视图标题配对。
 
 刻意不做的部分：文字压线、线宽分层、粗糙度符号朝向、剖面线倾角——这些要真实矢量
 图元，在 SolidWorks 导出的 PDF 上测不准（实测 g18 一张图报 7 条压线、三张图
@@ -21,7 +22,7 @@
 
 本文件的差异（本地适配，均为刻意）：
   1. 不引 ezdxf / matplotlib / pymupdf / numpy，只吃字符串，任何 Python 3.8+ 可跑；
-  2. 删掉全部几何/版面规则，只留 17 类能确定性判定的纯文字规则；
+  2. 删掉全部几何/版面规则，只留 19 类能确定性判定的纯文字/声明规则；
   3. 查不到就沉默：超出表范围（>315 mm、未收录公差带）一律不报，绝不猜；
   4. 换版年号只写有把握的，没把握的只说"已换版"，不编年份。
 """
@@ -262,6 +263,9 @@ _RA_HEIGHT_PARAM_RE = re.compile(
     r"(?:Ra|Rz|Ry|Rp|Rv|Rt)(?=\s|\d|\(|$)", re.I)
 _OLD_ROUGHNESS_CUE_RE = re.compile(
     r"(?:Ra|Rz|Ry|Rp|Rv|Rt|▽|√|粗糙度|表面结构)", re.I)
+_GARBLED_BOX_RE = re.compile(r"□(?!\s*\d)")
+_SECTION_VIEW_RE = re.compile(r"^([A-HJ-NP-Z])\s*[—\-–]{1,2}\s*\1$")
+_SECTION_CUT_RE = re.compile(r"^[A-HJ-NP-Z]$")
 
 _STEEL_GRADES = re.compile(
     r"^(?:Q235[A-D]?|Q345[A-E]?|Q355[A-E]?|20|20钢|30|35|35钢|40|40钢|45|45钢|50|65Mn|"
@@ -481,6 +485,18 @@ def check_gdt_diameter_prefix(text, index=None):
         text=text, index=index)]
 
 
+def check_garbled_text(text, index=None):
+    """替换符/豆腐块占位符：``\\ufffd`` 或非数字前的 ``□``。"""
+    if "\ufffd" not in text and not _GARBLED_BOX_RE.search(text):
+        return []
+    return [_issue(
+        "GARBLED_TEXT", "ERROR",
+        "检测到疑似乱码或缺字占位符：'%s'" % text,
+        suggestion="确认使用仿宋字体并启用 unicode_minus=False 与 pdf.fonttype=42；"
+                   "特殊符号改用工程图原生命令或矢量图形",
+        text=text, index=index)]
+
+
 def check_tolerance_order(text, index=None):
     """内联括号内的上下偏差顺序：上偏差必须大于下偏差。"""
     issues = []
@@ -605,6 +621,56 @@ def check_datum_section(sections, datums):
         suggestion="按 GB/T 1182-2018，基准字母应避开剖切符号占用的字母（把剖视改 B—B 或换基准）")]
 
 
+def check_section_pairs(sections, section_views):
+    """剖切符号字母（sections）与剖视图标题 A—A（section_views）双向配对。"""
+    cut_letters = {}
+    view_letters = {}
+
+    def _add_view(raw, letter):
+        view_letters.setdefault(letter, raw)
+
+    for item in sections or ():
+        raw = str(item).strip()
+        if not raw:
+            continue
+        if _SECTION_CUT_RE.match(raw):
+            cut_letters.setdefault(raw, raw)
+            continue
+        match = _SECTION_VIEW_RE.match(raw)
+        if match:
+            _add_view(raw, match.group(1))
+
+    for item in section_views or ():
+        raw = str(item).strip()
+        if not raw:
+            continue
+        match = _SECTION_VIEW_RE.match(raw)
+        if match:
+            _add_view(raw, match.group(1))
+            continue
+        if _SECTION_CUT_RE.match(raw):
+            _add_view("%s—%s" % (raw, raw), raw)
+
+    issues = []
+    for lbl, raw in cut_letters.items():
+        if lbl not in view_letters:
+            issues.append(_issue(
+                "SECTION_UNPAIRED_LABEL", "WARN",
+                "检测到剖切符号 '%s' 但未找到对应的剖视图标题 '%s—%s'" % (lbl, lbl, lbl),
+                suggestion="请核对是否遗漏了剖视图标题 '%s—%s'" % (lbl, lbl),
+                text=raw))
+    for lbl, raw in view_letters.items():
+        if lbl not in cut_letters:
+            display = "%s—%s" % (lbl, lbl)
+            issues.append(_issue(
+                "SECTION_UNPAIRED_LABEL", "ERROR",
+                "检测到剖视图标题 '%s' 但原视图未找到对应的剖切符号 '%s'" % (display, lbl),
+                suggestion="按 GB/T 4458.1 / 4458.6，标注字母名称的剖视图或移出断面"
+                           "必须在原视图补画剖切线、投射箭头及字母 '%s'" % lbl,
+                text=raw))
+    return issues
+
+
 def check_keyway(items):
     """平键键槽尺寸（d / b / t1 / h）与 GB/T 1095-2003 对照。"""
     issues = []
@@ -662,14 +728,17 @@ _TEXT_RULES = (
     check_tolerance_order,
     check_roughness_extra_param,
     check_roughness_old_standard,
+    check_garbled_text,
 )
 
 
-def check_texts(texts=None, material=None, keyways=None, sections=None, datums=None):
+def check_texts(texts=None, material=None, keyways=None, sections=None, datums=None,
+                section_views=None):
     """跑全部文本规则。返回 {issues, summary}，可直接塞进 op 的 data。
 
     texts 里每一条独立判定；material / keyways / sections / datums 是"声明"，
     由调用方从标题栏或对话里抽出来传进来。任何一条查不到就沉默，不猜。
+    section_views 仅在调用方明确传入时做剖切符号↔剖视图标题双向配对。
     """
     items = [t for t in (texts or []) if str(t).strip()]
     issues = []
@@ -681,6 +750,8 @@ def check_texts(texts=None, material=None, keyways=None, sections=None, datums=N
 
     issues.extend(check_material_process(items, material=material))
     issues.extend(check_datum_section(sections, datums))
+    if section_views is not None:
+        issues.extend(check_section_pairs(sections, section_views))
     issues.extend(check_keyway(keyways))
 
     seen = {}

@@ -2,7 +2,7 @@
  * 国标两件（都是纯查表 / 纯文本，不碰 SolidWorks，SW 没开也能用）。
  *
  *   gb_lookup   公差带极限偏差 + 平键键槽剖面
- *   drawing_check 标注文本核查（材料与工艺矛盾、旧标准号、剖视与基准重名、键槽不符）
+ *   drawing_check 标注文本核查（乱码/缺字、材料与工艺矛盾、旧标准号、剖视配对与基准重名、键槽不符）
  *
  * 两条纪律：查不到就回 ok=false 并说明，不猜；判不了的（文字压线、线宽、粗糙度朝向）
  * 一律不判——那些在导出的 PDF 上误报率太高。
@@ -64,8 +64,8 @@ export function makeGbTools({ call }) {
     defineTool({
       name: 'sw_dwg_check',
       description:
-        '按国标核查标注文本（纯文本，不碰 SW）：旧标准号、螺纹/孔写法、小数位数、' +
-        '材料与硬度矛盾、剖视字母与基准字母重名、键槽标注与 GB/T 1095 不符。' +
+        '按国标核查标注文本（纯文本，不碰 SW）：乱码/缺字占位、旧标准号、螺纹/孔写法、小数位数、' +
+        '材料与硬度矛盾、剖切符号与剖视图标题配对、剖视/基准字母重名、键槽标注与 GB/T 1095 不符。' +
         '只判"不看几何也能判死"的错误。',
       parameters: {
         type: 'object',
@@ -84,12 +84,17 @@ export function makeGbTools({ call }) {
           sections: {
             type: 'array',
             items: { type: 'string' },
-            description: '剖视字母，["A—A"] 或 ["A","B"]。',
+            description: '剖切符号字母，["A","B"]（兼容 ["A—A"]）。',
+          },
+          sectionViews: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '剖视图标题，["A—A"]；明确传入时与 sections 双向配对检查。',
           },
           datums: {
             type: 'array',
             items: { type: 'string' },
-            description: '图面基准字母，["A","B"]。与剖视字母重名会报。',
+            description: '图面基准字母，["A","B"]。与剖切/剖视字母重名会报。',
           },
         },
         additionalProperties: false,

@@ -100,8 +100,9 @@ def drawing_check(args):
       texts     标注文本数组，一条一个标注（如 "Φ18H11(+0.110/0)"、"M10-6H"）。
       material  标题栏材料牌号（如 "45钢" / "HT200"），用于查材料与工艺矛盾。
       keyway    键槽实测/标注值：[{d,b,t1,h}]，与 GB/T 1095-2003 对照。
-      sections  剖视字母（["A—A"] 或 ["A","B"]）。
-      datums    图面基准字母（["A","B"]），与剖视字母重名则报。
+      sections  剖切符号字母（["A","B"]；兼容 ["A—A"]）。
+      datums    图面基准字母（["A","B"]），与剖切/剖视字母重名则报。
+      sectionViews 剖视图标题（["A—A"]）；明确传入时与 sections 双向配对。
 
     只判"不看几何也能判死"的国标错误；文字压线/线宽/粗糙度符号朝向一律不判
     （那些在 SolidWorks 导出的 PDF 上做不准，实测误报率极高）。
@@ -111,12 +112,16 @@ def drawing_check(args):
         return {"ok": False, "code": "BAD_REQUEST",
                 "message": "至少要给 texts（标注文本数组）或 keyway"}
 
+    section_views = args.get("sectionViews", args.get("section_views"))
+    if section_views is not None:
+        section_views = _as_list(section_views)
     report = gb_check.check_texts(
         texts=texts,
         material=args.get("material"),
         keyways=_as_keyway_list(args.get("keyway", args.get("keyways"))),
         sections=_as_list(args.get("sections")),
         datums=_as_list(args.get("datums")),
+        section_views=section_views,
     )
     report["ok"] = True
     report["checked"] = {

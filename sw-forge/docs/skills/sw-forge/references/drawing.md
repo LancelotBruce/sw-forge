@@ -11,7 +11,7 @@
 - `drawing_section`（`view` `depthMm` `label` `reverse` `autoHatch` `notAligned`）；`drawing_export`（`format` `path` `overwrite`）
 - 2D 标注链：`drawing_pick`（`view` `boxMm` `stepMm` `types` `resolve`）→ `drawing_dimension`（`a` `b` `kind` `expect_mm` `tol_mm`）→ `drawing_dimensions`（`action`:list/delete/move）→ `drawing_tolerance`（`action`:set/get/clear；`name` + `kind`:symmetric(±`value`)/bilateral/limit(`upper`+`lower`)/fit(`hole`+`shaft` 或 `fit`="H7/g6", `fitMode`:withTol/symbolOnly)/basic/clear；写后回读，fit 命中 GB/T 1800.2 时回包 `gb`）
 - `dwg_bom` / `dwg_read_bom` / `dwg_sheet`（`action`:list/new/activate）/ `dwg_detail_view`（`sheet` `view` `centerMm` `radiusMm` `placeMm` `scale` `label`）
-- `gb_lookup`（`zone`+`d` 或 `keywayD`）/ `drawing_check`（`texts` `material` `keyway` `sections` `datums`，零依赖只判文字层；17 类规则：内联公差/偏差顺序、旧标准/连字符数量、孔/螺纹混写、尺寸语法、螺纹漏公差带、硬度写法、旧布氏代号、调质+高 HRC 矛盾、粗糙度句式歧义/附加参数单用/旧“其余”注法、GD&T 误加 Φ、盲螺孔底孔深度、材料工艺、基准/剖视重名、键槽）
+- `gb_lookup`（`zone`+`d` 或 `keywayD`）/ `drawing_check`（`texts` `material` `keyway` `sections` `sectionViews` `datums`，零依赖只判文字层；19 类规则：乱码/缺字占位、内联公差/偏差顺序、旧标准/连字符数量、孔/螺纹混写、尺寸语法、螺纹漏公差带、硬度写法、旧布氏代号、调质+高 HRC 矛盾、粗糙度句式歧义/附加参数单用/旧“其余”注法、GD&T 误加 Φ、盲螺孔底孔深度、剖切符号↔剖视图标题配对（仅传 `sectionViews` 时）、材料工艺、基准/剖视重名、键槽）
 - `drawing_review`（`doc` `marginMm` `includeModelDims` `scaleTol` `limit` `expectedViewCount` `expectedViews` `expectTitle`，只读图面自检：视图完整性/比例/越界/原始 token/模型尺寸导入状态/标题栏占位与期望字段）
 
 ### 工程图

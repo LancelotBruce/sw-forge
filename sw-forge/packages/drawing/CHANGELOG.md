@@ -1,5 +1,13 @@
 # sw-forge-drawing CHANGELOG
 
+## [未发布] 2026-12-26（T40 第三批：乱码与剖视配对）
+
+- `gb_check.py`：纯文字/声明规则 17 类 → 19 类，补入上游 `gb_audit.py` 剩余可离线做的 2 类：
+  - `GARBLED_TEXT`（ERROR）：文本含 `\ufffd` 或非“数字前”的 `□` 占位符（`□ 5` 不报）。
+  - `SECTION_UNPAIRED_LABEL`：新增可选 `sectionViews`（剖视图标题如 `A—A`），明确传入时与 `sections`（剖切符号字母）双向配对——只有剖切符号缺标题为 WARN，只有剖视图标题缺剖切符号为 ERROR；不传 `sectionViews` 保持沉默，兼容既有调用。
+- `ops_gb.py` / `gb.js`：`drawing_check` / `sw_dwg_check` 透传 `sectionViews`；`sections` 语义明确为剖切符号字母（兼容旧传 `A—A`）。不新增工具/op，契约计数不变。
+- 离线回归 `scripts/regression_gb_check.py` 8/8 PASS；`regression_tolerance_t25.py` 6/6 PASS、`contract.py --check` OK。
+
 ## [未发布] 2026-12-26（T40 第二批纯文字规则补缺）
 
 - `gb_check.py`：纯文字规则 14 类 → 17 类，补入上游 `gb_audit.py` 另 3 类不依赖几何的规则：`TOLERANCE_ORDER_ERROR`（内联括号上下偏差颠倒，ERROR；与 ISO 查表值不符互斥，避免叠加 WARN）、`ROUGHNESS_EXTRA_PARAM_ALONE`（Rsm/Rmr(c) 缺 Ra/Rz 等高度参数）、`ROUGHNESS_OLD_STANDARD`（“其余”仅在与粗糙度线索同现时判定，避免误伤“其余倒角”）。
