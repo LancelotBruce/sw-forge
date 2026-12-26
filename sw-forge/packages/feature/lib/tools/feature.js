@@ -231,16 +231,19 @@ export function makeFeatureTools({ call }) {
           maxItems: 3,
           description: '射线方向，选边时用',
         },
-        radius_mm: { type: 'number', description: '选边射线半径，毫米，默认 0.5' },
+        radius_mm: { type: 'number', description: '选边射线半径，毫米，默认 0.5（旧字段；推荐 ray_radius_mm，逐条用 edges[].tolerance_mm）' },
+        ray_radius_mm: { type: 'number', description: '选边射线半径，毫米，默认 0.5' },
         edges: {
           type: 'array',
-          description: '一次选多条边：[{origin_mm,direction_mm,radius_mm}, ...]，每条射线打一条棱边，累加成一份选择集',
+          description: '一次选多条边：[{origin_mm,direction_mm,ray_radius_mm?}, ...]；每条射线默认容差 0.5mm，支持 tolerance_mm / 旧字段 radius_mm。未命中时返回最近候选边。',
           items: {
             type: 'object',
             properties: {
               origin_mm: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
               direction_mm: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
-              radius_mm: { type: 'number' },
+              ray_radius_mm: { type: 'number', description: '本条射线容差，毫米，默认 0.5' },
+              tolerance_mm: { type: 'number', description: '同上，ray_radius_mm 的别名' },
+              radius_mm: { type: 'number', description: '旧字段，按射线容差解释；建议改用 ray_radius_mm' },
             },
             required: ['origin_mm', 'direction_mm'],
             additionalProperties: false,
@@ -294,9 +297,17 @@ export function makeFeatureTools({ call }) {
         }
         if (d.selected !== undefined) lines.push(`选中边: ${d.selected} 条`)
         for (const e of (d.edges ?? []).slice(0, 8)) {
-          lines.push(e.mid_mm
-            ? `  边中点 ${fmtPt(e.mid_mm)}，长 ${e.len_mm} mm`
-            : '  边（闭合曲线，无端点中点）')
+          if (e.mid_mm) lines.push(`  边中点 ${fmtPt(e.mid_mm)}，长 ${e.len_mm} mm`)
+          else if (e.hit_mm) lines.push(`  边最近点 ${fmtPt(e.hit_mm)}，长 ${e.len_mm ?? '?'} mm（距起点 ${e.originDistMm ?? '?'} mm）`)
+          else lines.push('  边（闭合曲线，无端点中点）')
+        }
+        for (const [i, s] of (d.edgeSelections ?? []).entries()) {
+          const cands = (s.candidates ?? []).slice(0, 3).map((c) => `边#${c.edgeIndex} 距起点${c.originDistMm}mm${c.withinRay ? '（射线内）' : ''}`).join('；')
+          lines.push(`  射线 ${s.index ?? i + 1}: 容差 ${s.rayRadiusMm}mm，命中 ${s.selectedCount} 条${s.selectedCount ? '' : (cands ? `；最近候选: ${cands}` : '')}`)
+        }
+        if (Array.isArray(d.candidates) && d.candidates.length && !d.selected) {
+          const cands = d.candidates.slice(0, 3).map((c) => `边#${c.edgeIndex} 距起点${c.originDistMm}mm 长${c.len_mm ?? '?'}mm`).join('；')
+          lines.push(`  最近候选: ${cands}`)
         }
         return { text: lines.join('\n') }
       } catch (error) {
@@ -308,20 +319,24 @@ export function makeFeatureTools({ call }) {
   // ------------------------------------------------------------- fillet
   tools.push(defineTool({
     name: 'sw_feat_fillet',
-    description: '给选中的边加圆角；edges 可一次给多条棱边，只生成一个圆角特征。',
+    description: '给选中的边加圆角；edges 可一次给多条棱边，只生成一个圆角特征。顶层 radius_mm 只当圆角半径；每条边选边射线的容差默认 0.3mm，不继承圆角半径（可用 edges[].ray_radius_mm / tolerance_mm 指定），回执返回命中边与最近候选边。',
     parameters: {
       type: 'object',
       properties: {
-        radius_mm: { type: 'number', description: '圆角半径，毫米' },
+        radius_mm: { type: 'number', description: '成品圆角半径，毫米（不是选边射线容差）' },
+        ray_radius_mm: { type: 'number', description: '所有边默认选边射线容差，毫米，默认 0.3；可用 edges[].ray_radius_mm 逐条覆盖' },
+        tolerance_mm: { type: 'number', description: 'ray_radius_mm 的别名' },
         edges: {
           type: 'array',
-          description: '一次圆多条边：[{origin_mm,direction_mm,radius_mm}, ...]；给了就内部选边，只建一个圆角特征',
+          description: '一次圆多条边：[{origin_mm,direction_mm,ray_radius_mm?}, ...]；给了就内部选边，只建一个圆角特征。每条射线容差默认 0.3mm（不继承 radius_mm），可用 ray_radius_mm / tolerance_mm / 旧字段 radius_mm 指定。',
           items: {
             type: 'object',
             properties: {
               origin_mm: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
               direction_mm: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
-              radius_mm: { type: 'number' },
+              ray_radius_mm: { type: 'number', description: '本条射线容差，毫米，默认 0.3' },
+              tolerance_mm: { type: 'number', description: '同上，ray_radius_mm 的别名' },
+              radius_mm: { type: 'number', description: '旧字段，按选边射线容差解释（不是圆角半径）；建议改用 ray_radius_mm' },
             },
             required: ['origin_mm', 'direction_mm'],
             additionalProperties: false,
@@ -337,7 +352,13 @@ export function makeFeatureTools({ call }) {
     async execute(args, exec) {
       try {
         const d = await call('feat_fillet', args, exec)
-        return { text: `圆角已做：半径 ${d.radius_mm} mm${d.edgesSelected ? `，一次覆盖 ${d.edgesSelected} 条边` : ''}；${d.message}` }
+        const lines = [`圆角已做：半径 ${d.radius_mm} mm${d.edgesSelected ? `，一次覆盖 ${d.edgesSelected} 条边` : ''}；${d.message}`]
+        if (d.warning) lines.push(`注意：${d.warning}`)
+        for (const s of d.edgeSelections ?? []) {
+          const cands = (s.candidates ?? []).slice(0, 3).map((c) => `边#${c.edgeIndex} 距起点${c.originDistMm}mm 长${c.len_mm ?? '?'}mm`).join('；')
+          lines.push(`射线 ${s.index}: 容差 ${s.rayRadiusMm}mm，命中 ${s.selectedCount} 条${cands ? `；最近候选: ${cands}` : ''}`)
+        }
+        return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)
       }
@@ -355,19 +376,23 @@ export function makeFeatureTools({ call }) {
         angle_deg: { type: 'number', description: '倒角角度，度，默认 45' },
         edges: {
           type: 'array',
-          description: '一次倒多条边：[{origin_mm,direction_mm,radius_mm}, ...]；给了就内部选边，只建一个「倒角1」',
+          description: '一次倒多条边：[{origin_mm,direction_mm,ray_radius_mm?}, ...]；给了就内部选边，只建一个「倒角1」。每条射线默认容差 0.3mm，可用 ray_radius_mm / tolerance_mm / 旧字段 radius_mm 指定。',
           items: {
             type: 'object',
             properties: {
               origin_mm: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
               direction_mm: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
-              radius_mm: { type: 'number' },
+              ray_radius_mm: { type: 'number', description: '本条射线容差，毫米，默认 0.3' },
+              tolerance_mm: { type: 'number', description: '同上，ray_radius_mm 的别名' },
+              radius_mm: { type: 'number', description: '旧字段，按射线容差解释；建议改用 ray_radius_mm' },
             },
             required: ['origin_mm', 'direction_mm'],
             additionalProperties: false,
           },
         },
-        radius_mm: { type: 'number', description: '选边射线半径，毫米，默认 0.3' },
+        radius_mm: { type: 'number', description: '选边射线半径，毫米，默认 0.3（旧字段；推荐 ray_radius_mm / tolerance_mm）' },
+        ray_radius_mm: { type: 'number', description: '所有边默认选边射线容差，毫米，默认 0.3' },
+        tolerance_mm: { type: 'number', description: 'ray_radius_mm 的别名' },
         ...docProp,
       },
       required: ['width_mm'],
@@ -378,7 +403,13 @@ export function makeFeatureTools({ call }) {
     async execute(args, exec) {
       try {
         const d = await call('feat_chamfer', args, exec)
-        return { text: `倒角已做：宽度 ${d.width_mm} mm × ${d.angle_deg}°${d.edgesSelected ? `，一次覆盖 ${d.edgesSelected} 条边` : ''}；${d.message}` }
+        const lines = [`倒角已做：宽度 ${d.width_mm} mm × ${d.angle_deg}°${d.edgesSelected ? `，一次覆盖 ${d.edgesSelected} 条边` : ''}；${d.message}`]
+        if (d.warning) lines.push(`注意：${d.warning}`)
+        for (const s of d.edgeSelections ?? []) {
+          const cands = (s.candidates ?? []).slice(0, 3).map((c) => `边#${c.edgeIndex} 距起点${c.originDistMm}mm 长${c.len_mm ?? '?'}mm`).join('；')
+          lines.push(`射线 ${s.index}: 容差 ${s.rayRadiusMm}mm，命中 ${s.selectedCount} 条${cands ? `；最近候选: ${cands}` : ''}`)
+        }
+        return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)
       }

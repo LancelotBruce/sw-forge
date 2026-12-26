@@ -47,6 +47,7 @@ from sw_datum import (
     _pick_plane,
     _sketch_to_model,
     plane_mode,
+    ref_plane_axes,
     select_plane,
 )
 
@@ -177,6 +178,31 @@ _OFF_PLANEeps_MM = 1e-3    # 1 µm
 
 
 _DEGENERATEeps_MM = 1e-3   # 1 µm（= 1e-6 m）
+
+
+# 草图点坐标语义（2026-12-26）：
+#   local  点一律是草图局部 (u,v)（3 元形式必须 z≈0），不经过平面变换；
+#   model  点一律是模型空间 [x,y,z] mm，自定义基准面写前校验点落在该平面上；
+#   auto   兼容旧行为：2 元当局部 (u,v)，3 元当模型坐标（自定义面上 3 元点也做
+#          平面方程预检，杜绝把 [a,b,0] 当模型点投飞）。
+_COORDS_MODE_ALIASES = {
+    "auto": "auto",
+    "local": "local", "sketch": "local", "2d": "local", "uv": "local",
+    "model": "model", "world": "model", "3d": "model", "model_mm": "model",
+}
+_COORDS_POINT_FIELDS = (
+    "from", "to", "through", "corner", "opposite", "center", "point",
+    "major_point", "minor_point",
+)
+_COORDS_PLANE_TOL_MM = 0.05
+
+
+def _normalize_coords(coords) -> str:
+    raw = "auto" if coords is None else str(coords).strip().lower()
+    mode = _COORDS_MODE_ALIASES.get(raw)
+    if not mode:
+        raise SwError("BAD_REQUEST：coords 只支持 auto/local/model（收到 %r）" % coords)
+    return mode
 
 
 def _plane_keyword(name: str) -> str | None:
@@ -401,7 +427,132 @@ def _project_entities(entities: list[dict[str, Any]], on: str) -> list[dict[str,
     return out
 
 
-def _project_entities_via_transform(entities: list[dict[str, Any]], mat16) -> list[dict[str, Any]]:
+def _iter_entity_points(entities):
+    """遍历草图图元里的点字段：yield (标签, 点)。"""
+    for idx, raw in enumerate(entities or [], start=1):
+        if not isinstance(raw, dict):
+            continue
+        for field in _COORDS_POINT_FIELDS:
+            if field in raw and isinstance(raw[field], (list, tuple)):
+                yield "图元#%d.%s" % (idx, field), raw[field]
+        if "points" in raw and isinstance(raw.get("points"), (list, tuple)):
+            for pi, pt in enumerate(raw["points"], start=1):
+                yield "图元#%d.points[%d]" % (idx, pi), pt
+
+
+def _map_entity_points(entities, fn):
+    """复制草图图元并把每个点字段经 fn(point, label) 改写。"""
+    out = []
+    for idx, raw in enumerate(entities or [], start=1):
+        if not isinstance(raw, dict):
+            out.append(raw)
+            continue
+        item = dict(raw)
+        for field in _COORDS_POINT_FIELDS:
+            if field in item and isinstance(item[field], (list, tuple)):
+                item[field] = fn(item[field], "图元#%d.%s" % (idx, field))
+        if "points" in item and isinstance(item.get("points"), (list, tuple)):
+            item["points"] = [
+                fn(pt, "图元#%d.points[%d]" % (idx, pi))
+                for pi, pt in enumerate(item["points"], start=1)
+            ]
+        out.append(item)
+    return out
+
+
+def _coords_point_counts(entities):
+    counts = {"2d": 0, "3d": 0}
+    for _label, point in _iter_entity_points(entities):
+        try:
+            n = len(point)
+        except TypeError:
+            continue
+        if n == 2:
+            counts["2d"] += 1
+        elif n == 3:
+            counts["3d"] += 1
+    return counts
+
+
+def _effective_coords_mode(requested, counts):
+    if requested != "auto":
+        return requested
+    has2 = bool(counts.get("2d"))
+    has3 = bool(counts.get("3d"))
+    if has2 and has3:
+        return "mixed"
+    if has3:
+        return "model"
+    if has2:
+        return "local"
+    return "auto"
+
+
+def _validate_coords_entities(entities, mode, plane_label=None, frame=None):
+    """写前校验草图点坐标语义；返回 {'2d':n,'3d':m}。不触碰 COM。"""
+    counts = {"2d": 0, "3d": 0}
+    for label, point in _iter_entity_points(entities):
+        try:
+            vals = [float(v) for v in point]
+        except (TypeError, ValueError):
+            raise SwError("BAD_REQUEST：%s 坐标必须是数字，收到 %r" % (label, point))
+        if len(vals) == 2:
+            counts["2d"] += 1
+            if mode == "model":
+                raise SwError(
+                    "BAD_REQUEST：coords='model' 时 %s 必须是 3 元模型坐标 [x,y,z] mm，"
+                    "但收到 2 元点 %r。如果这是草图局部 (u,v)，请删掉 coords='model' "
+                    "（或用 coords='local' / 只给 2 元点配 coords='auto'）。" % (label, point))
+            continue
+        if len(vals) != 3:
+            raise SwError(
+                "BAD_REQUEST：%s 必须是 [u,v] 或 [x,y,z]（mm），收到 %r" % (label, point))
+        counts["3d"] += 1
+        if mode == "local":
+            if abs(vals[2]) > 1e-6:
+                raise SwError(
+                    "BAD_REQUEST：coords='local' 时 %s 只接受草图局部 [u,v] 或 [u,v,0]（mm），"
+                    "但第三分量 %s ≠ 0（点 %r）。模型坐标点请改用 2 元/3 元配 coords='model'。"
+                    % (label, vals[2], point))
+            continue
+        if mode in ("model", "auto") and frame and frame.get("n") and frame.get("origin_mm"):
+            origin = frame["origin_mm"]
+            normal = frame["n"]
+            dist = abs(sum((vals[i] - float(origin[i])) * float(normal[i]) for i in range(3)))
+            if dist > _COORDS_PLANE_TOL_MM:
+                frame_txt = json.dumps({
+                    "origin_mm": frame.get("origin_mm"),
+                    "u": frame.get("u"),
+                    "v": frame.get("v"),
+                    "n": frame.get("n"),
+                    "source": frame.get("source"),
+                }, ensure_ascii=False, separators=(",", ":"))
+                mode_txt = "coords='model'" if mode == "model" else "coords='auto' 的 3 元点"
+                raise SwError(
+                    "POINT_OFF_PLANE：%s %s 不落在基准面 %r 上（距平面 %.3f mm > %.3f mm）。"
+                    "如果你给的是草图局部 (u,v) 坐标，请改用 2 元点 [u,v] 或显式传 "
+                    "coords:'local'；如果给的是模型坐标，请核对点确实在该平面上。"
+                    "spatialFrame=%s"
+                    % (mode_txt, label, plane_label or "?", dist,
+                       _COORDS_PLANE_TOL_MM, frame_txt))
+    return counts
+
+
+def _entities_as_local_2d(entities):
+    """把所有点字段收敛为 2 元草图局部 [u,v]（供内置基准面 local 语义用）。"""
+    def conv(point, label):
+        vals = [float(v) for v in point]
+        if len(vals) < 2:
+            raise SwError("BAD_REQUEST：%s 至少需要 [u,v] 两个坐标" % label)
+        if len(vals) >= 3 and abs(vals[2]) > 1e-6:
+            raise SwError(
+                "BAD_REQUEST：coords='local' 时 %s 第三分量 %s ≠ 0" % (label, vals[2]))
+        return [vals[0], vals[1]]
+    return _map_entity_points(entities, conv)
+
+
+def _project_entities_via_transform(entities: list[dict[str, Any]], mat16,
+                                    coords: str = "auto") -> list[dict[str, Any]]:
     """用真实草图变换把模型 mm 点转成草图局部坐标（自定义基准面专用）。
 
     2026-12-14 修：`_project_entities` 只认 front/top/right 关键字，落在
@@ -412,35 +563,24 @@ def _project_entities_via_transform(entities: list[dict[str, Any]], mat16) -> li
     这里走和 `sketch_on_face` 同一条路子（`_model_to_sketch_local`），
     代价是必须先进草图才拿得到 ModelToSketchTransform；失败由调用方
     退出草图 + 回滚半成品特征（`sketch()` 里本来就有这套兜底）。
-    2 维输入仍按「已经在草图平面里的 (u, v)」原样透传。
+
+    coords 语义（2026-12-26）：
+      local  点按草图局部坐标原样落 [u,v,0]，不做模型变换（3 元须 z≈0）；
+      model  点按模型坐标经 mat16 投影（必须 3 元）；
+      auto   旧兼容：2 元局部原样透传，3 元按模型坐标投影。
     """
-    out: list[dict[str, Any]] = []
-    for raw in entities:
-        if not isinstance(raw, dict):
-            out.append(raw)
-            continue
-        item = dict(raw)
-        for field in ("from", "to", "through", "corner", "opposite", "center", "point",
-                      "major_point", "minor_point"):
-            if field in item and isinstance(item[field], (list, tuple)):
-                vals = item[field]
-                if len(vals) == 2:
-                    item[field] = [float(v) for v in vals] + [0.0]
-                    continue
-                vals = [float(v) for v in vals] + [0.0] * (3 - len(vals))
-                item[field] = _model_to_sketch_local(mat16, [vals[:3]])[0]
-        if "points" in item:
-            pts = []
-            for p in item["points"]:
-                vals = [float(v) for v in p]
-                if len(vals) == 2:
-                    pts.append([vals[0], vals[1], 0.0])
-                else:
-                    vals = vals + [0.0] * (3 - len(vals))
-                    pts.append(_model_to_sketch_local(mat16, [vals[:3]])[0])
-            item["points"] = pts
-        out.append(item)
-    return out
+    mode = _normalize_coords(coords)
+
+    def conv(point, label):
+        vals = [float(v) for v in point]
+        if len(vals) == 2:
+            return [vals[0], vals[1], 0.0]
+        vals = (vals + [0.0, 0.0, 0.0])[:3]
+        if mode == "local":
+            return [vals[0], vals[1], 0.0]
+        return _model_to_sketch_local(mat16, [vals[:3]])[0]
+
+    return _map_entity_points(entities, conv)
 
 
 def _line_endpoint_m(raw: dict[str, Any], a_m: tuple[float, float, float],
@@ -1838,8 +1978,16 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
            constraints: list[dict[str, Any]] | None = None,
            dimensions: list[dict[str, Any]] | None = None,
            pattern: dict[str, Any] | None = None,
-           rotate_deg: float | None = None) -> dict[str, Any]:
+           rotate_deg: float | None = None,
+           coords: str | None = "auto") -> dict[str, Any]:
     """在基准面上画草图并退出草图（退出后草图是选中态，直接可以拉伸）。
+
+    coords（可选，默认 auto）明确点坐标语义：
+      auto   兼容旧行为：2 元点是草图局部 (u,v)，3 元点是模型 [x,y,z] mm；
+             自定义基准面上的 3 元点会按基准面方程预检，不在面上直接 POINT_OFF_PLANE；
+      local  所有点（2 元或 [u,v,0]）一律当作草图局部坐标，不做模型投影；
+      model  所有点必须是 3 元模型坐标 [x,y,z] mm，自定义面按方程校验在面上。
+    回包 coordsMode 给出实际生效语义（auto 混合输入时为 local/model/mixed）。
 
     constraints 可选，在退出草图前加几何关系（相切/同心/共线等），
     格式见 _apply_sketch_constraints。
@@ -1857,6 +2005,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
     得出 4 段 60 mm），再调用 IModelDoc2::SketchModifyRotate 整张草图旋转。
     """
     _require_part(doc, "草图")
+    coord_req = _normalize_coords(coords)
     # T30：画前预检（圆弧三点是否可解、方向/扫角、开放轮廓如实报告），
     # 参数级错误在 InsertSketch 之前就拦住，不把 SW 留在草图模式里。
     try:
@@ -1869,20 +2018,51 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
     # 3D 草图（2026-12-14 起）：on="3d" 走 Insert3DSketch，不选基准面、不投影。
     # 3D 样条（spline3）必须在这里画——二维草图里 CreateSpline3 什么都生不出来。
     is_3d = str(on or "").strip().lower() in ("3d", "3dsketch", "3d_sketch", "three_d")
+    coords_counts = None
+    coord_effective = "3d"
+    plane_frame = None
     if is_3d:
+        if coord_req != "auto":
+            raise SwError(
+                "BAD_REQUEST：on='3d' 的 3D 草图点直接是模型坐标，不支持 coords=%r" % coords)
         plane_name, plane_feat = "3D草图", None
         projected = entities or []
         _clear_selection(doc)
     else:
         plane_name, plane_feat = _pick_plane(doc, on)
-        # 方向 A：两道校验是纯计算，必须在 InsertSketch 之前跑完——一旦进草图再抛错，
-        # SW 就停在草图模式里，后续所有 op 全废。projected 仍是纯数据，
+        builtin = _plane_keyword(plane_name) is not None
+        if not builtin and plane_feat is not None:
+            try:
+                axes = ref_plane_axes(plane_feat)
+                if axes:
+                    plane_frame = spatial.frame_from_axes(axes, source="refplane_transform")
+            except Exception:  # noqa: BLE001
+                plane_frame = None
+        # 方向 A：坐标语义/退化校验是纯计算，必须在 InsertSketch 之前跑完——一旦进
+        # 草图再抛错，SW 就停在草图模式里，后续所有 op 全废。projected 仍是纯数据，
         # _draw_entities(sm, projected) 用法不变。
         # 自定义基准面（基准面1 这类）拿不到固定投影规则，只能进草图后用
         # ModelToSketchTransform 换算；projected 先留 None 当标记。
-        if _plane_keyword(plane_name) is not None:
-            projected = _project_entities(entities or [], plane_name)
+        if builtin:
+            if coord_req == "local":
+                coords_counts = _validate_coords_entities(
+                    entities or [], "local", plane_label=plane_name)
+                projected = _project_entities(_entities_as_local_2d(entities or []), plane_name)
+            elif coord_req == "model":
+                coords_counts = _validate_coords_entities(
+                    entities or [], "model", plane_label=plane_name)
+                projected = _project_entities(entities or [], plane_name)
+            else:
+                coords_counts = _validate_coords_entities(
+                    entities or [], "auto", plane_label=plane_name)
+                projected = _project_entities(entities or [], plane_name)
+            coord_effective = _effective_coords_mode(coord_req, coords_counts or {})
         else:
+            # 自定义基准面：local 只收局部点（3 元须 z≈0）；model 只收 3 元模型点；
+            # auto 的 3 元模型点也先在基准面上做平面方程预检，错点不进入草图会话。
+            coords_counts = _validate_coords_entities(
+                entities or [], coord_req, plane_label=plane_name, frame=plane_frame)
+            coord_effective = _effective_coords_mode(coord_req, coords_counts or {})
             projected = None
         _clear_selection(doc)
         if not select_plane(doc, plane_name, plane_feat):
@@ -1922,7 +2102,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
                 "模型坐标无法换算成草图局部坐标；可改用 2 维草图坐标"
                 % plane_name)
         try:
-            projected = _project_entities_via_transform(entities or [], mat16)
+            projected = _project_entities_via_transform(entities or [], mat16, coords=coord_req)
         except SwError:
             try:
                 _value(sm, sketch_io_key, True)
@@ -2066,6 +2246,9 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
         "pattern": pattern_result,
         "rotateDeg": rotate_result,
         "spatialPrecheck": spatial_precheck,
+        "coordsMode": coord_effective,
+        "coordsRequested": coord_req,
+        "coordsPointCounts": coords_counts,
     }
     if mat16:
         # transform 是草图坐标系（16 double，m 单位）——螺旋线靠它算起点，

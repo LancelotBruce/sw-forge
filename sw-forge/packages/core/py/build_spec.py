@@ -23,7 +23,7 @@ _EXTRUDE_KEYS = {
     "thin_type", "cap_ends", "one_way", "cut",
 }
 _ALLOWED = {
-    "sketch": {"op", "on", "entities", "constraints", "dimensions", "pattern",
+    "sketch": {"op", "on", "coords", "entities", "constraints", "dimensions", "pattern",
                "rotate_deg", "rotateDeg"},
     "plane": {"op", "on", "distance", "flip", "curve", "point"},
     "extrude": _EXTRUDE_KEYS,
@@ -122,6 +122,13 @@ def _opt_str_list(step, key, idx):
 
 def _validate_sketch(step, idx):
     _opt_str(step, "on", idx, allow_empty=False)
+    if step.get("coords") is not None:
+        _opt_str(step, "coords", idx, allow_empty=False)
+        mode = str(step.get("coords")).strip().lower()
+        if mode not in ("auto", "local", "model"):
+            _fail("第 %d 步 sketch 的 coords=%r 不支持（只支持 auto/local/model："
+                  "local=2元草图局部[u,v]，model=3元模型[x,y,z] mm，auto=旧兼容）"
+                  % (idx, step.get("coords")))
     entities = step.get("entities")
     if not isinstance(entities, list) or not entities:
         _fail("第 %d 步 sketch 的 entities 必须是非空数组" % idx)

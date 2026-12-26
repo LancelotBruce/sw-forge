@@ -23,7 +23,12 @@
 ### 草图
 - 实体 12 种：`line` `centerline` `rectangle` `circle` `arc` `ellipse` `polyline` `point` + `spline`（过点，`simulate_natural_ends`）、`spline_eq`（y=f(x)）、`spline_eq3`（首尾重合不算闭合轮廓，要补弦或拆两段）、`spline3`（只配 `on:"3d"`）。`ellipse` 写法 `{"type":"ellipse","center":[x,y],"major_radius":a,"minor_radius":b,"rotation_deg":θ}` 或 `center`+`major_point`+`minor_point`（SW2024 走 9 参 `CreateEllipse`）。
 - 按参考图重建外形禁止用高密度 `polyline` 拟合：直边用 `line`、圆弧用 `arc`/`circle`、自由曲线用低控制点 `spline`、椭圆用 `ellipse`。样条会过冲，bbox 大千分之几。
-- `sketch` 已统一关推理（`AddToDB`），弧走 10 参 `CreateArc`。`build` 的 `sketch` 步只认 front/top/right；已有零件的实体面上画草图一律优先 `sketch_face`；仅悬空自定义基准面才用 `sketch {on:"基准面N"}`，读不到报 `SKETCH_TRANSFORM_FAILED`。
+- `sketch` 已统一关推理（`AddToDB`），弧走 10 参 `CreateArc`。`build` 的 `sketch` 步同样支持 `on`/`coords`；已有零件的实体面上画草图一律优先 `sketch_face`；仅悬空自定义基准面才用 `sketch {on:"基准面N"}`，读不到变换报 `SKETCH_TRANSFORM_FAILED`。
+- **草图点坐标语义 `coords`（2026-12-26）**：`sketch` 步/`build` 的 sketch 步支持 `coords: "auto"|"local"|"model"`（默认 `auto`）。
+  - `local`：二维 `[u,v]` 或 `[u,v,0]` 一律按草图局部坐标落点，不做模型投影（3 元第三分量必须 ≈0，否则 `BAD_REQUEST`）。
+  - `model`：只收 3 元模型坐标 `[x,y,z]` mm；自定义基准面按 `RefPlane.Transform` 的平面方程（容差 0.05mm）写前校验，不在面上报 `POINT_OFF_PLANE` 并附 `spatialFrame`。
+  - `auto`：兼容旧行为（2 元当局部 `(u,v)`、3 元当模型坐标）；自定义基准面上的 3 元点也会先做平面方程预检，防止把局部 `[a,b,0]` 误当模型点投飞（旧坑表现是轮廓塌缩/`COM_NULL`）。
+  - 回包带 `coordsMode`（显式模式，或 auto 下实际 `local`/`model`/`mixed`）、`coordsRequested`、`coordsPointCounts`。所有坐标校验在选基准面/进草图之前完成，不把 SW 留在草图模式。
 - 别在草图里转图形（带实体件里会改形）：斜的靠 `plane` 建角度面再画轴对齐图形；`angle_deg=0` 会被拒，用 0.5。
 - 草图阵列：`sketch` 步加 `pattern`，线性 `{"type":"linear","count_x":4,"spacing_x":20,"seeds":[2]}`，圆周 `{"type":"circular","count":4,"angle":360,"center":[0,0,0]}`；段数没涨抛 `SKETCH_PATTERN_FAILED`。
 - 两个轮廓别放一张草图（`cut` 切不动，拆两张）。`FeatBox`/`Face2.GetBox` 对螺旋扫掠体虚胖，核对用 `GetTessTriangles`。

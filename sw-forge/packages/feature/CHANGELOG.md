@@ -2,6 +2,13 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-26（feat_fillet 射线容差不再继承圆角半径 + 命中/候选回执）
+
+- `feat_fillet` 多边模式每条射线的选边容差默认 `0.3mm`，优先读 `edges[i].ray_radius_mm`/`tolerance_mm`（旧字段 `radius_mm` 按射线容差解释），其次顶层显式 `ray_radius_mm`/`tolerance_mm`；**顶层 `radius_mm`（成品圆角半径）不再作为回退容差**（2026-12-26 圆盘提手座_v1 实测 R16 圆角因回退到 radius_mm 把 4mm 外的棱边一起抓进来）。
+- `feat_fillet` / `feat_chamfer` / `feat_pick` 多边回执新增 `edgeSelections[]`：每条射线 `rayRadiusMm`、命中边（`mid_mm`/`len_mm`，端点读不到用 `hit_mm` 最近点兜底）与 `candidates[]`（`edgeIndex`/`hit_mm`/`len_mm`/`originDistMm`/`withinRay`）；全未命中 `NO_EDGE` 附带每条射线最近候选提示。`feat_chamfer`/`feat_pick` 统一支持 `ray_radius_mm`/`tolerance_mm`（倒角/选边的旧顶层 `radius_mm` 仍按射线容差别名保留）；非法容差（≤0/非数字）在调用 COM 前 `BAD_REQUEST`。
+- JS schema `sw_feat_pick`/`sw_feat_fillet`/`sw_feat_chamfer` 同步新参数与回执展示；同步 `docs/skills/sw-forge/references/feature-edit.md`。
+- 离线伪 COM 回归 `scripts/regression_fillet_ray_tolerance.py` PASS（默认 0.3 不继承 16、4mm 外边不误抓、逐条/顶层覆盖、非法容差零 COM、未命中候选提示、倒角同步）。实机验收：未验收（待空闲在圆盘提手座 / 临时件复验）。
+
 ## [未发布] 2026-12-26（P5：新增全量边/面枚举 `list_edges` / `sw_feat_list_edges`）
 
 - 新增只读 op `list_edges`（`packages/feature/py/ops_feature.py`）与 JS 工具 `sw_feat_list_edges`（`packages/feature/lib/tools/feature.js`）：全量枚举模型边线（`kind=edges`，默认）/面（`faces`）/两者（`both`，也认 `include_faces`/`faces` 布尔别名）；边复用现有 `_enrich_edge_info` 返回长度、曲线类型、圆/弧半径直径、圆心、起终点/中点、直线方向、所属特征；面复用 `_enrich_face_info` 返回类型、法向、面积、中心/包围盒、曲面几何、所属特征；支持 `body_index` 与 `limit`（只截断输出列表，`edgeCount`/`faceCount` 总数与 `truncated` 完整返回）。不改选择集、不改模型；实体缺失/读取失败写入 `note`/`errors`，不抛假成功。

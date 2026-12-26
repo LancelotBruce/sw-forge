@@ -30,7 +30,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 10. **停手判定**：同一处连续两次修正无效、桥或 COM 报错无法绕过、几何结果明显错误且无可用手段纠正，任一命中即终止本轮。
 11. **停手动作**：不再试第三条路、不换参数硬凑、不留半成品文档；保留最近一次已验证保存态。
 12. **报告必写**：零件建模结束就写（成功、勉强可用、中途终止都算），存 `$SW_FORGE_WORK\reports\关于<零件名>的经验总结报告.md`（`reports` 目录不存在由执行者新建，不得写入用户自己的项目目录），五段：做到了什么 / 停在哪一步 / 根因判断 / 定论性做法 / 涉及的工具与参数；中途终止须写停点和保存态路径。
-13. **诊断着色仅用于校验**：特征不明显、看不清分面时可临时给面/边/体加区分颜色辅助识读与核验，但颜色只是诊断态，不得进入交付件。交付前必须清掉所有临时颜色/材质覆盖、恢复默认外观，重新抓图确认干净后再交付零件和预览；带色截图只作内部对照，不得当成品图交出。`capture`/`view` 默认拒拍带色模型（`DIAG_TINT_ACTIVE`/`DIAG_COLOR_RESIDUE`），内部校验图须显式 `allow_diag_color:true`（回包 `diagnosticColor:true`），确认临时色可用 `auto_clear_diag:true` 先清再拍，正式配色用 `allow_color_override:true`；`verify_delivery` 重开前后各扫一次并默认拒交带色件，`delivery_audit` 对未 `diag_clear` 的 `diag_tint` 直接阻断。细则见 `references/delivery-verify.md`。
+13. **诊断着色仅用于校验**：特征不明显、看不清分面时可临时给面/边/体加区分颜色辅助识读与核验，但颜色只是诊断态，不得进入交付件。交付前必须清掉所有临时颜色/材质覆盖、恢复默认外观，重新抓图确认干净后再交付零件和预览；带色截图只作内部对照，不得当成品图交出。**诊断色与正式外观分开判定**：sidecar active 或颜色命中 diag_tint 固定调色板为诊断色，阻断；Hole Wizard 白色孔壁（如 `#FFFFFF`）等非调色板覆盖是正式外观，自动告警放行（不要反复 `diag_clear`）。`capture`/`view` 默认拒拍诊断色（`DIAG_TINT_ACTIVE`/`DIAG_COLOR_RESIDUE`），内部校验图须显式 `allow_diag_color:true`（回包 `diagnosticColor:true`），确认临时色可用 `auto_clear_diag:true` 先清再拍，调色板同色但确为正式配色用 `allow_color_override:true`；`verify_delivery` 重开前后各扫一次，正式外观回 `warn` 并列出颜色/中心/来源明细，诊断色拒交，`delivery_audit` 对未 `diag_clear` 的 `diag_tint` 直接阻断。细则见 `references/delivery-verify.md`。
 
 ## 入口
 

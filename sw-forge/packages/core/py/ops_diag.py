@@ -277,6 +277,89 @@ def _rgb_close(vals, rgb, tol=0.03):
     return all(abs(float(vals[i]) - float(rgb[i])) <= tol for i in range(3))
 
 
+def _rgb_hex(vals):
+    """RGB 0..1 → #RRGGBB 与保留四位小数的 rgb；读不到返回 (None, None)。"""
+    if not vals or len(vals) < 3:
+        return None, None
+    try:
+        rgb = [max(0.0, min(1.0, float(vals[i]))) for i in range(3)]
+    except (TypeError, ValueError):
+        return None, None
+    hexv = "#" + "".join("%02X" % int(round(v * 255.0)) for v in rgb)
+    return hexv, [round(v, 4) for v in rgb]
+
+
+def _diagnostic_palette_name(vals):
+    """若覆盖颜色落在 diag_tint 固定调色板内，返回调色板色名；否则 None。"""
+    for name, hexv in PALETTE:
+        if _rgb_close(vals, _hex_to_rgb(hexv), tol=0.03):
+            return name
+    return None
+
+
+def _classify_override_detail(detail, tint_active):
+    """给一个面/体覆盖明细标注来源：diagnostic（诊断临时色）或 formal（正式外观）。
+
+    判定顺序：
+      1) 文档诊断状态 sidecar 仍 active → diagnostic；
+      2) 覆盖 RGB 命中 diag_tint 固定调色板 → diagnostic（防止状态文件丢失后漏判）；
+      3) 其余（如 Hole Wizard 白色孔壁、用户正式配色）→ formal。
+    """
+    out = dict(detail or {})
+    vals = out.pop("rgbRaw", None) or out.get("rgb") or []
+    color, rgb = _rgb_hex(vals)
+    palette_name = _diagnostic_palette_name(vals)
+    if tint_active:
+        source = "diagnostic"
+        reason = "诊断状态 sidecar 仍为 active"
+    elif palette_name:
+        source = "diagnostic"
+        reason = "颜色命中 diag_tint 固定调色板(%s)" % palette_name
+    else:
+        source = "formal"
+        reason = "非诊断调色板覆盖（特征/模型自带正式外观，如 Hole Wizard 白色孔壁）"
+    out.update({
+        "color": color,
+        "rgb": rgb,
+        "source": source,
+        "diagnostic": source == "diagnostic",
+        "sourceReason": reason,
+    })
+    if source == "diagnostic" and palette_name:
+        out["paletteName"] = palette_name
+    if source == "formal" and rgb and all(v >= 0.98 for v in rgb):
+        out["likelyFeatureAppearance"] = True
+        out["appearanceHint"] = "白色面覆盖（常见于 Hole Wizard 等特征自带外观）"
+    return out
+
+
+def _classify_override_details(details, tint_active):
+    return [_classify_override_detail(d, tint_active) for d in (details or [])]
+
+
+def _format_override_details(details, limit=6):
+    parts = []
+    for d in (details or [])[:limit]:
+        kind = d.get("kind")
+        if kind == "body":
+            label = "体 %s" % (d.get("bodyName") or "?")
+        else:
+            label = "面#%s@%s" % (d.get("faceIndex"), d.get("bodyName") or "?")
+        c = d.get("color") or "?"
+        center = d.get("centerMm")
+        area = d.get("areaMm2")
+        extra = []
+        if center:
+            extra.append("中心%s" % (center,))
+        if area is not None:
+            extra.append("面积%smm²" % area)
+        extra.append("来源=%s(%s)" % (d.get("source"), d.get("sourceReason")))
+        parts.append("%s 颜色=%s %s" % (label, c, " ".join(extra)))
+    if len(details or []) > limit:
+        parts.append("…(+%d)" % (len(details) - limit))
+    return "；".join(parts) if parts else "无明细"
+
+
 def _face_public(rec):
     out = {"kind": "face", "index": rec["index"], "body_index": rec["body_index"],
            "body_name": rec["body_name"], "body_type": rec["body_type"],
@@ -534,23 +617,45 @@ def _remove_face_override(face):
 
 
 def _scan_overrides(doc, include_hidden=True):
-    """扫描全部面/体的材质覆盖状态（只读）。返回明细计数与清单。"""
+    """扫描全部面/体的材质覆盖状态（只读）。返回计数、索引与颜色/位置明细。"""
     bodies = _enumerate_bodies(doc, include_hidden=include_hidden)
     faces_over = []
     bodies_over = []
-    for br in bodies:
-        _vals, has_b = _body_read(br["body"])
+    face_details = []
+    body_details = []
+    for bi, br in enumerate(bodies):
+        bvals, has_b = _body_read(br["body"])
         if has_b:
             bodies_over.append(br["name"])
+            body_details.append({
+                "kind": "body",
+                "bodyIndex": bi,
+                "bodyName": br["name"],
+                "bodyType": br["type"],
+                "rgbRaw": [round(float(v), 4) for v in (bvals or [])[:3]],
+            })
         for fr in br["faces"]:
-            _fv, has_f = _face_read(fr["face"])
+            fvals, has_f = _face_read(fr["face"])
             if has_f:
                 faces_over.append(fr["index"])
+                face_details.append({
+                    "kind": "face",
+                    "faceIndex": fr["index"],
+                    "faceInBody": fr.get("face_in_body"),
+                    "bodyIndex": fr.get("body_index", bi),
+                    "bodyName": fr.get("body_name") or br["name"],
+                    "bodyType": fr.get("body_type") or br["type"],
+                    "centerMm": fr.get("center_mm"),
+                    "areaMm2": fr.get("area_mm2"),
+                    "rgbRaw": [round(float(v), 4) for v in (fvals or [])[:3]],
+                })
     return {
         "bodies": len(bodies),
         "faces": sum(len(br["faces"]) for br in bodies),
         "faceOverrides": faces_over,
         "bodyOverrides": bodies_over,
+        "faceOverrideDetails": face_details,
+        "bodyOverrideDetails": body_details,
         "overrideCount": len(faces_over) + len(bodies_over),
     }
 
@@ -579,6 +684,13 @@ def color_state(doc):
             "overrideCount": 0,
             "faceOverrides": [],
             "bodyOverrides": [],
+            "faceOverrideDetails": [],
+            "bodyOverrideDetails": [],
+            "overrideDetails": [],
+            "diagnosticCount": 0,
+            "diagnosticOverrideCount": 0,
+            "formalCount": 0,
+            "formalOverrideCount": 0,
             "bodies": 0,
             "faces": 0,
             "scanError": None,
@@ -594,6 +706,13 @@ def color_state(doc):
             scan_error = "%s: %s" % (type(exc).__name__, exc)
     tint_active = bool(state_entry)
     override_count = int((scan or {}).get("overrideCount") or 0)
+    face_details = _classify_override_details(
+        (scan or {}).get("faceOverrideDetails"), tint_active)
+    body_details = _classify_override_details(
+        (scan or {}).get("bodyOverrideDetails"), tint_active)
+    override_details = face_details + body_details
+    diagnostic_details = [d for d in override_details if d.get("diagnostic")]
+    formal_details = [d for d in override_details if not d.get("diagnostic")]
     clean = (not tint_active) and override_count == 0 and not scan_error
     return {
         "skipped": False,
@@ -604,6 +723,13 @@ def color_state(doc):
         "overrideCount": override_count,
         "faceOverrides": list((scan or {}).get("faceOverrides") or []),
         "bodyOverrides": list((scan or {}).get("bodyOverrides") or []),
+        "faceOverrideDetails": face_details,
+        "bodyOverrideDetails": body_details,
+        "overrideDetails": override_details,
+        "diagnosticCount": len(diagnostic_details),
+        "diagnosticOverrideCount": len(diagnostic_details),
+        "formalCount": len(formal_details),
+        "formalOverrideCount": len(formal_details),
         "bodies": (scan or {}).get("bodies"),
         "faces": (scan or {}).get("faces"),
         "scanError": scan_error,
@@ -655,11 +781,12 @@ def color_gate(doc, allow_diag_color=False, allow_color_override=False,
                auto_clear=False, phase="capture"):
     """出图/交付前的诊断着色门禁（建模规范条 13）。
 
-    默认：发现诊断着色登记或实际面/体材质覆盖就拒绝出图/交付，给出处理提示。
-    例外（必须显式传参，且在回包里留痕）：
+    默认：发现诊断着色登记或诊断来源的面/体材质覆盖就拒绝出图/交付，给出处理提示。
+    非诊断调色板覆盖（如 Hole Wizard 白色孔壁、模型正式配色）归为 formal：不阻断，
+    自动放行并附告警与逐面明细（颜色/中心/面积/来源）；需要显式豁免调色板同色覆盖时：
       allow_diag_color=true    内部校验用的带色图，回包标 diagnosticColor=true；
                                交付前仍须 diag_clear 并重新取干净图。
-      allow_color_override=true 模型本身需要正式配色（非诊断临时色）时放行。
+      allow_color_override=true 调色板同色但确属正式配色时显式确认为正式外观放行。
       auto_clear=true          先全量 diag_clear 再继续（仅适合确认是诊断临时色）。
     """
     st = color_state(doc)
@@ -703,6 +830,9 @@ def color_gate(doc, allow_diag_color=False, allow_color_override=False,
             "state": after,
         }
 
+    diag_n = int(st.get("diagnosticCount") or 0)
+    formal_n = int(st.get("formalCount") or 0)
+    details_text = _format_override_details(st.get("overrideDetails") or [], limit=6)
     if st.get("tintActive"):
         if allow_diag_color and phase != "verify":
             return {
@@ -715,9 +845,10 @@ def color_gate(doc, allow_diag_color=False, allow_color_override=False,
                              "不得当成品图交付；交付前必须先 diag_clear 再重新取干净图。"],
                 "state": st,
             }
-        detail = "面覆盖 %s；体覆盖 %s" % (
+        detail = "面覆盖 %s；体覆盖 %s；明细：%s" % (
             _short_list(st.get("faceOverrides")),
-            _short_list(st.get("bodyOverrides")))
+            _short_list(st.get("bodyOverrides")),
+            details_text)
         raise sw_com.SwError(
             "DIAG_TINT_ACTIVE：当前文档处于诊断着色状态（%d 个面/体带材质覆盖；%s）。"
             "交付前必须先 diag_clear 清色并重新取图；若只是内部校验要拍带色图，显式传 "
@@ -725,37 +856,57 @@ def color_gate(doc, allow_diag_color=False, allow_color_override=False,
             "auto_clear_diag:true 先自动清色再抓图。"
             % (st.get("overrideCount") or 0, detail))
     if st.get("overrideCount"):
-        if allow_diag_color and phase != "verify":
-            return {
-                "applied": True,
-                "status": "bypass_diagnostic",
-                "clean": False,
-                "diagnosticColor": True,
-                "formalColors": False,
-                "warnings": ["当前有面/体材质覆盖但无诊断登记，已传 allow_diag_color=true 放行："
-                             "该图只能作内部校验，不得当成品图交付。"],
-                "state": st,
-            }
-        if allow_color_override:
+        if diag_n > 0:
+            if allow_diag_color and phase != "verify":
+                return {
+                    "applied": True,
+                    "status": "bypass_diagnostic",
+                    "clean": False,
+                    "diagnosticColor": True,
+                    "formalColors": False,
+                    "warnings": ["当前有诊断调色板/诊断状态材质覆盖（已传 allow_diag_color=true 放行）："
+                                 "该图只能作内部校验，不得当成品图交付。%s" % details_text],
+                    "state": st,
+                }
+            if allow_color_override:
+                return {
+                    "applied": True,
+                    "status": "bypass_formal",
+                    "clean": False,
+                    "diagnosticColor": False,
+                    "formalColors": True,
+                    "warnings": ["检测到 %d 个诊断状态/诊断调色板覆盖，已按 allow_color_override=true "
+                                 "显式确认为正式外观放行；请核对不是诊断临时色：%s"
+                                 % (diag_n, details_text)],
+                    "state": st,
+                }
+            detail = ("面覆盖 %s；体覆盖 %s；明细：%s" % (
+                _short_list(st.get("faceOverrides")),
+                _short_list(st.get("bodyOverrides")),
+                details_text))
+            raise sw_com.SwError(
+                "DIAG_COLOR_RESIDUE：当前文档仍有 %d 个面/体带材质覆盖，其中诊断来源 %d 个、"
+                "非诊断正式外观 %d 个（%s）。诊断临时色请先 diag_clear 清理并回读干净；"
+                "非调色板颜色（如 Hole Wizard 白色孔壁）会自动按正式外观告警放行，"
+                "只有确认调色板同色覆盖确属正式配色时才传 allow_color_override:true。"
+                % (st.get("overrideCount") or 0, diag_n, formal_n, detail))
+        if formal_n > 0 or int(st.get("overrideCount") or 0) > 0:
+            warnings = [
+                "检测到 %d 个非诊断外观覆盖（正式外观，如 Hole Wizard 白色孔壁），"
+                "已自动放行并保留告警；无需 allow_color_override，也不要用 diag_clear "
+                "反复清这类正式外观。明细：%s" % (formal_n or st.get("overrideCount") or 0, details_text)
+            ]
+            if allow_color_override:
+                warnings.append("已同时收到 allow_color_override=true（显式确认正式外观）。")
             return {
                 "applied": True,
                 "status": "bypass_formal",
                 "clean": False,
                 "diagnosticColor": False,
                 "formalColors": True,
-                "warnings": ["当前有 %d 个面/体材质覆盖，已按正式外观放行（allow_color_override=true）；"
-                             "请确认这些不是诊断临时色。"
-                             % (st.get("overrideCount") or 0)],
+                "warnings": warnings,
                 "state": st,
             }
-        detail = "面覆盖 %s；体覆盖 %s" % (
-            _short_list(st.get("faceOverrides")),
-            _short_list(st.get("bodyOverrides")))
-        raise sw_com.SwError(
-            "DIAG_COLOR_RESIDUE：当前文档仍有 %d 个面/体带材质覆盖，但没有诊断状态登记"
-            "（可能是旧诊断色残留或正式配色；%s）。先 diag_clear 清理并回读干净；"
-            "若确属模型正式外观，显式传 allow_color_override:true（交付核验同样需要）。"
-            % (st.get("overrideCount") or 0, detail))
     return {
         "applied": True,
         "status": "clean",
@@ -1001,6 +1152,9 @@ def diag_clear(args):
         "stateCleared": had_state,
         "stateFile": state_path,
         "active": False,
+        "persistenceNote": ("如果材质覆盖来自 Hole Wizard 等特征自带的正式外观（常见白色孔壁），"
+                            "save 或重建后可能重新出现；它不是诊断临时色，verify_delivery 会按 "
+                            "formal 来源告警放行，不要反复 diag_clear。"),
     }
     warnings = []
     if not res["clean"]:

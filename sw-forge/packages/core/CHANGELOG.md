@@ -1,5 +1,12 @@
 # 版本记录
 
+## [未发布] 2026-12-26（草图 coords 语义 + 诊断色/正式外观分类）
+
+- `sketch` / `build` 的 sketch 步新增 `coords: "auto"|"local"|"model"`（默认 auto）：`local` 把 2 元 `[u,v]` 或 `[u,v,0]` 一律按草图局部坐标落点（3 元须 z≈0，否则 `BAD_REQUEST`）；`model` 只收 3 元模型坐标 `[x,y,z]` mm；`auto` 兼容旧行为，但对自定义基准面 3 元点按 `RefPlane.Transform` 平面方程（容差 0.05mm）写前预检，不在面上报 `POINT_OFF_PLANE` 并附 `spatialFrame`（避免把局部 `[a,b,0]` 误当模型点投飞/`COM_NULL`）。回包新增 `coordsMode`/`coordsRequested`/`coordsPointCounts`；校验在选基准面/`InsertSketch` 之前完成（零 COM）；`build_spec` 与 `build.js` schema 同步。
+- 诊断着色门禁按来源分类：sidecar active 或 RGB 命中 `diag_tint` 固定调色板归 `diagnostic`（仍阻断），非调色板覆盖（如 Hole Wizard 白色孔壁 `#FFFFFF`、模型正式配色）归 `formal`（自动告警放行）。`color_state` 新增 `faceOverrideDetails`/`bodyOverrideDetails`/`overrideDetails`（面序号、体名、中心、面积、`color`/`rgb`/`source`/`sourceReason`/`diagnostic`，白色标 `likelyFeatureAppearance`）与 `diagnosticCount`/`formalCount`。
+- `verify_delivery`：诊断来源回 `DIAG_TINT_ACTIVE`/`DIAG_COLOR_RESIDUE`；formal-only 记 `diag_color_clean` 为 `warn`、`verdict=warn`，回执 `diagColorGate` 带逐项明细；`allow_color_override=true` 保留为调色板同色正式外观的显式豁免。`capture`/`view`/`color_gate` 对 formal-only 自动 `bypass_formal` 并留告警；`diag_clear` 回包新增 `persistenceNote` 提示正式外观 save/rebuild 会恢复、不要反复清。同步 `sketch-datum.md`/`delivery-verify.md`/`SKILL.md`/`forge_mcp.py`/`ops_view.py` 文案。
+- 离线回归 `scripts/regression_sketch_coords_contract.py`、`scripts/regression_diag_color_classify.py` PASS；相关 `regression_delivery_audit_diag.py`/`regression_verify_surface.py`/`regression_spatial_t30.py`/`regression_verify_receipt_recent_runs.py` 均 PASS。实机验收：未验收（本轮为离线契约/门禁改动，待空闲用圆盘提手座复验）。
+
 ## [未发布] 2026-12-26（P5 内核去重与技能库同步）
 
 - 统一切片内核：`ref_analysis.slice_triangles` 改为调用 `mesh_geom.section_mesh`（新增可选 `merge_tol` 与 `segmentCount`/`mergeTolMm` 回包字段）；`mesh_slice` 与 `measure kind=section` 共用同一实现，原轴对齐多值/多组件/PNG 接口与旧字段保持不变。

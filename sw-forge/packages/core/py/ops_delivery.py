@@ -498,6 +498,9 @@ def _check_diag_color(doc, receipt, checks, phase, allow_color_override):
     phases = gate.setdefault("phases", [])
     if phase not in phases:
         phases.append(phase)
+    override_details = list(st.get("overrideDetails") or [])
+    diag_n = int(st.get("diagnosticCount") or 0)
+    formal_n = int(st.get("formalCount") or 0)
     gate.update({
         "clean": bool(st.get("clean")),
         "skipped": bool(st.get("skipped")),
@@ -505,6 +508,11 @@ def _check_diag_color(doc, receipt, checks, phase, allow_color_override):
         "overrideCount": int(st.get("overrideCount") or 0),
         "faceOverrides": list(st.get("faceOverrides") or [])[:20],
         "bodyOverrides": list(st.get("bodyOverrides") or [])[:20],
+        "faceOverrideDetails": list(st.get("faceOverrideDetails") or [])[:20],
+        "bodyOverrideDetails": list(st.get("bodyOverrideDetails") or [])[:20],
+        "overrideDetails": override_details[:40],
+        "diagnosticCount": diag_n,
+        "formalCount": formal_n,
     })
     if st.get("skipped"):
         checks.append(_check_row("diag_color_clean", True, "clean", "skipped",
@@ -518,8 +526,10 @@ def _check_diag_color(doc, receipt, checks, phase, allow_color_override):
         _raise_verify(receipt, "DIAG_COLOR_SCAN_FAILED",
                       "扫描面/体材质覆盖失败：%s" % st.get("scanError"))
     n = int(st.get("overrideCount") or 0)
+    detail_text = ops_diag._format_override_details(override_details, limit=6)
     if st.get("tintActive"):
-        detail = "诊断着色状态仍为 active（%d 个面/体带材质覆盖，阶段=%s）" % (n, phase)
+        detail = "诊断着色状态仍为 active（%d 个面/体带材质覆盖，阶段=%s；%s）" % (
+            n, phase, detail_text)
         checks.append(_check_row("diag_color_clean", False, 0, n, detail))
         receipt["checks"] = checks
         _raise_verify(
@@ -527,24 +537,34 @@ def _check_diag_color(doc, receipt, checks, phase, allow_color_override):
             "当前文档仍有诊断着色（%s）。先 diag_clear 清色 → save 保存干净件 → 重新 verify_delivery；"
             "带诊断色不能交付。" % detail)
     if n:
-        if allow_color_override:
-            checks.append(_check_row("diag_color_clean", True, 0, n,
-                                     "模型正式配色材质覆盖（allow_color_override=true，阶段=%s）" % phase,
-                                     status="warn"))
-        else:
-            detail = ("发现 %d 个面/体带材质覆盖（阶段=%s；面 %s；体 %s）；"
-                      "先 diag_clear 清理并回读干净，若确为模型正式外观配色则传 allow_color_override=true"
-                      % (n, phase,
-                         ", ".join(str(v) for v in (st.get("faceOverrides") or [])[:8]) or "无",
-                         ", ".join(str(v) for v in (st.get("bodyOverrides") or [])[:8]) or "无"))
-            checks.append(_check_row("diag_color_clean", False, 0, n, detail))
-            receipt["checks"] = checks
-            _raise_verify(
-                receipt, "DIAG_COLOR_RESIDUE",
-                "当前文档仍有 %d 个面/体带材质覆盖（阶段=%s）。先 diag_clear 清色 → save → 重新 "
-                "verify_delivery；若属于正式外观配色，传 allow_color_override=true。" % (n, phase))
-    checks.append(_check_row("diag_color_clean", True, 0, 0,
-                             "无诊断着色/材质覆盖（阶段=%s）" % phase))
+        if diag_n > 0:
+            if allow_color_override:
+                checks.append(_check_row(
+                    "diag_color_clean", True, "formal", diag_n,
+                    "检测到 %d 个诊断来源覆盖，已按 allow_color_override=true 显式确认为正式外观"
+                    "（阶段=%s；%s）" % (diag_n, phase, detail_text),
+                    status="warn"))
+                receipt["verdict"] = "warn"
+            else:
+                detail = ("发现 %d 个面/体带材质覆盖（阶段=%s）：诊断来源 %d 个、非诊断正式外观 %d 个；"
+                          "明细：%s" % (n, phase, diag_n, formal_n, detail_text))
+                checks.append(_check_row("diag_color_clean", False, 0, diag_n, detail))
+                receipt["checks"] = checks
+                _raise_verify(
+                    receipt, "DIAG_COLOR_RESIDUE",
+                    "当前文档仍有诊断来源材质覆盖（%s）。先 diag_clear 清色 → save → 重新 verify_delivery；"
+                    "非调色板正式外观（如 Hole Wizard 白色孔壁）会自动按 formal 告警放行，"
+                    "只有确认调色板同色覆盖确属正式配色时才传 allow_color_override=true。" % detail)
+        elif formal_n > 0 or n > 0:
+            checks.append(_check_row(
+                "diag_color_clean", True, "formal", n,
+                "检测到 %d 个非诊断外观覆盖（正式外观，如 Hole Wizard 白色孔壁；阶段=%s；%s），"
+                "不阻断交付，仅告警" % (formal_n or n, phase, detail_text),
+                status="warn"))
+            receipt["verdict"] = "warn"
+    if not n:
+        checks.append(_check_row("diag_color_clean", True, 0, 0,
+                                 "无诊断着色/材质覆盖（阶段=%s）" % phase))
     receipt["checks"] = checks
 
 
@@ -1137,7 +1157,7 @@ def _audit(run=""):
 
 @op
 def verify_delivery(args):
-    """交付证据核验（S4）：比对最近若干 run 的 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次，带色默认拒交付，正式外观传 allow_color_override=true）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。"""
+    """交付证据核验（S4）：比对最近若干 run 的 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次；诊断来源阻断，非诊断正式外观如 Hole Wizard 白色孔壁按 formal 告警放行；调色板同色但确认是正式配色时传 allow_color_override=true 豁免）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。"""
     args = args or {}
     doc_ref = str(args.get("doc") or "").strip()
     if not doc_ref:

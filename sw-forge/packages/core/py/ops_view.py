@@ -61,10 +61,11 @@ def view(args):
 
     仍然不抓窗口：SW 图形区是 OpenGL，PrintWindow 抓出来是黑的；抓屏要抢前台
     而且会带进别人的窗口。特征树/工具栏那部分由 inspect 的 features 文本覆盖。
-    诊断着色门禁（条 13）：与 capture 相同，默认拒拍带诊断色/材质覆盖的模型
-    （DIAG_TINT_ACTIVE / DIAG_COLOR_RESIDUE）；内部校验图传 allow_diag_color=true
-    （回包 diagnosticColor=true），临时色可 auto_clear_diag=true 先清再拍，正式配色传
-    allow_color_override=true；回包附 colorGate 状态。
+    诊断着色门禁（条 13）：默认拒拍带诊断色模型（DIAG_TINT_ACTIVE /
+    DIAG_COLOR_RESIDUE）；非诊断调色板覆盖（如 Hole Wizard 白色孔壁、模型正式配色）
+    按 formal 自动告警放行并回 colorGate="bypass_formal"。内部校验图传
+    allow_diag_color=true（回包 diagnosticColor=true），临时色可 auto_clear_diag=true
+    先清再拍，调色板同色但确属正式配色传 allow_color_override=true；回包附 colorGate。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -235,10 +236,11 @@ def capture(args):
     草图编辑态，要验收“完全定义”请先在草图编辑态下调用。
     返回 clipped（退到上限仍贴边）、box、zoomRounds、zoomMode、zoomFeatures、
     bgApplied、inspection、inspectedBodies、notes（window/statusbar 返回 window 信息）。
-    诊断着色门禁（条 13）：默认扫描诊断态与面/体材质覆盖，带色拒拍
-    （DIAG_TINT_ACTIVE / DIAG_COLOR_RESIDUE）；内部校验图显式 allow_diag_color=true
+    诊断着色门禁（条 13）：默认扫描诊断态与面/体材质覆盖，诊断色拒拍
+    （DIAG_TINT_ACTIVE / DIAG_COLOR_RESIDUE）；非诊断调色板正式外观（如 Hole Wizard
+    白色孔壁）自动告警放行；内部校验图显式 allow_diag_color=true
     （回包 diagnosticColor=true，只能内部看），确认临时色传 auto_clear_diag=true 先清再拍，
-    模型正式配色传 allow_color_override=true。回包附 colorGate 状态。
+    调色板同色但确属正式配色传 allow_color_override=true。回包附 colorGate 状态。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -249,8 +251,9 @@ def capture(args):
         scope = "statusbar"
     if scope not in ("viewport", "window", "statusbar"):
         raise sw_com.SwError("BAD_REQUEST：scope 只支持 viewport/window/statusbar")
-    # 诊断着色门禁（条 13）：默认拒拍带色模型；内部校验图显式 allow_diag_color=true，
-    # 确认是临时色可 auto_clear_diag=true 先清再拍，模型正式配色传 allow_color_override=true。
+    # 诊断着色门禁（条 13）：诊断色拒拍；非诊断调色板正式外观自动告警放行；
+# 内部校验图显式 allow_diag_color=true，临时色可 auto_clear_diag=true 先清再拍，
+# 调色板同色但确属正式配色传 allow_color_override=true。
     gate = None
     if scope != "statusbar":
         gate = _diag_color_gate(doc, args, "capture")

@@ -821,6 +821,96 @@ def _edge_span_mm(edge):
     }
 
 
+def _edge_ray_tolerance(spec, default=0.3, top=None):
+    """解析一条选边射线的容差（mm）。
+
+    优先级：edges[i].ray_radius_mm / tolerance_mm / 旧字段 radius_mm
+            → 顶层显式 ray_radius_mm / tolerance_mm（top）→ default。
+    圆角顶层 radius_mm 是成品圆角半径，**绝不能**继承成选边射线容差
+    （否则 R16 圆角会把 4mm 边距的外棱边一起抓进来）。
+    """
+    def _positive(raw, label):
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            raise sw_com.SwError("BAD_REQUEST：%s 必须是正数（mm），收到 %r" % (label, raw))
+        if not math.isfinite(val) or val <= 0:
+            raise sw_com.SwError("BAD_REQUEST：%s 必须 > 0（mm），收到 %r" % (label, raw))
+        return val
+
+    if isinstance(spec, dict):
+        for key in ("ray_radius_mm", "tolerance_mm", "radius_mm"):
+            if spec.get(key) is not None:
+                return _positive(spec.get(key), "edges[].%s" % key)
+    if top is not None:
+        return _positive(top, "ray_radius_mm/tolerance_mm")
+    return _positive(default, "default_ray_tolerance")
+
+
+def _ray_top_tolerance(args, allow_radius_legacy=False, allow_tolerance=True):
+    """顶层显式射线容差；只有倒角/选边才允许读旧字段 radius_mm。
+
+    feat_pick 的顶层 tolerance_mm 属于选面容差，不能偷当射线容差，故 pick 传
+    allow_tolerance=False；edges[].tolerance_mm 仍在每条射线对象里生效。
+    """
+    if args.get("ray_radius_mm") is not None:
+        return args.get("ray_radius_mm")
+    if allow_tolerance and args.get("tolerance_mm") is not None:
+        return args.get("tolerance_mm")
+    if allow_radius_legacy and args.get("radius_mm") is not None:
+        return args.get("radius_mm")
+    return None
+
+
+def _edge_pick_info(edge, origin_mm=None, edge_index=None):
+    """单条命中边的身份信息：优先端点中点/长度，失败时用最近点兜底。"""
+    span = _edge_span_mm(edge)
+    out = dict(span) if span else {"mid_mm": None, "len_mm": None}
+    if out.get("len_mm") is None:
+        lm = _edge_length_mm(edge)
+        if lm is not None:
+            out["len_mm"] = round(float(lm), 2)
+    if origin_mm is not None and len(origin_mm) >= 3:
+        hit = _closest_point_mm(edge, origin_mm)
+        if hit is not None:
+            out["hit_mm"] = [round(v, 2) for v in hit]
+            out["originDistMm"] = round(_dist3_mm(hit, origin_mm), 3)
+    if edge_index is not None:
+        out["edgeIndex"] = int(edge_index)
+    return out
+
+
+def _nearby_edge_candidates(edges, origin_mm, radius_mm, limit=5):
+    """按最近点距离返回射线附近候选边，便于调 origin/direction 或容差。"""
+    if not origin_mm or len(origin_mm) < 3:
+        return []
+    rows = []
+    for i, edge in enumerate(edges or []):
+        hit = _closest_point_mm(edge, origin_mm)
+        if hit is None:
+            continue
+        rows.append((_dist3_mm(hit, origin_mm), i, edge, hit))
+    rows.sort(key=lambda item: item[0])
+    out = []
+    for dist, i, edge, hit in rows[:max(1, int(limit))]:
+        info = _edge_pick_info(edge, origin_mm, edge_index=i)
+        info["hit_mm"] = [round(v, 2) for v in hit]
+        info["originDistMm"] = round(dist, 3)
+        info["withinRay"] = dist <= float(radius_mm) + 1e-6
+        out.append(info)
+    return out
+
+
+def _format_candidate_hint(item):
+    cands = item.get("candidates") or []
+    if not cands:
+        return "射线%d(容差%.3fmm): 无可用候选" % (item.get("index"), item.get("rayRadiusMm"))
+    c = cands[0]
+    return ("射线%d(容差%.3fmm): 最近候选 edge#%s 距起点 %smm 长 %smm 最近点 %s"
+            % (item.get("index"), item.get("rayRadiusMm"), c.get("edgeIndex"),
+               c.get("originDistMm"), c.get("len_mm"), c.get("hit_mm")))
+
+
 def _all_body_edges(doc):
     """活动文档里所有实体的边（拍平成一个列表）。射线选边 / 多边倒角共用。"""
     try:
@@ -874,9 +964,9 @@ def _pick_edges_by_ray(doc, edges, origin_mm, direction_mm, radius_mm=0.5, appen
         )
     except Exception as exc:  # noqa: BLE001
         log("SelectByRay 失败: %s" % exc)
-        return {"count": 0, "edges": []}
+        return {"count": 0, "edges": [], "hit": False}
     if not hit:
-        return {"count": 0, "edges": []}
+        return {"count": 0, "edges": [], "hit": False}
 
     picked = []
     try:
@@ -887,14 +977,15 @@ def _pick_edges_by_ray(doc, edges, origin_mm, direction_mm, radius_mm=0.5, appen
                 continue
             info = None
             try:
-                info = _edge_span_mm(mgr.GetSelectedObject6(i, -1))
+                sel_obj = mgr.GetSelectedObject6(i, -1)
+                info = _edge_pick_info(sel_obj, origin_mm)
             except Exception:  # noqa: BLE001
                 info = None
             picked.append(info or {"mid_mm": None, "len_mm": None})
-        return {"count": len(picked), "edges": picked}
+        return {"count": len(picked), "edges": picked, "hit": True}
     except Exception as exc:  # noqa: BLE001
         log("读选择集失败: %s" % exc)
-        return {"count": 1 if hit else 0, "edges": []}
+        return {"count": 1 if hit else 0, "edges": [], "hit": bool(hit)}
 
 
 def _selected_edge_count(doc):
@@ -1273,19 +1364,34 @@ def feat_pick(args):
             raise sw_com.SwError("NO_EDGE：活动文档里没有可枚举的边")
         _clear_selection(doc)
         picked = []
+        edge_selections = []
+        top_tol = _ray_top_tolerance(args, allow_radius_legacy=True, allow_tolerance=False)
         for idx, spec in enumerate(many_edges, start=1):
             if not isinstance(spec, dict):
                 raise sw_com.SwError("BAD_REQUEST：edges 每一项必须是 {origin_mm,direction_mm}")
+            tol = _edge_ray_tolerance(spec, default=0.5, top=top_tol)
+            origin = spec.get("origin_mm")
+            direction = spec.get("direction_mm")
             got = _pick_edges_by_ray(
-                doc, edges, spec.get("origin_mm"), spec.get("direction_mm"),
-                radius_mm=float(spec.get("radius_mm") or args.get("radius_mm") or 0.5),
+                doc, edges, origin, direction,
+                radius_mm=tol,
                 append=(idx > 1))
+            edge_selections.append({
+                "index": idx,
+                "origin_mm": origin,
+                "direction_mm": direction,
+                "rayRadiusMm": round(tol, 4),
+                "selectedCount": got["count"],
+                "selected": got["edges"],
+                "candidates": _nearby_edge_candidates(edges, origin, tol),
+            })
             picked.extend(got["edges"])
         return {
             "ok": True,
             "op": "pick_edges",
             "selected": len(picked),
             "edges": picked,
+            "edgeSelections": edge_selections,
             "message": ("%d 条射线共选中 %d 条边" % (len(many_edges), len(picked)))
                        if picked else "射线没打中边",
         }
@@ -1305,14 +1411,19 @@ def feat_pick(args):
             edges.extend(body_edges)
         if not edges:
             raise sw_com.SwError("NO_EDGE：活动文档里没有可枚举的边")
+        ray_tol = _edge_ray_tolerance({}, default=0.5,
+                                       top=_ray_top_tolerance(args, allow_radius_legacy=True,
+                                                              allow_tolerance=False))
         picked = _pick_edges_by_ray(doc, edges, origin_mm, direction_mm,
-                                    radius_mm=float(args.get("radius_mm") or 0.5))
+                                    radius_mm=ray_tol)
         count = picked["count"]
         return {
             "ok": True,
             "op": "pick_edge",
             "selected": count,
             "edges": picked["edges"],
+            "rayRadiusMm": round(ray_tol, 4),
+            "candidates": _nearby_edge_candidates(edges, origin_mm, ray_tol) if not count else [],
             "message": ("射线选中 %d 条边" % count) if count else "射线没打中边",
         }
 
@@ -1359,21 +1470,40 @@ def feat_fillet(args):
 
     specs = args.get("edges")
     picked = []
+    edge_selections = []
     if isinstance(specs, list) and specs:
         all_edges = _all_body_edges(doc)
         if not all_edges:
             raise sw_com.SwError("NO_EDGE：活动文档里没有可枚举的边")
         _clear_selection(doc)
+        # 顶层 radius_mm 是成品圆角半径，不是射线容差；射线容差只读显式
+        # ray_radius_mm/tolerance_mm 或每条边的 ray_radius_mm/tolerance_mm/radius_mm，
+        # 默认 0.3mm。旧实现回退到 args["radius_mm"]，R16 圆角会默认抓 4mm 外的棱边。
+        top_tol = _ray_top_tolerance(args, allow_radius_legacy=False)
         for idx, spec in enumerate(specs, start=1):
             if not isinstance(spec, dict):
                 raise sw_com.SwError("BAD_REQUEST：edges 每一项必须是 {origin_mm,direction_mm}")
+            tol = _edge_ray_tolerance(spec, default=0.3, top=top_tol)
+            origin = spec.get("origin_mm")
+            direction = spec.get("direction_mm")
             got = _pick_edges_by_ray(
-                doc, all_edges, spec.get("origin_mm"), spec.get("direction_mm"),
-                radius_mm=float(spec.get("radius_mm") or args.get("radius_mm") or 0.3),
+                doc, all_edges, origin, direction,
+                radius_mm=tol,
                 append=(idx > 1))
+            edge_selections.append({
+                "index": idx,
+                "origin_mm": origin,
+                "direction_mm": direction,
+                "rayRadiusMm": round(tol, 4),
+                "selectedCount": got["count"],
+                "selected": got["edges"],
+                "candidates": _nearby_edge_candidates(all_edges, origin, tol),
+            })
             picked.extend(got["edges"])
         if not picked:
-            raise sw_com.SwError("NO_EDGE：%d 条射线一条边都没打中，没东西可圆角" % len(specs))
+            hints = "；".join(_format_candidate_hint(item) for item in edge_selections)
+            raise sw_com.SwError(
+                "NO_EDGE：%d 条射线一条边都没打中，没东西可圆角（%s）" % (len(specs), hints))
 
     # 当前选择集里的边：由前置 sw_feat_pick 通过 SelectByRay 已选中，
     # SelectByRay 的 Append 会把命中的边放进 SW 的选择集，FeatureFillet3
@@ -1392,6 +1522,7 @@ def feat_fillet(args):
     }
     if specs:
         out["edges"] = picked
+        out["edgeSelections"] = edge_selections
         # R6（2026-12-21）：圆角按**边**算，不按射线点算。两个点打在同一条边上只会倒一条边，
         # 旧回包只有 edgesSelected（= 射线命中条数），看不出"以为倒了 4 条其实 3 条"。
         sel = _selected_edge_count(doc)
@@ -1401,6 +1532,10 @@ def feat_fillet(args):
         if sel is not None and sel < len(specs):
             out["warning"] = ("%d 个射线点最终只选中 %d 条边：多个点落在同一条边上（圆角按边算），"
                               "或有点没打到实体棱。核对 edges 里的 origin_mm/direction_mm，别当成功。"
+                              % (len(specs), sel))
+        elif sel is not None and sel > len(specs):
+            out["warning"] = ("%d 个射线点最终选中 %d 条边（多于射线点数）：容差可能过大、"
+                              "抓到了相邻棱边。核对 edgeSelections[].rayRadiusMm 与 candidates 的 hit_mm。"
                               % (len(specs), sel))
         out["message"] = "圆角 %s mm 一次应用到 %d 条边" % (radius_mm, out["edgesSelected"])
     return out
@@ -1423,21 +1558,37 @@ def feat_chamfer(args):
 
     specs = args.get("edges")
     picked = []
+    edge_selections = []
     if isinstance(specs, list) and specs:
         all_edges = _all_body_edges(doc)
         if not all_edges:
             raise sw_com.SwError("NO_EDGE：活动文档里没有可枚举的边")
         _clear_selection(doc)
+        top_tol = _ray_top_tolerance(args, allow_radius_legacy=True)
         for idx, spec in enumerate(specs, start=1):
             if not isinstance(spec, dict):
                 raise sw_com.SwError("BAD_REQUEST：edges 每一项必须是 {origin_mm,direction_mm}")
+            tol = _edge_ray_tolerance(spec, default=0.3, top=top_tol)
+            origin = spec.get("origin_mm")
+            direction = spec.get("direction_mm")
             got = _pick_edges_by_ray(
-                doc, all_edges, spec.get("origin_mm"), spec.get("direction_mm"),
-                radius_mm=float(spec.get("radius_mm") or args.get("radius_mm") or 0.3),
+                doc, all_edges, origin, direction,
+                radius_mm=tol,
                 append=(idx > 1))
+            edge_selections.append({
+                "index": idx,
+                "origin_mm": origin,
+                "direction_mm": direction,
+                "rayRadiusMm": round(tol, 4),
+                "selectedCount": got["count"],
+                "selected": got["edges"],
+                "candidates": _nearby_edge_candidates(all_edges, origin, tol),
+            })
             picked.extend(got["edges"])
         if not picked:
-            raise sw_com.SwError("NO_EDGE：%d 条射线一条边都没打中，没东西可倒角" % len(specs))
+            hints = "；".join(_format_candidate_hint(item) for item in edge_selections)
+            raise sw_com.SwError(
+                "NO_EDGE：%d 条射线一条边都没打中，没东西可倒角（%s）" % (len(specs), hints))
 
     w = width_mm * MM
     ang = math.radians(angle_deg)
@@ -1454,6 +1605,7 @@ def feat_chamfer(args):
     }
     if specs:
         out["edges"] = picked
+        out["edgeSelections"] = edge_selections
         sel = _selected_edge_count(doc)
         out["edgePoints"] = len(specs)
         out["edgesSelected"] = sel if sel is not None else len(picked)
@@ -1461,6 +1613,10 @@ def feat_chamfer(args):
         if sel is not None and sel < len(specs):
             out["warning"] = ("%d 个射线点最终只选中 %d 条边：多个点落在同一条边上（倒角按边算），"
                               "或有点没打到实体棱。核对 edges 里的 origin_mm/direction_mm，别当成功。"
+                              % (len(specs), sel))
+        elif sel is not None and sel > len(specs):
+            out["warning"] = ("%d 个射线点最终选中 %d 条边（多于射线点数）：容差可能过大、"
+                              "抓到了相邻棱边。核对 edgeSelections[].rayRadiusMm 与 candidates 的 hit_mm。"
                               % (len(specs), sel))
         out["message"] = "倒角 %s mm × %s° 一次应用到 %d 条边" % (width_mm, angle_deg,
                                                               out["edgesSelected"])
@@ -6997,7 +7153,7 @@ def feat_rib(args):
       is_2sided           默认 True：草图两侧同时加厚（Thickness 为总厚）
       reverse_thickness   默认 False：单侧加厚时反向（仅 is_2sided=False 有意义）
       reverse_material    默认 False：翻转材料侧（草图哪一侧长肉；左/右筋按草图线方向可能需要 True）
-      reference_edge_index 默认 0（官方示例值；segment 模式下为 1-based 草图段序号）
+      reference_edge_index 默认 0（官方示例值）；selection=segment 时作为 1-based 草图段序号用于预选，传给 InsertRib 的 ReferenceEdgeIndex 固定 0（实测传 1 会静默不生成）
       draft               默认 False：是否拔模
       draft_outward / draft_angle_deg / drafted_from_wall 同 API（默认值与官方示例一致）
       norm_to_sketch      默认 False（官方示例值）
@@ -7096,8 +7252,11 @@ def feat_rib(args):
 
     fm = doc.FeatureManager
     via = _pick()
+    # 2026-12-26 真机：selection=segment 时已把目标段 Select2 进选择集，再传
+    # ReferenceEdgeIndex=1 会静默不生成；传 0 与 segments 全选一致可正常生成。
+    insert_ref_idx = 0 if sel_mode in ("segment", "segments") else int(ref_idx)
     try:
-        fm.InsertRib(bool(is_2sided), bool(rev_thk), float(thr * sw_com.MM), int(ref_idx),
+        fm.InsertRib(bool(is_2sided), bool(rev_thk), float(thr * sw_com.MM), int(insert_ref_idx),
                      bool(rev_mat), bool(drafted), bool(draft_out),
                      float(math.radians(draft_ang)), bool(norm_sk), bool(draft_wall))
     except Exception as exc:  # noqa: BLE001

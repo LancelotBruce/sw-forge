@@ -1920,7 +1920,8 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                                       constraints=step.get("constraints") or None,
                                       dimensions=step.get("dimensions") or None,
                                       pattern=step.get("pattern") or None,
-                                      rotate_deg=step.get("rotate_deg") or step.get("rotateDeg") or None))
+                                      rotate_deg=step.get("rotate_deg") or step.get("rotateDeg") or None,
+                                      coords=step.get("coords")))
             elif op in ("extrude", "cut"):
                 if step.get("thin"):
                     created.append(extrude_thin(

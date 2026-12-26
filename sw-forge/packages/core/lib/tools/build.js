@@ -263,10 +263,18 @@ const STEP = {
       description:
         'sketch 专用：画在哪个面；plane 专用：从哪个面偏移。front / top / right，或某个平面特征的名字。默认 front。',
     },
+    coords: {
+      type: 'string',
+      enum: ['auto', 'local', 'model'],
+      description:
+        'sketch 专用：点坐标语义。auto（默认，旧兼容）二维点当草图局部 [u,v]、三维点当模型 [x,y,z] mm；' +
+        'local 把二维 [u,v] 或 [u,v,0] 一律当草图局部坐标；model 要求三维模型坐标 [x,y,z] mm。' +
+        '自定义基准面上的三维点会在写草图前按基准面方程校验，不在平面上报 POINT_OFF_PLANE 并附 spatialFrame。',
+    },
     entities: {
       type: 'array',
       items: ENTITY,
-      description: 'sketch 专用：草图图元列表，至少一个。',
+      description: 'sketch 专用：草图图元列表，至少一个。点坐标语义由 coords 指定（默认 auto）。',
     },
     constraints: {
       type: 'array',
