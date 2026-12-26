@@ -12,6 +12,8 @@
 | `sw_mesh_shape_compare` / `mesh_shape_compare` | 目标网格 vs 参考网格：三视图轮廓 IoU、缺失/多余面积、高度场差值（平均/P95/最大/超 `heightTolMm` 面积）、包围盒三轴尺寸差；`outPng` 输出每视图三联差异图（红=参考有目标缺，蓝=目标多出，绿=重合）。参考是多组件 3MF 时自动逐组件打分选最佳；可指定 `referenceComponent`。 |
 | `sw_mesh_convert` / `mesh_convert` | 离线多格式转换：STL / 3MF / OBJ / PLY / OFF / GLB / glTF → `.stl`（合并网格）或 `.3mf`（保留对象名/多组件，mm）。写后自动回读校验面数与包围盒，返回 `receipt`（bytes / sha256）和 `readback`；目标已存在默认拒绝，需 `overwrite:true`。 |
 | `sw_cad_to_mesh` / `cad_to_mesh` | SolidWorks 外来 CAD 中转：STEP / STP / IGS / IGES → `.stl`（mm）。走 `GetImportFileData + LoadFile4` 导入临时零件（OpenDoc6 对外来 CAD 返回 2097152），导出后立即关闭不改源文件；STL 写后离线回读校验面数/包围盒并返回回执。STEP 已实机验证，IGES 同路径待样本。 |
+| `sw_import_step` / `import_step` | STEP / STP / IGS / IGES 可编辑导入：经 SolidWorks `GetImportFileData + LoadFile4`，临时关闭 3D Interconnect、多实体作零件数据导入（`finally` 恢复原偏好），校验导入文档是零件且 `solidBodies>0`（可用 `expectSolids` 严格校验，不符报 `CAD_IMPORT_COUNT_MISMATCH` 且不保存），另存为新 `.sldprt`（默认不覆盖，需 `overwrite:true`）并返回实体/曲面体/特征树/体积快照与 bytes/sha256 回执。`keepOpen:true` 保留导入文档继续建模，默认关闭临时文档。实机验收待补验。 |
+| `sw_mesh_repair` / `mesh_repair` | 离线网格修复（3D 打印前处理）：顶点焊接去重、删重复/退化三角面、法线统一朝外（闭合实体的奇嵌套内腔壳自动反向，保持“外壳体积减内腔”）、按边界最大边数补洞（小洞直接补面，n≥4 用中心扇形）、流形内部边折叠减面；输出 `.stl` 合并或 `.3mf` 保留组件，写后回读校验面数与包围盒，回包给 `before`/`after`（facets/points/watertight/boundaryEdges/nonManifoldEdges/shells/genus/volumeMm3/surfaceAreaMm2/bbox）和 `changes`（重复面/退化面/法线翻转/补洞/减面）。不依赖 SolidWorks。 |
 | `sw_blender_convert` / `blender_convert` | 可选 Blender 适配器：`BLEND / FBX / DAE / USD / USDZ / GLB / glTF / OBJ / PLY / STL` 与 `.blend/.fbx/.glb/.gltf/.obj/.ply/.stl` 互转。用本机 Blender 后台执行（`SW_FORGE_BLENDER` / `BLENDER_EXE` 可指定可执行文件），可选 `unitScale` 导出前整体缩放；输出为 STL/OBJ/PLY/GLB/glTF 时自动离线回读校验；未安装 Blender 报 `BLENDER_NOT_FOUND`。 |
 | `sw_reference_check` / `reference_check` | 通用参考核验：`target`（任意已支持网格）+ `references` 任意参考集合，按后缀识别 `mesh / image / drawing / document / cad`。 |
 | `template_reverse`（op only，走 `sw_op` / HTTP `/op`） | 模板逆向与重建：只读提取 SLDPRT/SLDPRTDOT 的特征树、父子关系、草图段（直线/圆弧/圆+构造线，mm；圆弧带 `rotationDir` 转向、`mid_mm` 过点、`sweepDeg` 带符号扫掠角、`isCircle`）、驱动尺寸（D1..D 与值）、基准面变换及实体/曲面体统计，回 `sw_forge.reverse_manifest/v1`；`mode:"rebuild"` 用断链接派生把源特征树与实体实例化到独立 `.SLDPRT`，删除临时源副本后重开目标件，逐项核验实体/曲面数、包围盒、体积、面积、面/边数与结构摘要，并写 `.manifest.json` 报告。当前是几何级派生重建（保留原特征树与尺寸，不是从零逐特征重画），详见下方说明。 |
@@ -20,7 +22,7 @@
 
 - **离线直接读取**：STL / 3MF / OBJ / PLY（ASCII、binary LE/BE）/ OFF / GLB / glTF 2.0（静态三角网格）。`ref_analysis.load_mesh_components` 会自动识别这些格式，供 `mesh_*` 与 `reference_check` 直接使用。
 - **单位**：STL/3MF 按文件单位换算 mm；glTF 规范默认米→mm（×1000），可用 `glbUnit` 或 `unitScale` 覆盖；OBJ/PLY/OFF 无统一单位，默认按 mm，可用 `unitScale` 覆盖。GLB/glTF 不自动旋转 Y-up/Z-up，材质/动画/蒙皮/非三角图元忽略（非三角给 warning，Draco/meshopt 压缩扩展明确拒绝并提示外部转换）。
-- **不上离线硬解的格式（明确路由）**：STEP/STP/IGS/IGES → `cad_to_mesh` 经 SolidWorks 导入并导出 STL；SLDPRT/SLDASM/Parasolid/X_T/SAT 等其余 CAD 实体 → SolidWorks 原生打开并导出 STL/3MF 后再回到 `mesh_convert` / `reference_check`。BLEND/FBX/DAE/USD/USDZ 等重格式 → `blender_convert` 经 Blender 转 OBJ/GLB/STL，或直接经 Blender 导出需要的格式；PDF/DXF/DWG/SVG/图片 → 保持图纸/图像参考登记。
+- **不上离线硬解的格式（明确路由）**：STEP/STP/IGS/IGES → `cad_to_mesh` 经 SolidWorks 导入并导出 STL（只读参考/对比）；要接续建模/编辑则走 `sw_import_step` 另存可编辑 `.sldprt`；SLDPRT/SLDASM/Parasolid/X_T/SAT 等其余 CAD 实体 → SolidWorks 原生打开并导出 STL/3MF 后再回到 `mesh_convert` / `reference_check`。BLEND/FBX/DAE/USD/USDZ 等重格式 → `blender_convert` 经 Blender 转 OBJ/GLB/STL，或直接经 Blender 导出需要的格式；PDF/DXF/DWG/SVG/图片 → 保持图纸/图像参考登记。
 
 ## reference_check 的通用规则
 
@@ -38,6 +40,17 @@
 4. 外来 CAD / Blender 文件做参考：`sw_cad_to_mesh {path:"参考.step", out:"参考.stl"}` 或 `sw_blender_convert {path:"参考.fbx", out:"参考.glb"}`，把结果加进 `references`；3MF 交付格式再走 `sw_mesh_convert`。
 5. 建模收尾：把 `reference_check.json` / 差异图与 `verify_delivery`、`delivery_audit` 证据一起作为验收依据；`unverified` 项不得在报告里写成“已核验”。
 6. 模板逆向/重建：`sw_op template_reverse {source:"E:\\...模板.SLDPRTDOT", out:"E:\\...重建.SLDPRT", mode:"rebuild", manifestOut:"E:\\...manifest.json"}`。只要特征树/草图段/尺寸清单用 `mode:"extract"`；`overwrite:true` 才允许覆盖已存在的 `out`，源文件只读不改。
+7. 外部 STEP/IGES 接续建模：`sw_import_step {path:"来件.step", out:"来件_可编辑.sldprt", expectSolids:1}`，导入后得到可编辑实体（可再用 `sw_forge_build`/`sw_feat_*` 修改）；只要网格参考走 `sw_cad_to_mesh`。
+8. 3D 打印前网格处理：`sw_mesh_repair {path:"脏.stl", out:"clean.stl", fillHoles:16, targetFacets:20000}`；补洞上限、减面目标与修复前后报告都在回包中，减面未达到目标会如实写 `decimateTargetReached:false` 并告警，不静默替换目标。
+
+## mesh_repair 口径
+
+- **去重/退化**：按 `weldTolMm`（默认 `1e-5` mm）把重合顶点焊接成索引网格；删除顶点索引重复、零面积/共线退化面；`dedupe` 默认 `true` 再按无向顶点三元组去重复三角面（含反向重复面）。STL 原始顶点本来逐面重复，回包 `duplicateVertexRefsMerged` 是焊接回退的引用数，不是异常。
+- **法线**：先按共享边把相邻面朝向统一（非流形/不可定向边冲突如实写 `orientationConflicts` 并告警）；每个闭合壳先按有向体积朝外；若有闭合壳嵌套在另一闭合壳内部（奇嵌套，即内腔），再把内腔壳翻成反向，使 `volumeMm3` 保持“外壳体积减内腔体积”，不会把内腔当实心加进去。
+- **补洞**：`fillHoles` 是可补边界环的最大边数（整数，0=跳过，默认 0；不要传布尔值）。边界边分叉/不能闭环的链跳过并写 `warnings`；3 边洞直接补 1 面，n≥4 洞加 1 个中心点用 n 片扇形补，新增点/面数计入 `changes`。超过上限的洞不补、`holesSkipped` 计数。
+- **减面**：`targetFacets`（别名 `targetSize`）是目标三角面数（0=不减面，最小 4）。只折叠流形内部边并做 link condition + 面法线不翻转检查，避免破面/翻面；可能达不到目标（可折叠边用尽）时回包 `decimateTargetReached:false`、实际面数与告警，不假报达标。减面会改变体积/包围盒，务必看 `before`/`after` 的 `volumeMm3`/`bbox`。
+- **报告与回读**：`before`/`after` 均按 `mesh_geom.part_stats` 口径（facets/points/watertight/boundaryEdges/nonManifoldEdges/shells/genus/volumeMm3/surfaceAreaMm2/signedVolumeMm3/bbox）。写盘后自动回读校验面数与包围盒，返回 `receipt`（bytes/sha256）；回读不一致报 `EXPORT_VERIFY_FAILED`。多组件逐个修复并在 `components[]` 给出逐组件报告，`changes` 为合计。
+- **边界**：`mesh_repair` 是离线网格文件修复，不修改 SolidWorks 实体/特征；要修 SW 原生实体用 `sw_forge_build`/特征编辑。法线修复和减面是离线三角网格几何操作，交付前仍建议在切片软件里目视复核。
 
 ## template_reverse 口径
 

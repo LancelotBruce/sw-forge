@@ -2,8 +2,8 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 101,
-    "ops": 140,
+    "tools": 103,
+    "ops": 142,
     "mcpTools": 3,
     "opOnly": 39,
     "byPackage": {
@@ -20,8 +20,8 @@
         "ops": 10
       },
       "mesh": {
-        "tools": 10,
-        "ops": 11
+        "tools": 12,
+        "ops": 13
       },
       "param": {
         "tools": 5,
@@ -968,6 +968,19 @@
       }
     },
     {
+      "name": "sw_import_step",
+      "package": "mesh",
+      "file": "packages/mesh/lib/tools/reverse.js",
+      "ops": [
+        "import_step"
+      ],
+      "support": {
+        "level": "beta",
+        "reason": "对应 import_step：STEP/IGES 可编辑导入并另存 .sldprt、校验实体数；实机待验收",
+        "since": "0.2.5"
+      }
+    },
+    {
       "name": "sw_mesh_compare",
       "package": "mesh",
       "file": "packages/mesh/lib/tools/mesh.js",
@@ -1024,6 +1037,19 @@
       ],
       "support": {
         "level": "stable"
+      }
+    },
+    {
+      "name": "sw_mesh_repair",
+      "package": "mesh",
+      "file": "packages/mesh/lib/tools/reverse.js",
+      "ops": [
+        "mesh_repair"
+      ],
+      "support": {
+        "level": "beta",
+        "reason": "对应离线 mesh_repair：去重/法线/补洞/减面与修复前后报告；离线回归通过，实机待验收",
+        "since": "0.2.5"
       }
     },
     {
@@ -1897,6 +1923,17 @@
       }
     },
     {
+      "name": "import_step",
+      "package": "mesh",
+      "file": "packages/mesh/py/ops_reverse.py",
+      "doc": "经 SolidWorks 将 STEP/IGES 导入为可编辑零件并另存 .sldprt。",
+      "support": {
+        "level": "beta",
+        "reason": "SolidWorks 将 STEP/IGES 导入为可编辑零件并另存 .sldprt（关 3D Interconnect、多实体作零件数据），校验零件类型/实体数并回读；STEP/IGES 实机待验收",
+        "since": "0.2.5"
+      }
+    },
+    {
       "name": "inspect",
       "package": "core",
       "file": "packages/core/py/ops_document.py",
@@ -2033,6 +2070,17 @@
       "doc": "解 STL 文件：面数、顶点数、包围盒，顺带报活动文档的实体包围盒。",
       "support": {
         "level": "stable"
+      }
+    },
+    {
+      "name": "mesh_repair",
+      "package": "mesh",
+      "file": "packages/mesh/py/ops_reverse.py",
+      "doc": "离线网格修复：去重 / 法线统一朝外 / 补洞 / 减面，写后回读校验并报告修复前后统计。",
+      "support": {
+        "level": "beta",
+        "reason": "离线网格修复：焊接去重/法线朝外（内腔反向）/补洞/流形边折叠减面，写后回读并报告前后统计；离线回归通过，SolidWorks 与真实打印切片器实机待验收",
+        "since": "0.2.5"
       }
     },
     {
@@ -2536,21 +2584,21 @@
     "counts": {
       "tools": {
         "stable": 90,
-        "beta": 11,
+        "beta": 13,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
         "stable": 120,
-        "beta": 19,
+        "beta": 21,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
         "stable": 210,
-        "beta": 30,
+        "beta": 34,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
@@ -2597,6 +2645,11 @@
         "reason": "实体轮廓本机不可用（SWEEP_CUT_NO_SOLID_PROFILE）；仅空心/圆截面+路径场景已验证",
         "since": "0.2.3"
       },
+      "import_step": {
+        "level": "beta",
+        "reason": "SolidWorks 将 STEP/IGES 导入为可编辑零件并另存 .sldprt（关 3D Interconnect、多实体作零件数据），校验零件类型/实体数并回读；STEP/IGES 实机待验收",
+        "since": "0.2.5"
+      },
       "mesh_components": {
         "level": "beta",
         "reason": "离线 STL/3MF/OBJ/PLY/OFF/GLB/glTF 拆件统计；几何口径已合成测试与 PhoneStands 三档 3MF 实测，更多 CAD 导出器格式待覆盖",
@@ -2606,6 +2659,11 @@
         "level": "beta",
         "reason": "离线多格式网格转 STL/3MF（OBJ/PLY/OFF/GLB/glTF + 既有 STL/3MF），写后回读校验面数与包围盒；CAD 实体与 Blender 重格式走原生/外部适配器",
         "since": "0.2.4"
+      },
+      "mesh_repair": {
+        "level": "beta",
+        "reason": "离线网格修复：焊接去重/法线朝外（内腔反向）/补洞/流形边折叠减面，写后回读并报告前后统计；离线回归通过，SolidWorks 与真实打印切片器实机待验收",
+        "since": "0.2.5"
       },
       "mesh_shape_compare": {
         "level": "beta",
@@ -2672,6 +2730,11 @@
         "reason": "实体轮廓本机不可用（SWEEP_CUT_NO_SOLID_PROFILE）；仅空心/圆截面+路径场景已验证",
         "since": "0.2.3"
       },
+      "sw_import_step": {
+        "level": "beta",
+        "reason": "对应 import_step：STEP/IGES 可编辑导入并另存 .sldprt、校验实体数；实机待验收",
+        "since": "0.2.5"
+      },
       "sw_mesh_components": {
         "level": "beta",
         "reason": "对应离线 mesh_components：STL/3MF/OBJ/PLY/OFF/GLB/glTF 拆件统计；已离线合成与 PhoneStands 实测",
@@ -2681,6 +2744,11 @@
         "level": "beta",
         "reason": "对应离线 mesh_convert：多格式网格转 STL/3MF 并写后回读校验；已离线合成与真实 GLB 样本实测",
         "since": "0.2.4"
+      },
+      "sw_mesh_repair": {
+        "level": "beta",
+        "reason": "对应离线 mesh_repair：去重/法线/补洞/减面与修复前后报告；离线回归通过，实机待验收",
+        "since": "0.2.5"
       },
       "sw_mesh_shape_compare": {
         "level": "beta",

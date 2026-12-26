@@ -257,6 +257,86 @@ export function makeReverseTools({ call }) {
   }))
 
 tools.push(defineTool({
+    name: 'sw_import_step',
+    description: '经 SolidWorks 将 STEP/IGES 导入为可编辑零件并另存 .sldprt（不保留 3D Interconnect 链接）。导入用临时文档，校验零件类型与实体数（可用 expectSolids 严格校验）后保存并回读；默认关闭临时文档，可传 keepOpen=true 保留继续建模。不用于转 STL（转网格用 sw_cad_to_mesh）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '源 CAD 文件绝对路径（.step/.stp/.igs/.iges）' },
+        out: { type: 'string', description: '输出可编辑零件绝对路径（.sldprt，新的或 overwrite=true 覆盖）' },
+        overwrite: { type: 'boolean', description: '目标 .sldprt 已存在时是否覆盖，默认 false' },
+        expectSolids: { type: 'integer', description: '可选：期望导入的实体（SolidBody）数量，不符则报 CAD_IMPORT_COUNT_MISMATCH 且不保存' },
+        keepOpen: { type: 'boolean', description: '保存后是否保留导入文档打开继续建模，默认 false（关闭临时文档）' },
+      },
+      required: ['path', 'out'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 240_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('import_step', args, exec)
+        const lines = [
+          `可编辑导入: ${d.path}（${d.format}）→ ${d.outPath}（${d.outputFormat}）`,
+          `实体: ${d.solidBodies} 个（总 body ${d.bodyCount}，曲面体 ${d.surfaceBodies}）；特征 ${d.featureCount} 个；导入返回码 ${d.importErrors}`,
+          `回执: ${d.receipt?.bytes} 字节，SHA-256 ${d.receipt?.sha256}`,
+        ]
+        if (d.snapshot && d.snapshot.volume_mm3 != null) lines.push(`SolidWorks 实体体积: ${round(d.snapshot.volume_mm3, 3)} mm³；表面积 ${round(d.snapshot.surface_area_mm2, 3)} mm²`)
+        lines.push(`导入临时文档: ${d.keepOpen ? `保留打开（${d.importedTitle}）` : (d.documentClosed ? '已关闭' : '未关闭')}`)
+        if (d.warnings && d.warnings.length) lines.push(`提示: ${d.warnings.join('；')}`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
+  tools.push(defineTool({
+    name: 'sw_mesh_repair',
+    description: '离线网格修复（3D 打印前处理）：顶点焊接去重、删除重复/退化三角面、法线统一朝外（保留内腔壳反向）、按最大边数补洞、流形边折叠减面；输出 .stl 或 .3mf 并回读校验，报告修复前后 facets/points/水密/边界边/非流形边/壳体/体积/面积/包围盒及各项变更。不依赖 SolidWorks。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '源网格文件绝对路径（STL/3MF/OBJ/PLY/OFF/GLB/glTF）' },
+        out: { type: 'string', description: '输出文件绝对路径（.stl 合并网格或 .3mf 保留对象名/多组件）' },
+        overwrite: { type: 'boolean', description: '目标已存在时是否覆盖，默认 false' },
+        dedupe: { type: 'boolean', description: '是否去除重复三角面（按无向顶点三元组），默认 true' },
+        fixNormals: { type: 'boolean', description: '是否统一法线朝向（壳体朝外、嵌套内腔壳反向），默认 true' },
+        fillHoles: { type: 'integer', description: '补洞：允许补的边界环最大边数（0=跳过，默认 0）；超过限制的洞跳过并在 warnings 说明' },
+        targetFacets: { type: 'integer', description: '减面目标三角面数（可选，0=不减面；只折叠流形内部边，保持流形与朝向）' },
+        weldTolMm: { type: 'number', description: '顶点焊接容差 mm，默认 0.00001（1e-5 mm）' },
+        unitScale: { type: 'number', description: '可选：源单位换算到 mm 的倍数（覆盖默认；glTF 默认米→mm ×1000）' },
+        glbUnit: { type: 'string', enum: ['m', 'cm', 'mm', 'in', 'ft'], description: 'GLB/glTF 源单位，默认 m' },
+      },
+      required: ['path', 'out'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 300_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('mesh_repair', args, exec)
+        const b = d.before || {}
+        const a = d.after || {}
+        const c = d.changes || {}
+        const lines = [
+          `已修复: ${d.path}（${d.format}）→ ${d.outPath}（${d.outFormat}）`,
+          `三角面: ${b.facets} → ${a.facets}；顶点: ${b.points} → ${a.points}；尺寸 ${fmtVec(a.sizeMm)} mm`,
+          `修复前: 水密 ${b.watertight ? '是' : '否'}，边界边 ${b.boundaryEdges}，非流形边 ${b.nonManifoldEdges}，壳体 ${b.shells}，体积 ${round(b.volumeMm3, 3)} mm³`,
+          `修复后: 水密 ${a.watertight ? '是' : '否'}，边界边 ${a.boundaryEdges}，非流形边 ${a.nonManifoldEdges}，壳体 ${a.shells}，体积 ${round(a.volumeMm3, 3)} mm³`,
+          `变更: 退化面删除 ${c.degenerateFacetsRemoved ?? 0}，重复面删除 ${c.duplicateFacetsRemoved ?? 0}，法线翻转 ${c.normalsFlipped ?? 0}，补洞 ${c.holesFilled ?? 0}/${c.holesFound ?? 0}（跳过 ${c.holesSkipped ?? 0}），减面 ${c.facetsRemovedByDecimate ?? 0}`,
+          `写后回读: ${d.readback?.ok ? '通过' : '未通过'}（${d.readback?.format}，${d.readback?.facets} 面，${d.readback?.components} 组件）；回执 ${d.receipt?.bytes} 字节，SHA-256 ${d.receipt?.sha256}`,
+        ]
+        if (c.decimateTargetFacets > 0) lines.push(`减面目标 ${c.decimateTargetFacets}: ${c.decimateTargetReached ? '已达到' : '未达到'}（实际 ${a.facets} 面）`)
+        if (d.warnings && d.warnings.length) lines.push(`提示: ${d.warnings.join('；')}`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
+  tools.push(defineTool({
     name: 'sw_blender_convert',
     description: '可选 Blender 适配器：用本机 Blender 后台导入导出 BLEND / FBX / DAE / USD / GLB / glTF / OBJ / PLY / STL。用于 .blend/.fbx 等重格式与通用网格互转；导出为 STL/OBJ/PLY/GLB 时自动离线回读校验。未安装 Blender 会明确报 BLENDER_NOT_FOUND。',
     parameters: {

@@ -678,56 +678,108 @@ def open_document_by_path(sw, path: str, doc_type: int, options: int = 1):
     return None, 0, 0
 
 
-def import_foreign_document(sw, path: str):
+# 外来 CAD 导入偏好（swconst.tlb 实读，2026-12-26）：可编辑导入必须关 3D Interconnect、
+# 多实体作为零件数据导入，避免导入成不可编辑的链接/装配结构。
+_IMPORT_PREF_3D_INTERCONNECT = 691   # swMultiCAD_Enable3DInterconnect (toggle)
+_IMPORT_PREF_MULTIBODY_AS_PART = 220  # swImportMultBodyAsPartData (toggle)
+_IMPORT_PREF_NEUTRAL_ASM_MAPPING = 579  # swImportNeutralAssemblyStructureMapping (int)
+_IMPORT_PREF_NEUTRAL_ASM_MAPPING_VALUE = 2
+
+
+def import_foreign_document(sw, path: str, editable: bool = False):
     """导入外来 CAD 文件（STEP/IGES 等）为临时 SolidWorks 文档。
 
     OpenDoc6 对 STEP/STP/IGS/IGES 返回 2097152；实测走
     `GetImportFileData(path)` 取默认导入选项，再 `LoadFile4(path, "r", importData, errors)`，
     errors 用 byref I4，返回 ``(doc, errors_value)``。载入后文档是无路径临时零件
     （标题 model.SLDPRT），调用方负责导出/关闭。
+
+    ``editable=True`` 时按参考项目 solidworks-automation-skill 的口径切换导入偏好
+    （关 3D Interconnect、多实体作零件数据、中性装配结构映射=2，并设
+    ``MapConfigurationData=False``），在 finally 中恢复原偏好；用于 STEP/IGES
+    可编辑零件导入。
     """
-    if VARIANT is None:
-        _require_win32com()
-    try:
-        import_data = _value(sw, "GetImportFileData", path)
-    except Exception as exc:  # noqa: BLE001
-        raise SwError("CAD_IMPORT_FAILED：GetImportFileData 失败（%s: %s）"
-                      % (type(exc).__name__, str(exc)[:160])) from exc
-    if import_data is None:
-        raise SwError("CAD_IMPORT_FAILED：SolidWorks 未返回导入选项（GetImportFileData=None）：%s" % path)
-    errors = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
-
-    def _call(target):
-        got = _value(target, "LoadFile4", path, "r", import_data, errors)
-        return got
-
-    last_error = None
-    doc = None
-    for attempt in ("bound", "dynamic"):
+    saved_prefs = None
+    if editable:
         try:
-            if attempt == "bound":
-                doc = _call(sw)
-            else:
-                ole = getattr(sw, "_oleobj_", None)
-                if ole is None:
-                    raise SwError("CAD_IMPORT_FAILED：无法取得 SolidWorks 的 _oleobj_ 以重试 LoadFile4")
-                from win32com.client import dynamic as _win32_dynamic
-                dyn = _win32_dynamic.DumbDispatch(ole, PROGID)
-                doc = _call(dyn)
-            break
+            old_ic = _value(sw, "GetUserPreferenceToggle", _IMPORT_PREF_3D_INTERCONNECT)
+            old_mb = _value(sw, "GetUserPreferenceToggle", _IMPORT_PREF_MULTIBODY_AS_PART)
+            old_map = _value(sw, "GetUserPreferenceIntegerValue", _IMPORT_PREF_NEUTRAL_ASM_MAPPING)
+            saved_prefs = (old_ic, old_mb, old_map)
+            _value(sw, "SetUserPreferenceToggle", _IMPORT_PREF_3D_INTERCONNECT, False)
+            _value(sw, "SetUserPreferenceToggle", _IMPORT_PREF_MULTIBODY_AS_PART, True)
+            _value(sw, "SetUserPreferenceIntegerValue", _IMPORT_PREF_NEUTRAL_ASM_MAPPING,
+                   _IMPORT_PREF_NEUTRAL_ASM_MAPPING_VALUE)
         except Exception as exc:  # noqa: BLE001
-            last_error = exc
-            if attempt == "bound":
-                continue
-            raise SwError("CAD_IMPORT_FAILED：LoadFile4 失败（%s: %s）"
-                          % (type(exc).__name__, str(exc)[:200])) from exc
-    if isinstance(doc, (tuple, list)):
-        vals = list(doc)
-        doc = vals[0] if vals else None
-    err_val = getattr(errors, "value", 0)
-    if doc is None:
-        raise SwError("CAD_IMPORT_FAILED：LoadFile4 未返回文档（errors=%s）：%s" % (err_val, path))
-    return doc, err_val
+            if saved_prefs is not None:
+                _restore_import_prefs(sw, saved_prefs)
+            raise SwError("CAD_IMPORT_FAILED：设置可编辑导入偏好失败（%s: %s）"
+                          % (type(exc).__name__, str(exc)[:160])) from exc
+    try:
+        if VARIANT is None:
+            _require_win32com()
+        try:
+            import_data = _value(sw, "GetImportFileData", path)
+        except Exception as exc:  # noqa: BLE001
+            raise SwError("CAD_IMPORT_FAILED：GetImportFileData 失败（%s: %s）"
+                          % (type(exc).__name__, str(exc)[:160])) from exc
+        if import_data is None:
+            raise SwError("CAD_IMPORT_FAILED：SolidWorks 未返回导入选项（GetImportFileData=None）：%s" % path)
+        if editable:
+            try:
+                import_data.MapConfigurationData = False
+            except Exception:  # noqa: BLE001
+                pass
+        errors = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
+
+        def _call(target):
+            got = _value(target, "LoadFile4", path, "r", import_data, errors)
+            return got
+
+        last_error = None
+        doc = None
+        for attempt in ("bound", "dynamic"):
+            try:
+                if attempt == "bound":
+                    doc = _call(sw)
+                else:
+                    ole = getattr(sw, "_oleobj_", None)
+                    if ole is None:
+                        raise SwError("CAD_IMPORT_FAILED：无法取得 SolidWorks 的 _oleobj_ 以重试 LoadFile4")
+                    from win32com.client import dynamic as _win32_dynamic
+                    dyn = _win32_dynamic.DumbDispatch(ole, PROGID)
+                    doc = _call(dyn)
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+                if attempt == "bound":
+                    continue
+                raise SwError("CAD_IMPORT_FAILED：LoadFile4 失败（%s: %s）"
+                              % (type(exc).__name__, str(exc)[:200])) from exc
+        if isinstance(doc, (tuple, list)):
+            vals = list(doc)
+            doc = vals[0] if vals else None
+        err_val = getattr(errors, "value", 0)
+        if doc is None:
+            raise SwError("CAD_IMPORT_FAILED：LoadFile4 未返回文档（errors=%s）：%s" % (err_val, path))
+        return doc, err_val
+    finally:
+        if saved_prefs is not None:
+            _restore_import_prefs(sw, saved_prefs)
+
+
+def _restore_import_prefs(sw, saved_prefs) -> None:
+    """恢复外来 CAD 导入偏好；恢复失败不覆盖主流程结果，静默保留。"""
+    old_ic, old_mb, old_map = saved_prefs
+    for name, args in (
+        ("SetUserPreferenceToggle", (_IMPORT_PREF_3D_INTERCONNECT, old_ic)),
+        ("SetUserPreferenceToggle", (_IMPORT_PREF_MULTIBODY_AS_PART, old_mb)),
+        ("SetUserPreferenceIntegerValue", (_IMPORT_PREF_NEUTRAL_ASM_MAPPING, old_map)),
+    ):
+        try:
+            _value(sw, name, *args)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def focus_doc(sw, name: str = ""):

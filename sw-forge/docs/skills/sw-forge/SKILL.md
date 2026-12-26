@@ -11,8 +11,8 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 > 日志边界：实时监控/告警由 ForgeDock 客户端负责；Agent 不持续轮询，只在失败或需历史证据时按需查一次（`health_check` / `journal` / `GET /log?n=50`）。
 
 <!-- support-levels:start -->
-> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 90 / beta 11 / experimental 0 / deprecated 0 · op stable 120 / beta 19 / experimental 1 / deprecated 0 · 合计 stable 210 / beta 30 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
-> 非 stable：`blender_convert`(beta)、`cad_to_mesh`(beta)、`diag_clear`(beta)、`diag_tint`(beta)、`feat_edit`(beta)、`feat_flex`(beta)、`feat_rib`(beta)、`feat_sweep_cut`(beta)、`mesh_components`(beta)、`mesh_convert`(beta)、`mesh_shape_compare`(beta)、`mesh_slice`(beta)、`mesh_to_surface`(experimental)、`mesh_views`(beta)、`motion`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`reference_check`(beta)、`sw_blender_convert`(beta)、`sw_cad_to_mesh`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`sw_mesh_components`(beta)、`sw_mesh_convert`(beta)、`sw_mesh_shape_compare`(beta)、`sw_mesh_slice`(beta)、`sw_mesh_views`(beta)、`sw_reference_check`(beta)、`template_reverse`(beta)、`win_frame`(beta)。
+> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 90 / beta 13 / experimental 0 / deprecated 0 · op stable 120 / beta 21 / experimental 1 / deprecated 0 · 合计 stable 210 / beta 34 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
+> 非 stable：`blender_convert`(beta)、`cad_to_mesh`(beta)、`diag_clear`(beta)、`diag_tint`(beta)、`feat_edit`(beta)、`feat_flex`(beta)、`feat_rib`(beta)、`feat_sweep_cut`(beta)、`import_step`(beta)、`mesh_components`(beta)、`mesh_convert`(beta)、`mesh_repair`(beta)、`mesh_shape_compare`(beta)、`mesh_slice`(beta)、`mesh_to_surface`(experimental)、`mesh_views`(beta)、`motion`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`reference_check`(beta)、`sw_blender_convert`(beta)、`sw_cad_to_mesh`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`sw_import_step`(beta)、`sw_mesh_components`(beta)、`sw_mesh_convert`(beta)、`sw_mesh_repair`(beta)、`sw_mesh_shape_compare`(beta)、`sw_mesh_slice`(beta)、`sw_mesh_views`(beta)、`sw_reference_check`(beta)、`template_reverse`(beta)、`win_frame`(beta)。
 <!-- support-levels:end -->
 
 ## 建模规范（条 1–13）
@@ -36,7 +36,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 默认把全部 **140 个 op** 包成 **3 个 `sw_*` 工具**（3 个发现网关入口，工具列表更短；旧 8 个入口仍可直接 `tools/call` 直呼，`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）。客户端托管 STDIO，不用端口、不用自启；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`（按需查询）。
+`forge_mcp.py` 默认把全部 **142 个 op** 包成 **3 个 `sw_*` 工具**（3 个发现网关入口，工具列表更短；旧 8 个入口仍可直接 `tools/call` 直呼，`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）。客户端托管 STDIO，不用端口、不用自启；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`（按需查询）。
 
 | 工具 | 干什么 |
 |---|---|
@@ -55,7 +55,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
 | `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features`）/ `section`（剖面是显示态不是特征） |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
-| `sw_op` | 兜底：任意 op 名 + 参数，140 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
+| `sw_op` | 兜底：任意 op 名 + 参数，142 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
 
 ### 兜底：本地 HTTP 桥
 
@@ -109,7 +109,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 | 逆向拆件/切片/三视图、`mesh_*` 离线网格工具、通用参考核验 `reference_check`（任意参考集、软阈值、unverified 清单） | `references/reverse.md` |
 | MCP/HTTP 桥入口、reload/重启桥、COM 批量刷新、`win_frame`、底层 API 雷区 | `references/com-quirks.md` |
 
-## op 速查（140 个）
+## op 速查（142 个）
 
 > 所有 op 都可用 `sw_op`/`sw_call_tool` 调用；写 op 认 `plan`/`plan_digest`。参数细节与坑位查上表对应 reference。
 
@@ -117,7 +117,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 - **feature（32）**：`probe` `list_edges` `feat_pick` `feat_fillet` `feat_chamfer` `feat_shell` `feat_draft` `feat_edit` `feat_mirror` `feat_pattern` `feat_rib` `feat_helix` `feat_sweep_cut` `feat_dome` `feat_flex` `feat_move_body` `feat_project_curve` `feat_split_line` `feat_hole` `hole_std` `hole_table` `hole_wizard` `hole_wizard_table` `thread` `thread_table` `cosmetic_thread` `feat_delete` `feat_rename` `sketch_cleanup` `sketch_info` `feat_suppress` `feat_unsuppress`
 - **drawing（17）**：`drawing_title` `drawing_annotate` `drawing_section` `drawing_export` `drawing_pick` `drawing_dimension` `drawing_dimensions` `drawing_tolerance` `drawing_roughness` `drawing_datum` `dwg_bom` `dwg_read_bom` `dwg_sheet` `dwg_detail_view` `gb_lookup` `drawing_check` `drawing_review`
 - **surface（10）**：`surf_revolve` `surf_sweep` `surf_loft`（支持语义选择器/选择组）`surf_fill`（开放 Options/分辨率/曲率控制）`surf_net_blend`（边界曲面）`surf_stitch` `surf_thicken` `surf_planar` `surf_extrude` `surf_trim`（标准剪裁，支持相交曲面自动 3D 交叉曲线、Remove/Keep selections 用 `points` 点坐标选片，默认 Split all + Natural）
-- **mesh（11）**：`mesh_import` `mesh_info` `mesh_compare` `mesh_to_surface`（版本不适配）；离线逆向 `mesh_components` `mesh_slice` `mesh_views` `mesh_shape_compare` `mesh_convert`（多格式转 STL/3MF，写后回读）；外部适配 `cad_to_mesh`（STEP/IGES→STL）`blender_convert`（BLEND/FBX 等经 Blender 互转）
+- **mesh（13）**：`mesh_import` `mesh_info` `mesh_compare` `mesh_to_surface`（版本不适配）；离线逆向 `mesh_components` `mesh_slice` `mesh_views` `mesh_shape_compare` `mesh_convert`（多格式转 STL/3MF，写后回读）`mesh_repair`（去重/法线/补洞/减面，修复前后报告）；外部适配 `cad_to_mesh`（STEP/IGES→STL）`import_step`（STEP/IGES→可编辑 SLDPRT，校验实体数）`blender_convert`（BLEND/FBX 等经 Blender 互转）
 - **param（5）**：`param_list` `param_set` `param_config` `param_equation` `param_check`（`param_set` 多配置逐配置回读，失败整批回滚，见 `results[].perConfig`/`rolledBack`/`rollbackFailed`；两者支持装配体 `component` 维度，读/写目标组件零件并按组件引用配置，`param_set` 可加 `save=true` 保存目标零件）
 - **sheetmetal（1）**：`sheet_metal`
 - **analysis（3）**：`dfm_review` `dfm_profiles` `reference_check`（通用参考核验，参考集可含网格/图片/图纸/文档/CAD，阈值软配置默认不阻断）

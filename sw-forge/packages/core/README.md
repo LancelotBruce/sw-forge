@@ -8,7 +8,7 @@ SolidWorks 工具包（Node 工具 + Python 桥 op）。**系列里的核心包*
 sw-forge            核心：文档 / 建模 / 检查 / 装配 / 材料 / 测量            30 个工具   ← 本包，通道归它管
 sw-forge-feature    圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 孔 / 螺纹    25 个工具
 sw-forge-surface    曲面                        8 个工具
-sw-forge-mesh       网格与逆向                   10 个工具（+1 封存）
+sw-forge-mesh       网格与逆向                   12 个工具（+1 封存）
 sw-forge-param      参数 / 配置 / 方程式          5 个工具
 sw-forge-drawing    工程图 / 明细表 / 国标        18 个工具
 sw-forge-sheetmetal 钣金                          1 个工具
