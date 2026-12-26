@@ -350,7 +350,7 @@ def _resolve(args):
 # ------------------------------------------------------------ 期望体积
 
 def _axis_thickness_mm(doc, normal):
-    """沿法向的料厚（只对轴向面给值，斜面上返回 None）。"""
+    """沿法向的整件包围盒尺寸（只作局部测厚失败时的粗回退，不等同局部料厚）。"""
     if not normal or len(normal) < 3:
         return None
     box = sw_com.part_box_mm(doc)
@@ -363,6 +363,106 @@ def _axis_thickness_mm(doc, normal):
     if abs(float(normal[best])) < 0.99:
         return None
     return float(size[best])
+
+
+def _face_closest_point_mm(face, point_mm):
+    try:
+        raw = sw_com._value(face, "GetClosestPointOn",
+                            float(point_mm[0]) * MM,
+                            float(point_mm[1]) * MM,
+                            float(point_mm[2]) * MM)
+    except Exception:  # noqa: BLE001
+        return None
+    if raw is None:
+        return None
+    try:
+        got = sw_com._xyz_mm(raw)
+        return [float(got[0]), float(got[1]), float(got[2])]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _local_thickness_mm(doc, point_mm, normal):
+    """从孔位面点沿内法向（-normal）量最近平面面的距离，得局部料厚。
+
+    2026-12-26：整件 bbox 在法向的尺寸会把模型其他部位的凸起/提手算进料厚
+    （圆盘提手座 z bbox 93.8，孔位盘体实际只有 15），导致通孔/沉孔解析体积虚高、
+    自校验误判后回落几何等效。这里按每个孔位点做局部求交，不拿整件 bbox 代替。
+    """
+    if not normal or len(normal) < 3 or not point_mm or len(point_mm) < 3:
+        return None
+    try:
+        nv = [float(normal[i]) for i in range(3)]
+        p = [float(point_mm[i]) for i in range(3)]
+    except Exception:  # noqa: BLE001
+        return None
+    ln = math.sqrt(sum(v * v for v in nv))
+    if ln < 1e-9:
+        return None
+    nv = [v / ln for v in nv]
+    pm = [v * MM for v in p]
+    try:
+        bodies = sw_com._value(doc, "GetBodies2", 0, True) or []
+    except Exception:  # noqa: BLE001
+        bodies = []
+    if not bodies:
+        return None
+    # 面法向通常朝外；调用方若传反，先试进材料方向，再试另一向。
+    for direction in ([-v for v in nv], nv):
+        best = None
+        for body in bodies:
+            try:
+                faces = sw_com._value(body, "GetFaces") or []
+            except Exception:  # noqa: BLE001
+                continue
+            for face in faces:
+                plane = sw_com._face_plane(face)
+                if not plane:
+                    continue
+                fn, p0_m, _area = plane
+                denom = sum(direction[i] * float(fn[i]) for i in range(3))
+                if abs(denom) < 1e-6:
+                    continue
+                t_m = sum((float(p0_m[i]) - pm[i]) * float(fn[i]) for i in range(3)) / denom
+                t = t_m / MM
+                if t <= 0.05:
+                    continue
+                if best is not None and t >= best:
+                    continue
+                q = [p[i] + direction[i] * t for i in range(3)]
+                try:
+                    raw_box = list(sw_com._value(face, "GetBox") or [])
+                    if len(raw_box) >= 6:
+                        box = [float(v) / MM for v in raw_box[:6]]
+                        if not (box[0] - 0.1 <= q[0] <= box[3] + 0.1
+                                and box[1] - 0.1 <= q[1] <= box[4] + 0.1
+                                and box[2] - 0.1 <= q[2] <= box[5] + 0.1):
+                            continue
+                except Exception:  # noqa: BLE001
+                    pass
+                cp = _face_closest_point_mm(face, q)
+                if cp is None:
+                    continue
+                if math.sqrt(sum((q[i] - cp[i]) ** 2 for i in range(3))) > 0.1:
+                    continue
+                best = t
+        if best is not None:
+            return round(best, 4)
+    return None
+
+
+def _hole_thicknesses_mm(doc, positions, face_point, normal):
+    """每个孔位各自的局部料厚；个别点测不到时回退到整件 bbox 粗值。"""
+    fallback = _axis_thickness_mm(doc, normal)
+    out = []
+    for p in positions:
+        t = _local_thickness_mm(doc, p, normal)
+        if t is None and face_point is not None:
+            t = _local_thickness_mm(doc, face_point, normal)
+        out.append(t if t is not None else fallback)
+    if all(t is None for t in out):
+        return []
+    return out
 
 
 def _expected_volume_mm3(cfg, thickness_mm, count):
@@ -691,11 +791,22 @@ def hole_wizard(args):
             % cfg["kind"])
 
     notes = []
-    thickness = _axis_thickness_mm(doc, normal)
+    thicknesses = _hole_thicknesses_mm(doc, positions, face_point, normal)
+    thickness = max([t for t in thicknesses if t is not None], default=None)
     # 通孔螺纹：HoleWizard5 顶层 Depth 传料厚（或调用方 depth_mm）；盲孔用底孔深度。
     cfg["call_depth_mm"] = (cfg["depth_mm"] if cfg["depth_mm"] > 0
                             else (thickness if thickness else 0.0))
-    expected, why_not = _expected_volume_mm3(cfg, thickness, count)
+    if thicknesses:
+        expected = 0.0
+        why_not = None
+        for t_mm in thicknesses:
+            part, why = _expected_volume_mm3(cfg, t_mm, 1)
+            if part is None:
+                expected, why_not = None, why
+                break
+            expected += part
+    else:
+        expected, why_not = _expected_volume_mm3(cfg, None, count)
 
     engine = "toolbox-wizard"
     feature = None
@@ -703,7 +814,7 @@ def hole_wizard(args):
     thread_props = {}
     sk_name = None
     verify = {"ok": None, "expectedMm3": expected, "reason": why_not,
-              "ratioBand": list(VERIFY_RATIO)}
+              "thicknessMm": thicknesses, "ratioBand": list(VERIFY_RATIO)}
 
     def _judge(delta):
         if delta is None:
