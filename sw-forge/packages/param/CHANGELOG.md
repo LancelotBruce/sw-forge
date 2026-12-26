@@ -17,6 +17,9 @@
 ### 离线回归
 - `python scripts/regression_param_component_p2.py` PASS：单文档旧路径、Name2/前缀/文件名/路径匹配、子装配扁平清单兜底、歧义/找不到/非装配/未加载/压缩拒绝、按引用配置读值、组件模式默认配置写入且不动活动配置、`save=true` 保存目标零件、保存失败回滚、无路径写前拒绝、单文档 `save`。
 
+### 实机验收
+- **未验收**（截至 2026-12-26）：离线回归 `regression_param_component_p2.py` 与 `py_compile` / `node --check` 通过；实机写入与 `save=true` 保存待 SolidWorks 空闲后补验（开发时 SW 活动文档正被另一会话占用，未抢占）。
+
 ## [未发布] 2026-12-22（Q13：`param_set` 多配置逐配置写入/回读 + 失败整批回滚）
 
 ### 修复
