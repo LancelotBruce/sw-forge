@@ -2,6 +2,21 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/param/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。
 
+## [未发布] 2026-12-26（P2：装配上下文尺寸读写，`component` 维度）
+
+### 新增
+- `sw_param_list` / `sw_param_set` 支持 `component`：`doc`（或活动文档）按装配体解析，组件可按 Name2 全名、零件名前缀、文件名 basename、完整路径匹配；同分多命中报 `COMPONENT_AMBIGUOUS` 拒绝猜，顶层未命中再查 `GetComponents(False)` 扁平清单（含子装配内组件）。
+- 组件定位到 `IComponent2.GetModelDoc2` 的目标零件：压缩组件报 `COMPONENT_SUPPRESSED`，轻化/未加载先尝试 `SetSuppression2(2/3)`，仍取不到报 `COMPONENT_NOT_RESOLVED`，子装配体报 `WRONG_COMPONENT`。
+- 组件模式按组件引用的 `ReferencedConfiguration` 读取和写入尺寸（不是零件文档碰巧激活的配置）：`param_list` 按该配置回读 `valueMm` 并返回 `component{name,path,configuration}` / `assembly{title,path}` / `configuration`；`param_set` 默认 `scope=current` 也落到该配置，其他配置不动。
+- `sw_param_set` 新增 `save`（默认 false）：写入+重建+逐配置回读全部通过后原地保存目标文档，组件模式下保存目标零件（不保存装配体）；保存失败整批回滚、返回 `save{requested,ok,path,error}` + `rolledBack`；无保存路径/只读文档在写入前就报 `SAVE_AS_REQUIRED` / `READ_ONLY_DOC`，不碰模型。
+- 组件操作期间临时激活目标零件，结束后（含异常和回滚）切回装配体；不带 `component` 的单文档路径保持旧行为。`param_set` 回包新增 `doc` / `docPath`（组件模式另带 `component` / `assembly`），失败回包新增 `stage`（write/rebuild/save）。
+
+### 修复
+- `param_list` 的特征显示尺寸遍历从 `DisplayDimension.GetNext3` 改为 `IFeature.GetNextDisplayDimension` 链（`sw_com.iter_display_dimensions`），避免 SW2024 上每个特征只读到第一个尺寸；组件列尺寸同样受益。
+
+### 离线回归
+- `python scripts/regression_param_component_p2.py` PASS：单文档旧路径、Name2/前缀/文件名/路径匹配、子装配扁平清单兜底、歧义/找不到/非装配/未加载/压缩拒绝、按引用配置读值、组件模式默认配置写入且不动活动配置、`save=true` 保存目标零件、保存失败回滚、无路径写前拒绝、单文档 `save`。
+
 ## [未发布] 2026-12-22（Q13：`param_set` 多配置逐配置写入/回读 + 失败整批回滚）
 
 ### 修复

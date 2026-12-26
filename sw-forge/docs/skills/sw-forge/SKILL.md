@@ -118,7 +118,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 - **drawing（17）**：`drawing_title` `drawing_annotate` `drawing_section` `drawing_export` `drawing_pick` `drawing_dimension` `drawing_dimensions` `drawing_tolerance` `drawing_roughness` `drawing_datum` `dwg_bom` `dwg_read_bom` `dwg_sheet` `dwg_detail_view` `gb_lookup` `drawing_check` `drawing_review`
 - **surface（10）**：`surf_revolve` `surf_sweep` `surf_loft`（支持语义选择器/选择组）`surf_fill`（开放 Options/分辨率/曲率控制）`surf_net_blend`（边界曲面）`surf_stitch` `surf_thicken` `surf_planar` `surf_extrude` `surf_trim`（标准剪裁，支持相交曲面自动 3D 交叉曲线、Remove/Keep selections 用 `points` 点坐标选片，默认 Split all + Natural）
 - **mesh（11）**：`mesh_import` `mesh_info` `mesh_compare` `mesh_to_surface`（版本不适配）；离线逆向 `mesh_components` `mesh_slice` `mesh_views` `mesh_shape_compare` `mesh_convert`（多格式转 STL/3MF，写后回读）；外部适配 `cad_to_mesh`（STEP/IGES→STL）`blender_convert`（BLEND/FBX 等经 Blender 互转）
-- **param（5）**：`param_list` `param_set` `param_config` `param_equation` `param_check`（`param_set` 多配置逐配置回读，失败整批回滚，见 `results[].perConfig`/`rolledBack`/`rollbackFailed`）
+- **param（5）**：`param_list` `param_set` `param_config` `param_equation` `param_check`（`param_set` 多配置逐配置回读，失败整批回滚，见 `results[].perConfig`/`rolledBack`/`rollbackFailed`；两者支持装配体 `component` 维度，读/写目标组件零件并按组件引用配置，`param_set` 可加 `save=true` 保存目标零件）
 - **sheetmetal（1）**：`sheet_metal`
 - **analysis（3）**：`dfm_review` `dfm_profiles` `reference_check`（通用参考核验，参考集可含网格/图片/图纸/文档/CAD，阈值软配置默认不阻断）
 

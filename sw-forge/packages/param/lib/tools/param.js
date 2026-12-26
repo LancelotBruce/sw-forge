@@ -14,14 +14,23 @@ import { textOnly, failure, round } from './common.js'
 export function makeParamTools({ call }) {
   const tools = []
 
+  const componentParam = {
+    type: 'string',
+    description: '装配体中的目标组件：Name2 全名、零件名前缀、文件名或完整路径；留空时操作 doc/当前活动文档',
+  }
+  const targetLine = (d) => (d.component
+    ? `目标: 装配体 ${d.assembly?.title ?? '?'} → 组件 ${d.component.name}${d.component.configuration ? `（配置 ${d.component.configuration}）` : ''} → 零件 ${d.doc ?? '?'}`
+    : null)
+
   tools.push(defineTool({
     name: 'sw_param_list',
-    description: '列出尺寸、配置和方程式。',
+    description: '列出尺寸、配置和方程式；装配体可用 component 指定组件，读取该组件零件的尺寸。',
     parameters: {
       type: 'object',
       properties: {
         limit: { type: 'integer', description: '最多列多少个尺寸，默认 200' },
-        doc: { type: 'string', description: '目标文档名或路径，留空用当前活动文档' },
+        component: componentParam,
+        doc: { type: 'string', description: '目标文档名或路径（带 component 时写装配体），留空用当前活动文档' },
       },
       additionalProperties: false,
     },
@@ -30,10 +39,14 @@ export function makeParamTools({ call }) {
     async execute(args, exec) {
       try {
         const d = await call('param_list', args, exec)
-        const lines = [
-          `文档: ${d.doc ?? '?'}`,
-          `配置: ${(d.configurations ?? []).join(', ') || '(无)'}　当前: ${d.activeConfiguration ?? '?'}`,
-        ]
+        const lines = []
+        const target = targetLine(d)
+        if (target) lines.push(target)
+        lines.push(`文档: ${d.doc ?? '?'}`)
+        lines.push(`配置: ${(d.configurations ?? []).join(', ') || '(无)'}　当前: ${d.activeConfiguration ?? '?'}`)
+        if (d.component?.configuration) {
+          lines.push(`组件引用配置: ${d.component.configuration}（尺寸按此配置读取）`)
+        }
         if (d.equations?.length) {
           lines.push(`方程式 ${d.equations.length} 条:`)
           for (const eq of d.equations) lines.push(`  [${eq.index}] ${eq.text}`)
@@ -56,7 +69,7 @@ export function makeParamTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_param_set',
-    description: '按名字批量改尺寸值。',
+    description: '按名字批量改尺寸值；装配体可用 component 指定组件，save=true 保存目标零件。',
     parameters: {
       type: 'object',
       properties: {
@@ -73,8 +86,10 @@ export function makeParamTools({ call }) {
             additionalProperties: false,
           },
         },
-        scope: { type: 'string', description: 'current / all / 具体配置名，默认 current' },
-        doc: { type: 'string', description: '目标文档名或路径，留空用当前活动文档' },
+        scope: { type: 'string', description: 'current / all / 具体配置名，默认 current；组件模式下 current 指组件引用的配置' },
+        component: componentParam,
+        save: { type: 'boolean', description: '改完并校验成功后原地保存目标文档；组件模式下保存目标零件（不保存装配体），默认 false' },
+        doc: { type: 'string', description: '目标文档名或路径（带 component 时写装配体），留空用当前活动文档' },
       },
       required: ['values'],
       additionalProperties: false,
@@ -89,8 +104,18 @@ export function makeParamTools({ call }) {
           const restored = p.restoreOk ? `（已恢复 ${round(p.restoredMm)} mm）` : ''
           return `    ${p.config || '(活动配置)'}: ${round(p.beforeMm)} → ${p.afterMm == null ? '-' : round(p.afterMm)} mm ${status}${restored}`
         })
+        const target = targetLine(d)
+        const saveLines = () => {
+          if (!d.save?.requested) return []
+          if (d.save.ok) {
+            return [`已保存: ${d.save.path ?? '?'}${d.save.bytes == null ? '' : `（${d.save.bytes} 字节）`}`]
+          }
+          return [`保存失败: ${d.save.error ?? '未知错误'}`]
+        }
         if (d.ok === false) {
-          const lines = [`改尺寸失败（范围 ${d.scope ?? 'current'}）：${d.failure?.error ?? '未知错误'}`]
+          const lines = []
+          if (target) lines.push(target)
+          lines.push(`改尺寸失败（范围 ${d.scope ?? 'current'}）：${d.failure?.error ?? '未知错误'}`)
           for (const item of d.results ?? []) {
             if (!item.ok) lines.push(`  ${item.name || '(空)'}: ${item.error ?? ''}`)
             if (item.perConfig?.length) lines.push(...perCfgLines(item))
@@ -101,9 +126,12 @@ export function makeParamTools({ call }) {
             const failed = (d.rollbackFailed ?? []).map((x) => `${x.name || '文档'}[${x.config || '-'}]: ${x.error}`)
             lines.push(`回滚未完全成功，请检查模型：${failed.join('；') || '未知原因'}`)
           }
+          lines.push(...saveLines())
           return { text: lines.join('\n') }
         }
-        const lines = [`改了 ${d.changed ?? 0} 个尺寸（范围 ${d.scope ?? 'current'}）:`]
+        const lines = []
+        if (target) lines.push(target)
+        lines.push(`改了 ${d.changed ?? 0} 个尺寸（范围 ${d.scope ?? 'current'}）:`)
         for (const item of d.results ?? []) {
           if (item.ok) {
             lines.push(`  ${item.name}: ${round(item.beforeMm)} → ${round(item.afterMm)} mm`)
@@ -119,6 +147,7 @@ export function makeParamTools({ call }) {
         if (sz(d.boxBeforeMm) && sz(d.boxAfterMm)) {
           lines.push(`包围盒: ${sz(d.boxBeforeMm)} → ${sz(d.boxAfterMm)}`)
         }
+        lines.push(...saveLines())
         return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)

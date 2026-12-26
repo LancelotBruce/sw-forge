@@ -208,9 +208,9 @@
 
 | 工具 | 能干什么 |
 | --- | --- |
-| `sw_param_list` | 列出全部尺寸名：特征级走 `GetFirstDisplayDimension` 链，草图特征再补 `D1..Dn@{草图名}` 探测（`source: feature/sketch`）。改外形长宽前先看这里有没有草图尺寸 |
+| `sw_param_list` | 列出全部尺寸名：特征级走 `GetFirstDisplayDimension` 链（`GetNextDisplayDimension` 遍历），草图特征再补 `D1..Dn@{草图名}` 探测（`source: feature/sketch`）。改外形长宽前先看这里有没有草图尺寸。装配体可加 `component`（Name2 全名 / 零件名前缀 / 文件名 / 完整路径）读目标组件零件，尺寸按组件引用配置 `ReferencedConfiguration` 读取；回包带 `component` / `assembly` / `configuration` |
 | `sw_param_check` | 校验尺寸 |
-| `sw_param_set` | 改尺寸值（只认 `sw_param_list` 里出现的名字）；`scope=all`/配置名逐配置 `SET_SPECIFIC` 写入 + `GetSystemValue2` 回读，失败整批回滚；回包带 `perConfig`、`rolledBack`/`rollbackFailed`、`boxBeforeMm`/`boxAfterMm`（仅动到活动配置时） |
+| `sw_param_set` | 改尺寸值（只认 `sw_param_list` 里出现的名字）；`scope=all`/配置名逐配置 `SET_SPECIFIC` 写入 + `GetSystemValue2` 回读，失败整批回滚；回包带 `perConfig`、`rolledBack`/`rollbackFailed`、`boxBeforeMm`/`boxAfterMm`（仅动到活动配置时）。装配体加 `component` 改目标组件零件（默认 `scope=current` 写组件引用配置），`save=true` 校验通过后原地保存目标零件（不保存装配体）；保存失败同样回滚 |
 | `sw_param_config` | 配置管理 |
 | `sw_param_equation` | 方程式：`list` / `add` / `delete`。实测可用，`Add2(-1, '"D1@草图2" = "D1@草图1" + 10', True)` 返回 ≥0 即成功，重建后从动尺寸会跟着走 |
 
