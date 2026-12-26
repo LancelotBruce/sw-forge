@@ -20,6 +20,9 @@ _TRUE_R_RE = re.compile(r"\bTRUE\s+R\b", re.I)
 _DIAM_THREAD_RE = re.compile(r"[ØΦ⌀]\s*M(?=\s*\d)", re.I)
 _THREAD_SPEC_RE = re.compile(
     r"(?<![A-Za-z0-9])M\d+(?:\.\d+)?(?:\s*[×xX]\s*\d+(?:\.\d+)?)?", re.I)
+_COUNT_PREFIX_RE = re.compile(r"^\d+\s*[×xX]\s*$")
+_THREAD_FULL_RE = re.compile(
+    r"^M\d+(?:\.\d+)?(?:\s*[×xX]\s*\d+(?:\.\d+)?)?$", re.I)
 
 
 def normalize_dimension_text(text: Any) -> str:
@@ -70,6 +73,11 @@ def plan_dimension_text(current_prefix: Any = "", current_suffix: Any = "",
     - ``text``：整条显示文字覆盖（SetText(0)），不能与 prefix/suffix 同时用；
     - 自动归一总是生效：``<MOD-DIAM>``→Ø、``<MOD-RADIUS>``→R、``TRUE R``→R、
       ``ØM8``→M8。
+    - 显式 prefix/suffix 归一后若恰好组成完整螺纹标注（如 ``3×`` + ``M8`` /
+      ``M8×1.25``），改用整条覆盖 SetText(0)：SW2025 新建尺寸实测分开写
+      prefix/suffix 不能稳定得到 ``3×M8``，而整条覆盖可。触发条件限定为
+      「计数× + M 规格」且显式给了 prefix/suffix，避免见 M 就把已有自动孔
+      标注（原生会追加 M8）重复写成 ``3×M8M8``。
     """
     if text is not None and (prefix is not None or suffix is not None):
         raise ValueError("text 不能与 prefix/suffix 同时给")
@@ -102,6 +110,27 @@ def plan_dimension_text(current_prefix: Any = "", current_suffix: Any = "",
         m_boundary = re.search(r"[ØΦ⌀]\s*$", target_prefix)
         if m_boundary and re.match(r"M\s*\d", target_suffix):
             target_prefix = target_prefix[:m_boundary.start()].rstrip()
+
+    explicit_parts = prefix is not None or suffix is not None
+    if (explicit_parts
+            and _COUNT_PREFIX_RE.match(target_prefix)
+            and _THREAD_FULL_RE.match(target_suffix)
+            and not (cur_prefix == target_prefix
+                     and cur_suffix == target_suffix)):
+        target_all = normalize_dimension_text(
+            _join_callout(target_prefix, target_suffix))
+        if target_all != cur_all:
+            ops.append({"which": 0, "field": "all", "value": target_all})
+        return {
+            "prefix": target_prefix,
+            "suffix": target_suffix,
+            "all": target_all,
+            "textOverride": True,
+            "normalized": True,
+            "operations": ops,
+            "changed": [op["field"] for op in ops],
+        }
+
     if target_prefix != cur_prefix:
         ops.append({"which": 1, "field": "prefix", "value": target_prefix})
     if target_suffix != cur_suffix:
@@ -127,11 +156,17 @@ def _join_callout(prefix: str, suffix: str) -> str:
 
 
 def plan_merge_callout(n: int, dia_mm: float, prefix: Any = "",
-                       suffix: Any = "", thread_spec: str | None = None) -> dict[str, Any]:
+                       suffix: Any = "", thread_spec: str | None = None,
+                       thread_callout: bool = False) -> dict[str, Any]:
     """规划同径孔合并后的前缀/后缀/显示文字。
 
     螺纹组（原尺寸前缀/后缀里能识别出 M8 等螺纹规格）输出 ``3×M8``，不再
     拼成 ``3×ØM8``；普通光孔仍输出 ``3×Ø6.6``。
+
+    ``thread_callout=True`` 表示这是 SW 自动孔标注：它会在前缀之后原生追加
+    螺纹规格，所以只写 ``prefix="3×"``、``suffix=""``，图面最终由 SW 显示
+    ``3×M8``；``text`` 仅作为期望图面文字供回读校验，不能拿去 SetText(0)
+    （实机那样会变成 ``3×M8M8``）。
     """
     n = int(n)
     cur_prefix = "" if prefix is None else str(prefix)
@@ -141,16 +176,22 @@ def plan_merge_callout(n: int, dia_mm: float, prefix: Any = "",
     norm_suffix = normalize_dimension_text(cur_suffix)
     if spec:
         spec = re.sub(r"\s+", "", str(spec))
-        if spec.lower() in norm_suffix.lower():
+        if thread_callout:
             new_prefix = "%d×" % n
             new_suffix = norm_suffix
+            text = _join_callout(new_prefix, spec if not norm_suffix else norm_suffix)
+        elif spec.lower() in norm_suffix.lower():
+            new_prefix = "%d×" % n
+            new_suffix = norm_suffix
+            text = _join_callout(new_prefix, new_suffix)
         else:
             new_prefix = ("%d×%s" % (n, spec)).replace("Ø", "")
             new_suffix = norm_suffix
-        text = _join_callout(new_prefix, new_suffix)
+            text = _join_callout(new_prefix, new_suffix)
         return {
             "thread": True,
             "threadSpec": spec,
+            "threadCallout": bool(thread_callout),
             "prefix": new_prefix,
             "suffix": new_suffix,
             "text": text,
@@ -164,6 +205,7 @@ def plan_merge_callout(n: int, dia_mm: float, prefix: Any = "",
     return {
         "thread": False,
         "threadSpec": None,
+        "threadCallout": False,
         "prefix": new_prefix,
         "suffix": new_suffix,
         "text": text,

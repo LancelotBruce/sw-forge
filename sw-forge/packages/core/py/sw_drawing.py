@@ -1028,34 +1028,329 @@ def mapping_has_value(mapping: dict[str, Any]) -> bool:
     return any(v is not None and str(v) != "" for v in mapping.values())
 
 
-def mark_model_dimensions_for_drawing(model_doc) -> dict[str, int]:
-    """遍历模型全部特征的 DisplayDimension，把未标记的尺寸置为「用于工程图」。
+NON_DRAWING_DIM_HOST_TYPES = {
+    "RefPlane", "RefAxis", "RefPoint", "RefCurve", "RefSurface",
+    "RefDatum", "Origin", "CoordSys", "CoordinateSystem",
+    "DatumOrigin", "DatumTarget", "CenterOfMass", "Centerline", "CenterMark",
+}
+_SKETCH_DIM_PROBE_LIMIT = 32
 
-    MarkedForDrawing 在 IDisplayDimension 上（IDimension 没有该属性）。
-    已标记的不动；返回扫描/新标记/原本已标记计数。
+
+def _is_non_drawing_dim_host(kind: str) -> bool:
+    """构造/参考几何的宿主是否不应补标工程图尺寸（ProfileFeature 单独处理）。"""
+    k = str(kind or "")
+    return (k in NON_DRAWING_DIM_HOST_TYPES
+            or k.startswith("Ref")
+            or k.startswith("Datum")
+            or k in ("Origin", "CoordSys", "CoordinateSystem"))
+
+
+def _walk_model_features(model_doc) -> list[Any]:
+    """遍历模型全部特征（含 HoleWzd 子特征链）。
+
+    ``sw_read.tree_items`` 只沿 GetNextFeature 走子特征，HoleWzd 下的
+    ``孔螺纹线1/2/3`` 挂在 GetNextSubFeature 兄弟链上，抓不到；这里双向都遍历。
     """
-    scanned = marked = already = 0
-    for _name, _type, feat in tree_items(model_doc):
-        dd = None
+    out: list[Any] = []
+    seen: set[tuple[str, str]] = set()
+
+    def walk_chain(first, next_name: str) -> None:
+        cur = first
+        guard = 0
+        while cur is not None and guard < 5000:
+            guard += 1
+            try:
+                name = str(_value(cur, "Name") or "")
+                kind = str(_value(cur, "GetTypeName2") or "")
+            except Exception:  # noqa: BLE001
+                break
+            key = (name, kind)
+            if key in seen:
+                return
+            seen.add(key)
+            out.append(cur)
+            sub = None
+            try:
+                sub = _value(cur, "GetFirstSubFeature")
+            except Exception:  # noqa: BLE001
+                sub = None
+            if sub is not None:
+                walk_chain(sub, "GetNextSubFeature")
+            try:
+                cur = _value(cur, next_name)
+            except Exception:  # noqa: BLE001
+                break
+
+    try:
+        first = _value(model_doc, "FirstFeature")
+    except Exception:  # noqa: BLE001
+        first = None
+    if first is not None:
+        walk_chain(first, "GetNextFeature")
+    return out
+
+
+def _select_display_dim_by_name(model_doc, full_name: str):
+    """按 FullName 选中模型尺寸，返回 IDisplayDimension（失败返回 None）。"""
+    try:
+        model_doc.ClearSelection2(True)
+        ok = model_doc.Extension.SelectByID2(
+            str(full_name), "DIMENSION", 0.0, 0.0, 0.0,
+            False, 0, empty_dispatch(), 0)
+        if not ok:
+            return None
+        return _value(model_doc.SelectionManager, "GetSelectedObject6", 1, -1)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _set_model_dim_marked(model_doc, full_name: str, value: bool,
+                          fallback_dd=None) -> tuple[bool, str | None]:
+    """写 MarkedForDrawing 并立即回读；优先按 FullName 选中对象写入。
+
+    SW2025 后期绑定下，部分从 Feature.GetFirstDisplayDimension 拿到的
+    DisplayDimension wrapper 直接赋值不落库（基准面2 实测 false 回读 True）；
+    重新 SelectByID2("DIMENSION") 拿到的对象赋值才稳定。写后必回读校验。
+    """
+    target = bool(value)
+    if full_name:
+        sel = _select_display_dim_by_name(model_doc, full_name)
+        if sel is not None:
+            try:
+                sel.MarkedForDrawing = target
+                rb = bool(_value(sel, "MarkedForDrawing"))
+                if rb == target:
+                    return True, None
+            except Exception as exc:  # noqa: BLE001
+                last_err = "%s: %s" % (type(exc).__name__, str(exc)[:100])
+        else:
+            last_err = "SelectByID2 选不中"
+    else:
+        last_err = "缺 FullName"
+    if fallback_dd is not None:
         try:
-            dd = _value(feat, "GetFirstDisplayDimension")
+            fallback_dd.MarkedForDrawing = target
+            rb2 = bool(_value(fallback_dd, "MarkedForDrawing"))
+            if rb2 == target:
+                return True, None
+            last_err += "；fallback 回读仍为 %s" % rb2
+        except Exception as exc:  # noqa: BLE001
+            last_err += "；fallback 失败: %s" % str(exc)[:100]
+    return False, last_err
+
+
+def _feature_display_dim_items(model_doc, name: str, kind: str, feat) -> list[dict[str, Any]]:
+    """枚举一个特征下全部 DisplayDimension。
+
+    先走官方 GetFirstDisplayDimension/GetNext3；ProfileFeature 上 SW 只暴露
+    第一条，AutoDimension2 产生的 D2/D3 等藏在参数表里，再用 Parameter 按
+    D1..Dn 连续探测补全（只读盘点，不改尺寸值）。
+    """
+    items: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+
+    def add_dd(dd, full_name: str = "") -> None:
+        if dd is None:
+            return
+        fn = str(full_name or "")
+        dim = None
+        try:
+            dim = _value(dd, "GetDimension2", 0)
+            if not fn and dim is not None:
+                fn = str(_value(dim, "FullName") or "")
+        except Exception:  # noqa: BLE001
+            dim = None
+        if fn and fn in seen_names:
+            return
+        if fn:
+            seen_names.add(fn)
+        dim_type = None
+        try:
+            dim_type = _value(dd, "GetType")
+            if callable(dim_type):
+                dim_type = dim_type()
+            dim_type = int(dim_type)
+        except Exception:  # noqa: BLE001
+            pass
+        items.append({"fullName": fn, "dd": dd, "dimType": dim_type})
+
+    dd = None
+    try:
+        dd = _value(feat, "GetFirstDisplayDimension")
+    except Exception:  # noqa: BLE001
+        dd = None
+    guard = 0
+    while dd is not None and guard < 256:
+        guard += 1
+        add_dd(dd)
+        try:
+            dd = _value(dd, "GetNext3")
         except Exception:  # noqa: BLE001
             dd = None
-        while dd is not None:
-            scanned += 1
+
+    if kind == "ProfileFeature":
+        for i in range(1, _SKETCH_DIM_PROBE_LIMIT + 1):
+            short = "D%d@%s" % (i, name)
+            dim = None
             try:
-                if bool(_value(dd, "MarkedForDrawing")):
+                dim = model_doc.Parameter(short)
+            except Exception:  # noqa: BLE001
+                dim = None
+            if dim is None:
+                break
+            try:
+                fn = str(_value(dim, "FullName") or short)
+            except Exception:  # noqa: BLE001
+                fn = short
+            if fn in seen_names:
+                continue
+            dd_sel = _select_display_dim_by_name(model_doc, fn)
+            add_dd(dd_sel, fn)
+    return items
+
+
+def mark_model_dimensions_for_drawing(model_doc,
+                                      repair_polluted: bool = True) -> dict[str, Any]:
+    """把模型里该进工程图的尺寸置为 MarkedForDrawing，并清理已知污染。
+
+    原设计链路（T42 审查结论）：
+      - ``hole_std(autoDimension=true)`` → ``sketch_dimension_circles`` 会给孔
+        草图补直径尺寸并置 MarkedForDrawing，这是工程图 Ø6.6/Ø11 的合法来源；
+      - 因此不能按 ``@草图*`` 一刀切删/不标：ProfileFeature 上**已有**的直径
+        尺寸保留，但只保留直径类（IDisplayDimension.GetType()==5），未标记的
+        草图尺寸不再补标（避免构造草图线尺寸混进图面）；
+      - 基准面/基准轴/参考几何的尺寸一律不补标；旧版 markModel 已标脏的
+        （参考几何宿主、草图里的非直径尺寸）在 repair_polluted=True 时恢复
+        为未标记，并在 ``repaired`` 里逐条列出，不静默改动；
+      - 其余实体特征（拉伸/切除/孔/圆角/ICE 等）维持原“未标则补标”。
+
+    注意 SolidityWorks 2025 实测：草图 D2/D3 在 GetFirstDisplayDimension 链
+    里看不到，但 ModelDoc.Parameter("D2@草图10") + SelectByID2("DIMENSION")
+    能读到同一个 IDisplayDimension 并改 MarkedForDrawing，所以这里按 D1..Dn
+    探测只读盘点后再修。
+    """
+    scanned = marked = already = unmarked = skipped = 0
+    repaired: list[dict[str, Any]] = []
+    errors: list[str] = []
+    if model_doc is None:
+        return {"scanned": 0, "marked": 0, "already": 0,
+                "unmarked": 0, "skipped": 0, "repaired": [], "errors": []}
+
+    try:
+        features = _walk_model_features(model_doc)
+        feature_kinds: dict[str, str] = {}
+        for feat in features:
+            try:
+                fn = str(_value(feat, "Name") or "")
+                fk = str(_value(feat, "GetTypeName2") or "")
+            except Exception:  # noqa: BLE001
+                continue
+            if fn:
+                feature_kinds.setdefault(fn, fk)
+        seen_full_names: set[str] = set()
+        for feat in features:
+            try:
+                name = str(_value(feat, "Name") or "")
+                kind = str(_value(feat, "GetTypeName2") or "")
+            except Exception:  # noqa: BLE001
+                continue
+            # 同一个尺寸会被多个特征暴露（如凸台-拉伸2/草图5 都返回
+            # D1@基准面2、CBORE 返回 Thru Hole Dia.@草图9），必须按 FullName
+            # 去重，并按尺寸真正的宿主特征（FullName 第二段）分类，不能按
+            # 暴露它的容器特征分类，否则会把参考/草图尺寸又补标回来。
+            if kind in NON_DRAWING_DIM_HOST_TYPES or _is_non_drawing_dim_host(kind):
+                pass
+            elif kind != "ProfileFeature" and not kind:
+                continue
+            items = _feature_display_dim_items(model_doc, name, kind, feat)
+            for item in items:
+                dd = item["dd"]
+                full_name = item["fullName"]
+                if full_name:
+                    if full_name in seen_full_names:
+                        continue
+                    seen_full_names.add(full_name)
+                owner = name
+                if full_name.count("@") >= 2:
+                    owner = full_name.split("@")[1]
+                host_kind = feature_kinds.get(owner, kind)
+                scanned += 1
+                dim_type = item["dimType"]
+                try:
+                    is_marked = bool(_value(dd, "MarkedForDrawing"))
+                except Exception as exc:  # noqa: BLE001
+                    errors.append("%s: 读 MarkedForDrawing 失败: %s"
+                                  % (full_name or name, str(exc)[:100]))
+                    continue
+
+                if _is_non_drawing_dim_host(host_kind):
+                    if not is_marked:
+                        skipped += 1
+                        continue
+                    if not repair_polluted:
+                        skipped += 1
+                        continue
+                    ok_set, err = _set_model_dim_marked(
+                        model_doc, full_name, False, fallback_dd=dd)
+                    if ok_set:
+                        unmarked += 1
+                        repaired.append({
+                            "name": full_name, "host": owner,
+                            "hostType": host_kind,
+                            "dimType": dim_type,
+                            "reason": "reference geometry host not for drawing",
+                        })
+                    else:
+                        errors.append("%s: 清除参考几何标记失败: %s"
+                                      % (full_name, err))
+                    continue
+
+                if host_kind == "ProfileFeature":
+                    # hole_std 合法补标只产生直径尺寸；线性定位/构造尺寸不补标。
+                    if not is_marked:
+                        skipped += 1
+                        continue
+                    if dim_type == 5:  # swDimensionType_Diameter
+                        already += 1
+                        continue
+                    if not repair_polluted:
+                        skipped += 1
+                        continue
+                    ok_set, err = _set_model_dim_marked(
+                        model_doc, full_name, False, fallback_dd=dd)
+                    if ok_set:
+                        unmarked += 1
+                        repaired.append({
+                            "name": full_name, "host": owner,
+                            "hostType": host_kind,
+                            "dimType": dim_type,
+                            "reason": "sketch non-diameter dimension not from hole_std",
+                        })
+                    else:
+                        errors.append("%s: 清除草图非直径标记失败: %s"
+                                      % (full_name, err))
+                    continue
+
+                # 实体特征：保持“未标记 → 补标记”
+                if is_marked:
                     already += 1
                 else:
-                    dd.MarkedForDrawing = True
-                    marked += 1
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                dd = _value(dd, "GetNext3")
-            except Exception:  # noqa: BLE001
-                dd = None
-    return {"scanned": scanned, "marked": marked, "already": already}
+                    ok_set, err = _set_model_dim_marked(
+                        model_doc, full_name, True, fallback_dd=dd)
+                    if ok_set:
+                        marked += 1
+                    else:
+                        errors.append("%s: 补标失败: %s"
+                                      % (full_name or name, err))
+    finally:
+        try:
+            model_doc.ClearSelection2(True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    return {"scanned": scanned, "marked": marked, "already": already,
+            "unmarked": unmarked, "skipped": skipped,
+            "repaired": repaired, "errors": errors}
 
 
 def sketch_dimension_circles(doc, sketch_name: str,
@@ -1386,6 +1681,84 @@ def _model_hole_diameter_counts(model_doc, tol: float = 0.01) -> dict[float, int
     return counts
 
 
+def _model_cosmetic_threads(model_doc, tol: float = 0.01) -> dict[str, Any]:
+    """读取模型 CosmeticThread 的装饰螺纹定义（公称直径计数，独立于圆柱面统计）。
+
+    实机事实（SW2025 SP5.0，2026-12-26 圆盘提手座_v2 probe）：
+      - HoleWzd 子特征 ``孔螺纹线1/2/3`` 挂在 GetFirstSubFeature → GetNextSubFeature
+        链上，Feature.GetDefinition() 可读：ThreadCallout='M8 Tapped Hole'、
+        Diameter=0.0078m（7.8 = 孔标注显示值），M6 为 6.0；
+      - 这与 ops_cosmetic.py 记录的独立 InsertCosmeticThread3 生成
+        ``装饰螺纹线1`` 抛“找不到成员”是两类来源，不能把任一结论硬套到另一类；
+      - 这里绝不静默吞错：读失败/缺字段都会进 errors，由合并回包原样带出。
+    """
+    out: dict[str, Any] = {"entries": [], "errors": []}
+    if model_doc is None:
+        return out
+    visited: set[tuple[str, str]] = set()
+
+    def walk(feat) -> None:
+        name = "?"
+        kind = "?"
+        try:
+            name = str(_value(feat, "Name") or "")
+            kind = str(_value(feat, "GetTypeName2") or "")
+        except Exception:  # noqa: BLE001
+            pass
+        key = (name, kind)
+        if key in visited:
+            return
+        visited.add(key)
+        if kind == "CosmeticThread":
+            try:
+                definition = _value(feat, "GetDefinition")
+                if definition is None:
+                    raise RuntimeError("GetDefinition 返回 None")
+                callout = str(_value(definition, "ThreadCallout") or "")
+                dia_raw = _value(definition, "Diameter")
+                if dia_raw is None:
+                    raise RuntimeError("GetDefinition 缺 Diameter")
+                spec = drawing_dim_text.find_thread_spec(callout)
+                if not spec:
+                    raise RuntimeError("ThreadCallout 未识别出螺纹规格: %r" % callout)
+                dia_mm = round(float(dia_raw) * 1000.0, 3)
+                out["entries"].append({
+                    "name": name,
+                    "callout": callout,
+                    "threadSpec": spec,
+                    "diaMm": dia_mm,
+                })
+            except Exception as exc:  # noqa: BLE001
+                out["errors"].append("%s: 读取 CosmeticThread 定义失败: %s"
+                                     % (name, str(exc)[:140]))
+        try:
+            sub = _value(feat, "GetFirstSubFeature")
+        except Exception:  # noqa: BLE001
+            sub = None
+        guard = 0
+        while sub is not None and guard < 256:
+            guard += 1
+            walk(sub)
+            try:
+                sub = _value(sub, "GetNextSubFeature")
+            except Exception:  # noqa: BLE001
+                break
+
+    try:
+        top = _value(model_doc, "FirstFeature")
+    except Exception:  # noqa: BLE001
+        top = None
+    guard = 0
+    while top is not None and guard < 5000:
+        guard += 1
+        walk(top)
+        try:
+            top = _value(top, "GetNextFeature")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
 def _display_dim_counts_by_dia(drw, tol: float = 0.01) -> list[dict[str, Any]]:
     """遍历图纸全部视图显示尺寸，按直径（mm）分组计数，返回 [{dia,count}] 按 dia 升序。"""
     vals: list[float] = []
@@ -1451,16 +1824,31 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
     仅 1 条时由模型同径数补回）、``drawingCount``、``modelCount`` 各自保留；
     ``verified`` 三态——无可合并项且无错误为 None（并置 ``skipped=true``）、
     合并且重建后每径恰 1 条为 True、有错误或条数不为 1 为 False。
+
+    T42 审查口径：
+      - 公称螺纹直径计数（CosmeticThread.Diameter，7.8/6.0）与底孔圆柱面计数
+        （6.8/5.0）分开，不混用 max()；分组按 (直径, 螺纹规格) 区分。
+      - 图面 >=2 条时 N 只按图面条数，不被模型同径凸台/外圆柱放大；
+        图面 ==1 条才用模型同径数量补 N。
+      - 自动孔标注（threadCallout）只写 prefix="3×"、suffix=""，由 SW 原生
+        追加 M8；图面最终文字校验在 ops_drawing 合并后导出 PDF 回读，
+        独立回包字段 ``textVerified`` / ``textErrors``（离线无 PDF 时为 null）。
     """
     out: dict[str, Any] = {
         "enabled": True, "groups": [], "removed": 0, "added": 0, "leader": False,
         "after": [], "verified": None, "skipped": False, "errors": [],
+        "textVerified": None, "textErrors": [],
     }
     tol = max(0.0, float(dia_tolerance_mm))
     model_hole_counts = _model_hole_diameter_counts(model_doc, tol)
+    thread_info = _model_cosmetic_threads(model_doc, tol)
+    thread_entries = thread_info.get("entries") or []
+    thread_by_name = {e["name"]: e for e in thread_entries if e.get("name")}
+    out["modelThreads"] = thread_entries
+    out["modelThreadErrors"] = list(thread_info.get("errors") or [])
 
     # 遍历全部视图的显示尺寸（与 drawing_normalize_diameter_symbols 同口径）
-    found: list[tuple[str, Any, float]] = []
+    found: list[dict[str, Any]] = []
     vw = None
     try:
         vw = _value(drw, "GetFirstView")
@@ -1493,8 +1881,32 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
                     if dim is None:
                         continue
                     val = round(float(dim.SystemValue) * 1000.0, 3)
-                    if val > 0:
-                        found.append((vname, dd, val))
+                    if val <= 0:
+                        continue
+                    full_name = str(_value(dim, "FullName") or "")
+                    owner = full_name.split("@")[1] if full_name.count("@") >= 2 else ""
+                    try:
+                        prefix = _value(dd, "GetText", 1)
+                        suffix = _value(dd, "GetText", 2)
+                    except Exception:  # noqa: BLE001
+                        prefix, suffix = "", ""
+                    prefix = "" if prefix is None else str(prefix)
+                    suffix = "" if suffix is None else str(suffix)
+                    spec = drawing_dim_text.find_thread_spec(prefix, suffix)
+                    auto_callout = False
+                    ent = thread_by_name.get(owner)
+                    # 自动孔标注按“图面尺寸宿主是否是 CosmeticThread 且直径匹配”
+                    # 判定，不能因为前缀里已混入 M8（历史污染/导入值）就当成
+                    # 普通尺寸：SW 原生仍会追加 M8，前缀写 3×M8 会显示 3×M8M8。
+                    if (ent is not None
+                            and abs(float(ent.get("diaMm", 0.0)) - val) <= tol):
+                        spec = str(ent.get("threadSpec") or "") or spec
+                        auto_callout = bool(spec)
+                    found.append({
+                        "view": vname, "dd": dd, "dia": val,
+                        "owner": owner, "prefix": prefix, "suffix": suffix,
+                        "threadSpec": spec, "threadCallout": auto_callout,
+                    })
                 except Exception:  # noqa: BLE001
                     pass
         try:
@@ -1502,33 +1914,56 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
         except Exception:  # noqa: BLE001
             break
 
-    # 按直径分组（容差内归一组），只处理 count>=2 的组
+    # 按 (直径容差, 螺纹规格) 分组，避免同直径光孔/螺纹孔误合并。
     buckets: list[dict[str, Any]] = []
-    for vname, dd, dia in found:
+    for rec in found:
+        spec_key = str(rec.get("threadSpec") or "").lower()
         hit = None
         for b in buckets:
-            if abs(b["dia"] - dia) <= tol:
+            if abs(b["dia"] - rec["dia"]) <= tol and b["threadKey"] == spec_key:
                 hit = b
                 break
         if hit is None:
-            buckets.append({"dia": dia, "items": [(vname, dd)]})
+            buckets.append({
+                "dia": rec["dia"], "threadKey": spec_key,
+                "threadSpec": rec.get("threadSpec"),
+                "items": [rec],
+            })
         else:
-            hit["items"].append((vname, dd))
-    buckets.sort(key=lambda b: b["dia"])
+            hit["items"].append(rec)
+    buckets.sort(key=lambda b: (b["dia"], b["threadKey"]))
+
+    def thread_model_count(dia: float, spec: str | None) -> int:
+        if not spec:
+            return 0
+        want = str(spec).lower()
+        cnt = 0
+        for e in thread_entries:
+            if (str(e.get("threadSpec") or "").lower() == want
+                    and abs(float(e.get("diaMm", 0.0)) - dia) <= tol):
+                cnt += 1
+        return cnt
 
     for b in buckets:
         items = b["items"]
         dia = b["dia"]
+        thread_spec = b.get("threadSpec")
+        is_thread = bool(thread_spec)
         # N 取数口径（2026-12-12 修订）：图面优先——图面上同径有几条标注就
         # 说明用户想合并几条，绝不因模型里还有同径凸台/轴而放大 N。
         #   图面 >=2 条：n=图面条数，完全不看模型数（G21 孔 vs 凸台反例）；
         #   图面 ==1 条：n=max(1, 模型同径数)，仅此情形靠模型补回被 SW 自动
         #               去重吞掉的数量信息（同一草图多圆/阵列孔裸 Ø）；
         #   图面 ==0 条：不处理。
-        # nSource 记录本次 N 的来源，便于回包核对，不再只看 count。
+        # 螺纹用 CosmeticThread 公称直径计数；光孔用圆柱面统计，两套分开。
         drawing_count = len(items)
-        model_count = model_hole_counts.get(
-            next((c for c in model_hole_counts if abs(c - dia) <= tol), None), 0)
+        if is_thread:
+            model_count = thread_model_count(dia, thread_spec)
+            model_count_source = "cosmeticThread"
+        else:
+            model_count = model_hole_counts.get(
+                next((c for c in model_hole_counts if abs(c - dia) <= tol), None), 0)
+            model_count_source = "cylinderSurface"
         if drawing_count >= 2:
             n, n_source = drawing_count, "drawing"
         elif drawing_count == 1:
@@ -1536,36 +1971,66 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
         else:
             continue
         if n < 2:
-            # 图面 1 条且模型也数不到第二条：裸 Ø 无需加前缀，也不算合并组
-            continue
-        texts: list[tuple[str, str]] = []
-        for _, _dd in items:
+            # 图面 1 条且模型也数不到第二条：裸 Ø 无需加前缀、也不算合并组；
+            # 但单条自动孔标注若前缀被写成 Ø/3×M8（SW 还会原生追加 M8），
+            # 仍要归一为「前缀空 + SW 追加 M6/M8」，否则图面是 ØM6 / M8M8。
+            lead = items[0]
+            auto_single = bool(
+                is_thread and lead.get("threadCallout") and not lead.get("suffix"))
+            if not auto_single:
+                continue
+            new_prefix, new_suffix = "", ""
+            text = str(thread_spec or lead.get("threadSpec") or "")
+            if lead["prefix"] == new_prefix and lead["suffix"] == new_suffix:
+                continue
+            out["groups"].append({
+                "dia": dia, "count": 1,
+                "drawingCount": drawing_count, "modelCount": model_count,
+                "modelCountSource": model_count_source,
+                "nSource": n_source, "text": text,
+                "isThread": True,
+                "threadSpec": thread_spec,
+                "threadCallout": True,
+                "normalizedOnly": True,
+                "prefix": new_prefix, "suffix": new_suffix,
+                "owners": [it.get("owner") for it in items],
+            })
             try:
-                _p = _value(_dd, "GetText", 1)
-                _s = _value(_dd, "GetText", 2)
-            except Exception:  # noqa: BLE001
-                _p, _s = "", ""
-            texts.append(("" if _p is None else str(_p),
-                          "" if _s is None else str(_s)))
-        thread_spec = drawing_dim_text.find_thread_spec(
-            *[t for pair in texts for t in pair])
-        lead_prefix, lead_suffix = texts[0]
+                lead["dd"].SetText(1, new_prefix)
+                if lead["suffix"]:
+                    lead["dd"].SetText(2, new_suffix)
+            except Exception as exc:  # noqa: BLE001
+                out["errors"].append("dia %g: 单条螺纹标注 SetText 失败: %s" % (
+                    dia, str(exc)[:120]))
+            continue
+        lead = items[0]
+        lead_prefix, lead_suffix = lead["prefix"], lead["suffix"]
+        # 自动孔标注（prefix=Ø、suffix 为空，M8 由 SW 原生追加）走
+        # thread_callout 分支：只写 prefix=3×，不写 suffix/M。
+        use_thread_callout = bool(
+            is_thread and any(it.get("threadCallout") for it in items)
+            and not lead_suffix)
         plan = drawing_dim_text.plan_merge_callout(
-            n, dia, lead_prefix, lead_suffix, thread_spec=thread_spec)
+            n, dia, lead_prefix, lead_suffix, thread_spec=thread_spec,
+            thread_callout=use_thread_callout)
         text = plan["text"]
         out["groups"].append({
             "dia": dia, "count": n,
             "drawingCount": drawing_count, "modelCount": model_count,
+            "modelCountSource": model_count_source,
             "nSource": n_source, "text": text,
             "isThread": bool(plan["thread"]),
             "threadSpec": plan["threadSpec"],
+            "threadCallout": bool(use_thread_callout),
             "prefix": plan["prefix"], "suffix": plan["suffix"],
+            "owners": [it.get("owner") for it in items],
         })
         # 冗余条：GetAnnotation().Select2 + EditDelete（只留第一条）；
         # 删除失败必须进 errors，不能静默吞掉——否则回包 groups 说已合并、
         # 图上却仍是 N 条，调用方被误导。
         if len(items) >= 2:
-            for _, dd in items[1:]:
+            for it in items[1:]:
+                dd = it["dd"]
                 label = ""
                 try:
                     label = str(_value(dd, "Name") or "")
@@ -1594,12 +2059,12 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
                 except Exception as exc:  # noqa: BLE001
                     out["errors"].append("dia %g: 删除异常: %s" % (
                         dia, str(exc)[:120]))
-        # 保留条改前缀（普通孔 N×Ø，螺纹 N×M；必要时同步归一后缀）
+        # 保留条改前缀（普通孔 N×Ø，螺纹 N×M；自动孔标注只写前缀让 SW 追加 M）
         if n >= 2:
             try:
-                items[0][1].SetText(1, plan["prefix"])
-                if plan["suffix"] != lead_suffix:
-                    items[0][1].SetText(2, plan["suffix"])
+                lead["dd"].SetText(1, plan["prefix"])
+                if (not use_thread_callout) and plan["suffix"] != lead_suffix:
+                    lead["dd"].SetText(2, plan["suffix"])
             except Exception as exc:  # noqa: BLE001
                 out["errors"].append("dia %g: SetText 失败: %s" % (
                     dia, str(exc)[:120]))
@@ -1614,16 +2079,19 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
     # EditDelete 静默失败时回包仍写 count:3，图上却还是 3 条。
     after = _display_dim_counts_by_dia(drw, tol)
     out["after"] = after
-    expected = {g["dia"]: 1 for g in out["groups"]}
+    expected_counts: dict[float, int] = {}
+    for g in out["groups"]:
+        expected_counts[g["dia"]] = expected_counts.get(g["dia"], 0) + 1
     # verified 三态：无可合并项且无错误 → None + skipped=true（单孔零件不
     # 该显示成 false 像坏了）；有合并且全部验过 → true；有错误或重建后
-    # 条数不为 1 → false。
+    # 条数不为目标条数 → false。图面文字是否真的显示 3×M8 另由
+    # textVerified 回读确认（离线 fake 无 PDF 时为 None，不伪装已验证）。
     if not out["groups"] and not out["errors"]:
         out["skipped"] = True
         out["verified"] = None
-    elif out["errors"] or not all(
-            next((a["count"] for a in after if abs(a["dia"] - d) <= tol), 0) == 1
-            for d in expected):
+    elif out["errors"] or out.get("textErrors") or not all(
+            next((a["count"] for a in after if abs(a["dia"] - d) <= tol), 0)
+            == need for d, need in expected_counts.items()):
         out["verified"] = False
     else:
         out["verified"] = True

@@ -48,14 +48,22 @@ def test_plan_dimension_text() -> None:
     expect(p["prefix"] == "Ø" and p["changed"] == ["prefix"], "应改 <MOD-DIAM>")
     p = dt.plan_dimension_text(current_prefix="Ø", current_suffix="",
                                prefix="3×", suffix="M8")
-    expect(p["prefix"] == "3×" and p["suffix"] == "M8", f"显式前缀后缀应生效：{p}")
+    expect(p["prefix"] == "3×" and p["suffix"] == "M8"
+           and p["textOverride"] and p["all"] == "3×M8",
+           f"显式 3× + M8 应下沉为整条 3×M8 覆盖：{p}")
     p = dt.plan_dimension_text(current_prefix="Ø", current_suffix="M8")
-    expect(p["prefix"] == "" and p["suffix"] == "M8",
-           f"prefix=Ø + suffix=M8 应归一为 M8（不拼出 ØM8）：{p}")
+    expect(p["prefix"] == "" and p["suffix"] == "M8"
+           and not p["textOverride"],
+           f"已有 Ø + M8 自动归一应只清 Ø（不覆盖）是：{p}")
     expect(p["changed"] == ["prefix"], f"应只清掉 prefix 的 Ø：{p}")
     p = dt.plan_dimension_text(prefix="3×Ø", suffix="M8")
-    expect(p["prefix"] == "3×" and p["suffix"] == "M8",
-           f"显式 3×Ø + M8 应归一为 3×M8：{p}")
+    expect(p["prefix"] == "3×" and p["suffix"] == "M8"
+           and p["textOverride"] and p["all"] == "3×M8",
+           f"显式 3×Ø + M8 应归一为整条 3×M8 覆盖：{p}")
+    # 触发条件必须窄：不是完整计数×+M规格组合时仍走 prefix/suffix
+    p = dt.plan_dimension_text(prefix="R", suffix="M8")
+    expect(not p["textOverride"] and p["prefix"] == "R" and p["suffix"] == "M8",
+           f"非计数×+M 组合不应整条覆盖：{p}")
     p = dt.plan_dimension_text(current_prefix="", current_suffix="", current_all="",
                                text="3×ØM8")
     expect(p["all"] == "3×M8" and p["textOverride"], f"text 覆盖应归一：{p}")
@@ -81,6 +89,12 @@ def test_merge_callout_plan() -> None:
     plain = dt.plan_merge_callout(3, 6.6, prefix="Ø", suffix="")
     expect(plain["text"] == "3×Ø6.6" and not plain["thread"],
            f"光孔仍为 3×Ø6.6：{plain}")
+    # 自动孔标注：SW 原生追加 M8，只能写 prefix=3×、suffix 留空
+    auto = dt.plan_merge_callout(3, 7.8, prefix="Ø", suffix="",
+                                 thread_spec="M8", thread_callout=True)
+    expect(auto["prefix"] == "3×" and auto["suffix"] == ""
+           and auto["text"] == "3×M8" and auto["threadCallout"],
+           f"自动孔标注应只改前缀 3×、期望显示 3×M8：{auto}")
 
 
 class FakeDD:
@@ -119,7 +133,7 @@ class FakeDD:
         return True
 
     def GetDimension2(self, idx):
-        return FakeDim(self.value * 0.001)
+        return FakeDim(self.value * 0.001, self.name)
 
     def GetAnnotation(self):
         return self.ann
@@ -130,9 +144,9 @@ class FakeDD:
 
 
 class FakeDim:
-    def __init__(self, value_m):
+    def __init__(self, value_m, full_name="D1@草图1"):
         self.SystemValue = value_m
-        self.FullName = "D1@草图1"
+        self.FullName = full_name
 
 
 class FakeAnn:
@@ -220,8 +234,9 @@ def test_apply_dimension_text() -> None:
     expect(dd2.prefix == "Ø", f"<MOD-DIAM> 应改成 Ø：{dd2.prefix}")
     dd3 = FakeDD(prefix="Ø", suffix="")
     info3 = anno.apply_dimension_text_to_dd(dd3, prefix="3×", suffix="M8")
-    expect(dd3.prefix == "3×" and dd3.suffix == "M8", "显式 prefix/suffix 应写入")
-    expect(info3["prefix"] == "3×" and info3["suffix"] == "M8", "应回读 prefix/suffix")
+    expect(dd3.prefix == "3×M8" and dd3.suffix == ""
+           and info3["all"] == "3×M8" and info3["textOverride"],
+           "显式 3× + M8 应走规则层整条覆盖并回读 3×M8")
     dd4 = FakeDD(prefix="Ø", suffix="M8")
     info4 = anno.apply_dimension_text_to_dd(dd4, text="3×ØM8")
     expect(dd4.prefix == "3×M8" and dd4.suffix == "" and info4["all"] == "3×M8"
@@ -279,6 +294,122 @@ def test_merge_thread_and_plain() -> None:
     expect(g2["text"] == "2×Ø6.6" and not g2["isThread"], f"光孔仍应 N×Ø：{g2}")
     expect(plain_dds[0].prefix == "2×Ø" and len(drw2.view.dds) == 1,
            "光孔保留条前缀应为 2×Ø 且仅剩 1 条")
+
+
+class FakeThreadDef:
+    def __init__(self, callout, dia_m):
+        self.ThreadCallout = callout
+        self.Diameter = dia_m
+
+
+class FakeFeat:
+    def __init__(self, name, kind, subs=None, next_sub=None, nxt=None,
+                 thread_def=None):
+        self.Name = name
+        self._kind = kind
+        self._subs = list(subs or [])
+        self._next_sub = next_sub
+        self._next = nxt
+        self._def = thread_def
+
+    def GetTypeName2(self):
+        return self._kind
+
+    def GetFirstSubFeature(self):
+        return self._subs[0] if self._subs else None
+
+    def GetNextSubFeature(self):
+        return self._next_sub
+
+    def GetNextFeature(self):
+        return self._next
+
+    def GetDefinition(self):
+        if self._def is None:
+            raise RuntimeError("<unknown>.GetDefinition")
+        return self._def
+
+    def GetFirstDisplayDimension(self):
+        return None
+
+
+class FakeModel:
+    def __init__(self, first):
+        self.FirstFeature = first
+
+    def GetBodies2(self, kind, visible):
+        return []
+
+    def ClearSelection2(self, flag):
+        return True
+
+
+def test_merge_thread_auto_callout_from_model() -> None:
+    t1 = FakeFeat("孔螺纹线1", "CosmeticThread",
+                  thread_def=FakeThreadDef("M8 Tapped Hole", 0.0078))
+    t2 = FakeFeat("孔螺纹线2", "CosmeticThread",
+                  thread_def=FakeThreadDef("M8 Tapped Hole", 0.0078))
+    t3 = FakeFeat("孔螺纹线3", "CosmeticThread",
+                  thread_def=FakeThreadDef("M8 Tapped Hole", 0.0078))
+    t1._next_sub, t2._next_sub = t2, t3
+    top = FakeFeat("M8 Tapped Hole1", "HoleWzd", subs=[t1])
+    model = FakeModel(top)
+    dds = [FakeDD(prefix="Ø", suffix="",
+                  name="D1@孔螺纹线%d@Fake.Part" % i, value=7.8)
+           for i in (1, 2, 3)]
+    drw = FakeDRW(dds)
+    attach_anns(drw)
+    out = sw_dwg.drawing_merge_diameter_annotations(drw, model_doc=model)
+    expect(out["verified"] is True and not out["errors"], f"应通过条数校验：{out}")
+    expect(out["textVerified"] is None and not out["textErrors"],
+           "离线无 PDF 时 textVerified 应为 None，不能伪装已验证")
+    g = out["groups"][0]
+    expect(g["isThread"] and g["threadSpec"] == "M8"
+           and g["threadCallout"] is True and g["prefix"] == "3×"
+           and g["suffix"] == "" and g["text"] == "3×M8",
+           f"自动孔标注应只改前缀为 3×、期望 3×M8：{g}")
+    expect(g["modelCount"] == 3 and g["modelCountSource"] == "cosmeticThread",
+           f"螺纹公称计数应来自 CosmeticThread：{g}")
+    remain = dds[0]
+    expect(remain.prefix == "3×" and remain.suffix == "",
+           f"自动孔标注不能把 M8 再写回 suffix（会 3×M8M8）：{remain.prefix!r}/{remain.suffix!r}")
+
+
+def test_merge_thread_auto_callout_polluted_and_single() -> None:
+    """实机暴露：导入前缀已带 3×M8、单条 M6 前缀=Ø，都必须归一。"""
+    t1 = FakeFeat("孔螺纹线1", "CosmeticThread",
+                  thread_def=FakeThreadDef("M8 Tapped Hole", 0.0078))
+    t2 = FakeFeat("孔螺纹线2", "CosmeticThread",
+                  thread_def=FakeThreadDef("M8 Tapped Hole", 0.0078))
+    t3 = FakeFeat("孔螺纹线3", "CosmeticThread",
+                  thread_def=FakeThreadDef("M8 Tapped Hole", 0.0078))
+    t4 = FakeFeat("孔螺纹线4", "CosmeticThread",
+                  thread_def=FakeThreadDef("M6 Tapped Hole", 0.0060))
+    t1._next_sub, t2._next_sub, t3._next_sub = t2, t3, t4
+    top = FakeFeat("M8 Tapped Hole1", "HoleWzd", subs=[t1])
+    model = FakeModel(top)
+    dds = [
+        FakeDD(prefix="3×M8", suffix="", name="D2@孔螺纹线1@Fake.Part", value=7.8),
+        FakeDD(prefix="Ø", suffix="", name="D2@孔螺纹线2@Fake.Part", value=7.8),
+        FakeDD(prefix="Ø", suffix="", name="D2@孔螺纹线3@Fake.Part", value=7.8),
+        FakeDD(prefix="Ø", suffix="", name="D2@孔螺纹线4@Fake.Part", value=6.0),
+    ]
+    drw = FakeDRW(dds)
+    attach_anns(drw)
+    out = sw_dwg.drawing_merge_diameter_annotations(drw, model_doc=model)
+    expect(out["verified"] is True and not out["errors"], f"应通过条数校验：{out}")
+    g_by_dia = {g["dia"]: g for g in out["groups"]}
+    g8, g6 = g_by_dia[7.8], g_by_dia[6.0]
+    expect(g8["threadCallout"] is True and g8["prefix"] == "3×"
+           and g8["suffix"] == "" and g8["text"] == "3×M8",
+           f"已带 3×M8 的自动孔标注也必须只留 3× 前缀：{g8}")
+    expect(g6["threadCallout"] is True and g6.get("normalizedOnly") is True
+           and g6["prefix"] == "" and g6["text"] == "M6",
+           f"单条 M6 自动孔标注应清掉 Ø 前缀：{g6}")
+    remain = [d for d in dds if d.name in ("D2@孔螺纹线1@Fake.Part", "D2@孔螺纹线4@Fake.Part")]
+    expect(len(remain) == 2 and remain[0].prefix == "3×" and remain[0].suffix == ""
+           and remain[1].prefix == "" and remain[1].suffix == "",
+           f"图面最终应只有 3× + 原生 M8 与原生 M6：{[(d.prefix, d.suffix) for d in remain]}")
 
 
 def test_legacy_normalize_path() -> None:
@@ -413,6 +544,8 @@ def main() -> None:
         test_apply_dimension_text,
         test_pick_index_cache_and_view_activation,
         test_merge_thread_and_plain,
+        test_merge_thread_auto_callout_from_model,
+        test_merge_thread_auto_callout_polluted_and_single,
         test_legacy_normalize_path,
         test_delete_fallback_annotation,
     ]

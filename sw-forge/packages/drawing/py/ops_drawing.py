@@ -55,6 +55,119 @@ def _count_dxf_entities(path):
     return counts
 
 
+def _pdf_text_normalize(text):
+    """PDF 抽取文字归一：Ø 落成 Θ/Φ/⌀、数字间 x/X、行内空格/拆行。
+
+    保留行分隔符（每行内去空白），避免把相邻两条独立标注粘成
+    ``3×M8M62×Ø11`` 后误判成重复 M8；同一标注行内拆开仍会拼回。
+    """
+    s = "" if text is None else str(text)
+    s = (s.replace("Θ", "Ø").replace("Φ", "Ø")
+         .replace("⌀", "Ø").replace("∅", "Ø"))
+    lines = []
+    for line in s.replace("\r", "\n").split("\n"):
+        line = re.sub(r"(?<=\d)\s*[xX]\s*(?=\d|M)", "×", line)
+        line = re.sub(r"\s+", "", line)
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _verify_merge_text_pdf(drw, merge):
+    """T42：合并后导出临时 PDF，回读图面真实文字，确认 3×M8 等确实生效。
+
+    只数尺寸条数无法发现 ``3×M8M8`` / ``3×ØM8``；这里独立给 textVerified
+    （true/false/null）与 textErrors。若环境无 PDF 导出/PyMuPDF，textVerified
+    保持 null（不可伪称已验证），不抛错打断已完成的合并。
+    """
+    if not isinstance(merge, dict) or not merge.get("groups"):
+        return merge
+    merge.setdefault("textErrors", [])
+    pdf_path = os.path.join(
+        tempfile.gettempdir(),
+        "sw_forge_merge_%s.pdf" % os.getpid())
+    try:
+        result = _extension_save_as(drw, pdf_path)
+        if not result.get("ok"):
+            merge["textVerified"] = None
+            merge["textVerify"] = {
+                "source": "pdf", "available": False,
+                "error": "PDF 导出失败（错误 %s / 警告 %s）"
+                         % (result.get("errors"), result.get("warnings")),
+            }
+            return merge
+        try:
+            import pymupdf as fitz  # type: ignore
+        except Exception:  # noqa: BLE001
+            try:
+                import fitz  # type: ignore
+            except Exception as exc:  # noqa: BLE001
+                merge["textVerified"] = None
+                merge["textVerify"] = {
+                    "source": "pdf", "available": False,
+                    "error": "缺少 PyMuPDF，无法回读 PDF 文字: %s"
+                             % str(exc)[:100],
+                }
+                return merge
+        doc = fitz.open(pdf_path)
+        try:
+            raw = "\n".join(page.get_text() for page in doc)
+        finally:
+            try:
+                doc.close()
+            except Exception:  # noqa: BLE001
+                pass
+        compact = _pdf_text_normalize(raw)
+        missing = []
+        bad = []
+        for g in merge.get("groups") or []:
+            expected = _pdf_text_normalize(g.get("text") or "")
+            if not expected:
+                continue
+            if g.get("isThread"):
+                pat = re.escape(expected) + r"(?![0-9A-Za-z×])"
+            else:
+                pat = re.escape(expected) + r"(?![0-9.])"
+            if not re.search(pat, compact):
+                missing.append(expected)
+            spec = _pdf_text_normalize(g.get("threadSpec") or "")
+            if g.get("isThread") and spec:
+                candidates = [expected + spec]
+                if spec in expected:
+                    candidates.append(expected.replace(spec, "Ø" + spec))
+                for cand in candidates:
+                    if cand in compact and cand not in bad:
+                        bad.append(cand)
+        if missing or bad:
+            merge["textVerified"] = False
+            errs = ["PDF 未找到标注文字 %s" % m for m in missing]
+            errs += ["PDF 出现异常标注文字 %s" % b for b in bad]
+            merge["textErrors"] = list(merge.get("textErrors") or []) + errs
+            merge["verified"] = False
+        else:
+            merge["textVerified"] = True
+        merge["textVerify"] = {
+            "source": "pdf", "available": True,
+            "expected": [g.get("text") for g in merge.get("groups") or []],
+            "missing": missing, "bad": bad,
+        }
+        return merge
+    except Exception as exc:  # noqa: BLE001
+        merge["textVerified"] = None
+        merge["textVerify"] = {
+            "source": "pdf", "available": False,
+            "error": "%s: %s" % (type(exc).__name__, str(exc)[:140]),
+        }
+        return merge
+    finally:
+        for p in (pdf_path, pdf_path + ".bak"):
+            try:
+                if os.path.exists(p):
+                    os.remove(p)
+            except OSError:
+                pass
+
+
 def op(cls=None):
     """注册装饰器（与文档类 op 同款）。"""
     def wrap(func):
@@ -66,18 +179,20 @@ def op(cls=None):
 
 
 def _model_path(args, drw):
-    """显式 model 优先；否则尝试从图纸取引用模型路径（取不到返回 None）。"""
+    """显式 model 优先；否则从图纸引用模型取路径（取不到返回 None）。
+
+    实机 SW2025 后期绑定下 DrawingDoc.GetModelPath 不存在（抛
+    ``<unknown>.GetModelPath``），旧 try/except 直接吞成 None，导致
+    drawing_annotate 的 mergeSameDia 拿不到 model_doc、自动螺纹标注被
+    误当光孔拼成 ``3×Ø7.8``。这里改用已验证的 drawing_referenced_model。
+    """
     model = str(args.get("model") or "").strip()
     if model:
         return _abs_path(model)
     try:
-        path = sw_com.doc_path(drw)
-        # 图纸自身路径不是模型；图纸引用模型用 GetModelPath（本机后期绑定可能缺失）
-        getter = getattr(drw, "GetModelPath", None)
-        if callable(getter):
-            ref = getter()
-            if ref:
-                return _abs_path(str(ref))
+        ref = sw_com.drawing_referenced_model(drw)
+        if isinstance(ref, dict) and ref.get("path"):
+            return _abs_path(str(ref["path"]))
     except Exception:  # noqa: BLE001
         pass
     return None
@@ -188,6 +303,7 @@ def drawing_annotate(args):
         try:
             result["merge"] = sw_com.drawing_merge_diameter_annotations(
                 drw, float(args.get("diaToleranceMm", 0.01)), model_doc=model_doc)
+            _verify_merge_text_pdf(drw, result.get("merge"))
         except Exception as exc:  # noqa: BLE001
             result["merge"] = {"error": "%s: %s" % (
                 type(exc).__name__, str(exc)[:140])}

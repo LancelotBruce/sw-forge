@@ -17,8 +17,15 @@
    传 None 直接抛「类型不匹配 -2147352571」，与选什么无关。
 3. 它是**注解**不是实体特征：挂在特征树「注解」文件夹下，
    顶层 `doc.FirstFeature → GetNextFeature` 链看不到，要用 `doc.FeatureByName("装饰螺纹线1")`。
-4. 参数**回读不了**：Feature.GetDefinition() 对 CosmeticThread 抛「找不到成员」；
-   判成功只认：返回的 Feature 名字非空 + 类型 CosmeticThread + 截图见孔口牙线。
+4. 参数**回读分两类来源**（2026-12-26 实机补充）：
+   - 独立 `InsertCosmeticThread3` 生成的「装饰螺纹线1」：仍以 2026-12-16 实测为准，
+     Feature.GetDefinition() 抛「找不到成员」，判成功只能看返回名字 + 类型 +
+     截图孔口牙线；
+   - 异形孔向导 HoleWzd 内部生成的子特征（`孔螺纹线1/2/3`）：挂在
+     GetFirstSubFeature → GetNextSubFeature 兄弟链上，SW2025 SP5.0 实测
+     GetDefinition() 可读，ThreadCallout='M8 Tapped Hole'、Diameter=0.0078m；
+     工程图同径合并用它区分公称螺纹直径与底孔圆柱面（见 sw_drawing.py
+     `_model_cosmetic_threads`）。两类来源不要互相套用结论。
 5. 纯注释特征：体积/表面积一点不变（实测 9665.950 / 4398.1 加前加后相同），不是失败。
 6. 直径/深度单位：Diameter、Depth 传**米**（0.012 = 12 mm）；端点/盲孔深度 Depth=0 即可。
 7. 2026-12-24：点选失败时不再只抛一句 NO_EDGE。自动按两条线索吸附真实孔口圆边：
