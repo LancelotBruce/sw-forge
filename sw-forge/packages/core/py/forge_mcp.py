@@ -1133,7 +1133,8 @@ def _run_op_payload(display_name, op, payload):
         body = {"ok": False, "code": reply.get("code"),
                 "message": reply.get("message"), "op": op}
         # M6/R5：把结构化门禁/重试字段一并透传，调用方不用猜。
-        for key in ("retryable", "retry_hint", "blocked", "reason"):
+        # T34：`recovery`（恢复建议）同样透传，MCP 侧不用二次推导。
+        for key in ("retryable", "retry_hint", "blocked", "reason", "recovery"):
             if key in reply:
                 body[key] = reply[key]
     try:

@@ -65,6 +65,10 @@ class _Env(object):
         return False
 
 
+class Skip(Exception):
+    pass
+
+
 def test_success_reply_untouched():
     reply = {"ok": True, "data": {"x": 1}}
     out = fs._attach_recovery(dict(reply), "inspect")
@@ -236,11 +240,34 @@ def test_success_path_has_no_recovery():
     assert "recovery" not in reply, reply
 
 
+def test_mcp_failure_payload_keeps_recovery():
+    try:
+        import forge_mcp as fm
+    except Exception as exc:  # noqa: BLE001
+        raise Skip("forge_mcp 不可导入（%s），本机不验 MCP 透传" % exc)
+    reply = {"ok": False, "code": "BAD_REQUEST", "message": "缺 doc",
+             "recovery": {"decision": "replan"}, "retryable": False}
+    saved = _patch(fm.fs, run_op=lambda ops, op, payload: reply)
+    try:
+        out = fm._run_op_payload("sw_x", "save", {})
+    finally:
+        _restore(fm.fs, saved)
+    text = out["content"][0]["text"]
+    body = json.loads(text)
+    assert body["recovery"]["decision"] == "replan", body
+    assert body["retryable"] is False and body["op"] == "save", body
+    assert out["isError"] is True, out
+
+
 def main():
     tests = [v for k, v in sorted(globals().items())
              if k.startswith("test_") and callable(v)]
     for fn in tests:
-        fn()
+        try:
+            fn()
+        except Skip as exc:
+            print("SKIP", fn.__name__, "—", exc)
+            continue
         print("ok", fn.__name__)
     print("PASS %d tests" % len(tests))
 
