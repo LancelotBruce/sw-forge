@@ -20,7 +20,10 @@
    （ISldWorks.GetProcessID）、文档活动配置、`IModelDoc2.GetUpdateStamp`。
    三者任一变化即结构化拒绝，不自动改连前台/别的实例。独立进程执行
    `sw_com.rollback`/`sw_com.save` 改了同一件也会让 update_stamp 变化。确认
-   目标无误后加 `rebind_doc:true` 重发；写成功后自动刷新绑定（包括 update_stamp）。
+   目标无误后加 `rebind_doc:true` 重发；写前校验通过后，写成功会刷新绑定，
+    写操作在 handler 中失败时也会吸收本次调用自身造成的 update_stamp 变化
+    （例如 FeatureFillet3 返回空仍会让 GetUpdateStamp 加 2），避免下一次
+    save 被误判成外部改档。PID / configuration 变化仍不吸收。
 
 关掉：环境变量 `SW_FORGE_DOC_GUARD=off`（排查期用）。
 
@@ -270,6 +273,49 @@ def after_op(op, args) -> None:
                     _ack_set(path, _fingerprint(path))
     finally:
         _PENDING.update(path="", doc=None, sw=None, identity=None, title="")
+
+
+def clear_pending() -> None:
+    """清掉本次写前校验留下的上下文，避免失败调用把旧身份留给下一个 op。"""
+    _PENDING.update(path="", doc=None, sw=None, identity=None, title="")
+
+
+def after_failed_op(op, args) -> None:
+    """写 op 失败后吸收本次调用自身造成的 update_stamp 变化。
+
+    SolidWorks 某些写 API 即使失败（如 FeatureFillet3 返回空）也会让
+    IModelDoc2.GetUpdateStamp 加 2，但几何并没有成功改变。只在「写前绑定 ==
+    本次校验身份」且 PID / configuration 未变时刷新 updateStamp；外部改档、
+    换实例或切配置仍保留拦截。
+    """
+    try:
+        if not enabled():
+            return
+        doc = _PENDING.get("doc")
+        sw = _PENDING.get("sw")
+        pre = _PENDING.get("identity")
+        if doc is None or sw is None or not isinstance(pre, dict):
+            return
+        path = sw_com.doc_path(doc) or _PENDING.get("path") or ""
+        title = sw_com.doc_title(doc) or _PENDING.get("title") or ""
+        prev = _bind_get(path, title)
+        if not isinstance(prev, dict):
+            return
+        for field in _IDENTITY_FIELDS:
+            if prev.get(field) != pre.get(field):
+                return
+        now = _capture_identity(sw, doc)
+        if now.get("processId") != pre.get("processId"):
+            return
+        if now.get("configuration") != pre.get("configuration"):
+            return
+        if now.get("updateStamp") == pre.get("updateStamp"):
+            return
+        _bind_set(path, title, now)
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        clear_pending()
 
 
 def begin_read_display(op, args):
