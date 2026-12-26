@@ -44,7 +44,7 @@ sw-forge-analysis   DFM 工艺自检与分析校验        3 个工具
 | `sw_forge_sketch_face` | 在实体面上建草图（2026-12-10 实机验收：顶面 Φ10 通孔 V=30429.204，比值 1.0000） |
 | `sw_forge_assembly` | 装配：插零件/子装配、固定浮动、组件账、`mate` 建配合（基准面或**实体面**：圆柱/平面几何谓词）、位姿 `move`/`rotate`/`explode`/`replace`/`remove` |
 | `sw_forge_interference_detection` | 干涉检测：重叠组件对与重叠体积 |
-| `sw_forge_bill_of_materials` | BOM：按文件+配置聚合，数量与质量 |
+| `sw_forge_bill_of_materials` | BOM：`top`/`parts` 展开、过滤压缩/包络/排除件、自定义属性（配置覆盖全局）、CSV 导出（UTF-8 BOM + sha256） |
 
 **一个零件的完整流程是 `new → build → inspect → save → close`。** 不 close 就一直占着内存，
 一个零件约 1.6 GB。

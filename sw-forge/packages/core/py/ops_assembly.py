@@ -22,8 +22,12 @@ DSH，收益不抵成本。
   COM_NULL / COM_ERROR / TIMEOUT
 """
 
+import csv
+import hashlib
+import io
 import math
 import os
+import tempfile
 import time
 
 import pythoncom
@@ -2930,46 +2934,302 @@ def _gear_check(doc, args):
 
 # ------------------------------------------------------------ bom
 
+def _bom_flag(comp, name):
+    try:
+        return bool(sw_com._value(comp, name))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _bom_suppressed(comp):
+    flag = _bom_flag(comp, "IsSuppressed")
+    if flag is not None:
+        return flag
+    try:
+        return int(sw_com._value(comp, "GetSuppression")) == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _bom_children(comp):
+    try:
+        raw = sw_com._value(comp, "GetChildren")
+    except Exception:  # noqa: BLE001
+        return []
+    return list(raw) if raw else []
+
+
+def _bom_prop_value(cpm, name, raw):
+    try:
+        got = sw_com.custom_prop_get(cpm, name)
+    except Exception:  # noqa: BLE001
+        return raw
+    if got and got.get("found"):
+        resolved = got.get("resolved")
+        if resolved not in (None, ""):
+            return str(resolved)
+    return raw
+
+
+def _bom_properties(comp, config, wanted):
+    """读组件自定义属性：配置特定值优先，回退文件级全局值。"""
+    props = {}
+    notes = []
+    try:
+        model = sw_com._value(comp, "GetModelDoc2")
+    except Exception as exc:  # noqa: BLE001
+        model = None
+        notes.append("GetModelDoc2 失败：%s" % exc)
+    if model is None:
+        return props, "not loaded (lightweight); resolve it to read properties"
+    wanted_cf = {str(w).casefold(): str(w) for w in wanted}
+    scopes = [str(config or "")]
+    if str(config or ""):
+        scopes.append("")
+    seen = set()
+    for scope in scopes:
+        try:
+            cpm = sw_com.custom_props_manager(model, scope)
+        except Exception as exc:  # noqa: BLE001
+            notes.append("属性管理器(%s)失败：%s" % (scope or "全局", exc))
+            continue
+        if cpm is None:
+            continue
+        try:
+            rows = sw_com.custom_props_list(cpm)
+        except Exception as exc:  # noqa: BLE001
+            notes.append("枚举属性(%s)失败：%s" % (scope or "全局", exc))
+            continue
+        for row in rows:
+            name = str(row.get("name") or "")
+            if not name:
+                continue
+            key_cf = name.casefold()
+            if key_cf in seen:
+                continue
+            if wanted_cf and key_cf not in wanted_cf:
+                continue
+            raw = row.get("value")
+            raw = "" if raw is None else str(raw)
+            if not wanted_cf and raw.strip() == "":
+                continue
+            key = wanted_cf[key_cf] if wanted_cf else name
+            props[key] = _bom_prop_value(cpm, name, raw)
+            seen.add(key_cf)
+    return props, ("；".join(notes) if notes else None)
+
+
+def _bom_prop_get(props, column):
+    if not isinstance(props, dict):
+        return ""
+    if column in props:
+        return str(props.get(column) or "")
+    cf = str(column).casefold()
+    for key, value in props.items():
+        if str(key).casefold() == cf:
+            return "" if value is None else str(value)
+    return ""
+
+
+def _bom_csv_receipt(path, rows, columns):
+    size = os.path.getsize(path)
+    digest = hashlib.sha256()
+    with io.open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return {
+        "path": path,
+        "local_copy": path,
+        "rows": rows,
+        "columns": len(columns),
+        "bytes": size,
+        "size": size,
+        "sha256": digest.hexdigest(),
+    }
+
+
+def _bom_write_csv(target, rows, columns, overwrite=False):
+    target = _abs_path(target)
+    if not str(target).lower().endswith(".csv"):
+        raise sw_com.SwError("BAD_REQUEST：csv 必须指向 .csv 文件")
+    if os.path.exists(target) and not overwrite:
+        raise sw_com.SwError("FILE_EXISTS：目标已存在 %s（要覆盖请传 overwrite=true）" % target)
+    parent = os.path.dirname(target) or "."
+    os.makedirs(parent, exist_ok=True)
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".bom-", suffix=".tmp", dir=parent)
+        with os.fdopen(fd, "w", encoding="utf-8-sig", newline="") as fh:
+            writer = csv.writer(fh, lineterminator="\r\n")
+            writer.writerow(["Item", "File", "Configuration", "Quantity", "Fixed", "Path"] + list(columns))
+            for index, row in enumerate(rows, 1):
+                line = [
+                    index,
+                    row["file"],
+                    row["config"],
+                    row["qty"],
+                    row.get("fixed", 0),
+                    row.get("path") or "",
+                ]
+                line.extend(_bom_prop_get(row.get("properties"), col) for col in columns)
+                writer.writerow(line)
+        os.replace(tmp, target)
+        tmp = None
+    except sw_com.SwError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("WRITE_FAILED：写 BOM CSV 失败（%s: %s）" % (type(exc).__name__, exc))
+    finally:
+        if tmp and os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    if not os.path.exists(target):
+        raise sw_com.SwError("WRITE_FAILED：CSV 未生成：%s" % target)
+    return _bom_csv_receipt(target, len(rows), columns)
+
+
 def bom(args):
-    """物料明细：按"文件+配置"聚合数量，附带固定/压缩状态。"""
+    """物料明细：支持 parts/top、排除压缩/包络/从 BOM 排除件、自定义属性与 CSV 导出。"""
     sw = sw_com.connect()
     doc = _target_doc(sw, args)
     if doc is None:
         raise sw_com.SwError("NO_ACTIVE_DOC：没有活动文档")
     _require_assembly(doc, "BOM")
-    top_only = bool(args.get("top", True))
+    mode_raw = args.get("mode")
+    if mode_raw is None or str(mode_raw).strip() == "":
+        mode = "parts" if args.get("top") is False else "top"
+    else:
+        mode = str(mode_raw).strip().lower()
+    if mode not in ("parts", "top"):
+        raise sw_com.SwError("BAD_REQUEST：mode 只能是 top 或 parts")
     group_by = str(args.get("group_by") or "file").strip().lower()
     if group_by not in ("file", "config"):
         raise sw_com.SwError("BAD_REQUEST：group_by 只能是 file 或 config")
+    try:
+        limit = int(args.get("limit") if args.get("limit") is not None else 1000)
+    except (TypeError, ValueError):
+        raise sw_com.SwError("BAD_REQUEST：limit 必须是 1~5000 的整数")
+    if limit < 1 or limit > 5000:
+        raise sw_com.SwError("BAD_REQUEST：limit 必须在 1~5000 之间（收到 %d）" % limit)
+    raw_props = args.get("properties")
+    if raw_props is None:
+        wanted = []
+    elif isinstance(raw_props, str):
+        wanted = [p.strip() for p in raw_props.split(",") if p.strip()]
+    elif isinstance(raw_props, (list, tuple)):
+        wanted = [str(p).strip() for p in raw_props if str(p).strip()]
+    else:
+        raise sw_com.SwError("BAD_REQUEST：properties 必须是属性名数组或逗号分隔字符串")
+    dedup = []
+    seen_wanted = set()
+    for name in wanted:
+        cf = name.casefold()
+        if cf not in seen_wanted:
+            dedup.append(name)
+            seen_wanted.add(cf)
+    wanted = dedup
+    include_excluded = bool(args.get("includeExcluded", args.get("include_excluded", False)))
+    include_suppressed = bool(args.get("includeSuppressed", args.get("include_suppressed", False)))
+    include_envelope = bool(args.get("includeEnvelope", args.get("include_envelope", False)))
+    overwrite = bool(args.get("overwrite", False))
 
-    comps = _components(doc, top_only=top_only)
+    filters = {"suppressed": 0, "envelope": 0, "excluded": 0}
     index, rows = {}, []
-    for comp in comps:
+    prop_cache = {}
+
+    def add_component(comp):
         info = _comp_info(comp)
-        if info.get("suppressed"):
-            continue
-        key = (info["path"] or info["name"], info["config"] if group_by == "config" else "")
+        key = (
+            (info["path"] or info["name"]).casefold(),
+            info["config"].casefold() if group_by == "config" else "",
+        )
         if key not in index:
-            index[key] = {
+            row = {
                 "path": info["path"],
                 "file": os.path.basename(info["path"]) if info["path"] else info["name"],
                 "config": info["config"],
                 "qty": 0,
                 "fixed": 0,
+                "properties": {},
             }
-            rows.append(index[key])
-        index[key]["qty"] += 1
+            index[key] = row
+            rows.append(row)
+        row = index[key]
+        row["qty"] += 1
         if info.get("fixed"):
-            index[key]["fixed"] += 1
+            row["fixed"] += 1
+        cache_key = ((info["path"] or info["name"]).casefold(), info["config"].casefold())
+        if cache_key not in prop_cache:
+            prop_cache[cache_key] = _bom_properties(comp, info["config"], wanted)
+        props, note = prop_cache[cache_key]
+        for prop_name, prop_value in props.items():
+            row["properties"].setdefault(prop_name, prop_value)
+        if note and not row.get("propertiesNote"):
+            row["propertiesNote"] = note
 
-    return {
+    def walk(comp, depth=0):
+        if depth > 32:
+            return
+        if not include_suppressed and _bom_suppressed(comp):
+            filters["suppressed"] += 1
+            return
+        if not include_excluded and _bom_flag(comp, "ExcludeFromBOM"):
+            filters["excluded"] += 1
+            return
+        if not include_envelope and _bom_flag(comp, "IsEnvelope"):
+            filters["envelope"] += 1
+            return
+        info = _comp_info(comp)
+        path_lower = str(info.get("path") or "").lower()
+        is_part = path_lower.endswith(".sldprt")
+        if mode == "parts" and not is_part:
+            for child in _bom_children(comp):
+                walk(child, depth + 1)
+            return
+        add_component(comp)
+
+    for comp in _components(doc, top_only=True):
+        walk(comp, 0)
+
+    rows.sort(key=lambda r: (str(r["file"]).casefold(), str(r["config"]).casefold(), str(r["path"]).casefold()))
+    for idx, row in enumerate(rows, 1):
+        row["item"] = idx
+    columns = list(wanted)
+    if not columns:
+        seen_cols = set()
+        for row in rows:
+            for name in (row.get("properties") or {}):
+                cf = str(name).casefold()
+                if cf not in seen_cols:
+                    columns.append(str(name))
+                    seen_cols.add(cf)
+    items = []
+    for row in rows[:limit]:
+        item = dict(row)
+        item["properties"] = dict(row.get("properties") or {})
+        items.append(item)
+    result = {
         "assembly": sw_com.doc_title(doc),
+        "mode": mode,
         "groupBy": group_by,
         "itemCount": len(rows),
+        "returnedCount": len(items),
         "instanceCount": sum(r["qty"] for r in rows),
-        "items": rows,
-        "note": "压缩的组件不计入；quantity 是实例数，不是不同文件数。",
+        "leftOut": sum(filters.values()),
+        "filters": filters,
+        "columns": columns,
+        "items": items,
+        "truncated": len(rows) > len(items),
+        "note": "mode=parts 递归展开子装配只计零件，mode=top 只数顶层组件；压缩/包络/从 BOM 排除默认不计"
+                "（可用 includeSuppressed/includeEnvelope/includeExcluded 保留）；quantity 是实例数；"
+                "自定义属性配置特定值优先于文件全局值；CSV 导出全量行，不受 limit 截断。",
     }
+    csv_arg = args.get("csv")
+    if csv_arg is not None and str(csv_arg).strip():
+        result["csv"] = _bom_write_csv(str(csv_arg), rows, columns, overwrite=overwrite)
+    return result
 
 
 # ------------------------------------------------------------ study

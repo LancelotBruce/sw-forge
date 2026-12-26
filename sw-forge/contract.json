@@ -1233,7 +1233,7 @@
       "name": "bom",
       "package": "core",
       "file": "packages/core/py/ops_assembly.py",
-      "doc": "物料明细：按\"文件+配置\"聚合数量，附带固定/压缩状态。",
+      "doc": "物料明细：支持 parts/top、排除压缩/包络/从 BOM 排除件、自定义属性与 CSV 导出。",
       "support": {
         "level": "stable"
       }

@@ -143,7 +143,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `journal_mark` | 在流水账里打标记（参数是 `note`）。**建议每轮任务开工/收尾各打一条**，回看时能直接看到每段在做什么 | `note` |
 | `assembly` | 装配：加零件、定位、配合 | `action` `components` `x` `y` `z` `top` `config` |
 | `interference` | 干涉检查 | `coincident` `limit` |
-| `bom` | 物料清单 | `group_by` `top` |
+| `bom` | 物料清单：`mode`(top/parts)、过滤、自定义属性、CSV 导出 | `mode` `group_by` `properties` `csv` `overwrite` `limit` `includeSuppressed` `includeEnvelope` `includeExcluded` |
 | `get_props` | 读自定义属性（名称/代号/材料/备注…） | `doc` `props` |
 | `set_props` | 写自定义属性（**必须存在盘前写**，否则装配/BOM 读到模板默认值） | `doc` `props` |
 | `dwg_bom` | 装配工程图插 GB 明细表 | `doc` `sheet` `view` `bomType`(parts/top) `useAnchorPoint` `anchor` `xMm` `yMm` `template` `autoBalloon` |

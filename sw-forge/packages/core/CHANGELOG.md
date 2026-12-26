@@ -1,5 +1,17 @@
 # 版本记录
 
+## [未发布] 2026-12-26（P3：BOM 完整语义与导出）
+
+- `bom`（`sw_forge_bill_of_materials`）新增 `mode=top|parts`：`top` 只数顶层组件（默认，兼容旧行为）；`parts` 递归展开子装配只计零件，子装配被跳过时整棵子树不计；旧参数 `top=false` 仍兼容映射 `parts`。
+- 默认排除压缩（`IsSuppressed`/`GetSuppression`）、包络（`IsEnvelope`）、从 BOM 排除（`ExcludeFromBOM`）组件，回包带 `leftOut` 与 `filters` 分类计数；`includeSuppressed` / `includeEnvelope` / `includeExcluded` 可保留对应组件。
+- 新增 `properties`（属性名数组，缺省收集所有非空属性）：从组件 `GetModelDoc2` 读自定义属性，配置特定值优先于文件全局值，公式取求值结果；轻化/未加载件返回空属性与 `propertiesNote`；条目带 `properties`，回包 `columns` 给出列名。
+- 新增 `csv` 导出：UTF-8 BOM、RFC 4180 转义、列头 `Item,File,Configuration,Quantity,Fixed,Path` + 属性列，全量导出不受 `limit` 截断；目标已存在且 `overwrite=false` 报 `FILE_EXISTS`，非 `.csv` 报 `BAD_REQUEST`；回包 `csv{path,rows,bytes,sha256,...}`。`limit` 仅截断回包条目（1~5000，默认 1000，回包带 `returnedCount`/`truncated`）。
+- JS schema/输出、`TOOLS.md`、`packages/core/README.md`、`NOTES-internals.md`、`contract.json` 的 `bom` 摘要同步；不新增工具/op。
+- 离线回归 `scripts/regression_bom_p3.py` PASS：覆盖 top/parts 递归、三类过滤、属性配置覆盖与公式求值、轻化提示、`limit` 截断、CSV 转义/BOM 头/覆盖保护/回执及错误路径。
+
+### 实机验收
+- **未验收**（截至 2026-12-26）：离线回归与 `py_compile` / `node --check` 通过；实机装配 BOM 与 CSV 导出待 SolidWorks 空闲后补验。
+
 ## [未发布] 2026-12-26（T30 切片：切除反侧切除 `flip_side` + 回读）
 
 - `packages/core/py/sw_feature.py`：`_cut_args` 新增 `flip_side` 并写入 `FeatureCut4` 第 2 个参数 `Flip`（反侧切除/保留侧切换，对应 `IExtrudeFeatureData2.FlipSideToCut`）；新增 `_read_definition_flip_side` 写后回读（读不到返回 `null`，不猜）。`extrude(..., flip_side=False)` / `build` 的 `extrude`/`cut` 步（支持 `flip_side`，cut 步兼容 `flip` 别名）透传该参数；非切除传 `flip_side` 写前报 `BAD_REQUEST`。回包新增 `flipSide/requestedFlipSide/actualFlipSide/readbackFlipSide/flipSideVerified/flipSideConsistent`，回读不一致或请求 true 却读不到定义时带 warning；原有方向 warning 改为合并输出不互相覆盖。

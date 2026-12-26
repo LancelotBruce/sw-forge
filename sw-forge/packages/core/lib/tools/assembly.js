@@ -382,13 +382,25 @@ export function makeAssemblyTools({ call }) {
 
   const bom = defineTool({
     name: 'sw_forge_bill_of_materials',
-    description: '统计装配体物料明细。',
+    description: '统计装配体物料明细：支持顶层/展开零件、排除压缩/包络/从BOM排除件、自定义属性与 CSV 导出。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
+        mode: { type: 'string', enum: ['top', 'parts'], description: 'top=只数顶层组件（默认）；parts=递归展开子装配，只计零件' },
+        top: { type: 'boolean', description: '兼容旧参数：未给 mode 时，true=top、false=parts；已给 mode 时忽略' },
         group_by: { type: 'string', enum: ['file', 'config'], description: 'file=按文件聚合，config=文件+配置分别算，默认 file' },
-        top: { type: 'boolean', description: '只看顶层组件，默认 true' },
+        properties: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '要读的组件自定义属性名；不传则收集所有非空属性（配置特定值覆盖文件全局值）',
+        },
+        csv: { type: 'string', description: '导出 CSV 的路径（必须 .csv；写全量行，不受 limit 截断）' },
+        overwrite: { type: 'boolean', description: 'CSV 已存在时是否覆盖，默认 false' },
+        limit: { type: 'integer', description: '回包最多返回多少项（CSV 仍写全量），默认 1000，范围 1~5000' },
+        includeExcluded: { type: 'boolean', description: '包含 ExcludeFromBOM 组件（默认 false 排除）' },
+        includeSuppressed: { type: 'boolean', description: '包含压缩组件（默认 false 排除）' },
+        includeEnvelope: { type: 'boolean', description: '包含包络组件（默认 false 排除）' },
         doc: { type: 'string', description: '目标装配文档；留空用当前活动文档' },
       },
     },
@@ -397,11 +409,27 @@ export function makeAssemblyTools({ call }) {
     async execute(args, exec) {
       try {
         const d = await call('bom', args, exec)
-        const lines = [`${d.assembly}：${d.itemCount} 项 / ${d.instanceCount} 件`]
+        const lines = [`${d.assembly}：${d.returnedCount ?? d.itemCount} / ${d.itemCount} 项 / ${d.instanceCount} 件（mode=${d.mode ?? 'top'}）`]
+        if (d.leftOut) {
+          const f = d.filters ?? {}
+          const parts = []
+          if (f.suppressed) parts.push(`压缩 ${f.suppressed}`)
+          if (f.envelope) parts.push(`包络 ${f.envelope}`)
+          if (f.excluded) parts.push(`排除 ${f.excluded}`)
+          lines.push(`  已跳过 ${d.leftOut} 项：${parts.join('、') || d.leftOut}`)
+        }
         for (const item of d.items ?? []) {
-          lines.push(`  ${item.qty} × ${item.file}（${item.config || '?'}）${item.fixed ? ` 固定 ${item.fixed}` : ''}`)
+          let line = `  ${item.qty} × ${item.file}（${item.config || '?'}）`
+          if (item.fixed) line += ` 固定 ${item.fixed}`
+          const props = item.properties ?? {}
+          const keys = Object.keys(props)
+          if (keys.length) line += `；${keys.map((k) => `${k}=${props[k]}`).join('，')}`
+          lines.push(line)
+          if (item.propertiesNote) lines.push(`    （属性：${item.propertiesNote}）`)
         }
         if (!d.itemCount) lines.push('  空装配，没有可统计的组件')
+        if (d.truncated) lines.push(`（只返回前 ${d.returnedCount} 项；传 limit 或看 CSV 全量）`)
+        if (d.csv) lines.push(`CSV：${d.csv.path}（${d.csv.rows} 行，${d.csv.bytes} bytes）`)
         return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)
