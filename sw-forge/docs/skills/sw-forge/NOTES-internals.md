@@ -135,7 +135,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `drawing_dimension` | 同源双实体建驱动尺寸 + 值自检回滚 | `view` `a` `b` `kind`(auto/horizontal/vertical/diameter/radius) `textMm` `expect_mm` `tol_mm` `doc` |
 | `drawing_dimensions` | 列 / 删 / 移视图内已有尺寸（含图纸视图） | `action`(list/delete/move) `view` `name` `positionMm` `doc` |
 | `gb_lookup` | 查国标表：公差带极限偏差、平键键槽剖面（零依赖，不碰 SW） | `zone`+`d` 或 `keywayD` |
-| `drawing_check` | 标注文本国标核查，20 类纯文字/声明规则（零依赖，不碰 SW） | `texts` `material` `keyway` `sections` `sectionViews` `datums` `gdtRefs` |
+| `drawing_check` | 国标审图（不碰 SW）：文本模式 20 类零依赖规则；`file` 模式离线审图覆盖 64 类（PDF/DXF/位图，依赖 PyMuPDF/Pillow+numpy 可选，DXF 有纯标准库兜底） | `texts` `material` `keyway` `sections` `sectionViews` `datums` `gdtRefs`；文件模式 `file` `tilesDir` |
 | `drawing_review` | 只读图面自检：视图比例/越界/原始 token/模型尺寸导入状态 | `marginMm` `includeModelDims` `scaleTol` `limit` `doc` |
 | `dfm_review` | 可制造性检查（JSON 规则包引擎，不碰 COM 也能跑；`dfm/rules/*.json` 内置，`rule_packs` 可覆盖） | `process` `profiles` `rule_packs` |
 | `dfm_profiles` | 列可用工艺档与内置规则包摘要 | `profiles` / `rulePacks` `rulesDir` |

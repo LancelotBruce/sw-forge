@@ -34,6 +34,7 @@
 > **材料与截图（2026-12-13 续）**：新增 5 个只走 Python 桥、未注册 JS 工具的 op——`material`（指派材料）、`materials`（材料库诊断/近似名）、`capture`（宽幅单视角截图）、`ref_geometry`（参考几何显示开关）、`sketch_lengths`（草图段长求和，API 米 → ×1000 mm）。
 > **工程图 2D 标注（2026-12-13 续）**：新增 3 个只走 Python 桥、未注册 JS 工具的 op——`drawing_pick`（视图内可见实体拾取）、`drawing_dimension`（同源双实体建尺寸 + 值自检回滚）、`drawing_dimensions`（列/删/移已有尺寸，含图纸视图）。详见 `packages/core/CHANGELOG.md` 的「工程图 2D 标注 P0」段与 G29。
 > **国标文本核查（2026-12-13 续）**：再新增 2 个只走 Python 桥、未注册 JS 工具的 op——`gb_lookup`（GB/T 1800.2-2020 极限偏差 / GB/T 1095-2003 键槽剖面查表）、`drawing_check`（标注文本国标核查，ERROR/WARN/INFO 清单）。零第三方依赖（纯 `re`），不碰 SolidWorks。**只判文字层**：文字压线/线宽分层/粗糙度符号朝向不判——SW 导出的 PDF 上实测 `thick_lines=0`、`roughness_symbols_detected=0`、白底遮罩为 0，硬判一张图会吐 24 条假 ERROR。
+> **国标离线审图全量本地适配（2026-12-26 T40 C/D 收口）**：移植并本地化 `gb-drawing-kit`（MIT）的矢量/位图审图模块，上游 64 条规则码全部落地——纯文字/声明 20 类 + 离线矢量 41 条（PDF/DXF）+ 位图 4 条。`drawing_check` / `sw_dwg_check` 新增 `file`（与 `texts/keyway` 二选一）与 `tilesDir`：`file` 模式按后缀分发 `.pdf`（PyMuPDF）、`.dxf`（有 ezdxf 优先，否则内置纯标准库 ASCII DXF 读取器）、位图/扫描 PDF（Pillow+numpy+PyMuPDF）；缺可选依赖返回 `DEPENDENCY_MISSING`，不支持的格式返回 `UNSUPPORTED_FORMAT`。`PROJECTION_SYMBOL_ERROR` 本地补了标题栏第一角投影符号矢量几何检查（左小右大圆台 + 右侧同心圆）；纯标准库解析 TTF/TTC cmap 兜底 `FONT_GLYPH_MISSING`。不新增工具/op 计数。
 > 桥 op **140 个**（2026-12-22 加 `selftest` / `health_check` / `recover` 等；完整口径以 `contract.json` 为准）。101 个注册工具与 140 个 op **不是一一对应**：工具层按包注册且名称与 op 不同名（`sw_forge_mass_properties` ↔ `inspect`、`sw_dwg_view` ↔ `drawing`）；39 个只有 op 的入口一律走 `sw_op` / `sw_call_tool` 兜底（名单见文首），其中 15 个开发/日志/文件/运维 op 为 2026-12-26 第二批入口瘦身从 JS 工具下沉。
 >
 > **单一契约（2026-12-21，K2）**：工具 / op / MCP 工具的唯一同源账本是仓库根 `contract.json`（由 `scripts\contract.py` 从代码扫描生成，纯标准库、任意 Python 3.9+ 可跑）：`ops`（137 个，名字/包/文件/摘要）、`tools`（99 个，名字/包/文件/调用的 op）、`mcpTools`（3 个）、`opOnly`（38 个）、`counts.byPackage`。`python scripts\contract.py --check` 校验契约与代码一致，并核对 README / TOOLS / SKILL 三份文档的计数、「只有 op」名单、TOOLS 工具清单覆盖与 SKILL op 覆盖；`--sync` 重写契约并把三份文档里的计数改对（名单缺新名字时如实报错不代写）。新增 op 只改 `ops_*.py` 一处再跑 `--sync`。
@@ -107,7 +108,7 @@
 | `sw_dwg_sheet` | 图纸管理：`action=list/new/activate`，`paper` 选 a0–a4，新建后把图纸比例压到指定值 |
 | `sw_dwg_detail_view` | 局部放大视图：在父视图画放大圆生成，`label` 省略自动 A/B/C 并跳过 I/O |
 | `sw_gb_lookup` | 纯查表（不碰 SW）：`zone`+`d` 查公差带极限偏差（GB/T 1800.2-2020）；`keyway_d` 查平键键槽 b/h/t1/t2（GB/T 1095-2003） |
-| `sw_dwg_check` | 标注文本国标核查（纯文本，20 类）：乱码/缺字占位、旧标准号/连字符数量、尺寸语法与重复 Φ、螺纹/孔写法、螺纹深度矛盾、材料与硬度矛盾、旧布氏代号、调质+高 HRC、偏差上下颠倒、粗糙度句式歧义/附加参数单用/旧“其余”、GD&T 误加 Φ、GD&T 框格引用未声明基准、剖切符号↔剖视图标题配对、剖视字母撞基准、键槽与 GB 不符。只判文字层 |
+| `sw_dwg_check` | 国标审图（不碰 SW）：纯文本模式 20 类规则（乱码/旧标准号/尺寸语法与重复 Φ/螺纹孔写法/螺纹深度/材料与硬度/旧布氏代号/调质+高 HRC/偏差颠倒/粗糙度句式/GD&T 未声明基准/剖视配对/剖视字母撞基准/键槽）；传 `file` 时按离线文件审图覆盖全部 64 类规则（PDF/DXF/位图，支持 `tilesDir`）。 |
 | `sw_dwg_review` | **图面自检报告（只读、无弹窗、不保存）**：检查视图完整性（`expectedViewCount`/`expectedViews` 缺项报 `VIEW_MISSING`）、视图比例是否一致、`GetOutline` 是否越过 4 mm 安全边/纸边、显示尺寸是否残留 `<MOD-DIAM>`/`<MOD-RADIUS>` 等原始 token、参考模型已标记尺寸是否已导入当前图纸、标题栏占位（`TITLE_PLACEHOLDER`）/未解析公式（`TITLE_LINK_UNRESOLVED`）/期望字段（`expectTitle`，缺报 `TITLE_FIELD_MISSING`）；返回分项 `checks`、`issues`、`summary`，不改图/不标尺寸 |
 
 ### sheetmetal — `sw-forge-sheetmetal`（1 个：位置已留，后续钣金工具落这里；2026-12-21 从 core 拆出）

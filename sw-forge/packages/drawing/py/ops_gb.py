@@ -97,6 +97,9 @@ def drawing_check(args):
     """国标标注文本核查（纯文本，不碰 SolidWorks）。
 
     args:
+      file      可选，离线图纸文件路径（.pdf/.dxf/.png/.jpg/.jpeg/.bmp/.tif/.tiff/.webp）；
+                传入后按文件整体审图，与 texts/keyway 文本模式二选一。
+      tilesDir  可选，位图/扫描件审图切片输出目录。
       texts     标注文本数组，一条一个标注（如 "Φ18H11(+0.110/0)"、"M10-6H"）。
       material  标题栏材料牌号（如 "45钢" / "HT200"），用于查材料与工艺矛盾。
       keyway    键槽实测/标注值：[{d,b,t1,h}]，与 GB/T 1095-2003 对照。
@@ -105,13 +108,42 @@ def drawing_check(args):
       gdtRefs   形位公差框格内的基准引用（["A"] / ["A-B"]）；与 datums 同时给时校验引用是否已声明。
       sectionViews 剖视图标题（["A—A"]）；明确传入时与 sections 双向配对。
 
-    只判"不看几何也能判死"的国标错误；文字压线/线宽/粗糙度符号朝向一律不判
-    （那些在 SolidWorks 导出的 PDF 上做不准，实测误报率极高）。
+    文本模式只判"不看几何也能判死"的国标错误；文件模式覆盖 64 类国标审图规则
+    （矢量 PDF/DXF、扫描件与位图）；可选依赖 PyMuPDF/Pillow/ezdxf 缺失时明确报错。
     """
     texts = [str(t) for t in _as_list(args.get("texts", args.get("text"))) if str(t).strip()]
+    file_path = str(args.get("file", args.get("filePath", args.get("file_path"))) or "").strip()
+    if file_path:
+        if texts or args.get("keyway") is not None:
+            return {"ok": False, "code": "BAD_REQUEST",
+                    "message": "file 离线审图与 texts/keyway 文本核查二选一，不要同时传"}
+        abs_path = os.path.abspath(file_path)
+        if not os.path.isfile(abs_path):
+            return {"ok": False, "code": "FILE_NOT_FOUND",
+                    "message": f"图纸文件不存在：{abs_path}"}
+        try:
+            import gb_vector_audit  # 延迟导入：保持纯文本入口零额外依赖
+            report = gb_vector_audit.audit_file(
+                abs_path,
+                tiles_dir=args.get("tilesDir", args.get("tiles_dir")),
+            )
+        except ValueError as exc:
+            return {"ok": False, "code": "UNSUPPORTED_FORMAT", "message": str(exc)}
+        except ImportError as exc:
+            return {"ok": False, "code": "DEPENDENCY_MISSING",
+                    "message": f"缺少离线审图可选依赖：{exc}"}
+        except RuntimeError as exc:
+            return {"ok": False, "code": "DEPENDENCY_MISSING", "message": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "code": "AUDIT_FAILED",
+                    "message": f"离线审图失败：{type(exc).__name__}: {exc}"}
+        report["ok"] = True
+        report["checked"] = {"file": abs_path, "file_type": report.get("file_type")}
+        return report
+
     if not texts and args.get("keyway") is None:
         return {"ok": False, "code": "BAD_REQUEST",
-                "message": "至少要给 texts（标注文本数组）或 keyway"}
+                "message": "至少要给 texts（标注文本数组）、keyway 或 file（图纸文件路径）"}
 
     section_views = args.get("sectionViews", args.get("section_views"))
     if section_views is not None:

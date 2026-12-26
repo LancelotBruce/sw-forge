@@ -64,12 +64,20 @@ export function makeGbTools({ call }) {
     defineTool({
       name: 'sw_dwg_check',
       description:
-        '按国标核查标注文本（纯文本，不碰 SW）：乱码/缺字占位、旧标准号、螺纹/孔写法、小数位数、' +
-        '材料与硬度矛盾、剖切符号与剖视图标题配对、剖视/基准字母重名、GD&T 框格引用未声明基准、' +
-        '键槽标注与 GB/T 1095 不符。只判"不看几何也能判死"的错误。',
+        '按国标核查图纸：纯文本模式判标注乱码/旧标准号/螺纹孔写法/公差配合/材料与硬度矛盾/' +
+        '剖切与剖视配对/基准重名/GD&T 未声明基准/键槽不符；也可传 file 对导出的 PDF/DXF/' +
+        '扫描件/位图做离线整体审图（覆盖 64 类国标审图规则，不碰 SW）。',
       parameters: {
         type: 'object',
         properties: {
+          file: {
+            type: 'string',
+            description: '离线图纸文件路径（.pdf/.dxf/.png/.jpg/.jpeg/.bmp/.tif/.tiff/.webp）；与 texts/keyway 二选一。',
+          },
+          tilesDir: {
+            type: 'string',
+            description: '可选，位图/扫描件审图切图输出目录。',
+          },
           texts: {
             type: 'array',
             items: { type: 'string' },
@@ -105,12 +113,32 @@ export function makeGbTools({ call }) {
         additionalProperties: false,
       },
       output: textOnly,
-      timeoutMs: 30_000,
+      timeoutMs: 120_000,
       async execute(args, exec) {
         try {
           const d = await call('drawing_check', args, exec)
           if (d.ok === false) return { text: `${d.code}: ${d.message}` }
           const s = d.summary ?? {}
+          if (d.file_type) {
+            const pages = s.pages ? `${s.pages} 页` : ''
+            const meta = [String(d.file_type).toUpperCase(), pages, d.sheet_format, d.page_size_mm
+              ? `${d.page_size_mm.width_mm ?? d.page_size_mm[0]}×${d.page_size_mm.height_mm ?? d.page_size_mm[1]} mm`
+              : ''].filter(Boolean).join(' / ')
+            const head = s.passed
+              ? `通过：离线审图未查出硬错${s.warnings ? `（${s.warnings} 条提醒）` : ''}${s.infos ? `（${s.infos} 条提示）` : ''}`
+              : `不合格：${s.errors} 条错误、${s.warnings} 条提醒、${s.infos} 条提示`
+            const lines = [`${head}（${meta}）`]
+            if (d.file) lines.push(`文件：${d.file}`)
+            for (const issue of (d.issues ?? []).slice(0, 15)) {
+              const pos = Array.isArray(issue.bbox_mm) ? ` @[${issue.bbox_mm.map(num).join(',')}]` : ''
+              lines.push(
+                `- [${issue.severity}] ${issue.code}：${issue.message}${pos}` +
+                  (issue.suggestion ? ` → ${issue.suggestion}` : ''),
+              )
+            }
+            if ((d.issues?.length ?? 0) > 15) lines.push(`…共 ${d.issues.length} 条，只列前 15 条`)
+            return { text: lines.join('\n') }
+          }
           const head = s.passed
             ? `通过：${s.checked_texts} 条标注没查出硬错` +
               (s.warnings ? `（${s.warnings} 条提醒）` : '')

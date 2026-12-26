@@ -1,5 +1,17 @@
 # sw-forge-drawing CHANGELOG
 
+## [未发布] 2026-12-26（T40 第五批：C/D 类离线矢量与位图全量本地适配，64/64 收口）
+
+- 新增本地适配模块（移植自 `gb-drawing-kit`，MIT，保留来源说明）：
+  - `gb_vector_audit.py`：矢量 PDF / DXF 审图引擎，覆盖 C 类 41 条规则的本地实现；复用 `gb_check.lookup_iso_tol`；可选依赖 PyMuPDF/ezdxf/Pillow，缺失时按需报错；
+  - `gb_image_audit.py`：位图 / 扫描件 PDF 离线审图，覆盖 D 类 4 条规则（低分辨率、模糊/低对比、彩色/拍照偏色、位图需视觉复核）；
+  - `gb_common.py`：共享图幅表、线段裁剪、字体探测与 DXF 块展开；
+  - `gb_dxf_reader.py`：零依赖 ASCII DXF 读取器，供无 ezdxf 环境兜底（LINE/TEXT/MTEXT/LWPOLYLINE/CIRCLE/ARC/ELLIPSE/HATCH/DIMENSION/INSERT 块展开）。
+- 本地补强：`PROJECTION_SYMBOL_ERROR` 实现标题栏第一角投影符号矢量几何检查（左小右大圆台 + 右侧同心圆，反向/镜像报 ERROR）；`FONT_GLYPH_MISSING` 增加纯标准库 TTF/TTC cmap（format 4/12）兜底；`TEXT_OVERLAP` 等 PDF 碰撞检测与上游一致。
+- `ops_gb.py` / `gb.js`：`drawing_check` / `sw_dwg_check` 新增可选 `file`（与 `texts/keyway` 二选一）与 `tilesDir`，按 `.pdf/.dxf/位图` 分发；缺文件 `FILE_NOT_FOUND`、格式不支持 `UNSUPPORTED_FORMAT`、缺依赖 `DEPENDENCY_MISSING`、与文本参数混传 `BAD_REQUEST`；文件模式返回上游 `summary/issues` 结构并由 JS 格式化。不新增工具/op，计数仍 101 工具 / 140 op。
+- 新增离线回归 `scripts/regression_gb_vector_audit.py`（6/6 PASS）：64 规则码实现覆盖、字体 cmap 兜底、PDF 投影符号正反例、DXF 兜底读取、位图 D 类 4 规则、`drawing_check` 文件模式错误分支；并复跑 `regression_gb_check.py` 9/9 PASS。
+- 至此上游 64 条规则码（A 类 19 + 本地 `HARDNESS_NOTATION`、B 类 0、C 类 41、D 类 4）全部在本地离线落地。
+
 ## [未发布] 2026-12-26（T40 第四批：GD&T 未声明基准，纯文字/声明层收口）
 
 - `gb_check.py`：纯文字/声明规则 19 类 → 20 类，补入上游最后一个纯文字/声明规则 `GDT_UNDEFINED_DATUM`（WARN）：新增可选 `gdtRefs`（公差框格基准引用，`["A"]` / `["A-B"]`），与 `datums` 同时明确传入时逐项核对，引用未声明基准报 WARN；`datums` 显式给 `[]` 表示图面无基准，缺任一输入保持沉默；非纯基准引用条目跳过不猜。
