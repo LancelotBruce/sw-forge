@@ -6,6 +6,7 @@
 - 统一统计内核：`ref_analysis.mesh_stats` 改为基于 `mesh_geom.part_stats`；`mesh_components` / `mesh_views` 与 `measure kind=part` 共用同一套体积/表面积/包围盒/水密/拓扑统计。
 - 技能库同步：`references/delivery-verify.md` 的 `measure` 由“四合一”补全为 7 类 kind（补 `distance`/`part`/`section`）并写清与 `mesh_components`/`mesh_slice`/`inspect` 的边界；`references/reverse.md` 与 `TOOLS.md` 同步边界说明。
 - 回归：`scripts/regression_measure_p5.py` 增加两套内核交叉校验，`regression_measure_p5.py` 与 `regression_ref_tools.py` 均 PASS。
+- 修正体积/质心：`part_stats` 改为全网格有向四面体求和（外壳正、独立内腔壳负），不再逐壳体取 `abs` 相加；中空件恢复“外壳体积减内腔体积”，并补独立内腔壳体与双分离实体回归用例。
 
 ## [未发布] 2026-12-26（verify_delivery 跨 run 回执查找）
 

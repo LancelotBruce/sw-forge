@@ -195,6 +195,35 @@ def test_mesh(tmp):
     assert len(sec3["holeDistancesMm"]) == 1, sec3
     assert approx(sec3["holeDistancesMm"][0]["distanceMm"], 30.0, 1e-2), sec3["holeDistancesMm"]
 
+    # 独立内腔壳体：20³ 外壳（+8000）内放反向绕序 10³ 内腔壳（-1000），
+    # 体积应为外壳减内腔 = 7000，质心按有向体积矩偏移到 74/7。
+    inner = [
+        [[p[0] + 1.0, p[1] + 1.0, p[2] + 1.0] for p in tri]
+        for tri in cube_tris(10.0, 10.0)
+    ]
+    cavity = cube_tris(20.0, 20.0) + [[tri[0], tri[2], tri[1]] for tri in inner]
+    cavity_path = os.path.join(tmp, "cavity.stl")
+    write_binary_stl(cavity_path, cavity)
+    cavity_part = ops_measure.measure({"kind": "part", "mesh": cavity_path})
+    assert cavity_part["watertight"] is True and cavity_part["shellCount"] == 2, cavity_part
+    assert cavity_part["genus"] == 0, cavity_part
+    assert approx(cavity_part["volumeMm3"], 7000.0, 1e-2), cavity_part
+    assert approx(cavity_part["surfaceAreaMm2"], 3000.0, 1e-2), cavity_part
+    for got in cavity_part["centroidMm"]:
+        assert approx(got, 74.0 / 7.0, 1e-3), cavity_part
+    cavity_stats = ra.mesh_stats(cavity)
+    assert approx(cavity_stats["volumeMm3"], 7000.0, 1e-2), cavity_stats
+    assert approx(cavity_stats["signedVolumeMm3"], 7000.0, 1e-2), cavity_stats
+
+    # 两个分离实体仍按同向有向体积合计
+    two_solids = cube_tris(10.0, 10.0) + [
+        [[p[0] + 20.0, p[1], p[2]] for p in tri] for tri in cube_tris(10.0, 10.0)
+    ]
+    two_path = os.path.join(tmp, "two_solids.stl")
+    write_binary_stl(two_path, two_solids)
+    two_part = ops_measure.measure({"kind": "part", "mesh": two_path})
+    assert approx(two_part["volumeMm3"], 2000.0, 1e-2), two_part
+
     # 平面无交点：返回空环并告警
     sec_empty = ops_measure.measure({
         "kind": "section", "mesh": cube_path,

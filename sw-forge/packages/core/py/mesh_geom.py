@@ -453,27 +453,19 @@ def part_stats(mesh: Mesh) -> dict:
     """网格整体几何真值：体积/表面积/质心/bbox + 拓扑水密/genus。"""
     topo = topology_stats(mesh)
     tris = mesh.triangles
-    faces = mesh._welded_faces
     v0, v1, v2 = tris[:, 0, :], tris[:, 1, :], tris[:, 2, :]
     cross = np.cross(v1 - v0, v2 - v0)
     area = float(0.5 * np.sum(np.linalg.norm(cross, axis=1)))
 
-    # 每个连通壳体单独算有向体积，避免壳体内外朝向不一致时相互抵消。
-    roots = _vertex_roots(int(len(mesh.vertices)), _mesh_edges(faces))
-    face_roots = roots[faces[:, 0]] if len(faces) else np.empty(0, dtype=np.int64)
+    # 体积/质心按全网格有向四面体积分：外壳正、独立内腔壳（法向朝腔体）负，
+    # 自动得到“外壳体积减内腔体积”；多个同向分离实体也会正常相加。
+    # 不能按连通壳体分别取 abs 相加，否则中空件会把内腔体积加进去。
     vol_terms = np.einsum("ij,ij->i", v0, np.cross(v1, v2)) / 6.0
     centroid_terms = (v0 + v1 + v2) / 4.0
-    volume_total = 0.0
-    moment = np.zeros(3, dtype=np.float64)
-    for root in np.unique(face_roots):
-        mask = face_roots == root
-        signed = float(np.sum(vol_terms[mask]))
-        vol_abs = abs(signed)
-        volume_total += vol_abs
-        if vol_abs > 1e-12:
-            c_shell = np.sum(centroid_terms[mask] * vol_terms[mask, None], axis=0) / signed
-            moment += c_shell * vol_abs
-    centroid = (moment / volume_total) if volume_total > 1e-12 else np.mean(mesh.vertices, axis=0)
+    signed_volume = float(np.sum(vol_terms))
+    volume_total = abs(signed_volume)
+    moment = np.sum(centroid_terms * vol_terms[:, None], axis=0)
+    centroid = (moment / signed_volume) if volume_total > 1e-12 else np.mean(mesh.vertices, axis=0)
     lo, hi = mesh.bounds[0], mesh.bounds[1]
     out = {
         "triangleCount": int(mesh.triangle_count),
