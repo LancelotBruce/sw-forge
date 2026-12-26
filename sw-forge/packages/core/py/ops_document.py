@@ -10,6 +10,7 @@ import platform
 import time
 
 import capabilities
+import drawing_layout_fit
 import export_pack
 import sw_com
 import sw_forge_runtime
@@ -892,6 +893,10 @@ def drawing(args):
     视图名只认本地化名（中文 `*前视` 这类），英文名会静默返回 None —— 候选链在
     sw_com.DRAWING_VIEW_NAMES 里，`attempts` 会把每次尝试和耗时都吐出来，便于排查。
     出完图仍是**脏文档**：要么 save，要么 close({"doc":...,"save":false})。
+
+    T41：自动布局超限或与标题栏重叠时，`autoLayout` 会带 `requiredContentMm`、
+    `paperSuggestion`（如 A3→A2）、`scaleSuggestion`（如 1:1→1:2）与 `messages`，
+    顶层另有 `layoutAdvice` 汇总；不再只留 warning 让调用方自己猜幅面。
     """
     sw = _sw(args)
     model = args.get("model")
@@ -915,7 +920,7 @@ def drawing(args):
     if auto_layout is None:
         auto_layout = args.get("auto_layout")
     auto_annotate = bool(args.get("autoAnnotate", args.get("auto_annotate", False)))
-    return sw_com.drawing_from_model(
+    result = sw_com.drawing_from_model(
         sw, model, views=views, paper=paper,
         layout=args.get("layout"), save_path=save_path,
         saver=_extension_save_as,
@@ -937,3 +942,18 @@ def drawing(args):
         eliminate_duplicates=bool(args.get(
             "eliminateDuplicates", args.get("eliminate_duplicates", True))),
     )
+    # T41：布局超限/标题栏碰撞时给可执行建议，写回 autoLayout 顶层便于直接消费。
+    try:
+        advice = drawing_layout_fit.advise_drawing_result(result)
+    except Exception as exc:  # noqa: BLE001 —— 建议失败不能反过来打断出图回包
+        advice = {"status": "error",
+                  "error": "%s: %s" % (type(exc).__name__, str(exc)[:160])}
+    if advice is not None:
+        layout = result.get("autoLayout")
+        if isinstance(layout, dict):
+            layout["requiredContentMm"] = advice.get("requiredContentMm")
+            layout["paperSuggestion"] = advice.get("paperSuggestion")
+            layout["scaleSuggestion"] = advice.get("scaleSuggestion")
+            layout["fitAdvice"] = advice
+        result["layoutAdvice"] = advice
+    return result

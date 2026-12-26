@@ -18,6 +18,8 @@ pywin32，离线可测；COM 读取集中在 ``review_drawing``。
 from __future__ import annotations
 
 import re
+
+import drawing_layout_fit
 from typing import Any
 
 _MOD_TOKEN_RE = re.compile(r"<MOD-[A-Za-z0-9_-]+>")
@@ -208,6 +210,9 @@ def build_report(sheet: dict[str, Any] | None = None,
             width = height = None
     bounds_views: list[dict[str, Any]] = []
     bounds_issues: list[dict[str, Any]] = []
+    title_block_collision: dict[str, Any] = {
+        "status": "skipped", "zoneMm": None, "collisions": [], "issues": [],
+    }
     if width and height and width > 0 and height > 0:
         usable = [margin_mm, margin_mm, width - margin_mm, height - margin_mm]
         for v in model_views:
@@ -253,6 +258,30 @@ def build_report(sheet: dict[str, Any] | None = None,
                 item = _issue("WARN", "VIEW_OUT_OF_FRAME", detail,
                               view=name, outlineMm=rec["outlineMm"], overflowMm=overflow)
                 bounds_issues.append(item)
+
+        # T41：视图是否压进右下标题栏预留区（与 _auto_layout_views 同口径）。
+        tb_check = drawing_layout_fit.check_title_block(
+            model_views, [width, height], layout_margin_mm=10.0)
+        tb_issues: list[dict[str, Any]] = []
+        for hit in tb_check["collisions"]:
+            ow, oh = hit["overlapSizeMm"]
+            item = _issue(
+                "ERROR", "VIEW_TITLE_BLOCK_OVERLAP",
+                "视图 %s 与右下标题栏预留区重叠 %.1f×%.1f mm"
+                % (hit["view"], ow, oh),
+                view=hit["view"], outlineMm=hit["outlineMm"],
+                overlapRectMm=hit["overlapRectMm"], overlapSizeMm=hit["overlapSizeMm"],
+            )
+            tb_issues.append(item)
+        bounds_issues.extend(tb_issues)
+        title_block_collision = {
+            "status": "fail" if tb_issues else (
+                "pass" if tb_check.get("checkedViews") else "skipped"),
+            "zoneMm": tb_check.get("zoneMm"),
+            "checkedViews": tb_check.get("checkedViews", 0),
+            "collisions": tb_check["collisions"],
+            "issues": tb_issues,
+        }
         bounds_status = ("fail" if any(i["severity"] == "ERROR" for i in bounds_issues)
                          else ("warn" if bounds_issues else ("pass" if bounds_views else "skipped")))
     else:
@@ -264,6 +293,7 @@ def build_report(sheet: dict[str, Any] | None = None,
         "marginMm": margin_mm,
         "views": bounds_views,
         "issues": bounds_issues,
+        "titleBlockCollision": title_block_collision,
     }
 
     # ---------------- 3) 标注文本原始 token ----------------

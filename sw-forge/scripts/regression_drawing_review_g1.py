@@ -11,7 +11,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "packages" / "drawing" / "py"))
+CORE_PY = ROOT / "packages" / "core" / "py"
+DRAWING_PY = ROOT / "packages" / "drawing" / "py"
+for path in (CORE_PY, DRAWING_PY):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
 
 from drawing_review import build_report  # noqa: E402
 
@@ -31,7 +35,7 @@ def base():
         {"name": "工程图视图1", "typeName": "standard", "kind": "model", "scale": 1.0,
          "outlineMm": [20.0, 20.0, 120.0, 100.0], "dimCount": 2},
         {"name": "工程图视图2", "typeName": "standard", "kind": "model", "scale": 1.0,
-         "outlineMm": [150.0, 20.0, 240.0, 120.0], "dimCount": 1},
+         "outlineMm": [150.0, 60.0, 240.0, 160.0], "dimCount": 1},
         {"name": "图纸1", "typeName": "sheet", "kind": "sheet", "scale": 1.0,
          "outlineMm": [0.0, 0.0, 297.0, 210.0], "dimCount": 0},
     ]
@@ -58,6 +62,8 @@ def test_clean_pass() -> None:
     expect(r["checks"]["viewScale"]["status"] == "pass", "比例应通过")
     expect(r["checks"]["viewScale"]["distinctScales"] == [1.0], "比例集合应为 [1.0]")
     expect(r["checks"]["viewBounds"]["status"] == "pass", "边界应通过")
+    expect(r["checks"]["viewBounds"]["titleBlockCollision"]["status"] == "pass",
+           "视图与标题栏无重叠应通过")
     expect(r["checks"]["dimensionText"]["status"] == "pass", "文本应通过")
     expect(r["checks"]["modelDimensions"]["status"] == "pass", "模型尺寸应通过")
     expect(r["checks"]["modelDimensions"]["imported"] == 2, "应导入 2 条")
@@ -66,7 +72,7 @@ def test_clean_pass() -> None:
 def test_failures_aggregate() -> None:
     sheet, views, dims, md = base()
     views[1]["scale"] = 2.0
-    views[1]["outlineMm"] = [250.0, 20.0, 320.0, 120.0]   # 超出 297 纸边
+    views[1]["outlineMm"] = [250.0, 60.0, 320.0, 160.0]   # 超出 297 纸边
     views[0]["outlineMm"] = [1.0, 20.0, 120.0, 100.0]     # 越过 4 mm 安全边
     dims[0]["texts"] = ["<MOD-DIAM>", ""]
     dims[1]["texts"] = ["<MOD-RADIUS>", ""]
@@ -189,6 +195,22 @@ def test_title_link_unresolved() -> None:
     expect(r["checks"]["titleBlock"]["status"] == "fail", "标题栏应 fail")
 
 
+def test_title_block_overlap() -> None:
+    sheet, views, dims, md = base()
+    # 模拟 A3 网格回退：视图4 压到右下标题栏预留区。
+    views[1]["outlineMm"] = [180.0, 30.0, 390.0, 100.0]
+    r = build_report(sheet, views, dims, md)
+    vb = r["checks"]["viewBounds"]
+    expect(vb["titleBlockCollision"]["status"] == "fail", "标题栏重叠应 fail")
+    expect(any(c["view"] == "工程图视图2"
+               for c in vb["titleBlockCollision"]["collisions"]),
+           "应列出重叠视图")
+    found = codes(r)
+    expect("VIEW_TITLE_BLOCK_OVERLAP" in found, f"应报标题栏重叠：{found}")
+    expect(vb["status"] == "fail", "标题栏重叠应让 viewBounds fail")
+    expect(r["summary"]["status"] == "fail", "标题栏重叠应让总评 fail")
+
+
 def main() -> None:
     tests = [
         test_clean_pass,
@@ -199,6 +221,7 @@ def main() -> None:
         test_limit_truncates_names,
         test_title_block_and_view_acceptance,
         test_title_link_unresolved,
+        test_title_block_overlap,
     ]
     for fn in tests:
         fn()
