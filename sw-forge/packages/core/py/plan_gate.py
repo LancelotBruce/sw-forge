@@ -22,11 +22,11 @@ import hmac
 import json
 import os
 
+import build_spec
 import sw_com
 
 
 _PLAN_KEYS = ("plan", "plan_digest")
-_BUILD_OPS = {"sketch", "plane", "extrude", "cut", "revolve", "loft", "sweep"}
 
 
 def _bad(message):
@@ -103,28 +103,10 @@ def compute_digest(op, args, binder):
 
 
 def _validate_build(args):
-    steps = args.get("steps")
-    if not isinstance(steps, list) or not steps:
-        _bad("build 预检：steps 必须是非空数组")
-    if len(steps) > 60:
-        _bad("build 预检：一次最多 60 步")
-    names = []
-    for index, step in enumerate(steps, start=1):
-        if not isinstance(step, dict):
-            _bad("build 预检：第 %d 步不是对象" % index)
-        name = str(step.get("op", "")).strip().lower()
-        if name not in _BUILD_OPS:
-            _bad("build 预检：第 %d 步 op=%r 不支持（只认 sketch/plane/extrude/cut/revolve/loft/sweep）"
-                 % (index, name))
-        if name == "sketch":
-            entities = step.get("entities")
-            if not isinstance(entities, list) or not entities:
-                _bad("build 预检：第 %d 步 sketch 的 entities 必须是非空数组" % index)
-        elif name in ("extrude", "cut", "revolve"):
-            if not str(step.get("sketch") or "").strip():
-                _bad("build 预检：第 %d 步 %s 缺 sketch 草图名" % (index, name))
-        names.append(name)
-    return {"steps": len(steps), "stepOps": names}
+    try:
+        return build_spec.validate_build_steps((args or {}).get("steps"))
+    except build_spec.BuildSpecError as exc:
+        _bad("build 预检：%s" % exc)
 
 
 def preflight(op, args, binder):

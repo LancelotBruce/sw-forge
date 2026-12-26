@@ -831,7 +831,7 @@ def _entry_meta(name, kind):
         risk = _TOOL_RISK.get(name, "write")
     else:
         pkg = _op_package(name)
-        risk = "write" if doc_guard.is_write(name) else "read"
+        risk = doc_guard.risk(name)
     return {
         "package": pkg,
         "risk": risk,

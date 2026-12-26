@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import atexit
+import build_spec
 import contextlib
 import difflib
 import json
@@ -1856,23 +1857,55 @@ def sweep_cut(doc, profile: str = "", path: str = "", thin: bool = False,
     }
 
 
+def _build_counts(doc) -> dict[str, int]:
+    """轻量计数：只用于回滚核对，避免在失败路径整树扫描。"""
+    counts = {"features": -1, "solids": -1}
+    try:
+        counts["features"] = int(_value(doc, "GetFeatureCount"))
+    except Exception:  # noqa: BLE001
+        pass
+    for getter in (lambda: doc.GetBodies2(0, False),
+                   lambda: doc.Extension.GetBodies2(0, False)):
+        try:
+            bodies = getter()
+            counts["solids"] = 0 if bodies is None else len(list(bodies))
+            break
+        except Exception:  # noqa: BLE001
+            continue
+    return counts
+
+
+def _build_created_names(created) -> list[str]:
+    names: list[str] = []
+    for item in created or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
 def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, Any]:
     """按顺序跑 sketch / extrude（含 cut）步骤，最后回读体积与包围盒。
 
     atomic=True 时某一步失败会删掉本次调用已经建出来的特征，零件回到调用前。
     """
     _require_part(doc, "建模")
-    if not steps:
-        raise SwError("BAD_REQUEST：steps 不能为空")
-    if len(steps) > 60:
-        raise SwError("BAD_REQUEST：一次最多 60 步")
+    try:
+        build_spec.validate_build_steps(steps)
+    except build_spec.BuildSpecError as exc:
+        raise SwError(f"BAD_REQUEST：{exc}") from exc
     created: list[dict[str, Any]] = []
     started = time.perf_counter()
+    before_counts = _build_counts(doc) if atomic else None
+    current_step: dict[str, Any] = {"index": None, "op": None}
     try:
         for index, step in enumerate(steps, start=1):
             if not isinstance(step, dict):
                 raise SwError(f"BAD_REQUEST：第 {index} 步不是对象")
             op = str(step.get("op", "")).strip().lower()
+            current_step = {"index": index, "op": op}
             # 卡死诊断：真挂住时从 stderr 最后一格就知道是哪一步、哪个草图。
             # stderr 不进 stdout 协议，加它没有风险。
             if op == "sketch":
@@ -1986,16 +2019,48 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                     "（本版支持 sketch / plane / extrude / cut / revolve / loft / sweep）"
                 )
             created[-1]["step"] = index
-    except SwError as exc:
+    except Exception as exc:  # noqa: BLE001 - 非 SwError 也必须回滚，不能把半成品留在文档里
+        if isinstance(exc, SwError):
+            error_text = str(exc)
+        else:
+            error_text = "BUILD_FAILED：%s: %s" % (type(exc).__name__, exc)
         report: dict[str, Any] = {
             "ok": False,
-            "error": str(exc),
+            "error": error_text,
+            "errorType": type(exc).__name__,
+            "failedStep": current_step,
             "created": created,
             "doc": doc_title(doc),
         }
         if atomic:
-            names = [c.get("name") for c in created if c.get("name")]
-            report["rolled_back"] = rollback(doc, names)
+            names = _build_created_names(created)
+            removed: list[str] = []
+            rollback_error = None
+            try:
+                removed = list(rollback(doc, names) or [])
+            except Exception as rb_exc:  # noqa: BLE001 - 回滚异常不覆盖主错误
+                rollback_error = "%s: %s" % (type(rb_exc).__name__, rb_exc)
+            report["rolled_back"] = removed
+            if rollback_error:
+                report["rollbackError"] = rollback_error
+            # 只对 rollback 没确认删掉的名字回查，避免全量树扫描。
+            residual: list[str] = []
+            removed_set = set(removed)
+            for name in names:
+                if name in removed_set:
+                    continue
+                try:
+                    if find_feature(doc, name) is not None:
+                        residual.append(name)
+                except Exception:  # noqa: BLE001 - 查不到不等于已删，保守记残留
+                    residual.append(name)
+            report["rollbackResidual"] = residual
+            after_counts = _build_counts(doc)
+            report["rollbackCheck"] = {
+                "before": before_counts,
+                "after": after_counts,
+                "restored": bool(before_counts == after_counts and not residual),
+            }
         try:
             report.update(geometry_snapshot(doc))
             # R6（2026-12-21）：atomic 回滚后再读几何，体积是**回滚后**的，不是失败那一刻的。

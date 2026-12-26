@@ -1,0 +1,332 @@
+# -*- coding: utf-8 -*-
+"""build 全步静态预检 + 非 SwError 异常回滚离线回归（不连 SolidWorks）。
+
+覆盖：
+  - build_spec 全字段/类型/枚举/嵌套校验，所有 op 的合法步骤可通过；
+  - plan_gate.preflight 拒绝第 2 步坏字段，且不会调用 handler / 建特征；
+  - sw_feature.build 遇到非 SwError 异常也回滚已建特征，返回 failedStep /
+    rolled_back / rollbackResidual / rollbackCheck；
+  - 回滚残留会如实报告，回滚自身异常不覆盖主错误；
+  - atomic=false 不回滚；正常 build 回包字段保持兼容。
+
+    python scripts/regression_build_preflight_rollback.py
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+p = str(ROOT / "packages/core/py")
+if p not in sys.path:
+    sys.path.insert(0, p)
+
+import build_spec  # noqa: E402
+import plan_gate  # noqa: E402
+import sw_feature  # noqa: E402
+from sw_core import SwError  # noqa: E402
+
+
+def expect(cond, msg):
+    if not cond:
+        raise AssertionError(msg)
+
+
+def expect_raises(fn, substr):
+    try:
+        fn()
+    except Exception as exc:  # noqa: BLE001
+        expect(substr in str(exc), f"error message {str(exc)!r} missing {substr!r}")
+        return exc
+    raise AssertionError(f"expected exception containing {substr!r}")
+
+
+def bad_spec(case):
+    try:
+        build_spec.validate_build_steps(case)
+    except build_spec.BuildSpecError:
+        return
+    raise AssertionError(f"expected BuildSpecError for {case!r}")
+
+
+VALID_STEPS = [
+    {"op": "sketch", "on": "front", "entities": [{"type": "circle", "r": 5}]},
+    {"op": "plane", "on": "front", "distance": 20, "flip": True},
+    {"op": "plane", "curve": "Curve1", "point": [1, 2, 3]},
+    {"op": "extrude", "depth": 10, "end": "blind", "draft": 2},
+    {"op": "cut", "sketch": "Sketch1", "end": "through_all_both",
+     "flipSide": True, "one_way": True},
+    {"op": "extrude", "depth": 3, "thin": True, "thickness": 1,
+     "thickness2": 2, "thin_type": "two_direction"},
+    {"op": "revolve", "angle": 360, "thin": True, "thickness": 1},
+    {"op": "loft", "profiles": ["Sketch1", "Sketch2"], "guides": ["Guide1"],
+     "keep_tangency": True, "guide_influence": 2},
+    {"op": "sweep", "profile": "Sketch1", "path": "Path1", "twist": 8,
+     "twist_angle_deg": 90},
+    {"op": "sketch", "entities": [{"type": "line", "a": [0, 0], "b": [1, 1]}],
+     "constraints": [{"type": "horizontal", "a": 0}], "dimensions": [],
+     "pattern": {"cols": 2, "rows": 1, "dx": 10}, "rotateDeg": 45},
+]
+
+
+class FakeDoc:
+    def __init__(self):
+        self.features = []
+        self.solids = 0
+
+    def GetFeatureCount(self):
+        return len(self.features)
+
+    def GetBodies2(self, _kind, _visible):
+        return [None] * self.solids
+
+
+def with_patches(patches, fn):
+    old = {name: getattr(sw_feature, name) for name in patches}
+    try:
+        for name, value in patches.items():
+            setattr(sw_feature, name, value)
+        return fn()
+    finally:
+        for name, value in old.items():
+            setattr(sw_feature, name, value)
+
+
+def main():
+    summary = build_spec.validate_build_steps(VALID_STEPS)
+    expect(summary["steps"] == len(VALID_STEPS), summary)
+    expect(summary["stepOps"][0] == "sketch" and summary["stepOps"][-1] == "sketch", summary)
+
+    bad_spec([])
+    bad_spec([{"op": "sketch", "entities": [{"type": "circle"}]}] * 61)
+    bad_spec([{"op": "unknown"}])
+    bad_spec(["not-dict"])
+    bad_spec([{"op": "sketch", "entities": []}])
+    bad_spec([{"op": "sketch", "entities": [{"r": 5}]}])
+    bad_spec([{"op": "sketch", "entities": [{"type": "circle"}], "constraints": {}}])
+    bad_spec([{"op": "sketch", "entities": [{"type": "circle"}], "foo": 1}])
+    bad_spec([{"op": "plane", "on": "front", "distance": 0}])
+    bad_spec([{"op": "plane", "curve": "Curve1"}])
+    bad_spec([{"op": "plane", "curve": "Curve1", "point": [1, 2]}])
+    bad_spec([{"op": "extrude", "depth": "10"}])
+    bad_spec([{"op": "extrude", "depth": True}])
+    bad_spec([{"op": "extrude", "end": "sideways"}])
+    bad_spec([{"op": "extrude", "thin_type": "weird"}])
+    bad_spec([{"op": "extrude", "flip_side": "yes"}])
+    bad_spec([{"op": "extrude", "direction": [1, 2]}])
+    bad_spec([{"op": "cut", "foo": 1}])
+    bad_spec([{"op": "revolve", "angle": 0}])
+    bad_spec([{"op": "revolve", "angle": 361}])
+    bad_spec([{"op": "loft", "profiles": "Sketch1"}])
+    bad_spec([{"op": "loft", "guide_influence": 3}])
+    bad_spec([{"op": "sweep", "twist": "8"}])
+    bad_spec([{"op": "sweep", "twist_angle_deg": "90"}])
+
+    # 省略 sketch 是合法用法：取最后一张草图（与 build.js / 后端一致）。
+    build_spec.validate_build_steps([
+        {"op": "sketch", "entities": [{"type": "circle"}]},
+        {"op": "extrude", "depth": 10},
+    ])
+
+    good_plan = plan_gate.preflight(
+        "build", {"doc": "Fake.Part", "steps": VALID_STEPS}, {"title": "Fake.Part"})
+    expect(good_plan["plan"] is True and good_plan["summary"]["steps"] == len(VALID_STEPS),
+           good_plan)
+    expect(good_plan["checks"].get("buildSteps") is True, good_plan)
+
+    bad_steps = [
+        {"op": "sketch", "entities": [{"type": "circle"}]},
+        {"op": "extrude", "depth": 10, "foo": 1},
+    ]
+    expect_raises(
+        lambda: plan_gate.preflight("build", {"doc": "Fake.Part", "steps": bad_steps},
+                                    {"title": "Fake.Part"}),
+        "build 预检：第 2 步 extrude 含有不支持的字段：foo",
+    )
+
+    doc = FakeDoc()
+    calls = {"sketch": 0}
+
+    def fake_sketch(doc, **kwargs):
+        calls["sketch"] += 1
+        name = f"Sketch{calls['sketch']}"
+        doc.features.append(name)
+        return {"name": name, "type": "sketch"}
+
+    # 预检失败必须在任何建模调用之前发生。
+    no_rollback = {"called": False}
+    with_patches({
+        "_require_part": lambda doc, what: None,
+        "sketch": fake_sketch,
+        "rollback": lambda doc, names: no_rollback.__setitem__("called", True) or [],
+    }, lambda: expect_raises(
+        lambda: sw_feature.build(doc, bad_steps), "BAD_REQUEST"))
+    expect(calls["sketch"] == 0, f"validation ran too late: {calls}")
+    expect(not no_rollback["called"], "rollback should not run when preflight rejects")
+
+    # 正常 build 兼容：省略 sketch 用默认草图；回包字段保持。
+    success_calls = {"extrude": 0}
+
+    def fake_extrude_ok(doc, **kwargs):
+        success_calls["extrude"] += 1
+        doc.features.append("Boss1")
+        doc.solids = 1
+        return {"name": "Boss1", "type": "extrude", "depth": kwargs.get("depth_mm")}
+
+    ok_doc = FakeDoc()
+    calls["sketch"] = 0
+    ok = with_patches({
+        "_require_part": lambda doc, what: None,
+        "doc_title": lambda doc: "Fake.Part",
+        "geometry_snapshot": lambda doc: {"volume_mm3": 7.5},
+        "sketch": fake_sketch,
+        "extrude": fake_extrude_ok,
+        "rollback": lambda doc, names: [],
+    }, lambda: sw_feature.build(ok_doc, [
+        {"op": "sketch", "entities": [{"type": "circle"}]},
+        {"op": "extrude", "depth": 10},
+    ]))
+    expect(ok["ok"] is True and ok["doc"] == "Fake.Part", ok)
+    expect(ok["newFeatures"] == ["Sketch1", "Boss1"], ok)
+    expect([c.get("step") for c in ok["created"]] == [1, 2], ok)
+    expect(ok["volume_mm3"] == 7.5 and "failedStep" not in ok, ok)
+
+    # 第 3 步非 SwError 异常：前两步已建特征要回滚，回包给足审计字段。
+    rb_calls = []
+
+    def fake_rollback(doc, names):
+        rb_calls.append(list(names))
+        removed = []
+        for name in reversed(names):
+            if name in doc.features:
+                doc.features.remove(name)
+                removed.append(name)
+        doc.solids = 0
+        return removed
+
+    fail_doc = FakeDoc()
+    calls["sketch"] = 0
+    ext_calls = {"n": 0}
+
+    def fake_extrude_fail_second(doc, **kwargs):
+        ext_calls["n"] += 1
+        if ext_calls["n"] == 1:
+            doc.features.append("Boss1")
+            doc.solids = 1
+            return {"name": "Boss1", "type": "extrude"}
+        raise TypeError("模拟非 SwError 参数异常")
+
+    fail = with_patches({
+        "_require_part": lambda doc, what: None,
+        "doc_title": lambda doc: "Fake.Part",
+        "geometry_snapshot": lambda doc: {"volume_mm3": 0.0},
+        "sketch": fake_sketch,
+        "extrude": fake_extrude_fail_second,
+        "rollback": fake_rollback,
+        "find_feature": lambda doc, name: {"name": name} if name in doc.features else None,
+    }, lambda: sw_feature.build(fail_doc, [
+        {"op": "sketch", "entities": [{"type": "circle"}]},
+        {"op": "extrude", "depth": 10},
+        {"op": "extrude", "depth": 5},
+    ]))
+    expect(fail["ok"] is False, fail)
+    expect("BUILD_FAILED：TypeError:" in fail["error"], fail)
+    expect(fail["errorType"] == "TypeError", fail)
+    expect(fail["failedStep"] == {"index": 3, "op": "extrude"}, fail)
+    expect(rb_calls == [["Sketch1", "Boss1"]], rb_calls)
+    expect(set(fail["rolled_back"]) == {"Sketch1", "Boss1"}, fail)
+    expect(fail["rollbackResidual"] == [], fail)
+    expect(fail["rollbackCheck"]["before"] == {"features": 0, "solids": 0}, fail)
+    expect(fail["rollbackCheck"]["after"] == {"features": 0, "solids": 0}, fail)
+    expect(fail["rollbackCheck"]["restored"] is True, fail)
+    expect("回滚后回读" in fail["geometryNote"], fail)
+
+    # 回滚残留/回滚异常：不覆盖主错误，rollbackResidual 如实报。
+    residual_doc = FakeDoc()
+    call_n = {"n": 0}
+
+    def fake_extrude_once_then_fail(doc, **kwargs):
+        call_n["n"] += 1
+        if call_n["n"] == 1:
+            doc.features.append("Boss1")
+            return {"name": "Boss1", "type": "extrude"}
+        raise ValueError("second step broke")
+
+    def leaky_rollback(doc, names):
+        raise RuntimeError("delete failed")
+
+    leak = with_patches({
+        "_require_part": lambda doc, what: None,
+        "doc_title": lambda doc: "Fake.Part",
+        "geometry_snapshot": lambda doc: {"volume_mm3": 0.0},
+        "sketch": lambda doc, **kw: (doc.features.append("Sketch1") or
+                                      {"name": "Sketch1", "type": "sketch"}),
+        "extrude": fake_extrude_once_then_fail,
+        "rollback": leaky_rollback,
+        "find_feature": lambda doc, name: {"name": name} if name in doc.features else None,
+    }, lambda: sw_feature.build(residual_doc, [
+        {"op": "sketch", "entities": [{"type": "circle"}]},
+        {"op": "extrude", "depth": 10},
+        {"op": "extrude", "depth": 5},
+    ]))
+    expect(leak["ok"] is False and "BUILD_FAILED：ValueError" in leak["error"], leak)
+    expect("rollbackError" in leak and "delete failed" in leak["rollbackError"], leak)
+    expect(leak["rolled_back"] == [], leak)
+    expect(set(leak["rollbackResidual"]) == {"Sketch1", "Boss1"}, leak)
+    expect(leak["rollbackCheck"]["restored"] is False, leak)
+
+    # atomic=false：不回滚，但同样给出 failedStep。
+    no_atomic_doc = FakeDoc()
+    call_n2 = {"n": 0}
+
+    def fake_extrude_once_then_fail2(doc, **kwargs):
+        call_n2["n"] += 1
+        if call_n2["n"] == 1:
+            doc.features.append("Boss1")
+            return {"name": "Boss1", "type": "extrude"}
+        raise RuntimeError("keep partial")
+
+    no_atomic = with_patches({
+        "_require_part": lambda doc, what: None,
+        "doc_title": lambda doc: "Fake.Part",
+        "geometry_snapshot": lambda doc: {"volume_mm3": 0.0},
+        "sketch": lambda doc, **kw: (doc.features.append("Sketch1") or
+                                      {"name": "Sketch1", "type": "sketch"}),
+        "extrude": fake_extrude_once_then_fail2,
+        "rollback": lambda doc, names: no_rollback.__setitem__("called", True) or [],
+    }, lambda: sw_feature.build(no_atomic_doc, [
+        {"op": "sketch", "entities": [{"type": "circle"}]},
+        {"op": "extrude", "depth": 10},
+        {"op": "extrude", "depth": 5},
+    ], atomic=False))
+    expect(no_atomic["ok"] is False and no_atomic["failedStep"]["index"] == 3, no_atomic)
+    expect("rolled_back" not in no_atomic and "rollbackCheck" not in no_atomic, no_atomic)
+    expect(not no_rollback["called"], "atomic=false must not call rollback")
+    expect(set(no_atomic_doc.features) == {"Sketch1", "Boss1"}, no_atomic_doc.features)
+
+    # SwError 保持原文，不被 BUILD_FAILED 前缀包裹。
+    sw_doc = FakeDoc()
+
+    def fake_extrude_sw_error(doc, **kwargs):
+        raise SwError("COM_ERROR：模拟 COM 失败")
+
+    sw_fail = with_patches({
+        "_require_part": lambda doc, what: None,
+        "doc_title": lambda doc: "Fake.Part",
+        "geometry_snapshot": lambda doc: {"volume_mm3": 0.0},
+        "sketch": lambda doc, **kw: {"name": "Sketch1", "type": "sketch"},
+        "extrude": fake_extrude_sw_error,
+        "rollback": lambda doc, names: [],
+        "find_feature": lambda doc, name: None,
+    }, lambda: sw_feature.build(sw_doc, [
+        {"op": "sketch", "entities": [{"type": "circle"}]},
+        {"op": "extrude", "depth": 10},
+    ]))
+    expect(sw_fail["error"] == "COM_ERROR：模拟 COM 失败", sw_fail)
+    expect(sw_fail["errorType"] == "SwError" and sw_fail["failedStep"]["index"] == 2, sw_fail)
+
+    print("PASS regression_build_preflight_rollback (validation + preflight + 5 build cases)")
+
+
+if __name__ == "__main__":
+    main()

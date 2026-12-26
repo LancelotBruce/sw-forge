@@ -51,6 +51,16 @@ _WRITE_EXACT = {
     "cosmetic_thread", "verify_delivery", "sketch_cleanup",
 }
 _WRITE_PREFIX = ("feat_", "hole_", "thread", "surf_")
+# 不归文档身份守卫（不绑定当前活动文档）但会写文件 / 改工程图 / 建文档的 op。
+# discovery 的风险分类不能用 is_write 的窄集合，否则这些 op 会被当成只读。
+_ARTIFACT_WRITE_OPS = {
+    "export", "bom",
+    "drawing", "drawing_annotate", "drawing_dimension", "drawing_dimensions",
+    "drawing_export", "drawing_section", "drawing_title", "drawing_tolerance",
+    "drawing_roughness", "drawing_datum",
+    "dwg_bom", "dwg_detail_view", "dwg_sheet",
+    "view", "capture",
+}
 _UNITS_WRITE_KEYS = (
     "linear", "linearUnit", "linear_unit", "angular", "angularUnit", "angular_unit",
     "decimals", "decimalPlaces", "decimal_places", "angularDecimals", "angular_decimals",
@@ -106,6 +116,21 @@ def is_write(op: str, args=None) -> bool:
             return True
         return any(args.get(k) not in (None, "") for k in _UNITS_WRITE_KEYS)
     return name in _WRITE_EXACT or name.startswith(_WRITE_PREFIX)
+
+
+def risk(op: str, args=None) -> str:
+    """discovery / 目录展示用的统一风险分类：read 或 write。
+
+    不能直接复用 is_write：is_write 只管需要文档身份守卫的窄集合，刻意不含
+    工程图 / 文件输出 / 截图类 op，直接拿它当风险会把 export、drawing_*、bom
+    等标成只读。这里先沿用 is_write，再补独立产物写入集合。
+    """
+    name = str(op or "")
+    if is_write(name, args):
+        return "write"
+    if name in _ARTIFACT_WRITE_OPS:
+        return "write"
+    return "read"
 
 
 def needed(op, args) -> bool:

@@ -252,16 +252,16 @@ const STEP = {
   properties: {
     op: {
       type: 'string',
-      enum: ['sketch', 'extrude', 'cut', 'revolve', 'loft', 'sweep'],
+      enum: ['sketch', 'plane', 'extrude', 'cut', 'revolve', 'loft', 'sweep'],
       description:
-        'sketch 画草图并退出；extrude 拉伸成实体；cut 切除已有实体；' +
+        'sketch 画草图并退出；plane 建基准面（平移 / 曲线上某点）；extrude 拉伸成实体；cut 切除已有实体；' +
         'revolve 绕中心线转成实体（草图里必须有 centerline，闭合轮廓在轴的一侧）；' +
         'loft 多轮廓放样（轮廓要在不同平面上）；sweep 轮廓沿路径扫掠（路径要连续且从轮廓平面出发）。',
     },
     on: {
       type: 'string',
       description:
-        'sketch 专用：画在哪个面。front / top / right，或某个平面特征的名字。默认 front。',
+        'sketch 专用：画在哪个面；plane 专用：从哪个面偏移。front / top / right，或某个平面特征的名字。默认 front。',
     },
     entities: {
       type: 'array',
@@ -289,6 +289,18 @@ const STEP = {
         '非要写名字的话注意中文模板下草图叫「草图1」不是「Sketch1」——名字猜错会报 NO_ACTIVE_DOC。',
     },
     depth: { type: 'number', description: 'extrude / cut 的深度，mm。默认 10。' },
+    distance: { type: 'number', description: 'plane 专用：相对 on 面的偏移距离 mm（不能为 0）。默认 50。' },
+    curve: { type: 'string', description: 'plane 专用：建在曲线上某点的基准面；需同时给 point=[x,y,z]。' },
+    point: {
+      type: 'array',
+      items: { type: 'number' },
+      minItems: 3,
+      maxItems: 3,
+      description: 'plane + curve 专用：曲线上点的模型坐标 [x,y,z]（mm）。',
+    },
+    pattern: { type: 'object', description: 'sketch 专用：草图图元阵列配置对象（可选）。' },
+    rotate_deg: { type: 'number', description: 'sketch 专用：画完后绕草图原点旋转的角度（度）。' },
+    rotateDeg: { type: 'number', description: 'rotate_deg 的别名。' },
     end: {
       type: 'string',
       enum: ['blind', 'through_all', 'mid_plane', 'through_all_both'],
@@ -313,6 +325,10 @@ const STEP = {
     },
     merge: { type: 'boolean', description: '是否与已有实体合并，默认 true。切除时忽略。' },
     draft: { type: 'number', description: '拔模角，度。默认 0。' },
+    draft_deg: { type: 'number', description: 'draft 的别名。' },
+    flipSide: { type: 'boolean', description: 'flip_side 的别名。' },
+    one_way: { type: 'boolean', description: 'cut 专用：只朝一侧切（默认双向盲切）。' },
+    cut: { type: 'boolean', description: 'extrude / revolve 专用：作为切除执行（等价于 cut 步）。' },
     thin: {
       type: 'boolean',
       description:
@@ -381,6 +397,8 @@ const STEP = {
       type: 'number',
       description: 'sweep 专用：扭转总角度（度）。配合 twist=8 或单独给（自动切 8）。',
     },
+    twist_angle: { type: 'number', description: 'twist_angle_deg 的别名。' },
+    twist_deg: { type: 'number', description: 'twist_angle_deg 的别名。' },
   },
   required: ['op'],
   additionalProperties: false,
