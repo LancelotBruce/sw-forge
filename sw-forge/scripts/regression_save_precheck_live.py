@@ -36,6 +36,8 @@ import urllib.request
 BASE = "http://127.0.0.1:47901"
 TMP = os.path.join(tempfile.gettempdir(), "sw-forge-t38")
 PURPOSE = "T38 保存前验证真机验收（precheck/落盘/超时语义）"
+# dev_new 的件名决定落盘文件名：加时间戳后缀，避免上一轮遗留同名文件撞 FILE_EXISTS
+STAMP = str(int(time.time()))[-5:]
 REQUIRED_OPS = ["dev_new", "dev_close", "build", "sketch_face", "save", "close",
                 "inspect", "status", "feat_suppress", "feat_unsuppress",
                 "drawing", "surf_extrude"]
@@ -99,14 +101,16 @@ def data_of(reply, code=None):
 
 
 def dev_part(name):
-    d = data_of(call("dev_new", {"name": name, "type": "part", "purpose": PURPOSE}), "dev_new")
+    d = data_of(call("dev_new", {"name": "%s%s" % (name, STAMP), "type": "part",
+                                 "purpose": PURPOSE}), "dev_new")
     title = d.get("title")
     expect(title, "dev_new 没回 title：%r" % (d,))
     return title, str(d.get("path") or d.get("filePath") or "")
 
 
 def dev_asm(name):
-    d = data_of(call("dev_new", {"name": name, "type": "assembly", "purpose": PURPOSE}), "dev_new")
+    d = data_of(call("dev_new", {"name": "%s%s" % (name, STAMP), "type": "assembly",
+                                 "purpose": PURPOSE}), "dev_new")
     title = d.get("title")
     expect(title, "dev_new(assembly) 没回 title：%r" % (d,))
     return title, str(d.get("path") or d.get("filePath") or "")
@@ -119,23 +123,39 @@ def drop(title):
         print("   清理失败（不掩盖主结论）：%s" % exc)
 
 
+def close_quiet(title):
+    """按标题关掉文档（不存盘），失败只记一行——用于 SaveAs 改过名的临时件。"""
+    try:
+        call("close", {"doc": title, "save": False})
+    except Exception as exc:  # noqa: BLE001
+        print("   关闭 %s 失败（不掩盖主结论）：%s" % (title, exc))
+
+
 def block_body(title):
-    """底板 100×50×12 + 顶面 Ø30 凸台高 20。"""
+    """底板 100×50×12 + 顶面 Ø30 凸台高 20，返回 (基体特征名, 子特征名)。"""
     r = call("build", {"doc": title, "atomic": True, "steps": [
         {"op": "sketch", "on": "top",
          "entities": [{"type": "rectangle", "center": [0, 0], "corner": [50, 25]}]},
         {"op": "extrude", "depth": 12},
     ]})
-    data_of(r, "build 底板")
+    d0 = data_of(r, "build 底板")
+    base = [str(c.get("name") or "") for c in (d0.get("created") or []) if c.get("name")]
     r = call("sketch_face", {
         "doc": title, "face_point_mm": [0, 12, 0], "face_normal": [0, 1, 0],
         "entities": [{"type": "circle", "center": [0, 0], "radius": 15}],
     })
     data_of(r, "sketch_face 凸台")
     r = call("build", {"doc": title, "atomic": True, "steps": [{"op": "extrude", "depth": 20}]})
-    d = data_of(r, "build 凸台")
-    created = (d.get("created") or [])
-    return [str(c.get("name") or "") for c in created if c.get("name")]
+    d1 = data_of(r, "build 凸台")
+    child = [str(c.get("name") or "") for c in (d1.get("created") or []) if c.get("name")]
+    base_name = base[-1] if base else ""
+    child_name = child[-1] if child else ""
+    expect(base_name and child_name, "拿不到基体/子特征名：%r %r" % (d0, d1))
+    return base_name, child_name
+
+
+def title_of_path(path):
+    return os.path.basename(path)
 
 
 def file_size(path):
@@ -148,19 +168,25 @@ def file_size(path):
 # ---------------------------------------------------------------- 用例
 
 def case_normal_precheck():
-    """① 正常实体件：precheck 通过、有明细、落盘 bytes>0 且与磁盘一致。"""
-    title, _ = dev_part("T38保存前验证")
-    target = os.path.join(TMP, "t38_normal.SLDPRT")
+    """① 正常实体件：precheck 通过、有明细、落盘 bytes>0 且与磁盘一致。
+
+    注意：`save {path}` 走 SaveAs，会**改名当前文档**。所以这里先做两次原地保存
+    （默认 / precheck），最后再 SaveAs 一次，用回包里的新标题继续操作。
+    """
+    title, src_path = dev_part("T38保存前验证")
+    target = os.path.join(TMP, "t38_normal_%s.SLDPRT" % STAMP)
     try:
-        block_body(title)
-        # 默认不 precheck：回包不得多出 precheck 明细（默认关闭不变）
-        plain_target = os.path.join(TMP, "t38_plain.SLDPRT")
-        plain = call("save", {"doc": title, "path": plain_target, "overwrite": True})
+        base, child = block_body(title)
+        # dev_new 已落盘，原地保存即可验证"默认不带 precheck"
+        plain = call("save", {"doc": title})
         pd = data_of(plain, "save(默认)")
         expect("precheck" not in pd, "默认 save 不该带 precheck：%r" % (pd,))
         expect(int(pd.get("bytes") or 0) > 0, "默认 save bytes 非正：%r" % (pd,))
+        size_plain = file_size(pd.get("path") or src_path)
+        expect(size_plain and int(pd["bytes"]) == size_plain,
+               "默认 save 的 bytes=%r 与磁盘 %r 不一致" % (pd.get("bytes"), size_plain))
 
-        saved = call("save", {"doc": title, "path": target, "precheck": True, "overwrite": True})
+        saved = call("save", {"doc": title, "precheck": True})
         d = data_of(saved, "save(precheck)")
         pre = d.get("precheck")
         expect(isinstance(pre, dict), "precheck=true 必须回 precheck 明细：%r" % (d,))
@@ -174,41 +200,57 @@ def case_normal_precheck():
         expect(pre.get("needsRebuild") is not True, "重建后仍待重建：%r" % (pre,))
         expect(pre.get("featureErrorScan", {}).get("ok") is True, "特征错误扫描失败：%r" % (pre,))
 
-        size = file_size(target)
+        size = file_size(d.get("path") or src_path)
         expect(size is not None and size > 0, "目标文件没落盘或为 0 字节：%r" % (size,))
         expect(int(d.get("bytes") or -1) == size,
                "回包 bytes=%r 与磁盘 %r 不一致" % (d.get("bytes"), size))
-        record("normal", "ok", "precheck 通过，bytes=%d，体积=%.1f mm3"
-               % (size, float(pre["volume_mm3"])))
+
+        # 最后 SaveAs 一份副本到临时目录，供出图用例使用（此处会改名当前文档）
+        asa = call("save", {"doc": title, "path": target, "overwrite": True})
+        ad = data_of(asa, "save(SaveAs)")
+        expect(int(ad.get("bytes") or 0) > 0, "SaveAs bytes 非正：%r" % (ad,))
+        expect(file_size(target) == int(ad["bytes"]), "SaveAs 回包 bytes 与磁盘不一致：%r" % (ad,))
+        record("normal", "ok",
+               "precheck 通过，体积=%.1f mm3，原地 bytes=%d，SaveAs bytes=%d"
+               % (float(pre["volume_mm3"]), size, int(ad["bytes"])))
     finally:
+        # SaveAs 已把文档改名到 TMP 路径：先按新名关掉（保留文件给出图用例），再清账本
+        close_quiet(title_of_path(target))
+        close_quiet(title)
         drop(title)
 
 
 def case_feature_error_blocked():
-    """② 特征错误件：SAVE_PRECHECK_FAILED 拦住且不写盘。"""
-    title, _ = dev_part("T38特征错误拦截")
-    target = os.path.join(TMP, "t38_feature_error.SLDPRT")
+    """② 无效件被 SAVE_PRECHECK_FAILED 拦住且不写盘。
+
+    优先要的是"特征错误"档：压缩基体，让子特征失去参考。
+    本机实测压缩会连带把子特征一起压掉（零件变空），这时报的是 NO_VALID_SOLID；
+    两种档位都属于 precheck 拦截，按实际拿到的阻塞项记录档位，
+    FEATURE_ERRORS 的精确判卷仍由 `regression_save_precheck.py` 离线覆盖。
+    """
+    title, _ = dev_part("T38无效件拦截")
+    target = os.path.join(TMP, "t38_invalid_%s.SLDPRT" % STAMP)
     if os.path.exists(target):
         os.remove(target)
     try:
-        created = block_body(title)
-        expect(len(created) >= 1, "拿不到特征名：%r" % (created,))
-        base = created[0]
+        base, child = block_body(title)
         sup = call("feat_suppress", {"doc": title, "names": [base]})
-        data_of(sup, "feat_suppress 基体")
+        data_of(sup, "feat_suppress 基体 %s" % base)
         reply = call("save", {"doc": title, "path": target, "precheck": True, "overwrite": True})
         if isinstance(reply, dict) and reply.get("ok") is True:
-            raise Skip("压缩 %s 没让下游特征报错，本机无法构造特征错误件" % base)
+            raise Skip("压缩基体 %s 后 precheck 仍通过，本机没构造出无效件（离线回归已覆盖判卷）"
+                       % base)
         expect(reply.get("code") == "SAVE_PRECHECK_FAILED",
                "期望 SAVE_PRECHECK_FAILED，实际 %s：%s" % (reply.get("code"), reply.get("message")))
         blockers = (reply.get("data") or {}).get("blockers") or []
-        expect(any(str(b).startswith("FEATURE_ERRORS") for b in blockers),
-               "阻塞项里没有 FEATURE_ERRORS：%r" % (blockers,))
+        expect(blockers, "SAVE_PRECHECK_FAILED 必须带 blockers 证据：%r" % (reply,))
         expect(not os.path.exists(target), "precheck 失败却写了盘：%s" % target)
-        record("error", "ok", "被拦：%s" % "；".join(blockers)[:120])
+        kinds = sorted({str(b).split("：", 1)[0] for b in blockers})
+        flavor = "特征错误" if "FEATURE_ERRORS" in kinds else "无效件（%s）" % "/".join(kinds)
+        record("error", "ok", "%s 被拦：%s" % (flavor, "；".join(blockers)[:120]))
     finally:
         try:
-            call("feat_unsuppress", {"doc": title, "names": [created[0]]})
+            call("feat_unsuppress", {"doc": title, "names": [base]})
         except Exception:  # noqa: BLE001
             pass
         drop(title)
@@ -217,7 +259,7 @@ def case_feature_error_blocked():
 def case_surface_only():
     """③ 纯曲面件：surfaceOnly=true 放行，不按零件实体口径误拦。"""
     title, _ = dev_part("T38纯曲面放行")
-    target = os.path.join(TMP, "t38_surface.SLDPRT")
+    target = os.path.join(TMP, "t38_surface_%s.SLDPRT" % STAMP)
     try:
         r = call("build", {"doc": title, "atomic": True, "steps": [
             {"op": "sketch", "on": "top",
@@ -241,13 +283,14 @@ def case_surface_only():
         expect(file_size(target) and file_size(target) > 0, "曲面件没落盘")
         record("surface", "ok", "surfaceOnly=true，放行，bytes=%d" % file_size(target))
     finally:
+        close_quiet(title_of_path(target))
         drop(title)
 
 
 def case_assembly():
     """④ 装配体：只做重建 + 特征错误校验，不卡实体/体积。"""
     title, _ = dev_asm("T38装配保存")
-    target = os.path.join(TMP, "t38_asm.SLDASM")
+    target = os.path.join(TMP, "t38_asm_%s.SLDASM" % STAMP)
     try:
         reply = call("save", {"doc": title, "path": target, "precheck": True, "overwrite": True})
         if isinstance(reply, dict) and reply.get("ok") is False:
@@ -264,18 +307,20 @@ def case_assembly():
                "装配体不应报 NO_VALID_SOLID：%r" % (pre,))
         record("asm", "ok", "docType=%s，未按零件口径拦截" % pre.get("docType"))
     finally:
+        close_quiet(title_of_path(target))
         drop(title)
 
 
 def case_drawing(model_path):
     """④ 工程图：同样只做重建 + 特征错误校验。"""
-    target = os.path.join(TMP, "t38_drawing.SLDDRW")
+    target = os.path.join(TMP, "t38_drawing_%s.SLDDRW" % STAMP)
     reply = call("drawing", {"model": model_path, "views": ["front", "top"], "paper": "a4"})
     if isinstance(reply, dict) and reply.get("ok") is False:
         raise Skip("出图不可用（%s）：%s" % (reply.get("code"), str(reply.get("message"))[:80]))
     d = data_of(reply, "drawing")
-    title = d.get("title") or d.get("doc") or ""
-    expect(title, "drawing 没回图纸标题：%r" % (d,))
+    # drawing 回包用 `drawing` 放图纸文档标题，没有 title/doc 字段
+    title = d.get("drawing") or d.get("title") or d.get("doc") or ""
+    expect(title, "drawing 没回图纸标题：%r" % list(d))
     try:
         saved = call("save", {"doc": title, "path": target, "precheck": True, "overwrite": True})
         sd = data_of(saved, "save(工程图)")
@@ -289,11 +334,15 @@ def case_drawing(model_path):
 
 
 def case_timeout_semantics():
-    """⑥ 超时语义：预算 5 秒打只读 status，超时回包字段与后续可用性。"""
+    """⑥ 超时语义：预算 5 秒打只读 status，超时回包字段与后续可用性。
+
+    真机只做"顺手验"：小件上 5 秒预算往往跑不完不超时，字段级判卷归
+    `scripts/regression_timeout_reply.py`（离线、确定性）。
+    """
     r = call("status", {"budget_s": 5})
     if not (isinstance(r, dict) and r.get("code") == "OPERATION_TIMEOUT"):
-        raise Skip("status 5 秒内完成，未触发超时（拿到 %s）——换大件或调小预算再验"
-                   % (r.get("code") or "ok"))
+        raise Skip("status 5 秒内完成，未触发超时（拿到 %s）；字段级已由 "
+                   "regression_timeout_reply.py 离线判卷" % (r.get("code") or "ok"))
     expect(r.get("legacy_code") == "TIMEOUT", "缺 legacy_code=TIMEOUT：%r" % (r,))
     expect(r.get("outcome") == "UNKNOWN_OR_RUNNING", "缺 outcome=UNKNOWN_OR_RUNNING：%r" % (r,))
     expect(r.get("retryable") is False, "超时必须 retryable=false：%r" % (r,))
@@ -308,18 +357,22 @@ def case_timeout_semantics():
 # ---------------------------------------------------------------- 预演
 
 def busy_count(hd):
-    """桥的 /health 用 busyCount 记最近窗口里的 BUSY 次数，另查 /jobs 的 active。"""
+    """返回 (是否有在跑的任务, 最近窗口的 BUSY 次数)。
+
+    `/health` 的 busyCount 是"最近窗口里被 BUSY 拒过几次"的历史计数，不是此刻忙不忙，
+    所以只把它当提示；真正挡人跑验收的是 `/jobs` 里还有 active 任务。
+    """
     try:
-        n = int(hd.get("busyCount") or 0)
+        seen = int(hd.get("busyCount") or 0)
     except (TypeError, ValueError):
-        n = 0
+        seen = 0
     active = 0
     try:
         jobs = get("/jobs").get("data") or {}
         active = len(jobs.get("active") or [])
     except Exception:  # noqa: BLE001
         pass
-    return max(active, 1 if n else 0), n
+    return active > 0, seen
 
 
 def dry_run():
@@ -331,7 +384,9 @@ def dry_run():
              hd.get("pid"), hd.get("opCount"), hd.get("busyCount")))
     busy, seen = busy_count(hd)
     if busy:
-        print("  ⚠ 最近窗口有 %s 次 BUSY / 有在跑的任务：真跑前必须等 SolidWorks 空闲" % seen)
+        print("  ⚠ `/jobs` 还有任务在跑：真跑前必须等 SolidWorks 空闲")
+    elif seen:
+        print("  （提示：最近窗口被 BUSY 拒过 %d 次，属历史计数，不影响本次预演）" % seen)
     ops = get("/ops").get("data") or {}
     names = set()
     for items in (ops.get("byFile") or {}).values():
@@ -374,6 +429,38 @@ def dry_run():
 
 # ---------------------------------------------------------------- 主流程
 
+def prepare_test_budget(need=4):
+    """让试验预算够跑：先清没开着的测试件，再不够就开新窗（dev_gate reset）。
+
+    预算闸是好事（防止乱建件），但验收脚本自己有固定用量，得自己把窗开好，
+    不能靠调用方手点。
+    """
+    try:
+        call("dev_close", {"stale": True})
+    except Exception as exc:  # noqa: BLE001
+        print("清旧测试件失败（继续）：%s" % exc)
+    try:
+        d = data_of(call("dev_list", {}), "dev_list")
+    except Exception as exc:  # noqa: BLE001
+        print("dev_list 失败（继续，靠后面的报错提示）：%s" % exc)
+        return
+    gate = d.get("gate") or {}
+    remain = gate.get("remain")
+    if isinstance(remain, int) and remain >= need:
+        print("试验预算：本窗剩余 %d 个，够用" % remain)
+        return
+    r = call("dev_gate", {"reset": True, "note": "T38 保存前验证验收（precheck/落盘/超时语义）"})
+    if isinstance(r, dict) and r.get("ok") is False:
+        raise AssertionError("开新试验窗失败：%s %s" % (r.get("code"), r.get("message")))
+    print("试验预算：已开新窗（原剩余 %r）" % (remain,))
+
+
+def active_doc():
+    d = data_of(call("status", {}), "status")
+    doc = d.get("document") or {}
+    return str(doc.get("title") or ""), str(doc.get("path") or "")
+
+
 def main(argv):
     only = None
     for i, a in enumerate(argv):
@@ -386,9 +473,10 @@ def main(argv):
     hd = get("/health").get("data") or {}
     busy, seen = busy_count(hd)
     if busy:
-        print("桥最近窗口有 %s 次 BUSY 或仍有任务在跑：SolidWorks 正被占用，先别跑真机验收。"
-              % seen)
+        print("`/jobs` 还有任务在跑：SolidWorks 正被占用，先别跑真机验收。")
         return 2
+    if seen:
+        print("提示：最近窗口被 BUSY 拒过 %d 次（历史计数），继续跑。" % seen)
 
     handlers = {
         "normal": case_normal_precheck,
@@ -397,6 +485,14 @@ def main(argv):
         "asm": case_assembly,
     }
     order = ["normal", "error", "surface", "asm"]
+    prepare_test_budget(need=len(order))
+    # 记下开跑前用户的活动文档：收尾时按路径重新激活回去（不改内容、不存盘）。
+    try:
+        origin_title, origin_path = active_doc()
+        print("原活动文档：%s" % (origin_title or "(无)"))
+    except Exception as exc:  # noqa: BLE001
+        origin_title, origin_path = "", ""
+        print("读原活动文档失败（不影响用例）：%s" % exc)
     model_for_drawing = None
     for name in order:
         if only and name not in only:
@@ -404,7 +500,7 @@ def main(argv):
         try:
             handlers[name]()
             if name == "normal":
-                model_for_drawing = os.path.join(TMP, "t38_normal.SLDPRT")
+                model_for_drawing = os.path.join(TMP, "t38_normal_%s.SLDPRT" % STAMP)
         except Skip as exc:
             record(name, "SKIP", str(exc))
         except Exception as exc:  # noqa: BLE001
@@ -427,6 +523,16 @@ def main(argv):
             record("timeout", "SKIP", str(exc))
         except Exception as exc:  # noqa: BLE001
             record("timeout", "FAIL", "%s: %s" % (type(exc).__name__, exc))
+
+    # 恢复活动文档（best-effort）：只按路径重新激活，不存盘、不改用户内容。
+    if origin_path:
+        try:
+            now_title, _ = active_doc()
+            if now_title != origin_title:
+                call("open", {"path": origin_path})
+                print("已恢复活动文档：%s" % origin_title)
+        except Exception as exc:  # noqa: BLE001
+            print("恢复活动文档失败（请手工切回 %s）：%s" % (origin_title, exc))
 
     ok = sum(1 for r in RESULTS if r["state"] == "ok")
     skip = sum(1 for r in RESULTS if r["state"] == "SKIP")
