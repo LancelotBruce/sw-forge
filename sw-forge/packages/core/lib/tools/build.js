@@ -294,7 +294,14 @@ const STEP = {
       enum: ['blind', 'through_all', 'mid_plane', 'through_all_both'],
       description: '终止条件，默认 blind（给定深度）。through_all 会忽略 depth。',
     },
-    reverse: { type: 'boolean', description: '反向拉伸/切除。' },
+    reverse: { type: 'boolean', description: '反向拉伸/切除（FeatureCut4 的 Dir：沿法向换深度方向）。' },
+    flip_side: {
+      type: 'boolean',
+      description:
+        'cut 专用：反侧切除/保留侧切换，映射 FeatureCut4 第 2 参数 Flip（回读 FlipSideToCut）。' +
+        '默认 false 切轮廓内侧；true 切轮廓外侧、保留轮廓内侧（如切出两圆柱公共部分）。' +
+        '与 reverse 不同：reverse 换深度方向，flip_side 换切除侧。cut 步也接受 flip 作为别名。',
+    },
     direction: {
       anyOf: [
         { type: 'string' },
@@ -327,7 +334,12 @@ const STEP = {
     },
     cap_ends: { type: 'boolean', description: '薄壁是否封端（开放轮廓薄壁才有意义），默认 false。' },
     angle: { type: 'number', description: 'revolve 专用：旋转角度，度，(0, 360]，默认 360。' },
-    flip: { type: 'boolean', description: 'revolve 专用：反向起转。工具会自动正反各试一次。' },
+    flip: {
+      type: 'boolean',
+      description:
+        'revolve 专用：反向起转，工具会自动正反各试一次。' +
+        'cut 步也可把它当 flip_side 的别名（反侧切除），新代码建议明确写 flip_side。',
+    },
     profiles: {
       type: 'array',
       items: { type: 'string' },

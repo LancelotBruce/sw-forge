@@ -392,6 +392,7 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
 - **`view` 出的是看板图**，BMP 视觉模型不收，走 PNG/JPG。
 - **视角名只是候选**（2026-12-13 实测，环状件）：`*Top` 出来可能是“看脸”方向且上下颠倒，`*Front` 才是俯视，`*Isometric` 可能与 bbox 不自洽。拿到图用 bbox 主轴核对朝向，别把标签当结论。
 - **`cut` 的盲切默认是双向的**（`FeatureCut4` 用 `Sd=False`、`D1=D2=depth`）。要单向开孔，`build` 的 `cut` 步加 **`one_way:true`**，并且**方向还得自己给**——cut 的默认方向与拉伸相反，同一张前视草图拉伸走 +Z、盲切走 −Z，要朝 +Z 就得 `reverse:true`。2026-12-13 三通管实测：不加 reverse 只切掉对面壁 8 260 mm³，体积从 77 186 掉到 153 851。
+- **反侧切除（`flip_side`）**：`FeatureCut4` 第 2 参数 `Flip` 是“切轮廓外侧/保留轮廓内侧”，回读 `IExtrudeFeatureData2.FlipSideToCut`；与 `reverse`（第 3 参数 `Dir`，沿法向换深度方向）不是一回事。`extrude(cut=true, flip_side=true)` / `build` 的 `cut` 步 `flip_side:true`（兼容写 `flip`）会把它传进 `FeatureCut4`，回包新增 `flipSide/requestedFlipSide/actualFlipSide/readbackFlipSide/flipSideVerified/flipSideConsistent`；回读不一致或读不到时带 warning。非切除传 `flip_side` 写前报 `BAD_REQUEST`。典型用法：先拉伸实心圆柱，再在垂直基准面画同径圆 `cut` + `end:"through_all_both"` + `flip_side:true`，切掉圆外、留下公共部分（两圆柱相交 Steinmetz 体）。
 - **`feat_pick` 支持多面**：`faces:[{point_mm,normal}, ...]` 一次选中多张面（抽壳/拔模用）。单面调用（`point_mm`/`normal`）照旧。`feat_shell` 回包 ok 恒真、不校验，判成功要去 `inspect` 看树里有没有 `Shell` 特征。
 - **多边选择（2026-12-16，0.1.9）**：`feat_pick {"edges":[{origin_mm,direction_mm,radius_mm}, …]}` 多条射线累成一份选择集（`op=pick_edges`）；
   **`feat_chamfer` / `feat_fillet` 自己就能吃 `edges`**，内部先选齐再发**一次**特征 —— 特征树里只有 `倒角1` 一个，不再是每个棱边一条。

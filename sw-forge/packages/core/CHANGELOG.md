@@ -1,5 +1,12 @@
 # 版本记录
 
+## [未发布] 2026-12-26（T30 切片：切除反侧切除 `flip_side` + 回读）
+
+- `packages/core/py/sw_feature.py`：`_cut_args` 新增 `flip_side` 并写入 `FeatureCut4` 第 2 个参数 `Flip`（反侧切除/保留侧切换，对应 `IExtrudeFeatureData2.FlipSideToCut`）；新增 `_read_definition_flip_side` 写后回读（读不到返回 `null`，不猜）。`extrude(..., flip_side=False)` / `build` 的 `extrude`/`cut` 步（支持 `flip_side`，cut 步兼容 `flip` 别名）透传该参数；非切除传 `flip_side` 写前报 `BAD_REQUEST`。回包新增 `flipSide/requestedFlipSide/actualFlipSide/readbackFlipSide/flipSideVerified/flipSideConsistent`，回读不一致或请求 true 却读不到定义时带 warning；原有方向 warning 改为合并输出不互相覆盖。
+- `packages/core/lib/tools/build.js`：步骤 schema 新增 `flip_side` 说明（与 `reverse` 的 Dir 区别）；`flip` 说明补充 cut 步别名。
+- 离线回归 `scripts/regression_spatial_t30.py` 新增 `test_cut_flip_side_receipt`（`FeatureCut4` args[1] 落位、默认 false、回读一致/不一致/不可用、非切除写前拒绝），全部 PASS。不改工具/op 数量。
+- 文档：`docs/skills/sw-forge/NOTES-internals.md` 补 `flip_side` 用法与两圆柱相交示例。
+
 ## [未发布] 2026-12-26（`sw_com.py` 拆分：10 个职责模块 + 兼容门面）
 
 - 将 `packages/core/py/sw_com.py`（13,221 行 / 571 KB）拆为 `sw_core.py`（784）、`sw_document.py`（1,137）、`sw_read.py`（1,142）、`sw_datum.py`（951）、`sw_sketch.py`（2,300）、`sw_dimension.py`（534）、`sw_feature.py`（2,197）、`sw_view.py`（567）、`sw_drawing.py`（2,029）、`sw_drawing_anno.py`（1,851），全部低于 3000 行；`sw_com.py`（521 行）保留为兼容门面，显式 re-export 全部 335 函数 / 2 类 / 86 常量，并以 ModuleType 子类在 `sw_com.X = fake` 时同步持有同名全局的子模块，保证既有 `sw_com.<attr>` 调用与 monkeypatch 回归透明。

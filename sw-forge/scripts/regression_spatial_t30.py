@@ -167,16 +167,20 @@ class _Prop:
 
 
 class _Def:
-    def __init__(self, rev):
+    def __init__(self, rev, flip_side=None):
         self.ReverseDir = rev
+        if flip_side is not None:
+            self.FlipSideToCut = flip_side
 
 
 class _Feat:
-    def __init__(self, name="拉伸1", type_name="Extrusion", reverse=True, def_ok=True):
+    def __init__(self, name="拉伸1", type_name="Extrusion", reverse=True, def_ok=True,
+                 flip_side=None):
         self.Name = name
         self._type = type_name
         self._reverse = reverse
         self._def_ok = def_ok
+        self._flip_side = flip_side
 
     def GetTypeName2(self):
         return self._type
@@ -184,7 +188,7 @@ class _Feat:
     def GetDefinition(self):
         if not self._def_ok:
             raise RuntimeError("no definition")
-        return _Def(self._reverse)
+        return _Def(self._reverse, flip_side=self._flip_side)
 
     def GetSpecificFeature2(self):
         raise RuntimeError("no specific")
@@ -286,6 +290,68 @@ def test_extrude_direction_receipt():
     out3 = _with_fakes(doc3, profile, lambda: sw_com.extrude(
         doc3, sketch_name="草图1", depth_mm=10, end="blind", reverse=False))
     assert out3["directionVerified"] is False and out3["readbackReverse"] is None
+
+
+def test_cut_flip_side_receipt():
+    profile = _Prop(Name="草图1")
+
+    # flip_side=True 必须落到 FeatureCut4 第 2 个参数 Flip（args[1]），并回读 FlipSideToCut
+    feat = _Feat(name="切除1", type_name="Cut", reverse=False, flip_side=True)
+    fm = _FM(cut_impl=lambda *a: feat)
+    doc = _Doc(fm, feat)
+    out = _with_fakes(doc, profile, lambda: sw_com.extrude(
+        doc, sketch_name="草图1", depth_mm=30, end="through_all_both",
+        cut=True, flip_side=True))
+    assert len(fm.calls) == 1 and fm.calls[0][0] == "cut"
+    args = fm.calls[0][1]
+    assert args[1] is True and args[2] is False  # Flip=True, Dir=False
+    assert out["flipSide"] is True and out["requestedFlipSide"] is True
+    assert out["actualFlipSide"] is True
+    assert out["readbackFlipSide"] is True and out["flipSideVerified"] is True
+    assert out["flipSideConsistent"] is True
+    assert "warning" not in out
+    assert "flip_side=True" in out["method"]
+
+    # 默认 flip_side=False：Flip=False，回读 False 一致
+    feat0 = _Feat(name="切除2", type_name="Cut", reverse=False, flip_side=False)
+    fm0 = _FM(cut_impl=lambda *a: feat0)
+    doc0 = _Doc(fm0, feat0)
+    out0 = _with_fakes(doc0, profile, lambda: sw_com.extrude(
+        doc0, sketch_name="草图1", depth_mm=10, end="blind", cut=True))
+    assert fm0.calls[0][1][1] is False
+    assert out0["actualFlipSide"] is False and out0["flipSideConsistent"] is True
+
+    # 回读不一致：不静默，带 warning
+    feat_bad = _Feat(name="切除3", type_name="Cut", reverse=False, flip_side=False)
+    fm_bad = _FM(cut_impl=lambda *a: feat_bad)
+    doc_bad = _Doc(fm_bad, feat_bad)
+    out_bad = _with_fakes(doc_bad, profile, lambda: sw_com.extrude(
+        doc_bad, sketch_name="草图1", depth_mm=10, end="blind", cut=True, flip_side=True))
+    assert out_bad["readbackFlipSide"] is False
+    assert out_bad["flipSideConsistent"] is False
+    assert "反侧切除回读不一致" in out_bad.get("warning", "")
+
+    # 定义读不到：不冒充已核验
+    feat_none = _Feat(name="切除4", type_name="Cut", reverse=False, def_ok=False)
+    fm_none = _FM(cut_impl=lambda *a: feat_none)
+    doc_none = _Doc(fm_none, feat_none)
+    out_none = _with_fakes(doc_none, profile, lambda: sw_com.extrude(
+        doc_none, sketch_name="草图1", depth_mm=10, end="blind", cut=True, flip_side=True))
+    assert out_none["readbackFlipSide"] is None and out_none["flipSideVerified"] is False
+    assert out_none["flipSideConsistent"] is None
+    assert "反侧切除回读不可用" in out_none.get("warning", "")
+
+    # 非切除传 flip_side 必须写前拒绝，避免静默无效
+    fm_rej = _FM(cut_impl=lambda *a: feat)
+    doc_rej = _Doc(fm_rej, feat)
+    try:
+        _with_fakes(doc_rej, profile, lambda: sw_com.extrude(
+            doc_rej, sketch_name="草图1", depth_mm=10, flip_side=True))
+    except sw_com.SwError as exc:
+        assert str(exc).startswith("BAD_REQUEST：flip_side 仅用于切除")
+    else:
+        raise AssertionError("非切除传 flip_side 应写前报错")
+    assert len(fm_rej.calls) == 0
 
 
 def test_revolve_direction_receipt():

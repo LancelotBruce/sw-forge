@@ -127,6 +127,29 @@ def _read_definition_reverse(feature) -> bool | None:
     return None
 
 
+def _read_definition_flip_side(feature) -> bool | None:
+    """从切除特征定义回读 FlipSideToCut（反侧切除；只读，读不到返回 None，不猜）。
+
+    ``FeatureCut4`` 的第 2 个参数 Flip 对应 ``IExtrudeFeatureData2.FlipSideToCut``：
+    False 切轮廓内侧，True 切轮廓外侧/保留轮廓内侧。与 ReverseDirection/Dir
+    （沿法向换深度方向）是两件不同的事。
+    """
+    if feature is None:
+        return None
+    for getter in ("GetDefinition", "GetSpecificFeature2"):
+        try:
+            data = _value(feature, getter)
+        except Exception:  # noqa: BLE001
+            continue
+        if data is None:
+            continue
+        try:
+            return bool(_value(data, "FlipSideToCut"))
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
 def _extrusion_args(*, single: bool, end1: int, end2: int, depth: float,
                     reverse: bool, merge: bool, draft_deg: float) -> tuple:
     # Dchk1（index 7）= "draft outward" 开关：SW 只在它为 True 时才应用
@@ -153,12 +176,13 @@ def _extrusion_args(*, single: bool, end1: int, end2: int, depth: float,
 
 
 def _cut_args(*, single: bool, end1: int, end2: int, depth: float, reverse: bool,
-              draft_deg: float) -> tuple:
+              draft_deg: float, flip_side: bool = False) -> tuple:
     # 同 _extrusion_args：Dchk1 为 True 才应用拔模角，否则 draft_deg 静默无效；
-    # reverse 走 Dir（index 2）而不是 Flip；Dang1 必须是弧度。
+    # reverse 走 Dir（index 2）；index 1 是 FeatureCut4 的 Flip（反侧切除/保留侧），
+    # 对应 IExtrudeFeatureData2.FlipSideToCut；Dang1 必须是弧度。
     dchk1 = draft_deg != 0.0
     return (
-        single, False, reverse,
+        single, bool(flip_side), reverse,
         end1, end2,
         depth, depth if not single else 0.0,
         dchk1, False, False, False,
@@ -183,6 +207,7 @@ def extrude(
     draft_deg: float = 0.0,
     one_way: bool = False,
     direction: Any = None,
+    flip_side: bool = False,
 ) -> dict[str, Any]:
     """拉伸/切除。cut=True 时用的是切除配方（Sd=False，两侧同端条件）。
 
@@ -190,8 +215,15 @@ def extrude(
     2026-12-13 实机教训：老配方 Sd=False 且 T1=T2=blind、D1=D2=depth，等于
     从草图两侧各切 depth——三通内孔那一刀因此打穿了对面壁（体积少 8 264 mm³）。
     需要单向开孔时传 one_way=true，或干脆用 end="through_all"。
+
+    flip_side=True（仅 cut 有效）：反侧切除/保留侧切换，映射到 FeatureCut4 的
+    第 2 参数 Flip（回读 FlipSideToCut）。False 切轮廓内侧；True 切轮廓外侧、
+    保留轮廓内侧（例如“圆柱实体内、草图圆外侧的料切掉”得到两圆柱公共部分）。
+    与 reverse（Dir，沿法向换深度方向）互不替代。
     """
     _require_part(doc, "拉伸")
+    if flip_side and not cut:
+        raise SwError("BAD_REQUEST：flip_side 仅用于切除（cut=true），拉伸方向请用 reverse/direction")
     end = (end or "blind").strip().lower()
     if end not in END_CONDITIONS:
         raise SwError(
@@ -226,6 +258,7 @@ def extrude(
     used_reverse = bool(requested_reverse)
     used_single = None
     used_method = ""
+    used_flip_side = bool(flip_side) and bool(cut)
     if cut:
         end1 = END_THROUGH_ALL if cond == END_THROUGH_ALL_BOTH else cond
         # 面上草图（sketch_on_face）的法向指向实体外，through_all 朝外切不到
@@ -243,11 +276,12 @@ def extrude(
             actual_rev = bool(rev or requested_reverse)
             # 标签要打**实际**传下去的 Dir（rev or reverse），否则日志会骗人：
             # 2026-12-13 三通管单向切调 reverse=true 成功，method 却写 reverse=False。
-            attempts.append(f"FeatureCut4(single={single}, end={end}, d={float(depth_mm):g}mm, reverse={actual_rev})")
+            attempts.append(f"FeatureCut4(single={single}, end={end}, d={float(depth_mm):g}mm, reverse={actual_rev}, flip_side={used_flip_side})")
             feature = _value(
                 fm, "FeatureCut4",
                 *_cut_args(single=single, end1=end1, end2=end2,
-                           depth=depth, reverse=actual_rev, draft_deg=draft_deg),
+                           depth=depth, reverse=actual_rev, draft_deg=draft_deg,
+                           flip_side=used_flip_side),
             )
             if feature is not None:
                 used_reverse = actual_rev
@@ -266,11 +300,12 @@ def extrude(
                 fallback = max(size) or 10.0
             except Exception:  # noqa: BLE001
                 fallback = 10.0
-            attempts.append(f"FeatureCut4(single=False, end=blind, d={fallback:g}mm, through_all 兜底)")
+            attempts.append(f"FeatureCut4(single=False, end=blind, d={fallback:g}mm, reverse=False, flip_side={used_flip_side}, through_all 兜底)")
             feature = _value(
                 fm, "FeatureCut4",
                 *_cut_args(single=False, end1=END_BLIND, end2=END_BLIND,
-                           depth=fallback * MM, reverse=False, draft_deg=draft_deg),
+                           depth=fallback * MM, reverse=False, draft_deg=draft_deg,
+                           flip_side=used_flip_side),
             )
             used_reverse = False
             used_single = False
@@ -319,6 +354,9 @@ def extrude(
     except Exception:  # noqa: BLE001
         feat_type = ""
     readback_rev = _read_definition_reverse(feat)
+    readback_flip = _read_definition_flip_side(feat) if cut else None
+    flip_verified = readback_flip is not None
+    flip_consistent = (bool(readback_flip) == bool(used_flip_side)) if flip_verified else None
     dir_report = spatial.readback_direction(
         bool(requested_reverse), used_reverse, readback_rev, spatial_frame, "+n",
         source=("feature_definition" if readback_rev is not None else "write_arguments"))
@@ -337,6 +375,12 @@ def extrude(
         "directionMethod": used_method,
         "merge": bool(merge) and not cut,
         "oneWay": bool(one_way) and bool(cut),
+        "flipSide": bool(flip_side),
+        "requestedFlipSide": bool(flip_side),
+        "actualFlipSide": bool(used_flip_side),
+        "readbackFlipSide": readback_flip,
+        "flipSideVerified": flip_verified,
+        "flipSideConsistent": flip_consistent,
         "method": attempts[-1],
         "direction": dir_report["direction"],
         "directionFlipped": dir_report["directionFlipped"],
@@ -350,15 +394,24 @@ def extrude(
     if resolved_direction is not None:
         out["directionInput"] = direction
         out["directionResolved"] = resolved_direction
+    warnings: list[str] = []
     if dir_report["directionFlipped"]:
-        out["warning"] = (
+        warnings.append(
             "方向回执：请求 %s，实际写入 %s（SW 兜底换向），directionFlipped=true"
             % (dir_report["direction"]["requested"]["request"],
                dir_report["direction"]["actual"]["request"]))
     if dir_report["readbackConsistent"] is False:
-        out["warning"] = (
+        warnings.append(
             "方向回读不一致：写入 reverse=%s，特征定义回读 reverse=%s"
             % (bool(used_reverse), bool(readback_rev)))
+    if cut and flip_consistent is False:
+        warnings.append(
+            "反侧切除回读不一致：写入 flip_side=%s，特征定义回读 FlipSideToCut=%s"
+            % (bool(used_flip_side), readback_flip))
+    elif cut and used_flip_side and not flip_verified:
+        warnings.append("反侧切除回读不可用：未能从特征定义读到 FlipSideToCut，flipSideVerified=false")
+    if warnings:
+        out["warning"] = "；".join(warnings)
     return out
 
 
@@ -1853,18 +1906,25 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                         direction=step.get("direction"),
                     ))
                 else:
+                    step_cut = (op == "cut") or bool(step.get("cut", False))
+                    step_flip_side = bool(step.get(
+                        "flip_side",
+                        step.get("flipSide", step.get("flip", False) if step_cut else False),
+                    ))
                     created.append(extrude(
                     doc,
                     sketch_name=str(step.get("sketch", "") or ""),
                     depth_mm=float(step.get("depth", 10.0)),
                     end=str(step.get("end", "blind") or "blind"),
-                    cut=(op == "cut") or bool(step.get("cut", False)),
+                    cut=step_cut,
                     reverse=bool(step.get("reverse", False)),
                     merge=bool(step.get("merge", True)),
                     draft_deg=float((step.get("draft") if step.get("draft") is not None else step.get("draft_deg", 0.0)) or 0.0),
                     # one_way：cut 只朝一侧切（不加就是老的双向盲切）
                     one_way=bool(step.get("one_way", False)),
                     direction=step.get("direction"),
+                    # flip_side：cut 反侧切除（FeatureCut4 的第 2 参数 Flip）；兼容 cut 步写 flip
+                    flip_side=step_flip_side,
                 ))
             elif op == "revolve":
                 created.append(revolve(
