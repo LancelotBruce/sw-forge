@@ -1,5 +1,11 @@
 # sw-forge-drawing CHANGELOG
 
+## [未发布] 2026-12-26（T40 第四批：GD&T 未声明基准，纯文字/声明层收口）
+
+- `gb_check.py`：纯文字/声明规则 19 类 → 20 类，补入上游最后一个纯文字/声明规则 `GDT_UNDEFINED_DATUM`（WARN）：新增可选 `gdtRefs`（公差框格基准引用，`["A"]` / `["A-B"]`），与 `datums` 同时明确传入时逐项核对，引用未声明基准报 WARN；`datums` 显式给 `[]` 表示图面无基准，缺任一输入保持沉默；非纯基准引用条目跳过不猜。
+- `ops_gb.py` / `gb.js`：`drawing_check` / `sw_dwg_check` 透传 `gdtRefs`，并保留 `datums` 未传与显式空列表的语义区别。不新增工具/op，契约计数不变。
+- 至此上游 64 项中 A/B 纯文字/声明项全部落地：20 类函数 = 19 个上游码 + 本地 `HARDNESS_NOTATION`，B 类清零；C 类 41 离线矢量、D 类 4 仅位图留白名单。离线回归 `scripts/regression_gb_check.py` 9/9 PASS；`regression_tolerance_t25.py` 6/6 PASS、`contract.py --check` OK。
+
 ## [未发布] 2026-12-26（T40 第三批：乱码与剖视配对）
 
 - `gb_check.py`：纯文字/声明规则 17 类 → 19 类，补入上游 `gb_audit.py` 剩余可离线做的 2 类：

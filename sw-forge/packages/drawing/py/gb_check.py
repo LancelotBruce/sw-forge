@@ -7,7 +7,7 @@
 材料牌号与铸件工艺矛盾、键槽尺寸不合表、基准字母与剖切字母重名、硬度写法、
 尺寸语法/前缀、旧硬度代号、调质与高 HRC 矛盾、粗糙度句式歧义、GD&T 误加 Φ、
 盲螺孔底孔深度矛盾、极限偏差上下颠倒、粗糙度附加参数单用、旧“其余”注法、
-乱码/缺字占位符、剖切符号与剖视图标题配对。
+乱码/缺字占位符、剖切符号与剖视图标题配对、GD&T 框引用未声明基准。
 
 刻意不做的部分：文字压线、线宽分层、粗糙度符号朝向、剖面线倾角——这些要真实矢量
 图元，在 SolidWorks 导出的 PDF 上测不准（实测 g18 一张图报 7 条压线、三张图
@@ -22,7 +22,7 @@
 
 本文件的差异（本地适配，均为刻意）：
   1. 不引 ezdxf / matplotlib / pymupdf / numpy，只吃字符串，任何 Python 3.8+ 可跑；
-  2. 删掉全部几何/版面规则，只留 19 类能确定性判定的纯文字/声明规则；
+  2. 删掉全部几何/版面规则，只留 20 类能确定性判定的纯文字/声明规则；
   3. 查不到就沉默：超出表范围（>315 mm、未收录公差带）一律不报，绝不猜；
   4. 换版年号只写有把握的，没把握的只说"已换版"，不编年份。
 """
@@ -266,6 +266,7 @@ _OLD_ROUGHNESS_CUE_RE = re.compile(
 _GARBLED_BOX_RE = re.compile(r"□(?!\s*\d)")
 _SECTION_VIEW_RE = re.compile(r"^([A-HJ-NP-Z])\s*[—\-–]{1,2}\s*\1$")
 _SECTION_CUT_RE = re.compile(r"^[A-HJ-NP-Z]$")
+_DATUM_LETTER_RE = re.compile(r"^[A-HJ-NP-Z]$")
 
 _STEEL_GRADES = re.compile(
     r"^(?:Q235[A-D]?|Q345[A-E]?|Q355[A-E]?|20|20钢|30|35|35钢|40|40钢|45|45钢|50|65Mn|"
@@ -471,6 +472,42 @@ def check_roughness_note_ambiguous(text, index=None):
         "技术要求中倒角与粗糙度句式存在主语歧义：'%s'" % text,
         suggestion="明确主语，例如“未注倒角为 C1，其表面粗糙度为 Ra12.5μm”",
         text=text, index=index)]
+
+
+def check_gdt_undefined_datum(gdt_refs, datums):
+    """形位公差框格里的基准引用字母必须在图面基准声明里存在。
+
+    gdt_refs / datums 任一未提供（None）就沉默；datums 显式给 [] 表示图面无基准，
+    此时所有框格基准引用都会报 WARN。gdt_refs 每项应是纯基准引用字符串（如
+    "A"、"A-B"），无法解析为基准字母的条目直接跳过，不做裸字符串猜测。
+    """
+    if gdt_refs is None or datums is None:
+        return []
+
+    declared = set()
+    for item in datums or ():
+        for token in re.split(r"[^\w]+", str(item).strip().upper()):
+            if _DATUM_LETTER_RE.match(token):
+                declared.add(token)
+
+    issues = []
+    for raw in gdt_refs or ():
+        raw_s = str(raw).strip().upper().replace("—", "-").replace("–", "-")
+        if not raw_s:
+            continue
+        parts = [p.strip() for p in re.split(r"[-/]", raw_s) if p.strip()]
+        if not parts or any(not _DATUM_LETTER_RE.match(p) for p in parts):
+            continue
+        ref_txt = "-".join(parts)
+        for part in parts:
+            if part in declared:
+                continue
+            issues.append(_issue(
+                "GDT_UNDEFINED_DATUM", "WARN",
+                "形位公差框引用了图面未声明的基准 '%s'（来自 '%s'）" % (part, ref_txt),
+                suggestion="请补充基准符号 '%s'（drawing_datum）或核对公差框基准字母" % part,
+                text=part))
+    return issues
 
 
 def check_gdt_diameter_prefix(text, index=None):
@@ -733,12 +770,13 @@ _TEXT_RULES = (
 
 
 def check_texts(texts=None, material=None, keyways=None, sections=None, datums=None,
-                section_views=None):
+                section_views=None, gdt_refs=None):
     """跑全部文本规则。返回 {issues, summary}，可直接塞进 op 的 data。
 
-    texts 里每一条独立判定；material / keyways / sections / datums 是"声明"，
+    texts 里每一条独立判定；material / keyways / sections / datums / gdt_refs 是"声明"，
     由调用方从标题栏或对话里抽出来传进来。任何一条查不到就沉默，不猜。
-    section_views 仅在调用方明确传入时做剖切符号↔剖视图标题双向配对。
+    section_views 仅在调用方明确传入时做剖切符号↔剖视图标题双向配对；
+    gdt_refs 与 datums 同时明确传入时才校验框格基准引用是否已声明。
     """
     items = [t for t in (texts or []) if str(t).strip()]
     issues = []
@@ -752,6 +790,7 @@ def check_texts(texts=None, material=None, keyways=None, sections=None, datums=N
     issues.extend(check_datum_section(sections, datums))
     if section_views is not None:
         issues.extend(check_section_pairs(sections, section_views))
+    issues.extend(check_gdt_undefined_datum(gdt_refs, datums))
     issues.extend(check_keyway(keyways))
 
     seen = {}

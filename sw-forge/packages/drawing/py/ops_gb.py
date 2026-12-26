@@ -101,7 +101,8 @@ def drawing_check(args):
       material  标题栏材料牌号（如 "45钢" / "HT200"），用于查材料与工艺矛盾。
       keyway    键槽实测/标注值：[{d,b,t1,h}]，与 GB/T 1095-2003 对照。
       sections  剖切符号字母（["A","B"]；兼容 ["A—A"]）。
-      datums    图面基准字母（["A","B"]），与剖切/剖视字母重名则报。
+      datums    图面基准字母（["A","B"]），与剖切/剖视字母重名则报；配合 gdtRefs 校验未声明基准。
+      gdtRefs   形位公差框格内的基准引用（["A"] / ["A-B"]）；与 datums 同时给时校验引用是否已声明。
       sectionViews 剖视图标题（["A—A"]）；明确传入时与 sections 双向配对。
 
     只判"不看几何也能判死"的国标错误；文字压线/线宽/粗糙度符号朝向一律不判
@@ -115,13 +116,19 @@ def drawing_check(args):
     section_views = args.get("sectionViews", args.get("section_views"))
     if section_views is not None:
         section_views = _as_list(section_views)
+    raw_datums = args.get("datums")
+    datums = None if raw_datums is None else _as_list(raw_datums)
+    gdt_refs = args.get("gdtRefs", args.get("gdt_refs"))
+    if gdt_refs is not None:
+        gdt_refs = [str(x) for x in _as_list(gdt_refs) if str(x).strip()]
     report = gb_check.check_texts(
         texts=texts,
         material=args.get("material"),
         keyways=_as_keyway_list(args.get("keyway", args.get("keyways"))),
         sections=_as_list(args.get("sections")),
-        datums=_as_list(args.get("datums")),
+        datums=datums,
         section_views=section_views,
+        gdt_refs=gdt_refs,
     )
     report["ok"] = True
     report["checked"] = {

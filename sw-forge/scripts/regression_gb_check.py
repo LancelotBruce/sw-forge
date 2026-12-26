@@ -146,6 +146,37 @@ def test_garbled_and_section_pairs() -> None:
            f"未传 sectionViews 不应新增配对告警：{legacy}")
 
 
+def test_gdt_undefined_datum() -> None:
+    ok = gb_check.check_texts(
+        texts=[], gdt_refs=["A", "A-B"], datums=["A", "B"])["issues"]
+    expect(not ok, f"基准引用都有声明不应报：{ok}")
+
+    miss = gb_check.check_texts(
+        texts=[], gdt_refs=["A-B"], datums=["A"])["issues"]
+    expect(len(miss) == 1 and miss[0]["code"] == "GDT_UNDEFINED_DATUM"
+           and miss[0]["severity"] == "WARN" and miss[0]["text"] == "B",
+           f"A-B 缺 B 应报 1 条 WARN：{miss}")
+    expect("B" in miss[0]["message"] and "A-B" in miss[0]["message"],
+           f"告警应写明缺失基准与来源：{miss[0]['message']}")
+
+    none_declared = gb_check.check_texts(
+        texts=[], gdt_refs=["C"], datums=[])["issues"]
+    expect(len(none_declared) == 1
+           and none_declared[0]["code"] == "GDT_UNDEFINED_DATUM",
+           f"datums 显式为空时 C 应报未声明：{none_declared}")
+
+    dash = gb_check.check_texts(
+        texts=[], gdt_refs=["A—B"], datums=["A"])["issues"]
+    expect(len(dash) == 1 and dash[0]["text"] == "B",
+           f"全角连字符引用应同样解析：{dash}")
+
+    for kwargs in ({"gdt_refs": ["A"], "datums": None},
+                   {"gdt_refs": None, "datums": ["A"]},
+                   {"gdt_refs": ["⊥ 0.02 A"], "datums": []}):
+        silent = gb_check.check_texts(texts=[], **kwargs)["issues"]
+        expect(not silent, f"输入不全或非纯基准引用应沉默：{kwargs} -> {silent}")
+
+
 def test_drawing_check_op() -> None:
     report = ops_gb.drawing_check({"texts": ["ΦΦ20", "220HBS"]})
     expect(report.get("ok") is True, f"drawing_check 应 ok：{report}")
@@ -178,6 +209,21 @@ def test_drawing_check_op() -> None:
     expect(all(i["code"] != "SECTION_UNPAIRED_LABEL" for i in legacy["issues"]),
            f"不传 sectionViews 时保持既有行为：{legacy['issues']}")
 
+    gdt_miss = ops_gb.drawing_check({
+        "texts": ["45HRC"], "datums": ["A"], "gdtRefs": ["A-B"],
+    })
+    expect(gdt_miss["summary"]["warnings"] == 1
+           and any(i["code"] == "GDT_UNDEFINED_DATUM" for i in gdt_miss["issues"]),
+           f"gdtRefs 引用未声明基准应报 WARN：{gdt_miss}")
+    gdt_ok = ops_gb.drawing_check({
+        "texts": ["45HRC"], "datums": ["A", "B"], "gdtRefs": ["A-B"],
+    })
+    expect(gdt_ok["summary"]["errors"] == 0 and gdt_ok["summary"]["warnings"] == 0,
+           f"gdtRefs 与 datums 匹配不应报：{gdt_ok['summary']}")
+    gdt_silent = ops_gb.drawing_check({"texts": ["45HRC"], "gdtRefs": ["A"]})
+    expect(all(i["code"] != "GDT_UNDEFINED_DATUM" for i in gdt_silent["issues"]),
+           f"未给 datums 时应沉默：{gdt_silent['issues']}")
+
 
 def main() -> None:
     tests = [
@@ -188,6 +234,7 @@ def main() -> None:
         ("tolerance_order_and_roughness", test_tolerance_order_and_roughness),
         ("thread_depth_conflict", test_thread_depth_conflict),
         ("garbled_and_section_pairs", test_garbled_and_section_pairs),
+        ("gdt_undefined_datum", test_gdt_undefined_datum),
         ("drawing_check_op", test_drawing_check_op),
     ]
     failed = 0
