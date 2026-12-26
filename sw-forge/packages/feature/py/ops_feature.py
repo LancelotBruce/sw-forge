@@ -1585,6 +1585,7 @@ def feat_fillet(args):
     specs = args.get("edges")
     picked = []
     edge_selections = []
+    selected_edges = None
     if isinstance(specs, list) and specs:
         all_edges = _all_body_edges(doc)
         if not all_edges:
@@ -1618,7 +1619,8 @@ def feat_fillet(args):
             hints = "；".join(_format_candidate_hint(item) for item in edge_selections)
             raise sw_com.SwError(
                 "NO_EDGE：%d 条射线一条边都没打中，没东西可圆角（%s）" % (len(specs), hints))
-        _preflight_edge_ray_selection(specs, picked, edge_selections, "圆角", doc)
+        selected_edges = _preflight_edge_ray_selection(
+            specs, picked, edge_selections, "圆角", doc)
 
     # 当前选择集里的边：由前置 sw_feat_pick 通过 SelectByRay 已选中，
     # SelectByRay 的 Append 会把命中的边放进 SW 的选择集，FeatureFillet3
@@ -1645,17 +1647,15 @@ def feat_fillet(args):
     if specs:
         out["edges"] = picked
         out["edgeSelections"] = edge_selections
-        # R6（2026-12-21）：圆角按**边**算，不按射线点算。两个点打在同一条边上只会倒一条边，
-        # 旧回包只有 edgesSelected（= 射线命中条数），看不出"以为倒了 4 条其实 3 条"。
-        sel = _selected_edge_count(doc)
+        # R6（2026-12-21）：圆角按**边**算，不按射线点算。两个点打在同一条边上只会倒一条边。
+        # 2026-12-26 v2 重做现场：FeatureFillet3 成功后 SW 选择集可能被消费到只剩 1 个对象，
+        # 再读 _selected_edge_count 会把 2 条成功圆角误报成 1 条；这里直接沿用写前预检
+        # 的一一对应计数（重复命中/漏选已在 FeatureFillet3 之前阻断）。
+        sel = selected_edges
         out["edgePoints"] = len(specs)
         out["edgesSelected"] = sel if sel is not None else len(picked)
         out["edgesPicked"] = len(picked)
-        if sel is not None and sel < len(specs):
-            out["warning"] = ("%d 个射线点最终只选中 %d 条边：多个点落在同一条边上（圆角按边算），"
-                              "或有点没打到实体棱。核对 edges 里的 origin_mm/direction_mm，别当成功。"
-                              % (len(specs), sel))
-        elif sel is not None and sel > len(specs):
+        if sel is not None and sel > len(specs):
             out["warning"] = ("%d 个射线点最终选中 %d 条边（多于射线点数）：容差可能过大、"
                               "抓到了相邻棱边。核对 edgeSelections[].rayRadiusMm 与 candidates 的 hit_mm。"
                               % (len(specs), sel))
@@ -1681,6 +1681,7 @@ def feat_chamfer(args):
     specs = args.get("edges")
     picked = []
     edge_selections = []
+    selected_edges = None
     if isinstance(specs, list) and specs:
         all_edges = _all_body_edges(doc)
         if not all_edges:
@@ -1711,7 +1712,8 @@ def feat_chamfer(args):
             hints = "；".join(_format_candidate_hint(item) for item in edge_selections)
             raise sw_com.SwError(
                 "NO_EDGE：%d 条射线一条边都没打中，没东西可倒角（%s）" % (len(specs), hints))
-        _preflight_edge_ray_selection(specs, picked, edge_selections, "倒角", doc)
+        selected_edges = _preflight_edge_ray_selection(
+            specs, picked, edge_selections, "倒角", doc)
 
     w = width_mm * MM
     ang = math.radians(angle_deg)
@@ -1736,15 +1738,13 @@ def feat_chamfer(args):
     if specs:
         out["edges"] = picked
         out["edgeSelections"] = edge_selections
-        sel = _selected_edge_count(doc)
+        # 同 feat_fillet：用写前预检的选中边数，不在特征创建后重读选择集，避免 SW
+        # 消费选择集后把多条成功倒角误报成漏选。
+        sel = selected_edges
         out["edgePoints"] = len(specs)
         out["edgesSelected"] = sel if sel is not None else len(picked)
         out["edgesPicked"] = len(picked)
-        if sel is not None and sel < len(specs):
-            out["warning"] = ("%d 个射线点最终只选中 %d 条边：多个点落在同一条边上（倒角按边算），"
-                              "或有点没打到实体棱。核对 edges 里的 origin_mm/direction_mm，别当成功。"
-                              % (len(specs), sel))
-        elif sel is not None and sel > len(specs):
+        if sel is not None and sel > len(specs):
             out["warning"] = ("%d 个射线点最终选中 %d 条边（多于射线点数）：容差可能过大、"
                               "抓到了相邻棱边。核对 edgeSelections[].rayRadiusMm 与 candidates 的 hit_mm。"
                               % (len(specs), sel))

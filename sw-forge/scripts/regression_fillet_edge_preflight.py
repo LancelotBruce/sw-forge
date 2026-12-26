@@ -65,6 +65,20 @@ class TangentEdge(base.FakeEdge):
         return [FakeFace("plane"), FakeFace("torus")]
 
 
+class ConsumingFeatureManager(base.FakeFeatureManager):
+    """模拟 SW2025 实机：FeatureFillet3 成功后选择集被消费到只剩 1 个对象。"""
+
+    def FeatureFillet3(self, *args):
+        self.fillet_calls.append(args)
+        self.doc.selections = self.doc.selections[:1]
+        return object()
+
+    def InsertFeatureChamfer(self, *args):
+        self.chamfer_calls.append(args)
+        self.doc.selections = self.doc.selections[:1]
+        return object()
+
+
 class FailingFeatureManager(base.FakeFeatureManager):
     def __init__(self, doc):
         super().__init__(doc)
@@ -113,6 +127,27 @@ def test_two_distinct_rays_succeed_in_one_feature():
     expect(out["edgesSelected"] == 2, "两条不同射线应选中两条边")
     expect(len(doc.FeatureManager.fillet_calls) == 1, "应只生成一个圆角特征")
     expect("warning" not in out, "一一对应时不应告警")
+
+
+def test_post_feature_selection_consumption_keeps_precheck_count():
+    """2026-12-26 圆盘提手座_v2：FeatureFillet3 后选择集变 1，回包仍应按写前 2 条边。"""
+    doc = base.FakeDoc()
+    doc.FeatureManager = ConsumingFeatureManager(doc)
+    out = ops_feature.feat_fillet(fillet_args(doc, [ray([0, 0, 0]), ray([4, 0, 0])]))
+    expect(len(doc.selections) == 1, "夹具应模拟特征创建后选择集被消费为 1")
+    expect(out["edgesSelected"] == 2, "edgesSelected 应沿用写前预检的 2 条边")
+    expect("warning" not in out, "选择集被消费不应误报漏选")
+    expect(out["edgePoints"] == 2 and out["edgesPicked"] == 2, "射线点数/命中数应完整")
+
+    doc2 = base.FakeDoc()
+    doc2.FeatureManager = ConsumingFeatureManager(doc2)
+    out2 = ops_feature.feat_chamfer({
+        "doc": doc2, "width_mm": 2.0, "angle_deg": 45,
+        "edges": [ray([0, 0, 0]), ray([4, 0, 0])],
+    })
+    expect(len(doc2.selections) == 1, "倒角夹具应模拟选择集被消费为 1")
+    expect(out2["edgesSelected"] == 2 and "warning" not in out2,
+           "倒角回包也应沿用写前预检的 2 条边且不误报")
 
 
 def test_partial_miss_blocks_with_candidate_hint():
@@ -181,6 +216,7 @@ def test_chamfer_failure_diagnostics():
 def main():
     test_duplicate_rays_block_before_fillet()
     test_two_distinct_rays_succeed_in_one_feature()
+    test_post_feature_selection_consumption_keeps_precheck_count()
     test_partial_miss_blocks_with_candidate_hint()
     test_chamfer_duplicate_rays_blocked()
     test_fillet_failure_reports_tangent_edge_and_clears_selection()

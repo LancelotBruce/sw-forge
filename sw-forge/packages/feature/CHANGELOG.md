@@ -9,6 +9,7 @@
 - `feat_fillet` / `feat_chamfer` 的 `edges[]` 在调用特征 API 前做写前预检：核对每条射线均有新增边且选择集边数不少于射线数。重复命中同一边/漏选不再生成半成功特征，直接 `EDGE_SELECTION_INCOMPLETE`（零改动、清选择集，错误 `data` 带 `edgeSelections`/`candidates`/`raysWithoutNewEdge`）；保留单条射线显式大容差选中多条边（`selected > rays`）的旧行为与 warning。
 - 命中边信息新增 `adjacentSurfaceTypes`（两侧面类型）与 `suspectedFilletTangentEdge`（邻接 `torus` 圆角面时标记疑似切向边）；`FeatureFillet3` / `InsertFeatureChamfer` 返回空时错误附命中边中点/长度/邻面、疑似切向边与改用 `feat_pick` 斜向选边提示，清空选择集，`data` 回传 `edgeSelections`/`suspectedTangentEdges`/`featureCountBefore`/`featureCountAfter`。
 - 新增离线回归 `scripts/regression_fillet_edge_preflight.py`（6 例 PASS：同边重复阻断、双射线成功、漏选候选提示、倒角同预检、torus 切向边失败诊断、前后特征数）；`scripts/regression_fillet_ray_tolerance.py` PASS；`scripts/contract.py --check` OK。未改参数/契约/版本；实机复核待 SW 空闲。
+- 2026-12-26 圆盘提手座_v2 实机复核补充：`FeatureFillet3` 成功后 SW 选择集可能被消费到只剩 1 个对象，旧回包再次读取 `_selected_edge_count` 会把 2 条成功圆角误报成 `edgesSelected=1` + “2 个射线点最终只选中 1 条边” warning。`feat_fillet` / `feat_chamfer` 回包改为沿用写前 `_preflight_edge_ray_selection` 的选中边数，不在建特征后重读选择集；`regression_fillet_edge_preflight.py` 新增“成功后选择集被消费为 1，仍回 edgesSelected=2 且无 warning”用例（7 例 PASS）。
 
 ## [未发布] 2026-12-26（feat_fillet 射线容差不再继承圆角半径 + 命中/候选回执）
 
