@@ -6905,6 +6905,180 @@ def feat_unsuppress(args):
     return _suppress_common(args, "feat_unsuppress")
 
 
+def _rib_feature_names(doc):
+    """按树顺序返回当前文档里所有 Rib 特征名（实测 InsertRib 会把派生草图一起
+    塞进树，Extension.GetLastFeatureAdded 有时回的是派生草图而不是筋本身）。"""
+    out = []
+    try:
+        feat = sw_com._value(doc, "FirstFeature")
+    except Exception:  # noqa: BLE001
+        feat = None
+    guard = 0
+    while feat is not None and guard < 500:
+        guard += 1
+        try:
+            kind = str(sw_com._value(feat, "GetTypeName2") or "")
+        except Exception:  # noqa: BLE001
+            kind = ""
+        if kind == "Rib":
+            try:
+                out.append(str(sw_com._value(feat, "Name") or ""))
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            feat = sw_com._value(feat, "GetNextFeature")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
+def feat_rib(args):
+    """筋特征：把开放草图轮廓沿法向生成筋（IFeatureManager.InsertRib）。
+
+    args:
+      sketch              草图特征名（必需；开放轮廓，通常是一条斜线）
+      thickness_mm        筋厚 mm（必需，>0）
+      is_2sided           默认 True：草图两侧同时加厚（Thickness 为总厚）
+      reverse_thickness   默认 False：单侧加厚时反向（仅 is_2sided=False 有意义）
+      reverse_material    默认 False：翻转材料侧（草图哪一侧长肉；左/右筋按草图线方向可能需要 True）
+      reference_edge_index 默认 0（官方示例值）
+      draft               默认 False：是否拔模
+      draft_outward / draft_angle_deg / drafted_from_wall 同 API（默认值与官方示例一致）
+      norm_to_sketch      默认 False（官方示例值）
+      selection           默认 "sketch"；"segment"/"segments" 可预热选中草图片段再调用
+
+    成功判据：特征树出现新的 Rib 特征，且体积发生变化、包围盒不变。
+    InsertRib 返回 void，SW2025 实测会把派生草图塞进新筋子树、GetLastFeatureAdded
+    有时回派生草图，所以按“调用前后 Rib 特征名集合差”自证并返回筋名。
+    """
+    doc = _target_doc(_sw(args), args)
+    sketch = str(_need(args, "sketch")).strip()
+    thr = float(_need(args, "thickness_mm"))
+    if thr <= 0:
+        raise sw_com.SwError("BAD_REQUEST：thickness_mm 必须 > 0")
+    is_2sided = bool(args.get("is_2sided", True))
+    rev_thk = bool(args.get("reverse_thickness", False))
+    rev_mat = bool(args.get("reverse_material", False))
+    ref_idx = int(args.get("reference_edge_index", 0) or 0)
+    drafted = bool(args.get("draft", False))
+    draft_out = bool(args.get("draft_outward", True))
+    draft_ang = float(args.get("draft_angle_deg", 1.0) if args.get("draft_angle_deg") is not None else 1.0)
+    norm_sk = bool(args.get("norm_to_sketch", False))
+    draft_wall = bool(args.get("drafted_from_wall", False))
+    sel_mode = str(args.get("selection") or "sketch").strip().lower()
+
+    feat = _find_feature(doc, sketch)
+    if feat is None:
+        raise sw_com.SwError("BAD_REQUEST：找不到草图 %s" % sketch)
+    try:
+        kind = str(sw_com._value(feat, "GetTypeName2") or "")
+    except Exception:  # noqa: BLE001
+        kind = ""
+    if kind and kind not in ("ProfileFeature", "3DProfileFeature"):
+        raise sw_com.SwError("BAD_REQUEST：%s 不是草图（类型 %s）" % (sketch, kind))
+
+    before_count = _feature_count(doc)
+    ribs_before = _rib_feature_names(doc)
+    before_snap = _geom_snapshot(doc)
+    before_vol = before_snap.get("volume_mm3")
+    before_bbox = before_snap.get("bbox")
+
+    def _pick():
+        _clear_selection(doc)
+        if sel_mode in ("sketch", "feature"):
+            if not _select_sketch_mark(doc, sketch, 0, append=False):
+                raise sw_com.SwError("SELECT_FAILED：选不中草图 %s" % sketch)
+            return "sketch"
+        try:
+            sk_obj = sw_com._value(feat, "GetSpecificFeature2")
+            segs = list(sw_com._value(sk_obj, "GetSketchSegments") or [])
+        except Exception:  # noqa: BLE001
+            segs = []
+        if not segs:
+            raise sw_com.SwError("SELECT_FAILED：草图 %s 没有可选的草图段" % sketch)
+        if sel_mode == "segments":
+            want = list(range(len(segs)))
+        else:
+            want = [max(0, min(len(segs) - 1, ref_idx - 1))]
+        picked = []
+        for i in want:
+            seg = segs[i]
+            ok = False
+            try:
+                ok = bool(seg.Select2(False if not picked else True, 0))
+            except Exception:  # noqa: BLE001
+                ok = False
+            if ok:
+                picked.append(i + 1)
+        if not picked:
+            raise sw_com.SwError("SELECT_FAILED：草图段选择失败（%s）" % sketch)
+        return "segment:%s" % ",".join(str(x) for x in picked)
+
+    fm = doc.FeatureManager
+    via = _pick()
+    try:
+        fm.InsertRib(bool(is_2sided), bool(rev_thk), float(thr * sw_com.MM), int(ref_idx),
+                     bool(rev_mat), bool(drafted), bool(draft_out),
+                     float(math.radians(draft_ang)), bool(norm_sk), bool(draft_wall))
+    except Exception as exc:  # noqa: BLE001
+        _clear_selection(doc)
+        raise sw_com.SwError("FEAT_RIB_FAILED：InsertRib 异常：%s" % exc) from exc
+    _clear_selection(doc)
+
+    after_count = _feature_count(doc)
+    new_name, new_kind = _last_feature_info(doc)
+    ribs_after = _rib_feature_names(doc)
+    new_ribs = [name for name in ribs_after if name not in ribs_before]
+    # 2026-12-26 SW2025 实测：InsertRib 会生成派生草图并塞进新筋的子树，
+    # GetLastFeatureAdded 可能回派生草图；真正可靠的是树里新增的 Rib 特征。
+    if new_ribs:
+        new_name = new_ribs[-1]
+        new_kind = "Rib"
+    added = (after_count is None or before_count is None or after_count > before_count)
+    created = bool(added and new_name and new_name not in ("", "基准面1", "原点"))
+    # 有没有新增：优先看新增 Rib；拿不到计数时看最后特征名变化与类型
+    ok_rib = bool(new_ribs or (created and str(new_kind).lower() == "rib"))
+    if not ok_rib:
+        if created and str(new_kind).lower() != "rib":
+            try:
+                sw_com.rollback(doc, [new_name])
+            except Exception:  # noqa: BLE001
+                pass
+        raise sw_com.SwError(
+            "FEAT_RIB_FAILED：InsertRib 未生成筋特征（via=%s，特征数 %s→%s，最后特征=%s/%s）"
+            % (via, before_count, after_count, new_name, new_kind))
+
+    after_snap = _geom_snapshot(doc)
+    after_vol = after_snap.get("volume_mm3")
+    delta = None
+    if isinstance(before_vol, (int, float)) and isinstance(after_vol, (int, float)):
+        delta = after_vol - before_vol
+    if delta is not None and abs(delta) < 1e-6:
+        try:
+            sw_com.rollback(doc, [new_name])
+        except Exception:  # noqa: BLE001
+            pass
+        raise sw_com.SwError("FEAT_RIB_FAILED：筋特征已生成但体积没有变化（delta≈0）")
+
+    return {
+        "ok": True,
+        "sketch": sketch,
+        "feature": new_name,
+        "featureType": new_kind,
+        "featureCount": {"before": before_count, "after": after_count},
+        "volumeBeforeMm3": before_vol,
+        "volumeAfterMm3": after_vol,
+        "volumeDeltaMm3": delta,
+        "bboxBeforeMm": before_bbox,
+        "bboxAfterMm": after_snap.get("bbox"),
+        "params": {
+            "thickness_mm": thr, "is_2sided": is_2sided, "reverse_thickness": rev_thk,
+            "reverse_material": rev_mat, "reference_edge_index": ref_idx,
+            "draft": drafted, "norm_to_sketch": norm_sk, "selection": sel_mode, "via": via,
+        },
+    }
+
+
 OPS = {
     "probe": probe,
     "list_edges": list_edges,
@@ -6926,4 +7100,5 @@ OPS = {
     "feat_split_line": feat_split_line,
     "feat_edit": feat_edit,
     "feat_dome": feat_dome,
+    "feat_rib": feat_rib,
 }

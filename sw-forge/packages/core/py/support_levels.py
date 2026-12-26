@@ -68,6 +68,7 @@ SUPPORT = {
     'feat_pick': {"level": 'stable'},
     'feat_project_curve': {"level": 'stable'},
     'feat_rename': {"level": 'stable'},
+    'feat_rib': {"level": 'beta', "reason": '新增筋特征（InsertRib）；支持整草图/草图段选择、单双侧与拔模参数，已按支座练习件实机建模验证', "since": '0.2.5'},
     'feat_shell': {"level": 'stable'},
     'feat_split_line': {"level": 'stable'},
     'feat_suppress': {"level": 'stable'},
