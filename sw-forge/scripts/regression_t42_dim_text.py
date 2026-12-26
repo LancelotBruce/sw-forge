@@ -87,7 +87,6 @@ class FakeDD:
     def __init__(self, prefix="", suffix="", all_text="", name="D1@草图1", value=7.8):
         self.prefix = prefix
         self.suffix = suffix
-        self.all_text = all_text
         self.name = name
         self.value = value
         self.format_called = False
@@ -95,11 +94,12 @@ class FakeDD:
         self.ann = None
 
     def GetText(self, which):
+        # 实机 SW2025：swDimensionTextAll(0) 只用于 SetText，GetText(0) 恒为 ''。
         if int(which) == 1:
             return self.prefix
         if int(which) == 2:
             return self.suffix
-        return self.all_text
+        return ""
 
     def SetText(self, which, value):
         if self.set_fail:
@@ -109,7 +109,9 @@ class FakeDD:
         elif int(which) == 2:
             self.suffix = value
         else:
-            self.all_text = value
+            # 实机 SetText(0, ...) 把整条覆盖写进 Prefix 并清空 Suffix。
+            self.prefix = value
+            self.suffix = ""
         return True
 
     def SetTextFormat(self, which, tf):
@@ -222,7 +224,8 @@ def test_apply_dimension_text() -> None:
     expect(info3["prefix"] == "3×" and info3["suffix"] == "M8", "应回读 prefix/suffix")
     dd4 = FakeDD(prefix="Ø", suffix="M8")
     info4 = anno.apply_dimension_text_to_dd(dd4, text="3×ØM8")
-    expect(dd4.all_text == "3×M8" and info4["textOverride"], "text 覆盖应归一为 3×M8")
+    expect(dd4.prefix == "3×M8" and dd4.suffix == "" and info4["all"] == "3×M8"
+           and info4["textOverride"], "text 覆盖经 prefix 回读应归一为 3×M8")
     bad = FakeDD(prefix="<MOD-DIAM>")
     bad.SetText = lambda which, value: True  # 假成功但不落值
     try:
@@ -239,6 +242,14 @@ def test_apply_dimension_text() -> None:
         pass
     else:
         raise AssertionError("SetText 假成功导致回读与目标不一致，应报错")
+    bad3 = FakeDD(prefix="3×", suffix="M8")
+    bad3.SetText = lambda which, value: True  # 整条覆盖没写进去，prefix/suffix 仍拼成目标
+    try:
+        anno.apply_dimension_text_to_dd(bad3, text="3×M8")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("text 覆盖假成功时不能靠旧 prefix+suffix 拼接误判通过")
 
 
 def test_merge_thread_and_plain() -> None:
@@ -305,12 +316,102 @@ def test_delete_fallback_annotation() -> None:
         anno._dwg_dim_collect = old_collect
 
 
+def test_pick_index_cache_and_view_activation() -> None:
+    # 2026-12-26 实机回归：pick 先在未激活视图读到旧边表，随后 dimension
+    # 激活视图边表重排→index 全错位。pick 必须激活视图，并按指纹追回同一条边。
+    class FakeEnt:
+        def __init__(self, eid, geom):
+            self.GetID = eid
+            self.geom = geom
+
+    class FakeView:
+        Name = "工程图视图1"
+        ScaleDecimal = 1.0
+
+    class FakeDrw:
+        def __init__(self):
+            self.GetPathName = "C:/tmp/pick_index_test.SLDDRW"
+            self.GetTitle = "pick_index_test"
+            self.active = "工程图视图2"
+
+        @property
+        def ActiveDrawingView(self):
+            return type("AV", (), {"Name": self.active})()
+
+        def ActivateView(self, name):
+            self.active = name
+            return True
+
+    old = {
+        "view_find": anno._view_find,
+        "view_meta": anno._view_meta,
+        "outline": anno._view_outline_mm,
+        "xform": anno._view_transform,
+        "visible": anno._visible_entities,
+        "entity_id": anno._entity_id,
+        "entity_geom": anno._entity_geom,
+        "cache": dict(anno._PICK_INDEX_CACHE),
+        "order": list(anno._PICK_INDEX_CACHE_ORDER),
+    }
+    g1 = {"entityType": 1, "ptsMm": [[0, 0], [10, 0]], "modelPtsMm": [[0, 0, 0], [10, 0, 0]],
+          "lengthMm": 10.0, "dir": "h", "circle": False}
+    g2 = {"entityType": 1, "ptsMm": [[0, 5], [10, 5]], "modelPtsMm": [[0, 5, 0], [10, 5, 0]],
+          "lengthMm": 10.0, "dir": "h", "circle": False}
+    e_a, e_b = FakeEnt(0, g1), FakeEnt(0, g2)  # 实机 GetID 全为 0
+    current = {"ents": [e_a, e_b], "seen_active": []}
+    drw = FakeDrw()
+    view = FakeView()
+    try:
+        anno._view_find = lambda drw_, name: view
+        anno._view_meta = lambda v: ("工程图视图1", 7)
+        anno._view_outline_mm = lambda v: [0, 0, 10, 10]
+        anno._view_transform = lambda v: None
+        anno._visible_entities = lambda v, kind: (current["seen_active"].append(drw.active)
+                                                  or list(current["ents"]))
+        anno._entity_id = lambda ent: ent.GetID
+        anno._entity_geom = lambda ent, xf, scale=1.0: dict(ent.geom)
+        anno._PICK_INDEX_CACHE.clear()
+        anno._PICK_INDEX_CACHE_ORDER.clear()
+
+        out = anno.drawing_pick(drw, view_name="工程图视图1", types=["EDGE"],
+                                resolve="all")
+        expect(drw.active == "工程图视图1" and current["seen_active"]
+               and current["seen_active"][0] == "工程图视图1"
+               and out.get("viewActivated") is True,
+               "drawing_pick 必须先激活目标视图再读可见实体")
+        # 模拟视图激活/重建后边表重排：index 0 换到了 [e_b, e_a] 的 index 1
+        current["ents"] = [e_b, e_a]
+        ent, geo = anno._dwg_target(view, {"type": "EDGE", "index": 0}, drw=drw)
+        expect(geo["ptsMm"][0] == [0, 0] and geo["ptsMm"][1] == [10, 0],
+               "边表重排且 entityId 全为 0 时，index 仍应按几何签名追回同一条边")
+        # 缓存边彻底消失时必须报 PICK_STALE，不能静默换另一条边
+        current["ents"] = [e_b]
+        try:
+            anno._dwg_target(view, {"type": "EDGE", "index": 0}, drw=drw)
+        except Exception as exc:
+            expect("PICK_STALE" in str(exc), f"应报 PICK_STALE：{exc}")
+        else:
+            raise AssertionError("缓存边已消失时不应静默选当前 index 0")
+    finally:
+        anno._view_find = old["view_find"]
+        anno._view_meta = old["view_meta"]
+        anno._view_outline_mm = old["outline"]
+        anno._view_transform = old["xform"]
+        anno._visible_entities = old["visible"]
+        anno._entity_id = old["entity_id"]
+        anno._entity_geom = old["entity_geom"]
+        anno._PICK_INDEX_CACHE.clear()
+        anno._PICK_INDEX_CACHE.update(old["cache"])
+        anno._PICK_INDEX_CACHE_ORDER[:] = old["order"]
+
+
 def main() -> None:
     tests = [
         test_normalize_tokens,
         test_plan_dimension_text,
         test_merge_callout_plan,
         test_apply_dimension_text,
+        test_pick_index_cache_and_view_activation,
         test_merge_thread_and_plain,
         test_legacy_normalize_path,
         test_delete_fallback_annotation,

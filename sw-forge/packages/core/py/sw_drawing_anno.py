@@ -58,6 +58,124 @@ from sw_drawing import (
 )
 import drawing_dim_text
 
+# 最近一次 drawing_pick 的 (文档, 视图, 类型) → index → 实体指纹。
+# 2026-12-26 实机：未激活视图时 GetVisibleEntities2 可能读到旧边表；视图激活/重建
+# 后边数 35→31、顺序也变，调用方刚 pick 拿到的 index 立刻错位。这里缓存实体指纹，
+# `_dwg_target` 按 index 解析时优先用 entityId / 几何签名追回同一条边。
+_PICK_INDEX_CACHE: dict[tuple[str, str, str], dict[int, dict[str, Any]]] = {}
+_PICK_INDEX_CACHE_ORDER: list[tuple[str, str, str]] = []
+_PICK_INDEX_CACHE_MAX = 32
+_PICK_GEOM_KEYS = ("entityType", "ptsMm", "modelPtsMm", "lengthMm", "dir",
+                   "circle", "radiusMm")
+
+
+def _pick_doc_key(drw) -> str:
+    raw = ""
+    for getter in ("GetPathName", "GetTitle"):
+        try:
+            val = _value(drw, getter)
+        except Exception:  # noqa: BLE001
+            continue
+        if val:
+            raw = str(val).strip()
+            if raw:
+                break
+    return os.path.normcase(raw)
+
+
+def _pick_cache_put(drw, view_name: str, kind: str,
+                    entries: dict[int, dict[str, Any]]) -> None:
+    doc_key = _pick_doc_key(drw)
+    if not doc_key:
+        return
+    key = (doc_key, str(view_name), str(kind).upper())
+    _PICK_INDEX_CACHE[key] = entries
+    try:
+        _PICK_INDEX_CACHE_ORDER.remove(key)
+    except ValueError:
+        pass
+    _PICK_INDEX_CACHE_ORDER.append(key)
+    while len(_PICK_INDEX_CACHE_ORDER) > _PICK_INDEX_CACHE_MAX:
+        old = _PICK_INDEX_CACHE_ORDER.pop(0)
+        _PICK_INDEX_CACHE.pop(old, None)
+
+
+def _pick_cache_get(drw, view_name: str, kind: str, index: int):
+    if drw is None:
+        return None
+    key = (_pick_doc_key(drw), str(view_name), str(kind).upper())
+    entries = _PICK_INDEX_CACHE.get(key) or {}
+    return entries.get(int(index))
+
+
+def _pick_entry_from_row(row: dict[str, Any]) -> dict[str, Any]:
+    entry: dict[str, Any] = {}
+    if row.get("entityId") is not None:
+        entry["entityId"] = row.get("entityId")
+    for key in _PICK_GEOM_KEYS:
+        if row.get(key) is not None:
+            entry[key] = row.get(key)
+    return entry
+
+
+def _active_view_name(drw) -> str:
+    try:
+        cur = _value(drw, "ActiveDrawingView")
+        return str(_value(cur, "Name") or "") if cur is not None else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _activate_view(drw, view_name: str) -> bool:
+    """切到目标视图（读边表前调用，确保 SW 已刷新该视图的可见实体）。"""
+    if not view_name or _active_view_name(drw) == view_name:
+        return False
+    try:
+        _value(drw, "ActivateView", view_name)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _pick_geo_matches(geo: dict[str, Any], cached: dict[str, Any],
+                      tol: float = 0.05) -> bool:
+    """当前边与上次 pick 指纹是否同一条（端点按无序比较，容差 mm）。"""
+    if not geo or not cached:
+        return False
+    for key in ("entityType", "dir", "circle"):
+        if cached.get(key) is not None and geo.get(key) != cached.get(key):
+            return False
+    for key in ("lengthMm", "radiusMm"):
+        if cached.get(key) is not None:
+            cur = geo.get(key)
+            if cur is None or abs(float(cur) - float(cached[key])) > tol:
+                return False
+
+    def _pt_close(a, b) -> bool:
+        return (len(a) >= 2 and len(b) >= 2
+                and abs(float(a[0]) - float(b[0])) <= tol
+                and abs(float(a[1]) - float(b[1])) <= tol
+                and (len(a) < 3 or len(b) < 3
+                     or abs(float(a[2]) - float(b[2])) <= tol))
+
+    for key in ("ptsMm", "modelPtsMm"):
+        want = cached.get(key)
+        if want is None:
+            continue
+        cur = geo.get(key)
+        if not cur or len(cur) != len(want):
+            return False
+        if len(want) == 1:
+            if not _pt_close(cur[0], want[0]):
+                return False
+        else:
+            fwd = all(_pt_close(cur[i], want[i]) for i in range(len(want)))
+            rev = all(_pt_close(cur[-1 - i], want[i]) for i in range(len(want)))
+            if not (fwd or rev):
+                return False
+    return True
+
+
 def _visible_entities(view, kind: str) -> list:
     """`GetVisibleEntities2(空DISPATCH, type)` 直取可见实体。
 
@@ -250,6 +368,9 @@ def drawing_pick(drw, view_name: str = "", types=None, resolve: str = "lazy",
 
     view = _view_find(drw, str(view_name or ""))
     vname, vtype = _view_meta(view)
+    # 先激活目标视图：实机 pick 未激活的视图读到旧边表（35 条），随后
+    # drawing_dimension 激活视图重建后只剩 31 条，index 全部错位。
+    activated = _activate_view(drw, vname)
     outline = _view_outline_mm(view)
     xform = _view_transform(view)
     scale = 1.0
@@ -269,6 +390,7 @@ def drawing_pick(drw, view_name: str = "", types=None, resolve: str = "lazy",
     rows: list[dict[str, Any]] = []
     resolved = 0
     for kind, ents in buckets:
+        kind_cache: dict[int, dict[str, Any]] = {}
         for index, ent in enumerate(ents):
             row: dict[str, Any] = {"type": kind, "index": index,
                                    "entityId": _entity_id(ent)}
@@ -283,7 +405,9 @@ def drawing_pick(drw, view_name: str = "", types=None, resolve: str = "lazy",
                 resolved += 1
             else:
                 row["pending"] = True
+            kind_cache[index] = _pick_entry_from_row(row)
             rows.append(row)
+        _pick_cache_put(drw, vname, kind, kind_cache)
 
     # 方向 / 长度 / 邻近过滤：只在有坐标的行上做，未解析的直接丢弃并计数
     dir_key = str(direction or "any").strip().lower()
@@ -345,6 +469,7 @@ def drawing_pick(drw, view_name: str = "", types=None, resolve: str = "lazy",
         "resolve": mode,
         "resolveUpgraded": upgraded,
         "resolved": resolved,
+        "viewActivated": activated,
         "dropped": dropped,
         "insideOutline": "%d/%d" % (inside, len(rows)),
         "elapsedMs": elapsed,
@@ -424,14 +549,18 @@ def _select_by_point(doc, pt_mm, kind: str = "EDGE", append: bool = False) -> bo
         return False
 
 
-def _dwg_target(view, spec, resolve_limit: int = 400):
+def _dwg_target(view, spec, resolve_limit: int = 400, drw=None):
     """把调用方给的实体选择器解析成 (entity, geom)。
 
     spec 支持：
-      {"index": 3, "type": "EDGE"}          按 GetVisibleEntities2 序号（确定性最高）
+      {"index": 3, "type": "EDGE"}          按上次 drawing_pick 的序号
       {"pointMm": [x, y], "type": "EDGE"}   按图纸点就近（会自动解坐标）
       {"entityId": 1234}                    按边 GetID
       "EDGE#3"                              字符串简写
+
+    index 优先对应最近一次 drawing_pick 的边表：缓存里有 entityId/几何签名时，
+    即使视图激活/重建后边表顺序变化，也会按指纹找回同一条边；找不到时报
+    PICK_STALE 要求重新 drawing_pick，绝不静默换一条边建错尺寸。
     """
     if spec in (None, "", {}):
         raise SwError("BAD_REQUEST：实体选择器为空")
@@ -465,6 +594,44 @@ def _dwg_target(view, spec, resolve_limit: int = 400):
     index = spec.get("index")
     if index is not None:
         i = int(index)
+        vname, _ = _view_meta(view)
+        cached = _pick_cache_get(drw, vname, kind, i)
+        has_sig = bool(cached and any(cached.get(k) is not None
+                                      for k in _PICK_GEOM_KEYS))
+        if cached is not None and (cached.get("entityId") is not None or has_sig):
+            want_id = cached.get("entityId")
+            id_hits: list[Any] = []
+            if want_id is not None:
+                id_hits = [ent for ent in ents if _entity_id(ent) == int(want_id)]
+            # 实机 SW2025 上 IEdge.GetID 常对所有边都返回 0，不能当唯一键；
+            # 只有该 id 在当前边表里唯一时才信它，否则靠几何签名定位。
+            id_unique = len(id_hits) == 1
+            id_geo = None
+            if id_unique:
+                id_geo = _entity_geom(id_hits[0], xform, scale)
+                if (not has_sig) or _pick_geo_matches(id_geo, cached):
+                    return id_hits[0], id_geo
+            if has_sig:
+                matched: list[tuple[Any, dict[str, Any]]] = []
+                for ent in ents:
+                    geo = _entity_geom(ent, xform, scale)
+                    if _pick_geo_matches(geo, cached):
+                        matched.append((ent, geo))
+                if len(matched) == 1:
+                    return matched[0]
+                if len(matched) > 1:
+                    raise SwError(
+                        "PICK_AMBIGUOUS：上次 drawing_pick 的 %s#%d 在当前视图匹配到 %d 条"
+                        "同几何边；请改用 pointMm 选择器或重新 drawing_pick"
+                        % (kind, i, len(matched)))
+                raise SwError(
+                    "PICK_STALE：上次 drawing_pick 的 %s#%d（entityId=%s）在当前视图已找不到"
+                    "或视图已重建；请重新执行 drawing_pick 取新边表"
+                    % (kind, i, want_id))
+            if id_unique and id_geo is not None:
+                return id_hits[0], id_geo
+            # 缓存只有重复 id（无几何签名，如 resolve=none）：退回当前边表序号
+            # 兼容旧调用，但 resolve=lazy/all 会走上面的几何指纹路径。
         if i < 0 or i >= len(ents):
             raise SwError("PICK_RANGE：%s 只有 %d 条（index=%d 越界）"
                           % (kind, len(ents), i))
@@ -677,13 +844,24 @@ def apply_dimension_text_to_dd(dd, prefix: Any = None, suffix: Any = None,
     rb_prefix = _display_dim_get_text(dd, 1)
     rb_suffix = _display_dim_get_text(dd, 2)
     rb_all = _display_dim_get_text(dd, 0)
-    check_items = ([("all", rb_all)] if plan.get("textOverride")
-                   else [("prefix", rb_prefix), ("suffix", rb_suffix)])
     if plan.get("textOverride"):
-        if rb_all != plan["all"]:
-            raise RuntimeError("TEXT_READBACK_MISMATCH：all 回读 %r，期望 %r"
-                               % (rb_all, plan["all"]))
+        target = plan["all"]
+        # 实机 SW2025：swDimensionTextAll(0) 只用于 SetText，GetText(0) 恒返回 ''；
+        # SetText(0, "3×M8") 会把整条覆盖文字写进 Prefix（GetText(1)），Suffix 清空。
+        # 所以先看 GetText(0)（兼容其他版本），否则按 prefix==目标且 suffix 为空确认。
+        if rb_all != target and rb_prefix == target and rb_suffix:
+            _display_dim_set_text(dd, 2, "")
+            rb_prefix = _display_dim_get_text(dd, 1)
+            rb_suffix = _display_dim_get_text(dd, 2)
+            rb_all = _display_dim_get_text(dd, 0)
+        if rb_all != target and not (rb_prefix == target and not rb_suffix):
+            raise RuntimeError(
+                "TEXT_READBACK_MISMATCH：all 回读 %r（prefix=%r suffix=%r），期望 %r"
+                % (rb_all, rb_prefix, rb_suffix, target))
+        check_items = [("all", rb_all or rb_prefix), ("prefix", rb_prefix),
+                       ("suffix", rb_suffix)]
     else:
+        check_items = [("prefix", rb_prefix), ("suffix", rb_suffix)]
         if plan["prefix"] != cur_prefix and rb_prefix != plan["prefix"]:
             raise RuntimeError("TEXT_READBACK_MISMATCH：prefix 回读 %r，期望 %r"
                                % (rb_prefix, plan["prefix"]))
@@ -700,7 +878,7 @@ def apply_dimension_text_to_dd(dd, prefix: Any = None, suffix: Any = None,
         return {
             "prefix": None,
             "suffix": None,
-            "all": rb_all,
+            "all": rb_all or rb_prefix,
             "textOverride": True,
             "normalized": True,
             "changed": plan["changed"],
@@ -1436,7 +1614,7 @@ def _dwg_activate_and_select_edge(drw, view, target):
         _value(drw, "ClearSelection2", True)
     except Exception:  # noqa: BLE001
         pass
-    ent, geo = _dwg_target(view, target)
+    ent, geo = _dwg_target(view, target, drw=drw)
     ok = _select_entity(ent, False, view)
     cnt = _selection_count(drw)
     if (not ok) or (cnt is not None and cnt < 1):
@@ -1852,8 +2030,8 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
             pass
 
     before = {d["name"] for d in _dwg_dim_collect(drw, with_position=False)}
-    ent_a, geo_a = _dwg_target(view, a)
-    ent_b, geo_b = (_dwg_target(view, b) if b is not None else (None, None))
+    ent_a, geo_a = _dwg_target(view, a, drw=drw)
+    ent_b, geo_b = (_dwg_target(view, b, drw=drw) if b is not None else (None, None))
     if kind_key in ("diameter", "radius"):
         if ent_b is not None:
             raise SwError("BAD_REQUEST：%s 只吃单条实体（b 要留空）" % kind_key)
