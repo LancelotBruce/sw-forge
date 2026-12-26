@@ -1213,10 +1213,14 @@ def verify_delivery(args):
     except Exception:  # noqa: BLE001
         dirty = True
     if dirty:
-        checks.append(_check_row("saved_state", False, False, True,
-                                 "文档有未保存改动；先 save 再 verify_delivery"))
+        detail = ("文档有未保存改动；先 save 再 verify_delivery。"
+                  "若刚调用过 view/capture，文档级显示开关也会把文档置脏，重新 save 即可，无需改几何")
+        checks.append(_check_row("saved_state", False, False, True, detail))
         receipt["checks"] = checks
-        _raise_verify(receipt, "DELIVERY_STALE", "文档有未保存改动，拒绝关闭重开以免丢修改")
+        receipt["refreshHint"] = "sw_forge_save（op=save）→ 重新 verify_delivery"
+        _raise_verify(receipt, "DELIVERY_STALE",
+                      "文档有未保存改动，拒绝关闭重开以免丢修改；先 save 再 verify_delivery"
+                      "（view/capture 的显示开关也会导致变脏，补一次 save 即可）")
 
     prev_doc = sw_com.active_doc_or_none(sw)
     prev_path = ""

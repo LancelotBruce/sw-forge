@@ -312,6 +312,30 @@ def _model_bbox(bmp_path: str, step: int = 0):
     return (x0, y0, x1, y1)
 
 
+def dirty_state_fields(dirty_before, dirty_after, stage: str = "view") -> dict:
+    """把显示操作前后的脏标记变化转成结构化回包字段。
+
+    view/capture 为了出图干净会临时改文档级显示设置（参考几何/地表落影等），
+    SolidWorks 会因此把文档标脏；API 没有单独清 GetSaveFlag 的可用入口，
+    所以不静默当作没事：干净进、脏出时明确 needsSave/dirtyNotice，提示先 save
+    再 verify_delivery，避免白跑一次重开核验才撞 DELIVERY_STALE。
+    """
+    before = None if dirty_before is None else bool(dirty_before)
+    after = None if dirty_after is None else bool(dirty_after)
+    out = {
+        "documentDirty": after,
+        "dirtyBefore": before,
+        "dirtyAfter": after,
+        "needsSave": bool(after),
+    }
+    if before is False and after is True:
+        out["dirtyNotice"] = (
+            "%s 会临时切换文档级显示设置（参考几何/地表落影等），SolidWorks 会置脏且无法单独清标记；"
+            "交付前先 save 再 verify_delivery" % stage
+        )
+    return out
+
+
 def _floor_shadows(doc, on):
     """开关地表落影（ISwScene.FloorShadows）。
 
@@ -796,24 +820,22 @@ def capture_single(doc, view: str, out_path: str, app=None,
             except Exception:  # noqa: BLE001
                 pass
             # 文档级开关写完再还原，SW 仍会把文档标脏（SetSaveFlag 不接受参数、
-            # ClearUndoList 也不清标记，2026-12-14 实测都无效）。
-            # 这条副作用要说出来，别让人事后发现「只是截了个图却变脏」。
-            if dirty_before is False:
-                try:
-                    if sw_com.is_dirty(doc):
-                        notes.append(
-                            "文档级参考几何开关改了又还原，SW 仍把文档标脏"
-                            "（SetSaveFlag/ClearUndoList 都无法单独清标记）；"
-                            "要干净落盘再 save 一次（零件约 0.4 s）")
-                except Exception:  # noqa: BLE001
-                    pass
+            # ClearUndoList 也不清标记，2026-12-14 实测都无效）；结构化字段在 return 前统一补。
         try:
             if os.path.exists(raw):
                 os.remove(raw)
         except OSError:
             pass
 
-    return {
+    dirty_after = None
+    try:
+        dirty_after = bool(sw_com.is_dirty(doc))
+    except Exception:  # noqa: BLE001
+        dirty_after = None
+    dirty_fields = dirty_state_fields(dirty_before, dirty_after, "capture")
+    if dirty_fields.get("dirtyNotice") and dirty_fields["dirtyNotice"] not in notes:
+        notes.append(dirty_fields["dirtyNotice"])
+    ret = {
         "path": out_path,
         "width": out_width,
         "height": out_height,
@@ -831,6 +853,8 @@ def capture_single(doc, view: str, out_path: str, app=None,
         "bytes": os.path.getsize(out_path) if os.path.exists(out_path) else 0,
         "notes": notes,
     }
+    ret.update(dirty_fields)
+    return ret
 
 
 def capture_window(doc, out_path: str, app=None, scope: str = "window",

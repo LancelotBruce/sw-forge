@@ -68,6 +68,11 @@ def view(args):
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
+    dirty_before = None
+    try:
+        dirty_before = bool(sw_com.is_dirty(doc))
+    except Exception:  # noqa: BLE001
+        dirty_before = None
 
     # SW 里挂着对话框（文件打开框之类）时，切视角和 Zoomtofit 会被静默吞掉，
     # SaveBMP 截出来是上一帧的残留——一张"看着像但其实不是当前模型"的图比没图
@@ -152,6 +157,20 @@ def view(args):
     except Exception as exc:  # noqa: BLE001
         log("view geometry_diag 失败: %s" % exc)
         result["geometryDiagError"] = str(exc)
+    dirty_after = None
+    try:
+        dirty_after = bool(sw_com.is_dirty(doc))
+    except Exception:  # noqa: BLE001
+        dirty_after = None
+    dirty_fields = shot.dirty_state_fields(dirty_before, dirty_after, "view")
+    result.update(dirty_fields)
+    if dirty_fields.get("dirtyNotice"):
+        notes = result.get("notes")
+        if not isinstance(notes, list):
+            notes = [] if notes in (None, "") else [str(notes)]
+        if dirty_fields["dirtyNotice"] not in notes:
+            notes.append(dirty_fields["dirtyNotice"])
+        result["notes"] = notes
     return _merge_gate_fields(result, gate)
 
 # ---------------------------------------------------------------------------
