@@ -154,3 +154,14 @@ README / TOOLS / SKILL 里的计数只许用 `python scripts\contract.py --sync`
 ## 7. 版本号与发版收口
 
 平时改动只写 CHANGELOG 的 `[未发布]` 段，**不抬任何版本号**；发版时再按 `docs/RELEASE.md` 统一修改根 `package.json`、8 个子包 `package.json`、`forge_server.VERSION`，并同步装机副本与豆包 skill。发版步骤与检查清单只维护在 `docs/RELEASE.md`，其他文档不复述。
+
+## 8. 改动只有一个入口：E 源仓
+
+**所有改动先进 `E:\SW Forge\repo\sw-forge`（git 仓），再覆盖到 `D:\Forge Dock\sw-forge`（运行副本）。** D 的 git 历史独立、不对外推送，只当运行环境用。
+
+- **禁止在 D 上直接改代码**。SW 占用、桥跑着不舒服都不是理由——真在 D 上临时改了，必须当天回同步到 E 并提交，否则下次 E→D 全量覆盖会把它抹掉。
+- 覆盖后必须逐文件 sha256 对账，三态都要为 0：`only-in-D=0`、`only-in-E=0`、`differs=0`。
+- 覆盖范围排除运行态目录：`.git`、`__pycache__`、`node_modules`、`out`、`tests`、`logs`、`dist`、`build`。
+- 覆盖完重启桥（`sw.ps1 down` → `up` → 发一个 `status` 触发子进程懒启动），再核 `/health` 的 `child=running`、`ready=true`、`opCount` 与契约一致。
+- 回同步判方向只认证据：内容为准，`LastWriteTime` 只做辅助；两侧都有改动时以"包含关系"判断谁是真超集（例如 D 的 ForgeDock 计数功能是 E 的超集，就整块搬回 E，而不是拿旧文件盖新的）。
+
