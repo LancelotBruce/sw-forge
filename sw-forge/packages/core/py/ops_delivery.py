@@ -601,6 +601,53 @@ def _diag_row_key(row):
     return ("title:" + title) if title else ""
 
 
+def _later_same_op_success(failed, ops):
+    """同一文档上，失败 op 之后是否已有同名 op 成功重试（返回那条成功记录）。"""
+    fseq = _seq_of(failed)
+    fop = str(failed.get("op") or "")
+    fkey = _diag_row_key(failed)
+    for row in ops:
+        if _seq_of(row) <= fseq or not row.get("ok"):
+            continue
+        if str(row.get("op") or "") != fop:
+            continue
+        if _diag_row_key(row) != fkey:
+            continue
+        return row
+    return None
+
+
+def _later_fresh_verify_success(failed, last_verify_ok, verify_anchor):
+    """失败 op 之后是否已有晚于几何/导出锚点的成功 verify_delivery（最终态已验证）。"""
+    if not last_verify_ok:
+        return None
+    vseq = _seq_of(last_verify_ok)
+    if vseq <= _seq_of(failed) or vseq <= verify_anchor:
+        return None
+    if _diag_row_key(last_verify_ok) != _diag_row_key(failed):
+        return None
+    return last_verify_ok
+
+
+def _resolve_failed_ops(failed_ops, ops, last_verify_ok, verify_anchor):
+    """区分「瞬态/已消解的失败」与「未消解的失败」。
+
+    仅凭“曾经失败”永久阻断交付会把已重试成功的 verify_delivery/view 等误判成
+    FAILED_OP_AFTER_GEOMETRY。消解条件（满足其一）：
+      1) 同一文档上之后有同名 op 成功重试；
+      2) 失败之后有成功且晚于几何/导出锚点的 verify_delivery（最终交付态已核验）。
+    未消解的失败仍按原规则阻断/告警。
+    """
+    resolved = {}
+    for row in failed_ops:
+        by = _later_same_op_success(row, ops)
+        if by is None:
+            by = _later_fresh_verify_success(row, last_verify_ok, verify_anchor)
+        if by is not None:
+            resolved[id(row)] = by
+    return resolved
+
+
 def _doc_label_from_key(key):
     text = str(key or "")
     if text.startswith("path:"):
@@ -758,7 +805,11 @@ def _audit(run=""):
             last_verify_ok = last_verify_any
 
     geom_seq = _seq_of(last_geom) if last_geom else 0
+    export_seq = _seq_of(last_export) if last_export else 0
+    verify_anchor = max(geom_seq, export_seq)
     failed_ops = [r for r in ops if not r.get("ok")]
+    resolved_failed = _resolve_failed_ops(failed_ops, ops, last_verify_ok, verify_anchor)
+    unresolved_failed = [r for r in failed_ops if id(r) not in resolved_failed]
 
     checks = []
     blockers = []
@@ -803,15 +854,24 @@ def _audit(run=""):
                 "seq": geom_seq,
                 "refresh": view_check["refreshHint"],
             })
-        late_failed = [r for r in failed_ops if _seq_of(r) > geom_seq]
+        late_failed_all = [r for r in failed_ops if _seq_of(r) > geom_seq]
+        late_failed = [r for r in late_failed_all if id(r) not in resolved_failed]
+        late_resolved = [
+            {"seq": _seq_of(r), "op": r.get("op"),
+             "resolvedBySeq": _seq_of(resolved_failed[id(r)]),
+             "resolvedByOp": resolved_failed[id(r)].get("op")}
+            for r in late_failed_all if id(r) in resolved_failed
+        ]
         late_failed_check = {
             "id": "no_failed_after_geom",
-            "label": "最近几何变更后无失败 op",
+            "label": "最近几何变更后无未消解的失败 op",
             "ok": not late_failed,
             "status": "fresh" if not late_failed else "stale",
             "seq": _seq_of(late_failed[-1]) if late_failed else None,
             "op": late_failed[-1].get("op") if late_failed else "",
             "t": late_failed[-1].get("t") if late_failed else "",
+            "resolvedCount": len(late_resolved),
+            "resolved": late_resolved,
             "refreshTool": "sw_forge_mass_properties",
             "refreshOp": "inspect",
             "refreshHint": "先修复失败 op，再 sw_forge_mass_properties（op=inspect）回读",
@@ -820,11 +880,12 @@ def _audit(run=""):
         if late_failed:
             blockers.append({
                 "code": "FAILED_OP_AFTER_GEOMETRY",
-                "message": "最近几何变更之后有 %d 条失败 op：%s"
+                "message": "最近几何变更之后有 %d 条未消解的失败 op：%s"
                            % (len(late_failed), ", ".join(
                                sorted({str(r.get("op")) for r in late_failed}))),
                 "seq": _seq_of(late_failed[-1]),
                 "ops": [r.get("op") for r in late_failed],
+                "resolvedOps": [x.get("op") for x in late_resolved],
                 "refresh": late_failed_check["refreshHint"],
             })
     else:
@@ -834,14 +895,14 @@ def _audit(run=""):
                 "message": "本 run 没有几何变更 op，只有读取/检查类调用。",
             })
 
-    if failed_ops and not any(b.get("code") == "FAILED_OP_AFTER_GEOMETRY" for b in blockers):
-        # 失败发生在几何变更之前/之后已保存，仍提示但不阻断最新交付
+    if unresolved_failed and not any(b.get("code") == "FAILED_OP_AFTER_GEOMETRY" for b in blockers):
+        # 失败发生在几何变更之前/之后已保存且未重试成功，仍提示但不阻断最新交付
         warnings.append({
             "code": "FAILED_OPS_PRESENT",
-            "message": "本 run 有 %d 条失败 op（%s）。"
-                       % (len(failed_ops), ", ".join(
-                           sorted({str(r.get("op")) for r in failed_ops}))),
-            "ops": [r.get("op") for r in failed_ops],
+            "message": "本 run 有 %d 条未消解的失败 op（%s）。"
+                       % (len(unresolved_failed), ", ".join(
+                           sorted({str(r.get("op")) for r in unresolved_failed}))),
+            "ops": [r.get("op") for r in unresolved_failed],
         })
 
     # 诊断着色流水检查（建模规范条 13）：离线看最后一条 diag_tint 是否有关联的 diag_clear。
@@ -893,8 +954,6 @@ def _audit(run=""):
                 "refresh": "sw_forge_view（op=view 或 capture，不带 allow_diag_color）",
             })
 
-    export_seq = _seq_of(last_export) if last_export else 0
-    verify_anchor = max(geom_seq, export_seq)
     if verify_anchor:
         v_seq = _seq_of(last_verify_ok) if last_verify_ok else 0
         v_status = "fresh"
@@ -1000,6 +1059,16 @@ def _audit(run=""):
         "lastVerify": _brief(last_verify_any),
         "lastDiagnosticView": _brief(last_diag_view) if last_diag_view else None,
         "lastFailed": _brief(failed_ops[-1]) if failed_ops else None,
+        "resolvedFailedOps": [
+            {"seq": _seq_of(r), "op": r.get("op"), "code": r.get("code") or "",
+             "resolvedBySeq": _seq_of(resolved_failed[id(r)]),
+             "resolvedByOp": resolved_failed[id(r)].get("op")}
+            for r in failed_ops if id(r) in resolved_failed
+        ],
+        "unresolvedFailedOps": [
+            {"seq": _seq_of(r), "op": r.get("op"), "code": r.get("code") or ""}
+            for r in unresolved_failed
+        ],
         "geomSeq": geom_seq,
         "verifyAnchorSeq": verify_anchor,
     }
@@ -1020,6 +1089,8 @@ def _audit(run=""):
             "records": len(records),
             "ops": len(ops),
             "failedOps": len(failed_ops),
+            "resolvedFailedOps": len(resolved_failed),
+            "unresolvedFailedOps": len(unresolved_failed),
             "steps": len(steps),
             "marks": len(marks),
         },
