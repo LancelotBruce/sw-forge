@@ -4,7 +4,9 @@
 
 定位：给 sw-forge 的出图流程补一道"文字层截止校验"——只判那些**不看几何也能
 判死**的国标错误：公差带极限偏差写错、引用了已换版的标准号、孔与螺纹公差混写、
-材料牌号与铸件工艺矛盾、键槽尺寸不合表、基准字母与剖切字母重名、硬度写法。
+材料牌号与铸件工艺矛盾、键槽尺寸不合表、基准字母与剖切字母重名、硬度写法、
+尺寸语法/前缀、旧硬度代号、调质与高 HRC 矛盾、粗糙度句式歧义、GD&T 误加 Φ、
+盲螺孔底孔深度矛盾。
 
 刻意不做的部分：文字压线、线宽分层、粗糙度符号朝向、剖面线倾角——这些要真实矢量
 图元，在 SolidWorks 导出的 PDF 上测不准（实测 g18 一张图报 7 条压线、三张图
@@ -19,7 +21,7 @@
 
 本文件的差异（本地适配，均为刻意）：
   1. 不引 ezdxf / matplotlib / pymupdf / numpy，只吃字符串，任何 Python 3.8+ 可跑；
-  2. 删掉全部几何/版面规则，只留 9 条能确定性判定的；
+  2. 删掉全部几何/版面规则，只留 14 类能确定性判定的纯文字规则；
   3. 查不到就沉默：超出表范围（>315 mm、未收录公差带）一律不报，绝不猜；
   4. 换版年号只写有把握的，没把握的只说"已换版"，不编年份。
 """
@@ -187,7 +189,7 @@ _OUTDATED_PATTERNS = [
     (r"GB/T\s*17851\s*[—-]\s*2010", "GB/T 17851-2022"),
     (r"GB/T\s*1800(?:\.[12])?\s*[—-]\s*2009", "GB/T 1800.1-2020"),
     (r"GB/T\s*1801\s*[—-]\s*2009", "GB/T 1801-2020"),
-    (r"GB/T\s*1182\s*[—-]\s*1996", "GB/T 1182-2018"),
+    (r"GB/T\s*1182\s*[—-]\s*(?:1996|2008)", "GB/T 1182-2018"),
     (r"GB/T\s*6403\.5\s*[—-]\s*1986", "GB/T 6403.5-2008"),
     (r"GB/T\s*4459\.3\s*[—-]\s*2013", "GB/T 4459.3 现行版本"),
     (r"GB/T\s*15754\s*[—-]\s*1995", "GB/T 15754 现行版本"),
@@ -216,6 +218,7 @@ _OUTDATED_PATTERNS = [
     (r"(?<![A-Za-z])D[.·](?:Cr|Zn|Ni|Cd|Cu|Sn|Ag|YCr)\b", "改为 GB/T 13911-2008 镀覆表示（如 EP·Zn）"),
 ]
 _OUTDATED_COMPILED = [(re.compile(p), hint) for p, hint in _OUTDATED_PATTERNS]
+_HYPHEN_QTY_RE = re.compile(r"\b\d+\s*-\s*(?:[ΦφR]\d|M\d)")
 
 _INLINE_ISO_TOL_RE = re.compile(
     r"(?<![A-Za-z-])(?P<d>\d+(?:\.\d+)?)\s*"
@@ -228,12 +231,26 @@ _SYMM_ISO_TOL_RE = re.compile(
 )
 _HOLE_THREAD_RE = re.compile(r"[ΦφØ]\s*\d+(?:\.\d+)?\s*-\s*[4-9][HhGgFfEe](?![A-Za-z0-9])")
 _DECIMAL_QTY_RE = re.compile(r"(?<!\d)\d+\.\d+\s*[×xX]\s*[ΦφØ]\d")
+_DUP_DIA_RE = re.compile(r"[Φφ]\s*[Φφ]|[Φφ]\s*\d+(?:\.\d+)?\s*[×xX]\s*[Φφ]")
+_BAD_R_PREFIX_RE = re.compile(r"(?<![A-Za-z])R[SR]\d", re.I)
 _THREAD_PLAIN_RE = re.compile(
     r"^(?:\d+\s*[×xX]\s*)?M\d+(?:\.\d+)?"
     r"(?:\s*[×xX]\s*(?:0\.\d+|\d+(?:\.\d+)?))?"
     r"(?:\s*(?:↓|深)\s*\d+(?:\.\d+)?)?(?:\s*EQS)?$"
 )
 _HARDNESS_SPACED_RE = re.compile(r"\b(HRC|HRB|HBW|HV|HS)\s+(?P<val>\d+(?:\.\d+)?)\b")
+_HARDNESS_SYMBOL_OUTDATED_RE = re.compile(
+    r"\d\s*(?:HBw|hbw|Hbw|HBS|hbs|HB(?![A-Za-z]))")
+_HEAT_TREAT_CONFLICT_RE = re.compile(
+    r"调质[^\n。；;]{0,24}(?:3[5-9]|[4-6]\d)\s*HRC", re.I)
+_ROUGHNESS_NOTE_AMBIGUOUS_RE = re.compile(
+    r"未注倒角[^。；;\n]{0,14}[，,]\s*(?:表面)?粗糙度")
+_ROUGHNESS_NOTE_CLEAR_RE = re.compile(r"(?:其|倒角(?:的)?)\s*(?:表面)?粗糙度")
+_GDT_INVALID_DIA_RE = re.compile(r"(?:▱|○|≡|↗|↗↗)\s*[Φφ]\d")
+_THREAD_DEPTH_INLINE_RE = re.compile(
+    r"(?:^|[\s×xX*])M\d+[^\n]{0,16}?(?:↓|深)\s*(\d+(?:\.\d+)?)"
+    r"[\s\S]{0,24}?孔\s*(?:↓|深)?\s*(\d+(?:\.\d+)?)"
+)
 
 _STEEL_GRADES = re.compile(
     r"^(?:Q235[A-D]?|Q345[A-E]?|Q355[A-E]?|20|20钢|30|35|35钢|40|40钢|45|45钢|50|65Mn|"
@@ -308,7 +325,7 @@ def check_iso_tol(text, index=None):
 
 
 def check_outdated(text, index=None):
-    """命中的标准号/镀覆代号是否已换版。"""
+    """命中的标准号/镀覆代号是否已换版；连字符数量注法是否应改乘号。"""
     issues = []
     for pattern, hint in _OUTDATED_COMPILED:
         match = pattern.search(text)
@@ -320,6 +337,15 @@ def check_outdated(text, index=None):
             suggestion="改用现行版本：%s" % hint,
             text=text, index=index))
         break  # 一行只报一次，避免同一句刷出多条
+    if issues:
+        return issues
+    match = _HYPHEN_QTY_RE.search(text)
+    if match:
+        issues.append(_issue(
+            "OUTDATED_GB_STANDARD", "WARN",
+            "数量注法用了连字符：'%s'" % match.group(0),
+            suggestion="国标数量注法改用乘号（如 4×Φ7），不用 4-Φ7",
+            text=text, index=index))
     return issues
 
 
@@ -335,16 +361,34 @@ def check_hole_thread(text, index=None):
         text=text, index=index)]
 
 
+def check_dim_syntax(text, index=None):
+    """尺寸标注语法：小数数量、重复 Φ 前缀、非法 R 前缀、裸 +0/-0。"""
+    if _DECIMAL_QTY_RE.search(text):
+        match = _DECIMAL_QTY_RE.search(text)
+        return [_issue(
+            "DIM_SYNTAX_ERROR", "ERROR",
+            "数量写成小数：'%s'" % match.group(0),
+            suggestion="数量必须是正整数（如 2×Φ7）；若本意是尺寸，改为 Φ7 并另注数量",
+            text=text, index=index)]
+    match = _DUP_DIA_RE.search(text) or _BAD_R_PREFIX_RE.search(text)
+    if match:
+        return [_issue(
+            "DIM_SYNTAX_ERROR", "ERROR",
+            "尺寸标注前缀错误：'%s'" % match.group(0),
+            suggestion="修正重复或非法前缀（如 4×Φ20、SR8）；浅沉孔/槽深应另注 'Φ18 ↓2.5' 或分标",
+            text=text, index=index)]
+    if text.strip() in ("+0", "-0"):
+        return [_issue(
+            "DIM_SYNTAX_ERROR", "ERROR",
+            "零偏差写法不规范：'%s'" % text.strip(),
+            suggestion="零偏差直接写 '0'，不写 '+0' / '-0'",
+            text=text, index=index)]
+    return []
+
+
 def check_decimal_qty(text, index=None):
-    """`1.5×Φ7` 这类写法把小数当数量——国标要求数量为正整数。"""
-    match = _DECIMAL_QTY_RE.search(text)
-    if not match:
-        return []
-    return [_issue(
-        "DIM_SYNTAX_ERROR", "ERROR",
-        "数量写成小数：'%s'" % match.group(0),
-        suggestion="数量必须是正整数（如 2×Φ7）；若本意是尺寸，改为 Φ7 并另注数量",
-        text=text, index=index)]
+    """旧函数名保留：等价于 check_dim_syntax（含小数数量检查）。"""
+    return check_dim_syntax(text, index=index)
 
 
 def check_thread_no_tol(text, index=None):
@@ -371,6 +415,72 @@ def check_hardness(text, index=None):
         "HARDNESS_NOTATION", "INFO",
         "硬度写法不规范：'%s'" % match.group(0),
         suggestion="按 GB/T 230.1 写作 %s%s（数值在前、符号在后、不留空格）" % (val, symbol),
+        text=text, index=index)]
+
+
+def check_hardness_symbol(text, index=None):
+    """布氏硬度旧代号 HBw / HBS / 裸 HB——现行国标统一写 HBW。"""
+    match = _HARDNESS_SYMBOL_OUTDATED_RE.search(text)
+    if not match:
+        return []
+    return [_issue(
+        "HARDNESS_SYMBOL_OUTDATED", "WARN",
+        "布氏硬度代号不符合现行国标：'%s'" % match.group(0),
+        suggestion="按 GB/T 231.1-2018，布氏硬度代号统一写为大写 'HBW'（禁用 HBw/HBS/裸 HB）",
+        text=text, index=index)]
+
+
+def check_heat_treat_conflict(text, index=None):
+    """调质 + 35~60HRC 属于工艺与硬度矛盾（调质通常 190~250HBW）。"""
+    match = _HEAT_TREAT_CONFLICT_RE.search(text)
+    if not match:
+        return []
+    return [_issue(
+        "HEAT_TREAT_CONFLICT", "WARN",
+        "热处理工艺与硬度矛盾：'%s'" % match.group(0),
+        suggestion="调质（淬火+高温回火）通常为 190~250HBW（约 20~25HRC）；若需 45~55HRC，"
+                   "应改写为表面淬火或淬火+中低温回火",
+        text=text, index=index)]
+
+
+def check_roughness_note_ambiguous(text, index=None):
+    """`未注倒角 C1，表面粗糙度 Ra12.5` 的主语容易被读成全图粗糙度。"""
+    if not _ROUGHNESS_NOTE_AMBIGUOUS_RE.search(text):
+        return []
+    if _ROUGHNESS_NOTE_CLEAR_RE.search(text):
+        return []
+    return [_issue(
+        "ROUGHNESS_NOTE_AMBIGUOUS", "WARN",
+        "技术要求中倒角与粗糙度句式存在主语歧义：'%s'" % text,
+        suggestion="明确主语，例如“未注倒角为 C1，其表面粗糙度为 Ra12.5μm”",
+        text=text, index=index)]
+
+
+def check_gdt_diameter_prefix(text, index=None):
+    """平面度/圆度/圆柱度/对称度/跳动等公差值前不应加 Φ。"""
+    match = _GDT_INVALID_DIA_RE.search(text)
+    if not match:
+        return []
+    return [_issue(
+        "GDT_INVALID_DIAMETER_PREFIX", "WARN",
+        "非圆柱/非空间轴线公差带误加直径符号 Φ：'%s'" % match.group(0),
+        suggestion="平面度、圆度、圆柱度、对称度、圆跳动、全跳动等公差值前严禁加 Φ",
+        text=text, index=index)]
+
+
+def check_thread_depth_conflict(text, index=None):
+    """同一串文本里的盲螺孔底孔深度不得小于或等于有效螺纹深度。"""
+    match = _THREAD_DEPTH_INLINE_RE.search(text)
+    if not match:
+        return []
+    t_depth, h_depth = float(match.group(1)), float(match.group(2))
+    if h_depth > t_depth + 1e-6:
+        return []
+    return [_issue(
+        "THREAD_DEPTH_CONFLICT", "WARN",
+        "盲螺孔底孔深度 (%g) 小于或等于有效螺纹深度 (%g)：'%s'"
+        % (h_depth, t_depth, text),
+        suggestion="盲螺孔先钻底孔再攻丝，底孔深度应大于有效螺纹深度（通常多出 ≥0.5d~6mm）",
         text=text, index=index)]
 
 
@@ -481,9 +591,14 @@ _TEXT_RULES = (
     check_iso_tol,
     check_outdated,
     check_hole_thread,
-    check_decimal_qty,
+    check_dim_syntax,
     check_thread_no_tol,
     check_hardness,
+    check_hardness_symbol,
+    check_heat_treat_conflict,
+    check_roughness_note_ambiguous,
+    check_gdt_diameter_prefix,
+    check_thread_depth_conflict,
 )
 
 

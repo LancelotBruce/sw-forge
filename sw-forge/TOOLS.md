@@ -107,7 +107,7 @@
 | `sw_dwg_sheet` | 图纸管理：`action=list/new/activate`，`paper` 选 a0–a4，新建后把图纸比例压到指定值 |
 | `sw_dwg_detail_view` | 局部放大视图：在父视图画放大圆生成，`label` 省略自动 A/B/C 并跳过 I/O |
 | `sw_gb_lookup` | 纯查表（不碰 SW）：`zone`+`d` 查公差带极限偏差（GB/T 1800.2-2020）；`keyway_d` 查平键键槽 b/h/t1/t2（GB/T 1095-2003） |
-| `sw_dwg_check` | 标注文本国标核查（纯文本）：旧标准号、螺纹/孔写法、材料与硬度矛盾、剖视字母撞基准、键槽与 GB 不符。只判文字层 |
+| `sw_dwg_check` | 标注文本国标核查（纯文本，14 类）：旧标准号/连字符数量、尺寸语法与重复 Φ、螺纹/孔写法、螺纹深度矛盾、材料与硬度矛盾、旧布氏代号、调质+高 HRC、粗糙度句式歧义、GD&T 误加 Φ、剖视字母撞基准、键槽与 GB 不符。只判文字层 |
 | `sw_dwg_review` | **图面自检报告（只读、无弹窗、不保存）**：检查视图完整性（`expectedViewCount`/`expectedViews` 缺项报 `VIEW_MISSING`）、视图比例是否一致、`GetOutline` 是否越过 4 mm 安全边/纸边、显示尺寸是否残留 `<MOD-DIAM>`/`<MOD-RADIUS>` 等原始 token、参考模型已标记尺寸是否已导入当前图纸、标题栏占位（`TITLE_PLACEHOLDER`）/未解析公式（`TITLE_LINK_UNRESOLVED`）/期望字段（`expectTitle`，缺报 `TITLE_FIELD_MISSING`）；返回分项 `checks`、`issues`、`summary`，不改图/不标尺寸 |
 
 ### sheetmetal — `sw-forge-sheetmetal`（1 个：位置已留，后续钣金工具落这里；2026-12-21 从 core 拆出）

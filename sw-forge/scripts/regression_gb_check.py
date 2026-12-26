@@ -1,0 +1,126 @@
+# -*- coding: utf-8 -*-
+"""国标文本核查离线回归（T40 首批纯文字规则补缺，不碰 SolidWorks）。
+
+用法：
+    D:\\Python\\python.exe scripts\\regression_gb_check.py
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "packages" / "drawing" / "py"))
+
+import gb_check  # noqa: E402
+import ops_gb  # noqa: E402
+
+
+def expect(cond: bool, msg: str) -> None:
+    if not cond:
+        raise AssertionError(msg)
+
+
+def codes_for(text: str) -> set[str]:
+    return {i["code"] for i in gb_check.check_texts(texts=[text])["issues"]}
+
+
+def test_clean_samples() -> None:
+    clean = [
+        "Φ18H11(+0.110/0)",
+        "4×Φ7",
+        "45HRC",
+        "200~250HBW",
+        "调质 220HBW",
+        "未注倒角 C1，其表面粗糙度 Ra12.5μm",
+        "▱0.02",
+        "SR8",
+        "0",
+        "M10-6H ↓12 孔↓18",
+    ]
+    for text in clean:
+        found = codes_for(text)
+        expect(not found, f"干净样本 {text!r} 不应报错，实际 {found}")
+
+
+def test_dim_syntax_and_outdated() -> None:
+    cases = {
+        "1.5×Φ7": "DIM_SYNTAX_ERROR",
+        "ΦΦ20": "DIM_SYNTAX_ERROR",
+        "Φ18×Φ2.5": "DIM_SYNTAX_ERROR",
+        "RS8": "DIM_SYNTAX_ERROR",
+        "+0": "DIM_SYNTAX_ERROR",
+        "-0": "DIM_SYNTAX_ERROR",
+        "GB/T 1182-2008": "OUTDATED_GB_STANDARD",
+        "4-Φ7": "OUTDATED_GB_STANDARD",
+    }
+    for text, code in cases.items():
+        found = codes_for(text)
+        expect(code in found, f"{text!r} 应报 {code}，实际 {found}")
+
+
+def test_hardness_and_heat_treat() -> None:
+    for text in ("220 HBS", "220 HB", "180 HBw"):
+        found = codes_for(text)
+        expect("HARDNESS_SYMBOL_OUTDATED" in found,
+               f"{text!r} 应报旧硬度代号，实际 {found}")
+    expect("HEAT_TREAT_CONFLICT" in codes_for("调质 45~50HRC"),
+           "调质 + 高 HRC 应报工艺冲突")
+    expect("HEAT_TREAT_CONFLICT" not in codes_for("调质 220HBW"),
+           "调质 + HBW 不应报冲突")
+
+
+def test_roughness_and_gdt() -> None:
+    amb = "未注倒角 C1，表面粗糙度 Ra12.5μm"
+    expect("ROUGHNESS_NOTE_AMBIGUOUS" in codes_for(amb),
+           "倒角后接表面粗糙度应报主语歧义")
+    expect("ROUGHNESS_NOTE_AMBIGUOUS" not in codes_for(
+        "未注倒角 C1，其表面粗糙度 Ra12.5μm"), "有“其”限定不应报")
+    for text in ("▱Φ0.02", "○Φ0.02", "↗Φ0.02"):
+        expect("GDT_INVALID_DIAMETER_PREFIX" in codes_for(text),
+               f"{text!r} 应报 GD&T 误加 Φ")
+
+
+def test_thread_depth_conflict() -> None:
+    expect("THREAD_DEPTH_CONFLICT" in codes_for("M10↓12 孔↓10"),
+           "底孔深 ≤ 螺纹深应报")
+    expect("THREAD_DEPTH_CONFLICT" not in codes_for("M10↓12 孔↓18"),
+           "底孔深 > 螺纹深不应报")
+
+
+def test_drawing_check_op() -> None:
+    report = ops_gb.drawing_check({"texts": ["ΦΦ20", "220HBS"]})
+    expect(report.get("ok") is True, f"drawing_check 应 ok：{report}")
+    expect(report["summary"]["errors"] == 1 and report["summary"]["warnings"] == 1,
+           f"应 1 ERROR + 1 WARN：{report['summary']}")
+    expect(report["summary"]["passed"] is False, "有 ERROR 时 passed 应为 false")
+    expect("check_dim_syntax" in report["rules"]
+           and "check_hardness_symbol" in report["rules"],
+           f"rules 应列出新规则：{report['rules']}")
+    expect(callable(gb_check.check_decimal_qty), "旧函数名 check_decimal_qty 应保留")
+
+
+def main() -> None:
+    tests = [
+        ("clean_samples", test_clean_samples),
+        ("dim_syntax_and_outdated", test_dim_syntax_and_outdated),
+        ("hardness_and_heat_treat", test_hardness_and_heat_treat),
+        ("roughness_and_gdt", test_roughness_and_gdt),
+        ("thread_depth_conflict", test_thread_depth_conflict),
+        ("drawing_check_op", test_drawing_check_op),
+    ]
+    failed = 0
+    for name, fn in tests:
+        try:
+            fn()
+            print("PASS  %s" % name)
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            print("FAIL  %s: %s" % (name, exc))
+    print("\n%d/%d PASS" % (len(tests) - failed, len(tests)))
+    raise SystemExit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

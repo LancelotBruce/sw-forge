@@ -1,5 +1,11 @@
 # sw-forge-drawing CHANGELOG
 
+## [未发布] 2026-12-26（T40 第一批纯文字规则补缺）
+
+- `gb_check.py`：纯文字规则 9 类 → 14 类，补入上游 `gb_audit.py` 中不依赖几何的 5 类：旧布氏硬度代号（`HARDNESS_SYMBOL_OUTDATED`，HBw/HBS/裸 HB）、调质 + 高 HRC 矛盾（`HEAT_TREAT_CONFLICT`）、未注倒角/粗糙度主语歧义（`ROUGHNESS_NOTE_AMBIGUOUS`）、非圆柱/非空间轴线公差带误加 Φ（`GDT_INVALID_DIAMETER_PREFIX`）、盲螺孔底孔深 ≤ 有效螺纹深（`THREAD_DEPTH_CONFLICT`，同一字符串内）。
+- 同批扩展 `DIM_SYNTAX_ERROR`（重复 Φ、`Φ…×Φ`、非法 `RS8`/`RR8` 前缀、裸 `+0`/`-0`，保留小数数量与旧 `check_decimal_qty` 兼容名）和 `check_outdated`（补 GB/T 1182-2008、连字符数量注法 `4-Φ7`）。
+- 新增离线回归 `scripts/regression_gb_check.py` 6/6 PASS；既有 `regression_tolerance_t25.py` 6/6 PASS、`contract.py --check` OK。不新增工具/op，仍零第三方依赖、不碰 SolidWorks。
+
 ## [未发布] 2026-12-25（T26 表面粗糙度与基准标注 · SW2025 SP5.0 实机验收通过）
 
 - 新增 op `drawing_roughness` / `drawing_datum` 与 JS 工具 `sw_dwg_roughness` / `sw_dwg_datum`：
