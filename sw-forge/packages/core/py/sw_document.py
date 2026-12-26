@@ -718,7 +718,8 @@ def save_as(doc, path: str, backup: bool = True) -> dict[str, Any]:
     same_file = bool(current) and os.path.normcase(os.path.abspath(current)) == os.path.normcase(target)
 
     bak = ""
-    if backup and os.path.exists(target) and not same_file:
+    existed_before = os.path.exists(target)
+    if backup and existed_before and not same_file:
         bak = target + ".saveas-backup-" + uuid.uuid4().hex[:12]
         try:
             os.rename(target, bak)
@@ -735,6 +736,12 @@ def save_as(doc, path: str, backup: bool = True) -> dict[str, Any]:
                 os.rename(bak, target)
             except OSError:
                 pass  # 回滚失败就留着 .saveas-backup-* 供人工恢复，不静默删
+        elif not existed_before and os.path.exists(target):
+            # 目标原本不存在：失败后删掉本轮半成品，别把坏文件留下当成功产物。
+            try:
+                os.remove(target)
+            except OSError:
+                pass
 
     try:
         if pythoncom is None or VARIANT is None:
@@ -756,7 +763,16 @@ def save_as(doc, path: str, backup: bool = True) -> dict[str, Any]:
         out["error"] = f"{type(exc).__name__}: {exc}"
         return out
 
-    out["ok"] = bool(rc) and os.path.exists(target)
+    errors_val = out.get("errors")
+    errors_nonzero = False
+    if errors_val is not None:
+        try:
+            errors_nonzero = int(errors_val) != 0
+        except (TypeError, ValueError):
+            errors_nonzero = bool(errors_val)
+    # SaveAs 的 Errors 是错误码，不是警告；rc 真且文件存在但 errors 非零，
+    # 说明 SW 自己报了离写盘失败/内容不完整（CAD-Agent-Hub 也按 errors 判失败）。
+    out["ok"] = bool(rc) and os.path.exists(target) and not errors_nonzero
     if out["ok"]:
         out["bytes"] = os.path.getsize(target)
         if bak and os.path.exists(bak):
@@ -767,7 +783,13 @@ def save_as(doc, path: str, backup: bool = True) -> dict[str, Any]:
     else:
         rollback()
         if not out["error"]:
-            out["error"] = f"SaveAs 返回 {rc!r} 且目标不存在（errors={out['errors']}, warnings={out['warnings']}）"
+            if errors_nonzero and bool(rc) and os.path.exists(target):
+                out["error"] = (
+                    f"SaveAs 报错（errors={out['errors']} / warnings={out['warnings']}），"
+                    "已回滚目标文件，避免把半成品当成功")
+            else:
+                out["error"] = (
+                    f"SaveAs 返回 {rc!r} 且目标不存在（errors={out['errors']}, warnings={out['warnings']}）")
     return out
 
 

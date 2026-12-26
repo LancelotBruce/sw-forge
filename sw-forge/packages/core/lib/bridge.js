@@ -13,6 +13,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { delimiter } from 'node:path'
 import { createInterface } from 'node:readline'
 
@@ -88,8 +89,29 @@ export class PyBridge {
     if (!slot) return
     this.pending.delete(msg.id)
     clearTimeout(slot.timer)
-    if (msg.ok) slot.resolve(msg.data)
-    else slot.reject(Object.assign(new Error(msg.message ?? '未知错误'), { code: msg.code ?? 'PY_ERROR' }))
+    if (msg.ok) {
+      const metaKeys = ['request_id', 'idempotent_replay', 'warning']
+      if (msg.data && typeof msg.data === 'object' && !Array.isArray(msg.data)
+        && metaKeys.some((key) => msg[key] !== undefined)) {
+        const enriched = { ...msg.data }
+        for (const key of metaKeys) {
+          if (msg[key] !== undefined && enriched[key] === undefined) enriched[key] = msg[key]
+        }
+        slot.resolve(enriched)
+      } else {
+        slot.resolve(msg.data)
+      }
+    } else {
+      const error = Object.assign(new Error(msg.message ?? '未知错误'), { code: msg.code ?? 'PY_ERROR' })
+      // 结构化字段原样挂回 Error：request_id / outcome / requires_outcome_check 不能丢，
+      // 否则调高一层只看到 code/message，超时后不知道该拿哪个 ID 去查状态。
+      for (const key of ['retryable', 'retry_hint', 'blocked', 'request_id', 'outcome',
+        'requires_outcome_check', 'data', 'legacy_code']) {
+        if (msg[key] !== undefined) error[key] = msg[key]
+      }
+      error.payload = msg
+      slot.reject(error)
+    }
   }
 
   /**
@@ -102,6 +124,17 @@ export class PyBridge {
   request(op, args = {}, signal, timeoutMs = 180_000) {
     this.start()
     const id = ++this.seq
+    // 桥层先保证每次请求都有 request_id：子进程被超时杀掉时，超时错误也能
+    // 告诉调用方拿哪个 ID 去 status 查账本。调用方显式传的优先（才能跨重试复用）。
+    const rawRid = args?.request_id
+    const requestId = (typeof rawRid === 'string' && rawRid.trim())
+      ? rawRid.trim()
+      : (rawRid !== undefined && rawRid !== null && String(rawRid).trim())
+        ? String(rawRid).trim()
+        : `req-${randomUUID()}`
+    const requestArgs = args && typeof args === 'object' && !Array.isArray(args)
+      ? { ...args, request_id: requestId }
+      : args
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
         reject(Object.assign(new Error('已取消'), { code: 'ABORTED' }))
@@ -112,7 +145,19 @@ export class PyBridge {
         // 只 reject 不杀进程的话，这个 op 还堵在 COM 里，Python 主循环不会再读
         // stdin，后续请求全滞在管道里——桥等于永久报废，直到 DSH 重启。
         // 所以超时即重置：杀进程，下一次 request 自动起新桥。
-        reject(Object.assign(new Error(`${op} 超时（${timeoutMs} ms），桥已重置`), { code: 'TIMEOUT' }))
+        // 注意：超时只代表结果未知/仍在运行，不代表没执行，不能自动重发。
+        reject(Object.assign(
+          new Error(`${op} 超时（${timeoutMs} ms），结果未知或仍在运行（request_id=${requestId}）`),
+          {
+            code: 'OPERATION_TIMEOUT',
+            legacyCode: 'TIMEOUT',
+            requestId,
+            request_id: requestId,
+            outcome: 'UNKNOWN_OR_RUNNING',
+            requiresOutcomeCheck: true,
+            requires_outcome_check: true,
+            retryable: false,
+          }))
         this.close()
       }, timeoutMs)
 
@@ -135,7 +180,7 @@ export class PyBridge {
         timer,
       })
 
-      this.child.stdin.write(JSON.stringify({ id, op, args }) + '\n')
+      this.child.stdin.write(JSON.stringify({ id, op, args: requestArgs }) + '\n')
     })
   }
 

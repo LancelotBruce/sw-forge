@@ -50,6 +50,7 @@ import doc_guard  # noqa: E402
 import geom_assert  # noqa: E402
 import work_card  # noqa: E402
 import plan_gate  # noqa: E402
+import request_journal  # noqa: E402
 import vision_gate  # noqa: E402
 import capabilities  # noqa: E402
 import support_levels  # noqa: E402
@@ -714,6 +715,12 @@ _NON_RETRYABLE_HINTS = {
     "NEEDS_VISION": "当前运行时声明 capabilities.vision=no，不能直接看图；"
                     "请向用户索要尺寸表/特征清单、委托能看图的 reviewer，或先用 ref_trace "
                     "产出 plan/尺寸账本后再建模，不要猜图。",
+    "REQUEST_NOT_RETRYABLE": "这个 request_id 的上次请求失败或结果未知（可能是 RUNNING/UNKNOWN）。"
+                             "先查 status（带 request_id）确认结果；不要换参数或换新 request_id 原样重发。",
+    "REQUEST_CONFLICT": "同一个 request_id 已绑定了另一操作/参数/目标文档。"
+                        "先查旧请求结果；确认是新操作时换一个新 request_id。",
+    "OPERATION_TIMEOUT": "写操作超时只表示结果未知或仍在运行（COM 可能已执行）。"
+                         "先查 status（带 request_id）确认结果；不要换新 request_id 重发。",
 }
 
 
@@ -730,6 +737,40 @@ def _vision_preflight(op, args, cap_decl, card=None):
         err.data = {"visionPreflight": vp}
         raise err
     return vp
+
+
+def _journal_sw_error(exc):
+    """把账本的 JournalError 转成带 code 的 SwError，交给统一错误回包。"""
+    err = sw_com.SwError("%s：%s" % (exc.code, exc.message))
+    err.data = dict(exc.details or {})
+    return err
+
+
+def _journal_finish(request_id, reply=None, ok=True, error_code="", error_message=""):
+    """写账本终态；账本自己出错不影响主业务结果。"""
+    if not request_id:
+        return
+    try:
+        request_journal.get_journal().finish(
+            request_id, reply=reply, ok=ok,
+            error_code=error_code, error_message=error_message)
+    except Exception as exc:  # noqa: BLE001
+        log("请求账本写终态失败（%s）：%s" % (request_id, exc))
+
+
+def _journal_begin(request_id_in, op, base_args):
+    """在 handler 前原子落 RUNNING；返回 (request_id, replay_reply_or_None, ctx)。"""
+    try:
+        decision = request_journal.get_journal().begin(request_id_in, op, base_args)
+    except request_journal.JournalError as exc:
+        raise _journal_sw_error(exc)
+    rid = decision.get("request_id") or request_id_in
+    if decision.get("action") == "replay":
+        replay = dict(decision.get("reply") or {})
+        replay["request_id"] = rid
+        replay["idempotent_replay"] = True
+        return rid, replay, None
+    return rid, None, {"request_id": rid}
 
 
 def run_op(ops, op, args):
@@ -758,6 +799,19 @@ def run_op(ops, op, args):
         record_event(op, args, reply, time.perf_counter())
         return reply
 
+    # 请求幂等控制字段：不进业务参数，不参与指纹里的 request_id 本身。
+    # 非法 ID 直接拒，避免同一字符串被不同进程按不同方式解析。
+    raw_request_id = args.get("request_id") if isinstance(args, dict) else None
+    try:
+        request_id_in = request_journal.normalize_request_id(raw_request_id)
+    except request_journal.JournalError as exc:
+        reply = {"ok": False, "code": exc.code, "message": exc.message}
+        record_event(op, args, reply, time.perf_counter())
+        return reply
+    request_id = request_id_in
+    journal_mutating = False
+    journal_ctx = None
+
     # 文档预算守卫：放在派发之前，无条件执行。循环中的 agent 不会
     # 主动调检查工具，所以不能做成"等人来调"的 op。force=true 单次豁免。
     # 必须在 try 里：守卫的 SwError 也要转成结构化错误回包，
@@ -779,9 +833,12 @@ def run_op(ops, op, args):
         # M3（2026-12-21）：rebind_doc 同样只属于写 op 的控制字段，不进 handler/digest。
         # T14（2026-12-26）：capabilities 只作调用方运行时声明，所有 op 均可带，
         # 剥离后不进 handler/digest；缺省完全兼容老调用。
-        is_write_op = doc_guard.is_write(op, args)
+        base_args = dict(args) if isinstance(args, dict) else {}
+        base_args.pop("request_id", None)
+        is_write_op = doc_guard.is_write(op, base_args)
+        journal_mutating = request_journal.is_mutating(op, base_args)
         if is_write_op:
-            clean_args, plan_flag, digest_in = plan_gate.split_args(args)
+            clean_args, plan_flag, digest_in = plan_gate.split_args(base_args)
             clean_args, rebind_flag = doc_guard.split_args(clean_args)
             try:
                 clean_args, cap_decl = vision_gate.split_capabilities(clean_args)
@@ -791,18 +848,34 @@ def run_op(ops, op, args):
                 raise sw_com.SwError(
                     "BAD_REQUEST：plan 预检要求显式给 doc（写操作必须绑定目标文档）")
         else:
-            if "plan" in args or "plan_digest" in args:
+            if "plan" in base_args or "plan_digest" in base_args:
                 raise sw_com.SwError("BAD_REQUEST：plan / plan_digest 只适用于写操作")
-            if "rebind_doc" in args:
+            if "rebind_doc" in base_args:
                 # rebind_doc 只是“确认当前目标”的控制位；对只读 op（如 export）
                 # 没有副作用，校验布尔格式后剥离即可，不为难调用方。
-                clean_args, _ = doc_guard.split_args(args)
+                clean_args, _ = doc_guard.split_args(base_args)
             else:
-                clean_args = args
+                clean_args = base_args
             try:
                 clean_args, cap_decl = vision_gate.split_capabilities(clean_args)
             except vision_gate.VisionError as exc:
                 raise sw_com.SwError("BAD_REQUEST：%s" % exc)
+            # status 是查请求账本的只读入口；request_id 只在这里保留给 handler。
+            if op == "status" and request_id_in:
+                clean_args["request_id"] = request_id_in
+        # 已存在的 request_id：在进任何守卫/handler 前先判重放/冲突/不可重试，
+        # 这样重放不会被文档状态变化或已关闭文档挡住。
+        if journal_mutating and not plan_flag:
+            try:
+                probe = request_journal.get_journal().probe(request_id_in, op, base_args)
+            except request_journal.JournalError as exc:
+                raise _journal_sw_error(exc)
+            if probe and probe.get("action") == "replay":
+                reply = dict(probe.get("reply") or {})
+                reply["request_id"] = probe.get("request_id") or request_id_in
+                reply["idempotent_replay"] = True
+                record_event(op, args, reply, started)
+                return reply
         if op in ("new", "open", "mesh_import"):
             # 总数硬顶：放在 force 豁免之前，force=true 也不豁免——
             # force 是单次豁免，不是无限配额（失控循环实测：probe 循环
@@ -846,30 +919,45 @@ def run_op(ops, op, args):
                 card_ctx = work_card.begin(op, clean_args, _plan_doc)
                 card = card_ctx.get("card") if isinstance(card_ctx, dict) else None
                 vision_preflight = _vision_preflight(op, clean_args, cap_decl, card)
-                # 几何断言（K6）：写 op 前后各取一次特征数/实体数，只报告不抛错。
-                geom_ctx = geom_assert.begin(_conn, op, clean_args, _plan_doc)
-                # M4：写 op 在 handler 首次连 SW 时进入 command_batch，写期间暂停图形刷新，结束恢复并回读。
-                sw_com.begin_op_batch(op, doc=_plan_doc, pause_graphics=True)
-                try:
-                    reply = {"ok": True, "data": handler(clean_args)}
-                finally:
-                    sw_com.end_op_batch()
-                if vision_gate.is_active(vision_preflight) and isinstance(reply.get("data"), dict):
-                    reply["data"]["visionPreflight"] = vision_preflight
+                # 请求账本：守卫通过后才落 RUNNING，避免把守卫拒绝、预检失败记成已执行。
+                reply = None
+                if journal_mutating and not plan_flag:
+                    request_id, journal_replay, journal_ctx = _journal_begin(
+                        request_id_in, op, base_args)
+                    if journal_replay is not None:
+                        reply = journal_replay
+                if reply is None:
+                    # 几何断言（K6）：写 op 前后各取一次特征数/实体数，只报告不抛错。
+                    geom_ctx = geom_assert.begin(_conn, op, clean_args, _plan_doc)
+                    # M4：写 op 在 handler 首次连 SW 时进入 command_batch，写期间暂停图形刷新，结束恢复并回读。
+                    sw_com.begin_op_batch(op, doc=_plan_doc, pause_graphics=True)
+                    try:
+                        reply = {"ok": True, "data": handler(clean_args)}
+                    finally:
+                        sw_com.end_op_batch()
+                    if vision_gate.is_active(vision_preflight) and isinstance(reply.get("data"), dict):
+                        reply["data"]["visionPreflight"] = vision_preflight
         else:
             # M4：多步 COM 读 op（inspect / census / param_list 等）开批量标志；视口/离线 op 已排除。
             # capture/view 会改视角/显示态并让 update_stamp +2（几何未变），
             # 前后记录身份，避免下一次写操作被误判 SW_INSTANCE_MISMATCH。
-            vision_preflight = _vision_preflight(op, clean_args, cap_decl, None)
-            read_display_ctx = doc_guard.begin_read_display(op, clean_args)
-            sw_com.begin_op_batch(op, doc=None, pause_graphics=False)
-            try:
-                reply = {"ok": True, "data": handler(clean_args)}
-            finally:
-                sw_com.end_op_batch()
-                doc_guard.after_read_display(read_display_ctx)
-            if vision_gate.is_active(vision_preflight) and isinstance(reply.get("data"), dict):
-                reply["data"]["visionPreflight"] = vision_preflight
+            reply = None
+            if journal_mutating and not plan_flag:
+                request_id, journal_replay, journal_ctx = _journal_begin(
+                    request_id_in, op, base_args)
+                if journal_replay is not None:
+                    reply = journal_replay
+            if reply is None:
+                vision_preflight = _vision_preflight(op, clean_args, cap_decl, None)
+                read_display_ctx = doc_guard.begin_read_display(op, clean_args)
+                sw_com.begin_op_batch(op, doc=None, pause_graphics=False)
+                try:
+                    reply = {"ok": True, "data": handler(clean_args)}
+                finally:
+                    sw_com.end_op_batch()
+                    doc_guard.after_read_display(read_display_ctx)
+                if vision_gate.is_active(vision_preflight) and isinstance(reply.get("data"), dict):
+                    reply["data"]["visionPreflight"] = vision_preflight
     except sw_com.SwError as exc:
         # SwError 的消息自带 "CODE：说明" 前缀，拆开透传
         text = str(exc)
@@ -885,10 +973,16 @@ def run_op(ops, op, args):
             reply["blocked"] = True
             reply["retryable"] = False
             reply["retry_hint"] = _NON_RETRYABLE_HINTS[code]
+        if journal_ctx:
+            _journal_finish(journal_ctx.get("request_id"), ok=False,
+                            error_code=code or "SW_ERROR", error_message=message or text)
     except Exception as exc:  # noqa: BLE001
         log(traceback.format_exc())
         reply = {"ok": False, "code": "PY_ERROR",
                  "message": "%s: %s" % (type(exc).__name__, exc)}
+        if journal_ctx:
+            _journal_finish(journal_ctx.get("request_id"), ok=False,
+                            error_code="PY_ERROR", error_message=str(exc))
     # S2：非 stable op 成功回包非破坏性附带 support warning（不改 ok/data 主结构）；
     # 放在 geom_assert 之前，让它把本段 warning 与几何注意事项合并到 data.warning。
     support_levels.apply_warning(reply, op)
@@ -907,6 +1001,13 @@ def run_op(ops, op, args):
         ops_frame.sticky_rehide()
     except Exception:  # noqa: BLE001
         pass
+
+    if journal_mutating and not plan_flag and (request_id or journal_ctx):
+        reply["request_id"] = journal_ctx.get("request_id") if journal_ctx else request_id
+
+    # 请求账本：成功结果落盘（放在全部回包后处理之后，重放时能看到完整 warning/几何备注）。
+    if journal_ctx and reply.get("ok"):
+        _journal_finish(journal_ctx.get("request_id"), reply=reply, ok=True)
 
     LAST_OP["op"] = op
     LAST_OP["duration_ms"] = int((time.perf_counter() - started) * 1000)

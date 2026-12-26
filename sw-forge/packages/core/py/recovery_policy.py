@@ -43,6 +43,11 @@ _USER_ACTION_CODES = {
     "WAIT_FOR_USER",
 }
 
+# 写操作结果未知/上次未成功：先查 status（带 request_id），不能自动重发。
+_UNKNOWN_OUTCOME_CODES = {
+    "OPERATION_TIMEOUT", "REQUEST_NOT_RETRYABLE",
+}
+
 _VERIFICATION_CODES = {
     "VERIFICATION_FAILED", "VERIFY_FAILED", "DELIVERY_STALE", "DELIVERY_VERIFY_FAILED",
     "ARTIFACT_STALE", "ARTIFACT_MISSING", "ARTIFACT_FRESHNESS_UNKNOWN", "STALE_DELIVERY",
@@ -55,7 +60,7 @@ _INVALID_ARGUMENT_CODES = {
     "VALIDATION_FAILED", "NO_DOC", "NO_ACTIVE_DOC", "NO_SOLID_BODY", "BODY_NOT_FOUND",
     "NO_COMPONENT", "SELECT_FAILED", "NO_FACE_AT_POINT", "FILE_NOT_FOUND",
     "SW_INSTANCE_MISMATCH", "SW_DOCUMENT_STATE_UNAVAILABLE", "TARGET_NOT_FOUND",
-    "INVALID_PLAN", "BAD_PLAN",
+    "INVALID_PLAN", "BAD_PLAN", "REQUEST_CONFLICT",
 }
 
 _CAPABILITY_CODES = {
@@ -188,6 +193,10 @@ def decide(payload):
         error_kind = "policy_blocked"
         decision = "block"
         reasons = ["POLICY_BLOCKED_NEVER_RETRY_OR_FALLBACK"]
+    elif code in _UNKNOWN_OUTCOME_CODES:
+        error_kind = "user_action_required"
+        decision = "user_action"
+        reasons = ["OUTCOME_UNKNOWN", "QUERY_REQUEST_ID_BEFORE_RETRY"]
     elif code in _USER_ACTION_CODES:
         error_kind = "user_action_required"
         decision = "user_action"

@@ -604,7 +604,9 @@ LEGACY_TOOLS = [
         "name": "sw_op",
         "description": "兜底通道：直接调任意一个 op（全部 op 都在）。用于上面 8 个覆盖不到的场景，"
                        "如 drawing / dwg_* / mesh_* / surface / bom / journal / interference / os_* 等。"
-                       "先确认 op 名与参数，拼错会返回 UNKNOWN_OP 并列出可用 op。",
+                       "先确认 op 名与参数，拼错会返回 UNKNOWN_OP 并列出可用 op。"
+                       "写操作可在 args 带 request_id（重试/超时后复用同一个）；超时先调 status "
+                       "带同一 request_id 查账本，不要换新 ID 重发。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -658,6 +660,7 @@ TOOLS = [
         "name": "sw_call_tool",
         "description": "统一调用入口：name 可以是旧 MCP 工具（sw_status/sw_doc/sw_build/sw_feat/sw_param/sw_view/sw_measure/sw_op）"
                        "或任意 op 名（如 feat_fillet / file_index / delivery_audit），arguments 传对应参数。"
+                       "写操作在 arguments 带 request_id 可防重发；超时后先调 status 带同一 request_id 查结果。"
                        "旧工具名也可直接 tools/call 直呼；未知名字返回 UNKNOWN_TOOL + 候选。",
         "inputSchema": {
             "type": "object",
@@ -1128,11 +1131,17 @@ def _run_op_payload(display_name, op, payload):
             extra = str(reply.get("warning") or "").strip()
             if extra:
                 body["warning"] = support_levels._append_text(body.get("warning"), extra)
+            for key in ("request_id", "idempotent_replay"):
+                if key in reply:
+                    body[key] = reply[key]
     else:
         body = {"ok": False, "code": reply.get("code"),
                 "message": reply.get("message"), "op": op}
-        # M6/R5：把结构化门禁/重试字段一并透传，调用方不用猜。
-        for key in ("retryable", "retry_hint", "blocked"):
+        # M6/R5：把结构化门禁/重试字段一并透传，调用方不用猜；
+        # 请求账本的 request_id / outcome / requires_outcome_check 同样透传。
+        for key in ("retryable", "retry_hint", "blocked", "data",
+                    "request_id", "outcome", "requires_outcome_check",
+                    "legacy_code"):
             if key in reply:
                 body[key] = reply[key]
     try:
