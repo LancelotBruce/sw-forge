@@ -599,7 +599,7 @@ def _ensure_rebuilt_before_save(doc) -> str:
     return ""
 
 
-def save_in_place(doc) -> dict[str, Any]:
+def save_in_place(doc, rebuilt: bool = False) -> dict[str, Any]:
     """静默原地保存（已命名的文档）。返回 {ok, dirty, error}。
 
     `IModelDoc2.Save2(Silent)` 的返回值是**错误码不是布尔**：0 = 成功。
@@ -634,7 +634,8 @@ def save_in_place(doc) -> dict[str, Any]:
         out["dirty"] = is_dirty(doc)
     except Exception:  # noqa: BLE001
         pass
-    rebuild_error = _ensure_rebuilt_before_save(doc)
+    # precheck 刚重建过时直接复用，避免同一次保存连跑两次 EditRebuild3。
+    rebuild_error = "" if rebuilt else _ensure_rebuilt_before_save(doc)
     if rebuild_error:
         out["error"] = rebuild_error
         return out
@@ -672,7 +673,7 @@ def save_in_place(doc) -> dict[str, Any]:
     return out
 
 
-def save_as(doc, path: str, backup: bool = True) -> dict[str, Any]:
+def save_as(doc, path: str, backup: bool = True, rebuilt: bool = False) -> dict[str, Any]:
     """另存到指定路径：`ModelDocExtension.SaveAs` + `Options=1`(Silent)。
 
     为什么必须有它（2026-12-13 实测定论）：
@@ -706,7 +707,7 @@ def save_as(doc, path: str, backup: bool = True) -> dict[str, Any]:
             out["error"] = f"PATH_ERROR：目标目录建不出来（{exc}）"
             return out
 
-    rebuild_error = _ensure_rebuilt_before_save(doc)
+    rebuild_error = "" if rebuilt else _ensure_rebuilt_before_save(doc)
     if rebuild_error:
         out["error"] = rebuild_error
         return out
@@ -771,7 +772,7 @@ def save_as(doc, path: str, backup: bool = True) -> dict[str, Any]:
         except (TypeError, ValueError):
             errors_nonzero = bool(errors_val)
     # SaveAs 的 Errors 是错误码，不是警告；rc 真且文件存在但 errors 非零，
-    # 说明 SW 自己报了离写盘失败/内容不完整（CAD-Agent-Hub 也按 errors 判失败）。
+    # 说明 SW 自己报了写盘失败/内容不完整，不能当成功交付。
     out["ok"] = bool(rc) and os.path.exists(target) and not errors_nonzero
     if out["ok"]:
         out["bytes"] = os.path.getsize(target)

@@ -10,7 +10,6 @@ import platform
 import time
 
 import capabilities
-import request_journal
 import sw_com
 import sw_forge_runtime
 from sw_forge_runtime import (
@@ -47,17 +46,6 @@ def status(args):
         data["instance"] = st.extra
     if st.error:
         data["notes"] = st.error
-
-    # 写请求结果未知/超时后，调用方带 request_id 调 status 查账本；
-    # 不传 request_id 时保持旧回包形状不变。
-    rid = str((args or {}).get("request_id") or "").strip()
-    if rid:
-        try:
-            data["request"] = request_journal.get_journal().lookup(rid)
-        except Exception as exc:  # noqa: BLE001
-            data["request"] = {"request_id": rid, "state": "ERROR",
-                               "replay_available": False,
-                               "error": "%s: %s" % (type(exc).__name__, exc)}
 
     # SW 在跑就把文档账一起报上来；连不上时这一节不该让 status 整个失败
     if st.running:
@@ -630,16 +618,11 @@ def _bool_arg(args, key, default=False):
     raise sw_com.SwError("BAD_REQUEST：%s 必须是布尔值（true/false）" % key)
 
 
-def _save_precheck(doc):
-    """保存前原生模型验证（显式 precheck=true 时运行，纯读 + 重建，不写盘）。
+def _save_precheck(sw, doc, doc_ref):
+    """保存前验证：复用 ops_delivery._take_snapshot（内部走 inspect），不另造检查链。
 
-    学自 CAD-Agent-Hub verify_model，但保留 SW Forge 的纯曲面件口径：
-      - 先 EditRebuild3；重建后仍 NeedsRebuild2 -> 阻断
-      - 逐特征 GetErrorCode2：扫描失败 -> VERIFICATION_UNAVAILABLE；errors -> 阻断（warnings 记录）
-      - 仅零件检查实体/曲面体/体积：纯曲面件跳过实体体积，要求 surfaceBodyCount>0；
-        普通零件要求 solidCount>0 且体积为有限正数。
-    装配/工程图只做重建 + 特征错误检查，不套用零件体积口径（SW Forge 的 inspect
-    对非零件本来就不给 solidCount）；避免误拦。
+    只在显式 precheck=true 时运行；先重建一次，随后保存路径通过 rebuilt=True
+    复用本次重建结果，避免同一次保存连跑两次 EditRebuild3。
     """
     result = {
         "ok": False,
@@ -655,103 +638,56 @@ def _save_precheck(doc):
     }
     blockers = result["blockers"]
 
-    try:
-        doc_type = sw_com._doc_type(doc)
-    except Exception as exc:  # noqa: BLE001
-        blockers.append("VERIFICATION_UNAVAILABLE：读不到文档类型（%s: %s）"
-                        % (type(exc).__name__, exc))
-        return result
-    result["docType"] = sw_com.DOC_TYPE_NAMES.get(doc_type, "未知")
-
-    # 和保存路径同一套重建口径：先重建，避免把“待重建”误当坏件，也避免保存时弹模态框。
-    try:
-        rebuild_error = sw_com._ensure_rebuilt_before_save(doc)
-    except Exception as exc:  # noqa: BLE001
-        blockers.append("REBUILD_FAILED：保存前重建异常（%s: %s）"
-                        % (type(exc).__name__, exc))
-        return result
+    rebuild_error = sw_com._ensure_rebuilt_before_save(doc)
     if rebuild_error:
         blockers.append(rebuild_error)
         return result
-
     try:
-        result["needsRebuild"] = sw_com.needs_rebuild(doc)
+        import ops_delivery
+        dom_type = sw_com._doc_type(doc)
+        result["docType"] = sw_com.DOC_TYPE_NAMES.get(dom_type, "未知")
+        snap = ops_delivery._take_snapshot(sw, doc_ref, doc, diag="skip")
     except Exception as exc:  # noqa: BLE001
-        blockers.append("VERIFICATION_UNAVAILABLE：NeedsRebuild2 读取异常（%s: %s）"
+        blockers.append("VERIFICATION_UNAVAILABLE：保存前检查失败（%s: %s）"
                         % (type(exc).__name__, exc))
-    else:
-        if result["needsRebuild"] is True:
-            blockers.append("REBUILD_PENDING：保存前重建后文档仍处于待重建状态")
+        return result
 
-    try:
-        fe = sw_com.feature_errors(doc)
-    except Exception as exc:  # noqa: BLE001
-        fe = {"ok": False, "errors": [], "warnings": [],
-              "error": "%s: %s" % (type(exc).__name__, exc)}
-    scan = {
-        "ok": bool(fe.get("ok")),
-        "errors": list(fe.get("errors") or [])[:20],
-        "warnings": list(fe.get("warnings") or [])[:20],
-        "error": fe.get("error") or "",
-    }
+    result["needsRebuild"] = snap.get("needsRebuild")
+    if result["needsRebuild"] is True:
+        blockers.append("REBUILD_PENDING：保存前重建后文档仍处于待重建状态")
+
+    scan = snap.get("featureErrorScan") or {}
     result["featureErrorScan"] = scan
-    if not scan["ok"]:
+    if not scan.get("ok"):
         blockers.append("VERIFICATION_UNAVAILABLE：特征错误码扫描失败（%s）"
-                        % (scan["error"] or "未知原因"))
-    elif scan["errors"]:
+                        % (scan.get("error") or "未知原因"))
+    elif scan.get("errors"):
         names = ", ".join("%s(%s)" % (r.get("name"), r.get("code"))
                           for r in scan["errors"][:6])
         blockers.append("FEATURE_ERRORS：%d 个特征有错误（%s）"
                         % (len(scan["errors"]), names))
-    if scan["warnings"]:
+    if scan.get("warnings"):
         result["warnings"].append("特征警告：%d 个（不阻断保存）" % len(scan["warnings"]))
 
-    if doc_type == sw_com.SW_DOC_PART:
-        solid_count = None
-        surface_count = None
-        try:
-            solid_count = _solid_count(doc)
-            result["solidCount"] = solid_count
-        except Exception as exc:  # noqa: BLE001
-            blockers.append("VERIFICATION_UNAVAILABLE：实体数量读取失败（%s: %s）"
-                            % (type(exc).__name__, exc))
-        try:
-            import ops_delivery
-            surface_count = ops_delivery._body_count(doc, 1)
-            result["surfaceBodyCount"] = surface_count
-        except Exception as exc:  # noqa: BLE001
-            blockers.append("VERIFICATION_UNAVAILABLE：曲面体数量读取失败（%s: %s）"
-                            % (type(exc).__name__, exc))
-        try:
-            snap = sw_com.geometry_snapshot(doc)
-        except Exception as exc:  # noqa: BLE001
-            snap = None
-            blockers.append("VERIFICATION_UNAVAILABLE：几何快照读取失败（%s: %s）"
-                            % (type(exc).__name__, exc))
-        if isinstance(snap, dict):
-            result["volume_mm3"] = snap.get("volume_mm3")
-
-        solid_int = solid_count if isinstance(solid_count, int) and not isinstance(solid_count, bool) else None
-        surface_int = surface_count if isinstance(surface_count, int) and not isinstance(surface_count, bool) else None
-        result["surfaceOnly"] = bool(
-            solid_int == 0 and surface_int is not None and surface_int > 0)
-        if solid_int is not None and surface_int is not None:
-            if result["surfaceOnly"]:
-                pass  # 纯曲面件：没有实体体积，改看 surfaceBodyCount > 0
-            elif solid_int <= 0:
+    result["solidCount"] = snap.get("solidCount")
+    result["surfaceBodyCount"] = snap.get("surfaceBodyCount")
+    result["volume_mm3"] = snap.get("volume_mm3")
+    if dom_type == sw_com.SW_DOC_PART:
+        result["surfaceOnly"] = ops_delivery._surface_only(snap)
+        solid = result["solidCount"]
+        if not result["surfaceOnly"]:
+            if not isinstance(solid, int) or isinstance(solid, bool) or solid <= 0:
                 blockers.append("NO_VALID_SOLID：零件没有有效实体体，也没有曲面体"
-                                if surface_int <= 0 else
+                                if result["surfaceBodyCount"] in (0, None) else
                                 "NO_VALID_SOLID：零件没有有效实体体")
-            vol = result.get("volume_mm3")
-            try:
-                vol_f = float(vol)
-            except (TypeError, ValueError):
-                vol_f = None
-            if not result["surfaceOnly"] and solid_int > 0:
-                if vol_f is None or not math.isfinite(vol_f) or vol_f <= 0:
+            else:
+                try:
+                    vol = float(result["volume_mm3"])
+                except (TypeError, ValueError):
+                    vol = None
+                if vol is None or not math.isfinite(vol) or vol <= 0:
                     blockers.append("NO_VALID_SOLID：零件体积不是有限正数（volume_mm3=%r）"
-                                    % (vol,))
-
+                                    % (result["volume_mm3"],))
     result["ok"] = not blockers
     return result
 
@@ -760,7 +696,7 @@ def _save_precheck(doc):
 def save(args):
     """没给 path：原地保存（Save2）。给了 path：另存（Extension.SaveAs）。
 
-    precheck=true（或 strict=true）：保存前先重建并验证特征错误/实体/曲面/体积，
+    precheck=true（或 strict=true）：保存前先重建并检查特征错误/实体/曲面/体积，
     不通过报 SAVE_PRECHECK_FAILED 且不写盘；默认关闭，保持高频迭代保存速度。
     """
     sw = _sw(args)
@@ -773,7 +709,8 @@ def save(args):
     def run_precheck():
         if not precheck_on:
             return None
-        pre = _save_precheck(doc)
+        doc_ref = str(args.get("doc") or "").strip() or sw_com.doc_title(doc)
+        pre = _save_precheck(sw, doc, doc_ref)
         if not pre["ok"]:
             err = sw_com.SwError(
                 "SAVE_PRECHECK_FAILED：保存前验证未通过：%s" % "；".join(pre["blockers"]))
@@ -790,7 +727,7 @@ def save(args):
         precheck_result = run_precheck()
         # Save2 返回的是错误码不是布尔：0 才是成功。用 bool() 判断会把成功
         # 当成失败（0.3.0 的老 bug），这里走带回读的封装。
-        result = sw_com.save_in_place(doc)
+        result = sw_com.save_in_place(doc, rebuilt=precheck_result is not None)
         if not result["ok"]:
             raise sw_com.SwError("SAVE_FAILED：SW 拒绝保存 %s（%s）" % (current, result["error"]))
         out = {"ok": True, "path": current, "bytes": os.path.getsize(current),
@@ -818,7 +755,7 @@ def save(args):
                 "别用 overwrite 反复试——SaveAs 在这种状态下只回「错误 None」" % target
             )
     precheck_result = run_precheck()
-    result = _extension_save_as(doc, target)
+    result = _extension_save_as(doc, target, rebuilt=precheck_result is not None)
     if not result["ok"]:
         hint = ""
         # 2026-12-14 实测：目标文件曾被 SW 打开过、关闭后句柄仍被 SLDWORKS.exe 占着，

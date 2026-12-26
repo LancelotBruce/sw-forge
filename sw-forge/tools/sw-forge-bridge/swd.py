@@ -568,12 +568,6 @@ def job_submit(op, args, timeout=None, window=None):
         event("bad_request", method="POST", route="/op",
               op=str(op)[:80], message="args 必须是对象")
         return {"ok": False, "code": "BAD_REQUEST", "message": "args 必须是对象"}
-    # 每个写/未知请求在桥层先拿到一个 request_id：即使子进程被超时杀掉，
-    # 回包也能告诉调用方该拿哪个 ID 去 status 查账本；调用方显式给的优先。
-    raw_rid = args.get("request_id")
-    if raw_rid is None or (isinstance(raw_rid, str) and not raw_rid.strip()):
-        args = dict(args)
-        args["request_id"] = "req-" + uuid.uuid4().hex
     budget, budget_source = _resolve_budget(op, args, timeout)
     try:
         win = WINDOW_SEC if window is None else float(window)
@@ -795,28 +789,25 @@ class Child:
                 "opCount": self.op_count}
 
     # ---- 派发 --------------------------------------------------------
-    def _timeout_reply(self, op, budget, source, started, request_id=""):
+    def _timeout_reply(self, op, budget, source, started):
         """预算用尽的回包。带上"它到底还在不在干活"的证据，别让调用方盲猜。"""
         elapsed = time.time() - started
         age = _op_view().get("progress_age_sec")
         stats = OP_STATS_SEC.get(str(op or "").strip().lower())
         baseline = ("（该 op 实测 p95 %.1f 秒 / max %.1f 秒）" % stats) if stats else ""
         if age is not None and age <= 30.0:
-            hint = ("最后一次输出在 %.0f 秒前，像是还在干活：若这件本来就大，带 "
-                    "args.budget_s=%d 重发前，先查 status（带 request_id=%s）看结果；"
-                    "结果未知时不要换新 request_id 重发。"
-                    % (age, int(max(budget * 2, 300)), request_id or "?"))
+            hint = ("最后一次输出在 %.0f 秒前，像是还在干活：先 status/inspect 确认结果，"
+                    "不要直接换新请求重发；确认确实未执行后，大件再带 args.budget_s=%d 重试。"
+                    % (age, int(max(budget * 2, 300))))
         else:
-            hint = ("已 %s 秒无任何输出，多半真卡在 COM：先 GET /log?n=50 看最后一步，"
-                    "再查 status（带 request_id=%s）确认结果，不要换新 request_id 重发。"
-                    % ("?" if age is None else "%.0f" % age, request_id or "?"))
+            hint = ("已 %s 秒无任何输出，多半真卡在 COM：先 GET /log?n=50 看最后一步并 "
+                    "status/inspect 确认结果，再决定 /reload 还是重试；不要盲目重发。"
+                    % ("?" if age is None else "%.0f" % age))
         event("timeout", op=op, budgetSec=round(float(budget), 1), source=source,
-              elapsedSec=round(elapsed, 1), progressAgeSec=age,
-              requestId=request_id or None)
+              elapsedSec=round(elapsed, 1), progressAgeSec=age)
         return {"ok": False, "code": "OPERATION_TIMEOUT", "legacy_code": "TIMEOUT",
-                "op": op, "request_id": request_id or None,
-                "outcome": "UNKNOWN_OR_RUNNING", "requires_outcome_check": True,
-                "retryable": False,
+                "op": op, "outcome": "UNKNOWN_OR_RUNNING",
+                "requires_outcome_check": True, "retryable": False,
                 "budget_s": round(float(budget), 1), "budget_source": source,
                 "elapsed_s": round(elapsed, 1), "progress_age_sec": age,
                 "message": "本 op 预算 %.0f 秒用尽（来源 %s），子进程已杀；"
@@ -831,11 +822,6 @@ class Child:
             args = {}
         if not isinstance(args, dict):
             return {"ok": False, "code": "BAD_REQUEST", "message": "args 必须是对象"}
-        raw_rid = args.get("request_id")
-        if raw_rid is None or (isinstance(raw_rid, str) and not raw_rid.strip()):
-            args = dict(args)
-            args["request_id"] = "req-" + uuid.uuid4().hex
-        request_id = str(args.get("request_id") or "").strip()
 
         with self.lock:
             self.ensure()
@@ -859,12 +845,12 @@ class Child:
                     remain = deadline - time.time()
                     if remain <= 0:
                         self._kill_quiet("timeout")
-                        return self._timeout_reply(op, timeout, budget_source, started, request_id)
+                        return self._timeout_reply(op, timeout, budget_source, started)
                     try:
                         line = self.q.get(timeout=remain)
                     except queue.Empty:
                         self._kill_quiet("timeout")
-                        return self._timeout_reply(op, timeout, budget_source, started, request_id)
+                        return self._timeout_reply(op, timeout, budget_source, started)
                     if line is None:
                         # EOF：子进程自己退了。stdout 里可能有非 JSON 的 print，宽容跳过。
                         self._kill_quiet("eof")

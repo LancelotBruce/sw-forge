@@ -62,8 +62,8 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 地址 `http://127.0.0.1:<端口>`（仅回环，默认 47901；实际端口见 `$SW_FORGE_HOME\tools\sw-forge-bridge\.bridge-port`）；CLI `sw`（`%SW_FORGE_WORK%\bin\sw.cmd`，或 `sw.ps1 -Up` / `sw.ps1 -Reload`）。**别**用 `pwsh -File sw.ps1 <op>` 做连续调用（每进程多 1.5 s）。
 - 长 op 的 `/op` 回包是受理包 `{"ok":true,"pending":true,"jobId":"…","data":null}` → `GET /job?jobId=…&wait=N` 取 `data.result`；先判 `pending` 再判 `ok`。
 - 超时默认 900 s；长任务（`study`、装配重建）请求体加 `"timeout":1800`。进度看 `GET /health` 的 `op` 块；`progress_stalled=true` 只告警不杀。
-- **写 op 幂等与超时**：写 op 的 args 可带 `request_id`（同一次写操作重试复用同一个）；超时回 `OPERATION_TIMEOUT`（`retryable:false`、`outcome:"UNKNOWN_OR_RUNNING"`、`requires_outcome_check:true`），先 `status` 带同一 `request_id` 查账本，不要换新 ID 重发；同 ID 成功重放不重复执行，异参回 `REQUEST_CONFLICT`。
-- **保存前验证**：`save` 可带 `precheck:true`（或 `strict:true`）：保存前重建并检查特征错误/实体/曲面体/体积，不通过回 `SAVE_PRECHECK_FAILED` 且不写盘；默认关闭，保持高频迭代保存速度。
+- **超时不可盲重试**：超时回 `OPERATION_TIMEOUT`（`retryable:false`、`outcome:"UNKNOWN_OR_RUNNING"`、`requires_outcome_check:true`）；先用 `status`/`inspect` 确认模型或文件状态，不要直接换新请求重发。
+- **保存前验证**：`save` 可带 `precheck:true`（或 `strict:true`）：保存前重建并检查特征错误/实体/曲面体/体积，不通过回 `SAVE_PRECHECK_FAILED` 且不写盘；默认关闭。
 - 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」；仍报清 `%TEMP%\sw_forge_mcp.lock` 的遗留 `python forge_mcp.py`。连接器页按钮不刷新是客户端怪癖。完整 PowerShell 示例与桥异常处理见 `references/com-quirks.md`。
 
 ## 铁律（硬性）

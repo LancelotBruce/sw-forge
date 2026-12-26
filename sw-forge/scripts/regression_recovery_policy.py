@@ -34,11 +34,11 @@ def _assert_gap(out, missing=None):
 
 def test_transient_and_retry_limit():
     cases = [
-        ("timeout0", {"error_code": "TIMEOUT", "attempts": 0}, "retry", True, 2),
+        ("com_busy0", {"error_code": "COM_BUSY", "attempts": 0}, "retry", True, 2),
         ("com_busy1", {"error_code": "COM_BUSY", "attempts": 1}, "retry", True, 2),
-        ("timeout2", {"error_code": "TIMEOUT", "attempts": 2}, "fail", False, 2),
-        ("timeout3", {"error_code": "TIMEOUT", "attempts": 3}, "fail", False, 2),
-        ("custom_max", {"error_code": "TIMEOUT", "attempts": 2, "max_retries": 3}, "retry", True, 3),
+        ("com_busy2", {"error_code": "COM_BUSY", "attempts": 2}, "fail", False, 2),
+        ("com_busy3", {"error_code": "COM_BUSY", "attempts": 3}, "fail", False, 2),
+        ("custom_max", {"error_code": "COM_BUSY", "attempts": 2, "max_retries": 3}, "retry", True, 3),
         ("child_dead", {"error_code": "CHILD_DEAD", "attempts": 0}, "retry", True, 2),
         ("caller_retryable", {"error_code": "SOME_NEW_ERROR", "retryable": True, "attempts": 0}, "retry", True, 2),
         ("caller_retryable_exhausted", {"error_code": "SOME_NEW_ERROR", "retryable": True, "attempts": 2}, "fail", False, 2),
@@ -50,6 +50,18 @@ def test_transient_and_retry_limit():
         assert out["retryable"] is retryable, (name, out)
         assert out["max_retries"] == max_retries, (name, out)
         assert "capability_gap" not in out
+
+
+def test_timeout_unknown_outcome_not_retryable():
+    for payload in (
+        {"error_code": "TIMEOUT", "attempts": 0},
+        {"error_code": "OPERATION_TIMEOUT", "attempts": 0, "retryable": True, "requires_outcome_check": True},
+    ):
+        out = rp.decide(payload)
+        assert out["error_kind"] == "user_action_required", out
+        assert out["decision"] == "user_action", out
+        assert out["retryable"] is False, out
+        assert "OUTCOME_UNKNOWN" in out["reasons"] and "CHECK_RESULT_BEFORE_RETRY" in out["reasons"], out
 
 
 def test_invalid_argument_and_document_state():

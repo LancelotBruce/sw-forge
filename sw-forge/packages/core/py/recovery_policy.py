@@ -43,9 +43,9 @@ _USER_ACTION_CODES = {
     "WAIT_FOR_USER",
 }
 
-# 写操作结果未知/上次未成功：先查 status（带 request_id），不能自动重发。
+# 超时/结果未知：先确认 SolidWorks 里到底执行没有，不能自动原样重试。
 _UNKNOWN_OUTCOME_CODES = {
-    "OPERATION_TIMEOUT", "REQUEST_NOT_RETRYABLE",
+    "OPERATION_TIMEOUT", "TIMEOUT",
 }
 
 _VERIFICATION_CODES = {
@@ -60,7 +60,7 @@ _INVALID_ARGUMENT_CODES = {
     "VALIDATION_FAILED", "NO_DOC", "NO_ACTIVE_DOC", "NO_SOLID_BODY", "BODY_NOT_FOUND",
     "NO_COMPONENT", "SELECT_FAILED", "NO_FACE_AT_POINT", "FILE_NOT_FOUND",
     "SW_INSTANCE_MISMATCH", "SW_DOCUMENT_STATE_UNAVAILABLE", "TARGET_NOT_FOUND",
-    "INVALID_PLAN", "BAD_PLAN", "REQUEST_CONFLICT",
+    "INVALID_PLAN", "BAD_PLAN",
 }
 
 _CAPABILITY_CODES = {
@@ -83,7 +83,7 @@ _TOOL_UNAVAILABLE_CODES = {
 }
 
 _TRANSIENT_CODES = {
-    "TIMEOUT", "SW_COM_BUSY", "COM_BUSY", "BUSY", "SW_BUSY", "TEMP_UNAVAILABLE",
+    "SW_COM_BUSY", "COM_BUSY", "BUSY", "SW_BUSY", "TEMP_UNAVAILABLE",
     "TEMPORARY_UNAVAILABLE", "RESOURCE_BUSY", "CHILD_DEAD",
 }
 
@@ -196,7 +196,7 @@ def decide(payload):
     elif code in _UNKNOWN_OUTCOME_CODES:
         error_kind = "user_action_required"
         decision = "user_action"
-        reasons = ["OUTCOME_UNKNOWN", "QUERY_REQUEST_ID_BEFORE_RETRY"]
+        reasons = ["OUTCOME_UNKNOWN", "CHECK_RESULT_BEFORE_RETRY"]
     elif code in _USER_ACTION_CODES:
         error_kind = "user_action_required"
         decision = "user_action"

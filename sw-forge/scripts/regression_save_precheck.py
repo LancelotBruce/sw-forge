@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""P0/P1 离线回归：保存前验证 + SaveAs errors 判失败 + 纯曲面件例外（不连 SolidWorks）。
-
-运行：
-  python scripts/regression_save_precheck.py
-"""
+"""离线回归：保存前验证（复用 snapshot、避免二次重建）+ SaveAs errors 判失败（不连 SolidWorks）。"""
 
 import os
 import sys
@@ -16,9 +12,9 @@ CORE = os.path.join(ROOT, "packages", "core", "py")
 if CORE not in sys.path:
     sys.path.insert(0, CORE)
 
-import forge_server as fs  # noqa: E402,F401  (注册 sw_forge_runtime)
-import ops_document  # noqa: E402
+import forge_server as fs  # noqa: E402,F401
 import ops_delivery  # noqa: E402
+import ops_document  # noqa: E402
 import sw_com  # noqa: E402
 import sw_document  # noqa: E402
 
@@ -36,110 +32,74 @@ def _restore(obj, saved):
         setattr(obj, key, value)
 
 
-def _run_precheck(doc, **overrides):
-    base = {
-        "_doc_type": lambda d: sw_com.SW_DOC_PART,
-        "_ensure_rebuilt_before_save": lambda d: "",
-        "needs_rebuild": lambda d: False,
-        "feature_errors": lambda d: {"ok": True, "errors": [], "warnings": [], "error": ""},
-        "geometry_snapshot": lambda d: {"volume_mm3": 1234.5},
-    }
-    base.update(overrides)
-    saved_sw = _patch(sw_com, **base)
-    saved_solid = _patch(ops_document, _solid_count=lambda d: 1)
-    saved_surface = _patch(ops_delivery, _body_count=lambda d, t: 0)
+def _run_precheck(snap, rebuild_error=""):
+    saved_sw = _patch(sw_com,
+                      _doc_type=lambda d: sw_com.SW_DOC_PART,
+                      _ensure_rebuilt_before_save=lambda d: rebuild_error)
+    saved_snap = _patch(ops_delivery, _take_snapshot=lambda sw, ref, doc, diag="auto": snap)
     try:
-        return ops_document._save_precheck(doc)
+        return ops_document._save_precheck(object(), object(), "doc")
     finally:
         _restore(sw_com, saved_sw)
-        _restore(ops_document, saved_solid)
-        _restore(ops_delivery, saved_surface)
+        _restore(ops_delivery, saved_snap)
+
+
+def _good_snap(**kw):
+    snap = {
+        "needsRebuild": False,
+        "solidCount": 1,
+        "surfaceBodyCount": 0,
+        "volume_mm3": 1234.5,
+        "featureErrorScan": {"ok": True, "errors": [], "warnings": [], "error": ""},
+    }
+    snap.update(kw)
+    return snap
 
 
 def test_precheck_valid_solid_and_surface_only():
-    out = _run_precheck(object())
-    assert out["ok"] is True and out["surfaceOnly"] is False
-    assert out["solidCount"] == 1 and out["volume_mm3"] == 1234.5
-    assert out["blockers"] == []
+    out = _run_precheck(_good_snap())
+    assert out["ok"] is True and out["surfaceOnly"] is False and out["blockers"] == []
 
-    saved_sw = _patch(sw_com, _doc_type=lambda d: sw_com.SW_DOC_PART,
-                      _ensure_rebuilt_before_save=lambda d: "",
-                      needs_rebuild=lambda d: False,
-                      feature_errors=lambda d: {"ok": True, "errors": [], "warnings": [], "error": ""},
-                      geometry_snapshot=lambda d: {"volume_mm3": None})
-    saved_solid = _patch(ops_document, _solid_count=lambda d: 0)
-    saved_surface = _patch(ops_delivery, _body_count=lambda d, t: 2)
-    try:
-        out2 = ops_document._save_precheck(object())
-    finally:
-        _restore(sw_com, saved_sw)
-        _restore(ops_document, saved_solid)
-        _restore(ops_delivery, saved_surface)
-    assert out2["ok"] is True and out2["surfaceOnly"] is True
-    assert out2["solidCount"] == 0 and out2["surfaceBodyCount"] == 2
-    assert out2["blockers"] == []
+    out2 = _run_precheck(_good_snap(solidCount=0, surfaceBodyCount=2, volume_mm3=None))
+    assert out2["ok"] is True and out2["surfaceOnly"] is True and out2["blockers"] == []
 
 
 def test_precheck_blockers():
-    # 特征错误
-    out = _run_precheck(object(), feature_errors=lambda d: {
+    out = _run_precheck(_good_snap(featureErrorScan={
         "ok": True, "warnings": [], "error": "",
-        "errors": [{"name": "拉伸1", "code": 3}]})
-    assert out["ok"] is False
-    assert any(b.startswith("FEATURE_ERRORS") for b in out["blockers"]), out
+        "errors": [{"name": "拉伸1", "code": 3}]}))
+    assert not out["ok"] and any(b.startswith("FEATURE_ERRORS") for b in out["blockers"])
 
-    # 重建后仍待重建
-    out = _run_precheck(object(), needs_rebuild=lambda d: True)
-    assert out["ok"] is False
-    assert any(b.startswith("REBUILD_PENDING") for b in out["blockers"]), out
+    out = _run_precheck(_good_snap(needsRebuild=True))
+    assert not out["ok"] and any(b.startswith("REBUILD_PENDING") for b in out["blockers"])
 
-    # 扫描失败 fail-closed
-    out = _run_precheck(object(), feature_errors=lambda d: {
-        "ok": False, "errors": [], "warnings": [], "error": "boom"})
-    assert out["ok"] is False
-    assert any(b.startswith("VERIFICATION_UNAVAILABLE") for b in out["blockers"]), out
+    out = _run_precheck(_good_snap(featureErrorScan={
+        "ok": False, "errors": [], "warnings": [], "error": "boom"}))
+    assert not out["ok"] and any(b.startswith("VERIFICATION_UNAVAILABLE") for b in out["blockers"])
 
-    # 空零件：无实体也无曲面
-    saved_sw = _patch(sw_com, _doc_type=lambda d: sw_com.SW_DOC_PART,
-                      _ensure_rebuilt_before_save=lambda d: "",
-                      needs_rebuild=lambda d: False,
-                      feature_errors=lambda d: {"ok": True, "errors": [], "warnings": [], "error": ""},
-                      geometry_snapshot=lambda d: {"volume_mm3": 0})
-    saved_solid = _patch(ops_document, _solid_count=lambda d: 0)
-    saved_surface = _patch(ops_delivery, _body_count=lambda d, t: 0)
-    try:
-        out = ops_document._save_precheck(object())
-    finally:
-        _restore(sw_com, saved_sw)
-        _restore(ops_document, saved_solid)
-        _restore(ops_delivery, saved_surface)
-    assert out["ok"] is False
-    assert any(b.startswith("NO_VALID_SOLID") for b in out["blockers"]), out
+    out = _run_precheck(_good_snap(solidCount=0, surfaceBodyCount=0, volume_mm3=0))
+    assert not out["ok"] and any(b.startswith("NO_VALID_SOLID") for b in out["blockers"])
 
-    # 实体零件体积非正
-    out = _run_precheck(object(), geometry_snapshot=lambda d: {"volume_mm3": 0})
-    assert out["ok"] is False
-    assert any(b.startswith("NO_VALID_SOLID") for b in out["blockers"]), out
+    out = _run_precheck(_good_snap(volume_mm3=0))
+    assert not out["ok"] and any(b.startswith("NO_VALID_SOLID") for b in out["blockers"])
 
-    # 装配体不套用零件体积口径
-    out = _run_precheck(object(), _doc_type=lambda d: sw_com.SW_DOC_ASSEMBLY,
-                        geometry_snapshot=lambda d: {"volume_mm3": None})
-    assert out["ok"] is True, out
+    out = _run_precheck(_good_snap(), rebuild_error="REBUILD_FAILED：x")
+    assert not out["ok"] and any(b.startswith("REBUILD_FAILED") for b in out["blockers"])
 
 
-def test_save_op_precheck_blocks_before_write():
+def test_save_op_precheck_blocks_and_avoids_double_rebuild():
     saved = _patch(
         ops_document,
         _sw=lambda args: object(),
         _target_doc=lambda sw, args: object(),
-        _save_precheck=lambda doc: {
+        _save_precheck=lambda sw, doc, ref: {
             "ok": False, "docType": "零件", "blockers": ["FEATURE_ERRORS：1 个特征有错误"],
             "featureErrorScan": {}, "warnings": []},
     )
     called = {"save": 0}
     saved_sw = _patch(sw_com,
                       doc_path=lambda doc: os.path.join(tempfile.gettempdir(), "swp.SLDPRT"),
-                      save_in_place=lambda doc: called.__setitem__("save", called["save"] + 1) or {"ok": True})
+                      save_in_place=lambda doc, rebuilt=False: called.__setitem__("save", called["save"] + 1) or {"ok": True})
     try:
         try:
             ops_document.save({"doc": "A", "precheck": True})
@@ -153,13 +113,36 @@ def test_save_op_precheck_blocks_before_write():
         _patch(ops_document, **saved)
         _restore(sw_com, saved_sw)
 
+    # 验证成功路径把 rebuilt=True 传给保存函数，避免再重建一次
+    seen = {}
+    saved_pre = _patch(ops_document,
+                       _sw=lambda args: object(),
+                       _target_doc=lambda sw, args: object(),
+                       _save_precheck=lambda sw, doc, ref: {"ok": True, "blockers": []},
+                       _receipt=lambda path, want_hash=False: {})
+    def fake_save_in_place(doc, rebuilt=False):
+        seen["rebuilt"] = rebuilt
+        return {"ok": True, "ms": 1}
+
+    saved_sw = _patch(sw_com,
+                      doc_path=lambda doc: os.path.join(tempfile.gettempdir(), "swp.SLDPRT"),
+                      save_in_place=fake_save_in_place)
+    saved_os = _patch(ops_document.os.path, getsize=lambda p: 1)
+    try:
+        ops_document.save({"doc": "A", "precheck": True})
+        assert seen.get("rebuilt") is True, seen
+    finally:
+        _patch(ops_document, **saved_pre)
+        _restore(sw_com, saved_sw)
+        _restore(ops_document.os.path, saved_os)
+
 
 def test_save_as_errors_nonzero_is_failure():
     class FakeVariant:
         def __init__(self, vt, value=None):
             self.value = value
 
-    fake_pycom = SimpleNamespace(VT_BYREF=1, VT_I4=2, VT_DISPATCH=3)
+    fake_pycom = SimpleNamespace(VT_BYREF=1, VT_I4=2, VT_DISPATCH=5)
     with tempfile.TemporaryDirectory() as td:
         target = os.path.join(td, "x.SLDPRT")
 
@@ -186,10 +169,8 @@ def test_save_as_errors_nonzero_is_failure():
                            _ensure_rebuilt_before_save=lambda doc: "")
         try:
             bad = sw_document.save_as(FakeDoc(42), target)
-            assert bad["ok"] is False
-            assert "errors=42" in bad["error"], bad
+            assert bad["ok"] is False and "errors=42" in bad["error"], bad
             assert not os.path.exists(target), "errors 非零时应回滚掉目标文件"
-
             good = sw_document.save_as(FakeDoc(0), target)
             assert good["ok"] is True, good
             assert os.path.getsize(target) == len(b"fake-sldprt")
