@@ -1,5 +1,12 @@
 # 版本记录
 
+## [未发布] 2026-12-26（P6：inspect 异型孔巡检）
+- `sw_read.hole_features(doc)` 接入 `inspect`：按特征树读取 `HoleWzd` 的 `IWizardHoleFeatureData2`，返回 `holes[]`（`name/type/size/standard/diameterMm/depthMm/threadDepthMm/threadDiameterMm/counterbore/countersink/positions/positionCount/positionSpace/sketch/suppressed` 等），顶层新增 `holeCount` / `holePositionCount`；单孔定义读取失败按条目降级 `error`，不拖垮整份回包。
+- 孔位优先取 `GetSketchPoints()` 并用链接孔位草图的 `ModelToSketchTransform` 反算回模型 mm（与 `sw_datum._sketch_to_model` 同一行向量布局）；无变换时明确标 `positionSpace:"sketch-local"`。只读，不新增工具/op/创建入口，保留 `hole_wizard` 创建链。
+- `sw_forge_mass_properties` 新增可选参数 `holes`（默认 true，`holes:false` 跳过且不回 `holes` 字段）；摘要输出孔型/规格/深度/螺纹深/沉孔/孔位。MCP `sw_measure` 描述同步。
+- 离线回归 `scripts/regression_inspect_holes_p6.py` 8/8 PASS（变换往返、三类孔参数与孔位、无 `GetSketch` 兜底、单孔失败/压缩降级、inspect 接线、`holes:false`、非法值 BAD_REQUEST）；`contract.py --check` OK（101 工具 / 140 op 不变）。
+- **未验收**（截至 2026-12-26）：离线回归与 `py_compile` / `node --check` 通过；SolidWorks 实机异型孔回读与孔位坐标验收待 SW 空闲后补验（本地 commit 未 push，D 运行副本未同步）。
+
 ## [未发布] 2026-12-26（草图 coords 语义 + 诊断色/正式外观分类）
 
 - `sketch` / `build` 的 sketch 步新增 `coords: "auto"|"local"|"model"`（默认 auto）：`local` 把 2 元 `[u,v]` 或 `[u,v,0]` 一律按草图局部坐标落点（3 元须 z≈0，否则 `BAD_REQUEST`）；`model` 只收 3 元模型坐标 `[x,y,z]` mm；`auto` 兼容旧行为，但对自定义基准面 3 元点按 `RefPlane.Transform` 平面方程（容差 0.05mm）写前预检，不在面上报 `POINT_OFF_PLANE` 并附 `spatialFrame`（避免把局部 `[a,b,0]` 误当模型点投飞/`COM_NULL`）。回包新增 `coordsMode`/`coordsRequested`/`coordsPointCounts`；校验在选基准面/`InsertSketch` 之前完成（零 COM）；`build_spec` 与 `build.js` schema 同步。

@@ -631,6 +631,18 @@ def inspect(args):
             timing["featuresMs"] = round((time.perf_counter() - t_feat) * 1000, 1)
         except Exception as exc:  # noqa: BLE001
             data["featuresError"] = str(exc)
+    # P6：异型孔巡检只读 HoleWzd 定义与孔位草图点；单项失败降级成 holesError。
+    if doc_type == sw_com.SW_DOC_PART and _bool_arg(args, "holes", True):
+        try:
+            t_holes = time.perf_counter()
+            holes = sw_com.hole_features(doc)
+            data["holes"] = holes
+            data["holeCount"] = len(holes)
+            data["holePositionCount"] = sum(len(h.get("positions") or []) for h in holes)
+            timing["holesMs"] = round((time.perf_counter() - t_holes) * 1000, 1)
+        except Exception as exc:  # noqa: BLE001
+            log("hole_features 失败: %s" % exc)
+            data["holesError"] = str(exc)
     # 拓扑/回转体自检（R1，2026-12-16）：由最耗时的逐面遍历改为
     #   diag: "auto"(默认) 面数 ≤ 150 或命中缓存才跑；true/1/on 强制；false/0/off 跳过。
     # geometry_diag 自己还按「标题+路径+落盘指纹+特征树+体积」缓存结果。

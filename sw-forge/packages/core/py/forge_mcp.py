@@ -589,7 +589,7 @@ LEGACY_TOOLS = [
     },
     {
         "name": "sw_measure",
-        "description": "量：action=props（体积/面积/质心）/inspect（实体数+bbox+特征树+几何自检）/census（文档面板）。"
+        "description": "量：action=props（体积/面积/质心）/inspect（实体数+bbox+特征树+异型孔巡检+几何自检）/census（文档面板）。"
                        "验证顺序照这个来：实体数、体积、bbox 先过，再谈画面。",
         "inputSchema": {
             "type": "object",

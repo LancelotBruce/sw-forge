@@ -12,7 +12,7 @@
 - `status` / `census` — 状态 / 只读清点（文档数、空壳、未保存、分布）；文档明细含配置/单位/材质/路径/更新摘要（`updateStamp`、`dirty`、`fileMtime`、`fileSize`），单项失败降级为 `*Error`
 - `new` — `type` `template` `name` `dir` `force`；`open` — `path` `lightweight` `readOnly`（默认可写）
 - `close` — `doc` `all` `untitled` `save` `force`；`save` — `doc` `path` `overwrite`；`export` — STL/STEP/PDF
-- `build` — 多步建模（`steps` `atomic`；`sweep` 步可带 `twist`/`twist_angle_deg`；M2 两步提交 `plan:true` 预检拿 `plan_digest` → 同 args 带 `plan_digest` 提交）；`inspect` — 质量属性/bbox/特征树/拓扑自检（`features` `diag`:auto/on/off，带 `timing`；顶层另带配置/单位/材质/路径/更新摘要 `updateStamp`/`dirty`/`fileMtime`/`fileSize`）
+- `build` — 多步建模（`steps` `atomic`；`sweep` 步可带 `twist`/`twist_angle_deg`；M2 两步提交 `plan:true` 预检拿 `plan_digest` → 同 args 带 `plan_digest` 提交）；`inspect` — 质量属性/bbox/特征树/拓扑自检（`features` `diag`:auto/on/off，带 `timing`；顶层另带配置/单位/材质/路径/更新摘要 `updateStamp`/`dirty`/`fileMtime`/`fileSize`；`holes` 默认 true，只读异型孔 `HoleWzd` 清单 `holes[]` + `holeCount`/`holePositionCount`，含孔型/规格/深度/螺纹深度/沉孔/孔位，`holes:false` 可跳过）
 - `view` — 四标准视角拼看板（`views` `path` 可省，省则自动落默认 shots 目录并回 `autoPath`；`width` `quality` `annotate` `title` `cols`，带剖切）
 - `section` — 剖面（`on`/`face_point_mm` `offset_mm` `rot_x_deg` `rot_y_deg` `reverse` `cap` `graphics_only` `zonal` `clear` `remove` `second` `third`）
 - `capture` — 单视角截图（`view` `path`/`autoPath` `width` `out_width` `out_height` `hide_refs` `ref_kinds`；特写加 `zoom_features`；检查外观用 `bg`=dark/mid/light/#RRGGBB + `inspection:true`，拍完自动还原）
@@ -59,7 +59,7 @@
 - 整件图分辨率不足以判毫米级细节，要看局部就传 `zoom_features`（一个或多个特征名）；回包看 `zoomMode/zoomFeatures/zoomMissing/box`，出图后视角自动回 ZoomToFit。未命中自动退回 `ViewZoomtofit2` 并报 `zoomMissing`。
 - `view` 出的是看板图（PNG/JPG）；视角名只是候选（`*Top` 可能上下颠倒、`*Isometric` 可能不自洽）→ 拿 bbox 主轴核对。出图前清选择集、关参考几何（改文档级显示会标脏，先拍完再 save）。
 - 另存到「被 SW 占用过」的文件名会静默 `SAVE_FAILED`（先 `close doc=副本 save:false force:true` 再存；仍不行才关件杀 SW 重开）。
-- `inspect`：`diag:auto`（默认，面数 >150 跳过并标 `skipped:true`，不是失败）；`diag:on` 强制跑（千面件极慢）；带缓存（同件二调 `cached:true`）；`features:false` 省 2.2 s；`timing` 三段定位慢在哪。千面件别逐步 `inspect`，用每刀 `removed_mm3` 求和验账。
+- `inspect`：`diag:auto`（默认，面数 >150 跳过并标 `skipped:true`，不是失败）；`diag:on` 强制跑（千面件极慢）；带缓存（同件二调 `cached:true`）；`features:false` 省 2.2 s；`holes:false` 跳过异型孔巡检（默认 true，`holes[]` 中 `positions` 为模型 mm；若标 `positionSpace:"sketch-local"` 则是拿不到草图变换时的局部坐标）；`timing` 分阶段定位慢在哪。千面件别逐步 `inspect`，用每刀 `removed_mm3` 求和验账。
 - stdout 只许 JSON（调试打 `file=sys.stderr`）。
 
 ### Bug 上报包 `bug_report`（opOnly）

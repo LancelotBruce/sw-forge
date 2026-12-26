@@ -198,6 +198,7 @@ from sw_read import (
     find_feature,
     geometry_diag,
     geometry_snapshot,
+    hole_features,
     list_features,
     mass_properties,
     parse_material_names,

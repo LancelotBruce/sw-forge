@@ -16,11 +16,16 @@ export function makeInspectTool({ call }) {
   return defineTool({
     name: 'sw_forge_mass_properties',
     description:
-      '读文档的体积、质量、质心、惯性张量（3×3，kg·mm²）、包围盒和特征清单；可选拓扑/回转体自检（默认 auto：面数 ≤150 或命中缓存才跑，结果按模型签名缓存）。',
+      '读文档的体积、质量、质心、惯性张量（3×3，kg·mm²）、包围盒、特征清单和异型孔巡检（孔型/规格/深度/螺纹深度/沉孔/孔位）；可选拓扑/回转体自检（默认 auto：面数 ≤150 或命中缓存才跑，结果按模型签名缓存）。',
     parameters: {
       type: 'object',
       properties: {
         features: { type: 'boolean', description: '是否列特征树，默认 true。' },
+        holes: {
+          type: 'boolean',
+          description:
+            '是否回读异型孔特征清单（HoleWzd 的孔型/规格/深度/螺纹深度/沉孔/孔位），默认 true；返回 holes、holeCount、holePositionCount。',
+        },
         diag: {
           type: 'string',
           enum: ['auto', 'on', 'off'],
@@ -80,6 +85,41 @@ export function makeInspectTool({ call }) {
         }
         if (Array.isArray(d.features) && d.features.length) {
           lines.push(`特征（${d.features.length}）：${d.features.map((f) => f.name ?? f).join(', ')}`)
+        }
+        if (d.holesError) lines.push(`孔特征读取失败：${d.holesError}`)
+        if (Array.isArray(d.holes)) {
+          if (!d.holes.length) {
+            lines.push('异型孔：无')
+          } else {
+            lines.push(`异型孔（${d.holes.length} 个特征，${d.holePositionCount ?? 0} 个孔位）：`)
+            for (const h of d.holes.slice(0, 12)) {
+              const bits = [h.type ?? 'unknown']
+              if (h.size) bits.push(h.size)
+              if (h.standard) bits.push(h.standard)
+              if (h.diameterMm != null) bits.push(`主孔Ø${fmtMm(h.diameterMm)}mm`)
+              if (h.through) bits.push('贯通')
+              else if (h.depthMm != null) bits.push(`深${fmtMm(h.depthMm)}mm`)
+              if (h.threadDepthMm != null) bits.push(`螺纹深${fmtMm(h.threadDepthMm)}mm`)
+              if (h.counterbore) {
+                bits.push(`柱沉孔Ø${fmtMm(h.counterbore.diameterMm)}×${fmtMm(h.counterbore.depthMm)}mm`)
+              }
+              if (h.countersink) {
+                bits.push(`锥沉孔Ø${fmtMm(h.countersink.diameterMm)}×${fmtMm(h.countersink.angleDeg)}°`)
+              }
+              const pos = Array.isArray(h.positions) ? h.positions : []
+              if (pos.length) {
+                const sample = pos.slice(0, 6).map((p) => `[${p.map((v) => fmtMm(v)).join(', ')}]`)
+                const more = pos.length > 6 ? ` 等${pos.length}处` : ''
+                const space = h.positionSpace === 'sketch-local' ? '（草图局部）' : ''
+                bits.push(`位置${space} ${sample.join(' ')}${more}`)
+              }
+              if (h.sketch) bits.push(`草图 ${h.sketch}`)
+              if (h.suppressed) bits.push('已压缩')
+              if (h.error) bits.push(`读取失败 ${h.error}`)
+              lines.push(`  ${h.name}：${bits.join(' / ')}`)
+            }
+            if (d.holes.length > 12) lines.push(`  ……另有 ${d.holes.length - 12} 个孔特征`)
+          }
         }
         return { text: lines.join('\n') }
       } catch (error) {
@@ -350,6 +390,12 @@ function defaultShotsDir() {
 function defaultShotPath() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   return join(defaultShotsDir(), `look-${stamp}.png`)
+}
+
+function fmtMm(n) {
+  const v = Number(n)
+  if (!Number.isFinite(v)) return String(n ?? '?')
+  return String(Math.round(v * 1000) / 1000)
 }
 
 function fmtBytes(n) {

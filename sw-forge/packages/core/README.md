@@ -35,7 +35,7 @@ sw-forge-analysis   DFM 工艺自检与分析校验        3 个工具
 | `sw_forge_new` | 新建零件（用 SW 默认模板，不覆盖任何文件） |
 | `sw_forge_open` | 打开已有文件，默认只读（`readOnly` / `read_only` 都认）；打开即激活 |
 | `sw_forge_build` | 草图 + 拉伸 + 切除，一次调用最多 60 步 |
-| `sw_forge_mass_properties` | 体积、面积、重心、惯性张量（3×3 kg·mm²，失败给 `inertia_warning`）、包围盒、特征树 |
+| `sw_forge_mass_properties` | 体积、面积、重心、惯性张量（3×3 kg·mm²，失败给 `inertia_warning`）、包围盒、特征树、异型孔巡检（`holes` 默认 true：孔型/规格/深度/螺纹深度/沉孔/孔位；`holes:false` 跳过） |
 | `sw_forge_save` | 原地保存，或给路径另存；只读文档直接回 `READ_ONLY_DOC`，不卡桥 |
 | `sw_forge_close` | **先保存再关，回收内存**：只关本桥动过的，`all` / `untitled` / `save` / `force` 控范围 |
 | `sw_forge_export` | 单文件导出（STL/STEP/IGES/Parasolid/ACIS/PDF/DXF/DWG/eDrawings/图片/原生副本）、批量/多配置导出、轻量 Pack&Go；只写目标文件 |

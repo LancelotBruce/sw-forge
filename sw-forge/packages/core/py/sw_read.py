@@ -92,6 +92,282 @@ def list_features(doc, limit: int = 200) -> list[dict[str, Any]]:
     return features
 
 
+_HOLE_SKETCH_TYPES = ("ProfileFeature", "3DProfileFeature")
+_HOLEWZD_RAW_PROPS = (
+    "Diameter", "Depth", "HoleDiameter", "HoleDepth",
+    "ThruHoleDiameter", "ThruHoleDepth",
+    "TapDrillDiameter", "TapDrillDepth",
+    "ThruTapDrillDiameter", "ThruTapDrillDepth",
+    "ThreadDepth", "ThreadDiameter",
+    "CounterBoreDiameter", "CounterBoreDepth",
+    "CounterSinkDiameter", "CounterSinkAngle",
+)
+
+
+def _holewzd_float(d, prop):
+    try:
+        val = _value(d, prop)
+        return float(val) if val is not None else 0.0
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _holewzd_int(d, prop, default=0):
+    try:
+        val = _value(d, prop)
+        return int(val) if val is not None else default
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def _holewzd_text(d, prop):
+    try:
+        val = _value(d, prop)
+        return str(val).strip() if val is not None else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _hole_point_list(raw):
+    """把 GetSketchPoints 的 VARIANT 返回值归一成点对象列表。"""
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        if len(raw) == 1 and isinstance(raw[0], (list, tuple)):
+            return list(raw[0])
+        return list(raw)
+    try:
+        return list(raw)
+    except Exception:  # noqa: BLE001
+        return [raw]
+
+
+def _hole_sketch_to_model_mm(mat16, pts_mm):
+    """草图局部 mm → 模型 mm（与 sw_datum._sketch_to_model 同一布局）。
+
+    ModelToSketchTransform.ArrayData：[0..8] 3×3 旋转（行主序，单位向量），
+    [9..11] 平移（米），行向量约定 sketch = model × R + t。
+    这里只给孔位回读用；不依赖 sw_datum，避免模块循环导入。
+    """
+    r = [mat16[0:3], mat16[3:6], mat16[6:9]]
+    t = [mat16[9] / MM, mat16[10] / MM, mat16[11] / MM]
+    det = (r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+           - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+           + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]))
+    if abs(det) < 1e-12:
+        raise SwError("COM_ERROR：孔位草图变换矩阵不可逆")
+    inv = [
+        [(r[1][1] * r[2][2] - r[1][2] * r[2][1]) / det,
+         (r[0][2] * r[2][1] - r[0][1] * r[2][2]) / det,
+         (r[0][1] * r[1][2] - r[0][2] * r[1][1]) / det],
+        [(r[1][2] * r[2][0] - r[1][0] * r[2][2]) / det,
+         (r[0][0] * r[2][2] - r[0][2] * r[2][0]) / det,
+         (r[0][2] * r[1][0] - r[0][0] * r[1][2]) / det],
+        [(r[1][0] * r[2][1] - r[1][1] * r[2][0]) / det,
+         (r[0][1] * r[2][0] - r[0][0] * r[2][1]) / det,
+         (r[0][0] * r[1][1] - r[0][1] * r[1][0]) / det],
+    ]
+    out = []
+    for raw in pts_mm:
+        x, y, z = (list(raw) + [0.0] * (3 - len(raw)))[:3]
+        v = (float(x) - t[0], float(y) - t[1], float(z) - t[2])
+        out.append([v[0] * inv[0][j] + v[1] * inv[1][j] + v[2] * inv[2][j]
+                    for j in range(3)])
+    return out
+
+
+def _hole_feature_positions(d, sketch_feat=None):
+    """读异型孔的孔位点并尽量换到模型 mm；失败时明确标成 sketch-local。"""
+    try:
+        pts = _hole_point_list(_value(d, "GetSketchPoints"))
+    except Exception:  # noqa: BLE001
+        pts = []
+    if not pts:
+        return [], "unknown"
+    sketch_obj = None
+    try:
+        sketch_obj = _value(pts[0], "GetSketch")
+    except Exception:  # noqa: BLE001
+        sketch_obj = None
+    if sketch_obj is None and sketch_feat is not None:
+        try:
+            sketch_obj = _value(sketch_feat, "GetSpecificFeature2")
+        except Exception:  # noqa: BLE001
+            sketch_obj = None
+    mat16 = None
+    if sketch_obj is not None:
+        try:
+            mat = _value(sketch_obj, "ModelToSketchTransform")
+            arr = [float(v) for v in (_value(mat, "ArrayData") or [])]
+            if len(arr) >= 12:
+                mat16 = arr
+        except Exception:  # noqa: BLE001
+            mat16 = None
+    local_mm = []
+    for pt in pts:
+        try:
+            local_mm.append([
+                float(_value(pt, "X")) * 1000.0,
+                float(_value(pt, "Y")) * 1000.0,
+                float(_value(pt, "Z")) * 1000.0,
+            ])
+        except Exception:  # noqa: BLE001
+            continue
+    if not local_mm:
+        return [], "unknown"
+    if mat16 is not None:
+        try:
+            model = _hole_sketch_to_model_mm(mat16, local_mm)
+            return [[round(v, 4) for v in p] for p in model], "model"
+        except Exception:  # noqa: BLE001
+            pass
+    return [[round(v, 4) for v in p] for p in local_mm], "sketch-local"
+
+
+def _holewzd_inspect_one(feat, name, sketch_info):
+    """一个 HoleWzd 特征 → 孔型/规格/深度/螺纹/沉孔/位置清单（只读）。"""
+    row: dict[str, Any] = {"name": name, "featureType": "HoleWzd"}
+    try:
+        row["suppressed"] = bool(_value(feat, "IsSuppressed"))
+    except Exception:  # noqa: BLE001
+        try:
+            raw = _value(feat, "IsSuppressed2", 1, None)
+            row["suppressed"] = bool(raw[0]) if isinstance(raw, (tuple, list)) and raw else bool(raw)
+        except Exception:  # noqa: BLE001
+            row["suppressed"] = None
+    sketch_name, sketch_feat = sketch_info if sketch_info else ("", None)
+    if sketch_name:
+        row["sketch"] = sketch_name
+    try:
+        d = _value(feat, "GetDefinition")
+        if d is None:
+            raise ValueError("GetDefinition 返回空")
+    except Exception as exc:  # noqa: BLE001
+        row.update({
+            "type": "unknown",
+            "positions": [],
+            "positionCount": 0,
+            "positionSpace": "unknown",
+            "error": "%s: %s" % (type(exc).__name__, exc),
+        })
+        return row
+    raw = {p: _holewzd_float(d, p) for p in _HOLEWZD_RAW_PROPS}
+    size = _holewzd_text(d, "FastenerSize")
+    standard = _holewzd_text(d, "Standard")
+    standard2 = _holewzd_int(d, "Standard2")
+    fastener_type = _holewzd_text(d, "FastenerType")
+    fastener_type2 = _holewzd_int(d, "FastenerType2")
+    hole_type = _holewzd_int(d, "Type")
+    end_condition = _holewzd_int(d, "EndCondition")
+    threaded = bool(
+        raw["TapDrillDiameter"] > 0 or raw["ThruTapDrillDiameter"] > 0
+        or raw["ThreadDepth"] > 0 or "螺纹" in fastener_type or "管螺纹" in fastener_type
+    )
+    through = end_condition in (1, 9)  # 1=ThroughAll, 9=ThroughAllBoth
+    has_counterbore = bool(
+        raw["CounterBoreDiameter"] > 1e-12 or raw["CounterBoreDepth"] > 1e-12
+        or "柱形沉" in fastener_type or "柱形沉头" in fastener_type
+    )
+    has_countersink = bool(
+        raw["CounterSinkDiameter"] > 1e-12 or raw["CounterSinkAngle"] > 1e-12
+        or "锥形沉" in fastener_type or "锥形沉头" in fastener_type
+    )
+    if threaded:
+        diameter_prop = "ThruTapDrillDiameter" if through else "TapDrillDiameter"
+    else:
+        diameter_prop = "ThruHoleDiameter" if through else "HoleDiameter"
+        if not through and raw[diameter_prop] <= 0 and raw["Diameter"] > 0:
+            diameter_prop = "Diameter"
+    depth_prop = None
+    if not through:
+        depth_prop = "TapDrillDepth" if threaded else "HoleDepth"
+        if not threaded and raw[depth_prop] <= 0 and raw["Depth"] > 0:
+            depth_prop = "Depth"
+    if has_counterbore:
+        hole_kind = "counterbore"
+    elif has_countersink:
+        hole_kind = "countersink"
+    elif threaded:
+        hole_kind = "pipetap" if ("/" in size or "管" in fastener_type) else "tap"
+    else:
+        hole_kind = "hole"
+
+    def mm(prop):
+        return round(float(raw.get(prop, 0.0)) / MM, 6)
+
+    row.update({
+        "type": hole_kind,
+        "standard": standard or str(standard2),
+        "standardIndex": standard2,
+        "fastenerType": fastener_type,
+        "fastenerTypeIndex": fastener_type2,
+        "size": size,
+        "typeCode": hole_type,
+        "endCondition": end_condition,
+        "endConditionName": {0: "blind", 1: "through", 9: "through_both"}.get(
+            end_condition, "other_%d" % end_condition),
+        "through": through,
+        "threaded": threaded,
+        "diameterMm": mm(diameter_prop),
+        "depthMm": mm(depth_prop) if depth_prop else None,
+        "threadDepthMm": mm("ThreadDepth") if threaded else None,
+        "threadDiameterMm": mm("ThreadDiameter") if threaded else None,
+        "counterbore": ({
+            "diameterMm": mm("CounterBoreDiameter"),
+            "depthMm": mm("CounterBoreDepth"),
+        } if has_counterbore else None),
+        "countersink": ({
+            "diameterMm": mm("CounterSinkDiameter"),
+            "angleDeg": round(math.degrees(float(raw.get("CounterSinkAngle", 0.0))), 6),
+        } if has_countersink else None),
+    })
+    try:
+        positions, space = _hole_feature_positions(d, sketch_feat)
+    except Exception as exc:  # noqa: BLE001
+        positions, space = [], "unknown"
+        row["positionWarning"] = "%s: %s" % (type(exc).__name__, exc)
+    row["positions"] = positions
+    row["positionCount"] = len(positions)
+    row["positionSpace"] = space
+    return row
+
+
+def hole_features(doc, limit: int = 500) -> list[dict[str, Any]]:
+    """只读巡检零件里的异型孔（HoleWzd）：孔型/规格/深度/螺纹/沉孔与孔位。
+
+    只读 IWizardHoleFeatureData2 与孔位草图点，不改特征、不建第二套创建入口。
+    HoleWzd 的孔位草图按树序紧挨在特征前面（3D 草图链不在这里；见 ops_aux）。
+    """
+    out: list[dict[str, Any]] = []
+    pending_sketch = None
+    try:
+        feat = _value(doc, "FirstFeature")
+    except Exception:  # noqa: BLE001
+        return out
+    guard = 0
+    while feat is not None and guard < limit:
+        guard += 1
+        try:
+            name = str(_value(feat, "Name"))
+        except Exception:  # noqa: BLE001
+            name = "?"
+        try:
+            type_name = str(_value(feat, "GetTypeName2"))
+        except Exception:  # noqa: BLE001
+            type_name = "?"
+        if type_name in _HOLE_SKETCH_TYPES:
+            pending_sketch = (name, feat)
+        elif type_name == "HoleWzd":
+            out.append(_holewzd_inspect_one(feat, name, pending_sketch))
+        else:
+            pending_sketch = None
+        try:
+            feat = _value(feat, "GetNextFeature")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
 def _feature_error_one(feat):
     """读一个特征的 GetErrorCode2；返回 (code, is_warning, err)。"""
     try:
