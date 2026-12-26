@@ -12,6 +12,13 @@
 ### 实机验收
 - **未验收**（截至 2026-12-26）：离线回归与 `py_compile` / `node --check` 通过；实机装配 BOM 与 CSV 导出待 SolidWorks 空闲后补验。
 
+## [未发布] 2026-12-26（P1：文档单位与摘要信息补齐）
+
+- 新增 core `units` op / JS 工具 `sw_doc_units`（工具 100 / op 138）：走**文档级** `IModelDoc2.GetUnits/SetUnits/GetAngularUnits/SetAngularUnits`，读写线性单位（mm/cm/m/in/ft/ft-in/angstrom/nm/micron/mil/uin）、角度单位（deg/deg_min/deg_min_sec/rad）、小数位（0–8）、线性显示格式（decimal/fraction）、分数分母与舍入；返回 `before`/`after`/`units`（含原始元组）、`changed`/`dirty`/`needsSave`。写前全量校验、写后逐字段回读不一致自动回滚；改动后调 `SetSaveFlag` 置脏，避免 SW 单位设置不置脏导致 `close(save=true)` 丢改动。不使用 ISldWorks 偏好项，不改全局系统设置。
+- `sw_document.py` 新增 `read_units` / `parse_units_args` / `set_units` / `doc_file_info`；`sw_read.py` 新增 `doc_summary(doc)`（配置/单位/材质/路径/`updateStamp`/`dirty`/`readOnly`/`fileMtime`/`fileSize`，单项失败降级 `*Error`）；`doc_guard.is_write` 识别 `units` 的 setter 字段为写、无 setter 为只读；写 op 无 `doc` 仍回 `DOC_REQUIRED`。
+- `status`/`census`/`inspect` Python 回包与 `sw_forge_status` / `sw_forge_mass_properties` JS 摘要补齐单位、材质、配置、路径、更新信息；`file_index` 明确承担原 `cad_docs` 的文档库清单角色并给出 `metadataScope:"filesystem"` / `metadataBoundary`（只做文件系统级索引，不解析 SW 文档内部计量；内部摘要走 `status`/`inspect`/`units`）。
+- 同步 `support_levels.py`、`contract.json`、`TOOLS.md`、`docs/PACKAGES.md`、`docs/skills/sw-forge/SKILL.md`、`references/delivery-verify.md`、`references/troubleshooting.md`、`apps/forge-dock/skilltree.py`。新增 `scripts/regression_units_p1.py`：离线参数/边界 + SW2025 实机草稿件读写/分数格式/非法参数/置脏保存/重开持久化/inspect/status 共 15 项 PASS；另经 `run_op` 端到端验证写无 doc 被 `DOC_REQUIRED` 拦截、带 doc 写入成功且 `geom.ok=true`。`contract.py --check` OK；`check-syntax.mjs` 148/148 通过。
+
 ## [未发布] 2026-12-26（T30 切片：切除反侧切除 `flip_side` + 回读）
 
 - `packages/core/py/sw_feature.py`：`_cut_args` 新增 `flip_side` 并写入 `FeatureCut4` 第 2 个参数 `Flip`（反侧切除/保留侧切换，对应 `IExtrudeFeatureData2.FlipSideToCut`）；新增 `_read_definition_flip_side` 写后回读（读不到返回 `null`，不猜）。`extrude(..., flip_side=False)` / `build` 的 `extrude`/`cut` 步（支持 `flip_side`，cut 步兼容 `flip` 别名）透传该参数；非切除传 `flip_side` 写前报 `BAD_REQUEST`。回包新增 `flipSide/requestedFlipSide/actualFlipSide/readbackFlipSide/flipSideVerified/flipSideConsistent`，回读不一致或请求 true 却读不到定义时带 warning；原有方向 warning 改为合并输出不互相覆盖。

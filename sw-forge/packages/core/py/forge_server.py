@@ -201,12 +201,14 @@ def _creation_index(title):
     return int(m.group(1)) if m else None
 
 
-def _doc_census(sw):
+def _doc_census(sw, with_meta=False):
     """只读清点：三个口径 + 空壳清单 + 类型分布 + 活动文档标题 + 文档明细。
 
     0.3.0 加 `documents`（每个文档的标题/路径/是否本桥建的/实体数/有无改动）
     和 `memoryMb`。明细是给 status 和 close 用的：光知道"有 12 个文档"没用，
     得知道哪些是本桥弄出来、可以安全收掉的。
+    with_meta=True（status/census 面板）时额外补单位/材质/配置/更新信息；
+    预算守卫高频调用保持轻量，不读额外 COM 项。
     """
     docs = sw_com.open_documents(sw)
     alive = _own_refresh(sw)
@@ -219,7 +221,7 @@ def _doc_census(sw):
         solids = _doc_solid_count(doc)
         key = _own_key(doc)
         entry = alive.get(key) or {}
-        detail.append({
+        item = {
             "title": title,
             "path": path,
             "type": dtype,
@@ -227,7 +229,13 @@ def _doc_census(sw):
             "dirty": sw_com.is_dirty(doc),
             "mine": bool(entry),
             "op": entry.get("op", ""),
-        })
+        }
+        if with_meta:
+            try:
+                item.update(sw_com.doc_summary(doc))
+            except Exception as exc:  # noqa: BLE001
+                item["metadataError"] = "%s: %s" % (type(exc).__name__, exc)
+        detail.append(item)
         if not path:
             if solids == 0:
                 blanks.append({"title": title, "index": _creation_index(title), "type": dtype})

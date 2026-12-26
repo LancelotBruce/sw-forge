@@ -47,8 +47,14 @@ from sw_core import (
 from sw_document import (
     active_doc,
     doc_config,
+    doc_configs,
+    doc_file_info,
     doc_path,
     doc_title,
+    doc_update_stamp,
+    is_dirty,
+    is_read_only,
+    read_units,
 )
 
 def list_features(doc, limit: int = 200) -> list[dict[str, Any]]:
@@ -180,6 +186,48 @@ def read_material(doc) -> dict[str, Any]:
         "config": doc_config(doc),
         "assigned": bool(material or material_id),
     }
+
+
+def doc_summary(doc) -> dict[str, Any]:
+    """只读文档摘要：路径/配置/单位/材质/更新信息（updateStamp、脏标记、盘上 mtime/size）。
+
+    每项独立降级为 *Error，单项 COM 读取失败不拖垮 status/inspect 主回包。
+    """
+    out: dict[str, Any] = {}
+    try:
+        out["title"] = doc_title(doc)
+    except Exception as exc:  # noqa: BLE001
+        out["title"] = ""
+        out["titleError"] = "%s: %s" % (type(exc).__name__, exc)
+    try:
+        out["path"] = doc_path(doc)
+    except Exception as exc:  # noqa: BLE001
+        out["path"] = ""
+        out["pathError"] = "%s: %s" % (type(exc).__name__, exc)
+    for key, fn in (
+        ("configuration", lambda: doc_config(doc)),
+        ("configurations", lambda: doc_configs(doc)),
+        ("updateStamp", lambda: doc_update_stamp(doc)),
+        ("dirty", lambda: is_dirty(doc)),
+        ("readOnly", lambda: is_read_only(doc)),
+    ):
+        try:
+            out[key] = fn()
+        except Exception as exc:  # noqa: BLE001
+            out[key + "Error"] = "%s: %s" % (type(exc).__name__, exc)
+    try:
+        out.update(doc_file_info(doc))
+    except Exception as exc:  # noqa: BLE001
+        out["fileInfoError"] = "%s: %s" % (type(exc).__name__, exc)
+    try:
+        out["units"] = read_units(doc)
+    except Exception as exc:  # noqa: BLE001
+        out["unitsError"] = "%s: %s" % (type(exc).__name__, exc)
+    try:
+        out["material"] = read_material(doc)
+    except Exception as exc:  # noqa: BLE001
+        out["materialError"] = "%s: %s" % (type(exc).__name__, exc)
+    return out
 
 
 def parse_material_names(path: str) -> list[str]:

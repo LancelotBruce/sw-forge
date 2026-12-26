@@ -151,5 +151,80 @@ export function makePropsTools({ call }) {
         }
       },
     }),
+
+    defineTool({
+      name: 'sw_doc_units',
+      description:
+        '读取或修改文档单位（线性 + 角度），可调小数位与分数显示；只传 doc 或不传参数为只读查询。修改后置脏，需 sw_forge_save 落盘持久化。',
+      parameters: {
+        type: 'object',
+        properties: {
+          doc: DOC,
+          linear: {
+            type: 'string',
+            description: '线性单位：mm/cm/m/in/ft/ft-in/angstrom/nm/micron/mil/uin（也接受全称、um、in_micro）。',
+          },
+          angular: {
+            type: 'string',
+            enum: ['deg', 'deg_min', 'deg_min_sec', 'rad'],
+            description: '角度单位：deg / deg_min / deg_min_sec / rad。',
+          },
+          decimals: {
+            type: 'integer',
+            minimum: 0,
+            maximum: 8,
+            description: '线性单位显示小数位（0–8）。',
+          },
+          angularDecimals: {
+            type: 'integer',
+            minimum: 0,
+            maximum: 8,
+            description: '角度单位显示小数位（0–8）。',
+          },
+          linearFormat: {
+            type: 'string',
+            enum: ['decimal', 'fraction'],
+            description: '线性显示格式：decimal 小数或 fraction 分数。',
+          },
+          fractionDenominator: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 256,
+            description: '分数显示的分母（1–256，常用 8/16/32/64）。',
+          },
+          roundToFraction: {
+            type: 'boolean',
+            description: '是否把尺寸舍入到最接近的分数。',
+          },
+        },
+        additionalProperties: false,
+      },
+      output: textOnly,
+      timeoutMs: 30_000,
+      async execute(args, exec) {
+        try {
+          const d = await call('units', args, exec)
+          const u = d.after ?? d.units ?? {}
+          const lines = [`${d.doc}：单位 ${u.summary ?? '?'}`]
+          const linFmt = u.linearFormat === 'fraction'
+            ? `，分数分母 ${u.fractionDenominator}${u.roundToFraction ? '，舍入到分数' : ''}`
+            : ''
+          lines.push(`线性：${u.linearUnit}（${u.linearFormat}，${u.linearDecimals} 位小数${linFmt}）`)
+          lines.push(`角度：${u.angularUnit}（${u.angularFormat}，${u.angularDecimals} 位小数）`)
+          if (d.configuration) lines.push(`配置：${d.configuration}`)
+          if (d.readOnly) {
+            lines.push('（只读；传入 linear / angular / decimals 等字段即可修改）')
+          } else if (d.changed) {
+            const b = d.before ?? {}
+            lines.push(`已修改：${b.summary ?? '?'} → ${u.summary ?? '?'}；已置脏，调用 sw_forge_save 保存后持久化。`)
+          } else {
+            lines.push('无变化（请求值与当前单位一致）。')
+          }
+          return { text: lines.join('\n') }
+        } catch (error) {
+          return failure(error)
+        }
+      },
+    }),
   ]
 }

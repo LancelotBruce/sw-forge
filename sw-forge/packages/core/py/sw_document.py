@@ -168,6 +168,279 @@ def doc_update_stamp(doc) -> int | None:
         return None
 
 
+# ---------------------------------------------------------------- 文档单位与文件元数据
+# swLengthUnit_e / swAngleUnit_e / swFractionDisplay_e（SW2025 swconst.tlb 实读）。
+SW_LENGTH_UNIT_NAMES = {
+    0: "mm", 1: "cm", 2: "m", 3: "in", 4: "ft", 5: "ft-in",
+    6: "angstrom", 7: "nm", 8: "micron", 9: "mil", 10: "uin",
+}
+SW_ANGLE_UNIT_NAMES = {0: "deg", 1: "deg_min", 2: "deg_min_sec", 3: "rad"}
+SW_UNIT_DISPLAY_NAMES = {0: "none", 1: "decimal", 2: "fraction"}
+
+_SW_LENGTH_ALIASES = {
+    "mm": "mm", "millimeter": "mm", "millimetre": "mm", "millimeters": "mm",
+    "cm": "cm", "centimeter": "cm", "centimetre": "cm", "centimeters": "cm",
+    "m": "m", "meter": "m", "metre": "m", "meters": "m", "metres": "m",
+    "in": "in", "inch": "in", "inches": "in",
+    "ft": "ft", "foot": "ft", "feet": "ft",
+    "ft-in": "ft-in", "ft_in": "ft-in", "ftin": "ft-in", "feet-inches": "ft-in",
+    "angstrom": "angstrom", "angstroms": "angstrom",
+    "nm": "nm", "nanometer": "nm", "nanometre": "nm", "nanometers": "nm",
+    "micron": "micron", "microns": "micron", "um": "micron", "µm": "micron", "μm": "micron",
+    "micrometer": "micron", "micrometre": "micron",
+    "mil": "mil", "mils": "mil",
+    "uin": "uin", "microinch": "uin", "microinches": "uin", "µin": "uin", "μin": "uin",
+    # 参考项目把 5 写作 in_micro；按语义归到微英寸（uin），不冒充 micron
+    "in_micro": "uin",
+}
+_SW_ANGLE_ALIASES = {
+    "deg": "deg", "degree": "deg", "degrees": "deg",
+    "deg_min": "deg_min", "degmin": "deg_min", "deg-min": "deg_min",
+    "deg_min_sec": "deg_min_sec", "degminsec": "deg_min_sec", "deg-min-sec": "deg_min_sec",
+    "dms": "deg_min_sec",
+    "rad": "rad", "radian": "rad", "radians": "rad",
+}
+_SW_DISPLAY_ALIASES = {
+    "none": "none", "decimal": "decimal", "dec": "decimal",
+    "fraction": "fraction", "frac": "fraction",
+}
+SW_LENGTH_UNIT_IDS = {v: k for k, v in SW_LENGTH_UNIT_NAMES.items()}
+SW_ANGLE_UNIT_IDS = {v: k for k, v in SW_ANGLE_UNIT_NAMES.items()}
+SW_UNIT_DISPLAY_IDS = {v: k for k, v in SW_UNIT_DISPLAY_NAMES.items()}
+
+
+def _units_raw(doc) -> tuple[list[int], list[int]]:
+    """读 IModelDoc2.GetUnits / GetAngularUnits 的原始 5 元组（转成 int 列表）。"""
+    lin = _value(doc, "GetUnits")
+    ang = _value(doc, "GetAngularUnits")
+    if not isinstance(lin, (tuple, list)) or len(lin) < 4:
+        raise SwError("UNITS_READ_FAILED：GetUnits 返回异常 %r" % (lin,))
+    if not isinstance(ang, (tuple, list)) or len(ang) < 4:
+        raise SwError("UNITS_READ_FAILED：GetAngularUnits 返回异常 %r" % (ang,))
+    lin_out = [int(x) for x in lin[:5]]
+    ang_out = [int(x) for x in ang[:5]]
+    while len(lin_out) < 5:
+        lin_out.append(0)
+    while len(ang_out) < 5:
+        ang_out.append(0)
+    return lin_out, ang_out
+
+
+def _parse_units_view(lin: list[int], ang: list[int]) -> dict[str, Any]:
+    lin_type, lin_fmt, lin_denom, lin_digits, lin_round = lin[:5]
+    ang_type, ang_fmt, ang_denom, ang_digits, ang_round = ang[:5]
+    linear = SW_LENGTH_UNIT_NAMES.get(int(lin_type), "unknown(%s)" % lin_type)
+    angular = SW_ANGLE_UNIT_NAMES.get(int(ang_type), "unknown(%s)" % ang_type)
+    lin_fmt_name = SW_UNIT_DISPLAY_NAMES.get(int(lin_fmt), "unknown(%s)" % lin_fmt)
+    ang_fmt_name = SW_UNIT_DISPLAY_NAMES.get(int(ang_fmt), "unknown(%s)" % ang_fmt)
+    return {
+        "linearUnit": linear,
+        "linearUnitId": int(lin_type),
+        "linearFormat": lin_fmt_name,
+        "linearFormatId": int(lin_fmt),
+        "linearDecimals": int(lin_digits),
+        "fractionDenominator": int(lin_denom),
+        "roundToFraction": bool(lin_round),
+        "angularUnit": angular,
+        "angularUnitId": int(ang_type),
+        "angularFormat": ang_fmt_name,
+        "angularFormatId": int(ang_fmt),
+        "angularDecimals": int(ang_digits),
+        "angularFractionDenominator": int(ang_denom),
+        "angularRoundToFraction": bool(ang_round),
+        "linearRaw": [int(x) for x in lin[:5]],
+        "angularRaw": [int(x) for x in ang[:5]],
+        "summary": "%s / %s" % (linear, angular),
+        "detail": "线性 %s·%s %d 位；角度 %s·%s %d 位" % (
+            linear, lin_fmt_name, int(lin_digits), angular, ang_fmt_name, int(ang_digits)),
+    }
+
+
+def read_units(doc) -> dict[str, Any]:
+    """读文档单位（线性 + 角度），返回规范化名称、显示格式、小数位与原始数组。"""
+    lin, ang = _units_raw(doc)
+    return _parse_units_view(lin, ang)
+
+
+def _units_pick(args, keys, label):
+    for key in keys:
+        if isinstance(args, dict) and key in args and args[key] is not None:
+            val = args[key]
+            if isinstance(val, str) and not val.strip():
+                continue
+            return val
+    return None
+
+
+def _units_bool(value, label: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value in (0, 1):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    raise SwError("BAD_REQUEST：%s 必须是布尔值（true/false）" % label)
+
+
+def _units_int(value, label: str, lo: int, hi: int) -> int:
+    if isinstance(value, bool):
+        raise SwError("BAD_REQUEST：%s 必须是 %d–%d 的整数" % (label, lo, hi))
+    try:
+        num = int(str(value).strip()) if isinstance(value, str) else int(value)
+    except (TypeError, ValueError):
+        raise SwError("BAD_REQUEST：%s 必须是 %d–%d 的整数" % (label, lo, hi))
+    if num < lo or num > hi:
+        raise SwError("BAD_REQUEST：%s 超出范围 %d–%d（收到 %s）" % (label, lo, hi, value))
+    return num
+
+
+def _units_choice(value, aliases, ids, label: str) -> int:
+    if isinstance(value, bool):
+        raise SwError("BAD_REQUEST：%s 不是合法取值 %r" % (label, value))
+    if isinstance(value, int) or (isinstance(value, str) and value.strip().isdigit()):
+        num = int(str(value).strip()) if isinstance(value, str) else int(value)
+        if num in ids.values():
+            return num
+    key = str(value).strip().lower()
+    if key in aliases:
+        return ids[aliases[key]]
+    raise SwError(
+        "BAD_REQUEST：不认识的 %s %r。可用：%s"
+        % (label, value, "、".join(sorted(set(aliases.values())))))
+
+
+def parse_units_args(args) -> dict[str, Any] | None:
+    """解析 units 的写入参数；没有任何写入字段返回 None（只读调用）。"""
+    raw_linear = _units_pick(args, ("linear", "linearUnit", "linear_unit"), "linear")
+    raw_angular = _units_pick(args, ("angular", "angularUnit", "angular_unit"), "angular")
+    raw_dec = _units_pick(args, ("decimals", "decimalPlaces", "decimal_places"), "decimals")
+    raw_ang_dec = _units_pick(args, ("angularDecimals", "angular_decimals"), "angularDecimals")
+    raw_fmt = _units_pick(args, ("linearFormat", "linear_format", "linearDisplay", "linear_display"), "linearFormat")
+    raw_denom = _units_pick(args, ("fractionDenominator", "fraction_denominator"), "fractionDenominator")
+    raw_round = _units_pick(args, ("roundToFraction", "round_to_fraction"), "roundToFraction")
+    if all(v is None for v in (raw_linear, raw_angular, raw_dec, raw_ang_dec, raw_fmt, raw_denom, raw_round)):
+        return None
+    spec: dict[str, Any] = {}
+    if raw_linear is not None:
+        spec["linearUnitId"] = _units_choice(raw_linear, _SW_LENGTH_ALIASES, SW_LENGTH_UNIT_IDS, "linearUnit")
+    if raw_angular is not None:
+        spec["angularUnitId"] = _units_choice(raw_angular, _SW_ANGLE_ALIASES, SW_ANGLE_UNIT_IDS, "angularUnit")
+    if raw_dec is not None:
+        spec["linearDecimals"] = _units_int(raw_dec, "decimals", 0, 8)
+    if raw_ang_dec is not None:
+        spec["angularDecimals"] = _units_int(raw_ang_dec, "angularDecimals", 0, 8)
+    if raw_fmt is not None:
+        spec["linearFormatId"] = _units_choice(raw_fmt, _SW_DISPLAY_ALIASES, SW_UNIT_DISPLAY_IDS, "linearFormat")
+    if raw_denom is not None:
+        spec["fractionDenominator"] = _units_int(raw_denom, "fractionDenominator", 1, 256)
+    if raw_round is not None:
+        spec["roundToFraction"] = _units_bool(raw_round, "roundToFraction")
+    return spec
+
+
+def set_units(doc, spec: dict[str, Any]) -> dict[str, Any]:
+    """写文档单位；只提交 spec 中给出的字段，保留其余原始设置；失败回滚并抛错。"""
+    before_lin, before_ang = _units_raw(doc)
+    lin = list(before_lin)
+    ang = list(before_ang)
+    linear_changed = False
+    angular_changed = False
+    if "linearUnitId" in spec:
+        lin[0] = int(spec["linearUnitId"]); linear_changed = True
+    if "linearFormatId" in spec:
+        lin[1] = int(spec["linearFormatId"]); linear_changed = True
+    if "fractionDenominator" in spec:
+        lin[2] = int(spec["fractionDenominator"]); linear_changed = True
+    if "linearDecimals" in spec:
+        lin[3] = int(spec["linearDecimals"]); linear_changed = True
+    if "roundToFraction" in spec:
+        lin[4] = 1 if spec["roundToFraction"] else 0; linear_changed = True
+    if "angularUnitId" in spec:
+        ang[0] = int(spec["angularUnitId"]); angular_changed = True
+    if "angularDecimals" in spec:
+        ang[3] = int(spec["angularDecimals"]); angular_changed = True
+    linear_changed = linear_changed and (lin[:5] != before_lin[:5])
+    angular_changed = angular_changed and (ang[:4] != before_ang[:4])
+
+    def _rollback():
+        try:
+            if linear_changed:
+                doc.SetUnits(int(before_lin[0]), int(before_lin[1]), int(before_lin[2]),
+                             int(before_lin[3]), bool(before_lin[4]))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if angular_changed:
+                doc.SetAngularUnits(int(before_ang[0]), int(before_ang[1]),
+                                    int(before_ang[2]), int(before_ang[3]))
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        if linear_changed:
+            doc.SetUnits(int(lin[0]), int(lin[1]), int(lin[2]), int(lin[3]), bool(lin[4]))
+        if angular_changed:
+            doc.SetAngularUnits(int(ang[0]), int(ang[1]), int(ang[2]), int(ang[3]))
+        after_lin, after_ang = _units_raw(doc)
+        # 回读核验：请求的字段必须真的生效（SW 对非法分母/格式可能静默归一）
+        mismatches = []
+        if "linearUnitId" in spec and after_lin[0] != lin[0]:
+            mismatches.append("linearUnit")
+        if "linearFormatId" in spec and after_lin[1] != lin[1]:
+            mismatches.append("linearFormat")
+        if "fractionDenominator" in spec and after_lin[2] != lin[2]:
+            mismatches.append("fractionDenominator")
+        if "linearDecimals" in spec and after_lin[3] != lin[3]:
+            mismatches.append("linearDecimals")
+        if "roundToFraction" in spec and bool(after_lin[4]) != bool(lin[4]):
+            mismatches.append("roundToFraction")
+        if "angularUnitId" in spec and after_ang[0] != ang[0]:
+            mismatches.append("angularUnit")
+        if "angularDecimals" in spec and after_ang[3] != ang[3]:
+            mismatches.append("angularDecimals")
+        if mismatches:
+            raise SwError("UNITS_NOT_APPLIED：回读不一致的字段 %s" % ", ".join(mismatches))
+    except Exception as exc:
+        _rollback()
+        if isinstance(exc, SwError):
+            raise
+        raise SwError("UNITS_WRITE_FAILED：%s: %s" % (type(exc).__name__, exc))
+
+    changed = (before_lin[:5] != after_lin[:5]) or (before_ang[:5] != after_ang[:5])
+    # SolidWorks 的单位设置不会把 GetSaveFlag 置脏；若不显式置脏，close(save=true)
+    # 会因 dirty=false 跳过保存导致单位改动丢失。只在确有变化时置脏。
+    dirty_after = is_dirty(doc)
+    if changed:
+        try:
+            _value(doc, "SetSaveFlag")
+            dirty_after = is_dirty(doc)
+        except Exception:  # noqa: BLE001
+            pass
+    return {
+        "changed": changed,
+        "dirty": dirty_after,
+        "before": _parse_units_view(before_lin, before_ang),
+        "after": _parse_units_view(after_lin, after_ang),
+    }
+
+
+def doc_file_info(doc) -> dict[str, Any]:
+    """已落盘文档的文件系统元数据：mtime（本地时间）与字节大小；未落盘返回空值。"""
+    out: dict[str, Any] = {"fileMtime": "", "fileSize": None}
+    path = doc_path(doc)
+    if path and os.path.isfile(path):
+        try:
+            st = os.stat(path)
+            out["fileMtime"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime))
+            out["fileSize"] = int(st.st_size)
+        except OSError:
+            pass
+    return out
+
+
 def get_status() -> SwStatus:
     try:
         sw = connect()
@@ -186,6 +459,19 @@ def get_status() -> SwStatus:
             "processId": pid,
             "updateStamp": doc_update_stamp(doc),
         }
+        # 单位/材质/配置/路径/更新信息摘要；单项失败降级成 *Error，不拖垮 status
+        try:
+            from sw_read import doc_summary
+            summary = doc_summary(doc)
+            for key in ("configuration", "configurations", "updateStamp", "dirty",
+                        "readOnly", "fileMtime", "fileSize", "units", "material"):
+                if key in summary:
+                    info[key] = summary[key]
+            for key in ("unitsError", "materialError", "fileInfoError"):
+                if key in summary:
+                    info[key] = summary[key]
+        except Exception as exc:  # noqa: BLE001
+            info["metadataError"] = "%s: %s" % (type(exc).__name__, exc)
         return SwStatus(running=True, document=info, extra=extra)
     except SwError as exc:
         return SwStatus(running=False, error=str(exc))

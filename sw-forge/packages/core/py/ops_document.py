@@ -56,7 +56,7 @@ def status(args):
                 data["hostVersion"] = capabilities.evaluate(capabilities._read_revision(sw))
             except Exception as exc:  # noqa: BLE001
                 data["hostVersionError"] = "%s: %s" % (type(exc).__name__, exc)
-            census = _doc_census(sw)
+            census = _doc_census(sw, with_meta=True)
             data["documents"] = census["documents"]
             data["docCount"] = census["total"]
             data["mine"] = census["mine"]
@@ -64,6 +64,52 @@ def status(args):
         except Exception as exc:  # noqa: BLE001
             data["censusError"] = "%s: %s" % (type(exc).__name__, exc)
     return data
+
+_UNITS_ARGS = {
+    "doc", "linear", "linearUnit", "linear_unit", "angular", "angularUnit", "angular_unit",
+    "decimals", "decimalPlaces", "decimal_places", "angularDecimals", "angular_decimals",
+    "linearFormat", "linear_format", "linearDisplay", "linear_display",
+    "fractionDenominator", "fraction_denominator", "roundToFraction", "round_to_fraction",
+}
+
+
+@op
+def units(args):
+    """读取或设置文档单位：线性单位 + 角度单位（GetUnits/SetUnits/GetAngularUnits/SetAngularUnits），可选小数位与分数显示。"""
+    _check_args(args, _UNITS_ARGS, "units")
+    spec = sw_com.parse_units_args(args or {})
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    before = sw_com.read_units(doc)
+    out = {
+        "ok": True,
+        "op": "units",
+        "doc": sw_com.doc_title(doc),
+        "path": sw_com.doc_path(doc),
+        "configuration": sw_com.doc_config(doc),
+        "readOnly": spec is None,
+        "changed": False,
+        "before": before,
+        "after": before,
+        "units": before,
+        "dirty": sw_com.is_dirty(doc),
+    }
+    if spec is None:
+        return out
+    res = sw_com.set_units(doc, spec)
+    out.update({
+        "changed": res["changed"],
+        "before": res["before"],
+        "after": res["after"],
+        "units": res["after"],
+        "dirty": res["dirty"],
+        "requested": spec,
+        "needsSave": bool(res["changed"]),
+        "note": ("单位设置已修改并置脏；调用 save 落盘后持久化（SW 的单位接口本身不会自动置脏）。"
+                 if res["changed"] else "请求的单位设置与当前一致，未改动。"),
+    })
+    return out
+
 
 @op
 def new(args):
@@ -330,7 +376,7 @@ def census(args):
     看 agent 是在空转还是在正常批量生产，比看错误码直观。
     """
     sw = _sw(args)
-    data = _doc_census(sw)
+    data = _doc_census(sw, with_meta=True)
     data["lastOp"] = {
         "op": sw_forge_runtime.LAST_OP["op"],
         "durationMs": sw_forge_runtime.LAST_OP["duration_ms"],
@@ -539,6 +585,20 @@ def inspect(args):
         # 只有零件能数实体；工程图/装配体给 None，别拿 -1 冒充
         "solidCount": _solid_count(doc) if doc_type == sw_com.SW_DOC_PART else None,
     }
+    # P1 摘要：单位/材质/配置/路径/更新信息（单项失败降级成 *Error）
+    try:
+        meta = sw_com.doc_summary(doc)
+        for key in ("configuration", "configurations", "updateStamp", "dirty", "readOnly",
+                    "fileMtime", "fileSize", "units", "material"):
+            if key in meta:
+                data[key] = meta[key]
+        for key in ("titleError", "pathError", "configurationError", "configurationsError",
+                    "updateStampError", "dirtyError", "readOnlyError", "fileInfoError",
+                    "unitsError", "materialError"):
+            if key in meta:
+                data[key] = meta[key]
+    except Exception as exc:  # noqa: BLE001
+        data["metadataError"] = "%s: %s" % (type(exc).__name__, exc)
     timing: dict = {}
     try:
         t_snap = time.perf_counter()

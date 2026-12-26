@@ -20,6 +20,10 @@ file_folder（本地文件夹组织，D6 剩余项）：
   移动模型文件仍用 file_rename；本 op 不连接 SolidWorks。
 
 只读工具 file_index 绝不改名/移动任何文件；唯一写盘是 refresh 原子写索引文件。
+file_index 同时承担原 cad_docs 的“文档库清单”角色，但边界明确：它是文件系统级
+索引，只返回路径/后缀/类型/大小/mtime，不连 SolidWorks、不解析 SLDPRT/SLDASM/
+SLDDRW 内部计量；文档内的单位/材质/配置/路径/更新摘要请走 status / inspect / units
+（需要该文档已打开）。
 file_folder 只改真实目录本身，不改目录内文件内容。
 默认扫描根 = $SW_FORGE_WORK；默认后缀 = .sldprt/.sldasm/.slddrw/.step/.stp/
 .stl/.igs/.iges/.3mf/.dxf/.dwg 等。extensions 传 ["*"] 可扫全部文件。
@@ -44,6 +48,10 @@ _SKIP_DIRS = {".git", ".svn", "node_modules", "__pycache__", ".venv", "venv"}
 _MAX_LIMIT = 5000
 _DEFAULT_LIMIT = 200
 _MAX_VISITED = 50000
+_FILE_INDEX_BOUNDARY = (
+    "文件系统级索引（路径/后缀/类型/大小/mtime），不连 SW、不解析 SolidWorks 文档内部元数据；"
+    "cad_docs 的文档库清单角色由 file_index 承担，文档内部单位/材质/配置/更新摘要走 status / inspect / units。"
+)
 
 
 def op(func):
@@ -276,7 +284,9 @@ def file_index(args):
             "byKind": _by_kind(res["entries"]),
             "entries": res["entries"],
             "indexFile": index_file,
-            "note": "只读扫描；未修改/移动任何文件。",
+            "metadataScope": "filesystem",
+            "metadataBoundary": _FILE_INDEX_BOUNDARY,
+            "note": "只读扫描；未修改/移动任何文件。仅文件系统元数据，不含 SW 文档内部单位/材质/配置。",
         }
 
     if action == "refresh":
@@ -287,6 +297,8 @@ def file_index(args):
             "version": 1,
             "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
             "generatedTs": time.time(),
+            "metadataScope": "filesystem",
+            "metadataBoundary": _FILE_INDEX_BOUNDARY,
             "root": root,
             "recursive": recursive,
             "includeHidden": include_hidden,
@@ -318,7 +330,9 @@ def file_index(args):
             "truncated": res["truncated"],
             "byKind": payload["byKind"],
             "entries": shown,
-            "note": "索引已原子写入；源文件未改动。",
+            "metadataScope": "filesystem",
+            "metadataBoundary": _FILE_INDEX_BOUNDARY,
+            "note": "索引已原子写入；源文件未改动。仅文件系统元数据，不含 SW 文档内部单位/材质/配置。",
         }
 
     # action == "index"
@@ -334,6 +348,8 @@ def file_index(args):
             "shown": 0,
             "byKind": {},
             "entries": [],
+            "metadataScope": "filesystem",
+            "metadataBoundary": _FILE_INDEX_BOUNDARY,
             "note": "索引尚不存在，请先调用 action=refresh。",
         }
     try:
@@ -371,7 +387,9 @@ def file_index(args):
         "truncated": len(matched) > len(shown) or bool(payload.get("truncated")),
         "byKind": _by_kind(shown),
         "entries": shown,
-        "note": "只读读取索引；源文件未改动。",
+        "metadataScope": "filesystem",
+        "metadataBoundary": _FILE_INDEX_BOUNDARY,
+        "note": "只读读取索引；源文件未改动。仅文件系统元数据，不含 SW 文档内部单位/材质/配置。",
     }
 
 

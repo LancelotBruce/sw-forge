@@ -31,7 +31,7 @@ PACKAGES = [
             ("文件与文档", "新建、打开、保存、导出、属性与文件组织", [
                 "sw_forge_new", "sw_forge_open", "sw_forge_save", "sw_forge_close",
                 "sw_forge_status", "sw_forge_export",
-                "sw_doc_get_props", "sw_doc_set_props",
+                "sw_doc_get_props", "sw_doc_set_props", "sw_doc_units",
                 "file_index", "file_rename", "file_folder",
             ]),
             ("草图与建模", "草图绘制、尺寸、转换/偏移/镜像与拉伸建模", [

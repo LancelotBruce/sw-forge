@@ -8,6 +8,12 @@
 import { defineTool } from '../registry.js'
 import { textOnly, failure } from './common.js'
 
+function materialName(material) {
+  if (!material) return ''
+  if (typeof material === 'string') return material
+  return String(material.material || material.materialId || '').trim()
+}
+
 export function makeStatusTool({ call }) {
   return defineTool({
     name: 'sw_forge_status',
@@ -29,7 +35,17 @@ export function makeStatusTool({ call }) {
         if (d.document) {
           const doc = d.document
           if (typeof doc === 'string') lines.push(`当前文档: ${doc}`)
-          else lines.push(`当前文档: ${doc.title ?? '?'}（${doc.type ?? '?'}）${doc.path ? ` ${doc.path}` : ''}`)
+          else {
+            const meta = []
+            if (doc.configuration) meta.push(`配置 ${doc.configuration}`)
+            if (doc.units?.summary) meta.push(`单位 ${doc.units.summary}`)
+            const mat = materialName(doc.material)
+            if (mat) meta.push(`材质 ${mat}`)
+            if (doc.fileMtime) meta.push(`更新 ${doc.fileMtime}`)
+            if (doc.dirty === true) meta.push('有未保存改动')
+            const tail = meta.length ? ` · ${meta.join(' · ')}` : ''
+            lines.push(`当前文档: ${doc.title ?? '?'}（${doc.type ?? '?'}）${doc.path ? ` ${doc.path}` : ''}${tail}`)
+          }
         }
         // 文档账：只增不减是内存爆掉的主因（一个零件约 1.6 GB），
         // 所以这行必须在每次开工第一眼就能看见，不能靠 agent 想起来调 census。
@@ -44,6 +60,9 @@ export function makeStatusTool({ call }) {
               item.dirty ? '有未保存改动' : '',
               item.path ? '' : '未落盘',
               Number(item.solids) === 0 ? '无实体' : `${item.solids} 个实体`,
+              item.configuration ? `配置 ${item.configuration}` : '',
+              item.units?.summary ? `单位 ${item.units.summary}` : '',
+              materialName(item.material) ? `材质 ${materialName(item.material)}` : '',
             ].filter(Boolean)
             lines.push(`  - ${item.title}（${item.type}）${flags.join('，')}`)
           }

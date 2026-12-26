@@ -2,14 +2,14 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 99,
-    "ops": 137,
+    "tools": 100,
+    "ops": 138,
     "mcpTools": 3,
     "opOnly": 38,
     "byPackage": {
       "core": {
-        "tools": 30,
-        "ops": 60
+        "tools": 31,
+        "ops": 61
       },
       "feature": {
         "tools": 24,
@@ -152,6 +152,17 @@
       "file": "packages/core/lib/tools/props.js",
       "ops": [
         "set_props"
+      ],
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "sw_doc_units",
+      "package": "core",
+      "file": "packages/core/lib/tools/props.js",
+      "ops": [
+        "units"
       ],
       "support": {
         "level": "stable"
@@ -2443,6 +2454,15 @@
       }
     },
     {
+      "name": "units",
+      "package": "core",
+      "file": "packages/core/py/ops_document.py",
+      "doc": "读取或设置文档单位：线性单位 + 角度单位（GetUnits/SetUnits/GetAngularUnits/SetAngularUnits），可选小数位与分数显示。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "verify_delivery",
       "package": "core",
       "file": "packages/core/py/ops_delivery.py",
@@ -2483,21 +2503,21 @@
     ],
     "counts": {
       "tools": {
-        "stable": 88,
+        "stable": 89,
         "beta": 11,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
-        "stable": 118,
+        "stable": 119,
         "beta": 18,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
-        "stable": 206,
+        "stable": 208,
         "beta": 29,
         "experimental": 1,
         "planned": 0,

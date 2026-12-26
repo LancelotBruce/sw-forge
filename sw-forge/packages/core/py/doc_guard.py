@@ -51,6 +51,12 @@ _WRITE_EXACT = {
     "cosmetic_thread", "verify_delivery", "sketch_cleanup",
 }
 _WRITE_PREFIX = ("feat_", "hole_", "thread", "surf_")
+_UNITS_WRITE_KEYS = (
+    "linear", "linearUnit", "linear_unit", "angular", "angularUnit", "angular_unit",
+    "decimals", "decimalPlaces", "decimal_places", "angularDecimals", "angular_decimals",
+    "linearFormat", "linear_format", "linearDisplay", "linear_display",
+    "fractionDenominator", "fraction_denominator", "roundToFraction", "round_to_fraction",
+)
 _READ_DISPLAY_OPS = {"capture", "view"}
 
 _IDENTITY_FIELDS = ("processId", "configuration", "updateStamp")
@@ -95,6 +101,10 @@ def is_write(op: str, args=None) -> bool:
                 return False
         if name == "sketch_cleanup" and bool(args.get("dry_run", False)):
             return False
+    if name == "units":
+        if not isinstance(args, dict):
+            return True
+        return any(args.get(k) not in (None, "") for k in _UNITS_WRITE_KEYS)
     return name in _WRITE_EXACT or name.startswith(_WRITE_PREFIX)
 
 

@@ -38,6 +38,21 @@ export function makeInspectTool({ call }) {
         const d = await call('inspect', args, exec)
         const lines = [`${d.type}：${d.doc}`]
         if (d.path) lines.push(`路径 ${d.path}`)
+        const meta = []
+        if (d.configuration) {
+          const cfgCount = Array.isArray(d.configurations) ? d.configurations.length : 0
+          meta.push(`配置 ${d.configuration}${cfgCount > 1 ? `（共 ${cfgCount} 个）` : ''}`)
+        }
+        if (d.units?.summary) meta.push(`单位 ${d.units.summary}（${d.units.detail ?? '线性/角度'}）`)
+        const mat = materialName(d.material)
+        meta.push(`材质 ${mat || '未指定'}`)
+        if (d.dirty === true) meta.push('有未保存改动')
+        else if (d.dirty === false) meta.push('已保存')
+        if (d.fileMtime) meta.push(`更新 ${d.fileMtime}`)
+        if (d.updateStamp !== undefined) meta.push(`updateStamp ${d.updateStamp}`)
+        if (meta.length) lines.push(`摘要：${meta.join(' · ')}`)
+        if (d.unitsError) lines.push(`单位读取失败：${d.unitsError}`)
+        if (d.materialError) lines.push(`材质读取失败：${d.materialError}`)
         const tail = verifyBlock(d)
         if (tail) lines.push(tail)
         // 包围盒范围与重心单独两行：体积对不代表位置对，装夹与出图都要看这两组数。
@@ -196,6 +211,12 @@ function resolveAttachments(getAttachments, ctx) {
     // 未 inject 的代理会抛错，当作"没有这个服务"
     return null
   }
+}
+
+function materialName(material) {
+  if (!material) return ''
+  if (typeof material === 'string') return material
+  return String(material.material || material.materialId || '').trim()
 }
 
 /** 长度 3 的数值数组（坐标 / 尺寸）。其余形态一律当没给。 */
