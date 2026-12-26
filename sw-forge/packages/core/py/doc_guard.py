@@ -84,6 +84,12 @@ def enabled() -> bool:
     return raw not in _DISABLED
 
 
+def read_only() -> bool:
+    """服务端只读总闸：SW_FORGE_READ_ONLY=1 时禁止所有 risk=write 的 op。"""
+    raw = str(os.environ.get("SW_FORGE_READ_ONLY", "")).strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
 def last_doc():
     """本次校验解析出来的文档对象，给 `geom_assert` 复用，避免重复激活。"""
     return _PENDING.get("doc")

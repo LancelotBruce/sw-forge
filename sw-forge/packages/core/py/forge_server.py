@@ -772,6 +772,23 @@ def run_op(ops, op, args):
     # 必须在 try 里：守卫的 SwError 也要转成结构化错误回包，
     # 否则进程直接被炸穿（真机实测过）。
     started = time.perf_counter()
+    # P2 只读总闸（默认关）：SW_FORGE_READ_ONLY=1 时任何 risk=write 的 op
+    # 都在连 SW / 取快照 / 派发前被拦下，直接给结构化 POLICY_BLOCKED。
+    if doc_guard.read_only() and doc_guard.risk(op, args) == "write":
+        reply = {
+            "ok": False,
+            "code": "POLICY_BLOCKED",
+            "reason": "READ_ONLY_MODE",
+            "message": ("READ_ONLY_MODE：只读模式（SW_FORGE_READ_ONLY=1）禁止写操作 %s；"
+                        "本次未连接 SolidWorks、未执行任何修改。" % op),
+            "blocked": True,
+            "retryable": False,
+            "retry_hint": ("只读模式禁止写操作；关闭 SW_FORGE_READ_ONLY 后重试，"
+                           "或改用只读 op（status / inspect / measure）。"),
+            "op": op,
+        }
+        record_event(op, args, reply, started)
+        return reply
     # 归属簿快照：文档类 op 派发前先记下"现在开着哪些"，派发后新出现的认领谁。
     own_before = _own_snapshot(args) if op in _OWN_OPS else None
     geom_ctx = None

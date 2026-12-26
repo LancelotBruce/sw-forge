@@ -1132,7 +1132,7 @@ def _run_op_payload(display_name, op, payload):
         body = {"ok": False, "code": reply.get("code"),
                 "message": reply.get("message"), "op": op}
         # M6/R5：把结构化门禁/重试字段一并透传，调用方不用猜。
-        for key in ("retryable", "retry_hint", "blocked"):
+        for key in ("retryable", "retry_hint", "blocked", "reason"):
             if key in reply:
                 body[key] = reply[key]
     try:
