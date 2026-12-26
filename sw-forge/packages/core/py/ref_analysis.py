@@ -398,254 +398,106 @@ def select_components(loaded, selector=None):
 
 
 def mesh_stats(triangles):
+    """网格整体统计（与 measure kind=part 共用 mesh_geom.part_stats 内核）。"""
     tris = np.asarray(triangles, dtype=np.float64).reshape(-1, 3, 3)
     if tris.shape[0] == 0:
         raise RefAnalysisError("网格没有三角面")
-    e1 = tris[:, 1] - tris[:, 0]
-    e2 = tris[:, 2] - tris[:, 0]
-    cr = np.cross(e1, e2)
-    area = float(np.sum(np.linalg.norm(cr, axis=1)) * 0.5)
-    vol_signed = float(np.sum(np.einsum("ij,ij->i", tris[:, 0], np.cross(tris[:, 1], tris[:, 2]))) / 6.0)
-    flat = tris.reshape(-1, 3)
-    bmin = flat.min(axis=0)
-    bmax = flat.max(axis=0)
-    # 水密性用 mesh_geom 的焊接边判定
     try:
-        mg = mesh_geom.Mesh(tris)
-        watertight = bool(mg.watertight)
-        verts = int(mg.vertices.shape[0])
-    except Exception:  # noqa: BLE001
-        watertight = None
-        verts = int(np.unique(np.round(flat * 1e5).astype(np.int64), axis=0).shape[0])
+        mesh = mesh_geom.Mesh(tris)
+        stats = mesh_geom.part_stats(mesh)
+    except mesh_geom.MeshError as exc:
+        raise RefAnalysisError(str(exc)) from exc
+    lo = stats["bbox"]["minMm"]
+    hi = stats["bbox"]["maxMm"]
+    filtered = mesh.triangles
+    vol_signed = float(np.sum(np.einsum(
+        "ij,ij->i", filtered[:, 0], np.cross(filtered[:, 1], filtered[:, 2])
+    )) / 6.0)
     return {
-        "triangles": int(tris.shape[0]),
-        "vertices": verts,
-        "bboxMin": [round(float(x), 4) for x in bmin],
-        "bboxMax": [round(float(x), 4) for x in bmax],
-        "bboxSize": [round(float(x), 4) for x in (bmax - bmin)],
-        "bboxCenter": [round(float(x), 4) for x in ((bmin + bmax) * 0.5)],
-        "areaMm2": round(area, 4),
-        "volumeMm3": round(abs(vol_signed), 4),
+        "triangles": int(stats["triangleCount"]),
+        "vertices": int(stats["vertexCount"]),
+        "bboxMin": [round(float(x), 4) for x in lo],
+        "bboxMax": [round(float(x), 4) for x in hi],
+        "bboxSize": [round(float(x), 4) for x in (hi - lo)],
+        "bboxCenter": [round(float(x), 4) for x in ((lo + hi) * 0.5)],
+        "areaMm2": round(float(stats["surfaceAreaMm2"]), 4),
+        "volumeMm3": round(float(stats["volumeMm3"]), 4),
         "signedVolumeMm3": round(vol_signed, 4),
-        "watertight": watertight,
+        "watertight": bool(stats["watertight"]),
     }
 
 
-# ------------------------------------------------------------ 切片
-
-def _round_key(x, y, tol):
-    return (int(round(x / tol)), int(round(y / tol)))
-
-
-def _point_in_poly(x, y, poly):
-    """射线法；poly [(u,v), ...]。"""
-    inside = False
-    n = len(poly)
-    j = n - 1
-    for i in range(n):
-        xi, yi = poly[i]
-        xj, yj = poly[j]
-        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-30) + xi):
-            inside = not inside
-        j = i
-    return inside
-
-
-def _poly_area(poly):
-    if len(poly) < 3:
-        return 0.0
-    arr = np.asarray(poly, dtype=np.float64)
-    x = arr[:, 0]
-    y = arr[:, 1]
-    return float(0.5 * abs(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y)))
-
+# ------------------------------------------------------------ 切片（统一内核：mesh_geom.section_mesh）
 
 def slice_triangles(triangles, axis, value, merge_tol=None):
-    """用 axis=value 平面切三角网格，返回轮廓环与面积（mm/mm²）。"""
+    """用 axis=value 平面切三角网格，返回轮廓环与面积（mm/mm²）。
+
+    与 `measure kind=section` 共用 `mesh_geom.section_mesh` 内核；本函数仅做
+    轴对齐平面参数与旧字段（2D UV 环、bboxUvMm、mergeTolMm）的兼容适配。
+    """
     axis_name = str(axis or "z").strip().lower()
     if axis_name not in _AXIS_UV:
         raise RefAnalysisError("axis 只能是 x/y/z，收到 %r" % (axis,))
     w_axis, u_axis, v_axis = _AXIS_UV[axis_name]
     tris = np.asarray(triangles, dtype=np.float64).reshape(-1, 3, 3)
+    val = float(value)
+    empty = {
+        "axis": axis_name, "valueMm": round(val, 4), "loops": [], "loopCount": 0,
+        "closedLoopCount": 0, "areaMm2": 0.0, "perimeterMm": 0.0,
+        "bboxUvMm": None, "segmentCount": 0,
+    }
     if tris.shape[0] == 0:
-        return {"axis": axis_name, "valueMm": float(value), "loops": [], "areaMm2": 0.0,
-                "bboxUvMm": None, "segmentCount": 0}
+        return empty
     flat = tris.reshape(-1, 3)
     span = float(np.max(flat.max(axis=0) - flat.min(axis=0))) or 1.0
-    eps = max(1e-9, span * 1e-9)
-    tol = float(merge_tol) if merge_tol not in (None, "") else max(1e-5, span * 2e-6)
-    val = float(value)
-
-    d = tris[:, :, w_axis] - val
-    segments = []
-    # 逐三角与平面求交（轴对齐平面；共面三角跳过避免重复边）
-    for k in range(tris.shape[0]):
-        dk = d[k]
-        if np.all(dk > eps) or np.all(dk < -eps):
-            continue
-        if np.all(np.abs(dk) <= eps):
-            continue
-        v = tris[k]
-        pts = []
-        for i in range(3):
-            j = (i + 1) % 3
-            di = dk[i]
-            dj = dk[j]
-            if abs(di) <= eps and abs(dj) <= eps:
-                continue
-            if (di > eps and dj < -eps) or (di < -eps and dj > eps):
-                t = di / (di - dj)
-                pts.append(v[i] + t * (v[j] - v[i]))
-            elif abs(di) <= eps and abs(dj) > eps:
-                pts.append(v[i])
-        if len(pts) < 2:
-            continue
-        # 去重
-        uniq = []
-        for p in pts:
-            if all((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2 > tol * tol for q in uniq):
-                uniq.append(p)
-        if len(uniq) < 2:
-            continue
-        if len(uniq) == 2:
-            a, b = uniq
-        else:
-            # 理论上最多 2 个交点；极端共顶点取最远两点
-            best = (0.0, uniq[0], uniq[1])
-            for i in range(len(uniq)):
-                for j in range(i + 1, len(uniq)):
-                    dist = float(np.linalg.norm(uniq[i] - uniq[j]))
-                    if dist > best[0]:
-                        best = (dist, uniq[i], uniq[j])
-            a, b = best[1], best[2]
-        pa = (float(a[u_axis]), float(a[v_axis]))
-        pb = (float(b[u_axis]), float(b[v_axis]))
-        if abs(pa[0] - pb[0]) + abs(pa[1] - pb[1]) <= tol:
-            continue
-        segments.append((pa, pb))
-
-    if not segments:
-        return {"axis": axis_name, "valueMm": val, "loops": [], "areaMm2": 0.0,
-                "bboxUvMm": None, "segmentCount": 0}
-
-    # 端点吸附到统一 key，串成环/链
-    point_of = {}
-
-    def key_of(p):
-        k = _round_key(p[0], p[1], tol)
-        if k not in point_of:
-            point_of[k] = [p[0], p[1]]
-        return k
-
-    seg_keys = []
-    adj = {}
-    for a, b in segments:
-        ka, kb = key_of(a), key_of(b)
-        if ka == kb:
-            continue
-        idx = len(seg_keys)
-        seg_keys.append((ka, kb))
-        adj.setdefault(ka, []).append(idx)
-        adj.setdefault(kb, []).append(idx)
-    used = [False] * len(seg_keys)
+    if merge_tol in (None, ""):
+        tol = max(1e-5, span * 2e-6)
+    else:
+        try:
+            tol = float(merge_tol)
+        except (TypeError, ValueError) as exc:
+            raise RefAnalysisError("mergeTolMm 必须是正数") from exc
+        if not math.isfinite(tol) or tol <= 0:
+            raise RefAnalysisError("mergeTolMm 必须是正数")
+    point = [0.0, 0.0, 0.0]
+    point[w_axis] = val
+    normal = [0.0, 0.0, 0.0]
+    normal[w_axis] = 1.0
+    try:
+        sec = mesh_geom.section_mesh(
+            mesh_geom.Mesh(tris), point, normal, merge_tol=tol)
+    except mesh_geom.MeshError as exc:
+        raise RefAnalysisError(str(exc)) from exc
     loops = []
-    for si in range(len(seg_keys)):
-        if used[si]:
-            continue
-        used[si] = True
-        ka, kb = seg_keys[si]
-        start = ka
-        cur = kb
-        keys = [ka]
-        closed = False
-        guard = 0
-        while guard <= len(seg_keys) + 2:
-            guard += 1
-            keys.append(cur)
-            if cur == start:
-                closed = True
-                keys.pop()  # 去掉重复闭合点
-                break
-            nxt = None
-            for ei in adj.get(cur, []):
-                if not used[ei]:
-                    nxt = ei
-                    break
-            if nxt is None:
-                break
-            used[nxt] = True
-            a, b = seg_keys[nxt]
-            cur = b if a == cur else a
-        pts = [point_of[k] for k in keys]
-        # 清理连续重合点
-        clean = []
-        for p in pts:
-            if not clean or (abs(p[0] - clean[-1][0]) + abs(p[1] - clean[-1][1]) > tol):
-                clean.append(p)
-        if len(clean) >= 2 and closed:
-            if abs(clean[0][0] - clean[-1][0]) + abs(clean[0][1] - clean[-1][1]) <= tol:
-                clean.pop()
-        if len(clean) < (3 if closed else 2):
-            continue
-        # 去掉共线冗余点（只保留拐点）
-        simp = []
-        n = len(clean)
-        for i in range(n):
-            p0 = clean[(i - 1) % n] if closed else clean[max(0, i - 1)]
-            p1 = clean[i]
-            p2 = clean[(i + 1) % n] if closed else clean[min(n - 1, i + 1)]
-            cross = (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0])
-            if abs(cross) > tol * tol * 4:
-                simp.append(p1)
-        if len(simp) >= (3 if closed else 2):
-            clean = simp
-        loops.append({"points": [[round(float(x), 4), round(float(y), 4)] for x, y in clean],
-                      "closed": closed, "areaMm2": round(_poly_area(clean), 4) if closed else 0.0})
-
-    # 面积：按闭环嵌套深度做 even-odd 扣洞，避免依赖三角面朝向
-    closed_loops = [lp for lp in loops if lp["closed"] and lp["areaMm2"] > 0]
-    total_area = 0.0
-    for i, lp in enumerate(closed_loops):
-        if not lp["points"]:
-            continue
-        px, py = lp["points"][0]
-        depth = 0
-        for j, other in enumerate(closed_loops):
-            if i == j or other["areaMm2"] <= lp["areaMm2"]:
-                continue
-            if _point_in_poly(px, py, other["points"]):
-                depth += 1
-        total_area += lp["areaMm2"] if depth % 2 == 0 else -lp["areaMm2"]
-    total_area = max(0.0, total_area)
-
-    # 闭环周长
-    for lp in loops:
-        pts = lp["points"]
-        if len(pts) >= 2:
-            arr = np.asarray(pts, dtype=np.float64)
-            nxt = np.roll(arr, -1, axis=0) if lp["closed"] else arr[1:]
-            prev = arr if lp["closed"] else arr[:-1]
-            lp["perimeterMm"] = round(float(np.sum(np.linalg.norm(nxt - prev, axis=1))), 4)
-        else:
-            lp["perimeterMm"] = 0.0
-
-    all_pts = np.asarray([p for lp in loops for p in lp["points"]], dtype=np.float64) if loops else np.empty((0, 2))
+    for lp in sec["loops"]:
+        pts3 = np.asarray(lp["pointsMm"], dtype=np.float64).reshape(-1, 3)
+        loops.append({
+            "points": [[round(float(p[u_axis]), 4), round(float(p[v_axis]), 4)] for p in pts3],
+            "closed": bool(lp["closed"]),
+            "areaMm2": round(float(lp["areaMm2"]), 4) if lp["closed"] else 0.0,
+        })
+    closed_loops = [lp for lp in sec["loops"] if lp["closed"]]
+    all_pts = np.asarray(
+        [[float(p[u_axis]), float(p[v_axis])] for lp in sec["loops"] for p in lp["pointsMm"]],
+        dtype=np.float64,
+    ) if sec["loops"] else np.empty((0, 2))
     bbox = None
     if all_pts.size:
         mn = all_pts.min(axis=0)
         mx = all_pts.max(axis=0)
-        bbox = [round(float(mn[0]), 4), round(float(mn[1]), 4), round(float(mx[0]), 4), round(float(mx[1]), 4)]
+        bbox = [round(float(mn[0]), 4), round(float(mn[1]), 4),
+                round(float(mx[0]), 4), round(float(mx[1]), 4)]
     return {
         "axis": axis_name,
         "valueMm": round(val, 4),
         "loops": loops,
         "loopCount": len(loops),
         "closedLoopCount": len(closed_loops),
-        "areaMm2": round(total_area, 4),
-        "perimeterMm": round(sum(lp["perimeterMm"] for lp in closed_loops), 4),
+        "areaMm2": round(float(sec["netAreaMm2"]), 4),
+        "perimeterMm": round(sum(float(lp["perimeterMm"]) for lp in closed_loops), 4),
         "bboxUvMm": bbox,
-        "segmentCount": len(seg_keys),
-        "mergeTolMm": round(tol, 6),
+        "segmentCount": int(sec.get("segmentCount", 0)),
+        "mergeTolMm": round(float(sec.get("mergeTolMm", tol)), 6),
     }
 
 

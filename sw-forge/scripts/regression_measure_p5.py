@@ -22,6 +22,7 @@ for path in (CORE, FEATURE):
 import forge_server  # noqa: E402,F401
 import mesh_geom as mg  # noqa: E402
 import ops_measure  # noqa: E402
+import ref_analysis as ra  # noqa: E402
 import sw_com  # noqa: E402
 import sw_read  # noqa: E402
 import ops_feature  # noqa: E402
@@ -200,6 +201,17 @@ def test_mesh(tmp):
         "planePoint": [0, 0, 99], "planeNormal": [0, 0, 1],
     })
     assert sec_empty["loopCount"] == 0 and sec_empty["warnings"], sec_empty
+
+    # 统一内核交叉校验：mesh_slice 后端 slice_triangles 与 measure section 同源
+    sl = ra.slice_triangles(ring_tris(), "z", 5.0)
+    assert approx(sl["areaMm2"], sec2["netAreaMm2"], 1e-2), (sl, sec2)
+    assert sl["closedLoopCount"] == sec2["closedLoopCount"], (sl, sec2)
+    assert approx(sl["perimeterMm"], sec2["totalPerimeterMm"], 1e-2), (sl, sec2)
+    # mesh_components 后端 mesh_stats 与 measure part 共用 part_stats 统计内核
+    st = ra.mesh_stats(cube_tris())
+    assert approx(st["volumeMm3"], part["volumeMm3"], 1e-2), (st, part)
+    assert approx(st["areaMm2"], part["surfaceAreaMm2"], 1e-2), (st, part)
+    assert st["watertight"] is part["watertight"], (st, part)
 
     return cube_path, ring_path
 

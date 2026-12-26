@@ -1,17 +1,22 @@
 # -*- coding: utf-8 -*-
 """
-measure —— D3 测量补全：角度 / 间隙 / 壁厚 / 最近点（离线 STL）。
+measure —— 离线 STL 网格测量：角度 / 间隙 / 壁厚 / 最近点 / 两点距离 / 整体统计 / 平面截面。
 
 只读 STL 文件，不连接 SolidWorks、不占用实机窗口；SolidWorks 文档先用
 `export`（format=stl）导出网格后再测。几何内核在 `mesh_geom.py`（只依赖 numpy），
 算法口径对齐 dsh-cad-harness 的 measure_angle / measure_gap / measure_gapclosest /
 measure_thickness，并在薄壁射线上保留 25 探针投票（避免接缝/顶点漏交）。
+截面与整体统计分别复用 `mesh_geom.section_mesh` / `mesh_geom.part_stats`，
+与 `mesh_slice` / `mesh_components` 共用同一套离线网格内核。
 
 用法：
   measure({kind:"angle", aDir:[1,0,0], bDir:[0,1,0], aOrigin:[0,0,0], bOrigin:[0,0,0]})
   measure({kind:"gap", meshA:"a.stl", meshB:"b.stl"})
   measure({kind:"thickness", meshA:"part.stl", from:[-5,0,0], direction:"+x"})
   measure({kind:"closest", mesh:"part.stl", points:[[0,0,0],[10,20,30]]})
+  measure({kind:"distance", pointA:[0,0,0], pointB:[3,4,12]})
+  measure({kind:"part", mesh:"part.stl"})
+  measure({kind:"section", mesh:"part.stl", planePoint:[0,0,5], planeNormal:[0,0,1], includeSvg:true})
 """
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 """
 网格逆向分析工具（纯离线，不依赖 SolidWorks COM）：
   - mesh_components：STL / 3MF（含 Bambu production 扩展多文件）拆件与统计
-  - mesh_slice：任意 X/Y/Z 平面切片 → 闭合轮廓环、面积、包围盒
+  - mesh_slice：轴对齐 X/Y/Z 平面批量切片 → 闭合轮廓环、面积、包围盒（与 measure section 共用 mesh_geom.section_mesh 内核）
   - mesh_views：三视图轮廓出图（人工/视觉核对用）
   - mesh_shape_compare：两件网格三视图轮廓 IoU + 高度场对比，输出差异图
 

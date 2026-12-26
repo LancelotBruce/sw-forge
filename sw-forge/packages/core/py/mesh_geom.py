@@ -644,11 +644,13 @@ def _section_svg(loops: list, bounds) -> str:
     return "".join(out)
 
 
-def section_mesh(mesh: Mesh, point, normal, include_svg: bool = False) -> dict:
+def section_mesh(mesh: Mesh, point, normal, include_svg: bool = False, merge_tol=None) -> dict:
     """平面截网格：闭合环/孔/面积/周长/孔心孔距，可选 SVG。
 
     平面过 point、法向 normal，单位 mm。网格不水密或有共面三角面时在
     warnings 中显式说明；面积只统计闭合环，不用开放链凑数。
+    `merge_tol` 为端点焊接容差 mm（默认 1e-5）；`mesh_slice` 通过它沿用
+    轴对齐切片的历史容差口径，两个入口共用本函数作为唯一切片内核。
     """
     p0 = np.asarray(point, dtype=np.float64).reshape(3)
     if not np.all(np.isfinite(p0)):
@@ -666,7 +668,15 @@ def section_mesh(mesh: Mesh, point, normal, include_svg: bool = False) -> dict:
     mixed_mask = (~(pos.all(axis=1) | neg.all(axis=1))) & (~coplanar_mask)
     mixed_ids = np.flatnonzero(mixed_mask)
 
-    weld = 1e-5
+    if merge_tol in (None, ""):
+        weld = 1e-5
+    else:
+        try:
+            weld = float(merge_tol)
+        except (TypeError, ValueError) as exc:
+            raise MeshError("merge_tol 必须是正数（mm）") from exc
+        if not math.isfinite(weld) or weld <= 0:
+            raise MeshError("merge_tol 必须是正数（mm）")
     quant_points = {}
     segments = []
 
@@ -902,6 +912,8 @@ def section_mesh(mesh: Mesh, point, normal, include_svg: bool = False) -> dict:
         "holeCentersMm": [h["centerMm"] for h in holes_out],
         "holeDistancesMm": hole_dists,
         "coplanarTriangleCount": coplanar,
+        "segmentCount": int(len(segments)),
+        "mergeTolMm": float(weld),
         "warnings": warnings,
     }
     if include_svg and loops_out:

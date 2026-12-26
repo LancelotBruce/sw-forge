@@ -168,8 +168,8 @@
 | `sw_mesh_import` | 打开 STL（SW2024 导入 0 体属正常行为） |
 | `sw_mesh_info` | 纯 Python 解 STL：三角面数、包围盒 |
 | `sw_mesh_compare` | 网格包围盒 vs 实体包围盒对比 |
-| `sw_mesh_components` | 离线拆 STL / 3MF 组件（支持 Bambu/Orca production 扩展多文件与矩阵变换，读取对象名）：面数、顶点、包围盒、尺寸、面积、体积、水密；多组件给 `component` 可选单个 |
-| `sw_mesh_slice` | 离线任意 X/Y/Z 平面切片：闭合轮廓环、环数、面积、周长、UV 包围盒；`outPng` 输出切片轮廓拼图 |
+| `sw_mesh_components` | 离线拆 STL / 3MF 组件（支持 Bambu/Orca production 扩展多文件与矩阵变换，读取对象名）：面数、顶点、包围盒、尺寸、面积、体积、水密；多组件给 `component` 可选单个。单 STL 要质心/边界边/非流形边/壳体/Euler/genus 深拓扑统计用 `sw_forge_measure_mesh kind=part`（同一统计内核） |
+| `sw_mesh_slice` | 离线 X/Y/Z 轴对齐平面批量切片：闭合轮廓环、环数、面积、周长、UV 包围盒；`outPng` 输出切片轮廓拼图。任意平面单截面/孔分类/孔心孔距/SVG 用 `sw_forge_measure_mesh kind=section`（同一截面内核） |
 | `sw_mesh_views` | 离线三视图轮廓渲染（top/front/right）→ PNG + 各视图面积/范围，用于人工或视觉核对 |
 | `sw_mesh_shape_compare` | 离线两件网格形状对比：三视图轮廓 IoU、缺失/多余面积、高度场差值（平均/P95/最大/超阈值面积）、包围盒尺寸差；参考为多组件 3MF 时自动逐个比对取最佳；`outPng` 输出差异三联图 |
 | `sw_mesh_convert` | 离线多格式转换：STL/3MF/OBJ/PLY/OFF/GLB/glTF → `.stl`（合并网格）或 `.3mf`（保留对象名/多组件，mm）；写后自动回读校验面数与包围盒并返回 bytes/sha256；`unitScale`/`glbUnit` 控制单位换算，已存在目标需 `overwrite:true` |

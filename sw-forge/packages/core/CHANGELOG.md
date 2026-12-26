@@ -1,5 +1,12 @@
 # 版本记录
 
+## [未发布] 2026-12-26（P5 内核去重与技能库同步）
+
+- 统一切片内核：`ref_analysis.slice_triangles` 改为调用 `mesh_geom.section_mesh`（新增可选 `merge_tol` 与 `segmentCount`/`mergeTolMm` 回包字段）；`mesh_slice` 与 `measure kind=section` 共用同一实现，原轴对齐多值/多组件/PNG 接口与旧字段保持不变。
+- 统一统计内核：`ref_analysis.mesh_stats` 改为基于 `mesh_geom.part_stats`；`mesh_components` / `mesh_views` 与 `measure kind=part` 共用同一套体积/表面积/包围盒/水密/拓扑统计。
+- 技能库同步：`references/delivery-verify.md` 的 `measure` 由“四合一”补全为 7 类 kind（补 `distance`/`part`/`section`）并写清与 `mesh_components`/`mesh_slice`/`inspect` 的边界；`references/reverse.md` 与 `TOOLS.md` 同步边界说明。
+- 回归：`scripts/regression_measure_p5.py` 增加两套内核交叉校验，`regression_measure_p5.py` 与 `regression_ref_tools.py` 均 PASS。
+
 ## [未发布] 2026-12-26（verify_delivery 跨 run 回执查找）
 
 - `verify_delivery` 的回执查找从“最近一个 run”扩展为“最近 10 个 run”：先查当前/最近 run，未命中时按修改时间从新到旧继续回看；同 run 内取该路径最后一次成功的 `save`/`export` 回执。桥热重载或异常终止后再次核验已保存文件，无需先重新 `save`。

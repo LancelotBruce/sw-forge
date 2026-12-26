@@ -6,8 +6,8 @@
 
 | 工具 / op | 用途 |
 |---|---|
-| `sw_mesh_components` / `mesh_components` | 拆 STL / 3MF（含 Bambu/Orca production 扩展的多 `.model` 与矩阵变换，读取 `model_settings.config` 对象名）以及 OBJ / PLY / OFF / GLB / glTF 组件并统计：三角面、顶点、包围盒、尺寸、面积、体积、水密。多组件用 `component` 按索引或名称片段选件。 |
-| `sw_mesh_slice` / `mesh_slice` | 轴对齐 X/Y/Z 平面切片：`axis` + `values:[mm...]`，返回闭合轮廓环、环数、面积、周长、UV 包围盒；`outPng` 输出轮廓拼图。用于量零件某层截面（如板厚、孔洞位置、槽形）。 |
+| `sw_mesh_components` / `mesh_components` | 拆 STL / 3MF（含 Bambu/Orca production 扩展的多 `.model` 与矩阵变换，读取 `model_settings.config` 对象名）以及 OBJ / PLY / OFF / GLB / glTF 组件并统计：三角面、顶点、包围盒、尺寸、面积、体积、水密。多组件用 `component` 按索引或名称片段选件。单 STL 要质心/边界边/非流形边/壳体数/Euler 特征/genus 深拓扑统计时改走 `measure kind=part`（共用 `mesh_geom.part_stats` 内核）。 |
+| `sw_mesh_slice` / `mesh_slice` | 轴对齐 X/Y/Z 平面切片：`axis` + `values:[mm...]`，多值批量、多组件/多格式（经 `load_mesh_components`），返回闭合轮廓环、环数、面积、周长、UV 包围盒；`outPng` 输出轮廓拼图。用于多格式/多组件批量切片。任意平面单截面、孔分类/孔心孔距/SVG 用 `measure kind=section`；两者共用 `mesh_geom.section_mesh` 内核。 |
 | `sw_mesh_views` / `mesh_views` | 三视图（`top` / `front` / `right`）轮廓栅格出图到 PNG，返回各视图面积与范围；用于人工/视觉模型对照。不是带光照材质渲染。 |
 | `sw_mesh_shape_compare` / `mesh_shape_compare` | 目标网格 vs 参考网格：三视图轮廓 IoU、缺失/多余面积、高度场差值（平均/P95/最大/超 `heightTolMm` 面积）、包围盒三轴尺寸差；`outPng` 输出每视图三联差异图（红=参考有目标缺，蓝=目标多出，绿=重合）。参考是多组件 3MF 时自动逐组件打分选最佳；可指定 `referenceComponent`。 |
 | `sw_mesh_convert` / `mesh_convert` | 离线多格式转换：STL / 3MF / OBJ / PLY / OFF / GLB / glTF → `.stl`（合并网格）或 `.3mf`（保留对象名/多组件，mm）。写后自动回读校验面数与包围盒，返回 `receipt`（bytes / sha256）和 `readback`；目标已存在默认拒绝，需 `overwrite:true`。 |
@@ -33,7 +33,7 @@
 ## 典型用法
 
 1. 逆向/改模前：`sw_reference_check {target: 当前STL, references: [源3MF, 三视图.png, 图纸.pdf], options:{stepMm:0.4}}`，先看网格参考各视图 IoU 与差异图，再按 `unverified` 清单逐项人工/视觉复核。
-2. 找细节：`sw_mesh_slice {path, component, axis:"z", values:[1, 2, 4], outPng:"..."}` 看某层轮廓/面积与源件差多少。
+2. 找细节：`sw_mesh_slice {path, component, axis:"z", values:[1, 2, 4], outPng:"..."}` 看多层轮廓/面积与源件差多少；只切一个任意平面、需要孔心/孔径/孔距或 SVG 时用 `sw_op measure {kind:"section", mesh, planePoint, planeNormal, includeSvg:true}`。
 3. 快速对比两个版本：`sw_mesh_shape_compare {targetPath:"v2.stl", referencePath:"源.3mf", referenceComponent:"Medium", outPng:"..."}`。
 4. 外来 CAD / Blender 文件做参考：`sw_cad_to_mesh {path:"参考.step", out:"参考.stl"}` 或 `sw_blender_convert {path:"参考.fbx", out:"参考.glb"}`，把结果加进 `references`；3MF 交付格式再走 `sw_mesh_convert`。
 5. 建模收尾：把 `reference_check.json` / 差异图与 `verify_delivery`、`delivery_audit` 证据一起作为验收依据；`unverified` 项不得在报告里写成“已核验”。
@@ -52,5 +52,5 @@
 
 - 网格量化是三角网格投影形状、高度与包围盒证据，不是 CAD 拓扑、尺寸公差或配合间隙真值；高度场对比默认各自以包围盒沿视轴最低点为 0 对齐，只比较相对高度与形状。
 - 投影对齐默认 `align:"bbox_center"`（仅平移不缩放），因此尺寸错误会保留在 `bbox.deltaSizeMm` 与 IoU 中，不会被缩放掩盖。
-- 切片当前只支持轴对齐 X/Y/Z 平面；复杂自交/共面重叠面片可能产生多余短段。
+- `mesh_slice` 当前只支持轴对齐 X/Y/Z 平面（多值/多组件/多格式）；任意平面精细截面走 `measure kind=section`（共用 `mesh_geom.section_mesh` 内核）。复杂自交/共面重叠面片可能产生多余短段。
 - 图片、图纸、文档、CAD 原生参考需另行复核；本工具不生成伪量化结论。
