@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """ForgeDock 实时日志监控（只读源日志、增量、自带健康告警）。
 
-监控六类本地日志 / 事件：
+监控七类本地日志 / 事件：
   sw_event   bridge-events-*.jsonl   SW 桥守护事件（子进程启停 / timeout / stalled / reload / daemon_error）
   sw_op      run-*.jsonl             op 流水账（成功 / 失败 / 错误码 / build step）
   sw_stderr  sw-bridge-stderr.log    SolidWorks 子进程 stderr
   sw_alert   SolidWorks 错误/警告弹窗、提示音与崩溃事件（窗口 / 系统事件 / 事件日志只读扫描）
   agent      forge_mcp.log           Agent MCP 工具调用与异常
+  dock       forgedock-dock-life.jsonl  Dock 自身存活 + 日志同步记录（ForgeDock 自己追加）
   monitor    监控自身健康状态（日志目录 / 来源丢失 / 扫描失败 / 轮询失败）
 
 设计边界：
@@ -33,6 +34,7 @@ SOURCE_LABELS = {
     "sw_stderr": "SW stderr",
     "sw_alert": "SW 弹窗",
     "agent": "Agent MCP",
+    "dock": "Dock 存活",
     "monitor": "监控自身",
 }
 
@@ -617,7 +619,7 @@ class LogMonitor:
                 )
 
             paths = self._discover_locked()
-            for key in ("sw_op", "sw_event", "sw_stderr", "agent"):
+            for key in ("sw_op", "sw_event", "sw_stderr", "agent", "dock"):
                 candidates = paths.get(key) or []
                 target = candidates[-1] if candidates else None
                 label = SOURCE_LABELS.get(key, key)
@@ -828,7 +830,7 @@ class LogMonitor:
         return folders
 
     def _discover_locked(self):
-        out = {"sw_event": [], "sw_op": [], "sw_stderr": [], "agent": []}
+        out = {"sw_event": [], "sw_op": [], "sw_stderr": [], "agent": [], "dock": []}
         folders = self._log_folders_locked()
         if not folders:
             return out
@@ -867,6 +869,14 @@ class LogMonitor:
                     continue
             files.sort(key=lambda row: (row[0], row[1], str(row[2])))
             out[key] = [row[2] for row in files]
+        # Dock 自身存活/日志同步文件固定写主日志目录，不参与跨工作目录合并。
+        if self._logs_dir:
+            try:
+                dock_life = self._logs_dir / "forgedock-dock-life.jsonl"
+                if dock_life.is_file():
+                    out["dock"] = [dock_life]
+            except OSError:
+                pass
         return out
 
     @staticmethod
@@ -1045,7 +1055,30 @@ class LogMonitor:
             return self._parse_stderr(line, new)
         if key == "agent":
             return self._parse_mcp(line, new)
+        if key == "dock":
+            return self._parse_dock_life(line, new)
         return None
+
+    def _parse_dock_life(self, line, new):
+        try:
+            rec = json.loads(line)
+        except Exception:  # noqa: BLE001
+            return self._make_event(
+                "dock", level="warn", kind="raw", text=_short(line), raw=line, new=new)
+        if not isinstance(rec, dict):
+            return None
+        kind = str(rec.get("kind") or "dock_event")
+        t = _norm_time(rec.get("t"), rec.get("ts"))
+        self._last_times["dock"] = t
+        level = str(rec.get("level") or "info")
+        if level not in LEVEL_LABELS:
+            level = "info"
+        code = str(rec.get("code") or kind.upper())
+        text = _short(rec.get("text") or json.dumps(rec, ensure_ascii=False), 360)
+        return self._make_event(
+            "dock", level=level, kind=kind, text=text, raw=line, t=t,
+            code=code, new=new, alert_candidate=False,
+        )
 
     def _parse_bridge_event(self, line, new):
         try:

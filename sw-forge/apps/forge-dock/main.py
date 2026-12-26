@@ -32,10 +32,12 @@ from PySide6.QtCore import QUrl
 import actions as action_log
 import backend
 import devscan
+import docklife
 import github_auth
 import monitor as log_monitor
 import skilltree
 import theme
+import usagestats
 import workstation_guides
 
 APP_DIR = Path(__file__).resolve().parent
@@ -666,8 +668,23 @@ class ForgeDockWindow(QMainWindow):
         self._tree_pending_at = None
         self._tree_scan_sig = None
         self._dev_sig_scanning = False
+        self._usage_logs_dir = str(self._settings_cache.get("logs") or "")
+        self._usage_counter = usagestats.UsageCounter(
+            self._usage_logs_dir,
+            self._ui_state_path().with_name("forge-dock-usage.json"),
+        )
+        self._usage_snapshot = self._usage_counter.snapshot()
+        self._dock_life = docklife.DockLife(
+            self._ui_state_path().with_name(docklife.ALIVE_FILENAME),
+            Path(self._usage_logs_dir or str(self._ui_state_path().parent / "logs")) / docklife.LIFE_LOG_FILENAME,
+            version="%s / SWF %s" % (
+                backend.LAUNCHER_VERSION,
+                self._settings_cache.get("repoVersion") or backend.app_version(),
+            ),
+        )
         self._build_ui()
         self._build_tray()
+        self._dock_life.start()
         self._timer = QTimer(self)
         self._timer.setInterval(5000)
         self._timer.timeout.connect(self.refresh_all)
@@ -685,9 +702,19 @@ class ForgeDockWindow(QMainWindow):
         self._dev_remote_timer = QTimer(self)
         self._dev_remote_timer.setInterval(15000)
         self._dev_remote_timer.timeout.connect(self._poll_dev_remote)
+        self._usage_timer = QTimer(self)
+        self._usage_timer.setInterval(1500)
+        self._usage_timer.timeout.connect(self._poll_usage_stats)
         self._tree_timer = QTimer(self)
         self._tree_timer.setInterval(2000)
         self._tree_timer.timeout.connect(self._poll_tree_changes)
+        self._life_timer = QTimer(self)
+        self._life_timer.setInterval(5000)
+        self._life_timer.timeout.connect(self._tick_dock_life)
+        self._life_timer.start()
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._on_dock_about_to_quit)
         self._apply_dev_mode_visibility()
         self._refresh_settings_view(self._settings_cache)
         self._refresh_start_state()
@@ -1254,15 +1281,16 @@ class ForgeDockWindow(QMainWindow):
 
         layout.addWidget(_muted(
             "只读增量监控：SW 桥事件、op 流水账、SolidWorks stderr、SolidWorks 报错/警告弹窗、提示音与崩溃事件、"
-            "Agent MCP 日志，并监控日志来源自身健康；仅新产生的错误/警告触发托盘告警，"
-            "安全门禁拦截标为「已拦截」且不告警；弹窗/监控事件只追加到 ForgeDock 自有事件文件，"
+            "Agent MCP 日志、Dock 自身存活与日志同步记录，并监控日志来源自身健康；仅新产生的错误/警告触发托盘告警，"
+            "安全门禁拦截标为「已拦截」且不告警；Dock 存活记录由 ForgeDock 自己追加到 forgedock-dock-life.jsonl，"
+            "当前存活状态同步写入 forge-dock-alive.json；弹窗/监控事件只追加到 ForgeDock 自有事件文件，"
             "不修改 SW 原日志，也不自动重启桥或操作 SW。"))
 
         controls = QHBoxLayout()
         controls.setSpacing(10)
         self.log_source = QComboBox()
         self.log_source.addItem("全部来源", "all")
-        for key in ("sw_event", "sw_op", "sw_stderr", "sw_alert", "agent", "monitor"):
+        for key in ("sw_event", "sw_op", "sw_stderr", "sw_alert", "agent", "dock", "monitor"):
             self.log_source.addItem(log_monitor.SOURCE_LABELS[key], key)
         self.log_source.currentIndexChanged.connect(self._render_log_table)
         controls.addWidget(self.log_source)
@@ -1277,6 +1305,8 @@ class ForgeDockWindow(QMainWindow):
         controls.addWidget(self.log_level)
 
         self.log_only_abnormal = QCheckBox("只看异常")
+        self.log_only_abnormal.setChecked(True)
+        self.log_only_abnormal.setToolTip("默认只显示错误、已拦截、警告；取消勾选可查看正常桥事件与 op 明细")
         self.log_only_abnormal.toggled.connect(self._render_log_table)
         controls.addWidget(self.log_only_abnormal)
 
@@ -2959,6 +2989,51 @@ class ForgeDockWindow(QMainWindow):
             "git archive 读取 origin/main，不 checkout、不修改文件、不自动推送。"))
         cv.addWidget(status_card)
 
+        usage_card = QFrame()
+        usage_card.setObjectName("card")
+        uv = QVBoxLayout(usage_card)
+        uv.setContentsMargins(16, 14, 16, 14)
+        uv.setSpacing(9)
+        uh = QHBoxLayout()
+        uh.addWidget(_section_title("工具使用次数"))
+        uh.addSpacing(10)
+        self.usage_total_label = QLabel("0 次")
+        self.usage_total_label.setStyleSheet(
+            "font-size: 22px; font-weight: 800; color: %s;" % theme.COLORS["accent"])
+        uh.addWidget(self.usage_total_label)
+        uh.addStretch(1)
+        self.usage_reset_btn = _button(
+            "清零", ghost=True, tip="清零累计次数，并从当前日志末尾重新开始统计")
+        self.usage_reset_btn.clicked.connect(self._on_reset_usage)
+        uh.addWidget(self.usage_reset_btn)
+        uv.addLayout(uh)
+        self.usage_summary = _muted(
+            "每次工具成功返回 +1；失败、拦截、回滚不计。")
+        uv.addWidget(self.usage_summary)
+        self.usage_discovery_label = _muted(
+            "发现类调用：搜索工具 0 次 · 查看工具说明 0 次")
+        uv.addWidget(self.usage_discovery_label)
+
+        self.usage_table = QTableWidget(0, 4)
+        self.usage_table.setHorizontalHeaderLabels(["工具", "暴露类型", "成功次数", "最近成功"])
+        self.usage_table.verticalHeader().setVisible(False)
+        self.usage_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.usage_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.usage_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.usage_table.setAlternatingRowColors(True)
+        usage_header = self.usage_table.horizontalHeader()
+        usage_header.setSectionResizeMode(0, QHeaderView.Stretch)
+        usage_header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        usage_header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        usage_header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.usage_table.setMinimumHeight(150)
+        self.usage_table.setMaximumHeight(230)
+        uv.addWidget(self.usage_table)
+        self.usage_hint = _muted(
+            "暂无成功使用记录。执行工具并成功返回后，这里会自动 +1。")
+        uv.addWidget(self.usage_hint)
+        cv.addWidget(usage_card)
+
         list_card = QFrame()
         list_card.setObjectName("card")
         lv = QVBoxLayout(list_card)
@@ -3003,6 +3078,7 @@ class ForgeDockWindow(QMainWindow):
         cv.addStretch(1)
         scroll.setWidget(content)
         outer.addWidget(scroll)
+        self._render_usage_card()
         return page
 
     def _build_tray(self):
@@ -3113,8 +3189,32 @@ class ForgeDockWindow(QMainWindow):
         if not self.tray:
             QApplication.instance().quit()
 
+    def _tick_dock_life(self):
+        try:
+            self._dock_life.heartbeat(
+                log_summary=True,
+                bridge_online=self._bridge_online,
+                sw_running=self._sw_running,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_dock_about_to_quit(self):
+        try:
+            if hasattr(self, "_life_timer"):
+                self._life_timer.stop()
+            self._dock_life.stop("正常退出")
+        except Exception:  # noqa: BLE001
+            pass
+
     def quit_app(self):
         self._really_quit = True
+        try:
+            if hasattr(self, "_life_timer"):
+                self._life_timer.stop()
+            self._dock_life.stop("用户退出")
+        except Exception:  # noqa: BLE001
+            pass
         if self.tray:
             self.tray.hide()
         QApplication.instance().quit()
@@ -3404,6 +3504,7 @@ class ForgeDockWindow(QMainWindow):
         else:
             self._dev_timer.stop()
             self._dev_remote_timer.stop()
+            self._usage_timer.stop()
             self._dev_pending_at = None
             if self.stack.currentIndex() == len(PAGE_META):
                 self.switch_page(len(PAGE_META) - 1)
@@ -3416,19 +3517,104 @@ class ForgeDockWindow(QMainWindow):
             self._dev_timer.start()
         if hasattr(self, "_dev_remote_timer") and not self._dev_remote_timer.isActive():
             self._dev_remote_timer.start()
+        if hasattr(self, "_usage_timer") and not self._usage_timer.isActive():
+            self._usage_timer.start()
         self._dev_last_sig = None
         self._dev_pending_at = None
+        self._poll_usage_stats()
         self._scan_dev_local()
         self._refresh_dev_remote()
 
     def _on_dev_page_shown(self):
         if not self._dev_mode:
             return
+        self._poll_usage_stats()
         self._render_dev_page()
         if self._dev_local is None and not self._dev_scanning_local:
             self._scan_dev_local()
         if not self._dev_scanning_remote:
             self._refresh_dev_remote()
+
+    def _poll_usage_stats(self):
+        """开发者模式每 1.5 秒增量读取 run-*.jsonl 与 discovery MCP 日志。"""
+        if not self._dev_mode or not hasattr(self, "_usage_counter"):
+            return
+        logs_dir = str(self._settings_cache.get("logs") or "")
+        if logs_dir != self._usage_logs_dir:
+            self._usage_logs_dir = logs_dir
+            self._usage_counter.set_logs_dir(logs_dir)
+        snapshot = self._usage_counter.poll()
+        if snapshot != self._usage_snapshot:
+            self._usage_snapshot = snapshot
+            self._render_usage_card()
+
+    def _render_usage_card(self):
+        if not hasattr(self, "usage_total_label"):
+            return
+        snap = self._usage_snapshot or {}
+        total = int(snap.get("total") or 0)
+        rows = list(snap.get("tools") or [])
+        disc_rows = {row.get("name"): row for row in (snap.get("discovery") or [])
+                     if isinstance(row, dict)}
+        search_row = disc_rows.get("sw_search_tools") or {}
+        describe_row = disc_rows.get("sw_describe_tool") or {}
+        self.usage_total_label.setText("%d 次" % total)
+        started = str(snap.get("startedAt") or "").strip() or "尚未开始"
+        self.usage_summary.setText(
+            "每次工具成功返回 +1；失败、拦截、回滚不计。统计起点：%s" % started)
+        self.usage_discovery_label.setText(
+            "发现类调用（单独统计）：搜索工具 %d 次 · 查看工具说明 %d 次"
+            % (int(search_row.get("count") or 0), int(describe_row.get("count") or 0)))
+        tip_lines = ["发现类调用来自 forge_mcp.log 的成功返回，不混入工具总次数。"]
+        for name, row in (("sw_search_tools", search_row), ("sw_describe_tool", describe_row)):
+            last = str(row.get("last") or "").strip()
+            if last:
+                tip_lines.append("%s 最近成功：%s" % (name, last))
+        self.usage_discovery_label.setToolTip("\n".join(tip_lines))
+
+        self.usage_table.setRowCount(0)
+        exposure_colors = {
+            "tool": theme.COLORS["accent2"],
+            "op_only": theme.COLORS["warn"],
+            "gateway": theme.COLORS["purple"],
+            "unknown": theme.COLORS["muted"],
+        }
+        for row in rows:
+            r = self.usage_table.rowCount()
+            self.usage_table.insertRow(r)
+            exposure = str(row.get("exposure") or "unknown")
+            cells = [
+                row.get("name", ""),
+                row.get("exposureLabel") or exposure,
+                str(row.get("count", 0)),
+                row.get("last", "") or "—",
+            ]
+            for col, value in enumerate(cells):
+                item = QTableWidgetItem(str(value or ""))
+                if col == 1:
+                    item.setTextAlignment(Qt.AlignCenter)
+                    item.setForeground(QColor(exposure_colors.get(exposure, theme.COLORS["muted"])))
+                elif col == 2:
+                    item.setTextAlignment(Qt.AlignCenter)
+                    item.setForeground(QColor(theme.COLORS["ok"]))
+                self.usage_table.setItem(r, col, item)
+        if total:
+            self.usage_hint.setText(
+                "共 %d 个工具产生过成功调用 · 按成功次数排序 · 暴露类型按当前契约标注" % len(rows))
+        else:
+            self.usage_hint.setText(
+                "暂无成功使用记录。执行工具并成功返回后，这里会自动 +1。")
+
+    def _on_reset_usage(self):
+        answer = QMessageBox.question(
+            self, "清零工具使用次数",
+            "将把累计成功次数、各工具计数和发现类调用计数清零，并从当前日志末尾重新开始统计。确定继续吗？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        self._usage_snapshot = self._usage_counter.reset()
+        self._render_usage_card()
+        self.statusBar().showMessage("工具使用次数已清零，后续成功调用重新计数")
 
     def _poll_dev_changes(self):
         if not self._dev_mode or self._dev_scanning_local or self._dev_sig_scanning:
@@ -3887,6 +4073,7 @@ class ForgeDockWindow(QMainWindow):
 
     def _on_monitor_error(self, message: str):
         self._monitor_poll_failures += 1
+        self._dock_life.note_error(message)
         self.statusBar().showMessage("日志监控失败：%s" % message[:140])
         if self._monitor_poll_failures >= 3:
             ev = self._monitor.record_poll_failure(message)
@@ -3907,6 +4094,7 @@ class ForgeDockWindow(QMainWindow):
             self._checked_log_seqs.clear()
             self._selected_log_event = None
             self._monitor_ready = True
+            self._dock_life.note_sync(result, 0)
             self._render_log_table()
             self._render_overview_logs()
             self._rebuild_actions()
@@ -3917,6 +4105,7 @@ class ForgeDockWindow(QMainWindow):
                 self._handle_log_alerts(alerts)
             return
         new_events = self._kept_log_events(result.get("newEvents"))
+        self._dock_life.note_sync(result, len(new_events))
         if new_events:
             self._log_events.extend(new_events)
             if len(self._log_events) > 3000:
