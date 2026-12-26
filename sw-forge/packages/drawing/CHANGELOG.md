@@ -1,5 +1,10 @@
 # sw-forge-drawing CHANGELOG
 
+## [未发布] 2026-12-26（T40 第二批纯文字规则补缺）
+
+- `gb_check.py`：纯文字规则 14 类 → 17 类，补入上游 `gb_audit.py` 另 3 类不依赖几何的规则：`TOLERANCE_ORDER_ERROR`（内联括号上下偏差颠倒，ERROR；与 ISO 查表值不符互斥，避免叠加 WARN）、`ROUGHNESS_EXTRA_PARAM_ALONE`（Rsm/Rmr(c) 缺 Ra/Rz 等高度参数）、`ROUGHNESS_OLD_STANDARD`（“其余”仅在与粗糙度线索同现时判定，避免误伤“其余倒角”）。
+- 新增/更新离线回归 `scripts/regression_gb_check.py` 7/7 PASS；不新增工具/op，仍零第三方依赖、不碰 SolidWorks。
+
 ## [未发布] 2026-12-26（T40 第一批纯文字规则补缺）
 
 - `gb_check.py`：纯文字规则 9 类 → 14 类，补入上游 `gb_audit.py` 中不依赖几何的 5 类：旧布氏硬度代号（`HARDNESS_SYMBOL_OUTDATED`，HBw/HBS/裸 HB）、调质 + 高 HRC 矛盾（`HEAT_TREAT_CONFLICT`）、未注倒角/粗糙度主语歧义（`ROUGHNESS_NOTE_AMBIGUOUS`）、非圆柱/非空间轴线公差带误加 Φ（`GDT_INVALID_DIAMETER_PREFIX`）、盲螺孔底孔深 ≤ 有效螺纹深（`THREAD_DEPTH_CONFLICT`，同一字符串内）。

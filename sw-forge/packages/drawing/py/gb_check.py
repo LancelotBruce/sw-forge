@@ -6,7 +6,7 @@
 判死**的国标错误：公差带极限偏差写错、引用了已换版的标准号、孔与螺纹公差混写、
 材料牌号与铸件工艺矛盾、键槽尺寸不合表、基准字母与剖切字母重名、硬度写法、
 尺寸语法/前缀、旧硬度代号、调质与高 HRC 矛盾、粗糙度句式歧义、GD&T 误加 Φ、
-盲螺孔底孔深度矛盾。
+盲螺孔底孔深度矛盾、极限偏差上下颠倒、粗糙度附加参数单用、旧“其余”注法。
 
 刻意不做的部分：文字压线、线宽分层、粗糙度符号朝向、剖面线倾角——这些要真实矢量
 图元，在 SolidWorks 导出的 PDF 上测不准（实测 g18 一张图报 7 条压线、三张图
@@ -21,7 +21,7 @@
 
 本文件的差异（本地适配，均为刻意）：
   1. 不引 ezdxf / matplotlib / pymupdf / numpy，只吃字符串，任何 Python 3.8+ 可跑；
-  2. 删掉全部几何/版面规则，只留 14 类能确定性判定的纯文字规则；
+  2. 删掉全部几何/版面规则，只留 17 类能确定性判定的纯文字规则；
   3. 查不到就沉默：超出表范围（>315 mm、未收录公差带）一律不报，绝不猜；
   4. 换版年号只写有把握的，没把握的只说"已换版"，不编年份。
 """
@@ -251,6 +251,17 @@ _THREAD_DEPTH_INLINE_RE = re.compile(
     r"(?:^|[\s×xX*])M\d+[^\n]{0,16}?(?:↓|深)\s*(\d+(?:\.\d+)?)"
     r"[\s\S]{0,24}?孔\s*(?:↓|深)?\s*(\d+(?:\.\d+)?)"
 )
+_GENERIC_TOL_PAIR_RE = re.compile(
+    r"(?<![A-Za-z0-9.])[ΦφØ]?\s*(?P<d>\d+(?:\.\d+)?)\s*\(\s*"
+    r"(?P<up>[+-]?\d+(?:\.\d+)?)\s*/\s*(?P<lo>[+-]?\d+(?:\.\d+)?)\s*\)"
+)
+_RA_EXTRA_PARAM_RE = re.compile(
+    r"(?:^|[\s/\"'])(?:Rsm|Rmr)(?=\s|\d|\(|$)", re.I)
+_RA_HEIGHT_PARAM_RE = re.compile(
+    r"(?:^|[\s/\"'])(?:[UL]\s+)?(?:[\d.\-]+\s*/\s*)?"
+    r"(?:Ra|Rz|Ry|Rp|Rv|Rt)(?=\s|\d|\(|$)", re.I)
+_OLD_ROUGHNESS_CUE_RE = re.compile(
+    r"(?:Ra|Rz|Ry|Rp|Rv|Rt|▽|√|粗糙度|表面结构)", re.I)
 
 _STEEL_GRADES = re.compile(
     r"^(?:Q235[A-D]?|Q345[A-E]?|Q355[A-E]?|20|20钢|30|35|35钢|40|40钢|45|45钢|50|65Mn|"
@@ -294,6 +305,8 @@ def check_iso_tol(text, index=None):
         except ValueError:
             continue
         up, lo = float(match.group("up")), float(match.group("lo"))
+        if up < lo - 1e-6:
+            continue  # 上下偏差写反由 check_tolerance_order 报 ERROR
         if abs(up - exp["upper_mm"]) <= _TOL_EPS and abs(lo - exp["lower_mm"]) <= _TOL_EPS:
             continue
         issues.append(_issue(
@@ -468,6 +481,53 @@ def check_gdt_diameter_prefix(text, index=None):
         text=text, index=index)]
 
 
+def check_tolerance_order(text, index=None):
+    """内联括号内的上下偏差顺序：上偏差必须大于下偏差。"""
+    issues = []
+
+    def _append(match, up_s, lo_s):
+        if float(up_s) < float(lo_s) - 1e-6:
+            issues.append(_issue(
+                "TOLERANCE_ORDER_ERROR", "ERROR",
+                "极限偏差上下颠倒（上偏差 %s < 下偏差 %s）：'%s'"
+                % (up_s, lo_s, match.group(0)),
+                suggestion="按 GB/T 4458.4 / GB/T 1800.2，上偏差必须大于下偏差",
+                text=text, index=index))
+
+    for match in _INLINE_ISO_TOL_RE.finditer(text):
+        _append(match, match.group("up"), match.group("lo"))
+    for match in _GENERIC_TOL_PAIR_RE.finditer(text):
+        up_s, lo_s = match.group("up"), match.group("lo")
+        if not (up_s.startswith(("+", "-")) or lo_s.startswith(("+", "-"))):
+            continue  # 无任何符号的 (1/2) 不是偏差对，避免误报
+        _append(match, up_s, lo_s)
+    return issues
+
+
+def check_roughness_extra_param(text, index=None):
+    """粗糙度附加评定参数 Rsm/Rmr 不得脱离高度参数 Ra/Rz 等单独使用。"""
+    if not _RA_EXTRA_PARAM_RE.search(text):
+        return []
+    if _RA_HEIGHT_PARAM_RE.search(text):
+        return []
+    return [_issue(
+        "ROUGHNESS_EXTRA_PARAM_ALONE", "WARN",
+        "粗糙度附加评定参数（Rsm/Rmr）单独使用，缺少高度参数：'%s'" % text,
+        suggestion="Rsm/Rmr(c) 不能单独使用，须与 Ra 或 Rz 等高度参数联合标注",
+        text=text, index=index)]
+
+
+def check_roughness_old_standard(text, index=None):
+    """粗糙度注法仍使用旧版 GB/T 131-1993 的“其余”表述（需与粗糙度线索同现）。"""
+    if "其余" not in text or not _OLD_ROUGHNESS_CUE_RE.search(text):
+        return []
+    return [_issue(
+        "ROUGHNESS_OLD_STANDARD", "WARN",
+        "使用旧版粗糙度“其余”注法：'%s'" % text,
+        suggestion="按 GB/T 131-2006 在标题栏上方集中标注其余表面结构要求，正文不写“其余”",
+        text=text, index=index)]
+
+
 def check_thread_depth_conflict(text, index=None):
     """同一串文本里的盲螺孔底孔深度不得小于或等于有效螺纹深度。"""
     match = _THREAD_DEPTH_INLINE_RE.search(text)
@@ -599,6 +659,9 @@ _TEXT_RULES = (
     check_roughness_note_ambiguous,
     check_gdt_diameter_prefix,
     check_thread_depth_conflict,
+    check_tolerance_order,
+    check_roughness_extra_param,
+    check_roughness_old_standard,
 )
 
 

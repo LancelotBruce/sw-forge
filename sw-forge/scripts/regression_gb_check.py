@@ -38,6 +38,10 @@ def test_clean_samples() -> None:
         "SR8",
         "0",
         "M10-6H ↓12 孔↓18",
+        "Φ20(+0.10/-0.05)",
+        "Φ20(0/-0.02)",
+        "Ra 1.6 Rsm 0.1",
+        "其余倒角 C1",
     ]
     for text in clean:
         found = codes_for(text)
@@ -82,6 +86,29 @@ def test_roughness_and_gdt() -> None:
                f"{text!r} 应报 GD&T 误加 Φ")
 
 
+def test_tolerance_order_and_roughness() -> None:
+    for text in ("Φ20(-0.10/+0.05)", "Φ20(+0.05/+0.10)", "Φ20(-0.02/0)"):
+        found = codes_for(text)
+        expect("TOLERANCE_ORDER_ERROR" in found,
+               f"{text!r} 应报上下偏差颠倒，实际 {found}")
+    found = codes_for("Φ18H11(0/+0.110)")
+    expect("TOLERANCE_ORDER_ERROR" in found,
+           f"内联 ISO 公差上下颠倒应报 ERROR，实际 {found}")
+    expect("ISO_TOL_VALUE_MISMATCH" not in found,
+           f"上下颠倒时不应再叠加数值不符 WARN，实际 {found}")
+
+    for text in ("Rsm 0.1", "Rmr(c) 0.1"):
+        expect("ROUGHNESS_EXTRA_PARAM_ALONE" in codes_for(text),
+               f"{text!r} 应报附加参数单用")
+    expect("ROUGHNESS_EXTRA_PARAM_ALONE" not in codes_for("Ra 1.6 Rsm 0.1"),
+           "补了 Ra 后不应报附加参数单用")
+
+    expect("ROUGHNESS_OLD_STANDARD" in codes_for("其余 Ra6.3"),
+           "旧“其余”+粗糙度线索应报")
+    expect("ROUGHNESS_OLD_STANDARD" not in codes_for("其余倒角 C1"),
+           "普通技术要求“其余倒角”不应误报")
+
+
 def test_thread_depth_conflict() -> None:
     expect("THREAD_DEPTH_CONFLICT" in codes_for("M10↓12 孔↓10"),
            "底孔深 ≤ 螺纹深应报")
@@ -96,7 +123,10 @@ def test_drawing_check_op() -> None:
            f"应 1 ERROR + 1 WARN：{report['summary']}")
     expect(report["summary"]["passed"] is False, "有 ERROR 时 passed 应为 false")
     expect("check_dim_syntax" in report["rules"]
-           and "check_hardness_symbol" in report["rules"],
+           and "check_hardness_symbol" in report["rules"]
+           and "check_tolerance_order" in report["rules"]
+           and "check_roughness_extra_param" in report["rules"]
+           and "check_roughness_old_standard" in report["rules"],
            f"rules 应列出新规则：{report['rules']}")
     expect(callable(gb_check.check_decimal_qty), "旧函数名 check_decimal_qty 应保留")
 
@@ -107,6 +137,7 @@ def main() -> None:
         ("dim_syntax_and_outdated", test_dim_syntax_and_outdated),
         ("hardness_and_heat_treat", test_hardness_and_heat_treat),
         ("roughness_and_gdt", test_roughness_and_gdt),
+        ("tolerance_order_and_roughness", test_tolerance_order_and_roughness),
         ("thread_depth_conflict", test_thread_depth_conflict),
         ("drawing_check_op", test_drawing_check_op),
     ]
