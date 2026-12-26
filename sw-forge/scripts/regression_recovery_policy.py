@@ -203,6 +203,20 @@ def test_validation_determinism_json_and_zero_input_mutation():
         assert exc.code == "BAD_INPUT"
 
 
+def test_save_precheck_family_is_replan_not_fail():
+    # T38：保存前验证/落盘校验失败都是“改完再存”，不能被判成致命失败。
+    for code in ("SAVE_PRECHECK_FAILED", "EMPTY_OUTPUT", "REBUILD_FAILED",
+                 "REBUILD_PENDING", "FEATURE_ERRORS", "VERIFICATION_UNAVAILABLE",
+                 "NO_VALID_SOLID"):
+        out = rp.decide({"error_code": code, "support_level": "stable"})
+        assert out["error_kind"] == "verification_failed", (code, out)
+        assert out["decision"] == "replan" and out["retryable"] is False, (code, out)
+        assert "capability_gap" not in out
+    for code in ("FILE_EXISTS", "FILE_LOCKED"):
+        out = rp.decide({"error_code": code})
+        assert out["error_kind"] == "invalid_argument" and out["decision"] == "replan", (code, out)
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

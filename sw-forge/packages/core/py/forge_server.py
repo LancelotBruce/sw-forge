@@ -53,6 +53,7 @@ import plan_gate  # noqa: E402
 import vision_gate  # noqa: E402
 import capabilities  # noqa: E402
 import support_levels  # noqa: E402
+import recovery_policy  # noqa: E402
 
 VERSION = "0.2.5"
 
@@ -726,6 +727,62 @@ _NON_RETRYABLE_HINTS = {
 }
 
 
+# T34（2026-12-26）：失败回包附带结构化恢复建议。只挂建议字段，绝不自动
+# retry / fallback / replan，也不改 ok/data 主结构与既有执行路径。
+# 关闭方式：SW_FORGE_RECOVERY_HINTS=0（默认开）。
+_RECOVERY_ENV = "SW_FORGE_RECOVERY_HINTS"
+# 这些码本身就表示“没有这个能力”，把 op 名当缺失能力回报，便于上层提需求。
+_RECOVERY_CAPABILITY_CODES = {
+    "UNKNOWN_OP", "UNKNOWN_TOOL", "NO_SUCH_OP", "NO_SUCH_TOOL", "OP_NOT_FOUND",
+    "TOOL_NOT_FOUND", "NOT_IMPLEMENTED", "NOT_SUPPORTED", "UNSUPPORTED",
+    "CAPABILITY_GAP", "NEEDS_VISION", "FEATURE_UNSUPPORTED",
+    "UNSUPPORTED_FEATURE", "METHOD_NOT_IMPLEMENTED",
+}
+
+
+def _recovery_hints_enabled():
+    raw = os.environ.get(_RECOVERY_ENV)
+    if raw is None:
+        return True
+    return str(raw).strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def _attach_recovery(reply, op):
+    """给失败回包补 `recovery`（决策 + 理由 + 可选 CAPABILITY_GAP）。
+
+    只是附加信息：任何异常都吞掉，绝不能让恢复建议把 op 回包弄坏。
+    成功回包、已带 recovery 的回包、显式关闭时原样返回。
+    """
+    if not isinstance(reply, dict) or reply.get("ok") is not False:
+        return reply
+    if "recovery" in reply or not _recovery_hints_enabled():
+        return reply
+    try:
+        try:
+            level = support_levels.level(op)
+        except Exception:  # noqa: BLE001
+            level = None
+        code = str(reply.get("code") or "").strip().upper()
+        payload = {
+            "error_code": reply.get("code"),
+            "message": reply.get("message"),
+            "retryable": reply.get("retryable"),
+            "blocked": reply.get("blocked"),
+            "support_level": level,
+        }
+        if code in _RECOVERY_CAPABILITY_CODES:
+            payload["capability_id"] = op
+        # 少数回包会自带重试计数（调用方或上层补的），有就照实传给策略。
+        if isinstance(reply.get("attempts"), int) and not isinstance(reply.get("attempts"), bool):
+            payload["attempts"] = reply.get("attempts")
+        if isinstance(reply.get("max_retries"), int) and not isinstance(reply.get("max_retries"), bool):
+            payload["max_retries"] = reply.get("max_retries")
+        reply["recovery"] = recovery_policy.decide(payload)
+    except Exception:  # noqa: BLE001
+        log(traceback.format_exc())
+    return reply
+
+
 def _vision_preflight(op, args, cap_decl, card=None):
     """T14：算预检结果；声明 vision=no 且命中看图任务时立刻 NEEDS_VISION 阻断。"""
     try:
@@ -764,6 +821,7 @@ def run_op(ops, op, args):
         # 未知 op / 子命令误当 op 提交（如 `up`）也要进流水账：'为什么被拦'本身就是复盘材料。
         reply = {"ok": False, "code": "UNKNOWN_OP",
                  "message": "没有这个操作：%s（可用：%s）" % (op, ", ".join(sorted(ops)))}
+        reply = _attach_recovery(reply, op)
         record_event(op, args, reply, time.perf_counter())
         return reply
 
@@ -787,6 +845,7 @@ def run_op(ops, op, args):
                            "或改用只读 op（status / inspect / measure）。"),
             "op": op,
         }
+        reply = _attach_recovery(reply, op)
         record_event(op, args, reply, started)
         return reply
     # 归属簿快照：文档类 op 派发前先记下"现在开着哪些"，派发后新出现的认领谁。
@@ -799,6 +858,8 @@ def run_op(ops, op, args):
     rebind_flag = False
     cap_decl = None
     vision_preflight = None
+    is_write_op = False
+    write_attempted = False
     try:
         # M2（2026-12-21）：preflight/digest 控制字段只在写 op 上合法；
         # 先拆干净，后续 doc_guard / work_card / handler 都只看业务参数。
@@ -876,6 +937,7 @@ def run_op(ops, op, args):
                 geom_ctx = geom_assert.begin(_conn, op, clean_args, _plan_doc)
                 # M4：写 op 在 handler 首次连 SW 时进入 command_batch，写期间暂停图形刷新，结束恢复并回读。
                 sw_com.begin_op_batch(op, doc=_plan_doc, pause_graphics=True)
+                write_attempted = True
                 try:
                     reply = {"ok": True, "data": handler(clean_args)}
                 finally:
@@ -915,6 +977,18 @@ def run_op(ops, op, args):
         log(traceback.format_exc())
         reply = {"ok": False, "code": "PY_ERROR",
                  "message": "%s: %s" % (type(exc).__name__, exc)}
+    if is_write_op:
+        try:
+            if write_attempted:
+                # handler 已实际执行：失败 API 也可能改 update_stamp，吸收本次自身变化。
+                doc_guard.after_failed_op(op, clean_args)
+            else:
+                # 写前闸门/预检拦截，没有真正派发 handler，不刷新绑定。
+                doc_guard.clear_pending()
+        except Exception:  # noqa: BLE001
+            log(traceback.format_exc())
+    # T34：失败回包统一补结构化恢复建议（只建议，不自动重试/换路）。
+    reply = _attach_recovery(reply, op)
     # S2：非 stable op 成功回包非破坏性附带 support warning（不改 ok/data 主结构）；
     # 放在 geom_assert 之前，让它把本段 warning 与几何注意事项合并到 data.warning。
     support_levels.apply_warning(reply, op)

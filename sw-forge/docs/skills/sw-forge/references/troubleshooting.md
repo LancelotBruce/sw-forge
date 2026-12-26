@@ -42,6 +42,7 @@
    - **`FILE_LOCKED` 不可重试**：目标被别的进程占着时立即回，别带 `overwrite:true` 反复试——换文件名或先关占用程序。`DOC_NOT_OPEN` 会附当前打开清单。
    - **`view` 的 `views` 只有 9 个合法值**：`iso/front/back/left/right/top/bottom/trimetric/dimetric`（中英文别名都认）；`section`/`剖面`/`detail` 会 `BAD_REQUEST`（剖面用 op `section`，局部放大用 `drawing` 落位）。
    - **掉线别慌**：`SW_NOT_RUNNING`/`CHILD_DEAD` 带 `retryable:true` 与 `retry_hint`——前者重开 SW，后者原样重发（自动重拉子进程），都不用重启桥、不用改参数。`jobs.active` 看当下有没有在跑。
+   - **失败回包带 `recovery`**（T34，默认开，`SW_FORGE_RECOVERY_HINTS=0` 可关）：`{schema_version, error_kind, decision, retryable, max_retries, reasons}`，`decision` 只会是 `retry/fallback/replan/user_action/block/fail`，**只是建议，桥不会自动重发**。`POLICY_BLOCKED`/文档预算类恒 `block`；`TIMEOUT`/`OPERATION_TIMEOUT` 恒 `user_action`（先 `status`/`inspect` 确认再决定）；`BAD_REQUEST`/`DOC_REQUIRED`/`FILE_LOCKED` 是 `replan`（改参数或换路径）；`SW_COM_BUSY`/`CHILD_DEAD` 在 `max_retries` 内是 `retry`；能力缺口（`UNKNOWN_OP`/`NEEDS_VISION`/planned 等级）除 `replan` 外还附 `capability_gap`（`missing` 指缺哪个 op 或 `support_level:<等级>`）。保存类 `SAVE_PRECHECK_FAILED`/`EMPTY_OUTPUT`/`REBUILD_FAILED` 判 `replan`，不是"别再试"。
    - **写 op 回包带 `data.geom`**：`{features:[前,后],solids:[前,后],delta,ok,ms,probe_ms}`。`ok:false` = "op 说成功但特征树/实体数没按预期变"，同时带 `data.warning`。见 `geom.ok:false` 就别信 op 自己的 ok，去 `inspect`。开销 30–60 ms/op，`SW_FORGE_GEOM_ASSERT=off` 可关。
    - 扫描/阵列成功但体积没变会带 `warning` 或抛 `SWEEP_CUT_EMPTY`/`PATTERN_FAILED`/`MIRROR_EMPTY`/`NO_EDGE`。`check` 类 op 已有的自检别关（如 `drawing_dimension` 的 `expect_mm`）。
 
