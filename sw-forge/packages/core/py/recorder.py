@@ -586,6 +586,9 @@ def record_op(op: str, args: dict, reply: dict, started_perf: float):
         created = []
         if isinstance(data.get("created"), list):
             created = data["created"]
+        rolled_back = set()
+        if isinstance(data.get("rolled_back"), list):
+            rolled_back = {str(x) for x in data["rolled_back"] if x}
         for index, step in enumerate(steps, start=1):
             brief = _brief_step(step)
             name = ""
@@ -600,8 +603,8 @@ def record_op(op: str, args: dict, reply: dict, started_perf: float):
                 "step": brief,
                 "feature": name,
                 # 只看"这一步有没有真的落到特征树"：整体 ok 但被原子回滚时，
-                # 这一步其实没留下东西，不能跟着报成功。
-                "ok": bool(name),
+                # data.created 仍带着建过又被删掉的名字，必须按 rolled_back 扣掉。
+                "ok": bool(name) and name not in rolled_back,
             }
             _write(line)
 

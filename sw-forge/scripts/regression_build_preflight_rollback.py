@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -432,7 +433,79 @@ def main():
     expect(sw_fail["error"] == "COM_ERROR：模拟 COM 失败", sw_fail)
     expect(sw_fail["errorType"] == "SwError" and sw_fail["failedStep"]["index"] == 2, sw_fail)
 
-    print("PASS regression_build_preflight_rollback (validation + preflight + 5 build cases)")
+    # ops_document.build：内层 ok:false 必须转 SwError 透传外层失败，失败报告留在 data。
+    import forge_server  # noqa: F401  # 注册 sw_forge_runtime 别名（forge_server 自身）
+    import ops_document
+    import recorder
+
+    orig_sw = ops_document._sw
+    orig_target = ops_document._target_doc
+    orig_build = ops_document.sw_com.build
+    try:
+        ops_document._sw = lambda args: object()
+        ops_document._target_doc = lambda sw, args: object()
+        bad_report = {
+            "ok": False,
+            "error": "COM_ERROR：模拟拉伸失败",
+            "failedStep": {"index": 2, "op": "extrude"},
+            "created": [{"step": 1, "name": "Sketch1"}],
+            "rolled_back": ["Sketch1"],
+        }
+        ops_document.sw_com.build = lambda doc, steps, atomic=True: dict(bad_report)
+        exc = expect_raises(
+            lambda: ops_document.build({
+                "doc": "Fake",
+                "steps": [{"op": "sketch"}, {"op": "extrude"}],
+            }),
+            "COM_ERROR：模拟拉伸失败",
+        )
+        expect(isinstance(exc, SwError), type(exc))
+        expect(exc.data == bad_report, exc.data)
+
+        good_report = {"ok": True, "created": [{"step": 1, "name": "Sketch2"}]}
+        ops_document.sw_com.build = lambda doc, steps, atomic=True: dict(good_report)
+        expect(ops_document.build({"doc": "Fake", "steps": [{"op": "sketch"}]}) == good_report,
+               "build 成功结果不应被改写")
+    finally:
+        ops_document._sw = orig_sw
+        ops_document._target_doc = orig_target
+        ops_document.sw_com.build = orig_build
+
+    # recorder：失败 build 的 step 行不能把已被原子回滚的草图记成 ok:true。
+    writes = []
+    orig_write = recorder._write
+    recorder._write = lambda obj: writes.append(obj) or True
+    try:
+        recorder.record_op(
+            "build",
+            {"doc": "Fake.Part", "steps": [
+                {"op": "sketch", "on": "front"},
+                {"op": "extrude", "depth": 8},
+            ]},
+            {
+                "ok": False,
+                "code": "COM_ERROR",
+                "message": "模拟拉伸失败",
+                "data": {
+                    "ok": False,
+                    "error": "COM_ERROR：模拟拉伸失败",
+                    "created": [{"step": 1, "name": "Sketch1"}],
+                    "rolled_back": ["Sketch1"],
+                },
+            },
+            time.perf_counter(),
+        )
+    finally:
+        recorder._write = orig_write
+    steps = [x for x in writes if x.get("kind") == "step"]
+    expect(len(steps) == 2, steps)
+    expect(all(s["ok"] is False for s in steps), steps)
+    expect(steps[0]["feature"] == "Sketch1", steps[0])
+    ops_rows = [x for x in writes if x.get("kind") == "op"]
+    expect(len(ops_rows) == 1 and ops_rows[0]["ok"] is False
+           and ops_rows[0]["code"] == "COM_ERROR", ops_rows)
+
+    print("PASS regression_build_preflight_rollback (validation + preflight + 5 build cases + bridge/report/log mapping)")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,11 @@
 # 版本记录
 
+## [未发布] 2026-12-28（build 失败透传：不再把内层 ok:false 包成外层 ok:true）
+- `ops_document.build`：`sw_feature.build` 返回 `ok:false`（步骤失败但已回滚）时转成 `sw_com.SwError`（保留 `CODE：说明`），由 `forge_server.run_op` 正常回外层 `ok:false` + `code/message`；完整失败报告（`failedStep`/`created`/`rolled_back`/`rollbackCheck`/`error` 等）挂在 `data` 返回。此前 handler 直接返回字典，外层无条件包成 `{"ok":true,"data":{...ok:false...}}`，导致建模失败被当成功。
+- `recorder.record_op`：`build` 展开 step 行时读取 `data.rolled_back`，被原子回滚的特征不再记 `ok:true`（此前只按 `data.created` 里有无名字判断）。ForgeDock 的 step 动作因此能正确显示为回滚状态。
+- 文档同步：`docs/skills/sw-forge/SKILL.md` 铁律 7、`NOTES-internals.md`、`TOOLS.md` 的 `build` 失败口径改为外层 `ok:false`；`sw_feature.build` 内部仍返回失败报告（供直接调用/离线回归）。JS 工具 `build.js` 收到顶层失败走 catch，回错误文本带 code。
+- 回归：`scripts/regression_build_preflight_rollback.py` 增补 `ops_document.build` 抛 `SwError` + `exc.data` 保留报告、成功结果不改写、`recorder` 失败 build step 记 `ok:false` 三组离线断言。
+
 ## [未发布] 2026-12-28（T41：drawing 自动切幅/降比例重出）
 - `drawing` op 新增 `autoSwitchPaper`（默认 false）：被 `layoutPolicy=block` 拦下时，按守卫建议先 `close_document(discard=True)` 清掉那张没存盘的脏图纸，再用 `paperSuggestion.key` 和/或 `scaleSuggestion.scale` 重出一次（最多一次），回包带 `autoSwitchPaper{from,to,reason,discarded}`；重出仍超限则照常回 `DRAWING_LAYOUT_OVERFLOW`，`data.autoSwitchPaper` 说明已试过。显式传 `layout` 坐标时该开关自动禁用。
 - 判定本身仍是纯规则 `drawing_params.auto_switch_target`（没建议就不猜幅面）；`ops_document` 只负责关旧文档 + 重出。

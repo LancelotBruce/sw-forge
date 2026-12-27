@@ -423,7 +423,9 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
     端切轮廓一贴上去就变形（段长 3.5/2.6/1.3/3.406 被改成 3.675/1.998/0.95/3.379），`FeatureCut4`
     四种组合全 `COM_NULL`。修后探针 10.000、轮廓段长全对解析。**两个附带坑**：① 一张草图里放两个
     轮廓切不动，拆成两张草图两刀才稳；② `build` 的步骤级 `ok` 与最外层 `ok` 不同源，`cut` 失败时
-    外层仍 `ok:true`，要看 `data.ok`。
+    外层仍 `ok:true`，要看 `data.ok`。**2026-12-28 已修正**：`ops_document.build` 把 `sw_feature.build` 的内层
+    `ok:false` 转成 `SwError`，外层回 `ok:false` + `code/message`，`data` 保留 `failedStep/created/rolled_back/rollbackCheck`
+    失败报告；`recorder` 的 step 行也按 `data.rolled_back` 把被回滚特征记 `ok:false`。
   - **`GetBodyBox` / `Face2.GetBox` 对螺旋扫掠体给虚胖包围盒**：弹簧垫圈同一件，三角化 5 316 个顶点
     半径恒 8.100~13.550、X/Y 均 ±13.550、按 30° 分箱最大半径全 13.55，而 `GetBodyBox` 报 Y ±14.252
     （+0.70）、X ±13.580（+0.03）。核对薄壁回转/螺旋件用 `Face2.GetTessTriangles` 交叉验，别只信 bbox。
