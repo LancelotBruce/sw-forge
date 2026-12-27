@@ -37,9 +37,11 @@ import math
 import os
 import time
 
+import artifact_ledger
 import paths
 import recorder
 import sw_com
+import verification_summary as _vsum
 from sw_forge_runtime import _sw
 
 OPS = {}
@@ -623,7 +625,59 @@ def _check_diag_color(doc, receipt, checks, phase, allow_color_override):
     receipt["checks"] = checks
 
 
+_SUMMARY_ADAPTERS = {}
+
+
+def _attach_summary(payload, checks, source):
+    """T33：把自身 verdict 与 checks 行聚合成统一四态与 completion_allowed。
+
+    只加字段，不改 ok/verdict：顶层判定经对应适配器作必需检查，逐条 checks 作可选检查
+    （可选失败降级 warn，缺证据转人工确认），保证 warn/缺证据时 completion_allowed=False。
+    """
+    adapter = _SUMMARY_ADAPTERS.get(source)
+    items = []
+    if adapter is not None:
+        items.append(adapter(payload, required=True))
+    items.extend(_vsum.adapt_result_rows(checks, source, required=False))
+    try:
+        payload["summary"] = _vsum.summarize({
+            "checks": items,
+            "sources": [source],
+        })
+    except Exception as exc:  # noqa: BLE001
+        payload["summary"] = {
+            "schema_version": getattr(_vsum, "SCHEMA", "sw-forge.verification-summary.v1"),
+            "status": "blocked",
+            "completion_allowed": False,
+            "manual_review_required": True,
+            "blockers": [{
+                "id": source, "source": source, "status": "blocked",
+                "code": "SUMMARY_FAILED",
+                "message": "聚合验证结论失败：%s: %s" % (type(exc).__name__, exc),
+            }],
+            "warnings": [], "checks": [], "sources": [source],
+            "rule": getattr(_vsum, "RULE", "blocked>fail>warn>pass"),
+            "counts": {},
+        }
+    return payload["summary"]
+
+
+_SUMMARY_ADAPTERS.update({
+    "verify_delivery": _vsum.adapt_verify_delivery,
+    "delivery_audit": _vsum.adapt_delivery_audit,
+})
+
+
+def _maybe_summary(receipt):
+    """verify 回执在落盘/抛错前把 summary 补上（受 args.summary 控制）。"""
+    source = receipt.pop("_summarySource", None)
+    if source:
+        _attach_summary(receipt, receipt.get("checks"), source)
+    return receipt
+
+
 def _raise_verify(receipt, code, message):
+    _maybe_summary(receipt)
     receipt["ok"] = False
     receipt["verdict"] = "fail"
     receipt["code"] = code
@@ -641,6 +695,7 @@ def _raise_verify(receipt, code, message):
 
 
 def _return_verify(receipt):
+    _maybe_summary(receipt)
     timing = _finalize_verify_timing(receipt)
     _t = time.perf_counter()
     try:
@@ -1443,6 +1498,7 @@ def verify_delivery(args):
         "bbox_tol_mm": bbox_tol,
         "verifiedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
+    receipt["_summarySource"] = "verify_delivery" if bool(args.get("summary", False)) else None
     timing = {"focusMs": _verify_ms_since(_t_focus)}
     receipt["timing"] = timing
     receipt["_startedAtPerf"] = _started
@@ -1984,9 +2040,110 @@ def _gate_defer(args):
     }
 
 
+def _artifacts_baseline(args):
+    """读取 artifactsBaseline（snapshot() 回包对象，或基线 JSON 路径）；未给返回 None。"""
+    raw = args.get("artifactsBaseline")
+    path = str(args.get("artifactsBaselinePath") or "").strip()
+    if raw in (None, "", False) and not path:
+        return None
+    if isinstance(raw, str) and not path:
+        path = raw.strip()
+    if raw in (None, "", False):
+        resolved = _norm_path(path)
+        if not resolved or not os.path.isfile(resolved):
+            _bad("artifactsBaselinePath 指向的基线文件不存在：%s" % path)
+        try:
+            with io.open(resolved, "r", encoding="utf-8") as fh:
+                return json.load(fh)
+        except Exception as exc:  # noqa: BLE001
+            _bad("读取 artifactsBaseline 失败：%s" % exc)
+    if not isinstance(raw, dict):
+        _bad("artifactsBaseline 必须是 artifact_ledger.snapshot() 回包对象（或改传 artifactsBaselinePath）")
+    return raw
+
+
+def _artifacts_expected(args):
+    rows = args.get("expectedArtifacts")
+    if rows in (None, "", False):
+        return []
+    if isinstance(rows, str):
+        return [rows]
+    if not isinstance(rows, list):
+        _bad("expectedArtifacts 必须是路径字符串数组，元素也可为 {path, kind}")
+    return rows
+
+
+def _apply_artifacts_gate(result, args):
+    """T32：可选 artifactsBaseline 让交付审计带上「文件级本轮新鲜度」。
+
+    未传基线时行为完全不变；传了基线才把 artifact_ledger.diff_artifacts 结果写进
+    artifacts 字段并追加 artifacts_freshness 检查项：false→ARTIFACT_STALE 阻断（verdict=fail），
+    null→ARTIFACT_FRESHNESS_UNKNOWN 告警（verdict 至少 warn），全 true 才 pass。
+    """
+    baseline = _artifacts_baseline(args)
+    if baseline is None:
+        return result
+    expected = _artifacts_expected(args)
+    checks = result.setdefault("checks", [])
+    try:
+        current = artifact_ledger.snapshot(
+            baseline.get("roots") or [],
+            extensions=baseline.get("extensions"),
+            limit=baseline.get("limit") or artifact_ledger.DEFAULT_LIMIT,
+            include_hidden=bool(baseline.get("includeHidden") or baseline.get("include_hidden")),
+        )
+        diff = artifact_ledger.diff_artifacts(baseline, current, expected)
+    except artifact_ledger.ArtifactLedgerError as exc:
+        code = getattr(exc, "code", "") or "ARTIFACT_LEDGER_ERROR"
+        checks.append({
+            "id": "artifacts_freshness", "label": "交付物文件级新鲜度",
+            "ok": False, "status": "fail", "expected": None, "actual": None,
+            "detail": "%s: %s" % (code, exc), "code": code,
+        })
+        result.setdefault("blockers", []).append({
+            "code": code, "message": "基线/期望清单无法用于新鲜度判定：%s" % exc,
+        })
+        result["verdict"] = "fail"
+        result["artifacts"] = {"ok": False, "error": str(exc), "code": code}
+        return result
+
+    verdict = str(diff.get("verdict") or "warn")
+    counts = diff.get("counts") or {}
+    detail = "expected %d · current %d · stale %d · unknown %d · missing %d（基线 %s）" % (
+        counts.get("expected", 0), counts.get("current", 0), counts.get("stale", 0),
+        counts.get("unknown", 0), counts.get("missing", 0), diff.get("baseline_state"))
+    checks.append({
+        "id": "artifacts_freshness", "label": "交付物文件级新鲜度",
+        "ok": verdict == "pass", "status": verdict,
+        "expected": counts.get("expected", 0), "actual": counts.get("current", 0),
+        "detail": detail,
+    })
+    result["artifacts"] = {
+        "verdict": verdict,
+        "baselineState": diff.get("baseline_state"),
+        "currentComplete": diff.get("current_complete"),
+        "counts": counts,
+        "blockers": diff.get("blockers") or [],
+        "warnings": diff.get("warnings") or [],
+        "items": diff.get("artifacts") or [],
+    }
+    if verdict == "fail":
+        result.setdefault("blockers", []).extend(diff.get("blockers") or [])
+        result["verdict"] = "fail"
+    elif verdict == "warn":
+        result.setdefault("warnings", []).extend(diff.get("warnings") or [])
+        if result.get("verdict") in (None, "pass"):
+            result["verdict"] = "warn"
+    return result
+
+
 @op
 def delivery_audit(args):
-    """交付审计与证据新鲜度：audit/affected 审查最近或指定 run；retire/unretire 退役；P10 增 status/present/defer 交付门控状态机与回执。"""
+    """交付审计与证据新鲜度：audit/affected 审查最近或指定 run；retire/unretire 退役；P10 增 status/present/defer 交付门控状态机与回执。
+
+    audit/affected 可选 artifactsBaseline（snapshot() 回包或 artifactsBaselinePath 基线 JSON）
+    + expectedArtifacts，附加 T32 文件级本轮新鲜度（false→ARTIFACT_STALE 阻断，null→人工复核）。
+    """
     args = args or {}
     action = str(args.get("action") or "audit").strip().lower()
     if action not in ("audit", "affected", "retire", "unretire", "status", "present", "defer"):
@@ -1999,15 +2156,26 @@ def delivery_audit(args):
         return _gate_defer(args)
     run = str(args.get("run") or "").strip()
     doc = str(args.get("doc") or "").strip()
+    want_summary = bool(args.get("summary", False))
+
+    def _with_summary(result):
+        if want_summary and isinstance(result, dict):
+            _attach_summary(result, result.get("checks"), "delivery_audit")
+        return result
+
+    def _finish(result):
+        if isinstance(result, dict):
+            _apply_artifacts_gate(result, args)
+        return _with_summary(result)
 
     if action == "audit":
-        return _audit(run, doc)
+        return _finish(_audit(run, doc))
 
     if action == "affected":
         result = _audit(run, doc)
         result["action"] = "affected"
         result["affectedOnly"] = True
-        return result
+        return _finish(result)
 
     if action == "retire":
         reason = str(args.get("reason") or "").strip()

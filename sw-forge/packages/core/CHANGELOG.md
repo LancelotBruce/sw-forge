@@ -9,6 +9,21 @@
 ## [0.2.6-beta.1] 2026-12-28（beta 预发布）
 - 预发布打包：包含 `v0.2.5` 之后记录为 `[未发布]` 的改动；其中仍标注“未验收/未实机/待补验”的条目按 beta 口径先行提供，不视为正式版验收结论。正式版 `0.2.6` 待补验后发布。
 
+## [未发布] 2026-12-28（T11：COM 双接口 / 底层怪癖静态对照脚本 + 结论回填）
+
+- 新增 `scripts/regression_com_quirks.py`：默认离线扫描 `packages/**/*.py`（97 个源文件），按 6 组 12 项对照参考项目 `com-dualinterface-quirks.md` / `sw_common.py` 的说法，逐条判「已覆盖 / 不适用 / 补探针 / 待实测」并给证据（文件:行）+ 可选 JSON 报告（`--out`，schema `sw-forge.com-quirks-report.v1`）。组合类用法（如 A 取到对象后立刻 B）只认同窗口内同时出现，注释类事实可退一步按同文件旁注判，两种情况在 `reason` 里分开写。
+- `--live` 模式明确打印 `LIVE_SKIPPED`（需要 SolidWorks 空闲窗口 + 临时零件/装配/截图），不静默假装跑过；本轮 SW 被出图任务占用，只跑静态。
+- 静态结论：**已覆盖 9 · 不适用 2 · 补探针 1 · 待实测 0**。不适用两条是本仓不用 `FeatureExtrusion2`（走 `InsertProtrusion*`）与不用 `IMathTransform.ComposeTransform`（走 `spatial.Frame`/`SetTransform`）。唯一补探针是「`FeatureByName` 取到对象后立刻 `Select2`」：本仓只有取对象与分别选面/边，没有该组合，注解类特征（装饰螺纹线在「注解」文件夹）若需选中要补此路径。
+- 结论回填 `docs/skills/sw-forge/references/com-quirks.md` 末尾「T11 双接口 / 底层怪癖静态对照」表；报告落在 `E:\SW Forge\work\logs\com_quirks_report.json`。未改 `sw_com` 默认动态派发路线、未引入 makepy 早绑定路线、未新增工具/op。
+
+## [未发布] 2026-12-28（T32：交付审计接上文件级本轮新鲜度 artifactsBaseline，补日志盲区）
+
+- `ops_delivery.py`：新增 `import artifact_ledger`、`_artifacts_baseline()`、`_artifacts_expected()`、`_apply_artifacts_gate()`；`delivery_audit` 的 `audit`/`affected` 新增可选 `artifactsBaseline`（`artifact_ledger.snapshot()` 原样回包）/`artifactsBaselinePath`（基线 JSON 路径）/`expectedArtifacts`（期望交付物路径或 `{path,kind}` 列表）。**不传基线时回包与旧版逐字段一致**。
+- 传基线时：按基线 `roots`/`extensions`/`limit` 重扫一次目录 → `artifact_ledger.diff_artifacts` → 回包新增 `artifacts`（`verdict`/`baselineState`/`currentComplete`/`counts`/`blockers`/`warnings`/`items`）并追加 `artifacts_freshness` 检查项。门禁：旧文件复用或内容未变（`producedThisRun=false`）→ `ARTIFACT_STALE` 进 blockers、`verdict=fail`；期望交付物不在当前快照 → `ARTIFACT_MISSING` 阻断；只能判 `null`（无基线/旧 schema/基线不完整/截断/哈希未完成/未被基线 roots 覆盖）→ `ARTIFACT_FRESHNESS_UNKNOWN` 告警、`verdict` 至少 `warn`；全部 `true` 才 `pass`。未给 `expectedArtifacts` 只回 `NO_EXPECTED_ARTIFACTS` 提醒，不阻断。
+- 基线非法（非 dict、路径不存在、读失败、`expectedArtifacts` 非数组）一律 `BAD_REQUEST`，不静默降级成“没传基线”；账本抛错时回 `ARTIFACT_LEDGER_ERROR` 并置 `verdict=fail`。
+- 与 T33 协同：`summary=true` 时 `artifacts_freshness` 作为可选检查进聚合，阻断项同样让 `completion_allowed=false`。
+- 回归：新增 `scripts/regression_delivery_audit_artifacts.py` 7 项（不传基线字段不变 / 旧文件 `ARTIFACT_STALE` + 缺失 `ARTIFACT_MISSING` 阻断 / 新增与改内容 pass / 不完整基线 warn 不阻断 / 路径基线 + 无期望只提醒 / 非法基线 `BAD_REQUEST` / `summary` 能看到该行且 `completion_allowed=false`）全 PASS。
+
 ## [未发布] 2026-12-28（T33：交付门禁统一汇总接进 verify_delivery / delivery_audit，缺证据不再被顶层 pass 掩盖）
 
 - `verification_summary.py` 新增 `adapt_result_rows(rows, source, required=True)`：把 op 自带 `checks`（`id/ok/status/detail`）映射成聚合器检查项——`ok` 缺失或状态属 `missing/stale/retired/empty/unknown/blocked/not_verified/unverified/skipped` → `blocked`（`CHECK_EVIDENCE_MISSING`）；`status=warn` → `warn` + `manual_review_required`（`CHECK_WARNING`）；`ok=false` 或 `fail` → `fail`（`CHECK_FAILED`）；其余 `pass`；非 list → `INVALID_CHECKS`、元素非 dict → `INVALID_CHECK`。新增 `_SOFT_MISSING={missing,stale}`：**可选**检查（`required=False`）缺证据时降级为 `warn` + 人工确认，不阻断。
