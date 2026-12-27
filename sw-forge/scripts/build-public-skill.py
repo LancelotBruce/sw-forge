@@ -111,7 +111,7 @@ RELOAD_NEW = (
 TRANSFORMS: dict[str, list[tuple[str, str, int]]] = {
     "SKILL.md": [
         (
-            r'''description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024（建模、草图（含转换实体引用/等距）、特征、倒角、圆角、滚花、阵列、镜像、特征树核验、曲面、钣金、参数化、工程图、装配与配合、BOM、干涉、DFM、STL/STEP/PDF/DXF·DWG 导出、四视图看板、参考图对比）。用户要求实际用 SolidWorks 建模/出图/修改模型/检查模型，或查看 SW 当前文档状态时使用。首选 MCP 的 sw_* 工具；连接器没装才走 HTTP 桥。不含 DSH 插件安装与 SW 软件安装破解。''',
+            r'''description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025（建模、草图（含转换实体引用/等距）、特征、倒角、圆角、滚花、阵列、镜像、特征树核验、曲面、钣金、参数化、工程图、装配与配合、BOM、干涉、DFM、STL/STEP/IGES/Parasolid/ACIS/PDF/DXF·DWG/eDrawings/图片/原生副本导出、批量与多配置导出、轻量 Pack&Go、四视图看板、参考图对比）。用户要求实际用 SolidWorks 建模/出图/修改模型/检查模型，或查看 SW 当前文档状态时使用。首选 MCP 的 sw_* 工具；连接器没装才走 HTTP 桥。不含 DSH 插件安装与 SW 软件安装破解。''',
             NEW_DESCRIPTION,
             1,
         ),
@@ -122,8 +122,8 @@ TRANSFORMS: dict[str, list[tuple[str, str, int]]] = {
         ),
         ("# sw-forge（豆包侧使用手册）", "# sw-forge（SolidWorks 2025 自动化技能）", 1),
         (
-            r'''> 建模规范（条 1–12）见下文，本文件同时讲工具怎么用。''',
-            r'''> 本技能包内含本地桥与服务端 Python 源码，直接从包内文件安装运行，不下载远程代码；仅通过本机 COM 与 127.0.0.1 回环通信。建模规范（条 1–12）见下文；前置与环境见文末「安装与前置」。''',
+            r'''> 建模规范（条 1–13）见下文，本文件同时讲工具怎么用。''',
+            r'''> 本技能包内含本地桥与服务端 Python 源码，直接从包内文件安装运行，不下载远程代码；仅通过本机 COM 与 127.0.0.1 回环通信。建模规范（条 1–13）见下文；前置与环境见文末「安装与前置」。''',
             1,
         ),
         (
@@ -273,6 +273,14 @@ SOURCE_REPLACEMENTS: list[tuple[str, str]] = [
     (
         r'''D:/data/sw-forge''',
         r'''C:/Temp/data/sw-forge''',
+    ),
+    (
+        r'''"E:\\SW Forge\\work\\out\\xxx.SLDPRT），或用 modelDirs 指定搜索目录。"''',
+        r'''"C:/Temp/work/out/xxx.SLDPRT），或用 modelDirs 指定搜索目录。"''',
+    ),
+    (
+        r'''{exportDxf:"D:\\out\\flat.dxf", overwrite?, includeBendLines?,''',
+        r'''{exportDxf:"C:/Temp/out/flat.dxf", overwrite?, includeBendLines?,''',
     ),
     (r'''宿主''', r'''外部框架'''),
     (r'''豆包''', r'''客户端'''),
