@@ -30,9 +30,13 @@ except Exception:  # noqa: BLE001
 
 from sw_core import (
     END_BLIND,
+    END_CONDITION_NAMES,
     END_CONDITIONS,
     END_THROUGH_ALL,
     END_THROUGH_ALL_BOTH,
+    END_UP_TO_BODY,
+    END_UP_TO_NEXT,
+    END_UP_TO_SURFACE,
     MM,
     SwError,
     _byref_int,
@@ -60,7 +64,10 @@ from sw_read import (
 )
 from sw_datum import (
     _pick_by_ray,
+    _pick_plane,
     _picked_objects,
+    _select_face_at,
+    face_view_candidates,
     plane_on_curve,
     ref_plane,
     ref_plane_axes,
@@ -176,6 +183,347 @@ def _extrusion_args(*, single: bool, end1: int, end2: int, depth: float,
     )
 
 
+UP_TO_ENDS = ("up_to_next", "up_to_face", "up_to_body")
+_END_ALIASES = {"up_to_surface": "up_to_face"}
+_END_REF_FACE_POINT_KEYS = ("point_mm", "face_point_mm")
+_END_REF_FACE_NORMAL_KEYS = ("normal", "face_normal")
+_END_REF_BODY_NAME_KEYS = ("body", "body_name")
+_END_REF_BODY_INDEX_KEYS = ("index", "body_index")
+
+
+def _vec3(value, what: str) -> list[float]:
+    if (not isinstance(value, (list, tuple)) or len(value) != 3
+            or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                       and math.isfinite(float(v)) for v in value)):
+        raise SwError("BAD_REQUEST：%s 必须是 3 个有限数字 [x,y,z]" % what)
+    return [float(v) for v in value]
+
+
+def _normalize_extrude_end(end, end_condition=None) -> str:
+    """归一化 end / end_condition 及别名，冲突或非法值写前拦截。"""
+    raw_end = (str(end).strip().lower() if isinstance(end, str) else end)
+    if raw_end in ("", None):
+        raw_end = "blind"
+    raw_end = _END_ALIASES.get(raw_end, raw_end)
+    if end_condition is not None:
+        if not isinstance(end_condition, str) or not end_condition.strip():
+            raise SwError("BAD_REQUEST：end_condition 必须是非空字符串")
+        cond_name = end_condition.strip().lower()
+        cond_name = _END_ALIASES.get(cond_name, cond_name)
+        if raw_end not in ("blind", "") and raw_end != cond_name:
+            raise SwError(
+                "BAD_REQUEST：end=%r 与 end_condition=%r 冲突，只能给一个"
+                % (end, end_condition)
+            )
+        raw_end = cond_name
+    if raw_end not in END_CONDITIONS:
+        raise SwError(
+            "BAD_REQUEST：end 只能是 %s，收到 %r"
+            % (sorted(END_CONDITIONS), end_condition if end_condition is not None else end)
+        )
+    return raw_end
+
+
+def _validate_end_reference(end: str, end_ref: Any, up_to: Any = None) -> Any:
+    """校验 up_to_* 的参考参数形状，返回规范化后的 end_ref（未给为 None）。"""
+    if end_ref is not None and up_to is not None and end_ref != up_to:
+        raise SwError("BAD_REQUEST：end_ref 与 up_to 是同一参数的两个名字，不能给不同值")
+    ref = end_ref if end_ref is not None else up_to
+    if end not in UP_TO_ENDS:
+        if ref is not None:
+            raise SwError("BAD_REQUEST：只有 up_to_* 终止条件才允许 end_ref/up_to")
+        return None
+    if end == "up_to_next":
+        if ref is not None:
+            raise SwError("BAD_REQUEST：up_to_next 自动找下一面，不需要 end_ref/up_to")
+        return None
+    if ref is None:
+        if end == "up_to_face":
+            raise SwError(
+                "BAD_REQUEST：up_to_face 需要 end_ref/up_to（"
+                "{point_mm:[x,y,z],normal:[nx,ny,nz]} 或基准面名）"
+            )
+        raise SwError(
+            "BAD_REQUEST：up_to_body 需要 end_ref/up_to（实体名或 {body|body_name|index|body_index}）"
+        )
+    if isinstance(ref, str):
+        if not ref.strip():
+            raise SwError("BAD_REQUEST：end_ref/up_to 不能为空字符串")
+        return ref.strip()
+    if not isinstance(ref, dict):
+        raise SwError(
+            "BAD_REQUEST：end_ref/up_to 必须是字符串或对象（收到 %r）" % (ref,)
+        )
+    if end == "up_to_face":
+        has_plane = "plane" in ref and ref.get("plane") is not None
+        point_key = next((k for k in _END_REF_FACE_POINT_KEYS if ref.get(k) is not None), None)
+        if has_plane and point_key:
+            raise SwError("BAD_REQUEST：up_to_face 的 end_ref 不能同时给 plane 和 point_mm")
+        if has_plane:
+            if not isinstance(ref.get("plane"), str) or not ref["plane"].strip():
+                raise SwError("BAD_REQUEST：end_ref.plane 必须是非空基准面名")
+            return {"kind": "plane", "plane": ref["plane"].strip()}
+        if not point_key:
+            raise SwError(
+                "BAD_REQUEST：up_to_face 的 end_ref 需要 point_mm/face_point_mm "
+                "或 plane"
+            )
+        point = _vec3(ref.get(point_key), "end_ref.%s" % point_key)
+        normal_key = next((k for k in _END_REF_FACE_NORMAL_KEYS if ref.get(k) is not None), None)
+        normal = _vec3(ref[normal_key], "end_ref.%s" % normal_key) if normal_key else None
+        if normal is not None and sum(v * v for v in normal) <= 1e-12:
+            raise SwError("BAD_REQUEST：end_ref.normal 不能是零向量")
+        return {"kind": "face", "point_mm": point, "normal": normal}
+    # up_to_body
+    if "plane" in ref or any(k in ref for k in _END_REF_FACE_POINT_KEYS):
+        raise SwError("BAD_REQUEST：up_to_body 的 end_ref 不能给面/基准面字段，要给实体名或序号")
+    name_key = next((k for k in _END_REF_BODY_NAME_KEYS if ref.get(k) is not None), None)
+    idx_key = next((k for k in _END_REF_BODY_INDEX_KEYS if ref.get(k) is not None), None)
+    if name_key and idx_key:
+        raise SwError("BAD_REQUEST：up_to_body 的 end_ref 实体名与序号二选一")
+    if name_key:
+        if not isinstance(ref[name_key], str) or not ref[name_key].strip():
+            raise SwError("BAD_REQUEST：end_ref.%s 必须是非空字符串" % name_key)
+        return {"kind": "body", "name": ref[name_key].strip()}
+    if idx_key:
+        idx = ref[idx_key]
+        if not isinstance(idx, int) or isinstance(idx, bool) or idx < 1:
+            raise SwError("BAD_REQUEST：end_ref.%s 必须是从 1 起的整数" % idx_key)
+        return {"kind": "body", "index": idx}
+    raise SwError("BAD_REQUEST：up_to_body 的 end_ref 需要 body/body_name 或 index/body_index")
+
+
+def _solid_bodies(doc) -> list[Any]:
+    try:
+        return list(_value(doc, "GetBodies2", 0, True) or [])
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _resolve_body_ref(doc, ref_desc: dict[str, Any]) -> dict[str, Any]:
+    bodies = _solid_bodies(doc)
+    if not bodies:
+        raise SwError("END_CONDITION_UNRESOLVED：当前零件没有实体体，up_to_body 没有目标体")
+    names = []
+    for body in bodies:
+        try:
+            names.append(str(_value(body, "Name") or ""))
+        except Exception:  # noqa: BLE001
+            names.append("")
+    if ref_desc.get("name"):
+        wanted = str(ref_desc["name"]).strip()
+        for body, name in zip(bodies, names):
+            if name == wanted:
+                return {"kind": "body", "body": body, "name": name}
+        raise SwError(
+            "END_CONDITION_UNRESOLVED：找不到目标实体 %r；现有实体：%s"
+            % (wanted, names)
+        )
+    idx = int(ref_desc["index"])
+    if idx < 1 or idx > len(bodies):
+        raise SwError(
+            "END_CONDITION_UNRESOLVED：实体序号 %d 越界（共 %d 个）" % (idx, len(bodies))
+        )
+    return {"kind": "body", "body": bodies[idx - 1], "name": names[idx - 1]}
+
+
+def _resolve_face_plane_ref(doc, ref) -> dict[str, Any]:
+    if isinstance(ref, str) or (isinstance(ref, dict) and "plane" in ref):
+        name = ref if isinstance(ref, str) else str(ref["plane"]).strip()
+        plane_name = name
+        plane_feat = None
+        try:
+            plane_name, plane_feat = _pick_plane(doc, name)
+        except Exception:  # noqa: BLE001
+            plane_name, plane_feat = name, None
+        return {"kind": "plane", "name": plane_name, "input": name, "feat": plane_feat}
+    if isinstance(ref, dict) and ref.get("kind") == "face":
+        return {"kind": "face", "point_mm": list(ref["point_mm"]),
+                "normal": list(ref["normal"]) if ref.get("normal") else None}
+    raise SwError("BAD_REQUEST：up_to_face 的参考已损坏：%r" % (ref,))
+
+
+def _precheck_face_direction(ref_desc: dict[str, Any], spatial_frame, reverse: bool) -> None:
+    """参考面明显在草图背后时写前拦截（法向与拉伸方向平行时才判，避免斜交误杀）。"""
+    if not spatial_frame or ref_desc.get("kind") != "face":
+        return
+    normal = ref_desc.get("normal")
+    if not normal:
+        return
+    try:
+        origin = _vec3(spatial_frame.get("origin_mm"), "spatialFrame.origin_mm")
+        frame_n = _vec3(spatial_frame.get("n"), "spatialFrame.n")
+    except SwError:
+        return
+    ln = math.sqrt(sum(v * v for v in frame_n))
+    if ln <= 1e-12:
+        return
+    direction = [v / ln * (-1.0 if reverse else 1.0) for v in frame_n]
+    face_n = ref_desc["normal"]
+    lf = math.sqrt(sum(v * v for v in face_n))
+    if lf <= 1e-12:
+        return
+    face_n = [v / lf for v in face_n]
+    if abs(sum(a * b for a, b in zip(direction, face_n))) < 0.98:
+        return
+    along = sum((ref_desc["point_mm"][i] - origin[i]) * direction[i] for i in range(3))
+    if along <= 1e-6:
+        raise SwError(
+            "END_CONDITION_UNRESOLVED：参考面 [%s] 不在拉伸方向前方（沿拉伸轴投影 %.3f mm），"
+            "请换面或反向"
+            % (", ".join("%.4g" % v for v in ref_desc["point_mm"]), along)
+        )
+
+
+def _select_profile_and_reference(doc, profile, ref_desc: dict[str, Any] | None) -> None:
+    """选草图（mark=0）并按参考类型追加选终止参考（mark=1）。"""
+    def _base():
+        _clear_selection(doc)
+        if not _select(profile):
+            raise SwError("COM_ERROR：选不中草图")
+
+    _base()
+    if ref_desc is None:
+        return
+    kind = ref_desc.get("kind")
+    if kind == "plane":
+        ok = False
+        try:
+            if ref_desc.get("name"):
+                ok = select_by_id2(doc, ref_desc["name"], "PLANE", True, mark=1)
+        except Exception:  # noqa: BLE001
+            ok = False
+        if not ok and ref_desc.get("feat") is not None:
+            try:
+                ok = bool(ref_desc["feat"].Select2(True, 1))
+            except Exception:  # noqa: BLE001
+                ok = False
+        if not ok:
+            _clear_selection(doc)
+            raise SwError(
+                "END_CONDITION_UNRESOLVED：选不中基准面参考 %r" % (ref_desc.get("name"),)
+            )
+        return
+    if kind == "face":
+        point = ref_desc["point_mm"]
+        normal = ref_desc.get("normal")
+        ok = _select_face_at(doc, point, append=True, mark=1)
+        if not ok and normal:
+            # 背对镜头时切标准视图后重选（注意重选会把草图选择一起清掉）。
+            for vname in face_view_candidates(normal):
+                try:
+                    _value(doc, "ShowNamedView2", vname, -1)
+                except Exception:  # noqa: BLE001
+                    continue
+                _base()
+                if _select_face_at(doc, point, append=True, mark=1):
+                    ok = True
+                    break
+        if not ok:
+            _clear_selection(doc)
+            raise SwError(
+                "END_CONDITION_UNRESOLVED：选不中终止面参考点 [%s]（点要落在实体面上）"
+                % ", ".join("%.4g" % v for v in point)
+            )
+        return
+    if kind == "body":
+        ok = False
+        name = ref_desc.get("name") or ""
+        if name:
+            try:
+                ok = select_by_id2(doc, name, "SOLIDBODY", True, mark=1)
+            except Exception:  # noqa: BLE001
+                ok = False
+        if not ok and ref_desc.get("body") is not None:
+            try:
+                ok = bool(ref_desc["body"].Select(True, 1))
+            except Exception:  # noqa: BLE001
+                ok = False
+        if not ok:
+            _clear_selection(doc)
+            raise SwError(
+                "END_CONDITION_UNRESOLVED：选不中目标实体 %r" % (name or ref_desc.get("index"))
+            )
+        return
+    raise SwError("BAD_REQUEST：未知终止参考类型 %r" % (kind,))
+
+
+def _extrude_definition(feature):
+    if feature is None:
+        return None
+    for getter in ("GetDefinition", "GetSpecificFeature2"):
+        try:
+            data = _value(feature, getter)
+        except Exception:  # noqa: BLE001
+            data = None
+        if data is not None:
+            return data
+    return None
+
+
+def _describe_reference_entity(obj) -> dict[str, Any] | None:
+    if obj is None:
+        return None
+    out: dict[str, Any] = {}
+    for attr in ("Name",):
+        try:
+            val = _value(obj, attr)
+            if val:
+                out["name"] = str(val)
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    try:
+        out["type"] = str(_value(obj, "GetTypeName2"))
+    except Exception:  # noqa: BLE001
+        out.setdefault("type", type(obj).__name__)
+    return out
+
+
+def _read_extrusion_end_info(feature) -> dict[str, Any]:
+    """写后回读 IExtrudeFeatureData2 的端条件与参考实体（尽力而为，不猜）。"""
+    data = _extrude_definition(feature)
+    if data is None:
+        return {"available": False, "error": "GetDefinition/GetSpecificFeature2 为空"}
+    info: dict[str, Any] = {
+        "available": True,
+        "forward": None,
+        "reverse": None,
+        "references": {},
+    }
+    errors: list[str] = []
+    for forward, key in ((True, "forward"), (False, "reverse")):
+        try:
+            code = int(_value(data, "GetEndCondition", bool(forward)))
+            info[key] = {
+                "code": code,
+                "name": END_CONDITION_NAMES.get(code, "unknown_%d" % code),
+            }
+        except Exception as exc:  # noqa: BLE001
+            errors.append("GetEndCondition(%s): %s" % (key, exc))
+        try:
+            ref_type = _byref_int()
+            obj = _value(data, "GetEndConditionReference", bool(forward), ref_type)
+            info["references"][key] = {
+                "referenceType": int(getattr(ref_type, "value", 0) or 0),
+                "entity": _describe_reference_entity(obj),
+            }
+        except Exception as exc:  # noqa: BLE001
+            errors.append("GetEndConditionReference(%s): %s" % (key, exc))
+    if errors:
+        info["errors"] = errors
+    return info
+
+
+def _rollback_created_feature(doc, feature_name: str) -> list[str]:
+    if not feature_name:
+        return []
+    try:
+        return list(rollback(doc, [feature_name]) or [])
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _cut_args(*, single: bool, end1: int, end2: int, depth: float, reverse: bool,
               draft_deg: float, flip_side: bool = False) -> tuple:
     # 同 _extrusion_args：Dchk1 为 True 才应用拔模角，否则 draft_deg 静默无效；
@@ -209,6 +557,10 @@ def extrude(
     one_way: bool = False,
     direction: Any = None,
     flip_side: bool = False,
+    end_condition: str | None = None,
+    end_ref: Any = None,
+    up_to: Any = None,
+    both_ends: bool = False,
 ) -> dict[str, Any]:
     """拉伸/切除。cut=True 时用的是切除配方（Sd=False，两侧同端条件）。
 
@@ -225,12 +577,12 @@ def extrude(
     _require_part(doc, "拉伸")
     if flip_side and not cut:
         raise SwError("BAD_REQUEST：flip_side 仅用于切除（cut=true），拉伸方向请用 reverse/direction")
-    end = (end or "blind").strip().lower()
-    if end not in END_CONDITIONS:
-        raise SwError(
-            f"BAD_REQUEST：end 只能是 {sorted(END_CONDITIONS)}，收到 {end!r}"
-        )
+    end = _normalize_extrude_end(end, end_condition)
     cond = END_CONDITIONS[end]
+    if both_ends and end != "up_to_next":
+        raise SwError("BAD_REQUEST：both_ends 目前只支持 end=up_to_next（双向成形到下一面）")
+    ref_input = _validate_end_reference(end, end_ref, up_to)
+    is_up_to = end in UP_TO_ENDS
     if end == "blind" and float(depth_mm) <= 0:
         raise SwError("BAD_REQUEST：blind 拉伸/切除需要正的 depth（mm）")
 
@@ -249,9 +601,19 @@ def extrude(
     spatial_frame = _profile_spatial_frame(profile)
     requested_reverse, resolved_direction = _resolve_spatial_direction(
         reverse, direction, spatial_frame, "+n")
-    _clear_selection(doc)
-    if not _select(profile):
-        raise SwError("COM_ERROR：选不中草图")
+    end_ref_resolved = None
+    if end == "up_to_next":
+        if not _solid_bodies(doc):
+            raise SwError(
+                "END_CONDITION_UNRESOLVED：up_to_next 需要已有实体面作为下一面，当前零件没有实体体"
+            )
+    elif end == "up_to_face":
+        end_ref_resolved = _resolve_face_plane_ref(doc, ref_input)
+        if not cut:
+            _precheck_face_direction(end_ref_resolved, spatial_frame, bool(requested_reverse))
+    elif end == "up_to_body":
+        end_ref_resolved = _resolve_body_ref(doc, ref_input)
+    _select_profile_and_reference(doc, profile, end_ref_resolved)
     depth = float(depth_mm) * MM
     fm = doc.FeatureManager
     feature = None
@@ -265,7 +627,9 @@ def extrude(
         # 面上草图（sketch_on_face）的法向指向实体外，through_all 朝外切不到
         # 任何料——SW 直接返回空（真机实测）。reverse（Dir=T）对 cut4 无效，
         # 材料在内侧时靠下面的 through_all 兜底（盲切到包围盒最大尺寸）。
-        if cond == END_THROUGH_ALL_BOTH:
+        if is_up_to:
+            combos = ((True, bool(requested_reverse)), (True, not bool(requested_reverse)))
+        elif cond == END_THROUGH_ALL_BOTH:
             combos = ((False, False), (False, True))
         elif one_way:
             # 单向优先：Sd=True 时 D2/T2 不生效，只朝法向一侧切
@@ -274,7 +638,10 @@ def extrude(
             combos = ((False, False), (True, False), (False, True), (True, True))
         for single, rev in combos:
             end2 = end1 if not single else END_BLIND
-            actual_rev = bool(rev or requested_reverse)
+            actual_rev = bool(rev) if is_up_to else bool(rev or requested_reverse)
+            if is_up_to and attempts:
+                # 失败尝试可能消费选择集，重试前重选草图 + 终止参考。
+                _select_profile_and_reference(doc, profile, end_ref_resolved)
             # 标签要打**实际**传下去的 Dir（rev or reverse），否则日志会骗人：
             # 2026-12-13 三通管单向切调 reverse=true 成功，method 却写 reverse=False。
             attempts.append(f"FeatureCut4(single={single}, end={end}, d={float(depth_mm):g}mm, reverse={actual_rev}, flip_side={used_flip_side})")
@@ -320,9 +687,13 @@ def extrude(
     else:
         if cond == END_THROUGH_ALL_BOTH:
             end1, end2, single = END_THROUGH_ALL, END_THROUGH_ALL, False
+        elif end == "up_to_next" and both_ends:
+            end1, end2, single = END_UP_TO_NEXT, END_UP_TO_NEXT, False
         else:
             end1, end2, single = cond, END_BLIND, True
-        attempts.append(f"FeatureExtrusion3(end={end}, d={float(depth_mm):g}mm)")
+        attempts.append(
+            f"FeatureExtrusion3(end={end}, single={single}, d={float(depth_mm):g}mm)"
+        )
         feature = _value(
             fm, "FeatureExtrusion3",
             *_extrusion_args(single=single, end1=end1, end2=end2, depth=depth,
@@ -331,6 +702,14 @@ def extrude(
         used_single = bool(single)
         used_method = "extrude"
     if feature is None:
+        if is_up_to:
+            _clear_selection(doc)
+            raise SwError(
+                "END_CONDITION_UNRESOLVED：SW 没有生成终止条件特征（"
+                + "；".join(attempts)
+                + "）。可能原因：拉伸方向没有下一面/参考面不在前方/参考体不可达/"
+                "轮廓未闭合或与终止条件不相容"
+            )
         try:
             hint = _cut_failure_hint(doc, cut)
         except Exception:  # noqa: BLE001
@@ -358,6 +737,70 @@ def extrude(
     readback_flip = _read_definition_flip_side(feat) if cut else None
     flip_verified = readback_flip is not None
     flip_consistent = (bool(readback_flip) == bool(used_flip_side)) if flip_verified else None
+    end_readback = None
+    end_verified = None
+    end_ref_verified = None
+    end_verify_reasons: list[str] = []
+    geom_readback = None
+    if is_up_to:
+        end_readback = _read_extrusion_end_info(feat)
+        cond_ok = False
+        ref_ok = True
+        ref_checkable = False
+        if end_readback.get("available"):
+            fwd = (end_readback.get("forward") or {}).get("code")
+            rev = (end_readback.get("reverse") or {}).get("code")
+            if both_ends:
+                cond_ok = (fwd == cond and rev == cond)
+            else:
+                cond_ok = (fwd == cond or rev == cond)
+            if not cond_ok:
+                end_verify_reasons.append(
+                    "端条件回读不一致：期望 %s(%d)，回读 forward=%r reverse=%r"
+                    % (end, cond, fwd, rev)
+                )
+            if end in ("up_to_face", "up_to_body"):
+                refs = end_readback.get("references") or {}
+                entities = [
+                    (refs.get(k) or {}).get("entity") for k in ("forward", "reverse")
+                ]
+                ref_errors = [e for e in (end_readback.get("errors") or [])
+                              if "GetEndConditionReference" in e]
+                if not ref_errors:
+                    ref_checkable = True
+                    ref_ok = any(
+                        isinstance(v, dict) and bool(v.get("name") or v.get("type"))
+                        for v in entities
+                    )
+                    if not ref_ok:
+                        end_verify_reasons.append(
+                            "终止参考回读为空：期望有参考实体，%s" % (entities,)
+                        )
+                end_ref_verified = bool(ref_ok) if ref_checkable else None
+        else:
+            end_verify_reasons.append(
+                "端条件回读不可用：%s" % (end_readback.get("error") or "unknown")
+            )
+        try:
+            geom_readback = geometry_snapshot(doc)
+        except Exception as exc:  # noqa: BLE001
+            geom_readback = {"massError": "%s: %s" % (type(exc).__name__, exc)}
+        if "volume_mm3" not in geom_readback:
+            end_verify_reasons.append(
+                "体积回读失败：%s" % (geom_readback.get("massError") or geom_readback,)
+            )
+        end_verified = bool(
+            end_readback.get("available") and cond_ok and ref_ok
+            and "volume_mm3" in geom_readback
+        )
+        if not end_verified:
+            removed = _rollback_created_feature(doc, name)
+            _clear_selection(doc)
+            raise SwError(
+                "END_CONDITION_VERIFY_FAILED：终止条件写后回读未通过（%s）；"
+                "已回滚 %s"
+                % ("；".join(end_verify_reasons), removed or name or "新特征")
+            )
     dir_report = spatial.readback_direction(
         bool(requested_reverse), used_reverse, readback_rev, spatial_frame, "+n",
         source=("feature_definition" if readback_rev is not None else "write_arguments"))
@@ -395,7 +838,22 @@ def extrude(
     if resolved_direction is not None:
         out["directionInput"] = direction
         out["directionResolved"] = resolved_direction
+    if is_up_to:
+        out["bothEnds"] = bool(both_ends)
+        out["endRef"] = ref_input
+        out["endConditionReadback"] = end_readback
+        out["endConditionVerified"] = end_verified
+        out["endReferenceVerified"] = end_ref_verified
+        if geom_readback:
+            out.update(geom_readback)
     warnings: list[str] = []
+    if is_up_to and end_readback:
+        ref_errors = [e for e in (end_readback.get("errors") or [])
+                      if "GetEndConditionReference" in e]
+        if ref_errors and end in ("up_to_face", "up_to_body"):
+            warnings.append(
+                "终止参考回读接口不可用，endReferenceVerified=null：%s" % "；".join(ref_errors)
+            )
     if dir_report["directionFlipped"]:
         warnings.append(
             "方向回执：请求 %s，实际写入 %s（SW 兜底换向），directionFlipped=true"
@@ -1955,11 +2413,17 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                         "flip_side",
                         step.get("flipSide", step.get("flip", False) if step_cut else False),
                     ))
+                    step_end = step.get("end")
+                    step_end_condition = step.get("end_condition")
                     created.append(extrude(
                     doc,
                     sketch_name=str(step.get("sketch", "") or ""),
                     depth_mm=float(step.get("depth", 10.0)),
-                    end=str(step.get("end", "blind") or "blind"),
+                    end=str(step_end or "blind"),
+                    end_condition=step_end_condition,
+                    end_ref=step.get("end_ref"),
+                    up_to=step.get("up_to"),
+                    both_ends=bool(step.get("both_ends", False)),
                     cut=step_cut,
                     reverse=bool(step.get("reverse", False)),
                     merge=bool(step.get("merge", True)),

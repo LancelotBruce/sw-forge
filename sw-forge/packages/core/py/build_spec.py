@@ -15,10 +15,15 @@ class BuildSpecError(ValueError):
 
 
 _OPS = {"sketch", "plane", "extrude", "cut", "revolve", "loft", "sweep"}
-_END_VALUES = {"blind", "through_all", "mid_plane", "through_all_both"}
+_END_VALUES = {
+    "blind", "through_all", "mid_plane", "through_all_both",
+    "up_to_next", "up_to_face", "up_to_body",
+}
+_UP_TO_ENDS = {"up_to_next", "up_to_face", "up_to_body"}
 _THIN_TYPES = {"one_direction", "opposite", "mid_plane", "two_direction"}
 _EXTRUDE_KEYS = {
-    "op", "sketch", "depth", "end", "reverse", "flip_side", "flipSide", "flip",
+    "op", "sketch", "depth", "end", "end_condition", "end_ref", "up_to", "both_ends",
+    "reverse", "flip_side", "flipSide", "flip",
     "direction", "merge", "draft", "draft_deg", "thin", "thickness", "thickness2",
     "thin_type", "cap_ends", "one_way", "cut",
 }
@@ -169,17 +174,120 @@ def _validate_plane(step, idx):
             _fail("第 %d 步 plane 的 distance 不能为 0" % idx)
 
 
+def _vec3_ok(val):
+    return (isinstance(val, (list, tuple)) and len(val) == 3
+            and all(_is_num(x) for x in val))
+
+
+def _validate_end_ref_shape(end, ref, idx, op):
+    if end == "up_to_next":
+        if ref is not None:
+            _fail("第 %d 步 %s 的 up_to_next 自动找下一面，不需要 end_ref/up_to" % (idx, op))
+        return
+    if ref is None:
+        if end == "up_to_face":
+            _fail("第 %d 步 %s 的 up_to_face 需要 end_ref/up_to"
+                  "（{point_mm:[x,y,z]} 或 plane 基准面名）" % (idx, op))
+        _fail("第 %d 步 %s 的 up_to_body 需要 end_ref/up_to"
+              "（实体名或 {body|body_name|index|body_index}）" % (idx, op))
+    if isinstance(ref, str):
+        if not ref.strip():
+            _fail("第 %d 步 %s 的 end_ref/up_to 不能为空字符串" % (idx, op))
+        return
+    if not isinstance(ref, dict):
+        _fail("第 %d 步 %s 的 end_ref/up_to 必须是字符串或对象" % (idx, op))
+    if end == "up_to_face":
+        has_plane = ref.get("plane") is not None
+        point_key = next((k for k in ("point_mm", "face_point_mm")
+                          if ref.get(k) is not None), None)
+        if has_plane and point_key:
+            _fail("第 %d 步 %s 的 end_ref 不能同时给 plane 和 point_mm" % (idx, op))
+        if has_plane:
+            if not isinstance(ref.get("plane"), str) or not ref["plane"].strip():
+                _fail("第 %d 步 %s 的 end_ref.plane 必须是非空基准面名" % (idx, op))
+            return
+        if not point_key:
+            _fail("第 %d 步 %s 的 up_to_face end_ref 需要 point_mm/face_point_mm 或 plane"
+                  % (idx, op))
+        if not _vec3_ok(ref.get(point_key)):
+            _fail("第 %d 步 %s 的 end_ref.%s 必须是 [x,y,z] 三个数字" % (idx, op, point_key))
+        normal_key = next((k for k in ("normal", "face_normal")
+                           if ref.get(k) is not None), None)
+        if normal_key:
+            if not _vec3_ok(ref.get(normal_key)):
+                _fail("第 %d 步 %s 的 end_ref.%s 必须是 [nx,ny,nz] 三个数字"
+                      % (idx, op, normal_key))
+            if sum(float(x) * float(x) for x in ref[normal_key]) <= 1e-12:
+                _fail("第 %d 步 %s 的 end_ref.%s 不能是零向量" % (idx, op, normal_key))
+        return
+    # up_to_body
+    if "plane" in ref or any(k in ref for k in ("point_mm", "face_point_mm")):
+        _fail("第 %d 步 %s 的 up_to_body end_ref 要给实体名或序号，不能给面/基准面字段"
+              % (idx, op))
+    name_key = next((k for k in ("body", "body_name") if ref.get(k) is not None), None)
+    idx_key = next((k for k in ("index", "body_index") if ref.get(k) is not None), None)
+    if name_key and idx_key:
+        _fail("第 %d 步 %s 的 up_to_body end_ref 实体名与序号二选一" % (idx, op))
+    if name_key:
+        if not isinstance(ref.get(name_key), str) or not ref[name_key].strip():
+            _fail("第 %d 步 %s 的 end_ref.%s 必须是非空字符串" % (idx, op, name_key))
+        return
+    if idx_key:
+        if not _is_int(ref.get(idx_key)) or int(ref[idx_key]) < 1:
+            _fail("第 %d 步 %s 的 end_ref.%s 必须是从 1 起的整数" % (idx, op, idx_key))
+        return
+    _fail("第 %d 步 %s 的 up_to_body end_ref 需要 body/body_name 或 index/body_index"
+          % (idx, op))
+
+
 def _validate_extrude(step, idx, op):
     _opt_str(step, "sketch", idx, allow_empty=True)
     _opt_num(step, "depth", idx)
-    if step.get("end") is not None:
+    raw_end = step.get("end")
+    raw_cond = step.get("end_condition")
+    if raw_end is not None:
         _opt_str(step, "end", idx, allow_empty=False)
-        if str(step.get("end")).strip().lower() not in _END_VALUES:
-            _fail("第 %d 步 %s 的 end=%r 不支持（blind/through_all/mid_plane/through_all_both）"
-                  % (idx, op, step.get("end")))
+    if raw_cond is not None:
+        _opt_str(step, "end_condition", idx, allow_empty=False)
+    end = None
+    if raw_end is not None or raw_cond is not None:
+        end = str(raw_end if raw_end is not None else raw_cond).strip().lower()
+        if end == "up_to_surface":
+            end = "up_to_face"
+        cond_name = None
+        if raw_cond is not None:
+            cond_name = str(raw_cond).strip().lower()
+            if cond_name == "up_to_surface":
+                cond_name = "up_to_face"
+        end_name = str(raw_end).strip().lower() if raw_end is not None else None
+        if end_name == "up_to_surface":
+            end_name = "up_to_face"
+        if end_name is not None and cond_name is not None and end_name not in ("blind", "") and end_name != cond_name:
+            _fail("第 %d 步 %s 的 end=%r 与 end_condition=%r 冲突" % (idx, op, raw_end, raw_cond))
+        if end not in _END_VALUES:
+            _fail("第 %d 步 %s 的 end=%r 不支持（blind/through_all/mid_plane/"
+                  "through_all_both/up_to_next/up_to_face/up_to_body）"
+                  % (idx, op, raw_end if raw_end is not None else raw_cond))
+    else:
+        end = "blind"
     for key in ("reverse", "merge", "thin", "cap_ends", "one_way", "cut",
-                "flip_side", "flipSide", "flip"):
+                "flip_side", "flipSide", "flip", "both_ends"):
         _opt_bool(step, key, idx)
+    ref = step.get("end_ref")
+    up_to = step.get("up_to")
+    if ref is not None and up_to is not None and ref != up_to:
+        _fail("第 %d 步 %s 的 end_ref 与 up_to 是同一参数的两个名字，不能给不同值" % (idx, op))
+    if end in _UP_TO_ENDS:
+        if step.get("thin") is True:
+            _fail("第 %d 步 %s 的 thin=true 暂不支持 up_to_* 终止条件" % (idx, op))
+        if step.get("both_ends") is True and end != "up_to_next":
+            _fail("第 %d 步 %s 的 both_ends 目前只支持 end=up_to_next" % (idx, op))
+        _validate_end_ref_shape(end, ref if ref is not None else up_to, idx, op)
+    else:
+        if ref is not None or up_to is not None:
+            _fail("第 %d 步 %s 只有 up_to_* 终止条件才允许 end_ref/up_to" % (idx, op))
+        if step.get("both_ends") is True:
+            _fail("第 %d 步 %s 的 both_ends 目前只支持 end=up_to_next" % (idx, op))
     if step.get("thin_type") is not None:
         _opt_str(step, "thin_type", idx, allow_empty=False)
         if str(step.get("thin_type")).strip().lower() not in _THIN_TYPES:

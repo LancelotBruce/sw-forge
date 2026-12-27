@@ -557,17 +557,47 @@ END_BLIND = 0
 END_THROUGH_ALL = 1
 
 
+END_UP_TO_SURFACE = 4
+
+
 END_MID_PLANE = 6
+
+
+END_UP_TO_BODY = 7
 
 
 END_THROUGH_ALL_BOTH = 9
 
 
+END_UP_TO_NEXT = 11
+
+
+# T44：extrude/build 拉伸终止条件。up_to_* 对应 SolidWorks swEndConditions_e：
+# UpToSurface=4（成形到面）、UpToBody=7（成形到体）、UpToNext=11（成形到下一面）。
 END_CONDITIONS = {
     "blind": END_BLIND,
     "through_all": END_THROUGH_ALL,
     "through_all_both": END_THROUGH_ALL_BOTH,
     "mid_plane": END_MID_PLANE,
+    "up_to_next": END_UP_TO_NEXT,
+    "up_to_face": END_UP_TO_SURFACE,
+    "up_to_body": END_UP_TO_BODY,
+}
+
+
+# swEndConditions_e 全量名称（写后回读 GetEndCondition 用，不参与入参枚举）。
+END_CONDITION_NAMES = {
+    0: "blind",
+    1: "through_all",
+    2: "through_next",
+    3: "up_to_vertex",
+    4: "up_to_face",
+    5: "offset_from_surface",
+    6: "mid_plane",
+    7: "up_to_body",
+    9: "through_all_both",
+    10: "up_to_selection",
+    11: "up_to_next",
 }
 
 

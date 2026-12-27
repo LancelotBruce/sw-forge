@@ -311,8 +311,45 @@ const STEP = {
     rotateDeg: { type: 'number', description: 'rotate_deg 的别名。' },
     end: {
       type: 'string',
-      enum: ['blind', 'through_all', 'mid_plane', 'through_all_both'],
-      description: '终止条件，默认 blind（给定深度）。through_all 会忽略 depth。',
+      enum: [
+        'blind', 'through_all', 'mid_plane', 'through_all_both',
+        'up_to_next', 'up_to_face', 'up_to_body',
+      ],
+      description:
+        '终止条件，默认 blind（给定深度）。through_all 会忽略 depth。' +
+        'up_to_next=成形到下一面（自动找下一面，不需要 end_ref）；' +
+        'up_to_face=成形到面（配 end_ref，面点坐标或基准面名）；' +
+        'up_to_body=成形到体（配 end_ref，实体名或序号）。',
+    },
+    end_condition: {
+      type: 'string',
+      enum: [
+        'blind', 'through_all', 'mid_plane', 'through_all_both',
+        'up_to_next', 'up_to_face', 'up_to_body',
+      ],
+      description: 'end 的别名；与 end 同时给且冲突会报 BAD_REQUEST。',
+    },
+    end_ref: {
+      anyOf: [
+        { type: 'string' },
+        { type: 'object' },
+      ],
+      description:
+        'up_to_face / up_to_body 的终止参考：' +
+        'up_to_face 给基准面名，或 {point_mm:[x,y,z],normal:[nx,ny,nz]} / {plane:"基准面1"}；' +
+        'up_to_body 给实体名，或 {body|body_name:"实体名"} / {index|body_index:1}。' +
+        'up_to_next 不需要。',
+    },
+    up_to: {
+      anyOf: [
+        { type: 'string' },
+        { type: 'object' },
+      ],
+      description: 'end_ref 的别名。',
+    },
+    both_ends: {
+      type: 'boolean',
+      description: 'up_to_next 专用：两侧都成形到下一面（方向1/方向2 各到下一面，Sd=false）。默认 false。',
     },
     reverse: { type: 'boolean', description: '反向拉伸/切除（FeatureCut4 的 Dir：沿法向换深度方向）。' },
     flip_side: {
