@@ -301,6 +301,11 @@ def _solid_bodies(doc) -> list[Any]:
 
 
 def _resolve_body_ref(doc, ref_desc: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(ref_desc, str):
+        # 兼容 end_ref/up_to 直接给实体名字符串（与 build_spec 口径一致）。
+        ref_desc = {"name": ref_desc.strip()}
+    if not isinstance(ref_desc, dict):
+        raise SwError("BAD_REQUEST：up_to_body 的 end_ref 必须是实体名或对象")
     bodies = _solid_bodies(doc)
     if not bodies:
         raise SwError("END_CONDITION_UNRESOLVED：当前零件没有实体体，up_to_body 没有目标体")

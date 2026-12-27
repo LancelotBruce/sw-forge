@@ -307,6 +307,14 @@ def main():
     run_extrude(doc, profile, end="up_to_body", end_ref={"index": 2}, readback=rb_body)
     expect(doc.selections[-1][0] == "实体2" and doc.selections[-1][3] == 1, doc.selections)
 
+    # 字符串实体名（兼容 end_ref/up_to 直给实体名）
+    doc = FakeDoc(bodies=("实体1", "实体2"))
+    profile = FakeProfile()
+    out = run_extrude(doc, profile, end="up_to_body", end_ref="实体2", readback=rb_body)
+    expect(any(n == "实体2" and k == "SOLIDBODY" and a is True and m == 1
+               for (n, k, a, m) in doc.selections), doc.selections)
+    expect(out["endReferenceVerified"] is True, out)
+
     # --- 7. 预检：无实体 up_to_next、目标体不存在、选不中面 ---
     doc = FakeDoc(bodies=())
     profile = FakeProfile()
@@ -455,7 +463,7 @@ def main():
     expect(ref_ent and ref_ent.get("swType") == 2 and ref_ent.get("faceId") == 0, ref_ent)
     expect(info["references"]["reverse"]["entity"] is None, info)
 
-    print("PASS regression_t44_up_to (48 checks)")
+    print("PASS regression_t44_up_to (50 checks)")
 
 
 if __name__ == "__main__":
