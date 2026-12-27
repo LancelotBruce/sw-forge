@@ -90,6 +90,8 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 3. 建完强制回测：`view` 四视图 + `mass_properties`/bbox/关键面面积同视角对照；背景调色与特征调色并用（轮廓/遮挡/高光用背景或 `inspection`，特征/分面/内腔用 `diag_tint`）；内腔/壁厚/台阶用 `view`/`capture` 的 `section`（先试 `"auto"`，需方向再给基准面名；自动开、拍、关并还原），特征对照用 `tint:true`/`"faces"`/`"bodies"`/对象（拍后自动恢复）；别只看外形和总表面积。
 4. 工程图不靠肉眼：`drawing_review`（含 `checks.missingDims`）+ PDF/文字回读 + `drawing_check file` 先出报告再判。
 5. 不先上通用视觉模型：先用 3–5 道题量返工/漏看/体积偏差是否真下降。
+6. 高清图判读按 `references/vision-preflight.md` 的 T46 约束账本模板逐项记账：关键孔位定位尺寸、投影视图比例、像素标定值 `px_per_mm`、图上尺寸来源（标注>同视图比例换算>估算-inferred）；`inferred` 行必须回测后才可标 `confirmed`。
+7. 效果用数据量，不靠印象：收尾跑 `python scripts\image_review_ledger.py --cases <看图账本-cases.json>`，把本次案例的返工轮次/终态体积/参考偏差写进 cases JSON（字段见 `work\refs\看图账本-cases.json`），脚本自动从 run 日志补 op 数、失败、可消解失败、四视图次数，输出汇总表。只在有来源的数字上填，账本项与建后新发现没逐条清点就留空，别估。
 
 ## 标准工作流
 
