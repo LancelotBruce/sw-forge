@@ -3,6 +3,14 @@
 ## [0.2.6-beta.1] 2026-12-28（beta 预发布）
 - 预发布打包：包含 `v0.2.5` 之后记录为 `[未发布]` 的改动；其中仍标注“未验收/未实机/待补验”的条目按 beta 口径先行提供，不视为正式版验收结论。正式版 `0.2.6` 待补验后发布。
 
+## [未发布] 2026-12-28（T33：交付门禁统一汇总接进 verify_delivery / delivery_audit，缺证据不再被顶层 pass 掩盖）
+
+- `verification_summary.py` 新增 `adapt_result_rows(rows, source, required=True)`：把 op 自带 `checks`（`id/ok/status/detail`）映射成聚合器检查项——`ok` 缺失或状态属 `missing/stale/retired/empty/unknown/blocked/not_verified/unverified/skipped` → `blocked`（`CHECK_EVIDENCE_MISSING`）；`status=warn` → `warn` + `manual_review_required`（`CHECK_WARNING`）；`ok=false` 或 `fail` → `fail`（`CHECK_FAILED`）；其余 `pass`；非 list → `INVALID_CHECKS`、元素非 dict → `INVALID_CHECK`。新增 `_SOFT_MISSING={missing,stale}`：**可选**检查（`required=False`）缺证据时降级为 `warn` + 人工确认，不阻断。
+- `ops_delivery.py`：新增 `import verification_summary as _vsum`、`_SUMMARY_ADAPTERS`、`_attach_summary()`、`_maybe_summary()`。`verify_delivery` 与 `delivery_audit` 新增 `summary` 入参（默认 false；不传则回包与旧版逐字段一致）。`summary=true` 时回包附 `summary`（`schema=sw-forge.verification-summary.v1`，含 `status`/`counts`/`blockers`/`warnings`/`manual_review_required`/**`completion_allowed`**）。
+- 聚合口径：顶层自判（`verdict`）经 `adapt_verify_delivery` / `adapt_delivery_audit` 作**必需**检查，逐条 `checks` 作**可选**检查——顶层 `pass` 但存在失败/缺证据的检查项时，`summary.status` 不会回 `pass`，`completion_allowed=false`，避免“顶层 ok 掩盖子项失败”；`ok`/`verdict` 语义与取值完全未改。
+- 实测（本机真实录制日志，无 SW）：`delivery_audit({"action":"audit"})` → `verdict=warn`、6 checks、无 `summary`；加 `summary:true` → `summary.status=warn`、`completion_allowed=false`、`manual_review_required=true`、7 项（5 pass + 2 warn，`fresh_export`/`CHECK_EVIDENCE_MISSING`），顶层 `ok=true`/`verdict=warn` 未变。`verify_delivery` 侧用构造回执验通 `_maybe_summary`（`summary.status=pass`、`completion_allowed=true`、内部键 `_summarySource` 不落盘）。
+- 回归：`scripts/regression_verification_summary.py` 新增 `test_adapt_result_rows_mapping`、`test_ops_summary_wiring`（默认不新增字段 / warn 不外溢成 pass / 顶层 fail 压过可选 warn / `empty` → `blocked`+`DELIVERY_AUDIT_EMPTY` / `verify_delivery` 回执路径），共 12 项全 PASS。`scripts/contract.py --check` 通过（加参数不改工具/op 计数）。
+
 ## [未发布] 2026-12-28（壳体_v2 实战优化：material 静默失败透传 + 默认材料库解析 + plane 偏移自检）
 - `sw_read` 新增 `find_material_databases()` / `resolve_material_db_path()` / `find_material_across_databases()`：按 SLDWORKS.exe 所在目录扫 `lang/*/sldmaterials/*.sldmat` 及 `%ProgramData%/SOLIDWORKS/*/Custom Materials`（英文默认库排最前），把默认相对库名 `solidworks materials.sldmat` 解析成真实路径（也接受不带 `.sldmat` 的库名，如 `SolidWorks DIN Materials`）；跨库候选带来源库名（现场 HT150 不在默认英文库，DIN 库命中的是 `0.6015 (EN-GJL-150)`）。
 - `sw_read.set_material` 回包新增 `applied`/`alreadySet`/`databasePath`；静默失败时解析默认/指定库并回 `nameInDb`/`suggestions`/`otherDatabaseSuggestions`/`availableDatabases`。

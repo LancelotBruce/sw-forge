@@ -452,3 +452,62 @@ def adapt_artifact_freshness(result, required=True, check_id="artifact_freshness
         out.update(status="blocked", code="ARTIFACT_FRESHNESS_UNKNOWN",
                    message="交付物新鲜度结果不可识别，不能视为完成", manual_review_required=False)
     return out
+
+
+_BLOCKED_ROW_STATUS = {"missing", "stale", "retired", "empty", "unknown", "blocked",
+                       "not_verified", "unverified", "skipped"}
+_SOFT_MISSING = {"missing", "stale"}
+
+
+def adapt_result_rows(rows, source, required=True):
+    """把 op 自带 checks 行（`id/ok/status/detail`）映射成聚合器检查项。
+
+    只读适配：`ok` 缺失或状态为 missing/stale/retired/empty/unknown 一律 blocked；
+    `ok=False` 或 status=fail → fail；status=warn → warn + 人工复核。
+    """
+    if not isinstance(rows, list):
+        return [{
+            "id": source, "source": source, "status": "blocked",
+            "required": bool(required), "manual_review_required": False,
+            "code": "INVALID_CHECKS", "message": "%s 的 checks 不是数组" % source,
+        }]
+    out = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            out.append({
+                "id": "%s[%d]" % (source, index), "source": source, "status": "blocked",
+                "required": bool(required), "manual_review_required": False,
+                "code": "INVALID_CHECK", "message": "检查项不是对象",
+            })
+            continue
+        cid = str(row.get("id") or "%s[%d]" % (source, index))
+        raw = row.get("status")
+        text = "" if raw is None else str(raw).strip().lower()
+        ok = row.get("ok")
+        detail = row.get("detail") or row.get("label") or row.get("message") or ""
+        item = {
+            "id": cid, "source": source, "required": bool(required),
+            "details": {"ok": ok, "status": text, "detail": detail},
+        }
+        if text in _SOFT_MISSING and not required and ok is False:
+            # 可选检查缺证据：不阻断，但必须人工确认（降级为 warn）
+            item.update(status="warn", code="CHECK_EVIDENCE_MISSING",
+                        message=detail or "可选检查缺少证据（%s），需要人工确认" % text,
+                        manual_review_required=True)
+        elif text in _BLOCKED_ROW_STATUS or ok is None:
+            item.update(status="blocked", code="CHECK_EVIDENCE_MISSING",
+                        message=detail or "检查项缺少有效证据（%s）" % (text or "no-status"),
+                        manual_review_required=False)
+        elif text == "warn":
+            item.update(status="warn", code="CHECK_WARNING",
+                        message=detail or "检查项警告，需要人工确认",
+                        manual_review_required=True)
+        elif ok is False or text in ("fail", "failed"):
+            item.update(status="fail", code="CHECK_FAILED",
+                        message=detail or "检查项失败", manual_review_required=False)
+        else:
+            item.update(status="pass", manual_review_required=False)
+            if detail:
+                item["message"] = detail
+        out.append(item)
+    return out

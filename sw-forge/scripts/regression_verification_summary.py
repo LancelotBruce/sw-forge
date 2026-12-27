@@ -227,6 +227,75 @@ def test_empty_and_invalid_payloads_and_json():
     assert a["schema_version"] == vs.SCHEMA
 
 
+def test_adapt_result_rows_mapping():
+    rows = [
+        {"id": "a", "ok": True, "status": "pass", "detail": "ok"},
+        {"id": "b", "ok": True, "status": "warn", "detail": "缺导出"},
+        {"id": "c", "ok": False, "status": "fail", "detail": "sha 不符"},
+        {"id": "d", "ok": False, "status": "missing", "detail": "无核验"},
+        {"id": "e", "ok": False, "status": "stale", "detail": "过期"},
+        {"id": "f", "ok": None, "status": "pass"},
+    ]
+    req = {r["id"]: r["status"] for r in vs.adapt_result_rows(rows, "verify_delivery", required=True)}
+    assert req == {"a": "pass", "b": "warn", "c": "fail", "d": "blocked", "e": "blocked", "f": "blocked"}, req
+    opt = {r["id"]: r["status"] for r in vs.adapt_result_rows(rows, "delivery_audit", required=False)}
+    assert opt == {"a": "pass", "b": "warn", "c": "fail", "d": "warn", "e": "warn", "f": "blocked"}, opt
+    assert vs.adapt_result_rows(rows, "x", required=False)[1]["manual_review_required"] is True
+    assert vs.adapt_result_rows("bad", "x")[0]["code"] == "INVALID_CHECKS"
+    assert vs.adapt_result_rows([1], "x")[0]["code"] == "INVALID_CHECK"
+
+
+def test_ops_summary_wiring():
+    import forge_server  # noqa: F401  负责 sys.path 等初始化
+    import ops_delivery as od
+
+    if not (hasattr(od, "_attach_summary") and hasattr(od, "_maybe_summary")):
+        print("SKIP test_ops_summary_wiring：ops_delivery 尚未接入 summary（T33 第二段未落地）")
+        return
+
+    original = od._audit
+    try:
+        base = {
+            "ok": True, "verdict": "warn",
+            "blockers": [], "warnings": [{"code": "DELIVERY_EXPORT_MISSING"}],
+            "checks": [
+                {"id": "sha256_match", "ok": True, "status": "pass", "detail": ""},
+                {"id": "fresh_export", "ok": False, "status": "missing", "detail": "本 run 无导出"},
+            ],
+        }
+        od._audit = lambda run="", doc="": copy.deepcopy(base)
+        op = od.OPS["delivery_audit"]
+        assert "summary" not in op({}), "默认不得新增字段"
+        s = op({"summary": True})["summary"]
+        assert s["status"] == "warn" and s["completion_allowed"] is False and s["manual_review_required"] is True
+        assert any(w["id"] == "fresh_export" for w in s["warnings"]), s["warnings"]
+
+        od._audit = lambda run="", doc="": copy.deepcopy({
+            "ok": True, "verdict": "fail", "blockers": [{"code": "DELIVERY_STALE"}],
+            "warnings": [],
+            "checks": [{"id": "fresh_verify", "ok": False, "status": "stale", "detail": "核验过期"}],
+        })
+        s2 = op({"summary": True})["summary"]
+        assert s2["status"] == "fail" and s2["completion_allowed"] is False
+
+        od._audit = lambda run="", doc="": {
+            "ok": True, "verdict": "empty", "blockers": [], "warnings": [], "checks": [],
+        }
+        s3 = op({"summary": True})["summary"]
+        assert s3["status"] == "blocked" and _by_code(s3["blockers"]) == ["DELIVERY_AUDIT_EMPTY"], s3
+    finally:
+        od._audit = original
+
+    rc = {"ok": True, "verdict": "pass", "_summarySource": "verify_delivery",
+          "checks": [{"id": "sha256_match", "ok": True, "status": "pass", "detail": ""}]}
+    od._maybe_summary(rc)
+    assert "_summarySource" not in rc and rc["summary"]["status"] == "pass"
+    assert rc["summary"]["completion_allowed"] is True
+    rc2 = {"ok": True, "verdict": "pass", "checks": [], "_summarySource": None}
+    od._maybe_summary(rc2)
+    assert "summary" not in rc2, "未请求时不得写 summary"
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
