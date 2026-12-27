@@ -2,6 +2,13 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-27（T47：`feat_pattern` 圆周阵列支持未合并独立实体按实体阵列，`ecf2fcc`）
+
+- 根因：3D18-H04 的第一只眼环为偏移面上单独拉伸、未合并的独立实体；旧圆周分支按母特征 `mark=4` 调 `FeatureCircularPattern4`，SW 建出 `CirPattern` 但 `Axis=None`/`PatternBodyArray=None`、体积 ΔV=0（0 实例空阵列），`geometry_pattern=true` 直接返回空（3 次共 139 ms）。正确口径为按实体阵列：参考轴 `mark=1` + 母实体 `mark=256`。
+- 新增 `_unmerged_bodies_for_feature(doc, seed_name)`：遍历 `GetBodies2(0,False)`，用 `IBody2.GetFeatures()` 判断实体参与的建模特征只有 `seed_name`（及草图），避免把合并凸台所在基体整体阵列。
+- `feat_pattern` 圆周分支新增 `body_pattern`（默认 `"auto"`；`true`/`false` 可强制）：auto 仅在找到独立母实体时走实体阵列，合并凸台/切除/圆角仍走特征阵列；`body_pattern=true` 找不到独立实体报 `PATTERN_BODY_NOT_FOUND`；`_sel_bodies_and_axis()` 先 `SelectByID2(axis,"AXIS",...,False,1)` 再按实体名 `SelectByID2(bodyName,"SOLIDBODY",...,True,256)`；回包新增 `bodyPattern`/`bodySeeds`，message 标注“按实体阵列/按特征阵列”。
+- 验证：最小复现件 4×360° 眼环成功（体积 37573.448→63585.835，delta 26012.387 mm³，实体 5）；D 运行副本 `golden-regression.ps1` 6 步全 PASS；正式件 `3D18-H04_v2` 眼环/ V 腹板/对角梁三组 `阵列(圆周)1/2/3` 全部 `bodyPattern:true` 一次成功，终态单实体 128 面、19 建模特征、体积 85873.260 mm³，`verify_delivery(reopen:true)` pass。同步 `docs/skills/sw-forge/references/feature-edit.md`；未改工具/op 数量。
+
 ## [未发布] 2026-12-26（T24：feat_fillet / feat_chamfer 选边写前预检与切向边诊断）
 
 对照工具缺口清单：`solidworks-automation-skill` 的 `solidworks_fillet` / `solidworks_chamfer` 采用 B-Rep 几何筛选 + `dry_run` 预览 + 空选择不创建特征，避免静默继续；但其 `references/edge-selection.md` 也明确“曲面间相切边（例如已有圆角产生的切边）会被当普通边返回，连续倒圆角可能选中前一组切边”，未自动解决多射线重复命中/切向边误选。按本地现场补齐：
