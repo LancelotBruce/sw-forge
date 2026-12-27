@@ -206,7 +206,11 @@ def test_auto_switch_target() -> None:
     expect(target["to"]["paper"] == "a2" and target["to"]["paperLabel"] == "A2",
            "应换到 A2，得到 %r" % (target["to"],))
     expect(target["from"] == {"paper": "a3", "scale": 1.0}, "from 应记原幅面/比例")
-    expect(isinstance(target["to"]["scale"], float), "to.scale 应是数值")
+    assert_scale = target["to"]["scale"]
+    expect(abs(assert_scale - 1.0) < 1e-9,
+           "幅面建议写明当前比例就放得下时应保留 1:1，不能跟着再缩到 0.5，"
+           "得到 %r" % (assert_scale,))
+    expect(target["to"]["scaleLabel"] is None, "换幅面够用时不应带比例建议标签")
     expect(target["reason"], "reason 要带守卫给出的原因")
 
     expect(dp.auto_switch_target(None, "a3", 1.0) is None, "没阻断就没有目标")
@@ -218,6 +222,13 @@ def test_auto_switch_target() -> None:
     t2 = dp.auto_switch_target(only_paper, "a3", 0.5)
     expect(t2["to"]["paper"] == "a2" and t2["to"]["scale"] == 0.5,
            "只有幅面建议时比例保持原值，得到 %r" % (t2["to"],))
+    paper_needs_smaller = {"blocked": True,
+                           "paperSuggestion": {"key": "a1", "label": "A1",
+                                               "fitsAtCurrentScale": False},
+                           "scaleSuggestion": {"scale": 0.5, "label": "1:2"}}
+    t2b = dp.auto_switch_target(paper_needs_smaller, "a3", 1.0)
+    expect(t2b["to"]["paper"] == "a1" and t2b["to"]["scale"] == 0.5,
+           "幅面建议明确当前比例放不下时才同时降比例，得到 %r" % (t2b["to"],))
     only_scale = {"blocked": True, "scaleSuggestion": {"scale": 0.5, "label": "1:2"}}
     t3 = dp.auto_switch_target(only_scale, "a3", 1.0)
     expect(t3["to"]["paper"] == "a3" and t3["to"]["scale"] == 0.5,

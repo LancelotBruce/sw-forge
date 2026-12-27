@@ -276,22 +276,29 @@ def guard_verdict(result: dict[str, Any], policy: str = "block") -> dict[str, An
 def auto_switch_target(blocked, paper, scale):
     """T41：按守卫给的建议算出"该换到哪"；没建议就返回 None（不自动重出）。
 
-    只认建议里的幅面 key（a4/a3/a2/a1/a0）与比例数值；幅面和比例都动不了时返回 None。
+    **换幅面优先、比例只在必要时降**：幅面建议若写明"当前比例就能放下"
+    （``fitsAtCurrentScale`` 不为 False），就保留原比例，不跟着比例建议再缩一档
+    （实机踩过：A3/1:1 → A2/1:1 本已够，却又缩成 A2/1:2，白丢一半幅面）。
+    只有幅面换不动时才落比例建议。幅面和比例都动不了时返回 None。
     """
     if not isinstance(blocked, dict) or not blocked.get("blocked"):
         return None
     psug = blocked.get("paperSuggestion") or {}
     ssug = blocked.get("scaleSuggestion") or {}
-    next_paper = psug.get("key") if isinstance(psug, dict) else None
-    next_scale = ssug.get("scale") if isinstance(ssug, dict) else None
+    psug = psug if isinstance(psug, dict) else {}
+    ssug = ssug if isinstance(ssug, dict) else {}
+    next_paper = psug.get("key")
+    paper_keeps_scale = bool(next_paper) and psug.get(
+        "fitsAtCurrentScale", True) is not False
+    next_scale = None if paper_keeps_scale else ssug.get("scale")
     if not next_paper and next_scale is None:
         return None
     return {
         "from": {"paper": paper, "scale": scale},
         "to": {"paper": next_paper or paper,
                "scale": next_scale if next_scale is not None else scale,
-               "paperLabel": psug.get("label") if isinstance(psug, dict) else None,
-               "scaleLabel": ssug.get("label") if isinstance(ssug, dict) else None},
+               "paperLabel": psug.get("label"),
+               "scaleLabel": None if paper_keeps_scale else ssug.get("label")},
         "reason": "；".join(str(x) for x in (blocked.get("messages") or []) if x),
         "discarded": None,
     }
