@@ -474,14 +474,32 @@ def _describe_reference_entity(obj) -> dict[str, Any] | None:
         except Exception:  # noqa: BLE001
             continue
     try:
-        out["type"] = str(_value(obj, "GetTypeName2"))
+        val = _value(obj, "GetTypeName2")
+        if val:
+            out["type"] = str(val)
     except Exception:  # noqa: BLE001
-        out.setdefault("type", type(obj).__name__)
+        pass
+    if "type" not in out:
+        # 端条件参考返回的 IFace2/IBody2 在这个晚绑定对象上可能没有 Name/GetTypeName2，
+        # 但 IEntity::GetType 可用（2026-12-27 实机：面返回 2）。
+        try:
+            out["swType"] = int(_value(obj, "GetType"))
+        except Exception:  # noqa: BLE001
+            out["type"] = type(obj).__name__
+    try:
+        out["faceId"] = int(_value(obj, "GetFaceId"))
+    except Exception:  # noqa: BLE001
+        pass
     return out
 
 
-def _read_extrusion_end_info(feature) -> dict[str, Any]:
-    """写后回读 IExtrudeFeatureData2 的端条件与参考实体（尽力而为，不猜）。"""
+def _read_extrusion_end_info(feature, doc=None) -> dict[str, Any]:
+    """写后回读 IExtrudeFeatureData2 的端条件与参考实体（尽力而为，不猜）。
+
+    2026-12-27 实机：GetEndConditionReference 对 UpToSurface 面参考，必须先
+    AccessSelections(doc, empty_dispatch()) 才会返回 IFace2（否则 ReferenceType=3
+    但返回实体为 None）；读取后必须 ReleaseSelectionAccess()。
+    """
     data = _extrude_definition(feature)
     if data is None:
         return {"available": False, "error": "GetDefinition/GetSpecificFeature2 为空"}
@@ -492,24 +510,37 @@ def _read_extrusion_end_info(feature) -> dict[str, Any]:
         "references": {},
     }
     errors: list[str] = []
-    for forward, key in ((True, "forward"), (False, "reverse")):
+    accessed = False
+    if doc is not None:
         try:
-            code = int(_value(data, "GetEndCondition", bool(forward)))
-            info[key] = {
-                "code": code,
-                "name": END_CONDITION_NAMES.get(code, "unknown_%d" % code),
-            }
+            accessed = bool(_value(data, "AccessSelections", doc, empty_dispatch()))
         except Exception as exc:  # noqa: BLE001
-            errors.append("GetEndCondition(%s): %s" % (key, exc))
-        try:
-            ref_type = _byref_int()
-            obj = _value(data, "GetEndConditionReference", bool(forward), ref_type)
-            info["references"][key] = {
-                "referenceType": int(getattr(ref_type, "value", 0) or 0),
-                "entity": _describe_reference_entity(obj),
-            }
-        except Exception as exc:  # noqa: BLE001
-            errors.append("GetEndConditionReference(%s): %s" % (key, exc))
+            errors.append("AccessSelections: %s" % exc)
+    try:
+        for forward, key in ((True, "forward"), (False, "reverse")):
+            try:
+                code = int(_value(data, "GetEndCondition", bool(forward)))
+                info[key] = {
+                    "code": code,
+                    "name": END_CONDITION_NAMES.get(code, "unknown_%d" % code),
+                }
+            except Exception as exc:  # noqa: BLE001
+                errors.append("GetEndCondition(%s): %s" % (key, exc))
+            try:
+                ref_type = _byref_int()
+                obj = _value(data, "GetEndConditionReference", bool(forward), ref_type)
+                info["references"][key] = {
+                    "referenceType": int(getattr(ref_type, "value", 0) or 0),
+                    "entity": _describe_reference_entity(obj),
+                }
+            except Exception as exc:  # noqa: BLE001
+                errors.append("GetEndConditionReference(%s): %s" % (key, exc))
+    finally:
+        if accessed:
+            try:
+                _value(data, "ReleaseSelectionAccess")
+            except Exception:  # noqa: BLE001
+                pass
     if errors:
         info["errors"] = errors
     return info
@@ -743,7 +774,7 @@ def extrude(
     end_verify_reasons: list[str] = []
     geom_readback = None
     if is_up_to:
-        end_readback = _read_extrusion_end_info(feat)
+        end_readback = _read_extrusion_end_info(feat, doc)
         cond_ok = False
         ref_ok = True
         ref_checkable = False

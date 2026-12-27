@@ -177,7 +177,7 @@ def run_extrude(doc, profile, end="blind", end_condition=None, end_ref=None,
         "find_feature": lambda doc, name: profile,
         "tree_items": lambda doc: [("草图1", "ProfileFeature", profile)],
         "_profile_spatial_frame": lambda _p: frame,
-        "_read_extrusion_end_info": lambda _f: rb,
+        "_read_extrusion_end_info": lambda _f, *_a: rb,
         "geometry_snapshot": fake_snapshot,
         "_rollback_created_feature": fake_rollback,
     }, lambda: sw_feature.extrude(
@@ -410,7 +410,52 @@ def main():
                       })
     expect(out["end"] == "up_to_face", out)
 
-    print("PASS regression_t44_up_to (44 checks)")
+    # --- 12. 回读参考必须先 AccessSelections，否则 IFace2 返回 None ---
+    class FakeFace:
+        def GetType(self):
+            return 2
+
+        def GetFaceId(self):
+            return 0
+
+    class FakeDef:
+        def __init__(self):
+            self.accessed = 0
+            self.released = 0
+
+        def AccessSelections(self, doc_arg, sel_arg):
+            expect(doc_arg is not None, "AccessSelections 要带 doc")
+            self.accessed += 1
+            return True
+
+        def ReleaseSelectionAccess(self):
+            self.released += 1
+            return None
+
+        def GetEndCondition(self, forward):
+            return 4 if forward else 0
+
+        def GetEndConditionReference(self, forward, ref_type):
+            return FakeFace() if forward else None
+
+    class FakeDefFeature:
+        def __init__(self, data):
+            self.data = data
+
+        def GetDefinition(self):
+            return self.data
+
+    fake_def = FakeDef()
+    info = sw_feature._read_extrusion_end_info(FakeDefFeature(fake_def), object())
+    expect(fake_def.accessed == 1 and fake_def.released == 1,
+           "AccessSelections/ReleaseSelectionAccess 未成对: %r/%r" % (fake_def.accessed, fake_def.released))
+    expect(info["forward"]["code"] == 4 and info["reverse"]["code"] == 0, info)
+    ref_ent = info["references"]["forward"]["entity"]
+    expect("referenceType" in info["references"]["forward"], info)
+    expect(ref_ent and ref_ent.get("swType") == 2 and ref_ent.get("faceId") == 0, ref_ent)
+    expect(info["references"]["reverse"]["entity"] is None, info)
+
+    print("PASS regression_t44_up_to (48 checks)")
 
 
 if __name__ == "__main__":
