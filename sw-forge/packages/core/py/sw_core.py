@@ -707,8 +707,40 @@ def _xy(p) -> tuple[float, float, float]:
     return vals[0], vals[1], vals[2]
 
 
+def _face_planarity(face):
+    """面是不是平面：True / False / None(读不出来)。
+
+    与 sw_view._face_is_planar 同一套读法：本机 SW2024 的 CDispatch 上
+    GetSurface / IsPlane / Identity 多为属性式，混用方法调用会报错。
+    """
+    surf = None
+    try:
+        surf = _value(face, "GetSurface")
+    except Exception:  # noqa: BLE001
+        surf = None
+    if surf is None:
+        return None
+    try:
+        v = _value(surf, "IsPlane")
+        if isinstance(v, bool):
+            return v
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        ident = _value(surf, "Identity")
+        if ident is not None:
+            return int(ident) == 4001
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def _sketch_face_core(doc, point_mm=None, normal=None):
-    """按法向/最近点在实体上找面，返回 (face, info)。找不到抛 SwError。"""
+    """按法向/最近点在实体上找平面面，返回 (face, info)。找不到抛 SwError。
+
+    面上草图只能画在平面面上；非平面（圆柱/圆角等）即使法向/包围盒匹配也必须
+    跳过，否则选中后 InsertSketch 不生效，只会报含糊的“草图没开始”。
+    """
     faces = []
     try:
         bodies = _value(doc, "GetBodies2", 0, True) or []
@@ -746,6 +778,7 @@ def _sketch_face_core(doc, point_mm=None, normal=None):
         return vals[:3]
 
     scored = []
+    skipped_nonplanar = []
     for f in faces:
         score = 0.0
         if normal is not None:
@@ -755,6 +788,9 @@ def _sketch_face_core(doc, point_mm=None, normal=None):
             if dot < 0.98:
                 continue
             score += dot
+        if _face_planarity(f["face"]) is False:
+            skipped_nonplanar.append(f)
+            continue
         if point_mm is not None:
             # 点到面的包围盒表面的距离（点在盒内/盒面上记 0），比"到面心距离"
             # 稳：给顶面中心 [0,10,0] 时，前视面（点恰在其边界上）不会抢在顶面前。
@@ -770,6 +806,23 @@ def _sketch_face_core(doc, point_mm=None, normal=None):
         scored.append((score, f))
 
     if not scored:
+        if skipped_nonplanar:
+            nearest = skipped_nonplanar[0]
+            if point_mm is not None:
+                p = _pt(point_mm)
+                def _bd(f):
+                    bx = f["box_mm"]
+                    dx = max(bx[0] - p[0], 0.0, p[0] - bx[3])
+                    dy = max(bx[1] - p[1], 0.0, p[1] - bx[4])
+                    dz = max(bx[2] - p[2], 0.0, p[2] - bx[5])
+                    return dx * dx + dy * dy + dz * dz
+                nearest = min(skipped_nonplanar, key=_bd)
+            c = nearest.get("center_mm") or [0.0, 0.0, 0.0]
+            raise SwError(
+                "NO_FACE：按当前点/法向匹配到的 %d 个面都不是平面，不能在面上画草图；"
+                "最近非平面面中心 [%.3g, %.3g, %.3g] mm。请检查 face_point_mm / "
+                "face_normal 是否指向平面壁（两者需一起给，法向是 face_normal 不是 "
+                "face_normal_mm）" % (len(skipped_nonplanar), c[0], c[1], c[2]))
         raise SwError("NO_FACE：没有面的法向与给定法向一致（点积 > 0.98）")
     scored.sort(key=lambda t: t[0], reverse=True)
     return scored[0][1], None

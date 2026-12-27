@@ -2375,7 +2375,14 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
         _value(sm, "InsertSketch", True)
     except Exception as exc:  # noqa: BLE001
         raise SwError(f"COM_ERROR：进不了面上草图（{type(exc).__name__}: {exc}）") from exc
-    active_sketch_name = _sketch_object_name(_value(sm, "ActiveSketch"))
+    active_obj = _value(sm, "ActiveSketch")
+    if active_obj is None:
+        c = found.get("center_mm") or [0.0, 0.0, 0.0]
+        raise SwError(
+            "COM_ERROR：面上草图没开始（InsertSketch 未进入草图；选中面中心 "
+            "[%.3g, %.3g, %.3g] mm，面可能不是平面，或 SolidWorks 有命令/对话框未结束）"
+            % (c[0], c[1], c[2]))
+    active_sketch_name = _sketch_object_name(active_obj)
     mat16 = None
     try:
         mat16 = _sketch_matrix(sm)

@@ -2,6 +2,13 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-28（hole_wizard 面法向别名兼容 + 面上草图平面过滤）
+
+- 根因：壳体_v2 打孔连续 4 次 `WIZARD_VERIFY_FAILED / COM_ERROR：草图没开始（面可能没选中）`，调用方把 `face_normal` 写成 `face_normal_mm`，旧代码只读 `face_normal` 且静默忽略多余键，法向变空后按点找面可能选中非平面/错误面，`InsertSketch` 不进入草图但错误含糊。
+- `ops_hole_wizard._resolve_face_normal` 新增 `face_normal_mm` 兼容别名（同时给且不一致报 `BAD_REQUEST`），使用别名时 `notes` 提示改用标准 `face_normal`；`hole_wizard` 写入前先校验法向三元组。
+- `sw_core._sketch_face_core` 复用 `_face_planarity`（GetSurface/IsPlane/Identity 兼容写法）过滤非平面面；匹配到的全是非平面时直接 `NO_FACE：...都不是平面...请检查 face_point_mm / face_normal`。`sw_sketch.sketch_on_face` 在 `InsertSketch` 后核 `ActiveSketch`，失败时给出选中面中心与可能原因。
+- 新增离线回归 `scripts/regression_hole_wizard_face.py`（别名/冲突/平面过滤/仅非平面报错）PASS；`regression_build_preflight_rollback.py` PASS、`contract.py --check` OK。同步 `docs/skills/sw-forge/references/feature-edit.md`；未改工具/op 数量。实机复核待 SW 空闲。
+
 ## [未发布] 2026-12-27（T47：`feat_pattern` 圆周阵列支持未合并独立实体按实体阵列，`ecf2fcc`）
 
 - 根因：3D18-H04 的第一只眼环为偏移面上单独拉伸、未合并的独立实体；旧圆周分支按母特征 `mark=4` 调 `FeatureCircularPattern4`，SW 建出 `CirPattern` 但 `Axis=None`/`PatternBodyArray=None`、体积 ΔV=0（0 实例空阵列），`geometry_pattern=true` 直接返回空（3 次共 139 ms）。正确口径为按实体阵列：参考轴 `mark=1` + 母实体 `mark=256`。

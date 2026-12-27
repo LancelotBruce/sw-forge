@@ -190,6 +190,28 @@ def _pt3(p, what):
     return vals
 
 
+def _resolve_face_normal(args):
+    """认标准 face_normal，并兼容历史误写的 face_normal_mm。
+
+    返回 (normal, used_alias)。两键同时给且方向不一致时直接 BAD_REQUEST，
+    避免静默采用其中一个导致打错面。
+    """
+    main = args.get("face_normal")
+    alias = args.get("face_normal_mm")
+    if main is None and alias is None:
+        return None, False
+    if main is None:
+        return _pt3(alias, "face_normal_mm"), True
+    normal = _pt3(main, "face_normal")
+    if alias is not None:
+        other = _pt3(alias, "face_normal_mm")
+        if any(abs(a - b) > 1e-6 for a, b in zip(normal, other)):
+            raise sw_com.SwError(
+                "BAD_REQUEST：face_normal 与 face_normal_mm 同时给出且不一致；"
+                "请只保留标准字段 face_normal")
+    return normal, False
+
+
 def _norm_drill_size(raw):
     """把 6.6 / Ø 6.6 / Ø6.60 归一成 GB 钻孔大小表里的 Ø6.6。"""
     s = str(raw or "").strip().replace(" ", "")
@@ -781,7 +803,7 @@ def hole_wizard(args):
     if face_point is None:
         face_point = [sum(p[i] for p in positions) / count for i in range(3)]
     face_point = _pt3(face_point, "face_point_mm")
-    normal = args.get("face_normal") or None
+    normal, normal_alias = _resolve_face_normal(args)
 
     allow_fallback = bool(args.get("fallback", cfg["kind"] not in ("tap", "pipetap")))
     force_geometry = bool(args.get("force_geometry", False))
@@ -791,6 +813,8 @@ def hole_wizard(args):
             % cfg["kind"])
 
     notes = []
+    if normal_alias:
+        notes.append("face_normal_mm 已按兼容别名处理；请改用标准字段 face_normal")
     thicknesses = _hole_thicknesses_mm(doc, positions, face_point, normal)
     thickness = max([t for t in thicknesses if t is not None], default=None)
     # 通孔螺纹：HoleWizard5 顶层 Depth 传料厚（或调用方 depth_mm）；盲孔用底孔深度。
