@@ -214,6 +214,91 @@ LEAF_STYLES = {
     "exp": {"bg": "#161D29", "border": "#46566D", "text": "#A8B6CA", "dot": "#8EA3C2", "dash": True},
 }
 
+# 频次热力档位（成功调用次数）：0 / 1–9 / 10–39 / 40–99 / 100+。
+# 使用紫红系热度，避免和 stable 绿、beta 橙、op-only 蓝的状态圆点混淆。
+HEAT_STYLES = (
+    {"label": "0", "bg": "#0F1726", "border": "#22324C", "bar": "#3E5370",
+     "badge": "#8EA3C2", "badgeBg": "#162033"},
+    {"label": "1–9", "bg": "#13243F", "border": "#31547F", "bar": "#5B8DEF",
+     "badge": "#BFD9FF", "badgeBg": "#1A3358"},
+    {"label": "10–39", "bg": "#1B2350", "border": "#494B96", "bar": "#8B7BFF",
+     "badge": "#D9D1FF", "badgeBg": "#282B68"},
+    {"label": "40–99", "bg": "#2A2153", "border": "#6A4BA3", "bar": "#C77BFF",
+     "badge": "#F0D9FF", "badgeBg": "#3A2A6E"},
+    {"label": "100+", "bg": "#3A1D3F", "border": "#8E3A67", "bar": "#FF6B9D",
+     "badge": "#FFD2E1", "badgeBg": "#551F4C"},
+)
+
+
+def heat_level(count: int) -> int:
+    """成功调用次数映射到热度档位 0–4。"""
+    n = max(0, int(count or 0))
+    if n >= 100:
+        return 4
+    if n >= 40:
+        return 3
+    if n >= 10:
+        return 2
+    if n >= 1:
+        return 1
+    return 0
+
+
+def format_count(count: int) -> str:
+    return f"{max(0, int(count or 0)):,}"
+
+
+def normalize_usage(usage) -> dict:
+    """把 usage 快照或 {name: row} 统一成小写名字 -> {count,last} 映射。"""
+    out: dict[str, dict] = {}
+    if not isinstance(usage, dict):
+        return out
+    tools_field = usage.get("tools")
+    rows_field = usage.get("tools") if isinstance(usage.get("tools"), list) else None
+
+    def add(name, row):
+        if not isinstance(name, str) or not name.strip():
+            return
+        last = ""
+        if isinstance(row, dict):
+            try:
+                count = max(0, int(row.get("count") or 0))
+            except (TypeError, ValueError):
+                count = 0
+            last = str(row.get("last") or "").strip()
+        elif isinstance(row, (int, float)):
+            count = max(0, int(row))
+        else:
+            return
+        if count <= 0:
+            return
+        out[name.strip().lower()] = {"count": count, "last": last}
+
+    if rows_field is not None:
+        for row in rows_field:
+            if isinstance(row, dict):
+                add(row.get("name"), row)
+    elif isinstance(tools_field, dict):
+        for name, row in tools_field.items():
+            add(name, row)
+    else:
+        for name, row in usage.items():
+            if name == "tools":
+                continue
+            add(name, row)
+    return out
+
+
+def usage_for_leaf(usage_map, leaf: dict) -> dict | None:
+    """按技能叶名称取频次，注册工具优先匹配 tool 名，op-only 匹配 op 名。"""
+    if not isinstance(usage_map, dict) or not isinstance(leaf, dict):
+        return None
+    for key in (leaf.get("name"), leaf.get("op")):
+        k = str(key or "").strip().lower()
+        if k and k in usage_map:
+            return usage_map[k]
+    return None
+
 
 def classification_issues(contract: dict) -> list[str]:
     """检查 PACKAGES 与 contract 的映射一致性：漏分、错包、重复。
@@ -503,6 +588,8 @@ class SkillTreeCanvas(QWidget):
         self._layout: dict = {}
         self._hits: list[tuple[str, object, QRectF]] = []
         self._layout_width = -1
+        self._usage: dict[str, dict] = {}
+        self._heatmap = False
 
         self._f_root_title = _font(17, QFont.Bold)
         self._f_root_sub = _font(10)
@@ -515,6 +602,7 @@ class SkillTreeCanvas(QWidget):
         self._f_branch_cnt = _font(9)
         self._f_leaf = _font(10, QFont.Normal, mono=True)
         self._f_tag = _font(8, QFont.DemiBold)
+        self._f_heat = _font(8, QFont.DemiBold)
         self._f_mcp = _font(10, QFont.DemiBold, mono=True)
         self._f_empty = _font(12)
 
@@ -524,6 +612,28 @@ class SkillTreeCanvas(QWidget):
         self._hover_leaf = None
         self._selected_leaf = None
         self.relayout(force=True)
+
+    def set_usage(self, usage):
+        """更新成功调用频次；传 usage 快照或 {工具名: {count,last}}。"""
+        clean = normalize_usage(usage)
+        if clean == self._usage:
+            return
+        self._usage = clean
+        if self._heatmap:
+            self.relayout(force=True)
+        else:
+            self.update()
+
+    def set_heatmap(self, enabled: bool):
+        """开发者模式专用：开关技能叶频次热力视图（保留状态圆点/标签）。"""
+        enabled = bool(enabled)
+        if enabled == self._heatmap:
+            return
+        self._heatmap = enabled
+        self.relayout(force=True)
+
+    def leaf_usage(self, leaf: dict) -> dict | None:
+        return usage_for_leaf(self._usage, leaf)
 
     def set_query(self, text: str):
         q = (text or "").strip().lower()
@@ -585,6 +695,7 @@ class SkillTreeCanvas(QWidget):
                     branches.append({
                         "name": br["name"], "desc": br.get("desc", ""),
                         "leaves": leaves, "total": len(br["leaves"]),
+                        "allLeaves": br["leaves"],
                     })
                     matched += len(leaves)
             if (self._query or self._only_risk) and matched == 0:
@@ -622,6 +733,8 @@ class SkillTreeCanvas(QWidget):
             branches = item["branches"]
             collapsed = pkg["key"] in self._collapsed
             counts = pkg["counts"]
+            pkg_all_leaves = [lf for br in pkg["branches"] for lf in br["leaves"]]
+            pkg_usage_used, pkg_usage_total, pkg_usage_sum = self._usage_summary(pkg_all_leaves)
             header_h = 64
             body_pad_top = 12
             body_pad_bottom = 14
@@ -664,9 +777,11 @@ class SkillTreeCanvas(QWidget):
                     leaf_rows_h = len(rows) * chip_h + max(0, len(rows) - 1) * row_gap
                     branch_h = max(40, leaf_rows_h)
                     chip_rect = QRectF(card_x + 24, by, branch_w, 40)
+                    b_used, b_total, b_sum = self._usage_summary(br.get("allLeaves") or br["leaves"])
                     branch_layouts.append({
                         "branch": br["name"], "desc": br.get("desc", ""),
                         "total": br["total"], "visible": len(br["leaves"]),
+                        "usageUsed": b_used, "usageTotal": b_total, "usageSum": b_sum,
                         "chip": chip_rect, "leaves": row_items, "height": branch_h,
                     })
                     by += branch_h + branch_gap
@@ -679,12 +794,15 @@ class SkillTreeCanvas(QWidget):
                 "pkg": pkg, "rect": card_rect, "header": header_rect,
                 "collapsed": collapsed, "branches": branch_layouts,
                 "matched": item["matched"], "visible_total": sum(b["visible"] for b in branch_layouts),
+                "usageUsed": pkg_usage_used, "usageTotal": pkg_usage_total, "usageSum": pkg_usage_sum,
             })
             self._hits.append(("pkg", pkg["key"], header_rect))
             for bl in branch_layouts:
                 self._hits.append(("branch", {
                     "pkg": pkg, "branch": bl["branch"],
                     "desc": bl.get("desc", ""), "total": bl["total"],
+                    "usageUsed": bl.get("usageUsed", 0), "usageTotal": bl.get("usageTotal", 0),
+                    "usageSum": bl.get("usageSum", 0),
                 }, bl["chip"]))
                 for leaf, lrect in bl["leaves"]:
                     self._hits.append(("leaf", leaf, lrect))
@@ -718,13 +836,36 @@ class SkillTreeCanvas(QWidget):
         self.setFixedHeight(total_h)
         self.update()
 
+    def _usage_summary(self, leaves) -> tuple[int, int, int]:
+        used = 0
+        total = 0
+        total_count = 0
+        for leaf in leaves or []:
+            total += 1
+            row = self.leaf_usage(leaf) or {}
+            count = max(0, int(row.get("count") or 0))
+            if count > 0:
+                used += 1
+            total_count += count
+        return used, total, total_count
+
+    def _heat_badge_width(self, count: int) -> float:
+        text = "×%s" % format_count(count)
+        return float(QFontMetrics(self._f_heat).horizontalAdvance(text) + 12)
+
     def _leaf_width(self, leaf: dict, max_w: float) -> float:
         fm = QFontMetrics(self._f_leaf)
         tw = fm.horizontalAdvance(leaf["name"])
         tag_w = 0.0
         if leaf["tag"]:
             tag_w = QFontMetrics(self._f_tag).horizontalAdvance(leaf["tag"]) + 6
-        return float(min(max_w, 22 + tw + tag_w + 9))
+        badge_w = 0.0
+        if self._heatmap:
+            row = self.leaf_usage(leaf) or {}
+            count = max(0, int(row.get("count") or 0))
+            if count > 0:
+                badge_w = self._heat_badge_width(count) + 4
+        return float(min(max_w, 22 + tw + tag_w + badge_w + 9))
 
     # ---------------------------------------------------------------- paint helpers
     def _rounded(self, p: QPainter, rect: QRectF, radius: float, bg: str | QColor | None,
@@ -845,7 +986,10 @@ class SkillTreeCanvas(QWidget):
             meta = "%d 工具 + %d op-only" % (counts["registered"], counts["opOnly"])
             self._text(p, meta_rect, meta, self._f_meta, "#D7E3F5", Qt.AlignVCenter | Qt.AlignRight)
             meta2_rect = QRectF(card.right() - rm_w - 26, header.top() + 32, rm_w, 18)
-            if self._query or self._only_risk:
+            if self._heatmap:
+                meta2 = "已用 %d/%d · 累计 %s" % (
+                    pl.get("usageUsed", 0), pl.get("usageTotal", 0), format_count(pl.get("usageSum", 0)))
+            elif self._query or self._only_risk:
                 meta2 = "匹配 %d / 总 %d · stable %d" % (pl["visible_total"], counts["total"], counts["stable"])
             else:
                 parts = ["stable %d" % counts["stable"]]
@@ -856,8 +1000,8 @@ class SkillTreeCanvas(QWidget):
                 meta2 = " · ".join(parts)
             if pl["collapsed"]:
                 meta2 += " · 已折叠"
-            self._text(p, meta2_rect, meta2, self._f_meta_small, self.C["muted"],
-                       Qt.AlignVCenter | Qt.AlignRight)
+            self._text(p, meta2_rect, self._elide(meta2, self._f_meta_small, meta2_rect.width()),
+                       self._f_meta_small, self.C["muted"], Qt.AlignVCenter | Qt.AlignRight)
             chevron = "▸" if pl["collapsed"] else "▾"
             self._text(p, QRectF(card.right() - 22, header.top() + 20, 16, 20), chevron,
                        self._f_meta, self.C["muted"], Qt.AlignCenter)
@@ -882,12 +1026,16 @@ class SkillTreeCanvas(QWidget):
                     self._text(p, QRectF(chip.left() + 8, chip.top() + 4, title_w, 17),
                                self._elide(bl["branch"], self._f_branch, title_w),
                                self._f_branch, "#DDE8F6")
-                    if self._query or self._only_risk:
+                    if self._heatmap:
+                        cnt_text = "已用 %d/%d · 累计 %s" % (
+                            bl.get("usageUsed", 0), bl.get("usageTotal", 0), format_count(bl.get("usageSum", 0)))
+                    elif self._query or self._only_risk:
                         cnt_text = "匹配 %d / 总 %d" % (bl["visible"], bl["total"])
                     else:
                         cnt_text = "%d 个技能" % bl["total"]
                     self._text(p, QRectF(chip.left() + 8, chip.top() + 20, title_w, 15),
-                               cnt_text, self._f_branch_cnt, self.C["muted"])
+                               self._elide(cnt_text, self._f_branch_cnt, title_w),
+                               self._f_branch_cnt, self.C["muted"])
                     for leaf, lrect in bl["leaves"]:
                         self._paint_leaf(p, leaf, lrect)
 
@@ -928,27 +1076,59 @@ class SkillTreeCanvas(QWidget):
         st = LEAF_STYLES.get(leaf["status"], LEAF_STYLES["stable"])
         is_hover = self._hover_leaf is not None and self._hover_leaf["name"] == leaf["name"]
         is_selected = self._selected_leaf is not None and self._selected_leaf["name"] == leaf["name"]
-        bg = QColor(st["bg"])
-        border = QColor(st["border"])
+        usage = self.leaf_usage(leaf) or {}
+        count = max(0, int(usage.get("count") or 0))
+        level = heat_level(count)
+        hs = HEAT_STYLES[level]
+        heat_on = self._heatmap
+        if heat_on:
+            bg = QColor(hs["bg"])
+            border = QColor(hs["border"])
+            name_color = "#F2F7FF" if count > 0 else "#7F91AD"
+        else:
+            bg = QColor(st["bg"])
+            border = QColor(st["border"])
+            name_color = st["text"]
         if is_hover or is_selected:
             bg = bg.lighter(125)
             border = QColor("#FFFFFF") if is_hover else QColor(self.C["accent"])
         pen_w = 1.5 if (is_selected or is_hover) else 1.0
         self._rounded(p, rect, 6, bg, border, pen_w, dash=bool(st.get("dash")))
+
+        # 热力模式：叶底一条细热度条，长度随档位递增，不改变技能叶宽度。
+        if heat_on and count > 0:
+            frac = {1: 0.25, 2: 0.5, 3: 0.75, 4: 1.0}.get(level, 0.25)
+            bar_w = max(4.0, (rect.width() - 14) * frac)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(hs["bar"]))
+            p.drawRoundedRect(QRectF(rect.left() + 7, rect.bottom() - 4.5, bar_w, 2.0), 1.0, 1.0)
+
         cy = rect.center().y()
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(st["dot"]))
+        dot_color = QColor(st["dot"])
+        if heat_on and count <= 0:
+            dot_color.setAlpha(160)
+        p.setBrush(dot_color)
         p.drawEllipse(QPointF(rect.left() + 10, cy), 3.0, 3.0)
-        name_rect = QRectF(rect.left() + 18, rect.top() + 2, rect.width() - 24, rect.height() - 4)
-        tag_w = 0.0
+
+        name_left = rect.left() + 18
+        right = rect.right() - 8.0
+        if heat_on and count > 0:
+            badge_w = self._heat_badge_width(count)
+            badge_rect = QRectF(right - badge_w, rect.top() + 4, badge_w, rect.height() - 8)
+            self._rounded(p, badge_rect, 7, hs["badgeBg"], hs["border"], 0.8)
+            self._text(p, badge_rect, "×%s" % format_count(count), self._f_heat, hs["badge"], Qt.AlignCenter)
+            right = badge_rect.left() - 4
         if leaf["tag"]:
             fm_t = QFontMetrics(self._f_tag)
             tag_w = fm_t.horizontalAdvance(leaf["tag"]) + 6
-            name_rect.setWidth(max(20, name_rect.width() - tag_w))
-            tag_rect = QRectF(rect.right() - 8 - tag_w + 6, rect.top() + 2, tag_w, rect.height() - 4)
-            self._text(p, tag_rect, leaf["tag"], self._f_tag, st["dot"], Qt.AlignVCenter | Qt.AlignRight)
+            tag_rect = QRectF(right - tag_w, rect.top() + 2, tag_w, rect.height() - 4)
+            tag_color = st["dot"] if not (heat_on and count <= 0) else "#8EA3C2"
+            self._text(p, tag_rect, leaf["tag"], self._f_tag, tag_color, Qt.AlignVCenter | Qt.AlignRight)
+            right = tag_rect.left() - 2
+        name_rect = QRectF(name_left, rect.top() + 2, max(20.0, right - name_left), rect.height() - 4)
         name = self._elide(leaf["name"], self._f_leaf, name_rect.width())
-        self._text(p, name_rect, name, self._f_leaf, "#FFFFFF" if is_hover else st["text"])
+        self._text(p, name_rect, name, self._f_leaf, "#FFFFFF" if is_hover else name_color)
 
     # ---------------------------------------------------------------- mouse / tooltip
     def _hit_at(self, pos: QPointF):
@@ -977,14 +1157,22 @@ class SkillTreeCanvas(QWidget):
                     pkg_badge = p.get("badge") or pkg_badge
                     pkg_title = p.get("title") or ""
                     break
-            tip = "\n".join([
+            tip_lines = [
                 leaf["name"],
                 "op: %s" % leaf["op"],
                 "形态: %s" % ("注册工具" if leaf["registered"] else "op-only"),
                 "等级: %s" % leaf["level"],
                 "分类: %s / %s" % (pkg_badge, leaf.get("branch", "")),
                 ("说明: " + leaf["doc"]) if leaf["doc"] else "说明: —",
-            ])
+            ]
+            if self._heatmap:
+                row = self.leaf_usage(leaf) or {}
+                count = max(0, int(row.get("count") or 0))
+                last = str(row.get("last") or "").strip()
+                tip_lines.append("成功调用: %d 次%s" % (count, "" if count > 0 else "（尚无成功记录）"))
+                if last:
+                    tip_lines.append("最近成功: " + last)
+            tip = "\n".join(tip_lines)
             QToolTip.showText(event.globalPosition().toPoint(), tip, self)
         elif hit and hit[0] == "branch":
             br = hit[1]
@@ -995,6 +1183,9 @@ class SkillTreeCanvas(QWidget):
             if br.get("desc"):
                 tip_lines.append(br["desc"])
             tip_lines.append("包含 %s 个技能" % br.get("total", 0))
+            if self._heatmap:
+                tip_lines.append("已用 %s/%s · 累计 %s 次" % (
+                    br.get("usageUsed", 0), br.get("usageTotal", 0), format_count(br.get("usageSum", 0))))
             QToolTip.showText(event.globalPosition().toPoint(), "\n".join(tip_lines), self)
         elif hit and hit[0] == "pkg":
             pkg_key = hit[1]

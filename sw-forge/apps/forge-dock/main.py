@@ -2531,6 +2531,13 @@ class ForgeDockWindow(QMainWindow):
         row1.addWidget(self.tree_pkg_combo)
         self.tree_only_risk = QCheckBox("只看 beta / op-only / 版本不适配")
         row1.addWidget(self.tree_only_risk)
+        self.tree_heat_check = QCheckBox("频次热力")
+        self.tree_heat_check.setToolTip(
+            "仅开发者模式可用：按成功调用次数给技能叶着色并显示 ×N 角标"
+            "（失败、拦截、回滚不计）")
+        self.tree_heat_check.setVisible(False)
+        self.tree_heat_check.toggled.connect(self._on_tree_heat_toggled)
+        row1.addWidget(self.tree_heat_check)
         row1.addStretch(1)
         self.tree_expand_btn = _button("展开全部", ghost=True)
         self.tree_collapse_btn = _button("折叠全部", ghost=True)
@@ -2551,6 +2558,19 @@ class ForgeDockWindow(QMainWindow):
         )
         legend.setStyleSheet("font-size: 11px; color: #B9C8DF;")
         row2.addWidget(legend)
+        self.tree_heat_legend = QLabel(
+            "<span style='color:#8EA3C2'>成功频次：</span>"
+            "<span style='color:#FF6B9D'>●</span> 100+　"
+            "<span style='color:#C77BFF'>●</span> 40–99　"
+            "<span style='color:#8B7BFF'>●</span> 10–39　"
+            "<span style='color:#5B8DEF'>●</span> 1–9　"
+            "<span style='color:#5E708A'>●</span> 0"
+        )
+        self.tree_heat_legend.setStyleSheet("font-size: 11px; color: #B9C8DF;")
+        self.tree_heat_legend.setToolTip(
+            "成功调用次数档位：0 / 1–9 / 10–39 / 40–99 / 100+；叶底细条随档位增长")
+        self.tree_heat_legend.setVisible(False)
+        row2.addWidget(self.tree_heat_legend)
         row2.addStretch(1)
         self.tree_live_label = QLabel("实时刷新：待机")
         self.tree_live_label.setStyleSheet("font-size: 11px; color: #8EA3C2;")
@@ -2591,6 +2611,7 @@ class ForgeDockWindow(QMainWindow):
         self.tree_canvas.detailChanged.connect(self._on_tree_detail)
 
         self._tree_data = None
+        self._tree_current_leaf = None
         self._load_tree_data_contract()
         return page
 
@@ -2719,7 +2740,35 @@ class ForgeDockWindow(QMainWindow):
     def _on_tree_pkg_changed(self, _index: int):
         self.tree_canvas.set_package_filter(self.tree_pkg_combo.currentData() or "all")
 
+    def _tree_heat_active(self) -> bool:
+        return bool(getattr(self, "_dev_mode", False)
+                    and hasattr(self, "tree_heat_check")
+                    and self.tree_heat_check.isChecked())
+
+    def _sync_tree_usage(self):
+        """把当前使用频次快照同步给技能树；非开发者模式或未勾选热力时清空。"""
+        if not hasattr(self, "tree_canvas"):
+            return
+        active = self._tree_heat_active()
+        usage = skilltree.normalize_usage(self._usage_snapshot or {}) if active else {}
+        self.tree_canvas.set_usage(usage)
+        self.tree_canvas.set_heatmap(active)
+        if hasattr(self, "tree_heat_legend"):
+            self.tree_heat_legend.setVisible(active)
+
+    def _on_tree_heat_toggled(self, checked: bool):
+        if checked and not self._dev_mode:
+            self.tree_heat_check.blockSignals(True)
+            self.tree_heat_check.setChecked(False)
+            self.tree_heat_check.blockSignals(False)
+            return
+        self._sync_tree_usage()
+        if hasattr(self, "tree_detail"):
+            self._on_tree_detail(getattr(self, "_tree_current_leaf", None))
+        self.statusBar().showMessage("技能树频次热力已开启" if checked else "技能树频次热力已关闭")
+
     def _on_tree_detail(self, leaf):
+        self._tree_current_leaf = leaf
         if not leaf:
             mcp = " / ".join((self._tree_data or {}).get("mcpTools") or [])
             suffix = ("　MCP 发现入口：" + html_escape(mcp) + "（不计入技能叶）") if mcp else ""
@@ -2727,6 +2776,7 @@ class ForgeDockWindow(QMainWindow):
                 "树结构：能力包（一级）→ 中文用途分组（二级）→ 技能叶（工具名 / op）。"
                 "悬停分组可看用途说明；悬停或点击技能叶查看 op、形态、等级与说明；点击能力包标题可折叠。" + suffix)
             return
+        heat_active = self._tree_heat_active()
         badge = leaf.get("package", "")
         if self._tree_data:
             for pkg in self._tree_data["packages"]:
@@ -2734,21 +2784,31 @@ class ForgeDockWindow(QMainWindow):
                     badge = pkg["badge"]
                     break
         doc = " ".join((leaf.get("doc") or "").split())
-        if len(doc) > 130:
-            doc = doc[:129] + "…"
+        doc_limit = 100 if heat_active else 130
+        if len(doc) > doc_limit:
+            doc = doc[:doc_limit - 1] + "…"
         form = "注册工具" if leaf.get("registered") else "op-only"
         st = skilltree.LEAF_STYLES.get(leaf.get("status"), skilltree.LEAF_STYLES["stable"])
+        usage_html = ""
+        if heat_active and hasattr(self, "tree_canvas"):
+            row = self.tree_canvas.leaf_usage(leaf) or {}
+            count = max(0, int(row.get("count") or 0))
+            last = str(row.get("last") or "").strip()
+            usage_html = "<span style='color:#FF8FB8'>频次 %d 次</span>" % count
+            if last:
+                usage_html += "<span style='color:#8EA3C2'>（最近 %s）</span>" % html_escape(last)
+            usage_html += "　"
         self.tree_detail.setText(
             "<b style='color:#FFFFFF;font-size:13px'>%s</b>"
             "　<span style='color:#8EA3C2'>op</span> <span style='font-family:Consolas'>%s</span>"
             "　<span style='color:#8EA3C2'>形态</span> %s"
             "　<span style='color:#8EA3C2'>等级</span> <span style='color:%s'>%s</span>"
             "　<span style='color:#8EA3C2'>%s / %s</span><br>"
-            "<span style='color:#B9C8DF'>%s</span>" % (
+            "%s<span style='color:#B9C8DF'>%s</span>" % (
                 html_escape(leaf.get("name", "")), html_escape(leaf.get("op", "")),
                 html_escape(form), st["dot"], html_escape(leaf.get("level", "")),
                 html_escape(badge), html_escape(leaf.get("branch", "")),
-                html_escape(doc or "—"),
+                usage_html, html_escape(doc or "—"),
             ))
 
     def _build_settings_page(self) -> QWidget:
@@ -3496,6 +3556,15 @@ class ForgeDockWindow(QMainWindow):
             self.dev_mode_checkbox.blockSignals(False)
         if hasattr(self, "dev_scan_label") and not self._dev_mode:
             self.dev_scan_label.setText("本地实时扫描：未开启（在设置页勾选开发者模式）")
+        if hasattr(self, "tree_heat_check"):
+            self.tree_heat_check.blockSignals(True)
+            if not self._dev_mode:
+                self.tree_heat_check.setChecked(False)
+            self.tree_heat_check.blockSignals(False)
+            self.tree_heat_check.setVisible(bool(self._dev_mode))
+        self._sync_tree_usage()
+        if hasattr(self, "tree_detail"):
+            self._on_tree_detail(getattr(self, "_tree_current_leaf", None))
 
     def _on_dev_mode_toggled(self, checked):
         enabled = bool(checked)
@@ -3610,6 +3679,8 @@ class ForgeDockWindow(QMainWindow):
         else:
             self.usage_hint.setText(
                 "暂无成功使用记录。执行工具并成功返回后，这里会自动 +1。")
+        if hasattr(self, "tree_canvas"):
+            self._sync_tree_usage()
 
     def _on_reset_usage(self):
         answer = QMessageBox.question(
