@@ -92,6 +92,21 @@ def _expected_sw_progid(sw_exe: str) -> str:
     return "SldWorks.Application.%d" % major
 
 
+def _cfg_bool(cfg: dict, key: str, default: bool = True) -> bool:
+    """配置里的布尔开关：接受 true/false 与 "1/0/on/off"，缺省回落到 default。"""
+    raw = cfg.get(key)
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    text = str(raw).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
 def settings() -> dict:
     cfg = read_config()
     home = (os.environ.get("SW_FORGE_HOME", "").strip()
@@ -120,7 +135,9 @@ def settings() -> dict:
         port = int(raw_port or 0)
     except (TypeError, ValueError):
         port = 0
-    skill_dir = Path.home() / "Doubao" / "skills" / "sw-forge"
+    skill_dir_raw = (os.environ.get("SW_FORGE_SKILL_DIR", "").strip()
+                     or str(cfg.get("skill_dir") or "").strip())
+    skill_dir = Path(skill_dir_raw) if skill_dir_raw else (Path.home() / "Doubao" / "skills" / "sw-forge")
     bug_mail_to = (os.environ.get("SW_FORGE_BUG_MAIL_TO", "").strip()
                    or str(cfg.get("bug_mail_to") or "").strip()
                    or "lancelotbruce@users.noreply.github.com")
@@ -143,6 +160,8 @@ def settings() -> dict:
         "githubClientId": github_client_id,
         "skillDir": str(skill_dir),
         "skillInstalled": (skill_dir / "SKILL.md").is_file(),
+        "skillAutoSync": _cfg_bool(cfg, "skill_auto_sync", True),
+        "skillDirExplicit": bool(skill_dir_raw),
         "mcpScript": str(Path(home) / "packages" / "core" / "py" / "forge_mcp.py"),
         "bridgeScript": str(Path(home) / "tools" / "sw-forge-bridge" / "sw.ps1"),
         "repoVersion": app_version(),
@@ -381,17 +400,20 @@ def stop_bridge() -> tuple[int, str]:
     return run_powershell(script, ["-Down"], timeout=30)
 
 
-def reload_bridge() -> tuple[bool, str]:
+def reload_bridge(sync_after: bool = True) -> tuple[bool, str]:
     client = BridgeClient()
     try:
         resp = client.reload()
     except Exception as exc:  # noqa: BLE001
         return False, str(exc)
-    if isinstance(resp, dict) and resp.get("ok"):
-        d = resp.get("data") or {}
-        return True, "桥已重载：pid=%s opCount=%s（%s ms）" % (
-            d.get("pid"), d.get("opCount"), d.get("waitedMs", "?"))
-    return False, json.dumps(resp, ensure_ascii=False)
+    if not (isinstance(resp, dict) and resp.get("ok")):
+        return False, json.dumps(resp, ensure_ascii=False)
+    d = resp.get("data") or {}
+    msg = "桥已重载：pid=%s opCount=%s（%s ms）" % (
+        d.get("pid"), d.get("opCount"), d.get("waitedMs", "?"))
+    if sync_after and _cfg_bool(read_config(), "skill_auto_sync", True):
+        msg += "；" + _skill_sync_after_reload()
+    return True, msg
 
 
 def solidworks_running() -> bool:
@@ -652,12 +674,31 @@ def refresh_bug_mail(bug_dir: str) -> dict:
     raise RuntimeError("无法解析邮件草稿返回：%s" % out[:400])
 
 
-def sync_skill() -> tuple[int, str]:
+def sync_skill(target: str | None = None) -> tuple[int, str]:
     cfg = settings()
     script = Path(cfg["home"]) / "scripts" / "install-skill.ps1"
     if not script.is_file():
         return 2, "找不到技能同步脚本：%s" % script
-    return run_powershell(script, [], timeout=60)
+    dst = target or cfg["skillDir"]
+    return run_powershell(script, ["-Target", dst], timeout=60)
+
+
+def _skill_sync_after_reload() -> str:
+    """reload 成功后顺手把 docs/skills/sw-forge 同步到技能目录，并回报差异。"""
+    try:
+        code, out = sync_skill()
+    except Exception as exc:  # noqa: BLE001
+        return "技能同步异常：%s" % exc
+    if code != 0:
+        tail = [ln.strip() for ln in out.splitlines() if ln.strip()][-1:]
+        return "技能同步失败（code %s）：%s" % (code, tail[0] if tail else out[:120])
+    if "一致，不用动" in out:
+        return "技能同步：一致，不用动"
+    done = [ln.strip() for ln in out.splitlines() if ln.startswith("已同步")]
+    if done:
+        return "技能同步：" + done[0]
+    n = sum(1 for ln in out.splitlines() if "需同步" in ln)
+    return "技能同步：已更新 %d 个文件" % n
 
 
 def mcp_config_text() -> str:

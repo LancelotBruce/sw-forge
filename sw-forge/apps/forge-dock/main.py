@@ -2824,6 +2824,7 @@ class ForgeDockWindow(QMainWindow):
         self.env_labels = {}
         keys = [
             ("configPath", "配置文件"), ("home", "SW Forge 程序目录"), ("work", "数据目录"),
+            ("skillDir", "技能目录"),
             ("python", "Python"), ("swExe", "SolidWorks"), ("swProgid", "SolidWorks ProgID"), ("port", "桥端口"),
             ("logs", "日志目录"), ("bugs", "Bug 报告目录"), ("bugMailTo", "Bug 报告收件人"),
         ]
@@ -2840,7 +2841,7 @@ class ForgeDockWindow(QMainWindow):
             self.env_labels[key] = val
         ev.addLayout(env_grid)
         erow = QHBoxLayout()
-        for text, key in [("打开配置目录", "config"), ("打开工作目录", "work"), ("打开程序目录", "home")]:
+        for text, key in [("打开配置目录", "config"), ("打开工作目录", "work"), ("打开程序目录", "home"), ("打开技能目录", "skill")]:
             btn = _button(text, ghost=True)
             btn.clicked.connect(lambda checked=False, k=key: self.open_env_dir(k))
             erow.addWidget(btn)
@@ -4753,6 +4754,8 @@ class ForgeDockWindow(QMainWindow):
             self._open_path(cfg.get("work", ""))
         elif key == "home":
             self._open_path(cfg.get("home", ""))
+        elif key == "skill":
+            self._open_path(cfg.get("skillDir", ""))
 
     def _download_dir_text(self) -> str:
         return self._download_path or str(backend.default_download_dir())
@@ -5320,7 +5323,9 @@ class ForgeDockWindow(QMainWindow):
         self.skill_pill.setText("已安装" if skill_ok else "未安装")
         self.skill_pill.setStyleSheet(
             "background: %s; color: #0B1220;" % (theme.COLORS["ok"] if skill_ok else theme.COLORS["warn"]))
-        self.agent_path_label.setText("技能目录：%s\nMCP 脚本：%s" % (cfg.get("skillDir"), cfg.get("mcpScript")))
+        self.agent_path_label.setText(
+            "技能目录：%s（reload 后自动同步：%s）\nMCP 脚本：%s" % (
+                cfg.get("skillDir"), "开" if cfg.get("skillAutoSync") else "关", cfg.get("mcpScript")))
         self.mcp_text.setPlainText(backend.mcp_config_text())
         if hasattr(self, "bug_intro_label"):
             self.bug_intro_label.setText(

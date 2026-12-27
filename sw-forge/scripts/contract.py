@@ -594,6 +594,44 @@ def check_skill_coverage(contract, checks, problems):
 
 # ---------------------------------------------------------------- 主流程
 
+def check_skill_install(repo):
+    """装机副本（豆包技能目录）与仓库 docs/skills/sw-forge 的一致性；只告警，不进 problems。"""
+    import hashlib
+
+    def _sha(p):
+        with open(p, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+
+    def _rels(root):
+        out = []
+        for dirpath, _dirs, files in os.walk(root):
+            for name in files:
+                if name == "NOTES-internals.md":
+                    continue
+                out.append(os.path.relpath(os.path.join(dirpath, name), root))
+        return sorted(out)
+
+    src_dir = os.path.join(repo, os.path.dirname(SKILL_REL))
+    target = (os.environ.get("SW_FORGE_SKILL_DIR", "").strip()
+              or os.path.join(os.path.expanduser("~"), "Doubao", "skills", "sw-forge"))
+    if not os.path.isdir(src_dir):
+        return {"target": target, "status": "norepo", "stale": [], "extra": []}
+    if not os.path.isdir(target):
+        return {"target": target, "status": "missing", "stale": [], "extra": []}
+    src_files = _rels(src_dir)
+    stale = []
+    for rel in src_files:
+        tp = os.path.join(target, rel)
+        if not os.path.isfile(tp):
+            stale.append(rel)
+        elif _sha(os.path.join(src_dir, rel)) != _sha(tp):
+            stale.append(rel)
+    have = set(src_files)
+    extra = [rel for rel in _rels(target) if rel not in have]
+    status = "stale" if (stale or extra) else "consistent"
+    return {"target": target, "status": status, "stale": stale, "extra": extra}
+
+
 def main():
     ap = argparse.ArgumentParser(description="sw-forge 单一契约校验/同步")
     ap.add_argument("--repo", default=None, help="sw-forge 根目录（默认本脚本上一级）")
@@ -658,6 +696,8 @@ def main():
         for rel in (PACKAGES_REL, TOOLS_REL, SKILL_REL):
             check_or_sync_support_block(repo, rel, contract, args.sync, problems)
 
+    skill_install = check_skill_install(repo)
+
     if args.json:
         print(json.dumps({
             "ok": not problems,
@@ -668,6 +708,7 @@ def main():
             "opOnly": contract["opOnly"],
             "mcpTools": contract["mcpTools"],
             "issues": issues,
+            "skillInstall": skill_install,
             "problems": problems,
             "actions": actions,
         }, ensure_ascii=False, indent=2))
@@ -692,6 +733,18 @@ def main():
                 print("  [!!] " + p)
             print("结果：不一致（%s）" % ("sync 后仍有需手补的项" if args.sync else "跑 --sync 可自动修计数/契约"))
         else:
+            si = skill_install
+            if si["status"] == "consistent":
+                print("装机副本：一致（%s）" % si["target"])
+            elif si["status"] == "missing":
+                print("装机副本：未安装（%s）" % si["target"])
+            elif si["status"] == "stale":
+                print("装机副本：落后（%s）· [warn] SKILL_STALE" % si["target"])
+                for rel in si["stale"]:
+                    print("    需同步 " + rel.replace(os.sep, "/"))
+                for rel in si["extra"]:
+                    print("    多余 " + rel.replace(os.sep, "/"))
+                print("    修法：pwsh -NoProfile -File scripts/install-skill.ps1")
             print("契约 contract.json / docs/PACKAGES.md / TOOLS.md / SKILL.md：一致")
             print("结果：OK")
 
