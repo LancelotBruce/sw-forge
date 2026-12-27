@@ -8,7 +8,7 @@
 - `sw_sketch`：新增 `_rollback_sketch_if_ours(doc, sketch_name, what=...)` 守卫，替换六处失败清理（投影失败、画实体失败、旋转失败、约束失败、尺寸失败、阵列失败）的盲删写法。删前两验：①特征名必须等于本次 `ActiveSketch` 名；②`GetTypeName2` 需含 profile/sketch/草图。任一不符、或类型读不到，一律跳过并返回 `skip/NAME_MISMATCH|NOT_SKETCH` 诊断，不再 `rollback`。
 - 现场：`3D18-H04_v3` 副本上 `build` 的 sketch 步传坏参（`rectangle` 只给 `corner` 未给 `opposite`）时，草图还没进树，`Extension.GetLastFeatureAdded` 返回刚选中的基准面，旧清理把它当半成品草图删掉——`rollbackCheck` 43→42、`restored:false`、`doc_tree` 少一个基准面，两次复现。
 - 回归：新增 `scripts/regression_sketch_cleanup_t51.py` 7 项（基准面名字不符跳过 / 名字撞上但类型非草图跳过 / 读不到类型跳过 / 自己的草图纸正常删 / 空名字与无特征不动作 / 源码不再含盲删写法），离线 ALL PASS；`regression_build_preflight_rollback.py`、`contract.py --check`（103 工具 / 142 op）仍 OK。
-- **实机验收：未验收**（待 SW 空闲后用 v3 副本复验：建基准面 → build 坏参 → `doc_tree` 特征数不变、`restored:true`）。
+- **实机验收：通过（2026-12-28，SW2025 SP5.0）**——v3 副本（`测试_T51_验收_01.SLDPRT`）建 `基准面3`（顶层 25→26）后跑坏参 `build`（`rectangle` 仅给 `corner`）：`ok:false`/`BAD_REQUEST`/`created:[]`、`failedStep {index:1,op:"sketch"}`、`rollbackCheck` `41→41 restored:true`、`doc_tree` 仍 26 且 `基准面3` 仍在、无新增无删除（修复前同用例是 43→42 且基准面被删）；同一件合法草图仍能一次建成（`草图18`、`contour.closed=true`、26→27）；实体类型非法/尺寸下标越界两类坏参亦写前拒绝、零残留。测试件验收后 `dev_close delete:true` 丢弃。遗留：失败回包未透出 `cleanup` 诊断（`cleanup:null`）；越界段号抛未捕获 `TypeError` 的残留问题另立 T52。
 
 ## [未发布] 2026-12-28（T30：草图位姿口径修正 + 轮廓闭合写前阻断；T50：combine 连通性预检，`85e86d9`）
 - `sw_sketch`：`sketch` 与 `sketch_face` 回包的 `spatialFrame` 改用 `spatial.frame_from_model_to_sketch`。`ModelToSketchTransform` 是模型→草图矩阵（前 9 数按列主序存 A，草图局部轴 = Aᵀ 的行，原点 = -Aᵀ·t），原先走按行主序读 u/v/n 的 `frame_from_transform`，导致旋转/斜置基准面上 `spatialFrame` 相对 `plane` 回读的 `axes` 呈 3×3 转置（`3D18-H04_v3` 基准面2 现场：u=[0,-1,0]/v=[0.7071,0,0.7071]/n=[-0.7071,0,0.7071] 被读成 u=[0,0.7071,-0.7071]/v=[-1,0,0]/n=[0,0.7071,0.7071]，`coords:"model"` 画 V 腹板被投歪、8 段轮廓开口）。
