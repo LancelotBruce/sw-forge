@@ -213,6 +213,135 @@ def test_chamfer_failure_diagnostics():
     expect("feat_pick" in str(exc), "倒角失败错误应引导改用 feat_pick")
 
 
+class FakeVertex:
+    def __init__(self, pt_mm):
+        self.pt_mm = [float(v) for v in pt_mm]
+
+    def GetPoint(self):
+        return [v * 0.001 for v in self.pt_mm]
+
+
+class FakeCurve:
+    def __init__(self, is_line=False, is_circle=False):
+        self.IsLine = bool(is_line)
+        self.IsCircle = bool(is_circle)
+
+
+class SpanEdge(base.FakeEdge):
+    """带真实端点/长度的直边（mm），可选邻接面类型，用于测命中边筛选。"""
+
+    def __init__(self, start_mm, end_mm, label, adjacent=None, curve_type="line"):
+        super().__init__(start_mm[0], label)
+        self.start_mm = [float(v) for v in start_mm]
+        self.end_mm = [float(v) for v in end_mm]
+        self.adjacent = list(adjacent or [])
+        self.curve_type = curve_type
+        self._curve = FakeCurve(is_line=(curve_type == "line"),
+                                is_circle=(curve_type == "circle"))
+
+    def GetStartVertex(self):
+        return FakeVertex(self.start_mm)
+
+    def GetEndVertex(self):
+        return FakeVertex(self.end_mm)
+
+    def GetCurve(self):
+        return self._curve
+
+    def closest_mm(self, pt_mm):
+        a, b = self.start_mm, self.end_mm
+        ab = [b[i] - a[i] for i in range(3)]
+        ap = [float(pt_mm[i]) - a[i] for i in range(3)]
+        den = sum(v * v for v in ab) or 1.0
+        t = max(0.0, min(1.0, sum(ap[i] * ab[i] for i in range(3)) / den))
+        return [a[i] + t * ab[i] for i in range(3)]
+
+    def GetTwoAdjacentFaces2(self):
+        return [FakeFace(k) for k in self.adjacent]
+
+
+def test_edge_expectation_length_blocks_mis_hit():
+    """y=100 射线打偏到 65mm 长边：min/max_len_mm 应在圆角创建前阻断。"""
+    doc = base.FakeDoc()
+    doc.all_edges = [SpanEdge([0.0, -5.0, 0.0], [0.0, 60.0, 0.0], "long_intersection")]
+    spec = ray([0, 0, 0])
+    spec.update({"min_len_mm": 10.0, "max_len_mm": 12.0})
+    exc = expect_raises(
+        lambda: ops_feature.feat_fillet(fillet_args(doc, [spec])),
+        "EDGE_SELECTION_UNEXPECTED")
+    expect(not doc.FeatureManager.fillet_calls,
+           "命中边长度不符应在 FeatureFillet3 前阻断")
+    expect(doc.selections == [], "阻断后应清空选择集")
+    data = getattr(exc, "data", {})
+    fails = data.get("expectationFailures") or []
+    expect(len(fails) == 1 and fails[0]["ray"] == 1, "应回传射线1不符合项")
+    probs = "；".join(fails[0]["problems"])
+    expect("65.00mm" in probs and "max_len_mm 12.00mm" in probs,
+           "应指出命中边长 65 超出 max_len_mm=12，实际=%r" % probs)
+    edge = fails[0]["edge"]
+    expect(edge.get("curve_type") == "line", "命中边应带 curve_type=line")
+    expect(edge.get("direction_mm") == [0.0, 1.0, 0.0],
+           "命中边应带直边方向 [0,1,0]，实际=%r" % edge.get("direction_mm"))
+    expect("未创建圆角特征" in str(exc), "错误应说明零改动")
+
+
+def test_edge_expectation_length_pass_creates_fillet():
+    doc = base.FakeDoc()
+    doc.all_edges = [SpanEdge([0.0, -5.0, 0.0], [0.0, 60.0, 0.0], "long_target")]
+    spec = ray([0, 0, 0])
+    spec.update({"min_len_mm": 60.0, "max_len_mm": 70.0,
+                 "expect_curve_type": "line"})
+    out = ops_feature.feat_fillet(fillet_args(doc, [spec]))
+    expect(out["edgesSelected"] == 1, "符合长度/类型的边应正常选中")
+    expect(len(doc.FeatureManager.fillet_calls) == 1, "应符合筛选后创建圆角")
+
+
+def test_edge_expectation_forbid_torus_and_wrong_curve_type():
+    doc = base.FakeDoc()
+    doc.all_edges = [SpanEdge([0.0, -5.0, 0.0], [0.0, 5.0, 0.0], "tangent",
+                              adjacent=["plane", "torus"])]
+    spec = ray([0, 0, 0])
+    spec.update({"forbid_adjacent_surface_types": ["torus"]})
+    exc = expect_raises(
+        lambda: ops_feature.feat_fillet(fillet_args(doc, [spec])),
+        "EDGE_SELECTION_UNEXPECTED")
+    expect("torus" in str(exc), "错误应指出邻面含禁选类型 torus")
+    expect(not doc.FeatureManager.fillet_calls, "禁选邻面应在建特征前阻断")
+
+    doc2 = base.FakeDoc()
+    doc2.all_edges = [SpanEdge([0.0, -5.0, 0.0], [0.0, 5.0, 0.0], "line_edge")]
+    spec2 = ray([0, 0, 0])
+    spec2.update({"expect_curve_type": "circle"})
+    exc2 = expect_raises(
+        lambda: ops_feature.feat_fillet(fillet_args(doc2, [spec2])),
+        "EDGE_SELECTION_UNEXPECTED")
+    expect("曲线类型 line" in str(exc2) and "circle" in str(exc2),
+           "错误应指出实际 line 与期望 circle 不符")
+
+
+def test_chamfer_edge_expectation_and_bad_filter():
+    doc = base.FakeDoc()
+    doc.all_edges = [SpanEdge([0.0, -5.0, 0.0], [0.0, 60.0, 0.0], "long")]
+    spec = ray([0, 0, 0])
+    spec.update({"max_len_mm": 12.0})
+    expect_raises(
+        lambda: ops_feature.feat_chamfer({
+            "doc": doc, "width_mm": 2.0, "angle_deg": 45, "edges": [spec],
+        }),
+        "EDGE_SELECTION_UNEXPECTED")
+    expect(not doc.FeatureManager.chamfer_calls, "倒角也应写前阻断")
+    expect(doc.selections == [], "倒角阻断后应清空选择集")
+
+    doc2 = base.FakeDoc()
+    bad = ray([0, 0, 0])
+    bad.update({"min_len_mm": 20.0, "max_len_mm": 10.0})
+    expect_raises(
+        lambda: ops_feature.feat_fillet(fillet_args(doc2, [bad])),
+        "BAD_REQUEST")
+    expect(not doc2.FeatureManager.fillet_calls, "非法筛选参数不应进入 FeatureFillet3")
+    expect(doc2.selections == [], "参数错误后也应清空选择集")
+
+
 def main():
     test_duplicate_rays_block_before_fillet()
     test_two_distinct_rays_succeed_in_one_feature()
@@ -221,8 +350,12 @@ def main():
     test_chamfer_duplicate_rays_blocked()
     test_fillet_failure_reports_tangent_edge_and_clears_selection()
     test_chamfer_failure_diagnostics()
+    test_edge_expectation_length_blocks_mis_hit()
+    test_edge_expectation_length_pass_creates_fillet()
+    test_edge_expectation_forbid_torus_and_wrong_curve_type()
+    test_chamfer_edge_expectation_and_bad_filter()
     print("PASS regression_fillet_edge_preflight: 同边重复/漏选写前阻断 / 双射线成功 / "
-          "torus 切向边诊断 / 前后特征数 / 倒角共用预检")
+          "torus 切向边诊断 / 前后特征数 / 倒角共用预检 / 长度与类型约束防误命中")
 
 
 if __name__ == "__main__":

@@ -40,6 +40,7 @@ from sw_core import (
     _byref_variant,
     _clear_selection,
     _doc_type,
+    _find_sw_exe,
     _select,
     _value,
     connect,
@@ -562,6 +563,119 @@ def suggest_material_names(requested: str, names: list[str], limit: int = 8) -> 
             for s, n, r in scored[:limit]]
 
 
+def find_material_databases() -> list[str]:
+    """列出本机 SolidWorks 安装/用户材料库 .sldmat 全路径（英文库优先）。
+
+    默认 ``database='solidworks materials.sldmat'`` 只是库内相对名，不是路径；
+    以前直接 ``os.path.isfile(db)`` 永远 False，导致 material 静默失败时拿不到
+    ``nameInDb`` 与库内候选。这里按 exe 目录下的 ``lang/*/sldmaterials`` 和
+    ``%ProgramData%/SOLIDWORKS/*/Custom Materials`` 反查真实文件。
+    """
+    dirs: list[str] = []
+    try:
+        exe = _find_sw_exe()
+    except Exception:  # noqa: BLE001
+        exe = ""
+    if exe:
+        lang = os.path.join(os.path.dirname(exe), "lang")
+        if os.path.isdir(lang):
+            try:
+                for lang_name in sorted(os.listdir(lang)):
+                    d = os.path.join(lang, lang_name, "sldmaterials")
+                    if os.path.isdir(d) and d not in dirs:
+                        dirs.append(d)
+            except OSError:
+                pass
+    pds = []
+    for pd in (os.environ.get("ProgramData"), r"C:\ProgramData"):
+        if pd and pd not in pds:
+            pds.append(pd)
+    for pd in pds:
+        root = os.path.join(pd, "SOLIDWORKS")
+        if not os.path.isdir(root):
+            continue
+        try:
+            versions = sorted(os.listdir(root), reverse=True)
+        except OSError:
+            continue
+        for ver in versions:
+            for sub in ("Custom Materials", "自定义材料"):
+                d = os.path.join(root, ver, sub)
+                if os.path.isdir(d) and d not in dirs:
+                    dirs.append(d)
+    files: list[str] = []
+    for d in dirs:
+        try:
+            for name in sorted(os.listdir(d)):
+                if name.lower().endswith(".sldmat"):
+                    p = os.path.join(d, name)
+                    if os.path.isfile(p) and p not in files:
+                        files.append(p)
+        except OSError:
+            pass
+    # 英文默认库排在最前面，方便直接把数据库列表交给调用方选
+    files.sort(key=lambda p: (
+        0 if os.path.basename(p).lower() == DEFAULT_MATERIAL_DB.lower() else 1,
+        0 if os.sep + "english" + os.sep in p.lower() else 1,
+        p.lower(),
+    ))
+    return files
+
+
+def resolve_material_db_path(database: str = "") -> str:
+    """把库名/相对名/全路径解析成真实存在的 .sldmat 路径；找不到回空串。"""
+    db = (database or DEFAULT_MATERIAL_DB).strip()
+    if db and os.path.isfile(db):
+        return os.path.abspath(db)
+    base = os.path.basename(db.replace("/", os.sep)).lower()
+    if not base:
+        return ""
+    for p in find_material_databases():
+        if os.path.basename(p).lower() == base:
+            return p
+    return ""
+
+
+def find_material_across_databases(material: str, exclude_path: str = "",
+                                   limit: int = 8) -> list[dict[str, Any]]:
+    """在所有已发现 .sldmat 里找相近材料名（跨库候选，带来源库名）。
+
+    现场 HT150 不在默认英文库，但 DIN 库里有 ``0.6015 (EN-GJL-150)``。失败诊断
+    给跨库候选比只说"不在库中"更有用。只收 score>=0.5 的候选并按分数降序。
+    """
+    q = (material or "").strip()
+    if not q:
+        return []
+    ex_norm = (os.path.normcase(os.path.abspath(exclude_path))
+               if exclude_path else "")
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for p in find_material_databases():
+        if ex_norm and os.path.normcase(os.path.abspath(p)) == ex_norm:
+            continue
+        try:
+            names = parse_material_names(p)
+        except Exception:  # noqa: BLE001
+            continue
+        for s in suggest_material_names(q, names, limit=3):
+            if float(s.get("score") or 0) < 0.5:
+                continue
+            key = str(s.get("name") or "").lower()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            rows.append({
+                "database": os.path.basename(p),
+                "path": p,
+                "name": s.get("name"),
+                "score": s.get("score"),
+                "reason": s.get("reason"),
+            })
+    rows.sort(key=lambda r: (-float(r.get("score") or 0),
+                             str(r.get("name") or "").lower()))
+    return rows[:max(1, int(limit))]
+
+
 def set_material(doc, material: str, database: str = "") -> dict[str, Any]:
     if not material or not material.strip():
         raise SwError("material 不能为空")
@@ -577,7 +691,29 @@ def set_material(doc, material: str, database: str = "") -> dict[str, Any]:
             f"参数=({config!r}, {db!r}, {material!r})"
         ) from exc
     after = read_material(doc)
-    changed = after["material"] != before["material"]
+    changed = (after["material"] != before["material"]
+               or after.get("materialId") != before.get("materialId"))
+    # SetMaterialPropertyName2 是 void 方法，成功时返回值常为 None；必须以写后
+    # 回读是否变化/是否已是目标值为准，不能要求 apiReturn 为真。
+    applied = bool(changed)
+
+    def _identity(info: dict[str, Any]) -> set[str]:
+        vals: set[str] = set()
+        nm = str(info.get("material") or "").strip().lower()
+        if nm:
+            vals.add(nm)
+        mid = str(info.get("materialId") or "").strip()
+        if mid:
+            vals.add(mid.lower())
+            parts = mid.split("|")
+            if len(parts) >= 2 and parts[1].strip():
+                vals.add(parts[1].strip().lower())
+        return vals
+
+    target_l = material.strip().lower()
+    already_set = (not changed) and (
+        target_l in _identity(before) or target_l in _identity(after))
+    db_path = resolve_material_db_path(db)
     result: dict[str, Any] = {
         "before": before["material"],
         "after": after["material"],
@@ -585,14 +721,16 @@ def set_material(doc, material: str, database: str = "") -> dict[str, Any]:
         "materialIdAfter": after.get("materialId", ""),
         "requested": material,
         "database": db,
+        "databasePath": db_path or None,
         "config": config,
         "apiReturn": api_return,
         "changed": changed,
+        "applied": applied,
+        "alreadySet": already_set,
     }
     # 静默失败（API 返回 False 或材料名没变）时，尽量给出可操作的诊断：
     # 库文件能解析就列相近名；外部库没加载时说明 SW2024 无直接加载 API。
-    if not changed:
-        db_path = db if os.path.isfile(db) else ""
+    if not applied and not already_set:
         if db_path:
             try:
                 names = parse_material_names(db_path)
@@ -601,6 +739,16 @@ def set_material(doc, material: str, database: str = "") -> dict[str, Any]:
                 result["suggestions"] = suggest_material_names(material, names)
             except Exception as exc:  # noqa: BLE001
                 result["dbParseError"] = f"{type(exc).__name__}: {exc}"
+        else:
+            result["databaseNotFound"] = db
+            result["availableDatabases"] = [
+                {"name": os.path.basename(p), "path": p}
+                for p in find_material_databases()
+            ]
+        if result.get("nameInDb") is not True:
+            others = find_material_across_databases(material, exclude_path=db_path)
+            if others:
+                result["otherDatabaseSuggestions"] = others
         result["hint"] = (
             "SetMaterialPropertyName2 未生效。常见原因：①材料名与库内不完全一致"
             "（全/半角、空格、牌号写法）；②外部 .sldmat 未加载——SW2024 没有可直接"

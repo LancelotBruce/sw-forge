@@ -242,10 +242,13 @@ def set_props(args):
 
 @op
 def material(args):
-    """指派零件材料（IPartDoc.SetMaterialPropertyName2）。
+    """指派零件材料（IPartDoc.SetMaterialPropertyName2），未生效时显式报错。
 
-    name 为材料名（如 "45钢"）；database 可空，走默认 solidworks materials.sldmat。
-    回包带 before/after/config/changed；质量属性密度由材料库决定。
+    name 为材料名（如 "45钢"）；database 可空，走默认 solidworks materials.sldmat；
+    database 也可传库名或绝对路径，工具会自动在安装目录里解析真实 .sldmat。
+    回包带 before/after/config/changed/applied/alreadySet；静默失败时不再返回
+    ok:true，而是抛 MATERIAL_NOT_IN_DB / MATERIAL_NOT_APPLIED 并在错误 data
+    里带 nameInDb / suggestions / databasePath。质量属性密度由材料库决定。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -255,18 +258,19 @@ def material(args):
     database = str(args.get("database") or "").strip()
     load_info = None
     # SW2024 没有可直接加载外部材料库的 API（LoadMaterialDatabase 不存在）。
-    # 这里先解析库内材料名：若目标名不在库里，失败时能直接给相近候选。
-    if database and os.path.isfile(database):
+    # 库名是相对名时反查真实 .sldmat，失败时才能给出 nameInDb 与库内候选。
+    db_path = sw_com.resolve_material_db_path(database)
+    if db_path:
         try:
-            db_names = sw_com.parse_material_names(database)
+            db_names = sw_com.parse_material_names(db_path)
             load_info = {
-                "path": database,
+                "path": db_path,
                 "materialCount": len(db_names),
                 "nameInDb": name in db_names,
                 "suggestions": sw_com.suggest_material_names(name, db_names),
             }
         except Exception as exc:  # noqa: BLE001
-            load_info = {"path": database,
+            load_info = {"path": db_path,
                          "parse_error": f"{type(exc).__name__}: {exc}"}
     result = sw_com.set_material(doc, name, database=database)
     # 全路径未命中时，用文件名（SW 已加载该库）再试一次
@@ -283,28 +287,76 @@ def material(args):
     result["doc"] = sw_com.doc_title(doc)
     if load_info is not None:
         result["load"] = load_info
+    applied = bool(result.get("applied") or result.get("changed"))
+    already_set = bool(result.get("alreadySet"))
+    if not applied and not already_set:
+        in_db = result.get("nameInDb")
+        if in_db is None and load_info is not None:
+            in_db = load_info.get("nameInDb")
+        suggestions = result.get("suggestions")
+        if suggestions is None and load_info is not None:
+            suggestions = load_info.get("suggestions")
+        clues = []
+        db_label = result.get("databasePath") or db_path or database or sw_com.DEFAULT_MATERIAL_DB
+        clues.append(f"库={db_label}")
+        if result.get("dbMaterialCount") is not None:
+            clues.append(f"库内 {result.get('dbMaterialCount')} 项")
+        if in_db is False:
+            code = "MATERIAL_NOT_IN_DB"
+            msg = f"材料 {name!r} 不在材料库中"
+        elif in_db is True:
+            code = "MATERIAL_NOT_APPLIED"
+            msg = f"材料 {name!r} 在库内但 SolidWorks 未应用（库可能尚未加载到当前环境）"
+        else:
+            code = "MATERIAL_NOT_APPLIED"
+            msg = f"材料 {name!r} 未应用，且未能解析材料库内容"
+        if suggestions:
+            clues.append("相近候选：" + "、".join(str(s.get("name", "")) for s in suggestions[:4]))
+        other = result.get("otherDatabaseSuggestions") or []
+        if other:
+            clues.append("其他库候选：" + "；".join(
+                "%s → %s" % (o.get("database"), o.get("name"))
+                for o in other[:4]))
+        avail = result.get("availableDatabases")
+        if avail:
+            clues.append("可用库：" + "、".join(str(a.get("name", "")) for a in avail[:5]))
+        err = sw_com.SwError(
+            f"{code}：{msg}（{'；'.join(clues)}）；SetMaterialPropertyName2 "
+            f"apiReturn={result.get('apiReturn')!r}，before={result.get('before')!r}，"
+            f"after={result.get('after')!r}；失败诊断已放在 data，未生效不视为成功"
+        )
+        err.data = result
+        raise err
     return result
 
 @op
 def materials(args):
     """材料诊断：当前材料 + 解析 .sldmat 库内材料名 + 按 requested 给相近建议。
 
-    database 传库文件绝对路径时解析其全部材料名；requested 给目标牌号时回
-    nameInDb 与 suggestions。注意 SW2024 没有"加载外部材料库"的 API：外部库需
-    放入材料目录（工具>选项>文件位置>材料数据库）后重启 SW，或在 UI 中添加。
+    database 为空时自动解析默认 solidworks materials.sldmat 的真实路径；也可传
+    库名或绝对路径。requested 给目标牌号时回 nameInDb 与 suggestions，回包还列
+    availableDatabases（本机发现的 .sldmat）。注意 SW2024 没有"加载外部材料库"
+    的 API：外部库需放入材料目录（工具>选项>文件位置>材料数据库）后重启 SW，
+    或在 UI 中添加。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
     database = str(args.get("database") or "").strip()
     requested = str(args.get("requested") or args.get("name") or "").strip()
+    db_path = sw_com.resolve_material_db_path(database)
 
     out = {
         "current": sw_com.read_material(doc),
         "database": database or sw_com.DEFAULT_MATERIAL_DB,
+        "databasePath": db_path or None,
+        "availableDatabases": [
+            {"name": os.path.basename(p), "path": p}
+            for p in sw_com.find_material_databases()
+        ],
     }
-    if database and os.path.isfile(database):
+    if db_path:
         try:
-            names = sw_com.parse_material_names(database)
+            names = sw_com.parse_material_names(db_path)
             out["materialCount"] = len(names)
             # 库可能有几百条，默认只回前 30；要全量传 list_all=true
             if bool(args.get("list_all")):
@@ -316,10 +368,20 @@ def materials(args):
                 out["requested"] = requested
                 out["nameInDb"] = requested in names
                 out["suggestions"] = sw_com.suggest_material_names(requested, names)
+                if requested not in names:
+                    others = sw_com.find_material_across_databases(
+                        requested, exclude_path=db_path)
+                    if others:
+                        out["otherDatabaseSuggestions"] = others
         except Exception as exc:  # noqa: BLE001
             out["parseError"] = f"{type(exc).__name__}: {exc}"
     elif database:
-        out["databaseError"] = "文件不存在：%s" % database
+        out["databaseError"] = "文件不存在且未在已安装材料库中找到同名文件：%s" % database
+    else:
+        out["databaseError"] = (
+            "未在 SolidWorks 安装目录或用户材料目录找到默认材料库：%s"
+            % sw_com.DEFAULT_MATERIAL_DB
+        )
 
     out["loadNote"] = (
         "SW2024 未暴露加载外部材料库的 API（ISldWorks.LoadMaterialDatabase 不存在）；"

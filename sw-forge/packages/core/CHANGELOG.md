@@ -3,6 +3,13 @@
 ## [0.2.6-beta.1] 2026-12-28（beta 预发布）
 - 预发布打包：包含 `v0.2.5` 之后记录为 `[未发布]` 的改动；其中仍标注“未验收/未实机/待补验”的条目按 beta 口径先行提供，不视为正式版验收结论。正式版 `0.2.6` 待补验后发布。
 
+## [未发布] 2026-12-28（壳体_v2 实战优化：material 静默失败透传 + 默认材料库解析 + plane 偏移自检）
+- `sw_read` 新增 `find_material_databases()` / `resolve_material_db_path()` / `find_material_across_databases()`：按 SLDWORKS.exe 所在目录扫 `lang/*/sldmaterials/*.sldmat` 及 `%ProgramData%/SOLIDWORKS/*/Custom Materials`（英文默认库排最前），把默认相对库名 `solidworks materials.sldmat` 解析成真实路径；跨库候选带来源库名（现场 HT150 不在默认英文库，DIN 库命中的是 `0.6015 (EN-GJL-150)`）。
+- `sw_read.set_material` 回包新增 `applied`/`alreadySet`/`databasePath`；静默失败时解析默认/指定库并回 `nameInDb`/`suggestions`/`otherDatabaseSuggestions`/`availableDatabases`。
+- `ops_props.material`：`applied`/`alreadySet` 都为 false 时不再返回成功，按库内是否存在抛 `MATERIAL_NOT_IN_DB` / `MATERIAL_NOT_APPLIED`，错误 `data` 保留完整诊断与候选；`ops_props.materials` 自动解析默认库、列出 `availableDatabases`，目标不在当前库时给 `otherDatabaseSuggestions`。
+- `sw_datum` 新增 `plane_offset_problem()`；`ref_plane` 建偏移面后比对基点/新点沿基面法向位移与请求距离（容差 max(0.05mm, 0.1%)），不符就 `rollback` 删除新面并抛 `REF_PLANE_OFFSET_MISMATCH`（`data` 带 expected/actual/delta/原点/法向），提示改用 `parallel_to`+`through_mm`。
+- 离线回归：新增 `scripts/regression_material_plane_guards.py` 5 组（静默失败抛错/实际生效与已设置/安装目录自动解析与跨库候选/plane 纯函数/ref_plane 不符回滚）PASS；未改工具/op 数量。实机复验待 SW 空闲后进行（material 生效回读、plane on+distance 现场）。
+
 ## [未发布] 2026-12-28（T52：草图失败路径统一收尾，非 SwError 异常不再残留半成品、不再卡草图编辑态）
 
 - `sw_sketch`：新增 `_attach_exc_diag(exc, diag)` 与 `_fail_sketch_stage(doc, sm, sketch_io_key, sketch_name, what, exc, code=None, message=None)`。收尾顺序固定：容错 `InsertSketch(True)` 退草图 → `_rollback_sketch_if_ours` 只删本次自己的草图 → `SwError` 原样复用、其余包成 `SKETCH_STEP_FAILED`；`{failedStage, cleanup}` 挂到异常 `.data`，`sw_feature.build` 会把它搬进失败回包 `errorData`。

@@ -880,13 +880,31 @@ def _edge_adjacent_surface_types(edge):
 
 
 def _edge_pick_info(edge, origin_mm=None, edge_index=None, with_adjacency=False):
-    """单条命中边的身份信息：优先端点中点/长度，失败时用最近点兜底。"""
+    """单条命中边的身份信息：优先端点中点/长度，失败时用最近点兜底。
+
+    额外带 curve_type（line/circle/other）与直边方向 direction_mm，供调用方
+    在 edges[] 里用长度/类型/邻面约束识别"打偏到另一条边"（T24 现场 y=100
+    射线误命中长 65mm 相贯线，结果生成了 +742 mm³ 的错误圆角）。
+    """
     span = _edge_span_mm(edge)
     out = dict(span) if span else {"mid_mm": None, "len_mm": None}
     if out.get("len_mm") is None:
         lm = _edge_length_mm(edge)
         if lm is not None:
             out["len_mm"] = round(float(lm), 2)
+    meta = _edge_curve_meta(edge)
+    curve_type = meta.get("curve_type") or "other"
+    out["curve_type"] = curve_type
+    for key in ("radius_mm", "diameter_mm", "center_mm"):
+        if meta.get(key) is not None:
+            out[key] = meta[key]
+    if curve_type == "line":
+        a, b = _edge_endpoints_mm(edge)
+        if a is not None and b is not None:
+            vec = [b[i] - a[i] for i in range(3)]
+            norm = math.sqrt(sum(v * v for v in vec))
+            if norm > 1e-9:
+                out["direction_mm"] = [round(v / norm, 4) for v in vec]
     if origin_mm is not None and len(origin_mm) >= 3:
         hit = _closest_point_mm(edge, origin_mm)
         if hit is not None:
@@ -1048,13 +1066,128 @@ def _edge_selection_brief(edge_selections):
     return "；".join(parts)
 
 
+def _parse_edge_expectations(specs):
+    """解析 edges[] 的可选命中边约束（写前筛选，不符合就阻断）。
+
+    每条 spec 支持：
+      min_len_mm / max_len_mm：命中边长度范围（mm，容差 0.05mm）；
+      expect_curve_type / curve_type：line / circle / other 或它们的列表；
+      forbid_adjacent_surface_types：命中边任一邻面类型出现在此列表则拒绝
+        （如 ["torus"] 拒绝既有圆角切向边）。
+    """
+    out = []
+    for idx, spec in enumerate(specs or [], start=1):
+        if not isinstance(spec, dict):
+            out.append({})
+            continue
+        min_len = spec.get("min_len_mm")
+        max_len = spec.get("max_len_mm")
+        parsed_len = {}
+        for key, val in (("min_len_mm", min_len), ("max_len_mm", max_len)):
+            if val is None:
+                parsed_len[key] = None
+                continue
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                raise sw_com.SwError(
+                    "BAD_REQUEST：edges[%d].%s 必须是正数（mm），收到 %r"
+                    % (idx, key, val))
+            if not math.isfinite(num) or num <= 0:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：edges[%d].%s 必须 > 0（mm），收到 %r"
+                    % (idx, key, val))
+            parsed_len[key] = num
+        if (parsed_len["min_len_mm"] is not None
+                and parsed_len["max_len_mm"] is not None
+                and parsed_len["min_len_mm"] > parsed_len["max_len_mm"]):
+            raise sw_com.SwError(
+                "BAD_REQUEST：edges[%d].min_len_mm=%s 大于 max_len_mm=%s"
+                % (idx, parsed_len["min_len_mm"], parsed_len["max_len_mm"]))
+        raw_curve = spec.get("expect_curve_type", spec.get("curve_type"))
+        curve_types = []
+        if raw_curve is not None:
+            items = raw_curve if isinstance(raw_curve, (list, tuple)) else [raw_curve]
+            for ct in items:
+                s = str(ct or "").strip().lower()
+                if s and s not in curve_types:
+                    curve_types.append(s)
+        raw_forbid = spec.get("forbid_adjacent_surface_types")
+        forbid = []
+        if raw_forbid is not None:
+            items = raw_forbid if isinstance(raw_forbid, (list, tuple)) else [raw_forbid]
+            for kind in items:
+                s = str(kind or "").strip().lower()
+                if s and s not in forbid:
+                    forbid.append(s)
+        out.append({
+            "min_len_mm": parsed_len["min_len_mm"],
+            "max_len_mm": parsed_len["max_len_mm"],
+            "expect_curve_type": curve_types,
+            "forbid_adjacent_surface_types": forbid,
+        })
+    return out
+
+
+def _has_edge_expectation(expect):
+    if not expect:
+        return False
+    return (expect.get("min_len_mm") is not None
+            or expect.get("max_len_mm") is not None
+            or bool(expect.get("expect_curve_type"))
+            or bool(expect.get("forbid_adjacent_surface_types")))
+
+
+def _edge_expectation_problems(expect, info):
+    """单条命中边相对 expected filters 的不符合项（空列表=通过）。"""
+    if not _has_edge_expectation(expect):
+        return []
+    probs = []
+    mn = expect.get("min_len_mm")
+    mx = expect.get("max_len_mm")
+    if mn is not None or mx is not None:
+        length = info.get("len_mm")
+        if length is None:
+            probs.append("无法读取命中边长度，不能校验 %s"
+                         % ("min_len_mm=%s" % mn if mn is not None else "")
+                         + ("/" if mn is not None and mx is not None else "")
+                         + ("max_len_mm=%s" % mx if mx is not None else ""))
+        else:
+            lv = float(length)
+            tol = 0.05
+            if mn is not None and lv < float(mn) - tol:
+                probs.append("边长 %.2fmm < min_len_mm %.2fmm" % (lv, float(mn)))
+            if mx is not None and lv > float(mx) + tol:
+                probs.append("边长 %.2fmm > max_len_mm %.2fmm" % (lv, float(mx)))
+    allowed = expect.get("expect_curve_type") or []
+    if allowed:
+        got = str(info.get("curve_type") or "other").strip().lower()
+        if got not in allowed:
+            probs.append("曲线类型 %s 不在 expect_curve_type=%s" % (got, allowed))
+    forbid = set(expect.get("forbid_adjacent_surface_types") or [])
+    if forbid:
+        kinds = {str(k).strip().lower() for k in (info.get("adjacentSurfaceTypes") or [])}
+        bad = sorted(forbid & kinds)
+        if bad:
+            probs.append("邻面含禁选类型 %s" % "/".join(bad))
+    return probs
+
+
 def _preflight_edge_ray_selection(specs, picked, edge_selections, noun, doc):
     """写前核对 edges[] 射线与实体选择集是否一一对应；不满足则零改动阻断。
 
     允许单条射线显式放大容差选中多条边（selected > rays），但要求每条射线都新增边
     且总选中边数不少于射线数；重复命中同边/漏选（selected < rays 或某条射线新增 0 条）
     在调用 FeatureFillet3 / InsertFeatureChamfer 之前阻断，避免半成功特征。
+    若 edges[] 给了 min_len_mm/max_len_mm/expect_curve_type/
+    forbid_adjacent_surface_types 等筛选约束，命中边不符也在建特征前阻断
+    （EDGE_SELECTION_UNEXPECTED），并回传每条射线的具体不符合项。
     """
+    try:
+        expects = _parse_edge_expectations(specs)
+    except sw_com.SwError:
+        _clear_selection(doc)
+        raise
     missing = [item for item in edge_selections
                if int(item.get("selectedCount") or 0) == 0]
     sel = _selected_edge_count(doc)
@@ -1077,6 +1210,48 @@ def _preflight_edge_ray_selection(specs, picked, edge_selections, noun, doc):
             "edgesPicked": len(picked),
             "edgeSelections": edge_selections,
             "raysWithoutNewEdge": [item.get("index") for item in missing],
+        }
+        raise exc
+    failures = []
+    for idx, item in enumerate(edge_selections):
+        expect = expects[idx] if idx < len(expects) else {}
+        if not _has_edge_expectation(expect):
+            continue
+        for info in item.get("selected") or []:
+            probs = _edge_expectation_problems(expect, info)
+            if probs:
+                failures.append({
+                    "ray": item.get("index"),
+                    "problems": probs,
+                    "edge": {
+                        "edgeIndex": info.get("edgeIndex"),
+                        "mid_mm": info.get("mid_mm"),
+                        "hit_mm": info.get("hit_mm"),
+                        "len_mm": info.get("len_mm"),
+                        "curve_type": info.get("curve_type"),
+                        "direction_mm": info.get("direction_mm"),
+                        "adjacentSurfaceTypes": info.get("adjacentSurfaceTypes") or [],
+                    },
+                })
+    if failures:
+        _clear_selection(doc)
+        brief = _edge_selection_brief(edge_selections)
+        detail = "；".join(
+            "射线%s: %s" % (f["ray"], "；".join(f["problems"]))
+            for f in failures)
+        exc = sw_com.SwError(
+            "EDGE_SELECTION_UNEXPECTED：%s edges[] 命中边不符合预期筛选（%s）；"
+            "已阻断且未创建%s特征；%s。请核对 origin_mm 是否打偏到相邻边，必要时"
+            "调整 min_len_mm/max_len_mm/expect_curve_type/"
+            "forbid_adjacent_surface_types，或先用 feat_pick 查 "
+            "mid_mm/len_mm/curve_type/direction_mm/邻面。"
+            % (noun, detail, noun, brief))
+        exc.data = {
+            "edgePoints": len(specs),
+            "edgesSelected": actual,
+            "edgesPicked": len(picked),
+            "edgeSelections": edge_selections,
+            "expectationFailures": failures,
         }
         raise exc
     return actual
@@ -1576,7 +1751,11 @@ def feat_fillet(args):
     """圆角选中边。args: radius_mm（毫米），edges 由前置 pick 已选中。
 
     edges（2026-12-16 新增）：`[{origin_mm,direction_mm,radius_mm}, ...]`，与倒角同款，
-    一次选齐多条边、只建一个圆角特征。
+    一次选齐多条边、只建一个圆角特征。每条边还可带可选筛选约束：
+    min_len_mm / max_len_mm / expect_curve_type(line|circle|other，或列表) /
+    forbid_adjacent_surface_types（如 ["torus"]）；命中边不符合时在建特征前
+    阻断并报 EDGE_SELECTION_UNEXPECTED，data.expectationFailures 列明原因，
+    避免射线打偏到相邻长边后生成错误圆角。
     """
     doc = _target_doc(_sw(args), args)
     radius_mm = float(_need(args, "radius_mm"))
@@ -1671,7 +1850,9 @@ def feat_chamfer(args):
     edges（2026-12-16 新增）：`[{origin_mm,direction_mm,radius_mm}, ...]` —— op 内部
     先用射线把这些边一次性选齐，再发**一次** `InsertFeatureChamfer`，于是特征树里
     只有一个「倒角1」而不是每个棱边一条。旧用法（外部先 `feat_pick` 选好、
-    这里只给 width_mm/angle_deg）完全不变。
+    这里只给 width_mm/angle_deg）完全不变。每条边支持与 feat_fillet 相同的
+    可选约束 min_len_mm/max_len_mm/expect_curve_type/
+    forbid_adjacent_surface_types，不符时写前阻断 EDGE_SELECTION_UNEXPECTED。
     """
     doc = _target_doc(_sw(args), args)
     width_mm = float(_need(args, "width_mm"))

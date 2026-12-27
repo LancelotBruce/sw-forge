@@ -339,6 +339,24 @@ def ref_plane(doc, on: str = "front", distance_mm: float = 50.0, flip: bool = Fa
     }
     axes = ref_plane_axes(feat)
     if axes:
+        base_axes = ref_plane_axes(plane_feat) if plane_feat is not None else None
+        issue = plane_offset_problem(base_axes, axes, float(distance_mm))
+        if issue:
+            rollback(doc, [name])
+            _clear_selection(doc)
+            err = SwError(
+                f"REF_PLANE_OFFSET_MISMATCH：{name!r} 沿 {plane_name!r} 法向的实测偏移 "
+                f"{issue['actualAbsMm']}mm 与请求 {issue['expectedAbsMm']}mm 不符"
+                f"（偏差 {issue['deltaMm']}mm），已回滚删除该基准面；"
+                "请改用 plane(parallel_to=..., through_mm=...) 或核对 flip/方向"
+            )
+            err.data = {
+                "op": "plane",
+                "base": plane_name,
+                "rolledBack": name,
+                **issue,
+            }
+            raise err
         out["axes"] = axes
     if axes:
         try:
@@ -346,6 +364,46 @@ def ref_plane(doc, on: str = "front", distance_mm: float = 50.0, flip: bool = Fa
         except spatial.SpatialError as exc:
             out["spatialFrameError"] = "%s：%s" % (exc.code, exc.message)
     return out
+
+
+def plane_offset_problem(base_axes: dict | None, new_axes: dict | None,
+                         distance_mm: float, tol_mm: float = 0.05) -> dict | None:
+    """校验新建偏移基准面原点沿基面法向的实际位移是否等于请求距离。
+
+    现场（壳体_v2）：plane(on=..., distance_mm=40, flip=true) 回包 origin 仍是 0，
+    即 SW 没按请求偏移，但以前照样返回成功。返回 None 表示通过/缺坐标无法判定；
+    返回 dict 表示明确不符，由调用方 rollback 并报 REF_PLANE_OFFSET_MISMATCH。
+    """
+    if not base_axes or not new_axes:
+        return None
+    try:
+        o0 = [float(v) for v in base_axes["origin_mm"]]
+        o1 = [float(v) for v in new_axes["origin_mm"]]
+        n = [float(v) for v in base_axes["n"]]
+    except (KeyError, TypeError, ValueError):
+        return None
+    if len(o0) < 3 or len(o1) < 3 or len(n) < 3:
+        return None
+    norm = math.sqrt(sum(v * v for v in n))
+    if norm < 1e-9:
+        return None
+    n = [v / norm for v in n]
+    signed = sum((o1[i] - o0[i]) * n[i] for i in range(3))
+    want = abs(float(distance_mm))
+    actual_abs = abs(signed)
+    delta = abs(actual_abs - want)
+    if delta <= max(tol_mm, want * 1e-3):
+        return None
+    return {
+        "expectedAbsMm": round(want, 4),
+        "actualAbsMm": round(actual_abs, 4),
+        "actualSignedMm": round(signed, 4),
+        "deltaMm": round(delta, 4),
+        "baseOriginMm": [round(v, 4) for v in o0],
+        "newOriginMm": [round(v, 4) for v in o1],
+        "baseNormal": [round(v, 6) for v in n],
+        "baseAxesDegenerate": False,
+    }
 
 
 def ref_plane_axes(feat) -> dict[str, list[float]] | None:

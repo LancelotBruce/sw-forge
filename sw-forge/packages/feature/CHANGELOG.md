@@ -2,6 +2,12 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-28（feat_fillet / feat_chamfer 选边防误命中：长度/曲线类型/邻面筛选写前阻断）
+- 现场：壳体_v2 的 y=100 射线误命中长 65mm 相贯线（期望约 10mm 边），旧写前预检只查漏选/重复，仍生成 +742 mm³ 的错误圆角。
+- `_edge_pick_info` 命中边回执补 `curve_type`（line/circle/other）、圆/弧 `radius_mm`/`diameter_mm`/`center_mm` 与直边 `direction_mm`，`feat_pick` / 失败诊断看到的命中边信息更全，便于调用方核对是否打偏。
+- `feat_fillet` / `feat_chamfer` 的 `edges[]` 每项新增可选筛选：`min_len_mm` / `max_len_mm`（容差 0.05mm）、`expect_curve_type`（字符串或列表）、`forbid_adjacent_surface_types`（如 `["torus"]`）。`_preflight_edge_ray_selection` 在调用 `FeatureFillet3`/`InsertFeatureChamfer` 之前校验，命中边不符合抛 `EDGE_SELECTION_UNEXPECTED`（零改动、清选择集，`data.expectationFailures[]` 带射线号、命中边长度/类型/方向/邻面与具体不符合项）；非法筛选参数写前 `BAD_REQUEST` 并清选择集。
+- 离线回归：`scripts/regression_fillet_edge_preflight.py` 扩到 11 项（长度超限阻断且零特征、长度/类型匹配放行、torus 邻面禁选、line/circle 类型不符、倒角共用与坏参清理）ALL PASS；`regression_fillet_ray_tolerance.py` PASS；未改工具/op 数量。实机复核待 SW 空闲后进行。
+
 ## [未发布] 2026-12-28（hole_wizard 面法向别名兼容 + 面上草图平面过滤）
 
 - 根因：壳体_v2 打孔连续 4 次 `WIZARD_VERIFY_FAILED / COM_ERROR：草图没开始（面可能没选中）`，调用方把 `face_normal` 写成 `face_normal_mm`，旧代码只读 `face_normal` 且静默忽略多余键，法向变空后按点找面可能选中非平面/错误面，`InsertSketch` 不进入草图但错误含糊。

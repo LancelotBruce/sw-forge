@@ -2000,7 +2000,7 @@
       "name": "material",
       "package": "core",
       "file": "packages/core/py/ops_props.py",
-      "doc": "指派零件材料（IPartDoc.SetMaterialPropertyName2）。",
+      "doc": "指派零件材料（IPartDoc.SetMaterialPropertyName2），未生效时显式报错。",
       "support": {
         "level": "stable"
       }
