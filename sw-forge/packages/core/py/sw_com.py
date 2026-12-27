@@ -344,6 +344,7 @@ from sw_drawing import (
     _find_open_model,
     _fit_views_in_sheet,
     _model_hole_diameter_counts,
+    _model_cosmetic_threads,
     _mt_map,
     _normalize_line_mm,
     _note_record,

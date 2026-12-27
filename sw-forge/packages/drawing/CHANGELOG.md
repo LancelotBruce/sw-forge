@@ -1,5 +1,11 @@
 # sw-forge-drawing CHANGELOG
 
+## [未发布] 2026-12-28（T42：drawing_review 缺标候选清单）
+- `drawing_review` 新增 `checks.missingDims`：把模型侧清单（`_collect_model_dims` 现同时返回 `holesMm` 圆柱面按直径计数与 `threads` CosmeticThread 规格计数）与图面尺寸文字（`texts` + `valueMm`）做差集，输出 `candidates[{kind:hole|thread|dimension,label,valueMm,count,dimName,feature,marked,priority,reason,suggest}]` 与 `total/truncated/toleranceMm/drawingTokens`；有缺项时附 `MISSING_DIM_CANDIDATES` WARN（不升 ERROR，`summary.passed` 不受影响）。
+- 纯规则实现在 `packages/core/py/drawing_missing_dims.py`：`tokenize_texts` 识别 `Ø/R/M` 与裸数字（`3×M8` 取数量 3、`4xM8` 也认），`missing_candidates` 先报孔/螺纹（priority 1）再报模型尺寸（已标记 priority 2、未标记 3），M8 螺纹孔壁不再重复报 `3×Ø8`；候选里的 `suggest` 只给 `drawing_pick`+`drawing_dimension` 的建议形状，**不自动补标**。
+- `ops_drawing.drawing_title` 的 `scale` 改收数值或 `"1:2"` 字符串（走 `sw_com.drawing_set_sheet_scale` 的整数分子/分母修复，见 core CHANGELOG）。
+- 回归：新增 `scripts/regression_t42_missing_dims.py` 4/4 PASS；`regression_t42_dim_text.py` 10/10、`regression_drawing_review_g1.py` 9/9、`regression_p9_drawing_export.py` 5/5 全 PASS。**实机验收：未验收**（待 SW 空闲确认 `holesMm/threads` 在真实模型上能读出来、`checks.missingDims` 的候选与人工判断一致）。
+
 ## [未发布] 2026-12-26（P9：工程图视图清单与 SVG 导出）
 - `drawing_review` 顶层新增 `views`、`checks.viewList`：逐视图输出 `name/type/typeName/kind/positionMm/centerMm/outlineMm/scale/scaleRatio/useSheetScale/orientation/annotationCount/dimCount`；`sw_dwg_review` 文本同步打印视图清单；纯离线 `build_report` 兼容旧输入（缺 `positionMm` 时从 `centerMm` 回退）。
 - `drawing_export` / `sw_dwg_export` 新增 `svg` 格式：SW `SaveAs` 先导临时 DXF，再由新增纯标准库 `dxf_svg.py` 转独立 SVG（支持 LINE/CIRCLE/ARC/LWPOLYLINE 凸度/SPLINE/ELLIPSE/SOLID/TEXT/MTEXT/HATCH 边界/INSERT/DIMENSION 块展开，自动包围盒与 mm 尺寸）；临时 DXF 用后清理，不改变 `sw_document.save_as` 原生白名单。

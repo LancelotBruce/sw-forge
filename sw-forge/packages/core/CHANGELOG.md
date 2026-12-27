@@ -1,5 +1,10 @@
 # 版本记录
 
+## [未发布] 2026-12-28（T42：缺标候选清单内核）
+- 新增 `packages/core/py/drawing_missing_dims.py`（纯规则、无 COM）：`tokenize_texts` 从图面尺寸文字里抽裸数字/`Ø`/`R`/`M` 规格（`3×M8` 计 3 处），`missing_candidates` 把模型清单（`modelDims` 值+标记状态、`holesMm` 圆柱面按直径计数、`threads` 装饰螺纹规格计数）与图面已有值做容差差集（默认 0.1 mm），输出带 `priority/reason/suggest` 的候选；M8 螺纹孔壁（Ø8）不再重复报孔；`limit` 截断并给 `truncated`。
+- `sw_com` 导出 `_model_cosmetic_threads`（原先只在 `sw_drawing` 内部用），供 `drawing_review` 读螺纹规格做差集；只读调用，不改任何标记状态。
+- 回归：`scripts/regression_t42_missing_dims.py` 4/4 PASS（tokenize、孔/螺纹/模型尺寸候选、M8 孔壁去重、优先级排序、limit 截断、`build_report` 接线与 WARN 不升 ERROR）。**实机验收：未验收**（`holesMm/threads` 真实读取待 SW 空闲补验）。
+
 ## [未发布] 2026-12-28（T45/T41：drawing 入参契约与布局写前阻断，纯离线改动）
 - 新增 `packages/core/py/drawing_params.py`（纯规则、无 COM）：`VIEW_ALIASES` 把中英文视图名/大小写/前导 `*` 统一收敛到 `front/back/left/right/top/bottom/iso/dimetric/trimetric/current`；`normalize_views` 支持数组或中英文逗号分隔字符串、去空白去重，非法键一次性报出可用英文键与中文别名；`parse_layout_policy` 归一 `block/suggest/allow`（拼错直接报错，不静默退回照写）；`model_candidates`/`pick_existing` 生成并择优"文档名 → 候选绝对路径"（自动补 `.SLDPRT/.SLDASM`、按搜索目录拼接、展开环境变量）；`guard_verdict` 把 `drawing_layout_fit` 的 `needsAdjustment` 建议转成阻断令（建议算不出来时明确不阻断）。
 - `drawing` op（`ops_document.py`）：`views` 改为先经 `drawing_params.normalize_views` 归一（现场传 `前视/上视/右视/等轴测` 曾直接 `BAD_REQUEST 不认识的视图`）；`model` 改为"已打开文档（按文件名/文档标题，忽略扩展名）→ 绝对路径与补扩展名 → `save` 目录/新增 `modelDirs`/工作区 `out|tests`/cwd 同名"依次解析，`NO_FILE` 回包列实际尝试过的候选，不再把文档名拼成 `packages/core/py/xxx` 这种误导路径；新增 `layoutPolicy`（默认 `block`）与 `allowLayoutOverflow` 简写。

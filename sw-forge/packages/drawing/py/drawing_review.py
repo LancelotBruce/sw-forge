@@ -93,13 +93,15 @@ def build_report(sheet: dict[str, Any] | None = None,
                  expected_views: list[str] | None = None,
                  expected_view_count: int | None = None,
                  expect_title: dict[str, Any] | None = None,
-                 title_block: dict[str, Any] | None = None) -> dict[str, Any]:
+                 title_block: dict[str, Any] | None = None,
+                 missing_dims: dict[str, Any] | None = None) -> dict[str, Any]:
     """把只读采集结果规整成自检报告（纯函数，离线可测）。
 
     sheet: {name, sizeMm:[w,h], scale, ...}
     views: [{name,typeName,kind,outlineMm,scale,dimCount}]
     dims:  [{name,view,viewKind,valueMm,dimType,textMm,texts:[...]}]
     model_dims: {model,path,scanned,marked,unmarked,dimensions:[{name,marked,...}]}
+    missing_dims: drawing_missing_dims 的结果（缺标候选清单，可选）
     title_block: {available, noteCount, notes:[{name,text,propertyLink}]}
     expected_views / expected_view_count: 出图验收期望的视图名/数量
     expect_title: {name/code/material 或 名称/代号/材料} 标题栏期望值
@@ -447,6 +449,43 @@ def build_report(sheet: dict[str, Any] | None = None,
         title_check = {"status": "skipped", "note": note, "issues": []}
     issues.extend(title_issues)
 
+    # ---------------- 4.5) 缺标候选清单（T42） ----------------
+    missing_check: dict[str, Any]
+    if isinstance(missing_dims, dict):
+        candidates = [c for c in (missing_dims.get("candidates") or [])
+                      if isinstance(c, dict)]
+        missing_check = {
+            "status": missing_dims.get("status")
+                      or ("warn" if candidates else "pass"),
+            "total": int(missing_dims.get("total") or len(candidates)),
+            "truncated": bool(missing_dims.get("truncated")),
+            "toleranceMm": missing_dims.get("toleranceMm"),
+            "drawingTokens": missing_dims.get("drawingTokens"),
+            "candidates": candidates,
+            "note": missing_dims.get("note"),
+        }
+        if missing_dims.get("error"):
+            missing_check["error"] = missing_dims["error"]
+        if candidates:
+            codes = {}
+            for c in candidates:
+                codes[str(c.get("kind") or "?")] = codes.get(str(c.get("kind") or "?"), 0) + 1
+            item = _issue(
+                "WARN", "MISSING_DIM_CANDIDATES",
+                "图面缺 %d 条候选标注（%s），可用 drawing_pick + drawing_dimension 补标"
+                % (len(candidates),
+                   "、".join("%s %d" % (k, v) for k, v in sorted(codes.items()))),
+                candidates=len(candidates), kinds=codes,
+            )
+            issues.append(item)
+            missing_check["issue"] = item
+    else:
+        missing_check = {
+            "status": "skipped",
+            "note": "未取到模型尺寸/孔/螺纹清单，缺标清单跳过",
+            "candidates": [],
+        }
+
     # ---------------- 汇总 ----------------
     if not model_views:
         msg = "当前图纸没有任何模型视图"
@@ -492,6 +531,7 @@ def build_report(sheet: dict[str, Any] | None = None,
             "dimensionText": dim_text_check,
             "modelDimensions": model_check,
             "titleBlock": title_check,
+            "missingDims": missing_check,
         },
         "views": view_list,
         "issues": issues,
@@ -645,14 +685,74 @@ def _collect_model_dims(drw) -> dict[str, Any]:
                 pass
             dims.append(rec)
 
-    return {
+    holes: dict[str, int] = {}
+    try:
+        for dia, count in (sw_com._model_hole_diameter_counts(model_doc) or {}).items():
+            cnt = int(count or 0)
+            if cnt > 0:
+                holes["%g" % round(float(dia), 3)] = cnt
+    except Exception as exc:  # noqa: BLE001 —— 孔统计失败只降级缺标清单
+        holes = {}
+        stat_err = "%s: %s" % (type(exc).__name__, str(exc)[:120])
+    else:
+        stat_err = None
+
+    threads: dict[str, int] = {}
+    try:
+        spec = sw_com._model_cosmetic_threads(model_doc) or {}
+        for entry in spec.get("entries") or []:
+            name = str(entry.get("threadSpec") or "").upper().strip()
+            if name:
+                threads[name] = threads.get(name, 0) + 1
+    except Exception as exc:  # noqa: BLE001
+        threads = {}
+        stat_err = stat_err or "%s: %s" % (type(exc).__name__, str(exc)[:120])
+
+    out = {
         "available": True,
         "model": ref.get("title") or ref.get("path"),
         "path": ref.get("path"),
         "view": ref.get("view"),
         "scanned": len(dims),
         "dimensions": dims,
+        "holesMm": holes,
+        "threads": threads,
     }
+    if stat_err:
+        out["statsError"] = stat_err
+    return out
+
+
+def _build_missing_dims(model_dims: dict[str, Any],
+                        dims: list[dict[str, Any]]) -> dict[str, Any]:
+    """T42：模型清单 ⇄ 图面文字差集，产出缺标候选（纯规则，见 drawing_missing_dims）。
+
+    只读：候选里的 ``suggest`` 只是建议的 ``drawing_pick``/``drawing_dimension``
+    调用形状，绝不自动补标。孔壁统计会把外圆柱凸台一并计入，因此候选里写明
+    "外圆柱也会计入，请按需采用"，不做成判定性错误。
+    """
+    import drawing_missing_dims as md  # noqa: PLC0415
+
+    texts: list[str] = []
+    for rec in dims or []:
+        if not isinstance(rec, dict):
+            continue
+        for text in rec.get("texts") or []:
+            if text not in (None, ""):
+                texts.append(str(text))
+        if rec.get("valueMm") is not None:
+            texts.append(str(rec.get("valueMm")))
+    inventory = {
+        "modelDims": [d for d in (model_dims.get("dimensions") or [])
+                      if isinstance(d, dict)],
+        "holesMm": model_dims.get("holesMm") or {},
+        "threads": model_dims.get("threads") or {},
+    }
+    report = md.missing_candidates(inventory, texts)
+    report["status"] = "warn" if report.get("candidates") else "pass"
+    report["note"] = ("孔候选来自圆柱面统计，外圆柱凸台也会计入，请按需采用；"
+                      "候选只作建议，不自动补标")
+    return report
 
 
 def _collect_title_block(drw, expected_values: list[str] | None = None) -> dict[str, Any]:
@@ -733,8 +833,17 @@ def review_drawing(drw, margin_mm: float = 4.0, include_model_dims: bool = True,
     except Exception as exc:  # noqa: BLE001
         title_block = {"available": False, "note": "%s: %s" % (
             type(exc).__name__, str(exc)[:120]), "notes": []}
+    missing = None
+    if model_dims.get("available") or model_dims.get("holesMm") or model_dims.get("threads"):
+        try:
+            missing = _build_missing_dims(model_dims, dims)
+        except Exception as exc:  # noqa: BLE001 —— 缺标清单失败不能拖垮其余检查
+            missing = {"status": "error",
+                       "error": "%s: %s" % (type(exc).__name__, str(exc)[:160]),
+                       "candidates": []}
     return build_report(sheet=sheet, views=views, dims=dims, model_dims=model_dims,
                         margin_mm=margin_mm, scale_tol=scale_tol, limit=limit,
                         expected_views=expected_views,
                         expected_view_count=expected_view_count,
-                        expect_title=expect_title, title_block=title_block)
+                        expect_title=expect_title, title_block=title_block,
+                        missing_dims=missing)
