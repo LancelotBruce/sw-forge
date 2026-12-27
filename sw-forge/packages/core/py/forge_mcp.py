@@ -582,8 +582,13 @@ LEGACY_TOOLS = [
                        "action=capture 单视角抓拍，args 支持 view/path/width/height/out_width/out_height/"
                        "zoom_features（特写取景，一个或多个特征名；放大护手等局部细节）、"
                        "bg（dark/mid/light/#RRGGBB 检查背景）、inspection（临时低 emission 检查银材质，拍完还原）；"
-                       "view/capture 都支持可选 section 参数（true/基准面名/对象，字段同 section op）："
+                       "view/capture 都支持可选 section 参数（true / \"auto\" / 基准面名 / 对象，字段同 section op）："
+                       "section:\"auto\" 按包围盒最短轴过中点自动剖切，适合先看内腔/壁厚；"
                        "自动开剖面→拍照→关闭剖面→恢复调用前视角/平移/缩放，回包 section.applied/cleaned/viewRestored；"
+                       "也支持可选 tint 参数（true / \"faces\" / \"bodies\" / {targets:[...]}，字段同 diag_tint）："
+                       "拍前临时特征着色、拍完自动恢复调用前正式外观/诊断状态，回包 tint.applied/restored；"
+                       "带 tint 的图只作内部对照（diagnosticColor=true），不得当干净成品图交付；"
+                       "做内部对照时把 section 与 tint 一起用，别只看默认外观猜。"
                        "诊断着色门禁：诊断来源覆盖（sidecar active 或命中 diag_tint 调色板）默认拒拍（DIAG_TINT_ACTIVE/DIAG_COLOR_RESIDUE），"
                        "非诊断调色板正式外观（如 Hole Wizard 白色孔壁、模型正式配色）自动告警放行（colorGate=bypass_formal）；"
                        "内部校验图传 allow_diag_color:true、临时色可 auto_clear_diag:true 先清再拍、调色板同色但确属正式配色传 allow_color_override:true；"
@@ -597,7 +602,7 @@ LEGACY_TOOLS = [
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["view", "capture", "section"],
-                           "description": "view=四视图看板（默认）；capture=单视角抓拍（可带 zoom_features 特写）；section=单独设剖面（on/face_point_mm/offset_mm/rot_x_deg/rot_y_deg/reverse/cap，需自己 remove）；view/capture 可在 args 里加 section 自动开-拍-关-恢复视角"},
+                           "description": "view=四视图看板（默认）；capture=单视角抓拍（可带 zoom_features 特写）；section=单独设剖面（on/face_point_mm/offset_mm/rot_x_deg/rot_y_deg/reverse/cap，需自己 remove）；view/capture 可在 args 里加 section（true/\"auto\"/基准面名/对象）和 tint（true/\"faces\"/\"bodies\"/对象）自动开-拍-关-恢复视角并恢复临时特征着色"},
                 "doc": {"type": "string"},
                 "args": _OBJ,
             },
@@ -842,6 +847,27 @@ def _op_package(name):
     return _package_from_path(path)
 
 
+# 2026-12-28 日志审计后的休眠/实验性标记：这些包在真实建模件里调用为 0。
+# 只在发现/描述结果里做软标注，不阻断调用；明确需要网格/钣金/DFM/参数方程时再启用。
+_DORMANT_PACKAGES = {
+    "mesh": "2026-12-28 日志审计：真实建模调用 0 次，整包休眠/实验性，非必要不优先调用",
+    "sheetmetal": "2026-12-28 日志审计：真实建模调用 0 次，休眠，等钣金任务再启用",
+    "analysis": "2026-12-28 日志审计：真实建模调用 0 次，休眠，等 DFM/参考核验任务再启用",
+}
+_DORMANT_OPS = {
+    "param_check": "param 包除 param_list 外真实建模调用为 0，当前休眠/实验性",
+    "param_config": "param 包除 param_list 外真实建模调用为 0，当前休眠/实验性",
+    "param_equation": "param 包除 param_list 外真实建模调用为 0，当前休眠/实验性",
+    "param_set": "param 包除 param_list 外真实建模调用为 0，当前休眠/实验性",
+}
+
+
+def _dormant_note(pkg, name):
+    if pkg in _DORMANT_PACKAGES:
+        return _DORMANT_PACKAGES[pkg]
+    return _DORMANT_OPS.get(name)
+
+
 def _entry_meta(name, kind):
     if kind == "tool":
         pkg = _TOOL_PACKAGE.get(name, "core")
@@ -849,11 +875,16 @@ def _entry_meta(name, kind):
     else:
         pkg = _op_package(name)
         risk = doc_guard.risk(name)
-    return {
+    meta = {
         "package": pkg,
         "risk": risk,
         "support_level": support_levels.level(name) or "stable",
     }
+    dormant = _dormant_note(pkg, name)
+    if dormant:
+        meta["dormant"] = True
+        meta["dormantNote"] = dormant
+    return meta
 
 
 def _support_fields(name):
@@ -898,7 +929,7 @@ def _catalog():
     rows = []
     for tool in LEGACY_TOOLS:
         meta = _entry_meta(tool["name"], "tool")
-        rows.append({
+        row = {
             "name": tool["name"],
             "kind": "tool",
             "description": tool.get("description", ""),
@@ -907,10 +938,14 @@ def _catalog():
             "package": meta["package"],
             "risk": meta["risk"],
             "support_level": meta["support_level"],
-        })
+        }
+        if meta.get("dormant"):
+            row["dormant"] = True
+            row["dormantNote"] = meta.get("dormantNote", "")
+        rows.append(row)
     for name in sorted(OPS):
         meta = _entry_meta(name, "op")
-        rows.append({
+        row = {
             "name": name,
             "kind": "op",
             "description": _op_description(name),
@@ -918,7 +953,11 @@ def _catalog():
             "package": meta["package"],
             "risk": meta["risk"],
             "support_level": meta["support_level"],
-        })
+        }
+        if meta.get("dormant"):
+            row["dormant"] = True
+            row["dormantNote"] = meta.get("dormantNote", "")
+        rows.append(row)
     return rows
 
 
@@ -983,6 +1022,9 @@ def _search_catalog(query, limit=8, kind="all", pack="any", risk="any"):
         }
         if entry.get("offline"):
             row["offline"] = True
+        if entry.get("dormant"):
+            row["dormant"] = True
+            row["dormantNote"] = entry.get("dormantNote", "")
         row["callHint"] = (
             "sw_call_tool(name=%r, arguments={...})" % entry["name"]
         )
@@ -1066,6 +1108,9 @@ def _gateway_describe(args):
             "callExample": {"tool": "sw_call_tool",
                             "arguments": {"name": name, "arguments": {}}},
         }
+        if meta.get("dormant"):
+            body["dormant"] = True
+            body["dormantNote"] = meta.get("dormantNote", "")
         body.update(_support_fields(name))
         return _json_content(body)
     if name in OPS:
@@ -1084,6 +1129,9 @@ def _gateway_describe(args):
             "callExample": {"tool": "sw_call_tool",
                             "arguments": {"name": name, "arguments": {}}},
         }
+        if meta.get("dormant"):
+            body["dormant"] = True
+            body["dormantNote"] = meta.get("dormantNote", "")
         body.update(_support_fields(name))
         return _json_content(body)
     return _json_content({

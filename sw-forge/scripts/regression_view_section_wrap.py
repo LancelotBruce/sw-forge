@@ -239,13 +239,17 @@ def main():
     src_view = (ROOT / "packages/core/py/ops_view.py").read_text(encoding="utf-8")
     expect(src_view.count("with section_ctx as section_session:") == 3,
            "view/capture(viewport)/capture(window) 三处都要包 section_ctx")
-    expect("_section_spec(args)" in src_view, "view/capture 未解析 section 参数")
+    expect("_section_spec(args, doc=doc" in src_view, "view/capture 未解析 section 参数")
     expect("section_session.fields()" in src_view, "回包未挂 section 字段")
+    expect("tint_ctx" in src_view and "_TransientTint" in src_view,
+           "view/capture 未接入临时 tint 上下文")
     expect('shot.dirty_state_fields(dirty_before, dirty_after, "view")' in src_view,
            "view 原有 dirty 字面量接线不能破坏")
     src_mcp = (ROOT / "packages/core/py/forge_mcp.py").read_text(encoding="utf-8")
     expect("view/capture 都支持可选 section 参数" in src_mcp,
            "forge_mcp 的 sw_view 描述未提到 section 参数")
+    expect("tint" in src_mcp and "section:\\\"auto\\\"" in src_mcp,
+           "forge_mcp 的 sw_view 描述未提到 tint / section:auto")
     print("PASS regression_view_section_wrap (6 parse + 5 session + 5 wiring)")
 
 

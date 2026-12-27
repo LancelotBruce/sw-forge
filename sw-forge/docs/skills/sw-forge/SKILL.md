@@ -60,7 +60,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 | `sw_build` | 建模主入口：`steps[]` 只认 sketch/plane/extrude/cut/revolve/loft/sweep；extrude/cut 可带 `thin`；`sweep` 可带 `twist`/`twist_angle_deg`；`atomic=true` 失败回滚；两步提交先 `plan:true` 预检拿 `plan_digest`，再原样带 `plan_digest` 提交 |
 | `sw_feat` | `op=fillet/chamfer/shell/mirror/pattern/helix/hole/hole_wizard/draft/edit/project_curve/pick/split_line/sweep_cut/axis/flex/suppress/unsuppress`；其余特征走 `sw_op` |
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
-| `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features`）/ `section`（剖面是显示态不是特征）；`view`/`capture` 的 `args.section` 可选 true/基准面名/对象，自动开剖面→拍照→关闭剖面→恢复调用前视角/平移/缩放 |
+| `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features`）/ `section`（剖面是显示态不是特征）；`view`/`capture` 的 `args.section` 可选 true/`"auto"`/基准面名/对象（`"auto"` 取包围盒最短轴过中点自动剖切），自动开剖面→拍照→关闭剖面→恢复调用前视角/平移/缩放；`args.tint` 可选 true/`"faces"`/`"bodies"`/对象，拍前临时特征着色、拍完自动恢复原正式外观，回包 `section`/`tint` 给出 applied/restored |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
 | `sw_op` | 兜底：任意 op 名 + 参数，142 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
 
@@ -100,7 +100,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 
 1. **看图先落约束账本**再动手：参数/关键截面、参考体积与表面积、颜色面对应关系、待验证假设与不确定项，四条分开写，不把猜测写成已知。
 2. **二维投影 ≠ 三维截面**：角梁按顶视投影画成等长矩形块会做胖（实测单梁 5829 mm³ vs 教程轮廓 3719 mm³，高估 57%），斜置/被截断的构件必须按真实截断关系（如眼环外圆柱截断）建模。
-3. **建完强制回测**：`view` 四视图 + `mass_properties`/bbox/关键面面积回读，同视角与参考图对照；对照时背景调色与特征调色并用：背景/`inspection` 解决轮廓、遮挡、高光反差，`diag_tint` 面/体分色区分特征、分面、内腔，两者不二选一、不分先后；只看外形与总表面积会漏内壁/内腔问题（内壁凸起实测体积只差 9.2 mm³ 却是另一处 2.5 L 级差异的干扰项）；内腔/壁厚/内部台阶用 `view`/`capture` 的 `section` 参数出剖视图（工具自动开、拍、关并恢复视角），不要只靠外观图猜。
+3. **建完强制回测**：`view` 四视图 + `mass_properties`/bbox/关键面面积回读，同视角与参考图对照；对照时背景调色与特征调色并用：背景/`inspection` 解决轮廓、遮挡、高光反差，`diag_tint` 面/体分色区分特征、分面、内腔，两者不二选一、不分先后；只看外形与总表面积会漏内壁/内腔问题（内壁凸起实测体积只差 9.2 mm³ 却是另一处 2.5 L 级差异的干扰项）；内腔/壁厚/内部台阶用 `view`/`capture` 的 `section` 参数出剖视图（先试 `section:"auto"`，需要指定方向再给基准面名，工具自动开、拍、关并恢复视角）；特征分面/内腔对照用 `tint:true`（或 `tint:"faces"`/`"bodies"`/targets 对象）让工具临时上色并拍后自动恢复，不要只靠外观图猜。
 4. **工程图不靠肉眼**：`drawing_review`（含 `checks.missingDims` 缺标候选）+ PDF/文字回读 + `drawing_check file`，先出报告再判。
 5. **不先上通用视觉模型**：先用 3–5 道题量返工次数/漏看尺寸/体积偏差是否真下降，再决定是否投入。
 
@@ -134,10 +134,10 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 - **feature（32）**：`probe` `list_edges` `feat_pick` `feat_fillet` `feat_chamfer` `feat_shell` `feat_draft` `feat_edit` `feat_mirror` `feat_pattern` `feat_rib` `feat_helix` `feat_sweep_cut` `feat_dome` `feat_flex` `feat_move_body` `feat_project_curve` `feat_split_line` `feat_hole` `hole_std` `hole_table` `hole_wizard` `hole_wizard_table` `thread` `thread_table` `cosmetic_thread` `feat_delete` `feat_rename` `sketch_cleanup` `sketch_info` `feat_suppress` `feat_unsuppress`
 - **drawing（17）**：`drawing_title` `drawing_annotate` `drawing_section` `drawing_export` `drawing_pick` `drawing_dimension` `drawing_dimensions` `drawing_tolerance` `drawing_roughness` `drawing_datum` `dwg_bom` `dwg_read_bom` `dwg_sheet` `dwg_detail_view` `gb_lookup` `drawing_check` `drawing_review`
 - **surface（10）**：`surf_revolve` `surf_sweep` `surf_loft`（支持语义选择器/选择组）`surf_fill`（开放 Options/分辨率/曲率控制）`surf_net_blend`（边界曲面）`surf_stitch` `surf_thicken` `surf_planar` `surf_extrude` `surf_trim`（标准剪裁，支持相交曲面自动 3D 交叉曲线、Remove/Keep selections 用 `points` 点坐标选片，默认 Split all + Natural）
-- **mesh（13）**：`mesh_import` `mesh_info` `mesh_compare` `mesh_to_surface`（版本不适配）；离线逆向 `mesh_components` `mesh_slice` `mesh_views` `mesh_shape_compare` `mesh_convert`（多格式转 STL/3MF，写后回读）`mesh_repair`（去重/法线/补洞/减面，修复前后报告）；外部适配 `cad_to_mesh`（STEP/IGES→STL）`import_step`（STEP/IGES→可编辑 SLDPRT，校验实体数）`blender_convert`（BLEND/FBX 等经 Blender 互转）
-- **param（5）**：`param_list` `param_set` `param_config` `param_equation` `param_check`（`param_set` 多配置逐配置回读，失败整批回滚，见 `results[].perConfig`/`rolledBack`/`rollbackFailed`；两者支持装配体 `component` 维度，读/写目标组件零件并按组件引用配置，`param_set` 可加 `save=true` 保存目标零件）
-- **sheetmetal（1）**：`sheet_metal`
-- **analysis（3）**：`dfm_review` `dfm_profiles` `reference_check`（通用参考核验，参考集可含网格/图片/图纸/文档/CAD，阈值软配置默认不阻断）
+- **mesh（13）**：`mesh_import` `mesh_info` `mesh_compare` `mesh_to_surface`（版本不适配）；离线逆向 `mesh_components` `mesh_slice` `mesh_views` `mesh_shape_compare` `mesh_convert`（多格式转 STL/3MF，写后回读）`mesh_repair`（去重/法线/补洞/减面，修复前后报告）；外部适配 `cad_to_mesh`（STEP/IGES→STL）`import_step`（STEP/IGES→可编辑 SLDPRT，校验实体数）`blender_convert`（BLEND/FBX 等经 Blender 互转）。2026-12-28 日志审计真实建模调用 0 次，MCP 发现结果带 `dormant` 软标记，非网格/转格式任务不用优先调。
+- **param（5）**：`param_list` `param_set` `param_config` `param_equation` `param_check`（`param_set` 多配置逐配置回读，失败整批回滚，见 `results[].perConfig`/`rolledBack`/`rollbackFailed`；两者支持装配体 `component` 维度，读/写目标组件零件并按组件引用配置，`param_set` 可加 `save=true` 保存目标零件）。2026-12-28 日志审计除 `param_list` 外真实调用 0 次，后四项带 `dormant` 软标记/实验性。
+- **sheetmetal（1）**：`sheet_metal`（休眠：2026-12-28 日志审计真实建模调用 0 次，等钣金任务再启用）
+- **analysis（3）**：`dfm_review` `dfm_profiles` `reference_check`（通用参考核验，参考集可含网格/图片/图纸/文档/CAD，阈值软配置默认不阻断；整包 2026-12-28 日志审计真实建模调用 0 次，MCP 发现带 `dormant` 软标记）。
 
 ## 高频坑速记（一行一条）
 
@@ -157,7 +157,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 - 扫掠扭转只能用 `IFeatureManager.InsertProtrusionSwept4` 20 参（`TwistCtrlOption` 第 3 参、`TwistAngle` 第 16 参弧度）；旧的 `IModelDoc2.InsertProtrusionSwept4` 11 参无扭转位。选择槽位先试 `(1,4)`，再退 `(0,0)`；请求扭转但回读不符会删新特征报 `SWEEP_FAILED`。
 - 柱/锥沉盲孔须给 118° 钻尖角（Value5/Value2）；`type=hole` 默认 356，355/708 的 `size` 要 `Øx.x`；盲孔底孔深必须 > 螺纹深。
 - `drawing` 视图只认中文 `*前视/*上视/*右视/*等轴测`；`View.Position` 单位米；出图首次存盘可能 >40 s。默认自动排版并避让标题栏（`autoLayout:false` 或传 `layout` 走旧落位）；标题栏看 `titleLinks.notes.verified`/`titleApplied` 回读；`autoAnnotate:true` 可选顺带导入尺寸；`drawing_review` 传 `expectedViewCount`/`expectedViews`/`expectTitle` 验收视图完整性与标题栏占位/期望字段，并回每视图清单（positionMm/scale/annotationCount）；`drawing_export` 支持 dxf/dwg/pdf/svg（SVG 离线转矢量）。
-- `section` 是显示态不是特征；单独调它看完要 `remove:true`；想直接出带剖面的图用 `view`/`capture` 的 `section` 参数（自动开关并恢复视角）；**别调 `GetFirstPlaneParameters()`**（崩 SW）。
+- `section` 是显示态不是特征；单独调它看完要 `remove:true`；想直接出带剖面的图用 `view`/`capture` 的 `section` 参数（`section:"auto"` 按最短轴过中点自动剖，或给基准面名/对象；自动开→拍→关并恢复视角）；`tint:true`/`"faces"`/`"bodies"`/对象在 `view`/`capture` 里临时特征着色并拍后自动恢复正式外观，带 tint 的图只作内部对照；**别调 `GetFirstPlaneParameters()`**（崩 SW）。
 - `verify_delivery reopen:true` 实机约 26–27 s，超 25 s 会回 `pending`，按 jobId 轮询，不要重复提交；改任意字节 `delivery_audit` 报 `DELIVERY_STALE`。
 - 另存到被 SW 占用过的文件名会静默 `SAVE_FAILED`；`inspect diag:auto` 面数 >150 跳过不是失败；千面件别逐步 `inspect`。
 - `motion` 只作用于装配体，运动证据以 `Transform2` 为准；本机 `SaveToAVI` 恒回 false。

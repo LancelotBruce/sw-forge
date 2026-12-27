@@ -34,10 +34,11 @@ def _diag_color_gate(doc, args, phase):
         phase=phase,
     )
 
-def _section_spec(args):
+def _section_spec(args, doc=None, facts=None):
     """解析 view/capture 的可选 section 参数。
 
     None/False/空串/"off" = 不启用；True/{} = 默认 front 剖面；
+    "auto"/{"auto":true} = 按包围盒自动选最短轴、过中点剖切；
     字符串 = 基准面名（等价 {"on": 名称}）；dict = 原样传给 section op。
     """
     raw = args.get("section")
@@ -47,14 +48,204 @@ def _section_spec(args):
         text = raw.strip()
         if not text or text.lower() in ("off", "none", "false", "0", "no"):
             return None
+        low = text.lower()
+        if low in ("auto", "自动"):
+            return _resolve_auto_section({}, doc, facts)
         return {"on": text}
     if raw is True:
         return {}
     if isinstance(raw, dict):
-        return dict(raw)
+        spec = dict(raw)
+        auto = bool(spec.pop("auto", False)) or str(spec.get("mode") or "").strip().lower() == "auto"
+        if auto:
+            return _resolve_auto_section(spec, doc, facts)
+        return spec
     raise sw_com.SwError(
-        "BAD_REQUEST：section 只支持 true / 基准面名 / 对象"
-        "（如 {\"on\":\"right\",\"reverse\":true}）")
+        "BAD_REQUEST：section 只支持 true / \"auto\" / 基准面名 / 对象"
+        "（如 {\"on\":\"right\",\"reverse\":true} 或 {\"auto\":true}）")
+
+
+def _resolve_auto_section(spec, doc=None, facts=None):
+    """section=auto：按包围盒最短轴中点选标准基准面和偏移，减少空白/偏心剖面。"""
+    spec = dict(spec or {})
+    has_plane = any(k in spec for k in ("on", "plane", "face_point_mm", "face_at", "at_mm"))
+    bbox = None
+    if isinstance(facts, dict):
+        bbox = facts.get("bbox")
+    if not bbox and doc is not None:
+        try:
+            bbox = sw_com.geometry_snapshot(doc).get("bbox")
+        except Exception as exc:  # noqa: BLE001
+            log("view/capture 自动剖视取包围盒失败: %s" % exc)
+            bbox = None
+    if not has_plane:
+        if isinstance(bbox, dict) and bbox.get("min_mm") and bbox.get("max_mm"):
+            lo = [float(v) for v in bbox["min_mm"][:3]]
+            hi = [float(v) for v in bbox["max_mm"][:3]]
+            sizes = [hi[i] - lo[i] for i in range(3)]
+            axis = min(range(3), key=lambda i: sizes[i])
+            plane = ("right", "top", "front")[axis]  # X→right, Y→top, Z→front
+            center = (lo[axis] + hi[axis]) / 2.0
+            spec["on"] = plane
+            if spec.get("offset_mm") is None:
+                spec["offset_mm"] = round(center, 4)
+            spec["autoPicked"] = {
+                "plane": plane,
+                "axis": "XYZ"[axis],
+                "axisSizeMm": round(sizes[axis], 4),
+                "offsetMm": round(float(spec.get("offset_mm") or 0.0), 4),
+                "bboxSizeMm": [round(v, 4) for v in sizes],
+                "reason": "取包围盒最短轴、过中点剖切（最大截面）",
+            }
+        else:
+            spec.setdefault("on", "front")
+            if spec.get("offset_mm") is None:
+                spec["offset_mm"] = 0.0
+            spec["autoPicked"] = {
+                "plane": spec.get("on"),
+                "offsetMm": round(float(spec.get("offset_mm") or 0.0), 4),
+                "reason": "包围盒不可用，回退 front 默认剖面",
+            }
+    else:
+        spec["autoPicked"] = {"plane": spec.get("on") or spec.get("plane"),
+                              "offsetMm": spec.get("offset_mm"),
+                              "reason": "调用方已指定剖切面，auto 仅补默认选项"}
+    spec.setdefault("cap", True)
+    spec.setdefault("reverse", False)
+    return spec
+
+
+def _tint_spec(args):
+    """解析 view/capture 的可选 tint 参数：true/faces/bodies/targets 字典。"""
+    raw = args.get("tint")
+    if raw is None or raw is False:
+        return None
+    if raw is True:
+        return {"scope": "faces"}
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text or text.lower() in ("off", "none", "false", "0", "no"):
+            return None
+        low = text.lower()
+        if low in ("face", "faces", "body", "bodies"):
+            return {"scope": "faces" if low in ("face", "faces") else "bodies"}
+        raise sw_com.SwError(
+            "BAD_REQUEST：tint 只支持 true / \"faces\" / \"bodies\" / 对象"
+            "（如 {\"targets\":[...]}）")
+    if isinstance(raw, dict):
+        spec = dict(raw)
+        if not spec.get("scope") and not spec.get("targets"):
+            spec["scope"] = "faces"
+        return spec
+    raise sw_com.SwError(
+        "BAD_REQUEST：tint 只支持 true / \"faces\" / \"bodies\" / 对象")
+
+
+class _TransientTint:
+    """view/capture 内临时特征着色：拍前上色，拍完（含异常）恢复调用前外观/状态。"""
+
+    def __init__(self, doc, spec, args=None):
+        self.doc = doc
+        self.spec = spec or {}
+        self.args = args or {}
+        self.snapshot = None
+        self.applied = None
+        self.restore = None
+        self.restore_error = ""
+
+    def __enter__(self):
+        import ops_diag
+        self.snapshot = ops_diag.snapshot_style_state(self.doc)
+        payload = dict(self.spec)
+        # 临时着色不能清掉调用前的正式外观；后续由 restore_style_state 精确恢复。
+        payload["clear_first"] = False
+        try:
+            path = sw_com.doc_path(self.doc) or ""
+            title = sw_com.doc_title(self.doc) or ""
+            if path:
+                payload["doc"] = path
+            elif title:
+                payload["doc"] = title
+            self.applied = ops_diag.diag_tint(payload)
+        except Exception:
+            try:
+                self.restore = ops_diag.restore_style_state(self.doc, self.snapshot)
+            except Exception as restore_exc:  # noqa: BLE001
+                log("view/capture 临时着色失败后恢复外观失败: %s" % restore_exc)
+            raise
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        import ops_diag
+        try:
+            self.restore = ops_diag.restore_style_state(self.doc, self.snapshot)
+        except Exception as restore_exc:  # noqa: BLE001
+            self.restore_error = str(restore_exc)
+            log("view/capture 恢复临时着色失败: %s" % restore_exc)
+        return False
+
+    def fields(self):
+        applied = self.applied if isinstance(self.applied, dict) else {}
+        restore = self.restore if isinstance(self.restore, dict) else {}
+        out = {
+            "applied": bool(applied.get("ok") and applied.get("applied")),
+            "mode": applied.get("mode"),
+            "scope": applied.get("scope"),
+            "targets": int(applied.get("applied") or 0),
+            "verifiedCount": int(applied.get("verifiedCount") or 0),
+            "restored": bool(restore.get("restored")),
+            "expectedOverrideCount": restore.get("expectedOverrideCount"),
+            "remainingOverrideCount": restore.get("remainingOverrideCount"),
+        }
+        if applied.get("stateFile"):
+            out["stateFile"] = applied["stateFile"]
+        errors = list(restore.get("errors") or []) + list(applied.get("errors") or [])
+        if self.restore_error:
+            errors.append(self.restore_error)
+        if errors:
+            out["errors"] = errors
+        note = applied.get("note")
+        if note:
+            out["note"] = note
+        return out
+
+
+def _attach_transient_fields(data, section_session, tint_session):
+    if section_session is not None:
+        data["section"] = section_session.fields()
+        if not data["section"].get("cleaned"):
+            _append_note(data, "临时剖面已尝试关闭，但 remove 回包 removed=false")
+        if section_session.cleanup_error:
+            _append_note(data, "临时剖面关闭失败：%s" % section_session.cleanup_error)
+        vre = data["section"].get("viewRestoreErrors") or []
+        if vre:
+            _append_note(data, "剖视后视角恢复不完整：%s" % "；".join(str(x) for x in vre))
+    if tint_session is not None:
+        data["tint"] = tint_session.fields()
+        if not data["tint"].get("restored"):
+            errs = data["tint"].get("errors") or []
+            _append_note(data, "临时特征着色恢复不完整%s"
+                          % ("：" + "；".join(str(x) for x in errs) if errs else ""))
+        else:
+            _append_note(data, "本次特征着色仅用于内部对照，拍完已自动恢复调用前外观/诊断状态。")
+    return data
+
+
+def _finalize_view_data(data, gate, tint_session):
+    out = _merge_gate_fields(data, gate)
+    if tint_session is not None:
+        tf = out.get("tint") or {}
+        if tf.get("applied"):
+            out["diagnosticColor"] = True
+            out["colorGate"] = "transient_tint"
+            out["colorGateWarning"] = ("本次为临时特征着色校验图（拍完已自动恢复调用前外观/状态）；"
+                                        "只能内部对照，不得当成品图或干净 view 证据交付。")
+            if tf.get("restored"):
+                out["diagCleared"] = {
+                    "transient": True,
+                    "remainingOverrideCount": tf.get("remainingOverrideCount"),
+                }
+    return out
 
 def _snapshot_view_state(doc):
     """记录当前视角/平移/缩放；取不到的字段跳过，后面恢复时如实报告。"""
@@ -172,6 +363,8 @@ class _TransientSection:
                              ("cap", "cap")):
                 if src in self.applied:
                     out[dst] = self.applied[src]
+        if isinstance(self.spec, dict) and self.spec.get("autoPicked"):
+            out["autoPicked"] = self.spec["autoPicked"]
         if self.cleanup_error:
             out["cleanupError"] = self.cleanup_error
         if self.view_restore and self.view_restore.get("errors"):
@@ -226,10 +419,16 @@ def view(args):
     allow_diag_color=true（回包 diagnosticColor=true），临时色可 auto_clear_diag=true
     先清再拍，调色板同色但确属正式配色传 allow_color_override=true；回包附 colorGate。
 
-    可选临时剖视：section=true（默认 front）、section="right"/"基准面N"，
+    可选临时剖视：section=true（默认 front）、section="auto"（自动按包围盒
+    最短轴过中点剖切）、section="right"/"基准面N"，
     或 section={"on":"right","reverse":true,"offset_mm":10}（字段同 section op）。
     调用内自动开剖面→拍照→关闭剖面→恢复调用前视角/平移/缩放；任一阶段失败都保证
     尝试清理，回包 result["section"] 给出 applied/cleaned/viewRestored 与错误，不静默。
+
+    可选临时特征着色：tint=true（全部面分色）/ "faces" / "bodies" /
+    {"targets":[...]}（字段同 diag_tint）。拍前临时上色、拍完（含异常）清掉临时色
+    并恢复调用前正式外观与诊断状态；回包 result["tint"] 给出 applied/restored。
+    带 tint 的图只作内部对照（diagnosticColor=true），不得当干净成品图交付。
     """
     _t_start = time.perf_counter()
     timing: dict[str, Any] = {}
@@ -273,7 +472,8 @@ def view(args):
     _t = time.perf_counter()
     gate = _diag_color_gate(doc, args, "view")
     _mark("gateMs", _t)
-    section_spec = _section_spec(args)
+    section_spec = _section_spec(args, doc=doc, facts=facts)
+    tint_spec = _tint_spec(args)
 
     _t = time.perf_counter()
     title = str(args.get("title") or "").strip()
@@ -307,34 +507,30 @@ def view(args):
     raw_path = str(args.get("path") or "").strip()
     auto_path = not raw_path
     section_session = None
+    tint_session = None
     section_ctx = (_TransientSection(doc, section_spec, dirty_before)
                    if section_spec is not None else contextlib.nullcontext())
+    tint_ctx = (_TransientTint(doc, tint_spec, args)
+                if tint_spec is not None else contextlib.nullcontext())
     try:
         with section_ctx as section_session:
-            result = shot.look(
-                doc,
-                out_path=raw_path,
-                views=args.get("views"),
-                total_w=args.get("width") or 1400,
-                cols=args.get("cols") or 2,
-                app=sw,
-                title=title,
-                facts=facts,
-                quality=args.get("quality") or 88,
-                keep_bmp=bool(sw_com.arg(args, "keepBmp", False)),
-                annotate=bool(args.get("annotate", True)),
-            )
+            with tint_ctx as tint_session:
+                result = shot.look(
+                    doc,
+                    out_path=raw_path,
+                    views=args.get("views"),
+                    total_w=args.get("width") or 1400,
+                    cols=args.get("cols") or 2,
+                    app=sw,
+                    title=title,
+                    facts=facts,
+                    quality=args.get("quality") or 88,
+                    keep_bmp=bool(sw_com.arg(args, "keepBmp", False)),
+                    annotate=bool(args.get("annotate", True)),
+                )
         _mark("shotMs", _t)
         look_timing = result.pop("timing", None)
-        if section_session is not None:
-            result["section"] = section_session.fields()
-            if not result["section"].get("cleaned"):
-                _append_note(result, "临时剖面已尝试关闭，但 remove 回包 removed=false")
-            if section_session.cleanup_error:
-                _append_note(result, "临时剖面关闭失败：%s" % section_session.cleanup_error)
-            vre = result["section"].get("viewRestoreErrors") or []
-            if vre:
-                _append_note(result, "剖视后视角恢复不完整：%s" % "；".join(str(x) for x in vre))
+        _attach_transient_fields(result, section_session, tint_session)
     finally:
         _t_restore = time.perf_counter()
         if ref_before_doc:
@@ -376,7 +572,7 @@ def view(args):
     timing["look"] = look_timing
     timing["totalMs"] = round((time.perf_counter() - _t_start) * 1000.0, 1)
     result["timing"] = timing
-    return _merge_gate_fields(result, gate)
+    return _finalize_view_data(result, gate, tint_session)
 
 # ---------------------------------------------------------------------------
 # 2026-12-09 收口：hole / pattern / fillet / chamfer / shell 不再注册成 op。
@@ -447,9 +643,12 @@ def capture(args):
     白色孔壁）自动告警放行；内部校验图显式 allow_diag_color=true
     （回包 diagnosticColor=true，只能内部看），确认临时色传 auto_clear_diag=true 先清再拍，
     调色板同色但确属正式配色传 allow_color_override=true。回包附 colorGate 状态。
-    可选临时剖视：section=true / "right" / 基准面名 / 对象（同 section op 参数）；
+    可选临时剖视：section=true / "auto" / "right" / 基准面名 / 对象（同 section op 参数）；
     自动开剖面、拍照、关闭剖面并恢复调用前视角/平移/缩放，回包 result["section"]
     给出 applied/cleaned/viewRestored。窗口/状态栏模式也可带 section。
+    可选临时特征着色：tint=true（全部面分色）/ "faces" / "bodies" /
+    {"targets":[...]}（字段同 diag_tint）；拍完自动恢复调用前正式外观/诊断状态，
+    回包 result["tint"] 给出 applied/restored；带 tint 的图只作内部对照。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -466,9 +665,10 @@ def capture(args):
     gate = None
     if scope != "statusbar":
         gate = _diag_color_gate(doc, args, "capture")
-    section_spec = _section_spec(args)
+    section_spec = _section_spec(args, doc=doc)
+    tint_spec = _tint_spec(args)
     dirty_before_section = None
-    if section_spec is not None:
+    if section_spec is not None or tint_spec is not None:
         try:
             dirty_before_section = bool(sw_com.is_dirty(doc))
         except Exception:  # noqa: BLE001
@@ -491,30 +691,27 @@ def capture(args):
     if scope != "viewport":
         notes = []
         section_session = None
+        tint_session = None
         section_ctx = (_TransientSection(doc, section_spec, dirty_before_section)
                        if section_spec is not None else contextlib.nullcontext())
+        tint_ctx = (_TransientTint(doc, tint_spec, args)
+                    if tint_spec is not None else contextlib.nullcontext())
         with section_ctx as section_session:
-            data = shot.capture_window(
-                doc, out, app=sw, scope=scope,
-                status_height=_as_int(args, "status_height", 140),
-                settle_ms=_as_int(args, "settle_ms", 300),
-                notes=notes,
-            )
+            with tint_ctx as tint_session:
+                data = shot.capture_window(
+                    doc, out, app=sw, scope=scope,
+                    status_height=_as_int(args, "status_height", 140),
+                    settle_ms=_as_int(args, "settle_ms", 300),
+                    notes=notes,
+                )
         data["op"] = "capture"
         data["doc"] = sw_com.doc_title(doc)
         data["scope"] = scope
         if auto_path:
             data["autoPath"] = True
             data["note"] = "没给 path，自动落到 %s（下次想固定位置就传 path）" % out
-        if section_session is not None:
-            data["section"] = section_session.fields()
-            if not data["section"].get("cleaned"):
-                _append_note(data, "临时剖面已尝试关闭，但 remove 回包 removed=false")
-            if section_session.cleanup_error:
-                _append_note(data, "临时剖面关闭失败：%s" % section_session.cleanup_error)
-            vre = data["section"].get("viewRestoreErrors") or []
-            if vre:
-                _append_note(data, "剖视后视角恢复不完整：%s" % "；".join(str(x) for x in vre))
+        _attach_transient_fields(data, section_session, tint_session)
+        if section_session is not None or tint_session is not None:
             try:
                 dirty_after = bool(sw_com.is_dirty(doc))
             except Exception:  # noqa: BLE001
@@ -524,7 +721,7 @@ def capture(args):
             data.update(dirty_fields)
             if dirty_fields.get("dirtyNotice"):
                 _append_note(data, dirty_fields["dirtyNotice"])
-        return _merge_gate_fields(data, gate)
+        return _finalize_view_data(data, gate, tint_session)
 
     width = _as_int(args, "width", 2400)
     height = _as_int(args, "height", 1000)
@@ -567,35 +764,32 @@ def capture(args):
         pass
 
     section_session = None
+    tint_session = None
     section_ctx = (_TransientSection(doc, section_spec, dirty_before_section)
                    if section_spec is not None else contextlib.nullcontext())
+    tint_ctx = (_TransientTint(doc, tint_spec, args)
+                if tint_spec is not None else contextlib.nullcontext())
     with section_ctx as section_session:
-        data = shot.capture_single(
-            doc, view, out, app=sw,
-            width=width, height=height, out_width=out_w, out_height=out_h,
-            zoom_out=zoom_out, margin_rounds=margin_rounds, crop=crop,
-            hide_refs=hide_refs, ref_kinds=ref_kinds, notes=notes,
-            zoom_features=zoom_features, bg=bg, inspection=inspection,
-        )
-        if zoom_features:
-            try:
-                doc.ViewZoomtofit2()
-            except Exception:  # noqa: BLE001
-                pass
+        with tint_ctx as tint_session:
+            data = shot.capture_single(
+                doc, view, out, app=sw,
+                width=width, height=height, out_width=out_w, out_height=out_h,
+                zoom_out=zoom_out, margin_rounds=margin_rounds, crop=crop,
+                hide_refs=hide_refs, ref_kinds=ref_kinds, notes=notes,
+                zoom_features=zoom_features, bg=bg, inspection=inspection,
+            )
+            if zoom_features:
+                try:
+                    doc.ViewZoomtofit2()
+                except Exception:  # noqa: BLE001
+                    pass
     data["op"] = "capture"
     data["doc"] = sw_com.doc_title(doc)
     if auto_path:
         data["autoPath"] = True
         data["note"] = "没给 path，自动落到 %s（下次想固定位置就传 path）" % out
-    if section_session is not None:
-        data["section"] = section_session.fields()
-        if not data["section"].get("cleaned"):
-            _append_note(data, "临时剖面已尝试关闭，但 remove 回包 removed=false")
-        if section_session.cleanup_error:
-            _append_note(data, "临时剖面关闭失败：%s" % section_session.cleanup_error)
-        vre = data["section"].get("viewRestoreErrors") or []
-        if vre:
-            _append_note(data, "剖视后视角恢复不完整：%s" % "；".join(str(x) for x in vre))
+    _attach_transient_fields(data, section_session, tint_session)
+    if section_session is not None or tint_session is not None:
         try:
             dirty_after = bool(sw_com.is_dirty(doc))
         except Exception:  # noqa: BLE001
@@ -605,4 +799,4 @@ def capture(args):
         data.update(dirty_fields)
         if dirty_fields.get("dirtyNotice"):
             _append_note(data, dirty_fields["dirtyNotice"])
-    return _merge_gate_fields(data, gate)
+    return _finalize_view_data(data, gate, tint_session)

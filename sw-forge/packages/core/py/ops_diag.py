@@ -777,6 +777,106 @@ def clear_doc_tint(doc):
     return res
 
 
+def snapshot_style_state(doc):
+    """记录全部面/体材质覆盖与诊断 sidecar 登记，供临时着色后原样恢复。
+
+    仅用于同进程临时显示态（view/capture 的 tint 参数），返回里的对象句柄
+    只能在当前文档拓扑未变、进程存活期间使用。
+    """
+    bodies = _enumerate_bodies(doc, include_hidden=True)
+    faces_snap = []
+    bodies_snap = []
+    for br in bodies:
+        bvals, has_b = _body_read(br["body"])
+        if has_b and bvals:
+            bodies_snap.append((br["body"], list(bvals)))
+        for fr in br["faces"]:
+            fvals, has_f = _face_read(fr["face"])
+            if has_f and fvals:
+                faces_snap.append((fr["face"], list(fvals)))
+    key, _title, _path = _doc_key(doc)
+    state_docs = _load_state()
+    prev_state = state_docs.get(key)
+    return {
+        "faces": faces_snap,
+        "bodies": bodies_snap,
+        "stateKey": key,
+        "statePrev": prev_state,
+    }
+
+
+def restore_style_state(doc, snapshot):
+    """把材质覆盖、诊断 sidecar 恢复到 snapshot_style_state 时的状态并回读。
+
+    先清掉临时着色，再把调用前已有的正式/诊断覆盖逐个写回；最后按覆盖总数
+    与写回结果判断 restored，不把“清干净了但丢了正式颜色”误报成恢复成功。
+    """
+    snapshot = snapshot or {}
+    errors = []
+    try:
+        cleared = _clear_all_overrides(doc)
+        if not cleared.get("clean"):
+            errors.append("清临时材质覆盖未完全干净（remaining=%s）"
+                          % cleared.get("remainingOverrideCount"))
+    except Exception as exc:  # noqa: BLE001
+        errors.append("清临时材质覆盖失败: %s" % exc)
+
+    restored_faces = 0
+    restored_bodies = 0
+    for face, vals in snapshot.get("faces") or []:
+        try:
+            face.SetMaterialPropertyValues2(_variant_doubles(vals), 1)
+            restored_faces += 1
+        except Exception as exc:  # noqa: BLE001
+            errors.append("恢复面颜色失败: %s" % exc)
+    for body, vals in snapshot.get("bodies") or []:
+        try:
+            setattr(body, "MaterialPropertyValues2", _variant_doubles(vals))
+            restored_bodies += 1
+        except Exception as exc:  # noqa: BLE001
+            errors.append("恢复体颜色失败: %s" % exc)
+
+    state_key = snapshot.get("stateKey")
+    state_error = None
+    if state_key:
+        try:
+            state_docs = _load_state()
+            prev = snapshot.get("statePrev")
+            if prev is None:
+                state_docs.pop(state_key, None)
+            else:
+                state_docs[state_key] = prev
+            _save_state(state_docs)
+        except Exception as exc:  # noqa: BLE001
+            state_error = str(exc)
+            errors.append("恢复诊断状态登记失败: %s" % exc)
+
+    try:
+        sw_com._value(doc, "GraphicsRedraw2")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        after = _scan_overrides(doc, include_hidden=True)
+        remaining = int(after.get("overrideCount") or 0)
+        scan_error = None
+    except Exception as exc:  # noqa: BLE001
+        remaining = None
+        scan_error = str(exc)
+        errors.append("回读材质覆盖失败: %s" % exc)
+    expected = len(snapshot.get("faces") or []) + len(snapshot.get("bodies") or [])
+    restored = (not errors) and (remaining == expected)
+    return {
+        "restored": bool(restored),
+        "expectedOverrideCount": expected,
+        "remainingOverrideCount": remaining,
+        "restoredFaces": restored_faces,
+        "restoredBodies": restored_bodies,
+        "scanError": scan_error,
+        "stateError": state_error,
+        "errors": errors,
+    }
+
+
 def color_gate(doc, allow_diag_color=False, allow_color_override=False,
                auto_clear=False, phase="capture"):
     """出图/交付前的诊断着色门禁（建模规范条 13）。
