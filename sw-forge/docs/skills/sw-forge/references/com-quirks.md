@@ -85,3 +85,28 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 ### 绑定失配（SW_INSTANCE_MISMATCH）与外部修改
 
 - 独立进程执行 `sw_com.rollback` / `sw_com.save` 等改了同一文档后，桥侧身份绑定里的 `updateStamp`（update_stamp）会变化；下一次桥写 op 报 `SW_INSTANCE_MISMATCH` 是保护，不是故障。核对目标无误后，在调用参数里加 `rebind_doc:true` 重发即可（写成功后自动刷新绑定，不需要每次带）。不要用关闭 `SW_FORGE_DOC_GUARD` 绕过。
+
+## T11 双接口 / 底层怪癖静态对照（2026-12-28）
+
+脚本：`scripts/regression_com_quirks.py`（默认静态核对；`--live` 需 SolidWorks 窗口，本轮跳过）。报告：`E:\SW Forge\work\logs\com_quirks_report.json`（schema `sw-forge.com-quirks-report.v1`）。口径：参考项目 `com-dualinterface-quirks.md` / `sw_common.py` 的说法只当“待实测假设”，结论以本仓代码现状为准。
+
+| 组 | 项 | 状态 | 证据（本仓） |
+|---|---|---|---|
+| create_arc | `CreateArc` 用 10 参签名，`CreateArc2` 动态派发不存在 | 已覆盖 | `packages/core/py/sw_sketch.py:811`（注释 793–795 记 4 参会类型不匹配） |
+| create_arc | `AddToDB=True` 关推理后端点不再被吸附 | 已覆盖 | `sw_sketch.py:797,993` |
+| extrusion_params | `FeatureExtrusion2` 的 T0/偏移 | 不适用 | 本仓拉伸走 `InsertProtrusion*` 系列，未暴露该接口 |
+| add_component | `AddComponent5` 的 X/Y/Z 是米 | 已覆盖 | `ops_assembly.py:978`（按 mm 传会把组件扔到 50 km 外） |
+| add_component | 只对本次会话已加载的文件生效，插入前要静默预载 | 已覆盖 | `ops_assembly.py:995-1000`（`_ensure_loaded` 后插入、插完拉回装配） |
+| add_component | 会按质心自动对齐，`anchor=origin` 要改回请求坐标 | 已覆盖 | `ops_assembly.py:1027`、`1050`（位置以回读为准，不回显请求值） |
+| add_component | `ComposeTransform` 行/列向量矛盾 | 不适用 | 旋转走 `spatial.Frame` / `SetTransform`，未用 `IMathTransform.ComposeTransform` |
+| select_paths | `FeatureByName` 取到对象后立刻 `Select2` | **补探针** | 全仓只有 `FeatureByName` 取对象（`ops_surface.py:346`）与 `Select2` 选面/边（多处），无“取到再选”组合；注解类特征（装饰螺纹线在「注解」文件夹，顶层 Feature 链看不到）若需选中，此路径缺 |
+| part_box | `GetPartBox(True)` 返回米、布局是 min/max 三元组 | 已覆盖 | `sw_read.py:1023`；`ops_feature.py:2746-2760`（`/ MM`、交错读会算出 0×10×40） |
+| view_and_shot | `ShowNamedView2` 的 Name 要官方名（`*Top` / `*Isometric`），ID 与名称可能相反 | 已覆盖 | `shot.py:17,54,75`（返回成功不代表视角直观，出图后用 bbox 主轴复核） |
+| view_and_shot | 每次 `ShowNamedView2` 会复位 `Scale2`，顺序要“先切视角再设比例” | 已覆盖 | `ops_view.py:262`、`shot.py:31` |
+| view_and_shot | 导入的显示尺寸选不中：`IAnnotation.Select2(True,0)` + `EditDelete` | 已覆盖 | `sw_drawing_anno.py:901,928`、`sw_drawing.py:1845` |
+
+统计：已覆盖 9 · 不适用 2 · 补探针 1 · 待实测 0。
+
+未闭环项只有一条：`FeatureByName` + `Select2` 组合。真实触发场景是“注解文件夹里的特征要在树里选中”（装饰螺纹线、注解等），本仓目前靠 `_feature_names` 扫名字 + 返回特征对象，不依赖选中，所以不影响现有 op；等实机遇到“必须选中注解特征”时再补，并同步 `--live` 探针用例。
+
+`--live` 实机探针（临时零件 + 临时装配 + 截图，工作目录走 `%TEMP%`，结束关文档断言无残留）本轮未跑：SolidWorks 被出图任务占用。脚本在该模式下明确打印 `LIVE_SKIPPED` 并保留静态结论，不静默假装跑过。
