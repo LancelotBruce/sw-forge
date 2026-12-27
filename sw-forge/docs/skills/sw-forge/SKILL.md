@@ -87,13 +87,23 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 - `ref_trace` 的 plan 带 `dimension_ledger`（`exact` / `inferred` / `designer-choice` / `unsupported`）、`dimension_ledger_summary` 与 `marker_only`；未执行的切除 / 倒角 / 槽只能标 `marker_only`（`executed:false`），不得写成已完成。
 - 细节与标准停手话术见 `references/vision-preflight.md`。
 
+## 看图建模的约束账本（T46）
+
+看图难在二维↔三维对应，不在“字看不清”；截图只能给思路，定形必须靠数值回测。
+
+1. **看图先落约束账本**再动手：参数/关键截面、参考体积与表面积、颜色面对应关系、待验证假设与不确定项，四条分开写，不把猜测写成已知。
+2. **二维投影 ≠ 三维截面**：角梁按顶视投影画成等长矩形块会做胖（实测单梁 5829 mm³ vs 教程轮廓 3719 mm³，高估 57%），斜置/被截断的构件必须按真实截断关系（如眼环外圆柱截断）建模。
+3. **建完强制回测**：`view` 四视图 + `mass_properties`/bbox/关键面面积回读，同视角与参考图对照；只看外形与总表面积会漏内壁/内腔问题（内壁凸起实测体积只差 9.2 mm³ 却是另一处 2.5 L 级差异的干扰项）。
+4. **工程图不靠肉眼**：`drawing_review`（含 `checks.missingDims` 缺标候选）+ PDF/文字回读 + `drawing_check file`，先出报告再判。
+5. **不先上通用视觉模型**：先用 3–5 道题量返工次数/漏看尺寸/体积偏差是否真下降，再决定是否投入。
+
 ## 标准工作流
 
 1. `status` 看 SW/文档/预算 → 新建或打开目标；临时件用 `dev_new`（先确认开工卡/试验窗口）。
 2. 写前不确定先 `plan:true` 预检；几何从草图/草图面/基准开始，改尺寸/特征用 `feat_edit` 或 `param_set`。
 3. 每步失败先看 `code`/`rollback`/`geom`，用 `inspect`（质量属性/bbox/特征树，按需 `features`/`diag`）确认实体数、体积、bbox、特征。
 4. `save {doc, hash:true}` 或 `export` 拿回执（`sha256` 记入交付报告）。
-5. 交付前：`verify_delivery {doc, reopen:true}`（非重开场景用 `reopen:false`/`path`）+ `delivery_audit {action:"audit", doc:"<目标文档>"}`（共享桥必须带 doc 隔离其他会话记录；`EVIDENCE_VIEW_BLOCKED`/`ENVIRONMENT_BUSY` 为占用阻塞，待空闲补 view；有 blocker 按 `affectedChecks[].refreshHint` 刷新后重验）。
+5. 交付前：`verify_delivery {doc, reopen:true}`（非重开场景用 `reopen:false`/`path`）+ `delivery_audit {action:"audit", doc:"<目标文档>"}`（共享桥必须带 doc 隔离其他会话记录；`EVIDENCE_VIEW_BLOCKED`/`ENVIRONMENT_BUSY` 为占用阻塞，待空闲补 view；有 blocker 按 `affectedChecks[].refreshHint` 刷新后重验）；看图建模件另按「看图建模的约束账本」补齐四视图对照与 `mass_properties`/bbox/关键面面积回测数字。
 6. 收尾：关闭/删除临时件、检查临时卡；`journal_mark` 记结果；需要新会话/重载时遵守铁律 8。
 
 ## 决策路由（按需读 references）
