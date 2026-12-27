@@ -6,6 +6,7 @@
 - 补 DXF 问题的 `bbox_mm`：`DXF_ZERO_LENGTH`/`DXF_DUPLICATE_LINE`/`DXF_SINGLE_LAYER` 此前 `bbox_mm=None`，批注图无框可画（出图只有原图）；现在分别给首个零长点、首组重复线坐标、全图几何范围。
 - 样例 PDF 用 `doc.subset_fonts()` + `garbage=3,deflate=True` 保存：单个样例从 ~10 MB（整份仿宋嵌入）降到 ~10 KB，22 个样例合计 338 KB，回归更快也不占工作区。
 - 回归：`regression_gb_golden.py` 37/37、`regression_gb_vector_audit.py` 6/6 PASS；`contract.py --check` OK（103 工具 / 142 op，未新增工具/op）。
+- **排版模板参考（T40 最后一项，同日收口）**：新增 `docs/skills/sw-forge/references/drawing-layout-gb.md`——上游 `annotation_ergonomics.md` 的铁律整理成「版面/尺寸链/孔螺纹键槽/GD&T/表面结构/典型件」六段判定口径 + 现行国标 vs 废止对照 + 出图前 12 项勾选（T27–T29 直接用）+「谁能自动判、谁只能人工」分层；并给 `gb_tables.py`/`gb_templates.py` 取舍结论（`lookup_iso_tol`/`lookup_keyway` 已等价、齿轮参数表自洽校验归 T29、`draw_*` 绘图不搬）；SKILL.md 路由表加一行指向该文档。**T40 至此关闭**（64/64 规则 + 自审 golden + 排版模板参考，全部离线可复跑）。
 
 ## [未发布] 2026-12-28（T42 实机复验：候选降噪）
 - 实机复验（`测试_画图验收_01`，由 `3D18-H04_v3` 复制）发现候选里混入基准面偏移 55/785.398、圆周阵列周长 6283.19、圆角 R10/R4：这些不是“该标没标”的图面尺寸。`_collect_model_dims` 现按宿主特征跳过参考几何（`RefPlane/RefAxis/Origin/...`）、圆角/倒角、阵列/镜像驱动参数，结果记在 `modelDims.skipped{reference,fillet,pattern}` 与 `skippedNote`，`checks.missingDims` 候选只留真需要标注的项。

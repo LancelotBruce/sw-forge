@@ -108,6 +108,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 | 参考图/PDF 识图、纯文本看图、`capabilities`、尺寸账本/marker-only | `references/vision-preflight.md` |
 | `feat_edit`/阵列/镜像/孔/螺纹/弯曲/扫掠/压缩/钣金/布尔/曲面/网格/参数编辑 | `references/feature-edit.md` |
 | 工程图、2D 标注、BOM/多图纸/局部放大、国标查表、剖面视图 | `references/drawing.md` |
+| 国标排版/注法铁律、出图前勾选清单、`gb_tables`/`gb_templates` 取舍 | `references/drawing-layout-gb.md` |
 | 保存/导出回执、`verify_delivery`、`delivery_audit`、`fresh_verify`、开工卡、离线测量/标准件/索引 | `references/delivery-verify.md` |
 | 报错/超时/文件锁/掉线/预算、核心 op 参数、撤销重做、运动算例、截图保存、`inspect` 缓存 | `references/troubleshooting.md` |
 | 逆向拆件/切片/三视图、`mesh_*` 离线网格、`reference_check` | `references/reverse.md` |
