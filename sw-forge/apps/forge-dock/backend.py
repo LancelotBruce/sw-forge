@@ -25,7 +25,7 @@ from monitor import GUARD_CODES
 APP_DIR = Path(__file__).resolve().parent
 REPO_ROOT = APP_DIR.parents[1]
 INSTALL_ROOT = APP_DIR.parents[2]
-LAUNCHER_VERSION = "0.1.1"
+LAUNCHER_VERSION = "0.1.2"
 GITHUB_REPO = "LancelotBruce/sw-forge"
 RELEASES_URL = "https://github.com/%s/releases" % GITHUB_REPO
 LATEST_RELEASE_URL = RELEASES_URL + "/latest"
