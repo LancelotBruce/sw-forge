@@ -1,5 +1,12 @@
 # sw-forge-drawing CHANGELOG
 
+## [未发布] 2026-12-28（T40 自审 golden 闭环：自生成 PDF/DXF 样例 + 批注图）
+- 新增离线回归 `scripts/regression_gb_golden.py`（37/37 PASS，`--keep` 落样到 `work\gb-golden`）：用 pymupdf 手绘 A3 合规基线 + 10 个故意违规 PDF 变体（旧标准粗糙度、文字倒置、出框、缺中心线、粗细线比、文字重叠、非国标字体、乱码 `□`、第一角投影反向、封闭尺寸链），再用零依赖手写 ASCII DXF 造 1 基线 + 8 变体（单图层、零长度线、重复线、文字倒置、旧标准粗糙度、缺 Ra、缺中心线层、文字重叠）；基线断言 0 error/0 issue，违规变体断言“命中预期码 + 无额外误报”，并断言两份批注 PNG 真的画出彩色框（彩色像素计数）。语义必然共存的连带码（单图层必然缺中心线层）走 `ALLOW_EXTRA` 白名单，不按误报处理。
+- 修 `gb_vector_audit.render_dxf_audit_overlay` 硬依赖 `ezdxf`：此前没装 ezdxf 时批注图直接抛 `AttributeError`，与“零依赖兜底”承诺不符；现与 `audit_dxf` 共用 `_open_dxf_doc()`（ezdxf 优先、缺失回落 `gb_dxf_reader`），并补 `_polyline_pts()` 兼容 ezdxf `vertices` 与零依赖 `dxf.points`。
+- 补 DXF 问题的 `bbox_mm`：`DXF_ZERO_LENGTH`/`DXF_DUPLICATE_LINE`/`DXF_SINGLE_LAYER` 此前 `bbox_mm=None`，批注图无框可画（出图只有原图）；现在分别给首个零长点、首组重复线坐标、全图几何范围。
+- 样例 PDF 用 `doc.subset_fonts()` + `garbage=3,deflate=True` 保存：单个样例从 ~10 MB（整份仿宋嵌入）降到 ~10 KB，22 个样例合计 338 KB，回归更快也不占工作区。
+- 回归：`regression_gb_golden.py` 37/37、`regression_gb_vector_audit.py` 6/6 PASS；`contract.py --check` OK（103 工具 / 142 op，未新增工具/op）。
+
 ## [未发布] 2026-12-28（T42 实机复验：候选降噪）
 - 实机复验（`测试_画图验收_01`，由 `3D18-H04_v3` 复制）发现候选里混入基准面偏移 55/785.398、圆周阵列周长 6283.19、圆角 R10/R4：这些不是“该标没标”的图面尺寸。`_collect_model_dims` 现按宿主特征跳过参考几何（`RefPlane/RefAxis/Origin/...`）、圆角/倒角、阵列/镜像驱动参数，结果记在 `modelDims.skipped{reference,fillet,pattern}` 与 `skippedNote`，`checks.missingDims` 候选只留真需要标注的项。
 - 回归：`scripts/regression_t42_missing_dims.py` 5/5 PASS（新增 `_non_drawing_host_reason` 用例）。

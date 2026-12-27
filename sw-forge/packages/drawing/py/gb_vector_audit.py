@@ -3680,14 +3680,27 @@ def audit_pdf(pdf_path: str, tiles_dir: str | Path | None = None) -> dict[str, A
     }
 
 
+def _open_dxf_doc(path: Path):
+    """打开 DXF：ezdxf 可用时优先，缺失时回落到零依赖 ASCII 读取器（两者实体接口一致）。"""
+    if ezdxf is not None:
+        return ezdxf.readfile(str(path))
+    import gb_dxf_reader
+    return gb_dxf_reader.readfile(str(path))
+
+
+def _polyline_pts(ent) -> list[tuple[float, float]]:
+    """POLYLINE 顶点坐标，兼容 ezdxf(vertices) 与零依赖读取器(dxf.points)。"""
+    verts = getattr(ent, "vertices", None)
+    if verts:
+        return [(float(v.dxf.location.x), float(v.dxf.location.y)) for v in verts]
+    pts = getattr(getattr(ent, "dxf", None), "points", None) or []
+    return [(float(p[0]), float(p[1])) for p in pts if len(p) >= 2]
+
+
 def audit_dxf(dxf_path: str) -> dict[str, Any]:
     """对 DXF 工程图执行图层分层、重复线段、退化图元、文字倒置/重叠及粗糙度规范检查。"""
     path = Path(dxf_path).resolve()
-    if ezdxf is not None:
-        doc = ezdxf.readfile(str(path))
-    else:
-        import gb_dxf_reader
-        doc = gb_dxf_reader.readfile(str(path))
+    doc = _open_dxf_doc(path)
     msp = doc.modelspace()
 
     layers = Counter()
@@ -3698,6 +3711,9 @@ def audit_dxf(dxf_path: str) -> dict[str, Any]:
     bad_hatch_angles = []
     text_items = []
     issues: list[dict[str, Any]] = []
+    zero_pts: list[tuple[float, float]] = []
+    geo_xs: list[float] = []
+    geo_ys: list[float] = []
 
     for ent in iter_flat_entities(msp):
         etype = ent.dxftype()
@@ -3710,8 +3726,11 @@ def audit_dxf(dxf_path: str) -> dict[str, Any]:
             x1, y1 = float(ent.dxf.start.x), float(ent.dxf.start.y)
             x2, y2 = float(ent.dxf.end.x), float(ent.dxf.end.y)
             dist = math.hypot(x2 - x1, y2 - y1)
+            geo_xs.extend((x1, x2))
+            geo_ys.extend((y1, y2))
             if dist < 1e-4:
                 zero_len_count += 1
+                zero_pts.append((x1, y1))
             else:
                 p_a = (round(x1, 2), round(y1, 2))
                 p_b = (round(x2, 2), round(y2, 2))
@@ -3742,6 +3761,8 @@ def audit_dxf(dxf_path: str) -> dict[str, Any]:
             by0 = min(p[1] for p in rot_pts)
             bx1 = max(p[0] for p in rot_pts)
             by1 = max(p[1] for p in rot_pts)
+            geo_xs.extend((bx0, bx1))
+            geo_ys.extend((by0, by1))
             text_items.append({
                 "text": txt,
                 "layer": layer,
@@ -3813,6 +3834,7 @@ def audit_dxf(dxf_path: str) -> dict[str, Any]:
             "linetype",
             f"DXF 全部 {sum(layers.values())} 个图元均堆放在单一图层 '{only_layer}' 中，未按粗实线/细实线/中心线/虚线分层",
             suggestion="在渲染前通过 layer_styles 显式映射或分图层整理",
+            bbox_mm=(min(geo_xs), min(geo_ys), max(geo_xs), max(geo_ys)) if geo_xs and geo_ys else None,
         ))
 
     # 2. 中心线图层缺失提示
@@ -3826,21 +3848,35 @@ def audit_dxf(dxf_path: str) -> dict[str, Any]:
         ))
 
     # 3. 退化零长度线 & 重合线
+    _pad = 2.0
     if zero_len_count > 0:
+        _zb = None
+        if zero_pts:
+            zx, zy = zero_pts[0]
+            _zb = (zx - _pad, zy - _pad, zx + _pad, zy + _pad)
         issues.append(_make_issue(
             "DXF_ZERO_LENGTH",
             "WARN",
             "linetype",
             f"检测到 {zero_len_count} 条零长度退化线段",
+            bbox_mm=_zb,
         ))
     dup_lines = sum(1 for c in line_sigs.values() if c > 1)
     if dup_lines > 0:
+        _db = None
+        for _sig, _cnt in line_sigs.items():
+            if _cnt > 1:
+                (_x0, _y0), (_x1, _y1) = _sig[1], _sig[2]
+                _db = (min(_x0, _x1) - _pad, min(_y0, _y1) - _pad,
+                       max(_x0, _x1) + _pad, max(_y0, _y1) + _pad)
+                break
         issues.append(_make_issue(
             "DXF_DUPLICATE_LINE",
             "WARN",
             "linetype",
             f"检测到 {dup_lines} 组完全重合的重复线段",
             suggestion="清理重复实体，避免激光打印或描线时线宽加粗发虚",
+            bbox_mm=_db,
         ))
 
     # 4. DXF 文本重叠估算
@@ -4133,7 +4169,7 @@ def render_dxf_audit_overlay(
     from matplotlib.font_manager import FontProperties
 
     path = Path(dxf_path).resolve()
-    doc = ezdxf.readfile(str(path))
+    doc = _open_dxf_doc(path)
     msp = doc.modelspace()
 
     segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
@@ -4159,7 +4195,7 @@ def render_dxf_audit_overlay(
                 pts_raw = (
                     [(float(p[0]), float(p[1])) for p in ent.get_points("xy")]
                     if etype == "LWPOLYLINE"
-                    else [(float(v.dxf.location.x), float(v.dxf.location.y)) for v in ent.vertices]
+                    else _polyline_pts(ent)
                 )
             except Exception:
                 pts_raw = []
