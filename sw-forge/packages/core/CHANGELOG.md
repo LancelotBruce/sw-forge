@@ -1,5 +1,8 @@
 # 版本记录
 
+## [0.2.6-beta.1] 2026-12-28（beta 预发布）
+- 预发布打包：包含 `v0.2.5` 之后记录为 `[未发布]` 的改动；其中仍标注“未验收/未实机/待补验”的条目按 beta 口径先行提供，不视为正式版验收结论。正式版 `0.2.6` 待补验后发布。
+
 ## [未发布] 2026-12-28（T30：草图位姿口径修正 + 轮廓闭合写前阻断；T50：combine 连通性预检，`85e86d9`）
 - `sw_sketch`：`sketch` 与 `sketch_face` 回包的 `spatialFrame` 改用 `spatial.frame_from_model_to_sketch`。`ModelToSketchTransform` 是模型→草图矩阵（前 9 数按列主序存 A，草图局部轴 = Aᵀ 的行，原点 = -Aᵀ·t），原先走按行主序读 u/v/n 的 `frame_from_transform`，导致旋转/斜置基准面上 `spatialFrame` 相对 `plane` 回读的 `axes` 呈 3×3 转置（`3D18-H04_v3` 基准面2 现场：u=[0,-1,0]/v=[0.7071,0,0.7071]/n=[-0.7071,0,0.7071] 被读成 u=[0,0.7071,-0.7071]/v=[-1,0,0]/n=[0,0.7071,0.7071]，`coords:"model"` 画 V 腹板被投歪、8 段轮廓开口）。
 - `sw_sketch.sketch_outline_precheck(profile)`（新增）：读取已建草图特征的**原始端点**（米→mm，不经 `sketch_info` 的 3 位小数显示舍入），跳过构造线/中心线，整圆与首尾重合样条按闭合图元计，复用 `spatial.precheck_entities` 输出 `contour{closed,openEndpointCount,openEndpoints,segmentCount,...}`；读取失败只记"预检不可用"，不冒充已闭合/未闭合。

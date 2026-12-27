@@ -32,8 +32,8 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ inputs.tag }}"
-          if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
-            throw "Tag 格式应为 v0.2.3，实际：$tag"
+          if ($tag -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$') {
+            throw "Tag 格式应为 v0.2.3 或 v0.2.6-beta.1，实际：$tag"
           }
           if (Test-Path -LiteralPath upstream) { Remove-Item -LiteralPath upstream -Recurse -Force }
           git clone --depth 1 --branch $tag https://github.com/LancelotBruce/sw-forge.git upstream
@@ -63,6 +63,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ inputs.tag }}"
+          $isPrerelease = $tag -match '-'
           $assets = @(Get-ChildItem -LiteralPath dist -File |
             Sort-Object Name |
             ForEach-Object { $_.FullName })
@@ -77,8 +78,15 @@ jobs:
             $notes = "dist/release-notes.md"
             $template = Get-Content -LiteralPath 'scripts/release-notes-template.md' -Raw -Encoding UTF8
             $notesText = $template.Replace('{{TAG}}', $tag).Replace('{{VER}}', $ver)
+            if ($isPrerelease) {
+              $notesText += "`n`n> 预发布（beta）版本：仅供体验与验证，尚未完成全部实机验收；稳定版请使用最新正式 Release。`n"
+            }
             $notesText | Set-Content -LiteralPath $notes -Encoding UTF8
-            & gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --title "sw-forge $tag" --notes-file $notes
+            if ($isPrerelease) {
+              & gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --title "sw-forge $tag" --notes-file $notes --prerelease
+            } else {
+              & gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --title "sw-forge $tag" --notes-file $notes
+            }
             if ($LASTEXITCODE -ne 0) { throw "创建 Release 失败" }
           }
           Write-Host "Release $tag 资产已发布。"

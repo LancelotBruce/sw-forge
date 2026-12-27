@@ -14,10 +14,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-if ($Tag -notmatch '^v\d+\.\d+\.\d+$') {
-    throw "Tag 格式应为 v0.2.3，实际：$Tag"
+if ($Tag -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$') {
+    throw "Tag 格式应为 v0.2.3 或 v0.2.6-beta.1，实际：$Tag"
 }
 $version = $Tag.TrimStart('v')
+$isPrerelease = $Tag.Contains('-')
 $source = [IO.Path]::GetFullPath($SourceRepo)
 $swForge = Join-Path $source 'sw-forge'
 if (-not (Test-Path -LiteralPath (Join-Path $swForge 'packages\core\py\forge_server.py'))) {
@@ -86,6 +87,7 @@ $meta = [ordered]@{
     name = 'sw-forge'
     version = $version
     tag = $Tag
+    prerelease = $isPrerelease
     upstream = 'https://github.com/LancelotBruce/sw-forge'
     commit = $commit
     built_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
@@ -94,7 +96,9 @@ $meta | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $bundleRoo
 
 $zipPath = Join-Path $out "sw-forge-$Tag.zip"
 Compress-Archive -LiteralPath $bundleRoot -DestinationPath $zipPath -Force
-Copy-Item -LiteralPath $zipPath -Destination (Join-Path $out 'sw-forge-bundle.zip') -Force
+if (-not $isPrerelease) {
+    Copy-Item -LiteralPath $zipPath -Destination (Join-Path $out 'sw-forge-bundle.zip') -Force
+}
 
 foreach ($pkg in $allPackages) {
     $pkgDir = Join-Path $bundleRoot "packages\$pkg"
