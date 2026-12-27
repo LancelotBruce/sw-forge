@@ -823,6 +823,11 @@ class ForgeDockWindow(QMainWindow):
         self.side_version = QLabel("ForgeDock %s · SW Forge 检测中" % backend.LAUNCHER_VERSION)
         self.side_version.setObjectName("brandSub")
         top.addWidget(self.side_version)
+        self.exit_btn = _button("退出", danger=True, tip="完全退出 ForgeDock（不驻留系统托盘）")
+        self.exit_btn.setObjectName("exitSmall")
+        self.exit_btn.setFixedHeight(24)
+        self.exit_btn.clicked.connect(self.quit_app)
+        top.addWidget(self.exit_btn)
         layout.addLayout(top)
 
         nav_row = QHBoxLayout()
