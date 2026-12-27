@@ -51,6 +51,50 @@ from sw_datum import (
     select_plane,
 )
 
+_SKETCH_TYPE_HINTS = ("profile", "sketch", "草图")
+
+
+def _rollback_sketch_if_ours(doc, sketch_name, what=""):
+    """失败清理：只回滚「本次新建、且确实是草图」的半成品，绝不盲删树里最后一个特征。
+
+    2026-12-28 现场（T51）：草图实体画失败时 `Extension.GetLastFeatureAdded` 返回的是
+    刚选中的基准面（草图还没进树），旧的盲删清理把它当草图 rollback，用户既有基准面被删
+    （3D18-H04_v3 副本复现两次，rollbackCheck 43→42、restored:false）。
+    所以删前两验：①特征名 == 本次 `ActiveSketch` 名；②`GetTypeName2` 含 profile/sketch/草图。
+    任一不符或读不到类型就跳过——宁可留半成品，也不删既有特征。
+    返回诊断 dict（None=没取到特征），供日志/失败回包使用。
+    """
+    name = str(sketch_name or "").strip()
+    if not name:
+        return None
+    try:
+        feat = _value(doc.Extension, "GetLastFeatureAdded")
+    except Exception:  # noqa: BLE001
+        return None
+    if feat is None:
+        return None
+    try:
+        got = str(_value(feat, "Name") or "")
+    except Exception:  # noqa: BLE001
+        return None
+    if got != name:
+        return {"action": "skip", "reason": "NAME_MISMATCH",
+                "expect": name, "lastFeature": got, "what": what}
+    try:
+        type_name = str(_value(feat, "GetTypeName2") or "")
+    except Exception:  # noqa: BLE001
+        type_name = ""
+    if not any(h in type_name.lower() for h in _SKETCH_TYPE_HINTS):
+        return {"action": "skip", "reason": "NOT_SKETCH",
+                "lastFeature": got, "typeName": type_name, "what": what}
+    try:
+        rollback(doc, [got])
+    except Exception as exc:  # noqa: BLE001
+        return {"action": "error", "reason": type(exc).__name__,
+                "lastFeature": got, "what": what}
+    return {"action": "deleted", "lastFeature": got, "typeName": type_name, "what": what}
+
+
 def _circumcircle_mm(p1, p2, p3) -> tuple[float, float, float]:
     """三点外接圆，返回 (cx, cy, r)（mm）。三点共线抛 BAD_REQUEST。"""
     x1, y1, _ = _xy(p1)
@@ -2108,12 +2152,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
                 _value(sm, sketch_io_key, True)
             except Exception:  # noqa: BLE001
                 pass
-            try:
-                junk = _value(doc.Extension, "GetLastFeatureAdded")
-                if junk is not None:
-                    rollback(doc, [str(_value(junk, "Name"))])
-            except Exception:  # noqa: BLE001
-                pass
+            cleanup = _rollback_sketch_if_ours(doc, active_sketch_name, what="project_entities")
             raise
     try:
         counts, entity_segments = _draw_entities(sm, projected)
@@ -2123,12 +2162,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
         except Exception:  # noqa: BLE001
             pass
         # 半成品草图不要留在树里（用 GetLastFeatureAdded，别读整棵树）
-        try:
-            junk = _value(doc.Extension, "GetLastFeatureAdded")
-            if junk is not None:
-                rollback(doc, [str(_value(junk, "Name"))])
-        except Exception:  # noqa: BLE001
-            pass
+        cleanup = _rollback_sketch_if_ours(doc, active_sketch_name, what="draw_entities")
         raise
     constraints_result = None
     rotate_result = None
@@ -2154,12 +2188,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
                 _value(sm, sketch_io_key, True)
             except Exception:  # noqa: BLE001
                 pass
-            try:
-                junk = _value(doc.Extension, "GetLastFeatureAdded")
-                if junk is not None:
-                    rollback(doc, [str(_value(junk, "Name"))])
-            except Exception:  # noqa: BLE001
-                pass
+            cleanup = _rollback_sketch_if_ours(doc, active_sketch_name, what="sketch_rotate")
             raise SwError(
                 f"SKETCH_ROTATE_FAILED：草图旋转失败（{type(exc).__name__}: {exc}）"
             ) from exc
@@ -2174,12 +2203,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
                 _value(sm, sketch_io_key, True)
             except Exception:  # noqa: BLE001
                 pass
-            try:
-                junk = _value(doc.Extension, "GetLastFeatureAdded")
-                if junk is not None:
-                    rollback(doc, [str(_value(junk, "Name"))])
-            except Exception:  # noqa: BLE001
-                pass
+            cleanup = _rollback_sketch_if_ours(doc, active_sketch_name, what="constraints")
             raise
     dimensions_result = None
     if dimensions:
@@ -2193,12 +2217,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
                 _value(sm, sketch_io_key, True)
             except Exception:  # noqa: BLE001
                 pass
-            try:
-                junk = _value(doc.Extension, "GetLastFeatureAdded")
-                if junk is not None:
-                    rollback(doc, [str(_value(junk, "Name"))])
-            except Exception:  # noqa: BLE001
-                pass
+            cleanup = _rollback_sketch_if_ours(doc, active_sketch_name, what="dimensions")
             raise
     pattern_result = None
     if pattern:
@@ -2210,12 +2229,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
                 _value(sm, sketch_io_key, True)
             except Exception:  # noqa: BLE001
                 pass
-            try:
-                junk = _value(doc.Extension, "GetLastFeatureAdded")
-                if junk is not None:
-                    rollback(doc, [str(_value(junk, "Name"))])
-            except Exception:  # noqa: BLE001
-                pass
+            cleanup = _rollback_sketch_if_ours(doc, active_sketch_name, what="pattern")
             raise
     _value(sm, sketch_io_key, True)
     # 退出后直接问"最后加的特征是谁"，不再做前后树差集
