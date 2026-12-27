@@ -205,7 +205,8 @@ def drawing_title(args):
     args:
       name/code/material: 标题栏字段（gb_a2/gb_a4 标题栏实际是 $PRPSHEET
         链接注释，值最终由 drawing_title_notes 直接写入 INote 并回读确认）
-      scale: 图纸比例，默认 1.0；传 null 跳过比例复位
+      scale: 图纸比例，默认 1.0；支持数值（0.5）或比例字符串（"1:2"/"2:1"，
+        按 Sheet.SetScale 的分子/分母写入，标题栏不会再显示 "0.5,0.5"）
       model: 模型文件路径（可选，用于模型级属性双写；不给则只写图纸级+标题栏注释）
     """
     sw = _sw(args)
@@ -217,7 +218,7 @@ def drawing_title(args):
     scale = args.get("scale", 1.0)
     if scale is not None:
         try:
-            out["sheetScale"] = sw_com.drawing_set_sheet_scale(drw, float(scale))
+            out["sheetScale"] = sw_com.drawing_set_sheet_scale(drw, scale)
         except Exception as exc:  # noqa: BLE001
             out["sheetScale"] = {"error": "%s: %s" % (type(exc).__name__, str(exc)[:120])}
 

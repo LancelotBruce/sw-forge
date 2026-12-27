@@ -563,11 +563,16 @@ def drawing_from_model(
     annotate_types: int = 32768,
     mark_model: bool = True,
     eliminate_duplicates: bool = True,
+    layout_guard=None,
 ) -> dict[str, Any]:
     """从磁盘上的零件/装配投影出标准视图，返回图纸与每个视图的落位。
 
     `saver` 是保存函数（`saver(doc, path) -> dict`），由调用方注入：
     真正的 SaveAs 封装在 forge_server 里，这里直接 import 会循环导入。
+
+    `layout_guard`（T41，可选）是存盘前的回调 `(autoLayoutReport, paper_mm,
+    sheet_scale) -> dict|None`；返回 `{"blocked": True, ...}` 时**不写盘**，
+    出图结果照常返回并把该 dict 挂在 `layoutBlocked` 上，由 op 层转成失败回包。
     """
     model_path = os.path.abspath(model_path)
     if not os.path.isfile(model_path):
@@ -738,16 +743,29 @@ def drawing_from_model(
             annotate_report = {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
 
     saved = None
+    layout_blocked = None
     if save_path:
         save_path = os.path.abspath(save_path)
-        os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
-        if saver is None:
-            raise SwError("BAD_REQUEST：给了 save_path 但没注入 saver")
-        res = saver(drw, save_path) or {}
-        if not res.get("ok"):
-            raise SwError("SAVE_FAILED：图纸存不下来 %s（错误 %s）"
-                          % (save_path, res.get("errors")))
-        saved = save_path
+        # T41：写盘前判定放在 os.makedirs 之前——被拦下时连目标目录都不建。
+        if layout_guard is not None:
+            try:
+                verdict = layout_guard(auto_layout_report, paper_size,
+                                       sheet_scale)
+            except Exception as exc:  # noqa: BLE001 —— 判定异常不拦正常出图
+                verdict = {"blocked": False,
+                           "error": "%s: %s" % (type(exc).__name__,
+                                               str(exc)[:160])}
+            if isinstance(verdict, dict) and verdict.get("blocked"):
+                layout_blocked = verdict
+        if layout_blocked is None:
+            os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
+            if saver is None:
+                raise SwError("BAD_REQUEST：给了 save_path 但没注入 saver")
+            res = saver(drw, save_path) or {}
+            if not res.get("ok"):
+                raise SwError("SAVE_FAILED：图纸存不下来 %s（错误 %s）"
+                              % (save_path, res.get("errors")))
+            saved = save_path
 
     return {
         "ok": True,
@@ -765,6 +783,7 @@ def drawing_from_model(
         "viewFit": view_fit,
         "annotate": annotate_report,
         "saved": saved,
+        "layoutBlocked": layout_blocked,
     }
 
 
@@ -772,11 +791,23 @@ DRAWING_TITLE_FIELDS = ("名称", "代号", "材料")
 
 
 def drawing_set_sheet_scale(drw, scale: float = 1.0) -> dict[str, Any]:
-    """把当前图纸（第一张）的图纸比例显式设为 scale（标题栏比例格跟随它）。"""
+    """把当前图纸（第一张）的图纸比例显式设为 scale（标题栏比例格跟随它）。
+
+    ``ISheet.SetScale(Numerator, Denominator, ...)`` 要的是**比例的分子/分母**，
+    不是小数：2026-12 现场把 ``(scale, scale)`` 传进去，1:2 就变成 ``0.5,0.5``，
+    PDF 标题栏“比例”格原样显示 ``0.5,0.5``（T41 遗留项）。现在统一走
+    ``drawing_params.scale_ratio`` 折成整数比，回包带上 label（如 1:2）便于核对。
+    ``scale`` 支持小数或 "1:2"/"2:1" 字符串。
+    """
+    from drawing_params import parse_scale, scale_ratio  # 同目录，避免顶层环
+
+    value = parse_scale(scale)
+    num, den, label = scale_ratio(value)
     names = _value(drw, "GetSheetNames")
     sheet = drw.Sheet(names[0])
-    sheet.SetScale(float(scale), float(scale), False, False)
-    return {"sheet": str(names[0]), "scale": float(scale)}
+    sheet.SetScale(float(num), float(den), False, False)
+    return {"sheet": str(names[0]), "scale": value, "numerator": num,
+            "denominator": den, "label": label, "requested": scale}
 
 
 def _set_custom_properties(cpm, mapping: dict[str, Any]) -> dict[str, str]:

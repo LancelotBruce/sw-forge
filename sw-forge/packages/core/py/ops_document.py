@@ -11,6 +11,7 @@ import time
 
 import capabilities
 import drawing_layout_fit
+import drawing_params
 import export_pack
 import sw_com
 import sw_forge_runtime
@@ -20,7 +21,7 @@ from sw_forge_runtime import (
 )
 from doc_helpers import (
     _attach_name, _check_args, _doc_name, _file_locked, _out_dir, _receipt,
-    _save_before_close, _solid_count, _want_hash, make_op_registry,
+    _save_before_close, _solid_count, _tests_dir, _want_hash, make_op_registry,
 )
 
 OPS, op = make_op_registry()
@@ -867,41 +868,98 @@ def export(args):
         overwrite=bool(args.get("overwrite", False)),
         quality=quality, sheets=sheets, want_hash=_want_hash(args))
 
-def _parse_drawing_scale(value):
-    """解析工程图比例：支持数值（0.5）或图纸比例字符串（"1:2" / "2:1"）。"""
-    if value is None:
-        return 1.0
-    if isinstance(value, bool):
-        raise sw_com.SwError(
-            "BAD_REQUEST：scale 必须是正数或图纸比例字符串（如 1:2），收到布尔值")
-    if isinstance(value, (int, float)):
-        scale = float(value)
-    elif isinstance(value, str):
-        text = value.strip().replace("：", ":").replace("／", "/")
-        if not text:
-            return 1.0
+def _drawing_search_dirs(args, save_path):
+    """出图找模型的搜索目录：save 目录 → 显式 modelDirs → 工作区 out/tests → cwd。"""
+    dirs = []
+    if save_path:
+        dirs.append(os.path.dirname(save_path))
+    extra = args.get("modelDirs", args.get("model_dirs"))
+    if isinstance(extra, str):
+        extra = [x for x in extra.replace("，", ",").split(",") if x.strip()]
+    if isinstance(extra, (list, tuple)):
+        dirs.extend(str(x).strip() for x in extra if str(x).strip())
+    for fn in (_out_dir, _tests_dir):
         try:
-            if ":" in text:
-                num, den = text.split(":", 1)
-                scale = float(num) / float(den)
-            elif "/" in text:
-                num, den = text.split("/", 1)
-                scale = float(num) / float(den)
-            else:
-                scale = float(text)
-        except (TypeError, ValueError, ZeroDivisionError):
+            dirs.append(fn(args))
+        except Exception:  # noqa: BLE001 —— 配置缺失时退回 cwd，不影响出图
+            continue
+    dirs.append(os.getcwd())
+    seen, out = set(), []
+    for d in dirs:
+        try:
+            key = os.path.normcase(os.path.abspath(d))
+        except Exception:  # noqa: BLE001
+            continue
+        if key not in seen:
+            seen.add(key)
+            out.append(d)
+    return out
+
+
+def _find_open_doc_by_name(sw, name):
+    """按文件名/文档标题在已打开文档里找模型（不区分大小写，忽略扩展名）。"""
+    want = os.path.normcase(os.path.basename(str(name).strip().strip("\"'")))
+    stem = os.path.splitext(want)[0]
+    for doc in sw_com.open_documents(sw) or []:
+        try:
+            path = str(sw_com.doc_path(doc) or "").strip()
+            title = str(sw_com.doc_title(doc) or "").strip()
+        except Exception:  # noqa: BLE001
+            continue
+        if path and os.path.normcase(os.path.basename(path)) == want:
+            return os.path.abspath(path)
+        if title and os.path.normcase(title) in (want, stem) and path:
+            return os.path.abspath(path)
+    return None
+
+
+def _resolve_drawing_model(sw, args, save_path):
+    """T45：model 先按"已打开文档 → 绝对路径 → 候选路径"解析。
+
+    现场 ``model`` 传文档名 ``3D18-H04_v1`` 时，旧实现直接当相对路径拼在桥进程
+    cwd（=packages/core/py）下，报 ``NO_FILE`` 还把这个包目录路径显示给用户，
+    看起来像"工具跑去包目录找模型"。现在改为：
+      1. 已打开文档里同名 / 同标题的（用户常常刚建完就在内存里没存盘）；
+      2. 原样绝对路径 / 补 .SLDPRT|.SLDASM；
+      3. save 目录、modelDirs、工作区 out/tests、cwd 下按同名找；
+    都找不到时报 ``NO_FILE`` 并回列**实际尝试过的候选**，提示直接给全路径。
+    """
+    raw = str(args.get("model") or "").strip()
+    if not raw:
+        doc = _target_doc(sw, args)
+        path = str(sw_com._value(doc, "GetPathName") or "").strip()
+        if not path:
             raise sw_com.SwError(
-                "BAD_REQUEST：scale 无法识别 %r；请传正数（如 0.5）"
-                "或图纸比例字符串（如 \"1:2\" / \"2:1\"）" % (value,))
-    else:
-        raise sw_com.SwError(
-            "BAD_REQUEST：scale 必须是正数或图纸比例字符串（如 1:2），收到 %s"
-            % type(value).__name__)
-    if not math.isfinite(scale) or scale <= 0:
-        raise sw_com.SwError(
-            "BAD_REQUEST：scale 必须是有限正数（如 0.5 或 \"1:2\"），收到 %r"
-            % (value,))
-    return scale
+                "MODEL_NOT_SAVED：当前文档还没存盘，工程图要从磁盘读模型。"
+                "先 save（给 path 另存）再出图。")
+        return os.path.abspath(path)
+
+    opened = _find_open_doc_by_name(sw, raw)
+    if opened:
+        return opened
+
+    dirs = _drawing_search_dirs(args, save_path)
+    candidates = drawing_params.model_candidates(raw, dirs)
+    found = drawing_params.pick_existing(candidates)
+    if found:
+        return found
+    tried = candidates[:8]
+    raise sw_com.SwError(
+        "NO_FILE：找不到模型 %r；已尝试 %s%s。请传模型全路径（如 "
+        "E:\\SW Forge\\work\\out\\xxx.SLDPRT），或用 modelDirs 指定搜索目录。"
+        % (raw, "、".join(tried), " 等" if len(candidates) > len(tried) else ""))
+
+
+def _parse_drawing_scale(value):
+    """解析工程图比例：支持数值（0.5）或图纸比例字符串（"1:2" / "2:1"）。
+
+    实现在 ``drawing_params.parse_scale``（与 drawing_title 共用），这里只把
+    纯规则的异常转成 BAD_REQUEST 回包码。
+    """
+    try:
+        return drawing_params.parse_scale(value)
+    except drawing_params.DrawingParamError as exc:
+        raise sw_com.SwError("BAD_REQUEST：%s" % exc)
 
 
 @op
@@ -909,14 +967,23 @@ def drawing(args):
     """出工程图：把磁盘上的零件/装配投影成标准视图，放进一张新图纸。
 
     args:
-      model: 模型文件全路径。不给就取目标文档自己的磁盘路径（没存盘直接报 MODEL_NOT_SAVED）
+      model: 模型文件全路径 / 已打开文档名 / 相对文件名（T45 起按"已打开文档 →
+             绝对路径 → save 目录/modelDirs/工作区 out|tests/cwd"依次解析）；
+             完全不给就取目标文档自己的磁盘路径（没存盘直接报 MODEL_NOT_SAVED）
+      modelDirs: 可选，额外的模型搜索目录（字符串或数组），只在 model 不是绝对路径时用
       views: 视图列表，默认 ["front","top","right","iso"]；
-             可选 front/back/left/right/top/bottom/iso/dimetric/trimetric/current
+             可选 front/back/left/right/top/bottom/iso/dimetric/trimetric/current，
+             也认中文别名 前视/后视/左视/右视/上视(俯视)/下视(仰视)/等轴测/二等轴测/
+             三等轴测/当前模型视图（大小写、前导 "*" 都不敏感）
       paper: a4（默认）/a4p/a3/a2/a1/a0，或 .drwdot 全路径
       layout: {"front":[x_mm,y_mm], ...} 覆盖自动落位；也可以 {"spots":{...}} 形式。
               不传时默认自动布局（按真实轮廓对齐并避开右下标题栏）；显式传 layout 则
               按传入坐标落位，仍保留越界推回兜底。
       autoLayout: 默认 true（仅 layout 未传时）；传 false 可退回旧默认落位+越界推回。
+      layoutPolicy: 写盘策略，默认 block —— 自动布局超限或压标题栏时**不落盘**，
+              回 DRAWING_LAYOUT_OVERFLOW + 换幅面/降比例建议（需给 save 才生效）；
+              suggest=照旧写盘只回建议；allow=不判定（2026-12 之前的行为）。
+      allowLayoutOverflow: 等价 layoutPolicy="allow" 的简写开关。
       layoutMarginMm / gapMm: 自动布局安全边（默认 10 mm）/ 视图间距（默认 12 mm）
       autoAnnotate: 默认 false；true 出图后直接导入模型尺寸（模型项目）。
       annotateTypes: 自动标注类型位掩码，默认 32768=仅已标记尺寸；8=全部尺寸。
@@ -928,36 +995,44 @@ def drawing(args):
       name/title、code、material: 可选，出图时直接写标题栏（gb 模板真实字段名），
               并回读验证图面标题栏注释是否已从占位文字变成真实内容。
 
-    视图名只认本地化名（中文 `*前视` 这类），英文名会静默返回 None —— 候选链在
-    sw_com.DRAWING_VIEW_NAMES 里，`attempts` 会把每次尝试和耗时都吐出来，便于排查。
+    视图候选链在 sw_com.DRAWING_VIEW_NAMES（中文 `*前视` 优先）；op 层已把英文键/
+    中文别名统一归一成英文键再下传，`attempts` 会把每次尝试和耗时都吐出来，便于排查。
     出完图仍是**脏文档**：要么 save，要么 close({"doc":...,"save":false})。
 
     T41：自动布局超限或与标题栏重叠时，`autoLayout` 会带 `requiredContentMm`、
     `paperSuggestion`（如 A3→A2）、`scaleSuggestion`（如 1:1→1:2）与 `messages`，
-    顶层另有 `layoutAdvice` 汇总；不再只留 warning 让调用方自己猜幅面。
+    顶层另有 `layoutAdvice` 汇总；layoutPolicy=block（默认）时这一判定发生在**存盘
+    之前**，直接回 DRAWING_LAYOUT_OVERFLOW（data 里带同一套建议），不写出废图。
     """
     sw = _sw(args)
-    model = args.get("model")
-    if model:
-        model = _abs_path(model)
-    else:
-        doc = _target_doc(sw, args)
-        model = str(sw_com._value(doc, "GetPathName") or "").strip()
-        if not model:
-            raise sw_com.SwError(
-                "MODEL_NOT_SAVED：当前文档还没存盘，工程图要从磁盘读模型。"
-                "先 save（给 path 另存）再出图。")
-    views = args.get("views") or ["front", "top", "right", "iso"]
-    if isinstance(views, str):
-        views = [x.strip() for x in views.split(",") if x.strip()]
-    paper = str(args.get("paper") or "a4")
     save_path = args.get("save")
     if save_path:
         save_path = _abs_path(save_path)
+    try:
+        layout_policy = drawing_params.parse_layout_policy(
+            args.get("layoutPolicy", args.get("layout_policy")))
+        views = drawing_params.normalize_views(args.get("views"))
+    except drawing_params.DrawingParamError as exc:
+        raise sw_com.SwError("BAD_REQUEST：%s" % exc)
+    if args.get("allowLayoutOverflow") or args.get("allow_layout_overflow"):
+        layout_policy = "allow"
+    model = _resolve_drawing_model(sw, args, save_path)
+    paper = str(args.get("paper") or "a4")
     auto_layout = args.get("autoLayout")
     if auto_layout is None:
         auto_layout = args.get("auto_layout")
     auto_annotate = bool(args.get("autoAnnotate", args.get("auto_annotate", False)))
+
+    def _guard(report, paper_mm, sheet_scale):
+        # 存盘前的最后一道判定：只有真给 save 才有"写前"意义，纯内存出图不拦。
+        if not save_path or layout_policy != "block":
+            return None
+        return drawing_params.guard_verdict(
+            {"paperMm": list(paper_mm) if paper_mm else None,
+             "sheetScale": sheet_scale,
+             "autoLayout": report},
+            policy=layout_policy)
+
     result = sw_com.drawing_from_model(
         sw, model, views=views, paper=paper,
         layout=args.get("layout"), save_path=save_path,
@@ -979,6 +1054,7 @@ def drawing(args):
         mark_model=bool(args.get("markModel", args.get("mark_model", True))),
         eliminate_duplicates=bool(args.get(
             "eliminateDuplicates", args.get("eliminate_duplicates", True))),
+        layout_guard=_guard,
     )
     # T41：布局超限/标题栏碰撞时给可执行建议，写回 autoLayout 顶层便于直接消费。
     try:
@@ -994,4 +1070,27 @@ def drawing(args):
             layout["scaleSuggestion"] = advice.get("scaleSuggestion")
             layout["fitAdvice"] = advice
         result["layoutAdvice"] = advice
+    # T41 写前阻断：drawing_from_model 在存盘前回调 _guard，命中就把"没存盘"的
+    # 出图结果退回来（saved=None、layoutBlocked 带建议），这里改成失败回包，
+    # 让模型先改 paper/scale 再出图，避免磁盘上落一张挤成一团的废图。
+    blocked = result.get("layoutBlocked")
+    if isinstance(blocked, dict) and blocked.get("blocked"):
+        err = sw_com.SwError(
+            "DRAWING_LAYOUT_OVERFLOW：%s；本次**未写盘**（图纸仍在内存，脏文档）。%s"
+            % ("；".join(str(x) for x in (blocked.get("messages") or [])
+                        if x) or "自动布局超限",
+               blocked.get("hint") or ""))
+        err.data = {
+            "layoutBlocked": True,
+            "paperSuggestion": blocked.get("paperSuggestion"),
+            "scaleSuggestion": blocked.get("scaleSuggestion"),
+            "requiredContentMm": blocked.get("requiredContentMm"),
+            "availableMm": blocked.get("availableMm"),
+            "layoutAdvice": blocked.get("advice"),
+            "drawing": result.get("drawing"),
+            "model": result.get("model"),
+            "paperMm": result.get("paperMm"),
+            "saved": result.get("saved"),
+        }
+        raise err
     return result
