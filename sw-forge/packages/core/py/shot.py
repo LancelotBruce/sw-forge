@@ -203,36 +203,46 @@ def _bodies(doc):
     return []
 
 
-def _hide_bodies(doc, hide, only_if_visible=True):
-    """把实体藏起来/放出来。用来**拍一张纯背景**：同一视角、同一个画面，
-    只是没有零件。返回动过的实体数。
-
-    放回去时只放自己藏起来的那批（`only_if_visible`），别把用户本来就藏着的
-    实体顺手点亮——那等于改了别人的模型显示状态。
-    """
-    n = 0
-    for body in _bodies(doc):
-        try:
-            if hide and only_if_visible and not bool(sw_com._value(body, "Visible")):
-                continue  # 本来就藏着，不用管
-            body.HideBody(bool(hide))
-            n += 1
-        except Exception:  # noqa: BLE001
-            continue
-    return n
+_MEASURE_ALT_COLORS = (
+    (255, 0, 255), (0, 255, 0), (0, 0, 0), (255, 255, 255),
+    (255, 255, 0), (0, 255, 255),
+)
+_MEASURE_REF_KINDS = ("planes", "sketches", "origins", "axes")
 
 
-def _diff_bbox(cap_path: str, bg_path: str, thresh: int = 18, step: int = 0):
-    """两张同视角的图相减：有零件的那张减掉纯背景那张，剩下的就是零件。
+def _pick_alt_bg(raw_path: str):
+    """挑一个与当前画面边角背景反差最大的纯色，供换背景差分测轮廓用。"""
+    Image, _, _ = _pil()
+    im = Image.open(raw_path).convert("RGB")
+    w, h = im.size
+    if w < 4 or h < 4:
+        return None
+    px = im.load()
+    pts = []
+    for fx, fy in ((0.01, 0.01), (0.99, 0.01), (0.01, 0.99), (0.99, 0.99),
+                   (0.5, 0.01), (0.5, 0.99), (0.01, 0.5), (0.99, 0.5)):
+        x = min(max(1, int(round((w - 1) * fx))), w - 2)
+        y = min(max(1, int(round((h - 1) * fy))), h - 2)
+        pts.append(px[x, y])
+    best, best_min = None, -1
+    for c in _MEASURE_ALT_COLORS:
+        d = min(max(abs(c[0] - p[0]), abs(c[1] - p[1]), abs(c[2] - p[2])) for p in pts)
+        if d > best_min:
+            best, best_min = c, d
+    return best if best_min >= 40 else None
 
-    这是最干净的一版判据，前面两版都不如它：
-      · 背景渐变、白面白底、落影全都自动抵消——因为两张图的背景是同一帧；
-      · 空零件（藏起来之后和原来一模一样）→ 差值为零 → 返回 None。
-    阈值 18 是压住 BMP 量化噪声的：实测背景区差值基本 ≤ 6。
+
+def _same_bbox(cap_path: str, alt_path: str, thresh: int = 18, step: int = 0):
+    """两帧间不变像素的包围盒 = 模型轮廓。
+
+    与旧的“藏起实体拍纯背景再相减”相反：这里只改应用级背景色并在探测帧里
+    临时隐藏参考几何/关掉落影，模型像素两帧都不变 → 保留；背景、落影、参考
+    几何线条都会变 → 排除。绝不再调 `Body2.HideBody`：实机确认它会置脏文档
+    且 `SetSaveFlag`/`ClearUndoList` 都清不掉，出图后会误伤 verify_delivery。
     """
     Image, _, _ = _pil()
     a = Image.open(cap_path).convert("RGB")
-    b = Image.open(bg_path).convert("RGB")
+    b = Image.open(alt_path).convert("RGB")
     if a.size != b.size:
         b = b.resize(a.size)
     w, h = a.size
@@ -245,7 +255,8 @@ def _diff_bbox(cap_path: str, bg_path: str, thresh: int = 18, step: int = 0):
         for x in range(0, w, step):
             r1, g1, b1 = pa[x, y]
             r2, g2, b2 = pb[x, y]
-            if (abs(r1 - r2) > thresh) or (abs(g1 - g2) > thresh) or (abs(b1 - b2) > thresh):
+            if (abs(r1 - r2) <= thresh and abs(g1 - g2) <= thresh
+                    and abs(b1 - b2) <= thresh):
                 hits += 1
                 if x < x0:
                     x0 = x
@@ -257,8 +268,75 @@ def _diff_bbox(cap_path: str, bg_path: str, thresh: int = 18, step: int = 0):
                     y1 = y
     if x1 < 0 or y1 < 0 or hits < 40:
         return None
-    return (x0, y0, x1, y1)
+    pad = max(2, step)
+    return (max(0, x0 - pad), max(0, y0 - pad), min(w - 1, x1 + pad), min(h - 1, y1 + pad))
 
+
+def _bg_swap_bbox(doc, app, raw_path: str, w: int, h: int):
+    """换应用级纯色背景拍探测帧，与正片差分量轮廓（不改模型、不置脏）。"""
+    alt = _pick_alt_bg(raw_path)
+    if alt is None:
+        return None
+    old_prefs = {}
+    for k in LOOK_BG_PREF_KEYS:
+        try:
+            old_prefs[k] = int(app.GetUserPreferenceIntegerValue(k))
+        except Exception:  # noqa: BLE001
+            return None
+    ref_before, ref_doc = {}, {}
+    shadow_old = None
+    alt_path = os.path.splitext(raw_path)[0] + "-altbg.bmp"
+    try:
+        try:
+            ref_before = sw_com.set_ref_geometry(app, {k: False for k in _MEASURE_REF_KINDS})
+        except Exception:  # noqa: BLE001
+            ref_before = {}
+        try:
+            ref_doc = sw_com.set_ref_geometry_doc(doc, {k: False for k in _MEASURE_REF_KINDS})
+        except Exception:  # noqa: BLE001
+            ref_doc = {}
+        shadow_old = _floor_shadows(doc, False)
+        try:
+            app.SetUserPreferenceIntegerValue(305, 0)  # plain background
+            app.SetUserPreferenceIntegerValue(
+                99, alt[0] + (alt[1] << 8) + (alt[2] << 16))
+            try:
+                sw_com._value(doc, "GraphicsRedraw2")
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.28)
+            _save(doc, alt_path, w, h)
+        finally:
+            for k, v in old_prefs.items():
+                try:
+                    app.SetUserPreferenceIntegerValue(k, v)
+                except Exception:  # noqa: BLE001
+                    pass
+            if shadow_old is not None:
+                try:
+                    _floor_shadows(doc, shadow_old)
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                sw_com.restore_ref_geometry_doc(doc, ref_doc)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                sw_com.restore_ref_geometry(app, ref_before)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                sw_com._value(doc, "GraphicsRedraw2")
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.18)
+        return _same_bbox(raw_path, alt_path)
+    finally:
+        try:
+            if os.path.exists(alt_path):
+                os.remove(alt_path)
+        except OSError:
+            pass
 
 def _bg_ref(px, w, y, band=8):
     """这一行的背景色。SW 场景背景是**竖向渐变**（上白下浅蓝）、横向均匀，
@@ -315,10 +393,10 @@ def _model_bbox(bmp_path: str, step: int = 0):
 def dirty_state_fields(dirty_before, dirty_after, stage: str = "view") -> dict:
     """把显示操作前后的脏标记变化转成结构化回包字段。
 
-    view/capture 为了出图干净会临时改文档级显示设置（参考几何/地表落影等），
-    SolidWorks 会因此把文档标脏；API 没有单独清 GetSaveFlag 的可用入口，
-    所以不静默当作没事：干净进、脏出时明确 needsSave/dirtyNotice，提示先 save
-    再 verify_delivery，避免白跑一次重开核验才撞 DELIVERY_STALE。
+    view/capture 已不再通过 Body2.HideBody（实机确认它会置脏文档）或改模型
+    来取景，正常应干净进、干净出。若仍出现干净进、脏出，不静默当作没事：
+    明确 needsSave/dirtyNotice，提示先 save 再 verify_delivery，避免白跑一次
+    重开核验才撞 DELIVERY_STALE。
     """
     before = None if dirty_before is None else bool(dirty_before)
     after = None if dirty_after is None else bool(dirty_after)
@@ -330,7 +408,7 @@ def dirty_state_fields(dirty_before, dirty_after, stage: str = "view") -> dict:
     }
     if before is False and after is True:
         out["dirtyNotice"] = (
-            "%s 会临时切换文档级显示设置（参考几何/地表落影等），SolidWorks 会置脏且无法单独清标记；"
+            "%s 检测到文档从干净变为未保存（可能有临时显示操作残留）；"
             "交付前先 save 再 verify_delivery" % stage
         )
     return out
@@ -598,27 +676,19 @@ def _fill_of(box, w, h):
     return max((box[2] - box[0]) / float(w), (box[3] - box[1]) / float(h))
 
 
-def _measure(doc, raw_path: str, w: int, h: int, notes: list, round_tag: str = ""):
-    """量零件在当前画面里占多少。优先"藏起实体拍纯背景、两张相减"，
-    这个办法拿不到实体时才退回按行背景色比较。"""
+def _measure(doc, raw_path: str, w: int, h: int, notes: list, round_tag: str = "",
+             app=None):
+    """量零件在当前画面里占多少。
+
+    优先换应用级背景色拍探测帧、与正片差出模型（不再 HideBody，避免置脏）；
+    取不到应用对象或反差不足时退回按行背景色比较。"""
     _save(doc, raw_path, w, h)
-    hidden = 0
-    try:
-        hidden = _hide_bodies(doc, True)
-        if hidden:
-            time.sleep(ZOOM_SETTLE_SEC)
-            bg_path = raw_path.replace(".bmp", "-bg.bmp")
-            _save(doc, bg_path, w, h)
-            try:
-                box = _diff_bbox(raw_path, bg_path)
-            finally:
-                os.remove(bg_path)
-        else:
-            box = None
-    finally:
-        if hidden:
-            _hide_bodies(doc, False)
-            time.sleep(ZOOM_SETTLE_SEC)
+    box = None
+    if app is not None:
+        try:
+            box = _bg_swap_bbox(doc, app, raw_path, w, h)
+        except Exception as exc:  # noqa: BLE001
+            notes.append("换背景测轮廓失败（%s），退回按背景色量取" % type(exc).__name__)
     if box is None:
         box = _model_bbox(raw_path)
     return box
@@ -628,7 +698,7 @@ def _touches_edge(box, w, h):
     return box[0] <= 2 or box[1] <= 2 or box[2] >= w - 3 or box[3] >= h - 3
 
 
-def _framed_capture(doc, view: str, raw_path: str, w: int, h: int, notes: list):
+def _framed_capture(doc, view: str, raw_path: str, w: int, h: int, notes: list, app=None):
     """切视角 → ViewZoomtofit2 → 量轮廓。返回 (fill, box)。
 
     为什么不再"数拍子"缩放（2026-12-09 改）：
@@ -649,7 +719,7 @@ def _framed_capture(doc, view: str, raw_path: str, w: int, h: int, notes: list):
         notes.append("%s ViewZoomtofit2 失败（%s），按当前画面裁"
                      % (view, type(exc).__name__))
 
-    box = _measure(doc, raw_path, w, h, notes)
+    box = _measure(doc, raw_path, w, h, notes, app=app)
     if box is None:
         return 0.0, None
 
@@ -666,7 +736,7 @@ def _framed_capture(doc, view: str, raw_path: str, w: int, h: int, notes: list):
             notes.append("%s ViewZoomout 失败（%s），按当前画面裁"
                          % (view, type(exc).__name__))
             break
-        box = _measure(doc, raw_path, w, h, notes)
+        box = _measure(doc, raw_path, w, h, notes, app=app)
         if box is None:
             return 0.0, None
 
@@ -776,7 +846,7 @@ def capture_single(doc, view: str, out_path: str, app=None,
                 notes.append("zoomout失败:%s" % type(exc).__name__)
                 break
 
-        box = _measure(doc, raw, width, height, notes)
+        box = _measure(doc, raw, width, height, notes, app=app)
 
         for _ in range(0 if zoomed else max(0, int(margin_rounds))):
             if box is not None and not _touches_edge(box, width, height):
@@ -788,7 +858,7 @@ def capture_single(doc, view: str, out_path: str, app=None,
             except Exception as exc:  # noqa: BLE001
                 notes.append("zoomout失败:%s" % type(exc).__name__)
                 break
-            box = _measure(doc, raw, width, height, notes)
+            box = _measure(doc, raw, width, height, notes, app=app)
 
         if box is not None and _touches_edge(box, width, height):
             if zoomed:
@@ -819,8 +889,9 @@ def capture_single(doc, view: str, out_path: str, app=None,
                 sw_com._value(doc, "GraphicsRedraw2")
             except Exception:  # noqa: BLE001
                 pass
-            # 文档级开关写完再还原，SW 仍会把文档标脏（SetSaveFlag 不接受参数、
-            # ClearUndoList 也不清标记，2026-12-14 实测都无效）；结构化字段在 return 前统一补。
+            # 2026-12-27 实机定位：真正置脏的是旧测量里的 Body2.HideBody（已改为
+            # 换应用级背景色差分）；文档级参考几何开关与 FloorShadows 还原后不置脏。
+            # 仍保留脏标记结构化字段，出现意外脏状态时在 return 前如实提示。
         try:
             if os.path.exists(raw):
                 os.remove(raw)
@@ -1173,7 +1244,7 @@ def _resolve_out_path(out_path) -> tuple[str, str]:
     return out_path, "jpg" if ext in ("jpg", "jpeg") else "png"
 
 
-def look(doc, out_path: str = "", views=None, total_w: int = 1400, cols: int = 2,
+def look(doc, out_path: str = "", views=None, total_w: int = 1400, cols: int = 2, app=None,
          title: str = "", facts: dict = None, quality=88,
          keep_bmp: bool = False, annotate: bool = True) -> dict:
     """主入口：逐视角切图取景 → 拼看板 → 返回路径与数字。"""
@@ -1212,7 +1283,7 @@ def look(doc, out_path: str = "", views=None, total_w: int = 1400, cols: int = 2
             raw = os.path.join(tmp_dir, "raw-%s.bmp" % view)
             _tv = time.perf_counter()
             try:
-                fill, box = _framed_capture(doc, view, raw, cap_w, cap_h, notes)
+                fill, box = _framed_capture(doc, view, raw, cap_w, cap_h, notes, app=app)
                 _tc = time.perf_counter()
                 cell_path = os.path.join(tmp_dir, "cell-%s.png" % view)
                 _cell_image(raw, box, cell_w, cell_h, cell_path)

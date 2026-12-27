@@ -1523,13 +1523,13 @@ def verify_delivery(args):
         dirty = True
     if dirty:
         detail = ("文档有未保存改动；先 save 再 verify_delivery。"
-                  "若刚调用过 view/capture，文档级显示开关也会把文档置脏，重新 save 即可，无需改几何")
+                  "view/capture 出图已不置脏；此处仍是真实未保存改动，保存后再验")
         checks.append(_check_row("saved_state", False, False, True, detail))
         receipt["checks"] = checks
         receipt["refreshHint"] = "sw_forge_save（op=save）→ 重新 verify_delivery"
         _raise_verify(receipt, "DELIVERY_STALE",
                       "文档有未保存改动，拒绝关闭重开以免丢修改；先 save 再 verify_delivery"
-                      "（view/capture 的显示开关也会导致变脏，补一次 save 即可）")
+                      "（view/capture 出图不应再把文档置脏，补一次 save 即可）")
 
     # opt-in 快速校验：只有显式传 reuse_reopen_if_unchanged 才可能跳过重开；
     # 必须同路径、哈希/size/mtime 全与上次成功 reopen 回执一致，默认行为不变。

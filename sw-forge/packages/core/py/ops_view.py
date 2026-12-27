@@ -147,6 +147,7 @@ def view(args):
         views=args.get("views"),
         total_w=args.get("width") or 1400,
         cols=args.get("cols") or 2,
+        app=sw,
         title=title,
         facts=facts,
         quality=args.get("quality") or 88,
