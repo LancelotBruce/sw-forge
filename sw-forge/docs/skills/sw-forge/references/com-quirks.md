@@ -26,7 +26,7 @@
 | `sw_build` | 建模主入口：`steps[]` 只认 sketch/plane/extrude/cut/revolve/loft/sweep；extrude/cut 可带 `thin`；`atomic=true` 失败回滚；两步提交先 `plan:true` 预检拿 `plan_digest`，再原样带 `plan_digest` 提交 |
 | `sw_feat` | `op=fillet/chamfer/shell/mirror/pattern/helix/hole/hole_wizard/draft/edit/project_curve/pick/split_line/sweep_cut/axis/flex/suppress/unsuppress`；其余特征走 `sw_op` |
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
-| `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features`）/ `section`（剖面是显示态不是特征） |
+| `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features`）/ `section`（剖面是显示态不是特征）；`view`/`capture` 的 `args.section` 自动开-拍-关剖面并恢复视角 |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
 | `sw_op` | 兜底：任意 op 名 + 参数，109 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
 

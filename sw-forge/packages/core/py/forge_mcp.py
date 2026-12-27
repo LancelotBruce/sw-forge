@@ -582,11 +582,14 @@ LEGACY_TOOLS = [
                        "action=capture 单视角抓拍，args 支持 view/path/width/height/out_width/out_height/"
                        "zoom_features（特写取景，一个或多个特征名；放大护手等局部细节）、"
                        "bg（dark/mid/light/#RRGGBB 检查背景）、inspection（临时低 emission 检查银材质，拍完还原）；"
+                       "view/capture 都支持可选 section 参数（true/基准面名/对象，字段同 section op）："
+                       "自动开剖面→拍照→关闭剖面→恢复调用前视角/平移/缩放，回包 section.applied/cleaned/viewRestored；"
                        "诊断着色门禁：诊断来源覆盖（sidecar active 或命中 diag_tint 调色板）默认拒拍（DIAG_TINT_ACTIVE/DIAG_COLOR_RESIDUE），"
                        "非诊断调色板正式外观（如 Hole Wizard 白色孔壁、模型正式配色）自动告警放行（colorGate=bypass_formal）；"
                        "内部校验图传 allow_diag_color:true、临时色可 auto_clear_diag:true 先清再拍、调色板同色但确属正式配色传 allow_color_override:true；"
-                       "action=section 先给模型加一个剖面视图（任意基准面或任意实体的平面 + 偏移 + "
-                       "绕面内双轴旋转），再自己调一次 view 出图看内部。"
+                       "action=section 单独给模型加一个剖面视图（任意基准面或任意实体的平面 + 偏移 + "
+                       "绕面内双轴旋转），看完要自己 section {remove:true}；只想出一张带剖面的图，"
+                       "直接用 view/capture 的 section 参数，工具会自动开、拍、关并恢复视角。"
                        "剖面是显示状态不是特征，体积/面数不会变，只有图能当证据。"
                        "视角名只是候选——本机实测 *Top 可能上下颠倒、*Isometric 可能与 bbox 不自洽，"
                        "拿到图后用 bbox 主轴核对朝向，别把标签当结论。",
@@ -594,7 +597,7 @@ LEGACY_TOOLS = [
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["view", "capture", "section"],
-                           "description": "view=四视图看板（默认）；capture=单视角抓拍（可带 zoom_features 特写）；section=设剖面（on/face_point_mm/offset_mm/rot_x_deg/rot_y_deg/reverse/cap）"},
+                           "description": "view=四视图看板（默认）；capture=单视角抓拍（可带 zoom_features 特写）；section=单独设剖面（on/face_point_mm/offset_mm/rot_x_deg/rot_y_deg/reverse/cap，需自己 remove）；view/capture 可在 args 里加 section 自动开-拍-关-恢复视角"},
                 "doc": {"type": "string"},
                 "args": _OBJ,
             },

@@ -4,6 +4,7 @@
 从 ops_doc.py 按职责拆出；对外 op 名与参数保持不变。
 """
 
+import contextlib
 import os
 import time
 
@@ -32,6 +33,164 @@ def _diag_color_gate(doc, args, phase):
         auto_clear=bool(args.get("auto_clear_diag")),
         phase=phase,
     )
+
+def _section_spec(args):
+    """解析 view/capture 的可选 section 参数。
+
+    None/False/空串/"off" = 不启用；True/{} = 默认 front 剖面；
+    字符串 = 基准面名（等价 {"on": 名称}）；dict = 原样传给 section op。
+    """
+    raw = args.get("section")
+    if raw is None or raw is False:
+        return None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text or text.lower() in ("off", "none", "false", "0", "no"):
+            return None
+        return {"on": text}
+    if raw is True:
+        return {}
+    if isinstance(raw, dict):
+        return dict(raw)
+    raise sw_com.SwError(
+        "BAD_REQUEST：section 只支持 true / 基准面名 / 对象"
+        "（如 {\"on\":\"right\",\"reverse\":true}）")
+
+def _snapshot_view_state(doc):
+    """记录当前视角/平移/缩放；取不到的字段跳过，后面恢复时如实报告。"""
+    state = {}
+    try:
+        mv = sw_com._value(doc, "ActiveView")
+    except Exception as exc:  # noqa: BLE001
+        log("view 取 ActiveView 失败: %s" % exc)
+        return state
+    if mv is None:
+        return state
+    for key, attr in (("orientation", "Orientation3"),
+                      ("translation", "Translation3"),
+                      ("scale", "Scale2")):
+        try:
+            state[key] = sw_com._value(mv, attr)
+        except Exception as exc:  # noqa: BLE001
+            log("view 记录 %s 失败: %s" % (attr, exc))
+    return state
+
+def _restore_view_state(doc, state):
+    """按调用前快照恢复视角/平移/缩放，返回可读结果，不静默失败。"""
+    out = {"attempted": bool(state), "restored": False, "errors": []}
+    if not state:
+        out["errors"].append("调用前没有取到视角状态")
+        return out
+    try:
+        mv = sw_com._value(doc, "ActiveView")
+    except Exception as exc:  # noqa: BLE001
+        out["errors"].append("取 ActiveView 失败: %s" % exc)
+        return out
+    if mv is None:
+        out["errors"].append("ActiveView 为空")
+        return out
+    # 先方向，再平移，最后缩放；某一步失败不影响剩余项继续尝试。
+    for key, attr in (("orientation", "Orientation3"),
+                      ("translation", "Translation3"),
+                      ("scale", "Scale2")):
+        if key not in state:
+            continue
+        try:
+            setattr(mv, attr, state[key])
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append("%s 恢复失败: %s" % (attr, exc))
+    try:
+        sw_com._value(doc, "GraphicsRedraw2")
+    except Exception:  # noqa: BLE001
+        pass
+    out["restored"] = not out["errors"]
+    return out
+
+class _TransientSection:
+    """view/capture 内临时开剖面：拍前开，拍完（含异常）必关并恢复原视角。"""
+
+    def __init__(self, doc, spec, dirty_before=None):
+        self.doc = doc
+        self.spec = spec
+        self.dirty_before = dirty_before
+        self.applied = None
+        self.cleanup = None
+        self.cleanup_error = ""
+        self.view_state = {}
+        self.view_restore = None
+        self.dirty_restored = None
+        self.dirty_after = None
+
+    def __enter__(self):
+        self.view_state = _snapshot_view_state(self.doc)
+        try:
+            self.applied = sw_com.section_view(self.doc, self.spec)
+        except Exception:
+            # 开剖面中途失败也别把半残剖面留给下一次出图。
+            try:
+                self.cleanup = sw_com.section_view(self.doc, {"remove": True})
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            self.cleanup = sw_com.section_view(self.doc, {"remove": True})
+        except Exception as cleanup_exc:  # noqa: BLE001
+            self.cleanup_error = str(cleanup_exc)
+            log("view/capture 关闭临时剖面失败: %s" % cleanup_exc)
+        self.view_restore = _restore_view_state(self.doc, self.view_state)
+        if self.dirty_before is False:
+            try:
+                if bool(sw_com.is_dirty(self.doc)):
+                    # 剖视是显示态；调用前干净就尝试把仅由显示态带来的脏标记清掉，
+                    # 清不掉也不谎报，交给回包 dirty 字段提示。
+                    try:
+                        self.doc.SetSaveFlag()
+                    except Exception as exc:  # noqa: BLE001
+                        log("view/capture SetSaveFlag 失败: %s" % exc)
+                self.dirty_after = bool(sw_com.is_dirty(self.doc))
+                self.dirty_restored = not self.dirty_after
+            except Exception as exc:  # noqa: BLE001
+                log("view/capture 检查剖视脏标记失败: %s" % exc)
+        return False
+
+    def fields(self):
+        out = {
+            "applied": bool(self.applied and self.applied.get("created")),
+            "cleaned": bool(self.cleanup and self.cleanup.get("removed")),
+            "viewRestored": bool(self.view_restore and self.view_restore.get("restored")),
+            "spec": self.spec,
+        }
+        if self.applied:
+            for src, dst in (("plane", "plane"),
+                             ("offsetMm", "offsetMm"),
+                             ("rotXDeg", "rotXDeg"),
+                             ("rotYDeg", "rotYDeg"),
+                             ("reverse", "reverse"),
+                             ("cap", "cap")):
+                if src in self.applied:
+                    out[dst] = self.applied[src]
+        if self.cleanup_error:
+            out["cleanupError"] = self.cleanup_error
+        if self.view_restore and self.view_restore.get("errors"):
+            out["viewRestoreErrors"] = self.view_restore["errors"]
+        if self.cleanup is not None:
+            out["cleanupNote"] = self.cleanup.get("note", "")
+        if self.dirty_restored is not None:
+            out["dirtyRestored"] = bool(self.dirty_restored)
+        return out
+
+def _append_note(data, text):
+    if not text or not isinstance(data, dict):
+        return
+    notes = data.get("notes")
+    if not isinstance(notes, list):
+        notes = [] if notes in (None, "") else [str(notes)]
+    if text not in notes:
+        notes.append(text)
+    data["notes"] = notes
 
 def _merge_gate_fields(data, gate):
     """把门禁结果挂到回包里，便于审计和调用方确认是否带诊断色。"""
@@ -66,6 +225,11 @@ def view(args):
     按 formal 自动告警放行并回 colorGate="bypass_formal"。内部校验图传
     allow_diag_color=true（回包 diagnosticColor=true），临时色可 auto_clear_diag=true
     先清再拍，调色板同色但确属正式配色传 allow_color_override=true；回包附 colorGate。
+
+    可选临时剖视：section=true（默认 front）、section="right"/"基准面N"，
+    或 section={"on":"right","reverse":true,"offset_mm":10}（字段同 section op）。
+    调用内自动开剖面→拍照→关闭剖面→恢复调用前视角/平移/缩放；任一阶段失败都保证
+    尝试清理，回包 result["section"] 给出 applied/cleaned/viewRestored 与错误，不静默。
     """
     _t_start = time.perf_counter()
     timing: dict[str, Any] = {}
@@ -109,6 +273,7 @@ def view(args):
     _t = time.perf_counter()
     gate = _diag_color_gate(doc, args, "view")
     _mark("gateMs", _t)
+    section_spec = _section_spec(args)
 
     _t = time.perf_counter()
     title = str(args.get("title") or "").strip()
@@ -141,36 +306,48 @@ def view(args):
     _t = time.perf_counter()
     raw_path = str(args.get("path") or "").strip()
     auto_path = not raw_path
-    result = shot.look(
-        doc,
-        out_path=raw_path,
-        views=args.get("views"),
-        total_w=args.get("width") or 1400,
-        cols=args.get("cols") or 2,
-        app=sw,
-        title=title,
-        facts=facts,
-        quality=args.get("quality") or 88,
-        keep_bmp=bool(sw_com.arg(args, "keepBmp", False)),
-        annotate=bool(args.get("annotate", True)),
-    )
-    _mark("shotMs", _t)
-    look_timing = result.pop("timing", None)
-    _t = time.perf_counter()
-    if auto_path:
-        result["autoPath"] = True
-        result["note"] = "没给 path，自动落到 %s（下次想固定位置就传 path）" % result.get("path")
-    if ref_before_doc:
-        try:
-            sw_com.restore_ref_geometry_doc(doc, ref_before_doc)
-        except Exception as exc:  # noqa: BLE001
-            log("view 还原文档级参考几何失败: %s" % exc)
-    if ref_before:
-        try:
-            sw_com.restore_ref_geometry(sw, ref_before)
-        except Exception as exc:  # noqa: BLE001
-            log("view 还原参考几何失败: %s" % exc)    # 看板之外再附一份拓扑自检：图可能送不进无视觉模型的对话，文本结论必须在。
-    _mark("restoreMs", _t)
+    section_session = None
+    section_ctx = (_TransientSection(doc, section_spec, dirty_before)
+                   if section_spec is not None else contextlib.nullcontext())
+    try:
+        with section_ctx as section_session:
+            result = shot.look(
+                doc,
+                out_path=raw_path,
+                views=args.get("views"),
+                total_w=args.get("width") or 1400,
+                cols=args.get("cols") or 2,
+                app=sw,
+                title=title,
+                facts=facts,
+                quality=args.get("quality") or 88,
+                keep_bmp=bool(sw_com.arg(args, "keepBmp", False)),
+                annotate=bool(args.get("annotate", True)),
+            )
+        _mark("shotMs", _t)
+        look_timing = result.pop("timing", None)
+        if section_session is not None:
+            result["section"] = section_session.fields()
+            if not result["section"].get("cleaned"):
+                _append_note(result, "临时剖面已尝试关闭，但 remove 回包 removed=false")
+            if section_session.cleanup_error:
+                _append_note(result, "临时剖面关闭失败：%s" % section_session.cleanup_error)
+            vre = result["section"].get("viewRestoreErrors") or []
+            if vre:
+                _append_note(result, "剖视后视角恢复不完整：%s" % "；".join(str(x) for x in vre))
+    finally:
+        _t_restore = time.perf_counter()
+        if ref_before_doc:
+            try:
+                sw_com.restore_ref_geometry_doc(doc, ref_before_doc)
+            except Exception as exc:  # noqa: BLE001
+                log("view 还原文档级参考几何失败: %s" % exc)
+        if ref_before:
+            try:
+                sw_com.restore_ref_geometry(sw, ref_before)
+            except Exception as exc:  # noqa: BLE001
+                log("view 还原参考几何失败: %s" % exc)
+        _mark("restoreMs", _t_restore)
     _t = time.perf_counter()
     try:
         if sw_com._doc_type(doc) == sw_com.SW_DOC_PART:
@@ -235,6 +412,8 @@ def section(args):
         别拿数字当"切对了"的证据——要证据就 `view` 出图（SaveBMP 带剖切）。
       · `reverse=false`（默认）切掉的是**基准面法向所指那一侧**。拿上视基准面
         剖 y∈[0,60] 的件，默认会把整件切光（看起来一片空白），要 `reverse:true`。
+      · 只想出一张带剖面的图就走 `view`/`capture` 的 `section` 参数（自动开、
+        拍、关并恢复视角）；单独调本 op 时记得自己 `remove:true`。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -268,6 +447,9 @@ def capture(args):
     白色孔壁）自动告警放行；内部校验图显式 allow_diag_color=true
     （回包 diagnosticColor=true，只能内部看），确认临时色传 auto_clear_diag=true 先清再拍，
     调色板同色但确属正式配色传 allow_color_override=true。回包附 colorGate 状态。
+    可选临时剖视：section=true / "right" / 基准面名 / 对象（同 section op 参数）；
+    自动开剖面、拍照、关闭剖面并恢复调用前视角/平移/缩放，回包 result["section"]
+    给出 applied/cleaned/viewRestored。窗口/状态栏模式也可带 section。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -284,6 +466,13 @@ def capture(args):
     gate = None
     if scope != "statusbar":
         gate = _diag_color_gate(doc, args, "capture")
+    section_spec = _section_spec(args)
+    dirty_before_section = None
+    if section_spec is not None:
+        try:
+            dirty_before_section = bool(sw_com.is_dirty(doc))
+        except Exception:  # noqa: BLE001
+            dirty_before_section = None
     view = str(args.get("view") or "front").strip()
     out = str(args.get("path") or "").strip()
     auto_path = not out
@@ -301,18 +490,40 @@ def capture(args):
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     if scope != "viewport":
         notes = []
-        data = shot.capture_window(
-            doc, out, app=sw, scope=scope,
-            status_height=_as_int(args, "status_height", 140),
-            settle_ms=_as_int(args, "settle_ms", 300),
-            notes=notes,
-        )
+        section_session = None
+        section_ctx = (_TransientSection(doc, section_spec, dirty_before_section)
+                       if section_spec is not None else contextlib.nullcontext())
+        with section_ctx as section_session:
+            data = shot.capture_window(
+                doc, out, app=sw, scope=scope,
+                status_height=_as_int(args, "status_height", 140),
+                settle_ms=_as_int(args, "settle_ms", 300),
+                notes=notes,
+            )
         data["op"] = "capture"
         data["doc"] = sw_com.doc_title(doc)
         data["scope"] = scope
         if auto_path:
             data["autoPath"] = True
             data["note"] = "没给 path，自动落到 %s（下次想固定位置就传 path）" % out
+        if section_session is not None:
+            data["section"] = section_session.fields()
+            if not data["section"].get("cleaned"):
+                _append_note(data, "临时剖面已尝试关闭，但 remove 回包 removed=false")
+            if section_session.cleanup_error:
+                _append_note(data, "临时剖面关闭失败：%s" % section_session.cleanup_error)
+            vre = data["section"].get("viewRestoreErrors") or []
+            if vre:
+                _append_note(data, "剖视后视角恢复不完整：%s" % "；".join(str(x) for x in vre))
+            try:
+                dirty_after = bool(sw_com.is_dirty(doc))
+            except Exception:  # noqa: BLE001
+                dirty_after = None
+            dirty_fields = shot.dirty_state_fields(
+                dirty_before_section, dirty_after, "capture")
+            data.update(dirty_fields)
+            if dirty_fields.get("dirtyNotice"):
+                _append_note(data, dirty_fields["dirtyNotice"])
         return _merge_gate_fields(data, gate)
 
     width = _as_int(args, "width", 2400)
@@ -355,21 +566,43 @@ def capture(args):
     except Exception:  # noqa: BLE001
         pass
 
-    data = shot.capture_single(
-        doc, view, out, app=sw,
-        width=width, height=height, out_width=out_w, out_height=out_h,
-        zoom_out=zoom_out, margin_rounds=margin_rounds, crop=crop,
-        hide_refs=hide_refs, ref_kinds=ref_kinds, notes=notes,
-        zoom_features=zoom_features, bg=bg, inspection=inspection,
-    )
-    if zoom_features:
-        try:
-            doc.ViewZoomtofit2()
-        except Exception:  # noqa: BLE001
-            pass
+    section_session = None
+    section_ctx = (_TransientSection(doc, section_spec, dirty_before_section)
+                   if section_spec is not None else contextlib.nullcontext())
+    with section_ctx as section_session:
+        data = shot.capture_single(
+            doc, view, out, app=sw,
+            width=width, height=height, out_width=out_w, out_height=out_h,
+            zoom_out=zoom_out, margin_rounds=margin_rounds, crop=crop,
+            hide_refs=hide_refs, ref_kinds=ref_kinds, notes=notes,
+            zoom_features=zoom_features, bg=bg, inspection=inspection,
+        )
+        if zoom_features:
+            try:
+                doc.ViewZoomtofit2()
+            except Exception:  # noqa: BLE001
+                pass
     data["op"] = "capture"
     data["doc"] = sw_com.doc_title(doc)
     if auto_path:
         data["autoPath"] = True
         data["note"] = "没给 path，自动落到 %s（下次想固定位置就传 path）" % out
+    if section_session is not None:
+        data["section"] = section_session.fields()
+        if not data["section"].get("cleaned"):
+            _append_note(data, "临时剖面已尝试关闭，但 remove 回包 removed=false")
+        if section_session.cleanup_error:
+            _append_note(data, "临时剖面关闭失败：%s" % section_session.cleanup_error)
+        vre = data["section"].get("viewRestoreErrors") or []
+        if vre:
+            _append_note(data, "剖视后视角恢复不完整：%s" % "；".join(str(x) for x in vre))
+        try:
+            dirty_after = bool(sw_com.is_dirty(doc))
+        except Exception:  # noqa: BLE001
+            dirty_after = None
+        dirty_fields = shot.dirty_state_fields(
+            dirty_before_section, dirty_after, "capture")
+        data.update(dirty_fields)
+        if dirty_fields.get("dirtyNotice"):
+            _append_note(data, dirty_fields["dirtyNotice"])
     return _merge_gate_fields(data, gate)

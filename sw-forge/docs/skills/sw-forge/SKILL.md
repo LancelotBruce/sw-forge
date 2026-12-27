@@ -60,7 +60,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 | `sw_build` | 建模主入口：`steps[]` 只认 sketch/plane/extrude/cut/revolve/loft/sweep；extrude/cut 可带 `thin`；`sweep` 可带 `twist`/`twist_angle_deg`；`atomic=true` 失败回滚；两步提交先 `plan:true` 预检拿 `plan_digest`，再原样带 `plan_digest` 提交 |
 | `sw_feat` | `op=fillet/chamfer/shell/mirror/pattern/helix/hole/hole_wizard/draft/edit/project_curve/pick/split_line/sweep_cut/axis/flex/suppress/unsuppress`；其余特征走 `sw_op` |
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
-| `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features`）/ `section`（剖面是显示态不是特征） |
+| `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features`）/ `section`（剖面是显示态不是特征）；`view`/`capture` 的 `args.section` 可选 true/基准面名/对象，自动开剖面→拍照→关闭剖面→恢复调用前视角/平移/缩放 |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
 | `sw_op` | 兜底：任意 op 名 + 参数，142 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
 
@@ -100,7 +100,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 
 1. **看图先落约束账本**再动手：参数/关键截面、参考体积与表面积、颜色面对应关系、待验证假设与不确定项，四条分开写，不把猜测写成已知。
 2. **二维投影 ≠ 三维截面**：角梁按顶视投影画成等长矩形块会做胖（实测单梁 5829 mm³ vs 教程轮廓 3719 mm³，高估 57%），斜置/被截断的构件必须按真实截断关系（如眼环外圆柱截断）建模。
-3. **建完强制回测**：`view` 四视图 + `mass_properties`/bbox/关键面面积回读，同视角与参考图对照；对照时背景调色与特征调色并用：背景/`inspection` 解决轮廓、遮挡、高光反差，`diag_tint` 面/体分色区分特征、分面、内腔，两者不二选一、不分先后；只看外形与总表面积会漏内壁/内腔问题（内壁凸起实测体积只差 9.2 mm³ 却是另一处 2.5 L 级差异的干扰项）。
+3. **建完强制回测**：`view` 四视图 + `mass_properties`/bbox/关键面面积回读，同视角与参考图对照；对照时背景调色与特征调色并用：背景/`inspection` 解决轮廓、遮挡、高光反差，`diag_tint` 面/体分色区分特征、分面、内腔，两者不二选一、不分先后；只看外形与总表面积会漏内壁/内腔问题（内壁凸起实测体积只差 9.2 mm³ 却是另一处 2.5 L 级差异的干扰项）；内腔/壁厚/内部台阶用 `view`/`capture` 的 `section` 参数出剖视图（工具自动开、拍、关并恢复视角），不要只靠外观图猜。
 4. **工程图不靠肉眼**：`drawing_review`（含 `checks.missingDims` 缺标候选）+ PDF/文字回读 + `drawing_check file`，先出报告再判。
 5. **不先上通用视觉模型**：先用 3–5 道题量返工次数/漏看尺寸/体积偏差是否真下降，再决定是否投入。
 
@@ -157,7 +157,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 - 扫掠扭转只能用 `IFeatureManager.InsertProtrusionSwept4` 20 参（`TwistCtrlOption` 第 3 参、`TwistAngle` 第 16 参弧度）；旧的 `IModelDoc2.InsertProtrusionSwept4` 11 参无扭转位。选择槽位先试 `(1,4)`，再退 `(0,0)`；请求扭转但回读不符会删新特征报 `SWEEP_FAILED`。
 - 柱/锥沉盲孔须给 118° 钻尖角（Value5/Value2）；`type=hole` 默认 356，355/708 的 `size` 要 `Øx.x`；盲孔底孔深必须 > 螺纹深。
 - `drawing` 视图只认中文 `*前视/*上视/*右视/*等轴测`；`View.Position` 单位米；出图首次存盘可能 >40 s。默认自动排版并避让标题栏（`autoLayout:false` 或传 `layout` 走旧落位）；标题栏看 `titleLinks.notes.verified`/`titleApplied` 回读；`autoAnnotate:true` 可选顺带导入尺寸；`drawing_review` 传 `expectedViewCount`/`expectedViews`/`expectTitle` 验收视图完整性与标题栏占位/期望字段，并回每视图清单（positionMm/scale/annotationCount）；`drawing_export` 支持 dxf/dwg/pdf/svg（SVG 离线转矢量）。
-- `section` 是显示态不是特征；只读图后 `remove:true`；**别调 `GetFirstPlaneParameters()`**（崩 SW）。
+- `section` 是显示态不是特征；单独调它看完要 `remove:true`；想直接出带剖面的图用 `view`/`capture` 的 `section` 参数（自动开关并恢复视角）；**别调 `GetFirstPlaneParameters()`**（崩 SW）。
 - `verify_delivery reopen:true` 实机约 26–27 s，超 25 s 会回 `pending`，按 jobId 轮询，不要重复提交；改任意字节 `delivery_audit` 报 `DELIVERY_STALE`。
 - 另存到被 SW 占用过的文件名会静默 `SAVE_FAILED`；`inspect diag:auto` 面数 >150 跳过不是失败；千面件别逐步 `inspect`。
 - `motion` 只作用于装配体，运动证据以 `Transform2` 为准；本机 `SaveToAVI` 恒回 false。
