@@ -199,9 +199,34 @@ def test_scale_ratio() -> None:
            % ((num, den, label),))
 
 
+def test_auto_switch_target() -> None:
+    blocked = dp.guard_verdict(_a3_overflow_result(), policy="block")
+    target = dp.auto_switch_target(blocked, "a3", 1.0)
+    expect(isinstance(target, dict), "有建议时应给出切换目标，得到 %r" % (target,))
+    expect(target["to"]["paper"] == "a2" and target["to"]["paperLabel"] == "A2",
+           "应换到 A2，得到 %r" % (target["to"],))
+    expect(target["from"] == {"paper": "a3", "scale": 1.0}, "from 应记原幅面/比例")
+    expect(isinstance(target["to"]["scale"], float), "to.scale 应是数值")
+    expect(target["reason"], "reason 要带守卫给出的原因")
+
+    expect(dp.auto_switch_target(None, "a3", 1.0) is None, "没阻断就没有目标")
+    expect(dp.auto_switch_target({"blocked": False}, "a3", 1.0) is None,
+           "blocked=False 不切换")
+    expect(dp.auto_switch_target({"blocked": True}, "a3", 1.0) is None,
+           "只有阻断没有建议时不切换（不能瞎猜幅面）")
+    only_paper = {"blocked": True, "paperSuggestion": {"key": "a2", "label": "A2"}}
+    t2 = dp.auto_switch_target(only_paper, "a3", 0.5)
+    expect(t2["to"]["paper"] == "a2" and t2["to"]["scale"] == 0.5,
+           "只有幅面建议时比例保持原值，得到 %r" % (t2["to"],))
+    only_scale = {"blocked": True, "scaleSuggestion": {"scale": 0.5, "label": "1:2"}}
+    t3 = dp.auto_switch_target(only_scale, "a3", 1.0)
+    expect(t3["to"]["paper"] == "a3" and t3["to"]["scale"] == 0.5,
+           "只有比例建议时幅面保持原值，得到 %r" % (t3["to"],))
+
+
 def main() -> int:
     tests = (test_view_aliases, test_layout_policy, test_model_candidates,
-             test_guard_verdict, test_scale_ratio)
+             test_guard_verdict, test_scale_ratio, test_auto_switch_target)
     failed = 0
     for fn in tests:
         try:

@@ -271,3 +271,28 @@ def guard_verdict(result: dict[str, Any], policy: str = "block") -> dict[str, An
                 else ("确认要按当前幅面出图请传 layoutPolicy=\"suggest\""
                       "（或 allowLayoutOverflow=true）"),
     }
+
+
+def auto_switch_target(blocked, paper, scale):
+    """T41：按守卫给的建议算出"该换到哪"；没建议就返回 None（不自动重出）。
+
+    只认建议里的幅面 key（a4/a3/a2/a1/a0）与比例数值；幅面和比例都动不了时返回 None。
+    """
+    if not isinstance(blocked, dict) or not blocked.get("blocked"):
+        return None
+    psug = blocked.get("paperSuggestion") or {}
+    ssug = blocked.get("scaleSuggestion") or {}
+    next_paper = psug.get("key") if isinstance(psug, dict) else None
+    next_scale = ssug.get("scale") if isinstance(ssug, dict) else None
+    if not next_paper and next_scale is None:
+        return None
+    return {
+        "from": {"paper": paper, "scale": scale},
+        "to": {"paper": next_paper or paper,
+               "scale": next_scale if next_scale is not None else scale,
+               "paperLabel": psug.get("label") if isinstance(psug, dict) else None,
+               "scaleLabel": ssug.get("label") if isinstance(ssug, dict) else None},
+        "reason": "；".join(str(x) for x in (blocked.get("messages") or []) if x),
+        "discarded": None,
+    }
+

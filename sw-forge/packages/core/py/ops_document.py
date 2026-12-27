@@ -962,6 +962,33 @@ def _parse_drawing_scale(value):
         raise sw_com.SwError("BAD_REQUEST：%s" % exc)
 
 
+def _close_blocked_drawing(sw, title):
+    """丢掉一张"被布局守卫拦下、没存盘"的脏图纸（T41 自动切幅前清理）。
+
+    按标题在已打开文档里找，只认路径为空的未存盘文档，走
+    ``close_document(discard=True)``（SetSaveFlag + CloseDoc，实测无确认框）。
+    """
+    want = str(title or "").strip()
+    if not want:
+        return {"closed": False, "error": "拿不到图纸标题"}
+    for doc in sw_com.open_documents(sw) or []:
+        try:
+            cur = str(sw_com.doc_title(doc) or "").strip()
+        except Exception:  # noqa: BLE001
+            continue
+        if cur != want:
+            continue
+        info = sw_com.close_document(sw, doc, discard=True)
+        return {"closed": bool(info.get("closed")), "title": info.get("title"),
+                "path": info.get("path"), "error": info.get("error") or ""}
+    return {"closed": False, "error": "没在已打开文档里找到 %r" % want}
+
+
+def _auto_switch_target(blocked, paper, scale):
+    """T41：算自动切幅目标（纯规则在 ``drawing_params.auto_switch_target``）。"""
+    return drawing_params.auto_switch_target(blocked, paper, scale)
+
+
 @op
 def drawing(args):
     """出工程图：把磁盘上的零件/装配投影成标准视图，放进一张新图纸。
@@ -984,6 +1011,9 @@ def drawing(args):
               回 DRAWING_LAYOUT_OVERFLOW + 换幅面/降比例建议（需给 save 才生效）；
               suggest=照旧写盘只回建议；allow=不判定（2026-12 之前的行为）。
       allowLayoutOverflow: 等价 layoutPolicy="allow" 的简写开关。
+      autoSwitchPaper: 默认 false；true 时若被 layoutPolicy=block 拦下，丢掉这张没
+              存盘的脏图纸，按建议幅面（如 A3→A2）和/或建议比例重出一次（最多一次），
+              回包带 `autoSwitchPaper` 记录；显式传 layout 坐标时不生效。
       layoutMarginMm / gapMm: 自动布局安全边（默认 10 mm）/ 视图间距（默认 12 mm）
       autoAnnotate: 默认 false；true 出图后直接导入模型尺寸（模型项目）。
       annotateTypes: 自动标注类型位掩码，默认 32768=仅已标记尺寸；8=全部尺寸。
@@ -1016,6 +1046,11 @@ def drawing(args):
         raise sw_com.SwError("BAD_REQUEST：%s" % exc)
     if args.get("allowLayoutOverflow") or args.get("allow_layout_overflow"):
         layout_policy = "allow"
+    # T41：自动切幅/降比例只在"纯自动布局"下有意义——用户显式给了 layout 坐标时，
+    # 换幅面后那些坐标就不再成立，索性不自动换，按原策略阻断并回建议。
+    auto_paper = bool(args.get("autoSwitchPaper", args.get("auto_switch_paper", False)))
+    if args.get("layout"):
+        auto_paper = False
     model = _resolve_drawing_model(sw, args, save_path)
     paper = str(args.get("paper") or "a4")
     auto_layout = args.get("autoLayout")
@@ -1033,29 +1068,34 @@ def drawing(args):
              "autoLayout": report},
             policy=layout_policy)
 
-    result = sw_com.drawing_from_model(
-        sw, model, views=views, paper=paper,
-        layout=args.get("layout"), save_path=save_path,
-        saver=_extension_save_as,
-        # 不传 scale 时用 1:1（不是 None）——传 None 会让"压回 1:1"那段整段跳过，
-        # 视图就会停在模板默认的 2:1 上（踩过一次：出图全是放大的）。
-        scale=_parse_drawing_scale(args.get("scale")),
-        title=(args.get("title") if args.get("title") not in (None, "")
-               else args.get("name")),
-        code=args.get("code"),
-        material=args.get("material"),
-        auto_layout=auto_layout,
-        layout_margin_mm=float(args.get(
-            "layoutMarginMm", args.get("layout_margin_mm", 10.0))),
-        layout_gap_mm=float(args.get("gapMm", args.get("layout_gap_mm", 12.0))),
-        auto_annotate=auto_annotate,
-        annotate_types=int(args.get(
-            "annotateTypes", args.get("annotate_types", 32768))),
-        mark_model=bool(args.get("markModel", args.get("mark_model", True))),
-        eliminate_duplicates=bool(args.get(
-            "eliminateDuplicates", args.get("eliminate_duplicates", True))),
-        layout_guard=_guard,
-    )
+    current_scale = _parse_drawing_scale(args.get("scale"))
+
+    def _build(paper_key, sheet_scale):
+        return sw_com.drawing_from_model(
+            sw, model, views=views, paper=paper_key,
+            layout=args.get("layout"), save_path=save_path,
+            saver=_extension_save_as,
+            # 不传 scale 时用 1:1（不是 None）——传 None 会让"压回 1:1"那段整段跳过，
+            # 视图就会停在模板默认的 2:1 上（踩过一次：出图全是放大的）。
+            scale=sheet_scale,
+            title=(args.get("title") if args.get("title") not in (None, "")
+                   else args.get("name")),
+            code=args.get("code"),
+            material=args.get("material"),
+            auto_layout=auto_layout,
+            layout_margin_mm=float(args.get(
+                "layoutMarginMm", args.get("layout_margin_mm", 10.0))),
+            layout_gap_mm=float(args.get("gapMm", args.get("gap_mm", 12.0))),
+            auto_annotate=auto_annotate,
+            annotate_types=int(args.get(
+                "annotateTypes", args.get("annotate_types", 32768))),
+            mark_model=bool(args.get("markModel", args.get("mark_model", True))),
+            eliminate_duplicates=bool(args.get(
+                "eliminateDuplicates", args.get("eliminate_duplicates", True))),
+            layout_guard=_guard,
+        )
+
+    result = _build(paper, current_scale)
     # T41：布局超限/标题栏碰撞时给可执行建议，写回 autoLayout 顶层便于直接消费。
     try:
         advice = drawing_layout_fit.advise_drawing_result(result)
@@ -1074,6 +1114,33 @@ def drawing(args):
     # 出图结果退回来（saved=None、layoutBlocked 带建议），这里改成失败回包，
     # 让模型先改 paper/scale 再出图，避免磁盘上落一张挤成一团的废图。
     blocked = result.get("layoutBlocked")
+    switched = None
+    if auto_paper:
+        # T41 自动切幅/降比例：按建议丢掉这张没存盘的脏图纸，用建议幅面+比例重出一次。
+        switched = _auto_switch_target(blocked, paper, current_scale)
+    if switched:
+        try:
+            gone = _close_blocked_drawing(sw, result.get("drawing") or "")
+        except Exception as exc:  # noqa: BLE001 —— 关不掉也照着重出，顶多多一张脏文档
+            gone = {"closed": False,
+                    "error": "%s: %s" % (type(exc).__name__, str(exc)[:160])}
+        switched["discarded"] = gone
+        result = _build(switched["to"]["paper"], switched["to"]["scale"])
+        try:
+            advice2 = drawing_layout_fit.advise_drawing_result(result)
+        except Exception as exc:  # noqa: BLE001
+            advice2 = {"status": "error",
+                       "error": "%s: %s" % (type(exc).__name__, str(exc)[:160])}
+        if advice2 is not None:
+            layout = result.get("autoLayout")
+            if isinstance(layout, dict):
+                layout["requiredContentMm"] = advice2.get("requiredContentMm")
+                layout["paperSuggestion"] = advice2.get("paperSuggestion")
+                layout["scaleSuggestion"] = advice2.get("scaleSuggestion")
+                layout["fitAdvice"] = advice2
+            result["layoutAdvice"] = advice2
+        result["autoSwitchPaper"] = switched
+        blocked = result.get("layoutBlocked")
     if isinstance(blocked, dict) and blocked.get("blocked"):
         err = sw_com.SwError(
             "DRAWING_LAYOUT_OVERFLOW：%s；本次**未写盘**（图纸仍在内存，脏文档）。%s"
@@ -1092,5 +1159,8 @@ def drawing(args):
             "paperMm": result.get("paperMm"),
             "saved": result.get("saved"),
         }
+        if switched:
+            # 已经自动切过一次仍不合：把换幅记录一起带回去，别让调用方以为没试过。
+            err.data["autoSwitchPaper"] = switched
         raise err
     return result

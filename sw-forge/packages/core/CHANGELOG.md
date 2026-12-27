@@ -1,5 +1,10 @@
 # 版本记录
 
+## [未发布] 2026-12-28（T41：drawing 自动切幅/降比例重出）
+- `drawing` op 新增 `autoSwitchPaper`（默认 false）：被 `layoutPolicy=block` 拦下时，按守卫建议先 `close_document(discard=True)` 清掉那张没存盘的脏图纸，再用 `paperSuggestion.key` 和/或 `scaleSuggestion.scale` 重出一次（最多一次），回包带 `autoSwitchPaper{from,to,reason,discarded}`；重出仍超限则照常回 `DRAWING_LAYOUT_OVERFLOW`，`data.autoSwitchPaper` 说明已试过。显式传 `layout` 坐标时该开关自动禁用。
+- 判定本身仍是纯规则 `drawing_params.auto_switch_target`（没建议就不猜幅面）；`ops_document` 只负责关旧文档 + 重出。
+- 回归：`scripts/regression_t45_drawing_params.py` 6/6 PASS（新增自动切幅目标用例）。**实机验收：未验收**（关脏图纸 + A2 重出待 SW 空闲补验）。
+
 ## [未发布] 2026-12-28（T42：缺标候选清单内核）
 - 新增 `packages/core/py/drawing_missing_dims.py`（纯规则、无 COM）：`tokenize_texts` 从图面尺寸文字里抽裸数字/`Ø`/`R`/`M` 规格（`3×M8` 计 3 处），`missing_candidates` 把模型清单（`modelDims` 值+标记状态、`holesMm` 圆柱面按直径计数、`threads` 装饰螺纹规格计数）与图面已有值做容差差集（默认 0.1 mm），输出带 `priority/reason/suggest` 的候选；M8 螺纹孔壁（Ø8）不再重复报孔；`limit` 截断并给 `truncated`。
 - `sw_com` 导出 `_model_cosmetic_threads`（原先只在 `sw_drawing` 内部用），供 `drawing_review` 读螺纹规格做差集；只读调用，不改任何标记状态。
