@@ -1,5 +1,9 @@
 # sw-forge-drawing CHANGELOG
 
+## [未发布] 2026-12-28（T42 实机复验：候选降噪）
+- 实机复验（`测试_画图验收_01`，由 `3D18-H04_v3` 复制）发现候选里混入基准面偏移 55/785.398、圆周阵列周长 6283.19、圆角 R10/R4：这些不是“该标没标”的图面尺寸。`_collect_model_dims` 现按宿主特征跳过参考几何（`RefPlane/RefAxis/Origin/...`）、圆角/倒角、阵列/镜像驱动参数，结果记在 `modelDims.skipped{reference,fillet,pattern}` 与 `skippedNote`，`checks.missingDims` 候选只留真需要标注的项。
+- 回归：`scripts/regression_t42_missing_dims.py` 5/5 PASS（新增 `_non_drawing_host_reason` 用例）。
+
 ## [未发布] 2026-12-28（T42：drawing_review 缺标候选清单）
 - `drawing_review` 新增 `checks.missingDims`：把模型侧清单（`_collect_model_dims` 现同时返回 `holesMm` 圆柱面按直径计数与 `threads` CosmeticThread 规格计数）与图面尺寸文字（`texts` + `valueMm`）做差集，输出 `candidates[{kind:hole|thread|dimension,label,valueMm,count,dimName,feature,marked,priority,reason,suggest}]` 与 `total/truncated/toleranceMm/drawingTokens`；有缺项时附 `MISSING_DIM_CANDIDATES` WARN（不升 ERROR，`summary.passed` 不受影响）。
 - 纯规则实现在 `packages/core/py/drawing_missing_dims.py`：`tokenize_texts` 识别 `Ø/R/M` 与裸数字（`3×M8` 取数量 3、`4xM8` 也认），`missing_candidates` 先报孔/螺纹（priority 1）再报模型尺寸（已标记 priority 2、未标记 3），M8 螺纹孔壁不再重复报 `3×Ø8`；候选里的 `suggest` 只给 `drawing_pick`+`drawing_dimension` 的建议形状，**不自动补标**。

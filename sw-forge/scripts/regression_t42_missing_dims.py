@@ -125,9 +125,27 @@ def test_review_integration() -> None:
            "没有模型清单时应 skipped")
 
 
+def test_skip_drivers() -> None:
+    expect(dr._non_drawing_host_reason("基准面1", "RefPlane") == "reference",
+           "基准面尺寸应判为参考几何")
+    expect(dr._non_drawing_host_reason("原点", "Origin") == "reference",
+           "原点应判为参考几何")
+    expect(dr._non_drawing_host_reason("圆角1", "Fillet") == "fillet",
+           "圆角半径应跳过（技术要求统一注明）")
+    expect(dr._non_drawing_host_reason("倒角2", "") == "fillet", "看名字也要认出倒角")
+    expect(dr._non_drawing_host_reason("阵列(圆周)1", "CirPattern") == "pattern",
+           "圆周阵列驱动参数应跳过")
+    expect(dr._non_drawing_host_reason("镜像1", "MirrorPattern") == "pattern",
+           "镜像驱动参数应跳过")
+    expect(dr._non_drawing_host_reason("凸台-拉伸1", "Extrusion") is None,
+           "普通实体特征不能被跳过")
+    expect(dr._non_drawing_host_reason("切除-拉伸1", "Cut") is None,
+           "切除特征不能被跳过")
+
+
 def main() -> int:
     tests = (test_tokenize, test_missing_basic, test_missing_threads_and_limit,
-             test_review_integration)
+             test_review_integration, test_skip_drivers)
     failed = 0
     for fn in tests:
         try:

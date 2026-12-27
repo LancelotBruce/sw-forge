@@ -634,6 +634,32 @@ def _iter_feature_display_dims(feat):
         dd = nxt
 
 
+_NON_DRAWING_HOSTS = {
+    "RefPlane", "RefAxis", "RefPoint", "RefCurve", "RefSurface", "RefDatum",
+    "Origin", "DatumOrigin", "DatumTarget", "CoordSys", "CoordinateSystem",
+}
+
+
+def _non_drawing_host_reason(feat_name, kind):
+    """T42：判断某个特征的尺寸是否本来就不该出现在工程图上。
+
+    返回 ``reference`` / ``fillet`` / ``pattern`` 或 None：
+    - 参考几何（基准面/轴/原点/坐标系）的偏移、角度是建模辅助参数；
+    - 圆角/倒角半径按 GB 惯例写在技术要求（未注圆角 R…），不逐条标注；
+    - 阵列/镜像的驱动参数（间距、角度、周长派生值）不是图面尺寸。
+    """
+    k = str(kind or "")
+    name = str(feat_name or "")
+    low = (k + " " + name).lower()
+    if k in _NON_DRAWING_HOSTS or k.startswith(("Ref", "Datum")):
+        return "reference"
+    if any(t in low for t in ("fillet", "chamfer", "圆角", "倒角")):
+        return "fillet"
+    if any(t in low for t in ("pattern", "mirror", "阵列", "镜像")):
+        return "pattern"
+    return None
+
+
 def _collect_model_dims(drw) -> dict[str, Any]:
     """只读扫描参考模型的 DisplayDimension 标记状态。"""
     import sw_com  # noqa: PLC0415
@@ -650,6 +676,7 @@ def _collect_model_dims(drw) -> dict[str, Any]:
 
     seen: set[str] = set()
     dims: list[dict[str, Any]] = []
+    skipped = {"reference": 0, "fillet": 0, "pattern": 0}
     try:
         items = sw_com.tree_items(model_doc)
     except Exception as exc:  # noqa: BLE001
@@ -657,7 +684,8 @@ def _collect_model_dims(drw) -> dict[str, Any]:
                 "model": ref.get("title"), "path": ref.get("path"),
                 "scanned": 0, "dimensions": []}
 
-    for feat_name, _kind, feat in items:
+    for feat_name, kind, feat in items:
+        skip = _non_drawing_host_reason(feat_name, kind)
         for dd in _iter_feature_display_dims(feat):
             try:
                 dim = sw_com._value(dd, "GetDimension2", 0)
@@ -669,6 +697,10 @@ def _collect_model_dims(drw) -> dict[str, Any]:
             if not name or name in seen:
                 continue
             seen.add(name)
+            if skip:
+                # 参考几何偏移、圆角/倒角半径、阵列/镜像驱动参数不是"该标没标"的图面尺寸
+                skipped[skip] += 1
+                continue
             rec: dict[str, Any] = {
                 "name": name,
                 "feature": feat_name,
@@ -717,7 +749,12 @@ def _collect_model_dims(drw) -> dict[str, Any]:
         "dimensions": dims,
         "holesMm": holes,
         "threads": threads,
+        "skipped": skipped,
     }
+    if any(skipped.values()):
+        out["skippedNote"] = ("已跳过不作为图面尺寸的驱动参数：参考几何 %d、圆角/倒角 %d、"
+                              "阵列/镜像 %d" % (skipped["reference"], skipped["fillet"],
+                                                skipped["pattern"]))
     if stat_err:
         out["statsError"] = stat_err
     return out
