@@ -85,9 +85,9 @@ PACKAGES = [
                 "sw_feat_edit_feature", "feat_delete", "feat_rename",
                 "feat_suppress", "feat_unsuppress", "sketch_cleanup", "sketch_info",
             ]),
-            ("修饰特征", "圆角、倒角、抽壳、拔模与穹顶", [
+            ("修饰特征", "圆角、倒角、抽壳、拔模、穹顶与筋", [
                 "sw_feat_fillet", "sw_feat_chamfer", "sw_feat_shell",
-                "sw_feat_draft", "sw_feat_dome",
+                "sw_feat_draft", "sw_feat_dome", "feat_rib",
             ]),
             ("变形与阵列", "自由形变、移动实体、镜像与阵列", [
                 "sw_feat_flex", "sw_feat_move_body", "sw_feat_mirror", "sw_feat_pattern",
@@ -101,8 +101,8 @@ PACKAGES = [
                 "sw_feat_helix", "sw_feat_project_curve", "sw_feat_split_line",
                 "sw_feat_sweep_cut",
             ]),
-            ("选择与探针", "按条件选取面、边或实体，以及模型空间点探针", [
-                "sw_feat_pick", "sw_feat_probe",
+            ("选择与探针", "按条件选取面、边或实体，全量边枚举与模型空间点探针", [
+                "sw_feat_pick", "sw_feat_probe", "sw_feat_list_edges",
             ]),
         ],
     },
@@ -125,11 +125,15 @@ PACKAGES = [
         "desc": "STL/多格式网格导入、转换、拆件、切片与比对",
         "color": "#8B5CF6",
         "branches": [
-            ("导入与转换", "多格式网格导入、CAD/Blender 转换与格式转换", [
-                "sw_mesh_import", "sw_blender_convert", "sw_cad_to_mesh", "sw_mesh_convert",
+            ("导入与转换", "多格式网格导入、STEP/IGES 可编辑导入、CAD/Blender 转换与格式转换", [
+                "sw_mesh_import", "sw_import_step", "sw_blender_convert",
+                "sw_cad_to_mesh", "sw_mesh_convert",
             ]),
             ("信息、拆件与切片", "网格信息、连通分量与切片", [
                 "sw_mesh_info", "sw_mesh_components", "sw_mesh_slice",
+            ]),
+            ("网格修复", "去重、法线统一、补洞与减面，修复前后统计与写后回读", [
+                "sw_mesh_repair",
             ]),
             ("比对与视图", "网格比对、外形比对与多视图", [
                 "sw_mesh_compare", "sw_mesh_shape_compare", "sw_mesh_views",
