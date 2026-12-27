@@ -464,6 +464,10 @@ def build_report(sheet: dict[str, Any] | None = None,
             "candidates": candidates,
             "note": missing_dims.get("note"),
         }
+        if missing_dims.get("skipped"):
+            missing_check["skipped"] = missing_dims["skipped"]
+            if missing_dims.get("skippedNote"):
+                missing_check["skippedNote"] = missing_dims["skippedNote"]
         if missing_dims.get("error"):
             missing_check["error"] = missing_dims["error"]
         if candidates:
@@ -789,6 +793,10 @@ def _build_missing_dims(model_dims: dict[str, Any],
     report["status"] = "warn" if report.get("candidates") else "pass"
     report["note"] = ("孔候选来自圆柱面统计，外圆柱凸台也会计入，请按需采用；"
                       "候选只作建议，不自动补标")
+    if model_dims.get("skipped"):
+        report["skipped"] = dict(model_dims.get("skipped") or {})
+        if model_dims.get("skippedNote"):
+            report["skippedNote"] = model_dims.get("skippedNote")
     return report
 
 

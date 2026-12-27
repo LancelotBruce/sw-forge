@@ -100,6 +100,8 @@ def test_review_integration() -> None:
                         "valueMm": 55.5, "marked": True}],
         "holesMm": {"10.0": 2},
         "threads": {"M6": 1},
+        "skipped": {"reference": 2, "fillet": 1, "pattern": 0},
+        "skippedNote": "已跳过不作为图面尺寸的驱动参数：参考几何 2、圆角/倒角 1、阵列/镜像 0",
     }
     dims = [{"name": "D1@工程图视图1", "valueMm": 200.0, "texts": ["Ø200"]}]
     missing = dr._build_missing_dims(model_dims, dims)
@@ -117,6 +119,9 @@ def test_review_integration() -> None:
     codes = [i["code"] for i in report["issues"]]
     expect("MISSING_DIM_CANDIDATES" in codes,
            "缺标应产生 WARN 议题，得到 %r" % (codes,))
+    expect((check.get("skipped") or {}).get("reference") == 2,
+           "被跳过的驱动参数计数要透传到 checks.missingDims，得到 %r"
+           % (check.get("skipped"),))
     expect(report["summary"]["errors"] == 0,
            "缺标是 WARN 不能升成 ERROR，得到 %r" % (report["summary"],))
 
