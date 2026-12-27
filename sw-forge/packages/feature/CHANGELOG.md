@@ -6,14 +6,14 @@
 - 现场：壳体_v2 的 y=100 射线误命中长 65mm 相贯线（期望约 10mm 边），旧写前预检只查漏选/重复，仍生成 +742 mm³ 的错误圆角。
 - `_edge_pick_info` 命中边回执补 `curve_type`（line/circle/other）、圆/弧 `radius_mm`/`diameter_mm`/`center_mm` 与直边 `direction_mm`，`feat_pick` / 失败诊断看到的命中边信息更全，便于调用方核对是否打偏。
 - `feat_fillet` / `feat_chamfer` 的 `edges[]` 每项新增可选筛选：`min_len_mm` / `max_len_mm`（容差 0.05mm）、`expect_curve_type`（字符串或列表）、`forbid_adjacent_surface_types`（如 `["torus"]`）。`_preflight_edge_ray_selection` 在调用 `FeatureFillet3`/`InsertFeatureChamfer` 之前校验，命中边不符合抛 `EDGE_SELECTION_UNEXPECTED`（零改动、清选择集，`data.expectationFailures[]` 带射线号、命中边长度/类型/方向/邻面与具体不符合项）；非法筛选参数写前 `BAD_REQUEST` 并清选择集。
-- 离线回归：`scripts/regression_fillet_edge_preflight.py` 扩到 11 项（长度超限阻断且零特征、长度/类型匹配放行、torus 邻面禁选、line/circle 类型不符、倒角共用与坏参清理）ALL PASS；`regression_fillet_ray_tolerance.py` PASS；未改工具/op 数量。实机复核待 SW 空闲后进行。
+- 离线回归：`scripts/regression_fillet_edge_preflight.py` 扩到 11 项（长度超限阻断且零特征、长度/类型匹配放行、torus 邻面禁选、line/circle 类型不符、倒角共用与坏参清理）ALL PASS；`regression_fillet_ray_tolerance.py` PASS；未改工具/op 数量。**实机验收：通过（2026-12-28，SW2025 SP5.0，100×20×100 方块，测试件关后丢弃）**——对 20mm 竖直棱：`min_len_mm=30` 在建特征前被 `EDGE_SELECTION_UNEXPECTED` 阻断、不生成错误圆角；同一条射线改 `min_len_mm=15/max_len_mm=25/expect_curve_type="line"` 放行并生成 R4 圆角。
 
 ## [未发布] 2026-12-28（hole_wizard 面法向别名兼容 + 面上草图平面过滤）
 
 - 根因：壳体_v2 打孔连续 4 次 `WIZARD_VERIFY_FAILED / COM_ERROR：草图没开始（面可能没选中）`，调用方把 `face_normal` 写成 `face_normal_mm`，旧代码只读 `face_normal` 且静默忽略多余键，法向变空后按点找面可能选中非平面/错误面，`InsertSketch` 不进入草图但错误含糊。
 - `ops_hole_wizard._resolve_face_normal` 新增 `face_normal_mm` 兼容别名（同时给且不一致报 `BAD_REQUEST`），使用别名时 `notes` 提示改用标准 `face_normal`；`hole_wizard` 写入前先校验法向三元组。
 - `sw_core._sketch_face_core` 复用 `_face_planarity`（GetSurface/IsPlane/Identity 兼容写法）过滤非平面面；匹配到的全是非平面时直接 `NO_FACE：...都不是平面...请检查 face_point_mm / face_normal`。`sw_sketch.sketch_on_face` 在 `InsertSketch` 后核 `ActiveSketch`，失败时给出选中面中心与可能原因。
-- 新增离线回归 `scripts/regression_hole_wizard_face.py`（别名/冲突/平面过滤/仅非平面报错）PASS；`regression_build_preflight_rollback.py` PASS、`contract.py --check` OK。同步 `docs/skills/sw-forge/references/feature-edit.md`；未改工具/op 数量。实机复核待 SW 空闲。
+- 新增离线回归 `scripts/regression_hole_wizard_face.py`（别名/冲突/平面过滤/仅非平面报错）PASS；`regression_build_preflight_rollback.py` PASS、`contract.py --check` OK。同步 `docs/skills/sw-forge/references/feature-edit.md`；未改工具/op 数量。**实机验收：通过（2026-12-28，SW2025 SP5.0）**——旧别名 `face_normal_mm` 被接受并在 `notes` 提示改用标准 `face_normal`；标准 `face_normal` 在 20mm 方块上打 M4 通孔走 `toolbox-wizard`，实测体积 -318.086mm³、解析 318.086mm³、ratio=1.0。
 
 ## [未发布] 2026-12-27（T47：`feat_pattern` 圆周阵列支持未合并独立实体按实体阵列，`ecf2fcc`）
 

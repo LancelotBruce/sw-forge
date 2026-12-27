@@ -183,6 +183,9 @@ def test_material_db_auto_resolve_and_materials_diag():
             resolved = sw_read.resolve_material_db_path("solidworks materials.sldmat")
             expect(resolved and resolved.endswith("solidworks materials.sldmat"),
                    "相对默认库名应解析到真实路径，实际=%r" % resolved)
+            stem_resolved = sw_read.resolve_material_db_path("SolidWorks DIN Materials")
+            expect(stem_resolved and stem_resolved.endswith("SolidWorks DIN Materials.sldmat"),
+                   "不带扩展名的库名也应解析到真实路径，实际=%r" % stem_resolved)
             expect(sw_read.resolve_material_db_path("missing.sldmat") == "",
                    "不存在库名应回空串")
 

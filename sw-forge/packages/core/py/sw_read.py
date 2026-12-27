@@ -630,8 +630,12 @@ def resolve_material_db_path(database: str = "") -> str:
     base = os.path.basename(db.replace("/", os.sep)).lower()
     if not base:
         return ""
+    # 用户常传库名（不带 .sldmat）；同时匹配带/不带扩展名的 basename。
+    wanted = {base}
+    if not base.endswith(".sldmat"):
+        wanted.add(base + ".sldmat")
     for p in find_material_databases():
-        if os.path.basename(p).lower() == base:
+        if os.path.basename(p).lower() in wanted:
             return p
     return ""
 
