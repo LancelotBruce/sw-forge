@@ -867,6 +867,43 @@ def export(args):
         overwrite=bool(args.get("overwrite", False)),
         quality=quality, sheets=sheets, want_hash=_want_hash(args))
 
+def _parse_drawing_scale(value):
+    """解析工程图比例：支持数值（0.5）或图纸比例字符串（"1:2" / "2:1"）。"""
+    if value is None:
+        return 1.0
+    if isinstance(value, bool):
+        raise sw_com.SwError(
+            "BAD_REQUEST：scale 必须是正数或图纸比例字符串（如 1:2），收到布尔值")
+    if isinstance(value, (int, float)):
+        scale = float(value)
+    elif isinstance(value, str):
+        text = value.strip().replace("：", ":").replace("／", "/")
+        if not text:
+            return 1.0
+        try:
+            if ":" in text:
+                num, den = text.split(":", 1)
+                scale = float(num) / float(den)
+            elif "/" in text:
+                num, den = text.split("/", 1)
+                scale = float(num) / float(den)
+            else:
+                scale = float(text)
+        except (TypeError, ValueError, ZeroDivisionError):
+            raise sw_com.SwError(
+                "BAD_REQUEST：scale 无法识别 %r；请传正数（如 0.5）"
+                "或图纸比例字符串（如 \"1:2\" / \"2:1\"）" % (value,))
+    else:
+        raise sw_com.SwError(
+            "BAD_REQUEST：scale 必须是正数或图纸比例字符串（如 1:2），收到 %s"
+            % type(value).__name__)
+    if not math.isfinite(scale) or scale <= 0:
+        raise sw_com.SwError(
+            "BAD_REQUEST：scale 必须是有限正数（如 0.5 或 \"1:2\"），收到 %r"
+            % (value,))
+    return scale
+
+
 @op
 def drawing(args):
     """出工程图：把磁盘上的零件/装配投影成标准视图，放进一张新图纸。
@@ -886,7 +923,8 @@ def drawing(args):
       markModel: autoAnnotate=true 时是否先补 MarkedForDrawing，默认 true。
       eliminateDuplicates: 自动标注去重，默认 true。
       save: 图纸另存路径（可选；不给我就只留在内存里，由调用方决定存或关）
-      scale: 视图比例，默认 1.0（1:1）。模板默认会给 2:1，六十字的件直接顶到图框边
+      scale: 视图比例，默认 1.0（1:1）；支持数值（0.5）或图纸比例字符串
+             （"1:2"、"2:1"，图面:实物）。模板默认会给 2:1，六十字的件直接顶到图框边
       name/title、code、material: 可选，出图时直接写标题栏（gb 模板真实字段名），
               并回读验证图面标题栏注释是否已从占位文字变成真实内容。
 
@@ -926,7 +964,7 @@ def drawing(args):
         saver=_extension_save_as,
         # 不传 scale 时用 1:1（不是 None）——传 None 会让"压回 1:1"那段整段跳过，
         # 视图就会停在模板默认的 2:1 上（踩过一次：出图全是放大的）。
-        scale=(1.0 if args.get("scale") is None else float(args.get("scale"))),
+        scale=_parse_drawing_scale(args.get("scale")),
         title=(args.get("title") if args.get("title") not in (None, "")
                else args.get("name")),
         code=args.get("code"),

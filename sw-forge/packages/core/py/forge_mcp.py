@@ -290,7 +290,20 @@ def _write_presence():
             path = _presence_path()
             tmp = path.with_name(path.name + ".tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, path)
+            # Windows 上 os.replace 偶发被安全软件/索引器短暂占用（WinError 5/32），
+            # 短暂退避重试即可，不必直接丢掉这一轮探针更新。
+            last_exc = None
+            for delay in (0.0, 0.05, 0.15):
+                if delay:
+                    time.sleep(delay)
+                try:
+                    os.replace(tmp, path)
+                    last_exc = None
+                    break
+                except PermissionError as exc:
+                    last_exc = exc
+            if last_exc is not None:
+                raise last_exc
         except Exception as exc:  # noqa: BLE001
             if not _PRESENCE_WARNED:
                 _PRESENCE_WARNED = True
