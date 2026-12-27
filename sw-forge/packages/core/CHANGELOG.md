@@ -1,5 +1,11 @@
 # 版本记录
 
+## [未发布] 2026-12-28（P10：交付门控 present/defer 状态机与回执 + doc_delete 永久删文档）
+
+- `ops_delivery.py` 增 P10 交付门控：`delivery_audit` 新增 `action=status/present/defer`（不新增工具/op）。`status` 按目标文档/路径解析盘上文件并返回 `state=presented/deferred/ready/blocked`、当前修订 `sha256`、审计 verdict/blockers/warnings 与回执/defer 新鲜度；`present` 仅当审计 `verdict=pass/warn` 且无 blockers、目标文件存在且与审计 `lastVerify` 路径一致时写回执（绑定 path/revision/sha256/size/mtime/run/verdict/warnings，清同修订 defer）；`defer` 必填 `reason`、只对当前修订生效、不标记已交付，文件改动后自动失效；状态存日志目录 `delivery-gate.json`（`SW_FORGE_DELIVERY_GATE` 可覆盖），同修订重复 present 幂等、已交付同修订 defer 抛 `ALREADY_PRESENTED`、未过门禁抛 `DELIVERY_GATE_BLOCKED`、路径不符抛 `DELIVERY_PATH_MISMATCH`。`lib/tools/audit.js` 同步 actions/schema 与文字回包。
+- `ops_document.py` 新增只有 op 的 `doc_delete`（beta，`doc_guard` 外但独立严格保护）：`confirm` 必须严格布尔 `true`；仅删 `.sldprt/.sldasm/.slddrw`；SW 在跑时先读打开列表，拒绝脏文档 `DOC_DIRTY`、未保存 `DOC_UNSAVED`、同名多开 `DOC_AMBIGUOUS`、仍打开且未传 `close:true` 的 `DOC_OPEN`；`close:true` 仅关闭已保存非脏件并回读确认已关（`discard=False`、清 `OWNED`）；删前探锁 `FILE_LOCKED` 并生成 sha256/size 回执，删后核对文件消失；SW 未运行可不连 COM 直接删已关闭文件；`dry_run` 仅预检。`sw_core._COM_BATCH_SKIP` 加入 `doc_delete`；`support_levels.py` 登记 `doc_delete` beta（0.2.7，实机打开关闭路径待验收）；`contract.py --sync` 同步 103 工具 / 143 op / 只有 op 40。
+- 离线回归：新增 `scripts/regression_p10_delivery_cleanup.py` 覆盖门控 ready→present→修订过期→defer→新修订 present 清 defer/已交付拒绝 defer/路径不一致/无盘文件/无日志 blocked，以及 doc_delete 的 confirm/类型/锁/脏/仍打开/关闭后删/关闭回读仍开/未保存/重名标题/空参数；`regression_delivery_audit_scope.py`、`regression_delivery_audit_transient.py`、`regression_delivery_audit_diag.py`、`regression_verification_summary.py` 均 PASS。**实机验收：未验收**（`status/present/defer` 为离线门控，已由离线回归覆盖；`doc_delete` 关闭真实打开文档路径待 SW 窗口空档验收）。
+
 ## [0.2.6-beta.1] 2026-12-28（beta 预发布）
 - 预发布打包：包含 `v0.2.5` 之后记录为 `[未发布]` 的改动；其中仍标注“未验收/未实机/待补验”的条目按 beta 口径先行提供，不视为正式版验收结论。正式版 `0.2.6` 待补验后发布。
 

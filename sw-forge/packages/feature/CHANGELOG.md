@@ -2,6 +2,10 @@
 
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
+## [未发布] 2026-12-28（P10：feat_delete 支持按实体名/编号删除实体）
+- `ops_feature.py` 的 `feat_delete` 新增实体删除模式：`body_indices`（1 基编号）与 `bodies`/`body_names`/`body`（实体 `Name` 精确匹配；`bodies`/`body` 兼容编号）；与特征 `names` 二选一，混用报 `BAD_REQUEST`。走参考项目验证过的 `IBody2.Select2`/`Select` 选择 + `FeatureManager.InsertDeleteBody2(False)` 建 DeleteBody 特征，提交后清选择并重建；回读实体数必须等于操作前减选中数（否则 `DELETE_BODY_FAILED`），全选拒绝 `ALL_BODIES_SELECTED`，全缺失报 `NOT_FOUND`；支持 `dry_run`，回 `removedBodies`/`missingBodies`/`bodyCountBefore|After`/`bodyNamesAfter`/`feature`/`featureCountBefore|After`/体积前后。
+- 删除实体纯解析与 fake COM 回归并入 `scripts/regression_p10_delivery_cleanup.py`（选择解析/混用/越界/全选拒绝/部分缺失/dryRun/实际删除与回读）；`contract.py --check` OK（103 工具 / 143 op 不变，`feat_delete` 仍为 opOnly）。**实机验收：未验收**（`InsertDeleteBody2` 删除实体路径待 SW 窗口空档验证）。
+
 ## [未发布] 2026-12-28（feat_fillet / feat_chamfer 选边防误命中：长度/曲线类型/邻面筛选写前阻断）
 - 现场：壳体_v2 的 y=100 射线误命中长 65mm 相贯线（期望约 10mm 边），旧写前预检只查漏选/重复，仍生成 +742 mm³ 的错误圆角。
 - `_edge_pick_info` 命中边回执补 `curve_type`（line/circle/other）、圆/弧 `radius_mm`/`diameter_mm`/`center_mm` 与直边 `direction_mm`，`feat_pick` / 失败诊断看到的命中边信息更全，便于调用方核对是否打偏。

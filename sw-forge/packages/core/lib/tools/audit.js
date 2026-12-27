@@ -35,20 +35,29 @@ export function makeDeliveryAuditTool({ call }) {
   return defineTool({
     name: 'sw_forge_delivery_audit',
     description:
-      '交付审计 / 证据新鲜度（G5，纯离线读录制流水账，不连 SolidWorks）：action=audit 审计最近或指定 run，' +
-      '定位最后一次几何变更并检查其后的保存/导出/回读/看图及 verify_delivery（fresh_verify：哈希仍与盘上一致）证据是否新鲜、最近是否有失败 op，给出 verdict；' +
-      'action=affected 只返回需刷新的检查项；retire 需给 reason，把某 run 标为已退役（不删除原文件）；' +
-      'unretire 可撤销退役。审计报告只读，可用于交付前确认证据链闭环。',
+      '交付审计 / 交付门控（G5/P10，纯离线读录制流水账与盘上文件，不连 SolidWorks）：' +
+      'action=audit 审计最近或指定 run，检查其后的保存/导出/回读/看图及 verify_delivery（fresh_verify：哈希仍与盘上一致）证据是否新鲜、最近是否有失败 op，给出 verdict；' +
+      'action=affected 只返回需刷新的检查项；action=status 查看当前文档修订的门控状态（presented/deferred/ready/blocked）；' +
+      'action=present 仅当审计 verdict=pass/warn 且无 blockers 时写交付回执（绑定 path/sha256/size 与审计 run）；' +
+      'action=defer 必须给 reason，声明当前修订暂不交付（文件改动生成新修订即失效，不标记已交付）；' +
+      'retire 需给 reason，把某 run 标为已退役（不删除原文件）；unretire 可撤销退役。审计本身只读，可用于交付前确认证据链闭环。',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['audit', 'affected', 'retire', 'unretire'],
-          description: 'audit 完整审计（默认）| affected 只看受影响检查项 | retire 标记退役 | unretire 撤销退役。',
+          enum: ['audit', 'affected', 'retire', 'unretire', 'status', 'present', 'defer'],
+          description: 'audit 完整审计（默认）| affected 只看受影响检查项 | status 门控状态 | present 通过门禁并写回执 | defer 暂不交付 | retire 标记退役 | unretire 撤销退役。',
         },
+        doc: { type: 'string', description: '目标文档标题或完整路径；status/present/defer 必填（或改传 path）。' },
+        path: { type: 'string', description: '目标文件绝对路径（可选，优先于按 doc 查 verify 回执）。' },
         run: { type: 'string', description: 'run 标识或子串；省略=最近一个 run。retire/unretire 必填。' },
-        reason: { type: 'string', description: 'retire 必填：退役/不纳入交付的原因。' },
+        reason: { type: 'string', description: 'defer/retire 必填：暂不交付或退役/不纳入交付的原因。' },
+        note: { type: 'string', description: 'present 可选：写进回执的交付说明。' },
+        summary: { type: 'boolean', description: 'audit/affected 可选：附带统一四态聚合与 completion_allowed。' },
+        artifactsBaseline: { type: 'object', description: 'audit/affected 可选：交付物目录基线（artifact_ledger.snapshot() 原样回包）；给了才判文件级本轮新鲜度。' },
+        artifactsBaselinePath: { type: 'string', description: 'audit/affected 可选：基线 JSON 路径（与 artifactsBaseline 二选一）。' },
+        expectedArtifacts: { type: 'array', items: { type: 'string' }, description: 'audit/affected 可选：期望交付物路径列表；false 阻断 ARTIFACT_STALE，null 需人工复核。' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -60,6 +69,29 @@ export function makeDeliveryAuditTool({ call }) {
         const d = await call('delivery_audit', args, exec)
         const lines = []
         const action = d.action ?? args.action
+        if (action === 'status') {
+          lines.push(`交付门控状态：${d.state}（${d.doc || d.path || '—'}）`)
+          lines.push(`  修订：${d.revisionShort || d.revision || '—'} · 审计 verdict=${d.gateVerdict ?? '—'}`)
+          if (d.path) lines.push(`  文件：${d.path}${d.file?.exists ? `（${d.file.size} bytes · sha256 ${String(d.file.sha256 || '').slice(0, 16)}…）` : '（未落盘）'}`)
+          if (d.receipt) lines.push(`  回执：${d.receiptCurrent ? '当前有效' : '已过期（文件修订已变化）'} · ${d.receipt.presentedAt || ''}`)
+          if (d.defer) lines.push(`  defer：${d.deferCurrent ? '当前有效' : '已过期（文件修订已变化）'} · ${d.defer.reason || ''}`)
+          for (const row of d.blockers ?? []) lines.push(`  阻断 [${row.code}] ${row.message}`)
+          for (const row of d.warnings ?? []) lines.push(`  提醒 [${row.code}] ${row.message}`)
+          return { text: lines.join('\n') }
+        }
+        if (action === 'present') {
+          lines.push(`已交付：${d.doc}（${d.alreadyPresented ? '当前修订已有回执' : '写入新回执'}）`)
+          lines.push(`  文件：${d.path}`)
+          lines.push(`  修订：${d.revisionShort} · 审计 verdict=${d.gateVerdict}`)
+          lines.push(`  回执：${d.gateFile}`)
+          for (const row of d.warnings ?? []) lines.push(`  提醒 [${row.code}] ${row.message}`)
+          return { text: lines.join('\n') }
+        }
+        if (action === 'defer') {
+          lines.push(`已声明暂不交付：${d.doc} · 修订 ${d.revisionShort}`)
+          lines.push(`  原因：${d.reason}`)
+          return { text: lines.join('\n') }
+        }
         if (action === 'retire') {
           lines.push(`run 已退役：${d.run}`)
           lines.push(`  原因：${d.reason}`)

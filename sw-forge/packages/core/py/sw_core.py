@@ -233,7 +233,7 @@ _COM_BATCH_SKIP = {
     # D7/G3：自检与健康恢复自己管理 COM 状态，不能被 M4 批量包裹（否则 recover 改不了/自相矛盾）
     "selftest", "health_check", "recover",
     # 文件生命周期 / 启动 / 切换实例，单独处理
-    "new", "open", "close", "dev_new", "dev_close", "save", "export", "mesh_import",
+    "new", "open", "close", "dev_new", "dev_close", "save", "export", "mesh_import", "doc_delete",
     # 视口 / 显示 / 运动播放：不压刷新
     "view", "capture", "section", "ref_geometry", "motion",
     # 工程图一族先不批量（模板/图框/导出涉及 UI 与文件生命周期），后续再评估

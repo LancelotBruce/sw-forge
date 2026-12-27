@@ -8,7 +8,7 @@ verify_delivery（写 op，需要 doc；会按需关闭并重开零件）：
     实体数/特征数/特征错误/NeedsRebuild2/geometry_diag，输出结构化 receipt
   · 回执写日志目录 verify-receipts.json（SW_FORGE_VERIFY_RECEIPTS 可覆盖）
 
-delivery_audit（纯离线读录制流水账，不连接 SolidWorks）：
+delivery_audit（纯离线读录制流水账，不连接 SolidWorks；P10 增交付门控动作）：
   audit     审计最近/指定 run：几何/保存/导出/回读/看图 + fresh_verify（要求最后一次
             几何或导出之后有成功 verify_delivery，且盘上 sha256 仍与回执一致）。
             支持可选 doc（标题或路径）按目标文档隔离：共享 run 中其他文档/无归属
@@ -17,9 +17,15 @@ delivery_audit（纯离线读录制流水账，不连接 SolidWorks）：
   affected  只返回失败/过期检查项（affectedChecks）与建议刷新调用
   retire    把指定 run 标记为「已退役/不纳入交付」（必须给 reason；不删除原文件）
   unretire  撤销退役标记（可恢复）
+  status    交付门控状态：presented（当前修订已交付）/ deferred（当前修订暂缓）/
+            ready（门禁 pass/warn 且无 blocker）/ blocked；同时回审计摘要与回执新鲜度
+  present   交付门控：仅当审计 verdict=pass/warn 且无 blockers 时放行；把盘上文件
+            sha256/size、审计 run/verdict/warnings 写入门控回执并清除同修订 defer
+  defer     声明当前修订暂不交付（reason 必填）；只对该修订生效，文件哈希变化即失效；
+            不标记已交付/已验证
 
-元数据写在日志目录的 sidecar retired-runs.json / verify-receipts.json，
-不修改、不删除任何 run-*.jsonl 原文件。
+门控状态写在日志目录的 delivery-gate.json（SW_FORGE_DELIVERY_GATE 可覆盖），
+retired-runs.json / verify-receipts.json 同为 sidecar，不修改/不删除 run-*.jsonl。
 """
 
 from __future__ import annotations
@@ -1669,13 +1675,328 @@ def verify_delivery(args):
     return _return_verify(receipt)
 
 
+# ---------------------------------------------------------------- P10 交付门控
+
+_GATE_READY_VERDICTS = {"pass", "warn"}
+_GATE_FILE_ENV = "SW_FORGE_DELIVERY_GATE"
+
+
+def _gate_file():
+    raw = os.environ.get(_GATE_FILE_ENV, "").strip()
+    if raw:
+        return _expand(raw)
+    return _expand(os.path.join(paths.logs_dir(), "delivery-gate.json"))
+
+
+def _gate_load():
+    data = _load_json(_gate_file(), {})
+    records = data.get("records") if isinstance(data.get("records"), dict) else {}
+    return dict(records)
+
+
+def _gate_save(records):
+    path = _gate_file()
+    folder = os.path.dirname(path) or "."
+    os.makedirs(folder, exist_ok=True)
+    payload = {
+        "version": 1,
+        "updatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "records": records,
+    }
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def _gate_sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _gate_snapshot(path):
+    if not path or not os.path.isfile(path):
+        return {"exists": False, "path": os.path.abspath(path) if path else "",
+                "sha256": None, "size": None, "mtime": None}
+    st = os.stat(path)
+    return {
+        "exists": True,
+        "path": os.path.abspath(path),
+        "sha256": _gate_sha256_file(path),
+        "size": st.st_size,
+        "mtime": int(st.st_mtime),
+    }
+
+
+def _gate_resolve_path(doc_ref, explicit_path=""):
+    """离线解析交付目标文件：显式 path → 绝对路径 doc → verify 回执按标题/文件名唯一匹配。"""
+    if explicit_path:
+        return _expand(explicit_path)
+    text = str(doc_ref or "").strip()
+    if not text:
+        return ""
+    if os.path.isabs(text) or ("/" in text or "\\" in text):
+        return _expand(text)
+    data = _load_json(_verify_receipts_file(), {})
+    records = data.get("records") if isinstance(data.get("records"), dict) else {}
+    low = text.lower()
+    matches = []
+    for rec in records.values():
+        if not isinstance(rec, dict):
+            continue
+        p = str(rec.get("path") or "").strip()
+        if not p:
+            continue
+        title = str(rec.get("doc") or "").strip().lower()
+        if low in (os.path.basename(p).lower(), p.lower(), title):
+            cand = os.path.abspath(_expand(p))
+            if _norm_path(cand) not in [_norm_path(x) for x in matches]:
+                matches.append(cand)
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        _bad("doc=%r 匹配到多个已核验文件（%s），请改传 path 或完整路径"
+             % (doc_ref, "、".join(matches)))
+    return ""
+
+
+def _gate_key(path, doc_ref):
+    if path:
+        return _norm_path(path)
+    text = str(doc_ref or "").strip()
+    return "doc:" + text.lower() if text else ""
+
+
+def _gate_revision(doc_ref, path, snap):
+    if snap.get("exists"):
+        return str(snap["sha256"])
+    seed = "doc:" + (os.path.normcase(os.path.abspath(path)) if path else str(doc_ref or "").strip().lower())
+    return "nosha:" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:20]
+
+
+def _gate_inputs(args):
+    args = args or {}
+    doc_ref = str(args.get("doc") or "").strip()
+    explicit = str(args.get("path") or "").strip()
+    if not doc_ref and not explicit:
+        _bad("交付门控必须给 doc（标题或路径）或 path")
+    path = _gate_resolve_path(doc_ref, explicit)
+    label = doc_ref or (os.path.basename(path) if path else "")
+    snap = _gate_snapshot(path)
+    revision = _gate_revision(label, path, snap)
+    return doc_ref, path, label, snap, revision
+
+
+def _gate_audit(args, label):
+    run = str((args or {}).get("run") or "").strip()
+    return _audit(run, label)
+
+
+def _gate_ready(audit):
+    return (
+        str((audit or {}).get("verdict") or "") in _GATE_READY_VERDICTS
+        and not (audit or {}).get("blockers")
+        and not bool((audit or {}).get("retired"))
+    )
+
+
+def _gate_status_payload(args):
+    doc_ref, path, label, snap, revision = _gate_inputs(args)
+    key = _gate_key(path, label)
+    records = _gate_load()
+    rec = records.get(key) if isinstance(records.get(key), dict) else {}
+    receipt = rec.get("receipt") if isinstance(rec.get("receipt"), dict) else None
+    defer = rec.get("defer") if isinstance(rec.get("defer"), dict) else None
+    audit = _gate_audit(args, label)
+    receipt_current = bool(
+        receipt and snap.get("exists")
+        and str(receipt.get("revision") or "") == revision
+        and str(receipt.get("sha256") or "").lower() == str(snap.get("sha256") or "").lower()
+    )
+    defer_current = bool(defer and str(defer.get("revision") or "") == revision)
+    if receipt_current:
+        state = "presented"
+    elif defer_current:
+        state = "deferred"
+    elif _gate_ready(audit):
+        state = "ready"
+    else:
+        state = "blocked"
+    return {
+        "ok": True,
+        "action": "status",
+        "state": state,
+        "gateVerdict": audit.get("verdict"),
+        "ready": _gate_ready(audit),
+        "doc": label,
+        "path": path,
+        "revision": revision,
+        "revisionShort": revision[:12],
+        "file": snap,
+        "receipt": receipt,
+        "receiptCurrent": receipt_current,
+        "receiptStale": bool(receipt and not receipt_current),
+        "defer": defer,
+        "deferCurrent": defer_current,
+        "deferStale": bool(defer and not defer_current),
+        "blockers": audit.get("blockers") or [],
+        "warnings": audit.get("warnings") or [],
+        "affectedChecks": audit.get("affectedChecks") or [],
+        "run": audit.get("run") or "",
+        "gateFile": _gate_file(),
+        "note": "离线门控状态；delivery_audit 的审计结论与盘上文件 sha256 共同决定是否可 present。",
+    }
+
+
+def _gate_present(args):
+    doc_ref, path, label, snap, revision = _gate_inputs(args)
+    if not path or not snap.get("exists"):
+        raise sw_com.SwError(
+            "DELIVERY_NO_FILE：交付目标还没有落盘文件（doc=%r，path=%r）；先 save/export 并完成 verify_delivery"
+            % (doc_ref, path))
+    audit = _gate_audit(args, label)
+    ev = audit.get("evidence") if isinstance(audit.get("evidence"), dict) else {}
+    last_v = ev.get("lastVerify") if isinstance(ev.get("lastVerify"), dict) else {}
+    vres = last_v.get("res") if isinstance(last_v.get("res"), dict) else {}
+    vpath = str(vres.get("path") or "").strip()
+    if vpath and _norm_path(vpath) != _norm_path(path):
+        err = sw_com.SwError(
+            "DELIVERY_PATH_MISMATCH：审计核验的文件是 %s，与交付目标 %s 不一致；请对目标文件重新 verify_delivery"
+            % (vpath, path))
+        err.data = {"audit": audit, "path": path}
+        raise err
+    if not _gate_ready(audit):
+        blockers = audit.get("blockers") or []
+        brief = "；".join("%s %s" % (b.get("code") or "", b.get("message") or "")
+                         for b in blockers[:4] if isinstance(b, dict))
+        err = sw_com.SwError(
+            "DELIVERY_GATE_BLOCKED：交付门禁未通过（verdict=%s，blockers=%d）%s"
+            % (audit.get("verdict") or "?", len(blockers), ("：" + brief) if brief else ""))
+        err.data = {
+            "audit": audit,
+            "path": path,
+            "revision": revision,
+            "blockers": blockers,
+            "warnings": audit.get("warnings") or [],
+            "affectedChecks": audit.get("affectedChecks") or [],
+        }
+        raise err
+    key = _gate_key(path, label)
+    records = _gate_load()
+    rec = records.get(key) if isinstance(records.get(key), dict) else {}
+    existing = rec.get("receipt") if isinstance(rec.get("receipt"), dict) else None
+    already = bool(
+        existing and str(existing.get("revision") or "") == revision
+        and str(existing.get("sha256") or "").lower() == str(snap.get("sha256") or "").lower()
+    )
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    receipt = {
+        "schemaVersion": 1,
+        "channel": "delivery_audit.present",
+        "doc": label,
+        "path": snap["path"],
+        "revision": revision,
+        "sha256": snap["sha256"],
+        "size": snap["size"],
+        "mtime": snap["mtime"],
+        "presentedAt": (existing or {}).get("presentedAt") if already else now,
+        "lastPresentedAt": now,
+        "run": audit.get("run") or "",
+        "verdict": audit.get("verdict") or "",
+        "warnings": audit.get("warnings") or [],
+        "blockers": [],
+        "scope": audit.get("scope") or {},
+        "note": str(args.get("note") or "").strip() or None,
+    }
+    rec["receipt"] = receipt
+    if isinstance(rec.get("defer"), dict) and str(rec["defer"].get("revision") or "") == revision:
+        rec.pop("defer", None)
+    records[key] = rec
+    _gate_save(records)
+    return {
+        "ok": True,
+        "action": "present",
+        "state": "presented",
+        "alreadyPresented": already,
+        "doc": label,
+        "path": receipt["path"],
+        "revision": revision,
+        "revisionShort": revision[:12],
+        "receipt": receipt,
+        "gateVerdict": audit.get("verdict"),
+        "warnings": audit.get("warnings") or [],
+        "gateFile": _gate_file(),
+        "message": "已通过交付门控并写入回执（%s，sha256=%s）" % (label, receipt["sha256"][:16]),
+    }
+
+
+def _gate_defer(args):
+    args = args or {}
+    reason = str(args.get("reason") or "").strip()
+    if not reason:
+        _bad("defer 必须给 reason（为什么当前修订暂不交付）")
+    doc_ref, path, label, snap, revision = _gate_inputs(args)
+    key = _gate_key(path, label)
+    records = _gate_load()
+    rec = records.get(key) if isinstance(records.get(key), dict) else {}
+    existing = rec.get("receipt") if isinstance(rec.get("receipt"), dict) else None
+    if existing and snap.get("exists") and str(existing.get("revision") or "") == revision:
+        raise sw_com.SwError(
+            "ALREADY_PRESENTED：当前修订已经交付（%s）；如需继续修改，改动并保存生成新修订后再 defer"
+            % (existing.get("presentedAt") or "已存在回执"))
+    defer = {
+        "schemaVersion": 1,
+        "doc": label,
+        "path": snap.get("path") or path,
+        "revision": revision,
+        "sha256": snap.get("sha256"),
+        "reason": reason,
+        "deferredAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    rec["defer"] = defer
+    records[key] = rec
+    _gate_save(records)
+    return {
+        "ok": True,
+        "action": "defer",
+        "state": "deferred",
+        "deferred": True,
+        "doc": label,
+        "path": defer.get("path") or "",
+        "revision": revision,
+        "revisionShort": revision[:12],
+        "reason": reason,
+        "defer": defer,
+        "gateFile": _gate_file(),
+        "message": "已声明当前修订暂不交付（%s）：%s" % (label, reason),
+    }
+
+
 @op
 def delivery_audit(args):
-    """交付审计与证据新鲜度：审计最近/指定 run 的几何变更、保存、导出、回读、看图证据与失败项；支持退役/撤销退役。"""
+    """交付审计与证据新鲜度：audit/affected 审查最近或指定 run；retire/unretire 退役；P10 增 status/present/defer 交付门控状态机与回执。"""
     args = args or {}
     action = str(args.get("action") or "audit").strip().lower()
-    if action not in ("audit", "affected", "retire", "unretire"):
-        _bad("action 只认 audit/affected/retire/unretire")
+    if action not in ("audit", "affected", "retire", "unretire", "status", "present", "defer"):
+        _bad("action 只认 audit/affected/retire/unretire/status/present/defer")
+    if action == "status":
+        return _gate_status_payload(args)
+    if action == "present":
+        return _gate_present(args)
+    if action == "defer":
+        return _gate_defer(args)
     run = str(args.get("run") or "").strip()
     doc = str(args.get("doc") or "").strip()
 

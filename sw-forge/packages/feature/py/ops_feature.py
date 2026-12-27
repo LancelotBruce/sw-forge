@@ -6981,14 +6981,278 @@ def feat_move_body(args):
     return out
 
 
-# ------------------------------------------------------------ 操作：删特征
+# ------------------------------------------------------------ 操作：删特征 / 删实体
+
+_DELETE_BODY_KEYS = ("bodies", "body", "body_indices", "body_names")
+
+
+def _solid_body_objects(doc):
+    bodies = list(sw_com._value(doc, "GetBodies2", 0, True) or [])
+    names = []
+    for idx, body in enumerate(bodies, 1):
+        try:
+            name = str(sw_com._value(body, "Name") or "").strip()
+        except Exception:  # noqa: BLE001
+            name = ""
+        names.append(name or ("Body%d" % idx))
+    return bodies, names
+
+
+def _parse_delete_body_request(args, available_names):
+    """解析 feat_delete 的实体选择参数（纯函数，供离线回归）。
+
+    支持 `body_indices`（1 基编号）与 `bodies` / `body_names` / `body`（实体 Name 精确匹配；
+    `bodies`/`body` 兼容整数编号）。返回 1 基编号/名称/缺失名称；不碰 COM。
+    """
+    args = args or {}
+    raw_indices = []
+    raw_names = []
+
+    def _as_list(value, key):
+        if value is None:
+            return []
+        if isinstance(value, (list, tuple)):
+            return list(value)
+        if isinstance(value, (str, int)) and not isinstance(value, bool):
+            return [value]
+        raise sw_com.SwError("BAD_REQUEST：%s 必须是数组或单个值（收到 %r）" % (key, value))
+
+    for item in _as_list(args.get("body_indices"), "body_indices"):
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise sw_com.SwError("BAD_REQUEST：body_indices 只接受 1 基整数（收到 %r）" % (item,))
+        raw_indices.append(item)
+    for key in ("bodies", "body"):
+        if key not in args:
+            continue
+        for item in _as_list(args.get(key), key):
+            if isinstance(item, bool):
+                raise sw_com.SwError("BAD_REQUEST：%s 不接受布尔值" % key)
+            if isinstance(item, int):
+                raw_indices.append(item)
+            elif isinstance(item, str) and item.strip():
+                raw_names.append(item.strip())
+            else:
+                raise sw_com.SwError("BAD_REQUEST：%s 元素只能是实体名或 1 基编号（收到 %r）" % (key, item))
+    for item in _as_list(args.get("body_names"), "body_names"):
+        if not isinstance(item, str) or not item.strip():
+            raise sw_com.SwError("BAD_REQUEST：body_names 只接受非空字符串（收到 %r）" % (item,))
+        raw_names.append(item.strip())
+
+    if not raw_indices and not raw_names:
+        raise sw_com.SwError("BAD_REQUEST：bodies/body_indices/body_names/body 不能为空")
+
+    count = len(available_names)
+    indices = []
+    for num in raw_indices:
+        if num < 1 or num > count:
+            raise sw_com.SwError(
+                "BAD_REQUEST：实体编号 %d 越界（当前 %d 个实体：%s）"
+                % (num, count, "、".join("%d=%s" % (i, available_names[i - 1]) for i in range(1, count + 1)) or "无"))
+        if (num - 1) not in indices:
+            indices.append(num - 1)
+
+    missing_names = []
+    for name in raw_names:
+        if name in available_names:
+            idx = available_names.index(name)
+            if idx not in indices:
+                indices.append(idx)
+        elif name not in missing_names:
+            missing_names.append(name)
+
+    return {
+        "mode": "bodies",
+        "indices": indices,
+        "present_names": [available_names[i] for i in indices],
+        "missing_names": missing_names,
+        "available_names": list(available_names),
+    }
+
+
+def _select_body_for_delete(body, append):
+    """选中实体（供 InsertDeleteBody2 使用），优先参考项目验证过的 Select2。"""
+    try:
+        if bool(body.Select2(bool(append), _null_dispatch())):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if bool(body.Select2(bool(append), None)):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return bool(body.Select(bool(append), 0))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _delete_bodies(doc, args):
+    bodies, names = _solid_body_objects(doc)
+    if not bodies:
+        raise sw_com.SwError("NOT_FOUND：当前文档没有实体（GetBodies2 返回空）")
+    spec = _parse_delete_body_request(args, names)
+    if not spec["indices"]:
+        raise sw_com.SwError(
+            "NOT_FOUND：实体里一个都没找到（%s）。先用 mass_properties/inspect 核对实体名，"
+            "或用 1 基 body_indices（当前：%s）"
+            % ("、".join(spec["missing_names"]), "、".join(
+                "%d=%s" % (i, n) for i, n in enumerate(names, 1))))
+    if len(spec["indices"]) >= len(bodies):
+        raise sw_com.SwError(
+            "ALL_BODIES_SELECTED：不能一次删除全部 %d 个实体（会留下空零件）。"
+            "确认要清空请改删对应特征或重建文档" % len(bodies))
+
+    if bool(args.get("dry_run")):
+        return {
+            "ok": True,
+            "op": "delete",
+            "mode": "bodies",
+            "dryRun": True,
+            "present": spec["present_names"],
+            "presentBodies": spec["present_names"],
+            "missing": spec["missing_names"],
+            "missingBodies": spec["missing_names"],
+            "bodyCount": len(bodies),
+            "availableBodies": names,
+            "message": "试运行：%d 个实体在、%d 个不存在，未删除任何东西"
+                       % (len(spec["present_names"]), len(spec["missing_names"])),
+        }
+
+    before_count = _feature_count(doc)
+    before_snap = _geom_snapshot(doc)
+    body_before = len(bodies)
+    selected = [bodies[i] for i in spec["indices"]]
+    _clear_selection(doc)
+    picked = []
+    for n, idx in enumerate(spec["indices"]):
+        body = bodies[idx]
+        if not _select_body_for_delete(body, append=(n > 0)):
+            _clear_selection(doc)
+            raise sw_com.SwError(
+                "SELECT_FAILED：实体 %d（%s）没选中，停止删除" % (idx + 1, names[idx]))
+        picked.append(names[idx])
+
+    selected_count = None
+    try:
+        selected_count = int(doc.SelectionManager.GetSelectedObjectCount2(-1))
+    except Exception:  # noqa: BLE001
+        selected_count = len(picked)
+    if selected_count != len(picked):
+        _clear_selection(doc)
+        raise sw_com.SwError(
+            "SELECT_FAILED：选择集数量不符（期望 %d 个实体，实际 %s）；停止删除"
+            % (len(picked), selected_count))
+
+    try:
+        feat = sw_com._value(doc.FeatureManager, "InsertDeleteBody2", False)
+    except Exception as exc:  # noqa: BLE001
+        _clear_selection(doc)
+        raise sw_com.SwError("DELETE_BODY_FAILED：InsertDeleteBody2 调用失败（%s）" % exc) from exc
+    finally:
+        _clear_selection(doc)
+    if feat is None:
+        raise sw_com.SwError(
+            "DELETE_BODY_FAILED：InsertDeleteBody2 返回空对象（选中 %d 个实体：%s）"
+            % (len(picked), "、".join(picked)))
+    try:
+        doc.ForceRebuild3(False)
+    except Exception:  # noqa: BLE001
+        pass
+
+    after_bodies, after_names = _solid_body_objects(doc)
+    body_after = len(after_bodies)
+    expected = body_before - len(picked)
+    if body_after != expected:
+        raise sw_com.SwError(
+            "DELETE_BODY_FAILED：实体数不符（操作前 %d，删除 %d 个，期望 %d，实际 %d）"
+            % (body_before, len(picked), expected, body_after))
+    after_snap = _geom_snapshot(doc)
+    feature_after = _feature_count(doc)
+    try:
+        feat_name = str(sw_com._value(feat, "Name") or "")
+    except Exception:  # noqa: BLE001
+        feat_name = ""
+
+    before_vol = before_snap.get("volume_mm3")
+    after_vol = after_snap.get("volume_mm3")
+    delta_vol = None
+    if before_vol is not None and after_vol is not None:
+        delta_vol = after_vol - before_vol
+    out = {
+        "ok": True,
+        "op": "delete",
+        "mode": "bodies",
+        "removed": picked,
+        "removedBodies": picked,
+        "missing": spec["missing_names"],
+        "missingBodies": spec["missing_names"],
+        "bodyCountBefore": body_before,
+        "bodyCountAfter": body_after,
+        "bodyCountDelta": body_after - body_before,
+        "bodyNamesAfter": after_names,
+        "feature": feat_name,
+        "featureCountBefore": before_count,
+        "featureCountAfter": feature_after,
+        "volumeBeforeMm3": before_vol,
+        "volumeMm3": after_vol,
+        "volumeDeltaMm3": delta_vol,
+        "volumeBefore": before_vol,
+        "volumeAfter": after_vol,
+    }
+    out["message"] = "已删 %d 个实体：%s；实体数 %d → %d（DeleteBody 特征 %s）" % (
+        len(picked), "、".join(picked), body_before, body_after, feat_name or "?")
+    if spec["missing_names"]:
+        out["message"] += "；未找到：" + "、".join(spec["missing_names"])
+    return out
+
+
+_DELETE_SKETCH_TYPES = ("ProfileFeature", "3DProfileFeature")
+
+
+def _delete_source_sketches(doc, feature_name: str) -> list[str]:
+    """读某顶层特征的子特征链，收集它消耗的草图名（只读提示，不改树）。"""
+    feat = _find_feature(doc, feature_name)
+    if feat is None:
+        return []
+    try:
+        if str(sw_com._value(feat, "GetTypeName2")) in _DELETE_SKETCH_TYPES:
+            return []
+    except Exception:  # noqa: BLE001
+        pass
+    names: list[str] = []
+    try:
+        sub = sw_com._value(feat, "GetFirstSubFeature")
+    except Exception:  # noqa: BLE001
+        sub = None
+    guard = 0
+    while sub is not None and guard < 80:
+        guard += 1
+        try:
+            sub_type = str(sw_com._value(sub, "GetTypeName2"))
+            sub_name = str(sw_com._value(sub, "Name"))
+        except Exception:  # noqa: BLE001
+            break
+        if sub_type in _DELETE_SKETCH_TYPES and sub_name not in names:
+            names.append(sub_name)
+        try:
+            sub = sw_com._value(sub, "GetNextSubFeature")
+        except Exception:  # noqa: BLE001
+            break
+    return names
+
 
 def feat_delete(args):
-    """删特征 / 删草图（孤儿草图、试错残留、建错件的清理口）。
+    """删特征 / 删草图 / 删实体（孤儿草图、试错残留、建错件的清理口）。
 
     args:
-      names    : 特征名 或 名字数组（必填；按特征树里的 Name 精确匹配）
-      dry_run  : True 只回读报告"在不在"，不删（默认 False）
+      names        : 特征名 或 名字数组（按特征树里的 Name 精确匹配；与实体参数二选一）
+      body_indices : 1 基实体编号数组（P10：走 DeleteBody 特征，历史可回退）
+      bodies       : 实体名（或 1 基编号）数组/单值；body_names/body 为别名
+      with_sketch  : True 时把待删特征的源草图一并删除（别名 include_source_sketch /
+                     delete_source_sketch；默认 False）。删除顺序仍由 rollback 倒序保证：
+                     先删父特征（可能级联带走草图），再清点仍残留的源草图。
+      dry_run      : True 只回读报告"在不在"与源草图提示，不删（默认 False）
 
     ── 为什么要有这个 op（2026-12-21，前端盖 v1 收尾时定的）
     桥此前没有对外删特征的口子，清理前端盖特征树里两张失败尝试留下的孤儿草图
@@ -6997,16 +7261,23 @@ def feat_delete(args):
     同时操作同一个 SolidWorks 实例。包成 op 之后清理走正规队列。
 
     自证口径：
-      1. 删除一律经 `sw_com.rollback()`，它每步删完**回读特征树**，`find_feature()
-         is None` 才记进 removed。只看 `EditDelete` 没抛异常是不作数的——2026-12-12
-         踩过两次"报删未删"（草图没真正选中时 SW 只弹"无任何一个所选的实体可被删除"）。
+      1. 查询前一律先按 Name 精确定位；删除走 `sw_com.rollback()`，每步删完回读特征树；
+         实体删除走 `FeatureManager.InsertDeleteBody2(False)`，删后回读实体数必须等于
+         前值减选中数，且需要提交 DeleteBody 特征。
       2. 名字**一个都不存在**时直接抛 NOT_FOUND，不静默成功（多半是名字写错，
          或这张草图在别的文档里）。
       3. 存在却没删掉的（被引用、被压缩、选不中）单列在 `blocked`，不冒充 removed。
       4. 删前后回读特征数 / 体积 / 实体数，让调用方自己判断有没有连带删掉别的东西
          ——删父特征会连坐子特征，体积也会掉，这两个数字是唯一的证据。
     """
+    args = args or {}
+    body_mode = any(k in args for k in _DELETE_BODY_KEYS)
+    if body_mode and (args.get("names") not in (None, "", []) or args.get("name") not in (None, "")):
+        raise sw_com.SwError(
+            "BAD_REQUEST：names（特征）与 bodies/body_indices/body_names/body（实体）不要混在同一次调用")
     doc = _target_doc(_sw(args), args)
+    if body_mode:
+        return _delete_bodies(doc, args)
     raw = args.get("names")
     if raw is None:
         raw = args.get("name")
@@ -7030,6 +7301,17 @@ def feat_delete(args):
             "NOT_FOUND：特征树里一个都没找到（%s）。先用 inspect {features:true} 核对真实名字"
             "（中文模板下是「草图17」这种，不带前缀）" % "、".join(names))
 
+    with_sketch = bool(args.get("with_sketch") or args.get("include_source_sketch")
+                       or args.get("delete_source_sketch"))
+    source_hints = []
+    source_names: list[str] = []
+    for name in present:
+        src = _delete_source_sketches(doc, name)
+        source_hints.append({"feature": name, "sourceSketches": src})
+        for s in src:
+            if s not in source_names and s not in present:
+                source_names.append(s)
+
     if bool(args.get("dry_run")):
         return {
             "ok": True,
@@ -7037,17 +7319,32 @@ def feat_delete(args):
             "dryRun": True,
             "present": present,
             "missing": missing,
-            "message": "试运行：%d 个在树里、%d 个不存在，未删除任何东西"
-                       % (len(present), len(missing)),
+            "withSketch": with_sketch,
+            "sourceSketchHints": source_hints,
+            "sourceSketches": source_names,
+            "message": "试运行：%d 个在树里、%d 个不存在，未删除任何东西%s"
+                       % (len(present), len(missing),
+                          ("；检测到源草图 %s（with_sketch=true 会一并删）" % "、".join(source_names))
+                          if source_names else ""),
         }
 
     before_count = _feature_count(doc)
     before = _geom_snapshot(doc)
     _clear_selection(doc)
-    removed = sw_com.rollback(doc, present)
+    # rollback 内部 reversed(names)：父特征排前 → 先删父特征（级联带走子草图），再补删残留源草图
+    delete_seq = list(source_names) + list(present) if with_sketch else list(present)
+    removed_all = sw_com.rollback(doc, delete_seq)
     _clear_selection(doc)
+    removed = [n for n in present if n in removed_all]
     after_count = _feature_count(doc)
     after = _geom_snapshot(doc)
+    source_still_present = [s for s in source_names if _find_feature(doc, s) is not None]
+    if with_sketch:
+        removed_sources = [s for s in source_names if s not in source_still_present]
+        remaining_sources = source_still_present
+    else:
+        removed_sources = []
+        remaining_sources = [s for s in source_names if _find_feature(doc, s) is not None]
 
     blocked = [n for n in present if n not in removed]
     before_vol = before.get("volume_mm3")
@@ -7066,6 +7363,14 @@ def feat_delete(args):
         note.append("有 %d 个名字不存在：%s" % (len(missing), "、".join(missing)))
     if delta_vol is not None and abs(delta_vol) > 1e-6:
         note.append("体积变化 %.3f mm³（删父特征会连坐子特征，属正常）" % delta_vol)
+    if source_names:
+        if with_sketch:
+            if remaining_sources:
+                note.append("源草图未删净：%s（被别处引用/压缩/选不中）" % "、".join(remaining_sources))
+            elif removed_sources:
+                note.append("源草图已随删：%s" % "、".join(removed_sources))
+        else:
+            note.append("源草图仍在树里：%s（需一并删请加 with_sketch:true）" % "、".join(source_names))
 
     return {
         "ok": True,
@@ -7073,6 +7378,11 @@ def feat_delete(args):
         "removed": removed,
         "blocked": blocked,
         "missing": missing,
+        "withSketch": with_sketch,
+        "sourceSketchHints": source_hints,
+        "sourceSketches": source_names,
+        "removedSourceSketches": removed_sources,
+        "sourceSketchesRemaining": remaining_sources,
         "featureCountBefore": before_count,
         "featureCountAfter": after_count,
         "featureCountDelta": count_delta,

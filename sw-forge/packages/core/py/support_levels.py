@@ -29,6 +29,7 @@ SUPPORT = {
     'dev_gate': {"level": 'stable'},
     'dev_list': {"level": 'stable'},
     'dev_new': {"level": 'stable'},
+    'doc_delete': {"level": 'beta', "reason": 'P10 永久删文档：confirm=true 门控，仅删已保存且已关闭（或 close=true 关闭并回读）的 .sldprt/.sldasm/.slddrw，拒绝脏文档/文件锁/非原生类型；离线回归通过，SolidWorks 打开文档关闭路径实机待验收', "since": '0.2.7'},
     'diag_clear': {"level": 'beta', "reason": '新增诊断清色：扫描面/体清材质覆盖并回读，当前仅在 SW2025 曲面件实测', "since": '0.2.4'},
     'diag_tint': {"level": 'beta', "reason": '新增诊断着色：面/体临时上色用于分面校验，当前仅在 SW2025 曲面件实测', "since": '0.2.4'},
     'dfm_profiles': {"level": 'stable'},
