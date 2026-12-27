@@ -2003,6 +2003,43 @@ def _seed_not_found(doc, name: str):
         % (name, "、".join(cands) if cands else "（特征树里没有可阵列的实体特征）"))
 
 
+def _unmerged_bodies_for_feature(doc, seed_name: str):
+    """找出只由 seed_name 这一个特征生成的独立实体（未合并的凸台）。
+
+    2026-12-27 根因：`凸台-拉伸3` 这类建在偏移面上的独立实体，用
+    FeatureCircularPattern4 按母特征(mark=4)阵列时，SW 会建出
+    CirPattern 特征但实例数为 0（PatternBodyArray 为空、体积 ΔV=0）；
+    geometry_pattern=true 时更直接返回 None。正确做法是按实体阵列：
+    参考轴 mark=1 + 母实体 mark=256（ICircularPatternFeatureData 文档口径）。
+    IBody2.GetFeatures() 可回读实体参与过的建模特征：只有 seed_name
+    一个建模特征的实体才是这次拉伸新建的独立实体，避免误把合并凸台所在
+    的基体整体阵列。
+    """
+    out = []
+    try:
+        bodies = sw_com._value(doc, "GetBodies2", 0, False) or []
+    except Exception as exc:  # noqa: BLE001
+        log("实体阵列母实体枚举失败：%s" % exc)
+        return out
+    for body in bodies:
+        try:
+            feats = sw_com._value(body, "GetFeatures") or []
+            names = []
+            for ft in feats:
+                if ft is None:
+                    continue
+                try:
+                    names.append(str(sw_com._value(ft, "Name") or ""))
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001
+            continue
+        if seed_name in names and all(
+                n == seed_name or n.startswith("草图") for n in names if n):
+            out.append(body)
+    return out
+
+
 def feat_pattern(args):
     """线性或圆周阵列。args:
     kind: "linear" | "circular"
@@ -2011,6 +2048,9 @@ def feat_pattern(args):
     equal_spacing: 圆周 True=总角度平分，False=每份间隔
     flip / flip2: 布尔
     geometry_pattern: 布尔
+    body_pattern: 圆周阵列是否按实体阵列。auto（默认）自动识别只由母特征
+        生成的独立实体（未合并凸台）并按实体 mark=256 阵列，其余走特征阵列；
+        true 强制按实体阵列；false 强制按特征阵列。
     axis: 线性方向轴 "x"/"y"/"z" 或三分量向量（默认 x）；圆周时是参考轴名（留空自动建 Z 轴）
     attempts: 圆周阵列失败自动重试次数（默认 3，夹在 1..5）；每次都用干净选择集重来
     direction_name: 已废弃（仅兼容保留，不再传给 SW；线性方向请用 axis）
@@ -2201,6 +2241,36 @@ def feat_pattern(args):
         if not axis_name:
             raise sw_com.SwError("PATTERN_FAILED：找不到/建不出参考轴，请用 axis 传轴名")
 
+        # 2026-12-27：独立实体凸台（如 3D18-H04 的眼环）必须走“按实体阵列”
+        # （axis mark=1 + body mark=256）；按母特征 mark=4 会建出 0 实例空阵列。
+        # body_pattern 默认 auto：只在确实找到只属于 seed 的独立实体时切实体阵列；
+        # 合并凸台/切除/圆角等仍走原特征阵列，避免把基体一起复制。
+        body_pattern_arg = args.get("body_pattern", "auto")
+        if isinstance(body_pattern_arg, str):
+            _bm = body_pattern_arg.strip().lower()
+            if _bm in ("false", "0", "no", "off", "feature"):
+                _body_mode = False
+            elif _bm in ("true", "1", "yes", "on", "body"):
+                _body_mode = True
+            else:
+                _body_mode = None  # auto
+        elif body_pattern_arg is None:
+            _body_mode = None
+        else:
+            _body_mode = bool(body_pattern_arg)
+        body_seeds = []
+        if len(seeds) == 1 and seed_name and _body_mode is not False:
+            body_seeds = _unmerged_bodies_for_feature(doc, seed_name)
+        if _body_mode is True and not body_seeds:
+            raise sw_com.SwError(
+                "PATTERN_BODY_NOT_FOUND：body_pattern=true 但没找到只属于 %s 的独立实体；"
+                "合并凸台/切除/圆角请改用特征阵列（body_pattern=false 或不传）"
+                % seed_name)
+        use_body_pattern = bool(body_seeds) if _body_mode is None else bool(_body_mode and body_seeds)
+        body_names = []
+        if use_body_pattern:
+            body_names = [str(sw_com._value(b, "Name") or "") for b in body_seeds]
+
         # 2026-12-16（按流水失败率改）：同一组参数"这轮空、下一轮成"在流水里很密——
         # 01:04 与 01:09 两次 count=60 完全同参，一次空一次成；01:11 又空 814 ms。
         # 根因是失败时原本直接 raise、**没清选择集**，下一次带着半套选择进来更容易再空。
@@ -2229,6 +2299,36 @@ def feat_pattern(args):
                 return False, "PATTERN_FAILED：选不中参考轴 %s" % axis_name
             return True, ""
 
+        def _sel_bodies_and_axis():
+            """选参考轴(mark=1) + 独立母实体(mark=256, append)。
+
+            实体阵列顺序按 ICircularPatternFeatureData 文档：先选轴，再按
+            SOLIDBODY 名称选实体（本机 SW2025 实测 axis 先 / body 后最稳；
+            IBody2.Select2 要 ISelectData 不能直接传 mark，故走 Extension）。
+            """
+            _clear_selection(doc)
+            try:
+                axis_ok = bool(doc.Extension.SelectByID2(
+                    axis_name, "AXIS", 0, 0, 0, False, 1, _null_dispatch(), 0))
+            except Exception:  # noqa: BLE001
+                axis_ok = False
+            if not axis_ok:
+                axis_feat = _find_feature(doc, axis_name)
+                if axis_feat is not None:
+                    axis_ok = bool(axis_feat.Select2(False, 1))
+            if not axis_ok:
+                return False, "PATTERN_FAILED：选不中参考轴 %s" % axis_name
+            for idx, body_name in enumerate(body_names):
+                try:
+                    ok = bool(doc.Extension.SelectByID2(
+                        body_name, "SOLIDBODY", 0, 0, 0, True, 256,
+                        _null_dispatch(), 0))
+                except Exception:  # noqa: BLE001
+                    ok = False
+                if not ok:
+                    return False, ("SELECT_FAILED：选不中母实体 %s" % body_name)
+            return True, ""
+
         # FeatureCircularPattern4(7 参) —— 本机验证可用；Angle 传总角度（等分时）
         pass_angle = angle_deg if not equal_spacing else total_angle
         try:
@@ -2245,7 +2345,8 @@ def feat_pattern(args):
         tries = []
         try:
             for i in range(attempts):
-                sel_ok, why = _sel_seeds_and_axis()
+                sel_ok, why = (_sel_bodies_and_axis() if use_body_pattern
+                               else _sel_seeds_and_axis())
                 if not sel_ok:
                     raise sw_com.SwError(why)  # 选不中就是硬失败，重试没意义
                 started_i = time.perf_counter()
@@ -2309,6 +2410,8 @@ def feat_pattern(args):
             "anglePassedDeg": pass_angle,
             "axis": axis_name,
             "axis_created": bool(axis_created),
+            "bodyPattern": bool(use_body_pattern),
+            "bodySeeds": body_names,
             "volumeBeforeMm3": round(vol_before, 3) if vol_before is not None else None,
             "volumeAfterMm3": round(vol_after, 3) if vol_after is not None else None,
             "volumeDeltaMm3": round(vol_delta, 3) if vol_delta is not None else None,
@@ -2319,10 +2422,11 @@ def feat_pattern(args):
             # 每次尝试的耗时：第 1 次就成说明本来就没问题，第 2/3 次才成 =
             # 典型的"选择集残留"（流水里这类占多数），值得事后查前一步做了什么。
             "patternAttempts": tries,
-            "message": "圆周阵列 %d 份，每份 %s°，总角度 %s°（轴 %s%s）；"
+            "message": "圆周阵列 %d 份，每份 %s°，总角度 %s°（轴 %s%s，%s）；"
                        "份数未实测，请用体积/包围盒复核" % (
                            count, round(angle_deg, 4), round(total_angle, 4), axis_name,
-                           "，自动创建" if axis_created else ""),
+                           "，自动创建" if axis_created else "",
+                           "按实体阵列" if use_body_pattern else "按特征阵列"),
         }
         if vol_delta is not None and abs(vol_delta) < 1e-6:
             # 特征建出来了但体积一点没变：实例没生成 / 全与本体重叠
