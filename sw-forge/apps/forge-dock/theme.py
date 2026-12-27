@@ -34,8 +34,8 @@ QLabel#mono { font-family: "Cascadia Mono", "Consolas", monospace; font-size: 12
 QLabel#pill { border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 700; }
 QFrame#card { background: #111B2E; border: 1px solid #23324D; border-radius: 12px; }
 QFrame#statCard { background: #111B2E; border: 1px solid #23324D; border-radius: 12px; }
-QFrame#sidebar { background: #0E1729; border-right: 1px solid #1D2B45; }
-QFrame#sidebarFooter { background: #111B2E; border: 1px solid #23324D; border-radius: 10px; }
+QFrame#topbar { background: #0E1729; border-bottom: 1px solid #1D2B45; }
+QFrame#topbarSep { background: #23324D; border: none; }
 QFrame#hline { background: #23324D; max-height: 1px; border: none; }
 QFrame#alertBanner { background: #2A1620; border: 1px solid #6B2B3A; border-radius: 8px; }
 QFrame#overviewBar { background: #111B2E; border: 1px solid #23324D; border-radius: 10px; }
@@ -63,12 +63,20 @@ QPushButton#danger { background: #3A1B26; border-color: #6B2B3A; color: #FF8B98;
 QPushButton#danger:hover { background: #4A2231; border-color: #8D394C; }
 QPushButton#ghost { background: transparent; border: 1px solid #2A3C5A; color: #B9C8DF; }
 QPushButton#ghost:hover { background: #16233A; color: #FFFFFF; }
+QPushButton#ghostSmall {
+    background: transparent; border: 1px solid #2A3C5A; color: #B9C8DF;
+    border-radius: 7px; padding: 2px 8px; font-size: 11px; font-weight: 600;
+}
+QPushButton#ghostSmall:hover { background: #16233A; color: #FFFFFF; }
 QPushButton#nav {
-    text-align: left; padding: 10px 14px; border: none; background: transparent;
+    text-align: center; padding: 8px 12px; border: none; background: transparent;
     color: #9FB2D0; border-radius: 8px; font-size: 13px; font-weight: 600;
 }
 QPushButton#nav:hover { background: #16233A; color: #FFFFFF; }
-QPushButton#nav:checked { background: #20314C; color: #FFFFFF; border-left: 3px solid #FF7A1A; padding-left: 11px; }
+QPushButton#nav:checked {
+    background: #20314C; color: #FFFFFF; border-bottom: 3px solid #FF7A1A;
+    padding: 8px 12px 5px 12px;
+}
 
 QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox {
     background: #0D1728; border: 1px solid #2A3C5A; border-radius: 8px;

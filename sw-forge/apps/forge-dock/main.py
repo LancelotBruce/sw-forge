@@ -731,15 +731,15 @@ class ForgeDockWindow(QMainWindow):
         root = QWidget()
         root.setObjectName("root")
         self.setCentralWidget(root)
-        outer = QHBoxLayout(root)
+        outer = QVBoxLayout(root)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        outer.addWidget(self._build_sidebar())
+        outer.addWidget(self._build_topbar())
 
         right = QWidget()
         rv = QVBoxLayout(right)
-        rv.setContentsMargins(24, 18, 24, 12)
+        rv.setContentsMargins(24, 16, 24, 12)
         rv.setSpacing(14)
         header = QHBoxLayout()
         header.setSpacing(12)
@@ -775,20 +775,21 @@ class ForgeDockWindow(QMainWindow):
         self.poll_label.setObjectName("muted")
         self.status_bar.addPermanentWidget(self.poll_label)
 
-    def _build_sidebar(self) -> QFrame:
-        side = QFrame()
-        side.setObjectName("sidebar")
-        side.setFixedWidth(216)
-        layout = QVBoxLayout(side)
-        layout.setContentsMargins(16, 18, 16, 14)
-        layout.setSpacing(8)
+    def _build_topbar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("topbar")
+        layout = QVBoxLayout(bar)
+        layout.setContentsMargins(16, 10, 16, 8)
+        layout.setSpacing(7)
 
+        top = QHBoxLayout()
+        top.setSpacing(10)
         brand = QHBoxLayout()
-        brand.setSpacing(10)
+        brand.setSpacing(8)
         logo = QLabel()
         pix = QPixmap(str(PNG_PATH)) if PNG_PATH.is_file() else QPixmap()
         if not pix.isNull():
-            logo.setPixmap(pix.scaled(40, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            logo.setPixmap(pix.scaled(28, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         brand.addWidget(logo)
         text_box = QVBoxLayout()
         text_box.setSpacing(0)
@@ -799,64 +800,63 @@ class ForgeDockWindow(QMainWindow):
         text_box.addWidget(t)
         text_box.addWidget(s)
         brand.addLayout(text_box)
-        layout.addLayout(brand)
-        layout.addSpacing(14)
+        top.addLayout(brand)
+        top.addStretch(1)
 
+        self.side_dot = QLabel("●")
+        self.side_dot.setStyleSheet("color: #8EA3C2; font-size: 11px;")
+        top.addWidget(self.side_dot)
+        self.side_bridge = QLabel("桥：检测中")
+        self.side_bridge.setStyleSheet("font-size: 12px; font-weight: 600;")
+        top.addWidget(self.side_bridge)
+        self.side_bridge_btn = _button("一键启动本地桥", ghost=True)
+        self.side_bridge_btn.setObjectName("ghostSmall")
+        self.side_bridge_btn.setFixedHeight(24)
+        self.side_bridge_btn.setToolTip("启动独立的 SW Forge 本地 HTTP 桥，不依赖工作站执行命令")
+        self.side_bridge_btn.clicked.connect(self.on_start_bridge)
+        self.side_bridge_btn.hide()
+        top.addWidget(self.side_bridge_btn)
+        sep = QFrame()
+        sep.setObjectName("topbarSep")
+        sep.setFixedSize(1, 22)
+        top.addWidget(sep)
+        self.side_version = QLabel("ForgeDock %s · SW Forge 检测中" % backend.LAUNCHER_VERSION)
+        self.side_version.setObjectName("brandSub")
+        top.addWidget(self.side_version)
+        layout.addLayout(top)
+
+        nav_row = QHBoxLayout()
+        nav_row.setSpacing(4)
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_buttons = []
         for i, (name, _) in enumerate(PAGE_META):
-            btn = QPushButton("  " + name)
+            btn = QPushButton(name)
             btn.setObjectName("nav")
             btn.setCheckable(True)
             btn.setCursor(Qt.PointingHandCursor)
-            btn.setMinimumHeight(38)
+            btn.setMinimumHeight(34)
             btn.clicked.connect(lambda checked=False, idx=i: self.switch_page(idx))
             self.nav_group.addButton(btn, i)
             self.nav_buttons.append(btn)
-            layout.addWidget(btn)
+            nav_row.addWidget(btn)
         self.nav_buttons[0].setChecked(True)
-        self.dev_nav_btn = QPushButton("  开发者")
+        self.dev_nav_btn = QPushButton("开发者")
         self.dev_nav_btn.setObjectName("nav")
         self.dev_nav_btn.setCheckable(True)
         self.dev_nav_btn.setCursor(Qt.PointingHandCursor)
-        self.dev_nav_btn.setMinimumHeight(38)
+        self.dev_nav_btn.setMinimumHeight(34)
         self.dev_nav_btn.setToolTip("本地工具实时扫描、云端仓库对比与未上传标记")
         self.dev_nav_btn.clicked.connect(lambda checked=False: self.switch_page(len(PAGE_META)))
         self.nav_group.addButton(self.dev_nav_btn, len(PAGE_META))
         self.nav_buttons.append(self.dev_nav_btn)
         settings_btn = self.nav_buttons[len(PAGE_META) - 1]
-        layout.insertWidget(layout.indexOf(settings_btn), self.dev_nav_btn)
+        nav_row.insertWidget(nav_row.indexOf(settings_btn), self.dev_nav_btn)
         self.dev_nav_btn.hide()
         self.log_nav_btn = self.nav_buttons[2]
-        layout.addStretch(1)
-
-        footer = QFrame()
-        footer.setObjectName("sidebarFooter")
-        fv = QVBoxLayout(footer)
-        fv.setContentsMargins(12, 10, 12, 10)
-        fv.setSpacing(4)
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        self.side_dot = QLabel("●")
-        self.side_dot.setStyleSheet("color: #8EA3C2; font-size: 11px;")
-        row.addWidget(self.side_dot)
-        self.side_bridge = QLabel("桥：检测中")
-        self.side_bridge.setStyleSheet("font-size: 12px; font-weight: 600;")
-        row.addWidget(self.side_bridge)
-        row.addStretch(1)
-        fv.addLayout(row)
-        self.side_bridge_btn = _button("一键启动本地桥", ghost=True)
-        self.side_bridge_btn.setMinimumHeight(28)
-        self.side_bridge_btn.setToolTip("启动独立的 SW Forge 本地 HTTP 桥，不依赖工作站执行命令")
-        self.side_bridge_btn.clicked.connect(self.on_start_bridge)
-        self.side_bridge_btn.hide()
-        fv.addWidget(self.side_bridge_btn)
-        self.side_version = QLabel("ForgeDock %s\nSW Forge 检测中" % backend.LAUNCHER_VERSION)
-        self.side_version.setObjectName("brandSub")
-        fv.addWidget(self.side_version)
-        layout.addWidget(footer)
-        return side
+        nav_row.addStretch(1)
+        layout.addLayout(nav_row)
+        return bar
 
     def _build_overview_page(self) -> QWidget:
         page = QWidget()
@@ -4224,7 +4224,7 @@ class ForgeDockWindow(QMainWindow):
     def _update_nav_alert_badge(self):
         if not hasattr(self, "log_nav_btn"):
             return
-        text = "  " + PAGE_META[2][0]
+        text = PAGE_META[2][0]
         if self._unread_alerts > 0:
             text += "  ● %d" % min(self._unread_alerts, 99)
             self.log_nav_btn.setStyleSheet("color: #FF5C6C; font-weight: 800;")
@@ -4778,10 +4778,10 @@ class ForgeDockWindow(QMainWindow):
             if repo_ok:
                 shown_version = repo_version if repo_version and repo_version != "unknown" else backend.app_version()
                 self.side_version.setText(
-                    "ForgeDock %s\nSW Forge %s" % (backend.LAUNCHER_VERSION, shown_version))
+                    "ForgeDock %s · SW Forge %s" % (backend.LAUNCHER_VERSION, shown_version))
             else:
                 self.side_version.setText(
-                    "ForgeDock %s\nSW Forge 未下载" % backend.LAUNCHER_VERSION)
+                    "ForgeDock %s · SW Forge 未下载" % backend.LAUNCHER_VERSION)
 
         if hasattr(self, "card_repo"):
             if repo_ok:
