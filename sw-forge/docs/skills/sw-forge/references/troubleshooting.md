@@ -31,6 +31,8 @@
    - 计划两步提交（M2）：任意写 op 加 `plan:true` 先预检拿 `plan_digest`（文档守卫 + 开工卡预检 + 静态参数校验，不改模型/不保存），再同一 op、同一 args 去掉 `plan` 加 `plan_digest` 提交；参数、步骤顺序或目标文档（含 PID/configuration/update_stamp 身份）改动即 `PLAN_DIGEST_MISMATCH` 不执行。`plan` 与 `plan_digest` 不能同给，读 op 不能带；旧调用不带控制字段完全兼容。JS `sw_forge_build` / MCP `sw_build` 已带 `plan`/`plan_digest`，其余写 op 通过 `sw_op` / `/op` 通用可用。
 
 ## 临时件与试验预算
+3. **建件即命名**：`new {name:"滚花螺母_v5"}` / `dev_new {name,purpose}` 当场 SaveAs 落盘——测试件落 `$SW_FORGE_WORK\tests\测试_<方向>_<NN>.SLDPRT`（`index` 可钉号），正式件 `名字_v<N>.SLDPRT` 落 `$SW_FORGE_WORK\out\`；重名回 `FILE_EXISTS`，换号。
+4. **关件必须点名**：`close` 只认 `doc`；不点名且无 `all:true` → `NEED_TARGET`；白名单外参数名 → `BAD_REQUEST`。`delete:true` 只删 `$SW_FORGE_WORK\tests` 里的，别处 `NOT_TEST`。
 5. **临时零件只走 `dev_*`**，不许裸 `new`。`dev_new` 过「试验预算闸」：`purpose` 必填（≤160 字）；每窗默认 4 件（`SW_FORGE_TEST_BUDGET`），超了 `TEST_BUDGET`；`force:true` 必附 `why`，每窗 2 次（`TEST_FORCE_CAP`）；开着 ≥4 件 `TEST_OPEN_PILE`；tests 遗留 ≥12 件 `TEST_PILE`；窗口 30 分钟闲置自动重开；账本 `$SW_FORGE_WORK\tests\_ledger.json`。被拦时按提示 `dev_gate {reset:true,note:"这一窗验什么"}`。
    - 相关 op：`dev_new` / `dev_list`（测试件、草稿、空壳、预算余量）/ `dev_close`（`doc,delete,stale,all`；`stale:true` 清掉没开着的 `测试_*.SLDPRT`）/ `dev_gate`（看 `allowNext`/`blockers`）。
    - 调参扫值：先量后算 → 同一件改参数 → 增开新件才记账。
@@ -42,6 +44,8 @@
    - **`FILE_LOCKED` 不可重试**：目标被别的进程占着时立即回，别带 `overwrite:true` 反复试——换文件名或先关占用程序。`DOC_NOT_OPEN` 会附当前打开清单。
    - **`view` 的 `views` 只有 9 个合法值**：`iso/front/back/left/right/top/bottom/trimetric/dimetric`（中英文别名都认）；`section`/`剖面`/`detail` 会 `BAD_REQUEST`（剖面用 op `section`，局部放大用 `drawing` 落位）。
    - **掉线别慌**：`SW_NOT_RUNNING`/`CHILD_DEAD` 带 `retryable:true` 与 `retry_hint`——前者重开 SW，后者原样重发（自动重拉子进程），都不用重启桥、不用改参数。`jobs.active` 看当下有没有在跑。
+   - **`build` 外层失败透传**：任一步失败或原子回滚时外层直接 `ok:false`（`code`/`message` 为真实失败原因，`data` 保留 `failedStep`/`created`/`rolled_back`/`rollbackCheck` 等失败报告），只有全步成功才 `ok:true`；成批成功仍需看 `data.created`/`data.rolled_back` 确认每步落树。
+   - **参数名严格**：`capture` 的 `out_width/out_height/hide_refs/ref_kinds`、`materials.list_all` 只认 snake_case（驼峰静默丢）；`build` 步骤键是 `op` 不是 `step`。参数不确定先 `Grep` 对应 op 函数里的 `args.get("…")` 或 `sw_describe_tool`。
    - **失败回包带 `recovery`**（T34，默认开，`SW_FORGE_RECOVERY_HINTS=0` 可关）：`{schema_version, error_kind, decision, retryable, max_retries, reasons}`，`decision` 只会是 `retry/fallback/replan/user_action/block/fail`，**只是建议，桥不会自动重发**。`POLICY_BLOCKED`/文档预算类恒 `block`；`TIMEOUT`/`OPERATION_TIMEOUT` 恒 `user_action`（先 `status`/`inspect` 确认再决定）；`BAD_REQUEST`/`DOC_REQUIRED`/`FILE_LOCKED` 是 `replan`（改参数或换路径）；`SW_COM_BUSY`/`CHILD_DEAD` 在 `max_retries` 内是 `retry`；能力缺口（`UNKNOWN_OP`/`NEEDS_VISION`/planned 等级）除 `replan` 外还附 `capability_gap`（`missing` 指缺哪个 op 或 `support_level:<等级>`）。保存类 `SAVE_PRECHECK_FAILED`/`EMPTY_OUTPUT`/`REBUILD_FAILED` 判 `replan`，不是"别再试"。
    - **写 op 回包带 `data.geom`**：`{features:[前,后],solids:[前,后],delta,ok,ms,probe_ms}`。`ok:false` = "op 说成功但特征树/实体数没按预期变"，同时带 `data.warning`。见 `geom.ok:false` 就别信 op 自己的 ok，去 `inspect`。开销 30–60 ms/op，`SW_FORGE_GEOM_ASSERT=off` 可关。
    - 扫描/阵列成功但体积没变会带 `warning` 或抛 `SWEEP_CUT_EMPTY`/`PATTERN_FAILED`/`MIRROR_EMPTY`/`NO_EDGE`。`check` 类 op 已有的自检别关（如 `drawing_dimension` 的 `expect_mm`）。

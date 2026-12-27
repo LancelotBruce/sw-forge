@@ -39,3 +39,5 @@
 - 显示态不是特征：体积/表面积/bbox 不变，判对错只有出图。
 - `reverse=false`（默认）切掉基准面法向所指那一侧（可能切光整件，视需要加 `reverse:true`）。`on` 走基准面、`face_point_mm` 走实体平面；点在曲面上报 `NOT_PLANAR`。
 - 剖完文档变脏：只看图就 `{"op":"section","args":{"remove":true}}` 再关。**别调 `GetFirstPlaneParameters()`**（一次即崩 SW）。
+- **临时剖视出图（`view`/`capture` 的 `args.section`）**：可选 `true`（默认剖切）、`"auto"`（按包围盒最短轴过中点自动选标准面和 offset）、基准面名、对象（如 `{face_point_mm,normal}` 或剖切定义）；工具自动开剖面→拍照→关闭剖面→恢复调用前视角/平移/缩放，回包 `section` 给出 applied/cleaned/viewRestored。单独调 `section` op 看完仍须 `remove:true` 收掉。
+- **临时特征着色（`view`/`capture` 的 `args.tint`）**：可选 `true`（默认 faces）、`"faces"`、`"bodies"` 或目标对象；拍前快照原正式外观，临时按面/体着色，拍完自动恢复原外观并保留诊断 sidecar，回包 `tint` 给出 applied/restored/expected/remaining。用于区分特征、分面、内腔；带 tint 的图 `colorGate="transient_tint"`，只作内部对照，不当干净成品图证据。

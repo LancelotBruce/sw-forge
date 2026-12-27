@@ -8,7 +8,7 @@
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 默认把全部 **109 个 op** 包成 **3 个 `sw_*` 工具**（3 个发现网关入口，工具列表更短；旧 8 个入口仍可直接 `tools/call` 直呼，`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）。客户端托管 STDIO，不用端口、不用自启。
+`forge_mcp.py` 默认把全部 **142 个 op** 包成 **3 个 `sw_*` 工具**（3 个发现网关入口，工具列表更短；旧 8 个入口仍可直接 `tools/call` 直呼，`SW_FORGE_MCP_DISCOVERY=full` 可回退旧 8 工具直出）。客户端托管 STDIO，不用端口、不用自启。
 配置：命令填本机 Python 绝对路径，参数填 `$SW_FORGE_HOME\packages\core\py\forge_mcp.py`，或直接填安装器生成的 `sw-forge-mcp.cmd`；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`（按需查询）。
 
 | 工具 | 干什么 |
@@ -26,9 +26,9 @@
 | `sw_build` | 建模主入口：`steps[]` 只认 sketch/plane/extrude/cut/revolve/loft/sweep；extrude/cut 可带 `thin`；`atomic=true` 失败回滚；两步提交先 `plan:true` 预检拿 `plan_digest`，再原样带 `plan_digest` 提交 |
 | `sw_feat` | `op=fillet/chamfer/shell/mirror/pattern/helix/hole/hole_wizard/draft/edit/project_curve/pick/split_line/sweep_cut/axis/flex/suppress/unsuppress`；其余特征走 `sw_op` |
 | `sw_param` | `action=dimension/list/set/equation/config/check` |
-| `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features`）/ `section`（剖面是显示态不是特征）；`view`/`capture` 的 `args.section` 自动开-拍-关剖面并恢复视角 |
+| `sw_view` | `action=view`（看板）/ `capture`（单视角抓拍，可带 `zoom_features`）/ `section`（剖面是显示态不是特征）；`view`/`capture` 的 `args.section` 可选 true/`"auto"`/基准面名/对象（`"auto"` 取包围盒最短轴过中点自动剖切），自动开剖面→拍照→关闭剖面→恢复调用前视角/平移/缩放；`args.tint` 可选 true/`"faces"`/`"bodies"`/对象，拍前临时特征着色、拍完自动恢复原正式外观，回包 `section`/`tint` 给出 applied/restored |
 | `sw_measure` | `action=props/inspect/census`；验证顺序：实体数 → 体积 → bbox → 画面 |
-| `sw_op` | 兜底：任意 op 名 + 参数，109 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
+| `sw_op` | 兜底：任意 op 名 + 参数，142 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
 
 - 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」，别再开一个；仍报就清掉 `%TEMP%\sw_forge_mcp.lock` 里遗留的 `python forge_mcp.py` 再重启。
 - 连接器页按钮点了不刷新、红标「运行失败」是客户端怪癖：请求其实已发出，点「重新启动」即恢复。
@@ -50,6 +50,9 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 - 进度看 `GET /health` 的 `op` 块（`name/reqId/elapsedSec/progress_age_sec/signalCount/progress_stalled`），别轮询 `/op` 猜。`progress_stalled=true` 只是报告（默认 180 s 无输出，`SW_BRIDGE_NO_PROGRESS_SEC` 可调），不杀不超时。
 - **长 op 的 `/op` 回包是受理包** `{"ok":true,"pending":true,"jobId":"…","data":null}` → `GET /job?jobId=…&wait=N` 取 `data.result`。调用方先判 `pending` 再判 `ok`，否则会把"受理"当"完成"。
 - 超时默认 900 s；长任务（`study`、装配重建）请求体加 `"timeout":1800`。
+- **超时不可盲重试**：超时回 `OPERATION_TIMEOUT`（`retryable:false`、`outcome:"UNKNOWN_OR_RUNNING"`、`requires_outcome_check:true`）；先用 `status`/`inspect` 确认模型或文件状态，不要直接换新请求重发。
+- **保存前验证**：`save` 可带 `precheck:true`（或 `strict:true`）：保存前重建并检查特征错误/实体/曲面体/体积，不通过回 `SAVE_PRECHECK_FAILED` 且不写盘；默认关闭。
+- 完整 PowerShell 示例、桥异常处理、reload/重启与 COM 批量细节见本文件后文。
 
 ## 串行与连接
 1. **全局串行**：一把锁，别并发提交（SW 单实例，选中态全局，并发会让圆角加错边）。这个 SW 不只你在用：面板、宿主、别的会话都会发 `status`/`capture`，会改活动文档、也会让你排到 `BUSY`，不是桥故障。
