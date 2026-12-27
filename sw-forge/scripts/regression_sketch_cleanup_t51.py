@@ -119,8 +119,15 @@ def test_source_has_no_blind_cleanup():
     src = SKETCH_PY.read_text(encoding="utf-8")
     expect('rollback(doc, [str(_value(junk, "Name"))])' not in src,
            "源码里仍有盲删写法 rollback(doc, [str(_value(junk, \"Name\"))])")
-    expect(src.count("_rollback_sketch_if_ours(") == 7,
-           "应有一处定义 + 六处失败清理调用，实际 %d" % src.count("_rollback_sketch_if_ours("))
+    # T52 起失败收尾统一走 _fail_sketch_stage（内部调守卫），所以守卫生成点收缩为
+    # 「定义 + 一处调用」；判据改成：无盲删 + 收尾点齐全（见 regression_sketch_cleanup_t52.py）。
+    expect("rollback(doc, leftover)" not in src,
+           "源码里仍有盲删写法 rollback(doc, leftover)")
+    expect(src.count("_rollback_sketch_if_ours(") == 2,
+           "应有一处定义 + 一处调用（经 _fail_sketch_stage），实际 %d"
+           % src.count("_rollback_sketch_if_ours("))
+    expect(src.count("_fail_sketch_stage(") == 10,
+           "应有一处定义 + 九处阶段收尾调用，实际 %d" % src.count("_fail_sketch_stage("))
 
 
 def main():

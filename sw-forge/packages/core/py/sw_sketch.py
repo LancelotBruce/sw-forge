@@ -95,6 +95,51 @@ def _rollback_sketch_if_ours(doc, sketch_name, what=""):
     return {"action": "deleted", "lastFeature": got, "typeName": type_name, "what": what}
 
 
+def _attach_exc_diag(exc, diag):
+    """把结构化诊断挂到异常上（`build` 失败回包会把它搬进 `errorData`）。"""
+    if not isinstance(diag, dict):
+        return exc
+    data = getattr(exc, "data", None)
+    merged = dict(data) if isinstance(data, dict) else {}
+    for k, v in diag.items():
+        merged.setdefault(k, v)
+    try:
+        exc.data = merged
+    except Exception:  # noqa: BLE001
+        pass
+    return exc
+
+
+def _fail_sketch_stage(doc, sm, sketch_io_key, sketch_name, what, exc,
+                       code=None, message=None):
+    """草图某阶段失败的统一收尾（T52）：退草图态 → 只删本次自己的草图 → 抛归一化异常。
+
+    2026-12-28 现场：`build` 的 sketch 步传 `constraints:[{type:"horizontal",segments:[99]}]`
+    （a/b 缺失）时，解析走到 `int(None)` 抛 `TypeError`；旧代码各步只 `except SwError`，
+    `TypeError` 直接穿透——半成品草图留在树里（27→28 `草图21`）、文档停在草图编辑态，
+    之后同文档的草图 op 全被 `COM_ERROR：草图没开始` 挡死。所以任何异常都在这里收尾。
+    SwError 原样复用（保留 code/文案），其余包成 SKETCH_STEP_FAILED；
+    收尾诊断（failedStage/cleanup）挂到异常 data 上，回包可见。
+    """
+    try:
+        _value(sm, sketch_io_key, True)  # 退出，别把 SW 留在草图里
+    except Exception:  # noqa: BLE001
+        pass
+    cleanup = _rollback_sketch_if_ours(doc, sketch_name, what=what)
+    diag = {"failedStage": what, "cleanup": cleanup}
+    if message:
+        new = SwError(message)
+        new.data = diag
+        raise new from exc
+    if isinstance(exc, SwError):
+        _attach_exc_diag(exc, diag)
+        raise exc
+    new = SwError("%s：草图 %s 阶段抛未捕获异常（%s: %s）"
+                  % (code or "SKETCH_STEP_FAILED", what, type(exc).__name__, exc))
+    new.data = diag
+    raise new from exc
+
+
 def _circumcircle_mm(p1, p2, p3) -> tuple[float, float, float]:
     """三点外接圆，返回 (cx, cy, r)（mm）。三点共线抛 BAD_REQUEST。"""
     x1, y1, _ = _xy(p1)
@@ -1055,11 +1100,30 @@ def _resolve_constraint_segment(entity_segments, ref, what: str):
       整数 i                -> 第 i 个逻辑实体的第 0 段；
       {"index": i, "seg": j} -> 第 i 个逻辑实体的第 j 段（rectangle/polyline）。
     """
+    if ref is None:
+        raise SwError(
+            f"BAD_REQUEST：{what} 缺少引用；需要实体下标或 {{\"index\":i,\"seg\":j}}"
+            "（段级引用写在 a/b 里，不是 segments）"
+        )
+    if isinstance(ref, bool):
+        raise SwError(f"BAD_REQUEST：{what} 的引用不支持布尔值")
     if isinstance(ref, dict):
-        idx = int(ref.get("index", -1))
-        sub = int(ref.get("seg", 0))
+        if ref.get("index") is None:
+            raise SwError(f"BAD_REQUEST：{what} 的 {{\"index\":i[, \"seg\":j]}} 缺 index")
+        try:
+            idx = int(ref.get("index"))
+            sub = int(ref.get("seg", 0))
+        except (TypeError, ValueError):
+            raise SwError(
+                f"BAD_REQUEST：{what} 的 index/seg 必须是整数"
+                f"（收到 index={ref.get('index')!r}, seg={ref.get('seg')!r}）")
     else:
-        idx, sub = int(ref), 0
+        try:
+            idx, sub = int(ref), 0
+        except (TypeError, ValueError):
+            raise SwError(
+                f"BAD_REQUEST：{what} 的引用只能是实体下标或 {{\"index\":i,\"seg\":j}}"
+                f"（收到 {ref!r}）")
     if idx < 0 or idx >= len(entity_segments):
         raise SwError(f"BAD_REQUEST：约束 {what} 引用了不存在的实体下标 {idx}")
     segs = entity_segments[idx]
@@ -1439,6 +1503,13 @@ def _apply_sketch_constraints(doc, sm, entity_segments, constraints,
                 f"BAD_REQUEST：不支持的约束类型 {ctype!r}；"
                 f"可用 {sorted(CONSTRAINT_TOKENS)}"
             )
+        if c.get("a") is None:
+            hint = ""
+            if "segments" in c:
+                hint = ("（这里出现 segments 字段：段级约束要写在 a/b，"
+                        '如 {"type":"horizontal","a":{"index":0,"seg":0}}）')
+            raise SwError(
+                f"BAD_REQUEST：constraints[{i}] 的 {ctype} 约束缺少 a（第一个实体或点引用）{hint}")
         obj_a, kind_a, info_a = _resolve_constraint_target(
             sk, entity_segments, c.get("a"), f"constraints[{i}].a")
         obj_b = kind_b = info_b = None
@@ -1965,10 +2036,16 @@ def _sketch_pattern(sm, doc, entity_segments, entities, spec: dict[str, Any]) ->
     before = _sketch_seg_count(sm)
     # DeleteInstances 是 BSTR（"2,3" 这种要跳过的实例序号），不是布尔
     skip = spec.get("skip") or []
-    delete = ",".join(str(int(x)) for x in skip)
+    try:
+        delete = ",".join(str(int(x)) for x in skip)
+    except (TypeError, ValueError):
+        raise SwError("BAD_REQUEST：pattern.skip 只能放实例序号整数")
     if kind == "linear":
-        nx = int(spec.get("count_x", spec.get("count", 2)) or 2)
-        ny = int(spec.get("count_y", 1) or 1)
+        try:
+            nx = int(spec.get("count_x", spec.get("count", 2)) or 2)
+            ny = int(spec.get("count_y", 1) or 1)
+        except (TypeError, ValueError):
+            raise SwError("BAD_REQUEST：pattern.count_x / count_y 必须是整数")
         if nx < 1 or ny < 1 or nx * ny < 2:
             raise SwError("BAD_REQUEST：线性数组 count_x*count_y 至少 ＝2")
         sx = float(spec.get("spacing_x", spec.get("spacing", 10.0))) * MM
@@ -1983,7 +2060,10 @@ def _sketch_pattern(sm, doc, entity_segments, entities, spec: dict[str, Any]) ->
                 "angle_x": math.degrees(ax), "angle_y": math.degrees(ay)}
     else:
         angle_deg = float(spec.get("angle", 360.0) or 360.0)
-        num = int(spec.get("count", spec.get("number", 4)) or 4)
+        try:
+            num = int(spec.get("count", spec.get("number", 4)) or 4)
+        except (TypeError, ValueError):
+            raise SwError("BAD_REQUEST：pattern.count 必须是整数")
         if num < 2:
             raise SwError("BAD_REQUEST：圆周数组 count 至少 2")
         cx, cy, cz = _xy(spec.get("center", [0.0, 0.0, 0.0]))
@@ -2147,23 +2227,15 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
                 % plane_name)
         try:
             projected = _project_entities_via_transform(entities or [], mat16, coords=coord_req)
-        except SwError:
-            try:
-                _value(sm, sketch_io_key, True)
-            except Exception:  # noqa: BLE001
-                pass
-            cleanup = _rollback_sketch_if_ours(doc, active_sketch_name, what="project_entities")
-            raise
+        except Exception as exc:  # noqa: BLE001 - T52：非 SwError 也要收尾
+            _fail_sketch_stage(doc, sm, sketch_io_key, active_sketch_name,
+                               "project_entities", exc)
     try:
         counts, entity_segments = _draw_entities(sm, projected)
-    except SwError:
-        try:
-            _value(sm, sketch_io_key, True)  # 退出，别把 SW 留在草图里
-        except Exception:  # noqa: BLE001
-            pass
+    except Exception as exc:  # noqa: BLE001 - T52：非 SwError 也要收尾
         # 半成品草图不要留在树里（用 GetLastFeatureAdded，别读整棵树）
-        cleanup = _rollback_sketch_if_ours(doc, active_sketch_name, what="draw_entities")
-        raise
+        _fail_sketch_stage(doc, sm, sketch_io_key, active_sketch_name,
+                           "draw_entities", exc)
     constraints_result = None
     rotate_result = None
     if rotate_deg:
@@ -2183,54 +2255,38 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
                    math.radians(float(rotate_deg)))
             _clear_selection(doc)
             rotate_result = float(rotate_deg)
-        except Exception as exc:  # noqa: BLE001
-            try:
-                _value(sm, sketch_io_key, True)
-            except Exception:  # noqa: BLE001
-                pass
-            cleanup = _rollback_sketch_if_ours(doc, active_sketch_name, what="sketch_rotate")
-            raise SwError(
-                f"SKETCH_ROTATE_FAILED：草图旋转失败（{type(exc).__name__}: {exc}）"
-            ) from exc
+        except Exception as exc:  # noqa: BLE001 - T52：非 SwError 也要收尾
+            _fail_sketch_stage(
+                doc, sm, sketch_io_key, active_sketch_name, "sketch_rotate", exc,
+                message=("SKETCH_ROTATE_FAILED：草图旋转失败（%s: %s）"
+                         % (type(exc).__name__, exc)))
     if constraints:
         try:
             constraints_result = _apply_sketch_constraints(
                 doc, sm, entity_segments, constraints,
                 sketch_name=active_sketch_name or None)
-        except SwError:
+        except Exception as exc:  # noqa: BLE001 - T52：参数/COM 异常都走同一收尾
             # 约束参数非法：退出并回滚半成品草图，与画实体失败同处理
-            try:
-                _value(sm, sketch_io_key, True)
-            except Exception:  # noqa: BLE001
-                pass
-            cleanup = _rollback_sketch_if_ours(doc, active_sketch_name, what="constraints")
-            raise
+            _fail_sketch_stage(doc, sm, sketch_io_key, active_sketch_name,
+                               "constraints", exc)
     dimensions_result = None
     if dimensions:
         try:
             dimensions_result = _apply_sketch_dimensions(
                 doc, entity_segments, dimensions,
                 sm=sm, sketch_name=active_sketch_name or None)
-        except SwError:
+        except Exception as exc:  # noqa: BLE001 - T52：参数/COM 异常都走同一收尾
             # 尺寸参数非法：退出并回滚半成品草图，与约束失败同处理
-            try:
-                _value(sm, sketch_io_key, True)
-            except Exception:  # noqa: BLE001
-                pass
-            cleanup = _rollback_sketch_if_ours(doc, active_sketch_name, what="dimensions")
-            raise
+            _fail_sketch_stage(doc, sm, sketch_io_key, active_sketch_name,
+                               "dimensions", exc)
     pattern_result = None
     if pattern:
         try:
             pattern_result = _sketch_pattern(sm, doc, entity_segments, projected, pattern)
-        except SwError:
+        except Exception as exc:  # noqa: BLE001 - T52：参数/COM 异常都走同一收尾
             # 阵列失败：退出并回滚半成品草图，与约束/尺寸失败同处理
-            try:
-                _value(sm, sketch_io_key, True)
-            except Exception:  # noqa: BLE001
-                pass
-            cleanup = _rollback_sketch_if_ours(doc, active_sketch_name, what="pattern")
-            raise
+            _fail_sketch_stage(doc, sm, sketch_io_key, active_sketch_name,
+                               "pattern", exc)
     _value(sm, sketch_io_key, True)
     # 退出后直接问"最后加的特征是谁"，不再做前后树差集
     # （螺旋线在场时一次 tree_items 实测 40–300 s）
@@ -2399,63 +2455,27 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
                     mat16, [[float(v) for v in p][:3] + [0.0] * (3 - len(p)) for p in item["points"]])
             projected.append(item)
         counts, entity_segments = _draw_entities(sm, projected)
-    except SwError:
-        try:
-            _value(sm, "InsertSketch", True)  # 退出，别把 SW 留在草图里
-        except Exception:  # noqa: BLE001
-            pass
-        leftover = []
-        try:
-            junk = _value(doc.Extension, "GetLastFeatureAdded")
-            if junk is not None:
-                leftover = [str(_value(junk, "Name"))]
-        except Exception:  # noqa: BLE001
-            leftover = []
-        if leftover:
-            rollback(doc, leftover)
-        raise
+    except Exception as exc:  # noqa: BLE001 - T52：不再盲删最后特征，走守卫
+        _fail_sketch_stage(doc, sm, "InsertSketch", active_sketch_name,
+                           "sketch_face.draw_entities", exc)
     constraints_result = None
     if constraints:
         try:
             constraints_result = _apply_sketch_constraints(
                 doc, sm, entity_segments, constraints,
                 sketch_name=active_sketch_name or None)
-        except SwError:
-            try:
-                _value(sm, "InsertSketch", True)
-            except Exception:  # noqa: BLE001
-                pass
-            leftover = []
-            try:
-                junk = _value(doc.Extension, "GetLastFeatureAdded")
-                if junk is not None:
-                    leftover = [str(_value(junk, "Name"))]
-            except Exception:  # noqa: BLE001
-                leftover = []
-            if leftover:
-                rollback(doc, leftover)
-            raise
+        except Exception as exc:  # noqa: BLE001 - T52：不再盲删最后特征，走守卫
+            _fail_sketch_stage(doc, sm, "InsertSketch", active_sketch_name,
+                               "sketch_face.constraints", exc)
     dimensions_result = None
     if dimensions:
         try:
             dimensions_result = _apply_sketch_dimensions(
                 doc, entity_segments, dimensions,
                 sm=sm, sketch_name=active_sketch_name or None)
-        except SwError:
-            try:
-                _value(sm, "InsertSketch", True)
-            except Exception:  # noqa: BLE001
-                pass
-            leftover = []
-            try:
-                junk = _value(doc.Extension, "GetLastFeatureAdded")
-                if junk is not None:
-                    leftover = [str(_value(junk, "Name"))]
-            except Exception:  # noqa: BLE001
-                leftover = []
-            if leftover:
-                rollback(doc, leftover)
-            raise
+        except Exception as exc:  # noqa: BLE001 - T52：不再盲删最后特征，走守卫
+            _fail_sketch_stage(doc, sm, "InsertSketch", active_sketch_name,
+                               "sketch_face.dimensions", exc)
     _value(sm, "InsertSketch", True)
     # 同 sketch()：退出后直接问最后特征，不做树差集（固态件在场时一次读树 ~200 s）
     new_sketch = ""
