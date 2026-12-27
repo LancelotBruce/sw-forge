@@ -3,6 +3,15 @@
 ## [0.2.6-beta.1] 2026-12-28（beta 预发布）
 - 预发布打包：包含 `v0.2.5` 之后记录为 `[未发布]` 的改动；其中仍标注“未验收/未实机/待补验”的条目按 beta 口径先行提供，不视为正式版验收结论。正式版 `0.2.6` 待补验后发布。
 
+## [未发布] 2026-12-28（T52：草图失败路径统一收尾，非 SwError 异常不再残留半成品、不再卡草图编辑态）
+
+- `sw_sketch`：新增 `_attach_exc_diag(exc, diag)` 与 `_fail_sketch_stage(doc, sm, sketch_io_key, sketch_name, what, exc, code=None, message=None)`。收尾顺序固定：容错 `InsertSketch(True)` 退草图 → `_rollback_sketch_if_ours` 只删本次自己的草图 → `SwError` 原样复用、其余包成 `SKETCH_STEP_FAILED`；`{failedStage, cleanup}` 挂到异常 `.data`，`sw_feature.build` 会把它搬进失败回包 `errorData`。
+- `sketch()` 六处阶段收尾（`project_entities`/`draw_entities`/`sketch_rotate`/`constraints`/`dimensions`/`pattern`）由 `except SwError` 改为 `except Exception` 并转交助手；`sketch_on_face()` 三处遗留盲删（`rollback(doc, leftover)`，画实体/约束/尺寸失败）同样转交助手——T51 的静态检查只拦了 `rollback(doc, [str(_value(junk, "Name"))])` 一种写法，故此前漏网。
+- 入参校验：`_resolve_constraint_segment` 对 `None`、布尔、dict 缺 `index`、index/seg 非整数、非 dict 非数字一律 `BAD_REQUEST`（提示段级引用写在 a/b，不是 segments）；`_apply_sketch_constraints` 补“缺 `a` → `BAD_REQUEST`”；`_sketch_pattern` 的 `skip`/`count_x`/`count_y`/`count` 解析改 `BAD_REQUEST`，不再抛 `TypeError`/`ValueError`。
+- 现场：`3D18-H04_v3` 副本上 `build` sketch 步传 `constraints:[{"type":"horizontal","segments":[99]}]`（段号写错字段、a 缺失）→ 旧版 `BUILD_FAILED：TypeError: int() argument must be ...`、`rollbackCheck` 42→43、`restored:false`，树里残留 `草图21`，同文档后续草图 op 全报 `COM_ERROR：草图没开始`。
+- 回归：新增 `scripts/regression_sketch_cleanup_t52.py` **9 项**（引用解析四类坏输入、约束缺 a 提示、`_fail_sketch_stage` 对 TypeError 的归一化与清理、SwError 原样复用并挂诊断、自己的草图纸真删、源码无盲删且九处收尾齐全）；`regression_sketch_cleanup_t51.py` 静态断言同步放宽为“无盲删 + 守卫 2 处 + 收尾 10 处”**7 项** PASS；`regression_build_preflight_rollback.py` PASS；`contract.py --check` OK（103 工具 / 142 op 不变）。
+- **实机验收：通过（2026-12-28，SW2025 SP5.0）**——v3 副本（树 25 项）：①坏段号 `segments:[99]` 与 ②缺 `a` 的 `vertical` 均回 `BAD_REQUEST`、`created:[]`、`rollbackCheck` `40→40 restored:true`、`errorData{failedStage:"constraints",cleanup.action:"deleted"}`、树仍 25；③紧接合法 sketch 一次成功（`草图19`、25→26），文档未卡草图编辑态；④`sketch_face` 坏段号/缺 a/越界下标三类 `BAD_REQUEST` 且只删自己的 `草图24/25/26`、树保持 26，随后合法 `sketch_face` 成功（`草图27`、26→27）；⑤画实体阶段失败时 `cleanup` 为 `skip/NAME_MISMATCH`，既有 `草图19` 未被误删。测试件 `dev_close delete:true` 丢弃。遗留：`segments[]` 仍是静默忽略的未知字段；`sketch_face` 成功回包仍无 `cleanup` 字段。
+
 ## [未发布] 2026-12-28（T51：草图失败清理不再盲删既有基准面）
 
 - `sw_sketch`：新增 `_rollback_sketch_if_ours(doc, sketch_name, what=...)` 守卫，替换六处失败清理（投影失败、画实体失败、旋转失败、约束失败、尺寸失败、阵列失败）的盲删写法。删前两验：①特征名必须等于本次 `ActiveSketch` 名；②`GetTypeName2` 需含 profile/sketch/草图。任一不符、或类型读不到，一律跳过并返回 `skip/NAME_MISMATCH|NOT_SKETCH` 诊断，不再 `rollback`。
