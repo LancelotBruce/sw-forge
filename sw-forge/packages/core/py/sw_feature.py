@@ -75,6 +75,7 @@ from sw_datum import (
 from sw_sketch import (
     _draw_entities,
     sketch,
+    sketch_outline_precheck,
 )
 
 def rebuild(doc) -> bool | None:
@@ -639,6 +640,32 @@ def extrude(
     spatial_frame = _profile_spatial_frame(profile)
     requested_reverse, resolved_direction = _resolve_spatial_direction(
         reverse, direction, spatial_frame, "+n")
+    # T30：实体拉伸/切除必须先用建模轮廓闭合；不再把开放轮廓送进
+    # FeatureExtrusion3/FeatureCut4 换一个无信息的 COM_NULL。
+    # 预检读取失败时降级放行（保持原有行为），不把“读不到”误报成“不闭合”。
+    outline_precheck = None
+    try:
+        outline_precheck = sketch_outline_precheck(profile)
+    except Exception:  # noqa: BLE001
+        outline_precheck = None
+    contour = (outline_precheck or {}).get("contour") or {}
+    if contour.get("closed") is False:
+        open_count = int(contour.get("openEndpointCount") or 0)
+        open_pts = list(contour.get("openEndpoints") or [])
+        err = SwError(
+            "CONTOUR_NOT_CLOSED：草图 %s 轮廓未闭合（%d 个断口，开放端点：%s）。"
+            "请闭合轮廓或修正圆弧/线段端点后重试；未调用拉伸/切除。"
+            % (profile_name or "<未命名>", open_count,
+               json.dumps(open_pts[:8], ensure_ascii=False))
+        )
+        err.data = {
+            "precheck": "CONTOUR_NOT_CLOSED",
+            "sketch": profile_name,
+            "operation": "cut" if cut else "extrude",
+            "contour": contour,
+            "outlinePrecheck": outline_precheck,
+        }
+        raise err
     end_ref_resolved = None
     if end == "up_to_next":
         if not _solid_bodies(doc):
@@ -873,6 +900,15 @@ def extrude(
     }
     if spatial_frame is not None:
         out["spatialFrame"] = spatial_frame
+    if outline_precheck is not None:
+        _c = outline_precheck.get("contour") or {}
+        out["contourPrecheck"] = {
+            "closed": _c.get("closed"),
+            "openEndpointCount": int(_c.get("openEndpointCount") or 0),
+            "segmentCount": outline_precheck.get("segmentCount"),
+            "constructionCount": outline_precheck.get("constructionCount"),
+            "unreadableSegmentCount": outline_precheck.get("unreadableSegmentCount"),
+        }
     if resolved_direction is not None:
         out["directionInput"] = direction
         out["directionResolved"] = resolved_direction
@@ -2548,6 +2584,10 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
             "created": created,
             "doc": doc_title(doc),
         }
+        if getattr(exc, "data", None) is not None:
+            # T30/T50：把写前诊断（断口坐标/实体连通分量等）原样带到 build 回包，
+            # 不仅留在异常字符串里，调用方/日志可结构化查阅。
+            report["errorData"] = exc.data
         if isinstance(exc, _SketchRefError):
             report["errorType"] = "SwError"
             report["sketchRefError"] = True

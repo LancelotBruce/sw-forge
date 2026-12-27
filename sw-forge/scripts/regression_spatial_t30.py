@@ -446,6 +446,77 @@ def test_resolve_linear_direction():
     assert rep["directionFlipped"] is False
 
 
+def test_extrude_blocks_open_contour_before_com():
+    """T30：开放轮廓必须在调用 FeatureExtrusion3 前报 CONTOUR_NOT_CLOSED。"""
+    mat = [1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0.025, 0, 1, 0, 0, 0]
+
+    class _Seg:
+        def __init__(self, a, b, construction=False):
+            self._a = a
+            self._b = b
+            self.ConstructionGeometry = construction
+
+        def GetStartPoint(self):
+            return (self._a[0] / 1000.0, self._a[1] / 1000.0, 0.0)
+
+        def GetEndPoint(self):
+            return (self._b[0] / 1000.0, self._b[1] / 1000.0, 0.0)
+
+    class _SpecificSketch:
+        def __init__(self, m, segs):
+            self.ModelToSketchTransform = _Prop(ArrayData=m)
+            self._segs = segs
+
+        def GetSketchSegments(self):
+            return self._segs
+
+    class _Profile(_SketchXform):
+        def __init__(self, segs):
+            super().__init__(mat)
+            self._segs = segs
+
+        def GetSpecificFeature2(self):
+            return _SpecificSketch(self._mat, self._segs)
+
+    open_profile = _Profile([
+        _Seg((0, 0), (10, 0)),
+        _Seg((10, 0), (10, 10)),
+        _Seg((10, 10), (0, 10)),
+    ])
+    open_profile.Name = "草图1"
+    feat = _Feat(name="拉伸1", type_name="Extrusion", reverse=True)
+    fm = _FM(extrude_impl=lambda *a: feat)
+    doc = _Doc(fm, feat)
+    try:
+        _with_fakes(doc, open_profile, lambda: sw_com.extrude(
+            doc, sketch_name="草图1", depth_mm=10))
+    except sw_com.SwError as exc:
+        assert str(exc).startswith("CONTOUR_NOT_CLOSED："), str(exc)
+        assert exc.data["contour"]["closed"] is False
+        assert exc.data["contour"]["openEndpointCount"] == 2
+        assert exc.data["precheck"] == "CONTOUR_NOT_CLOSED"
+    else:
+        raise AssertionError("开放轮廓应写前拦截")
+    assert len(fm.calls) == 0
+
+    # 闭合矩形 + 一条构造线（不参与轮廓）：放行，并回报 contourPrecheck
+    closed_profile = _Profile([
+        _Seg((0, 0), (10, 0)),
+        _Seg((10, 0), (10, 10)),
+        _Seg((10, 10), (0, 10)),
+        _Seg((0, 10), (0, 0)),
+        _Seg((0, 0), (5, 5), construction=True),
+    ])
+    closed_profile.Name = "草图2"
+    fm2 = _FM(extrude_impl=lambda *a: feat)
+    doc2 = _Doc(fm2, feat)
+    out = _with_fakes(doc2, closed_profile, lambda: sw_com.extrude(
+        doc2, sketch_name="草图2", depth_mm=10))
+    assert len(fm2.calls) == 1
+    assert out["contourPrecheck"]["closed"] is True
+    assert out["contourPrecheck"]["constructionCount"] == 1
+
+
 class _SketchXform:
     def __init__(self, mat):
         self._mat = mat

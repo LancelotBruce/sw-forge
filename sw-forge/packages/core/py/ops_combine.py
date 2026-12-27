@@ -23,6 +23,8 @@
 回包带前后实体数、前后文档体积、主/工具体描述，以及 data.geom 断言块。
 """
 
+import math
+
 import pythoncom
 from win32com.client import VARIANT
 
@@ -127,6 +129,303 @@ def _body_info(index, body):
         "visible": visible,
         "_body": body,
     }
+
+
+_MODELER_TYPELIB_GUID = "{83A33D31-27C5-11CE-BFD4-00400513BB57}"
+
+
+def _body_brief(b):
+    return {k: v for k, v in b.items() if k != "_body"}
+
+
+def _body_volume_mm3_raw(body):
+    vals = [float(x) for x in (sw_com._value(body, "GetMassProperties", 1.0) or [])]
+    if len(vals) >= 4:
+        return vals[3] * 1e9
+    return 0.0
+
+
+def _bbox_pair_relation(a, b):
+    """两实体包围盒关系：分离时返回空隙；无 bbox 返回 None。"""
+    am = a.get("bboxMm") or {}
+    bm = b.get("bboxMm") or {}
+    if not am.get("min") or not am.get("max") or not bm.get("min") or not bm.get("max"):
+        return None
+    gaps = []
+    for i in range(3):
+        gaps.append(max(
+            0.0,
+            float(am["min"][i]) - float(bm["max"][i]),
+            float(bm["min"][i]) - float(am["max"][i]),
+        ))
+    gap = math.sqrt(sum(g * g for g in gaps))
+    return {"bboxOverlaps": gap <= 1e-6, "bboxGapMm": round(gap, 3)}
+
+
+def _typed_modeler(sw):
+    """取得可调用 CheckInterference 的 early-bound IModeler。
+
+    pywin32 直接 CDispatch 调 CheckInterference 会因 byref 输出参数报
+    “非选择性的参数”；用生成的类型库包装可正常拿到
+    (interferes, faces1, faces2, intersectedBodies)。失败则返回 (None, 原因)。
+    """
+    try:
+        from win32com.client import gencache
+        mod = gencache.EnsureModule(_MODELER_TYPELIB_GUID, 0, 32, 0)
+        if mod is None or not hasattr(mod, "IModeler"):
+            return None, "generated typelib has no IModeler"
+        raw = sw_com._value(sw, "GetModeler")
+        if raw is None:
+            return None, "GetModeler returned None"
+        ole = getattr(raw, "_oleobj_", None)
+        if ole is None:
+            return None, "GetModeler result has no _oleobj_"
+        return mod.IModeler(ole), None
+    except Exception as exc:  # noqa: BLE001
+        return None, "%s: %s" % (type(exc).__name__, exc)
+
+
+def _make_pair_checker(sw):
+    """返回 pair_checker(a, b)：先 bbox 快速排除，再 IModeler.CheckInterference。
+
+    只用正体积重叠（CoincidentInterference=False）：仅点/边/面相切不算相交。
+    返回 available=False 表示本次无法判定，调用方应降级放行而不是误拦截。
+    """
+    modeler, modeler_err = _typed_modeler(sw)
+
+    def check(a, b):
+        rel = _bbox_pair_relation(a, b)
+        if rel is not None and not rel["bboxOverlaps"]:
+            return {
+                "available": True,
+                "interferes": False,
+                "method": "bbox_separated",
+                "bboxGapMm": rel["bboxGapMm"],
+            }
+        if modeler is None:
+            return {
+                "available": False,
+                "error": modeler_err or "IModeler unavailable",
+                "bboxGapMm": rel.get("bboxGapMm") if rel else None,
+            }
+        try:
+            res = modeler.CheckInterference(a["_body"], b["_body"], False)
+            if not isinstance(res, (tuple, list)) or len(res) < 4:
+                return {"available": False, "error": "unexpected CheckInterference result: %r" % (res,)}
+            flag = bool(res[0])
+            bodies = list(res[3] or [])
+            vols = []
+            for ib in bodies:
+                try:
+                    v = _body_volume_mm3_raw(ib)
+                    if v > 0:
+                        vols.append(v)
+                except Exception:  # noqa: BLE001
+                    pass
+            positive = bool(flag)
+            if flag and bodies and vols:
+                positive = any(v > 1e-6 for v in vols)
+            return {
+                "available": True,
+                "interferes": positive,
+                "method": "IModeler.CheckInterference",
+                "coincidentInterference": False,
+                "intersectionBodyCount": len(bodies),
+                "intersectionVolumeMm3": round(sum(vols), 6) if vols else None,
+                "bboxGapMm": rel.get("bboxGapMm") if rel else None,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"available": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+
+    return check
+
+
+def _evaluate_connectivity(payload, operation, main, tools, pair_checker):
+    """纯逻辑：根据两两正体积重叠判定 combine 是否有连通/相交前提。
+
+    operation: 0 add / 1 subtract / 2 common。
+    - add：参与实体按“正体积重叠”连边，必须只有一个连通分量；
+    - subtract/common：每个工具体都必须与主实体正体积重叠。
+    返回可 JSON 序列化报告，不修改文档。
+    """
+    n = len(payload)
+    idx_of = {id(x): i for i, x in enumerate(payload)}
+    main_i = idx_of[id(main)]
+
+    def comps(union_parent):
+        def find(i):
+            while union_parent[i] != i:
+                union_parent[i] = union_parent[union_parent[i]]
+                i = union_parent[i]
+            return i
+        groups = {}
+        for i in range(n):
+            groups.setdefault(find(i), []).append(payload[i])
+        return list(groups.values())
+
+    positive = []
+    unknown = []
+    checked = 0
+    bbox_rejected = 0
+    if operation == 0:
+        parent = list(range(n))
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+        for i in range(n):
+            for j in range(i + 1, n):
+                checked += 1
+                r = pair_checker(payload[i], payload[j])
+                if not r.get("available", True):
+                    unknown.append({
+                        "a": payload[i]["index"], "b": payload[j]["index"],
+                        "error": r.get("error"),
+                    })
+                    continue
+                if r.get("method") == "bbox_separated":
+                    bbox_rejected += 1
+                    continue
+                if r.get("interferes"):
+                    positive.append({
+                        "a": payload[i]["index"], "b": payload[j]["index"],
+                        "method": r.get("method"),
+                        "intersectionVolumeMm3": r.get("intersectionVolumeMm3"),
+                    })
+                    ri, rj = find(i), find(j)
+                    if ri != rj:
+                        parent[rj] = ri
+        report = {
+            "code": "CONNECTIVITY_PRECHECK",
+            "operation": OP_KEYS.get(operation, str(operation)),
+            "method": "IModeler.CheckInterference(CoincidentInterference=false)+bbox",
+            "payloadCount": n,
+            "pairsChecked": checked,
+            "bboxRejectedPairs": bbox_rejected,
+            "positiveOverlapPairs": positive,
+            "unknownPairs": unknown,
+            "performed": len(unknown) == 0,
+        }
+        if unknown:
+            report["ok"] = None
+            report["warning"] = "部分实体对无法判定正体积重叠，已降级放行预检"
+            return report
+        groups = comps(parent)
+        # 稳定顺序：组按最小实体序号，组内也按序号
+        groups = [sorted(g, key=lambda x: x["index"]) for g in groups]
+        groups.sort(key=lambda g: g[0]["index"])
+        report["componentCount"] = len(groups)
+        if len(groups) > 1:
+            report["ok"] = False
+            report["reason"] = "BODIES_NOT_INTERSECTING"
+            report["components"] = [[_body_brief(x) for x in g] for g in groups]
+            # 给出跨分量的最小 bbox 间隙，便于定位哪两块没搭上
+            best = None
+            for i in range(n):
+                for j in range(i + 1, n):
+                    if find(i) == find(j):
+                        continue
+                    rel = _bbox_pair_relation(payload[i], payload[j])
+                    if not rel:
+                        continue
+                    cand = (rel["bboxGapMm"], payload[i]["index"], payload[j]["index"])
+                    if best is None or cand < best:
+                        best = cand
+            if best is not None:
+                report["minCrossComponentBboxGapMm"] = best[0]
+                report["closestCrossPair"] = {"a": best[1], "b": best[2], "bboxGapMm": best[0]}
+            return report
+        report["ok"] = True
+        return report
+
+    # subtract / common：主实体 ↔ 每个工具体
+    missing = []
+    for t in tools:
+        checked += 1
+        r = pair_checker(main, t)
+        if not r.get("available", True):
+            unknown.append({"main": main["index"], "tool": t["index"], "error": r.get("error")})
+            continue
+        if r.get("method") == "bbox_separated":
+            # bbox 分离也作为明确“无正体积重叠”的缺失证据
+            pass
+        if r.get("interferes"):
+            positive.append({
+                "a": main["index"], "b": t["index"],
+                "method": r.get("method"),
+                "intersectionVolumeMm3": r.get("intersectionVolumeMm3"),
+            })
+        else:
+            missing.append({
+                "main": main["index"], "tool": t["index"], "toolIndex": t["index"],
+                "toolName": t.get("name"),
+                "method": r.get("method"),
+                "bboxGapMm": r.get("bboxGapMm"),
+                "toolBody": _body_brief(t),
+            })
+    report = {
+        "code": "CONNECTIVITY_PRECHECK",
+        "operation": OP_KEYS.get(operation, str(operation)),
+        "method": "IModeler.CheckInterference(CoincidentInterference=false)+bbox",
+        "payloadCount": n,
+        "pairsChecked": checked,
+        "bboxRejectedPairs": sum(1 for m in missing if m.get("method") == "bbox_separated"),
+        "positiveOverlapPairs": positive,
+        "unknownPairs": unknown,
+        "missingOverlaps": missing,
+        "performed": len(unknown) == 0 or bool(missing),
+    }
+    if missing:
+        report["ok"] = False
+        report["reason"] = "BODIES_NOT_INTERSECTING"
+        return report
+    if unknown:
+        report["ok"] = None
+        report["performed"] = False
+        report["warning"] = "部分实体对无法判定正体积重叠，已降级放行预检"
+        return report
+    report["ok"] = True
+    return report
+
+
+def _connectivity_error(operation, report):
+    label = OP_LABELS.get(operation, str(operation))
+    if operation == 0:
+        lines = ["BODIES_NOT_INTERSECTING：combine %s 的 %d 个参与实体没有连成一个实体（检测到 %d 个连通分量，需要正体积重叠）。"
+                 % (label, report.get("payloadCount", 0), report.get("componentCount", 0))]
+        for gi, group in enumerate(report.get("components") or [], 1):
+            lines.append("分量%d：%s" % (
+                gi,
+                "、".join("#%s %s" % (b.get("index"), b.get("name") or "?") for b in group),
+            ))
+        cp = report.get("closestCrossPair")
+        if cp:
+            lines.append("最近跨分量包围盒间隙：%s mm（#%s ↔ #%s）" % (
+                cp.get("bboxGapMm"), cp.get("a"), cp.get("b")))
+        lines.append("排查方向：角梁是否真正搭到 V 腹板/眼环、拉伸长度/方向是否漏接；未调用 InsertCombineFeature，模型未改动。")
+        msg = " ".join(lines)
+    else:
+        miss = report.get("missingOverlaps") or []
+        desc = []
+        for m in miss[:8]:
+            gap = m.get("bboxGapMm")
+            desc.append("#%s %s（bbox间隙 %s mm，%s）" % (
+                m.get("tool"), m.get("toolName") or "?", gap if gap is not None else "未知", m.get("method")))
+        lines = [
+            "BODIES_NOT_INTERSECTING：combine %s 有 %d 个工具体与主实体 #%s 没有正体积重叠：%s。"
+            % (label, len(miss), (miss[0].get("main") if miss else "?"), "；".join(desc)),
+            "未调用 InsertCombineFeature，模型未改动；请检查工具体位置/拉伸方向是否真正穿过主实体。",
+        ]
+        msg = " ".join(lines)
+    err = sw_com.SwError(msg)
+    err.data = {
+        "code": "BODIES_NOT_INTERSECTING",
+        "precheck": True,
+        "operation": OP_KEYS.get(operation, str(operation)),
+        "connectivity": report,
+    }
+    return err
 
 
 def _solid_bodies(doc):
@@ -364,6 +663,23 @@ def combine(args):
                 tools.append(t)
     if not tools:
         raise sw_com.SwError("NEED_TOOL_BODY：没有可用的工具体（文档里只有 1 个实体）")
+
+    # T50：写前连通性/相交预检（零改动）。Add 需全体按正体积重叠连通；
+    # Subtract/Common 需每个工具体与主实体正体积重叠。IModeler 不可用或
+    # 个别实体对无法判定时降级放行，不破坏原有 combine 路径。
+    connectivity = None
+    try:
+        connectivity = _evaluate_connectivity(
+            [main] + tools, operation, main, tools, _make_pair_checker(sw))
+    except Exception as exc:  # noqa: BLE001
+        connectivity = {
+            "code": "CONNECTIVITY_PRECHECK",
+            "performed": False,
+            "warning": "连通性预检异常，已降级放行：%s: %s" % (type(exc).__name__, exc),
+        }
+    if connectivity.get("performed") and connectivity.get("ok") is False:
+        log("combine 连通性预检拦截：%s" % connectivity.get("reason"))
+        raise _connectivity_error(operation, connectivity)
 
     # 选实体前去掉残留选择集
     try:
@@ -631,6 +947,8 @@ def combine(args):
     }
     if renamed is not None:
         out["renamed"] = renamed
+    if connectivity is not None:
+        out["connectivityPrecheck"] = connectivity
     if warnings:
         out["warning"] = "；".join(warnings)
         out["warnings"] = warnings

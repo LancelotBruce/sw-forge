@@ -2255,7 +2255,11 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
         # originMm 是同一个原点换算成 mm，给人看。
         result["transform"] = mat16
         try:
-            result["spatialFrame"] = spatial.frame_from_transform(
+            # T30：`ModelToSketchTransform` 是模型→草图矩阵（前 9 数按列主序存 A）；
+            # 草图局部轴在模型里是 Aᵀ 的行，原点 -Aᵀ·t。必须用专用转换，
+            # 不能再走按行主序读 u/v/n 的 frame_from_transform，否则旋转/斜置
+            # 基准面的 spatialFrame 会相对 axes 转置（v3 基准面2 实机）。
+            result["spatialFrame"] = spatial.frame_from_model_to_sketch(
                 mat16, source="sketch_active_transform")
         except spatial.SpatialError as exc:
             result["spatialFrameError"] = "%s：%s" % (exc.code, exc.message)
@@ -2455,10 +2459,51 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
     }
     if mat16:
         try:
-            out["spatialFrame"] = spatial.frame_from_transform(
+            out["spatialFrame"] = spatial.frame_from_model_to_sketch(
                 mat16, source="sketch_face_active_transform")
         except spatial.SpatialError as exc:
             out["spatialFrameError"] = "%s：%s" % (exc.code, exc.message)
+    return out
+
+
+def sketch_outline_precheck(profile) -> dict[str, Any]:
+    """读已建草图特征并复用 spatial.precheck_entities 判定轮廓闭合。
+
+    T30：给 extrude/cut 写前阻断用。读取 SolidWorks 原始端点（米→mm，不经过
+    sketch_info 的 3 位小数显示舍入），忽略构造线/中心线；整圆或首尾重合的
+    样条按闭合图元记，不破坏闭合判定。读取失败由调用方按“预检不可用”降级，
+    不冒充已闭合/未闭合。
+    """
+    sketch = _value(profile, "GetSpecificFeature2")
+    segs = list(_value(sketch, "GetSketchSegments") or [])
+    pseudo: list[dict[str, Any]] = []
+    construction_count = 0
+    skipped_count = 0
+    closed_primitive_count = 0
+    for seg in segs:
+        construction = False
+        try:
+            construction = bool(_value(seg, "ConstructionGeometry"))
+        except Exception:  # noqa: BLE001
+            construction = False
+        if construction:
+            construction_count += 1
+            continue
+        try:
+            s, e = _seg_endpoints_mm(seg)
+        except Exception:  # noqa: BLE001
+            skipped_count += 1
+            continue
+        if math.hypot(e[0] - s[0], e[1] - s[1]) <= 1e-5:
+            closed_primitive_count += 1
+            pseudo.append({"type": "circle"})
+        else:
+            pseudo.append({"type": "line", "from": [s[0], s[1]], "to": [e[0], e[1]]})
+    out = spatial.precheck_entities(pseudo)
+    out["segmentCount"] = len(segs)
+    out["constructionCount"] = construction_count
+    out["closedPrimitiveCountFromSketch"] = closed_primitive_count
+    out["unreadableSegmentCount"] = skipped_count
     return out
 
 
