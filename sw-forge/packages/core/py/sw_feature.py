@@ -483,7 +483,9 @@ def _describe_reference_entity(obj) -> dict[str, Any] | None:
         # 端条件参考返回的 IFace2/IBody2 在这个晚绑定对象上可能没有 Name/GetTypeName2，
         # 但 IEntity::GetType 可用（2026-12-27 实机：面返回 2）。
         try:
-            out["swType"] = int(_value(obj, "GetType"))
+            sw_type = int(_value(obj, "GetType"))
+            out["swType"] = sw_type
+            out["type"] = "swType_%d" % sw_type
         except Exception:  # noqa: BLE001
             out["type"] = type(obj).__name__
     try:
