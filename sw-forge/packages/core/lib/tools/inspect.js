@@ -21,6 +21,11 @@ export function makeInspectTool({ call }) {
       type: 'object',
       properties: {
         features: { type: 'boolean', description: '是否列特征树，默认 true。' },
+        sketches: {
+          type: 'boolean',
+          description:
+            '是否单列全部顶层草图的占用范围与孤草图（未被子特征链/HoleWzd 消耗），默认 true；返回 sketchBounds。',
+        },
         holes: {
           type: 'boolean',
           description:
@@ -63,7 +68,22 @@ export function makeInspectTool({ call }) {
         // 包围盒范围与重心单独两行：体积对不代表位置对，装夹与出图都要看这两组数。
         const box = d.bbox
         if (isTriple(box?.min_mm) && isTriple(box?.max_mm)) {
-          lines.push(`包围盒范围 min=${vec(box.min_mm)} max=${vec(box.max_mm)} mm`)
+          const src = d.bboxSource || box.source || '未知'
+          const trust = d.bboxTrust || box.trust || '未知'
+          const method = box.method === 'extreme_points'
+            ? '极值点紧盒'
+            : box.method === 'envelope_fallback' ? 'GetBodyBox 包络（圆角可能虚胖）' : ''
+          lines.push(`包围盒范围 min=${vec(box.min_mm)} max=${vec(box.max_mm)} mm（来源 ${src}${method ? `，${method}` : ''}，可信度 ${trust}）`)
+          if (box.envelopeInflated) {
+            const env = box.envelopeMm
+            lines.push(`提示：GetBodyBox 包络虚显${Array.isArray(box.envelopeOverhangMm?.max) ? `（两侧外扩 min=${vec(box.envelopeOverhangMm.min)} max=${vec(box.envelopeOverhangMm.max)} mm）` : ''}，已按实体极值点收紧为紧包围盒${env && isTriple(env.size_mm) ? `（包络尺寸 ${vec(env.size_mm)} mm）` : ''}；验收尺寸以紧包围盒为准`)
+          }
+          if (box.warning) lines.push(`包围盒告警：${box.warning}`)
+        }
+        if (isTriple(d.partBoxLegacyMm?.min_mm) && isTriple(d.partBoxLegacyMm?.max_mm)
+            && d.bboxSource === 'solid_bodies') {
+          const lb = d.partBoxLegacyMm
+          lines.push(`诊断留档：partBoxLegacyMm（已废弃，含草图/基准面，不参与验收）min=${vec(lb.min_mm)} max=${vec(lb.max_mm)} mm`)
         }
         if (isTriple(d.center_mm)) lines.push(`重心 ${vec(d.center_mm)} mm`)
         if (Array.isArray(d.moment_of_inertia_kg_mm2)) {
@@ -76,6 +96,32 @@ export function makeInspectTool({ call }) {
         const geoError = d.massError ?? d.geometryError
         if (geoError) lines.push(`几何读取失败：${geoError}`)
         if (d.bboxError) lines.push(`包围盒读取失败：${d.bboxError}`)
+        if (d.sketchBounds) {
+          const sb = d.sketchBounds
+          if (!sb.readable) {
+            lines.push(`草图范围读取失败：${sb.error ?? '不可读'}`)
+          } else if (!sb.count) {
+            lines.push('顶层草图：无')
+          } else {
+            lines.push(`顶层草图（${sb.count} 个，${sb.orphanSketches?.length ?? 0} 个孤草图）：`)
+            for (const s of sb.sketches.slice(0, 12)) {
+              const tag = s.orphan ? '孤草图·未消耗' : '已消耗'
+              const range = isTriple(s.min_mm) && isTriple(s.max_mm)
+                ? `min=${vec(s.min_mm)} max=${vec(s.max_mm)} mm` : '范围不可读'
+              lines.push(`  ${s.name}（${s.type}，${tag}）：${range}`)
+            }
+            if (sb.sketches.length > 12) lines.push(`  ……另有 ${sb.sketches.length - 12} 个草图`)
+            if (sb.orphanSketchBounds?.length) {
+              const lo = [0, 1, 2].map((i) => Math.min(...sb.orphanSketchBounds
+                .filter((s) => isTriple(s.min_mm)).map((s) => s.min_mm[i])))
+              const hi = [0, 1, 2].map((i) => Math.max(...sb.orphanSketchBounds
+                .filter((s) => isTriple(s.max_mm)).map((s) => s.max_mm[i])))
+              if (lo.every(Number.isFinite) && hi.every(Number.isFinite)) {
+                lines.push(`孤草图合计占用范围 min=${vec(lo)} max=${vec(hi)} mm（不计入 bbox）`)
+              }
+            }
+          }
+        }
         // 拓扑/回转体自检：无视觉模型时，靠这几行判断"是不是弯钩/有没有被做成回转体"。
         if (d.geometry_diag?.ok && Array.isArray(d.geometry_diag.summary)) {
           lines.push(...d.geometry_diag.summary)

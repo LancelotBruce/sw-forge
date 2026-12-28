@@ -624,6 +624,28 @@ def inspect(args):
     except Exception as exc:  # noqa: BLE001
         log("geometry_snapshot 失败: %s" % exc)
         data["geometryError"] = str(exc)
+    if doc_type == sw_com.SW_DOC_PART:
+        # 2026-12-28：bbox 来源标注（solid_bodies 优先，GetPartBox 兜底）；旧口径单独留档。
+        # 旧口径 GetPartBox 会把草图/基准面算进来（壳体_v4 被 16 张孤草图撑到 z=-87.5），
+        # 只作诊断留档并显式标废弃，禁止参与交付验收尺寸。
+        try:
+            legacy_box = sw_com.part_box_mm(doc)
+            if legacy_box is not None:
+                legacy_box["deprecated"] = True
+                legacy_box["useForAcceptance"] = False
+                legacy_box["reason"] = "GetPartBox 含草图/基准面，仅诊断留档，不参与交付验收尺寸"
+                data["partBoxLegacyMm"] = legacy_box
+        except Exception as exc:  # noqa: BLE001
+            data["partBoxLegacyError"] = str(exc)
+        if _bool_arg(args, "sketches", True):
+            try:
+                t_sk = time.perf_counter()
+                data["sketchBounds"] = sw_com.sketch_bounds(doc)
+                timing["sketchBoundsMs"] = round((time.perf_counter() - t_sk) * 1000, 1)
+            except Exception as exc:  # noqa: BLE001
+                data["sketchBounds"] = {"readable": False, "count": 0, "sketches": [],
+                                        "orphanSketches": [], "orphanSketchBounds": [],
+                                        "error": "%s: %s" % (type(exc).__name__, exc)}
     if args.get("features", True):
         try:
             t_feat = time.perf_counter()

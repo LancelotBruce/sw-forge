@@ -1042,6 +1042,307 @@ def part_box_mm(doc) -> dict[str, Any] | None:
     }
 
 
+def _new_box_mm(lo, hi, source: str) -> dict[str, Any]:
+    lo = [float(v) for v in lo[:3]]
+    hi = [float(v) for v in hi[:3]]
+    return {
+        "min_mm": [round(v, 6) for v in lo],
+        "max_mm": [round(v, 6) for v in hi],
+        "size_mm": [round(hi[i] - lo[i], 6) for i in range(3)],
+        "source": source,
+    }
+
+
+def _all_solid_bodies(doc) -> list[Any]:
+    """枚举实体体（含隐藏）；拿不到就回空，不抛。"""
+    for visible in (False, True):
+        try:
+            raw = _value(doc, "GetBodies2", 0, visible)
+            bodies = list(raw or [])
+        except Exception:  # noqa: BLE001
+            bodies = []
+        if bodies:
+            return bodies
+    return []
+
+
+def _body_extreme_box_mm(body):
+    """用 IBody2.GetExtremePoint 沿 ±X/±Y/±Z 取坐标极值，返回 (lo_mm, hi_mm)。
+
+    GetBodyBox 会把未裁剪圆角/样条曲面的包络算进包围盒（壳体_v4 的 R5 让 z 两端各
+    虚胖 5.941653 mm），不能直接当实体尺寸。沿 6 个轴向求体上极值点得到的是裁剪后
+    真实几何的坐标极值。任何一步读不到/返回异常都回 None，由调用方退回包络并标明。
+    """
+    lo = [0.0, 0.0, 0.0]
+    hi = [0.0, 0.0, 0.0]
+    for axis in range(3):
+        for sign in (-1.0, 1.0):
+            d = [0.0, 0.0, 0.0]
+            d[axis] = sign
+            try:
+                res = body.GetExtremePoint(d[0], d[1], d[2], 0.0, 0.0, 0.0)
+            except Exception:  # noqa: BLE001
+                return None
+            if not isinstance(res, (tuple, list)) or len(res) < 3:
+                return None
+            if len(res) >= 4:
+                ok = res[0]
+                if ok is False or ok == 0:
+                    return None
+                pt = [res[1], res[2], res[3]]
+            else:
+                pt = [res[0], res[1], res[2]]
+            try:
+                coord = float(pt[axis]) / MM
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(coord):
+                return None
+            if sign < 0:
+                lo[axis] = coord
+            else:
+                hi[axis] = coord
+    if any(hi[i] < lo[i] for i in range(3)):
+        return None
+    return lo, hi
+
+
+def solid_box_mm(doc) -> dict[str, Any] | None:
+    """仅由实体体求并集包围盒（mm）。
+
+    口径分两层：
+    - 包络：IBody2.GetBodyBox 并集（快，但圆角/样条可能虚胖）；
+    - 紧盒：每个体 IBody2.GetExtremePoint 沿 ±X/±Y/±Z 的坐标极值并集（裁剪后真实
+      几何，壳体_v4 实测 z=0..180 而非 -5.94..185.94）。
+    紧盒成功且落在包络内（容差 0.05 mm）时作为主结果，source='solid_bodies'、
+    method='extreme_points'、trust='tight'，原包络放 envelopeMm 供对照；读不到
+    极值点时退回包络，method='envelope_fallback'、trust='envelope_only' 并带
+    warning，提醒圆角/样条可能虚胖。没有实体或两种都读不到返回 None。
+    """
+    bodies = _all_solid_bodies(doc)
+    if not bodies:
+        return None
+    env_boxes: list[tuple[list[float], list[float]]] = []
+    tight_boxes: list[tuple[list[float], list[float]]] = []
+    extreme_ok = True
+    extreme_error = None
+    for body in bodies:
+        try:
+            raw = _value(body, "GetBodyBox")
+            vals = [float(v) for v in (raw or [])]
+        except Exception:  # noqa: BLE001
+            vals = []
+        if len(vals) >= 6:
+            env_boxes.append(([vals[i] / MM for i in range(3)],
+                              [vals[i + 3] / MM for i in range(3)]))
+        tb = _body_extreme_box_mm(body)
+        if tb is None:
+            extreme_ok = False
+        else:
+            tight_boxes.append(tb)
+    env_lo = env_hi = None
+    env_box = None
+    if len(env_boxes) == len(bodies):
+        env_lo = [min(b[0][i] for b in env_boxes) for i in range(3)]
+        env_hi = [max(b[1][i] for b in env_boxes) for i in range(3)]
+        env_box = _new_box_mm(env_lo, env_hi, "solid_bodies")
+    if extreme_ok and tight_boxes and env_lo is not None and env_hi is not None:
+        tlo = [min(b[0][i] for b in tight_boxes) for i in range(3)]
+        thi = [max(b[1][i] for b in tight_boxes) for i in range(3)]
+        # 紧盒正常应完全落在包络内；若明显越界说明接口读数异常，宁可退回包络并告警
+        if all(tlo[i] >= env_lo[i] - 0.05 and thi[i] <= env_hi[i] + 0.05 for i in range(3)):
+            box = _new_box_mm(tlo, thi, "solid_bodies")
+            box["bodyCount"] = len(tight_boxes)
+            box["method"] = "extreme_points"
+            box["trust"] = "tight"
+            box["tight"] = True
+            box["envelopeMm"] = {
+                "min_mm": env_box["min_mm"],
+                "max_mm": env_box["max_mm"],
+                "size_mm": env_box["size_mm"],
+            }
+            # 包络相对紧盒向两侧多占的量：min 侧 = 紧盒min - 包络min，max 侧 = 包络max - 紧盒max
+            over_min = [round(max(0.0, tlo[i] - env_lo[i]), 6) for i in range(3)]
+            over_max = [round(max(0.0, env_hi[i] - thi[i]), 6) for i in range(3)]
+            overhang = max(over_min + over_max)
+            box["envelopeOverhangMm"] = {"min": over_min, "max": over_max}
+            box["envelopeInflated"] = overhang > 0.01
+            if overhang > 0.01:
+                box["envelopeInflationMaxMm"] = round(overhang, 6)
+            return box
+        extreme_ok = False
+        extreme_error = "GetExtremePoint 结果越出 GetBodyBox 包络 0.05mm 以上，已退回包络"
+    if env_lo is None or env_hi is None:
+        return None
+    box = _new_box_mm(env_lo, env_hi, "solid_bodies")
+    box["bodyCount"] = len(env_boxes)
+    box["method"] = "envelope_fallback"
+    box["trust"] = "envelope_only"
+    box["tight"] = False
+    box["warning"] = ("GetExtremePoint 不可用或校验不过，退回 GetBodyBox 包络；"
+                      "圆角/样条可能虚胖，不能直接当交付验收尺寸")
+    if not extreme_ok and extreme_error:
+        box["extremeError"] = extreme_error
+    return box
+
+
+_SKETCH_TYPES = ("ProfileFeature", "3DProfileFeature")
+
+
+def _sk_local_xy_mm(point, from_meter: bool = True):
+    """草图点/端点 → 草图局部 [u,v] mm。支持 tuple 或带 X/Y 的点对象。"""
+    if isinstance(point, (list, tuple)):
+        if len(point) < 2:
+            return None
+        x, y = float(point[0]), float(point[1])
+    else:
+        try:
+            x = float(_value(point, "X"))
+            y = float(_value(point, "Y"))
+        except Exception:  # noqa: BLE001
+            return None
+    if from_meter:
+        x, y = x / MM, y / MM
+    return [x, y]
+
+
+def _sketch_bounds_mm(feat) -> dict[str, Any] | None:
+    """单个草图特征的占用范围（模型 mm）：草图点/线段端点 + 整圆中心±半径，经变换投到模型。"""
+    try:
+        sk = _value(feat, "GetSpecificFeature2")
+        mat = _value(sk, "ModelToSketchTransform")
+        data = [float(v) for v in (_value(mat, "ArrayData") or [])]
+        frame = spatial.frame_from_model_to_sketch(data)
+    except Exception:  # noqa: BLE001
+        return None
+    origin, u, v = frame["origin_mm"], frame["u"], frame["v"]
+    local_pts: list[list[float]] = []
+    circles: list[list[float]] = []
+    try:
+        for pt in (_value(sk, "GetSketchPoints2") or []):
+            xy = _sk_local_xy_mm(pt)
+            if xy:
+                local_pts.append(xy)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        segs = _value(sk, "GetSketchSegments") or []
+    except Exception:  # noqa: BLE001
+        segs = []
+    for seg in segs:
+        is_circle = False
+        try:
+            is_circle = bool(_value(seg, "IsCircle"))
+        except Exception:  # noqa: BLE001
+            is_circle = False
+        if is_circle:
+            try:
+                c = _sk_local_xy_mm(_value(seg, "GetCenterPoint"))
+                r = float(_value(seg, "GetRadius")) / MM
+                if c and r > 0:
+                    circles.append([c[0], c[1], r])
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+        for getter in ("GetStartPoint", "GetEndPoint"):
+            try:
+                xy = _sk_local_xy_mm(_value(seg, getter))
+                if xy:
+                    local_pts.append(xy)
+            except Exception:  # noqa: BLE001
+                continue
+    if not local_pts and not circles:
+        return None
+    corners: list[list[float]] = []
+    for x, y in local_pts:
+        corners.append([float(origin[i]) + x * float(u[i]) + y * float(v[i]) for i in range(3)])
+    for cx, cy, r in circles:
+        for dx, dy in ((-r, -r), (r, -r), (r, r), (-r, r)):
+            x, y = cx + dx, cy + dy
+            corners.append([float(origin[i]) + x * float(u[i]) + y * float(v[i]) for i in range(3)])
+    lo = [min(p[i] for p in corners) for i in range(3)]
+    hi = [max(p[i] for p in corners) for i in range(3)]
+    return _new_box_mm(lo, hi, "sketch_geometry")
+
+
+def sketch_bounds(doc) -> dict[str, Any]:
+    """列出顶层草图占用范围，并按特征消耗关系标出孤草图（只读，不删）。
+
+    orphan 判据与 sketch_cleanup 同口径：顶层草图名若出现在任何顶层特征的
+    GetFirstSubFeature→GetNextSubFeature 子特征链里即已消耗；HoleWzd 的孔位草图
+    是紧挨在其前面的顶层草图。读不到 FeatureManager 时返回 readable=false。
+    """
+    out: dict[str, Any] = {
+        "readable": False, "count": 0, "sketches": [],
+        "orphanSketches": [], "orphanSketchBounds": [],
+    }
+    try:
+        fm = _value(doc, "FeatureManager")
+        feats = list(_value(fm, "GetFeatures", True) or [])
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = "%s: %s" % (type(exc).__name__, exc)
+        return out
+    rows = []
+    for feat in feats:
+        try:
+            name = str(_value(feat, "Name"))
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            ftype = str(_value(feat, "GetTypeName2"))
+        except Exception:  # noqa: BLE001
+            ftype = "?"
+        rows.append({"name": name, "type": ftype, "feat": feat})
+    consumed: set[str] = set()
+    for idx, row in enumerate(rows):
+        try:
+            sub = _value(row["feat"], "GetFirstSubFeature")
+        except Exception:  # noqa: BLE001
+            sub = None
+        guard = 0
+        while sub is not None and guard < 60:
+            guard += 1
+            try:
+                sub_name = str(_value(sub, "Name"))
+                sub_type = str(_value(sub, "GetTypeName2"))
+            except Exception:  # noqa: BLE001
+                break
+            if sub_type in _SKETCH_TYPES:
+                consumed.add(sub_name)
+            try:
+                sub = _value(sub, "GetNextSubFeature")
+            except Exception:  # noqa: BLE001
+                break
+        if row["type"] == "HoleWzd":
+            for j in range(idx - 1, -1, -1):
+                if rows[j]["type"] in _SKETCH_TYPES:
+                    consumed.add(rows[j]["name"])
+                    break
+                if rows[j]["type"] != "HoleWzd":
+                    break
+    out["readable"] = True
+    for row in rows:
+        if row["type"] not in _SKETCH_TYPES:
+            continue
+        bounds = _sketch_bounds_mm(row["feat"])
+        orphan = row["name"] not in consumed
+        item = {
+            "name": row["name"],
+            "type": row["type"],
+            "orphan": orphan,
+            "min_mm": (bounds or {}).get("min_mm"),
+            "max_mm": (bounds or {}).get("max_mm"),
+            "size_mm": (bounds or {}).get("size_mm"),
+            "boundsSource": (bounds or {}).get("source"),
+        }
+        out["sketches"].append(item)
+        if orphan:
+            out["orphanSketches"].append(row["name"])
+            out["orphanSketchBounds"].append(item)
+    out["count"] = len(out["sketches"])
+    return out
+
+
 def _cyl_face_inventory(doc, face_limit: int = 1200, max_list: int = 10) -> dict[str, Any]:
     """数一下件里有多少圆柱面（孔/轴），供 cut 失败时对账。
 
@@ -1131,11 +1432,29 @@ def geometry_snapshot(doc, include_inertia: bool = False) -> dict[str, Any]:
     # GetPartBox 只在 IPartDoc 上有；工程图/装配体调它必然报接口缺失，
     # 那种失败会掩盖真正的几何问题，所以先按文档类型挡一道。
     if _doc_type(doc) == SW_DOC_PART:
-        box = part_box_mm(doc)
+        # 2026-12-28：bbox 以实体为准（孤草图不再把范围撑大）；实体读不到才回退
+        # GetPartBox，并显式标注来源，读模型的一方不必猜是哪种口径。
+        box = solid_box_mm(doc)
         if box is not None:
             out["bbox"] = box
+            out["bboxSource"] = box.get("source") or "solid_bodies"
+            out["bboxTrust"] = box.get("trust") or "unknown"
+            if box.get("tight"):
+                out["tightBboxMm"] = {k: box[k] for k in ("min_mm", "max_mm", "size_mm")}
+                if box.get("envelopeMm") is not None:
+                    out["bboxEnvelopeMm"] = box["envelopeMm"]
+            elif box.get("warning"):
+                out["bboxWarning"] = box["warning"]
         else:
-            out["bboxError"] = "GetPartBox 返回空（空壳零件或无实体）"
+            box = part_box_mm(doc)
+            if box is not None:
+                out["bbox"] = box
+                out["bboxSource"] = "GetPartBox"
+                out["bboxTrust"] = "legacy_part_box"
+                out["bboxWarning"] = ("无实体或实体包围盒读取失败，退回 GetPartBox；"
+                                      "该口径含草图/基准面，不可用于交付验收尺寸")
+            else:
+                out["bboxError"] = "GetBodyBox/GetPartBox 都返回空（空壳零件或无实体）"
     return out
 
 
