@@ -20,6 +20,9 @@ docs 口径：
   · sketch_info 是只读，`doc` 可省（落到活动文档）。
 """
 
+import math
+import time
+
 import sw_com
 from sw_forge_runtime import _sw, _target_doc, _need, log
 
@@ -33,6 +36,28 @@ def op(func):
 
 
 SKETCH_TYPES = ("ProfileFeature", "3DProfileFeature")
+_CLEANUP_BUDGET_DEFAULT_S = 120.0
+_CLEANUP_BUDGET_MAX_S = 170.0
+
+
+def _cleanup_time_budget(args) -> float:
+    raw = args.get("time_budget_s", args.get("time_budget"))
+    if raw is None:
+        return _CLEANUP_BUDGET_DEFAULT_S
+    if isinstance(raw, bool):
+        raise sw_com.SwError("BAD_REQUEST：time_budget_s 必须是正数（秒），不能是布尔值")
+    try:
+        val = float(raw)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("BAD_REQUEST：time_budget_s 必须是数字（秒），收到 %r" % (raw,)) from exc
+    if not math.isfinite(val) or val <= 0:
+        raise sw_com.SwError("BAD_REQUEST：time_budget_s 必须大于 0 秒（收到 %r）" % (raw,))
+    if val > _CLEANUP_BUDGET_MAX_S:
+        raise sw_com.SwError(
+            "BAD_REQUEST：time_budget_s=%.1f 超过安全上限 %.0f 秒（桥 op 总超时 180s，"
+            "需留时间回读并回包）；请拆成多次调用或减小预算"
+            % (val, _CLEANUP_BUDGET_MAX_S))
+    return val
 
 # ------------------------------------------------------------ 内部
 
@@ -376,6 +401,8 @@ def sketch_cleanup(args):
     args:
       doc      必填（本 op 不在 doc_guard 写名单里，自己强制）
       dry_run  true 只列出孤儿，不动模型
+      time_budget_s  本次清理的软预算（秒，默认 120，上限 170）；逐张短批删除，
+                 到点安全停止并回 stoppedEarly/partial/pending，不拖到桥超时
 
     判据：顶层草图特征（ProfileFeature / 3DProfileFeature）的名字不出现在
     任何顶层特征的子特征链（GetFirstSubFeature → GetNextSubFeature）里。
@@ -389,6 +416,7 @@ def sketch_cleanup(args):
     if _value(doc, "GetType") not in (1, None):  # swDocPART = 1
         raise sw_com.SwError("BAD_REQUEST：sketch_cleanup 只支持零件文档")
     dry = bool(args.get("dry_run", False))
+    time_budget_s = _cleanup_time_budget(args)
 
     table = _top_features(doc)
     consumed = _consumed_names(doc)
@@ -403,22 +431,67 @@ def sketch_cleanup(args):
         "dryRun": dry,
         "deleted": [],
         "remaining": orphans,
+        "shortBatch": True,
+        "batchSize": 1,
+        "timeBudgetSec": time_budget_s,
     }
     if dry or not orphans:
         return result
 
     vol_before = _volume_mm3(doc)
-    removed = sw_com.rollback(doc, orphans) or []
+    started = time.monotonic()
+    results = []
+    raw_removed_all = []
+    pending = []
+    stop_reason = None
+    stopped_early = False
+    for idx, name in enumerate(orphans):
+        if time.monotonic() - started >= time_budget_s:
+            pending = list(orphans[idx:])
+            stop_reason = "time_budget"
+            stopped_early = True
+            break
+        t0 = time.monotonic()
+        raw_removed = []
+        err = None
+        removed = False
+        try:
+            raw_removed = sw_com.rollback(doc, [name]) or []
+            raw_removed_all.extend(raw_removed)
+            names_now = {row["name"] for row in _top_features(doc)}
+            removed = bool(name in raw_removed or name not in names_now)
+            if not removed:
+                err = "仍留在树里（被引用/压缩/选不中或删除未生效）"
+        except Exception as exc:  # noqa: BLE001
+            err = "%s: %s" % (type(exc).__name__, str(exc)[:300])
+        elapsed = max(0.0, time.monotonic() - t0)
+        results.append({
+            "name": name, "kind": "orphanSketch", "removed": bool(removed),
+            "elapsed": round(elapsed, 3), "elapsedMs": round(elapsed * 1000.0, 1),
+            "error": err,
+        })
     table2 = _top_features(doc)
     names2 = {row["name"] for row in table2}
     result["deleted"] = [n for n in orphans if n not in names2]
     result["remaining"] = [n for n in orphans if n in names2]
     result["orphanSketches"] = list(result["remaining"])
+    result["results"] = results
+    result["pending"] = pending
+    result["stoppedEarly"] = stopped_early
+    result["partial"] = bool(stopped_early or (result["deleted"] and result["remaining"]))
+    result["stopReason"] = stop_reason
+    result["elapsedSec"] = round(max(0.0, time.monotonic() - started), 3)
     result["volumeBeforeMm3"] = vol_before
     result["volumeAfterMm3"] = _volume_mm3(doc)
     if vol_before is not None and result["volumeAfterMm3"] is not None:
         result["volumeDeltaMm3"] = round(result["volumeAfterMm3"] - vol_before, 4)
-    result["removedRaw"] = removed
+    result["removedRaw"] = raw_removed_all
+    if stopped_early:
+        result["message"] = (
+            "达到时间预算/异常，已安全停止（%s），已删 %d 张，未处理 %d 张：%s；可再次调用接着清"
+            % (stop_reason or "stopped", len(result["deleted"]), len(result["remaining"]),
+               "、".join(result["remaining"]) or "无"))
+        return result
     if result["remaining"]:
         raise sw_com.SwError(
             "CLEANUP_FAILED：%s 没删掉（已删 %s）" % (", ".join(result["remaining"]),
