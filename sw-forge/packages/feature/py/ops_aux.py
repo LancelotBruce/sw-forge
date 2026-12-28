@@ -399,6 +399,7 @@ def sketch_cleanup(args):
         "sketchCount": len(sketches),
         "consumedCount": len(sketches) - len(orphans),
         "orphans": orphans,
+        "orphanSketches": list(orphans),
         "dryRun": dry,
         "deleted": [],
         "remaining": orphans,
@@ -412,6 +413,7 @@ def sketch_cleanup(args):
     names2 = {row["name"] for row in table2}
     result["deleted"] = [n for n in orphans if n not in names2]
     result["remaining"] = [n for n in orphans if n in names2]
+    result["orphanSketches"] = list(result["remaining"])
     result["volumeBeforeMm3"] = vol_before
     result["volumeAfterMm3"] = _volume_mm3(doc)
     if vol_before is not None and result["volumeAfterMm3"] is not None:
