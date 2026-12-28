@@ -101,40 +101,75 @@ def _draw_contour_sheet(slices, out_png, title=""):
     cols = min(n, 3)
     rows = int(math.ceil(n / cols))
     cell = 360
-    sheet = Image.new("RGB", (cols * cell, rows * (cell + 28) + 34), "white")
+    head = 50
+    sheet = Image.new("RGB", (cols * cell, rows * (cell + head) + 36), "white")
     dr = ImageDraw.Draw(sheet)
     dr.text((8, 8), title or "Mesh slices", fill=(30, 30, 30), font=font)
     for i, sl in enumerate(slices):
         r, c = divmod(i, cols)
         ox = c * cell
-        oy = 34 + r * (cell + 28)
-        dr.text((ox + 6, oy + 2), "axis=%s value=%.2f mm  area=%.2f mm2  loops=%d" %
-                (sl["axis"], sl["valueMm"], sl["areaMm2"], len(sl.get("loops") or [])),
+        oy = 36 + r * (cell + head)
+        # 标签分两行，避免相邻格长文本互相覆盖（value/area/loops 单行在 360px 格宽里会溢出）
+        dr.text((ox + 6, oy + 2), "axis=%s value=%.2f mm" % (sl["axis"], sl["valueMm"]),
+                fill=(30, 30, 30), font=font)
+        dr.text((ox + 6, oy + 24), "area=%.2f mm2  loops=%d" % (sl["areaMm2"], len(sl.get("loops") or [])),
                 fill=(30, 30, 30), font=font)
         loops = sl.get("loops") or []
         if not loops:
-            dr.rectangle([ox + 8, oy + 28, ox + cell - 8, oy + cell + 22], outline=(220, 220, 220))
+            dr.rectangle([ox + 8, oy + head, ox + cell - 8, oy + head + cell - 6], outline=(220, 220, 220))
             continue
         pts_all = [p for lp in loops for p in lp["points"]]
         nps = __import__("numpy").asarray(pts_all, dtype=float)
         mn = nps.min(axis=0)
         mx = nps.max(axis=0)
         span = max(mx[0] - mn[0], mx[1] - mn[1], 1e-6)
-        pad = 24
+        pad = 18
         sc = (cell - 2 * pad) / span
         cx = ox + cell / 2.0
-        cy = oy + 28 + (cell - 28) / 2.0
+        cy = oy + head + cell / 2.0
         midx = (mn[0] + mx[0]) / 2.0
         midy = (mn[1] + mx[1]) / 2.0
 
         def mp(p):
             return (cx + (p[0] - midx) * sc, cy - (p[1] - midy) * sc)
 
-        # 先按面积从大到小画：大环浅色填充，小环白填充模拟孔
-        for j, lp in enumerate(sorted(loops, key=lambda x: -x.get("areaMm2", 0))):
+        def _point_in_loop(pt, poly):
+            x, y = float(pt[0]), float(pt[1])
+            xs = poly[:, 0]
+            ys = poly[:, 1]
+            x2 = np.roll(xs, -1)
+            y2 = np.roll(ys, -1)
+            cross = (ys > y) != (y2 > y)
+            if not np.any(cross):
+                return False
+            denom = y2 - ys
+            with np.errstate(divide="ignore", invalid="ignore"):
+                x_hit = (x2 - xs) * (y - ys) / denom + xs
+            return bool(np.sum(cross & (x < x_hit)) % 2 == 1)
+
+        # 按包含深度奇偶着色：偶数层为实体浅色，奇数层为孔白底；
+        # 不能用“按面积排序后交替填色”，否则 3 个独立销/凸台会被误画成孔。
+        loop_pts = []
+        for lp in loops:
+            pts = np.asarray(lp["points"], dtype=float)
+            bbox = (pts[:, 0].min(), pts[:, 0].max(), pts[:, 1].min(), pts[:, 1].max())
+            loop_pts.append((lp, pts, bbox))
+        ordered = []
+        for lp, pts, box in loop_pts:
+            probe = pts[0]
+            depth = 0
+            for olp, opts, obox in loop_pts:
+                if olp is lp or olp.get("areaMm2", 0) <= lp.get("areaMm2", 0):
+                    continue
+                if probe[0] < obox[0] or probe[0] > obox[1] or probe[1] < obox[2] or probe[1] > obox[3]:
+                    continue
+                if _point_in_loop(probe, opts):
+                    depth += 1
+            ordered.append((depth, lp))
+        for depth, lp in sorted(ordered, key=lambda item: -item[1].get("areaMm2", 0)):
             poly = [mp(p) for p in lp["points"]]
             if len(poly) >= 3:
-                fill = (225, 235, 245) if j % 2 == 0 else (255, 255, 255)
+                fill = (225, 235, 245) if depth % 2 == 0 else (255, 255, 255)
                 dr.polygon(poly, fill=fill, outline=(30, 70, 130))
 
     os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
