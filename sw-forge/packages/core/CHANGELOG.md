@@ -1,3 +1,15 @@
+## [未发布] 2026-12-29（装配域动画工具化：`sw_forge_motion` + motion `set_config` + 旋转马达实机修复）
+- 新增 `packages/core/lib/tools/motion.js`（`makeMotionTools`，在 `packages/core/index.js` 与装配工具并列注册，暂归 core 装配域、不单开 motion 包）：JS 工具 `sw_forge_motion` 覆盖 `list/create/set_config/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi`，文本回包显示时长/帧率/播放模式/马达数/结果是否过期。
+- `ops_motion.py` 新增 `set_config`（时长 `duration`/`duration_seconds`、帧率 `frame_rate`/`fps`、播放模式 `play_mode=normal|loop|reciprocate` 或 `loop:true|false`；写后回读校验，不一致报 `SET_CONFIG_FAILED`）；`_summary` 增 `playMode`/`playModeName`（枚举来自本机 `swconst.tlb`：1 Normal / 2 Loop / 3 Reciprocate）；`play` 增可选 `calculate:true` 与 `from_start:true`，重开文档后可先重算再 `SetTime(0)` 播放。
+- 修复旋转马达实机问题：`_set_load_references` 优先 `VT_ARRAY|VT_DISPATCH` 并写后回读非空；`_create_motor` 增 `location_ref`，仅当提供 `relative_component` 时设 `RelativeComponent`；`_action_rotary_motor` 的方向/位置/承载面统一取转子自身圆柱面（`rotor_face`/`rotor_radius_mm` 默认最大圆柱），不再要求旧 `shaft_component`/`shaft_radius_mm`；本机 SW2025 `ConstantSpeedMotor` 按 rad/s 生效，`rpm` 换算 `rpm * pi / 30` 写入并回包 `speedRadPerSec`。
+- 实机（SW2025 SP5.0，行星齿轮箱）：`运动算例 1` 经 `SetDuration(12)`、`SetFrameRate(30)`、`PlayMode=2` 配置后循环播放，跨过 12s 时间回卷；`contract.py --check` OK（105 工具 / 145 op）。`sw_forge_motion` 标 beta（线性马达/AVI 导出未全量验收）。
+
+## [未发布] 2026-12-29（P0/T57/T11：save 受控免重建 + 装配保存前后状态对账/回滚）
+- `save` 新增参数：`rebuild`（默认 true；`false`=受控免重建，跳过 `EditRebuild3`，原地用 `Save2(1)` 静默保存，与 `precheck=true` 不兼容）；`verify`（默认 true；装配体保存前后对账配合数/名称/类型/引用、角度配合 D1、组件位姿，变化报 `SAVE_STATE_CHANGED`，未写盘即中止并恢复内存，已写盘则回滚原文件并恢复内存）；`verify_interference` / `interference_tol_mm3`（默认关闭；附加干涉基线与复测，数量变化或总体积增加超过容差则失败回滚）。
+- 新增 `packages/core/py/save_guard.py`：装配状态快照/比较/恢复与文件备份/回滚；`sw_document.save_in_place_no_rebuild` 负责受控免重建保存（只读/未命名/`NeedsRebuild2=True` 前置拦截，回读脏标记/文件大小）。`document.js` 的 `sw_forge_save` schema 与文字回包同步新参数、`状态校验通过` 摘要。
+- 实机（SW2025 SP5.0，行星齿轮箱测试副本）：`rebuild:false` 保存成功（7 组件/17 配合/LimitAngle1=0°，保留 `guard` 摘要）；`verify_interference:true` 6° 与 0° 保存前后干涉基线一致通过（0° 2 处）；正常重建保存路径亦通过（当前副本未复现 75.83° 跳支路，失败分支由离线回归覆盖）；`golden-regression.ps1` 6 步 PASS、`contract.py --check` OK。
+- 回归：新增 `scripts/regression_save_guard.py` 8 项 PASS（配合/角度/位姿/干涉差异、免重建 Save2(1)、重建后跳支路未写盘拦截并恢复、写盘后失败文件+内存回滚、save-as 新目标回滚）；`regression_save_precheck.py` 6 项 PASS。
+
 ## [未发布] 2026-12-28（V3 工程图 P0–P2 实机验收：_dwg_dim_collect 修复）
 - `sw_drawing_anno._dwg_dim_collect` 恢复 P2 误删的 `view_cache: dict[str, Any] = {}` 初始化——实机 `drawing_dimensions list` 曾报 `NameError: name 'view_cache' is not defined`；修复后实机 5 个模型视图 16 条尺寸正常回读。
 - 回归：`regression_t42_dim_text.py` 新增 `test_dwg_dim_collect_runs`（真实 `_dwg_dim_collect` 路径），13/13 PASS；`contract.py --check` OK（工具 103 / op 143 不变）。

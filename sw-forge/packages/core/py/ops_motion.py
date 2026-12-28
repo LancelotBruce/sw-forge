@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-运动算例（Motion Study）：list / create / rotary_motor / linear_motor /
-calculate / results / validate / play / stop / export_avi。
+运动算例（Motion Study）：list / create / set_config / rotary_motor /
+linear_motor / calculate / results / validate / play / stop / export_avi。
 
-实机口径（SolidWorks 2024 SP0.1）：
+实机口径（SolidWorks 2024 SP0.1 / 2025 SP5.0）：
   - Motion Study 类型库 `swmotionstudy.tlb` 与主 SldWorks 库分开，先 EnsureModule。
   - `GetMotionStudyManager`、`CreateMotionStudy`、`Activate`、`Calculate`、`Play`、
     `Stop` 等零参成员在本机常表现为属性读取并带副作用；`SetDuration`、
@@ -30,6 +30,26 @@ import ops_assembly as _asm
 ASSEMBLY = 2
 ROTARY_MOTOR = 78
 LINEAR_MOTOR = 77
+# swconst.swAnimationPlayMode_e（由本机 swconst.tlb 实读）
+PLAY_MODE_NORMAL = 1
+PLAY_MODE_LOOP = 2
+PLAY_MODE_RECIPROCATE = 3
+_PLAY_MODE_NAMES = {
+    PLAY_MODE_NORMAL: "normal",
+    PLAY_MODE_LOOP: "loop",
+    PLAY_MODE_RECIPROCATE: "reciprocate",
+}
+_PLAY_MODE_VALUES = {
+    "normal": PLAY_MODE_NORMAL,
+    "once": PLAY_MODE_NORMAL,
+    "play_once": PLAY_MODE_NORMAL,
+    "loop": PLAY_MODE_LOOP,
+    "repeat": PLAY_MODE_LOOP,
+    "reciprocate": PLAY_MODE_RECIPROCATE,
+    "bounce": PLAY_MODE_RECIPROCATE,
+    "pingpong": PLAY_MODE_RECIPROCATE,
+    "ping_pong": PLAY_MODE_RECIPROCATE,
+}
 
 _TLB = {"loaded": False, "path": None, "error": None}
 
@@ -283,6 +303,7 @@ def _summary(study):
     except Exception:  # noqa: BLE001
         external_forces = 0
     res, res_err = _results_for(study)
+    play_mode = _safe_int(_invoke(study, "PlayMode"), 0) or None
     row = {
         "name": name,
         "studyType": study_type,
@@ -291,6 +312,8 @@ def _summary(study):
         "playing": playing,
         "time": round(current_time, 4),
         "frameRate": _frame_rate(study),
+        "playMode": play_mode,
+        "playModeName": _PLAY_MODE_NAMES.get(play_mode),
         "featureCount": feat_count,
         "motorFeatureCount": motor_feature_count,
         "reportedMotorCount": reported_motors,
@@ -404,24 +427,42 @@ def _resolve_component(doc, wanted, role="component"):
 
 
 def _set_load_references(md, refs):
+    # 本机 SW2025 SP5.0 实测：LoadReferences 只接受 VT_ARRAY|VT_DISPATCH 的
+    # VARIANT；tuple/list 赋值不报错但读回是 None（马达没有承载对象，算例
+    # 会“计算成功”却全程不动）。必须写后回读，不能用“setter 没抛异常”当成功。
     variants = [
+        ("variant_dispatch", VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH, list(refs))),
+        ("variant_variant", VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, list(refs))),
         ("tuple", tuple(refs)),
         ("list", list(refs)),
-        ("variant_variant", VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, list(refs))),
-        ("variant_dispatch", VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH, list(refs))),
+        ("single", refs[0] if len(refs) == 1 else None),
     ]
     errors = []
     for label, value in variants:
+        if label == "single" and value is None:
+            continue
         try:
             md.LoadReferences = value
-            return label
         except Exception as exc:  # noqa: BLE001
-            errors.append("%s: %s" % (label, exc))
+            errors.append("%s set: %s" % (label, exc))
+            continue
+        try:
+            got = _invoke(md, "LoadReferences")
+        except Exception as exc:  # noqa: BLE001
+            errors.append("%s read: %s" % (label, exc))
+            continue
+        if got is None:
+            errors.append("%s readback=None" % label)
+            continue
+        if isinstance(got, (tuple, list)) and not got:
+            errors.append("%s readback=empty" % label)
+            continue
+        return label
     raise sw_com.SwError("MOTOR_LOADREF_FAILED：设置 LoadReferences 失败（%s）" % "; ".join(errors))
 
 
 def _create_motor(study, def_type, direction_ref, relative_comp, load_ref,
-                  value, reverse=False, name=None):
+                  value, reverse=False, name=None, location_ref=None):
     _activate(study)
     before_count = _safe_int(_invoke(study, "GetMotionFeaturesCount"), 0)
     md = _invoke(study, "CreateDefinition", int(def_type))
@@ -436,8 +477,9 @@ def _create_motor(study, def_type, direction_ref, relative_comp, load_ref,
     if relative_comp is not None:
         md.RelativeComponent = relative_comp
     loc_error = None
+    loc_ref = location_ref if location_ref is not None else load_ref
     try:
-        md.Location = load_ref
+        md.Location = loc_ref
     except Exception as exc:  # noqa: BLE001
         loc_error = str(exc)
     ref_mode = _set_load_references(md, [load_ref])
@@ -662,6 +704,112 @@ def _action_create(doc, args):
     }
 
 
+def _parse_play_mode(args):
+    raw = args.get("play_mode", args.get("mode"))
+    if raw is None and "loop" in args and args.get("loop") is not None:
+        raw = "loop" if bool(args.get("loop")) else "normal"
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        return PLAY_MODE_LOOP if raw else PLAY_MODE_NORMAL
+    if isinstance(raw, (int, float)):
+        value = int(raw)
+        if value in _PLAY_MODE_NAMES:
+            return value
+        raise sw_com.SwError(
+            "BAD_REQUEST：play_mode=%s 不支持（可用：normal/loop/reciprocate 或 1/2/3）" % raw
+        )
+    text = str(raw).strip().lower().replace("-", "_").replace(" ", "_")
+    if text in _PLAY_MODE_VALUES:
+        return _PLAY_MODE_VALUES[text]
+    raise sw_com.SwError(
+        "BAD_REQUEST：play_mode=%s 不支持（可用：normal/loop/reciprocate 或 1/2/3）" % raw
+    )
+
+
+def _action_set_config(doc, args):
+    """修改已有运动算例的时长 / 帧率 / 播放模式（normal|loop|reciprocate），并回读校验。"""
+    mgr = _manager(doc)
+    study, names = _pick_study(mgr, args)
+    duration = None
+    for key in ("duration", "duration_seconds", "seconds"):
+        if args.get(key) is not None:
+            duration = _safe_float(args.get(key), -1.0)
+            break
+    frame_rate = None
+    for key in ("frame_rate", "fps", "frames_per_second"):
+        if args.get(key) is not None:
+            frame_rate = _safe_float(args.get(key), -1.0)
+            break
+    play_mode = _parse_play_mode(args)
+    if duration is None and frame_rate is None and play_mode is None:
+        raise sw_com.SwError(
+            "BAD_REQUEST：set_config 至少需要 duration / frame_rate / play_mode（或 loop）之一"
+        )
+    if duration is not None and duration <= 0:
+        raise sw_com.SwError("BAD_REQUEST：duration 必须大于 0 秒，当前 %s" % args.get("duration", args.get("duration_seconds")))
+    if frame_rate is not None:
+        if frame_rate < 1 or frame_rate > 10000:
+            raise sw_com.SwError("BAD_REQUEST：frame_rate 需在 1~10000 fps，当前 %s" % frame_rate)
+        frame_rate = int(round(frame_rate))
+
+    _activate(study)
+    if bool(_invoke(study, "IsPlaying")):
+        _trigger(study, "Stop")
+        time.sleep(0.05)
+    before = _summary(study)
+    applied = {}
+
+    if duration is not None:
+        raw = _invoke(study, "SetDuration", float(duration))
+        if raw is False:
+            raise sw_com.SwError("SET_CONFIG_FAILED：SetDuration(%s) 返回 False" % duration)
+        applied["durationSeconds"] = round(float(duration), 4)
+        current_time = _safe_float(_invoke(study, "GetTime"), 0.0)
+        if current_time > duration + 1e-6:
+            _invoke(study, "SetTime", 0.0)
+
+    if frame_rate is not None:
+        props = _invoke(study, "GetProperties", _safe_int(_invoke(study, "StudyType"), 1))
+        if props is None:
+            raise sw_com.SwError("SET_CONFIG_FAILED：GetProperties 返回空，无法设置帧率")
+        raw = _invoke(props, "SetFrameRate", int(frame_rate))
+        if raw is False:
+            raise sw_com.SwError("SET_CONFIG_FAILED：SetFrameRate(%s) 返回 False" % frame_rate)
+        applied["frameRate"] = frame_rate
+
+    if play_mode is not None:
+        try:
+            study.PlayMode = int(play_mode)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("SET_CONFIG_FAILED：写入 PlayMode=%s 失败（%s）" % (play_mode, exc))
+        applied["playMode"] = int(play_mode)
+        applied["playModeName"] = _PLAY_MODE_NAMES[play_mode]
+
+    time.sleep(0.03)
+    after = _summary(study)
+    mismatches = []
+    if duration is not None and abs(_safe_float(after.get("durationSeconds"), -1.0) - duration) > 0.002:
+        mismatches.append("durationSeconds 期望 %s 实际 %s" % (round(duration, 4), after.get("durationSeconds")))
+    if frame_rate is not None and _safe_int(after.get("frameRate"), -1) != int(frame_rate):
+        mismatches.append("frameRate 期望 %s 实际 %s" % (frame_rate, after.get("frameRate")))
+    if play_mode is not None and _safe_int(after.get("playMode"), -1) != int(play_mode):
+        mismatches.append("playMode 期望 %s 实际 %s" % (play_mode, after.get("playMode")))
+    if mismatches:
+        raise sw_com.SwError("SET_CONFIG_FAILED：回读校验不一致（%s）" % "；".join(mismatches))
+    return {
+        "action": "set_config",
+        "changed": True,
+        "applied": applied,
+        "before": {
+            k: before.get(k)
+            for k in ("durationSeconds", "frameRate", "playMode", "playModeName", "time", "resultsOutOfDate")
+        },
+        "study": after,
+        "availableStudies": names,
+    }
+
+
 def _component_arg(args, keys, label):
     for key in keys:
         value = args.get(key)
@@ -674,20 +822,12 @@ def _action_rotary_motor(doc, args):
     mgr = _manager(doc)
     study, names = _pick_study(mgr, args)
     _activate(study)
-    shaft_name = _component_arg(args, ("shaft_component", "shaft", "shaft_name", "base_component"), "shaft_component")
     rotor_name = _component_arg(args, ("rotor_component", "rotor", "rotor_name", "moving_component"), "rotor_component")
-    shaft_comp, shaft_full = _resolve_component(doc, shaft_name, "shaft_component")
     rotor_comp, rotor_full = _resolve_component(doc, rotor_name, "rotor_component")
-    shaft_spec = args.get("shaft_face")
-    shaft_radius = args.get("shaft_radius_mm", args.get("shaft_radius"))
-    if shaft_spec is None and shaft_radius is None:
-        raise sw_com.SwError(
-            "BAD_REQUEST：旋转马达需要 shaft_radius_mm（固定件/机架轴圆柱半径）或 shaft_face 面谓词"
-        )
-    shaft_face, shaft_geo = _face_from_args(
-        shaft_comp, shaft_spec, shaft_radius,
-        default_kind="cylinder", label="轴圆柱面",
-    )
+
+    # 旋转马达的方向参考、旋转位置和承载面都取转子自身的圆柱面；SW 的
+    # Motor 属性管理器也是这样选的。旧口径把机架件表面当方向参考/相对件，
+    # 实测会出现“只动一帧/锁死”或运动学不生效，因此这里不再用 shaft_face。
     rotor_spec = args.get("rotor_face")
     rotor_radius = args.get("rotor_radius_mm", args.get("rotor_radius"))
     if rotor_spec is None and rotor_radius is None:
@@ -696,24 +836,44 @@ def _action_rotary_motor(doc, args):
         rotor_comp, rotor_spec, rotor_radius,
         default_kind="cylinder", label="转子圆柱面",
     )
-    direction_ref = _corresponding(shaft_comp, shaft_face, "轴圆柱面")
-    load_ref = _corresponding(rotor_comp, rotor_face, "转子圆柱面")
+    direction_ref = rotor_face
+    load_ref = rotor_face
+    location_ref = rotor_face
+
+    # 可选固定/参考件：仅作为相对参考件，不要求它的面参与马达定义。
+    relative_comp = None
+    relative_full = None
+    rel_name = args.get("relative_component") or args.get("shaft_component") or args.get("base_component")
+    if rel_name:
+        try:
+            relative_comp, relative_full = _resolve_component(doc, rel_name, "relative_component")
+        except sw_com.SwError:
+            if args.get("relative_component"):
+                raise
+            # 旧调用传了 shaft_component 但该件不存在时，不阻断转子自参考马达。
+            relative_comp = None
+
     rpm = _safe_float(args.get("rpm", args.get("speed", 60.0)), 60.0)
+    # SW2025 SP5.0 实机：ConstantSpeedMotor 写入值按 rad/s 生效（传 30 时实测
+    # 太阳轮 0.25s 转 429.7° = 30 rad/s；传 π 时 0.25s 转 45° = 30 rpm）。
+    # 文档标称 RPM 与本机 API 行为不一致，这里按 rpm -> rad/s 换算后写入。
+    speed_rad_s = rpm * math.pi / 30.0
     reverse = bool(args.get("reverse", False))
     motor_name = args.get("motor_name") or args.get("feature_name") or args.get("name")
-    created = _create_motor(study, ROTARY_MOTOR, direction_ref, shaft_comp, load_ref,
-                            rpm, reverse, motor_name)
+    created = _create_motor(study, ROTARY_MOTOR, direction_ref, relative_comp, load_ref,
+                            speed_rad_s, reverse, motor_name, location_ref=location_ref)
     time.sleep(0.03)
     row = _summary(study)
     return {
         "action": "rotary_motor",
         "study": row,
         "availableStudies": names,
-        "shaftComponent": shaft_full,
+        "shaftComponent": relative_full,
         "rotorComponent": rotor_full,
-        "shaftFace": _face_brief(shaft_geo),
+        "shaftFace": None,
         "rotorFace": _face_brief(rotor_geo),
         "rpm": round(rpm, 4),
+        "speedRadPerSec": round(speed_rad_s, 6),
         **created,
     }
 
@@ -1002,12 +1162,26 @@ def _action_play(doc, args):
     mgr = _manager(doc)
     study, names = _pick_study(mgr, args)
     _activate(study)
+    recalculated = None
+    if args.get("calculate"):
+        if bool(_invoke(study, "IsPlaying")):
+            _trigger(study, "Stop")
+            time.sleep(0.05)
+        raw = _trigger(study, "Calculate")
+        recalculated = True if raw is None else bool(raw)
+        if not recalculated:
+            raise sw_com.SwError("PLAY_FAILED：播放前 Calculate 返回 False")
+    from_start = bool(args.get("from_start", args.get("reset_time", False)))
+    if from_start:
+        _invoke(study, "SetTime", 0.0)
     _trigger(study, "Play")
     time.sleep(0.08)
     return {
         "action": "play",
         "study": str(_invoke(study, "Name") or ""),
         "playing": bool(_invoke(study, "IsPlaying")),
+        "fromStart": from_start,
+        "recalculated": recalculated,
         "availableStudies": names,
     }
 
@@ -1095,7 +1269,7 @@ def _action_export_avi(doc, args):
 
 
 def motion(args):
-    """运动算例（Motion Study）：list/create/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi。"""
+    """运动算例（Motion Study）：list/create/set_config/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi。"""
     args = args or {}
     if not (args.get("doc") or args.get("path") or args.get("title")):
         raise sw_com.SwError("DOC_REQUIRED：motion 必须显式带 doc（文档标题或路径），不要依赖活动文档")
@@ -1115,6 +1289,8 @@ def motion(args):
         return _action_list(doc, args)
     if action in ("create", "new", "new_study", "create_study"):
         return _action_create(doc, args)
+    if action in ("set_config", "config", "configure", "set_properties"):
+        return _action_set_config(doc, args)
     if action in ("rotary_motor", "rotary", "rotational_motor", "motor_rotary", "add_rotary_motor"):
         return _action_rotary_motor(doc, args)
     if action in ("linear_motor", "linear", "motor_linear", "add_linear_motor"):
@@ -1132,7 +1308,7 @@ def motion(args):
     if action in ("export_avi", "save_avi", "avi"):
         return _action_export_avi(doc, args)
     raise sw_com.SwError(
-        "BAD_REQUEST：motion action=%s 不支持（可用：list/create/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi）"
+        "BAD_REQUEST：motion action=%s 不支持（可用：list/create/set_config/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi）"
         % action
     )
 

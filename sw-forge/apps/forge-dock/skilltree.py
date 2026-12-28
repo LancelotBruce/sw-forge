@@ -47,7 +47,7 @@ PACKAGES = [
             ]),
             ("装配、运动与实体", "装配、干涉检查、BOM、运动算例与实体布尔。行星齿轮系：4 gear 足够（勿强求 6 gear、勿给行星架加限位防支路）；reverse 以实际驱动方向为准；运动副保存用 Save2(1)（save rebuild:false）；干涉后重开并 rebind_doc:true", [
                 "sw_forge_assembly", "sw_forge_interference_detection",
-                "sw_forge_bill_of_materials", "motion", "combine",
+                "sw_forge_bill_of_materials", "sw_forge_motion", "combine",
             ]),
             ("测量与分析", "质量属性、离线网格测量、设计研究与特征树回读", [
                 "sw_forge_mass_properties", "sw_forge_measure_mesh",

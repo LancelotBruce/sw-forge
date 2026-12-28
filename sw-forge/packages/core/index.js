@@ -34,6 +34,7 @@ import { makeSketchTool, makePlaneTool } from './lib/tools/sketch.js'
 import { makeDimensionTool } from './lib/tools/dimension.js'
 import { makeInspectTool, makeDeliverTools } from './lib/tools/inspect.js'
 import { makeAssemblyTools } from './lib/tools/assembly.js'
+import { makeMotionTools } from './lib/tools/motion.js'
 import { makePropsTools } from './lib/tools/props.js'
 import { makeCaptureTools } from './lib/tools/capture.js'
 import { makeSketchExtraTools } from './lib/tools/sketch_extra.js'
@@ -164,6 +165,7 @@ export async function apply(ctx, config) {
     makeInspectTool({ call }),
     ...makeDeliverTools({ call, ctx, getAttachments: () => attachmentsService }),
     ...makeAssemblyTools({ call }),
+    ...makeMotionTools({ call }),
     ...makePropsTools({ call }),
     // 2026-12-14 补注：这些文件把原先"只有 op、没有工具"的入口挂上来
     ...makeCaptureTools({ call, ctx, getAttachments: () => attachmentsService }),
