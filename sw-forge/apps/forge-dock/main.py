@@ -994,6 +994,127 @@ def _compact_action_status(action: dict) -> str:
     return status_label or status
 
 
+class KeyedTableModel(QAbstractTableModel):
+    """只读小表模型：QTableView 虚拟化绘制，按主键和内容增量刷新。"""
+
+    def __init__(self, headers, prepare, parent=None):
+        super().__init__(parent)
+        self._headers = list(headers)
+        self._prepare = prepare
+        self._rows: list[dict] = []
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._headers)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if (orientation == Qt.Horizontal and role == Qt.DisplayRole
+                and 0 <= section < len(self._headers)):
+            return self._headers[section]
+        return None
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        row = self._rows[index.row()]
+        col = index.column()
+        if col < 0 or col >= len(row["cells"]):
+            return None
+        cell = row["cells"][col]
+        if role in (Qt.DisplayRole, Qt.EditRole):
+            return cell.get("text", "")
+        if role == Qt.TextAlignmentRole:
+            return cell.get("align")
+        if role == Qt.ForegroundRole:
+            color = cell.get("color")
+            return QColor(color) if color else None
+        if role == Qt.ToolTipRole:
+            return cell.get("tip") or None
+        return None
+
+    def set_rows(self, rows):
+        built = []
+        for raw in rows or []:
+            key, cells = self._prepare(raw if isinstance(raw, dict) else {})
+            norm = []
+            for cell in cells or []:
+                norm.append({
+                    "text": str(cell.get("text") or ""),
+                    "align": cell.get("align"),
+                    "color": str(cell.get("color") or ""),
+                    "tip": str(cell.get("tip") or ""),
+                })
+            sig = tuple((c["text"], c["align"], c["color"], c["tip"]) for c in norm)
+            built.append({"key": str(key), "cells": norm, "sig": sig})
+        old = self._rows
+        if not old:
+            if not built:
+                return
+            self.beginInsertRows(QModelIndex(), 0, len(built) - 1)
+            self._rows = built
+            self.endInsertRows()
+            return
+        if not built:
+            self.beginRemoveRows(QModelIndex(), 0, len(old) - 1)
+            self._rows = []
+            self.endRemoveRows()
+            return
+        if len(old) == len(built) and all(o["key"] == b["key"] for o, b in zip(old, built)):
+            changed = [i for i, (o, b) in enumerate(zip(old, built)) if o["sig"] != b["sig"]]
+            if not changed:
+                return
+            self._rows = built
+            last_col = max(0, len(self._headers) - 1)
+            for i in changed:
+                self.dataChanged.emit(self.index(i, 0), self.index(i, last_col))
+            return
+        self.beginResetModel()
+        self._rows = built
+        self.endResetModel()
+
+
+def _prepare_usage_table_row(row: dict):
+    exposure = str(row.get("exposure") or "unknown")
+    exposure_colors = {
+        "tool": theme.COLORS["accent2"],
+        "op_only": theme.COLORS["warn"],
+        "gateway": theme.COLORS["purple"],
+        "unknown": theme.COLORS["muted"],
+    }
+    name = str(row.get("name") or "")
+    cells = [
+        {"text": name},
+        {"text": str(row.get("exposureLabel") or exposure),
+         "align": Qt.AlignCenter,
+         "color": exposure_colors.get(exposure, theme.COLORS["muted"])},
+        {"text": str(row.get("count") or 0),
+         "align": Qt.AlignCenter,
+         "color": theme.COLORS["ok"]},
+        {"text": str(row.get("last") or "—")},
+    ]
+    return name, cells
+
+
+def _prepare_dev_fail_table_row(row: dict):
+    name = str(row.get("name") or "")
+    last = str(row.get("last") or "") or "—"
+    code = str(row.get("code") or "UNKNOWN")
+    msg = str(row.get("msg") or "") or "—"
+    tip = "最近失败：%s\n错误码：%s\n%s" % (last, code, msg)
+    cells = [
+        {"text": name, "tip": tip},
+        {"text": str(row.get("count") or 0), "align": Qt.AlignCenter,
+         "color": theme.COLORS["warn"], "tip": tip},
+        {"text": code, "align": Qt.AlignCenter,
+         "color": theme.COLORS["warn"], "tip": tip},
+        {"text": last, "tip": tip},
+        {"text": msg, "tip": tip},
+    ]
+    return name, cells
+
+
 class ForgeDockWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -1396,21 +1517,21 @@ class ForgeDockWindow(QMainWindow):
         fhint = _muted("读 work/logs/run-*.jsonl 最近 5 个 run")
         fh.addWidget(fhint)
         fv.addLayout(fh)
-        self.fail_table = QTableWidget(0, 4)
-        self.fail_table.setHorizontalHeaderLabels(["时间", "op", "错误码", "信息"])
-        self.fail_table.verticalHeader().setVisible(False)
-        self.fail_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.fail_table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.fail_table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.fail_table.setAlternatingRowColors(True)
-        self.fail_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.fail_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.fail_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        self.fail_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
-        self.fail_table.setMinimumHeight(220)
-        self.fail_table.itemSelectionChanged.connect(self.on_failure_selected)
-        self.fail_table.cellDoubleClicked.connect(lambda *_: self.on_use_failure())
-        fv.addWidget(self.fail_table, 1)
+        self.recent_fail_table = QTableWidget(0, 4)
+        self.recent_fail_table.setHorizontalHeaderLabels(["时间", "op", "错误码", "信息"])
+        self.recent_fail_table.verticalHeader().setVisible(False)
+        self.recent_fail_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.recent_fail_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.recent_fail_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.recent_fail_table.setAlternatingRowColors(True)
+        self.recent_fail_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.recent_fail_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.recent_fail_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.recent_fail_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        self.recent_fail_table.setMinimumHeight(220)
+        self.recent_fail_table.itemSelectionChanged.connect(self.on_failure_selected)
+        self.recent_fail_table.cellDoubleClicked.connect(lambda *_: self.on_use_failure())
+        fv.addWidget(self.recent_fail_table, 1)
         fb = QHBoxLayout()
         self.use_failure_btn = _button("用选中项生成 Bug 报告", primary=True)
         self.use_failure_btn.setEnabled(False)
@@ -3291,10 +3412,8 @@ class ForgeDockWindow(QMainWindow):
         failures = skilltree.normalize_failures(snapshot) if active else {}
         mode = (self.tree_heat_mode.currentData()
                 if hasattr(self, "tree_heat_mode") else "success") or "success"
-        self.tree_canvas.set_usage(usage)
-        self.tree_canvas.set_failures(failures)
-        self.tree_canvas.set_heat_mode(mode)
-        self.tree_canvas.set_heatmap(active)
+        self.tree_canvas.apply_heat_state(
+            usage=usage, failures=failures, mode=mode, heatmap=active)
         if hasattr(self, "tree_heat_legend"):
             if mode == "failure":
                 self.tree_heat_legend.setText(
@@ -3668,8 +3787,10 @@ class ForgeDockWindow(QMainWindow):
             "发现类调用：搜索工具 0 次 · 查看工具说明 0 次")
         uv.addWidget(self.usage_discovery_label)
 
-        self.usage_table = QTableWidget(0, 4)
-        self.usage_table.setHorizontalHeaderLabels(["工具", "暴露类型", "成功次数", "最近成功"])
+        self.usage_table = QTableView()
+        self.usage_model = KeyedTableModel(
+            ["工具", "暴露类型", "成功次数", "最近成功"], _prepare_usage_table_row, self)
+        self.usage_table.setModel(self.usage_model)
         self.usage_table.verticalHeader().setVisible(False)
         self.usage_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.usage_table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -3705,23 +3826,25 @@ class ForgeDockWindow(QMainWindow):
         self.fail_codes_label = _muted("错误码分布：暂无失败/拦截记录。")
         fv.addWidget(self.fail_codes_label)
 
-        self.fail_table = QTableWidget(0, 5)
-        self.fail_table.setHorizontalHeaderLabels(
-            ["工具", "失败/拦截", "最近错误码", "最近失败", "最近说明"])
-        self.fail_table.verticalHeader().setVisible(False)
-        self.fail_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.fail_table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.fail_table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.fail_table.setAlternatingRowColors(True)
-        fail_header = self.fail_table.horizontalHeader()
+        self.dev_fail_table = QTableView()
+        self.dev_fail_model = KeyedTableModel(
+            ["工具", "失败/拦截", "最近错误码", "最近失败", "最近说明"],
+            _prepare_dev_fail_table_row, self)
+        self.dev_fail_table.setModel(self.dev_fail_model)
+        self.dev_fail_table.verticalHeader().setVisible(False)
+        self.dev_fail_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.dev_fail_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.dev_fail_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.dev_fail_table.setAlternatingRowColors(True)
+        fail_header = self.dev_fail_table.horizontalHeader()
         fail_header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         fail_header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         fail_header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         fail_header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         fail_header.setSectionResizeMode(4, QHeaderView.Stretch)
-        self.fail_table.setMinimumHeight(130)
-        self.fail_table.setMaximumHeight(220)
-        fv.addWidget(self.fail_table)
+        self.dev_fail_table.setMinimumHeight(130)
+        self.dev_fail_table.setMaximumHeight(220)
+        fv.addWidget(self.dev_fail_table)
         self.fail_hint = _muted(
             "暂无失败/拦截记录。工具报错、参数校验和需要确认的拦截会单独统计，不影响成功次数。")
         fv.addWidget(self.fail_hint)
@@ -4287,39 +4410,14 @@ class ForgeDockWindow(QMainWindow):
                 tip_lines.append("%s 最近成功：%s" % (name, last))
         self.usage_discovery_label.setToolTip("\n".join(tip_lines))
 
-        self.usage_table.setRowCount(0)
-        exposure_colors = {
-            "tool": theme.COLORS["accent2"],
-            "op_only": theme.COLORS["warn"],
-            "gateway": theme.COLORS["purple"],
-            "unknown": theme.COLORS["muted"],
-        }
-        for row in rows:
-            r = self.usage_table.rowCount()
-            self.usage_table.insertRow(r)
-            exposure = str(row.get("exposure") or "unknown")
-            cells = [
-                row.get("name", ""),
-                row.get("exposureLabel") or exposure,
-                str(row.get("count", 0)),
-                row.get("last", "") or "—",
-            ]
-            for col, value in enumerate(cells):
-                item = QTableWidgetItem(str(value or ""))
-                if col == 1:
-                    item.setTextAlignment(Qt.AlignCenter)
-                    item.setForeground(QColor(exposure_colors.get(exposure, theme.COLORS["muted"])))
-                elif col == 2:
-                    item.setTextAlignment(Qt.AlignCenter)
-                    item.setForeground(QColor(theme.COLORS["ok"]))
-                self.usage_table.setItem(r, col, item)
+        self.usage_model.set_rows(rows)
         if total:
             self.usage_hint.setText(
                 "共 %d 个工具产生过成功调用 · 按成功次数排序 · 暴露类型按当前契约标注" % len(rows))
         else:
             self.usage_hint.setText(
                 "暂无成功使用记录。执行工具并成功返回后，这里会自动 +1。")
-        if hasattr(self, "fail_table"):
+        if hasattr(self, "dev_fail_model"):
             self._render_failure_card(snap, failed_since)
         if hasattr(self, "tree_canvas"):
             self._sync_tree_usage()
@@ -4338,31 +4436,7 @@ class ForgeDockWindow(QMainWindow):
             self.fail_codes_label.setText("错误码分布：" + " · ".join(chips))
         else:
             self.fail_codes_label.setText("错误码分布：暂无失败/拦截记录。")
-        self.fail_table.setRowCount(0)
-        for row in fail_rows:
-            r = self.fail_table.rowCount()
-            self.fail_table.insertRow(r)
-            last = str(row.get("last") or "") or "—"
-            code = str(row.get("code") or "UNKNOWN")
-            msg = str(row.get("msg") or "") or "—"
-            tip = "最近失败：%s\n错误码：%s\n%s" % (last, code, msg)
-            cells = [
-                row.get("name", ""),
-                str(row.get("count", 0)),
-                code,
-                last,
-                msg,
-            ]
-            for col, value in enumerate(cells):
-                item = QTableWidgetItem(str(value or ""))
-                if col == 1:
-                    item.setTextAlignment(Qt.AlignCenter)
-                    item.setForeground(QColor(theme.COLORS["warn"]))
-                elif col == 2:
-                    item.setTextAlignment(Qt.AlignCenter)
-                    item.setForeground(QColor(theme.COLORS["warn"]))
-                item.setToolTip(tip)
-                self.fail_table.setItem(r, col, item)
+        self.dev_fail_model.set_rows(fail_rows)
         if fail_total:
             self.fail_hint.setText(
                 "共 %d 个工具发生失败/拦截 · 按次数排序 · 失败统计起点：%s"
@@ -5355,12 +5429,12 @@ class ForgeDockWindow(QMainWindow):
         self.overview_log.clear()
 
     def _fill_failures(self, rows: list[dict]):
-        self.fail_table.setRowCount(0)
+        self.recent_fail_table.setRowCount(0)
         self._selected_failure = None
         self.use_failure_btn.setEnabled(False)
         for row in rows:
-            r = self.fail_table.rowCount()
-            self.fail_table.insertRow(r)
+            r = self.recent_fail_table.rowCount()
+            self.recent_fail_table.insertRow(r)
             vals = [str(row.get("time") or "")[:19], str(row.get("op") or ""),
                     str(row.get("code") or ""), str(row.get("message") or "")]
             for c, text in enumerate(vals):
@@ -5369,15 +5443,15 @@ class ForgeDockWindow(QMainWindow):
                     item.setData(Qt.UserRole, row)
                 tooltip = text if c == 3 else text
                 item.setToolTip(tooltip)
-                self.fail_table.setItem(r, c, item)
+                self.recent_fail_table.setItem(r, c, item)
 
     def on_failure_selected(self):
-        rows = self.fail_table.selectionModel().selectedRows()
+        rows = self.recent_fail_table.selectionModel().selectedRows()
         if not rows:
             self._selected_failure = None
             self.use_failure_btn.setEnabled(False)
             return
-        item = self.fail_table.item(rows[0].row(), 0)
+        item = self.recent_fail_table.item(rows[0].row(), 0)
         self._selected_failure = item.data(Qt.UserRole) if item else None
         self.use_failure_btn.setEnabled(self._selected_failure is not None)
 

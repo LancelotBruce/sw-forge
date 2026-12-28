@@ -647,6 +647,7 @@ class SkillTreeCanvas(QWidget):
         self._selected_leaf: dict | None = None
         self._layout: dict = {}
         self._hits: list[tuple[str, object, QRectF]] = []
+        self._leaf_rects: dict[str, QRectF] = {}
         self._layout_width = -1
         self._usage: dict[str, dict] = {}
         self._failures: dict[str, dict] = {}
@@ -675,49 +676,52 @@ class SkillTreeCanvas(QWidget):
         self._selected_leaf = None
         self.relayout(force=True)
 
+    def apply_heat_state(self, *, usage=None, failures=None, mode=None, heatmap=None):
+        """批量更新热力数据/模式/开关，只触发一次 relayout，避免数据同变时重排两次。"""
+        old_heatmap = self._heatmap
+        old_mode = self._heat_mode
+        data_changed = False
+        if usage is not None:
+            clean = normalize_usage(usage)
+            if clean != self._usage:
+                self._usage = clean
+                data_changed = True
+        if failures is not None:
+            clean = normalize_failures(failures)
+            if clean != self._failures:
+                self._failures = clean
+                data_changed = True
+        if mode is not None:
+            clean_mode = "failure" if str(mode or "").strip().lower().startswith("fail") else "success"
+            if clean_mode != self._heat_mode:
+                self._heat_mode = clean_mode
+        if heatmap is not None:
+            self._heatmap = bool(heatmap)
+        mode_changed = self._heat_mode != old_mode
+        heatmap_changed = self._heatmap != old_heatmap
+        if heatmap_changed or (self._heatmap and (data_changed or mode_changed)):
+            self.relayout(force=True)
+        elif data_changed or mode_changed:
+            self.update()
+
     def set_usage(self, usage):
         """更新成功调用频次；传 usage 快照或 {工具名: {count,last}}。"""
-        clean = normalize_usage(usage)
-        if clean == self._usage:
-            return
-        self._usage = clean
-        if self._heatmap:
-            self.relayout(force=True)
-        else:
-            self.update()
+        self.apply_heat_state(usage=usage)
 
     def set_failures(self, failures):
         """更新失败/拦截统计；传 usage 快照或 {工具名: {count,last,code,msg}}。"""
-        clean = normalize_failures(failures)
-        if clean == self._failures:
-            return
-        self._failures = clean
-        if self._heatmap:
-            self.relayout(force=True)
-        else:
-            self.update()
+        self.apply_heat_state(failures=failures)
 
     def set_heat_mode(self, mode: str):
         """切换热力指标：success=成功调用次数，failure=失败/拦截次数。"""
-        clean = "failure" if str(mode or "").strip().lower().startswith("fail") else "success"
-        if clean == self._heat_mode:
-            return
-        self._heat_mode = clean
-        if self._heatmap:
-            self.relayout(force=True)
-        else:
-            self.update()
+        self.apply_heat_state(mode=mode)
 
     def heat_mode(self) -> str:
         return self._heat_mode
 
     def set_heatmap(self, enabled: bool):
         """开发者模式专用：开关技能叶频次热力视图（保留状态圆点/标签）。"""
-        enabled = bool(enabled)
-        if enabled == self._heatmap:
-            return
-        self._heatmap = enabled
-        self.relayout(force=True)
+        self.apply_heat_state(heatmap=bool(enabled))
 
     def leaf_usage(self, leaf: dict) -> dict | None:
         return usage_for_leaf(self._usage, leaf)
@@ -811,6 +815,7 @@ class SkillTreeCanvas(QWidget):
             return
         self._layout_width = width
         self._hits = []
+        self._leaf_rects = {}
         if not self._data:
             self._layout = {"height": 200, "empty": "正在读取 contract.json…"}
             self.setFixedHeight(200)
@@ -905,6 +910,7 @@ class SkillTreeCanvas(QWidget):
                 }, bl["chip"]))
                 for leaf, lrect in bl["leaves"]:
                     self._hits.append(("leaf", leaf, lrect))
+                    self._leaf_rects[leaf["name"]] = lrect
             y = card_rect.bottom() + 14
 
         # MCP box at the bottom (not counted as leaves)
@@ -998,6 +1004,7 @@ class SkillTreeCanvas(QWidget):
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.TextAntialiasing, True)
         p.fillRect(self.rect(), QColor("#0B1220"))
+        clip = QRectF(event.rect()).adjusted(-2, -2, 2, 2)
         L = self._layout
         if not L:
             p.end()
@@ -1045,6 +1052,8 @@ class SkillTreeCanvas(QWidget):
         for pl in L["packages"]:
             pkg = pl["pkg"]
             card = pl["rect"]
+            if not clip.intersects(card):
+                continue
             header = pl["header"]
             accent = QColor(pkg["color"])
             # connector to package
@@ -1123,6 +1132,10 @@ class SkillTreeCanvas(QWidget):
                 p.drawLine(QPointF(stem_x, first_cy), QPointF(stem_x, last_cy))
                 for bl in pl["branches"]:
                     chip = bl["chip"]
+                    branch_rect = QRectF(card.left(), chip.top() - 2, card.width(),
+                                         max(float(bl.get("height") or 40), 40) + 4)
+                    if not clip.intersects(branch_rect):
+                        continue
                     cy = chip.center().y()
                     p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 110), 1.3))
                     p.drawLine(QPointF(stem_x, cy), QPointF(chip.left(), cy))
@@ -1148,11 +1161,12 @@ class SkillTreeCanvas(QWidget):
                                self._elide(cnt_text, self._f_branch_cnt, title_w),
                                self._f_branch_cnt, self.C["muted"])
                     for leaf, lrect in bl["leaves"]:
-                        self._paint_leaf(p, leaf, lrect)
+                        if clip.intersects(lrect):
+                            self._paint_leaf(p, leaf, lrect)
 
         # MCP box
         mcp = L.get("mcp")
-        if mcp and not mcp.isEmpty():
+        if mcp and not mcp.isEmpty() and clip.intersects(mcp):
             mid_y = mcp.center().y()
             p.setPen(QPen(QColor("#2A3C5A"), 1.6))
             p.drawLine(QPointF(spine_x, mid_y), QPointF(mcp.left(), mid_y))
@@ -1243,6 +1257,19 @@ class SkillTreeCanvas(QWidget):
         self._text(p, name_rect, name, self._f_leaf, "#FFFFFF" if is_hover else name_color)
 
     # ---------------------------------------------------------------- mouse / tooltip
+    def _update_leaf_rects(self, *leaves):
+        updated = False
+        for leaf in leaves:
+            if not isinstance(leaf, dict):
+                continue
+            rect = self._leaf_rects.get(str(leaf.get("name") or ""))
+            if rect is None:
+                continue
+            self.update(rect.toAlignedRect().adjusted(-3, -3, 3, 3))
+            updated = True
+        if not updated:
+            self.update()
+
     def _hit_at(self, pos: QPointF):
         for kind, obj, rect in reversed(self._hits):
             if rect.adjusted(-2, -2, 2, 2).contains(pos):
@@ -1258,9 +1285,10 @@ class SkillTreeCanvas(QWidget):
         else:
             self.setCursor(Qt.ArrowCursor)
         if leaf is not self._hover_leaf:
+            old_leaf = self._hover_leaf
             self._hover_leaf = leaf
             self.detailChanged.emit(leaf if leaf is not None else self._selected_leaf)
-            self.update()
+            self._update_leaf_rects(old_leaf, leaf)
         if leaf is not None:
             pkg_badge = leaf.get("package", "")
             pkg_title = ""
@@ -1335,9 +1363,10 @@ class SkillTreeCanvas(QWidget):
 
     def leaveEvent(self, event):  # noqa: N802
         if self._hover_leaf is not None:
+            old_leaf = self._hover_leaf
             self._hover_leaf = None
             self.detailChanged.emit(self._selected_leaf)
-            self.update()
+            self._update_leaf_rects(old_leaf)
         QToolTip.hideText()
         super().leaveEvent(event)
 
@@ -1356,9 +1385,10 @@ class SkillTreeCanvas(QWidget):
                     self.detailChanged.emit(self._selected_leaf)
                     return
                 if kind == "leaf":
+                    old_leaf = self._selected_leaf
                     self._selected_leaf = obj
                     self.detailChanged.emit(obj)
-                    self.update()
+                    self._update_leaf_rects(old_leaf, obj)
                     return
         super().mousePressEvent(event)
 

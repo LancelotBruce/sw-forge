@@ -27,6 +27,9 @@ import actions as action_log
 
 EXCLUDED_OPS = frozenset({"doc_tree"})
 STATE_VERSION = 1
+# 开发者模式每 1.5 秒在 UI 线程轮询一次；单文件/单轮都设上限，避免日志积压时卡住界面。
+MAX_FILE_READ_PER_POLL = 256 * 1024
+MAX_TOTAL_READ_PER_POLL = 768 * 1024
 GATEWAY_TOOLS = frozenset({"sw_search_tools", "sw_describe_tool", "sw_call_tool"})
 DISCOVERY_TOOLS = ("sw_search_tools", "sw_describe_tool")
 DISCOVERY_LABELS = {
@@ -389,32 +392,37 @@ class UsageCounter:
         self._state["mcpInitialized"] = True
         self._state.setdefault("discovery", self._empty_discovery())
 
-    def _read_file(self, path: Path) -> bool:
-        """增量读一个 run 文件；返回是否消费了新字节。"""
+    def _read_file(self, path: Path, max_bytes: int = MAX_FILE_READ_PER_POLL) -> int:
+        """增量读一个 run 文件；返回本轮消费的字节数（0 表示无新数据）。"""
         key = str(path)
         files_map = self._state.setdefault("files", {})
         entry = files_map.get(key) if isinstance(files_map.get(key), dict) else {}
         try:
             size = path.stat().st_size
         except OSError:
-            return False
+            return 0
         offset = max(0, int(entry.get("offset") or 0))
         if size < offset:  # 文件被截断/重建，从头再读
             offset = 0
         if size <= offset:
-            return False
+            return 0
+        limit = max(1, int(max_bytes))
         try:
             with open(path, "rb") as fh:
                 fh.seek(offset)
-                data = fh.read()
+                data = fh.read(limit)
         except OSError:
-            return False
+            return 0
         if not data:
-            return False
+            return 0
         # 只消费完整行，最后一行未写完时留给下一次，避免 JSON 半行被丢弃。
         end = data.rfind(b"\n")
         if end < 0:
-            return False
+            if len(data) >= limit and size > offset + len(data):
+                # 单行异常超长：只丢弃本轮这段残片，避免永远卡在这一行。
+                files_map[key] = {"offset": offset + len(data)}
+                return len(data)
+            return 0
         chunk = data[:end + 1]
         files_map[key] = {"offset": offset + len(chunk)}
 
@@ -469,33 +477,37 @@ class UsageCounter:
             if ts and ts >= str(crow.get("last") or ""):
                 crow["last"] = ts
             codes[code] = crow
-        return True
+        return len(chunk)
 
-    def _read_mcp_file(self, path: Path) -> bool:
-        """增量读 forge_mcp.log，只统计发现类工具的成功 END 行。"""
+    def _read_mcp_file(self, path: Path, max_bytes: int = MAX_FILE_READ_PER_POLL) -> int:
+        """增量读 forge_mcp.log，只统计发现类工具的成功 END 行；返回消费字节数。"""
         key = str(path)
         mcp_map = self._state.setdefault("mcpFiles", {})
         entry = mcp_map.get(key) if isinstance(mcp_map.get(key), dict) else {}
         try:
             size = path.stat().st_size
         except OSError:
-            return False
+            return 0
         offset = max(0, int(entry.get("offset") or 0))
         if size < offset:
             offset = 0
         if size <= offset:
-            return False
+            return 0
+        limit = max(1, int(max_bytes))
         try:
             with open(path, "rb") as fh:
                 fh.seek(offset)
-                data = fh.read()
+                data = fh.read(limit)
         except OSError:
-            return False
+            return 0
         if not data:
-            return False
+            return 0
         end = data.rfind(b"\n")
         if end < 0:
-            return False
+            if len(data) >= limit and size > offset + len(data):
+                mcp_map[key] = {"offset": offset + len(data)}
+                return len(data)
+            return 0
         chunk = data[:end + 1]
         mcp_map[key] = {"offset": offset + len(chunk)}
 
@@ -522,7 +534,7 @@ class UsageCounter:
             if ts and ts >= str(row.get("last") or ""):
                 row["last"] = ts
             discovery[tool] = row
-        return True
+        return len(chunk)
 
     def poll(self) -> dict:
         """读新增日志并返回最新快照；首次调用只记录当前文件末尾作为起点。"""
@@ -533,16 +545,25 @@ class UsageCounter:
                 self._baseline(files, mcp_files)
                 return self.snapshot()
             dirty = False
+            budget = MAX_TOTAL_READ_PER_POLL
             for path in files:
-                if self._read_file(path):
+                if budget <= 0:
+                    break
+                used = self._read_file(path, min(MAX_FILE_READ_PER_POLL, budget))
+                if used:
                     dirty = True
+                    budget -= used
             if not self._state.get("mcpInitialized"):
                 self._baseline_mcp(mcp_files)
                 dirty = True
             else:
                 for path in mcp_files:
-                    if self._read_mcp_file(path):
+                    if budget <= 0:
+                        break
+                    used = self._read_mcp_file(path, min(MAX_FILE_READ_PER_POLL, budget))
+                    if used:
                         dirty = True
+                        budget -= used
             if dirty:
                 self._state["updatedAt"] = _now_text()
                 self._save_state()
