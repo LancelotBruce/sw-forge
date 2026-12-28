@@ -1,3 +1,10 @@
+## [未发布] 2026-12-28（T35：真机验收证据包生成器 evidence_pack）
+
+- 新增 `scripts/evidence_pack.py`（纯离线，零 COM，无新 op）：读 run `jsonl` 出真机验收记录骨架（md + `sw-forge.acceptance-evidence.v1` JSON）。自动填 `session` 头（桥 pid / python / 契约版本 / op 数 / opDir）、`git rev-parse --short HEAD`、op 与失败统计（失败码直方图 + 失败明细，含 `msg` 摘要）、按 `journal_mark` 切分的轮次表、文档清单末态（`dirty`/`solids`）、`verify_delivery` 次数与末次 `ok`/`code`、证据索引。
+- 证据索引对每个文档最后一次成功 `save`/`export` 的 `res.receipt.sha256` **重算盘上 sha256 比对**，出 `MATCH` / `SHA_MISMATCH`（save 后又被改）/ `FILE_MISSING`（导出件没落盘）/ `NO_RECEIPT_SHA` 四种判定，与 T32 新鲜度同源。
+- 判断类字段（验收人、预期/实际、`task_status`/`acceptance_status`/`manual_review_required`、结论）一律留 `TODO`，脚本不猜；无 mark 时整段按一轮渲染，坏行跳过并计数。
+- 新增 `docs/skills/sw-forge/references/acceptance-evidence.md`：把 `E:\SW Forge\docs\真机验收记录模板.md` 收进技能包（此前模板只在仓外、SKILL 无引用，分发即丢），补状态三口径、必留证据清单、脚本用法与常见错法；SKILL 决策路由与标准工作流第 5 步接线。
+- 离线自检 `--check` 3 夹具 12 项 PASS（全成功 / 含失败+坏行+`SHA_MISMATCH`+`FILE_MISSING` / 渲染留 10 处以上 `TODO` 且三态口径齐）。
 # 版本记录
 
 ## [未发布] 2026-12-28（T11：`regression_com_quirks.py --live` 实机探针实装并闭环）

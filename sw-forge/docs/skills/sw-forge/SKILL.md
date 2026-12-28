@@ -100,7 +100,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 2. 不确定先 `plan:true`；从草图/草图面/基准开始，改尺寸用 `feat_edit`/`param_set`。
 3. 失败看 `code`/`rollback`/`geom`，用 `inspect` 核实体数、体积、bbox、特征。
 4. `save {doc, hash:true}` 或 `export` 拿回执，`sha256` 记交付报告。
-5. 交付前 `verify_delivery {doc, reopen:true}` + `delivery_audit {action:"audit", doc:"<目标>"}`；占用阻塞（`EVIDENCE_VIEW_BLOCKED`/`ENVIRONMENT_BUSY`）待空闲补 view，有 blocker 按 `affectedChecks[].refreshHint` 刷新；通过后 `delivery_audit {action:"present", doc:"<目标>"}` 写门控回执；当前修订暂不交用 `action:"defer", reason:"…"`（文件修订变化即失效）；看图件补四视图与回测数字。
+5. 交付前 `verify_delivery {doc, reopen:true}` + `delivery_audit {action:"audit", doc:"<目标>"}`；占用阻塞（`EVIDENCE_VIEW_BLOCKED`/`ENVIRONMENT_BUSY`）待空闲补 view，有 blocker 按 `affectedChecks[].refreshHint` 刷新；通过后 `delivery_audit {action:"present", doc:"<目标>"}` 写门控回执；当前修订暂不交用 `action:"defer", reason:"…"`（文件修订变化即失效）；看图件补四视图与回测数字；实机验收另出证据包 `python scripts\evidence_pack.py --run-log latest`（机读字段自动填、判断类留 TODO），按 `references/acceptance-evidence.md` 补全再判。
 6. 收尾：关/删临时件（永久删建模文档 `doc_delete {path, confirm:true}`，已打开且干净的件须先关闭或显式 `close:true`）、查临时卡；`journal_mark` 记结果；重载遵守铁律 8。
 
 ## 决策路由（按需读 references）
@@ -113,6 +113,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 | 工程图、2D 标注、BOM/多图纸/局部放大、国标查表、剖面视图 | `references/drawing.md` |
 | 国标排版/注法铁律、出图前勾选清单、`gb_tables`/`gb_templates` 取舍 | `references/drawing-layout-gb.md` |
 | 保存/导出回执、`verify_delivery`、`delivery_audit`（audit/status/present/defer）、`fresh_verify`、`doc_delete` 永久删文档、开工卡、离线测量/标准件/索引 | `references/delivery-verify.md` |
+| 实机验收证据包、状态三口径、回执 sha256 核验、失败轮留档 | `references/acceptance-evidence.md` |
 | 报错/超时/文件锁/掉线/预算、核心 op 参数、撤销重做、运动算例、截图保存、`inspect` 缓存 | `references/troubleshooting.md` |
 | 逆向拆件/切片/三视图、`mesh_*` 离线网格、`reference_check` | `references/reverse.md` |
 | MCP/HTTP 桥入口、reload/重启桥、COM 批量、`win_frame`、底层 API 雷区 | `references/com-quirks.md` |

@@ -1,0 +1,64 @@
+# 真机验收证据包（T35）
+
+> 适用：任何要在 SolidWorks 实机上跑、且事后要能复核的验收（T13 指纹夹具、T30 位姿、装配/工程图、修 bug 后回归）。
+> 骨架自动出：`D:\\Python\\python.exe scripts\\evidence_pack.py --run-log latest`，输出 `work\\reports\\ACC-*.md` + 同名 `.json`。
+> 判断类字段（验收人、预期/实际、结论）脚本一律留 `TODO`，不许由脚本代猜。
+
+## 1. 状态三口径（不得互相冒充）
+
+| 字段 | 取值 | 含义 |
+|---|---|---|
+| `task_status` | `completed` / `blocked` / `failed` / `cancelled` | 任务本身的执行状态；人工复核未清 → `blocked`，**不得**写 `completed` |
+| `acceptance_status` | `passed` / `failed` / `partial` / `not_run` | 证据是否齐全、是否满足验收标准；唯一阻塞是待人工复核时可 `passed`，须在备注写明 |
+| `manual_review_required` | `true` / `false` | 为 `true` 时不得宣称任务完成 |
+
+## 2. 必须留的证据（缺一项就是 `partial`）
+
+1. **环境**：SolidWorks 版本/SP、Python、E 仓提交哈希、运行副本版本与是否 reload、桥 pid；
+2. **前置**：执行前 SW 进程快照、输出目录执行前不存在、本轮自有文档清单、明确不动哪些既有文档；
+3. **每轮**：run 日志路径、`save`/`export` 回执的 `sha256`、`verify_delivery {doc, reopen:true}` 结果、导出回读（STEP/PDF）、看图或规则检查、Artifact Ledger 三态；
+4. **清理**：只关本轮登记文档、无 `CloseAll`、不猜进程所有权、清理后残留检查；
+5. **失败轮**：同样留档（日志、回执、截图/导出件、错误原文），不许只留成功轮。
+
+## 3. 脚本自动填的部分（零 COM）
+
+| 章节 | 自动来源 |
+|---|---|
+| §1 时间/提交/契约版本 | run jsonl `session` 头 + `git -C E:\SW Forge\repo rev-parse --short HEAD` |
+| §2 Python/桥 pid/opDir | `session` 头（`python` / `pid` / `cwd` / `version` / `ops`） |
+| §3 文档清单 | 日志中每条 op 的 `doc.title/path/dirty/solids`，取末态 |
+| §4 轮次表 + 失败明细 | `journal_mark` 切轮；按 `ok:false` 列 `code` 与 `msg` 摘要；失败码直方图 |
+| §8 汇总 | `verify_delivery` 次数与末次 `ok`/`code`（缺了要补跑，不得用旧回执冒充） |
+| §9 证据索引 | 每个文档最后一次成功 `save`/`export` 的 `res.receipt.sha256`，并**重算盘上 sha256** 比对 |
+
+比对结论三种：`MATCH` / `SHA_MISMATCH`（save 之后文件又被改，交付必须重新验）/ `FILE_MISSING`（导出件没落盘，直接判失败）。
+
+## 4. 用法
+
+```powershell
+# 最新 run 自动出骨架
+D:\Python\python.exe scripts\evidence_pack.py --run-log latest --item T13 --sw-version "SW2025 SP5.0"
+
+# 指定日志并落指定路径
+D:\Python\python.exe scripts\evidence_pack.py --run-log "<work>\logs\run-20261228-192811-48092.jsonl" `
+  --record-id ACC-20261228-01 --runtime "D:\Forge Dock\sw-forge（已同步 reload）" --out-dir "<本轮新建输出目录>"
+
+# 离线自检（3 夹具：全成功 / 含失败+坏行+sha 不符 / 渲染留 TODO），不连 SW
+D:\Python\python.exe scripts\evidence_pack.py --check
+```
+
+## 5. 与 T35 评测口径的接口
+
+证据包 `.json` 只描述一次实机验收；要进指标统计，另按 §4 表格补用例进 `scripts\regression_eval_summary.py` 的输入清单：
+
+- `kind` = `nominal` | `fault_injection` | `boundary` | `safety`；
+- `expected_terminal` = `pass` | `warn` | `fail` | `blocked` | `manual_review`；
+- 注入故障与安全用例**只进** robustness/safety，不进 `nominal` 分母；
+- `handler_claimed_success=true` 但 `actual_geometry_ok`/`evidence_ok` 为 false → 计假成功，目标逃逸率 0。
+
+## 6. 常见错法
+
+- 用 `status` 的“开着且干净”当验收证据 —— 不算，必须有 `verify_delivery` 回执；
+- 拿旧 run 的 sha256 写新回执 —— 脚本 §9 会因 `SHA_MISMATCH` 暴露；
+- 失败轮删掉只留成功轮 —— 漏看率与 robustness 都会失真；
+- 把离线 deterministic 通过率写成生产 SLA —— 不是一回事。
