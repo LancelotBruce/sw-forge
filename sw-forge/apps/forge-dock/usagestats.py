@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -26,7 +27,10 @@ from pathlib import Path
 import actions as action_log
 
 EXCLUDED_OPS = frozenset({"doc_tree"})
-STATE_VERSION = 1
+STATE_VERSION = 2
+SUPPORTED_STATE_VERSIONS = (1, 2)
+HEAT_WINDOWS = (("7", 7), ("30", 30), ("all", None))
+HEAT_RANGE_LABELS = {"7": "近7天", "30": "近30天", "all": "累计"}
 # 开发者模式每 1.5 秒在 UI 线程轮询一次；单文件/单轮都设上限，避免日志积压时卡住界面。
 MAX_FILE_READ_PER_POLL = 256 * 1024
 MAX_TOTAL_READ_PER_POLL = 768 * 1024
@@ -92,6 +96,77 @@ def classify_exposure(name: str) -> str:
 
 def _now_text() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _today_text() -> str:
+    return time.strftime("%Y-%m-%d")
+
+
+def _day_of(ts) -> str:
+    """从日志时间戳取 YYYY-MM-DD；缺失或异常时落到当天。"""
+    text = str(ts or "").strip()
+    if len(text) >= 10 and re.match(r"^\d{4}-\d{2}-\d{2}$", text[:10]):
+        return text[:10]
+    return _today_text()
+
+
+def _empty_daily_bucket() -> dict:
+    return {"tools": {}, "failures": {}, "failureCodes": {}, "discovery": {}}
+
+
+def _clean_daily(raw) -> dict:
+    """清理每日分桶：{day: {tools, failures, failureCodes, discovery}}。"""
+    if not isinstance(raw, dict):
+        return {}
+    clean = {}
+    for day, bucket in raw.items():
+        if not isinstance(day, str) or not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
+            continue
+        if not isinstance(bucket, dict):
+            continue
+        out = _empty_daily_bucket()
+        for section in out:
+            rows = bucket.get(section)
+            if not isinstance(rows, dict):
+                continue
+            for name, val in rows.items():
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                if isinstance(val, dict):
+                    val = val.get("count")
+                try:
+                    count = max(0, int(val or 0))
+                except (TypeError, ValueError):
+                    count = 0
+                if count:
+                    out[section][name.strip()] = count
+        if any(out[section] for section in out):
+            clean[day] = out
+    return dict(sorted(clean.items()))
+
+
+def _daily_add(daily: dict, day: str, section: str, name: str, amount: int = 1) -> None:
+    day = day or _today_text()
+    bucket = daily.get(day)
+    if not isinstance(bucket, dict):
+        bucket = _empty_daily_bucket()
+        daily[day] = bucket
+    rows = bucket.get(section)
+    if not isinstance(rows, dict):
+        rows = {}
+        bucket[section] = rows
+    rows[name] = max(0, int(rows.get(name) or 0)) + int(amount)
+
+
+def _daily_sum(daily: dict, section: str, name: str) -> int:
+    total = 0
+    for bucket in daily.values():
+        if not isinstance(bucket, dict):
+            continue
+        rows = bucket.get(section)
+        if isinstance(rows, dict):
+            total += max(0, int(rows.get(name) or 0))
+    return total
 
 
 def _normalize_mcp_ts(prefix: str) -> str:
@@ -243,6 +318,7 @@ class UsageCounter:
             "failures": {},
             "failureCodes": {},
             "discovery": self._empty_discovery(),
+            "daily": {},
             "files": {},
             "mcpFiles": {},
         }
@@ -261,7 +337,8 @@ class UsageCounter:
         try:
             if self._state_path.is_file():
                 raw = json.loads(self._state_path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict) and int(raw.get("version") or 0) == STATE_VERSION:
+                raw_version = int(raw.get("version") or 0) if isinstance(raw, dict) else 0
+                if raw_version in SUPPORTED_STATE_VERSIONS:
                     state = self._empty_state()
                     state["initialized"] = bool(raw.get("initialized"))
                     state["mcpInitialized"] = bool(raw.get("mcpInitialized"))
@@ -352,10 +429,159 @@ class UsageCounter:
                         }
                     state["files"] = _load_offset_map(raw.get("files"))
                     state["mcpFiles"] = _load_offset_map(raw.get("mcpFiles"))
+                    daily = self._canonicalize_daily(_clean_daily(raw.get("daily")))
+                    if raw_version < STATE_VERSION or "daily" not in raw:
+                        # v1 升级：保留累计总账，并从现有日志回填每日分桶；缺失的旧日志
+                        # 归到统计起点当天，保证“累计”不变、历史时间窗也能用。
+                        state["daily"] = self._backfill_daily_from_logs(state)
+                        self._state_dirty = True
+                    else:
+                        state["daily"] = daily
                     return state
         except Exception:  # noqa: BLE001
             pass
         return self._empty_state()
+
+    def _increment_daily(self, day, section: str, name: str, amount: int = 1) -> None:
+        if not name:
+            return
+        daily = self._state.setdefault("daily", {})
+        _daily_add(daily, _day_of(day), section, str(name), amount)
+
+    def _canonicalize_daily(self, daily: dict) -> dict:
+        """把每日分桶里的工具名/错误码按与累计总账相同的口径归一。"""
+        for bucket in (daily or {}).values():
+            if not isinstance(bucket, dict):
+                continue
+            for section in ("tools", "failures"):
+                rows = bucket.get(section) if isinstance(bucket.get(section), dict) else {}
+                clean = {}
+                for name, count in rows.items():
+                    canonical = self._canonical_tool(name) or name
+                    clean[canonical] = int(clean.get(canonical) or 0) + int(count or 0)
+                bucket[section] = clean
+            codes = bucket.get("failureCodes") if isinstance(bucket.get("failureCodes"), dict) else {}
+            clean_codes = {}
+            for code, count in codes.items():
+                key = str(code).strip().upper() or "UNKNOWN"
+                clean_codes[key] = int(clean_codes.get(key) or 0) + int(count or 0)
+            bucket["failureCodes"] = clean_codes
+        return daily
+
+    def _backfill_daily_from_logs(self, state: dict) -> dict:
+        """v1→v2 迁移用：按现有日志回填每日分桶，再按累计总账对齐。"""
+        daily = {}
+        started = str(state.get("startedAt") or "")[:19]
+        failure_started = str(state.get("failureStartedAt") or state.get("startedAt") or "")[:19]
+        updated = str(state.get("updatedAt") or "")[:19]
+        for path in discover_run_files(self._logs_dir):
+            try:
+                lines = path.read_bytes().decode("utf-8-sig", errors="replace").splitlines()
+            except OSError:
+                continue
+            for raw_line in lines:
+                if not raw_line.strip():
+                    continue
+                try:
+                    rec = json.loads(raw_line)
+                except Exception:  # noqa: BLE001
+                    continue
+                if not isinstance(rec, dict) or rec.get("kind") != "op":
+                    continue
+                op = str(rec.get("op") or "").strip().lower()
+                if not op or op in self._excluded:
+                    continue
+                ts = str(rec.get("t") or "").strip()
+                tkey = ts[:19]
+                if updated and tkey and tkey > updated:
+                    continue
+                try:
+                    tool = str(self._tool_mapper(op) or op)
+                except Exception:  # noqa: BLE001
+                    tool = op
+                tool = self._canonical_tool(tool) or tool
+                if not tool:
+                    continue
+                day = _day_of(ts)
+                if rec.get("ok") is True:
+                    if started and tkey and tkey < started:
+                        continue
+                    _daily_add(daily, day, "tools", tool, 1)
+                else:
+                    if failure_started and tkey and tkey < failure_started:
+                        continue
+                    code = str(rec.get("code") or "UNKNOWN").strip().upper() or "UNKNOWN"
+                    _daily_add(daily, day, "failures", tool, 1)
+                    _daily_add(daily, day, "failureCodes", code, 1)
+        for path in discover_mcp_files(self._logs_dir):
+            try:
+                lines = path.read_bytes().decode("utf-8-sig", errors="replace").splitlines()
+            except OSError:
+                continue
+            for raw_line in lines:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                match = _MCP_END_RE.search(line)
+                if not match:
+                    continue
+                tool = match.group(2)
+                if tool not in DISCOVERY_TOOLS:
+                    continue
+                if match.group(4).lower() not in ("true", "1", "yes", "ok"):
+                    continue
+                ts_match = _MCP_TS_RE.match(line)
+                ts = _normalize_mcp_ts(ts_match.group(1) if ts_match else "")
+                tkey = ts[:19]
+                if updated and tkey and tkey > updated:
+                    continue
+                if started and tkey and tkey < started:
+                    continue
+                _daily_add(daily, _day_of(ts), "discovery", tool, 1)
+        return self._reconcile_daily_with_totals(daily, state)
+
+    @staticmethod
+    def _reconcile_daily_with_totals(daily: dict, state: dict) -> dict:
+        """逐项对齐每日分桶与累计总账，避免日志缺失/重复导致时间窗超过累计。"""
+        categories = (
+            ("tools", state.get("tools") or {},
+             str(state.get("startedAt") or "")[:10]),
+            ("failures", state.get("failures") or {},
+             str(state.get("failureStartedAt") or state.get("startedAt") or "")[:10]),
+            ("failureCodes", state.get("failureCodes") or {},
+             str(state.get("failureStartedAt") or state.get("startedAt") or "")[:10]),
+            ("discovery", state.get("discovery") or {},
+             str(state.get("startedAt") or "")[:10]),
+        )
+        for section, rows_total, legacy_day in categories:
+            legacy_day = legacy_day or _today_text()
+            for name, row in rows_total.items():
+                if not isinstance(row, dict):
+                    continue
+                total = max(0, int(row.get("count") or 0))
+                if not total:
+                    continue
+                current = _daily_sum(daily, section, name)
+                if current < total:
+                    _daily_add(daily, legacy_day, section, name, total - current)
+                elif current > total:
+                    remaining = total
+                    for day in sorted(daily, reverse=True):
+                        bucket = daily.get(day) or {}
+                        section_rows = bucket.get(section)
+                        if not isinstance(section_rows, dict) or name not in section_rows:
+                            continue
+                        keep = min(int(section_rows.get(name) or 0), remaining)
+                        if keep:
+                            section_rows[name] = keep
+                            remaining -= keep
+                        else:
+                            section_rows.pop(name, None)
+                        if remaining <= 0:
+                            break
+        return {day: bucket for day, bucket in sorted(daily.items())
+                if any(bucket.get(section) for section in ("tools", "failures",
+                                                          "failureCodes", "discovery"))}
 
     def _save_state(self, force: bool = False) -> None:
         if not force and not self._state.get("initialized"):
@@ -383,6 +609,7 @@ class UsageCounter:
             "failures": {},
             "failureCodes": {},
             "discovery": self._empty_discovery(),
+            "daily": {},
             "files": _baseline_offsets(files),
             "mcpFiles": _baseline_offsets(mcp_files),
         })
@@ -445,6 +672,7 @@ class UsageCounter:
             except Exception:  # noqa: BLE001
                 tool = op
             ts = str(rec.get("t") or "").strip()
+            day = _day_of(ts)
             if rec.get("ok") is True:
                 tools = self._state.setdefault("tools", {})
                 row = tools.get(tool)
@@ -455,6 +683,7 @@ class UsageCounter:
                     row["last"] = ts
                 tools[tool] = row
                 self._state["total"] = int(self._state.get("total") or 0) + 1
+                self._increment_daily(day, "tools", tool, 1)
                 continue
             code = str(rec.get("code") or "UNKNOWN").strip().upper() or "UNKNOWN"
             msg = str(rec.get("msg") or "").strip()
@@ -479,6 +708,8 @@ class UsageCounter:
             if ts and ts >= str(crow.get("last") or ""):
                 crow["last"] = ts
             codes[code] = crow
+            self._increment_daily(day, "failures", tool, 1)
+            self._increment_daily(day, "failureCodes", code, 1)
         return len(chunk)
 
     def _read_mcp_file(self, path: Path, max_bytes: int = MAX_FILE_READ_PER_POLL) -> int:
@@ -536,6 +767,7 @@ class UsageCounter:
             if ts and ts >= str(row.get("last") or ""):
                 row["last"] = ts
             discovery[tool] = row
+            self._increment_daily(_day_of(ts), "discovery", tool, 1)
         return len(chunk)
 
     def poll(self) -> dict:
@@ -579,77 +811,156 @@ class UsageCounter:
             self._baseline(files, mcp_files)
             return self.snapshot()
 
+    def _build_view(self, days=None) -> dict:
+        """构建累计（days=None）或按近 N 天聚合的统计视图。"""
+        if days is None:
+            range_key, range_label = "all", HEAT_RANGE_LABELS["all"]
+            start_day = end_day = ""
+            tool_counts = None
+            failure_counts = None
+            code_counts = None
+            disc_counts = None
+        else:
+            days = max(1, int(days))
+            today = datetime.date.today()
+            start = today - datetime.timedelta(days=days - 1)
+            range_key = str(days)
+            range_label = HEAT_RANGE_LABELS.get(range_key, "近%d天" % days)
+            start_day, end_day = start.isoformat(), today.isoformat()
+            tool_counts, failure_counts, code_counts, disc_counts = {}, {}, {}, {}
+            for day, bucket in (self._state.get("daily") or {}).items():
+                try:
+                    d = datetime.date.fromisoformat(str(day))
+                except ValueError:
+                    continue
+                if d < start or d > today or not isinstance(bucket, dict):
+                    continue
+                for section, target in (("tools", tool_counts), ("failures", failure_counts),
+                                        ("failureCodes", code_counts), ("discovery", disc_counts)):
+                    rows = bucket.get(section)
+                    if not isinstance(rows, dict):
+                        continue
+                    for name, val in rows.items():
+                        count = max(0, int(val or 0))
+                        if count:
+                            target[str(name)] = target.get(str(name), 0) + count
+
+        state_tools = self._state.get("tools") or {}
+        rows = []
+        if tool_counts is None:
+            tool_pairs = ((name, int(row.get("count") or 0))
+                          for name, row in state_tools.items() if isinstance(row, dict))
+        else:
+            tool_pairs = tool_counts.items()
+        for name, count in tool_pairs:
+            if count <= 0:
+                continue
+            meta = state_tools.get(name) if isinstance(state_tools.get(name), dict) else {}
+            exposure = classify_exposure(name)
+            rows.append({
+                "name": str(name),
+                "count": int(count),
+                "last": str(meta.get("last") or ""),
+                "exposure": exposure,
+                "exposureLabel": EXPOSURE_LABELS.get(exposure, EXPOSURE_LABELS["unknown"]),
+            })
+        rows.sort(key=lambda row: (-row["count"], row["name"].lower()))
+
+        state_failures = self._state.get("failures") or {}
+        failure_rows = []
+        if failure_counts is None:
+            failure_pairs = ((name, int(row.get("count") or 0))
+                             for name, row in state_failures.items() if isinstance(row, dict))
+        else:
+            failure_pairs = failure_counts.items()
+        for name, count in failure_pairs:
+            if count <= 0:
+                continue
+            meta = state_failures.get(name) if isinstance(state_failures.get(name), dict) else {}
+            exposure = classify_exposure(name)
+            failure_rows.append({
+                "name": str(name),
+                "count": int(count),
+                "last": str(meta.get("last") or ""),
+                "code": str(meta.get("code") or "UNKNOWN"),
+                "msg": str(meta.get("msg") or ""),
+                "exposure": exposure,
+                "exposureLabel": EXPOSURE_LABELS.get(exposure, EXPOSURE_LABELS["unknown"]),
+            })
+        failure_rows.sort(key=lambda row: (-row["count"], row["name"].lower()))
+
+        state_codes = self._state.get("failureCodes") or {}
+        error_codes = []
+        if code_counts is None:
+            code_pairs = ((code, int(row.get("count") or 0))
+                          for code, row in state_codes.items() if isinstance(row, dict))
+        else:
+            code_pairs = code_counts.items()
+        for code, count in code_pairs:
+            if count <= 0:
+                continue
+            meta = state_codes.get(code) if isinstance(state_codes.get(code), dict) else {}
+            error_codes.append({
+                "code": str(code),
+                "count": int(count),
+                "last": str(meta.get("last") or ""),
+            })
+        error_codes.sort(key=lambda row: (-row["count"], row["code"].upper()))
+
+        state_discovery = self._state.get("discovery") or {}
+        discovery_rows = []
+        for name in DISCOVERY_TOOLS:
+            if disc_counts is None:
+                meta = state_discovery.get(name) if isinstance(state_discovery.get(name), dict) else {}
+                count = max(0, int(meta.get("count") or 0))
+                last = str(meta.get("last") or "")
+            else:
+                meta = state_discovery.get(name) if isinstance(state_discovery.get(name), dict) else {}
+                count = max(0, int(disc_counts.get(name) or 0))
+                last = str(meta.get("last") or "") if count else ""
+            discovery_rows.append({
+                "name": name,
+                "label": DISCOVERY_LABELS.get(name, name),
+                "count": count,
+                "last": last,
+            })
+
+        return {
+            "range": range_key,
+            "rangeLabel": range_label,
+            "startDate": start_day,
+            "endDate": end_day,
+            "total": sum(row["count"] for row in rows),
+            "tools": rows,
+            "failTotal": sum(row["count"] for row in failure_rows),
+            "failures": failure_rows,
+            "errorCodes": error_codes,
+            "discovery": discovery_rows,
+            "discoveryTotal": sum(row["count"] for row in discovery_rows),
+        }
+
     def snapshot(self) -> dict:
         with self._lock:
-            rows = []
-            for name, row in (self._state.get("tools") or {}).items():
-                if not isinstance(row, dict):
+            base = self._build_view(None)
+            windows = {"all": base}
+            for key, days in HEAT_WINDOWS:
+                if key == "all":
                     continue
-                count = int(row.get("count") or 0)
-                if count <= 0:
-                    continue
-                exposure = classify_exposure(name)
-                rows.append({
-                    "name": str(name),
-                    "count": count,
-                    "last": str(row.get("last") or ""),
-                    "exposure": exposure,
-                    "exposureLabel": EXPOSURE_LABELS.get(exposure, EXPOSURE_LABELS["unknown"]),
-                })
-            rows.sort(key=lambda row: (-row["count"], row["name"].lower()))
-            failure_rows = []
-            for name, row in (self._state.get("failures") or {}).items():
-                if not isinstance(row, dict):
-                    continue
-                count = int(row.get("count") or 0)
-                if count <= 0:
-                    continue
-                exposure = classify_exposure(name)
-                failure_rows.append({
-                    "name": str(name),
-                    "count": count,
-                    "last": str(row.get("last") or ""),
-                    "code": str(row.get("code") or "UNKNOWN"),
-                    "msg": str(row.get("msg") or ""),
-                    "exposure": exposure,
-                    "exposureLabel": EXPOSURE_LABELS.get(exposure, EXPOSURE_LABELS["unknown"]),
-                })
-            failure_rows.sort(key=lambda row: (-row["count"], row["name"].lower()))
-            error_codes = []
-            for code, row in (self._state.get("failureCodes") or {}).items():
-                if not isinstance(row, dict):
-                    continue
-                count = int(row.get("count") or 0)
-                if count <= 0:
-                    continue
-                error_codes.append({
-                    "code": str(code),
-                    "count": count,
-                    "last": str(row.get("last") or ""),
-                })
-            error_codes.sort(key=lambda row: (-row["count"], row["code"].upper()))
-            discovery_rows = []
-            discovery = self._state.get("discovery") or {}
-            for name in DISCOVERY_TOOLS:
-                row = discovery.get(name) if isinstance(discovery.get(name), dict) else {}
-                discovery_rows.append({
-                    "name": name,
-                    "label": DISCOVERY_LABELS.get(name, name),
-                    "count": max(0, int(row.get("count") or 0)),
-                    "last": str(row.get("last") or ""),
-                })
+                windows[key] = self._build_view(days)
             return {
                 "initialized": bool(self._state.get("initialized")),
                 "startedAt": str(self._state.get("startedAt") or ""),
                 "failureStartedAt": str(self._state.get("failureStartedAt") or ""),
                 "updatedAt": str(self._state.get("updatedAt") or ""),
-                "total": int(self._state.get("total") or 0),
-                "tools": rows,
-                "failTotal": sum(row["count"] for row in failure_rows),
-                "failures": failure_rows,
-                "errorCodes": error_codes,
-                "discovery": discovery_rows,
-                "discoveryTotal": sum(row["count"] for row in discovery_rows),
+                "total": base["total"],
+                "tools": base["tools"],
+                "failTotal": base["failTotal"],
+                "failures": base["failures"],
+                "errorCodes": base["errorCodes"],
+                "discovery": base["discovery"],
+                "discoveryTotal": base["discoveryTotal"],
+                "windows": windows,
+                "dailyDays": len(self._state.get("daily") or {}),
                 "trackedFiles": len(self._state.get("files") or {}),
                 "trackedMcpFiles": len(self._state.get("mcpFiles") or {}),
             }

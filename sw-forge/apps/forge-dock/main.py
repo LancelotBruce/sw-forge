@@ -3203,6 +3203,16 @@ class ForgeDockWindow(QMainWindow):
         self.tree_heat_mode.setVisible(False)
         self.tree_heat_mode.currentIndexChanged.connect(self._on_tree_heat_mode_changed)
         row1.addWidget(self.tree_heat_mode)
+        self.tree_heat_range = QComboBox()
+        self.tree_heat_range.addItem("近7天", "7")
+        self.tree_heat_range.addItem("近30天", "30")
+        self.tree_heat_range.addItem("累计", "all")
+        self.tree_heat_range.setMinimumWidth(96)
+        self.tree_heat_range.setToolTip(
+            "热力统计时间范围：近7天 / 近30天 / 累计；累计总账始终保留")
+        self.tree_heat_range.setVisible(False)
+        self.tree_heat_range.currentIndexChanged.connect(self._on_tree_heat_range_changed)
+        row1.addWidget(self.tree_heat_range)
         row1.addStretch(1)
         self.tree_expand_btn = _button("展开全部", ghost=True)
         self.tree_collapse_btn = _button("折叠全部", ghost=True)
@@ -3412,40 +3422,42 @@ class ForgeDockWindow(QMainWindow):
                     and hasattr(self, "tree_heat_check")
                     and self.tree_heat_check.isChecked())
 
+    def _tree_heat_range_key(self) -> str:
+        key = (self.tree_heat_range.currentData()
+               if hasattr(self, "tree_heat_range") else "7") or "7"
+        return key if key in skilltree.HEAT_RANGE_LABELS else "7"
+
     def _sync_tree_usage(self):
-        """把成功频次/失败统计同步给技能树；非开发者模式或未勾选热力时清空。"""
+        """把当前时间窗的成功频次/失败统计同步给技能树；总累计快照仍保留。"""
         if not hasattr(self, "tree_canvas"):
             return
         active = self._tree_heat_active()
         snapshot = self._usage_snapshot or {}
-        usage = skilltree.normalize_usage(snapshot) if active else {}
-        failures = skilltree.normalize_failures(snapshot) if active else {}
+        range_key = self._tree_heat_range_key()
+        windows = snapshot.get("windows") if isinstance(snapshot.get("windows"), dict) else {}
+        view = windows.get(range_key) if isinstance(windows.get(range_key), dict) else snapshot
+        usage = skilltree.normalize_usage(view) if active else {}
+        failures = skilltree.normalize_failures(view) if active else {}
         mode = (self.tree_heat_mode.currentData()
                 if hasattr(self, "tree_heat_mode") else "success") or "success"
         self.tree_canvas.apply_heat_state(
-            usage=usage, failures=failures, mode=mode, heatmap=active)
+            usage=usage, failures=failures, mode=mode, heatmap=active,
+            range_key=range_key)
         if hasattr(self, "tree_heat_legend"):
-            if mode == "failure":
-                self.tree_heat_legend.setText(
-                    "<span style='color:#8EA3C2'>失败热力：</span>"
-                    "<span style='color:#FF3B6B'>●</span> 30+　"
-                    "<span style='color:#FF5C7A'>●</span> 10–29　"
-                    "<span style='color:#FF7A5C'>●</span> 3–9　"
-                    "<span style='color:#D97757'>●</span> 1–2　"
-                    "<span style='color:#5E708A'>●</span> 0")
-                self.tree_heat_legend.setToolTip(
-                    "失败/拦截次数档位：0 / 1–2 / 3–9 / 10–29 / 30+；"
-                    "角标 !N 为失败/拦截次数，成功次数见悬停与详情")
-            else:
-                self.tree_heat_legend.setText(
-                    "<span style='color:#8EA3C2'>成功频次：</span>"
-                    "<span style='color:#FF6B9D'>●</span> 100+　"
-                    "<span style='color:#C77BFF'>●</span> 40–99　"
-                    "<span style='color:#8B7BFF'>●</span> 10–39　"
-                    "<span style='color:#5B8DEF'>●</span> 1–9　"
-                    "<span style='color:#5E708A'>●</span> 0")
-                self.tree_heat_legend.setToolTip(
-                    "成功调用次数档位：0 / 1–9 / 10–39 / 40–99 / 100+；叶底细条随档位增长")
+            failure_mode = str(mode).lower().startswith("fail")
+            range_label = skilltree.HEAT_RANGE_LABELS.get(range_key, "累计")
+            bins = skilltree.heat_bin_labels(mode, range_key)
+            styles = skilltree.FAIL_HEAT_STYLES if failure_mode else skilltree.HEAT_STYLES
+            title = "失败热力" if failure_mode else "%s成功频次" % range_label
+            spans = ["<span style='color:#8EA3C2'>%s：</span>" % title]
+            for hs, label in zip(reversed(styles), reversed(bins)):
+                spans.append("<span style='color:%s'>●</span> %s　"
+                             % (hs["bar"], html_escape(label)))
+            self.tree_heat_legend.setText("".join(spans).rstrip("　"))
+            self.tree_heat_legend.setToolTip(
+                "时间范围：%s（累计总账保留）｜%s次数档位：%s；"
+                "叶底细条随档位增长，悬停/详情同时显示累计次数"
+                % (range_label, "失败/拦截" if failure_mode else "成功", " / ".join(bins)))
             self.tree_heat_legend.setVisible(active)
 
     def _on_tree_heat_mode_changed(self, _index: int):
@@ -3456,18 +3468,37 @@ class ForgeDockWindow(QMainWindow):
         self.statusBar().showMessage(
             "技能树热力指标：%s" % ("失败/拦截次数" if mode == "failure" else "成功调用次数"))
 
+    def _on_tree_heat_range_changed(self, _index: int):
+        self._sync_tree_usage()
+        if hasattr(self, "tree_detail"):
+            self._on_tree_detail(getattr(self, "_tree_current_leaf", None))
+        label = skilltree.HEAT_RANGE_LABELS.get(self._tree_heat_range_key(), "近7天")
+        self.statusBar().showMessage("技能树热力时间范围：%s（累计总账保留）" % label)
+
     def _on_tree_heat_toggled(self, checked: bool):
         if checked and not self._dev_mode:
             self.tree_heat_check.blockSignals(True)
             self.tree_heat_check.setChecked(False)
             self.tree_heat_check.blockSignals(False)
             return
-        if hasattr(self, "tree_heat_mode"):
-            self.tree_heat_mode.setEnabled(bool(checked))
+        for widget_name in ("tree_heat_mode", "tree_heat_range"):
+            if hasattr(self, widget_name):
+                getattr(self, widget_name).setEnabled(bool(checked))
         self._sync_tree_usage()
         if hasattr(self, "tree_detail"):
             self._on_tree_detail(getattr(self, "_tree_current_leaf", None))
         self.statusBar().showMessage("技能树频次热力已开启" if checked else "技能树频次热力已关闭")
+
+    def _snapshot_tool_count(self, field: str, name: str) -> int:
+        target = str(name or "").strip().lower()
+        if not target:
+            return 0
+        for row in (self._usage_snapshot or {}).get(field) or []:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("name") or "").strip().lower() == target:
+                return max(0, int(row.get("count") or 0))
+        return 0
 
     def _on_tree_detail(self, leaf):
         self._tree_current_leaf = leaf
@@ -3498,11 +3529,23 @@ class ForgeDockWindow(QMainWindow):
             count = max(0, int(row.get("count") or 0))
             last = str(row.get("last") or "").strip()
             fail_count = max(0, int(fail.get("count") or 0))
-            usage_html = "<span style='color:#FF8FB8'>成功 %d 次</span>" % count
+            range_key = self.tree_canvas.heat_range()
+            range_label = skilltree.HEAT_RANGE_LABELS.get(range_key, "累计")
+            if range_key != "all":
+                total_count = self._snapshot_tool_count("tools", leaf.get("name", ""))
+                usage_html = ("<span style='color:#FF8FB8'>%s成功 %d 次</span>"
+                              "<span style='color:#8EA3C2'>（累计 %d 次）</span>"
+                              % (html_escape(range_label), count, total_count))
+            else:
+                usage_html = "<span style='color:#FF8FB8'>成功 %d 次</span>" % count
             if last:
                 usage_html += "<span style='color:#8EA3C2'>（最近 %s）</span>" % html_escape(last)
             if fail_count:
+                fail_total = self._snapshot_tool_count("failures", leaf.get("name", ""))
                 usage_html += "　<span style='color:#FF7A5C'>失败/拦截 %d 次</span>" % fail_count
+                if range_key != "all":
+                    usage_html += ("<span style='color:#D7A099'>（累计 %d 次）</span>"
+                                   % fail_total)
                 code = str(fail.get("code") or "").strip()
                 fail_last = str(fail.get("last") or "").strip()
                 extra = []
@@ -4332,6 +4375,9 @@ class ForgeDockWindow(QMainWindow):
         if hasattr(self, "tree_heat_mode"):
             self.tree_heat_mode.setVisible(bool(self._dev_mode))
             self.tree_heat_mode.setEnabled(bool(self.tree_heat_check.isChecked()))
+        if hasattr(self, "tree_heat_range"):
+            self.tree_heat_range.setVisible(bool(self._dev_mode))
+            self.tree_heat_range.setEnabled(bool(self.tree_heat_check.isChecked()))
         self._sync_tree_usage()
         if hasattr(self, "tree_detail"):
             self._on_tree_detail(getattr(self, "_tree_current_leaf", None))

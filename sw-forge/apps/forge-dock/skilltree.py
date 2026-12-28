@@ -214,8 +214,30 @@ LEAF_STYLES = {
     "exp": {"bg": "#161D29", "border": "#46566D", "text": "#A8B6CA", "dot": "#8EA3C2", "dash": True},
 }
 
-# 频次热力档位（成功调用次数）：0 / 1–9 / 10–39 / 40–99 / 100+。
+# 频次热力档位（成功调用次数）：默认累计 0 / 1–9 / 10–39 / 40–99 / 100+；
+# 时间窗按近7天改用更细的 0 / 1–4 / 5–19 / 20–49 / 50+，避免累计饱和。
 # 使用紫红系热度，避免和 stable 绿、beta 橙、op-only 蓝的状态圆点混淆。
+HEAT_RANGE_LABELS = {"7": "近7天", "30": "近30天", "all": "累计"}
+HEAT_SUCCESS_BINS = {
+    "7": ("0", "1–4", "5–19", "20–49", "50+"),
+    "30": ("0", "1–9", "10–39", "40–99", "100+"),
+    "all": ("0", "1–9", "10–39", "40–99", "100+"),
+}
+FAIL_HEAT_BINS = {
+    "7": ("0", "1–2", "3–9", "10–29", "30+"),
+    "30": ("0", "1–2", "3–9", "10–29", "30+"),
+    "all": ("0", "1–2", "3–9", "10–29", "30+"),
+}
+HEAT_THRESHOLDS = {
+    "7": (1, 5, 20, 50),
+    "30": (1, 10, 40, 100),
+    "all": (1, 10, 40, 100),
+}
+FAIL_HEAT_THRESHOLDS = {
+    "7": (1, 3, 10, 30),
+    "30": (1, 3, 10, 30),
+    "all": (1, 3, 10, 30),
+}
 HEAT_STYLES = (
     {"label": "0", "bg": "#0F1726", "border": "#22324C", "bar": "#3E5370",
      "badge": "#8EA3C2", "badgeBg": "#162033"},
@@ -244,32 +266,41 @@ FAIL_HEAT_STYLES = (
 )
 
 
-def heat_level(count: int) -> int:
-    """成功调用次数映射到热度档位 0–4。"""
+def normalize_heat_range(range_key) -> str:
+    key = str(range_key or "").strip().lower()
+    return key if key in HEAT_RANGE_LABELS else "all"
+
+
+def heat_bin_labels(mode: str, range_key: str = "all") -> tuple[str, ...]:
+    """返回由低到高的 5 个档位文案。"""
+    key = normalize_heat_range(range_key)
+    if str(mode or "").strip().lower().startswith("fail"):
+        return FAIL_HEAT_BINS[key]
+    return HEAT_SUCCESS_BINS[key]
+
+
+def _level_from_thresholds(count, thresholds) -> int:
     n = max(0, int(count or 0))
-    if n >= 100:
+    t1, t2, t3, t4 = thresholds
+    if n >= t4:
         return 4
-    if n >= 40:
+    if n >= t3:
         return 3
-    if n >= 10:
+    if n >= t2:
         return 2
-    if n >= 1:
+    if n >= t1:
         return 1
     return 0
 
 
-def failure_heat_level(count: int) -> int:
+def heat_level(count: int, range_key: str = "all") -> int:
+    """成功调用次数映射到热度档位 0–4；默认累计口径，可按时间窗缩放。"""
+    return _level_from_thresholds(count, HEAT_THRESHOLDS[normalize_heat_range(range_key)])
+
+
+def failure_heat_level(count: int, range_key: str = "all") -> int:
     """失败/拦截次数映射到热度档位 0–4。"""
-    n = max(0, int(count or 0))
-    if n >= 30:
-        return 4
-    if n >= 10:
-        return 3
-    if n >= 3:
-        return 2
-    if n >= 1:
-        return 1
-    return 0
+    return _level_from_thresholds(count, FAIL_HEAT_THRESHOLDS[normalize_heat_range(range_key)])
 
 
 def format_count(count: int) -> str:
@@ -655,6 +686,7 @@ class SkillTreeCanvas(QWidget):
         self._failures: dict[str, dict] = {}
         self._heatmap = False
         self._heat_mode = "success"
+        self._heat_range = "all"
 
         self._f_root_title = _font(17, QFont.Bold)
         self._f_root_sub = _font(10)
@@ -678,10 +710,12 @@ class SkillTreeCanvas(QWidget):
         self._selected_leaf = None
         self.relayout(force=True)
 
-    def apply_heat_state(self, *, usage=None, failures=None, mode=None, heatmap=None):
-        """批量更新热力数据/模式/开关，只触发一次 relayout，避免数据同变时重排两次。"""
+    def apply_heat_state(self, *, usage=None, failures=None, mode=None, heatmap=None,
+                         range_key=None):
+        """批量更新热力数据/模式/时间范围/开关，只触发一次 relayout。"""
         old_heatmap = self._heatmap
         old_mode = self._heat_mode
+        old_range = self._heat_range
         data_changed = False
         if usage is not None:
             clean = normalize_usage(usage)
@@ -697,13 +731,18 @@ class SkillTreeCanvas(QWidget):
             clean_mode = "failure" if str(mode or "").strip().lower().startswith("fail") else "success"
             if clean_mode != self._heat_mode:
                 self._heat_mode = clean_mode
+        if range_key is not None:
+            clean_range = normalize_heat_range(range_key)
+            if clean_range != self._heat_range:
+                self._heat_range = clean_range
         if heatmap is not None:
             self._heatmap = bool(heatmap)
         mode_changed = self._heat_mode != old_mode
+        range_changed = self._heat_range != old_range
         heatmap_changed = self._heatmap != old_heatmap
-        if heatmap_changed or (self._heatmap and (data_changed or mode_changed)):
+        if heatmap_changed or (self._heatmap and (data_changed or mode_changed or range_changed)):
             self.relayout(force=True)
-        elif data_changed or mode_changed:
+        elif data_changed or mode_changed or range_changed:
             self.update()
 
     def set_usage(self, usage):
@@ -724,6 +763,13 @@ class SkillTreeCanvas(QWidget):
     def set_heatmap(self, enabled: bool):
         """开发者模式专用：开关技能叶频次热力视图（保留状态圆点/标签）。"""
         self.apply_heat_state(heatmap=bool(enabled))
+
+    def set_heat_range(self, range_key: str):
+        """切换热力时间范围：7 / 30 / all。"""
+        self.apply_heat_state(range_key=range_key)
+
+    def heat_range(self) -> str:
+        return self._heat_range
 
     def leaf_usage(self, leaf: dict) -> dict | None:
         return usage_for_leaf(self._usage, leaf)
@@ -1206,7 +1252,8 @@ class SkillTreeCanvas(QWidget):
         heat_row = self._heat_row(leaf) or {}
         count = max(0, int(heat_row.get("count") or 0))
         failure_mode = self._heat_mode == "failure"
-        level = failure_heat_level(count) if failure_mode else heat_level(count)
+        level = (failure_heat_level(count, self._heat_range) if failure_mode
+                 else heat_level(count, self._heat_range))
         hs = (FAIL_HEAT_STYLES if failure_mode else HEAT_STYLES)[level]
         heat_on = self._heatmap
         if heat_on:
