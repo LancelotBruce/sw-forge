@@ -45,7 +45,7 @@ PACKAGES = [
             ("编辑与撤销", "撤销与重做", [
                 "sw_forge_undo", "sw_forge_redo",
             ]),
-            ("装配、运动与实体", "装配、干涉检查、BOM、运动算例与实体布尔", [
+            ("装配、运动与实体", "装配、干涉检查、BOM、运动算例与实体布尔。行星齿轮系：4 gear 足够（勿强求 6 gear、勿给行星架加限位防支路）；reverse 以实际驱动方向为准；运动副保存用 Save2(1)（save rebuild:false）；干涉后重开并 rebind_doc:true", [
                 "sw_forge_assembly", "sw_forge_interference_detection",
                 "sw_forge_bill_of_materials", "motion", "combine",
             ]),
@@ -129,7 +129,7 @@ PACKAGES = [
                 "sw_mesh_import", "sw_import_step", "sw_blender_convert",
                 "sw_cad_to_mesh", "sw_mesh_convert",
             ]),
-            ("信息、拆件与切片", "网格信息、连通分量、切片与齿形截面识别", [
+            ("信息、拆件与切片", "网格信息、连通分量、切片与齿形参数识别；任意平面截面/孔心孔径用测量分析的 sw_forge_measure_mesh(kind=section)，参考对比用工艺分析的 sw_reference_check", [
                 "sw_mesh_info", "sw_mesh_components", "sw_mesh_slice", "sw_mesh_tooth_profile",
             ]),
             ("网格修复", "去重、法线统一、补洞与减面，修复前后统计与写后回读", [

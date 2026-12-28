@@ -25,6 +25,15 @@
 - **单位**：STL/3MF 按文件单位换算 mm；glTF 规范默认米→mm（×1000），可用 `glbUnit` 或 `unitScale` 覆盖；OBJ/PLY/OFF 无统一单位，默认按 mm，可用 `unitScale` 覆盖。GLB/glTF 不自动旋转 Y-up/Z-up，材质/动画/蒙皮/非三角图元忽略（非三角给 warning，Draco/meshopt 压缩扩展明确拒绝并提示外部转换）。
 - **不上离线硬解的格式（明确路由）**：STEP/STP/IGS/IGES → `cad_to_mesh` 经 SolidWorks 导入并导出 STL（只读参考/对比）；要接续建模/编辑则走 `sw_import_step` 另存可编辑 `.sldprt`；SLDPRT/SLDASM/Parasolid/X_T/SAT 等其余 CAD 实体 → SolidWorks 原生打开并导出 STL/3MF 后再回到 `mesh_convert` / `reference_check`。BLEND/FBX/DAE/USD/USDZ 等重格式 → `blender_convert` 经 Blender 转 OBJ/GLB/STL，或直接经 Blender 导出需要的格式；PDF/DXF/DWG/SVG/图片 → 保持图纸/图像参考登记。
 
+## 逆向预检：先工具后脚本（T55）
+
+拿到实物/网格/图纸作参考时，先按工具链拿可复核回执，再决定是否写脚本；不许跳过现成工具直接写脚本拟合或重建：
+
+1. **拆件**：`sw_mesh_components` 拆组件/连通壳体，拿包围盒、尺寸、体积、水密与组件名。
+2. **切片/截面**：轴对齐多切片用 `sw_mesh_slice`（带 `outPng`）；任意平面单截面、孔心/孔径/孔距用 `sw_forge_measure_mesh {kind:"section"}`（或 `sw_op measure`）；齿轮齿数/顶根分度圆/压力角/螺旋角用 `sw_mesh_tooth_profile`。
+3. **测量与校核**：尺寸、间隙、壁厚、角度用 `sw_forge_measure_mesh`（`part/section/closest/gap/thickness/angle`）；参考一致性用 `sw_reference_check` / `sw_mesh_shape_compare`；模板特征树/尺寸用 `template_reverse`。
+4. **脚本只补未覆盖环节**：只有现成工具未覆盖且必须写脚本的环节（如自定义算法实验）才写脚本，并必须引用/对照上述工具回执（输入文件、参数、关键数值、图件）；不得用脚本结果替代工具预检，更不能跳过工具直接拟合出数。
+
 ## reference_check 的通用规则
 
 - **参考不是固定文件类型**：`references` 每项可以是路径字符串，或 `{path, id?, kind?, role?, component?, views?, checks?, options?}`；`kind` 默认按后缀自动识别，也可显式指定。
@@ -62,6 +71,20 @@
 - 重建方式：`IPartDoc.InsertPart2(source_copy, 1|512)`（导入实体 + 断链接），生成独立 `.SLDPRT`；随后删除临时源副本再重开目标件 `ForceRebuild3`，比较实体/曲面数、实体包围盒、体积、面积、总面数、总边数与结构摘要（草图段+尺寸）。`solidBoxMm` 只比实体体，不拿含草图的 `partBox` 比。
 - 限制：当前是**几何级派生重建**，保留原特征树（输出树比源件多 `BrokenDerivedPartFolder` 包裹项，故 `featureCount` +2，但 `coreFeatureCount` 与 `structureDigest` 一致）和全部草图尺寸；不是从零逐特征重画，也不保证把复杂曲面链改写成另一套独立参数化特征序列。目标格式只支持 `.SLDPRT`（SW2024 直接另存 `.SLDPRTDOT` 会被拒绝）。
 - 已知实测：双钩船锚模板（7 草图 / 25 驱动尺寸 / 12 个实体+曲面特征 / 旋转1），重建件体积与面积差 0 mm³/mm²、实体包围盒差 0 mm、总面 21、总边 45，全部 checks 通过。
+
+## 行星齿轮系运动副示例（T57）
+
+适用：太阳轮 + 3 行星轮 + 内齿圈 + 行星架。先从 `premate` 干净基线搭静态几何（6 同心 + 5 重合，仅齿圈固定），再补运动副并驱动验证；不要从已保存的异常干涉态直接 `rebuild`/`float`/`fix` 修，相位会被改坏。
+
+- **4 个 gear 足够，不要强求 6 个**：3 个太阳轮-行星轮外啮合（10:20，`reverse:false`）+ 1 个齿圈-行星轮1 内啮合（50:20，`reverse:false`）已能确定运动，正式总装共 17 配合（11 静态 + 4 gear + `LimitAngle1` 驱动 + `Distance1` 轴向定位）。再给行星轮2/3 补齿圈 gear 会形成冗余约束并触发 `DRIVE_REJECTED`；也不要给行星架加 `LimitAngle2`（±60° 或 120~240°）防支路，同样会被拒。
+- **reverse 以实际驱动方向为准**：`gear` 的 `Reverse` 受两圆柱轴向影响，SW 会自动翻转；请求值与回读值不一致不能按“建错配合”删掉或判错，应看 `gear_check` 实测带符号转角/传动比与实际驱动方向是否一致（本轮齿圈-行星轮1 同向 -z 下 `reverse:false` 实测驱动正确）。`reverse` 不一致只记录 `reverseRequested/reverseNotes`，不硬删配合。
+- **运动副保存用 `Save2(1)`**：稳定运动副总装不要走会先 `EditRebuild3` 的默认保存——会把 `LimitAngle1` 的 D1 从 0° 重解到支路（实测 75.8277°，行星架跳到 +240°），0° 干涉从 2 处/0.206 mm³ 恶化到 6 处/4.146 mm³。用受控免重建保存 `sw_forge_save {doc, rebuild:false}`（跳过 `EditRebuild3`，原地 `doc.Save2(1)` 静默保存；与 `precheck:true` 不兼容），或等价 COM 直调 `doc.Save2(1)`；保存后确认 `GetSaveFlag` 清除，再关闭重开核对 17 配合、相位与驱动正常。
+- **干涉/gear_check 后关闭重开并 `rebind_doc:true`**：`interference`/`gear_check` 会污染同文档选择集与驱动状态，之后继续驱动/建配合容易 `DRIVE_REJECTED`/`SELECT_FAILED`。先关闭装配体（脏文档显式 `save:false` 丢弃中间态，或按上条免重建保存），再重开；重开后首个写 op 带 `rebind_doc:true` 重新绑定（如 `gear_check`/`drive_angle`/`save`），不要在同一文档里接着加配合。外部脚本回测无此参数会报 `SW_INSTANCE_MISMATCH`。
+- **驱动验收口径**：太阳轮 +6/+12/+30/+60/+90/+180° → 行星架同向 +1/+2/+5/+10/+15/+30°（传动比恒 1/6），三个行星轮相对太阳轮 -0.25 倍、齿圈始终 0°、行星架 z=-6 mm 不漂移；回 0° 后相位恢复。0° 允许齿面圆弧/相位残差微小干涉（制造需留啮合间隙），不要写成零干涉。
+- **最小顺序**：
+  1. 静态：`sw_forge_assembly {doc, action:"mate", mate_type:"coincident"/"concentric", ...}` 搭 6 同心 + 5 重合并只 `fix` 齿圈；建 `LimitAngle1`（太阳轮 right ↔ 齿圈 right，-360~360，`angle_deg:0`）和 `Distance1`（行星架 z=5 ↔ 齿圈 z=22，`distance_mm:1.0`）。
+  2. 运动副：`mate_type:"gear"`，a/b 各给圆柱面 `{face:{kind:"cylinder",...}}`；太阳轮对行星轮1/2/3 各建 1 个外啮合（`driver_teeth:10, driven_teeth:20, reverse:false`），齿圈对行星轮1 建 1 个内啮合（`driver_teeth:50, driven_teeth:20, reverse:false`）；到此为止，不补第 5/6 个。
+  3. 验证：必要时先关闭重开；`sw_forge_assembly {doc, action:"gear_check", phase_mate:"LimitAngle1", gear_mate:"<实际齿轮配合名>", phases_deg:[0,6,12,30,60], rebind_doc:true}`（`gear_mate` 可先 `action:"list"` 从 `mates[]` 查，默认名 `齿轮配合N` 也可自动探测）；总传动比用 `action:"drive_angle"` 扫 `LimitAngle1` + `action:"list"` 读组件 `positionMm`/相位核对。保存用上条 `rebuild:false`。
 
 ## mesh_tooth_profile 口径
 
