@@ -1022,6 +1022,72 @@ def save_in_place(doc, rebuilt: bool = False) -> dict[str, Any]:
     return out
 
 
+def save_in_place_no_rebuild(doc) -> dict[str, Any]:
+    """受控免重建原地保存：跳过 EditRebuild3，直接 Save2(1)（静默）。
+
+    用于保存前重建会把装配体解到另一条支路的场景（典型：齿轮配合/限位角度）。
+    调用方必须先确认当前状态就是想要落盘的状态（save op 的 verify 会做前后对账）。
+    这里保留只读/未命名文档的前置拦截，避免 Save2 弹模态框把桥挂住；
+    `NeedsRebuild2=True` 时拒绝保存——此时跳过重建可能弹「保存前重建文档」框。
+    返回结构与 save_in_place 相同：{ok, dirty, error, ms, bytes}。
+    """
+    out = {"ok": False, "dirty": True, "error": ""}
+    if is_read_only(doc):
+        out["error"] = "READ_ONLY_DOC：文档是只读打开的，存不回去；要落盘请先 close 再用 open(readOnly=false) 重开（或另存）"
+        return out
+    if not doc_path(doc):
+        out["error"] = ("SAVE_AS_REQUIRED：文档还没有文件名（从未保存），Save2 会弹「另存为」"
+                        "模态框并卡死调用方；请改用 sw_com.save_as(doc, path)")
+        return out
+    try:
+        out["dirty"] = is_dirty(doc)
+    except Exception:  # noqa: BLE001
+        pass
+    pending = needs_rebuild(doc)
+    if pending is True:
+        out["error"] = ("NEEDS_REBUILD：文档仍处于待重建状态，rebuild=false 受控免重建已拒绝保存"
+                        "（先完成重建并校核，或改用 rebuild=true）")
+        return out
+    try:
+        import time as _time
+        _t0 = _time.perf_counter()
+        rc = _value(doc, "Save2", 1)
+        out["ms"] = int((_time.perf_counter() - _t0) * 1000)
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = f"{type(exc).__name__}: {exc}"
+        return out
+    try:
+        rc_int = int(rc)
+    except Exception:  # noqa: BLE001
+        rc_int = -1
+    if rc_int != 0:
+        out["error"] = f"Save2(1) 返回错误码 {rc_int}"
+        return out
+    try:
+        out["dirty"] = is_dirty(doc)
+    except Exception:  # noqa: BLE001
+        out["dirty"] = False
+    if out["dirty"]:
+        out["error"] = "Save2(1) 报成功但文档仍有未保存改动"
+        return out
+    try:
+        size = int(os.path.getsize(doc_path(doc)))
+    except OSError as exc:
+        out["error"] = f"OUTPUT_SIZE_UNAVAILABLE：保存后读不到文件大小（{exc}）"
+        return out
+    if size <= 0:
+        out["bytes"] = size
+        out["error"] = f"EMPTY_OUTPUT：Save2(1) 报成功但文件为 {size} 字节（{doc_path(doc)}）"
+        return out
+    out["bytes"] = size
+    out["ok"] = True
+    if int(out.get("ms") or 0) > 40000:
+        out["slow"] = True
+        out["hint"] = ("很慢但正常：工程图/大件首次存盘要整图重建，SW 主线程"
+                       "在此期间不响应任何 op；已落盘并清掉脏标记。")
+    return out
+
+
 def save_as(doc, path: str, backup: bool = True, rebuilt: bool = False,
             options: int = 1, export_data=None) -> dict[str, Any]:
     """另存到指定路径：`ModelDocExtension.SaveAs` + `Options=1`(Silent)。

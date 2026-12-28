@@ -180,7 +180,7 @@ export function makeDocumentTools({ call }) {
 
     defineTool({
       name: 'sw_forge_save',
-      description: '保存文档，或另存到新路径。',
+      description: '保存文档，或另存到新路径。装配体默认做保存前后状态对账，防止保存前重建让齿轮配合/限位角度跳支路；稳定装配体可传 rebuild:false 受控免重建。',
       parameters: {
         type: 'object',
         properties: {
@@ -195,6 +195,22 @@ export function makeDocumentTools({ call }) {
           hash: {
             type: 'boolean',
             description: '保存后回读文件 sha256 回执，默认 true；交付时把 sha256 一起报。',
+          },
+          rebuild: {
+            type: 'boolean',
+            description: '保存前是否重建，默认 true。false=受控免重建（跳过 EditRebuild3，原地用 Save2(1) 静默保存），用于保存前重建会跳支路的稳定装配体；与 precheck=true 不兼容。',
+          },
+          verify: {
+            type: 'boolean',
+            description: '保存前后装配状态对账，默认 true：核对配合数/名称/类型/引用、角度配合 D1、组件位姿；任一变化报 SAVE_STATE_CHANGED 并中止/回滚。非装配体自动跳过。',
+          },
+          verify_interference: {
+            type: 'boolean',
+            description: '附加干涉基线对比（默认 false，较慢）：保存前抓干涉基线，保存后复测；干涉对数量变化或总体积比基线增加超过容差则失败回滚。',
+          },
+          interference_tol_mm3: {
+            type: 'number',
+            description: 'verify_interference 的干涉总体积容差（mm³），默认 0.01。',
           },
           rebind_doc: {
             type: 'boolean',
@@ -221,7 +237,17 @@ export function makeDocumentTools({ call }) {
       async execute(args, exec) {
         try {
           const d = await call('save', args, exec)
-          return { text: `已保存：${d.path}（${fmtBytes(d.bytes)}）` }
+          const parts = [`已保存：${d.path}（${fmtBytes(d.bytes)}）`]
+          if (d.rebuildSkipped) parts.push('免重建')
+          if (d.guard?.checked) {
+            const angleCount = Object.keys(d.guard.angleParams || {}).length
+            parts.push(`状态校验通过：${d.guard.mateCount} 配合 / ${angleCount} 角度参数 / ${d.guard.componentCount} 组件`)
+            if (d.guard.interference?.count !== undefined) {
+              parts.push(`干涉基线 ${d.guard.interference.count} 处 / ${d.guard.interference.totalVolumeMm3} mm³`)
+            }
+          }
+          if (d.warning) parts.push(d.warning)
+          return { text: parts.join('；') }
         } catch (error) {
           return failure(error)
         }

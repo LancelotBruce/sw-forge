@@ -14,6 +14,7 @@ import capabilities
 import drawing_layout_fit
 import drawing_params
 import export_pack
+import save_guard
 import sw_com
 import sw_forge_runtime
 from sw_forge_runtime import (
@@ -955,6 +956,14 @@ def save(args):
 
     precheck=true（或 strict=true）：保存前先重建并检查特征错误/实体/曲面/体积，
     不通过报 SAVE_PRECHECK_FAILED 且不写盘；默认关闭，保持高频迭代保存速度。
+
+    rebuild=false：受控免重建，跳过 EditRebuild3，原地用 Save2(1) 静默保存；
+    用于保存前重建会让齿轮配合/限位角度跳支路的稳定装配体，与 precheck 不兼容。
+
+    verify=true（默认）：装配体保存前后做状态对账（配合数/名称/类型/引用、
+    角度配合 D1、组件位姿）；重建或写盘导致任何一项变化即报 SAVE_STATE_CHANGED，
+    未写盘则直接中止并恢复内存状态，已写盘则回滚原文件并恢复内存状态。
+    verify_interference=true 时额外对比干涉基线（默认关闭，较慢）。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -962,6 +971,128 @@ def save(args):
     precheck_on = _bool_arg(args, "precheck", False)
     if "strict" in args and "precheck" not in args:
         precheck_on = _bool_arg(args, "strict", False)
+    rebuild_on = _bool_arg(args, "rebuild", True)
+    verify_on = _bool_arg(args, "verify", True)
+    verify_interference_on = _bool_arg(args, "verify_interference", False)
+    if precheck_on and not rebuild_on:
+        raise sw_com.SwError(
+            "BAD_REQUEST：rebuild=false 与 precheck=true 不兼容（precheck 本身需要重建）")
+    if verify_interference_on and not verify_on:
+        raise sw_com.SwError("BAD_REQUEST：verify_interference=true 需要 verify=true")
+    tol_raw = args.get("interference_tol_mm3")
+    if tol_raw is None or tol_raw == "":
+        interference_tol = save_guard.INTERFERENCE_TOL_MM3
+    else:
+        try:
+            interference_tol = float(tol_raw)
+        except (TypeError, ValueError):
+            raise sw_com.SwError("BAD_REQUEST：interference_tol_mm3 必须是数字")
+        if not math.isfinite(interference_tol) or interference_tol < 0:
+            raise sw_com.SwError("BAD_REQUEST：interference_tol_mm3 必须是非负有限数值")
+
+    guard_before = None
+    guard_active = False
+    if verify_on:
+        guard_before = save_guard.capture(doc, with_interference=verify_interference_on)
+        if guard_before.get("degraded"):
+            raise sw_com.SwError(
+                "SAVE_GUARD_UNAVAILABLE：装配体保存前状态对账抓取失败（%s）；"
+                "可显式传 verify=false 跳过对账后再保存" % guard_before.get("error"))
+        if guard_before.get("interferenceWanted") and \
+                (guard_before.get("interference") or {}).get("error"):
+            raise sw_com.SwError(
+                "SAVE_GUARD_UNAVAILABLE：干涉基线检查失败（%s）；"
+                "可传 verify_interference=false 或 verify=false 跳过"
+                % guard_before["interference"]["error"])
+        guard_active = bool(guard_before.get("active"))
+
+    def begin_recovery(target_path):
+        if not guard_active:
+            return None
+        info = save_guard.backup_target(target_path)
+        if not info.get("ok"):
+            raise sw_com.SwError(
+                "SAVE_GUARD_BACKUP_FAILED：%s；可显式传 verify=false 跳过保存状态对账"
+                % info.get("error"))
+        return info
+
+    def fail_saved(recovery, message):
+        if recovery:
+            rb = save_guard.rollback_target(recovery)
+            if not rb.get("ok"):
+                message += "；原文件回滚失败：%s" % (rb.get("error") or rb.get("action"))
+            elif rb.get("action") != "nothing_to_rollback":
+                message += "；已恢复保存前文件"
+        raise sw_com.SwError(message)
+
+    def cleanup_unused_backup(recovery):
+        if recovery:
+            save_guard.commit_target(recovery)
+
+    def check_guard(stage, recovery, file_written):
+        if not guard_active:
+            return
+        after_state = save_guard.capture(doc, with_interference=verify_interference_on)
+        if after_state.get("degraded"):
+            cmp = {"ok": False,
+                   "changes": {"guardError": after_state.get("error")},
+                   "summary": "状态抓取失败：%s" % after_state.get("error")}
+        else:
+            cmp = save_guard.compare(guard_before, after_state, interference_tol)
+        if cmp["ok"]:
+            return
+        restore_res = save_guard.restore(doc, guard_before)
+        restored_state = save_guard.capture(doc, with_interference=False)
+        if restored_state.get("degraded"):
+            recheck = {"ok": False,
+                       "changes": {"guardError": restored_state.get("error")},
+                       "summary": "恢复后状态抓取失败：%s" % restored_state.get("error")}
+        else:
+            recheck = save_guard.compare(guard_before, restored_state, interference_tol,
+                                         check_interference=False)
+        restore_ok = bool(restore_res.get("ok")) and bool(recheck.get("ok"))
+        if file_written and recovery:
+            file_res = save_guard.rollback_target(recovery)
+        else:
+            if recovery:
+                cleanup = save_guard.commit_target(recovery)
+                file_res = {"ok": bool(cleanup.get("ok")), "action": "untouched"}
+                if not cleanup.get("ok"):
+                    file_res["backupCleanupError"] = cleanup.get("error")
+            else:
+                file_res = {"ok": True, "action": "untouched"}
+        file_ok = bool(file_res.get("ok"))
+        stage_label = "保存前重建" if stage == "rebuild" else "写盘"
+        if stage == "rebuild":
+            if restore_ok:
+                tail = "已中止保存（未写盘），内存状态已恢复"
+            else:
+                tail = "已中止保存（未写盘），但内存状态恢复不完整；建议关闭不保存后重开磁盘文件"
+        elif file_ok and restore_ok:
+            tail = "已回滚磁盘文件并恢复内存状态"
+        elif file_ok and not restore_ok:
+            tail = "已回滚磁盘文件，但内存状态恢复不完整；建议关闭不保存后重开"
+        elif not file_ok and restore_ok:
+            tail = "内存状态已恢复，但磁盘文件回滚失败（%s）" % (
+                file_res.get("error") or file_res.get("action"))
+        else:
+            tail = "磁盘回滚和内存恢复均未完成，请人工检查（%s）" % (
+                file_res.get("error") or file_res.get("action"))
+        detail = cmp.get("summary") or "装配状态不一致"
+        err = sw_com.SwError("SAVE_STATE_CHANGED：%s后%s；%s" % (stage_label, detail, tail))
+        err.data = {
+            "stage": stage,
+            "changes": cmp.get("changes"),
+            "summary": detail,
+            "stateBefore": save_guard.public_state(guard_before),
+            "stateAfter": save_guard.public_state(after_state),
+            "restore": restore_res,
+            "restoreVerified": restore_ok,
+            "restoreDiff": recheck.get("changes"),
+            "fileRollback": file_res,
+            "saved": False,
+        }
+        raise err
 
     def run_precheck():
         if not precheck_on:
@@ -981,17 +1112,51 @@ def save(args):
             raise sw_com.SwError(
                 "BAD_REQUEST：这是新建还没命名过的文档，必须给 path 才能保存"
             )
-        precheck_result = run_precheck()
-        # Save2 返回的是错误码不是布尔：0 才是成功。用 bool() 判断会把成功
-        # 当成失败（0.3.0 的老 bug），这里走带回读的封装。
-        result = sw_com.save_in_place(doc, rebuilt=precheck_result is not None)
+        recovery = begin_recovery(current)
+        precheck_result = None
+        if precheck_on:
+            try:
+                precheck_result = run_precheck()
+            except Exception:
+                if guard_active:
+                    save_guard.restore(doc, guard_before)
+                cleanup_unused_backup(recovery)
+                raise
+            check_guard("rebuild", recovery, file_written=False)
+            # Save2 返回的是错误码不是布尔：0 才是成功。用 bool() 判断会把成功
+            # 当成失败（0.3.0 的老 bug），这里走带回读的封装。
+            result = sw_com.save_in_place(doc, rebuilt=True)
+        elif not rebuild_on:
+            result = sw_com.save_in_place_no_rebuild(doc)
+        elif guard_active:
+            rebuild_error = sw_com._ensure_rebuilt_before_save(doc)
+            if rebuild_error:
+                cleanup_unused_backup(recovery)
+                raise sw_com.SwError(
+                    "SAVE_FAILED：SW 拒绝保存 %s（%s）" % (current, rebuild_error))
+            check_guard("rebuild", recovery, file_written=False)
+            result = sw_com.save_in_place(doc, rebuilt=True)
+        else:
+            result = sw_com.save_in_place(doc, rebuilt=False)
         if not result["ok"]:
-            raise sw_com.SwError("SAVE_FAILED：SW 拒绝保存 %s（%s）" % (current, result["error"]))
+            fail_saved(recovery, "SAVE_FAILED：SW 拒绝保存 %s（%s）" % (current, result["error"]))
+        check_guard("save", recovery, file_written=True)
+        cleanup_warning = ""
+        if recovery:
+            cleanup = save_guard.commit_target(recovery)
+            if not cleanup.get("ok"):
+                cleanup_warning = "保存状态校验备份清理失败：%s" % cleanup.get("error")
         out = {"ok": True, "path": current, "bytes": os.path.getsize(current),
                "ms": result.get("ms")}
         out["receipt"] = _receipt(current, _want_hash(args))
         if precheck_result is not None:
             out["precheck"] = precheck_result
+        if not rebuild_on:
+            out["rebuildSkipped"] = True
+        if guard_active:
+            out["guard"] = save_guard.summary(guard_before)
+        if cleanup_warning:
+            out["warning"] = cleanup_warning
         if result.get("slow"):
             out["slow"] = True
             out["hint"] = result.get("hint")
@@ -1011,8 +1176,31 @@ def save(args):
                 "句柄没释放）。换一个文件名，或先关掉占用它的程序；"
                 "别用 overwrite 反复试——SaveAs 在这种状态下只回「错误 None」" % target
             )
-    precheck_result = run_precheck()
-    result = _extension_save_as(doc, target, rebuilt=precheck_result is not None)
+    recovery = begin_recovery(target)
+    precheck_result = None
+    if precheck_on:
+        try:
+            precheck_result = run_precheck()
+        except Exception:
+            if guard_active:
+                save_guard.restore(doc, guard_before)
+            cleanup_unused_backup(recovery)
+            raise
+        check_guard("rebuild", recovery, file_written=False)
+        result = _extension_save_as(doc, target, rebuilt=True)
+    elif not rebuild_on:
+        # rebuilt=True 只表示“调用方已确认不再重建”，这里等价于受控免重建另存。
+        result = _extension_save_as(doc, target, rebuilt=True)
+    elif guard_active:
+        rebuild_error = sw_com._ensure_rebuilt_before_save(doc)
+        if rebuild_error:
+            cleanup_unused_backup(recovery)
+            raise sw_com.SwError(
+                "SAVE_FAILED：另存失败 %s（%s）" % (target, rebuild_error))
+        check_guard("rebuild", recovery, file_written=False)
+        result = _extension_save_as(doc, target, rebuilt=True)
+    else:
+        result = _extension_save_as(doc, target, rebuilt=False)
     if not result["ok"]:
         hint = ""
         # 2026-12-14 实测：目标文件曾被 SW 打开过、关闭后句柄仍被 SLDWORKS.exe 占着，
@@ -1020,14 +1208,25 @@ def save(args):
         if os.path.exists(target):
             hint = ("；目标已存在且可能仍被 SW 占用（关闭过的文档句柄不会立刻释放），"
                     "重启 SW 或换新文件名再存")
-        raise sw_com.SwError(
-            "SAVE_FAILED：另存失败 %s（错误 %s / 警告 %s）%s"
-            % (target, result.get("errors"), result.get("warnings"), hint)
-        )
+        fail_saved(recovery,
+                   "SAVE_FAILED：另存失败 %s（错误 %s / 警告 %s）%s"
+                   % (target, result.get("errors"), result.get("warnings"), hint))
+    check_guard("save", recovery, file_written=True)
+    cleanup_warning = ""
+    if recovery:
+        cleanup = save_guard.commit_target(recovery)
+        if not cleanup.get("ok"):
+            cleanup_warning = "保存状态校验备份清理失败：%s" % cleanup.get("error")
     out = {"ok": True, "path": target, "bytes": result["bytes"],
            "receipt": _receipt(target, _want_hash(args))}
     if precheck_result is not None:
         out["precheck"] = precheck_result
+    if not rebuild_on:
+        out["rebuildSkipped"] = True
+    if guard_active:
+        out["guard"] = save_guard.summary(guard_before)
+    if cleanup_warning:
+        out["warning"] = cleanup_warning
     return out
 
 @op

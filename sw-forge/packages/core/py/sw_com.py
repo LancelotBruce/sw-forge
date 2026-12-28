@@ -162,6 +162,7 @@ from sw_document import (
     same_document,
     save_as,
     save_in_place,
+    save_in_place_no_rebuild,
     scratch_part,
     set_units,
     sw_memory_mb,
