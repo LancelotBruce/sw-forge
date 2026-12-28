@@ -10,7 +10,7 @@
 5. cleanup_orphans=true：删后自动清孤儿草图并回读 orphanSketches=[]；
 6. cleanup_orphans=false：回读并列出删后残留 orphanSketches；
 7. dry_run 返回当前 orphanSketches 且不动树；
-8. time_budget_s 非法（布尔/0/超 170）写前 BAD_REQUEST。
+8. time_budget_s 非法（布尔/0/超 130）写前 BAD_REQUEST。
 """
 from __future__ import annotations
 
@@ -239,7 +239,7 @@ def test_dry_run_reports_orphans_without_changes():
 
 
 def test_invalid_time_budget_rejected():
-    for bad in (True, 0, -1, "abc", 171):
+    for bad in (True, 0, -1, "abc", 131):
         err = None
         try:
             doc = _Doc({"切除1": _FeatRow("切除1", "Cut")})

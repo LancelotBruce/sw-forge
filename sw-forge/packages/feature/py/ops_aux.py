@@ -36,8 +36,8 @@ def op(func):
 
 
 SKETCH_TYPES = ("ProfileFeature", "3DProfileFeature")
-_CLEANUP_BUDGET_DEFAULT_S = 120.0
-_CLEANUP_BUDGET_MAX_S = 170.0
+_CLEANUP_BUDGET_DEFAULT_S = 90.0
+_CLEANUP_BUDGET_MAX_S = 130.0
 
 
 def _cleanup_time_budget(args) -> float:
@@ -401,7 +401,7 @@ def sketch_cleanup(args):
     args:
       doc      必填（本 op 不在 doc_guard 写名单里，自己强制）
       dry_run  true 只列出孤儿，不动模型
-      time_budget_s  本次清理的软预算（秒，默认 120，上限 170）；逐张短批删除，
+      time_budget_s  本次清理的软预算（秒，默认 90，上限 130；默认留出总回读余量）；逐张短批删除，
                  到点安全停止并回 stoppedEarly/partial/pending，不拖到桥超时
 
     判据：顶层草图特征（ProfileFeature / 3DProfileFeature）的名字不出现在

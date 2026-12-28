@@ -145,7 +145,7 @@ def test_dry_run_and_no_orphans_no_rollback():
 
 
 def test_invalid_budget_rejected_before_delete():
-    for bad in (True, 0, -1, "abc", 171):
+    for bad in (True, 0, -1, "abc", 131):
         doc = _Doc(["草图1"])
         err = None
         try:

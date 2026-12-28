@@ -7243,8 +7243,8 @@ def _delete_source_sketches(doc, feature_name: str) -> list[str]:
 
 
 _DELETE_ORPHAN_KEYS = ("cleanup_orphans", "cleanup_orphan_sketches", "with_orphan_sketches")
-_DELETE_BUDGET_DEFAULT_S = 120.0
-_DELETE_BUDGET_MAX_S = 170.0
+_DELETE_BUDGET_DEFAULT_S = 90.0
+_DELETE_BUDGET_MAX_S = 130.0
 _DELETE_CLOCK = time.monotonic
 
 
@@ -7356,7 +7356,7 @@ def feat_delete(args):
       cleanup_orphans : True 时在删完特征后把当前孤儿草图一并删掉（别名
                      cleanup_orphan_sketches / with_orphan_sketches；默认 False）。
                      无论是否开启，回包都回读 orphanSketches 供确认是否清空。
-      time_budget_s : 本次 op 的软预算（秒，默认 120，上限 170）。逐特征删并在每项
+      time_budget_s : 本次 op 的软预算（秒，默认 90，上限 130；默认留出总回读/扫描余量）。逐特征删并在每项
                      之间检查；到点安全停止并回 pending/results，不把子进程拖到超时被杀。
       dry_run      : True 只回读报告"在不在"与源草图提示，不删（默认 False）
 
