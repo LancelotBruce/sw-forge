@@ -22,7 +22,7 @@ COLORS = {
 QSS = """
 QMainWindow, QWidget#root { background: #0B1220; }
 QDialog { background: #0B1220; }
-QWidget { color: #E6EDF7; font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; font-size: 13px; }
+QWidget { color: #E6EDF7; font-size: 13px; }
 QLabel { background: transparent; }
 QLabel#brandTitle { font-size: 17px; font-weight: 800; color: #FFFFFF; }
 QLabel#brandSub { font-size: 11px; color: #8EA3C2; }
@@ -30,7 +30,7 @@ QLabel#pageTitle { font-size: 22px; font-weight: 800; color: #FFFFFF; }
 QLabel#pageSub { font-size: 12px; color: #8EA3C2; }
 QLabel#sectionTitle { font-size: 14px; font-weight: 700; color: #E6EDF7; }
 QLabel#muted { color: #8EA3C2; }
-QLabel#mono { font-family: "Cascadia Mono", "Consolas", monospace; font-size: 12px; color: #B9C8DF; }
+QLabel#mono { font-size: 12px; color: #B9C8DF; }
 QLabel#pill { border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 700; }
 QFrame#card { background: #111B2E; border: 1px solid #23324D; border-radius: 12px; }
 QFrame#statCard { background: #111B2E; border: 1px solid #23324D; border-radius: 12px; }
@@ -94,7 +94,7 @@ QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBo
 QComboBox::drop-down { border: none; width: 22px; }
 QComboBox QAbstractItemView { background: #111B2E; border: 1px solid #2A3C5A; selection-background-color: #223654; }
 QPlainTextEdit#logView, QPlainTextEdit#consoleOut, QTextEdit#resultView {
-    font-family: "Cascadia Mono", "Consolas", monospace; font-size: 12px;
+    font-size: 12px;
 }
 QListWidget, QTableWidget {
     background: #0D1728; border: 1px solid #23324D; border-radius: 8px;

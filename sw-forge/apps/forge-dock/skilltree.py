@@ -219,11 +219,11 @@ LEAF_STYLES = {
 HEAT_STYLES = (
     {"label": "0", "bg": "#0F1726", "border": "#22324C", "bar": "#3E5370",
      "badge": "#8EA3C2", "badgeBg": "#162033"},
-    {"label": "1–9", "bg": "#13243F", "border": "#31547F", "bar": "#5B8DEF",
+    {"label": "1-9", "bg": "#13243F", "border": "#31547F", "bar": "#5B8DEF",
      "badge": "#BFD9FF", "badgeBg": "#1A3358"},
-    {"label": "10–39", "bg": "#1B2350", "border": "#494B96", "bar": "#8B7BFF",
+    {"label": "10-39", "bg": "#1B2350", "border": "#494B96", "bar": "#8B7BFF",
      "badge": "#D9D1FF", "badgeBg": "#282B68"},
-    {"label": "40–99", "bg": "#2A2153", "border": "#6A4BA3", "bar": "#C77BFF",
+    {"label": "40-99", "bg": "#2A2153", "border": "#6A4BA3", "bar": "#C77BFF",
      "badge": "#F0D9FF", "badgeBg": "#3A2A6E"},
     {"label": "100+", "bg": "#3A1D3F", "border": "#8E3A67", "bar": "#FF6B9D",
      "badge": "#FFD2E1", "badgeBg": "#551F4C"},
@@ -233,11 +233,11 @@ HEAT_STYLES = (
 FAIL_HEAT_STYLES = (
     {"label": "0", "bg": "#0F1726", "border": "#22324C", "bar": "#3E5370",
      "badge": "#8EA3C2", "badgeBg": "#162033"},
-    {"label": "1–2", "bg": "#2B1C1B", "border": "#5E3A35", "bar": "#D97757",
+    {"label": "1-2", "bg": "#2B1C1B", "border": "#5E3A35", "bar": "#D97757",
      "badge": "#FFD0C2", "badgeBg": "#3A2421"},
-    {"label": "3–9", "bg": "#381D1B", "border": "#8A4539", "bar": "#FF7A5C",
+    {"label": "3-9", "bg": "#381D1B", "border": "#8A4539", "bar": "#FF7A5C",
      "badge": "#FFDAD0", "badgeBg": "#4A2420"},
-    {"label": "10–29", "bg": "#451A20", "border": "#AD4550", "bar": "#FF5C7A",
+    {"label": "10-29", "bg": "#451A20", "border": "#AD4550", "bar": "#FF5C7A",
      "badge": "#FFD6DE", "badgeBg": "#561E2B"},
     {"label": "30+", "bg": "#50151F", "border": "#D44562", "bar": "#FF3B6B",
      "badge": "#FFE0E7", "badgeBg": "#641A2A"},
@@ -622,7 +622,9 @@ def load_tree_data_live(repo: str | Path, package_json_path: str | Path | None =
 
 
 def _font(px: int, weight=QFont.Normal, mono: bool = False) -> QFont:
-    f = QFont("Cascadia Mono" if mono else "Microsoft YaHei UI")
+    # 树节点名称含中文，等宽西文字体（Cascadia Mono）缺中文字形会触发 Windows 字体回退扫描，
+    # 首次绘制可卡数秒；统一用界面中文字体，mono 参数保留兼容旧调用。
+    f = QFont("Microsoft YaHei UI")
     f.setPixelSize(px)
     f.setWeight(weight)
     return f
@@ -955,7 +957,7 @@ class SkillTreeCanvas(QWidget):
         return used, total, total_count
 
     def _heat_badge_text(self, count: int) -> str:
-        text = "!%s" if self._heat_mode == "failure" else "×%s"
+        text = "!%s" if self._heat_mode == "failure" else "x%s"
         return text % format_count(count)
 
     def _heat_badge_width(self, count: int) -> float:
@@ -1116,7 +1118,7 @@ class SkillTreeCanvas(QWidget):
                 meta2 += " · 已折叠"
             self._text(p, meta2_rect, self._elide(meta2, self._f_meta_small, meta2_rect.width()),
                        self._f_meta_small, self.C["muted"], Qt.AlignVCenter | Qt.AlignRight)
-            chevron = "▸" if pl["collapsed"] else "▾"
+            chevron = ">" if pl["collapsed"] else "v"
             self._text(p, QRectF(card.right() - 22, header.top() + 20, 16, 20), chevron,
                        self._f_meta, self.C["muted"], Qt.AlignCenter)
 

@@ -348,24 +348,51 @@ def compare(local, remote):
 # ---------------------------------------------------------------- watch
 
 def local_signature(repo):
-    """本地仓库轻量指纹：packages/** 与 scripts/contract.py 的 mtime + size。"""
+    """本地仓库轻量指纹：packages/** 与 scripts/contract.py 的 mtime + size。
+
+    用 os.scandir 一次读取目录项并复用 DirEntry.stat()，比 os.walk + Path.stat/relative_to
+    少很多 Windows 路径解析开销；输出顺序与旧实现一致，指纹不变。
+    """
     repo = Path(repo)
     entries = []
     packages = repo / "packages"
-    if packages.is_dir():
-        for dirpath, dirnames, filenames in os.walk(packages):
-            # library 是标准件数据（无工具/op 代码），跳过可避免每次签名都遍历数百个零件目录。
-            dirnames[:] = sorted(d for d in dirnames
-                                 if d not in {"__pycache__", "node_modules", ".git", "library"})
-            for fn in sorted(filenames):
-                if not fn.endswith((".js", ".py")):
-                    continue
-                p = Path(dirpath) / fn
-                try:
-                    st = p.stat()
-                except OSError:
-                    continue
-                entries.append("%s|%s|%s" % (p.relative_to(repo).as_posix(), st.st_mtime_ns, st.st_size))
+    skip_dirs = {"__pycache__", "node_modules", ".git", "library"}
+
+    def walk(abs_dir: str, rel_dir: str):
+        try:
+            with os.scandir(abs_dir) as it:
+                items = list(it)
+        except OSError:
+            return
+        dirs = []
+        files = []
+        for entry in items:
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                if entry.name not in skip_dirs:
+                    dirs.append(entry)
+            elif entry.name.endswith((".js", ".py")):
+                files.append(entry)
+        dirs.sort(key=lambda e: e.name)
+        files.sort(key=lambda e: e.name)
+        for entry in files:
+            try:
+                st = entry.stat()
+            except OSError:
+                continue
+            entries.append("%s/%s|%s|%s" % (rel_dir, entry.name, st.st_mtime_ns, st.st_size))
+        for entry in dirs:
+            walk(entry.path, rel_dir + "/" + entry.name)
+
+    try:
+        is_packages_dir = packages.is_dir()
+    except OSError:
+        is_packages_dir = False
+    if is_packages_dir:
+        walk(str(packages), "packages")
     for rel in ("scripts/contract.py",):
         p = repo / rel
         try:

@@ -1526,10 +1526,11 @@ class ForgeDockWindow(QMainWindow):
         self.recent_fail_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.recent_fail_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.recent_fail_table.setAlternatingRowColors(True)
-        self.recent_fail_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.recent_fail_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.recent_fail_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        self.recent_fail_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        recent_header = self.recent_fail_table.horizontalHeader()
+        for col, width in ((0, 140), (1, 150), (2, 100)):
+            recent_header.setSectionResizeMode(col, QHeaderView.Interactive)
+            self.recent_fail_table.setColumnWidth(col, width)
+        recent_header.setSectionResizeMode(3, QHeaderView.Stretch)
         self.recent_fail_table.setMinimumHeight(220)
         self.recent_fail_table.itemSelectionChanged.connect(self.on_failure_selected)
         self.recent_fail_table.cellDoubleClicked.connect(lambda *_: self.on_use_failure())
@@ -1890,12 +1891,13 @@ class ForgeDockWindow(QMainWindow):
         self.log_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.log_table.setAlternatingRowColors(True)
         self.log_table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
-        self.log_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
+        log_header = self.log_table.horizontalHeader()
+        log_header.setSectionResizeMode(0, QHeaderView.Fixed)
         self.log_table.setColumnWidth(0, 36)
-        self.log_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.log_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        self.log_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        self.log_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
+        for col, width in ((1, 140), (2, 64), (3, 84)):
+            log_header.setSectionResizeMode(col, QHeaderView.Interactive)
+            self.log_table.setColumnWidth(col, width)
+        log_header.setSectionResizeMode(4, QHeaderView.Stretch)
         self.log_table.setColumnHidden(0, True)
         self.log_table.selectionModel().selectionChanged.connect(self.on_log_selected)
         layout.addWidget(self.log_table, 1)
@@ -2275,7 +2277,7 @@ class ForgeDockWindow(QMainWindow):
                 labels.append(label)
         kind_text = "/".join(labels[:2]) if labels else "告警"
         self.action_unmatched_alert.setText(
-            "⚠ %d 次%s未对应到工具动作" % (len(alerts), kind_text))
+            "告警：%d 次%s未对应到工具动作" % (len(alerts), kind_text))
         tips = ["以下提示音/弹窗发生时未检测到 AI 工具在执行（只保留在原始日志）："]
         for alert in alerts[-8:]:
             short_t = str(alert.get("time") or "")[11:19]
@@ -2313,7 +2315,7 @@ class ForgeDockWindow(QMainWindow):
         if duration_text:
             parts.append(duration_text)
         severity = action_log.action_severity(action)
-        mark = {"error": "✖ ", "warn": "⚠ ", "running": "▶ "}.get(severity, "")
+        mark = {"error": "× ", "warn": "! ", "running": "> "}.get(severity, "")
         time_text = (short_t + "  ") if short_t else ""
         return mark + time_text + " · ".join(parts)
 
@@ -2405,16 +2407,16 @@ class ForgeDockWindow(QMainWindow):
         c = theme.COLORS
         if not err and not warn:
             self.action_problem_summary.setText(
-                "<span style='color:%s; font-weight:700'>✔ 无错误/告警</span>" % c["ok"])
+                "<span style='color:%s; font-weight:700'>无错误/告警</span>" % c["ok"])
             self.action_problem_summary.setToolTip(part_tip + "\n当前零件动作流中没有错误、失败、拦截或伴随提示音/弹窗告警的动作")
             return
         parts = []
         if err:
             parts.append(
-                "<span style='color:%s; font-weight:800'>✖ 错误 %d</span>" % (c["err"], err))
+                "<span style='color:%s; font-weight:800'>错误 %d</span>" % (c["err"], err))
         if warn:
             parts.append(
-                "<span style='color:%s; font-weight:800'>⚠ 告警 %d</span>" % (c["warn"], warn))
+                "<span style='color:%s; font-weight:800'>告警 %d</span>" % (c["warn"], warn))
         self.action_problem_summary.setText(" · ".join(parts))
         self.action_problem_summary.setToolTip(
             part_tip + "\n错误 %d 条（红色），告警 %d 条（黄色）。勾选“只看错误/告警”只显示这些动作。"
@@ -2940,18 +2942,18 @@ class ForgeDockWindow(QMainWindow):
         self.guide_view.setStyleSheet(
             "QTextBrowser { background: #0D1728; border: 1px solid #23324D;"
             " border-radius: 10px; padding: 10px 14px; color: #DCE7F5;"
-            " font-family: 'Microsoft YaHei UI', 'Segoe UI', sans-serif; font-size: 13px; }"
+            " font-size: 13px; }"
         )
         doc = self.guide_view.document()
         doc.setDefaultStyleSheet(
-            "body { color: #DCE7F5; font-family: 'Microsoft YaHei UI'; font-size: 13px; }"
+            "body { color: #DCE7F5; font-size: 13px; }"
             "h1 { color: #FFFFFF; font-size: 19px; font-weight: 700; }"
             "h2 { color: #FF9A4D; font-size: 15px; font-weight: 700; margin-top: 14px; }"
             "h3 { color: #E6EDF7; font-size: 13px; font-weight: 700; margin-top: 10px; }"
             "p, li { color: #DCE7F5; line-height: 150%; }"
             "a { color: #37D3C0; }"
-            "code { font-family: 'Cascadia Mono', Consolas, monospace; color: #FFB86B; }"
-            "pre { font-family: 'Cascadia Mono', Consolas, monospace; color: #B9C8DF; background-color: #111B2E; }"
+            "code { color: #FFB86B; }"
+            "pre { color: #B9C8DF; background-color: #111B2E; }"
             "th { color: #9FB2D0; background-color: #16233A; }"
             "td { color: #DCE7F5; }"
             "blockquote { color: #9FB2D0; }"
@@ -2979,7 +2981,11 @@ class ForgeDockWindow(QMainWindow):
                 "当前教程：%s　｜　状态：%s　｜　把教程写入 docs/workstation-guides/%s 后会自动显示"
                 % (label, guide.get("status") or "待补充", guide.get("filename") or "")
             )
-        self.guide_view.setMarkdown(str(guide.get("markdown") or ""))
+        # Markdown 渲染器会给行内 code / 代码块写入 monospace，Windows 下中文回退渲染会卡顿数秒；
+        # 教程面向阅读，先去掉反引号代码标记，让正文沿用界面字体。
+        md = str(guide.get("markdown") or "")
+        md = re.sub(r"^```[^\n]*\n?", "", md, flags=re.M).replace("`", "")
+        self.guide_view.setMarkdown(md)
         self.guide_open_btn.setEnabled(bool(self._guide_current_path))
         self._scroll_guide_to_top()
 
@@ -3319,6 +3325,8 @@ class ForgeDockWindow(QMainWindow):
     def _on_tree_page_shown(self):
         if hasattr(self, "_tree_timer") and not self._tree_timer.isActive():
             self._tree_timer.start()
+        if self._dev_mode:
+            self._poll_usage_stats()
         self._reload_tree_data(force=True)
 
     def _poll_tree_changes(self):
@@ -3509,7 +3517,7 @@ class ForgeDockWindow(QMainWindow):
             usage_html += "　"
         self.tree_detail.setText(
             "<b style='color:#FFFFFF;font-size:13px'>%s</b>"
-            "　<span style='color:#8EA3C2'>op</span> <span style='font-family:Consolas'>%s</span>"
+            "　<span style='color:#8EA3C2'>op</span> <span>%s</span>"
             "　<span style='color:#8EA3C2'>形态</span> %s"
             "　<span style='color:#8EA3C2'>等级</span> <span style='color:%s'>%s</span>"
             "　<span style='color:#8EA3C2'>%s / %s</span><br>"
@@ -3800,9 +3808,9 @@ class ForgeDockWindow(QMainWindow):
         self.usage_table.setAlternatingRowColors(True)
         usage_header = self.usage_table.horizontalHeader()
         usage_header.setSectionResizeMode(0, QHeaderView.Stretch)
-        usage_header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        usage_header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        usage_header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        for col, width in ((1, 120), (2, 90), (3, 160)):
+            usage_header.setSectionResizeMode(col, QHeaderView.Interactive)
+            self.usage_table.setColumnWidth(col, width)
         self.usage_table.setMinimumHeight(150)
         self.usage_table.setMaximumHeight(230)
         uv.addWidget(self.usage_table)
@@ -3839,10 +3847,9 @@ class ForgeDockWindow(QMainWindow):
         self.dev_fail_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.dev_fail_table.setAlternatingRowColors(True)
         fail_header = self.dev_fail_table.horizontalHeader()
-        fail_header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        fail_header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        fail_header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        fail_header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        for col, width in ((0, 110), (1, 90), (2, 110), (3, 150)):
+            fail_header.setSectionResizeMode(col, QHeaderView.Interactive)
+            self.dev_fail_table.setColumnWidth(col, width)
         fail_header.setSectionResizeMode(4, QHeaderView.Stretch)
         self.dev_fail_table.setMinimumHeight(130)
         self.dev_fail_table.setMaximumHeight(220)
@@ -3896,7 +3903,6 @@ class ForgeDockWindow(QMainWindow):
         cv.addStretch(1)
         scroll.setWidget(content)
         outer.addWidget(scroll)
-        self._render_usage_card()
         return page
 
     def _build_tray(self):
@@ -4367,6 +4373,7 @@ class ForgeDockWindow(QMainWindow):
     def _on_dev_page_shown(self):
         if not self._dev_mode:
             return
+        self._render_usage_card()
         self._poll_usage_stats()
         self._render_dev_page()
         if self._dev_local is None and not self._dev_scanning_local:
@@ -4375,8 +4382,10 @@ class ForgeDockWindow(QMainWindow):
             self._refresh_dev_remote()
 
     def _poll_usage_stats(self):
-        """开发者模式每 1.5 秒在后台增量读取 run-*.jsonl 与 discovery MCP 日志。"""
+        """开发者模式增量读取 run-*.jsonl 与 discovery MCP 日志，仅在技能树/开发者页活跃。"""
         if not self._dev_mode or not hasattr(self, "_usage_counter"):
+            return
+        if self.stack.currentIndex() not in (4, len(PAGE_META)):
             return
         logs_dir = str(self._settings_cache.get("logs") or "")
         if logs_dir != self._usage_logs_dir:
@@ -4475,7 +4484,9 @@ class ForgeDockWindow(QMainWindow):
         self.statusBar().showMessage("工具使用次数已清零，后续成功调用重新计数")
 
     def _poll_dev_changes(self):
-        if not self._dev_mode or self._dev_scanning_local or self._dev_sig_scanning:
+        if not self._dev_mode or self.stack.currentIndex() != len(PAGE_META):
+            return
+        if self._dev_scanning_local or self._dev_sig_scanning:
             return
         self._dev_sig_scanning = True
 
@@ -6180,7 +6191,7 @@ class ForgeDockWindow(QMainWindow):
                 val = str(val) if val else "自动（读 .bridge-port / 47901+）"
             if key == "swProgid":
                 if sw_progid_mismatch:
-                    val = "%s  ⚠ 建议 %s" % (sw_progid or "（未配置）", expected_progid)
+                    val = "%s  提示：建议 %s" % (sw_progid or "（未配置）", expected_progid)
                     lbl.setStyleSheet("color: %s;" % theme.COLORS["warn"])
                 else:
                     lbl.setStyleSheet("")
