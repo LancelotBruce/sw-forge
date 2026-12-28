@@ -13,6 +13,7 @@ import re
 import sys
 import time
 from html import escape as html_escape
+from functools import lru_cache
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QThreadPool, QRunnable, QObject, Signal, Slot, QSize, QModelIndex, QItemSelectionModel, QAbstractTableModel, QAbstractListModel
@@ -117,11 +118,26 @@ class Worker(QRunnable):
         try:
             result = self.fn(*self.args, **self.kwargs)
         except Exception as exc:  # noqa: BLE001
-            self.signals.error.emit("%s: %s" % (type(exc).__name__, exc))
+            try:
+                self.signals.error.emit("%s: %s" % (type(exc).__name__, exc))
+            except RuntimeError:
+                pass  # 窗口关闭后底层 QObject 已删除
         else:
-            self.signals.done.emit(result)
+            try:
+                self.signals.done.emit(result)
+            except RuntimeError:
+                pass
         finally:
-            self.signals.finished.emit()
+            try:
+                self.signals.finished.emit()
+            except RuntimeError:
+                pass
+
+
+@lru_cache(maxsize=8192)
+def _log_event_key_cached(source, t, level, op, code, text) -> str:
+    raw = "\x1f".join([source, t, level, op, code, text])
+    return hashlib.sha1(raw.encode("utf-8", errors="replace")).hexdigest()[:24]
 
 
 def _muted(text: str) -> QLabel:
@@ -2309,6 +2325,10 @@ class ForgeDockWindow(QMainWindow):
             self.action_list.setCurrentIndex(index)
             sm.select(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
             self.action_list.scrollTo(index)
+            fresh = shown[target_row]
+            if fresh is not self._selected_action:
+                # 增量刷新后动作状态可能已变（running→error），详情/归档按钮要跟着更新。
+                self._apply_action_selection(fresh, sync_tree=False)
         elif selected_id:
             # 选中的动作被筛选隐藏了：清掉选中态，避免详情和列表错位
             sm.clearSelection()
@@ -3897,17 +3917,16 @@ class ForgeDockWindow(QMainWindow):
         QApplication.instance().quit()
 
     # ---------------------------------------------------------------- state polling
-    def _collect_state(self):
+    def _collect_state(self, include_agents: bool = True):
         client = backend.BridgeClient()
-        health = client.health(timeout=0.8)
+        health = client.health(timeout=0.35)
         return {
             "health": health,
             "port": client.port,
             "sw": backend.solidworks_running(),
-            "bugs": backend.list_bugs(),
             "fails": backend.recent_failures(12),
             "settings": backend.settings(),
-            "agents": backend.agent_snapshot(),
+            "agents": backend.agent_snapshot() if include_agents else None,
         }
 
     def refresh_all(self):
@@ -3915,7 +3934,13 @@ class ForgeDockWindow(QMainWindow):
             return
         self._polling = True
         self.refresh_btn.setEnabled(False)
-        self.run_async(self._collect_state, self._apply_state, self._on_poll_error, self._end_poll)
+        now = time.monotonic()
+        include_agents = (self.stack.currentIndex() == 3
+                          or (now - getattr(self, "_last_agent_scan", 0.0)) >= 15.0)
+        if include_agents:
+            self._last_agent_scan = now
+        self.run_async(lambda: self._collect_state(include_agents),
+                       self._apply_state, self._on_poll_error, self._end_poll)
 
     def _end_poll(self):
         self._polling = False
@@ -4677,7 +4702,7 @@ class ForgeDockWindow(QMainWindow):
             self.card_repo.set_state("未下载", "下载 main 分支源码到 " + self._download_dir_text(), "warn")
 
         self._fill_failures(state.get("fails") or [])
-        if hasattr(self, "agent_table"):
+        if hasattr(self, "agent_table") and state.get("agents") is not None:
             self._render_agent_state(state.get("agents") or {})
         self._refresh_settings_view(cfg)
         self._refresh_start_state()
@@ -4702,15 +4727,14 @@ class ForgeDockWindow(QMainWindow):
     @staticmethod
     def _log_event_key(ev: dict) -> str:
         """稳定的事件指纹，用于跨重启记住已读/已清除日志。"""
-        raw = "\x1f".join([
+        return _log_event_key_cached(
             str(ev.get("source") or ""),
             str(ev.get("t") or "")[:19],
             str(ev.get("level") or ""),
             str(ev.get("op") or ""),
             str(ev.get("code") or ""),
             str(ev.get("text") or "")[:240],
-        ])
-        return hashlib.sha1(raw.encode("utf-8", errors="replace")).hexdigest()[:24]
+        )
 
     def _log_state_path(self) -> Path:
         work = str(self._settings_cache.get("work") or "").strip()
@@ -4847,7 +4871,17 @@ class ForgeDockWindow(QMainWindow):
         new_events = self._kept_log_events(result.get("newEvents"))
         updated_events = [ev for ev in (result.get("updatedEvents") or [])
                           if isinstance(ev, dict) and self._log_event_key(ev) not in self._cleared_log_keys]
+        removed_seqs = {seq for seq in (result.get("removedSeqs") or []) if seq is not None}
         self._dock_life.note_sync(result, len(new_events))
+        if removed_seqs:
+            self._log_events = [ev for ev in self._log_events
+                                if not (isinstance(ev, dict) and ev.get("seq") in removed_seqs)]
+            self._checked_log_seqs -= removed_seqs
+            if (isinstance(self._selected_log_event, dict)
+                    and self._selected_log_event.get("seq") in removed_seqs):
+                self._selected_log_event = None
+                if hasattr(self, "log_detail"):
+                    self.log_detail.clear()
         if new_events:
             self._log_events.extend(new_events)
             if len(self._log_events) > 3000:
@@ -4866,7 +4900,7 @@ class ForgeDockWindow(QMainWindow):
                     if hasattr(self, "log_detail"):
                         self.log_detail.setPlainText(
                             "\n".join(self._log_event_detail_text(self._selected_log_event)))
-        if new_events or updated_events:
+        if new_events or updated_events or removed_seqs:
             self._schedule_log_ui_refresh()
             self._rebuild_actions()
             if any(ev.get("source") == "sw_op" and ev.get("op") != "doc_tree" for ev in new_events):
@@ -4874,7 +4908,8 @@ class ForgeDockWindow(QMainWindow):
         alerts = self._kept_log_events(result.get("alerts"))
         if alerts:
             self._handle_log_alerts(alerts)
-        self._update_log_summary(result)
+        if new_events or updated_events or removed_seqs or alerts:
+            self._update_log_summary(result)
 
     def _update_log_summary(self, result: dict | None = None):
         if result is not None:
@@ -5071,15 +5106,16 @@ class ForgeDockWindow(QMainWindow):
             self.log_detail.clear()
         sm.blockSignals(False)
         self._update_log_bug_button()
-        self._update_log_action_buttons()
+        self._update_log_action_buttons(rows)
         if target_row is not None:
             self.log_table.scrollTo(self.log_model.index(target_row, 1))
         elif self.log_follow.isChecked() and self.log_model.rowCount():
             self.log_table.scrollToBottom()
 
-    def _update_log_action_buttons(self):
+    def _update_log_action_buttons(self, filtered=None):
         if hasattr(self, "log_read_all_btn"):
-            filtered = self._filtered_log_events()
+            if filtered is None:
+                filtered = self._filtered_log_events()
             unread_filtered = self._unread_log_count(filtered)
             self.log_read_all_btn.setEnabled(unread_filtered > 0)
             self.log_read_all_btn.setToolTip(
@@ -5287,6 +5323,7 @@ class ForgeDockWindow(QMainWindow):
         self._render_log_table()
         self._render_overview_logs()
         self._update_log_summary()
+        self._rebuild_actions()
         self.statusBar().showMessage("已清除 %d 条已读日志（重启后不再显示）" % len(to_clear))
 
     def on_copy_log_filtered(self):
@@ -5303,8 +5340,17 @@ class ForgeDockWindow(QMainWindow):
         self._checked_log_seqs.clear()
         self.log_detail.clear()
         self.log_model.clear()
+        self._action_rows = []
+        self._unattributed_alerts = []
+        self._selected_action = None
+        if hasattr(self, "action_detail"):
+            self.action_detail.clear()
+        if hasattr(self, "action_save_case_btn"):
+            self.action_save_case_btn.setEnabled(False)
+        self._render_unattributed_alerts()
+        self._render_action_stream(force=True)
         self._update_log_bug_button()
-        self._update_log_action_buttons()
+        self._update_log_action_buttons([])
         self.log_summary.setText("视图已清空，等待新日志…")
         self.overview_log.clear()
 
@@ -5888,6 +5934,8 @@ class ForgeDockWindow(QMainWindow):
         self._start_bug_report(send=True)
 
     def _start_bug_report(self, send: bool = False):
+        if getattr(self, "_bug_report_busy", False):
+            return
         title, payload = self._bug_payload()
         reporter_email = payload.get("reporterEmail") or ""
         self._bug_report_busy = True
@@ -6053,7 +6101,9 @@ class ForgeDockWindow(QMainWindow):
         self.agent_path_label.setText(
             "技能目录：%s（reload 后自动同步：%s）\nMCP 脚本：%s" % (
                 cfg.get("skillDir"), "开" if cfg.get("skillAutoSync") else "关", cfg.get("mcpScript")))
-        self.mcp_text.setPlainText(backend.mcp_config_text())
+        mcp_text = backend.mcp_config_text()
+        if self.mcp_text.toPlainText() != mcp_text:
+            self.mcp_text.setPlainText(mcp_text)
         if hasattr(self, "bug_intro_label"):
             self.bug_intro_label.setText(
                 "只填标题、现象和邮箱即可发送。收件人：%s" % (cfg.get("bugMailTo") or "—"))
@@ -6084,7 +6134,7 @@ def single_instance_guard(app) -> QLocalServer | None:
     QLocalServer.removeServer(name)
     server = QLocalServer()
     if not server.listen(name):
-        return server
+        return None
     app._forge_dock_server = server
     return server
 

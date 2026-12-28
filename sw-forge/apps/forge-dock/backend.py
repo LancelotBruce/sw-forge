@@ -186,6 +186,20 @@ def run_powershell(script: str, args: list[str] | None = None, timeout: int = 60
     return _run(cmd, timeout=timeout, cwd=REPO_ROOT)
 
 
+def _is_connect_refused(exc: Exception) -> bool:
+    """只有明确“连接被拒绝”才允许重发非幂等 POST；超时/断开可能已执行过。"""
+    if isinstance(exc, ConnectionRefusedError):
+        return True
+    reason = getattr(exc, "reason", None)
+    if isinstance(reason, ConnectionRefusedError):
+        return True
+    if isinstance(reason, OSError):
+        code = getattr(reason, "errno", None)
+        if code in (61, 111, 10061, 10064):
+            return True
+    return False
+
+
 class BridgeClient:
     def __init__(self):
         self.port: int | None = None
@@ -243,21 +257,52 @@ class BridgeClient:
                 return resp
             except Exception as exc:  # noqa: BLE001
                 last = "%s: %s" % (type(exc).__name__, exc)
+                if method != "GET" and not _is_connect_refused(exc):
+                    # POST 可能已在桥端执行（超时/断连/HTTP 错误），绝不换端口重放。
+                    self._last_error = last
+                    raise BridgeError("桥请求失败（%s）" % self._last_error)
         self.port = None
         self._last_error = last or "桥未运行"
         raise BridgeError("桥不可用（%s）" % self._last_error)
 
-    def health(self, timeout: float = 1.0) -> dict | None:
+    def health(self, timeout: float = 0.35) -> dict | None:
+        cands = []
+        if self.port:
+            cands.append(self.port)
+        cfg = settings()
         try:
-            resp = self._request("GET", "/health", timeout=timeout)
-        except BridgeError:
-            return None
-        if not isinstance(resp, dict) or not resp.get("ok"):
-            return None
-        data = resp.get("data")
-        if not isinstance(data, dict) or data.get("daemon") != "up":
-            return None
-        return data
+            port_file = Path(cfg["home"]) / "tools" / "sw-forge-bridge" / ".bridge-port"
+            if port_file.is_file():
+                raw = port_file.read_text(encoding="utf-8", errors="ignore").strip()
+                if raw.isdigit() and int(raw) not in cands:
+                    cands.append(int(raw))
+        except Exception:  # noqa: BLE001
+            pass
+        if cfg["port"] and int(cfg["port"]) not in cands:
+            cands.append(int(cfg["port"]))
+        base = int(cfg["port"] or 47901)
+        if base not in cands:
+            cands.append(base)
+        last = ""
+        for port in cands:
+            try:
+                resp = self._request_port(port, "GET", "/health", timeout=timeout)
+            except Exception as exc:  # noqa: BLE001
+                last = "%s: %s" % (type(exc).__name__, exc)
+                continue
+            if not isinstance(resp, dict) or not resp.get("ok"):
+                last = "health 响应无效"
+                continue
+            data = resp.get("data")
+            if not isinstance(data, dict) or data.get("daemon") != "up":
+                last = "桥守护进程未启动"
+                continue
+            self.port = port
+            self._last_error = ""
+            return data
+        self.port = None
+        self._last_error = last or "桥未运行"
+        return None
 
     def get(self, path: str, timeout: float = 5.0):
         return self._request("GET", path, timeout=timeout)
@@ -459,6 +504,27 @@ def contract_ops() -> list[dict]:
         return []
 
 
+def _read_tail_lines(path: Path, limit: int = 500, block_size: int = 65536) -> list[str]:
+    """从文件尾按块反向读取最近 limit 行，避免每次轮询把整份 run 日志读入内存。"""
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        pos = fh.tell()
+        chunks = []
+        newlines = 0
+        while pos > 0 and newlines <= limit:
+            read_size = min(block_size, pos)
+            pos -= read_size
+            fh.seek(pos)
+            data = fh.read(read_size)
+            chunks.append(data)
+            newlines += data.count(b"\n")
+    raw = b"".join(reversed(chunks))
+    lines = raw.splitlines()
+    if pos > 0 and lines:
+        lines = lines[1:]
+    return [line.decode("utf-8", errors="replace") for line in lines[-limit:]]
+
+
 def recent_failures(limit: int = 15) -> list[dict]:
     cfg = settings()
     logs = Path(cfg["logs"])
@@ -472,8 +538,7 @@ def recent_failures(limit: int = 15) -> list[dict]:
     rows = []
     for path in reversed(files):
         try:
-            with open(path, "r", encoding="utf-8", errors="replace") as fh:
-                lines = fh.readlines()[-500:]
+            lines = _read_tail_lines(path, 500)
         except Exception:  # noqa: BLE001
             continue
         for line in lines:
@@ -620,7 +685,7 @@ def generate_bug_report(payload: dict) -> dict:
     env = os.environ.copy()
     env.setdefault("SW_FORGE_CONFIG", cfg["configPath"])
     proc = subprocess.run(
-        [cfg["python"], "-c", code], input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        [str(_bridge_python(cfg)), "-c", code], input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         cwd=str(REPO_ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         timeout=60, creationflags=CREATE_NO_WINDOW,
     )
@@ -656,7 +721,7 @@ def refresh_bug_mail(bug_dir: str) -> dict:
     env = os.environ.copy()
     env.setdefault("SW_FORGE_CONFIG", cfg["configPath"])
     proc = subprocess.run(
-        [cfg["python"], "-c", code], input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        [str(_bridge_python(cfg)), "-c", code], input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         cwd=str(REPO_ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         timeout=30, creationflags=CREATE_NO_WINDOW,
     )
@@ -704,7 +769,7 @@ def _skill_sync_after_reload() -> str:
 def mcp_config_text() -> str:
     cfg = settings()
     server = {
-        "command": cfg["python"],
+        "command": str(_bridge_python(cfg)),
         "args": [cfg["mcpScript"]],
     }
     env = {}
@@ -736,17 +801,23 @@ def _pid_alive(pid: int) -> bool:
     if os.name == "nt":
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         STILL_ACTIVE = 259
-        handle = ctypes.windll.kernel32.OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        kernel32.GetExitCodeProcess.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, int(pid))
         if not handle:
             return False
         try:
             code = ctypes.c_ulong()
-            if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                 return False
             return code.value == STILL_ACTIVE
         finally:
-            ctypes.windll.kernel32.CloseHandle(handle)
+            kernel32.CloseHandle(handle)
     try:
         os.kill(int(pid), 0)
         return True

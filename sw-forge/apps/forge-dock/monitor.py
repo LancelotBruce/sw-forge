@@ -518,6 +518,7 @@ class LogMonitor:
         self._alert_seen = {}
         self._alert_event_seq = {}
         self._updated_events = {}
+        self._removed_seqs = []
         self._op_error_seen = {}
         self._last_times = {}
         self._dialog_seen = set()
@@ -595,6 +596,7 @@ class LogMonitor:
         with self._lock:
             first = bool(initial) or not self._initialized
             self._last_poll_at = time.time()
+            self._removed_seqs = []
             all_new = []
             alerts = []
             sources = {}
@@ -737,6 +739,7 @@ class LogMonitor:
                 "initial": first,
                 "newEvents": [] if first else all_new,
                 "updatedEvents": [] if first else list(self._updated_events.values()),
+                "removedSeqs": [] if first else list(self._removed_seqs),
                 "alerts": alerts,
                 "counts": self._counts_locked(),
                 "sources": sources,
@@ -753,6 +756,7 @@ class LogMonitor:
             else:
                 result["initialEvents"] = []
             self._updated_events.clear()
+            self._removed_seqs = []
             return result
 
     # ------------------------------------------------------------ internals
@@ -763,6 +767,7 @@ class LogMonitor:
         self._alert_seen = {}
         self._alert_event_seq = {}
         self._updated_events = {}
+        self._removed_seqs = []
         self._op_error_seen = {}
         self._last_times = {}
         self._dialog_seen = set()
@@ -1421,6 +1426,7 @@ class LogMonitor:
                     # sw_op 是动作流权威来源：保留它；若同一条 sw_event 还在缓存里，撤掉副本
                     prev_seq = prev[2] if len(prev) > 2 else None
                     if prev_seq:
+                        self._removed_seqs.append(prev_seq)
                         self._events = deque(
                             (e for e in self._events if e.get("seq") != prev_seq),
                             maxlen=self._max_events,
@@ -1454,16 +1460,16 @@ class LogMonitor:
                 self._alert_seen[key] = now
                 self._updated_events[target["seq"]] = dict(target)
                 return None
-            if (now - last) >= self._alert_cooldown or prev_seq is None:
-                self._alert_seen[key] = now
-                ev["alert"] = True
-                self._alert_event_seq[key] = ev["seq"]
-                if len(self._alert_seen) > 600:
-                    cutoff = now - max(3600.0, self._alert_cooldown * 10)
-                    self._alert_seen = {k: v for k, v in self._alert_seen.items() if v >= cutoff}
-                    self._alert_event_seq = {
-                        k: v for k, v in self._alert_event_seq.items() if k in self._alert_seen
-                    }
+            # 冷却期内原告警已被挤出缓存时找不到 target，也要保留新告警，不能吞掉。
+            self._alert_seen[key] = now
+            ev["alert"] = True
+            self._alert_event_seq[key] = ev["seq"]
+            if len(self._alert_seen) > 600:
+                cutoff = now - max(3600.0, self._alert_cooldown * 10)
+                self._alert_seen = {k: v for k, v in self._alert_seen.items() if v >= cutoff}
+                self._alert_event_seq = {
+                    k: v for k, v in self._alert_event_seq.items() if k in self._alert_seen
+                }
         self._seq += 1
         self._events.append(ev)
         if new and source in ("sw_alert", "monitor"):
@@ -1660,7 +1666,6 @@ class LogMonitor:
         items = []
         if os.name == "nt" or self._sound_provider is not None:
             if not self._sound_started:
-                self._sound_started = True
                 if self._sound_watcher is None:
                     self._sound_watcher = SolidWorksSoundWatcher()
                 try:
@@ -1668,6 +1673,8 @@ class LogMonitor:
                         raise RuntimeError(self._sound_watcher.error or "启动失败")
                 except Exception as exc:  # noqa: BLE001
                     sound_error = "提示音监听启动失败：%s: %s" % (type(exc).__name__, exc)
+                else:
+                    self._sound_started = True
             if not sound_error:
                 try:
                     if self._sound_provider is not None:
