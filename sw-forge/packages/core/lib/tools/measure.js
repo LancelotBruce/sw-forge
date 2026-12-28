@@ -59,7 +59,8 @@ export function makeMeasureTool({ call }) {
       '离线 STL 网格测量（只读 STL，不连 SolidWorks；不是 SolidWorks 质量属性，质量和体积用 sw_forge_mass_properties）：kind=angle 测角度/直线距离/公法线/交点；' +
       'kind=gap 测两 STL 实体最近间隙与最近点；kind=thickness 测一条射线穿过 1~2 个实体的材质段/间隙/最薄壁厚 ' +
       '（25 探针投票避开接缝漏交）；kind=closest 测点到 STL 表面的精确最近点；kind=distance 测两点距离与分量差；' +
-      'kind=part 测网格体积/表面积/质心/包围盒/水密/genus；kind=section 测平面截面闭合环/孔心/孔距/面积/周长（可选 SVG）。' +
+      'kind=part 测网格体积/表面积/质心/包围盒/水密/genus；kind=section 测平面截面闭合环/孔心/孔距/面积/周长（可选 SVG）；' +
+      '单文件多连通壳 STL 用 component（A 侧）与 componentB（B 侧）按索引或名称片段选件，或先经 sw_mesh_components 拆件。' +
       'SolidWorks 文档先 sw_forge_export 导出 STL；结果带 watertight 与 warnings，别忽略不水密告警。',
     parameters: {
       type: 'object',
@@ -72,6 +73,18 @@ export function makeMeasureTool({ call }) {
         mesh: { type: 'string', description: '单网格路径（closest/part/section；也可用 meshA/meshes[0]）。' },
         meshA: { type: 'string', description: 'STL 路径 A（gap/thickness；angle probe 的 A 侧）。' },
         meshB: { type: 'string', description: 'STL 路径 B（gap/thickness 第二件；angle probe 的 B 侧）。' },
+        component: {
+          anyOf: [{ type: 'string' }, { type: 'integer' }],
+          description: '单网格/A 侧组件选择器（索引整数、数字串或名称片段，如 5 / "shell5"）；单 STL 多连通壳时按壳体选件。与 componentA 同义。',
+        },
+        componentA: {
+          anyOf: [{ type: 'string' }, { type: 'integer' }],
+          description: '两侧测量 A 侧组件选择器（gap/thickness/angle probe），优先于 component。',
+        },
+        componentB: {
+          anyOf: [{ type: 'string' }, { type: 'integer' }],
+          description: '两侧测量 B 侧组件选择器（gap/thickness/angle probe；B 侧独立于 component）。',
+        },
         meshes: {
           type: 'array',
           items: { type: 'string' },

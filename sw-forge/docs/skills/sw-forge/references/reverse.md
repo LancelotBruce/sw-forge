@@ -7,7 +7,7 @@
 | 工具 / op | 用途 |
 |---|---|
 | `sw_mesh_components` / `mesh_components` | 拆 STL / 3MF（含 Bambu/Orca production 扩展的多 `.model` 与矩阵变换，读取 `model_settings.config` 对象名）以及 OBJ / PLY / OFF / GLB / glTF 组件并统计：三角面、顶点、包围盒、尺寸、面积、体积、水密。单文件 STL 内多个不连通壳体自动按连通壳体拆成 `index:0..N` 组件（名称 `<文件名>_shellN`）；多组件用 `component` 按索引或名称片段选件。单 STL 要质心/边界边/非流形边/壳体数/Euler 特征/genus 深拓扑统计时改走 `measure kind=part`（共用 `mesh_geom.part_stats` 内核）。 |
-| `sw_mesh_slice` / `mesh_slice` | 轴对齐 X/Y/Z 平面切片：`axis` + `values:[mm...]`，多值批量、多组件/多格式（经 `load_mesh_components`），返回闭合轮廓环、环数、面积、周长、UV 包围盒；`outPng` 输出轮廓拼图。用于多格式/多组件批量切片。任意平面单截面、孔分类/孔心孔距/SVG 用 `measure kind=section`；两者共用 `mesh_geom.section_mesh` 内核。 |
+| `sw_mesh_slice` / `mesh_slice` | 轴对齐 X/Y/Z 平面切片：`axis` + `values:[mm...]`，多值批量、多组件/多格式（经 `load_mesh_components`），返回闭合轮廓环、环数、面积、周长、UV 包围盒；`outPng` 输出轮廓拼图。用于多格式/多组件批量切片。任意平面单截面、孔分类/孔心孔距/SVG 用 `measure kind=section`；两者共用 `mesh_geom.section_mesh` 内核。`sw_forge_measure_mesh` 的 `part / section / closest / gap / thickness / angle(probe)` 同样支持单 STL 多连通壳选件：A 侧用 `component`（别名 `componentA`），B 侧用 `componentB`，同一 STL 可分别测两个壳体（无需先拆件导出）。 |
 | `sw_mesh_views` / `mesh_views` | 三视图（`top` / `front` / `right`）轮廓栅格出图到 PNG，返回各视图面积与范围；用于人工/视觉模型对照。不是带光照材质渲染。 |
 | `sw_mesh_shape_compare` / `mesh_shape_compare` | 目标网格 vs 参考网格：三视图轮廓 IoU、缺失/多余面积、高度场差值（平均/P95/最大/超 `heightTolMm` 面积）、包围盒三轴尺寸差；`outPng` 输出每视图三联差异图（红=参考有目标缺，蓝=目标多出，绿=重合）。参考是多组件 3MF 时自动逐组件打分选最佳；可指定 `referenceComponent`。 |
 | `sw_mesh_convert` / `mesh_convert` | 离线多格式转换：STL / 3MF / OBJ / PLY / OFF / GLB / glTF → `.stl`（合并网格）或 `.3mf`（保留对象名/多组件，mm）。写后自动回读校验面数与包围盒，返回 `receipt`（bytes / sha256）和 `readback`；目标已存在默认拒绝，需 `overwrite:true`。 |

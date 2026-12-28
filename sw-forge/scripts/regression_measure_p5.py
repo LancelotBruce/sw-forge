@@ -195,6 +195,33 @@ def test_mesh(tmp):
     assert len(sec3["holeDistancesMm"]) == 1, sec3
     assert approx(sec3["holeDistancesMm"][0]["distanceMm"], 30.0, 1e-2), sec3["holeDistancesMm"]
 
+    # 单 STL 多连通壳：measure 按 component / componentB 选件（part/section/gap/thickness/closest）
+    one_part = ops_measure.measure({"kind": "part", "mesh": two_path, "component": 1})
+    assert one_part["shellCount"] == 1 and one_part["componentIndex"] == 1, one_part
+    assert approx(one_part["volumeMm3"], 3000.0, 1e-2), one_part
+    assert approx(one_part["centroidMm"][0], 40.0, 1e-2), one_part
+    sec_one = ops_measure.measure({
+        "kind": "section", "mesh": two_path, "component": "shell1",
+        "planePoint": [0, 0, 5], "planeNormal": [0, 0, 1],
+    })
+    assert sec_one["outerCount"] == 1 and sec_one["holeCount"] == 1, sec_one
+    assert approx(sec_one["netAreaMm2"], 300.0, 1e-2), sec_one
+    assert approx(sec_one["holes"][0]["centerMm"][0], 40.0, 1e-2), sec_one["holes"]
+    gap_two = ops_measure.measure({
+        "kind": "gap", "meshA": two_path, "meshB": two_path,
+        "componentA": 0, "componentB": 1,
+    })
+    assert approx(gap_two["distanceMm"], 10.0, 1e-2), gap_two
+    thick_one = ops_measure.measure({
+        "kind": "thickness", "meshA": two_path, "component": 1,
+        "from": [25, 10, 5], "direction": "+x",
+    })
+    assert len(thick_one["spans"]) == 2 and all(approx(s["thicknessMm"], 5.0, 1e-2) for s in thick_one["spans"]), thick_one
+    close_one = ops_measure.measure({
+        "kind": "closest", "mesh": two_path, "component": 1, "points": [[27, 10, 5]],
+    })
+    assert approx(close_one["minDistanceMm"], 3.0, 1e-2), close_one
+
     # 独立内腔壳体：20³ 外壳（+8000）内放反向绕序 10³ 内腔壳（-1000），
     # 体积应为外壳减内腔 = 7000，质心按有向体积矩偏移到 74/7。
     inner = [

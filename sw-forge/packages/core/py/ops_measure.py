@@ -106,12 +106,51 @@ def _mesh_pair(args: dict):
     return a_raw, b_raw
 
 
-def _load(raw, label: str) -> mg.Mesh:
+def _component_selector(args: dict, side: str = "A"):
+    """measure 的组件选择器：单网格/A 侧用 component（别名 componentA），B 侧用 componentB。"""
+    if side == "B":
+        return args.get("componentB")
+    raw = args.get("componentA")
+    if raw in (None, ""):
+        raw = args.get("component")
+    return raw if raw not in ("",) else None
+
+
+def _load(raw, label: str, component=None) -> mg.Mesh:
     path = _mesh_path(raw, label)
+    selector = None if component in (None, "", "all") else component
+    if selector is None:
+        try:
+            return mg.load_stl(path)
+        except mg.MeshError as exc:
+            _bad("%s 解析失败：%s" % (label, exc))
     try:
-        return mg.load_stl(path)
+        import ref_analysis as ra
+        loaded = ra.load_mesh_components(path)
+        comps = ra.select_components(loaded, selector)
+        if len(comps) != 1:
+            _bad("%s component 选择器应命中 1 个组件，实际 %d 个" % (label, len(comps)))
+        tris = comps[0]["triangles"]
+        if tris is None or len(tris) == 0:
+            _bad("%s 所选组件没有三角面：%r" % (label, selector))
+        mesh = mg.Mesh(tris, path)
+        mesh.component = comps[0]["name"]
+        mesh.component_index = comps[0]["index"]
+        return mesh
     except mg.MeshError as exc:
         _bad("%s 解析失败：%s" % (label, exc))
+    except Exception as exc:  # noqa: BLE001
+        if hasattr(exc, "code") or exc.__class__.__name__ == "SwError":
+            raise
+        _bad("%s 组件选择失败：%s" % (label, exc))
+
+
+def _component_fields(mesh: mg.Mesh) -> dict:
+    out = {}
+    if getattr(mesh, "component", None):
+        out["component"] = mesh.component
+        out["componentIndex"] = getattr(mesh, "component_index", None)
+    return out
 
 
 # ---------------------------------------------------------------- 角度
@@ -154,7 +193,7 @@ def _side(label: str, index: int, args: dict, warnings: list) -> dict:
         if raw in (None, ""):
             _bad("%sProbe 需要该侧的 STL 网格（%s 或 meshes[%d]）" % (
                 label, "meshA" if index == 0 else "meshB", index))
-        mesh = _load(raw, "%s 侧网格" % label)
+        mesh = _load(raw, "%s 侧网格" % label, _component_selector(args, "A" if index == 0 else "B"))
         snap = mg.snap_to_surface(mesh, point)
         if not mesh.watertight:
             warnings.append(
@@ -273,8 +312,8 @@ def _gap(args: dict) -> dict:
     a_raw, b_raw = _mesh_pair(args)
     if a_raw in (None, "") or b_raw in (None, ""):
         _bad("gap 需要两个 STL 网格：meshA + meshB（或 meshes:[a,b]）")
-    mesh_a = _load(a_raw, "网格 A")
-    mesh_b = _load(b_raw, "网格 B")
+    mesh_a = _load(a_raw, "网格 A", _component_selector(args, "A"))
+    mesh_b = _load(b_raw, "网格 B", _component_selector(args, "B"))
     if args.get("poseA"):
         mesh_a = _apply_pose_safe(mesh_a, args["poseA"], "poseA")
     if args.get("poseB"):
@@ -533,22 +572,19 @@ def _ray_spans(mesh: mg.Mesh, origin: np.ndarray, direction: np.ndarray,
 
 
 def _measure_thickness(args: dict) -> dict:
-    raw_meshes = args.get("meshes")
-    if raw_meshes is not None and not isinstance(raw_meshes, (list, tuple)):
-        _bad("meshes 必须是 1~2 个 STL 路径的数组")
-    raw_paths = [p for p in list(raw_meshes or []) if p not in (None, "")]
-    for key in ("meshA", "meshB"):
-        if args.get(key) not in (None, ""):
-            raw_paths.append(args[key])
-    # 去重同时保序，避免 meshA 与 meshes[0] 重复写同一个文件
-    paths = []
-    for p in raw_paths:
-        if p not in paths:
-            paths.append(p)
-    if not paths:
+    a_raw, b_raw = _mesh_pair(args)
+    if a_raw in (None, ""):
         _bad("thickness 需要至少一个 STL 网格（meshA 或 meshes:[a] / [a,b]）")
-    if len(paths) > 2:
-        _bad("thickness 最多同时测 2 个网格（收到 %d 个）" % len(paths))
+    # 按 (路径, 组件选择器) 去重保序：同一 STL 可分别测两个不同 component
+    entries = []
+    for raw, selector in ((a_raw, _component_selector(args, "A")), (b_raw, _component_selector(args, "B"))):
+        if raw in (None, ""):
+            continue
+        key = (os.path.abspath(os.path.expanduser(os.path.expandvars(str(raw).strip().strip('"')))), str(selector))
+        if key not in entries:
+            entries.append(key)
+    if len(entries) > 2:
+        _bad("thickness 最多同时测 2 个网格（收到 %d 个）" % len(entries))
 
     if args.get("from") is None:
         _bad("thickness 需要 from [x,y,z] 射线起点")
@@ -562,9 +598,9 @@ def _measure_thickness(args: dict) -> dict:
     warnings = []
     watertight = {}
     parts = {}
-    for index, raw in enumerate(paths):
+    for index, (raw, selector) in enumerate(entries):
         label = "ab"[index]
-        mesh = _load(raw, "part %s" % label)
+        mesh = _load(raw, "part %s" % label, selector)
         watertight[label] = bool(mesh.watertight)
         if not watertight[label]:
             warnings.append(
@@ -680,7 +716,7 @@ def _measure_closest(args: dict) -> dict:
             return out
         _bad("closest 需要 points/point；或提供 meshA+meshB 做两网格最近点")
 
-    mesh = _load(raw_mesh, "mesh")
+    mesh = _load(raw_mesh, "mesh", _component_selector(args, "A"))
     points = _parse_points(args)
     try:
         closest, dist, face_ids = mg.closest_points_to_mesh(points, mesh)
@@ -767,7 +803,7 @@ def _measure_part(args: dict) -> dict:
         raw_mesh = a_raw
     if raw_mesh in (None, ""):
         _bad("part 需要 mesh（或 meshA/meshes[0]）STL 路径")
-    mesh = _load(raw_mesh, "mesh")
+    mesh = _load(raw_mesh, "mesh", _component_selector(args, "A"))
     stats = mg.part_stats(mesh)
     warnings = []
     if not stats["watertight"]:
@@ -778,6 +814,7 @@ def _measure_part(args: dict) -> dict:
     elif stats["genus"] is None:
         warnings.append("网格水密但 Euler 特征不是闭合可定向曲面的偶数形式，genus 不可定义")
     out = {"kind": "part", "mesh": mesh.path, "warnings": warnings}
+    out.update(_component_fields(mesh))
     out.update(_jsonable(stats, 4))
     return out
 
@@ -789,7 +826,7 @@ def _measure_section(args: dict) -> dict:
         raw_mesh = a_raw
     if raw_mesh in (None, ""):
         _bad("section 需要 mesh（或 meshA/meshes[0]）STL 路径")
-    mesh = _load(raw_mesh, "mesh")
+    mesh = _load(raw_mesh, "mesh", _component_selector(args, "A"))
     raw_normal = args.get("planeNormal")
     if raw_normal is None:
         raw_normal = args.get("sectionNormal") if args.get("sectionNormal") is not None else args.get("normal")
@@ -812,6 +849,7 @@ def _measure_section(args: dict) -> dict:
     out = _jsonable(res, 4)
     out["kind"] = "section"
     out["mesh"] = mesh.path
+    out.update(_component_fields(mesh))
     out["watertight"] = bool(mesh.watertight)
     return out
 
