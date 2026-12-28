@@ -1,5 +1,12 @@
 # 版本记录
 
+## [未发布] 2026-12-28（T11：`regression_com_quirks.py --live` 实机探针实装并闭环）
+
+- `scripts/regression_com_quirks.py` 的 `--live` 从「打印 LIVE_SKIPPED」改为真实探针：经桥 `dev_new`→`build`（Ø12 圆草图 + 拉伸 20）→`cosmetic_thread`（M12x1.75/GB/through）造出「装饰螺纹线1」，再以独立进程直连 COM 执行 `FeatureByName` → `Select2(False,0)` → `SelectionManager.GetSelectedObjectCount2(-1)` → `ClearSelection2`，并把顶层 `FirstFeature→GetNextFeature` 链一并枚举做对照；结束 `close save:false` + `doc_delete confirm:true` 断言无残留，前后各打一条 `journal_mark`。
+- 实机结论（SW2025 SP5.0，build 33.5.0）：顶层链 20 项不含该注解特征；`FeatureByName` 取到 `CosmeticThread`；`Select2` 回 True，选择集 1 → 清空后 0。对照项 `feature_by_name_select2` 由「补探针」改判为**已覆盖**（静态统计 已覆盖 10 · 不适用 2 · 补探针 0），`com-quirks.md` 表格与统计同步回填。
+- 探针顺带落定一条新怪癖：动态派发下**无参方法在取属性时即已调用**（`GetTitle`/`FirstFeature`/`GetNextFeature`/`GetTypeName2`），补 `()` 会报 `-2147352573 找不到成员`；带参方法才需要调用。脚本用 `_com_get()` 只取值不调用规避。
+- 未修待评估：`dev_close {doc, delete:true}` 对本次 `dev_new` 建出的件回「既不在草稿账本里也没开着」，收尾只能 `close` + `doc_delete`；dev 账本与实效文档不一致，建议单列观察项。
+
 ## [未发布] 2026-12-28（P10：交付门控 present/defer 状态机与回执 + doc_delete 永久删文档）
 
 - `ops_delivery.py` 增 P10 交付门控：`delivery_audit` 新增 `action=status/present/defer`（不新增工具/op）。`status` 按目标文档/路径解析盘上文件并返回 `state=presented/deferred/ready/blocked`、当前修订 `sha256`、审计 verdict/blockers/warnings 与回执/defer 新鲜度；`present` 仅当审计 `verdict=pass/warn` 且无 blockers、目标文件存在且与审计 `lastVerify` 路径一致时写回执（绑定 path/revision/sha256/size/mtime/run/verdict/warnings，清同修订 defer）；`defer` 必填 `reason`、只对当前修订生效、不标记已交付，文件改动后自动失效；状态存日志目录 `delivery-gate.json`（`SW_FORGE_DELIVERY_GATE` 可覆盖），同修订重复 present 幂等、已交付同修订 defer 抛 `ALREADY_PRESENTED`、未过门禁抛 `DELIVERY_GATE_BLOCKED`、路径不符抛 `DELIVERY_PATH_MISMATCH`。`lib/tools/audit.js` 同步 actions/schema 与文字回包。

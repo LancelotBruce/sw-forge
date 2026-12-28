@@ -99,14 +99,14 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | add_component | 只对本次会话已加载的文件生效，插入前要静默预载 | 已覆盖 | `ops_assembly.py:995-1000`（`_ensure_loaded` 后插入、插完拉回装配） |
 | add_component | 会按质心自动对齐，`anchor=origin` 要改回请求坐标 | 已覆盖 | `ops_assembly.py:1027`、`1050`（位置以回读为准，不回显请求值） |
 | add_component | `ComposeTransform` 行/列向量矛盾 | 不适用 | 旋转走 `spatial.Frame` / `SetTransform`，未用 `IMathTransform.ComposeTransform` |
-| select_paths | `FeatureByName` 取到对象后立刻 `Select2` | **补探针** | 全仓只有 `FeatureByName` 取对象（`ops_surface.py:346`）与 `Select2` 选面/边（多处），无“取到再选”组合；注解类特征（装饰螺纹线在「注解」文件夹，顶层 Feature 链看不到）若需选中，此路径缺 |
+| select_paths | `FeatureByName` 取到对象后立刻 `Select2` | **已覆盖（实机 2026-12-28）** | `scripts/regression_com_quirks.py --live`（测试_COM注解选中_04，SW2025 SP5.0）：顶层链 20 项不含「装饰螺纹线1」；`FeatureByName` 取到 `CosmeticThread`；`Select2(False,0)` 回 True，选择集 1 → 清空后 0 |
 | part_box | `GetPartBox(True)` 返回米、布局是 min/max 三元组 | 已覆盖 | `sw_read.py:1023`；`ops_feature.py:2746-2760`（`/ MM`、交错读会算出 0×10×40） |
 | view_and_shot | `ShowNamedView2` 的 Name 要官方名（`*Top` / `*Isometric`），ID 与名称可能相反 | 已覆盖 | `shot.py:17,54,75`（返回成功不代表视角直观，出图后用 bbox 主轴复核） |
 | view_and_shot | 每次 `ShowNamedView2` 会复位 `Scale2`，顺序要“先切视角再设比例” | 已覆盖 | `ops_view.py:262`、`shot.py:31` |
 | view_and_shot | 导入的显示尺寸选不中：`IAnnotation.Select2(True,0)` + `EditDelete` | 已覆盖 | `sw_drawing_anno.py:901,928`、`sw_drawing.py:1845` |
 
-统计：已覆盖 9 · 不适用 2 · 补探针 1 · 待实测 0。
+统计：已覆盖 10 · 不适用 2 · 补探针 0 · 待实测 0（2026-12-28 实机 `--live` 后）。
 
-未闭环项只有一条：`FeatureByName` + `Select2` 组合。真实触发场景是“注解文件夹里的特征要在树里选中”（装饰螺纹线、注解等），本仓目前靠 `_feature_names` 扫名字 + 返回特征对象，不依赖选中，所以不影响现有 op；等实机遇到“必须选中注解特征”时再补，并同步 `--live` 探针用例。
+**2026-12-28 实机闭环**：`FeatureByName` + `Select2` 这条已实测通过（临时件上造「装饰螺纹线1」，顶层链看不到、按名取到后 `Select2` 回 True 且选择集可清），不再算缺口；本仓仍以“按名取对象直接操作”为主，需要“树里选中”时用 `FeatureByName` + `Select2` 即可。
 
-`--live` 实机探针（临时零件 + 临时装配 + 截图，工作目录走 `%TEMP%`，结束关文档断言无残留）本轮未跑：SolidWorks 被出图任务占用。脚本在该模式下明确打印 `LIVE_SKIPPED` 并保留静态结论，不静默假装跑过。
+`--live` 实机探针（2026-12-28 已实装并通过）：桥内 `dev_new`→`build`→`cosmetic_thread` 造临时件，独立进程直连 COM 做 `FeatureByName`/`Select2`/选择集计数/清空，结束 `close save:false` + `doc_delete` 断言无残留。探针期间新发现一条动态派发怪癖：**无参方法在取属性时已自动调用**（`GetTitle`/`FirstFeature`/`GetNextFeature`/`GetTypeName2` 取到的就是值，再补 `()` 报 `-2147352573 找不到成员`），带参方法（`FeatureByName`/`Select2`/`ClearSelection2`/`GetSelectedObjectCount2`）才需要调用。

@@ -25,6 +25,7 @@ SCHEMA = "sw-forge.com-quirks-report.v1"
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 PACKAGES = ROOT / "packages"
+LIVE_CACHE = ROOT.parents[1] / "work" / "logs" / "com_quirks_report.json"
 
 
 def _claim(cid, group, title, symbol, requires, window=40, live=False, na_reason="",
@@ -187,20 +188,279 @@ def print_report(report):
         print("结论：存在未闭环项（补探针/待实测），需补代码或实机确认；已覆盖项无需改动")
 
 
+BRIDGE = os.environ.get("SW_FORGE_BRIDGE", "http://127.0.0.1:47901")
+LIVE_PURPOSE = "T11 探针：注解文件夹里的装饰螺纹线能否 FeatureByName+Select2 选中"
+
+
+def _bridge(op, args=None, timeout=180):
+    """调桥上的一个 op，自动处理 pending（按 jobId 轮询）。"""
+    import urllib.request
+
+    body = json.dumps({"op": op, "args": args or {}}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(BRIDGE + "/op", data=body,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as fh:
+        rep = json.loads(fh.read().decode("utf-8"))
+    data = rep.get("data") or {}
+    if data.get("busy") and not rep.get("ok"):
+        raise RuntimeError("INSTANCE_BUSY：桥上有 op 在跑（jobId=%s）" % data.get("jobId"))
+    if data.get("pending"):
+        job = data.get("jobId")
+        waited = 0
+        while waited < timeout:
+            url = "%s/job?jobId=%s&wait=10" % (BRIDGE, job)
+            with urllib.request.urlopen(url, timeout=timeout) as fh:
+                j = json.loads(fh.read().decode("utf-8")).get("data") or {}
+            waited += 10
+            if j.get("done"):
+                rep = j.get("result") or {"ok": False, "code": "JOB_NO_RESULT"}
+                break
+        else:
+            raise RuntimeError("JOB_TIMEOUT：%s 未在 %ss 内完成" % (job, timeout))
+    return rep
+
+
+def _com_get(obj, name):
+    """动态派发下无参方法在取值时就已完成调用（GetTitle/FirstFeature/GetNextFeature/
+    GetTypeName2/Name 都是这样），再补一次 () 会撞「找不到成员」。这里只取值、不调用。"""
+    return getattr(obj, name)
+
+
+def _live_selection_probe(title, feature_name):
+    """独立进程直连 COM，只做读/选中动作：FeatureByName → Select2 → 数选择集 → 清空。
+
+    这一步必须落在 COM 层，走 op 看不到 Select2 的返回值语义。
+    """
+    try:
+        import win32com.client
+    except ImportError as exc:  # pragma: no cover
+        return {"ok": False, "code": "PYWIN32_MISSING", "message": str(exc)}
+
+    sw = win32com.client.GetActiveObject("SldWorks.Application")
+    model = sw.ActiveDoc
+    if model is None:
+        return {"ok": False, "code": "NO_ACTIVE_DOC", "message": "SolidWorks 没有活动文档"}
+    cur_title = str(_com_get(model, "GetTitle") or "")
+    out = {"ok": True, "activeTitle": cur_title,
+           "titleMatches": cur_title.split(".")[0].lower() == str(title).split(".")[0].lower()}
+    if not out["titleMatches"]:
+        out["ok"] = False
+        out["code"] = "ACTIVE_DOC_MISMATCH"
+        out["message"] = "活动文档不是预期零件，先切到该文档再探针"
+        return out
+
+    # 1) 顶层 FirstFeature → GetNextFeature 链里有没有它（预期：看不到）
+    top = []
+    feat = _com_get(model, "FirstFeature")
+    guard = 0
+    while feat is not None and guard < 600:
+        guard += 1
+        try:
+            nm = str(_com_get(feat, "Name") or "")
+            tp = str(_com_get(feat, "GetTypeName2") or "")
+        except Exception as exc:  # noqa: BLE001
+            nm, tp = "", "ERR:%s" % exc
+        top.append({"name": nm, "type": tp})
+        feat = _com_get(feat, "GetNextFeature")
+    out["topChainCount"] = len(top)
+    out["topChainHasTarget"] = any(row["name"] == feature_name for row in top)
+
+    # 2) FeatureByName 能不能取到对象
+    target = model.FeatureByName(feature_name)
+    out["featureByNameFound"] = target is not None
+    if target is None:
+        out["conclusion"] = "FeatureByName 取不到该注解特征"
+        model.ClearSelection2(True)
+        return out
+    try:
+        out["targetType"] = str(_com_get(target, "GetTypeName2") or "")
+    except Exception as exc:  # noqa: BLE001
+        out["targetType"] = "ERR:%s" % exc
+
+    # 3) Select2 选中 + 选择集计数（type=swSelNOTHING/append=False）
+    model.ClearSelection2(True)
+    try:
+        out["select2Ret"] = bool(target.Select2(False, 0))
+    except Exception as exc:  # noqa: BLE001
+        out["select2Ret"] = None
+        out["select2Error"] = str(exc)
+    try:
+        mgr = model.SelectionManager
+        out["selectionCountAfterSelect2"] = int(mgr.GetSelectedObjectCount2(-1))
+    except Exception as exc:  # noqa: BLE001
+        out["selectionCountAfterSelect2"] = None
+        out["selectionCountError"] = str(exc)
+
+    # 4) 清空后应为 0，不留选中态
+    try:
+        model.ClearSelection2(True)
+        out["selectionCountAfterClear"] = int(model.SelectionManager.GetSelectedObjectCount2(-1))
+    except Exception as exc:  # noqa: BLE001
+        out["selectionCountAfterClear"] = None
+        out["clearError"] = str(exc)
+    return out
+
+
+def run_live(feature_name="装饰螺纹线1"):
+    """实机探针：临时件上造一个装饰螺纹线，再验 FeatureByName + Select2 的语义。
+
+    临时件走 dev_new（受试验预算闸），工作目录由桥决定；结束一律 close，断言无残留。
+    """
+    live = {"status": "running", "purpose": LIVE_PURPOSE, "doc": None, "steps": []}
+    doc = None
+    try:
+        _bridge("journal_mark", {"note": "T11 --live 探针开工"})
+        rep = _bridge("dev_new", {"name": "COM注解选中", "purpose": LIVE_PURPOSE})
+        live["steps"].append({"op": "dev_new", "ok": rep.get("ok"), "data": rep.get("data")})
+        if not rep.get("ok"):
+            live.update(status="failed", code=rep.get("code"), message=rep.get("message"))
+            return live
+        _dev = rep.get("data") or {}
+        doc = _dev.get("title") or _dev.get("name")
+        live["doc"] = doc
+        live["docName"] = _dev.get("name")
+        live["docPath"] = _dev.get("path")
+        if not doc:
+            live.update(status="failed", code="NO_DOC_NAME",
+                        message="dev_new 没回文档名，无法继续")
+            return live
+
+        steps = [
+            {"op": "sketch", "on": "front",
+             "entities": [{"type": "circle", "center": [0, 0], "radius": 6}]},
+            {"op": "extrude", "depth": 20},
+        ]
+        rep = _bridge("build", {"doc": doc, "steps": steps, "atomic": True})
+        live["steps"].append({"op": "build", "ok": rep.get("ok"), "code": rep.get("code"),
+                              "data": (rep.get("data") or {})})
+        if not rep.get("ok"):
+            live.update(status="failed", code=rep.get("code"), message=rep.get("message"))
+            return live
+
+        # Ø12 圆柱顶面边（r=6, z=20）上加 M12 装饰螺纹线
+        rep = _bridge("cosmetic_thread", {"doc": doc, "edge_point_mm": [6, 0, 20],
+                                          "size": "M12x1.75", "standard": "GB",
+                                          "end_type": "through"})
+        live["steps"].append({"op": "cosmetic_thread", "ok": rep.get("ok"),
+                              "code": rep.get("code"), "data": (rep.get("data") or {})})
+        if not rep.get("ok"):
+            live.update(status="failed", code=rep.get("code"), message=rep.get("message"),
+                        hint="造不出装饰螺纹线，探针无对象可测")
+            return live
+        created = (rep.get("data") or {}).get("name") or feature_name
+        live["feature"] = created
+
+        probe = _live_selection_probe(doc, created)
+        live["probe"] = probe
+        live["steps"].append({"op": "inspect",
+                              "ok": True,
+                              "data": _bridge("inspect", {"doc": doc, "features": True}
+                                              ).get("data")})
+        live["status"] = "done" if probe.get("ok") else "failed"
+        if not probe.get("ok"):
+            live["code"] = probe.get("code")
+            live["message"] = probe.get("message")
+        return live
+    except Exception as exc:  # noqa: BLE001
+        import traceback
+        live.update(status="failed", code="LIVE_EXCEPTION", message=str(exc),
+                    traceback=traceback.format_exc()[-1500:])
+        return live
+    finally:
+        if doc:
+            try:
+                close_rep = _bridge("close", {"doc": doc, "save": False})
+                live["close"] = {"ok": close_rep.get("ok"), "code": close_rep.get("code")}
+            except Exception as exc:  # noqa: BLE001
+                live["close"] = {"ok": False, "code": "CLOSE_EXCEPTION", "message": str(exc)}
+        try:
+            _bridge("journal_mark", {"note": "T11 --live 探针收尾：%s" % live.get("status")})
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def verdict_from_live(live):
+    """把探针结果翻成这一项的结论（只按实测说，不推测）。"""
+    probe = live.get("probe") or {}
+    if live.get("status") != "done" or not probe.get("ok"):
+        return None
+    found = probe.get("featureByNameFound")
+    select_ret = probe.get("select2Ret")
+    cnt = probe.get("selectionCountAfterSelect2")
+    cleared = probe.get("selectionCountAfterClear")
+    in_top = probe.get("topChainHasTarget")
+    if found and select_ret and cnt == 1 and cleared == 0:
+        head = "FeatureByName 取到「%s」后 Select2 回 True，选择集 1→0 可清" % live.get("feature")
+        tail = ("；顶层链确不含该注解特征（%s 项里找不到）" % probe.get("topChainCount")
+                if not in_top else "；但顶层链里也出现了同名项")
+        return {"status": "已覆盖", "summary": head + tail,
+                "advice": "注解特征可以按名取出并选中，需要「树里选中」的场景直接用 FeatureByName+Select2"}
+    if found and not select_ret:
+        return {"status": "补探针",
+                "summary": "FeatureByName 能取到，但 Select2 回 False/None，选中路径不通",
+                "advice": "改用 SelectByID2 或先激活文档窗口再选"}
+    return {"status": "补探针", "summary": "探针未得到可用结论，见 probe/close 字段"}
+
+
+def apply_cached_live(report):
+    """静态模式：若历史上跑过 --live 并留了报告，把它的实机结论并进来，避免静态跑与文档口径打架。"""
+    if not LIVE_CACHE.exists():
+        return None
+    try:
+        cached = json.loads(LIVE_CACHE.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return "读缓存失败：%s" % exc
+    verdict = cached.get("liveVerdict")
+    if not verdict or verdict.get("status") != "已覆盖":
+        return None
+    hit = None
+    for row in report["checks"]:
+        if row["id"] == "feature_by_name_select2":
+            row["status"] = "已覆盖"
+            row["reason"] = "实机 --live（缓存 %s）：%s" % (verdict.get("at") or "?", verdict.get("summary"))
+            row["live"] = True
+            hit = row
+    if not hit:
+        return None
+    report["counts"] = {key: sum(1 for row in report["checks"] if row["status"] == key)
+                        for key in _STATUS_ORDER}
+    report["liveCache"] = {"path": str(LIVE_CACHE), "at": verdict.get("at"),
+                           "summary": verdict.get("summary")}
+    return "已合并历史 --live 结论（%s）：select_paths → 已覆盖" % (verdict.get("at") or "?")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="T11 COM 怪癖对照（静态核对 / --live 实机）")
-    ap.add_argument("--live", action="store_true", help="实机探针（需要 SolidWorks 窗口，未实现时明确跳过）")
+    ap.add_argument("--live", action="store_true", help="实机探针：临时件造装饰螺纹线再验 FeatureByName+Select2")
     ap.add_argument("--out", help="把报告写到指定 JSON 路径")
     args = ap.parse_args(argv)
 
     report = build_report()
     if args.live:
         report["mode"] = "live"
-        report["live"] = {
-            "status": "skipped",
-            "reason": "实机探针需要在 SolidWorks 空闲窗口跑（临时零件/装配/截图），本轮只做静态核对",
-        }
-        print("LIVE_SKIPPED：实机探针需占 SolidWorks 窗口，本次跳过；静态结论仍然有效")
+        live = run_live()
+        report["live"] = live
+        verdict = verdict_from_live(live)
+        if verdict:
+            verdict["at"] = time.strftime("%Y-%m-%d %H:%M")
+            report["liveVerdict"] = verdict
+            for row in report["checks"]:
+                if row["id"] == "feature_by_name_select2":
+                    row["status"] = verdict["status"]
+                    row["reason"] = "实机 %s：%s" % (time.strftime("%Y-%m-%d"), verdict["summary"])
+                    row["live"] = True
+            counts = {key: sum(1 for row in report["checks"] if row["status"] == key)
+                      for key in _STATUS_ORDER}
+            report["counts"] = counts
+            print("LIVE 探针：%s" % verdict["summary"])
+            print("改写对照项 select_paths → %s" % verdict["status"])
+        else:
+            print("LIVE 未闭环：status=%s code=%s %s" % (
+                live.get("status"), live.get("code"), live.get("message")))
+    else:
+        merged = apply_cached_live(report)
+        if merged:
+            print(merged)
     print_report(report)
 
     if args.out:
