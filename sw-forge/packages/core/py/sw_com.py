@@ -327,6 +327,7 @@ from sw_dimension import (
     _watchdog_dialogs,
     dimension,
     iter_display_dimensions,
+    sketch_health,
 )
 
 from sw_drawing import (

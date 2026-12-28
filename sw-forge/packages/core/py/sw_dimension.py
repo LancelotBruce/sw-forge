@@ -532,3 +532,136 @@ def _select_sketch_segments(doc, endpoints_a, endpoints_b):
         except Exception:  # noqa: BLE001
             break
     return segs_a, segs_b
+
+
+def sketch_health(doc) -> dict[str, Any]:
+    """逐张顶层草图回读草图门禁三判据的原始事实（只读，T19 切片 A 采集层）。
+
+    2026-12-29 新增，判据见 `sketch_gate`（完全定义 / 无 Fix 关系 / 有驱动尺寸）。
+    与 `sw_read.sketch_bounds` 同口径认草图类型与消费关系（子特征链 + HoleWzd 前置
+    草图），额外读 GetConstrainedStatus、关系类型号、DrivenState。
+    **任一项读不到就置 None**：门禁按 unknown 处理，绝不冒充通过；
+    本函数不改模型、不改选择集、不关文档。
+    """
+    import sw_read  # 延迟导入：sw_read 不反向依赖本模块，放函数内避免导入顺序耦合
+
+    sketch_types = getattr(sw_read, "_SKETCH_TYPES", ("ProfileFeature", "3DProfileFeature"))
+    out: dict[str, Any] = {"readable": False, "count": 0, "sketches": []}
+    try:
+        fm = _value(doc, "FeatureManager")
+        feats = list(_value(fm, "GetFeatures", True) or [])
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = "%s: %s" % (type(exc).__name__, exc)
+        return out
+
+    rows = []
+    for feat in feats:
+        try:
+            name = str(_value(feat, "Name"))
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            ftype = str(_value(feat, "GetTypeName2"))
+        except Exception:  # noqa: BLE001
+            ftype = "?"
+        rows.append({"name": name, "type": ftype, "feat": feat})
+
+    # 草图 → 消费它的特征名（子特征链）；HoleWzd 的孔位草图紧挨其前一格
+    consumers: dict[str, list[str]] = {}
+    for idx, row in enumerate(rows):
+        try:
+            sub = _value(row["feat"], "GetFirstSubFeature")
+        except Exception:  # noqa: BLE001
+            sub = None
+        guard = 0
+        while sub is not None and guard < 60:
+            guard += 1
+            try:
+                sub_name = str(_value(sub, "Name"))
+                sub_type = str(_value(sub, "GetTypeName2"))
+            except Exception:  # noqa: BLE001
+                break
+            if sub_type in sketch_types:
+                consumers.setdefault(sub_name, []).append(row["name"])
+            try:
+                sub = _value(sub, "GetNextSubFeature")
+            except Exception:  # noqa: BLE001
+                break
+        if row["type"] == "HoleWzd":
+            for j in range(idx - 1, -1, -1):
+                if rows[j]["type"] in sketch_types:
+                    consumers.setdefault(rows[j]["name"], []).append(row["name"])
+                    break
+                if rows[j]["type"] != "HoleWzd":
+                    break
+
+    out["readable"] = True
+    for row in rows:
+        if row["type"] not in sketch_types:
+            continue
+        item: dict[str, Any] = {
+            "name": row["name"],
+            "type": row["type"],
+            "consumedBy": consumers.get(row["name"]) or [],
+            "orphan": row["name"] not in consumers,
+            "constrainedStatus": None,
+            "relationCount": None,
+            "fixRelationCount": None,
+            "dimensionCount": None,
+            "drivingDimensionCount": None,
+            "referenceDimensionCount": None,
+            "readErrors": [],
+        }
+        try:
+            sk = _value(row["feat"], "GetSpecificFeature2")
+            raw_status = _value(sk, "GetConstrainedStatus")
+            item["constrainedStatus"] = int(raw_status) if raw_status is not None else None
+        except Exception as exc:  # noqa: BLE001
+            item["readErrors"].append("status: %s: %s" % (type(exc).__name__, exc))
+        try:
+            sk = _value(row["feat"], "GetSpecificFeature2")
+            rm = _value(sk, "RelationManager")
+            rels = list(_value(rm, "GetRelations", 0) or [])
+            codes: list[int] = []
+            for rel in rels:
+                raw = _value(rel, "GetRelationType")
+                v = raw() if callable(raw) else raw
+                if v is None:
+                    continue
+                try:
+                    codes.append(int(v))
+                except Exception:  # noqa: BLE001
+                    continue
+            item["relationCount"] = len(codes)
+            import sketch_gate as _sg  # 固定关系码表只维护在 sketch_gate 一处
+            item["fixRelationCount"] = sum(1 for c in codes if c in _sg.FIX_RELATION_TYPE_CODES)
+        except Exception as exc:  # noqa: BLE001
+            item["readErrors"].append("relations: %s: %s" % (type(exc).__name__, exc))
+        try:
+            dim_count = 0
+            driving = 0
+            reference = 0
+            for dd in iter_display_dimensions(row["feat"]):
+                dim = _value(dd, "GetDimension2", 0)
+                if dim is None:
+                    continue
+                dim_count += 1
+                try:
+                    raw = _value(dim, "DrivenState")
+                    if raw is not None and int(raw) == 2:
+                        driving += 1
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    if bool(_value(dim, "IsReference")):
+                        reference += 1
+                except Exception:  # noqa: BLE001
+                    pass
+            item["dimensionCount"] = dim_count
+            item["drivingDimensionCount"] = driving
+            item["referenceDimensionCount"] = reference
+        except Exception as exc:  # noqa: BLE001
+            item["readErrors"].append("dimensions: %s: %s" % (type(exc).__name__, exc))
+        out["sketches"].append(item)
+    out["count"] = len(out["sketches"])
+    return out

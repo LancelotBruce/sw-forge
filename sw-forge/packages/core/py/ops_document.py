@@ -15,6 +15,7 @@ import drawing_layout_fit
 import drawing_params
 import export_pack
 import save_guard
+import sketch_gate
 import sw_com
 import sw_forge_runtime
 from sw_forge_runtime import (
@@ -855,6 +856,27 @@ def inspect(args):
             data["geometryDiagError"] = str(exc)
     elif diag_off:
         data["geometry_diag"] = {"ok": False, "skipped": True, "reason": "diag=false（调用方跳过拓扑自检）"}
+    # T19 切片 A（2026-12-29）：草图门禁三判据（完全定义 / 无 Fix / 有驱动尺寸）。
+    # 与 T54 孔验收同口径——**不给 sketchGate/sketchGateMode 就不加字段、不改旧回包**。
+    if doc_type == sw_com.SW_DOC_PART:
+        raw_gate = args.get("sketchGate", args.get("sketch_gate"))
+        if raw_gate is None:
+            raw_gate = args.get("sketchGateMode", args.get("sketch_gate_mode"))
+        try:
+            gate_mode = sketch_gate.normalize_mode(raw_gate, default="off")
+        except ValueError as exc:  # noqa: BLE001
+            raise sw_com.SwError("BAD_REQUEST：%s" % exc)
+        if gate_mode != "off":
+            try:
+                t_gate = time.perf_counter()
+                health = sw_com.sketch_health(doc)
+                data["sketchHealth"] = health
+                data["sketchGate"] = sketch_gate.evaluate(health.get("sketches"), gate_mode)
+                timing["sketchGateMs"] = round((time.perf_counter() - t_gate) * 1000, 1)
+            except Exception as exc:  # noqa: BLE001
+                log("sketch_gate 失败: %s" % exc)
+                data["sketchGate"] = {"mode": gate_mode, "status": "error", "fail": False,
+                                      "error": "%s: %s" % (type(exc).__name__, exc)}
     if timing:
         # 分阶段耗时：慢的时候先看这一段，别靠猜（2026-12-16 加）
         data["timing"] = timing

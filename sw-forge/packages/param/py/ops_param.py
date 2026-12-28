@@ -23,6 +23,7 @@
 import os
 
 import sw_com
+import sketch_gate
 from sw_forge_runtime import _sw, _target_doc, _need, log
 
 # swSetValueInConfiguration_e
@@ -1099,6 +1100,21 @@ def param_check(args):
         "rebuildErrors": _rebuild_errors(doc),
         "underDefined": under,
     }
+    # T19 切片 A（2026-12-29）：草图门禁三判据（完全定义 / 无 Fix / 有驱动尺寸）。
+    # 自查 op 默认 warn——只报不阻断，存量件照样出结论；sketchGate=false 可跳过。
+    try:
+        gate_mode = sketch_gate.normalize_mode(args.get("sketchGate"), default="warn")
+    except ValueError as exc:  # noqa: BLE001
+        raise sw_com.SwError("BAD_REQUEST：%s" % exc)
+    if gate_mode != "off":
+        try:
+            health = sw_com.sketch_health(doc)
+            data["sketchHealth"] = health
+            data["sketchGate"] = sketch_gate.evaluate(health.get("sketches"), gate_mode)
+        except Exception as exc:  # noqa: BLE001
+            log("sketch_health/sketch_gate 失败: %s" % exc)
+            data["sketchGate"] = {"mode": gate_mode, "status": "error", "fail": False,
+                                  "error": "%s: %s" % (type(exc).__name__, exc)}
     if data["rebuildErrors"] is None:
         data["notes"] = "重建错误数读不出来（API 返回空），重建本身已执行一次"
     return data

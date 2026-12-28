@@ -40,6 +40,7 @@ import time
 import artifact_ledger
 import paths
 import recorder
+import sketch_gate
 import sw_com
 import verification_summary as _vsum
 from sw_forge_runtime import _sw
@@ -1452,6 +1453,53 @@ def _audit(run="", doc=""):
 
 
 @op
+def _normalize_sketch_gate_mode(args):
+    raw = args.get("sketchGate", args.get("sketch_gate"))
+    if raw is None:
+        raw = args.get("sketchGateMode", args.get("sketch_gate_mode"))
+    try:
+        return sketch_gate.normalize_mode(raw, default="off")
+    except ValueError as exc:  # noqa: BLE001
+        raise sw_com.SwError("BAD_REQUEST：%s" % exc)
+
+
+def _check_sketch_gate(doc, args, receipt, checks):
+    """交付前草图门禁（T19 切片 A，2026-12-29）。
+
+    判据见 `sketch_gate`：完全定义 + 无 Fix 关系 + 有驱动尺寸，三条同时成立。
+    默认 off：不给参数不加检查项、不改 verdict，旧调用零影响；
+    warn 只告警放行（存量件）；fail 阻断，读不到（unknown）也阻断——不冒充通过。
+    """
+    mode = _normalize_sketch_gate_mode(args)
+    if mode == "off":
+        return
+    if sw_com._doc_type(doc) != sw_com.SW_DOC_PART:
+        return
+    try:
+        health = sw_com.sketch_health(doc)
+        gate = sketch_gate.evaluate(health.get("sketches"), mode)
+    except Exception as exc:  # noqa: BLE001
+        detail = "草图门禁读取失败：%s: %s" % (type(exc).__name__, exc)
+        receipt["sketchGate"] = {"mode": mode, "status": "error", "error": detail}
+        checks.append(_check_row("sketch_gate", False, "pass", "error", detail, status="fail"))
+        receipt["checks"] = checks
+        _raise_verify(receipt, "SKETCH_GATE_CHECK_FAILED", detail)
+    receipt["sketchHealth"] = health
+    receipt["sketchGate"] = gate
+    if gate["status"] == "pass":
+        checks.append(_check_row("sketch_gate", True, "pass", "pass", gate["detail"], status="pass"))
+        return
+    if gate["status"] == "warn":
+        checks.append(_check_row("sketch_gate", True, "pass", "warn", gate["detail"], status="warn"))
+        return
+    checks.append(_check_row("sketch_gate", False, "pass", "fail", gate["detail"], status="fail"))
+    receipt["checks"] = checks
+    receipt["refreshHint"] = ("草图门禁未过：按 sketchGate.failed 补贯穿/尺寸使其完全定义、"
+                              "把固定关系换成尺寸或配合、给轮廓至少一个驱动尺寸；"
+                              "存量件可显式 sketchGate='warn'；完成后 save 再 verify_delivery")
+    _raise_verify(receipt, "SKETCH_GATE_FAILED", "草图门禁未通过：" + gate["detail"])
+
+
 def verify_delivery(args):
     """交付证据核验（S4）：比对最近若干 run 的 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次；诊断来源阻断，非诊断正式外观如 Hole Wizard 白色孔壁按 formal 告警放行；调色板同色但确认是正式配色时传 allow_color_override=true 豁免）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。回执带 timing 分阶段耗时（focus/statHash/receiptLookup/memoryDiag/snapshotBefore/close/open/snapshotAfter/compare/afterDiag/restore/persist/total）；reopen=true 且 reuse_reopen_if_unchanged=true 时，若盘上 sha256/size/mtime 与上次成功 reopen 回执一致则复用该回执并标 reopenSkipped=true（默认 false，完整重开）。"""
     args = args or {}
@@ -1570,6 +1618,9 @@ def verify_delivery(args):
     _t = time.perf_counter()
     _check_diag_color(doc, receipt, checks, "memory", allow_color_override)
     _mark("memoryDiagMs", _t)
+    _t = time.perf_counter()
+    _check_sketch_gate(doc, args, receipt, checks)
+    _mark("sketchGateMs", _t)
 
     if not reopen:
         return _return_verify(receipt)
