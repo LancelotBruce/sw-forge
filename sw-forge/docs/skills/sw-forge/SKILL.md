@@ -8,7 +8,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 > 建模规范（条 1–13）见下文，本文件同时讲工具怎么用。
 > 主文件只保留硬约束、工作流、路由与 op 索引；完整参数、失败回滚和坑位按需读 `references/`。
 > 目录：`SW_FORGE_HOME` = 仓库 sw-forge 目录；`SW_FORGE_WORK` = 数据目录（默认 `%LOCALAPPDATA%\sw-forge`）；两者可写配置文件 `%APPDATA%\sw-forge\config.json`。
-> 日志边界：实时监控/告警由 ForgeDock 客户端负责；Agent 不持续轮询，只在失败或需历史证据时按需查一次（`health_check` / `journal` / `GET /log?n=50`）。
+> 日志边界：实时监控/告警由 ForgeDock 客户端负责；Agent 不持续轮询，只在失败或需历史证据时按需查一次（`health_check` / `journal` / `GET /log?n=50`）。要一次看清近期故障，用只读 `journal {source:"faults", hours:24}`（可选 `op` / `code` / `tail` / `runs`），直接给按 op/错误码汇总、近期失败样本、构建步骤失败、桥异常与提示音/弹窗告警，不需要自己扫日志。
 
 <!-- support-levels:start -->
 > **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 90 / beta 13 / experimental 0 / deprecated 0 · op stable 120 / beta 22 / experimental 1 / deprecated 0 · 合计 stable 210 / beta 35 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。

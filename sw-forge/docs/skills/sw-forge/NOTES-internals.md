@@ -139,7 +139,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 | `drawing_review` | 只读图面自检：视图比例/越界/原始 token/模型尺寸导入状态 | `marginMm` `includeModelDims` `scaleTol` `limit` `doc` |
 | `dfm_review` | 可制造性检查（JSON 规则包引擎，不碰 COM 也能跑；`dfm/rules/*.json` 内置，`rule_packs` 可覆盖） | `process` `profiles` `rule_packs` |
 | `dfm_profiles` | 列可用工艺档与内置规则包摘要 | `profiles` / `rulePacks` `rulesDir` |
-| `journal` | 流水账：本次跑了什么、几毫秒；`source:"bridge"` 读桥层事件（BUSY 拒绝 / pending / 子进程生死 / reload / 看门狗） | `run` `since` `tail` `only` / `source` `kind` |
+| `journal` | 流水账：本次跑了什么、几毫秒；`source:"bridge"` 读桥层事件（BUSY 拒绝 / pending / 子进程生死 / reload / 看门狗）；`source:"faults"` 只读故障诊断（近期失败/拦截按 op 与错误码汇总、最近失败样本、构建步骤失败、桥异常、提示音/弹窗告警，并带 ForgeDock 失败快照） | `run` `since` `tail` `only` / `source` `kind` / `hours` `op` `code` `runs` |
 | `journal_mark` | 在流水账里打标记（参数是 `note`）。**建议每轮任务开工/收尾各打一条**，回看时能直接看到每段在做什么 | `note` |
 | `assembly` | 装配：加零件、定位、配合 | `action` `components` `x` `y` `z` `top` `config` |
 | `interference` | 干涉检查 | `coincident` `limit` |

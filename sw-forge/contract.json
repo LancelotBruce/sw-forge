@@ -1967,7 +1967,7 @@
       "name": "journal",
       "package": "core",
       "file": "packages/core/py/ops_log.py",
-      "doc": "读流水账。默认给最近一个 run 的最后 40 条；source=bridge 读桥层事件。",
+      "doc": "读流水账。默认给最近一个 run 的最后 40 条；source=bridge 读桥层事件；source=faults 只读汇总近期失败/拦截/桥异常/弹窗提示音告警。",
       "support": {
         "level": "stable"
       }
