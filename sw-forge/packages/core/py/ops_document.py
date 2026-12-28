@@ -247,6 +247,10 @@ def close(args):
             "BAD_REQUEST：close 只关闭文档、不删除磁盘文件。清理测试件请用 "
             "dev_close {doc=「标题」, delete=true}（仅允许删测试目录内文件）；"
             "保留改动后关闭用 close {doc, save:true}，丢弃改动用 close {doc, save:false}。")
+    if "discard" in args:
+        raise sw_com.SwError(
+            "BAD_REQUEST：close 不接受 discard（discard 是内部关闭参数名）。"
+            "丢弃改动请传 save:false，例如 close {doc:「标题」, save:false}。")
     _check_args(args, {"doc", "all", "untitled", "save", "saveAs", "outDir",
                        "force", "launch"}, "close")
     sw = _sw(args)
