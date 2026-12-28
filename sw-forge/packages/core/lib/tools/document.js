@@ -104,7 +104,7 @@ export function makeDocumentTools({ call }) {
 
     defineTool({
       name: 'sw_forge_close',
-      description: '保存并关闭文档，释放内存。',
+      description: '关闭文档，释放内存；脏文档必须显式传 save:true（保存后关）或 save:false（丢弃改动直接关），不再静默落盘。',
       parameters: {
         type: 'object',
         properties: {
@@ -122,7 +122,7 @@ export function makeDocumentTools({ call }) {
           },
           save: {
             type: 'boolean',
-            description: '关闭前先保存，默认 true。传 false 表示丢弃未保存改动直接关——只在明确不要这些改动时才用。',
+            description: '必须显式指定：true=有改动先保存再关；false=丢弃未保存改动直接关。脏文档不传 save 会报 SAVE_REQUIRED，不再默认自动落盘。',
           },
           saveAs: {
             type: 'string',

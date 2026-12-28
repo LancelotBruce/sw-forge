@@ -8,6 +8,7 @@ import contextlib
 import os
 import time
 
+import selection_guard
 import shot
 import sw_com
 from sw_forge_runtime import _sw, _target_doc, log
@@ -652,6 +653,11 @@ def capture(args):
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
+    sel_guard = selection_guard.SelectionGuard(doc)
+    try:
+        dirty_before_capture = bool(sw_com.is_dirty(doc))
+    except Exception:  # noqa: BLE001
+        dirty_before_capture = None
     scope = str(args.get("scope") or args.get("capture_scope") or "viewport").strip().lower()
     if scope in ("whole", "full", "screen"):
         scope = "window"
@@ -711,16 +717,21 @@ def capture(args):
             data["autoPath"] = True
             data["note"] = "没给 path，自动落到 %s（下次想固定位置就传 path）" % out
         _attach_transient_fields(data, section_session, tint_session)
-        if section_session is not None or tint_session is not None:
-            try:
-                dirty_after = bool(sw_com.is_dirty(doc))
-            except Exception:  # noqa: BLE001
-                dirty_after = None
-            dirty_fields = shot.dirty_state_fields(
-                dirty_before_section, dirty_after, "capture")
-            data.update(dirty_fields)
-            if dirty_fields.get("dirtyNotice"):
-                _append_note(data, dirty_fields["dirtyNotice"])
+        sel_restore = sel_guard.restore()
+        data["selectionRestore"] = sel_restore
+        data["selectionRestored"] = bool(sel_restore.get("ok"))
+        try:
+            dirty_after = bool(sw_com.is_dirty(doc))
+        except Exception:  # noqa: BLE001
+            dirty_after = None
+        dirty_fields = shot.dirty_state_fields(
+            dirty_before_capture, dirty_after, "capture")
+        data.update(dirty_fields)
+        data["dirty"] = dirty_after
+        if dirty_fields.get("dirtyNotice"):
+            _append_note(data, dirty_fields["dirtyNotice"])
+        if not sel_restore.get("ok", True):
+            _append_note(data, "capture 后恢复原选择集失败，已清空选择集")
         return _finalize_view_data(data, gate, tint_session)
 
     width = _as_int(args, "width", 2400)
@@ -789,14 +800,19 @@ def capture(args):
         data["autoPath"] = True
         data["note"] = "没给 path，自动落到 %s（下次想固定位置就传 path）" % out
     _attach_transient_fields(data, section_session, tint_session)
-    if section_session is not None or tint_session is not None:
-        try:
-            dirty_after = bool(sw_com.is_dirty(doc))
-        except Exception:  # noqa: BLE001
-            dirty_after = None
-        dirty_fields = shot.dirty_state_fields(
-            dirty_before_section, dirty_after, "capture")
-        data.update(dirty_fields)
-        if dirty_fields.get("dirtyNotice"):
-            _append_note(data, dirty_fields["dirtyNotice"])
+    sel_restore = sel_guard.restore()
+    data["selectionRestore"] = sel_restore
+    data["selectionRestored"] = bool(sel_restore.get("ok"))
+    try:
+        dirty_after = bool(sw_com.is_dirty(doc))
+    except Exception:  # noqa: BLE001
+        dirty_after = None
+    dirty_fields = shot.dirty_state_fields(
+        dirty_before_capture, dirty_after, "capture")
+    data.update(dirty_fields)
+    data["dirty"] = dirty_after
+    if dirty_fields.get("dirtyNotice"):
+        _append_note(data, dirty_fields["dirtyNotice"])
+    if not sel_restore.get("ok", True):
+        _append_note(data, "capture 后恢复原选择集失败，已清空选择集")
     return _finalize_view_data(data, gate, tint_session)

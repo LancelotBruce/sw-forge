@@ -213,8 +213,9 @@ def open(args):
 def close(args):
     """先保存、再关闭。关掉文档把内存还回去——唯一会减文档数的 op。
 
-    默认姿势（0.3.1 起）：**有未保存改动就先存盘，存成功才关**。
-    人的建模习惯就是这样：改完→存→关。不存就关等于丢掉刚做的活。
+    默认姿势（2026-12-29 起）：**脏文档必须显式传 save**。save=true 先存盘再关；
+    save=false 丢弃改动直接关；未传 save 的脏文档拒绝关闭并报 SAVE_REQUIRED，
+    不再静默把未验证状态落盘。
 
     三步，任何一步失败就放弃关闭并报错（绝不"存不上也照关"）：
       1. dirty 判定（GetSaveFlag）
@@ -226,7 +227,8 @@ def close(args):
                "什么都不给就等于关全部"——那种默认动作太危险（见下）。
       all      true 才允许关掉归属簿里全部文档（已保存的也关）。
       untitled true 只关没落盘的（path 为空）——保守姿势。
-      save     默认 true：有改动先保存。false 则不存直接关（等于丢弃改动）。
+      save     必须显式指定：true=有改动先保存再关；false=不存直接关（丢弃改动）。
+               脏文档未传 save 时拒绝关闭并报 SAVE_REQUIRED，绝不静默落盘。
       saveAs   未命名文档的落盘路径。不传则自动存到 outDir。
       outDir   自动落盘目录，默认 $SW_FORGE_OUT_DIR 或 $SW_FORGE_WORK/out（可用环境变量/配置文件改）。
       force    关不是本桥建的文档时必须显式传 true。
@@ -257,7 +259,8 @@ def close(args):
     _own_refresh(sw)
 
     before_mb = sw_com.sw_memory_mb()
-    want_save = bool(args.get("save", True))
+    explicit_save = "save" in args
+    want_save = bool(args.get("save")) if explicit_save else False
     targets = []
 
     if args.get("doc"):
@@ -308,6 +311,21 @@ def close(args):
                     % ("未命名的" if not args.get("all") else ""),
             "memoryMb": {"before": before_mb, "after": sw_com.sw_memory_mb()},
         }
+
+    if not explicit_save:
+        dirty_titles = []
+        for doc in targets:
+            try:
+                if sw_com.is_dirty(doc):
+                    dirty_titles.append(sw_com.doc_title(doc) or "(无标题)")
+            except Exception:  # noqa: BLE001
+                continue
+        if dirty_titles:
+            raise sw_com.SwError(
+                "SAVE_REQUIRED：close 不再对脏文档静默落盘（%s 有未保存改动）。"
+                "要保存后关闭请显式传 save:true，要丢弃改动请传 save:false。"
+                % "、".join(dirty_titles)
+            )
 
     closed, failed = [], []
     for doc in targets:

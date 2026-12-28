@@ -93,17 +93,29 @@ export function makeAssemblyTools({ call }) {
               type: 'object',
               additionalProperties: false,
               description:
-                '该组件内的实体面，按几何谓词筛。同轴心配圆柱面（kind=cylinder, radiusMm），面重合配端面（kind=plane, horizontal=true, pick=min_z/max_z）',
+                '该组件内的实体面，按几何谓词筛；谓词全部用组件局部坐标（mm），组件被翻转/旋转后需按局部坐标换算。同轴心配圆柱面（kind=cylinder, radiusMm），面重合配端面（kind=plane, horizontal=true, pick=min_z/max_z）',
               properties: {
                 kind: { type: 'string', enum: ['cylinder', 'plane'], description: '面类型' },
                 radiusMm: { type: 'number', description: '圆柱半径（mm），容差 0.05' },
                 axis: {
                   type: 'array', items: { type: 'number' },
-                  description: '圆柱轴向 [x,y,z]，可省略；允许反向',
+                  description: '圆柱轴向 [x,y,z]（组件局部坐标），可省略；默认允许反向',
                 },
                 normal: {
                   type: 'array', items: { type: 'number' },
-                  description: '平面法向 [x,y,z]，可省略；允许反向',
+                  description: '平面法向 [x,y,z]（组件局部坐标），可省略；默认允许反向',
+                },
+                pointMm: {
+                  type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3,
+                  description: '圆柱轴线上的点 / 平面上的点 [x,y,z]（组件局部坐标，mm；到轴线或平面距离 ≤0.1），用于区分同半径/同法向的多个面（如行星架 r=3.0 销取局部 z=12）',
+                },
+                centerMm: {
+                  type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3,
+                  description: '球/环面中心 [x,y,z]（组件局部坐标，mm；容差 0.1）',
+                },
+                allowAnti: {
+                  type: 'boolean',
+                  description: '轴/法向是否允许反向，默认 true；false 时只接受同向（用于区分翻转前后的面）',
                 },
                 horizontal: {
                   type: 'boolean',
@@ -112,7 +124,7 @@ export function makeAssemblyTools({ call }) {
                 pick: {
                   type: 'string',
                   enum: ['first', 'min_z', 'max_z', 'min_radius', 'max_radius'],
-                  description: '命中多个面时取哪个，默认 first',
+                  description: '命中多个面时取哪个，默认 first；候选命中多个时回包 faceMatches.candidates 会列出候选面',
                 },
               },
               required: ['kind'],
@@ -130,17 +142,29 @@ export function makeAssemblyTools({ call }) {
             face: {
               type: 'object',
               additionalProperties: false,
-              description: '该组件内的实体面，写法同 a.face',
+              description: '该组件内的实体面，写法同 a.face；谓词同样用组件局部坐标（mm）',
               properties: {
                 kind: { type: 'string', enum: ['cylinder', 'plane'], description: '面类型' },
                 radiusMm: { type: 'number', description: '圆柱半径（mm），容差 0.05' },
-                axis: { type: 'array', items: { type: 'number' }, description: '圆柱轴向 [x,y,z]' },
-                normal: { type: 'array', items: { type: 'number' }, description: '平面法向 [x,y,z]' },
+                axis: { type: 'array', items: { type: 'number' }, description: '圆柱轴向 [x,y,z]（组件局部坐标）' },
+                normal: { type: 'array', items: { type: 'number' }, description: '平面法向 [x,y,z]（组件局部坐标）' },
+                pointMm: {
+                  type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3,
+                  description: '圆柱轴线上的点 / 平面上的点 [x,y,z]（组件局部坐标，mm；到轴线或平面距离 ≤0.1）',
+                },
+                centerMm: {
+                  type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3,
+                  description: '球/环面中心 [x,y,z]（组件局部坐标，mm；容差 0.1）',
+                },
+                allowAnti: {
+                  type: 'boolean',
+                  description: '轴/法向是否允许反向，默认 true；false 只接受同向',
+                },
                 horizontal: { type: 'boolean', description: '只要水平面（|nz|≈1）' },
                 pick: {
                   type: 'string',
                   enum: ['first', 'min_z', 'max_z', 'min_radius', 'max_radius'],
-                  description: '命中多个面时取哪个，默认 first',
+                  description: '命中多个面时取哪个，默认 first；候选命中多个时回包 faceMatches.candidates 会列出候选面',
                 },
               },
               required: ['kind'],

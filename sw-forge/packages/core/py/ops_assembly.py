@@ -35,6 +35,7 @@ from win32com.client import VARIANT
 
 import sw_com
 import spatial
+import selection_guard
 from sw_forge_runtime import _target_doc, _need, _abs_path, log
 
 MM = 1000.0  # SolidWorks 内部长度单位是米，对外一律 mm
@@ -409,7 +410,6 @@ def _positions(doc):
 
 def _move(doc, args):
     comp, _ = _one_component(doc, args, top_only=bool(args.get("top", True)))
-    _ensure_movable(comp, "move")
     old = _raw_transform(comp)
     old_mm = [v * MM for v in old[9:12]]
     abs_keys = ("x", "y", "z")
@@ -430,6 +430,24 @@ def _move(doc, args):
                 values[9 + idx] = old[9 + idx] + float(args.get(key)) / MM
         mode = "relative"
     wanted_mm = [v * MM for v in values[9:12]]
+    if _max_diff(values, old) <= 1e-12:
+        pose = _spatial_pose(old)
+        return {
+            "action": "move",
+            "component": _comp_info(comp),
+            "mode": mode,
+            "noop": True,
+            "previousMm": [round(v, 2) for v in old_mm],
+            "requestedMm": [round(v, 2) for v in wanted_mm],
+            "atMm": [round(v, 2) for v in old_mm],
+            "residualMm": [0.0, 0.0, 0.0],
+            "transform2": [round(float(v), 12) for v in old],
+            "spatialPose": pose,
+            "poseVerified": True,
+            "appliedBy": "noop",
+            "snapshot": _snap(doc),
+        }
+    _ensure_movable(comp, "move")
     ok, method, detail = _apply_transform(doc, comp, values)
     now = _raw_transform(comp)
     actual_mm = [v * MM for v in now[9:12]]
@@ -469,7 +487,6 @@ def _move(doc, args):
 
 def _rotate(doc, args):
     comp, _ = _one_component(doc, args, top_only=bool(args.get("top", True)))
-    _ensure_movable(comp, "rotate")
     if args.get("angle_deg") is None:
         raise sw_com.SwError("BAD_REQUEST：rotate 需要 angle_deg（角度，右手法则，逆时针为正）")
     angle = float(args.get("angle_deg"))
@@ -477,6 +494,25 @@ def _rotate(doc, args):
         raise sw_com.SwError("BAD_REQUEST：angle_deg 不是有限数值")
     axis = _parse_axis(args.get("axis"))
     old = _raw_transform(comp)
+    pos_old = [round(v * MM, 2) for v in old[9:12]]
+    if abs(angle % 360.0) <= 1e-9:
+        pose = _spatial_pose(old)
+        return {
+            "action": "rotate",
+            "component": _comp_info(comp),
+            "axis": [round(v, 6) for v in axis],
+            "requestedDeg": round(angle, 4),
+            "actualDeg": 0.0,
+            "residualDeg": 0.0,
+            "noop": True,
+            "atMm": pos_old,
+            "transform2": [round(float(v), 12) for v in old],
+            "spatialPose": pose,
+            "poseVerified": True,
+            "appliedBy": "noop",
+            "snapshot": _snap(doc),
+        }
+    _ensure_movable(comp, "rotate")
     r_old = _mat3_from_data(old)
     r_delta = _rot_axis_matrix(axis, angle)
     r_new = _mat3_mul(r_delta, r_old)
@@ -961,15 +997,29 @@ def assembly(args):
 
     if action in ("list", "status"):
         comps = _components(doc, top_only=top_only)
-        rows = [_comp_info(c) for c in comps]
-        return {
+        rows = []
+        positions = {}
+        for comp in comps:
+            row = _comp_info(comp)
+            pos = _comp_position(comp)
+            row["positionMm"] = pos
+            positions[row["name"]] = pos
+            rows.append(row)
+        mates, mate_errors = _list_mates(doc, comps)
+        result = {
             "action": "list",
             "assembly": sw_com.doc_title(doc),
             "count": len(rows),
             "components": rows,
             "fixed": sum(1 for r in rows if r.get("fixed")),
             "suppressed": sum(1 for r in rows if r.get("suppressed")),
+            "positionsMm": positions,
+            "mates": mates,
+            "mateCount": len(mates),
         }
+        if mate_errors:
+            result["mateReadErrors"] = mate_errors
+        return result
 
     if action == "insert":
         path = _abs_path(_need(args, "path"))
@@ -1331,7 +1381,17 @@ def _direction_match(got, want, tol=0.02):
     return same or anti
 
 
-def _match_faces(comp, spec):
+def _face_summary(geo):
+    """把 _face_geometry 的结果压成回执用的精简面信息。"""
+    out = {"kind": geo.get("kind")}
+    for key in ("radiusMm", "axis", "pointMm", "normal", "centerMm",
+                "majorMm", "minorMm"):
+        if geo.get(key) is not None:
+            out[key] = geo[key]
+    return out
+
+
+def _match_faces(comp, spec, with_meta=False):
     """按几何谓词在组件里挑一个面。
 
     spec 可用键（都可省）：
@@ -1341,11 +1401,16 @@ def _match_faces(comp, spec):
       minorMm      环面 minor 半径，容差 0.05
       axis         圆柱/环面轴向 [x,y,z]
       normal       平面法向 [x,y,z]
-      pointMm      平面上的点 [x,y,z]（容差 0.1 mm，用于区分同法向的不同端面）
+      pointMm      轴线上的点 / 平面上的点 [x,y,z]（到轴线或平面距离 ≤0.1 mm；
+                   圆柱按到无限长轴线的垂距算，平面按到平面的法向距离算）
       centerMm     球/环面中心 [x,y,z]（容差 0.1 mm）
       allowAnti    false 时轴/法向只接受同向（默认 true，允许反向）
       horizontal   true 只认 |nz|≈1 的平面（找端面用，别拿侧面凑数）
       pick         first / min_z / max_z / min_radius / max_radius
+
+    这些谓词全部按**组件局部坐标系（mm）**过滤；组件在装配体里被旋转/翻转后，
+    请先用组件自身几何或装配前局部坐标换算，不要直接填装配体世界坐标。
+    with_meta=True 时返回 (face, geo, meta)，meta 含候选数/歧义列表。
     """
     spec = spec or {}
     kind = str(spec.get("kind") or "").strip().lower()
@@ -1374,6 +1439,29 @@ def _match_faces(comp, spec):
             return False
         return all(abs(float(a) - float(b)) <= tol for a, b in zip(got[:3], want[:3]))
 
+    def _point_ok(geo, want, tol=0.1):
+        """点位置谓词：圆柱按到轴线垂距、平面按到平面法向距离，其余退化为点近邻。"""
+        if not want or len(want) < 3:
+            return False
+        p = [float(v) for v in want[:3]]
+        kind = geo.get("kind")
+        if kind == "plane" and geo.get("pointMm") and geo.get("normal"):
+            base = geo["pointMm"]
+            n = [float(v) for v in geo["normal"]]
+            nlen = math.sqrt(sum(v * v for v in n)) or 1.0
+            dist = abs(sum((p[i] - float(base[i])) * n[i] / nlen for i in range(3)))
+            return dist <= tol
+        if kind == "cylinder" and geo.get("pointMm") and geo.get("axis"):
+            base = geo["pointMm"]
+            ax = [float(v) for v in geo["axis"]]
+            alen = math.sqrt(sum(v * v for v in ax)) or 1.0
+            ax = [v / alen for v in ax]
+            v = [p[i] - float(base[i]) for i in range(3)]
+            proj = sum(v[i] * ax[i] for i in range(3))
+            perp = [v[i] - proj * ax[i] for i in range(3)]
+            return math.sqrt(sum(x * x for x in perp)) <= tol
+        return _near(geo.get("pointMm"), p, tol)
+
     rows = []
     for face in _component_faces(comp):
         geo = _face_geometry(face)
@@ -1399,7 +1487,7 @@ def _match_faces(comp, spec):
             continue
         if normal and not _dir(geo.get("normal") or [], normal, bool(allow_anti)):
             continue
-        if point is not None and not _near(geo.get("pointMm"), point, 0.1):
+        if point is not None and not _point_ok(geo, point, 0.1):
             continue
         if center is not None and not _near(geo.get("centerMm"), center, 0.1):
             continue
@@ -1411,17 +1499,28 @@ def _match_faces(comp, spec):
             % (_comp_name(comp), spec, len(_component_faces(comp)))
         )
     if len(rows) == 1 or pick == "first":
-        return rows[0]
-    if pick == "min_z":
-        return min(rows, key=lambda t: t[1]["pointMm"][2])
-    if pick == "max_z":
-        return max(rows, key=lambda t: t[1]["pointMm"][2])
-    if pick == "min_radius":
-        return min(rows, key=lambda t: t[1].get("radiusMm") or 0)
-    if pick == "max_radius":
-        return max(rows, key=lambda t: t[1].get("radiusMm") or 0)
-    raise sw_com.SwError(
-        "BAD_REQUEST：pick=%s 不支持（first/min_z/max_z/min_radius/max_radius）" % pick)
+        chosen = rows[0]
+    elif pick == "min_z":
+        chosen = min(rows, key=lambda t: t[1]["pointMm"][2])
+    elif pick == "max_z":
+        chosen = max(rows, key=lambda t: t[1]["pointMm"][2])
+    elif pick == "min_radius":
+        chosen = min(rows, key=lambda t: t[1].get("radiusMm") or 0)
+    elif pick == "max_radius":
+        chosen = max(rows, key=lambda t: t[1].get("radiusMm") or 0)
+    else:
+        raise sw_com.SwError(
+            "BAD_REQUEST：pick=%s 不支持（first/min_z/max_z/min_radius/max_radius）" % pick)
+    if not with_meta:
+        return chosen
+    meta = {
+        "candidateCount": len(rows),
+        "ambiguous": len(rows) > 1,
+        "matched": _face_summary(chosen[1]),
+        "candidates": [_face_summary(row[1]) for row in rows[:8]],
+        "candidatesTruncated": len(rows) > 8,
+    }
+    return chosen[0], chosen[1], meta
 
 
 def _select_face(face, append):
@@ -1715,6 +1814,360 @@ def _find_gear_mate_feature(doc, name=None):
     return found
 
 
+def _feature_label(obj):
+    if obj is None:
+        return ""
+    for key in ("Name", "Name2"):
+        try:
+            val = sw_com._value(obj, key)
+            if val:
+                return str(val)
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+def _feature_type_name(obj):
+    if obj is None:
+        return ""
+    try:
+        return str(sw_com._value(obj, "GetTypeName2") or "")
+    except Exception:  # noqa: BLE001
+        try:
+            return str(sw_com._value(obj, "GetTypeName") or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+
+def _mate_type_key(type_name):
+    """把 SolidWorks 配合特征类型名归一成 mate_type。未知时返回空串。"""
+    low = str(type_name or "").strip().lower()
+    if not low:
+        return ""
+    if "gear" in low:
+        return "gear"
+    if "limit" in low and "angle" in low:
+        return "limit_angle"
+    if "concentric" in low:
+        return "concentric"
+    if "perpendicular" in low:
+        return "perpendicular"
+    if "parallel" in low:
+        return "parallel"
+    if "tangent" in low:
+        return "tangent"
+    if "distance" in low:
+        return "distance"
+    if "angle" in low:
+        return "angle"
+    if "lock" in low:
+        return "lock"
+    if "symmetric" in low:
+        return "symmetric"
+    if "coincident" in low:
+        return "coincident"
+    return ""
+
+
+def _mate_entity_rows(mate_obj):
+    """尽力回读配合引用的实体/组件；读不到返回空列表并由调用方标注。"""
+    if mate_obj is None:
+        return [], False
+    targets = [mate_obj]
+    try:
+        specific = sw_com._value(mate_obj, "GetSpecificFeature2")
+        if specific is not None:
+            targets.insert(0, specific)
+    except Exception:  # noqa: BLE001
+        pass
+    for holder in targets:
+        try:
+            cnt = int(sw_com._value(holder, "GetMateEntityCount") or 0)
+        except Exception:  # noqa: BLE001
+            continue
+        if cnt <= 0:
+            continue
+        rows = []
+        for idx in range(min(cnt, 64)):
+            try:
+                ent = sw_com._value(holder, "MateEntity", idx)
+            except Exception:  # noqa: BLE001
+                try:
+                    ent = holder.MateEntity(idx)
+                except Exception:  # noqa: BLE001
+                    ent = None
+            if ent is None:
+                continue
+            comp = None
+            ref = None
+            try:
+                comp = sw_com._value(ent, "ReferenceComponent")
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                ref = sw_com._value(ent, "Reference")
+            except Exception:  # noqa: BLE001
+                pass
+            rows.append({
+                "component": _comp_name(comp) if comp is not None else None,
+                "referenceType": _feature_type_name(ref) or None,
+            })
+        if rows:
+            return rows, True
+    return [], False
+
+
+def _mate_record(mate_obj):
+    entities, readable = _mate_entity_rows(mate_obj)
+    tp = _feature_type_name(mate_obj)
+    return {
+        "name": _feature_label(mate_obj) or "(未命名)",
+        "type": _mate_type_key(tp) or tp or "unknown",
+        "featureType": tp or None,
+        "entities": entities,
+        "entitiesReadable": readable,
+    }
+
+
+def _list_mates(doc, comps):
+    """列顶层组件引用的全部配合（去重）。读不到的组件记录在 errors。"""
+    rows, seen, errors = [], set(), []
+    for comp in comps:
+        try:
+            raw = sw_com._value(comp, "GetMates")
+        except Exception as exc:  # noqa: BLE001
+            errors.append("%s: %s: %s" % (_comp_name(comp), type(exc).__name__, exc))
+            continue
+        for mate in (raw or []):
+            if mate is None:
+                continue
+            label = _feature_label(mate) or "(未命名)"
+            if label in seen:
+                continue
+            seen.add(label)
+            row = _mate_record(mate)
+            try:
+                row["suppressed"] = bool(sw_com._value(mate, "IsSuppressed"))
+            except Exception:  # noqa: BLE001
+                row["suppressed"] = None
+            rows.append(row)
+    return rows, errors
+
+
+def _pose_snapshot_simple(comps):
+    state = []
+    for comp in comps:
+        try:
+            values = _raw_transform(comp)
+        except Exception:  # noqa: BLE001
+            continue
+        state.append({
+            "comp": comp,
+            "name": _comp_name(comp),
+            "values": values,
+            "fixed": _comp_is_fixed(comp),
+        })
+    return state
+
+
+def _plane_key(plane):
+    """默认基准面别名归一成 front/top/right；非默认面或名字不认识返回空串。"""
+    raw = str(plane or "").strip()
+    key = raw.lower()
+    if key in PLANE_ALIAS:
+        return PLANE_ALIAS[key]
+    for alias, canon in PLANE_ALIAS.items():
+        if alias and alias == raw:
+            return canon
+    return ""
+
+
+def _local_plane_normal(plane_key):
+    return {"front": [0.0, 0.0, 1.0],
+            "top": [0.0, 1.0, 0.0],
+            "right": [1.0, 0.0, 0.0]}.get(plane_key)
+
+
+def _world_plane(raw, plane_key):
+    """把组件默认基准面换算到装配体坐标：返回 (原点 mm, 单位法向)。"""
+    local = _local_plane_normal(plane_key)
+    if local is None:
+        return None
+    rot = _mat3_from_data(raw)
+    normal = [sum(rot[i][j] * local[j] for j in range(3)) for i in range(3)]
+    norm = math.sqrt(sum(v * v for v in normal)) or 1.0
+    normal = [v / norm for v in normal]
+    point = [float(raw[9]) * MM, float(raw[10]) * MM, float(raw[11]) * MM]
+    return point, normal
+
+
+def _plane_relation(raw_a, plane_a, raw_b, plane_b):
+    wa = _world_plane(raw_a, plane_a)
+    wb = _world_plane(raw_b, plane_b)
+    if wa is None or wb is None:
+        return None
+    pa, na = wa
+    pb, nb = wb
+    dot_n = abs(sum(na[i] * nb[i] for i in range(3)))
+    dot_n = max(0.0, min(1.0, dot_n))
+    parallel_deg = round(math.degrees(math.acos(dot_n)), 4)
+    delta = [pb[i] - pa[i] for i in range(3)]
+    distance = abs(sum(delta[i] * na[i] for i in range(3)))
+    return {"parallelDeg": parallel_deg, "distanceMm": round(distance, 4)}
+
+
+def _mate_pose_deltas(before_state, after_state):
+    before_by_name = {e["name"]: e["values"] for e in before_state}
+    deltas = {}
+    for ent in after_state:
+        name = ent["name"]
+        old = before_by_name.get(name)
+        if old is None:
+            continue
+        now = ent["values"]
+        dxyz = [(now[9 + i] - old[9 + i]) * MM for i in range(3)]
+        try:
+            rot_deg = _rotation_delta_deg(old, now)
+        except Exception:  # noqa: BLE001
+            rot_deg = None
+        deltas[name] = {
+            "translationMm": round(math.sqrt(sum(v * v for v in dxyz)), 4),
+            "deltaMm": [round(v, 4) for v in dxyz],
+            "rotationDeg": rot_deg,
+            "fromMm": [round(old[9 + i] * MM, 3) for i in range(3)],
+            "toMm": [round(now[9 + i] * MM, 3) for i in range(3)],
+        }
+    return deltas
+
+
+def _mate_postcheck(mtype, chosen, side_plane_keys, pose_before, pose_after,
+                    mate_obj, mates_before, mates_after, distance_mm):
+    """普通 mate 的后置校验。只校验可证伪的硬条件，不做猜测性判错。"""
+    issues = []
+    target_names = {_comp_name(comp) for comp, _sel in chosen}
+    deltas = _mate_pose_deltas(pose_before, pose_after)
+    fixed_by_name = {e["name"]: e.get("fixed") for e in pose_before}
+
+    if mates_before is not None and mates_after is not None:
+        if mates_after != mates_before + 1:
+            issues.append({
+                "code": "MATE_COUNT",
+                "message": "配合数没有恰好 +1（%s→%s）" % (mates_before, mates_after),
+            })
+
+    tp = _feature_type_name(mate_obj)
+    got_type = _mate_type_key(tp)
+    if got_type and got_type != mtype:
+        issues.append({
+            "code": "MATE_TYPE",
+            "message": "新建配合类型是 %s（%s），不是请求的 %s" % (got_type, tp, mtype),
+        })
+
+    entities, entities_readable = _mate_entity_rows(mate_obj)
+    ent_names = [row.get("component") for row in entities if row.get("component")]
+    if entities_readable and ent_names:
+        missing = []
+        for target in target_names:
+            if not any(name == target or name.split("-", 1)[0] == target.split("-", 1)[0]
+                       for name in ent_names):
+                missing.append(target)
+        if missing:
+            issues.append({
+                "code": "MATE_ENTITIES",
+                "message": "新配合引用组件 %s 未包含目标组件 %s"
+                           % (ent_names, sorted(target_names)),
+            })
+        extra = [name for name in ent_names
+                 if not any(name == target or name.split("-", 1)[0] == target.split("-", 1)[0]
+                            for target in target_names)]
+        if extra:
+            issues.append({
+                "code": "MATE_ENTITIES_EXTRA",
+                "message": "新配合引用了非目标组件 %s" % extra,
+            })
+
+    for name, delta in deltas.items():
+        moved = delta["translationMm"] > 0.05
+        rotated = delta["rotationDeg"] is not None and delta["rotationDeg"] > 0.05
+        if name in target_names:
+            if fixed_by_name.get(name) is True and (moved or rotated):
+                issues.append({
+                    "code": "MATE_FIXED_MOVED",
+                    "message": "固定目标组件 %s 在配合后被移动/旋转（Δ=%s mm, %s°）"
+                               % (name, delta["translationMm"], delta["rotationDeg"]),
+                })
+        elif moved or rotated:
+            issues.append({
+                "code": "MATE_NON_TARGET_MOVED",
+                "message": "非目标组件 %s 被配合求解移动/旋转（Δ=%s mm, %s°）"
+                           % (name, delta["translationMm"], delta["rotationDeg"]),
+            })
+
+    before_map = {e["name"]: e["values"] for e in pose_before}
+    after_map = {e["name"]: e["values"] for e in pose_after}
+    name_a = _comp_name(chosen[0][0])
+    name_b = _comp_name(chosen[1][0])
+    geometry_check = None
+    if (mtype in ("distance", "coincident") and side_plane_keys
+            and side_plane_keys[0] and side_plane_keys[1]
+            and name_a in before_map and name_b in before_map
+            and name_a in after_map and name_b in after_map):
+        before_rel = _plane_relation(before_map[name_a], side_plane_keys[0],
+                                     before_map[name_b], side_plane_keys[1])
+        after_rel = _plane_relation(after_map[name_a], side_plane_keys[0],
+                                    after_map[name_b], side_plane_keys[1])
+        if before_rel and after_rel:
+            want_dist = abs(float(distance_mm)) if mtype == "distance" else 0.0
+            geometry_check = {
+                "before": before_rel,
+                "after": after_rel,
+                "expectedDistanceMm": round(want_dist, 4),
+            }
+            if after_rel["parallelDeg"] > 0.2:
+                issues.append({
+                    "code": "MATE_PLANES_NOT_PARALLEL",
+                    "message": "配合后两基准面不平行（%s°）" % after_rel["parallelDeg"],
+                })
+            if abs(after_rel["distanceMm"] - want_dist) > 0.1:
+                issues.append({
+                    "code": "MATE_DISTANCE_MISMATCH",
+                    "message": "配合后平面距离 %.4f mm，不是请求的 %.4f mm"
+                               % (after_rel["distanceMm"], want_dist),
+                })
+            before_ok = (before_rel["parallelDeg"] <= 0.2
+                         and abs(before_rel["distanceMm"] - want_dist) <= 0.1)
+            if before_ok:
+                moved_targets = []
+                for target in sorted(target_names):
+                    delta = deltas.get(target)
+                    if not delta:
+                        continue
+                    if (delta["translationMm"] > 0.5
+                            or (delta["rotationDeg"] is not None and delta["rotationDeg"] > 0.2)):
+                        moved_targets.append({
+                            "component": target,
+                            "translationMm": delta["translationMm"],
+                            "rotationDeg": delta["rotationDeg"],
+                        })
+                if moved_targets:
+                    issues.append({
+                        "code": "MATE_ALREADY_SATISFIED_BUT_JUMPED",
+                        "message": "配合前几何已满足目标，但求解器把目标组件移到另一解（%s）；"
+                                   "请检查 align/flip 或约束顺序" % moved_targets,
+                    })
+
+    return {
+        "ok": not issues,
+        "issues": issues,
+        "mateType": got_type or tp or None,
+        "mateEntities": entities,
+        "mateEntitiesReadable": entities_readable,
+        "poseDeltas": deltas,
+        "geometry": geometry_check,
+        "targets": sorted(target_names),
+    }
+
+
 def _mate(doc, args):
     """在两个组件之间建配合：基准面/实体面配合 + 齿轮运动配合。
 
@@ -1790,6 +2243,7 @@ def _mate(doc, args):
         raise sw_com.SwError("NO_COMPONENT：装配体里还没有组件（先 action=insert 插两个零件）")
     names = [_comp_name(c) for c in comps]
     chosen = []
+    side_plane_keys = []
     for side in sides[:2]:
         wanted = str(side.get("component") or side.get("name") or "").strip()
         hit, _missing = _match_component(comps, [wanted]) if wanted else ([], [])
@@ -1805,13 +2259,16 @@ def _mate(doc, args):
                     '（face:{"kind":"cylinder","radiusMm":25}）；平面基准面不能建齿轮配合'
                 )
             chosen.append((hit[0], ("face", side["face"])))
+            side_plane_keys.append(None)
         else:
             if mtype == "gear":
                 raise sw_com.SwError(
                     "BAD_REQUEST：gear 配合的 a/b 需要各给一个圆柱面 face 对象"
                     '（如 {"component":"gearA-1","face":{"kind":"cylinder","radiusMm":25}}），不能用 plane'
                 )
-            chosen.append((hit[0], ("plane", str(side.get("plane") or "front"))))
+            plane_raw = str(side.get("plane") or "front")
+            chosen.append((hit[0], ("plane", plane_raw)))
+            side_plane_keys.append(_plane_key(plane_raw))
     if _comp_name(chosen[0][0]) == _comp_name(chosen[1][0]):
         raise sw_com.SwError("BAD_REQUEST：a 与 b 指向同一个组件，配合至少需要两个组件")
     if mtype == "gear":
@@ -1834,10 +2291,22 @@ def _mate(doc, args):
     except Exception:  # noqa: BLE001
         pass
     refs = []
+    face_matches = {}
     _drop_face_cache()  # 每次建配合前重扫，配合求解后几何会变，旧 face 指针不可靠
     for index, (comp, sel) in enumerate(chosen):
+        side_key = "a" if index == 0 else "b"
         if sel[0] == "face":
-            face, geo = _match_faces(comp, sel[1])
+            face, geo, face_meta = _match_faces(comp, sel[1], with_meta=True)
+            face_matches[side_key] = {
+                "component": _comp_name(comp),
+                "source": "face",
+                "matched": face_meta["matched"],
+                "candidateCount": face_meta["candidateCount"],
+                "ambiguous": face_meta["ambiguous"],
+                "candidates": face_meta["candidates"],
+                "candidatesTruncated": face_meta["candidatesTruncated"],
+                "selector": sel[1],
+            }
             if mtype == "gear" and geo.get("kind") != "cylinder":
                 try:
                     doc.ClearSelection2(True)
@@ -1867,6 +2336,12 @@ def _mate(doc, args):
                 )
             continue
         ref = _plane_ref(doc, comp, sel[1])
+        face_matches[side_key] = {
+            "component": _comp_name(comp),
+            "source": "plane",
+            "plane": ref,
+            "planeKey": _plane_key(sel[1]),
+        }
         refs.append(ref)
         ok = False
         try:
@@ -1886,19 +2361,27 @@ def _mate(doc, args):
     mates_before = _mate_count(doc)
 
     if mtype == "gear":
-        return _create_gear_mate(doc, chosen, refs, selected, mates_before,
-                                 align, align_key, gear_flip, gear_teeth)
+        res = _create_gear_mate(doc, chosen, refs, selected, mates_before,
+                                align, align_key, gear_flip, gear_teeth)
+        res["faceMatches"] = face_matches
+        return res
 
     if mtype == "limit_angle":
-        return _create_limit_angle_mate(doc, chosen, refs, selected, mates_before,
-                                        align, align_key, flip, min_deg, max_deg,
-                                        angle_deg, angle_given)
+        res = _create_limit_angle_mate(doc, chosen, refs, selected, mates_before,
+                                       align, align_key, flip, min_deg, max_deg,
+                                       angle_deg, angle_given)
+        res["faceMatches"] = face_matches
+        return res
 
     strike = (MATE_TYPES[mtype], align, False,
               distance_mm / MM, distance_mm / MM, distance_mm / MM,
               0.0, 0.0,
               math.radians(angle_deg), math.radians(angle_deg), math.radians(angle_deg),
               False, False, 0)
+    # 普通 AddMate5 事务：先快照全部顶层组件位姿与配合数，建完做后置校验；
+    # 明显不对（配合数没 +1、固定件/非目标件被挪、两平面距离/平行度不符、
+    # 或本来已满足却把目标件弹到另一解）就删掉本次新配合并恢复快照，绝不 ok:true。
+    pose_before = _pose_snapshot_simple(comps)
     attempts = []
     mate_obj = None
     # 14 个位置入参照 pan-318 `Program.cs:2192`：type, align, flip, 三个 distance,
@@ -1907,6 +2390,11 @@ def _mate(doc, args):
     try:
         raw = sw_com._value(doc, "AddMate5", *payload)
     except Exception as exc:  # noqa: BLE001
+        _restore_pose_state(doc, {
+            "components": [{"comp": e["comp"], "name": e["name"], "values": e["values"]}
+                           for e in pose_before],
+            "params": [],
+        })
         raise sw_com.SwError(
             "COM_ERROR：AddMate5 失败（%s: %s）。组件可能已被固定在同一位置，"
             "或这两个基准面的法向已经共面" % (type(exc).__name__, exc)
@@ -1925,21 +2413,90 @@ def _mate(doc, args):
     except Exception:  # noqa: BLE001
         pass
     if mate_obj is None or mate_obj is False:
-        raise sw_com.SwError(
+        pose_restore = _restore_pose_state(doc, {
+            "components": [{"comp": e["comp"], "name": e["name"], "values": e["values"]}
+                           for e in pose_before],
+            "params": [],
+        })
+        err = sw_com.SwError(
             "MATE_FAILED：%s 配合没建成（选中 %s 个对象，配合数 %s→%s）。"
             "常见原因：两个基准面互相平行但翻转要求不同（试 flip=true）、"
-            "组件已被固定、或选中的不是基准面"
-            % (mtype, selected, mates_before, mates_after)
+            "组件已被固定、或选中的不是基准面%s"
+            % (mtype, selected, mates_before, mates_after,
+               "" if pose_restore.get("ok") else "；位姿回滚未完全成功")
         )
+        err.data = {
+            "code": "MATE_FAILED",
+            "mateType": mtype,
+            "matesBefore": mates_before,
+            "matesAfter": mates_after,
+            "poseRestore": pose_restore,
+            "faceMatches": face_matches,
+        }
+        raise err
     error = -1  # out errorStatus 在 pywin32 late binding 下不回填，只以 mate 对象是否存在判定
     mate_name = ""
     try:
         mate_name = str(sw_com._value(mate_obj, "Name"))
     except Exception:  # noqa: BLE001
         mate_name = ""
+    pose_after = _pose_snapshot_simple(comps)
+    postcheck = _mate_postcheck(
+        mtype, chosen, side_plane_keys, pose_before, pose_after,
+        mate_obj, mates_before, mates_after, distance_mm,
+    )
+    if not postcheck["ok"]:
+        delete_ok, delete_detail = _delete_feature_quiet(doc, mate_obj)
+        if not delete_ok and mate_name:
+            feat = _mate_feature_any_by_name(doc, mate_name)
+            if feat is not None:
+                delete_ok, delete_detail = _delete_feature_quiet(doc, feat)
+        pose_restore = _restore_pose_state(doc, {
+            "components": [{"comp": e["comp"], "name": e["name"], "values": e["values"]}
+                           for e in pose_before],
+            "params": [],
+        })
+        issues_text = "；".join(
+            "%s: %s" % (item.get("code"), item.get("message"))
+            for item in postcheck["issues"]
+        )
+        err = sw_com.SwError(
+            "MATE_POSTCHECK_FAILED：%s 配合后置校验未通过（%s）。%s"
+            % (mtype, issues_text,
+               "已删除本次新配合并恢复位姿快照"
+               if delete_ok and pose_restore.get("ok")
+               else "回滚未完全成功，请立即检查装配体状态")
+        )
+        err.data = {
+            "code": "MATE_POSTCHECK_FAILED",
+            "mateType": mtype,
+            "mate": mate_name or "(未命名)",
+            "matesBefore": mates_before,
+            "matesAfter": mates_after,
+            "postCheck": postcheck,
+            "faceMatches": face_matches,
+            "rollback": {
+                "mateDeleted": delete_ok,
+                "deleteDetail": delete_detail,
+                "poseRestore": pose_restore,
+            },
+            "suggestions": [
+                "检查 a/b 顺序与平面朝向，必要时重试 align=aligned/anti 或 flip=true",
+                "若配合前几何已满足目标，先确认组件约束顺序，避免求解器弹到另一侧解",
+            ],
+        }
+        raise err
     after = {}
     for side, (comp, _sel) in zip(("a", "b"), chosen):
         after[side] = _comp_position(comp)
+    poses_before_mm = {
+        e["name"]: [round(e["values"][9 + i] * MM, 2) for i in range(3)]
+        for e in pose_before
+    }
+    poses_after_mm = {
+        e["name"]: [round(e["values"][9 + i] * MM, 2) for i in range(3)]
+        for e in pose_after
+    }
     return {
         "action": "mate",
         "assembly": sw_com.doc_title(doc),
@@ -1956,6 +2513,10 @@ def _mate(doc, args):
         "matesBefore": mates_before,
         "matesAfter": mates_after,
         "componentsAfterMm": after,
+        "faceMatches": face_matches,
+        "posesBeforeMm": poses_before_mm,
+        "posesAfterMm": poses_after_mm,
+        "postCheck": postcheck,
         "attempts": attempts,
         "snapshot": _snap(doc),
     }
@@ -2256,10 +2817,16 @@ def _create_gear_mate(doc, chosen, refs, selected, mates_before,
 
 
 def _mate_count(doc):
-    """配合数。装配文档上 GetMates 在本机 late binding 里不可见，读不到就返回 None
-    （不返回 -1 假装是数字）。"""
+    """配合数。优先 doc.GetMates；本机 late binding 不可见时，退回到逐组件
+    GetMates 的去重列表（_list_mates）。仍读不到返回 None，不返回 -1 假装是数字。"""
     try:
         return len(list(sw_com._value(doc, "GetMates") or []))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        comps = _components(doc, top_only=True)
+        rows, _errors = _list_mates(doc, comps)
+        return len(rows)
     except Exception:  # noqa: BLE001
         return None
 
@@ -2518,6 +3085,11 @@ def _interference_on_doc(doc, args):
             ignored.append(name)
 
     pose_state = _snapshot_pose_state(doc)
+    sel_guard = selection_guard.SelectionGuard(doc)
+    try:
+        dirty_before = bool(sw_com.is_dirty(doc))
+    except Exception:  # noqa: BLE001
+        dirty_before = None
     started = time.perf_counter()
     raw = None
     check_error = None
@@ -2527,6 +3099,7 @@ def _interference_on_doc(doc, args):
         check_error = "COM_ERROR：干涉检查失败（%s: %s）" % (type(exc).__name__, exc)
     elapsed = time.perf_counter() - started
     pose_restore = _restore_pose_state(doc, pose_state)
+    sel_restore = sel_guard.restore()
     if check_error:
         raise sw_com.SwError(check_error)
 
@@ -2558,6 +3131,10 @@ def _interference_on_doc(doc, args):
     total = 0.0
     for row in rows:
         total += row.get("volumeMm3") or 0.0
+    try:
+        dirty_after = bool(sw_com.is_dirty(doc))
+    except Exception:  # noqa: BLE001
+        dirty_after = None
 
     result = {
         "assembly": sw_com.doc_title(doc),
@@ -2568,10 +3145,23 @@ def _interference_on_doc(doc, args):
         "optionsApplied": applied,
         "optionsIgnored": ignored,
         "poseRestore": pose_restore,
+        "selectionRestore": sel_restore,
+        "selectionRestored": bool(sel_restore.get("ok")),
+        "dirty": dirty_after,
+        "documentDirty": dirty_after,
+        "dirtyBefore": dirty_before,
+        "dirtyAfter": dirty_after,
         "verdict": "无干涉" if not rows else "有 %d 处干涉" % len(rows),
     }
+    warnings = []
     if not pose_restore.get("ok", True):
-        result["warning"] = "干涉检查后恢复原位姿/限位角度失败；装配体可能被求解器移动，请检查组件位置"
+        warnings.append("干涉检查后恢复原位姿/限位角度失败；装配体可能被求解器移动，请检查组件位置")
+    if not sel_restore.get("ok", True):
+        warnings.append("干涉检查后恢复原选择集失败，已清空选择集，请重新建立选择")
+    if dirty_before is False and dirty_after is True:
+        warnings.append("干涉检查把文档从干净变成未保存（dirty=true）")
+    if warnings:
+        result["warning"] = "；".join(warnings)
     return result
 
 
