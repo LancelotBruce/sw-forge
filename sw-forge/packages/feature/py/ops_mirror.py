@@ -602,12 +602,18 @@ def feat_mirror_feature(args):
     # force:true 放行（与 SUSPECT_PLANE 同一开关，老调用不受影响）。
     mirror_targets = mirror_of_mirror_report(_mirror_target_items(doc, feats))
     if mirror_targets["isMirrorOfMirror"] and not bool(args.get("force", False)):
-        raise sw_com.SwError(
+        err = sw_com.SwError(
             "MIRROR_OF_MIRROR：要镜像的特征里已经包含镜像特征 %s。对「镜向N」再镜像"
             "会得到空壳或把同一特征镜像成 4 份重叠。请镜像原创特征（切除-拉伸/凸台等），"
             "或改用另一张过质心的面做第二次镜像；确要照做请加 force:true"
             % "、".join("%s(%s)" % (h["name"], h["typeName"] or "类型未知")
                         for h in mirror_targets["mirrorTargets"]))
+        err.data = {
+            "precheck": "MIRROR_OF_MIRROR",
+            "mirrorTargets": mirror_targets["mirrorTargets"],
+            "targetPrecheck": mirror_targets,
+        }
+        raise err
 
     geom_arg = args.get("geom_pattern")
     geom_auto = False

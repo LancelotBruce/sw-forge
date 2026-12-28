@@ -1349,10 +1349,15 @@ def revolve(
         outline_precheck = sketch_outline_precheck(profile)
     except Exception:  # noqa: BLE001
         outline_precheck = None
-    axis_known = bool(revolve_precheck.get("available", True)) if revolve_precheck else False
-    if revolve_precheck and revolve_precheck.get("available") is False:
-        axis_known = False
-    has_centerline = (bool(revolve_precheck.get("axisCount") or 0) if axis_known else None)
+    # 中心线三态直接看草图段数据：有构造线=True、读到了段但无构造线=False、
+    # 草图段读不到=None。不能拿 revolve_precheck.available 判——无中心线时
+    # spatial.precheck_revolve 也回 available=False，会把"确认无中心线"误降成
+    # "状态未知"，导致开放式旋转轮廓漏拦、走到 COM 才报 REVOLVE_FAILED。
+    _outline_data = _sketch_profile_segments_mm(profile)
+    if _outline_data is None:
+        has_centerline = None
+    else:
+        has_centerline = bool(_outline_data.get("centerlines"))
     contour = (outline_precheck or {}).get("contour") or {}
     contour_decision = contour_gate(
         contour, thin=bool(thin), has_centerline=has_centerline, op="revolve")
