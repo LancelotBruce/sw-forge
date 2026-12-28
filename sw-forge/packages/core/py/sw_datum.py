@@ -285,6 +285,124 @@ def select_plane(doc, name: str, feat=None) -> bool:
     return select_by_id2(doc, name, "PLANE", False)
 
 
+def plane_axes_match(a, b, tol_mm: float = 0.05, tol_dot: float = 1e-5) -> bool:
+    """两张基准面坐标系是否重合（原点距离 ≤ tol_mm 且 u/v/n 同向，夹角余弦 ≥ 1-tol_dot）。"""
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    oa, ob = a.get("origin_mm"), b.get("origin_mm")
+    if not (isinstance(oa, (list, tuple)) and isinstance(ob, (list, tuple))):
+        return False
+    if len(oa) < 3 or len(ob) < 3:
+        return False
+    try:
+        dist = math.sqrt(sum((float(oa[i]) - float(ob[i])) ** 2 for i in range(3)))
+    except (TypeError, ValueError):
+        return False
+    if dist > tol_mm:
+        return False
+    for key in ("u", "v", "n"):
+        va, vb = a.get(key), b.get(key)
+        if not (isinstance(va, (list, tuple)) and isinstance(vb, (list, tuple))):
+            return False
+        if len(va) < 3 or len(vb) < 3:
+            return False
+        try:
+            aa = [float(va[i]) for i in range(3)]
+            bb = [float(vb[i]) for i in range(3)]
+        except (TypeError, ValueError):
+            return False
+        na = math.sqrt(sum(x * x for x in aa))
+        nb = math.sqrt(sum(x * x for x in bb))
+        if na <= 0.0 or nb <= 0.0:
+            return False
+        cos = sum(aa[i] * bb[i] for i in range(3)) / (na * nb)
+        if cos < 1.0 - tol_dot:
+            return False
+    return True
+
+
+def _top_level_plane_axes(doc):
+    """只走顶层链收集 (名字, axes)；找重复面够用，不做递归树遍历。"""
+    out = []
+    try:
+        feat = _value(doc, "FirstFeature")
+    except Exception:  # noqa: BLE001
+        feat = None
+    guard = 0
+    while feat is not None and guard < 500:
+        guard += 1
+        try:
+            kind = str(_value(feat, "GetTypeName2") or "")
+        except Exception:  # noqa: BLE001
+            kind = ""
+        if kind == "RefPlane":
+            try:
+                nm = str(_value(feat, "Name") or "")
+            except Exception:  # noqa: BLE001
+                nm = ""
+            ax = ref_plane_axes(feat) if nm else None
+            if nm and ax:
+                out.append((nm, ax))
+        try:
+            feat = _value(feat, "GetNextFeature")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
+def reuse_coplanar_plane(doc, result):
+    """新建基准面若与已有面坐标系重合，则回滚新面并复用已有面。
+
+    解决"同一 z/x/y 面反复新建基准面"导致特征树变长；返回结果保留原请求字段，
+    加 reused=True / reusedExisting=<已有面名> / rolledBack=<刚建又被删的面名>。
+    只在确认新面已真正删除时才报告复用，否则保留新面并给 reuseWarning。
+    """
+    if not isinstance(result, dict):
+        return result
+    name = str(result.get("name") or "")
+    new = result.get("newFeatures")
+    axes = result.get("axes")
+    if (not name or not isinstance(new, list) or len(new) != 1
+            or new[0] != name or not isinstance(axes, dict)):
+        return result
+    existing = None
+    existing_axes = None
+    for nm, ax in _top_level_plane_axes(doc):
+        if nm == name:
+            continue
+        if plane_axes_match(ax, axes):
+            existing, existing_axes = nm, ax
+            break
+    if not existing:
+        return result
+    removed = rollback(doc, [name])
+    if name not in removed:
+        out = dict(result)
+        out["reuseWarning"] = (
+            f"发现已有重合基准面 {existing!r}，但回滚新面 {name!r} 未确认删除，保留新面")
+        return out
+    out = dict(result)
+    out.update({
+        "name": existing,
+        "type": "RefPlane",
+        "newFeatures": [],
+        "rolledBack": name,
+        "reused": True,
+        "reusedExisting": existing,
+        "reuseReason": "与已有基准面坐标系重合（原点距离≤0.05mm，u/v/n 同向），未重复新建",
+        "axes": existing_axes,
+        "requested": {
+            "base": result.get("base"),
+            "distanceMm": result.get("distanceMm"),
+        },
+    })
+    try:
+        out["spatialFrame"] = spatial.frame_from_axes(existing_axes, source="refplane_transform")
+    except spatial.SpatialError as exc:
+        out["spatialFrameError"] = "%s：%s" % (exc.code, exc.message)
+    return out
+
+
 def ref_plane(doc, on: str = "front", distance_mm: float = 50.0, flip: bool = False) -> dict[str, Any]:
     """在标准基准面上偏移出一个平行新基准面。
 

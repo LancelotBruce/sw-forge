@@ -122,6 +122,20 @@ export function makeInspectTool({ call }) {
             }
           }
         }
+        if (d.treeHygiene) {
+          const h = d.treeHygiene
+          if (h.error) {
+            lines.push(`特征树整洁度读取失败：${h.error}`)
+          } else {
+            const head = h.status === 'warn' ? '需注意' : '良好'
+            const orphan = h.orphanSketchCount == null ? '未知' : h.orphanSketchCount
+            lines.push(`特征树整洁度：${head}｜基准面 ${h.planeCount ?? 0}（默认 ${h.defaultPlaneCount ?? 0} / 自定义 ${h.customPlaneCount ?? 0}），基准轴 ${h.axisCount ?? 0}，草图 ${h.sketchCount ?? 0}（孤儿 ${orphan}），未引用参考几何 ${h.unusedReferenceGeometry?.length ?? 0}`)
+            if (h.customPlaneReuseRate != null) {
+              lines.push(`自定义基准面复用率 ${(h.customPlaneReuseRate * 100).toFixed(0)}%（${h.customPlaneReferencedCount}/${h.customPlaneUsageCheckedCount} 已被下游引用）`)
+            }
+            for (const w of h.warnings || []) lines.push(`整洁度提示：${w}`)
+          }
+        }
         // 拓扑/回转体自检：无视觉模型时，靠这几行判断"是不是弯钩/有没有被做成回转体"。
         if (d.geometry_diag?.ok && Array.isArray(d.geometry_diag.summary)) {
           lines.push(...d.geometry_diag.summary)

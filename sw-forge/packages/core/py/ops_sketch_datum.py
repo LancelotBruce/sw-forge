@@ -25,9 +25,9 @@ def dimension(args):
         sketch=str(args.get("sketch") or "").strip() or None,
     )
 
-@op
-def plane(args):
+def _plane_create(args):
     """基准面。四种模式：
+    创建后查重：若与已有基准面坐标系重合，回滚新面并复用已有面（回包 reused:true）。
 
     ── 偏移模式（默认）────────────────────────────────────────────
     在标准基准面上偏移出一个平行新基准面。
@@ -108,6 +108,26 @@ def plane(args):
         distance_mm=float(distance),
         flip=bool(args.get("flip", False)),
     )
+
+
+@op
+def plane(args):
+    """基准面。四种模式：
+
+    创建后查重：若与已有基准面坐标系重合，回滚新面并复用已有面（回包 reused:true）。
+    """
+    doc = _target_doc(_sw(args), args)
+    result = _plane_create(args)
+    try:
+        return sw_com.reuse_coplanar_plane(doc, result)
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(result, dict):
+            result["reuseCheckError"] = "%s: %s" % (type(exc).__name__, exc)
+        return result
+
+
+plane.__doc__ = _plane_create.__doc__
+
 
 @op
 def axis(args):

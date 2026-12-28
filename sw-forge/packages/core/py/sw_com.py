@@ -242,6 +242,7 @@ from sw_datum import (
     base_planes,
     face_view_candidates,
     insert_axis,
+    plane_axes_match,
     plane_mode,
     plane_on_curve,
     ref_plane,
@@ -250,6 +251,7 @@ from sw_datum import (
     ref_plane_midplane,
     ref_plane_multi,
     ref_plane_through,
+    reuse_coplanar_plane,
     select_face_with_view_retry,
     select_plane,
 )

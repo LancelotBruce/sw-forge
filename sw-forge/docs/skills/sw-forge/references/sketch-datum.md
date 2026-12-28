@@ -39,5 +39,6 @@
 - `axis {refs:["top","right"]}` → `基准轴1`（+Z），`nameVerified` 实读；`plane(axis=…)` 必须用真名。
 - `plane` 回包带 `axes {u,v,n,origin_mm}`（`RefPlane.Transform` 实读）；建偏移面后会核对新原点沿基面法向的实际位移是否等于请求距离，明显不符则回滚删除新面并报 `REF_PLANE_OFFSET_MISMATCH`（`data` 带 `expectedAbsMm`/`actualAbsMm`/`deltaMm`/`baseOriginMm`/`newOriginMm`），此时改用 `parallel_to`+`through_mm` 或核对 `flip`/方向，不要假设建面成功；`sketch` / `build` 的 sketch 回包带 `axes`：局部 `(a,b)` 落模型 = `origin_mm + a*u + b*v`，并标明 `input2d`（标准 front/top/right 的 2D 输入按模型平面坐标解释；自定义/偏移基准面的 2D 输入按草图局部 `u,v` 直落）。**偏移后 top/right 的局部轴常常反向**（实测上视偏移 v→−Z、右视偏移 u→−Z），在偏移面上画 2D 轮廓前先看 `axes`，否则轮廓会镜像到反侧。
 - `plane` 常用组合：`mid:[{on:"top"},{face_point_mm:[0,0,0]}]` 中面；`parallel_to`+`through_mm` 过点平行；`tangent_to`+`at_mm` 相切；两参考不平行报 `NOT_PARALLEL`。**负偏移必须给 `flip:true`**；若 `on`+`distance_mm` 建面后实测原点没移动会被新自检拦下（`REF_PLANE_OFFSET_MISMATCH`），改用 `parallel_to`+`through_mm` 更稳。
+- **基准面防重复（2026-12-28）**：`plane` 建完会比对顶层已有基准面坐标系（原点距离 ≤0.05mm 且 u/v/n 同向）；若与已有面重合，自动回滚刚建的新面并复用已有面，回包 `reused:true`、`name` 为已有面名、`newFeatures:[]`、`rolledBack` 为刚删的新面名、`requested` 留原请求（`base`/`distanceMm`）。回滚新面未确认删除时保留新面并给 `reuseWarning`。建模前仍先看 `inspect.treeHygiene.customPlanes` 能否复用，别靠重复建面凑。
 - 绕轴转的轴必须落在基准面内：上视+Z 轴 90° 可成（n=(1,0,0)）；前视+Z 轴 90°/89° 一律 `REF_PLANE_FAILED`。
 - `plane(curve, point)` 建的是 3D 草图面：`sketch`/`sweep` 能吃，`extrude`/`cut` 不认（改走角度面或 `feat_sweep_cut`）。

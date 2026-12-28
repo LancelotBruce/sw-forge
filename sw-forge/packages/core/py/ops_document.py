@@ -587,6 +587,121 @@ def doc_tree(args):
         "readAt": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
 
+_TREE_HYGIENE_LIMITS = {
+    "customPlanes": 5,
+    "sketches": 40,
+    "orphanSketches": 0,
+    "unusedReferenceGeometry": 0,
+}
+
+
+def _ref_child_count(doc, name):
+    """查某个参考几何特征的下游子特征数；读不到返回 None（不拿 0 冒充未引用）。"""
+    try:
+        feat = doc.FeatureByName(name)
+    except Exception:  # noqa: BLE001
+        feat = None
+    if feat is None:
+        return None
+    try:
+        raw = sw_com._value(feat, "GetChildren")
+    except Exception:  # noqa: BLE001
+        return None
+    if raw is None:
+        return 0
+    if isinstance(raw, (list, tuple)):
+        return sum(1 for x in raw if x is not None)
+    try:
+        return len(list(raw))
+    except TypeError:
+        return 1
+
+
+def _tree_hygiene(doc, feats, sketch_bounds=None, limits=None):
+    """特征树/参考几何整洁度统计（只读，不删任何特征）。
+
+    口径：前三个未压缩 RefPlane 视为 SW 默认基准面，其余算自定义；
+    "被引用"= 该参考几何 GetChildren 非空（有下游草图/特征依赖）；
+    孤草图直接取 sketchBounds.orphanSketches。
+    """
+    lim = dict(_TREE_HYGIENE_LIMITS)
+    if isinstance(limits, dict):
+        for k, v in limits.items():
+            if k in lim and isinstance(v, (int, float)):
+                lim[k] = int(v)
+    planes, axes, other_refs = [], [], []
+    sketch_count = 0
+    for f in feats or []:
+        if not isinstance(f, dict) or f.get("suppressed") is True:
+            continue
+        tp = f.get("type")
+        nm = str(f.get("name") or "")
+        if not nm:
+            continue
+        if tp == "RefPlane":
+            planes.append(nm)
+        elif tp == "RefAxis":
+            axes.append(nm)
+        elif tp in ("RefPoint", "RefCurve", "RefSurface"):
+            other_refs.append(nm)
+        elif tp == "ProfileFeature":
+            sketch_count += 1
+    defaults = planes[:3]
+    custom = planes[3:]
+    usage = {}
+    for nm in custom + axes + other_refs:
+        usage[nm] = _ref_child_count(doc, nm)
+    unused = [n for n, c in usage.items() if c == 0]
+    checked_custom = [n for n in custom if usage.get(n) is not None]
+    referenced_custom = [n for n in checked_custom if (usage.get(n) or 0) > 0]
+    reuse_rate = (round(len(referenced_custom) / len(checked_custom), 4)
+                  if checked_custom else None)
+    orphan_known = (isinstance(sketch_bounds, dict)
+                    and sketch_bounds.get("readable") is not False
+                    and "orphanSketches" in sketch_bounds)
+    orphan_names = ([str(x) for x in (sketch_bounds.get("orphanSketches") or [])]
+                    if orphan_known else [])
+    orphan_count = len(orphan_names) if orphan_known else None
+    warnings = []
+    if len(custom) > lim["customPlanes"]:
+        warnings.append(
+            f"自定义基准面 {len(custom)} 个，超过阈值 {lim['customPlanes']}；"
+            "优先 sketch_face 用实体面，其次复用已有基准面，确实无面可用时才新建并命名可读")
+    if sketch_count > lim["sketches"]:
+        warnings.append(f"草图 {sketch_count} 个，超过阈值 {lim['sketches']}；交付前清理未消耗草图")
+    if orphan_count is not None and orphan_count > lim["orphanSketches"]:
+        shown = ", ".join(orphan_names[:5])
+        more = f" 等 {orphan_count} 个" if orphan_count > 5 else ""
+        warnings.append(f"孤儿草图 {orphan_count} 个（未被子特征或孔表消耗）：{shown}{more}；"
+                        "交付前用 sketch_cleanup 或 feat_delete 清理")
+    if len(unused) > lim["unusedReferenceGeometry"]:
+        shown = ", ".join(unused[:5])
+        more = f" 等 {len(unused)} 个" if len(unused) > 5 else ""
+        warnings.append(f"未被下游引用的参考几何 {len(unused)} 个：{shown}{more}；"
+                        "建模时优先复用已有面，交付前可清理")
+    return {
+        "status": "warn" if warnings else "ok",
+        "planeCount": len(planes),
+        "defaultPlaneCount": len(defaults),
+        "defaultPlanes": defaults,
+        "customPlaneCount": len(custom),
+        "customPlanes": custom,
+        "axisCount": len(axes),
+        "axes": axes,
+        "otherReferenceGeometry": other_refs,
+        "referenceGeometryCount": len(planes) + len(axes) + len(other_refs),
+        "sketchCount": sketch_count,
+        "orphanSketchCount": orphan_count,
+        "orphanSketches": orphan_names,
+        "unusedReferenceGeometry": unused,
+        "customPlaneReferencedCount": len(referenced_custom),
+        "customPlaneUsageCheckedCount": len(checked_custom),
+        "customPlaneReuseRate": reuse_rate,
+        "thresholds": lim,
+        "warnings": warnings,
+    }
+
+
 @op
 def inspect(args):
     sw = _sw(args)
@@ -669,6 +784,15 @@ def inspect(args):
             timing["featuresMs"] = round((time.perf_counter() - t_feat) * 1000, 1)
         except Exception as exc:  # noqa: BLE001
             data["featuresError"] = str(exc)
+    if doc_type == sw_com.SW_DOC_PART and isinstance(data.get("features"), list):
+        try:
+            t_hyg = time.perf_counter()
+            data["treeHygiene"] = _tree_hygiene(doc, data["features"],
+                                                data.get("sketchBounds"))
+            timing["treeHygieneMs"] = round((time.perf_counter() - t_hyg) * 1000, 1)
+        except Exception as exc:  # noqa: BLE001
+            data["treeHygiene"] = {"status": "error", "warnings": [],
+                                   "error": "%s: %s" % (type(exc).__name__, exc)}
     # P6：异型孔巡检只读 HoleWzd 定义与孔位草图点；单项失败降级成 holesError。
     if doc_type == sw_com.SW_DOC_PART and _bool_arg(args, "holes", True):
         try:

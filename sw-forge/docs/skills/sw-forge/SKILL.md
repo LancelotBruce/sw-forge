@@ -33,7 +33,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 
 2. **参考与尺寸**：有实物或教程先量关键比例；没有则写明“尺寸按比例自拟”及依据，不凭手感给数。
 3. **特征树先规划**：先定每个特征的名称、顺序、依赖链、参数初值；名称与目标 1:1，每处顺序能说明依赖关系。
-5. **基准面节制**：实体面上画草图用 `sketch_face`（`face_point_mm`+`face_normal`），能落在现有面/端面或复用已有基准面的不另建；确需悬空或特定角度平面才用 `plane`；禁止为试探、读轴向、调试批量建面，不留废面。
+5. **基准面节制**：实体面上画草图用 `sketch_face`（`face_point_mm`+`face_normal`），能落在现有面/端面或复用已有基准面的不另建；确需悬空或特定角度平面才用 `plane`（建完会自动查重，与已有面重合则回滚新面并复用，回包 `reused:true`）；禁止为试探、读轴向、调试批量建面，不留废面；建模/交付前看 `inspect.treeHygiene` 的基准面数、复用率、孤草图与未引用参考几何告警。
 6. **阶段保存**：每个特征或批次完成后及时 `save`；关键几何变更、交付前必须保存。保存门禁自动跑 `audit_feature_semantics`，出现 `FEATURE_SEMANTIC_VIOLATION` 必须用对应特征工具重建，不得传 `skip_feature_audit` 绕过。
 10. **停手判定**：同一处连续两次修正无效、桥或 COM 报错无法绕过、几何结果明显错误且无可用手段纠正，任一命中即终止本轮。
 11. **停手动作**：不再试第三条路、不换参数硬凑、不留半成品文档；保留最近一次已验证保存态。
@@ -133,7 +133,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 
 ## 高频坑速记（一行一条）
 
-- 草图：`spline_eq3` 首尾重合不算闭合；参考图重建禁高密度 `polyline`；两轮廓别放一张草图；`sketch_convert` 只看 `added>0`；`plane` 负偏移要 `flip:true`，轴落在基准面内；偏移面先读 `axes`。
+- 草图：`spline_eq3` 首尾重合不算闭合；参考图重建禁高密度 `polyline`；两轮廓别放一张草图；`sketch_convert` 只看 `added>0`；`plane` 负偏移要 `flip:true`，轴落在基准面内；偏移面先读 `axes`；`plane` 若回 `reused:true` 说明复用已有面（`newFeatures:[]`），别再按新面名建草图。
 - 特征：`feat_dome` 选面 mark=1；`feat_shell` 查 `Shell`；`feat_flex` 枚举与文档相反且无改参 API；`feat_move_body` 平移/旋转须分两次；`feat_split_line` 要投影构造线传 `includeConstruction:true`。
 - 切除/阵列/放样/镜像：`cut` 默认双向（单向 `one_way:true`+方向，穿壁孔 `through_all_both`）；圆周阵列先查 Z 轴，`PATTERN_PRECONDITION` 别重试；`loft` 优先 `profiles`，引导线每条单独草图；镜像分体/特征两档，`geom_pattern` 规则见 `references/feature-edit.md`。
 - 扫掠/孔：实体轮廓扫掠切除不可用，改草图轮廓；扭转只走 20 参 `InsertProtrusionSwept4` 并回读；盲孔给 118° 钻尖角，底孔深 > 螺纹深。
