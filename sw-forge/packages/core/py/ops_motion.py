@@ -931,7 +931,7 @@ def _action_linear_motor(doc, args):
         "directionFace": _face_brief(direction_geo),
         "loadFace": _face_brief(load_geo),
         "velocity": round(velocity, 4),
-        "note": "线性马达特征创建路径已实机验证；速度单位随 SolidWorks 模型单位，建议用 results/validate 采样位移复核",
+        "note": "线性马达特征创建路径已实机验证；direction_component/relative_component 需给独立固定基准件（同一运动件自相对会零位移）；SW2025 实测 velocity=10 对应 10000 mm/s（内部按 m/s 计），建议用 results/validate 采样复核",
         **created,
     }
 
@@ -990,7 +990,7 @@ def _action_results(doc, args):
     out["component"] = comp_full
     out["evidence"] = evidence
     if args.get("include_vectors"):
-        out["vectorNote"] = "本机 SW2024 SP0.1 实测 GetAngularVelocity/GetEulerAngles 等 API 向量常返回 (0,0,0)；运动证据以 Transform2 采样为准"
+        out["vectorNote"] = "本机 SW2025 SP5.0 实测 GetAngularVelocity/GetEulerAngles 等 API 向量常返回 (0,0,0)；运动证据以 Transform2 采样为准"
     return out
 
 
@@ -1264,7 +1264,7 @@ def _action_export_avi(doc, args):
         "availableStudies": names,
     }
     if not saved or not exists or out["size"] <= 0:
-        out["message"] = "SaveToAVI 返回 False 或未产出文件；本机 SW2024 SP0.1 实测会快速返回 False，动画请先用 action=play/stop，运动证据用 action=results 采样"
+        out["message"] = "SaveToAVI 返回 False 或未产出文件；本机 SW2025 SP5.0 实测快速返回 False，动画请先用 action=play/stop，运动证据用 action=results 采样"
     return out
 
 
