@@ -3100,6 +3100,45 @@ class ForgeDockWindow(QMainWindow):
         uv.addWidget(self.usage_hint)
         cv.addWidget(usage_card)
 
+        fail_card = QFrame()
+        fail_card.setObjectName("card")
+        fv = QVBoxLayout(fail_card)
+        fv.setContentsMargins(16, 14, 16, 14)
+        fv.setSpacing(9)
+        fh = QHBoxLayout()
+        fh.addWidget(_section_title("失败 / 拦截统计"))
+        fh.addSpacing(10)
+        self.fail_total_label = QLabel("0 次")
+        self.fail_total_label.setStyleSheet(
+            "font-size: 22px; font-weight: 800; color: %s;" % theme.COLORS["warn"])
+        fh.addWidget(self.fail_total_label)
+        fh.addStretch(1)
+        fv.addLayout(fh)
+        self.fail_codes_label = _muted("错误码分布：暂无失败/拦截记录。")
+        fv.addWidget(self.fail_codes_label)
+
+        self.fail_table = QTableWidget(0, 5)
+        self.fail_table.setHorizontalHeaderLabels(
+            ["工具", "失败/拦截", "最近错误码", "最近失败", "最近说明"])
+        self.fail_table.verticalHeader().setVisible(False)
+        self.fail_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.fail_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.fail_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.fail_table.setAlternatingRowColors(True)
+        fail_header = self.fail_table.horizontalHeader()
+        fail_header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        fail_header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        fail_header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        fail_header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        fail_header.setSectionResizeMode(4, QHeaderView.Stretch)
+        self.fail_table.setMinimumHeight(130)
+        self.fail_table.setMaximumHeight(220)
+        fv.addWidget(self.fail_table)
+        self.fail_hint = _muted(
+            "暂无失败/拦截记录。工具报错、参数校验和需要确认的拦截会单独统计，不影响成功次数。")
+        fv.addWidget(self.fail_hint)
+        cv.addWidget(fail_card)
+
         list_card = QFrame()
         list_card.setObjectName("card")
         lv = QVBoxLayout(list_card)
@@ -3635,6 +3674,7 @@ class ForgeDockWindow(QMainWindow):
         describe_row = disc_rows.get("sw_describe_tool") or {}
         self.usage_total_label.setText("%d 次" % total)
         started = str(snap.get("startedAt") or "").strip() or "尚未开始"
+        failed_since = str(snap.get("failureStartedAt") or "").strip() or started
         self.usage_summary.setText(
             "每次工具成功返回 +1；失败、拦截、回滚不计。统计起点：%s" % started)
         self.usage_discovery_label.setText(
@@ -3679,13 +3719,63 @@ class ForgeDockWindow(QMainWindow):
         else:
             self.usage_hint.setText(
                 "暂无成功使用记录。执行工具并成功返回后，这里会自动 +1。")
+        if hasattr(self, "fail_table"):
+            self._render_failure_card(snap, failed_since)
         if hasattr(self, "tree_canvas"):
             self._sync_tree_usage()
+
+    def _render_failure_card(self, snap, failed_since):
+        fail_total = int(snap.get("failTotal") or 0)
+        fail_rows = list(snap.get("failures") or [])
+        code_rows = list(snap.get("errorCodes") or [])
+        self.fail_total_label.setText("%d 次" % fail_total)
+        if code_rows:
+            chips = ["%s %d 次" % (str(row.get("code") or "UNKNOWN"),
+                                 int(row.get("count") or 0))
+                     for row in code_rows[:8]]
+            if len(code_rows) > 8:
+                chips.append("…共 %d 种" % len(code_rows))
+            self.fail_codes_label.setText("错误码分布：" + " · ".join(chips))
+        else:
+            self.fail_codes_label.setText("错误码分布：暂无失败/拦截记录。")
+        self.fail_table.setRowCount(0)
+        for row in fail_rows:
+            r = self.fail_table.rowCount()
+            self.fail_table.insertRow(r)
+            last = str(row.get("last") or "") or "—"
+            code = str(row.get("code") or "UNKNOWN")
+            msg = str(row.get("msg") or "") or "—"
+            tip = "最近失败：%s\n错误码：%s\n%s" % (last, code, msg)
+            cells = [
+                row.get("name", ""),
+                str(row.get("count", 0)),
+                code,
+                last,
+                msg,
+            ]
+            for col, value in enumerate(cells):
+                item = QTableWidgetItem(str(value or ""))
+                if col == 1:
+                    item.setTextAlignment(Qt.AlignCenter)
+                    item.setForeground(QColor(theme.COLORS["warn"]))
+                elif col == 2:
+                    item.setTextAlignment(Qt.AlignCenter)
+                    item.setForeground(QColor(theme.COLORS["warn"]))
+                item.setToolTip(tip)
+                self.fail_table.setItem(r, col, item)
+        if fail_total:
+            self.fail_hint.setText(
+                "共 %d 个工具发生失败/拦截 · 按次数排序 · 失败统计起点：%s"
+                % (len(fail_rows), failed_since))
+        else:
+            self.fail_hint.setText(
+                "暂无失败/拦截记录（统计起点：%s）。工具报错、参数校验和需要确认的拦截会单独统计，不影响成功次数。"
+                % failed_since)
 
     def _on_reset_usage(self):
         answer = QMessageBox.question(
             self, "清零工具使用次数",
-            "将把累计成功次数、各工具计数和发现类调用计数清零，并从当前日志末尾重新开始统计。确定继续吗？",
+            "将把累计成功次数、各工具计数、失败/拦截统计和发现类调用计数清零，并从当前日志末尾重新开始统计。确定继续吗？",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
             return

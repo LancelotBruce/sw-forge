@@ -212,7 +212,11 @@ class UsageCounter:
         self._excluded = set(EXCLUDED_OPS if excluded_ops is None else excluded_ops)
         self._tool_mapper = tool_mapper or action_log.tool_name_for_op
         self._lock = threading.RLock()
+        self._state_dirty = False
         self._state = self._load_state()
+        if self._state_dirty:
+            self._save_state(force=True)
+            self._state_dirty = False
 
     def set_logs_dir(self, logs_dir) -> None:
         with self._lock:
@@ -227,13 +231,26 @@ class UsageCounter:
             "initialized": False,
             "mcpInitialized": False,
             "startedAt": "",
+            "failureStartedAt": "",
             "updatedAt": "",
             "total": 0,
             "tools": {},
+            "failures": {},
+            "failureCodes": {},
             "discovery": self._empty_discovery(),
             "files": {},
             "mcpFiles": {},
         }
+
+    def _canonical_tool(self, name) -> str:
+        raw = str(name or "").strip()
+        if not raw:
+            return ""
+        try:
+            mapped = str(self._tool_mapper(raw) or raw)
+        except Exception:  # noqa: BLE001
+            mapped = raw
+        return mapped.strip() or raw
 
     def _load_state(self) -> dict:
         try:
@@ -252,12 +269,75 @@ class UsageCounter:
                         if not isinstance(name, str) or not isinstance(row, dict):
                             continue
                         count = max(0, int(row.get("count") or 0))
-                        if count:
-                            clean_tools[name] = {
-                                "count": count,
-                                "last": str(row.get("last") or ""),
-                            }
+                        if not count:
+                            continue
+                        last = str(row.get("last") or "")
+                        canonical = self._canonical_tool(name) or name
+                        prev = clean_tools.get(canonical)
+                        if isinstance(prev, dict):
+                            # 旧版状态可能把同一 op 同时记到 op 别名和规范工具名；
+                            # 同尾时间同次数视为同一批调用，只保留一份，避免双计。
+                            if prev.get("last") == last and int(prev.get("count") or 0) == count:
+                                prev["count"] = max(int(prev.get("count") or 0), count)
+                            else:
+                                prev["count"] = int(prev.get("count") or 0) + count
+                            if last and last >= str(prev.get("last") or ""):
+                                prev["last"] = last
+                        else:
+                            clean_tools[canonical] = {"count": count, "last": last}
                     state["tools"] = clean_tools
+                    if sum(int(row.get("count") or 0) for row in clean_tools.values()) != state["total"]:
+                        state["total"] = sum(int(row.get("count") or 0) for row in clean_tools.values())
+                        self._state_dirty = True
+                    if len(clean_tools) != len([k for k, v in tools.items()
+                                                if isinstance(k, str) and isinstance(v, dict)
+                                                and int(v.get("count") or 0) > 0]):
+                        self._state_dirty = True
+                    raw_failures = raw.get("failures") if isinstance(raw.get("failures"), dict) else {}
+                    clean_failures = {}
+                    for name, row in raw_failures.items():
+                        if not isinstance(name, str) or not isinstance(row, dict):
+                            continue
+                        count = max(0, int(row.get("count") or 0))
+                        if not count:
+                            continue
+                        canonical = self._canonical_tool(name) or name
+                        prev = clean_failures.get(canonical)
+                        last = str(row.get("last") or "")
+                        code = str(row.get("code") or "UNKNOWN").strip().upper() or "UNKNOWN"
+                        msg = str(row.get("msg") or "")
+                        if isinstance(prev, dict):
+                            if prev.get("last") == last and int(prev.get("count") or 0) == count:
+                                prev["count"] = max(int(prev.get("count") or 0), count)
+                            else:
+                                prev["count"] = int(prev.get("count") or 0) + count
+                            if last and last >= str(prev.get("last") or ""):
+                                prev["last"] = last
+                                prev["code"] = code
+                                prev["msg"] = msg
+                        else:
+                            clean_failures[canonical] = {
+                                "count": count, "last": last, "code": code, "msg": msg,
+                            }
+                    state["failures"] = clean_failures
+                    raw_codes = raw.get("failureCodes") if isinstance(raw.get("failureCodes"), dict) else {}
+                    clean_codes = {}
+                    for code, row in raw_codes.items():
+                        if not isinstance(code, str) or not isinstance(row, dict):
+                            continue
+                        count = max(0, int(row.get("count") or 0))
+                        if not count:
+                            continue
+                        clean_codes[code] = {
+                            "count": count,
+                            "last": str(row.get("last") or ""),
+                        }
+                    state["failureCodes"] = clean_codes
+                    failure_started = str(raw.get("failureStartedAt") or "")
+                    if not failure_started:
+                        failure_started = _now_text()
+                        self._state_dirty = True
+                    state["failureStartedAt"] = failure_started
                     discovery = raw.get("discovery") if isinstance(raw.get("discovery"), dict) else {}
                     for name in DISCOVERY_TOOLS:
                         row = discovery.get(name) if isinstance(discovery.get(name), dict) else {}
@@ -291,9 +371,12 @@ class UsageCounter:
             "initialized": True,
             "mcpInitialized": True,
             "startedAt": now,
+            "failureStartedAt": now,
             "updatedAt": now,
             "total": 0,
             "tools": {},
+            "failures": {},
+            "failureCodes": {},
             "discovery": self._empty_discovery(),
             "files": _baseline_offsets(files),
             "mcpFiles": _baseline_offsets(mcp_files),
@@ -344,8 +427,6 @@ class UsageCounter:
                 continue
             if not isinstance(rec, dict) or rec.get("kind") != "op":
                 continue
-            if rec.get("ok") is not True:
-                continue
             op = str(rec.get("op") or "").strip().lower()
             if not op or op in self._excluded:
                 continue
@@ -353,16 +434,41 @@ class UsageCounter:
                 tool = str(self._tool_mapper(op) or op)
             except Exception:  # noqa: BLE001
                 tool = op
-            tools = self._state.setdefault("tools", {})
-            row = tools.get(tool)
-            if not isinstance(row, dict):
-                row = {"count": 0, "last": ""}
-            row["count"] = int(row.get("count") or 0) + 1
             ts = str(rec.get("t") or "").strip()
-            if ts and ts >= str(row.get("last") or ""):
-                row["last"] = ts
-            tools[tool] = row
-            self._state["total"] = int(self._state.get("total") or 0) + 1
+            if rec.get("ok") is True:
+                tools = self._state.setdefault("tools", {})
+                row = tools.get(tool)
+                if not isinstance(row, dict):
+                    row = {"count": 0, "last": ""}
+                row["count"] = int(row.get("count") or 0) + 1
+                if ts and ts >= str(row.get("last") or ""):
+                    row["last"] = ts
+                tools[tool] = row
+                self._state["total"] = int(self._state.get("total") or 0) + 1
+                continue
+            code = str(rec.get("code") or "UNKNOWN").strip().upper() or "UNKNOWN"
+            msg = str(rec.get("msg") or "").strip()
+            if len(msg) > 300:
+                msg = msg[:300] + "…"
+            failures = self._state.setdefault("failures", {})
+            frow = failures.get(tool) if isinstance(failures.get(tool), dict) else {}
+            frow["count"] = int(frow.get("count") or 0) + 1
+            if ts and ts >= str(frow.get("last") or ""):
+                frow["last"] = ts
+                frow["code"] = code
+                frow["msg"] = msg
+            elif not frow.get("code"):
+                frow["code"] = code
+                frow["msg"] = msg
+            if not frow.get("last"):
+                frow["last"] = ts
+            failures[tool] = frow
+            codes = self._state.setdefault("failureCodes", {})
+            crow = codes.get(code) if isinstance(codes.get(code), dict) else {}
+            crow["count"] = int(crow.get("count") or 0) + 1
+            if ts and ts >= str(crow.get("last") or ""):
+                crow["last"] = ts
+            codes[code] = crow
         return True
 
     def _read_mcp_file(self, path: Path) -> bool:
@@ -468,6 +574,37 @@ class UsageCounter:
                     "exposureLabel": EXPOSURE_LABELS.get(exposure, EXPOSURE_LABELS["unknown"]),
                 })
             rows.sort(key=lambda row: (-row["count"], row["name"].lower()))
+            failure_rows = []
+            for name, row in (self._state.get("failures") or {}).items():
+                if not isinstance(row, dict):
+                    continue
+                count = int(row.get("count") or 0)
+                if count <= 0:
+                    continue
+                exposure = classify_exposure(name)
+                failure_rows.append({
+                    "name": str(name),
+                    "count": count,
+                    "last": str(row.get("last") or ""),
+                    "code": str(row.get("code") or "UNKNOWN"),
+                    "msg": str(row.get("msg") or ""),
+                    "exposure": exposure,
+                    "exposureLabel": EXPOSURE_LABELS.get(exposure, EXPOSURE_LABELS["unknown"]),
+                })
+            failure_rows.sort(key=lambda row: (-row["count"], row["name"].lower()))
+            error_codes = []
+            for code, row in (self._state.get("failureCodes") or {}).items():
+                if not isinstance(row, dict):
+                    continue
+                count = int(row.get("count") or 0)
+                if count <= 0:
+                    continue
+                error_codes.append({
+                    "code": str(code),
+                    "count": count,
+                    "last": str(row.get("last") or ""),
+                })
+            error_codes.sort(key=lambda row: (-row["count"], row["code"].upper()))
             discovery_rows = []
             discovery = self._state.get("discovery") or {}
             for name in DISCOVERY_TOOLS:
@@ -481,9 +618,13 @@ class UsageCounter:
             return {
                 "initialized": bool(self._state.get("initialized")),
                 "startedAt": str(self._state.get("startedAt") or ""),
+                "failureStartedAt": str(self._state.get("failureStartedAt") or ""),
                 "updatedAt": str(self._state.get("updatedAt") or ""),
                 "total": int(self._state.get("total") or 0),
                 "tools": rows,
+                "failTotal": sum(row["count"] for row in failure_rows),
+                "failures": failure_rows,
+                "errorCodes": error_codes,
                 "discovery": discovery_rows,
                 "discoveryTotal": sum(row["count"] for row in discovery_rows),
                 "trackedFiles": len(self._state.get("files") or {}),
