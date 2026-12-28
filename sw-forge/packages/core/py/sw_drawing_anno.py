@@ -737,6 +737,7 @@ def _dwg_dim_collect(drw, include_sheet: bool = True,
     """
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
+    view_cache: dict[str, Any] = {}
     view = None
     try:
         view = _value(drw, "GetFirstView")

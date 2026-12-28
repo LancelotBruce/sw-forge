@@ -1,5 +1,10 @@
 # sw-forge-drawing CHANGELOG
 
+## [未发布] 2026-12-28（V3 工程图 P0–P2 实机验收：review 预算提前跳过 + 桥预算）
+- `drawing_review.py`：`budget_skip_reason` 增 `estimated_ms`，新增 `_PHASE_ESTIMATE_MS`（modelDims 120s / titleBlock 15s），按「已用 + 预计」提前跳过慢阶段——实机默认预算原先进 `modelDims` 约 110s 后被桥 120s 超时杀掉；修复后默认 `drawing_review` 20.4s 返回 partial（仅跳过 modelDims，dims/titleBlock pass）。`ops_drawing.drawing_review` docstring 同步；`regression_drawing_review_g1.py` 新增提前跳过断言（10/10 PASS）。
+- 桥预算表 `swd.py`：`drawing_dimension` 60→300s、新增 `drawing_review` 300s（实机全阶段 review 126.5s、批量建尺寸 27.5s）。
+- 实机验收（SW2025 SP5.0，壳体_v3 副本）：单孔 H8 `fitOnly` Ø50 → +0.039/0 等效双边；`pointMm+radiusMm` 选孔建 3.3 尺寸；4 项批量 27.5s（3 成功 + 1 超差回滚继续，snapshot 5.4s/items 14.9s/readback 7.1s）；导出失败 `dirty/needsSave/hint/suspectedText` 生效；PID 失配提示重启并 `rebind_doc:true` 重绑成功；覆写 `Ø420 通孔 90°` 归一“直径420 通孔 90度”，PDF/DXF 均导出成功且原生 Ø 与中文回读正确。
+
 ## [未发布] 2026-12-28（V3 工程图 P2：drawing_dimension 批量建尺寸与缓存优化）
 - `sw_drawing_anno.py` 新增 `drawing_dimension_batch`（`sw_com` 重导出）：`drawing_dimension` 支持 `items[]` 批量模式。整批只做 1 次尺寸快照 + 1 次回读，`swInputDimValOnCreate` 只切换一次，视图句柄/可见实体表/实体几何按视图缓存，文字格式按字体缓存；单条仍复用原校验/expectMm 回读/文字归一/失败回滚逻辑。默认单项失败继续并记入 `failed`，`stopOnError:true` 遇错即停；回包 `created[{index,name,valueMm,textMm,...}]/failed[{index,code,message,rolledBack}]/timings{snapshotMs,itemsMs,readbackMs,totalMs}`。
 - `_dwg_target` 新增可选 `cache`（按视图缓存实体表/变换/几何）；顺手移除 `_dwg_dim_collect` 里未使用的 `drawing_views` 预扫，单条与列表路径也少一次全视图遍历。

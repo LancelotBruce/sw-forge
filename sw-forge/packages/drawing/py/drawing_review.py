@@ -27,8 +27,20 @@ _MOD_TOKEN_RE = re.compile(r"<MOD-[A-Za-z0-9_-]+>")
 _EPS = 1e-4
 
 
-def budget_skip_reason(elapsed_ms: float, budget_ms: float | None, phase: str) -> str | None:
-    """预算门：可选慢阶段在超出总预算时跳过，返回原因；未超/无预算返回 None。"""
+# 实机基线（壳体_v3 A2 五视图 16 尺寸）：modelDims ≈110s、titleBlock ≈11s、
+# dims ≈5s、views <1s。COM 调用一旦进入无法线程级打断，所以预算门必须按
+# “已用 + 预计耗时”提前判定，不能等真正超了再跳（否则会被桥 120s 超时杀掉）。
+_PHASE_ESTIMATE_MS = {"modelDims": 120000.0, "titleBlock": 15000.0}
+
+
+def budget_skip_reason(elapsed_ms: float, budget_ms: float | None, phase: str,
+                       estimated_ms: float | None = None) -> str | None:
+    """预算门：按「已用 + 预计耗时」判断慢阶段是否可能超出总预算。
+
+    - budget_ms<=0 或 None：不限预算，返回 None；
+    - estimated_ms 不传时退回旧口径（仅当已用 >= 预算才跳）；
+    - 传入 estimated_ms 时，即使当前还没超，只要预计会超就提前跳过。
+    """
     if budget_ms is None:
         return None
     try:
@@ -36,10 +48,20 @@ def budget_skip_reason(elapsed_ms: float, budget_ms: float | None, phase: str) -
         used = float(elapsed_ms)
     except (TypeError, ValueError):
         return None
-    if budget <= 0 or used < budget:
+    if budget <= 0:
         return None
-    return ("超出预算 budgetMs=%.0f（当前已用 %.0fms），已跳过 %s；"
-            "可传 includeModelDims:false 快检或增大 budgetMs" % (budget, used, phase))
+    try:
+        est = max(0.0, float(estimated_ms)) if estimated_ms is not None else 0.0
+    except (TypeError, ValueError):
+        est = 0.0
+    if used >= budget:
+        return ("超出预算 budgetMs=%.0f（当前已用 %.0fms），已跳过 %s；"
+                "可传 includeModelDims:false 快检或增大 budgetMs" % (budget, used, phase))
+    if est > 0 and used + est > budget:
+        return ("预算不足 budgetMs=%.0f（已用 %.0fms + %s 预计 %.0fms），已提前跳过 %s；"
+                "需要此项请增大 budgetMs（0=不限，桥预算按 args.budget_s 或默认表）"
+                % (budget, used, phase, est, phase))
+    return None
 
 
 def _r(v, digits: int = 4):
@@ -931,7 +953,8 @@ def review_drawing(drw, margin_mm: float = 4.0, include_model_dims: bool = True,
             "available": False, "note": "includeModelDims=false，跳过",
             "skipped": True, "scanned": 0, "dimensions": []}
     else:
-        skip_reason = budget_skip_reason(elapsed_ms(), budget, "modelDims")
+        skip_reason = budget_skip_reason(
+            elapsed_ms(), budget, "modelDims", _PHASE_ESTIMATE_MS.get("modelDims"))
         if skip_reason:
             model_dims = {
                 "available": False, "note": skip_reason, "skipped": True,
@@ -955,7 +978,8 @@ def review_drawing(drw, margin_mm: float = 4.0, include_model_dims: bool = True,
                 s = str(v)
                 if s not in expect_vals:
                     expect_vals.append(s)
-    skip_reason = budget_skip_reason(elapsed_ms(), budget, "titleBlock")
+    skip_reason = budget_skip_reason(
+        elapsed_ms(), budget, "titleBlock", _PHASE_ESTIMATE_MS.get("titleBlock"))
     if skip_reason:
         title_block = {"available": False, "note": skip_reason, "notes": []}
         skipped_phases.append({"phase": "titleBlock", "reason": skip_reason})

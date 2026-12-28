@@ -780,6 +780,48 @@ def test_dimension_batch_reuses_cache() -> None:
         anno._delete_dim_by_name = old["del"]
 
 
+def test_dwg_dim_collect_runs() -> None:
+    """_dwg_dim_collect 真实路径可运行（实机曾因误删 view_cache 报 NameError）。"""
+    class Ann:
+        def GetPosition(self):
+            return (0.12, 0.08, 0.0)
+
+    class Dim:
+        FullName = "D1@V1.Drawing"
+        SystemValue = 0.05
+
+        def GetType(self):
+            return 0
+
+    class DD:
+        def GetDimension2(self, idx):
+            return Dim()
+
+        def GetAnnotation(self):
+            return Ann()
+
+    class View:
+        def GetDisplayDimensions(self):
+            return [DD()]
+
+        def GetNextView(self):
+            return None
+
+    class Drw:
+        def GetFirstView(self):
+            return View()
+
+    old_meta = anno._view_meta
+    try:
+        anno._view_meta = lambda v: ("工程图视图1", 7)
+        recs = anno._dwg_dim_collect(Drw(), include_sheet=True, with_position=True)
+        expect(len(recs) == 1 and recs[0]["name"] == "D1@V1.Drawing"
+               and recs[0]["valueMm"] == 50.0 and recs[0]["textMm"] == [120.0, 80.0],
+               f"_dwg_dim_collect 回读不对：{recs}")
+    finally:
+        anno._view_meta = old_meta
+
+
 def main() -> None:
     tests = [
         test_normalize_tokens,
@@ -794,6 +836,7 @@ def main() -> None:
         test_legacy_normalize_path,
         test_delete_fallback_annotation,
         test_dimension_batch_reuses_cache,
+        test_dwg_dim_collect_runs,
     ]
     for fn in tests:
         fn()

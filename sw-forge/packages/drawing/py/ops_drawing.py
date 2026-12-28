@@ -599,7 +599,9 @@ def drawing_review(args):
                         {"名称":"...","代号":"...","材料":"..."}；给了就核对标题栏
                         注释里是否出现期望值，同时始终检测占位文字（图样名称/
                         图样代号/<未指定>）和未解析的 $PRP 链接。
-      budgetMs: 总耗时预算 ms，默认 80000；超预算时跳过慢阶段 modelDims/titleBlock，
+      budgetMs: 总耗时预算 ms，默认 80000；按「已用+预计」提前跳过慢阶段
+      （modelDims 预计 120s / titleBlock 预计 15s），避免进入 COM 后才被桥超时杀掉；
+      0=不限（桥预算默认 300s，可用 args.budget_s 覆盖）。
                 回包 timing.skippedPhases 与 summary.partial=true；0=不限预算。
                 （视图/尺寸主检查始终执行；模型对照慢时可 includeModelDims=false 快检。）
 

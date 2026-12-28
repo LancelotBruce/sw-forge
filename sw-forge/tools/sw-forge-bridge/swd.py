@@ -163,10 +163,10 @@ OP_BUDGET_SEC_BY_OP = {
     "feat_edit": 60, "feat_hole": 60, "cosmetic_thread": 60,
     "surf_loft": 60, "surf_thicken": 60, "surf_sweep": 60,
     "surf_revolve": 60, "surf_stitch": 60, "surf_net_blend": 60,
-    # 工程图/装配/DFM
+    # 工程图/装配/DFM（drawing_review 全阶段实机 ~130s；drawing_dimension 批量可达数分钟）
     "drawing": 120, "drawing_export": 120, "drawing_annotate": 60,
-    "drawing_title": 60, "drawing_dimension": 60, "drawing_dimensions": 60,
-    "drawing_pick": 60, "assembly": 600, "interference": 300,
+    "drawing_title": 60, "drawing_dimension": 300, "drawing_dimensions": 60,
+    "drawing_pick": 60, "drawing_review": 300, "assembly": 600, "interference": 300,
     "dfm_review": 300, "gb_lookup": 60, "study": 300, "bom": 60,
     # 开发用（dev_* 会建件、跑回归，比普通 op 慢）
     "dev_new": 120, "dev_list": 60, "dev_close": 60, "dev_gate": 60,

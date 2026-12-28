@@ -217,6 +217,15 @@ def test_budget_partial_review() -> None:
     expect(budget_skip_reason(50, 80, "modelDims") is None, "未超预算不应跳")
     r = budget_skip_reason(90, 80, "modelDims")
     expect(r and "modelDims" in r and "budgetMs=80" in r, f"超预算提示不对：{r}")
+    # 实机基线（2026-12-28 V3）：modelDims≈110s、titleBlock≈11s；必须按
+    # 「已用+预计」提前跳过，不能等进入 COM 后超过预算（桥会 120s 杀子进程）
+    r2 = budget_skip_reason(5000, 80000, "modelDims", 120000)
+    expect(r2 and "提前跳过" in r2 and "预计" in r2 and "modelDims" in r2,
+           f"预计超预算应提前跳过 modelDims：{r2}")
+    expect(budget_skip_reason(5000, 80000, "titleBlock", 15000) is None,
+           "已用5s+预计15s 未超 80s，titleBlock 不应跳")
+    expect(budget_skip_reason(70000, 80000, "titleBlock", 15000) is not None,
+           "已用70s+预计15s 超 80s，titleBlock 应提前跳过")
 
     import types
     import drawing_review as dr

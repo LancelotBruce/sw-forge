@@ -1,3 +1,7 @@
+## [未发布] 2026-12-28（V3 工程图 P0–P2 实机验收：_dwg_dim_collect 修复）
+- `sw_drawing_anno._dwg_dim_collect` 恢复 P2 误删的 `view_cache: dict[str, Any] = {}` 初始化——实机 `drawing_dimensions list` 曾报 `NameError: name 'view_cache' is not defined`；修复后实机 5 个模型视图 16 条尺寸正常回读。
+- 回归：`regression_t42_dim_text.py` 新增 `test_dwg_dim_collect_runs`（真实 `_dwg_dim_collect` 路径），13/13 PASS；`contract.py --check` OK（工具 103 / op 143 不变）。
+
 ## [未发布] 2026-12-28（V3 工程图 P1：重启 rebind 提示与选孔/超时收口）
 - `doc_guard.py` 身份失配若含 `processId` 变化，报错明确提示“检测到 SolidWorks 进程 PID 已变化（常见于强杀/重启 SW 后重开目标）…加 `rebind_doc:true` 重发”，不再误导为外部独立进程改档；`forge_server.py` 的 `SW_INSTANCE_MISMATCH` retry hint 与 `document.js` 的 `rebind_doc` 参数描述同步补“SW 重启后重开同件”。
 - 技能文档 `references/com-quirks.md`、`references/troubleshooting.md` 补重启 PID 变化触发重绑说明；`references/drawing.md` 补 `drawing_pick` 同径孔 `radiusMm` 写法、`drawing_review` `budgetMs/partial`、导出失败 dirty 提示。
