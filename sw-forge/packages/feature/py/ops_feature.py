@@ -862,18 +862,61 @@ def _ray_top_tolerance(args, allow_radius_legacy=False, allow_tolerance=True):
     return None
 
 
-def _edge_adjacent_surface_types(edge):
-    """命中边两侧面的曲面类型；读不到就返回空列表，不阻断选边。"""
+def _modifier_kind_of_features(feats):
+    """从相邻面的所属特征判断是否已倒角/圆角；返回 'fillet'/'chamfer'/None。"""
+    for meta in feats or []:
+        text = " ".join(str(meta.get(k) or "") for k in ("name", "type")).lower()
+        if "chamfer" in text or "倒角" in text:
+            return "chamfer"
+        if "fillet" in text or "圆角" in text or "blend" in text:
+            return "fillet"
+    return None
+
+
+def _edge_adjacent_face_details(edge):
+    """命中边两侧面的轻量身份：面型/父特征/中心；失败诊断用，读不到不阻断。"""
     try:
         faces = list(sw_com._value(edge, "GetTwoAdjacentFaces2") or [])
     except Exception:  # noqa: BLE001
         return []
-    kinds = []
-    for face in faces[:2]:
+    out = []
+    for idx, face in enumerate(faces[:2]):
         try:
-            _, kind, _ = _face_surface(face)
+            _, kind, ident = _face_surface(face)
         except Exception:  # noqa: BLE001
-            continue
+            kind, ident = "unknown", None
+        item = {"faceSlot": idx + 1, "surfaceType": kind}
+        if ident is not None:
+            item["surfaceIdentity"] = ident
+        try:
+            box = [float(v) for v in (sw_com._value(face, "GetBox") or [])]
+            if len(box) >= 6:
+                item["center_mm"] = [round((box[i] + box[i + 3]) / 2.0 / MM, 2)
+                                     for i in range(3)]
+        except Exception:  # noqa: BLE001
+            pass
+        feats = []
+        try:
+            feats = _entity_features(face, "face") or []
+        except Exception:  # noqa: BLE001
+            feats = []
+        if feats:
+            item["features"] = ["%s(%s)" % (m.get("name") or "", m.get("type") or "")
+                                for m in feats[:4]]
+        mod = _modifier_kind_of_features(feats)
+        if mod is None and kind == "torus":
+            mod = "fillet"
+        if mod:
+            item["modifierKind"] = mod
+        out.append(item)
+    return out
+
+
+def _edge_adjacent_surface_types(edge):
+    """命中边两侧面的曲面类型；读不到就返回空列表，不阻断选边。"""
+    kinds = []
+    for face in _edge_adjacent_face_details(edge):
+        kind = face.get("surfaceType")
         if kind and kind not in kinds:
             kinds.append(kind)
     return kinds
@@ -913,13 +956,34 @@ def _edge_pick_info(edge, origin_mm=None, edge_index=None, with_adjacency=False)
     if edge_index is not None:
         out["edgeIndex"] = int(edge_index)
     if with_adjacency:
-        kinds = _edge_adjacent_surface_types(edge)
+        face_details = _edge_adjacent_face_details(edge)
+        kinds = []
+        modifiers = []
+        for face in face_details:
+            kind = face.get("surfaceType")
+            if kind and kind not in kinds:
+                kinds.append(kind)
+            mod = face.get("modifierKind")
+            if mod and mod not in modifiers:
+                modifiers.append(mod)
         if kinds:
             out["adjacentSurfaceTypes"] = kinds
-            # 圆弧圆角面是 torus；它旁边的边界边多是既有圆角的切向边，
-            # 拿来直接再倒圆角通常会被 SW 返回空（见 T24 锥形玻璃壶现场）。
-            if "torus" in kinds:
-                out["suspectedFilletTangentEdge"] = True
+        if face_details:
+            out["adjacentFaces"] = face_details
+        if modifiers:
+            out["touchesExistingModifier"] = True
+            out["adjacentModifierKinds"] = modifiers
+            if "fillet" in modifiers:
+                out["touchesExistingFillet"] = True
+            if "chamfer" in modifiers:
+                out["touchesExistingChamfer"] = True
+        # 曲线类型 other 多为相贯线/样条边（如支管根部相贯线）；多边合并失败时
+        # 要单独提示拆边。圆弧圆角面是 torus，它旁边的边界边多是既有圆角的
+        # 切向边，拿来直接再倒圆角通常会被 SW 返回空（见 T24 锥形玻璃壶现场）。
+        if curve_type == "other":
+            out["suspectedIntersectionCurve"] = True
+        if "torus" in kinds:
+            out["suspectedFilletTangentEdge"] = True
     return out
 
 
@@ -1061,6 +1125,11 @@ def _edge_selection_brief(edge_selections):
             kinds = info.get("adjacentSurfaceTypes") or []
             if kinds:
                 desc += " 邻面=%s" % "/".join(kinds)
+            mods = info.get("adjacentModifierKinds") or []
+            if mods:
+                desc += " 已修饰=%s" % "/".join(mods)
+            if info.get("suspectedIntersectionCurve"):
+                desc += " 疑相贯线"
             hits.append(desc)
         parts.append("%s新增%d条(%s)" % (label, len(selected), "；".join(hits)))
     return "；".join(parts)
@@ -1257,37 +1326,169 @@ def _preflight_edge_ray_selection(specs, picked, edge_selections, noun, doc):
     return actual
 
 
-def _edge_feature_failure_error(code, base_message, edge_selections, noun, doc):
-    """特征 API 返回空时带出命中边信息与疑似切向边提示，并清空选择集。"""
+def _rollback_new_edge_features(doc, before_names):
+    """圆角/倒角失败后回滚本次新增的半成品顶层特征，并回读残留。"""
+    before = set(before_names or [])
+    try:
+        after = _feature_tree_names(doc)
+    except Exception:  # noqa: BLE001
+        after = []
+    new_names = [n for n in after if n not in before]
+    removed = []
+    if new_names:
+        try:
+            removed = list(sw_com.rollback(doc, new_names) or [])
+        except Exception:  # noqa: BLE001
+            removed = []
+    try:
+        remain = set(_feature_tree_names(doc))
+    except Exception:  # noqa: BLE001
+        remain = set()
+    residual = [n for n in new_names if n in remain]
+    return {"newFeatures": new_names, "removed": removed, "residual": residual}
+
+
+def _edge_feature_failure_error(code, base_message, edge_selections, noun, doc,
+                                before_feature_names=None):
+    """特征 API 返回空时带回命中边/命中面/已修饰/相贯线诊断与单边重试建议，清空选择集。"""
     selected_count = _selected_edge_count(doc)
+    edge_selections = edge_selections or []
     brief = _edge_selection_brief(edge_selections)
+    multi = len(edge_selections) > 1
+    failures = []
     tangent = []
-    for item in edge_selections or []:
-        for info in item.get("selected") or []:
+    retry_plan = []
+    for item in edge_selections:
+        for info in (item.get("selected") or []):
+            mid = info.get("mid_mm") if info.get("mid_mm") is not None else info.get("hit_mm")
+            adj = info.get("adjacentFaces") or []
+            mods = info.get("adjacentModifierKinds") or []
+            touches_mod = bool(info.get("touchesExistingModifier")
+                               or info.get("suspectedFilletTangentEdge"))
+            is_inter = bool(info.get("suspectedIntersectionCurve")
+                            or str(info.get("curve_type") or "").lower() == "other")
+            suggestions = []
+            if info.get("suspectedFilletTangentEdge"):
+                suggestions.append(
+                    "邻接 torus 圆角面，疑似既有圆角切向边，不能直接再用%s处理" % noun)
+            if touches_mod:
+                mod_label = "/".join(mods) if mods else "fillet/chamfer(据邻面特征推断)"
+                suggestions.append(
+                    "命中边邻接已有圆角/倒角面（%s），避开已修饰边或先删/重排原修饰特征"
+                    % mod_label)
+            if is_inter:
+                suggestions.append(
+                    "该边为相贯线/other 曲线，多边合并易失败，建议拆成单边分别重试")
+            if multi:
+                suggestions.append(
+                    "单边重试：edges 只保留本射线一条 {origin_mm,direction_mm,ray_radius_mm}")
+            if not suggestions:
+                suggestions.append(
+                    "核对命中边中点/邻面后用 feat_pick 从非切向方向重新选边，或拆单边重试")
+            rec = {
+                "ray": item.get("index"),
+                "origin_mm": item.get("origin_mm"),
+                "direction_mm": item.get("direction_mm"),
+                "rayRadiusMm": item.get("rayRadiusMm"),
+                "edge": {
+                    "edgeIndex": info.get("edgeIndex"),
+                    "mid_mm": mid,
+                    "hit_mm": info.get("hit_mm"),
+                    "len_mm": info.get("len_mm"),
+                    "curve_type": info.get("curve_type"),
+                    "direction_mm": info.get("direction_mm"),
+                    "radius_mm": info.get("radius_mm"),
+                    "diameter_mm": info.get("diameter_mm"),
+                    "adjacentSurfaceTypes": info.get("adjacentSurfaceTypes") or [],
+                },
+                "adjacentFaces": adj,
+                "touchesExistingModifier": touches_mod,
+                "adjacentModifierKinds": mods,
+                "suspectedExistingFilletTangentEdge": bool(
+                    info.get("suspectedFilletTangentEdge")),
+                "suspectedIntersectionCurve": is_inter,
+                "suggestion": "；".join(suggestions),
+            }
+            failures.append(rec)
             if info.get("suspectedFilletTangentEdge"):
                 tangent.append({
                     "ray": item.get("index"),
-                    "mid_mm": info.get("mid_mm") if info.get("mid_mm") is not None else info.get("hit_mm"),
+                    "mid_mm": mid,
                     "adjacentSurfaceTypes": info.get("adjacentSurfaceTypes") or [],
+                    "adjacentFaces": adj,
                 })
+            if item.get("origin_mm") is not None and item.get("direction_mm") is not None:
+                retry_spec = {
+                    "origin_mm": item.get("origin_mm"),
+                    "direction_mm": item.get("direction_mm"),
+                }
+                if item.get("rayRadiusMm") is not None:
+                    retry_spec["ray_radius_mm"] = item.get("rayRadiusMm")
+                retry_plan.append({
+                    "ray": item.get("index"),
+                    "edgeIndex": info.get("edgeIndex"),
+                    "mid_mm": mid,
+                    "suggestedArgs": {"edges": [retry_spec]},
+                })
+    rollback = None
+    if before_feature_names is not None:
+        rollback = _rollback_new_edge_features(doc, before_feature_names)
     _clear_selection(doc)
     msg = "%s：%s" % (code, base_message)
     if brief:
         msg += "；本次选中边：" + brief
-    if tangent:
-        msg += ("；命中边邻接 torus 圆角面，疑似既有圆角切向边，不能直接再用%s处理；"
-                "请改用 feat_pick 从型腔/外侧斜向选目标棱边并核对 hit_mm，"
-                "或换一条不经过切边的射线" % noun)
+    if failures:
+        shown = []
+        for f in failures[:4]:
+            bits = []
+            if f["adjacentFaces"]:
+                bits.append("命中面=" + "/".join(
+                    str(x.get("surfaceType") or "?") for x in f["adjacentFaces"]))
+            if f["touchesExistingModifier"]:
+                bits.append("已修饰=" + "/".join(
+                    f["adjacentModifierKinds"] or ["圆角/倒角面"]))
+            if f["suspectedIntersectionCurve"]:
+                bits.append("相贯线=是")
+            if f["suspectedExistingFilletTangentEdge"]:
+                bits.append("切向圆角边=是")
+            shown.append("射线%s(%s)" % (f["ray"], "，".join(bits) if bits else "无附加特征"))
+        msg += "；逐边诊断：" + "；".join(shown)
+        if multi:
+            msg += "；可拆成单边逐条重试（data.singleEdgeRetryPlan 给出每条射线的单边 args）"
+        tips = []
+        if any(f["suspectedExistingFilletTangentEdge"] for f in failures):
+            tips.append(
+                "命中边邻接 torus 圆角面/既有圆角，疑似切向边，不能直接再用%s处理" % noun)
+        if any(f["suspectedIntersectionCurve"] for f in failures):
+            tips.append("命中边含相贯线/other 曲线，多边合并易失败，建议单边重试")
+        if any(f["touchesExistingModifier"] and not f["suspectedExistingFilletTangentEdge"]
+               for f in failures):
+            tips.append(
+                "部分命中边已倒角/圆角（邻面父特征为倒角/圆角），先避让或删除原修饰特征")
+        if tips:
+            msg += "；" + "；".join(tips)
+        msg += ("；可先用 feat_pick 核对命中边/面（data.edgeFailures 含逐边命中面、"
+                "是否已倒角/圆角、是否相贯线与单边重试建议）")
     elif edge_selections:
         msg += "；请核对命中边中点/邻面，或用 feat_pick 从非切向方向重新选边"
     elif selected_count is not None:
-        msg += "；当前选择集有 %d 条边，请先用 feat_pick 确认命中边中点/邻面再重试" % selected_count
+        msg += ("；当前选择集有 %d 条边，请先用 feat_pick 确认命中边中点/邻面再重试"
+                % selected_count)
+    if rollback and rollback.get("removed"):
+        msg += "；失败产生的半成品特征已回滚：%s" % ",".join(rollback["removed"])
+    if rollback and rollback.get("residual"):
+        msg += ("；注意：回滚后仍残留 %s，请用 feat_delete 清理"
+                % ",".join(rollback["residual"]))
     exc = sw_com.SwError(msg)
     exc.data = {
         "edgesSelected": selected_count,
-        "edgeSelections": edge_selections or [],
+        "edgeSelections": edge_selections,
+        "edgeFailures": failures,
+        "singleEdgeRetryPlan": retry_plan,
         "suspectedTangentEdges": tangent,
     }
+    if rollback is not None:
+        exc.data["partialFeatureRollback"] = rollback
     return exc
 
 
@@ -1806,13 +2007,15 @@ def feat_fillet(args):
     # 直接作用于当前选择。SW 本机没有“取当前选择集列表”的公开 API，
     # 所以不再需要传 edge_indices——调用方先 pick，再 fillet。
     r = radius_mm * MM
+    before_names = _feature_tree_names(doc)
     feature_count_before = _feature_count(doc)
     result = fm.FeatureFillet3(2, r, 0, 0, 0, 0, 0, 0, None, None, None, None, None, None)
     if result is None:
         exc = _edge_feature_failure_error(
             "FILLET_FAILED",
             "FeatureFillet3 返回空（Options 必须是 2，半径 %smm）" % radius_mm,
-            edge_selections if specs else [], "圆角", doc)
+            edge_selections if specs else [], "圆角", doc,
+            before_feature_names=before_names)
         exc.data["featureCountBefore"] = feature_count_before
         exc.data["featureCountAfter"] = _feature_count(doc)
         raise exc
@@ -1898,13 +2101,15 @@ def feat_chamfer(args):
 
     w = width_mm * MM
     ang = math.radians(angle_deg)
+    before_names = _feature_tree_names(doc)
     feature_count_before = _feature_count(doc)
     result = fm.InsertFeatureChamfer(1, 1, w, ang, w, 0, 0, 0)
     if result is None:
         exc = _edge_feature_failure_error(
             "CHAMFER_FAILED",
             "InsertFeatureChamfer 返回空（ChamferType 必须是 1）",
-            edge_selections if specs else [], "倒角", doc)
+            edge_selections if specs else [], "倒角", doc,
+            before_feature_names=before_names)
         exc.data["featureCountBefore"] = feature_count_before
         exc.data["featureCountAfter"] = _feature_count(doc)
         raise exc
