@@ -29,6 +29,11 @@ import sw_com
 import spatial
 from sw_forge_runtime import _sw, _target_doc, _need, _abs_path, log
 
+try:  # T30：筋材料侧预检要用 core 的射线采样（同仓 core/py 在 sys.path 上）
+    import sw_feature as _sw_feature
+except Exception:  # noqa: BLE001
+    _sw_feature = None
+
 MM = 0.001  # 米→毫米换算（SW 内部用米）
 
 # TypeWanted 枚举（IModelDocExtension.SelectByRay）
@@ -8346,6 +8351,18 @@ def feat_rib(args):
             "RIB_PRECHECK_FAILED：selection=segment 时 reference_edge_index=%s 超出草图段范围 1..%d"
             % (ref_idx, len(segs)))
 
+    # T30 第三批切片（2026-12-28）：筋材料侧预检。沿草图平面法向 ±n 从各段中点
+    # 打射线，报告两侧有没有料。**只提示不阻断**：合法筋常画在空腔里、两侧沿法向
+    # 都是空气，硬拦会误伤；真实成败仍由新增 Rib + 体积增量兜底。
+    rib_material = None
+    if _sw_feature is not None and not bool(args.get("skip_material_precheck", False)):
+        try:
+            _frame = _sw_feature._profile_spatial_frame(feat)
+            rib_material = _sw_feature.rib_material_precheck(doc, feat, _frame)
+        except Exception as exc:  # noqa: BLE001
+            rib_material = {"performed": False, "method": "SelectByRay",
+                            "reason": "%s: %s" % (type(exc).__name__, str(exc)[:160])}
+
     before_count = _feature_count(doc)
     ribs_before = _rib_feature_names(doc)
     before_names = _feature_tree_names(doc)
@@ -8410,11 +8427,17 @@ def feat_rib(args):
     ok_rib = bool(new_ribs or (created and str(new_kind).lower() == "rib"))
     if not ok_rib:
         rb = _rib_rollback_new(doc, before_names)
+        _mat_note = ""
+        if isinstance(rib_material, dict) and rib_material.get("performed"):
+            _mat_note = ("材料侧实测：+n 命中 %s/%s 段、-n 命中 %s/%s 段（%s）；"
+                         % (rib_material.get("sidePlusHitCount"), rib_material.get("probedCount"),
+                            rib_material.get("sideMinusHitCount"), rib_material.get("probedCount"),
+                            rib_material.get("sidesWithMaterial")))
         raise sw_com.SwError(
             "RIB_NOT_CREATED：InsertRib 未生成筋特征（via=%s，特征数 %s→%s，最后特征=%s/%s；"
             "可检查轮廓是否贴靠凸台/底板，左/右反向轮廓可试 reverse_material:true；"
-            "新增特征=%s，已回滚=%s，残留=%s）"
-            % (via, before_count, after_count, new_name, new_kind,
+            "%s新增特征=%s，已回滚=%s，残留=%s）"
+            % (via, before_count, after_count, new_name, new_kind, _mat_note,
                rb.get("newFeatures"), rb.get("removed"), rb.get("residual")))
 
     after_snap = _geom_snapshot(doc)
@@ -8424,10 +8447,16 @@ def feat_rib(args):
         delta = after_vol - before_vol
     if delta is not None and delta <= 1e-6:
         rb = _rib_rollback_new(doc, before_names)
+        _mat_note2 = ""
+        if isinstance(rib_material, dict) and rib_material.get("performed"):
+            _mat_note2 = "材料侧：%s（+n %s/%s、-n %s/%s）；" % (
+                rib_material.get("sidesWithMaterial"),
+                rib_material.get("sidePlusHitCount"), rib_material.get("probedCount"),
+                rib_material.get("sideMinusHitCount"), rib_material.get("probedCount"))
         raise sw_com.SwError(
-            "RIB_NOT_CREATED：筋特征已生成但体积没有正向变化（delta=%s；新增特征=%s，"
+            "RIB_NOT_CREATED：筋特征已生成但体积没有正向变化（delta=%s；%s新增特征=%s，"
             "已回滚=%s，残留=%s）"
-            % (delta, rb.get("newFeatures"), rb.get("removed"), rb.get("residual")))
+            % (delta, _mat_note2, rb.get("newFeatures"), rb.get("removed"), rb.get("residual")))
 
     warnings = []
     if delta is None:
@@ -8445,6 +8474,7 @@ def feat_rib(args):
         "bboxAfterMm": after_snap.get("bbox"),
         "selection": via,
         "warnings": warnings,
+        "ribMaterialPrecheck": rib_material,
         "params": {
             "thickness_mm": thr, "is_2sided": is_2sided, "reverse_thickness": rev_thk,
             "reverse_material": rev_mat, "reference_edge_index": ref_idx,

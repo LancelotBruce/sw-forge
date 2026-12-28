@@ -208,6 +208,48 @@ def _plane_distance_to_point_mm(feat, pt_mm):
     return abs(n[0] * (pt_mm[0] - o[0]) + n[1] * (pt_mm[1] - o[1]) + n[2] * (pt_mm[2] - o[2]))
 
 
+_MIRROR_TYPE_NAMES = ("MirrorPattern", "MirrorSolidBody", "MirrorPartFeature")
+
+
+def mirror_of_mirror_report(items):
+    """二次镜像预检的纯规则部分（零 COM，离线可测）。
+
+    items: ``[{"name": 特征名, "typeName": GetTypeName2 读到的类型}]``。
+    SW2025 实测镜像特征的 ``GetTypeName2`` 是 ``MirrorPattern``（TOOLS.md 记过），
+    名字也常以「镜向」开头；两个线索任一命中即认为"目标是镜像特征"。
+    返回 ``{checked, mirrorTargets, isMirrorOfMirror}``。
+    """
+    checked = 0
+    hits = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        checked += 1
+        name = str(item.get("name") or "")
+        type_name = str(item.get("typeName") or "")
+        matched = (type_name in _MIRROR_TYPE_NAMES
+                   or "Mirror" in type_name
+                   or "镜向" in name
+                   or name.startswith("Mirror"))
+        if matched:
+            hits.append({"name": name, "typeName": type_name})
+    return {"checked": checked, "mirrorTargets": hits,
+            "isMirrorOfMirror": bool(hits)}
+
+
+def _mirror_target_items(doc, feats):
+    """读每个目标特征的类型名（读不到给空串，按名字兜底判断）。"""
+    items = []
+    for name in feats:
+        type_name = ""
+        try:
+            type_name = str(sw_com._value(doc.FeatureByName(name), "GetTypeName2") or "")
+        except Exception:  # noqa: BLE001
+            type_name = ""
+        items.append({"name": str(name), "typeName": type_name})
+    return items
+
+
 def _check_plane_through_centroid(doc, ref, args, center=None):
     """镜像面预检（2026-12-16 加）：镜像面要过质心——回转件就是过主轴。
 
@@ -554,6 +596,19 @@ def feat_mirror_feature(args):
     if not feats:
         raise sw_com.SwError("BAD_REQUEST：要镜像哪个特征？给 feature 或 features")
 
+    # T30 第三批切片（2026-12-28）：二次镜像预检。
+    # 目标是「镜向N」特征本身时，SW 多半静默不建或把已有镜像副本再镜像一遍
+    # （4 份重叠），要白等一次 InsertMirrorFeature2 再走空壳回滚。写前挡掉；
+    # force:true 放行（与 SUSPECT_PLANE 同一开关，老调用不受影响）。
+    mirror_targets = mirror_of_mirror_report(_mirror_target_items(doc, feats))
+    if mirror_targets["isMirrorOfMirror"] and not bool(args.get("force", False)):
+        raise sw_com.SwError(
+            "MIRROR_OF_MIRROR：要镜像的特征里已经包含镜像特征 %s。对「镜向N」再镜像"
+            "会得到空壳或把同一特征镜像成 4 份重叠。请镜像原创特征（切除-拉伸/凸台等），"
+            "或改用另一张过质心的面做第二次镜像；确要照做请加 force:true"
+            % "、".join("%s(%s)" % (h["name"], h["typeName"] or "类型未知")
+                        for h in mirror_targets["mirrorTargets"]))
+
     geom_arg = args.get("geom_pattern")
     geom_auto = False
     if geom_arg is None:
@@ -649,6 +704,7 @@ def feat_mirror_feature(args):
         "features": picked,
         "geomPattern": geom,
         "geomPatternAuto": geom_auto,
+        "targetPrecheck": mirror_targets,
         "merge": merge,
         "mirrorFeatures": mirrors,
         "newMirrors": new_mirrors,

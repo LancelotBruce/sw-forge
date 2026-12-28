@@ -1049,6 +1049,15 @@ def extrude_thin(
     spatial_frame = _profile_spatial_frame(profile)
     requested_reverse, resolved_direction = _resolve_spatial_direction(
         reverse, direction, spatial_frame, "+n")
+    # T30 第三批切片（2026-12-28）：薄壁沿开口轮廓长壳是常态，这里只读数不拦；
+    # 回包给出 contourGate，调用方能看出"薄壁 + 开口"是预期还是误画。
+    outline_precheck = None
+    try:
+        outline_precheck = sketch_outline_precheck(profile)
+    except Exception:  # noqa: BLE001
+        outline_precheck = None
+    _contour = (outline_precheck or {}).get("contour") or {}
+    thin_gate = contour_gate(_contour, thin=True, op="cut_thin" if cut else "extrude_thin")
     _clear_selection(doc)
     if not _select(profile):
         raise SwError("COM_ERROR：选不中草图 %s" % profile_name)
@@ -1161,6 +1170,9 @@ def extrude_thin(
     }
     if spatial_frame is not None:
         out["spatialFrame"] = spatial_frame
+    if outline_precheck is not None:
+        out["outlinePrecheck"] = outline_precheck
+    out["contourGate"] = thin_gate
     if resolved_direction is not None:
         out["directionInput"] = direction
         out["directionResolved"] = resolved_direction
@@ -1329,6 +1341,38 @@ def revolve(
             "REVOLVE_PRECHECK_FAILED：旋转轮廓未通过写前预检（草图 %s）：%s"
             % (profile_name, "；".join(revolve_precheck.get("errors") or ["轮廓侧别不成立"]))
         )
+    # T30 第三批切片（2026-12-28）：闭合预检推广到旋转。
+    # 旋转轮廓可以靠草图中心线成面（半剖轮廓），所以只对"确认没有中心线"的
+    # 开放轮廓写前阻断；有中心线/中心线状态读不到时只警告，不误伤合法半剖。
+    outline_precheck = None
+    try:
+        outline_precheck = sketch_outline_precheck(profile)
+    except Exception:  # noqa: BLE001
+        outline_precheck = None
+    axis_known = bool(revolve_precheck.get("available", True)) if revolve_precheck else False
+    if revolve_precheck and revolve_precheck.get("available") is False:
+        axis_known = False
+    has_centerline = (bool(revolve_precheck.get("axisCount") or 0) if axis_known else None)
+    contour = (outline_precheck or {}).get("contour") or {}
+    contour_decision = contour_gate(
+        contour, thin=bool(thin), has_centerline=has_centerline, op="revolve")
+    if contour_decision.get("decision") == "block":
+        err = SwError(
+            "CONTOUR_NOT_CLOSED：旋转草图 %s 轮廓未闭合（%d 个断口，开放端点：%s），"
+            "而且草图里没有中心线——旋转必须靠闭合轮廓或中心线成面。"
+            "请闭合轮廓或补中心线后重试；未调用 FeatureRevolve2。"
+            % (profile_name or "<未命名>", int(contour_decision.get("openEndpointCount") or 0),
+               json.dumps(list(contour_decision.get("openEndpoints") or [])[:8],
+                          ensure_ascii=False)))
+        err.data = {
+            "precheck": "CONTOUR_NOT_CLOSED",
+            "sketch": profile_name,
+            "operation": "revolve",
+            "contour": contour,
+            "contourGate": contour_decision,
+            "outlinePrecheck": outline_precheck,
+        }
+        raise err
     fm = doc.FeatureManager
     thin_key = ""
     t1 = float(thickness_mm or 0.0)
@@ -1444,6 +1488,9 @@ def revolve(
     if spatial_frame is not None:
         result["spatialFrame"] = spatial_frame
     result["revolvePrecheck"] = revolve_precheck
+    if outline_precheck is not None:
+        result["outlinePrecheck"] = outline_precheck
+    result["contourGate"] = contour_decision
     if result["directionFlipped"] and direction_relevant:
         result["warning"] = (
             "方向回执：请求 flip=%s，实际写入 reverse=%s（SW 兜底换向），"
@@ -3059,3 +3106,164 @@ def _missing_sketch_failure(doc_title_value, error, duration_ms):
         "rollbackResidual": [],
         "duration_ms": int(duration_ms),
     }
+
+
+# ---------------------------------------------------------------- T30 第三批切片
+# 2026-12-28：① 闭合预检从 extrude/cut 推广到 revolve / extrude_thin；
+# ② 筋特征（Rib）材料侧预检。两者都只出"决策/事实"，阻断由 call op 层决定。
+
+
+def contour_gate(contour, *, thin=False, has_centerline=None, op="extrude"):
+    """把轮廓闭合读数翻成三态决策（纯规则，零 COM，可离线测）。
+
+    extrude/cut 的硬阻断口径不变（闭合为 False 就拦），这里只是把同一份读数
+    推广给另外两个特征，并区分"开放轮廓本来就是合法"的情形：
+
+    - ``thin=True``（薄壁拉伸/薄壁旋转）：开口轮廓是常态，只 warn；
+    - ``op="revolve"`` + 草图里有中心线：轮廓可以靠中心线成面（半剖轮廓），
+      只 warn；中心线状态读不到时同样只 warn，不冒充"没有中心线"；
+    - 其余（实体拉伸式要求整圈闭合、旋转且确认无中心线）：block。
+
+    返回 ``{decision: pass|warn|block, code, reason, ...}``；``closed`` 为
+    ``None`` 表示读不到，一律 pass——读不到不能冒充"未闭合"。
+    """
+    contour = contour or {}
+    closed = contour.get("closed")
+    open_count = int(contour.get("openEndpointCount") or 0)
+    base = {
+        "op": op,
+        "closed": closed,
+        "openEndpointCount": open_count,
+        "openEndpoints": list(contour.get("openEndpoints") or [])[:8],
+        "thin": bool(thin),
+        "hasCenterline": has_centerline,
+    }
+    if closed is True:
+        return dict(base, decision="pass", code="", reason="轮廓闭合")
+    if closed is None:
+        return dict(base, decision="pass", code="",
+                    reason="闭合状态读不到（不冒充未闭合）")
+    if thin:
+        return dict(base, decision="warn", code="CONTOUR_OPEN_THIN",
+                    reason="薄壁特征允许开口轮廓（%d 个断口），按壁厚沿轮廓长壳" % open_count)
+    if op == "revolve":
+        if has_centerline is True:
+            return dict(base, decision="warn", code="CONTOUR_OPEN_AXIS_DEPENDENT",
+                        reason=("轮廓有 %d 个断口，靠草图中心线成面；"
+                                "若 SW 报空请先闭合轮廓" % open_count))
+        if has_centerline is None:
+            return dict(base, decision="warn", code="CONTOUR_OPEN_AXIS_UNKNOWN",
+                        reason=("轮廓有 %d 个断口，草图中心线状态读不到；"
+                                "旋转必须靠中心线成面，失败时先补中心线" % open_count))
+    return dict(base, decision="block", code="CONTOUR_NOT_CLOSED",
+                reason="实体特征要求闭合轮廓，发现 %d 个断口" % open_count)
+
+
+def _sketch_segment_samples_mm(profile, frame, limit: int = 6) -> list[dict[str, Any]]:
+    """取草图轮廓段的中点（模型 mm）+ 草图平面法向，作筋的材料侧射线采样点。
+
+    筋的加厚方向是**草图平面法向**（InsertRib 的厚度沿 n 两侧/单侧），
+    所以采样方向与切除预检同一个 n，不用平面内线法向。
+    """
+    if not isinstance(frame, dict):
+        return []
+    origin = frame.get("origin_mm")
+    n = frame.get("n")
+    u = frame.get("u")
+    v = frame.get("v")
+    if not (origin and n and u and v):
+        return []
+    ln = math.sqrt(sum(float(c) * float(c) for c in n)) or 1.0
+    n_dir = [float(c) / ln for c in n]
+    pack = _sketch_profile_segments_mm(profile)
+    if not pack:
+        return []
+    out: list[dict[str, Any]] = []
+    for seg in pack.get("profile") or []:
+        a = seg.get("from")
+        b = seg.get("to")
+        if not a or not b:
+            continue
+        dx = float(b[0]) - float(a[0])
+        dy = float(b[1]) - float(a[1])
+        length = math.hypot(dx, dy)
+        if length <= 1e-9:
+            continue
+        mx = (float(a[0]) + float(b[0])) / 2.0
+        my = (float(a[1]) + float(b[1])) / 2.0
+        mid = [float(origin[i]) + mx * float(u[i]) + my * float(v[i]) for i in range(3)]
+        out.append({
+            "mid": [round(c, 4) for c in mid],
+            "normal": [round(c, 6) for c in n_dir],
+            "lengthMm": round(length, 3),
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+def rib_material_precheck(doc, profile, frame) -> dict[str, Any]:
+    """筋特征材料侧预检（advisory，只提示不阻断）。
+
+    沿草图平面法向 ``±n`` 从每段中点打射线，统计两侧有没有料。筋常画在空腔里、
+    线两侧沿法向都可能是空气却是合法筋（厚度长到两面之间），所以这里**不做
+    写前阻断**，只把事实回给调用方：生成失败时能据此判断"是不是两侧都悬空"，
+    并提示先试 ``reverse_material`` / ``reverse_thickness``。
+
+    接口不可用/读不到段时回 ``performed=False`` 并给 ``reason``，不冒充"无料"。
+    """
+    base: dict[str, Any] = {"performed": False, "method": "SelectByRay"}
+    samples = _sketch_segment_samples_mm(profile, frame)
+    if not samples:
+        base["reason"] = "读不到草图轮廓段中点（0 段可采样）"
+        return base
+    _ray = globals().get("_ray_hits_face")
+    if _ray is None:  # 射线探测接口还没落到本文件时如实降级，不冒充"无料"
+        base["reason"] = "射线探测接口（_ray_hits_face）不可用"
+        return base
+    plus = 0
+    minus = 0
+    probed = 0
+    for s in samples:
+        n_dir = s["normal"]
+        hit_plus = _ray(doc, s["mid"], n_dir)
+        if hit_plus is None:
+            base["reason"] = "SelectByRay 探测不可用"
+            return base
+        hit_minus = _ray(doc, s["mid"], [-c for c in n_dir])
+        if hit_minus is None:
+            base["reason"] = "SelectByRay 探测不可用"
+            return base
+        probed += 1
+        plus += 1 if hit_plus else 0
+        minus += 1 if hit_minus else 0
+    if plus and minus:
+        sides = "both"
+    elif plus:
+        sides = "plus"
+    elif minus:
+        sides = "minus"
+    else:
+        sides = "none"
+    advice = []
+    if sides == "none":
+        advice.append("沿草图法向两侧都没打到料：若 InsertRib 没生成，先试 reverse_material / "
+                      "reverse_thickness，或确认草图线两端确实搭在已有实体上")
+    elif sides == "plus":
+        advice.append("只有 +n 侧有料：单侧加厚请确认 reverse_thickness 与 reverse_material 的取舍")
+    elif sides == "minus":
+        advice.append("只有 -n 侧有料：单侧加厚请确认 reverse_thickness 与 reverse_material 的取舍")
+    return dict(
+        base,
+        performed=True,
+        segmentCount=len(samples),
+        probedCount=probed,
+        sidePlusHitCount=plus,
+        sideMinusHitCount=minus,
+        sidesWithMaterial=sides,
+        anySideHasMaterial=sides != "none",
+        policy="warn",
+        advisoryOnly=True,
+        advice=advice,
+        samples=samples,
+    )
