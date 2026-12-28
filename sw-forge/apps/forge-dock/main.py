@@ -77,6 +77,11 @@ PAGE_META = [
     ("设置与关于", "环境路径、Agent 接入、版本与更新"),
 ]
 DEV_PAGE_META = ("开发者", "本地工具实时扫描、云端仓库对比与未上传标记")
+# 日志页/动作流只保留最近 N 行可见控件，避免每次刷新创建数千个 QWidget item。
+LOG_VISIBLE_ROWS = 200
+ACTION_VISIBLE_ROWS = 200
+LOG_UI_DEBOUNCE_MS = 250
+ACTION_REBUILD_DEBOUNCE_MS = 250
 PRESETS = [
     ("status · 当前文档状态", "status", "{}"),
     ("selftest · 端到端自检", "selftest", "{}"),
@@ -605,6 +610,10 @@ class ForgeDockWindow(QMainWindow):
         self.client = backend.BridgeClient()
         self.pool = QThreadPool.globalInstance()
         self._workers = set()
+        self._action_pool = QThreadPool(self)
+        self._action_pool.setMaxThreadCount(1)
+        self._action_workers = set()
+        self._actions_rebuild_token = 0
         self._polling = False
         self._really_quit = False
         self._tray_hint_shown = False
@@ -626,6 +635,11 @@ class ForgeDockWindow(QMainWindow):
         self._last_alert_event = None
         self._unread_alerts = 0
         self._last_monitor_result = {}
+        self._log_ui_dirty = True
+        self._overview_ui_dirty = True
+        self._action_ui_dirty = True
+        self._actions_rebuilding = False
+        self._actions_rebuild_pending = False
         # 动作视图 + 特征树
         self._action_rows: list[dict] = []
         self._action_visible: list[dict] = []
@@ -713,6 +727,12 @@ class ForgeDockWindow(QMainWindow):
         self._life_timer.setInterval(5000)
         self._life_timer.timeout.connect(self._tick_dock_life)
         self._life_timer.start()
+        self._log_ui_timer = QTimer(self)
+        self._log_ui_timer.setSingleShot(True)
+        self._log_ui_timer.timeout.connect(self._flush_log_ui)
+        self._action_rebuild_timer = QTimer(self)
+        self._action_rebuild_timer.setSingleShot(True)
+        self._action_rebuild_timer.timeout.connect(self._flush_action_rebuild)
         app = QApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self._on_dock_about_to_quit)
@@ -1608,10 +1628,86 @@ class ForgeDockWindow(QMainWindow):
             if not self._feature_tree_data or (time.time() - self._feature_tree_last_ok > 5.0):
                 self.refresh_feature_tree()
 
+    def _current_page(self) -> int:
+        return self.stack.currentIndex() if hasattr(self, "stack") else -1
+
+    def _is_log_page(self) -> bool:
+        return self._current_page() == 2
+
+    def _is_start_page(self) -> bool:
+        return self._current_page() == 0
+
+    def _schedule_log_ui_refresh(self, delay_ms: int = LOG_UI_DEBOUNCE_MS):
+        """日志/总览 UI 合并刷新：隐藏页只记脏标记，避免无意义全量重建。"""
+        self._log_ui_dirty = True
+        self._overview_ui_dirty = True
+        if not hasattr(self, "_log_ui_timer"):
+            return
+        if not self._log_ui_timer.isActive():
+            self._log_ui_timer.start(max(0, int(delay_ms)))
+
+    def _flush_log_ui(self):
+        if self._is_log_page():
+            self._log_ui_dirty = False
+            self._render_log_table(force=True)
+        if self._is_log_page() or self._is_start_page():
+            self._overview_ui_dirty = False
+            self._render_overview_logs(force=True)
+
     def _rebuild_actions(self):
-        self._action_rows, self._unattributed_alerts = action_log.translate_events_with_meta(self._log_events)
-        self._render_unattributed_alerts()
-        self._render_action_stream()
+        self._action_ui_dirty = True
+        self._schedule_action_rebuild()
+
+    def _schedule_action_rebuild(self, delay_ms: int = ACTION_REBUILD_DEBOUNCE_MS):
+        if not self._is_log_page():
+            return
+        if hasattr(self, "_action_rebuild_timer"):
+            if not self._action_rebuild_timer.isActive():
+                self._action_rebuild_timer.start(max(0, int(delay_ms)))
+        else:
+            self._flush_action_rebuild()
+
+    def _flush_action_rebuild(self):
+        if not self._is_log_page():
+            return
+        if self._actions_rebuilding:
+            self._actions_rebuild_pending = True
+            return
+        events = list(self._log_events)
+        self._actions_rebuilding = True
+        self._actions_rebuild_pending = False
+        token = getattr(self, "_actions_rebuild_token", 0) + 1
+        self._actions_rebuild_token = token
+
+        def work():
+            return action_log.translate_events_with_meta(events)
+
+        def done(result):
+            self._actions_rebuilding = False
+            if token != self._actions_rebuild_token:
+                return
+            if not self._is_log_page():
+                self._action_ui_dirty = True
+                return
+            self._action_rows, self._unattributed_alerts = result
+            self._action_ui_dirty = False
+            self._render_unattributed_alerts()
+            self._render_action_stream(force=True)
+            if self._actions_rebuild_pending or self._action_ui_dirty:
+                self._actions_rebuild_pending = False
+                self._schedule_action_rebuild(80)
+
+        def failed(message):
+            self._actions_rebuilding = False
+            self._action_ui_dirty = True
+            self.statusBar().showMessage("动作流刷新失败：%s" % str(message)[:120])
+
+        worker = Worker(work)
+        worker.signals.done.connect(done)
+        worker.signals.error.connect(failed)
+        worker.signals.finished.connect(lambda w=worker: self._action_workers.discard(w))
+        self._action_workers.add(worker)
+        self._action_pool.start(worker)
 
     def _current_part_name(self) -> str:
         if not hasattr(self, "ft_title"):
@@ -1801,13 +1897,17 @@ class ForgeDockWindow(QMainWindow):
             % (err, warn)
         )
 
-    def _render_action_stream(self):
+    def _render_action_stream(self, force: bool = False):
         if not hasattr(self, "action_list"):
             return
+        if not force and hasattr(self, "stack") and self.stack.currentIndex() != 2:
+            self._action_ui_dirty = True
+            return
+        self._action_ui_dirty = False
         self._update_action_problem_summary()
         current_actions = self._current_part_actions()
         rows = self._filtered_actions()
-        shown = rows[-500:]
+        shown = rows[-ACTION_VISIBLE_ROWS:]
         self._action_visible = shown
         selected_id = self._selected_action.get("id") if isinstance(self._selected_action, dict) else None
         self.action_list.blockSignals(True)
@@ -3350,7 +3450,11 @@ class ForgeDockWindow(QMainWindow):
             self.refresh_bug_history()
         elif index == 2:
             self._mark_alerts_read()
-            self._render_log_table()
+            self._render_log_table(force=True)
+            self._render_action_stream(force=True)
+            self._schedule_action_rebuild(0)
+        elif index == 0:
+            self._render_overview_logs(force=True)
         elif index == 3:
             self._render_agent_state(self._last_agent_snapshot)
             self._on_agent_refresh()
@@ -4341,8 +4445,7 @@ class ForgeDockWindow(QMainWindow):
         self._log_events.append(ev)
         if len(self._log_events) > 3000:
             self._log_events = self._log_events[-3000:]
-        self._render_log_table()
-        self._render_overview_logs()
+        self._schedule_log_ui_refresh()
         if ev.get("alert"):
             self._handle_log_alerts([ev])
 
@@ -4370,8 +4473,7 @@ class ForgeDockWindow(QMainWindow):
             self._selected_log_event = None
             self._monitor_ready = True
             self._dock_life.note_sync(result, 0)
-            self._render_log_table()
-            self._render_overview_logs()
+            self._schedule_log_ui_refresh(0)
             self._rebuild_actions()
             self._update_log_summary(result)
             self._schedule_feature_tree_refresh(300)
@@ -4402,8 +4504,7 @@ class ForgeDockWindow(QMainWindow):
                         self.log_detail.setPlainText(
                             "\n".join(self._log_event_detail_text(self._selected_log_event)))
         if new_events or updated_events:
-            self._render_log_table()
-            self._render_overview_logs()
+            self._schedule_log_ui_refresh()
             self._rebuild_actions()
             if any(ev.get("source") == "sw_op" and ev.get("op") != "doc_tree" for ev in new_events):
                 self._schedule_feature_tree_refresh(700)
@@ -4532,9 +4633,13 @@ class ForgeDockWindow(QMainWindow):
             tip += " · %d 条未读告警" % self._unread_alerts
         self.tray.setToolTip(tip)
 
-    def _render_overview_logs(self):
+    def _render_overview_logs(self, force: bool = False):
         if not hasattr(self, "overview_log"):
             return
+        if not force and hasattr(self, "stack") and self.stack.currentIndex() not in (0, 2):
+            self._overview_ui_dirty = True
+            return
+        self._overview_ui_dirty = False
         lines = []
         for ev in self._log_events[-120:]:
             t = str(ev.get("t") or "")
@@ -4571,13 +4676,17 @@ class ForgeDockWindow(QMainWindow):
             out.append(ev)
         return out
 
-    def _render_log_table(self):
+    def _render_log_table(self, force: bool = False):
         if not hasattr(self, "log_table") or not hasattr(self, "log_detail"):
             return
+        if not force and hasattr(self, "stack") and self.stack.currentIndex() != 2:
+            self._log_ui_dirty = True
+            return
+        self._log_ui_dirty = False
         target_seq = self._selected_log_event.get("seq") if self._selected_log_event else None
         multi = bool(self.log_multi.isChecked()) if hasattr(self, "log_multi") else False
         rows = self._filtered_log_events()
-        shown = rows[-600:]
+        shown = rows[-LOG_VISIBLE_ROWS:]
         live_seqs = {ev.get("seq") for ev in self._log_events if ev.get("seq") is not None}
         self._checked_log_seqs &= live_seqs
         self.log_table.setUpdatesEnabled(False)

@@ -13,6 +13,7 @@ import json
 import os
 import re
 from datetime import datetime
+from functools import lru_cache
 from typing import Any
 
 
@@ -512,6 +513,16 @@ def _parse_ts(value: Any) -> float | None:
     text = str(value or "").strip()
     if not text:
         return None
+    return _parse_ts_text(text)
+
+
+@lru_cache(maxsize=16384)
+def _parse_ts_text(text: str) -> float | None:
+    """时间戳解析带缓存：动作翻译会重复解析同一批事件时间，strptime 是热点。"""
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        pass
     for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
         try:
             return datetime.strptime(text, fmt).timestamp()
@@ -520,15 +531,22 @@ def _parse_ts(value: Any) -> float | None:
     return None
 
 
+@lru_cache(maxsize=4096)
+def _loads_cached(text: str):
+    try:
+        return json.loads(text)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _raw_dict(ev: dict) -> dict:
     raw = ev.get("raw")
     for _ in range(2):
         if isinstance(raw, dict):
             return raw
         if isinstance(raw, str):
-            try:
-                raw = json.loads(raw)
-            except Exception:  # noqa: BLE001
+            raw = _loads_cached(raw)
+            if raw is None:
                 return {}
         else:
             return {}
