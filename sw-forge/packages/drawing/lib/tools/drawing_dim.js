@@ -205,11 +205,14 @@ export function makeDrawingDimTools({ call }) {
 
     defineTool({
       name: 'sw_dwg_dimensions',
-      description: '工程图尺寸清单：list 列全部尺寸（含图纸视图上的草图尺寸）/ delete 删 / move 挪文字落点。',
+      description:
+        '工程图尺寸清单：list 列全部尺寸（含图纸视图上的草图尺寸）/ delete 删 / move 挪单条文字落点 / ' +
+        'arrange 自动避让摆位（纯规则算标注文字框重叠、越界、压标题栏，按最小位移挪开；' +
+        'dryRun 可先看方案）。',
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', description: 'list（默认）/ delete / move。' },
+          action: { type: 'string', description: 'list（默认）/ delete / move / arrange。' },
           view: { type: 'string', description: '只处理这个视图里的尺寸。省略 = 全图。' },
           name: { type: 'string', description: 'delete/move 的目标尺寸全名（FullName，如 "D1@图纸1"）。' },
           names: {
@@ -226,6 +229,11 @@ export function makeDrawingDimTools({ call }) {
           },
           includeSheet: { type: 'boolean', description: '是否算上图纸视图（草图尺寸），默认 true。' },
           withPosition: { type: 'boolean', description: 'list 时是否回读文字落点，默认 true。' },
+          dryRun: { type: 'boolean', description: 'arrange 时只返回摆位方案，不改图纸，默认 false。' },
+          fontHeightMm: { type: 'number', description: 'arrange 估算文字框用字高（mm），默认 3.5。' },
+          spacingMm: { type: 'number', description: 'arrange 标注间最小留白（mm），默认 1.5。' },
+          marginMm: { type: 'number', description: 'arrange 纸边留白（mm），默认 5。' },
+          avoidTitleBlock: { type: 'boolean', description: 'arrange 时避开右下标题栏预留区，默认 true。' },
           doc: { type: 'string', description: '工程图文档。省略时用当前活动文档。' },
         },
         additionalProperties: false,
@@ -259,6 +267,29 @@ export function makeDrawingDimTools({ call }) {
               lines.push(`删了但还在（可能被视图引用）：${d.stillPresent.join(', ')}`)
             }
             if (d.before !== undefined) lines.push(`尺寸数 ${d.before} → ${d.after}`)
+            return { text: lines.join('\n') }
+          }
+          if (action === 'arrange') {
+            const s = d.summary ?? {}
+            const lines = [
+              `${d.dryRun ? '摆位方案（未改图）' : '自动摆位完成'}：` +
+              `标注 ${s.count ?? 0} 条，重叠 ${s.conflictCountBefore ?? 0} → ${s.conflictCountAfter ?? 0}，` +
+              `移动 ${(d.moved ?? []).length} 条，未解决 ${(d.unresolved ?? []).length} 条`,
+            ]
+            const byName = new Map((d.placements ?? []).map((p) => [p.name, p]))
+            for (const nm of (d.moved ?? [])) {
+              const p = byName.get(nm)
+              if (p) {
+                lines.push(`- ${nm}：${p.beforeMm.map((v) => Math.round(v)).join(',')} → ` +
+                  `${p.afterMm.map((v) => Math.round(v)).join(',')}（移 ${round(p.displacementMm)} mm）`)
+              }
+            }
+            if ((d.unresolved ?? []).length) {
+              lines.push(`未解决（保留原位）：${d.unresolved.join(', ')}`)
+            }
+            for (const f of (d.failed ?? [])) {
+              lines.push(`失败：${f.name}（${f.reason}）`)
+            }
             return { text: lines.join('\n') }
           }
           const moved = d.moved ?? []

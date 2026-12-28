@@ -420,15 +420,18 @@ def drawing_dimension(args):
 
 @op
 def drawing_dimensions(args):
-    """工程图尺寸清单：list / delete / move（含图纸视图上的草图尺寸）。
+    """工程图尺寸清单：list / delete / move / arrange（含图纸视图上的草图尺寸）。
 
     args:
-      action: list（默认）/ delete / move
+      action: list（默认）/ delete / move / arrange
       view: 只处理这个视图里的尺寸（空=全图）
       name / names: delete/move 的目标尺寸名（FullName，如 "D1@图纸1"）
       positionMm: move 的新文字落点 [x, y]（图纸 mm）
       includeSheet: 默认 true（图纸视图 = 图纸本身上的尺寸，老口径会漏）
       withPosition: list 时是否回读文字落点，默认 true
+      dryRun: arrange 时只算方案不改位置（默认 false）
+      fontHeightMm / spacingMm / marginMm: arrange 文字框估算与边距
+      avoidTitleBlock: arrange 时把右下标题栏预留区当硬障碍（默认 true）
     """
     sw = _sw(args)
     drw = _target_doc(sw, args)
@@ -441,6 +444,11 @@ def drawing_dimensions(args):
         position_mm=args.get("positionMm") or args.get("position_mm"),
         include_sheet=bool(args.get("includeSheet", True)),
         with_position=bool(args.get("withPosition", True)),
+        dry_run=bool(args.get("dryRun", False)),
+        font_height_mm=float(args.get("fontHeightMm", 3.5)),
+        spacing_mm=float(args.get("spacingMm", 1.5)),
+        margin_mm=float(args.get("marginMm", 5.0)),
+        avoid_title_block=bool(args.get("avoidTitleBlock", True)),
     )
 
 

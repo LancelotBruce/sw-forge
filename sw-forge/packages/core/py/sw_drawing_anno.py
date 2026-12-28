@@ -57,6 +57,8 @@ from sw_drawing import (
     drawing_views,
 )
 import drawing_dim_text
+import drawing_dim_layout
+import drawing_layout_fit
 
 # 最近一次 drawing_pick 的 (文档, 视图, 类型) → index → 实体指纹。
 # 2026-12-26 实机：未激活视图时 GetVisibleEntities2 可能读到旧边表；视图激活/重建
@@ -1061,28 +1063,93 @@ def _delete_dim_by_name(drw, name: str) -> bool:
     return _delete_dim_by_annotation(drw, rec)
 
 
+def _dwg_sheet_paper_mm(drw) -> list[float] | None:
+    """读当前图纸宽高 [宽, 高] mm；读不到返回 None。"""
+    sh = None
+    for getter in (lambda: _value(drw, "GetCurrentSheet"),
+                   lambda: drw.GetCurrentSheet()):
+        try:
+            sh = getter()
+        except Exception:  # noqa: BLE001
+            continue
+        if sh is not None:
+            break
+    if sh is None:
+        return None
+    try:
+        props = [float(x) for x in (list(_value(sh, "GetProperties") or []))]
+    except Exception:  # noqa: BLE001
+        return None
+    if len(props) < 7:
+        return None
+    return [round(props[5] * 1000.0, 2), round(props[6] * 1000.0, 2)]
+
+
+def _dwg_dim_for_layout(d: dict[str, Any]) -> dict[str, Any]:
+    """从收集记录生成布局输入：尽量回读显示文字，读不到用数值兜底。"""
+    dd = d.get("dd")
+    text = ""
+    if dd is not None:
+        try:
+            all_txt = _display_dim_get_text(dd, 0).strip()
+            prefix = drawing_dim_text.normalize_dimension_text(
+                _display_dim_get_text(dd, 1).strip())
+            suffix = drawing_dim_text.normalize_dimension_text(
+                _display_dim_get_text(dd, 2).strip())
+            if all_txt:
+                text = drawing_dim_text.normalize_dimension_text(all_txt)
+            else:
+                num = ""
+                if d.get("valueMm") is not None:
+                    try:
+                        num = ("%.2f" % float(d["valueMm"])).rstrip("0").rstrip(".")
+                    except Exception:  # noqa: BLE001
+                        num = str(d["valueMm"])
+                text = prefix + num + suffix
+        except Exception:  # noqa: BLE001
+            text = ""
+    return {
+        "name": d.get("name"),
+        "view": d.get("view"),
+        "textMm": d.get("textMm"),
+        "valueMm": d.get("valueMm"),
+        "dimType": d.get("dimType"),
+        "text": text,
+    }
+
+
 def drawing_dimensions(drw, action: str = "list", view_name: str = "",
                        name: str = "", names=None, position_mm=None,
                        include_sheet: bool = True,
-                       with_position: bool = True) -> dict[str, Any]:
-    """工程图尺寸清单管理：list / delete / move（`drawing_dimensions` 的底座）。
+                       with_position: bool = True,
+                       dry_run: bool = False,
+                       font_height_mm: float = 3.5,
+                       spacing_mm: float = 1.5,
+                       margin_mm: float = 5.0,
+                       avoid_title_block: bool = True) -> dict[str, Any]:
+    """工程图尺寸清单管理：list / delete / move / arrange（`drawing_dimensions` 的底座）。
 
     args:
-      action: list（默认）/ delete / move
+      action: list（默认）/ delete / move / arrange
       view_name: 只处理这个视图里的尺寸（空=全部；图纸视图默认也在内）
       name / names: delete/move 的目标尺寸名（FullName，如 "D1@图纸1"）
       position_mm: move 的新文字落点 [x, y]（图纸 mm）
       include_sheet: 默认 true，把图纸视图（草图尺寸）一起算进来
+      dry_run: arrange 时只算方案不改位置
+      font_height_mm / spacing_mm / margin_mm: arrange 文字框估算与边距
+      avoid_title_block: arrange 时把右下标题栏预留区当硬障碍（默认 true）
 
     list 回包 dims 里每条带 view/viewKind/valueMm/dimType/textMm；
-    delete 回包带 deleted / missing；move 回包带 moved / beforeMm / afterMm。
+    delete 回包带 deleted / missing；move 回包带 moved / beforeMm / afterMm；
+    arrange 回包带 placements / conflictsBefore / conflictsAfter / unresolved /
+    moved / failed / beforeAfter / summary。
     """
     act = str(action or "list").strip().lower()
-    if act not in ("list", "delete", "move"):
-        raise SwError("BAD_REQUEST：action 只认 list/delete/move（收到 %r）" % action)
+    if act not in ("list", "delete", "move", "arrange"):
+        raise SwError("BAD_REQUEST：action 只认 list/delete/move/arrange（收到 %r）" % action)
 
     dims = _dwg_dim_collect(drw, include_sheet=include_sheet,
-                            with_position=with_position)
+                            with_position=with_position or act == "arrange")
     want_view = str(view_name or "").strip()
     if want_view:
         dims = [d for d in dims if want_view in d["view"] or d["view"] in want_view]
@@ -1094,6 +1161,90 @@ def drawing_dimensions(drw, action: str = "list", view_name: str = "",
         return {"ok": True, "action": "list", "count": len(dims),
                 "views": drawing_views(drw, include_sheet=include_sheet),
                 "dims": [_clean(d) for d in dims]}
+
+    if act == "arrange":
+        paper = _dwg_sheet_paper_mm(drw)
+        obstacles = []
+        if avoid_title_block and paper:
+            obstacles.append(drawing_layout_fit.title_block_reserve_mm(
+                paper, margin_mm=10.0))
+        plan_input = [_dwg_dim_for_layout(d) for d in dims]
+        plan = drawing_dim_layout.plan_dimension_layout(
+            plan_input, paper_mm=paper, obstacles=obstacles,
+            font_height_mm=font_height_mm, spacing_mm=spacing_mm,
+            margin_mm=margin_mm)
+        placements = plan["placements"]
+        rec_by_name = {d["name"]: d for d in dims}
+        moved: list[str] = []
+        failed: list[dict[str, Any]] = []
+        before_after: dict[str, Any] = {}
+        for p in placements:
+            nm = p["name"]
+            rec = rec_by_name.get(nm)
+            p["applied"] = False
+            p["actualMm"] = None
+            if not p["moved"]:
+                p["applied"] = True
+                p["actualMm"] = list(p["beforeMm"])
+                continue
+            if dry_run:
+                moved.append(nm)
+                before_after[nm] = {"beforeMm": list(p["beforeMm"]),
+                                    "afterMm": list(p["afterMm"]),
+                                    "planned": True}
+                continue
+            if rec is None or rec.get("dd") is None:
+                failed.append({"name": nm, "reason": "MISSING_DD"})
+                continue
+            target = p["afterMm"]
+            ok = False
+            try:
+                ann = _value(rec["dd"], "GetAnnotation")
+                ok = bool(_value(ann, "SetPosition",
+                                 float(target[0]) * 0.001,
+                                 float(target[1]) * 0.001, 0.0))
+            except Exception:  # noqa: BLE001
+                ok = False
+            if not ok:
+                failed.append({"name": nm, "reason": "SET_POSITION_FAILED"})
+                continue
+            actual = None
+            try:
+                ann = _value(rec["dd"], "GetAnnotation")
+                pos = _xyz_mm(_value(ann, "GetPosition"))
+                actual = [round(pos[0], 4), round(pos[1], 4)]
+            except Exception:  # noqa: BLE001
+                actual = None
+            if actual is None:
+                actual = list(target)
+            if abs(actual[0] - target[0]) > 0.2 or abs(actual[1] - target[1]) > 0.2:
+                failed.append({"name": nm, "reason": "READBACK_MISMATCH",
+                               "targetMm": list(target), "actualMm": actual})
+                continue
+            p["applied"] = True
+            p["actualMm"] = actual
+            p["afterMm"] = actual
+            moved.append(nm)
+            before_after[nm] = {"beforeMm": list(p["beforeMm"]),
+                                "afterMm": actual}
+        if moved and not dry_run:
+            _dwg_ann_redraw(drw)
+        applied_count = sum(1 for p in placements if p.get("applied"))
+        summary = dict(plan["summary"])
+        summary.update({
+            "dryRun": bool(dry_run),
+            "appliedCount": applied_count,
+            "failedCount": len(failed),
+        })
+        return {"ok": len(failed) == 0, "action": "arrange",
+                "dryRun": bool(dry_run), "paperMm": paper,
+                "moved": moved, "failed": failed,
+                "beforeAfter": before_after,
+                "placements": placements,
+                "conflictsBefore": plan["conflictsBefore"],
+                "conflictsAfter": plan["conflictsAfter"],
+                "unresolved": plan["unresolved"],
+                "summary": summary}
 
     targets = [str(n) for n in (names or []) if str(n).strip()]
     if str(name or "").strip():
