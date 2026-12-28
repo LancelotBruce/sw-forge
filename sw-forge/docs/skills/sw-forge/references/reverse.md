@@ -9,7 +9,7 @@
 | `sw_mesh_components` / `mesh_components` | 拆 STL / 3MF（含 Bambu/Orca production 扩展的多 `.model` 与矩阵变换，读取 `model_settings.config` 对象名）以及 OBJ / PLY / OFF / GLB / glTF 组件并统计：三角面、顶点、包围盒、尺寸、面积、体积、水密。单文件 STL 内多个不连通壳体自动按连通壳体拆成 `index:0..N` 组件（名称 `<文件名>_shellN`）；多组件用 `component` 按索引或名称片段选件。单 STL 要质心/边界边/非流形边/壳体数/Euler 特征/genus 深拓扑统计时改走 `measure kind=part`（共用 `mesh_geom.part_stats` 内核）。 |
 | `sw_mesh_slice` / `mesh_slice` | 轴对齐 X/Y/Z 平面切片：`axis` + `values:[mm...]`，多值批量、多组件/多格式（经 `load_mesh_components`），返回闭合轮廓环、环数、面积、周长、UV 包围盒；`outPng` 输出轮廓拼图。用于多格式/多组件批量切片。任意平面单截面、孔分类/孔心孔距/SVG 用 `measure kind=section`；两者共用 `mesh_geom.section_mesh` 内核。`sw_forge_measure_mesh` 的 `part / section / closest / gap / thickness / angle(probe)` 同样支持单 STL 多连通壳选件：A 侧用 `component`（别名 `componentA`），B 侧用 `componentB`，同一 STL 可分别测两个壳体（无需先拆件导出）。 |
 | `sw_mesh_views` / `mesh_views` | 三视图（`top` / `front` / `right`）轮廓栅格出图到 PNG，返回各视图面积与范围；用于人工/视觉模型对照。不是带光照材质渲染。 |
-| `sw_mesh_tooth_profile` / `mesh_tooth_profile` | 通用单截面齿形识别：对所选网格沿 `axis`（x/y/z）在 `value` 处切一条闭合截面，扫描所有轮廓环，用径向重采样 + FFT 找周期齿频并谐波拟合，返回内外齿、齿数、齿顶/齿根直径、齿高、中心，以及标准全齿高假设下的模数、分度圆、周节估算和 R²/置信度。非齿形截面报 `NO_TOOTH_PROFILE`；不估算压力角/螺旋角/变位系数。 |
+| `sw_mesh_tooth_profile` / `mesh_tooth_profile` | 离线齿形/齿廓参数识别：在齿宽中部（或 `sliceZMm` / `zRatio` / `value` 指定位置）切垂直轴线截面，取闭合环按质心转极坐标 `r(θ)`；FFT 求齿数 `N` 与角周期，扇区中位数取齿顶/齿根直径，`r(θ)` 中位数（齿厚角宽=齿槽角宽）反推分度圆与模数候选；按 14.5°/20°/25° 候选拟合渐开线，输出最小残差压力角、拟合误差与候选表；再沿轴向扫齿段、用 5 层截面 FFT 相位解缠反算螺旋角（直齿 0°，不可测为 `null` 不猜）。非齿轮/非渐开线返回 `recognized:false` 与原因、不抛错、不硬给结果。 |
 | `sw_mesh_shape_compare` / `mesh_shape_compare` | 目标网格 vs 参考网格：三视图轮廓 IoU、缺失/多余面积、高度场差值（平均/P95/最大/超 `heightTolMm` 面积）、包围盒三轴尺寸差；`outPng` 输出每视图三联差异图（红=参考有目标缺，蓝=目标多出，绿=重合）。参考是多组件 3MF 时自动逐组件打分选最佳；可指定 `referenceComponent`。 |
 | `sw_mesh_convert` / `mesh_convert` | 离线多格式转换：STL / 3MF / OBJ / PLY / OFF / GLB / glTF → `.stl`（合并网格）或 `.3mf`（保留对象名/多组件，mm）。写后自动回读校验面数与包围盒，返回 `receipt`（bytes / sha256）和 `readback`；目标已存在默认拒绝，需 `overwrite:true`。 |
 | `sw_cad_to_mesh` / `cad_to_mesh` | SolidWorks 外来 CAD 中转：STEP / STP / IGS / IGES → `.stl`（mm）。走 `GetImportFileData + LoadFile4` 导入临时零件（OpenDoc6 对外来 CAD 返回 2097152），导出后立即关闭不改源文件；STL 写后离线回读校验面数/包围盒并返回回执。STEP 已实机验证，IGES 同路径待样本。 |
@@ -43,7 +43,7 @@
 6. 模板逆向/重建：`sw_op template_reverse {source:"E:\\...模板.SLDPRTDOT", out:"E:\\...重建.SLDPRT", mode:"rebuild", manifestOut:"E:\\...manifest.json"}`。只要特征树/草图段/尺寸清单用 `mode:"extract"`；`overwrite:true` 才允许覆盖已存在的 `out`，源文件只读不改。
 7. 外部 STEP/IGES 接续建模：`sw_import_step {path:"来件.step", out:"来件_可编辑.sldprt", expectSolids:1}`，导入后得到可编辑实体（可再用 `sw_forge_build`/`sw_feat_*` 修改）；只要网格参考走 `sw_cad_to_mesh`。
 8. 3D 打印前网格处理：`sw_mesh_repair {path:"脏.stl", out:"clean.stl", fillHoles:16, targetFacets:20000}`；补洞上限、减面目标与修复前后报告都在回包中，减面未达到目标会如实写 `decimateTargetReached:false` 并告警，不静默替换目标。
-9. 齿轮逆向先识别截面：`sw_mesh_tooth_profile {path:"gear.stl", component:0, axis:"z", value:11}` 取齿数、内外齿、齿顶/齿根直径与模数估算，再用 `measure kind=section` / 切片图核对。
+9. 齿轮逆向先识别齿廓：`sw_mesh_tooth_profile {path:"gear.stl", component:0, axis:"z"}`（默认取齿宽中点，也可 `sliceZMm:11` / `zRatio:0.5`）取齿数、内外齿、齿顶/齿根/分度圆直径、模数、压力角候选与螺旋角，再用 `outPng` 切片图 / `measure kind=section` 核对。
 
 ## mesh_repair 口径
 
@@ -65,11 +65,11 @@
 
 ## mesh_tooth_profile 口径
 
-- **输入**：`path`（STL/3MF/OBJ/PLY/OFF/GLB/glTF）、`component`（多组件/多壳选件）、`axis`（默认 `z`）、`value`（沿轴坐标 mm，别名 `z`；省略取所选零件包围盒中点）。`minTeeth/maxTeeth` 默认 `5..200`，`minFitR2` 默认 `0.75`，`minHeightRatio/maxHeightRatio` 默认 `0.025..0.9`。
-- **识别方法**：复用 `mesh_geom.section_mesh` 取闭合轮廓；每条环按包围盒中心做 4096 点等角径向重采样，FFT 在齿数范围内找最强周期峰，再用 `k/2k/3k` 谐波拟合算 R²。外轮廓有效峰判外齿，孔轮廓有效峰判内齿。径向起伏比过小（圆）、过大（星形/支架）或 R² 不足的环被拒绝；多个有效环取拟合最佳者。
-- **输出**：`toothType`（external/internal）、`teeth`、`centerMm`、`tipDiameterMm`、`rootDiameterMm`、`tipRadiusMm`、`rootRadiusMm`、`toothHeightMm`、`meanRadiusMm`、`moduleMm`、`pitchDiameterMm`、`circularPitchMm`、`fitR2`、`heightRatio`、`confidence`、`warnings`。
-- **模数假设**：外齿 `tipD=m(z+2)`、`rootD=m(z-2.5)`；内齿 `tipD=m(z-2)`、`rootD=m(z+2.5)`，两式反算平均。两式相差 >15% 时告警“齿高可能非标/变位，分度圆与模数仅供参考”；非标准齿形不要把它当设计真值。
-- **边界**：只处理轴对齐单截面直齿/内齿；不测压力角、螺旋角、变位系数、齿距累积误差；截面落在腹板/台阶/轴段时可能没有周期齿形而报 `NO_TOOTH_PROFILE`，换到齿段中部的 `value` 重试。齿数/直径最终仍应结合切片图和 `measure kind=section` 复核。
+- **输入**：`path`（STL/3MF/OBJ/PLY/OFF/GLB/glTF；OBJ/PLY/OFF 默认 mm，可用 `unitScale`；GLB/glTF 可用 `glbUnit`）、`component`（多组件/多壳选件）、`axis`（默认 `z`）。截面位置三选一（互斥）：`sliceZMm`（沿轴坐标 mm）、`zRatio`（0~1 相对位置）、`value`（兼容旧名，别名 `z`）；都省略时取包围盒中点 50%。`profile` 默认 `auto`（同时扫外轮廓与孔轮廓取置信度最高），可强制 `external`/`internal`；`toothCountHint` 仅在提示齿自身有主导齿频和谐波能量时采用，否则回退频谱并告警；`moduleHint` 仅作对照告警，不改实测值。`minTeeth/maxTeeth` 默认 `3..300`，`minFitR2` 默认 `0.60`，`minHeightRatio/maxHeightRatio` 默认 `0.02..0.90`，`samples` 默认 4096（1024~16384）。
+- **算法顺序**：`mesh_geom.section_mesh` 取齿宽中部垂直轴线截面闭合环 → 外轮廓/内齿圈对应孔轮廓各取面积最大前 3 条逐条分析 → 按轮廓质心做等角射线求交得极坐标 `r(θ)`（外齿取最外交点 `nanmax`，内齿取最近交点 `nanmin`）→ `r(θ)` 去均值做 rFFT，在齿数范围找最强齿频峰得 `N` 与角周期，并用 `k·N` 谐波能量占比算 `fitR2`/`peakPurity` → 按齿距分 N 扇区取每齿最大/最小半径的中位数作齿顶/齿根直径（外齿 tip=max、root=min；内齿相反）→ 取 `r(θ)` 中位数作分度圆半径（等价于齿厚角宽=齿槽角宽位置），`m=2·r_pitch/N` 并给最近标准模数候选 → 按 14.5°/20°/25° 三候选拟合渐开线 `ψ=π/(2N)±inv(α)∓inv(α_r)`，取残差最小候选作压力角并输出 `pressureAngleCandidates` 候选表 → 沿轴扫 8%~92% 11 层找与主截面同齿数/同节圆半径的连续齿段，段内 5 层 FFT 基频相位解缠，`helixAngleDeg=atan2(Δθ·r_pitch, Δz)`（沿 axis 正方向观察齿中心逆时针相位增大取正；直齿归 0；相位接近半齿距混叠时告警；轴向厚度为 0 或不可测时 `null` 不猜）。
+- **输出（必填字段）**：`recognized`、`teethCount`、`tipDiameterMm`、`rootDiameterMm`、`pitchDiameterMm`、`moduleMm`、`pressureAngleDeg`、`helixAngleDeg`、`fitError`、`confidence`（0~1 数值）。另含兼容别名 `teeth`/`toothType`、`profile`、`sliceZMm`/`valueMm`/`zRatio`/`sliceSource`、`centerMm`、`tipRadiusMm/rootRadiusMm/pitchRadiusMm`、`toothHeightMm`、`moduleCandidatesMm`/`moduleStandardMm`、`circularPitchMm`、`pressureAngleCandidates`（各候选残差/样本数/状态）、`fitR2`/`heightRatio`/`peakPurity`/`fitErrorRelDepth`、`helixMeta`（齿段范围/相位切片/解缠角/符号约定/混叠标志）、`warnings`、`rejections`、`artifacts`、`loopId/loopKind/loopsScanned`。
+- **非齿轮/非渐开线**：不抛错、不硬给结果，返回 `ok:true` 数据但 `recognized:false`，`teethCount/tipDiameterMm/rootDiameterMm/pitchDiameterMm/moduleMm/pressureAngleDeg/helixAngleDeg/fitError` 均为 `null`、`confidence:0.0`，带 `reason` 和逐环 `rejections`。径向起伏比过大/过小（圆柱、凸台）、谐波 R² 不足（非等距重复齿形）、渐开线残差占齿高 >20%（花键/摆线/低质量网格）均会被拒绝；残差占齿高 >3% 或第二候选残差 ≤1.30×最优时写 `warnings`，压力角仅供筛选参考。
+- **参数与边界**：`toothCountHint`/`moduleHint`/`sliceZMm`/`zRatio`/`profile`/`outPng`/`samples`/`unitScale`/`glbUnit` 均已进 MCP schema（`additionalProperties:false`）。只处理轴对齐截面；不测变位系数、齿距累积误差、齿向修形/鼓形；螺旋角按上下多截面相位法测得，斜齿极短齿宽或强修形时可能给 `null`/告警；节圆/模数取 `r(θ)` 中位数而非标准全齿高硬套，非标变位齿形不要当设计真值。截面落在腹板/台阶/轴段时可能没有周期齿形，返回 `recognized:false`，换到齿段中部位置重试；齿数/直径/压力角最终应结合 `outPng` 切片图与 `measure kind=section` 复核。
 
 ## 口径限制
 

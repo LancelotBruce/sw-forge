@@ -171,7 +171,7 @@
 | `sw_mesh_compare` | 网格包围盒 vs 实体包围盒对比 |
 | `sw_mesh_components` | 离线拆 STL / 3MF 组件（支持 Bambu/Orca production 扩展多文件与矩阵变换，读取对象名）：面数、顶点、包围盒、尺寸、面积、体积、水密；多组件给 `component` 可选单个。单 STL 要质心/边界边/非流形边/壳体/Euler/genus 深拓扑统计用 `sw_forge_measure_mesh kind=part`（同一统计内核） |
 | `sw_mesh_slice` | 离线 X/Y/Z 轴对齐平面批量切片：闭合轮廓环、环数、面积、周长、UV 包围盒；`outPng` 输出切片轮廓拼图。任意平面单截面/孔分类/孔心孔距/SVG 用 `sw_forge_measure_mesh kind=section`（同一截面内核） |
-| `sw_mesh_tooth_profile` | 离线单截面通用齿形识别：识别外齿/内齿周期性齿形，返回齿数、齿顶/齿根直径、齿高、中心，并按标准全齿高假设估算模数、分度圆与周节；输出 R²/置信度，非齿形截面报 `NO_TOOTH_PROFILE`，不测压力角/螺旋角/变位 |
+| `sw_mesh_tooth_profile` | 离线齿形/齿廓参数识别：在齿宽中部（或 `sliceZMm`/`zRatio`/`value` 指定位置）切垂直轴线截面，取闭合环按质心转极坐标 r(θ)；FFT 求齿数 N/角周期，扇区中位数取齿顶/齿根直径，r(θ) 中位数（齿厚=齿槽宽）反推分度圆与模数候选；按 14.5°/20°/25° 拟合渐开线输出残差最小的压力角、拟合误差与候选表；沿轴向扫齿段用 5 层截面相位解缠反算螺旋角（直齿 0°，不可测为 null）。非齿轮/非渐开线返回 `recognized:false` 与原因（不抛错、不硬给结果）；不测变位系数/齿距累积误差 |
 | `sw_mesh_views` | 离线三视图轮廓渲染（top/front/right）→ PNG + 各视图面积/范围，用于人工或视觉核对 |
 | `sw_mesh_shape_compare` | 离线两件网格形状对比：三视图轮廓 IoU、缺失/多余面积、高度场差值（平均/P95/最大/超阈值面积）、包围盒尺寸差；参考为多组件 3MF 时自动逐个比对取最佳；`outPng` 输出差异三联图 |
 | `sw_mesh_convert` | 离线多格式转换：STL/3MF/OBJ/PLY/OFF/GLB/glTF → `.stl`（合并网格）或 `.3mf`（保留对象名/多组件，mm）；写后自动回读校验面数与包围盒并返回 bytes/sha256；`unitScale`/`glbUnit` 控制单位换算，已存在目标需 `overwrite:true` |
