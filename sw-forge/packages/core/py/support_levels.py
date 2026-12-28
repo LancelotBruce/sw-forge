@@ -78,7 +78,7 @@ SUPPORT = {
     'file_index': {"level": 'stable'},
     'file_rename': {"level": 'stable'},
     'file_folder': {"level": 'stable'},
-    'final_rebuild': {"level": 'beta', "reason": 'T58 定稿重建草稿：plan 只读几何方案、verify 容差校验、apply 备份原子替换可用；rebuild 特征发射器与自动特征识别待后续切片实现', "since": '0.2.7'},
+    'final_rebuild': {"level": 'beta', "reason": 'T58 定稿重建：plan 只读方案、verify 容差校验、apply 备份原子替换可用；M2 首版规则重建（facts/棱柱拉伸+简单圆孔/同轴台阶回转体/面覆盖率）已接入，复杂特征待后续切片', "since": '0.2.7'},
     'gb_lookup': {"level": 'stable'},
     'get_props': {"level": 'stable'},
     'health_check': {"level": 'stable'},
