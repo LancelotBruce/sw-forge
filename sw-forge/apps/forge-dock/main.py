@@ -15,7 +15,7 @@ import time
 from html import escape as html_escape
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QThreadPool, QRunnable, QObject, Signal, Slot, QSize
+from PySide6.QtCore import Qt, QTimer, QThreadPool, QRunnable, QObject, Signal, Slot, QSize, QModelIndex, QItemSelectionModel, QAbstractTableModel, QAbstractListModel
 from PySide6.QtGui import QIcon, QPixmap, QFont, QFontMetrics, QColor, QDesktopServices, QAction, QPainter, QPen
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QSystemTrayIcon, QMenu, QStatusBar, QDialog, QDialogButtonBox,
     QSizePolicy, QButtonGroup, QInputDialog, QFileDialog, QProgressBar,
     QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QStyledItemDelegate,
+    QTableView, QListView,
 )
 from PySide6.QtCore import QUrl
 
@@ -524,6 +525,10 @@ class GitHubDeviceLoginDialog(QDialog):
 class ActionItemDelegate(QStyledItemDelegate):
     """为错误/告警/执行中动作绘制整行底色和左侧色条，便于快速扫视。"""
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._size_cache: dict[tuple, QSize] = {}
+
     def sizeHint(self, option, index):
         text = str(index.data(Qt.DisplayRole) or "")
         view = self.parent()
@@ -532,9 +537,18 @@ class ActionItemDelegate(QStyledItemDelegate):
         except Exception:  # noqa: BLE001
             width = max(200, int(option.rect.width()) - 36)
         font = index.data(Qt.FontRole)
+        bold = bool(font.bold()) if isinstance(font, QFont) else False
+        if len(self._size_cache) > 2048:
+            self._size_cache.clear()
+        key = (width, text, bold)
+        cached = self._size_cache.get(key)
+        if cached is not None:
+            return cached
         metrics = QFontMetrics(font) if isinstance(font, QFont) else option.fontMetrics
         bounds = metrics.boundingRect(0, 0, width, 10000, Qt.TextWordWrap, text)
-        return QSize(width, max(30, bounds.height() + 12))
+        size = QSize(width, max(30, bounds.height() + 12))
+        self._size_cache[key] = size
+        return size
 
     def paint(self, painter, option, index):
         severity = str(index.data(Qt.UserRole + 1) or "")
@@ -558,6 +572,372 @@ class ActionItemDelegate(QStyledItemDelegate):
             painter.drawRoundedRect(bar, 2, 2)
             painter.restore()
         super().paint(painter, option, index)
+
+
+def _find_suffix_prefix_overlap(old_ids: list, new_ids: list):
+    """找 old_ids[k:] == new_ids[:len(old)-k] 的最小 k；用于列表增量同步。"""
+    old_n = len(old_ids)
+    new_n = len(new_ids)
+    for k in range(0, old_n + 1):
+        keep = old_n - k
+        if keep > new_n:
+            continue
+        if old_ids[k:] == new_ids[:keep]:
+            return k
+    return None
+
+
+def _emit_rows_changed(model, rows: list[int]):
+    """合并通知连续变化行，避免逐行 dataChanged 风暴。"""
+    if not rows:
+        return
+    ordered = sorted(set(rows))
+    last_col = max(0, model.columnCount() - 1)
+    start = prev = ordered[0]
+    for row in ordered[1:]:
+        if row == prev + 1:
+            prev = row
+            continue
+        model.dataChanged.emit(model.index(start, 0), model.index(prev, last_col))
+        start = prev = row
+    model.dataChanged.emit(model.index(start, 0), model.index(prev, last_col))
+
+
+class LogTableModel(QAbstractTableModel):
+    """日志表模型：QTableView 虚拟化绘制，刷新时只增量增删/标脏变化行。"""
+
+    HEADERS = ("选", "时间", "级别", "来源", "事件")
+
+    def __init__(self, parent=None, key_fn=None):
+        super().__init__(parent)
+        self._events: list[dict] = []
+        self._keys: list[str] = []
+        self._ids: list = []
+        self._states: list[tuple] = []
+        self._show_multi = False
+        self._checked_seqs: set = set()
+        self._read_keys: dict = {}
+        self._key_fn = key_fn or (lambda _ev: "")
+        self._bold_font = QFont(QApplication.font())
+        self._bold_font.setBold(True)
+        c = theme.COLORS
+        self._colors = {
+            "error": QColor(c["err"]),
+            "guard": QColor(c["warn"]),
+            "warn": QColor(c["warn"]),
+            "read": QColor("#5F718F"),
+        }
+
+    checkedChanged = Signal()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._events)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else 5
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+            if 0 <= section < len(self.HEADERS):
+                return self.HEADERS[section]
+        return None
+
+    def _row_identity(self, ev: dict, key: str):
+        seq = ev.get("seq")
+        return seq if seq is not None else key
+
+    def _state(self, ev: dict, key: str) -> tuple:
+        return (
+            id(ev),
+            key in self._read_keys,
+            ev.get("seq") in self._checked_seqs,
+            self._show_multi,
+        )
+
+    def _assign_all(self, events, keys, ids, states):
+        self._events = list(events)
+        self._keys = list(keys)
+        self._ids = list(ids)
+        self._states = list(states)
+
+    def set_events(self, events, *, show_multi: bool, checked_seqs: set, read_keys: dict):
+        new_events = list(events or [])
+        self._show_multi = bool(show_multi)
+        self._checked_seqs = checked_seqs
+        self._read_keys = read_keys
+        new_keys = [self._key_fn(ev) for ev in new_events]
+        new_states = [self._state(ev, key) for ev, key in zip(new_events, new_keys)]
+        new_ids = [self._row_identity(ev, key) for ev, key in zip(new_events, new_keys)]
+        old_n = len(self._events)
+        new_n = len(new_events)
+        if old_n == 0:
+            if new_n == 0:
+                return
+            self.beginInsertRows(QModelIndex(), 0, new_n - 1)
+            self._assign_all(new_events, new_keys, new_ids, new_states)
+            self.endInsertRows()
+            return
+        k = _find_suffix_prefix_overlap(self._ids, new_ids)
+        if k is None:
+            self.beginResetModel()
+            self._assign_all(new_events, new_keys, new_ids, new_states)
+            self.endResetModel()
+            return
+        keep = old_n - k
+        if k:
+            self.beginRemoveRows(QModelIndex(), 0, k - 1)
+            del self._events[:k]
+            del self._keys[:k]
+            del self._ids[:k]
+            del self._states[:k]
+            self.endRemoveRows()
+        changed: list[int] = []
+        for i in range(keep):
+            if self._states[i] != new_states[i]:
+                changed.append(i)
+            self._events[i] = new_events[i]
+            self._keys[i] = new_keys[i]
+            self._ids[i] = new_ids[i]
+            self._states[i] = new_states[i]
+        if new_n > keep:
+            self.beginInsertRows(QModelIndex(), keep, new_n - 1)
+            self._events.extend(new_events[keep:])
+            self._keys.extend(new_keys[keep:])
+            self._ids.extend(new_ids[keep:])
+            self._states.extend(new_states[keep:])
+            self.endInsertRows()
+        _emit_rows_changed(self, changed)
+
+    def refresh_roles(self, rows=None):
+        if not self._events:
+            return
+        if rows is None:
+            targets = list(range(len(self._events)))
+        else:
+            targets = [r for r in rows if 0 <= r < len(self._events)]
+        changed = []
+        for r in targets:
+            st = self._state(self._events[r], self._keys[r])
+            if st != self._states[r] or rows is None:
+                self._states[r] = st
+                changed.append(r)
+        _emit_rows_changed(self, changed)
+
+    def clear(self):
+        if not self._events:
+            return
+        self.beginResetModel()
+        self._assign_all([], [], [], [])
+        self.endResetModel()
+
+    def event_at(self, row: int):
+        if 0 <= row < len(self._events):
+            return self._events[row]
+        return None
+
+    def display_text(self, row: int, col: int) -> str:
+        if not (0 <= row < len(self._events)) or col < 1:
+            return ""
+        return str(self.data(self.index(row, col), Qt.DisplayRole) or "")
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        row, col = index.row(), index.column()
+        if not (0 <= row < len(self._events)) or not (0 <= col < 5):
+            return None
+        ev = self._events[row]
+        if role == Qt.UserRole:
+            return ev if col == 1 else None
+        if role == Qt.DisplayRole:
+            if col == 0:
+                return ""
+            t = str(ev.get("t") or "")
+            lvl = ev.get("level") or "info"
+            if col == 1:
+                return t[5:19] if len(t) >= 19 else t
+            if col == 2:
+                return log_monitor.LEVEL_LABELS.get(lvl, lvl)
+            if col == 3:
+                return str(ev.get("sourceLabel") or ev.get("source") or "")
+            return str(ev.get("text") or "")
+        if role == Qt.CheckStateRole and col == 0 and self._show_multi:
+            return Qt.Checked if ev.get("seq") in self._checked_seqs else Qt.Unchecked
+        if role == Qt.ToolTipRole:
+            if col == 0:
+                return "勾选后可合并生成一份 Bug 报告"
+            text = str(ev.get("text") or "")
+            is_read = self._keys[row] in self._read_keys
+            state_tip = "已读（可点“清除已读”移除）" if is_read else "未读（点击该行即标记为已读）"
+            return str(ev.get("raw") or text) + "\n状态：" + state_tip
+        if role == Qt.ForegroundRole:
+            if col == 0:
+                return None
+            if self._keys[row] in self._read_keys:
+                return self._colors["read"]
+            lvl = ev.get("level") or "info"
+            if lvl in ("error", "guard", "warn") and col in (1, 2):
+                return self._colors.get(lvl)
+            return None
+        if role == Qt.FontRole:
+            lvl = ev.get("level") or "info"
+            if (col >= 1 and lvl in ("error", "warn")
+                    and self._keys[row] not in self._read_keys):
+                return self._bold_font
+            return None
+        return None
+
+    def flags(self, index):
+        if not index.isValid():
+            return Qt.NoItemFlags
+        flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+        if index.column() == 0 and self._show_multi:
+            flags |= Qt.ItemIsUserCheckable
+        return flags
+
+    def setData(self, index, value, role=Qt.EditRole):
+        if (role == Qt.CheckStateRole and index.isValid()
+                and index.column() == 0 and self._show_multi):
+            row = index.row()
+            if not (0 <= row < len(self._events)):
+                return False
+            ev = self._events[row]
+            seq = ev.get("seq")
+            if seq is None:
+                return False
+            if value == Qt.Checked or value == 2:
+                self._checked_seqs.add(seq)
+            else:
+                self._checked_seqs.discard(seq)
+            self._states[row] = self._state(ev, self._keys[row])
+            self.dataChanged.emit(index, index, [Qt.CheckStateRole])
+            self.checkedChanged.emit()
+            return True
+        return False
+
+
+class ActionListModel(QAbstractListModel):
+    """动作流模型：QListView 虚拟化绘制，按动作 id 增量更新变化行。"""
+
+    def __init__(self, formatter, parent=None):
+        super().__init__(parent)
+        self._formatter = formatter
+        self._rows: list[dict] = []
+        self._ids: list = []
+        self._bold_font = QFont(QApplication.font())
+        self._bold_font.setBold(True)
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else 1
+
+    def _prepare(self, action: dict) -> dict:
+        status = action.get("status")
+        severity = action_log.action_severity(action)
+        if severity == "error":
+            color = theme.COLORS["err"]
+        elif severity == "warn":
+            color = theme.COLORS["warn"]
+        elif severity == "running":
+            color = theme.COLORS["accent"]
+        elif severity == "readonly":
+            color = theme.COLORS["muted"]
+        else:
+            color = theme.COLORS["text"]
+        text = self._formatter(action)
+        tip = action_log.action_display_line(action)
+        if action.get("message"):
+            tip += "\n" + str(action.get("message"))
+        if action.get("alertSummary"):
+            tip += "\n伴随告警：" + str(action.get("alertSummary"))
+        bold = severity in ("error", "warn", "running") or (
+            status == "ok" and not action.get("readOnly"))
+        return {
+            "action": action,
+            "id": action.get("id"),
+            "text": text,
+            "tip": tip,
+            "severity": severity,
+            "color": QColor(color),
+            "bold": bool(bold),
+            "sig": (text, tip, severity, color, bool(bold)),
+        }
+
+    def _assign_all(self, prepared):
+        self._rows = list(prepared)
+        self._ids = [rec["id"] for rec in self._rows]
+
+    def set_actions(self, actions):
+        prepared = [self._prepare(a) for a in (actions or [])]
+        new_ids = [rec["id"] for rec in prepared]
+        old_n = len(self._rows)
+        new_n = len(prepared)
+        if old_n == 0:
+            if new_n == 0:
+                return
+            self.beginInsertRows(QModelIndex(), 0, new_n - 1)
+            self._assign_all(prepared)
+            self.endInsertRows()
+            return
+        k = _find_suffix_prefix_overlap(self._ids, new_ids)
+        if k is None:
+            self.beginResetModel()
+            self._assign_all(prepared)
+            self.endResetModel()
+            return
+        keep = old_n - k
+        if k:
+            self.beginRemoveRows(QModelIndex(), 0, k - 1)
+            del self._rows[:k]
+            del self._ids[:k]
+            self.endRemoveRows()
+        changed = []
+        for i in range(keep):
+            if self._rows[i]["sig"] != prepared[i]["sig"]:
+                changed.append(i)
+            self._rows[i] = prepared[i]
+            self._ids[i] = new_ids[i]
+        if new_n > keep:
+            self.beginInsertRows(QModelIndex(), keep, new_n - 1)
+            self._rows.extend(prepared[keep:])
+            self._ids.extend(new_ids[keep:])
+            self.endInsertRows()
+        _emit_rows_changed(self, changed)
+
+    def clear(self):
+        if not self._rows:
+            return
+        self.beginResetModel()
+        self._assign_all([])
+        self.endResetModel()
+
+    def action_at(self, row: int):
+        if 0 <= row < len(self._rows):
+            return self._rows[row]["action"]
+        return None
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        row = index.row()
+        if not (0 <= row < len(self._rows)):
+            return None
+        rec = self._rows[row]
+        if role == Qt.DisplayRole:
+            return rec["text"]
+        if role == Qt.UserRole:
+            return rec["action"]
+        if role == Qt.UserRole + 1:
+            return rec["severity"]
+        if role == Qt.ToolTipRole:
+            return rec["tip"]
+        if role == Qt.ForegroundRole:
+            return rec["color"]
+        if role == Qt.FontRole:
+            return self._bold_font if rec["bold"] else None
+        return None
 
 
 def _format_duration_ms(ms) -> str:
@@ -1361,13 +1741,16 @@ class ForgeDockWindow(QMainWindow):
         controls.addWidget(open_dir_btn)
         layout.addLayout(controls)
 
-        self.log_table = QTableWidget(0, 5)
-        self.log_table.setHorizontalHeaderLabels(["选", "时间", "级别", "来源", "事件"])
+        self.log_model = LogTableModel(self, key_fn=self._log_event_key)
+        self.log_model.checkedChanged.connect(self._update_log_bug_button)
+        self.log_table = QTableView()
+        self.log_table.setModel(self.log_model)
         self.log_table.verticalHeader().setVisible(False)
         self.log_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.log_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.log_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.log_table.setAlternatingRowColors(True)
+        self.log_table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.log_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
         self.log_table.setColumnWidth(0, 36)
         self.log_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
@@ -1375,8 +1758,7 @@ class ForgeDockWindow(QMainWindow):
         self.log_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
         self.log_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
         self.log_table.setColumnHidden(0, True)
-        self.log_table.itemSelectionChanged.connect(self.on_log_selected)
-        self.log_table.itemChanged.connect(self.on_log_item_changed)
+        self.log_table.selectionModel().selectionChanged.connect(self.on_log_selected)
         layout.addWidget(self.log_table, 1)
 
         detail_card = QFrame()
@@ -1569,8 +1951,10 @@ class ForgeDockWindow(QMainWindow):
         right_split.setChildrenCollapsible(False)
         right_split.setHandleWidth(12)
 
-        self.action_list = QListWidget()
+        self.action_model = ActionListModel(self._format_action_item, self)
+        self.action_list = QListView()
         self.action_list.setObjectName("actionList")
+        self.action_list.setModel(self.action_model)
         self.action_list.setItemDelegate(ActionItemDelegate(self.action_list))
         self.action_list.setWordWrap(True)
         self.action_list.setTextElideMode(Qt.ElideNone)
@@ -1578,7 +1962,8 @@ class ForgeDockWindow(QMainWindow):
         self.action_list.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.action_list.setSpacing(2)
         self.action_list.setMinimumHeight(160)
-        self.action_list.currentItemChanged.connect(self.on_action_item_changed)
+        self.action_list.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.action_list.selectionModel().currentChanged.connect(self.on_action_item_changed)
         right_split.addWidget(self.action_list)
 
         detail_card = QFrame()
@@ -1897,7 +2282,7 @@ class ForgeDockWindow(QMainWindow):
             % (err, warn)
         )
 
-    def _render_action_stream(self, force: bool = False):
+    def _render_action_stream(self, *_args, force: bool = False):
         if not hasattr(self, "action_list"):
             return
         if not force and hasattr(self, "stack") and self.stack.currentIndex() != 2:
@@ -1910,59 +2295,31 @@ class ForgeDockWindow(QMainWindow):
         shown = rows[-ACTION_VISIBLE_ROWS:]
         self._action_visible = shown
         selected_id = self._selected_action.get("id") if isinstance(self._selected_action, dict) else None
-        self.action_list.blockSignals(True)
-        self.action_list.setUpdatesEnabled(False)
-        self.action_list.clear()
+        sm = self.action_list.selectionModel()
+        sm.blockSignals(True)
+        self.action_model.set_actions(shown)
         target_row = None
-        for action in shown:
-            item = QListWidgetItem(self._format_action_item(action))
-            item.setData(Qt.UserRole, action)
-            status = action.get("status")
-            severity = action_log.action_severity(action)
-            item.setData(Qt.UserRole + 1, severity)
-            bg = None
-            if severity == "error":
-                color = theme.COLORS["err"]
-                bg = theme.COLORS["errBg"]
-            elif severity == "warn":
-                color = theme.COLORS["warn"]
-                bg = theme.COLORS["warnBg"]
-            elif severity == "running":
-                color = theme.COLORS["accent"]
-                bg = theme.COLORS["runningBg"]
-            elif severity == "readonly":
-                color = theme.COLORS["muted"]
-            else:
-                color = theme.COLORS["text"]
-            item.setForeground(QColor(color))
-            if severity in ("error", "warn", "running") or (
-                    status == "ok" and not action.get("readOnly")):
-                font = item.font()
-                font.setBold(True)
-                item.setFont(font)
-            tip = action_log.action_display_line(action)
-            if action.get("message"):
-                tip += "\n" + str(action.get("message"))
-            if action.get("alertSummary"):
-                tip += "\n伴随告警：" + str(action.get("alertSummary"))
-            item.setToolTip(tip)
-            self.action_list.addItem(item)
-            if selected_id and action.get("id") == selected_id:
-                target_row = self.action_list.count() - 1
+        if selected_id:
+            for idx, action in enumerate(shown):
+                if action.get("id") == selected_id:
+                    target_row = idx
+                    break
         if target_row is not None:
-            self.action_list.setCurrentRow(target_row)
-            self.action_list.scrollToItem(self.action_list.item(target_row))
+            index = self.action_model.index(target_row, 0)
+            self.action_list.setCurrentIndex(index)
+            sm.select(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+            self.action_list.scrollTo(index)
         elif selected_id:
             # 选中的动作被筛选隐藏了：清掉选中态，避免详情和列表错位
+            sm.clearSelection()
+            self.action_list.setCurrentIndex(QModelIndex())
             self._selected_action = None
             if hasattr(self, "action_detail"):
                 self.action_detail.clear()
             if hasattr(self, "action_save_case_btn"):
                 self.action_save_case_btn.setEnabled(False)
-        self.action_list.setUpdatesEnabled(True)
-        self.action_list.blockSignals(False)
-        self.action_list.doItemsLayout()
-        if self.action_follow.isChecked() and self.action_list.count():
+        sm.blockSignals(False)
+        if self.action_follow.isChecked() and self.action_model.rowCount():
             self.action_list.scrollToBottom()
 
         total = len(current_actions)
@@ -1979,11 +2336,11 @@ class ForgeDockWindow(QMainWindow):
             self.action_count.setText("动作 %d" % total)
 
     def _scroll_action_to_latest(self):
-        if hasattr(self, "action_list") and self.action_list.count():
+        if hasattr(self, "action_list") and self.action_model.rowCount():
             self.action_list.scrollToBottom()
 
     def on_action_item_changed(self, current, previous):
-        if self._action_view_syncing or current is None:
+        if self._action_view_syncing or current is None or not current.isValid():
             return
         action = current.data(Qt.UserRole)
         if isinstance(action, dict):
@@ -2132,13 +2489,16 @@ class ForgeDockWindow(QMainWindow):
         if matches:
             action = matches[-1]
             self._action_view_syncing = True
-            for idx in range(self.action_list.count()):
-                list_item = self.action_list.item(idx)
-                data = list_item.data(Qt.UserRole)
-                if isinstance(data, dict) and data.get("id") == action.get("id"):
-                    self.action_list.setCurrentRow(idx)
-                    self.action_list.scrollToItem(list_item)
+            sm = self.action_list.selectionModel()
+            sm.blockSignals(True)
+            for idx, candidate in enumerate(self._action_visible):
+                if isinstance(candidate, dict) and candidate.get("id") == action.get("id"):
+                    index = self.action_model.index(idx, 0)
+                    self.action_list.setCurrentIndex(index)
+                    sm.select(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+                    self.action_list.scrollTo(index)
                     break
+            sm.blockSignals(False)
             self._action_view_syncing = False
             self._apply_action_selection(action, sync_tree=False)
             if hasattr(self, "action_link_hint"):
@@ -2154,8 +2514,11 @@ class ForgeDockWindow(QMainWindow):
             if hasattr(self, "action_save_case_btn"):
                 self.action_save_case_btn.setEnabled(False)
             self.action_list.blockSignals(True)
-            self.action_list.clearSelection()
-            self.action_list.setCurrentRow(-1)
+            sm = self.action_list.selectionModel()
+            sm.blockSignals(True)
+            sm.clearSelection()
+            self.action_list.setCurrentIndex(QModelIndex())
+            sm.blockSignals(False)
             self.action_list.blockSignals(False)
             if hasattr(self, "action_detail"):
                 self.action_detail.setPlainText(
@@ -4676,7 +5039,7 @@ class ForgeDockWindow(QMainWindow):
             out.append(ev)
         return out
 
-    def _render_log_table(self, force: bool = False):
+    def _render_log_table(self, *_args, force: bool = False):
         if not hasattr(self, "log_table") or not hasattr(self, "log_detail"):
             return
         if not force and hasattr(self, "stack") and self.stack.currentIndex() != 2:
@@ -4689,61 +5052,29 @@ class ForgeDockWindow(QMainWindow):
         shown = rows[-LOG_VISIBLE_ROWS:]
         live_seqs = {ev.get("seq") for ev in self._log_events if ev.get("seq") is not None}
         self._checked_log_seqs &= live_seqs
-        self.log_table.setUpdatesEnabled(False)
-        self.log_table.blockSignals(True)
         self.log_table.setColumnHidden(0, not multi)
-        self.log_table.clearContents()
-        self.log_table.setRowCount(0)
+        sm = self.log_table.selectionModel()
+        sm.blockSignals(True)
+        self.log_model.set_events(
+            shown, show_multi=multi,
+            checked_seqs=self._checked_log_seqs, read_keys=self._read_log_keys)
         target_row = None
-        for ev in shown:
-            r = self.log_table.rowCount()
-            self.log_table.insertRow(r)
-            t = str(ev.get("t") or "")
-            short_t = t[5:19] if len(t) >= 19 else t
-            lvl = ev.get("level") or "info"
-            lvl_text = log_monitor.LEVEL_LABELS.get(lvl, lvl)
-            is_read = self._log_event_key(ev) in self._read_log_keys
-            chk = QTableWidgetItem("")
-            chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-            chk.setCheckState(Qt.Checked if ev.get("seq") in self._checked_log_seqs else Qt.Unchecked)
-            chk.setToolTip("勾选后可合并生成一份 Bug 报告")
-            self.log_table.setItem(r, 0, chk)
-            vals = [short_t, lvl_text, str(ev.get("sourceLabel") or ev.get("source") or ""),
-                    str(ev.get("text") or "")]
-            color = {
-                "error": theme.COLORS["err"],
-                "guard": theme.COLORS["warn"],
-                "warn": theme.COLORS["warn"],
-            }.get(lvl)
-            for c, text in enumerate(vals, 1):
-                item = QTableWidgetItem(text)
-                if c == 1:
-                    item.setData(Qt.UserRole, ev)
-                if is_read:
-                    item.setForeground(QColor("#5F718F"))
-                elif color and c in (1, 2):
-                    item.setForeground(QColor(color))
-                if lvl in ("error", "warn") and not is_read:
-                    font = item.font()
-                    font.setBold(True)
-                    item.setFont(font)
-                state_tip = "已读（可点“清除已读”移除）" if is_read else "未读（点击该行即标记为已读）"
-                item.setToolTip(str(ev.get("raw") or text) + "\n状态：" + state_tip)
-                self.log_table.setItem(r, c, item)
-            if target_seq is not None and ev.get("seq") == target_seq:
-                target_row = r
+        if target_seq is not None:
+            for idx, ev in enumerate(shown):
+                if ev.get("seq") == target_seq:
+                    target_row = idx
+                    break
         if target_row is not None:
             self.log_table.selectRow(target_row)
         else:
             self._selected_log_event = None
             self.log_detail.clear()
-        self.log_table.blockSignals(False)
-        self.log_table.setUpdatesEnabled(True)
+        sm.blockSignals(False)
         self._update_log_bug_button()
         self._update_log_action_buttons()
         if target_row is not None:
-            self.log_table.scrollToItem(self.log_table.item(target_row, 1))
-        elif self.log_follow.isChecked() and self.log_table.rowCount():
+            self.log_table.scrollTo(self.log_model.index(target_row, 1))
+        elif self.log_follow.isChecked() and self.log_model.rowCount():
             self.log_table.scrollToBottom()
 
     def _update_log_action_buttons(self):
@@ -4782,27 +5113,18 @@ class ForgeDockWindow(QMainWindow):
         self._render_log_table()
 
     def on_log_item_changed(self, item):
-        if item.column() != 0 or not hasattr(self, "log_multi") or not self.log_multi.isChecked():
-            return
-        ev_item = self.log_table.item(item.row(), 1)
-        ev = ev_item.data(Qt.UserRole) if ev_item else None
-        if not isinstance(ev, dict) or ev.get("seq") is None:
-            return
-        if item.checkState() == Qt.Checked:
-            self._checked_log_seqs.add(ev.get("seq"))
-        else:
-            self._checked_log_seqs.discard(ev.get("seq"))
-        self._update_log_bug_button()
+        # 兼容旧调用：勾选现在由 LogTableModel.setData 处理。
+        return
 
-    def on_log_selected(self):
+    def on_log_selected(self, *_args):
         rows = self.log_table.selectionModel().selectedRows()
         if not rows:
             self._selected_log_event = None
             self.log_detail.clear()
             self._update_log_bug_button()
             return
-        item = self.log_table.item(rows[0].row(), 1)
-        ev = item.data(Qt.UserRole) if item else None
+        row = rows[0].row()
+        ev = self.log_model.event_at(row)
         self._selected_log_event = ev if isinstance(ev, dict) else None
         self._update_log_bug_button()
         if not self._selected_log_event:
@@ -4813,7 +5135,7 @@ class ForgeDockWindow(QMainWindow):
         if key not in self._read_log_keys:
             self._read_log_keys[key] = time.time()
             self._save_log_state()
-            self._render_log_table()
+            self.log_model.refresh_roles([row])
             self._update_log_summary()
         lines = self._log_event_detail_text(ev)
         self.log_detail.setPlainText("\n".join(lines))
@@ -4969,11 +5291,8 @@ class ForgeDockWindow(QMainWindow):
 
     def on_copy_log_filtered(self):
         lines = []
-        for r in range(self.log_table.rowCount()):
-            vals = []
-            for c in range(1, self.log_table.columnCount()):
-                item = self.log_table.item(r, c)
-                vals.append(item.text() if item else "")
+        for r in range(self.log_model.rowCount()):
+            vals = [self.log_model.display_text(r, c) for c in range(1, 5)]
             lines.append(" | ".join(vals))
         QApplication.clipboard().setText("\n".join(lines))
         self.statusBar().showMessage("已复制 %d 条筛选结果" % len(lines))
@@ -4983,7 +5302,7 @@ class ForgeDockWindow(QMainWindow):
         self._selected_log_event = None
         self._checked_log_seqs.clear()
         self.log_detail.clear()
-        self.log_table.setRowCount(0)
+        self.log_model.clear()
         self._update_log_bug_button()
         self._update_log_action_buttons()
         self.log_summary.setText("视图已清空，等待新日志…")
