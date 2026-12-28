@@ -2263,22 +2263,25 @@ def drawing_create_section(drw, parent_view: str, line_mm, place_mm,
     section_info: dict[str, Any] = {}
     try:
         ds = _value(sec, "GetSection")
-        if ds is not None:
-            for meth, args in (
+        if ds is None:
+            section_info["sectionDataMissing"] = True
+        else:
+            for meth, margs in (
                 ("SetAutoHatch", (bool(auto_hatch),)),
                 ("SetPartialSection", (False,)),
                 ("SetReversedCutDirection", (bool(reverse),)),
             ):
                 try:
-                    getattr(ds, meth)(*args)
-                except Exception:  # noqa: BLE001
-                    pass
+                    getattr(ds, meth)(*margs)
+                    section_info.setdefault("applied", []).append(meth)
+                except Exception as exc:  # noqa: BLE001
+                    section_info.setdefault("failed", []).append("%s: %s" % (meth, exc))
             try:
                 section_info["label"] = str(_value(ds, "GetLabel"))
             except Exception:  # noqa: BLE001
                 pass
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        section_info["error"] = str(exc)
 
     try:
         _value(drw, "EditRebuild3")
@@ -2305,6 +2308,7 @@ def drawing_create_section(drw, parent_view: str, line_mm, place_mm,
         "depthMm": float(depth_mm),
         "options": int(options),
         "reverse": bool(reverse),
+        "sectionInfo": section_info,
         "newViews": after,
     }
 
