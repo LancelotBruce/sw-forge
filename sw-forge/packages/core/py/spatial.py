@@ -204,13 +204,19 @@ def pose_delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     rel = _mat3_mul_local(ra, rbt)
     trace = rel[0][0] + rel[1][1] + rel[2][2]
     cos_theta = max(-1.0, min(1.0, (trace - 1.0) / 2.0))
-    angle = degrees(acos(cos_theta))
+    raw = [rel[2][1] - rel[1][2], rel[0][2] - rel[2][0], rel[1][0] - rel[0][1]]
+    # Frame 里的 u/v/n 对外保留 6 位小数，截断后不再严格正交；同姿态自比较时
+    # R·R^T 可能略偏离 I，让 acos(trace) 算出 0.04° 级假旋转，但反对称部分仍为 0。
+    # 因此角度用 atan2(sin, cos)，旋转轴直接按 raw 模长归一；sin≈0 且 cos>0 判无旋转。
+    sin_theta = vec_norm(raw) / 2.0
     axis: list[float] | None = None
-    if angle > 1e-6:
-        s = 2.0 * sqrt(max(0.0, 1.0 - cos_theta * cos_theta))
-        if s > 1e-9:
-            raw = [rel[2][1] - rel[1][2], rel[0][2] - rel[2][0], rel[1][0] - rel[0][1]]
-            axis = _round_vec(vec_unit([v / s for v in raw], "rotationAxis"))
+    if sin_theta > 1e-6:
+        angle = degrees(atan2(sin_theta, cos_theta))
+        axis = _round_vec([v / (2.0 * sin_theta) for v in raw])
+    elif cos_theta < 0.0:
+        angle = 180.0
+    else:
+        angle = 0.0
     return {
         "schema": SCHEMA,
         "translationMm": _round_vec(translation, 4),

@@ -405,6 +405,25 @@ def test_model_to_sketch_and_assembly_pose():
     assert _vec_near(delta["rotationAxis"], [0, 0, 1], 1e-4)
     assert _vec_near(spatial.rotate_vector([1, 0, 0], [0, 0, 1], 90), [0, 1, 0], 1e-5)
 
+    # Frame 的 u/v/n 输出只保留 6 位小数，120° 等非直角姿态截断后 self-delta
+    # 曾因 trace 略小于 3 但旋转轴叉积为 0 而抛 ZERO_VECTOR；同姿态和纯平移都必须稳定。
+    z120 = spatial.pose_from_transform2([
+        -0.5, -0.866025, 0, 0.866025, -0.5, 0, 0, 0, 1,
+        0.0, 0.0, 0.0, 0, 0, 0, 1,
+    ])
+    same = spatial.pose_delta(z120, z120)
+    assert _near(same["rotationDeg"], 0.0)
+    assert same["rotationAxis"] is None
+    assert _near(same["translationDistanceMm"], 0.0)
+    z120_shifted = spatial.pose_from_transform2([
+        -0.5, -0.866025, 0, 0.866025, -0.5, 0, 0, 0, 1,
+        0.01, 0.02, 0.03, 0, 0, 0, 1,
+    ])
+    shifted = spatial.pose_delta(z120, z120_shifted)
+    assert _near(shifted["rotationDeg"], 0.0)
+    assert shifted["rotationAxis"] is None
+    assert _vec_near(shifted["translationMm"], [10, 20, 30], 1e-4)
+
     for raw in ([1, 2, 3], [1, 0, 0]):
         try:
             spatial.frame_from_model_to_sketch(raw)
