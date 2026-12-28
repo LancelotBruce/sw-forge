@@ -129,8 +129,8 @@ PACKAGES = [
                 "sw_mesh_import", "sw_import_step", "sw_blender_convert",
                 "sw_cad_to_mesh", "sw_mesh_convert",
             ]),
-            ("信息、拆件与切片", "网格信息、连通分量与切片", [
-                "sw_mesh_info", "sw_mesh_components", "sw_mesh_slice",
+            ("信息、拆件与切片", "网格信息、连通分量、切片与齿形截面识别", [
+                "sw_mesh_info", "sw_mesh_components", "sw_mesh_slice", "sw_mesh_tooth_profile",
             ]),
             ("网格修复", "去重、法线统一、补洞与减面，修复前后统计与写后回读", [
                 "sw_mesh_repair",

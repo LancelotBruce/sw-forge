@@ -4,6 +4,7 @@
  * 这些 op 把逆向建模时反复临时写的脚本变成可复用工具：
  *   sw_mesh_components     拆 3MF/STL 组件并统计体积/面积/水密
  *   sw_mesh_slice          任意 X/Y/Z 平面切片 → 轮廓环/面积
+ *   sw_mesh_tooth_profile  单截面齿形识别（内外齿/齿数/齿顶齿根/估算模数分度圆）
  *   sw_mesh_views          三视图轮廓渲染出图
  *   sw_mesh_shape_compare  两件网格三视图 IoU + 高度场对比（出差异图）
  */
@@ -92,6 +93,46 @@ export function makeReverseTools({ call }) {
           )
         }
         if (d.artifacts && d.artifacts.length) lines.push(`\n输出图: ${d.artifacts.join(' ; ')}`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
+  tools.push(defineTool({
+    name: 'sw_mesh_tooth_profile',
+    description: '通用单截面齿形识别（纯离线，不依赖 SolidWorks）：对 STL/3MF 等网格在指定轴截面扫描闭合轮廓，识别外齿/内齿的周期性齿形，返回齿数、齿顶/齿根直径、齿高、中心，并按标准全齿高假设估算模数、分度圆直径与周节；输出拟合 R² 与置信度，非齿形截面报 NO_TOOTH_PROFILE，不硬编结果。只识别单截面直齿/内齿，不测螺旋角、压力角或变位系数。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '网格文件绝对路径（STL/3MF/OBJ/PLY/OFF/GLB/glTF）' },
+        component: { type: ['string', 'integer'], description: '单文件多组件/多连通壳时按索引或名称片段选件' },
+        axis: { type: 'string', enum: ['x', 'y', 'z'], description: '截面法向轴，默认 z' },
+        value: { type: 'number', description: '截面沿 axis 的坐标 mm；省略时取所选零件包围盒中点' },
+        z: { type: 'number', description: 'value 的别名（仅 axis=z 习惯写法时使用）' },
+        minTeeth: { type: 'integer', description: '最小齿数搜索下限，默认 5' },
+        maxTeeth: { type: 'integer', description: '最大齿数搜索上限，默认 200' },
+        minFitR2: { type: 'number', description: '周期拟合 R² 下限，默认 0.75；低于此值视为非齿形/不可靠' },
+        minHeightRatio: { type: 'number', description: '径向起伏比下限（(齿顶-齿根)/平均半径），默认 0.025' },
+        maxHeightRatio: { type: 'number', description: '径向起伏比上限，默认 0.9（用于排除星形/支架类非齿轮廓）' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 120_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('mesh_tooth_profile', args, exec)
+        const typeLabel = d.toothType === 'internal' ? '内齿' : '外齿'
+        const lines = [
+          `齿形截面: ${d.component} · ${d.axis}=${round(d.valueMm, 3)} mm · ${typeLabel}，齿数 ${d.teeth}`,
+          `齿顶 Ø${round(d.tipDiameterMm, 3)} mm · 齿根 Ø${round(d.rootDiameterMm, 3)} mm · 齿高 ${round(d.toothHeightMm, 3)} mm`,
+          `估算（标准全齿高假设）: 模数 ${round(d.moduleMm, 4)} · 分度圆 Ø${round(d.pitchDiameterMm, 3)} mm · 周节 ${round(d.circularPitchMm, 3)} mm`,
+          `中心 ${fmtVec(d.centerMm)} mm · 拟合 R²=${round(d.fitR2, 4)} · 径向起伏比 ${round(d.heightRatio, 4)} · 置信度 ${d.confidence}`,
+        ]
+        if (d.warnings && d.warnings.length) lines.push(`提示: ${d.warnings.join('；')}`)
         return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)

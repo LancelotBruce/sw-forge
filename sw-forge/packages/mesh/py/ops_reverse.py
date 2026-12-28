@@ -3,6 +3,7 @@
 网格逆向分析工具（纯离线，不依赖 SolidWorks COM）：
   - mesh_components：STL / 3MF（含 Bambu production 扩展多文件）拆件与统计；单 STL 多连通壳体自动拆件
   - mesh_slice：轴对齐 X/Y/Z 平面批量切片 → 闭合轮廓环、面积、包围盒（与 measure section 共用 mesh_geom.section_mesh 内核）
+  - mesh_tooth_profile：单截面周期性齿形识别（齿数、齿顶/齿根直径、估算模数与分度圆，支持内外齿）
   - mesh_views：三视图轮廓出图（人工/视觉核对用）
   - mesh_shape_compare：两件网格三视图轮廓 IoU + 高度场对比，输出差异图
 
@@ -19,6 +20,7 @@ import numpy as np
 import sw_com
 from sw_forge_runtime import _abs_path, _need, log, _sw
 import ref_analysis as ra
+import mesh_geom as mg
 import mesh_io_extra as mio
 import blender_mesh_io as bmio
 import mesh_repair as mrp
@@ -1020,9 +1022,236 @@ def import_step(args):
     return result
 
 
+def _tooth_axis_plane(axis, value):
+    """轴对齐截面：返回 (平面点, 法向, 二维投影函数, 三维中心重建函数)。"""
+    if axis == "x":
+        return [value, 0.0, 0.0], [1.0, 0.0, 0.0], lambda p: p[:, [1, 2]], lambda cu, cv: [value, cu, cv]
+    if axis == "y":
+        return [0.0, value, 0.0], [0.0, 1.0, 0.0], lambda p: p[:, [0, 2]], lambda cu, cv: [cu, value, cv]
+    return [0.0, 0.0, value], [0.0, 0.0, 1.0], lambda p: p[:, [0, 1]], lambda cu, cv: [cu, cv, value]
+
+
+def _radial_tooth_metrics(pts2, min_teeth, max_teeth, sample_count=4096):
+    """对单条闭合环做径向重采样 + FFT 找主导齿频，返回齿数/拟合度/径向范围。"""
+    pts = np.asarray(pts2, dtype=float)
+    if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) < 6:
+        return None
+    center = (pts.min(axis=0) + pts.max(axis=0)) / 2.0
+    dx = pts[:, 0] - center[0]
+    dy = pts[:, 1] - center[1]
+    ang = np.arctan2(dy, dx)
+    rad = np.hypot(dx, dy)
+    live = rad > 1e-9
+    if int(np.count_nonzero(live)) < 6:
+        return None
+    ang, rad = ang[live], rad[live]
+    order = np.argsort(ang)
+    ang, rad = ang[order], rad[order]
+    grid = np.linspace(-math.pi, math.pi, sample_count, endpoint=False)
+    ang_ext = np.concatenate([ang, [ang[0] + 2.0 * math.pi]])
+    rad_ext = np.concatenate([rad, [rad[0]]])
+    prof = np.interp(grid, ang_ext, rad_ext)
+    mean_r = float(prof.mean())
+    if mean_r <= 1e-9:
+        return None
+    fft = np.fft.rfft(prof - mean_r)
+    amp = np.abs(fft)
+    amp[0] = 0.0
+    hi = int(min(max_teeth, len(amp) - 2, sample_count // 4))
+    lo = int(max(2, min_teeth))
+    if hi < lo:
+        return None
+    teeth = int(np.argmax(amp[lo:hi + 1]) + lo)
+    # 用 k、2k、3k 谐波拟合周期轮廓，R² 衡量“等距重复齿形”的可靠程度
+    idx = np.arange(sample_count, dtype=float)
+    cols = []
+    for h in (1, 2, 3):
+        kk = teeth * h
+        if kk < len(amp):
+            theta = 2.0 * math.pi * kk * idx / sample_count
+            cols.append(np.cos(theta))
+            cols.append(np.sin(theta))
+    if not cols:
+        return None
+    design = np.column_stack(cols)
+    coef, _res, _rank, _sv = np.linalg.lstsq(design, prof - mean_r, rcond=None)
+    fit = design @ coef + mean_r
+    ss_tot = float(np.sum((prof - mean_r) ** 2))
+    fit_r2 = 1.0 - float(np.sum((prof - fit) ** 2)) / ss_tot if ss_tot > 1e-12 else 0.0
+    p_low, p_high = np.percentile(prof, [1.0, 99.0])
+    r_root = float(p_low)
+    r_tip = float(p_high)
+    height_ratio = (r_tip - r_root) / mean_r
+    amp_ratio = float(amp[teeth] / (np.sqrt(np.sum(amp ** 2)) + 1e-12))
+    return {
+        "center2": [float(center[0]), float(center[1])],
+        "teeth": teeth,
+        "rMin": float(prof.min()),
+        "rMax": float(prof.max()),
+        "rLow": r_root,
+        "rHigh": r_tip,
+        "meanR": mean_r,
+        "fitR2": float(fit_r2),
+        "heightRatio": float(height_ratio),
+        "ampRatio": amp_ratio,
+    }
+
+
+def mesh_tooth_profile(args):
+    """通用单截面齿形识别：扫描闭合环，找周期性径向齿形并估算齿顶/齿根/分度圆/模数。"""
+    path = _abs_path(_need(args, "path"))
+    try:
+        loaded = ra.load_mesh_components(path)
+    except Exception as exc:  # noqa: BLE001
+        _raise(exc)
+    try:
+        tris, picked = _component_or_combine(loaded, args.get("component"))
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, sw_com.SwError):
+            raise
+        _raise(exc)
+    flat = np.asarray(tris, dtype=float).reshape(-1, 3)
+    axis = str(args.get("axis") or "z").strip().lower()
+    if axis not in ("x", "y", "z"):
+        raise sw_com.SwError("BAD_REQUEST：axis 只支持 x / y / z（收到 %r）" % (args.get("axis"),))
+    axis_index = {"x": 0, "y": 1, "z": 2}[axis]
+    raw_value = args.get("value")
+    if raw_value in (None, ""):
+        raw_value = args.get("z")
+    if raw_value in (None, ""):
+        value = float((flat[:, axis_index].min() + flat[:, axis_index].max()) / 2.0)
+    else:
+        try:
+            value = float(raw_value)
+        except (TypeError, ValueError):
+            raise sw_com.SwError("BAD_REQUEST：value/z 必须是数字（截面坐标 mm）")
+    if not math.isfinite(value):
+        raise sw_com.SwError("BAD_REQUEST：value/z 必须是有限数字")
+    try:
+        min_teeth = int(args.get("minTeeth") if args.get("minTeeth") not in (None, "") else 5)
+        max_teeth = int(args.get("maxTeeth") if args.get("maxTeeth") not in (None, "") else 200)
+        min_fit = float(args.get("minFitR2") if args.get("minFitR2") not in (None, "") else 0.75)
+        min_height = float(args.get("minHeightRatio") if args.get("minHeightRatio") not in (None, "") else 0.025)
+        max_height = float(args.get("maxHeightRatio") if args.get("maxHeightRatio") not in (None, "") else 0.9)
+    except (TypeError, ValueError):
+        raise sw_com.SwError("BAD_REQUEST：minTeeth/maxTeeth/minFitR2/minHeightRatio/maxHeightRatio 参数类型不对")
+    if min_teeth < 3 or max_teeth <= min_teeth:
+        raise sw_com.SwError("BAD_REQUEST：齿数范围无效（要求 3 ≤ minTeeth < maxTeeth ≤ 1000）")
+    max_teeth = min(max_teeth, 1000)
+
+    plane_point, plane_normal, project2d, center3d = _tooth_axis_plane(axis, value)
+    mesh = mg.Mesh(tris, path)
+    try:
+        section = mg.section_mesh(mesh, plane_point, plane_normal, include_svg=False)
+    except mg.MeshError as exc:
+        raise sw_com.SwError("BAD_REQUEST：截面计算失败：%s" % exc)
+    warnings = list(section.get("warnings") or [])
+    candidates = []
+    best_rejected = None
+    for loop in section.get("loops") or []:
+        if not loop.get("closed") or not loop.get("pointsMm"):
+            continue
+        pts2 = project2d(np.asarray(loop["pointsMm"], dtype=float))
+        metrics = _radial_tooth_metrics(pts2, min_teeth, max_teeth)
+        if not metrics:
+            continue
+        kind = loop.get("kind")
+        # 外轮廓对应的周期齿为外齿；孔轮廓上的周期齿为内齿
+        tooth_type = "internal" if kind == "hole" else "external"
+        valid = (
+            metrics["fitR2"] >= min_fit
+            and min_height <= metrics["heightRatio"] <= max_height
+        )
+        row = {
+            "loopId": loop.get("id"),
+            "loopKind": kind,
+            "toothType": tooth_type,
+            "valid": bool(valid),
+            **metrics,
+        }
+        if valid:
+            row["score"] = metrics["fitR2"] * min(1.0, metrics["heightRatio"] / 0.05)
+            candidates.append((row, loop))
+        else:
+            if best_rejected is None or metrics["fitR2"] > best_rejected["fitR2"]:
+                best_rejected = row
+    if not candidates:
+        detail = ""
+        if best_rejected:
+            detail = "；最佳候选 loop#%s(%s)：齿数≈%d，拟合R²=%.3f，径向起伏比=%.3f" % (
+                best_rejected.get("loopId"), best_rejected.get("loopKind"),
+                best_rejected["teeth"], best_rejected["fitR2"], best_rejected["heightRatio"])
+        raise sw_com.SwError(
+            "NO_TOOTH_PROFILE：%s 截面 %s=%.3f mm 未识别到周期性齿形（扫描闭合环 %d 条%s；阈值 R²≥%.2f，径向起伏比 %.3f~%.3f）" %
+            (picked[0]["name"], axis, value, int(section.get("closedLoopCount") or 0), detail,
+             min_fit, min_height, max_height))
+    candidates.sort(key=lambda item: item[0]["score"], reverse=True)
+    best, loop = candidates[0]
+    tooth_type = best["toothType"]
+    teeth = best["teeth"]
+    r_low, r_high = best["rLow"], best["rHigh"]
+    if tooth_type == "external":
+        r_tip, r_root = r_high, r_low
+    else:
+        r_tip, r_root = r_low, r_high
+    tip_d, root_d = 2.0 * r_tip, 2.0 * r_root
+    if tooth_type == "external":
+        m_tip = tip_d / (teeth + 2.0)
+        m_root = root_d / (teeth - 2.5) if teeth > 2.5 else None
+    else:
+        m_tip = tip_d / (teeth - 2.0) if teeth > 2.0 else None
+        m_root = root_d / (teeth + 2.5)
+    module_terms = [v for v in (m_tip, m_root) if v is not None and math.isfinite(v) and v > 0]
+    module_mm = float(sum(module_terms) / len(module_terms)) if module_terms else 0.0
+    spread = 0.0
+    if len(module_terms) == 2 and module_mm > 0:
+        spread = abs(module_terms[0] - module_terms[1]) / module_mm
+        if spread > 0.15:
+            warnings.append(
+                "齿顶/齿根按标准全齿高反算的模数相差 %.1f%%（%.3f / %.3f mm），齿高可能非标或存在变位；"
+                "分度圆直径与模数仅供参考" % (spread * 100.0, module_terms[0], module_terms[1]))
+    fit_r2 = best["fitR2"]
+    confidence = "high" if fit_r2 >= 0.90 and spread <= 0.15 else ("medium" if fit_r2 >= 0.80 else "low")
+    if confidence == "low":
+        warnings.append("齿形周期拟合 R²=%.3f 偏低，齿数/齿顶齿根直径需用切片图或测量工具复核" % fit_r2)
+    center_mm = center3d(best["center2"][0], best["center2"][1])
+    out = {
+        "ok": True,
+        "path": os.path.abspath(path),
+        "component": picked[0]["name"],
+        "componentIndex": picked[0]["index"],
+        "axis": axis,
+        "valueMm": float(round(value, 4)),
+        "planePointMm": [float(round(v, 4)) for v in plane_point],
+        "planeNormal": plane_normal,
+        "loopId": best["loopId"],
+        "loopKind": best["loopKind"],
+        "toothType": tooth_type,
+        "teeth": int(teeth),
+        "centerMm": [float(round(v, 4)) for v in center_mm],
+        "tipRadiusMm": float(round(r_tip, 4)),
+        "rootRadiusMm": float(round(r_root, 4)),
+        "tipDiameterMm": float(round(tip_d, 4)),
+        "rootDiameterMm": float(round(root_d, 4)),
+        "toothHeightMm": float(round(r_tip - r_root, 4)),
+        "meanRadiusMm": float(round(best["meanR"], 4)),
+        "moduleMm": float(round(module_mm, 4)),
+        "pitchDiameterMm": float(round(module_mm * teeth, 4)),
+        "circularPitchMm": float(round(math.pi * module_mm, 4)),
+        "moduleBasis": "standard full-depth assumption（外齿 ha*=1, c*=0.25；内齿反向）",
+        "fitR2": float(round(fit_r2, 4)),
+        "heightRatio": float(round(best["heightRatio"], 4)),
+        "confidence": confidence,
+        "loopsScanned": int(section.get("closedLoopCount") or 0),
+        "warnings": warnings,
+    }
+    return out
+
+
 OPS = {
     "mesh_components": mesh_components,
     "mesh_slice": mesh_slice,
+    "mesh_tooth_profile": mesh_tooth_profile,
     "mesh_views": mesh_views,
     "mesh_shape_compare": mesh_shape_compare,
     "mesh_convert": mesh_convert,

@@ -2,8 +2,8 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 103,
-    "ops": 143,
+    "tools": 104,
+    "ops": 144,
     "mcpTools": 3,
     "opOnly": 40,
     "byPackage": {
@@ -20,8 +20,8 @@
         "ops": 10
       },
       "mesh": {
-        "tools": 12,
-        "ops": 13
+        "tools": 13,
+        "ops": 14
       },
       "param": {
         "tools": 5,
@@ -1080,6 +1080,19 @@
       }
     },
     {
+      "name": "sw_mesh_tooth_profile",
+      "package": "mesh",
+      "file": "packages/mesh/lib/tools/reverse.js",
+      "ops": [
+        "mesh_tooth_profile"
+      ],
+      "support": {
+        "level": "beta",
+        "reason": "对应离线 mesh_tooth_profile：单截面内外齿齿数、齿顶/齿根与模数/分度圆估算；非齿形截面报错，压力角/螺旋角/变位不估算",
+        "since": "0.2.6"
+      }
+    },
+    {
       "name": "sw_mesh_views",
       "package": "mesh",
       "file": "packages/mesh/lib/tools/reverse.js",
@@ -2129,6 +2142,17 @@
       }
     },
     {
+      "name": "mesh_tooth_profile",
+      "package": "mesh",
+      "file": "packages/mesh/py/ops_reverse.py",
+      "doc": "通用单截面齿形识别：扫描闭合环，找周期性径向齿形并估算齿顶/齿根/分度圆/模数。",
+      "support": {
+        "level": "beta",
+        "reason": "离线单截面齿形识别：径向重采样+FFT 数齿、齿顶/齿根直径与标准全齿高假设下的模数/分度圆估算；只支持轴对齐单截面直齿/内齿，不测压力角、螺旋角或变位系数",
+        "since": "0.2.6"
+      }
+    },
+    {
       "name": "mesh_views",
       "package": "mesh",
       "file": "packages/mesh/py/ops_reverse.py",
@@ -2596,21 +2620,21 @@
     "counts": {
       "tools": {
         "stable": 90,
-        "beta": 13,
+        "beta": 14,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
         "stable": 120,
-        "beta": 22,
+        "beta": 23,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
         "stable": 210,
-        "beta": 35,
+        "beta": 37,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
@@ -2697,6 +2721,11 @@
         "reason": "版本不适配：SW2024 SurfaceFromMesh 恒失败，需 SW2022 及以下；未注册 JS 工具，仅保留 op 入口",
         "since": "0.2.3"
       },
+      "mesh_tooth_profile": {
+        "level": "beta",
+        "reason": "离线单截面齿形识别：径向重采样+FFT 数齿、齿顶/齿根直径与标准全齿高假设下的模数/分度圆估算；只支持轴对齐单截面直齿/内齿，不测压力角、螺旋角或变位系数",
+        "since": "0.2.6"
+      },
       "mesh_views": {
         "level": "beta",
         "reason": "离线三视图轮廓栅格出图，供人工/视觉复核；不是带材质光照的完整渲染",
@@ -2776,6 +2805,11 @@
         "level": "beta",
         "reason": "对应离线 mesh_slice：任意轴向平面切片轮廓与面积；复杂自交/共面孔待扩展验证",
         "since": "0.2.3"
+      },
+      "sw_mesh_tooth_profile": {
+        "level": "beta",
+        "reason": "对应离线 mesh_tooth_profile：单截面内外齿齿数、齿顶/齿根与模数/分度圆估算；非齿形截面报错，压力角/螺旋角/变位不估算",
+        "since": "0.2.6"
       },
       "sw_mesh_views": {
         "level": "beta",

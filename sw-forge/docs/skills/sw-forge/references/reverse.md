@@ -9,6 +9,7 @@
 | `sw_mesh_components` / `mesh_components` | 拆 STL / 3MF（含 Bambu/Orca production 扩展的多 `.model` 与矩阵变换，读取 `model_settings.config` 对象名）以及 OBJ / PLY / OFF / GLB / glTF 组件并统计：三角面、顶点、包围盒、尺寸、面积、体积、水密。单文件 STL 内多个不连通壳体自动按连通壳体拆成 `index:0..N` 组件（名称 `<文件名>_shellN`）；多组件用 `component` 按索引或名称片段选件。单 STL 要质心/边界边/非流形边/壳体数/Euler 特征/genus 深拓扑统计时改走 `measure kind=part`（共用 `mesh_geom.part_stats` 内核）。 |
 | `sw_mesh_slice` / `mesh_slice` | 轴对齐 X/Y/Z 平面切片：`axis` + `values:[mm...]`，多值批量、多组件/多格式（经 `load_mesh_components`），返回闭合轮廓环、环数、面积、周长、UV 包围盒；`outPng` 输出轮廓拼图。用于多格式/多组件批量切片。任意平面单截面、孔分类/孔心孔距/SVG 用 `measure kind=section`；两者共用 `mesh_geom.section_mesh` 内核。`sw_forge_measure_mesh` 的 `part / section / closest / gap / thickness / angle(probe)` 同样支持单 STL 多连通壳选件：A 侧用 `component`（别名 `componentA`），B 侧用 `componentB`，同一 STL 可分别测两个壳体（无需先拆件导出）。 |
 | `sw_mesh_views` / `mesh_views` | 三视图（`top` / `front` / `right`）轮廓栅格出图到 PNG，返回各视图面积与范围；用于人工/视觉模型对照。不是带光照材质渲染。 |
+| `sw_mesh_tooth_profile` / `mesh_tooth_profile` | 通用单截面齿形识别：对所选网格沿 `axis`（x/y/z）在 `value` 处切一条闭合截面，扫描所有轮廓环，用径向重采样 + FFT 找周期齿频并谐波拟合，返回内外齿、齿数、齿顶/齿根直径、齿高、中心，以及标准全齿高假设下的模数、分度圆、周节估算和 R²/置信度。非齿形截面报 `NO_TOOTH_PROFILE`；不估算压力角/螺旋角/变位系数。 |
 | `sw_mesh_shape_compare` / `mesh_shape_compare` | 目标网格 vs 参考网格：三视图轮廓 IoU、缺失/多余面积、高度场差值（平均/P95/最大/超 `heightTolMm` 面积）、包围盒三轴尺寸差；`outPng` 输出每视图三联差异图（红=参考有目标缺，蓝=目标多出，绿=重合）。参考是多组件 3MF 时自动逐组件打分选最佳；可指定 `referenceComponent`。 |
 | `sw_mesh_convert` / `mesh_convert` | 离线多格式转换：STL / 3MF / OBJ / PLY / OFF / GLB / glTF → `.stl`（合并网格）或 `.3mf`（保留对象名/多组件，mm）。写后自动回读校验面数与包围盒，返回 `receipt`（bytes / sha256）和 `readback`；目标已存在默认拒绝，需 `overwrite:true`。 |
 | `sw_cad_to_mesh` / `cad_to_mesh` | SolidWorks 外来 CAD 中转：STEP / STP / IGS / IGES → `.stl`（mm）。走 `GetImportFileData + LoadFile4` 导入临时零件（OpenDoc6 对外来 CAD 返回 2097152），导出后立即关闭不改源文件；STL 写后离线回读校验面数/包围盒并返回回执。STEP 已实机验证，IGES 同路径待样本。 |
@@ -42,6 +43,7 @@
 6. 模板逆向/重建：`sw_op template_reverse {source:"E:\\...模板.SLDPRTDOT", out:"E:\\...重建.SLDPRT", mode:"rebuild", manifestOut:"E:\\...manifest.json"}`。只要特征树/草图段/尺寸清单用 `mode:"extract"`；`overwrite:true` 才允许覆盖已存在的 `out`，源文件只读不改。
 7. 外部 STEP/IGES 接续建模：`sw_import_step {path:"来件.step", out:"来件_可编辑.sldprt", expectSolids:1}`，导入后得到可编辑实体（可再用 `sw_forge_build`/`sw_feat_*` 修改）；只要网格参考走 `sw_cad_to_mesh`。
 8. 3D 打印前网格处理：`sw_mesh_repair {path:"脏.stl", out:"clean.stl", fillHoles:16, targetFacets:20000}`；补洞上限、减面目标与修复前后报告都在回包中，减面未达到目标会如实写 `decimateTargetReached:false` 并告警，不静默替换目标。
+9. 齿轮逆向先识别截面：`sw_mesh_tooth_profile {path:"gear.stl", component:0, axis:"z", value:11}` 取齿数、内外齿、齿顶/齿根直径与模数估算，再用 `measure kind=section` / 切片图核对。
 
 ## mesh_repair 口径
 
@@ -60,6 +62,14 @@
 - 重建方式：`IPartDoc.InsertPart2(source_copy, 1|512)`（导入实体 + 断链接），生成独立 `.SLDPRT`；随后删除临时源副本再重开目标件 `ForceRebuild3`，比较实体/曲面数、实体包围盒、体积、面积、总面数、总边数与结构摘要（草图段+尺寸）。`solidBoxMm` 只比实体体，不拿含草图的 `partBox` 比。
 - 限制：当前是**几何级派生重建**，保留原特征树（输出树比源件多 `BrokenDerivedPartFolder` 包裹项，故 `featureCount` +2，但 `coreFeatureCount` 与 `structureDigest` 一致）和全部草图尺寸；不是从零逐特征重画，也不保证把复杂曲面链改写成另一套独立参数化特征序列。目标格式只支持 `.SLDPRT`（SW2024 直接另存 `.SLDPRTDOT` 会被拒绝）。
 - 已知实测：双钩船锚模板（7 草图 / 25 驱动尺寸 / 12 个实体+曲面特征 / 旋转1），重建件体积与面积差 0 mm³/mm²、实体包围盒差 0 mm、总面 21、总边 45，全部 checks 通过。
+
+## mesh_tooth_profile 口径
+
+- **输入**：`path`（STL/3MF/OBJ/PLY/OFF/GLB/glTF）、`component`（多组件/多壳选件）、`axis`（默认 `z`）、`value`（沿轴坐标 mm，别名 `z`；省略取所选零件包围盒中点）。`minTeeth/maxTeeth` 默认 `5..200`，`minFitR2` 默认 `0.75`，`minHeightRatio/maxHeightRatio` 默认 `0.025..0.9`。
+- **识别方法**：复用 `mesh_geom.section_mesh` 取闭合轮廓；每条环按包围盒中心做 4096 点等角径向重采样，FFT 在齿数范围内找最强周期峰，再用 `k/2k/3k` 谐波拟合算 R²。外轮廓有效峰判外齿，孔轮廓有效峰判内齿。径向起伏比过小（圆）、过大（星形/支架）或 R² 不足的环被拒绝；多个有效环取拟合最佳者。
+- **输出**：`toothType`（external/internal）、`teeth`、`centerMm`、`tipDiameterMm`、`rootDiameterMm`、`tipRadiusMm`、`rootRadiusMm`、`toothHeightMm`、`meanRadiusMm`、`moduleMm`、`pitchDiameterMm`、`circularPitchMm`、`fitR2`、`heightRatio`、`confidence`、`warnings`。
+- **模数假设**：外齿 `tipD=m(z+2)`、`rootD=m(z-2.5)`；内齿 `tipD=m(z-2)`、`rootD=m(z+2.5)`，两式反算平均。两式相差 >15% 时告警“齿高可能非标/变位，分度圆与模数仅供参考”；非标准齿形不要把它当设计真值。
+- **边界**：只处理轴对齐单截面直齿/内齿；不测压力角、螺旋角、变位系数、齿距累积误差；截面落在腹板/台阶/轴段时可能没有周期齿形而报 `NO_TOOTH_PROFILE`，换到齿段中部的 `value` 重试。齿数/直径最终仍应结合切片图和 `measure kind=section` 复核。
 
 ## 口径限制
 
