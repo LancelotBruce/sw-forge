@@ -31,19 +31,27 @@
 | §8 汇总 | `verify_delivery` 次数与末次 `ok`/`code`（缺了要补跑，不得用旧回执冒充） |
 | §9 证据索引 | 每个文档最后一次成功 `save`/`export` 的 `res.receipt.sha256`，并**重算盘上 sha256** 比对 |
 
-比对结论三种：`MATCH` / `SHA_MISMATCH`（save 之后文件又被改，交付必须重新验）/ `FILE_MISSING`（导出件没落盘，直接判失败）。
+比对结论四种：`MATCH` / `SHA_MISMATCH`（save 之后文件又被改，交付必须重新验）/ `FILE_MISSING`（导出件没落盘，直接判失败；**测试件按验收流程已删时也会是这一态，须在备注写明"删除前 sha 与回执一致"**）/ `NO_RECEIPT_SHA`（回执没带 sha，补跑）。
+
+> **一次验收 ≠ 一个 run 文件**（2026-12-28 实测）：同一次验收的 op 会被桥切进多个 `run-*.jsonl`（当天散在 `204951-4784` / `210201-15996` / `210257-35448` 三个文件）。只用 `--run-log latest` 会只统计到最后一段（3 op / 0 失败），把 20 op / 5 失败的真实情况丢掉。**默认按多文件 + 时间窗取证据。**
+
+> **并发会话会污染同窗口的日志**：别的会话在自己的 run 文件里写 `journal_mark`、甚至 `SW_INSTANCE_MISMATCH` 的 op，合并后可能落进同一时间窗。脚本不猜来源，只做时间窗过滤；**填表时要把非本次的轮次（mark 内容明显不属于本项）在 §4 结论列标注"并发会话，不计入本次"**，并在 §3 文档清单里划掉不属于本轮的文档。
 
 ## 4. 用法
 
 ```powershell
-# 最新 run 自动出骨架
+# 最新 run 自动出骨架（只适合单人干净环境）
 D:\Python\python.exe scripts\evidence_pack.py --run-log latest --item T13 --sw-version "SW2025 SP5.0"
 
-# 指定日志并落指定路径
-D:\Python\python.exe scripts\evidence_pack.py --run-log "<work>\logs\run-20261228-192811-48092.jsonl" `
-  --record-id ACC-20261228-01 --runtime "D:\Forge Dock\sw-forge（已同步 reload）" --out-dir "<本轮新建输出目录>"
+# 推荐：多文件（recent:N / glob 也行）+ 时间窗，把并发 op 剔掉
+D:\Python\python.exe scripts\evidence_pack.py --run-log "recent:4" `
+  --since "2026-12-28 20:55:32" --until "2026-12-28 21:03:20" `
+  --record-id ACC-20261228-01 --item T35 --sw-version "SW2025 SP5.0" --runtime "<副本>（已同步 reload）" --out-dir "<本轮新建输出目录>"
 
-# 离线自检（3 夹具：全成功 / 含失败+坏行+sha 不符 / 渲染留 TODO），不连 SW
+# 直接点名多个文件（分号或逗号分隔）
+D:\Python\python.exe scripts\evidence_pack.py --run-log "<a.jsonl>;<b.jsonl>"
+
+# 离线自检（4 夹具：全成功 / 含失败+坏行+sha 不符 / 渲染留 TODO / 跨 run 合并+时间窗），不连 SW
 D:\Python\python.exe scripts\evidence_pack.py --check
 ```
 
@@ -61,4 +69,6 @@ D:\Python\python.exe scripts\evidence_pack.py --check
 - 用 `status` 的“开着且干净”当验收证据 —— 不算，必须有 `verify_delivery` 回执；
 - 拿旧 run 的 sha256 写新回执 —— 脚本 §9 会因 `SHA_MISMATCH` 暴露；
 - 失败轮删掉只留成功轮 —— 漏看率与 robustness 都会失真；
+- 只用 `--run-log latest` 就下结论 —— 桥会把一次验收切成多个 run，漏段即漏失败；
+- 不设 `--since/--until` 就合并多文件 —— 并发会话的 op 会被算成本次证据；
 - 把离线 deterministic 通过率写成生产 SLA —— 不是一回事。
