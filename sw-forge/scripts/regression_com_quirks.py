@@ -26,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 PACKAGES = ROOT / "packages"
 LIVE_CACHE = ROOT.parents[1] / "work" / "logs" / "com_quirks_report.json"
+LIVE_DATA = HERE / "data" / "com_quirks_live.json"   # 实机结论入库（跟脚本一起走 git，D/装机件都能读到）
 
 
 def _claim(cid, group, title, symbol, requires, window=40, live=False, na_reason="",
@@ -402,16 +403,25 @@ def verdict_from_live(live):
     return {"status": "补探针", "summary": "探针未得到可用结论，见 probe/close 字段"}
 
 
+def _load_live_verdict():
+    """找上次 --live 的实机结论：先读脚本旁的 data 文件（随 git / 运行副本走），再回落到 work\\logs 报告。"""
+    for src in (LIVE_DATA, LIVE_CACHE):
+        if not src.exists():
+            continue
+        try:
+            cached = json.loads(src.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        verdict = cached.get("liveVerdict") or cached.get("verdict")
+        if verdict and verdict.get("status") == "已覆盖":
+            return verdict, src
+    return None, None
+
+
 def apply_cached_live(report):
-    """静态模式：若历史上跑过 --live 并留了报告，把它的实机结论并进来，避免静态跑与文档口径打架。"""
-    if not LIVE_CACHE.exists():
-        return None
-    try:
-        cached = json.loads(LIVE_CACHE.read_text(encoding="utf-8"))
-    except Exception as exc:
-        return "读缓存失败：%s" % exc
-    verdict = cached.get("liveVerdict")
-    if not verdict or verdict.get("status") != "已覆盖":
+    """静态模式：若历史上跑过 --live，把它的实机结论并进来，避免静态跑与文档口径打架。"""
+    verdict, src = _load_live_verdict()
+    if not verdict:
         return None
     hit = None
     for row in report["checks"]:
@@ -424,9 +434,10 @@ def apply_cached_live(report):
         return None
     report["counts"] = {key: sum(1 for row in report["checks"] if row["status"] == key)
                         for key in _STATUS_ORDER}
-    report["liveCache"] = {"path": str(LIVE_CACHE), "at": verdict.get("at"),
+    report["liveCache"] = {"path": str(src), "at": verdict.get("at"),
                            "summary": verdict.get("summary")}
-    return "已合并历史 --live 结论（%s）：select_paths → 已覆盖" % (verdict.get("at") or "?")
+    return "已合并历史 --live 结论（%s，来源 %s）：select_paths → 已覆盖" % (
+        verdict.get("at") or "?", src.name)
 
 
 def main(argv=None):
@@ -452,6 +463,25 @@ def main(argv=None):
             counts = {key: sum(1 for row in report["checks"] if row["status"] == key)
                       for key in _STATUS_ORDER}
             report["counts"] = counts
+            try:
+                LIVE_DATA.parent.mkdir(parents=True, exist_ok=True)
+                probe = (live.get("probe") or {})
+                LIVE_DATA.write_text(json.dumps({
+                    "schema": "sw-forge.com-quirks-live.v1",
+                    "claim": "feature_by_name_select2",
+                    "at": verdict["at"],
+                    "verdict": verdict,
+                    "probe": {k: probe.get(k) for k in (
+                        "topChainCount", "topChainHasTarget", "featureByNameFound",
+                        "targetType", "select2Ret", "selectionCountAfterSelect2",
+                        "selectionCountAfterClear")},
+                    "feature": live.get("feature"),
+                    "docName": live.get("docName"),
+                    "solidworks": live.get("version") or "",
+                }, ensure_ascii=False, indent=2), encoding="utf-8")
+                print("实机结论已写入：%s" % LIVE_DATA)
+            except Exception as exc:
+                print("实机结论写盘失败（不影响本次结论）：%s" % exc)
             print("LIVE 探针：%s" % verdict["summary"])
             print("改写对照项 select_paths → %s" % verdict["status"])
         else:

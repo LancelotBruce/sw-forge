@@ -109,4 +109,4 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 **2026-12-28 实机闭环**：`FeatureByName` + `Select2` 这条已实测通过（临时件上造「装饰螺纹线1」，顶层链看不到、按名取到后 `Select2` 回 True 且选择集可清），不再算缺口；本仓仍以“按名取对象直接操作”为主，需要“树里选中”时用 `FeatureByName` + `Select2` 即可。
 
-`--live` 实机探针（2026-12-28 已实装并通过）：桥内 `dev_new`→`build`→`cosmetic_thread` 造临时件，独立进程直连 COM 做 `FeatureByName`/`Select2`/选择集计数/清空，结束 `close save:false` + `doc_delete` 断言无残留。探针期间新发现一条动态派发怪癖：**无参方法在取属性时已自动调用**（`GetTitle`/`FirstFeature`/`GetNextFeature`/`GetTypeName2` 取到的就是值，再补 `()` 报 `-2147352573 找不到成员`），带参方法（`FeatureByName`/`Select2`/`ClearSelection2`/`GetSelectedObjectCount2`）才需要调用。
+`--live` 实机探针（2026-12-28 已实装并通过）：桥内 `dev_new`→`build`→`cosmetic_thread` 造临时件，独立进程直连 COM 做 `FeatureByName`/`Select2`/选择集计数/清空，结束 `close save:false` + `doc_delete` 断言无残留。探针期间新发现一条动态派发怪癖：**无参方法在取属性时已自动调用**（`GetTitle`/`FirstFeature`/`GetNextFeature`/`GetTypeName2` 取到的就是值，再补 `()` 报 `-2147352573 找不到成员`），带参方法（`FeatureByName`/`Select2`/`ClearSelection2`/`GetSelectedObjectCount2`）才需要调用。；实机结论落 `scripts\data\com_quirks_live.json`（随 git 与运行副本走），静态跑会读它把该项直接判为已覆盖，D 副本无 `work\logs` 也是 10/0/0。

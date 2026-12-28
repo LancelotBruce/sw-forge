@@ -1,0 +1,23 @@
+{
+  "schema": "sw-forge.com-quirks-live.v1",
+  "claim": "feature_by_name_select2",
+  "at": "2026-12-28 08:20（实机）",
+  "verdict": {
+    "status": "已覆盖",
+    "summary": "FeatureByName 取到「装饰螺纹线1」后 Select2 回 True，选择集 1→0 可清；顶层链确不含该注解特征（20 项里找不到）",
+    "advice": "注解特征可以按名取出并选中，需要「树里选中」的场景直接用 FeatureByName+Select2",
+    "at": "2026-12-28 08:20（实机）"
+  },
+  "probe": {
+    "topChainCount": 20,
+    "topChainHasTarget": false,
+    "featureByNameFound": true,
+    "targetType": "CosmeticThread",
+    "select2Ret": true,
+    "selectionCountAfterSelect2": 1,
+    "selectionCountAfterClear": 0
+  },
+  "feature": "装饰螺纹线1",
+  "docName": "测试_COM注解选中_04",
+  "solidworks": "SW2025 SP5.0 (build 33.5.0)"
+}
