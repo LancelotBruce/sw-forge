@@ -8,7 +8,7 @@
   - _sketch_face_core 跳过弯曲/非平面面，优先选真正可画草图的平面面；
   - 只有非平面面匹配时给出明确 NO_FACE 诊断，而不是含糊的“草图没开始”。
 
-    D:\\Python\\python.exe scripts\\regression_hole_wizard_face.py
+    python.exe scripts\\regression_hole_wizard_face.py
 """
 from __future__ import annotations
 

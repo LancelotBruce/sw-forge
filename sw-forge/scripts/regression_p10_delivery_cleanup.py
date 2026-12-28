@@ -11,7 +11,7 @@
   C. doc_delete: confirm 门控 + 类型/锁/打开/脏检查 + 真正删盘与回执（fake COM）
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_p10_delivery_cleanup.py
+    python.exe scripts\\regression_p10_delivery_cleanup.py
 """
 from __future__ import annotations
 

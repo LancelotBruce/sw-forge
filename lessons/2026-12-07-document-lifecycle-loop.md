@@ -13,7 +13,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| SW | 2024，`D:\solidworks2024\SOLIDWORKS\SLDWORKS.exe`，32.0.1.0004 |
+| SW | 2024，`C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe`，32.0.1.0004 |
 | 单文档内存 | 约 1.6 GB（`PrivateUsage`） |
 | 单次 close 耗时 | **292 ~ 356 ms** |
 | 一次回收 | **235 MB**（3102 → 2867 MB） |

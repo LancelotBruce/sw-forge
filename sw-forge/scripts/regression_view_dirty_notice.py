@@ -9,7 +9,7 @@
   - 源码接线：ops_view.view / shot.capture_single 调用 dirty_state_fields，
     ops_delivery.verify_delivery 的脏文档报错带 view/capture 提示。
 
-    D:\\Python\\python.exe scripts\\regression_view_dirty_notice.py
+    python.exe scripts\\regression_view_dirty_notice.py
 """
 from __future__ import annotations
 

@@ -90,7 +90,7 @@ def test_blender(tmp):
 
 def test_cad_to_mesh(tmp):
     samples = [
-        r"D:\DSH-MODELING\archive\community-plugins-old-20261221\dsh-cad-harness\library\parts\din127.M3\fit\model.step",
+        os.path.join(os.environ.get("SW_FORGE_WORK", ""), "samples", "model.step"),
     ]
     sample = next((p for p in samples if os.path.isfile(p)), None)
     if not sample:

@@ -5,7 +5,7 @@
 510.0×329.6 mm 放不下，改 A2 成功；A3 网格回退后视图4 压标题栏。
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_t41_layout_fit.py
+    python.exe scripts\\regression_t41_layout_fit.py
 """
 
 from __future__ import annotations

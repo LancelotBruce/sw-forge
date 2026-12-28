@@ -152,7 +152,6 @@ TRANSFORMS: dict[str, list[tuple[str, str, int]]] = {
             r'''- MCP 客户端显示「运行失败」或按钮不刷新时，重启客户端会话即可恢复。''',
             1,
         ),
-        (r'''"path":"E:\\Temp\\v.png"''', r'''"path":"C:\\Temp\\v.png"''', 1),
         (
             r'''1. **全局串行**：一把锁，别并发提交（SW 单实例，选中态全局，并发会让圆角加错边）。这个 SW 不只你在用：面板、宿主、别的会话都会发 `status`/`capture`，会改活动文档、也会让你排到 `BUSY`，不是桥故障。''',
             r'''1. **全局串行**：一把锁，别并发提交（SW 单实例，选中态全局，并发会让圆角加错边）。同一台机器上的其他会话或工具也可能发 `status`/`capture`，会改活动文档、也会让你排到 `BUSY`，不是桥故障。''',
@@ -243,44 +242,16 @@ SOURCE_REPLACEMENTS: list[tuple[str, str]] = [
         r'''旧版桌面端框架会话''',
     ),
     (
-        r'''D:\\Python\\python.exe''',
-        r'''python.exe''',
+        r'''forgedock-monitor-events.jsonl''',
+        r'''monitor-events.jsonl''',
     ),
     (
-        r'''D:\\x''',
-        r'''C:\\Temp\\x''',
+        r'''forge-dock-usage.json''',
+        r'''usage.json''',
     ),
     (
-        r'''D:\\solidworks2024\\SOLIDWORKS\\''',
-        r'''<SolidWorks install>\\SOLIDWORKS\\''',
-    ),
-    (
-        r'''#   pwsh -NoProfile -File scripts\install.ps1 -WorkDir D:\data\sw-forge -Python C:\Python312\python.exe''',
-        r'''#   pwsh -NoProfile -File scripts\install.ps1 -WorkDir C:\Temp\data\sw-forge -Python python.exe''',
-    ),
-    (
-        r'''D:\\Python''',
-        r'''Python''',
-    ),
-    (
-        r'''D:\DevTools\blender''',
-        r'''C:\Temp\Tools\blender''',
-    ),
-    (
-        r'''D:\blender''',
-        r'''C:\Temp\blender''',
-    ),
-    (
-        r'''D:/data/sw-forge''',
-        r'''C:/Temp/data/sw-forge''',
-    ),
-    (
-        r'''"E:\\SW Forge\\work\\out\\xxx.SLDPRT），或用 modelDirs 指定搜索目录。"''',
-        r'''"C:/Temp/work/out/xxx.SLDPRT），或用 modelDirs 指定搜索目录。"''',
-    ),
-    (
-        r'''{exportDxf:"D:\\out\\flat.dxf", overwrite?, includeBendLines?,''',
-        r'''{exportDxf:"C:/Temp/out/flat.dxf", overwrite?, includeBendLines?,''',
+        r'''ForgeDock''',
+        r'''客户端''',
     ),
     (r'''宿主''', r'''外部框架'''),
     (r'''豆包''', r'''客户端'''),

@@ -2,7 +2,7 @@
 """异形孔向导（HoleWzd）回归：tap/pipetap 真向导 + 孔位草图清理 + 改名前置校验。
 
 用法（需要 SolidWorks 已打开、sw-forge 桥在线）：
-    D:\\Python\\python.exe scripts\\regression_hole_wizard.py
+    python.exe scripts\\regression_hole_wizard.py
 
 流程（临时空白件，结束不保存直接关件）：
   1. 80x40x30 方块（96000 mm^3）

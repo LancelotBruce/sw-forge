@@ -2,7 +2,7 @@
 """cad_transform（feat_move_body）离线回归：参数校验 / 轴角→SW 欧拉角 / COM 调用映射。
 
 用法（不需要 SolidWorks，不连接 COM）：
-    D:\\Python\\python.exe scripts\\regression_move_body_cad_transform.py
+    python.exe scripts\\regression_move_body_cad_transform.py
 """
 
 from __future__ import annotations

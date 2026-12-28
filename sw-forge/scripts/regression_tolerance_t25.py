@@ -7,7 +7,7 @@
   3. sw_com.drawing_tolerance 用假 COM 对象走通：写入→回读、清除、失败回滚、回读不一致回滚
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_tolerance_t25.py
+    python.exe scripts\\regression_tolerance_t25.py
 """
 
 from __future__ import annotations

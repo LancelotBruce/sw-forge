@@ -48,8 +48,6 @@ def _candidate_exes():
                 for item in found:
                     yield str(item.resolve())
     roots = [
-        Path(r"D:\DevTools\blender"),
-        Path(r"D:\blender"),
         Path(r"C:\Program Files\Blender Foundation"),
         Path(r"C:\Program Files\Blender"),
     ]

@@ -8,16 +8,16 @@ SW Forge 的桌面旁路辅助工具：**只负责监听、更新检查与 Bug �
 
 ```powershell
 # 直接启动（保留控制台日志）
-D:\Python\python.exe D:\DSH-MODELING\repo\sw-forge\apps\forge-dock\main.py
+python.exe C:\Temp\internal\repo\sw-forge\apps\forge-dock\main.py
 
 # 桌面快捷方式启动（无黑框，走 pythonw）
-# 已创建：E:\Desktop\ForgeDock.lnk
+# 已创建：C:\Temp\ForgeDock.lnk
 ```
 
-依赖：`PySide6-Essentials>=6.8`（已装在本机 `D:\Python`）：
+依赖：`PySide6-Essentials>=6.8`（已装在本机 `python`）：
 
 ```powershell
-D:\Python\python.exe -m pip install -r requirements.txt
+python.exe -m pip install -r requirements.txt
 ```
 
 ### GitHub 身份登录配置
@@ -62,5 +62,5 @@ D:\Python\python.exe -m pip install -r requirements.txt
 ## 自检
 
 ```powershell
-D:\Python\python.exe main.py --selftest
+python.exe main.py --selftest
 ```

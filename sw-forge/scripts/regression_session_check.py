@@ -69,7 +69,7 @@ def case_same_session_ok():
             }},
         "_windows_session_id": lambda pid: sessions.get(int(pid)),
         "_find_process_pids": lambda name: [4321],
-        "find_sw_exe": lambda: r"C:\SW\SLDWORKS.exe",
+        "find_sw_exe": lambda: r"C:\Temp\SW\SLDWORKS.exe",
     }
     checks = with_patches(probes, lambda: health_checks.probe_live_checks(port=47901))
     sess = match(checks, "sw_session")
@@ -90,7 +90,7 @@ def case_no_sw_process_no_noise():
             }},
         "_windows_session_id": lambda pid: 1,
         "_find_process_pids": lambda name: [],
-        "find_sw_exe": lambda: r"C:\SW\SLDWORKS.exe",
+        "find_sw_exe": lambda: r"C:\Temp\SW\SLDWORKS.exe",
     }
     checks = with_patches(probes, lambda: health_checks.probe_live_checks(port=47901))
     expect(match(checks, "sw_live")[0]["status"] == "fail", checks)
@@ -110,7 +110,7 @@ def case_connected_sw_pid_from_status_even_if_tasklist_empty():
             }},
         "_windows_session_id": lambda pid: sessions.get(int(pid)),
         "_find_process_pids": lambda name: [],
-        "find_sw_exe": lambda: r"C:\SW\SLDWORKS.exe",
+        "find_sw_exe": lambda: r"C:\Temp\SW\SLDWORKS.exe",
     }
     checks = with_patches(probes, lambda: health_checks.probe_live_checks(port=47901))
     sess = match(checks, "sw_session")

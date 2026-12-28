@@ -12,7 +12,7 @@
   - ref_plane 检测到偏移不符必须回滚新建基准面并报 REF_PLANE_OFFSET_MISMATCH。
 
 运行：
-  D:\\Python\\python.exe scripts/regression_material_plane_guards.py
+  python.exe scripts/regression_material_plane_guards.py
 """
 from __future__ import annotations
 

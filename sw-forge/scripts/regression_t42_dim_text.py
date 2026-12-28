@@ -4,7 +4,7 @@
 不连接 SolidWorks，用内存假 COM 对象验证逻辑与回读。
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_t42_dim_text.py
+    python.exe scripts\\regression_t42_dim_text.py
 """
 
 from __future__ import annotations

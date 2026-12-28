@@ -6,7 +6,7 @@ reverse_thickness、拔模、非法 selection，以及失败/拒绝不留下特�
 每个用例新建空白临时件，结束丢弃关闭；不触碰用户已打开文档。
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_feat_rib_live.py
+    python.exe scripts\\regression_feat_rib_live.py
 """
 from __future__ import annotations
 

@@ -8,7 +8,7 @@
   - _plane_relation：平行/距离计算
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_assembly_postcheck_p0.py
+    python.exe scripts\\regression_assembly_postcheck_p0.py
 """
 from __future__ import annotations
 

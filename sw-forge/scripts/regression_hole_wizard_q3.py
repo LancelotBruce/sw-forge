@@ -2,7 +2,7 @@
 """Q3 回归：hole_wizard 五类孔所有端条件走真 HoleWzd（普通孔/柱锥沉盲孔/两侧贯通）。
 
 用法（需要 SolidWorks 已打开、sw-forge 桥在线）：
-    D:\\Python\\python.exe scripts\\regression_hole_wizard_q3.py
+    python.exe scripts\\regression_hole_wizard_q3.py
 
 流程（临时件走 dev_new/dev_close，结束删件并删开工卡）：
   1. 120x80x20 方块（192000 mm^3），在顶面打 13 个孔：
@@ -26,7 +26,7 @@ import traceback
 import urllib.request
 
 BASE = "http://127.0.0.1:47901"
-WORK = os.environ.get("SW_FORGE_WORK", r"D:\DSH-MODELING\work")
+WORK = os.environ.get("SW_FORGE_WORK", r"C:\Temp\internal\work")
 
 
 def call(op, args, timeout=300):

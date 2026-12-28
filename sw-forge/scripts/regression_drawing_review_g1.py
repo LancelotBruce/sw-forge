@@ -2,7 +2,7 @@
 """G1 离线回归：工程图图面自检报告（纯规则，不碰 SolidWorks）。
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_drawing_review_g1.py
+    python.exe scripts\\regression_drawing_review_g1.py
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ def base():
         {"name": "D2@草图1", "view": "工程图视图2", "valueMm": 10.0, "texts": ["R"]},
     ]
     model_dims = {
-        "available": True, "model": "测试件", "path": "D:\\tmp\\测试件.SLDPRT",
+        "available": True, "model": "测试件", "path": "C:\\Temp\\测试件.SLDPRT",
         "scanned": 2,
         "dimensions": [
             {"name": "D1@草图1", "marked": True, "valueMm": 18.0},

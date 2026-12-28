@@ -2,7 +2,7 @@
 """T2 离线回归：实体扫描凸台 twist / twist_angle_deg 透传、回读与失败清理。
 
 用法（不需要 SolidWorks，不连接 COM）：
-    D:\\Python\\python.exe scripts\\regression_sweep_twist_t2.py
+    python.exe scripts\\regression_sweep_twist_t2.py
 """
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 """Q5 离线回归：放样前置检查（上视尾草图雷区 + 实体平面按面选不支持）。
 
 不需要 SolidWorks，不连接 COM：
-    D:\\Python\\python.exe scripts\\regression_loft_q5.py
+    python.exe scripts\\regression_loft_q5.py
 """
 
 from __future__ import annotations

@@ -112,8 +112,6 @@ def _sw_exe_candidates():
         for base in (
             rf"{drive}\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe",
             rf"{drive}\SolidWorks\SOLIDWORKS\SLDWORKS.exe",
-            rf"{drive}\solidworks2024\SOLIDWORKS\SLDWORKS.exe",
-            rf"{drive}\SW\SOLIDWORKS\SLDWORKS.exe",
         ):
             out.append(base)
     seen = set()
@@ -225,7 +223,7 @@ def check_pywin32():
         return _mk(
             "pywin32", "fail", "PYWIN32_MISSING",
             "缺少 pywin32（%s）" % (type(exc).__name__,),
-            "用装了 pywin32 的解释器运行桥（如 D:\\Python\\python.exe），或执行："
+            "用装了 pywin32 的解释器运行桥（如 python.exe），或执行："
             "%s -m pip install pywin32" % (sys.executable or "python"),
         )
     return _mk("pywin32", "ok", "", "pywin32（pythoncom / win32com）可用", "")

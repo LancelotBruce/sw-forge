@@ -42,9 +42,9 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 **已装好的连接器（2026-12-13 落地）**
 
-- 名字 `SolidWorks`，传输 **STDIO**：命令 `D:\Python\python.exe`，参数 `D:\DSH-MODELING\repo\sw-forge\packages\core\py\forge_mcp.py`，环境变量留空
+- 名字 `SolidWorks`，传输 **STDIO**：命令 `python.exe`，参数 `C:\Temp\internal\repo\sw-forge\packages\core\py\forge_mcp.py`，环境变量留空
 - 客户端自己管进程：不用端口、不用 token、不用开机自启、不用手动敲命令
-- 详情页「包含的操作」就是 `tools/list` 的结果，正常是 8 条 `sw_*`；日志 `D:\DSH-MODELING\work\logs\forge_mcp.log`
+- 详情页「包含的操作」就是 `tools/list` 的结果，正常是 8 条 `sw_*`；日志 `C:\Temp\internal\work\logs\forge_mcp.log`
 - 要重建（换机器/重装客户端）：豆包 → 设置 → 插件·技能·连接器 → + 添加 → 新建自定义连接器，按上面三行填
 
 **这台机器连接器页的三个怪癖（会误判成“卡死”）**
@@ -60,9 +60,9 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 SolidWorks 是真 COM 单实例。桥是一个常驻 daemon，养着 `forge_server.py` 子进程，一行 JSON 进、一行 JSON 出。
 
 - 地址：`http://127.0.0.1:47901`（仅回环）
-- 代码：`D:\DSH-MODELING\repo\sw-forge\packages\core\py`（改这里就是改能力）
-- 桥本体：`D:\DSH-MODELING\tools\sw-forge-bridge\swd.py`
-- 命令行入口：`D:\DSH-MODELING\tools\sw-forge-bridge\sw.ps1`（`sw health` / `sw ops` / `sw reload`）
+- 代码：`C:\Temp\internal\repo\sw-forge\packages\core\py`（改这里就是改能力）
+- 桥本体：`C:\Temp\internal\tools\sw-forge-bridge\swd.py`
+- 命令行入口：`C:\Temp\internal\tools\sw-forge-bridge\sw.ps1`（`sw health` / `sw ops` / `sw reload`）
 
 ## 调用方式
 
@@ -75,13 +75,13 @@ function SW {
   Invoke-RestMethod -Uri 'http://127.0.0.1:47901/op' -Method Post -Body $bytes -ContentType 'application/json; charset=utf-8'
 }
 SW 'census'
-SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
+SW 'view' '{"views":["front","top","right","iso"],"path":"C:\\Temp\\v.png"}'
 ```
 
 桥没起来时：
 
 ```powershell
-& pwsh -NoProfile -File 'D:\DSH-MODELING\tools\sw-forge-bridge\sw.ps1' -Up
+& pwsh -NoProfile -File 'C:\Temp\internal\tools\sw-forge-bridge\sw.ps1' -Up
 ```
 
 **不要**用 `pwsh -File sw.ps1 <op>` 来做连续调用——每开一个 pwsh 进程多付 1.5 秒，比 op 本身还贵。那是给人手敲用的。
@@ -253,7 +253,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 1. 改 `packages\core\py\*.py`
 2. `& pwsh -NoProfile -File ...\sw.ps1 -Reload`（或 `Invoke-RestMethod -Method Post http://127.0.0.1:47901/reload`）
 3. 下一次 op 请求自动重建子进程，新代码生效
-4. 子进程 stderr 落在 `D:\DSH-MODELING\work\logs\sw-bridge-stderr.log`，也可以 `GET /log?n=60`
+4. 子进程 stderr 落在 `C:\Temp\internal\work\logs\sw-bridge-stderr.log`，也可以 `GET /log?n=60`
 
 **桥自己的事查事件流水**（op `journal source=bridge`，opOnly；原 `sw_forge_log` 已下沉，落盘 `logs\bridge-events-YYYYMMDD.jsonl`，重启不丢、留 30 天）：提交/结束（ok、code、耗时）、`busy`（被谁挡住、挡了多久）、`pending`（窗口到点）、`stalled`（看门狗判无输出）、`reload` / `reload_denied`、`child_spawn` / `child_ready`（几个 op、启动多久）/ `child_exit`（返回码、预期原因还是 `died` 意外、末几行 stderr）。「刚才那步怎么没跑 / 为什么被拒 / 子进程怎么死的」先看这里，别先怀疑 trim 了 SW。命令行等价物：`sw events`。
 
@@ -290,7 +290,7 @@ with sw_com.scratch_part(sw) as doc:   # 退出/异常自动 close_document(disc
 （正名是 `doc`）把 `title` 静默忽略，等于"没点名"→ 一次关掉 3 个文档，含别人正在测的活件。两条一起落：
 
 - **建件即命名**：`new {name:"滚花螺母_v5"}` / `dev_new {name:"圆周阵列"}` 立刻 SaveAs，文档列表里当场有身份：
-  - 测试件 `测试_<方向>_<NN>.SLDPRT`，固定落 `D:\DSH-MODELING\work\tests`（`SW_FORGE_TEST_DIR` 可改），
+  - 测试件 `测试_<方向>_<NN>.SLDPRT`，固定落 `C:\Temp\internal\work\tests`（`SW_FORGE_TEST_DIR` 可改），
     同一方向自动续号（`_01`、`_02`…），复现某次测试用 `index` 钉住编号；
   - 作品/正式件 `名字_v<N>.SLDPRT`（沿用现在的版本号习惯），落 `out\`；
   - 重名不覆盖：已存在直接 `FILE_EXISTS`，要新版本就换号。
@@ -321,7 +321,7 @@ with sw_com.scratch_part(sw) as doc:   # 退出/异常自动 close_document(disc
 
 ## 孔：标准孔与异型孔向导（2026-12-16 Toolbox 接通，feature 包）
 
-本机 Toolbox 从"没注册"变成"已接通"：`HKLM\SOFTWARE\SolidWorks\AddInsStartup\{ED78333F…}` 与 `{ED783340…}` 补上了 `(默认)=1`，`HKLM\SOFTWARE\SolidWorks\AddIns\{同两个}` 补了无名默认值 + `Title`。SW 启动后进程里能看到 `swtoolbox.dll` / `swbrowser.dll` / `HARDWAREU.dll`（32.0.1.0004）。**异型孔向导在 SW 界面里现在能正常用，GB 库（`D:\SOLIDWORKS Data\browser\GB`）齐全**，中文库分支 `lang\chinese-simplified\swbrowser.sldedb` 已补。
+本机 Toolbox 从"没注册"变成"已接通"：`HKLM\SOFTWARE\SolidWorks\AddInsStartup\{ED78333F…}` 与 `{ED783340…}` 补上了 `(默认)=1`，`HKLM\SOFTWARE\SolidWorks\AddIns\{同两个}` 补了无名默认值 + `Title`。SW 启动后进程里能看到 `swtoolbox.dll` / `swbrowser.dll` / `HARDWAREU.dll`（32.0.1.0004）。**异型孔向导在 SW 界面里现在能正常用，GB 库（`C:\ProgramData\SOLIDWORKS\browser\GB`）齐全**，中文库分支 `lang\chinese-simplified\swbrowser.sldedb` 已补。
 
 forge 侧的三个孔入口（都挂在 `sw_feat`，走的是**几何等效**、不吃 Toolbox）：
 
@@ -466,7 +466,7 @@ SW 'hole_std' '{"type":"counterbore","size":"M6","fit":"medium","positions":[[10
 
 ```powershell
 # 前台跑（调试用）
-& D:\Python\python.exe D:\DSH-MODELING\repo\sw-forge\packages\core\py\forge_mcp.py --http 47910 --token 换成随机串
+& python.exe C:\Temp\internal\repo\sw-forge\packages\core\py\forge_mcp.py --http 47910 --token 换成随机串
 # 连接器里填：服务器 URL = http://127.0.0.1:47910/mcp，自定义 Headers: Authorization = Bearer 同一串
 ```
 

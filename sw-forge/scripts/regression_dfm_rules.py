@@ -2,7 +2,7 @@
 """G2 离线回归：DFM JSON 规则包加载、合并、覆盖与非法输入拦截。
 
 用法（不需要 SolidWorks）：
-    D:\\Python\\python.exe scripts\\regression_dfm_rules.py
+    python.exe scripts\\regression_dfm_rules.py
 """
 
 from __future__ import annotations

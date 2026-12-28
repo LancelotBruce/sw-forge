@@ -11,7 +11,7 @@
    fail 抛 SKETCH_GATE_FAILED 并写 refreshHint。
 
 运行：
-  D:\\Python\\python.exe scripts/regression_sketch_gate.py
+  python.exe scripts/regression_sketch_gate.py
 """
 from __future__ import annotations
 

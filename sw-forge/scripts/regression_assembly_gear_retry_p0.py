@@ -8,7 +8,7 @@
   - 连续失败最终报错仍带 matesBefore/matesAfter/attempts/rollback
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_assembly_gear_retry_p0.py
+    python.exe scripts\\regression_assembly_gear_retry_p0.py
 """
 from __future__ import annotations
 

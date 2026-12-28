@@ -30,7 +30,7 @@
 - 新增 `scripts/evidence_pack.py`（纯离线，零 COM，无新 op）：读 run `jsonl` 出真机验收记录骨架（md + `sw-forge.acceptance-evidence.v1` JSON）。自动填 `session` 头（桥 pid / python / 契约版本 / op 数 / opDir）、`git rev-parse --short HEAD`、op 与失败统计（失败码直方图 + 失败明细，含 `msg` 摘要）、按 `journal_mark` 切分的轮次表、文档清单末态（`dirty`/`solids`）、`verify_delivery` 次数与末次 `ok`/`code`、证据索引。
 - 证据索引对每个文档最后一次成功 `save`/`export` 的 `res.receipt.sha256` **重算盘上 sha256 比对**，出 `MATCH` / `SHA_MISMATCH`（save 后又被改）/ `FILE_MISSING`（导出件没落盘）/ `NO_RECEIPT_SHA` 四种判定，与 T32 新鲜度同源。
 - 判断类字段（验收人、预期/实际、`task_status`/`acceptance_status`/`manual_review_required`、结论）一律留 `TODO`，脚本不猜；无 mark 时整段按一轮渲染，坏行跳过并计数。
-- 新增 `docs/skills/sw-forge/references/acceptance-evidence.md`：把 `E:\SW Forge\docs\真机验收记录模板.md` 收进技能包（此前模板只在仓外、SKILL 无引用，分发即丢），补状态三口径、必留证据清单、脚本用法与常见错法；SKILL 决策路由与标准工作流第 5 步接线。
+- 新增 `docs/skills/sw-forge/references/acceptance-evidence.md`：把 `C:\Temp\sw-forge\docs\真机验收记录模板.md` 收进技能包（此前模板只在仓外、SKILL 无引用，分发即丢），补状态三口径、必留证据清单、脚本用法与常见错法；SKILL 决策路由与标准工作流第 5 步接线。
 - 离线自检 `--check` 3 夹具 12 项 PASS（全成功 / 含失败+坏行+`SHA_MISMATCH`+`FILE_MISSING` / 渲染留 10 处以上 `TODO` 且三态口径齐）。
 # 版本记录
 
@@ -72,7 +72,7 @@
 - 新增 `scripts/regression_com_quirks.py`：默认离线扫描 `packages/**/*.py`（97 个源文件），按 6 组 12 项对照参考项目 `com-dualinterface-quirks.md` / `sw_common.py` 的说法，逐条判「已覆盖 / 不适用 / 补探针 / 待实测」并给证据（文件:行）+ 可选 JSON 报告（`--out`，schema `sw-forge.com-quirks-report.v1`）。组合类用法（如 A 取到对象后立刻 B）只认同窗口内同时出现，注释类事实可退一步按同文件旁注判，两种情况在 `reason` 里分开写。
 - `--live` 模式明确打印 `LIVE_SKIPPED`（需要 SolidWorks 空闲窗口 + 临时零件/装配/截图），不静默假装跑过；本轮 SW 被出图任务占用，只跑静态。
 - 静态结论：**已覆盖 9 · 不适用 2 · 补探针 1 · 待实测 0**。不适用两条是本仓不用 `FeatureExtrusion2`（走 `InsertProtrusion*`）与不用 `IMathTransform.ComposeTransform`（走 `spatial.Frame`/`SetTransform`）。唯一补探针是「`FeatureByName` 取到对象后立刻 `Select2`」：本仓只有取对象与分别选面/边，没有该组合，注解类特征（装饰螺纹线在「注解」文件夹）若需选中要补此路径。
-- 结论回填 `docs/skills/sw-forge/references/com-quirks.md` 末尾「T11 双接口 / 底层怪癖静态对照」表；报告落在 `E:\SW Forge\work\logs\com_quirks_report.json`。未改 `sw_com` 默认动态派发路线、未引入 makepy 早绑定路线、未新增工具/op。
+- 结论回填 `docs/skills/sw-forge/references/com-quirks.md` 末尾「T11 双接口 / 底层怪癖静态对照」表；报告落在 `C:\Temp\sw-forge\work\logs\com_quirks_report.json`。未改 `sw_com` 默认动态派发路线、未引入 makepy 早绑定路线、未新增工具/op。
 
 ## [未发布] 2026-12-28（T32：交付审计接上文件级本轮新鲜度 artifactsBaseline，补日志盲区）
 
@@ -269,7 +269,7 @@
 
 - **T33** 新增 `packages/core/py/verification_summary.py`：纯离线聚合 `blocked > fail > warn > pass`；required fail/blocked 覆盖顶层 pass，optional fail 降为 warn；未知/空/缺失来源/执行异常→blocked；`completion_allowed = status==pass and not manual_review_required`；提供 `verify_delivery` / `delivery_audit` / `dfm_review` 只读适配，以及 T32 `artifact_ledger.diff_artifacts` 的 `adapt_artifact_freshness` 适配。离线回归 `scripts/regression_verification_summary.py` 10 项 PASS（含 T32 联动）；未改现有验证器与工具/op。
 - **T34** 新增 `packages/core/py/recovery_policy.py`：纯离线错误分类与决策建议（retry / fallback / replan / user_action / block / fail），输出固定 `CAPABILITY_GAP`；policy_blocked 永不 retry/fallback，未知错误默认 fail，重试上限默认 2；`scripts/regression_recovery_policy.py` 8 项 PASS（50+ 表驱动用例）。不改 `sw_op` 返回语义、不自动重试/降级。
-- **T35** 新增 `packages/core/py/eval_summary.py`、`scripts/regression_eval_summary.py`（5 项 PASS，含 0 泄漏/1 泄漏夹具与 nominal 分母隔离）、`scripts/regression_eval_fault_injection.py`（8 项 PASS / 10 个注入用例，假成功检测率 1.0、逃逸率 0）；新增真机验收记录模板 `E:\SW Forge\docs\真机验收记录模板.md` 与 T13/T30 离线回归报告 `E:\SW Forge\docs\评测汇总-T13-T30-2026-12-26.json`（21 个 nominal，首通率 1.0，robustness 分母 0）。不改生产 `sw_op` / MCP。
+- **T35** 新增 `packages/core/py/eval_summary.py`、`scripts/regression_eval_summary.py`（5 项 PASS，含 0 泄漏/1 泄漏夹具与 nominal 分母隔离）、`scripts/regression_eval_fault_injection.py`（8 项 PASS / 10 个注入用例，假成功检测率 1.0、逃逸率 0）；新增真机验收记录模板 `C:\Temp\sw-forge\docs\真机验收记录模板.md` 与 T13/T30 离线回归报告 `C:\Temp\sw-forge\docs\评测汇总-T13-T30-2026-12-26.json`（21 个 nominal，首通率 1.0，robustness 分母 0）。不改生产 `sw_op` / MCP。
 
 ## [未发布] 2026-12-26（阶段 A：core 内部模块拆分，`ops_doc.py` 拆为 4 个 ops 模块 + `doc_helpers`）
 
@@ -417,7 +417,7 @@
 
 ## [未发布] 2026-12-23（ForgeDock 日志复盘：帮助入口 / 路径归一 / 显示戳误拦 / 混合 op 守卫）
 
-- `packages/core/py/sw_com.py`：`focus_doc` 路径匹配前归一化目标与已打开文档路径（合并重复分隔符、统一正反斜杠、`normpath`、大小写不敏感），修复 `D:\...\out\\PhoneStands...` 这类重复反斜杠明明文档已打开却报 `DOC_NOT_OPEN`。
+- `packages/core/py/sw_com.py`：`focus_doc` 路径匹配前归一化目标与已打开文档路径（合并重复分隔符、统一正反斜杠、`normpath`、大小写不敏感），修复 `C:\Temp\out\\PhoneStands...` 这类重复反斜杠明明文档已打开却报 `DOC_NOT_OPEN`。
 - `packages/core/py/forge_server.py`：`op` 为 `--help` / `-h` / `help` 时返回用法信息，不再记 `UNKNOWN_OP`；`tools/sw-forge-bridge/sw.ps1` 增加 `--help/-h/help` 用法输出。
 - `packages/core/py/doc_guard.py`：`is_write(op,args)` 支持按参数细分：`assembly` 的 `list/status/gear_check` 视为只读；`sketch_cleanup` 纳入写操作（`dry_run:true` 时只读，默认会删草图必须走写守卫）；`sketch_cleanup` 写删不再绕过身份绑定。
 - `packages/core/py/forge_server.py`：非写 op 带 `rebind_doc` 时仅校验布尔格式并剥离（`export` 等只读导出不再报 `BAD_REQUEST`）；`plan/plan_digest` 仍只允许写 op。`doc_guard.begin_read_display/after_read_display` 记录 `capture/view` 前后的 `updateStamp`：若截前绑定仍匹配、只是视角/显示导致 stamp +2，则自动刷新绑定，避免截图后下一次写操作误报 `SW_INSTANCE_MISMATCH`；外部改动仍按原规则拦截。
@@ -687,7 +687,7 @@ SW2024 SP0.1 实机（`/reload` 复位连续计数；用户当前 2 个吊钩文
 - 参数与 op 一一对齐。convert：`faces` `edges` `loops`(outer/inner/all) `sketch` `plane` `face_point_mm` `face_normal` `edit` `doc`；offset：`sketch` `distance` `flip` `both` `chain` `cap` `make_construction` `add_dimensions` `segments` `edit` `doc`。
 - 文本回包：convert 报选中面/边数、未命中点数、段数前后与 `+added`、新建于哪、是否仍在编辑态；offset 报源图元条数、段数与总长前后、是否仍在编辑态。
 - 验证：Node stub `call` 冒烟（`makeSketchExtraTools` → 四个工具名齐全、两新工具 execute 的 payload 映射与文案正确）；真机验收数字见 `packages/feature/CHANGELOG.md` 同日条目与 `TOOLS.md` 2026-12-20 补注（测试件 `测试_测试_草图转换等距_01_01`，验收后已删）。
-- 备注：未执行 `scripts\diff-installed.ps1 -Apply`——DSH 已安装副本（`E:\DevTools\dsh\profiles\desktop\node_modules`）仍是旧快照（比仓库少 39 处），宿主工具目录暂看不到这两个新工具；桥直接读仓库，两个 op 已立即可用。
+- 备注：未执行 `scripts\diff-installed.ps1 -Apply`——DSH 已安装副本（`C:\Temp\tools\profiles\desktop\node_modules`）仍是旧快照（比仓库少 39 处），宿主工具目录暂看不到这两个新工具；桥直接读仓库，两个 op 已立即可用。
 
 ## [0.2.2] 2026-12-20（`axis` / `section` 注册成 JS 工具 + 面上草图法向单位修复）
 
@@ -812,7 +812,7 @@ close args={title:零件6} ok=true ms=5133
 
 背景：生产流水里 `capture` 有 5 次 `BAD_REQUEST：capture 需要 path`——工具要求一个模型记不住、也不影响结果的必填项。
 
-- `ops_doc.capture`：`path` 改为可选，不给就自动落到 `outDir`（默认 `D:\DSH-MODELING\work\out`）下的 `<文档标题>-<视角>-<时间戳>.png`，返回里带 `autoPath:true` 和一句 note；给了 path 行为完全不变。
+- `ops_doc.capture`：`path` 改为可选，不给就自动落到 `outDir`（默认 `C:\Temp\internal\work\out`）下的 `<文档标题>-<视角>-<时间戳>.png`，返回里带 `autoPath:true` 和一句 note；给了 path 行为完全不变。
 
 ## [0.2.2] 2026-12-16（桥层事件落盘：`sw_forge_log source=bridge`）
 
@@ -1355,7 +1355,7 @@ close args={title:零件6} ok=true ms=5133
 
 **验证（离线 34 项全 PASS）**：查表数值独立核对 13 组（18H11=+0.110/0、25js6=±0.0065、25k6=+0.015/+0.002、25n6=+0.028/+0.015、25f7=-0.020/-0.041、25g6=-0.007/-0.020、25H7=+0.021/0、30H8=+0.033/0、31H8=+0.039/0、10f7=-0.013/-0.028、12k6=+0.012/+0.001、50JS9=±0.031）；键槽 4 组；14 条规则正反样本；4 条组合规则；三张真实图纸文字层 **ERROR 0**（56/70/55 条文本）；`ops_gb.py` 按 bridge 的 `load_ops` 方式装载并直调两个 op 通过。
 
-来源：规则与表移植自 `zxc252257911-ui/gb-drawing-kit`（MIT），数值与本仓实现逐条交叉核对；本地副本只读留档在 `D:\DSH-MODELING\assets\plans\gb-drawing-kit`（不进 git）。
+来源：规则与表移植自 `zxc252257911-ui/gb-drawing-kit`（MIT），数值与本仓实现逐条交叉核对；本地副本只读留档在 `C:\Temp\internal\assets\plans\gb-drawing-kit`（不进 git）。
 
 ---
 
@@ -1553,7 +1553,7 @@ G29 断言：拾取 6 边且端点全落盒内、`bottom=60/left=40/right=40/arc
 
 - `sw_dwg_bom`：`InsertBomTable4` 十参（少一个就是「非选择性的参数」）。默认
   `bomType=parts`、`useAnchorPoint=true`、`anchor=bottom_right`、模板
-  `D:\solidworks2024\SOLIDWORKS\lang\chinese-simplified\gb-bom-material.sldbomtbt`。
+  `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\lang\chinese-simplified\gb-bom-material.sldbomtbt`。
   锚点由图纸格式决定：`gb_a2` 的锚点在 (584.0, 66.0) mm（A2=594×420），
   即右下角标题栏正上方；`UseAnchorPoint=true` 时 X/Y 被忽略，AnchorType 1/2/3/4
   落点完全相同（该格式只定义了一个锚点）。显式坐标时 X/Y 是表格左下角。
@@ -1631,7 +1631,7 @@ plain `ActivateDoc3/2(..., 0, 0)` 先试、VARIANT 兜底，实测 `零件26` / 
 - 起因：挂钩自由建模把 J 形弯钩旋转成轴对称回转体；Antigravity 模型视觉通道关闭，`view` 只回路径与体积，agent 无法自检形状，"看不到就不敢改"。
 - `sw_com.geometry_diag(doc)`：只读遍历实体面，输出面型计数/面积（plane/cylinder/cone/sphere/torus/freeform）、柱锥轴聚类（方向平行+轴线共线，容差 `max(1mm,0.5%×bbox)`；圆锥按本机 8 值 `ConeParams` 取 r1+半角，无 r2）、端面孔口（仅平面内环；柱/锥面边界环单列 `all_inner_loops`，不冒充孔数）/环面数、回转与自由曲面面积占比；`axisymmetric_likely`（柱锥面≥2、单轴组、回转面积≥45%、freeform<25%）给条件式告警，`bent_likely`（多轴组或 freeform≥25%）仅作信息项。失败不抛，非零件返回 skipped。2026-12-12 实机（挂钩坏件）：5 面=1 平面/2 柱/2 锥、回转面积 99%、单轴组、端面孔口 1，`axisymmetric_likely=true` 告警命中；fake-COM 四场景（回转体/弯曲件/平板带孔/反向轴）通过。
 - `inspect`（`sw_forge_mass_properties`）与 `view`（`sw_forge_view`）都接入：Python 回包新增 `geometry_diag`，JS 把 `summary` 逐行拼进文本；`view` 出图链路不变。
-- 设计草稿：`D:\DSH-MODELING\assets\plans\geometry-diag-回转体自检-2026-12-12.md`。未改 golden baseline（golden 不调 inspect/view op）。
+- 设计草稿：`C:\Temp\internal\assets\plans\geometry-diag-回转体自检-2026-12-12.md`。未改 golden baseline（golden 不调 inspect/view op）。
 
 ### 同径孔合并标注（2026-12-12，G20）
 - `drawing_annotate` 新增 `mergeSameDia`（默认 false，保持 G17/G18 零变化）/`diaToleranceMm`（默认 0.01）：同视图同径孔合并成一条 `N×Øx`，走 `SetText` 改前缀 + `GetAnnotation().Select2`+`EditDelete` 删冗余，不重导、不改 types/eliminateDuplicates 语义。N 取 max(图面条数, 模型同径圆柱面数)——同一草图多圆/阵列孔被 SW 自动去重成 1 条裸 Ø 时，数量从模型补齐。回包带 `merge:{enabled,groups:[{dia,count,drawingCount,modelCount,text}],removed,added,leader,after,verified,errors}`：`after` 是删除重建后重新数的全图尺寸，`verified` 为每径恰剩 1 条且无错误，`errors` 收 `Select2`/`EditDelete`/`SetText` 失败（不再静默吞）。G20 实测 `3×Ø6.6`+`2×Ø10`、每径全图 1 条、`verified:true`、PDF 82 KB。
@@ -2003,7 +2003,7 @@ python 层已在本机 SW2024 实机跑通；**DSH 会话内尚未验收**，装
 
 - **`assembly`**：`action=list / insert / fix / float`。insert 走 `AddComponent5`，
   失败退 `InsertComponents2`；`fix`/`float` 走"选中组件 → FixComponent/UnfixComponent"。
-  **没有 mate**：跨组件选面的配合单独排期（见 `D:\DSH-MODELING\assets\plans\`）。
+  **没有 mate**：跨组件选面的配合单独排期（见 `C:\Temp\internal\assets\plans\`）。
 - **`interference`**：`InterferenceDetectionManager`。late-bound 下 `GetInterferences` 会被
   解析成属性返回 None，改为"调用式 / 属性式 / dispid 直调"三路兜底；拿不到数组时用
   dispid 2 的计数兜底，计数 >0 而取不到详情就报 `COM_NULL`，不假装"无干涉"。
@@ -2074,7 +2074,7 @@ dimension 升级为可标注（AutoDimension2 基准线法，一次 1 个尺寸�
 - **`sw_feat_pattern(circular)` 把"每份角度"当"总角度"传（静默失败，2026-12-09 齿轮汇报）**：`FeatureCircularPattern4` 第 2 参 Angle 是**总角度**，旧实现直接塞 `spacing_mm`，齿轮 40 份传 9° 就只把 40 份挤进 9° 扇形里，工具却照样回报"40 份、9°"成功。修法：`spacing_mm` 语义定为**每份角度**，`total_angle = 每份 × count`，另开 `total_angle_deg` 直接给总角度；`equal_spacing=false` 才按每份角度原样传（非等距时 SW 收的是间距）。回包补 `totalAngleDeg` / `anglePassedDeg` / `instances:null` / `instancesVerified:false`，message 改成"每份 X°、总角度 Y°…份数未实测，请用体积/包围盒复核"——`GetInstancesCount` 一族 getter 在本机晚绑定下全部抛 `<unknown>.X`，没法自证。core `sw_com.pattern()` 的同类隐患一起修（2054 行改用总角度、兜底不再回显请求值），该 op 已从 `ops_doc` 摘注册，属预防。
 - **齿廓跟"已有盘"合并时 `FeatureExtrusion3` 会静默回空（2026-12-09 实测）**：同一条 m4/z40 渐开线闭轮廓，作为第二个特征叠加到 Ø150 盘上时，SW 直接回 `COM_NULL`（不报错、不生成特征）；换姿态（0° / ±15° / 45°）、改齿根圈半径都救不回来。成活的顺序是：**齿先做（首特征，不需要 merge）→ 盘再 merge → 阵列放最后**。
 - **圆周阵列自动造的轴可能是 Y 轴（2026-12-09 修复，feature 包）**：`_ensure_ref_axis` 旧实现插完轴后取 `axes[0]`——**树里第一根** RefAxis。文档里只要残留过上次试错留下的轴，就会拿到那根旧轴；阵列照样 `ok:true`，齿却绕水平轴翻成"轮圈"（bbox 172×150×172）。两处改法：①只认本次新建的那根（before/after 名字差集）；②优先建真正的 Z 轴（右视基准面 × 上视基准面 = YZ∩XZ），"从圆柱面造轴"降为回退。实测：空件无残留轴 → 自动建 `基准轴1`（Z），4×90° 后 V=357953.067、bbox 150×150×30；预置一根 Y 轴（前视×右视）再阵列 → 无视旧轴、新建 `基准轴2`（Z），bbox 仍 150×150×30。
-- **实机复验（齿轮 m=4 z=40 pa=20°，2026-12-09）**：齿厚按 `sigma(r)=half_s+inv(alpha_p)-inv(alpha_r)` 递减（实测 根圆 8.145 / 分度圆 6.283 / 齿顶圆 3.043 mm）→ 齿（首特征）→ 盘 Ø150×20 merge → 40 份 9°（轴向 = 右视×上视）。成品 `E:\Document\CAD\渐开线直齿轮-m4-z40.SLDPRT`，V=398674.563、bbox 168×168×20，关掉重开复核一致。齿根圈取 r=70 让齿与盘有真交集，比理论 398067.43 多 607 mm³（0.15%，埋盘内不可见）。
+- **实机复验（齿轮 m=4 z=40 pa=20°，2026-12-09）**：齿厚按 `sigma(r)=half_s+inv(alpha_p)-inv(alpha_r)` 递减（实测 根圆 8.145 / 分度圆 6.283 / 齿顶圆 3.043 mm）→ 齿（首特征）→ 盘 Ø150×20 merge → 40 份 9°（轴向 = 右视×上视）。成品 `C:\Temp\CAD\渐开线直齿轮-m4-z40.SLDPRT`，V=398674.563、bbox 168×168×20，关掉重开复核一致。齿根圈取 r=70 让齿与盘有真交集，比理论 398067.43 多 607 mm³（0.15%，埋盘内不可见）。
 
 ### 口径
 
@@ -2159,7 +2159,7 @@ dimension 升级为可标注（AutoDimension2 基准线法，一次 1 个尺寸�
 - `_reclaim()` 只在守卫触线时被调用，**先存后关**：回收前判 `_doc_solid_count > 0` 或 dirty，
   有内容就先 `_auto_save_untitled()` 落盘，存成功才关；真正的空壳（零实体、无改动）
   只清内存、不产文件。存不上就跳过它，不关
-- 落盘目录 `$SW_FORGE_RECLAIM_DIR`（默认 `D:\DSH-MODELING\work\out`）；
+- 落盘目录 `$SW_FORGE_RECLAIM_DIR`（默认 `C:\Temp\internal\work\out`）；
   日志报"关掉了 X, Y；先存了 N 个"
 - 守卫 `_guard_new` 触线时**先尝试自收再判定**：空壳档若收完低于上限就直接放行；
   拒绝文案给出可执行下一步（"直接在它上面接着 build / save 再 close"），并带"已自动收回 N 个"
@@ -2236,7 +2236,7 @@ d=35 的正八面体用"front 菱形草图 + mid_plane 拉伸 2d + 拔模 atan(1
 | 表面积 | 8487.0490 mm² | 2√3·a²（a=d√2=49.4975） | -0.00000% |
 | bbox | [-35,-35,-35] → [35,35,35] | 各向 ±d | 命中 |
 
-存盘 62677 bytes，`D:\DSH-MODELING\tests\samples\octa\octahedron.SLDPRT`。**关掉内存文档后从磁盘
+存盘 62677 bytes，`C:\Temp\internal\tests\samples\octa\octahedron.SLDPRT`。**关掉内存文档后从磁盘
 `OpenDoc6` 重开，体积/表面积/bbox 三项仍是上表数值**——几何在文件里，不只在内存。
 
 ### 2026-12-08 定论：历史"关空件后真件消失"是连错 pid，不是 `CloseDoc` 连坐
@@ -2313,7 +2313,7 @@ d=35 的正八面体用"front 菱形草图 + mid_plane 拉伸 2d + 拔模 atan(1
   和中间差 30 以上，这种判据会把半张图当成零件。
 
 **同时改的 Node 侧**：`sw_forge_view` 扩 `views/width/cols/annotate`，默认落
-`D:\DSH-MODELING\work\shots\look-<stamp>.png`，`mediaType` 从 `image/bmp` 改成 png/jpeg，
+`C:\Temp\internal\work\shots\look-<stamp>.png`，`mediaType` 从 `image/bmp` 改成 png/jpeg，
 返回文本追加一行"要文字结论再调 `vision_describe(paths:[...])`"；GUIDE 增 3 行。
 
 **已验证（Python 层，真机 SW 2024 SP0.1）**
@@ -2357,7 +2357,7 @@ d=35 的正八面体用"front 菱形草图 + mid_plane 拉伸 2d + 拔模 atan(1
 
 **其它落地细节**
 
-- 文件 `run-<YYYYmmdd-HHMMSS>-<pid>.jsonl`，目录 `$SW_FORGE_LOG_DIR`（默认 `D:\DSH-MODELING\work\logs`）；
+- 文件 `run-<YYYYmmdd-HHMMSS>-<pid>.jsonl`，目录 `$SW_FORGE_LOG_DIR`（默认 `C:\Temp\internal\work\logs`）；
   单文件超 6 MB 换 `-b<n>` 续记，`seq` 延续不重置
 - 入参裁剪：`entities` / `points` / `contour` 等大数组只留 `{n, kinds}`；字符串截 120，
   但 `path` / `saveAs` / `doc` 这类路径键放宽到 300（截了就没法复现）
@@ -2460,7 +2460,7 @@ SolidWorks 里堆出一排"零件 1、零件 2……"空壳（实测 9 → 41）
   不加重试——重试只会把问题埋得更深；`build` 的 stderr step 日志是定位手段
 - `param_equation` 的 `Add2` 拒绝方程式语法（带引号/不带引号均被拒），待对齐
   SW 方程式语法后重测
-- 截图路径仍写死 `D:\DSH-MODELING\work\shots\`，后续改成配置项
+- 截图路径仍写死 `C:\Temp\internal\work\shots\`，后续改成配置项
 
 ### 决策记录
 
@@ -2575,7 +2575,7 @@ SW 2024 的 COM 面是 **1012 个接口、16,319 个方法**（只算接口上�
 - 只实现 `sketch / extrude / cut` 三种步骤。圆角、倒角、抽壳、阵列仍在 `dsh-sw-drawing` 里，不重复造。
 - 曲面能力为零。`surface.js` 的接口草稿在 `trash/surface-0.2.0-待续.js`。
 - `sw_forge_view` 依赖 `ctx.attachments` 才能把图送进对话；没有该服务时只返回本地路径。
-- 截图默认落 `D:\DSH-MODELING\work\shots\`，这个路径写死在 `lib/tools/inspect.js`，后续应改成配置项。
+- 截图默认落 `C:\Temp\internal\work\shots\`，这个路径写死在 `lib/tools/inspect.js`，后续应改成配置项。
 
 ---
 

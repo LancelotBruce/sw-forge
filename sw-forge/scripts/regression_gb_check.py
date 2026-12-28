@@ -2,7 +2,7 @@
 """国标文本核查离线回归（T40 首批纯文字规则补缺，不碰 SolidWorks）。
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_gb_check.py
+    python.exe scripts\\regression_gb_check.py
 """
 
 from __future__ import annotations

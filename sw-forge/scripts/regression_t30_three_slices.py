@@ -11,7 +11,7 @@
    「镜向N」时判为二次镜像，供 ``MIRROR_OF_MIRROR`` 写前阻断。
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_t30_three_slices.py
+    python.exe scripts\\regression_t30_three_slices.py
 """
 from __future__ import annotations
 

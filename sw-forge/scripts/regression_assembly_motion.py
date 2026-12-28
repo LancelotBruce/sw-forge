@@ -2,8 +2,8 @@
 """装配/运动改动固定回归套件（P0 保存护栏 + 行星齿轮箱运动副）。
 
 用法：
-    D:\\Python\\python.exe -X utf8 scripts\\regression_assembly_motion.py
-    D:\\Python\\python.exe -X utf8 scripts\\regression_assembly_motion.py --offline
+    python.exe -X utf8 scripts\\regression_assembly_motion.py
+    python.exe -X utf8 scripts\\regression_assembly_motion.py --offline
 
 默认顺序：
   1. regression_save_guard.py          离线：save 受控免重建 / 保存前后对账 / 回滚
@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 BRIDGE = os.environ.get("SW_FORGE_BRIDGE", "http://127.0.0.1:47901").rstrip("/")
 DEFAULT_SRC = Path(
-    os.environ.get("SW_FORGE_PLANETARY_ASM", r"E:\SW Forge\work\out\行星齿轮箱_v1.SLDASM")
+    os.environ.get("SW_FORGE_PLANETARY_ASM", r"C:\Temp\sw-forge\work\out\行星齿轮箱_v1.SLDASM")
 )
 
 

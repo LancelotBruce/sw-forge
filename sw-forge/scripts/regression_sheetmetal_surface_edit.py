@@ -2,7 +2,7 @@
 """离线回归：SMBaseFlange 厚度 / RevolvRefSurf 角度接入 feat_edit。
 
 用法（不需要 SolidWorks，不连接 COM）：
-    D:\\Python\\python.exe scripts\\regression_sheetmetal_surface_edit.py
+    python.exe scripts\\regression_sheetmetal_surface_edit.py
 """
 
 from __future__ import annotations

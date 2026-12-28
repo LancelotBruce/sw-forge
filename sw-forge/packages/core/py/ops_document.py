@@ -124,7 +124,7 @@ def new(args):
     2026-12-16 起：**建件即命名**。文档列表里全是「零件N」时，关错一次就
     找不回来（当天一次 close 误关三个文档，就是这么撞上的）。
       new {name:"滚花螺母_v5"}                  → 存到 out 目录
-      new {name:"滚花螺母_v5", dir:"D:\\x"}      → 存到指定目录
+      new {name:"滚花螺母_v5", dir:"C:\\Temp\\x"}      → 存到指定目录
     """
     _check_args(args, _NEW_ARGS, "new")
     sw = _sw(args)
@@ -1349,7 +1349,7 @@ def _resolve_drawing_model(sw, args, save_path):
     tried = candidates[:8]
     raise sw_com.SwError(
         "NO_FILE：找不到模型 %r；已尝试 %s%s。请传模型全路径（如 "
-        "E:\\SW Forge\\work\\out\\xxx.SLDPRT），或用 modelDirs 指定搜索目录。"
+        "C:/Temp/sw-forge/work/out/xxx.SLDPRT），或用 modelDirs 指定搜索目录。"
         % (raw, "、".join(tried), " 等" if len(candidates) > len(tried) else ""))
 
 

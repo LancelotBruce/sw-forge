@@ -8,7 +8,7 @@
      都带上了 `recovery`，且原有 code/message/data/retryable 语义不变。
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_recovery_wiring.py
+    python.exe scripts\\regression_recovery_wiring.py
 """
 
 import json

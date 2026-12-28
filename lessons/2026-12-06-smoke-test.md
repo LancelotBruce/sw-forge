@@ -8,7 +8,7 @@
 | --- | --- |
 | `py -3` | **3.12.10**（不是 3.13，之前记错过） |
 | pywin32 | 已装，可用 |
-| SOLIDWORKS | 2024，`D:\solidworks2024\SOLIDWORKS\SLDWORKS.exe`，版本 32.0.1.0004 |
+| SOLIDWORKS | 2024，`C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe`，版本 32.0.1.0004 |
 | 安装位置 | 非标准路径，不在 Program Files |
 | 本次状态 | **未运行**（用户手动关的） |
 
@@ -30,12 +30,12 @@ com_error: (-2147221021, '操作无法使用', None, None)
 
 ## 坑二：`SW_EXE` 默认值是错的
 
-`sw_com.py` 里写的是 `D:\SW\SOLIDWORKS\sldworks.exe`，这台机器上根本没这个路径。
+`sw_com.py` 里写的是 `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\sldworks.exe`，这台机器上根本没这个路径。
 
 不能改 `sw_com.py`（它是从 dsh-sw-drawing 原样取过来的，改了以后两边就对不上了）。改成在 `forge_server.py` **import 之前**兜底：
 
 ```python
-os.environ.setdefault("SW_EXE", r"D:\solidworks2024\SOLIDWORKS\SLDWORKS.exe")
+os.environ.setdefault("SW_EXE", r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe")
 import sw_com
 ```
 

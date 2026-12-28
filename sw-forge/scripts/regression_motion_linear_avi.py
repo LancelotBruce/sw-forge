@@ -14,9 +14,9 @@
   - SaveToAVI 在 SW2025 SP5.0 本机仍快速返回 False、不产出文件（已知限制，仅记录不判失败）
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_motion_linear_avi.py
-    D:\\Python\\python.exe scripts\\regression_motion_linear_avi.py --part E:\\...\\某零件.SLDPRT
-    D:\\Python\\python.exe scripts\\regression_motion_linear_avi.py --no-avi
+    python.exe scripts\\regression_motion_linear_avi.py
+    python.exe scripts\\regression_motion_linear_avi.py --part C:\\Temp\\...\\某零件.SLDPRT
+    python.exe scripts\\regression_motion_linear_avi.py --no-avi
 
 返回码：0 全通过；1 失败；2 前置不满足（桥/SW/零件不可用）。
 """
@@ -35,7 +35,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = os.environ.get("SW_FORGE_BRIDGE", "http://127.0.0.1:47901").rstrip("/")
-WORK = Path(os.environ.get("SW_FORGE_WORK", r"E:\SW Forge\work"))
+WORK = Path(os.environ.get("SW_FORGE_WORK", r"C:\Temp\sw-forge\work"))
 DEFAULT_PART = Path(
     os.environ.get("SW_FORGE_MOTION_LINEAR_PART", str(WORK / "out" / "支座_带筋座_v1.SLDPRT"))
 )

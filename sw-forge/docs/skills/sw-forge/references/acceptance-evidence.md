@@ -1,7 +1,7 @@
 # 真机验收证据包（T35）
 
 > 适用：任何要在 SolidWorks 实机上跑、且事后要能复核的验收（T13 指纹夹具、T30 位姿、装配/工程图、修 bug 后回归）。
-> 骨架自动出：`D:\\Python\\python.exe scripts\\evidence_pack.py --run-log latest`，输出 `work\\reports\\ACC-*.md` + 同名 `.json`。
+> 骨架自动出：`python.exe scripts\\evidence_pack.py --run-log latest`，输出 `work\\reports\\ACC-*.md` + 同名 `.json`。
 > 判断类字段（验收人、预期/实际、结论）脚本一律留 `TODO`，不许由脚本代猜。
 
 ## 1. 状态三口径（不得互相冒充）
@@ -24,7 +24,7 @@
 
 | 章节 | 自动来源 |
 |---|---|
-| §1 时间/提交/契约版本 | run jsonl `session` 头 + `git -C E:\SW Forge\repo rev-parse --short HEAD` |
+| §1 时间/提交/契约版本 | run jsonl `session` 头 + `git -C C:\Temp\sw-forge\repo rev-parse --short HEAD` |
 | §2 Python/桥 pid/opDir | `session` 头（`python` / `pid` / `cwd` / `version` / `ops`） |
 | §3 文档清单 | 日志中每条 op 的 `doc.title/path/dirty/solids`，取末态 |
 | §4 轮次表 + 失败明细 | `journal_mark` 切轮；按 `ok:false` 列 `code` 与 `msg` 摘要；失败码直方图 |
@@ -41,18 +41,18 @@
 
 ```powershell
 # 最新 run 自动出骨架（只适合单人干净环境）
-D:\Python\python.exe scripts\evidence_pack.py --run-log latest --item T13 --sw-version "SW2025 SP5.0"
+python.exe scripts\evidence_pack.py --run-log latest --item T13 --sw-version "SW2025 SP5.0"
 
 # 推荐：多文件（recent:N / glob 也行）+ 时间窗，把并发 op 剔掉
-D:\Python\python.exe scripts\evidence_pack.py --run-log "recent:4" `
+python.exe scripts\evidence_pack.py --run-log "recent:4" `
   --since "2026-12-28 20:55:32" --until "2026-12-28 21:03:20" `
   --record-id ACC-20261228-01 --item T35 --sw-version "SW2025 SP5.0" --runtime "<副本>（已同步 reload）" --out-dir "<本轮新建输出目录>"
 
 # 直接点名多个文件（分号或逗号分隔）
-D:\Python\python.exe scripts\evidence_pack.py --run-log "<a.jsonl>;<b.jsonl>"
+python.exe scripts\evidence_pack.py --run-log "<a.jsonl>;<b.jsonl>"
 
 # 离线自检（4 夹具：全成功 / 含失败+坏行+sha 不符 / 渲染留 TODO / 跨 run 合并+时间窗），不连 SW
-D:\Python\python.exe scripts\evidence_pack.py --check
+python.exe scripts\evidence_pack.py --check
 ```
 
 ## 5. 与 T35 评测口径的接口

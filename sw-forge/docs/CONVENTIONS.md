@@ -56,7 +56,7 @@
   - `ops_view.py`（3 个 op）：`view` / `section` / `capture`；
   - `ops_sketch_datum.py`（6 个 op）：`dimension` / `plane` / `axis` / `sketch_face` / `ref_geometry` / `sketch_lengths`。
 - **自动发现约定**：每个 `ops_*.py` 通过 `OPS, op = make_op_registry()` 各自导出独立 `OPS` 字典，不允许跨文件共用或重复注册 op 名；`ops_doc.py` 拆空后删除。`ops_dev.py` 改引 `doc_helpers`，`ops_delivery.py` 与 `scripts/regression_verify_surface.py` 改引 `ops_document`。
-- **验收门禁**（以后继续拆 core 同样适用）：`python scripts/contract.py --check`；`node scripts/check-syntax.mjs`；`node scripts/smoke-hole-toolbox.mjs`；`python scripts/regression_bug_report.py`；`python scripts/regression_verify_surface.py`；核对 core 60 op 名字集合与参数零变化、计数保持 99 / 137 / 3 / 38、`drawing` op 仍可加载、ForgeDock 技能树 `classificationIssues=0`；同步运行副本 `D:\Forge Dock\sw-forge` 后 `POST 127.0.0.1:47901/reload` 返回 `ready:true, opCount:137` 并重启 ForgeDock；本地 commit，不主动 push。
+- **验收门禁**（以后继续拆 core 同样适用）：`python scripts/contract.py --check`；`node scripts/check-syntax.mjs`；`node scripts/smoke-hole-toolbox.mjs`；`python scripts/regression_bug_report.py`；`python scripts/regression_verify_surface.py`；核对 core 60 op 名字集合与参数零变化、计数保持 99 / 137 / 3 / 38、`drawing` op 仍可加载、ForgeDock 技能树 `classificationIssues=0`；同步运行副本 `C:\Temp\sw-forge` 后 `POST 127.0.0.1:47901/reload` 返回 `ready:true, opCount:137` 并重启 ForgeDock；本地 commit，不主动 push。
 
 **阶段 B（暂缓，未经重新确认不执行）**
 
@@ -157,7 +157,7 @@ README / TOOLS / SKILL 里的计数只许用 `python scripts\contract.py --sync`
 
 ## 8. 改动只有一个入口：E 源仓
 
-**所有改动先进 `E:\SW Forge\repo\sw-forge`（git 仓），再覆盖到 `D:\Forge Dock\sw-forge`（运行副本）。** D 的 git 历史独立、不对外推送，只当运行环境用。
+**所有改动先进 `C:\Temp\sw-forge`（git 仓），再覆盖到 `C:\Temp\sw-forge`（运行副本）。** D 的 git 历史独立、不对外推送，只当运行环境用。
 
 - **禁止在 D 上直接改代码**。SW 占用、桥跑着不舒服都不是理由——真在 D 上临时改了，必须当天回同步到 E 并提交，否则下次 E→D 全量覆盖会把它抹掉。
 - 覆盖后必须逐文件 sha256 对账，三态都要为 0：`only-in-D=0`、`only-in-E=0`、`differs=0`。

@@ -2,7 +2,7 @@
 """D8 离线回归：check_retention 只读引用体检（正常/断链/失效配合/baseline）。
 
 用法（不需要 SolidWorks，不连接 COM）：
-    D:\\Python\\python.exe scripts\\regression_check_retention.py
+    python.exe scripts\\regression_check_retention.py
 """
 
 from __future__ import annotations

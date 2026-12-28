@@ -13,8 +13,8 @@
   - --gear：解压缩后建角度配合 + 齿轮配合，gear_check 驱动验证传动比并恢复初始相位
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_assembly_planetary_live.py
-    D:\\Python\\python.exe scripts\\regression_assembly_planetary_live.py --gear
+    python.exe scripts\\regression_assembly_planetary_live.py
+    python.exe scripts\\regression_assembly_planetary_live.py --gear
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ if str(CORE_PY) not in sys.path:
 
 BRIDGE = os.environ.get("SW_FORGE_BRIDGE", "http://127.0.0.1:47901").rstrip("/")
 DEFAULT_SRC = Path(
-    os.environ.get("SW_FORGE_PLANETARY_ASM", r"E:\SW Forge\work\out\行星齿轮箱_v1.SLDASM")
+    os.environ.get("SW_FORGE_PLANETARY_ASM", r"C:\Temp\sw-forge\work\out\行星齿轮箱_v1.SLDASM")
 )
 
 EXPECTED_COMPONENTS = 7

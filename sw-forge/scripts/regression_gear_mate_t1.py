@@ -2,7 +2,7 @@
 """T1 齿轮运动配合 + 相位干涉检查离线回归：齿数解析 / 传动比方向 / 旋转向量 / 新增干涉判定。
 
 用法（不需要 SolidWorks，不连接 COM）：
-    D:\\Python\\python.exe scripts\\regression_gear_mate_t1.py
+    python.exe scripts\\regression_gear_mate_t1.py
 """
 
 from __future__ import annotations

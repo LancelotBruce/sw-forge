@@ -2,7 +2,7 @@
 """P9 离线回归：工程图视图清单、DXF→SVG 导出、钣金展平 2D DXF。
 
 不连接 SolidWorks、不碰主桌面；全部用内存假对象/临时目录验证：
-    D:\\Python\\python.exe scripts\\regression_p9_drawing_export.py
+    python.exe scripts\\regression_p9_drawing_export.py
 """
 
 from __future__ import annotations

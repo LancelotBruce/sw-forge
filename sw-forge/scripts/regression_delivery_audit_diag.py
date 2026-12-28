@@ -5,7 +5,7 @@
     AttributeError: 'str' object has no attribute 'get'
     ValueError: too many values to unpack (expected 2)
 
-    D:\\Python\\python.exe scripts\\regression_delivery_audit_diag.py
+    python.exe scripts\\regression_delivery_audit_diag.py
 """
 from __future__ import annotations
 

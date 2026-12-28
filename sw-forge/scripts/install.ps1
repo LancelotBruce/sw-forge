@@ -1,7 +1,7 @@
 ﻿# sw-forge 通用安装器（Windows / PowerShell 5.1+）
 #
 #   pwsh -NoProfile -File scripts\install.ps1
-#   pwsh -NoProfile -File scripts\install.ps1 -WorkDir D:\data\sw-forge -Python C:\Python312\python.exe
+#   pwsh -NoProfile -File scripts\install.ps1 -WorkDir C:\Temp\sw-forge -Python python.exe
 #   pwsh -NoProfile -File scripts\install.ps1 -DryRun     # 只打印计划，不写盘、不启动
 #
 # 做什么：

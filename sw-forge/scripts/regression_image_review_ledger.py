@@ -38,7 +38,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="t46_")
     logs = os.path.join(tmp, "logs")
     os.makedirs(logs)
-    doc = "E:\\tmp\\零件A.SLDPRT"
+    doc = "C:\\Temp\\零件A.SLDPRT"
     _write_log(logs, "20261228-100000-1", [
         {"op": "build", "ok": False, "code": "BAD_REQUEST",
          "args": {"depth_mm": "x"}, "doc": {"path": doc}},

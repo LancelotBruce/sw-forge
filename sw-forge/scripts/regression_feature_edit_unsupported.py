@@ -2,7 +2,7 @@
 """F10–F12 离线回归：镜像/分割线/投影曲线编辑不支持项必须给出删除重建指引。
 
 用法（不需要 SolidWorks，不连接 COM）：
-    D:\\Python\\python.exe scripts\\regression_feature_edit_unsupported.py
+    python.exe scripts\\regression_feature_edit_unsupported.py
 """
 
 from __future__ import annotations

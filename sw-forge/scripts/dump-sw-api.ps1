@@ -26,7 +26,6 @@ if (-not $RedistDir) {
     $probe += 'C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\api\redist'
     foreach ($d in [System.IO.DriveInfo]::GetDrives()) {
       if ($d.DriveType -eq 'Fixed') {
-        $probe += (Join-Path $d.Name 'solidworks2024\SOLIDWORKS\api\redist')
         $probe += (Join-Path $d.Name 'SOLIDWORKS Corp\SOLIDWORKS\api\redist')
         $probe += (Join-Path $d.Name 'Program Files\SOLIDWORKS Corp\SOLIDWORKS\api\redist')
       }

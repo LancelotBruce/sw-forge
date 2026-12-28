@@ -7,7 +7,7 @@
   * ``layoutPolicy`` 归一与 ``guard_verdict`` 写前阻断（用 T41 现场 A3 超限尺寸）。
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_t45_drawing_params.py
+    python.exe scripts\\regression_t45_drawing_params.py
 """
 
 from __future__ import annotations
@@ -69,20 +69,20 @@ def test_layout_policy() -> None:
 
 
 def test_model_candidates() -> None:
-    abs_path = r"E:\SW Forge\work\out\3D18-H04_v1.SLDPRT"
-    got = dp.model_candidates(abs_path, [r"D:\Forge Dock\sw-forge\out"])
+    abs_path = r"C:\Temp\sw-forge\work\out\3D18-H04_v1.SLDPRT"
+    got = dp.model_candidates(abs_path, [r"C:\Temp\sw-forge\out"])
     expect(got[0].lower() == abs_path.lower(), "绝对路径应排第一，得到 %r" % (got,))
     expect(len(got) == 1, "绝对路径不应再拼搜索目录，得到 %r" % (got,))
 
-    got = dp.model_candidates("3D18-H04_v1", [r"E:\SW Forge\work\out"])
+    got = dp.model_candidates("3D18-H04_v1", [r"C:\Temp\sw-forge\work\out"])
     expect(any(p.lower().endswith("3d18-h04_v1.sldprt") for p in got),
            "文档名应自动补 .SLDPRT，得到 %r" % (got,))
-    expect(any(p.lower().startswith(r"e:\sw forge\work\out") for p in got),
+    expect(any(p.lower().startswith(r"c:\temp\sw-forge\work\out") for p in got),
            "应把搜索目录拼进来，得到 %r" % (got,))
     expect(any(p.lower().endswith("3d18-h04_v1.sldasm") for p in got),
            "文档名也应尝试 .SLDASM，得到 %r" % (got,))
 
-    got = dp.model_candidates("sub/part.SLDPRT", [r"E:\a"])
+    got = dp.model_candidates("sub/part.SLDPRT", [r"C:\Temp\a"])
     expect(any(p.lower().endswith("part.sldprt") for p in got),
            "带扩展名的相对路径应保留扩展名，得到 %r" % (got,))
 
@@ -90,14 +90,14 @@ def test_model_candidates() -> None:
     expect(dp.model_candidates("%TEMP%\\x.SLDPRT", []), "环境变量应展开而非丢弃")
 
     # 择优：exists 注入，按顺序取第一个真实存在的候选
-    existing = {r"E:\SW Forge\work\out\3D18-H04_v1.SLDPRT".lower()}
+    existing = {r"C:\Temp\sw-forge\work\out\3D18-H04_v1.SLDPRT".lower()}
     picked = dp.pick_existing(got, exists=lambda p: p.lower() in existing)
     expect(picked is None or picked.lower().endswith(".sldprt"), "择优结果应为候选之一")
 
     picked = dp.pick_existing(
-        [r"C:\no\a.SLDPRT", r"E:\SW Forge\work\out\3D18-H04_v1.SLDPRT"],
+        [r"C:\no\a.SLDPRT", r"C:\Temp\sw-forge\work\out\3D18-H04_v1.SLDPRT"],
         exists=lambda p: p.lower() in existing)
-    expect(picked == r"E:\SW Forge\work\out\3D18-H04_v1.SLDPRT",
+    expect(picked == r"C:\Temp\sw-forge\work\out\3D18-H04_v1.SLDPRT",
            "应跳过不存在的候选，得到 %r" % (picked,))
     expect(dp.pick_existing([r"C:\no\a.SLDPRT"], exists=lambda p: False) is None,
            "全不存在时应回 None")

@@ -9,7 +9,7 @@
   5. 指定 doc 在本 run 无记录时明确报 AUDIT_SCOPE_NOT_FOUND
   6. recorder 失败行保留目标文档键；成功行优先 args.doc，不被活动文档快照带偏
 
-    D:\\Python\\python.exe scripts\\regression_delivery_audit_scope.py
+    python.exe scripts\\regression_delivery_audit_scope.py
 """
 from __future__ import annotations
 

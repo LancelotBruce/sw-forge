@@ -25,9 +25,6 @@ function Find-InstallRoot {
   $cands = @()
   if ($env:SW_FORGE_INSTALL_ROOT) { $cands += $env:SW_FORGE_INSTALL_ROOT }
   if ($env:DSH_HOME) { $cands += (Join-Path $env:DSH_HOME 'profiles\desktop\node_modules') }
-  foreach ($d in (Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -match '^[A-Za-z]:\\$' })) {
-    $cands += (Join-Path $d.Root 'DevTools\dsh\profiles\desktop\node_modules')
-  }
   foreach ($c in $cands) {
     if ($c -and (Test-Path -LiteralPath (Join-Path $c 'sw-forge'))) { return $c }
   }

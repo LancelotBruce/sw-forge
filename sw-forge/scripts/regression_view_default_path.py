@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """view 未传 path 时默认输出路径与扩展名错误回归（不连 SolidWorks）。
 
-    D:\\Python\\python.exe scripts\\regression_view_default_path.py
+    python.exe scripts\\regression_view_default_path.py
 """
 from __future__ import annotations
 

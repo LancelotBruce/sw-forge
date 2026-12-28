@@ -12,10 +12,10 @@
 **一次验收可能被桥切成多个 run 文件**（实测 2026-12-28：同一次验收的 op 分散在 3 个
 `run-*.jsonl` 里）。因此支持多文件合并 + 时间窗过滤，避免把并发会话的 op 算进本次证据。
 
-    D:\\Python\\python.exe scripts\\evidence_pack.py --run-log latest
-    D:\\Python\\python.exe scripts\\evidence_pack.py --run-log "recent:4" --since "2026-12-28 20:55:32" --until "2026-12-28 21:03:20"
-    D:\\Python\\python.exe scripts\\evidence_pack.py --run-log "<a.jsonl>;<b.jsonl>" --sw-version "SW2025 SP5.0"
-    D:\\Python\\python.exe scripts\\evidence_pack.py --check      # 离线自检（4 夹具，不连 SW）
+    python.exe scripts\\evidence_pack.py --run-log latest
+    python.exe scripts\\evidence_pack.py --run-log "recent:4" --since "2026-12-28 20:55:32" --until "2026-12-28 21:03:20"
+    python.exe scripts\\evidence_pack.py --run-log "<a.jsonl>;<b.jsonl>" --sw-version "SW2025 SP5.0"
+    python.exe scripts\\evidence_pack.py --check      # 离线自检（4 夹具，不连 SW）
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def work_dir() -> Path:
     env = os.environ.get("SW_FORGE_WORK")
     if env and Path(env).is_dir():
         return Path(env)
-    for c in (Path(r"E:\SW Forge\work"), Path(os.environ.get("LOCALAPPDATA", "")) / "sw-forge" / "work"):
+    for c in (Path(r"C:\Temp\sw-forge\work"), Path(os.environ.get("LOCALAPPDATA", "")) / "sw-forge" / "work"):
         try:
             if c.is_dir():
                 return c
@@ -423,7 +423,7 @@ def render(ev: dict) -> str:
     A("")
     A("## 8. 接入离线评测汇总（T35）")
     A("")
-    A("补用例 JSON 后跑：`D:\\Python\\python.exe scripts\\regression_eval_summary.py --input <cases.json> --output <report.json>`")
+    A("补用例 JSON 后跑：`python.exe scripts\\regression_eval_summary.py --input <cases.json> --output <report.json>`")
     A(f"- `verify_delivery` 出现次数：{summ['verifyDelivery']['count']}，最后一次 ok=`{summ['verifyDelivery']['lastOk']}`"
       f"、code=`{summ['verifyDelivery']['lastCode'] or '—'}`；缺一次就补一次，别用旧回执冒充。")
     A("")

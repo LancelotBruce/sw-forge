@@ -62,7 +62,7 @@ irm https://raw.githubusercontent.com/LancelotBruce/sw-forge/main/install.ps1 | 
 或者填写 Python 直连方式：
 
 ```text
-命令：D:\Python\python.exe
+命令：python.exe
 参数：%LOCALAPPDATA%\sw-forge\app\sw-forge\packages\core\py\forge_mcp.py
 环境变量：SW_FORGE_LOG_QUIET=1
 ```
@@ -224,7 +224,7 @@ pwsh -NoProfile -File "<工具包路径>\sw-forge\scripts\install-skill.ps1"
 
 检查：
 
-1. `D:\Python\python.exe` 是否存在；
+1. `python.exe` 是否存在；
 2. `forge_mcp.py` 路径是否是最新工具包目录；
 3. ForgeDock 的 `Agent 切换` 页是否显示已有占用者；
 4. 在豆包连接器详情页点“重新启动”后再看工具是否出现。

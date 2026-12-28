@@ -2,7 +2,7 @@
 
 > 何时读：出工程图前定排版、标尺寸/公差/GD&T/粗糙度前选注法、`drawing_review` 报缺标后补标、验收一张图能不能交付。
 > 定位：**参考与验收口径**，不是新工具。几何类硬规则的可执行实现在 `gb_vector_audit.py`（离线 PDF/DXF）、文字语法在 `gb_check.py`（20 类），布局越界与切幅在 T41，标注对象增删改在 T42，本文件只管"该怎么排、怎么注、怎么判合格"。
-> 来源：`D:\DSH-MODELING\assets\plans\gb-drawing-kit`（MIT，HEAD `34e1a3b`）的 `references/annotation_ergonomics.md`，按其"布局向标准图看齐、符号语法严格按现行 GB/T"的原则整理成可勾选清单；与 `gb_templates.py`/`gb_tables.py` 的取舍见 §8。
+> 来源：`C:\Temp\internal\assets\plans\gb-drawing-kit`（MIT，HEAD `34e1a3b`）的 `references/annotation_ergonomics.md`，按其"布局向标准图看齐、符号语法严格按现行 GB/T"的原则整理成可勾选清单；与 `gb_templates.py`/`gb_tables.py` 的取舍见 §8。
 
 ## 0. 一句话原则
 

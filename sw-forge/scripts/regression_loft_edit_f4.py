@@ -2,7 +2,7 @@
 """F4 离线回归：放样（本机 GetTypeName2=Blend）编辑必须走显式删除重建指引。
 
 用法（不需要 SolidWorks，不连接 COM）：
-    D:\\Python\\python.exe scripts\\regression_loft_edit_f4.py
+    python.exe scripts\\regression_loft_edit_f4.py
 """
 
 from __future__ import annotations

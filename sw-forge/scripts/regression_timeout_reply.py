@@ -10,7 +10,7 @@
   - `recovery_policy` 把 OPERATION_TIMEOUT/TIMEOUT 判成 user_action_required。
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_timeout_reply.py
+    python.exe scripts\\regression_timeout_reply.py
 """
 
 import os

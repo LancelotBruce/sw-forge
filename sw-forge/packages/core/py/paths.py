@@ -20,7 +20,7 @@
 键：home / work / python / sw_exe / sw_progid / bridge_port（以及 out/shots/logs/tests/reclaim 单项覆盖）。
 
 优先级：单项环境变量 > 配置文件 > SW_FORGE_WORK 派生 > 平台默认。
-本机如需把数据放别的目录：设 SW_FORGE_WORK=D:/data/sw-forge（或跑 install.ps1 -WorkDir 写进配置）。
+本机如需把数据放别的目录：设 SW_FORGE_WORK=C:/Temp/sw-forge（或跑 install.ps1 -WorkDir 写进配置）。
 """
 
 from __future__ import annotations

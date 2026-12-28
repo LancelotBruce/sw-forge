@@ -2,7 +2,7 @@
 """P1 文档单位与摘要回归：离线参数校验 + 实机草稿零件读写/持久化 + status/inspect/file_index 边界。
 
 用法（需要 SolidWorks 2025 已启动；只动草稿零件，不碰用户文档）：
-    D:\\Python\\python.exe scripts\\regression_units_p1.py
+    python.exe scripts\\regression_units_p1.py
 """
 
 from __future__ import annotations

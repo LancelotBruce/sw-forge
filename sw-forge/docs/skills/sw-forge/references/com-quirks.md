@@ -44,7 +44,7 @@ function SW {
   Invoke-RestMethod -Uri 'http://127.0.0.1:47901/op' -Method Post -Body $bytes -ContentType 'application/json; charset=utf-8'
 }
 SW 'census'
-SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
+SW 'view' '{"views":["front","top","right","iso"],"path":"C:\\Temp\\v.png"}'
 ```
 
 - 进度看 `GET /health` 的 `op` 块（`name/reqId/elapsedSec/progress_age_sec/signalCount/progress_stalled`），别轮询 `/op` 猜。`progress_stalled=true` 只是报告（默认 180 s 无输出，`SW_BRIDGE_NO_PROGRESS_SEC` 可调），不杀不超时。
@@ -88,7 +88,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 ## T11 双接口 / 底层怪癖静态对照（2026-12-28）
 
-脚本：`scripts/regression_com_quirks.py`（默认静态核对；`--live` 需 SolidWorks 窗口，本轮跳过）。报告：`E:\SW Forge\work\logs\com_quirks_report.json`（schema `sw-forge.com-quirks-report.v1`）。口径：参考项目 `com-dualinterface-quirks.md` / `sw_common.py` 的说法只当“待实测假设”，结论以本仓代码现状为准。
+脚本：`scripts/regression_com_quirks.py`（默认静态核对；`--live` 需 SolidWorks 窗口，本轮跳过）。报告：`C:\Temp\sw-forge\work\logs\com_quirks_report.json`（schema `sw-forge.com-quirks-report.v1`）。口径：参考项目 `com-dualinterface-quirks.md` / `sw_common.py` 的说法只当“待实测假设”，结论以本仓代码现状为准。
 
 | 组 | 项 | 状态 | 证据（本仓） |
 |---|---|---|---|

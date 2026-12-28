@@ -61,8 +61,8 @@
 ## 离线回归
 
 ```powershell
-& "D:\Python\python.exe" "E:\SW Forge\repo\sw-forge\scripts\regression_final_rebuild.py"
-& "D:\Python\python.exe" "E:\SW Forge\repo\sw-forge\scripts\regression_final_rebuild_m2.py"
+& "python.exe" "C:\Temp\sw-forge\scripts\regression_final_rebuild.py"
+& "python.exe" "C:\Temp\sw-forge\scripts\regression_final_rebuild_m2.py"
 ```
 
 - `regression_final_rebuild.py`（48 项）：默认/覆盖容差、完整指标与缺项、体积/实体数/拓扑计数/惯性/孔位偏移（标量不变）/孔径/属性/材质/语义孔/元数据/树质量失败项、方案摘要篡改、冻结门槛（确认/图纸/账本/下游/外部引用）、`rebuild` 识别未就绪拒绝且不落文件、离线验证仅诊断、源件/图纸/候选后改拒绝、`apply` 成功与回执/交易日志/备份/后置提示、`rollback` 幂等、`staged` 交易拦截与恢复、`dryRun` 不落盘且源文件未动、已有备份不覆盖、`cleanup` 门槛/删除/归档、报告文件读回。不连接 SolidWorks，不碰正式模型。
@@ -82,4 +82,4 @@
 ## 相关
 
 - 现有逆向工具（`sw_mesh_slice`、`sw_reference_check`、`template_reverse` 等）负责测量/核对/模板提取；`template_reverse` 的 rebuild 是保留原特征树的几何派生，不用于瘦身。详见 [reverse.md](reverse.md)。
-- 规划条目：`E:\SW Forge\docs\sw-forge项目优化清单.md` T58、`优化清单-规划明细与规范.md` §3.3。
+- 规划条目：内部优化清单 T58、`优化清单-规划明细与规范.md` §3.3。

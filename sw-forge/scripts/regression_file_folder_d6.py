@@ -2,7 +2,7 @@
 """file_folder（D6 本地文件夹组织）离线回归：真实目录增删改查 + 校验 + 边界。
 
 用法（不需要 SolidWorks，不连接 COM）：
-    D:\\Python\\python.exe scripts\\regression_file_folder_d6.py
+    python.exe scripts\\regression_file_folder_d6.py
 """
 
 from __future__ import annotations

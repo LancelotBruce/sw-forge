@@ -10,7 +10,7 @@
   - 接线：ops_view.view / capture(viewport/window) 都包在 section_ctx 里；
     forge_mcp 的 sw_view 描述包含 view/capture 的 section 参数。
 
-    D:\\Python\\python.exe scripts/regression_view_section_wrap.py
+    python.exe scripts/regression_view_section_wrap.py
 """
 from __future__ import annotations
 

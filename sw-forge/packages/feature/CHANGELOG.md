@@ -297,7 +297,7 @@
 ## [0.2.2] 2026-12-16（环境变更：本机 Toolbox 已接通，`hole_std` 不再是唯一出路）
 
 ### 环境（不是代码改动）
-- 本机 SW2024 的 Toolbox **注册表缺口已补齐**：`HKLM\SOFTWARE\SolidWorks\AddInsStartup\{ED78333F-D5DB-11d4-BD5A-00C04F019809}` 与 `{ED783340-…}`（补 `(默认)=1`）、`HKLM\SOFTWARE\SolidWorks\AddIns\{同两个}`（补无名默认值 + `Title`）；`D:\SOLIDWORKS Data\lang\chinese-simplified\swbrowser.sldedb` 已补。
+- 本机 SW2024 的 Toolbox **注册表缺口已补齐**：`HKLM\SOFTWARE\SolidWorks\AddInsStartup\{ED78333F-D5DB-11d4-BD5A-00C04F019809}` 与 `{ED783340-…}`（补 `(默认)=1`）、`HKLM\SOFTWARE\SolidWorks\AddIns\{同两个}`（补无名默认值 + `Title`）；`C:\ProgramData\SOLIDWORKS\lang\chinese-simplified\swbrowser.sldedb` 已补。
 - 结果：SW 启动后进程内可见 `swtoolbox.dll` / `swbrowser.dll` / `HARDWAREU.dll`（32.0.1.0004），**界面里的异型孔向导可用，GB 库齐全**。
 - 因此 2026-12-11 判定「异型孔向导环境缺件」的前提**已不成立**——当时的结论（`GetFastenerTypes` 全 False、`HoleWizard5` 快速返回 None）应重测。
 
@@ -626,7 +626,7 @@
 - `GetFastenerTableTypes("GB", 0..3)` 全 False；
 - `HoleWizard5`（27 参）在 6 个可用孔类型档位 × 2 种选择顺序下**全部返回 None，且只耗 0.1 s**（快速失败）；
 - 选择集已排除嫌疑：草图点 True、面 True、`GetSelectedObjectCount2(-1)` = 2；
-- 根因：Toolbox add-in 未注册（注册表 Addins 仅 5 项，无 Toolbox），但 `D:\SOLIDWORKS Data` 与 `SwToolbox.dll` 都在。
+- 根因：Toolbox add-in 未注册（注册表 Addins 仅 5 项，无 Toolbox），但 `C:\ProgramData\SOLIDWORKS` 与 `SwToolbox.dll` 都在。
 
 强挂注册表属高风险动作（破解版易状态漂移），改为**几何等效路径**，精度已在 M6 柱形沉孔验收：
 解析切除 1049.1663 mm³ → 板 48000 实测 46950.8337，偏差 −0.0000%。

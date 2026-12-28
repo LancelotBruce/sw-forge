@@ -75,7 +75,6 @@ export function loadRules(config) {
   const candidates = [
     config.rulesFile,
     join(HERE, '..', '..', '..', '..', 'AGENTS.md'),
-    'D:\\DSH-MODELING\\AGENTS.md',
   ].filter(Boolean)
   for (const file of candidates) {
     try {

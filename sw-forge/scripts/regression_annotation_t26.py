@@ -9,7 +9,7 @@
      标签回读不一致回滚、位置失败回滚
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_annotation_t26.py
+    python.exe scripts\\regression_annotation_t26.py
 """
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 """F7 离线回归：弯曲（本机 GetTypeName2=Bending）编辑必须走显式删除重建指引。
 
 用法（不需要 SolidWorks，不连接 COM）：
-    D:\\Python\\python.exe scripts\\regression_flex_edit_f7.py
+    python.exe scripts\\regression_flex_edit_f7.py
 """
 
 from __future__ import annotations

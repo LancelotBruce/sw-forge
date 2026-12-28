@@ -100,8 +100,8 @@ def _value(obj, name: str, *args):
 def _find_sw_exe() -> str:
     """找 SLDWORKS.exe：环境变量 → 注册表 App Paths → 常见安装位置。
 
-    不写死单个路径：SW 可以装在任何盘符/目录（本机在
-    D:\\solidworks2024\\SOLIDWORKS\\），写死会让 launch=true 永远报"找不到"。
+    不写死单个路径：SW 可以装在任何盘符/目录（如
+    <SolidWorks 安装目录>\\SOLIDWORKS\\），写死会让 launch=true 永远报"找不到"。
     """
     override = os.environ.get("SW_EXE")
     if override and os.path.isfile(override):
@@ -145,8 +145,6 @@ def _find_sw_exe() -> str:
         for base in (
             rf"{drive}\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe",
             rf"{drive}\SolidWorks\SOLIDWORKS\SLDWORKS.exe",
-            rf"{drive}\solidworks2024\SOLIDWORKS\SLDWORKS.exe",
-            rf"{drive}\SW\SOLIDWORKS\SLDWORKS.exe",
         ):
             candidates.append(base)
 

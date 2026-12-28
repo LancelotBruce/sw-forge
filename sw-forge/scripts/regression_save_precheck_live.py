@@ -15,11 +15,11 @@
 
 用法：
     # 预演：只校验桥/op/临时目录，不碰 SolidWorks
-    D:\\Python\\python.exe scripts\\regression_save_precheck_live.py --dry-run
+    python.exe scripts\\regression_save_precheck_live.py --dry-run
     # 真跑（SolidWorks 必须先空闲：/health 的 busy 为 0）
-    D:\\Python\\python.exe scripts\\regression_save_precheck_live.py
+    python.exe scripts\\regression_save_precheck_live.py
     # 只跑某几例
-    D:\\Python\\python.exe scripts\\regression_save_precheck_live.py --only normal,error
+    python.exe scripts\\regression_save_precheck_live.py --only normal,error
 
 清理：每个用例自己的件用 `dev_close {delete:true}` 收尾；工程图 `close save:false`；
 临时文件在 %TEMP%\\sw-forge-t38\\ 下，脚本结束不删目录，便于回看证据。

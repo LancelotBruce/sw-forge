@@ -10,7 +10,7 @@
   6. drawing_check 文件模式与错误返回（缺文件、混传文本、不支持格式）。
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_gb_vector_audit.py
+    python.exe scripts\\regression_gb_vector_audit.py
 """
 
 from __future__ import annotations

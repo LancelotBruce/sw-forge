@@ -4,7 +4,7 @@
 覆盖：失败 op 之后同一文档同名 op 成功重试，或之后有晚于几何/导出锚点的成功
 verify_delivery 时，不应再永久报 FAILED_OP_AFTER_GEOMETRY；未消解失败仍阻断。
 
-    D:\\Python\\python.exe scripts\\regression_delivery_audit_transient.py
+    python.exe scripts\\regression_delivery_audit_transient.py
 """
 from __future__ import annotations
 

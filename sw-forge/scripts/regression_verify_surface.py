@@ -2,7 +2,7 @@
 """verify_delivery / delivery_audit 纯曲面件误判回归。
 
 不连 SolidWorks：
-    D:\\Python\\python.exe scripts\\regression_verify_surface.py
+    python.exe scripts\\regression_verify_surface.py
 """
 from __future__ import annotations
 

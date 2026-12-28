@@ -70,7 +70,7 @@ export function makeSheetMetalTools({ call }) {
         },
         exportDxf: {
           type: 'string',
-          description: 'flatten 可选：展平后导出 2D 展开 DXF 的全路径（如 D:\\\\out\\\\flat.dxf；零件须已保存）',
+          description: 'flatten 可选：展平后导出 2D 展开 DXF 的全路径（如 C:\\\\Temp\\\\out\\\\flat.dxf；零件须已保存）',
         },
         overwrite: { type: 'boolean', description: 'exportDxf 目标已存在时是否覆盖，默认 true' },
         includeBendLines: { type: 'boolean', description: '展开 DXF 是否输出折弯线，默认 true' },

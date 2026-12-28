@@ -2,7 +2,7 @@
 """F5 离线回归：扫描/扫描切除（Sweep/SweepCut）ISweepFeatureData 编辑策略。
 
 用法（不需要 SolidWorks，不连接 COM）：
-    D:\\Python\\python.exe scripts\\regression_sweep_edit_f5.py
+    python.exe scripts\\regression_sweep_edit_f5.py
 """
 
 from __future__ import annotations

@@ -16,8 +16,8 @@
   - close(save:false) 重开后结构、配合、运动关系复测通过（重开后首个写 op 带 rebind_doc:true）
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_motion_planetary.py
-    D:\\Python\\python.exe scripts\\regression_motion_planetary.py --src E:\\...\\行星齿轮箱_v1.SLDASM
+    python.exe scripts\\regression_motion_planetary.py
+    python.exe scripts\\regression_motion_planetary.py --src C:\\Temp\\...\\行星齿轮箱_v1.SLDASM
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ if str(CORE_PY) not in sys.path:
 
 BRIDGE = os.environ.get("SW_FORGE_BRIDGE", "http://127.0.0.1:47901").rstrip("/")
 DEFAULT_SRC = Path(
-    os.environ.get("SW_FORGE_PLANETARY_ASM", r"E:\SW Forge\work\out\行星齿轮箱_v1.SLDASM")
+    os.environ.get("SW_FORGE_PLANETARY_ASM", r"C:\Temp\sw-forge\work\out\行星齿轮箱_v1.SLDASM")
 )
 
 EXPECTED_COMPONENTS = 7

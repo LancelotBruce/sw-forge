@@ -292,12 +292,12 @@ def render_markdown(rep):
 
 
 def default_work_dir():
-    """优先级：SW_FORGE_WORK → E:\SW Forge\work → %LOCALAPPDATA%\sw-forge\work。"""
-    for cand in (os.environ.get("SW_FORGE_WORK"), r"E:\SW Forge\work",
+    """优先级：SW_FORGE_WORK → C:/Temp/sw-forge/work → %LOCALAPPDATA%/sw-forge/work。"""
+    for cand in (os.environ.get("SW_FORGE_WORK"), r"C:\Temp\sw-forge\work",
                  os.path.join(os.environ.get("LOCALAPPDATA", ""), "sw-forge", "work")):
         if cand and os.path.isdir(os.path.join(cand, "logs")):
             return cand
-    return r"E:\SW Forge\work"
+    return r"C:\Temp\sw-forge\work"
 
 
 def main(argv=None):

@@ -407,8 +407,8 @@ def main():
         expect_error("FREEZE_DIGEST_MISMATCH", fr.validate_plan, freeze_tamper, True)
 
         dep_plan = make_plan(source_path, dependencies={
-            "externalReferences": [], "dependencies": ["E:\\other\\part.SLDPRT"],
-            "potentialDependents": ["E:\\other\\drawing.SLDDRW"], "scanErrors": [],
+            "externalReferences": [], "dependencies": ["C:\\Temp\\other\\part.SLDPRT"],
+            "potentialDependents": ["C:\\Temp\\other\\drawing.SLDDRW"], "scanErrors": [],
             "externalRefsAckRequired": False, "ackRequired": True,
         })
         expect_error("DOWNSTREAM_ACK_REQUIRED", freeze_plan, dep_plan, drawing,
@@ -418,7 +418,7 @@ def main():
         check("下游确认后冻结", dep_frozen["drawingGate"]["downstreamAck"] is True)
 
         ext_plan = make_plan(source_path, dependencies={
-            "externalReferences": [{"path": "E:\\other\\ref.SLDPRT", "name": "派生参考"}],
+            "externalReferences": [{"path": "C:\\Temp\\other\\ref.SLDPRT", "name": "派生参考"}],
             "dependencies": [], "potentialDependents": [], "scanErrors": [],
             "externalRefsAckRequired": True, "ackRequired": False,
         })

@@ -9,7 +9,7 @@
 5. plane 创建查重：与已有面重合→回滚新面并复用已有面；不重合→保留新面；回滚失败→保留新面并给 warning。
 
 运行：
-  D:\\Python\\python.exe scripts/regression_tree_hygiene_plane_p2.py
+  python.exe scripts/regression_tree_hygiene_plane_p2.py
 """
 from __future__ import annotations
 

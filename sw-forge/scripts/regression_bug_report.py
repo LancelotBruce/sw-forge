@@ -51,7 +51,7 @@ def main():
                                 ensure_ascii=False) + "\n")
         with open(os.path.join(logs, "forge_mcp.log"), "w", encoding="utf-8") as fh:
             fh.write("Authorization: Bearer secret-token-123\n"
-                     "path D:\\MyWork\\proj\\part.SLDPRT\n")
+                     "path C:\\Temp\\MyWork\\proj\\part.SLDPRT\n")
         with open(os.path.join(logs, "sw-bridge-stderr.log"), "w", encoding="utf-8") as fh:
             fh.write("password=hunter2 and api_key=zzz999\n")
         with open(os.path.join(logs, "bridge-events-20261223.jsonl"), "w", encoding="utf-8") as fh:
@@ -66,7 +66,7 @@ def main():
 
         res = ops_bug.bug_report({
             "action": "create",
-            "title": "编辑失败 D:\\DSH-MODELING\\work\\x.SLDPRT",
+            "title": "编辑失败 C:\\Temp\\internal\\work\\x.SLDPRT",
             "description": "在 C:\\Users\\Bob\\x 上传失败 token=leak-me",
             "steps": ["打开模型", "调用 feat_edit"],
             "expected": "保存成功",
@@ -98,7 +98,7 @@ def main():
         assert report["environment"]["swForgeVersion"], report["environment"]
         # 报告字段脱敏
         blob = json.dumps(report, ensure_ascii=False)
-        for leaked in ("DSH-MODELING", "Alice", "Bob", "leak-me", "pw1", "abc123"):
+        for leaked in ("C:\\Temp", "C:\\Users", "Alice", "Bob", "leak-me", "pw1", "abc123"):
             assert leaked not in blob, (leaked, blob)
         assert "<PATH>" in report["description"] or "<SW_FORGE_WORK>" in report["description"], \
             report["description"]
@@ -173,7 +173,7 @@ def main():
 
         # 运行期无主路径污染
         readme = open(res["files"]["reportMd"], "r", encoding="utf-8").read()
-        for leaked in ("C:\\Users\\", "D:\\DSH-MODELING", "Alice", "Bob", "abc123", "pw1"):
+        for leaked in ("C:\\Users\\", "C:\\Temp\\", "Alice", "Bob", "abc123", "pw1"):
             assert leaked not in readme, (leaked, readme)
 
     print("PASS regression_bug_report：9 组断言通过（create/固定收件人/脱敏/eml/list/show/email/无邮箱/非法邮箱）")

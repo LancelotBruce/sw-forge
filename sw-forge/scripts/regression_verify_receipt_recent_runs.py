@@ -10,7 +10,7 @@
   - 别的文档路径不误命中；
   - 某个历史 run 读失败时跳过，继续往前找。
 
-    D:\\Python\\python.exe scripts\\regression_verify_receipt_recent_runs.py
+    python.exe scripts\\regression_verify_receipt_recent_runs.py
 """
 from __future__ import annotations
 

@@ -295,7 +295,7 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
 
   每步都拿理论与实测对差（`Emerge` 列），连跑两次全 0.00、PASS；`-Record` 重录基线，默认模式按 0.05 mm³ 容差比体积 + bbox 精确比 + 尾部特征名漂移提醒。配方刻意设计成"每步体积都能用公式整除"（偏置基体让镜像体积精确翻倍），所以基线不是"上次跑出来的数"，而是能解释的数。
   - 写脚本时被逼出来的一个真坑：`feat_fillet` 的射线若从边中点沿 **+z** 打，会穿过整个零件命中**对侧同一条边**，4 条竖边只圆到 2 条、体积只减一半（38.63 vs 77.26）。射线必须**从板外朝内**给（`origin_mm` 放到 z=±85，方向指向零件）。
-- **异形孔向导回归已落地（2026-12-21）**：`D:\Python\python.exe scripts\regression_hole_wizard.py`（实机，约 30–60 s；临时空白件不保存关闭）
+- **异形孔向导回归已落地（2026-12-21）**：`python.exe scripts\regression_hole_wizard.py`（实机，约 30–60 s；临时空白件不保存关闭）
   - 80×40×30 方块（96000 mm³）→ `tap M6 blind depth15/thread12` `engine=toolbox-wizard`、`dV=-304.356`、`threadProps.Type=46`；`pipetap Rc3/8 blind depth15/thread14` `dV=-3043.666`、`Type=37`；
   - 底孔深 == 螺纹深（14/14）→ `BAD_REQUEST` 文案带“必须大于”，树节点/体积不动；
   - `feat_rename` 混合合法+非法名字 → 整单 `BAD_REQUEST` 且报错带 `建议→坏-名字`，合法那条也不会先改；4 条合法改名后体积 Δ=0；
@@ -441,7 +441,7 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
   | 非最小化 hide → show | hide 60 ms → show 52 ms（changed=true），`vis=True iconic=False`，前台全程非 SW（没抢焦点） |
   | 参数校验 | `action:"bogus"` → `BAD_REQUEST`（列合法值）；未知参数 `foo` → `BAD_REQUEST` |
 
-  边界（诚实标注）：① 只在桥的 Python（`D:\Python`，带 pywin32）下可用，缺 pywin32 回 `WIN32_UNAVAILABLE`；② 没注册 JS 工具（注册工具仍 88 个），走 `sw_op` / `sw win_frame '{"action":"hide"}'`；③ 隐藏后用户看不见 SW 窗口（要不被它晃眼就 hide，想看就 show）；④ 隐藏态下 `save`/`export`/工程图/装配没单独测，只测了上表这些；⑤ 12-14 报告里「建件时 SW 抢前台」今天两种基线都没复现（前台是豆包/别的程序），所以「K5 能防抢焦点」是靠 ShowWindow 语义保证的，不是靠复现实验。
+  边界（诚实标注）：① 只在桥的 Python（`python`，带 pywin32）下可用，缺 pywin32 回 `WIN32_UNAVAILABLE`；② 没注册 JS 工具（注册工具仍 88 个），走 `sw_op` / `sw win_frame '{"action":"hide"}'`；③ 隐藏后用户看不见 SW 窗口（要不被它晃眼就 hide，想看就 show）；④ 隐藏态下 `save`/`export`/工程图/装配没单独测，只测了上表这些；⑤ 12-14 报告里「建件时 SW 抢前台」今天两种基线都没复现（前台是豆包/别的程序），所以「K5 能防抢焦点」是靠 ShowWindow 语义保证的，不是靠复现实验。
   **踩坑**：① `ops_*.py` 里 `SwError` 在 `sw_com` 不在 `forge_server`——写成 `from forge_server import SwError` 会让整个 op 文件加载失败（日志 `加载 … 失败`，op 数少 1，别忽略）；② 恢复不能用 `SW_SHOW` 一把梭（会把最小化的 SW 拉回窗口并激活），要按隐藏前 `IsIconic` 分流；③ 隐藏状态是进程外文件 `%TEMP%\sw-forge-frame-state.json`，别手动删它——删了 sticky 就丢了，SW 会重新露出来（`show` 仍可用，只是按「非最小化」恢复）。
 - **工程图 2D 标注 G29 PASS**（2026-12-13，单跑 45 s）：拾取 6 边（36 边全解析 1.8 s）、H60/V40/R10 三条驱动尺寸、错 `expect_mm` 回滚到 0 条、`move` 落点跟随、`finalList.count==3`、PDF 61.5 KB。
 - **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
@@ -463,4 +463,4 @@ op 已在 core 包 `packages/core/py/ops_sketch.py`（`sketch_convert` / `sketch
 
 ## 优化项与待办
 
-所有优化项目、需求与验收待办统一维护在优化清单 `DSH-MODELING/docs/sw-forge项目优化清单.md`（M / F / Q 系列及历史 O / R / K 项），本文不再单独维护「未竟目标」清单。
+所有优化项目、需求与验收待办统一维护在内部优化清单中（M / F / Q 系列及历史 O / R / K 项），本文不再单独维护「未竟目标」清单。

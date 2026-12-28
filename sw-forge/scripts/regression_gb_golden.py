@@ -6,8 +6,8 @@
 缺可选依赖时显式 SKIP（不算 PASS），避免把依赖缺失当静默通过。
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_gb_golden.py
-    D:\\Python\\python.exe scripts\\regression_gb_golden.py --keep   # 保留样例到 work\\gb-golden
+    python.exe scripts\\regression_gb_golden.py
+    python.exe scripts\\regression_gb_golden.py --keep   # 保留样例到 work\\gb-golden
 """
 
 from __future__ import annotations
@@ -381,10 +381,10 @@ def run(outdir: Path) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--keep", action="store_true", help="保留合成样例到仓库外 E:\\SW Forge\\work\\gb-golden")
+    ap.add_argument("--keep", action="store_true", help="保留合成样例到仓库外 C:\\Temp\\sw-forge\\work\\gb-golden")
     args = ap.parse_args()
 
-    keep_dir = ROOT.parent / "work" / "gb-golden"  # 仓库外的 E:\SW Forge\work，避免污染工作区
+    keep_dir = ROOT.parent / "work" / "gb-golden"  # 仓库外的 C:\Temp\sw-forge\work，避免污染工作区
     outdir = keep_dir if args.keep else Path(tempfile.mkdtemp(prefix="gbgolden_"))
     outdir.mkdir(parents=True, exist_ok=True)
 

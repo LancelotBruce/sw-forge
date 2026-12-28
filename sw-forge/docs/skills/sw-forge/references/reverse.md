@@ -49,7 +49,7 @@
 3. 快速对比两个版本：`sw_mesh_shape_compare {targetPath:"v2.stl", referencePath:"源.3mf", referenceComponent:"Medium", outPng:"..."}`。
 4. 外来 CAD / Blender 文件做参考：`sw_cad_to_mesh {path:"参考.step", out:"参考.stl"}` 或 `sw_blender_convert {path:"参考.fbx", out:"参考.glb"}`，把结果加进 `references`；3MF 交付格式再走 `sw_mesh_convert`。
 5. 建模收尾：把 `reference_check.json` / 差异图与 `verify_delivery`、`delivery_audit` 证据一起作为验收依据；`unverified` 项不得在报告里写成“已核验”。
-6. 模板逆向/重建：`sw_op template_reverse {source:"E:\\...模板.SLDPRTDOT", out:"E:\\...重建.SLDPRT", mode:"rebuild", manifestOut:"E:\\...manifest.json"}`。只要特征树/草图段/尺寸清单用 `mode:"extract"`；`overwrite:true` 才允许覆盖已存在的 `out`，源文件只读不改。
+6. 模板逆向/重建：`sw_op template_reverse {source:"C:\\Temp\\...模板.SLDPRTDOT", out:"C:\\Temp\\...重建.SLDPRT", mode:"rebuild", manifestOut:"C:\\Temp\\...manifest.json"}`。只要特征树/草图段/尺寸清单用 `mode:"extract"`；`overwrite:true` 才允许覆盖已存在的 `out`，源文件只读不改。
 7. 外部 STEP/IGES 接续建模：`sw_import_step {path:"来件.step", out:"来件_可编辑.sldprt", expectSolids:1}`，导入后得到可编辑实体（可再用 `sw_forge_build`/`sw_feat_*` 修改）；只要网格参考走 `sw_cad_to_mesh`。
 8. 3D 打印前网格处理：`sw_mesh_repair {path:"脏.stl", out:"clean.stl", fillHoles:16, targetFacets:20000}`；补洞上限、减面目标与修复前后报告都在回包中，减面未达到目标会如实写 `decimateTargetReached:false` 并告警，不静默替换目标。
 9. 齿轮逆向先识别齿廓：`sw_mesh_tooth_profile {path:"gear.stl", component:0, axis:"z"}`（默认取齿宽中点，也可 `sliceZMm:11` / `zRatio:0.5`）取齿数、内外齿、齿顶/齿根/分度圆直径、模数、压力角候选与螺旋角，再用 `outPng` 切片图 / `measure kind=section` 核对。

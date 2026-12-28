@@ -6,7 +6,7 @@
 R20 等尺寸和 M8/M6 装饰螺纹、Ø10 光孔。
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_t42_missing_dims.py
+    python.exe scripts\\regression_t42_missing_dims.py
 """
 
 from __future__ import annotations

@@ -11,7 +11,7 @@
    SECTION_OUTSIDE_PARENT_VIEW、在 warn 下降级告警放行并回 outlineGate。
 
 运行：
-  D:\\Python\\python.exe scripts/regression_view_rules.py
+  python.exe scripts/regression_view_rules.py
 """
 from __future__ import annotations
 

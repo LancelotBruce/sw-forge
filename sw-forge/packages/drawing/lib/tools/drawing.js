@@ -306,7 +306,7 @@ function makeExportTool({ call }) {
       properties: {
         path: {
           type: 'string',
-          description: '导出全路径，如 D:\\out\\plate.dxf（.dxf/.dwg/.pdf/.svg）',
+          description: '导出全路径，如 C:\\Temp\\out\\plate.dxf（.dxf/.dwg/.pdf/.svg）',
         },
         format: {
           type: 'string',

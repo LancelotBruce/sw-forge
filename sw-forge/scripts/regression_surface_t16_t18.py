@@ -2,7 +2,7 @@
 """T16/T18 离线回归：统一语义选择器 + 填充参数 + 边界曲面封装。
 
 不连 SolidWorks：
-    D:\\Python\\python.exe scripts\\regression_surface_t16_t18.py
+    python.exe scripts\\regression_surface_t16_t18.py
 """
 from __future__ import annotations
 

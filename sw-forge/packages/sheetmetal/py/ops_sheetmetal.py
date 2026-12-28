@@ -649,7 +649,7 @@ def sheet_metal(args):
                   gap_mm?, angle_deg?, radius_mm?, miter_gap_mm?,
                   edge_point_mm:[x,y,z] | edge_index}
       flatten     展平（SetBendState 2）；传 exportDxf 可同时导出 2D 展开 DXF：
-                  {exportDxf:"D:\\out\\flat.dxf", overwrite?, includeBendLines?,
+                  {exportDxf:"C:/Temp/out/flat.dxf", overwrite?, includeBendLines?,
                    includeSketches?, includeHiddenEdges?, mergeCoplanarFaces?,
                    includeBoundingBox?, alignment?[12]}
       fold        折叠（SetBendState 3）

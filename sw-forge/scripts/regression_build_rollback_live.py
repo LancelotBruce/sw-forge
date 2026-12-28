@@ -8,7 +8,7 @@
     前 2 步（sketch + extrude）与回滚、特征/实体计数回读都走真实 SolidWorks COM。
 
 运行（使用带 pywin32 的桥解释器）：
-    D:\\Python\\python.exe scripts\\regression_build_rollback_live.py
+    python.exe scripts\\regression_build_rollback_live.py
 """
 from __future__ import annotations
 

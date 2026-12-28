@@ -34,7 +34,7 @@ from ctypes import wintypes
 import sw_com
 from sw_com import SwError
 
-try:  # pywin32 只在桥用的解释器里（D:\\Python）；缺了给可读的错，不让模块 import 就炸
+try:  # pywin32 只在桥用的解释器里（python）；缺了给可读的错，不让模块 import 就炸
     import win32con
     import win32gui
     import win32process

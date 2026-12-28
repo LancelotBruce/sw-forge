@@ -11,7 +11,7 @@ A2/1:2 四视图（圆盘提手座_v2 实测轮廓，块高 339.4 刚好进 A2 �
 A2/1:2 五视图（壳体_v3 正样本，宽度更大但同样能进带）。
 
 用法：
-    D:\\Python\\python.exe scripts\\regression_t41_layout_balance.py
+    python.exe scripts\\regression_t41_layout_balance.py
 """
 
 from __future__ import annotations

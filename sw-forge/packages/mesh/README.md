@@ -65,7 +65,7 @@ STL 文件里不含单位信息。`sw_mesh_info` / `sw_mesh_compare` 按毫米�
 `unit` 传错，整个模型会差 1000 倍，而且 SW 不会提醒。
 
 ```jsonc
-sw_mesh_import({ "path": "D:\\件.stl", "modelType": "solid", "unit": "mm" })
+sw_mesh_import({ "path": "C:\\Temp\\part.stl", "modelType": "solid", "unit": "mm" })
 ```
 
 ---

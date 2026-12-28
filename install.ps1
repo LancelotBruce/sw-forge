@@ -4,7 +4,7 @@
 #
 # 可选参数（下载脚本后运行）：
 #   pwsh -NoProfile -File install.ps1 -NoStart -NoSkill
-#   pwsh -NoProfile -File install.ps1 -BundlePath .\sw-forge-bundle.zip -InstallRoot D:\sw-forge\app
+#   pwsh -NoProfile -File install.ps1 -BundlePath .\sw-forge-bundle.zip -InstallRoot C:\Temp\sw-forge\app
 param(
     [string]$BundlePath = '',
     [string]$InstallRoot = '',
