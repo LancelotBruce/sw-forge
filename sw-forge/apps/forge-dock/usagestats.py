@@ -158,8 +158,10 @@ def _discover_files(logs_dir, patterns: tuple[str, ...]) -> list[Path]:
                 try:
                     if not path.is_file():
                         continue
-                    resolved = path.resolve()
-                    key = str(resolved).lower()
+                    # Windows 上 Path.resolve() 会逐文件调用 realpath，195 个日志文件可达 1 秒；
+                    # 日志发现只需规范化绝对路径用于去重，无需解析符号链接。
+                    resolved = Path(os.path.abspath(str(path)))
+                    key = os.path.normcase(str(resolved))
                     if key in seen:
                         continue
                     seen.add(key)

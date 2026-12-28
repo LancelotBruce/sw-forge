@@ -854,7 +854,7 @@ class LogMonitor:
                         try:
                             if not p.is_file():
                                 continue
-                            pstr = str(p.resolve())
+                            pstr = str(Path(os.path.abspath(str(p))))
                             if pstr in seen_paths:
                                 continue
                             seen_paths.add(pstr)
@@ -872,7 +872,7 @@ class LogMonitor:
                 p = folder / filename
                 try:
                     if p.is_file():
-                        pstr = str(p.resolve())
+                        pstr = str(Path(os.path.abspath(str(p))))
                         if pstr not in seen_paths:
                             seen_paths.add(pstr)
                             files.append((p.stat().st_mtime, folder.name, p))
@@ -909,11 +909,10 @@ class LogMonitor:
 
         latest_by_dir = {}
         for raw_path in candidates or []:
-            path = Path(raw_path)
             try:
-                path = path.resolve()
+                path = Path(os.path.abspath(str(raw_path)))
             except Exception:  # noqa: BLE001
-                pass
+                path = Path(raw_path)
             # candidates 已按 (mtime, name) 升序，后出现的即该目录最新文件
             latest_by_dir[str(path.parent)] = path
 
@@ -956,13 +955,16 @@ class LogMonitor:
         keep = set(active_paths)
         for p in (candidates or [])[-16:]:
             try:
-                keep.add(str(Path(p).resolve()))
+                keep.add(str(Path(os.path.abspath(str(p)))))
             except Exception:  # noqa: BLE001
                 keep.add(str(p))
         for pstr in list(files):
             if pstr not in keep:
                 files.pop(pstr, None)
-        valid_dirs = {str(Path(p).resolve().parent) for p in (candidates or []) if Path(p).exists()}
+        valid_dirs = {
+            str(Path(os.path.abspath(str(p))).parent)
+            for p in (candidates or []) if Path(p).exists()
+        }
         for d in list(dir_active):
             if d not in valid_dirs:
                 dir_active.pop(d, None)

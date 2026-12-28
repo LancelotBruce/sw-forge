@@ -462,6 +462,50 @@ def reload_bridge(sync_after: bool = True) -> tuple[bool, str]:
 
 
 def solidworks_running() -> bool:
+    # Windows 优先用 Toolhelp 快照直接枚举进程（毫秒级）；tasklist 子进程在部分机器上要 1 秒左右，
+    # 且每 5 秒调用一次会明显拖慢 Dock。非 Windows 或 API 失败时回退 tasklist。
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _PROCESSENTRY32W(ctypes.Structure):
+                _fields_ = [
+                    ("dwSize", wintypes.DWORD),
+                    ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG),
+                    ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", wintypes.WCHAR * 260),
+                ]
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+            kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+            kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+            kernel32.Process32FirstW.restype = wintypes.BOOL
+            kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+            kernel32.Process32NextW.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+            if handle and handle != ctypes.c_void_p(-1).value:
+                try:
+                    entry = _PROCESSENTRY32W()
+                    entry.dwSize = ctypes.sizeof(entry)
+                    ok = kernel32.Process32FirstW(handle, ctypes.byref(entry))
+                    while ok:
+                        if entry.szExeFile.lower() == "sldworks.exe":
+                            return True
+                        ok = kernel32.Process32NextW(handle, ctypes.byref(entry))
+                    return False
+                finally:
+                    kernel32.CloseHandle(handle)
+        except Exception:  # noqa: BLE001
+            pass
     try:
         code, out = _run(["tasklist", "/FI", "IMAGENAME eq SLDWORKS.exe", "/NH"], timeout=5)
         return code == 0 and "SLDWORKS.EXE" in out.upper()
