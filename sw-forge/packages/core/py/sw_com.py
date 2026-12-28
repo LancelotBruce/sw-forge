@@ -428,6 +428,7 @@ from sw_drawing_anno import (
     _visible_entities,
     drawing_datum,
     drawing_dimension,
+    drawing_dimension_batch,
     drawing_dimensions,
     drawing_pdf_text_risks,
     drawing_pick,

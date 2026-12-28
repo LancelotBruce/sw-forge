@@ -582,6 +582,204 @@ def test_pdf_safe_override_text() -> None:
         anno._dwg_dim_collect = old_collect
 
 
+def test_dimension_batch_reuses_cache() -> None:
+    """P2：batch 只做 1 次快照 + 1 次回读，实体/几何按视图缓存，单项失败继续并回滚。"""
+    class BAnn:
+        def __init__(self):
+            self.pos = None
+
+        def SetPosition(self, x, y, z):
+            self.pos = (x, y, z)
+            return True
+
+    class BDim:
+        def __init__(self, val, name):
+            self.SystemValue = val * 0.001
+            self.FullName = name
+
+    class BDD:
+        def __init__(self, name, val):
+            self.name = name
+            self.val = val
+            self.prefix = ""
+            self.suffix = ""
+            self.ann = BAnn()
+
+        def GetText(self, which):
+            if int(which) == 1:
+                return self.prefix
+            if int(which) == 2:
+                return self.suffix
+            return ""
+
+        def SetText(self, which, value):
+            if int(which) == 1:
+                self.prefix = value
+            elif int(which) == 2:
+                self.suffix = value
+            else:
+                self.prefix = value
+                self.suffix = ""
+            return True
+
+        def SetTextFormat(self, which, tf):
+            return True
+
+        def GetDimension2(self, idx):
+            return BDim(self.val, self.name)
+
+        def GetAnnotation(self):
+            return self.ann
+
+    class BView:
+        Name = "工程图视图1"
+        ScaleDecimal = 1.0
+
+    class BEnt:
+        def __init__(self, geom):
+            self.geom = geom
+
+    class BDrw:
+        def __init__(self):
+            self.dims = [BDD("D0@图纸1", 5.0)]
+            self.values = [10.0, 99.0, 30.0]
+            self.seq = 0
+            self.active = "工程图视图1"
+
+        @property
+        def ActiveDrawingView(self):
+            return type("AV", (), {"Name": self.active})()
+
+        def ActivateView(self, name):
+            self.active = name
+            return True
+
+        def ClearSelection2(self, flag):
+            return True
+
+        def AddDiameterDimension2(self, x, y, z):
+            self.seq += 1
+            val = self.values.pop(0) if self.values else 1.0
+            dd = BDD(f"D{self.seq}@图纸1", val)
+            self.dims.append(dd)
+            return dd
+
+    drw = BDrw()
+    view = BView()
+    ents = [
+        BEnt({"entityType": 1, "ptsMm": [[0, 0], [50, 0]], "centerMm": [25, 0]}),
+        BEnt({"entityType": 1, "ptsMm": [[0, 10], [45, 10]], "centerMm": [22.5, 10]}),
+        BEnt({"entityType": 1, "ptsMm": [[0, 20], [40, 20]], "centerMm": [20, 20]}),
+    ]
+    calls = {"collect": 0, "visible": 0, "geom": 0, "pref": [], "fmt": 0, "del": 0}
+
+    def fake_collect(drw_, include_sheet=True, with_position=True):
+        calls["collect"] += 1
+        out = []
+        for dd in drw_.dims:
+            out.append({
+                "name": dd.name,
+                "view": "工程图视图1",
+                "valueMm": dd.val,
+                "textMm": [round(dd.ann.pos[0] * 1000, 4), round(dd.ann.pos[1] * 1000, 4)]
+                if with_position and dd.ann.pos else None,
+                "dd": dd,
+            })
+        return out
+
+    def fake_del(drw_, name):
+        calls["del"] += 1
+        before = len(drw_.dims)
+        drw_.dims[:] = [d for d in drw_.dims if d.name != name]
+        return len(drw_.dims) < before
+
+    old = {
+        "view_find": anno._view_find,
+        "view_meta": anno._view_meta,
+        "outline": anno._view_outline_mm,
+        "xform": anno._view_transform,
+        "visible": anno._visible_entities,
+        "entity_geom": anno._entity_geom,
+        "collect": anno._dwg_dim_collect,
+        "app": anno._dwg_app,
+        "pref": anno._pref_toggle,
+        "select": anno._select_entity,
+        "count": anno._selection_count,
+        "types": anno._selection_types,
+        "fmt": anno._dimension_text_format,
+        "del": anno._delete_dim_by_name,
+    }
+    try:
+        anno._view_find = lambda drw_, name: view
+        anno._view_meta = lambda v: ("工程图视图1", 7)
+        anno._view_outline_mm = lambda v: [0, 0, 100, 100]
+        anno._view_transform = lambda v: None
+        anno._visible_entities = lambda v, kind: (calls.__setitem__("visible", calls["visible"] + 1) or list(ents))
+        anno._entity_geom = lambda ent, xf, scale=1.0: (
+            calls.__setitem__("geom", calls["geom"] + 1) or dict(ent.geom))
+        anno._dwg_dim_collect = fake_collect
+        anno._dwg_app = lambda app=None: app or object()
+        anno._pref_toggle = lambda app, code, value=None: (calls["pref"].append(value) or True)
+        anno._select_entity = lambda ent, append=False, view=None: True
+        anno._selection_count = lambda doc: 1
+        anno._selection_types = lambda doc: [1]
+        anno._dimension_text_format = lambda drw_, font: (calls.__setitem__("fmt", calls["fmt"] + 1) or None)
+        anno._delete_dim_by_name = fake_del
+
+        out = anno.drawing_dimension_batch(
+            drw,
+            [
+                {"a": {"pointMm": [25, 0]}, "expectMm": 10, "textMm": [120, 80]},
+                {"a": {"pointMm": [22.5, 10]}, "expectMm": 20, "textMm": [130, 90]},
+                {"a": {"pointMm": [20, 20]}, "expectMm": 30, "textMm": [140, 100],
+                 "prefix": "3×", "suffix": "M8"},
+            ],
+            kind="diameter", app=object(),
+        )
+        expect(out["batch"] is True and out["count"] == 3, f"批量回包不对：{out}")
+        expect(out["createdCount"] == 2 and out["failedCount"] == 1 and not out["allSucceeded"],
+               f"3 项中应 2 成功 1 失败：{out}")
+        expect([r["name"] for r in out["created"]] == ["D1@图纸1", "D3@图纸1"],
+               f"成功项/顺序不对：{out['created']}")
+        expect(out["created"][0]["textMm"] == [120.0, 80.0], f"回读位置不对：{out['created'][0]}")
+        expect(out["created"][1]["dimensionText"].get("all") == "3×M8",
+               f"批量项文字覆写应生效：{out['created'][1].get('dimensionText')}")
+        f0 = out["failed"][0]
+        expect(f0["index"] == 1 and f0["code"] == "DIM_VALUE_MISMATCH" and f0["rolledBack"],
+               f"失败项应记索引/错误码/已回滚：{f0}")
+        expect(calls["collect"] == 2, f"整批应只快照+回读各 1 次，实际 {calls['collect']} 次")
+        expect(calls["visible"] == 1, f"同视图实体表应复用，实际枚举 {calls['visible']} 次")
+        expect(calls["geom"] == 3, f"3 条边几何应各解析 1 次，实际 {calls['geom']} 次")
+        expect(calls["fmt"] == 1, f"文字格式应只取 1 次，实际 {calls['fmt']} 次")
+        expect(len(calls["pref"]) == 3 and calls["pref"][1] is False,
+               f"输入弹窗开关应整批只切一次并恢复：{calls['pref']}")
+        expect(calls["del"] == 1, f"应只回滚失败那条：del={calls['del']}")
+
+        # stopOnError=true：第 1 项失败即停，不再处理后续 items
+        calls["del"] = 0
+        out2 = anno.drawing_dimension_batch(
+            drw, [{"a": {"pointMm": [25, 0]}, "expectMm": 999},
+                  {"a": {"pointMm": [20, 20]}, "expectMm": 30}],
+            kind="diameter", stop_on_error=True, app=object())
+        expect(out2["stoppedEarly"] and out2["failedCount"] == 1 and out2["createdCount"] == 0,
+               f"stopOnError 应立即停：{out2}")
+    finally:
+        anno._view_find = old["view_find"]
+        anno._view_meta = old["view_meta"]
+        anno._view_outline_mm = old["outline"]
+        anno._view_transform = old["xform"]
+        anno._visible_entities = old["visible"]
+        anno._entity_geom = old["entity_geom"]
+        anno._dwg_dim_collect = old["collect"]
+        anno._dwg_app = old["app"]
+        anno._pref_toggle = old["pref"]
+        anno._select_entity = old["select"]
+        anno._selection_count = old["count"]
+        anno._selection_types = old["types"]
+        anno._dimension_text_format = old["fmt"]
+        anno._delete_dim_by_name = old["del"]
+
+
 def main() -> None:
     tests = [
         test_normalize_tokens,
@@ -595,6 +793,7 @@ def main() -> None:
         test_merge_thread_auto_callout_polluted_and_single,
         test_legacy_normalize_path,
         test_delete_fallback_annotation,
+        test_dimension_batch_reuses_cache,
     ]
     for fn in tests:
         fn()

@@ -563,6 +563,37 @@ def test_export_failure_dirty_data() -> None:
                f"应带疑似标注：{d}")
 
 
+def test_drawing_dimension_batch_forwarding() -> None:
+    """ops.drawing_dimension 的 items 批量入口正确转发并校验空数组。"""
+    captured = {}
+
+    def fake_batch(drw, items, **kw):
+        captured.update(kw)
+        return {"ok": True, "batch": True, "count": len(items), "items": items}
+
+    with patched(ops_drawing, _sw=lambda args: object(),
+                 _target_doc=lambda sw, args: object()), \
+            patched(sw_com, drawing_dimension_batch=fake_batch):
+        r = ops_drawing.drawing_dimension({
+            "doc": "图", "items": [{"a": {"pointMm": [1, 2]}, "expectMm": 10}],
+            "view": "工程图视图1", "kind": "diameter", "tolMm": 0.1,
+            "fontName": "Arial", "stopOnError": True,
+        })
+        expect(r.get("batch") is True and r.get("count") == 1, f"应走批量回包：{r}")
+        expect(captured.get("view_name") == "工程图视图1"
+               and captured.get("kind") == "diameter"
+               and abs(captured.get("tol_mm") - 0.1) < 1e-9
+               and captured.get("font_name") == "Arial"
+               and captured.get("stop_on_error") is True,
+               f"批量默认参数转发不对：{captured}")
+        err = None
+        try:
+            ops_drawing.drawing_dimension({"doc": "图", "items": []})
+        except sw_com.SwError as exc:
+            err = exc
+        expect(err is not None and "BAD_REQUEST" in str(err), "空 items 应报 BAD_REQUEST")
+
+
 def main() -> None:
     tests = [
         test_drawing_views_fields,
@@ -570,6 +601,7 @@ def main() -> None:
         test_dxf_to_svg,
         test_drawing_export_svg_and_compat,
         test_export_failure_dirty_data,
+        test_drawing_dimension_batch_forwarding,
         test_sheetmetal_flatten_dxf,
     ]
     for fn in tests:

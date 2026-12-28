@@ -365,6 +365,11 @@ def drawing_dimension(args):
                 不给则自动归一 <MOD-DIAM>→Ø、<MOD-RADIUS>→R、TRUE R→R、ØM8→M8。
       text: 可选，整条显示文字覆盖；不能与 prefix/suffix 同时给。
       fontName: 含 Ø/R 时局部文字字体，默认 Arial（不写文档全局字体）。
+      items: 可选批量模式（数组），每项字段同单条 view/a/b/kind/textMm/offsetMm/
+             expectMm/tolMm/prefix/suffix/text/fontName；整批复用视图/几何缓存与
+             尺寸快照，只切换一次输入弹窗开关；默认单项失败继续并记入 failed，
+             stopOnError=true 遇错即停。items 存在时忽略顶层 a/b（顶层 view/kind/
+             tolMm/fontName 作为默认值）。
 
     内置闸门：建尺寸前把 swInputDimValOnCreate（=10）关掉（finally 恢复），
     选中态用 Select4 + GetSelectedObjectCount2 双校验，双实体必须同源，
@@ -373,6 +378,22 @@ def drawing_dimension(args):
     """
     sw = _sw(args)
     drw = _target_doc(sw, args)
+    items = args.get("items")
+    if items is not None:
+        if not isinstance(items, list) or not items:
+            raise sw_com.SwError("BAD_REQUEST：items 必须是非空数组")
+        return sw_com.drawing_dimension_batch(
+            drw,
+            items,
+            view_name=str(args.get("view") or ""),
+            kind=str(args.get("kind") or "auto"),
+            tol_mm=float(args.get("tolMm") if args.get("tolMm") is not None
+                         else args.get("tol_mm", 0.05)),
+            font_name=str(args.get("fontName") or args.get("font_name") or "Arial"),
+            stop_on_error=bool(args.get("stopOnError") if args.get("stopOnError") is not None
+                               else args.get("stop_on_error", False)),
+            app=sw,
+        )
     return sw_com.drawing_dimension(
         drw,
         a=args.get("a"),

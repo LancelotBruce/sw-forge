@@ -555,7 +555,8 @@ def _select_by_point(doc, pt_mm, kind: str = "EDGE", append: bool = False) -> bo
         return False
 
 
-def _dwg_target(view, spec, resolve_limit: int = 400, drw=None):
+def _dwg_target(view, spec, resolve_limit: int = 400, drw=None,
+                cache: dict[str, Any] | None = None):
     """把调用方给的实体选择器解析成 (entity, geom)。
 
     spec 支持：
@@ -586,16 +587,49 @@ def _dwg_target(view, spec, resolve_limit: int = 400, drw=None):
     if kind not in DWG_VISIBLE_TYPES:
         raise SwError("BAD_REQUEST：实体 type 只认 %s（收到 %r）"
                       % ("/".join(DWG_VISIBLE_TYPES), spec.get("type")))
-    ents = _visible_entities(view, kind)
+    vname_cache, _ = _view_meta(view)
+    vc: dict[str, Any] | None = None
+    if cache is not None:
+        vc = cache.setdefault(vname_cache, {})
+        ents_cache = vc.setdefault("ents", {})
+        if kind not in ents_cache:
+            ents_cache[kind] = _visible_entities(view, kind)
+        ents = ents_cache[kind]
+    else:
+        ents = _visible_entities(view, kind)
     if not ents:
         raise SwError("PICK_EMPTY：视图里没有可见的 %s（换个 type 或确认视图激活）" % kind)
 
-    xform = _view_transform(view)
+    if vc is not None:
+        if "xform" not in vc:
+            vc["xform"] = _view_transform(view)
+        xform = vc["xform"]
+    else:
+        xform = _view_transform(view)
     scale = 1.0
-    try:
-        scale = float(_value(view, "ScaleDecimal"))
-    except Exception:  # noqa: BLE001
-        scale = 1.0
+    if vc is not None:
+        if "scale" not in vc:
+            try:
+                vc["scale"] = float(_value(view, "ScaleDecimal"))
+            except Exception:  # noqa: BLE001
+                vc["scale"] = 1.0
+        scale = float(vc["scale"])
+    else:
+        try:
+            scale = float(_value(view, "ScaleDecimal"))
+        except Exception:  # noqa: BLE001
+            scale = 1.0
+
+    def _geo_at(pos: int, ent):
+        """几何解析结果按视图+类型缓存；批量建尺寸时避免每条重复解析全部边。"""
+        if vc is None:
+            return _entity_geom(ent, xform, scale)
+        geoms = vc.setdefault("geoms", {}).setdefault(kind, [None] * len(ents))
+        geo = geoms[pos]
+        if geo is None:
+            geo = _entity_geom(ent, xform, scale)
+            geoms[pos] = geo
+        return dict(geo)
 
     index = spec.get("index")
     if index is not None:
@@ -606,21 +640,23 @@ def _dwg_target(view, spec, resolve_limit: int = 400, drw=None):
                                       for k in _PICK_GEOM_KEYS))
         if cached is not None and (cached.get("entityId") is not None or has_sig):
             want_id = cached.get("entityId")
-            id_hits: list[Any] = []
+            id_hits: list[tuple[int, Any]] = []
             if want_id is not None:
-                id_hits = [ent for ent in ents if _entity_id(ent) == int(want_id)]
+                id_hits = [(pos, ent) for pos, ent in enumerate(ents)
+                           if _entity_id(ent) == int(want_id)]
             # 实机 SW2025 上 IEdge.GetID 常对所有边都返回 0，不能当唯一键；
             # 只有该 id 在当前边表里唯一时才信它，否则靠几何签名定位。
             id_unique = len(id_hits) == 1
             id_geo = None
             if id_unique:
-                id_geo = _entity_geom(id_hits[0], xform, scale)
+                hit_pos, hit_ent = id_hits[0]
+                id_geo = _geo_at(hit_pos, hit_ent)
                 if (not has_sig) or _pick_geo_matches(id_geo, cached):
-                    return id_hits[0], id_geo
+                    return hit_ent, id_geo
             if has_sig:
                 matched: list[tuple[Any, dict[str, Any]]] = []
-                for ent in ents:
-                    geo = _entity_geom(ent, xform, scale)
+                for pos, ent in enumerate(ents):
+                    geo = _geo_at(pos, ent)
                     if _pick_geo_matches(geo, cached):
                         matched.append((ent, geo))
                 if len(matched) == 1:
@@ -636,20 +672,21 @@ def _dwg_target(view, spec, resolve_limit: int = 400, drw=None):
                     "PICK_STALE：上次 drawing_pick 的 %s#%d（entityId=%s）在当前视图已找不到"
                     "或视图已重建；请重新执行 drawing_pick 取新边表"
                     % (kind, i, want_id))
-            if id_unique and id_geo is not None:
-                return id_hits[0], id_geo
+            if id_unique:
+                hit_pos, hit_ent = id_hits[0]
+                return hit_ent, _geo_at(hit_pos, hit_ent)
             # 缓存只有重复 id（无几何签名，如 resolve=none）：退回当前边表序号
             # 兼容旧调用，但 resolve=lazy/all 会走上面的几何指纹路径。
         if i < 0 or i >= len(ents):
             raise SwError("PICK_RANGE：%s 只有 %d 条（index=%d 越界）"
                           % (kind, len(ents), i))
-        return ents[i], _entity_geom(ents[i], xform, scale)
+        return ents[i], _geo_at(i, ents[i])
 
     entity_id = spec.get("entityId")
     if entity_id is not None:
-        for ent in ents:
+        for pos, ent in enumerate(ents):
             if _entity_id(ent) == int(entity_id):
-                return ent, _entity_geom(ent, xform, scale)
+                return ent, _geo_at(pos, ent)
         raise SwError("PICK_MISS：没有 entityId=%s 的 %s" % (entity_id, kind))
 
     point = spec.get("pointMm") or spec.get("atMm")
@@ -659,8 +696,8 @@ def _dwg_target(view, spec, resolve_limit: int = 400, drw=None):
     want_r = spec.get("radiusMm")
     if want_r is None:
         want_r = spec.get("radius_mm")
-    for ent in ents:
-        geo = _entity_geom(ent, xform, scale)
+    for pos, ent in enumerate(ents):
+        geo = _geo_at(pos, ent)
         if want_r is not None:
             rv = geo.get("radiusMm")
             if rv is None or abs(float(rv) - float(want_r)) > 0.15:
@@ -700,8 +737,6 @@ def _dwg_dim_collect(drw, include_sheet: bool = True,
     """
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
-    views = drawing_views(drw, include_sheet=include_sheet)
-    view_cache: dict[str, Any] = {}
     view = None
     try:
         view = _value(drw, "GetFirstView")
@@ -2036,7 +2071,8 @@ def drawing_datum(drw, action: str = "add", name: str = "", names=None,
 def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
                       expect_mm=None, tol_mm: float = 0.05, view_name: str = "",
                       app=None, offset_mm=None, prefix=None, suffix=None,
-                      text=None, font_name: str = "Arial") -> dict[str, Any]:
+                      text=None, font_name: str = "Arial",
+                      _batch_ctx: dict[str, Any] | None = None) -> dict[str, Any]:
     """在工程图视图上建一条真驱动尺寸（`drawing_dimension` 的底座）。
 
     闸门（顺序照做，少一步就会踩对应的坑）：
@@ -2066,7 +2102,16 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
                       % ("/".join(DWG_DIM_MAKERS), kind))
     t0 = time.perf_counter()
 
-    view = _view_find(drw, str(view_name or ""))
+    if _batch_ctx is not None:
+        view_cache = _batch_ctx.setdefault("views", {})
+        vkey = str(view_name or "")
+        if vkey in view_cache:
+            view = view_cache[vkey]
+        else:
+            view = _view_find(drw, vkey)
+            view_cache[vkey] = view
+    else:
+        view = _view_find(drw, str(view_name or ""))
     vname, vtype = _view_meta(view)
     if vtype == VIEW_TYPE_SHEET and str(view_name or "").strip() == "":
         raise SwError("BAD_REQUEST：建尺寸要指定模型视图（不给 view 时拿到的是图纸本身）")
@@ -2085,9 +2130,14 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
         except Exception:  # noqa: BLE001
             pass
 
-    before = {d["name"] for d in _dwg_dim_collect(drw, with_position=False)}
-    ent_a, geo_a = _dwg_target(view, a, drw=drw)
-    ent_b, geo_b = (_dwg_target(view, b, drw=drw) if b is not None else (None, None))
+    if _batch_ctx is not None:
+        before = _batch_ctx["names"]
+    else:
+        before = {d["name"] for d in _dwg_dim_collect(drw, with_position=False)}
+    target_cache = _batch_ctx.get("target_cache") if _batch_ctx is not None else None
+    ent_a, geo_a = _dwg_target(view, a, drw=drw, cache=target_cache)
+    ent_b, geo_b = (_dwg_target(view, b, drw=drw, cache=target_cache)
+                    if b is not None else (None, None))
     if kind_key in ("diameter", "radius"):
         if ent_b is not None:
             raise SwError("BAD_REQUEST：%s 只吃单条实体（b 要留空）" % kind_key)
@@ -2117,7 +2167,9 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
         pos = [pos[0] + float(offset_mm[0]), pos[1] + float(offset_mm[1])]
 
     app_obj = _dwg_app(app)
-    old_pref = _pref_toggle(app_obj, PREF_INPUT_DIM_ON_CREATE, None)
+    owns_pref = _batch_ctx is None
+    old_pref = (_pref_toggle(app_obj, PREF_INPUT_DIM_ON_CREATE, None)
+                if owns_pref else None)
     created_name = ""
     value_mm = None
     rolled_back = False
@@ -2125,7 +2177,8 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
     sel_attempts: list[dict[str, Any]] = []
     sel_order = ""
     try:
-        _pref_toggle(app_obj, PREF_INPUT_DIM_ON_CREATE, False)
+        if owns_pref:
+            _pref_toggle(app_obj, PREF_INPUT_DIM_ON_CREATE, False)
         try:
             _value(drw, "ClearSelection2", True)
         except Exception:  # noqa: BLE001
@@ -2242,7 +2295,15 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
 
         # T42：建完统一尺寸文字（自动归一 <MOD-DIAM>/TRUE R/ØM，支持 prefix/suffix/text）
         try:
-            tf = _dimension_text_format(drw, font_name)
+            if _batch_ctx is not None:
+                font_cache = _batch_ctx.setdefault("font_cache", {})
+                if font_name in font_cache:
+                    tf = font_cache[font_name]
+                else:
+                    tf = _dimension_text_format(drw, font_name)
+                    font_cache[font_name] = tf
+            else:
+                tf = _dimension_text_format(drw, font_name)
             text_report = apply_dimension_text_to_dd(
                 dd, prefix=prefix, suffix=suffix, text=text, text_format=tf)
         except Exception as exc:  # noqa: BLE001
@@ -2250,8 +2311,10 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
                 rolled_back = True
             raise SwError("DIM_TEXT_FAILED：%s 文本归一/写入失败：%s（rolledBack=%s）"
                           % (created_name, str(exc)[:180], rolled_back))
+        if _batch_ctx is not None:
+            _batch_ctx["names"].add(created_name)
     finally:
-        if old_pref is not None:
+        if owns_pref and old_pref is not None:
             _pref_toggle(app_obj, PREF_INPUT_DIM_ON_CREATE, old_pref)
         try:
             _value(drw, "ClearSelection2", True)
@@ -2259,13 +2322,14 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
             pass
 
     text_after = None
-    try:
-        dims = _dwg_dim_collect(drw, with_position=True)
-        rec = next((d for d in dims if d["name"] == created_name), None)
-        if rec:
-            text_after = rec.get("textMm")
-    except Exception:  # noqa: BLE001
-        text_after = None
+    if _batch_ctx is None:
+        try:
+            dims = _dwg_dim_collect(drw, with_position=True)
+            rec = next((d for d in dims if d["name"] == created_name), None)
+            if rec:
+                text_after = rec.get("textMm")
+        except Exception:  # noqa: BLE001
+            text_after = None
 
     elapsed = int((time.perf_counter() - t0) * 1000)
     _dwg_log("drawing_dimension %s %s -> %s = %.4f mm (%dms)"
@@ -2290,3 +2354,128 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
         "selection": sel_attempts,
         "elapsedMs": elapsed,
     }
+
+
+def _batch_item_val(item: dict[str, Any], camel: str, snake: str, default=None):
+    if camel in item and item.get(camel) is not None:
+        return item.get(camel)
+    if snake in item and item.get(snake) is not None:
+        return item.get(snake)
+    return default
+
+
+def drawing_dimension_batch(drw, items, view_name: str = "", kind: str = "auto",
+                            tol_mm: float = 0.05, font_name: str = "Arial",
+                            stop_on_error: bool = False, app=None) -> dict[str, Any]:
+    """批量建真驱动尺寸（`drawing_dimension` 的批量入口）。
+
+    P2 性能优化：整批只做 1 次尺寸快照 + 1 次回读，视图/实体表/几何解析按视图缓存，
+    `swInputDimValOnCreate` 与文字格式只处理一次；单条仍复用 `drawing_dimension` 的
+    校验/回读/文字归一/回滚逻辑。某项失败默认继续并记入 `failed`，`stopOnError:true`
+    则遇错即停。items 每项支持 a/b/view/kind/textMm/offsetMm/expectMm/tolMm/prefix/
+    suffix/text/fontName（也认 snake_case）。
+    """
+    if not isinstance(items, list) or not items:
+        raise SwError("BAD_REQUEST：items 必须是非空数组")
+    t_all = time.perf_counter()
+    app_obj = _dwg_app(app)
+    old_pref = _pref_toggle(app_obj, PREF_INPUT_DIM_ON_CREATE, None)
+    created: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    ctx: dict[str, Any] = {
+        "names": set(),
+        "views": {},
+        "target_cache": {},
+        "font_cache": {},
+    }
+    timings: dict[str, Any] = {}
+    try:
+        _pref_toggle(app_obj, PREF_INPUT_DIM_ON_CREATE, False)
+        t_snap = time.perf_counter()
+        try:
+            ctx["names"] = {d["name"] for d in _dwg_dim_collect(drw, with_position=False)}
+        except Exception:  # noqa: BLE001
+            ctx["names"] = set()
+        timings["snapshotMs"] = int((time.perf_counter() - t_snap) * 1000)
+
+        items_ms = 0
+        for idx, raw in enumerate(items):
+            t_item = time.perf_counter()
+            if not isinstance(raw, dict):
+                failed.append({"index": idx, "code": "BAD_REQUEST",
+                               "message": "items[%d] 必须是对象" % idx,
+                               "rolledBack": False})
+                if stop_on_error:
+                    break
+                continue
+            try:
+                res = drawing_dimension(
+                    drw,
+                    a=raw.get("a"),
+                    b=raw.get("b"),
+                    kind=str(_batch_item_val(raw, "kind", "kind", kind) or "auto"),
+                    text_mm=_batch_item_val(raw, "textMm", "text_mm", None),
+                    expect_mm=_batch_item_val(raw, "expectMm", "expect_mm", None),
+                    tol_mm=float(_batch_item_val(raw, "tolMm", "tol_mm", tol_mm)),
+                    view_name=str(_batch_item_val(raw, "view", "view", view_name) or ""),
+                    app=app,
+                    offset_mm=_batch_item_val(raw, "offsetMm", "offset_mm", None),
+                    prefix=raw.get("prefix"),
+                    suffix=raw.get("suffix"),
+                    text=raw.get("text"),
+                    font_name=str(_batch_item_val(raw, "fontName", "font_name", font_name) or "Arial"),
+                    _batch_ctx=ctx,
+                )
+                res = dict(res)
+                res["index"] = idx
+                created.append(res)
+            except Exception as exc:  # noqa: BLE001
+                msg = str(exc)
+                code = msg.split("：", 1)[0].strip() if "：" in msg else ""
+                if not code or len(code) > 40 or " " in code:
+                    code = type(exc).__name__
+                failed.append({
+                    "index": idx,
+                    "code": code,
+                    "message": msg,
+                    "rolledBack": ("rolledBack=True" in msg) or ("已删掉" in msg),
+                })
+                if stop_on_error:
+                    break
+            finally:
+                items_ms += int((time.perf_counter() - t_item) * 1000)
+        timings["itemsMs"] = items_ms
+
+        t_read = time.perf_counter()
+        if created:
+            try:
+                dims = _dwg_dim_collect(drw, with_position=True)
+                pos_map = {d["name"]: d.get("textMm") for d in dims}
+                for rec in created:
+                    rec["textMm"] = pos_map.get(rec["name"])
+            except Exception:  # noqa: BLE001
+                pass
+        timings["readbackMs"] = int((time.perf_counter() - t_read) * 1000)
+        timings["totalMs"] = int((time.perf_counter() - t_all) * 1000)
+        done = len(created) + len(failed)
+        return {
+            "ok": True,
+            "batch": True,
+            "count": len(items),
+            "createdCount": len(created),
+            "failedCount": len(failed),
+            "allSucceeded": len(failed) == 0,
+            "stoppedEarly": bool(stop_on_error and failed and done < len(items)),
+            "created": created,
+            "failed": failed,
+            "timings": timings,
+            "uniqueViews": len(ctx.get("target_cache") or {}),
+            "cachedDimensionNames": len(ctx.get("names") or ()),
+        }
+    finally:
+        if old_pref is not None:
+            _pref_toggle(app_obj, PREF_INPUT_DIM_ON_CREATE, old_pref)
+        try:
+            _value(drw, "ClearSelection2", True)
+        except Exception:  # noqa: BLE001
+            pass

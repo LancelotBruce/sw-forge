@@ -1,5 +1,11 @@
 # sw-forge-drawing CHANGELOG
 
+## [未发布] 2026-12-28（V3 工程图 P2：drawing_dimension 批量建尺寸与缓存优化）
+- `sw_drawing_anno.py` 新增 `drawing_dimension_batch`（`sw_com` 重导出）：`drawing_dimension` 支持 `items[]` 批量模式。整批只做 1 次尺寸快照 + 1 次回读，`swInputDimValOnCreate` 只切换一次，视图句柄/可见实体表/实体几何按视图缓存，文字格式按字体缓存；单条仍复用原校验/expectMm 回读/文字归一/失败回滚逻辑。默认单项失败继续并记入 `failed`，`stopOnError:true` 遇错即停；回包 `created[{index,name,valueMm,textMm,...}]/failed[{index,code,message,rolledBack}]/timings{snapshotMs,itemsMs,readbackMs,totalMs}`。
+- `_dwg_target` 新增可选 `cache`（按视图缓存实体表/变换/几何）；顺手移除 `_dwg_dim_collect` 里未使用的 `drawing_views` 预扫，单条与列表路径也少一次全视图遍历。
+- `ops_drawing.drawing_dimension` 识别 `items` 并转发 `stopOnError`/顶层 view/kind/tolMm/fontName 默认值；空/非数组 items 报 `BAD_REQUEST`。`sw_dwg_dimension` 工具 schema 增加 `items`/`stopOnError`，`a` 改为非必填（单条或 items 二选一），超时 120s→300s，批量文本输出成功/失败汇总与耗时拆分。
+- 回归：`regression_t42_dim_text.py` 12/12（新增批量缓存用例：3 项请求只快照/回读各 1 次、实体表枚举 1 次、3 条边几何各 1 次、文字格式 1 次、输入弹窗开关 3 次、失败项回滚并继续、stopOnError 提前停）、`regression_p9_drawing_export.py` 7/7（新增 ops 批量转发/空数组校验）、`regression_drawing_review_g1.py` 10/10、`regression_tolerance_t25.py` 7/7 PASS；`contract.py --check` OK（工具 103 / op 143 不变）。
+
 ## [未发布] 2026-12-28（V3 工程图 P1：选孔提示固化、导出失败脏标、review 预算降级）
 - `sw_drawing_anno.py` 的 `PICK_AMBIGUOUS` 文案补同径整圆/多孔写法：`{pointMm:[圆心x,圆心y], radiusMm:半径}`（`radiusMm` 容差 0.15 mm，取回包 `centerMm/radiusMm`）；`drawing_dim.js` 的 `sw_dwg_pick` 描述/输出（打印 `centerMm`）/footer 与 `sw_dwg_dimension` 的 `a` 参数描述同步。
 - `drawing_export` 失败时 `SwError.data` 带 `{format,path,errors,warnings,dirty,needsSave:true,hint,suspectedText}`（dirty 读 `GetSaveFlag()`，异常保守 True）；`sw_dwg_export` 渲染 `dirty`/`needsSave`/`hint`/疑似标注，提醒修复后补 `save`。

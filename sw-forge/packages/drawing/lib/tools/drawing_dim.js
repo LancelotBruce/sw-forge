@@ -93,11 +93,36 @@ export function makeDrawingDimTools({ call }) {
     defineTool({
       name: 'sw_dwg_dimension',
       description:
-        '在工程图视图上建一条真驱动尺寸。给 expectMm 会回读自检，超差自动删掉刚建这条，' +
+        '在工程图视图上建真驱动尺寸：单条传 a（+b），或传 items[] 批量建（整批复用视图/几何缓存与尺寸快照，' +
+        '只切换一次输入弹窗开关，明显快于逐条调用）。给 expectMm 会回读自检，超差自动删掉刚建这条，' +
         '图面不留污染。两条实体必须同源（都是视图边线或都是草图段）。',
       parameters: {
         type: 'object',
         properties: {
+          items: {
+            type: 'array',
+            description: '批量模式：每项 {view?,a,b?,kind?,textMm?,offsetMm?,expectMm?,tolMm?,prefix?,suffix?,text?,fontName?}；顶层 view/kind/tolMm/fontName 作为默认值。',
+            items: {
+              type: 'object',
+              properties: {
+                view: { type: 'string', description: '目标模型视图名。' },
+                a: { type: 'object', description: '第一条实体：{"type":"EDGE","index":N} 或 {"pointMm":[x,y],"radiusMm":R}。' },
+                b: { type: 'object', description: '第二条实体（diameter/radius 不需要）。' },
+                kind: { type: 'string', description: 'auto / horizontal / vertical / diameter / radius。' },
+                textMm: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 },
+                offsetMm: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 },
+                expectMm: { type: 'number' },
+                tolMm: { type: 'number' },
+                prefix: { type: 'string' },
+                suffix: { type: 'string' },
+                text: { type: 'string' },
+                fontName: { type: 'string' },
+              },
+              required: ['a'],
+              additionalProperties: false,
+            },
+          },
+          stopOnError: { type: 'boolean', description: '批量模式遇错即停，默认 false（继续并汇总失败项）。' },
           view: { type: 'string', description: '目标模型视图名。省略 = 第一个模型视图。' },
           a: {
             type: 'object',
@@ -135,14 +160,30 @@ export function makeDrawingDimTools({ call }) {
           },
           doc: { type: 'string', description: '工程图文档。省略时用当前活动文档。' },
         },
-        required: ['a'],
+        required: [],
         additionalProperties: false,
       },
       output: textOnly,
-      timeoutMs: 120_000,
+      timeoutMs: 300_000,
       async execute(args, exec) {
         try {
           const d = await call('drawing_dimension', args, exec)
+          if (d.batch) {
+            const lines = [
+              `批量建尺寸：成功 ${d.createdCount}/${d.count}，失败 ${d.failedCount}` +
+              `（总 ${d.timings?.totalMs ?? '?'} ms：快照 ${d.timings?.snapshotMs ?? '?'} / 建尺寸 ${d.timings?.itemsMs ?? '?'} / 回读 ${d.timings?.readbackMs ?? '?'}）`,
+            ]
+            const created = d.created ?? []
+            if (created.length) {
+              lines.push('成功：' + created.map((x) => `${x.name}=${round(x.valueMm)}`).join('，'))
+            }
+            for (const f of (d.failed ?? []).slice(0, 8)) {
+              lines.push(`- 第${f.index + 1}项 ${f.code}: ${f.message}${f.rolledBack ? '（已回滚）' : ''}`)
+            }
+            if ((d.failed ?? []).length > 8) lines.push(`…共 ${d.failed.length} 项失败，只列前 8 项`)
+            if (d.stoppedEarly) lines.push('因 stopOnError 提前停止')
+            return { text: lines.join('\n') }
+          }
           if (d.ok === false) {
             return {
               text:
