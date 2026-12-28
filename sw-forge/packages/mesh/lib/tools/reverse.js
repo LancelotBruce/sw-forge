@@ -29,7 +29,7 @@ export function makeReverseTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_mesh_components',
-    description: '拆 STL / 3MF 的组件并统计：三角面、包围盒、尺寸、面积、体积、水密。纯离线解析，不需要打开 SolidWorks。',
+    description: '拆 STL / 3MF 的组件并统计：三角面、包围盒、尺寸、面积、体积、水密。单文件 STL 内多个不连通壳体自动按连通壳体拆件（命名 <文件名>_shellN）。纯离线解析，不需要打开 SolidWorks。',
     parameters: {
       type: 'object',
       properties: {

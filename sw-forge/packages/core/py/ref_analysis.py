@@ -313,8 +313,36 @@ def parse_3mf(path):
     return {"format": "3mf", "unit": unit_raw, "unit_scale": scale, "meshes": out}
 
 
+def _split_stl_shells(triangles):
+    """把单文件 STL 按焊接顶点连通的壳体拆开（拆件第 1 步）。
+
+    单 STL 常把多个零件写成一个文件；按 1e-5 mm 焊接顶点后用共享顶点连通分量
+    分组，保留每个壳体的原始三角面与顺序，索引按文件中首次出现顺序稳定编号。
+    """
+    tris = np.asarray(triangles, dtype=np.float64).reshape(-1, 3, 3)
+    flat = tris.reshape(-1, 3)
+    keys = np.round(flat * 1e5).astype(np.int64)
+    _, first, inverse = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+    mapped = inverse.reshape(-1, 3)
+    good = (mapped[:, 0] != mapped[:, 1]) & (mapped[:, 1] != mapped[:, 2]) & (mapped[:, 0] != mapped[:, 2])
+    if not np.all(good):
+        tris = tris[good]
+        mapped = mapped[good]
+    if len(tris) == 0:
+        return [tris]
+    edges = np.concatenate([mapped[:, [0, 1]], mapped[:, [1, 2]], mapped[:, [2, 0]]], axis=0)
+    roots = mesh_geom._vertex_roots(int(len(first)), edges)
+    face_roots = roots[mapped[:, 0]]
+    unique_roots, first_face = np.unique(face_roots, return_index=True)
+    order = np.argsort(first_face)
+    return [tris[face_roots == root] for root in unique_roots[order]]
+
+
 def load_mesh_components(path):
-    """读 STL / 3MF / OBJ / PLY / OFF / GLB / glTF 为组件列表 [{'name', 'index', 'triangles', ...}]（mm）。"""
+    """读 STL / 3MF / OBJ / PLY / OFF / GLB / glTF 为组件列表 [{'name', 'index', 'triangles', ...}]（mm）。
+
+    单文件 STL 内若含多个不连通壳体，自动按连通壳体拆成多个组件，供后续按 component 选件。
+    """
     path = os.path.abspath(os.path.expanduser(str(path or "").strip()))
     if not path:
         raise RefAnalysisError("缺少网格文件路径")
@@ -324,17 +352,22 @@ def load_mesh_components(path):
     if ext in (".stl", ".stla", ".stlb"):
         mesh = mesh_geom.load_stl(path)
         tris = mesh.triangles
+        stem = os.path.splitext(os.path.basename(path))[0]
+        shells = _split_stl_shells(tris)
+        comps = []
+        for i, shell_tris in enumerate(shells):
+            comps.append({
+                "index": i,
+                "name": stem if len(shells) == 1 else "%s_shell%d" % (stem, i),
+                "object_id": None,
+                "build_index": 0,
+                "triangles": shell_tris,
+            })
         return {
             "format": "stl",
             "unit": "mm",
             "path": path,
-            "components": [{
-                "index": 0,
-                "name": os.path.splitext(os.path.basename(path))[0],
-                "object_id": None,
-                "build_index": 0,
-                "triangles": tris,
-            }],
+            "components": comps,
         }
     if ext == ".3mf":
         parsed = parse_3mf(path)
