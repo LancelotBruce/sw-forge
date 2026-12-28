@@ -35,6 +35,7 @@ import devscan
 import docklife
 import github_auth
 import monitor as log_monitor
+import regression
 import skilltree
 import theme
 import usagestats
@@ -1574,6 +1575,12 @@ class ForgeDockWindow(QMainWindow):
         detail_sub.setToolTip("排障时查看完整原始技术记录")
         detail_head.addWidget(detail_sub)
         detail_head.addStretch(1)
+        self.action_save_case_btn = _button(
+            "存为失败用例", ghost=True,
+            tip="把当前失败动作的 op/args/错误码/原始日志保存为回归用例（只归档，不自动执行）")
+        self.action_save_case_btn.setEnabled(False)
+        self.action_save_case_btn.clicked.connect(self._on_save_action_case)
+        detail_head.addWidget(self.action_save_case_btn)
         dv.addLayout(detail_head)
         self.action_detail = QPlainTextEdit()
         self.action_detail.setObjectName("consoleOut")
@@ -1850,6 +1857,8 @@ class ForgeDockWindow(QMainWindow):
             self._selected_action = None
             if hasattr(self, "action_detail"):
                 self.action_detail.clear()
+            if hasattr(self, "action_save_case_btn"):
+                self.action_save_case_btn.setEnabled(False)
         self.action_list.setUpdatesEnabled(True)
         self.action_list.blockSignals(False)
         self.action_list.doItemsLayout()
@@ -1884,6 +1893,12 @@ class ForgeDockWindow(QMainWindow):
         self._selected_action = action
         if hasattr(self, "action_detail"):
             self.action_detail.setPlainText(self._action_detail_text(action))
+        if hasattr(self, "action_save_case_btn"):
+            can_save = self._action_can_archive_case(action)
+            self.action_save_case_btn.setEnabled(can_save)
+            self.action_save_case_btn.setToolTip(
+                "把当前失败动作的 op/args/错误码/原始日志保存为回归用例（只归档，不自动执行）"
+                if can_save else "只有失败/拦截/回滚动作可以存为回归用例")
         if not sync_tree:
             return
         refs = action_log.action_feature_names(action)
@@ -1904,6 +1919,34 @@ class ForgeDockWindow(QMainWindow):
                 self.action_link_hint.setText(
                     "动作「%s」提到特征「%s」，但左侧当前特征树里没有找到（可能已删除、改名，或属于其他文档）"
                     % (action.get("title"), target_name))
+
+    @staticmethod
+    def _action_can_archive_case(action: dict) -> bool:
+        if not isinstance(action, dict):
+            return False
+        status = str(action.get("status") or "").strip().lower()
+        if status in ("failed", "guarded", "rolled_back", "error"):
+            return True
+        raw = action.get("raw") if isinstance(action.get("raw"), dict) else {}
+        if raw.get("kind") in ("op", "step") and raw.get("ok") is False:
+            return True
+        return action_log.action_severity(action) == "error"
+
+    def _on_save_action_case(self):
+        action = self._selected_action
+        if not self._action_can_archive_case(action):
+            self.statusBar().showMessage("当前选中的不是失败动作，无需归档为回归用例")
+            return
+        try:
+            result = regression.save_failed_action(action, self._ui_state_path().parent)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "归档失败用例", "保存回归用例失败：%s" % exc)
+            return
+        self.statusBar().showMessage(
+            "已归档回归用例 %s（%s）→ %s"
+            % (result.get("id"), result.get("code") or result.get("op") or "", result.get("path")))
+        if hasattr(self, "action_save_case_btn"):
+            self.action_save_case_btn.setToolTip("最近归档：%s" % result.get("path"))
 
     def _select_feature_in_tree(self, feature_name: str) -> bool:
         if not hasattr(self, "ft_tree"):
@@ -2008,6 +2051,8 @@ class ForgeDockWindow(QMainWindow):
                     "特征「%s」关联 %d 条动作，但当前被筛选条件隐藏" % (name, len(all_matches)))
         else:
             self._selected_action = None
+            if hasattr(self, "action_save_case_btn"):
+                self.action_save_case_btn.setEnabled(False)
             self.action_list.blockSignals(True)
             self.action_list.clearSelection()
             self.action_list.setCurrentRow(-1)
@@ -2533,11 +2578,19 @@ class ForgeDockWindow(QMainWindow):
         row1.addWidget(self.tree_only_risk)
         self.tree_heat_check = QCheckBox("频次热力")
         self.tree_heat_check.setToolTip(
-            "仅开发者模式可用：按成功调用次数给技能叶着色并显示 ×N 角标"
-            "（失败、拦截、回滚不计）")
+            "仅开发者模式可用：按成功调用次数或失败/拦截次数给技能叶着色并显示角标"
+            "（成功 ×N；失败 !N）")
         self.tree_heat_check.setVisible(False)
         self.tree_heat_check.toggled.connect(self._on_tree_heat_toggled)
         row1.addWidget(self.tree_heat_check)
+        self.tree_heat_mode = QComboBox()
+        self.tree_heat_mode.addItem("成功频次", "success")
+        self.tree_heat_mode.addItem("失败次数", "failure")
+        self.tree_heat_mode.setMinimumWidth(112)
+        self.tree_heat_mode.setToolTip("切换热力指标：成功调用次数 / 失败与拦截次数")
+        self.tree_heat_mode.setVisible(False)
+        self.tree_heat_mode.currentIndexChanged.connect(self._on_tree_heat_mode_changed)
+        row1.addWidget(self.tree_heat_mode)
         row1.addStretch(1)
         self.tree_expand_btn = _button("展开全部", ghost=True)
         self.tree_collapse_btn = _button("折叠全部", ghost=True)
@@ -2746,15 +2799,50 @@ class ForgeDockWindow(QMainWindow):
                     and self.tree_heat_check.isChecked())
 
     def _sync_tree_usage(self):
-        """把当前使用频次快照同步给技能树；非开发者模式或未勾选热力时清空。"""
+        """把成功频次/失败统计同步给技能树；非开发者模式或未勾选热力时清空。"""
         if not hasattr(self, "tree_canvas"):
             return
         active = self._tree_heat_active()
-        usage = skilltree.normalize_usage(self._usage_snapshot or {}) if active else {}
+        snapshot = self._usage_snapshot or {}
+        usage = skilltree.normalize_usage(snapshot) if active else {}
+        failures = skilltree.normalize_failures(snapshot) if active else {}
+        mode = (self.tree_heat_mode.currentData()
+                if hasattr(self, "tree_heat_mode") else "success") or "success"
         self.tree_canvas.set_usage(usage)
+        self.tree_canvas.set_failures(failures)
+        self.tree_canvas.set_heat_mode(mode)
         self.tree_canvas.set_heatmap(active)
         if hasattr(self, "tree_heat_legend"):
+            if mode == "failure":
+                self.tree_heat_legend.setText(
+                    "<span style='color:#8EA3C2'>失败热力：</span>"
+                    "<span style='color:#FF3B6B'>●</span> 30+　"
+                    "<span style='color:#FF5C7A'>●</span> 10–29　"
+                    "<span style='color:#FF7A5C'>●</span> 3–9　"
+                    "<span style='color:#D97757'>●</span> 1–2　"
+                    "<span style='color:#5E708A'>●</span> 0")
+                self.tree_heat_legend.setToolTip(
+                    "失败/拦截次数档位：0 / 1–2 / 3–9 / 10–29 / 30+；"
+                    "角标 !N 为失败/拦截次数，成功次数见悬停与详情")
+            else:
+                self.tree_heat_legend.setText(
+                    "<span style='color:#8EA3C2'>成功频次：</span>"
+                    "<span style='color:#FF6B9D'>●</span> 100+　"
+                    "<span style='color:#C77BFF'>●</span> 40–99　"
+                    "<span style='color:#8B7BFF'>●</span> 10–39　"
+                    "<span style='color:#5B8DEF'>●</span> 1–9　"
+                    "<span style='color:#5E708A'>●</span> 0")
+                self.tree_heat_legend.setToolTip(
+                    "成功调用次数档位：0 / 1–9 / 10–39 / 40–99 / 100+；叶底细条随档位增长")
             self.tree_heat_legend.setVisible(active)
+
+    def _on_tree_heat_mode_changed(self, _index: int):
+        self._sync_tree_usage()
+        if hasattr(self, "tree_detail"):
+            self._on_tree_detail(getattr(self, "_tree_current_leaf", None))
+        mode = self.tree_heat_mode.currentData() if hasattr(self, "tree_heat_mode") else "success"
+        self.statusBar().showMessage(
+            "技能树热力指标：%s" % ("失败/拦截次数" if mode == "failure" else "成功调用次数"))
 
     def _on_tree_heat_toggled(self, checked: bool):
         if checked and not self._dev_mode:
@@ -2762,6 +2850,8 @@ class ForgeDockWindow(QMainWindow):
             self.tree_heat_check.setChecked(False)
             self.tree_heat_check.blockSignals(False)
             return
+        if hasattr(self, "tree_heat_mode"):
+            self.tree_heat_mode.setEnabled(bool(checked))
         self._sync_tree_usage()
         if hasattr(self, "tree_detail"):
             self._on_tree_detail(getattr(self, "_tree_current_leaf", None))
@@ -2792,11 +2882,26 @@ class ForgeDockWindow(QMainWindow):
         usage_html = ""
         if heat_active and hasattr(self, "tree_canvas"):
             row = self.tree_canvas.leaf_usage(leaf) or {}
+            fail = self.tree_canvas.leaf_failure(leaf) or {}
             count = max(0, int(row.get("count") or 0))
             last = str(row.get("last") or "").strip()
-            usage_html = "<span style='color:#FF8FB8'>频次 %d 次</span>" % count
+            fail_count = max(0, int(fail.get("count") or 0))
+            usage_html = "<span style='color:#FF8FB8'>成功 %d 次</span>" % count
             if last:
                 usage_html += "<span style='color:#8EA3C2'>（最近 %s）</span>" % html_escape(last)
+            if fail_count:
+                usage_html += "　<span style='color:#FF7A5C'>失败/拦截 %d 次</span>" % fail_count
+                code = str(fail.get("code") or "").strip()
+                fail_last = str(fail.get("last") or "").strip()
+                extra = []
+                if code:
+                    extra.append(html_escape(code))
+                if fail_last:
+                    extra.append("最近 " + html_escape(fail_last))
+                if extra:
+                    usage_html += "<span style='color:#D7A099'>（%s）</span>" % " · ".join(extra)
+            else:
+                usage_html += "　<span style='color:#7F91AD'>失败/拦截 0 次</span>"
             usage_html += "　"
         self.tree_detail.setText(
             "<b style='color:#FFFFFF;font-size:13px'>%s</b>"
@@ -3601,6 +3706,9 @@ class ForgeDockWindow(QMainWindow):
                 self.tree_heat_check.setChecked(False)
             self.tree_heat_check.blockSignals(False)
             self.tree_heat_check.setVisible(bool(self._dev_mode))
+        if hasattr(self, "tree_heat_mode"):
+            self.tree_heat_mode.setVisible(bool(self._dev_mode))
+            self.tree_heat_mode.setEnabled(bool(self.tree_heat_check.isChecked()))
         self._sync_tree_usage()
         if hasattr(self, "tree_detail"):
             self._on_tree_detail(getattr(self, "_tree_current_leaf", None))

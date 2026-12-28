@@ -229,6 +229,20 @@ HEAT_STYLES = (
      "badge": "#FFD2E1", "badgeBg": "#551F4C"},
 )
 
+# 失败/拦截热力档位：0 / 1–2 / 3–9 / 10–29 / 30+。
+FAIL_HEAT_STYLES = (
+    {"label": "0", "bg": "#0F1726", "border": "#22324C", "bar": "#3E5370",
+     "badge": "#8EA3C2", "badgeBg": "#162033"},
+    {"label": "1–2", "bg": "#2B1C1B", "border": "#5E3A35", "bar": "#D97757",
+     "badge": "#FFD0C2", "badgeBg": "#3A2421"},
+    {"label": "3–9", "bg": "#381D1B", "border": "#8A4539", "bar": "#FF7A5C",
+     "badge": "#FFDAD0", "badgeBg": "#4A2420"},
+    {"label": "10–29", "bg": "#451A20", "border": "#AD4550", "bar": "#FF5C7A",
+     "badge": "#FFD6DE", "badgeBg": "#561E2B"},
+    {"label": "30+", "bg": "#50151F", "border": "#D44562", "bar": "#FF3B6B",
+     "badge": "#FFE0E7", "badgeBg": "#641A2A"},
+)
+
 
 def heat_level(count: int) -> int:
     """成功调用次数映射到热度档位 0–4。"""
@@ -244,8 +258,54 @@ def heat_level(count: int) -> int:
     return 0
 
 
+def failure_heat_level(count: int) -> int:
+    """失败/拦截次数映射到热度档位 0–4。"""
+    n = max(0, int(count or 0))
+    if n >= 30:
+        return 4
+    if n >= 10:
+        return 3
+    if n >= 3:
+        return 2
+    if n >= 1:
+        return 1
+    return 0
+
+
 def format_count(count: int) -> str:
     return f"{max(0, int(count or 0)):,}"
+
+
+def normalize_failures(usage) -> dict:
+    """把 usage 快照或 {name: row} 统一成小写名字 -> {count,last,code,msg} 映射。"""
+    out: dict[str, dict] = {}
+    if not isinstance(usage, dict):
+        return out
+    rows = usage.get("failures") if isinstance(usage.get("failures"), list) else None
+    source = rows if rows is not None else usage
+    if isinstance(source, list):
+        pairs = ((row.get("name"), row) for row in source if isinstance(row, dict))
+    elif isinstance(source, dict):
+        pairs = ((name, row) for name, row in source.items()
+                 if name not in ("tools", "failures", "errorCodes") and isinstance(row, dict))
+    else:
+        return out
+    for name, row in pairs:
+        if not isinstance(name, str) or not name.strip():
+            continue
+        try:
+            count = max(0, int(row.get("count") or 0))
+        except (TypeError, ValueError):
+            count = 0
+        if count <= 0:
+            continue
+        out[name.strip().lower()] = {
+            "count": count,
+            "last": str(row.get("last") or "").strip(),
+            "code": str(row.get("code") or "").strip(),
+            "msg": str(row.get("msg") or "").strip(),
+        }
+    return out
 
 
 def normalize_usage(usage) -> dict:
@@ -589,7 +649,9 @@ class SkillTreeCanvas(QWidget):
         self._hits: list[tuple[str, object, QRectF]] = []
         self._layout_width = -1
         self._usage: dict[str, dict] = {}
+        self._failures: dict[str, dict] = {}
         self._heatmap = False
+        self._heat_mode = "success"
 
         self._f_root_title = _font(17, QFont.Bold)
         self._f_root_sub = _font(10)
@@ -624,6 +686,31 @@ class SkillTreeCanvas(QWidget):
         else:
             self.update()
 
+    def set_failures(self, failures):
+        """更新失败/拦截统计；传 usage 快照或 {工具名: {count,last,code,msg}}。"""
+        clean = normalize_failures(failures)
+        if clean == self._failures:
+            return
+        self._failures = clean
+        if self._heatmap:
+            self.relayout(force=True)
+        else:
+            self.update()
+
+    def set_heat_mode(self, mode: str):
+        """切换热力指标：success=成功调用次数，failure=失败/拦截次数。"""
+        clean = "failure" if str(mode or "").strip().lower().startswith("fail") else "success"
+        if clean == self._heat_mode:
+            return
+        self._heat_mode = clean
+        if self._heatmap:
+            self.relayout(force=True)
+        else:
+            self.update()
+
+    def heat_mode(self) -> str:
+        return self._heat_mode
+
     def set_heatmap(self, enabled: bool):
         """开发者模式专用：开关技能叶频次热力视图（保留状态圆点/标签）。"""
         enabled = bool(enabled)
@@ -634,6 +721,18 @@ class SkillTreeCanvas(QWidget):
 
     def leaf_usage(self, leaf: dict) -> dict | None:
         return usage_for_leaf(self._usage, leaf)
+
+    def leaf_failure(self, leaf: dict) -> dict | None:
+        return usage_for_leaf(self._failures, leaf)
+
+    def _heat_row(self, leaf: dict) -> dict | None:
+        if self._heat_mode == "failure":
+            return self.leaf_failure(leaf)
+        return self.leaf_usage(leaf)
+
+    def _heat_count(self, leaf: dict) -> int:
+        row = self._heat_row(leaf) or {}
+        return max(0, int(row.get("count") or 0))
 
     def set_query(self, text: str):
         q = (text or "").strip().lower()
@@ -842,16 +941,19 @@ class SkillTreeCanvas(QWidget):
         total_count = 0
         for leaf in leaves or []:
             total += 1
-            row = self.leaf_usage(leaf) or {}
+            row = self._heat_row(leaf) or {}
             count = max(0, int(row.get("count") or 0))
             if count > 0:
                 used += 1
             total_count += count
         return used, total, total_count
 
+    def _heat_badge_text(self, count: int) -> str:
+        text = "!%s" if self._heat_mode == "failure" else "×%s"
+        return text % format_count(count)
+
     def _heat_badge_width(self, count: int) -> float:
-        text = "×%s" % format_count(count)
-        return float(QFontMetrics(self._f_heat).horizontalAdvance(text) + 12)
+        return float(QFontMetrics(self._f_heat).horizontalAdvance(self._heat_badge_text(count)) + 12)
 
     def _leaf_width(self, leaf: dict, max_w: float) -> float:
         fm = QFontMetrics(self._f_leaf)
@@ -861,8 +963,7 @@ class SkillTreeCanvas(QWidget):
             tag_w = QFontMetrics(self._f_tag).horizontalAdvance(leaf["tag"]) + 6
         badge_w = 0.0
         if self._heatmap:
-            row = self.leaf_usage(leaf) or {}
-            count = max(0, int(row.get("count") or 0))
+            count = self._heat_count(leaf)
             if count > 0:
                 badge_w = self._heat_badge_width(count) + 4
         return float(min(max_w, 22 + tw + tag_w + badge_w + 9))
@@ -987,8 +1088,12 @@ class SkillTreeCanvas(QWidget):
             self._text(p, meta_rect, meta, self._f_meta, "#D7E3F5", Qt.AlignVCenter | Qt.AlignRight)
             meta2_rect = QRectF(card.right() - rm_w - 26, header.top() + 32, rm_w, 18)
             if self._heatmap:
-                meta2 = "已用 %d/%d · 累计 %s" % (
-                    pl.get("usageUsed", 0), pl.get("usageTotal", 0), format_count(pl.get("usageSum", 0)))
+                if self._heat_mode == "failure":
+                    meta2 = "失败 %d/%d · 合计 %s" % (
+                        pl.get("usageUsed", 0), pl.get("usageTotal", 0), format_count(pl.get("usageSum", 0)))
+                else:
+                    meta2 = "已用 %d/%d · 累计 %s" % (
+                        pl.get("usageUsed", 0), pl.get("usageTotal", 0), format_count(pl.get("usageSum", 0)))
             elif self._query or self._only_risk:
                 meta2 = "匹配 %d / 总 %d · stable %d" % (pl["visible_total"], counts["total"], counts["stable"])
             else:
@@ -1027,8 +1132,14 @@ class SkillTreeCanvas(QWidget):
                                self._elide(bl["branch"], self._f_branch, title_w),
                                self._f_branch, "#DDE8F6")
                     if self._heatmap:
-                        cnt_text = "已用 %d/%d · 累计 %s" % (
-                            bl.get("usageUsed", 0), bl.get("usageTotal", 0), format_count(bl.get("usageSum", 0)))
+                        if self._heat_mode == "failure":
+                            cnt_text = "失败 %d/%d · 合计 %s" % (
+                                bl.get("usageUsed", 0), bl.get("usageTotal", 0),
+                                format_count(bl.get("usageSum", 0)))
+                        else:
+                            cnt_text = "已用 %d/%d · 累计 %s" % (
+                                bl.get("usageUsed", 0), bl.get("usageTotal", 0),
+                                format_count(bl.get("usageSum", 0)))
                     elif self._query or self._only_risk:
                         cnt_text = "匹配 %d / 总 %d" % (bl["visible"], bl["total"])
                     else:
@@ -1076,10 +1187,11 @@ class SkillTreeCanvas(QWidget):
         st = LEAF_STYLES.get(leaf["status"], LEAF_STYLES["stable"])
         is_hover = self._hover_leaf is not None and self._hover_leaf["name"] == leaf["name"]
         is_selected = self._selected_leaf is not None and self._selected_leaf["name"] == leaf["name"]
-        usage = self.leaf_usage(leaf) or {}
-        count = max(0, int(usage.get("count") or 0))
-        level = heat_level(count)
-        hs = HEAT_STYLES[level]
+        heat_row = self._heat_row(leaf) or {}
+        count = max(0, int(heat_row.get("count") or 0))
+        failure_mode = self._heat_mode == "failure"
+        level = failure_heat_level(count) if failure_mode else heat_level(count)
+        hs = (FAIL_HEAT_STYLES if failure_mode else HEAT_STYLES)[level]
         heat_on = self._heatmap
         if heat_on:
             bg = QColor(hs["bg"])
@@ -1117,7 +1229,7 @@ class SkillTreeCanvas(QWidget):
             badge_w = self._heat_badge_width(count)
             badge_rect = QRectF(right - badge_w, rect.top() + 4, badge_w, rect.height() - 8)
             self._rounded(p, badge_rect, 7, hs["badgeBg"], hs["border"], 0.8)
-            self._text(p, badge_rect, "×%s" % format_count(count), self._f_heat, hs["badge"], Qt.AlignCenter)
+            self._text(p, badge_rect, self._heat_badge_text(count), self._f_heat, hs["badge"], Qt.AlignCenter)
             right = badge_rect.left() - 4
         if leaf["tag"]:
             fm_t = QFontMetrics(self._f_tag)
@@ -1172,6 +1284,18 @@ class SkillTreeCanvas(QWidget):
                 tip_lines.append("成功调用: %d 次%s" % (count, "" if count > 0 else "（尚无成功记录）"))
                 if last:
                     tip_lines.append("最近成功: " + last)
+                fail = self.leaf_failure(leaf) or {}
+                fail_count = max(0, int(fail.get("count") or 0))
+                if fail_count:
+                    tip_lines.append("失败/拦截: %d 次" % fail_count)
+                    if fail.get("code"):
+                        tip_lines.append("最近错误码: " + str(fail.get("code")))
+                    if fail.get("last"):
+                        tip_lines.append("最近失败: " + str(fail.get("last")))
+                    if fail.get("msg"):
+                        tip_lines.append("说明: " + str(fail.get("msg")))
+                else:
+                    tip_lines.append("失败/拦截: 0 次")
             tip = "\n".join(tip_lines)
             QToolTip.showText(event.globalPosition().toPoint(), tip, self)
         elif hit and hit[0] == "branch":
@@ -1184,8 +1308,14 @@ class SkillTreeCanvas(QWidget):
                 tip_lines.append(br["desc"])
             tip_lines.append("包含 %s 个技能" % br.get("total", 0))
             if self._heatmap:
-                tip_lines.append("已用 %s/%s · 累计 %s 次" % (
-                    br.get("usageUsed", 0), br.get("usageTotal", 0), format_count(br.get("usageSum", 0))))
+                if self._heat_mode == "failure":
+                    tip_lines.append("失败工具 %s/%s · 合计 %s 次" % (
+                        br.get("usageUsed", 0), br.get("usageTotal", 0),
+                        format_count(br.get("usageSum", 0))))
+                else:
+                    tip_lines.append("已用 %s/%s · 累计 %s 次" % (
+                        br.get("usageUsed", 0), br.get("usageTotal", 0),
+                        format_count(br.get("usageSum", 0))))
             QToolTip.showText(event.globalPosition().toPoint(), "\n".join(tip_lines), self)
         elif hit and hit[0] == "pkg":
             pkg_key = hit[1]
