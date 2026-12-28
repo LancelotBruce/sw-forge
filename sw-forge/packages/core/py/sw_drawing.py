@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import drawing_dim_text
+import drawing_layout_fit
 
 try:  # pywin32 缺失时留给 _require_win32com 报可读的错
     import pythoncom
@@ -369,7 +370,10 @@ def _auto_layout_views(drw, made: list[dict[str, Any]], paper_size,
         if total_w <= avail_w + eps and total_h <= avail_h + eps:
             mode = "standard"
             left = margin + max(0.0, (avail_w - total_w) / 2.0)
-            bottom = margin + max(0.0, (avail_h - total_h) / 2.0)
+            # 右下标题栏只占底部一条：能整块避开时在"标题栏顶~上安全边"之间居中，
+            # 否则退回全可用区居中（T41 版面均衡；现场 A3/0.5 四视图上半部偏空即此因）。
+            bottom, bottom_mode = drawing_layout_fit.block_bottom_mm(
+                total_h, [width_mm, height_mm], margin, reserve_h)
             rel: dict[str, list[float]] = {}
 
             def _put(kind, x0, y0, item):
@@ -521,6 +525,15 @@ def _auto_layout_views(drw, made: list[dict[str, Any]], paper_size,
                     rec["outlineAfterMm"] = _view_outline_mm(after_objs[nm])
                 except Exception:  # noqa: BLE001
                     pass
+    # 版面利用 / 均衡度（T41 第三切片）：只量不改，供 drawing_review 与人工判。
+    balance_rects = [rec.get("outlineAfterMm") or rec.get("targetOutlineMm")
+                     for rec in moves if rec.get("outlineAfterMm") or rec.get("targetOutlineMm")]
+    try:
+        layout_balance = drawing_layout_fit.analyze_balance(
+            balance_rects, [width_mm, height_mm], margin, reserve_h)
+    except Exception as exc:  # noqa: BLE001
+        layout_balance = {"status": "skipped", "error": f"{type(exc).__name__}: {str(exc)[:120]}"}
+
     # 最终再检查与标题栏预留区的重叠（只报告，不改）。
     final_overlap = []
     for rec in moves:
@@ -541,6 +554,7 @@ def _auto_layout_views(drw, made: list[dict[str, Any]], paper_size,
         "overflow": overflow,
         "overlapsTitleBlock": final_overlap,
         "warnings": layout_warnings,
+        "layoutBalance": layout_balance,
     }
 
 

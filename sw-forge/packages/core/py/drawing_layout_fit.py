@@ -338,3 +338,226 @@ def check_title_block(views: list[dict[str, Any]], paper_mm,
         "checkedViews": checked,
         "collisions": collisions,
     }
+
+# ---------------- T41 版面利用 / 均衡布局（纯规则，零 COM） ----------------
+
+# 阈值都是经验值：先按现有实机样本（提手座 A3 网格回退、3D18-H04 A3/0.5、壳体_v3 A2/1:2）
+# 校准，后续有新样本再调；判定只出 WARN/建议，不阻断写盘。
+BALANCE_DEFAULTS: dict[str, float] = {
+    "min_ink_ratio": 0.12,   # 视图轮廓面积 / 可用区面积：低于此说明图面用得少
+    "min_density": 0.30,     # 视图轮廓面积 / 块包围盒面积：低于此说明块内过疏
+    "max_density": 0.92,     # 高于此说明视图挤在一起，可以加大间距
+    "center_tol": 0.06,      # 块中心偏移（占可用区短边比例）容差；A2 上 30 mm 偏移要能报出来
+    "band_ratio": 0.12,      # 单侧空带（占可用区短边比例）超过记"宽空带"
+}
+
+BALANCE_DEFAULT = BALANCE_DEFAULTS  # 兼容别名
+
+
+def block_bottom_mm(total_h: float, paper_mm, margin_mm: float = 10.0,
+                    reserve_h_mm: float | None = None) -> tuple[float, str]:
+    """标准布局块的垂直落位（mm）：能整块避开右下标题栏带时在"带之上"居中。
+
+    右下标题栏只占图纸底部 ``reserve_h`` 高的一条，视觉重心偏下；把块放在
+    ``[margin, reserve_top]`` 这条带内居中，上下留白才对称，而不是在整张可用区
+    居中后底部被标题栏顶住（现场"A3/0.5 四视图上半部偏空"就是这么来的）。
+    块高超过带高时退回全可用区居中，由调用方再做逐视图避让。
+
+    返回 ``(bottom_mm, mode)``，mode ∈ {"reserve_band", "centered"}。
+    """
+    height_mm = float(paper_mm[1])
+    margin = max(0.0, float(margin_mm))
+    avail_h = max(0.0, height_mm - 2.0 * margin)
+    total_h = max(0.0, float(total_h))
+    if reserve_h_mm is None:
+        zone = title_block_reserve_mm(paper_mm, margin)
+        reserve_h = max(0.0, zone[3] - zone[1])
+    else:
+        reserve_h = max(0.0, float(reserve_h_mm))
+    band_h = avail_h - reserve_h
+    if reserve_h > EPS and total_h <= band_h + EPS:
+        # 带起点是标题栏顶（margin + reserve_h），终点是上安全边。
+        return (round(margin + reserve_h + max(0.0, (band_h - total_h) / 2.0), 4),
+                "reserve_band")
+    return (round(margin + max(0.0, (avail_h - total_h) / 2.0), 4), "centered")
+
+
+def _rect_of(rec) -> list[float] | None:
+    if isinstance(rec, dict):
+        raw = (rec.get("outlineAfterMm") or rec.get("targetOutlineMm")
+               or rec.get("outlineMm"))
+    else:
+        raw = rec
+    if not isinstance(raw, (list, tuple)) or len(raw) < 4:
+        return None
+    try:
+        return [float(raw[0]), float(raw[1]), float(raw[2]), float(raw[3])]
+    except (TypeError, ValueError):
+        return None
+
+
+def analyze_balance(rects, paper_mm, margin_mm: float = 10.0,
+                    reserve_h_mm: float | None = None,
+                    thresholds: dict[str, float] | None = None) -> dict[str, Any]:
+    """量版面上的"用得够不够、匀不匀"（纯规则）。
+
+    ``rects`` 可以是视图记录 dict（取 ``outlineAfterMm/targetOutlineMm/outlineMm``），
+    也可以是 ``[x0,y0,x1,y1]`` 列表。返回利用率、块包围盒、四边留白与空带、
+    块中心偏移、均衡判定与建议；只出结论不改坐标。
+    """
+    th = dict(BALANCE_DEFAULTS)
+    th.update({k: float(v) for k, v in (thresholds or {}).items()})
+    width_mm, height_mm = float(paper_mm[0]), float(paper_mm[1])
+    margin = max(0.0, float(margin_mm))
+    avail_w = max(0.0, width_mm - 2.0 * margin)
+    avail_h = max(0.0, height_mm - 2.0 * margin)
+    if reserve_h_mm is None:
+        zone = title_block_reserve_mm(paper_mm, margin)
+        reserve_h = max(0.0, zone[3] - zone[1])
+    else:
+        reserve_h = max(0.0, float(reserve_h_mm))
+
+    boxes = []
+    for rec in (rects or []):
+        r = _rect_of(rec)
+        if r is None:
+            continue
+        if r[2] - r[0] <= EPS or r[3] - r[1] <= EPS:
+            continue
+        boxes.append(r)
+    out: dict[str, Any] = {
+        "status": "ok" if boxes else "skipped",
+        "paperMm": [round(width_mm, 2), round(height_mm, 2)],
+        "availableMm": [round(avail_w, 2), round(avail_h, 2)],
+        "titleBlockReserveHeighMm": round(reserve_h, 2),
+        "viewCount": len(boxes),
+        "blockMm": None,
+        "usableBandMm": None,
+        "viewAreaMm2": None,
+        "blockAreaMm2": None,
+        "inkRatio": None,
+        "density": None,
+        "marginsMm": None,
+        "emptyBandsMm": None,
+        "offCenterMm": None,
+        "balanced": None,
+        "issues": [],
+        "suggestions": [],
+    }
+    if not boxes:
+        return out
+
+    bx0 = min(b[0] for b in boxes)
+    by0 = min(b[1] for b in boxes)
+    bx1 = max(b[2] for b in boxes)
+    by1 = max(b[3] for b in boxes)
+    block_w, block_h = max(0.0, bx1 - bx0), max(0.0, by1 - by0)
+    view_area = sum((b[2] - b[0]) * (b[3] - b[1]) for b in boxes)
+    block_area = block_w * block_h
+    usable_area = avail_w * avail_h
+    band_h = max(0.0, avail_h - reserve_h)
+
+    margins = {
+        "leftMm": round(max(0.0, bx0 - margin), 3),
+        "bottomMm": round(max(0.0, by0 - margin), 3),
+        "rightMm": round(max(0.0, margin + avail_w - bx1), 3),
+        "topMm": round(max(0.0, margin + avail_h - by1), 3),
+    }
+    # 有效可用带（避开右下标题栏）内的留白：这才是视觉上"上下是否匀"的口径。
+    band_bottom = margin + reserve_h      # 标题栏顶
+    band_top = margin + avail_h           # 上安全边
+    margins_band = {
+        "bottomMm": round(max(0.0, by0 - band_bottom), 3),
+        "topMm": round(max(0.0, band_top - by1), 3),
+    }
+    short_side = min(avail_w, avail_h) or 1.0
+    band_limit = th["band_ratio"] * short_side
+    empty_bands = [k for k, v in margins.items() if v > band_limit]
+    if block_h <= band_h + EPS:
+        empty_bands += ["band:" + k for k, v in margins_band.items() if v > band_limit]
+
+    cx, cy = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0
+    if block_h <= band_h + EPS:
+        target_cy = band_bottom + band_h / 2.0
+    else:
+        target_cy = margin + avail_h / 2.0
+    target_cx = margin + avail_w / 2.0
+    dx, dy = cx - target_cx, cy - target_cy
+
+    ink_ratio = view_area / usable_area if usable_area > EPS else 0.0
+    density = view_area / block_area if block_area > EPS else 0.0
+
+    issues: list[dict[str, Any]] = []
+    suggestions: list[dict[str, Any]] = []
+
+    def _issue(sev, code, msg, **extra):
+        item = {"severity": sev, "code": code, "message": msg}
+        item.update(extra)
+        issues.append(item)
+        return item
+
+    if ink_ratio < th["min_ink_ratio"]:
+        _issue("WARN", "LAYOUT_UNDERUSED",
+               "视图轮廓仅占可用区 %.1f%%（阈值 %.0f%%），幅面偏大或比例偏小"
+               % (ink_ratio * 100.0, th["min_ink_ratio"] * 100.0),
+               inkRatio=round(ink_ratio, 4))
+        suggestions.append({
+            "code": "SCALE_UP_OR_SHRINK_PAPER",
+            "message": "可放大出图比例或换小一档幅面，让图形占满版面",
+        })
+    if block_area > EPS and density < th["min_density"]:
+        _issue("WARN", "LAYOUT_TOO_SPARSE",
+               "块内视图只占 %.1f%%（阈值 %.0f%%），视图间距过大"
+               % (density * 100.0, th["min_density"] * 100.0),
+               density=round(density, 4))
+        suggestions.append({
+            "code": "REDUCE_GAP",
+            "message": "缩小视图间距（gapMm 现约按行/列统一值）可让块更紧凑",
+        })
+    if density > th["max_density"]:
+        _issue("WARN", "LAYOUT_TOO_TIGHT",
+               "块内视图占 %.1f%%（上限 %.0f%%），视图几乎贴在一起"
+               % (density * 100.0, th["max_density"] * 100.0),
+               density=round(density, 4))
+        suggestions.append({
+            "code": "INCREASE_GAP",
+            "message": "加大视图间距让版面更舒展（仍要保持三视图对齐关系）",
+        })
+    if abs(dy) > th["center_tol"] * short_side:
+        _issue("WARN", "LAYOUT_OFF_CENTER_V",
+               "块在可用%s内垂直偏移 %.1f mm（容差 %.1f mm）"
+               % ("带" if block_h <= band_h + EPS else "区", dy,
+                  th["center_tol"] * short_side),
+               offCenterMm=round(dy, 3))
+        suggestions.append({
+            "code": "REBALANCE_VERTICAL",
+            "message": "把块在标题栏带之上的区域重新居中（block_bottom_mm 的 reserve_band 落位）",
+            "moveDyMm": round(-dy, 2),
+        })
+    if abs(dx) > th["center_tol"] * short_side:
+        _issue("WARN", "LAYOUT_OFF_CENTER_H",
+               "块在可用区内水平偏移 %.1f mm（容差 %.1f mm）"
+               % (dx, th["center_tol"] * short_side),
+               offCenterMm=round(dx, 3))
+        suggestions.append({
+            "code": "REBALANCE_HORIZONTAL",
+            "message": "把块左右居中",
+            "moveDxMm": round(-dx, 2),
+        })
+
+    out.update({
+        "blockMm": [round(bx0, 3), round(by0, 3), round(bx1, 3), round(by1, 3)],
+        "usableBandMm": [round(margin + reserve_h, 3), round(margin + avail_h, 3)],
+        "viewAreaMm2": round(view_area, 2),
+        "blockAreaMm2": round(block_area, 2),
+        "inkRatio": round(ink_ratio, 4),
+        "density": round(density, 4),
+        "marginsMm": margins,
+        "marginsBandMm": margins_band,
+        "emptyBandsMm": empty_bands,
+        "offCenterMm": {"dxMm": round(dx, 3), "dyMm": round(dy, 3)},
+        "balanced": not issues,
+        "issues": issues,
+        "suggestions": suggestions,
+    })
+    return out

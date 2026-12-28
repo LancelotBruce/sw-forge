@@ -231,6 +231,11 @@ def build_report(sheet: dict[str, Any] | None = None,
     title_block_collision: dict[str, Any] = {
         "status": "skipped", "zoneMm": None, "collisions": [], "issues": [],
     }
+    layout_utilization: dict[str, Any] = {
+        "status": "skipped", "inkRatio": None, "density": None, "blockMm": None,
+        "usableBandMm": None, "marginsMm": None, "marginsBandMm": None,
+        "emptyBandsMm": None, "offCenterMm": None, "suggestions": [], "issues": [],
+    }
     if width and height and width > 0 and height > 0:
         usable = [margin_mm, margin_mm, width - margin_mm, height - margin_mm]
         for v in model_views:
@@ -300,6 +305,25 @@ def build_report(sheet: dict[str, Any] | None = None,
             "collisions": tb_check["collisions"],
             "issues": tb_issues,
         }
+        # T41 第三切片：版面利用 / 均衡度。**独立记账**，不并入 bounds_issues，
+        # 避免把"版面偏空/偏边"这类审美项升级成影响整体 pass 的 WARN。
+        bal = drawing_layout_fit.analyze_balance(model_views, [width, height], 10.0)
+        layout_utilization = {
+            "status": ("warn" if bal.get("issues") else
+                       ("pass" if bal.get("viewCount") else "skipped")),
+            "inkRatio": bal.get("inkRatio"),
+            "density": bal.get("density"),
+            "blockMm": bal.get("blockMm"),
+            "usableBandMm": bal.get("usableBandMm"),
+            "marginsMm": bal.get("marginsMm"),
+            "marginsBandMm": bal.get("marginsBandMm"),
+            "emptyBandsMm": bal.get("emptyBandsMm"),
+            "offCenterMm": bal.get("offCenterMm"),
+            "suggestions": bal.get("suggestions") or [],
+            "issues": [{"severity": i.get("severity"), "code": i.get("code"),
+                        "message": i.get("message")}
+                       for i in (bal.get("issues") or [])],
+        }
         bounds_status = ("fail" if any(i["severity"] == "ERROR" for i in bounds_issues)
                          else ("warn" if bounds_issues else ("pass" if bounds_views else "skipped")))
     else:
@@ -312,6 +336,7 @@ def build_report(sheet: dict[str, Any] | None = None,
         "views": bounds_views,
         "issues": bounds_issues,
         "titleBlockCollision": title_block_collision,
+        "layoutUtilization": layout_utilization,
     }
 
     # ---------------- 3) 标注文本原始 token ----------------
