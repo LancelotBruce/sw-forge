@@ -478,6 +478,35 @@ def _norm_time(raw, fallback=None):
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(fallback or time.time()))
 
 
+def _event_epoch(raw, fallback=None):
+    """带毫秒的日志时间 → epoch 秒；失败返回 fallback。"""
+    text = str(raw or "").strip().replace("T", " ")
+    if text:
+        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
+            try:
+                return datetime.strptime(text[:26], fmt).timestamp()
+            except ValueError:
+                continue
+    if fallback is not None:
+        try:
+            return float(fallback)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _fmt_event_ts(ts):
+    """epoch 秒 → 带毫秒的本地时间字符串。"""
+    try:
+        value = float(ts)
+    except (TypeError, ValueError):
+        return ""
+    total_ms = int(round(value * 1000.0))
+    sec, millis = divmod(total_ms, 1000)
+    base = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(sec))
+    return "%s.%03d" % (base, millis)
+
+
 def _mcp_time(raw):
     """把 MCP 日志的 MM-DD HH:MM:SS 补成 YYYY-MM-DD HH:MM:SS。"""
     text = str(raw or "").strip()
@@ -533,6 +562,9 @@ class LogMonitor:
         self._sound_watcher = sound_watcher
         self._sound_started = sound_provider is not None
         self._pending_sounds = []
+        self._recent_ops = deque(maxlen=80)
+        self._recent_jobs = deque(maxlen=80)
+        self._last_known_doc = ""
         self._last_dialog_ts = 0.0
         self._source_health = {}
         self._dir_reported_missing = False
@@ -776,6 +808,9 @@ class LogMonitor:
         self._crash_last_id = 0
         self._crash_baselined = False
         self._pending_sounds = []
+        self._recent_ops.clear()
+        self._recent_jobs.clear()
+        self._last_known_doc = ""
         self._last_dialog_ts = 0.0
         self._source_health = {}
         self._dir_reported_missing = False
@@ -1109,6 +1144,8 @@ class LogMonitor:
         alert = False
         alert_key = ""
         detail = ""
+        if kind in ("job_submit", "job_end"):
+            self._remember_job_locked(rec, kind, op, t)
         if kind == "child_exit":
             rc = rec.get("returncode")
             pid = rec.get("childPid")
@@ -1193,6 +1230,259 @@ class LogMonitor:
             op=op, code=code, new=new, alert_candidate=alert, alert_key=alert_key,
         )
 
+    def _remember_op_locked(self, rec, t):
+        op = str(rec.get("op") or "").strip()
+        if not op:
+            return
+        end_ts = _event_epoch(rec.get("t"), None)
+        if end_ts is None:
+            end_ts = _event_epoch(t, self._last_poll_at or time.time())
+        ms_val = rec.get("ms")
+        try:
+            ms = max(0.0, float(ms_val)) if ms_val is not None else None
+        except (TypeError, ValueError):
+            ms = None
+        start_ts = end_ts - (ms / 1000.0 if ms is not None else 0.0)
+        args = rec.get("args") if isinstance(rec.get("args"), dict) else {}
+        doc_obj = rec.get("doc") if isinstance(rec.get("doc"), dict) else {}
+        doc = str(
+            rec.get("targetDocRef") or doc_obj.get("title") or args.get("doc") or ""
+        ).strip()
+        action = str(args.get("action") or args.get("mate_type") or "").strip()
+        if doc:
+            self._last_known_doc = doc
+        self._recent_ops.append({
+            "op": op,
+            "action": action,
+            "component": str(args.get("component") or "").strip(),
+            "doc": doc,
+            "startTs": start_ts,
+            "endTs": end_ts,
+            "ms": int(round(ms)) if ms is not None else None,
+            "ok": rec.get("ok"),
+            "code": str(rec.get("code") or ""),
+            "run": str(rec.get("run") or ""),
+        })
+        cutoff = end_ts - 180.0
+        while self._recent_ops and self._recent_ops[0].get("endTs", 0.0) < cutoff:
+            self._recent_ops.popleft()
+
+    def _remember_job_locked(self, rec, kind, op, t):
+        job = str(rec.get("job") or "").strip()
+        if not job:
+            return
+        ts = _event_epoch(rec.get("t"), rec.get("ts"))
+        if ts is None:
+            ts = _event_epoch(t, self._last_poll_at or time.time())
+        entry = None
+        for item in reversed(self._recent_jobs):
+            if item.get("job") == job:
+                entry = item
+                break
+        ms_val = rec.get("ms")
+        try:
+            ms = max(0.0, float(ms_val)) if ms_val is not None else None
+        except (TypeError, ValueError):
+            ms = None
+        if kind == "job_submit":
+            if entry is None:
+                entry = {
+                    "job": job, "op": op, "submitTs": ts,
+                    "endTs": None, "ok": None, "ms": None,
+                }
+                self._recent_jobs.append(entry)
+            elif op:
+                entry["op"] = op
+        elif kind == "job_end":
+            if entry is None:
+                entry = {
+                    "job": job, "op": op,
+                    "submitTs": ts - (ms / 1000.0 if ms is not None else 0.0),
+                    "endTs": None, "ok": None, "ms": None,
+                }
+                self._recent_jobs.append(entry)
+            entry["endTs"] = ts
+            entry["ok"] = bool(rec.get("ok")) if rec.get("ok") is not None else None
+            entry["ms"] = int(round(ms)) if ms is not None else None
+            if op:
+                entry["op"] = op
+        cutoff = (ts or time.time()) - 180.0
+        while self._recent_jobs:
+            first = self._recent_jobs[0]
+            last_ts = first.get("endTs") if first.get("endTs") is not None else first.get("submitTs")
+            if last_ts is None or last_ts >= cutoff:
+                break
+            self._recent_jobs.popleft()
+
+    def _job_for_op_locked(self, op, start_ts, end_ts):
+        best = None
+        best_dist = 1e18
+        for job in self._recent_jobs:
+            jst = job.get("submitTs")
+            if jst is None:
+                continue
+            if op and job.get("op") and job.get("op") != op:
+                continue
+            jen = job.get("endTs")
+            if jen is not None and jen < start_ts - 0.5:
+                continue
+            if jst > end_ts + 0.5:
+                continue
+            dist = abs(jst - start_ts)
+            if dist < best_dist:
+                best = job
+                best_dist = dist
+        return best
+
+    def _sound_context_locked(self, ts):
+        """提示音发生时刻的操作上下文：当前 op/job/文档/开始与已耗时 + 前后 5 秒 op。"""
+        ops = list(self._recent_ops)
+        jobs = list(self._recent_jobs)
+        active_jobs = []
+        for job in jobs:
+            jst = job.get("submitTs")
+            if jst is None:
+                continue
+            jen = job.get("endTs")
+            if jst - 0.2 <= ts and (jen is None or jen + 0.2 >= ts):
+                active_jobs.append(job)
+        active_jobs.sort(key=lambda j: j.get("submitTs") or 0.0)
+        job = active_jobs[-1] if active_jobs else None
+
+        def contains(entry, pad=0.25):
+            return entry["startTs"] - pad <= ts <= entry["endTs"] + pad
+
+        candidates = [entry for entry in ops if contains(entry)]
+        chosen = None
+        if job is not None:
+            job_end = job.get("endTs")
+            same = [
+                entry for entry in candidates
+                if entry["op"] == job.get("op")
+                and entry["endTs"] >= (job.get("submitTs") or 0.0) - 0.25
+                and entry["startTs"] <= ((job_end if job_end is not None else ts + 10.0) + 0.25)
+            ]
+            if same:
+                chosen = max(same, key=lambda entry: entry["endTs"])
+        elif candidates:
+            chosen = max(candidates, key=lambda entry: entry["endTs"])
+        if chosen is None and job is None and ops:
+            def distance(entry):
+                if entry["startTs"] <= ts <= entry["endTs"]:
+                    return 0.0
+                return min(abs(ts - entry["startTs"]), abs(ts - entry["endTs"]))
+            nearest = min(ops, key=distance)
+            if distance(nearest) <= 5.0:
+                chosen = nearest
+
+        if job is None and chosen is not None:
+            job = self._job_for_op_locked(chosen["op"], chosen["startTs"], chosen["endTs"])
+
+        ctx = None
+        if chosen is not None or job is not None:
+            same_job = bool(
+                job and (chosen is None or job.get("op") == chosen["op"])
+            )
+            op_name = ""
+            if same_job:
+                op_name = str(job.get("op") or "")
+            elif chosen is not None:
+                op_name = str(chosen.get("op") or "")
+            elif job is not None:
+                op_name = str(job.get("op") or "")
+            start_ts = None
+            if same_job and job is not None:
+                start_ts = job.get("submitTs")
+            if start_ts is None and chosen is not None:
+                start_ts = chosen.get("startTs")
+            if start_ts is None and job is not None:
+                start_ts = job.get("submitTs")
+            end_ts = chosen.get("endTs") if chosen is not None else None
+            if end_ts is None and job is not None:
+                end_ts = job.get("endTs")
+            elapsed_ms = None
+            if start_ts is not None:
+                upto = ts if end_ts is None else min(ts, end_ts)
+                elapsed_ms = max(0, int(round((upto - start_ts) * 1000.0)))
+            matched_job = job if same_job else None
+            if matched_job is None and chosen is not None:
+                matched_job = self._job_for_op_locked(
+                    chosen["op"], chosen["startTs"], chosen["endTs"])
+            doc = (chosen.get("doc") if chosen is not None else "") or self._last_known_doc
+            ok = chosen.get("ok") if chosen is not None else (
+                job.get("ok") if job is not None and job.get("endTs") is not None else None
+            )
+            code = chosen.get("code") if chosen is not None else ""
+            ctx = {
+                "op": op_name,
+                "action": str(chosen.get("action") or "") if chosen is not None else "",
+                "component": str(chosen.get("component") or "") if chosen is not None else "",
+                "doc": str(doc or ""),
+                "jobId": str(matched_job.get("job") or "") if matched_job is not None else "",
+                "startTime": _fmt_event_ts(start_ts) if start_ts is not None else "",
+                "endTime": _fmt_event_ts(end_ts) if end_ts is not None else "",
+                "elapsedMs": elapsed_ms,
+                "running": bool(
+                    start_ts is not None and (end_ts is None or ts < end_ts)
+                ),
+                "ok": ok,
+                "code": str(code or ""),
+            }
+
+        nearby = []
+        lo, hi = ts - 5.0, ts + 5.0
+        for entry in ops:
+            if entry["endTs"] < lo or entry["startTs"] > hi:
+                continue
+            if entry["startTs"] <= ts <= entry["endTs"]:
+                delta = 0.0
+            elif entry["endTs"] < ts:
+                delta = entry["endTs"] - ts
+            else:
+                delta = entry["startTs"] - ts
+            matched = self._job_for_op_locked(entry["op"], entry["startTs"], entry["endTs"])
+            nearby.append({
+                "op": entry["op"],
+                "action": str(entry.get("action") or ""),
+                "component": str(entry.get("component") or ""),
+                "doc": str(entry.get("doc") or ""),
+                "jobId": str(matched.get("job") or "") if matched is not None else "",
+                "startTime": _fmt_event_ts(entry["startTs"]),
+                "endTime": _fmt_event_ts(entry["endTs"]),
+                "deltaSec": round(delta, 3),
+                "ms": entry.get("ms"),
+                "ok": entry.get("ok"),
+                "code": str(entry.get("code") or ""),
+            })
+        if ctx and job is not None and not any(
+            item["op"] == ctx.get("op") and item["jobId"] == ctx.get("jobId")
+            for item in nearby
+        ):
+            jst = job.get("submitTs")
+            jen = job.get("endTs")
+            if jst is not None and jst <= hi and (jen is None or jen >= lo):
+                if jst <= ts <= (jen if jen is not None else ts + 1.0):
+                    delta = 0.0
+                elif jen is not None and jen < ts:
+                    delta = jen - ts
+                else:
+                    delta = jst - ts
+                nearby.append({
+                    "op": str(job.get("op") or ""),
+                    "action": str(ctx.get("action") or ""),
+                    "component": str(ctx.get("component") or ""),
+                    "doc": str(ctx.get("doc") or ""),
+                    "jobId": str(job.get("job") or ""),
+                    "startTime": _fmt_event_ts(jst),
+                    "endTime": _fmt_event_ts(jen) if jen is not None else "",
+                    "deltaSec": round(delta, 3),
+                    "ms": job.get("ms"),
+                    "ok": job.get("ok"),
+                    "code": str(ctx.get("code") or ""),
+                })
+        nearby.sort(key=lambda item: item.get("startTime") or "")
+        return ctx, nearby[:12]
+
     def _parse_run_record(self, line, new):
         try:
             rec = json.loads(line)
@@ -1208,6 +1498,8 @@ class LogMonitor:
         level = "info"
         alert = False
         alert_key = ""
+        if kind == "op":
+            self._remember_op_locked(rec, t)
         if kind == "session":
             detail = "新 run %s · SW Forge %s · %s ops · pid %s" % (
                 rec.get("run", "?"), rec.get("version", "?"), rec.get("ops", "?"), rec.get("pid", "?"))
@@ -1391,7 +1683,7 @@ class LogMonitor:
     def _make_event(
         self, source, *, level="info", kind="", text="", raw="", t=None,
         op="", code="", new=True, alert_candidate=False, alert_key="",
-        dialog_key="", crash_record_id=0,
+        dialog_key="", crash_record_id=0, op_context=None, nearby_ops=None,
     ):
         now = time.time()
         ev = {
@@ -1412,6 +1704,10 @@ class LogMonitor:
             ev["dialogKey"] = dialog_key
         if crash_record_id:
             ev["crashRecordId"] = int(crash_record_id)
+        if op_context is not None:
+            ev["opContext"] = op_context
+        if nearby_ops is not None:
+            ev["nearbyOps"] = nearby_ops
         if (source in ("sw_event", "sw_op") and ev["level"] in ("error", "guard")
                 and kind in ("job_end", "op") and op and ev["code"]):
             # 同一次失败/拦截会同时写进 bridge-events(job_end) 和 run-*.jsonl(op)，
@@ -1521,6 +1817,10 @@ class LogMonitor:
                 rec["dialogKey"] = ev["dialogKey"]
             if ev.get("crashRecordId"):
                 rec["crashRecordId"] = ev["crashRecordId"]
+            if ev.get("opContext"):
+                rec["opContext"] = ev["opContext"]
+            if ev.get("nearbyOps") is not None:
+                rec["nearbyOps"] = ev["nearbyOps"]
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
         except Exception:  # noqa: BLE001
@@ -1585,6 +1885,10 @@ class LogMonitor:
                         self._crash_last_id = max(self._crash_last_id, rid)
                     except Exception:  # noqa: BLE001
                         pass
+                if isinstance(rec.get("opContext"), dict):
+                    ev["opContext"] = rec["opContext"]
+                if isinstance(rec.get("nearbyOps"), list):
+                    ev["nearbyOps"] = rec["nearbyOps"]
                 self._events.append(ev)
                 loaded.append(ev)
         except Exception:  # noqa: BLE001
@@ -1733,12 +2037,54 @@ class LogMonitor:
             if pid in last_by_pid and ts - last_by_pid[pid] < 2.0:
                 continue
             last_by_pid[pid] = ts
+            op_context, nearby_ops = self._sound_context_locked(ts)
+            text = "SolidWorks 提示音（未检测到对应可见弹窗） · pid=%s" % pid
+            if op_context:
+                bits = []
+                label = str(op_context.get("op") or "")
+                if op_context.get("action"):
+                    label += "/" + str(op_context["action"])
+                if label:
+                    bits.append("当前 op=%s" % label)
+                if op_context.get("doc"):
+                    bits.append("文档=%s" % _short(op_context["doc"], 36))
+                if op_context.get("jobId"):
+                    bits.append("job=%s" % op_context["jobId"])
+                if op_context.get("startTime"):
+                    bits.append("开始=%s" % str(op_context["startTime"]).split(" ")[-1])
+                if op_context.get("elapsedMs") is not None:
+                    bits.append("已耗时=%.2fs" % (float(op_context["elapsedMs"]) / 1000.0))
+                if bits:
+                    text += " · " + " · ".join(bits)
+            extra = []
+            for near in nearby_ops:
+                same_job = bool(
+                    op_context and near.get("jobId")
+                    and near.get("jobId") == op_context.get("jobId")
+                )
+                same_op = bool(
+                    op_context and near.get("op") == op_context.get("op")
+                    and near.get("startTime") == op_context.get("startTime")
+                )
+                if same_job or same_op:
+                    continue
+                nlabel = str(near.get("op") or "")
+                if near.get("action"):
+                    nlabel += "/" + str(near["action"])
+                mark = "✓" if near.get("ok") is True else ("✗" if near.get("ok") is False else "…")
+                delta = near.get("deltaSec")
+                delta_text = (" %+.1fs" % float(delta)) if isinstance(delta, (int, float)) else ""
+                extra.append("%s%s%s" % (nlabel, delta_text, mark))
+            if extra:
+                text += " · 近5s: " + "、".join(extra[:4])
             ev = self._make_event(
                 "sw_alert", level="warn", kind="sw_sound",
-                text="SolidWorks 提示音（未检测到对应可见弹窗） · pid=%s" % pid,
+                text=text,
+                op=str(op_context.get("op") or "") if op_context else "",
                 raw=_short(json.dumps(item, ensure_ascii=False), 500),
                 t=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
                 new=True, alert_candidate=True, alert_key="sw_sound:%s" % pid,
+                op_context=op_context, nearby_ops=nearby_ops,
             )
             if ev:
                 all_new.append(ev)
