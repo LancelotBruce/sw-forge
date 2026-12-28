@@ -1,5 +1,18 @@
 # sw-forge-drawing CHANGELOG
 
+## [未发布] 2026-12-28（V3 工程图 P1：选孔提示固化、导出失败脏标、review 预算降级）
+- `sw_drawing_anno.py` 的 `PICK_AMBIGUOUS` 文案补同径整圆/多孔写法：`{pointMm:[圆心x,圆心y], radiusMm:半径}`（`radiusMm` 容差 0.15 mm，取回包 `centerMm/radiusMm`）；`drawing_dim.js` 的 `sw_dwg_pick` 描述/输出（打印 `centerMm`）/footer 与 `sw_dwg_dimension` 的 `a` 参数描述同步。
+- `drawing_export` 失败时 `SwError.data` 带 `{format,path,errors,warnings,dirty,needsSave:true,hint,suspectedText}`（dirty 读 `GetSaveFlag()`，异常保守 True）；`sw_dwg_export` 渲染 `dirty`/`needsSave`/`hint`/疑似标注，提醒修复后补 `save`。
+- `drawing_review.py` 新增 `budget_skip_reason` 与 `budget_ms` 参数（ops 默认 80000，0=不限）：视图/尺寸主检查始终跑，超预算跳过慢阶段 `modelDims`/`titleBlock`，回传 `timing{elapsedMs,phasesMs,budgetMs,skippedPhases,partial}` 与 `summary.partial/skippedPhases`；`modelDims` 采集异常降级；`sw_dwg_review` schema 加 `budgetMs`、JS 超时 90s→180s、文本输出 partial/跳过阶段提示。
+- 回归：`regression_t42_dim_text.py` 11/11（PICK_AMBIGUOUS 含 pointMm/radiusMm 断言）、`regression_drawing_review_g1.py` 10/10（超预算跳过 modelDims 的 partial 用例）、`regression_p9_drawing_export.py` 6/6（导出失败 dirty/needsSave/hint/suspectedText 用例）、`regression_tolerance_t25.py` 7/7 PASS；`contract.py --check` OK（不改工具/op 计数）。
+
+## [未发布] 2026-12-28（V3 工程图 P0：文本 PDF 安全 + 单孔 H8 等效）
+- `sw_dwg_tolerance` / `drawing_tolerance` 支持单孔公差带：`fitOnly:"H8"`、只给 `hole:"H8"` 不传 `shaft`、或 `fit:"H8"` 单代号；省略 `nominalMm` 时先按尺寸当前值读取，再查 GB/T 1800.2 转等效双边上下偏差写入（Ø30 +0.033/0、Ø40/Ø50 +0.039/0、Ø145 +0.063/0），回包 `equivalent` 与 `gb.singleZone` 标明等效关系；`sw_dwg_tolerance` 工具 schema 增 `fitOnly`。
+- `drawing_dimension` 的 `text` 整条覆写自动把字面 `Ø/Φ/⌀/∅`、`°` 与 `%%c/%%d` 转中文“直径/度”，避免 SW 原生 PDF 导出 `EXPORT_FAILED` error 1；回包 `dimensionText.pdfSafeReplacements` 记录替换次数。
+- `drawing_export` PDF 失败时调用 `drawing_pdf_text_risks` 扫描高风险文字，在 `EXPORT_FAILED` 文案里直接列出疑似标注名/字段/建议文本；保守规则不误报原生 `Ø` / `3×Ø` prefix。
+- `sw_dwg_dimension` 工具 schema 补 `prefix/suffix/text`（此前 Python op 支持但 MCP schema 未暴露）。
+- 回归：`regression_t42_dim_text.py` 11/11、`regression_tolerance_t25.py` 7/7、`regression_p9_drawing_export.py` 5/5 PASS；`contract.py --check` OK（不改工具/op 计数）。
+
 ## [未发布] 2026-12-28（T40 自审 golden 闭环：自生成 PDF/DXF 样例 + 批注图）
 - 新增离线回归 `scripts/regression_gb_golden.py`（37/37 PASS，`--keep` 落样到 `work\gb-golden`）：用 pymupdf 手绘 A3 合规基线 + 10 个故意违规 PDF 变体（旧标准粗糙度、文字倒置、出框、缺中心线、粗细线比、文字重叠、非国标字体、乱码 `□`、第一角投影反向、封闭尺寸链），再用零依赖手写 ASCII DXF 造 1 基线 + 8 变体（单图层、零长度线、重复线、文字倒置、旧标准粗糙度、缺 Ra、缺中心线层、文字重叠）；基线断言 0 error/0 issue，违规变体断言“命中预期码 + 无额外误报”，并断言两份批注 PNG 真的画出彩色框（彩色像素计数）。语义必然共存的连带码（单图层必然缺中心线层）走 `ALLOW_EXTRA` 白名单，不按误报处理。
 - 修 `gb_vector_audit.render_dxf_audit_overlay` 硬依赖 `ezdxf`：此前没装 ezdxf 时批注图直接抛 `AttributeError`，与“零依赖兜底”承诺不符；现与 `audit_dxf` 共用 `_open_dxf_doc()`（ezdxf 优先、缺失回落 `gb_dxf_reader`），并补 `_polyline_pts()` 兼容 ezdxf `vertices` 与零依赖 `dxf.points`。

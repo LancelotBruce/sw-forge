@@ -523,6 +523,16 @@ def test_pick_index_cache_and_view_activation() -> None:
             expect("PICK_STALE" in str(exc), f"应报 PICK_STALE：{exc}")
         else:
             raise AssertionError("缓存边已消失时不应静默选当前 index 0")
+        # 两条同几何边（同径整圆/重复边）应报 PICK_AMBIGUOUS，并提示 pointMm+radiusMm 写法
+        current["ents"] = [e_a, e_a]
+        try:
+            anno._dwg_target(view, {"type": "EDGE", "index": 0}, drw=drw)
+        except Exception as exc:
+            msg = str(exc)
+            expect("PICK_AMBIGUOUS" in msg and "pointMm" in msg and "radiusMm" in msg,
+                   f"PICK_AMBIGUOUS 应带同径孔选孔提示：{msg}")
+        else:
+            raise AssertionError("两条同几何边应报 PICK_AMBIGUOUS")
     finally:
         anno._view_find = old["view_find"]
         anno._view_meta = old["view_meta"]
@@ -536,10 +546,47 @@ def test_pick_index_cache_and_view_activation() -> None:
         anno._PICK_INDEX_CACHE_ORDER[:] = old["order"]
 
 
+def test_pdf_safe_override_text() -> None:
+    raw = "4×Ø9 通孔\n4×Ø14 沉孔深6\nPCD70 45°均布"
+    safe = "4×直径9 通孔\n4×直径14 沉孔深6\nPCD70 45度均布"
+    expect(dt.normalize_override_text(raw) == safe,
+           f"整条覆写应把字面 Ø/° 转中文：{dt.normalize_override_text(raw)!r}")
+    expect(dt.normalize_override_text("%%c9 通孔 %%d") == "直径9 通孔 度",
+           "%%c/%%d 应转中文，不能原样留")
+    reps = dt.override_text_replacements(raw)
+    expect(any(r["from"] == "Ø/Φ/⌀/∅" and r["count"] == 2 for r in reps)
+           and any(r["from"] == "°" and r["count"] == 1 for r in reps),
+           f"应报告替换次数：{reps}")
+    plan = dt.plan_dimension_text(text=raw)
+    expect(plan["all"] == safe and plan.get("pdfSafeReplacements"),
+           f"text 模式应安全归一：{plan}")
+    expect(dt.pdf_text_field_risks("Ø210") and dt.pdf_text_field_risks(raw),
+           "Ø210/多行 Ø 应判高风险")
+    expect(not dt.pdf_text_field_risks("Ø") and not dt.pdf_text_field_risks("3×Ø"),
+           "原生 prefix 单个 Ø / 3×Ø 不应误报")
+    dd = FakeDD(prefix="Ø", suffix="")
+    info = anno.apply_dimension_text_to_dd(dd, text=raw)
+    expect(dd.prefix == safe and info.get("all") == safe,
+           f"实写应落安全文字：{dd.prefix!r}")
+    expect(info.get("pdfSafeReplacements"), "回包应带替换说明")
+    old_collect = anno._dwg_dim_collect
+    try:
+        anno._dwg_dim_collect = lambda *a, **k: [
+            {"name": "RD3@工程图视图3", "view": "工程图视图3",
+             "dd": FakeDD(prefix=raw, suffix="")}]
+        risks = anno.drawing_pdf_text_risks(object())
+        expect(len(risks) == 1 and risks[0]["name"] == "RD3@工程图视图3"
+               and risks[0]["suggested"] == safe,
+               f"导出失败诊断应定位标注：{risks}")
+    finally:
+        anno._dwg_dim_collect = old_collect
+
+
 def main() -> None:
     tests = [
         test_normalize_tokens,
         test_plan_dimension_text,
+        test_pdf_safe_override_text,
         test_merge_callout_plan,
         test_apply_dimension_text,
         test_pick_index_cache_and_view_activation,

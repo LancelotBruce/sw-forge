@@ -18,12 +18,28 @@ pywin32，离线可测；COM 读取集中在 ``review_drawing``。
 from __future__ import annotations
 
 import re
+import time
 
 import drawing_layout_fit
 from typing import Any
 
 _MOD_TOKEN_RE = re.compile(r"<MOD-[A-Za-z0-9_-]+>")
 _EPS = 1e-4
+
+
+def budget_skip_reason(elapsed_ms: float, budget_ms: float | None, phase: str) -> str | None:
+    """预算门：可选慢阶段在超出总预算时跳过，返回原因；未超/无预算返回 None。"""
+    if budget_ms is None:
+        return None
+    try:
+        budget = float(budget_ms)
+        used = float(elapsed_ms)
+    except (TypeError, ValueError):
+        return None
+    if budget <= 0 or used < budget:
+        return None
+    return ("超出预算 budgetMs=%.0f（当前已用 %.0fms），已跳过 %s；"
+            "可传 includeModelDims:false 快检或增大 budgetMs" % (budget, used, phase))
 
 
 def _r(v, digits: int = 4):
@@ -844,28 +860,69 @@ def review_drawing(drw, margin_mm: float = 4.0, include_model_dims: bool = True,
                    scale_tol: float = _EPS, limit: int = 30,
                    expected_views: list[str] | None = None,
                    expected_view_count: int | None = None,
-                   expect_title: dict[str, Any] | None = None) -> dict[str, Any]:
+                   expect_title: dict[str, Any] | None = None,
+                   budget_ms: float | None = None) -> dict[str, Any]:
     """对当前活动图纸做只读自检，返回 ``build_report`` 结果。
 
     严禁调用重建、重绘、激活视图/图纸、设置 MarkedForDrawing、保存等写接口；
     只读 Getter。任何一项读失败都降级为 ``skipped/unavailable`` 并保留其余结果。
+    budget_ms>0 时：视图/尺寸主检查照常跑，慢阶段（模型尺寸对照/标题栏注释）
+    若已超总预算则跳过并在 timing.skippedPhases / summary.partial 标记。
     """
     import sw_com  # noqa: PLC0415
 
+    started = time.perf_counter()
+    budgeting = budget_ms is not None and float(budget_ms or 0) > 0
+    budget = float(budget_ms) if budgeting else None
+    phase_ms: dict[str, float] = {}
+    skipped_phases: list[dict[str, str]] = []
+
+    def elapsed_ms() -> float:
+        return (time.perf_counter() - started) * 1000.0
+
+    t0 = time.perf_counter()
     sheet = _current_sheet_info(drw)
+    phase_ms["sheet"] = round((time.perf_counter() - t0) * 1000.0, 1)
+
+    t0 = time.perf_counter()
     try:
         raw_views = sw_com.drawing_views(drw, include_sheet=True)
     except Exception as exc:  # noqa: BLE001
         raw_views = []
         sheet["viewReadError"] = "%s: %s" % (type(exc).__name__, str(exc)[:120])
-    views = [dict(v) for v in raw_views]
+    phase_ms["views"] = round((time.perf_counter() - t0) * 1000.0, 1)
+
+    t0 = time.perf_counter()
     try:
         dims = _collect_drawing_dims(drw)
     except Exception as exc:  # noqa: BLE001
         dims = []
         sheet["dimReadError"] = "%s: %s" % (type(exc).__name__, str(exc)[:120])
-    model_dims = _collect_model_dims(drw) if include_model_dims else {
-        "available": False, "note": "includeModelDims=false，跳过", "scanned": 0, "dimensions": []}
+    phase_ms["dims"] = round((time.perf_counter() - t0) * 1000.0, 1)
+    views = [dict(v) for v in raw_views]
+
+    if not include_model_dims:
+        model_dims = {
+            "available": False, "note": "includeModelDims=false，跳过",
+            "skipped": True, "scanned": 0, "dimensions": []}
+    else:
+        skip_reason = budget_skip_reason(elapsed_ms(), budget, "modelDims")
+        if skip_reason:
+            model_dims = {
+                "available": False, "note": skip_reason, "skipped": True,
+                "budgetSkipped": True, "scanned": 0, "dimensions": []}
+            skipped_phases.append({"phase": "modelDims", "reason": skip_reason})
+        else:
+            t0 = time.perf_counter()
+            try:
+                model_dims = _collect_model_dims(drw)
+            except Exception as exc:  # noqa: BLE001
+                model_dims = {
+                    "available": False, "skipped": True,
+                    "note": "%s: %s" % (type(exc).__name__, str(exc)[:160]),
+                    "scanned": 0, "dimensions": []}
+            phase_ms["modelDims"] = round((time.perf_counter() - t0) * 1000.0, 1)
+
     expect_vals: list[str] = []
     if isinstance(expect_title, dict):
         for v in expect_title.values():
@@ -873,11 +930,19 @@ def review_drawing(drw, margin_mm: float = 4.0, include_model_dims: bool = True,
                 s = str(v)
                 if s not in expect_vals:
                     expect_vals.append(s)
-    try:
-        title_block = _collect_title_block(drw, expect_vals)
-    except Exception as exc:  # noqa: BLE001
-        title_block = {"available": False, "note": "%s: %s" % (
-            type(exc).__name__, str(exc)[:120]), "notes": []}
+    skip_reason = budget_skip_reason(elapsed_ms(), budget, "titleBlock")
+    if skip_reason:
+        title_block = {"available": False, "note": skip_reason, "notes": []}
+        skipped_phases.append({"phase": "titleBlock", "reason": skip_reason})
+    else:
+        t0 = time.perf_counter()
+        try:
+            title_block = _collect_title_block(drw, expect_vals)
+        except Exception as exc:  # noqa: BLE001
+            title_block = {"available": False, "note": "%s: %s" % (
+                type(exc).__name__, str(exc)[:120]), "notes": []}
+        phase_ms["titleBlock"] = round((time.perf_counter() - t0) * 1000.0, 1)
+
     missing = None
     if model_dims.get("available") or model_dims.get("holesMm") or model_dims.get("threads"):
         try:
@@ -886,9 +951,21 @@ def review_drawing(drw, margin_mm: float = 4.0, include_model_dims: bool = True,
             missing = {"status": "error",
                        "error": "%s: %s" % (type(exc).__name__, str(exc)[:160]),
                        "candidates": []}
-    return build_report(sheet=sheet, views=views, dims=dims, model_dims=model_dims,
-                        margin_mm=margin_mm, scale_tol=scale_tol, limit=limit,
-                        expected_views=expected_views,
-                        expected_view_count=expected_view_count,
-                        expect_title=expect_title, title_block=title_block,
-                        missing_dims=missing)
+
+    result = build_report(sheet=sheet, views=views, dims=dims, model_dims=model_dims,
+                          margin_mm=margin_mm, scale_tol=scale_tol, limit=limit,
+                          expected_views=expected_views,
+                          expected_view_count=expected_view_count,
+                          expect_title=expect_title, title_block=title_block,
+                          missing_dims=missing)
+    elapsed = round(elapsed_ms(), 1)
+    result["timing"] = {
+        "elapsedMs": elapsed,
+        "phasesMs": phase_ms,
+        "budgetMs": budget,
+        "skippedPhases": skipped_phases,
+        "partial": bool(skipped_phases),
+    }
+    result["summary"]["partial"] = bool(skipped_phases)
+    result["summary"]["skippedPhases"] = [x["phase"] for x in skipped_phases]
+    return result

@@ -214,7 +214,9 @@ from sw_read import (
     resolve_material_db_path,
     rollback,
     set_material,
+    sketch_bounds,
     sketch_lengths,
+    solid_box_mm,
     suggest_material_names,
     tree_items,
 )
@@ -427,6 +429,7 @@ from sw_drawing_anno import (
     drawing_datum,
     drawing_dimension,
     drawing_dimensions,
+    drawing_pdf_text_risks,
     drawing_pick,
     drawing_roughness,
     drawing_tolerance,

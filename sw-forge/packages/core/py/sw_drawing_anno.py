@@ -236,7 +236,8 @@ def _entity_geom(entity, xform, scale: float = 1.0) -> dict[str, Any]:
     """IEntity → 图纸几何（端点懒解析；边 ≈121ms/条，顶点几乎免费）。"""
     info: dict[str, Any] = {"entityType": None, "ptsMm": None, "modelPtsMm": None,
                             "lengthMm": None, "dir": None, "circle": False,
-                            "radiusMm": None}
+                            "radiusMm": None, "centerMm": None,
+                            "centerModelMm": None}
     try:
         etype = int(_value(entity, "GetType"))
     except Exception:  # noqa: BLE001
@@ -290,6 +291,11 @@ def _entity_geom(entity, xform, scale: float = 1.0) -> dict[str, Any]:
             info["circle"] = True
             if circ.get("radiusMm") is not None:
                 info["radiusMm"] = round(float(circ["radiusMm"]) * float(scale or 1.0), 4)
+            center_model = circ.get("centerMm")
+            if center_model:
+                info["centerModelMm"] = [round(float(v), 4) for v in center_model[:3]]
+                cs = _proj(center_model)
+                info["centerMm"] = [round(cs[0], 4), round(cs[1], 4)]
     return info
 
 
@@ -397,7 +403,7 @@ def drawing_pick(drw, view_name: str = "", types=None, resolve: str = "lazy",
             if mode != "none" and (want_all or resolved < budget):
                 geo = _entity_geom(ent, xform, scale)
                 for key in ("entityType", "ptsMm", "modelPtsMm", "lengthMm",
-                            "dir", "radiusMm"):
+                            "dir", "radiusMm", "centerMm", "centerModelMm"):
                     if geo.get(key) is not None:
                         row[key] = geo[key]
                 if geo.get("circle"):
@@ -622,7 +628,9 @@ def _dwg_target(view, spec, resolve_limit: int = 400, drw=None):
                 if len(matched) > 1:
                     raise SwError(
                         "PICK_AMBIGUOUS：上次 drawing_pick 的 %s#%d 在当前视图匹配到 %d 条"
-                        "同几何边；请改用 pointMm 选择器或重新 drawing_pick"
+                        "同几何边；请改用 pointMm 选择器或重新 drawing_pick；"
+                        "同径整圆/多孔请用 {pointMm:[圆心x,圆心y], radiusMm:半径} "
+                        "精确选中（radiusMm 容差 0.15 mm，圆心/半径取 drawing_pick 回包的 centerMm/radiusMm）"
                         % (kind, i, len(matched)))
                 raise SwError(
                     "PICK_STALE：上次 drawing_pick 的 %s#%d（entityId=%s）在当前视图已找不到"
@@ -648,16 +656,28 @@ def _dwg_target(view, spec, resolve_limit: int = 400, drw=None):
     if point is None:
         raise SwError("BAD_REQUEST：实体选择器要有 index / pointMm / entityId 之一")
     best, best_geom, best_dist = None, None, None
+    want_r = spec.get("radiusMm")
+    if want_r is None:
+        want_r = spec.get("radius_mm")
     for ent in ents:
         geo = _entity_geom(ent, xform, scale)
+        if want_r is not None:
+            rv = geo.get("radiusMm")
+            if rv is None or abs(float(rv) - float(want_r)) > 0.15:
+                continue
         pts = geo.get("ptsMm")
-        if not pts:
-            continue
-        if len(pts) >= 2:
+        center = geo.get("centerMm")
+        if pts and len(pts) >= 2:
             dist = _seg_dist2d(point, pts[0], pts[1])
-        else:
+        elif pts:
             dist = math.hypot(float(pts[0][0]) - float(point[0]),
                               float(pts[0][1]) - float(point[1]))
+        elif center:
+            # 整圆边没有端点；用圆心距离让同径多孔可按 pointMm 唯一选中
+            dist = math.hypot(float(center[0]) - float(point[0]),
+                              float(center[1]) - float(point[1]))
+        else:
+            continue
         if best_dist is None or dist < best_dist:
             best, best_geom, best_dist = ent, geo, dist
     if best is None:
@@ -779,6 +799,41 @@ def _display_dim_set_text(dd, which: int, value: str) -> bool:
             return False
 
 
+def drawing_pdf_text_risks(drw, limit: int = 12) -> list[dict[str, Any]]:
+    """扫描尺寸文字字段里可能导致 SW 原生 PDF 导出失败的高风险写法。
+
+    只做诊断/提示，不改图。保守规则见 drawing_dim_text.pdf_text_field_risks：
+    原生尺寸常见的 ``Ø`` / ``3×Ø`` 不报，只有 ``Ø9``、多行 Ø/°、``%%c/%%d`` 才报。
+    """
+    risks: list[dict[str, Any]] = []
+    try:
+        dims = _dwg_dim_collect(drw, include_sheet=True, with_position=False)
+    except Exception:  # noqa: BLE001
+        return risks
+    for rec in dims:
+        dd = rec.get("dd")
+        if dd is None:
+            continue
+        for field, which in (("all", 0), ("prefix", 1), ("suffix", 2)):
+            txt = _display_dim_get_text(dd, which)
+            if not txt:
+                continue
+            reasons = drawing_dim_text.pdf_text_field_risks(txt)
+            if not reasons:
+                continue
+            risks.append({
+                "name": rec.get("name"),
+                "view": rec.get("view"),
+                "field": field,
+                "text": txt[:240],
+                "reasons": reasons,
+                "suggested": drawing_dim_text.pdf_text_field_suggestion(txt),
+            })
+            if len(risks) >= int(limit or 12):
+                return risks
+    return risks
+
+
 def _dimension_text_format(drw, font_name: str = "Arial"):
     if not font_name:
         return None
@@ -883,6 +938,7 @@ def apply_dimension_text_to_dd(dd, prefix: Any = None, suffix: Any = None,
             "normalized": True,
             "changed": plan["changed"],
             "applied": plan["operations"],
+            "pdfSafeReplacements": plan.get("pdfSafeReplacements", []),
             "readback": {"prefix": rb_prefix, "suffix": rb_suffix, "all": rb_all},
         }
     return {

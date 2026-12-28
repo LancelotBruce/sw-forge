@@ -2435,9 +2435,17 @@ def _mt_map(data, p_mm):
     方向判据全错、坐标整片落到 GetOutline 盒外 —— 这条断言在 G29 里钉死了。
     """
     x, y, z = float(p_mm[0]), float(p_mm[1]), float(p_mm[2])
-    return (x * data[0] + y * data[3] + z * data[6] + data[9] * 1000.0,
-            x * data[1] + y * data[4] + z * data[7] + data[10] * 1000.0,
-            x * data[2] + y * data[5] + z * data[8] + data[11] * 1000.0)
+    sc = 1.0
+    if len(data) > 12:
+        try:
+            got = float(data[12])
+            if got > 1e-12:
+                sc = got
+        except Exception:  # noqa: BLE001
+            sc = 1.0
+    return (sc * (x * data[0] + y * data[3] + z * data[6]) + data[9] * 1000.0,
+            sc * (x * data[1] + y * data[4] + z * data[7]) + data[10] * 1000.0,
+            sc * (x * data[2] + y * data[5] + z * data[8]) + data[11] * 1000.0)
 
 
 def _view_outline_mm(view):

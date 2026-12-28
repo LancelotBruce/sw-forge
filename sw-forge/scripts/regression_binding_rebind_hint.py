@@ -75,6 +75,19 @@ def main():
         expect(len(bind_calls) == 1 and bind_calls[0][0] == ""
                and bind_calls[0][2]["updateStamp"] == 22, bind_calls)
 
+        # 重启场景：PID 11188→8492，提示应明确“进程 PID 已变化/重启后重开目标”并给 rebind_doc:true
+        doc_guard._identity_state = lambda path, title, ident: (
+            False, [("processId", 11188, 8492)])
+        err2 = None
+        try:
+            doc_guard.check(fake_sw, "save", {"doc": "BindTest.Part"}, rebind=False)
+        except SwError as exc:
+            err2 = exc
+        expect(err2 is not None, "PID 变化必须被拒")
+        t2 = str(err2)
+        expect("PID" in t2 and "重启" in t2 and "rebind_doc:true" in t2, t2)
+        expect("外部独立进程" not in t2, "PID 变化不应误导成外部进程改档：" + t2)
+
         clean, rebind = doc_guard.split_args({"doc": "BindTest.Part", "rebind_doc": True})
         expect(rebind is True and "rebind_doc" not in clean and clean["doc"] == "BindTest.Part",
                (clean, rebind))

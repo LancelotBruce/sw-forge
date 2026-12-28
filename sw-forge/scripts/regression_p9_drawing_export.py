@@ -534,12 +534,42 @@ def test_sheetmetal_flatten_dxf() -> None:
         expect(not doc7.export_calls, "fold 不应调用 ExportToDWG2")
 
 
+def test_export_failure_dirty_data() -> None:
+    """PDF 导出失败：SwError.data 带 dirty/needsSave/hint/疑似标注；JS 可展示。"""
+    class FakeDrw:
+        def GetSaveFlag(self):
+            return True
+
+    risk = [{"name": "RD3@工程图视图3", "view": "工程图视图3", "field": "prefix",
+             "text": "4×Ø9 通孔", "suggested": "4×直径9 通孔"}]
+    with tempfile.TemporaryDirectory() as td, patched(
+            ops_drawing, _sw=lambda args: object(), _target_doc=lambda sw, args: FakeDrw(),
+            _abs_path=lambda p: p,
+            _extension_save_as=lambda drw, path: {"ok": False, "errors": 1, "warnings": 0}), \
+            patched(sw_com, doc_title=lambda drw: "测试图",
+                    drawing_pdf_text_risks=lambda drw, limit=8: risk):
+        err = None
+        try:
+            ops_drawing.drawing_export({"path": os.path.join(td, "fail.pdf"), "doc": "图"})
+        except sw_com.SwError as exc:
+            err = exc
+        expect(err is not None, "导出失败应抛 EXPORT_FAILED")
+        expect("EXPORT_FAILED" in str(err) and "RD3@工程图视图3" in str(err), str(err))
+        d = getattr(err, "data", None) or {}
+        expect(d.get("dirty") is True and d.get("needsSave") is True,
+               f"失败回包 data 应带 dirty/needsSave：{d}")
+        expect(d.get("hint") and "save" in d["hint"], f"应提示补 save：{d}")
+        expect(d.get("suspectedText") and d["suspectedText"][0]["name"] == "RD3@工程图视图3",
+               f"应带疑似标注：{d}")
+
+
 def main() -> None:
     tests = [
         test_drawing_views_fields,
         test_review_view_list,
         test_dxf_to_svg,
         test_drawing_export_svg_and_compat,
+        test_export_failure_dirty_data,
         test_sheetmetal_flatten_dxf,
     ]
     for fn in tests:

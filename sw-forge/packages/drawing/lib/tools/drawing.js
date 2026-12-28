@@ -322,8 +322,21 @@ function makeExportTool({ call }) {
     output: textOnly,
     timeoutMs: 120_000,
     async execute(args, exec) {
+      const failureText = (obj) => {
+        const base = `${obj?.code ?? 'EXPORT_FAILED'}: ${obj?.message ?? '导出失败'}`
+        const d = obj?.data
+        if (!d) return base
+        const tail = []
+        if (d.dirty !== undefined) tail.push(`dirty: ${d.dirty}` + (d.needsSave ? '（需再执行 save）' : ''))
+        if (d.hint) tail.push(d.hint)
+        if (Array.isArray(d.suspectedText) && d.suspectedText.length) {
+          tail.push('疑似标注：' + d.suspectedText.map((x) => `${x.name}[${x.field}]`).join('；'))
+        }
+        return tail.length ? `${base}\n${tail.join('\n')}` : base
+      }
       try {
         const r = await call('drawing_export', args, exec)
+        if (r?.ok === false) return { text: failureText(r) }
         const lines = [
           `已导出 ${String(r.format).toUpperCase()}：${r.path}（${r.bytes} B）`,
         ]
@@ -339,7 +352,7 @@ function makeExportTool({ call }) {
         }
         return { text: lines.join('\n') }
       } catch (error) {
-        return failure(error)
+        return { text: failureText({ code: error?.code, message: error?.message ?? String(error), data: error?.data }) }
       }
     },
   })
@@ -354,7 +367,9 @@ function makeReviewTool({ call }) {
       + '视图比例是否一致、视图是否超出图框/纸张、尺寸标注是否残留 <MOD-DIAM>/<MOD-RADIUS> 等原始 token、'
       + '模型已标记尺寸是否已导入当前图纸，以及标题栏占位文字（图样名称/图样代号/<未指定>）'
       + '和期望标题字段是否生效。同时返回每视图清单（name/type/positionMm/scale/annotationCount/dimCount）。'
-      + '可传 expectedViewCount/expectedViews/expectTitle 做验收。',
+      + '可传 expectedViewCount/expectedViews/expectTitle 做验收；'
+      + '图大时模型对照较慢：可传 budgetMs（默认 80000）超预算自动跳过慢阶段并标 partial，'
+      + '或 includeModelDims:false 只做快检。',
     parameters: {
       type: 'object',
       properties: {
@@ -376,12 +391,16 @@ function makeReviewTool({ call }) {
         },
         scaleTol: { type: 'number', description: '视图比例一致性容差，默认 0.0001' },
         limit: { type: 'integer', description: '问题清单里列出的尺寸名上限，默认 30' },
+        budgetMs: {
+          type: 'number',
+          description: '总耗时预算 ms，默认 80000；超预算跳过 modelDims/titleBlock 并在 timing 标 partial；0=不限',
+        },
       },
       required: [],
       additionalProperties: false,
     },
     output: textOnly,
-    timeoutMs: 90_000,
+    timeoutMs: 180_000,
     async execute(args, exec) {
       try {
         const r = await call('drawing_review', args, exec)
@@ -391,6 +410,12 @@ function makeReviewTool({ call }) {
         const lines = []
         const status = s.status === 'fail' ? '不合格' : (s.status === 'warn' ? '有提醒' : '通过')
         lines.push(`图面自检${status}：${s.errors ?? 0} 错误 / ${s.warnings ?? 0} 提醒 / ${s.infos ?? 0} 提示（${d.sheet ?? '当前图纸'}）`)
+        if (s.partial) {
+          lines.push(`注意：本次为部分自检，已跳过 ${(s.skippedPhases || []).join('、') || '慢阶段'}（可 includeModelDims:false 快检或增大 budgetMs）`)
+        }
+        if (r.timing?.elapsedMs !== undefined) {
+          lines.push(`耗时 ${Math.round(r.timing.elapsedMs)} ms（预算 ${r.timing.budgetMs ?? '不限'} ms）`)
+        }
         const size = Array.isArray(d.sheetSizeMm) ? `${d.sheetSizeMm[0]}×${d.sheetSizeMm[1]} mm` : '幅面未知'
         lines.push(`  图纸 ${d.title ?? '?'}：${size}，图纸比例 ${d.sheetScale ?? '?'}:1，视图 ${s.views ?? 0} 个，尺寸 ${s.dimensions ?? 0} 条`)
 

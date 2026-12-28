@@ -84,7 +84,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"E:\\Temp\\v.png"}'
 
 ### 绑定失配（SW_INSTANCE_MISMATCH）与外部修改
 
-- 独立进程执行 `sw_com.rollback` / `sw_com.save` 等改了同一文档后，桥侧身份绑定里的 `updateStamp`（update_stamp）会变化；下一次桥写 op 报 `SW_INSTANCE_MISMATCH` 是保护，不是故障。核对目标无误后，在调用参数里加 `rebind_doc:true` 重发即可（写成功后自动刷新绑定，不需要每次带）。不要用关闭 `SW_FORGE_DOC_GUARD` 绕过。
+- 独立进程执行 `sw_com.rollback` / `sw_com.save` 等改了同一文档后，桥侧身份绑定里的 `updateStamp`（update_stamp）会变化；下一次桥写 op 报 `SW_INSTANCE_MISMATCH` 是保护，不是故障。核对目标无误后，在调用参数里加 `rebind_doc:true` 重发即可（写成功后自动刷新绑定，不需要每次带）。**强杀/重启 SolidWorks 后重开同件也会因 PID 变化触发同一错误**，报错会直接提示“进程 PID 已变化/重启后重开目标”，确认是同一件再加 `rebind_doc:true` 即可，不要用关闭 `SW_FORGE_DOC_GUARD` 绕过。
 
 ## T11 双接口 / 底层怪癖静态对照（2026-12-28）
 

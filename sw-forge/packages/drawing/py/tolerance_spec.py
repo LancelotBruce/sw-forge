@@ -81,8 +81,33 @@ def _normalize_zone(zone, label):
     token = str(zone or "").strip()
     if not _FIT_TOKEN_RE.match(token):
         raise ValueError(
-            "%s 公差带写法不合法：%r（示例 H7 / g6 / JS7）" % (label, zone))
+            "%s 公差带写法不合法：%r（单孔示例 H8；配合写 H7/g6，即『孔/轴』，示例 H7 / g6 / JS7）"
+            % (label, zone))
     return token
+
+
+def single_zone_grade(args):
+    """识别单孔公差带请求（fitOnly/holeFit/hole 无 shaft/fit='H8'）。
+
+    返回归一化代号（如 H8）或 None；不合法写法直接抛 ValueError。
+    单轴请求不在此分支（当前只支持单孔；轴仍需 hole+shaft）。
+    """
+    if not isinstance(args, dict):
+        return None
+    for key in ("fitOnly", "fit_only", "singleFit", "single_fit"):
+        val = args.get(key)
+        if val is not None and str(val).strip():
+            text = str(val).strip()
+            return None if "/" in text else _normalize_zone(text, "单孔")
+    hole = _first(args, "hole", "holeFit", "hole_fit")
+    shaft = _first(args, "shaft", "shaftFit", "shaft_fit")
+    if hole is not None and shaft is None:
+        text = str(hole).strip()
+        return None if "/" in text else _normalize_zone(text, "单孔")
+    pair_text = _first(args, "fit", "fitText", "fit_text")
+    if pair_text and "/" not in str(pair_text):
+        return _normalize_zone(pair_text, "单孔")
+    return None
 
 
 def normalize_request(args):
@@ -102,7 +127,13 @@ def normalize_request(args):
     if action == "clear":
         return {"action": "clear", "name": name, "kind": "clear", "tolType": TOL_NONE}
 
+    raw_kind_provided = _first(args, "kind", "type") is not None
     raw_kind = str(_first(args, "kind", "type") or "symmetric").strip().lower().replace("-", "_")
+    # 只传 fitOnly/holeFit 单孔代号时，默认按 fit 分支处理，不必再显式写 kind。
+    if not raw_kind_provided and _first(
+            args, "fitOnly", "fit_only", "singleFit", "single_fit",
+            "holeFit", "hole_fit", "hole", "fit", "fitText", "fit_text") is not None:
+        raw_kind = "fit"
     kind_alias = {
         "sym": "symmetric",
         "symmetrical": "symmetric",
@@ -159,12 +190,40 @@ def normalize_request(args):
     hole = _first(args, "hole", "holeFit", "hole_fit")
     shaft = _first(args, "shaft", "shaftFit", "shaft_fit")
     pair_text = _first(args, "fit", "fitText", "fit_text")
+    single_zone = single_zone_grade(args)
+    if single_zone:
+        nominal_raw = _first(args, "nominalMm", "nominal_mm", "d")
+        if nominal_raw in (None, ""):
+            raise ValueError(
+                "单孔公差带 %s 需给 nominalMm（或由尺寸当前值自动读取后重试）"
+                % single_zone)
+        nominal = _num(nominal_raw, "名义尺寸 nominalMm", positive=True)
+        try:
+            import gb_check  # 延迟导入，避免纯归一化也被表依赖拖住
+            gb = gb_check.lookup_iso_tol(single_zone, nominal)
+        except ValueError as exc:
+            raise ValueError("单孔公差带 %s 查表失败：%s" % (single_zone, exc))
+        # SW 原生 SetFitValues 需要孔/轴成对；单孔用 GB/T 1800.2 转等效上下偏差写
+        # 双边公差（type=2），回包保留请求代号与查表结果，语义清晰且回读可校验。
+        return {
+            "action": "set", "name": name,
+            "kind": "bilateral", "tolType": TOL_BILATERAL,
+            "minMm": gb["lower_mm"], "maxMm": gb["upper_mm"],
+            "fitDisplay": single_zone,
+            "singleZone": single_zone, "singleKind": "hole",
+            "requestedKind": kind,
+            "equivalent": "bilateral",
+            "nominalMm": nominal,
+            "gbEquivalent": gb,
+        }
     if (hole is None or shaft is None) and pair_text:
         parsed_hole, parsed_shaft = parse_fit_pair(pair_text)
         hole = hole if hole is not None else parsed_hole
         shaft = shaft if shaft is not None else parsed_shaft
     if hole is None or shaft is None:
-        raise ValueError("配合公差必须给 hole + shaft（如 H7 / g6），或给 fit='H7/g6'")
+        raise ValueError(
+            "配合公差必须给 hole + shaft（如 H7 / g6），或给 fit='H7/g6'；"
+            "单孔可只给 hole='H8'（或 fitOnly='H8'，按 GB 表转等效上下偏差）")
     hole = _normalize_zone(hole, "孔")
     shaft = _normalize_zone(shaft, "轴")
 

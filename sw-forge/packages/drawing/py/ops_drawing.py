@@ -434,18 +434,33 @@ def drawing_tolerance(args):
       value: 对称公差 ±值（mm）
       upper / lower: 上/下偏差（mm，带符号；下偏差 <= 上偏差）
       hole / shaft: 配合代号（如 H7 / g6）；也可用 fit="H7/g6"
+      fitOnly: 单孔公差带（如 "H8"），或只给 hole="H8" 不给 shaft；按 GB/T 1800.2
+               查表转等效双边上下偏差写入，回包 equivalent/gb 标明等效关系
       fitMode: withTol（默认，swTolType=8 Fit with tolerance）/ symbolOnly（swTolType=7
                Fit，仅配合代号；SW2025 实测两者 PDF 图面均显示 H7/g6，孔轴偏差看回包/GB 表）
-      nominalMm: 查 GB/T 1800.2 用的名义尺寸；省略取尺寸当前值（fit 时）
+      nominalMm: 查 GB/T 1800.2 用的名义尺寸；省略取尺寸当前值（fit/单孔等效时）
       doc: 工程图文档；省略用活动文档
 
     写后强制回读，不一致会回滚并报 TOL_READBACK_MISMATCH。
     配合代号命中 GB/T 1800.2 表时，回包附 gb（孔/轴极限偏差与间隙/过盈范围）。
+    单孔 H8 当前无原生“仅单代号”写法：写的是等效双边偏差，tolerance 回读为
+    bilateral（上/下偏差），fitDisplay/requestedKind/equivalent 保留原请求语义。
     """
     sw = _sw(args)
     drw = _target_doc(sw, args)
+    args_eff = dict(args)
     try:
-        spec = tolerance_spec.normalize_request(args)
+        single_zone = tolerance_spec.single_zone_grade(args_eff)
+        nominal_raw = args_eff.get("nominalMm", args_eff.get("nominal_mm"))
+        if single_zone and nominal_raw in (None, ""):
+            name = str(args_eff.get("name") or "").strip()
+            if not name:
+                raise ValueError("必须给 name（尺寸 FullName，可先用 sw_dwg_dimensions action=list 查）")
+            probe = sw_com.drawing_tolerance(
+                drw, action="get", name=name, spec={"action": "get", "name": name})
+            if probe.get("dimValueMm") not in (None, "", 0):
+                args_eff["nominalMm"] = probe["dimValueMm"]
+        spec = tolerance_spec.normalize_request(args_eff)
     except ValueError as exc:
         raise sw_com.SwError("BAD_REQUEST：%s" % exc)
     result = sw_com.drawing_tolerance(
@@ -456,7 +471,26 @@ def drawing_tolerance(args):
         nominal_mm=spec.get("nominalMm"),
     )
     tol = result.get("tolerance") or result.get("after") or {}
-    if result.get("ok") and tol.get("type") in (8, 9) and tol.get("hole") and tol.get("shaft"):
+    if spec.get("singleZone"):
+        gb = spec.get("gbEquivalent") or {}
+        result["equivalent"] = {
+            "kind": "bilateral",
+            "requestedFit": spec.get("singleZone"),
+            "lowerMm": spec.get("minMm"),
+            "upperMm": spec.get("maxMm"),
+            "reason": "SW SetFitValues 需孔/轴成对；单孔按 GB/T 1800.2 查表转等效双边偏差",
+        }
+        result["gb"] = {
+            "status": "ok",
+            "std": gb.get("std"),
+            "nominalMm": spec.get("nominalMm"),
+            "hole": gb,
+            "shaft": None,
+            "singleZone": True,
+            "zone": spec.get("singleZone"),
+            "fit": spec.get("singleZone"),
+        }
+    elif result.get("ok") and tol.get("type") in (8, 9) and tol.get("hole") and tol.get("shaft"):
         result["gb"] = tolerance_spec.resolve_fit_gb(
             tol["hole"], tol["shaft"], spec.get("nominalMm") or result.get("dimValueMm"))
     elif result.get("ok") and spec.get("kind") in ("fit", "fit_only"):
@@ -544,6 +578,9 @@ def drawing_review(args):
                         {"名称":"...","代号":"...","材料":"..."}；给了就核对标题栏
                         注释里是否出现期望值，同时始终检测占位文字（图样名称/
                         图样代号/<未指定>）和未解析的 $PRP 链接。
+      budgetMs: 总耗时预算 ms，默认 80000；超预算时跳过慢阶段 modelDims/titleBlock，
+                回包 timing.skippedPhases 与 summary.partial=true；0=不限预算。
+                （视图/尺寸主检查始终执行；模型对照慢时可 includeModelDims=false 快检。）
 
     检查七类：视图数量/名称完整性、视图比例一致性与图纸比例对照、视图轮廓是否
     超出图框/纸张、尺寸文本是否残留 <MOD-DIAM>/<MOD-RADIUS> 等原始 token、
@@ -563,6 +600,11 @@ def drawing_review(args):
     expect_title = args.get("expectTitle", args.get("expect_title"))
     if exp_count is None and isinstance(expected_views, (list, tuple)):
         exp_count = len(expected_views)
+    budget_raw = args.get("budgetMs", args.get("budget_ms", 80000))
+    try:
+        budget_ms = float(budget_raw) if budget_raw is not None else 80000.0
+    except (TypeError, ValueError):
+        budget_ms = 80000.0
     return drawing_review_impl.review_drawing(
         drw,
         margin_mm=float(args.get("marginMm") if args.get("marginMm") is not None
@@ -574,6 +616,7 @@ def drawing_review(args):
         expected_views=expected_views if isinstance(expected_views, (list, tuple)) else None,
         expected_view_count=int(exp_count) if exp_count is not None else None,
         expect_title=expect_title if isinstance(expect_title, dict) else None,
+        budget_ms=budget_ms,
     )
 
 
@@ -612,6 +655,29 @@ def drawing_section(args):
     result["ok"] = True
     result["drawing"] = sw_com.doc_title(drw)
     return result
+
+
+def _pdf_export_failure_scan(drw):
+    """SW 原生 PDF 失败时扫描疑似不兼容的尺寸文字，返回 (hint, risks)。"""
+    try:
+        risks = sw_com.drawing_pdf_text_risks(drw, limit=8)
+    except Exception:  # noqa: BLE001
+        risks = []
+    hint = ""
+    if risks:
+        parts = []
+        for r in risks[:5]:
+            txt = str(r.get("text") or "").replace("\n", "\\n")
+            parts.append("%s[%s]=%r→建议 %r"
+                         % (r.get("name"), r.get("field"), txt[:100],
+                            str(r.get("suggested") or "")[:100]))
+        hint = ("；疑似不兼容文字标注：" + "；".join(parts)
+                + "。字面 Ø/° 或 %%c/%%d 可能使 SW 原生 PDF 报 error 1，"
+                  "请把文本覆写改为中文“直径/度”后重试（修复后图纸为 dirty，需再 save）")
+    else:
+        hint = ("；未扫描到明显文字风险；若仍失败，请检查尺寸文本覆写中的字面 Ø/° "
+                "并改用中文“直径/度”（修复后需 save）")
+    return hint, risks
 
 
 @op
@@ -696,9 +762,28 @@ def drawing_export(args):
 
     result = _extension_save_as(drw, path)
     if not result.get("ok"):
-        raise sw_com.SwError(
-            "EXPORT_FAILED：导出 %s 失败（错误 %s / 警告 %s）"
-            % (path, result.get("errors"), result.get("warnings")))
+        extra, risks = ("", [])
+        if fmt == "pdf":
+            extra, risks = _pdf_export_failure_scan(drw)
+        err = sw_com.SwError(
+            "EXPORT_FAILED：导出 %s 失败（错误 %s / 警告 %s）%s"
+            % (path, result.get("errors"), result.get("warnings"), extra))
+        dirty = True
+        try:
+            dirty = bool(drw.GetSaveFlag())
+        except Exception:  # noqa: BLE001
+            pass
+        err.data = {
+            "format": fmt,
+            "path": path,
+            "errors": result.get("errors"),
+            "warnings": result.get("warnings"),
+            "dirty": dirty,
+            "needsSave": True,
+            "hint": "导出失败后图纸可能为 dirty=true；修复文字或重出成功后请再执行 save，确认磁盘源文件与导出件一致。",
+            "suspectedText": risks[:8] if fmt == "pdf" else [],
+        }
+        raise err
 
     out = {
         "ok": True,

@@ -1,3 +1,14 @@
+## [未发布] 2026-12-28（V3 工程图 P1：重启 rebind 提示与选孔/超时收口）
+- `doc_guard.py` 身份失配若含 `processId` 变化，报错明确提示“检测到 SolidWorks 进程 PID 已变化（常见于强杀/重启 SW 后重开目标）…加 `rebind_doc:true` 重发”，不再误导为外部独立进程改档；`forge_server.py` 的 `SW_INSTANCE_MISMATCH` retry hint 与 `document.js` 的 `rebind_doc` 参数描述同步补“SW 重启后重开同件”。
+- 技能文档 `references/com-quirks.md`、`references/troubleshooting.md` 补重启 PID 变化触发重绑说明；`references/drawing.md` 补 `drawing_pick` 同径孔 `radiusMm` 写法、`drawing_review` `budgetMs/partial`、导出失败 dirty 提示。
+- 回归：`regression_binding_rebind_hint.py` 新增 PID 变化场景（含 `PID/重启/rebind_doc:true` 且不含“外部独立进程”）PASS；`regression_t42_dim_text.py` 11/11、`contract.py --check` OK。
+
+## [未发布] 2026-12-28（V3 工程图 P0：文本覆写 PDF 安全归一 + 风险诊断）
+- `drawing_dim_text.py` 新增 `normalize_override_text` / `override_text_replacements` / `pdf_text_field_risks`：`plan_dimension_text(text=...)` 整条覆写把字面 `Ø/Φ/⌀/∅`、`°` 与 `%%c/%%d` 转中文“直径/度”，并回传替换说明；`prefix/suffix` 的原生 `Ø` 不转，避免破坏自动尺寸符号。
+- `sw_drawing_anno.py` 新增 `drawing_pdf_text_risks`（`sw_com` 重导出）：扫描各尺寸 `GetText(0/1/2)`，仅对高风险字段（`Ø9`、多行 Ø/°、`%%c/%%d`）报候选；`apply_dimension_text_to_dd` 回包增 `pdfSafeReplacements`。
+- `tolerance_spec.py` 支持单孔公差带归一（`fitOnly`/单 `hole`/单 `fit`）查 GB/T 1800.2 转 `bilateral`，保留 `singleZone/requestedKind/gbEquivalent`；`ops_drawing.drawing_tolerance` 省略 `nominalMm` 时从尺寸当前值读取并回传 `equivalent`/`gb.singleZone`。
+- 回归：`regression_t42_dim_text.py` 11/11、`regression_tolerance_t25.py` 7/7、`regression_p9_drawing_export.py` 5/5 PASS；`contract.py --check` OK。
+
 ## [未发布] 2026-12-28（T35：真机验收证据包生成器 evidence_pack）
 
 - 新增 `scripts/evidence_pack.py`（纯离线，零 COM，无新 op）：读 run `jsonl` 出真机验收记录骨架（md + `sw-forge.acceptance-evidence.v1` JSON）。自动填 `session` 头（桥 pid / python / 契约版本 / op 数 / opDir）、`git rev-parse --short HEAD`、op 与失败统计（失败码直方图 + 失败明细，含 `msg` 摘要）、按 `journal_mark` 切分的轮次表、文档清单末态（`dirty`/`solids`）、`verify_delivery` 次数与末次 `ok`/`code`、证据索引。

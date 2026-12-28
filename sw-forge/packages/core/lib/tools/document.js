@@ -198,7 +198,7 @@ export function makeDocumentTools({ call }) {
           },
           rebind_doc: {
             type: 'boolean',
-            description: '确认要写当前目标（收到 SW_INSTANCE_MISMATCH 后重新绑定），默认 false。',
+            description: '确认要写当前目标（收到 SW_INSTANCE_MISMATCH 后重新绑定），默认 false；SW 重启后重开目标也会 PID 变化，确认是同一件再加 true。',
           },
           own_user_doc: {
             type: 'boolean',

@@ -713,8 +713,9 @@ _NON_RETRYABLE_HINTS = {
     "SW_HOST_VERSION_UNVERIFIED": "当前 SolidWorks 主版本不在已验收白名单（默认 32/33 = SW2024/2025）。"
                                   "换用已验证版本；确认兼容可显式设 SW_FORGE_ALLOW_UNVERIFIED_SW=1 后重试。",
     "SW_INSTANCE_MISMATCH": "目标文档的 PID / configuration / update_stamp 与绑定不一致，"
-                            "目标可能被切了实例/配置或被外部改动。确认要写当前目标时加 "
-                            "rebind_doc:true 重发；本桥不会自动改连前台或其他实例。",
+                            "目标可能被切了实例/配置、被外部改动或 SW 重启后重开了同件。"
+                            "确认要写当前目标时加 rebind_doc:true 重发；"
+                            "本桥不会自动改连前台或其他实例。",
     "SW_DOCUMENT_STATE_UNAVAILABLE": "读不到当前文档的 PID / configuration / update_stamp，"
                                      "无法验证写操作目标；先 status 确认 SW 与文档状态。",
     "SW_COM_RESTORE_FAILED": "CommandInProgress 批量标志或图形刷新恢复失败（已回读校验）。"

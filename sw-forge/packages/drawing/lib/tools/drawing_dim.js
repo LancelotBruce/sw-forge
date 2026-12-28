@@ -22,7 +22,8 @@ export function makeDrawingDimTools({ call }) {
       name: 'sw_dwg_pick',
       description:
         '拾取工程图视图里的可标注实体（边/顶点/面/草图段），解析出图纸坐标、长度、方向，' +
-        '给 nearMm 时按距离排序。拾到的 {"type","index"} 直接喂 sw_dwg_dimension。',
+        '给 nearMm 时按距离排序。拾到的 {"type","index"} 直接喂 sw_dwg_dimension；' +
+        '同径整圆/多孔（整圆无端点）用 {"pointMm":[圆心x,圆心y],"radiusMm":半径} 选中，圆心/半径取回包 centerMm/radiusMm。',
       parameters: {
         type: 'object',
         properties: {
@@ -71,13 +72,17 @@ export function makeDrawingDimTools({ call }) {
             if (e.lengthMm !== undefined) bits.push(`长 ${round(e.lengthMm)}`)
             if (e.dir) bits.push(`向 ${e.dir}`)
             if (e.radiusMm !== undefined) bits.push(`R${round(e.radiusMm)}`)
+            if (Array.isArray(e.centerMm) && e.centerMm.length >= 2) {
+              bits.push(`圆心 ${round(e.centerMm[0])},${round(e.centerMm[1])}`)
+            }
             if (e.nearDistMm !== undefined) bits.push(`距 ${round(e.nearDistMm)}`)
             lines.push(`- ${bits.join('，')}`)
           }
           if ((d.entities?.length ?? 0) > ents.length) {
             lines.push(`…共 ${d.entities.length} 条，只列前 ${ents.length} 条`)
           }
-          lines.push('下一步：把 {"type":"EDGE","index":N} 喂给 sw_dwg_dimension 的 a（或 b）')
+          lines.push('下一步：把 {"type":"EDGE","index":N} 喂给 sw_dwg_dimension 的 a（或 b）；' +
+            '同径整圆/多孔用 {"pointMm":[圆心x,圆心y],"radiusMm":R} 精确选中（radiusMm 容差 0.15 mm）')
           return { text: lines.join('\n') }
         } catch (error) {
           return failure(error)
@@ -96,7 +101,7 @@ export function makeDrawingDimTools({ call }) {
           view: { type: 'string', description: '目标模型视图名。省略 = 第一个模型视图。' },
           a: {
             type: 'object',
-            description: '第一条实体：{"type":"EDGE","index":N} 或 {"pointMm":[x,y]}（图纸 mm）。',
+            description: '第一条实体：{"type":"EDGE","index":N} 或 {"pointMm":[x,y]}（图纸 mm）；同径整圆/多孔加 radiusMm:R 过滤（容差 0.15 mm）。',
           },
           b: {
             type: 'object',
@@ -122,6 +127,12 @@ export function makeDrawingDimTools({ call }) {
           },
           expectMm: { type: 'number', description: '期望值 mm。给了就自检，超差回滚。' },
           tolMm: { type: 'number', description: '期望容差，默认 0.05 mm。' },
+          prefix: { type: 'string', description: '可选前缀（与 text 互斥）；自动归一 MOD token/TRUE R/ØM。' },
+          suffix: { type: 'string', description: '可选后缀（与 text 互斥）；计数×+螺纹规格会改整条覆盖。' },
+          text: {
+            type: 'string',
+            description: '可选整条文字覆写（与 prefix/suffix 互斥）；字面 Ø/Φ/⌀ 与 ° 自动转为中文“直径/度”，避免 SW 原生 PDF 导出失败。',
+          },
           doc: { type: 'string', description: '工程图文档。省略时用当前活动文档。' },
         },
         required: ['a'],
@@ -230,6 +241,7 @@ export function makeDrawingDimTools({ call }) {
       description:
         '给工程图上已有的真实尺寸写/读尺寸公差或配合代号（Ø30H7/g6、Ø20±0.05）。' +
         '先用 sw_dwg_dimensions action=list 拿 FullName；支持对称/上下偏差/极限/配合代号，' +
+        '单孔可直接传 fitOnly="H8"（或只给 hole="H8" 不给 shaft），按 GB/T 1800.2 查表写等效双边偏差；' +
         '写后强制回读校验，配合代号可附 GB/T 1800.2 极限偏差。',
       parameters: {
         type: 'object',
@@ -243,9 +255,13 @@ export function makeDrawingDimTools({ call }) {
           value: { type: 'number', description: 'symmetric 的 ± 值（mm），如 0.05。' },
           upper: { type: 'number', description: 'bilateral/limit 的上偏差（mm，带符号），如 +0.05。' },
           lower: { type: 'number', description: 'bilateral/limit 的下偏差（mm，带符号），如 -0.05。' },
-          hole: { type: 'string', description: 'fit 的孔公差带，如 H7。' },
+          hole: { type: 'string', description: 'fit 的孔公差带，如 H7；只给 hole 不给 shaft 时按单孔等效（如 H8）。' },
           shaft: { type: 'string', description: 'fit 的轴公差带，如 g6。' },
-          fit: { type: 'string', description: '也可合并写 fit="H7/g6"（替代 hole/shaft）。' },
+          fit: { type: 'string', description: '也可合并写 fit="H7/g6"（替代 hole/shaft）；写单代号如 "H8" 走单孔等效。' },
+          fitOnly: {
+            type: 'string',
+            description: '单孔公差带（如 "H8"）；按 GB/T 1800.2 查表转等效双边上下偏差写入，回包 equivalent/gb 说明等效关系。',
+          },
           fitMode: {
             type: 'string',
             description:
@@ -279,6 +295,12 @@ export function makeDrawingDimTools({ call }) {
           }
           if (d.dimValueMm !== null && d.dimValueMm !== undefined) {
             lines.push(`公称值 ${round(d.dimValueMm)} mm`)
+          }
+          if (d.equivalent?.requestedFit) {
+            lines.push(
+              `等效写法：单孔 ${d.equivalent.requestedFit} 无原生单代号，按 GB 查表写双边偏差` +
+              `（上 ${signed(d.equivalent.upperMm)} / 下 ${signed(d.equivalent.lowerMm)} mm）`,
+            )
           }
           if (t.readbackWarning) lines.push(`注意：${t.readbackWarning}`)
           if (d.gb) lines.push(formatGb(d.gb))
@@ -458,6 +480,12 @@ function formatGb(gb) {
     return `GB 查表：${gb?.message ?? '未执行'}`
   }
   const h = gb.hole ?? {}
+  if (gb.singleZone || !gb.shaft) {
+    return (
+      `${gb.std} Φ${round(gb.nominalMm)}：单孔 ${h.zone ?? gb.zone ?? '?'} ` +
+      `上 ${h.upper_str ?? signed(h.upper_mm)} / 下 ${h.lower_str ?? signed(h.lower_mm)}（等效双边偏差）`
+    )
+  }
   const s = gb.shaft ?? {}
   const cls = { clearance: '间隙配合', interference: '过盈配合', transition: '过渡配合' }[gb.fitClass] ?? gb.fitClass
   return (

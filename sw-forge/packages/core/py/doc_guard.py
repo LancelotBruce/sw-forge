@@ -203,12 +203,19 @@ def check(sw, op, args, rebind=False) -> str:
     need_bind, mismatch = _identity_state(path, title, identity)
     if mismatch:
         if not rebind:
+            pid_changed = any(field == "processId" for field, _, _ in mismatch)
+            restart_hint = (
+                "检测到 SolidWorks 进程 PID 已变化（常见于强杀/重启 SW 后重开目标）；"
+                "确认这正是重启后重开的那张图/零件，再加 rebind_doc:true 重发即可。"
+                if pid_changed else
+                "常见原因：目标被切了实例/配置，或外部独立进程（如 sw_com.rollback、"
+                "sw_com.save）改过文档使 update_stamp 变化；"
+            )
             raise sw_com.SwError(
                 "SW_INSTANCE_MISMATCH：%s 的目标身份与上次绑定不一致，本次未执行。%s"
-                "常见原因：目标被切了实例/配置，或外部独立进程（如 sw_com.rollback、"
-                "sw_com.save）改过文档使 update_stamp 变化；本桥不会自动改连前台或别的实例。"
+                "%s本桥不会自动改连前台或别的实例。"
                 "确认目标无误后加 rebind_doc:true 重发（写成功会自动刷新绑定）。"
-                % (op, _mismatch_text(mismatch))
+                % (op, _mismatch_text(mismatch), restart_hint)
             )
 
     if not path:

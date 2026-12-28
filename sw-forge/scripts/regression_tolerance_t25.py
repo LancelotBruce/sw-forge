@@ -167,12 +167,46 @@ def test_normalize():
                                                 "upper": -0.02, "lower": 0.05}),
                   "下偏差不能大于上偏差")
     expect_raises(lambda: ts.normalize_request({"name": "D1", "kind": "fit",
-                                                "hole": "H7"}), "hole + shaft")
-    expect_raises(lambda: ts.normalize_request({"name": "D1", "kind": "fit",
                                                 "fit": "H7g6"}), "孔/轴")
     expect_raises(lambda: ts.normalize_request({"name": "D1", "kind": "fit",
                                                 "hole": "H7", "shaft": "g6",
                                                 "nominalMm": 0}), "必须 > 0")
+
+
+def test_single_hole():
+    """P0：单孔 H8 入口，按 GB 表转等效双边偏差。"""
+    spec = ts.normalize_request({"name": "D1", "fitOnly": "H8", "nominalMm": 30})
+    expect(spec["kind"] == "bilateral" and spec["tolType"] == 2
+           and spec["minMm"] == 0.0 and spec["maxMm"] == 0.033
+           and spec["singleZone"] == "H8" and spec["equivalent"] == "bilateral",
+           "fitOnly H8@30 应转 +0.033/0 双边：%s" % spec)
+    spec2 = ts.normalize_request({"name": "D1", "hole": "H8", "nominalMm": 50})
+    expect(spec2["maxMm"] == 0.039, "hole H8@50 应取 39 µm：%s" % spec2)
+    spec3 = ts.normalize_request({"name": "D1", "kind": "fit_only",
+                                  "fit": "H8", "nominalMm": 145})
+    expect(spec3["maxMm"] == 0.063, "fit H8@145 应取 63 µm：%s" % spec3)
+    gb = spec3["gbEquivalent"]
+    expect(gb["zone"] == "H8" and gb["upper_mm"] == 0.063
+           and gb["lower_mm"] == 0.0, "回包应带 GB 等效值：%s" % gb)
+    spec4 = ts.normalize_request({"name": "D1", "fit": "H8", "nominalMm": 40})
+    expect(spec4["singleZone"] == "H8" and spec4["maxMm"] == 0.039,
+           "不带 kind 的 fit=H8 也应走单孔等效：%s" % spec4)
+    expect_raises(lambda: ts.normalize_request({"name": "D1", "fitOnly": "H8"}),
+                  "nominalMm")
+    expect_raises(lambda: ts.normalize_request({"name": "D1", "fitOnly": "H99",
+                                                "nominalMm": 30}), "查表失败")
+    # 单孔等效实际走双边写入并可强制回读
+    drw, dim, recs = make_drawing()
+
+    def run():
+        spec = ts.normalize_request({"name": dim.FullName, "fitOnly": "H8",
+                                     "nominalMm": 30})
+        r = sw_com.drawing_tolerance(drw, "set", dim.FullName, spec)
+        expect(r["after"]["type"] == 2 and r["after"]["maxMm"] == 0.033
+               and r["after"]["minMm"] == 0.0 and r["readbackVerified"],
+               "单孔 H8 等效写入回读不对：%s" % r)
+
+    with_fake(recs, run)
 
 
 # ---------------------------------------------------------------- GB 查表
@@ -303,6 +337,7 @@ def test_missing_dim():
 def main():
     tests = [
         ("normalize", test_normalize),
+        ("single_hole", test_single_hole),
         ("gb_lookup", test_gb_lookup),
         ("set_get_clear", test_set_get_clear),
         ("set_failed_rollback", test_set_failed_rollback),

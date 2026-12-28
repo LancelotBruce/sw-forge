@@ -17,7 +17,7 @@ for path in (CORE_PY, DRAWING_PY):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-from drawing_review import build_report  # noqa: E402
+from drawing_review import build_report, budget_skip_reason  # noqa: E402
 
 
 def expect(cond: bool, msg: str) -> None:
@@ -211,6 +211,54 @@ def test_title_block_overlap() -> None:
     expect(r["summary"]["status"] == "fail", "标题栏重叠应让总评 fail")
 
 
+def test_budget_partial_review() -> None:
+    expect(budget_skip_reason(100, None, "modelDims") is None, "无预算不应跳")
+    expect(budget_skip_reason(100, 0, "modelDims") is None, "0 预算=不限")
+    expect(budget_skip_reason(50, 80, "modelDims") is None, "未超预算不应跳")
+    r = budget_skip_reason(90, 80, "modelDims")
+    expect(r and "modelDims" in r and "budgetMs=80" in r, f"超预算提示不对：{r}")
+
+    import types
+    import drawing_review as dr
+
+    old = {
+        "sheet": dr._current_sheet_info,
+        "dims": dr._collect_drawing_dims,
+        "model": dr._collect_model_dims,
+        "title": dr._collect_title_block,
+        "sw": sys.modules.get("sw_com"),
+    }
+    calls = {"model": 0}
+    try:
+        dr._current_sheet_info = lambda drw: {
+            "name": "图纸1", "drawing": "测试图", "sizeMm": [297.0, 210.0], "scale": 1.0}
+        dr._collect_drawing_dims = lambda drw: []
+        def fake_model(drw):
+            calls["model"] += 1
+            return {"available": True, "scanned": 1, "dimensions": []}
+        dr._collect_model_dims = fake_model
+        dr._collect_title_block = lambda drw, vals: {"available": True, "noteCount": 0, "notes": []}
+        sys.modules["sw_com"] = types.SimpleNamespace(
+            drawing_views=lambda drw, include_sheet=True: [])
+        out = dr.review_drawing(object(), include_model_dims=True, budget_ms=0.0001)
+        expect(calls["model"] == 0, "超预算应跳过 modelDims，不能继续慢扫描")
+        expect(out["timing"]["partial"] is True and out["summary"]["partial"] is True,
+               f"应标 partial：{out['timing']}")
+        expect("modelDims" in out["summary"]["skippedPhases"],
+               f"应列跳过的阶段：{out['summary']}")
+        expect("elapsedMs" in out["timing"] and "phasesMs" in out["timing"],
+               f"应回传分阶段耗时：{out['timing']}")
+    finally:
+        dr._current_sheet_info = old["sheet"]
+        dr._collect_drawing_dims = old["dims"]
+        dr._collect_model_dims = old["model"]
+        dr._collect_title_block = old["title"]
+        if old["sw"] is None:
+            sys.modules.pop("sw_com", None)
+        else:
+            sys.modules["sw_com"] = old["sw"]
+
+
 def main() -> None:
     tests = [
         test_clean_pass,
@@ -222,6 +270,7 @@ def main() -> None:
         test_title_block_and_view_acceptance,
         test_title_link_unresolved,
         test_title_block_overlap,
+        test_budget_partial_review,
     ]
     for fn in tests:
         fn()

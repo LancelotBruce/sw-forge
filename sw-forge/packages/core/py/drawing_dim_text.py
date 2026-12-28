@@ -18,6 +18,14 @@ _MOD_RADIUS_RE = re.compile(r"<MOD-RADIUS>", re.I)
 _MOD_TOKEN_RE = re.compile(r"<MOD-[A-Za-z0-9_-]+>", re.I)
 _TRUE_R_RE = re.compile(r"\bTRUE\s+R\b", re.I)
 _DIAM_THREAD_RE = re.compile(r"[ØΦ⌀]\s*M(?=\s*\d)", re.I)
+_OVERRIDE_DIAM_RE = re.compile(r"[ØΦ⌀∅]")
+_OVERRIDE_DEG_RE = re.compile(r"°")
+_PERCENT_DIAM_RE = re.compile(r"%%[cC]")
+_PERCENT_DEG_RE = re.compile(r"%%[dD]")
+# 原生尺寸的 prefix 常为单个 Ø / 3×Ø（值由 SW 原生渲染），不应误报；
+# 只有“符号后紧跟数字/×”“多行覆写含 Ø/°”或 %%c/%%d 才算高风险。
+_RISK_DIAM_RE = re.compile(r"[ØΦ⌀∅][ \t]*[\d×xX]")
+_RISK_DEG_RE = re.compile(r"\d[ \t]*°")
 _THREAD_SPEC_RE = re.compile(
     r"(?<![A-Za-z0-9])M\d+(?:\.\d+)?(?:\s*[×xX]\s*\d+(?:\.\d+)?)?", re.I)
 _COUNT_PREFIX_RE = re.compile(r"^\d+\s*[×xX]\s*$")
@@ -41,6 +49,61 @@ def normalize_dimension_text(text: Any) -> str:
 def remaining_mod_tokens(text: Any) -> list[str]:
     """返回文字里仍残留的 ``<MOD-...>`` token（正常应为空）。"""
     return [m.group(0) for m in _MOD_TOKEN_RE.finditer(str(text or ""))]
+
+
+def normalize_override_text(text: Any) -> str:
+    """整条文字覆写（SetText(0)）的 PDF 安全归一。
+
+    SW2025 实测：文本覆写里的字面 ``Ø`` 会让原生 PDF 导出报 error 1（DXF 正常），
+    ``%%c/%%d`` 不会解码而会原样显示。统一改成中文“直径/度”，既保留语义又能导出。
+    ``prefix/suffix`` 不调用本函数，避免破坏原生尺寸的 ``Ø`` 符号。
+    """
+    if text is None:
+        return ""
+    s = normalize_dimension_text(text)
+    s = _PERCENT_DIAM_RE.sub("直径", s)
+    s = _PERCENT_DEG_RE.sub("度", s)
+    s = _OVERRIDE_DIAM_RE.sub("直径", s)
+    s = _OVERRIDE_DEG_RE.sub("度", s)
+    return s
+
+
+def override_text_replacements(text: Any) -> list[dict[str, Any]]:
+    """返回整条覆写归一实际替换掉的字符/代码及次数（供回包说明）。"""
+    s = "" if text is None else str(text)
+    rows: list[dict[str, Any]] = []
+    for pat, label, repl in (
+        (_PERCENT_DIAM_RE, "%%c", "直径"),
+        (_PERCENT_DEG_RE, "%%d", "度"),
+        (_OVERRIDE_DIAM_RE, "Ø/Φ/⌀/∅", "直径"),
+        (_OVERRIDE_DEG_RE, "°", "度"),
+    ):
+        n = len(pat.findall(s))
+        if n:
+            rows.append({"from": label, "to": repl, "count": n})
+    return rows
+
+
+def pdf_text_field_risks(text: Any) -> list[str]:
+    """判断一个尺寸文字字段是否有 SW 原生 PDF 导出高风险（保守，避免误伤原生 Ø）。"""
+    s = "" if text is None else str(text)
+    if not s:
+        return []
+    reasons: list[str] = []
+    if _PERCENT_DIAM_RE.search(s) or _PERCENT_DEG_RE.search(s):
+        reasons.append("%%c/%%d 不会被 SW 尺寸覆写解码，会原样显示")
+    if _RISK_DIAM_RE.search(s):
+        reasons.append("字面 Ø/Φ/⌀ 紧跟数字或数量（原生 PDF 可能 error 1）")
+    if _RISK_DEG_RE.search(s):
+        reasons.append("字面 ° 紧跟数字（原生 PDF 可能受影响）")
+    if "\n" in s and (_OVERRIDE_DIAM_RE.search(s) or _OVERRIDE_DEG_RE.search(s)):
+        reasons.append("多行文字覆写含字面 Ø/°（V3 实测 PDF error 1）")
+    return reasons
+
+
+def pdf_text_field_suggestion(text: Any) -> str:
+    """给出该字段的 PDF 安全写法（仅用于错误诊断提示，不直接改图）。"""
+    return normalize_override_text(text)
 
 
 def has_bad_dimension_text(text: Any) -> bool:
@@ -87,7 +150,8 @@ def plan_dimension_text(current_prefix: Any = "", current_suffix: Any = "",
     ops: list[dict[str, Any]] = []
 
     if text is not None:
-        target_all = normalize_dimension_text(text)
+        target_all = normalize_override_text(text)
+        replacements = override_text_replacements(text)
         if target_all != cur_all:
             ops.append({"which": 0, "field": "all", "value": target_all})
         return {
@@ -98,6 +162,7 @@ def plan_dimension_text(current_prefix: Any = "", current_suffix: Any = "",
             "normalized": True,
             "operations": ops,
             "changed": [op["field"] for op in ops],
+            "pdfSafeReplacements": replacements,
         }
 
     target_prefix = (normalize_dimension_text(prefix) if prefix is not None
