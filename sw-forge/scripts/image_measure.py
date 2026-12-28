@@ -11,7 +11,7 @@
       --span 412,88,412,632 --span-mm 210 \
       --dist 120,300,480,300 --diameter 300,300,300,404 --pcd 300,300,410,300 \
       --angle 480,300,300,300,300,120 \
-      --scan V:300,80,300,640 \
+      --scan V:300,80,300,640 --scan H:120,300,600,300 --ink black \
       --preview out/量测标注.png --json out/量测.json
 
 口径：
@@ -71,10 +71,11 @@ def _angle_deg(p1, vertex, p2):
     return math.degrees(math.acos(max(-1.0, min(1.0, cos))))
 
 
-def _scan_edges(img, spec, threshold):
+def _scan_edges(img, spec, threshold, ink="any"):
     """在一条线上找暗像素段。
 
     spec 形如 "V:x,y0,y1"（竖线：定 x，扫 y0→y1）或 "H:x0,y,x1"（横线：定 y，扫 x0→x1）。
+    ink="black" 时只认黑线，把彩色叠加层（红网格、标注）排除掉。
     """
     if ":" not in spec:
         raise ValueError("--scan 需要 \"V:x,y0,y1\" 或 \"H:x0,y,x1\"")
@@ -86,6 +87,15 @@ def _scan_edges(img, spec, threshold):
     gray = img.convert("L")
     w, h = gray.size
     px = gray.load()
+    rgb = img.convert("RGB").load() if ink == "black" else None
+
+    def dark_at(cx, cy):
+        """返回 1=暗线，-1=白，0=忽略（ink=black 时的彩色叠加层，不打断暗段）。"""
+        if rgb is not None:
+            r, g, b = rgb[cx, cy]
+            if max(r, g, b) - min(r, g, b) >= 40:
+                return 0
+        return 1 if px[cx, cy] <= threshold else -1
     if axis == "V":
         x = int(round(nums[0]))
         y0, y1 = int(round(min(nums[1], nums[2]))), int(round(max(nums[1], nums[2])))
@@ -100,15 +110,17 @@ def _scan_edges(img, spec, threshold):
     runs = []
     start = None
     for i, (cx, cy) in enumerate(coords):
-        dark = px[cx, cy] <= threshold
-        if dark and start is None:
+        state = dark_at(cx, cy)
+        if state == 0:  # 彩色叠加层：忽略，且不打断当前暗段
+            continue
+        if state == 1 and start is None:
             start = i
-        elif not dark and start is not None:
+        elif state == -1 and start is not None:
             runs.append((coords[start], coords[i - 1]))
             start = None
     if start is not None:
         runs.append((coords[start], coords[-1]))
-    return {"axis": axis, "sampleCount": len(coords), "threshold": threshold,
+    return {"axis": axis, "sampleCount": len(coords), "threshold": threshold, "ink": ink,
             "runs": [{"from": list(map(float, a)), "to": list(map(float, b)),
                       "px": round(_dist(a, b), 3)} for a, b in runs]}
 
@@ -167,7 +179,7 @@ def run(args):
     scans = []
     if args.scan and img is not None:
         for spec in args.scan:
-            sc = _scan_edges(img, spec, args.threshold)
+            sc = _scan_edges(img, spec, args.threshold, args.ink)
             for r in sc["runs"]:
                 r["mm"] = mm(r["px"])
             sc["note"] = "暗像素段；外径看首末段外沿，壁厚看相邻两段"
@@ -255,6 +267,8 @@ def main(argv=None):
     ap.add_argument("--angle", action="append", help="量夹角 x1,y1,cx,cy,x2,y2（可重复）")
     ap.add_argument("--scan", action="append", help="扫描线找暗像素段 V:x,y0,y1 或 H:x0,y,x1（可重复）")
     ap.add_argument("--threshold", type=int, default=128, help="扫描灰度阈值，默认 128")
+    ap.add_argument("--ink", choices=["any", "black"], default="any",
+                    help="扫描认什么线：any=任何暗像素，black=只认黑线（排除红网格等彩色叠加层）")
     ap.add_argument("--preview", default=None, help="标注图输出路径 PNG")
     ap.add_argument("--json", dest="json_out", default=None, help="结果 JSON 输出路径")
     args = ap.parse_args(argv)

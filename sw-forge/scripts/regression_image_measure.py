@@ -31,6 +31,15 @@ def make_image(path):
     img.save(path)
 
 
+def make_red_overlay_image(path):
+    """同上，另外在 x=200 画一条纯红竖线（模拟工程图上的红色网格/标注叠加层）。"""
+    img = Image.new("RGB", (400, 300), (255, 255, 255))
+    d = ImageDraw.Draw(img)
+    d.rectangle([100, 146, 300, 154], fill=(0, 0, 0))
+    d.rectangle([199, 100, 201, 200], fill=(230, 30, 30))
+    img.save(path)
+
+
 def run_args(**kw):
     argv = []
     for k, v in kw.items():
@@ -99,6 +108,29 @@ def main():
     # 扫描轴向非法 → BAD_REQUEST
     rc6 = run_args(image=img, scan="D:1,2,3")
     check("扫描轴向非法报 BAD_REQUEST", rc6 == 2, "rc=%s" % rc6)
+
+    # 彩色叠加层：红线落在黑线上不该打断暗段；只有红线时 ink=black 应当看不见
+    red_img = os.path.join(tmp, "red_overlay.png")
+    make_red_overlay_image(red_img)
+    rc7 = run_args(image=red_img, scan="H:50,120,350", json=out_json)
+    rep7 = json.load(open(out_json, encoding="utf-8"))
+    runs7 = rep7["scans"][0]["runs"]
+    check("默认 ink=any 把红线当暗段（y=120 只有红线一段 3px）",
+          rc7 == 0 and len(runs7) == 1 and runs7[0]["px"] == 2.0,
+          "runs=%s px=%s" % (len(runs7), runs7[0]["px"] if runs7 else None))
+    rc8 = run_args(image=red_img, scan="H:50,120,350", ink="black", json=out_json)
+    rep8 = json.load(open(out_json, encoding="utf-8"))
+    check("ink=black 看不见红线（0 段）",
+          rc8 == 0 and len(rep8["scans"][0]["runs"]) == 0,
+          "runs=%s" % len(rep8["scans"][0]["runs"]))
+    rc9 = run_args(image=red_img, scan="H:50,150,350", ink="black", json=out_json)
+    rep9 = json.load(open(out_json, encoding="utf-8"))
+    runs9 = rep9["scans"][0]["runs"]
+    check("ink=black 红线压过黑线时不打断暗段（仍 1 段 200px）",
+          rc9 == 0 and len(runs9) == 1 and runs9[0]["px"] == 200.0,
+          "runs=%s px=%s" % (len(runs9), runs9[0]["px"] if runs9 else None))
+    check("扫描结果回写 ink 字段", rep9["scans"][0].get("ink") == "black",
+          "ink=%s" % rep9["scans"][0].get("ink"))
 
     fails = [r for r in RESULTS if not r[1]]
     print("ALL PASS regression_image_measure (%d 项)" % len(RESULTS)

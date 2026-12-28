@@ -91,7 +91,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 4. 工程图不靠肉眼：`drawing_review`（含 `checks.missingDims`）+ PDF/文字回读 + `drawing_check file` 先出报告再判。
 5. 不先上通用视觉模型：先用 3–5 道题量返工/漏看/体积偏差是否真下降。
 6. 高清图判读按 `references/vision-preflight.md` 的 T46 约束账本模板逐项记账：关键孔位定位尺寸、投影视图比例、像素标定值 `px_per_mm`、图上尺寸来源（标注>同视图比例换算>估算-inferred）；`inferred` 行必须回测后才可标 `confirmed`。
-7. 图上的尺寸不靠眼估：`python scripts\image_measure.py --image <参考图> --span x1,y1,x2,y2 --span-mm <已知尺寸>` 先两点标定出 px/mm，再 `--dist/--diameter/--pcd/--angle` 量孔距/外径/分布圆/夹角，`--scan V:x,y0,y1`（竖线）或 `H:x0,y,x1`（横线）在一行上找暗像素段量外径与壁厚；`--preview` 出标注图、`--json` 出结果，账本里 `source` 写「像素换算」并把标定用的尺寸一起记。没标定时脚本只报 px 并给 `NO_CALIBRATION`，不折算毫米。
+7. 图上的尺寸不靠眼估：`python scripts\image_measure.py --image <参考图> --span x1,y1,x2,y2 --span-mm <已知尺寸>` 先两点标定出 px/mm，再 `--dist/--diameter/--pcd/--angle` 量孔距/外径/分布圆/夹角，`--scan V:x,y0,y1`（竖线）或 `H:x0,y,x1`（横线）在一行上找暗像素段量外径与壁厚；`--preview` 出标注图、`--json` 出结果；参考图带红网格/彩色标注叠加层时加 `--ink black`（彩色像素按透明处理，既不认成暗线也不打断暗段）；账本里 `source` 写「像素换算」并把标定用的尺寸一起记。整页图纸主视图实测 2.698 px/mm（73/106/117 三路互证），裁剪放大图按实际放大倍数另算。没标定时脚本只报 px 并给 `NO_CALIBRATION`，不折算毫米。
 8. 效果用数据量，不靠印象：收尾跑 `python scripts\image_review_ledger.py --cases <看图账本-cases.json>`，把本次案例的返工轮次/终态体积/参考偏差写进 cases JSON（字段见 `work\refs\看图账本-cases.json`），脚本自动从 run 日志补 op 数、失败、可消解失败、四视图次数，输出汇总表。只在有来源的数字上填，账本项与建后新发现没逐条清点就留空，别估。
 
 ## 标准工作流
