@@ -2362,7 +2362,7 @@ def _mate(doc, args):
 
     if mtype == "gear":
         res = _create_gear_mate(doc, chosen, refs, selected, mates_before,
-                                align, align_key, gear_flip, gear_teeth)
+                                align, align_key, gear_flip, gear_teeth, comps)
         res["faceMatches"] = face_matches
         return res
 
@@ -2679,7 +2679,7 @@ def _create_limit_angle_mate(doc, chosen, refs, selected, mates_before,
 
 
 def _create_gear_mate(doc, chosen, refs, selected, mates_before,
-                      align, align_key, gear_flip, gear_teeth):
+                      align, align_key, gear_flip, gear_teeth, comps):
     """齿轮运动配合（MateGearDim）：AddMate5 kind=10 + 回读 IGearMateFeatureData。
 
     SW2024 SP0.1 实测（2026-12-23）：
@@ -2687,11 +2687,26 @@ def _create_gear_mate(doc, chosen, refs, selected, mates_before,
       · 回读 GetDefinition() as IGearMateFeatureData：GearRatioNumerator /
         GearRatioDenominator 与入参方向相反（传 20/40 回读 40/20），Reverse 即
         AddMate5 的 Flip。NativeAudit 同样允许分子分母互换，这里按比例核对。
-      · 失败清理：只认新建的 MateGearDim；不是齿轮配合、回读失败或实体数不足时
-        立即删除该特征再报错，不把坏配合留在装配树里。
+      · 失败清理：只删除本次 AddMate5 返回/确认新增的特征对象，配合失败后恢复
+        位姿快照；禁止按名字重新查询或删除历史配合（树遍历可能看不到隐藏的
+        MateGearDim，按名筛选会误删前一个齿轮配合）。
+      · 瞬时 MATE_FAILED（AddMate5 返回空、未生成 MateGearDim、回读暂时失败）
+        自动重试，每次失败都先清理本次新特征并回滚位姿，最多 3 次尝试；
+        成功和失败回包都带 matesBefore / matesAfter 与 attempts。
     """
     teeth_a, teeth_b = gear_teeth
+    max_attempts = 3
+    # tree_items 对隐藏的齿轮配合不完整，只用它做名字基线会漏掉历史 MateGearDim；
+    # 先并上组件 GetMates 的完整配合名，避免把历史齿轮配合误判为本次新建。
     before_names = set(n for n, _tp, _f in sw_com.tree_items(doc))
+    try:
+        before_rows, _before_errs = _list_mates(doc, comps)
+        for row in before_rows:
+            nm = row.get("name") if isinstance(row, dict) else None
+            if nm:
+                before_names.add(str(nm))
+    except Exception:  # noqa: BLE001
+        pass
     strike = (
         GEAR_MATE_KIND, int(align), bool(gear_flip),
         0.0, 0.0, 0.0,
@@ -2700,120 +2715,366 @@ def _create_gear_mate(doc, chosen, refs, selected, mates_before,
         False, False, 0,
     )
     payload = strike + (sw_com._byref_int(0),)
-    raw = None
+    pose_before = _pose_snapshot_simple(comps)
+    pose_snapshot_state = {
+        "components": [
+            {"comp": ent["comp"], "name": ent["name"], "values": ent["values"]}
+            for ent in pose_before
+        ],
+        "params": [],
+    }
+
+    def _feat_meta(feat):
+        if feat is None or feat is False:
+            return "", "", False
+        try:
+            nm = str(sw_com._value(feat, "Name") or "")
+        except Exception:  # noqa: BLE001
+            nm = ""
+        try:
+            tp = str(sw_com._value(feat, "GetTypeName2") or "")
+        except Exception:  # noqa: BLE001
+            tp = ""
+        return nm, tp, True
+
+    attempts = []
+    attempt_details = []
+    final_reason = None
+    final_rollback = None
+    attempts_run = 0
     call_error = None
-    try:
-        raw = sw_com._value(doc, "AddMate5", *payload)
-    except Exception as exc:  # noqa: BLE001
-        call_error = "%s: %s" % (type(exc).__name__, exc)
-    try:
-        doc.ClearSelection2(True)
-    except Exception:  # noqa: BLE001
-        pass
-    _drop_face_cache()
-    try:
-        sw_com.rebuild(doc)
-    except Exception:  # noqa: BLE001
-        pass
 
-    feature = None
-    feature_name = ""
-    feature_type = ""
-    try:
-        last = sw_com._value(sw_com._value(doc, "Extension"), "GetLastFeatureAdded")
-    except Exception:  # noqa: BLE001
-        last = None
-    if last is not None:
-        ln = str(sw_com._value(last, "Name") or "")
-        lt = str(sw_com._value(last, "GetTypeName2") or "")
-        if ln and ln not in before_names:
-            feature, feature_name, feature_type = last, ln, lt
-    if feature is None or feature_type != "MateGearDim":
-        # last 不可靠时，在树里找本次新增的 MateGearDim；若只有新增的非齿轮特征则清掉
-        candidates = [(n, f) for n, f in _find_gear_mate_feature(doc) if n not in before_names]
-        if candidates:
-            feature_name, feature = candidates[0]
-            feature_type = "MateGearDim"
-    if feature is None or feature_type != "MateGearDim":
-        bad_deleted = None
-        if feature is not None and feature_name and feature_name not in before_names:
-            bad_deleted = _delete_feature_quiet(doc, feature)
-        after_names = [n for n, _tp, _f in sw_com.tree_items(doc)]
-        raise sw_com.SwError(
-            "MATE_FAILED：gear 配合没建成（选中 %d 个对象；AddMate5=%s%s；"
-            "新特征=%r/%r；新增坏特征清理=%s）。常见原因：两圆柱面不平行/不是同一齿轮节圆、"
-            "组件都已固定、或所选面不支持齿轮配合。当前配合特征：%s"
-            % (selected, "返回对象" if raw is not None else "None",
-               ("，异常 " + call_error) if call_error else "",
-               feature_name or "", feature_type or "",
-               bad_deleted or "无",
-               ", ".join(n for n in after_names if "配合" in n) or "无")
-        )
+    for attempt in range(1, max_attempts + 1):
+        attempts_run = attempt
+        call_error = None
+        if attempt > 1:
+            # 上轮失败清理过选择集和面缓存，重试前按同两个圆柱面重新选中。
+            try:
+                try:
+                    doc.ClearSelection2(True)
+                except Exception:  # noqa: BLE001
+                    pass
+                _drop_face_cache()
+                for index, (comp, sel) in enumerate(chosen):
+                    face, geo, _face_meta = _match_faces(comp, sel[1], with_meta=True)
+                    if geo.get("kind") != "cylinder":
+                        raise sw_com.SwError(
+                            "BAD_REQUEST：gear 配合需要圆柱面，但 %s 命中的是 %s 面"
+                            % (_comp_name(comp), geo.get("kind") or "未知")
+                        )
+                    if not _select_face(face, index > 0):
+                        raise sw_com.SwError(
+                            "SELECT_FAILED：重试前选不中组件 %s 的圆柱面（%s）"
+                            % (_comp_name(comp), refs[index] if index < len(refs) else "")
+                        )
+            except Exception as exc:  # noqa: BLE001
+                final_reason = "重试前重选圆柱面失败：%s: %s" % (type(exc).__name__, exc)
+                final_rollback = {
+                    "mateDeleted": None,
+                    "deleteDetail": "未执行（本轮未调用 AddMate5）",
+                    "poseRestore": {"ok": True, "note": "本轮未改动，沿用上一轮回滚结果"},
+                    "countRestored": True,
+                }
+                attempts.append("attempt %d/%d: reselect failed: %s" % (attempt, max_attempts, final_reason))
+                attempt_details.append({
+                    "attempt": attempt,
+                    "maxAttempts": max_attempts,
+                    "ok": False,
+                    "stage": "reselect",
+                    "reason": final_reason,
+                })
+                break
 
-    info = _gear_mate_info(feature)
-    problems = []
-    if not info.get("readBack"):
-        problems.append("齿数比/Reverse 回读失败（%s）" % (info.get("error") or "未知"))
-    if info.get("readBack") and not _gear_tooth_ratio_matches(
-            teeth_a, teeth_b, info.get("numerator"), info.get("denominator")):
-        problems.append(
-            "回读齿数比不一致（请求 driver/driven=%.6g/%.6g，回读 num/den=%s/%s）"
-            % (teeth_a, teeth_b, info.get("numerator"), info.get("denominator"))
-        )
-    if bool(info.get("reverse")) != bool(gear_flip):
-        problems.append("Reverse 不一致（请求 %s，回读 %s）" % (gear_flip, info.get("reverse")))
-    if len(info.get("entities") or []) < 2 or any(not x for x in info.get("entities")[:2]):
-        problems.append("两个引用组件回读不完整（entities=%r）" % (info.get("entities"),))
-    if problems:
-        deleted = _delete_feature_quiet(doc, feature)
-        raise sw_com.SwError(
-            "MATE_FAILED：gear 配合回读校验失败，已清理新建特征 %s（%s）：%s"
-            % (feature_name or "(无名)", deleted, "；".join(problems))
-        )
+        raw = None
+        try:
+            raw = sw_com._value(doc, "AddMate5", *payload)
+        except Exception as exc:  # noqa: BLE001
+            call_error = "%s: %s" % (type(exc).__name__, exc)
+        try:
+            doc.ClearSelection2(True)
+        except Exception:  # noqa: BLE001
+            pass
+        _drop_face_cache()
+        try:
+            sw_com.rebuild(doc)
+        except Exception:  # noqa: BLE001
+            pass
 
-    after = {}
-    for side, (comp, _sel) in zip(("a", "b"), chosen):
-        after[side] = _comp_position(comp)
-    definition = {
-        "gearRatioNumerator": info["numerator"],
-        "gearRatioDenominator": info["denominator"],
-        "serializedRatio": info["ratio"],
-        "reverse": info["reverse"],
-        "entities": info["entities"],
-        "readBack": True,
-    }
-    expected = None
-    try:
-        expected = _gear_expected_ratio(
-            info["numerator"], info["denominator"], info["reverse"], 0, 1)
-    except Exception:  # noqa: BLE001
+        returned_feature = raw[0] if isinstance(raw, (tuple, list)) and raw else raw
+        if returned_feature is False:
+            returned_feature = None
+        candidates = []
+        if returned_feature is not None:
+            candidates.append(("AddMate5", returned_feature))
+        try:
+            last = sw_com._value(sw_com._value(doc, "Extension"), "GetLastFeatureAdded")
+        except Exception:  # noqa: BLE001
+            last = None
+        if last is not None and last is not returned_feature:
+            candidates.append(("GetLastFeatureAdded", last))
+
+        feature = None
+        feature_name = ""
+        feature_type = ""
+        bad_feature = None
+        bad_name = ""
+        bad_type = ""
+        for source, cand in candidates:
+            cn, ct, ok_obj = _feat_meta(cand)
+            if not ok_obj:
+                continue
+            # AddMate5 返回对象必须是新名字（或无名）才算本次新建；GetLastFeatureAdded
+            # 必须带新名字。命中历史名字一律不接管、更不删除。
+            is_new = (not cn or cn not in before_names) if source == "AddMate5" else bool(cn and cn not in before_names)
+            if not is_new:
+                continue
+            if ct == "MateGearDim" and feature is None:
+                feature, feature_name, feature_type = cand, cn, ct
+            elif ct != "MateGearDim" and bad_feature is None:
+                bad_feature, bad_name, bad_type = cand, cn, ct
+
+        if feature is None:
+            reason_parts = []
+            if call_error:
+                reason_parts.append("AddMate5 异常 %s" % call_error)
+            elif raw is None:
+                reason_parts.append("AddMate5 返回空")
+            else:
+                reason_parts.append("AddMate5 未返回/最后特征也不是新的 MateGearDim 特征")
+            if bad_feature is not None:
+                reason_parts.append("新特征 %r 类型为 %r" % (bad_name or "", bad_type or ""))
+            reason = "；".join(reason_parts)
+            cleanup_notes = []
+            cleanup_ok = True
+            if bad_feature is not None and (not bad_name or bad_name not in before_names):
+                del_ok, del_detail = _delete_feature_quiet(doc, bad_feature)
+                cleanup_notes.append({
+                    "feature": bad_name or "(未命名)",
+                    "type": bad_type or "",
+                    "deleted": bool(del_ok),
+                    "detail": str(del_detail),
+                })
+                if not del_ok:
+                    cleanup_ok = False
+            mates_after_attempt = _mate_count(doc)
+            # 只按对象清理；若配合数变了却拿不到新对象，不能按名字回查（会误删历史
+            # 隐藏 MateGearDim），直接停止重试并让调用方检查装配体。
+            unidentifiable_new_mate = (
+                mates_before is not None and mates_after_attempt is not None
+                and mates_after_attempt != mates_before
+            )
+            if unidentifiable_new_mate:
+                cleanup_ok = False
+                reason += "；配合数 %s→%s 但未识别到本次新特征对象，未按名清理，停止重试" % (
+                    mates_before, mates_after_attempt)
+            pose_restore = _restore_pose_state(doc, pose_snapshot_state)
+            try:
+                doc.ClearSelection2(True)
+            except Exception:  # noqa: BLE001
+                pass
+            _drop_face_cache()
+            mate_count_after_rollback = _mate_count(doc)
+            count_restored = (
+                mate_count_after_rollback is None or mates_before is None
+                or mate_count_after_rollback == mates_before
+            )
+            final_reason = reason
+            final_rollback = {
+                "mateDeleted": bool(cleanup_notes) and all(x["deleted"] for x in cleanup_notes) if cleanup_notes else None,
+                "deleteDetail": cleanup_notes or "无新特征可删",
+                "cleanupOk": bool(cleanup_ok),
+                "poseRestore": pose_restore,
+                "matesAfterAttempt": mates_after_attempt,
+                "matesAfterRollback": mate_count_after_rollback,
+                "countRestored": bool(count_restored),
+            }
+            retryable = bool(cleanup_ok and pose_restore.get("ok") and count_restored)
+            attempts.append("attempt %d/%d: %s%s" % (
+                attempt, max_attempts, reason,
+                "" if retryable else "（清理/回滚未完全成功，停止重试）"))
+            attempt_details.append({
+                "attempt": attempt,
+                "maxAttempts": max_attempts,
+                "ok": False,
+                "stage": "create",
+                "reason": reason,
+                "callError": call_error,
+                "cleanup": cleanup_notes,
+                "rollback": final_rollback,
+            })
+            if attempt >= max_attempts or not retryable:
+                break
+            time.sleep(0.15)
+            continue
+
+        # 新特征对象已确认；后续所有清理只作用于这个对象，绝不按名字回查删除。
+        info = _gear_mate_info(feature)
+        problems = []
+        if not info.get("readBack"):
+            problems.append("齿数比/Reverse 回读失败（%s）" % (info.get("error") or "未知"))
+        if info.get("readBack") and not _gear_tooth_ratio_matches(
+                teeth_a, teeth_b, info.get("numerator"), info.get("denominator")):
+            problems.append(
+                "回读齿数比不一致（请求 driver/driven=%.6g/%.6g，回读 num/den=%s/%s）"
+                % (teeth_a, teeth_b, info.get("numerator"), info.get("denominator"))
+            )
+        # 2026-12-29 行星齿轮箱实机：SW2024 对齿轮配合的两圆柱面定向很敏感。同为 -z 的齿顶/齿根圆柱面
+        # 或同为孔面，AddMate5 的 Flip / 回读 Reverse 才与入参一致；一个 +z 一个 -z 时 SW 会自动反转
+        # （请求 false 回读 true、请求 true 回读 false）。Reverse 是 SW 求解后的真实方向，不能因它与
+        # 请求值不同就删掉有效配合；以回读为准，并把请求值/不一致原因回传，由调用方核对转向。
+        reverse_notes = []
+        if bool(info.get("reverse")) != bool(gear_flip):
+            reverse_notes.append(
+                "Reverse 与请求不同（请求 %s，回读 %s；通常因两圆柱面轴向相反被 SW 自动翻转，以回读为准）"
+                % (gear_flip, info.get("reverse")))
+        if len(info.get("entities") or []) < 2 or any(not x for x in info.get("entities")[:2]):
+            problems.append("两个引用组件回读不完整（entities=%r）" % (info.get("entities"),))
+
+        if problems:
+            reason = "回读校验失败：%s" % "；".join(problems)
+            del_ok, del_detail = _delete_feature_quiet(doc, feature)
+            cleanup_notes = [{
+                "feature": feature_name or "(未命名)",
+                "type": feature_type or "MateGearDim",
+                "deleted": bool(del_ok),
+                "detail": str(del_detail),
+            }]
+            mates_after_attempt = _mate_count(doc)
+            pose_restore = _restore_pose_state(doc, pose_snapshot_state)
+            try:
+                doc.ClearSelection2(True)
+            except Exception:  # noqa: BLE001
+                pass
+            _drop_face_cache()
+            mate_count_after_rollback = _mate_count(doc)
+            count_restored = (
+                mate_count_after_rollback is None or mates_before is None
+                or mate_count_after_rollback == mates_before
+            )
+            cleanup_ok = bool(del_ok)
+            final_reason = reason
+            final_rollback = {
+                "mateDeleted": bool(del_ok),
+                "deleteDetail": del_detail,
+                "feature": feature_name or "(未命名)",
+                "cleanup": cleanup_notes,
+                "cleanupOk": bool(cleanup_ok),
+                "poseRestore": pose_restore,
+                "matesAfterAttempt": mates_after_attempt,
+                "matesAfterRollback": mate_count_after_rollback,
+                "countRestored": bool(count_restored),
+            }
+            retryable = bool(cleanup_ok and pose_restore.get("ok") and count_restored)
+            attempts.append("attempt %d/%d: %s%s" % (
+                attempt, max_attempts, reason,
+                "" if retryable else "（清理/回滚未完全成功，停止重试）"))
+            attempt_details.append({
+                "attempt": attempt,
+                "maxAttempts": max_attempts,
+                "ok": False,
+                "stage": "validate",
+                "reason": reason,
+                "feature": feature_name or "(未命名)",
+                "cleanup": cleanup_notes,
+                "rollback": final_rollback,
+                "definition": info,
+            })
+            if attempt >= max_attempts or not retryable:
+                break
+            time.sleep(0.15)
+            continue
+
+        # 成功：回读通过，记录本次实际配合数与尝试轨迹后返回。
+        after = {}
+        for side, (comp, _sel) in zip(("a", "b"), chosen):
+            after[side] = _comp_position(comp)
+        mates_after = _mate_count(doc)
+        definition = {
+            "gearRatioNumerator": info["numerator"],
+            "gearRatioDenominator": info["denominator"],
+            "serializedRatio": info["ratio"],
+            "reverse": info["reverse"],
+            "entities": info["entities"],
+            "readBack": True,
+        }
         expected = None
-    return {
-        "action": "mate",
-        "assembly": sw_com.doc_title(doc),
-        "type": "gear",
-        "align": align_key,
-        "flip": bool(gear_flip),
-        "reverse": bool(info["reverse"]),
-        "distance_mm": 0.0,
-        "angle_deg": 0.0,
-        "driver_teeth": teeth_a,
-        "driven_teeth": teeth_b,
-        "requestedTeethRatio": round(teeth_a / teeth_b, 6),
-        "toothRatioMatches": True,
-        "definition": definition,
-        "expectedDrivenOverDriver": round(expected, 6) if expected is not None else None,
-        "selection": refs,
-        "selectedCount": selected,
-        "mate": feature_name or "(未命名)",
-        "error": -1,
-        "errorName": "MateGearDim 已回读；out errorStatus 在 late binding 下不可读，不代表失败",
+        try:
+            expected = _gear_expected_ratio(
+                info["numerator"], info["denominator"], info["reverse"], 0, 1)
+        except Exception:  # noqa: BLE001
+            expected = None
+        attempts.append("attempt %d/%d: AddMate5(kind=10, num=%.6g, den=%.6g) -> ok" % (
+            attempt, max_attempts, teeth_a, teeth_b))
+        attempt_details.append({
+            "attempt": attempt,
+            "maxAttempts": max_attempts,
+            "ok": True,
+            "stage": "done",
+            "feature": feature_name or "(未命名)",
+            "matesBefore": mates_before,
+            "matesAfter": mates_after,
+        })
+        return {
+            "action": "mate",
+            "assembly": sw_com.doc_title(doc),
+            "type": "gear",
+            "align": align_key,
+            "flip": bool(gear_flip),
+            "reverse": bool(info["reverse"]),
+            "reverseRequested": bool(gear_flip),
+            "reverseNotes": reverse_notes,
+            "distance_mm": 0.0,
+            "angle_deg": 0.0,
+            "driver_teeth": teeth_a,
+            "driven_teeth": teeth_b,
+            "requestedTeethRatio": round(teeth_a / teeth_b, 6),
+            "toothRatioMatches": True,
+            "definition": definition,
+            "expectedDrivenOverDriver": round(expected, 6) if expected is not None else None,
+            "selection": refs,
+            "selectedCount": selected,
+            "mate": feature_name or "(未命名)",
+            "error": -1,
+            "errorName": "MateGearDim 已回读；out errorStatus 在 late binding 下不可读，不代表失败",
+            "matesBefore": mates_before,
+            "matesAfter": mates_after,
+            "componentsAfterMm": after,
+            "attempts": attempts,
+            "attemptDetails": attempt_details,
+            "retryCount": max(0, len(attempts) - 1),
+            "snapshot": _snap(doc),
+        }
+
+    err_mates_after = _mate_count(doc)
+    last_rollback = final_rollback or {}
+    rollback_ok = bool(
+        last_rollback.get("cleanupOk", True)
+        and last_rollback.get("countRestored", False)
+        and isinstance(last_rollback.get("poseRestore"), dict)
+        and last_rollback.get("poseRestore", {}).get("ok")
+    )
+    err = sw_com.SwError(
+        "MATE_FAILED：gear 配合没建成（尝试 %d/%d 次；选中 %d 个对象；配合数 %s→%s；"
+        "最近失败：%s；%s）"
+        % (attempts_run or len(attempts), max_attempts, selected,
+           mates_before, err_mates_after, final_reason or "未知",
+           "本次新特征已清理并回滚位姿快照" if rollback_ok
+           else "清理/回滚未完全成功，请立即检查装配体并不要保存")
+    )
+    err.data = {
+        "code": "MATE_FAILED",
+        "mateType": "gear",
         "matesBefore": mates_before,
-        "matesAfter": _mate_count(doc),
-        "componentsAfterMm": after,
-        "attempts": ["AddMate5(kind=10, num=driver_teeth, den=driven_teeth)"],
-        "snapshot": _snap(doc),
+        "matesAfter": err_mates_after,
+        "selectedCount": selected,
+        "selection": refs,
+        "attempts": attempts,
+        "attemptDetails": attempt_details,
+        "lastFailure": final_reason,
+        "rollback": final_rollback,
+        "rollbackOk": rollback_ok,
     }
+    raise err
 
 
 def _mate_count(doc):
