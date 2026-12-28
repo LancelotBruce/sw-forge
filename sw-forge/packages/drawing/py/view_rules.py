@@ -1,0 +1,212 @@
+# -*- coding: utf-8 -*-
+"""工程图派生视图写前校验（T28：局部放大比例 + 剖切端点落在父视图内）。
+
+来源：`solidworks-automation-skill` `scripts/sw_drawing_views.py`（#102）的三条校验。
+我方只吸收前两条**写前**校验（只看入参与视图回读值，不写 COM）：
+
+  1. 局部放大视图比例必须**严格大于**父视图比例，否则拒绝；
+  2. 剖切线端点必须落在父视图 outline 内，最多外延 4 mm。
+
+第 3 条（建后 `ForceRebuild3` 再回读 parentName／切线／局部圆／位置）需要真实工程图，
+本模块**不含**；按 `optimization-list` T28 口径记为未实机验证项。
+
+口径：
+  · 纯函数、零 COM。不 import 任何 sw_* 模块。
+  · 剖视那条的坐标换算是**近似**：图纸点 ≈ 视图 Position + 模型点 × 视图比例。
+    视图带旋转/裁剪/局部遮挡时会有偏差，所以默认 `warn` 只告警；
+    要严格拦就显式传 `outlineGate="fail"`。
+  · 比例那条是硬规则（SolidWorks 自身也要求局部放大比例大于父视图），默认 `fail`。
+  · 父视图比例/outline 读不到时判 `unknown`：不冒充通过，也不硬拦，交给调用方告警。
+"""
+
+MODES = ("off", "warn", "fail")
+
+# 失败码
+DETAIL_SCALE_UNREADABLE = "VIEW_SCALE_UNREADABLE"
+DETAIL_SCALE_NOT_GREATER = "DETAIL_SCALE_NOT_GREATER"
+SECTION_OUTSIDE = "SECTION_OUTSIDE_PARENT_VIEW"
+SECTION_UNREADABLE = "VIEW_OUTLINE_UNREADABLE"
+
+# 剖切端点允许外延（mm），来自 #102 的实测口径
+DEFAULT_OUTLINE_MARGIN_MM = 4.0
+# 比例比较容差（比例是浮点，1:2 之类换算后会有尾差）
+DEFAULT_SCALE_TOLERANCE = 1e-6
+
+_ALIASES = {
+    "off": "off", "none": "off", "skip": "off", "disabled": "off",
+    "false": "off", "0": "off",
+    "warn": "warn", "warning": "warn", "true": "warn", "1": "warn", "auto": "warn",
+    "fail": "fail", "strict": "fail", "error": "fail", "on": "fail",
+}
+
+
+def normalize_mode(raw, default="warn"):
+    """把 gate 参数收敛成 off/warn/fail。None/空串取 default，非法值抛 ValueError。"""
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return "warn" if raw else "off"
+    text = str(raw).strip().lower()
+    if not text:
+        return default
+    if text not in _ALIASES:
+        raise ValueError(
+            "gate 只能用 off/warn/fail（也认 warning/strict/false/true 等别名），收到 %r" % raw)
+    return _ALIASES[text]
+
+
+def _num(value):
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if out == out else None  # 排除 NaN
+
+
+def _result(mode, status, code="", detail="", advice="", **extra):
+    out = {
+        "mode": mode,
+        "status": status,
+        "ok": status == "pass",
+        "code": code,
+        "detail": detail,
+        "advice": advice,
+    }
+    out.update(extra)
+    return out
+
+
+def check_detail_scale(requested_scale, parent_scale, mode="fail",
+                       tolerance=DEFAULT_SCALE_TOLERANCE):
+    """局部放大视图比例必须严格大于父视图比例。
+
+    requested_scale：本次请求的放大比例（如 2.0）；
+    parent_scale：父视图的 ScaleDecimal（1.0=1:1，0.5=1:2）。
+    """
+    mode = normalize_mode(mode, default="fail")
+    req = _num(requested_scale)
+    par = _num(parent_scale)
+    info = {"requestedScale": req, "parentScale": par}
+    if mode == "off":
+        return _result(mode, "pass", "", "已关闭局部放大比例校验", **info)
+    if req is None or req <= 0:
+        return _result(mode, "fail", "BAD_REQUEST",
+                       "请求比例必须 > 0（收到 %r）" % (requested_scale,),
+                       "改传正数比例，如 scale=2 表示 2:1", **info)
+    if par is None or par <= 0:
+        return _result(mode, "unknown", DETAIL_SCALE_UNREADABLE,
+                       "读不到父视图比例（ScaleDecimal=%r），无法判断局部放大是否真的放大"
+                       % (parent_scale,),
+                       "确认父视图未损坏；需要严格把关时先 inspect 看 view.scale",
+                       **info)
+    info["ratio"] = round(req / par, 4)
+    if req > par + tolerance:
+        return _result(mode, "pass", "",
+                       "局部放大 %.4g > 父视图 %.4g（放大约 %.2f 倍）" % (req, par, req / par),
+                       **info)
+    return _result(mode, "fail", DETAIL_SCALE_NOT_GREATER,
+                   "局部放大比例 %.4g 必须严格大于父视图比例 %.4g，否则局部视图不会真的放大"
+                   % (req, par),
+                   "把 scale 调到大于 %.4g（常用 2×/4×），或先改父视图比例再放大" % par,
+                   **info)
+
+
+def _line_points(line_mm):
+    """把 [[x1,y1],[x2,y2]] 或 [x1,y1,x2,y2] 归一成 ((x1,y1),(x2,y2))；不合法返回 None。"""
+    if line_mm is None:
+        return None
+    try:
+        seq = list(line_mm)
+    except TypeError:
+        return None
+    if len(seq) == 2:
+        try:
+            p1 = (float(seq[0][0]), float(seq[0][1]))
+            p2 = (float(seq[1][0]), float(seq[1][1]))
+        except (TypeError, ValueError, IndexError):
+            return None
+        return p1, p2
+    if len(seq) >= 4:
+        try:
+            return (float(seq[0]), float(seq[1])), (float(seq[2]), float(seq[3]))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def check_section_inside(line_mm, view, mode="warn", margin_mm=DEFAULT_OUTLINE_MARGIN_MM):
+    """剖切线两端是否落在父视图 outline 内（允许外延 margin_mm）。
+
+    view：`sw_com._drawing_views()` 的单项，需要 name/outlineMm/positionMm/scale。
+    换算：图纸点 ≈ positionMm[:2] + 模型点 × scale。
+    """
+    mode = normalize_mode(mode, default="warn")
+    margin = _num(margin_mm)
+    if margin is None or margin < 0:
+        margin = DEFAULT_OUTLINE_MARGIN_MM
+    view = view or {}
+    name = str(view.get("name") or "")
+    points = _line_points(line_mm)
+    info = {"view": name, "marginMm": margin, "lineMm": None, "paperMm": None}
+    if points:
+        info["lineMm"] = [list(points[0]), list(points[1])]
+    if mode == "off":
+        return _result(mode, "pass", "", "已关闭剖切端点范围校验", **info)
+    if points is None:
+        return _result(mode, "fail", "BAD_REQUEST",
+                       "剖切线端点格式不对（要 [[x1,y1],[x2,y2]] 或 [x1,y1,x2,y2]）",
+                       "坐标是父视图的模型坐标（mm）", **info)
+
+    outline = view.get("outlineMm") or []
+    position = view.get("positionMm") or []
+    scale = _num(view.get("scale"))
+    if len(outline) < 4 or len(position) < 2 or scale is None or scale <= 0:
+        missing = []
+        if len(outline) < 4:
+            missing.append("outlineMm")
+        if len(position) < 2:
+            missing.append("positionMm")
+        if scale is None or scale <= 0:
+            missing.append("scale")
+        return _result(mode, "unknown", SECTION_UNREADABLE,
+                       "读不到父视图 %s，无法判断剖切线是否越界" % "、".join(missing),
+                       "先确认父视图存在且未损坏；需要时用 view 回读该视图 outline",
+                       **info)
+    try:
+        ox1, oy1, ox2, oy2 = (float(outline[i]) * 1.0 for i in range(4))
+        vx, vy = float(position[0]), float(position[1])
+    except (TypeError, ValueError):
+        return _result(mode, "unknown", SECTION_UNREADABLE,
+                       "父视图 outline/position 含非数值，无法换算", "", **info)
+    # outline 可能是 (x1<x2, y1<y2) 也可能反过来，先归正
+    left, right = min(ox1, ox2), max(ox1, ox2)
+    bottom, top = min(oy1, oy2), max(oy1, oy2)
+
+    paper = []
+    worst = 0.0
+    worst_point = None
+    for (mx, my) in points:
+        px = vx + mx * scale
+        py = vy + my * scale
+        paper.append([round(px, 3), round(py, 3)])
+        # 相对 outline 真实边界的越出量（0 = 在框内）
+        over = max(left - px, px - right, bottom - py, py - top)
+        over = max(0.0, over)
+        if over > worst:
+            worst = over
+            worst_point = [round(px, 3), round(py, 3)]
+    info["paperMm"] = paper
+    info["viewBoxMm"] = [round(left, 3), round(bottom, 3), round(right, 3), round(top, 3)]
+    info["maxOverMm"] = round(worst, 3)
+    if worst <= margin + 1e-9:
+        note = "剖切线两端都在父视图 %s 范围内" % (name or "?")
+        if worst > 0:
+            note += "（外延 %.2f mm，在 %.1f mm 容差内）" % (worst, margin)
+        return _result(mode, "pass", "", note, **info)
+    info["overPointMm"] = worst_point
+    detail = ("剖切线端点越出父视图 %s outline %.2f mm，超过允许外延 %.1f mm"
+              % (name or "?", worst, margin))
+    advice = ("把剖切端点收回视图轮廓内，或换投影方向/比例让目标落在父视图上；"
+              "确认父视图确实覆盖剖切区域")
+    status = "fail" if mode == "fail" else "warn"
+    return _result(mode, status, SECTION_OUTSIDE, detail, advice, **info)

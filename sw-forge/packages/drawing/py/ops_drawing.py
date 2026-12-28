@@ -26,6 +26,7 @@ import sw_com
 import drawing_review as drawing_review_impl
 import dxf_svg
 import tolerance_spec
+import view_rules
 from sw_forge_runtime import (
     _sw, _target_doc, _need, _abs_path, _extension_save_as, log,
 )
@@ -664,6 +665,29 @@ def drawing_section(args):
     line = _need(args, "line")
     place = _need(args, "place")
 
+    # T28 写前校验（#102 第①条）：剖切线端点必须落在父视图 outline 内，最多外延 4 mm。
+    # 图纸点 ≈ 视图 Position + 模型点 × 视图比例，带旋转/裁剪时会偏，所以默认 warn 只告警。
+    try:
+        outline_mode = view_rules.normalize_mode(
+            args.get("outlineGate", args.get("outline_gate")), default="warn")
+    except ValueError as exc:  # noqa: BLE001
+        raise sw_com.SwError("BAD_REQUEST：%s" % exc) from exc
+    parent_info = None
+    try:
+        for item in (sw_com._drawing_views(drw) or []):
+            if str(item.get("name") or "") == str(parent_view):
+                parent_info = item
+                break
+    except Exception:  # noqa: BLE001
+        parent_info = None
+    outline_gate = view_rules.check_section_inside(
+        line, parent_info or {}, outline_mode,
+        margin_mm=float(args.get("outlineMarginMm", view_rules.DEFAULT_OUTLINE_MARGIN_MM)))
+    if outline_gate["status"] == "fail":
+        raise sw_com.SwError(
+            "SECTION_OUTSIDE_PARENT_VIEW：%s。%s"
+            % (outline_gate["detail"], outline_gate["advice"]))
+
     result = sw_com.drawing_create_section(
         drw,
         parent_view=str(parent_view),
@@ -677,6 +701,7 @@ def drawing_section(args):
     )
     result["ok"] = True
     result["drawing"] = sw_com.doc_title(drw)
+    result["outlineGate"] = outline_gate
     return result
 
 

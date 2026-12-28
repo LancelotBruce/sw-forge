@@ -17,7 +17,15 @@
   · 回读：`IView.Type == 3`、`GetBaseView()` 指回父视图、`GetDetail().GetLabel()`。
 """
 
+import os
+import sys
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
 import sw_com
+import view_rules
 from sw_forge_runtime import _sw, _target_doc
 
 OPS = {}
@@ -263,6 +271,21 @@ def dwg_detail_view(args):
     scale = float(args.get("scale") if args.get("scale") is not None else 2.0)
     if scale <= 0:
         raise sw_com.SwError("BAD_REQUEST：scale 必须 > 0")
+    # T28 写前校验（#102 第②条）：局部放大比例必须严格大于父视图比例。
+    # 默认 fail 硬拦；读不到父比例判 unknown 放行并告警，不冒充通过。
+    try:
+        scale_mode = view_rules.normalize_mode(
+            args.get("scaleGate", args.get("scale_gate")), default="fail")
+    except ValueError as exc:  # noqa: BLE001
+        raise sw_com.SwError("BAD_REQUEST：%s" % exc) from exc
+    try:
+        parent_scale = sw_com._value(parent["obj"], "ScaleDecimal")
+    except Exception:  # noqa: BLE001
+        parent_scale = None
+    scale_gate = view_rules.check_detail_scale(scale, parent_scale, scale_mode)
+    if scale_gate["status"] == "fail":
+        raise sw_com.SwError(
+            "DETAIL_SCALE_NOT_GREATER：%s。%s" % (scale_gate["detail"], scale_gate["advice"]))
     style = _style_code(args.get("style"))
     label = str(args.get("label") or "").strip() or _next_label(drw)
     label_auto = not str(args.get("label") or "").strip()
@@ -362,6 +385,7 @@ def dwg_detail_view(args):
         "placeMm": [px, py],
         "style": style,
         "requestedScale": scale,
+        "scaleGate": scale_gate,
         "label": info.get("label") or label,
         "labelAuto": label_auto,
         "view": info,
