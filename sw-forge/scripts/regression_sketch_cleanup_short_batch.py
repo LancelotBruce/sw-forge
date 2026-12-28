@@ -43,6 +43,8 @@ class _Doc:
         self.consumed = set(consumed)
         self.calls = []
         self.behavior = {}
+        self.type_overrides = {}
+        self.after_rollback = None
 
 
 def _run(doc, args, *, clock=None):
@@ -54,8 +56,10 @@ def _run(doc, args, *, clock=None):
     clock_fn = clock or (lambda: 0.0)
 
     def fake_rows(d):
-        rows = [{"name": n, "type": "Cut", "feat": None} for n in d.consumed]
-        rows += [{"name": n, "type": "ProfileFeature", "feat": None} for n in d.sketches]
+        rows = [{"name": n, "type": d.type_overrides.get(n, "Cut"), "feat": None}
+                for n in d.consumed]
+        rows += [{"name": n, "type": d.type_overrides.get(n, "ProfileFeature"), "feat": None}
+                 for n in d.sketches]
         return rows
 
     def fake_rollback(d, names):
@@ -71,6 +75,8 @@ def _run(doc, args, *, clock=None):
                 raise RuntimeError("COM boom")
             d.sketches.remove(name)
             removed.append(name)
+        if d.after_rollback is not None:
+            d.after_rollback(d, removed)
         return removed
 
     try:
@@ -155,6 +161,95 @@ def test_invalid_budget_rejected_before_delete():
         expect(err is not None and "BAD_REQUEST" in str(err) and "time_budget_s" in str(err),
                "非法预算 %r 应 BAD_REQUEST: %r" % (bad, err))
         expect(doc.calls == [], "非法预算不应删任何草图: %r" % doc.calls)
+
+
+def test_batch_size_2_groups_and_receipts():
+    doc = _Doc(["草图1", "草图2", "草图3", "草图4"], consumed=["凸台1"])
+    out = _run(doc, {"doc": "t", "batchSize": 2})
+    expect(doc.calls == [["草图1", "草图2"], ["草图3", "草图4"]],
+           "batchSize=2 应按 2 张一批 rollback: %r" % doc.calls)
+    expect(out["batchSize"] == 2 and out["shortBatch"] is True, "应回 batchSize=2")
+    expect(out["deleted"] == ["草图1", "草图2", "草图3", "草图4"], "应全部删除: %r" % out["deleted"])
+    expect(all(r["status"] == "deleted" and r["removed"] for r in out["results"]),
+           "应逐张回 deleted: %r" % out["results"])
+    expect(out["completedCount"] == 4 and out["remaining"] == [] and out["orphanCount"] == 0
+           and out["partial"] is False, "完成后计数应正确: %r" % out)
+    expect(out["batchId"].startswith("skclean-") and len(out["targetDigest"]) == 12
+           and out["unusedReferenceGeometryCount"] is not None,
+           "应回 batchId/targetDigest/未引用参考几何统计: %r" % out)
+
+
+def test_referenced_or_non_sketch_skipped_before_delete():
+    # 第 1 批删草图1 后，草图2 被标记为已消耗（引用）；第 3 张变成非草图。
+    doc = _Doc(["草图1", "草图2", "草图3"], consumed=["凸台1"])
+    calls = {"n": 0}
+
+    def hook(d, removed):
+        calls["n"] += 1
+        if "草图1" in removed:
+            d.consumed.add("草图2")
+            d.type_overrides["草图3"] = "Cut"
+
+    doc.after_rollback = hook
+    out = _run(doc, {"doc": "t"})
+    expect(doc.calls == [["草图1"]], "被引用/非草图目标不应被 rollback: %r" % doc.calls)
+    by_name = {r["name"]: r for r in out["results"]}
+    expect(by_name["草图2"]["status"] == "skipped"
+           and by_name["草图2"]["skipReason"] == "referenced"
+           and by_name["草图2"]["code"] == "REFERENCED_SKETCH",
+           "引用草图应 skipped/referenced: %r" % by_name.get("草图2"))
+    expect(by_name["草图3"]["status"] == "skipped"
+           and by_name["草图3"]["skipReason"] == "notOrphan"
+           and by_name["草图3"]["code"] == "NOT_SKETCH",
+           "非草图应 skipped/notOrphan: %r" % by_name.get("草图3"))
+    expect(out["deleted"] == ["草图1"] and "草图2" in doc.sketches and "草图3" in doc.sketches,
+           "只能删草图1，不能误删引用/非草图: %r / %r" % (out["deleted"], doc.sketches))
+    expect(out["completedCount"] == 3 and out["remaining"] == [] and out["partial"] is False,
+           "skipped 不应留 remaining/partial: %r" % out)
+
+
+def test_already_missing_sketch_skipped_idempotent():
+    doc = _Doc(["草图1", "草图2"])
+
+    def hook(d, removed):
+        if "草图1" in removed and "草图2" in d.sketches:
+            d.sketches.remove("草图2")  # 模拟外部/前序操作已把它带走
+
+    doc.after_rollback = hook
+    out = _run(doc, {"doc": "t"})
+    expect(doc.calls == [["草图1"]], "已消失目标不应再 rollback: %r" % doc.calls)
+    by_name = {r["name"]: r for r in out["results"]}
+    expect(by_name["草图2"]["status"] == "skipped"
+           and by_name["草图2"]["skipReason"] == "alreadyMissing"
+           and by_name["草图2"]["code"] == "ALREADY_MISSING",
+           "已消失目标应 skipped/alreadyMissing: %r" % by_name.get("草图2"))
+    expect(out["deleted"] == ["草图1"] and out["remaining"] == [] and out["partial"] is False,
+           "幂等跳过不应当剩余/部分: %r" % out)
+
+
+def test_batch_size_and_budget_ms_validation():
+    for bad in (0, 3, 2.5, True, "abc"):
+        doc = _Doc(["草图1"])
+        err = None
+        try:
+            _run(doc, {"doc": "t", "batchSize": bad})
+        except Exception as exc:  # noqa: BLE001
+            err = exc
+        expect(err is not None and "BAD_REQUEST" in str(err) and "batchSize" in str(err),
+               "非法 batchSize %r 应 BAD_REQUEST: %r" % (bad, err))
+        expect(doc.calls == [], "非法 batchSize 不应删除: %r" % doc.calls)
+    doc = _Doc(["草图1"])
+    out = _run(doc, {"doc": "t", "budgetMs": 5000})
+    expect(out["timeBudgetSec"] == 5.0, "budgetMs=5000 应换算 5s: %r" % out)
+    for bad in (0, -1, 130001, True, "abc"):
+        doc = _Doc(["草图1"])
+        err = None
+        try:
+            _run(doc, {"doc": "t", "budgetMs": bad})
+        except Exception as exc:  # noqa: BLE001
+            err = exc
+        expect(err is not None and "BAD_REQUEST" in str(err) and "budgetMs" in str(err),
+               "非法 budgetMs %r 应 BAD_REQUEST: %r" % (bad, err))
 
 
 def main():

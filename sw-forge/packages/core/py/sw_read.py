@@ -369,6 +369,373 @@ def hole_features(doc, limit: int = 500) -> list[dict[str, Any]]:
     return out
 
 
+def _t54_vec3_mm(raw):
+    try:
+        vals = list(raw) if isinstance(raw, (list, tuple)) else None
+        if vals is None:
+            vals = [raw.X, raw.Y, raw.Z]
+        if len(vals) < 3:
+            return None
+        return [round(float(vals[0]) / MM, 4),
+                round(float(vals[1]) / MM, 4),
+                round(float(vals[2]) / MM, 4)]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _t54_feature_name(face):
+    try:
+        feat = _value(face, "GetFeature")
+        if feat is not None:
+            return str(_value(feat, "Name") or "")
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _t54_surface_meta(face, with_feature: bool = True):
+    """(kind, axisOriginMm, axisDir, radiusMm, featureName)。只读，失败给空值。
+
+    with_feature=False 时跳过 GetFeature/Name，用于全量面粗扫；
+    只有需要保留特征名的圆柱面/相邻面才取，减少逐面 COM 往返。
+    """
+    kind, origin, axis, radius, fname = "other", None, None, None, ""
+    try:
+        surf = _value(face, "GetSurface")
+    except Exception:  # noqa: BLE001
+        surf = None
+    if surf is not None:
+        try:
+            if bool(_value(surf, "IsPlane")):
+                kind = "plane"
+            elif bool(_value(surf, "IsCylinder")):
+                kind = "cylinder"
+                p = [float(v) for v in _value(surf, "CylinderParams")]
+                if len(p) >= 7:
+                    origin = [round(p[0] / MM, 4), round(p[1] / MM, 4), round(p[2] / MM, 4)]
+                    axis = [round(p[3], 8), round(p[4], 8), round(p[5], 8)]
+                    radius = round(p[6] / MM, 4)
+            elif bool(_value(surf, "IsCone")):
+                kind = "cone"
+            elif bool(_value(surf, "IsSphere")):
+                kind = "sphere"
+            elif bool(_value(surf, "IsTorus")):
+                kind = "torus"
+        except Exception:  # noqa: BLE001
+            pass
+    if with_feature:
+        fname = _t54_feature_name(face)
+    return kind, origin, axis, radius, fname
+
+
+def _t54_adjacent_faces(edge):
+    out = []
+    try:
+        coedges = _value(edge, "GetCoEdges") or []
+    except Exception:  # noqa: BLE001
+        coedges = []
+    if not isinstance(coedges, (list, tuple)):
+        coedges = [coedges]
+    for co in coedges:
+        try:
+            loop = _value(co, "GetLoop")
+            face = _value(loop, "GetFace") if loop is not None else None
+        except Exception:  # noqa: BLE001
+            face = None
+        if face is None:
+            continue
+        kind, origin, axis, radius, fname = _t54_surface_meta(face)
+        row = {"surfaceType": kind, "featureName": fname}
+        if kind == "cylinder":
+            row.update({"axisOriginMm": origin, "axisDir": axis, "radiusMm": radius})
+        out.append(row)
+        if len(out) >= 4:
+            break
+    return out
+
+
+def _t54_edge_detail(edge):
+    """一条边的曲线参数/曲线对象只取一次，派生长度、端点、中点、圆心。
+
+    只有圆边才查相邻面摘要（hole_acceptance 只用圆边的 adjacentFaces）。
+    """
+    curve = None
+    lo = hi = None
+    try:
+        cpd = _value(edge, "GetCurveParams3")
+        if cpd is not None:
+            lo = float(_value(cpd, "UMinValue"))
+            hi = float(_value(cpd, "UMaxValue"))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        curve = _value(edge, "GetCurve")
+    except Exception:  # noqa: BLE001
+        curve = None
+    is_line = False
+    is_circle = False
+    if curve is not None:
+        try:
+            is_line = bool(_value(curve, "IsLine"))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            is_circle = bool(_value(curve, "IsCircle"))
+        except Exception:  # noqa: BLE001
+            pass
+    ctype = "circle" if is_circle else ("line" if is_line else "other")
+    length = None
+    if curve is not None and lo is not None and hi is not None:
+        try:
+            val = _value(curve, "GetLength", lo, hi)
+            if val is not None:
+                length = round(abs(float(val)) / MM, 4)
+        except Exception:  # noqa: BLE001
+            pass
+    mid = None
+    if curve is not None and lo is not None and hi is not None:
+        try:
+            q = _value(curve, "Evaluate2", (lo + hi) / 2.0, 0)
+            if q is not None:
+                vals = list(q)
+                if len(vals) >= 3:
+                    mid = [round(float(vals[0]) / MM, 4), round(float(vals[1]) / MM, 4),
+                           round(float(vals[2]) / MM, 4)]
+        except Exception:  # noqa: BLE001
+            pass
+    a = b = None
+    try:
+        v1 = _value(edge, "GetStartVertex")
+        v2 = _value(edge, "GetEndVertex")
+        if v1 is not None:
+            a = _t54_vec3_mm(_value(v1, "GetPoint"))
+        if v2 is not None:
+            b = _t54_vec3_mm(_value(v2, "GetPoint"))
+    except Exception:  # noqa: BLE001
+        pass
+    center = er = None
+    if is_circle and curve is not None:
+        try:
+            params = _value(curve, "CircleParams")
+            vals = [float(v) for v in list(params)] if params else []
+            if len(vals) >= 7:
+                center = [round(vals[0] / MM, 4), round(vals[1] / MM, 4),
+                          round(vals[2] / MM, 4)]
+                er = round(vals[6] / MM, 4)
+        except Exception:  # noqa: BLE001
+            pass
+    return {
+        "curveType": ctype,
+        "lengthMm": length,
+        "startMm": a,
+        "endMm": b,
+        "midMm": mid,
+        "centerMm": center,
+        "radiusMm": er,
+        "adjacentFaces": _t54_adjacent_faces(edge) if is_circle else [],
+    }
+
+
+def _t54_norm_vec(raw):
+    try:
+        vals = [float(raw[0]), float(raw[1]), float(raw[2])]
+    except Exception:  # noqa: BLE001
+        return None
+    n = math.sqrt(sum(x * x for x in vals))
+    if n < 1e-12:
+        return None
+    return [x / n for x in vals]
+
+
+def _t54_line_distance(p0, u, q0, v):
+    """两空间直线最短距离；平行/异面都可用。"""
+    w = [p0[i] - q0[i] for i in range(3)]
+    cross = [u[1] * v[2] - u[2] * v[1],
+             u[2] * v[0] - u[0] * v[2],
+             u[0] * v[1] - u[1] * v[0]]
+    n = math.sqrt(sum(x * x for x in cross))
+    if n < 1e-9:
+        proj = sum(w[i] * u[i] for i in range(3))
+        perp = [w[i] - u[i] * proj for i in range(3)]
+        return math.sqrt(sum(x * x for x in perp))
+    return abs(sum(w[i] * cross[i] for i in range(3))) / n
+
+
+def _t54_box_t_range(box, start, axis):
+    ts = []
+    for x in (box[0], box[3]):
+        for y in (box[1], box[4]):
+            for z in (box[2], box[5]):
+                ts.append((x - start[0]) * axis[0] + (y - start[1]) * axis[1]
+                          + (z - start[2]) * axis[2])
+    return min(ts), max(ts)
+
+
+def hole_observations(doc, max_faces: int = 4000,
+                      specs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """T54 孔位验收用只读几何采样：枚举圆柱面 + 边界圆/弧边 + 相邻面摘要。
+
+    只读，不建特征、不改文档；只在调用方显式给 holeExpectations 时启用。
+    输出结构供纯规则模块 hole_acceptance.evaluate 使用。
+
+    specs：已归一化的期望孔规格列表（hole_acceptance.normalize_specs 输出）。
+    传入 specs 时第一遍只扫圆柱面轴线/半径/特征名/包围盒，仅对落在期望孔
+    附近的候选圆柱面逐边采集曲线与相邻面细节；其余圆柱面保留轴线/半径/
+    包围盒，够 missing/nearMiss/相贯检测用。specs=None 保持原全量采集口径。
+    """
+    focus_specs = specs if isinstance(specs, list) and specs else None
+    bodies = []
+    try:
+        raw = _value(doc, "GetBodies2", 0, True)
+        bodies = list(raw) if isinstance(raw, (list, tuple)) else ([raw] if raw else [])
+    except Exception:  # noqa: BLE001
+        bodies = []
+    if not bodies:
+        try:
+            raw = _value(doc, "GetBodies2", -1, False)
+            bodies = list(raw) if isinstance(raw, (list, tuple)) else ([raw] if raw else [])
+        except Exception:  # noqa: BLE001
+            bodies = []
+    face_count = 0
+    cylinders = []
+    records = []
+    for body in bodies:
+        try:
+            faces = _value(body, "GetFaces") or []
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(faces, (list, tuple)):
+            faces = [faces]
+        for fi, face in enumerate(faces):
+            if face_count >= max_faces:
+                break
+            face_count += 1
+            kind, origin, axis, radius, _ = _t54_surface_meta(face, with_feature=False)
+            if kind != "cylinder" or not origin or not axis or radius is None:
+                continue
+            fname = _t54_feature_name(face)
+            box = None
+            try:
+                raw_box = list(_value(face, "GetBox") or [])
+                if len(raw_box) >= 6:
+                    box = [round(float(v) / MM, 3) for v in raw_box[:6]]
+            except Exception:  # noqa: BLE001
+                box = None
+            cyl = {
+                "faceIndex": face_count - 1,
+                "faceSlot": fi,
+                "featureName": fname,
+                "axisOriginMm": origin,
+                "axisDir": axis,
+                "radiusMm": radius,
+                "diameterMm": round(radius * 2.0, 4),
+                "areaMm2": None,
+                "boxMm": box,
+                "edges": [],
+            }
+            cylinders.append(cyl)
+            records.append((cyl, face))
+        if face_count >= max_faces:
+            break
+
+    # 粗筛条件比 hole_acceptance 的候选阈值略宽，避免漏掉真候选/近邻面。
+    focus = []
+    if focus_specs is not None:
+        for spec in focus_specs:
+            if not isinstance(spec, dict):
+                continue
+            s_axis = _t54_norm_vec(spec.get("axis"))
+            try:
+                start = [float(v) for v in list(spec.get("startMm"))[:3]]
+                s_r = float(spec.get("radiusMm"))
+                depth = float(spec.get("depthMm") or 0.0)
+                pos_tol = float(spec.get("positionToleranceMm")
+                                if spec.get("positionToleranceMm") is not None else 0.5)
+                rad_tol = float(spec.get("radiusToleranceMm")
+                                if spec.get("radiusToleranceMm") is not None else 0.15)
+            except Exception:  # noqa: BLE001
+                continue
+            if not s_axis or len(start) < 3:
+                continue
+            focus.append((start, s_axis, s_r, depth,
+                          max(pos_tol * 4.0, 5.0) + 0.5,
+                          max(rad_tol * 2.0, 0.25) + 0.5))
+    cos_axis = math.cos(math.radians(5.0))
+    seen_edges = set()
+    for cyl, face in records:
+        need_detail = focus_specs is None
+        if not need_detail:
+            f_axis = _t54_norm_vec(cyl.get("axisDir"))
+            f_origin = cyl.get("axisOriginMm")
+            f_r = cyl.get("radiusMm")
+            box = cyl.get("boxMm")
+            if f_axis and f_origin is not None and f_r is not None:
+                for start, s_axis, s_r, depth, max_off, max_dr in focus:
+                    if abs(sum(s_axis[i] * f_axis[i] for i in range(3))) < cos_axis:
+                        continue
+                    if abs(f_r - s_r) > max_dr:
+                        continue
+                    if _t54_line_distance(start, s_axis, f_origin, f_axis) > max_off:
+                        continue
+                    if isinstance(box, (list, tuple)) and len(box) >= 6 and depth > 0:
+                        tmin, tmax = _t54_box_t_range(box, start, s_axis)
+                        if min(tmax, depth) - max(tmin, 0.0) < -1.0:
+                            continue
+                    need_detail = True
+                    break
+        if not need_detail:
+            continue
+        try:
+            cyl["areaMm2"] = round(float(_value(face, "GetArea")) * 1e6, 3)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            edges = _value(face, "GetEdges") or []
+        except Exception:  # noqa: BLE001
+            edges = []
+        if not isinstance(edges, (list, tuple)):
+            edges = [edges]
+        for edge in edges:
+            info = _t54_edge_detail(edge)
+            ctype = info["curveType"]
+            length = info["lengthMm"]
+            a = info["startMm"]
+            b = info["endMm"]
+            mid = info["midMm"]
+            center = info["centerMm"]
+            er = info["radiusMm"]
+            # 共享边按几何特征去重（同一条边会在相邻两面上各出现一次）
+            key_src = "%s|%s|%s|%s|%s|%s" % (
+                ctype, center, a, b, mid,
+                round(length, 3) if length is not None else None)
+            if key_src in seen_edges:
+                continue
+            seen_edges.add(key_src)
+            e = {
+                "edgeKey": key_src,
+                "curveType": ctype,
+                "lengthMm": length,
+                "startMm": a,
+                "endMm": b,
+                "adjacentFaces": info["adjacentFaces"],
+            }
+            if mid is not None:
+                e["midMm"] = mid
+            if center is not None:
+                e["centerMm"] = center
+            if er is not None:
+                e["radiusMm"] = er
+            cyl["edges"].append(e)
+    return {
+        "schema": "sw-forge.hole-observations.v1",
+        "ok": True,
+        "bodyCount": len(bodies),
+        "faceCount": face_count,
+        "cylinderFaceCount": len(cylinders),
+        "cylinders": cylinders,
+    }
+
+
 def _feature_error_one(feat):
     """读一个特征的 GetErrorCode2；返回 (code, is_warning, err)。"""
     try:

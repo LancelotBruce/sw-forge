@@ -206,6 +206,7 @@ from sw_read import (
     geometry_diag,
     geometry_snapshot,
     hole_features,
+    hole_observations,
     list_features,
     mass_properties,
     parse_material_names,
@@ -382,7 +383,9 @@ from sw_drawing import (
     get_custom_properties,
     mapping_has_value,
     mark_model_dimensions_for_drawing,
+    read_derived_view,
     sketch_dimension_circles,
+    verify_derived,
 )
 
 from sw_drawing_anno import (

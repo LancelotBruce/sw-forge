@@ -373,6 +373,10 @@ const STEP = {
     draft_deg: { type: 'number', description: 'draft 的别名。' },
     flipSide: { type: 'boolean', description: 'flip_side 的别名。' },
     one_way: { type: 'boolean', description: 'cut 专用：只朝一侧切（默认双向盲切）。' },
+    skip_cut_precheck: {
+      type: 'boolean',
+      description: 'cut 专用：跳过朝料采样预检与整圈贯穿/整面换向风险预检（只跳过提示/风险拦截，不跳过切除后的体积复核/零去料回滚）。默认 false；朝料预检本身只提示不阻断，仅削边角/薄残留的合法切除可保留默认值；确需整圈贯穿或整面切除时显式设 true。',
+    },
     cut: { type: 'boolean', description: 'extrude / revolve 专用：作为切除执行（等价于 cut 步）。' },
     thin: {
       type: 'boolean',

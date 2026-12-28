@@ -12,6 +12,8 @@
 | `acceptance_status` | `passed` / `failed` / `partial` / `not_run` | 证据是否齐全、是否满足验收标准；唯一阻塞是待人工复核时可 `passed`，须在备注写明 |
 | `manual_review_required` | `true` / `false` | 为 `true` 时不得宣称任务完成 |
 
+**待人工/图纸复核项（2026-12-29）**：图纸歧义/简化项（如 Ø50 孔深白区、未注小孔口倒角 C1 未建）一律在 `verify_delivery {pendingReviews:[...]}` 挂账，回执 `pendingReviews.items` 逐项保持 `pending_manual_review`，验收/交付汇报必须单列“待人工/图纸复核”，不得混进“已完成”；`verify_delivery` 回执 `verdict=warn` 且 `summary.manual_review_required=true` 时 `acceptance_status` 不能记 `passed` 了事、`task_status` 必须 `blocked`，直到人工/图纸确认或明确关闭该项。`verify_delivery` 的 `pending_reviews` warn 行已对应 `manual_review_required=true`、`completion_allowed=false`。
+
 ## 2. 必须留的证据（缺一项就是 `partial`）
 
 1. **环境**：SolidWorks 版本/SP、Python、E 仓提交哈希、运行副本版本与是否 reload、桥 pid；

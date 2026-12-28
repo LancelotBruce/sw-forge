@@ -19,6 +19,8 @@
 | `sw_reference_check` / `reference_check` | 通用参考核验：`target`（任意已支持网格）+ `references` 任意参考集合，按后缀识别 `mesh / image / drawing / document / cad`。 |
 | `template_reverse`（op only，走 `sw_op` / HTTP `/op`） | 模板逆向与重建：只读提取 SLDPRT/SLDPRTDOT 的特征树、父子关系、草图段（直线/圆弧/圆+构造线，mm；圆弧带 `rotationDir` 转向、`mid_mm` 过点、`sweepDeg` 带符号扫掠角、`isCircle`）、驱动尺寸（D1..D 与值）、基准面变换及实体/曲面体统计，回 `sw_forge.reverse_manifest/v1`；`mode:"rebuild"` 用断链接派生把源特征树与实体实例化到独立 `.SLDPRT`，删除临时源副本后重开目标件，逐项核验实体/曲面数、包围盒、体积、面积、面/边数与结构摘要，并写 `.manifest.json` 报告。当前是几何级派生重建（保留原特征树与尺寸，不是从零逐特征重画），详见下方说明。 |
 
+> 需要把探索性草稿**瘦身成定稿**（按最终几何重识别特征、不继承原草稿特征树）时走 `final_rebuild`，见 [final-rebuild.md](final-rebuild.md)；`template_reverse` 的 rebuild 是保留原树的派生重建，不承担瘦身。
+
 ## 格式与单位口径
 
 - **离线直接读取**：STL / 3MF / OBJ / PLY（ASCII、binary LE/BE）/ OFF / GLB / glTF 2.0（静态三角网格）。`ref_analysis.load_mesh_components` 会自动识别这些格式，供 `mesh_*` 与 `reference_check` 直接使用。

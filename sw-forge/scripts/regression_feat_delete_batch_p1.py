@@ -66,6 +66,7 @@ class _Doc:
         self.orphans = list(orphans or [])
         self.rollback_behavior = rollback_behavior or {}
         self.rollback_calls = []
+        self.rollback_groups = []
 
 
 def _with_patches(fn, doc, *, clock=None, sketch_bounds_fn=None):
@@ -80,6 +81,7 @@ def _with_patches(fn, doc, *, clock=None, sketch_bounds_fn=None):
         return d.tree.get(name)
 
     def fake_rollback(d, seq):
+        d.rollback_groups.append(list(seq))
         d.rollback_calls.extend(list(seq))
         removed = []
         # 模拟 sw_read.rollback：内部倒序；这里通常只传一个名字
@@ -248,6 +250,120 @@ def test_invalid_time_budget_rejected():
             err = exc
         expect(err is not None and "BAD_REQUEST" in str(err) and "time_budget_s" in str(err),
                "非法预算 %r 应 BAD_REQUEST: %r" % (bad, err))
+
+
+def test_batch_size_2_groups_and_stable_batch_id():
+    tree = {n: _FeatRow(n, "Cut") for n in ("切除1", "切除2", "切除3", "切除4")}
+    doc = _Doc(tree)
+    dry = _run_feat_delete(doc, {"names": ["切除1", "切除2", "切除3", "切除4"], "dry_run": True})
+    out = _run_feat_delete(doc, {"names": ["切除1", "切除2", "切除3", "切除4"], "batchSize": 2})
+    expect(doc.rollback_groups == [["切除4", "切除3"], ["切除2", "切除1"]],
+           "batchSize=2 应按倒序每 2 个一批 rollback: %r" % doc.rollback_groups)
+    expect(out["batchSize"] == 2 and out["shortBatch"] is True, "应回 batchSize=2/短批")
+    expect(len(out["results"]) == 4 and all(r["status"] == "deleted" and r["removed"] for r in out["results"]),
+           "仍应逐项回执 deleted: %r" % out["results"])
+    expect(out["completedCount"] == 4 and out["remaining"] == [] and out["partial"] is False,
+           "全部完成应 completedCount=4/remaining=[]/partial=false: %r" % out)
+    expect(out["batchId"] == dry["batchId"] and out["batchId"].startswith("del-")
+           and out["targetDigest"] == dry["targetDigest"] and len(out["targetDigest"]) == 12,
+           "batchId/targetDigest 应稳定且 dry/run 一致: %r vs %r" % (out.get("batchId"), dry.get("batchId")))
+
+
+def test_missing_target_idempotent_skipped_receipt():
+    tree = {"切除1": _FeatRow("切除1", "Cut")}
+    doc = _Doc(tree)
+    out = _run_feat_delete(doc, {"names": ["切除1", "不存在"]})
+    expect(out["removed"] == ["切除1"] and out["missing"] == ["不存在"], "应只删存在的: %r" % out)
+    by_name = {r["name"]: r for r in out["results"]}
+    miss = by_name.get("不存在") or {}
+    expect(miss.get("status") == "skipped" and miss.get("skipReason") == "alreadyMissing"
+           and miss.get("code") == "ALREADY_MISSING" and miss.get("removed") is False,
+           "不存在目标应回 skipped/alreadyMissing: %r" % miss)
+    expect(set(out["completed"]) == {"切除1", "不存在"} and out["remaining"] == []
+           and out["partial"] is False,
+           "missing 幂等跳过不应算 partial/remaining: %r" % out)
+
+
+def test_partial_remaining_and_resume_complete():
+    names = ["切除1", "切除2", "切除3", "切除4"]
+    tree = {n: _FeatRow(n, "Cut") for n in names}
+    doc = _Doc(tree)
+    ticks = {"v": 0.0}
+
+    def clock():
+        ticks["v"] += 1.0
+        return ticks["v"]
+
+    out1 = _run_feat_delete(doc, {"names": names, "time_budget_s": 3.5}, clock=clock)
+    expect(out1["stoppedEarly"] is True and out1["partial"] is True,
+           "预算到点应 partial: %r" % out1)
+    expect(len(out1["pending"]) == 3 and set(out1["remaining"]) == set(out1["pending"]),
+           "remaining 应列出待续跑目标: %r / %r" % (out1["pending"], out1["remaining"]))
+    pending_results = [r for r in out1["results"] if r["status"] == "pending"]
+    expect(len(pending_results) == 3 and all(r["code"] == "PENDING_BUDGET" for r in pending_results),
+           "未尝试项应逐项回 pending/PENDING_BUDGET: %r" % pending_results)
+    expect(set(out1["remaining"]).isdisjoint(set(out1["completed"])),
+           "completed 与 remaining 不应重叠: %r" % out1)
+
+    out2 = _run_feat_delete(doc, {"names": list(out1["remaining"])})
+    expect(out2["partial"] is False and out2["remaining"] == [] and out2["blocked"] == [],
+           "续跑剩余应全部完成: %r" % out2)
+    expect(set(out1["removed"]) | set(out2["removed"]) == set(names),
+           "两轮合并应覆盖 4/4: %r + %r" % (out1["removed"], out2["removed"]))
+    expect(not (set(out1["removed"]) & set(out2["removed"])), "续跑不应重复删已完成项")
+
+
+def test_batch_size_and_budget_ms_validation():
+    for bad in (0, 3, -1, 2.5, "2.5", True, "abc"):
+        doc = _Doc({"切除1": _FeatRow("切除1", "Cut")})
+        err = None
+        try:
+            _run_feat_delete(doc, {"names": ["切除1"], "batchSize": bad})
+        except Exception as exc:  # noqa: BLE001
+            err = exc
+        expect(err is not None and "BAD_REQUEST" in str(err) and "batchSize" in str(err),
+               "非法 batchSize %r 应 BAD_REQUEST: %r" % (bad, err))
+        expect(doc.rollback_calls == [], "非法 batchSize 不应删任何特征: %r" % doc.rollback_calls)
+    doc = _Doc({"切除1": _FeatRow("切除1", "Cut")})
+    out = _run_feat_delete(doc, {"names": ["切除1"], "budgetMs": 50000})
+    expect(out["timeBudgetSec"] == 50.0 and out["timeBudgetMs"] == 50000.0,
+           "budgetMs 应换算为秒: %r" % out)
+    for bad in (0, -1, 130001, True, "abc"):
+        doc = _Doc({"切除1": _FeatRow("切除1", "Cut")})
+        err = None
+        try:
+            _run_feat_delete(doc, {"names": ["切除1"], "budgetMs": bad})
+        except Exception as exc:  # noqa: BLE001
+            err = exc
+        expect(err is not None and "BAD_REQUEST" in str(err) and "budgetMs" in str(err),
+               "非法 budgetMs %r 应 BAD_REQUEST: %r" % (bad, err))
+
+
+def test_blocked_marks_partial_and_status():
+    tree = {"切除1": _FeatRow("切除1", "Cut"), "切除2": _FeatRow("切除2", "Cut")}
+    doc = _Doc(tree, rollback_behavior={"切除2": "block"})
+    out = _run_feat_delete(doc, {"names": ["切除1", "切除2"]})
+    by_name = {r["name"]: r for r in out["results"]}
+    expect(by_name["切除2"]["status"] == "failed" and by_name["切除2"]["code"] == "NOT_REMOVED",
+           "失败项应标 failed/NOT_REMOVED: %r" % by_name.get("切除2"))
+    expect(out["partial"] is True and out["remaining"] == ["切除2"] and out["completed"] == ["切除1"],
+           "有 blocked 应 partial 且 remaining 保留失败项: %r" % out)
+
+
+def test_all_missing_returns_idempotent_skips():
+    doc = _Doc({})
+    out = _run_feat_delete(doc, {"names": ["切除1", "切除2"]})
+    expect(out["ok"] is True and out.get("allMissing") is True, "全不存在应幂等 ok: %r" % out)
+    expect(out["removed"] == [] and out["missing"] == ["切除1", "切除2"]
+           and out["partial"] is False and out["remaining"] == [],
+           "全不存在不应删/不应 partial: %r" % out)
+    expect(len(out["results"]) == 2
+           and all(r["status"] == "skipped" and r["skipReason"] == "alreadyMissing"
+                   and r["code"] == "ALREADY_MISSING" for r in out["results"]),
+           "全不存在应逐项 skipped/alreadyMissing: %r" % out["results"])
+    expect(out["completedCount"] == 2 and out["batchId"].startswith("del-"),
+           "完成/批号应稳定回执: %r" % out)
+    expect(doc.rollback_calls == [], "全不存在不得调 rollback: %r" % doc.rollback_calls)
 
 
 def main():

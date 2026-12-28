@@ -183,11 +183,40 @@ def _specs():
     return _SPEC_MOD.HOLE_SPECS
 
 
+_PT3_EXPECTED = ("positions 期望一个点 [x, y, z]（数字，单位 mm），或点的数组 "
+                 "[[x1, y1, z1], [x2, y2, z2], ...]；例如 positions:[[0,0,10],[20,0,10]]；"
+                 "单点也可简写为 [0,0,10]")
+
+
 def _pt3(p, what):
-    vals = [float(v) for v in p[:3]]
-    if len(vals) != 3:
-        raise sw_com.SwError("BAD_REQUEST：%s 需要 [x, y, z] mm，收到 %r" % (what, p))
+    """三维点解析：类型错误回显期望结构与错误位置，不把 str/dict/None 拆成字符/键报 float 错。"""
+    if isinstance(p, (str, bytes)) or not isinstance(p, (list, tuple)):
+        raise sw_com.SwError(
+            "BAD_REQUEST：%s 类型错误（收到 %s: %r）。%s"
+            % (what, type(p).__name__, p, _PT3_EXPECTED))
+    if len(p) < 3:
+        raise sw_com.SwError(
+            "BAD_REQUEST：%s 需要 3 个数字，收到 %d 个 %r。%s"
+            % (what, len(p), p, _PT3_EXPECTED))
+    try:
+        vals = [float(v) for v in p[:3]]
+    except (TypeError, ValueError):
+        raise sw_com.SwError(
+            "BAD_REQUEST：%s 含非数字元素 %r。%s" % (what, p, _PT3_EXPECTED))
     return vals
+
+
+def _parse_positions(raw):
+    """解析 positions：单点 [x,y,z]、点数组 [[x,y,z],...]；dict/str/数字顶层直接报类型错。"""
+    if raw is None or raw == [] or raw == ():
+        raise sw_com.SwError("BAD_REQUEST：positions 至少给 1 个点 [x, y, z] mm")
+    if not isinstance(raw, (list, tuple)):
+        raise sw_com.SwError(
+            "BAD_REQUEST：positions 类型错误（收到 %s: %r）。%s"
+            % (type(raw).__name__, raw, _PT3_EXPECTED))
+    if raw and not isinstance(raw[0], (list, tuple)):
+        raw = [raw]
+    return [_pt3(p, "positions[%d]" % i) for i, p in enumerate(raw)]
 
 
 def _resolve_face_normal(args):
@@ -306,22 +335,40 @@ def _resolve(args):
         raise sw_com.SwError("BAD_REQUEST：end=blind 必须给正的 depth_mm")
 
     thread_depth_mm = 0.0
+    thread_depth_auto = False
     if kind in ("tap", "pipetap"):
         if not size:
             raise sw_com.SwError("BAD_REQUEST：type=%s 必须给 size（如 M6 或 3/8）" % kind)
         if end not in ("blind", "through"):
             raise sw_com.SwError(
                 "BAD_REQUEST：type=%s 目前只支持 end=blind/through（两侧贯通请从一侧打）" % kind)
-        thread_depth_mm = float(args.get("thread_depth_mm") or 0.0)
-        if thread_depth_mm <= 0:
-            raise sw_com.SwError("BAD_REQUEST：type=%s 必须给正的 thread_depth_mm（螺纹深度）" % kind)
-        if end == "blind" and depth_mm <= thread_depth_mm + 1e-6:
-            # 2026-12-21 实测：底孔深度 == 螺纹深度时 SW2024 内部锥度计算坏掉
-            # （Rc3/8 盲孔切出 Ø43.688 大洞、dV=-71994.83）；底孔必须比螺纹深。
+        td_raw = args.get("thread_depth_mm")
+        try:
+            thread_depth_mm = float(td_raw or 0.0)
+        except (TypeError, ValueError):
             raise sw_com.SwError(
-                "BAD_REQUEST：end=blind 的 depth_mm（底孔深度 %.2f）必须大于 "
-                "thread_depth_mm（螺纹深度 %.2f）；两者相等会触发 SW2024 异形孔向导坏分支"
-                % (depth_mm, thread_depth_mm))
+                "BAD_REQUEST：thread_depth_mm 必须是数字 mm（收到 %r）" % (td_raw,))
+        if thread_depth_mm < 0:
+            raise sw_com.SwError(
+                "BAD_REQUEST：thread_depth_mm 不能为负（收到 %r）" % (td_raw,))
+        if end == "through":
+            # 2026-12-28：单侧贯通螺纹允许省 thread_depth_mm 或给 0：
+            # 已给 depth_mm 就按 depth_mm；没给就等实测料厚后按 call_depth 补。
+            if thread_depth_mm <= 0:
+                thread_depth_auto = True
+                thread_depth_mm = depth_mm
+        else:
+            if thread_depth_mm <= 0:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：end=blind 的 type=%s 仍必须给正的 thread_depth_mm（螺纹深度）；"
+                    "仅 end=through 允许省略或给 0 按 depth_mm 处理" % kind)
+            if depth_mm <= thread_depth_mm + 1e-6:
+                # 2026-12-21 实测：底孔深度 == 螺纹深度时 SW2024 内部锥度计算坏掉
+                # （Rc3/8 盲孔切出 Ø43.688 大洞、dV=-71994.83）；底孔必须比螺纹深。
+                raise sw_com.SwError(
+                    "BAD_REQUEST：end=blind 的 depth_mm（底孔深度 %.2f）必须大于 "
+                    "thread_depth_mm（螺纹深度 %.2f）；两者相等会触发 SW2024 异形孔向导坏分支"
+                    % (depth_mm, thread_depth_mm))
 
     # 显式覆盖（回落几何与解析校验都用它）
     through_raw = args.get("through_dia_mm")
@@ -363,6 +410,7 @@ def _resolve(args):
         "kind": kind, "size": size, "fit": fit, "spec": spec,
         "fastener": fastener, "end": end, "depth_mm": depth_mm,
         "thread_depth_mm": thread_depth_mm,
+        "thread_depth_auto": thread_depth_auto,
         "through_d": through_d, "cb_d": cb_d, "cb_h": cb_h, "cs_angle": cs_angle,
         "cb_d_explicit": bool(cb_d_raw), "cb_h_explicit": bool(cb_h_raw),
         "cs_angle_explicit": bool(cs_raw),
@@ -402,6 +450,50 @@ def _face_closest_point_mm(face, point_mm):
         return [float(got[0]), float(got[1]), float(got[2])]
     except Exception:  # noqa: BLE001
         return None
+
+
+def _nearest_face_planarity_mm(doc, point_mm, tol_mm=0.05):
+    """按真实最近点找离 face_point 最近的面，判断它是否为平面。
+
+    只看法向/包围盒会被“同法向的其它平面面”骗过（圆柱内壁点配 -X 法向时，
+    会命中 x=-30 的端平面）；GetClosestPointOn 对圆柱/圆角也返回真实最近点，
+    最近面不是平面时 hole_wizard 应在写前直接报 NON_PLANAR_FACE。
+    最近距离相同（点在棱边/相切处）时优先认平面，避免误伤合法平面孔位。
+    """
+    if not point_mm or len(point_mm) < 3:
+        return None
+    try:
+        p = [float(point_mm[i]) for i in range(3)]
+        bodies = sw_com._value(doc, "GetBodies2", 0, True) or []
+    except Exception:  # noqa: BLE001
+        return None
+    best = None  # (distance, planar, cp)
+    for body in bodies:
+        try:
+            faces = sw_com._value(body, "GetFaces") or []
+        except Exception:  # noqa: BLE001
+            continue
+        for face in faces:
+            cp = _face_closest_point_mm(face, p)
+            if cp is None:
+                continue
+            d = math.sqrt(sum((p[i] - cp[i]) ** 2 for i in range(3)))
+            try:
+                planar = sw_com._face_plane(face) is not None
+            except Exception:  # noqa: BLE001
+                planar = False
+            if best is None or d < best[0] - tol_mm:
+                best = (d, planar, cp)
+            elif abs(d - best[0]) <= tol_mm and planar and not best[1]:
+                best = (best[0], True, cp)
+    if best is None:
+        return None
+    return {
+        "distanceMm": round(best[0], 4),
+        "planar": bool(best[1]),
+        "closestPointMm": [round(best[2][i], 4) for i in range(3)],
+        "tolMm": tol_mm,
+    }
 
 
 def _local_thickness_mm(doc, point_mm, normal):
@@ -791,12 +883,8 @@ def hole_wizard(args):
     doc = _target_doc(_sw(args), args)
     cfg = _resolve(args)
 
-    raw = args.get("positions") or []
-    if isinstance(raw, (list, tuple)) and raw and not isinstance(raw[0], (list, tuple)):
-        raw = [raw]
-    if not raw:
-        raise sw_com.SwError("BAD_REQUEST：positions 至少给 1 个点 [x, y, z] mm")
-    positions = [_pt3(p, "positions[%d]" % i) for i, p in enumerate(raw)]
+    raw = args.get("positions")
+    positions = _parse_positions(raw)
     count = len(positions)
 
     face_point = args.get("face_point_mm")
@@ -804,6 +892,29 @@ def hole_wizard(args):
         face_point = [sum(p[i] for p in positions) / count for i in range(3)]
     face_point = _pt3(face_point, "face_point_mm")
     normal, normal_alias = _resolve_face_normal(args)
+    # 2026-12-28：非平面面写前预检，直接给出可执行的替代路线，不等到 InsertSketch 含糊失败。
+    # 先按真实最近点判断（圆柱内壁点 + 同法向端平面共存时，_sketch_face_core 会误挑端平面）。
+    nearest = _nearest_face_planarity_mm(doc, face_point)
+    if nearest and nearest.get("planar") is False and nearest.get("distanceMm", 1e9) <= 0.5:
+        cp = nearest.get("closestPointMm") or face_point
+        raise sw_com.SwError(
+            "NON_PLANAR_FACE：hole_wizard 当前仅支持平面面，不能用圆柱/圆角等非平面面直接打孔；"
+            "最近面不是平面（距点 %.3g mm，最近点 [%.3g, %.3g, %.3g] mm）。"
+            "可改用辅助面（plane：parallel_to + through_mm 或实体面偏移）加圆草图，"
+            "再用 cut 切除（仅普通孔/沉孔可等效，tap/pipetap 螺纹仍需平面面）。"
+            % (nearest.get("distanceMm", 0.0), cp[0], cp[1], cp[2]))
+    try:
+        core = getattr(sw_com, "_sketch_face_core", None)
+        if callable(core):
+            core(doc, face_point, normal)
+    except Exception as exc:  # noqa: BLE001
+        _msg = str(exc)
+        if "都不是平面" in _msg:
+            raise sw_com.SwError(
+                "NON_PLANAR_FACE：hole_wizard 当前仅支持平面面，不能用圆柱/圆角等非平面面直接打孔；"
+                "可改用辅助面（plane：parallel_to + through_mm 或实体面偏移）加圆草图，"
+                "再用 cut 切除（仅普通孔/沉孔可等效，tap/pipetap 螺纹仍需平面面）。"
+                "原始提示：%s" % _msg) from exc
 
     allow_fallback = bool(args.get("fallback", cfg["kind"] not in ("tap", "pipetap")))
     force_geometry = bool(args.get("force_geometry", False))
@@ -820,6 +931,17 @@ def hole_wizard(args):
     # 通孔螺纹：HoleWizard5 顶层 Depth 传料厚（或调用方 depth_mm）；盲孔用底孔深度。
     cfg["call_depth_mm"] = (cfg["depth_mm"] if cfg["depth_mm"] > 0
                             else (thickness if thickness else 0.0))
+    if cfg["kind"] in ("tap", "pipetap") and cfg.get("thread_depth_auto"):
+        if cfg["end"] == "through":
+            if cfg["call_depth_mm"] > 0:
+                cfg["thread_depth_mm"] = cfg["call_depth_mm"]
+                notes.append("thread_depth_mm 未给/为 0，已按 depth_mm（%g mm）处理"
+                             % cfg["thread_depth_mm"])
+            else:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：end=through 的 %s 未给 thread_depth_mm，且 depth_mm=0、"
+                    "实测料厚也读不到；请显式给 depth_mm 或 thread_depth_mm（mm）"
+                    % cfg["kind"])
     if thicknesses:
         expected = 0.0
         why_not = None

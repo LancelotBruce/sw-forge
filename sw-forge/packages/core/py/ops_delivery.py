@@ -1452,7 +1452,219 @@ def _audit(run="", doc=""):
     }
 
 
-@op
+_PENDING_REVIEW_KEYS = (
+    "pendingReviews", "pending_reviews",
+    "drawingAmbiguities", "drawing_ambiguities",
+    "openQuestions", "open_questions",
+    "pendingReviewItems", "pending_review_items",
+)
+
+
+def _normalize_pending_reviews(args):
+    """收集待人工/图纸复核项；强制保持 pending_manual_review，不许冒充已完成。"""
+    found = False
+    raw_items = []
+    for key in _PENDING_REVIEW_KEYS:
+        if key not in args or args.get(key) is None:
+            continue
+        found = True
+        val = args.get(key)
+        if isinstance(val, (list, tuple)):
+            raw_items.extend(list(val))
+        elif isinstance(val, dict):
+            # 单个 dict 既可能是 {question,...}，也可能是 {items:[...]} 包一层
+            if isinstance(val.get("items"), (list, tuple)):
+                raw_items.extend(list(val.get("items")))
+            else:
+                raw_items.append(val)
+        else:
+            raw_items.append(val)
+    items = []
+    for idx, raw in enumerate(raw_items, 1):
+        if isinstance(raw, str):
+            raw = {"title": raw.strip(), "question": raw.strip()}
+        if not isinstance(raw, dict):
+            raise sw_com.SwError("BAD_REQUEST：pendingReviews[%d] 必须是字符串或对象" % (idx - 1))
+        title = str(raw.get("title") or raw.get("item") or raw.get("name") or "").strip()
+        question = str(raw.get("question") or raw.get("issue") or raw.get("description")
+                       or title).strip()
+        if not question:
+            raise sw_com.SwError(
+                "BAD_REQUEST：pendingReviews[%d] 缺少 question/title 描述（不能是空项）" % (idx - 1))
+        item_id = str(raw.get("id") or ("R%d" % idx)).strip()
+        items.append({
+            "id": item_id,
+            "title": title or question,
+            "question": question,
+            "drawingRef": str(raw.get("drawingRef") or raw.get("drawing_ref")
+                              or raw.get("drawing") or "").strip(),
+            "currentHandling": str(raw.get("currentHandling") or raw.get("current_handling")
+                                   or raw.get("handling") or "").strip(),
+            "impact": str(raw.get("impact") or "").strip(),
+            "owner": str(raw.get("owner") or "").strip(),
+            "notes": str(raw.get("notes") or "").strip(),
+            # 无论调用方传什么状态，待复核项都不能被标成已解决/已完成
+            "status": "pending_manual_review",
+            "resolved": False,
+        })
+    return found, items
+
+
+def _check_pending_reviews(args, receipt, checks):
+    """把待人工/图纸复核项单独挂账；与几何通过/失败正交，但会阻止 completion_allowed。"""
+    found, items = _normalize_pending_reviews(args)
+    if not found:
+        return
+    receipt["pendingReviews"] = {
+        "schema": "sw-forge.pending-reviews.v1",
+        "count": len(items),
+        "manualReviewRequired": bool(items),
+        "completionAllowed": not items,
+        "items": items,
+        "note": ("待人工/图纸复核项：关闭前保持 pending_manual_review，不计入已完成；"
+                 "交付汇报必须单列，不得把推断/简化写成已完成"),
+    }
+    if not items:
+        checks.append(_check_row("pending_reviews", True, 0, 0,
+                                 "已声明无待人工/图纸复核项", status="pass"))
+        return
+    detail = "待人工/图纸复核 %d 项（未完成）：%s" % (
+        len(items), "；".join("%s %s" % (it["id"], it["question"]) for it in items))
+    row = _check_row("pending_reviews", True, 0, len(items), detail, status="warn")
+    row["manual_review_required"] = True
+    row["pendingReviewCount"] = len(items)
+    checks.append(row)
+
+
+def _normalize_tree_hygiene_mode(args):
+    raw = args.get("treeHygieneMode")
+    if raw is None:
+        raw = args.get("tree_hygiene_mode")
+    mode = str(raw or "auto").strip().lower()
+    if mode in ("warning",):
+        mode = "warn"
+    if mode in ("strict", "error"):
+        mode = "fail"
+    if mode in ("false", "0", "skip", "disabled"):
+        mode = "off"
+    if mode not in ("auto", "warn", "fail", "off"):
+        raise sw_com.SwError(
+            "BAD_REQUEST：treeHygieneMode 只接受 auto（默认）/warn/fail/off，收到 %r" % (raw,))
+    return mode
+
+
+def evaluate_tree_hygiene_gate(hygiene, mode="auto"):
+    """把 inspect.treeHygiene / _tree_hygiene 的统计折成交付前门禁结论（纯函数）。
+
+    auto（默认）：孤儿草图、未引用参考几何等“可立即清理”的硬问题判 fail；
+                 仅自定义基准面/草图数超阈值（已引用、不能盲删）判 warn 并给重建清单。
+    warn：所有问题降级为 warn 告警放行（V4 存量交付/历史复核用）。
+    fail：任一阈值问题都判 fail（新件严格门禁）。
+    off：跳过门禁，不加检查项、不改 verdict。
+    """
+    if mode in ("warning",):
+        mode = "warn"
+    if mode in ("strict", "error"):
+        mode = "fail"
+    if mode in ("false", "0", "skip", "disabled"):
+        mode = "off"
+    if mode not in ("auto", "warn", "fail", "off"):
+        mode = "auto"
+    if mode == "off":
+        return {"mode": "off", "status": "off", "fail": False, "detail": "已按 treeHygieneMode=off 跳过"}
+    issues = list((hygiene or {}).get("issues") or [])
+    blocking = [x for x in issues if x.get("severity") == "blocking"]
+    structural = [x for x in issues if x.get("severity") != "blocking"]
+    if mode == "fail":
+        status = "fail" if issues else "pass"
+    elif mode == "warn":
+        status = "warn" if issues else "pass"
+    else:  # auto
+        status = "fail" if blocking else ("warn" if structural else "pass")
+    thresholds = (hygiene or {}).get("thresholds") or {}
+    counts = {
+        "customPlaneCount": (hygiene or {}).get("customPlaneCount"),
+        "customPlaneLimit": thresholds.get("customPlanes"),
+        "sketchCount": (hygiene or {}).get("sketchCount"),
+        "sketchLimit": thresholds.get("sketches"),
+        "orphanSketchCount": (hygiene or {}).get("orphanSketchCount"),
+        "unusedReferenceGeometryCount": len((hygiene or {}).get("unusedReferenceGeometry") or []),
+        "customPlaneReuseRate": (hygiene or {}).get("customPlaneReuseRate"),
+    }
+    detail = ("树整洁：自定义基准面 %s/%s，草图 %s/%s，孤儿草图 %s，未引用参考几何 %s（mode=%s）"
+              % (counts["customPlaneCount"], counts["customPlaneLimit"],
+                 counts["sketchCount"], counts["sketchLimit"],
+                 counts["orphanSketchCount"], counts["unusedReferenceGeometryCount"], mode))
+    if issues:
+        detail += "；问题：" + "；".join(str(w) for w in (hygiene or {}).get("warnings") or [])
+    cleanup_list = list((hygiene or {}).get("cleanupList") or [])
+    rebuild_list = (hygiene or {}).get("rebuildList") or {}
+    if cleanup_list:
+        detail += "；可立即清理：" + "、".join(
+            "%s(%s)" % (x.get("kind"), len(x.get("items") or [])) for x in cleanup_list)
+    if rebuild_list.get("required"):
+        refs = rebuild_list.get("referencedCustomPlanes") or []
+        detail += ("；重建清单：自定义基准面超 %s 个（已引用 %d 个，禁止盲删，留待整洁重建）、"
+                   "草图超 %s 个" % (rebuild_list.get("customPlaneExcess", 0), len(refs),
+                                    rebuild_list.get("sketchExcess", 0)))
+    return {
+        "mode": mode,
+        "status": status,
+        "fail": status == "fail",
+        "counts": counts,
+        "blockingIssueCount": len(blocking),
+        "structuralIssueCount": len(structural),
+        "issues": issues,
+        "cleanupList": cleanup_list,
+        "rebuildList": rebuild_list,
+        "detail": detail,
+    }
+
+
+def _read_tree_hygiene(doc):
+    import ops_document
+    feats = sw_com.list_features(doc)
+    sketch_bounds = sw_com.sketch_bounds(doc)
+    return ops_document._tree_hygiene(doc, feats, sketch_bounds)
+
+
+def _check_tree_hygiene(doc, args, receipt, checks):
+    """交付前树整洁门禁（2026-12-29，建议第 5/6 项）。
+
+    统计基准面/草图/孤儿草图/未引用参考几何；清理清单与重建清单分开列。
+    默认 auto：孤儿/未引用等可立即清理问题阻断（TREE_HYGIENE_FAILED），
+    已引用自定义基准面超阈值只告警并列入重建清单（不盲删）。
+    """
+    mode = _normalize_tree_hygiene_mode(args)
+    if mode == "off":
+        return
+    if sw_com._doc_type(doc) != sw_com.SW_DOC_PART:
+        return
+    try:
+        hygiene = _read_tree_hygiene(doc)
+    except Exception as exc:  # noqa: BLE001
+        detail = "树整洁检查读取失败：%s: %s" % (type(exc).__name__, exc)
+        checks.append(_check_row("tree_hygiene", False, "pass", "error", detail, status="fail"))
+        receipt["treeHygieneGate"] = {"mode": mode, "status": "error", "error": detail}
+        receipt["checks"] = checks
+        _raise_verify(receipt, "TREE_HYGIENE_CHECK_FAILED", detail)
+    gate = evaluate_tree_hygiene_gate(hygiene, mode)
+    receipt["treeHygiene"] = hygiene
+    receipt["treeHygieneGate"] = gate
+    if gate["status"] == "pass":
+        checks.append(_check_row("tree_hygiene", True, "pass", "pass", gate["detail"], status="pass"))
+        return
+    if gate["status"] == "warn":
+        checks.append(_check_row("tree_hygiene", True, "pass", "warn", gate["detail"], status="warn"))
+        return
+    checks.append(_check_row("tree_hygiene", False, "pass", "fail", gate["detail"], status="fail"))
+    receipt["checks"] = checks
+    receipt["refreshHint"] = ("先清孤儿草图/未引用参考几何（sketch_cleanup / feat_delete，分批回读 orphan=0）；"
+                              "已引用自定义基准面/草图超阈值需整洁重建，存量件可显式 treeHygieneMode='warn'；"
+                              "完成后 save 再 verify_delivery")
+    _raise_verify(receipt, "TREE_HYGIENE_FAILED", "树整洁门禁未通过：" + gate["detail"])
+
+
 def _normalize_sketch_gate_mode(args):
     raw = args.get("sketchGate", args.get("sketch_gate"))
     if raw is None:
@@ -1500,6 +1712,55 @@ def _check_sketch_gate(doc, args, receipt, checks):
     _raise_verify(receipt, "SKETCH_GATE_FAILED", "草图门禁未通过：" + gate["detail"])
 
 
+def _check_hole_acceptance(doc, args, receipt, checks):
+    """T54：verify_delivery 显式给期望孔清单时做孔位/相贯验收。
+
+    兼容旧调用：未给 holeExpectations/expectedHoles 时不加检查项、不改 verdict。
+    intersect_open 视为孔存在（需中间弧/相邻面/相交圆柱证据）；missing/partial/offset
+    默认 fail 阻断，传 holeAcceptanceMode="warn" 可降级为 warn 供自查。
+    """
+    raw = None
+    key = None
+    for k in ("holeExpectations", "hole_expectations", "expectedHoles", "expected_holes"):
+        if k in (args or {}) and args.get(k) not in (None, False, ""):
+            raw = args.get(k)
+            key = k
+            break
+    if raw is None:
+        return
+    import hole_acceptance
+    mode = str(args.get("holeAcceptanceMode") or args.get("hole_acceptance_mode") or "fail").strip().lower()
+    try:
+        obs = sw_com.hole_observations(doc)
+        result = hole_acceptance.evaluate(raw, obs)
+    except ValueError as exc:
+        raise sw_com.SwError("BAD_REQUEST：%s 非法：%s" % (key, exc))
+    except Exception as exc:  # noqa: BLE001
+        result = {"schema": hole_acceptance.SCHEMA, "ok": False, "pass": False,
+                  "total": 0, "accepted": 0, "holes": [], "warnings": [],
+                  "error": "%s: %s" % (type(exc).__name__, exc)}
+    receipt["holeAcceptance"] = result
+    counts = result.get("counts") or {}
+    detail = ("%d/%d 孔通过（%s）" % (result.get("accepted") or 0, result.get("total") or 0,
+                                   ", ".join("%s=%s" % (k, v) for k, v in counts.items() if v) or "无"))
+    bad_ids = [h.get("id") for h in (result.get("holes") or []) if not h.get("accepted")]
+    if bad_ids:
+        detail += "；未通过: " + ", ".join(str(x) for x in bad_ids[:12])
+    if result.get("ok") and result.get("pass"):
+        checks.append(_check_row("hole_acceptance", True, "pass", "pass", detail, status="pass"))
+        return
+    if mode in ("warn", "warning"):
+        checks.append(_check_row("hole_acceptance", True, "pass", "not_accepted", detail, status="warn"))
+        return
+    checks.append(_check_row("hole_acceptance", False, "pass", "not_accepted", detail, status="fail"))
+    receipt["checks"] = checks
+    _raise_verify(receipt, "HOLE_ACCEPTANCE_FAILED",
+                  "孔位/相贯验收未通过：%s（%d/%d 通过）"
+                  % (", ".join(str(x) for x in bad_ids[:12]) or result.get("error") or "unknown",
+                     result.get("accepted") or 0, result.get("total") or 0))
+
+
+@op
 def verify_delivery(args):
     """交付证据核验（S4）：比对最近若干 run 的 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次；诊断来源阻断，非诊断正式外观如 Hole Wizard 白色孔壁按 formal 告警放行；调色板同色但确认是正式配色时传 allow_color_override=true 豁免）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。回执带 timing 分阶段耗时（focus/statHash/receiptLookup/memoryDiag/snapshotBefore/close/open/snapshotAfter/compare/afterDiag/restore/persist/total）；reopen=true 且 reuse_reopen_if_unchanged=true 时，若盘上 sha256/size/mtime 与上次成功 reopen 回执一致则复用该回执并标 reopenSkipped=true（默认 false，完整重开）。"""
     args = args or {}
@@ -1619,8 +1880,19 @@ def verify_delivery(args):
     _check_diag_color(doc, receipt, checks, "memory", allow_color_override)
     _mark("memoryDiagMs", _t)
     _t = time.perf_counter()
+    _check_hole_acceptance(doc, args, receipt, checks)
+    _mark("holeAcceptanceMs", _t)
+    _t = time.perf_counter()
+    _check_tree_hygiene(doc, args, receipt, checks)
+    _mark("treeHygieneMs", _t)
+    _t = time.perf_counter()
     _check_sketch_gate(doc, args, receipt, checks)
     _mark("sketchGateMs", _t)
+    _t = time.perf_counter()
+    _check_pending_reviews(args, receipt, checks)
+    _mark("pendingReviewsMs", _t)
+    if any(row.get("status") == "warn" for row in checks):
+        receipt["verdict"] = "warn"
 
     if not reopen:
         return _return_verify(receipt)

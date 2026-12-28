@@ -12,9 +12,13 @@
 
 口径：
   · 纯函数、零 COM。不 import 任何 sw_* 模块。
-  · 剖视那条的坐标换算是**近似**：图纸点 ≈ 视图 Position + 模型点 × 视图比例。
-    视图带旋转/裁剪/局部遮挡时会有偏差，所以默认 `warn` 只告警；
-    要严格拦就显式传 `outlineGate="fail"`。
+  · 剖视那条的坐标换算有两条路，按可靠性：
+      1) 给 `model_center_mm`（模型 bbox 中心）→ 图纸点 = Position + (模型点 − 中心) × scale，
+         这是**精确**解：实测视图 Position 就是模型 bbox 中心的图纸落点，视图 outline 中心 == Position；
+      2) 没给 → 只算旧近似 Position + 模型点 × scale 供人看，**不参与越界判定**，
+         回 `unknown` + `SECTION_GATE_APPROX` 放行（不冒充通过）。原因是实机证明模型坐标原点并不在 Position 上
+         （合法剖切被误判越界 5.10 mm）；`GetSketch().ModelToSketchTransform` 那条也不通——
+         它的平移量是 −Position，映射到草图局部系而非图纸系。
   · 比例那条是硬规则（SolidWorks 自身也要求局部放大比例大于父视图），默认 `fail`。
   · 父视图比例/outline 读不到时判 `unknown`：不冒充通过，也不硬拦，交给调用方告警。
 """
@@ -26,6 +30,7 @@ DETAIL_SCALE_UNREADABLE = "VIEW_SCALE_UNREADABLE"
 DETAIL_SCALE_NOT_GREATER = "DETAIL_SCALE_NOT_GREATER"
 SECTION_OUTSIDE = "SECTION_OUTSIDE_PARENT_VIEW"
 SECTION_UNREADABLE = "VIEW_OUTLINE_UNREADABLE"
+SECTION_GATE_APPROX = "SECTION_GATE_APPROX_NO_CENTER"
 
 # 剖切端点允许外延（mm），来自 #102 的实测口径
 DEFAULT_OUTLINE_MARGIN_MM = 4.0
@@ -61,6 +66,21 @@ def _num(value):
     except (TypeError, ValueError):
         return None
     return out if out == out else None  # 排除 NaN
+
+
+def _num3(value):
+    """收成 2 或 3 个浮点的列表；不合法返回 None。"""
+    if value is None:
+        return None
+    try:
+        seq = [float(x) for x in value]
+    except (TypeError, ValueError):
+        return None
+    if len(seq) not in (2, 3):
+        return None
+    if len(seq) == 2:
+        seq.append(0.0)
+    return seq
 
 
 def _result(mode, status, code="", detail="", advice="", **extra):
@@ -111,6 +131,43 @@ def check_detail_scale(requested_scale, parent_scale, mode="fail",
                    **info)
 
 
+def transform_from_array_data(transform):
+    """把 `IMathTransform.ArrayData`（16 元）收成可用的浮点表；不合法返回 None。
+
+    SolidWorks 布局：[0..8] 3×3 旋转（列主序，`transform[3*axis + index]` 是第 axis
+    轴在第 index 方向的分量）、[9..11] 平移（**米**）、[12] 缩放，其余不用。
+    """
+    try:
+        seq = [float(x) for x in (transform or [])]
+    except (TypeError, ValueError):
+        return None
+    return seq if len(seq) >= 13 else None
+
+
+def map_point_mm(point_mm, transform):
+    """模型点（mm）→ 图纸点（mm）：p' = (R·p_m · scale + T) × 1000。失败返回 None。
+
+    与 `solidworks-automation-skill` `scripts/sw_drawing_views.py` 的 `_mapped_point`
+    同语义：入参模型坐标是毫米，先除以 1000 进米制再套变换，出来乘回毫米。
+    """
+    m = transform_from_array_data(transform)
+    if m is None:
+        return None
+    try:
+        x = float(point_mm[0]) / 1000.0
+        y = float(point_mm[1]) / 1000.0
+        z = (float(point_mm[2]) / 1000.0) if len(point_mm) > 2 else 0.0
+    except (TypeError, ValueError, IndexError):
+        return None
+    out = []
+    for index in range(3):
+        total = 0.0
+        for axis, value in enumerate((x, y, z)):
+            total += value * m[3 * axis + index]
+        out.append((total * m[12] + m[9 + index]) * 1000.0)
+    return out
+
+
 def _line_points(line_mm):
     """把 [[x1,y1],[x2,y2]] 或 [x1,y1,x2,y2] 归一成 ((x1,y1),(x2,y2))；不合法返回 None。"""
     if line_mm is None:
@@ -134,11 +191,17 @@ def _line_points(line_mm):
     return None
 
 
-def check_section_inside(line_mm, view, mode="warn", margin_mm=DEFAULT_OUTLINE_MARGIN_MM):
+def check_section_inside(line_mm, view, mode="warn", margin_mm=DEFAULT_OUTLINE_MARGIN_MM,
+                         model_center_mm=None, transform=None):
     """剖切线两端是否落在父视图 outline 内（允许外延 margin_mm）。
 
     view：`sw_com._drawing_views()` 的单项，需要 name/outlineMm/positionMm/scale。
-    换算：图纸点 ≈ positionMm[:2] + 模型点 × scale。
+    model_center_mm：模型 bbox 中心（mm，2 或 3 元）。给了就是精确判定。
+      剖切线是 2D 且不知道对应哪两个模型轴，故 (x,y)/(x,z)/(y,z) 三对都算，取越界最小者，
+      回包 `axes` 说明最后用了哪两个轴。
+    transform：父视图 `GetSketch().ModelToSketchTransform.ArrayData`（16 元）。
+      实机证明它的平移量是 −Position、映射到草图局部系而非图纸系，**不参与判定**；
+      传进来只记 `transformSeen` 便于诊断。
     """
     mode = normalize_mode(mode, default="warn")
     margin = _num(margin_mm)
@@ -147,7 +210,8 @@ def check_section_inside(line_mm, view, mode="warn", margin_mm=DEFAULT_OUTLINE_M
     view = view or {}
     name = str(view.get("name") or "")
     points = _line_points(line_mm)
-    info = {"view": name, "marginMm": margin, "lineMm": None, "paperMm": None}
+    info = {"view": name, "marginMm": margin, "lineMm": None, "paperMm": None,
+            "transformSeen": bool(transform)}
     if points:
         info["lineMm"] = [list(points[0]), list(points[1])]
     if mode == "off":
@@ -182,22 +246,55 @@ def check_section_inside(line_mm, view, mode="warn", margin_mm=DEFAULT_OUTLINE_M
     left, right = min(ox1, ox2), max(ox1, ox2)
     bottom, top = min(oy1, oy2), max(oy1, oy2)
 
-    paper = []
-    worst = 0.0
-    worst_point = None
-    for (mx, my) in points:
-        px = vx + mx * scale
-        py = vy + my * scale
-        paper.append([round(px, 3), round(py, 3)])
-        # 相对 outline 真实边界的越出量（0 = 在框内）
-        over = max(left - px, px - right, bottom - py, py - top)
-        over = max(0.0, over)
-        if over > worst:
-            worst = over
-            worst_point = [round(px, 3), round(py, 3)]
+    # 换算策略（按可靠性排序）：
+    # 1) 给了模型 bbox 中心 → 图纸点 = Position + (模型点 - 中心) × scale；
+    #    Position 实测就是"模型 bbox 中心在图纸上的落点"（视图 outline 中心 == Position），
+    #    这是精确解。剖切线是 2D，不知道对应哪两个模型轴，故三对轴都算，取越界最小者。
+    # 2) 都没有 → 旧近似 Position + 模型点 × scale 只用来**提示**，不参与判定：
+    #    实机证明模型坐标原点并不落在 Position 上，用它判越界会把合法剖切误判成越界
+    #    （实测 5.10 mm，矩阵路径同样不通：ModelToSketchTransform 的平移量是 −Position，
+    #    映射到的是草图局部系而不是图纸系）。
+    center = _num3(model_center_mm)
+    info["mapping"] = "exact" if center else "approx-note-only"
+    info["modelCenterMm"] = [round(v, 3) for v in center] if center else None
+
+    def _paper_of(pairs, cx, cy):
+        out_pts, over_worst, over_pt = [], 0.0, None
+        for (mx, my) in points:
+            px = vx + (mx - cx) * scale
+            py = vy + (my - cy) * scale
+            out_pts.append([round(px, 3), round(py, 3)])
+            over = max(0.0, max(left - px, px - right, bottom - py, py - top))
+            if over > over_worst:
+                over_worst, over_pt = over, [round(px, 3), round(py, 3)]
+        return out_pts, over_worst, over_pt
+
+    if center:
+        c = [center[0], center[1], center[2] if len(center) > 2 else 0.0]
+        best = None
+        for ia, ib in ((0, 1), (0, 2), (1, 2)):
+            pts, over_w, over_p = _paper_of(points, c[ia], c[ib])
+            if best is None or over_w < best[1]:
+                best = (pts, over_w, over_p, (ia, ib))
+        paper, worst, worst_point, (ia, ib) = best
+        info["axes"] = ["xyz"[ia], "xyz"[ib]]
+        info["method"] = "model_center"
+    else:
+        paper = []
+        for (mx, my) in points:
+            paper.append([round(vx + mx * scale, 3), round(vy + my * scale, 3)])
+        worst, worst_point = 0.0, None
+        info["method"] = "position_plus_scale_approx"
     info["paperMm"] = paper
     info["viewBoxMm"] = [round(left, 3), round(bottom, 3), round(right, 3), round(top, 3)]
     info["maxOverMm"] = round(worst, 3)
+    if not center:
+        return _result(mode, "unknown", SECTION_GATE_APPROX,
+                       "没拿到模型 bbox 中心，剖切越界判定跳过（只给近似落点）："
+                       "近似式以视图 Position 当模型原点，会误判；要真正拦越界请传 centerMm",
+                       "传 modelCenterMm（模型 bbox 中心，mm，可从 inspect 的 bbox 取），"
+                       "或换 outlineGate=\"off\" 显式关闭",
+                       **info)
     if worst <= margin + 1e-9:
         note = "剖切线两端都在父视图 %s 范围内" % (name or "?")
         if worst > 0:

@@ -2,14 +2,14 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 104,
-    "ops": 144,
+    "tools": 105,
+    "ops": 145,
     "mcpTools": 3,
     "opOnly": 40,
     "byPackage": {
       "core": {
-        "tools": 31,
-        "ops": 62
+        "tools": 32,
+        "ops": 63
       },
       "feature": {
         "tools": 25,
@@ -62,12 +62,12 @@
     "file_folder",
     "file_index",
     "file_rename",
+    "final_rebuild",
     "health_check",
     "journal",
     "journal_mark",
     "lookup_api",
     "mesh_to_surface",
-    "motion",
     "recover",
     "ref_geometry",
     "ref_overlay",
@@ -801,6 +801,19 @@
       ],
       "support": {
         "level": "stable"
+      }
+    },
+    {
+      "name": "sw_forge_motion",
+      "package": "core",
+      "file": "packages/core/lib/tools/motion.js",
+      "ops": [
+        "motion"
+      ],
+      "support": {
+        "level": "beta",
+        "reason": "对应 core 装配域 motion op：运动算例列表/配置/马达/计算/播放/结果采样；行星齿轮箱实机验证时长/帧率/循环与旋转马达，线性马达与 AVI 导出未全量验收",
+        "since": "0.2.6"
       }
     },
     {
@@ -1547,7 +1560,7 @@
       "name": "drawing_dimensions",
       "package": "drawing",
       "file": "packages/drawing/py/ops_drawing.py",
-      "doc": "工程图尺寸清单：list / delete / move（含图纸视图上的草图尺寸）。",
+      "doc": "工程图尺寸清单：list / delete / move / arrange（含图纸视图上的草图尺寸）。",
       "support": {
         "level": "stable"
       }
@@ -1885,6 +1898,17 @@
       }
     },
     {
+      "name": "final_rebuild",
+      "package": "core",
+      "file": "packages/core/py/ops_final_rebuild.py",
+      "doc": "T58 定稿重建：plan / freeze / rebuild / verify / apply / rollback / cleanup / facts。",
+      "support": {
+        "level": "beta",
+        "reason": "T58 定稿重建：plan 只读方案、verify 容差校验、apply 备份原子替换可用；M2 首版规则重建（facts/棱柱拉伸+简单圆孔/同轴台阶回转体/面覆盖率）已接入，复杂特征待后续切片",
+        "since": "0.2.7"
+      }
+    },
+    {
       "name": "gb_lookup",
       "package": "drawing",
       "file": "packages/drawing/py/ops_gb.py",
@@ -2167,7 +2191,7 @@
       "name": "motion",
       "package": "core",
       "file": "packages/core/py/ops_motion.py",
-      "doc": "运动算例（Motion Study）：list/create/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi。",
+      "doc": "运动算例（Motion Study）：list/create/set_config/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi。",
       "support": {
         "level": "beta",
         "reason": "仅作用于装配体；本机 SaveToAVI 恒回 false，动画导出路径受限",
@@ -2620,21 +2644,21 @@
     "counts": {
       "tools": {
         "stable": 90,
-        "beta": 14,
+        "beta": 15,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
         "stable": 120,
-        "beta": 23,
+        "beta": 24,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
         "stable": 210,
-        "beta": 37,
+        "beta": 39,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
@@ -2685,6 +2709,11 @@
         "level": "beta",
         "reason": "实体轮廓本机不可用（SWEEP_CUT_NO_SOLID_PROFILE）；仅空心/圆截面+路径场景已验证",
         "since": "0.2.3"
+      },
+      "final_rebuild": {
+        "level": "beta",
+        "reason": "T58 定稿重建：plan 只读方案、verify 容差校验、apply 备份原子替换可用；M2 首版规则重建（facts/棱柱拉伸+简单圆孔/同轴台阶回转体/面覆盖率）已接入，复杂特征待后续切片",
+        "since": "0.2.7"
       },
       "import_step": {
         "level": "beta",
@@ -2775,6 +2804,11 @@
         "level": "beta",
         "reason": "实体轮廓本机不可用（SWEEP_CUT_NO_SOLID_PROFILE）；仅空心/圆截面+路径场景已验证",
         "since": "0.2.3"
+      },
+      "sw_forge_motion": {
+        "level": "beta",
+        "reason": "对应 core 装配域 motion op：运动算例列表/配置/马达/计算/播放/结果采样；行星齿轮箱实机验证时长/帧率/循环与旋转马达，线性马达与 AVI 导出未全量验收",
+        "since": "0.2.6"
       },
       "sw_import_step": {
         "level": "beta",

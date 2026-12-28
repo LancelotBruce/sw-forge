@@ -375,6 +375,19 @@ def dwg_detail_view(args):
         info["positionErrorMm"] = err
     sw_com._clear_selection(drw)
 
+    # T28 ③：建后回读（父子关系/label/位置/比例/局部圆），不一致只报不删视图
+    verify = None
+    try:
+        evidence = sw_com.read_derived_view(target_obj)
+        verify = sw_com.verify_derived(
+            {"kind": "detail", "parentName": parent["name"],
+             "label": info.get("label") or label, "positionMm": [px, py], "scale": scale},
+            evidence)
+        verify["evidence"] = evidence
+    except Exception as exc:  # noqa: BLE001
+        verify = {"status": "unknown", "ok": False,
+                  "failures": ["建后回读异常：%s" % exc], "checks": {}}
+
     return {
         "ok": True,
         "op": "dwg_detail_view",
@@ -389,6 +402,7 @@ def dwg_detail_view(args):
         "label": info.get("label") or label,
         "labelAuto": label_auto,
         "view": info,
+        "verify": verify,
         "newViews": [v["name"] for v in new_ones],
         "views": [v["name"] for v in views_after],
     }

@@ -4,9 +4,10 @@
  * 与 sw_forge_build 的 sketch 步骤的区别：那个只能画在 front/top/right 基准面上，
  * 这个能画在任意实体面上（顶面、孔壁面、回转面……），孔位/筋位/异形定位都靠它。
  *
- * 坐标：entities 里的点一律给模型空间 [x,y,z] mm；Python 侧用
- * ISketch.ModelToSketchTransform 换算成草图局部坐标再画——不换算的话，
- * top 面上 [x,0,z] 的点会全挤成一条线，SW 静默丢弃空草图。
+ * 坐标：entities 里的点由 coords 显式指定语义（2026-12-28）：
+ *   auto（默认）2 元点按草图局部 [u,v]，3 元点按模型 [x,y,z] mm；
+ *   local 一律草图局部 [u,v]/[u,v,0]；model 一律 3 元模型坐标。
+ * Python 侧用 ModelToSketchTransform 换算，回包同时给模型 mm 与草图局部 mm。
  */
 
 import { defineTool } from '../registry.js'
@@ -101,7 +102,7 @@ export function makeSketchTool({ call }) {
         },
         entities: {
           type: 'array',
-          description: '草图图元，至少一个；点一律模型空间 mm',
+          description: '草图图元，至少一个；点坐标语义由 coords 决定（默认 auto：2 元=草图局部，3 元=模型 mm）',
           items: {
             type: 'object',
             properties: {
@@ -238,6 +239,15 @@ export function makeSketchTool({ call }) {
             additionalProperties: false,
           },
         },
+        coords: {
+          type: 'string',
+          enum: ['auto', 'local', 'model'],
+          description:
+            '点坐标语义，默认 auto：2 元点按草图局部 [u,v]，3 元点按模型 [x,y,z] mm 并校平面；' +
+            'local 全部按草图局部（3 元须 z≈0）；model 全部必须是 3 元模型坐标。' +
+            '回包 coordinate_map 同时给 input / sketch_local_mm / model_mm；' +
+            'spatialFrame.origin_mm 是实际草图原点（不一定是面心），面心见 face_center_mm/face_frame。',
+        },
         doc: { type: 'string', description: '目标文档名或路径，留空用当前活动文档' },
       },
       additionalProperties: false,
@@ -257,6 +267,28 @@ export function makeSketchTool({ call }) {
           `面法向: (${d.face_normal.map((v) => Math.round(v * 100) / 100).join(', ')})`,
           `图元: ${JSON.stringify(d.entities)}`,
         ]
+        if (d.coords_mode) {
+          const c = d.coords_counts ?? {}
+          lines.push(
+            `坐标模式: 请求 ${d.coords_requested} → 生效 ${d.coords_mode}` +
+            `（2元点 ${c['2d'] ?? 0} / 3元点 ${c['3d'] ?? 0}）`
+          )
+          if (Array.isArray(d.coordinate_map) && d.coordinate_map.length) {
+            const sample = d.coordinate_map.slice(0, 6).map((p) => {
+              const fmt = (a) => `[${(a || []).map((v) => Math.round(v * 1000) / 1000).join(', ')}]`
+              return `#${p.entity}.${p.field} ${p.input_kind}输入${fmt(p.input)} → 局部${fmt(p.sketch_local_mm)} / 模型${fmt(p.model_mm)} mm`
+            })
+            lines.push(`坐标回读: ${sample.join('；')}${d.coordinate_map.length > 6 ? ` 等 ${d.coordinate_map.length} 点` : ''}`)
+          }
+        }
+        if (d.sketch_origin_mm || d.spatialFrame?.origin_mm) {
+          const so = d.sketch_origin_mm || d.spatialFrame.origin_mm
+          lines.push(`草图坐标系原点（实际）: (${so.map((v) => Math.round(v * 1000) / 1000).join(', ')}) mm — 由变换矩阵解出，通常≠面心`)
+        }
+        if (d.face_frame?.origin_mm) {
+          const ff = d.face_frame.origin_mm
+          lines.push(`面心参考帧原点: (${ff.map((v) => Math.round(v * 1000) / 1000).join(', ')}) mm`)
+        }
         if (d.constraints) {
           const c = d.constraints
           lines.push(

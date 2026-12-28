@@ -20,6 +20,7 @@ docs 口径：
   · sketch_info 是只读，`doc` 可省（落到活动文档）。
 """
 
+import hashlib
 import math
 import time
 
@@ -42,6 +43,22 @@ _CLEANUP_BUDGET_MAX_S = 130.0
 
 def _cleanup_time_budget(args) -> float:
     raw = args.get("time_budget_s", args.get("time_budget"))
+    if raw is None and ("budgetMs" in args or "budget_ms" in args):
+        raw_ms = args.get("budgetMs", args.get("budget_ms"))
+        if isinstance(raw_ms, bool):
+            raise sw_com.SwError("BAD_REQUEST：budgetMs 必须是正数（毫秒），不能是布尔值")
+        try:
+            ms = float(raw_ms)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("BAD_REQUEST：budgetMs 必须是数字（毫秒），收到 %r" % (raw_ms,)) from exc
+        if not math.isfinite(ms) or ms <= 0:
+            raise sw_com.SwError("BAD_REQUEST：budgetMs 必须大于 0 毫秒（收到 %r）" % (raw_ms,))
+        if ms > _CLEANUP_BUDGET_MAX_S * 1000.0:
+            raise sw_com.SwError(
+                "BAD_REQUEST：budgetMs=%.0f 超过安全上限 %.0f 毫秒（桥 op 总超时 180s，"
+                "需留时间回读并回包）；请拆成多次调用或减小预算"
+                % (ms, _CLEANUP_BUDGET_MAX_S * 1000.0))
+        return ms / 1000.0
     if raw is None:
         return _CLEANUP_BUDGET_DEFAULT_S
     if isinstance(raw, bool):
@@ -58,6 +75,83 @@ def _cleanup_time_budget(args) -> float:
             "需留时间回读并回包）；请拆成多次调用或减小预算"
             % (val, _CLEANUP_BUDGET_MAX_S))
     return val
+
+
+def _cleanup_batch_size(args) -> int:
+    raw = args.get("batch_size", args.get("batchSize", 1))
+    if raw is None:
+        return 1
+    if isinstance(raw, bool):
+        raise sw_com.SwError("BAD_REQUEST：batchSize 必须是整数 1 或 2（不能是布尔值）")
+    try:
+        val_f = float(raw)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("BAD_REQUEST：batchSize 必须是整数 1 或 2，收到 %r" % (raw,)) from exc
+    if not math.isfinite(val_f) or val_f != int(val_f):
+        raise sw_com.SwError("BAD_REQUEST：batchSize 必须是整数 1 或 2，收到 %r" % (raw,))
+    val = int(val_f)
+    if val not in (1, 2):
+        raise sw_com.SwError(
+            "BAD_REQUEST：batchSize 只支持 1 或 2（短批上限 2，避免单次 rollback 超时；收到 %r）" % (raw,))
+    return val
+
+
+def _stable_batch_id(prefix: str, doc_label: str, names) -> str:
+    ordered = [str(n) for n in (names or [])]
+    payload = "\n".join([str(prefix), str(doc_label or ""), *ordered])
+    return "%s-%s" % (prefix, hashlib.sha1(payload.encode("utf-8")).hexdigest()[:12])
+
+
+def _unused_reference_geometry(doc, rows=None, orphan_names=None):
+    """按 inspect.treeHygiene 同口径数未引用参考几何；读不到回 (None, [])。
+
+    口径：前 3 个 RefPlane 视为 SW 默认基准面；其余 RefPlane / RefAxis /
+    RefPoint|RefCurve|RefSurface 用 FeatureByName→GetChildren 判断，子特征为 0
+    才算未引用；读不到该节点时跳过（不拿 0 冒充未引用）。
+    """
+    try:
+        if rows is None:
+            rows = _top_features(doc)
+        planes, refs = [], []
+        for r in rows:
+            tp = r.get("type")
+            nm = r.get("name")
+            if not nm or tp == "?":
+                continue
+            if tp == "RefPlane":
+                planes.append(nm)
+            elif tp in ("RefAxis", "RefPoint", "RefCurve", "RefSurface"):
+                refs.append(nm)
+        custom = planes[3:]
+        fn = getattr(doc, "FeatureByName", None)
+        if not callable(fn):
+            return (0, []) if not (custom or refs) else (None, [])
+        unused = []
+        for nm in custom + refs:
+            try:
+                feat = fn(nm)
+            except Exception:  # noqa: BLE001
+                continue
+            if feat is None:
+                continue
+            try:
+                raw = sw_com._value(feat, "GetChildren")
+            except Exception:  # noqa: BLE001
+                continue
+            if raw is None:
+                cnt = 0
+            elif isinstance(raw, (list, tuple)):
+                cnt = sum(1 for x in raw if x is not None)
+            else:
+                try:
+                    cnt = len(list(raw))
+                except TypeError:
+                    cnt = 1
+            if cnt == 0:
+                unused.append(str(nm))
+        return len(unused), unused
+    except Exception:  # noqa: BLE001
+        return None, []
 
 # ------------------------------------------------------------ 内部
 
@@ -401,11 +495,17 @@ def sketch_cleanup(args):
     args:
       doc      必填（本 op 不在 doc_guard 写名单里，自己强制）
       dry_run  true 只列出孤儿，不动模型
-      time_budget_s  本次清理的软预算（秒，默认 90，上限 130；默认留出总回读余量）；逐张短批删除，
-                 到点安全停止并回 stoppedEarly/partial/pending，不拖到桥超时
+      time_budget_s  本次清理的软预算（秒，默认 90，上限 130；默认留出总回读余量）
+      budgetMs 软预算的毫秒别名（与 time_budget_s 二选一，上限 130000）
+      batchSize     短批大小（1 或 2，默认 1；逐张/两张一调用 rollback，批间查预算）
+      batch_size    batchSize 的 snake_case 别名
+      rebind_doc   由桥/运行时处理（绑定失配时在回读确认同一文档后使用）
 
     判据：顶层草图特征（ProfileFeature / 3DProfileFeature）的名字不出现在
     任何顶层特征的子特征链（GetFirstSubFeature → GetNextSubFeature）里。
+    每张删除前复查实时孤儿身份：被引用的草图 skipped/referenced，不删；
+    已消失 skipped/alreadyMissing；不在草图类型 skipped/notOrphan。
+    预算到边界安全停止，回 partial/completed/remaining/pending，供续跑。
     """
     doc_arg = str(args.get("doc") or "").strip()
     if not doc_arg:
@@ -417,25 +517,43 @@ def sketch_cleanup(args):
         raise sw_com.SwError("BAD_REQUEST：sketch_cleanup 只支持零件文档")
     dry = bool(args.get("dry_run", False))
     time_budget_s = _cleanup_time_budget(args)
+    batch_size = _cleanup_batch_size(args)
 
     table = _top_features(doc)
     consumed = _consumed_names(doc)
     sketches = [row["name"] for row in table if row["type"] in SKETCH_TYPES]
     orphans = [n for n in sketches if n not in consumed]
+    doc_label = _doc_title(doc)
+    batch_id = _stable_batch_id("skclean", doc_label, orphans)
+    target_digest = hashlib.sha1("\n".join(orphans).encode("utf-8")).hexdigest()[:12]
     result = {
-        "doc": _doc_title(doc),
+        "doc": doc_label,
         "sketchCount": len(sketches),
         "consumedCount": len(sketches) - len(orphans),
-        "orphans": orphans,
+        "orphans": list(orphans),
         "orphanSketches": list(orphans),
         "dryRun": dry,
         "deleted": [],
-        "remaining": orphans,
+        "remaining": list(orphans),
         "shortBatch": True,
-        "batchSize": 1,
+        "batchSize": batch_size,
+        "batchId": batch_id,
+        "targetDigest": target_digest,
+        "targetSummary": {"kind": "orphanSketch", "count": len(orphans), "targets": list(orphans)},
+        "results": [],
+        "pending": [],
+        "completed": [],
+        "completedCount": 0,
+        "partial": False,
+        "stoppedEarly": False,
+        "stopReason": None,
         "timeBudgetSec": time_budget_s,
     }
     if dry or not orphans:
+        unused_n, unused_names = _unused_reference_geometry(doc, table, orphans)
+        result["orphanCount"] = len(orphans)
+        result["unusedReferenceGeometry"] = unused_names
+        result["unusedReferenceGeometryCount"] = unused_n
         return result
 
     vol_before = _volume_mm3(doc)
@@ -445,57 +563,130 @@ def sketch_cleanup(args):
     pending = []
     stop_reason = None
     stopped_early = False
-    for idx, name in enumerate(orphans):
+
+    for start in range(0, len(orphans), batch_size):
+        chunk = orphans[start:start + batch_size]
         if time.monotonic() - started >= time_budget_s:
-            pending = list(orphans[idx:])
+            pending = list(orphans[start:])
             stop_reason = "time_budget"
             stopped_early = True
             break
+
+        # 短批写前复查：每批只看一次实时树/消耗集合，再决定这一批里谁可删。
+        live_rows = _top_features(doc)
+        live_names = {row["name"] for row in live_rows}
+        live_sketch_names = {row["name"] for row in live_rows if row["type"] in SKETCH_TYPES}
+        live_consumed = _consumed_names(doc)
+        active = []
+        for name in chunk:
+            t_skip = time.monotonic()
+            if name not in live_names:
+                results.append({
+                    "name": name, "kind": "orphanSketch", "removed": False,
+                    "status": "skipped", "skipReason": "alreadyMissing",
+                    "code": "ALREADY_MISSING", "error": None,
+                    "message": "目标已不在树里（幂等跳过）",
+                    "elapsed": 0.0, "elapsedMs": 0.0,
+                })
+                continue
+            if name not in live_sketch_names:
+                results.append({
+                    "name": name, "kind": "orphanSketch", "removed": False,
+                    "status": "skipped", "skipReason": "notOrphan",
+                    "code": "NOT_SKETCH", "error": None,
+                    "message": "目标不是草图类型，不按孤儿草图删除",
+                    "elapsed": round(max(0.0, time.monotonic() - t_skip), 3),
+                    "elapsedMs": round(max(0.0, time.monotonic() - t_skip) * 1000.0, 1),
+                })
+                continue
+            if name in live_consumed:
+                results.append({
+                    "name": name, "kind": "orphanSketch", "removed": False,
+                    "status": "skipped", "skipReason": "referenced",
+                    "code": "REFERENCED_SKETCH", "error": None,
+                    "message": "草图已被特征消耗/引用，不删",
+                    "elapsed": round(max(0.0, time.monotonic() - t_skip), 3),
+                    "elapsedMs": round(max(0.0, time.monotonic() - t_skip) * 1000.0, 1),
+                })
+                continue
+            active.append(name)
+        if not active:
+            continue
+
         t0 = time.monotonic()
         raw_removed = []
-        err = None
-        removed = False
+        exc = None
         try:
-            raw_removed = sw_com.rollback(doc, [name]) or []
+            raw_removed = sw_com.rollback(doc, active) or []
             raw_removed_all.extend(raw_removed)
-            names_now = {row["name"] for row in _top_features(doc)}
-            removed = bool(name in raw_removed or name not in names_now)
-            if not removed:
-                err = "仍留在树里（被引用/压缩/选不中或删除未生效）"
-        except Exception as exc:  # noqa: BLE001
-            err = "%s: %s" % (type(exc).__name__, str(exc)[:300])
+        except Exception as e:  # noqa: BLE001
+            exc = e
         elapsed = max(0.0, time.monotonic() - t0)
-        results.append({
-            "name": name, "kind": "orphanSketch", "removed": bool(removed),
-            "elapsed": round(elapsed, 3), "elapsedMs": round(elapsed * 1000.0, 1),
-            "error": err,
-        })
+        names_now = {row["name"] for row in _top_features(doc)}
+        for name in active:
+            removed = name not in names_now
+            if removed:
+                results.append({
+                    "name": name, "kind": "orphanSketch", "removed": True,
+                    "status": "deleted", "skipReason": None,
+                    "code": None, "error": None, "message": None,
+                    "elapsed": round(elapsed, 3), "elapsedMs": round(elapsed * 1000.0, 1),
+                })
+            else:
+                code = "COM_ERROR" if exc is not None else "NOT_REMOVED"
+                err = ("%s: %s" % (type(exc).__name__, str(exc)[:300])
+                       if exc is not None else
+                       "仍留在树里（被引用/压缩/选不中或删除未生效）")
+                results.append({
+                    "name": name, "kind": "orphanSketch", "removed": False,
+                    "status": "failed", "skipReason": None,
+                    "code": code, "error": err, "message": err,
+                    "elapsed": round(elapsed, 3), "elapsedMs": round(elapsed * 1000.0, 1),
+                })
+        if exc is not None:
+            pending.extend(orphans[start + batch_size:])
+            stop_reason = "error"
+            stopped_early = True
+            break
+
     table2 = _top_features(doc)
-    names2 = {row["name"] for row in table2}
-    result["deleted"] = [n for n in orphans if n not in names2]
-    result["remaining"] = [n for n in orphans if n in names2]
-    result["orphanSketches"] = list(result["remaining"])
+    consumed2 = _consumed_names(doc)
+    sketches2 = [row["name"] for row in table2 if row["type"] in SKETCH_TYPES]
+    orphans_after = [n for n in sketches2 if n not in consumed2]
+    result["deleted"] = [r["name"] for r in results if r.get("status") == "deleted"]
+    result["remaining"] = list(orphans_after)
+    result["orphanSketches"] = list(orphans_after)
     result["results"] = results
     result["pending"] = pending
+    result["completed"] = [r["name"] for r in results
+                           if r.get("status") in ("deleted", "skipped")]
+    result["completedCount"] = len(result["completed"])
+    result["orphanCount"] = len(orphans_after)
     result["stoppedEarly"] = stopped_early
-    result["partial"] = bool(stopped_early or (result["deleted"] and result["remaining"]))
     result["stopReason"] = stop_reason
+    result["partial"] = bool(stopped_early or orphans_after or any(
+        r.get("status") == "failed" for r in results))
     result["elapsedSec"] = round(max(0.0, time.monotonic() - started), 3)
     result["volumeBeforeMm3"] = vol_before
     result["volumeAfterMm3"] = _volume_mm3(doc)
     if vol_before is not None and result["volumeAfterMm3"] is not None:
         result["volumeDeltaMm3"] = round(result["volumeAfterMm3"] - vol_before, 4)
     result["removedRaw"] = raw_removed_all
+    unused_n, unused_names = _unused_reference_geometry(doc, table2, orphans_after)
+    result["unusedReferenceGeometry"] = unused_names
+    result["unusedReferenceGeometryCount"] = unused_n
     if stopped_early:
         result["message"] = (
-            "达到时间预算/异常，已安全停止（%s），已删 %d 张，未处理 %d 张：%s；可再次调用接着清"
-            % (stop_reason or "stopped", len(result["deleted"]), len(result["remaining"]),
-               "、".join(result["remaining"]) or "无"))
+            "达到时间预算/异常，已安全停止（%s），已删 %d 张，未处理 %d 张：%s；"
+            "先 inspect.treeHygiene/status 回读，确认同一文档后带 rebind_doc:true 只续跑 remaining"
+            % (stop_reason or "stopped", len(result["deleted"]), len(pending),
+               "、".join(pending) or "无"))
         return result
     if result["remaining"]:
         raise sw_com.SwError(
             "CLEANUP_FAILED：%s 没删掉（已删 %s）" % (", ".join(result["remaining"]),
                                                    ", ".join(result["deleted"]) or "-"))
+    result["message"] = "已清理 %d 张孤儿草图，剩余 0 张" % len(result["deleted"])
     return result
 
 

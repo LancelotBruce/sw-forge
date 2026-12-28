@@ -60,6 +60,7 @@ from sw_read import (
     mass_properties,
     part_box_mm,
     rollback,
+    solid_box_mm,
     tree_items,
 )
 from sw_datum import (
@@ -101,13 +102,34 @@ def _profile_spatial_frame(profile) -> dict[str, Any] | None:
 def _resolve_spatial_direction(reverse: bool, direction: Any,
                                frame: dict[str, Any] | None,
                                base_axis: str = "+n") -> tuple[bool, dict[str, Any] | None]:
-    """T30：direction（+n/-n/+u…/世界轴/矢量）优先于老 reverse；非法方向写前阻断。"""
+    """T30/P1：direction（+n/-n/+u…/世界轴/矢量）优先于老 reverse；非法方向写前阻断。
+
+    P1 方向预检：线性拉伸/切除只能沿草图法向 ±n；显式 direction 与法向斜交
+    （不是 ±法向）或与显式 reverse=true 互相矛盾时，不静默折算成 reverse，
+    直接报 DIRECTION_CONFLICT。老调用只传 reverse 时行为不变。
+    """
     if direction is None:
         return bool(reverse), None
     try:
         resolved = spatial.resolve_linear_direction(direction, frame, base_axis)
     except spatial.SpatialError as exc:
         raise SwError("%s：%s" % (exc.code, exc.message)) from exc
+    dot = float(resolved.get("dot") or 0.0)
+    if abs(dot) < 1.0 - 1e-3:
+        angle = math.degrees(math.acos(max(-1.0, min(1.0, abs(dot)))))
+        base_vec = resolved.get("baseVector")
+        raise SwError(
+            "DIRECTION_CONFLICT：direction=%r 与草图法向/面法向 %s 不共线"
+            "（夹角约 %.1f°，|dot|=%.4f，方向矢量 %s，法向矢量 %s）。"
+            "线性拉伸/切除只能沿 ±法向，请改用 reverse=bool、direction='+n'/'-n' "
+            "或与法向平行的世界轴/矢量，不能拿斜向方向凑符号。"
+            % (direction, base_axis, angle, abs(dot),
+               resolved.get("vector"), base_vec))
+    if bool(reverse) and not bool(resolved["reverse"]):
+        raise SwError(
+            "DIRECTION_CONFLICT：同时给了 reverse=true 与 direction=%r"
+            "（按法向解析实际 reverse=false），二者冲突；方向参数与 reverse 只留一个。"
+            % (direction,))
     return bool(resolved["reverse"]), resolved
 
 
@@ -563,6 +585,677 @@ def _rollback_created_feature(doc, feature_name: str) -> list[str]:
         return []
 
 
+def _try_mass_state(doc):
+    """尽力读体积/质心（mm）；读不到返回 None（不把方向证据/零去料预检变成主流程故障）。"""
+    try:
+        mp = mass_properties(doc) or {}
+        raw = mp.get("volume_mm3")
+        if raw is None:
+            return None
+        center = mp.get("center_mm")
+        if center is not None and len(center) >= 3:
+            center = [float(center[0]), float(center[1]), float(center[2])]
+        else:
+            center = None
+        return {"volumeMm3": float(raw), "centerMm": center}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _try_volume_mm3(doc):
+    """尽力读体积；读不到返回 None（不把朝料/零去料预检变成主流程故障）。"""
+    state = _try_mass_state(doc)
+    return state["volumeMm3"] if state is not None else None
+
+
+def _profile_material_samples_mm(profile, frame) -> list[list[float]]:
+    """取草图关键点（圆/矩形/多边形取已有点 + 形心）投到模型，作朝料射线采样点。"""
+    if not isinstance(frame, dict):
+        return []
+    origin = frame.get("origin_mm")
+    u = frame.get("u")
+    v = frame.get("v")
+    if not (origin and u and v):
+        return []
+    try:
+        sk = _value(profile, "GetSpecificFeature2")
+        pts = list(_value(sk, "GetSketchPoints2") or [])
+    except Exception:  # noqa: BLE001
+        return []
+    local = []
+    for pt in pts:
+        try:
+            x = float(_value(pt, "X")) / MM
+            y = float(_value(pt, "Y")) / MM
+        except Exception:  # noqa: BLE001
+            try:
+                x = float(pt[0]) / MM
+                y = float(pt[1]) / MM
+            except Exception:  # noqa: BLE001
+                continue
+        local.append([x, y])
+    if not local:
+        return []
+    if len(local) > 1:
+        n = float(len(local))
+        local.append([sum(p[0] for p in local) / n, sum(p[1] for p in local) / n])
+    out: list[list[float]] = []
+    seen: set[tuple[float, float, float]] = set()
+    for x, y in local:
+        p = [round(float(origin[i]) + x * float(u[i]) + y * float(v[i]), 4) for i in range(3)]
+        key = (round(p[0], 3), round(p[1], 3), round(p[2], 3))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(p)
+        if len(out) >= 12:
+            break
+    return out
+
+
+def _ray_hits_face(doc, origin_mm, direction, eps_mm: float = 0.05):
+    """沿 direction 从点前探一小步用 SelectByRay 打一条到面的射线。
+
+    返回 True/False；探测接口不可用时返回 None（调用方降级，不拦建模）。
+    """
+    ext = getattr(doc, "Extension", None)
+    if ext is None:
+        return None
+    try:
+        ray = getattr(ext, "SelectByRay")
+    except Exception:  # noqa: BLE001
+        return None
+    origin = [float(origin_mm[i]) + float(direction[i]) * eps_mm for i in range(3)]
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        hit = bool(ray(
+            origin[0] * MM, origin[1] * MM, origin[2] * MM,
+            float(direction[0]), float(direction[1]), float(direction[2]),
+            0.02 * MM, 2, False, 0, 0))
+        return hit
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        try:
+            doc.ClearSelection2(True)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _cut_material_precheck(doc, profile, frame, requested_reverse: bool,
+                           one_way: bool, flip_side: bool) -> dict[str, Any]:
+    """T30 切片：切除前沿法向打样品射线，判断刀前方有没有实体。
+
+    SelectByRay 打在「草图点/形心 + 法向*0.05mm」，命中面即前方有料。
+    这是写前提示（advisory）：样品点全朝空也可能只是只削边角/薄小残留，默认只提示不阻断；
+    真正朝空的切除由切除后体积复核/零去料回滚兜底。接口不可用/读不到点时只回 performed=false。
+    """
+    base: dict[str, Any] = {"performed": False, "method": "SelectByRay"}
+    if flip_side:
+        base["reason"] = "flip_side=True 切轮廓外侧，草图内样品点不适用"
+        return base
+    if not isinstance(frame, dict) or not frame.get("n"):
+        base["reason"] = "读不到草图空间帧"
+        return base
+    samples = _profile_material_samples_mm(profile, frame)
+    if not samples:
+        base["reason"] = "读不到草图点（样品点为空）"
+        return base
+    n = [float(v) for v in frame["n"]]
+    ln = math.sqrt(sum(v * v for v in n)) or 1.0
+    n = [v / ln for v in n]
+    sign = -1.0 if requested_reverse else 1.0
+    dir_req = [v * sign for v in n]
+    dir_opp = [-v for v in dir_req]
+
+    def probe(direction):
+        hits = 0
+        probed = 0
+        for s in samples:
+            r = _ray_hits_face(doc, s, direction)
+            if r is None:
+                return None, probed, hits
+            probed += 1
+            if r:
+                hits += 1
+        return hits > 0, probed, hits
+
+    req, probed, req_hits = probe(dir_req)
+    if req is None:
+        base["reason"] = "SelectByRay 探测不可用"
+        return base
+    opp, _opp_probed, opp_hits = probe(dir_opp)
+    result = dict(base)
+    result.update({
+        "performed": True,
+        "sampleCount": len(samples),
+        "probedCount": probed,
+        "requestedDirection": "+n" if not requested_reverse else "-n",
+        "requestedDirectionVector": [round(v, 6) for v in dir_req],
+        "requestedHitCount": req_hits,
+        "materialAhead": bool(req),
+        "oppositeHitCount": opp_hits if opp is not None else None,
+        "oppositeMaterialAhead": bool(opp) if opp is not None else None,
+        "anySideHasMaterial": bool(req or opp),
+        "requestedDirectionEmpty": not bool(req),
+        "oneWay": bool(one_way),
+        "policy": "warn",
+        "advisoryOnly": True,
+    })
+    return result
+
+
+_WORLD_AXIS_TABLE = (
+    ("+x", (1.0, 0.0, 0.0)), ("-x", (-1.0, 0.0, 0.0)),
+    ("+y", (0.0, 1.0, 0.0)), ("-y", (0.0, -1.0, 0.0)),
+    ("+z", (0.0, 0.0, 1.0)), ("-z", (0.0, 0.0, -1.0)),
+)
+
+
+def _unit_vec3(raw: Any, name: str = "vector") -> list[float]:
+    vals = [float(raw[0]), float(raw[1]), float(raw[2])]
+    length = math.sqrt(sum(v * v for v in vals))
+    if length <= 1e-12:
+        raise SwError("BAD_VECTOR：%s 是零向量" % name)
+    return [v / length for v in vals]
+
+
+def _world_axis_label(vec: Any, tol: float = 1e-3) -> str:
+    """世界单位矢量 → '+x/-x/+y/-y/+z/-z'；不与任何世界轴重合时回 'custom'。"""
+    u = _unit_vec3(vec)
+    for label, axis in _WORLD_AXIS_TABLE:
+        if sum(a * b for a, b in zip(u, axis)) >= 1.0 - tol:
+            return label
+    return "custom"
+
+
+def _vec_axis_obj(vec: Any, **extra: Any) -> dict[str, Any]:
+    u = _unit_vec3(vec)
+    out = {"axis": _world_axis_label(u), "vector": [round(v, 6) for v in u]}
+    out.update(extra)
+    return out
+
+
+def _sk_point_xy_mm(raw: Any) -> list[float] | None:
+    """草图点/元组（米，或带 X/Y 的 COM 点）→ 草图局部 [u,v] mm。"""
+    if raw is None:
+        return None
+    try:
+        if isinstance(raw, (list, tuple)):
+            x, y = float(raw[0]), float(raw[1])
+        else:
+            x, y = float(_value(raw, "X")), float(_value(raw, "Y"))
+        return [x / MM, y / MM]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _profile_local_bbox_mm(profile, frame) -> dict[str, Any] | None:
+    """草图轮廓在草图局部 u/v 上的包围盒（mm）：点 + 线段端点 + 整圆中心±半径。
+
+    只读轮廓几何，不修改文档；读取失败返回 None（方向预检降级，不拦建模）。
+    """
+    if profile is None or not isinstance(frame, dict):
+        return None
+    try:
+        sk = _value(profile, "GetSpecificFeature2")
+    except Exception:  # noqa: BLE001
+        return None
+    xs: list[float] = []
+    ys: list[float] = []
+    try:
+        for pt in (_value(sk, "GetSketchPoints2") or []):
+            xy = _sk_point_xy_mm(pt)
+            if xy:
+                xs.append(xy[0])
+                ys.append(xy[1])
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        segs = list(_value(sk, "GetSketchSegments") or [])
+    except Exception:  # noqa: BLE001
+        segs = []
+    for seg in segs:
+        try:
+            if bool(_value(seg, "ConstructionGeometry")):
+                continue
+        except Exception:  # noqa: BLE001
+            pass
+        is_circle = False
+        try:
+            is_circle = bool(_value(seg, "IsCircle"))
+        except Exception:  # noqa: BLE001
+            is_circle = False
+        if is_circle:
+            try:
+                c = _sk_point_xy_mm(_value(seg, "GetCenterPoint"))
+                r = abs(float(_value(seg, "GetRadius"))) / MM
+                if c and r > 0:
+                    xs.extend([c[0] - r, c[0] + r])
+                    ys.extend([c[1] - r, c[1] + r])
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+        for getter in ("GetStartPoint", "GetEndPoint"):
+            try:
+                xy = _sk_point_xy_mm(_value(seg, getter))
+                if xy:
+                    xs.append(xy[0])
+                    ys.append(xy[1])
+            except Exception:  # noqa: BLE001
+                continue
+    if not xs or not ys:
+        return None
+    lo = [min(xs), min(ys)]
+    hi = [max(xs), max(ys)]
+    return {
+        "localMinMm": [round(v, 6) for v in lo],
+        "localMaxMm": [round(v, 6) for v in hi],
+        "sizeMm": [round(hi[0] - lo[0], 6), round(hi[1] - lo[1], 6)],
+        "basis": "sketch_points_segments_circles",
+    }
+
+
+def _body_box_safe(doc) -> dict[str, Any] | None:
+    try:
+        box = solid_box_mm(doc)
+        if isinstance(box, dict) and box.get("min_mm") and box.get("max_mm"):
+            return box
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _box_projection_mm(box: dict[str, Any], origin: list[float], axis: list[float]) -> tuple[float, float] | None:
+    """轴对齐实体包围盒 8 角点在给定单位轴（相对 origin）上的投影范围 mm。"""
+    try:
+        lo = [float(v) for v in box["min_mm"][:3]]
+        hi = [float(v) for v in box["max_mm"][:3]]
+    except Exception:  # noqa: BLE001
+        return None
+    vals: list[float] = []
+    for x in (lo[0], hi[0]):
+        for y in (lo[1], hi[1]):
+            for z in (lo[2], hi[2]):
+                vals.append(sum(([x, y, z][i] - float(origin[i])) * float(axis[i]) for i in range(3)))
+    return min(vals), max(vals)
+
+
+def _material_side_label(material_precheck: Any) -> str:
+    if not isinstance(material_precheck, dict) or not material_precheck.get("performed"):
+        return "unknown"
+    ahead = bool(material_precheck.get("materialAhead"))
+    opp = bool(material_precheck.get("oppositeMaterialAhead"))
+    if ahead and opp:
+        return "both"
+    if ahead:
+        return "requested"
+    if opp:
+        return "opposite"
+    return "none"
+
+
+def _direction_semantics_payload() -> dict[str, Any]:
+    """方向回包字段语义说明：把标签与几何证据分开，避免把 +n/-n 当世界轴绝对值。"""
+    return {
+        "schema": "p1.directionSemantics.v1",
+        "worldAxisDirection": "模型世界坐标轴 +x/-x/+y/-y/+z/-z；不与世界轴对齐时回 custom",
+        "faceNormal": "草图空间帧的平面法向（+n 即此向量）；sketchNormal 与 faceNormal 同源",
+        "requested": "调用方请求方向，相对草图法向记为 +n/-n；不是世界轴标签",
+        "actual": "实际方向：有几何证据时由前后质量属性体积+质心反算（source=geometry_volume）；无证据时才回退到特征定义/写入参数标签",
+        "materialSide": "仅 cut：requested=材料在请求方向一侧；opposite=材料在反向；both=两侧有料；none=采样均无料；unknown/notApplicable=不可判或不适用",
+        "estimatedRemoval": "按草图轮廓包围盒沿法向扫掠的上界（cut 为去料上界，extrude 为增料/扫掠范围上界），estimateOnly=true；实际体积以 volumeRemovedMm3/volumeAddedMm3 与边/剖面回读为准",
+        "labelReliable": "true=标签方向与几何证据一致；false=标签与几何证据冲突（禁止只信标签）；null=无几何证据（未验证）",
+        "trustRule": "有几何证据（actualDirectionSource=geometry_volume）时以 actualDirection/geometryEvidence + volumeRemovedMm3/volumeAddedMm3/重心/剖面为准；标签冲突时 direction.actual/reverse 不可靠；无证据时也需边/剖面复核",
+        "labelVsGeometry": "consistent=标签与几何证据一致；conflict=相反；unverified=缺几何证据",
+    }
+
+
+def _direction_geometry_evidence(mass_before: Any, mass_after: Any, frame: Any,
+                                 cut: bool, tol_mm: float = 0.01) -> dict[str, Any]:
+    """前后体积+质心 → 本次切除/拉伸材料重心，投影到草图法向得实际方向。
+
+    独立于 SW reverse/Flip 标签：V4 曾出现标签 +n、真实去料朝 -n。
+    只有体积变化非零、前后质心可读且重心投影绝对值 > tol_mm 时才 available；
+    双向对称切除/投影落回草图平面附近时如实回 available=false，不猜方向。
+    """
+    if not isinstance(frame, dict) or mass_before is None or mass_after is None:
+        return {"available": False, "verified": False,
+                "reason": "缺少草图空间帧或切除/拉伸前后质量属性"}
+    try:
+        origin = [float(v) for v in frame["origin_mm"][:3]]
+        n = _unit_vec3(frame["n"], "frame.n")
+        vb = float(mass_before.get("volumeMm3"))
+        va = float(mass_after.get("volumeMm3"))
+        cb = mass_before.get("centerMm")
+        ca = mass_after.get("centerMm")
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "verified": False,
+                "reason": "质量属性/草图空间帧字段不可用：%s: %s" % (type(exc).__name__, exc)}
+    delta = (vb - va) if cut else (va - vb)
+    tol_vol = max(1e-6, abs(vb) * 1e-9)
+    if delta <= tol_vol:
+        return {"available": False, "verified": False,
+                "reason": "体积变化 %.6f mm³ 不大于容差 %.3g，无法反算实际方向" % (delta, tol_vol),
+                "volumeDeltaMm3": round(delta, 6)}
+    if not cb or not ca:
+        return {"available": False, "verified": False,
+                "reason": "前后质心不可用，无法反算实际方向"}
+    try:
+        if cut:
+            centroid = [(vb * float(cb[i]) - va * float(ca[i])) / delta for i in range(3)]
+        else:
+            centroid = [(va * float(ca[i]) - vb * float(cb[i])) / delta for i in range(3)]
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "verified": False,
+                "reason": "体积重心计算失败：%s: %s" % (type(exc).__name__, exc)}
+    proj = sum((centroid[i] - origin[i]) * n[i] for i in range(3))
+    evidence: dict[str, Any] = {
+        "method": "volume_weighted_centroid",
+        "volumeBeforeMm3": round(vb, 6),
+        "volumeAfterMm3": round(va, 6),
+        "volumeDeltaMm3": round(delta, 6),
+        ("removedCentroidMm" if cut else "addedCentroidMm"): [round(v, 6) for v in centroid],
+        "projectionAlongNormalMm": round(proj, 6),
+        "toleranceMm": tol_mm,
+    }
+    if abs(proj) <= tol_mm:
+        evidence.update({
+            "available": False,
+            "verified": False,
+            "symmetric": True,
+            "reason": "体积重心投影落在草图平面 ±%.3g mm 内（双向对称/退化），无法判定单向实际方向" % tol_mm,
+        })
+        return evidence
+    vec = n if proj > 0 else [-v for v in n]
+    evidence.update({
+        "available": True,
+        "verified": True,
+        "symmetric": False,
+        "source": "geometry_volume",
+        "axis": _world_axis_label(vec),
+        "vector": [round(v, 6) for v in vec],
+        "signAlongNormal": 1 if proj > 0 else -1,
+    })
+    return evidence
+
+
+def _overlap_ratio(a0: float, a1: float, b0: float, b1: float) -> float:
+    span = max(abs(b1 - b0), 1e-9)
+    inter = max(0.0, min(a1, b1) - max(a0, b0))
+    return max(0.0, min(1.0, inter / span))
+
+
+def _full_section_metrics(profile, frame, body_box) -> dict[str, Any] | None:
+    """草图轮廓包围盒对实体在草图 u/v 截面上的覆盖率（判整圈贯穿风险用）。"""
+    if not body_box or not isinstance(frame, dict):
+        return None
+    fb = _profile_local_bbox_mm(profile, frame)
+    if not fb:
+        return None
+    try:
+        origin = [float(v) for v in frame["origin_mm"][:3]]
+        u = _unit_vec3(frame["u"], "frame.u")
+        v = _unit_vec3(frame["v"], "frame.v")
+    except Exception:  # noqa: BLE001
+        return None
+    bu = _box_projection_mm(body_box, origin, u)
+    bv = _box_projection_mm(body_box, origin, v)
+    if not bu or not bv:
+        return None
+    pu = (fb["localMinMm"][0], fb["localMaxMm"][0])
+    pv = (fb["localMinMm"][1], fb["localMaxMm"][1])
+    cov_u = _overlap_ratio(pu[0], pu[1], bu[0], bu[1])
+    cov_v = _overlap_ratio(pv[0], pv[1], bv[0], bv[1])
+    return {
+        "coverageU": round(cov_u, 4),
+        "coverageV": round(cov_v, 4),
+        "fullFootprint": bool(cov_u >= 0.9 and cov_v >= 0.9),
+        "profileLocalBBoxMm": {"min": fb["localMinMm"], "max": fb["localMaxMm"]},
+        "bodyProjectionUmm": [round(bu[0], 3), round(bu[1], 3)],
+        "bodyProjectionVmm": [round(bv[0], 3), round(bv[1], 3)],
+        "bodyBoxSource": body_box.get("source"),
+    }
+
+
+def _estimate_cut_region(profile, frame, actual_reverse: bool, single_sided: bool,
+                         end: str, depth_mm: float, body_box) -> dict[str, Any]:
+    """预估切除范围：草图轮廓包围盒沿法向扫掠的 AABB + 体积上界（非实际去料）。
+
+    标明 estimateOnly；实际去料量以切除后的 volumeRemovedMm3 为准。
+    """
+    fb = _profile_local_bbox_mm(profile, frame)
+    if not fb or not isinstance(frame, dict):
+        return {"available": False, "estimateOnly": True, "reason": "读不到草图轮廓包围范围"}
+    try:
+        origin = [float(v) for v in frame["origin_mm"][:3]]
+        u = _unit_vec3(frame["u"], "frame.u")
+        v = _unit_vec3(frame["v"], "frame.v")
+        n = _unit_vec3(frame["n"], "frame.n")
+    except Exception:  # noqa: BLE001
+        return {"available": False, "estimateOnly": True, "reason": "草图空间帧不可用"}
+    sign = -1.0 if actual_reverse else 1.0
+    depth = abs(float(depth_mm or 0.0))
+    through = end in ("through_all", "through_all_both", "up_to_next", "up_to_face",
+                      "up_to_body", "up_to_surface")
+    if through:
+        if not body_box:
+            return {"available": False, "estimateOnly": True,
+                    "reason": "贯穿/终止条件估算需要实体包围盒，当前读不到实体"}
+        bt = _box_projection_mm(body_box, origin, n)
+        if not bt:
+            return {"available": False, "estimateOnly": True, "reason": "实体包围盒投影失败"}
+        if single_sided:
+            t_range = (0.0, bt[1]) if sign > 0 else (bt[0], 0.0)
+            basis = "profile_bbox_prism_single_to_body_end"
+        else:
+            t_range = bt
+            basis = "profile_bbox_prism_through_body"
+    else:
+        if single_sided:
+            t_range = tuple(sorted((0.0, sign * depth)))
+            basis = "profile_bbox_prism_single_depth"
+        else:
+            t_range = (-depth, depth)
+            basis = "profile_bbox_prism_both_sides_depth"
+    x0, x1 = fb["localMinMm"][0], fb["localMaxMm"][0]
+    y0, y1 = fb["localMinMm"][1], fb["localMaxMm"][1]
+    t0, t1 = sorted(t_range)
+    corners = []
+    for x in (x0, x1):
+        for y in (y0, y1):
+            for t in (t0, t1):
+                corners.append([origin[i] + x * u[i] + y * v[i] + t * n[i] for i in range(3)])
+    lo = [min(p[i] for p in corners) for i in range(3)]
+    hi = [max(p[i] for p in corners) for i in range(3)]
+    vol = max(0.0, x1 - x0) * max(0.0, y1 - y0) * abs(t1 - t0)
+    return {
+        "available": True,
+        "estimateOnly": True,
+        "method": "profile_bbox_prism",
+        "basis": basis,
+        "profileBBoxLocalMm": {"min": fb["localMinMm"], "max": fb["localMaxMm"]},
+        "sweepAlongN": {
+            "tMinMm": round(t0, 3), "tMaxMm": round(t1, 3),
+            "directionSign": int(sign), "singleSided": bool(single_sided),
+        },
+        "boundsMinMm": [round(v, 3) for v in lo],
+        "boundsMaxMm": [round(v, 3) for v in hi],
+        "sizeMm": [round(hi[i] - lo[i], 3) for i in range(3)],
+        "volumeUpperBoundMm3": round(vol, 3),
+        "note": "按草图轮廓包围盒沿法向扫掠的上界估算，非实际去料体积；实际值以 volumeRemovedMm3 为准",
+    }
+
+
+def _cut_full_section_guard(profile, frame, requested_reverse: bool, single_dir: bool,
+                            material_precheck: Any, end: str, depth_mm: float,
+                            body_box) -> dict[str, Any]:
+    """写前整圈贯穿风险预检（只在能读到实体包围盒时生效，读不到就降级放行）。"""
+    if not body_box or not isinstance(frame, dict):
+        return {"checked": False, "blocked": False, "reason": "读不到草图空间帧或实体包围盒"}
+    metrics = _full_section_metrics(profile, frame, body_box)
+    if not metrics:
+        return {"checked": False, "blocked": False, "reason": "读不到草图轮廓/实体投影"}
+    result: dict[str, Any] = {"checked": True, "blocked": False, "metrics": metrics}
+    if not metrics.get("fullFootprint"):
+        return result
+    origin = [float(v) for v in frame["origin_mm"][:3]]
+    n = _unit_vec3(frame["n"], "frame.n")
+    bt = _box_projection_mm(body_box, origin, n) or (0.0, 0.0)
+    body_len = abs(bt[1] - bt[0])
+    region = _estimate_cut_region(profile, frame, requested_reverse, single_dir, end, depth_mm, body_box)
+    result["estimatedRemoval"] = region
+    sweep = region.get("sweepAlongN") if region.get("available") else None
+    covered = abs(float(sweep["tMaxMm"]) - float(sweep["tMinMm"])) if sweep else None
+    through_end = end in ("through_all", "through_all_both", "up_to_next", "up_to_face",
+                          "up_to_body", "up_to_surface")
+    reasons: list[str] = []
+    # ① 整圈截面 + 贯穿/切深覆盖整段实体：有把零件切成两半的风险
+    if through_end or (covered is not None and body_len > 1e-6 and covered >= 0.95 * body_len):
+        reasons.append(
+            "轮廓在草图 U/V 两向覆盖实体截面 %.0f%%/%.0f%%，切除沿法向覆盖 %.1f/%.1f mm"
+            "（%s），有整圈贯穿/切断实体的风险"
+            % (metrics["coverageU"] * 100.0, metrics["coverageV"] * 100.0,
+               covered if covered is not None else -1.0, body_len,
+               "through/终止条件" if through_end else "盲切深度≥整段"))
+    # ② 整圈截面 + 单向请求方向朝空/材料在反向：SW 兜底换向就会切掉整圈
+    if (single_dir and isinstance(material_precheck, dict)
+            and material_precheck.get("performed")
+            and not material_precheck.get("materialAhead")
+            and material_precheck.get("anySideHasMaterial")):
+        reasons.append(
+            "单向请求方向 %s 的样品射线朝空（材料在反向，材料侧=opposite），"
+            "整圈轮廓一旦被换向会切掉整圈端面"
+            % material_precheck.get("requestedDirection"))
+    if reasons:
+        result["blocked"] = True
+        result["reasons"] = reasons
+        result["materialSide"] = _material_side_label(material_precheck)
+        result["requestedReverse"] = bool(requested_reverse)
+        result["requestedAxis"] = _world_axis_label([-v if requested_reverse else v for v in n])
+    return result
+
+
+def _direction_precheck_report(profile, frame, requested_reverse: bool, used_reverse: bool,
+                               cut: bool, material_precheck: Any, used_single: Any,
+                               end: str, depth_mm: float, flip_side: bool,
+                               body_box, geometry_evidence: Any = None,
+                               label_reverse: bool | None = None,
+                               label_source: str = "write_arguments") -> dict[str, Any]:
+    """P1 方向回执：世界轴/法向/实际方向/材料侧/预估范围；实际方向优先用几何证据。"""
+    report: dict[str, Any] = {
+        "schema": "p1.direction.v1",
+        "available": bool(isinstance(frame, dict) and frame.get("n")),
+        "cut": bool(cut),
+        "end": end,
+        "depthMm": float(depth_mm),
+        "oneWay": bool(used_single) if cut else None,
+        "flipSide": bool(flip_side),
+        "semantics": _direction_semantics_payload(),
+    }
+    if not report["available"]:
+        report["reason"] = "缺少草图空间帧（spatialFrame），无法换算世界轴方向/法向"
+        report["materialSide"] = "unknown" if cut else "notApplicable"
+        report["actualDirectionSource"] = "unavailable"
+        report["actualDirectionVerified"] = False
+        report["labelVsGeometry"] = "unverified"
+        report["labelReliable"] = None
+        return report
+    try:
+        n = _unit_vec3(frame["n"], "frame.n")
+    except Exception:  # noqa: BLE001
+        report["available"] = False
+        report["reason"] = "草图法向不是有效单位矢量"
+        report["materialSide"] = "unknown" if cut else "notApplicable"
+        report["actualDirectionSource"] = "unavailable"
+        report["actualDirectionVerified"] = False
+        report["labelVsGeometry"] = "unverified"
+        report["labelReliable"] = None
+        return report
+    req_vec = [-v if requested_reverse else v for v in n]
+    label_rev = bool(used_reverse if label_reverse is None else label_reverse)
+    label_vec = [-v if label_rev else v for v in n]
+    normal = _vec_axis_obj(n, source=frame.get("source"))
+    start_side = "notApplicable"
+    if cut:
+        start_side = "outside" if flip_side else "inside"
+    label_actual = {
+        "request": "-n" if label_rev else "+n",
+        "reverse": label_rev,
+        **_vec_axis_obj(label_vec),
+        "source": label_source or "write_arguments",
+    }
+    report.update({
+        "sketchNormal": normal,
+        "faceNormal": dict(normal),
+        "requested": {
+            "request": "-n" if requested_reverse else "+n",
+            "reverse": bool(requested_reverse),
+            **_vec_axis_obj(req_vec),
+        },
+        "labelDirection": dict(label_actual),
+        "labelSource": label_source or "write_arguments",
+        "actual": dict(label_actual),
+        "reverseApplied": bool(used_reverse),
+        "actualWorldAxis": _world_axis_label(label_vec),
+        "materialSide": _material_side_label(material_precheck) if cut else "notApplicable",
+        "materialPrecheck": material_precheck if cut else None,
+        "startSide": start_side,
+        "estimatedRemoval": _estimate_cut_region(
+            profile, frame, bool(used_reverse), bool(used_single) if used_single is not None else bool(cut is False),
+            end, depth_mm, body_box),
+    })
+    geo = geometry_evidence if isinstance(geometry_evidence, dict) else None
+    if geo is not None:
+        report["geometryEvidence"] = geo
+    if geo and geo.get("available"):
+        try:
+            geo_vec = _unit_vec3(geo.get("vector"), "geometryEvidence.vector")
+            geo_rev = sum(geo_vec[i] * n[i] for i in range(3)) < 0.0
+            geo_obj = _vec_axis_obj(geo_vec)
+            label_vec_norm = _unit_vec3(label_actual["vector"], "labelDirection.vector")
+            consistent = sum(label_vec_norm[i] * geo_vec[i] for i in range(3)) >= 0.999
+            report["actual"] = {
+                "request": "-n" if geo_rev else "+n",
+                "reverse": bool(geo_rev),
+                **geo_obj,
+                "source": "geometry_volume",
+                "verified": True,
+            }
+            report["actualWorldAxis"] = geo_obj["axis"]
+            report["actualDirectionSource"] = "geometry_volume"
+            report["actualDirectionVerified"] = True
+            report["labelVsGeometry"] = "consistent" if consistent else "conflict"
+            report["labelReliable"] = bool(consistent)
+            report["estimatedRemoval"] = _estimate_cut_region(
+                profile, frame, bool(geo_rev),
+                bool(used_single) if used_single is not None else bool(cut is False),
+                end, depth_mm, body_box)
+            if not consistent:
+                report["warnings"] = [
+                    "方向标签与几何证据冲突：标签=%s（%s），实际几何方向=%s（source=geometry_volume）；"
+                    "以 volumeRemovedMm3/体积重心与边/剖面回读为准，标签不可靠"
+                    % (label_actual.get("axis"), label_actual.get("source"),
+                       geo_obj.get("axis"))
+                ]
+        except Exception as exc:  # noqa: BLE001
+            report["labelVsGeometry"] = "unverified"
+            report["labelReliable"] = None
+            report["actualDirectionSource"] = label_source or "write_arguments"
+            report["actualDirectionVerified"] = False
+            report["geometryEvidence"] = {"available": False, "verified": False,
+                                          "reason": "几何证据解析失败：%s: %s" % (type(exc).__name__, exc)}
+    else:
+        report["actualDirectionSource"] = label_source or "write_arguments"
+        report["actualDirectionVerified"] = False
+        report["labelVsGeometry"] = "unverified"
+        report["labelReliable"] = None
+    return report
+
+
 def _cut_args(*, single: bool, end1: int, end2: int, depth: float, reverse: bool,
               draft_deg: float, flip_side: bool = False) -> tuple:
     # 同 _extrusion_args：Dchk1 为 True 才应用拔模角，否则 draft_deg 静默无效；
@@ -600,6 +1293,7 @@ def extrude(
     end_ref: Any = None,
     up_to: Any = None,
     both_ends: bool = False,
+    skip_cut_precheck: bool = False,
 ) -> dict[str, Any]:
     """拉伸/切除。cut=True 时用的是切除配方（Sd=False，两侧同端条件）。
 
@@ -674,10 +1368,89 @@ def extrude(
             )
     elif end == "up_to_face":
         end_ref_resolved = _resolve_face_plane_ref(doc, ref_input)
-        if not cut:
-            _precheck_face_direction(end_ref_resolved, spatial_frame, bool(requested_reverse))
+        # P1：拉伸/切除都做终止面方向预检；参考面在草图背后时写前阻断。
+        _precheck_face_direction(end_ref_resolved, spatial_frame, bool(requested_reverse))
     elif end == "up_to_body":
         end_ref_resolved = _resolve_body_ref(doc, ref_input)
+    material_precheck = None
+    mass_before = None
+    mass_after = None
+    volume_before = None
+    precheck_empty_note = None
+    restrict_to_requested = False
+    if cut and not skip_cut_precheck:
+        try:
+            material_precheck = _cut_material_precheck(
+                doc, profile, spatial_frame, bool(requested_reverse),
+                bool(one_way or is_up_to), bool(flip_side))
+        except Exception as exc:  # noqa: BLE001
+            material_precheck = {
+                "performed": False, "method": "SelectByRay",
+                "reason": "%s: %s" % (type(exc).__name__, str(exc)[:160]),
+            }
+    if cut or spatial_frame is not None:
+        # 零去料复核不依赖朝料预检：即使 skip_cut_precheck=true 也要记切除前状态；
+        # extrude 也记一份，用于体积+质心反算实际拉伸方向（纯标签不可靠时兜底证据）。
+        mass_before = _try_mass_state(doc)
+        if cut and mass_before is not None:
+            volume_before = mass_before.get("volumeMm3")
+    body_box_before = _body_box_safe(doc) if cut else None
+    if isinstance(material_precheck, dict) and material_precheck.get("performed"):
+        # P0（2026-12-28 壳体_v4 回填）：朝料采样预检只提示不阻断。
+        # 只削边角/薄小残留时，草图点与形心样品射线可能全部落在实体外而判空，
+        # 但真实切除是合法的；若在此硬拦会误伤。是否真去料改由切除后的
+        # CUT_ZERO_REMOVAL 体积复核兜底；单向/终止条件切除遇到“请求方向判空”
+        # 时只按请求方向试切，不再自动尝试反向，避免偏好把料切到对面。
+        if not material_precheck.get("anySideHasMaterial"):
+            precheck_empty_note = (
+                "朝料预检：请求方向与反向的样品射线均未命中实体（样品 %s 个）；"
+                "可能为只削边角/薄残留，已继续切除"
+                % material_precheck.get("sampleCount"))
+            restrict_to_requested = bool(one_way or is_up_to)
+        elif bool(one_way or is_up_to) and not material_precheck.get("materialAhead"):
+            precheck_empty_note = (
+                "朝料预检：请求方向 %s 的样品射线未命中实体（反向有料，样品 %s 个）；"
+                "可能为只削边角/薄残留，不自动换向，只按请求方向试切"
+                % (material_precheck.get("requestedDirection"),
+                   material_precheck.get("sampleCount")))
+            restrict_to_requested = True
+    full_section_guard = None
+    if cut and not skip_cut_precheck and not flip_side:
+        # P1（2026-12-28 壳体_v4 回填）：整圈贯穿/整面换向风险写前阻断。
+        # 只在能读到实体包围盒且轮廓确实覆盖整圈截面时触发；显式 skip_cut_precheck
+        # 可跳过（仍保留下面的体积复核/零去料回滚）。
+        try:
+            full_section_guard = _cut_full_section_guard(
+                profile, spatial_frame, bool(requested_reverse),
+                bool(one_way or is_up_to), material_precheck, end,
+                float(depth_mm), body_box_before)
+        except Exception as exc:  # noqa: BLE001
+            full_section_guard = {
+                "checked": False, "blocked": False,
+                "reason": "%s: %s" % (type(exc).__name__, str(exc)[:160]),
+            }
+        if full_section_guard.get("blocked"):
+            _clear_selection(doc)
+            reasons = "；".join(full_section_guard.get("reasons") or [])
+            err = SwError(
+                "CUT_FULL_SECTION_RISK：整圈贯穿/换向风险，未调用 FeatureCut4。%s"
+                "（草图 %s，请求方向 %s，材料侧=%s，预估去料范围 %s）。"
+                "请核对 reverse/direction 与材料侧，或把轮廓改小/分段切；"
+                "若确需整圈贯穿或整面切除，显式传 skip_cut_precheck=true 跳过本预检"
+                "（切除后的体积复核/零去料回滚仍生效）。"
+                % (reasons, profile_name or "<未命名>",
+                   full_section_guard.get("requestedAxis"),
+                   full_section_guard.get("materialSide"),
+                   json.dumps((full_section_guard.get("estimatedRemoval") or {}).get("sizeMm"),
+                              ensure_ascii=False)))
+            err.data = {
+                "precheck": "CUT_FULL_SECTION_RISK",
+                "operation": "cut",
+                "sketch": profile_name,
+                "fullSection": full_section_guard,
+                "materialPrecheck": material_precheck,
+            }
+            raise err
     _select_profile_and_reference(doc, profile, end_ref_resolved)
     depth = float(depth_mm) * MM
     fm = doc.FeatureManager
@@ -693,12 +1466,15 @@ def extrude(
         # 任何料——SW 直接返回空（真机实测）。reverse（Dir=T）对 cut4 无效，
         # 材料在内侧时靠下面的 through_all 兜底（盲切到包围盒最大尺寸）。
         if is_up_to:
-            combos = ((True, bool(requested_reverse)), (True, not bool(requested_reverse)))
+            combos = (((True, bool(requested_reverse)),) if restrict_to_requested
+                      else ((True, bool(requested_reverse)), (True, not bool(requested_reverse))))
         elif cond == END_THROUGH_ALL_BOTH:
             combos = ((False, False), (False, True))
         elif one_way:
-            # 单向优先：Sd=True 时 D2/T2 不生效，只朝法向一侧切
-            combos = ((True, False), (True, True), (False, False), (False, True))
+            # 单向优先：Sd=True 时 D2/T2 不生效，只朝法向一侧切。
+            # 预检判请求方向朝空但可能是边角/薄残留时，只试请求方向，不再换向兜底。
+            combos = (((True, False),) if restrict_to_requested
+                      else ((True, False), (True, True), (False, False), (False, True)))
         else:
             combos = ((False, False), (True, False), (False, True), (True, True))
         for single, rev in combos:
@@ -721,6 +1497,23 @@ def extrude(
                 used_single = bool(single)
                 used_method = "cut"
                 break
+        if feature is None and restrict_to_requested:
+            _clear_selection(doc)
+            pre_txt = json.dumps(material_precheck, ensure_ascii=False, separators=(",", ":"))
+            err = SwError(
+                "CUT_DIRECTION_EMPTY：朝料预检请求方向样品未命中，且按请求方向未生成切除特征；"
+                "已禁止自动换向与 through_all 兜底（草图 %s，尝试：%s）。"
+                "请核对 reverse/direction 与草图位置；确为只削边角/薄残留时可显式 "
+                "skip_cut_precheck=true 跳过采样提示（切除后体积复核仍执行）｜预检=%s"
+                % (profile_name or "<未命名>", "；".join(attempts), pre_txt))
+            err.data = {
+                "precheck": "CUT_DIRECTION_EMPTY",
+                "operation": "cut",
+                "sketch": profile_name,
+                "materialPrecheck": material_precheck,
+                "restrictedToRequestedDirection": True,
+            }
+            raise err
         if feature is None and end == "through_all":
             # through_all 全部落空时，退回盲切并把深度取到实体包围盒最大尺寸
             # （切得比实体深没有副作用，等价于"贯穿"）。真机实测：面上草图
@@ -798,6 +1591,42 @@ def extrude(
         feat_type = str(_value(feat, "GetTypeName2")) if feat is not None else ""
     except Exception:  # noqa: BLE001
         feat_type = ""
+    volume_after = None
+    volume_removed = None
+    zero_removal = None
+    if cut or spatial_frame is not None:
+        mass_after = _try_mass_state(doc)
+        if cut and mass_after is not None:
+            volume_after = mass_after.get("volumeMm3")
+    if cut:
+        if volume_before is not None and volume_after is not None:
+            volume_removed = volume_before - volume_after
+            tol = max(1e-6, abs(volume_before) * 1e-9)
+            zero_removal = bool(volume_removed <= tol)
+            if zero_removal:
+                rolled = _rollback_created_feature(doc, name)
+                _clear_selection(doc)
+                pre_txt = ("；朝料预检=%s" % json.dumps(
+                    material_precheck, ensure_ascii=False, separators=(",", ":"))
+                           if material_precheck is not None else "")
+                err = SwError(
+                    "CUT_ZERO_REMOVAL：切除后体积未减少（%.4f → %.4f mm³，去料 %.4f mm³，"
+                    "容差 %.4g），已回滚新建特征 %s。方向可能朝空、轮廓落在已有孔口内，"
+                    "或刀与边界相切是零厚度；请核对 reverse/direction 与草图位置%s"
+                    % (volume_before, volume_after, volume_removed, tol,
+                       name or "<未命名>", pre_txt))
+                err.data = {
+                    "precheck": "CUT_ZERO_REMOVAL",
+                    "operation": "cut",
+                    "sketch": profile_name,
+                    "featureName": name,
+                    "rolledBack": rolled,
+                    "volumeBeforeMm3": round(volume_before, 6),
+                    "volumeAfterMm3": round(volume_after, 6),
+                    "volumeRemovedMm3": round(volume_removed, 6),
+                    "materialPrecheck": material_precheck,
+                }
+                raise err
     readback_rev = _read_definition_reverse(feat)
     readback_flip = _read_definition_flip_side(feat) if cut else None
     flip_verified = readback_flip is not None
@@ -920,7 +1749,56 @@ def extrude(
         out["endReferenceVerified"] = end_ref_verified
         if geom_readback:
             out.update(geom_readback)
+    if cut and material_precheck is not None:
+        out["materialPrecheck"] = material_precheck
+    if cut:
+        out["cutPrecheckPolicy"] = "skipped" if skip_cut_precheck else "warn"
+    if cut and full_section_guard is not None:
+        out["fullSectionGuard"] = full_section_guard
+    if cut and volume_before is not None and volume_after is not None:
+        out["volumeBeforeMm3"] = round(volume_before, 6)
+        out["volumeAfterMm3"] = round(volume_after, 6)
+        out["volumeRemovedMm3"] = round(volume_removed, 6)
+        out["zeroRemoval"] = bool(zero_removal)
+    elif (not cut) and mass_before is not None and mass_after is not None:
+        vb_add = float(mass_before.get("volumeMm3"))
+        va_add = float(mass_after.get("volumeMm3"))
+        out["volumeBeforeMm3"] = round(vb_add, 6)
+        out["volumeAfterMm3"] = round(va_add, 6)
+        out["volumeAddedMm3"] = round(va_add - vb_add, 6)
+    # P1 方向回执：世界轴方向 / 面法向 / 实际方向 / 材料侧 / 预估范围。
+    # 实际方向优先用前后体积+质心反算的几何证据；标签只作回退并在冲突时标 labelReliable=false。
+    geometry_evidence = _direction_geometry_evidence(
+        mass_before, mass_after, spatial_frame, bool(cut))
+    label_reverse = (dir_report.get("readbackReverse")
+                     if dir_report.get("readbackReverse") is not None
+                     else bool(used_reverse))
+    dp = _direction_precheck_report(
+        profile, spatial_frame, bool(requested_reverse), bool(used_reverse),
+        bool(cut), material_precheck, used_single, end, float(depth_mm),
+        bool(used_flip_side), body_box_before if cut else _body_box_safe(doc),
+        geometry_evidence=geometry_evidence,
+        label_reverse=bool(label_reverse),
+        label_source=str(dir_report.get("directionSource") or "write_arguments"))
+    out["directionPrecheck"] = dp
+    out["directionSemantics"] = dp.get("semantics")
+    out["actualDirectionSource"] = dp.get("actualDirectionSource")
+    out["actualDirectionVerified"] = dp.get("actualDirectionVerified")
+    out["labelReliable"] = dp.get("labelReliable")
+    out["labelVsGeometry"] = dp.get("labelVsGeometry")
+    if dp.get("labelDirection") is not None:
+        out["labelDirection"] = dp["labelDirection"]
+    if dp.get("geometryEvidence") is not None:
+        out["geometryEvidence"] = dp["geometryEvidence"]
+    if dp.get("available"):
+        out["worldAxisDirection"] = dp["actual"]["axis"]
+        out["faceNormal"] = dp["faceNormal"]
+        out["actualDirection"] = dp["actual"]
+        out["materialSide"] = dp["materialSide"]
+        out["estimatedRemoval"] = dp["estimatedRemoval"]
     warnings: list[str] = []
+    if dp.get("labelVsGeometry") == "conflict":
+        warnings.extend(dp.get("warnings") or [])
     if is_up_to and end_readback:
         ref_errors = [e for e in (end_readback.get("errors") or [])
                       if "GetEndConditionReference" in e]
@@ -943,6 +1821,11 @@ def extrude(
             % (bool(used_flip_side), readback_flip))
     elif cut and used_flip_side and not flip_verified:
         warnings.append("反侧切除回读不可用：未能从特征定义读到 FlipSideToCut，flipSideVerified=false")
+    if precheck_empty_note:
+        warnings.append(
+            "%s；预检仅提示不阻断，已按实际切除体积复核（去料 %s mm³）"
+            % (precheck_empty_note,
+               ("%.3f" % volume_removed) if volume_removed is not None else "?"))
     if warnings:
         out["warning"] = "；".join(warnings)
     return out
@@ -2559,6 +3442,7 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                     direction=step.get("direction"),
                     # flip_side：cut 反侧切除（FeatureCut4 的第 2 参数 Flip）；兼容 cut 步写 flip
                     flip_side=step_flip_side,
+                    skip_cut_precheck=bool(step.get("skip_cut_precheck", False)),
                 ))
             elif op == "revolve":
                 created.append(revolve(

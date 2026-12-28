@@ -112,28 +112,29 @@ def case_detail_scale():
 
 # ---------------------------------------------------------------- 3. check_section_inside
 
+VIEW_CENTER = (0.0, 0.0, 0.0)  # 与 VIEW 一致：模型 bbox 中心在原点
 VIEW = {"name": "工程图视图1", "outlineMm": [0.0, 0.0, 100.0, 80.0],
         "positionMm": [50.0, 40.0, 0.0], "scale": 1.0}
 
 
 def case_section():
-    r = view_rules.check_section_inside([[0, 0], [50, 0]], VIEW, "warn")
+    r = view_rules.check_section_inside([[0, 0], [50, 0]], VIEW, "warn", model_center_mm=VIEW_CENTER)
     expect(r["status"] == "pass", "两端都在框内应 pass：%s" % r)
     expect(r["paperMm"] == [[50.0, 40.0], [100.0, 40.0]], "换算结果不对：%s" % r["paperMm"])
     ok("section：端点落在父视图内通过")
 
-    r = view_rules.check_section_inside([[0, 0], [53, 0]], VIEW, "warn")
+    r = view_rules.check_section_inside([[0, 0], [53, 0]], VIEW, "warn", model_center_mm=VIEW_CENTER)
     expect(r["status"] == "pass", "外延 3 mm 应仍在容差内：%s" % r)
     expect(r["maxOverMm"] == 3.0, "越界量应为 3.0：%r" % r.get("maxOverMm"))
     ok("section：外延 3 mm（≤4 mm 容差）通过")
 
-    r = view_rules.check_section_inside([[0, 0], [70, 0]], VIEW, "warn")
+    r = view_rules.check_section_inside([[0, 0], [70, 0]], VIEW, "warn", model_center_mm=VIEW_CENTER)
     expect(r["status"] == "warn", "越界 20 mm 在 warn 模式应只告警：%s" % r)
     expect(r["code"] == view_rules.SECTION_OUTSIDE, "code 不对：%s" % r["code"])
     expect(r["ok"] is False, "warn 不应 ok")
     ok("section：越界在 warn 模式降级告警")
 
-    r = view_rules.check_section_inside([[0, 0], [70, 0]], VIEW, "fail")
+    r = view_rules.check_section_inside([[0, 0], [70, 0]], VIEW, "fail", model_center_mm=VIEW_CENTER)
     expect(r["status"] == "fail", "越界在 fail 模式应失败：%s" % r)
     ok("section：越界在 fail 模式判失败")
 
@@ -149,14 +150,40 @@ def case_section():
            "缺 scale 应 unknown：%s" % r)
     ok("section：视图比例读不到判 unknown")
 
-    r = view_rules.check_section_inside("oops", VIEW, "warn")
+    r = view_rules.check_section_inside("oops", VIEW, "warn", model_center_mm=VIEW_CENTER)
     expect(r["status"] == "fail" and r["code"] == "BAD_REQUEST",
            "端点格式非法应 BAD_REQUEST：%s" % r)
     ok("section：端点格式非法判 BAD_REQUEST")
 
-    r = view_rules.check_section_inside([0, 0, 10, 0], VIEW, "warn")
+    r = view_rules.check_section_inside([0, 0, 10, 0], VIEW, "warn", model_center_mm=VIEW_CENTER)
     expect(r["status"] == "pass", "扁平 [x1,y1,x2,y2] 应可用：%s" % r)
     ok("section：扁平数组格式兼容")
+
+    # 精确换算靠 model_center_mm：实机验证视图 Position 就是模型 bbox 中心的图纸落点
+    # （outline 中心 == Position）。近似式拿 Position 当模型原点会误判（实测 5.10 mm）；
+    # ModelToSketchTransform 也不通（平移量是 −Position，映射到草图局部系）。
+    offset_view = {"name": "V", "outlineMm": [40.0, 30.0, 190.0, 410.0],
+                   "positionMm": [113.8368, 317.9], "scale": 1.0}
+    center = [55.0, 58.5, 51.5]
+    r = view_rules.check_section_inside([[55, 58.5], [60, 58.5]], offset_view, "warn",
+                                        model_center_mm=center)
+    expect(r["status"] == "pass", "带中心应精确通过：%s" % r)
+    expect(r["method"] == "model_center", "应走中心换算：%s" % r.get("method"))
+    expect(abs(r["paperMm"][0][0] - 113.8368) < 1e-3 and abs(r["paperMm"][0][1] - 317.9) < 1e-3,
+           "bbox 中心应落在视图 Position 上：%s" % r["paperMm"])
+    ok("section：model_center_mm 精确换算（中心落在 Position）")
+
+    r = view_rules.check_section_inside([[255, 58.5], [255, 80]], offset_view, "warn",
+                                        model_center_mm=center)
+    expect(r["status"] == "warn" and r["code"] == view_rules.SECTION_OUTSIDE,
+           "带中心时越界仍应告警：%s" % r)
+    ok("section：model_center_mm 下仍能抓越界")
+
+    r = view_rules.check_section_inside([[0, 0], [50, 0]], offset_view, "warn")
+    expect(r["status"] == "unknown" and r["code"] == view_rules.SECTION_GATE_APPROX,
+           "缺中心应跳过判定：%s" % r)
+    expect(r["paperMm"] is not None, "缺中心也要给近似落点供人看：%s" % r)
+    ok("section：缺 model_center_mm 跳过判定、不误报越界")
 
 
 # ---------------------------------------------------------------- 4. op 层接线
@@ -245,7 +272,8 @@ def case_section_op():
         sw_com.drawing_create_section = fake_create
         sw_com.doc_title = lambda drw: "t.SLDDRW"
 
-        base = {"parentView": "工程图视图1", "line": [[0, 0], [70, 0]], "place": [200, 100]}
+        base = {"parentView": "工程图视图1", "line": [[0, 0], [70, 0]], "place": [200, 100],
+            "modelCenterMm": [0, 0, 0]}
         expect_raises(lambda: ops_drawing.drawing_section(dict(base, outlineGate="fail")),
                       "SECTION_OUTSIDE_PARENT_VIEW")
         expect(not created, "fail 时不应真的建剖视图")

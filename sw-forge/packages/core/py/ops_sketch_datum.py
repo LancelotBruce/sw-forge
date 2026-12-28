@@ -153,9 +153,15 @@ def sketch_face(args):
     与 sw_forge_build 的 sketch 步骤不同：那个只能在 front/top/right 三个基准面上
     画，这个能在任意实体面上画——孔位、筋位、回转面都靠它。
 
-    坐标转换用 ISketch.ModelToSketchTransform（16 double 行主序行向量），
-    实测与 feature 包 _to_sketch_space 同款数学；SW 草图 API 只收草图局部坐标，
-    不转换的话 top 面上 [x,0,z] 的点会全挤成一条线、草图被 SW 静默丢弃。
+    坐标转换用 ISketch.ModelToSketchTransform（行主序旋转+平移），SW 草图 API 只收
+    草图局部坐标，不转换的话 top 面上 [x,0,z] 的点会全挤成一条线、草图被 SW 静默丢弃。
+
+    coords（2026-12-28）：
+      auto（默认） 2 元点按草图局部 [u,v]；3 元点按模型 [x,y,z] mm（写前校平面）
+      local        所有点按草图局部 [u,v]/[u,v,0]，原样落草图
+      model        所有点必须是 3 元模型坐标 [x,y,z] mm，写前校落在该实体面内
+    回包同给 coords_mode、coordinate_map（每点的 input / sketch_local_mm / model_mm）；
+    spatialFrame.origin_mm 是实际草图原点，面心另见 face_center_mm / face_frame.origin_mm。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -172,6 +178,7 @@ def sketch_face(args):
         entities=args.get("entities") or [],
         constraints=args.get("constraints") or None,
         dimensions=args.get("dimensions") or None,
+        coords=args.get("coords"),
     )
 
 @op

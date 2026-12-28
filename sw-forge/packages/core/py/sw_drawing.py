@@ -2621,3 +2621,137 @@ def _view_find(drw, name: str = "", first_model: bool = True):
             return view
     raise SwError("VIEW_NOT_FOUND：没有视图 %r（现有 %s）"
                   % (want, [v[0] for v in views]))
+
+
+def read_derived_view(view) -> dict[str, Any]:
+    """回读派生视图的原生父视图、标签、位置、比例与可见几何（T28 ③，只读不改图）。
+
+    接口取自 `solidworks-automation-skill` `scripts/sw_drawing_views.py::read_derived_view`：
+    `IView.Type`（2=剖视 3=局部放大）、`GetBaseView`、`GetSection`/`GetDetail`、
+    `owner.GetLabel`、`IView.Position`、`IView.ScaleRatio`、`GetFaceHatchCount`、
+    `GetVisibleComponents` + `GetVisibleEntityCount2(comp, 1)`、局部圆的
+    `GetProfileItems()[0].GetCenterPoint2` / `GetRadius`。读不到的字段留 None，不抛错。
+    """
+    out: dict[str, Any] = {
+        "kind": "", "label": "", "parentName": "", "positionMm": None, "scale": None,
+        "visibleEdges": None, "hatchCount": None, "profileCenterMm": None, "radiusMm": None,
+    }
+    try:
+        vtype = int(_value(view, "Type") or 0)
+    except Exception:  # noqa: BLE001
+        return out
+    if vtype not in (2, 3):
+        return out
+    section = vtype == 2
+    out["kind"] = "section" if section else "detail"
+    parent = None
+    owner = None
+    try:
+        parent = _value(view, "GetBaseView")
+    except Exception:  # noqa: BLE001
+        parent = None
+    try:
+        owner = _value(view, "GetSection" if section else "GetDetail")
+    except Exception:  # noqa: BLE001
+        owner = None
+    if parent is not None:
+        try:
+            out["parentName"] = str(_value(parent, "Name") or "")
+        except Exception:  # noqa: BLE001
+            pass
+    if owner is not None:
+        try:
+            label = _value(owner, "GetLabel")
+            if isinstance(label, (tuple, list)):
+                label = label[0] if label else ""
+            out["label"] = str(label or "")
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        pos = _value(view, "Position") or (0.0, 0.0, 0.0)
+        out["positionMm"] = [round(float(pos[0]) * 1000.0, 3), round(float(pos[1]) * 1000.0, 3)]
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        ratio = _value(view, "ScaleRatio") or ()
+        if len(ratio) >= 2 and float(ratio[1]):
+            out["scale"] = round(float(ratio[0]) / float(ratio[1]), 6)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        comps = _value(view, "GetVisibleComponents") or ()
+        if len(comps) == 1:
+            out["visibleEdges"] = int(_value(view, "GetVisibleEntityCount2", comps[0], 1) or 0)
+    except Exception:  # noqa: BLE001
+        pass
+    if section:
+        try:
+            out["hatchCount"] = int(_value(view, "GetFaceHatchCount") or 0)
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        try:
+            items = _value(owner, "GetProfileItems") or ()
+            if len(items) == 1:
+                center = _value(items[0], "GetCenterPoint2") or ()
+                if len(center) >= 2:
+                    out["profileCenterMm"] = [round(float(center[0]) * 1000.0, 3),
+                                              round(float(center[1]) * 1000.0, 3)]
+                out["radiusMm"] = round(float(_value(items[0], "GetRadius")) * 1000.0, 3)
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def verify_derived(expected: dict, evidence: dict, tol_mm: float = 0.5) -> dict:
+    """把派生视图回读值和请求逐项对齐（T28 ③），返回 {status, failures, checks}。
+
+    清单口径「四项不一致即失败」：类型/父视图、label、图纸位置、比例（剖视另查剖面线）。
+    回读不到的项记失败而不是冒充通过。
+    """
+    checks: dict[str, Any] = {}
+    failures: list[str] = []
+
+    def _note(key, ok, detail):
+        checks[key] = {"ok": ok, "detail": detail}
+        if not ok:
+            failures.append("%s: %s" % (key, detail))
+
+    kind = expected.get("kind")
+    if kind:
+        _note("kind", evidence.get("kind") == kind,
+              "回读 %r，期望 %r" % (evidence.get("kind"), kind))
+    parent = expected.get("parentName")
+    if parent:
+        _note("parentName", evidence.get("parentName") == parent,
+              "回读 %r，期望 %r" % (evidence.get("parentName"), parent))
+    label = expected.get("label")
+    if label:
+        _note("label", evidence.get("label") == label,
+              "回读 %r，期望 %r" % (evidence.get("label"), label))
+    want_pos = expected.get("positionMm")
+    got_pos = evidence.get("positionMm")
+    if want_pos and got_pos:
+        delta = max(abs(float(got_pos[0]) - float(want_pos[0])),
+                    abs(float(got_pos[1]) - float(want_pos[1])))
+        _note("positionMm", delta <= tol_mm,
+              "偏差 %.3f mm（容差 %.2f），回读 %s 期望 %s"
+              % (delta, tol_mm, got_pos, list(want_pos)))
+    elif want_pos:
+        _note("positionMm", False, "回读不到视图位置")
+    want_scale = expected.get("scale")
+    if want_scale:
+        got_scale = evidence.get("scale")
+        _note("scale",
+              got_scale is not None and abs(float(got_scale) - float(want_scale)) <= 1e-6,
+              "回读 %r，期望 %r" % (got_scale, want_scale))
+    if kind == "section":
+        hatch = evidence.get("hatchCount")
+        _note("hatch", hatch is not None and hatch > 0, "剖面线块数 %r" % (hatch,))
+    edges = evidence.get("visibleEdges")
+    if edges is None:
+        _note("visibleEdges", False, "回读不到可见几何数")
+    else:
+        _note("visibleEdges", edges > 0, "可见边 %r" % (edges,))
+    status = "pass" if not failures else "fail"
+    return {"status": status, "ok": status == "pass", "failures": failures, "checks": checks}

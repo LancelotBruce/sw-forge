@@ -380,6 +380,99 @@ def test_save_as_rebuild_false_guard_success_and_new_target_rollback():
             _restore(sw_com, saved_sw)
 
 
+def test_save_guard_post_save_rollback_releases_sw_lock_and_reopens():
+    """写盘后校验失败且 SW 占着原文件：应关闭文档 -> 重试回滚 -> 静默重开。"""
+    import shutil
+    with tempfile.TemporaryDirectory() as td:
+        target = os.path.join(td, "x.SLDASM")
+        with open(target, "wb") as fh:
+            fh.write(b"old-good")
+        good = _state()
+        bad = _state(mateCount=16, angles={"LimitAngle1": 75.8277})
+        states = iter([good, good, bad, good])
+        locked = {"on": False}
+        calls = {"close": 0, "open": 0, "discard": None, "options": None}
+        target_key = os.path.normcase(os.path.abspath(target))
+        real_replace = os.replace
+        real_copy2 = shutil.copy2
+
+        def fake_replace(src, dst):
+            if locked["on"] and os.path.normcase(os.path.abspath(dst)) == target_key:
+                raise PermissionError(13, "拒绝访问", src)
+            return real_replace(src, dst)
+
+        def fake_copy2(src, dst, *args, **kwargs):
+            if locked["on"] and os.path.normcase(os.path.abspath(dst)) == target_key:
+                raise PermissionError(13, "拒绝访问", dst)
+            return real_copy2(src, dst, *args, **kwargs)
+
+        def fake_save(doc, rebuilt=False):
+            with open(target, "wb") as fh:
+                fh.write(b"bad-written")
+            locked["on"] = True
+            return {"ok": True, "ms": 3}
+
+        def fake_close(sw, doc, discard=True):
+            calls["close"] += 1
+            calls["discard"] = discard
+            locked["on"] = False
+            return {"closed": True, "title": "x.SLDASM", "path": target,
+                    "dirty": False, "error": ""}
+
+        def fake_open(sw, path, doc_type, options):
+            calls["open"] += 1
+            calls["open_path"] = path
+            calls["doc_type"] = doc_type
+            calls["options"] = options
+            return object(), 0, 0
+
+        saved_pre = _patch(ops_document,
+                           _sw=lambda args: object(),
+                           _target_doc=lambda sw, args: object(),
+                           _receipt=lambda path, want_hash=False: {})
+        saved_guard = _patch(save_guard,
+                             capture=lambda doc, with_interference=False: next(states),
+                             restore=lambda doc, state: {"ok": True})
+        saved_sw = _patch(sw_com,
+                          doc_path=lambda doc: target,
+                          doc_title=lambda doc: "x.SLDASM",
+                          _doc_type=lambda doc: sw_com.SW_DOC_ASSEMBLY,
+                          _ensure_rebuilt_before_save=lambda doc: "",
+                          save_in_place=fake_save,
+                          close_document=fake_close,
+                          open_document_by_path=fake_open,
+                          _activate_doc=lambda doc: True)
+        saved_os = _patch(os, replace=fake_replace)
+        saved_shutil = _patch(shutil, copy2=fake_copy2)
+        try:
+            try:
+                ops_document.save({"doc": "A"})
+            except sw_com.SwError as exc:
+                assert str(exc).startswith("SAVE_STATE_CHANGED"), exc
+                data = getattr(exc, "data", {})
+                rb = data.get("fileRollback", {})
+                assert rb.get("ok") is True, rb
+                assert rb.get("release", {}).get("closed") is True, rb
+                assert rb.get("reopen", {}).get("opened") is True, rb
+                assert "关闭并重开" in str(exc), str(exc)
+            else:
+                raise AssertionError("写盘后状态变化应被拦下并回滚")
+            assert calls["close"] == 1 and calls["discard"] is True, calls
+            assert calls["open"] == 1, calls
+            assert calls["open_path"] == target and calls["options"] == 1, calls
+            assert calls["doc_type"] == sw_com.SW_DOC_ASSEMBLY, calls
+            with open(target, "rb") as fh:
+                assert fh.read() == b"old-good", "解锁后磁盘文件应回滚到保存前"
+            leftovers = [n for n in os.listdir(td) if ".__save_guard_" in n]
+            assert not leftovers, leftovers
+        finally:
+            _patch(ops_document, **saved_pre)
+            _restore(save_guard, saved_guard)
+            _restore(sw_com, saved_sw)
+            _restore(os, saved_os)
+            _restore(shutil, saved_shutil)
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:

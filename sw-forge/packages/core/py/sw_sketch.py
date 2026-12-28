@@ -2393,14 +2393,83 @@ def _model_to_sketch_local(mat16, pts_mm):
     return out
 
 
+def _face_center_frame(center_mm, normal):
+    """面的平面方程参考帧（原点=面心，n=面法向；仅用于写前平面预检与回包标注）。"""
+    c = [float(v) for v in center_mm[:3]]
+    n = [float(v) for v in normal[:3]]
+    ln = math.sqrt(sum(v * v for v in n)) or 1.0
+    n = [v / ln for v in n]
+    helper = [1.0, 0.0, 0.0] if abs(n[0]) < 0.9 else [0.0, 1.0, 0.0]
+    # u = helper × n，v = n × u，保证 u × v = n（右手）
+    u = [helper[1] * n[2] - helper[2] * n[1],
+         helper[2] * n[0] - helper[0] * n[2],
+         helper[0] * n[1] - helper[1] * n[0]]
+    lu = math.sqrt(sum(v * v for v in u)) or 1.0
+    u = [v / lu for v in u]
+    v = [n[1] * u[2] - n[2] * u[1],
+         n[2] * u[0] - n[0] * u[2],
+         n[0] * u[1] - n[1] * u[0]]
+    return {"origin_mm": c, "u": u, "v": v, "n": n, "source": "face_center"}
+
+
+def _coordinate_map(original_entities, projected_entities, mat16, requested, effective):
+    """回包用：每个输入点同时给出输入值、草图局部 [u,v,w] 与模型 3D [x,y,z] mm。"""
+    out: list[dict[str, Any]] = []
+    original_entities = list(original_entities or [])
+    projected_entities = list(projected_entities or [])
+
+    def add(idx, field, raw_point, local_point):
+        inp = [float(v) for v in raw_point]
+        local = [float(v) for v in local_point]
+        model = _sketch_to_model(mat16, [[local[0], local[1], 0.0]])[0]
+        if requested == "local":
+            kind = "local"
+        elif requested == "model":
+            kind = "model"
+        else:
+            kind = "local" if len(inp) == 2 else "model"
+        out.append({
+            "entity": idx,
+            "field": field,
+            "input_kind": kind,
+            "input": inp,
+            "sketch_local_mm": [round(local[0], 6), round(local[1], 6), round(local[2], 6)],
+            "model_mm": [round(float(v), 6) for v in model],
+        })
+
+    for idx, raw in enumerate(original_entities, start=1):
+        if not isinstance(raw, dict) or idx - 1 >= len(projected_entities):
+            continue
+        proj = projected_entities[idx - 1]
+        if not isinstance(proj, dict):
+            continue
+        for field in _COORDS_POINT_FIELDS:
+            if isinstance(raw.get(field), (list, tuple)) and isinstance(proj.get(field), (list, tuple)):
+                add(idx, field, raw[field], proj[field])
+        if isinstance(raw.get("points"), (list, tuple)) and isinstance(proj.get("points"), (list, tuple)):
+            for pi, (rp, lp) in enumerate(zip(raw["points"], proj["points"]), start=1):
+                if isinstance(rp, (list, tuple)) and isinstance(lp, (list, tuple)):
+                    add(idx, "points[%d]" % pi, rp, lp)
+    return out
+
+
 def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=None,
-                    dimensions=None):
+                    dimensions=None, coords=None):
     """在实体面上画草图并退出（2.1 面上草图）。
 
     流程：找面 → 选中 → InsertSketch(True) → 读 ModelToSketchTransform →
     模型坐标投影成草图局部坐标 → _draw_entities 画 → 加约束 → 退出。
+
+    coords（2026-12-28 T30 切片）：
+      auto（默认）  2 元点按草图局部 [u,v]；3 元点按模型 [x,y,z] mm，写前校平面
+      local         所有点按草图局部 [u,v] / [u,v,0] 原样落，不做变换
+      model         所有点必须是 3 元模型坐标，写前校是否落在该实体面平面
+    回包同时给 coords_mode、coordinate_map（每点 input / sketch_local_mm / model_mm）。
+    spatialFrame.origin_mm 是实际草图坐标原点（由 ModelToSketchTransform 解出，通常≠面心）；
+    面心原点另见 face_center_mm / face_frame.origin_mm（origin_role=face_center）。
     """
     _require_part(doc, "面上草图")
+    coord_requested = _normalize_coords(coords)
     # T30：与 sketch 同一套写前预检，参数错误不进入面上草图。
     try:
         spatial_precheck = spatial.precheck_entities(entities or [])
@@ -2413,6 +2482,11 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
     if found is None:
         raise SwError(err or "NO_FACE")
     face = found["face"]
+    face_center = found["center_mm"]
+    face_normal = found["normal"]
+    plane_frame = _face_center_frame(face_center, face_normal)
+    coords_counts = _validate_coords_entities(
+        entities or [], coord_requested, plane_label="该实体面", frame=plane_frame)
     _clear_selection(doc)
     picked = False
     try:
@@ -2440,20 +2514,11 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
             % (c[0], c[1], c[2]))
     active_sketch_name = _sketch_object_name(active_obj)
     mat16 = None
+    projected = []
     try:
         mat16 = _sketch_matrix(sm)
-        projected = []
-        for raw in entities or []:
-            item = dict(raw)
-            for field in ("from", "to", "through", "corner", "opposite", "center", "point",
-                      "major_point", "minor_point"):
-                if field in item and isinstance(item[field], (list, tuple)):
-                    vals = [float(v) for v in item[field]] + [0.0] * (3 - len(item[field]))
-                    item[field] = _model_to_sketch_local(mat16, [vals[:3]])[0]
-            if "points" in item:
-                item["points"] = _model_to_sketch_local(
-                    mat16, [[float(v) for v in p][:3] + [0.0] * (3 - len(p)) for p in item["points"]])
-            projected.append(item)
+        projected = _project_entities_via_transform(
+            list(entities or []), mat16, coords=coord_requested)
         counts, entity_segments = _draw_entities(sm, projected)
     except Exception as exc:  # noqa: BLE001 - T52：不再盲删最后特征，走守卫
         _fail_sketch_stage(doc, sm, "InsertSketch", active_sketch_name,
@@ -2487,6 +2552,7 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
         new_sketch = ""
     if not new_sketch:
         raise SwError("COM_ERROR：面上草图退出后没拿到新草图特征（最后特征不是草图）")
+    coord_effective = _effective_coords_mode(coord_requested, coords_counts)
     out = {
         "op": "sketch_face",
         "face_normal": found["normal"],
@@ -2497,11 +2563,35 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None, constraints=N
         "constraints": constraints_result,
         "dimensions": dimensions_result,
         "spatialPrecheck": spatial_precheck,
+        "coords_requested": coord_requested,
+        "coords_mode": coord_effective,
+        "coords_counts": coords_counts,
+        "coordinate_map": _coordinate_map(
+            entities or [], projected, mat16, coord_requested, coord_effective) if mat16 else [],
+        "face_frame": plane_frame,
     }
+    if out["face_frame"]:
+        out["face_frame"]["origin_role"] = "face_center"
+        out["face_frame"]["origin_note"] = "面心（face_center_mm）为原点的参考帧，轴向与草图一致"
     if mat16:
         try:
-            out["spatialFrame"] = spatial.frame_from_model_to_sketch(
+            frame = spatial.frame_from_model_to_sketch(
                 mat16, source="sketch_face_active_transform")
+            frame["origin_role"] = "sketch_origin"
+            frame["origin_note"] = (
+                "实际草图坐标原点（ModelToSketchTransform 的平移量），通常不等于面心；"
+                "面心原点见 face_center_mm / face_frame.origin_mm")
+            out["spatialFrame"] = frame
+            out["sketch_origin_mm"] = frame.get("origin_mm")
+            try:
+                face_frame = spatial.make_frame(
+                    found["center_mm"], frame["u"], frame["v"], frame["n"],
+                    source="face_center")
+                face_frame["origin_role"] = "face_center"
+                face_frame["origin_note"] = "面心（face_center_mm）为原点，u/v/n 取自实际草图坐标系"
+                out["face_frame"] = face_frame
+            except spatial.SpatialError as exc:
+                out["faceFrameError"] = "%s：%s" % (exc.code, exc.message)
         except spatial.SpatialError as exc:
             out["spatialFrameError"] = "%s：%s" % (exc.code, exc.message)
     return out

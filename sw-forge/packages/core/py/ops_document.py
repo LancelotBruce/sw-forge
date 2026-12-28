@@ -30,7 +30,7 @@ from doc_helpers import (
 OPS, op = make_op_registry()
 
 
-_NEW_ARGS = {"type", "template", "force", "name", "title", "dir", "launch"}
+_NEW_ARGS = {"type", "template", "force", "name", "title", "dir", "launch", "maxNewDocs"}
 
 @op
 def status(args):
@@ -703,6 +703,65 @@ def _tree_hygiene(doc, feats, sketch_bounds=None, limits=None):
         more = f" 等 {len(unused)} 个" if len(unused) > 5 else ""
         warnings.append(f"未被下游引用的参考几何 {len(unused)} 个：{shown}{more}；"
                         "建模时优先复用已有面，交付前可清理")
+    # 2026-12-29 交付前树整洁门禁：除计数/告警外，给出结构化的“可立即清理 / 只能重建收敛”清单。
+    # 已引用基准面挂在特征链上，禁止盲删（V4 这类留给整洁重建），未引用项才走清理。
+    unreferenced_custom = [n for n in custom if usage.get(n) == 0]
+    blocking_issues = []
+    structural_issues = []
+    cleanup_list = []
+    if orphan_count is not None and orphan_count > lim["orphanSketches"]:
+        blocking_issues.append({
+            "code": "ORPHAN_SKETCHES",
+            "severity": "blocking",
+            "count": orphan_count,
+            "limit": lim["orphanSketches"],
+            "items": orphan_names,
+            "action": "sketch_cleanup",
+        })
+        cleanup_list.append({
+            "kind": "orphan_sketches",
+            "op": "sketch_cleanup",
+            "items": orphan_names,
+            "suggestedParams": {"batchSize": 1},
+            "note": "只删未被任何特征/孔表消耗的草图；分批执行并回读 orphanCount=0",
+        })
+    if len(unused) > lim["unusedReferenceGeometry"]:
+        blocking_issues.append({
+            "code": "UNUSED_REFERENCE_GEOMETRY",
+            "severity": "blocking",
+            "count": len(unused),
+            "limit": lim["unusedReferenceGeometry"],
+            "items": unused,
+            "action": "feat_delete",
+        })
+        cleanup_list.append({
+            "kind": "unused_reference_geometry",
+            "op": "feat_delete",
+            "items": unused,
+            "note": "仅删确认无下游引用的基准面/轴/点/曲线；已引用项不在此列表，禁止盲删",
+        })
+    if len(custom) > lim["customPlanes"]:
+        structural_issues.append({
+            "code": "CUSTOM_PLANE_EXCESS",
+            "severity": "structural",
+            "count": len(custom),
+            "limit": lim["customPlanes"],
+            "items": custom,
+            "referencedItems": referenced_custom,
+            "unreferencedItems": unreferenced_custom,
+            "action": "rebuild_reduce_planes",
+        })
+    if sketch_count > lim["sketches"]:
+        structural_issues.append({
+            "code": "SKETCH_EXCESS",
+            "severity": "structural",
+            "count": sketch_count,
+            "limit": lim["sketches"],
+            "excess": sketch_count - lim["sketches"],
+            "action": "cleanup_or_rebuild_reduce_sketches",
+        })
+    issues = blocking_issues + structural_issues
+    rebuild_required = bool(len(custom) > lim["customPlanes"] or sketch_count > lim["sketches"])
     return {
         "status": "warn" if warnings else "ok",
         "planeCount": len(planes),
@@ -710,6 +769,7 @@ def _tree_hygiene(doc, feats, sketch_bounds=None, limits=None):
         "defaultPlanes": defaults,
         "customPlaneCount": len(custom),
         "customPlanes": custom,
+        "customPlaneUsage": {n: usage.get(n) for n in custom},
         "axisCount": len(axes),
         "axes": axes,
         "otherReferenceGeometry": other_refs,
@@ -718,11 +778,31 @@ def _tree_hygiene(doc, feats, sketch_bounds=None, limits=None):
         "orphanSketchCount": orphan_count,
         "orphanSketches": orphan_names,
         "unusedReferenceGeometry": unused,
+        "unusedReferenceGeometryCount": len(unused),
+        "referencedCustomPlanes": referenced_custom,
+        "unreferencedCustomPlanes": unreferenced_custom,
         "customPlaneReferencedCount": len(referenced_custom),
         "customPlaneUsageCheckedCount": len(checked_custom),
         "customPlaneReuseRate": reuse_rate,
         "thresholds": lim,
         "warnings": warnings,
+        "issues": issues,
+        "blockingIssueCount": len(blocking_issues),
+        "structuralIssueCount": len(structural_issues),
+        "cleanupList": cleanup_list,
+        "rebuildList": {
+            "required": rebuild_required,
+            "customPlaneExcess": max(0, len(custom) - lim["customPlanes"]),
+            "sketchExcess": max(0, sketch_count - lim["sketches"]),
+            "referencedCustomPlanes": referenced_custom,
+            "unreferencedCustomPlanes": unreferenced_custom,
+            "note": (
+                "已引用基准面禁止盲删（会破坏下游草图/特征）；"
+                "V4 这类全部已引用且仅面数/草图数超阈值的存量模型，保留现状并列入下一版整洁重建清单："
+                "先草图后置/合并、优先 sketch_face 实体面与复用已有面，再重建收敛"
+                if rebuild_required else ""
+            ),
+        },
     }
 
 
@@ -829,6 +909,34 @@ def inspect(args):
         except Exception as exc:  # noqa: BLE001
             log("hole_features 失败: %s" % exc)
             data["holesError"] = str(exc)
+    # T54：显式给期望孔清单时做孔位/相贯验收（只读；不给则保持旧回包不变）
+    hole_expect_raw = None
+    hole_expect_key = None
+    for _k in ("holeExpectations", "hole_expectations", "expectedHoles", "expected_holes"):
+        if _k in args and args.get(_k) not in (None, False, ""):
+            hole_expect_raw = args.get(_k)
+            hole_expect_key = _k
+            break
+    if doc_type == sw_com.SW_DOC_PART and hole_expect_raw is not None:
+        try:
+            import hole_acceptance
+            t_ha = time.perf_counter()
+            specs = hole_acceptance.normalize_specs(hole_expect_raw)
+            obs = sw_com.hole_observations(doc, specs=specs)
+            data["holeAcceptance"] = hole_acceptance.evaluate(specs, obs)
+            timing["holeAcceptanceMs"] = round((time.perf_counter() - t_ha) * 1000.0, 1)
+        except ValueError as exc:
+            raise sw_com.SwError("BAD_REQUEST：%s 非法：%s" % (hole_expect_key, exc))
+        except sw_com.SwError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log("hole_acceptance 失败: %s" % exc)
+            data["holeAcceptance"] = {
+                "schema": "sw-forge.hole-acceptance.v1",
+                "ok": False, "pass": False, "total": 0, "accepted": 0,
+                "holes": [], "warnings": [],
+                "error": "%s: %s" % (type(exc).__name__, exc),
+            }
     # 拓扑/回转体自检（R1，2026-12-16）：由最耗时的逐面遍历改为
     #   diag: "auto"(默认) 面数 ≤ 150 或命中缓存才跑；true/1/on 强制；false/0/off 跳过。
     # geometry_diag 自己还按「标题+路径+落盘指纹+特征树+体积」缓存结果。
@@ -1051,6 +1159,79 @@ def save(args):
         if recovery:
             save_guard.commit_target(recovery)
 
+    def rollback_written_target(recovery):
+        """写盘后校验失败时回滚磁盘；SW 占着原文件时先关闭再回滚并重开。"""
+        res = save_guard.rollback_target(recovery)
+        if res.get("ok"):
+            return res
+        target = str((recovery or {}).get("path") or sw_com.doc_path(doc) or "")
+        if not target:
+            return res
+        first_err = res.get("error") or res.get("action") or "回滚失败"
+        try:
+            doc_type = int(sw_com._doc_type(doc))
+        except Exception:  # noqa: BLE001
+            doc_type = 0
+        if doc_type not in (sw_com.SW_DOC_PART, sw_com.SW_DOC_ASSEMBLY,
+                            sw_com.SW_DOC_DRAWING):
+            doc_type = {".sldprt": sw_com.SW_DOC_PART,
+                        ".sldasm": sw_com.SW_DOC_ASSEMBLY,
+                        ".slddrw": sw_com.SW_DOC_DRAWING}.get(
+                            os.path.splitext(target)[1].lower(), 0)
+        closed = sw_com.close_document(sw, doc, discard=True)
+        release = {"closed": bool(closed.get("closed")),
+                   "title": closed.get("title") or "",
+                   "dirty": closed.get("dirty"),
+                   "error": closed.get("error") or ""}
+        res["release"] = release
+        if not release["closed"]:
+            res["error"] = ("%s；尝试释放 SolidWorks 文件占用失败（%s）"
+                            % (first_err, release.get("error") or "CloseDoc 未确认关闭"))
+            return res
+        # CloseDoc 返回后 Windows 句柄释放可能滞后，短轮询重试 os.replace/copy2。
+        last = res
+        for attempt in range(20):
+            if attempt:
+                time.sleep(0.25)
+            last = save_guard.rollback_target(recovery)
+            if last.get("ok"):
+                break
+        last["release"] = release
+        if not last.get("ok"):
+            last["error"] = ("%s；已关闭文档但文件仍无法回滚（%s）"
+                             % (first_err, last.get("error") or last.get("action")))
+            return last
+        if recovery.get("existed") and os.path.isfile(target):
+            try:
+                reopened, err_code, warn_code = sw_com.open_document_by_path(
+                    sw, target, doc_type, 1)  # Silent，可写
+                if reopened is not None:
+                    activated = bool(sw_com._activate_doc(reopened))
+                    last["reopen"] = {
+                        "opened": True,
+                        "title": sw_com.doc_title(reopened),
+                        "errCode": err_code,
+                        "warnCode": warn_code,
+                        "activated": activated,
+                    }
+                    try:
+                        _own_refresh(sw)
+                    except Exception:  # noqa: BLE001
+                        pass
+                else:
+                    last["reopen"] = {
+                        "opened": False,
+                        "errCode": err_code,
+                        "warnCode": warn_code,
+                        "error": "OPEN_FAILED",
+                    }
+            except Exception as exc:  # noqa: BLE001
+                last["reopen"] = {
+                    "opened": False,
+                    "error": "%s: %s" % (type(exc).__name__, exc),
+                }
+        return last
+
     def check_guard(stage, recovery, file_written):
         if not guard_active:
             return
@@ -1074,7 +1255,7 @@ def save(args):
                                          check_interference=False)
         restore_ok = bool(restore_res.get("ok")) and bool(recheck.get("ok"))
         if file_written and recovery:
-            file_res = save_guard.rollback_target(recovery)
+            file_res = rollback_written_target(recovery)
         else:
             if recovery:
                 cleanup = save_guard.commit_target(recovery)
@@ -1084,16 +1265,29 @@ def save(args):
             else:
                 file_res = {"ok": True, "action": "untouched"}
         file_ok = bool(file_res.get("ok"))
+        released = bool(file_res.get("release"))
+        reopen_info = file_res.get("reopen") or {}
+        reopen_failed = bool(reopen_info) and not reopen_info.get("opened")
         stage_label = "保存前重建" if stage == "rebuild" else "写盘"
         if stage == "rebuild":
             if restore_ok:
                 tail = "已中止保存（未写盘），内存状态已恢复"
             else:
                 tail = "已中止保存（未写盘），但内存状态恢复不完整；建议关闭不保存后重开磁盘文件"
-        elif file_ok and restore_ok:
+        elif file_ok and restore_ok and not reopen_failed:
             tail = "已回滚磁盘文件并恢复内存状态"
-        elif file_ok and not restore_ok:
+            if released:
+                tail += ("（原文件被 SolidWorks 占用，已关闭并重开恢复前文件；"
+                         "后续写入若报 SW_INSTANCE_MISMATCH 请带 rebind_doc:true）")
+        elif file_ok and not restore_ok and not reopen_failed:
             tail = "已回滚磁盘文件，但内存状态恢复不完整；建议关闭不保存后重开"
+        elif file_ok and reopen_failed:
+            tail = ("已回滚磁盘文件，但关闭后重开失败（%s）；请手动 open %s"
+                    % (reopen_info.get("error") or "未知原因",
+                       file_res.get("backup") or "该文件"))
+        elif not file_ok and released:
+            tail = ("已关闭当前文档，但磁盘回滚仍失败（%s）；请保留备份并人工恢复后再重开"
+                    % (file_res.get("error") or file_res.get("action")))
         elif not file_ok and restore_ok:
             tail = "内存状态已恢复，但磁盘文件回滚失败（%s）" % (
                 file_res.get("error") or file_res.get("action"))

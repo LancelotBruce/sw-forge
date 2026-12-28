@@ -50,7 +50,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"C:\\Temp\\v.png"}'
 - 进度看 `GET /health` 的 `op` 块（`name/reqId/elapsedSec/progress_age_sec/signalCount/progress_stalled`），别轮询 `/op` 猜。`progress_stalled=true` 只是报告（默认 180 s 无输出，`SW_BRIDGE_NO_PROGRESS_SEC` 可调），不杀不超时。
 - **长 op 的 `/op` 回包是受理包** `{"ok":true,"pending":true,"jobId":"…","data":null}` → `GET /job?jobId=…&wait=N` 取 `data.result`。调用方先判 `pending` 再判 `ok`，否则会把"受理"当"完成"。
 - 超时默认 900 s；长任务（`study`、装配重建）请求体加 `"timeout":1800`。
-- **超时不可盲重试**：超时回 `OPERATION_TIMEOUT`（`retryable:false`、`outcome:"UNKNOWN_OR_RUNNING"`、`requires_outcome_check:true`）；先用 `status`/`inspect` 确认模型或文件状态，不要直接换新请求重发。
+- **超时不可盲重试；先回读实际效果（T11/T53，2026-12-28 V4 实机固化）**：`TIMEOUT`/`OPERATION_TIMEOUT`（`retryable:false`、`outcome:"UNKNOWN_OR_RUNNING"`、`requires_outcome_check:true`）只说明结果未知，**不等于未执行**（V4 `sketch_cleanup` 60s 超时实际已清 8 张；`feat_delete` 批量 8 名 180s 超时实际未删）。固定顺序：① `status` 看桥与文档/`updateStamp`/`progress_age_sec`；② **回读实际效果**：建模/清理类先 `inspect.treeHygiene`（孤儿草图、基准面、未引用参考几何），单特征/几何类用 `inspect`/`list_edges` 等，批量看回包 `batchId`/`results[]`（逐项 `status`=`deleted/failed/skipped/pending`、`skipReason`）/`completed[]`/`partial`/`stoppedEarly`/`remaining[]`/`pending` 并按结果续跑；`sketch_cleanup`/`feat_delete` 已短批化（`batchSize` 1–2、`budgetMs`/`time_budget_s`），续跑只传 `remaining`/`pending`，不重发整批；③ 若外部 COM/重启使目标身份变化，确认仍是同一件后带 `rebind_doc:true` **只续跑剩余项**，禁止盲重发整批或原请求；④ 清理收尾必须回读 `orphanSketches=[]`（`inspect.treeHygiene` 孤儿 0），未清干净不写完成。
 - **保存前验证**：`save` 可带 `precheck:true`（或 `strict:true`）：保存前重建并检查特征错误/实体/曲面体/体积，不通过回 `SAVE_PRECHECK_FAILED` 且不写盘；默认关闭。
 - 完整 PowerShell 示例、桥异常处理、reload/重启与 COM 批量细节见本文件后文。
 
@@ -69,6 +69,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"C:\\Temp\\v.png"}'
 - `GetLastFeatureAdded()` 扫掠失败可能给旧特征（核对 `created[0].name`）；`FeatBox`/`GetPartBox` 对螺旋/弯曲体虚胖（用 `GetTessTriangles`）。
 - `GetFirstPlaneParameters()` 一次即崩 SW，禁止调用；`GetAddInObject` 查 Toolbox 是假阴性。
 - `GetAngularVelocity`/`GetEulerAngles`/`GetCMPosition` 本机 SP0.1 常全 0，运动证据以 `Transform2` 为准；`SaveToAVI` 恒回 false。
+- cut/extrude 的 `reverse`/`FlipSideToCut` 标签可能和实际材料侧相反（V4 基准面6/11 标签 `+n` 实际朝 `-n`）：以 `geometryEvidence`（前后体积+质心，`actualDirectionSource:"geometry_volume"`）及 `volumeRemovedMm3`/`volumeAddedMm3`+边/剖面回读为准；`labelVsGeometry:"conflict"`/`labelReliable:false` 时不要只信 `direction.actual` 标签，`directionSemantics` 写明各字段口径。
 - `view` 视角名只是候选、`*Top` 可能颠倒、`*Isometric` 可能不自洽；拿 bbox 核对。
 - `feat_dome` 选面必须 mark=1；`feat_shell` 回 ok 恒真，查 `Shell`；`feat_flex` 枚举 0/1/2/3 与文档相反。
 
@@ -84,7 +85,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"C:\\Temp\\v.png"}'
 
 ### 绑定失配（SW_INSTANCE_MISMATCH）与外部修改
 
-- 独立进程执行 `sw_com.rollback` / `sw_com.save` 等改了同一文档后，桥侧身份绑定里的 `updateStamp`（update_stamp）会变化；下一次桥写 op 报 `SW_INSTANCE_MISMATCH` 是保护，不是故障。核对目标无误后，在调用参数里加 `rebind_doc:true` 重发即可（写成功后自动刷新绑定，不需要每次带）。**强杀/重启 SolidWorks 后重开同件也会因 PID 变化触发同一错误**，报错会直接提示“进程 PID 已变化/重启后重开目标”，确认是同一件再加 `rebind_doc:true` 即可，不要用关闭 `SW_FORGE_DOC_GUARD` 绕过。
+- 独立进程执行 `sw_com.rollback` / `sw_com.save` 等改了同一文档后，桥侧身份绑定里的 `updateStamp`（update_stamp）会变化；下一次桥写 op 报 `SW_INSTANCE_MISMATCH` 是保护，不是故障。核对目标无误后，在调用参数里加 `rebind_doc:true` 重发即可（写成功后自动刷新绑定，不需要每次带）。**强杀/重启 SolidWorks 后重开同件也会因 PID 变化触发同一错误**，报错会直接提示“进程 PID 已变化/重启后重开目标”，确认是同一件再加 `rebind_doc:true` 即可，不要用关闭 `SW_FORGE_DOC_GUARD` 绕过。**超时（`OPERATION_TIMEOUT`/`TIMEOUT`）后的绑定恢复**：先按上节 `status` + `inspect.treeHygiene`/`inspect` 回读实际效果，确认已部分执行或目标身份确实变化后，才带 `rebind_doc:true` 只续跑剩余项，不把超时的整批/原请求盲重发。
 
 ## T11 双接口 / 底层怪癖静态对照（2026-12-28）
 

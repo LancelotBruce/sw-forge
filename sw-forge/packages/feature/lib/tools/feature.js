@@ -885,7 +885,7 @@ export function makeFeatureTools({ call }) {
         },
         thread_depth_mm: {
           type: 'number',
-          description: '螺纹深度 mm；type=tap/pipetap 必填（装饰螺纹长度）。盲孔时必须小于 depth_mm，两者相等会触发 SW2024 坏分支，op 会直接拒绝',
+          description: '螺纹深度 mm（装饰螺纹长度）。type=tap/pipetap 时：盲孔必填且必须小于 depth_mm（两者相等会触发 SW2024 坏分支）；单侧贯通（end=through）可省略或传 0，默认按 depth_mm 处理（depth_mm 也未给时按实测料厚）',
         },
         positions: {
           type: 'array',
@@ -896,7 +896,7 @@ export function makeFeatureTools({ call }) {
             minItems: 3,
             maxItems: 3,
           },
-          description: '孔位点，模型空间 [x, y, z] mm，都在同一张面上；多点一次调用只多 1 个向导特征',
+          description: '孔位点，模型空间 [x, y, z] mm，都在同一张平面面上；多点一次调用只多 1 个向导特征。期望结构：单点 [x,y,z] 或点数组 [[x,y,z],[x,y,z],...]（不要传字符串/对象）；类型错误回显期望结构与出错元素。非平面面会直接报 NON_PLANAR_FACE 并提示改用辅助面+圆草图+cut',
         },
         face_point_mm: {
           type: 'array',

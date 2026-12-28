@@ -287,15 +287,20 @@ def _guard_new(args):
             # 收完还是连续新建超限的话，仍然要拒（计数不因关闭而复位），
             # 但错误里带上实际腾出来的东西，让模型知道下一步能做什么。
             pass
+        active = census.get("active") or ""
+        active_note = ("当前活动文档是「%s」；" % active) if active else "当前没有活动文档；"
         raise sw_com.SwError(
-            "DOC_BUDGET_REPEAT_NEW：本次会话已经连续新建 %d 次了，上一步新建的文档"
-            "（%s）还开着。%s"
-            "要接着它改就直接在上面 sw_forge_build（不用再 new）；"
-            "或先 sw_forge_save 落盘再 sw_forge_close 收掉。"
+            "DOC_BUDGET_REPEAT_NEW：本次会话已经连续新建 %d 次（上限 %d），"
+            "本次未创建新文档。%s当前共打开 %d 个文档。%s"
+            "连续新建计数只在 open/save 成功后复位；"
+            "要改当前打开的件直接 sw_forge_build（不用再 new），"
+            "或先 sw_forge_save 再 sw_forge_close 收掉。"
             "确实要再建一个全新零件，传 force=true。"
             % (
                 REPEAT_NEW_SEQ["count"],
-                census["active"] or "（无标题）",
+                limit,
+                active_note,
+                census.get("total", 0),
                 ("已自动收回 %d 个本桥建的未保存文档；" % len(reclaimed["closed"]))
                 if reclaimed["closed"] else "",
             )

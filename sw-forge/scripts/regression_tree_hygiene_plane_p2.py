@@ -108,6 +108,14 @@ def test_hygiene_warn_counts_and_reuse_rate():
     text = " ".join(h["warnings"])
     expect("sketch_face" in text and "复用" in text, "基准面提示应包含复用/sketch_face 建议")
     expect("孤儿草图" in text and "sketch_cleanup" in text, "孤草图提示应包含清理建议")
+    # 2026-12-29：结构化清理/重建清单（门禁复用）
+    expect(h["blockingIssueCount"] == 2 and h["structuralIssueCount"] == 1,
+           "问题分级错误: %r" % h.get("issues"))
+    expect([c["kind"] for c in h["cleanupList"]] == ["orphan_sketches", "unused_reference_geometry"],
+           "清理清单错误: %r" % h.get("cleanupList"))
+    expect(h["rebuildList"]["required"] is True
+           and sorted(h["rebuildList"]["referencedCustomPlanes"]) == ["基准面1", "基准面2", "基准面4", "基准面5"]
+           and "禁止盲删" in h["rebuildList"]["note"], "重建清单错误: %r" % h.get("rebuildList"))
     ok("整洁度统计/复用率/阈值告警")
 
 

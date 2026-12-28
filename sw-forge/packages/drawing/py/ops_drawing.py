@@ -690,7 +690,8 @@ def drawing_section(args):
         parent_info = None
     outline_gate = view_rules.check_section_inside(
         line, parent_info or {}, outline_mode,
-        margin_mm=float(args.get("outlineMarginMm", view_rules.DEFAULT_OUTLINE_MARGIN_MM)))
+        margin_mm=float(args.get("outlineMarginMm", view_rules.DEFAULT_OUTLINE_MARGIN_MM)),
+        model_center_mm=args.get("modelCenterMm"))
     if outline_gate["status"] == "fail":
         raise sw_com.SwError(
             "SECTION_OUTSIDE_PARENT_VIEW：%s。%s"
@@ -710,6 +711,29 @@ def drawing_section(args):
     result["ok"] = True
     result["drawing"] = sw_com.doc_title(drw)
     result["outlineGate"] = outline_gate
+    # T28 ③：建后回读（父子关系/label/位置/剖面线/可见几何），不一致只报不删视图
+    try:
+        views = sw_com._view_objects_by_name(drw) or {}
+        obj = views.get(str(result.get("name") or ""))
+        if obj is None:
+            for name, candidate in views.items():
+                if "Section" in name and name.endswith(str(args.get("label") or "A")):
+                    obj = candidate
+                    break
+        if obj is not None:
+            evidence = sw_com.read_derived_view(obj)
+            result["verify"] = sw_com.verify_derived(
+                {"kind": "section", "parentName": str(parent_view),
+                 "label": str(args.get("label") or "A"), "positionMm": place},
+                evidence)
+            result["verify"]["evidence"] = evidence
+        else:
+            result["verify"] = {"status": "unknown", "ok": False,
+                                "failures": ["建后找不到刚建的剖视图对象，未做回读"],
+                                "checks": {}}
+    except Exception as exc:  # noqa: BLE001
+        result["verify"] = {"status": "unknown", "ok": False,
+                            "failures": ["建后回读异常：%s" % exc], "checks": {}}
     return result
 
 
