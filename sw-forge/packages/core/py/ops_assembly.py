@@ -3208,14 +3208,28 @@ def _gear_check(doc, args):
 
     items = sw_com.tree_items(doc)
     phase_exists = any(n == phase_mate for n, _tp, _feat in items)
+    known_mates = ["%s(%s)" % (n, tp) for n, tp, _feat in items
+                   if tp in ("MatePlanarAngleDim", "MateLimitPlanarAngleDim", "MateGearDim")
+                   or "Angle" in str(tp) or "配合" in str(n)]
     if not phase_exists:
-        mate_names = ["%s(%s)" % (n, tp) for n, tp, _feat in items
-                      if tp in ("MatePlanarAngleDim", "MateLimitPlanarAngleDim", "MateGearDim")
-                      or "Angle" in str(tp) or "配合" in str(n)]
+        # 本机 tree_items 有时只暴露 MateGroup/不列出单个配合；退回到逐组件
+        # GetMates 的配合清单核对（与 assembly list 同源），不把已建好的角度配合误判为不存在。
+        try:
+            comps = _components(doc, top_only=True)
+            rows, _errs = _list_mates(doc, comps)
+            for row in rows:
+                label = "%s(%s)" % (row.get("name"), row.get("featureType"))
+                if row.get("name") == phase_mate:
+                    phase_exists = True
+                if row.get("name") not in [k.split("(", 1)[0] for k in known_mates]:
+                    known_mates.append(label)
+        except Exception:  # noqa: BLE001
+            pass
+    if not phase_exists:
         raise sw_com.SwError(
             "BAD_REQUEST：找不到相位驱动配合 %r（当前配合/相关特征：%s）。"
             "gear_check 需要先用 action=mate mate_type=angle 建一个角度配合，"
-            "再用它的特征名作为 phase_mate" % (phase_mate, ", ".join(mate_names) or "无")
+            "再用它的特征名作为 phase_mate" % (phase_mate, ", ".join(known_mates) or "无")
         )
     try:
         _param(doc, param_name)
