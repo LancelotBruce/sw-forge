@@ -516,6 +516,8 @@ class LogMonitor:
         # 按来源保存“当前文件 + 各文件游标”，切换新文件前可以先读完旧文件尾行。
         self._cursors = {}
         self._alert_seen = {}
+        self._alert_event_seq = {}
+        self._updated_events = {}
         self._op_error_seen = {}
         self._last_times = {}
         self._dialog_seen = set()
@@ -734,6 +736,7 @@ class LogMonitor:
             result = {
                 "initial": first,
                 "newEvents": [] if first else all_new,
+                "updatedEvents": [] if first else list(self._updated_events.values()),
                 "alerts": alerts,
                 "counts": self._counts_locked(),
                 "sources": sources,
@@ -749,6 +752,7 @@ class LogMonitor:
                 result["initialEvents"] = list(self._events)
             else:
                 result["initialEvents"] = []
+            self._updated_events.clear()
             return result
 
     # ------------------------------------------------------------ internals
@@ -757,6 +761,8 @@ class LogMonitor:
         self._events.clear()
         self._seq = 0
         self._alert_seen = {}
+        self._alert_event_seq = {}
+        self._updated_events = {}
         self._op_error_seen = {}
         self._last_times = {}
         self._dialog_seen = set()
@@ -1381,9 +1387,8 @@ class LogMonitor:
         dialog_key="", crash_record_id=0,
     ):
         now = time.time()
-        self._seq += 1
         ev = {
-            "seq": self._seq,
+            "seq": self._seq + 1,
             "t": _norm_time(t, now) if t else time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
             "ts": now,
             "source": source,
@@ -1424,13 +1429,42 @@ class LogMonitor:
                     return None
         if new and alert_candidate and ev["level"] in ("error", "warn"):
             key = alert_key or "%s|%s|%s" % (ev["code"], ev["op"], _short(ev["text"], 80))
+            ev["alertKey"] = key
             last = self._alert_seen.get(key, 0.0)
-            if now - last >= self._alert_cooldown:
+            prev_seq = self._alert_event_seq.get(key)
+            target = None
+            if prev_seq and (now - last) < self._alert_cooldown:
+                for old in self._events:
+                    if old.get("seq") == prev_seq:
+                        target = old
+                        break
+            if target is not None:
+                # 连续同一故障：不新增告警行、不重复响铃，只把次数和最近时间合并回原告警行；
+                # 告警级别/alert 标记保持原样，不降级。
+                count = int(target.get("repeatCount") or 1) + 1
+                base = target.get("baseText") or target.get("text") or ""
+                last_t = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+                target["baseText"] = base
+                target["repeatCount"] = count
+                target["lastT"] = last_t
+                target["lastTs"] = now
+                target["text"] = _short(
+                    "%s · 连续 %d 次（最近 %s）" % (base, count, last_t[11:19]), 420)
+                target["alert"] = True
+                self._alert_seen[key] = now
+                self._updated_events[target["seq"]] = dict(target)
+                return None
+            if (now - last) >= self._alert_cooldown or prev_seq is None:
                 self._alert_seen[key] = now
                 ev["alert"] = True
+                self._alert_event_seq[key] = ev["seq"]
                 if len(self._alert_seen) > 600:
                     cutoff = now - max(3600.0, self._alert_cooldown * 10)
                     self._alert_seen = {k: v for k, v in self._alert_seen.items() if v >= cutoff}
+                    self._alert_event_seq = {
+                        k: v for k, v in self._alert_event_seq.items() if k in self._alert_seen
+                    }
+        self._seq += 1
         self._events.append(ev)
         if new and source in ("sw_alert", "monitor"):
             self._append_persist_locked(ev)

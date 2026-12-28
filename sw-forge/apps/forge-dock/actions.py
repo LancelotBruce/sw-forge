@@ -573,7 +573,7 @@ def _alert_kind_label(ev: dict) -> str:
 
 
 def _alert_payload(ev: dict) -> dict:
-    return {
+    payload = {
         "id": "seq:%s" % ev.get("seq", ""),
         "seq": ev.get("seq"),
         "time": str(ev.get("t") or ""),
@@ -584,6 +584,10 @@ def _alert_payload(ev: dict) -> dict:
         "text": _brief_text(ev.get("text") or "", 300),
         "raw": ev.get("raw") or "",
     }
+    if ev.get("repeatCount"):
+        payload["repeatCount"] = int(ev.get("repeatCount") or 1)
+        payload["lastT"] = str(ev.get("lastT") or "")
+    return payload
 
 
 def _stamp_exec_window(action: dict, rec: dict | None = None) -> None:

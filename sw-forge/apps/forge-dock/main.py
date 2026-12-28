@@ -4380,11 +4380,28 @@ class ForgeDockWindow(QMainWindow):
                 self._handle_log_alerts(alerts)
             return
         new_events = self._kept_log_events(result.get("newEvents"))
+        updated_events = [ev for ev in (result.get("updatedEvents") or [])
+                          if isinstance(ev, dict) and self._log_event_key(ev) not in self._cleared_log_keys]
         self._dock_life.note_sync(result, len(new_events))
         if new_events:
             self._log_events.extend(new_events)
             if len(self._log_events) > 3000:
                 self._log_events = self._log_events[-3000:]
+        if updated_events:
+            by_seq = {ev.get("seq"): ev for ev in updated_events if ev.get("seq") is not None}
+            if by_seq:
+                merged = []
+                for old in self._log_events:
+                    replacement = by_seq.get(old.get("seq")) if isinstance(old, dict) else None
+                    merged.append(replacement or old)
+                self._log_events = merged
+                if (isinstance(self._selected_log_event, dict)
+                        and self._selected_log_event.get("seq") in by_seq):
+                    self._selected_log_event = by_seq.get(self._selected_log_event.get("seq"))
+                    if hasattr(self, "log_detail"):
+                        self.log_detail.setPlainText(
+                            "\n".join(self._log_event_detail_text(self._selected_log_event)))
+        if new_events or updated_events:
             self._render_log_table()
             self._render_overview_logs()
             self._rebuild_actions()
@@ -4689,6 +4706,11 @@ class ForgeDockWindow(QMainWindow):
             self._save_log_state()
             self._render_log_table()
             self._update_log_summary()
+        lines = self._log_event_detail_text(ev)
+        self.log_detail.setPlainText("\n".join(lines))
+
+    @staticmethod
+    def _log_event_detail_text(ev: dict) -> list[str]:
         lines = [
             "时间：%s" % (ev.get("t") or ""),
             "级别：%s" % log_monitor.LEVEL_LABELS.get(ev.get("level"), ev.get("level") or ""),
@@ -4699,10 +4721,13 @@ class ForgeDockWindow(QMainWindow):
         if ev.get("code"):
             lines.append("错误码：%s" % ev.get("code"))
         lines.append("内容：%s" % (ev.get("text") or ""))
+        if ev.get("repeatCount"):
+            lines.append("连续次数：%s（最近合并 %s）" % (
+                ev.get("repeatCount"), ev.get("lastT") or ""))
         raw = str(ev.get("raw") or "")
         if raw and raw != str(ev.get("text") or ""):
             lines.append("原始：%s" % raw[:1400])
-        self.log_detail.setPlainText("\n".join(lines))
+        return lines
 
     def _prefill_bug_from_event(self, ev: dict):
         if ev:
