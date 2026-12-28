@@ -927,7 +927,77 @@ def _clear_switch_request(cfg: dict | None = None) -> None:
         pass
 
 
-def _scan_processes() -> dict[int, dict]:
+def _scan_processes_fast_windows() -> dict[int, dict]:
+    """Windows 快速进程扫描：Toolhelp 枚举进程名/父子关系，只对 Python 进程读命令行。
+
+    原先每次用 PowerShell + Get-CimInstance 拉全部进程命令行，实测 6-8 秒/次；
+    这里只对可能运行 forge_mcp.py 的 Python 进程用 psutil 读命令行，通常 40ms 内。
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        import psutil
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError("psutil unavailable") from exc
+
+    class _PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    handle = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+    if not handle or handle == ctypes.c_void_p(-1).value:
+        raise OSError("CreateToolhelp32Snapshot failed")
+    procs: dict[int, dict] = {}
+    try:
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        ok = kernel32.Process32FirstW(handle, ctypes.byref(entry))
+        while ok:
+            pid = int(entry.th32ProcessID)
+            if pid > 0:
+                procs[pid] = {
+                    "ProcessId": pid,
+                    "ParentProcessId": int(entry.th32ParentProcessID),
+                    "Name": str(entry.szExeFile or ""),
+                    "CommandLine": "",
+                }
+            ok = kernel32.Process32NextW(handle, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(handle)
+    if not procs:
+        raise OSError("empty process snapshot")
+    for pid, row in procs.items():
+        name = row["Name"].lower()
+        if "python" not in name and "pypy" not in name:
+            continue
+        try:
+            row["CommandLine"] = " ".join(psutil.Process(pid).cmdline())
+        except Exception:  # noqa: BLE001
+            continue
+    return procs
+
+
+def _scan_processes_ps() -> dict[int, dict]:
     script = (
         "$ErrorActionPreference='SilentlyContinue'; "
         "$ProgressPreference='SilentlyContinue'; "
@@ -957,6 +1027,17 @@ def _scan_processes() -> dict[int, dict]:
         if pid > 0:
             procs[pid] = row
     return procs
+
+
+def _scan_processes() -> dict[int, dict]:
+    if os.name == "nt":
+        try:
+            rows = _scan_processes_fast_windows()
+            if rows:
+                return rows
+        except Exception:  # noqa: BLE001
+            pass
+    return _scan_processes_ps()
 
 
 def _infer_agent_from_chain(pid: int, procs: dict[int, dict]) -> tuple[str, str]:

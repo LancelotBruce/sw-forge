@@ -1206,6 +1206,8 @@ class ForgeDockWindow(QMainWindow):
             self._ui_state_path().with_name("forge-dock-usage.json"),
         )
         self._usage_snapshot = self._usage_counter.snapshot()
+        self._usage_polling = False
+        self._usage_poll_gen = 0
         self._dock_life = docklife.DockLife(
             self._ui_state_path().with_name(docklife.ALIVE_FILENAME),
             Path(self._usage_logs_dir or str(self._ui_state_path().parent / "logs")) / docklife.LIFE_LOG_FILENAME,
@@ -4373,17 +4375,31 @@ class ForgeDockWindow(QMainWindow):
             self._refresh_dev_remote()
 
     def _poll_usage_stats(self):
-        """开发者模式每 1.5 秒增量读取 run-*.jsonl 与 discovery MCP 日志。"""
+        """开发者模式每 1.5 秒在后台增量读取 run-*.jsonl 与 discovery MCP 日志。"""
         if not self._dev_mode or not hasattr(self, "_usage_counter"):
             return
         logs_dir = str(self._settings_cache.get("logs") or "")
         if logs_dir != self._usage_logs_dir:
             self._usage_logs_dir = logs_dir
             self._usage_counter.set_logs_dir(logs_dir)
-        snapshot = self._usage_counter.poll()
-        if snapshot != self._usage_snapshot:
-            self._usage_snapshot = snapshot
-            self._render_usage_card()
+            self._usage_poll_gen += 1
+        if self._usage_polling:
+            return
+        self._usage_polling = True
+        gen = self._usage_poll_gen
+
+        def done(snapshot):
+            self._usage_polling = False
+            if gen != self._usage_poll_gen:
+                return
+            if snapshot != self._usage_snapshot:
+                self._usage_snapshot = snapshot
+                self._render_usage_card()
+
+        def failed(_msg):
+            self._usage_polling = False
+
+        self.run_async(self._usage_counter.poll, done, failed)
 
     def _render_usage_card(self):
         if not hasattr(self, "usage_total_label"):
@@ -4453,6 +4469,7 @@ class ForgeDockWindow(QMainWindow):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes:
             return
+        self._usage_poll_gen += 1
         self._usage_snapshot = self._usage_counter.reset()
         self._render_usage_card()
         self.statusBar().showMessage("工具使用次数已清零，后续成功调用重新计数")
