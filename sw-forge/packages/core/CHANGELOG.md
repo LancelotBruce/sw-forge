@@ -1,5 +1,13 @@
-## [未发布] 2026-12-29（T13：深度指纹实机夹具 `regression_war_fingerprint.py`）
-- 新增 `scripts/regression_war_fingerprint.py`（零生产改动，只跑夹具）：进程内直连 COM、用与宿主同一张 op 表直调 handler，`deep_snapshot(doc)` = 质量属性（V/S）+ 实体包围盒 + 每面 kind/radius/area/box 中心 + 每边曲线参数/长度/端点，喂 `geom_fingerprint.build_fingerprint` 得 `shapeHash`/`topologyHash`/`metricsHash`/`poseHash`；位姿口径 = 实体包围盒中心 + 全局三轴，故刚体位移只动 `poseHash`。
+## [未发布] 2026-12-29（T59：`feat_pattern` 方向边失效兜底 + T36：变更影响与人工复核包）
+- T59 修复 `packages/feature/py/ops_feature.py`：线性阵列选方向边前若缓存 IEdge 失效（选完种子后 `Select2` 回 False），按三条路重取——①持久引用：`GetPersistReference3(obj)` **单参数返回值**形态（SW2025 SP5.0 实测返 455 字节 Byte 数组；旧的双参数 byref 写法报 `DISP_E_BADPARAMCOUNT -2147352562`，保留为老版本兼容分支）→ `GetObjectByPersistReference3(ref, err)`；②端点坐标重枚举：遍历实体边按两端点 ±1 μm 判同一条边再选；③都失败才抛 `SELECT_FAILED：选不中方向直边（缓存边、持久引用重取、端点坐标重枚举三条路都失败）`。回包新增 `directionEdgeSource`（`cached`/`persist`/`reenum`）作为可观测证据。
+- 新增 `scripts/regression_pattern_direction_edge.py`：伪 COM 离线回归 **17 项 PASS**（端点顺序不敏感、超容差不判同、cached 只选一次、persist 路线、byref 兼容路线、reenum 路线不误选同长邻边、三条路全失败不调阵列、种子选不中仍报原错）。
+- 新增 `packages/core/py/change_impact.py`（T36，纯规则、零 COM、schema `t36.change-impact.v1`）：把"这一刀改完哪些东西过期了"算清楚并出人工复核包，**不自动重特征、不自动通过门禁**。孔按"面箱中心 XY + 直径"稳定编号 `H1..Hn`（面顺序不影响编号），两阶段一对一匹配（原地 ≤0.01 mm → 迁移 ≤25 mm 且直径不符加罚 5 mm），输出 `matched/added/removed/resized/moved/ambiguous`、`affectedHoleIds`、`affectedDimensions`（`D:H1`/`POS:H1`/`HOLE:H2`）、交付物状态 `stale`（附 `staleReasons`）与 `fresh`、中文 `reviewItems` 清单、`gates` 恒 `{autoRegenerate:false, autoApprove:false}`。圆柱面按面片法向判凹凸：法向取 `Face.GetTessNorms`（SW2025 上表现为**属性**、返回 tuple，不能加括号调用），顶点取 `GetTessTriangles(False)`（模型单位 mm；传 True 返回米且只有 0.1 mm 粒度，方向会被量化噪声吃掉），每三角形 **9 个浮点、不含法向**；法向与径向点积均值实测孔面 ≈ −1.0、外凸圆角面 ≈ +1.0，故 ≤ −0.5 判内凹、≥ +0.5 判外凸、中间算未知。外凸（圆角/圆柱凸台）不当孔，凹凸未知按孔计入并记 warning。
+- 新增 `scripts/regression_change_impact.py`：**35 项 PASS**（无变化、Ø8→Ø10 保号、孔位移 5 mm、加孔/删孔、面顺序不影响编号、近邻歧义、通配依赖、纯位姿变化、门禁恒 False、圆角不冒充孔、凹凸未知提示）。
+- 夹具 `scripts/regression_deep_fingerprint.py` 增 `--impact`（每案附 T36 复核包，不参与 pass 判定）与 `--probe-t59`（重建打断缓存边后验证兜底重取）；`deep_snapshot` 面事实增 `concave`。
+- 实机（SW2025 SP5.0）：`--probe-t59` 通过（持久引用 455 字节、回取 `err=0` 且可选中，`directionEdgeSource=persist`）；`--impact` 全量 **10/10 PASS、每例 `attempts=1`**，复核包逐案对得上：C02 圆角两个外凸圆柱面被正确跳过（不再误报孔）、C04 加孔 → `H2`、C05 线性阵列 → `H2/H3`、C06 镜像 → `H2`、C08 抑制与 C09 删除 → `H1` 移除、C10 移体 25 mm → `POS:H1`；`contract.py --check` OK（105 工具 / 145 op 不变，本轮不加 op）。
+
+## [未发布] 2026-12-29（T13：深度指纹实机夹具 `regression_deep_fingerprint.py`）
+- 新增 `scripts/regression_deep_fingerprint.py`（原名带 `war/战争` 字样，已按项目命名纪律改为 `deep_fingerprint`）（零生产改动，只跑夹具）：进程内直连 COM、用与宿主同一张 op 表直调 handler，`deep_snapshot(doc)` = 质量属性（V/S）+ 实体包围盒 + 每面 kind/radius/area/box 中心 + 每边曲线参数/长度/端点，喂 `geom_fingerprint.build_fingerprint` 得 `shapeHash`/`topologyHash`/`metricsHash`/`poseHash`；位姿口径 = 实体包围盒中心 + 全局三轴，故刚体位移只动 `poseHash`。
 - 10 个代表写操作 opt-in 深度指纹：`build`/`feat_fillet`/`feat_chamfer`/`feat_hole`/`feat_pattern`/`feat_mirror`/`feat_edit`/`feat_suppress`/`feat_delete`/`feat_move_body`；断言层 `diff_fingerprints` + `match_entities` + 12 个 `check_*`。
 - 重试纪律：仅当失败码 ∈ `{SELECT_FAILED}` 且实测体积与快照前一致（写前失败、件上零改动）才重发，最多 3 次；几何一变一律不重试，`attempts/failedCodes` 入报告。
 - 实机（SW2025 SP5.0，2026-12-29）：**10/10 PASS**，每例 `attempts=1`；同轮 shallow 11–61 ms / deep 0.03–28 s（中位约 4 s），默认 `geom_assert` 轻量快照与生产 `sw_op`/MCP 未改；`contract.py --check` OK（105 工具 / 145 op）。派生缺陷另立 T59（`feat_pattern` 方向边 `Select2` 偶发 `SELECT_FAILED`）。
@@ -292,7 +300,7 @@
 ## [未发布] 2026-12-26（T13：空间几何指纹内核原型）
 
 - 新增 `packages/core/py/geom_fingerprint.py`（`t13.v1`，纯计算，不碰 COM）：在两级指纹思路基础上重构为三层——刚体不变/面边顺序无关的 `shapeHash`（`topologyHash` + `metricsHash`；只收体积/面积/实体数与面/边内禀描述子，剥掉中心/法向/轴向/特征名/历史）、独立 Frame `poseHash`（复用 `spatial`，支持 SW `transform16`）、Hungarian 一对一容错匹配 `match_entities`（位置/角度/尺寸硬门槛，未匹配虚拟列，仅在换候选仍可行时报 `ambiguous`）；`diff_fingerprints` 输出哈希变化、数值 delta 与位姿差。
-- 新增离线回归 `scripts/regression_geom_fingerprint.py`：8 项 PASS（hash 稳定、形状对位姿/顺序不变、几何变化区分、diff/位姿差、Transform2→Frame、非贪心一对一、门槛/增删/改半径、对称歧义）。不改 `geom_assert.py` 默认轻量快照，不新增工具/op、无生产依赖变更；实机夹具 `scripts/regression_war_fingerprint.py`（`deep_snapshot(doc)` + 10 个代表写操作）待下一步。
+- 新增离线回归 `scripts/regression_geom_fingerprint.py`：8 项 PASS（hash 稳定、形状对位姿/顺序不变、几何变化区分、diff/位姿差、Transform2→Frame、非贪心一对一、门槛/增删/改半径、对称歧义）。不改 `geom_assert.py` 默认轻量快照，不新增工具/op、无生产依赖变更；实机夹具 `scripts/regression_deep_fingerprint.py`（`deep_snapshot(doc)` + 10 个代表写操作）待下一步。
 
 ## [未发布] 2026-12-26（第二批工具治理：入口瘦身，15 个低频工具下沉 opOnly）
 

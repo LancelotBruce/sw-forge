@@ -105,8 +105,11 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"C:\\Temp\\v.png"}'
 | view_and_shot | `ShowNamedView2` 的 Name 要官方名（`*Top` / `*Isometric`），ID 与名称可能相反 | 已覆盖 | `shot.py:17,54,75`（返回成功不代表视角直观，出图后用 bbox 主轴复核） |
 | view_and_shot | 每次 `ShowNamedView2` 会复位 `Scale2`，顺序要“先切视角再设比例” | 已覆盖 | `ops_view.py:262`、`shot.py:31` |
 | view_and_shot | 导入的显示尺寸选不中：`IAnnotation.Select2(True,0)` + `EditDelete` | 已覆盖 | `sw_drawing_anno.py:901,928`、`sw_drawing.py:1845` |
+| face_tess | `GetTessTriangles(True)` 返米且只有 0.1 mm 粒度，方向被量化噪声吃掉 | **已覆盖（实机 2026-12-29）** | `scripts/regression_deep_fingerprint.py` `_cylinder_concave`：传 True 时法向·径向均值 −0.03（判不出凹凸），传 **False** 得 mm、0.0001 mm 精度 |
+| face_tess | 顶点数组每三角形 **9 个浮点（3 顶点 × XYZ）、不含法向**；法向另取 `Face.GetTessNorms` | **已覆盖（实机 2026-12-29）** | 同上；按 6/12 步长当"点+法向"读会错位（算出无意义小数）；`GetTessNorms` 在 SW2025 是**属性**（直接给 tuple），补括号报 `'tuple' object is not callable` |
+| face_tess | `Surface.EvaluateAtPoint` 本机回空数组，不能当法向源 | **已覆盖（实机 2026-12-29）** | 同夹具探针：`GetSurface` 对象上 `EvaluateAtPoint(轴线点)` 返回空列表；`Surface.CylinderParams` 正常给轴线点/方向/半径 |
 
-统计：已覆盖 10 · 不适用 2 · 补探针 0 · 待实测 0（2026-12-28 实机 `--live` 后）。
+统计：已覆盖 13 · 不适用 2 · 补探针 0 · 待实测 0（2026-12-29 补 face_tess 三条实机结论后）。
 
 **2026-12-28 实机闭环**：`FeatureByName` + `Select2` 这条已实测通过（临时件上造「装饰螺纹线1」，顶层链看不到、按名取到后 `Select2` 回 True 且选择集可清），不再算缺口；本仓仍以“按名取对象直接操作”为主，需要“树里选中”时用 `FeatureByName` + `Select2` 即可。
 

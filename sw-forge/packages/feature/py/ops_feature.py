@@ -2465,18 +2465,31 @@ def _reacquire_direction_edge(doc, edge):
     """
     pts = _edge_endpoints_m(edge)
     # 路 1：持久引用（SW 原生跨重建标识），拿回同一拓扑边。
+    # 实机口径（SW2025 SP5.0）：`GetPersistReference3(obj)` 是**单参数、返回值**形态，
+    # 回一个 Byte 数组（实测 455 字节）；旧写法 `(obj, byref Variant)` 会报
+    # DISP_E_BADPARAMCOUNT（-2147352562 无效的参数数目）。两种形态都试，先按新的来。
     ext = sw_com._value(doc, "Extension")
     if ext is not None:
+        pref = None
         try:
-            pref = sw_com._byref_variant()
-            sw_com._value(ext, "GetPersistReference3", edge, pref)
-            if getattr(pref, "value", None):
+            pref = sw_com._value(ext, "GetPersistReference3", edge)
+        except Exception:  # noqa: BLE001  老版本可能只认 byref 形态
+            pref = None
+        if not pref:
+            try:
+                holder = sw_com._byref_variant()
+                sw_com._value(ext, "GetPersistReference3", edge, holder)
+                pref = getattr(holder, "value", None)
+            except Exception:  # noqa: BLE001
+                pref = None
+        if pref:
+            try:
                 err = sw_com._byref_int(0)
                 fresh = sw_com._value(ext, "GetObjectByPersistReference3", pref, err)
                 if fresh is not None and bool(sw_com._value(fresh, "Select2", True, 1)):
                     return fresh, "persist"
-        except Exception:  # noqa: BLE001
-            pass
+            except Exception:  # noqa: BLE001
+                pass
     # 路 2：按端点坐标在实体的边里重枚举（不依赖旧对象，必定是新建对象）。
     if pts is not None:
         try:

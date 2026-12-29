@@ -10,7 +10,7 @@
      一对一最优指派（Hungarian），显式返回未匹配与歧义；不做贪心最近匹配。
 
 本模块只接受普通 Python 数据（dict/list），不读 SolidWorks；测试夹具
-`scripts/regression_war_fingerprint.py` 负责从 COM 文档取事实喂进来。
+`scripts/regression_deep_fingerprint.py` 负责从 COM 文档取事实喂进来。
 """
 
 from __future__ import annotations

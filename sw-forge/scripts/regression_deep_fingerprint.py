@@ -10,17 +10,20 @@
     基体文件不被污染，案例之间互不影响；不保存、不动用户已打开的文档。
 
 用法（需要正在运行的 SolidWorks + 带 pywin32 的解释器）：
-    python scripts\\regression_war_fingerprint.py            # 实机跑全部 10 个案例
-    python scripts\\regression_war_fingerprint.py --case C05 # 只跑一个
-    python scripts\\regression_war_fingerprint.py --check    # 零 COM，自检评估层
-    python scripts\\regression_war_fingerprint.py --keep     # 保留副本与基体文件
+    python scripts/regression_deep_fingerprint.py            # 实机跑全部 10 个案例
+    python scripts/regression_deep_fingerprint.py --case C05 # 只跑一个
+    python scripts/regression_deep_fingerprint.py --check    # 零 COM，自检评估层
+    python scripts/regression_deep_fingerprint.py --keep     # 保留副本与基体文件
+    python scripts/regression_deep_fingerprint.py --impact   # 每案附 T36 变更影响包
+    python scripts/regression_deep_fingerprint.py --probe-t59  # 只跑 T59 重取方向边探针
 
-报告写到 `work/out/t13_war_fingerprint_<ts>.json`。
+报告写到 `work/out/t13_deep_fingerprint_<ts>.json`（schema `t13.deep.v1`）。
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import shutil
 import sys
 import time
@@ -32,7 +35,7 @@ CORE_PY = ROOT / "packages" / "core" / "py"
 if str(CORE_PY) not in sys.path:
     sys.path.insert(0, str(CORE_PY))
 
-WORK_DIR = Path(r"E:\SW Forge\work\tests\t13_war")
+WORK_DIR = Path(r"E:\SW Forge\work\tests\t13_deep")
 OUT_DIR = Path(r"E:\SW Forge\work\out")
 
 # 基体尺寸（mm）；基体 = 100×60×20 板 + Ø8 通孔
@@ -136,6 +139,91 @@ class Harness:
 
 # ------------------------------------------------------------------ 深度快照
 
+CONCAVE_DOT = 0.5   # 均值点积超过这个量级才敢判凹凸；介于之间算"未知"
+
+
+def _face_tess_norms(sw_com, face):
+    """面片法向数组。
+
+    SW2025 实测：`GetTessNorms` 在 pywin32 上表现为**属性**（直接给 tuple），
+    `face.GetTessNorms` 一切正常但**不能加括号调用**（加了报 tuple not callable）；
+    老版本若当方法暴露，退回按方法取。取不到返回 None。
+    """
+    raw = None
+    try:
+        raw = face.GetTessNorms
+    except Exception:  # noqa: BLE001
+        raw = None
+    if raw is None or not hasattr(raw, "__len__"):
+        try:
+            raw = sw_com._value(face, "GetTessNorms")
+        except Exception:  # noqa: BLE001
+            return None
+    if callable(raw):
+        try:
+            raw = raw()
+        except Exception:  # noqa: BLE001
+            return None
+    try:
+        return [float(v) for v in list(raw or [])]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _cylinder_concave(sw_com, face, origin, axis):
+    """圆柱面凹凸判定（给 T36 分"孔"和"圆角/凸台"用）。
+
+    口径：取面片法向（`GetTessNorms`）与"从轴线指向该点"的径向做点积、算均值。
+    实测内凹孔面 ≈ -1.0、外凸圆角圆柱面 ≈ +1.0，故均值 ≤ -0.5 判内凹、≥ +0.5 判
+    外凸，中间算"未知"。读不到返回 None，由调用方决定"未知就不硬报孔"。
+
+    两个实机坑（都踩过）：
+      * `GetTessTriangles` 必须传 **False**（模型单位 mm、0.0001 mm 精度）；传 True
+        返回米且只有 0.1 mm 粒度，方向会被量化噪声吃掉（实测均值 -0.03）；
+      * 顶点数组是**每三角形 9 个浮点**（3 顶点 × XYZ），**不含法向**；按 12 或 6
+        步长读会错位，算出来的点积是无意义的小数。
+    """
+    try:
+        tess = [float(v) for v in list(sw_com._value(face, "GetTessTriangles", False) or [])]
+    except Exception:  # noqa: BLE001
+        return None
+    norms = _face_tess_norms(sw_com, face)
+    if norms is None or origin is None or axis is None:
+        return None
+    if len(tess) < 9 or len(norms) < 9:
+        return None
+    ax = [float(a) for a in axis[:3]]
+    norm = math.sqrt(sum(c * c for c in ax))
+    if norm <= 0.0:
+        return None
+    ax = [c / norm for c in ax]
+    o = [float(v) for v in origin[:3]]
+    total, count = 0.0, 0
+    limit = min(len(tess), len(norms))
+    for i in range(0, limit - 2, 3):
+        p = tess[i:i + 3]
+        n = norms[i:i + 3]
+        v = (p[0] - o[0], p[1] - o[1], p[2] - o[2])
+        t = v[0] * ax[0] + v[1] * ax[1] + v[2] * ax[2]
+        r = (v[0] - t * ax[0], v[1] - t * ax[1], v[2] - t * ax[2])
+        rn = math.sqrt(r[0] ** 2 + r[1] ** 2 + r[2] ** 2)
+        if rn <= 1e-9:
+            continue
+        nl = math.sqrt(n[0] ** 2 + n[1] ** 2 + n[2] ** 2)
+        if nl <= 1e-12:
+            continue
+        total += (n[0] * r[0] + n[1] * r[1] + n[2] * r[2]) / (rn * nl)
+        count += 1
+    if not count:
+        return None
+    mean = total / count
+    if mean <= -CONCAVE_DOT:
+        return True
+    if mean >= CONCAVE_DOT:
+        return False
+    return None
+
+
 def _faces_facts(sw_com, sw_read, doc):
     """面级事实：kind / 面积 / 半径 / 面箱中心（中心只给匹配用，不进 shapeHash）。"""
     faces = []
@@ -146,7 +234,7 @@ def _faces_facts(sw_com, sw_read, doc):
         except Exception:  # noqa: BLE001
             raw = []
         for face in raw:
-            kind, _origin, _axis, radius, _fname = sw_read._t54_surface_meta(
+            kind, origin, axis, radius, _fname = sw_read._t54_surface_meta(
                 face, with_feature=False)
             area = None
             try:
@@ -167,6 +255,9 @@ def _faces_facts(sw_com, sw_read, doc):
                 "area_mm2": None if area is None else round(area, 4),
                 "radius_mm": radius,
                 "center_mm": center,
+                # T36 用：圆柱面是内凹（孔）还是外凸（圆角/凸台）；其他面种不判。
+                "concave": (_cylinder_concave(sw_com, face, origin, axis)
+                            if kind == "cylinder" else None),
             })
             idx += 1
     return faces
@@ -328,6 +419,40 @@ def deep_snapshot(sw_com, sw_read, gf, doc) -> dict:
         "ms": round((time.perf_counter() - t0) * 1000.0, 2),
         "kind": "deep",
     }
+
+
+# ------------------------------------------------------------------ T36 影响分析
+
+WANT_IMPACT = False
+
+
+def _impact_facts(snap):
+    """把 deep_snapshot 的拆开字段拼回 change_impact 需要的 facts 形状。"""
+    facts = dict(snap.get("facts") or {})
+    box = snap.get("bbox")
+    if box:
+        facts["bbox"] = {"min_mm": box["min_mm"], "max_mm": box["max_mm"],
+                         "size_mm": box["size_mm"]}
+    facts["faces"] = [dict(x) for x in (snap.get("faces") or [])]
+    facts["edges"] = [dict(x) for x in (snap.get("edges") or [])]
+    return facts
+
+
+def _impact_pose(snap):
+    """零件位姿 = 实体包围盒中心 + 全局三轴（与 deep_snapshot 同口径）。"""
+    box = snap.get("bbox")
+    if not box:
+        return None
+    return {
+        "origin_mm": [round((box["min_mm"][i] + box["max_mm"][i]) / 2.0, 4) for i in range(3)],
+        "u": [1.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0], "n": [0.0, 0.0, 1.0],
+    }
+
+
+def build_impact(before, after) -> dict:
+    import change_impact as ci
+    return ci.analyze(_impact_facts(before), _impact_facts(after),
+                      before_pose=_impact_pose(before), after_pose=_impact_pose(after))
 
 
 # ------------------------------------------------------------------ 断言层
@@ -740,6 +865,14 @@ def run_case(h: Harness, case, gf, deep_mods) -> dict:
         result = evaluate(before, after, case, reply)
         result["attempts"] = len(attempts)
         result["failedCodes"] = [a.get("code") for a in attempts if not a.get("ok")]
+        if isinstance(reply.get("data"), dict) and "directionEdgeSource" in reply["data"]:
+            result["directionEdgeSource"] = reply["data"]["directionEdgeSource"]
+        if WANT_IMPACT:
+            # T36：同一对快照顺手出变更影响与人工复核包（opt-in，不参与 pass 判定）。
+            try:
+                result["impact"] = build_impact(before, after)
+            except Exception as exc:  # noqa: BLE001
+                result["impact"] = {"error": "%s: %s" % (type(exc).__name__, exc)}
         result["shallow"] = shallow
         result["timing"]["shallowMs"] = shallow["ms"]
         result["timing"]["deepBeforeMs"] = before["ms"]
@@ -759,6 +892,93 @@ def run_case(h: Harness, case, gf, deep_mods) -> dict:
                 pass
 
 
+def _pts_close(a, b, tol_mm=1e-3):
+    if a is None or b is None:
+        return False
+    for i in range(3):
+        if abs(float(a[0][i]) - float(b[0][i])) * 1000.0 > tol_mm:
+            return False
+        if abs(float(a[1][i]) - float(b[1][i])) * 1000.0 > tol_mm:
+            return False
+    return True
+
+
+def probe_t59(h) -> int:
+    """T59 实机探针：重建打断缓存边后，看 `_reacquire_direction_edge` 两条兜底路能否取回。
+
+    真实触发条件是"选完种子后缓存 IEdge 偶发失效"，不可控；这里用更狠的
+    `EditRebuild3` 强制换掉拓扑，让缓存边必然失效，再走生产兜底函数看结果。
+    """
+    import sw_com
+
+    # load_ops 把 ops_*.py 以 swforge_ops_* 之名注册进 sys.modules；直接用那份，不重导入。
+    of = sys.modules.get("swforge_ops_feature")
+    if of is None:
+        sys.path.insert(0, str(ROOT / "packages" / "feature" / "py"))
+        import ops_feature as of  # noqa: F811
+
+    print("\n=== T59 实机探针（重建后重取方向边）===")
+    geo = build_base(h)
+    doc = h.open_part(h.base_path)
+    try:
+        bodies = list(sw_com._value(doc, "GetBodies2", 0, False) or [])
+        if not bodies:
+            print("  取不到实体")
+            return 1
+        target = None
+        for edge in list(sw_com._value(bodies[0], "GetEdges") or []):
+            pts = of._edge_endpoints_m(edge)
+            if pts is None:
+                continue
+            if max(abs(pts[1][i] - pts[0][i]) for i in range(3)) > 1e-3:
+                target = edge
+                break
+        if target is None:
+            print("  取不到方向直边")
+            return 1
+        before_pts = of._edge_endpoints_m(target)
+        print("  缓存边端点(mm)：%s" % [[round(v * 1000.0, 3) for v in p] for p in before_pts])
+        sw_com._value(doc, "EditRebuild3")
+        cached_ok = False
+        try:
+            cached_ok = bool(target.Select2(True, 1))
+        except Exception as exc:  # noqa: BLE001
+            print("  重建后直接选缓存边：异常 %s" % exc)
+        print("  重建后直接选缓存边：%s" % ("仍可选中" if cached_ok else "失败（需兜底）"))
+        sw_com._clear_selection(doc)
+        # 先单独把"路 1 持久引用"拆开跑一遍，好定位是取引用失败还是回取失败。
+        # 实机口径：`GetPersistReference3(obj)` 单参数返回值形态（旧 byref 写法报
+        # DISP_E_BADPARAMCOUNT -2147352562，见 T59 记录）。
+        try:
+            ext = sw_com._value(doc, "Extension")
+            ref = sw_com._value(ext, "GetPersistReference3", target)
+            print("  持久引用：取到 %s 字节"
+                  % (len(ref) if hasattr(ref, "__len__") else ref))
+            if ref:
+                err = sw_com._byref_int(0)
+                fresh = sw_com._value(ext, "GetObjectByPersistReference3", ref, err)
+                print("  持久引用回取：obj=%s err=%s" % (fresh is not None, getattr(err, "value", err)))
+                if fresh is not None:
+                    print("  持久引用回取后再选：%s"
+                          % bool(sw_com._value(fresh, "Select2", True, 1)))
+                    sw_com._clear_selection(doc)
+        except Exception as exc:  # noqa: BLE001
+            print("  持久引用探针异常：%s: %s" % (type(exc).__name__, exc))
+        edge, source = of._reacquire_direction_edge(doc, target)
+        ok = edge is not None
+        print("  兜底结果：source=%s 取回=%s" % (source, ok))
+        if ok:
+            after_pts = of._edge_endpoints_m(edge)
+            print("  取回边端点(mm)：%s"
+                  % [[round(v * 1000.0, 3) for v in p] for p in after_pts])
+            print("  端点与缓存边一致：%s" % _pts_close(after_pts, before_pts))
+        print("  %s T59 兜底至少一路可用" % ("PASS" if ok else "FAIL"))
+        return 0 if ok else 1
+    finally:
+        if doc is not None:
+            h.close(doc)
+
+
 def live_main(args) -> int:
     import geom_fingerprint as gf
     import sw_com
@@ -767,6 +987,8 @@ def live_main(args) -> int:
     h = Harness(keep=args.keep)
     h.connect()
     print("已连接 SolidWorks；活动文档：%s" % (sw_com.doc_title(h.sw.ActiveDoc) or "(无)"))
+    if args.probe_t59:
+        return probe_t59(h)
     geo = build_base(h)
     base_vol = VOL_PLATE - VOL_HOLE8
     print("基体：%s  尺寸 %.1f×%.1f×%.1f  孔特征=%s 拉伸特征=%s"
@@ -800,9 +1022,9 @@ def live_main(args) -> int:
     print("\n=== T13 夹具汇总：%d/%d PASS ===" % (passed, len(results)))
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    report = OUT_DIR / ("t13_war_fingerprint_%s.json" % stamp)
+    report = OUT_DIR / ("t13_deep_fingerprint_%s.json" % stamp)
     report.write_text(json.dumps({
-        "schema": "t13.war.v1", "when": stamp, "base": {
+        "schema": "t13.deep.v1", "when": stamp, "base": {
             "path": str(h.base_path), "geo": geo, "volumeMm3": base_vol},
         "results": results}, ensure_ascii=False, indent=2), encoding="utf-8")
     print("报告：%s" % report)
@@ -911,7 +1133,13 @@ def main(argv=None) -> int:
     ap.add_argument("--check", action="store_true", help="零 COM 自检评估层")
     ap.add_argument("--case", default="", help="只跑指定案例（逗号分隔，如 C04,C10）")
     ap.add_argument("--keep", action="store_true", help="保留基体与副本文件")
+    ap.add_argument("--impact", action="store_true",
+                    help="每案附 T36 变更影响与复核包（不参与 pass 判定）")
+    ap.add_argument("--probe-t59", action="store_true",
+                    help="只跑 T59 实机探针：重建打断缓存边后看兜底重取方向边")
     args = ap.parse_args(argv)
+    global WANT_IMPACT
+    WANT_IMPACT = bool(args.impact)
     if args.check:
         return offline_check()
     return live_main(args)
