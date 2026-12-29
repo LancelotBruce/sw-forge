@@ -883,11 +883,20 @@ def _load_clearance_parts(args):
     return parts
 
 
-def _sample_mesh_points(mesh, limit=128):
+def _sample_mesh_points(mesh, limit=128, dense=False):
     tris = np.asarray(mesh.triangles, dtype=np.float64)
     verts = mesh.vertices
     centroids = np.mean(tris, axis=1)
-    pts = np.vstack([verts, centroids])
+    chunks = [verts, centroids]
+    if dense:
+        # 面心仍可能漏掉中间窄带穿透；扫掠默认追加边中点，且保持确定性顺序。
+        edges = np.vstack([
+            (tris[:, 0] + tris[:, 1]) * 0.5,
+            (tris[:, 1] + tris[:, 2]) * 0.5,
+            (tris[:, 2] + tris[:, 0]) * 0.5,
+        ])
+        chunks.append(edges)
+    pts = np.vstack(chunks)
     if len(pts) > limit:
         idx = np.linspace(0, len(pts) - 1, num=int(limit)).astype(int)
         pts = pts[np.unique(idx)]
@@ -920,28 +929,31 @@ def _inside_points(points, mesh, limit=24, boundary_tol=1e-4):
     return [arr[i] for i in range(len(arr)) if bool(keep[i])]
 
 
-def _penetration_info(mesh_a, mesh_b, sample_limit=128):
-    pts_a = _sample_mesh_points(mesh_a, sample_limit)
-    pts_b = _sample_mesh_points(mesh_b, sample_limit)
+def _penetration_info(mesh_a, mesh_b, sample_limit=128, dense=False):
+    pts_a = _sample_mesh_points(mesh_a, sample_limit, dense=dense)
+    pts_b = _sample_mesh_points(mesh_b, sample_limit, dense=dense)
     in_b = _inside_points(pts_a, mesh_b)
     in_a = _inside_points(pts_b, mesh_a)
     points = in_b + in_a
-    max_depth = 0.0
+    depths = []
     if in_b:
         _cp, dist_b, _fb = mg.closest_points_to_mesh(np.asarray(in_b), mesh_b)
-        max_depth = max(max_depth, float(np.max(dist_b)))
+        depths.extend(float(v) for v in np.asarray(dist_b, dtype=np.float64).reshape(-1))
     if in_a:
         _cp, dist_a, _fa = mg.closest_points_to_mesh(np.asarray(in_a), mesh_a)
-        max_depth = max(max_depth, float(np.max(dist_a)))
+        depths.extend(float(v) for v in np.asarray(dist_a, dtype=np.float64).reshape(-1))
+    max_depth = max(depths) if depths else 0.0
+    min_depth = min(depths) if depths else 0.0
     return {
         "penetrates": bool(len(points) > 0),
         "insidePointCount": len(points),
         "penetrationApproxMm": _r(max_depth) if points else 0.0,
+        "penetrationRangeMm": [_r(min_depth), _r(max_depth)] if points else [0.0, 0.0],
         "collisionPoints": [_rv(p) for p in points[:8]],
     }
 
 
-def _pair_clearance(part_a, part_b, sample_limit=128, contact_tol=0.01):
+def _pair_clearance(part_a, part_b, sample_limit=128, contact_tol=0.01, dense=False):
     try:
         gap = mg.closest_between_meshes(part_a["mesh"], part_b["mesh"], max_points=4000)
         dist = float(gap["distanceMm"])
@@ -954,7 +966,8 @@ def _pair_clearance(part_a, part_b, sample_limit=128, contact_tol=0.01):
         dist = float(np.linalg.norm(dvec))
         closest_a = closest_b = None
         _ = exc
-    pen = _penetration_info(part_a["mesh"], part_b["mesh"], sample_limit=sample_limit)
+    pen = _penetration_info(
+        part_a["mesh"], part_b["mesh"], sample_limit=sample_limit, dense=dense)
     if pen["penetrates"]:
         status = "collision"
         clearance = -float(pen["penetrationApproxMm"] or 0.0)
@@ -974,6 +987,7 @@ def _pair_clearance(part_a, part_b, sample_limit=128, contact_tol=0.01):
         "closestPointB": _rv(closest_b),
         "penetrates": bool(pen["penetrates"]),
         "penetrationApproxMm": pen["penetrationApproxMm"],
+        "penetrationRangeMm": pen.get("penetrationRangeMm", [0.0, 0.0]),
         "insidePointCount": pen["insidePointCount"],
         "collisionPoints": pen["collisionPoints"],
     }
@@ -1003,6 +1017,30 @@ def _match_allowed(name_a, name_b, allowed):
                 (item["a"].lower() in name_b.lower() and item["b"].lower() in name_a.lower()):
             return item
     return None
+
+
+def _classify_collision(res, allowed):
+    """把原始 collision 按 allowedInterference 分成允许过盈 / 非预期干涉。"""
+    if res.get("status") != "collision":
+        return res
+    allow = _match_allowed(res.get("a", ""), res.get("b", ""), allowed)
+    if allow is not None:
+        within = res.get("penetrationApproxMm") is None or \
+            float(res.get("penetrationApproxMm") or 0.0) <= allow["maxInterferenceMm"] + 1e-9
+        if within:
+            res["status"] = "allowed_interference"
+            res["allowReason"] = allow["reason"]
+            res["allowedInterference"] = True
+            res["allowedMaxInterferenceMm"] = allow["maxInterferenceMm"]
+        else:
+            res["status"] = "unexpected_interference"
+            res["allowReason"] = "超出允许过盈阈值 %s mm" % allow["maxInterferenceMm"]
+            res["allowedInterference"] = False
+            res["allowedMaxInterferenceMm"] = allow["maxInterferenceMm"]
+    else:
+        res["status"] = "unexpected_interference"
+        res["allowedInterference"] = False
+    return res
 
 
 def _rotate_mesh_about_axis(mesh, axis_point, axis, angle_deg):
@@ -1054,27 +1092,15 @@ def clearance_scan(args):
         }
     contact_tol = float(args.get("contactTolMm", 0.01))
     sample_limit = int(args.get("collisionSamples", 128))
+    motion_sample_raw = args.get("motionCollisionSamples")
+    motion_sample_limit = (max(1, int(motion_sample_raw)) if motion_sample_raw is not None
+                           else max(sample_limit * 2, 256))
     allowed = _allowed_lookup(args.get("allowedInterference") or args.get("allowPairs"))
     pairs = []
     for i in range(len(parts)):
         for j in range(i + 1, len(parts)):
             res = _pair_clearance(parts[i], parts[j], sample_limit=sample_limit, contact_tol=contact_tol)
-            if res["status"] == "collision":
-                allow = _match_allowed(res["a"], res["b"], allowed)
-                if allow is not None:
-                    within = res.get("penetrationApproxMm") is None or \
-                        float(res.get("penetrationApproxMm") or 0.0) <= allow["maxInterferenceMm"] + 1e-9
-                    if within:
-                        res["status"] = "allowed_interference"
-                        res["allowReason"] = allow["reason"]
-                        res["allowedInterference"] = True
-                    else:
-                        res["status"] = "unexpected_interference"
-                        res["allowReason"] = "超出允许过盈阈值 %s mm" % allow["maxInterferenceMm"]
-                        res["allowedInterference"] = False
-                else:
-                    res["status"] = "unexpected_interference"
-                    res["allowedInterference"] = False
+            res = _classify_collision(res, allowed)
             pairs.append(res)
     motion_out = []
     motions = args.get("motions") or args.get("poseSweeps") or []
@@ -1115,36 +1141,58 @@ def clearance_scan(args):
         angles = [start + (end - start) * k / float(steps - 1) for k in range(steps)] if steps > 1 else [start]
         step_results = []
         collisions = []
+        allowed_collisions = []
         min_clearance = float("inf")
+        min_unexpected_clearance = float("inf")
         first_collision_angle = None
         for ang in angles:
             rot = _rotate_mesh_about_axis(moving["mesh"], axis_point, axis, ang)
             rot_part = {"name": moving["name"], "mesh": rot}
-            step_best = None
+            step_clearances = []
             step_colls = []
+            step_allowed = []
             for other in others:
-                pr = _pair_clearance(rot_part, other, sample_limit=sample_limit, contact_tol=contact_tol)
+                pr = _pair_clearance(
+                    rot_part, other, sample_limit=motion_sample_limit,
+                    contact_tol=contact_tol, dense=True)
+                pr = _classify_collision(pr, allowed)
                 cl = pr.get("clearanceMm")
-                if cl is not None and cl < min_clearance:
-                    min_clearance = cl
-                if step_best is None or (cl is not None and cl < (step_best.get("clearanceMm") or 1e18)):
-                    step_best = pr
-                if pr["status"] == "collision":
+                status = pr.get("status")
+                if status in ("clearance", "contact") and cl is not None:
+                    step_clearances.append(cl)
+                    if cl < min_clearance:
+                        min_clearance = cl
+                if status == "unexpected_interference":
+                    if cl is not None and cl < min_unexpected_clearance:
+                        min_unexpected_clearance = cl
                     coll = dict(pr)
                     coll["angleDeg"] = _r(ang)
                     step_colls.append(coll)
                     collisions.append(coll)
                     if first_collision_angle is None:
                         first_collision_angle = _r(ang)
+                elif status == "allowed_interference":
+                    coll = dict(pr)
+                    coll["angleDeg"] = _r(ang)
+                    step_allowed.append(coll)
+                    allowed_collisions.append(coll)
+            pair_payload = lambda c: {
+                "a": c["a"], "b": c["b"], "status": c.get("status"),
+                "penetrationApproxMm": c.get("penetrationApproxMm"),
+                "penetrationRangeMm": c.get("penetrationRangeMm", [0.0, 0.0]),
+                "allowReason": c.get("allowReason"),
+                "allowedMaxInterferenceMm": c.get("allowedMaxInterferenceMm"),
+            }
             step_results.append({
                 "angleDeg": _r(ang),
-                "minClearanceMm": _r(step_best.get("clearanceMm")) if step_best else None,
+                "minClearanceMm": _r(min(step_clearances)) if step_clearances else None,
                 "collisions": len(step_colls),
-                "collisionPairs": [
-                    {"a": c["a"], "b": c["b"], "penetrationApproxMm": c.get("penetrationApproxMm")}
-                    for c in step_colls
-                ] if step_colls else [],
+                "allowedCollisions": len(step_allowed),
+                "collisionPairs": [pair_payload(c) for c in step_colls] if step_colls else [],
+                "allowedPairs": [pair_payload(c) for c in step_allowed] if step_allowed else [],
             })
+        unexpected_pen = [float(c.get("penetrationApproxMm") or 0.0) for c in collisions]
+        allowed_pen = [float(c.get("penetrationApproxMm") or 0.0) for c in allowed_collisions]
         motion_out.append({
             "index": mi,
             "part": moving["name"],
@@ -1154,10 +1202,19 @@ def clearance_scan(args):
             "fromDeg": _r(start),
             "toDeg": _r(end),
             "stepCount": len(angles),
+            "motionCollisionSamples": motion_sample_limit,
             "minClearanceMm": _r(min_clearance) if math.isfinite(min_clearance) else None,
+            "minUnexpectedClearanceMm": _r(min_unexpected_clearance) if math.isfinite(min_unexpected_clearance) else None,
             "collides": bool(collisions),
             "firstCollisionAngleDeg": first_collision_angle,
             "collisionCount": len(collisions),
+            "unexpectedCollisionCount": len(collisions),
+            "allowedCollisionCount": len(allowed_collisions),
+            "allowedCollisionAnglesDeg": sorted(set(c["angleDeg"] for c in allowed_collisions)),
+            "penetrationRangeMm": [out_min(unexpected_pen) or 0.0,
+                                   _r(max(unexpected_pen)) if unexpected_pen else 0.0],
+            "allowedPenetrationRangeMm": [out_min(allowed_pen) or 0.0,
+                                          _r(max(allowed_pen)) if allowed_pen else 0.0],
             "steps": step_results,
             "collisionZones": _cluster_zones(collisions, grid_mm=float(args.get("zoneGridMm", 5.0))),
         })
@@ -1165,7 +1222,7 @@ def clearance_scan(args):
     allowed_out = [p for p in pairs if p["status"] == "allowed_interference"]
     collisions_static = [p for p in pairs if p["status"] == "collision"]
     all_clear = [p["clearanceMm"] for p in pairs if p.get("clearanceMm") is not None and
-                 p["status"] != "collision" and p["status"] != "unexpected_interference"]
+                 p["status"] in ("clearance", "contact")]
     out = {
         "ok": True,
         "op": "clearance_scan",
@@ -1179,7 +1236,11 @@ def clearance_scan(args):
         "minClearanceMm": _r(min(all_clear)) if all_clear else None,
         "motionSweeps": motion_out,
         "needsFilletZones": _cluster_zones(unexpected, grid_mm=float(args.get("zoneGridMm", 5.0))),
-        "thresholds": {"contactTolMm": contact_tol, "collisionSamples": sample_limit},
+        "thresholds": {
+            "contactTolMm": contact_tol,
+            "collisionSamples": sample_limit,
+            "motionCollisionSamples": motion_sample_limit,
+        },
         "summary": "静态 %d 对：非预期干涉 %d 对、设计允许过盈 %d 对、碰撞待判定 %d 对、最小间隙 %s mm；旋转扫掠 %d 组" % (
             len(pairs), len(unexpected), len(allowed_out), len(collisions_static),
             out_min(all_clear), len(motion_out),

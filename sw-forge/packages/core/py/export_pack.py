@@ -165,6 +165,55 @@ def _file_signature(path: str):
         return None
 
 
+def _per_component_stl_snapshot(target: str) -> dict[str, tuple[int, int]]:
+    """记录目标同目录下 SolidWorks 装配体分件 STL 的写前签名。
+
+    实测 SW2025 对装配体 SaveAs(*.stl) 不会生成请求的单文件路径，而是按组件
+    写出 `<stem> - <组件名>-<实例>.STL`（带世界位姿）。只跟踪同前缀文件，
+    避免把目录里无关 STL 算成本轮产物。
+    """
+    parent = os.path.dirname(target) or "."
+    stem = os.path.splitext(os.path.basename(target))[0]
+    prefix = (stem + " - ").casefold()
+    out: dict[str, tuple[int, int]] = {}
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return out
+    for name in names:
+        if not name.casefold().startswith(prefix):
+            continue
+        if os.path.splitext(name)[1].lower() != ".stl":
+            continue
+        path = os.path.abspath(os.path.join(parent, name))
+        sig = _file_signature(path)
+        if sig is not None:
+            out[path] = sig
+    return out
+
+
+def _collect_per_component_stl_files(target: str, before: dict[str, tuple[int, int]],
+                                     want_hash=None) -> list[dict[str, Any]]:
+    after = _per_component_stl_snapshot(target)
+    files = []
+    for path in sorted(after):
+        sig = after[path]
+        if before.get(path) == sig:
+            continue
+        if int(sig[0]) <= 0:
+            continue
+        receipt = _receipt(path, want_hash)
+        files.append({
+            "path": path,
+            "bytes": int(sig[0]),
+            "size_bytes": int(sig[0]),
+            "sha256": receipt.get("sha256"),
+            "receipt": receipt,
+            "produced_this_run": True,
+        })
+    return files
+
+
 def _abs(path: str) -> str:
     return os.path.abspath(os.path.expanduser(str(path)))
 
@@ -267,11 +316,55 @@ def _save_export_file(sw, doc, target: str, *, overwrite: bool,
     if ext == ".stl" and quality is not None:
         old_quality = _read_stl_quality(doc)
         _write_stl_quality(doc, STL_QUALITY_MAP[quality])
+    pc_before = _per_component_stl_snapshot(target) if ext == ".stl" else {}
     try:
         result = sw_com.save_as(
             doc, target, backup=True, options=options, export_data=export_data)
     finally:
         _restore_stl_quality(doc, old_quality)
+    pc_files = (_collect_per_component_stl_files(target, pc_before, want_hash)
+                if ext == ".stl" else [])
+    if pc_files and not os.path.isfile(target):
+        total = sum(int(item.get("bytes") or 0) for item in pc_files)
+        receipt = {
+            "kind": "per_component",
+            "fileCount": len(pc_files),
+            "combinedBytes": total,
+            "files": [
+                {
+                    "path": item["path"],
+                    "bytes": item["bytes"],
+                    "sha256": item.get("sha256"),
+                    "receipt": item.get("receipt"),
+                }
+                for item in pc_files
+            ],
+        }
+        out = dict(result)
+        out.update({
+            "ok": True,
+            "path": target,
+            "requestedPath": target,
+            "pathGenerated": False,
+            "perComponent": True,
+            "outputMode": "perComponent",
+            "bytes": total,
+            "files": pc_files,
+            "receipts": [item.get("receipt") for item in pc_files],
+            "receipt": receipt,
+        })
+        if not result.get("ok"):
+            out["swResult"] = {
+                "ok": False,
+                "errors": result.get("errors"),
+                "warnings": result.get("warnings"),
+                "error": result.get("error") or "",
+            }
+        if quality is not None:
+            out["stlQuality"] = quality
+        if sheets is not None:
+            out["sheets"] = sheets
+        return out
     if not result.get("ok"):
         detail = result.get("error") or ""
         if os.path.exists(target) and not detail:
@@ -313,6 +406,17 @@ def export_single_doc(sw, doc, path: str, ext: str, *, overwrite: bool = False,
         "format": format_name(ext),
         "receipt": result["receipt"],
     }
+    if result.get("perComponent"):
+        out.update({
+            "requestedPath": result.get("requestedPath", path),
+            "pathGenerated": bool(result.get("pathGenerated", False)),
+            "perComponent": True,
+            "outputMode": "perComponent",
+            "files": result.get("files") or [],
+            "receipts": result.get("receipts") or [],
+        })
+        if result.get("swResult"):
+            out["swResult"] = result["swResult"]
     if quality is not None:
         out["quality"] = quality
     if sheets is not None:
@@ -592,17 +696,36 @@ def batch_export(args: dict, connect) -> dict[str, Any]:
                             options=SW_SAVE_SILENT | SW_SAVE_COPY, want_hash=want_hash)
                         after = _file_signature(target)
                         produced = after is not None and after != before
-                        out_entry.update({
-                            "api_success": True,
-                            "exists": after is not None,
-                            "bytes": result.get("bytes", 0),
-                            "size_bytes": after[0] if after else 0,
-                            "produced_this_run": bool(produced),
-                            "success": bool(produced),
-                            "receipt": result.get("receipt"),
-                        })
-                        if not produced:
-                            out_entry["error"] = "EXPORT_NOT_PRODUCED：SolidWorks 返回成功，但未检测到本轮新产物"
+                        if result.get("perComponent"):
+                            files = result.get("files") or []
+                            out_entry.update({
+                                "api_success": True,
+                                "exists": bool(files),
+                                "bytes": result.get("bytes", 0),
+                                "size_bytes": sum(int(f.get("bytes") or 0) for f in files),
+                                "produced_this_run": bool(files),
+                                "success": bool(files),
+                                "perComponent": True,
+                                "outputMode": "perComponent",
+                                "pathGenerated": False,
+                                "files": files,
+                                "receipts": result.get("receipts") or [],
+                                "receipt": result.get("receipt"),
+                            })
+                            if not files:
+                                out_entry["error"] = "EXPORT_NOT_PRODUCED：SolidWorks 按组件导出，但未检测到本轮新分件 STL"
+                        else:
+                            out_entry.update({
+                                "api_success": True,
+                                "exists": after is not None,
+                                "bytes": result.get("bytes", 0),
+                                "size_bytes": after[0] if after else 0,
+                                "produced_this_run": bool(produced),
+                                "success": bool(produced),
+                                "receipt": result.get("receipt"),
+                            })
+                            if not produced:
+                                out_entry["error"] = "EXPORT_NOT_PRODUCED：SolidWorks 返回成功，但未检测到本轮新产物"
                     except sw_com.SwError as exc:
                         out_entry["error"] = str(exc)
                     except Exception as exc:  # noqa: BLE001

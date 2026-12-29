@@ -1989,11 +1989,17 @@ def _local_plane_normal(plane_key):
 
 
 def _world_plane(raw, plane_key):
-    """把组件默认基准面换算到装配体坐标：返回 (原点 mm, 单位法向)。"""
+    """把组件默认基准面换算到装配体坐标：返回 (原点 mm, 单位法向)。
+
+    SolidWorks IComponent2.Transform2.ArrayData 的 9 个旋转数按本机实测是
+    装配→局部的转置布局：局部法向换到装配坐标要用 _mat3_from_data(raw) 的转置。
+    2026-12-30 平板支架 v4 已旋转 12° 的后支撑（局部上视面法向世界系应为 +X）
+    按行主序误报不平行，直连 AddMate5 距离配合可成功，即此口径。
+    """
     local = _local_plane_normal(plane_key)
     if local is None:
         return None
-    rot = _mat3_from_data(raw)
+    rot = _mat3_transpose(_mat3_from_data(raw))
     normal = [sum(rot[i][j] * local[j] for j in range(3)) for i in range(3)]
     norm = math.sqrt(sum(v * v for v in normal)) or 1.0
     normal = [v / norm for v in normal]

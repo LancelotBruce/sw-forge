@@ -208,6 +208,14 @@ def fake_save_as(doc, path, backup=True, rebuilt=False, options=1, export_data=N
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
+    if doc.doc_type == 2 and os.path.splitext(path)[1].lower() == ".stl":
+        # 模拟 SW2025 装配体 STL 导出：目标单文件不生成，按组件分件落盘。
+        stem = os.path.splitext(path)[0]
+        for comp in ("框架-1", "托板-1", "支撑-1"):
+            with open("%s - %s.STL" % (stem, comp), "wb") as fh:
+                fh.write(("percomp:%s:%d" % (comp, _WRITE_COUNTER[0])).encode("utf-8"))
+        return {"ok": False, "path": path, "bytes": 0, "errors": 0, "warnings": 0,
+                "backup": "", "error": "SaveAs 返回 True 且目标不存在"}
     with open(path, "wb") as fh:
         fh.write(("export:%s:%d" % (os.path.basename(path), _WRITE_COUNTER[0])).encode("utf-8"))
     size = os.path.getsize(path)
@@ -299,6 +307,21 @@ def test_single_export():
         # unsupported fails before save
         expect_error("BAD_REQUEST", lambda: export_pack.export_single_doc(
             sw, doc, os.path.join(td, "x.obj"), ".obj"))
+
+        # 装配体 STL 由 SW 按组件落盘：目标单文件不存在但必须识别为成功并回传 files
+        asm_doc = FakeDoc(path=os.path.join(td, "asm.SLDASM"), doc_type=2)
+        sw_asm = FakeSw([asm_doc])
+        asm_target = os.path.join(td, "asm.stl")
+        res_pc = export_pack.export_single_doc(
+            sw_asm, asm_doc, asm_target, ".stl", want_hash=True)
+        assert res_pc["ok"] is True and res_pc["perComponent"] is True, res_pc
+        assert res_pc["outputMode"] == "perComponent" and res_pc["pathGenerated"] is False
+        assert res_pc["requestedPath"] == asm_target and res_pc["path"] == asm_target
+        assert not os.path.exists(asm_target)
+        assert len(res_pc["files"]) == 3 and len(res_pc["receipts"]) == 3
+        assert all(f["bytes"] > 0 and f["sha256"] for f in res_pc["files"])
+        assert res_pc["bytes"] == sum(f["bytes"] for f in res_pc["files"])
+        assert res_pc["receipt"]["kind"] == "per_component" and res_pc["receipt"]["fileCount"] == 3
 
         # ops_document.export wrapper routes single through helper
         old_sw, old_target = ops_document._sw, ops_document._target_doc

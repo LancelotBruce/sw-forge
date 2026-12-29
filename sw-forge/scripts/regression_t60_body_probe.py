@@ -301,6 +301,30 @@ def test_clearance_scan(tmp):
     assert sweep["firstCollisionAngleDeg"] is not None and sweep["firstCollisionAngleDeg"] > 0, sweep
     assert sweep["collisionZones"], sweep
     assert sweep["stepCount"] == 5, sweep
+    assert sweep["motionCollisionSamples"] == 256, sweep
+    assert sweep["penetrationRangeMm"][1] > 0, sweep
+
+    # 旋转扫掠复用 allowedInterference：设计过盈不再计入碰撞/倒圆区域
+    r_motion_allow = ops_body_probe.clearance_scan({
+        "parts": [{"name": "arm", "path": arm}, {"name": "blocker", "path": blocker}],
+        "allowedInterference": [{"a": "arm", "b": "blocker", "maxInterferenceMm": 20.0,
+                                 "reason": "设计允许"}],
+        "motionCollisionSamples": 64,
+        "motions": [{
+            "part": "arm", "against": ["blocker"], "axisPointMm": [0, 0, 0],
+            "axis": "z", "startDeg": 0, "endDeg": 60, "stepDeg": 15,
+        }],
+    })
+    sweep_allow = r_motion_allow["motionSweeps"][0]
+    assert sweep_allow["collides"] is False, sweep_allow
+    assert sweep_allow["unexpectedCollisionCount"] == 0, sweep_allow
+    assert sweep_allow["allowedCollisionCount"] > 0, sweep_allow
+    assert sweep_allow["allowedCollisionAnglesDeg"], sweep_allow
+    assert sweep_allow["collisionZones"] == [], sweep_allow
+    assert sweep_allow["penetrationRangeMm"] == [0.0, 0.0], sweep_allow
+    assert sweep_allow["allowedPenetrationRangeMm"][1] > 0, sweep_allow
+    assert sweep_allow["motionCollisionSamples"] == 64, sweep_allow
+    assert any(s["allowedCollisions"] > 0 for s in sweep_allow["steps"]), sweep_allow
     print("  clearance_scan OK (sweep first collision at %s°)" % sweep["firstCollisionAngleDeg"])
 
 
