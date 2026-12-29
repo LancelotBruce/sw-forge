@@ -3,6 +3,9 @@
 
 用法（不需要 SolidWorks，不连接 COM）：
     python.exe scripts\\regression_feature_edit_unsupported.py
+
+替身统一层改造（2026-12-30）：原来三个内联 Fake（FakeExt/FakeDoc/FakeFeat）
+换成 `forge_fakes`，并把手写的"保存-替换-还原"换成 `fakes.patched(...)`。
 """
 
 from __future__ import annotations
@@ -10,14 +13,16 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
 CORE_PY = ROOT / "packages" / "core" / "py"
 FEATURE_PY = ROOT / "packages" / "feature" / "py"
-for path in (str(CORE_PY), str(FEATURE_PY)):
+for path in (str(CORE_PY), str(FEATURE_PY), str(HERE)):
     if path not in sys.path:
         sys.path.insert(0, path)
 
 import forge_server  # noqa: E402,F401  # 安装 sw_forge_runtime 别名
+import forge_fakes as fakes  # noqa: E402
 import ops_feature  # noqa: E402
 import sw_com  # noqa: E402
 
@@ -50,34 +55,20 @@ def test_helpers() -> None:
     expect(ops_feature._edit_unsupported_is_rebuild("Thread") is False, "螺纹不应被标记为直接删除重建")
 
 
-class FakeExt:
-    GetLastFeatureAdded = None
-
-
-class FakeDoc:
-    Extension = FakeExt()
-
-
-class FakeFeat:
-    def __init__(self, kind: str):
-        self.GetTypeName2 = kind
-
-
 def test_feat_edit_branch() -> None:
-    saved = {
-        "_sw": ops_feature._sw,
-        "_target_doc": ops_feature._target_doc,
-        "_find_feature": ops_feature._find_feature,
-        "doc_title": sw_com.doc_title,
-        "_activate_doc": sw_com._activate_doc,
-    }
-    try:
-        ops_feature._sw = lambda args: None
-        ops_feature._target_doc = lambda sw, args: FakeDoc()
-        sw_com.doc_title = lambda doc: "reg-part"
-        sw_com._activate_doc = lambda doc, title: None
-        for kind, label in KINDS:
-            ops_feature._find_feature = lambda doc, name, _kind=kind: FakeFeat(_kind)
+    doc = fakes.part_doc(title="reg-part")
+    for kind, label in KINDS:
+        with fakes.patched(
+            (ops_feature, {
+                "_sw": lambda args: None,
+                "_target_doc": lambda sw, args: doc,
+                "_find_feature": lambda d, name, _kind=kind: fakes.Feature(name, kind=_kind),
+            }),
+            (sw_com, {
+                "doc_title": lambda d: "reg-part",
+                "_activate_doc": lambda d, title: None,
+            }),
+        ):
             try:
                 ops_feature.feat_edit({"feature": f"test-{kind}", "scope": "current"})
             except sw_com.SwError as exc:
@@ -87,12 +78,6 @@ def test_feat_edit_branch() -> None:
                 expect(label in message, f"{kind} 文案缺少特征标签 {label}: {message}")
             else:
                 raise AssertionError(f"{kind} 应抛出 EDIT_NOT_SUPPORTED")
-    finally:
-        ops_feature._sw = saved["_sw"]
-        ops_feature._target_doc = saved["_target_doc"]
-        ops_feature._find_feature = saved["_find_feature"]
-        sw_com.doc_title = saved["doc_title"]
-        sw_com._activate_doc = saved["_activate_doc"]
 
 
 def main() -> int:
