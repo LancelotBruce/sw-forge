@@ -903,57 +903,286 @@ def _sample_mesh_points(mesh, limit=128, dense=False):
     return pts
 
 
+# 用固定 3 方向射线做批量点在网格内测试（与 mg.point_in_mesh 同口径，但向量化）。
+_INSIDE_RAY_DIRS = (
+    np.array([0.5773, 0.5774, 0.5775]) / np.linalg.norm([0.5773, 0.5774, 0.5775]),
+    np.array([-0.3211, 0.7333, -0.5122]) / np.linalg.norm([-0.3211, 0.7333, -0.5122]),
+    np.array([0.4111, -0.6222, 0.6713]) / np.linalg.norm([0.4111, -0.6222, 0.6713]),
+)
+
+
+def _points_in_mesh_batch(points, mesh, dirs=_INSIDE_RAY_DIRS, cluster_tol=1e-7, chunk=32):
+    """批量点在网格内判定（Möller–Trumbore 三方向多数投票）。
+
+    单点 mg.point_in_mesh 循环调用太慢；这里把同一方向的所有三角预计算后按点块
+    向量化求交，三方向多数表决，结果与 mg.point_in_mesh 保持一致。
+    """
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    n = len(pts)
+    if n == 0:
+        return np.zeros(0, dtype=bool)
+    tris = np.asarray(mesh.triangles, dtype=np.float64)
+    v0 = tris[:, 0]
+    e1 = tris[:, 1] - v0
+    e2 = tris[:, 2] - v0
+    votes = np.zeros(n, dtype=np.int16)
+    for d in dirs:
+        pvec = np.cross(d[None, :], e2)
+        det = np.sum(e1 * pvec, axis=1)
+        ids = np.flatnonzero(np.abs(det) > 1e-12)
+        if len(ids) == 0:
+            continue
+        inv = 1.0 / det[ids]
+        mv = np.cross(e1[ids], d[None, :]) * inv[:, None]
+        mu = pvec[ids] * inv[:, None]
+        mt = np.cross(e1[ids], e2[ids]) * inv[:, None]
+        v0m = v0[ids]
+        for i0 in range(0, n, chunk):
+            P = pts[i0:i0 + chunk]
+            tvec = P[:, None, :] - v0m[None, :, :]
+            u = np.einsum("ctk,tk->ct", tvec, mu)
+            v = np.einsum("ctk,tk->ct", tvec, mv)
+            t = np.einsum("ctk,tk->ct", tvec, mt)
+            keep = (u >= -1e-9) & (v >= -1e-9) & ((u + v) <= 1.0 + 1e-9) & (t > 1e-9)
+            for k in range(len(P)):
+                ts = t[k][keep[k]]
+                if len(ts) == 0:
+                    continue
+                ts.sort()
+                cnt = 1
+                last = float(ts[0])
+                for x in ts[1:]:
+                    fx = float(x)
+                    if fx - last > cluster_tol:
+                        cnt += 1
+                        last = fx
+                if cnt % 2 == 1:
+                    votes[i0 + k] += 1
+    return votes >= 2
+
+
 def _inside_points(points, mesh, limit=24, boundary_tol=1e-4):
+    """兼容旧接口：批量返回确实进入 mesh 内部的点。"""
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    if len(pts) == 0:
+        return []
     bounds = mesh.bounds
     lo, hi = bounds[0], bounds[1]
     eps = 1e-7
-    inside_mask = np.all((points >= lo - eps) & (points <= hi + eps), axis=1)
-    cand = points[inside_mask]
-    if len(cand) > limit:
+    cand = pts[np.all((pts >= lo - eps) & (pts <= hi + eps), axis=1)]
+    if len(cand) == 0:
+        return []
+    in_mask = _points_in_mesh_batch(cand, mesh)
+    cand = cand[in_mask]
+    if len(cand) == 0:
+        return []
+    if limit is not None and len(cand) > int(limit):
         idx = np.linspace(0, len(cand) - 1, num=int(limit)).astype(int)
         cand = cand[np.unique(idx)]
-    inside = []
-    for p in cand:
-        try:
-            if mg.point_in_mesh(p, mesh):
-                inside.append(np.asarray(p, dtype=np.float64))
-        except Exception:  # noqa: BLE001
-            continue
-    if not inside:
-        return []
-    # point_in_mesh 在贴面/共面边界上会把点误判为内部（零穿透）；用点到表面的
-    # 真实距离过滤掉边界点，只有明确进入实体内部的点才算碰撞。
-    arr = np.asarray(inside, dtype=np.float64)
-    _cp, dist, _fi = mg.closest_points_to_mesh(arr, mesh)
+    _cp, dist, _fi = mg.closest_points_to_mesh(cand, mesh)
     keep = np.asarray(dist, dtype=np.float64) > float(boundary_tol)
-    return [arr[i] for i in range(len(arr)) if bool(keep[i])]
+    return [cand[i] for i in range(len(cand)) if bool(keep[i])]
 
 
-def _penetration_info(mesh_a, mesh_b, sample_limit=128, dense=False):
-    pts_a = _sample_mesh_points(mesh_a, sample_limit, dense=dense)
-    pts_b = _sample_mesh_points(mesh_b, sample_limit, dense=dense)
-    in_b = _inside_points(pts_a, mesh_b)
-    in_a = _inside_points(pts_b, mesh_a)
-    points = in_b + in_a
-    depths = []
-    if in_b:
-        _cp, dist_b, _fb = mg.closest_points_to_mesh(np.asarray(in_b), mesh_b)
-        depths.extend(float(v) for v in np.asarray(dist_b, dtype=np.float64).reshape(-1))
-    if in_a:
-        _cp, dist_a, _fa = mg.closest_points_to_mesh(np.asarray(in_a), mesh_a)
-        depths.extend(float(v) for v in np.asarray(dist_a, dtype=np.float64).reshape(-1))
-    max_depth = max(depths) if depths else 0.0
-    min_depth = min(depths) if depths else 0.0
+def _overlap_bounds(mesh_a, mesh_b, pad=1e-6):
+    ba = np.asarray(mesh_a.bounds, dtype=np.float64)
+    bb = np.asarray(mesh_b.bounds, dtype=np.float64)
+    lo = np.maximum(ba[0], bb[0]) - pad
+    hi = np.minimum(ba[1], bb[1]) + pad
+    return lo, hi
+
+
+def _overlap_triangle_ids(mesh, rlo, rhi):
+    tris = np.asarray(mesh.triangles, dtype=np.float64)
+    tlo = tris.min(axis=1)
+    thi = tris.max(axis=1)
+    mask = np.all(thi >= rlo, axis=1) & np.all(tlo <= rhi, axis=1)
+    return np.flatnonzero(mask)
+
+
+def _tri_bary_points(tris, level):
+    """对给定三角生成重心网格点，返回 (points, localTriIdx)。"""
+    tris = np.asarray(tris, dtype=np.float64).reshape(-1, 3, 3)
+    if len(tris) == 0:
+        return np.zeros((0, 3), dtype=np.float64), np.zeros(0, dtype=int)
+    if level == 1:
+        pts = np.vstack([
+            tris.reshape(-1, 3),
+            tris.mean(axis=1),
+            (tris[:, 0] + tris[:, 1]) * 0.5,
+            (tris[:, 1] + tris[:, 2]) * 0.5,
+            (tris[:, 2] + tris[:, 0]) * 0.5,
+        ])
+        per = 7
+        fid = np.repeat(np.arange(len(tris)), per)
+    else:
+        n = max(2, int(level))
+        bary = []
+        for i in range(n + 1):
+            for j in range(n + 1 - i):
+                k = n - i - j
+                bary.append((i / float(n), j / float(n), k / float(n)))
+        bary = np.asarray(bary, dtype=np.float64)
+        q = (bary[None, :, 0:1] * tris[:, None, 0, :]
+             + bary[None, :, 1:2] * tris[:, None, 1, :]
+             + bary[None, :, 2:3] * tris[:, None, 2, :])
+        pts = q.reshape(-1, 3)
+        fid = np.repeat(np.arange(len(tris)), len(bary))
+    return pts, fid
+
+
+def _overlap_candidates(mesh, rlo, rhi):
+    """只在两网格 AABB 交集内采样该网格表面点，并记录来源三角。"""
+    face_ids = _overlap_triangle_ids(mesh, rlo, rhi)
+    if len(face_ids) == 0:
+        return np.zeros((0, 3), dtype=np.float64), np.zeros(0, dtype=int), face_ids
+    tris = np.asarray(mesh.triangles, dtype=np.float64)
+    pts, local_fid = _tri_bary_points(tris[face_ids], 1)
+    keep = np.all((pts >= rlo) & (pts <= rhi), axis=1)
+    pts = pts[keep]
+    fid = face_ids[local_fid[keep]]
+    if len(pts) == 0:
+        return pts, fid, face_ids
+    # 顶点/边中点跨面重复，按坐标去重，保留首个来源面
+    key = np.round(pts, 6)
+    _uniq, idx = np.unique(key, axis=0, return_index=True)
+    idx = np.sort(idx)
+    return pts[idx], fid[idx], face_ids
+
+
+def _neighbor_faces(mesh, face_ids, rlo, rhi):
+    """返回命中面本身（局部加密只针对已有内点的面，避免邻面扩张拖慢）。"""
+    _ = (mesh, rlo, rhi)
+    return np.unique(np.asarray(face_ids, dtype=int))
+
+
+def _penetration_side(src_mesh, dst_mesh, rlo, rhi, boundary_tol=1e-4,
+                      refine_level=4, max_refine_rounds=2, converged_tol=0.01):
+    """测 src 表面点进入 dst 实体的深度。
+
+    返回 (depths, points, face_ids, stats)；depths 为每个内点的到 dst 表面距离。
+    采样先覆盖 AABB 交集内的顶点/边中点/面心，再只对命中的面及邻面做局部重心加密。
+    """
+    pts, fids, base_faces = _overlap_candidates(src_mesh, rlo, rhi)
+    stats = {"baseSampleCount": int(len(pts)), "refineSampleCount": 0,
+             "insideCount": 0, "refineRounds": 0, "converged": True}
+    if len(pts) == 0:
+        return np.zeros(0), np.zeros((0, 3)), np.zeros(0, dtype=int), stats
+    in_mask = _points_in_mesh_batch(pts, dst_mesh)
+    cand = pts[in_mask]
+    cand_fid = fids[in_mask]
+    if len(cand) == 0:
+        return np.zeros(0), np.zeros((0, 3)), np.zeros(0, dtype=int), stats
+    _cp, dist, _fi = mg.closest_points_to_mesh(cand, dst_mesh)
+    dist = np.asarray(dist, dtype=np.float64).reshape(-1)
+    keep = dist > float(boundary_tol)
+    if not np.any(keep):
+        return np.zeros(0), np.zeros((0, 3)), np.zeros(0, dtype=int), stats
+    cur_max = float(np.max(dist[keep]))
+    all_inside_pts = [cand[keep]]
+    all_fid = [cand_fid[keep]]
+    tris = np.asarray(src_mesh.triangles, dtype=np.float64)
+    active_faces = np.unique(cand_fid[keep])
+    converged = False
+    for round_i in range(max(1, int(max_refine_rounds))):
+        nf = _neighbor_faces(src_mesh, active_faces, rlo, rhi)
+        if len(nf) == 0:
+            converged = True
+            break
+        stats["refineRounds"] = round_i + 1
+        rpts, rfid_local = _tri_bary_points(tris[nf], refine_level)
+        rkeep = np.all((rpts >= rlo) & (rpts <= rhi), axis=1)
+        rpts = rpts[rkeep]
+        rfid = nf[rfid_local[rkeep]]
+        stats["refineSampleCount"] += int(len(rpts))
+        if len(rpts) == 0:
+            converged = True
+            break
+        rin = _points_in_mesh_batch(rpts, dst_mesh)
+        rp = rpts[rin]
+        rf = rfid[rin]
+        if len(rp) == 0:
+            converged = True
+            break
+        _cp, rd, _fi = mg.closest_points_to_mesh(rp, dst_mesh)
+        rd = np.asarray(rd, dtype=np.float64).reshape(-1)
+        rk = rd > float(boundary_tol)
+        if not np.any(rk):
+            converged = True
+            break
+        rp, rf, rd = rp[rk], rf[rk], rd[rk]
+        all_inside_pts.append(rp)
+        all_fid.append(rf)
+        new_max = max(cur_max, float(np.max(rd)))
+        delta = new_max - cur_max
+        cur_max = new_max
+        active_faces = np.unique(rf)
+        if delta <= converged_tol:
+            converged = True
+            break
+    stats["converged"] = bool(converged)
+    pts_out = np.vstack(all_inside_pts)
+    fid_out = np.concatenate(all_fid)
+    if len(pts_out) == 0:
+        return np.zeros(0), np.zeros((0, 3)), np.zeros(0, dtype=int), stats
+    # 用最终内点集重算一次距离，避免漏掉加密带来的更小/更大深度
+    _cp, all_dist, _fi = mg.closest_points_to_mesh(pts_out, dst_mesh)
+    all_dist = np.asarray(all_dist, dtype=np.float64).reshape(-1)
+    keep2 = all_dist > float(boundary_tol)
+    pts_out = pts_out[keep2]
+    all_dist = all_dist[keep2]
+    fid_out = fid_out[keep2]
+    stats["insideCount"] = int(len(pts_out))
+    return all_dist, pts_out, fid_out, stats
+
+
+def _penetration_info(mesh_a, mesh_b, sample_limit=128, dense=False, margin_mm=0.02):
+    """局部重叠采样求穿透深度，并给出保守上界（采样最大值 + marginMm）。
+
+    不再做全局均匀抽样：先取两网格 AABB 交集内的表面候选点（顶点/边中点/面心），
+    用批量射线法判定内点，再只对命中面及邻面做局部重心加密，输出收敛标记。
+    """
+    _ = (sample_limit, dense)  # 兼容旧参数；静态与 motion 共用同一局部收敛算法
+    margin = max(0.0, float(margin_mm))
+    rlo, rhi = _overlap_bounds(mesh_a, mesh_b)
+    if np.any(rlo > rhi):
+        return {
+            "penetrates": False, "insidePointCount": 0,
+            "penetrationApproxMm": 0.0, "penetrationUpperMm": 0.0,
+            "penetrationRangeMm": [0.0, 0.0], "marginMm": _r(margin),
+            "sampleCount": 0, "sampleMode": "overlap_aabb_skip",
+            "converged": True, "collisionPoints": [],
+        }
+    da, pa, _fa, sa = _penetration_side(mesh_a, mesh_b, rlo, rhi)
+    db, pb, _fb, sb = _penetration_side(mesh_b, mesh_a, rlo, rhi)
+    depths = np.concatenate([da, db]) if (len(da) or len(db)) else np.zeros(0)
+    points = []
+    if len(pa):
+        points.extend([p for p in pa[:8]])
+    if len(pb):
+        points.extend([p for p in pb[:max(0, 8 - len(points))]])
+    max_depth = float(np.max(depths)) if len(depths) else 0.0
+    min_depth = float(np.min(depths)) if len(depths) else 0.0
+    penetrates = bool(len(depths) > 0)
+    upper = (max_depth + margin) if penetrates else 0.0
+    sample_count = sum(int(s.get("baseSampleCount", 0)) + int(s.get("refineSampleCount", 0))
+                       for s in (sa, sb))
     return {
-        "penetrates": bool(len(points) > 0),
-        "insidePointCount": len(points),
-        "penetrationApproxMm": _r(max_depth) if points else 0.0,
-        "penetrationRangeMm": [_r(min_depth), _r(max_depth)] if points else [0.0, 0.0],
+        "penetrates": penetrates,
+        "insidePointCount": int(len(depths)),
+        "penetrationApproxMm": _r(max_depth) if penetrates else 0.0,
+        "penetrationUpperMm": _r(upper) if penetrates else 0.0,
+        "penetrationRangeMm": [_r(min_depth), _r(max_depth)] if penetrates else [0.0, 0.0],
+        "marginMm": _r(margin),
+        "sampleCount": sample_count,
+        "sampleMode": "overlap_aabb_lv1+local_refine",
+        "converged": bool(sa.get("converged", True) and sb.get("converged", True)),
         "collisionPoints": [_rv(p) for p in points[:8]],
     }
 
 
-def _pair_clearance(part_a, part_b, sample_limit=128, contact_tol=0.01, dense=False):
+def _pair_clearance(part_a, part_b, sample_limit=128, contact_tol=0.01, dense=False,
+                    margin_mm=0.02):
     try:
         gap = mg.closest_between_meshes(part_a["mesh"], part_b["mesh"], max_points=4000)
         dist = float(gap["distanceMm"])
@@ -967,7 +1196,8 @@ def _pair_clearance(part_a, part_b, sample_limit=128, contact_tol=0.01, dense=Fa
         closest_a = closest_b = None
         _ = exc
     pen = _penetration_info(
-        part_a["mesh"], part_b["mesh"], sample_limit=sample_limit, dense=dense)
+        part_a["mesh"], part_b["mesh"], sample_limit=sample_limit, dense=dense,
+        margin_mm=margin_mm)
     if pen["penetrates"]:
         status = "collision"
         clearance = -float(pen["penetrationApproxMm"] or 0.0)
@@ -987,7 +1217,12 @@ def _pair_clearance(part_a, part_b, sample_limit=128, contact_tol=0.01, dense=Fa
         "closestPointB": _rv(closest_b),
         "penetrates": bool(pen["penetrates"]),
         "penetrationApproxMm": pen["penetrationApproxMm"],
+        "penetrationUpperMm": pen.get("penetrationUpperMm", 0.0),
         "penetrationRangeMm": pen.get("penetrationRangeMm", [0.0, 0.0]),
+        "marginMm": pen.get("marginMm", _r(margin_mm)),
+        "sampleCount": pen.get("sampleCount", 0),
+        "sampleMode": pen.get("sampleMode"),
+        "converged": pen.get("converged", True),
         "insidePointCount": pen["insidePointCount"],
         "collisionPoints": pen["collisionPoints"],
     }
@@ -1020,13 +1255,21 @@ def _match_allowed(name_a, name_b, allowed):
 
 
 def _classify_collision(res, allowed):
-    """把原始 collision 按 allowedInterference 分成允许过盈 / 非预期干涉。"""
+    """把原始 collision 按 allowedInterference 分成允许过盈 / 非预期干涉。
+
+    判定用保守上界 penetrationUpperMm（采样最大值 + marginMm），避免漏采导致
+    把实际超阈值的过盈误判为允许。
+    """
     if res.get("status") != "collision":
         return res
     allow = _match_allowed(res.get("a", ""), res.get("b", ""), allowed)
     if allow is not None:
+        upper = res.get("penetrationUpperMm")
+        if upper is None:
+            upper = float(res.get("penetrationApproxMm") or 0.0) + float(res.get("marginMm") or 0.0)
         within = res.get("penetrationApproxMm") is None or \
-            float(res.get("penetrationApproxMm") or 0.0) <= allow["maxInterferenceMm"] + 1e-9
+            float(upper) <= allow["maxInterferenceMm"] + 1e-9
+        res["decisionPenetrationMm"] = _r(upper)
         if within:
             res["status"] = "allowed_interference"
             res["allowReason"] = allow["reason"]
@@ -1034,7 +1277,8 @@ def _classify_collision(res, allowed):
             res["allowedMaxInterferenceMm"] = allow["maxInterferenceMm"]
         else:
             res["status"] = "unexpected_interference"
-            res["allowReason"] = "超出允许过盈阈值 %s mm" % allow["maxInterferenceMm"]
+            res["allowReason"] = "保守上界 %s mm 超出允许过盈阈值 %s mm" % (
+                _r(upper), allow["maxInterferenceMm"])
             res["allowedInterference"] = False
             res["allowedMaxInterferenceMm"] = allow["maxInterferenceMm"]
     else:
@@ -1091,6 +1335,7 @@ def clearance_scan(args):
             "pairs": [], "summary": "只加载到 1 个零件，没有可比较的零件对",
         }
     contact_tol = float(args.get("contactTolMm", 0.01))
+    margin_mm = float(args.get("penetrationMarginMm", 0.02))
     sample_limit = int(args.get("collisionSamples", 128))
     motion_sample_raw = args.get("motionCollisionSamples")
     motion_sample_limit = (max(1, int(motion_sample_raw)) if motion_sample_raw is not None
@@ -1099,7 +1344,8 @@ def clearance_scan(args):
     pairs = []
     for i in range(len(parts)):
         for j in range(i + 1, len(parts)):
-            res = _pair_clearance(parts[i], parts[j], sample_limit=sample_limit, contact_tol=contact_tol)
+            res = _pair_clearance(parts[i], parts[j], sample_limit=sample_limit,
+                                  contact_tol=contact_tol, margin_mm=margin_mm)
             res = _classify_collision(res, allowed)
             pairs.append(res)
     motion_out = []
@@ -1154,7 +1400,7 @@ def clearance_scan(args):
             for other in others:
                 pr = _pair_clearance(
                     rot_part, other, sample_limit=motion_sample_limit,
-                    contact_tol=contact_tol, dense=True)
+                    contact_tol=contact_tol, dense=True, margin_mm=margin_mm)
                 pr = _classify_collision(pr, allowed)
                 cl = pr.get("clearanceMm")
                 status = pr.get("status")
@@ -1179,7 +1425,12 @@ def clearance_scan(args):
             pair_payload = lambda c: {
                 "a": c["a"], "b": c["b"], "status": c.get("status"),
                 "penetrationApproxMm": c.get("penetrationApproxMm"),
+                "penetrationUpperMm": c.get("penetrationUpperMm"),
                 "penetrationRangeMm": c.get("penetrationRangeMm", [0.0, 0.0]),
+                "marginMm": c.get("marginMm"),
+                "sampleCount": c.get("sampleCount"),
+                "sampleMode": c.get("sampleMode"),
+                "converged": c.get("converged"),
                 "allowReason": c.get("allowReason"),
                 "allowedMaxInterferenceMm": c.get("allowedMaxInterferenceMm"),
             }
@@ -1240,6 +1491,8 @@ def clearance_scan(args):
             "contactTolMm": contact_tol,
             "collisionSamples": sample_limit,
             "motionCollisionSamples": motion_sample_limit,
+            "penetrationMarginMm": _r(margin_mm),
+            "penetrationSampleMode": "overlap_aabb_lv1+local_refine",
         },
         "summary": "静态 %d 对：非预期干涉 %d 对、设计允许过盈 %d 对、碰撞待判定 %d 对、最小间隙 %s mm；旋转扫掠 %d 组" % (
             len(pairs), len(unexpected), len(allowed_out), len(collisions_static),

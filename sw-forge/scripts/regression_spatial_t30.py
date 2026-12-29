@@ -387,9 +387,10 @@ def test_model_to_sketch_and_assembly_pose():
     assert _vec_near(mf["origin_mm"], [0, 0, 25])
     assert mf["rightHanded"] is True
 
-    # 装配 Transform2：行主序旋转 + 平移米；绕 Z 90° 时局部 u 指向 +Y
+    # 装配 Transform2：行主序 world→local 旋转 + 平移米；组件实际旋转 +90°
+    # 时 ArrayData 存其转置（行是局部轴在装配里的方向），局部 u 指向 +Y。
     pos = spatial.pose_from_transform2([
-        0, -1, 0, 1, 0, 0, 0, 0, 1,
+        0, 1, 0, -1, 0, 0, 0, 0, 1,
         0.01, 0.02, 0.03, 0, 0, 0, 1,
     ])
     assert _vec_near(pos["origin_mm"], [10, 20, 30])
@@ -397,6 +398,19 @@ def test_model_to_sketch_and_assembly_pose():
     assert _vec_near(pos["v"], [-1, 0, 0])
     assert _vec_near(pos["n"], [0, 0, 1])
     assert pos["rightHanded"] is True
+
+    # 2026-12-30 实机探针：平板支架 v4 后支撑 12° 的原始 ArrayData
+    support = spatial.pose_from_transform2([
+        0.0, -0.9781476007338057, -0.20791169081775934,
+        1.0, 0.0, 0.0,
+        0.0, -0.20791169081775934, 0.9781476007338057,
+        -0.0147, 0.2671566912640281, 0.03876090973550911,
+        1.0, 0.0, 0.0, 0.0,
+    ])
+    assert _vec_near(support["origin_mm"], [-14.7, 267.1567, 38.7609], 1e-3)
+    assert _vec_near(support["u"], [0.0, -0.978148, -0.207912], 1e-4)
+    assert _vec_near(support["v"], [1.0, 0.0, 0.0], 1e-4)
+    assert _vec_near(support["n"], [0.0, -0.207912, 0.978148], 1e-4)
 
     base = spatial.make_frame([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1])
     delta = spatial.pose_delta(base, pos)

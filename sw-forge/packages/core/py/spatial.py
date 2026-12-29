@@ -163,12 +163,13 @@ def frame_from_model_to_sketch(mat16: Any, source: str = "sw_model_to_sketch") -
 def pose_from_transform2(mat16: Any, source: str = "sw_assembly_transform2") -> dict[str, Any]:
     """SW `IComponent2.Transform2` 16 元 → 装配世界 Frame（mm）。
 
-    `ops_assembly._raw_transform` 的既有约定：前 9 个数是**行主序** 3×3 旋转 R，
-    列向量左乘；9..11 是平移（米），`p_assembly = R·p_local + t`。
-    因此组件局部轴在装配里的方向是 R 的三列：
-        u = col0(R) = (d0, d3, d6)
-        v = col1(R) = (d1, d4, d7)
-        n = col2(R) = (d2, d5, d8)
+    2026-12-30 平板支架 v4 只读实机探针（Transform2 与 GetBox 世界包围盒复核）：
+    ArrayData 前 9 个数是行主序的 **world→local** 旋转（即世界到局部的逆旋转），
+    9..11 是平移（米），局部点换到装配世界为 `p_world = Rᵀ·p_local + t`。
+    因此组件局部轴在装配里的方向是 R 的三行：
+        u = row0(R) = (d0, d1, d2)
+        v = row1(R) = (d3, d4, d5)
+        n = row2(R) = (d6, d7, d8)
     装配坐标（mm）= origin_mm + a*u + b*v + c*n。
     """
     if not isinstance(mat16, (list, tuple)) or len(mat16) < 12:
@@ -181,9 +182,8 @@ def pose_from_transform2(mat16: Any, source: str = "sw_assembly_transform2") -> 
     ]
     origin = [d[9] * 1000.0, d[10] * 1000.0, d[11] * 1000.0]
     return make_frame(
-        origin, [r[0][0], r[1][0], r[2][0]], [r[0][1], r[1][1], r[2][1]],
-        [r[0][2], r[1][2], r[2][2]], source=source,
-        convention="assembly_mm = origin_mm + a*u + b*v + c*n (SW Transform2 row-major)",
+        origin, r[0], r[1], r[2], source=source,
+        convention="assembly_mm = origin_mm + a*u + b*v + c*n (SW Transform2 row-major world->local)", 
     )
 
 
