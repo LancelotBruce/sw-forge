@@ -771,7 +771,44 @@ def drawing_section(args):
     except Exception as exc:  # noqa: BLE001
         result["verify"] = {"status": "unknown", "ok": False,
                             "failures": ["建后回读异常：%s" % exc], "checks": {}}
+    _attach_no_hatch_diagnosis(result, depth_mm=float(args.get("depthMm", 200.0)))
     return result
+
+
+def _attach_no_hatch_diagnosis(result, depth_mm):
+    """剖视回读 hatch=0 时给可执行的诊断，不静默、不改图纸。
+
+    2026-12-30 实机定论（T28 遗留①）：hatch=0 不是"SW 生成了但读不到"，而是
+    剖切平面根本没落在实体材料上 —— 剖面线块数是真实渲染结果，剖面线没有就是没有。
+    同一张图上 EditRebuild3/ForceRebuild3 也跟着返回 False，save_guard 于是报
+    REBUILD_FAILED，两个遗留是同一个根因：空剖视（剖切线落在凸台外形外 / 深度不足 /
+    只切到中空腔）让 SW 认为该剖视无效。
+    """
+    verify = result.get("verify") or {}
+    checks = verify.get("checks") or {}
+    hatch = checks.get("hatch") or {}
+    if not hatch or hatch.get("ok"):
+        return
+    ev = verify.get("evidence") or {}
+    edges = ev.get("visibleEdges")
+    causes = []
+    if edges is None:
+        causes.append("连可见边都没读到：剖切线整体落在模型之外，剖视是空壳")
+    elif edges:
+        causes.append("视图有 %s 条可见边但 0 块剖面线：剖切平面从实体旁边过去了"
+                      "（剖切线落在凸台/外形轮廓之外，或只切到空腔）" % edges)
+    else:
+        causes.append("视图可见边 0：父视图或剖切方向本身没指对")
+    causes.append("depthMm=%s 不够深，剖切只穿透了前面的凸台没进主体" % depth_mm)
+    result["sectionDiagnosis"] = {
+        "code": "SECTION_NO_HATCH",
+        "ok": False,
+        "detail": str(hatch.get("detail") or ""),
+        "likelyCauses": causes,
+        "advice": ("先用 inspect 的 bbox 核对剖切线的模型坐标是否真的穿过主体（不是只看纸面位置），"
+                   "再把 depthMm 设成大于主体该方向尺寸；剖切落点不穿材料时不要保存，"
+                   "否则同图重建会返回 False 并被 save_guard 判 REBUILD_FAILED。"),
+    }
 
 
 def _pdf_export_failure_scan(drw):
