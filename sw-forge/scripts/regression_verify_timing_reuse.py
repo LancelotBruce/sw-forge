@@ -98,6 +98,9 @@ def test_verify_timing_and_reuse():
 
         def fake_command_batch(sw, **kw):
             batch_calls.append(kw.get("op"))
+            st = kw.get("status")
+            if isinstance(st, dict):
+                st.update(entered=True, mode="acquired", reason="", occupied=False)
             return _NullBatch()
 
         sw_com.command_batch = fake_command_batch
@@ -126,6 +129,9 @@ def test_verify_timing_and_reuse():
             expect(isinstance(tm.get(key), (int, float)) and tm[key] >= 0, (key, tm))
         expect(batch_calls.count("verify_delivery") >= 2,
                "只读扫描阶段应包在 command_batch 内（memoryDiag/treeHygiene）: %r" % (batch_calls,))
+        cb = r1.get("commandBatch") or {}
+        expect(cb.get("fallback") is False and cb.get("entered") == cb.get("attempted") >= 2,
+               "verify 回执应带 commandBatch 批量诊断且未回退: %r" % (cb,))
         expect("_startedAtPerf" not in r1, "内部计时应从回执剔除")
         stored = json.loads(Path(receipt_file).read_text(encoding="utf-8"))
         rec = list(stored["records"].values())[0]
@@ -201,8 +207,13 @@ def test_wiring():
                 "snapshotBeforeMs", "closeMs", "openMs", "snapshotAfterMs",
                 "compareMs", "afterDiagMs", "restoreMs", "reuse_reopen_if_unchanged"):
         expect(key in delivery_src, "verify_delivery 缺 timing/复用字段 %s" % key)
-    expect(delivery_src.count('sw_com.command_batch(sw, op="verify_delivery")') >= 5,
-           "verify_delivery 只读阶段（memoryDiag/treeHygiene/snapshot×2/afterDiag）应包 command_batch")
+    expect(delivery_src.count('sw_com.command_batch(sw, op="verify_delivery", status=state)') == 1,
+           "verify_delivery 只读阶段应经统一 _run_readonly 包 command_batch 并回写 status")
+    for phase in ("memoryDiag", "treeHygiene", "snapshotBefore", "snapshotAfter", "afterDiag"):
+        expect('_run_readonly("%s"' % phase in delivery_src,
+               "verify_delivery 缺只读阶段批量接线: %s" % phase)
+    expect('"commandBatch"' in delivery_src and "sw-forge.verify-batch.v1" in delivery_src,
+           "verify_delivery 回执缺 commandBatch 诊断字段")
 
 
 def main():

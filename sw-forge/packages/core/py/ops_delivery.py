@@ -1846,6 +1846,15 @@ def verify_delivery(args):
     timing = {"focusMs": _verify_ms_since(_t_focus)}
     receipt["timing"] = timing
     receipt["_startedAtPerf"] = _started
+    batch_report = {
+        "schema": "sw-forge.verify-batch.v1",
+        "attempted": 0,
+        "entered": 0,
+        "nested": 0,
+        "fallback": False,
+        "skipped": [],
+    }
+    receipt["commandBatch"] = batch_report
 
     def _mark(key, t0):
         timing[key] = _verify_ms_since(t0)
@@ -1859,6 +1868,30 @@ def verify_delivery(args):
                   file=sys.stderr, flush=True)
         except Exception:  # noqa: BLE001
             pass
+
+    def _run_readonly(phase_name, fn):
+        # verify 本体在 _COM_BATCH_SKIP，但只读扫描段必须显式包 command_batch；
+        # 回包 commandBatch 记录每段是否真正进了批量，fallback=true 时看 skipped[].reason
+        #（最常见 com_in_progress：SW 被别的命令/对话框占着，批量原样跳过）。
+        state = {}
+        batch_report["attempted"] += 1
+        try:
+            with sw_com.command_batch(sw, op="verify_delivery", status=state):
+                return fn()
+        finally:
+            if state.get("entered"):
+                batch_report["entered"] += 1
+                if state.get("mode") == "nested":
+                    batch_report["nested"] += 1
+            else:
+                reason = state.get("reason") or "unknown"
+                batch_report["fallback"] = True
+                batch_report["skipped"].append({"phase": phase_name, "reason": reason})
+                try:
+                    print("[verify_delivery] batch=fallback phase=%s reason=%s"
+                          % (phase_name, reason), file=sys.stderr, flush=True)
+                except Exception:  # noqa: BLE001
+                    pass
 
     _phase("focused")
 
@@ -1929,16 +1962,15 @@ def verify_delivery(args):
     # command_batch 后各降到 <1s；close/open 仍在批量外单独执行，失败照常恢复标志。
     _phase("memoryDiag:start")
     _t = time.perf_counter()
-    with sw_com.command_batch(sw, op="verify_delivery"):
-        _check_diag_color(doc, receipt, checks, "memory", allow_color_override)
+    _run_readonly("memoryDiag", lambda: _check_diag_color(
+        doc, receipt, checks, "memory", allow_color_override))
     _mark("memoryDiagMs", _t)
     _phase("memoryDiag")
     _t = time.perf_counter()
     _check_hole_acceptance(doc, args, receipt, checks)
     _mark("holeAcceptanceMs", _t)
     _t = time.perf_counter()
-    with sw_com.command_batch(sw, op="verify_delivery"):
-        _check_tree_hygiene(doc, args, receipt, checks)
+    _run_readonly("treeHygiene", lambda: _check_tree_hygiene(doc, args, receipt, checks))
     _mark("treeHygieneMs", _t)
     _phase("treeHygiene")
     _t = time.perf_counter()
@@ -2016,8 +2048,8 @@ def verify_delivery(args):
     _phase("snapshotBefore:start")
     _t = time.perf_counter()
     try:
-        with sw_com.command_batch(sw, op="verify_delivery"):
-            before = _take_snapshot(sw, doc_path, doc, diag_arg)
+        before = _run_readonly("snapshotBefore", lambda: _take_snapshot(
+            sw, doc_path, doc, diag_arg))
     except Exception as exc:  # noqa: BLE001
         checks.append(_check_row("snapshot_before", False, True, False, str(exc)))
         receipt["checks"] = checks
@@ -2068,8 +2100,8 @@ def verify_delivery(args):
     _phase("snapshotAfter:start")
     _t = time.perf_counter()
     try:
-        with sw_com.command_batch(sw, op="verify_delivery"):
-            after = _take_snapshot(sw, facts["path"], reopened_doc, diag_arg)
+        after = _run_readonly("snapshotAfter", lambda: _take_snapshot(
+            sw, facts["path"], reopened_doc, diag_arg))
     except Exception as exc:  # noqa: BLE001
         checks.append(_check_row("snapshot_after", False, True, False, str(exc)))
         receipt["checks"] = checks
@@ -2085,8 +2117,8 @@ def verify_delivery(args):
                                  "OpenDoc6 返回非零警告码", status="warn"))
     receipt["checks"] = checks
     _t = time.perf_counter()
-    with sw_com.command_batch(sw, op="verify_delivery"):
-        _check_diag_color(reopened_doc, receipt, checks, "after_reopen", allow_color_override)
+    _run_readonly("afterDiag", lambda: _check_diag_color(
+        reopened_doc, receipt, checks, "after_reopen", allow_color_override))
     _mark("afterDiagMs", _t)
     _phase("afterDiag")
 

@@ -437,8 +437,18 @@ def _restore_graphics(doc, view, prior) -> None:
         raise err
 
 
+def _batch_status(state, **fields) -> None:
+    """把本次 command_batch 是否真正进入批量写进可选诊断 dict，失败不影响主流程。"""
+    if not isinstance(state, dict):
+        return
+    try:
+        state.update(fields)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 @contextlib.contextmanager
-def command_batch(sw, doc=None, pause_graphics: bool = False, op: str = ""):
+def command_batch(sw, doc=None, pause_graphics: bool = False, op: str = "", status=None):
     """在已连接的 SW 代理上集中执行一段同步 COM 调用（M4）。
 
     - 外层已有 CommandInProgress=True（别的命令/对话框）时不碰，原样 yield。
@@ -447,22 +457,41 @@ def command_batch(sw, doc=None, pause_graphics: bool = False, op: str = ""):
       `SW_COM_RESTORE_FAILED`，不自动重试。
     - `pause_graphics=True` 且给了 doc 时，只在写 op 期间暂停活动视图刷新，
       退出恢复并重绘；失败同样报恢复错误。
+    - `status`（可选 dict）回写 `{entered, mode, reason, occupied}`：真正进批量
+      （或被外层批量嵌套）时 `entered=True`，`mode=acquired/nested`；被跳过时
+      `entered=False`，`reason` 为 `no_sw/disabled/already_in_batch/flag_unreadable/
+      com_in_progress/marker_write_failed`（`occupied=True` 表示标志被外部占用）。
+      只做诊断，不改变任何跳过/恢复语义。
     """
-    if sw is None or not com_batch_enabled():
+    _batch_status(status, entered=False, mode="", reason="", occupied=False)
+    if sw is None:
+        _batch_status(status, reason="no_sw")
+        yield
+        return
+    if not com_batch_enabled():
+        _batch_status(status, reason="disabled")
         yield
         return
     if getattr(_com_batch_thread, "batch_application", None) is not None:
+        _batch_status(status, entered=True, mode="nested", reason="already_in_batch")
         yield
         return
     prior, ok = _read_command_flag(sw)
-    if not ok or prior is not False:
+    if not ok:
+        _batch_status(status, reason="flag_unreadable")
+        yield
+        return
+    if prior is not False:
         # 读不到或已有别的命令在跑：保持原状态，不抢标志。
+        _batch_status(status, reason="com_in_progress", occupied=True)
         yield
         return
     if not _marker_write(sw, op):
         # 落不下恢复标记就不设标志，避免子进程被超时杀掉后留下无法追踪的 True。
+        _batch_status(status, reason="marker_write_failed")
         yield
         return
+    _batch_status(status, entered=True, mode="acquired", reason="")
     _com_batch_thread.batch_application = sw
     view = None
     prior_gfx = None
