@@ -313,14 +313,83 @@ def test_geometry_diag_budget_partial():
         sw_read._doc_type = orig
 
 
+def test_geometry_diag_count_only():
+    import sw_read
+    import ops_delivery
+
+    class Body:
+        def __init__(self):
+            self.faces_called = False
+
+        def GetFaceCount(self):
+            return 112
+
+        def GetEdgeCount(self):
+            return 224
+
+        def GetVertexCount(self):
+            return 120
+
+        def GetFaces(self):
+            self.faces_called = True
+            raise AssertionError("count_only 不应调用 GetFaces")
+
+    body = Body()
+
+    class Doc:
+        def GetBodies2(self, btype, visible):
+            return [body]
+
+    orig = sw_read._doc_type
+    sw_read._doc_type = lambda doc: sw_read.SW_DOC_PART
+    try:
+        key = "diag-counts-test-20261229"
+        sw_read._DIAG_CACHE.pop(key, None)
+        res = sw_read.geometry_diag(
+            Doc(), cache_key=key, volume_mm3=1.0, features=[], count_only=True)
+        expect(res.get("ok") is True and res.get("mode") == "counts",
+               "count_only 应返回 mode=counts，实际=%r" % res)
+        expect(res.get("topologyOnly") is True and res.get("complete") is True,
+               "count_only 应标 topologyOnly/complete")
+        expect(res.get("body_count") == 1 and res.get("face_count") == 112
+               and res.get("edge_count") == 224 and res.get("vertex_count") == 120,
+               "count_only 应返回准确体/面/边/顶点数，实际=%r" % res)
+        expect(body.faces_called is False, "count_only 不应调用 GetFaces")
+        expect("cached" not in res and key not in sw_read._DIAG_CACHE,
+               "count_only 不应写完整 diag 缓存")
+
+        snap = {
+            "volume_mm3": 10.0,
+            "bbox": {"min_mm": [0, 0, 0], "max_mm": [1, 1, 1],
+                     "size_mm": [1, 1, 1]},
+            "solidCount": 1, "surfaceBodyCount": 0,
+            "modelingFeatureCount": 1, "featureCount": 1,
+            "needsRebuild": False,
+            "featureErrorScan": {"ok": True, "errors": []},
+            "geometry_diag": res,
+        }
+        rows = ops_delivery._compare_snapshots(snap, snap, 1e-5, 0.01)
+        row = [r for r in rows if r["id"] == "geometry_diag_match"][0]
+        expect(row["ok"] is True and "拓扑计数模式" in row.get("detail", ""),
+               "计数模式快照对比应通过并注明计数模式，实际=%r" % row)
+        bad = dict(res, face_count=111)
+        rows2 = ops_delivery._compare_snapshots(
+            snap, dict(snap, geometry_diag=bad), 1e-5, 0.01)
+        row2 = [r for r in rows2 if r["id"] == "geometry_diag_match"][0]
+        expect(row2["ok"] is False, "计数模式面数不一致应判失败")
+    finally:
+        sw_read._doc_type = orig
+
+
 def main():
     test_list_edges_arc_mid_on_curve()
     test_index_selection_fillet_and_chamfer()
     test_persistent_ref_roundtrip()
     test_ray_direction_hint_and_convention()
     test_geometry_diag_budget_partial()
+    test_geometry_diag_count_only()
     print("PASS regression_edge_mid_and_select: 圆弧真实中点 / 边索引选边 / 持久引用选边 / "
-          "射线方向口径与提示 / diag 时间预算 partial")
+          "射线方向口径与提示 / diag 时间预算 partial / counts 计数模式")
 
 
 if __name__ == "__main__":

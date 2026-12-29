@@ -1949,7 +1949,8 @@ def _diag_cache_key(doc, volume_mm3=None, features=None) -> str:
 def geometry_diag(doc, force: bool = False, cache_key: str = None,
                   volume_mm3=None, features=None,
                   auto_face_limit: int = DIAG_AUTO_FACE_LIMIT,
-                  time_budget_ms=None, fast: bool = False) -> dict[str, Any]:
+                  time_budget_ms=None, fast: bool = False,
+                  count_only: bool = False) -> dict[str, Any]:
     """零件拓扑与回转体倾向诊断。
 
     只做只读遍历，任何单项失败都跳过/降级，整体不抛（调用方也包了 try）。
@@ -1962,9 +1963,84 @@ def geometry_diag(doc, force: bool = False, cache_key: str = None,
     默认不限时（兼容旧全量语义）。预算耗尽返回 partial=True/complete=False
     的未完成结果（face_count 仍是实际面数，scanned_face_count 才是已扫面数，
     progress 回报预算/已扫进度），不写缓存；后续完整扫描仍会照常执行。
+
+    count_only=True（2026-12-29）：只统计体/面/边/顶点数量，不取 GetFaces
+    数组、不逐面读 GetArea/GetSurface；用于 verify_delivery 的重开前后拓扑
+    快照（只比对 face_count/body_count）。结果带 mode="counts"/topologyOnly=True，
+    不写入完整结果缓存，避免污染完整 diag。
     """
     if _doc_type(doc) != SW_DOC_PART:
         return {"ok": False, "skipped": True, "reason": "仅零件文档可做拓扑诊断"}
+
+    if count_only:
+        t_counts = time.perf_counter()
+        bodies = []
+        for body_type, visible in ((0, False), (1, False)):
+            try:
+                bodies = list(_value(doc, "GetBodies2", body_type, visible) or [])
+                if bodies:
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        face_total = edge_total = vertex_total = 0
+        failures = 0
+
+        def _count_prop(body, prop, array_prop):
+            nonlocal failures
+            try:
+                raw = _value(body, prop)
+                if raw is not None:
+                    return int(raw)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                return len(list(_value(body, array_prop) or []))
+            except Exception:  # noqa: BLE001
+                failures += 1
+                return 0
+
+        for body in bodies:
+            face_total += _count_prop(body, "GetFaceCount", "GetFaces")
+            edge_total += _count_prop(body, "GetEdgeCount", "GetEdges")
+            vertex_total += _count_prop(body, "GetVertexCount", "GetVertices")
+        counts_ms = (time.perf_counter() - t_counts) * 1000
+        if failures:
+            return {
+                "ok": False,
+                "mode": "counts",
+                "topologyOnly": True,
+                "skipped": True,
+                "partial": False,
+                "complete": False,
+                "body_count": len(bodies),
+                "face_count": face_total,
+                "scanned_face_count": 0,
+                "edge_count": edge_total,
+                "vertex_count": vertex_total,
+                "reason": "计数模式有 %d 项体计数属性读取失败" % failures,
+                "timings": {"countMs": round(counts_ms, 1), "facesMs": 0.0,
+                            "scanMs": 0.0},
+            }
+        return {
+            "ok": True,
+            "mode": "counts",
+            "topologyOnly": True,
+            "skipped": False,
+            "partial": False,
+            "complete": True,
+            "body_count": len(bodies),
+            "face_count": face_total,
+            "scanned_face_count": 0,
+            "edge_count": edge_total,
+            "vertex_count": vertex_total,
+            "reason": "",
+            "summary": [
+                "拓扑计数模式：实体 %d / 面 %d / 边 %d / 顶点 %d（不逐面校验面型/面积）"
+                % (len(bodies), face_total, edge_total, vertex_total)
+            ],
+            "timings": {"countMs": round(counts_ms, 1), "facesMs": 0.0,
+                        "scanMs": 0.0},
+        }
 
     key = cache_key if cache_key is not None else _diag_cache_key(
         doc, volume_mm3=volume_mm3, features=features)

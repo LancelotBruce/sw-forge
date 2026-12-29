@@ -35,6 +35,7 @@ import io
 import json
 import math
 import os
+import sys
 import time
 
 import artifact_ledger
@@ -304,9 +305,9 @@ def _summarize_diag(diag):
     if not isinstance(diag, dict):
         return None
     out = {}
-    for key in ("ok", "skipped", "partial", "complete", "body_count", "face_count",
-                "scanned_face_count", "edge_count", "vertex_count",
-                "axisymmetric_likely", "bent_likely", "reason"):
+    for key in ("ok", "skipped", "partial", "complete", "mode", "topologyOnly",
+                "body_count", "face_count", "scanned_face_count", "edge_count",
+                "vertex_count", "axisymmetric_likely", "bent_likely", "reason"):
         if key in diag:
             out[key] = diag.get(key)
     return out
@@ -553,7 +554,13 @@ def _compare_snapshots(before, after, rel_tol, bbox_tol):
         same = (bool(bdiag.get("ok")) == bool(adiag.get("ok"))
                 and bdiag.get("face_count") == adiag.get("face_count")
                 and bdiag.get("body_count") == adiag.get("body_count"))
-        checks.append(_check_row("geometry_diag_match", same, bdiag, adiag))
+        counts_mode = (bdiag.get("mode") == "counts" or adiag.get("mode") == "counts")
+        detail = ""
+        if counts_mode:
+            detail = ("拓扑计数模式：面数 %s→%s，实体数 %s→%s（未逐面校验面型/面积）"
+                      % (bdiag.get("face_count"), adiag.get("face_count"),
+                         bdiag.get("body_count"), adiag.get("body_count")))
+        checks.append(_check_row("geometry_diag_match", same, bdiag, adiag, detail))
     return checks
 
 
@@ -1787,7 +1794,7 @@ def _check_hole_acceptance(doc, args, receipt, checks):
 
 @op
 def verify_delivery(args):
-    """交付证据核验（S4）：比对最近若干 run 的 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次；诊断来源阻断，非诊断正式外观如 Hole Wizard 白色孔壁按 formal 告警放行；调色板同色但确认是正式配色时传 allow_color_override=true 豁免）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。回执带 timing 分阶段耗时（focus/statHash/receiptLookup/memoryDiag/snapshotBefore/close/open/snapshotAfter/compare/afterDiag/restore/persist/total）；reopen=true 且 reuse_reopen_if_unchanged=true 时，若盘上 sha256/size/mtime 与上次成功 reopen 回执一致则复用该回执并标 reopenSkipped=true（默认 false，完整重开）。inspect 拓扑自检默认 diag=fast（5s 时间预算的 partial 快照，避免 112 面等零件逐面 COM 扫到客户端超时）；需要全量拓扑自检传 diag=true，跳过传 diag=false。"""
+    """交付证据核验（S4）：比对最近若干 run 的 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次；诊断来源阻断，非诊断正式外观如 Hole Wizard 白色孔壁按 formal 告警放行；调色板同色但确认是正式配色时传 allow_color_override=true 豁免）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。回执带 timing 分阶段耗时（focus/statHash/receiptLookup/memoryDiag/snapshotBefore/close/open/snapshotAfter/compare/afterDiag/restore/persist/total）；reopen=true 且 reuse_reopen_if_unchanged=true 时，若盘上 sha256/size/mtime 与上次成功 reopen 回执一致则复用该回执并标 reopenSkipped=true（默认 false，完整重开）。inspect 拓扑自检默认 diag=counts（只统计体/面/边/顶点数量，不取 GetFaces、不逐面扫描；仍比对 face_count/body_count）；需要逐面拓扑自检传 diag=fast（5s 预算 partial）或 diag=true（全量），跳过传 diag=false。各阶段会向 stderr 输出 [verify_delivery] phase=... 供桥 progress 显示。"""
     args = args or {}
     doc_ref = str(args.get("doc") or "").strip()
     if not doc_ref:
@@ -1804,10 +1811,10 @@ def verify_delivery(args):
         raise sw_com.SwError("BAD_REQUEST：bbox_tol_mm 不能为负")
     reopen = bool(args.get("reopen", False))
     keep_open = bool(args.get("keep_open", True))
-    # 默认快查：verify 的 reopen 快照只需要面数/实体数等轻量拓扑一致性，
-    # 默认 fast（5s 预算）避免小面数但环面/锥面多（如五角星框_v2 112 面）的件
-    # 逐面 COM 扫描 200s+ 导致调用端 WAIT_TIMEOUT。diag=true 仍可强制全量。
-    diag_arg = args.get("diag", "fast")
+    # 默认计数快照：verify 的 reopen 快照只需要面数/实体数等轻量拓扑一致性，
+    # counts 只读体计数属性，不取 GetFaces、不逐面 COM 扫描；仍可显式传
+    # diag=fast（5s 预算 partial）或 diag=true（全量逐面）做严格诊断。
+    diag_arg = args.get("diag", "counts")
     reuse_reopen_if_unchanged = bool(args.get("reuse_reopen_if_unchanged", False))
 
     _t_focus = time.perf_counter()
@@ -1842,6 +1849,18 @@ def verify_delivery(args):
 
     def _mark(key, t0):
         timing[key] = _verify_ms_since(t0)
+
+    def _phase(name):
+        # 任何一行 stderr 都会刷新桥的 progress_age_sec/lastSignal，
+        # 这里输出阶段名与累计秒数，便于 /health、/job 看清卡在哪一步。
+        try:
+            print("[verify_delivery] phase=%s elapsed=%.1fs"
+                  % (name, max(0.0, time.perf_counter() - _started)),
+                  file=sys.stderr, flush=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    _phase("focused")
 
     if not target_path:
         checks = [_check_row("file_exists", False, True, False, "文档未保存，没有盘上文件")]
@@ -1904,15 +1923,18 @@ def verify_delivery(args):
     # 诊断着色门禁（条 13）：带诊断色/材质覆盖默认拒绝交付；reopen 前先在当前文档查一次，
     # reopen 后再对盘上重开的文档查一次，防止清理后没保存导致盘上仍带色。
     allow_color_override = bool(args.get("allow_color_override"))
+    _phase("memoryDiag:start")
     _t = time.perf_counter()
     _check_diag_color(doc, receipt, checks, "memory", allow_color_override)
     _mark("memoryDiagMs", _t)
+    _phase("memoryDiag")
     _t = time.perf_counter()
     _check_hole_acceptance(doc, args, receipt, checks)
     _mark("holeAcceptanceMs", _t)
     _t = time.perf_counter()
     _check_tree_hygiene(doc, args, receipt, checks)
     _mark("treeHygieneMs", _t)
+    _phase("treeHygiene")
     _t = time.perf_counter()
     _check_sketch_gate(doc, args, receipt, checks)
     _mark("sketchGateMs", _t)
@@ -1985,6 +2007,7 @@ def verify_delivery(args):
         prev_path = sw_com.doc_path(prev_doc) if prev_doc is not None else ""
     except Exception:  # noqa: BLE001
         prev_path = ""
+    _phase("snapshotBefore:start")
     _t = time.perf_counter()
     try:
         before = _take_snapshot(sw, doc_path, doc, diag_arg)
@@ -1993,6 +2016,7 @@ def verify_delivery(args):
         receipt["checks"] = checks
         _raise_verify(receipt, "DELIVERY_REOPEN_FAILED", "关闭前快照失败：%s" % exc)
     _mark("snapshotBeforeMs", _t)
+    _phase("snapshotBefore")
     receipt["expected"]["snapshot"] = before
 
     _t = time.perf_counter()
@@ -2001,6 +2025,7 @@ def verify_delivery(args):
     except Exception as exc:  # noqa: BLE001
         close_res = {"closed": False, "error": "%s: %s" % (type(exc).__name__, exc)}
     _mark("closeMs", _t)
+    _phase("close")
     if not close_res.get("closed"):
         checks.append(_check_row("close_before_reopen", False, True, False,
                                  str(close_res.get("error") or "close_document 未关闭")))
@@ -2018,6 +2043,7 @@ def verify_delivery(args):
         receipt["checks"] = checks
         _raise_verify(receipt, "DELIVERY_REOPEN_FAILED", "OpenDoc6 重开异常：%s" % exc)
     _mark("openMs", _t)
+    _phase("open")
     receipt["reopenErrors"] = errs
     receipt["reopenWarnings"] = warns
     reopen_ok = reopened_doc is not None and int(errs or 0) == 0
@@ -2032,6 +2058,7 @@ def verify_delivery(args):
     sw_com._activate_doc(reopened_doc)
     _mark("activateMs", _t)
 
+    _phase("snapshotAfter:start")
     _t = time.perf_counter()
     try:
         after = _take_snapshot(sw, facts["path"], reopened_doc, diag_arg)
@@ -2040,6 +2067,7 @@ def verify_delivery(args):
         receipt["checks"] = checks
         _raise_verify(receipt, "DELIVERY_REOPEN_FAILED", "重开后的 inspect 快照失败：%s" % exc)
     _mark("snapshotAfterMs", _t)
+    _phase("snapshotAfter")
     receipt["actual"]["snapshot"] = after
     _t = time.perf_counter()
     checks.extend(_compare_snapshots(before, after, rel_tol, bbox_tol))
@@ -2051,6 +2079,7 @@ def verify_delivery(args):
     _t = time.perf_counter()
     _check_diag_color(reopened_doc, receipt, checks, "after_reopen", allow_color_override)
     _mark("afterDiagMs", _t)
+    _phase("afterDiag")
 
     # 恢复打开状态：keep_open=true 保持重开后的文档；false 关闭它；若原先活动的是别的件则切回去。
     _t = time.perf_counter()
@@ -2079,6 +2108,7 @@ def verify_delivery(args):
                            for row in failed)
         _raise_verify(receipt, "DELIVERY_GEOMETRY_MISMATCH", "重开核验未通过：%s" % detail)
     receipt["ok"] = True
+    _phase("done")
     return _return_verify(receipt)
 
 
