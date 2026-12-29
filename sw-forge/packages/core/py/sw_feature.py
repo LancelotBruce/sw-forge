@@ -1334,6 +1334,20 @@ def extrude(
     spatial_frame = _profile_spatial_frame(profile)
     requested_reverse, resolved_direction = _resolve_spatial_direction(
         reverse, direction, spatial_frame, "+n")
+    # 2026-12-30 P1：显式 direction 已解析成世界轴/±n，语义就是单向；老调用不传
+    # one_way 时默认双向盲切会把方向标志用反（平板支架实测：请求 +n 却切到 +y 侧）。
+    # 这里只对“给了 direction 的 cut”自动按单向处理，老 reverse-only 调用行为不变。
+    auto_one_way = bool(cut and direction is not None and not bool(one_way) and not bool(flip_side))
+    if auto_one_way:
+        one_way = True
+    requested_vec = None
+    if isinstance(spatial_frame, dict) and spatial_frame.get("n"):
+        try:
+            nvec = _unit_vec3(spatial_frame["n"], "frame.n")
+            sign_req = -1.0 if bool(requested_reverse) else 1.0
+            requested_vec = [nvec[i] * sign_req for i in range(3)]
+        except Exception:  # noqa: BLE001
+            requested_vec = None
     # T30：实体拉伸/切除必须先用建模轮廓闭合；不再把开放轮廓送进
     # FeatureExtrusion3/FeatureCut4 换一个无信息的 COM_NULL。
     # 预检读取失败时降级放行（保持原有行为），不把“读不到”误报成“不闭合”。
@@ -1414,6 +1428,36 @@ def extrude(
                 % (material_precheck.get("requestedDirection"),
                    material_precheck.get("sampleCount")))
             restrict_to_requested = True
+    # 2026-12-30 P1：显式 direction 的世界轴写前材料侧校验。请求方向朝空、反向有料时
+    # 直接阻断（老 reverse-only 调用仍保持只提示不阻断，避免误伤削边角）；
+    # skip_cut_precheck=true 可显式跳过本预检（写后几何回执/零去料回滚仍生效）。
+    if (cut and direction is not None and not skip_cut_precheck and not flip_side
+            and bool(one_way or is_up_to) and isinstance(material_precheck, dict)
+            and material_precheck.get("performed")
+            and material_precheck.get("anySideHasMaterial")
+            and not material_precheck.get("materialAhead")
+            and material_precheck.get("oppositeMaterialAhead")):
+        _clear_selection(doc)
+        req_axis = _world_axis_label(requested_vec) if requested_vec else None
+        err = SwError(
+            "CUT_DIRECTION_MISMATCH：显式 direction=%r 解析后的世界方向 %s（%s）前方样品射线未命中实体，"
+            "反向有料（样品 %s 个：请求方向命中 %s，反向命中 %s）；未调用 FeatureCut4。"
+            "请把 direction 改成反向世界轴/矢量（或 reverse=%s），确为只削边角时传 skip_cut_precheck=true。"
+            % (direction, req_axis, json.dumps([round(v, 6) for v in (requested_vec or [])]),
+               material_precheck.get("sampleCount"), material_precheck.get("requestedHitCount"),
+               material_precheck.get("oppositeHitCount"), "false" if requested_reverse else "true")
+        )
+        err.data = {
+            "precheck": "CUT_DIRECTION_MISMATCH",
+            "operation": "cut",
+            "sketch": profile_name,
+            "requestedDirectionInput": direction,
+            "requestedWorldAxis": req_axis,
+            "requestedVector": [round(v, 6) for v in (requested_vec or [])],
+            "materialPrecheck": material_precheck,
+            "autoOneWay": auto_one_way,
+        }
+        raise err
     full_section_guard = None
     if cut and not skip_cut_precheck and not flip_side:
         # P1（2026-12-28 壳体_v4 回填）：整圈贯穿/整面换向风险写前阻断。
@@ -1627,6 +1671,57 @@ def extrude(
                     "materialPrecheck": material_precheck,
                 }
                 raise err
+    # 2026-12-30 P1：写后几何方向复核。SW 的 FeatureCut4 Dir 在单向盲切下曾出现
+    # “请求 -y、实际去料在 +y 侧”的标签反转；这里用前后体积+质心反算的真实去料
+    # 方向与 requested_vec 点积比较，方向相反立即删除本次新特征并回滚报错，
+    # 绝不让切错侧的几何留在文档里（回包/异常都带 requested/actual/volumeRemoved/centroid）。
+    geometry_evidence_early = _direction_geometry_evidence(
+        mass_before, mass_after, spatial_frame, bool(cut))
+    cut_dir_align = None
+    if (cut and requested_vec is not None and direction is not None
+            and geometry_evidence_early.get("available")
+            and (bool(one_way) or bool(is_up_to))):
+        try:
+            ev_vec = [float(v) for v in geometry_evidence_early.get("vector")[:3]]
+            rv = _unit_vec3(requested_vec, "requested_vec")
+            ev_u = _unit_vec3(ev_vec, "actual_vec")
+            cut_dir_align = sum(rv[i] * ev_u[i] for i in range(3))
+        except Exception:  # noqa: BLE001
+            cut_dir_align = None
+        if cut_dir_align is not None and cut_dir_align < -0.1:
+            rolled = _rollback_created_feature(doc, name)
+            _clear_selection(doc)
+            ev = geometry_evidence_early
+            centroid = ev.get("removedCentroidMm") or ev.get("addedCentroidMm")
+            req_axis = _world_axis_label(requested_vec)
+            act_axis = ev.get("axis")
+            err = SwError(
+                "CUT_DIRECTION_GEOMETRY_CONFLICT：切除后几何回执显示实际去料方向与请求方向相反"
+                "（requested=%s %s，actual=%s %s，夹角余弦 %.3f，去料 %.4f mm³，质心 %s）；"
+                "已回滚新建特征 %s。请核对草图所在基准面法向与 direction/reverse 的对应关系。"
+                % (req_axis, json.dumps([round(v, 6) for v in requested_vec]), act_axis,
+                   json.dumps(ev.get("vector")), cut_dir_align, float(volume_removed or 0.0),
+                   json.dumps([round(v, 4) for v in centroid] if centroid else None),
+                   name or "<未命名>")
+            )
+            err.data = {
+                "precheck": "CUT_DIRECTION_GEOMETRY_CONFLICT",
+                "operation": "cut",
+                "sketch": profile_name,
+                "featureName": name,
+                "rolledBack": rolled,
+                "requestedWorldAxis": req_axis,
+                "requestedVector": [round(v, 6) for v in requested_vec],
+                "actualWorldAxis": act_axis,
+                "actualVector": ev.get("vector"),
+                "directionAlignment": round(cut_dir_align, 6),
+                "volumeRemovedMm3": round(float(volume_removed or 0.0), 6),
+                "removedCentroidMm": centroid,
+                "geometryEvidence": ev,
+                "materialPrecheck": material_precheck,
+                "autoOneWay": auto_one_way,
+            }
+            raise err
     readback_rev = _read_definition_reverse(feat)
     readback_flip = _read_definition_flip_side(feat) if cut else None
     flip_verified = readback_flip is not None
@@ -1713,6 +1808,7 @@ def extrude(
         "directionMethod": used_method,
         "merge": bool(merge) and not cut,
         "oneWay": bool(one_way) and bool(cut),
+        "directionAutoOneWay": bool(auto_one_way),
         "flipSide": bool(flip_side),
         "requestedFlipSide": bool(flip_side),
         "actualFlipSide": bool(used_flip_side),
@@ -1752,7 +1848,9 @@ def extrude(
     if cut and material_precheck is not None:
         out["materialPrecheck"] = material_precheck
     if cut:
-        out["cutPrecheckPolicy"] = "skipped" if skip_cut_precheck else "warn"
+        out["cutPrecheckPolicy"] = (
+            "skipped" if skip_cut_precheck
+            else ("block_explicit_direction" if direction is not None else "warn"))
     if cut and full_section_guard is not None:
         out["fullSectionGuard"] = full_section_guard
     if cut and volume_before is not None and volume_after is not None:
@@ -1768,8 +1866,7 @@ def extrude(
         out["volumeAddedMm3"] = round(va_add - vb_add, 6)
     # P1 方向回执：世界轴方向 / 面法向 / 实际方向 / 材料侧 / 预估范围。
     # 实际方向优先用前后体积+质心反算的几何证据；标签只作回退并在冲突时标 labelReliable=false。
-    geometry_evidence = _direction_geometry_evidence(
-        mass_before, mass_after, spatial_frame, bool(cut))
+    geometry_evidence = geometry_evidence_early
     label_reverse = (dir_report.get("readbackReverse")
                      if dir_report.get("readbackReverse") is not None
                      else bool(used_reverse))
@@ -1796,6 +1893,38 @@ def extrude(
         out["actualDirection"] = dp["actual"]
         out["materialSide"] = dp["materialSide"]
         out["estimatedRemoval"] = dp["estimatedRemoval"]
+    # 2026-12-30 P1：薄回显——requested / actual / volumeRemoved / centroid 一眼可核对。
+    req_axis_top = _world_axis_label(requested_vec) if requested_vec else None
+    act_axis_top = dp.get("actual", {}).get("axis") if dp.get("available") else None
+    removed_centroid = geometry_evidence.get("removedCentroidMm")
+    added_centroid = geometry_evidence.get("addedCentroidMm")
+    out["requestedWorldAxis"] = req_axis_top
+    out["requestedVector"] = [round(v, 6) for v in requested_vec] if requested_vec else None
+    if cut:
+        out["actualWorldAxis"] = act_axis_top
+        out["removedCentroidMm"] = removed_centroid
+        out["directionSummary"] = {
+            "schema": "sw-forge.cutDirectionSummary.v1",
+            "requested": {"input": direction, "reverse": bool(requested_reverse),
+                          "worldAxis": req_axis_top,
+                          "vector": [round(v, 6) for v in requested_vec] if requested_vec else None},
+            "actual": {"worldAxis": act_axis_top,
+                       "vector": geometry_evidence.get("vector"),
+                       "source": geometry_evidence.get("source") or "unavailable"},
+            "volumeRemovedMm3": round(float(volume_removed), 6) if volume_removed is not None else None,
+            "removedCentroidMm": removed_centroid,
+            "materialSide": dp.get("materialSide") if dp.get("available") else None,
+            "labelVsGeometry": dp.get("labelVsGeometry"),
+            "requestedVsGeometry": (
+                "unverified" if cut_dir_align is None
+                else ("consistent" if cut_dir_align > 0.1
+                      else ("conflict" if cut_dir_align < -0.1 else "orthogonal"))),
+            "directionAlignment": round(cut_dir_align, 6) if cut_dir_align is not None else None,
+            "autoOneWay": bool(auto_one_way),
+        }
+    else:
+        out["actualWorldAxis"] = act_axis_top
+        out["addedCentroidMm"] = added_centroid
     warnings: list[str] = []
     if dp.get("labelVsGeometry") == "conflict":
         warnings.extend(dp.get("warnings") or [])
@@ -1823,8 +1952,10 @@ def extrude(
         warnings.append("反侧切除回读不可用：未能从特征定义读到 FlipSideToCut，flipSideVerified=false")
     if precheck_empty_note:
         warnings.append(
-            "%s；预检仅提示不阻断，已按实际切除体积复核（去料 %s mm³）"
+            "%s；%s，已按实际切除体积复核（去料 %s mm³）"
             % (precheck_empty_note,
+               ("预检仅提示不阻断" if direction is None
+                else "显式 direction 预检通过，写后几何方向已复核"),
                ("%.3f" % volume_removed) if volume_removed is not None else "?"))
     if warnings:
         out["warning"] = "；".join(warnings)

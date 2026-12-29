@@ -163,6 +163,7 @@ from sw_document import (
     save_as,
     save_in_place,
     save_in_place_no_rebuild,
+    save_dirty_referenced,
     scratch_part,
     set_units,
     sw_memory_mb,

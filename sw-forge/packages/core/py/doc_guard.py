@@ -436,14 +436,18 @@ def _reject_ambiguous(sw, name: str) -> None:
     if os.sep in name or "/" in name:
         return
     lowered = name.lower()
-    stem = os.path.splitext(lowered)[0]
+    stem, ext = os.path.splitext(lowered)
+    # 带扩展名时只认精确标题/文件名：油泵盖_v3.SLDDRW 不能因为去掉扩展名后
+    # 和 油泵盖_v3.SLDPRT 同 stem，就被误报成 DOC_AMBIGUOUS。裸名（无扩展名）
+    # 才允许退回到 stem 匹配。
+    allow_stem_match = not ext
     hits = []
     for doc in sw_com.open_documents(sw):
         path = sw_com.doc_path(doc) or ""
         title = (sw_com.doc_title(doc) or "").lower()
         base = os.path.basename(path).lower()
         bstem = os.path.splitext(base)[0]
-        if lowered in (title, base) or (stem and stem == bstem):
+        if lowered in (title, base) or (allow_stem_match and stem and stem == bstem):
             tag = path or title
             if tag and tag not in hits:
                 hits.append(tag)

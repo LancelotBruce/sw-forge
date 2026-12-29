@@ -680,8 +680,9 @@ def _public_entity(info):
     return {k: v for k, v in info.items() if not str(k).startswith("_")}
 
 
-def _probe_collect(doc, point_mm):
-    bodies = _probe_bodies(doc)
+def _probe_collect(doc, point_mm, bodies=None):
+    if bodies is None:
+        bodies = _probe_bodies(doc)
     faces, nf = _probe_faces(bodies, point_mm)
     edges, ne = _probe_edges(bodies, point_mm)
     vertices, nv = _probe_vertices(bodies, point_mm)
@@ -2119,7 +2120,22 @@ def probe(args):
     if tol < 0:
         raise sw_com.SwError("BAD_REQUEST：tolerance_mm 不能为负")
 
-    data = _probe_collect(doc, point_mm)
+    body_filter = args.get("bodyFilter")
+    if body_filter is None:
+        body_filter = args.get("body_filter")
+    if body_filter is None:
+        body_filter = args.get("body")
+    body_filter_info = None
+    probe_bodies = None
+    if body_filter is not None and body_filter != "" and body_filter != "all":
+        import body_probe
+        _man, selected, probe_bodies = body_probe.select_bodies(doc, body_filter)
+        body_filter_info = {
+            "selector": body_filter,
+            "matchedIndices": [int(m["index"]) for m in selected],
+            "matchedNames": [m.get("name") for m in selected],
+        }
+    data = _probe_collect(doc, point_mm, bodies=probe_bodies)
     groups = {"face": data["faces"], "edge": data["edges"], "vertex": data["vertices"]}
     if kind == "auto":
         pool = list(data["faces"]) + list(data["edges"]) + list(data["vertices"])
@@ -2142,6 +2158,8 @@ def probe(args):
         "nearest": nearest,
         "counts": data["counts"],
     }
+    if body_filter_info is not None:
+        out["bodyFilter"] = body_filter_info
     if hit:
         out["feature"] = best.get("feature")
         out["features"] = best.get("features") or ([best["feature"]] if best.get("feature") else [])

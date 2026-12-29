@@ -11,6 +11,7 @@ import platform
 import time
 
 import capabilities
+import body_probe
 import drawing_layout_fit
 import drawing_params
 import export_pack
@@ -67,6 +68,18 @@ def status(args):
             data["docCount"] = census["total"]
             data["mine"] = census["mine"]
             data["memoryMb"] = census["memoryMb"]
+            # T60：status 顺带回活动文档的 Body 清单/重叠提示，只读且失败不阻断 status
+            try:
+                active_doc = sw_com.active_doc_or_none(sw)
+                if active_doc is not None:
+                    manifest = body_probe.body_manifest(active_doc)
+                    data["activeDoc"] = sw_com.doc_title(active_doc)
+                    data["bodies"] = manifest["bodies"]
+                    data["bodyCount"] = manifest["bodyCount"]
+                    data["overlapPairs"] = manifest["overlapPairs"]
+                    data["bodySummaryHint"] = manifest["summaryHint"]
+            except Exception as exc:  # noqa: BLE001
+                data["bodyManifestError"] = "%s: %s" % (type(exc).__name__, exc)
         except Exception as exc:  # noqa: BLE001
             data["censusError"] = "%s: %s" % (type(exc).__name__, exc)
     return data
@@ -1106,6 +1119,12 @@ def save(args):
     角度配合 D1、组件位姿）；重建或写盘导致任何一项变化即报 SAVE_STATE_CHANGED，
     未写盘则直接中止并恢复内存状态，已写盘则回滚原文件并恢复内存状态。
     verify_interference=true 时额外对比干涉基线（默认关闭，较慢）。
+
+    saveReferenced=true（默认）：保存前先把当前打开且已修改的引用文档
+    （工程图引用的零件/装配等）用 Save2(1) 静默保存，避免 Save2 弹
+    「Component documents must be saved」模态框卡住；结果为脏掉的引用件清单
+    或弹框处理记录（modalDialog）时，在回包 referencedSaved/modalDialog 返回。
+    传 saveReferenced=false 可关闭预保存（仍由保存期间看门狗点 Save All 兜底）。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -1131,6 +1150,13 @@ def save(args):
             raise sw_com.SwError("BAD_REQUEST：interference_tol_mm3 必须是数字")
         if not math.isfinite(interference_tol) or interference_tol < 0:
             raise sw_com.SwError("BAD_REQUEST：interference_tol_mm3 必须是非负有限数值")
+
+    referenced_result = None
+    if _bool_arg(args, "saveReferenced", True):
+        referenced_result = sw_com.save_dirty_referenced(sw, doc)
+        if referenced_result.get("saved"):
+            # 先落盘的脏引用件（与 SW 的 Save All 同语义），避免随后 Save2 弹模态框
+            pass
 
     guard_before = None
     guard_active = False
@@ -1388,6 +1414,10 @@ def save(args):
         if result.get("slow"):
             out["slow"] = True
             out["hint"] = result.get("hint")
+        if result.get("modalDialog"):
+            out["modalDialog"] = result.get("modalDialog")
+        if referenced_result and (referenced_result.get("saved") or referenced_result.get("errors")):
+            out["referencedSaved"] = referenced_result
         return out
 
     target = _abs_path(path)
@@ -1455,6 +1485,10 @@ def save(args):
         out["guard"] = save_guard.summary(guard_before)
     if cleanup_warning:
         out["warning"] = cleanup_warning
+    if result.get("modalDialog"):
+        out["modalDialog"] = result.get("modalDialog")
+    if referenced_result and (referenced_result.get("saved") or referenced_result.get("errors")):
+        out["referencedSaved"] = referenced_result
     return out
 
 @op
@@ -1657,7 +1691,13 @@ def drawing(args):
         layout_policy = "allow"
     # T41：自动切幅/降比例只在"纯自动布局"下有意义——用户显式给了 layout 坐标时，
     # 换幅面后那些坐标就不再成立，索性不自动换，按原策略阻断并回建议。
-    auto_paper = bool(args.get("autoSwitchPaper", args.get("auto_switch_paper", False)))
+    _auto_paper_raw = args.get("autoSwitchPaper", args.get("auto_switch_paper"))
+    if _auto_paper_raw is None:
+        # 2026-12-29 版式预检默认：多视图纯自动布局时，若 A4 等幅面放不下/压
+        # 标题栏，直接按建议自动升幅或降比例重出一次（原来必须显式开）。
+        auto_paper = bool(len(views) > 1 and not args.get("layout"))
+    else:
+        auto_paper = bool(_auto_paper_raw)
     if args.get("layout"):
         auto_paper = False
     model = _resolve_drawing_model(sw, args, save_path)

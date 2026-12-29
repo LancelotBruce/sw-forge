@@ -929,12 +929,118 @@ def _ensure_rebuilt_before_save(doc) -> str:
     except Exception as exc:  # noqa: BLE001
         return f"REBUILD_FAILED：保存前重建失败（{type(exc).__name__}: {exc}）"
     if not ok:
+        # 2026-12-29 实机：干净工程图/只改自定义属性的工程图调用 EditRebuild3
+        # 会返回 False（本机语义=没有需要重建的内容），并不代表重建失败；
+        # 只要 NeedsRebuild2/GetRebuildFlag 仍不是 True，就允许继续 Save2
+        #（Save2 期间有 ComponentSaveWatch 兜底组件保存提示框）。
+        still = needs_rebuild(doc)
+        if still is not True:
+            return ""
         return "REBUILD_FAILED：EditRebuild3 返回 False，已中止保存"
     still = needs_rebuild(doc)
     if still is True:
         return ("NEEDS_REBUILD：保存前重建后文档仍处于待重建状态（请先修正特征错误）；"
                 "已中止保存，避免弹「保存前重建文档」模态框卡死")
     return ""
+
+
+def _save_modal_watch():
+    """保存 COM 调用期间监视「Component documents must be saved」框并点 Save All。
+
+    2026-12-29 实机：保存总装工程图时若引用零部件内存中仍是脏的，Save2 会弹该框
+    并阻塞 COM 调用（桥表现成 dispatched 卡住）。看门狗用纯 Win32 后台线程处理，
+    不依赖 COM，不会被主线程的 COM 阻塞拖住。
+    """
+    try:
+        import sw_modal_watch
+        pid = None
+        try:
+            pid = sw_process_id(connect())
+        except Exception:  # noqa: BLE001
+            pid = None
+        return sw_modal_watch.ComponentSaveWatch(pid=pid)
+    except Exception:  # noqa: BLE001
+        return contextlib.nullcontext()
+
+
+def save_dirty_referenced(sw, doc) -> dict[str, Any]:
+    """保存前先把“正在打开且有未保存改动”的引用文档静默保存。
+
+    背景：工程图/装配保存时，若引用的零件或子装配在内存里仍是脏的，
+    SW 会弹「Component documents must be saved」模态框并卡住 COM。
+    先对每个脏引用文档用 Save2(1) 静默保存（与 Save All 同语义），
+    可让后续 Save2(0) 不再弹框。返回 {"ok":..., "saved":[{title,path,bytes}], "errors":[...]}。
+    """
+    out: dict[str, Any] = {"ok": True, "saved": [], "errors": []}
+    try:
+        current_path = os.path.normcase(os.path.abspath(doc_path(doc) or "x"))
+    except Exception:  # noqa: BLE001
+        current_path = "x"
+    deps_raw = []
+    for call in (
+        lambda: _value(doc, "GetDependencies2", True, True, False),
+        lambda: _value(doc.Extension, "GetDependencies", True, True, False, False, False),
+    ):
+        try:
+            raw = call() or []
+            if isinstance(raw, str):
+                raw = [raw]
+            deps_raw.extend(str(x or "").strip().strip('"') for x in raw)
+        except Exception:  # noqa: BLE001
+            pass
+    if not deps_raw:
+        return out
+    dep_paths = set()
+    dep_names = set()
+    for text in deps_raw:
+        if not text:
+            continue
+        low = text.lower()
+        if not (low.endswith(".sldprt") or low.endswith(".sldasm") or low.endswith(".slddrw")):
+            continue
+        try:
+            full = os.path.normcase(os.path.abspath(text))
+        except Exception:  # noqa: BLE001
+            full = text.lower()
+        dep_paths.add(full)
+        dep_names.add(os.path.basename(full))
+    try:
+        open_docs = open_documents(sw)
+    except Exception:  # noqa: BLE001
+        open_docs = []
+    for other in open_docs:
+        try:
+            if same_document(other, doc):
+                continue
+            opath = os.path.normcase(os.path.abspath(doc_path(other) or "x"))
+            if opath == current_path:
+                continue
+            if opath not in dep_paths and os.path.basename(opath) not in dep_names:
+                continue
+            if not is_dirty(other) or is_read_only(other) or not doc_path(other):
+                continue
+            res = save_in_place_no_rebuild(other)
+            if not res.get("ok"):
+                # 需要重建的引用件退回正常保存（带模态框看门狗兜底）
+                if not str(res.get("error") or "").startswith("NEEDS_REBUILD"):
+                    out["errors"].append({"title": doc_title(other), "error": res.get("error")})
+                    out["ok"] = False
+                    continue
+                res = save_in_place(other, rebuilt=False)
+            if res.get("ok"):
+                out["saved"].append({
+                    "title": doc_title(other),
+                    "path": doc_path(other),
+                    "bytes": res.get("bytes"),
+                })
+            else:
+                out["errors"].append({"title": doc_title(other), "error": res.get("error")})
+                out["ok"] = False
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append({"title": doc_title(other),
+                                  "error": "%s: %s" % (type(exc).__name__, exc)})
+            out["ok"] = False
+    return out
 
 
 def save_in_place(doc, rebuilt: bool = False) -> dict[str, Any]:
@@ -980,8 +1086,16 @@ def save_in_place(doc, rebuilt: bool = False) -> dict[str, Any]:
     try:
         import time as _time
         _t0 = _time.perf_counter()
-        rc = _value(doc, "Save2", 0)
+        with _save_modal_watch() as _mw:
+            rc = _value(doc, "Save2", 0)
         out["ms"] = int((_time.perf_counter() - _t0) * 1000)
+        _events = list(getattr(_mw, "events", []) or [])
+        if _events:
+            out["modalDialog"] = {
+                "kind": "component_documents_must_be_saved",
+                "handled": any(e.get("clicked") for e in _events),
+                "events": _events[:6],
+            }
     except Exception as exc:  # noqa: BLE001
         out["error"] = f"{type(exc).__name__}: {exc}"
         return out
@@ -1051,8 +1165,16 @@ def save_in_place_no_rebuild(doc) -> dict[str, Any]:
     try:
         import time as _time
         _t0 = _time.perf_counter()
-        rc = _value(doc, "Save2", 1)
+        with _save_modal_watch() as _mw:
+            rc = _value(doc, "Save2", 1)
         out["ms"] = int((_time.perf_counter() - _t0) * 1000)
+        _events = list(getattr(_mw, "events", []) or [])
+        if _events:
+            out["modalDialog"] = {
+                "kind": "component_documents_must_be_saved",
+                "handled": any(e.get("clicked") for e in _events),
+                "events": _events[:6],
+            }
     except Exception as exc:  # noqa: BLE001
         out["error"] = f"{type(exc).__name__}: {exc}"
         return out
@@ -1175,9 +1297,17 @@ def save_as(doc, path: str, backup: bool = True, rebuilt: bool = False,
     null = VARIANT(pythoncom.VT_DISPATCH, None)  # type: ignore[union-attr]
     data = null if export_data is None else export_data
     try:
-        rc = doc.Extension.SaveAs(target, 0, int(options), data, errs, warns)
+        with _save_modal_watch() as _mw:
+            rc = doc.Extension.SaveAs(target, 0, int(options), data, errs, warns)
         out["errors"] = getattr(errs, "value", None)
         out["warnings"] = getattr(warns, "value", None)
+        _events = list(getattr(_mw, "events", []) or [])
+        if _events:
+            out["modalDialog"] = {
+                "kind": "component_documents_must_be_saved",
+                "handled": any(e.get("clicked") for e in _events),
+                "events": _events[:6],
+            }
     except Exception as exc:  # noqa: BLE001
         rollback()
         out["error"] = f"{type(exc).__name__}: {exc}"

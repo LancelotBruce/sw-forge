@@ -762,11 +762,102 @@ def _face_planarity(face):
     return None
 
 
+_SURFACE_TYPE_LABELS = {
+    4001: "plane", 4002: "cylinder", 4003: "cone", 4004: "sphere",
+    4005: "torus", 4006: "bspline", 4007: "spun", 4008: "extruded",
+    4009: "offset", 4010: "fillet", 4011: "loft", 4012: "swept",
+}
+
+
+def _face_surface_identity(face):
+    """读面的曲面类型（Identity 数字码 + 可读名），读不到返回 (None, 'unknown')。"""
+    try:
+        surf = _value(face, "GetSurface")
+    except Exception:  # noqa: BLE001
+        surf = None
+    if surf is None:
+        return None, "unknown"
+    ident = None
+    try:
+        v = _value(surf, "Identity")
+        if isinstance(v, (int, float)):
+            ident = int(v)
+    except Exception:  # noqa: BLE001
+        ident = None
+    if ident is None:
+        # 某些曲面对象把 Identity 暴露成方法
+        try:
+            v = surf.Identity()
+            if isinstance(v, (int, float)):
+                ident = int(v)
+        except Exception:  # noqa: BLE001
+            ident = None
+    if ident is None:
+        return None, "unknown"
+    return ident, _SURFACE_TYPE_LABELS.get(ident, "type_%d" % ident)
+
+
+def _recommend_offset_datum(point_mm, normal=None, nearest_planars=None):
+    """NO_FACE 时给出可直接调用的偏移基准面建议（plane parallel_to + through_mm）。"""
+    p = None
+    if point_mm is not None:
+        vals = [float(v) for v in point_mm] + [0.0] * max(0, 3 - len(point_mm))
+        p = vals[:3]
+    nvec = None
+    if normal is not None:
+        vals = [float(v) for v in normal] + [0.0] * max(0, 3 - len(normal))
+        nvec = vals[:3]
+    base = None
+    if nvec is not None:
+        absn = [abs(v) for v in nvec]
+        idx = int(max(range(3), key=lambda k: absn[k]))
+        if absn[idx] > 0.9:
+            base = ("right" if idx == 0 else ("top" if idx == 1 else "front"))
+    if base is None:
+        # 法向没给/不贴标准轴：用最近平面候选的面法向（若有）
+        if nearest_planars:
+            fn = nearest_planars[0].get("normalMm") or []
+            if len(fn) == 3:
+                absn = [abs(float(v)) for v in fn]
+                idx = int(max(range(3), key=lambda k: absn[k]))
+                if absn[idx] > 0.9:
+                    base = ("right" if idx == 0 else ("top" if idx == 1 else "front"))
+        if base is None:
+            base = "top"
+    if p is None:
+        if nearest_planars:
+            p = nearest_planars[0].get("centerMm")
+    if p is None:
+        return None
+    rec = {
+        "op": "plane",
+        "parallel_to": {"on": base},
+        "through_mm": [round(float(v), 4) for v in p],
+        "thenUse": "sketch(on=\"<回包里的新基准面名>\", ...)",
+        "why": "按当前法向最接近的标准基准面（%s）建平行过点基准面，避开非平面/法向不匹配" % base,
+    }
+    return rec
+
+
+def _face_brief(f):
+    box = f.get("box_mm") or [0, 0, 0, 0, 0, 0]
+    return {
+        "surfaceType": f.get("surfaceType") or "unknown",
+        "surfaceCode": f.get("surfaceCode"),
+        "planar": f.get("planar"),
+        "centerMm": [round(float(v), 3) for v in (f.get("center_mm") or [0, 0, 0])],
+        "normalMm": [round(float(v), 4) for v in (f.get("normal") or [0, 0, 1])],
+        "boxMinMm": [round(float(box[0]), 3), round(float(box[1]), 3), round(float(box[2]), 3)],
+        "boxMaxMm": [round(float(box[3]), 3), round(float(box[4]), 3), round(float(box[5]), 3)],
+    }
+
+
 def _sketch_face_core(doc, point_mm=None, normal=None):
     """按法向/最近点在实体上找平面面，返回 (face, info)。找不到抛 SwError。
 
     面上草图只能画在平面面上；非平面（圆柱/圆角等）即使法向/包围盒匹配也必须
     跳过，否则选中后 InsertSketch 不生效，只会报含糊的“草图没开始”。
+    NO_FACE 错误会带候选面类型/数量、最近平面/非平面清单和推荐的偏移基准面参数。
     """
     faces = []
     try:
@@ -782,6 +873,7 @@ def _sketch_face_core(doc, point_mm=None, normal=None):
                         continue
                     center = [(box[0] + box[3]) / 2, (box[1] + box[4]) / 2, (box[2] + box[5]) / 2]
                     n = list(_value(face, "Normal") or [0.0, 0.0, 1.0])
+                    code, label = _face_surface_identity(face)
                     faces.append({
                         "face": face,
                         "box_mm": [v / MM for v in box],
@@ -789,6 +881,9 @@ def _sketch_face_core(doc, point_mm=None, normal=None):
                         # Face.Normal 本来就是单位向量（无长度单位），别再除 MM：
                         # 除过之后变成 ×1000，dot 恒远大于 0.98，法向核验等于失效。
                         "normal": list(n),
+                        "surfaceCode": code,
+                        "surfaceType": label,
+                        "planar": _face_planarity(face),
                     })
                 except Exception:  # noqa: BLE001
                     continue
@@ -804,18 +899,32 @@ def _sketch_face_core(doc, point_mm=None, normal=None):
         vals = [float(v) for v in p] + [0.0] * (3 - len(p))
         return vals[:3]
 
+    def _dist_box(f, p):
+        bx = f["box_mm"]
+        dx = max(bx[0] - p[0], 0.0, p[0] - bx[3])
+        dy = max(bx[1] - p[1], 0.0, p[1] - bx[4])
+        dz = max(bx[2] - p[2], 0.0, p[2] - bx[5])
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+
     scored = []
     skipped_nonplanar = []
+    normal_mismatch_planar = []
+    normal_mismatch_nonplanar = []
     for f in faces:
+        planar = f.get("planar")
         score = 0.0
         if normal is not None:
             n = _pt(normal)
             fn = f["normal"]
             dot = abs(fn[0] * n[0] + fn[1] * n[1] + fn[2] * n[2])
             if dot < 0.98:
+                if planar is True:
+                    normal_mismatch_planar.append((dot, f))
+                elif planar is False:
+                    normal_mismatch_nonplanar.append((dot, f))
                 continue
             score += dot
-        if _face_planarity(f["face"]) is False:
+        if planar is False:
             skipped_nonplanar.append(f)
             continue
         if point_mm is not None:
@@ -823,34 +932,88 @@ def _sketch_face_core(doc, point_mm=None, normal=None):
             # 稳：给顶面中心 [0,10,0] 时，前视面（点恰在其边界上）不会抢在顶面前。
             bx = f["box_mm"]
             p = _pt(point_mm)
-            dx = max(bx[0] - p[0], 0.0, p[0] - bx[3])
-            dy = max(bx[1] - p[1], 0.0, p[1] - bx[4])
-            dz = max(bx[2] - p[2], 0.0, p[2] - bx[5])
-            dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            dist = _dist_box(f, p)
             # 距离为主项（权重 1/mm），面积做平分时的次级项：大面优先
             area = max((bx[3] - bx[0]) * (bx[4] - bx[1]), 1e-9)
             score = score - dist + math.log(area) * 1e-3
         scored.append((score, f))
 
     if not scored:
+        p = _pt(point_mm) if point_mm is not None else None
+        type_counts = {}
+        for f in faces:
+            key = f.get("surfaceType") or "unknown"
+            type_counts[key] = type_counts.get(key, 0) + 1
+        planar_all = [f for f in faces if f.get("planar") is True]
+        if p is not None and planar_all:
+            planar_all.sort(key=lambda f: _dist_box(f, p))
+        elif p is not None:
+            planar_all.sort(key=lambda f: _dist_box(f, p))
+        nearest_planars = [_face_brief(f) for f in planar_all[:5]]
+        nonplanar_all = list(skipped_nonplanar)
+        if not nonplanar_all:
+            nonplanar_all = [f for f in faces if f.get("planar") is False]
+        if p is not None:
+            nonplanar_all.sort(key=lambda f: _dist_box(f, p))
+        nearest_nonplanars = [_face_brief(f) for f in nonplanar_all[:5]]
+        mismatch_nonplanars = [f for _dot, f in sorted(normal_mismatch_nonplanar, key=lambda t: -t[0])]
+        nearest_mismatch_nonplanars = [_face_brief(f) for f in mismatch_nonplanars[:5]]
+        mismatch_planars = [f for _dot, f in sorted(normal_mismatch_planar, key=lambda t: -t[0])]
+        if p is not None:
+            mismatch_planars.sort(key=lambda f: _dist_box(f, p))
+        nearest_mismatch = [_face_brief(f) for f in mismatch_planars[:5]]
+        rec = _recommend_offset_datum(
+            point_mm,
+            normal,
+            nearest_planars or nearest_mismatch,
+        )
+        data = {
+            "code": "NO_FACE",
+            "requestedPointMm": [round(float(v), 3) for v in p] if p is not None else None,
+            "requestedNormal": [round(float(v), 4) for v in _pt(normal)] if normal is not None else None,
+            "faceTypeCounts": type_counts,
+            "matchedNonPlanarCount": len(skipped_nonplanar),
+            "nonPlanarCandidates": nearest_nonplanars,
+            "nonPlanarCandidatesNormalMismatch": nearest_mismatch_nonplanars,
+            "planarCandidatesNearPoint": nearest_planars,
+            "planarCandidatesNormalMismatch": nearest_mismatch,
+            "recommendedOffsetPlane": rec,
+        }
         if skipped_nonplanar:
-            nearest = skipped_nonplanar[0]
-            if point_mm is not None:
-                p = _pt(point_mm)
-                def _bd(f):
-                    bx = f["box_mm"]
-                    dx = max(bx[0] - p[0], 0.0, p[0] - bx[3])
-                    dy = max(bx[1] - p[1], 0.0, p[1] - bx[4])
-                    dz = max(bx[2] - p[2], 0.0, p[2] - bx[5])
-                    return dx * dx + dy * dy + dz * dz
-                nearest = min(skipped_nonplanar, key=_bd)
+            nearest = nonplanar_all[0] if nonplanar_all else skipped_nonplanar[0]
             c = nearest.get("center_mm") or [0.0, 0.0, 0.0]
-            raise SwError(
-                "NO_FACE：按当前点/法向匹配到的 %d 个面都不是平面，不能在面上画草图；"
-                "最近非平面面中心 [%.3g, %.3g, %.3g] mm。请检查 face_point_mm / "
-                "face_normal 是否指向平面壁（两者需一起给，法向是 face_normal 不是 "
-                "face_normal_mm）" % (len(skipped_nonplanar), c[0], c[1], c[2]))
-        raise SwError("NO_FACE：没有面的法向与给定法向一致（点积 > 0.98）")
+            st = nearest.get("surfaceType") or "nonplanar"
+            msg = (
+                "NO_FACE：按当前点/法向匹配到的 %d 个面都不是平面（类型：%s），不能在面上画草图；"
+                "最近非平面面中心 [%.3g, %.3g, %.3g] mm。"
+                "面清单：%s。请检查 face_point_mm / face_normal 是否指向平面壁，"
+                "或先按 recommendedOffsetPlane 建偏移基准面再 sketch(on=...)（见回包 error.data）。推荐：%s"
+                % (len(skipped_nonplanar), st, c[0], c[1], c[2],
+                   json.dumps(nearest_nonplanars[:3], ensure_ascii=False),
+                   json.dumps(rec, ensure_ascii=False))
+            )
+            err = SwError(msg)
+            err.data = data
+            raise err
+        if normal_mismatch_planar:
+            f0 = nearest_mismatch[0] if nearest_mismatch else _face_brief(normal_mismatch_planar[0][1])
+            msg = (
+                "NO_FACE：没有面的法向与给定法向一致（点积 > 0.98）。"
+                "找到 %d 个平面但法向不匹配，最近候选：%s；若想在该位置画草图，"
+                "可改用该平面的法向作为 face_normal，或按 recommendedOffsetPlane 建偏移基准面：%s"
+                % (len(normal_mismatch_planar), json.dumps(f0, ensure_ascii=False),
+                   json.dumps(rec, ensure_ascii=False))
+            )
+            err = SwError(msg)
+            err.data = data
+            raise err
+        msg = (
+            "NO_FACE：没有面的法向与给定法向一致（点积 > 0.98）；文档共 %d 个面，类型统计 %s。"
+            % (len(faces), json.dumps(type_counts, ensure_ascii=False))
+        )
+        err = SwError(msg)
+        err.data = data
+        raise err
     scored.sort(key=lambda t: t[0], reverse=True)
     return scored[0][1], None
 

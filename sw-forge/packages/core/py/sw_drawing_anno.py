@@ -179,15 +179,60 @@ def _pick_geo_matches(geo: dict[str, Any], cached: dict[str, Any],
 
 
 def _visible_entities(view, kind: str) -> list:
-    """`GetVisibleEntities2(空DISPATCH, type)` 直取可见实体。
+    """取视图可见实体。
 
-    首参固定封装 VT_DISPATCH 空值（见 empty_dispatch）；传 None 会
-    DISP_E_TYPEMISMATCH。返回的是**模型空间**实体，坐标要再投影。
+    装配体工程图按 `IView.GetVisibleComponents()` 逐组件调用
+    `GetVisibleEntities2(comp, type)`；零件视图或取不到组件时退回
+    `GetVisibleEntities2(空DISPATCH, type)`（首参必须封装 VT_DISPATCH 空值，
+    传 None 会 DISP_E_TYPEMISMATCH）。返回的是**模型空间**实体，坐标要再投影。
     """
     code = DWG_VISIBLE_TYPES.get(str(kind or "").upper())
     if code is None:
         raise SwError("BAD_REQUEST：types 只认 %s（收到 %r）"
                       % ("/".join(DWG_VISIBLE_TYPES), kind))
+    # 装配体工程图：GetVisibleEntities2(Nothing, code) 只返回顶层/首个组件的边，
+    # 其余零件（如销轴）虽然在视图里可见，却不在边表里，导致按点选不中、
+    # 球标/尺寸漏件。逐一遍历 IView.GetVisibleComponents() 并按组件取可见实体。
+    comps = None
+    try:
+        comps = _value(view, "GetVisibleComponents")
+    except Exception:  # noqa: BLE001
+        comps = None
+    if comps is not None and not isinstance(comps, (list, tuple)):
+        comps = [comps]
+    if comps:
+        out = []
+        seen_ids = set()
+        first_err = None
+        for comp in comps:
+            if comp is None:
+                continue
+            try:
+                raw = _value(view, "GetVisibleEntities2", comp, code)
+            except Exception as exc:  # noqa: BLE001
+                if first_err is None:
+                    first_err = exc
+                continue
+            if raw is None:
+                continue
+            items = list(raw) if isinstance(raw, (list, tuple)) else [raw]
+            for e in items:
+                if e is None or isinstance(e, (int, float, str, bool)):
+                    continue
+                try:
+                    eid = _entity_id(e)
+                except Exception:  # noqa: BLE001
+                    eid = None
+                if eid:
+                    if eid in seen_ids:
+                        continue
+                    seen_ids.add(eid)
+                out.append(e)
+        if out:
+            return out
+        if first_err is not None:
+            raise SwError("PICK_FAILED：GetVisibleEntities2(%s) 失败（%s: %s）"
+                          % (kind, type(first_err).__name__, str(first_err)[:120]))
     try:
         raw = _value(view, "GetVisibleEntities2", empty_dispatch(), code)
     except Exception as exc:  # noqa: BLE001
@@ -231,7 +276,10 @@ def _curve_circle_mm(entity):
         vals[3] * 1000.0 if len(vals) >= 4 else None)
     center = ([round(vals[0] * 1000.0, 4), round(vals[1] * 1000.0, 4),
                round(vals[2] * 1000.0, 4)] if len(vals) >= 3 else None)
-    return {"radiusMm": radius, "centerMm": center}
+    axis = None
+    if len(vals) >= 7:
+        axis = [round(vals[3], 6), round(vals[4], 6), round(vals[5], 6)]
+    return {"radiusMm": radius, "centerMm": center, "axis": axis}
 
 
 def _entity_geom(entity, xform, scale: float = 1.0) -> dict[str, Any]:
@@ -239,7 +287,7 @@ def _entity_geom(entity, xform, scale: float = 1.0) -> dict[str, Any]:
     info: dict[str, Any] = {"entityType": None, "ptsMm": None, "modelPtsMm": None,
                             "lengthMm": None, "dir": None, "circle": False,
                             "radiusMm": None, "centerMm": None,
-                            "centerModelMm": None}
+                            "centerModelMm": None, "circleAxisModel": None}
     try:
         etype = int(_value(entity, "GetType"))
     except Exception:  # noqa: BLE001
@@ -298,6 +346,8 @@ def _entity_geom(entity, xform, scale: float = 1.0) -> dict[str, Any]:
                 info["centerModelMm"] = [round(float(v), 4) for v in center_model[:3]]
                 cs = _proj(center_model)
                 info["centerMm"] = [round(cs[0], 4), round(cs[1], 4)]
+            if circ.get("axis"):
+                info["circleAxisModel"] = [round(float(v), 6) for v in circ["axis"][:3]]
     return info
 
 
@@ -405,7 +455,7 @@ def drawing_pick(drw, view_name: str = "", types=None, resolve: str = "lazy",
             if mode != "none" and (want_all or resolved < budget):
                 geo = _entity_geom(ent, xform, scale)
                 for key in ("entityType", "ptsMm", "modelPtsMm", "lengthMm",
-                            "dir", "radiusMm", "centerMm", "centerModelMm"):
+                            "dir", "radiusMm", "centerMm", "centerModelMm", "circleAxisModel"):
                     if geo.get(key) is not None:
                         row[key] = geo[key]
                 if geo.get("circle"):
@@ -698,6 +748,40 @@ def _dwg_target(view, spec, resolve_limit: int = 400, drw=None,
     want_r = spec.get("radiusMm")
     if want_r is None:
         want_r = spec.get("radius_mm")
+    # 空间预筛（无半径的按点选）：先让 SolidWorks 在图纸点上做一次射线选取，
+    # 命中就直接解析这一条，避免 200+ 条边全量 GetCurve/顶点（实测单条 0.1~0.3s）。
+    if want_r is None and drw is not None:
+        try:
+            try:
+                _value(drw, "ClearSelection2", True)
+            except Exception:  # noqa: BLE001
+                pass
+            if _select_by_point(drw, point, kind, False):
+                mgr = _value(drw, "SelectionManager")
+                nsel = int(_value(mgr, "GetSelectedObjectCount2", -1))
+                hit = None
+                if nsel == 1:
+                    hit = _value(mgr, "GetSelectedObject6", 1, -1)
+                if hit is not None:
+                    g = _entity_geom(hit, xform, scale)
+                    pts = g.get("ptsMm") or []
+                    ctr = g.get("centerMm")
+                    if pts and len(pts) >= 2:
+                        d = _seg_dist2d(point, pts[0], pts[1])
+                    elif pts:
+                        d = math.hypot(float(pts[0][0]) - float(point[0]),
+                                       float(pts[0][1]) - float(point[1]))
+                    elif ctr:
+                        d = math.hypot(float(ctr[0]) - float(point[0]),
+                                       float(ctr[1]) - float(point[1]))
+                    else:
+                        d = None
+                    tol0 = float(spec.get("tolMm") or 3.0)
+                    if d is not None and d <= tol0:
+                        g["nearDistMm"] = round(d, 4)
+                        return hit, g
+        except Exception:  # noqa: BLE001 —— 射线失败就退回全表扫描
+            pass
     for pos, ent in enumerate(ents):
         geo = _geo_at(pos, ent)
         if want_r is not None:
@@ -2910,6 +2994,27 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
     if kind_key in ("diameter", "radius"):
         if ent_b is not None:
             raise SwError("BAD_REQUEST：%s 只吃单条实体（b 要留空）" % kind_key)
+        # 侧视三维圆边线：圆平面垂直图纸，AddDiameterDimension2 会读出模型
+        # 直径的 2 倍（齿圈视图2 实测 116.066→232.132）。这里用圆轴在图纸上
+        # 的投影长度提前拦截：轴投影≈0 才是正对圆面，投影不为 0 就是侧视边线。
+        if geo_a.get("circle") and geo_a.get("circleAxisModel"):
+            try:
+                xf = _view_transform(view)
+                ax3 = [float(v) for v in geo_a["circleAxisModel"][:3]]
+                norm = math.sqrt(sum(v * v for v in ax3)) or 1.0
+                px_ = float(xf[0]) * ax3[0] + float(xf[3]) * ax3[1] + float(xf[6]) * ax3[2]
+                py_ = float(xf[1]) * ax3[0] + float(xf[4]) * ax3[1] + float(xf[7]) * ax3[2]
+                proj_ratio = math.hypot(px_, py_) / norm
+                if proj_ratio > 0.15:
+                    raise SwError(
+                        "DIAMETER_EDGE_ON：所选圆边在当前视图是侧视投影（圆轴投影比 %.3f），"
+                        "直接做%s会读出模型直径的 2 倍（实测 116.066→232.132）。"
+                        "请改用两条边线做线性尺寸；圆直径请切到正对圆面的视图，"
+                        "用 {pointMm:[圆心x,圆心y], radiusMm:半径} 选择器" % (proj_ratio, kind_key))
+            except SwError:
+                raise
+            except Exception:  # noqa: BLE001
+                pass
     elif ent_b is None:
         raise SwError("BAD_REQUEST：%s 需要两条同源实体（a 和 b）" % kind_key)
 

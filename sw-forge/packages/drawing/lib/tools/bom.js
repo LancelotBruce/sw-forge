@@ -67,6 +67,11 @@ export function makeBomTools({ call }) {
           },
           xMm: { type: 'number', description: 'useAnchorPoint=false 时的表格右边界 X（mm）；表格向左展开。' },
           yMm: { type: 'number', description: 'useAnchorPoint=false 时的表格底边 Y（mm）；表格向上展开。' },
+          anchorCorner: {
+            type: 'string',
+            enum: ['rightBottom', 'leftBottom'],
+            description: 'xMm 的锚定语义：rightBottom（默认）=xMm 是右边界；leftBottom=xMm 是左边界，工具自动量列宽并按右边界重插。',
+          },
           autoBalloon: {
             type: 'boolean',
             description: '插完是否自动生成零件序号。默认 false；该图纸已有别的 BOM 表时会拒绝。',
@@ -86,6 +91,7 @@ export function makeBomTools({ call }) {
           const lines = [
             `明细表已插入：${where(d)}`,
             ...(d.anchorCorner ? ['  坐标口径：xMm=右边界 / yMm=底边（向左上方展开）'] : []),
+            ...(d.tableWidthMm != null ? [`  表宽 ${d.tableWidthMm} mm（xMm 口径=${d.anchorCorner || 'anchor'}）`] : []),
             `  ${d.rowCount} 行 × ${d.columnCount} 列，组件 ${d.components ?? '?'} 个`
               + `${d.positionMm ? `，落点 (${d.positionMm[0]}, ${d.positionMm[1]}) mm` : ''}`,
             `  列：${(d.headers ?? []).join(' / ')}`,
@@ -155,6 +161,40 @@ export function makeBomTools({ call }) {
             lines.push(`  已按 sheet 过滤掉 ${d.skipped.length} 张别的图纸的表`)
           }
           return { text: lines.join('\n') }
+        } catch (error) {
+          return failure(error)
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'sw_dwg_balloon',
+      description:
+        '手工补一个 BOM 零件序号球标（AutoBalloon5 漏项时用）。需要给实体选择器 target：'
+        + '{"index":n} / {"entityId":i} / {"pointMm":[圆心x,圆心y],"radiusMm":r}；posMm 可指定球标落点。'
+        + '建后回读球标文本与位置。',
+      parameters: {
+        type: 'object',
+        properties: {
+          doc: DOC,
+          view: { type: 'string', description: '目标视图名；省略 = 第一个模型视图（建议选能看到该零件的视图）。' },
+          target: {
+            type: 'object',
+            description: '实体选择器，字段同 sw_dwg_dimension 的 a/b：index/entityId/pointMm/radiusMm/type/tolMm。',
+          },
+          posMm: { type: 'array', items: { type: 'number' }, description: '可选球标落点 [x,y]（图纸 mm）。' },
+          style: { type: 'number', description: '球标样式，默认 1。' },
+          size: { type: 'number', description: '球标大小，默认 1。' },
+        },
+        required: ['target'],
+        additionalProperties: true,
+      },
+      output: textOnly,
+      timeoutMs: 120_000,
+      async execute(args, exec) {
+        try {
+          const d = await call('dwg_balloon', args, exec)
+          return { text: `已补球标：视图 ${d.view}，文本 ${d.text ?? '?'}，位置 ${(d.positionMm ?? []).join(',')} mm` }
         } catch (error) {
           return failure(error)
         }

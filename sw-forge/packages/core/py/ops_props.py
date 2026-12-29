@@ -256,6 +256,32 @@ def material(args):
     if not name:
         raise sw_com.SwError("BAD_REQUEST：material/name 不能为空")
     database = str(args.get("database") or "").strip()
+    # 中文常用牌号 → SolidWorks 自带材料库里的英文/ISO 名（2026-12-29 实测：
+    # 默认库 solidworks materials.sldmat 无「45钢」，但有 AISI 1045）。
+    # 命中后按候选库直接指派，回包保留 requested/aliasApplied 便于追溯。
+    requested_name = name
+    alias_applied = None
+    _norm = name.replace(" ", "").replace("　", "").lower()
+    _alias_map = {
+        "45钢": ["AISI 1045 Steel, cold drawn"],
+        "45#": ["AISI 1045 Steel, cold drawn"],
+        "45#钢": ["AISI 1045 Steel, cold drawn"],
+        "45号钢": ["AISI 1045 Steel, cold drawn"],
+        "45": ["AISI 1045 Steel, cold drawn"],
+    }
+    if not database and _norm in _alias_map:
+        try:
+            _db_names = sw_com.parse_material_names(sw_com.resolve_material_db_path(""))
+        except Exception:  # noqa: BLE001
+            _db_names = []
+        for _cand in _alias_map[_norm]:
+            if _cand in _db_names or any(x.lower() == _cand.lower() for x in _db_names):
+                real = _cand if _cand in _db_names else next(x for x in _db_names if x.lower() == _cand.lower())
+                alias_applied = {"requested": requested_name, "mappedTo": real,
+                                 "database": "solidworks materials.sldmat",
+                                 "reason": "中文牌号映射（45钢→AISI 1045）"}
+                name = real
+                break
     load_info = None
     # SW2024 没有可直接加载外部材料库的 API（LoadMaterialDatabase 不存在）。
     # 库名是相对名时反查真实 .sldmat，失败时才能给出 nameInDb 与库内候选。
@@ -285,6 +311,9 @@ def material(args):
             result["basename_error"] = f"{type(exc).__name__}: {exc}"
     result["op"] = "material"
     result["doc"] = sw_com.doc_title(doc)
+    if alias_applied is not None:
+        result["requested"] = requested_name
+        result["aliasApplied"] = alias_applied
     if load_info is not None:
         result["load"] = load_info
     applied = bool(result.get("applied") or result.get("changed"))

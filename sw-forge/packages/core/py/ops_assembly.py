@@ -2042,11 +2042,38 @@ def _mate_pose_deltas(before_state, after_state):
 
 def _mate_postcheck(mtype, chosen, side_plane_keys, pose_before, pose_after,
                     mate_obj, mates_before, mates_after, distance_mm):
-    """普通 mate 的后置校验。只校验可证伪的硬条件，不做猜测性判错。"""
+    """普通 mate 的后置校验。只校验可证伪的硬条件，不做猜测性判错。
+
+    2026-12-30：把 movedComponents/poseDelta 独立列出来，并区分
+      - mate_failure：配合数/类型/实体/固定件移动/平面几何/跳解等硬错误（可回滚）；
+      - solver_rearranged_free_components：非目标未约束自由件被求解器重排（警告，不回滚，
+        调用方应根据 movedComponents 补约束后再继续）。
+    """
     issues = []
     target_names = {_comp_name(comp) for comp, _sel in chosen}
     deltas = _mate_pose_deltas(pose_before, pose_after)
     fixed_by_name = {e["name"]: e.get("fixed") for e in pose_before}
+    moved_components = []
+    for name, delta in deltas.items():
+        trans = float(delta.get("translationMm") or 0.0)
+        rot = delta.get("rotationDeg")
+        rot_ok = isinstance(rot, (int, float)) and float(rot) > 0.05
+        if trans <= 0.05 and not rot_ok:
+            continue
+        role = ("fixed" if fixed_by_name.get(name) is True
+                else ("target" if name in target_names else "nonTargetFree"))
+        moved_components.append({
+            "component": name,
+            "role": role,
+            "translationMm": delta.get("translationMm"),
+            "rotationDeg": rot,
+            "deltaMm": delta.get("deltaMm"),
+            "fromMm": delta.get("fromMm"),
+            "toMm": delta.get("toMm"),
+            "expected": bool(role == "target"),
+        })
+    moved_components.sort(key=lambda row: (-float(row.get("translationMm") or 0.0),
+                                           -float(row.get("rotationDeg") or 0.0)))
 
     if mates_before is not None and mates_after is not None:
         if mates_after != mates_before + 1:
@@ -2099,8 +2126,14 @@ def _mate_postcheck(mtype, chosen, side_plane_keys, pose_before, pose_after,
         elif moved or rotated:
             issues.append({
                 "code": "MATE_NON_TARGET_MOVED",
-                "message": "非目标组件 %s 被配合求解移动/旋转（Δ=%s mm, %s°）"
+                "severity": "warning",
+                "category": "solver_rearranged_free_components",
+                "message": "非目标未约束自由件 %s 被配合求解重排（Δ=%s mm, %s°）；配合本身已建成，"
+                           "请按 movedComponents 回读位姿并补约束/限位后再继续"
                            % (name, delta["translationMm"], delta["rotationDeg"]),
+                "component": name,
+                "translationMm": delta["translationMm"],
+                "rotationDeg": delta["rotationDeg"],
             })
 
     before_map = {e["name"]: e["values"] for e in pose_before}
@@ -2156,13 +2189,26 @@ def _mate_postcheck(mtype, chosen, side_plane_keys, pose_before, pose_after,
                                    "请检查 align/flip 或约束顺序" % moved_targets,
                     })
 
+    blocking_issues = [item for item in issues if item.get("severity", "error") == "error"]
+    free_rearranged = [row["component"] for row in moved_components if row["role"] == "nonTargetFree"]
+    classification = (
+        "mate_failure" if blocking_issues
+        else ("solver_rearranged_free_components" if free_rearranged else "ok")
+    )
     return {
-        "ok": not issues,
+        "ok": not blocking_issues,
+        "blocking": bool(blocking_issues),
+        "classification": classification,
         "issues": issues,
+        "blockingIssues": blocking_issues,
+        "warnings": [item for item in issues if item.get("severity") == "warning"],
         "mateType": got_type or tp or None,
         "mateEntities": entities,
         "mateEntitiesReadable": entities_readable,
         "poseDeltas": deltas,
+        "poseDelta": deltas,
+        "movedComponents": moved_components,
+        "solverRearrangedFreeComponents": free_rearranged,
         "geometry": geometry_check,
         "targets": sorted(target_names),
     }
@@ -2367,10 +2413,45 @@ def _mate(doc, args):
         return res
 
     if mtype == "limit_angle":
+        pose_before_limit = _pose_snapshot_simple(comps)
         res = _create_limit_angle_mate(doc, chosen, refs, selected, mates_before,
                                        align, align_key, flip, min_deg, max_deg,
                                        angle_deg, angle_given)
+        pose_after_limit = _pose_snapshot_simple(comps)
+        deltas_limit = _mate_pose_deltas(pose_before_limit, pose_after_limit)
+        target_names_limit = {_comp_name(comp) for comp, _sel in chosen}
+        fixed_limit = {e["name"]: e.get("fixed") for e in pose_before_limit}
+        moved_limit = []
+        for name, delta in deltas_limit.items():
+            trans = float(delta.get("translationMm") or 0.0)
+            rot = delta.get("rotationDeg")
+            if trans <= 0.05 and not (isinstance(rot, (int, float)) and float(rot) > 0.05):
+                continue
+            moved_limit.append({
+                "component": name,
+                "role": ("fixed" if fixed_limit.get(name) is True
+                         else ("target" if name in target_names_limit else "nonTargetFree")),
+                "translationMm": delta.get("translationMm"),
+                "rotationDeg": rot,
+                "deltaMm": delta.get("deltaMm"),
+                "fromMm": delta.get("fromMm"),
+                "toMm": delta.get("toMm"),
+                "expected": name in target_names_limit,
+            })
+        moved_limit.sort(key=lambda row: (-float(row.get("translationMm") or 0.0),
+                                          -float(row.get("rotationDeg") or 0.0)))
+        free_limit = [r["component"] for r in moved_limit if r["role"] == "nonTargetFree"]
         res["faceMatches"] = face_matches
+        res["poseDelta"] = deltas_limit
+        res["poseDeltas"] = deltas_limit
+        res["movedComponents"] = moved_limit
+        res["solverGuard"] = {
+            "classification": "solver_rearranged_free_components" if free_limit else "ok",
+            "blocking": False,
+            "solverRearrangedFreeComponents": free_limit,
+            "note": ("求解器重排了未约束自由件 %s；限位角度配合本身已建成，请按 movedComponents 回读并补约束" % free_limit)
+                    if free_limit else "无未约束自由件被重排",
+        }
         return res
 
     strike = (MATE_TYPES[mtype], align, False,
@@ -2458,7 +2539,7 @@ def _mate(doc, args):
         })
         issues_text = "；".join(
             "%s: %s" % (item.get("code"), item.get("message"))
-            for item in postcheck["issues"]
+            for item in (postcheck.get("blockingIssues") or postcheck["issues"])
         )
         err = sw_com.SwError(
             "MATE_POSTCHECK_FAILED：%s 配合后置校验未通过（%s）。%s"
@@ -2473,6 +2554,9 @@ def _mate(doc, args):
             "mate": mate_name or "(未命名)",
             "matesBefore": mates_before,
             "matesAfter": mates_after,
+            "classification": postcheck.get("classification"),
+            "movedComponents": postcheck.get("movedComponents"),
+            "poseDelta": postcheck.get("poseDeltas"),
             "postCheck": postcheck,
             "faceMatches": face_matches,
             "rollback": {
@@ -2517,6 +2601,23 @@ def _mate(doc, args):
         "posesBeforeMm": poses_before_mm,
         "posesAfterMm": poses_after_mm,
         "postCheck": postcheck,
+        "movedComponents": postcheck.get("movedComponents"),
+        "poseDelta": postcheck.get("poseDeltas"),
+        "solveGuard": {
+            "classification": postcheck.get("classification"),
+            "blocking": bool(postcheck.get("blocking")),
+            "issues": postcheck.get("issues"),
+            "blockingIssues": postcheck.get("blockingIssues"),
+            "warnings": postcheck.get("warnings"),
+            "solverRearrangedFreeComponents": postcheck.get("solverRearrangedFreeComponents"),
+            "note": (
+                "配合已建成；求解器重排了未约束自由件 %s，请按 movedComponents/poseDelta 回读位姿并补角度限位/轴向约束后再继续"
+                % postcheck.get("solverRearrangedFreeComponents")
+                if postcheck.get("solverRearrangedFreeComponents")
+                else ("配合已建成，未发现自由件被重排"
+                      if postcheck.get("ok") else "配合后置校验存在硬错误，已回滚本次配合")
+            ),
+        },
         "attempts": attempts,
         "snapshot": _snap(doc),
     }
