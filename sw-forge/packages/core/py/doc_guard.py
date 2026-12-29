@@ -61,7 +61,7 @@ _ARTIFACT_WRITE_OPS = {
     "export", "bom",
     "drawing", "drawing_annotate", "drawing_dimension", "drawing_dimensions",
     "drawing_export", "drawing_section", "drawing_title", "drawing_tolerance",
-    "drawing_roughness", "drawing_datum",
+    "drawing_roughness", "drawing_datum", "drawing_gtol",
     "dwg_bom", "dwg_detail_view", "dwg_sheet",
     "view", "capture",
 }

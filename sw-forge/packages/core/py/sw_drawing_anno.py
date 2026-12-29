@@ -1601,6 +1601,246 @@ _DWG_SF_SYM_NAMES = {0: "basic", 1: "machining", 2: "no_machining"}
 _DWG_DATUM_STYLES = {0: "default", 1: "square", 2: "round_gb"}
 
 
+# T27：SolidWorks 2022+ 原生 GTol（GtolFrame XML）。特性名与官方符号名对齐，
+# 中文别名只做入口归一，输出仍写官方 IGTOL-* 符号名。
+_DWG_GTOL_SYMBOLS = {
+    "straightness": "IGTOL-STRAIGHT",
+    "flatness": "IGTOL-FLAT",
+    "circularity": "IGTOL-CIRC",
+    "cylindricity": "IGTOL-CYL",
+    "line_profile": "IGTOL-LPROF",
+    "surface_profile": "IGTOL-SPROF",
+    "parallelism": "IGTOL-PARA",
+    "perpendicularity": "IGTOL-PERP",
+    "angularity": "IGTOL-ANGULAR",
+    "position": "IGTOL-POSI",
+    "concentricity": "IGTOL-CONC",
+    "symmetry": "IGTOL-SYMMETRY",
+    "circular_runout": "IGTOL-SRUN",
+    "total_runout": "IGTOL-TRUN",
+}
+_DWG_GTOL_CHAR_ALIASES = {
+    "直线度": "straightness",
+    "平面度": "flatness",
+    "圆度": "circularity",
+    "圆柱度": "cylindricity",
+    "线轮廓度": "line_profile",
+    "面轮廓度": "surface_profile",
+    "平行度": "parallelism",
+    "垂直度": "perpendicularity",
+    "倾斜度": "angularity",
+    "位置度": "position",
+    "同轴度": "concentricity",
+    "对称度": "symmetry",
+    "圆跳动": "circular_runout",
+    "全跳动": "total_runout",
+}
+_DWG_GTOL_CHAR_NAMES = {value: key for key, value in _DWG_GTOL_CHAR_ALIASES.items()}
+_DWG_GTOL_FORM = {"straightness", "flatness", "circularity", "cylindricity"}
+_DWG_GTOL_DATUM_REQUIRED = (
+    set(_DWG_GTOL_SYMBOLS) - _DWG_GTOL_FORM
+    - {"line_profile", "surface_profile"}
+)
+_DWG_GTOL_DIAMETER_ALLOWED = {
+    "straightness", "position", "parallelism", "perpendicularity",
+    "angularity", "concentricity",
+}
+_DWG_GTOL_MATERIAL_NAMES = {
+    "M": "MaximumMaterialCondition",
+    "L": "LeastMaterialCondition",
+    "S": "RegardlessToFeatureSize",
+}
+
+
+def _dwg_gtol_characteristic(value) -> str:
+    raw = str(value or "").strip()
+    key = _DWG_GTOL_CHAR_ALIASES.get(raw, raw.lower().replace("-", "_").replace(" ", "_"))
+    if key not in _DWG_GTOL_SYMBOLS:
+        raise SwError(
+            "BAD_REQUEST：不支持的形位公差特性 %r；可选 %s（或对应中文名）"
+            % (value, "/".join(_DWG_GTOL_SYMBOLS))
+        )
+    return key
+
+
+def _dwg_gtol_tolerance_text(value) -> str:
+    """把显式公差值归一成有限非指数十进制字符串；不接受布尔或猜测默认值。"""
+    if isinstance(value, bool) or value is None:
+        raise SwError("BAD_REQUEST：公差必须显式给出为大于 0 的数值（如 0.015）")
+    if isinstance(value, (int, float)):
+        if not math.isfinite(float(value)) or float(value) <= 0:
+            raise SwError("BAD_REQUEST：公差必须为有限正数")
+        text = format(float(value), ".15g")
+        if "e" in text.lower():
+            from decimal import Decimal
+            text = format(Decimal(str(value)), "f")
+    elif isinstance(value, str):
+        text = value.strip()
+        if not re.fullmatch(r"\d+(?:\.\d+)?", text):
+            raise SwError("BAD_REQUEST：公差字符串必须是普通十进制数（如 \"0.015\"）")
+    else:
+        raise SwError("BAD_REQUEST：公差只接受数字或普通十进制字符串")
+    from decimal import Decimal, InvalidOperation
+    try:
+        dec = Decimal(text)
+    except InvalidOperation as exc:  # pragma: no cover - 上面的格式校验已挡住
+        raise SwError("BAD_REQUEST：公差数值无效") from exc
+    if not dec.is_finite() or dec <= 0:
+        raise SwError("BAD_REQUEST：公差必须大于 0")
+    # 去掉无意义的尾随 0，但不把 10 变成 1E+1。
+    out = format(dec, "f").rstrip("0").rstrip(".")
+    return out or "0"
+
+
+def _dwg_gtol_datums(datums) -> list[str]:
+    if datums is None:
+        return []
+    if isinstance(datums, str):
+        items = [datums]
+    elif isinstance(datums, (list, tuple)):
+        items = list(datums)
+    else:
+        raise SwError("BAD_REQUEST：datums 必须是基准字母数组（如 [\"A\"]）")
+    out: list[str] = []
+    for item in items:
+        if isinstance(item, dict):
+            item = item.get("label")
+        label = str(item or "").strip().upper()
+        if not re.fullmatch(r"[A-Z]{1,2}", label):
+            raise SwError("BAD_REQUEST：基准标识无效 %r（只接受 1-2 位大写字母）" % (item,))
+        if label in out:
+            raise SwError("BAD_REQUEST：同一公差框内基准标识不得重复（%s）" % label)
+        out.append(label)
+    if len(out) > 3:
+        raise SwError("BAD_REQUEST：一个公差框最多 3 个顺序基准")
+    return out
+
+
+def _dwg_gtol_material(value):
+    if value in (None, ""):
+        return None
+    key = str(value).strip().upper()
+    if key not in _DWG_GTOL_MATERIAL_NAMES:
+        raise SwError("BAD_REQUEST：materialCondition 只认 M / L / S（收到 %r）" % (value,))
+    return key
+
+
+def _dwg_gtol_build_xml(characteristic: str, tolerance, diameter: bool,
+                        datums, material_condition=None) -> str:
+    char = _dwg_gtol_characteristic(characteristic)
+    tol = _dwg_gtol_tolerance_text(tolerance)
+    if not isinstance(diameter, bool):
+        raise SwError("BAD_REQUEST：diameter 必须为布尔值")
+    refs = _dwg_gtol_datums(datums)
+    cond = _dwg_gtol_material(material_condition)
+    if char in _DWG_GTOL_FORM and refs:
+        raise SwError("BAD_REQUEST：形状公差不能引用基准（%s）" % char)
+    if char in _DWG_GTOL_DATUM_REQUIRED and not refs:
+        raise SwError("BAD_REQUEST：%s 必须显式提供基准 datums" % char)
+    if diameter and char not in _DWG_GTOL_DIAMETER_ALLOWED:
+        raise SwError("BAD_REQUEST：%s 不支持圆柱公差带（diameter=true）" % char)
+    if cond is not None and (char not in {"position", "straightness"} or not diameter):
+        raise SwError("BAD_REQUEST：材料条件只支持带圆柱公差带的位置度或轴线直线度")
+
+    root = ET.Element("GtolFrame")
+    ET.SubElement(root, "ToleranceSymbol").text = _DWG_GTOL_SYMBOLS[char]
+    limits = ET.SubElement(root, "ToleranceRangeInfo")
+    ET.SubElement(limits, "PrimaryToleranceValue").text = tol
+    ET.SubElement(limits, "PrimaryRangeSymbol").text = "phi" if diameter else ""
+    if cond:
+        material = ET.SubElement(root, "MaterialCondition")
+        ET.SubElement(material, _DWG_GTOL_MATERIAL_NAMES[cond]).text = "true"
+    for index in range(3):
+        compartment = ET.SubElement(root, "DatumCompartment")
+        if index < len(refs):
+            detail = ET.SubElement(compartment, "DatumDetail")
+            ET.SubElement(detail, "DatumLetter").text = refs[index]
+    return ET.tostring(root, encoding="unicode", short_empty_elements=False)
+
+
+def _dwg_gtol_verify_xml(actual, expected: str) -> None:
+    if not isinstance(actual, str) or not actual or len(actual) > 65536 or "<!" in actual:
+        raise SwError("ANNOT_READBACK_MISMATCH：GTol XML 回读无效")
+    try:
+        wanted = ET.fromstring(expected)
+        found = ET.fromstring(actual)
+    except ET.ParseError as exc:
+        raise SwError("ANNOT_READBACK_MISMATCH：GTol XML 回读无法解析") from exc
+
+    def compare(a, b, path):
+        if a.tag != b.tag or a.attrib != b.attrib:
+            return path + "（实际节点 %s）" % b.tag
+        if (a.text or "") != (b.text or "") or (a.tail or "") != (b.tail or ""):
+            return path + "（预期 %r，实际 %r）" % (a.text, b.text)
+        if len(a) != len(b):
+            return path + "（子节点数不同：%s）" % ",".join(child.tag for child in b)
+        for index, (ca, cb) in enumerate(zip(a, b), 1):
+            diff = compare(ca, cb, path + "/%s[%d]" % (ca.tag, index))
+            if diff:
+                return diff
+        return None
+
+    diff = compare(wanted, found, "GtolFrame")
+    if diff:
+        raise SwError("ANNOT_READBACK_MISMATCH：GTol 内容回读不一致：%s" % diff)
+
+
+def _dwg_gtol_frame_xmls(symbol) -> list[str]:
+    out: list[str] = []
+    try:
+        count = int(_value(symbol, "GetFrameCount") or 0)
+    except Exception:  # noqa: BLE001
+        return out
+    for index in range(1, count + 1):
+        try:
+            frame = _value(symbol, "GetFrame", index)
+            xml = str(_value(frame, "GetSymbolXml") or "")
+        except Exception:  # noqa: BLE001
+            xml = ""
+        out.append(xml)
+    return out
+
+
+def _dwg_gtol_parse_summary(xml: str) -> dict[str, Any]:
+    try:
+        root = ET.fromstring(xml or "")
+    except ET.ParseError:
+        return {"xml": xml}
+    symbol = (root.findtext("ToleranceSymbol") or "").strip()
+    tol = (root.findtext("ToleranceRangeInfo/PrimaryToleranceValue") or "").strip()
+    range_sym = (root.findtext("ToleranceRangeInfo/PrimaryRangeSymbol") or "").strip()
+    datums = [
+        (node.text or "").strip()
+        for node in root.findall("DatumCompartment/DatumDetail/DatumLetter")
+        if (node.text or "").strip()
+    ]
+    char = next((k for k, v in _DWG_GTOL_SYMBOLS.items() if v == symbol), symbol)
+    return {
+        "characteristic": char,
+        "characteristicName": _DWG_GTOL_CHAR_NAMES.get(char, char),
+        "symbol": symbol,
+        "tolerance": tol,
+        "diameter": range_sym == "phi",
+        "datums": datums,
+        "xml": xml,
+    }
+
+
+def _dwg_gtol_text(summary: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for item in summary:
+        if not item.get("symbol"):
+            continue
+        bits = [str(item.get("characteristicName") or item.get("characteristic") or "GTol"),
+                str(item.get("tolerance") or "?")]
+        if item.get("diameter"):
+            bits.insert(1, "Ø")
+        if item.get("datums"):
+            bits.append("基准 " + "|".join(item["datums"]))
+        parts.append(" ".join(bits))
+    return "；".join(parts)
+
+
 _DWG_ATTACH_OFFSET_MM = (12.0, 12.0)
 
 
@@ -1717,6 +1957,41 @@ def _dwg_datum_state(tag, ann, view_name: str, vtype: int) -> dict[str, Any]:
     return rec
 
 
+def _dwg_gtol_state(symbol, ann, view_name: str, vtype: int) -> dict[str, Any]:
+    rec = _dwg_ann_base(ann, view_name, vtype)
+    fmt = None
+    try:
+        fmt = int(_value(symbol, "GetFormat"))
+    except Exception:  # noqa: BLE001
+        fmt = None
+    xmls = _dwg_gtol_frame_xmls(symbol)
+    frames = [_dwg_gtol_parse_summary(xml) for xml in xmls]
+    # 旧式（format=1）GTol 没有 GtolFrame XML：按文本段回读，避免 list 看似“空框”。
+    legacy_texts: list[str] = []
+    try:
+        cnt = int(_value(symbol, "GetTextCount") or 0)
+    except Exception:  # noqa: BLE001
+        cnt = 0
+    for i in range(max(0, min(cnt, 32))):
+        try:
+            t = str(_value(symbol, "GetTextAtIndex", i) or "").strip()
+        except Exception:  # noqa: BLE001
+            t = ""
+        if t:
+            legacy_texts.append(t)
+    text = _dwg_gtol_text(frames)
+    if not text and legacy_texts:
+        text = " ".join(legacy_texts)
+    rec.update({
+        "format": fmt,
+        "frameCount": len(frames),
+        "frames": frames,
+        "legacyTexts": legacy_texts,
+        "text": text,
+    })
+    return rec
+
+
 def _dwg_public(rec: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in rec.items() if not str(k).startswith("_")}
 
@@ -1800,6 +2075,33 @@ def _dwg_collect_datum(drw) -> list[dict[str, Any]]:
     return out
 
 
+def _dwg_collect_gtol(drw) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for view in _dwg_view_list(drw):
+        vname, vtype = _view_meta(view)
+        items: list = []
+        try:
+            raw = _value(view, "GetGTols")
+            if raw is not None:
+                items = list(raw) if isinstance(raw, (list, tuple)) else [raw]
+        except Exception:  # noqa: BLE001
+            items = []
+        for sym in items:
+            if sym is None:
+                continue
+            try:
+                ann = _value(sym, "GetAnnotation")
+            except Exception:  # noqa: BLE001
+                ann = None
+            if ann is None:
+                continue
+            rec = _dwg_gtol_state(sym, ann, vname, vtype)
+            rec["_gtol"] = sym
+            rec["_ann"] = ann
+            out.append(rec)
+    return out
+
+
 def _dwg_ann_delete(drw, ann) -> bool:
     """选中并删除一条标注（粗糙度符号/基准标签共用）。"""
     try:
@@ -1870,6 +2172,124 @@ def _dwg_activate_and_select_edge(drw, view, target):
             raise SwError("PICK_FAILED：没选中视图实体（选择器 %r，选中数 %s）"
                           % (target, cnt2 if cnt2 is not None else cnt))
     return ent, geo
+
+
+def _dwg_gtol_select_target(drw, view, target):
+    """T27：按父项目 `SelectionManager.CreateSelectData` + `data.View=view` 选边。
+
+    `InsertGtol` / `InsertDatumTag2` 是否把标注挂到指定视图边，取决于选中数据
+    里的 View；只用空 `DISPATCH` 的 `Select4` 在部分场景会选中实体却丢视图上下文。
+    """
+    vname, _ = _view_meta(view)
+    try:
+        cur = _value(drw, "ActiveDrawingView")
+        cur_name = str(_value(cur, "Name") or "") if cur is not None else ""
+    except Exception:  # noqa: BLE001
+        cur_name = ""
+    if cur_name != vname:
+        try:
+            _value(drw, "ActivateView", vname)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        _value(drw, "ClearSelection2", True)
+    except Exception:  # noqa: BLE001
+        pass
+    ent, geo = _dwg_target(view, target, drw=drw)
+    selected = False
+    try:
+        mgr = _value(drw, "SelectionManager")
+        data = _value(mgr, "CreateSelectData")
+        try:
+            data.View = view
+        except Exception:  # noqa: BLE001
+            try:
+                setattr(data, "View", view)
+            except Exception:  # noqa: BLE001
+                pass
+        selected = bool(_value(ent, "Select4", False, data))
+    except Exception:  # noqa: BLE001
+        selected = False
+    if not selected:
+        selected = _select_entity(ent, False, view)
+    cnt = _selection_count(drw)
+    if (not selected) or (cnt is not None and cnt < 1):
+        raise SwError("PICK_FAILED：没选中视图实体（选择器 %r，选中数 %s）"
+                      % (target, cnt))
+    return ent, geo
+
+
+def _dwg_gtol_attachment_check(ann, target_ent, app=None) -> dict[str, Any]:
+    """回读标注的真实挂接对象；优先用 GetAttachedEntities3/Count3。"""
+    info: dict[str, Any] = {
+        "method": "count2",
+        "attachedCount": 0,
+        "attached": False,
+        "targetSame": None,
+        "verified": False,
+    }
+    count2 = 0
+    try:
+        count2 = int(_value(ann, "GetAttachedEntityCount2") or 0)
+    except Exception:  # noqa: BLE001
+        count2 = 0
+    info["attachedCount"] = count2
+    info["attached"] = count2 > 0
+    info["verified"] = count2 > 0
+
+    count3 = None
+    try:
+        count3 = int(_value(ann, "GetAttachedEntityCount3") or 0)
+    except Exception:  # noqa: BLE001
+        count3 = None
+    if count3 is None:
+        return info
+    info["method"] = "entities3"
+    info["attachedCount"] = count3
+    info["attached"] = count3 > 0
+    info["verified"] = False
+    if count3 != 1:
+        return info
+    try:
+        raw = _value(ann, "GetAttachedEntities3")
+    except Exception:  # noqa: BLE001
+        raw = None
+    if raw is None:
+        return info
+    items = list(raw) if isinstance(raw, (list, tuple)) else [raw]
+    if len(items) != 1 or items[0] is None:
+        return info
+    info["verified"] = True
+    if target_ent is not None and app is not None:
+        try:
+            same = int(_value(app, "IsSame", target_ent, items[0]) or 0)
+            info["targetSame"] = (same == 1)
+            info["verified"] = (same == 1)
+        except Exception:  # noqa: BLE001
+            info["targetSame"] = None
+    return info
+
+
+def _dwg_gtol_set_position(ann, position_mm) -> list[float]:
+    if position_mm is None:
+        raise SwError("BAD_REQUEST：形位公差挂边时必须给 positionMm（[x,y] 图纸 mm）")
+    try:
+        if isinstance(position_mm, (str, bytes)) or len(position_mm) < 2:
+            raise ValueError
+        px, py = float(position_mm[0]), float(position_mm[1])
+        if not (math.isfinite(px) and math.isfinite(py)):
+            raise ValueError
+    except Exception as exc:  # noqa: BLE001
+        raise SwError("BAD_REQUEST：positionMm 必须是两个有限数字 [x,y]") from exc
+    if not bool(_value(ann, "SetPosition", px * 0.001, py * 0.001, 0.0)):
+        raise SwError("ANNOT_POSITION_FAILED：SetPosition(%g, %g)mm 返回 False" % (px, py))
+    actual = _dwg_ann_pos_mm(ann)
+    if actual is None:
+        raise SwError("ANNOT_POSITION_FAILED：SetPosition 后读不到标注位置")
+    if abs(float(actual[0]) - px) > 0.02 or abs(float(actual[1]) - py) > 0.02:
+        raise SwError("ANNOT_POSITION_FAILED：标注位置回读不符（期望 %g,%g，实际 %s）"
+                      % (px, py, actual))
+    return actual
 
 
 def _dwg_sf_text(ra=None, text: str = "") -> str:
@@ -2103,7 +2523,7 @@ def drawing_roughness(drw, action: str = "add", name: str = "", names=None,
 
 def drawing_datum(drw, action: str = "add", name: str = "", names=None,
                   label="A", target=None, view_name: str = "",
-                  position_mm=None) -> dict[str, Any]:
+                  position_mm=None, display_style: str = "") -> dict[str, Any]:
     """工程图基准标签（IDatumTag）：add / list / delete。
 
     add 必须给 target（视图边实体选择器，与 sw_dwg_pick 同款）；先选中边再
@@ -2157,6 +2577,16 @@ def drawing_datum(drw, action: str = "add", name: str = "", names=None,
     if target is None:
         raise SwError("BAD_REQUEST：基准标签必须给 target（先用 sw_dwg_pick 选边）")
     want_label = _dwg_datum_label(label)
+    want_style = None
+    raw_style = str(display_style or "").strip().lower()
+    if raw_style:
+        if raw_style in ("square", "方框"):
+            want_style = 1
+        elif raw_style in ("round_gb", "round", "圆圈", "圆框"):
+            want_style = 2
+        else:
+            raise SwError("BAD_REQUEST：displayStyle 只认 square / round_gb（收到 %r）"
+                          % (display_style,))
     view = _view_find(drw, str(view_name or ""))
     _dwg_activate_and_select_edge(drw, view, target)
     before = _dwg_collect_datum(drw)
@@ -2176,6 +2606,8 @@ def drawing_datum(drw, action: str = "add", name: str = "", names=None,
             raise SwError("ANNOT_ADD_FAILED：没有拿到新标注名（%r 已存在或为空）" % created_name)
         if not bool(_value(tag, "SetLabel", want_label)):
             raise SwError("ANNOT_ADD_FAILED：SetLabel(%r) 返回 False" % want_label)
+        if want_style is not None and not bool(_value(tag, "SetDisplayStyle", False, want_style)):
+            raise SwError("ANNOT_ADD_FAILED：SetDisplayStyle(False, %d) 返回 False" % want_style)
         if position_mm is not None:
             px, py = float(position_mm[0]), float(position_mm[1])
             if not bool(_value(ann, "SetPosition", px * 0.001, py * 0.001, 0.0)):
@@ -2190,6 +2622,10 @@ def drawing_datum(drw, action: str = "add", name: str = "", names=None,
         mismatch = None
         if rec.get("label") != want_label:
             mismatch = "标签 期望 %r，回读 %r" % (want_label, rec.get("label"))
+        elif want_style is not None and rec.get("displayStyle") != want_style:
+            mismatch = "显示样式 期望 %s(%s)，回读 %s(%s)" % (
+                want_style, _DWG_DATUM_STYLES.get(want_style),
+                rec.get("displayStyle"), rec.get("displayStyleName"))
         elif not bool(rec.get("attached")):
             mismatch = "挂接状态 期望 True，回读 False（attachedCount=%s）" % rec.get("attachedCount")
         if mismatch:
@@ -2201,6 +2637,8 @@ def drawing_datum(drw, action: str = "add", name: str = "", names=None,
             "name": created_name, "view": rec.get("view"),
             "item": item, "readbackVerified": True,
             "requestedLabel": want_label,
+            "requestedDisplayStyle": (
+                _DWG_DATUM_STYLES.get(want_style) if want_style is not None else None),
             "positionMm": item.get("positionMm"),
             "before": len(before), "after": len(after),
         }
@@ -2212,6 +2650,185 @@ def drawing_datum(drw, action: str = "add", name: str = "", names=None,
         if created_ann is not None:
             _dwg_ann_delete(drw, created_ann)
         raise SwError("ANNOT_ADD_FAILED：新建基准标签异常（%s: %s）"
+                      % (type(exc).__name__, str(exc)[:160]))
+    finally:
+        try:
+            _value(drw, "ClearSelection2", True)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def drawing_gtol(drw, action: str = "add", name: str = "", names=None,
+                 characteristic: str = "", tolerance=None, diameter: bool = False,
+                 datums=None, material_condition=None, target=None,
+                 view_name: str = "", position_mm=None, app=None) -> dict[str, Any]:
+    """工程图形位公差框（IGtol，T27）：add / list / delete。
+
+    add 仅支持边线目标：先按 `SelectionManager.CreateSelectData` + `data.View`
+    选边，再 `InsertGtol` → `ConvertFormat` → `GetFormat()==2` → `AddFrame` →
+    `SetSymbolXml`；写后核对 XML、附着对象和位置，失败删除本次新建标注。
+    """
+    if _doc_type(drw) != SW_DOC_DRAWING:
+        raise SwError("BAD_REQUEST：drawing_gtol 只对工程图有效（当前是 %s）"
+                      % DOC_TYPE_NAMES.get(_doc_type(drw), "未知"))
+    act = str(action or "add").strip().lower()
+    if act not in ("add", "list", "delete"):
+        raise SwError("BAD_REQUEST：action 只认 add / list / delete（收到 %r）" % action)
+
+    if act == "list":
+        recs = _dwg_collect_gtol(drw)
+        want_view = str(view_name or "").strip()
+        if want_view:
+            recs = [r for r in recs if r.get("view") == want_view]
+        items = [_dwg_public(r) for r in recs]
+        return {"ok": True, "action": "list", "kind": "gtol",
+                "items": items, "count": len(items)}
+
+    if act == "delete":
+        targets = _dwg_ann_targets(name, names)
+        recs = _dwg_collect_gtol(drw)
+        before = len(recs)
+        by_name = {r["name"]: r for r in recs if r.get("name")}
+        deleted: list[str] = []
+        missing: list[str] = []
+        failed: list[str] = []
+        for target_name in targets:
+            rec = by_name.get(target_name)
+            if rec is None:
+                missing.append(target_name)
+                continue
+            if _dwg_ann_delete(drw, rec["_ann"]):
+                deleted.append(target_name)
+            else:
+                failed.append(target_name)
+        _dwg_ann_redraw(drw)
+        after_recs = _dwg_collect_gtol(drw)
+        after_names = {r.get("name") for r in after_recs}
+        still_present = [n for n in deleted if n in after_names]
+        return {"ok": bool(deleted) and not missing and not failed and not still_present,
+                "action": "delete", "kind": "gtol",
+                "deleted": deleted, "missing": missing, "failed": failed,
+                "stillPresent": still_present,
+                "before": before, "after": len(after_recs)}
+
+    # ---------------- add ----------------
+    if target is None:
+        raise SwError("BAD_REQUEST：形位公差框必须给 target（先用 sw_dwg_pick 选边）")
+    if position_mm is None:
+        raise SwError("BAD_REQUEST：形位公差框挂边时必须给 positionMm（[x,y] 图纸 mm）")
+    char = _dwg_gtol_characteristic(characteristic)
+    want_xml = _dwg_gtol_build_xml(char, tolerance, bool(diameter), datums,
+                                   material_condition)
+    view = _view_find(drw, str(view_name or ""))
+    target_ent, _geo = _dwg_gtol_select_target(drw, view, target)
+    before = _dwg_collect_gtol(drw)
+    before_names = {r.get("name") for r in before if r.get("name")}
+    created_ann = None
+    created_name = ""
+    try:
+        symbol = _value(drw, "InsertGtol")
+        if symbol is None:
+            raise SwError("ANNOT_ADD_FAILED：InsertGtol 返回空（形位公差框没建成）")
+        ann = _value(symbol, "GetAnnotation")
+        if ann is None:
+            raise SwError("ANNOT_ADD_FAILED：新建形位公差框取不到 IAnnotation")
+        created_ann = ann
+        created_name = str(_value(ann, "GetName") or "")
+        if not created_name or created_name in before_names:
+            raise SwError("ANNOT_ADD_FAILED：没有拿到新标注名（%r 已存在或为空）" % created_name)
+        try:
+            can_convert = bool(_value(symbol, "CanConvertFormat"))
+        except Exception as exc:  # noqa: BLE001
+            raise SwError("GTOL_UNAVAILABLE：当前 SolidWorks 不支持 CanConvertFormat（%s: %s）"
+                          % (type(exc).__name__, str(exc)[:120])) from exc
+        if not can_convert:
+            raise SwError("GTOL_UNAVAILABLE：当前 SolidWorks 不支持 ConvertFormat（SolidWorks 2022+ 原生 GTol）")
+        try:
+            conv = int(_value(symbol, "ConvertFormat"))
+        except Exception as exc:  # noqa: BLE001
+            raise SwError("GTOL_UNAVAILABLE：ConvertFormat 调用失败（%s: %s）"
+                          % (type(exc).__name__, str(exc)[:120])) from exc
+        if conv != 0:
+            raise SwError("GTOL_UNAVAILABLE：ConvertFormat 返回 %s（非 0）" % conv)
+        try:
+            fmt = int(_value(symbol, "GetFormat"))
+        except Exception as exc:  # noqa: BLE001
+            raise SwError("GTOL_UNAVAILABLE：GetFormat 调用失败（%s: %s）"
+                          % (type(exc).__name__, str(exc)[:120])) from exc
+        if fmt != 2:
+            raise SwError("ANNOT_READBACK_MISMATCH：GTol 格式为 %s，期望 2（XML 格式）" % fmt)
+        if not bool(_value(symbol, "AddFrame")):
+            raise SwError("ANNOT_ADD_FAILED：GTol AddFrame 返回 False")
+        count = int(_value(symbol, "GetFrameCount") or 0)
+        frame = _value(symbol, "GetFrame", count)
+        if frame is None:
+            raise SwError("ANNOT_ADD_FAILED：GTol GetFrame(%d) 返回空" % count)
+        if not bool(_value(frame, "SetSymbolXml", want_xml)):
+            raise SwError("ANNOT_ADD_FAILED：GTol Frame.SetSymbolXml 返回 False")
+        actual_xml = str(_value(frame, "GetSymbolXml") or "")
+        _dwg_gtol_verify_xml(actual_xml, want_xml)
+        # 新建并转换后的符号可能带空白占位框，只允许当前有效框存在。
+        for index in range(count - 1, 0, -1):
+            previous = _value(symbol, "GetFrame", index)
+            if previous is None:
+                raise SwError("ANNOT_READBACK_MISMATCH：GTol 第 %d 层框不存在" % index)
+            previous_xml = str(_value(previous, "GetSymbolXml") or "")
+            if previous_xml != "":
+                raise SwError("ANNOT_READBACK_MISMATCH：GTol 出现非空占位框 %d" % index)
+            if not bool(_value(symbol, "DeleteFrame", index)):
+                raise SwError("ANNOT_ADD_FAILED：GTol DeleteFrame(%d) 返回 False" % index)
+        if int(_value(symbol, "GetFrameCount") or 0) != 1:
+            raise SwError("ANNOT_READBACK_MISMATCH：单框 GTol 出现非预期框数量")
+        final_frame = _value(symbol, "GetFrame", 1)
+        _dwg_gtol_verify_xml(str(_value(final_frame, "GetSymbolXml") or ""), want_xml)
+
+        attachment = _dwg_gtol_attachment_check(ann, target_ent, _dwg_app(app))
+        if not attachment.get("verified"):
+            raise SwError(
+                "ANNOT_READBACK_MISMATCH：形位公差框未挂到指定目标边"
+                "（method=%s, count=%s, targetSame=%s）"
+                % (attachment.get("method"), attachment.get("attachedCount"),
+                   attachment.get("targetSame")))
+        position = _dwg_gtol_set_position(ann, position_mm)
+        _dwg_ann_redraw(drw)
+
+        after = _dwg_collect_gtol(drw)
+        rec = next((r for r in after if r.get("name") == created_name), None)
+        if rec is None:
+            raise SwError("ANNOT_READBACK_MISMATCH：新建形位公差框 %s 回读不到" % created_name)
+        if int(rec.get("format") or 0) != 2 or int(rec.get("frameCount") or 0) != 1:
+            raise SwError("ANNOT_READBACK_MISMATCH：GTol 回读格式/框数不符（format=%s, count=%s）"
+                          % (rec.get("format"), rec.get("frameCount")))
+        frames = rec.get("frames") or []
+        if not frames or str(frames[0].get("xml") or "") != want_xml:
+            _dwg_gtol_verify_xml(str((frames[0] if frames else {}).get("xml") or ""), want_xml)
+        if not bool(rec.get("attached")):
+            raise SwError("ANNOT_READBACK_MISMATCH：GTol 回读 attached=False")
+
+        item = _dwg_public(rec)
+        return {
+            "ok": True, "action": "add", "kind": "gtol",
+            "name": created_name, "view": rec.get("view"),
+            "item": item, "readbackVerified": True,
+            "requested": {
+                "characteristic": char,
+                "tolerance": _dwg_gtol_tolerance_text(tolerance),
+                "diameter": bool(diameter),
+                "datums": _dwg_gtol_datums(datums),
+                "materialCondition": _dwg_gtol_material(material_condition),
+            },
+            "positionMm": position,
+            "attachment": attachment,
+            "before": len(before), "after": len(after),
+        }
+    except SwError:
+        if created_ann is not None:
+            _dwg_ann_delete(drw, created_ann)
+        raise
+    except Exception as exc:  # noqa: BLE001
+        if created_ann is not None:
+            _dwg_ann_delete(drw, created_ann)
+        raise SwError("ANNOT_ADD_FAILED：新建形位公差框异常（%s: %s）"
                       % (type(exc).__name__, str(exc)[:160]))
     finally:
         try:

@@ -2,8 +2,8 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 105,
-    "ops": 145,
+    "tools": 106,
+    "ops": 146,
     "mcpTools": 3,
     "opOnly": 40,
     "byPackage": {
@@ -28,8 +28,8 @@
         "ops": 5
       },
       "drawing": {
-        "tools": 18,
-        "ops": 17
+        "tools": 19,
+        "ops": 18
       },
       "sheetmetal": {
         "tools": 1,
@@ -253,6 +253,17 @@
       "file": "packages/drawing/lib/tools/drawing.js",
       "ops": [
         "drawing_export"
+      ],
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
+      "name": "sw_dwg_gtol",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/drawing_dim.js",
+      "ops": [
+        "drawing_gtol"
       ],
       "support": {
         "level": "stable"
@@ -1575,6 +1586,15 @@
       }
     },
     {
+      "name": "drawing_gtol",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_drawing.py",
+      "doc": "工程图形位公差框（IGtol/GtolFrame XML）：add / list / delete。",
+      "support": {
+        "level": "stable"
+      }
+    },
+    {
       "name": "drawing_pick",
       "package": "drawing",
       "file": "packages/drawing/py/ops_drawing.py",
@@ -1724,7 +1744,7 @@
       "name": "feat_fillet",
       "package": "feature",
       "file": "packages/feature/py/ops_feature.py",
-      "doc": "圆角选中边。args: radius_mm（毫米），edges 由前置 pick 已选中。",
+      "doc": "圆角选中边。args: radius_mm（毫米）。",
       "support": {
         "level": "stable"
       }
@@ -2643,21 +2663,21 @@
     ],
     "counts": {
       "tools": {
-        "stable": 90,
+        "stable": 91,
         "beta": 15,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
-        "stable": 120,
+        "stable": 121,
         "beta": 24,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
-        "stable": 210,
+        "stable": 212,
         "beta": 39,
         "experimental": 1,
         "planned": 0,

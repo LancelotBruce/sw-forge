@@ -160,6 +160,7 @@ OP_SPECS: dict[str, tuple[str, str, bool]] = {
     "drawing_annotate": ("添加工程图注释", "drawing", False),
     "drawing_roughness": ("标注表面粗糙度", "drawing", False),
     "drawing_datum": ("添加基准标签", "drawing", False),
+    "drawing_gtol": ("添加形位公差框", "drawing", False),
     "drawing_check": ("检查工程图", "read", True),
     "drawing_review": ("审核工程图", "read", True),
     "drawing_export": ("导出工程图", "drawing", False),
@@ -383,6 +384,10 @@ def _summary_for_op(op: str, args: dict, res: dict, refs: list[dict]) -> str:
     elif op == "drawing_datum":
         add("图纸", args.get("sheet") or args.get("doc"))
         add("基准", args.get("label") or args.get("datum") or args.get("value"))
+    elif op == "drawing_gtol":
+        add("图纸", args.get("sheet") or args.get("doc"))
+        add("特性", args.get("characteristic"))
+        add("公差", args.get("tolerance"))
     elif op == "param_set":
         add("参数", args.get("name"))
         add("值", args.get("value"))

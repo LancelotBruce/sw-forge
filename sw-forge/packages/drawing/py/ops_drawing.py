@@ -574,6 +574,7 @@ def drawing_datum(args):
       target: 视图实体选择器 {"type":"EDGE","index":N}（add 必填）
       view: 目标视图名（省略 = 第一个模型视图）
       positionMm: 可选标注位置 [x,y] 图纸 mm（挂接标签实际落点以回读为准）
+      displayStyle: 可选显示样式 square / round_gb；省略保持默认
       name / names: delete 的标注名（action=list 返回）
       doc: 工程图文档；省略用活动文档
     """
@@ -585,6 +586,42 @@ def drawing_datum(args):
         name=str(args.get("name") or ""),
         names=args.get("names"),
         label=args.get("label", "A"),
+        target=args.get("target"),
+        view_name=str(args.get("view") or ""),
+        position_mm=args.get("positionMm", args.get("position_mm")),
+        display_style=args.get("displayStyle", args.get("display_style")) or "",
+    )
+
+
+@op
+def drawing_gtol(args):
+    """工程图形位公差框（IGtol/GtolFrame XML）：add / list / delete。
+
+    args:
+      action: add（默认）/ list / delete
+      characteristic: 公差特性（straightness/flatness/... 或中文名）
+      tolerance: 公差值（如 0.015；必须显式给）
+      diameter: 是否圆柱公差带（默认 false）
+      datums: 顺序基准列表（如 ["A"]；形状公差不能给）
+      materialCondition: 可选 M / L / S（仅带直径的位置度/直线度）
+      target: 视图边实体选择器 {"type":"EDGE","index":N}（add 必填）
+      positionMm: 标注位置 [x,y] 图纸 mm（add 挂边必填）
+      view: 目标视图名（省略 = 第一个模型视图）
+      name / names: delete 的标注名（action=list 返回）
+      doc: 工程图文档；省略用活动文档
+    """
+    sw = _sw(args)
+    drw = _target_doc(sw, args)
+    return sw_com.drawing_gtol(
+        drw,
+        action=str(args.get("action") or "add"),
+        name=str(args.get("name") or ""),
+        names=args.get("names"),
+        characteristic=str(args.get("characteristic") or ""),
+        tolerance=args.get("tolerance"),
+        diameter=bool(args.get("diameter", False)),
+        datums=args.get("datums"),
+        material_condition=args.get("materialCondition", args.get("material_condition")),
         target=args.get("target"),
         view_name=str(args.get("view") or ""),
         position_mm=args.get("positionMm", args.get("position_mm")),

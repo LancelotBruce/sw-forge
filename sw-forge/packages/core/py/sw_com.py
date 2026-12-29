@@ -434,6 +434,7 @@ from sw_drawing_anno import (
     _selection_types,
     _visible_entities,
     drawing_datum,
+    drawing_gtol,
     drawing_dimension,
     drawing_dimension_batch,
     drawing_dimensions,

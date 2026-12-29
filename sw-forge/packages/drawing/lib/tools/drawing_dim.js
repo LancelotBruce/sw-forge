@@ -1,6 +1,6 @@
 /**
  * 工程图尺寸与标注工具：拾取实体、建一条尺寸、管一张尺寸清单、写/读公差与配合，
- * 以及表面粗糙度符号（sw_dwg_roughness）与基准标签（sw_dwg_datum）。
+ * 以及表面粗糙度符号（sw_dwg_roughness）、基准标签（sw_dwg_datum）与形位公差框（sw_dwg_gtol）。
  *
  * 顺序是死的：先 pick 拿到 {"type":"EDGE","index":N}，再喂给 dimension 的 a/b，
  * 最后用 dimensions 看清单/挪位置，或喂给 tolerance 的 name 写公差。
@@ -462,7 +462,7 @@ export function makeDrawingDimTools({ call }) {
       name: 'sw_dwg_datum',
       description:
         '创建/读取/删除工程图基准标签（SolidWorks 原生 IDatumTag，基准 A/B/C）。' +
-        'add 必须给 target（先用 sw_dwg_pick 选视图边）；写后回读标签与挂接状态，不一致自动回滚。',
+        'add 必须给 target（先用 sw_dwg_pick 选视图边）；可选 displayStyle 指定方框/国标圆圈；写后回读标签与挂接状态，不一致自动回滚。',
       parameters: {
         type: 'object',
         properties: {
@@ -479,6 +479,10 @@ export function makeDrawingDimTools({ call }) {
             minItems: 2,
             maxItems: 2,
             description: '可选标注位置 [x,y] 图纸 mm；挂接标签受边约束，落点以回读为准。',
+          },
+          displayStyle: {
+            type: 'string',
+            description: '可选显示样式：square（方框+实心三角）或 round_gb（国标圆圈）；省略保持默认。',
           },
           name: { type: 'string', description: 'delete 的目标标注名（如 "DetailItem35"）。' },
           names: {
@@ -501,6 +505,79 @@ export function makeDrawingDimTools({ call }) {
           const it = d.item ?? {}
           const bits = [
             `已创建基准标签 ${d.name}（${d.view ?? it.view ?? '?'}）：基准 ${it.label ?? d.requestedLabel ?? '?'}`,
+            it.attached ? '已挂接到边' : '未挂接',
+          ]
+          if (it.displayStyleName) bits.push(`样式 ${it.displayStyleName}`)
+          if (Array.isArray(it.positionMm)) bits.push(`位置 ${it.positionMm.map((v) => round(v)).join(', ')} mm`)
+          bits.push('回读校验通过')
+          return { text: bits.join('；') }
+        } catch (error) {
+          return failure(error)
+        }
+      },
+    }),
+
+    defineTool({
+      name: 'sw_dwg_gtol',
+      description:
+        '创建/读取/删除工程图形位公差框（SolidWorks 原生 IGtol，T27）。' +
+        'add 必须给 target（先用 sw_dwg_pick 选视图边）与 positionMm；支持特性、公差、基准、圆柱公差带与材料条件。' +
+        '写后回读 GtolFrame XML、附着对象与位置，不一致自动回滚；需要 SolidWorks 2022+ 原生 ConvertFormat。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', description: 'add（默认）/ list / delete。' },
+          characteristic: {
+            type: 'string',
+            description: '形位公差特性：flatness / perpendicularity / parallelism / position / concentricity / symmetry / straightness / circularity / cylindricity / line_profile / surface_profile / angularity / circular_runout / total_runout，或对应中文名。',
+          },
+          tolerance: {
+            type: ['number', 'string'],
+            description: '公差值（大于 0，如 0.015 或 "0.015"）；add 必填。',
+          },
+          diameter: { type: 'boolean', description: '是否圆柱公差带（前缀 Ø，默认 false）。' },
+          datums: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '顺序基准字母（最多 3 个，如 ["A"]）；形状公差不能给。',
+          },
+          materialCondition: {
+            type: 'string',
+            description: '可选 M / L / S；仅带直径的位置度/轴线直线度支持。',
+          },
+          target: {
+            type: 'object',
+            description: '要挂接的视图边 {"type":"EDGE","index":N}（add 必填，先用 sw_dwg_pick）。',
+          },
+          view: { type: 'string', description: '目标视图名；省略 = 第一个模型视图/列表不过滤。' },
+          positionMm: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 2,
+            maxItems: 2,
+            description: '标注位置 [x,y] 图纸 mm（add 挂边必填）。',
+          },
+          name: { type: 'string', description: 'delete 的目标标注名。' },
+          names: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'delete 的批量目标标注名。',
+          },
+          doc: { type: 'string', description: '工程图文档。省略时用当前活动文档。' },
+        },
+        additionalProperties: false,
+      },
+      output: textOnly,
+      timeoutMs: 120_000,
+      async execute(args, exec) {
+        try {
+          const d = await call('drawing_gtol', args, exec)
+          if (d.ok === false) return { text: `${d.code ?? 'GTOL_FAILED'}: ${d.message ?? '失败'}` }
+          if (d.action === 'list') return { text: formatSymbolList(d, '形位公差框') }
+          if (d.action === 'delete') return { text: formatSymbolDelete(d) }
+          const it = d.item ?? {}
+          const bits = [
+            `已创建形位公差框 ${d.name}（${d.view ?? it.view ?? '?'}）：${it.text ?? '?'}`,
             it.attached ? '已挂接到边' : '未挂接',
           ]
           if (Array.isArray(it.positionMm)) bits.push(`位置 ${it.positionMm.map((v) => round(v)).join(', ')} mm`)
