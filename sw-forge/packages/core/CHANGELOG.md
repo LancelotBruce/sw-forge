@@ -1,3 +1,9 @@
+## [未发布] 2026-12-29（T13：深度指纹实机夹具 `regression_war_fingerprint.py`）
+- 新增 `scripts/regression_war_fingerprint.py`（零生产改动，只跑夹具）：进程内直连 COM、用与宿主同一张 op 表直调 handler，`deep_snapshot(doc)` = 质量属性（V/S）+ 实体包围盒 + 每面 kind/radius/area/box 中心 + 每边曲线参数/长度/端点，喂 `geom_fingerprint.build_fingerprint` 得 `shapeHash`/`topologyHash`/`metricsHash`/`poseHash`；位姿口径 = 实体包围盒中心 + 全局三轴，故刚体位移只动 `poseHash`。
+- 10 个代表写操作 opt-in 深度指纹：`build`/`feat_fillet`/`feat_chamfer`/`feat_hole`/`feat_pattern`/`feat_mirror`/`feat_edit`/`feat_suppress`/`feat_delete`/`feat_move_body`；断言层 `diff_fingerprints` + `match_entities` + 12 个 `check_*`。
+- 重试纪律：仅当失败码 ∈ `{SELECT_FAILED}` 且实测体积与快照前一致（写前失败、件上零改动）才重发，最多 3 次；几何一变一律不重试，`attempts/failedCodes` 入报告。
+- 实机（SW2025 SP5.0，2026-12-29）：**10/10 PASS**，每例 `attempts=1`；同轮 shallow 11–61 ms / deep 0.03–28 s（中位约 4 s），默认 `geom_assert` 轻量快照与生产 `sw_op`/MCP 未改；`contract.py --check` OK（105 工具 / 145 op）。派生缺陷另立 T59（`feat_pattern` 方向边 `Select2` 偶发 `SELECT_FAILED`）。
+
 ## [未发布] 2026-12-29（装配域动画工具化：`sw_forge_motion` + motion `set_config` + 旋转马达实机修复）
 - 新增 `packages/core/lib/tools/motion.js`（`makeMotionTools`，在 `packages/core/index.js` 与装配工具并列注册，暂归 core 装配域、不单开 motion 包）：JS 工具 `sw_forge_motion` 覆盖 `list/create/set_config/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi`，文本回包显示时长/帧率/播放模式/马达数/结果是否过期。
 - `ops_motion.py` 新增 `set_config`（时长 `duration`/`duration_seconds`、帧率 `frame_rate`/`fps`、播放模式 `play_mode=normal|loop|reciprocate` 或 `loop:true|false`；写后回读校验，不一致报 `SET_CONFIG_FAILED`）；`_summary` 增 `playMode`/`playModeName`（枚举来自本机 `swconst.tlb`：1 Normal / 2 Loop / 3 Reciprocate）；`play` 增可选 `calculate:true` 与 `from_start:true`，重开文档后可先重算再 `SetTime(0)` 播放。
