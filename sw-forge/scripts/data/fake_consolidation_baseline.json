@@ -2,10 +2,10 @@
   "schema": "sw-forge.fake-consolidation.v1",
   "note": "棘轮基线：fake_defs/fake_files/expect_defs 只许下降，unified_files 只许上升",
   "metrics": {
-    "scripts": 126,
+    "scripts": 127,
     "fake_defs": 194,
     "fake_files": 36,
     "expect_defs": 92,
-    "unified_files": 3
+    "unified_files": 4
   }
 }

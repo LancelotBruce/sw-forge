@@ -369,14 +369,74 @@ class Mass(_Base):
 
 # ---------------------------------------------------------------- 特征与选择
 
+class VolumeEngine(_Base):
+    """离线体积记账：草图轮廓面积 × 拉伸深度 ≈ 材料增减量。
+
+    存在的理由：`sw_feature.extrude(cut=True)` 写后要复核"切除后体积必须减少"
+    （CUT_ZERO_REMOVAL）。无 CAD 时体积恒为常数，这条护栏永远判失败，离线
+    就永远走不通切除。这里按草图轮廓做面积估算，只保证**方向与量级可判**，
+    **不做真实布尔运算**，回包里的体积只能当方向性证据，不能当几何真值。
+    """
+
+    def __init__(self, scale: float = 1.0):
+        self.scale = float(scale)
+
+    def sketch_area_mm2(self, sketch) -> float:
+        """闭合轮廓面积：线段环走鞋带公式（取绝对值最大的一环），圆按 πr²。"""
+        segs = list(getattr(sketch, "segments", []) or [])
+        circles = [s for s in segs if getattr(s, "kind", "") == "Circle"]
+        if circles:
+            return sum(math.pi * float(s.radius_mm or 0.0) ** 2 for s in circles)
+        pts = []
+        for seg in segs:
+            if getattr(seg, "kind", "") != "Line":
+                continue
+            for p in (getattr(seg, "start", None), getattr(seg, "end", None)):
+                if p is None:
+                    continue
+                xy = (float(p.x_mm), float(p.y_mm))
+                if not pts or pts[-1] != xy:
+                    pts.append(xy)
+        if len(pts) < 3:
+            return 0.0
+        acc = 0.0
+        for i in range(len(pts)):
+            x1, y1 = pts[i][0], pts[i][1]
+            x2, y2 = pts[(i + 1) % len(pts)][0], pts[(i + 1) % len(pts)][1]
+            acc += x1 * y2 - x2 * y1
+        return abs(acc) / 2.0
+
+    def delta_mm3(self, sketch, depth_mm: float) -> float:
+        return self.sketch_area_mm2(sketch) * abs(float(depth_mm)) * self.scale
+
+
 class Feature(_Base):
-    """特征替身。`GetTypeName2` 按动态派发口径做成属性（取即得类型名）。"""
+    """特征替身。`GetTypeName2` 按动态派发口径做成属性（取即得类型名）。
+
+    `next_feature` 用于复刻特征树的 `FirstFeature` / `GetNextFeature` 链式遍历：
+    真实代码拿一个特征只能靠 `GetNextFeature` 往下走，替身必须同样链接。
+    """
 
     def __init__(self, name: str = "Feature1", kind: str = "Boss-Extrude",
-                 suppressed: bool = False):
+                 suppressed: bool = False, specific: Any = None,
+                 instances: int = 1):
         self.Name = name
         self.kind = kind
         self.suppressed = suppressed
+        self.next_feature: Optional["Feature"] = None
+        self.specific = specific
+        self.instances = int(instances)
+        self.owner: Any = None
+        self.select_calls: List[Tuple[Any, ...]] = []
+
+    def GetInstancesCount(self) -> int:
+        return self.instances
+
+    def GetErrorCode2(self, *args) -> int:
+        return 0
+
+    def GetErrorCode(self) -> int:
+        return 0
 
     @property
     def GetTypeName2(self) -> str:
@@ -384,6 +444,31 @@ class Feature(_Base):
 
     def IsSuppressed(self) -> bool:
         return self.suppressed
+
+    def GetNextFeature(self) -> Optional["Feature"]:
+        return self.next_feature
+
+    def GetSpecificFeature2(self) -> Any:
+        return self.specific
+
+    def Select2(self, append=False, mark=0) -> bool:
+        self.select_calls.append(("Select2", append, mark))
+        self._register_selection(append)
+        return True
+
+    def Select4(self, append=False, callout=None) -> bool:
+        self.select_calls.append(("Select4", append, callout))
+        self._register_selection(append)
+        return True
+
+    def Select(self, append=False) -> bool:
+        self.select_calls.append(("Select", append))
+        self._register_selection(append)
+        return True
+
+    def _register_selection(self, append: bool) -> None:
+        if self.owner is not None:
+            self.owner._add_selection(self, replace=not append)
 
 
 class SelMgr(_Base):
@@ -393,7 +478,7 @@ class SelMgr(_Base):
 
     def GetSelectedObjectCount2(self, mark: int = -1) -> int:
         self.calls.add("GetSelectedObjectCount2", mark)
-        return self._owner.selection_count
+        return len(self._owner.selected_objects)
 
     def GetSelectedObject6(self, index: int, mark: int = -1):
         self.calls.add("GetSelectedObject6", index, mark)
@@ -418,10 +503,19 @@ class FeatMgr(_Base):
     def __init__(self, owner: "Doc"):
         self._owner = owner
         self.calls = owner.calls
-        self.fillet_result = Feature("Fillet1", "Fillet")
-        self.chamfer_result = Feature("Chamfer1", "Chamfer")
-        self.extrude_result = Feature("Boss-Extrude1", "Boss-Extrude")
-        self.cut_result = Feature("Cut-Extrude1", "Cut-Extrude")
+        self.fillet_result = Feature("圆角1", "Fillet")
+        self.chamfer_result = Feature("倒角1", "Chamfer")
+        self.extrude_result = Feature("凸台-拉伸1", "Boss-Extrude")
+        self.cut_result = Feature("切除-拉伸1", "Cut-Extrude")
+        # 各前缀的序号：与真实 SW 一致，删了再建会接着长序号，不会回退
+        self.seq: Dict[str, int] = {}
+
+    def _emit(self, prefix: str, kind: str, instances: int = 1) -> Feature:
+        """建特征并挂进特征树（真实 SW 建完即出现在树里）。"""
+        n = self.seq.get(prefix, 0) + 1
+        self.seq[prefix] = n
+        return self._owner._append_feature(
+            Feature(f"{prefix}{n}", kind, instances=instances))
 
     def _require_selection(self, member: str) -> None:
         if self._owner.selection_count <= 0:
@@ -430,35 +524,263 @@ class FeatMgr(_Base):
     def FeatureFillet(self, *args) -> Feature:
         self.calls.add("FeatureFillet", *args)
         self._require_selection("FeatureFillet")
+        self.fillet_result = self._emit("圆角", "Fillet")
+        return self.fillet_result
+
+    def FeatureFillet3(self, *args) -> Feature:
+        self.calls.add("FeatureFillet3", *args)
+        self._require_selection("FeatureFillet3")
+        self.fillet_result = self._emit("圆角", "Fillet")
         return self.fillet_result
 
     def InsertFeatureChamfer(self, *args) -> Feature:
         self.calls.add("InsertFeatureChamfer", *args)
         self._require_selection("InsertFeatureChamfer")
+        self.chamfer_result = self._emit("倒角", "Chamfer")
         return self.chamfer_result
 
     def FeatureExtrusion3(self, *args) -> Feature:
         self.calls.add("FeatureExtrusion3", *args)
+        self.extrude_result = self._emit("凸台-拉伸", "Boss-Extrude")
+        self._book_volume(args, add=True)
         return self.extrude_result
 
     def FeatureCut4(self, *args) -> Feature:
         self.calls.add("FeatureCut4", *args)
+        self.cut_result = self._emit("切除-拉伸", "Cut-Extrude")
+        self._book_volume(args, add=False)
         return self.cut_result
+
+    def _book_volume(self, args, add: bool) -> None:
+        """有 VolumeEngine 时按"轮廓面积×深度"记账；没有就保持体积不变。"""
+        engine = getattr(self._owner, "volume_engine", None)
+        if engine is None:
+            return
+        sketch = None
+        for obj in reversed(self._owner.selected_objects):
+            if isinstance(obj, Sketch):
+                sketch = obj
+                break
+            cand = getattr(obj, "specific", None)
+            if isinstance(cand, Sketch):
+                sketch = cand
+                break
+        if sketch is None:
+            sketch = self._owner.SketchManager.last_sketch
+        if sketch is None:
+            return
+        depth_mm = abs(float(args[5])) * 1000.0 if len(args) > 5 else 0.0
+        delta = engine.delta_mm3(sketch, depth_mm)
+        self._owner.volume_mm3 = (self._owner.volume_mm3 + delta if add
+                                  else max(0.0, self._owner.volume_mm3 - delta))
+        self._owner.mass.volume_mm3 = self._owner.volume_mm3
+
+    def FeatureLinearPattern2(self, *args) -> Feature:
+        self.calls.add("FeatureLinearPattern2", *args)
+        self._require_selection("FeatureLinearPattern2")
+        count = int(args[0]) if args else 2
+        return self._emit("线性阵列", "LPattern", instances=count)
+
+    def FeatureCircularPattern2(self, *args) -> Feature:
+        self.calls.add("FeatureCircularPattern2", *args)
+        self._require_selection("FeatureCircularPattern2")
+        count = int(args[0]) if args else 2
+        return self._emit("圆周阵列", "CirPattern", instances=count)
+
+
+class SketchPoint(_Base):
+    """草图画点。X/Y/Z 是**米**（真实 API 单位），构造时按毫米给。"""
+
+    def __init__(self, x_mm: float = 0.0, y_mm: float = 0.0, z_mm: float = 0.0):
+        self.x_mm, self.y_mm, self.z_mm = float(x_mm), float(y_mm), float(z_mm)
+
+    @property
+    def X(self) -> float:
+        return mm(self.x_mm)
+
+    @property
+    def Y(self) -> float:
+        return mm(self.y_mm)
+
+    @property
+    def Z(self) -> float:
+        return mm(self.z_mm)
+
+
+class SketchSegment(_Base):
+    """草图线段/圆/圆弧替身。
+
+    `GetLength` 与真实一致：返回**米**。草图层零覆盖是此前最大的盲区，
+    这条替身就是为了让 `sw_sketch.sketch()` 能在无 SolidWorks 环境跑完。
+    """
+
+    KINDS = ("Line", "Arc", "Circle", "Spline", "Ellipse", "Centerline", "Point")
+
+    def __init__(self, kind: str = "Line", start_mm=(0.0, 0.0, 0.0),
+                 end_mm=(10.0, 0.0, 0.0), radius_mm: Optional[float] = None,
+                 construction: bool = False, seg_id: int = 1):
+        expect(kind in self.KINDS, f"未知草图段类型 {kind}")
+        self.kind = kind
+        self.start = SketchPoint(*start_mm)
+        self.end = SketchPoint(*end_mm)
+        self.radius_mm = radius_mm
+        self.ConstructionGeometry = construction
+        self.id = seg_id
+        self.select_calls: List[Tuple[Any, ...]] = []
+
+    @property
+    def GetTypeName2(self) -> str:
+        return self.kind
+
+    def GetStartPoint(self) -> SketchPoint:
+        return self.start
+
+    def GetEndPoint(self) -> SketchPoint:
+        return self.end
+
+    def GetLength(self) -> float:
+        if self.kind == "Circle" and self.radius_mm is not None:
+            return 2.0 * math.pi * mm(self.radius_mm)
+        dx = self.end.x_mm - self.start.x_mm
+        dy = self.end.y_mm - self.start.y_mm
+        dz = self.end.z_mm - self.start.z_mm
+        return mm(math.sqrt(dx * dx + dy * dy + dz * dz))
+
+    def IsCircle(self) -> bool:
+        return self.kind == "Circle"
+
+    def GetRadius(self) -> float:
+        expect(self.radius_mm is not None, "非圆段没有半径")
+        return mm(self.radius_mm)
+
+    def Select2(self, append, mark) -> bool:
+        self.select_calls.append(("Select2", append, mark))
+        return True
+
+    def Select4(self, append, callout) -> bool:
+        self.select_calls.append(("Select4", append, callout))
+        return True
+
+    def Select(self, append=False) -> bool:
+        self.select_calls.append(("Select", append))
+        return True
+
+
+class Sketch(_Base):
+    """草图对象替身（`ISketch`）：段与点从这里回读。"""
+
+    def __init__(self, name: str = "Sketch1"):
+        self.Name = name
+        self.segments: List[SketchSegment] = []
+
+    def GetSketchSegments(self) -> List[SketchSegment]:
+        return list(self.segments)
+
+    def GetSketchPoints2(self) -> List[SketchPoint]:
+        points: List[SketchPoint] = []
+        for seg in self.segments:
+            points.extend([seg.start, seg.end])
+        return points
+
+    def GetSketchPoints(self) -> List[SketchPoint]:
+        return self.GetSketchPoints2()
+
+    def GetRelations(self) -> int:
+        return 0
 
 
 class SketchMgr(_Base):
+    """SketchManager 替身：进出草图 + 画图元。
+
+    `InsertSketch(True)` 在真实 API 里是**进出共用**：不在草图里就进，已在就退。
+    替身按同样语义维护 `ActiveSketch`，这样 `sw_sketch.sketch()` 的进/出两段
+    才能都被测到。
+    """
+
     def __init__(self, owner: "Doc"):
         self._owner = owner
         self.calls = owner.calls
-        self.ActiveSketch = None
+        self._active: Optional[Sketch] = None
+        self.last_sketch: Optional[Sketch] = None
+        self._seq = 0
 
-    def InsertSketch(self, update: bool = True):
+    @property
+    def ActiveSketch(self) -> Optional[Sketch]:
+        return self._active
+
+    def InsertSketch(self, update: bool = True) -> None:
         self.calls.add("InsertSketch", update)
+        if self._active is None:
+            self._seq += 1
+            self._active = Sketch(f"草图{self._seq}")
+            self._owner._append_feature(Feature(self._active.Name, "ProfileFeature",
+                                                specific=self._active))
+        else:
+            self.last_sketch = self._active
+            self._active = None
         return None
 
-    def AddLine(self, *args):
-        self.calls.add("AddLine", *args)
-        return None
+    def Insert3DSketch(self, update: bool = True) -> None:
+        self.calls.add("Insert3DSketch", update)
+        return self.InsertSketch(update)
+
+    def _require_active(self, member: str) -> Sketch:
+        if self._active is None:
+            # 真实 SolidWorks 在非草图态调 CreateLine 会直接报错
+            raise RuntimeError(f"{member} 需要先进入草图")
+        return self._active
+
+    def _new_segment(self, kind: str, start_mm, end_mm, radius_mm=None) -> SketchSegment:
+        sketch = self._require_active(kind)
+        seg = SketchSegment(kind=kind, start_mm=start_mm, end_mm=end_mm,
+                            radius_mm=radius_mm, seg_id=len(sketch.segments) + 1)
+        sketch.segments.append(seg)
+        return seg
+
+    def CreateLine(self, x1, y1, z1, x2, y2, z2) -> SketchSegment:
+        self.calls.add("CreateLine")
+        # 入参是米（真实 API 单位），替身内部一律存毫米 → 必须 m_to_mm
+        return self._new_segment("Line", (m_to_mm(x1), m_to_mm(y1), m_to_mm(z1)),
+                                 (m_to_mm(x2), m_to_mm(y2), m_to_mm(z2)))
+
+    def CreateCenterLine(self, x1, y1, z1, x2, y2, z2) -> SketchSegment:
+        self.calls.add("CreateCenterLine")
+        seg = self._new_segment("Centerline", (m_to_mm(x1), m_to_mm(y1), m_to_mm(z1)),
+                                (m_to_mm(x2), m_to_mm(y2), m_to_mm(z2)))
+        seg.ConstructionGeometry = True
+        return seg
+
+    def CreateCircle(self, xc, yc, zc, xp, yp, zp) -> SketchSegment:
+        self.calls.add("CreateCircle")
+        cx, cy, cz = m_to_mm(xc), m_to_mm(yc), m_to_mm(zc)
+        px, py = m_to_mm(xp), m_to_mm(yp)
+        radius_mm = math.sqrt((px - cx) ** 2 + (py - cy) ** 2)
+        return self._new_segment("Circle", (cx, cy, cz), (cx, cy, cz),
+                                 radius_mm=radius_mm)
+
+    def CreateArc(self, *args) -> SketchSegment:
+        self.calls.add("CreateArc", *args)
+        return self._new_segment("Arc", (0.0, 0.0, 0.0), (10.0, 0.0, 0.0))
+
+    def CreatePoint(self, x, y, z) -> SketchPoint:
+        self.calls.add("CreatePoint")
+        return SketchPoint(m_to_mm(x), m_to_mm(y), m_to_mm(z))
+
+    def CreateSpline3(self, *args) -> SketchSegment:
+        self.calls.add("CreateSpline3", *args)
+        return self._new_segment("Spline", (0.0, 0.0, 0.0), (10.0, 0.0, 0.0))
+
+    def CreateEllipse(self, *args) -> SketchSegment:
+        self.calls.add("CreateEllipse", *args)
+        return self._new_segment("Ellipse", (0.0, 0.0, 0.0), (10.0, 0.0, 0.0))
+
+    def AddToDB(self, value: bool = True) -> bool:
+        self.calls.add("AddToDB", value)
+        return True
+
+    def SketchModifyRotate(self, cx, cy, cz, angle_rad) -> bool:
+        self.calls.add("SketchModifyRotate", cx, cy, cz, angle_rad)
+        return True
 
 
 class Ext(_Base):
@@ -472,22 +794,75 @@ class Ext(_Base):
         self._owner = owner
         self.calls = owner.calls
         self.select_by_id_calls: List[Tuple[Any, ...]] = []
-        self.select_result = False
+        self.select_by_ray_calls: List[Tuple[Any, ...]] = []
+        # None = 按名字自动判定（能对上文档里的特征/基准面就算选中）；
+        # True/False = 强制成功/失败，供"选不中"这类分支用
+        self.select_result: Optional[bool] = None
         self.save_bytes: Optional[bytes] = b"fake-sldprt"
         self.save_errors = 0
         self.save_warnings = 0
         self.write_paths: List[str] = []
 
-    def SelectByID2(self, *args):
-        self.select_by_id_calls.append(args)
-        self.calls.add("SelectByID2", *args)
-        if self.select_result:
-            self._owner.selection_count += 1
-        return self.select_result
+    def SelectByID2(self, name=None, type_name=None, *args):
+        self.select_by_id_calls.append((name, type_name) + args)
+        self.calls.add("SelectByID2", name, type_name)
+        if self.select_result is False:
+            return False
+        if self.select_result is True:
+            self._owner._add_selection(name)
+            return True
+        known = {feat.Name for feat in self._owner.features}
+        hit = str(name or "") in known
+        if hit:
+            self._owner._add_selection(name)
+        return hit
+
+    def SelectByRay(self, x, y, z, dx, dy, dz, radius, type_wanted=0,
+                    append=False, mark=0, option=0):
+        """11 参口径（本机实测）。type_wanted: 1=边、2=面。
+
+        射线命中与否按"点在不在实体包围盒里"判：在盒内算命中，返回对应
+        边/面替身并进选择集；不在盒内返回 False（真实 SW 打空的光标不回包）。
+        """
+        self.select_by_ray_calls.append((x, y, z, dx, dy, dz, radius,
+                                         type_wanted, append, mark, option))
+        self.calls.add("SelectByRay", type_wanted, append)
+        p_mm = [float(x) * 1000.0, float(y) * 1000.0, float(z) * 1000.0]
+        d = [float(dx), float(dy), float(dz)]
+        norm = math.sqrt(sum(v * v for v in d)) or 1.0
+        d = [v / norm for v in d]
+        box = self._owner.box_mm
+        # 起点在实体外，沿射线方向采样找命中（真实 SW 是"射线打穿实体面"）
+        hit = False
+        if box:
+            for step in range(0, 200):
+                t = step * 0.5
+                q = [p_mm[i] + d[i] * t for i in range(3)]
+                if all(box[i] <= q[i] <= box[i + 3] for i in range(3)):
+                    hit = True
+                    p_mm = q
+                    break
+        if not hit:
+            return False
+        obj = (Edge(index=self._owner.selection_count + 1,
+                    start_mm=p_mm, end_mm=p_mm) if int(type_wanted) == 1
+               else Face(index=self._owner.selection_count + 1))
+        self._owner._add_selection(obj, replace=not append)
+        return True
 
     def CreateMassProperty(self) -> Mass:
         self.calls.add("CreateMassProperty")
         return self._owner.mass
+
+    def GetLastFeatureAdded(self) -> Optional["Feature"]:
+        self.calls.add("GetLastFeatureAdded")
+        return self._owner._last_feature
+
+    @property
+    def NeedsRebuild2(self) -> bool:
+        # 真实 SW 是属性；保存前"重建后仍待重建"这条判据靠它
+        self.calls.add("NeedsRebuild2")
+        return bool(self._owner.needs_rebuild)
 
     def SaveAs(self, name, version=0, options=1, export_data=None, errs=None, warns=None):
         self.calls.add("SaveAs", name, version, options)
@@ -586,9 +961,11 @@ class Doc(_Base):
         self.solid_bodies = solid_bodies
         self.surface_bodies = surface_bodies
         self.volume_mm3 = volume_mm3
+        self.volume_engine: Optional[VolumeEngine] = None
         self.mass = Mass(mass_kg=mass_kg, volume_mm3=volume_mm3)
         self.dispatch = dispatch
         self.dirty = dirty
+        self.needs_rebuild = False
         self.read_only = read_only
         self.rebuild_ok = rebuild_ok
         self.selection_count = 0
@@ -601,6 +978,12 @@ class Doc(_Base):
         self.sheets: Dict[str, Sheet] = {}
         if kind == "drw":
             self.sheets = {"Sheet1": Sheet()}
+        self.features: List[Feature] = []
+        self._last_feature: Optional[Feature] = None
+        if kind == "part":
+            # 真实零件默认带三个基准面；`_pick_plane` 读树找 RefPlane，替身照给
+            for name in ("前视基准面", "上视基准面", "右视基准面"):
+                self._append_feature(Feature(name, "RefPlane"))
         if dispatch == "dynamic":
             # 复刻动态派发："取属性即已调用"。实例属性遮蔽类方法后，
             # doc.GetTitle 得到字符串，doc.GetTitle() 抛 TypeError。
@@ -636,6 +1019,11 @@ class Doc(_Base):
         self.calls.add("ForceRebuild3", silent)
         return self.rebuild_ok
 
+    def EditRebuild3(self) -> bool:
+        # 零件/装配：正常方法（图纸件的怪癖在 Drw 里单独覆盖）
+        self.calls.add("EditRebuild3")
+        return self.rebuild_ok
+
     def ClearSelection2(self, all_flag) -> bool:
         self.calls.add("ClearSelection2", all_flag)
         self.selection_count = 0
@@ -645,11 +1033,50 @@ class Doc(_Base):
     def GetSelectionCount(self) -> int:
         return self.selection_count
 
+    def _add_selection(self, obj, replace: bool = False) -> None:
+        """进选择集：`replace=True` 时冲掉旧的（对应 append=False）。"""
+        if replace:
+            self.selected_objects = []
+            self.selection_count = 0
+        self.selected_objects.append(obj)
+        self.selection_count = len(self.selected_objects)
+
+    # ---- 质量属性 ----
+    def GetMassProperties2(self, status=None) -> List[float]:
+        self.calls.add("GetMassProperties2")
+        return self.GetMassProperties()
+
+    def GetMassProperties(self) -> List[float]:
+        """12 个数：[重心 x,y,z（米）, 体积 m³, 表面积 m², 质量 kg, …]"""
+        self.calls.add("GetMassProperties")
+        cx, cy, cz = (mm(v) for v in self.mass.center_mm)
+        return [cx, cy, cz,
+                float(self.mass.volume_mm3) / 1e9,
+                float(self.mass.area_mm2) / 1e6,
+                float(self.mass.mass_kg),
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
     def IsDirty(self) -> bool:
         return self.dirty
 
     def GetSheetCount(self) -> int:
         return len(self.sheets)
+
+    # ---- 特征树 ----
+    def _append_feature(self, feature: "Feature") -> "Feature":
+        feature.owner = self
+        if self._last_feature is not None:
+            self._last_feature.next_feature = feature
+        self.features.append(feature)
+        self._last_feature = feature
+        return feature
+
+    @property
+    def FirstFeature(self) -> Optional["Feature"]:
+        return self.features[0] if self.features else None
+
+    def GetFeatureCount(self) -> int:
+        return len(self.features)
 
 
 class Drw(Doc):

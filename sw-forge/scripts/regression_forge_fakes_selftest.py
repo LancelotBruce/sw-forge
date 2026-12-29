@@ -79,7 +79,9 @@ def test_fillet_requires_selection():
             "非选择性的参数")
     doc.selection_count = 1
     feat = doc.FeatureManager.FeatureFillet(0.5)
-    fakes.expect(feat.Name == "Fillet1", "选中后应返回圆角特征")
+    # 特征名按本机 SW 中文口径（2026-12-30：凸台-拉伸1 / 圆角1），不是英文名
+    fakes.expect(feat.Name == "圆角1", "选中后应返回圆角特征，且名字走中文口径：%r" % feat.Name)
+    fakes.expect(feat.kind == "Fillet", "圆角特征类型应为 Fillet：%r" % feat.kind)
 
 
 def test_unknown_member_is_loud():
