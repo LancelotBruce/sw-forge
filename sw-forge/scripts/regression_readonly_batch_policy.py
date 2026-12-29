@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """离线静态检查：非批量区 op 的只读 COM 批量规则（P2）。
 
-规则（与 references/com-quirks.md 一致）：
+规则（与 references/com-interfaces.md 一致）：
   凡 `sw_core.batch_applicable(op) == False` 的 op（在 `_COM_BATCH_SKIP` 或
   `drawing*/dwg_*` 前缀内），如果其 handler 直接调用只读重扫描 helper，
   必须自己（或调用的同模块 helper）显式包 `sw_com.command_batch`，否则

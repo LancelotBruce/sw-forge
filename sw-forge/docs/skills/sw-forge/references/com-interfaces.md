@@ -31,7 +31,7 @@
 | `sw_op` | 兜底：任意 op 名 + 参数，142 个全覆盖；写 op 同样认 `plan`/`plan_digest` 两步提交 |
 
 - 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」，别再开一个；仍报就清掉 `%TEMP%\sw_forge_mcp.lock` 里遗留的 `python forge_mcp.py` 再重启。
-- 连接器页按钮点了不刷新、红标「运行失败」是客户端怪癖：请求其实已发出，点「重新启动」即恢复。
+- 连接器页按钮点了不刷新、红标「运行失败」是客户端行为：请求其实已发出，点「重新启动」即恢复。
 
 ### 兜底：本地 HTTP 桥
 
@@ -89,9 +89,9 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"C:\\Temp\\v.png"}'
 
 - 独立进程执行 `sw_com.rollback` / `sw_com.save` 等改了同一文档后，桥侧身份绑定里的 `updateStamp`（update_stamp）会变化；下一次桥写 op 报 `SW_INSTANCE_MISMATCH` 是保护，不是故障。核对目标无误后，在调用参数里加 `rebind_doc:true` 重发即可（写成功后自动刷新绑定，不需要每次带）。**强杀/重启 SolidWorks 后重开同件也会因 PID 变化触发同一错误**，报错会直接提示“进程 PID 已变化/重启后重开目标”，确认是同一件再加 `rebind_doc:true` 即可，不要用关闭 `SW_FORGE_DOC_GUARD` 绕过。**超时（`OPERATION_TIMEOUT`/`TIMEOUT`）后的绑定恢复**：先按上节 `status` + `inspect.treeHygiene`/`inspect` 回读实际效果，确认已部分执行或目标身份确实变化后，才带 `rebind_doc:true` 只续跑剩余项，不把超时的整批/原请求盲重发。
 
-## T11 双接口 / 底层怪癖静态对照（2026-12-28）
+## T11 双接口 / 底层差异静态对照（2026-12-28）
 
-脚本：`scripts/regression_com_quirks.py`（默认静态核对；`--live` 需 SolidWorks 窗口，本轮跳过）。报告：`work/logs/com_quirks_report.json`（schema `sw-forge.com-quirks-report.v1`）。口径：6 组怪癖说法只当“待实测假设”，结论以本仓代码现状为准。
+脚本：`scripts/regression_com_interfaces.py`（默认静态核对；`--live` 需 SolidWorks 窗口，本轮跳过）。报告：`work/logs/com_interfaces_report.json`（schema `sw-forge.com-interfaces-report.v1`）。口径：6 组差异说法只当“待实测假设”，结论以本仓代码现状为准。
 
 | 组 | 项 | 状态 | 证据（本仓） |
 |---|---|---|---|
@@ -102,7 +102,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"C:\\Temp\\v.png"}'
 | add_component | 只对本次会话已加载的文件生效，插入前要静默预载 | 已覆盖 | `ops_assembly.py:995-1000`（`_ensure_loaded` 后插入、插完拉回装配） |
 | add_component | 会按质心自动对齐，`anchor=origin` 要改回请求坐标 | 已覆盖 | `ops_assembly.py:1027`、`1050`（位置以回读为准，不回显请求值） |
 | add_component | `ComposeTransform` 行/列向量矛盾 | 不适用 | 旋转走 `spatial.Frame` / `SetTransform`，未用 `IMathTransform.ComposeTransform` |
-| select_paths | `FeatureByName` 取到对象后立刻 `Select2` | **已覆盖（实机 2026-12-28）** | `scripts/regression_com_quirks.py --live`（测试_COM注解选中_04，SW2025 SP5.0）：顶层链 20 项不含「装饰螺纹线1」；`FeatureByName` 取到 `CosmeticThread`；`Select2(False,0)` 回 True，选择集 1 → 清空后 0 |
+| select_paths | `FeatureByName` 取到对象后立刻 `Select2` | **已覆盖（实机 2026-12-28）** | `scripts/regression_com_interfaces.py --live`（测试_COM注解选中_04，SW2025 SP5.0）：顶层链 20 项不含「装饰螺纹线1」；`FeatureByName` 取到 `CosmeticThread`；`Select2(False,0)` 回 True，选择集 1 → 清空后 0 |
 | part_box | `GetPartBox(True)` 返回米、布局是 min/max 三元组 | 已覆盖 | `sw_read.py:1023`；`ops_feature.py:2746-2760`（`/ MM`、交错读会算出 0×10×40） |
 | view_and_shot | `ShowNamedView2` 的 Name 要官方名（`*Top` / `*Isometric`），ID 与名称可能相反 | 已覆盖 | `shot.py:17,54,75`（返回成功不代表视角直观，出图后用 bbox 主轴复核） |
 | view_and_shot | 每次 `ShowNamedView2` 会复位 `Scale2`，顺序要“先切视角再设比例” | 已覆盖 | `ops_view.py:262`、`shot.py:31` |
@@ -115,4 +115,4 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"C:\\Temp\\v.png"}'
 
 **2026-12-28 实机闭环**：`FeatureByName` + `Select2` 这条已实测通过（临时件上造「装饰螺纹线1」，顶层链看不到、按名取到后 `Select2` 回 True 且选择集可清），不再算缺口；本仓仍以“按名取对象直接操作”为主，需要“树里选中”时用 `FeatureByName` + `Select2` 即可。
 
-`--live` 实机探针（2026-12-28 已实装并通过）：桥内 `dev_new`→`build`→`cosmetic_thread` 造临时件，独立进程直连 COM 做 `FeatureByName`/`Select2`/选择集计数/清空，结束 `close save:false` + `doc_delete` 断言无残留。探针期间新发现一条动态派发怪癖：**无参方法在取属性时已自动调用**（`GetTitle`/`FirstFeature`/`GetNextFeature`/`GetTypeName2` 取到的就是值，再补 `()` 报 `-2147352573 找不到成员`），带参方法（`FeatureByName`/`Select2`/`ClearSelection2`/`GetSelectedObjectCount2`）才需要调用。；实机结论落 `scripts\data\com_quirks_live.json`（随 git 与运行副本走），静态跑会读它把该项直接判为已覆盖，D 副本无 `work\logs` 也是 10/0/0。
+`--live` 实机探针（2026-12-28 已实装并通过）：桥内 `dev_new`→`build`→`cosmetic_thread` 造临时件，独立进程直连 COM 做 `FeatureByName`/`Select2`/选择集计数/清空，结束 `close save:false` + `doc_delete` 断言无残留。探针期间新发现一条动态派发差异：**无参方法在取属性时已自动调用**（`GetTitle`/`FirstFeature`/`GetNextFeature`/`GetTypeName2` 取到的就是值，再补 `()` 报 `-2147352573 找不到成员`），带参方法（`FeatureByName`/`Select2`/`ClearSelection2`/`GetSelectedObjectCount2`）才需要调用。；实机结论落 `scripts\data\com_interfaces_live.json`（随 git 与运行副本走），静态跑会读它把该项直接判为已覆盖，D 副本无 `work\logs` 也是 10/0/0。

@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
-"""T11 COM 双接口 / 底层怪癖对照与回归探针（静态核对，可 --live 实机跑）。
+"""T11 COM 双接口 / 底层差异对照与回归探针（静态核对，可 --live 实机跑）。
 
-默认离线：扫描 packages/**.py，对照 `docs/skills/sw-forge/references/com-quirks.md`
-里登记的 6 组怪癖，逐条判「已覆盖 / 不适用 / 补探针 / 待实测」并输出证据（文件:行）。
+默认离线：扫描 packages/**.py，对照 `docs/skills/sw-forge/references/com-interfaces.md`
+里登记的 6 组差异，逐条判「已覆盖 / 不适用 / 补探针 / 待实测」并输出证据（文件:行）。
 
-  python scripts/regression_com_quirks.py                # 静态核对，打印表格
-  python scripts/regression_com_quirks.py --out report.json
-  python scripts/regression_com_quirks.py --live         # 需要 SolidWorks 窗口
+  python scripts/regression_com_interfaces.py                # 静态核对，打印表格
+  python scripts/regression_com_interfaces.py --out report.json
+  python scripts/regression_com_interfaces.py --live         # 需要 SolidWorks 窗口
 
-设计口径（对齐 T11 实施步骤 1）：把 `com-quirks.md` 里的 6 组怪癖说法
+设计口径（对齐 T11 实施步骤 1）：把 `com-interfaces.md` 里的 6 组差异说法
 当「待实测假设」，用本仓代码现状给它落结论；不改 `sw_com` 的默认
 动态派发路线，不引入 makepy 早绑定默认路线。
 """
@@ -21,12 +21,12 @@ import sys
 import time
 from pathlib import Path
 
-SCHEMA = "sw-forge.com-quirks-report.v1"
+SCHEMA = "sw-forge.com-interfaces-report.v1"
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 PACKAGES = ROOT / "packages"
-LIVE_CACHE = ROOT.parents[1] / "work" / "logs" / "com_quirks_report.json"
-LIVE_DATA = HERE / "data" / "com_quirks_live.json"   # 实机结论入库（跟脚本一起走 git，D/装机件都能读到）
+LIVE_CACHE = ROOT.parents[1] / "work" / "logs" / "com_interfaces_report.json"
+LIVE_DATA = HERE / "data" / "com_interfaces_live.json"   # 实机结论入库（跟脚本一起走 git，D/装机件都能读到）
 
 
 def _claim(cid, group, title, symbol, requires, window=40, live=False, na_reason="",
@@ -167,13 +167,13 @@ def build_report():
         "notes": [
             "静态核对只证明代码里有对应处理，不替代实机语义确认",
             "--live 需 SolidWorks 窗口，本轮离线不占用",
-            "结论回填 docs/skills/sw-forge/references/com-quirks.md",
+            "结论回填 docs/skills/sw-forge/references/com-interfaces.md",
         ],
     }
 
 
 def print_report(report):
-    print("T11 COM 怪癖对照（静态）：%d 个源文件 / %d 组 / %d 项" % (
+    print("T11 COM 差异对照（静态）：%d 个源文件 / %d 组 / %d 项" % (
         report["fileCount"], len(report["groups"]), len(report["checks"])))
     for group in report["groups"]:
         print("· %s" % group)
@@ -441,7 +441,7 @@ def apply_cached_live(report):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="T11 COM 怪癖对照（静态核对 / --live 实机）")
+    ap = argparse.ArgumentParser(description="T11 COM 差异对照（静态核对 / --live 实机）")
     ap.add_argument("--live", action="store_true", help="实机探针：临时件造装饰螺纹线再验 FeatureByName+Select2")
     ap.add_argument("--out", help="把报告写到指定 JSON 路径")
     args = ap.parse_args(argv)
@@ -467,7 +467,7 @@ def main(argv=None):
                 LIVE_DATA.parent.mkdir(parents=True, exist_ok=True)
                 probe = (live.get("probe") or {})
                 LIVE_DATA.write_text(json.dumps({
-                    "schema": "sw-forge.com-quirks-live.v1",
+                    "schema": "sw-forge.com-interfaces-live.v1",
                     "claim": "feature_by_name_select2",
                     "at": verdict["at"],
                     "verdict": verdict,

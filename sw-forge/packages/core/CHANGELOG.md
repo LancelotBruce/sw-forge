@@ -1,3 +1,9 @@
+## [未发布] 2026-12-30（命名纪律：接口差异文档与回归脚本改成一手描述）
+- 该章原文件名与脚本名用的是口语化外号，不符合项目命名纪律，统一改成直白名称：文档 `references/com-interfaces.md`、脚本 `scripts/regression_com_interfaces.py`、实机结论数据 `scripts/data/com_interfaces_live.json`、报告 schema `sw-forge.com-interfaces-report.v1` / `sw-forge.com-interfaces-live.v1`、报告落盘 `work/logs/com_interfaces_report.json`。
+- 正文按上下文改词：连接器页现象改述为"客户端行为"，接口层面改述为"底层差异 / 接口差异"，工程图文字类改述为"尺寸文本异常"。
+- 引用点同步：`docs/skills/sw-forge/SKILL.md`（场景路由表）、`scripts/build-public-skill.py`（重写表与 references 白名单）、`docs/skills/sw-forge/NOTES-internals.md`、`scripts/regression_readonly_batch_policy.py`、`packages/core/py/drawing_dim_text.py` 注释。
+- 校验：`regression_com_interfaces.py` 静态跑通（补探针 0 · 待实测 0 · 已覆盖 10 · 不适用 2）；`build-public-skill.py --check` 通过；`scripts/install-skill.ps1` 已同步装机副本（新增新名文档、删除旧名文档）；`contract.py --check` OK。
+
 ## [未发布] 2026-12-29（T59：`feat_pattern` 方向边失效兜底 + T36：变更影响与人工复核包）
 - T59 修复 `packages/feature/py/ops_feature.py`：线性阵列选方向边前若缓存 IEdge 失效（选完种子后 `Select2` 回 False），按三条路重取——①持久引用：`GetPersistReference3(obj)` **单参数返回值**形态（SW2025 SP5.0 实测返 455 字节 Byte 数组；旧的双参数 byref 写法报 `DISP_E_BADPARAMCOUNT -2147352562`，保留为老版本兼容分支）→ `GetObjectByPersistReference3(ref, err)`；②端点坐标重枚举：遍历实体边按两端点 ±1 μm 判同一条边再选；③都失败才抛 `SELECT_FAILED：选不中方向直边（缓存边、持久引用重取、端点坐标重枚举三条路都失败）`。回包新增 `directionEdgeSource`（`cached`/`persist`/`reenum`）作为可观测证据。
 - 新增 `scripts/regression_pattern_direction_edge.py`：伪 COM 离线回归 **17 项 PASS**（端点顺序不敏感、超容差不判同、cached 只选一次、persist 路线、byref 兼容路线、reenum 路线不误选同长邻边、三条路全失败不调阵列、种子选不中仍报原错）。
@@ -32,7 +38,7 @@
 
 ## [未发布] 2026-12-28（V3 工程图 P1：重启 rebind 提示与选孔/超时收口）
 - `doc_guard.py` 身份失配若含 `processId` 变化，报错明确提示“检测到 SolidWorks 进程 PID 已变化（常见于强杀/重启 SW 后重开目标）…加 `rebind_doc:true` 重发”，不再误导为外部独立进程改档；`forge_server.py` 的 `SW_INSTANCE_MISMATCH` retry hint 与 `document.js` 的 `rebind_doc` 参数描述同步补“SW 重启后重开同件”。
-- 技能文档 `references/com-quirks.md`、`references/troubleshooting.md` 补重启 PID 变化触发重绑说明；`references/drawing.md` 补 `drawing_pick` 同径孔 `radiusMm` 写法、`drawing_review` `budgetMs/partial`、导出失败 dirty 提示。
+- 技能文档 `references/com-interfaces.md`、`references/troubleshooting.md` 补重启 PID 变化触发重绑说明；`references/drawing.md` 补 `drawing_pick` 同径孔 `radiusMm` 写法、`drawing_review` `budgetMs/partial`、导出失败 dirty 提示。
 - 回归：`regression_binding_rebind_hint.py` 新增 PID 变化场景（含 `PID/重启/rebind_doc:true` 且不含“外部独立进程”）PASS；`regression_t42_dim_text.py` 11/11、`contract.py --check` OK。
 
 ## [未发布] 2026-12-28（V3 工程图 P0：文本覆写 PDF 安全归一 + 风险诊断）
@@ -50,11 +56,11 @@
 - 离线自检 `--check` 3 夹具 12 项 PASS（全成功 / 含失败+坏行+`SHA_MISMATCH`+`FILE_MISSING` / 渲染留 10 处以上 `TODO` 且三态口径齐）。
 # 版本记录
 
-## [未发布] 2026-12-28（T11：`regression_com_quirks.py --live` 实机探针实装并闭环）
+## [未发布] 2026-12-28（T11：`regression_com_interfaces.py --live` 实机探针实装并闭环）
 
-- `scripts/regression_com_quirks.py` 的 `--live` 从「打印 LIVE_SKIPPED」改为真实探针：经桥 `dev_new`→`build`（Ø12 圆草图 + 拉伸 20）→`cosmetic_thread`（M12x1.75/GB/through）造出「装饰螺纹线1」，再以独立进程直连 COM 执行 `FeatureByName` → `Select2(False,0)` → `SelectionManager.GetSelectedObjectCount2(-1)` → `ClearSelection2`，并把顶层 `FirstFeature→GetNextFeature` 链一并枚举做对照；结束 `close save:false` + `doc_delete confirm:true` 断言无残留，前后各打一条 `journal_mark`。
-- 实机结论（SW2025 SP5.0，build 33.5.0）：顶层链 20 项不含该注解特征；`FeatureByName` 取到 `CosmeticThread`；`Select2` 回 True，选择集 1 → 清空后 0。对照项 `feature_by_name_select2` 由「补探针」改判为**已覆盖**（静态统计 已覆盖 10 · 不适用 2 · 补探针 0），`com-quirks.md` 表格与统计同步回填。
-- 探针顺带落定一条新怪癖：动态派发下**无参方法在取属性时即已调用**（`GetTitle`/`FirstFeature`/`GetNextFeature`/`GetTypeName2`），补 `()` 会报 `-2147352573 找不到成员`；带参方法才需要调用。脚本用 `_com_get()` 只取值不调用规避。
+- `scripts/regression_com_interfaces.py` 的 `--live` 从「打印 LIVE_SKIPPED」改为真实探针：经桥 `dev_new`→`build`（Ø12 圆草图 + 拉伸 20）→`cosmetic_thread`（M12x1.75/GB/through）造出「装饰螺纹线1」，再以独立进程直连 COM 执行 `FeatureByName` → `Select2(False,0)` → `SelectionManager.GetSelectedObjectCount2(-1)` → `ClearSelection2`，并把顶层 `FirstFeature→GetNextFeature` 链一并枚举做对照；结束 `close save:false` + `doc_delete confirm:true` 断言无残留，前后各打一条 `journal_mark`。
+- 实机结论（SW2025 SP5.0，build 33.5.0）：顶层链 20 项不含该注解特征；`FeatureByName` 取到 `CosmeticThread`；`Select2` 回 True，选择集 1 → 清空后 0。对照项 `feature_by_name_select2` 由「补探针」改判为**已覆盖**（静态统计 已覆盖 10 · 不适用 2 · 补探针 0），`com-interfaces.md` 表格与统计同步回填。
+- 探针顺带落定一条新行为：动态派发下**无参方法在取属性时即已调用**（`GetTitle`/`FirstFeature`/`GetNextFeature`/`GetTypeName2`），补 `()` 会报 `-2147352573 找不到成员`；带参方法才需要调用。脚本用 `_com_get()` 只取值不调用规避。
 - 未修待评估：`dev_close {doc, delete:true}` 对本次 `dev_new` 建出的件回「既不在草稿账本里也没开着」，收尾只能 `close` + `doc_delete`；dev 账本与实效文档不一致，建议单列观察项。
 
 ## [未发布] 2026-12-28（P10：交付门控 present/defer 状态机与回执 + doc_delete 永久删文档）
@@ -83,12 +89,12 @@
 - 离线回归 `scripts/regression_image_review_ledger.py` 12 项 PASS（临时 run 日志造样本，覆盖计数、错误码、可消解判定、四视图阈值、devPct 优先与参考体积推算、空案例不编均值、since 过滤）。
 - `docs/skills/sw-forge/SKILL.md` 看图建模章补第 7 条：收尾用该脚本记账量效果，不靠印象。
 
-## [未发布] 2026-12-28（T11：COM 双接口 / 底层怪癖静态对照脚本 + 结论回填）
+## [未发布] 2026-12-28（T11：COM 双接口 / 底层差异静态对照脚本 + 结论回填）
 
-- 新增 `scripts/regression_com_quirks.py`：默认离线扫描 `packages/**/*.py`（97 个源文件），按 6 组 12 项既有怪癖假设逐条核对，逐条判「已覆盖 / 不适用 / 补探针 / 待实测」并给证据（文件:行）+ 可选 JSON 报告（`--out`，schema `sw-forge.com-quirks-report.v1`）。组合类用法（如 A 取到对象后立刻 B）只认同窗口内同时出现，注释类事实可退一步按同文件旁注判，两种情况在 `reason` 里分开写。
+- 新增 `scripts/regression_com_interfaces.py`：默认离线扫描 `packages/**/*.py`（97 个源文件），按 6 组 12 项既有接口差异假设逐条核对，逐条判「已覆盖 / 不适用 / 补探针 / 待实测」并给证据（文件:行）+ 可选 JSON 报告（`--out`，schema `sw-forge.com-interfaces-report.v1`）。组合类用法（如 A 取到对象后立刻 B）只认同窗口内同时出现，注释类事实可退一步按同文件旁注判，两种情况在 `reason` 里分开写。
 - `--live` 模式明确打印 `LIVE_SKIPPED`（需要 SolidWorks 空闲窗口 + 临时零件/装配/截图），不静默假装跑过；本轮 SW 被出图任务占用，只跑静态。
 - 静态结论：**已覆盖 9 · 不适用 2 · 补探针 1 · 待实测 0**。不适用两条是本仓不用 `FeatureExtrusion2`（走 `InsertProtrusion*`）与不用 `IMathTransform.ComposeTransform`（走 `spatial.Frame`/`SetTransform`）。唯一补探针是「`FeatureByName` 取到对象后立刻 `Select2`」：本仓只有取对象与分别选面/边，没有该组合，注解类特征（装饰螺纹线在「注解」文件夹）若需选中要补此路径。
-- 结论回填 `docs/skills/sw-forge/references/com-quirks.md` 末尾「T11 双接口 / 底层怪癖静态对照」表；报告落在 `work/logs/com_quirks_report.json`。未改 `sw_com` 默认动态派发路线、未引入 makepy 早绑定路线、未新增工具/op。
+- 结论回填 `docs/skills/sw-forge/references/com-interfaces.md` 末尾「T11 双接口 / 底层差异静态对照」表；报告落在 `work/logs/com_interfaces_report.json`。未改 `sw_com` 默认动态派发路线、未引入 makepy 早绑定路线、未新增工具/op。
 
 ## [未发布] 2026-12-28（T32：交付审计接上文件级本轮新鲜度 artifactsBaseline，补日志盲区）
 
@@ -504,7 +510,7 @@
 
 ## [未发布] 2026-12-22（S1：短 `SKILL.md` + `references/` 按需分层）
 
-`docs\skills\sw-forge\SKILL.md` 从 48,951 B 压到 14,984 B（≤16 KB 目标），只保留入口、铁律、标准工作流、场景路由、109 op 紧凑索引与高频坑速记；把完整 op 参数、失败回滚、实机坑迁入 `docs\skills\sw-forge\references\` 6 个主题文件：`sketch-datum.md` / `feature-edit.md` / `drawing.md` / `delivery-verify.md` / `troubleshooting.md` / `com-quirks.md`（旧主文件技术条目逐条核对保留，`NOTES-internals.md` 仍不装机）。`scripts\install-skill.ps1` 改为目录同步：主 `SKILL.md` + `references\*.md` 逐文件 SHA-256 对比、复制复核并清理目标目录多余 references；`-DryRun` 可预览。`contract.py --check` OK（96 工具 / 109 op / 3 MCP / 13 op-only），装机副本哈希一致。不新增工具/op。
+`docs\skills\sw-forge\SKILL.md` 从 48,951 B 压到 14,984 B（≤16 KB 目标），只保留入口、铁律、标准工作流、场景路由、109 op 紧凑索引与高频坑速记；把完整 op 参数、失败回滚、实机坑迁入 `docs\skills\sw-forge\references\` 6 个主题文件：`sketch-datum.md` / `feature-edit.md` / `drawing.md` / `delivery-verify.md` / `troubleshooting.md` / `com-interfaces.md`（旧主文件技术条目逐条核对保留，`NOTES-internals.md` 仍不装机）。`scripts\install-skill.ps1` 改为目录同步：主 `SKILL.md` + `references\*.md` 逐文件 SHA-256 对比、复制复核并清理目标目录多余 references；`-DryRun` 可预览。`contract.py --check` OK（96 工具 / 109 op / 3 MCP / 13 op-only），装机副本哈希一致。不新增工具/op。
 
 ## [未发布] 2026-12-22（S4：`verify_delivery` 交付证据链 + `delivery_audit fresh_verify`）
 

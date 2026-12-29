@@ -30,7 +30,7 @@ SRC = REPO / "docs" / "skills" / "sw-forge"
 # 进包的文档文件（显式列出；NOTES-internals.md 永不进包）
 INCLUDE = [
     "SKILL.md",
-    "references/com-quirks.md",
+    "references/com-interfaces.md",
     "references/delivery-verify.md",
     "references/drawing.md",
     "references/feature-edit.md",
@@ -102,10 +102,10 @@ GLOBAL_SERIAL_NEW = (
 )
 
 RELOAD_OLD = (
-    r'''8. **改代码后**：改 `packages\core\py\*.py` → `POST /reload`（或 `sw.ps1 -Reload`），下一次 op 自动重建子进程。**改桥本体 `tools\sw-forge-bridge\swd.py` 不归 reload 管**，必须 `sw.ps1 -Down` 再 `-Up`。`reload` 前看 `health.op.name`：有 job 在跑会回 409，不要 force、不要连发。reload 后先跑 `pwsh -NoProfile -File scripts\golden-regression.ps1`（六条链约 25 s），PASS 再继续。新 op 往 `ops_*.py` 加 `@op` 后跑 `python scripts\contract.py --sync`（`--check` 应回 OK）。细则见 `references/com-quirks.md`。'''
+    r'''8. **改代码后**：改 `packages\core\py\*.py` → `POST /reload`（或 `sw.ps1 -Reload`），下一次 op 自动重建子进程。**改桥本体 `tools\sw-forge-bridge\swd.py` 不归 reload 管**，必须 `sw.ps1 -Down` 再 `-Up`。`reload` 前看 `health.op.name`：有 job 在跑会回 409，不要 force、不要连发。reload 后先跑 `pwsh -NoProfile -File scripts\golden-regression.ps1`（六条链约 25 s），PASS 再继续。新 op 往 `ops_*.py` 加 `@op` 后跑 `python scripts\contract.py --sync`（`--check` 应回 OK）。细则见 `references/com-interfaces.md`。'''
 )
 RELOAD_NEW = (
-    r'''8. **重载与改代码后**：调 `POST /reload`（或 `sw.ps1 -Reload`）让下一次 op 自动重建子进程；**改桥本体 `tools\sw-forge-bridge\swd.py` 不归 reload 管**，必须 `sw.ps1 -Down` 再 `-Up`。`reload` 前看 `health.op.name`：有 job 在跑会回 409，不要 force、不要连发。细则见 `references/com-quirks.md`。'''
+    r'''8. **重载与改代码后**：调 `POST /reload`（或 `sw.ps1 -Reload`）让下一次 op 自动重建子进程；**改桥本体 `tools\sw-forge-bridge\swd.py` 不归 reload 管**，必须 `sw.ps1 -Down` 再 `-Up`。`reload` 前看 `health.op.name`：有 job 在跑会回 409，不要 force、不要连发。细则见 `references/com-interfaces.md`。'''
 )
 
 TRANSFORMS: dict[str, list[tuple[str, str, int]]] = {
@@ -133,14 +133,14 @@ TRANSFORMS: dict[str, list[tuple[str, str, int]]] = {
         ),
         ("### 首选：豆包自定义连接器（MCP）", "### 首选：本地 MCP 连接器（STDIO）", 1),
         (
-            r'''- 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」；仍报清 `%TEMP%\sw_forge_mcp.lock` 的遗留 `python forge_mcp.py`。连接器页按钮不刷新是客户端怪癖。完整 PowerShell 示例与桥异常处理见 `references/com-quirks.md`。''',
-            r'''- 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 重启你的 MCP 客户端会话；仍报清 `%TEMP%\sw_forge_mcp.lock` 的遗留 `python forge_mcp.py`。完整 PowerShell 示例与桥异常处理见 `references/com-quirks.md`。''',
+            r'''- 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」；仍报清 `%TEMP%\sw_forge_mcp.lock` 的遗留 `python forge_mcp.py`。连接器页按钮不刷新是客户端差异。完整 PowerShell 示例与桥异常处理见 `references/com-interfaces.md`。''',
+            r'''- 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 重启你的 MCP 客户端会话；仍报清 `%TEMP%\sw_forge_mcp.lock` 的遗留 `python forge_mcp.py`。完整 PowerShell 示例与桥异常处理见 `references/com-interfaces.md`。''',
             1,
         ),
         (GLOBAL_SERIAL_OLD, GLOBAL_SERIAL_NEW, 1),
         (RELOAD_OLD, RELOAD_NEW, 1),
     ],
-    "references/com-quirks.md": [
+    "references/com-interfaces.md": [
         ("### 首选：豆包自定义连接器（MCP）", "### 首选：本地 MCP 连接器（STDIO）", 1),
         (
             r'''- 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」，别再开一个；仍报就清掉 `%TEMP%\sw_forge_mcp.lock` 里遗留的 `python forge_mcp.py` 再重启。''',
@@ -148,7 +148,7 @@ TRANSFORMS: dict[str, list[tuple[str, str, int]]] = {
             1,
         ),
         (
-            r'''- 连接器页按钮点了不刷新、红标「运行失败」是客户端怪癖：请求其实已发出，点「重新启动」即恢复。''',
+            r'''- 连接器页按钮点了不刷新、红标「运行失败」是客户端行为：请求其实已发出，点「重新启动」即恢复。''',
             r'''- MCP 客户端显示「运行失败」或按钮不刷新时，重启客户端会话即可恢复。''',
             1,
         ),
