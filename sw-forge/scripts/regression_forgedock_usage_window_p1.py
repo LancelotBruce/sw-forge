@@ -191,11 +191,57 @@ def test_heat_thresholds() -> None:
     assert skilltree.heat_bin_labels("failure", "7")[-1] == "30+"
 
 
+def test_read_cap_and_partial_line() -> None:
+    """单次轮询读盘有上限，积压靠后续轮询追平；无换行的半行不计入。"""
+    with tempfile.TemporaryDirectory(prefix="swusage-cap-") as tmp:
+        root = Path(tmp)
+        logs = root / "logs"
+        logs.mkdir()
+        run = logs / "run-cap.jsonl"
+        state_path = root / "forge-dock-usage.json"
+        t = f"{_day(0)} 12:00:00"
+        run.write_text(json.dumps({"kind": "session", "run": "r", "seq": 1, "t": t}) + "\n",
+                       encoding="utf-8")
+        counter = usagestats.UsageCounter(logs, state_path, excluded_ops=set(),
+                                         tool_mapper=lambda raw: raw)
+        assert counter.poll()["total"] == 0
+
+        lines = [json.dumps({"kind": "op", "op": "inspect", "ok": True, "ms": 1,
+                             "t": t, "seq": i + 2, "code": "", "msg": ""}) for i in range(7000)]
+        blob = ("\n".join(lines) + "\n").encode("utf-8")
+        assert len(blob) > usagestats.MAX_FILE_READ_PER_POLL * 2, len(blob)
+        with run.open("ab") as fh:
+            fh.write(blob)
+
+        first = counter.poll()
+        gen1 = first["total"]
+        offset1 = counter._state["files"][str(run.resolve())]["offset"]
+        assert 0 < gen1 < 7000, gen1
+        assert offset1 <= len(run.read_bytes()), offset1
+        # 读盘到上限后回退到最后一个换行边界，偏移量允许比上限少一条行的长度
+        assert offset1 >= usagestats.MAX_FILE_READ_PER_POLL - 4096, offset1
+
+        polls = 1
+        while counter.poll()["total"] < 7000 and polls < 20:
+            polls += 1
+        assert counter.poll()["total"] == 7000, (counter.snapshot()["total"], polls)
+
+        # 半行（无换行）先留住，补齐换行后才计数
+        with run.open("ab") as fh:
+            fh.write(json.dumps({"kind": "op", "op": "inspect", "ok": True, "ms": 1,
+                                 "t": t}).encode("utf-8"))
+        assert counter.poll()["total"] == 7000
+        with run.open("ab") as fh:
+            fh.write(b"\n")
+        assert counter.poll()["total"] == 7001
+
+
 def main() -> int:
     cases = [
         ("windows+poll+reset", test_windows_and_persistence),
         ("v1 migration keeps totals", test_v1_migration_keeps_totals),
         ("heat thresholds per range", test_heat_thresholds),
+        ("read cap + partial line", test_read_cap_and_partial_line),
     ]
     ok = all([_run_case(name, fn) for name, fn in cases])
     print("RESULT:", "PASS" if ok else "FAIL")

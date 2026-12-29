@@ -398,6 +398,221 @@ def t21():
         assert "BAD_REQUEST" in str(exc), str(exc)
 
 
+# ---- 采集路径等价（mock COM）：按需采集只许少调 COM，不许改验收结论 --------------------------
+# hole_observations(specs=...) 先按轴线/直径/box 粗筛圆柱面，再只对候选面采 edges/area。
+# 下面用假 COM 对象（不连 SolidWorks，只实现实际会碰的方法）验证：结构、候选面细节、
+# evaluate 结果与全量采集一致；非候选面不采 edges/area；关键 COM 调用次数下降。
+
+MM = 0.001
+_CALLS = {}
+
+
+def _bump(name):
+    _CALLS[name] = _CALLS.get(name, 0) + 1
+
+
+class _Obj:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+class _Surf:
+    def __init__(self, kind, params=()):
+        self.IsPlane = kind == "plane"
+        self.IsCylinder = kind == "cylinder"
+        self.IsCone = kind == "cone"
+        self.IsSphere = kind == "sphere"
+        self.IsTorus = kind == "torus"
+        self.CylinderParams = params
+
+
+class _Curve:
+    def __init__(self, circle, center_mm, radius_mm):
+        self.IsCircle = circle
+        self.IsLine = not circle
+        self.CircleParams = ((center_mm[0] * MM, center_mm[1] * MM, center_mm[2] * MM,
+                              0.0, 0.0, 1.0, radius_mm * MM) if circle else ())
+
+    def GetLength(self, lo, hi):
+        _bump("Curve.GetLength")
+        return 2 * math.pi * self.CircleParams[6] if self.IsCircle else 0.02
+
+    def Evaluate2(self, u, v):
+        _bump("Curve.Evaluate2")
+        c = self.CircleParams
+        return (c[0], c[1], c[2])
+
+
+class _Vertex:
+    def __init__(self, p_mm):
+        self._p = p_mm
+
+    def GetPoint(self):
+        _bump("Vertex.GetPoint")
+        return (self._p[0] * MM, self._p[1] * MM, self._p[2] * MM)
+
+
+class _Loop:
+    def __init__(self, face):
+        self._face = face
+
+    def GetFace(self):
+        return self._face
+
+
+class _CoEdge:
+    def __init__(self, face):
+        self._face = face
+
+    def GetLoop(self):
+        _bump("CoEdge.GetLoop")
+        return _Loop(self._face)
+
+
+class _Edge:
+    def __init__(self, circle, z_mm, center_mm, r_mm, adj=None):
+        self._circle = circle
+        self._center = (center_mm[0], center_mm[1], z_mm)
+        self._r = r_mm
+        self._adj = adj or []
+
+    def GetCurveParams3(self):
+        _bump("Edge.GetCurveParams3")
+        return _Obj(UMinValue=0.0, UMaxValue=6.283 if self._circle else 1.0)
+
+    def GetCurve(self):
+        _bump("Edge.GetCurve")
+        return _Curve(self._circle, self._center, self._r)
+
+    def GetStartVertex(self):
+        _bump("Edge.GetStartVertex")
+        p = self._center
+        return _Vertex((p[0] + self._r, p[1], p[2]) if self._circle else p)
+
+    def GetEndVertex(self):
+        _bump("Edge.GetEndVertex")
+        p = self._center
+        return _Vertex((p[0] - self._r, p[1], p[2]) if self._circle else p)
+
+    def GetCoEdges(self):
+        _bump("Edge.GetCoEdges")
+        return [_CoEdge(f) for f in self._adj]
+
+
+class _Face:
+    def __init__(self, kind, params=None, feature="F", box_m=None, area_m2=None, edges=None):
+        self._surf = _Surf(kind, params)
+        self._feat = _Obj(Name=feature)
+        self._box_m = box_m or [0.0] * 6
+        self._area_m2 = 0.01 if area_m2 is None else area_m2
+        self._edges = edges or []
+
+    def GetSurface(self):
+        _bump("Face.GetSurface")
+        return self._surf
+
+    def GetFeature(self):
+        _bump("Face.GetFeature")
+        return self._feat
+
+    def GetBox(self):
+        _bump("Face.GetBox")
+        return self._box_m
+
+    def GetArea(self):
+        _bump("Face.GetArea")
+        return self._area_m2
+
+    def GetEdges(self):
+        _bump("Face.GetEdges")
+        return self._edges
+
+
+class _Body:
+    def __init__(self, faces):
+        self._faces = faces
+
+    def GetFaces(self):
+        return self._faces
+
+
+class _Doc:
+    def __init__(self, bodies):
+        self._bodies = bodies
+
+    def GetBodies2(self, *args):
+        return self._bodies
+
+
+def _mock_cyl_face(x_mm, y_mm, r_mm, ztop_mm, depth_mm, feature="孔1"):
+    """轴沿 -Z、中心 (x,y)、顶面 z=ztop 的圆柱孔面；带上下圆边 + 一条接缝直边。"""
+    adj = [_Face("plane", box_m=[0, 0, 0, 0.01, 0.01, 0.001], feature="端面")]
+    edges = [
+        _Edge(True, ztop_mm, (x_mm, y_mm), r_mm, adj),
+        _Edge(True, ztop_mm - depth_mm, (x_mm, y_mm), r_mm, adj),
+        _Edge(False, ztop_mm, (x_mm, y_mm), r_mm, []),
+    ]
+    params = (x_mm * MM, y_mm * MM, ztop_mm * MM, 0.0, 0.0, -1.0, r_mm * MM)
+    box_m = [(x_mm - r_mm) * MM, (y_mm - r_mm) * MM, (ztop_mm - depth_mm) * MM,
+             (x_mm + r_mm) * MM, (y_mm + r_mm) * MM, ztop_mm * MM]
+    return _Face("cylinder", params=params, feature=feature, box_m=box_m,
+                 area_m2=(2 * math.pi * r_mm * depth_mm) * 1e-6, edges=edges)
+
+
+def _mock_scene():
+    """1 个目标孔（z=170 深 18）+ 1 个同轴远孔（z=20，应被粗筛排除）+ 40 个无关孔 + 30 个平面。"""
+    faces = [_mock_cyl_face(0, 0, 3.3, 170, 18, "切除133"),
+             _mock_cyl_face(0, 0, 3.3, 20, 18, "远处孔")]
+    faces += [_mock_cyl_face(100 + i * 10, 50, 3.3, 20, 18, "无关孔%d" % i) for i in range(40)]
+    faces += [_Face("plane", feature="平面%d" % i) for i in range(30)]
+    return _Doc([_Body(faces)])
+
+
+_MOCK_SPEC = {"name": "V4-10xM8", "axis": [0, 0, -1], "diameterMm": 6.6,
+              "depthMm": 18, "positions": [[0, 0, 170]]}
+
+
+def _collect_pair():
+    import sw_read
+    specs = ha.normalize_specs(_MOCK_SPEC)
+    doc = _mock_scene()
+    _CALLS.clear()
+    full = sw_read.hole_observations(doc)
+    full_calls = dict(_CALLS)
+    _CALLS.clear()
+    focused = sw_read.hole_observations(doc, specs=specs)
+    focus_calls = dict(_CALLS)
+    return specs, full, focused, full_calls, focus_calls
+
+
+@test("22_lazy_collection_matches_full_structure_and_evaluate")
+def t22():
+    specs, full, focused, _fc, _gc = _collect_pair()
+    assert full["faceCount"] == focused["faceCount"], (full["faceCount"], focused["faceCount"])
+    assert full["cylinderFaceCount"] == focused["cylinderFaceCount"] == 42, (
+        full["cylinderFaceCount"], focused["cylinderFaceCount"])
+    assert len(full["cylinders"]) == len(focused["cylinders"])
+    target_full = [c for c in full["cylinders"] if c["featureName"] == "切除133"][0]
+    target_focus = [c for c in focused["cylinders"] if c["featureName"] == "切除133"][0]
+    assert target_full == target_focus, (target_full, target_focus)
+    assert len(target_focus["edges"]) == 3 and target_focus["areaMm2"] is not None, target_focus
+    res_full = ha.evaluate(specs, full)
+    res_focus = ha.evaluate(specs, focused)
+    assert res_full == res_focus, (res_full, res_focus)
+    assert res_full["pass"] is True and res_full["accepted"] == 1, res_full
+
+
+@test("23_lazy_collection_prunes_non_candidates_and_cuts_com_calls")
+def t23():
+    _specs, _full, focused, full_calls, focus_calls = _collect_pair()
+    far = [c for c in focused["cylinders"] if c["featureName"] == "无关孔0"][0]
+    assert far["edges"] == [] and far["areaMm2"] is None, far
+    assert far["axisOriginMm"] and far["radiusMm"] == 3.3 and far["boxMm"], far
+    for key in ("Edge.GetCurve", "Edge.GetCurveParams3", "Face.GetEdges", "Face.GetArea",
+                "Face.GetFeature", "Edge.GetCoEdges", "CoEdge.GetLoop"):
+        assert focus_calls.get(key, 0) < full_calls.get(key, 0), (key, full_calls, focus_calls)
+
+
 def main():
     ok = bad = 0
     for name, fn in TESTS:
