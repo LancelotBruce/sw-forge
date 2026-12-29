@@ -10,7 +10,7 @@
 - 草图编辑态保护：`sketch`/`sketch_face` 的约束/尺寸以及 `sketch_convert`/`sketch_offset`/`sketch_mirror` 会在关键步骤检查 `ActiveSketch`；编辑态丢失时自动重进已知草图并在回包 `editState`/`editGuard` 标记 `recovered:true`，无法重进直接抛 `SKETCH_NOT_ACTIVE`，不会静默当成功
 - `capture` 验收界面状态：`scope=window` 抓 SolidWorks 主窗整窗，`scope=statusbar` 抓窗口底部状态栏（`status_height` 默认 140）；不自动进/退草图编辑态，验收“完全定义”需先进入草图编辑态
 - `plane` — 基准面（`on` `distance_mm` `axis` `angle_deg` `flip` `mid` `parallel_to` `tangent_to` `through_mm` `at_mm` `curve` `point`）
-- `axis` — 基准轴（`refs`）；`sketch_face` — 面上开草图（`face_point_mm` `face_normal` `entities` `constraints` `dimensions`）
+- `axis` — 基准轴（`refs`）；`sketch_face` — 面上开草图（`face_point_mm` `face_normal` `entities` `constraints` `dimensions`）。**NO_FACE 诊断（2026-12-30 实机）**：`err.data` 带 `faceTypeCounts`、`nonPlanarCandidates`、`nonPlanarCandidatesNormalMismatch`、`planarCandidatesNearPoint`、`planarCandidatesNormalMismatch` 与 `recommendedOffsetPlane`（`{op:"plane",parallel_to:{on:"top"},through_mm:[...],thenUse}`）；法向不匹配/点在圆柱等非平面上时列出圆柱候选并建议偏移基准面。**注意选择仍按平面 bbox 距离+法向，若点靠近圆角/圆柱但法向命中某斜平面，可能选中远处平面；实机验证非平面时传不匹配任何平面的法向并核对 `face_center_mm`。**
 - `sketch_lengths` — 草图段长求和 mm（`name`）
 - `ref_geometry` — 参考几何显示开关（`action`:status/hide/show/set、`kinds`…）
 **纯图像参考（2，不碰 COM，依赖 Pillow）**

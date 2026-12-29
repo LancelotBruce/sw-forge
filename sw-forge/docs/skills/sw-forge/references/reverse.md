@@ -36,6 +36,25 @@
 3. **测量与校核**：尺寸、间隙、壁厚、角度用 `sw_forge_measure_mesh`（`part/section/closest/gap/thickness/angle`）；参考一致性用 `sw_reference_check` / `sw_mesh_shape_compare`；模板特征树/尺寸用 `template_reverse`。
 4. **脚本只补未覆盖环节**：只有现成工具未覆盖且必须写脚本的环节（如自定义算法实验）才写脚本，并必须引用/对照上述工具回执（输入文件、参数、关键数值、图件）；不得用脚本结果替代工具预检，更不能跳过工具直接拟合出数。
 
+## 多实体/一体成型 STL：先隔离测量，再做配合审计（T60）
+
+原文件是多零件但按“一体成型/就位”导出时，配合空隙可能只有 0.2 mm 级、局部还有 0.5 mm 级过盈；只看 `solids=3` 或把导入体当并列零件，会把已插合的轴当孔壁测。2026-12-29 平板支架实测复盘后新增以下 op（2026-12-30 SW2025 实机已验证 `body_isolate`/`probe_fit`/`ray_fit`；`probe_fit` 输出 `sanity` 量级自检与 `qualityWarnings`，拟合用 RANSAC 圆并统计 `insidePointCount/outlierPointCount/outlierMaxResidualMm`；`mesh_import/status` 字段、`fit_audit`、`reverse_compare`、`clearance_scan` 仍待完整实机样本）：
+
+- **`mesh_import` 回包带 `bodyCount` / `bodies[]` / `overlapPairs[]` / `bodySummaryHint`**：导入 `MacroFeature` 图形参考体时也可能已有实体 Body；看到 `overlapPairs` 非空先怀疑已插合/一体成型。`status` 会顺带返回活动文档的 `bodies`、`overlapPairs`、`bodySummaryHint`（失败时降级为 `bodyManifestError`，不阻断 status）。
+- **`body_isolate`**：`{doc, action:"only"|"hide"|"show"|"all"|"list", bodies|bodyFilter}` 按索引或名称片段只显示/隐藏/恢复 Body；用于人工观察或者 `probe_fit` 前的隔离。
+- **`probe_fit`（别名 `ray_fit`）**：`SelectByRay` + `GetTessTriangles(False)` 采样后拟合。径向模式 `{doc, bodyFilter, mode:"hole"|"shaft", axisPointMm, axis, samples, axialOffsets?, startRadiusMm?, flatTolMm?}` 自动隔离其它 Body，按射线交点拟合圆/圆弧+平边/平面，回包 `fit.circle.diameterMm/centerMm/maxResidualMm/confidence`、`fit.flats[]`（距心、对边总高、弦长、残差）与 `hitRate`；轴向/单射线模式 `{mode:"axial"|"ray", originMm, direction|axis, bothDirections?}` 用于量孔深/端面位置。**必须给 `bodyFilter`，否则会命中其它实体**。
+- **`fit_audit`**：`{features:[{id, kind:"hole"|"shaft", body?, centerMm, axis, diameterMm, rangeMm|startMm/endMm|depthMm, maxDiameterMm?, flatHeightMm?}], axisTolDeg?, offsetTolMm?, allowInterference?, maxInterferenceMm?, requireInsertion?}`。纯离线同轴配对，回包 `pairs[]` 含 `radialClearanceMm`、`diametralClearanceMm`、`insertionMm`、`holeBottomRemainMm`、`ribInterferenceMm`、`flatClearanceMm`、`interferenceRegions` 与 `status`（`clearance` / `interference` / `allowed_interference` / `coaxial_no_insertion`）。同一轴线上串多个孔时，`requireInsertion:true` 只保留有插入量的配合对，不把共线未插入孔算配对。
+- **`reverse_compare`**：`{source, target, sourceComponent?, targetComponent?, sections?, features?, volumeTolPct?, bboxTolMm?, sectionTolMm?, sectionAreaTolPct?, featureTolMm?, featureTolPct?}`。`source`/`target` 可以是网格文件、JSON 清单（含 `volumeMm3`/`bboxMm` 或 `bboxMinMm`/`bboxMaxMm`）或带 `path` 的对象；网格-网格且未给 `sections` 时默认比 z 中位截面。输出 `passed`/`verdict`/`checks[]`/`failedChecks[]`，失败以 `passed:false` 返回不抛异常。用于“定稿重建后自动对比源 Body 和目标零件”的体积、bbox、关键截面、孔轴特征门禁。
+- **`clearance_scan`**：`{path|paths|parts:[{name, path, component?}], allowedInterference:[{a,b,maxInterferenceMm,reason?}], motions:[{part, against?, axisPointMm, axis, startDeg, endDeg, stepDeg|steps}]}`。单 STL 多壳自动拆成多个 part；静态对输出 `status`（`clearance` / `contact` / `unexpected_interference` / `allowed_interference`）与 `minClearanceMm`/`penetrationApproxMm`；旋转扫掠输出每个角度最小间隙、首次碰撞角、碰撞对与 `collisionZones`，顶层 `needsFilletZones` 按网格聚出需要倒圆/倒角或调整折叠姿态的区域。**注意**：`point_in_mesh` 会过滤贴面边界点，共面接触判 `contact` 不算干涉；网格采样判定是近似碰撞，只作工程提示，最终仍需实机/切片复核。
+
+### T60 平板支架示例参数（来源：源 STL 在 SW2025 重导入实测）
+
+- 主体框架下位左右孔：`centerMm` y=53,z=4，x=64.8/84.8，Ø4.0，`rangeMm:[0,5]`。
+- 滑动托板左右轴：Ø3.6，y=53,z=4，x=66.3/84.3，`rangeMm:[0,4]`，防脱筋 `maxDiameterMm:5.0`（对 Ø4 孔单边名义过盈 0.5 mm，待确认是设计过盈还是加圆角让位）。
+- 主体框架中位左右孔：y=94,z=4，x=29.3/119.3，Ø5.0，`rangeMm:[0,6]`。
+- 后支撑轴头：Ø4.6 被 z=0/z=4 两平面削平至 `flatHeightMm:4.0`，中心 x=176.6,z=2.0，装 Ø5 孔单边圆间隙 0.2 mm、削平面处 0.5 mm；先 `probe_fit` 核 `flats[]`，再填进 `fit_audit`。
+- 典型顺序：`mesh_import`（看 `bodies`/`overlapPairs`）→ `body_isolate {action:"only", bodies:1}`（或直接 `probe_fit` 带 `bodyFilter`）→ `probe_fit {mode:"hole"/"shaft", ...}` 量孔径/轴径/削平 → 把实测填 `features` 跑 `fit_audit` → 重建后用 `reverse_compare` 做体积/bbox/截面/孔轴门禁 → 装配后 `clearance_scan` 查折叠扫掠与需要圆润避让的区域。
+
 ## reference_check 的通用规则
 
 - **参考不是固定文件类型**：`references` 每项可以是路径字符串，或 `{path, id?, kind?, role?, component?, views?, checks?, options?}`；`kind` 默认按后缀自动识别，也可显式指定。

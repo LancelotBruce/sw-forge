@@ -11,8 +11,8 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 > 日志边界：实时监控/告警由 ForgeDock 客户端负责；Agent 不持续轮询，只在失败或需历史证据时按需查一次（`health_check` / `journal` / `GET /log?n=50`）。要一次看清近期故障，用只读 `journal {source:"faults", hours:24}`（可选 `op` / `code` / `tail` / `runs`），直接给按 op/错误码汇总、近期失败样本、构建步骤失败、桥异常与提示音/弹窗告警，不需要自己扫日志。
 
 <!-- support-levels:start -->
-> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 91 / beta 15 / experimental 0 / deprecated 0 · op stable 121 / beta 24 / experimental 1 / deprecated 0 · 合计 stable 212 / beta 39 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
-> 非 stable：`blender_convert`(beta)、`cad_to_mesh`(beta)、`diag_clear`(beta)、`diag_tint`(beta)、`doc_delete`(beta)、`feat_edit`(beta)、`feat_flex`(beta)、`feat_rib`(beta)、`feat_sweep_cut`(beta)、`final_rebuild`(beta)、`import_step`(beta)、`mesh_components`(beta)、`mesh_convert`(beta)、`mesh_repair`(beta)、`mesh_shape_compare`(beta)、`mesh_slice`(beta)、`mesh_to_surface`(experimental)、`mesh_tooth_profile`(beta)、`mesh_views`(beta)、`motion`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`reference_check`(beta)、`sw_blender_convert`(beta)、`sw_cad_to_mesh`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`sw_forge_motion`(beta)、`sw_import_step`(beta)、`sw_mesh_components`(beta)、`sw_mesh_convert`(beta)、`sw_mesh_repair`(beta)、`sw_mesh_shape_compare`(beta)、`sw_mesh_slice`(beta)、`sw_mesh_tooth_profile`(beta)、`sw_mesh_views`(beta)、`sw_reference_check`(beta)、`template_reverse`(beta)、`win_frame`(beta)。
+> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 91 / beta 16 / experimental 0 / deprecated 0 · op stable 121 / beta 31 / experimental 1 / deprecated 0 · 合计 stable 212 / beta 47 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
+> 非 stable：`blender_convert`(beta)、`body_isolate`(beta)、`cad_to_mesh`(beta)、`clearance_scan`(beta)、`diag_clear`(beta)、`diag_tint`(beta)、`doc_delete`(beta)、`dwg_balloon`(beta)、`feat_edit`(beta)、`feat_flex`(beta)、`feat_rib`(beta)、`feat_sweep_cut`(beta)、`final_rebuild`(beta)、`fit_audit`(beta)、`import_step`(beta)、`mesh_components`(beta)、`mesh_convert`(beta)、`mesh_repair`(beta)、`mesh_shape_compare`(beta)、`mesh_slice`(beta)、`mesh_to_surface`(experimental)、`mesh_tooth_profile`(beta)、`mesh_views`(beta)、`motion`(beta)、`probe_fit`(beta)、`ray_fit`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`reference_check`(beta)、`reverse_compare`(beta)、`sw_blender_convert`(beta)、`sw_cad_to_mesh`(beta)、`sw_dwg_balloon`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`sw_forge_motion`(beta)、`sw_import_step`(beta)、`sw_mesh_components`(beta)、`sw_mesh_convert`(beta)、`sw_mesh_repair`(beta)、`sw_mesh_shape_compare`(beta)、`sw_mesh_slice`(beta)、`sw_mesh_tooth_profile`(beta)、`sw_mesh_views`(beta)、`sw_reference_check`(beta)、`template_reverse`(beta)、`win_frame`(beta)。
 <!-- support-levels:end -->
 
 ## 建模规范（条 1–13）
@@ -43,7 +43,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 
 ### 首选：豆包自定义连接器（MCP）
 
-`forge_mcp.py` 默认把全部 **146 个 op** 包成 **3 个 `sw_*` 工具**（发现网关；旧 8 入口仍可 `tools/call`，`SW_FORGE_MCP_DISCOVERY=full` 回退旧 8 工具直出）。STDIO 托管，不用端口；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`。
+`forge_mcp.py` 默认把全部 **153 个 op** 包成 **3 个 `sw_*` 工具**（发现网关；旧 8 入口仍可 `tools/call`，`SW_FORGE_MCP_DISCOVERY=full` 回退旧 8 工具直出）。STDIO 托管，不用端口；日志 `$SW_FORGE_WORK\logs\forge_mcp.log`。
 
 | 工具 | 干什么 |
 |---|---|
@@ -56,7 +56,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 - `sw_build` 建模主入口（`steps[]`: sketch/plane/extrude/cut/revolve/loft/sweep；`atomic=true`；`plan:true`→`plan_digest`）。
 - `sw_feat` 特征（圆角/倒角/抽壳/镜像/阵列/孔/编辑等）；`sw_param` 尺寸/方程/配置；`sw_measure` 实体数→体积→bbox→画面。
 - `sw_view` `view`/`capture`；`args.section` 可选 true/`"auto"`/基准面名/对象（自动开剖→拍→关→还原视角）；`args.tint` 可选 true/`"faces"`/`"bodies"`/对象（拍前临时着色、拍后恢复正式外观）。
-- `sw_op` 兜底：任意 op 名 + 参数，146 个全覆盖；写 op 同样认 `plan`/`plan_digest`。
+- `sw_op` 兜底：任意 op 名 + 参数，153 个全覆盖；写 op 同样认 `plan`/`plan_digest`。
 
 ### 兜底：本地 HTTP 桥
 
@@ -119,15 +119,15 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 | 定稿重建草稿 `final_rebuild`（草稿瘦身为定稿：`plan`/`rebuild`/`verify`/`apply`） | `references/final-rebuild.md` |
 | MCP/HTTP 桥入口、reload/重启桥、COM 批量、`win_frame`、底层 API 雷区 | `references/com-quirks.md` |
 
-## op 速查（146 个）
+## op 速查（153 个）
 
 > 所有 op 可用 `sw_op`/`sw_call_tool`；写 op 认 `plan`/`plan_digest`；参数细节查上表对应 reference。
 
 - **core（63）**：文档/视图/属性 `status` `census` `new` `open` `close` `save` `export` `inspect` `view` `capture` `section` `drawing` `get_props` `set_props` `material` `materials` `units` `ref_geometry`；诊断 `diag_tint` `diag_clear`；只读检查 `check_retention`；ForgeDock 特征树读取 `doc_tree`；建模 `build` `sketch_face` `sketch_convert` `sketch_offset` `sketch_mirror` `sketch_lengths` `dimension` `plane` `axis` `combine`；装配/运动/日志 `assembly` `interference` `bom` `study` `motion` `journal` `journal_mark`；离线/证据 `file_index` `file_rename` `file_folder` `measure` `library_part` `lookup_api` `ref_trace` `ref_overlay` `delivery_audit` `verify_delivery` `bug_report` `template_reverse`；自检/恢复 `selftest` `health_check` `recover`；撤销/窗口/开发闸 `undo` `redo` `win_frame` `dev_new` `dev_list` `dev_close` `dev_gate` `doc_delete` `final_rebuild`
 - **feature（32）**：`probe` `list_edges` `feat_pick` `feat_fillet` `feat_chamfer` `feat_shell` `feat_draft` `feat_edit` `feat_mirror` `feat_pattern` `feat_rib` `feat_helix` `feat_sweep_cut` `feat_dome` `feat_flex` `feat_move_body` `feat_project_curve` `feat_split_line` `feat_hole` `hole_std` `hole_table` `hole_wizard` `hole_wizard_table` `thread` `thread_table` `cosmetic_thread` `feat_delete` `feat_rename` `sketch_cleanup` `sketch_info` `feat_suppress` `feat_unsuppress`
-- **drawing（18）**：`drawing_title` `drawing_annotate` `drawing_section` `drawing_export` `drawing_pick` `drawing_dimension` `drawing_dimensions` `drawing_tolerance` `drawing_roughness` `drawing_datum` `dwg_bom` `dwg_read_bom` `dwg_sheet` `dwg_detail_view` `gb_lookup` `drawing_check` `drawing_review` `drawing_gtol`
+- **drawing（19）**：`drawing_title` `drawing_annotate` `drawing_section` `drawing_export` `drawing_pick` `drawing_dimension` `drawing_dimensions` `drawing_tolerance` `drawing_roughness` `drawing_datum` `dwg_bom` `dwg_read_bom` `dwg_sheet` `dwg_detail_view` `gb_lookup` `drawing_check` `drawing_review` `dwg_balloon` `drawing_gtol`
 - **surface（10）**：`surf_revolve` `surf_sweep` `surf_loft` `surf_fill` `surf_net_blend` `surf_stitch` `surf_thicken` `surf_planar` `surf_extrude` `surf_trim`
-- **mesh（14）**：`mesh_import` `mesh_info` `mesh_compare` `mesh_to_surface` `mesh_components` `mesh_slice` `mesh_views` `mesh_shape_compare` `mesh_convert` `mesh_repair` `cad_to_mesh` `import_step` `blender_convert`（休眠软标记） `mesh_tooth_profile`
+- **mesh（20）**：`mesh_import` `mesh_info` `mesh_compare` `mesh_to_surface` `mesh_components` `mesh_slice` `mesh_views` `mesh_shape_compare` `mesh_convert` `mesh_repair` `cad_to_mesh` `import_step` `blender_convert`（休眠软标记） `mesh_tooth_profile` `body_isolate` `clearance_scan` `fit_audit` `probe_fit` `ray_fit` `reverse_compare`
 - **param（5）**：`param_list` `param_set` `param_config` `param_equation` `param_check`（后四项带 `dormant` 软标记）
 - **sheetmetal（1）**：`sheet_metal`（休眠）
 - **analysis（3）**：`dfm_review` `dfm_profiles` `reference_check`（休眠软标记）
@@ -142,3 +142,4 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 - 工程图：视图名中英文均可；`View.Position` 米；首次存盘可能 >40s；看 `titleApplied`/`titleLinks.notes.verified`；`drawing_review` 可传 `expectedViewCount`/`expectedViews`/`expectTitle`。详见 `references/drawing.md`。
 - 交付/运行：`verify_delivery reopen:true` 耗时随面数/COM 冷热波动（112 面件 counts 快照 + 只读阶段 `command_batch` 后内部约 12.5 s / 墙钟约 16 s，默认 `diag:"counts"` 只统计面/边/顶点数；仍可传 `fast`/`true` 做逐面 partial/全量诊断），回执 `commandBatch` 看 `fallback`/`skipped[].reason`（`com_in_progress`=SW 被别的命令占着，耗时回到 15s 级先查它；实机 golden 被并发打断时脚本会按 `-BusyWaitSec`（默认 120s）等空闲并拿桥 `/lease` 独占窗口（`/health.lease` 看谁占着，lease 生效时别人的 `/op` 回 `BUSY:lease:true`）；`status` 遇 BUSY 是桥被占用，不是 SW 未连接。`_COM_BATCH_SKIP` 内或绕过 `run_op` 的只读 COM 扫描也必须显式包 `command_batch`，close/open/save 留在批量外），超 25 s 回 `pending` 按 jobId 轮询；改字节即 `DELIVERY_STALE`；交付门控 `delivery_audit action=status/present/defer`（回执写 `delivery-gate.json`，仅 pass/warn 且无 blocker 可 present，改文件即过期为 stale）；`feat_delete` 删实体用 `bodies`/`body_indices` 且不能与 `names` 混用；`doc_delete` 永久删文档必须 `confirm=true` 且拒绝脏/仍打开（或 `close:true` 关干净件）；被占用名另存会静默 `SAVE_FAILED`；`inspect diag:auto` >150 面跳过非失败；`units` 写后要 `save`；COM 批量自动开启，强杀遗留由 `status` 恢复。详见 `references/delivery-verify.md`、`references/troubleshooting.md`、`references/com-quirks.md`。
 - 运动/装配：`sw_forge_motion`（归 core 装配域）只作用装配体，证据以 `Transform2` 为准，`SaveToAVI` 恒 false；`set_config` 配时长/帧率/`play_mode=normal|loop|reciprocate`；`rotary_motor` 方向/位置/承载面取转子自身圆柱面，`rpm` 由 op 换算 rad/s 写入 `ConstantSpeedMotor`；重开文档后 `play calculate:true from_start:true`；**逆向先工具后脚本**（拆件→切片/`measure kind=section`→齿形识别/参考核验，工具未覆盖才写脚本并引用回执）；先搭完配合再 `gear_check`（干涉污染 `Select2`），隐藏 `MateGearDim` 用 `SelectByID2(name,"MATE")` 或 `gear_mate`；行星齿轮系 **4 gear 足够**（勿强求 6 gear、勿给行星架加限位防支路），**reverse 以实际驱动方向为准**，**运动副保存用 `save rebuild:false`（内部 `Save2(1)` 免重建）**，**干涉后关闭重开并带 `rebind_doc:true`**。详见 `references/reverse.md`「行星齿轮系运动副示例」。
+- 多实体/一体成型 STL（T60，部分实机验证 2026-12-30：`probe_fit/ray_fit` 圆拟合与量级自检、`sketch_face` NO_FACE 诊断、`cut` 显式 direction 阻断/回滚/`directionSummary` 已在 SW2025 实测；mate 回包字段离线回归 PASS，`fit_audit`/`reverse_compare`/`clearance_scan` 实机待补）：`mesh_import`/`status` 回包看 `bodies[]`/`overlapPairs[]`；先 `body_isolate` 或 `probe_fit`/`ray_fit` 带 `bodyFilter` 隔离再量孔径/轴径/削平，`fit_audit` 算间隙/插入/过盈，重建后 `reverse_compare` 做体积/bbox/截面/孔轴门禁，折叠装配用 `clearance_scan` 查扫掠碰撞与倒圆区域。详见 `references/reverse.md`「多实体/一体成型 STL」。
