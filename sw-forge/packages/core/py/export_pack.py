@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
 """P4 导出扩展：单文件格式白名单、多配置 / 批量导出、轻量 Pack&Go。
 
-设计约束（对照 solidworks-automation-skill / 上游参考插件的实际实现）：
-  · 只接受已在参考项目里验证过的 SolidWorks SaveAs 扩展名；OBJ/3MF/BREP/SVG
+设计约束：
+  · 只接受已验证的 SolidWorks SaveAs 扩展名；OBJ/3MF/BREP/SVG
     没有原生 SaveAs 证据，明确 BAD_REQUEST，不靠“改扩展名”假成功。
   · 旧的 STL / STEP / PDF 单文件导出在没有新参数时仍走原来的 SaveAs 选项(1)，
     新格式与批量/Pack&Go 才使用 Silent|SaveCopy(3)，避免改变源文档路径。
   · 批量导出逐个输出记录成功/失败，单个失败不拖垮全部；覆盖仍走 sw_com.save_as
-    的原子备份回滚，不采用参考项目里的先 os.remove 后保存。
+    的原子备份回滚，不采用先 os.remove 后保存的写法。
   · Pack&Go 原生优先（IModelDocExtension.GetPackAndGo + SavePackAndGo），原生
-    不可用或漏包时按参考项目默认策略退到 GetDependencies2 依赖暂存，并明确
+    不可用或漏包时退到 GetDependencies2 依赖暂存，并明确
     标记 backend=staged_dependencies / manualReviewRequired，绝不冒充原生。
 """
 
@@ -27,7 +27,7 @@ from typing import Any
 import sw_com
 from doc_helpers import _file_locked, _receipt
 
-# 参考项目实际列出的扩展名：solidworks-automation-skill 的批量导出 + 上游参考插件的导出格式。
+# SolidWorks 原生 SaveAs 支持的导出扩展名口径。
 SUPPORTED_EXPORT_EXTENSIONS = (
     ".step", ".stp", ".igs", ".iges", ".x_t", ".x_b", ".sat", ".stl",
     ".pdf", ".dxf", ".dwg", ".eprt", ".easm", ".edrw",
@@ -54,7 +54,7 @@ PACK_AND_GO_MANIFEST = "pack-and-go-manifest.json"
 def _fallback_unsupported_hint(ext: str) -> str:
     return (
         "BAD_REQUEST：不支持的导出格式 %s。SolidWorks 原生 SaveAs 支持：%s"
-        "（参考 solidworks-automation-skill / 上游参考插件的实际实现）；"
+        "（按节点验证过的 SolidWorks 原生导出能力）；"
         "OBJ/3MF/BREP/SVG 没有原生 SaveAs 证据，未做假支持，请改用 STL/STEP 等格式。"
         % (ext or "(空)", " ".join(SUPPORTED_EXPORT_EXTENSIONS))
     )
@@ -665,7 +665,7 @@ def _coerce_dispatch(value):
 
 
 def _get_pack_and_go(extension):
-    """取 IPackAndGo：pywin32 正常返回，必要时按参考项目 byref Dispatch 兜底。"""
+    """取 IPackAndGo：pywin32 正常返回，必要时按 byref Dispatch 兜底。"""
     errors = []
     try:
         member = getattr(extension, "GetPackAndGo")

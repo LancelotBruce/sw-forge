@@ -3,7 +3,7 @@
 > **版本口径（2026-12-20 核对）**：本包随五包统一 **`0.2.3`**（`packages/feature/package.json` 与根 workspace、`forge_server.VERSION` 同步）；此前的 `0.2.2` / `0.1.5` 口径与 `0.4.0` / `0.2.0` 过程号只作历史。以下 `[未发布]` 段已全部归并入 `0.2.2` / `0.2.3`。
 
 ## [未发布] 2026-12-28（P10：feat_delete 支持按实体名/编号删除实体）
-- `ops_feature.py` 的 `feat_delete` 新增实体删除模式：`body_indices`（1 基编号）与 `bodies`/`body_names`/`body`（实体 `Name` 精确匹配；`bodies`/`body` 兼容编号）；与特征 `names` 二选一，混用报 `BAD_REQUEST`。走参考项目验证过的 `IBody2.Select2`/`Select` 选择 + `FeatureManager.InsertDeleteBody2(False)` 建 DeleteBody 特征，提交后清选择并重建；回读实体数必须等于操作前减选中数（否则 `DELETE_BODY_FAILED`），全选拒绝 `ALL_BODIES_SELECTED`，全缺失报 `NOT_FOUND`；支持 `dry_run`，回 `removedBodies`/`missingBodies`/`bodyCountBefore|After`/`bodyNamesAfter`/`feature`/`featureCountBefore|After`/体积前后。
+- `ops_feature.py` 的 `feat_delete` 新增实体删除模式：`body_indices`（1 基编号）与 `bodies`/`body_names`/`body`（实体 `Name` 精确匹配；`bodies`/`body` 兼容编号）；与特征 `names` 二选一，混用报 `BAD_REQUEST`。走已验证的 `IBody2.Select2`/`Select` 选择 + `FeatureManager.InsertDeleteBody2(False)` 建 DeleteBody 特征，提交后清选择并重建；回读实体数必须等于操作前减选中数（否则 `DELETE_BODY_FAILED`），全选拒绝 `ALL_BODIES_SELECTED`，全缺失报 `NOT_FOUND`；支持 `dry_run`，回 `removedBodies`/`missingBodies`/`bodyCountBefore|After`/`bodyNamesAfter`/`feature`/`featureCountBefore|After`/体积前后。
 - 删除实体纯解析与 fake COM 回归并入 `scripts/regression_p10_delivery_cleanup.py`（选择解析/混用/越界/全选拒绝/部分缺失/dryRun/实际删除与回读）；`contract.py --check` OK（103 工具 / 143 op 不变，`feat_delete` 仍为 opOnly）。**实机验收：未验收**（`InsertDeleteBody2` 删除实体路径待 SW 窗口空档验证）。
 
 ## [未发布] 2026-12-28（feat_fillet / feat_chamfer 选边防误命中：长度/曲线类型/邻面筛选写前阻断）
@@ -28,7 +28,7 @@
 
 ## [未发布] 2026-12-26（T24：feat_fillet / feat_chamfer 选边写前预检与切向边诊断）
 
-对照工具缺口清单：`solidworks-automation-skill` 的 `solidworks_fillet` / `solidworks_chamfer` 采用 B-Rep 几何筛选 + `dry_run` 预览 + 空选择不创建特征，避免静默继续；但其 `references/edge-selection.md` 也明确“曲面间相切边（例如已有圆角产生的切边）会被当普通边返回，连续倒圆角可能选中前一组切边”，未自动解决多射线重复命中/切向边误选。按本地现场补齐：
+工具缺口核对：圆角/倒角采用 B-Rep 几何筛选 + `dry_run` 预览 + 空选择不创建特征，避免静默继续；同时已知“曲面间相切边（例如已有圆角产生的切边）会被当普通边返回，连续倒圆角可能选中前一组切边”，未自动解决多射线重复命中/切向边误选。按本地现场补齐：
 
 - `feat_fillet` / `feat_chamfer` 的 `edges[]` 在调用特征 API 前做写前预检：核对每条射线均有新增边且选择集边数不少于射线数。重复命中同一边/漏选不再生成半成功特征，直接 `EDGE_SELECTION_INCOMPLETE`（零改动、清选择集，错误 `data` 带 `edgeSelections`/`candidates`/`raysWithoutNewEdge`）；保留单条射线显式大容差选中多条边（`selected > rays`）的旧行为与 warning。
 - 命中边信息新增 `adjacentSurfaceTypes`（两侧面类型）与 `suspectedFilletTangentEdge`（邻接 `torus` 圆角面时标记疑似切向边）；`FeatureFillet3` / `InsertFeatureChamfer` 返回空时错误附命中边中点/长度/邻面、疑似切向边与改用 `feat_pick` 斜向选边提示，清空选择集，`data` 回传 `edgeSelections`/`suspectedTangentEdges`/`featureCountBefore`/`featureCountAfter`。
@@ -775,6 +775,6 @@ V=27287.611020（理论 32000−3×π×25×20），误差 0.0000%。
 - 圆角 / 倒角 / 抽壳 / 阵列 / 孔 全依赖 `sw_feat_pick` 先选中对象
 
 ### 已知限制
-- `sw_feat_edit` **无法在本桥可靠修改圆角半径/倒角宽度**：后期绑定 CDispatch 下 `IFilletFeatureData2.DefaultRadius` 读得到（米值），但 `setattr` 读回不变；`AccessSelections` 返回 true 仍不持久，`ModifyDefinition` 用空 `VT_DISPATCH` 第三参返回 true 但体积/读回都不变，返回 false 的情况也不少；索引半径 API（GetRadiusAtIndex / SetRadiusAtIndex）本机不存在；倒角定义对象仅 `Type` 可读，Width/Distance/Angle 全 AttributeError。参考实现改 mate 限位能生效是因为那是另一类特征数据。**不要声称 feat_edit 改成功**。（2026-12-21 已改用 `IDimension.SetSystemValue3` 正路并升级为统一编辑入口，本段为历史记录）
+- `sw_feat_edit` **无法在本桥可靠修改圆角半径/倒角宽度**：后期绑定 CDispatch 下 `IFilletFeatureData2.DefaultRadius` 读得到（米值），但 `setattr` 读回不变；`AccessSelections` 返回 true 仍不持久，`ModifyDefinition` 用空 `VT_DISPATCH` 第三参返回 true 但体积/读回都不变，返回 false 的情况也不少；索引半径 API（GetRadiusAtIndex / SetRadiusAtIndex）本机不存在；倒角定义对象仅 `Type` 可读，Width/Distance/Angle 全 AttributeError。实测改 mate 限位能生效是因为那是另一类特征数据。**不要声称 feat_edit 改成功**。（2026-12-21 已改用 `IDimension.SetSystemValue3` 正路并升级为统一编辑入口，本段为历史记录）
 - `sw_feat_hole` 0.4.0 只在 front 平面（z=0），实体面草图留到 0.4.1
 - `sw_feat_pattern` 的 `direction_name` / `axis` 参数在 0.4.0 实际被忽略（方向/轴自动推导），保留仅为参数兼容

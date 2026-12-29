@@ -17,7 +17,7 @@
 剖切配合、距离限制（limit mate）都还没做；**限位角度（limit_angle）2026-12-17 已补**：
 `mate_type=limit_angle` + `min_angle_deg`/`max_angle_deg`（+ 可选 `angle_deg` 驱动初值）。
 
-错误口径沿用 "CODE: 一句话"，码表与上游参考插件对齐：
+错误口径沿用 "CODE: 一句话"：
   WRONG_DOC_TYPE / FILE_NOT_FOUND / NO_ACTIVE_DOC / BAD_REQUEST /
   COM_NULL / COM_ERROR / TIMEOUT
 """
@@ -2174,7 +2174,7 @@ def _mate(doc, args):
     a / b 两种写法都收：
       {"component": "Part1-1", "plane": "front"}
       {"component": "Part1-1", "face": {"kind": "cylinder", "radiusMm": 25}}
-    参数形状照 pan-318 `Program.cs:2192` 的 AddMate5（14 个位置入参 + 1 个 out errorStatus）。
+    参数形状照已验证的 AddMate5（14 个位置入参 + 1 个 out errorStatus）。
     mate_type=gear 时额外需要 driver_teeth / driven_teeth（或 teeth_a / teeth_b），
     a/b 必须是两个组件的圆柱面；reverse 等价 AddMate5 的 Flip（回读 IGearMateFeatureData.Reverse）。
     """
@@ -2192,7 +2192,7 @@ def _mate(doc, args):
     align_key = str(args.get("align") or "closest").strip().lower()
     align = MATE_ALIGNS.get(align_key, 2)
     flip = bool(args.get("flip", False))
-    # pan-318 的约定：AddMate5 第 3 参（Flip）恒 false，翻转走 align=anti(1)。
+    # 当前约定：AddMate5 第 3 参（Flip）恒 false，翻转走 align=anti(1)。
     # 齿轮配合例外：AddMate5 的 Flip 直接对应 IGearMateFeatureData.Reverse；
     # 用 reverse 或 flip 指定，不再改写成 align=anti。
     if mtype == "gear":
@@ -2384,7 +2384,7 @@ def _mate(doc, args):
     pose_before = _pose_snapshot_simple(comps)
     attempts = []
     mate_obj = None
-    # 14 个位置入参照 pan-318 `Program.cs:2192`：type, align, flip, 三个 distance,
+    # 14 个位置入参：type, align, flip, 三个 distance,
     # 两个 0, 三个 angle, 两个 False, 一个 0；第 15 个是 out errorStatus，必须 byref。
     payload = strike + (sw_com._byref_int(0),)
     try:

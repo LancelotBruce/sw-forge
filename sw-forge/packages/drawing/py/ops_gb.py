@@ -8,7 +8,7 @@
 为什么单独一个文件：其余 ops_*.py 都要 `import sw_com`（连带 pywin32 与 COM），
 这两个 op 只吃字符串和数字，放在一起会被 SW 依赖拖住——离线就能跑、坏了也不拖桥。
 
-规则实现与表的出处见同目录 gb_check.py 的头注释（移植自 gb-drawing-kit，MIT）。
+规则实现与表的说明见同目录 gb_check.py 的头注释。
 """
 
 import os

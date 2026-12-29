@@ -1,7 +1,7 @@
 /**
  * 工具共用的外壳：返回格式、错误口径。
  *
- * 错误口径统一成 "CODE: 一句话"，和上游参考插件、上游参考项目一致，
+ * 错误口径统一成 "CODE: 一句话"，
  * 模型读起来不用猜是哪种失败。
  */
 
@@ -83,7 +83,7 @@ export function verifyBlock(data) {
  * 是不是一个可以报出来的数。
  *
  * 不能只写 `Number.isFinite(Number(v))`：`Number(null)` 和 `Number('')` 都是 0，
- * 上游给个 null 占位就会印出「体积 0 mm³」——把"没读到"伪装成"体积是零"。
+ * 接口给个 null 占位就会印出「体积 0 mm³」——把"没读到"伪装成"体积是零"。
  * 布尔也要挡掉（Number(false) === 0）。
  */
 function hasNum(v) {

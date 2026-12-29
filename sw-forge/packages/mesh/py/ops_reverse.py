@@ -887,7 +887,7 @@ def _import_body_info(doc):
 def import_step(args):
     """经 SolidWorks 将 STEP/IGES 导入为可编辑零件并另存 .sldprt。
 
-    按参考项目 solidworks-automation-skill 的 solidworks_import_step_part 口径：
+    按已验证的 STEP/IGES 导入 SolidWorks 口径：
     GetImportFileData + LoadFile4（临时关闭 3D Interconnect、多实体作零件数据导入），
     校验导入文档类型/实体数后保存为新 .sldprt（不保留链接，不覆盖已有文件除非
     overwrite=true），保存后回读实体数；默认关闭导入文档，keepOpen=true 可保留继续建模。

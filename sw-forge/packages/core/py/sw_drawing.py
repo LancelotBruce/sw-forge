@@ -2630,7 +2630,7 @@ def _view_find(drw, name: str = "", first_model: bool = True):
 def read_derived_view(view) -> dict[str, Any]:
     """回读派生视图的原生父视图、标签、位置、比例与可见几何（T28 ③，只读不改图）。
 
-    接口取自 `solidworks-automation-skill` `scripts/sw_drawing_views.py::read_derived_view`：
+    读取接口：
     `IView.Type`（2=剖视 3=局部放大）、`GetBaseView`、`GetSection`/`GetDetail`、
     `owner.GetLabel`、`IView.Position`、`IView.ScaleRatio`、`GetFaceHatchCount`、
     `GetVisibleComponents` + `GetVisibleEntityCount2(comp, 1)`、局部圆的

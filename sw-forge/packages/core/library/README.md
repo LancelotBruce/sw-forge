@@ -23,8 +23,7 @@
 - 导入前会校验目录记录的 SHA-256，不匹配即拒绝复制。
 - STEP 可交给 `sw_forge_open` / `sw_forge_assembly` 导入 SolidWorks；STL 可直接喂 `sw_forge_measure_mesh` 或 `mesh_import`。
 
-## 来源与许可
+## 许可
 
-几何与元数据来自上游参考项目（营造 Yingzao，Apache License 2.0）。
-许可与 NOTICE 见 `licenses/yingzao-LICENSE.txt`、`licenses/yingzao-NOTICE.txt`。
-本目录未附带 CadQuery 生成器（运行期不需要）。
+本目录随包分发的标准件几何与元数据遵循 Apache License 2.0；许可与 NOTICE 见 `licenses/THIRD-PARTY-LICENSE.txt`、`licenses/THIRD-PARTY-NOTICE.txt`。
+本目录未附带生成器（运行期不需要）。

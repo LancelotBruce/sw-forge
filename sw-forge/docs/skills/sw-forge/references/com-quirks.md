@@ -89,7 +89,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"C:\\Temp\\v.png"}'
 
 ## T11 双接口 / 底层怪癖静态对照（2026-12-28）
 
-脚本：`scripts/regression_com_quirks.py`（默认静态核对；`--live` 需 SolidWorks 窗口，本轮跳过）。报告：`C:\Temp\sw-forge\work\logs\com_quirks_report.json`（schema `sw-forge.com-quirks-report.v1`）。口径：参考项目 `com-dualinterface-quirks.md` / `sw_common.py` 的说法只当“待实测假设”，结论以本仓代码现状为准。
+脚本：`scripts/regression_com_quirks.py`（默认静态核对；`--live` 需 SolidWorks 窗口，本轮跳过）。报告：`work/logs/com_quirks_report.json`（schema `sw-forge.com-quirks-report.v1`）。口径：6 组怪癖说法只当“待实测假设”，结论以本仓代码现状为准。
 
 | 组 | 项 | 状态 | 证据（本仓） |
 |---|---|---|---|

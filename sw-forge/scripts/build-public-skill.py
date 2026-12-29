@@ -206,10 +206,6 @@ SOURCE_REPLACEMENTS: list[tuple[str, str]] = [
         r'''客户端每调一次就新起一个 python + 连一次 COM''',
     ),
     (
-        r'''# 来源：上游参考项目的 mode_gate.py progress_stalled（事故 2026-10-30 四工位''',
-        r'''# 来源：上游参考项目的 mode_gate.py progress_stalled（事故 2026-10-30 四工位''',
-    ),
-    (
         r'''"""forge_mcp —— 把 sw-forge 的全部 op 包成 MCP 工具，给豆包电脑版''',
         r'''"""forge_mcp —— 把 sw-forge 的全部 op 包成 MCP 工具，给支持 MCP 的 AI 客户端''',
     ),

@@ -434,8 +434,8 @@ def _action_hem(doc, args):
     return result
 
 
-# ExportToDWG2 常量（swExportToDWG_e / 钣金导出选项，沿用 solidworks-automation-skill
-# 的实机调用参数：ExportType=1 钣金展开，Alignment 为 12 个 double）。
+# ExportToDWG2 常量（swExportToDWG_e / 钣金导出选项，实机调用参数：
+# ExportType=1 钣金展开，Alignment 为 12 个 double）。
 SW_EXPORT_TO_DWG_SHEET_METAL = 1
 SM_EXPORT_GEOMETRY = 1
 SM_EXPORT_HIDDEN_EDGES = 2

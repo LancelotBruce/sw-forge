@@ -1234,7 +1234,7 @@ def write_dfm_report(
 def main(argv: list[str] | None = None) -> int:
     """@brief 命令行入口。"""
     parser = argparse.ArgumentParser(description="CAD Studio NeutralCadDocument DFM 复核")
-    parser.add_argument("--input", type=Path, required=True, help="NeutralCadDocument .cadstudio.json")
+    parser.add_argument("--input", type=Path, required=True, help="NeutralCadDocument JSON 文件")
     parser.add_argument("--output", type=Path, required=True, help="版本化 DFM report JSON 输出路径")
     parser.add_argument("--process", choices=sorted(DFM_PROCESSES | {"auto", "CNC", "FDM", "SLA"}), default="auto")
     parser.add_argument("--profile", action="append", default=[], help="可重复指定 DFM Profile JSON，按能力交集合并")

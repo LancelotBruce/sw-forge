@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://yingzao.local/schemas/library-catalog.schema.json",
-  "title": "Yingzao standard-parts catalog",
+  "$id": "https://sw-forge.local/schemas/library-catalog.schema.json",
+  "title": "SW Forge standard-parts catalog",
   "type": "object",
   "additionalProperties": false,
   "required": [

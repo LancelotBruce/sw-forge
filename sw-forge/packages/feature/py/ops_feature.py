@@ -2432,6 +2432,68 @@ def _unmerged_bodies_for_feature(doc, seed_name: str):
     return out
 
 
+def _edge_endpoints_m(edge):
+    """取边两端模型坐标（米），读不到返回 None。"""
+    try:
+        a = list(sw_com._value(sw_com._value(edge, "GetStartVertex"), "GetPoint") or [])
+        b = list(sw_com._value(sw_com._value(edge, "GetEndVertex"), "GetPoint") or [])
+    except Exception:  # noqa: BLE001
+        return None
+    if len(a) < 3 or len(b) < 3:
+        return None
+    return ([float(v) for v in a[:3]], [float(v) for v in b[:3]])
+
+
+def _same_edge_by_points(edge, pts, tol_m=1e-6):
+    """按两端点坐标判断是不是同一条边（端点顺序不敏感）。"""
+    got = _edge_endpoints_m(edge)
+    if got is None:
+        return False
+    (a, b), (c, d) = got, pts
+
+    def close(p, q):
+        return all(abs(p[i] - q[i]) <= tol_m for i in range(3))
+
+    return (close(a, c) and close(b, d)) or (close(a, d) and close(b, c))
+
+
+def _reacquire_direction_edge(doc, edge):
+    """T59：缓存 IEdge 在选择种子后偶发失效，选中前按两条路重取真实边。
+
+    返回 (新边, 来源)。来源：persist=持久引用重取，reenum=按端点坐标重枚举，
+    None=两条路都失败（调用方按原错误处理）。
+    """
+    pts = _edge_endpoints_m(edge)
+    # 路 1：持久引用（SW 原生跨重建标识），拿回同一拓扑边。
+    ext = sw_com._value(doc, "Extension")
+    if ext is not None:
+        try:
+            pref = sw_com._byref_variant()
+            sw_com._value(ext, "GetPersistReference3", edge, pref)
+            if getattr(pref, "value", None):
+                err = sw_com._byref_int(0)
+                fresh = sw_com._value(ext, "GetObjectByPersistReference3", pref, err)
+                if fresh is not None and bool(sw_com._value(fresh, "Select2", True, 1)):
+                    return fresh, "persist"
+        except Exception:  # noqa: BLE001
+            pass
+    # 路 2：按端点坐标在实体的边里重枚举（不依赖旧对象，必定是新建对象）。
+    if pts is not None:
+        try:
+            bodies = sw_com._value(doc, "GetBodies2", 0, False) or []
+            for body in bodies:
+                for cand in (sw_com._value(body, "GetEdges") or []):
+                    if cand is edge:
+                        continue
+                    if not _same_edge_by_points(cand, pts):
+                        continue
+                    if bool(sw_com._value(cand, "Select2", True, 1)):
+                        return cand, "reenum"
+        except Exception:  # noqa: BLE001
+            pass
+    return None, None
+
+
 def feat_pattern(args):
     """线性或圆周阵列。args:
     kind: "linear" | "circular"
@@ -2533,8 +2595,17 @@ def feat_pattern(args):
         _clear_selection(doc)
         if not bool(seed.Select2(False, 4)):
             raise sw_com.SwError("SELECT_FAILED：选不中种子特征 %s" % seed_name)
+        # T59（2026-12-29）：T13 夹具全量跑实测——选完种子后，先前枚举缓存的
+        # IEdge 偶发失效，`Select2` 回 False 就抛 SELECT_FAILED（同一几何单独跑却
+        # 通过）。故首次失败不直接报错，先按持久引用/端点坐标重取真实边再选。
+        edge_source = "cached"
         if not bool(direction_edge.Select2(True, 1)):  # mark=1, append
-            raise sw_com.SwError("SELECT_FAILED：选不中方向直边")
+            fresh, source = _reacquire_direction_edge(doc, direction_edge)
+            if fresh is None or source is None:
+                raise sw_com.SwError(
+                    "SELECT_FAILED：选不中方向直边（缓存边、持久引用重取、端点坐标重枚举三条路都失败）"
+                )
+            direction_edge, edge_source = fresh, source
         # FeatureLinearPattern4(20 参)
         result = fm.FeatureLinearPattern4(
             count1, spacing1,
@@ -2555,6 +2626,8 @@ def feat_pattern(args):
             "op": "pattern_linear",
             "count": count1,
             "spacing_mm": spacing1 / MM,
+            # T59：cached=一次选中；persist/reenum=缓存边失效后重取成功（可观测证据）
+            "directionEdgeSource": edge_source,
             "message": "线性阵列 %d 份，间距 %s mm" % (count1, spacing1 / MM),
         }
 
@@ -2605,7 +2678,7 @@ def feat_pattern(args):
 
         # 本机 SW2024 实测（2026-12-08）：圆周阵列必须同时选中
         #   母特征（mark=4）+ 参考轴（mark=1，append），否则 Pattern* 返回 None。
-        #   参考配方 solidworks-automation-skill/scripts/sw_pattern.py：
+        #   已验证的调用形状：
         #   FeatureCircularPattern4(count, angle_rad, False, "", False, equal_spacing, False)
         # 没显式轴名时从圆柱面 InsertAxis2 造一根参考轴。
         # 顺序：先造轴（_ensure_ref_axis 会清选择集）→ 选母特征 mark=4 → 选轴 mark=1(append)。
@@ -7281,7 +7354,7 @@ def _parse_delete_body_request(args, available_names):
 
 
 def _select_body_for_delete(body, append):
-    """选中实体（供 InsertDeleteBody2 使用），优先参考项目验证过的 Select2。"""
+    """选中实体（供 InsertDeleteBody2 使用），优先已验证的 Select2。"""
     try:
         if bool(body.Select2(bool(append), _null_dispatch())):
             return True

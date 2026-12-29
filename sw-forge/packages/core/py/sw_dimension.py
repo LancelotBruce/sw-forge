@@ -90,9 +90,8 @@ def dimension(doc, seg_a, seg_b, expect_mm=None, annotate=True,
               sketch: str | None = None) -> dict[str, Any]:
     """尺寸：AutoDimension2 基准线法自动标注 + 回读已有尺寸 + 净间距核对。
 
-    2026-12-09 修订（第二次结论，取代"API 不可用"那条）：社区 skill
-    （refs/community-plugins/solidworks-automation-skill/scripts/sw_part.py
-    auto_dimension_sketch）的写法在我们机器上**验证成立**——关键是先按 Mark
+    2026-12-09 修订（第二次结论，取代"API 不可用"那条）：基准线法
+    在本机**验证成立**——关键是先按 Mark
     选好基准线，再调 AutoDimension2：
         垂直线 Select3(append=False, Mark=2)   # swAutodimMark_e 2=水平基准
         水平线 Select3(append=True,  Mark=4)   # 4=垂直基准
@@ -370,10 +369,9 @@ def _match_segment(segs, want_endpoints, tol=1e-2):
 
 
 def _autodimension_baseline(doc, seg_a, seg_b, sketch: str | None = None) -> dict[str, Any]:
-    """社区方案落地：选基准线（竖 mark=2 / 横 mark=4）→ ISketch.AutoDimension2。
+    """基准线法：选基准线（竖 mark=2 / 横 mark=4）→ ISketch.AutoDimension2。
 
-    出处：refs/community-plugins/solidworks-automation-skill/scripts/sw_part.py
-    的 auto_dimension_sketch。2026-12-09 实测 rv=0、0.03 s 生成 D1@草图1。
+    2026-12-09 实测 rv=0、0.03 s 生成 D1@草图1。
     不抛异常，失败用 code 说明（调用方据此回落到只读核对）。
     """
     info: dict[str, Any] = {

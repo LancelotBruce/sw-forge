@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
-PROFILE_SCHEMA = "cadstudio.dfm-profile"
+PROFILE_SCHEMA = "sw-forge.dfm-profile"
 PROFILE_VERSION = "1.0"
 MAX_PROFILE_BYTES = 1024 * 1024
 SUPPORTED_PROCESSES = {

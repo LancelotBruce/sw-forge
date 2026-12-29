@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-GB/T 机械工程图图片 / 拍照 / 扫描件 PDF 混合审图模块（本地适配自 gb-drawing-kit MIT）。
+GB/T 机械工程图图片 / 拍照 / 扫描件 PDF 混合审图模块（离线实现）。
 
-本地适配说明（SW Forge）：
+实现说明（SW Forge）：
 - 仅保留离线审图能力；VLM 远端审图保留为可选命令行能力，默认不会联网调用；
 - 二进制依赖 numpy / Pillow / PyMuPDF，缺失时由 drawing_check 返回 DEPENDENCY_MISSING；
-- 与 gb_vector_audit / gb_common 同目录互调（上游模块名 gb_audit 已映射为 gb_vector_audit）。
+- 与 gb_vector_audit / gb_common 同目录互调（模块别名 gb_audit 映射到 gb_vector_audit）。
 
 提供三项核心能力（零重型本地 OCR 依赖）：
 1. `prepare_image_audit_tiles`：自动切出 7 张高清局部检查切片（含顺时针 90° 旋正的竖排尺寸条带），

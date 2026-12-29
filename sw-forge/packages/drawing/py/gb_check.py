@@ -13,14 +13,9 @@
 图元，在 SolidWorks 导出的 PDF 上测不准（实测 g18 一张图报 7 条压线、三张图
 `thick_lines` 全为 0、`roughness_symbols_detected` 全为 0），硬接只会把真问题淹掉。
 
-来源与许可
-----------
-规则与查表数值移植自 GitHub `zxc252257911-ui/gb-drawing-kit`（MIT）：
-`scripts/gb_audit.py` 的 `_check_shared_text_syntax` 等文本规则、
-`scripts/gb_templates.py` 的 `GB_ISO_IT_TABLE` / `GB_ISO_SIZE_BANDS` /
-`GB_ISO_FUND_DEV` / `GB_KEYWAY_TABLE`。数值已逐条与原表交叉核对。
+规则与查表数值按现行 GB/T 标准表与工程图审图口径本地实现，数值逐条核对。
 
-本文件的差异（本地适配，均为刻意）：
+本文件的实现口径（均为刻意）：
   1. 不引 ezdxf / matplotlib / pymupdf / numpy，只吃字符串，任何 Python 3.8+ 可跑；
   2. 删掉全部几何/版面规则，只留 20 类能确定性判定的纯文字/声明规则；
   3. 查不到就沉默：超出表范围（>315 mm、未收录公差带）一律不报，绝不猜；

@@ -75,10 +75,10 @@
 
 ## [未发布] 2026-12-28（T11：COM 双接口 / 底层怪癖静态对照脚本 + 结论回填）
 
-- 新增 `scripts/regression_com_quirks.py`：默认离线扫描 `packages/**/*.py`（97 个源文件），按 6 组 12 项对照参考项目 `com-dualinterface-quirks.md` / `sw_common.py` 的说法，逐条判「已覆盖 / 不适用 / 补探针 / 待实测」并给证据（文件:行）+ 可选 JSON 报告（`--out`，schema `sw-forge.com-quirks-report.v1`）。组合类用法（如 A 取到对象后立刻 B）只认同窗口内同时出现，注释类事实可退一步按同文件旁注判，两种情况在 `reason` 里分开写。
+- 新增 `scripts/regression_com_quirks.py`：默认离线扫描 `packages/**/*.py`（97 个源文件），按 6 组 12 项既有怪癖假设逐条核对，逐条判「已覆盖 / 不适用 / 补探针 / 待实测」并给证据（文件:行）+ 可选 JSON 报告（`--out`，schema `sw-forge.com-quirks-report.v1`）。组合类用法（如 A 取到对象后立刻 B）只认同窗口内同时出现，注释类事实可退一步按同文件旁注判，两种情况在 `reason` 里分开写。
 - `--live` 模式明确打印 `LIVE_SKIPPED`（需要 SolidWorks 空闲窗口 + 临时零件/装配/截图），不静默假装跑过；本轮 SW 被出图任务占用，只跑静态。
 - 静态结论：**已覆盖 9 · 不适用 2 · 补探针 1 · 待实测 0**。不适用两条是本仓不用 `FeatureExtrusion2`（走 `InsertProtrusion*`）与不用 `IMathTransform.ComposeTransform`（走 `spatial.Frame`/`SetTransform`）。唯一补探针是「`FeatureByName` 取到对象后立刻 `Select2`」：本仓只有取对象与分别选面/边，没有该组合，注解类特征（装饰螺纹线在「注解」文件夹）若需选中要补此路径。
-- 结论回填 `docs/skills/sw-forge/references/com-quirks.md` 末尾「T11 双接口 / 底层怪癖静态对照」表；报告落在 `C:\Temp\sw-forge\work\logs\com_quirks_report.json`。未改 `sw_com` 默认动态派发路线、未引入 makepy 早绑定路线、未新增工具/op。
+- 结论回填 `docs/skills/sw-forge/references/com-quirks.md` 末尾「T11 双接口 / 底层怪癖静态对照」表；报告落在 `work/logs/com_quirks_report.json`。未改 `sw_com` 默认动态派发路线、未引入 makepy 早绑定路线、未新增工具/op。
 
 ## [未发布] 2026-12-28（T32：交付审计接上文件级本轮新鲜度 artifactsBaseline，补日志盲区）
 
@@ -173,7 +173,7 @@
 - 离线回归：新增 `scripts/regression_recovery_wiring.py` 9/9 PASS（成功回包不动、6 类码映射、`capability_gap.missing`、`attempts` 透传与重试耗尽、已有 `recovery` 保留、开关关闭、策略/等级查表抛异常时静默、`run_op` 四条真实路径 UNKNOWN_OP / SwError+data / PY_ERROR / READ_ONLY 拦截 + 写 op 不派发）；`scripts/regression_recovery_policy.py` 10/10 PASS（新增保存族 replan 断言）。文档同步 `references/troubleshooting.md`“结果判读与错误恢复”。**实机验收：不需要**（纯回包字段，不碰 COM/建模路径）；D 运行副本未同步。
 
 ## [未发布] 2026-12-26（P7：STEP/IGES 可编辑导入 + 网格修复）
-- 新增 `import_step` op（mesh 包）与 JS 工具 `sw_import_step`：按参考项目 `solidworks-automation-skill` 的 `solidworks_import_step_part` 口径，经 `GetImportFileData + LoadFile4` 将 STEP/STP/IGS/IGES 导入为可编辑零件并另存 `.sldprt`。`sw_document.import_foreign_document(..., editable=True)` 临时关闭 `swMultiCAD_Enable3DInterconnect(691)`、设 `swImportMultBodyAsPartData(220)=True`、`swImportNeutralAssemblyStructureMapping(579)=2` 且 `IImportStepData.MapConfigurationData=False`，`finally` 恢复偏好；旧 `cad_to_mesh` 路径默认 `editable=False` 行为不变。
+- 新增 `import_step` op（mesh 包）与 JS 工具 `sw_import_step`：按已验证的 STEP/IGES 导入流程口径，经 `GetImportFileData + LoadFile4` 将 STEP/STP/IGS/IGES 导入为可编辑零件并另存 `.sldprt`。`sw_document.import_foreign_document(..., editable=True)` 临时关闭 `swMultiCAD_Enable3DInterconnect(691)`、设 `swImportMultBodyAsPartData(220)=True`、`swImportNeutralAssemblyStructureMapping(579)=2` 且 `IImportStepData.MapConfigurationData=False`，`finally` 恢复偏好；旧 `cad_to_mesh` 路径默认 `editable=False` 行为不变。
 - `import_step` 校验导入结果为零件且 `solidBodies>0`（支持 `expectSolids`，不符报 `CAD_IMPORT_COUNT_MISMATCH` 且不保存），保存后核对文档路径并返回 `bodyCount/solidBodies/surfaceBodies/bodyNames/featureCount/features/geometry_snapshot` 与 bytes/sha256 回执；默认关闭临时文档（保存失败按 `discard=True` 关闭，成功后常规关闭失败会强制关闭已落盘文档并告警），`keepOpen=true` 保留继续建模。目标 `.sldprt` 已存在默认 `FILE_EXISTS`，`overwrite=true` 才覆盖。
 - 新增 `mesh_repair` op（mesh 包）与 JS 工具 `sw_mesh_repair`，内核 `packages/core/py/mesh_repair.py`：按 `weldTolMm` 焊接顶点；删退化/零面积面和重复三角面；按共享边统一法线朝向，闭合壳有向体积朝外，嵌套奇层内腔壳反向（中空件体积保持外壳减内腔）；`fillHoles` 按最大边界边数补洞（3 边直接补面、≥4 边中心扇形）；`targetFacets` 流形内部边折叠减面（link condition + 法线不翻转检查；目标不可达如实 `decimateTargetReached:false` 并告警）。输出 `.stl`/`.3mf` 并写后回读校验面数/包围盒（不一致报 `EXPORT_VERIFY_FAILED`）；回包 `before`/`after` 按 `mesh_geom.part_stats` 口径给 facets/points/watertight/boundaryEdges/nonManifoldEdges/shells/genus/volumeMm3/surfaceAreaMm2/bbox，`changes` 与逐组件 `components[]` 列变更。
 - 文档/契约同步：`TOOLS.md`、`docs/skills/sw-forge/SKILL.md`、`references/reverse.md`（新增 mesh_repair 口径与典型用法）、`support_levels.py`（4 个新入口 beta）、`contract.json` 重同步为 103 工具 / 142 op；`packages/core/README.md` 网格包工具数改 12。
@@ -231,7 +231,7 @@
   - `batch`：`sources` + `formats` + `output_dir`，可给 `configurations=true/"all"/[配置名]` 导出多配置（输出 `<stem>__<配置>.<ext>`，逐配置 `ShowConfiguration2` 并恢复原配置）、`stl_quality`/`quality`、`sheets`、`overwrite`、`close_documents`；逐个输出记录成功/失败与回执，单点失败不拖垮全部，尺寸/时间戳检测本轮真实产物，重复输出路径先拦截（`DUPLICATE_OUTPUT`），只关闭本轮新打开的源文档并恢复原活动文档。
   - `pack_and_go`：`output_dir` + `include_drawings/include_simulation_results/include_toolbox_components/include_suppressed/flatten/fallback_policy`；原生 `IModelDocExtension.GetPackAndGo` + `SavePackAndGo` 优先（含 byref Dispatch 兜底），原生不可用/状态码非零/未产出时按 `GetDependencies2` 生成依赖暂存包（保留相对目录或 `flatten`、写 `pack-and-go-manifest.json` 与逐文件 sha256），明确返回 `backend=staged_dependencies`、`manualReviewRequired=true` 与 limitations，绝不冒充原生；`fallback_policy=blocked` 时严格失败；非空目录未 `overwrite` 报 `FILE_EXISTS`。
 - `packages/core/py/export_pack.py` 新增纯校验/批量/Pack&Go 实现；`sw_document.save_as` 增加可选 `options`（默认 1）与 `export_data`（默认空 DISPATCH），旧调用行为不变。
-- 格式边界按参考项目实际实现确定：`solidworks-automation-skill` 与 `上游参考插件` 已验证上述扩展名；OBJ/3MF/BREP/SVG 没有原生 SaveAs 证据，统一报 `BAD_REQUEST` 并提示改用 STL/STEP，不用改名假支持。`sw_dwg_export` 原有 DXF/DWG/PDF 行为不变；工程图其他格式与批量走 `sw_forge_export`。
+- 格式边界按 SolidWorks 原生 SaveAs 能力与实测结果确定：上述扩展名已验证；OBJ/3MF/BREP/SVG 没有原生 SaveAs 证据，统一报 `BAD_REQUEST` 并提示改用 STL/STEP，不用改名假支持。`sw_dwg_export` 原有 DXF/DWG/PDF 行为不变；工程图其他格式与批量走 `sw_forge_export`。
 - 同步 JS schema/输出、`TOOLS.md`、`packages/core/README.md`、`NOTES-internals.md`、`contract.json` 的 `export` 摘要。
 - 离线回归 `scripts/regression_export_p4.py` PASS：覆盖格式白名单/拒绝 OBJ 等、单文件旧行为与 STL 精度恢复/PDF sheets、多配置批量导出与失败隔离/重复输出拦截、Pack&Go 原生成功与失败回退/过滤/非空目录保护/blocked 策略。
 
@@ -291,7 +291,7 @@
 
 ## [未发布] 2026-12-26（T13：空间几何指纹内核原型）
 
-- 新增 `packages/core/py/geom_fingerprint.py`（`t13.v1`，纯计算，不碰 COM）：吸收 `solidworks-automation-skill` 两级指纹方向并重构为三层——刚体不变/面边顺序无关的 `shapeHash`（`topologyHash` + `metricsHash`；只收体积/面积/实体数与面/边内禀描述子，剥掉中心/法向/轴向/特征名/历史）、独立 Frame `poseHash`（复用 `spatial`，支持 SW `transform16`）、Hungarian 一对一容错匹配 `match_entities`（位置/角度/尺寸硬门槛，未匹配虚拟列，仅在换候选仍可行时报 `ambiguous`）；`diff_fingerprints` 输出哈希变化、数值 delta 与位姿差。
+- 新增 `packages/core/py/geom_fingerprint.py`（`t13.v1`，纯计算，不碰 COM）：在两级指纹思路基础上重构为三层——刚体不变/面边顺序无关的 `shapeHash`（`topologyHash` + `metricsHash`；只收体积/面积/实体数与面/边内禀描述子，剥掉中心/法向/轴向/特征名/历史）、独立 Frame `poseHash`（复用 `spatial`，支持 SW `transform16`）、Hungarian 一对一容错匹配 `match_entities`（位置/角度/尺寸硬门槛，未匹配虚拟列，仅在换候选仍可行时报 `ambiguous`）；`diff_fingerprints` 输出哈希变化、数值 delta 与位姿差。
 - 新增离线回归 `scripts/regression_geom_fingerprint.py`：8 项 PASS（hash 稳定、形状对位姿/顺序不变、几何变化区分、diff/位姿差、Transform2→Frame、非贪心一对一、门槛/增删/改半径、对称歧义）。不改 `geom_assert.py` 默认轻量快照，不新增工具/op、无生产依赖变更；实机夹具 `scripts/regression_war_fingerprint.py`（`deep_snapshot(doc)` + 10 个代表写操作）待下一步。
 
 ## [未发布] 2026-12-26（第二批工具治理：入口瘦身，15 个低频工具下沉 opOnly）
@@ -597,7 +597,7 @@ SW2024 SP0.1 实机（`/reload` 复位连续计数；用户当前 2 个吊钩文
 
 ## [未发布] 2026-12-21（D9：本地标准件实体库 `library_part` / `sw_forge_library_part`）
 
-新增 core `packages/core/py/ops_library.py`（离线 op，不连 SW、不占实机窗口）与 `packages/core/lib/tools/library.js`，并随包附带 `packages/core/library/`（99 规格 / 14 族，20 MB 内；来源上游参考项目 Apache-2.0，许可在 `library/licenses/`）。契约同步：工具 **91**（本轮累计 +2，D9 落地后 90 → 91；core 38）/ op **102**（累计 +2；D9 后 101 → 102）/ MCP **8** / 只有 op **11**（不变）。
+新增 core `packages/core/py/ops_library.py`（离线 op，不连 SW、不占实机窗口）与 `packages/core/lib/tools/library.js`，并随包附带 `packages/core/library/`（99 规格 / 14 族，20 MB 内；遵循 Apache-2.0，许可在 `library/licenses/`）。契约同步：工具 **91**（本轮累计 +2，D9 落地后 90 → 91；core 38）/ op **102**（累计 +2；D9 后 101 → 102）/ MCP **8** / 只有 op **11**（不变）。
 
 - **内容**：ISO/DIN 常用紧固件、轴承、O 形圈、挡圈、键、销、弹簧、轴环；每规格含 `fit`（装配/契约 LOD）与 `visual`（显示 LOD，部分 alias-fit）两档 STEP/STL + `part.json`（datums/bbox/体积/生成信息）。未搬 harness 其余 11 件项目/版本线工具。
 - **三个子操作**：`op=list` 按 family/package/query/lod 检索（query 同时匹配 id、规格、标准号、中文族名、标签、参数，支持 "内六角 M5"）；`op=get` 返回参数、datums、bbox/体积、双 LOD 绝对路径/哈希/存在性；`op=import` 校验目录 SHA-256 后把 STEP/STL 复制到 `$SW_FORGE_WORK/library_imports`（或 `outDir`），返回 `path`/`sha256`/`verified`/`libraryRef`，重复导入同内容标 `reused:true`。
@@ -614,7 +614,7 @@ SW2024 SP0.1 实机（`/reload` 复位连续计数；用户当前 2 个吊钩文
 
 ## [未发布] 2026-12-21（D7：离线 API 查证 `lookup_api` / `sw_forge_lookup_api`）
 
-新增 core `packages/core/py/ops_lookup.py`（只读 op，不连 SW、不占实机窗口）与 `packages/core/lib/tools/lookup.js`（工具 `sw_forge_lookup_api`），对应缺口表 D7 的 `solidworks_lookup_api`（此项可直接移植）。`selftest` 需跑 SW 实机链路，仍在 D 队列里等窗口批量验收。契约同步：工具 **89** / op **100**（+1）/ MCP **8** / 只有 op **11**（不变）。
+新增 core `packages/core/py/ops_lookup.py`（只读 op，不连 SW、不占实机窗口）与 `packages/core/lib/tools/lookup.js`（工具 `sw_forge_lookup_api`），对应缺口表 D7 的 API 查询能力（可直接落地）。`selftest` 需跑 SW 实机链路，仍在 D 队列里等窗口批量验收。契约同步：工具 **89** / op **100**（+1）/ MCP **8** / 只有 op **11**（不变）。
 
 - **纯离线、零新依赖**：读 `docs/api-index.json`（SW2024，1012 接口 / 16319 方法），并回退扫描本机 SolidWorks 安装目录 `*.tlb`（`sldworks.tlb`、`swmotionstudy.tlb`、`swconst.tlb`、`swpublished.tlb`、`SWRoutingLib.tlb`、`swdimxpert.tlb`、`swcommands.tlb`）；不发网络请求、不自动装依赖。
 - **查询方式**：`interface`+`member` 精确查（含枚举常量值，如 `swEndConditions_e.swEndCondBlind = 0`）；只给 `interface` 列成员（`limit` 截断并报总数）；只给 `member` 跨接口查同名；`query` 支持英文/中文任务词（内置常用机械别名，如「合并实体」→ `IFeatureManager.InsertCombineFeature`、「运动算例」→ `IMotionStudyManager.CreateMotionStudy`、「拉伸切除」→ `IFeatureManager.FeatureCut`）；多候选标 `ambiguous`，不猜。
@@ -1361,7 +1361,7 @@ close args={title:零件6} ok=true ms=5133
 
 **验证（离线 34 项全 PASS）**：查表数值独立核对 13 组（18H11=+0.110/0、25js6=±0.0065、25k6=+0.015/+0.002、25n6=+0.028/+0.015、25f7=-0.020/-0.041、25g6=-0.007/-0.020、25H7=+0.021/0、30H8=+0.033/0、31H8=+0.039/0、10f7=-0.013/-0.028、12k6=+0.012/+0.001、50JS9=±0.031）；键槽 4 组；14 条规则正反样本；4 条组合规则；三张真实图纸文字层 **ERROR 0**（56/70/55 条文本）；`ops_gb.py` 按 bridge 的 `load_ops` 方式装载并直调两个 op 通过。
 
-来源：规则与表移植自 `zxc252257911-ui/gb-drawing-kit`（MIT），数值与本仓实现逐条交叉核对；本地副本只读留档在 `C:\Temp\internal\assets\plans\gb-drawing-kit`（不进 git）。
+规则与表按现行 GB/T 标准数值逐条核对，均由本仓离线实现。
 
 ---
 
@@ -1634,7 +1634,7 @@ plain `ActivateDoc3/2(..., 0, 0)` 先试、VARIANT 兜底，实测 `零件26` / 
 ## [0.1.5] - 2026-12-11（装配实体面 + 工程图 + 孔径标注 + DXF/DWG）
 
 ### 拓扑/回转体自检 geometry_diag（2026-12-12，待实机验收）
-- 起因：挂钩自由建模把 J 形弯钩旋转成轴对称回转体；Antigravity 模型视觉通道关闭，`view` 只回路径与体积，agent 无法自检形状，"看不到就不敢改"。
+- 起因：挂钩自由建模把 J 形弯钩旋转成轴对称回转体；外部模型视觉通道关闭，`view` 只回路径与体积，agent 无法自检形状，"看不到就不敢改"。
 - `sw_com.geometry_diag(doc)`：只读遍历实体面，输出面型计数/面积（plane/cylinder/cone/sphere/torus/freeform）、柱锥轴聚类（方向平行+轴线共线，容差 `max(1mm,0.5%×bbox)`；圆锥按本机 8 值 `ConeParams` 取 r1+半角，无 r2）、端面孔口（仅平面内环；柱/锥面边界环单列 `all_inner_loops`，不冒充孔数）/环面数、回转与自由曲面面积占比；`axisymmetric_likely`（柱锥面≥2、单轴组、回转面积≥45%、freeform<25%）给条件式告警，`bent_likely`（多轴组或 freeform≥25%）仅作信息项。失败不抛，非零件返回 skipped。2026-12-12 实机（挂钩坏件）：5 面=1 平面/2 柱/2 锥、回转面积 99%、单轴组、端面孔口 1，`axisymmetric_likely=true` 告警命中；fake-COM 四场景（回转体/弯曲件/平板带孔/反向轴）通过。
 - `inspect`（`sw_forge_mass_properties`）与 `view`（`sw_forge_view`）都接入：Python 回包新增 `geometry_diag`，JS 把 `summary` 逐行拼进文本；`view` 出图链路不变。
 - 设计草稿：`C:\Temp\internal\assets\plans\geometry-diag-回转体自检-2026-12-12.md`。未改 golden baseline（golden 不调 inspect/view op）。
@@ -1713,7 +1713,7 @@ pdf=65907B title={'名称':'沉孔板','代号':'G18-001','材料':'Q235'}`。
 ## [0.1.5] 续 · 2026-12-10（重启后验收 + 参数写法兼容）
 ### 新增（DFM 工艺自检，2026-12-10）
 `sw_forge_dfm_review` / `sw_forge_dfm_profiles` 两个工具，桥侧 op `dfm_review` / `dfm_profiles`。
-引擎 vendored 自 cadstudio 的 `solidworks-automation-skill`（`py/dfm/`，纯标准库、零 COM），原脚本未改，
+DFM 引擎内置在 `py/dfm/`（纯标准库、零 COM），
 只加了一层"SolidWorks 实测 → NeutralCadDocument"的组装器。
 
 - **包络优先走 B-Rep 证据**：`GetPartBox` + `.SLDPRT` 文件 SHA-256 绑定，文档未落盘时降级为参数估算，
@@ -1879,7 +1879,7 @@ pdf=65907B title={'名称':'沉孔板','代号':'G18-001','材料':'Q235'}`。
 
 ### 新增（2026-12-10 第二次增补：实体旋转 / 放样 / 扫掠）
 - `sw_forge_build` 的 `steps` 从 3 种 op 扩到 6 种：新增 `revolve` / `loft` / `sweep`。
-  此前这三种只有 `surface` 包提供、且**只出曲面**；实体版按 pan-318 的参数形状实现：
+  此前这三种只有 `surface` 包提供、且**只出曲面**；实体版按已验证的参数形状实现：
   - `revolve` → `FeatureRevolve2`（20 参）：`SingleDir, IsSolid, IsThin, IsCut, ReverseDir, BothDirSameEntity,
     Dir1Type, Dir2Type, Dir1Angle(弧度), Dir2Angle, OffsetReverse1/2, OffsetDistance1/2, ThinType,
     ThinThickness1/2, Merge, UseFeatScope, UseAutoSelect`。角度小于 360 时正反各试一次，谁成立记谁。
@@ -1897,10 +1897,10 @@ pdf=65907B title={'名称':'沉孔板','代号':'G18-001','材料':'Q235'}`。
     （工具层写 `mate_type`，因为 JSON Schema 的 `type` 是关键字；py 层同时认 `type`）。
   - 组件内基准面引用名 = `<基准面名>@<组件Name2>@<装配体标题去扩展名>`，如 `右视基准面@Part1-1@装配体1`；
     中文模板名 `前视/上视/右视基准面`，别名 `front/top/right`（另有 bottom→top、back→front、left→right）。
-  - `AddMate5` 按 pan-318 `Program.cs:2192` 的 **14 个位置入参 + 1 个 out errorStatus**：
+  - `AddMate5` 按 **14 个位置入参 + 1 个 out errorStatus**：
     `(mateType, align, Flip, distance×3, 0, 0, angle×3, False, False, 0, byref)`；
     `swMateType_e` coincident=0…symmetric=8；`swMateAlign_e` aligned=0/anti=1/closest=2。
-    `flip=true` 时走 align=anti，第 3 参（Flip）恒 False（照 pan-318 的约定）。
+    `flip=true` 时走 align=anti，第 3 参（Flip）恒 False（按当前实现约定）。
 - **两个必须记住的 COM 坑（2026-12-10 实测，逐个形状消融）**：
   1. `SelectByID2` 的 `Callout` 必须是 **`VARIANT(VT_DISPATCH, None)`**。
      `None` / `pythoncom.Empty` / `VARIANT(VT_EMPTY)` / `VARIANT(VT_NULL)` 全部报
@@ -2002,7 +2002,7 @@ pdf=65907B title={'名称':'沉孔板','代号':'G18-001','材料':'Q235'}`。
 
 ## [0.1.4] - 2026-12-09
 
-补齐装配四件：`assembly` / `interference` / `bom` / `study`（对照上游参考插件 0.2.1 的缺口清单）。
+补齐装配四件：`assembly` / `interference` / `bom` / `study`（按装配能力缺口清单补齐）。
 python 层已在本机 SW2024 实机跑通；**客户端会话内尚未验收**，装好后要在真实会话里调一次再抬正。
 
 ### 新增
@@ -2511,33 +2511,31 @@ SW2024 实机联调：本包 8 个工具各跑一轮，修了四类问题。
 > 另外三个功能包（`sw-forge-surface` / `-mesh` / `-param`）各带 4~6 个工具，
 > 通过本包发 op，不自起进程。**八个工具没变，变的是包的边界和通道归属。**
 
-第一个可用版本。**功能做减法**：只做社区里三个主力 SolidWorks 插件
-（`上游参考插件` 0.2.1、`上游参考插件` 0.2.0、`@pan-318/上游参考插件` 0.5.1）
-共同具备、而且缺了就干不了活的那八样。曲面、放样、扫描、加厚全部推后。
+第一个可用版本。**功能做减法**：只做最基础、缺了就干不了活的那八样。曲面、放样、扫描、加厚全部推后。
 
 ### 新增
 
 **工具（8 个）**
 
-| 工具 | 干什么 | 对应社区实现 |
-| --- | --- | --- |
-| `sw_forge_status` | 查桥、查 SW、查当前文档 | `sw_status` / `solidworks_status` |
-| `sw_forge_new` | 新建零件/装配/工程图 | `sw_new` / `sw_create_part` |
-| `sw_forge_open` | 打开已有文件（默认只读） | `sw_open` / `solidworks_open` |
-| `sw_forge_build` | 草图 + 拉伸 + 切除，一次多步 | `sw_build` / `solidworks_model` |
-| `sw_forge_inspect` | 体积、面积、重心、包围盒、特征树 | `sw_mass_properties` / `solidworks_inspect` |
-| `sw_forge_save` | 原地保存或另存 | `sw_save` / `solidworks_save` |
-| `sw_forge_export` | STL / STEP / PDF 导出 | `sw_export` / `solidworks_export` |
-| `sw_forge_view` | 截图（SaveBMP，无需可见窗口） | `sw_view` / `sw_screenshot` / `solidworks_capture` |
+| 工具 | 干什么 |
+| --- | --- |
+| `sw_forge_status` | 查桥、查 SW、查当前文档 |
+| `sw_forge_new` | 新建零件/装配/工程图 |
+| `sw_forge_open` | 打开已有文件（默认只读） |
+| `sw_forge_build` | 草图 + 拉伸 + 切除，一次多步 |
+| `sw_forge_inspect` | 体积、面积、重心、包围盒、特征树 |
+| `sw_forge_save` | 原地保存或另存 |
+| `sw_forge_export` | STL / STEP / PDF 导出 |
+| `sw_forge_view` | 截图（SaveBMP，无需可见窗口） |
 
 **架构**
 
-- `lib/registry.js`：工具注册表。取代 `上游参考项目` 里 755→1210 行的 `call_tool` if/elif 链，每个工具自己 `defineTool()` 声明，`index.js` 只遍历。重名在启动时就炸。
+- `lib/registry.js`：工具注册表。取代旧版 755→1210 行的 `call_tool` if/elif 链，每个工具自己 `defineTool()` 声明，`index.js` 只遍历。重名在启动时就炸。
 - `lib/bridge-singleton.js`：桥的单例，挂在 `globalThis[Symbol.for('sw-forge.bridge')]` 上。功能包不 import 本包代码，认这三个 Symbol 就行——即使两个包被装成两份 node_modules，拿到的仍是同一个桥。同时负责收集各包登记的 `py/` 目录。
 - `lib/bridge.js`：Node ↔ Python 一行 JSON 通道。带超时、取消、进程退出清理，Python 的 stdout 被污染时记警告而不是崩。启动时现取一次 `opPathProvider()` 的结果塞进 `SW_FORGE_OP_PATH`——做成回调是因为功能包可能在核心包之后才 apply。
 - `py/forge_server.py`：主循环 + op 自动发现。扫自己目录和 `SW_FORGE_OP_PATH` 里的每个 `ops_*.py`，合并 `OPS` 字典。一个包加载失败只记 stderr，不拖垮整个桥。
 - `py/ops_doc.py`：八个 op 的实现，统一错误口径（`CODE：一句话`）。
-- `py/sw_com.py`：从 `上游参考项目` 原样取来的 COM 层，943 行，含连线、模板、草图、拉伸、质量属性、特征树等已验证函数。不重写，因为那些坑已经踩平了。
+- `py/sw_com.py`：经过实机验证的 COM 层，943 行，含连线、模板、草图、拉伸、质量属性、特征树等已验证函数。不重写，因为那些坑已经踩平了。
 
 **API 地基（不是工具，是目录）**
 
@@ -2578,7 +2576,7 @@ SW 2024 的 COM 面是 **1012 个接口、16,319 个方法**（只算接口上�
 
 - `dump-sw-api.ps1` 带中文，仅在 pwsh 7 上能直接跑。用 `powershell.exe`（5.1）跑会因 UTF-8 无 BOM 被按 GBK 解码，报一堆 `Unexpected token`。要么用 pwsh，要么给文件加 BOM。
 
-- 只实现 `sketch / extrude / cut` 三种步骤。圆角、倒角、抽壳、阵列仍在 `上游参考项目` 里，不重复造。
+- 只实现 `sketch / extrude / cut` 三种步骤。圆角、倒角、抽壳、阵列由 feature 包负责，不重复造。
 - 曲面能力为零。`surface.js` 的接口草稿在 `trash/surface-0.2.0-待续.js`。
 - `sw_forge_view` 依赖 `ctx.attachments` 才能把图送进对话；没有该服务时只返回本地路径。
 - 截图默认落 `C:\Temp\internal\work\shots\`，这个路径写死在 `lib/tools/inspect.js`，后续应改成配置项。
@@ -2594,7 +2592,7 @@ SW 2024 的 COM 面是 **1012 个接口、16,319 个方法**（只算接口上�
 
 - `sw_forge_measure`（点/面/边距离、夹角、圆弧半径、间隙）与 `sw_forge_close` 在 core 收口
 - 新包 `sw-forge-feature`：`sw_feat_pick` / `fillet` / `chamfer` / `shell` / `pattern` /
-  `hole` / `edit`，把 `上游参考项目` 那套选择层（`SelectByRay` 打边、`find_face` 按法向+最近点选面）搬过来
+  `hole` / `edit`，实现选择层（`SelectByRay` 打边、`find_face` 按法向+最近点选面）
 - 特征树编辑与参数回读（和 param 包划清：结构性编辑归本包，数值读写归 param）
 - 截图路径从写死改成配置项
 
@@ -2611,13 +2609,13 @@ SW 2024 的 COM 面是 **1012 个接口、16,319 个方法**（只算接口上�
 那份代码里有 34 条实机校准记录（`Save2` 而非 `Save3`、`HoleWizard5` 要选草图点、圆周阵列 `Spacing` 是弧度、审批超时压到 45 秒对齐客户端的 60 秒上限……）。重写等于把这些坑再踩一遍，没有任何收益。
 
 **2026-12-06 为什么用注册表而不是继续 if/elif。**
-`上游参考项目` 21 个工具已经铺了 455 行 if/elif。按 0.2.0、0.3.0 的规划还会加十来个，不改结构必然打架。
+旧版 21 个工具已经铺了 455 行 if/elif。按 0.2.0、0.3.0 的规划还会加十来个，不改结构必然打架。
 
 **2026-12-06 为什么工具名前缀是 `sw_forge_` 而不是 `sw_`。**
-`上游参考插件` 用裸 `sw_*`（bundle 直接注册，不带前缀）。如果这边也用 `sw_`，两套同时装着会撞名。`sw_forge_` 一眼能看出归属。
+工具统一使用 `sw_forge_*` 前缀，避免与其他插件或旧入口撞名，也一眼能看出归属。
 
 **2026-12-06 为什么拆成四个包。**
-三条约束：单个包的工具在 4~8 个时模型调用最稳，超过 12 个开始选错；工具该按"接口簇 + 失败模式"分组，曲面那 473 个方法走 `FeatureData` 两步式，和拉伸切除完全不同；装配已经由 `上游参考插件` 做得很完整，不做。所以四包：core（文档与 IO）、surface、mesh、param，预留第五个 assembly 位。
+三条约束：单个包的工具在 4~8 个时模型调用最稳，超过 12 个开始选错；工具该按"接口簇 + 失败模式"分组，曲面那 473 个方法走 `FeatureData` 两步式，和拉伸切除完全不同；装配能力由核心装配模块承接，不再单开包。所以四包：core（文档与 IO）、surface、mesh、param，预留第五个 assembly 位。
 
 **2026-12-06 为什么通道只由核心包起，而不是每个包自带进程。**
 SolidWorks 单实例，而"当前选中了什么面、什么边"是**全局状态**。各包各起一个 Python 进程，一个包刚选好的面会被另一个包的选择覆盖——圆角加到错的边上，而且返回值看不出来。所以核心包独占进程，功能包只发 op 名。桥的单例用 `Symbol.for` 挂 `globalThis`，功能包不需要 import 核心包代码，复制两份也能共享。

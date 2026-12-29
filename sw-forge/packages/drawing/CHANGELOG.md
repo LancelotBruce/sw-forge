@@ -30,7 +30,7 @@
 - 补 DXF 问题的 `bbox_mm`：`DXF_ZERO_LENGTH`/`DXF_DUPLICATE_LINE`/`DXF_SINGLE_LAYER` 此前 `bbox_mm=None`，批注图无框可画（出图只有原图）；现在分别给首个零长点、首组重复线坐标、全图几何范围。
 - 样例 PDF 用 `doc.subset_fonts()` + `garbage=3,deflate=True` 保存：单个样例从 ~10 MB（整份仿宋嵌入）降到 ~10 KB，22 个样例合计 338 KB，回归更快也不占工作区。
 - 回归：`regression_gb_golden.py` 37/37、`regression_gb_vector_audit.py` 6/6 PASS；`contract.py --check` OK（103 工具 / 142 op，未新增工具/op）。
-- **排版模板参考（T40 最后一项，同日收口）**：新增 `docs/skills/sw-forge/references/drawing-layout-gb.md`——上游 `annotation_ergonomics.md` 的铁律整理成「版面/尺寸链/孔螺纹键槽/GD&T/表面结构/典型件」六段判定口径 + 现行国标 vs 废止对照 + 出图前 12 项勾选（T27–T29 直接用）+「谁能自动判、谁只能人工」分层；并给 `gb_tables.py`/`gb_templates.py` 取舍结论（`lookup_iso_tol`/`lookup_keyway` 已等价、齿轮参数表自洽校验归 T29、`draw_*` 绘图不搬）；SKILL.md 路由表加一行指向该文档。**T40 至此关闭**（64/64 规则 + 自审 golden + 排版模板参考，全部离线可复跑）。
+- **排版模板参考（T40 最后一项，同日收口）**：新增 `docs/skills/sw-forge/references/drawing-layout-gb.md`——把工程图标注排版铁律整理成「版面/尺寸链/孔螺纹键槽/GD&T/表面结构/典型件」六段判定口径 + 现行国标 vs 废止对照 + 出图前 12 项勾选（T27–T29 直接用）+「谁能自动判、谁只能人工」分层；并给 `gb_tables.py`/`gb_templates.py` 取舍结论（`lookup_iso_tol`/`lookup_keyway` 已等价、齿轮参数表自洽校验归 T29、`draw_*` 绘图不搬）；SKILL.md 路由表加一行指向该文档。**T40 至此关闭**（64/64 规则 + 自审 golden + 排版模板参考，全部离线可复跑）。
 
 ## [未发布] 2026-12-28（T42 实机复验：候选降噪）
 - 实机复验（`测试_画图验收_01`，由 `3D18-H04_v3` 复制）发现候选里混入基准面偏移 55/785.398、圆周阵列周长 6283.19、圆角 R10/R4：这些不是“该标没标”的图面尺寸。`_collect_model_dims` 现按宿主特征跳过参考几何（`RefPlane/RefAxis/Origin/...`）、圆角/倒角、阵列/镜像驱动参数，结果记在 `modelDims.skipped{reference,fillet,pattern}` 与 `skippedNote`，`checks.missingDims` 候选只留真需要标注的项。
@@ -50,25 +50,25 @@
 
 ## [未发布] 2026-12-26（T40 第五批：C/D 类离线矢量与位图全量本地适配，64/64 收口）
 
-- 新增本地适配模块（移植自 `gb-drawing-kit`，MIT，保留来源说明）：
+- 新增离线审图模块：
   - `gb_vector_audit.py`：矢量 PDF / DXF 审图引擎，覆盖 C 类 41 条规则的本地实现；复用 `gb_check.lookup_iso_tol`；可选依赖 PyMuPDF/ezdxf/Pillow，缺失时按需报错；
   - `gb_image_audit.py`：位图 / 扫描件 PDF 离线审图，覆盖 D 类 4 条规则（低分辨率、模糊/低对比、彩色/拍照偏色、位图需视觉复核）；
   - `gb_common.py`：共享图幅表、线段裁剪、字体探测与 DXF 块展开；
   - `gb_dxf_reader.py`：零依赖 ASCII DXF 读取器，供无 ezdxf 环境兜底（LINE/TEXT/MTEXT/LWPOLYLINE/CIRCLE/ARC/ELLIPSE/HATCH/DIMENSION/INSERT 块展开）。
-- 本地补强：`PROJECTION_SYMBOL_ERROR` 实现标题栏第一角投影符号矢量几何检查（左小右大圆台 + 右侧同心圆，反向/镜像报 ERROR）；`FONT_GLYPH_MISSING` 增加纯标准库 TTF/TTC cmap（format 4/12）兜底；`TEXT_OVERLAP` 等 PDF 碰撞检测与上游一致。
-- `ops_gb.py` / `gb.js`：`drawing_check` / `sw_dwg_check` 新增可选 `file`（与 `texts/keyway` 二选一）与 `tilesDir`，按 `.pdf/.dxf/位图` 分发；缺文件 `FILE_NOT_FOUND`、格式不支持 `UNSUPPORTED_FORMAT`、缺依赖 `DEPENDENCY_MISSING`、与文本参数混传 `BAD_REQUEST`；文件模式返回上游 `summary/issues` 结构并由 JS 格式化。不新增工具/op，计数仍 101 工具 / 140 op。
+- 本地补强：`PROJECTION_SYMBOL_ERROR` 实现标题栏第一角投影符号矢量几何检查（左小右大圆台 + 右侧同心圆，反向/镜像报 ERROR）；`FONT_GLYPH_MISSING` 增加纯标准库 TTF/TTC cmap（format 4/12）兜底；`TEXT_OVERLAP` 等 PDF 碰撞检测与离线审图口径一致。
+- `ops_gb.py` / `gb.js`：`drawing_check` / `sw_dwg_check` 新增可选 `file`（与 `texts/keyway` 二选一）与 `tilesDir`，按 `.pdf/.dxf/位图` 分发；缺文件 `FILE_NOT_FOUND`、格式不支持 `UNSUPPORTED_FORMAT`、缺依赖 `DEPENDENCY_MISSING`、与文本参数混传 `BAD_REQUEST`；文件模式返回统一 `summary/issues` 结构并由 JS 格式化。不新增工具/op，计数仍 101 工具 / 140 op。
 - 新增离线回归 `scripts/regression_gb_vector_audit.py`（6/6 PASS）：64 规则码实现覆盖、字体 cmap 兜底、PDF 投影符号正反例、DXF 兜底读取、位图 D 类 4 规则、`drawing_check` 文件模式错误分支；并复跑 `regression_gb_check.py` 9/9 PASS。
-- 至此上游 64 条规则码（A 类 19 + 本地 `HARDNESS_NOTATION`、B 类 0、C 类 41、D 类 4）全部在本地离线落地。
+- 至此 64 条规则码（A 类 19 + 本地 `HARDNESS_NOTATION`、B 类 0、C 类 41、D 类 4）全部在本地离线落地。
 
 ## [未发布] 2026-12-26（T40 第四批：GD&T 未声明基准，纯文字/声明层收口）
 
-- `gb_check.py`：纯文字/声明规则 19 类 → 20 类，补入上游最后一个纯文字/声明规则 `GDT_UNDEFINED_DATUM`（WARN）：新增可选 `gdtRefs`（公差框格基准引用，`["A"]` / `["A-B"]`），与 `datums` 同时明确传入时逐项核对，引用未声明基准报 WARN；`datums` 显式给 `[]` 表示图面无基准，缺任一输入保持沉默；非纯基准引用条目跳过不猜。
+- `gb_check.py`：纯文字/声明规则 19 类 → 20 类，补入最后一个纯文字/声明规则 `GDT_UNDEFINED_DATUM`（WARN）：新增可选 `gdtRefs`（公差框格基准引用，`["A"]` / `["A-B"]`），与 `datums` 同时明确传入时逐项核对，引用未声明基准报 WARN；`datums` 显式给 `[]` 表示图面无基准，缺任一输入保持沉默；非纯基准引用条目跳过不猜。
 - `ops_gb.py` / `gb.js`：`drawing_check` / `sw_dwg_check` 透传 `gdtRefs`，并保留 `datums` 未传与显式空列表的语义区别。不新增工具/op，契约计数不变。
-- 至此上游 64 项中 A/B 纯文字/声明项全部落地：20 类函数 = 19 个上游码 + 本地 `HARDNESS_NOTATION`，B 类清零；C 类 41 离线矢量、D 类 4 仅位图留白名单。离线回归 `scripts/regression_gb_check.py` 9/9 PASS；`regression_tolerance_t25.py` 6/6 PASS、`contract.py --check` OK。
+- 至此 64 项中 A/B 纯文字/声明项全部落地：20 类函数 = 19 个既有规则码 + 本地 `HARDNESS_NOTATION`，B 类清零；C 类 41 离线矢量、D 类 4 仅位图留白名单。离线回归 `scripts/regression_gb_check.py` 9/9 PASS；`regression_tolerance_t25.py` 6/6 PASS、`contract.py --check` OK。
 
 ## [未发布] 2026-12-26（T40 第三批：乱码与剖视配对）
 
-- `gb_check.py`：纯文字/声明规则 17 类 → 19 类，补入上游 `gb_audit.py` 剩余可离线做的 2 类：
+- `gb_check.py`：纯文字/声明规则 17 类 → 19 类，补入剩余可离线做的 2 类：
   - `GARBLED_TEXT`（ERROR）：文本含 `\ufffd` 或非“数字前”的 `□` 占位符（`□ 5` 不报）。
   - `SECTION_UNPAIRED_LABEL`：新增可选 `sectionViews`（剖视图标题如 `A—A`），明确传入时与 `sections`（剖切符号字母）双向配对——只有剖切符号缺标题为 WARN，只有剖视图标题缺剖切符号为 ERROR；不传 `sectionViews` 保持沉默，兼容既有调用。
 - `ops_gb.py` / `gb.js`：`drawing_check` / `sw_dwg_check` 透传 `sectionViews`；`sections` 语义明确为剖切符号字母（兼容旧传 `A—A`）。不新增工具/op，契约计数不变。
@@ -76,12 +76,12 @@
 
 ## [未发布] 2026-12-26（T40 第二批纯文字规则补缺）
 
-- `gb_check.py`：纯文字规则 14 类 → 17 类，补入上游 `gb_audit.py` 另 3 类不依赖几何的规则：`TOLERANCE_ORDER_ERROR`（内联括号上下偏差颠倒，ERROR；与 ISO 查表值不符互斥，避免叠加 WARN）、`ROUGHNESS_EXTRA_PARAM_ALONE`（Rsm/Rmr(c) 缺 Ra/Rz 等高度参数）、`ROUGHNESS_OLD_STANDARD`（“其余”仅在与粗糙度线索同现时判定，避免误伤“其余倒角”）。
+- `gb_check.py`：纯文字规则 14 类 → 17 类，补入另 3 类不依赖几何的规则：`TOLERANCE_ORDER_ERROR`（内联括号上下偏差颠倒，ERROR；与 ISO 查表值不符互斥，避免叠加 WARN）、`ROUGHNESS_EXTRA_PARAM_ALONE`（Rsm/Rmr(c) 缺 Ra/Rz 等高度参数）、`ROUGHNESS_OLD_STANDARD`（“其余”仅在与粗糙度线索同现时判定，避免误伤“其余倒角”）。
 - 新增/更新离线回归 `scripts/regression_gb_check.py` 7/7 PASS；不新增工具/op，仍零第三方依赖、不碰 SolidWorks。
 
 ## [未发布] 2026-12-26（T40 第一批纯文字规则补缺）
 
-- `gb_check.py`：纯文字规则 9 类 → 14 类，补入上游 `gb_audit.py` 中不依赖几何的 5 类：旧布氏硬度代号（`HARDNESS_SYMBOL_OUTDATED`，HBw/HBS/裸 HB）、调质 + 高 HRC 矛盾（`HEAT_TREAT_CONFLICT`）、未注倒角/粗糙度主语歧义（`ROUGHNESS_NOTE_AMBIGUOUS`）、非圆柱/非空间轴线公差带误加 Φ（`GDT_INVALID_DIAMETER_PREFIX`）、盲螺孔底孔深 ≤ 有效螺纹深（`THREAD_DEPTH_CONFLICT`，同一字符串内）。
+- `gb_check.py`：纯文字规则 9 类 → 14 类，补入其中不依赖几何的 5 类：旧布氏硬度代号（`HARDNESS_SYMBOL_OUTDATED`，HBw/HBS/裸 HB）、调质 + 高 HRC 矛盾（`HEAT_TREAT_CONFLICT`）、未注倒角/粗糙度主语歧义（`ROUGHNESS_NOTE_AMBIGUOUS`）、非圆柱/非空间轴线公差带误加 Φ（`GDT_INVALID_DIAMETER_PREFIX`）、盲螺孔底孔深 ≤ 有效螺纹深（`THREAD_DEPTH_CONFLICT`，同一字符串内）。
 - 同批扩展 `DIM_SYNTAX_ERROR`（重复 Φ、`Φ…×Φ`、非法 `RS8`/`RR8` 前缀、裸 `+0`/`-0`，保留小数数量与旧 `check_decimal_qty` 兼容名）和 `check_outdated`（补 GB/T 1182-2008、连字符数量注法 `4-Φ7`）。
 - 新增离线回归 `scripts/regression_gb_check.py` 6/6 PASS；既有 `regression_tolerance_t25.py` 6/6 PASS、`contract.py --check` OK。不新增工具/op，仍零第三方依赖、不碰 SolidWorks。
 

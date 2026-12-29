@@ -56,7 +56,7 @@ def issue_codes(report: dict) -> set[str]:
 def test_rule_code_coverage() -> None:
     """64 条规则码必须全部在本地实现代码中有落点，不能只是 i18n 壳子。"""
     codes = set(va.AUDIT_RULE_I18N)
-    expect(len(codes) == 64, f"上游规则码应为 64 条，实际 {len(codes)}")
+    expect(len(codes) == 64, f"规则码应为 64 条，实际 {len(codes)}")
 
     def literals(path: Path, start_marker: str = "") -> set[str]:
         text = path.read_text(encoding="utf-8")

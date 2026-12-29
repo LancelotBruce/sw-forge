@@ -22,7 +22,7 @@ $isPrerelease = $Tag.Contains('-')
 $source = [IO.Path]::GetFullPath($SourceRepo)
 $swForge = Join-Path $source 'sw-forge'
 if (-not (Test-Path -LiteralPath (Join-Path $swForge 'packages\core\py\forge_server.py'))) {
-    throw "不是上游 sw-forge 仓库：$source"
+    throw "不是 sw-forge 源仓库：$source"
 }
 $coreManifest = Join-Path $swForge 'packages\core\package.json'
 $corePkg = Get-Content -LiteralPath $coreManifest -Raw -Encoding UTF8 | ConvertFrom-Json

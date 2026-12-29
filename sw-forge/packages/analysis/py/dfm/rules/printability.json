@@ -1,5 +1,5 @@
 {
-  "schema": "cadstudio.dfm-rules",
+  "schema": "sw-forge.dfm-rules",
   "version": "1.0",
   "id": "printability",
   "source": {

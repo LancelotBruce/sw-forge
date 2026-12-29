@@ -1,0 +1,4 @@
+SW Forge 标准件库中的部分标准件几何与元数据来自第三方贡献者。
+Copyright 2026 songsenand <songsenand@163.com> and other contributors
+
+上述内容以 Apache License 2.0 发布；许可全文见 THIRD-PARTY-LICENSE.txt。

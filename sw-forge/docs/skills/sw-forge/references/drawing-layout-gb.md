@@ -2,7 +2,7 @@
 
 > 何时读：出工程图前定排版、标尺寸/公差/GD&T/粗糙度前选注法、`drawing_review` 报缺标后补标、验收一张图能不能交付。
 > 定位：**参考与验收口径**，不是新工具。几何类硬规则的可执行实现在 `gb_vector_audit.py`（离线 PDF/DXF）、文字语法在 `gb_check.py`（20 类），布局越界与切幅在 T41，标注对象增删改在 T42，本文件只管"该怎么排、怎么注、怎么判合格"。
-> 来源：`C:\Temp\internal\assets\plans\gb-drawing-kit`（MIT，HEAD `34e1a3b`）的 `references/annotation_ergonomics.md`，按其"布局向标准图看齐、符号语法严格按现行 GB/T"的原则整理成可勾选清单；与 `gb_templates.py`/`gb_tables.py` 的取舍见 §8。
+> 口径：按“布局向标准图看齐、符号语法严格按现行 GB/T”的原则整理成可勾选清单；与 `gb_templates.py`/`gb_tables.py` 的取舍见 §8。
 
 ## 0. 一句话原则
 
@@ -128,11 +128,11 @@
 
 ## 9. `gb_tables.py` / `gb_templates.py` 取舍结论
 
-**已移植（我方等价物）**
+**已落地（等价实现）**
 - `lookup_iso_tol` → `gb_lookup zone+d` / `gb_check.lookup_iso_tol`（GB/T 1800.2-2020，`(d_min,d_max]` 分段）。
 - `lookup_keyway` → `gb_lookup keywayD`（GB/T 1095-2003，`b/h/t1/t2` 与 `t1_tol` 0.1/0.2 分界）。
 
-**建议后续取（数据/校验思路，不搬绘图）**
+**建议后续可补（数据/校验思路，不做绘图）**
 - `build_gear_params` 的**参数表自洽校验**（`W↔k`、`Fpk≤Fp`、蜗杆 `z1`/蜗轮 `a`、锥齿轮四锥角互补、链轮 `MR` 奇偶）→ 可做成 T29 参数表前的纯离线校验函数，归 T29 不归 T40。
 - `draw_hole_table` 的孔表字段与排序思路 → T29 尺寸链/孔系清单参考。
 - `lookup_bearing` / `lookup_spline` 若将来要轴承/花键自动注公差：先按 GB 标准表核对数据来源，再决定是否入库（现不预置，避免错表）。

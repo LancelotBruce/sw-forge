@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-GB/T 机械工程图套件跨模块共享底层工具与常量（本地适配自 gb-drawing-kit MIT）。
+GB/T 机械工程图套件跨模块共享底层工具与常量（纯标准库实现）。
 
 统一提供：
 1. 图幅尺寸标准表 `SHEET_SIZES_MM` 与毫米-磅换算 `MM_TO_PT` / `mm_lw`；

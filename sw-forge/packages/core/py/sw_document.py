@@ -190,7 +190,7 @@ _SW_LENGTH_ALIASES = {
     "micrometer": "micron", "micrometre": "micron",
     "mil": "mil", "mils": "mil",
     "uin": "uin", "microinch": "uin", "microinches": "uin", "µin": "uin", "μin": "uin",
-    # 参考项目把 5 写作 in_micro；按语义归到微英寸（uin），不冒充 micron
+    # SolidWorks 单位接口把 5 写作 in_micro；按语义归到微英寸（uin），不冒充 micron
     "in_micro": "uin",
 }
 _SW_ANGLE_ALIASES = {
@@ -694,7 +694,7 @@ def import_foreign_document(sw, path: str, editable: bool = False):
     errors 用 byref I4，返回 ``(doc, errors_value)``。载入后文档是无路径临时零件
     （标题 model.SLDPRT），调用方负责导出/关闭。
 
-    ``editable=True`` 时按参考项目 solidworks-automation-skill 的口径切换导入偏好
+    ``editable=True`` 时按可编辑零件导入的最佳实践切换导入偏好
     （关 3D Interconnect、多实体作零件数据、中性装配结构映射=2，并设
     ``MapConfigurationData=False``），在 finally 中恢复原偏好；用于 STEP/IGES
     可编辑零件导入。

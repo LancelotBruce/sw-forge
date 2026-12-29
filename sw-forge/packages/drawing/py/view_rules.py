@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """工程图派生视图写前校验（T28：局部放大比例 + 剖切端点落在父视图内）。
 
-来源：`solidworks-automation-skill` `scripts/sw_drawing_views.py`（#102）的三条校验。
-我方只吸收前两条**写前**校验（只看入参与视图回读值，不写 COM）：
+本模块做三条工程图派生视图校验，其中只采用前两条**写前**校验
+（只看入参与视图回读值，不写 COM）：
 
   1. 局部放大视图比例必须**严格大于**父视图比例，否则拒绝；
   2. 剖切线端点必须落在父视图 outline 内，最多外延 4 mm。
@@ -147,8 +147,7 @@ def transform_from_array_data(transform):
 def map_point_mm(point_mm, transform):
     """模型点（mm）→ 图纸点（mm）：p' = (R·p_m · scale + T) × 1000。失败返回 None。
 
-    与 `solidworks-automation-skill` `scripts/sw_drawing_views.py` 的 `_mapped_point`
-    同语义：入参模型坐标是毫米，先除以 1000 进米制再套变换，出来乘回毫米。
+    映射语义：入参模型坐标是毫米，先除以 1000 进米制再套变换，出来乘回毫米。
     """
     m = transform_from_array_data(transform)
     if m is None:

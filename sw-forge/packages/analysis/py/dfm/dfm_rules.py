@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
-RULE_SCHEMA = "cadstudio.dfm-rules"
+RULE_SCHEMA = "sw-forge.dfm-rules"
 RULE_VERSION = "1.0"
 MAX_RULE_PACK_BYTES = 1024 * 1024
 RULE_DIR = Path(__file__).resolve().parent / "rules"

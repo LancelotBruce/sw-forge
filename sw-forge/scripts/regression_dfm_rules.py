@@ -258,7 +258,7 @@ def test_process_reports(tmp: Path) -> None:
 
 def test_custom_pack_override(tmp: Path) -> None:
     custom = {
-        "schema": "cadstudio.dfm-rules",
+        "schema": "sw-forge.dfm-rules",
         "version": "1.0",
         "id": "cnc",
         "source": {"type": "custom", "name": "测试自定义 CNC"},
@@ -317,7 +317,7 @@ def test_custom_pack_override(tmp: Path) -> None:
 
 def test_invalid_packs(tmp: Path) -> None:
     valid = {
-        "schema": "cadstudio.dfm-rules",
+        "schema": "sw-forge.dfm-rules",
         "version": "1.0",
         "id": "custom-x",
         "source": {"type": "custom", "name": "bad"},
@@ -385,7 +385,7 @@ def test_invalid_packs(tmp: Path) -> None:
 
     # 仅含 reserved 包时找不到 active 规则包
     report = run_report(tmp, doc, "machining-no-active", rule_packs=[{
-        "schema": "cadstudio.dfm-rules",
+        "schema": "sw-forge.dfm-rules",
         "version": "1.0",
         "id": "cnc",
         "source": {"type": "custom", "name": "占位"},

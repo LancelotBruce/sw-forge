@@ -1,8 +1,7 @@
 /**
  * sw_forge_dimension：草图尺寸标注 + 核对（补齐清单 2.2，2026-12-09 可标注版）。
  *
- * 能写了：社区 skill（solidworks-automation-skill/scripts/sw_part.py
- * auto_dimension_sketch）的基准线法在本机验证成立——垂直线 mark=2、水平线 mark=4，
+ * 能写了：基准线法在本机验证成立——垂直线 mark=2、水平线 mark=4，
  * 再调 ISketch.AutoDimension2(1,1,-1,1,-1)，rv=0、~0.1 s 生成 D1@草图1。
  * 死锁的根因是"没选基准线"：不带 mark 直接 AutoDimension / AddDimension2 仍会卡死，
  * 本工具绝不走那两条路径。

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-GB/T 机械工程图离线审图引擎（矢量 PDF / DXF / 位图，本地适配自 gb-drawing-kit MIT）。
+GB/T 机械工程图离线审图引擎（矢量 PDF / DXF / 位图）。
 
 核心检查项：
 1. PDF 审图（基于 PyMuPDF 精确提取矢量路径、填充遮罩、dashes 与文字 span）：
@@ -18,8 +18,8 @@ GB/T 机械工程图离线审图引擎（矢量 PDF / DXF / 位图，本地适�
 3. 位图/扫描件：走同目录 `gb_image_audit`（低分辨率、模糊/低对比、偏色、位图提示）。
 4. 可视化批注输出：render_audit_overlay(...) 在图纸上用红/橙/蓝框标出问题位置。
 
-本地适配说明（SW Forge）：
-- 上游源码来自 `gb-drawing-kit`（MIT），仅做离线文件审图，不自动对 SolidWorks 原生 PDF 下结论；
+实现说明（SW Forge）：
+- 仅做离线文件审图，不自动对 SolidWorks 原生 PDF 下结论；
 - 依赖按需加载：PDF 用 PyMuPDF，位图用 Pillow+numpy，DXF 无 ezdxf 时使用内置纯标准库读取器；
 - ISO 公差查表复用本地 `gb_check.lookup_iso_tol`，不重复维护一份 GB/T 1800.2 表。
 """

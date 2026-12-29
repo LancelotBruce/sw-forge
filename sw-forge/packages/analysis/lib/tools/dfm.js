@@ -67,7 +67,7 @@ const SOLID_INPUTS = {
   rule_packs: {
     type: 'array',
     description:
-      '可选自定义 DFM JSON 规则包（路径或对象，schema=cadstudio.dfm-rules 1.0）。同 id 覆盖内置包；' +
+      '可选自定义 DFM JSON 规则包（路径或对象，schema=sw-forge.dfm-rules 1.0）。同 id 覆盖内置包；' +
       '省略时使用内置规则包（cnc / printability / sheet2d / edm / turning 均为 active）。',
     items: { oneOf: [{ type: 'string' }, { type: 'object' }] },
   },

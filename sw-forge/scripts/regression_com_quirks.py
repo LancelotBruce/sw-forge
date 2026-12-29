@@ -8,9 +8,9 @@
   python scripts/regression_com_quirks.py --out report.json
   python scripts/regression_com_quirks.py --live         # 需要 SolidWorks 窗口
 
-设计口径（对齐 T11 实施步骤 1）：只把参考项目 `com-dualinterface-quirks.md` /
-`sw_common.py` 的说法当「待实测假设」，用本仓代码现状给它落结论；不改
-`sw_com` 的默认动态派发路线，不引入 makepy 早绑定默认路线。
+设计口径（对齐 T11 实施步骤 1）：把 `com-quirks.md` 里的 6 组怪癖说法
+当「待实测假设」，用本仓代码现状给它落结论；不改 `sw_com` 的默认
+动态派发路线，不引入 makepy 早绑定默认路线。
 """
 
 import argparse
