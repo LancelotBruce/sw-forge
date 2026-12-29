@@ -1632,12 +1632,14 @@ def _sketch_bounds_mm(feat) -> dict[str, Any] | None:
     return _new_box_mm(lo, hi, "sketch_geometry")
 
 
-def sketch_bounds(doc) -> dict[str, Any]:
+def sketch_bounds(doc, include_bounds: bool = True) -> dict[str, Any]:
     """列出顶层草图占用范围，并按特征消耗关系标出孤草图（只读，不删）。
 
     orphan 判据与 sketch_cleanup 同口径：顶层草图名若出现在任何顶层特征的
     GetFirstSubFeature→GetNextSubFeature 子特征链里即已消耗；HoleWzd 的孔位草图
     是紧挨在其前面的顶层草图。读不到 FeatureManager 时返回 readable=false。
+    include_bounds=False 时只判孤草图与计数，跳过逐草图几何边界计算（供树整洁
+    门禁等只需要 orphan 列表的调用方复用）。
     """
     out: dict[str, Any] = {
         "readable": False, "count": 0, "sketches": [],
@@ -1691,7 +1693,7 @@ def sketch_bounds(doc) -> dict[str, Any]:
     for row in rows:
         if row["type"] not in _SKETCH_TYPES:
             continue
-        bounds = _sketch_bounds_mm(row["feat"])
+        bounds = _sketch_bounds_mm(row["feat"]) if include_bounds else None
         orphan = row["name"] not in consumed
         item = {
             "name": row["name"],

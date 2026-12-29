@@ -368,7 +368,12 @@ def _surface_only(snap):
 
 def _take_snapshot(sw, doc_ref, doc_obj, diag="auto"):
     import ops_document
-    data = ops_document.inspect({"doc": doc_ref, "features": True, "diag": diag})
+    # 快照只比对体积/bbox/实体数/特征计数/拓扑摘要；草图边界、异型孔巡检
+    # 与树整洁明细不是快照字段，关掉可省掉每轮 verify 两次重复全量扫描。
+    data = ops_document.inspect({
+        "doc": doc_ref, "features": True, "diag": diag,
+        "sketches": False, "holes": False,
+    })
     if not isinstance(data, dict):
         raise sw_com.SwError("SNAPSHOT_FAILED：inspect 没返回数据")
     features = data.get("features") if isinstance(data.get("features"), list) else []
@@ -1643,7 +1648,8 @@ def evaluate_tree_hygiene_gate(hygiene, mode="auto"):
 def _read_tree_hygiene(doc):
     import ops_document
     feats = sw_com.list_features(doc)
-    sketch_bounds = sw_com.sketch_bounds(doc)
+    # 树整洁门禁只判 orphan 名单/计数，不需要每个草图的几何边界。
+    sketch_bounds = sw_com.sketch_bounds(doc, include_bounds=False)
     return ops_document._tree_hygiene(doc, feats, sketch_bounds)
 
 

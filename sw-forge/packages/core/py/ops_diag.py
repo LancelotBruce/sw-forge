@@ -616,8 +616,51 @@ def _remove_face_override(face):
     return False, "IFace2 没有 RemoveMaterialProperty2"
 
 
+def _probe_overrides(doc, include_hidden=True):
+    """轻量预扫：只数实体/面并读材质覆盖，不取 GetBox/GetArea。
+
+    返回 (body_count, face_count, has_override)。没有覆盖时调用方可直接返回，
+    避免为每个面做几何枚举；有覆盖才回退到 _enumerate_bodies 生成稳定索引明细。
+    """
+    visible_only = not include_hidden
+    n_bodies = 0
+    n_faces = 0
+    for btype in (0, 1):
+        try:
+            bodies = sw_com._value(doc, "GetBodies2", btype, visible_only) or []
+        except Exception as exc:  # noqa: BLE001
+            log("diag 枚举 GetBodies2(%d) 失败: %s" % (btype, exc))
+            bodies = []
+        for body in bodies:
+            n_bodies += 1
+            _bvals, has_b = _body_read(body)
+            if has_b:
+                return n_bodies, n_faces, True
+            try:
+                face_objs = sw_com._value(body, "GetFaces") or []
+            except Exception:  # noqa: BLE001
+                face_objs = []
+            for face in face_objs:
+                n_faces += 1
+                _fvals, has_f = _face_read(face)
+                if has_f:
+                    return n_bodies, n_faces, True
+    return n_bodies, n_faces, False
+
+
 def _scan_overrides(doc, include_hidden=True):
     """扫描全部面/体的材质覆盖状态（只读）。返回计数、索引与颜色/位置明细。"""
+    body_count, face_count, has_override = _probe_overrides(doc, include_hidden=include_hidden)
+    if not has_override:
+        return {
+            "bodies": body_count,
+            "faces": face_count,
+            "faceOverrides": [],
+            "bodyOverrides": [],
+            "faceOverrideDetails": [],
+            "bodyOverrideDetails": [],
+            "overrideCount": 0,
+        }
     bodies = _enumerate_bodies(doc, include_hidden=include_hidden)
     faces_over = []
     bodies_over = []
