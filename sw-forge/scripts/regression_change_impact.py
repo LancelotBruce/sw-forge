@@ -15,6 +15,8 @@
   - 缺半径/中心的圆柱面不冒充孔，进 warnings
   - 桥接 `final_rebuild` 的 rebuild-facts（另一套字段名）：映射、面积求和、bbox、
     原位改径保号、新增孔、孔位移 12 mm（现有排序半径口径会漏）、圆角跳过/未知提示
+  - rebuild-facts 的孔轴向分桶（`params.axis` → x/y/z/oblique）：多向孔件按 only_axis 分组、
+    侧孔不冒充、斜孔不参与轴判定、孔心优先取轴线点（沉孔/缺口孔）、非法 only_axis 报错
 """
 
 import os
@@ -281,6 +283,59 @@ def main():
     check("桥接→不给 concave 时圆角按孔计入并提示",
           len(holes) == 2 and any("凹凸未知" in w for w in warns),
           "%s / %s" % ([h["diaMm"] for h in holes], warns))
+
+    # 12) 多向孔：轴分桶（params.axis）与孔心口径（轴线点优先）
+    def _cyl(fid, origin, axis, r, thickness=20.0, center=None):
+        return {"faceId": fid, "surfaceType": "cylinder",
+                "params": {"originMm": list(origin), "axis": list(axis), "radiusMm": r},
+                "areaMm2": round(6.283185307 * r * thickness, 4),
+                "boxMm": [origin[0] - r, origin[1] - r, 0.0, origin[0] + r, origin[1] + r,
+                          thickness],
+                "centerMm": list(center) if center else list(origin)}
+
+    multi = rebuild_like([], fillet=False)
+    multi["faces"].append(_cyl("Fz0", [-30.0, 0.0, 0.0], [0, 0, 1], 4.0))
+    multi["faces"].append(_cyl("Fx0", [0.0, 10.0, 10.0], [1, 0, 0], 3.0))
+    plain = ci.from_rebuild_facts(multi)
+    check("轴分桶→按 params.axis 计数", plain["cylinderAxisCounts"] == {"z": 1, "x": 1},
+          str(plain["cylinderAxisCounts"]))
+    check("轴分桶→多向孔件给 warnings",
+          any("多个孔轴向" in w for w in plain["warnings"]), str(plain["warnings"]))
+    z_only = ci.from_rebuild_facts(multi, only_axis="z")
+    hz, wz = ci.holes_from_facts(z_only)
+    check("only_axis=z→只判 Z 孔（侧孔不冒充）",
+          len(hz) == 1 and hz[0]["diaMm"] == 8.0, str([h["diaMm"] for h in hz]))
+    check("only_axis=z→跳过其它轴有说明",
+          any("跳过 1 个其它轴向" in w for w in z_only["warnings"]), str(z_only["warnings"]))
+    x_only = ci.from_rebuild_facts(multi, only_axis="x")
+    hx, _ = ci.holes_from_facts(x_only, axis="x")
+    check("only_axis=x→只判 X 孔", len(hx) == 1 and hx[0]["diaMm"] == 6.0,
+          str([h["diaMm"] for h in hx]))
+
+    gap = rebuild_like([], fillet=False)
+    gap["faces"].append(_cyl("Fg0", [-30.0, 0.0, 0.0], [0, 0, 1], 4.0,
+                             center=[-27.0, 0.0, 10.0]))
+    hg, _ = ci.holes_from_facts(ci.from_rebuild_facts(gap))
+    check("缺口孔→孔心取轴线点而非面箱中心", abs(hg[0]["centerMm"][0] + 30.0) < 1e-9,
+          str(hg[0]["centerMm"]))
+
+    ob = rebuild_like([], fillet=False)
+    ob["faces"].append(_cyl("Fo0", [10.0, 10.0, 0.0], [0.7071, 0.0, 0.7071], 3.0))
+    mob = ci.from_rebuild_facts(ob)
+    check("斜孔→归 oblique 且不参与轴判定",
+          mob["cylinderAxisCounts"] == {"oblique": 1}
+          and any("非正交" in w for w in mob["warnings"]),
+          "%s / %s" % (mob["cylinderAxisCounts"], mob["warnings"]))
+    ob_z = ci.from_rebuild_facts(ob, only_axis="z")
+    check("斜孔→only_axis=z 时被跳过", ob_z["cylinderAxisCounts"] == {"oblique": 1}
+          and any("跳过 1 个其它轴向" in w for w in ob_z["warnings"]),
+          str(ob_z["warnings"]))
+    try:
+        ci.from_rebuild_facts(ob, only_axis="w")
+        bad_axis_raised = False
+    except ValueError:
+        bad_axis_raised = True
+    check("only_axis 非法值→ValueError", bad_axis_raised)
 
     failed = [r for r in RESULTS if not r[1]]
     print()

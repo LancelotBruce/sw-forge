@@ -401,41 +401,83 @@ def _mark_artifacts(artifacts, *, reason_codes, affected_dims, diff) -> list[dic
     return out
 
 
-def from_rebuild_facts(rf: dict[str, Any], *, concave_by_face: dict[str, bool] | None = None):
+def cylinder_axis_key(params: Any) -> str:
+    """把圆柱面的轴向归成 `x`/`y`/`z`/`oblique`（读 `params.axis`，非单位或斜向归 oblique）。"""
+    if not isinstance(params, dict):
+        return "oblique"
+    axis = params.get("axis")
+    if not isinstance(axis, (list, tuple)) or len(axis) < 3:
+        return "oblique"
+    vals = [abs(_f(v) or 0.0) for v in axis[:3]]
+    top = max(vals)
+    if top < 0.9:
+        return "oblique"
+    return "xyz"[vals.index(top)]
+
+
+def from_rebuild_facts(rf: dict[str, Any], *,
+                       concave_by_face: dict[str, bool] | None = None,
+                       only_axis: str | None = None):
     """把 `final_rebuild` 的 facts（`sw-forge.rebuild-facts.v1`）映射成本模块认的几何事实。
 
     只做字段搬运，不连 COM、不猜凹凸：
 
-        surfaceType→kind、params.radiusMm→radius_mm、centerMm→center_mm、
+        surfaceType→kind、params.radiusMm→radius_mm、params.axis→axis_key、
         areaMm2→area_mm2、boxMm→box_mm、faceId→id；
         边按 edgeKey→id、curveType→kind、lengthMm→length_mm、centerMm/radiusMm 直传。
+
+    **孔心**：圆柱面优先用 `params.originMm`（轴线上的点，对沉孔/缺口孔仍落在孔轴上），
+    读不到才回退面箱中心 `centerMm`。
+
+    **孔轴**：圆柱面算出 `axis_key`（`x`/`y`/`z`/`oblique`）。传 `only_axis="z"` 时只保留
+    该轴向的圆柱面（其余面照留），其余轴向的孔不会污染该次判定；不传且件上有多向孔时，
+    在回包 `warnings` 里明说"存在多个孔轴向，须按轴分组各调一次"。
 
     `concave_by_face` 由采集侧给 `{faceId: True/False}`；缺省 None = 未知，圆柱面
     按孔计入并进 `warnings`（与直接喂 facts 同口径）。面积按面求和补 `surface_area_mm2`
     （rebuild-facts 本身不含体积，故 `volume_mm3` 留空，指纹比形状/拓扑/面积，不比体积）。
 
-    已知限制（v1，接 `final_rebuild` verify 前必须补）：
-      - 孔轴仍由调用方 `axis` 指定，本函数不读 `params.axis`：多向孔件请按轴向分组各调一次；
-      - 中心取面箱中心，沉孔/缺口孔（非整圈圆柱面）的孔心会偏；
-      - `sw_rebuild.extract_facts` 默认 `max_faces=600`，高面数件在采集侧就会先被拦。
+    已知限制（v1）：斜孔归 `oblique`，不参与 `x`/`y`/`z` 任一轴判定，只会进 warnings；
+    `sw_rebuild.extract_facts` 默认 `max_faces=600`，高面数件在采集侧就会先被拦。
     """
     concave_by_face = concave_by_face or {}
+    want_axis = str(only_axis).lower() if only_axis else None
+    if want_axis not in (None, "x", "y", "z"):
+        raise ValueError("only_axis 只支持 x / y / z 或 None（斜孔按 oblique 记，不参与轴判定）")
     faces: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
+    axis_counts: dict[str, int] = {}
+    skipped_other_axis = 0
+    fallback_center = 0
     for face in rf.get("faces") or []:
         if not isinstance(face, dict):
             continue
         stype = str(face.get("surfaceType") or "other")
         params = face.get("params") if isinstance(face.get("params"), dict) else {}
+        is_cyl = stype == "cylinder"
+        axis_key = cylinder_axis_key(params) if is_cyl else None
+        if is_cyl:
+            axis_counts[axis_key] = axis_counts.get(axis_key, 0) + 1
+            if want_axis and axis_key != want_axis:
+                skipped_other_axis += 1
+                continue
+        center = face.get("centerMm")
+        if is_cyl:
+            origin = params.get("originMm")
+            if isinstance(origin, (list, tuple)) and len(origin) >= 3:
+                center = list(origin[:3])
+            elif isinstance(center, (list, tuple)):
+                fallback_center += 1
         faces.append({
             "id": face.get("faceId"),
-            "kind": "cylinder" if stype == "cylinder" else stype,
+            "kind": "cylinder" if is_cyl else stype,
             "radius_mm": _f(params.get("radiusMm")),
-            "center_mm": face.get("centerMm"),
+            "center_mm": center,
             "area_mm2": _f(face.get("areaMm2")),
             "box_mm": face.get("boxMm"),
             "origin_mm": params.get("originMm"),
             "normal": params.get("normal"),
+            "axis_key": axis_key,
             "concave": concave_by_face.get(face.get("faceId")),
         })
     for edge in rf.get("edges") or []:
@@ -450,11 +492,28 @@ def from_rebuild_facts(rf: dict[str, Any], *, concave_by_face: dict[str, bool] |
         })
     area_total = sum(f["area_mm2"] for f in faces if f["area_mm2"] is not None)
     bounds = rf.get("boundsMm") if isinstance(rf.get("boundsMm"), dict) else None
+    warnings: list[str] = []
+    if skipped_other_axis:
+        warnings.append("only_axis=%s：跳过 %d 个其它轴向的圆柱面（不参与本次孔判定）"
+                        % (want_axis, skipped_other_axis))
+    if fallback_center:
+        warnings.append("%d 个圆柱面读不到轴线点 originMm，孔心回退为面箱中心（沉孔/缺口孔可能偏）"
+                        % fallback_center)
+    if not want_axis:
+        hole_axes = sorted(k for k in axis_counts if k != "oblique")
+        if len(hole_axes) > 1:
+            warnings.append("件上存在多个孔轴向 %s：须按轴分组（only_axis）各调一次，"
+                            "否则侧孔会被当成假孔" % "/".join(hole_axes))
+        if "oblique" in axis_counts:
+            warnings.append("%d 个圆柱面轴向非正交（斜孔/斜面圆柱），本版不参与轴判定"
+                            % axis_counts["oblique"])
     out: dict[str, Any] = {
         "faces": faces,
         "edges": edges,
         "body_count": rf.get("bodyCount"),
         "surface_area_mm2": round(area_total, 4) if area_total else None,
+        "cylinderAxisCounts": axis_counts,
+        "warnings": warnings,
     }
     if bounds and bounds.get("minMm") and bounds.get("maxMm"):
         out["bbox"] = {"min_mm": list(bounds["minMm"]), "max_mm": list(bounds["maxMm"])}
