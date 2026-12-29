@@ -828,13 +828,12 @@ def mcp_config_text() -> str:
 
 # ---------------------------------------------------------------- Agent MCP presence / switching
 
-_AGENT_ORDER = ("codex", "doubao", "cursor", "claude", "dsh")
+_AGENT_ORDER = ("codex", "doubao", "cursor", "claude")
 _AGENT_LABELS = {
     "codex": "Codex",
     "doubao": "豆包",
     "cursor": "Cursor",
     "claude": "Claude",
-    "dsh": "DSH",
     "unknown": "未知 Agent",
 }
 
@@ -1057,8 +1056,6 @@ def _infer_agent_from_chain(pid: int, procs: dict[int, dict]) -> tuple[str, str]
             return "cursor", _AGENT_LABELS["cursor"]
         if "claude" in name:
             return "claude", _AGENT_LABELS["claude"]
-        if "dsh" in name or "tailcat" in name:
-            return "dsh", _AGENT_LABELS["dsh"]
         try:
             parent = int(row.get("ParentProcessId") or 0)
         except (TypeError, ValueError):

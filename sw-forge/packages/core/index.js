@@ -1,5 +1,5 @@
 /**
- * sw-forge —— SolidWorks for DeepSeek Harness，核心包。
+ * sw-forge —— SolidWorks 建模自动化，核心包。
  *
  * 八个包共用一个 SolidWorks 实例和一条 Python 通道（本包是核心包）：
  *
@@ -18,10 +18,10 @@
  *
  * 两半，一条协议：
  *   py/forge_server.py  跑在 SolidWorks 那台机器上，拿着 pywin32 和 sw_com.py
- *   本插件              把 sw_forge_* 注册进 dsh，请求转成一行 JSON 送过去
+ *   本插件              把 sw_forge_* 注册进插件宿主，请求转成一行 JSON 送过去
  */
 
-import z from '@deepseek-ai/schemastery'
+import z from './lib/schema.js'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
@@ -112,7 +112,7 @@ const GUIDE = [
 ].join('\n')
 
 /**
- * @param {import('@deepseek-ai/cordis').Context} ctx
+ * @param {object} ctx
  * @param {ReturnType<typeof Config>} config
  */
 export async function apply(ctx, config) {

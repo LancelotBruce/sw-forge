@@ -2,7 +2,7 @@
  * Python 桥：一行 JSON 进，一行 JSON 出。
  *
  * 为什么是 Python 而不是纯 Node：几何那套东西（面/边选择、SW COM 调用）
- * 已经在 dsh-sw-drawing 的 py/ 里跑通并踩平了 34 个坑，直接在 Node 里重写
+ * 已经在上游参考项目的 py/ 里跑通并踩平了 34 个坑，直接在 Node 里重写
  * 等于把那些坑再踩一遍。这边只负责"把请求送过去、把结果拿回来"。
  *
  * 协议极简，故意不用完整 JSON-RPC：
@@ -118,7 +118,7 @@ export class PyBridge {
       const timer = setTimeout(() => {
         this.pending.delete(id)
         // 只 reject 不杀进程的话，这个 op 还堵在 COM 里，Python 主循环不会再读
-        // stdin，后续请求全滞在管道里——桥等于永久报废，直到 DSH 重启。
+        // stdin，后续请求全滞在管道里——桥等于永久报废，直到客户端重启。
         // 所以超时即重置：杀进程，下一次 request 自动起新桥。
         // 超时只代表结果未知或仍在运行，不代表没执行，不能当作可重试失败。
         reject(Object.assign(

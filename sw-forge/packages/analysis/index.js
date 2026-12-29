@@ -8,7 +8,7 @@
  * 依赖：sw-forge 核心包必须先装并启用——它起 Python 进程、按住那条通道。
  */
 
-import z from '@deepseek-ai/schemastery'
+import z from './lib/schema.js'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { allTools } from './lib/registry.js'
@@ -32,7 +32,7 @@ const GUIDE = [
 ].join('\n')
 
 /**
- * @param {import('@deepseek-ai/cordis').Context} ctx
+ * @param {object} ctx
  * @param {ReturnType<typeof Config>} config
  */
 export async function apply(ctx, config) {

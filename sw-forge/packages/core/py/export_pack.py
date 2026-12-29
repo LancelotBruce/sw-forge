@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """P4 导出扩展：单文件格式白名单、多配置 / 批量导出、轻量 Pack&Go。
 
-设计约束（对照 solidworks-automation-skill / dshworks-dsh-solidworks 的实际实现）：
+设计约束（对照 solidworks-automation-skill / 上游参考插件的实际实现）：
   · 只接受已在参考项目里验证过的 SolidWorks SaveAs 扩展名；OBJ/3MF/BREP/SVG
     没有原生 SaveAs 证据，明确 BAD_REQUEST，不靠“改扩展名”假成功。
   · 旧的 STL / STEP / PDF 单文件导出在没有新参数时仍走原来的 SaveAs 选项(1)，
@@ -27,7 +27,7 @@ from typing import Any
 import sw_com
 from doc_helpers import _file_locked, _receipt
 
-# 参考项目实际列出的扩展名：solidworks-automation-skill 的批量导出 + dshworks ExportFormats。
+# 参考项目实际列出的扩展名：solidworks-automation-skill 的批量导出 + 上游参考插件的导出格式。
 SUPPORTED_EXPORT_EXTENSIONS = (
     ".step", ".stp", ".igs", ".iges", ".x_t", ".x_b", ".sat", ".stl",
     ".pdf", ".dxf", ".dwg", ".eprt", ".easm", ".edrw",
@@ -54,7 +54,7 @@ PACK_AND_GO_MANIFEST = "pack-and-go-manifest.json"
 def _fallback_unsupported_hint(ext: str) -> str:
     return (
         "BAD_REQUEST：不支持的导出格式 %s。SolidWorks 原生 SaveAs 支持：%s"
-        "（参考 solidworks-automation-skill / dshworks-dsh-solidworks 的实际实现）；"
+        "（参考 solidworks-automation-skill / 上游参考插件的实际实现）；"
         "OBJ/3MF/BREP/SVG 没有原生 SaveAs 证据，未做假支持，请改用 STL/STEP 等格式。"
         % (ext or "(空)", " ".join(SUPPORTED_EXPORT_EXTENSIONS))
     )

@@ -25,6 +25,6 @@
 
 ## 来源与许可
 
-几何与元数据取自 `dsh-cad-harness` 的 `library/`（营造 Yingzao，Apache License 2.0）。
-许可与 NOTICE 见 `licenses/dsh-cad-harness-LICENSE.txt`、`licenses/dsh-cad-harness-NOTICE.txt`。
-本目录未附带 CadQuery 生成器（运行期不需要）；如需重生成请回原项目。
+几何与元数据来自上游参考项目（营造 Yingzao，Apache License 2.0）。
+许可与 NOTICE 见 `licenses/yingzao-LICENSE.txt`、`licenses/yingzao-NOTICE.txt`。
+本目录未附带 CadQuery 生成器（运行期不需要）。

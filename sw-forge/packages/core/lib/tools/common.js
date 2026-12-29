@@ -1,7 +1,7 @@
 /**
  * 工具共用的外壳：返回格式、错误口径。
  *
- * 错误口径统一成 "CODE: 一句话"，和 dsh-solidworks、dsh-sw-drawing 一致，
+ * 错误口径统一成 "CODE: 一句话"，和上游参考插件、上游参考项目一致，
  * 模型读起来不用猜是哪种失败。
  */
 
@@ -16,7 +16,7 @@ export const textOnly = {
 }
 
 /**
- * 带图片的结果。schema 和 render 的形态照 @deepseek-ai/dsh 的约定：
+ * 带图片的结果。schema 和 render 的形态照 宿主工具框架 的约定：
  * render 把 attachment 转成 { type: 'image', attachment }，模型才真能看见。
  */
 const IMAGE = {

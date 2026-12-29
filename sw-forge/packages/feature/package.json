@@ -1,7 +1,7 @@
 {
   "name": "sw-forge-feature",
   "version": "0.2.6-beta.1",
-  "description": "SOLIDWORKS 特征：选择层、圆角、倒角、抽壳、阵列、孔、投影曲线、分割线、特征编辑。需要 sw-forge 核心包提供通道。DeepSeek Harness plugin for SolidWorks feature modeling.",
+  "description": "SOLIDWORKS 特征：选择层、圆角、倒角、抽壳、阵列、孔、投影曲线、分割线、特征编辑。需要 sw-forge 核心包提供通道。",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -12,12 +12,10 @@
     "index.js",
     "lib/",
     "py/",
-    "cordis.patch.yml",
     "README.md",
     "CHANGELOG.md"
   ],
   "engines": {
-    "dsh": ">=0.2.1-rc.0",
     "node": ">=20",
     "os": ["win32"]
   },
@@ -25,8 +23,6 @@
     "sw-forge": "workspace:*"
   },
   "keywords": [
-    "dsh",
-    "dsh-plugin",
     "solidworks",
     "feature",
     "fillet",
@@ -36,10 +32,5 @@
     "project-curve",
     "split-line"
   ],
-  "license": "MIT",
-  "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    }
-  }
+  "license": "MIT"
 }

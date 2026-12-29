@@ -1,7 +1,7 @@
-﻿# diff-installed —— 仓库包 vs DSH 已安装副本的逐文件 sha256 差异表（O6）
+﻿# diff-installed —— 仓库包 vs 已安装副本的逐文件 sha256 差异表（O6）
 #
-# 为什么需要：DSH profile 用 `file:` 依赖装包，pnpm 在 node_modules 里放的是**实副本**
-# （实测 62/63 个文件是独立文件，不是符号链接/硬链接）。所以改仓库 ≠ DSH 看见，
+# 为什么需要：宿主 profile 用 `file:` 依赖装包，pnpm 在 node_modules 里放的是**实副本**
+# （实测 62/63 个文件是独立文件，不是符号链接/硬链接）。所以改仓库 ≠ 宿主看见，
 # 两者会悄悄分叉；热重载前先看这张表，才知道"重载了但没生效"到底是谁的锅。
 #
 # 用法：
@@ -9,7 +9,7 @@
 #   .\diff-installed.ps1 -Apply           # 把仓库版本的差异文件复制到已安装目录（只增改，不删）
 #   .\diff-installed.ps1 -InstallRoot '<宿主目录>\node_modules'
 #
-# 环境变量：SW_FORGE_INSTALL_ROOT 指到 node_modules 目录；DSH_HOME 指到 dsh 安装根。
+# 环境变量：SW_FORGE_INSTALL_ROOT 指到 node_modules 目录。
 
 param(
   [string]$Packages,
@@ -24,7 +24,6 @@ if (-not (Test-Path -LiteralPath $Packages)) { throw "找不到 packages 目录�
 function Find-InstallRoot {
   $cands = @()
   if ($env:SW_FORGE_INSTALL_ROOT) { $cands += $env:SW_FORGE_INSTALL_ROOT }
-  if ($env:DSH_HOME) { $cands += (Join-Path $env:DSH_HOME 'profiles\desktop\node_modules') }
   foreach ($c in $cands) {
     if ($c -and (Test-Path -LiteralPath (Join-Path $c 'sw-forge'))) { return $c }
   }
@@ -33,7 +32,7 @@ function Find-InstallRoot {
 
 if (-not $InstallRoot) { $InstallRoot = Find-InstallRoot }
 if (-not $InstallRoot) {
-  throw "没找到已安装副本。用 -InstallRoot 或 SW_FORGE_INSTALL_ROOT 指到 profiles\<名>\node_modules"
+  throw "没找到已安装副本。用 -InstallRoot 或 SW_FORGE_INSTALL_ROOT 指到已安装目录"
 }
 
 $skipDir = @('node_modules', '__pycache__', '.git')
@@ -107,6 +106,6 @@ if ($Apply) {
   "已复制 $copied 个文件到已安装目录。对齐后需要重载才生效；台侧整目录指纹跟着变，别忘了最后再重载一次。"
   exit 0
 }
-"提示：这些都是「仓库改了、DSH 看不见」的部分。同步加 -Apply，或按台侧流程重新安装；"
+"提示：这些都是「仓库改了、已安装副本看不见」的部分。同步加 -Apply，或按台侧流程重新安装；"
 "      只增改不删除——'仅安装' 的条目需要人工判断是不是该留。"
 exit 1

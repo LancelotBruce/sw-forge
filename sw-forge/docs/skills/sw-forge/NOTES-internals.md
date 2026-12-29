@@ -6,7 +6,7 @@
 > - `IModelDoc2.EditUndo2(Int32 Steps) -> Void` / `EditRedo2(Int32 Steps) -> Void` 晚绑定可直调，成功也返回 `None`；**空栈/超栈深不抛异常、静默返回 None、文档不变**，所以 op 只能靠前后快照判 `changed`，返回 `NO_CHANGE` warning。`ClearUndoList` 存在但别动用户历史。
 > - 撤销按 SolidWorks 事务步进：40×30×10 凸台 + Ø10 深 4 切除共 22 特征、11685.84 mm³；undo 1 去掉切除剩 21 特征、12000 mm³（草图2仍在）；undo 2 连带撤掉凸台与依赖草图，余 19 特征、0 实体；redo 1 恢复凸台+草图2（12000），redo 2 恢复切除（11685.84）。steps 传 5 而栈仅 2 时只恢复到栈底，不报错。
 > - `file_rename` 纯 `os.rename`/`os.replace`：SolidWorks 正开着文件时 Windows 返回 winerror 32 → 映射 `FILE_LOCKED`；同目录大小写改名经同目录临时名两步走并失败回滚。改名不触碰 SW 内存文档，SW 里旧标题仍在，需关闭后按新路径重开；`doc-index.json` 若已缓存需重新 refresh。测试件改名后 `dev_close delete:true` 按新标题匹配不到旧账本 stem，需手工把该条 `deleted` 置 true（或改名前后同步账本）。
-> - `file_folder`（D6 本地适配，不照搬 dsh-cad-studio）：参考源码在 flat JSON 模型上维护 `.folders.json` 元数据，但 sw-forge 的模型/导出件本来就是真实磁盘文件，因此本 op 直接操作真实目录，不写任何元数据文件。`root` 默认 `$SW_FORGE_WORK`；`path`/`to` 只接受 root 下相对路径，`_folder_norm` 统一 `/` 并拒绝绝对路径/盘符/`.`/`..`/Windows 非法字符/尾点/单段超 80 字/总长超 240 字，`_folder_under` 用 `commonpath` 兜底不越界。`list` 用 `os.walk` 深度 12 跳过 `_SKIP_DIRS`，统计每个目录直接 CAD 文件数与递归总数；`create` 真实多级 mkdir；`rename` 支持 Windows 仅大小写改名（经临时名两步走并失败回滚），拒绝移入自身子路径/目标已存在；`delete` 只删空目录。移动具体模型文件仍走 `file_rename`，不把参考实现的 `doc action=move` 照搬过来。
+> - `file_folder`（D6 本地适配，不照搬上游参考项目）：参考源码在 flat JSON 模型上维护 `.folders.json` 元数据，但 sw-forge 的模型/导出件本来就是真实磁盘文件，因此本 op 直接操作真实目录，不写任何元数据文件。`root` 默认 `$SW_FORGE_WORK`；`path`/`to` 只接受 root 下相对路径，`_folder_norm` 统一 `/` 并拒绝绝对路径/盘符/`.`/`..`/Windows 非法字符/尾点/单段超 80 字/总长超 240 字，`_folder_under` 用 `commonpath` 兜底不越界。`list` 用 `os.walk` 深度 12 跳过 `_SKIP_DIRS`，统计每个目录直接 CAD 文件数与递归总数；`create` 真实多级 mkdir；`rename` 支持 Windows 仅大小写改名（经临时名两步走并失败回滚），拒绝移入自身子路径/目标已存在；`delete` 只删空目录。移动具体模型文件仍走 `file_rename`，不把参考实现的 `doc action=move` 照搬过来。
 
 > **2026-12-17 追加：限位角度配合（MateLimitPlanarAngleDim）内幕**
 > - 类型：`assembly {action:"mate", type:"limit_angle", min_angle_deg, max_angle_deg, angle_deg?, flip?, align?}`；合页实参 `a=页板B/right, b=页板A/right, min 0, max 180, flip:true`（等价 align=anti）→ `D1@LimitAngle` 0° 全开 180° 闭合（页板 B 自 −180° 转回 0°），越界值被 SW 静默夹在 [min,max]。
@@ -18,14 +18,14 @@
 
 ---
 name: sw-forge
-description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024（建模、草图、工程图、装配、BOM、干涉、DFM、STL/STEP/PDF 导出、四视图看板）。当用户要求实际操作用 SolidWorks 建模/出图/检查模型，或需要查看 SW 当前文档状态时使用。首选「自定义连接器（MCP）」的 sw_* 工具；连接器没装时才走 HTTP 桥。本 skill 不含 DSH 插件安装、不含 SW 软件本身的安装与破解。
+description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024（建模、草图、工程图、装配、BOM、干涉、DFM、STL/STEP/PDF 导出、四视图看板）。当用户要求实际操作用 SolidWorks 建模/出图/检查模型，或需要查看 SW 当前文档状态时使用。首选「自定义连接器（MCP）」的 sw_* 工具；连接器没装时才走 HTTP 桥。本 skill 不含额外插件安装、不含 SW 软件本身的安装与破解。
 ---
 
 # sw-forge（豆包侧）
 
 ## 首选：豆包自定义连接器（MCP，2026-12-13 起）
 
-`forge_mcp.py` 把全部 **84 个 op** 包成 **8 个 MCP 工具**（serverInfo 版本 0.1.7）。客户端托管进程，不用端口、不用开机自启、不依赖 DSH 宿主。工具已注册时直接调，别再手拼 HTTP。
+`forge_mcp.py` 把全部 **84 个 op** 包成 **8 个 MCP 工具**（serverInfo 版本 0.1.7）。客户端托管进程，不用端口、不用开机自启、不依赖额外宿主。工具已注册时直接调，别再手拼 HTTP。
 
 | 工具 | 干什么 |
 |---|---|
@@ -55,7 +55,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2024�
 
 **单实例**：同时只许一个实例碰 SW。第二个实例照常应答 `tools/list`，但工具调用回 `INSTANCE_BUSY`——那不是故障，去连接器页“重新启动”而不是再开一个。
 
-## 兜底：本地 HTTP 桥（DSH 那套）
+## 兜底：本地 HTTP 桥
 
 SolidWorks 是真 COM 单实例。桥是一个常驻 daemon，养着 `forge_server.py` 子进程，一行 JSON 进、一行 JSON 出。
 
@@ -92,7 +92,7 @@ SW 'view' '{"views":["front","top","right","iso"],"path":"C:\\Temp\\v.png"}'
 
 ## 常用 op（全桥实际 84 个 op；core 26 + 特征 22 + 曲面 6 + 网格 4 + 参数 5 + 其它，功能包的另见下节）
 
-**2026-12-14 起，原先只有 op 的入口都有工具名了**（dsh 侧优先用工具，op 直连只在脚本/调试时用）：
+**2026-12-14 起，原先只有 op 的入口都有工具名了**（客户端优先用工具，op 直连只在脚本/调试时用）：
 
 | op | 工具 | op | 工具 |
 |---|---|---|---|

@@ -579,7 +579,7 @@ def view(args):
 # 2026-12-09 收口：hole / pattern / fillet / chamfer / shell 不再注册成 op。
 #   这五个在 feature 包有等价工具（sw_feat_hole_simple / sw_feat_pattern /
 #   sw_feat_fillet / sw_feat_chamfer / sw_feat_shell，feature 0.4.0 已实机验收），
-#   而 core 这份从未进过 DSH 会话，两份都挂着只会让 op 表重复、模型不知该调哪个。
+#   而 core 这份从未进过客户端会话，两份都挂着只会让 op 表重复、模型不知该调哪个。
 #   实现仍留在 sw_com（hole/pattern/fillet/chamfer/shell），要复用把 @op 加回来即可。
 #   dimension 是 feature 包没有的，保留对外（唯一真缺的那个）。
 # ---------------------------------------------------------------------------

@@ -3,10 +3,10 @@
 「技能 / 连接器 → 新增自订连接器」直接吃。
 
 为什么有这个文件（2026-12-13）
-    DSH 插件那套桥寄生在 dsh-tailcat-host 里，豆包每开一个会话都得先找到
+    传统插件桥依赖外部进程，豆包每开一个会话都得先找到
     脚本、静默把宿主拉起来。豆包电脑版支持本地自定义连接器（MCP），
     于是把同一张 op 表直接暴露成 MCP 工具：连接器进程由客户端托管，
-    不需要端口、不需要开机自启、不需要 DSH 宿主。
+    不需要端口、不需要开机自启、不需要额外运行框架。
 
 两种传输（同一份派发，行为一致）
     stdio（首选）  python forge_mcp.py
@@ -170,8 +170,6 @@ def _normalize_agent(raw):
         return "cursor", "Cursor"
     if "claude" in text:
         return "claude", "Claude"
-    if "dsh" in text or "tailcat" in text:
-        return "dsh", "DSH"
     if text not in ("python", "pythonw", "python.exe", "pythonw.exe", "powershell.exe", "pwsh.exe"):
         return text, text
     return None

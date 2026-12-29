@@ -1,6 +1,6 @@
 # sw-forge-bridge · 本地常驻桥
 
-给 DSH / 豆包侧用的 HTTP 桥：把 `forge_server.py` 这个 stdio 子进程养在内存里，
+给豆包侧用的本地 HTTP 桥：把 `forge_server.py` 这个 stdio 子进程养在内存里，
 每次调用从「新起 python + 连 COM ≈ 1.2 s」降到「10 ms 级转发」。
 
 ```

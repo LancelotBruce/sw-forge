@@ -15,7 +15,6 @@ KNOWN_LABELS = {
     "codex": "Codex",
     "cursor": "Cursor",
     "claude": "Claude",
-    "dsh": "DSH",
     "workbuddy": "WorkBuddy",
     "doubao": "豆包",
 }

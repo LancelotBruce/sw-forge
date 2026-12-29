@@ -2,7 +2,7 @@
  * 全包语法自检。node scripts/check-syntax.mjs
  *
  * 只做两件事：每个 .js 过一遍 node --check，每个 .py 过一遍 py_compile。
- * 它证明不了功能对，只保证"装进 dsh 不会因为语法错加载失败"。
+ * 它证明不了功能对，只保证"装进客户端不会因为语法错加载失败"。
  */
 
 import { execFileSync } from 'node:child_process'

@@ -225,7 +225,7 @@
   - `batch`：`sources` + `formats` + `output_dir`，可给 `configurations=true/"all"/[配置名]` 导出多配置（输出 `<stem>__<配置>.<ext>`，逐配置 `ShowConfiguration2` 并恢复原配置）、`stl_quality`/`quality`、`sheets`、`overwrite`、`close_documents`；逐个输出记录成功/失败与回执，单点失败不拖垮全部，尺寸/时间戳检测本轮真实产物，重复输出路径先拦截（`DUPLICATE_OUTPUT`），只关闭本轮新打开的源文档并恢复原活动文档。
   - `pack_and_go`：`output_dir` + `include_drawings/include_simulation_results/include_toolbox_components/include_suppressed/flatten/fallback_policy`；原生 `IModelDocExtension.GetPackAndGo` + `SavePackAndGo` 优先（含 byref Dispatch 兜底），原生不可用/状态码非零/未产出时按 `GetDependencies2` 生成依赖暂存包（保留相对目录或 `flatten`、写 `pack-and-go-manifest.json` 与逐文件 sha256），明确返回 `backend=staged_dependencies`、`manualReviewRequired=true` 与 limitations，绝不冒充原生；`fallback_policy=blocked` 时严格失败；非空目录未 `overwrite` 报 `FILE_EXISTS`。
 - `packages/core/py/export_pack.py` 新增纯校验/批量/Pack&Go 实现；`sw_document.save_as` 增加可选 `options`（默认 1）与 `export_data`（默认空 DISPATCH），旧调用行为不变。
-- 格式边界按参考项目实际实现确定：`solidworks-automation-skill` 与 `dshworks-dsh-solidworks` 已验证上述扩展名；OBJ/3MF/BREP/SVG 没有原生 SaveAs 证据，统一报 `BAD_REQUEST` 并提示改用 STL/STEP，不用改名假支持。`sw_dwg_export` 原有 DXF/DWG/PDF 行为不变；工程图其他格式与批量走 `sw_forge_export`。
+- 格式边界按参考项目实际实现确定：`solidworks-automation-skill` 与 `上游参考插件` 已验证上述扩展名；OBJ/3MF/BREP/SVG 没有原生 SaveAs 证据，统一报 `BAD_REQUEST` 并提示改用 STL/STEP，不用改名假支持。`sw_dwg_export` 原有 DXF/DWG/PDF 行为不变；工程图其他格式与批量走 `sw_forge_export`。
 - 同步 JS schema/输出、`TOOLS.md`、`packages/core/README.md`、`NOTES-internals.md`、`contract.json` 的 `export` 摘要。
 - 离线回归 `scripts/regression_export_p4.py` PASS：覆盖格式白名单/拒绝 OBJ 等、单文件旧行为与 STL 精度恢复/PDF sheets、多配置批量导出与失败隔离/重复输出拦截、Pack&Go 原生成功与失败回退/过滤/非空目录保护/blocked 策略。
 
@@ -591,7 +591,7 @@ SW2024 SP0.1 实机（`/reload` 复位连续计数；用户当前 2 个吊钩文
 
 ## [未发布] 2026-12-21（D9：本地标准件实体库 `library_part` / `sw_forge_library_part`）
 
-新增 core `packages/core/py/ops_library.py`（离线 op，不连 SW、不占实机窗口）与 `packages/core/lib/tools/library.js`，并随包附带 `packages/core/library/`（99 规格 / 14 族，20 MB 内；来源 dsh-cad-harness Apache-2.0，许可在 `library/licenses/`）。契约同步：工具 **91**（本轮累计 +2，D9 落地后 90 → 91；core 38）/ op **102**（累计 +2；D9 后 101 → 102）/ MCP **8** / 只有 op **11**（不变）。
+新增 core `packages/core/py/ops_library.py`（离线 op，不连 SW、不占实机窗口）与 `packages/core/lib/tools/library.js`，并随包附带 `packages/core/library/`（99 规格 / 14 族，20 MB 内；来源上游参考项目 Apache-2.0，许可在 `library/licenses/`）。契约同步：工具 **91**（本轮累计 +2，D9 落地后 90 → 91；core 38）/ op **102**（累计 +2；D9 后 101 → 102）/ MCP **8** / 只有 op **11**（不变）。
 
 - **内容**：ISO/DIN 常用紧固件、轴承、O 形圈、挡圈、键、销、弹簧、轴环；每规格含 `fit`（装配/契约 LOD）与 `visual`（显示 LOD，部分 alias-fit）两档 STEP/STL + `part.json`（datums/bbox/体积/生成信息）。未搬 harness 其余 11 件项目/版本线工具。
 - **三个子操作**：`op=list` 按 family/package/query/lod 检索（query 同时匹配 id、规格、标准号、中文族名、标签、参数，支持 "内六角 M5"）；`op=get` 返回参数、datums、bbox/体积、双 LOD 绝对路径/哈希/存在性；`op=import` 校验目录 SHA-256 后把 STEP/STL 复制到 `$SW_FORGE_WORK/library_imports`（或 `outDir`），返回 `path`/`sha256`/`verified`/`libraryRef`，重复导入同内容标 `reused:true`。
@@ -687,7 +687,7 @@ SW2024 SP0.1 实机（`/reload` 复位连续计数；用户当前 2 个吊钩文
 - 参数与 op 一一对齐。convert：`faces` `edges` `loops`(outer/inner/all) `sketch` `plane` `face_point_mm` `face_normal` `edit` `doc`；offset：`sketch` `distance` `flip` `both` `chain` `cap` `make_construction` `add_dimensions` `segments` `edit` `doc`。
 - 文本回包：convert 报选中面/边数、未命中点数、段数前后与 `+added`、新建于哪、是否仍在编辑态；offset 报源图元条数、段数与总长前后、是否仍在编辑态。
 - 验证：Node stub `call` 冒烟（`makeSketchExtraTools` → 四个工具名齐全、两新工具 execute 的 payload 映射与文案正确）；真机验收数字见 `packages/feature/CHANGELOG.md` 同日条目与 `TOOLS.md` 2026-12-20 补注（测试件 `测试_测试_草图转换等距_01_01`，验收后已删）。
-- 备注：未执行 `scripts\diff-installed.ps1 -Apply`——DSH 已安装副本（`C:\Temp\tools\profiles\desktop\node_modules`）仍是旧快照（比仓库少 39 处），宿主工具目录暂看不到这两个新工具；桥直接读仓库，两个 op 已立即可用。
+- 备注：未执行 `scripts\diff-installed.ps1 -Apply`——已安装副本（`C:\Temp\tools\profiles\desktop\node_modules`）仍是旧快照（比仓库少 39 处），宿主工具目录暂看不到这两个新工具；桥直接读仓库，两个 op 已立即可用。
 
 ## [0.2.2] 2026-12-20（`axis` / `section` 注册成 JS 工具 + 面上草图法向单位修复）
 
@@ -1996,8 +1996,8 @@ pdf=65907B title={'名称':'沉孔板','代号':'G18-001','材料':'Q235'}`。
 
 ## [0.1.4] - 2026-12-09
 
-补齐装配四件：`assembly` / `interference` / `bom` / `study`（对照 dsh-solidworks 0.2.1 的缺口清单）。
-python 层已在本机 SW2024 实机跑通；**DSH 会话内尚未验收**，装好后要在真实会话里调一次再抬正。
+补齐装配四件：`assembly` / `interference` / `bom` / `study`（对照上游参考插件 0.2.1 的缺口清单）。
+python 层已在本机 SW2024 实机跑通；**客户端会话内尚未验收**，装好后要在真实会话里调一次再抬正。
 
 ### 新增
 
@@ -2065,7 +2065,7 @@ dimension 升级为可标注（AutoDimension2 基准线法，一次 1 个尺寸�
 - 实测（2026-12-09 23:47 直连）：`D1@草图1=120`、`D2@草图1=80` 两个方向都标得出来，
   `param_set` 改 140 读回 140；改宽后 bbox 145×90×45（模型缺对称约束、法兰独立草图不跟）。
 
-### 修复（DSH 八步自检暴露，2026-12-09 第二轮）
+### 修复（客户端八步自检暴露，2026-12-09 第二轮）
 
 - **`dimension` 的流水账摘要为空**：`recorder._brief_result` 只对 `build/new/open/save/close/inspect/view` 提取字段，`dimension` 落到 `res:null`，日志里看不出"到底标出了什么"。已加 `dimension` / `sketch_face` 分支，落 `created`、`measured`（4 个长度）、`expect`、`pass`、`matched`、`mark.ok+rv`、`sketch`。
 - **`sw_forge_view` 整条回包失败**：`inspect.js` 直接读 `ctx.attachments`，而 `index.js` 只 inject 了 `tools` / `systemPrompt`，框架代理抛 `cannot get property "attachments" without inject`——图片已落盘，回包却只剩这条错误。已补 `attachments` 注入 + `resolveAttachments()` 容错探测，取不到服务就退回"只回路径"，不再打挂整条工具。
@@ -2093,12 +2093,12 @@ dimension 升级为可标注（AutoDimension2 基准线法，一次 1 个尺寸�
 
 ### 变更
 
-- `hole / pattern / fillet / chamfer / shell` 五个 op 从 `ops_doc.py` 摘除 `@op` 注册（实现仍留 `sw_com`，需要时加回装饰器即可）。这五个与 feature 包 `sw_feat_hole / sw_feat_pattern / sw_feat_fillet / sw_feat_chamfer / sw_feat_shell`（0.4.0 已实机验收）重复，core 这份从未进过 DSH 会话。core op 17→12，桥总 op 14（含 log 2），对外统一走 feature 包
+- `hole / pattern / fillet / chamfer / shell` 五个 op 从 `ops_doc.py` 摘除 `@op` 注册（实现仍留 `sw_com`，需要时加回装饰器即可）。这五个与 feature 包 `sw_feat_hole / sw_feat_pattern / sw_feat_fillet / sw_feat_chamfer / sw_feat_shell`（0.4.0 已实机验收）重复，core 这份从未进过 客户端会话。core op 17→12，桥总 op 14（含 log 2），对外统一走 feature 包
 - `sw_com.dimension` 签名加 `annotate`，返回体加 `created / mark`；`ops_doc.dimension` 透传
 
 ### 修复
 
-- `lib/bridge.js`：`request` 超时原来只 `pending.delete(id)` + reject，不杀子进程——那个 op 还堵在 COM 里，Python 主循环不再读 stdin，后续请求全滞在管道，桥等于永久报废直到重启 DSH。现在超时即 `close()`：杀进程 + 把在途请求全按 `BRIDGE_RESET` 拒掉，下一次 `request` 自动起新桥
+- `lib/bridge.js`：`request` 超时原来只 `pending.delete(id)` + reject，不杀子进程——那个 op 还堵在 COM 里，Python 主循环不再读 stdin，后续请求全滞在管道，桥等于永久报废直到重启客户端。现在超时即 `close()`：杀进程 + 把在途请求全按 `BRIDGE_RESET` 拒掉，下一次 `request` 自动起新桥
 - `sw_com._watchdog_dialogs`：由 `ISldWorks.GetUserWindowWindows()` + `win.Close()`（走 COM，SW 主线程被模态框卡住时自身也会卡）改为纯 Win32 `EnumWindows + GetClassNameW/GetWindowTextW + PostMessage(WM_CLOSE)`，只动类名 `#32770` 且标题带"错误/Error"的框，避免误关主窗口
 
 ### 实测记录（SW 2024 SP0.1，无人值守）
@@ -2280,7 +2280,7 @@ d=35 的正八面体用"front 菱形草图 + mid_plane 拉伸 2d + 拔模 atan(1
 ### 同日追加：`view` 改成"四视角看板"（未验收，仍在 0.3.0 名下）
 
 起因：选择层和特征工具还没落地，图和体积是目前唯一能判断"做对了没"的证据，而原来的
-`view` 只出一张 **BMP**、视角取决于用户屏幕当时停在哪。DSH 视觉链（`vision_describe`）
+`view` 只出一张 **BMP**、视角取决于用户屏幕当时停在哪。客户端视觉链（`vision_describe`）
 只吃 png/jpeg/webp/gif，BMP 直接被拒——这就是"看图看不了"的根因。
 
 **新模块 `py/shot.py`（不进 `OPS` 表，`shot` 不是 `ops_*` 前缀）**
@@ -2326,8 +2326,8 @@ d=35 的正八面体用"front 菱形草图 + mid_plane 拉伸 2d + 拔模 atan(1
 - 两张样图逐格看过：零件完整、居中、无落影干扰、无透视残留；四格/六格的抬头
   另起一条，不再压在零件上
 
-**未验证**：`sw_forge_view`（Node → Python → 拼图 → 附件）还没在 DSH 真实会话里跑过；
-已装副本尚未同步本轮代码。这两步要等重启 DSH 后由实机会话确认。
+**未验证**：`sw_forge_view`（Node → Python → 拼图 → 附件）还没在 真实会话里跑过；
+已装副本尚未同步本轮代码。这两步要等重启客户端 后由实机会话确认。
 
 ### 同日追加：录制（流水账 + 回放，未验收，仍在 0.3.0 名下）
 
@@ -2394,7 +2394,7 @@ GUIDE 增 1 行（"每步都自动有流水账，不用手动开录"）。
    没有它们时由 `build/save/close/export/mesh_import/view` 起段
 
 **未验证**：`sw_forge_log` / `sw_forge_log_mark` 只在 Python 层与 Node 渲染函数上跑过
-（`makeLogTools` 用假 `call` 喂真 JSONL），**没进 DSH 真实会话**；6 MB 换文件的分支没实测；
+（`makeLogTools` 用假 `call` 喂真 JSONL），**没进 真实会话**；6 MB 换文件的分支没实测；
 已装副本尚未同步本轮代码。
 
 ---
@@ -2506,7 +2506,7 @@ SW2024 实机联调：本包 8 个工具各跑一轮，修了四类问题。
 > 通过本包发 op，不自起进程。**八个工具没变，变的是包的边界和通道归属。**
 
 第一个可用版本。**功能做减法**：只做社区里三个主力 SolidWorks 插件
-（`@dshworks/dsh-solidworks` 0.2.1、`dsh-solidworks` 0.2.0、`@pan-318/dsh-solidworks` 0.5.1）
+（`上游参考插件` 0.2.1、`上游参考插件` 0.2.0、`@pan-318/上游参考插件` 0.5.1）
 共同具备、而且缺了就干不了活的那八样。曲面、放样、扫描、加厚全部推后。
 
 ### 新增
@@ -2526,12 +2526,12 @@ SW2024 实机联调：本包 8 个工具各跑一轮，修了四类问题。
 
 **架构**
 
-- `lib/registry.js`：工具注册表。取代 `dsh-sw-drawing` 里 755→1210 行的 `call_tool` if/elif 链，每个工具自己 `defineTool()` 声明，`index.js` 只遍历。重名在启动时就炸。
+- `lib/registry.js`：工具注册表。取代 `上游参考项目` 里 755→1210 行的 `call_tool` if/elif 链，每个工具自己 `defineTool()` 声明，`index.js` 只遍历。重名在启动时就炸。
 - `lib/bridge-singleton.js`：桥的单例，挂在 `globalThis[Symbol.for('sw-forge.bridge')]` 上。功能包不 import 本包代码，认这三个 Symbol 就行——即使两个包被装成两份 node_modules，拿到的仍是同一个桥。同时负责收集各包登记的 `py/` 目录。
 - `lib/bridge.js`：Node ↔ Python 一行 JSON 通道。带超时、取消、进程退出清理，Python 的 stdout 被污染时记警告而不是崩。启动时现取一次 `opPathProvider()` 的结果塞进 `SW_FORGE_OP_PATH`——做成回调是因为功能包可能在核心包之后才 apply。
 - `py/forge_server.py`：主循环 + op 自动发现。扫自己目录和 `SW_FORGE_OP_PATH` 里的每个 `ops_*.py`，合并 `OPS` 字典。一个包加载失败只记 stderr，不拖垮整个桥。
 - `py/ops_doc.py`：八个 op 的实现，统一错误口径（`CODE：一句话`）。
-- `py/sw_com.py`：从 `dsh-sw-drawing` 原样取来的 COM 层，943 行，含连线、模板、草图、拉伸、质量属性、特征树等已验证函数。不重写，因为那些坑已经踩平了。
+- `py/sw_com.py`：从 `上游参考项目` 原样取来的 COM 层，943 行，含连线、模板、草图、拉伸、质量属性、特征树等已验证函数。不重写，因为那些坑已经踩平了。
 
 **API 地基（不是工具，是目录）**
 
@@ -2572,7 +2572,7 @@ SW 2024 的 COM 面是 **1012 个接口、16,319 个方法**（只算接口上�
 
 - `dump-sw-api.ps1` 带中文，仅在 pwsh 7 上能直接跑。用 `powershell.exe`（5.1）跑会因 UTF-8 无 BOM 被按 GBK 解码，报一堆 `Unexpected token`。要么用 pwsh，要么给文件加 BOM。
 
-- 只实现 `sketch / extrude / cut` 三种步骤。圆角、倒角、抽壳、阵列仍在 `dsh-sw-drawing` 里，不重复造。
+- 只实现 `sketch / extrude / cut` 三种步骤。圆角、倒角、抽壳、阵列仍在 `上游参考项目` 里，不重复造。
 - 曲面能力为零。`surface.js` 的接口草稿在 `trash/surface-0.2.0-待续.js`。
 - `sw_forge_view` 依赖 `ctx.attachments` 才能把图送进对话；没有该服务时只返回本地路径。
 - 截图默认落 `C:\Temp\internal\work\shots\`，这个路径写死在 `lib/tools/inspect.js`，后续应改成配置项。
@@ -2588,7 +2588,7 @@ SW 2024 的 COM 面是 **1012 个接口、16,319 个方法**（只算接口上�
 
 - `sw_forge_measure`（点/面/边距离、夹角、圆弧半径、间隙）与 `sw_forge_close` 在 core 收口
 - 新包 `sw-forge-feature`：`sw_feat_pick` / `fillet` / `chamfer` / `shell` / `pattern` /
-  `hole` / `edit`，把 `dsh-sw-drawing` 那套选择层（`SelectByRay` 打边、`find_face` 按法向+最近点选面）搬过来
+  `hole` / `edit`，把 `上游参考项目` 那套选择层（`SelectByRay` 打边、`find_face` 按法向+最近点选面）搬过来
 - 特征树编辑与参数回读（和 param 包划清：结构性编辑归本包，数值读写归 param）
 - 截图路径从写死改成配置项
 
@@ -2602,16 +2602,16 @@ SW 2024 的 COM 面是 **1012 个接口、16,319 个方法**（只算接口上�
 起因是「先有个能跑的东西」。曲面 API 多、参数杂、失败模式难判，一上手就做曲面，等于在没验证过链路的情况下堆复杂度。先把八样基础功能做实，链路稳了再往上加。
 
 **2026-12-06 为什么复用 `sw_com.py` 而不是重写。**
-那份代码里有 34 条实机校准记录（`Save2` 而非 `Save3`、`HoleWizard5` 要选草图点、圆周阵列 `Spacing` 是弧度、审批超时压到 45 秒对齐 DSH 的 60 秒上限……）。重写等于把这些坑再踩一遍，没有任何收益。
+那份代码里有 34 条实机校准记录（`Save2` 而非 `Save3`、`HoleWizard5` 要选草图点、圆周阵列 `Spacing` 是弧度、审批超时压到 45 秒对齐客户端的 60 秒上限……）。重写等于把这些坑再踩一遍，没有任何收益。
 
 **2026-12-06 为什么用注册表而不是继续 if/elif。**
-`dsh-sw-drawing` 21 个工具已经铺了 455 行 if/elif。按 0.2.0、0.3.0 的规划还会加十来个，不改结构必然打架。
+`上游参考项目` 21 个工具已经铺了 455 行 if/elif。按 0.2.0、0.3.0 的规划还会加十来个，不改结构必然打架。
 
 **2026-12-06 为什么工具名前缀是 `sw_forge_` 而不是 `sw_`。**
-`@dshworks/dsh-solidworks` 用裸 `sw_*`（bundle 直接注册，不带前缀）。如果这边也用 `sw_`，两套同时装着会撞名。`sw_forge_` 一眼能看出归属。
+`上游参考插件` 用裸 `sw_*`（bundle 直接注册，不带前缀）。如果这边也用 `sw_`，两套同时装着会撞名。`sw_forge_` 一眼能看出归属。
 
 **2026-12-06 为什么拆成四个包。**
-三条约束：单个包的工具在 4~8 个时模型调用最稳，超过 12 个开始选错；工具该按"接口簇 + 失败模式"分组，曲面那 473 个方法走 `FeatureData` 两步式，和拉伸切除完全不同；装配已经由 `@dshworks` 做得很完整，不做。所以四包：core（文档与 IO）、surface、mesh、param，预留第五个 assembly 位。
+三条约束：单个包的工具在 4~8 个时模型调用最稳，超过 12 个开始选错；工具该按"接口簇 + 失败模式"分组，曲面那 473 个方法走 `FeatureData` 两步式，和拉伸切除完全不同；装配已经由 `上游参考插件` 做得很完整，不做。所以四包：core（文档与 IO）、surface、mesh、param，预留第五个 assembly 位。
 
 **2026-12-06 为什么通道只由核心包起，而不是每个包自带进程。**
 SolidWorks 单实例，而"当前选中了什么面、什么边"是**全局状态**。各包各起一个 Python 进程，一个包刚选好的面会被另一个包的选择覆盖——圆角加到错的边上，而且返回值看不出来。所以核心包独占进程，功能包只发 op 名。桥的单例用 `Symbol.for` 挂 `globalThis`，功能包不需要 import 核心包代码，复制两份也能共享。

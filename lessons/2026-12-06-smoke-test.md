@@ -32,7 +32,7 @@ com_error: (-2147221021, '操作无法使用', None, None)
 
 `sw_com.py` 里写的是 `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\sldworks.exe`，这台机器上根本没这个路径。
 
-不能改 `sw_com.py`（它是从 dsh-sw-drawing 原样取过来的，改了以后两边就对不上了）。改成在 `forge_server.py` **import 之前**兜底：
+不能改 `sw_com.py`（它是从上游参考项目原样取过来的，改了以后两边就对不上了）。改成在 `forge_server.py` **import 之前**兜底：
 
 ```python
 os.environ.setdefault("SW_EXE", r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe")

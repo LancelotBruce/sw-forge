@@ -10,7 +10,7 @@ library_part —— D9 本地标准件实体库（99 规格 / 14 族，ISO/DIN �
 
 口径：
   - fit 是装配/契约 LOD（简化实体，无螺旋螺纹/滚珠）；visual 仅作显示，可能 alias-fit。
-  - 资产来源 dsh-cad-harness（Apache-2.0，许可见 library/licenses/）；尺寸为标称表，
+  - 资产来源上游参考项目（Apache-2.0，许可见 library/licenses/）；尺寸为标称表，
     不是合规认证证书。
 """
 

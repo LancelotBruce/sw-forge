@@ -11,7 +11,7 @@
  * 只装本包的话，工具会出现但一调用就返回 BRIDGE_MISSING。
  */
 
-import z from '@deepseek-ai/schemastery'
+import z from './lib/schema.js'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { allTools } from './lib/registry.js'
@@ -38,7 +38,7 @@ const GUIDE = [
 ].join('\n')
 
 /**
- * @param {import('@deepseek-ai/cordis').Context} ctx
+ * @param {object} ctx
  * @param {ReturnType<typeof Config>} config
  */
 export async function apply(ctx, config) {

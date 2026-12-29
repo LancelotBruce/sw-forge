@@ -2196,7 +2196,7 @@ def revolve(
 ) -> dict[str, Any]:
     """草图绕中心线旋转成实体（不是曲面）。
 
-    参数形状照 `pan-318-dsh-solidworks/driver/Program.cs:1948` 的 FeatureRevolve2，
+    参数形状照 `pan-318-上游参考插件/driver/Program.cs:1948` 的 FeatureRevolve2，
     20 个位置参数依次是：
       SingleDir, IsSolid, IsThin, IsCut, ReverseDir, BothDirectionUpToSameEntity,
       Dir1Type, Dir2Type, Dir1Angle(弧度), Dir2Angle,

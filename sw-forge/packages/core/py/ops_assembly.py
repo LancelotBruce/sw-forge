@@ -10,14 +10,14 @@
 
 为什么放核心包而不是再开一个包：这四个 op 都只操作"当前活动文档"，
 不需要单独的 python 进程。再开一个包就要再加一条 bundles 项、再重启一次
-DSH，收益不抵成本。
+运行框架，收益不抵成本。
 
 不在这里的：装配配合 v1 已进 `assembly` 的 `mate` 子动作（2026-12-10），
 只支持"两个组件内基准面"（front/top/right 别名）；面/边等实体选择、
 剖切配合、距离限制（limit mate）都还没做；**限位角度（limit_angle）2026-12-17 已补**：
 `mate_type=limit_angle` + `min_angle_deg`/`max_angle_deg`（+ 可选 `angle_deg` 驱动初值）。
 
-错误口径沿用 "CODE: 一句话"，码表与 dsh-solidworks 对齐：
+错误口径沿用 "CODE: 一句话"，码表与上游参考插件对齐：
   WRONG_DOC_TYPE / FILE_NOT_FOUND / NO_ACTIVE_DOC / BAD_REQUEST /
   COM_NULL / COM_ERROR / TIMEOUT
 """

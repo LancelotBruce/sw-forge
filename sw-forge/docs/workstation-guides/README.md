@@ -16,7 +16,6 @@
 | Codex | 待补 | — |
 | Cursor | 待补 | — |
 | Claude | 待补 | — |
-| DSH | 待补 | — |
 
 ForgeDock 的「Agent 切换」页面内嵌了教程阅读区，可通过下拉框切换工作站；新增 `docs/workstation-guides/<工作站>.md` 后会自动显示。
 

@@ -4,7 +4,7 @@ measure —— 离线 STL 网格测量：角度 / 间隙 / 壁厚 / 最近点 / 
 
 只读 STL 文件，不连接 SolidWorks、不占用实机窗口；SolidWorks 文档先用
 `export`（format=stl）导出网格后再测。几何内核在 `mesh_geom.py`（只依赖 numpy），
-算法口径对齐 dsh-cad-harness 的 measure_angle / measure_gap / measure_gapclosest /
+算法口径对齐上游参考项目的 measure_angle / measure_gap / measure_gapclosest /
 measure_thickness，并在薄壁射线上保留 25 探针投票（避免接缝/顶点漏交）。
 截面与整体统计分别复用 `mesh_geom.section_mesh` / `mesh_geom.part_stats`，
 与 `mesh_slice` / `mesh_components` 共用同一套离线网格内核。

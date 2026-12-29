@@ -111,7 +111,7 @@ RELOAD_NEW = (
 TRANSFORMS: dict[str, list[tuple[str, str, int]]] = {
     "SKILL.md": [
         (
-            r'''description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025（建模、草图（含转换实体引用/等距）、特征、倒角、圆角、滚花、阵列、镜像、特征树核验、曲面、钣金、参数化、工程图、装配与配合、BOM、干涉、DFM、STL/STEP/IGES/Parasolid/ACIS/PDF/DXF·DWG/eDrawings/图片/原生副本导出、批量与多配置导出、轻量 Pack&Go、四视图看板、参考图对比）。用户要求实际用 SolidWorks 建模/出图/修改模型/检查模型，或查看 SW 当前文档状态时使用。首选 MCP 的 sw_* 工具；连接器没装才走 HTTP 桥。不含 DSH 插件安装与 SW 软件安装破解。''',
+            r'''description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025（建模、草图（含转换实体引用/等距）、特征、倒角、圆角、滚花、阵列、镜像、特征树核验、曲面、钣金、参数化、工程图、装配与配合、BOM、干涉、DFM、STL/STEP/IGES/Parasolid/ACIS/PDF/DXF·DWG/eDrawings/图片/原生副本导出、批量与多配置导出、轻量 Pack&Go、四视图看板、参考图对比）。用户要求实际用 SolidWorks 建模/出图/修改模型/检查模型，或查看 SW 当前文档状态时使用。首选 MCP 的 sw_* 工具；连接器没装才走 HTTP 桥。不含 SW 软件安装破解。''',
             NEW_DESCRIPTION,
             1,
         ),
@@ -202,15 +202,11 @@ SOURCE_REPLACEMENTS: list[tuple[str, str]] = [
         r'''sw_forge 本地常驻桥''',
     ),
     (
-        r'''forge_server.py 是 DSH 的 stdio 子进程''',
-        r'''forge_server.py 是桌面端框架的 stdio 子进程''',
-    ),
-    (
         r'''豆包那边每调一次就新起一个 python + 连一次 COM''',
         r'''客户端每调一次就新起一个 python + 连一次 COM''',
     ),
     (
-        r'''# 来源：上游 DSH-SW-and-CAD 的 mode_gate.py progress_stalled（事故 2026-10-30 四工位''',
+        r'''# 来源：上游参考项目的 mode_gate.py progress_stalled（事故 2026-10-30 四工位''',
         r'''# 来源：上游参考项目的 mode_gate.py progress_stalled（事故 2026-10-30 四工位''',
     ),
     (
@@ -218,28 +214,12 @@ SOURCE_REPLACEMENTS: list[tuple[str, str]] = [
         r'''"""forge_mcp —— 把 sw-forge 的全部 op 包成 MCP 工具，给支持 MCP 的 AI 客户端''',
     ),
     (
-        r'''DSH 插件那套桥寄生在 dsh-tailcat-host 里，豆包每开一个会话都得先找到''',
-        r'''旧版桌面端框架的桥寄生在外部进程里，客户端每开一个会话都得先找到''',
-    ),
-    (
         r'''脚本、静默把宿主拉起来。豆包电脑版支持本地自定义连接器（MCP），''',
         r'''脚本、静默把桥拉起来。支持本地自定义连接器（MCP）的客户端，''',
     ),
     (
-        r'''不需要端口、不需要开机自启、不需要 DSH 宿主。''',
-        r'''不需要端口、不需要开机自启、不需要额外的运行框架。''',
-    ),
-    (
         r'''在豆包连接器页把这一个「重启」即可，别同时开两个。''',
         r'''在 MCP 客户端里把这一个「重启」即可，别同时开两个。''',
-    ),
-    (
-        r'''DSH，收益不抵成本。''',
-        r'''旧版桌面端框架，收益不抵成本。''',
-    ),
-    (
-        r'''DSH 会话''',
-        r'''旧版桌面端框架会话''',
     ),
     (
         r'''forgedock-monitor-events.jsonl''',
@@ -255,7 +235,6 @@ SOURCE_REPLACEMENTS: list[tuple[str, str]] = [
     ),
     (r'''宿主''', r'''外部框架'''),
     (r'''豆包''', r'''客户端'''),
-    (r'''DSH''', r'''外部框架'''),
 ]
 
 
@@ -296,8 +275,6 @@ def build_source_files() -> dict[str, bytes]:
 # ---------------------------------------------------------------- 脱敏扫描
 FORBIDDEN: list[tuple[str, str]] = [
     (r"豆包", "内部宿主名"),
-    (r"DSH", "内部宿主名"),
-    (r"dsh-sw-forge", "内部仓库名"),
     (r"ForgeDock|forge-dock|forge_dock", "被排除的客户端名"),
     (r"宿主", "内部宿主名"),
     (r"面板、", "内部界面指代"),

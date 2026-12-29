@@ -12,12 +12,10 @@
     "index.js",
     "lib/",
     "py/",
-    "cordis.patch.yml",
     "README.md",
     "CHANGELOG.md"
   ],
   "engines": {
-    "dsh": ">=0.2.1-rc.0",
     "node": ">=20",
     "os": ["win32"]
   },
@@ -33,10 +31,5 @@
     "dimension",
     "annotation"
   ],
-  "license": "MIT",
-  "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    }
-  }
+  "license": "MIT"
 }

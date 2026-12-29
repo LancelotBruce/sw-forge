@@ -1,6 +1,6 @@
 # 工程纪律（本仓自己给自己立的规矩）
 
-> 来源：对上游 `fyjgtddco/DSH-SW-and-CAD` 的 59 提交历史对照（2026-08-19 → 2026-12-11）。
+> 来源：对上游参考项目的 59 提交历史对照（2026-08-19 → 2026-12-11）。
 > 那套代码能力很强，但三件事反复咬它：单体文件膨胀、事故只活在聊天里、提交不可回溯。
 > 这里逐条反着立。规矩不写"应该"，写可判定的门槛。
 
@@ -60,8 +60,8 @@
 
 **阶段 B（暂缓，未经重新确认不执行）**
 
-- 现阶段不新增 `sw-forge-assembly` 等独立包：`ops_assembly.py` 原设计明确只操作当前活动文档，拆包会增加 bundles 配置与 DSH 重启成本，并破坏“只装 core 就能跑”的承诺。
-- 只有同时满足以下条件才重新评估：阶段 A 后 core 仍明显过大或职责混杂；用户明确接受安装形态变化；新增包在 DSH bundles、ForgeDock 技能树、安装脚本与发布流程中的成本可接受。候选顺序可先看 assembly（`assembly.js` 3 工具 + `ops_assembly.py` 4 op + `ops_motion.py` 1 op），但必须单独确认，不能自动执行。
+- 现阶段不新增 `sw-forge-assembly` 等独立包：`ops_assembly.py` 原设计明确只操作当前活动文档，拆包会增加 bundles 配置与宿主重启成本，并破坏“只装 core 就能跑”的承诺。
+- 只有同时满足以下条件才重新评估：阶段 A 后 core 仍明显过大或职责混杂；用户明确接受安装形态变化；新增包在宿主 bundles、ForgeDock 技能树、安装脚本与发布流程中的成本可接受。候选顺序可先看 assembly（`assembly.js` 3 工具 + `ops_assembly.py` 4 op + `ops_motion.py` 1 op），但必须单独确认，不能自动执行。
 
 **变更记录**
 
@@ -126,7 +126,7 @@
 | 类型 | 编码 | 原因 |
 | --- | --- | --- |
 | `.py` `.js` `.mjs` `.json` `.md` | UTF-8 **无 BOM** | 带 BOM 的 JSON 直接解析失败 |
-| `profiles/*/package.json` | UTF-8 **无 BOM** | 带 BOM 会让 DSH host 启动即崩 |
+| `profiles/*/package.json` | UTF-8 **无 BOM** | 带 BOM 会让宿主启动即崩 |
 | `.ps1`（含中文） | UTF-8 **带 BOM** | Windows PowerShell 5.1 用 ANSI 解无 BOM 的 UTF-8 → 中文字符串被切坏 → **解析报错**（实测 `字符串缺少终止符`）。新装 Win10/11 默认只有 5.1 |
 | `.cmd` | ASCII | 避免代码页问题 |
 
@@ -135,7 +135,7 @@
 
 ## 5. 改完必做的两步
 
-1. `scripts\diff-installed.ps1` —— 看仓库与 DSH 已安装副本（`node_modules` 里的**实副本**）逐文件 sha256 差异。
+1. `scripts\diff-installed.ps1` —— 看仓库与已安装副本（`node_modules` 里的**实副本**）逐文件 sha256 差异。
    跳过这步的典型症状是"改了、重载了、没生效"，然后开始怀疑人生。
 2. 重载。插件目录是**整目录 sha256 指纹**：改完任何文件（含 README/CHANGELOG）都要最后再热重载，
    重载后不得再写该目录，否则钩子异常累计到阈值会被熔断摘除。
