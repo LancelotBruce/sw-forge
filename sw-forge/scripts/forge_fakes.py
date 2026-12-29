@@ -317,11 +317,13 @@ class Face(_Base):
 
 class Body(_Base):
     def __init__(self, edges: Iterable[Edge] = (), faces: Iterable[Face] = (),
-                 is_solid: bool = True, volume_mm3: Optional[float] = None):
+                 is_solid: bool = True, volume_mm3: Optional[float] = None,
+                 box_mm: Optional[Iterable[float]] = None):
         self.edges = list(edges)
         self.faces = list(faces)
         self.is_solid = is_solid
         self.volume_mm3 = volume_mm3
+        self.box_mm = tuple(float(v) for v in box_mm) if box_mm else None
 
     def GetEdges(self) -> List[Edge]:
         return list(self.edges)
@@ -331,6 +333,27 @@ class Body(_Base):
 
     def IsSolid(self) -> bool:
         return self.is_solid
+
+    def GetBodyBox(self) -> List[float]:
+        """包络盒：6 个数（x1,y1,z1,x2,y2,z2），单位米（真实 API 口径）。"""
+        if self.box_mm is None:
+            raise RuntimeError("这个体没有几何")
+        return [mm(v) for v in self.box_mm]
+
+    def GetExtremePoint(self, dx, dy, dz, ox=0.0, oy=0.0, oz=0.0):
+        """沿方向取体上极值点：返回 (True, x, y, z)（米）。
+
+        取包围盒在该方向上的极限角点——对盒体模型是精确的，对旋转/曲面体只是
+        近似；`solid_box_mm` 拿它当"紧盒"，所以这里只对齐方向语义，不当几何真值。
+        """
+        if self.box_mm is None:
+            return (False, 0.0, 0.0, 0.0)
+        d = (float(dx), float(dy), float(dz))
+        pick = []
+        for axis in range(3):
+            lo, hi = self.box_mm[axis], self.box_mm[axis + 3]
+            pick.append(mm(hi if d[axis] > 0 else lo))
+        return (True, pick[0], pick[1], pick[2])
 
 
 class Mass(_Base):
@@ -427,7 +450,21 @@ class Feature(_Base):
         self.specific = specific
         self.instances = int(instances)
         self.owner: Any = None
+        self.subs: List["Feature"] = []
+        self._next_sub: Optional["Feature"] = None
         self.select_calls: List[Tuple[Any, ...]] = []
+
+    def GetFirstSubFeature(self) -> Optional["Feature"]:
+        return self.subs[0] if self.subs else None
+
+    def GetNextSubFeature(self) -> Optional["Feature"]:
+        return self._next_sub
+
+    def _link_subs(self, subs: List["Feature"]) -> None:
+        """把子特征建成链：每个子特征的 GetNextSubFeature 指向下一个，最后一个指 None。"""
+        self.subs = list(subs)
+        for i, sub in enumerate(self.subs):
+            sub._next_sub = self.subs[i + 1] if i + 1 < len(self.subs) else None
 
     def GetInstancesCount(self) -> int:
         return self.instances
@@ -511,11 +548,27 @@ class FeatMgr(_Base):
         self.seq: Dict[str, int] = {}
 
     def _emit(self, prefix: str, kind: str, instances: int = 1) -> Feature:
-        """建特征并挂进特征树（真实 SW 建完即出现在树里）。"""
+        """建特征并挂进特征树（真实 SW 建完即出现在树里）。
+
+        若此刻选择集里有草图特征，就把它记成本特征的子特征——真实 SW 里
+        拉伸/切除的子特征链就是被消耗的草图，孤草图判定（sketch_bounds）靠它。
+        """
+        profile = None
+        for obj in reversed(self._owner.selected_objects):
+            if isinstance(obj, Feature) and obj.kind == "ProfileFeature":
+                profile = obj
+                break
         n = self.seq.get(prefix, 0) + 1
         self.seq[prefix] = n
-        return self._owner._append_feature(
+        feat = self._owner._append_feature(
             Feature(f"{prefix}{n}", kind, instances=instances))
+        if profile is not None:
+            feat._link_subs([profile])
+        return feat
+
+    def GetFeatures(self, visible_only: bool = True) -> List[Feature]:
+        self.calls.add("GetFeatures", visible_only)
+        return list(self._owner.features)
 
     def _require_selection(self, member: str) -> None:
         if self._owner.selection_count <= 0:
@@ -666,12 +719,31 @@ class SketchSegment(_Base):
         return True
 
 
+class Transform(_Base):
+    """`ITransform` 替身：`ArrayData` 按**紧凑 12 数**口径给（与 `spatial.frame_from_model_to_sketch` 一致，
+    2026-12-22 实机复核过）：前 9 个是列主序 3×3 旋转，9..11 是平移（米），其余补 0/1。
+
+    默认单位阵 = "草图局部坐标与模型坐标同向同原点"。只有前视基准面严格如此，
+    其它面上的草图用它只够跑通读数，不能当几何真值（验收要实机对账）。
+    """
+
+    def __init__(self, array: Optional[Iterable[float]] = None):
+        self.ArrayData = list(array) if array else [
+            1.0, 0.0, 0.0,
+            0.0, 1.0, 0.0,
+            0.0, 0.0, 1.0,
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ]
+
+
 class Sketch(_Base):
     """草图对象替身（`ISketch`）：段与点从这里回读。"""
 
     def __init__(self, name: str = "Sketch1"):
         self.Name = name
         self.segments: List[SketchSegment] = []
+        self.ModelToSketchTransform = Transform()
 
     def GetSketchSegments(self) -> List[SketchSegment]:
         return list(self.segments)
@@ -1012,8 +1084,8 @@ class Doc(_Base):
 
     def GetBodies2(self, body_type, visible_only) -> List[Body]:
         self.calls.add("GetBodies2", body_type, visible_only)
-        return ([Body(is_solid=True, volume_mm3=self.volume_mm3)] * self.solid_bodies
-                + [Body(is_solid=False, volume_mm3=None)] * self.surface_bodies)
+        return ([Body(is_solid=True, volume_mm3=self.volume_mm3, box_mm=self.box_mm)] * self.solid_bodies
+                + [Body(is_solid=False, volume_mm3=None, box_mm=self.box_mm)] * self.surface_bodies)
 
     def ForceRebuild3(self, silent) -> bool:
         self.calls.add("ForceRebuild3", silent)
