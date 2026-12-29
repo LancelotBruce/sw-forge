@@ -1,0 +1,12 @@
+{
+  "schema": "sw-forge-layer-boundary/1",
+  "note": "分层边界棘轮基线：只许降不许升；下调时跑 python scripts/contract.py --boundary-adopt",
+  "measured": "2026-12-30",
+  "counts": {
+    "l2ToCom": 23,
+    "shToCom": 10,
+    "l1ToBusinessSh": 8,
+    "l2SameLayer": 12,
+    "gwCrossLayer": 2
+  }
+}

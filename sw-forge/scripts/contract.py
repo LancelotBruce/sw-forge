@@ -7,6 +7,7 @@
     python scripts/contract.py --sync     # 生成 contract.json，并把 PACKAGES / TOOLS / SKILL 里的计数改对
     python scripts/contract.py --json     # 输出机器可读结果（可与 --check / --sync 组合）
     python scripts/contract.py --repo DIR # 指向别的 sw-forge 根（测试用）
+    python scripts/contract.py --boundary-adopt  # 把分层边界基线下调到当前值（只许收紧，不许放松）
 
 数据来源（全部代码实读，不手写）：
     op      = packages/<包>/py/ops_*.py 里 @op 装饰的函数 + 模块级 OPS = {...} 字典
@@ -632,12 +633,155 @@ def check_skill_install(repo):
     return {"target": target, "status": status, "stale": stale, "extra": extra}
 
 
+# ---------------------------------------------------------------- 分层边界（棘轮门）
+#
+# 口径（2026-12-30 实测，见 docs/优化清单-规划明细与规范.md §10）：
+#   L1 = sw_*、L2 = ops_*、GW = forge_*/forge_server、SH = packages 内其余模块、T = scripts/*
+# 五类穿透只许降不许升；基线存 scripts/data/layer_boundary_baseline.json。
+
+COM_MODULES = {"win32com", "pythoncom", "comtypes", "pywintypes"}
+BUSINESS_SH = {"drawing_dim_text", "drawing_layout_fit", "sketch_gate",
+               "drawing_params", "drawing_dim_layout", "build_spec"}
+BOUNDARY_REL = os.path.join("scripts", "data", "layer_boundary_baseline.json")
+BOUNDARY_CATS = ("l2ToCom", "shToCom", "l1ToBusinessSh", "l2SameLayer", "gwCrossLayer")
+BOUNDARY_LABELS = {
+    "l2ToCom": "L2→COM",
+    "shToCom": "SH→COM",
+    "l1ToBusinessSh": "L1→业务SH",
+    "l2SameLayer": "L2同层",
+    "gwCrossLayer": "GW越层",
+}
+
+
+def scan_layers(repo):
+    """按文件名前缀归层：返回 (全部 py 文件, {stem: layer})。"""
+    files = []
+    for base in ("packages", "scripts"):
+        for dirpath, dirs, names in os.walk(os.path.join(repo, base)):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            for name in sorted(names):
+                if name.endswith(".py"):
+                    files.append(os.path.join(dirpath, name))
+    layers = {}
+    scripts_root = os.path.join(repo, "scripts") + os.sep
+    for path in files:
+        stem = os.path.splitext(os.path.basename(path))[0]
+        if stem.startswith("sw_"):
+            lay = "L1"
+        elif stem.startswith("ops_"):
+            lay = "L2"
+        elif stem.startswith("forge_") or stem == "forge_server":
+            lay = "GW"
+        elif path.startswith(scripts_root):
+            lay = "T"
+        else:
+            lay = "SH"
+        layers.setdefault(stem, lay)
+    return files, layers
+
+
+def _import_sites(path):
+    """返回 [(行号, 顶层模块名)]；语法/编码问题按"无 import"处理。"""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read(), filename=path)
+    except (SyntaxError, UnicodeDecodeError):
+        return []
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                out.append((node.lineno, alias.name.split(".")[0]))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level or not node.module:
+                continue
+            out.append((node.lineno, node.module.split(".")[0]))
+    return out
+
+
+def scan_boundaries(repo):
+    """扫 import，统计 5 类边界穿透的处数与逐点明细（相对路径:行号）。"""
+    files, layers = scan_layers(repo)
+    detail = {cat: [] for cat in BOUNDARY_CATS}
+    for path in files:
+        stem = os.path.splitext(os.path.basename(path))[0]
+        src = layers.get(stem, "SH")
+        if src not in ("L1", "L2", "GW", "SH"):
+            continue
+        rel = os.path.relpath(path, repo).replace("\\", "/")
+        for lineno, mod in _import_sites(path):
+            tgt = layers.get(mod)
+            if src == "L2" and mod in COM_MODULES:
+                cat = "l2ToCom"
+            elif src == "SH" and mod in COM_MODULES:
+                cat = "shToCom"
+            elif src == "L1" and mod in BUSINESS_SH:
+                cat = "l1ToBusinessSh"
+            elif src == "L2" and tgt == "L2":
+                cat = "l2SameLayer"
+            elif src == "GW" and tgt in ("L1", "L2"):
+                cat = "gwCrossLayer"
+            else:
+                continue
+            detail[cat].append("%s:%d %s" % (rel, lineno, mod))
+    return {"counts": {cat: len(detail[cat]) for cat in BOUNDARY_CATS}, "detail": detail}
+
+
+def load_boundary(repo):
+    path = os.path.join(repo, BOUNDARY_REL)
+    if not os.path.isfile(path):
+        return None
+    try:
+        counts = json.loads(read_text(path)).get("counts") or {}
+        return {cat: int(counts[cat]) for cat in BOUNDARY_CATS}
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def write_boundary(repo, counts):
+    path = os.path.join(repo, BOUNDARY_REL)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    write_text(path, json.dumps({
+        "schema": "sw-forge-layer-boundary/1",
+        "note": "分层边界棘轮基线：只许降不许升；下调时跑 python scripts/contract.py --boundary-adopt",
+        "measured": "2026-12-30",
+        "counts": {cat: counts[cat] for cat in BOUNDARY_CATS},
+    }, ensure_ascii=False, indent=2) + "\n")
+
+
+def check_boundary(repo, problems, adopt=False):
+    """基线缺失→建/报错；adopt 只许下调；校验模式超基线即 problem。"""
+    cur = scan_boundaries(repo)
+    base = load_boundary(repo)
+    if base is None:
+        if adopt:
+            write_boundary(repo, cur["counts"])
+            return cur, "建立基线"
+        problems.append("分层边界基线缺失：跑 python scripts/contract.py --boundary-adopt 建立一次基线")
+        return cur, None
+    if adopt:
+        raised = [cat for cat in BOUNDARY_CATS if cur["counts"][cat] > base[cat]]
+        if raised:
+            problems.append("拒绝上调边界基线（%s 当前值大于基线）：边界只能收紧不能放松"
+                            % "、".join(BOUNDARY_LABELS[c] for c in raised))
+            return cur, "拒绝上调"
+        write_boundary(repo, cur["counts"])
+        return cur, "基线已下调"
+    over = [cat for cat in BOUNDARY_CATS if cur["counts"][cat] > base[cat]]
+    for cat in over:
+        problems.append("分层边界退化 %s：%d > 基线 %d（明细见 --json 的 boundary 段）"
+                        % (BOUNDARY_LABELS[cat], cur["counts"][cat], base[cat]))
+    return cur, ("超出基线" if over else "一致")
+
+
 def main():
     ap = argparse.ArgumentParser(description="sw-forge 单一契约校验/同步")
     ap.add_argument("--repo", default=None, help="sw-forge 根目录（默认本脚本上一级）")
     ap.add_argument("--sync", action="store_true", help="写 contract.json 并改对三份文档里的计数")
     ap.add_argument("--check", action="store_true", help="只校验（默认）")
     ap.add_argument("--json", action="store_true", help="输出机器可读结果")
+    ap.add_argument("--boundary-adopt", action="store_true",
+                    help="把分层边界基线下调到当前值（只许收紧，不许放松）")
     args = ap.parse_args()
     if args.sync and args.check:
         ap.error("--sync 与 --check 二选一")
@@ -697,11 +841,12 @@ def main():
             check_or_sync_support_block(repo, rel, contract, args.sync, problems)
 
     skill_install = check_skill_install(repo)
+    boundary, boundary_state = check_boundary(repo, problems, adopt=args.boundary_adopt)
 
     if args.json:
         print(json.dumps({
             "ok": not problems,
-            "mode": "sync" if args.sync else "check",
+            "mode": "boundary-adopt" if args.boundary_adopt else ("sync" if args.sync else "check"),
             "repo": repo,
             "counts": contract["counts"],
             "support": contract.get("support"),
@@ -709,6 +854,7 @@ def main():
             "mcpTools": contract["mcpTools"],
             "issues": issues,
             "skillInstall": skill_install,
+            "boundary": dict(boundary, baseline=boundary_state),
             "problems": problems,
             "actions": actions,
         }, ensure_ascii=False, indent=2))
@@ -725,6 +871,10 @@ def main():
                 " / ".join("%s %d" % (lv, t.get(lv, 0)) for lv in SUPPORT_LEVELS if t.get(lv, 0)),
                 " / ".join("%s %d" % (lv, o.get(lv, 0)) for lv in SUPPORT_LEVELS if o.get(lv, 0)),
                 len(sup.get("nonStable") or {})))
+        bc = boundary["counts"]
+        print("分层边界：%s（%s）" % (
+            " · ".join("%s %d" % (BOUNDARY_LABELS[cat], bc[cat]) for cat in BOUNDARY_CATS),
+            boundary_state or "未建基线"))
         for a in actions:
             print("  [写] " + a)
         if problems:
