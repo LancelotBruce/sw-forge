@@ -938,8 +938,12 @@ def _modifier_kind_of_features(feats):
     return None
 
 
-def _edge_adjacent_face_details(edge):
-    """命中边两侧面的轻量身份：面型/父特征/中心；失败诊断用，读不到不阻断。"""
+def _edge_adjacent_face_details(edge, mid_mm=None):
+    """命中边两侧面的轻量身份：面型/父特征/中心；失败诊断用，读不到不阻断。
+
+    mid_mm 给出时额外计算 maxCornerDistMm（边中点 → 该面包围盒最远角点），
+    作为圆角/倒角尺寸能否落在该邻面内的保守上界，供写前合理性告警。
+    """
     try:
         faces = list(sw_com._value(edge, "GetTwoAdjacentFaces2") or [])
     except Exception:  # noqa: BLE001
@@ -958,6 +962,19 @@ def _edge_adjacent_face_details(edge):
             if len(box) >= 6:
                 item["center_mm"] = [round((box[i] + box[i + 3]) / 2.0 / MM, 2)
                                      for i in range(3)]
+                if mid_mm is not None and len(mid_mm) >= 3:
+                    lo = [box[i] / MM for i in range(3)]
+                    hi = [box[i + 3] / MM for i in range(3)]
+                    far = 0.0
+                    for cx in (lo[0], hi[0]):
+                        for cy in (lo[1], hi[1]):
+                            for cz in (lo[2], hi[2]):
+                                d = math.sqrt((cx - mid_mm[0]) ** 2
+                                              + (cy - mid_mm[1]) ** 2
+                                              + (cz - mid_mm[2]) ** 2)
+                                if d > far:
+                                    far = d
+                    item["maxCornerDistMm"] = round(far, 2)
         except Exception:  # noqa: BLE001
             pass
         feats = []
@@ -1023,7 +1040,7 @@ def _edge_pick_info(edge, origin_mm=None, edge_index=None, with_adjacency=False)
     if edge_index is not None:
         out["edgeIndex"] = int(edge_index)
     if with_adjacency:
-        face_details = _edge_adjacent_face_details(edge)
+        face_details = _edge_adjacent_face_details(edge, mid_mm=mid or out.get("mid_mm"))
         kinds = []
         modifiers = []
         for face in face_details:
@@ -1271,15 +1288,9 @@ def _ray_direction_hint(item):
         return ("最近候选 edge#%s 在容差内，但射线命中了别的边：可能 direction_mm 反向"
                 "打到对侧，或射线穿过了相邻边；可把 direction_mm 取反/调小 ray_radius_mm，"
                 "或改用 edge_index 直接选边" % near_idx)
-    tol = item.get("rayRadiusMm")
-    if tol is not None:
-        far = [s.get("originDistMm") for s in selected
-               if s.get("originDistMm") is not None
-               and float(s.get("originDistMm")) > float(tol) + 0.5]
-        if far:
-            return ("命中边距起点 %.3fmm，明显超出 ray_radius_mm=%.3fmm：射线可能打到对侧/"
-                    "非目标边，检查 direction_mm 是否反向或 origin_mm 是否偏离目标" 
-                    % (float(far[0]), float(tol)))
+    # 命中边已通过 SelectByRay 容差校验：originDistMm 是沿射线前进方向的距离，
+    # 与 ray_radius_mm（射线垂距容差）不是一个口径，不能拿来判反向/打偏。
+    # 有效命中一律不给方向提示（2026-12-29 实测：起点外 5mm 正常打边被误报）。
     return None
 
 
@@ -2440,6 +2451,49 @@ def feat_pick(args):
 
 # ------------------------------------------------------------ 操作：圆角
 
+def _size_sanity_warnings(picked, size_mm, noun, size_label):
+    """写前尺寸合理性告警：尺寸大于命中边任一邻面的可达最远角点距离时提示。
+
+    只告警不阻断：SolidWorks 对溢流/裁剪圆角可能合法生成，但结果几何往往超出
+    用户预期（2026-12-29 实测 R100 在 80 宽端面上静默 ok）。读不到邻面盒时跳过。
+    """
+    out = []
+    for i, info in enumerate(picked or [], 1):
+        limits = []
+        for face in (info.get("adjacentFaces") or []):
+            v = face.get("maxCornerDistMm")
+            if v is not None:
+                try:
+                    limits.append(float(v))
+                except (TypeError, ValueError):
+                    pass
+        if not limits:
+            continue
+        limit = min(limits)
+        if float(size_mm) > limit + 0.05:
+            out.append({
+                "edgeOrdinal": i,
+                "edgeIndex": info.get("edgeIndex"),
+                "mid_mm": info.get("mid_mm") or info.get("hit_mm"),
+                "sizeMm": round(float(size_mm), 4),
+                "maxAdjacentReachMm": round(limit, 2),
+                "exceedsByMm": round(float(size_mm) - limit, 2),
+                "kind": noun,
+            })
+    return out
+
+
+def _size_warning_message(warnings, noun, size_label):
+    if not warnings:
+        return None
+    w0 = warnings[0]
+    edge = ("边#%s" % w0["edgeIndex"]) if w0.get("edgeIndex") is not None else ("第%d条边" % w0["edgeOrdinal"])
+    return ("%s%s %s mm 超过命中边邻面可达范围（%s 最小约 %.2f mm，超出 %.2f mm）："
+            "SolidWorks 可能裁剪/溢流生成非预期几何，请核对%s与邻面尺寸"
+            % (noun, size_label, w0["sizeMm"], edge, w0["maxAdjacentReachMm"],
+               w0["exceedsByMm"], size_label))
+
+
 def feat_fillet(args):
     """圆角选中边。args: radius_mm（毫米）。
 
@@ -2513,6 +2567,11 @@ def feat_fillet(args):
             out["warning"] = ("%d 个%s最终选中 %d 条边（多于%s数）：容差可能过大、"
                               "抓到了相邻棱边。核对 edgeSelections[].rayRadiusMm 与 candidates 的 hit_mm。"
                               % (len(specs), unit, sel, unit))
+        size_warns = _size_sanity_warnings(picked, radius_mm, "圆角", "半径")
+        if size_warns:
+            out["radiusWarnings"] = size_warns
+            msg = _size_warning_message(size_warns, "圆角", "半径")
+            out["warning"] = (out["warning"] + "；" + msg) if out.get("warning") else msg
         out["message"] = "圆角 %s mm 一次应用到 %d 条边" % (radius_mm, out["edgesSelected"])
     return out
 
@@ -2582,6 +2641,11 @@ def feat_chamfer(args):
             out["warning"] = ("%d 个%s最终选中 %d 条边（多于%s数）：容差可能过大、"
                               "抓到了相邻棱边。核对 edgeSelections[].rayRadiusMm 与 candidates 的 hit_mm。"
                               % (len(specs), unit, sel, unit))
+        size_warns = _size_sanity_warnings(picked, width_mm, "倒角", "宽度")
+        if size_warns:
+            out["widthWarnings"] = size_warns
+            msg = _size_warning_message(size_warns, "倒角", "宽度")
+            out["warning"] = (out["warning"] + "；" + msg) if out.get("warning") else msg
         out["message"] = "倒角 %s mm × %s° 一次应用到 %d 条边" % (width_mm, angle_deg,
                                                               out["edgesSelected"])
     return out

@@ -235,16 +235,42 @@ def test_persistent_ref_roundtrip():
 
 
 def test_ray_direction_hint_and_convention():
-    far = {"mode": "ray", "rayRadiusMm": 0.05,
-           "selected": [{"originDistMm": 2.0, "mid_mm": [0, 0, 0]}],
-           "candidates": []}
-    hint = ops_feature._ray_direction_hint(far)
-    expect(hint and "direction_mm" in hint and "反向" in hint,
-           "命中边距起点超容差应给方向反向提示，实际=%r" % hint)
+    # 有效命中：沿射线距离 2.0mm > ray_radius_mm 是正常情况（垂距才看 ray_radius），
+    # 2026-12-29 实测正常射线被旧逻辑误报反向后改回不提示。
+    valid = {"mode": "ray", "rayRadiusMm": 0.05,
+             "selected": [{"originDistMm": 2.0, "mid_mm": [0, 0, 0]}],
+             "candidates": []}
+    hint = ops_feature._ray_direction_hint(valid)
+    expect(hint is None, "有效命中不应给方向提示（沿射线距离≠射线容差），实际=%r" % hint)
+    # 容差内最近候选是另一条边、射线却命中别的边：仍应提示可能反向/穿过相邻边。
+    wrong = {"mode": "ray", "rayRadiusMm": 0.05,
+             "selected": [{"originDistMm": 2.0, "edgeIndex": 9}],
+             "candidates": [{"withinRay": True, "edgeIndex": 3}]}
+    hint_wrong = ops_feature._ray_direction_hint(wrong)
+    expect(hint_wrong and ("方向" in hint_wrong or "取反" in hint_wrong),
+           "命中别边应提示核对方向/取反，实际=%r" % hint_wrong)
     miss_near = {"mode": "ray", "rayRadiusMm": 0.05, "selected": [],
                  "candidates": [{"withinRay": True, "edgeIndex": 3}]}
     hint2 = ops_feature._ray_direction_hint(miss_near)
     expect(hint2 and "取反" in hint2, "起点附近有候选但未命中应提示取反，实际=%r" % hint2)
+
+    # 尺寸合理性告警：邻面可达 80.16mm 时 R100 应告警，R8 不告警。
+    picked_ok = [{"edgeIndex": 4, "mid_mm": [0, 5, -80],
+                  "adjacentFaces": [{"maxCornerDistMm": 80.16},
+                                    {"maxCornerDistMm": 160.08}]}]
+    expect(ops_feature._size_sanity_warnings(picked_ok, 8, "圆角", "半径") == [],
+           "R8 在 80mm 邻面内不应告警")
+    big = ops_feature._size_sanity_warnings(picked_ok, 100, "圆角", "半径")
+    expect(len(big) == 1 and big[0]["edgeIndex"] == 4
+           and abs(big[0]["maxAdjacentReachMm"] - 80.16) < 1e-6
+           and abs(big[0]["exceedsByMm"] - 19.84) < 1e-6,
+           "R100 超邻面应告警并给最小可达范围，实际=%r" % big)
+    msg = ops_feature._size_warning_message(big, "圆角", "半径")
+    expect(msg and "圆角半径 100.0 mm" in msg and "80.16" in msg,
+           "尺寸告警文案不全，实际=%r" % msg)
+    expect(ops_feature._size_sanity_warnings([{"edgeIndex": 1, "adjacentFaces": []}],
+                                             100, "圆角", "半径") == [],
+           "读不到邻面盒时应跳过告警不误报")
 
     doc = PersistDoc()
     out = ops_feature.feat_fillet({
