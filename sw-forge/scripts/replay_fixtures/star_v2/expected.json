@@ -1,0 +1,56 @@
+{
+  "sample": "五角星框_v2",
+  "source": "E:\\SW Forge\\work\\out\\五角星框_v2.SLDPRT / star_v2.stl",
+  "purpose": "直线边 + 圆弧边混合多边圆角/倒角固定回归样本（2026-12-29 倒角实测）",
+  "card": {
+    "features": ["草图1", "凸台-拉伸1", "草图2", "切除-拉伸1", "倒角1", "圆角1", "圆角3", "倒角2"],
+    "volumeMm3": 301.780981,
+    "volumeTolPct": 1.0,
+    "bboxMm": [25.532783, 24.348138, 2.0],
+    "solidCount": 1
+  },
+  "v1Card": {
+    "volumeMm3": 305.954362,
+    "featuresCount": 6
+  },
+  "volumeDelta": -4.173381,
+  "mixedEdgeFeatures": {
+    "topFillet": {"feature": "圆角3", "edges": 40, "straight": 30, "arc": 10, "radiusMm": 0.2},
+    "bottomChamfer": {"feature": "倒角2", "edges": 40, "straight": 30, "arc": 10, "widthMm": 0.2, "angleDeg": 45}
+  },
+  "stl": {
+    "bytes": 146084,
+    "triangles": 2920,
+    "vertices": 1460,
+    "edges": 4380,
+    "components": 1,
+    "chi": 0,
+    "genus": 1,
+    "watertight": true,
+    "badEdges": 0,
+    "nonManifoldEdges": 0,
+    "orientBadEdges": 0,
+    "areaMm2": 569.140283,
+    "volumeMm3": 301.763775,
+    "bboxMin": [0.0, 0.0, 0.0],
+    "bboxMax": [25.5327835, 24.3481388, 2.0],
+    "bottomChamferBand": {
+      "nzRule": "-0.9 < nz < -0.5",
+      "triangles": 220,
+      "areaMm2": 41.399447,
+      "nzMin": -0.7071098,
+      "nzMax": -0.7060120,
+      "zMin": 0.0,
+      "zMax": 0.2
+    },
+    "topFilletBand": {
+      "nzRule": "0.05 < nz < 0.95",
+      "triangles": 1735,
+      "areaMm2": 36.098349,
+      "nzMin": 0.0781902,
+      "nzMax": 0.9244347,
+      "zMin": 1.8,
+      "zMax": 1.9903891
+    }
+  }
+}

@@ -938,17 +938,23 @@ def inspect(args):
                 "error": "%s: %s" % (type(exc).__name__, exc),
             }
     # 拓扑/回转体自检（R1，2026-12-16）：由最耗时的逐面遍历改为
-    #   diag: "auto"(默认) 面数 ≤ 150 或命中缓存才跑；true/1/on 强制；false/0/off 跳过。
-    # geometry_diag 自己还按「标题+路径+落盘指纹+特征树+体积」缓存结果。
+    #   diag: "auto"(默认，面数 ≤ 150 且带 15s 时间预算；超时返回 partial)
+    #         | "fast"/"quick"（5s 快查，verify_delivery 默认）
+    #         | true/1/on/force（强制全量，不设默认时间预算）
+    #         | false/0/off（跳过）
+    # geometry_diag 自己还按「标题+路径+落盘指纹+特征树+体积」缓存完整结果。
     diag_arg = args.get("diag", "auto")
     diag_on = False
     diag_off = False
+    diag_fast = False
     if isinstance(diag_arg, bool):
         diag_on, diag_off = diag_arg, not diag_arg
     else:
         s = str(diag_arg or "auto").strip().lower()
         diag_on = s in ("1", "true", "yes", "on", "force")
         diag_off = s in ("0", "false", "no", "off", "none", "skip")
+        diag_fast = s in ("fast", "quick", "budget")
+    diag_budget = args.get("diagBudgetMs", args.get("diag_budget_ms"))
     if doc_type == sw_com.SW_DOC_PART and not diag_off:
         try:
             t_diag = time.perf_counter()
@@ -957,6 +963,8 @@ def inspect(args):
                 force=diag_on,
                 volume_mm3=data.get("volume_mm3"),
                 features=data.get("features"),
+                time_budget_ms=diag_budget,
+                fast=diag_fast,
             )
             timing["diagMs"] = round((time.perf_counter() - t_diag) * 1000, 1)
         except Exception as exc:  # noqa: BLE001

@@ -204,6 +204,27 @@ def test_take_snapshot_includes_surface_count():
            "GetBodyBox 米应换算成 mm")
 
 
+def test_partial_diag_compare_tolerates_budget_but_catches_face_drift():
+    b = make_snap(solid=1, surface=0, volume=301.78, faces=112, body_count=1)
+    a = make_snap(solid=1, surface=0, volume=301.78, faces=112, body_count=1)
+    b["geometry_diag"] = {"ok": False, "partial": True, "face_count": 112,
+                          "scanned_face_count": 20, "body_count": 1}
+    a["geometry_diag"] = {"ok": False, "partial": True, "face_count": 112,
+                          "scanned_face_count": 18, "body_count": 1}
+    checks = ops_delivery._compare_snapshots(b, a, rel_tol=1e-5, bbox_tol=0.01)
+    row = by_id(checks)["geometry_diag_match"]
+    expect(row["ok"] is True and "partial" in row.get("detail", ""),
+           "partial 拓扑快照面数/体数一致应放行并说明，实际=%r" % row)
+
+    a2 = make_snap(solid=1, surface=0, volume=301.78, faces=112, body_count=1)
+    a2["geometry_diag"] = {"ok": False, "partial": True, "face_count": 113,
+                           "scanned_face_count": 18, "body_count": 1}
+    checks2 = ops_delivery._compare_snapshots(b, a2, rel_tol=1e-5, bbox_tol=0.01)
+    row2 = by_id(checks2)["geometry_diag_match"]
+    expect(row2["ok"] is False and "不一致" in row2.get("detail", ""),
+           "partial 拓扑快照实际面数变化必须判失败，实际=%r" % row2)
+
+
 def main():
     test_pure_surface_passes()
     test_pure_surface_count_change_fails()
@@ -213,7 +234,8 @@ def main():
     test_solid_lost_on_reopen_fails()
     test_body_count_fallbacks()
     test_take_snapshot_includes_surface_count()
-    print("PASS regression_verify_surface: 纯曲面件 verify_delivery 判定 / 曲面体计数回落 / 包围盒旁证 / 快照字段")
+    test_partial_diag_compare_tolerates_budget_but_catches_face_drift()
+    print("PASS regression_verify_surface: 纯曲面件 verify_delivery 判定 / 曲面体计数回落 / 包围盒旁证 / 快照字段 / partial 拓扑快照")
 
 
 if __name__ == "__main__":

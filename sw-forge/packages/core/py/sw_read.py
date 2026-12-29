@@ -1907,6 +1907,13 @@ _DIAG_CACHE_MAX = 12
 
 DIAG_AUTO_FACE_LIMIT = 150
 
+# 时间预算（2026-12-29）：面数≤150 不代表逐面 COM 一定快（五角星框_v2 112 面
+# 实测完整 inspect diag 单次要 ~225s，verify_delivery 双快照 ~450s 超过客户端等待）。
+# 非 force 的 auto 模式默认带 15s 预算；fast 模式（verify_delivery 快照默认）5s；
+# 预算到了就返回 partial 结果（保留已扫描面统计 + 实际面/体数），不阻塞调用端。
+DIAG_AUTO_BUDGET_MS = 15000
+DIAG_FAST_BUDGET_MS = 5000
+
 
 def _diag_cache_key(doc, volume_mm3=None, features=None) -> str:
     """拓扑自检的缓存签名。任何一项取不到就留空——宁可少命中也不串结果。"""
@@ -1939,7 +1946,8 @@ def _diag_cache_key(doc, volume_mm3=None, features=None) -> str:
 
 def geometry_diag(doc, force: bool = False, cache_key: str = None,
                   volume_mm3=None, features=None,
-                  auto_face_limit: int = DIAG_AUTO_FACE_LIMIT) -> dict[str, Any]:
+                  auto_face_limit: int = DIAG_AUTO_FACE_LIMIT,
+                  time_budget_ms=None, fast: bool = False) -> dict[str, Any]:
     """零件拓扑与回转体倾向诊断。
 
     只做只读遍历，任何单项失败都跳过/降级，整体不抛（调用方也包了 try）。
@@ -1947,6 +1955,11 @@ def geometry_diag(doc, force: bool = False, cache_key: str = None,
 
     force=False 且面数 > auto_face_limit 时直接返回 skipped（带 hint），
     不进去逐面走 COM；force=True 强制跑并写缓存。
+    时间预算：time_budget_ms 显式给数字时按它截断逐面扫描；未给时 fast=True
+    用 DIAG_FAST_BUDGET_MS，非 force 的 auto 用 DIAG_AUTO_BUDGET_MS，force=True
+    默认不限时（兼容旧全量语义）。预算耗尽返回 partial=True/complete=False
+    的未完成结果（face_count 仍是实际面数，scanned_face_count 才是已扫面数，
+    progress 回报预算/已扫进度），不写缓存；后续完整扫描仍会照常执行。
     """
     if _doc_type(doc) != SW_DOC_PART:
         return {"ok": False, "skipped": True, "reason": "仅零件文档可做拓扑诊断"}
@@ -1990,10 +2003,24 @@ def geometry_diag(doc, force: bool = False, cache_key: str = None,
         per_body.append([body, cnt, None])
         face_probe += cnt
     counts_ms = (time.perf_counter() - t_counts) * 1000
+    budget_ms = None
+    try:
+        if time_budget_ms is not None and time_budget_ms != "":
+            budget_ms = float(time_budget_ms)
+            if not math.isfinite(budget_ms) or budget_ms <= 0:
+                budget_ms = None
+        elif fast:
+            budget_ms = float(DIAG_FAST_BUDGET_MS)
+        elif not force:
+            budget_ms = float(DIAG_AUTO_BUDGET_MS)
+    except (TypeError, ValueError):
+        budget_ms = None
+
     if not force and face_probe > auto_face_limit:
         return {
             "ok": False,
             "skipped": True,
+            "partial": False,
             "face_count": face_probe,
             "reason": "面数 %d 超过自动上限 %d：拓扑自检默认跳过（复杂件上要几十秒到几分钟）。"
                       "确实需要时传 diag=true（op 侧 force=true）；算过一次会缓存，下次同件秒回。"
@@ -2002,29 +2029,11 @@ def geometry_diag(doc, force: bool = False, cache_key: str = None,
             "timings": {"countMs": round(counts_ms, 1), "scanMs": 0.0},
         }
 
-    # 真要跑了才取面数组（≤ auto_face_limit 时这一步才付出代价）
-    t_faces = time.perf_counter()
+    # 边/顶点也走计数属性：GetEdges/GetVertices 数组同样是数分钟级（4688 边 / 2940 顶点）。
+    # 提前到面循环之前统计，预算截断时也能回传准确的总边/顶点数。
+    edge_total = vertex_total = 0
     for item in per_body:
-        try:
-            item[2] = list(_value(item[0], "GetFaces") or [])
-        except Exception:  # noqa: BLE001
-            item[2] = []
-    faces_ms = (time.perf_counter() - t_faces) * 1000
-    scan_started = time.perf_counter()
-
-    kinds = ("plane", "cylinder", "cone", "sphere", "torus", "freeform")
-    counts = {k: 0 for k in kinds}
-    areas = {k: 0.0 for k in kinds}
-    axes = []
-    cyl_radii, cone_radii, torus_major, torus_minor = [], [], [], []
-    inner_loops = outer_loops = 0
-    plane_inner_loops = 0
-    face_total = edge_total = vertex_total = 0
-
-    done_faces = 0
-    last_log = 0.0
-    for body, body_faces, faces in per_body:
-        # 边/顶点也走计数属性：GetEdges/GetVertices 数组同样是数分钟级（4688 边 / 2940 顶点）
+        body = item[0]
         try:
             edge_total += int(_value(body, "GetEdgeCount"))
         except Exception:  # noqa: BLE001
@@ -2040,7 +2049,34 @@ def geometry_diag(doc, force: bool = False, cache_key: str = None,
             except Exception:  # noqa: BLE001
                 pass
 
+    # 真要跑了才取面数组（≤ auto_face_limit 时这一步才付出代价）
+    t_faces = time.perf_counter()
+    for item in per_body:
+        try:
+            item[2] = list(_value(item[0], "GetFaces") or [])
+        except Exception:  # noqa: BLE001
+            item[2] = []
+    faces_ms = (time.perf_counter() - t_faces) * 1000
+    scan_started = time.perf_counter()
+    deadline = (scan_started + budget_ms / 1000.0) if budget_ms else None
+
+    kinds = ("plane", "cylinder", "cone", "sphere", "torus", "freeform")
+    counts = {k: 0 for k in kinds}
+    areas = {k: 0.0 for k in kinds}
+    axes = []
+    cyl_radii, cone_radii, torus_major, torus_minor = [], [], [], []
+    inner_loops = outer_loops = 0
+    plane_inner_loops = 0
+    face_total = 0
+
+    done_faces = 0
+    last_log = 0.0
+    aborted_by_budget = False
+    for body, body_faces, faces in per_body:
         for face in faces:
+            if deadline is not None and time.perf_counter() >= deadline:
+                aborted_by_budget = True
+                break
             done_faces += 1
             now = time.time()
             if done_faces == 1 or now - last_log >= 2.0:
@@ -2125,6 +2161,50 @@ def geometry_diag(doc, force: bool = False, cache_key: str = None,
                         continue
             except Exception:  # noqa: BLE001
                 pass
+        if aborted_by_budget:
+            break
+
+    scan_ms = (time.perf_counter() - scan_started) * 1000
+    if aborted_by_budget:
+        try:
+            print("inspect diag: 时间预算 %dms 用尽，已扫描 %d/%d 面"
+                  % (int(budget_ms or 0), done_faces, face_probe),
+                  file=sys.stderr, flush=True)
+        except Exception:  # noqa: BLE001
+            pass
+        if deadline is not None and time.perf_counter() < deadline and done_faces >= face_probe:
+            aborted_by_budget = False
+    if aborted_by_budget:
+        partial = {
+            "ok": False,
+            "partial": True,
+            "complete": False,
+            "skipped": False,
+            "body_count": len(bodies),
+            "face_count": face_probe,
+            "scanned_face_count": done_faces,
+            "edge_count": edge_total,
+            "vertex_count": vertex_total,
+            "face_types": counts,
+            "area_mm2": {k: round(v, 1) for k, v in areas.items()},
+            "reason": "拓扑自检在时间预算 %dms 内未完成：已扫描 %d/%d 面；"
+                      "fast/auto 模式先返回已扫部分，避免调用端等整件逐面 COM 超时。"
+                      % (int(budget_ms or 0), done_faces, face_probe),
+            "hint": "需要完整拓扑自检可传 diag=true（force 全量，可能较慢）或调大 diagBudgetMs",
+            "progress": {
+                "scannedFaces": done_faces,
+                "totalFaces": face_probe,
+                "budgetMs": round(float(budget_ms or 0), 1),
+                "elapsedMs": round(scan_ms, 1),
+                "abortedByBudget": True,
+            },
+            "timings": {
+                "countMs": round(counts_ms, 1),
+                "facesMs": round(faces_ms, 1),
+                "scanMs": round(scan_ms, 1),
+            },
+        }
+        return partial
 
     total_area = sum(areas.values())
     revolved_area = areas["cylinder"] + areas["cone"]
@@ -2194,8 +2274,12 @@ def geometry_diag(doc, force: bool = False, cache_key: str = None,
 
     result = {
         "ok": True,
+        "partial": False,
+        "complete": True,
+        "skipped": False,
         "body_count": len(bodies),
         "face_count": face_total,
+        "scanned_face_count": face_total,
         "edge_count": edge_total,
         "vertex_count": vertex_total,
         "face_types": counts,
@@ -2215,14 +2299,21 @@ def geometry_diag(doc, force: bool = False, cache_key: str = None,
         "bent_likely": bent_likely,
         "warnings": warnings,
         "summary": summary,
+        "progress": {
+            "scannedFaces": face_total,
+            "totalFaces": face_probe,
+            "budgetMs": (round(float(budget_ms), 1) if budget_ms else None),
+            "elapsedMs": round(scan_ms, 1),
+            "abortedByBudget": False,
+        },
         # 分阶段耗时（2026-12-16）：出问题时不用再猜是"数面贵"还是"逐面扫贵"
         "timings": {
             "countMs": round(counts_ms, 1),
             "facesMs": round(faces_ms, 1),
-            "scanMs": round((time.perf_counter() - scan_started) * 1000, 1),
+            "scanMs": round(scan_ms, 1),
         },
     }
-    # 写缓存（简单 FIFO，最多 _DIAG_CACHE_MAX 条）
+    # 写缓存（简单 FIFO，最多 _DIAG_CACHE_MAX 条）；只缓存完整结果
     try:
         _DIAG_CACHE[key] = result
         while len(_DIAG_CACHE) > _DIAG_CACHE_MAX:

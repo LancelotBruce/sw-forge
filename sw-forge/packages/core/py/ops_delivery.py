@@ -304,8 +304,9 @@ def _summarize_diag(diag):
     if not isinstance(diag, dict):
         return None
     out = {}
-    for key in ("ok", "skipped", "body_count", "face_count", "edge_count",
-                "vertex_count", "axisymmetric_likely", "bent_likely", "reason"):
+    for key in ("ok", "skipped", "partial", "complete", "body_count", "face_count",
+                "scanned_face_count", "edge_count", "vertex_count",
+                "axisymmetric_likely", "bent_likely", "reason"):
         if key in diag:
             out[key] = diag.get(key)
     return out
@@ -522,9 +523,27 @@ def _compare_snapshots(before, after, rel_tol, bbox_tol):
     if not isinstance(bdiag, dict) or not isinstance(adiag, dict):
         checks.append(_check_row("geometry_diag_match", False, bdiag, adiag,
                                  "geometry_diag 缺失"))
-    elif bdiag.get("skipped") or adiag.get("skipped"):
-        checks.append(_check_row("geometry_diag_match", True, bdiag, adiag,
-                                 "拓扑自检 skipped（不据此判失败）"))
+    elif (bdiag.get("skipped") or adiag.get("skipped")
+          or bdiag.get("partial") or adiag.get("partial")):
+        # skipped / fast 模式时间预算截断（partial）：不据此判失败，但已有的
+        # 实际 face_count / body_count 仍做一致性比对，几何若变了仍能抓到。
+        same = True
+        mismatch = []
+        for key, label in (("face_count", "面数"), ("body_count", "实体数")):
+            bv, av = bdiag.get(key), adiag.get(key)
+            if bv is not None and av is not None and bv != av:
+                same = False
+                mismatch.append("%s %s→%s" % (label, bv, av))
+        if same:
+            detail = ("拓扑自检 partial（时间预算截断：before %s/%s 面，after %s/%s 面），"
+                      "仅比对已知面数/实体数，不据此判失败"
+                      % (bdiag.get("scanned_face_count"), bdiag.get("face_count"),
+                         adiag.get("scanned_face_count"), adiag.get("face_count"))) \
+                if (bdiag.get("partial") or adiag.get("partial")) \
+                else "拓扑自检 skipped（不据此判失败）"
+        else:
+            detail = "拓扑自检 partial/skipped 下已知计数不一致：" + "，".join(mismatch)
+        checks.append(_check_row("geometry_diag_match", same, bdiag, adiag, detail))
     else:
         same = (bool(bdiag.get("ok")) == bool(adiag.get("ok"))
                 and bdiag.get("face_count") == adiag.get("face_count")
@@ -1762,7 +1781,7 @@ def _check_hole_acceptance(doc, args, receipt, checks):
 
 @op
 def verify_delivery(args):
-    """交付证据核验（S4）：比对最近若干 run 的 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次；诊断来源阻断，非诊断正式外观如 Hole Wizard 白色孔壁按 formal 告警放行；调色板同色但确认是正式配色时传 allow_color_override=true 豁免）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。回执带 timing 分阶段耗时（focus/statHash/receiptLookup/memoryDiag/snapshotBefore/close/open/snapshotAfter/compare/afterDiag/restore/persist/total）；reopen=true 且 reuse_reopen_if_unchanged=true 时，若盘上 sha256/size/mtime 与上次成功 reopen 回执一致则复用该回执并标 reopenSkipped=true（默认 false，完整重开）。"""
+    """交付证据核验（S4）：比对最近若干 run 的 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次；诊断来源阻断，非诊断正式外观如 Hole Wizard 白色孔壁按 formal 告警放行；调色板同色但确认是正式配色时传 allow_color_override=true 豁免）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。回执带 timing 分阶段耗时（focus/statHash/receiptLookup/memoryDiag/snapshotBefore/close/open/snapshotAfter/compare/afterDiag/restore/persist/total）；reopen=true 且 reuse_reopen_if_unchanged=true 时，若盘上 sha256/size/mtime 与上次成功 reopen 回执一致则复用该回执并标 reopenSkipped=true（默认 false，完整重开）。inspect 拓扑自检默认 diag=fast（5s 时间预算的 partial 快照，避免 112 面等零件逐面 COM 扫到客户端超时）；需要全量拓扑自检传 diag=true，跳过传 diag=false。"""
     args = args or {}
     doc_ref = str(args.get("doc") or "").strip()
     if not doc_ref:
@@ -1779,7 +1798,10 @@ def verify_delivery(args):
         raise sw_com.SwError("BAD_REQUEST：bbox_tol_mm 不能为负")
     reopen = bool(args.get("reopen", False))
     keep_open = bool(args.get("keep_open", True))
-    diag_arg = args.get("diag", "auto")
+    # 默认快查：verify 的 reopen 快照只需要面数/实体数等轻量拓扑一致性，
+    # 默认 fast（5s 预算）避免小面数但环面/锥面多（如五角星框_v2 112 面）的件
+    # 逐面 COM 扫描 200s+ 导致调用端 WAIT_TIMEOUT。diag=true 仍可强制全量。
+    diag_arg = args.get("diag", "fast")
     reuse_reopen_if_unchanged = bool(args.get("reuse_reopen_if_unchanged", False))
 
     _t_focus = time.perf_counter()
