@@ -399,3 +399,63 @@ def _mark_artifacts(artifacts, *, reason_codes, affected_dims, diff) -> list[dic
             row["staleReasons"] = sorted(set(reason_codes)) if wildcard else hit
         out.append(row)
     return out
+
+
+def from_rebuild_facts(rf: dict[str, Any], *, concave_by_face: dict[str, bool] | None = None):
+    """把 `final_rebuild` 的 facts（`sw-forge.rebuild-facts.v1`）映射成本模块认的几何事实。
+
+    只做字段搬运，不连 COM、不猜凹凸：
+
+        surfaceType→kind、params.radiusMm→radius_mm、centerMm→center_mm、
+        areaMm2→area_mm2、boxMm→box_mm、faceId→id；
+        边按 edgeKey→id、curveType→kind、lengthMm→length_mm、centerMm/radiusMm 直传。
+
+    `concave_by_face` 由采集侧给 `{faceId: True/False}`；缺省 None = 未知，圆柱面
+    按孔计入并进 `warnings`（与直接喂 facts 同口径）。面积按面求和补 `surface_area_mm2`
+    （rebuild-facts 本身不含体积，故 `volume_mm3` 留空，指纹比形状/拓扑/面积，不比体积）。
+
+    已知限制（v1，接 `final_rebuild` verify 前必须补）：
+      - 孔轴仍由调用方 `axis` 指定，本函数不读 `params.axis`：多向孔件请按轴向分组各调一次；
+      - 中心取面箱中心，沉孔/缺口孔（非整圈圆柱面）的孔心会偏；
+      - `sw_rebuild.extract_facts` 默认 `max_faces=600`，高面数件在采集侧就会先被拦。
+    """
+    concave_by_face = concave_by_face or {}
+    faces: list[dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
+    for face in rf.get("faces") or []:
+        if not isinstance(face, dict):
+            continue
+        stype = str(face.get("surfaceType") or "other")
+        params = face.get("params") if isinstance(face.get("params"), dict) else {}
+        faces.append({
+            "id": face.get("faceId"),
+            "kind": "cylinder" if stype == "cylinder" else stype,
+            "radius_mm": _f(params.get("radiusMm")),
+            "center_mm": face.get("centerMm"),
+            "area_mm2": _f(face.get("areaMm2")),
+            "box_mm": face.get("boxMm"),
+            "origin_mm": params.get("originMm"),
+            "normal": params.get("normal"),
+            "concave": concave_by_face.get(face.get("faceId")),
+        })
+    for edge in rf.get("edges") or []:
+        if not isinstance(edge, dict):
+            continue
+        edges.append({
+            "id": edge.get("edgeKey"),
+            "kind": str(edge.get("curveType") or "other"),
+            "length_mm": _f(edge.get("lengthMm")),
+            "center_mm": edge.get("centerMm"),
+            "radius_mm": _f(edge.get("radiusMm")),
+        })
+    area_total = sum(f["area_mm2"] for f in faces if f["area_mm2"] is not None)
+    bounds = rf.get("boundsMm") if isinstance(rf.get("boundsMm"), dict) else None
+    out: dict[str, Any] = {
+        "faces": faces,
+        "edges": edges,
+        "body_count": rf.get("bodyCount"),
+        "surface_area_mm2": round(area_total, 4) if area_total else None,
+    }
+    if bounds and bounds.get("minMm") and bounds.get("maxMm"):
+        out["bbox"] = {"min_mm": list(bounds["minMm"]), "max_mm": list(bounds["maxMm"])}
+    return out

@@ -13,6 +13,8 @@
   - 通配依赖 "*"：只有形状变了才 stale，纯刚体位移不 stale
   - 门禁恒为 False（不自动重特征、不自动通过）
   - 缺半径/中心的圆柱面不冒充孔，进 warnings
+  - 桥接 `final_rebuild` 的 rebuild-facts（另一套字段名）：映射、面积求和、bbox、
+    原位改径保号、新增孔、孔位移 12 mm（现有排序半径口径会漏）、圆角跳过/未知提示
 """
 
 import os
@@ -201,6 +203,84 @@ def main():
     holes, warns = ci.holes_from_facts(unknown)
     check("凹凸未知仍按孔计入", len(holes) == 2, str([h["holeId"] for h in holes]))
     check("凹凸未知进 warnings", any("凹凸未知" in w for w in warns), str(warns))
+
+    # 11) 桥接 final_rebuild 的 facts（sw-forge.rebuild-facts.v1）——字段是另一套命名
+    def rebuild_like(holes, *, dx=0.0, fillet=True, thickness=20.0):
+        """按 sw_rebuild.extract_facts 的真实字段造一份 rebuild-facts。"""
+        faces = []
+        planes = [(0.0, 0.0, thickness, 6000.0), (0.0, 0.0, 0.0, 6000.0),
+                  (-50.0, 0.0, thickness / 2.0, 1200.0), (50.0, 0.0, thickness / 2.0, 1200.0),
+                  (0.0, -30.0, thickness / 2.0, 2000.0), (0.0, 30.0, thickness / 2.0, 2000.0)]
+        for i, (cx, cy, cz, area) in enumerate(planes):
+            faces.append({"faceId": "Fp%d" % i, "surfaceType": "plane",
+                          "params": {"normal": [0, 0, 1], "pointMm": [cx + dx, cy, cz]},
+                          "areaMm2": area,
+                          "boxMm": [cx + dx - 50, cy - 30, cz, cx + dx + 50, cy + 30, cz],
+                          "centerMm": [cx + dx, cy, cz]})
+        for i, (cx, cy, dia) in enumerate(holes):
+            r = dia / 2.0
+            faces.append({"faceId": "Fc%d" % i, "surfaceType": "cylinder",
+                          "params": {"originMm": [cx + dx, cy, 0.0], "axis": [0, 0, 1],
+                                     "radiusMm": r},
+                          "areaMm2": round(3.141592653589793 * dia * thickness, 4),
+                          "boxMm": [cx + dx - r, cy - r, 0.0, cx + dx + r, cy + r, thickness],
+                          "centerMm": [cx + dx, cy, thickness / 2.0]})
+        if fillet:
+            faces.append({"faceId": "Ff0", "surfaceType": "cylinder",
+                          "params": {"originMm": [45.0, 25.0, 0.0], "axis": [0, 0, 1],
+                                     "radiusMm": 5.0},
+                          "areaMm2": 235.6,
+                          "boxMm": [40.0, 20.0, 0.0, 50.0, 30.0, thickness],
+                          "centerMm": [45.0, 25.0, thickness / 2.0]})
+        edges = [{"edgeKey": "ek_x", "curveType": "line", "lengthMm": 100.0},
+                 {"edgeKey": "ek_y", "curveType": "line", "lengthMm": 60.0},
+                 {"edgeKey": "ek_z", "curveType": "line", "lengthMm": thickness}]
+        return {"schema": "sw-forge.rebuild-facts.v1", "ok": True, "bodyCount": 1,
+                "faceCount": len(faces), "edgeCount": len(edges),
+                "faces": faces, "edges": edges, "warnings": [],
+                "boundsMm": {"minMm": [-50.0 + dx, -30.0, 0.0],
+                             "maxMm": [50.0 + dx, 30.0, thickness]}}
+
+    rb_before = rebuild_like([(-30.0, 0.0, 8.0)])
+    rb_after = rebuild_like([(-30.0, 0.0, 8.6), (10.0, 0.0, 10.0)])
+    mapped = ci.from_rebuild_facts(rb_before, concave_by_face={"Ff0": False})
+    cyl = [f for f in mapped["faces"] if f["kind"] == "cylinder"]
+    check("桥接→surfaceType 映射成 kind/半径/中心",
+          len(cyl) == 2 and any(abs(f["radius_mm"] - 4.0) < 1e-9 and
+                                f["center_mm"][0] == -30.0 for f in cyl),
+          str([(f["id"], f["radius_mm"], f["center_mm"][0]) for f in cyl]))
+    check("桥接→面积按面求和", abs((mapped["surface_area_mm2"] or 0.0)
+                                   - (6000 * 2 + 1200 * 2 + 2000 * 2 + 502.65 + 235.6)) < 0.1,
+          str(mapped["surface_area_mm2"]))
+    check("桥接→boundsMm 转 bbox", mapped.get("bbox", {}).get("min_mm", [None])[0] == -50.0,
+          str(mapped.get("bbox")))
+
+    conc = {"Ff0": False}
+    rb_map_b = ci.from_rebuild_facts(rb_before, concave_by_face=conc)
+    rb_map_a = ci.from_rebuild_facts(rb_after, concave_by_face=conc)
+    r = ci.analyze(rb_map_b, rb_map_a)
+    check("桥接→原位改径保号 H1 + D:H1",
+          r["holes"]["resized"] and r["holes"]["resized"][0]["holeId"] == "H1"
+          and "D:H1" in r["affectedDimensions"],
+          str(r["affectedDimensions"]))
+    check("桥接→新增孔 H2 + HOLE:H2", r["holes"]["added"] == ["H2"]
+          and "HOLE:H2" in r["affectedDimensions"], str(r["affectedDimensions"]))
+
+    rb_moved = rebuild_like([(-18.0, 0.0, 8.0)])
+    r = ci.analyze(rb_map_b, ci.from_rebuild_facts(rb_moved, concave_by_face=conc))
+    check("桥接→孔位移 12 mm 出 POS:H1（半径口径会漏）",
+          "POS:H1" in r["affectedDimensions"], str(r["affectedDimensions"]))
+
+    holes, warns = ci.holes_from_facts(rb_map_b)
+    check("桥接→圆角按 concave False 跳过，只留 1 个孔",
+          len(holes) == 1 and holes[0]["diaMm"] == 8.0, str([h["diaMm"] for h in holes]))
+    check("桥接→跳圆角有说明", any("外凸圆柱面" in w for w in warns), str(warns))
+
+    rb_no_conc = ci.from_rebuild_facts(rb_before)
+    holes, warns = ci.holes_from_facts(rb_no_conc)
+    check("桥接→不给 concave 时圆角按孔计入并提示",
+          len(holes) == 2 and any("凹凸未知" in w for w in warns),
+          "%s / %s" % ([h["diaMm"] for h in holes], warns))
 
     failed = [r for r in RESULTS if not r[1]]
     print()
