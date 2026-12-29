@@ -193,9 +193,7 @@ def _set_position(view_obj, x_m, y_m):
     """把视图 Position 压到 (x_m, y_m)。tuple 会被错位解读，优先 VARIANT 数组。"""
     makers = []
     try:
-        import pythoncom
-        from win32com.client import VARIANT as _V
-        makers.append(lambda: _V(pythoncom.VT_ARRAY | pythoncom.VT_R8, (x_m, y_m, 0.0)))
+        makers.append(lambda: sw_com.com_array((x_m, y_m, 0.0), "r8"))
     except Exception:  # noqa: BLE001
         pass
     makers.append(lambda: [x_m, y_m, 0.0])

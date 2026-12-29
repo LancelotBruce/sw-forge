@@ -30,9 +30,6 @@ import os
 import tempfile
 import time
 
-import pythoncom
-from win32com.client import VARIANT
-
 import sw_com
 import spatial
 import selection_guard
@@ -212,7 +209,7 @@ def _make_transform(sw, values):
         utility._FlagAsMethod("CreateTransform")
     except Exception:  # noqa: BLE001
         pass
-    payload = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, tuple(float(v) for v in values))
+    payload = sw_com.com_array(values, "r8")
     errors = []
     xform = None
     for arg in (payload, tuple(float(v) for v in values)):
@@ -1263,13 +1260,7 @@ _FACE_CACHE = {}
 
 def _as_dispatch(obj):
     """IDispatch::Invoke 的返回值是裸 PyIDispatch，包回 CDispatch 才能按名字调。"""
-    if type(obj).__name__ == "PyIDispatch":
-        try:
-            import win32com.client
-            return win32com.client.Dispatch(obj)
-        except Exception:  # noqa: BLE001
-            return obj
-    return obj
+    return sw_com.com_unwrap_dispatch(obj)
 
 
 def _olectl(obj):
@@ -1288,9 +1279,7 @@ def _face_call(face, name, *args):
         dispid = ole.GetIDsOfNames(name)
     except Exception as exc:  # noqa: BLE001
         raise sw_com.SwError("COM_ERROR：面接口没有成员 %s（%s）" % (name, exc))
-    got = ole.Invoke(dispid, 0, pythoncom.DISPATCH_METHOD, True, *args)
-    raw = got[0] if isinstance(got, tuple) and got else got
-    return _as_dispatch(raw)
+    return sw_com.com_invoke_dispatch(ole, dispid, *args)
 
 
 def _face_geometry(face):
@@ -2649,10 +2638,6 @@ def _create_limit_angle_mate(doc, chosen, refs, selected, mates_before,
         a=页板B 右视面、b=页板A 右视面、flip=true（等价 align=anti）、
         min 0 / max 180 时，D1=0 → 180° 全开，D1=180 → 0° 闭合。
     """
-    try:
-        from win32com.client import VARIANT
-    except Exception as exc:  # noqa: BLE001
-        raise sw_com.SwError("COM_ERROR：缺 win32com VARIANT（%s）" % exc)
     sm = sw_com._value(doc, "SelectionManager")
     objs = []
     for i in (1, 2):
@@ -2671,9 +2656,7 @@ def _create_limit_angle_mate(doc, chosen, refs, selected, mates_before,
         raise sw_com.SwError("COM_NULL：CreateMateData 返回空（当前文档可能不是装配体）")
     clamped_angle = min(max(angle_deg, min_deg), max_deg) if angle_given else 0.0
     try:
-        md.EntitiesToMate = VARIANT(
-            pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH,
-            [objs[0]._oleobj_, objs[1]._oleobj_])
+        md.EntitiesToMate = sw_com.com_array([objs[0]._oleobj_, objs[1]._oleobj_], "dispatch")
         md.MinimumAngle = math.radians(min_deg)
         md.MaximumAngle = math.radians(max_deg)
         md.Angle = math.radians(clamped_angle)
@@ -3260,7 +3243,7 @@ def _interferences(mgr):
     ole = getattr(mgr, "_oleobj_", None)
     calls = [lambda: mgr.GetInterferences(), lambda: mgr.GetInterferences]
     if ole is not None:
-        calls.append(lambda: ole.Invoke(1, 0, pythoncom.DISPATCH_METHOD, True))
+        calls.append(lambda: sw_com.com_invoke(ole, 1))
     for call in calls:
         try:
             value = call()
@@ -3281,7 +3264,7 @@ def _interference_count(mgr):
     if ole is None:
         return None
     try:
-        return int(ole.Invoke(2, 0, pythoncom.DISPATCH_PROPERTYGET, True))
+        return int(sw_com.com_invoke(ole, 2, propget=True))
     except Exception:  # noqa: BLE001
         return None
 

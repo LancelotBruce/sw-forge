@@ -158,8 +158,7 @@ def _post_close_dialog(hwnd):
 def _active_sw_direct():
     """只 attach 已运行的 SW，绝不 Dispatch 启动新实例、不调用 connect()/自动恢复。"""
     try:
-        import win32com.client
-        return win32com.client.GetActiveObject(sw_com.PROGID), ""
+        return sw_com.com_get_active_object(sw_com.PROGID), ""
     except Exception as exc:  # noqa: BLE001
         return None, "%s: %s" % (type(exc).__name__, exc)
 

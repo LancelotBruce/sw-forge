@@ -88,6 +88,143 @@ def _require_win32com():
     return win32com.client
 
 
+# ---------------------------------------------------------------- COM 值类型 / 派发帮手
+#
+# L2 一律经由这几个入口碰 COM，不再自己 `import pythoncom / win32com.client`。
+# 立此门的原因（2026-12-30 实测）：ops_* 里有 23 处直连，全是因为底座没提供
+# ①VARIANT 构造 ②裸 IDispatch 按 dispid 调用 ③typelib 预绑 这三类能力，
+# 各域于是自己下场。收敛到这里之后，L2 只需要认识"数组 / 空值 / 按 dispid 调"。
+
+def _vt(name: str, default: int) -> int:
+    """VT_* 取 pythoncom 的真值；没装 pywin32 时回落到 COM 规范值。"""
+    if pythoncom is None:
+        return default
+    return int(getattr(pythoncom, name, default))
+
+
+COM_VT_ARRAY = _vt("VT_ARRAY", 0x2000)
+COM_VT_R8 = _vt("VT_R8", 5)
+COM_VT_BSTR = _vt("VT_BSTR", 8)
+COM_VT_DISPATCH = _vt("VT_DISPATCH", 9)
+COM_VT_VARIANT = _vt("VT_VARIANT", 12)
+COM_DISPATCH_METHOD = _vt("DISPATCH_METHOD", 1)
+COM_DISPATCH_PROPERTYGET = _vt("DISPATCH_PROPERTYGET", 2)
+
+_COM_ARRAY_KINDS = {
+    "r8": COM_VT_R8,
+    "bstr": COM_VT_BSTR,
+    "dispatch": COM_VT_DISPATCH,
+    "variant": COM_VT_VARIANT,
+}
+
+
+def _require_variant():
+    if VARIANT is None:
+        raise SwError("COM_ERROR：缺 pywin32 的 win32com.client.VARIANT")
+    return VARIANT
+
+
+def com_array(values, kind: str = "r8"):
+    """构造 SAFEARRAY 型 VARIANT：r8 / bstr / dispatch / variant。"""
+    vt = _COM_ARRAY_KINDS.get(kind)
+    if vt is None:
+        raise SwError("BAD_REQUEST：未知的 VARIANT 数组类型 %r（r8/bstr/dispatch/variant）" % (kind,))
+    if kind == "r8":
+        payload = tuple(float(v) for v in values)
+    elif kind == "bstr":
+        payload = [str(v) for v in values]
+    else:
+        payload = list(values)
+    return _require_variant()(COM_VT_ARRAY | vt, payload)
+
+
+def com_available() -> bool:
+    """本机有没有可用的 pythoncom（只探测，不抛）。"""
+    return pythoncom is not None
+
+
+def com_type_code(name: str, default: int) -> int:
+    """取 pythoncom 的 VT_*/枚举码；没装 pywin32 时用 COM 规范里的默认值。"""
+    if pythoncom is None:
+        return default
+    return int(getattr(pythoncom, name, default))
+
+
+def _ole_of(obj):
+    ole = getattr(obj, "_oleobj_", None)
+    if ole is None and type(obj).__name__ == "PyIDispatch":
+        ole = obj
+    return ole
+
+
+def com_unwrap_dispatch(obj):
+    """IDispatch::Invoke 返回裸 PyIDispatch，包回 CDispatch 才能按名字调。"""
+    if type(obj).__name__ == "PyIDispatch":
+        try:
+            return _require_win32com().Dispatch(obj)
+        except Exception:  # noqa: BLE001
+            return obj
+    return obj
+
+
+def com_invoke(obj, dispid: int, *args, propget: bool = False):
+    """按 dispid 直呼，绕开 pywin32 的成员解析；返回首个结果值。"""
+    ole = _ole_of(obj)
+    if ole is None:
+        raise SwError("COM_NULL：%s 没有 IDispatch，无法按 dispid 调用" % type(obj).__name__)
+    flag = COM_DISPATCH_PROPERTYGET if propget else COM_DISPATCH_METHOD
+    got = ole.Invoke(dispid, 0, flag, True, *args)
+    return got[0] if isinstance(got, tuple) and got else got
+
+
+def com_invoke_dispatch(obj, dispid: int, *args, propget: bool = False):
+    """同 com_invoke，但把返回的裸 PyIDispatch 包回 CDispatch。"""
+    return com_unwrap_dispatch(com_invoke(obj, dispid, *args, propget=propget))
+
+
+def com_get_active_object(progid: str):
+    """只 attach 已运行的实例，不启动新进程。"""
+    return _require_win32com().GetActiveObject(progid)
+
+
+def com_co_initialize():
+    """进入 COM 单元（等价 pythoncom.CoInitialize）。"""
+    mod = pythoncom
+    if mod is None:
+        try:
+            import pythoncom as mod  # type: ignore[no-redef]
+        except Exception as exc:  # noqa: BLE001
+            raise SwError("缺少 pywin32（%s）" % exc) from exc
+    mod.CoInitialize()
+    return mod
+
+
+def com_co_uninitialize():
+    """退出 COM 单元；失败不抛（线程收尾路径）。"""
+    try:
+        if pythoncom is not None:
+            pythoncom.CoUninitialize()
+        else:  # pragma: no cover - 没装 pywin32 时没有可退的单元
+            import pythoncom as _pc
+            _pc.CoUninitialize()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def com_load_typelib(path):
+    """按文件加载类型库（读枚举/成员名用）。"""
+    mod = pythoncom
+    if mod is None:
+        raise SwError("缺少 pywin32：无法 LoadTypeLib")
+    return mod.LoadTypeLib(str(path))
+
+
+def com_ensure_typelib_module(guid, lcid: int, major: int, minor: int):
+    """按类型库生成/加载预绑模块（等价 win32com.client.gencache.EnsureModule）。"""
+    from win32com.client import gencache
+    return gencache.EnsureModule(guid, lcid, major, minor)
+
+
 def _value(obj, name: str, *args):
     """属性式/方法式兼容访问。
 

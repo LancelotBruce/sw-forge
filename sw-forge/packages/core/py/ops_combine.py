@@ -25,9 +25,6 @@
 
 import math
 
-import pythoncom
-from win32com.client import VARIANT
-
 import sw_com
 from sw_forge_runtime import _sw, _target_doc, log
 
@@ -170,8 +167,7 @@ def _typed_modeler(sw):
     (interferes, faces1, faces2, intersectedBodies)。失败则返回 (None, 原因)。
     """
     try:
-        from win32com.client import gencache
-        mod = gencache.EnsureModule(_MODELER_TYPELIB_GUID, 0, 32, 0)
+        mod = sw_com.com_ensure_typelib_module(_MODELER_TYPELIB_GUID, 0, 32, 0)
         if mod is None or not hasattr(mod, "IModeler"):
             return None, "generated typelib has no IModeler"
         raw = sw_com._value(sw, "GetModeler")
@@ -599,9 +595,7 @@ def _rollback_feature(doc, feat, name):
 
 def _tool_variant(tools):
     """ToolVar 需要 VARIANT 的 dispatch 数组；单实体也先试数组。"""
-    return VARIANT(
-        pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH,
-        [t["_body"]._oleobj_ for t in tools])
+    return sw_com.com_array([t["_body"]._oleobj_ for t in tools], "dispatch")
 
 
 def combine(args):
@@ -771,7 +765,7 @@ def combine(args):
             sel_mains = [("sel_null_dispatch", sw_com.empty_dispatch()),
                          ("sel_py_none", None)]
             try:
-                empty_arr = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH, [])
+                empty_arr = sw_com.com_array([], "dispatch")
             except Exception:  # noqa: BLE001
                 empty_arr = ()
             sel_tools = [("none", None), ("empty_array", empty_arr),

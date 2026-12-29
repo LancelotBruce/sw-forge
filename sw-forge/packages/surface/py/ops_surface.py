@@ -64,8 +64,7 @@ def _select_first(ext, name, kinds, mark, append=False, doc=None):
     """
     if doc is None:
         try:
-            import win32com.client as _wc
-            doc = _wc.GetActiveObject(sw_com.PROGID).ActiveDocument
+            doc = sw_com.com_get_active_object(sw_com.PROGID).ActiveDocument
         except Exception:  # noqa: BLE001
             doc = None
     if doc is not None:
@@ -715,9 +714,7 @@ def surf_fill(args):
             constraint_labels.append(selector)
 
     try:
-        import pythoncom
-        from win32com.client import VARIANT
-        empty = VARIANT(pythoncom.VT_EMPTY, None)
+        empty = sw_com.empty_dispatch()
     except Exception as exc:  # noqa: BLE001
         raise sw_com.SwError("COM_ERROR：缺 pywin32（%s）" % exc)
 

@@ -8648,9 +8648,7 @@ def _config_names(doc):
 
 def _config_variant(names):
     try:
-        import pythoncom
-        from win32com.client import VARIANT
-        return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_BSTR, [str(n) for n in names])
+        return sw_com.com_array([str(n) for n in names], "bstr")
     except Exception as exc:  # noqa: BLE001
         raise sw_com.SwError("COM_ERROR：构造配置数组失败（%s）" % exc)
 

@@ -165,9 +165,7 @@ def _mat_tuple(rgb):
 
 
 def _variant_doubles(vals):
-    import pythoncom
-    from win32com.client import VARIANT
-    return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, tuple(float(v) for v in vals))
+    return sw_com.com_array(vals, "r8")
 
 
 # ---------------------------------------------------------------- 枚举与回读

@@ -20,9 +20,6 @@ import math
 import os
 import time
 
-import pythoncom
-from win32com.client import VARIANT
-
 import sw_com
 from sw_forge_runtime import _target_doc, _need, _abs_path, log
 import ops_assembly as _asm
@@ -79,10 +76,9 @@ def _ensure_motion_typelib():
             continue
         seen.add(norm)
         try:
-            tlb = pythoncom.LoadTypeLib(path)
+            tlb = sw_com.com_load_typelib(path)
             guid, lcid, _syskind, major, minor, _flags = tlb.GetLibAttr()
-            import win32com.client.gencache as gencache
-            gencache.EnsureModule(guid, lcid, major, minor)
+            sw_com.com_ensure_typelib_module(guid, lcid, major, minor)
             _TLB.update(loaded=True, path=path, error=None)
             return path
         except Exception as exc:  # noqa: BLE001
@@ -431,8 +427,8 @@ def _set_load_references(md, refs):
     # VARIANT；tuple/list 赋值不报错但读回是 None（马达没有承载对象，算例
     # 会“计算成功”却全程不动）。必须写后回读，不能用“setter 没抛异常”当成功。
     variants = [
-        ("variant_dispatch", VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH, list(refs))),
-        ("variant_variant", VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, list(refs))),
+        ("variant_dispatch", sw_com.com_array(refs, "dispatch")),
+        ("variant_variant", sw_com.com_array(refs, "variant")),
         ("tuple", tuple(refs)),
         ("list", list(refs)),
         ("single", refs[0] if len(refs) == 1 else None),

@@ -24,6 +24,7 @@ import re
 from pathlib import Path
 
 import paths
+import sw_com
 
 OPS = {}
 
@@ -253,9 +254,7 @@ def _tlb_paths():
 def _tdesc_type(info, tdesc, depth=0):
     if depth > 6:
         return "Object"
-    try:
-        import pythoncom  # type: ignore
-    except Exception:  # noqa: BLE001
+    if not sw_com.com_available():
         return "Object"
     if isinstance(tdesc, tuple):
         if not tdesc:
@@ -267,22 +266,22 @@ def _tdesc_type(info, tdesc, depth=0):
         rest = None
     if isinstance(vt, tuple):
         return _tdesc_type(info, vt, depth + 1)
-    if vt == getattr(pythoncom, "VT_PTR", 26):
+    if vt == sw_com.com_type_code("VT_PTR", 26):
         if isinstance(rest, tuple):
             return _tdesc_type(info, rest, depth + 1)
         if isinstance(rest, int):
             return _VT_PRIMITIVES.get(rest, "Pointer")
         return "Pointer"
-    if vt == getattr(pythoncom, "VT_USERDEFINED", 29):
+    if vt == sw_com.com_type_code("VT_USERDEFINED", 29):
         idx = rest[1] if isinstance(rest, (tuple, list)) and len(rest) > 1 else rest
         try:
             return str(info.GetRefTypeInfo(idx).GetDocumentation(-1)[0] or "Object")
         except Exception:  # noqa: BLE001
             return "Object"
-    if vt == getattr(pythoncom, "VT_SAFEARRAY", 27):
+    if vt == sw_com.com_type_code("VT_SAFEARRAY", 27):
         inner = _tdesc_type(info, rest, depth + 1) if rest is not None else "Variant"
         return "SafeArray<%s>" % inner
-    if vt == getattr(pythoncom, "VT_CARRAY", 28):
+    if vt == sw_com.com_type_code("VT_CARRAY", 28):
         return "Array"
     return _VT_PRIMITIVES.get(vt, "VT_%s" % vt)
 
@@ -292,18 +291,16 @@ def _tlb_read(interface, member=None):
     paths_ = _tlb_paths()
     if not paths_:
         return None, ["未找到本机 SolidWorks 类型库（可用 SW_TLB_DIR 指定目录）"]
-    try:
-        import pythoncom  # type: ignore
-    except Exception:  # noqa: BLE001
+    if not sw_com.com_available():
         return None, ["pywin32 未安装，无法读取本机 .tlb 类型库"]
     want_iface = interface.casefold()
     want_member = member.casefold() if member else None
     notes = []
-    pythoncom.CoInitialize()
+    sw_com.com_co_initialize()
     try:
         for path in paths_:
             try:
-                lib = pythoncom.LoadTypeLib(str(path))
+                lib = sw_com.com_load_typelib(path)
             except Exception:  # noqa: BLE001
                 continue
             for index in range(lib.GetTypeInfoCount()):
@@ -371,7 +368,7 @@ def _tlb_read(interface, member=None):
                 }, notes
     finally:
         try:
-            pythoncom.CoUninitialize()
+            sw_com.com_co_uninitialize()
         except Exception:  # noqa: BLE001
             pass
     return {"interface": interface, "interface_found": False, "member_found": False,
@@ -383,20 +380,18 @@ def _tlb_extra_records(index):
     paths_ = _tlb_paths()
     if not paths_:
         return []
-    try:
-        import pythoncom  # type: ignore
-    except Exception:  # noqa: BLE001
+    if not sw_com.com_available():
         return []
     seen = set(index["interfaces"].keys()) if index else set()
     out = []
-    pythoncom.CoInitialize()
+    sw_com.com_co_initialize()
     try:
         for path in paths_:
             # api-index 已覆盖 sldworks.tlb 的全部接口；swconst.tlb 只有枚举，不参与方法搜索。
             if index is not None and path.name.lower() in ("sldworks.tlb", "swconst.tlb"):
                 continue
             try:
-                lib = pythoncom.LoadTypeLib(str(path))
+                lib = sw_com.com_load_typelib(path)
             except Exception:  # noqa: BLE001
                 continue
             for idx in range(lib.GetTypeInfoCount()):
@@ -435,7 +430,7 @@ def _tlb_extra_records(index):
                                 " ".join(params).casefold(), path.name))
     finally:
         try:
-            pythoncom.CoUninitialize()
+            sw_com.com_co_uninitialize()
         except Exception:  # noqa: BLE001
             pass
     return out
