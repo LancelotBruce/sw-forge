@@ -38,6 +38,12 @@ SW_DOC_DRAWING = 3
 
 DOC_TYPE_NAMES = {SW_DOC_PART: "零件", SW_DOC_ASSEMBLY: "装配体", SW_DOC_DRAWING: "工程图"}
 
+# ---- COM 枚举码表（单一来源放底座，业务模块一律从这里取，避免各文件各记一份）----
+# swConstraintType_e：17 fixed / 70 blockFixedLock / 74 fixedSlot
+FIX_RELATION_TYPE_CODES = frozenset({17, 70, 74})
+FULLY_CONSTRAINED_CODE = 3        # swConstrainedStatus_e.swConstrainedStatusFullyConstrained
+DRIVING_DRIVEN_STATE_CODE = 2     # swDimensionDrivenState_e.swDimensionDriven
+
 
 PROGID = paths.sw_progid()
 

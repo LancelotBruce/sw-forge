@@ -642,12 +642,17 @@ def check_skill_install(repo):
 COM_MODULES = {"win32com", "pythoncom", "comtypes", "pywintypes"}
 BUSINESS_SH = {"drawing_dim_text", "drawing_layout_fit", "sketch_gate",
                "drawing_params", "drawing_dim_layout", "build_spec"}
+# L1 里混着的域实现文件：是图纸/特征语义实现，不是 COM 封装。单独计数、只许减少，
+# 不许新增（新增业务文件必须落 L2）。清单本身也是棘轮，见 §10.7。
+L1_DOMAIN_FILES = {"sw_drawing", "sw_drawing_anno", "sw_feature"}
 BOUNDARY_REL = os.path.join("scripts", "data", "layer_boundary_baseline.json")
-BOUNDARY_CATS = ("l2ToCom", "shToCom", "l1ToBusinessSh", "l2SameLayer", "gwCrossLayer")
+BOUNDARY_CATS = ("l2ToCom", "shToCom", "l1ToBusinessSh", "l1DomainBusinessSh",
+                 "l2SameLayer", "gwCrossLayer")
 BOUNDARY_LABELS = {
     "l2ToCom": "L2→COM",
     "shToCom": "SH→COM",
-    "l1ToBusinessSh": "L1→业务SH",
+    "l1ToBusinessSh": "L1底座→业务SH",
+    "l1DomainBusinessSh": "L1域实现→业务SH",
     "l2SameLayer": "L2同层",
     "gwCrossLayer": "GW越层",
 }
@@ -716,7 +721,8 @@ def scan_boundaries(repo):
             elif src == "SH" and mod in COM_MODULES:
                 cat = "shToCom"
             elif src == "L1" and mod in BUSINESS_SH:
-                cat = "l1ToBusinessSh"
+                cat = ("l1DomainBusinessSh" if stem in L1_DOMAIN_FILES
+                       else "l1ToBusinessSh")
             elif src == "L2" and tgt == "L2":
                 cat = "l2SameLayer"
             elif src == "GW" and tgt in ("L1", "L2"):

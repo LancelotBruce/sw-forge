@@ -5,7 +5,8 @@
   "counts": {
     "l2ToCom": 23,
     "shToCom": 10,
-    "l1ToBusinessSh": 8,
+    "l1ToBusinessSh": 0,
+    "l1DomainBusinessSh": 7,
     "l2SameLayer": 12,
     "gwCrossLayer": 2
   }

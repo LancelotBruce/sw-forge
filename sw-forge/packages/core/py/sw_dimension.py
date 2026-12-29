@@ -28,6 +28,7 @@ except Exception:  # noqa: BLE001
     VARIANT = None  # type: ignore[assignment]
 
 from sw_core import (
+    FIX_RELATION_TYPE_CODES,
     MM,
     SwError,
     _clear_selection,
@@ -631,8 +632,7 @@ def sketch_health(doc) -> dict[str, Any]:
                 except Exception:  # noqa: BLE001
                     continue
             item["relationCount"] = len(codes)
-            import sketch_gate as _sg  # 固定关系码表只维护在 sketch_gate 一处
-            item["fixRelationCount"] = sum(1 for c in codes if c in _sg.FIX_RELATION_TYPE_CODES)
+            item["fixRelationCount"] = sum(1 for c in codes if c in FIX_RELATION_TYPE_CODES)
         except Exception as exc:  # noqa: BLE001
             item["readErrors"].append("relations: %s: %s" % (type(exc).__name__, exc))
         try:

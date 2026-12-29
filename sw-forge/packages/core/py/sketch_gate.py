@@ -27,11 +27,11 @@ from __future__ import annotations
 
 from typing import Any
 
-# swConstraintType_e：17 fixed / 70 blockFixedLock / 74 fixedSlot
-FIX_RELATION_TYPE_CODES = frozenset({17, 70, 74})
-
-FULLY_CONSTRAINED_CODE = 3       # swConstrainedStatusFullyConstrained
-DRIVING_DRIVEN_STATE_CODE = 2    # swDimensionDrivenState_e.swDimensionDriven
+from sw_core import (          # 码表单一来源在底座 sw_core，本模块只消费
+    DRIVING_DRIVEN_STATE_CODE,
+    FIX_RELATION_TYPE_CODES,
+    FULLY_CONSTRAINED_CODE,
+)
 
 CODE_STATUS_UNREADABLE = "SKETCH_STATUS_UNREADABLE"
 CODE_NOT_FULLY_DEFINED = "SKETCH_NOT_FULLY_DEFINED"
