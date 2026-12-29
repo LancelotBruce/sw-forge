@@ -54,11 +54,13 @@ HTTP(127.0.0.1)  ──▶  swd.py（常驻，纯标准库）  ──stdin/stdou
 
 ## HTTP 接口
 
-- `GET /health` → 子进程状态 + `op` 进展块 + `jobs` 活动位 + 顶层 `pendingCount`/`busyCount` + `paths` 自检段
+- `GET /health` → 子进程状态 + `op` 进展块 + `jobs` 活动位 + `lease` 预约视图 + 顶层 `pendingCount`/`busyCount` + `paths` 自检段
 - `GET /ops` → 扫 `ops_*.py` 得到的 op 名单（不需要子进程）
 - `GET /log?n=60` → 子进程 stderr 尾巴
 - `GET /events?tail=40&kind=busy,reload&day=YYYYMMDD` → 桥层事件流水（提交/结束/BUSY/pending/stalled/reload/子进程启停与退出/守护进程异常）；同一份也落盘 `logs/bridge-events-YYYYMMDD.jsonl`，重启不丢。工具侧 `sw_forge_log source=bridge` 读的就是它
-- `POST /op` `{"op":"..","args":{..},"timeout":900,"window":25}` → 见下「窗口化」
+- `POST /op` `{"op":"..","args":{..},"timeout":900,"window":25,"leaseToken":".."}` → 见下「窗口化」；lease 有效且未带匹配 token 时回 `BUSY`（`lease:true`/`leaseHolder`），不派发
+- `POST /lease` `{"holder":"golden-regression","ttlSec":300,"waitSec":120}` → 空闲时拿短时独占预约，回 `{ok:true,data:{token,ttlSec,reused}}`；已有 job/别人 lease 时最多等 `waitSec` 再回 `BUSY`
+- `POST /lease/release` `{"token":".."}` → 释放预约（仅持有者 token 有效），过期自动失效；`/health.lease` 只读不露 token
 - `GET /job?jobId=&wait=秒` → 单个 job：`running|done`（`wait>0` 先等最多 N 秒，done 时带 `result`）
 - `GET /jobs` → 最近 job 列表
 - `POST /reload` → 杀子进程，下次请求自动重启（改 py 后必用）。**有 op 在跑时返回 409**，确实要中断才加 `{"force":true}`

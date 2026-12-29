@@ -472,6 +472,104 @@ _ACTIVE = {"id": None}                 # 同一时刻只许一个 op 动 COM（S
 # 生命周期与 job 注册表一致：daemon 重启清零，since 记清零时刻。
 _COUNTS = {"submit": 0, "pending": 0, "busy": 0, "since": time.time()}
 
+# --- 短时独占预约（lease）：给实机回归一个不被打断的窗口 ---
+# 共享同一台 SW 时，golden 这类依赖活动文档的多步脚本会被别的会话中途 build/切换文档打断。
+# 约定：POST /lease {holder, ttlSec, waitSec} 在桥空闲时拿一个短时 token；lease 生效期间
+# 其他 /op（不带匹配 leaseToken）统一回 BUSY（带 lease:true / leaseHolder），不排队、不落子进程；
+# POST /lease/release {token} 释放；桥重启或过期自动失效。
+_LEASE = {"holder": None, "token": None, "createdAt": 0.0, "expiresAt": 0.0}
+LEASE_DEFAULT_TTL_SEC = 120.0
+LEASE_MAX_TTL_SEC = 600.0
+
+
+def _lease_active_locked(now=None):
+    """调用方须持有 _JOB_LOCK。返回有效 lease dict 或 None；顺手清过期 lease。"""
+    now = time.time() if now is None else now
+    if not _LEASE["token"]:
+        return None
+    if _LEASE["expiresAt"] <= now:
+        _LEASE.update(holder=None, token=None, createdAt=0.0, expiresAt=0.0)
+        return None
+    return dict(_LEASE)
+
+
+def lease_view():
+    """对外视图：不暴露 token（否则读 /health 即可绕过预约）。"""
+    with _JOB_LOCK:
+        cur = _lease_active_locked()
+    if not cur:
+        return {"active": False, "holder": None, "remainingSec": 0.0}
+    return {"active": True, "holder": cur["holder"],
+            "remainingSec": round(max(0.0, cur["expiresAt"] - time.time()), 1),
+            "ttlSec": round(cur["expiresAt"] - cur["createdAt"], 1)}
+
+
+def lease_acquire(holder, ttl_sec=None, wait_sec=None):
+    """桥空闲时拿短时预约；若已有 job/别人 lease，最多等 wait_sec 再给 BUSY。"""
+    holder = str(holder or "").strip()[:80]
+    if not holder:
+        return {"ok": False, "code": "BAD_REQUEST", "message": "holder 必须是非空字符串"}
+    try:
+        ttl = float(ttl_sec) if ttl_sec is not None else LEASE_DEFAULT_TTL_SEC
+    except (TypeError, ValueError):
+        ttl = LEASE_DEFAULT_TTL_SEC
+    ttl = max(5.0, min(LEASE_MAX_TTL_SEC, ttl))
+    try:
+        wait = float(wait_sec) if wait_sec is not None else 0.0
+    except (TypeError, ValueError):
+        wait = 0.0
+    wait = max(0.0, min(300.0, wait))
+    deadline = time.time() + wait
+    while True:
+        with _JOB_LOCK:
+            now = time.time()
+            cur = _lease_active_locked(now)
+            if cur is not None:
+                if cur["holder"] == holder:
+                    # 同一 holder 重入：延长过期时间，返回同一 token（幂等）
+                    _LEASE["expiresAt"] = now + ttl
+                    return {"ok": True, "data": {
+                        "holder": holder, "token": cur["token"], "ttlSec": ttl,
+                        "remainingSec": ttl, "reused": True}}
+                reply = {"ok": False, "code": "BUSY", "busy": True, "lease": True,
+                         "leaseHolder": cur["holder"], "activeOp": "lease:%s" % cur["holder"],
+                         "retryAfterSec": max(1, int(math.ceil(cur["expiresAt"] - now))),
+                         "hint": "桥已被 %s 预约占用（剩余约 %.0fs）；等预约释放或过期后原样重发，不要强抢。"
+                                 % (cur["holder"], cur["expiresAt"] - now)}
+            else:
+                act = _JOBS.get(_ACTIVE["id"] or "")
+                if act is not None and not act.finishedAt:
+                    reply = {"ok": False, "code": "BUSY", "busy": True,
+                             "activeOp": act.op, "activeJobId": act.id,
+                             "elapsedSec": round(now - (act.startedAt or act.createdAt), 1),
+                             "retryAfterSec": 2,
+                             "hint": "桥正忙（%s 在跑），等当前 op 结束后再预约。" % act.op}
+                else:
+                    tok = uuid.uuid4().hex
+                    _LEASE.update(holder=holder, token=tok, createdAt=now, expiresAt=now + ttl)
+                    event("lease_acquire", holder=holder, ttlSec=ttl)
+                    return {"ok": True, "data": {
+                        "holder": holder, "token": tok, "ttlSec": ttl,
+                        "remainingSec": ttl, "reused": False}}
+        if time.time() >= deadline:
+            return reply
+        time.sleep(0.5)
+
+
+def lease_release(token):
+    tok = str(token or "").strip()
+    with _JOB_LOCK:
+        cur = _lease_active_locked()
+        if cur is None:
+            return {"ok": True, "data": {"released": False, "reason": "no_active_lease"}}
+        if not tok or tok != cur["token"]:
+            return {"ok": False, "code": "LEASE_NOT_OWNED",
+                    "message": "token 不匹配，只有持有者能释放预约"}
+        holder = cur["holder"]
+        _LEASE.update(holder=None, token=None, createdAt=0.0, expiresAt=0.0)
+    event("lease_release", holder=holder)
+    return {"ok": True, "data": {"released": True, "holder": holder}}
+
 
 class Job:
     def __init__(self, op, args, timeout, source="default"):
@@ -553,7 +651,7 @@ def job_active_view():
             "elapsedSec": round(time.time() - (j.startedAt or j.createdAt), 1)}
 
 
-def job_submit(op, args, timeout=None, window=None):
+def job_submit(op, args, timeout=None, window=None, lease_token=None):
     """窗口化派发。window<=0 = 回到老的全阻塞行为（CLI 默认走这条，脚本兼容优先）。
 
     timeout=None 表示"按 op 表定"（K3）。显式给值仍最高优先——老脚本传 900 的行为不变。
@@ -577,6 +675,16 @@ def job_submit(op, args, timeout=None, window=None):
     with _JOB_LOCK:
         _prune_jobs()
         _COUNTS["submit"] += 1
+        lease = _lease_active_locked()
+        if lease is not None and str(lease_token or "") != lease["token"]:
+            _COUNTS["busy"] += 1
+            remain = max(0.0, lease["expiresAt"] - time.time())
+            event("busy", op=op, leaseHolder=lease["holder"], remainingSec=round(remain, 1))
+            return {"ok": False, "code": "BUSY", "busy": True, "lease": True,
+                    "leaseHolder": lease["holder"], "activeOp": "lease:%s" % lease["holder"],
+                    "retryAfterSec": max(1, int(math.ceil(remain))),
+                    "hint": "桥已被 %s 短时预约（剩余约 %.0fs），不是 SW 故障；等预约释放/过期后原样重发。"
+                            % (lease["holder"], remain)}
         cur = _JOBS.get(_ACTIVE["id"] or "")
         if cur is not None and not cur.finishedAt:
             _COUNTS["busy"] += 1
@@ -887,6 +995,7 @@ class Child:
             "script": str(self.script),
             "port": BOUND_PORT,
             "op": _op_view(),
+            "lease": lease_view(),
             "jobs": {"active": job_active_view(), "recent": len(_JOBS),
                      "windowSec": WINDOW_SEC,
                      "counters": dict(_COUNTS)},
@@ -1046,6 +1155,10 @@ class Handler(BaseHTTPRequestHandler):
             event("bad_request", method="POST", route=path, message=msg[:300])
             return self._send(400, {"ok": False, "code": "BAD_JSON", "message": msg})
         try:
+            if path == "/lease":
+                return self._send(200, lease_acquire(body.get("holder"), body.get("ttlSec"), body.get("waitSec")))
+            if path == "/lease/release":
+                return self._send(200, lease_release(body.get("token")))
             if path == "/reload":
                 # reload = 杀子进程，等于把在跑的 op 一起杀掉。默认拒绝，要 kill 得显式 force。
                 act = job_active_view()
@@ -1069,7 +1182,8 @@ class Handler(BaseHTTPRequestHandler):
                       argKeys=sorted(_req_args)[:12] if isinstance(_req_args, dict) else [])
                 reply = job_submit(body.get("op"), body.get("args", {}),
                                    timeout=body.get("timeout"),
-                                   window=body.get("window"))
+                                   window=body.get("window"),
+                                   lease_token=body.get("leaseToken"))
                 # 2026-12-21：op 回包绝不允许是 null 裸体。历史上 journal_mark 偶发回
                 # 一个字面量 null，客户端 json.loads 出 None，驱动脚本被迫写 None→成功
                 # 的兼容分支。这里兜底成 {ok, data}，让它永远是对象。

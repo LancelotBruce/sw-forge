@@ -27,17 +27,22 @@ param(
   [switch]$Keep,
   [switch]$ResetGate,
   [int]$Port = 47901,
+  [int]$BusyWaitSec = 120,
   [string]$BaselinePath = (Join-Path $PSScriptRoot 'golden-baseline.json')
 )
 
 $ErrorActionPreference = 'Stop'
 $base = "http://127.0.0.1:$Port"
+$script:LeaseToken = $null
 
 function Invoke-Op {
   param([string]$Op, [hashtable]$OpArgs = @{}, [int]$TimeoutSec = 900)
-  $body = @{ op = $Op; args = $OpArgs } | ConvertTo-Json -Depth 20 -Compress
-  $bytes = [Text.Encoding]::UTF8.GetBytes($body)
-  for ($attempt = 1; $attempt -le 3; $attempt++) {
+  $deadline = (Get-Date).AddSeconds([Math]::Max(0, $BusyWaitSec))
+  while ($true) {
+    $payload = @{ op = $Op; args = $OpArgs }
+    if ($script:LeaseToken) { $payload['leaseToken'] = $script:LeaseToken }
+    $body = $payload | ConvertTo-Json -Depth 20 -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($body)
     $r = Invoke-RestMethod -Uri "$base/op" -Method Post -Body $bytes `
       -ContentType 'application/json; charset=utf-8' -TimeoutSec $TimeoutSec
     if ($r.pending) {
@@ -51,7 +56,15 @@ function Invoke-Op {
       return $j
     }
     if ($r.ok) { return $r }
-    if ("$($r.code)" -match 'BUSY') { Start-Sleep -Seconds 3; continue }
+    if ("$($r.code)" -match 'BUSY') {
+      if ((Get-Date) -lt $deadline) {
+        $wait = 2
+        if ($r.retryAfterSec) { $wait = [Math]::Max(1, [Math]::Min(10, [int]$r.retryAfterSec)) }
+        Start-Sleep -Seconds $wait
+        continue
+      }
+      return $r
+    }
     return $r
   }
 }
@@ -65,11 +78,48 @@ function Measure-Part {
 
 # ---------------------------------------------------------------- 环境检查
 $st = Invoke-Op 'status' @{}
-if (-not $st.ok -or "$($st.data.sw)" -eq '未连接') {
+if ($null -eq $st) {
+  Write-Host "桥无响应（不是 SW 未连接）；先确认桥进程与端口。" -ForegroundColor Red
+  exit 2
+}
+if (-not $st.ok) {
+  if ("$($st.code)" -match 'BUSY') {
+    $who = if ($st.leaseHolder) { "预约 $($st.leaseHolder)" } elseif ($st.activeOp) { "$($st.activeOp)" } else { '其他请求' }
+    Write-Host "桥被占用（$who），等了 $BusyWaitSec 秒仍未空闲；这不是 SW 未连接，稍后重试即可。" -ForegroundColor Yellow
+    if ($st.hint) { Write-Host "  $($st.hint)" -ForegroundColor DarkYellow }
+  } else {
+    Write-Host "status 失败：$($st.code) $($st.message)" -ForegroundColor Red
+  }
+  exit 2
+}
+if ("$($st.data.sw)" -eq '未连接') {
   Write-Host "SW 未连接，先把 SOLIDWORKS 打开再跑。" -ForegroundColor Red
   exit 2
 }
 
+# 短时独占预约：golden 依赖活动文档，防止并发会话中途 build/切换文档打断流水线。
+$leaseBody = @{ holder = 'golden-regression'; ttlSec = 300; waitSec = $BusyWaitSec } | ConvertTo-Json -Compress
+$lease = $null
+try {
+  $lease = Invoke-RestMethod -Uri "$base/lease" -Method Post -Body ([Text.Encoding]::UTF8.GetBytes($leaseBody)) `
+    -ContentType 'application/json; charset=utf-8' -TimeoutSec ($BusyWaitSec + 30)
+} catch {
+  $lease = $null
+}
+if (-not $lease -or -not $lease.ok) {
+  $code = if ($lease) { "$($lease.code)" } else { 'NO_RESPONSE' }
+  if ($code -match 'BUSY') {
+    $who = if ($lease.leaseHolder) { "预约 $($lease.leaseHolder)" } elseif ($lease.activeOp) { "$($lease.activeOp)" } else { '其他请求' }
+    Write-Host "桥被占用（$who），等了 $BusyWaitSec 秒仍未抢到独占窗口；稍后重试，不是 SW 未连接。" -ForegroundColor Yellow
+    if ($lease.hint) { Write-Host "  $($lease.hint)" -ForegroundColor DarkYellow }
+  } else {
+    Write-Host "独占预约失败：$code $($lease.message)（若桥是旧版没有 /lease，需要先重启桥）" -ForegroundColor Red
+  }
+  exit 2
+}
+$script:LeaseToken = $lease.data.token
+
+try {
 if ($ResetGate) {
   $null = Invoke-Op 'dev_gate' @{ reset = $true; note = 'golden 回归窗口' }
 }
@@ -230,3 +280,16 @@ if ($bad -eq 0) {
 }
 Write-Host "FAIL：$bad 项不匹配" -ForegroundColor Red
 exit 1
+} finally {
+  if ($script:LeaseToken) {
+    try {
+      $relBody = @{ token = $script:LeaseToken } | ConvertTo-Json -Compress
+      $rel = Invoke-RestMethod -Uri "$base/lease/release" -Method Post -Body ([Text.Encoding]::UTF8.GetBytes($relBody)) `
+        -ContentType 'application/json; charset=utf-8' -TimeoutSec 10
+      if (-not $rel.ok) { Write-Host "预约释放失败：$($rel.code)" -ForegroundColor Yellow }
+    } catch {
+      Write-Host "预约释放请求失败：$($_.Exception.Message)" -ForegroundColor Yellow
+    }
+    $script:LeaseToken = $null
+  }
+}
