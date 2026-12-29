@@ -32,7 +32,7 @@ export function makeBomTools({ call }) {
       name: 'sw_dwg_bom',
       description:
         '在工程图视图上插入 BOM 明细表（默认 GB 模板 gb-bom-material，默认仅零件、右下角锚点）。'
-        + '锚点落点由图纸格式决定（gb_a2 在标题栏正上方），不用算坐标；要手动摆就 useAnchorPoint=false 给 xMm/yMm（表格左下角）。'
+        + '锚点落点由图纸格式决定（gb_a2 在标题栏正上方），不用算坐标；要手动摆就 useAnchorPoint=false 给 xMm/yMm：实测 xMm 是表格**右边界**、yMm 是**底边**，表格向左上方展开（不是左下角；A3 下 xMm≈220 可让表停在图框内）。'
         + 'TopLevelOnly(2) 在本机只会产出空表，传 top 会直接报错而不是插一张空表。'
         + 'autoBalloon=true 可顺手生成零件序号，但该图纸必须只有一张 BOM 表。',
       parameters: {
@@ -65,8 +65,8 @@ export function makeBomTools({ call }) {
             enum: ['top_left', 'top_right', 'bottom_left', 'bottom_right'],
             description: '锚点类型，默认 bottom_right。注意：gb_a2 图纸格式只定义了一个锚点，四种值落点相同。',
           },
-          xMm: { type: 'number', description: 'useAnchorPoint=false 时的 X（mm，表格左下角）。' },
-          yMm: { type: 'number', description: 'useAnchorPoint=false 时的 Y（mm，表格左下角）。' },
+          xMm: { type: 'number', description: 'useAnchorPoint=false 时的表格右边界 X（mm）；表格向左展开。' },
+          yMm: { type: 'number', description: 'useAnchorPoint=false 时的表格底边 Y（mm）；表格向上展开。' },
           autoBalloon: {
             type: 'boolean',
             description: '插完是否自动生成零件序号。默认 false；该图纸已有别的 BOM 表时会拒绝。',
@@ -85,6 +85,7 @@ export function makeBomTools({ call }) {
           const d = await call('dwg_bom', args, exec)
           const lines = [
             `明细表已插入：${where(d)}`,
+            ...(d.anchorCorner ? ['  坐标口径：xMm=右边界 / yMm=底边（向左上方展开）'] : []),
             `  ${d.rowCount} 行 × ${d.columnCount} 列，组件 ${d.components ?? '?'} 个`
               + `${d.positionMm ? `，落点 (${d.positionMm[0]}, ${d.positionMm[1]}) mm` : ''}`,
             `  列：${(d.headers ?? []).join(' / ')}`,

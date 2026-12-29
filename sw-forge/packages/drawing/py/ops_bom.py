@@ -448,7 +448,12 @@ def _auto_balloon(drw, view_name, layout=1):
 
 @op
 def dwg_bom(args):
-    """在工程图视图上插 BOM 明细表（默认 GB 模板、右下角锚点、仅零件）。"""
+    """在工程图视图上插 BOM 明细表（默认 GB 模板、右下角锚点、仅零件）。
+
+    坐标口径（2026-12-29 实机实测 A3/gb-bom-material）：`useAnchorPoint=false` 时
+    `xMm` 是表格**右边界**、`yMm` 是表格**底边**，表格向左上方展开；不是左下角。
+    想让整张表落在 x∈[left, right] 内，应传 `xMm=right` 并按表宽自行反推左边界。
+    """
     sw = _sw(args)
     drw = _drawing_doc(sw, args)
     sheet_wanted = str(args.get("sheet") or "").strip()
@@ -464,7 +469,7 @@ def dwg_bom(args):
     y_mm = float(args.get("yMm") or 0.0)
     if not use_anchor and (x_mm == 0.0 and y_mm == 0.0):
         raise sw_com.SwError(
-            "BAD_REQUEST：useAnchorPoint=false 时要给 xMm / yMm（表格左下角，单位 mm）")
+            "BAD_REQUEST：useAnchorPoint=false 时要给 xMm / yMm（xMm=表格右边界、yMm=底边，单位 mm）")
 
     table = _insert_bom(view["obj"], use_anchor, x_mm, y_mm, anchor_type, bom_type, template)
     if table is None:
@@ -489,6 +494,7 @@ def dwg_bom(args):
         "useAnchorPoint": use_anchor,
         "anchor": (str(args.get("anchor") or "bottom_right") if use_anchor else None),
         "atMm": None if use_anchor else [x_mm, y_mm],
+        "anchorCorner": None if use_anchor else "rightBottom",
         "rowCount": rows,
         "columnCount": cols,
         "positionMm": _table_position(table),
