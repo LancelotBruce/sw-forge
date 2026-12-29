@@ -1923,16 +1923,22 @@ def verify_delivery(args):
     # 诊断着色门禁（条 13）：带诊断色/材质覆盖默认拒绝交付；reopen 前先在当前文档查一次，
     # reopen 后再对盘上重开的文档查一次，防止清理后没保存导致盘上仍带色。
     allow_color_override = bool(args.get("allow_color_override"))
+    # verify 在 _COM_BATCH_SKIP（close/open 文档生命周期不能包批量），但只读扫描段
+    # 不在 command_batch 内时，SW 每次 COM 调用都要走 UI/刷新路径：112 面件实测
+    # memoryDiag 15–17s、treeHygiene 8–11s、snapshot 12–16s。只把只读阶段包进
+    # command_batch 后各降到 <1s；close/open 仍在批量外单独执行，失败照常恢复标志。
     _phase("memoryDiag:start")
     _t = time.perf_counter()
-    _check_diag_color(doc, receipt, checks, "memory", allow_color_override)
+    with sw_com.command_batch(sw, op="verify_delivery"):
+        _check_diag_color(doc, receipt, checks, "memory", allow_color_override)
     _mark("memoryDiagMs", _t)
     _phase("memoryDiag")
     _t = time.perf_counter()
     _check_hole_acceptance(doc, args, receipt, checks)
     _mark("holeAcceptanceMs", _t)
     _t = time.perf_counter()
-    _check_tree_hygiene(doc, args, receipt, checks)
+    with sw_com.command_batch(sw, op="verify_delivery"):
+        _check_tree_hygiene(doc, args, receipt, checks)
     _mark("treeHygieneMs", _t)
     _phase("treeHygiene")
     _t = time.perf_counter()
@@ -2010,7 +2016,8 @@ def verify_delivery(args):
     _phase("snapshotBefore:start")
     _t = time.perf_counter()
     try:
-        before = _take_snapshot(sw, doc_path, doc, diag_arg)
+        with sw_com.command_batch(sw, op="verify_delivery"):
+            before = _take_snapshot(sw, doc_path, doc, diag_arg)
     except Exception as exc:  # noqa: BLE001
         checks.append(_check_row("snapshot_before", False, True, False, str(exc)))
         receipt["checks"] = checks
@@ -2061,7 +2068,8 @@ def verify_delivery(args):
     _phase("snapshotAfter:start")
     _t = time.perf_counter()
     try:
-        after = _take_snapshot(sw, facts["path"], reopened_doc, diag_arg)
+        with sw_com.command_batch(sw, op="verify_delivery"):
+            after = _take_snapshot(sw, facts["path"], reopened_doc, diag_arg)
     except Exception as exc:  # noqa: BLE001
         checks.append(_check_row("snapshot_after", False, True, False, str(exc)))
         receipt["checks"] = checks
@@ -2077,7 +2085,8 @@ def verify_delivery(args):
                                  "OpenDoc6 返回非零警告码", status="warn"))
     receipt["checks"] = checks
     _t = time.perf_counter()
-    _check_diag_color(reopened_doc, receipt, checks, "after_reopen", allow_color_override)
+    with sw_com.command_batch(sw, op="verify_delivery"):
+        _check_diag_color(reopened_doc, receipt, checks, "after_reopen", allow_color_override)
     _mark("afterDiagMs", _t)
     _phase("afterDiag")
 

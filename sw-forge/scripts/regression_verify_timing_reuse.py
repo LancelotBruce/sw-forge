@@ -73,6 +73,7 @@ def test_verify_timing_and_reuse():
         "doc_title": sw_com.doc_title,
         "doc_path": sw_com.doc_path,
         "is_dirty": sw_com.is_dirty,
+        "command_batch": sw_com.command_batch,
         "_latest_file_receipt": ops_delivery._latest_file_receipt,
         "_check_diag_color": ops_delivery._check_diag_color,
         "close_document": sw_com.close_document,
@@ -80,12 +81,26 @@ def test_verify_timing_and_reuse():
     }
     fake_sw = object()
     fake_doc = object()
+    batch_calls = []
     try:
         ops_delivery._sw = lambda args: fake_sw
         sw_com.focus_doc = lambda sw, ref: fake_doc
         sw_com.doc_title = lambda doc: "part.SLDPRT"
         sw_com.doc_path = lambda doc: path
         sw_com.is_dirty = lambda doc: False
+
+        class _NullBatch:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_command_batch(sw, **kw):
+            batch_calls.append(kw.get("op"))
+            return _NullBatch()
+
+        sw_com.command_batch = fake_command_batch
 
         def fake_lookup(want):
             expect(ops_delivery._norm_path(want) == ops_delivery._norm_path(path), want)
@@ -109,6 +124,8 @@ def test_verify_timing_and_reuse():
         for key in ("focusMs", "statHashMs", "receiptLookupMs", "memoryDiagMs",
                     "persistMs", "totalMs"):
             expect(isinstance(tm.get(key), (int, float)) and tm[key] >= 0, (key, tm))
+        expect(batch_calls.count("verify_delivery") >= 2,
+               "只读扫描阶段应包在 command_batch 内（memoryDiag/treeHygiene）: %r" % (batch_calls,))
         expect("_startedAtPerf" not in r1, "内部计时应从回执剔除")
         stored = json.loads(Path(receipt_file).read_text(encoding="utf-8"))
         rec = list(stored["records"].values())[0]
@@ -160,6 +177,7 @@ def test_verify_timing_and_reuse():
         sw_com.doc_title = saved["doc_title"]
         sw_com.doc_path = saved["doc_path"]
         sw_com.is_dirty = saved["is_dirty"]
+        sw_com.command_batch = saved["command_batch"]
         ops_delivery._latest_file_receipt = saved["_latest_file_receipt"]
         ops_delivery._check_diag_color = saved["_check_diag_color"]
         sw_com.close_document = saved["close_document"]
@@ -183,6 +201,8 @@ def test_wiring():
                 "snapshotBeforeMs", "closeMs", "openMs", "snapshotAfterMs",
                 "compareMs", "afterDiagMs", "restoreMs", "reuse_reopen_if_unchanged"):
         expect(key in delivery_src, "verify_delivery 缺 timing/复用字段 %s" % key)
+    expect(delivery_src.count('sw_com.command_batch(sw, op="verify_delivery")') >= 5,
+           "verify_delivery 只读阶段（memoryDiag/treeHygiene/snapshot×2/afterDiag）应包 command_batch")
 
 
 def main():
