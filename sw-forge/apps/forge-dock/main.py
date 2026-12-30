@@ -6556,6 +6556,8 @@ def main():
             win.tree_view_combo.blockSignals(True)
             win.tree_view_combo.setCurrentIndex(_idx)
             win.tree_view_combo.blockSignals(False)
+        if hasattr(win, "_apply_tree_view_chrome"):
+            win._apply_tree_view_chrome()
     if page:
         win.switch_page(page)
     win.show()
