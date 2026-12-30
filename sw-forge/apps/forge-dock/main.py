@@ -3975,7 +3975,8 @@ class ForgeDockWindow(QMainWindow):
         ab = QHBoxLayout()
         copy_mcp_btn = _button("复制 MCP 配置", primary=True)
         copy_mcp_btn.clicked.connect(self.on_copy_mcp)
-        sync_btn = _button("同步技能到豆包目录")
+        sync_btn = _button("同步技能到全部宿主")
+        sync_btn.setToolTip("依次同步到豆包、WorkBuddy 等已登记宿主的技能目录")
         sync_btn.clicked.connect(self.on_sync_skill)
         open_skill_btn = _button("打开技能目录", ghost=True)
         open_skill_btn.clicked.connect(lambda: self._open_path(self._settings_cache.get("skillDir", "")))
@@ -4385,7 +4386,7 @@ class ForgeDockWindow(QMainWindow):
         self._polling = True
         self.refresh_btn.setEnabled(False)
         now = time.monotonic()
-        include_agents = (self.stack.currentIndex() == 3
+        include_agents = (self.stack.currentIndex() in (0, 3)
                           or (now - getattr(self, "_last_agent_scan", 0.0)) >= 15.0)
         if include_agents:
             self._last_agent_scan = now
@@ -5078,10 +5079,59 @@ class ForgeDockWindow(QMainWindow):
         QApplication.clipboard().setText("\n".join(lines))
         self.statusBar().showMessage("已复制未上传 / 待推送清单：%d 项" % len(rows))
 
+    @staticmethod
+    def _agent_card_state(cfg: dict, snap: dict) -> tuple:
+        """开始页「Agent 接入」卡片：以实时 MCP 快照为准，技能目录只作补充说明。"""
+        snap = snap or {}
+        agents = snap.get("agents") or []
+        skills = cfg.get("skillAgents") or []
+        installed = [s for s in skills if s.get("installed")]
+        skill_note = ("技能 %d/%d" % (len(installed), len(skills))) if skills else "技能未检测"
+        primary = next((a for a in agents if a.get("primary")), None)
+        connected = [a for a in agents if a.get("pids")]
+        if primary:
+            pid = (primary.get("pids") or ["—"])[0]
+            others = len(connected) - 1
+            extra = " · 另有 %d 个待命" % others if others > 0 else ""
+            return ("已接入",
+                    "%s 占用中 · MCP PID %s%s · %s" % (
+                        primary.get("label") or primary.get("id"), pid, extra, skill_note),
+                    "ok")
+        if connected:
+            agent = connected[0]
+            pids = agent.get("pids") or []
+            return ("待命",
+                    "%s 已连接 · MCP PID %s · 等待接管 · %s" % (
+                        agent.get("label") or agent.get("id"), pids[0] if pids else "—", skill_note),
+                    "ok")
+        configured = snap.get("configuredAgents") or []
+        if configured:
+            label = configured[0]
+            for agent in agents:
+                if agent.get("id") == configured[0]:
+                    label = agent.get("label") or label
+                    break
+            else:
+                for host in snap.get("hostAgents") or []:
+                    if host.get("id") == configured[0] and host.get("label"):
+                        label = host.get("label")
+                        break
+            return ("未连接", "%s 已配置但未连接 · %s" % (label, skill_note), "warn")
+        hosts = [h for h in (snap.get("hostAgents") or []) if h.get("online")]
+        if hosts:
+            label = hosts[0].get("label") or hosts[0].get("id")
+            return ("待接入", "%s 宿主在线，未连接 MCP · %s" % (label, skill_note), "warn")
+        if installed:
+            labels = "、".join(str(s.get("label") or s.get("id")) for s in installed)
+            return ("已装技能", "%s 技能已就绪 · 未检测到 Agent 连接" % labels, "warn")
+        return ("未接入", "未检测到 Agent 连接；可在设置页查看各宿主技能目录", "warn")
+
     def _apply_state(self, state: dict):
         h = state.get("health")
         cfg = state.get("settings") or {}
         self._settings_cache = cfg
+        if state.get("agents"):
+            self._last_agent_snapshot = state.get("agents") or {}
         if h:
             self._bridge_online = True
             port = h.get("port") or state.get("port") or "?"
@@ -5114,10 +5164,8 @@ class ForgeDockWindow(QMainWindow):
             "SLDWORKS.exe 运行中" if sw_running else ("已配置 sw_exe" if sw_exe else "未配置 sw_exe"))
         self.card_sw.set_state("运行中" if sw_running else "未启动", sw_sub, "ok" if sw_running else "muted")
 
-        skill_ok = bool(cfg.get("skillInstalled"))
-        self.card_agent.set_state("已接入" if skill_ok else "未接入",
-                                  "豆包技能目录已同步 · MCP 3 入口" if skill_ok else "可在设置页同步技能",
-                                  "ok" if skill_ok else "warn")
+        a_state, a_sub, a_tone = self._agent_card_state(cfg, getattr(self, "_last_agent_snapshot", None) or {})
+        self.card_agent.set_state(a_state, a_sub, a_tone)
 
         repo_target = backend.repo_download_target(self._download_dir_text())
         repo_ok = repo_target.is_dir()
@@ -5919,7 +5967,7 @@ class ForgeDockWindow(QMainWindow):
         self.statusBar().showMessage("正在同步技能目录…")
 
         def work():
-            return backend.sync_skill()
+            return backend.sync_skill_all()
 
         def done(res):
             code, out = res
@@ -5931,8 +5979,14 @@ class ForgeDockWindow(QMainWindow):
         self.run_async(work, done, self._on_action_error)
 
     def on_copy_mcp(self):
-        QApplication.clipboard().setText(backend.mcp_config_text())
-        self.statusBar().showMessage("已复制 MCP 配置 JSON 到剪贴板")
+        snap = getattr(self, "_last_agent_snapshot", None) or {}
+        aid = str(snap.get("primaryAgent") or "").strip().lower()
+        if not aid:
+            connected = [a for a in (snap.get("agents") or []) if a.get("pids")]
+            aid = str(connected[0].get("id") or "").strip().lower() if connected else ""
+        QApplication.clipboard().setText(backend.mcp_config_text(aid))
+        self.statusBar().showMessage(
+            "已复制 MCP 配置 JSON 到剪贴板" + ("（SW_FORGE_AGENT=%s）" % aid if aid else "（未检测到当前 Agent，未写 SW_FORGE_AGENT）"))
 
     def _open_path(self, path: str):
         if not path:
@@ -5972,7 +6026,29 @@ class ForgeDockWindow(QMainWindow):
         repo_version = backend.read_repo_version(repo_target) if repo_ok else ""
         version_label = ("v%s" % repo_version) if repo_version and repo_version != "unknown" else ""
         version_suffix = ("（%s）" % version_label) if version_label else ""
-        skill_ok = bool((self._settings_cache or {}).get("skillInstalled"))
+        cfg = self._settings_cache or {}
+        snap = getattr(self, "_last_agent_snapshot", None) or {}
+        agents = snap.get("agents") or []
+        connected = [a for a in agents if a.get("pids")]
+        primary = next((a for a in agents if a.get("primary")), None)
+        skills = cfg.get("skillAgents") or []
+        installed = [s for s in skills if s.get("installed")]
+        skill_ok = bool(installed) or bool(cfg.get("skillInstalled"))
+        agent_ok = bool(connected) or skill_ok
+        if primary:
+            agent_note = "%s 占用中（MCP PID %s）" % (
+                primary.get("label") or primary.get("id"), (primary.get("pids") or ["—"])[0])
+        elif connected:
+            agent = connected[0]
+            agent_note = "%s 已连接（MCP PID %s）" % (
+                agent.get("label") or agent.get("id"), (agent.get("pids") or ["—"])[0])
+        elif snap.get("configuredAgents"):
+            agent_note = "Agent 已配置但未连接"
+        elif installed:
+            agent_note = "%s 技能已同步，尚未检测到 MCP 连接" % "、".join(
+                str(s.get("label") or s.get("id")) for s in installed)
+        else:
+            agent_note = "尚未同步任何宿主技能"
         bridge_ok = bool(getattr(self, "_bridge_online", False))
 
         if hasattr(self, "side_version"):
@@ -6010,27 +6086,27 @@ class ForgeDockWindow(QMainWindow):
             self.start_desc.setText(
                 "第一次使用只需要完成第一步：确认保存路径，然后下载 GitHub main 分支源码。"
                 "完成后这里会继续提示接入与运行状态。")
-        elif not skill_ok:
+        elif not agent_ok:
             self.start_pill.setText("待接入")
             self.start_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["warn"])
             self.start_title.setText("仓库内容已就绪%s，下一步接入 Agent" % version_suffix)
             self.start_desc.setText(
-                "仓库已保存到：%s\n前往「设置与关于 → Agent 接入」同步技能；也可以先看下方桥和 SolidWorks 状态。"
+                "仓库已保存到：%s\n前往「设置与关于 → Agent 接入」查看各宿主技能目录与 MCP 配置；也可以先看下方桥和 SolidWorks 状态。"
                 % repo_target)
         elif bridge_ok:
             self.start_pill.setText("已就绪")
             self.start_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["ok"])
             self.start_title.setText("SW Forge 环境已就绪")
             self.start_desc.setText(
-                "仓库 %s、Agent、本地桥均已就绪；下方显示最近失败 op 与实时日志。"
-                % (version_label or "内容"))
+                "仓库 %s、Agent（%s）、本地桥均已就绪；下方显示最近失败 op 与实时日志。"
+                % (version_label or "内容", agent_note))
         else:
             self.start_pill.setText("待连接")
             self.start_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["warn"])
             self.start_title.setText("仓库与 Agent 已就绪，本地桥未连接")
             self.start_desc.setText(
-                "仓库已保存到：%s%s\n点击下方「一键启动本地桥」即可拉起，成功后这里会自动更新为就绪状态。"
-                % (repo_target, version_suffix))
+                "仓库已保存到：%s%s\n当前 Agent：%s\n点击下方「一键启动本地桥」即可拉起，成功后这里会自动更新为就绪状态。"
+                % (repo_target, version_suffix, agent_note))
 
     def on_open_download_dir(self):
         target = Path(self._download_dir_text()).expanduser()
@@ -6519,14 +6595,26 @@ class ForgeDockWindow(QMainWindow):
                 else:
                     lbl.setStyleSheet("")
             lbl.setText(str(val) if val else "（未配置）")
-        skill_ok = bool(cfg.get("skillInstalled"))
-        self.skill_pill.setText("已安装" if skill_ok else "未安装")
+        skills = cfg.get("skillAgents") or []
+        installed_n = sum(1 for s in skills if s.get("installed"))
+        if skills:
+            skill_ok = installed_n == len(skills)
+            self.skill_pill.setText("已安装 %d/%d" % (installed_n, len(skills)))
+        else:
+            skill_ok = bool(cfg.get("skillInstalled"))
+            self.skill_pill.setText("已安装" if skill_ok else "未安装")
         self.skill_pill.setStyleSheet(
             "background: %s; color: #0B1220;" % (theme.COLORS["ok"] if skill_ok else theme.COLORS["warn"]))
-        self.agent_path_label.setText(
-            "技能目录：%s（reload 后自动同步：%s）\nMCP 脚本：%s" % (
-                cfg.get("skillDir"), "开" if cfg.get("skillAutoSync") else "关", cfg.get("mcpScript")))
-        mcp_text = backend.mcp_config_text()
+        skill_lines = ["技能目录（reload 后自动同步：%s）：" % ("开" if cfg.get("skillAutoSync") else "关")]
+        for s in skills or [{"label": "豆包", "dir": cfg.get("skillDir"), "installed": cfg.get("skillInstalled")}]:
+            skill_lines.append("  %s：%s · %s" % (
+                s.get("label") or s.get("id") or "Agent",
+                "已安装" if s.get("installed") else "未安装", s.get("dir") or ""))
+        skill_lines.append("MCP 脚本：%s" % cfg.get("mcpScript"))
+        self.agent_path_label.setText("\n".join(skill_lines))
+        snap = getattr(self, "_last_agent_snapshot", None) or {}
+        agent_for_cfg = str(snap.get("primaryAgent") or "").strip().lower()
+        mcp_text = backend.mcp_config_text(agent_for_cfg)
         if self.mcp_text.toPlainText() != mcp_text:
             self.mcp_text.setPlainText(mcp_text)
         if hasattr(self, "bug_intro_label"):

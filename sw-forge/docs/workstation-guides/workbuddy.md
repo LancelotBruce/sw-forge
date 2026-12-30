@@ -1,19 +1,19 @@
 # WorkBuddy 工作站安装教程
 
 > 适用：WorkBuddy 桌面端 + SW Forge（含 ForgeDock 可选辅助端）。
-> 状态：已完成（2026-12-30）。
-> 目标：WorkBuddy 自定义连接器里有可用的 `SW Forge` MCP，能看到 `sw_search_tools` / `sw_describe_tool` / `sw_call_tool`；技能列表里能看到 `sw-forge`；ForgeDock「Agent 切换」页能识别 WorkBuddy 的 MCP 进程 PID。
+> 状态：已完成（2026-12-31，本机 5.13.2 实测）。
+> 目标：WorkBuddy 的「MCP 服务管理」里有已启用的 `sw-forge`，能看到 `sw_search_tools` / `sw_describe_tool` / `sw_call_tool`；技能列表里能看到 `sw-forge`；ForgeDock 开始页「Agent 接入」显示 `WorkBuddy 占用中 · MCP PID …`，且「Agent 切换」页能识别 WorkBuddy 的 MCP 进程 PID。
 
 ## 零、先分清两件事
 
 | 项目 | 位置 / 形态 | 作用 |
 | --- | --- | --- |
-| MCP 连接器 | WorkBuddy `设置 → 连接器 → 自定义连接器`，名称 `sw-forge` | 给 WorkBuddy 提供 `sw_search_tools`、`sw_describe_tool`、`sw_call_tool` 等工具 |
+| MCP 连接器 | WorkBuddy `MCP 服务管理` 中的 `sw-forge`（配置文件 `%USERPROFILE%\.workbuddy\mcp.json`） | 给 WorkBuddy 提供 `sw_search_tools`、`sw_describe_tool`、`sw_call_tool` 等工具 |
 | 个人技能 | `%USERPROFILE%\.workbuddy\skills\sw-forge\SKILL.md` 及 `references\` | 告诉 WorkBuddy 怎么选工具、怎么建模、有哪些坑 |
 
 两项都装好后，在 WorkBuddy 的「MCP 服务管理」里打开 `sw-forge` 的启用开关，确认 3/3 个工具已启用，再重启 WorkBuddy 一次让工具进入会话。
 
-## 前置条件（本机实测）
+## 前置条件（本机实测，版本以本机为准）
 
 | 项目 | 实测值 |
 | --- | --- |
@@ -25,7 +25,7 @@
 | 本地桥 | `D:\Forge Dock\sw-forge\tools\sw-forge-bridge\swd.py`，监听 `127.0.0.1:47901` |
 | 可选 Dock | `D:\Forge Dock\sw-forge\apps\forge-dock\main.py`（ForgeDock 0.1.3） |
 
-> 项目目录 `E:\SW Forge` 与安装目录 `D:\Forge Dock` 是两份独立 Git 克隆，同一 origin，历史各自走；**不要互相覆盖、不要跨目录搬文件**。本机当前生效的桥、MCP 脚本与 ForgeDock 均来自 `D:\Forge Dock\sw-forge`。
+> 项目目录 `E:\SW Forge` 与安装目录 `D:\Forge Dock` 是两份独立 Git 克隆，同一 origin，历史各自走；**不要互相覆盖、不要跨目录搬文件**。本机当前生效的桥、MCP 脚本与 ForgeDock 均来自 `D:\Forge Dock\sw-forge`；教程源文件以仓库 `E:\SW Forge\repo\sw-forge\docs\workstation-guides\workbuddy.md` 为准，改完需同步到安装目录。
 
 ---
 
@@ -41,6 +41,8 @@ pwsh -NoProfile -File "D:\Forge Dock\sw-forge\scripts\install-skill.ps1" `
 ```
 
 本机已验证结果（2026-12-29）：`SKILL.md` + 11 个 `references` 共 255112 字节，与源目录 SHA-256 一致。
+
+也可在 ForgeDock `设置与关于 → Agent 接入（MCP / Skill）` 点「同步技能到全部宿主」，依次写入豆包与 WorkBuddy 两个技能目录。
 
 检查目录：
 
@@ -94,7 +96,7 @@ C:\Users\<当前用户>\.workbuddy\skills\sw-forge\
 5. 条目右侧的刷新图标可重新拉取工具列表，垃圾桶图标用于删除该服务；工具未列出时先点刷新图标重试。
 6. 完全退出 WorkBuddy 再打开，新开会话即可在工具列表中看到 3 个 `sw_*` 入口。
 
-> WorkBuddy 的信任/启用动作就是「MCP 服务管理」中的这个开关，判据是绿色圆点与 `3/3 个工具已启用`，与其他宿主的「连接器 Trust」流程不同。
+> WorkBuddy 的信任/启用动作就是「MCP 服务管理」中的这个开关，判据是绿色圆点与 `3/3 个工具已启用`，与其他宿主的「连接器 Trust」流程不同；旧版「设置 → 连接器 → 自定义连接器」的描述已过时，以本步为准。
 
 ### 4. 启动本地桥（若未在线）
 
@@ -125,7 +127,7 @@ irm https://raw.githubusercontent.com/LancelotBruce/sw-forge/main/install.ps1 | 
 pwsh -NoProfile -File "<工具包路径>\sw-forge\scripts\install.ps1"
 ```
 
-安装器会写 `%APPDATA%\sw-forge\config.json`、生成启动器、启动本地桥并同步技能。
+安装器会写 `%APPDATA%\sw-forge\config.json`、生成启动器、启动本地桥并同步豆包技能。**WorkBuddy 技能不会自动同步**，继续第 2 步。
 
 ### 2. 同步技能到 WorkBuddy
 
@@ -134,9 +136,11 @@ pwsh -NoProfile -File "<工具包路径>\sw-forge\scripts\install-skill.ps1" `
   -Target "$env:USERPROFILE\.workbuddy\skills\sw-forge"
 ```
 
+或重启 ForgeDock 后在 `设置与关于 → Agent 接入` 点「同步技能到全部宿主」。
+
 ### 3. 复制 MCP 配置
 
-在 ForgeDock `设置与关于 → Agent 接入（MCP / Skill）` 点 `复制 MCP 配置`，把 JSON 合并进 `%USERPROFILE%\.workbuddy\mcp.json`；按路线一补上 `SW_FORGE_AGENT`、`SW_FORGE_WORK` 等环境变量，确保路径与本机唯一工具包目录一致。
+在 ForgeDock `设置与关于 → Agent 接入（MCP / Skill）` 点 `复制 MCP 配置`，把 JSON 合并进 `%USERPROFILE%\.workbuddy\mcp.json`。该 JSON 会带上 `SW_FORGE_HOME` / `SW_FORGE_WORK` / `SW_FORGE_PYTHON`，检测到当前占用 Agent 时还会写 `SW_FORGE_AGENT`；合并后请人工核对路径与本机唯一工具包目录、Python 解释器一致，缺 `SW_FORGE_AGENT` 时手补 `"workbuddy"`。
 
 ### 4. 在「MCP 服务管理」启用并重启
 
@@ -144,14 +148,16 @@ pwsh -NoProfile -File "<工具包路径>\sw-forge\scripts\install-skill.ps1" `
 
 ---
 
-## ForgeDock「Agent 切换」页如何显示 WorkBuddy 的 MCP PID
+## ForgeDock 如何显示 WorkBuddy（开始页 / Agent 切换页）
 
 WorkBuddy 的 MCP 连接器启动 `forge_mcp.py` 后（PID 即 `mcp.json` 中 `forge_mcp.py` 子进程的 PID，不是 `WorkBuddy-app.exe` 的 PID），探针链路如下：
 
 1. **心跳写入**：`packages\core\py\forge_mcp.py` 的 `_detect_agent()` 先读 `SW_FORGE_AGENT`，再沿父进程链匹配 `WorkBuddy-app.exe`；`_write_presence()` 写 `<work>\agents\pid-<MCP_PID>.json`，内含 `agent: "workbuddy"`、`agentLabel: "WorkBuddy"`、`pid`、`role`、`updatedAt`。
 2. **单实例锁**：primary 进程把自身 PID 写入 `%TEMP%\sw_forge_mcp.lock`；primary 释放或退出后，待命 MCP 自动接管。
-3. **Dock 读取**：`apps\forge-dock\backend.py` 的 `agent_snapshot()` 合并进程扫描（`forge_mcp.py` 命令行）、心跳文件与锁 PID，按 agent 分组后交给 `main.py` 的 `_render_agent_state()` 渲染表格。
-4. **页面显示**：表格新增一行 `WorkBuddy | <MCP_PID> | 占用中/待命 | 注册心跳 + 进程扫描`，并提供「切换给 WorkBuddy」「关闭连接」按钮；「关闭连接」只终止该 Agent 的 `forge_mcp.py` 进程，不影响 WorkBuddy 主程序。
+3. **Dock 读取**：`apps\forge-dock\backend.py` 的 `agent_snapshot()` 合并进程扫描（`forge_mcp.py` 命令行）、心跳文件与锁 PID，按 Agent 分组；`main.py` 的 `_apply_state()` 把这份快照同时交给开始页「Agent 接入」卡、开始页状态条与「Agent 切换」页表格。
+4. **页面显示**：
+   - 开始页「Agent 接入」卡：占用中显示 `已接入 / WorkBuddy 占用中 · MCP PID <PID> · 技能 2/2`；待命显示 `待命`；仅配置过显示 `未连接`；宿主在线未接 MCP 显示 `待接入`。开始页每 5 s 刷新一次快照。
+   - 「Agent 切换」页表格：`WorkBuddy | <MCP_PID> | 占用中/待命 | 注册心跳 + 进程扫描`，并提供「切换给 WorkBuddy」「关闭连接」按钮；「关闭连接」只终止该 Agent 的 `forge_mcp.py` 进程，不影响 WorkBuddy 主程序。
 
 识别代码分布在三处（v0.2.6-beta.1 已补齐）：
 
@@ -173,13 +179,14 @@ WorkBuddy 的 MCP 连接器启动 `forge_mcp.py` 后（PID 即 `mcp.json` 中 `f
 - [ ] 新开会话后输入框下方技能列表能看到 `sw-forge`；
 - [ ] `E:\SW Forge\work\agents\pid-<MCP_PID>.json` 中 `"agent": "workbuddy"`；
 - [ ] ForgeDock「Agent 切换」页表格出现 `WorkBuddy` 行，MCP 进程 PID 与心跳 PID 一致；
+- [ ] ForgeDock 开始页「Agent 接入」卡显示 `已接入` 且文案为 `WorkBuddy 占用中 · MCP PID <PID>`；「设置与关于 → Agent 接入」显示 `已安装 2/2`（豆包、WorkBuddy）；
 - [ ] 让 WorkBuddy 调用一次 `sw_status`，返回 SW 运行中且版本允许。
 
 ## 常见问题
 
 ### 1. MCP 能看到，但技能选择里看不到 `sw-forge`
 
-只配了连接器，技能未同步或未重启。运行上面的 `install-skill.ps1 -Target ...`，完全退出 WorkBuddy 再打开。
+只配了连接器，技能未同步或未重启。运行上面的 `install-skill.ps1 -Target ...`，完全退出 WorkBuddy 再打开。注意 ForgeDock 旧版「同步技能到豆包目录」只写豆包目录，不会写 `.workbuddy\skills`；更新到「同步技能到全部宿主」或手工用脚本指定 `-Target`。
 
 ### 2. 「MCP 服务管理」里 `sw-forge` 没有 `3/3 个工具已启用`
 
@@ -191,15 +198,37 @@ WorkBuddy 的 MCP 连接器启动 `forge_mcp.py` 后（PID 即 `mcp.json` 中 `f
 
 本地桥是独立 `swd.py` HTTP 服务，Dock 只监听状态。在 Dock 点击 `一键启动本地桥`，或运行 `sw.ps1 -Up`；`sw.ps1 -Health` 返回 `daemon=up` 即在线。
 
-### 4. Agent 切换页没有 WorkBuddy 行或 PID 显示「—」
+### 4. 开始页仍显示「待接入 / 未接入」或没出现 WorkBuddy
+
+1. 先看「Agent 切换」页是否有 `WorkBuddy` 行：没有则按下面第 5 条排查 MCP 进程；
+2. 有行但开始页不变：确认 ForgeDock 是 2026-12-31 之后的版本（开始页卡片改为读取实时快照并每 5 s 刷新），旧版只看豆包技能目录；
+3. 设置页「Agent 接入」应显示 `已安装 2/2`；若只有 1/2，点「同步技能到全部宿主」。
+
+### 5. Agent 切换页没有 WorkBuddy 行或 PID 显示「—」
 
 按顺序检查：
 
 1. 「MCP 服务管理」中 `sw-forge` 开关是否为绿色（已启用）、是否显示 `3/3 个工具已启用`，并确认 WorkBuddy 已拉起 `forge_mcp.py` 子进程（看 `E:\SW Forge\work\agents\pid-*.json` 与 `%TEMP%\sw_forge_mcp.lock`）；
 2. 心跳文件里的 `"agent"` 是否为 `workbuddy`；若显示 `unknown`，在 `mcp.json` 的 `env` 中补 `"SW_FORGE_AGENT": "workbuddy"`；
 3. ForgeDock 是否用的是已包含 `workbuddy` 识别的 `backend.py`（改完需重启 Dock）；
-4. 确认 `SW_FORGE_WORK` 与 `%APPDATA%\sw-forge\config.json` 的 `work` 指向同一目录（本机均为 `E:\SW Forge\work`），否则 Dock 读不到心跳。
+4. 确认 `SW_FORGE_WORK` 与 `%APPDATA%\sw-forge\config.json` 的 `work` 指向同一目录（本机均为 `E:\SW Forge\work`），否则 Dock 读不到心跳；
+5. 不要手工在命令行直接常驻 `python forge_mcp.py`：它的 stdio 一关闭会在约 3 s 内自行退出，属正常设计，应由 WorkBuddy 宿主拉起。
 
-### 5. 不要同时保留两份工具包配置
+### 6. 与豆包同时接入时谁占用
+
+SW Forge 同一时刻只有一个 primary（单实例锁 `%TEMP%\sw_forge_mcp.lock`），先拿到锁的进程占用，其他宿主进程为待命（secondary）。开始页显示占用中的宿主与 PID；需要换手时到「Agent 切换」页先点「断开连接」释放占用，再点「切换给某某」。注意「关闭连接」会终止该宿主的 `forge_mcp.py`，对应会话内 `sw_*` 工具立即失效，需重新开关该宿主的 `sw-forge` 开关或新开会话。
+
+### 7. 排障要看的日志与证据
+
+| 文件 | 内容 |
+| --- | --- |
+| `E:\SW Forge\work\logs\forge_mcp.log` | MCP 进程启动、成锁、心跳、工具调用 |
+| `E:\SW Forge\work\logs\run-*.jsonl` | 桥与 op 流水 |
+| `E:\SW Forge\work\agents\pid-<PID>.json` | 当前在活的 MCP 心跳（agent / role / updatedAt） |
+| `E:\SW Forge\work\agents\configured-workbuddy.json` | WorkBuddy 曾成功占用的配置历史 |
+| `E:\SW Forge\work\agents\last-agent.json` | 上次连接的 Agent（用于「恢复默认」） |
+| `%TEMP%\sw_forge_mcp.lock` | 当前 primary 的 PID |
+
+### 8. 不要同时保留两份工具包配置
 
 同一宿主只留一个有效的 `sw-forge` 连接器；旧 `%LOCALAPPDATA%\sw-forge`、`%LOCALAPPDATA%\sw-forge-2025` 副本不作为当前工作根，不要在 MCP 里指向它们。

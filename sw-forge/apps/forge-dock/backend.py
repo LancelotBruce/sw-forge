@@ -107,6 +107,29 @@ def _cfg_bool(cfg: dict, key: str, default: bool = True) -> bool:
     return default
 
 
+_AGENT_SKILL_TARGETS = (
+    ("doubao", "豆包", ("Doubao", "skills", "sw-forge")),
+    ("workbuddy", "WorkBuddy", (".workbuddy", "skills", "sw-forge")),
+)
+
+
+def agent_skill_status(doubao_override: str = "") -> list[dict]:
+    """各 Agent 宿主技能目录与安装状态；豆包沿用 SW_FORGE_SKILL_DIR / skill_dir 覆盖语义。"""
+    home = Path.home()
+    out: list[dict] = []
+    for aid, label, parts in _AGENT_SKILL_TARGETS:
+        override = bool(aid == "doubao" and doubao_override)
+        path = Path(doubao_override) if override else home.joinpath(*parts)
+        out.append({
+            "id": aid,
+            "label": label,
+            "dir": str(path),
+            "installed": (path / "SKILL.md").is_file(),
+            "override": override,
+        })
+    return out
+
+
 def settings() -> dict:
     cfg = read_config()
     home = (os.environ.get("SW_FORGE_HOME", "").strip()
@@ -138,6 +161,8 @@ def settings() -> dict:
     skill_dir_raw = (os.environ.get("SW_FORGE_SKILL_DIR", "").strip()
                      or str(cfg.get("skill_dir") or "").strip())
     skill_dir = Path(skill_dir_raw) if skill_dir_raw else (Path.home() / "Doubao" / "skills" / "sw-forge")
+    skill_agents = agent_skill_status(skill_dir_raw)
+    installed_skill_agents = [row["id"] for row in skill_agents if row["installed"]]
     bug_mail_to = (os.environ.get("SW_FORGE_BUG_MAIL_TO", "").strip()
                    or str(cfg.get("bug_mail_to") or "").strip()
                    or "lancelotbruce@users.noreply.github.com")
@@ -160,6 +185,8 @@ def settings() -> dict:
         "githubClientId": github_client_id,
         "skillDir": str(skill_dir),
         "skillInstalled": (skill_dir / "SKILL.md").is_file(),
+        "skillAgents": skill_agents,
+        "skillInstalledAgents": installed_skill_agents,
         "skillAutoSync": _cfg_bool(cfg, "skill_auto_sync", True),
         "skillDirExplicit": bool(skill_dir_raw),
         "mcpScript": str(Path(home) / "packages" / "core" / "py" / "forge_mcp.py"),
@@ -792,6 +819,21 @@ def sync_skill(target: str | None = None) -> tuple[int, str]:
     return run_powershell(script, ["-Target", dst], timeout=60)
 
 
+def sync_skill_all() -> tuple[int, str]:
+    """把 docs/skills/sw-forge 同步到已登记的全部宿主技能目录（豆包、WorkBuddy…）。"""
+    cfg = settings()
+    chunks: list[str] = []
+    ok = True
+    for row in cfg.get("skillAgents") or []:
+        code, out = sync_skill(row.get("dir"))
+        chunks.append("[%s] %s -> code %s" % (row.get("label") or row.get("id"), row.get("dir"), code))
+        if out.strip():
+            chunks.append(out.strip())
+        if code != 0:
+            ok = False
+    return (0 if ok else 1), "\n".join(chunks)
+
+
 def _skill_sync_after_reload() -> str:
     """reload 成功后顺手把 docs/skills/sw-forge 同步到技能目录，并回报差异。"""
     try:
@@ -810,7 +852,8 @@ def _skill_sync_after_reload() -> str:
     return "技能同步：已更新 %d 个文件" % n
 
 
-def mcp_config_text() -> str:
+def mcp_config_text(agent: str = "") -> str:
+    """生成可粘贴进各宿主的 MCP 配置；agent 非空时写入 SW_FORGE_AGENT 便于心跳识别。"""
     cfg = settings()
     server = {
         "command": str(_bridge_python(cfg)),
@@ -821,6 +864,13 @@ def mcp_config_text() -> str:
         val = os.environ.get(key, "").strip()
         if val:
             env[key] = val
+    env.setdefault("SW_FORGE_HOME", str(cfg.get("home") or ""))
+    env.setdefault("SW_FORGE_WORK", str(cfg.get("work") or ""))
+    env["SW_FORGE_PYTHON"] = str(cfg.get("python") or "")
+    aid = str(agent or "").strip().lower()
+    if aid:
+        env["SW_FORGE_AGENT"] = aid
+    env = {k: v for k, v in env.items() if v}
     if env:
         server["env"] = env
     return json.dumps({"mcpServers": {"sw-forge": server}}, ensure_ascii=False, indent=2)

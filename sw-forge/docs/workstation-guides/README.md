@@ -12,7 +12,7 @@
 | 工作站 | 状态 | 教程 |
 | --- | --- | --- |
 | 豆包 | 已完成（2026-12-24） | [doubao.md](doubao.md) |
-| WorkBuddy | 待补 | — |
+| WorkBuddy | 已完成（2026-12-31） | [workbuddy.md](workbuddy.md) |
 | Codex | 待补 | — |
 | Cursor | 待补 | — |
 | Claude | 待补 | — |
