@@ -1167,7 +1167,7 @@ def _sketch_face_core(doc, point_mm=None, normal=None):
             msg = (
                 "NO_FACE：按当前点/法向匹配到的 %d 个面都不是平面（类型：%s），不能在面上画草图；"
                 "最近非平面面中心 [%.3g, %.3g, %.3g] mm。"
-                "面清单：%s。请检查 face_point_mm / face_normal 是否指向平面壁，"
+                "面清单：%s。请检查 face_point_mm / face_normal（兼容别名 face_normal_mm）是否指向平面壁，"
                 "或先按 recommendedOffsetPlane 建偏移基准面再 sketch(on=...)（见回包 error.data）。推荐：%s"
                 % (len(skipped_nonplanar), st, c[0], c[1], c[2],
                    json.dumps(nearest_nonplanars[:3], ensure_ascii=False),
