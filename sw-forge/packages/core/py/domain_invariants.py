@@ -15,6 +15,7 @@ INV-02  每个 op 必须且只能归属一个能力域。
 INV-03  白名单每条必须写清暂留原因或归位路线（≥12 字），否则不算登记。
 INV-04  新增 op 必须带语义条目，已登记条目只许增不许减。
 INV-05  语义条目里的参数/回包字段名必须在实现里存在（挡"文档写了不存在的参数"）。
+INV-06  每个 SH 模块必须登记分类（通用/业务/数据/包初始化），业务件只许减少。
 """
 
 SCHEMA_VERSION = "sw-forge.domain-invariants/1"
@@ -49,5 +50,11 @@ INVARIANTS = (
         "domain": "op 语义",
         "statement": "语义条目里的参数与回包字段名必须在实现里出现过（防改名漂移）",
         "checker": "opSemanticsLiterals",
+    },
+    {
+        "id": "INV-06",
+        "domain": "共享层定性",
+        "statement": "每个 SH 模块必须登记分类；业务件只许减少，不许借共享层藏业务",
+        "checker": "shLayerRegistered",
     },
 )

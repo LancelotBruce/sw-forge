@@ -1176,6 +1176,54 @@ def check_op_semantics_baseline(repo, all_ops, covered, problems, adopt=False):
     return stats, "一致" if not (gone or stale or new_missing) else "不一致"
 
 
+SH_MAP_REL = os.path.join("packages", "core", "py", "sh_layer_map.py")
+
+
+def validate_sh_map(repo, module, problems):
+    """SH 层定性：每个共享模块必须有分类；业务件只许减少，不许借 SH 藏业务。"""
+    _, layers = scan_layers(repo)
+    stems = {stem for stem, lay in layers.items() if lay == "SH"}
+    table = getattr(module, "SH_MODULES", {}) or {}
+    cats = tuple(getattr(module, "CATEGORIES", ()) or ())
+    baseline = int(getattr(module, "BUSINESS_BASELINE", 0) or 0)
+    missing = sorted(stems - set(table))
+    ghost = sorted(set(table) - stems)
+    bad_cat = []
+    thin = []
+    counts = {c: 0 for c in cats}
+    items = []
+    for name in sorted(table):
+        entry = table[name]
+        if not isinstance(entry, dict):
+            bad_cat.append("%s（不是对象）" % name)
+            continue
+        cat = entry.get("category")
+        note = str(entry.get("note") or "").strip()
+        if cat not in cats:
+            bad_cat.append("%s（category=%r）" % (name, cat))
+            continue
+        counts[cat] += 1
+        if cat == "business" and len(note) < 6:
+            thin.append(name)
+        items.append({"name": name, "category": cat, "note": note})
+    if missing:
+        problems.append("SH 模块未登记分类（新增共享件必须先定性，业务件应放 L2）：%s"
+                        % "、".join(missing[:10]))
+    if ghost:
+        problems.append("SH 分类表有幽灵条目（模块已删除或改名，删掉这些行）：%s"
+                        % "、".join(ghost[:10]))
+    if bad_cat:
+        problems.append("SH 分类取值非法（只许 %s）：%s"
+                        % ("/".join(cats), "、".join(bad_cat[:10])))
+    if thin:
+        problems.append("SH 业务件缺一句话说明（≥6 字）：%s" % "、".join(thin[:10]))
+    business = counts.get("business", 0)
+    if business > baseline:
+        problems.append("SH 业务件超出上限（%d > %d）：业务件应落 L2，SH 只许减少"
+                        % (business, baseline))
+    return items, counts, business, baseline, business < baseline
+
+
 def check_whitelist_reasons(base):
     """白名单每条必须写清暂留原因或归位路线，否则等于随手加一行。"""
     bad = []
@@ -1224,6 +1272,9 @@ def evaluate_invariants(module, ctx, problems):
             bad = list(ctx.get("semMissing") or [])
             ok = not bad
             detail = "通过" if ok else "字段名在实现里找不到：" + "、".join(bad[:10])
+        elif checker == "shLayerRegistered":
+            ok = bool(ctx.get("shOk"))
+            detail = "通过" if ok else "有共享模块未定性/业务件超上限（见上一条 SH 报错）"
         else:
             problems.append("domain_invariants.py：未知 checker %r（%s）" % (checker, cid))
             continue
@@ -1305,6 +1356,24 @@ def main():
     sem_stats, sem_state = check_op_semantics_baseline(
         repo, all_op_names, entry_names, problems, adopt=args.semantics_adopt)
 
+    # 0.75) SH 层定性：每个共享模块必须有分类；业务件只许减少。
+    sh_mod = load_module(repo, SH_MAP_REL, "SH_MODULES", "sh_layer_map", problems)
+    sh_ok = False
+    sh_below = False
+    if sh_mod is not None:
+        before = len(problems)
+        sh_items, sh_counts, sh_business, sh_base, sh_below = validate_sh_map(repo, sh_mod, problems)
+        sh_ok = len(problems) == before
+        if sh_ok:
+            contract["shLayer"] = {
+                "source": SH_MAP_REL.replace("\\", "/"),
+                "counts": dict(sh_counts, businessBaseline=sh_base),
+                "items": sh_items,
+            }
+        if sh_below:
+            actions.append("SH 业务件已降到 %d（上限 %d），把 sh_layer_map.BUSINESS_BASELINE 调成 %d"
+                           % (sh_business, sh_base, sh_business))
+
     # 0.7) 领域不变量（契约第三段第二半）：五条都可离线证伪，判不过即门禁失败。
     skill_install = check_skill_install(repo)
     boundary, boundary_state = check_boundary(repo, problems, adopt=args.boundary_adopt)
@@ -1316,6 +1385,7 @@ def main():
             "domainsOk": domains_ok,
             "semStats": sem_stats or {},
             "semMissing": sem_missing,
+            "shOk": sh_ok,
         }, problems)
         passed = sum(1 for x in inv_items if x["status"] == "pass")
         contract["invariants"] = {
@@ -1336,7 +1406,7 @@ def main():
             if not args.sync:
                 problems.append("contract.json 解析失败：%s" % e)
     if old != contract:
-        if args.sync and support_ok and domains_ok and semantics_ok and inv_mod is not None:
+        if args.sync and support_ok and domains_ok and semantics_ok and sh_ok and inv_mod is not None:
             write_text(cpath, json.dumps(contract, ensure_ascii=False, indent=2) + "\n")
             actions.append("已写 contract.json（工具 %d / op %d / MCP %d / 只有 op %d）" % (
                 contract["counts"]["tools"], contract["counts"]["ops"],
@@ -1399,6 +1469,12 @@ def main():
             print("op 语义：%d 条 · 覆盖 %d/%d · 新增未覆盖 %d（%s）" % (
                 sc["covered"], sc["covered"], sc["opsTotal"],
                 len((sem_stats or {}).get("newMissing") or []), sem_state or ""))
+        sh = contract.get("shLayer")
+        if sh:
+            shc = sh["counts"]
+            print("SH 分层登记：%d 个 · 通用 %d / 业务 %d（上限 %d） / 数据 %d / 包初始化 %d" % (
+                len(sh["items"]), shc.get("generic", 0), shc.get("business", 0),
+                shc.get("businessBaseline", 0), shc.get("data", 0), shc.get("pkgInit", 0)))
         inv = contract.get("invariants")
         if inv:
             ic = inv["counts"]
