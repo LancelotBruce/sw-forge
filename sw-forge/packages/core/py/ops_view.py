@@ -6,6 +6,7 @@
 
 import contextlib
 import os
+import sys
 import time
 
 import selection_guard
@@ -386,11 +387,23 @@ def _append_note(data, text):
         notes.append(text)
     data["notes"] = notes
 
+def _capture_phase(name, started):
+    """给长 capture 打阶段心跳，刷新桥 progress，避免被误判成 COM 卡死。"""
+    try:
+        print("[capture] phase=%s elapsed=%.1fs"
+              % (name, max(0.0, time.perf_counter() - started)),
+              file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _merge_gate_fields(data, gate):
     """把门禁结果挂到回包里，便于审计和调用方确认是否带诊断色。"""
     if not isinstance(data, dict) or not isinstance(gate, dict):
         return data
     data["colorGate"] = gate.get("status")
+    if gate.get("faceScanSkipped"):
+        data["faceScanSkipped"] = True
     if gate.get("diagnosticColor"):
         data["diagnosticColor"] = True
     if gate.get("formalColors"):
@@ -651,6 +664,8 @@ def capture(args):
     {"targets":[...]}（字段同 diag_tint）；拍完自动恢复调用前正式外观/诊断状态，
     回包 result["tint"] 给出 applied/restored；带 tint 的图只作内部对照。
     """
+    _started = time.perf_counter()
+    _capture_phase("start", _started)
     sw = _sw(args)
     doc = _target_doc(sw, args)
     sel_guard = selection_guard.SelectionGuard(doc)
@@ -670,7 +685,9 @@ def capture(args):
 # 调色板同色但确属正式配色传 allow_color_override=true。
     gate = None
     if scope != "statusbar":
+        _capture_phase("diag_gate_start", _started)
         gate = _diag_color_gate(doc, args, "capture")
+        _capture_phase("diag_gate_done", _started)
     section_spec = _section_spec(args, doc=doc)
     tint_spec = _tint_spec(args)
     dirty_before_section = None
@@ -780,6 +797,7 @@ def capture(args):
                    if section_spec is not None else contextlib.nullcontext())
     tint_ctx = (_TransientTint(doc, tint_spec, args)
                 if tint_spec is not None else contextlib.nullcontext())
+    _capture_phase("capture_single_start", _started)
     with section_ctx as section_session:
         with tint_ctx as tint_session:
             data = shot.capture_single(
@@ -794,6 +812,7 @@ def capture(args):
                     doc.ViewZoomtofit2()
                 except Exception:  # noqa: BLE001
                     pass
+    _capture_phase("capture_single_done", _started)
     data["op"] = "capture"
     data["doc"] = sw_com.doc_title(doc)
     if auto_path:

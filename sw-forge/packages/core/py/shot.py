@@ -44,6 +44,7 @@ png/jpeg/webp/gif，BMP 会被拒——这是这个模块存在的直接原因�
 import math
 import os
 import shutil
+import sys
 import tempfile
 import time
 
@@ -88,6 +89,18 @@ def _default_shots_dir() -> str:
 # 视角切换之后等多久再截。切换是异步排进 SW 的 UI 线程的，立刻截会截到
 # "切了一半"的画面。慢机器可用环境变量调大。
 SWITCH_SETTLE_SEC = float(os.environ.get("SW_FORGE_VIEW_SETTLE", "0.35"))
+
+
+def _capture_phase(name, started=None, extra=""):
+    """给 capture_single 各阶段输出进度行，刷新桥的 progress_age_sec。"""
+    try:
+        dt = ""
+        if started is not None:
+            dt = " elapsed=%.1fs" % max(0.0, time.perf_counter() - started)
+        print("[capture] phase=%s%s%s" % (name, dt, (" " + extra) if extra else ""),
+              file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001
+        pass
 ZOOM_SETTLE_SEC = float(os.environ.get("SW_FORGE_ZOOM_SETTLE", "0.22"))
 
 # 取景验收线。有了 ViewZoomtofit2 之后 fill 不是调节量、只是一道门：
@@ -305,7 +318,9 @@ def _bg_swap_bbox(doc, app, raw_path: str, w: int, h: int):
             except Exception:  # noqa: BLE001
                 pass
             time.sleep(0.28)
+            _capture_phase("measure.alt_bmp_save", extra="%dx%d" % (w, h))
             _save(doc, alt_path, w, h)
+            _capture_phase("measure.alt_bmp_saved")
         finally:
             for k, v in old_prefs.items():
                 try:
@@ -676,7 +691,9 @@ def _measure(doc, raw_path: str, w: int, h: int, notes: list, round_tag: str = "
 
     优先换应用级背景色拍探测帧、与正片差出模型（不再 HideBody，避免置脏）；
     取不到应用对象或反差不足时退回按行背景色比较。"""
+    _capture_phase("measure.raw_bmp_save", extra="%dx%d" % (w, h))
     _save(doc, raw_path, w, h)
+    _capture_phase("measure.raw_bmp_saved")
     box = None
     if app is not None:
         try:
@@ -784,11 +801,14 @@ def capture_single(doc, view: str, out_path: str, app=None,
     old_refs_doc = {}
     ref_changed = []
     dirty_before = None
+    _started = time.perf_counter()
+    _capture_phase("single.start", _started)
     try:
         dirty_before = sw_com.is_dirty(doc)
     except Exception:  # noqa: BLE001
         dirty_before = None
     if hide_refs and app is not None:
+        _capture_phase("single.hide_refs", _started)
         try:
             old_refs = sw_com.set_ref_geometry(app, {k: False for k in ref_kinds})
             # 2026-12-14：全局关了也不够——文档级偏好是另一套，常常还是 True。
@@ -820,8 +840,11 @@ def capture_single(doc, view: str, out_path: str, app=None,
     look_state = {"prefs": {}, "bodies": [], "bgApplied": None, "inspected": 0}
     try:
         if bg is not None or inspection:
+            _capture_phase("single.look", _started)
             look_state = _apply_capture_look(doc, app, bg, bool(inspection), notes)
+        _capture_phase("single.switch_view", _started, "view=%s" % view)
         _switch_view(doc, view, notes)
+        _capture_phase("single.zoom_fit", _started)
         if zoom_names:
             zoom_hit, zoom_missing, zoomed = _zoom_to_selection(doc, zoom_names, view, notes)
         if not zoomed:
@@ -840,9 +863,12 @@ def capture_single(doc, view: str, out_path: str, app=None,
                 notes.append("zoomout失败:%s" % type(exc).__name__)
                 break
 
+        _capture_phase("single.measure_initial", _started)
         box = _measure(doc, raw, width, height, notes, app=app)
+        _capture_phase("single.measure_initial_done", _started,
+                       "box=%s" % (list(box) if box else None))
 
-        for _ in range(0 if zoomed else max(0, int(margin_rounds))):
+        for _round_i in range(0 if zoomed else max(0, int(margin_rounds))):
             if box is not None and not _touches_edge(box, width, height):
                 break
             try:
@@ -852,7 +878,9 @@ def capture_single(doc, view: str, out_path: str, app=None,
             except Exception as exc:  # noqa: BLE001
                 notes.append("zoomout失败:%s" % type(exc).__name__)
                 break
+            _capture_phase("single.measure_round_%d" % (_round_i + 1), _started)
             box = _measure(doc, raw, width, height, notes, app=app)
+            _capture_phase("single.measure_round_%d_done" % (_round_i + 1), _started)
 
         if box is not None and _touches_edge(box, width, height):
             if zoomed:
@@ -865,12 +893,14 @@ def capture_single(doc, view: str, out_path: str, app=None,
                 clipped = True
                 notes.append("零件仍贴边，可能被裁切；建议加大 zoom_out 或输出更宽的比例")
 
+        _capture_phase("single.write_png", _started, "crop=%s" % bool(crop and box))
         os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
         if crop and box:
             _cell_image(raw, box, out_width, out_height, out_path)
         else:
             Image.open(raw).convert("RGB").save(out_path, "PNG")
     finally:
+        _capture_phase("single.cleanup", _started)
         try:
             _restore_capture_look(doc, app, look_state, notes)
         except Exception:  # noqa: BLE001

@@ -729,6 +729,10 @@ def _check_diag_color(doc, receipt, checks, phase, allow_color_override):
         "overrideDetails": override_details[:40],
         "diagnosticCount": diag_n,
         "formalCount": formal_n,
+        "faceScanSkipped": bool(st.get("faceScanSkipped")),
+        "faceScanSkipReason": st.get("faceScanSkipReason"),
+        "faces": st.get("faces"),
+        "faceScanLimit": st.get("faceScanLimit"),
     })
     if st.get("skipped"):
         checks.append(_check_row("diag_color_clean", True, "clean", "skipped",
@@ -779,8 +783,16 @@ def _check_diag_color(doc, receipt, checks, phase, allow_color_override):
                 status="warn"))
             receipt["verdict"] = "warn"
     if not n:
-        checks.append(_check_row("diag_color_clean", True, 0, 0,
-                                 "无诊断着色/材质覆盖（阶段=%s）" % phase))
+        if st.get("faceScanSkipped"):
+            detail = ("大网格跳过逐面材质覆盖扫描（%s；总面数=%s，上限=%s）："
+                      "仅确认无体级覆盖、无诊断着色登记（阶段=%s）"
+                      % (st.get("faceScanSkipReason") or "面数超限", st.get("faces"),
+                         st.get("faceScanLimit"), phase))
+            checks.append(_check_row("diag_color_clean", True, 0, 0, detail, status="warn"))
+            receipt["verdict"] = "warn"
+        else:
+            checks.append(_check_row("diag_color_clean", True, 0, 0,
+                                     "无诊断着色/材质覆盖（阶段=%s）" % phase))
     receipt["checks"] = checks
 
 

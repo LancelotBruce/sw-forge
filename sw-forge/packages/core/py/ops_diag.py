@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import time
 
 import paths
@@ -34,6 +35,27 @@ from sw_forge_runtime import _sw, _target_doc, log
 
 OPS = {}
 MM = sw_com.MM
+
+# 逐面材质覆盖扫描上限：GetFaces/GetMaterialPropertyValues2 都是逐面 COM 调用，
+# 实测 1749 面仅 GetFaces 就要 29–45 秒；十几万面的 STL 导入件会把 capture/view
+# 前的诊断着色门禁直接拖过 300 秒预算。超过上限时只查体级覆盖 + sidecar 诊断登记，
+# 并如实回报 faceScanSkipped，不冒充做过逐面扫描。
+try:
+    DIAG_MAX_FACE_SCAN = int(os.environ.get("SW_FORGE_DIAG_MAX_FACE_SCAN", "2000"))
+except (TypeError, ValueError):
+    DIAG_MAX_FACE_SCAN = 2000
+
+
+def _diag_phase(name, started=None, extra=""):
+    """输出阶段到 stderr，刷新桥的 progress_age_sec/lastSignal，避免长扫描被误判卡死。"""
+    try:
+        dt = ""
+        if started is not None:
+            dt = " elapsed=%.1fs" % max(0.0, time.perf_counter() - started)
+        print("[diag_color] phase=%s%s%s" % (name, dt, (" " + extra) if extra else ""),
+              file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001
+        pass
 
 # 固定高对比调色板：红/蓝/绿/黄/紫/青/橙/品红/靛/黄绿/棕/蓝灰/灰。
 # 不随调用变化，保证“同色同名”在多次校验里含义一致。
@@ -614,51 +636,116 @@ def _remove_face_override(face):
     return False, "IFace2 没有 RemoveMaterialProperty2"
 
 
-def _probe_overrides(doc, include_hidden=True):
-    """轻量预扫：只数实体/面并读材质覆盖，不取 GetBox/GetArea。
-
-    返回 (body_count, face_count, has_override)。没有覆盖时调用方可直接返回，
-    避免为每个面做几何枚举；有覆盖才回退到 _enumerate_bodies 生成稳定索引明细。
-    """
+def _body_summary(doc, include_hidden=True):
+    """只做便宜的体级枚举与 GetFaceCount 计数，不取 GetFaces/逐面属性。"""
     visible_only = not include_hidden
-    n_bodies = 0
-    n_faces = 0
-    for btype in (0, 1):
+    entries = []
+    for btype, label in ((0, "solid"), (1, "surface")):
         try:
             bodies = sw_com._value(doc, "GetBodies2", btype, visible_only) or []
         except Exception as exc:  # noqa: BLE001
             log("diag 枚举 GetBodies2(%d) 失败: %s" % (btype, exc))
             bodies = []
-        for body in bodies:
-            n_bodies += 1
-            _bvals, has_b = _body_read(body)
-            if has_b:
-                return n_bodies, n_faces, True
+        for order, body in enumerate(bodies):
             try:
-                face_objs = sw_com._value(body, "GetFaces") or []
+                name = str(sw_com._value(body, "Name") or "")
             except Exception:  # noqa: BLE001
-                face_objs = []
-            for face in face_objs:
-                n_faces += 1
-                _fvals, has_f = _face_read(face)
-                if has_f:
-                    return n_bodies, n_faces, True
-    return n_bodies, n_faces, False
+                name = ""
+            bvals, has_b = _body_read(body)
+            face_count = None
+            try:
+                raw_fc = sw_com._value(body, "GetFaceCount")
+                if raw_fc is not None:
+                    face_count = max(0, int(raw_fc))
+            except Exception:  # noqa: BLE001
+                face_count = None
+            entries.append({
+                "body": body, "type": label, "name": name, "order": order,
+                "hasBody": has_b, "bvals": bvals, "face_count": face_count,
+            })
+    return entries
+
+
+def _body_only_scan(entries, total_faces, reason):
+    """大网格/计数不可用时的降级扫描：只读体级覆盖，不做逐面 GetFaces。"""
+    bodies_over = []
+    body_details = []
+    for bi, e in enumerate(entries):
+        if not e.get("hasBody"):
+            continue
+        bodies_over.append(e["name"])
+        body_details.append({
+            "kind": "body",
+            "bodyIndex": bi,
+            "bodyName": e["name"],
+            "bodyType": e["type"],
+            "rgbRaw": [round(float(v), 4) for v in (e.get("bvals") or [])[:3]],
+        })
+    return {
+        "bodies": len(entries),
+        "faces": total_faces,
+        "faceOverrides": [],
+        "bodyOverrides": bodies_over,
+        "faceOverrideDetails": [],
+        "bodyOverrideDetails": body_details,
+        "overrideCount": len(bodies_over),
+        "faceScanSkipped": True,
+        "faceScanSkipReason": reason,
+        "faceScanLimit": DIAG_MAX_FACE_SCAN,
+    }
 
 
 def _scan_overrides(doc, include_hidden=True):
-    """扫描全部面/体的材质覆盖状态（只读）。返回计数、索引与颜色/位置明细。"""
-    body_count, face_count, has_override = _probe_overrides(doc, include_hidden=include_hidden)
+    """扫描面/体的材质覆盖状态（只读）。返回计数、索引与颜色/位置明细。
+
+    大网格（总面数 > DIAG_MAX_FACE_SCAN）只扫体级覆盖并标记 faceScanSkipped；
+    避免逐面 COM 调用把 capture/view/verify 拖过操作预算。
+    """
+    started = time.perf_counter()
+    entries = _body_summary(doc, include_hidden=include_hidden)
+    counts = [e.get("face_count") for e in entries]
+    count_unknown = any(c is None for c in counts)
+    total_faces = sum(c for c in counts if c is not None)
+    if count_unknown:
+        _diag_phase("skip_large_mesh", started,
+                    "reason=face_count_unavailable bodies=%d knownFaces=%d limit=%d"
+                    % (len(entries), total_faces, DIAG_MAX_FACE_SCAN))
+        return _body_only_scan(entries, None,
+                               "部分实体 GetFaceCount 不可用，无法确认面数，跳过逐面扫描")
+    if total_faces > DIAG_MAX_FACE_SCAN:
+        _diag_phase("skip_large_mesh", started,
+                    "bodies=%d faces=%d limit=%d" % (len(entries), total_faces, DIAG_MAX_FACE_SCAN))
+        return _body_only_scan(
+            entries, total_faces,
+            "总面数 %d 超过逐面扫描上限 %d" % (total_faces, DIAG_MAX_FACE_SCAN))
+
+    _diag_phase("face_scan_start", started, "bodies=%d faces=%d" % (len(entries), total_faces))
+    has_override = any(e.get("hasBody") for e in entries)
+    if not has_override:
+        for e in entries:
+            try:
+                face_objs = sw_com._value(e["body"], "GetFaces") or []
+            except Exception:  # noqa: BLE001
+                face_objs = []
+            for face in face_objs:
+                _fvals, has_f = _face_read(face)
+                if has_f:
+                    has_override = True
+                    break
+            if has_override:
+                break
     if not has_override:
         return {
-            "bodies": body_count,
-            "faces": face_count,
+            "bodies": len(entries),
+            "faces": total_faces,
             "faceOverrides": [],
             "bodyOverrides": [],
             "faceOverrideDetails": [],
             "bodyOverrideDetails": [],
             "overrideCount": 0,
+            "faceScanSkipped": False,
         }
+    _diag_phase("override_details", started, "bodies=%d faces=%d" % (len(entries), total_faces))
     bodies = _enumerate_bodies(doc, include_hidden=include_hidden)
     faces_over = []
     bodies_over = []
@@ -698,7 +785,14 @@ def _scan_overrides(doc, include_hidden=True):
         "faceOverrideDetails": face_details,
         "bodyOverrideDetails": body_details,
         "overrideCount": len(faces_over) + len(bodies_over),
+        "faceScanSkipped": False,
     }
+
+
+def _probe_overrides(doc, include_hidden=True):
+    """兼容旧调用：返回 (body_count, face_count, has_override)。"""
+    scan = _scan_overrides(doc, include_hidden=include_hidden)
+    return scan.get("bodies"), scan.get("faces"), bool(scan.get("overrideCount"))
 
 
 def scan_overrides(doc, include_hidden=True):
@@ -773,6 +867,9 @@ def color_state(doc):
         "formalOverrideCount": len(formal_details),
         "bodies": (scan or {}).get("bodies"),
         "faces": (scan or {}).get("faces"),
+        "faceScanSkipped": bool((scan or {}).get("faceScanSkipped")),
+        "faceScanSkipReason": (scan or {}).get("faceScanSkipReason"),
+        "faceScanLimit": (scan or {}).get("faceScanLimit"),
         "scanError": scan_error,
         "clean": bool(clean),
     }
@@ -974,6 +1071,14 @@ def color_gate(doc, allow_diag_color=False, allow_color_override=False,
     diag_n = int(st.get("diagnosticCount") or 0)
     formal_n = int(st.get("formalCount") or 0)
     details_text = _format_override_details(st.get("overrideDetails") or [], limit=6)
+    scan_skipped = bool(st.get("faceScanSkipped"))
+    skip_warning = ""
+    if scan_skipped:
+        skip_warning = (
+            "大网格跳过逐面材质覆盖扫描（%s；总面数=%s，上限=%s）：仅校验体级覆盖与诊断着色登记，"
+            "不冒充逐面检查结果" % (
+                st.get("faceScanSkipReason") or "面数超限",
+                st.get("faces"), st.get("faceScanLimit") or DIAG_MAX_FACE_SCAN))
     if st.get("tintActive"):
         if allow_diag_color and phase != "verify":
             return {
@@ -1039,12 +1144,15 @@ def color_gate(doc, allow_diag_color=False, allow_color_override=False,
             ]
             if allow_color_override:
                 warnings.append("已同时收到 allow_color_override=true（显式确认正式外观）。")
+            if skip_warning:
+                warnings.append(skip_warning)
             return {
                 "applied": True,
                 "status": "bypass_formal",
                 "clean": False,
                 "diagnosticColor": False,
                 "formalColors": True,
+                "faceScanSkipped": scan_skipped,
                 "warnings": warnings,
                 "state": st,
             }
@@ -1054,7 +1162,8 @@ def color_gate(doc, allow_diag_color=False, allow_color_override=False,
         "clean": True,
         "diagnosticColor": False,
         "formalColors": False,
-        "warnings": [],
+        "faceScanSkipped": scan_skipped,
+        "warnings": [skip_warning] if skip_warning else [],
         "state": st,
     }
 
