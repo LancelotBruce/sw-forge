@@ -1417,6 +1417,7 @@ class SkillTreeCanvas(QWidget):
     """Self-painted collapsible skill tree; fits viewport width and scrolls vertically."""
 
     detailChanged = Signal(object)
+    scrollRequested = Signal(int)
 
     C = theme.COLORS
 
@@ -1660,11 +1661,35 @@ class SkillTreeCanvas(QWidget):
     NODE_BRANCH_H = 34.0
     LEAF_H = 24.0
     LEAF_ROW_GAP = 5.0
+    LEAF_COL_GAP = 10.0
     LEAF_MAX_W = 208.0
 
     def _group_key(self, layer_key: str, branch: str) -> str:
         """分组折叠状态的键：层::分组，避免同名分组在不同层互相干扰。"""
         return "%s::%s" % (layer_key, branch)
+
+    def _leaf_grid_columns(self, count: int) -> int:
+        """展开分组时按视口高度选 2 或 3 列：优先 2 列，叶子多到一屏放不下再上 3 列。"""
+        if count <= 1:
+            return max(1, count)
+        view_h = 0
+        parent = self.parentWidget()
+        if parent is not None:
+            try:
+                view_h = int(parent.height())
+            except Exception:  # noqa: BLE001
+                view_h = 0
+        if view_h < 300:
+            try:
+                view_h = int(self.height())
+            except Exception:  # noqa: BLE001
+                view_h = 0
+        if view_h < 300:
+            view_h = 900
+        rows_fit = max(4, int((view_h - 40) / (self.LEAF_H + self.LEAF_ROW_GAP)))
+        if count <= rows_fit * 2:
+            return 2
+        return 3
 
     def _link(self, p: QPainter, x1: float, y1: float, x2: float, y2: float,
               color: QColor, alpha: int = 90, r: float = 7.0):
@@ -1711,18 +1736,31 @@ class SkillTreeCanvas(QWidget):
                     grp_open = gkey in self._expanded_groups
                     leaves = []
                     leaf_right = 0.0
-                    if grp_open:
+                    cols = 0
+                    rows = 0
+                    if grp_open and br["leaves"]:
+                        cols = self._leaf_grid_columns(len(br["leaves"]))
+                        rows = (len(br["leaves"]) + cols - 1) // cols
                         lx = gx + self.NODE_BRANCH_W + self.MAP_GAP_LEAF
-                        ly = gy
-                        for leaf in br["leaves"]:
-                            lw = self._leaf_width(leaf, self.LEAF_MAX_W)
-                            leaves.append((leaf, QRectF(lx, ly, lw, self.LEAF_H)))
-                            leaf_right = max(leaf_right, lx + lw)
-                            ly += self.LEAF_H + self.LEAF_ROW_GAP
+                        avail_w = width - lx - pad
+                        if avail_w < 180:
+                            avail_w = 180
+                        col_w = min(
+                            self.LEAF_MAX_W,
+                            max(112.0, (avail_w - self.LEAF_COL_GAP * (cols - 1)) / cols))
+                        for i, leaf in enumerate(br["leaves"]):
+                            cidx = i // rows
+                            ridx = i % rows
+                            r = QRectF(
+                                lx + cidx * (col_w + self.LEAF_COL_GAP),
+                                gy + ridx * (self.LEAF_H + self.LEAF_ROW_GAP),
+                                col_w, self.LEAF_H)
+                            leaves.append((leaf, r))
+                            leaf_right = max(leaf_right, r.right())
                         tree_w = max(tree_w, leaf_right)
                     block_h = max(
                         self.NODE_BRANCH_H,
-                        (len(leaves) * (self.LEAF_H + self.LEAF_ROW_GAP) - self.LEAF_ROW_GAP)
+                        (rows * (self.LEAF_H + self.LEAF_ROW_GAP) - self.LEAF_ROW_GAP)
                         if leaves else 0.0)
                     b_used, b_total, b_sum = self._usage_summary(br.get("allLeaves") or br["leaves"])
                     branches_layout.append({
@@ -1730,7 +1768,8 @@ class SkillTreeCanvas(QWidget):
                         "total": br["total"], "visible": len(br["leaves"]),
                         "usageUsed": b_used, "usageTotal": b_total, "usageSum": b_sum,
                         "chip": QRectF(gx, gy, self.NODE_BRANCH_W, self.NODE_BRANCH_H),
-                        "leaves": leaves, "height": block_h, "open": grp_open,
+                        "leaves": leaves, "leafCols": cols, "leafRows": rows,
+                        "height": block_h, "open": grp_open,
                     })
                     gy += block_h + self.MAP_BRANCH_GAP
                 tree_w = max(tree_w, gx + self.NODE_BRANCH_W)
@@ -2361,11 +2400,18 @@ class SkillTreeCanvas(QWidget):
                     block_rect = block_rect.united(lr)
                 if not clip.intersects(block_rect):
                     continue
-                # 分组节点 → 叶列
+                # 分组节点 → 叶列：第一列由分组节点扇出，第二/三列由同一行左侧叶水平接出来
                 if bl["leaves"]:
+                    rows = int(bl.get("leafRows") or len(bl["leaves"]))
                     y1 = chip.center().y()
-                    for leaf, lr in bl["leaves"]:
-                        self._link(p, chip.right(), y1, lr.left(), lr.center().y(), accent, alpha=75)
+                    for idx, (_leaf, lr) in enumerate(bl["leaves"]):
+                        if rows and idx >= rows:
+                            prev = bl["leaves"][idx - rows][1]
+                            self._link(p, prev.right(), prev.center().y(),
+                                       lr.left(), lr.center().y(), accent, alpha=70)
+                        else:
+                            self._link(p, chip.right(), y1, lr.left(), lr.center().y(),
+                                       accent, alpha=75)
                 if hot and bl.get("usageTotal", 0) > 0:
                     if self._heat_mode == "failure":
                         cnt_text = "失败 %d/%d · 合计 %s" % (
@@ -2568,24 +2614,42 @@ class SkillTreeCanvas(QWidget):
             if hit:
                 kind, obj, _ = hit
                 if kind == "pkg":
-                    if obj in self._collapsed:
+                    expanding = obj in self._collapsed
+                    if expanding:
                         self._collapsed.discard(obj)
                     else:
                         self._collapsed.add(obj)
                     self._hover_leaf = None
                     self.relayout(force=True)
+                    if expanding:
+                        col = next((c for c in self._layout.get("columns") or []
+                                    if c["pkg"]["key"] == obj), None)
+                        if col is not None:
+                            self.scrollRequested.emit(int(max(0.0, col["rect"].top() - 10.0)))
                     self.detailChanged.emit(self._selected_leaf)
                     return
                 if kind == "branch":
                     # 架构视图里点分组节点＝展开/收纳该组的叶列；能力包视图的分支节点没有这个键，点了不响应。
                     gkey = obj.get("groupKey") if isinstance(obj, dict) else None
                     if gkey:
-                        if gkey in self._expanded_groups:
-                            self._expanded_groups.discard(gkey)
-                        else:
+                        expanding = gkey not in self._expanded_groups
+                        if expanding:
                             self._expanded_groups.add(gkey)
+                        else:
+                            self._expanded_groups.discard(gkey)
                         self._hover_leaf = None
                         self.relayout(force=True)
+                        if expanding:
+                            top = None
+                            for c in self._layout.get("columns") or []:
+                                for bl in c["branches"]:
+                                    if bl.get("groupKey") == gkey:
+                                        top = bl["chip"].top()
+                                        break
+                                if top is not None:
+                                    break
+                            if top is not None:
+                                self.scrollRequested.emit(int(max(0.0, top - 8.0)))
                         self.detailChanged.emit(self._selected_leaf)
                         return
                 if kind == "leaf":

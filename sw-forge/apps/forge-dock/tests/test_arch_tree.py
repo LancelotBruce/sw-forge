@@ -26,6 +26,8 @@ if str(APPS) not in sys.path:
 
 from PySide6.QtGui import QPixmap, QImage, QPainter, QColor  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 
 import skilltree  # noqa: E402
 
@@ -300,15 +302,44 @@ def main() -> int:
     check(abs(cols2b["L3"]["rect"].left() - cols2b["L2"]["rect"].left()) < 1,
           "长出叶列后左侧层节点仍应左对齐")
     check(canvas.height() > 400, "长叶列后画布应变高：%d" % canvas.height())
-    ys = [round(r.top(), 1) for _lf, r in g0["leaves"]]
-    check(len(ys) == len(set(ys)), "同组叶应纵向排开，不能叠在同一 y：%s" % ys[:6])
+    # 展开的细分分组默认按 2 或 3 列网格铺开，同一组叶块要一屏放得下，不叠在一起。
+    check(g0.get("leafCols") in (2, 3), "展开分组叶未分 2/3 列：%s" % g0.get("leafCols"))
+    check(g0.get("leafRows", 0) * g0.get("leafCols", 0) >= len(g0["leaves"]),
+          "叶网格行列容量不足：%s×%s < %d" % (g0.get("leafRows"), g0.get("leafCols"), len(g0["leaves"])))
+    leaf_xs = sorted({round(r.left(), 1) for _lf, r in g0["leaves"]})
+    leaf_ys = sorted({round(r.top(), 1) for _lf, r in g0["leaves"]})
+    check(len(leaf_xs) == g0.get("leafCols") and len(leaf_ys) == g0.get("leafRows"),
+          "叶列数/行数与网格不一致：x=%s y=%s" % (leaf_xs, leaf_ys))
+    check(len({(round(r.left(), 1), round(r.top(), 1)) for _lf, r in g0["leaves"]})
+          == len(g0["leaves"]), "同组叶矩形发生重叠")
+    block_h = max(r.bottom() for _lf, r in g0["leaves"]) - g0["chip"].top()
+    check(block_h <= 900 - 24, "展开后的叶块超出一屏高度：%.1f px" % block_h)
     canvas._expanded_groups.clear()
     canvas.relayout(force=True)
     check(not any(b["leaves"] for c in canvas._layout["columns"] for b in c["branches"]),
           "收回去后不该还有叶")
 
-    # 再展开一列（SH）：两层子树都在右侧，画布高度继续增加，左侧层仍对齐
+    # 点开分组时发出向上定格信号，锚在分组节点顶部附近，方便外层滚动区把它贴到视口顶端。
+    canvas._collapsed.discard("L2")
+    canvas._expanded_groups.clear()
+    canvas.relayout(force=True)
+    scrolls = []
+    canvas.scrollRequested.connect(lambda y: scrolls.append(int(y)))
+    chip_click = next(c for c in canvas._layout["columns"] if c["pkg"]["key"] == "L2")["branches"][0]["chip"]
+    QTest.mouseClick(canvas, Qt.LeftButton, Qt.NoModifier, chip_click.center().toPoint())
+    check(bool(scrolls), "点开分组没有发出向上定格请求")
+    if scrolls:
+        check(abs(scrolls[-1] - max(0.0, chip_click.top() - 8.0)) <= 2.0,
+              "分组展开定格位置不对：%s vs %.1f" % (scrolls[-1], chip_click.top()))
+    canvas._expanded_groups.clear()
+    canvas._collapsed.discard("L2")
+    canvas.relayout(force=True)
+
+    # 再展开一列（SH）并重新打开 L2 首组：两层子树都在右侧，画布高度继续增加，左侧层仍对齐
     height_before_sh = canvas.height()
+    l2_gkey = next(c for c in canvas._layout["columns"] if c["pkg"]["key"] == "L2"
+                   and c["branches"])["branches"][0]["groupKey"]
+    canvas._expanded_groups.add(l2_gkey)
     canvas._collapsed.discard("SH")
     canvas.relayout(force=True)
     two_w = canvas.content_width()
@@ -316,14 +347,26 @@ def main() -> int:
     check(canvas.height() > height_before_sh, "两层展开后画布应变高：%d → %d"
           % (height_before_sh, canvas.height()))
     cols2 = {c["pkg"]["key"]: c for c in canvas._layout["columns"]}
-    ys = [round(r.top(), 1) for _lf, r in cols2["L2"]["branches"][0]["leaves"]]
-    check(len(ys) == len(set(ys)), "同组叶应纵向排开，不能叠在同一 y：%s" % ys[:6])
+    l2_first = cols2["L2"]["branches"][0]
+    check(len({round(r.left(), 1) for _lf, r in l2_first["leaves"]}) in (2, 3),
+          "展开两层后 L2 首组仍应为 2/3 列：%s"
+          % {round(r.left(), 1) for _lf, r in l2_first["leaves"]})
 
     # 展开全部：六层都长出来，画布往右加宽、往下加深，离屏绘制不抛异常。
     canvas.set_collapsed_all(False)
     cols3 = canvas._layout["columns"]
     check(all(c["branches"] for c in cols3), "展开全部后每层都该有分组")
     check(all(b["leaves"] for c in cols3 for b in c["branches"]), "展开全部后每组都该有叶")
+    bad_grid = []
+    for c in cols3:
+        for b in c["branches"]:
+            n_leaf = len(b["leaves"])
+            if not (b.get("leafCols") in (2, 3) or (n_leaf == 1 and b.get("leafCols") == 1)):
+                bad_grid.append("%s/%s leafCols=%s n=%d" % (
+                    c["pkg"]["key"], b["branch"], b.get("leafCols"), n_leaf))
+            elif max(r.bottom() for _lf, r in b["leaves"]) - b["chip"].top() > 900 - 24:
+                bad_grid.append("%s/%s 叶块超一屏" % (c["pkg"]["key"], b["branch"]))
+    check(not bad_grid, "全展开时存在非 2/3 列或超一屏分组：%s" % bad_grid[:4])
     check(canvas.height() > 800, "全展开画布高度异常：%d" % canvas.height())
     full_h = canvas.height()
     full_w = canvas.content_width()
