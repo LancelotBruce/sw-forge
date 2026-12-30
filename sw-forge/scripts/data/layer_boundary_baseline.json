@@ -6,7 +6,7 @@
     "l2ToCom": 0,
     "shToCom": 0,
     "l1ToBusinessSh": 0,
-    "l1DomainBusinessSh": 7,
+    "l1DomainBusinessSh": 0,
     "l2SameLayer": 0,
     "gwCrossLayer": 2
   },
@@ -82,6 +82,48 @@
       "site": "packages/feature/py/ops_hole_wizard.py:165",
       "mod": "ops_hole_std",
       "reason": "借 GB 孔标准表（同域，带 noqa: F401）"
+    },
+    {
+      "cat": "l1DomainBusinessSh",
+      "site": "packages/core/py/sw_drawing.py:22",
+      "mod": "drawing_dim_text",
+      "reason": "L1 出图实现直接复用「尺寸→文本」纯函数；归位路线：排版调用上提到 ops_drawing，L1 只留 COM 采集与视图定位（归位需动 L1/L2 接口，与契约 op 语义段一起做，省一次返工）"
+    },
+    {
+      "cat": "l1DomainBusinessSh",
+      "site": "packages/core/py/sw_drawing.py:23",
+      "mod": "drawing_layout_fit",
+      "reason": "L1 出图实现直接调用视图间距拟合纯函数；归位路线：拟合结果由 L2 算好再传入，L1 不做排版决策（归位需动 L1/L2 接口，与契约 op 语义段一起做，省一次返工）"
+    },
+    {
+      "cat": "l1DomainBusinessSh",
+      "site": "packages/core/py/sw_drawing.py:816",
+      "mod": "drawing_params",
+      "reason": "函数内延迟 import，只借 parse_scale/scale_ratio 折叠比例；归位路线：比例折算上提到 ops 层，L1 只收已折好的比例串（归位需动 L1/L2 接口，与契约 op 语义段一起做，省一次返工）"
+    },
+    {
+      "cat": "l1DomainBusinessSh",
+      "site": "packages/core/py/sw_drawing_anno.py:59",
+      "mod": "drawing_dim_text",
+      "reason": "标注实现就地排版尺寸文本；归位路线：把「尺寸→文本」入参化，排版由 L2 出，L1 只下发几何读数（归位需动 L1/L2 接口，与契约 op 语义段一起做，省一次返工）"
+    },
+    {
+      "cat": "l1DomainBusinessSh",
+      "site": "packages/core/py/sw_drawing_anno.py:60",
+      "mod": "drawing_dim_layout",
+      "reason": "标注实现调用尺寸布局纯函数决定摆放；归位路线：布局结果由 L2 预计算后作为入参下发（归位需动 L1/L2 接口，与契约 op 语义段一起做，省一次返工）"
+    },
+    {
+      "cat": "l1DomainBusinessSh",
+      "site": "packages/core/py/sw_drawing_anno.py:61",
+      "mod": "drawing_layout_fit",
+      "reason": "标注实现调用视图拟合纯函数；归位路线：同尺寸布局，拟合结果入参化后 L1 不再依赖业务 SH（归位需动 L1/L2 接口，与契约 op 语义段一起做，省一次返工）"
+    },
+    {
+      "cat": "l1DomainBusinessSh",
+      "site": "packages/core/py/sw_feature.py:5",
+      "mod": "build_spec",
+      "reason": "L1 特征实现复用 build 步骤 schema 校验；归位路线：校验上提到 ops_build/ops_feature，L1 只保留特征级常量（归位需动 L1/L2 接口，与契约 op 语义段一起做，省一次返工）"
     }
   ]
 }
