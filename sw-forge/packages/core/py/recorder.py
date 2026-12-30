@@ -378,7 +378,8 @@ def _brief_result(op, reply):
                 out["receipt"] = keep_receipt
     elif op == "verify_delivery":
         for key in ("path", "sha256", "size", "mtime", "reopened", "verdict",
-                    "receiptFile", "receiptFileError", "code", "rel_tol", "bbox_tol_mm"):
+                    "receiptFile", "receiptFileError", "code", "rel_tol", "bbox_tol_mm",
+                    "reopenSkipped", "reopenReuse", "drawingVerify"):
             if data.get(key) is not None:
                 out[key] = data[key]
         checks = data.get("checks")

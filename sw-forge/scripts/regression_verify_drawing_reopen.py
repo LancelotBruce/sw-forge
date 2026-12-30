@@ -29,6 +29,7 @@ for _p in (str(CORE_PY), str(DRAWING_PY)):
 import drawing_delivery as dd  # noqa: E402
 import forge_server  # noqa: E402,F401
 import ops_delivery  # noqa: E402
+import recorder  # noqa: E402
 import sw_com  # noqa: E402
 from forge_fakes import expect  # noqa: E402 统一断言（scripts/ 在 sys.path[0]）
 
@@ -56,6 +57,35 @@ def test_drawing_review_loader():
     expect(summary.get("performed") and summary.get("status") == "pass", summary)
     expect(summary.get("errors") == 0 and summary.get("warnings") == 0, summary)
     expect(summary.get("checks", {}).get("dimensionText", {}).get("status") == "pass", summary)
+
+
+def test_recorder_keeps_drawing_verify_summary():
+    """run 日志摘要必须保留 drawingVerify，否则 delivery_audit fresh_verify 永远判缺回执。"""
+    dv = {
+        "schema": dd.SCHEMA, "performed": True, "status": "pass",
+        "dimensionCountBefore": 12, "dimensionCountAfter": 12,
+        "dimensionTextsMatch": True, "dimensionValuesMatch": True,
+        "dimensionPositionsMatch": True, "rawTokenCount": 0, "viewsMatch": True,
+        "reviewPerformed": True, "reviewStatus": "pass",
+        "reviewErrors": 0, "reviewWarnings": 0, "reviewPartial": False,
+    }
+    brief = recorder._brief_result("verify_delivery", {
+        "ok": True,
+        "data": {
+            "path": "T42_draw_reopen_01.SLDDRW", "sha256": "abc", "size": 1,
+            "mtime": 1, "reopened": True, "verdict": "pass",
+            "reopenSkipped": False,
+            "reopenReuse": {"reopened": True, "verdict": "pass"},
+            "drawingVerify": dv,
+            "checks": [{"id": "drawing_review", "ok": True, "status": "pass"}],
+        },
+    })
+    expect(isinstance(brief.get("drawingVerify"), dict), brief)
+    expect(brief["drawingVerify"].get("reviewPerformed") is True, brief)
+    expect(brief["drawingVerify"].get("status") == "pass", brief)
+    expect(brief.get("reopenReuse", {}).get("reopened") is True, brief)
+    ok, detail = ops_delivery._drawing_verify_receipt_ok(brief)
+    expect(ok, "录制摘要应可直接通过工程图重开复核判据：%s" % detail)
 
 
 def test_compare_snapshots():
@@ -343,6 +373,7 @@ def test_reuse_decision_drawing_requires_drawing_verify():
 def main():
     test_compare_snapshots()
     test_drawing_review_loader()
+    test_recorder_keeps_drawing_verify_summary()
     test_verify_delivery_drawing_success_and_failure()
     test_audit_requires_drawing_reopen_receipt()
     test_reuse_decision_drawing_requires_drawing_verify()
