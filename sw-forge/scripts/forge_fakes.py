@@ -384,6 +384,8 @@ class Body(_Base):
         self.hidden = bool(hidden)
         self.type_id = int(type_id)
         self.hide_calls: List[bool] = []
+        self.select_calls: List[Tuple[str, bool, int]] = []
+        self.owner: Any = None
         self.edges = list(edges)
         self.faces = list(faces)
         self.is_solid = is_solid
@@ -398,6 +400,26 @@ class Body(_Base):
 
     def IsSolid(self) -> bool:
         return self.is_solid
+
+    # ---- 选择（口径与 Feature 一致：记录成员名、append、mark） ----
+    def Select(self, append: bool = False, mark: int = 0) -> bool:
+        self.select_calls.append(("Select", bool(append), int(mark)))
+        self._register_selection(append)
+        return True
+
+    def Select2(self, append: bool, mark: int) -> bool:
+        self.select_calls.append(("Select2", bool(append), int(mark)))
+        self._register_selection(append)
+        return True
+
+    def Select4(self, append: bool, callout=None) -> bool:
+        self.select_calls.append(("Select4", bool(append), 0))
+        self._register_selection(append)
+        return True
+
+    def _register_selection(self, append: bool) -> None:
+        if self.owner is not None:
+            self.owner._add_selection(self, replace=not append)
 
     def GetFaceCount(self) -> int:
         return int(self.face_count) if self.face_count is not None else len(self.faces)
@@ -657,6 +679,30 @@ class FeatMgr(_Base):
             Feature(f"{prefix}{n}", kind, instances=instances))
         if profile is not None:
             feat._link_subs([profile])
+        return feat
+
+    def GetFeatureCount(self, *args) -> int:
+        self.calls.add("GetFeatureCount", *args)
+        return self._owner.GetFeatureCount()
+
+    def InsertMoveCopyBody2(self, *args) -> Feature:
+        """实体移动/复制：前 10 参是平移+欧拉角+中心（米/弧度），args[10] 复制标志、args[11] 份数。
+
+        复制时按选中实体新增等价实体（真 API 是同一份几何多出实体），并清空选择集。
+        """
+        self.calls.add("InsertMoveCopyBody2", *args)
+        doc = self._owner
+        is_copy = bool(args[10]) if len(args) > 10 else False
+        num = int(args[11]) if len(args) > 11 else 1
+        picked = [o for o in doc.selected_objects if isinstance(o, Body)]
+        feat = self._emit("实体-移动/复制", "MoveCopyBody")
+        if is_copy and picked:
+            for src in picked:
+                for _ in range(max(num, 1)):
+                    doc.bodies = list(doc.bodies or []) + [Body(
+                        is_solid=src.is_solid, volume_mm3=src.volume_mm3,
+                        box_mm=src.box_mm, name=src.Name)]
+        doc.ClearSelection2(True)
         return feat
 
     def GetFeatures(self, visible_only: bool = True) -> List[Feature]:
@@ -1130,6 +1176,8 @@ class Doc(_Base):
         self.surface_bodies = surface_bodies
         # 需要「带具体面/外观的实体」时传 bodies；传了就不再用条数造空体
         self.bodies: Optional[List["Body"]] = list(bodies) if bodies is not None else None
+        for body in self.bodies or []:
+            body.owner = self
         self.volume_mm3 = volume_mm3
         self.volume_engine: Optional[VolumeEngine] = None
         self.mass = Mass(mass_kg=mass_kg, volume_mm3=volume_mm3)
