@@ -50,6 +50,9 @@ def _rect_entities():
 def _part(**kw):
     kw.setdefault("title", "ChainPart")
     kw.setdefault("box_mm", BOX)
+    # 实体必须是"真有 12 条棱的盒体"：圆角那站靠 SelectByRay 打射线拾边，
+    # 实体没有边就等于射线永远打空（以前替身会凭包围盒凭空造一条边，测不出真问题）。
+    kw.setdefault("bodies", [fakes.box_body(BOX)])
     return fakes.part_doc(**kw)
 
 

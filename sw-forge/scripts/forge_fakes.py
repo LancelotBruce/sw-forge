@@ -66,9 +66,11 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 __all__ = [
     "FakeMissing", "Calls", "patched", "expect", "expect_close", "mm", "m_to_mm",
+    "nearest_point_mm",
     "Variant", "Feature", "Body", "Face", "Edge", "Vertex", "Curve", "Surface",
     "Mass", "Ext", "SelMgr", "FeatMgr", "SketchMgr", "Sheet", "View",
     "Doc", "Sw", "part_doc", "drawing_doc", "asm_doc", "QUIRK_REGISTRY",
+    "box_body",
     "add_feature", "append_feature", "has_feature", "drop_feature", "feature_names",
 ]
 
@@ -100,6 +102,26 @@ def mm(value_mm: float) -> float:
 def m_to_mm(value_m: Optional[float]) -> Optional[float]:
     """米 → 毫米；None 原样透传。"""
     return None if value_m is None else float(value_m) * 1000.0
+
+
+def nearest_point_mm(edge: "Edge", point_mm: Iterable[float]) -> List[float]:
+    """线段口径：边上离 `point_mm` 最近的点（mm），按端点夹紧。
+
+    这是本项目的便利函数，不是 SW API（SW 只有 `GetClosestPointOn`，入参米）。
+    圆边/圆弧边不走直线投影：圆弧最近点要解二次方程，而 SW 的取点约定我们
+    还没实机测过，宁可直接抛错也不编造一个坐标。
+    """
+    if getattr(edge, "is_circle", False):
+        raise RuntimeError("圆边没有直线最近点口径（未实测 SW 取点约定）")
+    a = tuple(float(v) for v in edge.start_mm)
+    b = tuple(float(v) for v in edge.end_mm)
+    ab = [b[i] - a[i] for i in range(3)]
+    denom = sum(v * v for v in ab)
+    if denom <= 1e-18:
+        return [a[0], a[1], a[2]]
+    t = sum((float(point_mm[i]) - a[i]) * ab[i] for i in range(3)) / denom
+    t = max(0.0, min(1.0, t))
+    return [a[i] + ab[i] * t for i in range(3)]
 
 
 class FakeMissing(AttributeError):
@@ -203,6 +225,9 @@ QUIRK_REGISTRY: Dict[str, str] = {
     "Surface.IsPlane/IsCylinder/IsCone/IsSphere/IsTorus/Identity": "属性不是方法，调用报 'bool' object is not callable",
     "Face.GetBox": "6 数 min/max 三元组，单位米",
     "Face.GetArea": "返回平方米（mm² ÷ 1e6）",
+    "ModelDoc2.GetBodies2": "body_type 0=实体、1=曲面体、其余（生产侧传 -1）=全给",
+    "ModelDocExtension.SelectByRay": "容差=线段到射线的垂距（只算起点前方），命中的是实体自身的边/面对象",
+    "SelectionMgr.GetSelectedObjectType3": "swSelectType_e：1=边、2=面（其余取值未实测）",
 }
 
 _UNSIGNED_MEMBER_ERROR = "非选择性的参数"
@@ -255,12 +280,17 @@ class Vertex(_Base):
 
 
 class Edge(_Base):
-    """边线替身。长度按毫米构造，`GetLength` 返回米（复刻真实单位约定）。"""
+    """边线替身。长度按毫米构造，`GetLength` 返回米（复刻真实单位约定）。
+
+    `label` 只给回归脚本断言"命中了哪条边"用（真实 SW 没有这个名字）；
+    相邻面用 `adjacent_faces` 显式给，没给就抛 RuntimeError，不静默返回空表。
+    """
 
     def __init__(self, index: int = 0, length_mm: float = 10.0,
                  start_mm: Iterable[float] = (0, 0, 0), end_mm: Iterable[float] = (0, 0, 10),
                  is_circle: bool = False, diameter_mm: Optional[float] = None,
-                 selectable: bool = True, calls: Optional[Calls] = None):
+                 selectable: bool = True, calls: Optional[Calls] = None,
+                 label: str = "", adjacent_faces: Optional[Iterable["Face"]] = None):
         self.index = index
         self.length_mm = length_mm
         self.start_mm = tuple(start_mm)
@@ -269,8 +299,14 @@ class Edge(_Base):
         self.diameter_mm = diameter_mm
         self.selectable = selectable
         self.selected = False
+        self.label = label
+        self.adjacent_faces = None if adjacent_faces is None else list(adjacent_faces)
+        self.owner: Any = None
         self.select_calls: List[Tuple[Any, ...]] = []
         self.calls = calls or Calls()
+
+    def __repr__(self) -> str:  # 断言失败时能一眼看出是哪条边
+        return f"Edge({self.label or self.index})"
 
     def GetLength(self) -> float:
         return mm(self.length_mm)
@@ -284,23 +320,47 @@ class Edge(_Base):
     def GetEndVertex(self) -> Vertex:
         return Vertex(self.end_mm)
 
+    def GetClosestPointOn(self, x, y, z) -> List[float]:
+        """边上离该点最近的点：入参米，出参 4 个数（x,y,z 米 + 0.0）。"""
+        self.calls.add("GetClosestPointOn", x, y, z)
+        p = nearest_point_mm(self, [m_to_mm(x), m_to_mm(y), m_to_mm(z)])
+        return [mm(p[0]), mm(p[1]), mm(p[2]), 0.0]
+
+    def GetTwoAdjacentFaces2(self) -> List["Face"]:
+        """边两侧的面。没显式构造相邻面就抛错，避免"读到空表"混成正常口径。"""
+        self.calls.add("GetTwoAdjacentFaces2")
+        if self.adjacent_faces is None:
+            raise RuntimeError("这个边没有相邻面（构造时传 adjacent_faces）")
+        return list(self.adjacent_faces)
+
     def Select2(self, append, mark) -> bool:
         self.select_calls.append(("Select2", append, mark))
         self.calls.add("Select2", append, mark)
         self.selected = self.selectable
+        if self.selectable:
+            self._register_selection(append)
         return self.selectable
 
     def Select4(self, append, callout) -> bool:
         self.select_calls.append(("Select4", append, callout))
         self.calls.add("Select4", append, callout)
         self.selected = self.selectable
+        if self.selectable:
+            self._register_selection(append)
         return self.selectable
 
     def Select(self, append=False) -> bool:
         self.select_calls.append(("Select", append))
         self.calls.add("Select", append)
         self.selected = self.selectable
+        if self.selectable:
+            self._register_selection(append)
         return self.selectable
+
+    def _register_selection(self, append: bool) -> None:
+        """选中后写进所属文档的选择集（真实 SW 的 Select2/4 就是干这个）。"""
+        if self.owner is not None:
+            self.owner._add_selection(self, replace=not append)
 
 
 class Surface(_Base):
@@ -343,7 +403,8 @@ class Face(_Base):
                  box_mm: Optional[Iterable[float]] = None,
                  normal: Iterable[float] = (1.0, 0.0, 0.0),
                  material: Any = None, surface_kind: str = "",
-                 identity: Optional[int] = None, name: str = ""):
+                 identity: Optional[int] = None, name: str = "",
+                 feature: Optional["Feature"] = None):
         self.name = name
         self.edges = list(edges)
         self.is_cylinder = is_cylinder
@@ -354,6 +415,11 @@ class Face(_Base):
         self.material = material
         self.surface_kind = surface_kind
         self.identity = identity
+        self.feature = feature
+
+    def GetFeature(self) -> Optional["Feature"]:
+        """面所属特征。真实 SW 取到的是那个特征；没构造就返回 None（无父特征的自由面）。"""
+        return self.feature
 
     def GetEdges(self) -> List[Edge]:
         return list(self.edges)
@@ -472,6 +538,102 @@ class Body(_Base):
             lo, hi = self.box_mm[axis], self.box_mm[axis + 3]
             pick.append(mm(hi if d[axis] > 0 else lo))
         return (True, pick[0], pick[1], pick[2])
+
+
+def _unit(v: Iterable[float]) -> List[float]:
+    vals = [float(x) for x in v]
+    n = math.sqrt(sum(x * x for x in vals)) or 1.0
+    return [x / n for x in vals]
+
+
+def segment_ray_dist_mm(a: Iterable[float], b: Iterable[float],
+                        origin_mm: Iterable[float], direction: Iterable[float]) -> float:
+    """线段到射线（起点 + 单位方向，只朝前）的最近距离（mm）。
+
+    这就是 `SelectByRay` 的 `radius` 口径：**到射线的垂距**，而且只算射线前方
+    （起点身后的实体打不到）。两支点：①`_edge_pick_info` 的注释明确写了
+    "originDistMm 是沿射线前进方向的距离，与 ray_radius_mm（射线垂距容差）
+    不是一个口径"；②`sw_feature.fillet` 用"斜向射线对准边中点 + 1mm 容差"，
+    按起点距离算需要 5mm 才命中，与生产实际回包不符。
+    """
+    a = [float(v) for v in a]
+    b = [float(v) for v in b]
+    p = [float(v) for v in origin_mm]
+    d = _unit(direction)
+    ab = [b[i] - a[i] for i in range(3)]
+    ap = [a[i] - p[i] for i in range(3)]
+    s0 = sum(ap[i] * d[i] for i in range(3))
+    s1 = s0 + sum(ab[i] * d[i] for i in range(3))
+    nab2 = sum(v * v for v in ab)
+    nap2 = sum(v * v for v in ap)
+    abap = sum(ab[i] * ap[i] for i in range(3))
+    dad = sum(ab[i] * d[i] for i in range(3))
+    # 垂直距离平方 f(u) = A u² + B u + C
+    qua = nab2 - dad * dad
+    qub = 2.0 * (abap - s0 * dad)
+    cands = [0.0, 1.0]
+    if abs(s1 - s0) > 1e-12:
+        u_zero = -s0 / (s1 - s0)          # 越过分界 s=0 的位置
+        if 0.0 <= u_zero <= 1.0:
+            cands.append(u_zero)
+    if qua > 1e-18:
+        u_min = -qub / (2.0 * qua)        # 垂距极小的位置
+        if 0.0 <= u_min <= 1.0:
+            cands.append(u_min)
+    best = float("inf")
+    for u in cands:
+        q = [a[i] + ab[i] * u for i in range(3)]
+        vec = [q[i] - p[i] for i in range(3)]
+        s = sum(vec[i] * d[i] for i in range(3))
+        if s < 0.0:                        # 起点身后：按到起点的直线距离
+            dist = math.sqrt(sum(v * v for v in vec))
+        else:                              # 前方：到射线的垂距
+            dist = math.sqrt(max(0.0, sum(v * v for v in vec) - s * s))
+        best = min(best, dist)
+    return best
+
+
+def box_body(box_mm: Iterable[float], label_prefix: str = "") -> Body:
+    """按包围盒造一个"长方体实体"替身：12 条直线边 + 6 个平面。
+
+    给需要"射线真能打到实体棱上"的回归脚本用。盒里的角点就是真实几何，
+    不让替身凭包围盒凭空造一条几何未知的边——那样 `SelectByRay` 命中与否
+    就与被测代码无关了。`label` 供断言"命中了哪条边"（真实 SW 没有这个名字）。
+    """
+    x0, y0, z0, x1, y1, z1 = (float(v) for v in box_mm[:6])
+    pairs = [
+        # 沿 Z 的 4 条竖棱
+        ((x0, y0, z0), (x0, y0, z1)), ((x1, y0, z0), (x1, y0, z1)),
+        ((x1, y1, z0), (x1, y1, z1)), ((x0, y1, z0), (x0, y1, z1)),
+        # 沿 X 的 4 条
+        ((x0, y0, z0), (x1, y0, z0)), ((x0, y1, z0), (x1, y1, z0)),
+        ((x0, y0, z1), (x1, y0, z1)), ((x0, y1, z1), (x1, y1, z1)),
+        # 沿 Y 的 4 条
+        ((x0, y0, z0), (x0, y1, z0)), ((x1, y0, z0), (x1, y1, z0)),
+        ((x0, y0, z1), (x0, y1, z1)), ((x1, y0, z1), (x1, y1, z1)),
+    ]
+    edges = []
+    for i, (a, b) in enumerate(pairs):
+        length = math.sqrt(sum((b[k] - a[k]) ** 2 for k in range(3)))
+        edges.append(Edge(index=i, label=f"{label_prefix}e{i}", length_mm=length,
+                          start_mm=a, end_mm=b, adjacent_faces=[]))
+    faces = [
+        Face(area_mm2=(y1 - y0) * (z1 - z0), box_mm=(x0, y0, z0, x0, y1, z1),
+             normal=(-1.0, 0.0, 0.0), surface_kind="plane", name="x-"),
+        Face(area_mm2=(y1 - y0) * (z1 - z0), box_mm=(x1, y0, z0, x1, y1, z1),
+             normal=(1.0, 0.0, 0.0), surface_kind="plane", name="x+"),
+        Face(area_mm2=(x1 - x0) * (z1 - z0), box_mm=(x0, y0, z0, x1, y0, z1),
+             normal=(0.0, -1.0, 0.0), surface_kind="plane", name="y-"),
+        Face(area_mm2=(x1 - x0) * (z1 - z0), box_mm=(x0, y1, z0, x1, y1, z1),
+             normal=(0.0, 1.0, 0.0), surface_kind="plane", name="y+"),
+        Face(area_mm2=(x1 - x0) * (y1 - y0), box_mm=(x0, y0, z0, x1, y1, z0),
+             normal=(0.0, 0.0, -1.0), surface_kind="plane", name="z-"),
+        Face(area_mm2=(x1 - x0) * (y1 - y0), box_mm=(x0, y0, z1, x1, y1, z1),
+             normal=(0.0, 0.0, 1.0), surface_kind="plane", name="z+"),
+    ]
+    volume = (x1 - x0) * (y1 - y0) * (z1 - z0)
+    return Body(edges=edges, faces=faces, is_solid=True, volume_mm3=volume,
+                box_mm=(x0, y0, z0, x1, y1, z1))
 
 
 class Mass(_Base):
@@ -645,6 +807,23 @@ class SelMgr(_Base):
         rows = self._owner.selected_objects
         expect(0 <= index - 1 < len(rows), f"选中对象第 {index} 个不存在（共 {len(rows)} 个）")
         return rows[index - 1]
+
+    def GetSelectedObjectType3(self, index: int, mark: int = -1) -> int:
+        """选中对象的 swSelectType_e：1=边、2=面。
+
+        只登记这两种：`_pick_edges_by_ray` 用 `!= 1` 跳过非边实体，边/面之外
+        （实体、特征、草图）的枚举值我们没实机核过，直接抛错，不猜数字。
+        """
+        self.calls.add("GetSelectedObjectType3", index, mark)
+        rows = self._owner.selected_objects
+        expect(0 <= index - 1 < len(rows), f"选中对象第 {index} 个不存在（共 {len(rows)} 个）")
+        obj = rows[index - 1]
+        kinds = ((Edge, 1), (Face, 2))
+        for cls, value in kinds:
+            if isinstance(obj, cls):
+                return value
+        raise RuntimeError(
+            f"GetSelectedObjectType3 未登记 {type(obj).__name__} 的 swSelectType_e 取值")
 
     def ClearSelection2(self, all_flag: bool = True) -> bool:
         self.calls.add("ClearSelection2", all_flag)
@@ -1014,6 +1193,8 @@ class Ext(_Base):
         self.calls = owner.calls
         self.select_by_id_calls: List[Tuple[Any, ...]] = []
         self.select_by_ray_calls: List[Tuple[Any, ...]] = []
+        # 每条射线一条回执：起点/容差/命中的边或面/跳过（无最近点口径的圆边）
+        self.ray_receipts: List[Dict[str, Any]] = []
         # None = 按名字自动判定（能对上文档里的特征/基准面就算选中）；
         # True/False = 强制成功/失败，供"选不中"这类分支用
         self.select_result: Optional[bool] = None
@@ -1021,6 +1202,27 @@ class Ext(_Base):
         self.save_errors = 0
         self.save_warnings = 0
         self.write_paths: List[str] = []
+        # 持久引用：真实 SW 给的是 Byte 数组，跨会话/id 稳定；替身按对象身份记账
+        self.persist_registry: Dict[bytes, Any] = {}
+
+    def GetPersistReference3(self, obj: Any) -> List[int]:
+        """给对象发一串可复用的持久引用字节。同一对象多次调用返回同一串。"""
+        self.calls.add("GetPersistReference3")
+        for raw, kept in self.persist_registry.items():
+            if kept is obj:
+                return list(raw)
+        raw = bytes([0x50, 0x52, len(self.persist_registry) & 0xFF])
+        self.persist_registry[raw] = obj
+        return list(raw)
+
+    def GetObjectByPersistReference3(self, raw: Any, err: Any = None) -> Any:
+        """按持久引用取回对象；对不上返回 None（真实 SW 也是空返回 + 错误码）。"""
+        self.calls.add("GetObjectByPersistReference3")
+        try:
+            key = bytes(int(v) & 0xFF for v in list(raw))
+        except Exception:  # noqa: BLE001
+            key = bytes(raw or b"")
+        return self.persist_registry.get(key)
 
     def SelectByID2(self, name=None, type_name=None, *args):
         self.select_by_id_calls.append((name, type_name) + args)
@@ -1040,34 +1242,84 @@ class Ext(_Base):
                     append=False, mark=0, option=0):
         """11 参口径（本机实测）。type_wanted: 1=边、2=面。
 
-        射线命中与否按"点在不在实体包围盒里"判：在盒内算命中，返回对应
-        边/面替身并进选择集；不在盒内返回 False（真实 SW 打空的光标不回包）。
+        边的命中口径是**线段到射线的垂距 ≤ 容差**（只算射线前方），见
+        `segment_ray_dist_mm`：生产的射线是"从起点外侧斜着对准目标"，
+        按到起点的距离算会系统性漏命中。注意 `originDistMm`（起点到边的
+        直线距离）是另一个口径，用于候选回执，不能拿来判命中。
+        命中的是**实体自己的边/面对象**（真实 SW 选中的就是那个实体）。
         """
         self.select_by_ray_calls.append((x, y, z, dx, dy, dz, radius,
                                          type_wanted, append, mark, option))
         self.calls.add("SelectByRay", type_wanted, append)
-        p_mm = [float(x) * 1000.0, float(y) * 1000.0, float(z) * 1000.0]
-        d = [float(dx), float(dy), float(dz)]
+        origin_mm = [m_to_mm(x), m_to_mm(y), m_to_mm(z)]
+        radius_mm = m_to_mm(radius)
+        bodies = list(self._owner.GetBodies2(-1, True) or [])
+        if int(type_wanted) == 1:
+            hits, skipped = self._ray_edges(bodies, origin_mm, radius_mm, [dx, dy, dz])
+        else:
+            hits, skipped = self._ray_faces(bodies, origin_mm, [dx, dy, dz], radius_mm)
+        if not append:
+            self._owner.selected_objects = []
+            self._owner.selection_count = 0
+        for obj in hits:
+            # 真实 SW 选同一实体两次不会翻倍（按"边"去重，不是按射线点）
+            if any(obj is old for old in self._owner.selected_objects):
+                continue
+            self._owner._add_selection(obj)
+        self.ray_receipts.append({
+            "origin_mm": [round(v, 6) for v in origin_mm],
+            "radius_mm": radius_mm,
+            "type_wanted": int(type_wanted),
+            "append": bool(append),
+            "hits": [self._label_of(o) for o in hits],
+            "count": len(hits),
+            "skipped": skipped,
+        })
+        return bool(hits)
+
+    @staticmethod
+    def _label_of(obj: Any) -> str:
+        return getattr(obj, "label", "") or f"{type(obj).__name__}#{getattr(obj, 'index', '')}"
+
+    def _ray_edges(self, bodies, origin_mm, radius_mm, direction):
+        """边级射线命中：按"线段到射线的垂距 ≤ 容差"判（见 segment_ray_dist_mm）。
+
+        圆边跳过并记进 skipped：圆弧的最近点/垂距口径未实机核过，不编造。
+        """
+        hits, skipped = [], []
+        for body in bodies:
+            for edge in list(getattr(body, "edges", None) or []):
+                if getattr(edge, "is_circle", False):
+                    skipped.append(self._label_of(edge))
+                    continue
+                dist = segment_ray_dist_mm(edge.start_mm, edge.end_mm,
+                                           origin_mm, direction)
+                if dist <= radius_mm + 1e-6:
+                    hits.append(edge)
+        return hits, skipped
+
+    def _ray_faces(self, bodies, origin_mm, direction, radius_mm):
+        """面级射线命中：沿射线采样找面上/盒内落点（旧口径保留，供 feat_pick 类用）。"""
+        hits, skipped = [], []
+        d = [float(v) for v in direction]
         norm = math.sqrt(sum(v * v for v in d)) or 1.0
         d = [v / norm for v in d]
-        box = self._owner.box_mm
-        # 起点在实体外，沿射线方向采样找命中（真实 SW 是"射线打穿实体面"）
-        hit = False
-        if box:
+        faces = []
+        for body in bodies:
+            faces.extend(list(getattr(body, "faces", None) or []))
+        for face in faces:
+            box = getattr(face, "box_mm", None)
+            if not box:
+                skipped.append(self._label_of(face))
+                continue
+            lo, hi = box[:3], box[3:6]
             for step in range(0, 200):
                 t = step * 0.5
-                q = [p_mm[i] + d[i] * t for i in range(3)]
-                if all(box[i] <= q[i] <= box[i + 3] for i in range(3)):
-                    hit = True
-                    p_mm = q
+                q = [origin_mm[i] + d[i] * t for i in range(3)]
+                if all(lo[i] - radius_mm <= q[i] <= hi[i] + radius_mm for i in range(3)):
+                    hits.append(face)
                     break
-        if not hit:
-            return False
-        obj = (Edge(index=self._owner.selection_count + 1,
-                    start_mm=p_mm, end_mm=p_mm) if int(type_wanted) == 1
-               else Face(index=self._owner.selection_count + 1))
-        self._owner._add_selection(obj, replace=not append)
-        return True
+        return hits, skipped
 
     def CreateMassProperty(self) -> Mass:
         self.calls.add("CreateMassProperty")
@@ -1186,6 +1438,10 @@ class Doc(_Base):
         self.bodies: Optional[List["Body"]] = list(bodies) if bodies is not None else None
         for body in self.bodies or []:
             body.owner = self
+            for edge in getattr(body, "edges", []) or []:
+                edge.owner = self
+            for face in getattr(body, "faces", []) or []:
+                face.owner = self
         self.volume_mm3 = volume_mm3
         self.volume_engine: Optional[VolumeEngine] = None
         self.mass = Mass(mass_kg=mass_kg, volume_mm3=volume_mm3)
@@ -1239,8 +1495,13 @@ class Doc(_Base):
     def GetBodies2(self, body_type, visible_only) -> List[Body]:
         self.calls.add("GetBodies2", body_type, visible_only)
         if self.bodies is not None:
-            want_solid = body_type == 0
-            picked = [b for b in self.bodies if bool(b.is_solid) == want_solid]
+            # 0=只要实体、1=只要曲面体、其余（生产侧用 -1）=全给
+            if body_type == 0:
+                picked = [b for b in self.bodies if bool(b.is_solid)]
+            elif body_type == 1:
+                picked = [b for b in self.bodies if not bool(b.is_solid)]
+            else:
+                picked = list(self.bodies)
             # visible_only=True 时真 API 只给可见体；隐藏体由 HideBody 翻转
             return [b for b in picked if not b.hidden] if visible_only else picked
         return ([Body(is_solid=True, volume_mm3=self.volume_mm3, box_mm=self.box_mm)
@@ -1267,10 +1528,17 @@ class Doc(_Base):
         return self.selection_count
 
     def _add_selection(self, obj, replace: bool = False) -> None:
-        """进选择集：`replace=True` 时冲掉旧的（对应 append=False）。"""
+        """进选择集：`replace=True` 时冲掉旧的（对应 append=False）。
+
+        同一对象重复选中在真实 SW 里不会翻倍（选择集按实体去重），
+        所以这里也按 `is` 去重——否则"同一索引点两次"这种现场问题
+        会被替身顺手抹平，测不出来。
+        """
         if replace:
             self.selected_objects = []
             self.selection_count = 0
+        if any(obj is old for old in self.selected_objects):
+            return
         self.selected_objects.append(obj)
         self.selection_count = len(self.selected_objects)
 

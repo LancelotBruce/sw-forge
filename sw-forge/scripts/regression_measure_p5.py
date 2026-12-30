@@ -15,11 +15,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 CORE = os.path.join(ROOT, "packages", "core", "py")
 FEATURE = os.path.join(ROOT, "packages", "feature", "py")
-for path in (CORE, FEATURE):
+for path in (CORE, FEATURE, HERE):
     if path not in sys.path:
         sys.path.insert(0, path)
 
 import forge_server  # noqa: E402,F401
+import forge_fakes as fakes  # noqa: E402
 import mesh_geom as mg  # noqa: E402
 import ops_measure  # noqa: E402
 import ref_analysis as ra  # noqa: E402
@@ -314,116 +315,29 @@ def test_mass_inertia():
     assert "boom" in broken["inertia_warning"], broken
 
 
+def make_list_doc():
+    """`list_edges` 用的盒体：两条直边 + 一个 40000mm2 平面，全部来自统一替身层。"""
+    body = fakes.Body(
+        edges=[
+            fakes.Edge(index=0, start_mm=(0, 0, 0), end_mm=(20, 0, 0), length_mm=20.0),
+            fakes.Edge(index=1, start_mm=(0, 0, 0), end_mm=(0, 10, 0), length_mm=10.0),
+        ],
+        faces=[
+            fakes.Face(area_mm2=40000.0, box_mm=(-10, -10, -10, 10, 10, 10),
+                       normal=(0, 0, 1), surface_kind="plane", identity=4001),
+        ],
+        is_solid=True, box_mm=(-10, -10, -10, 10, 10, 10),
+    )
+    return fakes.Doc(kind="part", title="list_edges", bodies=[body],
+                     box_mm=(-10, -10, -10, 10, 10, 10))
+
+
 def test_list_edges():
-    class Vec:
-        def __init__(self, vals):
-            self.vals = vals
-
-        def __iter__(self):
-            return iter(self.vals)
-
-    class FakeVertex:
-        def __init__(self, p):
-            self.p = p
-
-        def GetPoint(self):
-            return tuple(self.p)
-
-    class FakeCurve:
-        def IsLine(self):
-            return True
-
-        def IsCircle(self):
-            return False
-
-        def GetLength(self, lo, hi):
-            return 0.02  # 20 mm in meters
-
-    class FakeEdge:
-        def __init__(self, a, b):
-            self.a, self.b = a, b
-
-        def GetStartVertex(self):
-            return FakeVertex(self.a)
-
-        def GetEndVertex(self):
-            return FakeVertex(self.b)
-
-        def GetCurveParams3(self):
-            return None
-
-        def GetCurve(self):
-            return FakeCurve()
-
-        def GetCoEdges(self):
-            return []
-
-    class FakeFace:
-        def __init__(self, area, normal):
-            self.area = area
-            self.normal = normal
-
-        def GetBox(self):
-            return (-0.01, -0.01, -0.01, 0.01, 0.01, 0.01)
-
-        def GetArea(self):
-            return self.area
-
-        def GetFeature(self):
-            return None
-
-        def Normal(self):
-            return self.normal
-
-        def GetSurface(self):
-            normal = self.normal
-
-            class Surf:
-                Identity = 4001
-
-                def IsPlane(self):
-                    return True
-
-                def IsCylinder(self):
-                    return False
-
-                def IsCone(self):
-                    return False
-
-                def IsSphere(self):
-                    return False
-
-                def IsTorus(self):
-                    return False
-
-                def PlaneParams(self):
-                    return (0, 0, 0, normal[0], normal[1], normal[2])
-
-            return Surf()
-
-    class FakeBody:
-        def __init__(self):
-            self.edges = [FakeEdge((0, 0, 0), (0.02, 0, 0)), FakeEdge((0, 0, 0), (0, 0.01, 0))]
-            self.faces = [FakeFace(0.04, (0, 0, 1))]
-
-        def GetEdges(self):
-            return self.edges
-
-        def GetFaces(self):
-            return self.faces
-
-    class FakeDoc:
-        def __init__(self):
-            self.bodies = [FakeBody()]
-
-        def GetBodies2(self, body_type, visible):
-            return self.bodies
-
     orig_sw = ops_feature._sw
     orig_target = ops_feature._target_doc
     try:
         ops_feature._sw = lambda args: object()
-        ops_feature._target_doc = lambda sw, args: FakeDoc()
+        ops_feature._target_doc = lambda sw, args: make_list_doc()
         got = ops_feature.list_edges({"kind": "both"})
     finally:
         ops_feature._sw = orig_sw
@@ -442,7 +356,7 @@ def test_list_edges():
     assert got["bodyCount"] == 1, got
     # limit / body_index / 非法 kind
     ops_feature._sw = lambda args: object()
-    ops_feature._target_doc = lambda sw, args: FakeDoc()
+    ops_feature._target_doc = lambda sw, args: make_list_doc()
     try:
         limited = ops_feature.list_edges({"kind": "both", "limit": 1})
         assert len(limited["edges"]) == 1 and len(limited["faces"]) == 1 and limited["truncated"] is True, limited

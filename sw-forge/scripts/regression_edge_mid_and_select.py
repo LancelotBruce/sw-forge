@@ -26,8 +26,8 @@ for rel in ("packages/core/py", "packages/feature/py", "scripts"):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import regression_fillet_ray_tolerance as base  # noqa: E402
-import regression_fillet_edge_preflight as fp  # noqa: E402
+import regression_fillet_edge_preflight as fp  # noqa: E402  (装 sw_forge_runtime 假模块)
+import forge_fakes as fakes  # noqa: E402
 import ops_feature  # noqa: E402
 
 
@@ -45,58 +45,23 @@ def expect_raises(fn, substr):
     raise AssertionError("expected exception containing %r" % substr)
 
 
-class SelectableEdge(fp.SpanEdge):
-    """带 Select4/Select2 的直边；选择集写入 doc.selections。"""
-
-    def __init__(self, start_mm, end_mm, label, doc, adjacent=None, curve_type="line"):
-        super().__init__(start_mm, end_mm, label, adjacent=adjacent, curve_type=curve_type)
-        self.doc = doc
-        self.select_calls = 0
-
-    def Select4(self, append, null_dispatch):
-        self.select_calls += 1
-        if not append:
-            self.doc.selections = []
-        if self not in self.doc.selections:
-            self.doc.selections.append(self)
-        return True
-
-    def Select2(self, append, mark):
-        return self.Select4(append, None)
+BOX = (-6.0, -6.0, -3.0, 6.0, 6.0, 3.0)
 
 
-class PersistExtension(base.FakeExtension):
-    """在 FakeExtension 上模拟 GetPersistReference3 / GetObjectByPersistReference3。"""
-
-    def __init__(self, doc):
-        super().__init__(doc)
-        self.by_bytes = {}
-
-    def GetPersistReference3(self, edge):
-        for raw, obj in self.by_bytes.items():
-            if obj is edge:
-                # 模拟 COM Byte 数组（可迭代的 int 列表）
-                return list(raw)
-        raw = bytes([0x50, 0x52, len(self.by_bytes) & 0xFF])
-        self.by_bytes[raw] = edge
-        return list(raw)
-
-    def GetObjectByPersistReference3(self, raw, err):
-        try:
-            key = bytes(int(v) & 0xFF for v in list(raw))
-        except Exception:  # noqa: BLE001
-            key = bytes(raw or b"")
-        return self.by_bytes.get(key)
+def make_doc(edges):
+    """两条边放进同一实体（`list_edges` 走 `body.edges`，索引按拼接顺序）。"""
+    body = fakes.Body(edges=list(edges), is_solid=True, box_mm=BOX)
+    return fakes.Doc(kind="part", title="edge_mid", bodies=[body], box_mm=BOX)
 
 
-class PersistDoc(base.FakeDoc):
-    def __init__(self):
-        super().__init__()
-        self.Extension = PersistExtension(self)
-        self.all_edges = [
-            SelectableEdge([0.0, -5.0, 0.0], [0.0, 5.0, 0.0], "inner", self),
-            SelectableEdge([4.0, -5.0, 0.0], [4.0, 5.0, 0.0], "outer", self),
-        ]
+def persist_doc():
+    """索引/持久引用选边用的：两条横边 x=0 与 x=4（各 10mm），中点 (0,0,0)/(4,0,0)。"""
+    return make_doc([
+        fakes.Edge(index=0, label="inner", length_mm=10.0,
+                   start_mm=(0.0, -5.0, 0.0), end_mm=(0.0, 5.0, 0.0), adjacent_faces=[]),
+        fakes.Edge(index=1, label="outer", length_mm=10.0,
+                   start_mm=(4.0, -5.0, 0.0), end_mm=(4.0, 5.0, 0.0), adjacent_faces=[]),
+    ])
 
 
 def test_list_edges_arc_mid_on_curve():
@@ -121,10 +86,11 @@ def test_list_edges_arc_mid_on_curve():
                     self.radius * math.sin(u) * 0.001,
                     0.0, 0.0, 0.0, 0.0]
 
-    class ArcEdge(fp.SpanEdge):
+    class ArcEdge(fakes.Edge):
         def __init__(self):
-            super().__init__([2.0, 0.0, 0.0], [-2.0, 0.0, 0.0], "arc",
-                             curve_type="circle")
+            super().__init__(index=0, label="arc", length_mm=2.0 * math.pi,
+                             start_mm=(2.0, 0.0, 0.0), end_mm=(-2.0, 0.0, 0.0),
+                             is_circle=True, adjacent_faces=[])
             self._curve = ArcCurve()
 
         def GetCurveParams3(self):
@@ -144,10 +110,11 @@ def test_list_edges_arc_mid_on_curve():
             # 模拟 SW2025 直线 Evaluate2 参数口径不一致：点跑出线段外
             return [0.0, 0.0, 0.01]
 
-    class LineEdge(fp.SpanEdge):
+    class LineEdge(fakes.Edge):
         def __init__(self):
-            super().__init__([0.0, 0.0, 0.0], [0.0, 0.0, 2.0], "line",
-                             curve_type="line")
+            super().__init__(index=1, label="line", length_mm=2.0,
+                             start_mm=(0.0, 0.0, 0.0), end_mm=(0.0, 0.0, 2.0),
+                             adjacent_faces=[])
             self._curve = BadLineCurve()
 
         def GetCurveParams3(self):
@@ -156,10 +123,7 @@ def test_list_edges_arc_mid_on_curve():
         def GetCurve(self):
             return self._curve
 
-    doc = base.FakeDoc()
-    arc = ArcEdge()
-    line = LineEdge()
-    doc.all_edges = [arc, line]
+    doc = make_doc([ArcEdge(), LineEdge()])
     out = ops_feature.list_edges({"doc": doc})
     expect(out["edgeCount"] == 2, "应有 2 条边")
     e = out["edges"][0]
@@ -176,44 +140,44 @@ def test_list_edges_arc_mid_on_curve():
 
 
 def test_index_selection_fillet_and_chamfer():
-    doc = PersistDoc()
+    doc = persist_doc()
     out = ops_feature.feat_fillet({
         "doc": doc, "radius_mm": 0.5, "edge_indices": [0, 1],
     })
     expect(out["edgesSelected"] == 2, "edge_indices 应选中 2 条边")
-    expect(len(doc.FeatureManager.fillet_calls) == 1, "只应建一个圆角特征")
-    expect(not doc.ray_calls, "按索引选边不应调用 SelectByRay")
+    expect(doc.calls.count("FeatureFillet3") == 1, "只应建一个圆角特征")
+    expect(not doc.Extension.ray_receipts, "按索引选边不应调用 SelectByRay")
     expect(out["edgeSelections"][0]["mode"] == "index"
            and out["edgeSelections"][1]["edgeIndex"] == 1, "回执应标 index 模式与全局索引")
     expect(out["edgeSelections"][0]["selected"][0].get("mid_mm") == [0.0, 0.0, 0.0],
            "索引选边应回真实直边中点")
 
-    doc2 = PersistDoc()
+    doc2 = persist_doc()
     out2 = ops_feature.feat_chamfer({
         "doc": doc2, "width_mm": 0.5, "angle_deg": 45,
         "edges": [{"edge_index": 1}],
     })
     expect(out2["edgesSelected"] == 1, "edges[].edge_index 应选中 1 条边")
     expect(out2["edgeSelections"][0]["edgeIndex"] == 1, "应回选中的全局边索引 1")
-    expect(len(doc2.FeatureManager.chamfer_calls) == 1, "倒角应创建一次")
+    expect(doc2.calls.count("InsertFeatureChamfer") == 1, "倒角应创建一次")
 
-    doc3 = PersistDoc()
+    doc3 = persist_doc()
     exc = expect_raises(
         lambda: ops_feature.feat_fillet({"doc": doc3, "radius_mm": 0.5,
                                          "edge_indices": [0, 0]}),
         "EDGE_SELECTION_INCOMPLETE")
-    expect(not doc3.FeatureManager.fillet_calls, "重复索引应在建特征前阻断")
-    expect(doc3.selections == [], "阻断后应清空选择集")
+    expect(doc3.calls.count("FeatureFillet3") == 0, "重复索引应在建特征前阻断")
+    expect(doc3.selected_objects == [], "阻断后应清空选择集")
     expect("边索引" in str(exc), "阻断错误应说明边索引项")
 
-    doc4 = PersistDoc()
+    doc4 = persist_doc()
     expect_raises(lambda: ops_feature.feat_fillet(
         {"doc": doc4, "radius_mm": 0.5, "edge_indices": [99]}),
         "EDGE_INDEX_OUT_OF_RANGE")
 
 
 def test_persistent_ref_roundtrip():
-    doc = PersistDoc()
+    doc = persist_doc()
     listed = ops_feature.list_edges({"doc": doc, "include_persist_ref": True})
     expect(all(e.get("persist_ref") for e in listed["edges"]),
            "include_persist_ref 应给每条边返回 persist_ref")
@@ -225,9 +189,9 @@ def test_persistent_ref_roundtrip():
     expect(out["edgesSelected"] == 1, "持久引用应选中 1 条边")
     expect(out["edgeSelections"][0]["mode"] == "persist", "回执应标 persist 模式")
     expect(out["edgeSelections"][0].get("persistentRefSha256"), "应回持久引用摘要")
-    expect(len(doc.FeatureManager.fillet_calls) == 1, "持久引用选边应创建圆角")
+    expect(doc.calls.count("FeatureFillet3") == 1, "持久引用选边应创建圆角")
 
-    doc2 = PersistDoc()
+    doc2 = persist_doc()
     expect_raises(lambda: ops_feature.feat_fillet({
         "doc": doc2, "radius_mm": 0.5,
         "edges": [{"persistent_ref": "not-a-valid-ref"}],
@@ -272,14 +236,14 @@ def test_ray_direction_hint_and_convention():
                                              100, "圆角", "半径") == [],
            "读不到邻面盒时应跳过告警不误报")
 
-    doc = PersistDoc()
+    doc = persist_doc()
     out = ops_feature.feat_fillet({
         "doc": doc, "radius_mm": 0.5,
         "edges": [{"origin_mm": [0, 0, 0], "direction_mm": [1, 0, 0]}],
     })
     expect(out.get("rayConvention"), "射线选边成功回执应带 rayConvention 方向口径")
 
-    doc2 = PersistDoc()
+    doc2 = persist_doc()
     exc = expect_raises(lambda: ops_feature.feat_fillet({
         "doc": doc2, "radius_mm": 0.5,
         "edges": [{"origin_mm": [0, 30, 0], "direction_mm": [1, 0, 0]}],
