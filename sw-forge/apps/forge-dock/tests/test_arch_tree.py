@@ -220,23 +220,90 @@ def main() -> int:
     _, total_l0, _ = canvas_h._usage_summary([lf for b in data["packages"][0]["branches"] for lf in b["leaves"]])
     check(total_l0 == 0, "L0 全是 COM 名字，热力分母必须为 0，实际 %d" % total_l0)
 
+    # 列式布局：架构视图一层一列，L0 → L1 → SH → L2 → L3 → L4 从左到右依次排开；
+    # 层默认收纳（只立层柱，层名 + 规模），点层头在该列里纵向展开分组与叶。
     canvas = skilltree.SkillTreeCanvas()
     canvas.resize(1280, 900)
     canvas.set_data(data)
     canvas.relayout(force=True)
-    height = canvas.height()
-    check(height > 1000, "画布高度异常（%d），布局没排出来" % height)
+    check(canvas._layout.get("mode") == "columns", "架构视图应走列式布局：%s"
+          % canvas._layout.get("mode"))
+    cols = canvas._layout.get("columns") or []
+    check([c["pkg"]["key"] for c in cols] == keys, "列顺序不对：%s" % [c["pkg"]["key"] for c in cols])
+    xs = [c["rect"].left() for c in cols]
+    check(all(xs[i] < xs[i + 1] for i in range(len(xs) - 1)), "列没有从左到右依次排列：%s" % xs)
+    check(len({round(c["rect"].top(), 1) for c in cols}) == 1, "各列顶边没对齐")
+    head_h = skilltree.SkillTreeCanvas.COL_HEAD_H
+    check(all(c["collapsed"] for c in cols), "进架构视图时层应默认收纳")
+    check(all(not c["branches"] for c in cols), "收纳态不该排分支")
+    check(not canvas._leaf_rects, "收纳态不该有叶矩形：%d" % len(canvas._leaf_rects))
+    check(all(abs(c["rect"].height() - head_h) < 1 for c in cols),
+          "收纳柱高度应等于层头高度：%s" % [round(c["rect"].height(), 1) for c in cols])
+    check(canvas.minimumWidth() == 0, "全收纳时宽度不超视口，不该抬 minimumWidth：%d"
+          % canvas.minimumWidth())
+    check(canvas.height() < 400, "全收纳时画布不该很高：%d" % canvas.height())
+    collapsed_w = canvas.content_width()
+    check(collapsed_w <= 1280 + 2, "全收纳时内容宽应压进视口：%d" % collapsed_w)
+
+    # 展开一层（L2）：该列长出分支与叶；宽度超视口后抬 minimumWidth，滚动区才有横向拖动条。
+    canvas._collapsed.discard("L2")
+    canvas.relayout(force=True)
+    cols2 = {c["pkg"]["key"]: c for c in canvas._layout["columns"]}
+    check(bool(cols2["L2"]["branches"]), "展开后 L2 列应排分支")
+    l2_in_col = [lf for b in cols2["L2"]["branches"] for lf, _r in b["leaves"]]
+    check(len(l2_in_col) == len(leaves_of(by_key["L2"])),
+          "L2 展开后叶数不对：%d" % len(l2_in_col))
+    check(cols2["L2"]["rect"].height() > head_h + 100, "展开的列应比收纳柱高")
+    check(cols2["L2"]["rect"].width() > cols2["L1"]["rect"].width(), "展开的列应比收纳列宽")
+    expanded_w = canvas.content_width()
+    check(cols2["L2"]["rect"].width() > cols2["L1"]["rect"].width(), "展开的列应比收纳列宽")
+    check(expanded_w == collapsed_w, "只展开一列时六柱仍能摊满一屏，内容宽不该变：%d → %d"
+          % (collapsed_w, expanded_w))
+    check(canvas.minimumWidth() == 0, "只展开一列还压得进视口，不该抬 minimumWidth：%d"
+          % canvas.minimumWidth())
+    # 再展开一列（SH）：总宽超视口，抬 minimumWidth 由滚动区出横向拖动条
+    canvas._collapsed.discard("SH")
+    canvas.relayout(force=True)
+    two_w = canvas.content_width()
+    check(two_w > 1280, "两列展开后内容应超视口：%d" % two_w)
+    check(canvas.minimumWidth() >= two_w, "内容超视口时 minimumWidth 要跟上：%s vs %d"
+          % (canvas.minimumWidth(), two_w))
+    cols2 = {c["pkg"]["key"]: c for c in canvas._layout["columns"]}
+    ys = [round(r.top(), 1) for _lf, r in cols2["L2"]["branches"][0]["leaves"]]
+    check(len(ys) == len(set(ys)), "列内叶应纵向排开，不能叠在同一 y：%s" % ys[:6])
+
+    # 展开全部：六列都长出来，画布高度随之增加，离屏绘制不抛异常。
+    canvas.set_collapsed_all(False)
+    cols3 = canvas._layout["columns"]
+    check(all(c["branches"] for c in cols3), "展开全部后每列都该有分支")
+    check(canvas.height() > 800, "全展开画布高度异常：%d" % canvas.height())
+    full_h = canvas.height()
     pix = QPixmap(1280, 900)
     pix.fill()
     try:
         canvas.render(pix)
     except Exception as exc:  # noqa: BLE001
-        FAILS.append("离屏绘制抛异常：%s" % exc)
+        FAILS.append("列式离屏绘制抛异常：%s" % exc)
+    canvas.set_collapsed_all(True)
+    check(all(c["collapsed"] for c in canvas._layout["columns"]), "折叠全部没生效")
+    check(canvas.height() < 400, "折叠全部后应回到一排层柱：%d" % canvas.height())
+
+    # 点层头的热区必须是层头本身（点击=在收纳/展开间切换）
+    hit = next((h for h in canvas._hits if h[0] == "pkg" and h[1] == "L0"), None)
+    check(hit is not None and abs(hit[2].height() - head_h) < 1, "层头热区不对：%s" % (hit,))
 
     # 横向铺开：叶不换行、画布按内容变宽（外层滚动区据此出横向拖动条），高度相应变矮。
+    # 列式布局是架构视图专用的，这个开关只管能力包视图，所以用能力包数据验证。
+    cap = skilltree.load_tree_data(repo / "contract.json", repo / "package.json")
+    base = skilltree.SkillTreeCanvas()
+    base.resize(1280, 900)
+    base.set_data(cap)
+    base.relayout(force=True)
+    height = base.height()
+    check(height > 1000, "能力包视图画布高度异常（%d），布局没排出来" % height)
     wide = skilltree.SkillTreeCanvas()
     wide.resize(1280, 900)
-    wide.set_data(data)
+    wide.set_data(cap)
     wide.set_wide(True)
     wide.relayout(force=True)
     cw = wide.content_width()
@@ -261,8 +328,10 @@ def main() -> int:
         for f in FAILS:
             print("[FAIL]", f)
         return 1
-    print("[PASS] 六层 %s · 节点 %d · SH 业务 %d/%d · 覆盖门 0/0/0 · 画布高 %d px" % (
-        " → ".join(keys), total, business, sh_map.BUSINESS_BASELINE, height))
+    print("[PASS] 六层 %s · 节点 %d · SH 业务 %d/%d · 覆盖门 0/0/0 · 列式 %d 列（全收纳 %d px / "
+          "全展开 %d px）· 能力包画布高 %d px" % (
+              " → ".join(keys), total, business, sh_map.BUSINESS_BASELINE,
+              len(cols), head_h, full_h, height))
     return 0
 
 
