@@ -2859,12 +2859,17 @@ class ForgeDockWindow(QMainWindow):
         self.agent_summary.setStyleSheet("font-size: 17px; font-weight: 800; color: #FFFFFF;")
         self.agent_summary.setWordWrap(True)
         hv.addWidget(self.agent_summary)
-        self.agent_sub = _muted("Dock 通过进程扫描 + 连接器注册心跳探测 Agent；点击「切换」会先通知目标接管，再关闭当前占用进程。")
+        self.agent_sub = _muted("状态由宿主进程扫描 + MCP 心跳探针 + 配置历史判定；切换分两步：先断开当前占用，再选择目标。")
         hv.addWidget(self.agent_sub)
         ctrl = QHBoxLayout()
         self.agent_refresh_btn = _button("重新探测", ghost=True)
         self.agent_refresh_btn.clicked.connect(self._on_agent_refresh)
         ctrl.addWidget(self.agent_refresh_btn)
+        self.agent_default_btn = _button("恢复默认（上次连接）", ghost=True)
+        self.agent_default_btn.setEnabled(False)
+        self.agent_default_btn.setToolTip("锁空闲时，让上次成功占用过 SW Forge 的 Agent 自动接管。")
+        self.agent_default_btn.clicked.connect(self._on_agent_restore_default)
+        ctrl.addWidget(self.agent_default_btn)
         ctrl.addStretch(1)
         hv.addLayout(ctrl)
         layout.addWidget(hero)
@@ -2897,9 +2902,9 @@ class ForgeDockWindow(QMainWindow):
         nv = QVBoxLayout(note)
         nv.setContentsMargins(14, 10, 14, 10)
         nv.addWidget(_muted(
-            "切换说明：目标 Agent 需要先连上（它的 SW Forge 连接器已启动并在待命）。"
-            "切换时 Dock 会写入切换请求并终止当前占用 Agent 的 primary 进程，目标 Agent 的探针会自动接管锁；"
-            "「关闭连接」会终止该 Agent 的全部 SW Forge MCP 进程。"
+            "判定顺序：先看 SolidWorks 是否在线、有哪些 Agent 宿主在线，再看每个 Agent 是否连接过 MCP（从未连过显示「未配置」）。"
+            "切换分两步：先点「断开连接」释放当前占用（期间冻结其他待命 Agent 防插队），再点「切换给 X」让目标接管；"
+            "空闲时可用「恢复默认」让上次连接的 Agent 接管。「关闭连接」会终止该 Agent 的全部 SW Forge MCP 进程。"
         ))
         layout.addWidget(note)
         layout.addWidget(self._build_guide_card())
@@ -3013,12 +3018,22 @@ class ForgeDockWindow(QMainWindow):
         self._last_agent_snapshot = snap or {}
         snap = self._last_agent_snapshot
         agents = snap.get("agents") or []
+        sw_online = bool(snap.get("solidworksRunning", True))
+        last_agent = str(snap.get("lastAgent") or "")
+        switch_req = snap.get("switchRequest") or {}
+        hold = bool(switch_req.get("hold"))
         if self._agent_busy:
             self.agent_pill.setText("处理中")
             self.agent_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["warn"])
+        elif not sw_online:
+            self.agent_pill.setText("SW 离线")
+            self.agent_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["err"])
         elif snap.get("primaryLabel"):
             self.agent_pill.setText("占用中")
             self.agent_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["ok"])
+        elif hold:
+            self.agent_pill.setText("待选择")
+            self.agent_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["warn"])
         elif agents:
             self.agent_pill.setText("待命")
             self.agent_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["warn"])
@@ -3026,37 +3041,41 @@ class ForgeDockWindow(QMainWindow):
             self.agent_pill.setText("未检测到")
             self.agent_pill.setStyleSheet("background: #2A3C5A; color: #C9D6E8;")
 
+        sw_text = "SolidWorks 在线" if sw_online else "SolidWorks 离线"
         if snap.get("primaryLabel"):
             pid = snap.get("lockPid") or "?"
-            self.agent_summary.setText("当前占用：%s（PID %s）" % (snap.get("primaryLabel"), pid))
+            self.agent_summary.setText("%s · 当前占用：%s（PID %s）" % (sw_text, snap.get("primaryLabel"), pid))
+        elif hold:
+            self.agent_summary.setText("%s · 已断开占用，请选择要接管的 Agent" % sw_text)
         elif agents:
-            self.agent_summary.setText("检测到 %d 个 Agent 已连接，当前没有占用者" % len(agents))
+            self.agent_summary.setText("%s · 检测到 %d 个 Agent" % (sw_text, len(agents)))
         elif snap.get("generatedAt"):
-            self.agent_summary.setText("未检测到正在运行的 SW Forge MCP 连接")
+            self.agent_summary.setText("%s · 未检测到 Agent" % sw_text)
         else:
-            self.agent_summary.setText("正在扫描已接入的 SW Forge MCP 连接…")
+            self.agent_summary.setText("正在扫描在线 Agent 与 SolidWorks…")
 
         if agents:
             parts = []
             for agent in agents:
-                pids = ",".join(str(p) for p in (agent.get("pids") or []))
-                state = "占用中" if agent.get("primary") else "待命"
-                parts.append("%s（PID %s，%s）" % (agent.get("label"), pids, state))
-            self.agent_sub.setText("已连接：" + "　｜　".join(parts))
+                state = agent.get("state") or ("占用中" if agent.get("primary") else "待命")
+                tag = " · 上次连接" if agent.get("lastConnected") else ""
+                parts.append("%s（%s%s）" % (agent.get("label"), state, tag))
+            self.agent_sub.setText("已识别：" + "　｜　".join(parts))
         else:
-            self.agent_sub.setText(
-                "Dock 通过进程扫描 + 连接器注册心跳探测 Agent；点击「切换」会先通知目标接管，再关闭当前占用进程。")
+            self.agent_sub.setText("未识别到在线 Agent；请先启动宿主程序与 SW Forge MCP。")
 
         rows = []
         for agent in agents:
             rows.append({
-                "id": agent.get("id"),
-                "label": agent.get("label"),
-                "pids": list(agent.get("pids") or []),
-                "primary": bool(agent.get("primary")),
-                "probe": agent.get("probe"),
+                "id": agent.get("id"), "label": agent.get("label"),
+                "pids": list(agent.get("pids") or []), "primary": bool(agent.get("primary")),
+                "state": agent.get("state"), "probe": agent.get("probe"),
+                "configured": bool(agent.get("configured")),
             })
-        sig = json.dumps({"rows": rows, "busy": bool(self._agent_busy)}, ensure_ascii=False, sort_keys=True)
+        sig = json.dumps({
+            "rows": rows, "busy": bool(self._agent_busy), "sw": sw_online,
+            "last": last_agent, "hold": hold,
+        }, ensure_ascii=False, sort_keys=True)
         if sig == self._agent_view_sig:
             return
         self._agent_view_sig = sig
@@ -3067,10 +3086,14 @@ class ForgeDockWindow(QMainWindow):
             label = str(agent.get("label") or "未知 Agent")
             pids = ", ".join(str(p) for p in (agent.get("pids") or []))
             primary = bool(agent.get("primary"))
+            state = str(agent.get("state") or ("占用中" if primary else "待命"))
+            if agent.get("lastConnected"):
+                state += " · 上次连接"
             table.setItem(row_idx, 0, QTableWidgetItem(label))
             table.setItem(row_idx, 1, QTableWidgetItem(pids or "—"))
-            status_item = QTableWidgetItem("占用中" if primary else "待命")
-            status_item.setForeground(QColor(theme.COLORS["ok"] if primary else theme.COLORS["muted"]))
+            status_item = QTableWidgetItem(state)
+            color_key = "ok" if primary else ("warn" if not agent.get("configured") else "muted")
+            status_item.setForeground(QColor(theme.COLORS[color_key]))
             table.setItem(row_idx, 2, status_item)
             table.setItem(row_idx, 3, QTableWidgetItem(str(agent.get("probe") or "进程扫描")))
             table.setRowHeight(row_idx, 48)
@@ -3079,17 +3102,29 @@ class ForgeDockWindow(QMainWindow):
             av = QHBoxLayout(actions)
             av.setContentsMargins(4, 2, 4, 2)
             av.setSpacing(6)
-            switch_btn = _button("当前占用" if primary else "切换给 " + label, primary=not primary)
-            switch_btn.setMinimumHeight(30)
-            if primary or self._agent_busy:
-                switch_btn.setEnabled(False)
+            if primary:
+                main_btn = _button("断开连接", danger=True)
+                main_btn.setMinimumHeight(30)
+                if not self._agent_busy and sw_online:
+                    main_btn.clicked.connect(lambda checked=False: self._on_agent_disconnect())
+                else:
+                    main_btn.setEnabled(False)
+            elif pids:
+                main_btn = _button("切换给 " + label, primary=True)
+                main_btn.setMinimumHeight(30)
+                if not self._agent_busy and sw_online:
+                    main_btn.clicked.connect(
+                        lambda checked=False, aid=str(agent.get("id") or ""): self._on_agent_switch(aid))
+                else:
+                    main_btn.setEnabled(False)
             else:
-                switch_btn.clicked.connect(
-                    lambda checked=False, aid=str(agent.get("id") or ""): self._on_agent_switch(aid))
-            av.addWidget(switch_btn)
+                main_btn = _button("未配置" if not agent.get("configured") else "未连接", ghost=True)
+                main_btn.setMinimumHeight(30)
+                main_btn.setEnabled(False)
+            av.addWidget(main_btn)
             stop_btn = _button("关闭连接", danger=True)
             stop_btn.setMinimumHeight(30)
-            if self._agent_busy:
+            if self._agent_busy or not sw_online or not pids:
                 stop_btn.setEnabled(False)
             else:
                 stop_btn.clicked.connect(
@@ -3097,6 +3132,10 @@ class ForgeDockWindow(QMainWindow):
             av.addWidget(stop_btn)
             table.setCellWidget(row_idx, 4, actions)
 
+        has_default = any(a.get("id") == last_agent and a.get("pids") for a in agents)
+        self.agent_default_btn.setEnabled(
+            not self._agent_busy and sw_online and not snap.get("lockPid") and has_default
+        )
         self.agent_refresh_btn.setEnabled(not self._agent_busy)
 
     def _apply_agent_snapshot(self, snap: dict):
@@ -3110,6 +3149,32 @@ class ForgeDockWindow(QMainWindow):
         self.run_async(
             backend.agent_snapshot, self._apply_agent_snapshot, self._on_agent_action_error,
             lambda: self.agent_refresh_btn.setEnabled(not self._agent_busy),
+        )
+
+    def _on_agent_disconnect(self):
+        if self._agent_busy:
+            return
+        self._agent_busy = True
+        self._render_agent_state(self._last_agent_snapshot)
+        self.statusBar().showMessage("正在断开当前 SW Forge 占用…")
+        self.run_async(
+            backend.disconnect_current,
+            self._on_agent_action_done,
+            self._on_agent_action_error,
+            self._on_agent_action_finished,
+        )
+
+    def _on_agent_restore_default(self):
+        if self._agent_busy:
+            return
+        self._agent_busy = True
+        self._render_agent_state(self._last_agent_snapshot)
+        self.statusBar().showMessage("正在恢复上次连接的 Agent…")
+        self.run_async(
+            backend.ensure_default_owner,
+            self._on_agent_action_done,
+            self._on_agent_action_error,
+            self._on_agent_action_finished,
         )
 
     def _on_agent_switch(self, agent_id: str):

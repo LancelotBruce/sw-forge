@@ -170,6 +170,8 @@ def _normalize_agent(raw):
         return "cursor", "Cursor"
     if "claude" in text:
         return "claude", "Claude"
+    if "workbuddy" in text:
+        return "workbuddy", "WorkBuddy"
     if text not in ("python", "pythonw", "python.exe", "pythonw.exe", "powershell.exe", "pwsh.exe"):
         return text, text
     return None
@@ -256,6 +258,55 @@ def _presence_path():
 
 def _switch_request_path():
     return _agent_dir() / "switch-request.json"
+
+
+def _configured_path(agent_id):
+    return _agent_dir() / ("configured-%s.json" % agent_id)
+
+
+def _write_configured():
+    """记录该 Agent 曾成功占用过 SW Forge MCP，供 Dock 区分「未配置」与「已配置·未连接」。"""
+    try:
+        folder = _agent_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        path = _configured_path(_AGENT["id"])
+        prev = {}
+        if path.is_file():
+            try:
+                prev = json.loads(path.read_text(encoding="utf-8", errors="ignore")) or {}
+            except Exception:  # noqa: BLE001
+                prev = {}
+        now = time.time()
+        payload = {
+            "version": 1,
+            "agent": _AGENT["id"],
+            "agentLabel": _AGENT["label"],
+            "pid": os.getpid(),
+            "firstConnectedAt": prev.get("firstConnectedAt") or now,
+            "lastConnectedAt": now,
+        }
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _read_switch_hold():
+    """Dock 断开当前占用后写入的冻结标记：置位期间 secondary 不自动抢锁。"""
+    try:
+        path = _switch_request_path()
+        if not path.is_file():
+            return False
+        data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+        if not isinstance(data, dict) or not data.get("hold"):
+            return False
+        held_at = float(data.get("heldAt") or data.get("requestedAt") or 0)
+        if held_at and time.time() - held_at > 180:
+            return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _read_lock_pid():
@@ -365,11 +416,21 @@ def take_lock():
     detected = _detect_agent()
     _AGENT = {"id": detected[0], "label": detected[1]}
     try:
+        desired = _read_switch_request()
+        if _read_switch_hold() or (desired and desired != _AGENT["id"]):
+            # Dock 断开后等待选择、或正在把占用交给别的 Agent：新进程也不得抢锁。
+            SECONDARY["on"] = True
+            SECONDARY["pid"] = _read_lock_pid() or 0
+            log("切换进行中（%s），本进程按 secondary 待命：agent=%s"
+                % ("hold" if _read_switch_hold() else "desired=%s" % desired, _AGENT["id"]))
+            _write_presence()
+            return
         for _ in range(3):
             if _claim_lock_atomic():
                 SECONDARY["on"] = False
                 SECONDARY["pid"] = None
                 log("取得 primary 锁：agent=%s pid=%d" % (_AGENT["id"], os.getpid()))
+                _write_configured()
                 _write_presence()
                 return
             pid = _read_lock_pid()
@@ -417,24 +478,29 @@ def _watch_primary():
             if SECONDARY["on"]:
                 pid = _read_lock_pid()
                 if not pid or not _pid_alive(pid):
-                    desired = _read_switch_request()
-                    if desired and desired != _AGENT["id"]:
+                    if _read_switch_hold():
+                        # Dock 已断开占用、正在等待用户选择目标：其他 secondary 冻结不抢锁。
                         pass
                     else:
-                        if LOCK_PATH.exists():
-                            stale = _read_lock_pid()
-                            if not stale or not _pid_alive(stale):
-                                try:
-                                    LOCK_PATH.unlink()
-                                except Exception:  # noqa: BLE001
-                                    pass
-                        if _claim_lock_atomic():
-                            SECONDARY["on"] = False
-                            SECONDARY["pid"] = None
-                            log("原 primary 已释放，本进程接管为 primary：pid=%d agent=%s"
-                                % (os.getpid(), _AGENT["id"]))
-                            _clear_switch_request_if_self()
-                            _write_presence()
+                        desired = _read_switch_request()
+                        if desired and desired != _AGENT["id"]:
+                            pass
+                        else:
+                            if LOCK_PATH.exists():
+                                stale = _read_lock_pid()
+                                if not stale or not _pid_alive(stale):
+                                    try:
+                                        LOCK_PATH.unlink()
+                                    except Exception:  # noqa: BLE001
+                                        pass
+                            if _claim_lock_atomic():
+                                SECONDARY["on"] = False
+                                SECONDARY["pid"] = None
+                                log("原 primary 已释放，本进程接管为 primary：pid=%d agent=%s"
+                                    % (os.getpid(), _AGENT["id"]))
+                                _write_configured()
+                                _clear_switch_request_if_self()
+                                _write_presence()
                 elif pid != SECONDARY["pid"]:
                     SECONDARY["pid"] = pid
                     _write_presence()

@@ -828,14 +828,23 @@ def mcp_config_text() -> str:
 
 # ---------------------------------------------------------------- Agent MCP presence / switching
 
-_AGENT_ORDER = ("codex", "doubao", "cursor", "claude")
+_AGENT_ORDER = ("codex", "doubao", "workbuddy", "cursor", "claude")
 _AGENT_LABELS = {
     "codex": "Codex",
     "doubao": "豆包",
+    "workbuddy": "WorkBuddy",
     "cursor": "Cursor",
     "claude": "Claude",
     "unknown": "未知 Agent",
 }
+_HOST_SIGNATURES = (
+    ("codex", "codex"),
+    ("doubao", "doubao"),
+    ("workbuddy", "workbuddy"),
+    ("cursor", "cursor"),
+    ("claude", "claude"),
+)
+_HOST_EXCLUDE = ("service", "sandbox", "quota", "update", "crash", "setup", "uninstall")
 
 
 def _pid_alive(pid: int) -> bool:
@@ -896,22 +905,50 @@ def _read_switch_request(cfg: dict | None = None) -> dict:
     try:
         if path.is_file():
             data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
-            if isinstance(data, dict) and data.get("desiredAgent"):
+            if isinstance(data, dict):
+                if not (data.get("desiredAgent") or data.get("hold")):
+                    return {}
+                stamp = float(data.get("heldAt") or data.get("requestedAt") or 0)
+                if stamp and time.time() - stamp > 180:
+                    return {}
                 return data
     except Exception:  # noqa: BLE001
         pass
     return {}
 
 
-def _write_switch_request(agent_id: str, cfg: dict | None = None) -> None:
+def _write_switch_request(agent_id: str, cfg: dict | None = None, hold: bool = False) -> None:
     path = agent_presence_dir(cfg) / "switch-request.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
+    now = time.time()
     payload = {
         "version": 1,
-        "desiredAgent": str(agent_id),
-        "requestedAt": time.time(),
+        "desiredAgent": str(agent_id or ""),
+        "requestedAt": now,
         "requestedBy": "ForgeDock",
+    }
+    if hold:
+        payload["hold"] = True
+        payload["heldAt"] = now
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _write_switch_hold(cfg: dict | None = None) -> None:
+    """写冻结标记：断开占用后、用户选定目标前，阻止其他 secondary 自动抢锁。"""
+    path = agent_presence_dir(cfg) / "switch-request.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    now = time.time()
+    payload = {
+        "version": 1,
+        "hold": True,
+        "desiredAgent": "",
+        "heldAt": now,
+        "requestedAt": now,
+        "requestedBy": "ForgeDock",
+        "reason": "disconnect",
     }
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
@@ -922,6 +959,59 @@ def _clear_switch_request(cfg: dict | None = None) -> None:
     try:
         if path.is_file():
             path.unlink()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _configured_records(cfg: dict | None = None) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    root = agent_presence_dir(cfg)
+    if not root.is_dir():
+        return out
+    for path in sorted(root.glob("configured-*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(data, dict):
+            continue
+        aid = str(data.get("agent") or path.stem[len("configured-"):]).strip().lower()
+        if aid:
+            out[aid] = data
+    return out
+
+
+def _configured_agents(cfg: dict | None = None) -> list[str]:
+    return list(_configured_records(cfg).keys())
+
+
+def _read_last_agent(cfg: dict | None = None) -> str:
+    path = agent_presence_dir(cfg) / "last-agent.json"
+    try:
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(data, dict) and data.get("agent"):
+                return str(data.get("agent")).strip().lower()
+    except Exception:  # noqa: BLE001
+        pass
+    records = _configured_records(cfg)
+    if not records:
+        return ""
+    latest = max(records.items(), key=lambda kv: float((kv[1] or {}).get("lastConnectedAt") or 0))
+    return latest[0]
+
+
+def _write_last_agent(agent_id: str, cfg: dict | None = None) -> None:
+    aid = str(agent_id or "").strip().lower()
+    if not aid:
+        return
+    path = agent_presence_dir(cfg) / "last-agent.json"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        payload = {"version": 1, "agent": aid, "updatedAt": time.time()}
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
     except Exception:  # noqa: BLE001
         pass
 
@@ -1056,6 +1146,8 @@ def _infer_agent_from_chain(pid: int, procs: dict[int, dict]) -> tuple[str, str]
             return "cursor", _AGENT_LABELS["cursor"]
         if "claude" in name:
             return "claude", _AGENT_LABELS["claude"]
+        if "workbuddy" in name:
+            return "workbuddy", _AGENT_LABELS["workbuddy"]
         try:
             parent = int(row.get("ParentProcessId") or 0)
         except (TypeError, ValueError):
@@ -1087,12 +1179,34 @@ def _read_presence_files(cfg: dict) -> dict[int, dict]:
     return out
 
 
+def _host_online_agents(procs: dict[int, dict]) -> dict[str, list[int]]:
+    """按进程名识别在线的 Agent 宿主；排除服务/沙箱/配额等后台进程。"""
+    hits: dict[str, list[int]] = {}
+    for pid, row in procs.items():
+        name = str(row.get("Name") or "").strip().lower()
+        if not name or any(bad in name for bad in _HOST_EXCLUDE):
+            continue
+        for aid, key in _HOST_SIGNATURES:
+            if key in name:
+                hits.setdefault(aid, []).append(pid)
+                break
+    return hits
+
+
 def agent_snapshot() -> dict:
-    """扫描当前接上 SW Forge MCP 的 Agent：进程扫描 + 连接器注册心跳探针。"""
+    """扫描 Agent 在线/占用状态：进程扫描 + 连接器注册心跳探针 + 配置历史。"""
     cfg = settings()
     procs = _scan_processes()
     lock_pid = read_lock_pid()
     presence = _read_presence_files(cfg)
+    configured_map = _configured_records(cfg)
+    configured_ids = list(configured_map.keys())
+    last_agent = _read_last_agent(cfg)
+    host_pids = _host_online_agents(procs)
+    try:
+        sw_online = bool(solidworks_running())
+    except Exception:  # noqa: BLE001
+        sw_online = False
 
     mcp_pids: set[int] = set()
     for pid, row in procs.items():
@@ -1132,6 +1246,7 @@ def agent_snapshot() -> dict:
         group = groups.setdefault(aid, {
             "id": aid, "label": label, "connected": True, "primary": False,
             "pids": [], "processes": [], "probe": probe,
+            "hostOnline": aid in host_pids,
         })
         group["pids"].append(pid)
         group["processes"].append(rec)
@@ -1139,10 +1254,50 @@ def agent_snapshot() -> dict:
             group["primary"] = True
             group["probe"] = probe
 
+    # 宿主在线但没接 MCP 的 Agent 也要显示为「未配置 / 待接入」
+    for aid, hpids in host_pids.items():
+        if aid in groups:
+            continue
+        groups[aid] = {
+            "id": aid, "label": _AGENT_LABELS.get(aid, aid), "connected": False,
+            "primary": False, "pids": [], "processes": [], "probe": "宿主进程扫描",
+            "hostOnline": True,
+        }
+
+    # 曾连接过但现在没有 MCP 进程的 Agent：显示「已配置·未连接」
+    for aid, rec in configured_map.items():
+        if aid in groups:
+            continue
+        groups[aid] = {
+            "id": aid,
+            "label": str(rec.get("agentLabel") or "").strip() or _AGENT_LABELS.get(aid, aid),
+            "connected": False, "primary": False, "pids": [], "processes": [],
+            "probe": "配置历史", "hostOnline": aid in host_pids,
+        }
+
     agents = sorted(
         groups.values(),
         key=lambda g: (_AGENT_ORDER.index(g["id"]) if g["id"] in _AGENT_ORDER else 99, g["label"].lower()),
     )
+    for agent in agents:
+        aid = agent["id"]
+        agent["configured"] = aid in configured_map
+        agent["lastConnected"] = bool(last_agent and aid == last_agent)
+        agent["hostOnline"] = bool(agent.get("hostOnline") or aid in host_pids)
+        if agent.get("primary"):
+            agent["state"] = "占用中"
+        elif agent.get("pids"):
+            agent["state"] = "待命"
+        elif agent["configured"]:
+            agent["state"] = "已配置·未连接"
+        else:
+            agent["state"] = "未配置"
+
+    host_agents = [
+        {"id": aid, "label": _AGENT_LABELS.get(aid, aid),
+         "online": aid in host_pids, "pids": list(host_pids.get(aid) or [])}
+        for aid in _AGENT_ORDER
+    ]
     primary_group = next((a for a in agents if a["primary"]), None)
     return {
         "ok": True,
@@ -1153,6 +1308,10 @@ def agent_snapshot() -> dict:
         "agents": agents,
         "processes": processes,
         "switchRequest": _read_switch_request(cfg),
+        "solidworksRunning": sw_online,
+        "hostAgents": host_agents,
+        "lastAgent": last_agent,
+        "configuredAgents": configured_ids,
     }
 
 
@@ -1182,8 +1341,81 @@ def _wait_for_promotion(target_pids: set[int], timeout: float = 6.0) -> int:
     return 0
 
 
+def disconnect_current() -> dict:
+    """第一步「断开连接」：写 hold 冻结其他 secondary，再终止当前 primary 释放锁。"""
+    snap = agent_snapshot()
+    current_pid = int(snap.get("lockPid") or 0)
+    if not current_pid:
+        return {
+            "ok": True,
+            "message": "当前没有 Agent 占用，可直接选择要切换到的 Agent。",
+            "snapshot": snap,
+        }
+    label = snap.get("primaryLabel") or "当前 Agent"
+    _write_switch_hold()
+    if not _terminate_pid(current_pid):
+        _clear_switch_request()
+        return {"ok": False, "error": "无法关闭当前占用进程 PID %d。" % current_pid, "snapshot": snap}
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        if not read_lock_pid():
+            break
+        time.sleep(0.15)
+    time.sleep(0.25)
+    after = agent_snapshot()
+    return {
+        "ok": True,
+        "message": "已断开 %s（PID %d），占用已释放；请选择要切换到的 Agent。" % (label, current_pid),
+        "snapshot": after,
+    }
+
+
+def ensure_default_owner() -> dict:
+    """锁空闲时按「上次连接」历史引导默认 Agent 接管。"""
+    snap = agent_snapshot()
+    if snap.get("lockPid"):
+        return {
+            "ok": True,
+            "changed": False,
+            "message": "当前已由 %s 占用。" % (snap.get("primaryLabel") or "?"),
+            "snapshot": snap,
+        }
+    last = str(snap.get("lastAgent") or "").strip().lower()
+    if not last:
+        return {"ok": False, "changed": False, "error": "还没有历史连接记录，无法恢复默认 Agent。", "snapshot": snap}
+    target = next((a for a in snap.get("agents") or [] if a.get("id") == last), None)
+    label = (target or {}).get("label") or _AGENT_LABELS.get(last, last)
+    target_pids = {int(p) for p in ((target or {}).get("pids") or [])}
+    if not target or not target_pids:
+        return {
+            "ok": False,
+            "changed": False,
+            "error": "上次连接的 %s 当前没有待命的 MCP 进程，无法自动恢复。" % label,
+            "snapshot": snap,
+        }
+    _write_switch_request(last)
+    promoted = _wait_for_promotion(target_pids, timeout=6.0)
+    _clear_switch_request()
+    time.sleep(0.35)
+    after = agent_snapshot()
+    if promoted:
+        return {
+            "ok": True,
+            "changed": True,
+            "pid": promoted,
+            "message": "已恢复上次连接：%s（PID %d）。" % (label, promoted),
+            "snapshot": after,
+        }
+    return {
+        "ok": False,
+        "changed": False,
+        "error": "%s 未在超时内接管；请手动点击「切换给 %s」。" % (label, label),
+        "snapshot": after,
+    }
+
+
 def switch_to_agent(agent_id: str) -> dict:
-    """把 SW Forge 单实例占用切给指定 Agent：先写切换请求，再终止当前 primary。"""
+    """把 SW Forge 单实例占用切给指定 Agent：写切换请求，必要时终止当前 primary，等待目标接管。"""
     aid = str(agent_id or "").strip().lower()
     snap = agent_snapshot()
     target = next((a for a in snap.get("agents") or [] if a.get("id") == aid), None)
@@ -1191,19 +1423,27 @@ def switch_to_agent(agent_id: str) -> dict:
         return {"ok": False, "error": "目标 Agent 当前未连接：请先在目标 Agent 中启用 SW Forge 连接器。", "snapshot": snap}
     label = target.get("label") or aid
     if target.get("primary"):
+        _write_last_agent(aid)
         return {"ok": True, "message": "当前已由 %s 占用。" % label, "snapshot": snap}
+    target_pids = {int(p) for p in (target.get("pids") or [])}
+    if not target_pids:
+        return {
+            "ok": False,
+            "error": "目标 Agent 当前没有待命的 MCP 进程：请先在其宿主中启用 SW Forge 连接器。",
+            "snapshot": snap,
+        }
     current_pid = int(snap.get("lockPid") or 0)
     _write_switch_request(aid)
     if current_pid:
         if not _terminate_pid(current_pid):
             _clear_switch_request()
             return {"ok": False, "error": "无法关闭当前占用进程 PID %d。" % current_pid, "snapshot": snap}
-    target_pids = {int(p) for p in (target.get("pids") or [])}
     promoted_pid = _wait_for_promotion(target_pids, timeout=6.0)
     _clear_switch_request()
     time.sleep(0.35)
     after = agent_snapshot()
     if promoted_pid:
+        _write_last_agent(aid)
         return {
             "ok": True,
             "message": "已切换到 %s（PID %d）。" % (label, promoted_pid),
