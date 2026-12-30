@@ -13,7 +13,7 @@ if CORE not in sys.path:
 
 import forge_server as fs  # noqa: E402,F401
 import ops_document  # noqa: E402
-import save_guard  # noqa: E402
+import ops_save_guard  # noqa: E402
 import sw_com  # noqa: E402
 import sw_document  # noqa: E402
 
@@ -62,13 +62,13 @@ def _state(**kw):
 def test_compare_detects_mate_angle_and_pose_changes():
     base = _state()
     same = _state()
-    ok = save_guard.compare(base, same)
+    ok = ops_save_guard.compare(base, same)
     assert ok["ok"] is True, ok
 
     small = _state(angles={"LimitAngle1": 0.005},
                    components=[{"name": "太阳轮", "positionMm": [0.005, 0, 0], "fixed": False,
                                 "values": _identity_values(tx=0.005, rotate_z_deg=0.005)}])
-    assert save_guard.compare(base, small)["ok"] is True
+    assert ops_save_guard.compare(base, small)["ok"] is True
 
     bad = _state(
         mateCount=1,
@@ -78,7 +78,7 @@ def test_compare_detects_mate_angle_and_pose_changes():
         components=[{"name": "太阳轮", "positionMm": [240.0, 0, 0], "fixed": True,
                      "values": _identity_values(tx=240.0, rotate_z_deg=90.0)}],
     )
-    cmp = save_guard.compare(base, bad)
+    cmp = ops_save_guard.compare(base, bad)
     assert cmp["ok"] is False
     ch = cmp["changes"]
     assert ch["mateCount"] == {"before": 2, "after": 1}, ch
@@ -95,21 +95,21 @@ def test_compare_interference_baseline():
                   interference={"count": 2, "totalVolumeMm3": 0.206})
     good = _state(interferenceWanted=True,
                   interference={"count": 2, "totalVolumeMm3": 0.216})
-    assert save_guard.compare(base, good)["ok"] is True
+    assert ops_save_guard.compare(base, good)["ok"] is True
 
     worse = _state(interferenceWanted=True,
                    interference={"count": 4, "totalVolumeMm3": 3.227})
-    cmp = save_guard.compare(base, worse)
+    cmp = ops_save_guard.compare(base, worse)
     assert cmp["ok"] is False and "interference" in cmp["changes"], cmp
 
     fewer = _state(interferenceWanted=True,
                    interference={"count": 1, "totalVolumeMm3": 0.1})
-    assert save_guard.compare(base, fewer)["ok"] is False
+    assert ops_save_guard.compare(base, fewer)["ok"] is False
 
     missing = _state(interferenceWanted=True, interference={"error": "boom"})
-    assert save_guard.compare(base, missing)["ok"] is False
+    assert ops_save_guard.compare(base, missing)["ok"] is False
     # 恢复复核阶段不应因未再跑干涉而误报
-    assert save_guard.compare(base, _state(), check_interference=False)["ok"] is True
+    assert ops_save_guard.compare(base, _state(), check_interference=False)["ok"] is True
 
 
 def test_save_in_place_no_rebuild_skips_edit_rebuild_and_uses_save2_1():
@@ -147,7 +147,7 @@ def test_save_rebuild_false_calls_no_rebuild_path_and_rejects_precheck():
                        _sw=lambda args: object(),
                        _target_doc=lambda sw, args: object(),
                        _receipt=lambda path, want_hash=False: {})
-    saved_guard = _patch(save_guard,
+    saved_guard = _patch(ops_save_guard,
                          capture=lambda doc, with_interference=False: calls.__setitem__("capture", calls["capture"] + 1) or {"active": False})
     saved_sw = _patch(sw_com,
                       doc_path=lambda doc: os.path.join(tempfile.gettempdir(), "x.SLDASM"),
@@ -173,12 +173,12 @@ def test_save_rebuild_false_calls_no_rebuild_path_and_rejects_precheck():
             raise AssertionError("verify_interference=true 而 verify=false 应报 BAD_REQUEST")
     finally:
         _patch(ops_document, **saved_pre)
-        _restore(save_guard, saved_guard)
+        _restore(ops_save_guard, saved_guard)
         _restore(sw_com, saved_sw)
         _restore(ops_document.os.path, saved_os)
 
 
-def test_save_guard_rebuild_jump_blocks_before_write_and_restores():
+def test_ops_save_guard_rebuild_jump_blocks_before_write_and_restores():
     with tempfile.TemporaryDirectory() as td:
         target = os.path.join(td, "x.SLDASM")
         with open(target, "wb") as fh:
@@ -202,7 +202,7 @@ def test_save_guard_rebuild_jump_blocks_before_write_and_restores():
                            _sw=lambda args: object(),
                            _target_doc=lambda sw, args: object(),
                            _receipt=lambda path, want_hash=False: {})
-        saved_guard = _patch(save_guard,
+        saved_guard = _patch(ops_save_guard,
                              capture=fake_capture,
                              restore=fake_restore)
         saved_sw = _patch(sw_com,
@@ -224,15 +224,15 @@ def test_save_guard_rebuild_jump_blocks_before_write_and_restores():
             assert calls["restore"] == 1
             with open(target, "rb") as fh:
                 assert fh.read() == b"old-good"
-            leftovers = [n for n in os.listdir(td) if ".__save_guard_" in n]
+            leftovers = [n for n in os.listdir(td) if ".__ops_save_guard_" in n]
             assert not leftovers, leftovers
         finally:
             _patch(ops_document, **saved_pre)
-            _restore(save_guard, saved_guard)
+            _restore(ops_save_guard, saved_guard)
             _restore(sw_com, saved_sw)
 
 
-def test_save_guard_post_save_jump_rolls_back_file_and_memory():
+def test_ops_save_guard_post_save_jump_rolls_back_file_and_memory():
     with tempfile.TemporaryDirectory() as td:
         target = os.path.join(td, "x.SLDASM")
         with open(target, "wb") as fh:
@@ -258,7 +258,7 @@ def test_save_guard_post_save_jump_rolls_back_file_and_memory():
                            _sw=lambda args: object(),
                            _target_doc=lambda sw, args: object(),
                            _receipt=lambda path, want_hash=False: {})
-        saved_guard = _patch(save_guard, capture=fake_capture, restore=fake_restore)
+        saved_guard = _patch(ops_save_guard, capture=fake_capture, restore=fake_restore)
         saved_sw = _patch(sw_com,
                           doc_path=lambda doc: target,
                           _ensure_rebuilt_before_save=lambda doc: "",
@@ -277,15 +277,15 @@ def test_save_guard_post_save_jump_rolls_back_file_and_memory():
             assert calls["restore"] == 1
             with open(target, "rb") as fh:
                 assert fh.read() == b"old-good", "磁盘文件应回滚到保存前"
-            leftovers = [n for n in os.listdir(td) if ".__save_guard_" in n]
+            leftovers = [n for n in os.listdir(td) if ".__ops_save_guard_" in n]
             assert not leftovers, leftovers
         finally:
             _patch(ops_document, **saved_pre)
-            _restore(save_guard, saved_guard)
+            _restore(ops_save_guard, saved_guard)
             _restore(sw_com, saved_sw)
 
 
-def test_save_guard_success_reports_summary_and_cleans_backup():
+def test_ops_save_guard_success_reports_summary_and_cleans_backup():
     with tempfile.TemporaryDirectory() as td:
         target = os.path.join(td, "x.SLDASM")
         with open(target, "wb") as fh:
@@ -302,7 +302,7 @@ def test_save_guard_success_reports_summary_and_cleans_backup():
                            _sw=lambda args: object(),
                            _target_doc=lambda sw, args: object(),
                            _receipt=lambda path, want_hash=False: {})
-        saved_guard = _patch(save_guard, capture=lambda doc, with_interference=False: next(states))
+        saved_guard = _patch(ops_save_guard, capture=lambda doc, with_interference=False: next(states))
         saved_sw = _patch(sw_com,
                           doc_path=lambda doc: target,
                           _ensure_rebuilt_before_save=lambda doc: "",
@@ -314,11 +314,11 @@ def test_save_guard_success_reports_summary_and_cleans_backup():
             assert out["guard"]["checked"] is True and out["guard"]["mateCount"] == 2, out
             with open(target, "rb") as fh:
                 assert fh.read() == b"new-good"
-            leftovers = [n for n in os.listdir(td) if ".__save_guard_" in n]
+            leftovers = [n for n in os.listdir(td) if ".__ops_save_guard_" in n]
             assert not leftovers, leftovers
         finally:
             _patch(ops_document, **saved_pre)
-            _restore(save_guard, saved_guard)
+            _restore(ops_save_guard, saved_guard)
             _restore(sw_com, saved_sw)
 
 
@@ -336,7 +336,7 @@ def test_save_as_rebuild_false_guard_success_and_new_target_rollback():
                            _target_doc=lambda sw, args: object(),
                            _receipt=lambda path, want_hash=False: {},
                            _extension_save_as=fake_save_as)
-        saved_guard = _patch(save_guard,
+        saved_guard = _patch(ops_save_guard,
                              capture=lambda doc, with_interference=False: next(states))
         saved_sw = _patch(sw_com, doc_path=lambda doc: "")
         # 第一次成功
@@ -350,7 +350,7 @@ def test_save_as_rebuild_false_guard_success_and_new_target_rollback():
                 assert fh.read() == b"new-copy"
         finally:
             _patch(ops_document, **saved_pre)
-            _restore(save_guard, saved_guard)
+            _restore(ops_save_guard, saved_guard)
             _restore(sw_com, saved_sw)
         # 第二次：写盘后状态变化，新目标原本不存在，应删掉本轮副本
         target_bad = os.path.join(td, "copy_bad.SLDASM")
@@ -360,7 +360,7 @@ def test_save_as_rebuild_false_guard_success_and_new_target_rollback():
                            _target_doc=lambda sw, args: object(),
                            _receipt=lambda path, want_hash=False: {},
                            _extension_save_as=fake_save_as)
-        saved_guard = _patch(save_guard,
+        saved_guard = _patch(ops_save_guard,
                              capture=lambda doc, with_interference=False: next(states2),
                              restore=lambda doc, state: {"ok": True})
         saved_sw = _patch(sw_com, doc_path=lambda doc: "")
@@ -376,11 +376,11 @@ def test_save_as_rebuild_false_guard_success_and_new_target_rollback():
             assert not os.path.exists(target_bad), "原本不存在的新目标应被回滚删除"
         finally:
             _patch(ops_document, **saved_pre)
-            _restore(save_guard, saved_guard)
+            _restore(ops_save_guard, saved_guard)
             _restore(sw_com, saved_sw)
 
 
-def test_save_guard_post_save_rollback_releases_sw_lock_and_reopens():
+def test_ops_save_guard_post_save_rollback_releases_sw_lock_and_reopens():
     """写盘后校验失败且 SW 占着原文件：应关闭文档 -> 重试回滚 -> 静默重开。"""
     import shutil
     with tempfile.TemporaryDirectory() as td:
@@ -430,7 +430,7 @@ def test_save_guard_post_save_rollback_releases_sw_lock_and_reopens():
                            _sw=lambda args: object(),
                            _target_doc=lambda sw, args: object(),
                            _receipt=lambda path, want_hash=False: {})
-        saved_guard = _patch(save_guard,
+        saved_guard = _patch(ops_save_guard,
                              capture=lambda doc, with_interference=False: next(states),
                              restore=lambda doc, state: {"ok": True})
         saved_sw = _patch(sw_com,
@@ -463,11 +463,11 @@ def test_save_guard_post_save_rollback_releases_sw_lock_and_reopens():
             assert calls["doc_type"] == sw_com.SW_DOC_ASSEMBLY, calls
             with open(target, "rb") as fh:
                 assert fh.read() == b"old-good", "解锁后磁盘文件应回滚到保存前"
-            leftovers = [n for n in os.listdir(td) if ".__save_guard_" in n]
+            leftovers = [n for n in os.listdir(td) if ".__ops_save_guard_" in n]
             assert not leftovers, leftovers
         finally:
             _patch(ops_document, **saved_pre)
-            _restore(save_guard, saved_guard)
+            _restore(ops_save_guard, saved_guard)
             _restore(sw_com, saved_sw)
             _restore(os, saved_os)
             _restore(shutil, saved_shutil)

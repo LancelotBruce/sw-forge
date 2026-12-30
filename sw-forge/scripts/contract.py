@@ -723,15 +723,17 @@ BUSINESS_SH = {"drawing_dim_text", "drawing_layout_fit", "sketch_gate",
 # 不许新增（新增业务文件必须落 L2）。清单本身也是棘轮，见 §10.7。
 L1_DOMAIN_FILES = {"sw_drawing", "sw_drawing_anno", "sw_feature"}
 BOUNDARY_REL = os.path.join("scripts", "data", "layer_boundary_baseline.json")
-BOUNDARY_CATS = ("l2ToCom", "shToCom", "l1ToBusinessSh", "l1DomainBusinessSh",
-                 "l2SameLayer", "gwCrossLayer")
+BOUNDARY_CATS = ("l2ToCom", "shToCom", "shToL2", "l1ToBusinessSh", "l1DomainBusinessSh",
+                 "l2SameLayer", "gwCrossLayer", "gwToSh")
 BOUNDARY_LABELS = {
     "l2ToCom": "L2→COM",
     "shToCom": "SH→COM",
+    "shToL2": "SH→L2",
     "l1ToBusinessSh": "L1底座→业务SH",
     "l1DomainBusinessSh": "L1域实现→业务SH",
     "l2SameLayer": "L2同层",
     "gwCrossLayer": "GW越层",
+    "gwToSh": "GW→SH",
 }
 
 
@@ -804,10 +806,14 @@ def scan_boundaries(repo, whitelist=()):
             elif src == "L1" and mod in BUSINESS_SH:
                 cat = ("l1DomainBusinessSh" if stem in L1_DOMAIN_FILES
                        else "l1ToBusinessSh")
+            elif src == "SH" and tgt == "L2":
+                cat = "shToL2"
             elif src == "L2" and tgt == "L2":
                 cat = "l2SameLayer"
             elif src == "GW" and tgt in ("L1", "L2"):
                 cat = "gwCrossLayer"
+            elif src == "GW" and tgt == "SH":
+                cat = "gwToSh"
             else:
                 continue
             detail[cat].append("%s:%d %s" % (rel, lineno, mod))
@@ -839,22 +845,53 @@ def scan_boundaries(repo, whitelist=()):
     }
 
 
+def _boundary_path(repo):
+    return os.path.join(repo, BOUNDARY_REL)
+
+
+def _raw_whitelist(repo):
+    """不论 counts 是否合法都先把白名单捞出来：adopt 写盘时绝不能把登记过的例外抹掉。"""
+    path = _boundary_path(repo)
+    if not os.path.isfile(path):
+        return []
+    try:
+        data = json.loads(read_text(path))
+    except ValueError:
+        return []
+    wl = data.get("whitelist") or []
+    return [w for w in wl if isinstance(w, dict)]
+
+
 def load_boundary_base(repo):
-    """读基线整份：counts + whitelist（白名单是登记过的例外，只许减少）。"""
-    path = os.path.join(repo, BOUNDARY_REL)
+    """读基线整份：counts + whitelist（白名单是登记过的例外，只许减少）。
+
+    新增边界类别时旧基线缺该键：缺的按 0 记，并把缺的类别报进 `missingCats`
+    （只许 adopt 补齐，不当退化、也不丢白名单）。
+    """
+    path = _boundary_path(repo)
     if not os.path.isfile(path):
         return None
     try:
         data = json.loads(read_text(path))
     except ValueError:
         return None
-    counts = data.get("counts") or {}
-    try:
-        counts = {cat: int(counts[cat]) for cat in BOUNDARY_CATS}
-    except (KeyError, TypeError, ValueError):
+    raw = data.get("counts")
+    if not isinstance(raw, dict):
         return None
+    counts = {}
+    missing = []
+    for cat in BOUNDARY_CATS:
+        if cat not in raw:
+            missing.append(cat)
+            counts[cat] = 0
+            continue
+        try:
+            counts[cat] = int(raw[cat])
+        except (TypeError, ValueError):
+            return None
     wl = data.get("whitelist") or []
-    return {"counts": counts, "whitelist": [w for w in wl if isinstance(w, dict)]}
+    return {"counts": counts, "whitelist": [w for w in wl if isinstance(w, dict)],
+            "missingCats": missing}
 
 
 def load_boundary(repo):
@@ -880,7 +917,7 @@ def write_boundary(repo, counts, whitelist=None):
 def check_boundary(repo, problems, adopt=False):
     """基线缺失→建/报错；adopt 只许下调；校验模式超基线即 problem（白名单先摘）。"""
     base = load_boundary_base(repo)
-    whitelist = base["whitelist"] if base else []
+    whitelist = base["whitelist"] if base else _raw_whitelist(repo)
     cur = scan_boundaries(repo, whitelist)
     for stale in cur["staleWhitelist"]:
         problems.append("边界白名单失效（该处 import 已不存在，删掉这条再跑）：%s" % stale)
@@ -890,8 +927,16 @@ def check_boundary(repo, problems, adopt=False):
             return cur, "建立基线"
         problems.append("分层边界基线缺失：跑 python scripts/contract.py --boundary-adopt 建立一次基线")
         return cur, None
+    missing = base["missingCats"]
+    if missing:
+        labels = "、".join(BOUNDARY_LABELS[c] for c in missing)
+        if adopt:
+            write_boundary(repo, cur["counts"], whitelist)
+            return cur, "基线扩类（%s）" % labels
+        problems.append("边界基线缺类别 %s：新增方向还没登记，跑 --boundary-adopt 补齐一次" % labels)
     if adopt:
-        raised = [cat for cat in BOUNDARY_CATS if cur["counts"][cat] > base["counts"][cat]]
+        raised = [cat for cat in BOUNDARY_CATS
+                  if cat not in missing and cur["counts"][cat] > base["counts"][cat]]
         if raised:
             problems.append("拒绝上调边界基线（%s 当前值大于基线）：边界只能收紧不能放松"
                             % "、".join(BOUNDARY_LABELS[c] for c in raised))
@@ -904,7 +949,7 @@ def check_boundary(repo, problems, adopt=False):
                         % (BOUNDARY_LABELS[cat], cur["counts"][cat], base["counts"][cat]))
     zero = [cat for cat in BOUNDARY_ZERO_CATS if cur["counts"][cat] > 0]
     for cat in zero:
-        problems.append("分层边界必须为 0（%s 当前 %d）：这五类已经归零，"
+        problems.append("分层边界必须为 0（%s 当前 %d）：这六类已经归零，"
                         "门已从\"不得上升\"改成硬失败" % (BOUNDARY_LABELS[cat], cur["counts"][cat]))
     if adopt and zero:
         problems.append("拒绝更新边界基线：%s 尚未归零，adopt 不能把它们写进基线"
@@ -918,8 +963,10 @@ OP_SEMANTICS_REL = os.path.join("packages", "core", "py", "op_semantics.py")
 OP_SEMANTICS_BASE_REL = os.path.join("scripts", "data", "op_semantics_baseline.json")
 INVARIANTS_REL = os.path.join("packages", "core", "py", "domain_invariants.py")
 
-# 这五类已经归零，门从"不得上升"改成"必须为 0"；GW 越层仍是棘轮（基线 2 处）。
-BOUNDARY_ZERO_CATS = ("l2ToCom", "shToCom", "l1ToBusinessSh", "l1DomainBusinessSh", "l2SameLayer")
+# 这六类已经归零，门从"不得上升"改成"必须为 0"；GW 越层（基线 2）与 GW→SH（基线 14）
+# 是网关复用底座/工具的既成事实，仍走棘轮，只许降不许升。
+BOUNDARY_ZERO_CATS = ("l2ToCom", "shToCom", "shToL2", "l1ToBusinessSh",
+                      "l1DomainBusinessSh", "l2SameLayer")
 
 
 def load_module(repo, rel, attr, tag, problems):

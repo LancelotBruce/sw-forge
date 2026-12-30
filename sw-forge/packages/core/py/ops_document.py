@@ -15,7 +15,7 @@ import body_probe
 import drawing_layout_fit
 import drawing_params
 import export_pack
-import save_guard
+import ops_save_guard
 import sketch_gate
 import sw_com
 import sw_forge_runtime
@@ -1142,7 +1142,7 @@ def save(args):
         raise sw_com.SwError("BAD_REQUEST：verify_interference=true 需要 verify=true")
     tol_raw = args.get("interference_tol_mm3")
     if tol_raw is None or tol_raw == "":
-        interference_tol = save_guard.INTERFERENCE_TOL_MM3
+        interference_tol = ops_save_guard.INTERFERENCE_TOL_MM3
     else:
         try:
             interference_tol = float(tol_raw)
@@ -1161,7 +1161,7 @@ def save(args):
     guard_before = None
     guard_active = False
     if verify_on:
-        guard_before = save_guard.capture(doc, with_interference=verify_interference_on)
+        guard_before = ops_save_guard.capture(doc, with_interference=verify_interference_on)
         if guard_before.get("degraded"):
             raise sw_com.SwError(
                 "SAVE_GUARD_UNAVAILABLE：装配体保存前状态对账抓取失败（%s）；"
@@ -1177,7 +1177,7 @@ def save(args):
     def begin_recovery(target_path):
         if not guard_active:
             return None
-        info = save_guard.backup_target(target_path)
+        info = ops_save_guard.backup_target(target_path)
         if not info.get("ok"):
             raise sw_com.SwError(
                 "SAVE_GUARD_BACKUP_FAILED：%s；可显式传 verify=false 跳过保存状态对账"
@@ -1186,7 +1186,7 @@ def save(args):
 
     def fail_saved(recovery, message):
         if recovery:
-            rb = save_guard.rollback_target(recovery)
+            rb = ops_save_guard.rollback_target(recovery)
             if not rb.get("ok"):
                 message += "；原文件回滚失败：%s" % (rb.get("error") or rb.get("action"))
             elif rb.get("action") != "nothing_to_rollback":
@@ -1195,11 +1195,11 @@ def save(args):
 
     def cleanup_unused_backup(recovery):
         if recovery:
-            save_guard.commit_target(recovery)
+            ops_save_guard.commit_target(recovery)
 
     def rollback_written_target(recovery):
         """写盘后校验失败时回滚磁盘；SW 占着原文件时先关闭再回滚并重开。"""
-        res = save_guard.rollback_target(recovery)
+        res = ops_save_guard.rollback_target(recovery)
         if res.get("ok"):
             return res
         target = str((recovery or {}).get("path") or sw_com.doc_path(doc) or "")
@@ -1231,7 +1231,7 @@ def save(args):
         for attempt in range(20):
             if attempt:
                 time.sleep(0.25)
-            last = save_guard.rollback_target(recovery)
+            last = ops_save_guard.rollback_target(recovery)
             if last.get("ok"):
                 break
         last["release"] = release
@@ -1273,30 +1273,30 @@ def save(args):
     def check_guard(stage, recovery, file_written):
         if not guard_active:
             return
-        after_state = save_guard.capture(doc, with_interference=verify_interference_on)
+        after_state = ops_save_guard.capture(doc, with_interference=verify_interference_on)
         if after_state.get("degraded"):
             cmp = {"ok": False,
                    "changes": {"guardError": after_state.get("error")},
                    "summary": "状态抓取失败：%s" % after_state.get("error")}
         else:
-            cmp = save_guard.compare(guard_before, after_state, interference_tol)
+            cmp = ops_save_guard.compare(guard_before, after_state, interference_tol)
         if cmp["ok"]:
             return
-        restore_res = save_guard.restore(doc, guard_before)
-        restored_state = save_guard.capture(doc, with_interference=False)
+        restore_res = ops_save_guard.restore(doc, guard_before)
+        restored_state = ops_save_guard.capture(doc, with_interference=False)
         if restored_state.get("degraded"):
             recheck = {"ok": False,
                        "changes": {"guardError": restored_state.get("error")},
                        "summary": "恢复后状态抓取失败：%s" % restored_state.get("error")}
         else:
-            recheck = save_guard.compare(guard_before, restored_state, interference_tol,
+            recheck = ops_save_guard.compare(guard_before, restored_state, interference_tol,
                                          check_interference=False)
         restore_ok = bool(restore_res.get("ok")) and bool(recheck.get("ok"))
         if file_written and recovery:
             file_res = rollback_written_target(recovery)
         else:
             if recovery:
-                cleanup = save_guard.commit_target(recovery)
+                cleanup = ops_save_guard.commit_target(recovery)
                 file_res = {"ok": bool(cleanup.get("ok")), "action": "untouched"}
                 if not cleanup.get("ok"):
                     file_res["backupCleanupError"] = cleanup.get("error")
@@ -1338,8 +1338,8 @@ def save(args):
             "stage": stage,
             "changes": cmp.get("changes"),
             "summary": detail,
-            "stateBefore": save_guard.public_state(guard_before),
-            "stateAfter": save_guard.public_state(after_state),
+            "stateBefore": ops_save_guard.public_state(guard_before),
+            "stateAfter": ops_save_guard.public_state(after_state),
             "restore": restore_res,
             "restoreVerified": restore_ok,
             "restoreDiff": recheck.get("changes"),
@@ -1373,7 +1373,7 @@ def save(args):
                 precheck_result = run_precheck()
             except Exception:
                 if guard_active:
-                    save_guard.restore(doc, guard_before)
+                    ops_save_guard.restore(doc, guard_before)
                 cleanup_unused_backup(recovery)
                 raise
             check_guard("rebuild", recovery, file_written=False)
@@ -1397,7 +1397,7 @@ def save(args):
         check_guard("save", recovery, file_written=True)
         cleanup_warning = ""
         if recovery:
-            cleanup = save_guard.commit_target(recovery)
+            cleanup = ops_save_guard.commit_target(recovery)
             if not cleanup.get("ok"):
                 cleanup_warning = "保存状态校验备份清理失败：%s" % cleanup.get("error")
         out = {"ok": True, "path": current, "bytes": os.path.getsize(current),
@@ -1408,7 +1408,7 @@ def save(args):
         if not rebuild_on:
             out["rebuildSkipped"] = True
         if guard_active:
-            out["guard"] = save_guard.summary(guard_before)
+            out["guard"] = ops_save_guard.summary(guard_before)
         if cleanup_warning:
             out["warning"] = cleanup_warning
         if result.get("slow"):
@@ -1441,7 +1441,7 @@ def save(args):
             precheck_result = run_precheck()
         except Exception:
             if guard_active:
-                save_guard.restore(doc, guard_before)
+                ops_save_guard.restore(doc, guard_before)
             cleanup_unused_backup(recovery)
             raise
         check_guard("rebuild", recovery, file_written=False)
@@ -1472,7 +1472,7 @@ def save(args):
     check_guard("save", recovery, file_written=True)
     cleanup_warning = ""
     if recovery:
-        cleanup = save_guard.commit_target(recovery)
+        cleanup = ops_save_guard.commit_target(recovery)
         if not cleanup.get("ok"):
             cleanup_warning = "保存状态校验备份清理失败：%s" % cleanup.get("error")
     out = {"ok": True, "path": target, "bytes": result["bytes"],
@@ -1482,7 +1482,7 @@ def save(args):
     if not rebuild_on:
         out["rebuildSkipped"] = True
     if guard_active:
-        out["guard"] = save_guard.summary(guard_before)
+        out["guard"] = ops_save_guard.summary(guard_before)
     if cleanup_warning:
         out["warning"] = cleanup_warning
     if result.get("modalDialog"):

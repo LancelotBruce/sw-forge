@@ -75,7 +75,7 @@
 | `template_reverse` | 用 `InsertPart2(断链接派生)` 保留原特征树另存重建件，不覆盖源文件；`final_rebuild` 丢弃原树、按最终几何重画并支持校验后覆盖源草稿 | 不是重复，保持独立；不要合并 |
 | `verify_delivery` / `delivery_audit` | 前者做交付回执/关开重开一致性 + 树整洁门禁，后者做证据新鲜度门控；`verify` 做候选几何与草稿基线对比 | 互补；`apply` 后应接 `verify_delivery` 收口 |
 | `inspect` / `sw_forge_mass_properties` / `measure_mesh` | 只读几何、特征树、`treeHygiene` 与测量；`plan` 已复用 `geometry_snapshot`/`geometry_diag`/`list_features`/`_tree_hygiene` | 复用，不另写第二套测量/整洁口径 |
-| `save_guard` / `save_as` | 保存失败回滚用临时备份（成功即删），`apply` 要保留草稿备份并原子覆盖 | 生命周期不同；文件备份/原子替换实现可后续抽公共 helper |
+| `ops_save_guard` / `save_as` | 保存失败回滚用临时备份（成功即删），`apply` 要保留草稿备份并原子覆盖 | 生命周期不同；文件备份/原子替换实现可后续抽公共 helper |
 | `geom_fingerprint` / `ops_template._compare` / `ops_delivery._compare_snapshots` | 都有体积/面积/包围盒/实体数等数值对比；`final_rebuild.compare_metrics` 是带容差配置的同类逻辑 | 语义不重复但代码可复用；M2 前优先把纯数值对比收敛到共享模块 |
 | `import_step` / `cad_to_mesh` / `mesh_to_surface` / `mesh_repair` | 输入是 STEP/IGES/网格或修网格，不是“草稿最终几何→干净原生特征树” | 不重复；`mesh_to_surface` 在 SW2024 不适配 |
 

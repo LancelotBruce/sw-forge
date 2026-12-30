@@ -5,10 +5,12 @@
   "counts": {
     "l2ToCom": 0,
     "shToCom": 0,
+    "shToL2": 0,
     "l1ToBusinessSh": 0,
     "l1DomainBusinessSh": 0,
     "l2SameLayer": 0,
-    "gwCrossLayer": 2
+    "gwCrossLayer": 2,
+    "gwToSh": 14
   },
   "whitelist": [
     {
@@ -124,6 +126,18 @@
       "site": "packages/core/py/sw_feature.py:5",
       "mod": "build_spec",
       "reason": "L1 特征实现复用 build 步骤 schema 校验；归位路线：校验上提到 ops_build/ops_feature，L1 只保留特征级常量（归位需动 L1/L2 接口，与契约 op 语义段一起做，省一次返工）"
+    },
+    {
+      "cat": "l2SameLayer",
+      "site": "packages/core/py/ops_document.py:18",
+      "mod": "ops_save_guard",
+      "reason": "暂留：保存流程直接复用装配状态对账（同域业务链，对账模块本轮已从 SH 归位到 L2）；归位路线：对账原语并入 ops_assembly 或抽 ops_save 域共享 helper 后改注入"
+    },
+    {
+      "cat": "l2SameLayer",
+      "site": "packages/core/py/ops_save_guard.py:35",
+      "mod": "ops_assembly",
+      "reason": "暂留：对账直接借装配配合枚举行采集（同域，与 ops_motion 借装配原语同类）；归位路线：配合枚举行采集下沉 SH 后 L2 同层不再互引"
     }
   ]
 }

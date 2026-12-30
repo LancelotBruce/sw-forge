@@ -780,7 +780,7 @@ def _attach_no_hatch_diagnosis(result, depth_mm):
 
     2026-12-30 实机定论（T28 遗留①）：hatch=0 不是"SW 生成了但读不到"，而是
     剖切平面根本没落在实体材料上 —— 剖面线块数是真实渲染结果，剖面线没有就是没有。
-    同一张图上 EditRebuild3/ForceRebuild3 也跟着返回 False，save_guard 于是报
+    同一张图上 EditRebuild3/ForceRebuild3 也跟着返回 False，ops_save_guard 于是报
     REBUILD_FAILED，两个遗留是同一个根因：空剖视（剖切线落在凸台外形外 / 深度不足 /
     只切到中空腔）让 SW 认为该剖视无效。
     """
@@ -807,7 +807,7 @@ def _attach_no_hatch_diagnosis(result, depth_mm):
         "likelyCauses": causes,
         "advice": ("先用 inspect 的 bbox 核对剖切线的模型坐标是否真的穿过主体（不是只看纸面位置），"
                    "再把 depthMm 设成大于主体该方向尺寸；剖切落点不穿材料时不要保存，"
-                   "否则同图重建会返回 False 并被 save_guard 判 REBUILD_FAILED。"),
+                   "否则同图重建会返回 False 并被 ops_save_guard 判 REBUILD_FAILED。"),
     }
 
 
