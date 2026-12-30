@@ -27,13 +27,13 @@
     },
     {
       "cat": "l2SameLayer",
-      "site": "packages/core/py/ops_delivery.py:1838",
+      "site": "packages/core/py/ops_delivery.py:1850",
       "mod": "ops_document",
       "reason": "暂留：交付审计回读文档树；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l2SameLayer",
-      "site": "packages/core/py/ops_document.py:1059",
+      "site": "packages/core/py/ops_document.py:1078",
       "mod": "ops_delivery",
       "reason": "暂留：保存后触发出货校验（与 ops_delivery 双向，拆开要动两边生命周期）；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
@@ -57,19 +57,19 @@
     },
     {
       "cat": "l2SameLayer",
-      "site": "packages/core/py/ops_view.py:29",
+      "site": "packages/core/py/ops_view.py:30",
       "mod": "ops_diag",
       "reason": "暂留：视觉样式状态机 color_gate；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l2SameLayer",
-      "site": "packages/core/py/ops_view.py:158",
+      "site": "packages/core/py/ops_view.py:159",
       "mod": "ops_diag",
       "reason": "暂留：视觉样式状态机 diag_tint；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l2SameLayer",
-      "site": "packages/core/py/ops_view.py:180",
+      "site": "packages/core/py/ops_view.py:181",
       "mod": "ops_diag",
       "reason": "暂留：视觉样式状态机 restore_style_state；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
