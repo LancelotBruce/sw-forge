@@ -27,6 +27,16 @@
 - **单位**：STL/3MF 按文件单位换算 mm；glTF 规范默认米→mm（×1000），可用 `glbUnit` 或 `unitScale` 覆盖；OBJ/PLY/OFF 无统一单位，默认按 mm，可用 `unitScale` 覆盖。GLB/glTF 不自动旋转 Y-up/Z-up，材质/动画/蒙皮/非三角图元忽略（非三角给 warning，Draco/meshopt 压缩扩展明确拒绝并提示外部转换）。
 - **不上离线硬解的格式（明确路由）**：STEP/STP/IGS/IGES → `cad_to_mesh` 经 SolidWorks 导入并导出 STL（只读参考/对比）；要接续建模/编辑则走 `sw_import_step` 另存可编辑 `.sldprt`；SLDPRT/SLDASM/Parasolid/X_T/SAT 等其余 CAD 实体 → SolidWorks 原生打开并导出 STL/3MF 后再回到 `mesh_convert` / `reference_check`。BLEND/FBX/DAE/USD/USDZ 等重格式 → `blender_convert` 经 Blender 转 OBJ/GLB/STL，或直接经 Blender 导出需要的格式；PDF/DXF/DWG/SVG/图片 → 保持图纸/图像参考登记。
 
+## 逆向开工闸门（先判定，再建模）
+
+逆向建模/重建开工前，先把以下三项写入工作记录或开工卡，再执行导入和建模：
+
+1. **是否走 `final_rebuild`**：写“走 / 不走”；不走的写明原因（例如本次只做测量/对比、不是定稿重建），不静默省略。
+2. **依据**：若计划走，先确认当前零件是否落在 `references/final-rebuild.md` 的已支持范围；规则件进入 `plan` 只读预检，复杂件/不支持项按 `UNSUPPORTED_FEATURE`/`UNSUPPORTED_*` 如实记录，不猜不近似。若工具尚未实现或当前不可执行，明确写“不可执行/未执行”，不能只做完装配交付就写收口。
+3. **状态口径**：逆向测量/几何还原样本（T60）与定稿重建（T58）分开记状态；没有实际走 `final_rebuild`（`plan → 临时重建 → 几何校验 → 备份/原子替换`）的件，不能算 T58 验证样本，也不能事后用“复杂/超出首版范围”解释漏做。
+
+> 范围判定在开工时做并留痕；交付时按开工口径核对，缺哪一步写哪一步“未执行”，不追记成已完成。
+
 ## 逆向预检：先工具后脚本（T55）
 
 拿到实物/网格/图纸作参考时，先按工具链拿可复核回执，再决定是否写脚本；不许跳过现成工具直接写脚本拟合或重建：

@@ -1,6 +1,8 @@
 # 定稿重建（`final_rebuild`，T58 v2 + M2 重建脚手架）
 
 > 状态：**M1 事务骨架 + M2 首版规则重建已落代码**（2026-12-29）。`plan` / `freeze` / `facts` / `rebuild` / `verify` / `apply` / `rollback` / `cleanup` 可用；`rebuild` 已从占位替换为临时零件发射器（棱柱单段拉伸 + 简单圆孔、同轴台阶回转体），自由曲面/多实体/沉孔/台阶体等一律明确报 `UNSUPPORTED_*`，不得静默覆盖。只注册为 opOnly，走 `sw_op` / HTTP `/op`。
+>
+> **开工与验收口径**：逆向/重建开工前先按 `references/reverse.md`「逆向开工闸门」判定是否走本流程并留档；`final_rebuild` 已有 `plan`/`freeze`/`facts`/`rebuild`/`verify`/`apply`/`rollback`/`cleanup` 代码能力，但只覆盖上述规则件，未覆盖的件不得静默降级。逆向测量/几何还原样本（T60）与本流程的定稿重建样本（T58）分开记状态；没有实际走完本流程的件不计 T58 验证样本。
 
 ## 什么时候用
 

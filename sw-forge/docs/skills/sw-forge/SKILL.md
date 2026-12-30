@@ -15,6 +15,63 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 > 非 stable：`blender_convert`(beta)、`body_isolate`(beta)、`cad_to_mesh`(beta)、`clearance_scan`(beta)、`diag_clear`(beta)、`diag_tint`(beta)、`doc_delete`(beta)、`dwg_balloon`(beta)、`feat_edit`(beta)、`feat_flex`(beta)、`feat_rib`(beta)、`feat_sweep_cut`(beta)、`final_rebuild`(beta)、`fit_audit`(beta)、`import_step`(beta)、`mesh_components`(beta)、`mesh_convert`(beta)、`mesh_repair`(beta)、`mesh_shape_compare`(beta)、`mesh_slice`(beta)、`mesh_to_surface`(experimental)、`mesh_tooth_profile`(beta)、`mesh_views`(beta)、`motion`(beta)、`probe_fit`(beta)、`ray_fit`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`reference_check`(beta)、`reverse_compare`(beta)、`sw_blender_convert`(beta)、`sw_cad_to_mesh`(beta)、`sw_dwg_balloon`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`sw_forge_motion`(beta)、`sw_import_step`(beta)、`sw_mesh_components`(beta)、`sw_mesh_convert`(beta)、`sw_mesh_repair`(beta)、`sw_mesh_shape_compare`(beta)、`sw_mesh_slice`(beta)、`sw_mesh_tooth_profile`(beta)、`sw_mesh_views`(beta)、`sw_reference_check`(beta)、`template_reverse`(beta)、`win_frame`(beta)。
 <!-- support-levels:end -->
 
+## 通用操作规范与铁律
+
+> 跨任务通用纪律；不替代本技能已有的建模规范（条 1–13）与工具铁律（1–9）。具体工具、路径和案例放对应 `references/`，不写进本节。规则冲突时优先级：**安全授权 > 正确性 > 完整性 > 效率**。
+
+### 六条铁律
+
+1. **先定完成与边界，再开始执行**
+   - 开工前明确目标、验收口径、禁止项和“什么不算完成”。
+   - 关键信息缺失先确认，不靠猜扩大范围；工具或权限不足先说明，不静默降级。
+   - **硬门禁**：验收口径不清且无法合理假设时，不动手。
+2. **事实以当前实测和回读为准**
+   - 现状、对象、状态、结果都必须核实；历史记录、经验和摘要只能作参考。
+   - 不知道就写“未知/未验证”，不编造、不补全、不美化。
+   - **硬门禁**：关键事实无法核实，不基于猜测继续推进。
+3. **先读后改，最小改动，可回滚**
+   - 改动前先读现状并留可恢复基线。
+   - 只改目标范围及必需的关联项；不碰无关对象和他人产物。
+   - 一次只改一个可定位、可撤回的范围，不顺手扩大任务。
+4. **异常先查状态，禁止盲目重试**
+   - 报错、超时、状态异常时先回读实际效果：是否已生效、是否部分生效、是否被其他操作改动。
+   - 确认后再选择续跑、回滚或修复；禁止原样重发整个操作。
+   - **硬门禁**：同一故障在有限次数或时限内无法收敛，就停手汇报，不无限试错。
+5. **调用成功不等于结果成功**
+   - 关键结果必须用可观察、可复核的证据验证，不以工具回执、日志或口头判断代替。
+   - 证据分四态：已实测验证、仅离线或推理、未验证、未执行。
+   - 未验证的不能写成完成；未执行的不能写成不适用。
+6. **变更闭环并守授权**
+   - 每次有效变更走完：执行 → 回读验证 → 记录依据 → 同步相关记录。
+   - 高风险、不可逆、超范围操作先确认；用户未确认的不当作同意。
+   - 做不到就如实说明限制并给替代路径，不以降级交付冒充目标完成。
+
+### 三张固定卡
+
+- **开工卡**：目标 / 验收口径 / 边界与禁区 / 主要风险 / 回滚方式
+- **异常卡**：停 → 查实际状态 → 定位 → 回滚或续跑或修复 → 复测；写明重试上限
+- **收口卡**：逐条对照目标 / 回读最终状态 / 证据清单 / 未完成项 / 同步记录
+
+### 验证分级
+
+- 核心结果全验；关联项按风险抽查；不可逆或高风险项全验。
+- 小任务可以简化流程和记录，但不能跳过核心验证。
+- 验证方式随任务变化，核心标准不变：必须能回读、能对照、能复核。
+
+### 规则升格与维护
+
+- 个案教训先放案例或经验层，不直接升为铁律。
+- 只有同时满足：**有实证、重复出现或后果严重、能转成可执行动作**，才升为铁律。
+- 新增条款先合并去重，优先修订已有条款，不无限追加。
+- 通用层不写具体工具、路径、项目编号和一次性案例。
+
+### 记录与回填
+
+- 重要记录修改前先备份；历史只增量追加或明确标注“更正”，不静默覆盖。
+- 一处变更，多处口径一致；事实、判断、未验证项分开写。
+- 只记录实际发生且可复核的内容，不写未经证实的结论。
+
+
 ## 建模规范（条 1–13）
 
 > 条文编号固定，SOP、报告、交付说明一律引用编号（如“条 8 未过”）。
@@ -116,7 +173,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 | 实机验收证据包、状态三口径、回执 sha256 核验、失败轮留档 | `references/acceptance-evidence.md` |
 | 报错/超时/文件锁/掉线/预算、核心 op 参数、撤销重做、运动算例、截图保存、`inspect` 缓存 | `references/troubleshooting.md` |
 | 逆向拆件/切片/三视图、`mesh_*` 离线网格、`reference_check`、逆向先工具后脚本 | `references/reverse.md` |
-| 定稿重建草稿 `final_rebuild`（草稿瘦身为定稿：`plan`/`rebuild`/`verify`/`apply`） | `references/final-rebuild.md` |
+| 定稿重建草稿 `final_rebuild`（草稿瘦身为定稿：`plan`/`rebuild`/`verify`/`apply`）；逆向开工前先按 `references/reverse.md`「逆向开工闸门」判定是否走本流程并留档 | `references/final-rebuild.md` |
 | MCP/HTTP 桥入口、reload/重启桥、COM 批量、`win_frame`、底层 API 雷区 | `references/com-interfaces.md` |
 
 ## op 速查（153 个）
