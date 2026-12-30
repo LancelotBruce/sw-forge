@@ -41,9 +41,22 @@ if str(CORE_PY) not in sys.path:
     sys.path.insert(0, str(CORE_PY))
 
 BRIDGE = os.environ.get("SW_FORGE_BRIDGE", "http://127.0.0.1:47901").rstrip("/")
-DEFAULT_SRC = Path(
-    os.environ.get("SW_FORGE_PLANETARY_ASM", r"C:\Temp\sw-forge\work\out\行星齿轮箱_v1.SLDASM")
-)
+PLANETARY_NAME = "行星齿轮箱_v1.SLDASM"
+
+# 与 regression_assembly_planetary_live.py 同一口径（两条回归共用同一个样本）：
+# 原先这里写死旧沙箱路径 C:\Temp\sw-forge\work\out\...，样本实际在仓旁 work/out，
+# 于是恒 FAIL「源装配不存在」——路径过期被当成回归失败。
+_SRC_CANDIDATES = []
+if os.environ.get("SW_FORGE_PLANETARY_ASM"):
+    _SRC_CANDIDATES.append(Path(os.environ["SW_FORGE_PLANETARY_ASM"]))
+if os.environ.get("SW_FORGE_WORK"):
+    _SRC_CANDIDATES.append(Path(os.environ["SW_FORGE_WORK"]) / "out" / PLANETARY_NAME)
+_SRC_CANDIDATES += [
+    ROOT / "work" / "out" / PLANETARY_NAME,
+    ROOT.parents[1] / "work" / "out" / PLANETARY_NAME,
+    Path(r"C:\Temp\sw-forge\work\out") / PLANETARY_NAME,
+]
+DEFAULT_SRC = next((p for p in _SRC_CANDIDATES if p.exists()), _SRC_CANDIDATES[0])
 
 EXPECTED_COMPONENTS = 7
 EXPECTED_MATES = 17
@@ -448,7 +461,8 @@ def main():
 
     src = Path(args.src)
     if not src.is_file():
-        raise SystemExit("源装配不存在：%s" % src)
+        raise SystemExit("实机前置不满足：源装配不存在 %s（缺样本不算回归失败；"
+                         "可用 --src 或 SW_FORGE_PLANETARY_ASM 指定真实路径）" % src)
     tmp_dir = src.parent.parent / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     dst = tmp_dir / ("regression_motion_planetary_%s.SLDASM" % uuid.uuid4().hex[:8])
