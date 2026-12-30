@@ -1442,7 +1442,7 @@ class SkillTreeCanvas(QWidget):
         # 横向铺开：叶子不按视口宽换行，画布按内容自然变宽，由外层滚动区出横向拖动条。
         self._wide = False
         self._content_w = 0
-        # 架构视图导图式布局：层节点横排，横向往右长出分组列与叶列，层与分组默认收纳。
+        # 架构视图导图式布局：层节点在左侧对齐上下排列，展开后向右长出分组列与叶列；层与分组默认收纳。
         self._columns = False
         self._mode = ""
         # 架构视图里已展开的分组（键为「层::分组」）；空集＝分组默认收纳，点分组节点才长叶列。
@@ -1470,7 +1470,7 @@ class SkillTreeCanvas(QWidget):
         if columns != self._columns or mode != self._mode:
             self._columns = columns
             if columns and data:
-                # 进架构视图默认全部收纳：六层先横着立一排节点，要看哪层点哪层。
+                # 进架构视图默认全部收纳：六层先对齐左侧上下排成一列，要看哪层点哪层。
                 self._collapsed = {p["key"] for p in data.get("packages") or []}
                 self._expanded_groups = set()
         self._mode = mode
@@ -1647,10 +1647,10 @@ class SkillTreeCanvas(QWidget):
             out.append({"pkg": pkg, "branches": branches, "matched": matched})
         return out
 
-    # ---------------------------------------------------------------- layout（架构视图：从左到右长的层链树）
-    # 一级＝层节点，六个层节点沿 x 方向依次排开；点层节点向右长出分组列，点分组再向右长出叶列。
+    # ---------------------------------------------------------------- layout（架构视图：左侧层链、右侧长子树）
+    # 一级＝层节点，六个层节点在左侧对齐、从上到下排成链；点层节点在右侧长出分组列，点分组再向右长出叶列。
     # 联络线走圆角折线（父节点右缘 → 竖向主干 → 子节点左缘），就是思维导图那种长法。
-    MAP_GAP_LAYER = 44.0      # 层节点之间（上一层子树的右边界到下一层节点）
+    MAP_GAP_LAYER = 34.0      # 上下相邻两层之间的间距（上一层子树底部到下一层节点）
     MAP_GAP_BRANCH = 26.0     # 层节点右缘 → 分组列
     MAP_GAP_LEAF = 24.0       # 分组节点右缘 → 叶列
     MAP_BRANCH_GAP = 10.0     # 分组节点之间的竖向间距
@@ -1694,15 +1694,15 @@ class SkillTreeCanvas(QWidget):
         top = root.bottom() + 26
         filtered = self._filtered_packages()
 
-        # 第一遍：每层按"层节点 + 展开出来的分组列 / 叶列"量出自身需要的宽高（坐标先按层节点左上角为原点）。
-        trees = []
-        widths = []
+        # 第一遍：每层量出自己的右侧子树宽度和行高（坐标先按层节点左缘/顶边为原点）。
+        items = []
+        max_w = 0.0
         for item in filtered:
             pkg = item["pkg"]
             expanded = pkg["key"] not in self._collapsed
             branches_layout = []
             tree_w = self.NODE_LAYER_W
-            tree_h = self.COL_HEAD_H
+            row_h = self.COL_HEAD_H
             if expanded and item["branches"]:
                 gy = 0.0
                 gx = self.NODE_LAYER_W + self.MAP_GAP_BRANCH
@@ -1733,44 +1733,39 @@ class SkillTreeCanvas(QWidget):
                         "leaves": leaves, "height": block_h, "open": grp_open,
                     })
                     gy += block_h + self.MAP_BRANCH_GAP
-                # 分组列自身也占宽：就算所有分组都收着，chip 那一列也要算进来，
-                # 否则下一层节点会压在 chip 上（叶子没排出来时最容易漏）。
                 tree_w = max(tree_w, gx + self.NODE_BRANCH_W)
                 if branches_layout:
-                    tree_h = max(tree_h, gy - self.MAP_BRANCH_GAP)
-            trees.append({"pkg": pkg, "expanded": expanded, "branches": branches_layout})
-            widths.append(tree_w)
+                    row_h = max(row_h, gy - self.MAP_BRANCH_GAP)
+            items.append({"pkg": pkg, "expanded": expanded, "branches": branches_layout,
+                          "width": tree_w, "height": row_h})
+            max_w = max(max_w, tree_w)
 
-        # 第二遍：排 x。总宽不足视口时把差额平摊进层间距，六层从左到右铺开。
-        n = len(trees)
-        gap = self.MAP_GAP_LAYER
-        total = pad * 2 + sum(widths) + gap * max(0, n - 1)
-        if n and total < width:
-            gap += (width - total) / max(1, n - 1)
-            total = float(width)
-        self._content_w = int(round(total)) if n else 0
+        n = len(items)
+        needed_w = (pad * 2 + max_w) if n else 0.0
+        self._content_w = int(round(needed_w)) if n else 0
         if self._content_w > width + 1:
             self.setMinimumWidth(self._content_w + 1)
         else:
             self.setMinimumWidth(0)
 
-        x = pad
+        # 第二遍：排 y。所有层节点左对齐；每层行高取自身层头与右侧子树高度的较大值。
+        y = top
         cols = []
-        bottom = top + self.COL_HEAD_H
-        for tree, tw in zip(trees, widths):
-            pkg = tree["pkg"]
-            layer_rect = QRectF(x, top, self.NODE_LAYER_W, self.COL_HEAD_H)
+        bottom = top
+        for item in items:
+            pkg = item["pkg"]
+            layer_rect = QRectF(pad, y, self.NODE_LAYER_W, self.COL_HEAD_H)
             branches_abs = []
-            for bl in tree["branches"]:
-                chip = bl["chip"].translated(x, top)
-                leaves = [(leaf, r.translated(x, top)) for leaf, r in bl["leaves"]]
+            for bl in item["branches"]:
+                chip = bl["chip"].translated(pad, y)
+                leaves = [(leaf, r.translated(pad, y)) for leaf, r in bl["leaves"]]
                 branches_abs.append(dict(bl, chip=chip, leaves=leaves))
                 bottom = max(bottom, chip.bottom() + 8)
                 for _leaf, r in leaves:
                     bottom = max(bottom, r.bottom() + 8)
             cols.append({
                 "pkg": pkg, "rect": layer_rect, "header": layer_rect,
-                "collapsed": not tree["expanded"], "branches": branches_abs,
+                "collapsed": not item["expanded"], "branches": branches_abs,
                 "visible_total": sum(b["visible"] for b in branches_abs),
             })
             self._hits.append(("pkg", pkg["key"], layer_rect))
@@ -1784,7 +1779,8 @@ class SkillTreeCanvas(QWidget):
                 for leaf, lrect in bl["leaves"]:
                     self._hits.append(("leaf", leaf, lrect))
                     self._leaf_rects[leaf["name"]] = lrect
-            x += tw + gap
+            bottom = max(bottom, layer_rect.bottom() + 8)
+            y += item["height"] + self.MAP_GAP_LAYER
 
         total_h = max(200, int(bottom + pad))
         view_h = 0
@@ -1800,7 +1796,7 @@ class SkillTreeCanvas(QWidget):
             "mode": "columns",
             "height": total_h,
             "root": root,
-            "spine_x": pad + 24,
+            "spine_x": pad,
             "columns": cols,
             "packages": [],
             "mcp": QRectF(),
@@ -2305,26 +2301,28 @@ class SkillTreeCanvas(QWidget):
                        self._f_meta, "#8FA3BF", Qt.AlignCenter)
 
     def _paint_layer_chain(self, p: QPainter, cols: list[dict]):
-        """把层节点从左到右串成一条链：顶部走线、绕到下一层左缘进箭头，像导图主干。"""
+        """把左侧层节点从上到下串成链：右缘出线、绕到下一层左缘进箭头，像导图主干。"""
         if len(cols) < 2:
             return
-        rail_y = min(c["rect"].top() for c in cols) - 11.0
         color = QColor(self.C.get("muted", "#8EA3C2"))
         color.setAlpha(120)
-        p.setPen(QPen(color, 1.3))
-        p.setBrush(color)
         r = 6.0
-        for left, right in zip(cols, cols[1:]):
-            ra, rb = left["rect"], right["rect"]
-            x1 = ra.center().x()
-            x2 = rb.left() - 10.0
+        for upper, lower in zip(cols, cols[1:]):
+            ra, rb = upper["rect"], lower["rect"]
+            y1 = ra.center().y()
             y2 = rb.center().y()
-            path = QPainterPath(QPointF(x1, ra.top()))
-            path.lineTo(x1, rail_y + r)
-            path.quadTo(x1, rail_y, x1 + r, rail_y)
-            path.lineTo(x2 - r, rail_y)
-            path.quadTo(x2, rail_y, x2, rail_y + r)
-            path.lineTo(x2, y2)
+            wrap_x = ra.right() + 14.0
+            out_x = rb.left() - 14.0
+            turn_y = rb.top() - self.MAP_GAP_LAYER / 2.0
+            path = QPainterPath(QPointF(ra.right(), y1))
+            path.lineTo(wrap_x - r, y1)
+            path.quadTo(wrap_x, y1, wrap_x, y1 + r)
+            path.lineTo(wrap_x, turn_y - r)
+            path.quadTo(wrap_x, turn_y, wrap_x - r, turn_y)
+            path.lineTo(out_x + r, turn_y)
+            path.quadTo(out_x, turn_y, out_x, turn_y + r)
+            path.lineTo(out_x, y2 - r)
+            path.quadTo(out_x, y2, out_x + r, y2)
             path.lineTo(rb.left() - 2.0, y2)
             p.setPen(QPen(color, 1.3))
             p.setBrush(Qt.NoBrush)
@@ -2339,7 +2337,7 @@ class SkillTreeCanvas(QWidget):
             p.drawPolygon(arrow)
 
     def _paint_columns(self, p: QPainter, clip: QRectF):
-        """导图式绘制：层节点横排，点开的层向右长出分组列，点开的分组再向右长出叶列。"""
+        """导图式绘制：层节点左对齐上下排，点开的层在右侧长出分组列，点开的分组再向右长出叶列。"""
         L = self._layout
         cols = L.get("columns") or []
         if L.get("empty"):

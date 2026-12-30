@@ -231,8 +231,10 @@ def main() -> int:
     cols = canvas._layout.get("columns") or []
     check([c["pkg"]["key"] for c in cols] == keys, "列顺序不对：%s" % [c["pkg"]["key"] for c in cols])
     xs = [c["rect"].left() for c in cols]
-    check(all(xs[i] < xs[i + 1] for i in range(len(xs) - 1)), "列没有从左到右依次排列：%s" % xs)
-    check(len({round(c["rect"].top(), 1) for c in cols}) == 1, "各列顶边没对齐")
+    ys_layer = [c["rect"].top() for c in cols]
+    check(all(abs(x - xs[0]) < 1 for x in xs), "未展开的层节点应左对齐：%s" % xs)
+    check(all(ys_layer[i] < ys_layer[i + 1] for i in range(len(ys_layer) - 1)),
+          "层节点没有在左侧从上到下排列：%s" % ys_layer)
     head_h = skilltree.SkillTreeCanvas.COL_HEAD_H
     check(all(c["collapsed"] for c in cols), "进架构视图时层应默认收纳")
     check(all(not c["branches"] for c in cols), "收纳态不该排分支")
@@ -241,7 +243,7 @@ def main() -> int:
           "收纳柱高度应等于层头高度：%s" % [round(c["rect"].height(), 1) for c in cols])
     check(canvas.minimumWidth() == 0, "全收纳时宽度不超视口，不该抬 minimumWidth：%d"
           % canvas.minimumWidth())
-    check(canvas.height() < 400, "全收纳时画布不该很高：%d" % canvas.height())
+    check(canvas.height() < 800, "全收纳时画布不该很高：%d" % canvas.height())
     collapsed_w = canvas.content_width()
     check(collapsed_w <= 1280 + 2, "全收纳时内容宽应压进视口：%d" % collapsed_w)
 
@@ -254,14 +256,19 @@ def main() -> int:
     chip = cols2["L2"]["branches"][0]["chip"]
     check(chip.left() > cols2["L2"]["rect"].right() + 8, "分组节点应排在层节点右侧")
     check(abs(cols2["L2"]["rect"].height() - head_h) < 1, "层节点尺寸不该因展开而变化")
-    chips_right = max(b["chip"].right() for b in cols2["L2"]["branches"])
-    check(cols2["L3"]["rect"].left() > chips_right,
-          "分组列收着时下一层也必须让位：%s vs %.1f"
-          % (round(cols2["L3"]["rect"].left(), 1), chips_right))
+    chips_bottom = max(b["chip"].bottom() for b in cols2["L2"]["branches"])
+    check(abs(cols2["L3"]["rect"].left() - cols2["L2"]["rect"].left()) < 1,
+          "展开 L2 后，下一层仍应与左侧层对齐")
+    check(cols2["L3"]["rect"].top() > chips_bottom,
+          "分组列收着时下一层也必须往下让位：%s vs %.1f"
+          % (round(cols2["L3"]["rect"].top(), 1), chips_bottom))
     layer_w = canvas.content_width()
     check(layer_w > collapsed_w, "展开一层后内容应变宽：%d → %d" % (collapsed_w, layer_w))
-    check(canvas.minimumWidth() >= layer_w, "内容超视口时 minimumWidth 要跟上：%s vs %d"
-          % (canvas.minimumWidth(), layer_w))
+    if layer_w > 1280 + 1:
+        check(canvas.minimumWidth() >= layer_w, "内容超视口时 minimumWidth 要跟上：%s vs %d"
+              % (canvas.minimumWidth(), layer_w))
+    else:
+        check(canvas.minimumWidth() == 0, "未超视口时不该抬 minimumWidth：%d" % canvas.minimumWidth())
 
     # 二级展开：点开一个分组才长叶列，同层其他分组不动；叶排在 chip 右侧。
     gkey = cols2["L2"]["branches"][0]["groupKey"]
@@ -275,7 +282,12 @@ def main() -> int:
     check(not any(b["leaves"] for b in cols2b["L2"]["branches"][1:]), "同层其他分组不该跟着展开")
     first_leaf = g0["leaves"][0][1]
     check(first_leaf.left() > g0["chip"].right() + 8, "叶应排在分组节点右侧")
-    check(cols2b["L3"]["rect"].left() > first_leaf.right(), "长出叶列后右侧层节点要往右让位")
+    max_leaf_bottom = max(r.bottom() for _lf, r in g0["leaves"])
+    check(cols2b["L3"]["rect"].top() > max_leaf_bottom,
+          "长出叶列后下一层要往下让位：%s vs %.1f"
+          % (round(cols2b["L3"]["rect"].top(), 1), max_leaf_bottom))
+    check(abs(cols2b["L3"]["rect"].left() - cols2b["L2"]["rect"].left()) < 1,
+          "长出叶列后左侧层节点仍应左对齐")
     check(canvas.height() > 400, "长叶列后画布应变高：%d" % canvas.height())
     ys = [round(r.top(), 1) for _lf, r in g0["leaves"]]
     check(len(ys) == len(set(ys)), "同组叶应纵向排开，不能叠在同一 y：%s" % ys[:6])
@@ -284,11 +296,14 @@ def main() -> int:
     check(not any(b["leaves"] for c in canvas._layout["columns"] for b in c["branches"]),
           "收回去后不该还有叶")
 
-    # 再展开一列（SH）：总宽继续变宽，横向拖动条跟着拉长
+    # 再展开一列（SH）：两层子树都在右侧，画布高度继续增加，左侧层仍对齐
+    height_before_sh = canvas.height()
     canvas._collapsed.discard("SH")
     canvas.relayout(force=True)
     two_w = canvas.content_width()
-    check(two_w > layer_w, "两层展开后内容应更宽：%d → %d" % (layer_w, two_w))
+    check(two_w >= layer_w, "两层展开后内容宽不该回退：%d → %d" % (layer_w, two_w))
+    check(canvas.height() > height_before_sh, "两层展开后画布应变高：%d → %d"
+          % (height_before_sh, canvas.height()))
     cols2 = {c["pkg"]["key"]: c for c in canvas._layout["columns"]}
     ys = [round(r.top(), 1) for _lf, r in cols2["L2"]["branches"][0]["leaves"]]
     check(len(ys) == len(set(ys)), "同组叶应纵向排开，不能叠在同一 y：%s" % ys[:6])
@@ -310,7 +325,7 @@ def main() -> int:
     canvas.set_collapsed_all(True)
     check(all(c["collapsed"] for c in canvas._layout["columns"]), "折叠全部没生效")
     check(not canvas._expanded_groups, "折叠全部时分组也要收回去")
-    check(canvas.height() < 400, "折叠全部后应回到一排层节点：%d" % canvas.height())
+    check(canvas.height() < 800, "折叠全部后应回到左侧一列层节点：%d" % canvas.height())
 
     # 点层节点的热区必须是层节点本身（点击=在收纳/展开间切换）
     hit = next((h for h in canvas._hits if h[0] == "pkg" and h[1] == "L0"), None)

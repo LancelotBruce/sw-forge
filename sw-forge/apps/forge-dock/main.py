@@ -3710,7 +3710,7 @@ class ForgeDockWindow(QMainWindow):
         if hasattr(self, "tree_heat_legend"):
             self.tree_heat_legend.setVisible(self._tree_heat_active())
         if hasattr(self, "tree_wide_check"):
-            # 架构视图是列式布局（层从左到右，宽度由列数决定），横向铺开只对能力包视图有意义。
+            # 架构视图是左侧层链布局（展开详情在右侧，宽度由最宽子树决定），横向铺开只对能力包视图有意义。
             self.tree_wide_check.setEnabled(not arch)
             self.tree_wide_check.setVisible(not arch)
 
@@ -3742,10 +3742,10 @@ class ForgeDockWindow(QMainWindow):
                         tail += ("<br><span style='color:#42D392'>数字来源：全部为本次现扫；契约快照 %s 不落后</span>"
                                  % snap.get("mtime"))
                 self.tree_detail.setText(
-                    "树结构：六层节点从左到右依次排开 L0 原生 COM → L1 底座 sw_* → SH 共享层 → "
+                    "树结构：六层节点在左侧对齐上下排列成链 L0 原生 COM → L1 底座 sw_* → SH 共享层 → "
                     "L2 语义 ops_* → L3 网关与契约 → L4 消费端；层节点默认收纳（层名 + 规模），"
-                    "点层节点向右长出层内分组，点分组再向右长出模块 / 接口 / 工具叶，再点一次收回，"
-                    "展开后右侧层节点自动让位，超视口用横向拖动条。"
+                    "点层节点在右侧长出层内分组，点分组再向右长出模块 / 接口 / 工具叶，再点一次收回，"
+                    "展开后下方层节点自动下移让位，超视口用滚动条。"
                     "点模块或 op 叶可看该文件的跨层 import 出边与边界命中，悬停看职责与规模。"
                     + tail)
             else:
@@ -6769,6 +6769,8 @@ def main():
             win.tree_view_combo.blockSignals(False)
         if hasattr(win, "_apply_tree_view_chrome"):
             win._apply_tree_view_chrome()
+        if hasattr(win, "_load_tree_data_contract"):
+            win._load_tree_data_contract()
     if page:
         win.switch_page(page)
     win.show()
