@@ -1730,6 +1730,9 @@ class SkillTreeCanvas(QWidget):
                         "leaves": leaves, "height": block_h, "open": grp_open,
                     })
                     gy += block_h + self.MAP_BRANCH_GAP
+                # 分组列自身也占宽：就算所有分组都收着，chip 那一列也要算进来，
+                # 否则下一层节点会压在 chip 上（叶子没排出来时最容易漏）。
+                tree_w = max(tree_w, gx + self.NODE_BRANCH_W)
                 if branches_layout:
                     tree_h = max(tree_h, gy - self.MAP_BRANCH_GAP)
             trees.append({"pkg": pkg, "expanded": expanded, "branches": branches_layout})

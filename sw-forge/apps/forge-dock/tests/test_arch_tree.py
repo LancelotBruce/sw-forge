@@ -263,6 +263,16 @@ def main() -> int:
     check(canvas.minimumWidth() >= expanded_w, "内容超视口时 minimumWidth 要跟上：%s vs %d"
           % (canvas.minimumWidth(), expanded_w))
     check(cols2["L3"]["rect"].left() > first_leaf.right(), "展开后右侧层节点要往右让位")
+    # 只展开层、分组全收着的形态也要让位：chip 列本身占宽，下一层不能压在上面。
+    canvas._collapsed_groups = {b["groupKey"] for b in cols2["L2"]["branches"]}
+    canvas.relayout(force=True)
+    cols2c = {c["pkg"]["key"]: c for c in canvas._layout["columns"]}
+    chips_right = max(b["chip"].right() for b in cols2c["L2"]["branches"])
+    check(not any(b["leaves"] for b in cols2c["L2"]["branches"]), "分组全收后不该有叶")
+    check(cols2c["L3"]["rect"].left() > chips_right, "分组列收着时下一层也必须让位：%s vs %.1f"
+          % (round(cols2c["L3"]["rect"].left(), 1), chips_right))
+    canvas._collapsed_groups.clear()
+    canvas.relayout(force=True)
     # 二级展开：点分组节点只长该组的叶列，同层其他分组不受影响；再点回去能收纳。
     gkey = cols2["L2"]["branches"][0]["groupKey"]
     l2_full_h = canvas.height()
