@@ -197,11 +197,14 @@ def main(argv=None) -> int:
             return 2
         targets = picked
     else:
-        targets = list(groups["offline"])
-        if args.all or args.group == "live":
-            targets += groups["live"]
-        if args.group == "manual":
+        if args.all:
+            targets = list(groups["offline"]) + list(groups["live"])
+        elif args.group == "live":
+            targets = list(groups["live"])
+        elif args.group == "manual":
             targets = list(groups["manual"])
+        else:
+            targets = list(groups["offline"])
 
     if not targets:
         print("没有要跑的脚本（分组为空）")
