@@ -2,6 +2,11 @@
 
 - 预发布打包：包含 `v0.2.6-beta.1` 之后的改动（ForgeDock 架构树与特征树忙态修复、FloW 实战缺口统一推进、发版前统一脱敏与工具计数同步等）；仍标注“未验收/未实机/待补验”的条目按 beta 口径先行提供。正式版 `0.2.6` 待补验后发布。
 
+## [未发布] 2026-12-31（T63 首版：原生模板缓存内核与离线回归）
+- 新增 `packages/core/py/template_cache.py`（schema `sw-forge.native-template-cache.v1`，纯离线零 COM，SH generic）：参数指纹支持 mm/deg 单位归一、默认值补齐、键排序与数字规范化，按 schemaVersion/family/paramsHash/generatorVersion/swVersion/language 分键；槽位 `<root>/<family>/<key>/manifest.json` + 模板文件，manifest 记录 files[{name,sha256,size}]/totalBytes/metrics/dependencies；临时目录写入校验后原子换入、同键安全替换；manifest/文件 size/hash/版本/语言异常均 miss 并回传 fallbackReason；LRU（maxEntries+maxBytes）；装配依赖集合核对；copy_hit 复制后哈希复核与失败清理；统一 cacheHit/cacheKey/fallbackReason 回包。
+- 新增 `scripts/regression_template_cache_t63.py`（6 组离线回归 PASS）；`sh_layer_map.py` 登记 `template_cache`（generic），contract.json 同步；`contract.py --check` OK。
+- 未做：窄族生成 op 接入、opt-in templateCache 参数、真实 SLDPRT/SLDASM 模板与 ReplaceReferencedDocument 重指、冷热耗时与 verify_delivery 实机复测；T63 状态为进行中。
+
 ## [未发布] 2026-12-30（T42 延伸：verify_delivery 支持工程图 `.SLDDRW` 关闭重开复核）
 
 - 新增 `packages/core/py/drawing_delivery.py`（工程图交付重开辅助，schema `sw-forge.drawing-verify.v1`）：`take_snapshot` 采集当前图纸尺寸（名称/`valueMm`/`dimType`/`Prefix`/`Suffix`/`GetText(0)` 整条文字/`textMm` + `<MOD-...>` token）与视图清单/轮廓/比例；`compare_snapshots` 纯函数比对重开前后快照，输出 `drawing_dimension_count_match`/`names_match`/`text_match`/`value_match`/`position_match`/`raw_tokens_absent`/`drawing_views_match`；`run_drawing_review` 重开后调用 `drawing_review.review_drawing`，`summarize_review` 压成回执摘要。

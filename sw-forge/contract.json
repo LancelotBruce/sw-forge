@@ -3576,7 +3576,7 @@
   "shLayer": {
     "source": "packages/core/py/sh_layer_map.py",
     "counts": {
-      "generic": 25,
+      "generic": 26,
       "business": 22,
       "data": 7,
       "pkgInit": 1,
@@ -3832,6 +3832,11 @@
         "name": "support_levels",
         "category": "data",
         "note": "支持等级表"
+      },
+      {
+        "name": "template_cache",
+        "category": "generic",
+        "note": "原生模板缓存键/清单/LRU 与槽位校验"
       },
       {
         "name": "tolerance_spec",

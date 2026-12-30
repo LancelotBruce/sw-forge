@@ -56,6 +56,7 @@ SH_MODULES = {
     "op_semantics": {"category": "data", "note": "op 语义表（契约第三段）"},
     "sh_layer_map": {"category": "data", "note": "本表：SH 分层登记"},
     "support_levels": {"category": "data", "note": "支持等级表"},
+    "template_cache": {"category": "generic", "note": "原生模板缓存键/清单/LRU 与槽位校验"},
     "tolerance_spec": {"category": "data", "note": "国标公差表与查询"},
     "artifact_ledger": {"category": "generic", "note": "产物归属簿"},
     "blender_mesh_io": {"category": "generic", "note": "Blender 网格互通"},
