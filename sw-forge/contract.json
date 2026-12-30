@@ -3408,5 +3408,219 @@
         ]
       }
     ]
+  },
+  "opSemantics": {
+    "source": "packages/core/py/op_semantics.py",
+    "counts": {
+      "covered": 14,
+      "opsTotal": 153,
+      "undocumented": 139
+    },
+    "items": [
+      {
+        "op": "assembly",
+        "domain": "装配与运动",
+        "summary": "装配体组件账与位姿：list/insert/fix/float/mate/gear_check/drive_angle/move/rotate/explode/replace/remove。",
+        "paramCount": 8,
+        "returns": [
+          "action",
+          "component",
+          "count",
+          "changed",
+          "skipped",
+          "anchor"
+        ],
+        "rollback": "manual",
+        "idempotent": "no"
+      },
+      {
+        "op": "build",
+        "domain": "特征建模",
+        "summary": "按步骤清单顺序建模（sketch/plane/extrude/cut/revolve/loft/sweep/孔/阵列…），可整批原子提交。",
+        "paramCount": 2,
+        "returns": [],
+        "rollback": "op",
+        "idempotent": "no"
+      },
+      {
+        "op": "capture",
+        "domain": "视图与视觉",
+        "summary": "宽幅可控单视角截图（长件/工程图用），支持特写抓拍、裁剪、检查用临时显示。",
+        "paramCount": 10,
+        "returns": [],
+        "rollback": "op",
+        "idempotent": "conditional"
+      },
+      {
+        "op": "dfm_review",
+        "domain": "分析校核",
+        "summary": "对当前零件做 DFM 复核：声明参数，几何由 SolidWorks 实测补。",
+        "paramCount": 5,
+        "returns": [
+          "ok",
+          "data"
+        ],
+        "rollback": "none",
+        "idempotent": "yes"
+      },
+      {
+        "op": "doc_tree",
+        "domain": "文档与生命周期",
+        "summary": "只读当前文档的真实特征树（走特征链，不做几何/拓扑诊断），给 ForgeDock 左侧树用。",
+        "paramCount": 0,
+        "returns": [
+          "ok",
+          "title",
+          "docType",
+          "active",
+          "path",
+          "count",
+          "nodes",
+          "truncated",
+          "readAt"
+        ],
+        "rollback": "none",
+        "idempotent": "yes"
+      },
+      {
+        "op": "drawing_dimension",
+        "domain": "工程图",
+        "summary": "在工程图视图上建一条真驱动尺寸（不是只读注释），可给期望值自检。",
+        "paramCount": 14,
+        "returns": [],
+        "rollback": "op",
+        "idempotent": "no"
+      },
+      {
+        "op": "export",
+        "domain": "交付与审计",
+        "summary": "导出单个/批量文件与 Pack&Go：STL/STEP/IGES/Parasolid/ACIS/PDF/DXF/DWG/eDrawings/图片/原生副本。",
+        "paramCount": 3,
+        "returns": [],
+        "rollback": "none",
+        "idempotent": "conditional"
+      },
+      {
+        "op": "health_check",
+        "domain": "诊断与开发",
+        "summary": "只读诊断：离线环境 + SW 连接/版本/COM 标志/M4 marker/图形刷新/模态错误框。",
+        "paramCount": 0,
+        "returns": [
+          "ok",
+          "passed",
+          "checks",
+          "diagnostics",
+          "summary",
+          "elapsedMs",
+          "note"
+        ],
+        "rollback": "none",
+        "idempotent": "yes"
+      },
+      {
+        "op": "measure",
+        "domain": "测量与校核",
+        "summary": "统一测量入口（离线只读 STL）：angle / gap / thickness / closest / distance / part / section。",
+        "paramCount": 12,
+        "returns": [],
+        "rollback": "none",
+        "idempotent": "yes"
+      },
+      {
+        "op": "param_set",
+        "domain": "参数与表格",
+        "summary": "批量改尺寸：逐配置写入、立即按配置回读，失败整批回滚；带 component 时目标是装配里的零件。",
+        "paramCount": 3,
+        "returns": [],
+        "rollback": "op",
+        "idempotent": "conditional"
+      },
+      {
+        "op": "sheet_metal",
+        "domain": "钣金",
+        "summary": "钣金总入口：info / base_flange / hem / flatten / fold 等动作。",
+        "paramCount": 1,
+        "returns": [],
+        "rollback": "manual",
+        "idempotent": "no"
+      },
+      {
+        "op": "sketch_face",
+        "domain": "草图与基准",
+        "summary": "在任意实体面上开草图：用面心 + 法向定位，点坐标可给草图局部 [u,v] 或模型 [x,y,z] mm。",
+        "paramCount": 6,
+        "returns": [],
+        "rollback": "op",
+        "idempotent": "no"
+      },
+      {
+        "op": "surf_extrude",
+        "domain": "曲面建模",
+        "summary": "曲面拉伸（FeatureExtruRefSurface3）；both 是绕草图平面两侧对称，不是单向全跨。",
+        "paramCount": 5,
+        "returns": [],
+        "rollback": "op",
+        "idempotent": "no"
+      },
+      {
+        "op": "template_reverse",
+        "domain": "逆向与网格",
+        "summary": "模板逆向/重建：从 .SLDPRT/.SLDPRTDOT 提取清单，可选按清单重建并做几何核验。",
+        "paramCount": 9,
+        "returns": [],
+        "rollback": "manual",
+        "idempotent": "no"
+      }
+    ]
+  },
+  "invariants": {
+    "source": "packages/core/py/domain_invariants.py",
+    "counts": {
+      "total": 5,
+      "passed": 5,
+      "failed": 0
+    },
+    "items": [
+      {
+        "id": "INV-01",
+        "domain": "分层边界",
+        "statement": "五类边界必须为 0：L2→COM / SH→COM / L1底座→业务SH / L1域实现→业务SH / L2同层；GW 越层走棘轮",
+        "checker": "boundaryZero",
+        "status": "pass",
+        "detail": "通过"
+      },
+      {
+        "id": "INV-02",
+        "domain": "能力域",
+        "statement": "每个 op 必须且只能归属一个能力域（漏归与重复归属都算红）",
+        "checker": "domainUniqueness",
+        "status": "pass",
+        "detail": "通过"
+      },
+      {
+        "id": "INV-03",
+        "domain": "分层边界",
+        "statement": "白名单每条必须写清暂留原因或归位路线（≥12 字），随手加一行不算登记",
+        "checker": "whitelistReason",
+        "status": "pass",
+        "detail": "通过"
+      },
+      {
+        "id": "INV-04",
+        "domain": "op 语义",
+        "statement": "新增 op 必须带语义条目；已登记条目只许增不许减",
+        "checker": "opSemanticsFresh",
+        "status": "pass",
+        "detail": "通过"
+      },
+      {
+        "id": "INV-05",
+        "domain": "op 语义",
+        "statement": "语义条目里的参数与回包字段名必须在实现里出现过（防改名漂移）",
+        "checker": "opSemanticsLiterals",
+        "status": "pass",
+        "detail": "通过"
+      }
+    ]
   }
 }

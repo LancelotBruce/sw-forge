@@ -15,73 +15,73 @@
       "cat": "l2SameLayer",
       "site": "packages/core/py/ops_delivery.py:498",
       "mod": "ops_document",
-      "reason": "文档收尾：交付流程读完图后回写文档状态"
+      "reason": "暂留：文档收尾：交付流程读完图后回写文档状态；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l2SameLayer",
       "site": "packages/core/py/ops_delivery.py:700",
       "mod": "ops_diag",
-      "reason": "交付复核复用 diag 的着色/样式快照"
+      "reason": "暂留：交付复核复用 diag 的着色/样式快照；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l2SameLayer",
       "site": "packages/core/py/ops_delivery.py:1838",
       "mod": "ops_document",
-      "reason": "交付审计回读文档树"
+      "reason": "暂留：交付审计回读文档树；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l2SameLayer",
       "site": "packages/core/py/ops_document.py:1059",
       "mod": "ops_delivery",
-      "reason": "保存后触发出货校验（与 ops_delivery 双向，拆开要动两边生命周期）"
+      "reason": "暂留：保存后触发出货校验（与 ops_delivery 双向，拆开要动两边生命周期）；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l2SameLayer",
       "site": "packages/core/py/ops_final_rebuild.py:1098",
       "mod": "ops_document",
-      "reason": "定稿重建收尾走文档关闭/重开"
+      "reason": "暂留：定稿重建收尾走文档关闭/重开；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l2SameLayer",
       "site": "packages/core/py/ops_final_rebuild.py:1110",
       "mod": "ops_retention",
-      "reason": "重建后按保留策略清理中间件"
+      "reason": "暂留：重建后按保留策略清理中间件；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l2SameLayer",
       "site": "packages/core/py/ops_motion.py:25",
       "mod": "ops_assembly",
-      "reason": "运动算例直接借装配原语（同域）"
+      "reason": "暂留：运动算例直接借装配原语（同域）；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l2SameLayer",
       "site": "packages/core/py/ops_view.py:29",
       "mod": "ops_diag",
-      "reason": "视觉样式状态机 color_gate"
+      "reason": "暂留：视觉样式状态机 color_gate；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l2SameLayer",
       "site": "packages/core/py/ops_view.py:158",
       "mod": "ops_diag",
-      "reason": "视觉样式状态机 diag_tint"
+      "reason": "暂留：视觉样式状态机 diag_tint；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l2SameLayer",
       "site": "packages/core/py/ops_view.py:180",
       "mod": "ops_diag",
-      "reason": "视觉样式状态机 restore_style_state"
+      "reason": "暂留：视觉样式状态机 restore_style_state；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l2SameLayer",
       "site": "packages/feature/py/ops_feature.py:8140",
       "mod": "ops_aux",
-      "reason": "只借 _unused_reference_geometry 判未用参考（同域）"
+      "reason": "暂留：只借 _unused_reference_geometry 判未用参考（同域）；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l2SameLayer",
       "site": "packages/feature/py/ops_hole_wizard.py:165",
       "mod": "ops_hole_std",
-      "reason": "借 GB 孔标准表（同域，带 noqa: F401）"
+      "reason": "暂留：借 GB 孔标准表（同域，带 noqa: F401）；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },
     {
       "cat": "l1DomainBusinessSh",
