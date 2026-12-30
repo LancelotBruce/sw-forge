@@ -134,6 +134,25 @@ def _doc_name(args):
 def _doc_ext(kind):
     return {"assembly": ".SLDASM", "drawing": ".SLDDRW"}.get(str(kind or "part"), ".SLDPRT")
 
+def _doc_target_path(name, folder, kind="part"):
+    return os.path.join(folder, str(name) + _doc_ext(kind))
+
+def _backup_target_path(target, backup_path=None):
+    """overwrite=true 时旧文件的备份落点：显式 backupPath 优先，否则同目录 .bak-时间戳。"""
+    if backup_path:
+        p = _abs_path(str(backup_path).strip())
+        if os.path.isdir(p) or not os.path.splitext(p)[1]:
+            p = os.path.join(p, os.path.basename(target))
+        return p
+    stem, ext = os.path.splitext(target)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    cand = "%s.bak-%s%s" % (stem, stamp, ext)
+    n = 1
+    while os.path.exists(cand):
+        cand = "%s.bak-%s-%d%s" % (stem, stamp, n, ext)
+        n += 1
+    return cand
+
 def _attach_name(sw, res, name, folder, kind="part"):
     """把刚建好的文档当场落盘成 folder\\name+后缀，回包补上 path/title/named。
 
@@ -142,10 +161,26 @@ def _attach_name(sw, res, name, folder, kind="part"):
     doc = sw_com.active_doc(sw)
     if doc is None:
         raise sw_com.SwError("NO_DOC：新建之后拿不到活动文档，没法命名落盘")
-    target = os.path.join(folder, str(name) + _doc_ext(kind))
+    target = _doc_target_path(name, folder, kind)
     if os.path.exists(target):
-        raise sw_com.SwError(
-            "FILE_EXISTS：%s 已存在，命名要唯一（版本件加 _v2，测试件换编号）" % target)
+        # 预检之后被并发/外部占位：把刚建的空壳关掉，别留在文档列表里
+        closed_shell = False
+        try:
+            sw_com.close_document(sw, doc, discard=True)
+            closed_shell = True
+        except Exception:  # noqa: BLE001
+            pass
+        err = sw_com.SwError(
+            "FILE_EXISTS：%s 已存在，命名要唯一（版本件加 _v2，测试件换编号）；已关闭刚建的空壳=%s"
+            % (target, closed_shell))
+        err.data = {
+            "code": "FILE_EXISTS",
+            "precheck": "FILE_EXISTS",
+            "target": target,
+            "closedNewShell": closed_shell,
+            "hint": "出现时机在上次路径检查之后，原文件未被覆盖；关闭空壳后请重新 new 并换名或先备份。",
+        }
+        raise err
     os.makedirs(folder, exist_ok=True)
     result = sw_com.save_as(doc, target)
     if not result.get("ok"):

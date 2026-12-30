@@ -728,21 +728,30 @@ def _cut_material_precheck(doc, profile, frame, requested_reverse: bool,
     def probe(direction):
         hits = 0
         probed = 0
+        flags: list[bool] = []
         for s in samples:
             r = _ray_hits_face(doc, s, direction)
             if r is None:
-                return None, probed, hits
+                return None, probed, hits, flags
             probed += 1
+            flags.append(bool(r))
             if r:
                 hits += 1
-        return hits > 0, probed, hits
+        return hits > 0, probed, hits, flags
 
-    req, probed, req_hits = probe(dir_req)
+    req, probed, req_hits, req_flags = probe(dir_req)
     if req is None:
         base["reason"] = "SelectByRay 探测不可用"
         return base
-    opp, _opp_probed, opp_hits = probe(dir_opp)
+    opp, _opp_probed, opp_hits, opp_flags = probe(dir_opp)
     result = dict(base)
+    sample_details = []
+    for i, s in enumerate(samples):
+        sample_details.append({
+            "pointMm": [round(float(v), 4) for v in s],
+            "requestedHit": bool(req_flags[i]) if i < len(req_flags) else None,
+            "oppositeHit": (bool(opp_flags[i]) if opp is not None and i < len(opp_flags) else None),
+        })
     result.update({
         "performed": True,
         "sampleCount": len(samples),
@@ -755,11 +764,73 @@ def _cut_material_precheck(doc, profile, frame, requested_reverse: bool,
         "oppositeMaterialAhead": bool(opp) if opp is not None else None,
         "anySideHasMaterial": bool(req or opp),
         "requestedDirectionEmpty": not bool(req),
+        "samples": sample_details,
         "oneWay": bool(one_way),
         "policy": "warn",
         "advisoryOnly": True,
     })
     return result
+
+
+def _cut_empty_diagnosis(material_precheck, requested_world_axis=None, requested_vec=None):
+    """CUT_DIRECTION_EMPTY 回执诊断：把“没切出来”拆成方向反/草图落在实体外/预检不可用。"""
+    mp = material_precheck if isinstance(material_precheck, dict) else {}
+    samples = mp.get("samples") if isinstance(mp.get("samples"), list) else []
+    requested_hits = int(mp.get("requestedHitCount") or 0)
+    opposite_hits = mp.get("oppositeHitCount")
+    base = {
+        "requestedWorldAxis": requested_world_axis,
+        "requestedVector": [round(float(v), 6) for v in requested_vec] if requested_vec else None,
+        "requestedHitCount": requested_hits,
+        "oppositeHitCount": opposite_hits,
+        "sampleCount": mp.get("sampleCount") if mp.get("performed") else None,
+        "samplePoints": samples,
+        "rayMeaning": "requestedHit/oppositeHit=true 表示沿该方向射线命中实体表面/材料；false 表示射线穿过空腔或实体外未命中。",
+    }
+    if not mp.get("performed"):
+        base.update({
+            "code": "PRECHECK_UNAVAILABLE",
+            "summary": "朝料采样未执行（%s），无法区分方向错或草图落在实体外。" % (mp.get("reason") or "unknown"),
+            "likelyCauses": ["SelectByRay 不可用/读不到草图点", "flip_side 或非平面草图不适用"],
+            "suggestedActions": ["先核对草图平面位置、轮廓是否在实体材料内，再用 inspect.bodies / 体积回读确认。"],
+        })
+        return base
+    if requested_hits == 0 and isinstance(opposite_hits, int) and opposite_hits > 0:
+        base.update({
+            "code": "DIRECTION_LIKELY_REVERSED",
+            "summary": "请求方向 %s 个样品射线全部未命中，反向命中 %s 个：方向很可能反了（材料在反向一侧）。"
+                       % (int(mp.get("sampleCount") or 0), opposite_hits),
+            "likelyCauses": ["direction/reverse 指向与材料侧相反", "基准面法向标签与实际朝向相反"],
+            "suggestedActions": [
+                "把 direction 改成反向世界轴/矢量，或翻转 reverse（one_way/up_to 场景不要依赖自动换向）。",
+                "确认不是只削边角/薄残留；确属边角时显式传 skip_cut_precheck=true。",
+            ],
+        })
+        return base
+    if requested_hits == 0:
+        base.update({
+            "code": "SKETCH_OUTSIDE_MATERIAL_OR_CONTOUR_MISSING",
+            "summary": "请求方向与反向的样品射线均未命中实体（样品 %s 个）：草图/轮廓落在空腔或实体外，或草图平面不穿过材料。"
+                       % int(mp.get("sampleCount") or 0),
+            "likelyCauses": [
+                "轮廓圆/边界落在实体壁外（如内腔缺退让弧，孔圆超过内壁范围）",
+                "草图平面位置不对/在空腔中，或反向也无可切材料",
+                "轮廓超出实体外形或只覆盖空区域",
+            ],
+            "suggestedActions": [
+                "对照 samplePoints 坐标检查每个圆/轮廓是否落在实体材料内；内腔上的孔先补退让弧或把圆移回壁内。",
+                "核对草图所在基准面的位置和世界坐标，确认该平面穿过待切材料。",
+                "确为只削边角/薄残留时显式传 skip_cut_precheck=true（切除后仍做零去料回滚）。",
+            ],
+        })
+        return base
+    base.update({
+        "code": "FEATURE_CREATION_FAILED_DESPITE_SAMPLES",
+        "summary": "样品射线命中 %s 个，但 SolidWorks 未生成切除特征。" % requested_hits,
+        "likelyCauses": ["轮廓自交/多轮廓越界", "深度/终止条件不适用"],
+        "suggestedActions": ["检查轮廓闭合/自交与 depth/end 设置；必要时传 skip_cut_precheck=true 并用体积回读复核。"],
+    })
+    return base
 
 
 _WORLD_AXIS_TABLE = (
@@ -1559,17 +1630,37 @@ def extrude(
         if feature is None and restrict_to_requested:
             _clear_selection(doc)
             pre_txt = json.dumps(material_precheck, ensure_ascii=False, separators=(",", ":"))
+            empty_axis = _world_axis_label(requested_vec) if requested_vec else None
+            empty_diag = _cut_empty_diagnosis(material_precheck, empty_axis, requested_vec)
+            sample_preview = [
+                {"pointMm": s.get("pointMm"), "requestedHit": s.get("requestedHit"),
+                 "oppositeHit": s.get("oppositeHit")}
+                for s in (empty_diag.get("samplePoints") or [])[:6]
+            ]
             err = SwError(
                 "CUT_DIRECTION_EMPTY：朝料预检请求方向样品未命中，且按请求方向未生成切除特征；"
                 "已禁止自动换向与 through_all 兜底（草图 %s，尝试：%s）。"
-                "请核对 reverse/direction 与草图位置；确为只削边角/薄残留时可显式 "
-                "skip_cut_precheck=true 跳过采样提示（切除后体积复核仍执行）｜预检=%s"
-                % (profile_name or "<未命名>", "；".join(attempts), pre_txt))
+                "诊断[%s]：%s 采样命中：请求方向 %s/%s，反向 %s；采样点(前%s个)：%s。"
+                "建议：%s；确为只削边角/薄残留时可显式 skip_cut_precheck=true 跳过采样提示"
+                "（切除后体积复核仍执行）｜预检=%s"
+                % (profile_name or "<未命名>", "；".join(attempts),
+                   empty_diag.get("code"), empty_diag.get("summary"),
+                   material_precheck.get("requestedHitCount") if isinstance(material_precheck, dict) else "?",
+                   material_precheck.get("sampleCount") if isinstance(material_precheck, dict) else "?",
+                   material_precheck.get("oppositeHitCount") if isinstance(material_precheck, dict) else "?",
+                   min(6, len(empty_diag.get("samplePoints") or [])),
+                   json.dumps(sample_preview, ensure_ascii=False, separators=(",", ":")),
+                   "；".join(empty_diag.get("suggestedActions") or []), pre_txt))
             err.data = {
                 "precheck": "CUT_DIRECTION_EMPTY",
                 "operation": "cut",
                 "sketch": profile_name,
                 "materialPrecheck": material_precheck,
+                "samples": empty_diag.get("samplePoints") or [],
+                "diagnosis": empty_diag,
+                "attempts": list(attempts),
+                "requestedWorldAxis": empty_axis,
+                "requestedVector": [round(v, 6) for v in requested_vec] if requested_vec else None,
                 "restrictedToRequestedDirection": True,
             }
             raise err

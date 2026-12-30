@@ -33,7 +33,7 @@
     },
     {
       "cat": "l2SameLayer",
-      "site": "packages/core/py/ops_document.py:1078",
+      "site": "packages/core/py/ops_document.py:1196",
       "mod": "ops_delivery",
       "reason": "暂留：保存后触发出货校验（与 ops_delivery 双向，拆开要动两边生命周期）；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },

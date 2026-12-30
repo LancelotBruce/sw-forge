@@ -24,7 +24,7 @@ from sw_forge_runtime import (
     _own_refresh, _sw, _target_doc, log,
 )
 from doc_helpers import (
-    _attach_name, _check_args, _doc_name, _file_locked, _out_dir, _receipt,
+    _attach_name, _backup_target_path, _check_args, _doc_name, _doc_target_path, _file_locked, _out_dir, _receipt,
     _save_before_close, _solid_count, _tests_dir, _want_hash, make_op_registry,
 )
 
@@ -47,7 +47,10 @@ def _forget_binding(path):
         pass
 
 
-_NEW_ARGS = {"type", "template", "force", "name", "title", "dir", "launch", "maxNewDocs"}
+_NEW_ARGS = {
+    "type", "template", "force", "name", "title", "dir", "launch", "maxNewDocs",
+    "overwrite", "backupPath", "backup_path",
+}
 
 @op
 def status(args):
@@ -146,6 +149,66 @@ def units(args):
     return out
 
 
+def _active_doc_brief(sw):
+    doc = None
+    try:
+        doc = sw_com.active_doc_or_none(sw)
+    except Exception:  # noqa: BLE001
+        try:
+            doc = getattr(sw, "ActiveDoc", None)
+        except Exception:  # noqa: BLE001
+            doc = None
+    if doc is None:
+        return {"title": None, "path": None}
+    title = path = None
+    try:
+        title = sw_com.doc_title(doc)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        path = sw_com.doc_path(doc)
+    except Exception:  # noqa: BLE001
+        pass
+    return {"title": title, "path": path}
+
+
+def _new_file_exists_error(sw, target, kind):
+    cur = _active_doc_brief(sw)
+    size = mtime = None
+    try:
+        st = os.stat(target)
+        size = st.st_size
+        mtime = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime))
+    except Exception:  # noqa: BLE001
+        pass
+    err = sw_com.SwError(
+        "FILE_EXISTS：%s 已存在；ACTIVE_DOC_UNCHANGED：未新建文档、未切换活动文档"
+        "（当前活动文档：%s）。命名要唯一（版本件加 _v2，测试件换编号）；"
+        "确要覆盖请显式传 overwrite=true（会先把旧文件备份到 backupPath 或同目录 .bak-时间戳），"
+        "或先 close 并移走旧文件。脚本收到 new.ok=false 必须硬停，核对活动文档后再继续。"
+        % (target, cur.get("title") or "<无>"))
+    err.data = {
+        "code": "ACTIVE_DOC_UNCHANGED",
+        "precheck": "FILE_EXISTS",
+        "target": target,
+        "kind": kind,
+        "exists": True,
+        "existingSize": size,
+        "existingMtime": mtime,
+        "activeDocUnchanged": True,
+        "activeDoc": cur.get("title"),
+        "activeDocPath": cur.get("path"),
+        "overwriteSupported": True,
+        "suggestedActions": [
+            "换唯一名字重试（版本件加 _v2，测试件换编号）",
+            "确要覆盖旧文件：显式传 overwrite=true（默认自动备份到同目录 .bak-时间戳；也可传 backupPath 指定备份路径）",
+            "或先关闭旧文档并移走/重命名旧文件，再 new",
+            "脚本侧收到 new.ok=false 必须硬停，不得继续 build；先核对活动文档标题/路径",
+        ],
+    }
+    return err
+
+
 @op
 def new(args):
     """新建文档。给了 name 就当场命名落盘，不留"零件N"这种没名字的壳。
@@ -154,6 +217,9 @@ def new(args):
     找不回来（当天一次 close 误关三个文档，就是这么撞上的）。
       new {name:"滚花螺母_v5"}                  → 存到 out 目录
       new {name:"滚花螺母_v5", dir:"C:\\Temp\\x"}      → 存到指定目录
+    2026-12-31：目标文件已存在时先做路径预检，直接报 FILE_EXISTS +
+    ACTIVE_DOC_UNCHANGED，不新建空壳、不切换活动文档；确要覆盖传 overwrite=true
+    （旧文件先备份到 backupPath / 同目录 .bak-时间戳）。
     """
     _check_args(args, _NEW_ARGS, "new")
     sw = _sw(args)
@@ -161,8 +227,49 @@ def new(args):
     name = _doc_name(args)
 
     if name:
-        res = sw_com.new_document(sw, kind=kind, template=str(args.get("template") or ""))
-        out = _attach_name(sw, res, name, _out_dir(args), kind=kind)
+        folder = _out_dir(args)
+        target = _doc_target_path(name, folder, kind)
+        overwrite = bool(args.get("overwrite", False))
+        backup_arg = args.get("backupPath")
+        if backup_arg is None:
+            backup_arg = args.get("backup_path")
+        if os.path.exists(target):
+            if os.path.isdir(target):
+                raise sw_com.SwError("FILE_EXISTS：目标路径是目录，不是可写的零件文件：%s；未新建文档。" % target)
+            if not overwrite:
+                raise _new_file_exists_error(sw, target, kind)
+            backup_path = _backup_target_path(target, backup_arg)
+            if os.path.abspath(backup_path) == os.path.abspath(target):
+                raise sw_com.SwError("BAD_REQUEST：backupPath 不能与目标文件路径相同：%s；原文件未动、未新建文档。" % target)
+            if os.path.exists(backup_path):
+                raise sw_com.SwError(
+                    "FILE_EXISTS：备份路径已存在 %s；原文件未动、未新建文档，请换 backupPath 或先移走备份。" % backup_path)
+            try:
+                import shutil
+                os.makedirs(os.path.dirname(backup_path) or ".", exist_ok=True)
+                shutil.move(target, backup_path)
+            except Exception as exc:  # noqa: BLE001
+                raise sw_com.SwError(
+                    "BACKUP_FAILED：无法把已存在文件移到备份路径 %s（%s: %s）；"
+                    "原文件未动、未新建文档、活动文档未变。"
+                    % (backup_path, type(exc).__name__, exc))
+        else:
+            backup_path = None
+        try:
+            res = sw_com.new_document(sw, kind=kind, template=str(args.get("template") or ""))
+            out = _attach_name(sw, res, name, folder, kind=kind)
+        except Exception:
+            # 覆盖前已把旧文件移走：本次新建/落盘失败时尽力把旧文件还原回原位
+            if backup_path and os.path.exists(backup_path) and not os.path.exists(target):
+                try:
+                    import shutil
+                    shutil.move(backup_path, target)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+        if backup_path:
+            out["backupPath"] = backup_path
+            out["overwritten"] = True
         _forget_binding(out.get("path") or "")
         return out
 

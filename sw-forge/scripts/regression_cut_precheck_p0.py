@@ -216,6 +216,35 @@ def test_one_way_requested_empty_no_silent_flip():
            "禁止自动换向试反向: %r" % doc.FeatureManager.calls)
     data = getattr(err, "data", {}) or {}
     expect(data.get("restrictedToRequestedDirection") is True, "err.data 应标 restricted: %r" % data)
+    diag = data.get("diagnosis") or {}
+    expect(diag.get("code") == "DIRECTION_LIKELY_REVERSED", "反向有料应判方向反: %r" % diag)
+    expect(diag.get("oppositeHitCount", 0) > 0 and diag.get("requestedHitCount") == 0, diag)
+    samples = data.get("samples") or []
+    expect(len(samples) == 5 and all("pointMm" in s and s.get("requestedHit") is False
+                                     and s.get("oppositeHit") is True for s in samples),
+           "err.data 应回显采样点及双向命中: %r" % samples)
+    expect("采样点" in str(err) and "DIRECTION_LIKELY_REVERSED" in str(err), str(err))
+
+
+def test_empty_both_directions_diagnosed_as_sketch_outside():
+    # 两个方向都打不到面：模拟内腔缺退让弧、孔圆落在壁外
+    doc = _Doc(vol_mm3=1000.0, remove_mm3=0.0, cut_ok=False, ray_hit=lambda dx, dy, dz: False)
+    def call(rolled):
+        try:
+            sw_feature.extrude(doc, sketch_name="草图1", depth_mm=2.0, end="blind",
+                               cut=True, one_way=True)
+        except sw_feature.SwError as exc:
+            return exc
+        return None
+    err = _with_patches(call)
+    expect(err is not None and str(err).startswith("CUT_DIRECTION_EMPTY"), "应报 CUT_DIRECTION_EMPTY: %r" % err)
+    data = getattr(err, "data", {}) or {}
+    diag = data.get("diagnosis") or {}
+    expect(diag.get("code") == "SKETCH_OUTSIDE_MATERIAL_OR_CONTOUR_MISSING", diag)
+    expect(diag.get("requestedHitCount") == 0 and diag.get("oppositeHitCount") == 0, diag)
+    expect(len(diag.get("samplePoints") or []) == 5, diag)
+    expect(any("退让弧" in a or "壁外" in a for a in (diag.get("likelyCauses") or [])), diag)
+    expect("SKETCH_OUTSIDE_MATERIAL_OR_CONTOUR_MISSING" in str(err) and "退让弧" in str(err), str(err))
 
 
 def test_true_empty_cut_rolled_back():
