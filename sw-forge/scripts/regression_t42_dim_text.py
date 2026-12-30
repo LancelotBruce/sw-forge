@@ -38,6 +38,17 @@ def test_normalize_tokens() -> None:
     expect(dt.has_bad_dimension_text("<MOD-DIAM>"), "残留 token 应判脏")
     expect(dt.has_bad_dimension_text("TRUE R"), "TRUE R 应判脏")
     expect(dt.has_bad_dimension_text("3×ØM8"), "ØM 螺纹应判脏")
+    expect(dt.has_native_symbol_prefix("<MOD-DIAM>")
+           and dt.has_native_symbol_prefix("2×<MOD-RADIUS>")
+           and not dt.has_native_symbol_prefix("Ø60"),
+           "应识别前缀里的原生直径/半径 token")
+    expect(dt.build_symbol_override("Ø", 60.0, "") == "Ø60"
+           and dt.build_symbol_override("Ø", 20.0, "H7") == "Ø20H7"
+           and dt.build_symbol_override("R", 10.0, "") == "R10",
+           "原生 token 归一后应拼成可持久化的整条覆写文字")
+    expect(dt.format_dimension_value_mm(6.6) == "6.6"
+           and dt.format_dimension_value_mm(19.99999) == "20",
+           "尺寸数值格式化应去尾零并四舍五入")
 
 
 def test_plan_dimension_text() -> None:
@@ -149,6 +160,41 @@ class FakeDim:
         self.FullName = full_name
 
 
+class ReopenDD(FakeDD):
+    """模拟 SW 保存重开：前缀只写 Ø 时原生直径 token 会被重新拼回。"""
+
+    def __init__(self, name="D1@草图1", prefix="", suffix="", value=7.8,
+                 native="<MOD-DIAM>"):
+        super().__init__(prefix=prefix or native, suffix=suffix,
+                         all_text="", name=name, value=value)
+        self.native = native
+        self.full_override = False
+
+    def SetText(self, which, value):
+        if self.set_fail:
+            raise RuntimeError("SetText failed")
+        which = int(which)
+        if which == 0:
+            self.full_override = True
+            self.prefix = value
+            self.suffix = ""
+        elif which == 1:
+            self.full_override = False
+            self.prefix = value
+        elif which == 2:
+            self.suffix = value
+        return True
+
+    def reopen(self):
+        if not self.full_override:
+            if self.prefix:
+                if self.native not in self.prefix:
+                    self.prefix = self.prefix + self.native
+            else:
+                self.prefix = self.native
+        return self
+
+
 class FakeAnn:
     def __init__(self, drw, dd):
         self.drw = drw
@@ -229,9 +275,12 @@ def test_apply_dimension_text() -> None:
     info = anno.apply_dimension_text_to_dd(dd)
     expect(dd.prefix == "R", f"TRUE R 应改成 R：{dd.prefix}")
     expect(info["normalized"] and info["changed"] == ["prefix"], f"回包不对：{info}")
-    dd2 = FakeDD(prefix="<MOD-DIAM>")
-    anno.apply_dimension_text_to_dd(dd2)
-    expect(dd2.prefix == "Ø", f"<MOD-DIAM> 应改成 Ø：{dd2.prefix}")
+    dd2 = FakeDD(prefix="<MOD-DIAM>", value=60)
+    info2 = anno.apply_dimension_text_to_dd(dd2)
+    expect(dd2.prefix == "Ø60" and dd2.suffix == ""
+           and info2["textOverride"] and info2["persistenceGuarded"]
+           and info2["all"] == "Ø60",
+           f"<MOD-DIAM> 应改整条覆写 Ø60 防止重开复发：{dd2.prefix!r} {info2}")
     dd3 = FakeDD(prefix="Ø", suffix="")
     info3 = anno.apply_dimension_text_to_dd(dd3, prefix="3×", suffix="M8")
     expect(dd3.prefix == "3×M8" and dd3.suffix == ""
@@ -267,6 +316,63 @@ def test_apply_dimension_text() -> None:
         raise AssertionError("text 覆盖假成功时不能靠旧 prefix+suffix 拼接误判通过")
 
 
+def test_native_token_persistence_guard() -> None:
+    # 对照：只写 Prefix(1,"Ø")，重开后 SW 会自动拼回 <MOD-DIAM>，告警复发。
+    naive = ReopenDD(name="RD5", value=60)
+    naive.SetText(1, "Ø")
+    naive.reopen()
+    expect(dt.has_bad_dimension_text(naive.display),
+           f"测试桩应能模拟重开复发：{naive.display!r}")
+
+    # 自动归一 <MOD-DIAM>：改为整条覆写 SetText(0,"Ø60")，重开后保持。
+    dd = ReopenDD(name="RD5", value=60)
+    info = anno.apply_dimension_text_to_dd(dd)
+    expect(info["textOverride"] and info["persistenceGuarded"]
+           and info["linkedToModel"] is False and info["all"] == "Ø60",
+           f"原生 token 应自动转持久化整条覆写：{info}")
+    expect(dd.prefix == "Ø60" and dd.suffix == "",
+           f"写后回读应为 Ø60：{dd.prefix!r}/{dd.suffix!r}")
+    dd.reopen()
+    expect(dd.prefix == "Ø60" and not dt.has_bad_dimension_text(dd.display),
+           f"重开后应保持 Ø60 且无 raw token：{dd.display!r}")
+
+    # 带 Suffix H7：整条覆写必须把 H7 并进文字，重开后不能丢。
+    dd2 = ReopenDD(name="RD7", suffix="H7", value=20)
+    info2 = anno.apply_dimension_text_to_dd(dd2)
+    expect(info2["all"] == "Ø20H7" and dd2.prefix == "Ø20H7"
+           and dd2.suffix == "",
+           f"RD7 应覆写为 Ø20H7 并清空 suffix：{info2} / {dd2.prefix!r}/{dd2.suffix!r}")
+    dd2.reopen()
+    expect(dd2.prefix == "Ø20H7" and not dt.has_bad_dimension_text(dd2.display),
+           f"RD7 重开后应保持 Ø20H7：{dd2.display!r}")
+
+    # annotate 的旧归一入口也必须走持久化路径。
+    dd3 = ReopenDD(name="RD6", value=35)
+    drw = FakeDRW([dd3])
+    out = sw_dwg.drawing_normalize_diameter_symbols(drw)
+    expect(out["count"] == 1 and out["fixed"][0].get("textOverride") is True
+           and out["fixed"][0].get("persistenceGuarded") is True
+           and out["fixed"][0].get("new") == "Ø35",
+           f"drawing_normalize_diameter_symbols 应走整条覆写：{out}")
+    dd3.reopen()
+    expect(dd3.prefix == "Ø35" and not dt.has_bad_dimension_text(dd3.display),
+           f"legacy 归一重开后应保持 Ø35：{dd3.display!r}")
+
+    # 读不到尺寸值时不允许静默退回前缀写法。
+    class NoDimDD(FakeDD):
+        def GetDimension2(self, idx):
+            return None
+
+    nod = NoDimDD(prefix="<MOD-DIAM>")
+    try:
+        anno.apply_dimension_text_to_dd(nod)
+    except RuntimeError as exc:
+        expect("TEXT_OVERRIDE_UNAVAILABLE" in str(exc),
+               f"应报 TEXT_OVERRIDE_UNAVAILABLE：{exc}")
+    else:
+        raise AssertionError("读不到尺寸值时不应退回 SetText(1,'Ø')")
+
+
 def test_merge_thread_and_plain() -> None:
     # 3 条螺纹：prefix=Ø, suffix=M8 → 保留 3×M8，不出现 3×ØM8
     thread_dds = [make_dim_dd("D%d@孔螺纹线%d" % (i, i), prefix="Ø", suffix="M8")
@@ -294,6 +400,20 @@ def test_merge_thread_and_plain() -> None:
     expect(g2["text"] == "2×Ø6.6" and not g2["isThread"], f"光孔仍应 N×Ø：{g2}")
     expect(plain_dds[0].prefix == "2×Ø" and len(drw2.view.dds) == 1,
            "光孔保留条前缀应为 2×Ø 且仅剩 1 条")
+
+    # 原生 <MOD-DIAM> 光孔合并：不能只写 2×Ø，必须整条覆写 2×Ø11 才能扛重开。
+    token_dds = [ReopenDD(name="D%d@草图1" % i, value=11) for i in (1, 2)]
+    drw3 = FakeDRW(token_dds)
+    attach_anns(drw3)
+    out3 = sw_dwg.drawing_merge_diameter_annotations(drw3)
+    lead3 = token_dds[0]
+    expect(out3["verified"] is True and not out3["errors"]
+           and lead3.prefix == "2×Ø11" and lead3.suffix == "",
+           f"原生 token 光孔合并应整条覆写 2×Ø11：{out3} / {lead3.prefix!r}")
+    lead3.reopen()
+    expect(lead3.prefix == "2×Ø11"
+           and not dt.has_bad_dimension_text(lead3.display),
+           f"合并后的 2×Ø11 重开不能带回 token：{lead3.display!r}")
 
 
 class FakeThreadDef:
@@ -829,6 +949,7 @@ def main() -> None:
         test_pdf_safe_override_text,
         test_merge_callout_plan,
         test_apply_dimension_text,
+        test_native_token_persistence_guard,
         test_pick_index_cache_and_view_activation,
         test_merge_thread_and_plain,
         test_merge_thread_auto_callout_from_model,

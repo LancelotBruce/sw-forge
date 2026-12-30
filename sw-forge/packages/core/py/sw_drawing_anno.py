@@ -988,6 +988,11 @@ def apply_dimension_text_to_dd(dd, prefix: Any = None, suffix: Any = None,
     使用 swDimensionTextParts_e：1=Prefix、2=Suffix、0=All（仅 SetText 用）。
     自动归一：``<MOD-DIAM>``→Ø、``<MOD-RADIUS>``→R、``TRUE R``→R、``ØM8``→M8。
     写后若回读仍残留原始 token/TRUE R/ØM，或 SetText 失败，抛 RuntimeError。
+
+    持久化保护（2026-12-30 实机）：当前前缀含原生 ``<MOD-DIAM>``/``<MOD-RADIUS>``
+    的线性尺寸，只写 Prefix（如 SetText(1,"Ø")）在保存重开会按原生直径属性
+    拼回 token（实测变 ``Ø<MOD-DIAM>``），因此自动改走整条文字覆写
+    ``SetText(0, "Ø"+数值+Suffix)``；代价是文字不再随模型数值联动。
     """
     cur_prefix = _display_dim_get_text(dd, 1)
     cur_suffix = _display_dim_get_text(dd, 2)
@@ -995,6 +1000,33 @@ def apply_dimension_text_to_dd(dd, prefix: Any = None, suffix: Any = None,
     plan = drawing_dim_text.plan_dimension_text(
         cur_prefix, cur_suffix, cur_all,
         prefix=prefix, suffix=suffix, text=text)
+    persistence_guarded = False
+    overridden_value_mm = None
+    if (text is None and not plan.get("textOverride")
+            and drawing_dim_text.has_native_symbol_prefix(cur_prefix)):
+        try:
+            dim = _value(dd, "GetDimension2", 0)
+            if dim is None:
+                raise RuntimeError("GetDimension2(0) 返回 None")
+            overridden_value_mm = round(float(_value(dim, "SystemValue")) * 1000.0, 4)
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(
+                "TEXT_OVERRIDE_UNAVAILABLE：前缀含原生 token %r，改为整条覆写需要"
+                "读取尺寸值，但读取失败：%s" % (cur_prefix, str(exc)[:120]))
+        target_all = drawing_dim_text.build_symbol_override(
+            plan["prefix"], overridden_value_mm, plan["suffix"])
+        plan = {
+            "prefix": plan["prefix"],
+            "suffix": plan["suffix"],
+            "all": target_all,
+            "textOverride": True,
+            "normalized": True,
+            "operations": [{"which": 0, "field": "all", "value": target_all}],
+            "changed": ["all"],
+            "pdfSafeReplacements": [],
+            "persistenceGuarded": True,
+        }
+        persistence_guarded = True
     targets = {"prefix": plan["prefix"], "suffix": plan["suffix"]}
     if plan.get("textOverride"):
         targets = {"all": plan["all"]}
@@ -1061,6 +1093,9 @@ def apply_dimension_text_to_dd(dd, prefix: Any = None, suffix: Any = None,
             "changed": plan["changed"],
             "applied": plan["operations"],
             "pdfSafeReplacements": plan.get("pdfSafeReplacements", []),
+            "persistenceGuarded": persistence_guarded,
+            "linkedToModel": False,
+            "overriddenValueMm": overridden_value_mm,
             "readback": {"prefix": rb_prefix, "suffix": rb_suffix, "all": rb_all},
         }
     return {
@@ -1071,6 +1106,9 @@ def apply_dimension_text_to_dd(dd, prefix: Any = None, suffix: Any = None,
         "normalized": bool(plan["operations"]),
         "changed": plan["changed"],
         "applied": plan["operations"],
+        "persistenceGuarded": False,
+        "linkedToModel": True,
+        "overriddenValueMm": None,
         "readback": {"prefix": rb_prefix, "suffix": rb_suffix, "all": rb_all},
     }
 

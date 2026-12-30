@@ -1657,21 +1657,25 @@ def drawing_normalize_diameter_symbols(drw, font_name: str = "Arial") -> dict[st
                         continue
                     dim = _value(dd, "GetDimension2", 0)
                     val = round(float(dim.SystemValue) * 1000.0, 3) if dim else None
-                    if plan["prefix"] != prefix:
-                        dd.SetText(1, plan["prefix"])
-                    if plan["suffix"] != suffix:
-                        dd.SetText(2, plan["suffix"])
-                    if tf is not None:
-                        try:
-                            dd.SetTextFormat(0, tf)
-                        except Exception:  # noqa: BLE001
-                            pass
+                    # 统一走 T42 写入口：前缀含原生 token 时自动改整条覆写并回读，
+                    # 避免 SetText(1,"Ø") 保存重开后被 SW 拼回 Ø<MOD-DIAM>。
+                    from sw_drawing_anno import apply_dimension_text_to_dd
+                    info = apply_dimension_text_to_dd(dd, text_format=tf)
+                    if info.get("textOverride"):
+                        new_prefix, new_suffix = "", ""
+                        new_text = info.get("all") or ""
+                    else:
+                        new_prefix = info.get("prefix") or ""
+                        new_suffix = info.get("suffix") or ""
+                        new_text = new_prefix + new_suffix
                     fixed.append({"view": vname, "value_mm": val,
                                   "old": prefix + suffix,
                                   "oldPrefix": prefix, "oldSuffix": suffix,
-                                  "new": plan["prefix"] + plan["suffix"],
-                                  "newPrefix": plan["prefix"],
-                                  "newSuffix": plan["suffix"]})
+                                  "new": new_text,
+                                  "newPrefix": new_prefix,
+                                  "newSuffix": new_suffix,
+                                  "textOverride": bool(info.get("textOverride")),
+                                  "persistenceGuarded": bool(info.get("persistenceGuarded"))})
                 except Exception:  # noqa: BLE001
                     pass
         try:
@@ -2107,9 +2111,18 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
         # 保留条改前缀（普通孔 N×Ø，螺纹 N×M；自动孔标注只写前缀让 SW 追加 M）
         if n >= 2:
             try:
-                lead["dd"].SetText(1, plan["prefix"])
-                if (not use_thread_callout) and plan["suffix"] != lead_suffix:
-                    lead["dd"].SetText(2, plan["suffix"])
+                if use_thread_callout:
+                    lead["dd"].SetText(1, plan["prefix"])
+                elif drawing_dim_text.has_native_symbol_prefix(lead_prefix):
+                    # 前缀含 <MOD-DIAM>/<MOD-RADIUS> 时由 apply 自动转整条覆写，
+                    # 防止重开后出现 2×Ø<MOD-DIAM>。
+                    from sw_drawing_anno import apply_dimension_text_to_dd
+                    apply_dimension_text_to_dd(
+                        lead["dd"], prefix=plan["prefix"], suffix=plan["suffix"])
+                else:
+                    lead["dd"].SetText(1, plan["prefix"])
+                    if plan["suffix"] != lead_suffix:
+                        lead["dd"].SetText(2, plan["suffix"])
             except Exception as exc:  # noqa: BLE001
                 out["errors"].append("dia %g: SetText 失败: %s" % (
                     dia, str(exc)[:120]))

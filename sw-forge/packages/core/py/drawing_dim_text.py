@@ -16,6 +16,7 @@ from typing import Any
 _MOD_DIAM_RE = re.compile(r"<MOD-DIAM>", re.I)
 _MOD_RADIUS_RE = re.compile(r"<MOD-RADIUS>", re.I)
 _MOD_TOKEN_RE = re.compile(r"<MOD-[A-Za-z0-9_-]+>", re.I)
+_NATIVE_SYMBOL_RE = re.compile(r"<MOD-(?:DIAM|RADIUS)>", re.I)
 _TRUE_R_RE = re.compile(r"\bTRUE\s+R\b", re.I)
 _DIAM_THREAD_RE = re.compile(r"[ØΦ⌀]\s*M(?=\s*\d)", re.I)
 _OVERRIDE_DIAM_RE = re.compile(r"[ØΦ⌀∅]")
@@ -49,6 +50,34 @@ def normalize_dimension_text(text: Any) -> str:
 def remaining_mod_tokens(text: Any) -> list[str]:
     """返回文字里仍残留的 ``<MOD-...>`` token（正常应为空）。"""
     return [m.group(0) for m in _MOD_TOKEN_RE.finditer(str(text or ""))]
+
+
+def has_native_symbol_prefix(text: Any) -> bool:
+    """前缀是否带 SW 原生直径/半径 token（``<MOD-DIAM>``/``<MOD-RADIUS>``）。
+
+    SW2025 实测：这类线性尺寸保存重开会按原生直径显示属性重新拼回 token；
+    只写 Prefix（例如 ``SetText(1, "Ø")``）在保存前回读正常，重开后可能变成
+    ``Ø<MOD-DIAM>``，所以需要改走整条文字覆写。
+    """
+    return bool(_NATIVE_SYMBOL_RE.search(str(text or "")))
+
+
+def format_dimension_value_mm(value_mm: Any) -> str:
+    """把毫米数值格式化成尺寸覆写文本：去掉尾随 0，最多保留 4 位小数。"""
+    v = round(float(value_mm), 4)
+    if abs(v) < 5e-7:
+        v = 0.0
+    s = ("%.4f" % v).rstrip("0").rstrip(".")
+    return s or "0"
+
+
+def build_symbol_override(prefix: Any, value_mm: Any, suffix: Any = "") -> str:
+    """拼装整条直径/半径覆写文字，如 ``Ø`` + 60 + ``H7`` → ``Ø60H7``。"""
+    return "%s%s%s" % (
+        "" if prefix is None else str(prefix),
+        format_dimension_value_mm(value_mm),
+        "" if suffix is None else str(suffix),
+    )
 
 
 def normalize_override_text(text: Any) -> str:

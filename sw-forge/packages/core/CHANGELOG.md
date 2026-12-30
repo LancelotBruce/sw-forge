@@ -1,3 +1,11 @@
+## [未发布] 2026-12-30（T42：原生直径 token 归一跳整条覆写，防保存重开复发）
+
+- 实机根因（油泵盖_v3 项③）：`Section View A-A` 的 RD5/RD6/RD7 前缀含 `<MOD-DIAM>`；`SetText(1,"Ø")` 内存回读正常，但 `Save3→CloseDoc→OpenDoc` 后 SW 自动拼成 `Ø<MOD-DIAM>`，`drawing_review` 的 `RAW_MOD_TAG` 告警复发；整条覆写 `SetText(0,"Ø60"/"Ø35"/"Ø20H7")` 重开保持。
+- `drawing_dim_text.py` 新增 `has_native_symbol_prefix`、`format_dimension_value_mm`、`build_symbol_override`（纯规则）。
+- `sw_drawing_anno.apply_dimension_text_to_dd`：自动归一遇到当前前缀含 `<MOD-DIAM>`/`<MOD-RADIUS>` 时，不再只写 Prefix，改为读取 `IDimension.SystemValue×1000` 并整条覆写 `SetText(0, prefix + 数值 + suffix)`（如 `Ø60`、`Ø20H7`，Suffix 并入并清空）；回包增 `persistenceGuarded`/`linkedToModel`/`overriddenValueMm`。读不到尺寸值时抛 `TEXT_OVERRIDE_UNAVAILABLE`，不静默退回 Prefix 写法。显式 `text` 覆写仍走原有 PDF 安全归一。
+- `sw_drawing.drawing_normalize_diameter_symbols` 与 `drawing_merge_diameter_annotations` 的普通光孔合并路径在原生 token 前缀时复用 `apply_dimension_text_to_dd` 的持久化整条覆写（如 `2×Ø11`）；自动孔标注 `3×`+SW 原生追加 M8 路径保持原逻辑。
+- 离线回归：`regression_t42_dim_text.py` 新增 `test_native_token_persistence_guard` 与原生 token 光孔合并用例，共 **14/14 PASS**；相关 `regression_drawing_review_g1.py` 10/10、`regression_p9_drawing_export.py` 7/7、`regression_t45_drawing_params.py` 6/6、`regression_t42_dim_layout.py` 8/8、`regression_t42_missing_dims.py` 5/5 PASS。**实机验收：未做（待下次 SW 窗口实机复测）**。
+
 ## [未发布] 2026-12-30（命名纪律：接口差异文档与回归脚本改成一手描述）
 - 该章原文件名与脚本名用的是口语化外号，不符合项目命名纪律，统一改成直白名称：文档 `references/com-interfaces.md`、脚本 `scripts/regression_com_interfaces.py`、实机结论数据 `scripts/data/com_interfaces_live.json`、报告 schema `sw-forge.com-interfaces-report.v1` / `sw-forge.com-interfaces-live.v1`、报告落盘 `work/logs/com_interfaces_report.json`。
 - 正文按上下文改词：连接器页现象改述为"客户端行为"，接口层面改述为"底层差异 / 接口差异"，工程图文字类改述为"尺寸文本异常"。
