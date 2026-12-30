@@ -3962,9 +3962,26 @@ class _SketchRefError(SwError):
         self.suggested = list(suggested or [])
 
 
+def _tree_entry_readable(doc) -> bool:
+    """特征树入口能不能读到：读不到就是"读取失败"，不能当成"空树"。
+
+    `tree_items()` 会把 `FirstFeature` 读失败异常吞掉并返回空列表，空列表又会被
+    build 写前预检当成"这个零件真的没有草图"而拦下正常构建（2026-12-30 实测：
+    T2 扫掠回归的假 doc 就是这么被误拦成 SKETCH_NOT_FOUND 的）。
+    """
+    try:
+        _value(doc, "FirstFeature")
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
 def _build_name_sets(doc):
     sketches: list[str] = []
     all_names: set[str] = set()
+    if not _tree_entry_readable(doc):
+        # 树读不到：按"读取失败"上报，让调用方跳过预检，交给各 op 自己报错。
+        return sketches, all_names, False
     ok = True
     try:
         items = tree_items(doc)

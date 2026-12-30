@@ -71,6 +71,10 @@ VALID_STEPS = [
 
 
 class FakeDoc:
+    # 真零件一定能读到特征树入口；假 doc 给一个 None 表示"空树但可读"，
+    # 这样 build 写前预检不会把"读不到树"和"空树"混为一谈。
+    FirstFeature = None
+
     def __init__(self):
         self.features = []
         self.solids = 0
