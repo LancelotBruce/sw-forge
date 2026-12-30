@@ -1690,8 +1690,8 @@ class SkillTreeCanvas(QWidget):
 
     def _relayout_columns(self, width: int):
         pad = 20.0
-        root = QRectF(pad, pad, 360, 72)
-        top = root.bottom() + 26
+        root = QRectF(pad, pad, 0.0, 0.0)
+        top = pad
         filtered = self._filtered_packages()
 
         # 第一遍：每层量出自己的右侧子树宽度和行高（坐标先按层节点左缘/顶边为原点）。
@@ -2062,6 +2062,11 @@ class SkillTreeCanvas(QWidget):
             p.end()
             return
 
+        if L.get("mode") == "columns":
+            self._paint_columns(p, clip)
+            p.end()
+            return
+
         root = L["root"]
         spine_x = L["spine_x"]
         # Root card
@@ -2086,11 +2091,6 @@ class SkillTreeCanvas(QWidget):
             self._data.get("version", "unknown"), c["packages"], c["tools"], c["opOnly"], c["mcp"])
         self._text(p, QRectF(root.left() + 20, root.top() + 39, root.width() - 34, 20),
                    sub, self._f_root_sub, "#C5D4EA")
-
-        if L.get("mode") == "columns":
-            self._paint_columns(p, clip)
-            p.end()
-            return
 
         # Trunk spine
         if L["packages"] or L["mcp_tools"]:
@@ -2301,36 +2301,22 @@ class SkillTreeCanvas(QWidget):
                        self._f_meta, "#8FA3BF", Qt.AlignCenter)
 
     def _paint_layer_chain(self, p: QPainter, cols: list[dict]):
-        """把左侧层节点从上到下串成链：右缘出线、绕到下一层左缘进箭头，像导图主干。"""
+        """把左侧层节点从上到下串成链：父节点下缘垂直出线，箭头进入下一层上缘。"""
         if len(cols) < 2:
             return
         color = QColor(self.C.get("muted", "#8EA3C2"))
-        color.setAlpha(120)
-        r = 6.0
+        color.setAlpha(135)
         for upper, lower in zip(cols, cols[1:]):
             ra, rb = upper["rect"], lower["rect"]
-            y1 = ra.center().y()
-            y2 = rb.center().y()
-            wrap_x = ra.right() + 14.0
-            out_x = rb.left() - 14.0
-            turn_y = rb.top() - self.MAP_GAP_LAYER / 2.0
-            path = QPainterPath(QPointF(ra.right(), y1))
-            path.lineTo(wrap_x - r, y1)
-            path.quadTo(wrap_x, y1, wrap_x, y1 + r)
-            path.lineTo(wrap_x, turn_y - r)
-            path.quadTo(wrap_x, turn_y, wrap_x - r, turn_y)
-            path.lineTo(out_x + r, turn_y)
-            path.quadTo(out_x, turn_y, out_x, turn_y + r)
-            path.lineTo(out_x, y2 - r)
-            path.quadTo(out_x, y2, out_x + r, y2)
-            path.lineTo(rb.left() - 2.0, y2)
-            p.setPen(QPen(color, 1.3))
-            p.setBrush(Qt.NoBrush)
-            p.drawPath(path)
+            x = ra.center().x()
+            y1 = ra.bottom()
+            y2 = rb.top()
+            p.setPen(QPen(color, 1.4))
+            p.drawLine(QPointF(x, y1), QPointF(x, y2 - 7.0))
             arrow = QPolygonF([
-                QPointF(rb.left() - 1.0, y2),
-                QPointF(rb.left() - 8.0, y2 - 4.0),
-                QPointF(rb.left() - 8.0, y2 + 4.0),
+                QPointF(x, y2 - 1.0),
+                QPointF(x - 4.0, y2 - 8.0),
+                QPointF(x + 4.0, y2 - 8.0),
             ])
             p.setBrush(color)
             p.setPen(Qt.NoPen)

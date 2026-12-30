@@ -1292,6 +1292,31 @@ class ForgeDockWindow(QMainWindow):
         title_box.addWidget(self.page_title)
         title_box.addWidget(self.page_sub)
         header.addLayout(title_box)
+        self.tree_head_card = QFrame()
+        self.tree_head_card.setObjectName("treeHeadCard")
+        self.tree_head_card.setStyleSheet(
+            "QFrame#treeHeadCard { background:#13233F; border:1px solid #31507C; border-radius:14px; }"
+            "QLabel#treeHeadDot { color:#FF7A1A; font-size:14px; font-weight:800; }"
+            "QLabel#treeHeadTitle { color:#FFFFFF; font-size:15px; font-weight:800; }"
+            "QLabel#treeHeadSub { color:#C5D4EA; font-size:10px; }"
+        )
+        thc = QHBoxLayout(self.tree_head_card)
+        thc.setContentsMargins(14, 7, 16, 7)
+        thc.setSpacing(10)
+        th_dot = QLabel("●")
+        th_dot.setObjectName("treeHeadDot")
+        thc.addWidget(th_dot)
+        th_text = QVBoxLayout()
+        th_text.setSpacing(1)
+        self.tree_head_title = QLabel("SW Forge 架构分层")
+        self.tree_head_title.setObjectName("treeHeadTitle")
+        self.tree_head_sub = QLabel("")
+        self.tree_head_sub.setObjectName("treeHeadSub")
+        th_text.addWidget(self.tree_head_title)
+        th_text.addWidget(self.tree_head_sub)
+        thc.addLayout(th_text)
+        self.tree_head_card.setVisible(False)
+        header.addWidget(self.tree_head_card, 0, Qt.AlignVCenter)
         header.addStretch(1)
         self.refresh_btn = _button("刷新状态", ghost=True, tip="重新读取桥、SolidWorks、日志与 Bug 报告；开发者模式下同时刷新云端仓库")
         self.refresh_btn.clicked.connect(self.on_manual_refresh)
@@ -3407,6 +3432,7 @@ class ForgeDockWindow(QMainWindow):
         self.tree_canvas.set_package_filter(combo.currentData() or "all")
         self.tree_canvas.set_data(data)
         self._on_tree_detail(None)
+        self._sync_tree_head_card()
 
     def _tree_view(self) -> str:
         if hasattr(self, "tree_view_combo"):
@@ -3692,6 +3718,26 @@ class ForgeDockWindow(QMainWindow):
             tail = "<span style='color:#42D392'>无边界命中</span>"
         return "%s　｜　%s" % (head, tail)
 
+    def _sync_tree_head_card(self):
+        """架构视图的标题卡挂在页面标题后；切到其它页或能力包视图时隐藏。"""
+        card = getattr(self, "tree_head_card", None)
+        if card is None:
+            return
+        data = getattr(self, "_tree_data", None) or {}
+        on_tree = hasattr(self, "stack") and self.stack.currentIndex() == 4
+        show = bool(on_tree and self._tree_view() == "arch" and data.get("mode") == "arch")
+        if show:
+            full_sub = data.get("rootSub") or ""
+            leaves = (data.get("counts") or {}).get("leaves")
+            layers = (data.get("counts") or {}).get("packages")
+            compact = ("%s 层 · %s 个节点" % (layers, leaves)) if leaves else full_sub
+            self.tree_head_title.setText(data.get("rootTitle") or "SW Forge 架构分层")
+            self.tree_head_sub.setText(compact)
+            self.tree_head_sub.setToolTip(full_sub)
+            card.setMaximumWidth(420)
+            card.adjustSize()
+        card.setVisible(show)
+
     def _apply_tree_view_chrome(self):
         """按视图切换工具栏控件与图例：架构视图没有工具等级与调用频次，就不给这些控件。"""
         arch = self._tree_view() == "arch"
@@ -3713,6 +3759,7 @@ class ForgeDockWindow(QMainWindow):
             # 架构视图是左侧层链布局（展开详情在右侧，宽度由最宽子树决定），横向铺开只对能力包视图有意义。
             self.tree_wide_check.setEnabled(not arch)
             self.tree_wide_check.setVisible(not arch)
+        self._sync_tree_head_card()
 
     def _on_tree_detail(self, leaf):
         self._tree_current_leaf = leaf
@@ -4280,6 +4327,7 @@ class ForgeDockWindow(QMainWindow):
         self.nav_buttons[index].setChecked(True)
         self.page_title.setText(meta[0])
         self.page_sub.setText(meta[1])
+        self._sync_tree_head_card()
         if index == 1:
             self.refresh_bug_history()
         elif index == 2:
