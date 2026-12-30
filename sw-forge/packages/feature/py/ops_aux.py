@@ -534,6 +534,8 @@ def sketch_cleanup(args):
         "orphanSketches": list(orphans),
         "dryRun": dry,
         "deleted": [],
+        "deletedThisCall": 0,
+        "batchCount": 0,
         "remaining": list(orphans),
         "shortBatch": True,
         "batchSize": batch_size,
@@ -563,6 +565,7 @@ def sketch_cleanup(args):
     pending = []
     stop_reason = None
     stopped_early = False
+    batch_count = 0
 
     for start in range(0, len(orphans), batch_size):
         chunk = orphans[start:start + batch_size]
@@ -571,6 +574,7 @@ def sketch_cleanup(args):
             stop_reason = "time_budget"
             stopped_early = True
             break
+        batch_count += 1
 
         # 短批写前复查：每批只看一次实时树/消耗集合，再决定这一批里谁可删。
         live_rows = _top_features(doc)
@@ -654,6 +658,8 @@ def sketch_cleanup(args):
     sketches2 = [row["name"] for row in table2 if row["type"] in SKETCH_TYPES]
     orphans_after = [n for n in sketches2 if n not in consumed2]
     result["deleted"] = [r["name"] for r in results if r.get("status") == "deleted"]
+    result["deletedThisCall"] = len(result["deleted"])
+    result["batchCount"] = batch_count
     result["remaining"] = list(orphans_after)
     result["orphanSketches"] = list(orphans_after)
     result["results"] = results

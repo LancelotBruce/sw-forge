@@ -223,6 +223,17 @@ def test_reverse_compare(tmp):
     })
     assert r3["passed"] is False, r3
     assert [c["name"] for c in r3["failedChecks"]] == ["feature:hole_dia"], r3["failedChecks"]
+    # 截面快照缺面积字段时不应抛 TypeError，应按 areaCheck=false 判失败并保留形状对比
+    snap_s = {"volumeMm3": 100, "bboxMm": [0, 0, 0, 10, 10, 5],
+              "sections": [{"id": "z2", "bboxUvMm": [0, 0, 10, 10]}]}
+    snap_t = {"volumeMm3": 100, "bboxMm": [0, 0, 0, 10, 10, 5],
+              "sections": [{"id": "z2", "bboxUvMm": [0, 0, 10, 10]}]}
+    r4 = ops_body_probe.reverse_compare({
+        "source": snap_s, "target": snap_t,
+        "sections": [{"id": "z2", "axis": "z", "valueMm": 2.0}],
+    })
+    sec4 = next(c for c in r4["checks"] if c["name"] == "section:z2")
+    assert r4["passed"] is False and sec4["areaCheck"] is False and sec4["shapeCheck"] is True, r4
     print("  reverse_compare OK")
 
 

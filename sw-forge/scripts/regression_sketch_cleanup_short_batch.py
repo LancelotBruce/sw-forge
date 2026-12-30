@@ -104,6 +104,8 @@ def test_cleanup_short_batch_per_sketch():
            "应逐张短批调用 rollback: %r" % doc.calls)
     expect(out["shortBatch"] is True and out["batchSize"] == 1, "应标短批")
     expect(out["deleted"] == ["草图1", "草图2", "草图3"], "应全部删除: %r" % out)
+    expect(out["deletedThisCall"] == 3, "deletedThisCall 应等于本次实际删除数: %r" % out)
+    expect(out["batchCount"] == 3, "逐张短批应记 3 个批次: %r" % out)
     expect(out["orphanSketches"] == [] and out["remaining"] == [], "清完 orphanSketches 应为空")
     expect(len(out["results"]) == 3 and all(r["removed"] for r in out["results"]),
            "results 应逐项 removed=True: %r" % out["results"])
@@ -123,6 +125,8 @@ def test_cleanup_time_budget_safe_stop():
     expect(out["stoppedEarly"] is True and out["partial"] is True, "应标停止/部分: %r" % out)
     expect(out["stopReason"] == "time_budget", "stopReason 应为 time_budget")
     expect(out["deleted"] == ["草图1"], "已删应只列草图1: %r" % out)
+    expect(out["deletedThisCall"] == 1 and out["batchCount"] == 1,
+           "预算停止时应只记 1 个批次/1 张: %r" % out)
     expect(out["pending"] == ["草图2", "草图3"], "pending 应为剩余两张: %r" % out)
     expect(out["orphanSketches"] == ["草图2", "草图3"], "orphanSketches 应回读剩余两张")
     expect("安全停止" in out.get("message", ""), "message 应说明安全停止")

@@ -765,12 +765,14 @@ def reverse_compare(args):
                     max_hole_d = max(max_hole_d, best[1], best[2])
             shape_detail["holeCenterDiameterMaxDeltaMm"] = _r(max_hole_d)
             shape_ok = shape_ok and max_hole_d <= max(sec_tol, feat_tol_mm) + 1e-9
-        checks.append(dict({
+        checks.append({
             "name": "section:%s" % sec_id, "type": "section",
             "passed": bool(area_ok and shape_ok),
             "areaCheck": area_ok,
             "shapeCheck": shape_ok,
-        }, **area_detail, **shape_detail))
+            **(area_detail if isinstance(area_detail, dict) else {}),
+            **shape_detail,
+        })
 
     # 4) 孔轴/关键特征
     sec_feature_args = args.get("features")
