@@ -1,7 +1,7 @@
 # WorkBuddy 工作站安装教程
 
 > 适用：WorkBuddy 桌面端 + SW Forge（含 ForgeDock 可选辅助端）。
-> 状态：已完成（2026-12-31，本机 5.13.2 实测）。
+> 状态：已完成（2026-12-31 实测）。
 > 目标：WorkBuddy 的「MCP 服务管理」里有已启用的 `sw-forge`，能看到 `sw_search_tools` / `sw_describe_tool` / `sw_call_tool`；技能列表里能看到 `sw-forge`；ForgeDock 开始页「Agent 接入」显示 `WorkBuddy 占用中 · MCP PID …`，且「Agent 切换」页能识别 WorkBuddy 的 MCP 进程 PID。
 
 ## 零、先分清两件事
@@ -13,34 +13,34 @@
 
 两项都装好后，在 WorkBuddy 的「MCP 服务管理」里打开 `sw-forge` 的启用开关，确认 3/3 个工具已启用，再重启 WorkBuddy 一次让工具进入会话。
 
-## 前置条件（本机实测，版本以本机为准）
+## 前置条件（示例环境，按本机实际调整）
 
-| 项目 | 实测值 |
+| 项目 | 示例 / 要求 |
 | --- | --- |
-| 操作系统 / 宿主 | Windows，WorkBuddy 5.13.2（主进程 `WorkBuddy-app.exe`） |
-| SolidWorks | SolidWorks 2025，Revision `33.5.0`，`SldWorks.Application.33` |
-| Python | `D:\Python\python.exe` 3.12.10（64 位），已装 `pywin32`（`import win32com.client` 通过） |
-| 工具包主目录 | `D:\Forge Dock\sw-forge`（v0.2.6-beta.1） |
-| 运行时数据根 | `E:\SW Forge\work`（由 `%APPDATA%\sw-forge\config.json` 的 `work` 字段指定） |
-| 本地桥 | `D:\Forge Dock\sw-forge\tools\sw-forge-bridge\swd.py`，监听 `127.0.0.1:47901` |
-| 可选 Dock | `D:\Forge Dock\sw-forge\apps\forge-dock\main.py`（ForgeDock 0.1.3） |
+| 操作系统 / 宿主 | Windows，WorkBuddy 桌面端（主进程 `WorkBuddy-app.exe`） |
+| SolidWorks | SolidWorks 2025，`SldWorks.Application.33` |
+| Python | 3.9+（64 位），已装 `pywin32`（`import win32com.client` 通过） |
+| 工具包主目录 | `<工具包主目录>\sw-forge`（v0.2.6-beta.1） |
+| 运行时数据根 | `<数据根>\work`（由 `%APPDATA%\sw-forge\config.json` 的 `work` 字段指定） |
+| 本地桥 | `<工具包主目录>\sw-forge\tools\sw-forge-bridge\swd.py`，监听 `127.0.0.1:47901` |
+| 可选 Dock | `<工具包主目录>\sw-forge\apps\forge-dock\main.py`（ForgeDock 0.1.3） |
 
-> 项目目录 `E:\SW Forge` 与安装目录 `D:\Forge Dock` 是两份独立 Git 克隆，同一 origin，历史各自走；**不要互相覆盖、不要跨目录搬文件**。本机当前生效的桥、MCP 脚本与 ForgeDock 均来自 `D:\Forge Dock\sw-forge`；教程源文件以仓库 `E:\SW Forge\repo\sw-forge\docs\workstation-guides\workbuddy.md` 为准，改完需同步到安装目录。
+> `SW_FORGE_HOME` 只指向当前生效的唯一工具包主目录；若机器上有多份副本，不要混用路径，也不要跨副本搬运运行数据。
 
 ---
 
-## 路线一：本机已落地配置（推荐，直接复用）
+## 路线一：已安装工具包的配置（推荐）
 
 ### 1. 同步个人技能
 
 技能源为工具包内的 `docs\skills\sw-forge`，用官方脚本同步到 WorkBuddy 技能目录：
 
 ```powershell
-pwsh -NoProfile -File "D:\Forge Dock\sw-forge\scripts\install-skill.ps1" `
+pwsh -NoProfile -File "<工具包主目录>\sw-forge\scripts\install-skill.ps1" `
   -Target "$env:USERPROFILE\.workbuddy\skills\sw-forge"
 ```
 
-本机已验证结果（2026-12-29）：`SKILL.md` + 11 个 `references` 共 255112 字节，与源目录 SHA-256 一致。
+同步后核对目标目录 `SKILL.md` 与 `references\` 完整，且与源目录一致。
 
 也可在 ForgeDock `设置与关于 → Agent 接入（MCP / Skill）` 点「同步技能到全部宿主」，依次写入豆包与 WorkBuddy 两个技能目录。
 
@@ -60,20 +60,22 @@ C:\Users\<当前用户>\.workbuddy\skills\sw-forge\
 {
   "mcpServers": {
     "sw-forge": {
-      "command": "D:\\Python\\python.exe",
+      "command": "<Python路径>/python.exe",
       "args": [
-        "D:\\Forge Dock\\sw-forge\\packages\\core\\py\\forge_mcp.py"
+        "<工具包主目录>/sw-forge/packages/core/py/forge_mcp.py"
       ],
       "env": {
-        "SW_FORGE_HOME": "D:\\Forge Dock\\sw-forge",
-        "SW_FORGE_WORK": "E:\\SW Forge\\work",
-        "SW_FORGE_PYTHON": "D:\\Python\\python.exe",
+        "SW_FORGE_HOME": "<工具包主目录>/sw-forge",
+        "SW_FORGE_WORK": "<数据根>/work",
+        "SW_FORGE_PYTHON": "<Python路径>/python.exe",
         "SW_FORGE_AGENT": "workbuddy"
       }
     }
   }
 }
 ```
+
+（把 `<Python路径>`、`<工具包主目录>`、`<数据根>` 换成实际目录；Windows 路径也可用反斜杠。）
 
 字段说明：
 
@@ -103,8 +105,8 @@ C:\Users\<当前用户>\.workbuddy\skills\sw-forge\
 ForgeDock `开始` 页或侧栏底部点 `一键启动本地桥`，或运行：
 
 ```powershell
-& "D:\Forge Dock\sw-forge\tools\sw-forge-bridge\sw.ps1" -Up
-& "D:\Forge Dock\sw-forge\tools\sw-forge-bridge\sw.ps1" -Health
+& "<工具包主目录>\sw-forge\tools\sw-forge-bridge\sw.ps1" -Up
+& "<工具包主目录>\sw-forge\tools\sw-forge-bridge\sw.ps1" -Health
 ```
 
 `health` 返回 `daemon=up` 即在线；`child=down` 表示 SolidWorks 子进程尚未拉起，首次 op 会按需启动，属正常。
@@ -174,10 +176,10 @@ WorkBuddy 的 MCP 连接器启动 `forge_mcp.py` 后（PID 即 `mcp.json` 中 `f
 ## 最终验收清单
 
 - [ ] `C:\Users\<当前用户>\.workbuddy\skills\sw-forge\SKILL.md` 存在，`references\` 完整；
-- [ ] `%USERPROFILE%\.workbuddy\mcp.json` 的 `sw-forge` 路径全部存在且 `D:\Python\python.exe` 可 `import win32com.client`；
+- [ ] `%USERPROFILE%\.workbuddy\mcp.json` 的 `sw-forge` 路径全部存在且 `<Python路径>\python.exe` 可 `import win32com.client`；
 - [ ] 「MCP 服务管理」中 `sw-forge` 开关为绿色，名称旁有绿色圆点，显示 `3/3 个工具已启用` 并列出 `sw_search_tools` / `sw_describe_tool` / `sw_call_tool`；
 - [ ] 新开会话后输入框下方技能列表能看到 `sw-forge`；
-- [ ] `E:\SW Forge\work\agents\pid-<MCP_PID>.json` 中 `"agent": "workbuddy"`；
+- [ ] `<数据根>\work\agents\pid-<MCP_PID>.json` 中 `"agent": "workbuddy"`；
 - [ ] ForgeDock「Agent 切换」页表格出现 `WorkBuddy` 行，MCP 进程 PID 与心跳 PID 一致；
 - [ ] ForgeDock 开始页「Agent 接入」卡显示 `已接入` 且文案为 `WorkBuddy 占用中 · MCP PID <PID>`；「设置与关于 → Agent 接入」显示 `已安装 2/2`（豆包、WorkBuddy）；
 - [ ] 让 WorkBuddy 调用一次 `sw_status`，返回 SW 运行中且版本允许。
@@ -191,7 +193,7 @@ WorkBuddy 的 MCP 连接器启动 `forge_mcp.py` 后（PID 即 `mcp.json` 中 `f
 ### 2. 「MCP 服务管理」里 `sw-forge` 没有 `3/3 个工具已启用`
 
 1. 确认 `sw-forge` 右侧开关为绿色；若为灰色，点开关启用，右上角「N 启用」计数应增加。
-2. 点条目右侧的刷新图标重新拉取工具列表；若工具标签仍为空，检查 `mcp.json` 是合法 JSON、`command` 与 `args` 路径存在、`D:\Python\python.exe` 可 `import win32com.client`。
+2. 点条目右侧的刷新图标重新拉取工具列表；若工具标签仍为空，检查 `mcp.json` 是合法 JSON、`command` 与 `args` 路径存在、`<Python路径>\python.exe` 可 `import win32com.client`。
 3. 完全退出 WorkBuddy 再打开，新开会话检查 3 个 `sw_*` 工具是否出现。
 
 ### 3. ForgeDock 显示本地桥「离线」
@@ -208,10 +210,10 @@ WorkBuddy 的 MCP 连接器启动 `forge_mcp.py` 后（PID 即 `mcp.json` 中 `f
 
 按顺序检查：
 
-1. 「MCP 服务管理」中 `sw-forge` 开关是否为绿色（已启用）、是否显示 `3/3 个工具已启用`，并确认 WorkBuddy 已拉起 `forge_mcp.py` 子进程（看 `E:\SW Forge\work\agents\pid-*.json` 与 `%TEMP%\sw_forge_mcp.lock`）；
+1. 「MCP 服务管理」中 `sw-forge` 开关是否为绿色（已启用）、是否显示 `3/3 个工具已启用`，并确认 WorkBuddy 已拉起 `forge_mcp.py` 子进程（看 `<数据根>\work\agents\pid-*.json` 与 `%TEMP%\sw_forge_mcp.lock`）；
 2. 心跳文件里的 `"agent"` 是否为 `workbuddy`；若显示 `unknown`，在 `mcp.json` 的 `env` 中补 `"SW_FORGE_AGENT": "workbuddy"`；
 3. ForgeDock 是否用的是已包含 `workbuddy` 识别的 `backend.py`（改完需重启 Dock）；
-4. 确认 `SW_FORGE_WORK` 与 `%APPDATA%\sw-forge\config.json` 的 `work` 指向同一目录（本机均为 `E:\SW Forge\work`），否则 Dock 读不到心跳；
+4. 确认 `SW_FORGE_WORK` 与 `%APPDATA%\sw-forge\config.json` 的 `work` 指向同一目录（均为 `<数据根>\work`），否则 Dock 读不到心跳；
 5. 不要手工在命令行直接常驻 `python forge_mcp.py`：它的 stdio 一关闭会在约 3 s 内自行退出，属正常设计，应由 WorkBuddy 宿主拉起。
 
 ### 6. 与豆包同时接入时谁占用
@@ -222,11 +224,11 @@ SW Forge 同一时刻只有一个 primary（单实例锁 `%TEMP%\sw_forge_mcp.lo
 
 | 文件 | 内容 |
 | --- | --- |
-| `E:\SW Forge\work\logs\forge_mcp.log` | MCP 进程启动、成锁、心跳、工具调用 |
-| `E:\SW Forge\work\logs\run-*.jsonl` | 桥与 op 流水 |
-| `E:\SW Forge\work\agents\pid-<PID>.json` | 当前在活的 MCP 心跳（agent / role / updatedAt） |
-| `E:\SW Forge\work\agents\configured-workbuddy.json` | WorkBuddy 曾成功占用的配置历史 |
-| `E:\SW Forge\work\agents\last-agent.json` | 上次连接的 Agent（用于「恢复默认」） |
+| `<数据根>\work\logs\forge_mcp.log` | MCP 进程启动、成锁、心跳、工具调用 |
+| `<数据根>\work\logs\run-*.jsonl` | 桥与 op 流水 |
+| `<数据根>\work\agents\pid-<PID>.json` | 当前在活的 MCP 心跳（agent / role / updatedAt） |
+| `<数据根>\work\agents\configured-workbuddy.json` | WorkBuddy 曾成功占用的配置历史 |
+| `<数据根>\work\agents\last-agent.json` | 上次连接的 Agent（用于「恢复默认」） |
 | `%TEMP%\sw_forge_mcp.lock` | 当前 primary 的 PID |
 
 ### 8. 不要同时保留两份工具包配置

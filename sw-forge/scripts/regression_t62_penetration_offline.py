@@ -2,7 +2,7 @@
 """T62 离线回归：局部重叠采样穿透判定的保守上界、薄筋/楔形与静态-motion 一致性。
 
 运行：
-  D:\\Python\\python.exe scripts\\regression_t62_penetration_offline.py
+  python scripts\regression_t62_penetration_offline.py
 """
 
 import os

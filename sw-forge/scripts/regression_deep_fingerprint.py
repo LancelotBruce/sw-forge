@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import shutil
 import sys
 import time
@@ -35,8 +36,20 @@ CORE_PY = ROOT / "packages" / "core" / "py"
 if str(CORE_PY) not in sys.path:
     sys.path.insert(0, str(CORE_PY))
 
-WORK_DIR = Path(r"E:\SW Forge\work\tests\t13_deep")
-OUT_DIR = Path(r"E:\SW Forge\work\out")
+
+def _default_work_root() -> Path:
+    env = os.environ.get("SW_FORGE_WORK")
+    if env:
+        return Path(env)
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        return Path(local) / "sw-forge" / "work"
+    return ROOT.parent / "work"
+
+
+WORK_ROOT = _default_work_root()
+WORK_DIR = WORK_ROOT / "tests" / "t13_deep"
+OUT_DIR = WORK_ROOT / "out"
 
 # 基体尺寸（mm）；基体 = 100×60×20 板 + Ø8 通孔
 BASE_W, BASE_H, BASE_T = 100.0, 60.0, 20.0

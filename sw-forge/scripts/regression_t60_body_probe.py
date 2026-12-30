@@ -11,7 +11,7 @@
 * clearance_scan：分离/接触/非预期干涉/设计允许过盈/超阈值，旋转扫掠碰撞与倒圆区域
 
 运行：
-  D:\\Python\\python.exe scripts\\regression_t60_body_probe.py
+  python scripts\regression_t60_body_probe.py
 """
 
 import math

@@ -1,6 +1,6 @@
 {
   "sample": "五角星框_v2",
-  "source": "E:\\SW Forge\\work\\out\\五角星框_v2.SLDPRT / star_v2.stl",
+  "source": "work/out/五角星框_v2.SLDPRT / star_v2.stl",
   "purpose": "直线边 + 圆弧边混合多边圆角/倒角固定回归样本（2026-12-29 倒角实测）",
   "card": {
     "features": ["草图1", "凸台-拉伸1", "草图2", "切除-拉伸1", "倒角1", "圆角1", "圆角3", "倒角2"],

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """跑 apps/forge-dock/tests 下的全部 test_*.py，逐个独立进程执行并汇总。
 
-用法：D:\\Python\\python.exe apps\\forge-dock\\tests\\run_all.py
+用法：python apps\forge-dock\tests\run_all.py
 退出码：全通过 0，否则 1。
 """
 from __future__ import annotations

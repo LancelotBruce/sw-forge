@@ -7,7 +7,7 @@
 * _plane_relation 与主体框架右视距离应为 14.7 mm（与直连 AddMate5 成功值一致）
 
 运行：
-  D:\\Python\\python.exe scripts\\regression_t61_closure_offline.py
+  python scripts\regression_t61_closure_offline.py
 """
 
 import os
