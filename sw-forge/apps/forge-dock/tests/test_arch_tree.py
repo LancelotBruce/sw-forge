@@ -131,6 +131,26 @@ def main() -> int:
         check(int(opened.get("l1DomainBusinessSh") or 0) == 0,
               "白名单没减掉：未登记 %s" % opened.get("l1DomainBusinessSh"))
 
+    # 映射覆盖门：分组表（COM_GROUPS / L1_BRANCHES / PACKAGES）必须覆盖现场扫出的全部对象，
+    # 未登记的不能静默消失——要么进「未登记」分支，要么在这里报错。
+    issues = data.get("archIssues") or []
+    check(not issues, "映射覆盖缺口：%s" % "；".join(issues))
+    cov = data.get("coverage") or {}
+    check(int(cov.get("l0Others") or 0) == 0, "L0 有未登记 COM 名字：%s" % cov)
+    check(int(cov.get("l1Unmapped") or 0) == 0, "L1 有未归类模块：%s" % cov)
+    check(int(cov.get("l4UnknownPkgs") or 0) == 0, "L4 有未知工具包：%s" % cov)
+
+    # 反向成立：叶数 = 现场对象数，不许虚增，也不许漏。
+    l0_names = [lf["name"] for lf in leaves_of(data["packages"][0])]
+    l1_src = "".join(p.read_text(encoding="utf-8", errors="replace")
+                     for p in sorted((repo / "packages" / "core" / "py").glob("sw_*.py")))
+    ghost = [n for n in l0_names if n not in l1_src]
+    check(not ghost, "L0 有代码里根本不出现的名字（虚增）：%s" % ghost[:5])
+    l1_files = {p.stem for p in (repo / "packages" / "core" / "py").glob("sw_*.py")}
+    l1_leaves = {lf["name"] for lf in leaves_of(next(p for p in data["packages"] if p["key"] == "L1"))}
+    check(l1_leaves == l1_files, "L1 叶与 packages/core/py/sw_*.py 不一致：多 %s / 少 %s" % (
+        sorted(l1_leaves - l1_files)[:5], sorted(l1_files - l1_leaves)[:5]))
+
     canvas = skilltree.SkillTreeCanvas()
     canvas.resize(1280, 900)
     canvas.set_data(data)
@@ -148,7 +168,7 @@ def main() -> int:
         for f in FAILS:
             print("[FAIL]", f)
         return 1
-    print("[PASS] 六层 %s · 节点 %d · SH 业务 %d/%d · 画布高 %d px" % (
+    print("[PASS] 六层 %s · 节点 %d · SH 业务 %d/%d · 覆盖门 0/0/0 · 画布高 %d px" % (
         " → ".join(keys), total, business, sh_map.BUSINESS_BASELINE, height))
     return 0
 

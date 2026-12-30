@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import time
 from pathlib import Path
 
@@ -240,25 +241,31 @@ ARCH_LAYERS = (
 # 属于“点名密度”而不是调用次数，避免把注释也算成调用。
 COM_GROUPS = (
     ("派发与包壳", "win32com 派发、VARIANT 出参、类型库与 dumb dispatch", [
-        "win32com", "VARIANT", "VT_BYREF", "InvokeTypes", "gencache", "Dispatch(", "DumbDispatch",
-        "SldWorks.Application",
+        "win32com", "VARIANT", "VT_BYREF", "VT_DISPATCH", "VT_ARRAY", "VT_VARIANT", "VT_R8",
+        "VT_I4", "VT_BSTR", "VT_EMPTY", "VT_NULL", "VT_BOOL",
+        "InvokeTypes", "gencache", "Dispatch(", "DumbDispatch", "SldWorks.Application",
     ]),
     ("文档与对象模型面", "应用、文档、部件/装配/图纸与 IDispatch 直取", [
         "ISldWorks", "IModelDoc2", "IModelDocExtension", "IPartDoc", "IAssemblyDoc",
         "IDrawingDoc", "IDispatch", "IUnknown",
     ]),
-    ("特征与草图", "特征管理器、草图管理器与草图几何对象", [
+    ("特征与草图", "特征管理器、草图管理器、草图几何与特征数据对象", [
         "IFeatureManager", "IFeature", "ISketchManager", "ISketch", "ISketchLine", "ISketchArc",
+        "IExtrudeFeatureData2", "IRevolveFeatureData2", "IWizardHoleFeatureData2", "IRefPlane",
     ]),
     ("工程图对象", "视图、显示尺寸、注释、公差、明细与国标符号", [
-        "IView", "IDisplayDimension", "IGetDisplayDimensions", "IAnnotation", "INote",
-        "IDimensionTolerance", "IDimension", "ISheet", "IDatumTag", "ISFSymbol", "IGTOL",
-        "IGetSFSymbols",
+        "IView", "IModelViewManager", "IDisplayDimension", "IGetDisplayDimensions", "IAnnotation",
+        "INote", "IDimensionTolerance", "IDimension", "ISheet", "IDatumTag", "ISFSymbol",
+        "IGetSFSymbols", "IGTOL", "IGtol",
     ]),
-    ("实体、曲面与测量", "实体/边/面/曲线句柄与质量属性", [
-        "IEntity", "IEdge", "ISurface", "ICurve", "IMassProperty",
+    ("实体、曲面与测量", "实体/边/面/环/曲线句柄与质量属性", [
+        "IEntity", "IEdge", "IFace2", "ISurface", "ICurve", "ILoop2", "IBody2", "IMassProperty",
     ]),
 )
+
+# 未登记分组的兜底：代码里出现、但 COM_GROUPS 里没写的 COM 名字候选。
+# 只认两种形态——接口名（I + 大写 + 小写起头）与 VARIANT 类型码（VT_*），避免把普通单词算进来。
+COM_NAME_PATTERNS = (r"\bI[A-Z][a-z]\w*\b", r"\bVT_[A-Z0-9_]+\b")
 
 L1_BRANCHES = (
     ("派发与核心", "COM 连接、单位换算、选择集、事务与刷新", ["sw_com", "sw_core"]),
@@ -398,6 +405,7 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
 
     packages_data = []
     layer_index = {spec["key"]: i for i, spec in enumerate(ARCH_LAYERS)}
+    arch_issues: list[str] = []
 
     def layer_desc(key: str, extra: str = "") -> str:
         spec = ARCH_LAYERS[layer_index[key]]
@@ -409,6 +417,7 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
     for p in l1_paths:
         l1_text += p.read_text(encoding="utf-8", errors="replace")
     branches = []
+    known_com = {nm for _, _, names in COM_GROUPS for nm in names}
     for bname, bdesc, names in COM_GROUPS:
         leaves = []
         for nm in names:
@@ -419,6 +428,24 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
                                      tag="×%d" % count, status="com", package="L0"))
         if leaves:
             branches.append({"name": bname, "desc": bdesc, "leaves": leaves})
+    # 兜底桶：代码里出现但 COM_GROUPS 没登记的接口名 / VARIANT 类型码。
+    # 有东西落进来就说明分组表落后于代码——既显示出来，也写进 archIssues 让测试兜住。
+    com_others: dict[str, int] = {}
+    for pattern in COM_NAME_PATTERNS:
+        for hit in re.finditer(pattern, l1_text):
+            name = hit.group(0)
+            if name in known_com:
+                continue
+            com_others[name] = com_others.get(name, 0) + 1
+    if com_others:
+        leaves = [_arch_leaf(nm, "com", doc="代码里出现 %d 处，但 COM_GROUPS 未登记分组" % n,
+                             tag="×%d" % n, status="com", package="L0")
+                  for nm, n in sorted(com_others.items(), key=lambda kv: (-kv[1], kv[0]))]
+        branches.append({"name": "其他 COM 名字（未登记分组）",
+                         "desc": "代码里出现、但分组表没写的接口名/VARIANT 类型码；要么登记，要么确认误报",
+                         "leaves": leaves})
+        arch_issues.append("L0：%d 个 COM 名字未登记分组（%s）" % (
+            len(com_others), "、".join(list(sorted(com_others))[:6])))
     l0_leaves = [lf for b in branches for lf in b["leaves"]]
     packages_data.append({
         "key": "L0", "title": ARCH_LAYERS[0]["title"], "label": _short_layer_label(0),
@@ -443,7 +470,8 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
             used.add(stem)
         if leaves:
             branches.append({"name": bname, "desc": bdesc, "leaves": leaves})
-    for stem in sorted(s for s, lay in layer_of.items() if lay == "L1" and s not in used):
+    l1_unmapped = sorted(s for s, lay in layer_of.items() if lay == "L1" and s not in used)
+    for stem in l1_unmapped:
         p = file_of_stem.get(stem)
         if p is None:
             continue
@@ -456,6 +484,9 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
                 break
         else:
             branches.append({"name": "未归类", "desc": "尚未登记到二级分组的底座模块", "leaves": [leaf]})
+    if l1_unmapped:
+        arch_issues.append("L1：%d 个模块未登记二级分组（%s）" % (
+            len(l1_unmapped), "、".join(l1_unmapped[:6])))
     l1_leaves = [lf for b in branches for lf in b["leaves"]]
     l1_lines = sum(_line_count(file_of_stem[s]) for s in (s for s, lay in layer_of.items() if lay == "L1")
                    if s in file_of_stem)
@@ -590,7 +621,7 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
         "key": "L3", "title": ARCH_LAYERS[4]["title"], "label": _short_layer_label(4),
         "tech": "forge_* + contract.json", "badge": "L3", "color": ARCH_LAYERS[4]["color"],
         "desc": layer_desc("L3"), "branches": branches, "counts": _group_counts(l3_leaves),
-        "meta": "%d 个文件/段" % len(l3_leaves),
+        "meta": "%d 个组成文件 + %d 段契约" % (len(l3_leaves) - len(seg), len(seg)),
         "meta2": "白名单 + 统一形状 + 审计",
     })
 
@@ -614,9 +645,13 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
                                      tag="" if level == "stable" else level,
                                      status=_status(True, level), package="L4",
                                      extra={"op": op_name, "level": level}))
-        title, badge = pkg_titles.get(pkey, (pkey, pkey))
+        title, badge = pkg_titles.get(pkey, ("其他包 · %s" % pkey, pkey))
         branches.append({"name": title or pkey, "desc": "包 %s 的已注册工具" % (badge or pkey),
                          "leaves": leaves})
+    l4_unknown_pkgs = sorted(k for k in by_pkg if k not in pkg_titles)
+    if l4_unknown_pkgs:
+        arch_issues.append("L4：%d 个工具包未在 PACKAGES 登记（%s）" % (
+            len(l4_unknown_pkgs), "、".join(l4_unknown_pkgs[:6])))
     for bname, bdesc, token in L4_EXTRA_BRANCHES:
         if token == "@mcp":
             leaves = [_arch_leaf(n, "tool", doc="MCP 发现工具", status="stable", package="L4")
@@ -665,6 +700,13 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
         "packages": packages_data,
         "mcpTools": [],
         "classificationIssues": [],
+        # 映射覆盖门：分组表落后于代码时，这里非空（测试里断言必须为空）。
+        "archIssues": arch_issues,
+        "coverage": {
+            "l0Others": len(com_others),
+            "l1Unmapped": len(l1_unmapped),
+            "l4UnknownPkgs": len(l4_unknown_pkgs),
+        },
     }
 
 

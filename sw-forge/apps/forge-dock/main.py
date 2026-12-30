@@ -3623,11 +3623,22 @@ class ForgeDockWindow(QMainWindow):
         arch = (self._tree_data or {}).get("mode") == "arch"
         if not leaf:
             if arch:
+                cov = (self._tree_data or {}).get("coverage") or {}
+                issues = (self._tree_data or {}).get("archIssues") or []
+                if issues:
+                    tail = ("<br><span style='color:#F0A020'>映射覆盖缺口 %d 项：%s</span>"
+                            "——分组表落后于代码，进树即见「未登记」分支，测试会拦。" % (
+                                len(issues), html_escape("；".join(issues))))
+                else:
+                    tail = ("<br><span style='color:#42D392'>映射覆盖门：L0 其他 COM %d · L1 未归类 %d · "
+                            "L4 未知包 %d，全部为 0</span>" % (
+                                cov.get("l0Others", 0), cov.get("l1Unmapped", 0), cov.get("l4UnknownPkgs", 0)))
                 self.tree_detail.setText(
                     "树结构：分层（一级）→ 层内分组（二级）→ 模块 / 接口 / 工具（三级）。"
                     "自顶向下是 L0 原生 COM → L1 底座 sw_* → SH 共享层 → L2 语义 ops_* → "
                     "L3 网关与契约 → L4 消费端，最底一层就是各自的细分工具；"
-                    "点模块或 op 叶可看该文件的跨层 import 出边与边界命中，悬停看职责与规模，点击层标题可折叠。")
+                    "点模块或 op 叶可看该文件的跨层 import 出边与边界命中，悬停看职责与规模，点击层标题可折叠。"
+                    + tail)
             else:
                 mcp = " / ".join((self._tree_data or {}).get("mcpTools") or [])
                 suffix = ("　MCP 发现入口：" + html_escape(mcp) + "（不计入技能叶）") if mcp else ""
