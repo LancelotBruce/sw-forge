@@ -1,0 +1,161 @@
+{
+  "schema": "sw-forge.golden-workflows/1",
+  "measured": "2026-12-31",
+  "note": "Golden Workflow 数值门真源。每条 = 一段可离线执行的操作 + 可核对的数值；期望值只写几何/契约本身能推导的量，不写场景编号或随机量。改完必须跑 scripts/regression_golden_workflow_gate.py 复核。",
+  "category_criteria": {
+    "nominal": "正常业务：应当成功，且返回的数值命中 expect",
+    "robustness": "应当被拦下的现场：必须抛 expect_error 指定错误码，且操作后状态零残留"
+  },
+  "workflows": [
+    {
+      "id": "list_edges_box_body",
+      "category": "nominal",
+      "module": "feature",
+      "op": "list_edges",
+      "fixture": "box_40x20x10",
+      "args": {"kind": "both"},
+      "expect": {"edgeCount": 12, "faceCount": 6, "bodyCount": 1}
+    },
+    {
+      "id": "list_edges_limit_truncates",
+      "category": "nominal",
+      "module": "feature",
+      "op": "list_edges",
+      "fixture": "box_40x20x10",
+      "args": {"kind": "both", "limit": 1},
+      "expect": {"edgeCount": 12, "faceCount": 6, "__len:edges": 1, "__len:faces": 1, "truncated": true},
+      "note": "limit 只截输出列表，edgeCount/faceCount 仍是全量总数（ops_feature.py L2284-2291）"
+    },
+    {
+      "id": "fillet_two_parallel_edges",
+      "category": "nominal",
+      "module": "feature",
+      "op": "feat_fillet",
+      "fixture": "parallel_edges",
+      "args": {
+        "radius_mm": 4.0,
+        "edges": [
+          {"origin_mm": [0, 0, 0], "direction_mm": [1, 0, 0]},
+          {"origin_mm": [0, 4, 0], "direction_mm": [1, 0, 0]}
+        ]
+      },
+      "expect": {
+        "edgesSelected": 2,
+        "edgePoints": 2,
+        "edgesPicked": 2,
+        "__featureCalls:FeatureFillet3": 1,
+        "__featureCount": 4
+      }
+    },
+    {
+      "id": "chamfer_one_edge",
+      "category": "nominal",
+      "module": "feature",
+      "op": "feat_chamfer",
+      "fixture": "parallel_edges",
+      "args": {
+        "width_mm": 2.0,
+        "angle_deg": 45,
+        "edges": [{"origin_mm": [0, 0, 0], "direction_mm": [1, 0, 0]}]
+      },
+      "expect": {
+        "edgesSelected": 1,
+        "__featureCalls:InsertFeatureChamfer": 1
+      }
+    },
+    {
+      "id": "mesh_cube_part_stats",
+      "category": "nominal",
+      "module": "measure",
+      "op": "measure",
+      "fixture": "stl_cube",
+      "args": {"kind": "part", "mesh": "$stl_cube"},
+      "expect": {
+        "watertight": true,
+        "genus": 0,
+        "shellCount": 1,
+        "eulerCharacteristic": 2,
+        "volumeMm3": 4000.0,
+        "surfaceAreaMm2": 1600.0
+      },
+      "tolerance": {"volumeMm3": 0.01, "surfaceAreaMm2": 0.01}
+    },
+    {
+      "id": "mesh_distance_two_points",
+      "category": "nominal",
+      "module": "measure",
+      "op": "measure",
+      "fixture": "none",
+      "args": {"kind": "distance", "pointA": [0, 0, 0], "pointB": [3, 4, 12]},
+      "expect": {"distanceMm": 13.0, "absoluteDeltaMm": [3.0, 4.0, 12.0], "midpointMm": [1.5, 2.0, 6.0]},
+      "tolerance": {"distanceMm": 1e-06, "absoluteDeltaMm": 1e-06, "midpointMm": 1e-06}
+    },
+    {
+      "id": "mesh_section_cube_net_area",
+      "category": "nominal",
+      "module": "measure",
+      "op": "measure",
+      "fixture": "stl_cube",
+      "args": {
+        "kind": "section",
+        "mesh": "$stl_cube",
+        "planePoint": [0, 0, 5],
+        "planeNormal": [0, 0, 1]
+      },
+      "expect": {
+        "closedLoopCount": 1,
+        "outerCount": 1,
+        "holeCount": 0,
+        "netAreaMm2": 400.0,
+        "totalPerimeterMm": 80.0
+      },
+      "tolerance": {"netAreaMm2": 0.01, "totalPerimeterMm": 0.01}
+    },
+    {
+      "id": "fillet_duplicate_rays_blocked",
+      "category": "robustness",
+      "module": "feature",
+      "op": "feat_fillet",
+      "fixture": "parallel_edges",
+      "args": {
+        "radius_mm": 4.0,
+        "edges": [
+          {"origin_mm": [0, 0, 0], "direction_mm": [1, 0, 0]},
+          {"origin_mm": [0, 0, 0], "direction_mm": [1, 0, 0]}
+        ]
+      },
+      "expect_error": "EDGE_SELECTION_INCOMPLETE",
+      "expect": {"__featureCalls:FeatureFillet3": 0, "__selectionCount": 0}
+    },
+    {
+      "id": "fillet_length_filter_blocks",
+      "category": "robustness",
+      "module": "feature",
+      "op": "feat_fillet",
+      "fixture": "long_edge",
+      "args": {
+        "radius_mm": 4.0,
+        "edges": [{"origin_mm": [0, 0, 0], "direction_mm": [1, 0, 0], "max_len_mm": 12.0}]
+      },
+      "expect_error": "EDGE_SELECTION_UNEXPECTED",
+      "expect": {"__featureCalls:FeatureFillet3": 0, "__selectionCount": 0}
+    },
+    {
+      "id": "chamfer_duplicate_rays_blocked",
+      "category": "robustness",
+      "module": "feature",
+      "op": "feat_chamfer",
+      "fixture": "parallel_edges",
+      "args": {
+        "width_mm": 2.0,
+        "angle_deg": 45,
+        "edges": [
+          {"origin_mm": [0, 0, 0], "direction_mm": [1, 0, 0]},
+          {"origin_mm": [0, 0, 0], "direction_mm": [1, 0, 0]}
+        ]
+      },
+      "expect_error": "EDGE_SELECTION_INCOMPLETE",
+      "expect": {"__featureCalls:InsertFeatureChamfer": 0, "__selectionCount": 0}
+    }
+  ]
+}

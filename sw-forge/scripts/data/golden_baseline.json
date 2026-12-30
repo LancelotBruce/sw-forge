@@ -1,0 +1,13 @@
+{
+  "schema": "sw-forge.golden-baseline/1",
+  "measured": "2026-12-31",
+  "note": "只存阈值；计数一律由 data/golden_workflows.json 现算（要锁计数就在 counts 里写，门会拿现算值对它）。阈值只许朝更严的方向改。",
+  "target_first_pass_rate": 1.0,
+  "min_robustness_accuracy": 1.0,
+  "max_escaped_false_completion_rate": 0.0,
+  "last_measured": {
+    "nominal_first_pass_success_rate": 1.0,
+    "robustness_expected_outcome_accuracy": 1.0,
+    "escaped_false_completion_rate": 0.0
+  }
+}
