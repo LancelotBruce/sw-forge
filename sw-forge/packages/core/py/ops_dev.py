@@ -389,12 +389,22 @@ def dev_close(args):
     # 2026-12-24：dev_close 是测试件的丢弃式清理（close_document(discard=True)，
     # delete=true 还会删测试目录文件），没有 save 参数。明确引导到 close，避免
     # 调用方传 save:false 时只得到一句“不认识 save”而不知道该怎么关。
+    _target_hint = str(args.get("doc") or args.get("title") or "标题").strip() or "标题"
     if "save" in args:
         raise sw_com.SwError(
-            "BAD_REQUEST：dev_close 是测试件的丢弃式清理，关闭时不保存改动，"
-            "因此没有 save 参数。要保存后关闭请用 close {doc=「标题」, save:true}；"
-            "要丢弃未保存改动直接关闭，请用 close {doc, save:false}"
-            "（非本桥创建的文档还需 force:true）。")
+            "BAD_REQUEST：dev_close 是测试件的丢弃式清理，关闭时固定丢弃未保存改动，"
+            "因此没有 save 参数（收到 save=%r）。它只认本桥测试目录里的测试件/草稿。"
+            "要保存后关闭请用 close {doc:\"%s\", save:true}；"
+            "要丢弃未保存改动直接关闭正式件请用 close {doc:\"%s\", save:false}"
+            "（非本桥创建的文档再加 force:true）；仅删除测试件才用 dev_close {doc:\"%s\", delete:true}。"
+            % (args.get("save"), _target_hint, _target_hint, _target_hint))
+    if any(k in args for k in ("force", "outDir", "saveAs")):
+        _bad = next(k for k in ("force", "outDir", "saveAs") if k in args)
+        raise sw_com.SwError(
+            "BAD_REQUEST：dev_close 只做测试目录内测试件的丢弃式清理，不接受 %s（%s 是 close 的参数）。"
+            "正式件关闭请用 close {doc:\"%s\", save:true|false, force:true}（要保留改动传 save:true）；"
+            "仅删除测试件用 dev_close {doc:\"%s\", delete:true}。"
+            % (_bad, _bad, _target_hint, _target_hint))
     doc_helpers._check_args(args, {"doc", "title", "all", "delete", "stale", "launch"}, "dev_close")
     sw = _sw(args)
     title = str(args.get("doc") or args.get("title") or "").strip()

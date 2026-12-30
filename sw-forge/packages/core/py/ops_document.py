@@ -391,8 +391,8 @@ def close(args):
             "保留改动后关闭用 close {doc, save:true}，丢弃改动用 close {doc, save:false}。")
     if "discard" in args:
         raise sw_com.SwError(
-            "BAD_REQUEST：close 不接受 discard（discard 是内部关闭参数名）。"
-            "丢弃改动请传 save:false，例如 close {doc:「标题」, save:false}。")
+            "BAD_REQUEST：close 不接受 discard（discard 是内部关闭参数名，dev_close 也固定丢弃不保存、没有 save 参数）。"
+            "丢弃改动请传 save:false，例如 close {doc:\"标题\", save:false}；保存后关闭请传 save:true。")
     _check_args(args, {"doc", "all", "untitled", "save", "saveAs", "outDir",
                        "force", "launch"}, "close")
     sw = _sw(args)
@@ -461,10 +461,14 @@ def close(args):
             except Exception:  # noqa: BLE001
                 continue
         if dirty_titles:
+            _hint_title = dirty_titles[0]
             raise sw_com.SwError(
-                "SAVE_REQUIRED：close 不再对脏文档静默落盘（%s 有未保存改动）。"
-                "要保存后关闭请显式传 save:true，要丢弃改动请传 save:false。"
-                % "、".join(dirty_titles)
+                "SAVE_REQUIRED：close 不会对脏文档静默落盘（%s 有未保存改动）。"
+                "要保存后关闭请显式传 save:true：close {doc:\"%s\", save:true}；"
+                "要丢弃改动请传 save:false：close {doc:\"%s\", save:false}；"
+                "非本桥创建的文档再加 force:true；仅清理测试目录测试件可用 dev_close {doc:\"%s\", delete:true}"
+                "（dev_close 固定丢弃不保存，也没有 save 参数）。"
+                % ("、".join(dirty_titles), _hint_title, _hint_title, _hint_title)
             )
 
     closed, failed = [], []

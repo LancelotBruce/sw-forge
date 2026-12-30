@@ -240,6 +240,98 @@ def set_props(args):
         "results": results,
     }
 
+_MATERIAL_ALIAS_CLI_KEYS = ("database", "list_all")
+
+_ASH_STEEL_TARGET = "AISI 1045 Steel, cold drawn"
+_HT150_TARGET = "0.6015 (EN-GJL-150)"
+_HT150_DATABASE = "SolidWorks DIN Materials"
+
+_MATERIAL_ALIAS_SPECS = (
+    {
+        "target": _ASH_STEEL_TARGET,
+        "database": "",
+        "databaseLabel": sw_com.DEFAULT_MATERIAL_DB,
+        "reason": "中文牌号映射（45钢→AISI 1045）",
+        "keys": {
+            "45钢", "45#", "45#钢", "45号钢", "45",
+        },
+    },
+    {
+        "target": _HT150_TARGET,
+        "database": _HT150_DATABASE,
+        "databaseLabel": _HT150_DATABASE,
+        "reason": "灰铸铁牌号映射（HT150→EN-GJL-150 / DIN 0.6015）",
+        "keys": {
+            "ht150", "gbht150", "ht150灰铸铁", "灰铸铁ht150", "ht150(灰铸铁)",
+            "engjl150", "0.6015", "0.6015(engjl150)", "engjl150/0.6015",
+        },
+    },
+)
+
+
+def _material_key(name):
+    s = str(name or "").strip().lower().replace("　", " ")
+    for ch in (" ", "-", "_"):
+        s = s.replace(ch, "")
+    return s.replace("（", "(").replace("）", ")")
+
+
+def _material_db_stem(value):
+    base = os.path.basename(str(value or "").strip().replace("/", os.sep)).lower()
+    if base.endswith(".sldmat"):
+        base = base[:-7]
+    return base
+
+
+def _material_alias_spec(name, database=""):
+    """查内置材料牌号别名；显式 database 只在同库时命中，避免改写用户指定的库。"""
+    key = _material_key(name)
+    for spec in _MATERIAL_ALIAS_SPECS:
+        if key not in spec["keys"]:
+            continue
+        if database:
+            want = _material_db_stem(spec["database"] or sw_com.DEFAULT_MATERIAL_DB)
+            if _material_db_stem(database) != want:
+                return None
+        return spec
+    return None
+
+
+def _resolve_material_alias(name, database=""):
+    """把别名解析成实际库内名称；本机库未找到/未包含目标时不命中。"""
+    spec = _material_alias_spec(name, database)
+    if spec is None:
+        return None
+    call_db = database or spec["database"]
+    try:
+        db_path = sw_com.resolve_material_db_path(call_db)
+        if not db_path:
+            return None
+        names = sw_com.parse_material_names(db_path)
+    except Exception:  # noqa: BLE001
+        return None
+    target = spec["target"]
+    real = None
+    if target in names:
+        real = target
+    else:
+        for n in names or []:
+            if str(n).strip().lower() == target.strip().lower():
+                real = n
+                break
+    if not real:
+        return None
+    return {
+        "requested": str(name),
+        "mappedTo": real,
+        "database": spec["databaseLabel"],
+        "databaseCall": call_db,
+        "databasePath": db_path,
+        "reason": spec["reason"],
+        "aliasKey": _material_key(name),
+    }
+
+
 @op
 def material(args):
     """指派零件材料（IPartDoc.SetMaterialPropertyName2），未生效时显式报错。
@@ -249,6 +341,8 @@ def material(args):
     回包带 before/after/config/changed/applied/alreadySet；静默失败时不再返回
     ok:true，而是抛 MATERIAL_NOT_IN_DB / MATERIAL_NOT_APPLIED 并在错误 data
     里带 nameInDb / suggestions / databasePath。质量属性密度由材料库决定。
+    内置别名：45钢→AISI 1045（默认库）；HT150→0.6015 (EN-GJL-150)（DIN 库），
+    命中且库内存在时自动切换库并回 aliasApplied。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
@@ -256,32 +350,23 @@ def material(args):
     if not name:
         raise sw_com.SwError("BAD_REQUEST：material/name 不能为空")
     database = str(args.get("database") or "").strip()
-    # 中文常用牌号 → SolidWorks 自带材料库里的英文/ISO 名（2026-12-29 实测：
-    # 默认库 solidworks materials.sldmat 无「45钢」，但有 AISI 1045）。
-    # 命中后按候选库直接指派，回包保留 requested/aliasApplied 便于追溯。
+    # 中文常用牌号 → SolidWorks 自带材料库里的英文/ISO 名（45钢→AISI 1045，
+    # HT150→DIN 0.6015 (EN-GJL-150)）。命中后按别名库直接指派，回包保留
+    # requested/aliasApplied/databasePath 便于追溯。
     requested_name = name
     alias_applied = None
-    _norm = name.replace(" ", "").replace("　", "").lower()
-    _alias_map = {
-        "45钢": ["AISI 1045 Steel, cold drawn"],
-        "45#": ["AISI 1045 Steel, cold drawn"],
-        "45#钢": ["AISI 1045 Steel, cold drawn"],
-        "45号钢": ["AISI 1045 Steel, cold drawn"],
-        "45": ["AISI 1045 Steel, cold drawn"],
-    }
-    if not database and _norm in _alias_map:
-        try:
-            _db_names = sw_com.parse_material_names(sw_com.resolve_material_db_path(""))
-        except Exception:  # noqa: BLE001
-            _db_names = []
-        for _cand in _alias_map[_norm]:
-            if _cand in _db_names or any(x.lower() == _cand.lower() for x in _db_names):
-                real = _cand if _cand in _db_names else next(x for x in _db_names if x.lower() == _cand.lower())
-                alias_applied = {"requested": requested_name, "mappedTo": real,
-                                 "database": "solidworks materials.sldmat",
-                                 "reason": "中文牌号映射（45钢→AISI 1045）"}
-                name = real
-                break
+    _alias = _resolve_material_alias(requested_name, database)
+    if _alias is not None:
+        name = _alias["mappedTo"]
+        if not database:
+            database = _alias["databaseCall"]
+        alias_applied = {
+            "requested": requested_name,
+            "mappedTo": _alias["mappedTo"],
+            "database": _alias["database"],
+            "databasePath": _alias["databasePath"],
+            "reason": _alias["reason"],
+        }
     load_info = None
     # SW2024 没有可直接加载外部材料库的 API（LoadMaterialDatabase 不存在）。
     # 库名是相对名时反查真实 .sldmat，失败时才能给出 nameInDb 与库内候选。
@@ -397,6 +482,15 @@ def materials(args):
                 out["requested"] = requested
                 out["nameInDb"] = requested in names
                 out["suggestions"] = sw_com.suggest_material_names(requested, names)
+                _alias_hint = _material_alias_spec(requested)
+                if _alias_hint is not None:
+                    out["alias"] = {
+                        "requested": requested,
+                        "mappedTo": _alias_hint["target"],
+                        "database": _alias_hint["databaseLabel"],
+                        "reason": _alias_hint["reason"],
+                        "autoApply": "material {name:\"%s\"} 在本机材料库存在该别名目标时会自动切换库并指派" % requested,
+                    }
                 if requested not in names:
                     others = sw_com.find_material_across_databases(
                         requested, exclude_path=db_path)
