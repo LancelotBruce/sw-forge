@@ -3254,7 +3254,9 @@ class ForgeDockWindow(QMainWindow):
         self.tree_legend_arch.setStyleSheet("font-size: 11px; color: #B9C8DF;")
         self.tree_legend_arch.setToolTip(
             "架构视图图例：COM 名字 / 模块文件 / op / 工具 / beta 工具 / 契约段；"
-            "点模块或 op 叶可看该文件的跨层 import 出边")
+            "点模块或 op 叶可看该文件的跨层 import 出边；"
+            "频次热力只覆盖 op 叶与工具叶（工具按它暴露的全部 op 求和），"
+            "COM 名字 / 模块文件 / 契约段没有调用频次，热力下保持原色、不进分母")
         self.tree_legend_arch.setVisible(False)
         row2.addWidget(self.tree_legend_arch)
         self.tree_heat_legend = QLabel(
@@ -3291,7 +3293,7 @@ class ForgeDockWindow(QMainWindow):
         detail_card = QFrame()
         detail_card.setObjectName("card")
         detail_card.setMinimumHeight(56)
-        detail_card.setMaximumHeight(96)
+        detail_card.setMaximumHeight(112)
         dv = QVBoxLayout(detail_card)
         dv.setContentsMargins(14, 8, 14, 8)
         self.tree_detail = QLabel("")
@@ -3467,9 +3469,9 @@ class ForgeDockWindow(QMainWindow):
         self.tree_canvas.set_package_filter(self.tree_pkg_combo.currentData() or "all")
 
     def _tree_heat_active(self) -> bool:
-        # 架构视图没有工具调用次数（COM 名字 / 模块文件不吃频次），热力一律不生效。
-        if self._tree_view() == "arch":
-            return False
+        # 架构视图也有频次：op 叶与工具叶吃调用次数（usagestats 记的是 op 名，
+        # 工具叶按它暴露的全部 op 求和）；COM 名字 / 模块文件 / 契约段没有频次语义，
+        # 由叶上的 heat=False 标记，热力下保持原色不进分母。
         return bool(getattr(self, "_dev_mode", False)
                     and hasattr(self, "tree_heat_check")
                     and self.tree_heat_check.isChecked())
@@ -3552,6 +3554,15 @@ class ForgeDockWindow(QMainWindow):
                 return max(0, int(row.get("count") or 0))
         return 0
 
+    def _snapshot_leaf_count(self, field: str, leaf) -> int:
+        """累计快照里该叶的次数：工具叶按它暴露的全部 op 求和，其余按名字查。"""
+        if not isinstance(leaf, dict):
+            return 0
+        names = [str(x) for x in (leaf.get("ops") or []) if str(x).strip()]
+        if not names:
+            names = [str(leaf.get("name") or "")]
+        return sum(self._snapshot_tool_count(field, nm) for nm in names)
+
     def _arch_edge_html(self, leaf) -> str:
         """详情条第二行：该叶所属文件的跨层 import 出边 + 未登记穿透。只读，不改契约。"""
         try:
@@ -3610,7 +3621,7 @@ class ForgeDockWindow(QMainWindow):
                 self.tree_only_risk.setChecked(False)
         for name in ("tree_heat_check", "tree_heat_mode", "tree_heat_range"):
             if hasattr(self, name):
-                getattr(self, name).setVisible(dev and not arch)
+                getattr(self, name).setVisible(dev)
         if hasattr(self, "tree_legend_pkg"):
             self.tree_legend_pkg.setVisible(not arch)
         if hasattr(self, "tree_legend_arch"):
@@ -3672,6 +3683,9 @@ class ForgeDockWindow(QMainWindow):
             body = ("　<span style='color:#7F91AD'>%s</span>" % html_escape(path)) if path else ""
             if leaf.get("kind") == "module":
                 body += "<br>" + self._arch_edge_html(leaf)
+            if self._tree_heat_active():
+                body += ("<br><span style='color:#7F91AD'>频次：这类叶没有调用统计"
+                         "（usagestats 记的是 op 名，只有 op 叶与工具叶参与热力）</span>")
             self.tree_detail.setText(
                 "<b style='color:#FFFFFF;font-size:13px'>%s</b>"
                 "　<span style='color:#8EA3C2'>类型</span> %s"
@@ -3707,7 +3721,7 @@ class ForgeDockWindow(QMainWindow):
             range_key = self.tree_canvas.heat_range()
             range_label = skilltree.HEAT_RANGE_LABELS.get(range_key, "累计")
             if range_key != "all":
-                total_count = self._snapshot_tool_count("tools", leaf.get("name", ""))
+                total_count = self._snapshot_leaf_count("tools", leaf)
                 usage_html = ("<span style='color:#FF8FB8'>%s成功 %d 次</span>"
                               "<span style='color:#8EA3C2'>（累计 %d 次）</span>"
                               % (html_escape(range_label), count, total_count))
@@ -3716,7 +3730,7 @@ class ForgeDockWindow(QMainWindow):
             if last:
                 usage_html += "<span style='color:#8EA3C2'>（最近 %s）</span>" % html_escape(last)
             if fail_count:
-                fail_total = self._snapshot_tool_count("failures", leaf.get("name", ""))
+                fail_total = self._snapshot_leaf_count("failures", leaf)
                 usage_html += "　<span style='color:#FF7A5C'>失败/拦截 %d 次</span>" % fail_count
                 if range_key != "all":
                     usage_html += ("<span style='color:#D7A099'>（累计 %d 次）</span>"

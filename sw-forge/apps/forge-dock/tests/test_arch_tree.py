@@ -182,6 +182,44 @@ def main() -> int:
     src = data.get("numberSources") or {}
     check(bool(src.get("live")) and isinstance(src.get("snapshot"), list), "numberSources 字段不全")
 
+    # 频次热力在架构视图的适用面：只有 op 叶与工具叶吃调用次数（usagestats 记的是 op 名），
+    # COM 名字 / 模块文件 / 契约段必须标 heat=False，既不涂色也不进分母。
+    kinds = {}
+    for pkg in data["packages"]:
+        for lf in leaves_of(pkg):
+            kinds.setdefault(lf["kind"], set()).add(bool(lf.get("heat")))
+    check(kinds.get("com") == {False}, "COM 叶不该参与热力：%s" % kinds.get("com"))
+    check(kinds.get("module") == {False}, "模块叶不该参与热力：%s" % kinds.get("module"))
+    check(kinds.get("segment") == {False}, "契约段不该参与热力：%s" % kinds.get("segment"))
+    check(kinds.get("op") == {True}, "op 叶应参与热力：%s" % kinds.get("op"))
+    check(kinds.get("tool") == {True}, "工具叶应参与热力：%s" % kinds.get("tool"))
+
+    tool_leaf_h = next(lf for pkg in data["packages"] for lf in leaves_of(pkg) if lf["kind"] == "tool")
+    check("ops" in tool_leaf_h, "工具叶应带 ops 清单（热力按全部 op 求和的口径）")
+    # 当前契约里 107 个工具都是一个工具对 1 个 op，多 op 求和是预留口径；这里用合成叶验证逻辑。
+    fake_leaf = {"name": "fake_tool", "ops": ["op_a", "op_b", "op_c"]}
+    got = skilltree.usage_for_leaf({"op_a": {"count": 2, "last": ""},
+                                    "op_b": {"count": 3, "last": "2026-12-31 01:00"},
+                                    "op_c": {"count": 5, "last": ""}}, fake_leaf)
+    check((got or {}).get("count") == 10, "工具叶频次应按全部 op 求和：实际 %s" % got)
+    check((got or {}).get("last") == "2026-12-31 01:00", "求和时应取最近的 last：%s" % got)
+    single_op = str((tool_leaf_h.get("ops") or [""])[0]).lower()
+    if single_op:
+        got1 = skilltree.usage_for_leaf({single_op: {"count": 7, "last": ""}}, tool_leaf_h)
+        check((got1 or {}).get("count") == 7, "单 op 工具叶的频次应等于该 op：%s" % got1)
+
+    canvas_h = skilltree.SkillTreeCanvas()
+    canvas_h.resize(1280, 900)
+    canvas_h.set_data(data)
+    canvas_h.set_heatmap(True)
+    pkg_l2 = by_key["L2"]
+    all_l2 = [lf for b in pkg_l2["branches"] for lf in b["leaves"]]
+    used_l2, total_l2, _sum_l2 = canvas_h._usage_summary(all_l2)
+    check(total_l2 == sum(1 for lf in all_l2 if lf.get("heat")),
+          "热力分母把无频次叶也算进去了：%s/%s" % (total_l2, len(all_l2)))
+    _, total_l0, _ = canvas_h._usage_summary([lf for b in data["packages"][0]["branches"] for lf in b["leaves"]])
+    check(total_l0 == 0, "L0 全是 COM 名字，热力分母必须为 0，实际 %d" % total_l0)
+
     canvas = skilltree.SkillTreeCanvas()
     canvas.resize(1280, 900)
     canvas.set_data(data)

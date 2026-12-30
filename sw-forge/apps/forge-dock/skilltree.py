@@ -652,7 +652,7 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
             leaves.append(_arch_leaf(name, "tool", doc=str((ops.get(op_name) or {}).get("doc") or ""),
                                      tag="" if level == "stable" else level,
                                      status=_status(True, level), package="L4",
-                                     extra={"op": op_name, "level": level}))
+                                     extra={"op": op_name, "ops": list(op_names), "level": level}))
         title, badge = pkg_titles.get(pkey, ("其他包 · %s" % pkey, pkey))
         branches.append({"name": title or pkey, "desc": "包 %s 的已注册工具" % (badge or pkey),
                          "leaves": leaves})
@@ -688,6 +688,11 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
                 leaf["branch"] = br["name"]
 
     all_leaves = [lf for p in packages_data for b in p["branches"] for lf in b["leaves"]]
+    for lf in all_leaves:
+        # 频次语义：usagestats 记的是 op 名，所以只有 op 叶与工具叶有调用次数；
+        # COM 名字、模块文件、契约段没有频次语义，热力下保持原色，别被涂成“零频次”。
+        lf["heat"] = lf.get("kind") in ("op", "tool")
+
     # 契约快照新鲜度：工具/op/能力域是这次现场扫源码算的，但 op 语义、不变量、SH 登记三段的
     # 条数只有 contract.json 里有（build_contract 不算它们）。源码比快照新时，这几段的数字可能过期。
     newer = 0
@@ -1109,9 +1114,27 @@ def normalize_usage(usage) -> dict:
 
 
 def usage_for_leaf(usage_map, leaf: dict) -> dict | None:
-    """按技能叶名称取频次，注册工具优先匹配 tool 名，op-only 匹配 op 名。"""
+    """按叶取频次：工具叶把该工具暴露的所有 op 次数相加（工具可暴露多个 op），
+    否则依次匹配叶名与叶的 op 名。"""
     if not isinstance(usage_map, dict) or not isinstance(leaf, dict):
         return None
+    ops = leaf.get("ops")
+    if isinstance(ops, list) and ops:
+        total = 0
+        last = ""
+        for op in ops:
+            row = usage_map.get(str(op or "").strip().lower())
+            if not isinstance(row, dict):
+                continue
+            try:
+                total += max(0, int(row.get("count") or 0))
+            except (TypeError, ValueError):
+                continue
+            stamp = str(row.get("last") or "")
+            if stamp > last:
+                last = stamp
+        if total > 0:
+            return {"count": total, "last": last, "opCount": len(ops)}
     for key in (leaf.get("name"), leaf.get("op")):
         k = str(key or "").strip().lower()
         if k and k in usage_map:
@@ -1722,6 +1745,8 @@ class SkillTreeCanvas(QWidget):
         total = 0
         total_count = 0
         for leaf in leaves or []:
+            if not leaf.get("heat", True):
+                continue  # COM 名字 / 模块 / 契约段不进频次分母
             total += 1
             row = self._heat_row(leaf) or {}
             count = max(0, int(row.get("count") or 0))
@@ -1985,7 +2010,7 @@ class SkillTreeCanvas(QWidget):
         level = (failure_heat_level(count, self._heat_range) if failure_mode
                  else heat_level(count, self._heat_range))
         hs = (FAIL_HEAT_STYLES if failure_mode else HEAT_STYLES)[level]
-        heat_on = self._heatmap
+        heat_on = self._heatmap and bool(leaf.get("heat", True))
         if heat_on:
             bg = QColor(hs["bg"])
             border = QColor(hs["border"])
