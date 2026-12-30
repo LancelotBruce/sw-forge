@@ -3977,7 +3977,7 @@ class ForgeDockWindow(QMainWindow):
         self.env_labels = {}
         keys = [
             ("configPath", "配置文件"), ("home", "SW Forge 程序目录"), ("work", "数据目录"),
-            ("skillDir", "技能目录"),
+            ("skillDir", "技能目录（各宿主）"),
             ("python", "Python"), ("swExe", "SolidWorks"), ("swProgid", "SolidWorks ProgID"), ("port", "桥端口"),
             ("logs", "日志目录"), ("bugs", "Bug 报告目录"), ("bugMailTo", "Bug 报告收件人"),
         ]
@@ -3994,7 +3994,7 @@ class ForgeDockWindow(QMainWindow):
             self.env_labels[key] = val
         ev.addLayout(env_grid)
         erow = QHBoxLayout()
-        for text, key in [("打开配置目录", "config"), ("打开工作目录", "work"), ("打开程序目录", "home"), ("打开技能目录", "skill")]:
+        for text, key in [("打开配置目录", "config"), ("打开工作目录", "work"), ("打开程序目录", "home"), ("打开豆包技能目录", "skill")]:
             btn = _button(text, ghost=True)
             btn.clicked.connect(lambda checked=False, k=key: self.open_env_dir(k))
             erow.addWidget(btn)
@@ -4030,8 +4030,9 @@ class ForgeDockWindow(QMainWindow):
         sync_btn = _button("同步技能到全部宿主")
         sync_btn.setToolTip("依次同步到豆包、WorkBuddy 等已登记宿主的技能目录")
         sync_btn.clicked.connect(self.on_sync_skill)
-        open_skill_btn = _button("打开技能目录", ghost=True)
-        open_skill_btn.clicked.connect(lambda: self._open_path(self._settings_cache.get("skillDir", "")))
+        open_skill_btn = _button("打开占用者技能目录", ghost=True)
+        open_skill_btn.setToolTip("打开当前占用 Agent 的技能目录；未占用时回落到豆包目录")
+        open_skill_btn.clicked.connect(self._open_agent_skill_dir)
         ab.addWidget(copy_mcp_btn)
         ab.addWidget(sync_btn)
         ab.addWidget(open_skill_btn)
@@ -6062,6 +6063,13 @@ class ForgeDockWindow(QMainWindow):
         elif key == "skill":
             self._open_path(cfg.get("skillDir", ""))
 
+    def _open_agent_skill_dir(self):
+        cfg = self._settings_cache or {}
+        snap = getattr(self, "_last_agent_snapshot", None) or {}
+        primary = str(snap.get("primaryAgent") or "").strip().lower()
+        dirs = {str(s.get("id") or "").lower(): s.get("dir") for s in (cfg.get("skillAgents") or [])}
+        self._open_path(dirs.get(primary) or cfg.get("skillDir", ""))
+
     def _download_dir_text(self) -> str:
         return self._download_path or str(backend.default_download_dir())
 
@@ -6641,6 +6649,10 @@ class ForgeDockWindow(QMainWindow):
             val = cfg.get(key, "")
             if key == "port":
                 val = str(val) if val else "自动（读 .bridge-port / 47901+）"
+            if key == "skillDir":
+                rows = [s for s in (cfg.get("skillAgents") or []) if s.get("dir")]
+                if rows:
+                    val = "\n".join("%s：%s" % (s.get("label") or s.get("id") or "Agent", s.get("dir")) for s in rows)
             if key == "swProgid":
                 if sw_progid_mismatch:
                     val = "%s  提示：建议 %s" % (sw_progid or "（未配置）", expected_progid)

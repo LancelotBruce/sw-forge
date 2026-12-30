@@ -1353,13 +1353,32 @@ def call_tool(name, args):
     return result
 
 
+def _instance_busy_body():
+    """INSTANCE_BUSY 回包：带持锁 PID、锁文件路径与可直接照做的清理提示。"""
+    pid = int(SECONDARY["pid"] or 0)
+    lock = str(LOCK_PATH)
+    alive = bool(pid and pid != os.getpid() and _pid_alive(pid))
+    if alive:
+        state = "已有另一个连接器实例（pid=%d）在占用 SolidWorks" % pid
+        hint = "可在 Forge Dock → Agent 切换 中切换占用者，或重启当前连接器。"
+    elif pid == 0:
+        state = "连接器正在等待 Agent 切换，暂不占用 SolidWorks"
+        hint = ("在 Forge Dock → Agent 切换 里选定占用者后会自动接管；"
+                "若一直不恢复，删除锁文件后重启连接器。")
+    else:
+        state = "锁文件记录的进程（pid=%d）已不存在，属遗留锁" % pid
+        hint = "删除锁文件后重启连接器即可（不要保留第二个常驻进程）。"
+    return {
+        "ok": False, "code": "INSTANCE_BUSY",
+        "message": "%s。%s锁文件：%s" % (state, hint, lock),
+        "holderPid": pid, "holderAlive": alive, "selfPid": os.getpid(), "lockPath": lock,
+    }
+
+
 def _call_tool_inner(name, args):
     if SECONDARY["on"]:
-        return {"content": [{"type": "text", "text": json.dumps({
-            "ok": False, "code": "INSTANCE_BUSY",
-            "message": "已有另一个连接器实例（pid=%s）在占用 SolidWorks。"
-                       "可在 Forge Dock → Agent 切换 中切换占用者，或重启当前连接器。"
-                       % SECONDARY["pid"]}, ensure_ascii=False)}],
+        return {"content": [{"type": "text", "text": json.dumps(
+            _instance_busy_body(), ensure_ascii=False, indent=1)}],
             "isError": True}
     if name == "sw_search_tools":
         return _gateway_search(args)
