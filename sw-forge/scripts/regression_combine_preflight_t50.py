@@ -61,11 +61,12 @@ def pair_checker(edges, unknown_edges=()):
                 "method": "IModeler.CheckInterference",
                 "intersectionVolumeMm3": 12.5,
             }
+        rel = ops_combine._bbox_pair_relation(a, b) or {}
         return {
             "available": True,
             "interferes": False,
             "method": "IModeler.CheckInterference",
-            "bboxGapMm": 5.0,
+            "bboxGapMm": rel.get("bboxGapMm"),
         }
 
     return check
@@ -123,6 +124,26 @@ def test_subtract_and_common_missing():
     rep_unk = ops_combine._evaluate_connectivity(
         [main, t1, t2], 1, main, [t1, t2], pair_checker([], [(1, 2), (1, 3)]))
     expect(rep_unk["performed"] is False and rep_unk.get("ok") is None, rep_unk)
+
+
+def test_zero_thickness_contact_gives_actionable_hint():
+    a = body(1, "A", [0, 0, 0], [10, 10, 10])
+    b = body(2, "B", [10, 0, 0], [20, 10, 10])  # 共面贴合 x=10，无正体积重叠
+    rep = ops_combine._evaluate_connectivity(
+        [a, b], 0, a, [b], pair_checker([]))
+    expect(rep["ok"] is False and rep["reason"] == "BODIES_NOT_INTERSECTING", rep)
+    contacts = rep.get("zeroThicknessContactPairs") or []
+    expect(len(contacts) == 1 and contacts[0]["a"] == 1 and contacts[0]["b"] == 2
+           and contacts[0]["bboxGapMm"] <= 1e-3, rep)
+    err = ops_combine._connectivity_error(0, rep)
+    expect("零厚度贴合" in str(err) and "不会自动放宽容差" in str(err), str(err))
+    # subtract：工具体仅贴合主实体也要给同样提示
+    rep2 = ops_combine._evaluate_connectivity(
+        [a, b], 1, a, [b], pair_checker([]))
+    expect(rep2["missingOverlaps"][0]["contactOnly"] is True, rep2)
+    expect(len(rep2.get("zeroThicknessContactPairs") or []) == 1, rep2)
+    err2 = ops_combine._connectivity_error(1, rep2)
+    expect("零厚度贴合" in str(err2), str(err2))
 
 
 def test_combine_blocks_before_write():

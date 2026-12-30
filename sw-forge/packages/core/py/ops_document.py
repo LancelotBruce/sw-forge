@@ -853,6 +853,17 @@ def inspect(args):
         # 只有零件能数实体；工程图/装配体给 None，别拿 -1 冒充
         "solidCount": _solid_count(doc) if doc_type == sw_com.SW_DOC_PART else None,
     }
+    if doc_type == sw_com.SW_DOC_PART:
+        try:
+            import body_probe
+            manifest = body_probe.body_manifest(doc)
+            data["bodies"] = manifest.get("bodies") or []
+            data["bodyCount"] = manifest.get("bodyCount")
+            data["bodyOverlapPairs"] = manifest.get("overlapPairs") or []
+        except Exception as exc:  # noqa: BLE001
+            data["bodies"] = []
+            data["bodyCount"] = None
+            data["bodiesError"] = "%s: %s" % (type(exc).__name__, exc)
     # P1 摘要：单位/材质/配置/路径/更新信息（单项失败降级成 *Error）
     try:
         meta = sw_com.doc_summary(doc)

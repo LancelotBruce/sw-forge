@@ -261,6 +261,7 @@ def _evaluate_connectivity(payload, operation, main, tools, pair_checker):
 
     positive = []
     unknown = []
+    contact_only = []
     checked = 0
     bbox_rejected = 0
     if operation == 0:
@@ -292,6 +293,17 @@ def _evaluate_connectivity(payload, operation, main, tools, pair_checker):
                     ri, rj = find(i), find(j)
                     if ri != rj:
                         parent[rj] = ri
+                else:
+                    rel = _bbox_pair_relation(payload[i], payload[j])
+                    gap = rel.get("bboxGapMm") if rel else None
+                    if gap is not None and gap <= 1e-3:
+                        contact_only.append({
+                            "a": payload[i]["index"], "aName": payload[i].get("name"),
+                            "b": payload[j]["index"], "bName": payload[j].get("name"),
+                            "bboxGapMm": gap,
+                            "method": r.get("method"),
+                            "relation": "bbox_touching_or_overlapping_without_positive_volume",
+                        })
         report = {
             "code": "CONNECTIVITY_PRECHECK",
             "operation": OP_KEYS.get(operation, str(operation)),
@@ -300,6 +312,7 @@ def _evaluate_connectivity(payload, operation, main, tools, pair_checker):
             "pairsChecked": checked,
             "bboxRejectedPairs": bbox_rejected,
             "positiveOverlapPairs": positive,
+            "zeroThicknessContactPairs": contact_only,
             "unknownPairs": unknown,
             "performed": len(unknown) == 0,
         }
@@ -353,13 +366,24 @@ def _evaluate_connectivity(payload, operation, main, tools, pair_checker):
                 "intersectionVolumeMm3": r.get("intersectionVolumeMm3"),
             })
         else:
+            gap = r.get("bboxGapMm")
+            contact = gap is not None and float(gap) <= 1e-3
             missing.append({
                 "main": main["index"], "tool": t["index"], "toolIndex": t["index"],
                 "toolName": t.get("name"),
                 "method": r.get("method"),
-                "bboxGapMm": r.get("bboxGapMm"),
+                "bboxGapMm": gap,
+                "contactOnly": bool(contact),
                 "toolBody": _body_brief(t),
             })
+            if contact:
+                contact_only.append({
+                    "a": main["index"], "aName": main.get("name"),
+                    "b": t["index"], "bName": t.get("name"),
+                    "bboxGapMm": gap,
+                    "method": r.get("method"),
+                    "relation": "bbox_touching_or_overlapping_without_positive_volume",
+                })
     report = {
         "code": "CONNECTIVITY_PRECHECK",
         "operation": OP_KEYS.get(operation, str(operation)),
@@ -368,8 +392,8 @@ def _evaluate_connectivity(payload, operation, main, tools, pair_checker):
         "pairsChecked": checked,
         "bboxRejectedPairs": sum(1 for m in missing if m.get("method") == "bbox_separated"),
         "positiveOverlapPairs": positive,
-        "unknownPairs": unknown,
         "missingOverlaps": missing,
+        "zeroThicknessContactPairs": contact_only,
         "performed": len(unknown) == 0 or bool(missing),
     }
     if missing:
@@ -399,6 +423,14 @@ def _connectivity_error(operation, report):
         if cp:
             lines.append("最近跨分量包围盒间隙：%s mm（#%s ↔ #%s）" % (
                 cp.get("bboxGapMm"), cp.get("a"), cp.get("b")))
+        contacts = report.get("zeroThicknessContactPairs") or []
+        if contacts:
+            lines.append(
+                "检测到 %d 对零厚度贴合/仅共面接触（bbox 间隙≈0，但无正体积重叠），"
+                "例如 #%s ↔ #%s；combine add 不会把仅贴合的实体合并。"
+                "请让工具体实际伸入主实体形成正体积交叠（加长/偏移/改轮廓），"
+                "或在同一拉伸特征内合并建立；本工具不会自动放宽容差。"
+                % (len(contacts), contacts[0].get("a"), contacts[0].get("b")))
         lines.append("排查方向：角梁是否真正搭到 V 腹板/眼环、拉伸长度/方向是否漏接；未调用 InsertCombineFeature，模型未改动。")
         msg = " ".join(lines)
     else:
@@ -406,13 +438,20 @@ def _connectivity_error(operation, report):
         desc = []
         for m in miss[:8]:
             gap = m.get("bboxGapMm")
-            desc.append("#%s %s（bbox间隙 %s mm，%s）" % (
-                m.get("tool"), m.get("toolName") or "?", gap if gap is not None else "未知", m.get("method")))
+            desc.append("#%s %s（bbox间隙 %s mm，%s%s）" % (
+                m.get("tool"), m.get("toolName") or "?", gap if gap is not None else "未知",
+                m.get("method"), "，零厚度贴合/仅接触" if m.get("contactOnly") else ""))
         lines = [
             "BODIES_NOT_INTERSECTING：combine %s 有 %d 个工具体与主实体 #%s 没有正体积重叠：%s。"
             % (label, len(miss), (miss[0].get("main") if miss else "?"), "；".join(desc)),
             "未调用 InsertCombineFeature，模型未改动；请检查工具体位置/拉伸方向是否真正穿过主实体。",
         ]
+        contacts = report.get("zeroThicknessContactPairs") or []
+        if contacts:
+            lines.append(
+                "其中 %d 对为零厚度贴合/仅共面接触（bbox 间隙≈0 但无正体积重叠）；"
+                "请让工具体伸入主实体形成正体积交叠（加长/偏移/改轮廓）或在同一特征内建体，"
+                "combine 不会把仅贴合实体自动合并。" % len(contacts))
         msg = " ".join(lines)
     err = sw_com.SwError(msg)
     err.data = {

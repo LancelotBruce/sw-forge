@@ -324,6 +324,19 @@ def _solid_bodies(doc) -> list[Any]:
         return []
 
 
+def _solid_count_safe(doc) -> int | None:
+    """只读实体数；读不到返回 None（不把告警统计变成主流程故障）。"""
+    try:
+        raw = _value(doc, "GetBodies2", 0, True)
+        if raw is None:
+            return 0
+        if isinstance(raw, (list, tuple)):
+            return len(raw)
+        return 1
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _resolve_body_ref(doc, ref_desc: dict[str, Any]) -> dict[str, Any]:
     if isinstance(ref_desc, str):
         # 兼容 end_ref/up_to 直接给实体名字符串（与 build_spec 口径一致）。
@@ -1496,6 +1509,7 @@ def extrude(
                 "materialPrecheck": material_precheck,
             }
             raise err
+    solid_count_before = _solid_count_safe(doc)
     _select_profile_and_reference(doc, profile, end_ref_resolved)
     depth = float(depth_mm) * MM
     fm = doc.FeatureManager
@@ -1927,6 +1941,10 @@ def extrude(
         if isinstance(dir_report.get("direction"), dict):
             dir_report["direction"]["flipped"] = False
             dir_report["direction"]["reversed"] = False
+    solid_count_after = _solid_count_safe(doc)
+    solid_count_delta = (
+        int(solid_count_after) - int(solid_count_before)
+        if solid_count_after is not None and solid_count_before is not None else None)
     out = {
         "op": "cut" if cut else "extrude",
         "name": name,
@@ -1938,6 +1956,9 @@ def extrude(
         "requestedReverse": bool(requested_reverse),
         "actualReverse": bool(used_reverse),
         "comReverse": bool(used_reverse),
+        "solidCountBefore": solid_count_before,
+        "solidCountAfter": solid_count_after,
+        "solidCountDelta": solid_count_delta,
         "actualSingle": used_single,
         "directionMethod": used_method,
         "merge": bool(merge) and not cut,
@@ -2094,6 +2115,21 @@ def extrude(
                ("预检仅提示不阻断" if direction is None
                 else "显式 direction 预检通过，写后几何方向已复核"),
                ("%.3f" % volume_removed) if volume_removed is not None else "?"))
+    if solid_count_delta not in (None, 0):
+        try:
+            import body_probe
+            manifest = body_probe.body_manifest(doc)
+            out["solidBodiesAfter"] = manifest.get("bodies")
+        except Exception as exc:  # noqa: BLE001
+            out["solidBodiesAfterError"] = "%s: %s" % (type(exc).__name__, exc)
+        expected_single = ((not cut) and bool(merge)) or bool(cut)
+        if expected_single or solid_count_delta < 0:
+            warnings.append(
+                "SOLID_COUNT_CHANGED：本次%s使实体数 %s→%s（delta %+d），"
+                "与 merge=%s 的预期不符；可能新增了未合并/悬空实体或布尔未连通。"
+                "请回读 inspect.bodies[]（名称/体积/bbox/隐藏）定位，必要时回滚并按贯通/相交关系重建。"
+                % ("切除" if cut else "拉伸", solid_count_before, solid_count_after,
+                   solid_count_delta, bool(merge)))
     if warnings:
         out["warning"] = "；".join(warnings)
     return out
@@ -3747,7 +3783,7 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
         return _missing_sketch_failure(
             doc_title(doc), exc, (time.perf_counter() - started) * 1000)
     created: list[dict[str, Any]] = []
-    before_counts = _build_counts(doc) if atomic else None
+    before_counts = _build_counts(doc)
     current_step: dict[str, Any] = {"index": None, "op": None}
     try:
         for index, step in enumerate(steps, start=1):
@@ -3955,6 +3991,39 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
         "duration_ms": int((time.perf_counter() - started) * 1000),
     }
     report.update(geometry_snapshot(doc))
+    after_counts = _build_counts(doc)
+    sol_before = before_counts.get("solids") if isinstance(before_counts, dict) else None
+    sol_after = after_counts.get("solids") if isinstance(after_counts, dict) else None
+    sol_delta = (int(sol_after) - int(sol_before)
+                 if sol_before is not None and sol_after is not None
+                 and sol_before >= 0 and sol_after >= 0 else None)
+    report["solidCountBefore"] = sol_before
+    report["solidCountAfter"] = sol_after
+    report["solidCountDelta"] = sol_delta
+    solid_warnings = []
+    for c in created:
+        if isinstance(c, dict) and c.get("warning") and "SOLID_COUNT_CHANGED" in str(c.get("warning")):
+            solid_warnings.append({
+                "step": c.get("step"), "name": c.get("name"),
+                "solidCountBefore": c.get("solidCountBefore"),
+                "solidCountAfter": c.get("solidCountAfter"),
+                "solidCountDelta": c.get("solidCountDelta"),
+                "warning": c.get("warning"),
+            })
+    if sol_delta not in (None, 0) and not solid_warnings:
+        solid_warnings.append({
+            "step": None, "name": None,
+            "solidCountBefore": sol_before,
+            "solidCountAfter": sol_after,
+            "solidCountDelta": sol_delta,
+            "warning": "SOLID_COUNT_CHANGED：整批 build 后实体数 %s→%s（delta %+d），请回读 inspect.bodies[] 定位未合并/悬空实体。"
+                       % (sol_before, sol_after, sol_delta),
+        })
+    if solid_warnings:
+        report["solidWarnings"] = solid_warnings
+        report["solidCountChanged"] = True
+        text = "；".join(str(w.get("warning")) for w in solid_warnings)
+        report["warning"] = (str(report.get("warning") or "") + "；" + text).strip("；")
     return report
 
 
