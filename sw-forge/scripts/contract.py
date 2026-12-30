@@ -902,7 +902,291 @@ def check_boundary(repo, problems, adopt=False):
     for cat in over:
         problems.append("分层边界退化 %s：%d > 基线 %d（明细见 --json 的 boundary 段）"
                         % (BOUNDARY_LABELS[cat], cur["counts"][cat], base["counts"][cat]))
-    return cur, ("超出基线" if over else "一致")
+    zero = [cat for cat in BOUNDARY_ZERO_CATS if cur["counts"][cat] > 0]
+    for cat in zero:
+        problems.append("分层边界必须为 0（%s 当前 %d）：这五类已经归零，"
+                        "门已从\"不得上升\"改成硬失败" % (BOUNDARY_LABELS[cat], cur["counts"][cat]))
+    if adopt and zero:
+        problems.append("拒绝更新边界基线：%s 尚未归零，adopt 不能把它们写进基线"
+                        % "、".join(BOUNDARY_LABELS[c] for c in zero))
+        return cur, "拒绝上调"
+    return cur, ("超出基线" if over else ("一致" if not zero else "必须为 0 未满足"))
+
+
+# ---------------------------------------------------------------- 契约第三段：op 语义 + 领域不变量
+OP_SEMANTICS_REL = os.path.join("packages", "core", "py", "op_semantics.py")
+OP_SEMANTICS_BASE_REL = os.path.join("scripts", "data", "op_semantics_baseline.json")
+INVARIANTS_REL = os.path.join("packages", "core", "py", "domain_invariants.py")
+
+# 这五类已经归零，门从"不得上升"改成"必须为 0"；GW 越层仍是棘轮（基线 2 处）。
+BOUNDARY_ZERO_CATS = ("l2ToCom", "shToCom", "l1ToBusinessSh", "l1DomainBusinessSh", "l2SameLayer")
+
+
+def load_module(repo, rel, attr, tag, problems):
+    """按键导入 packages 下的单表模块（纯标准库、无副作用）。"""
+    path = os.path.join(repo, rel)
+    if not os.path.isfile(path):
+        problems.append("%s 不存在（%s）" % (os.path.basename(rel), rel))
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("swforge_%s_contract" % tag, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception as exc:  # noqa: BLE001
+        problems.append("%s 加载失败：%s" % (os.path.basename(rel), exc))
+        return None
+    table = getattr(module, attr, None)
+    if not isinstance(table, dict) and attr != "INVARIANTS":
+        problems.append("%s：%s 必须是非空 dict" % (os.path.basename(rel), attr))
+        return None
+    if attr == "INVARIANTS" and not isinstance(table, (list, tuple)):
+        problems.append("%s：INVARIANTS 必须是数组" % os.path.basename(rel))
+        return None
+    return module
+
+
+def _literal_strings(paths):
+    """收集文件里出现过的字符串字面量（跳过 docstring）。
+
+    用来核对"语义条目里的字段名是不是真的在实现里存在"，专门挡文档写不存在的参数。
+    """
+    out = set()
+    for path in paths:
+        if not os.path.isfile(path):
+            continue
+        try:
+            tree = ast.parse(read_text(path))
+        except Exception:  # noqa: BLE001
+            continue
+        docs = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                text = ast.get_docstring(node, clean=False)
+                if text:
+                    docs.add(text)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if node.value not in docs:
+                    out.add(node.value)
+    return out
+
+
+def validate_op_semantics(repo, module, contract, problems):
+    """校验 op 语义单表：字段完整、取值受限、字段名在实现里存在、每域至少一条打样。"""
+    ops = {o["name"]: o for o in contract.get("ops") or []}
+    dom_map = {}
+    for item in (contract.get("domains") or {}).get("items") or []:
+        for n in item.get("ops") or []:
+            dom_map[n] = item.get("name")
+    entries = getattr(module, "OPS", {}) or {}
+    fields = tuple(getattr(module, "ENTRY_FIELDS", ()) or ())
+    pfields = tuple(getattr(module, "PARAM_FIELDS", ()) or ())
+    rollback_ok = set(getattr(module, "ROLLBACK_VALUES", ()) or ())
+    idem_ok = set(getattr(module, "IDEMPOTENT_VALUES", ()) or ())
+    rows = []
+    unknown = []
+    lack_fields = []
+    bad_values = []
+    bad_params = []
+    missing_literal = []
+    for name in sorted(entries):
+        entry = entries[name]
+        if name not in ops:
+            unknown.append(name)
+            continue
+        if not isinstance(entry, dict):
+            lack_fields.append("%s（不是对象）" % name)
+            continue
+        lack = [f for f in fields if f not in entry]
+        if lack:
+            lack_fields.append("%s（缺 %s）" % (name, "/".join(lack)))
+            continue
+        summary = str(entry.get("summary") or "").strip()
+        if len(summary) < 8:
+            lack_fields.append("%s（summary 太短）" % name)
+            continue
+        if entry.get("rollback") not in rollback_ok:
+            bad_values.append("%s.rollback=%r" % (name, entry.get("rollback")))
+        if entry.get("idempotent") not in idem_ok:
+            bad_values.append("%s.idempotent=%r" % (name, entry.get("idempotent")))
+        params = entry.get("params")
+        if not isinstance(params, list):
+            bad_params.append("%s.params 必须是数组" % name)
+            params = []
+        for p in params:
+            if not isinstance(p, dict):
+                bad_params.append("%s.params 每项必须是对象" % name)
+                continue
+            lackp = [f for f in pfields if f not in p]
+            if lackp:
+                bad_params.append("%s.params[%r] 缺 %s" % (
+                    name, p.get("name"), "/".join(lackp)))
+            if not isinstance(p.get("required"), bool):
+                bad_params.append("%s.params[%r].required 必须是 true/false" % (name, p.get("name")))
+        returns = entry.get("returns")
+        if not isinstance(returns, list):
+            bad_params.append("%s.returns 必须是数组" % name)
+            returns = []
+        for pre in entry.get("preconditions") or []:
+            if not isinstance(pre, str) or not pre.strip():
+                bad_params.append("%s.preconditions 每项必须是非空字符串" % name)
+                break
+        for sfx in entry.get("sideEffects") or []:
+            if not isinstance(sfx, str) or not sfx.strip():
+                bad_params.append("%s.sideEffects 每项必须是非空字符串" % name)
+                break
+        # 字段名必须在实现里存在（本文件 → 同包目录；必须排除语义表自身，否则等于自证）
+        opfile = os.path.join(repo, ops[name]["file"])
+        self_table = os.path.normcase(os.path.join(repo, OP_SEMANTICS_REL))
+        paths = [opfile] + [p for p in sorted(glob.glob(os.path.join(os.path.dirname(opfile), "*.py")))
+                            if os.path.normcase(p) != self_table]
+        lits = _literal_strings(paths)
+        for label in [str(p.get("name")) for p in params if isinstance(p, dict)] + [str(r) for r in returns]:
+            if label and label not in lits:
+                missing_literal.append("%s.%s" % (name, label))
+        rows.append({
+            "op": name,
+            "domain": dom_map.get(name) or "",
+            "summary": summary,
+            "paramCount": len(params),
+            "returns": [str(r) for r in returns],
+            "rollback": entry.get("rollback"),
+            "idempotent": entry.get("idempotent"),
+        })
+    if unknown:
+        problems.append("op 语义条目指向不存在的 op：%s" % "、".join(unknown))
+    if lack_fields:
+        problems.append("op 语义条目字段不全：%s" % "；".join(lack_fields))
+    if bad_values:
+        problems.append("op 语义取值越界（rollback 只许 op/manual/none，idempotent 只许 yes/no/conditional）：%s"
+                        % "、".join(bad_values))
+    if bad_params:
+        problems.append("op 语义结构不对：%s" % "；".join(bad_params))
+    if missing_literal:
+        problems.append("op 语义里的字段名在实现里找不到（是不是改名了？）：%s" % "、".join(missing_literal))
+    blank_domains = sorted({d for d in dom_map.values() if d} - {r["domain"] for r in rows if r["domain"]})
+    if blank_domains:
+        problems.append("能力域缺 op 语义打样：%s" % "、".join(blank_domains))
+    return rows, missing_literal
+
+
+def load_semantics_base(repo):
+    path = os.path.join(repo, OP_SEMANTICS_BASE_REL)
+    if not os.path.isfile(path):
+        return None
+    try:
+        data = json.loads(read_text(path))
+    except ValueError:
+        return None
+    covered = [str(x) for x in (data.get("covered") or [])]
+    known = [str(x) for x in (data.get("knownOps") or [])]
+    if not covered or not known:
+        return None
+    return {"covered": covered, "knownOps": known}
+
+
+def write_semantics_base(repo, covered, known):
+    path = os.path.join(repo, OP_SEMANTICS_BASE_REL)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    data = {
+        "schema": "sw-forge-op-semantics-baseline/1",
+        "note": "op 语义切片棘轮：covered 只许增不许减；新增 op 必须带条目。"
+                "更新基线跑 python scripts/contract.py --semantics-adopt。",
+        "measured": "2026-12-30",
+        "covered": sorted(covered),
+        "knownOps": sorted(known),
+    }
+    write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def check_op_semantics_baseline(repo, all_ops, covered, problems, adopt=False):
+    """op 语义切片棘轮：条目只许增、新增 op 必补条目、op 删了条目也要跟着删。"""
+    base = load_semantics_base(repo)
+    covered = set(covered)
+    if base is None:
+        if adopt:
+            write_semantics_base(repo, covered, all_ops)
+            return {"covered": len(covered), "known": len(all_ops), "newMissing": []}, "建立基线"
+        problems.append("op 语义基线缺失：跑 python scripts/contract.py --semantics-adopt 建立一次")
+        return None, None
+    gone = sorted(set(base["covered"]) - covered)
+    if gone:
+        problems.append("op 语义覆盖回退（这些条目被删了，只许增不许减）：%s" % "、".join(gone))
+    stale = sorted(set(base["covered"]) - set(all_ops))
+    if stale:
+        problems.append("op 语义基线失效（op 已删除，删掉对应条目再跑）：%s" % "、".join(stale))
+    new_ops = sorted(set(all_ops) - set(base["knownOps"]))
+    new_missing = [n for n in new_ops if n not in covered]
+    if new_missing:
+        problems.append("新增 op 缺语义条目：%s（在 op_semantics.py 补一条再跑）" % "、".join(new_missing))
+    stats = {"covered": len(covered), "known": len(all_ops), "newMissing": new_missing}
+    if adopt:
+        if gone:
+            problems.append("拒绝更新 op 语义基线：covered 只许增不许减")
+            return stats, "拒绝上调"
+        write_semantics_base(repo, covered, all_ops)
+        return stats, "基线已更新"
+    return stats, "一致" if not (gone or stale or new_missing) else "不一致"
+
+
+def check_whitelist_reasons(base):
+    """白名单每条必须写清暂留原因或归位路线，否则等于随手加一行。"""
+    bad = []
+    for w in (base or {}).get("whitelist") or []:
+        reason = str(w.get("reason") or "").strip()
+        if len(reason) < 12 or ("暂留" not in reason and "路线" not in reason):
+            bad.append("%s %s（reason=%r）" % (w.get("site"), w.get("mod"), reason))
+    return bad
+
+
+def evaluate_invariants(module, ctx, problems):
+    """按 INVARIANTS 表逐条判定；不通过的要进 problems（门禁失败），不是只打个标记。"""
+    items = []
+    failed = []
+    for entry in getattr(module, "INVARIANTS", ()) or ():
+        if not isinstance(entry, dict):
+            problems.append("domain_invariants.py：每条不变量必须是对象")
+            continue
+        cid = str(entry.get("id") or "").strip()
+        checker = str(entry.get("checker") or "").strip()
+        statement = str(entry.get("statement") or "").strip()
+        domain = str(entry.get("domain") or "").strip()
+        if not cid or not checker or not statement:
+            problems.append("domain_invariants.py：条目缺 id/statement/checker")
+            continue
+        ok = True
+        detail = "通过"
+        if checker == "boundaryZero":
+            bad = ["%s %d" % (BOUNDARY_LABELS[c], ctx["boundary"][c])
+                   for c in BOUNDARY_ZERO_CATS if ctx["boundary"][c] > 0]
+            ok = not bad
+            detail = "通过" if ok else "未归零：" + "、".join(bad)
+        elif checker == "domainUniqueness":
+            ok = bool(ctx.get("domainsOk"))
+            detail = "通过" if ok else "能力域有漏归/重归（见上方能力域报错）"
+        elif checker == "whitelistReason":
+            bad = check_whitelist_reasons(ctx.get("boundaryBase"))
+            ok = not bad
+            detail = "通过" if ok else "原因不足以判断暂留/归位：" + "；".join(bad[:5])
+        elif checker == "opSemanticsFresh":
+            stats = ctx.get("semStats") or {}
+            bad = list(stats.get("newMissing") or [])
+            ok = not bad
+            detail = "通过" if ok else "新增 op 缺条目：" + "、".join(bad[:10])
+        elif checker == "opSemanticsLiterals":
+            bad = list(ctx.get("semMissing") or [])
+            ok = not bad
+            detail = "通过" if ok else "字段名在实现里找不到：" + "、".join(bad[:10])
+        else:
+            problems.append("domain_invariants.py：未知 checker %r（%s）" % (checker, cid))
+            continue
+        items.append({"id": cid, "domain": domain, "statement": statement,
+                      "checker": checker, "status": "pass" if ok else "fail", "detail": detail})
+        if not ok:
+            failed.append("%s %s：%s" % (cid, statement, detail))
+    for one in failed:
+        problems.append("领域不变量未通过 %s" % one)
+    return items
 
 
 def main():
@@ -913,6 +1197,8 @@ def main():
     ap.add_argument("--json", action="store_true", help="输出机器可读结果")
     ap.add_argument("--boundary-adopt", action="store_true",
                     help="把分层边界基线下调到当前值（只许收紧，不许放松）")
+    ap.add_argument("--semantics-adopt", action="store_true",
+                    help="更新 op 语义切片基线（covered 只许增不许减）")
     args = ap.parse_args()
     if args.sync and args.check:
         ap.error("--sync 与 --check 二选一")
@@ -948,6 +1234,50 @@ def main():
         if len(problems) != before:
             domains_ok = False
 
+    # 0.6) op 语义单表（S4）：切片推进，字段名必须能在实现里找到。
+    semantics_mod = load_module(repo, OP_SEMANTICS_REL, "OPS", "op_semantics", problems)
+    sem_rows, sem_missing = [], []
+    sem_valid = False
+    if semantics_mod is not None:
+        before = len(problems)
+        sem_rows, sem_missing = validate_op_semantics(repo, semantics_mod, contract, problems)
+        sem_valid = len(problems) == before
+        if sem_valid:
+            covered = [r["op"] for r in sem_rows]
+            total_ops = len(contract.get("ops") or [])
+            contract["opSemantics"] = {
+                "source": OP_SEMANTICS_REL.replace("\\", "/"),
+                "counts": {"covered": len(covered), "opsTotal": total_ops,
+                           "undocumented": max(total_ops - len(covered), 0)},
+                "items": sem_rows,
+            }
+    semantics_ok = sem_valid
+    all_op_names = sorted({o["name"] for o in contract.get("ops") or []})
+    # 覆盖判定只看"条目实际存不存在"，不看条目本身是否校验通过，免得一处结构错连带报"全部回退"。
+    entry_names = sorted(getattr(semantics_mod, "OPS", {}) or {}) if semantics_mod is not None else []
+    sem_stats, sem_state = check_op_semantics_baseline(
+        repo, all_op_names, entry_names, problems, adopt=args.semantics_adopt)
+
+    # 0.7) 领域不变量（契约第三段第二半）：五条都可离线证伪，判不过即门禁失败。
+    skill_install = check_skill_install(repo)
+    boundary, boundary_state = check_boundary(repo, problems, adopt=args.boundary_adopt)
+    inv_mod = load_module(repo, INVARIANTS_REL, "INVARIANTS", "domain_invariants", problems)
+    if inv_mod is not None:
+        inv_items = evaluate_invariants(inv_mod, {
+            "boundary": boundary["counts"],
+            "boundaryBase": load_boundary_base(repo),
+            "domainsOk": domains_ok,
+            "semStats": sem_stats or {},
+            "semMissing": sem_missing,
+        }, problems)
+        passed = sum(1 for x in inv_items if x["status"] == "pass")
+        contract["invariants"] = {
+            "source": INVARIANTS_REL.replace("\\", "/"),
+            "counts": {"total": len(inv_items), "passed": passed,
+                       "failed": len(inv_items) - passed},
+            "items": inv_items,
+        }
+
     # 1) contract.json
     cpath = os.path.join(repo, CONTRACT_REL)
     old = None
@@ -959,12 +1289,13 @@ def main():
             if not args.sync:
                 problems.append("contract.json 解析失败：%s" % e)
     if old != contract:
-        if args.sync and support_ok and domains_ok:
+        if args.sync and support_ok and domains_ok and semantics_ok and inv_mod is not None:
             write_text(cpath, json.dumps(contract, ensure_ascii=False, indent=2) + "\n")
             actions.append("已写 contract.json（工具 %d / op %d / MCP %d / 只有 op %d）" % (
                 contract["counts"]["tools"], contract["counts"]["ops"],
                 contract["counts"]["mcpTools"], contract["counts"]["opOnly"]))
-        elif not args.sync:
+        elif not args.sync and not problems:
+            # 只在这条是"唯一问题"时提示，避免别的门红了还附一条刷屏的提示。
             if old is None:
                 problems.append("contract.json 不存在或不完整（跑一次 python scripts/contract.py --sync）")
             else:
@@ -980,13 +1311,11 @@ def main():
         for rel in (PACKAGES_REL, TOOLS_REL, SKILL_REL):
             check_or_sync_support_block(repo, rel, contract, args.sync, problems)
 
-    skill_install = check_skill_install(repo)
-    boundary, boundary_state = check_boundary(repo, problems, adopt=args.boundary_adopt)
-
     if args.json:
         print(json.dumps({
             "ok": not problems,
-            "mode": "boundary-adopt" if args.boundary_adopt else ("sync" if args.sync else "check"),
+            "mode": ("semantics-adopt" if args.semantics_adopt else
+                     "boundary-adopt" if args.boundary_adopt else ("sync" if args.sync else "check")),
             "repo": repo,
             "counts": contract["counts"],
             "support": contract.get("support"),
@@ -994,6 +1323,8 @@ def main():
             "mcpTools": contract["mcpTools"],
             "issues": issues,
             "skillInstall": skill_install,
+            "opSemantics": contract.get("opSemantics"),
+            "invariants": contract.get("invariants"),
             "boundary": dict(boundary, baseline=boundary_state),
             "problems": problems,
             "actions": actions,
@@ -1015,6 +1346,20 @@ def main():
         if dom:
             dc = dom["counts"]
             print("能力域：%d 个 · op 覆盖 %d/%d" % (dc["domains"], dc["opsCovered"], dc["opsTotal"]))
+        sem = contract.get("opSemantics")
+        if sem:
+            sc = sem["counts"]
+            print("op 语义：%d 条 · 覆盖 %d/%d · 新增未覆盖 %d（%s）" % (
+                sc["covered"], sc["covered"], sc["opsTotal"],
+                len((sem_stats or {}).get("newMissing") or []), sem_state or ""))
+        inv = contract.get("invariants")
+        if inv:
+            ic = inv["counts"]
+            print("领域不变量：%d 条 · 通过 %d · 未通过 %d" % (
+                ic["total"], ic["passed"], ic["failed"]))
+            for one in inv["items"]:
+                if one["status"] != "pass":
+                    print("  [!!] %s %s：%s" % (one["id"], one["statement"], one["detail"]))
         bc = boundary["counts"]
         print("分层边界：%s（%s）" % (
             " · ".join("%s %d" % (BOUNDARY_LABELS[cat], bc[cat]) for cat in BOUNDARY_CATS),
