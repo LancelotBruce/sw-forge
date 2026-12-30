@@ -3576,7 +3576,7 @@
   "shLayer": {
     "source": "packages/core/py/sh_layer_map.py",
     "counts": {
-      "generic": 26,
+      "generic": 27,
       "business": 22,
       "data": 7,
       "pkgInit": 1,
@@ -3637,6 +3637,11 @@
         "name": "dfm_rules",
         "category": "business",
         "note": "DFM 规则集"
+      },
+      {
+        "name": "display_names",
+        "category": "generic",
+        "note": "稳定契约键与中文展示名分层映射"
       },
       {
         "name": "doc_guard",

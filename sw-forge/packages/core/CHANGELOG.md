@@ -2,6 +2,12 @@
 
 - 预发布打包：包含 `v0.2.6-beta.1` 之后的改动（ForgeDock 架构树与特征树忙态修复、FloW 实战缺口统一推进、发版前统一脱敏与工具计数同步等）；仍标注“未验收/未实机/待补验”的条目按 beta 口径先行提供。正式版 `0.2.6` 待补验后发布。
 
+## [未发布] 2026-12-31（T65 首版：稳定契约名与中文展示名分层，纯离线）
+- 新增 `packages/core/py/display_names.py`（schema `sw-forge.display-names.v1`，纯离线零 COM，SH generic）与同目录只读映射 `display_names.json`：按 `kind/key/language` 解析展示名，`displayName` 只做展示，契约键、文件名、路径、manifest 键、选择器、哈希保持稳定 ASCII 原值。
+- 提供 `load_catalog`、`resolve_display_name`、`annotate_record(s)`、`contract_fingerprint`、`is_contract_identifier`、`normalize_language`；zh/en 切换时展示名变化、契约指纹一致；映射文件缺失/损坏/schema 不符/语言不支持/键缺失/非 ASCII 契约键均回退英文并带明确 `fallbackReason`/`note`，不抛异常。
+- 新增 `scripts/regression_display_names_t65.py`（8 组离线回归 PASS）；`sh_layer_map.py` 登记 `display_names`（generic），contract.json 同步为 SH 57 / 通用 27，`contract.py --check` OK；未改任何现有 op 契约与真实特征名读取。
+- 未做：报告/日志/UI 消费方接入（当前仅有纯离线映射与 annotate/fingerprint 能力），T65 记为待验收（离线 PASS）。
+
 ## [未发布] 2026-12-31（T63 首版：原生模板缓存内核与离线回归）
 - 新增 `packages/core/py/template_cache.py`（schema `sw-forge.native-template-cache.v1`，纯离线零 COM，SH generic）：参数指纹支持 mm/deg 单位归一、默认值补齐、键排序与数字规范化，按 schemaVersion/family/paramsHash/generatorVersion/swVersion/language 分键；槽位 `<root>/<family>/<key>/manifest.json` + 模板文件，manifest 记录 files[{name,sha256,size}]/totalBytes/metrics/dependencies；临时目录写入校验后原子换入、同键安全替换；manifest/文件 size/hash/版本/语言异常均 miss 并回传 fallbackReason；LRU（maxEntries+maxBytes）；装配依赖集合核对；copy_hit 复制后哈希复核与失败清理；统一 cacheHit/cacheKey/fallbackReason 回包。
 - 新增 `scripts/regression_template_cache_t63.py`（6 组离线回归 PASS）；`sh_layer_map.py` 登记 `template_cache`（generic），contract.json 同步；`contract.py --check` OK。
