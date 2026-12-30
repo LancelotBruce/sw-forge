@@ -1445,8 +1445,8 @@ class SkillTreeCanvas(QWidget):
         # 架构视图导图式布局：层节点横排，横向往右长出分组列与叶列，层与分组默认收纳。
         self._columns = False
         self._mode = ""
-        # 架构视图里分组（层内分组）的收纳状态：键为「层::分组」，点分组节点展开叶列。
-        self._collapsed_groups: set[str] = set()
+        # 架构视图里已展开的分组（键为「层::分组」）；空集＝分组默认收纳，点分组节点才长叶列。
+        self._expanded_groups: set[str] = set()
 
         self._f_root_title = _font(17, QFont.Bold)
         self._f_root_sub = _font(10)
@@ -1472,7 +1472,7 @@ class SkillTreeCanvas(QWidget):
             if columns and data:
                 # 进架构视图默认全部收纳：六层先横着立一排节点，要看哪层点哪层。
                 self._collapsed = {p["key"] for p in data.get("packages") or []}
-                self._collapsed_groups = set()
+                self._expanded_groups = set()
         self._mode = mode
         self._data = data
         self._hover_leaf = None
@@ -1578,7 +1578,7 @@ class SkillTreeCanvas(QWidget):
             self._query = q
             if q:
                 self._collapsed.clear()
-                self._collapsed_groups.clear()
+                self._expanded_groups.clear()
             self.relayout(force=True)
 
     def set_only_risk(self, checked: bool):
@@ -1587,7 +1587,7 @@ class SkillTreeCanvas(QWidget):
             self._only_risk = checked
             if checked:
                 self._collapsed.clear()
-                self._collapsed_groups.clear()
+                self._expanded_groups.clear()
             self.relayout(force=True)
 
     def set_package_filter(self, key: str):
@@ -1603,10 +1603,13 @@ class SkillTreeCanvas(QWidget):
             return
         if collapsed:
             self._collapsed = {p["key"] for p in self._data["packages"]}
-            self._collapsed_groups = set()
+            self._expanded_groups = set()
         else:
             self._collapsed.clear()
-            self._collapsed_groups.clear()
+            self._expanded_groups = {
+                "%s::%s" % (p["key"], br["name"])
+                for p in self._data["packages"] for br in p.get("branches") or []
+            }
         self.relayout(force=True)
 
     # ---------------------------------------------------------------- filtering helpers
@@ -1705,7 +1708,7 @@ class SkillTreeCanvas(QWidget):
                 gx = self.NODE_LAYER_W + self.MAP_GAP_BRANCH
                 for br in item["branches"]:
                     gkey = self._group_key(pkg["key"], br["name"])
-                    grp_open = gkey not in self._collapsed_groups
+                    grp_open = gkey in self._expanded_groups
                     leaves = []
                     leaf_right = 0.0
                     if grp_open:
@@ -2554,10 +2557,10 @@ class SkillTreeCanvas(QWidget):
                     # 架构视图里点分组节点＝展开/收纳该组的叶列；能力包视图的分支节点没有这个键，点了不响应。
                     gkey = obj.get("groupKey") if isinstance(obj, dict) else None
                     if gkey:
-                        if gkey in self._collapsed_groups:
-                            self._collapsed_groups.discard(gkey)
+                        if gkey in self._expanded_groups:
+                            self._expanded_groups.discard(gkey)
                         else:
-                            self._collapsed_groups.add(gkey)
+                            self._expanded_groups.add(gkey)
                         self._hover_leaf = None
                         self.relayout(force=True)
                         self.detailChanged.emit(self._selected_leaf)
