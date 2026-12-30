@@ -86,6 +86,51 @@ def main() -> int:
     check(business <= sh_map.BUSINESS_BASELINE, "业务件 %d 超上限 %d" % (business, sh_map.BUSINESS_BASELINE))
     check(len(leaves_of(sh)) == len(sh_map.SH_MODULES), "SH 叶数 ≠ 登记表条数")
 
+    # 跨层边（详情条第二行）：口径必须和契约边界段一致——按文件归层、同一套 COM 名单与
+    # 业务 SH 清单，减去 scripts/data/layer_boundary_baseline.json 里登记的例外。
+    by_name = {lf["name"]: lf for pkg in data["packages"] for lf in leaves_of(pkg)}
+    l1_leaf = by_name.get("sw_sketch")
+    check(l1_leaf is not None and l1_leaf["kind"] == "module", "找不到 L1 模块叶 sw_sketch")
+    if l1_leaf:
+        info = skilltree.layer_edges_of(repo, l1_leaf)
+        check(info.get("ok"), "sw_sketch 算不出跨层边：%s" % info.get("reason"))
+        check(info.get("file") == "packages/core/py/sw_sketch.py", "sw_sketch 源文件不对：%s" % info.get("file"))
+        check(info.get("layer") == "L1", "sw_sketch 归层不是 L1：%s" % info.get("layer"))
+        check(int((info.get("out") or {}).get("COM") or 0) > 0, "sw_sketch 应直接 import COM")
+        out = info.get("out") or {}
+        check(int(out.get("SH") or 0) >= 2, "sw_sketch 应至少依赖 2 个 SH 通用件：%s" % out)
+        check(int(out.get("同层") or 0) >= 1, "sw_sketch 应至少依赖 1 个同层模块：%s" % out)
+        check(int(out.get("L2") or 0) == 0, "L1 不该依赖 L2：%s" % out)
+        check(int(out.get("GW") or 0) == 0, "L1 不该依赖 GW：%s" % out)
+
+    op_leaf = by_name.get("sketch_face")
+    check(op_leaf is not None and op_leaf["kind"] != "tool", "找不到 L2 op 叶 sketch_face")
+    if op_leaf:
+        info = skilltree.layer_edges_of(repo, op_leaf)
+        check(info.get("ok") and str(info.get("file", "")).startswith("packages/")
+              and info.get("layer") == "L2",
+              "op 叶没解析到 ops_*.py：%s" % info.get("file"))
+
+    tool_leaf = next((lf for lf in leaves_of(l4) if lf["kind"] == "tool"), None)
+    if tool_leaf:
+        info = skilltree.layer_edges_of(repo, tool_leaf)
+        check(not info.get("ok") and "JS" in str(info.get("reason")),
+              "工具叶应说明跨层边不适用，实际：%s" % info)
+    com_leaf = next((lf for lf in leaves_of(data["packages"][0]) if lf["kind"] == "com"), None)
+    if com_leaf:
+        info = skilltree.layer_edges_of(repo, com_leaf)
+        check(not info.get("ok"), "COM 叶不该算出 Python 出边")
+
+    # 登记例外必须真被减掉：sw_drawing_anno 的白名单条目不能被算成越层。
+    anno = by_name.get("sw_drawing_anno")
+    if anno:
+        info = skilltree.layer_edges_of(repo, anno)
+        cats = info.get("cats") or {}
+        opened = info.get("catsOpen") or {}
+        check(int(cats.get("l1DomainBusinessSh") or 0) > 0, "sw_drawing_anno 应命中 l1DomainBusinessSh")
+        check(int(opened.get("l1DomainBusinessSh") or 0) == 0,
+              "白名单没减掉：未登记 %s" % opened.get("l1DomainBusinessSh"))
+
     canvas = skilltree.SkillTreeCanvas()
     canvas.resize(1280, 900)
     canvas.set_data(data)

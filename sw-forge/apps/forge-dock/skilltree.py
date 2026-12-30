@@ -672,6 +672,196 @@ def load_arch_data(repo: str | Path) -> dict:
     return build_arch_data(repo)
 
 
+# ---------------------------------------------------------------- 跨层边（详情条）
+# 与 scripts/contract.py 的边界段同一口径：同一套 COM 模块名、业务 SH 清单、按文件归层规则，
+# 但按**单个文件**现算，只服务于 Dock 详情条；不参与契约判定，也不写进 contract.json。
+_EDGE_SCOPE: dict = {}
+
+EDGE_ORDER = ("COM", "L1", "L2", "GW", "SH", "同层", "外部")
+
+EDGE_CAT_LABELS = {
+    "l2ToCom": "L2 直取 COM",
+    "shToCom": "SH 直取 COM",
+    "shToL2": "SH 依赖 L2",
+    "l1ToBusinessSh": "L1 依赖业务 SH",
+    "l1DomainBusinessSh": "L1 域依赖业务 SH",
+    "l2SameLayer": "L2 跨文件同层",
+    "gwCrossLayer": "GW 越层",
+    "gwToSh": "GW 依赖 SH",
+}
+
+
+def _edge_scope(repo: Path):
+    """(contract 模块, {stem: 层}, {stem: 相对路径})，按仓库缓存。"""
+    key = str(repo)
+    hit = _EDGE_SCOPE.get(key)
+    if hit is not None:
+        return hit
+    contract_mod = _load_contract_module(repo)
+    files, layer_of = contract_mod.scan_layers(str(repo))
+    stem_file = {}
+    for path in files:
+        stem = Path(path).stem
+        if stem in stem_file:
+            continue
+        try:
+            rel = str(Path(path).relative_to(repo)).replace("\\", "/")
+        except ValueError:
+            rel = Path(path).name
+        stem_file[stem] = rel
+    hit = (contract_mod, layer_of, stem_file)
+    _EDGE_SCOPE[key] = hit
+    return hit
+
+
+def _op_file_index(repo: Path) -> dict:
+    """op 名 → 源文件相对路径，取自已同步的 contract.json。"""
+    key = str(repo) + "|ops"
+    hit = _EDGE_SCOPE.get(key)
+    if hit is not None:
+        return hit
+    index = {}
+    try:
+        data = json.loads((repo / "contract.json").read_text(encoding="utf-8"))
+        for op in data.get("ops") or []:
+            name = str(op.get("name") or "")
+            file = str(op.get("file") or "")
+            if name and file and name not in index:
+                index[name] = file
+    except (OSError, ValueError):
+        index = {}
+    _EDGE_SCOPE[key] = index
+    return index
+
+
+def _boundary_whitelist(repo: Path) -> set:
+    """登记过的边界例外，键形如 "rel:行号 模块" 或 "rel:行号"。"""
+    key = str(repo) + "|wl"
+    hit = _EDGE_SCOPE.get(key)
+    if hit is not None:
+        return hit
+    keys = set()
+    try:
+        data = json.loads(
+            (repo / "scripts" / "data" / "layer_boundary_baseline.json").read_text(encoding="utf-8"))
+        for item in data.get("whitelist") or []:
+            site = str(item.get("site") or "").strip()
+            mod = str(item.get("mod") or "").strip()
+            if site and mod:
+                keys.add("%s %s" % (site, mod))
+            elif site:
+                keys.add(site)
+    except (OSError, ValueError):
+        keys = set()
+    _EDGE_SCOPE[key] = keys
+    return keys
+
+
+def _boundary_base(repo: Path) -> dict:
+    """边界基线计数（scripts/data/layer_boundary_baseline.json 的 counts）。"""
+    key = str(repo) + "|base"
+    hit = _EDGE_SCOPE.get(key)
+    if hit is not None:
+        return hit
+    base = {}
+    try:
+        data = json.loads(
+            (repo / "scripts" / "data" / "layer_boundary_baseline.json").read_text(encoding="utf-8"))
+        base = {k: int(v) for k, v in (data.get("counts") or {}).items() if isinstance(v, int)}
+    except (OSError, ValueError):
+        base = {}
+    _EDGE_SCOPE[key] = base
+    return base
+
+
+def _edge_cat(contract_mod, src: str, tgt, mod: str, stem: str) -> str:
+    """把一条 import 归到契约的八类边界；空串表示不属边界。"""
+    com = getattr(contract_mod, "COM_MODULES", set())
+    business = getattr(contract_mod, "BUSINESS_SH", set())
+    domain_files = getattr(contract_mod, "L1_DOMAIN_FILES", set())
+    if src == "L2" and mod in com:
+        return "l2ToCom"
+    if src == "SH" and mod in com:
+        return "shToCom"
+    if src == "L1" and mod in business:
+        return "l1DomainBusinessSh" if stem in domain_files else "l1ToBusinessSh"
+    if src == "SH" and tgt == "L2":
+        return "shToL2"
+    if src == "L2" and tgt == "L2":
+        return "l2SameLayer"
+    if src == "GW" and tgt in ("L1", "L2"):
+        return "gwCrossLayer"
+    if src == "GW" and tgt == "SH":
+        return "gwToSh"
+    return ""
+
+
+def layer_edges_of(repo, leaf) -> dict:
+    """算一个叶所属 Python 文件的跨层 import 出边；非 py 叶返回 ok=False + 原因。
+
+    只读：不写契约、不改基线。`violations` 是**去掉登记例外后**剩下的边界穿透点。
+    """
+    repo = Path(repo)
+    info = {"ok": False, "reason": "", "file": "", "layer": "", "out": {},
+            "targets": [], "violations": [], "whitelisted": 0}
+    kind = str(leaf.get("kind") or "")
+    rel = str(leaf.get("path") or "")
+    if kind == "tool":
+        info["reason"] = "JS 工具，跨层 import 边不适用"
+        return info
+    if kind in ("com", "segment"):
+        info["reason"] = "这一层是接口名 / 契约段，没有 Python 源文件"
+        return info
+    if not rel:
+        rel = _op_file_index(repo).get(str(leaf.get("op") or leaf.get("name") or ""), "")
+    if not rel or not rel.endswith(".py"):
+        info["reason"] = "找不到对应 Python 源文件"
+        return info
+    path = repo / rel
+    if not path.is_file():
+        info["reason"] = "源文件不在当前工作区：%s" % rel
+        return info
+
+    contract_mod, layer_of, _ = _edge_scope(repo)
+    stem = Path(rel).stem
+    src = layer_of.get(stem, "SH")
+    whitelist = _boundary_whitelist(repo)
+    out, mods, cats, cats_open, violations = {}, {}, {}, {}, []
+    for lineno, mod in contract_mod._import_sites(str(path)):
+        tgt = layer_of.get(mod)
+        if mod in getattr(contract_mod, "COM_MODULES", set()):
+            key = "COM"
+        elif tgt == src:
+            key = "同层"
+        elif tgt in ("L1", "L2", "GW", "SH"):
+            key = tgt
+        else:
+            key = "外部"
+        out[key] = out.get(key, 0) + 1
+        if key != "外部":
+            mods[mod] = mods.get(mod, 0) + 1
+        cat = _edge_cat(contract_mod, src, tgt, mod, stem)
+        if not cat:
+            continue
+        cats[cat] = cats.get(cat, 0) + 1
+        site = "%s:%d" % (rel, lineno)
+        if site in whitelist or ("%s %s" % (site, mod)) in whitelist:
+            info["whitelisted"] += 1
+        else:
+            cats_open[cat] = cats_open.get(cat, 0) + 1
+            violations.append({"cat": cat, "site": site, "mod": mod})
+    info.update({
+        "ok": True, "file": rel, "layer": src,
+        "out": {k: v for k, v in out.items() if v},
+        "targets": sorted(mods.items(), key=lambda kv: (-kv[1], kv[0]))[:5],
+        "cats": cats,
+        "catsOpen": cats_open,
+        "violations": violations,
+        "base": _boundary_base(repo),
+    })
+    return info
+
+
 # 频次热力档位（成功调用次数）：默认累计 0 / 1–9 / 10–39 / 40–99 / 100+；
 # 时间窗按近7天改用更细的 0 / 1–4 / 5–19 / 20–49 / 50+，避免累计饱和。
 # 使用紫红系热度，避免和 stable 绿、beta 橙、op-only 蓝的状态圆点混淆。

@@ -3234,15 +3234,29 @@ class ForgeDockWindow(QMainWindow):
 
         row2 = QHBoxLayout()
         row2.setSpacing(12)
-        legend = QLabel(
+        self.tree_legend_pkg = QLabel(
             "<span style='color:#42D392'>●</span> stable　"
             "<span style='color:#FF9E3D'>●</span> beta　"
             "<span style='color:#5AA7FF'>●</span> op-only　"
             "<span style='color:#8EA3C2'>●</span> experimental / 版本不适配　"
             "<span style='color:#A78BFA'>●</span> MCP"
         )
-        legend.setStyleSheet("font-size: 11px; color: #B9C8DF;")
-        row2.addWidget(legend)
+        self.tree_legend_pkg.setStyleSheet("font-size: 11px; color: #B9C8DF;")
+        row2.addWidget(self.tree_legend_pkg)
+        self.tree_legend_arch = QLabel(
+            "<span style='color:#A78BFA'>●</span> COM 名字　"
+            "<span style='color:#7C93B5'>●</span> 模块文件　"
+            "<span style='color:#5AA7FF'>●</span> op　"
+            "<span style='color:#42D392'>●</span> 工具　"
+            "<span style='color:#FF9E3D'>●</span> beta 工具　"
+            "<span style='color:#8EA3C2'>●</span> 契约段"
+        )
+        self.tree_legend_arch.setStyleSheet("font-size: 11px; color: #B9C8DF;")
+        self.tree_legend_arch.setToolTip(
+            "架构视图图例：COM 名字 / 模块文件 / op / 工具 / beta 工具 / 契约段；"
+            "点模块或 op 叶可看该文件的跨层 import 出边")
+        self.tree_legend_arch.setVisible(False)
+        row2.addWidget(self.tree_legend_arch)
         self.tree_heat_legend = QLabel(
             "<span style='color:#8EA3C2'>成功频次：</span>"
             "<span style='color:#FF6B9D'>●</span> 100+　"
@@ -3277,7 +3291,7 @@ class ForgeDockWindow(QMainWindow):
         detail_card = QFrame()
         detail_card.setObjectName("card")
         detail_card.setMinimumHeight(56)
-        detail_card.setMaximumHeight(64)
+        detail_card.setMaximumHeight(96)
         dv = QVBoxLayout(detail_card)
         dv.setContentsMargins(14, 8, 14, 8)
         self.tree_detail = QLabel("")
@@ -3297,6 +3311,7 @@ class ForgeDockWindow(QMainWindow):
 
         self._tree_data = None
         self._tree_current_leaf = None
+        self._apply_tree_view_chrome()
         self._load_tree_data_contract()
         return page
 
@@ -3329,6 +3344,7 @@ class ForgeDockWindow(QMainWindow):
         self.statusBar().showMessage(
             "技能树视图：%s" % ("架构分层（L0 COM → L1 → SH → L2 → L3 → L4）"
                             if self._tree_view() == "arch" else "能力包"))
+        self._apply_tree_view_chrome()
         self._reload_tree_data(force=True)
 
     def _load_tree_data_contract(self):
@@ -3451,6 +3467,9 @@ class ForgeDockWindow(QMainWindow):
         self.tree_canvas.set_package_filter(self.tree_pkg_combo.currentData() or "all")
 
     def _tree_heat_active(self) -> bool:
+        # 架构视图没有工具调用次数（COM 名字 / 模块文件不吃频次），热力一律不生效。
+        if self._tree_view() == "arch":
+            return False
         return bool(getattr(self, "_dev_mode", False)
                     and hasattr(self, "tree_heat_check")
                     and self.tree_heat_check.isChecked())
@@ -3533,6 +3552,72 @@ class ForgeDockWindow(QMainWindow):
                 return max(0, int(row.get("count") or 0))
         return 0
 
+    def _arch_edge_html(self, leaf) -> str:
+        """详情条第二行：该叶所属文件的跨层 import 出边 + 未登记穿透。只读，不改契约。"""
+        try:
+            info = skilltree.layer_edges_of(backend.REPO_ROOT, leaf)
+        except Exception as exc:  # noqa: BLE001
+            return "<span style='color:#7F91AD'>跨层边读取失败：%s</span>" % html_escape(str(exc))
+        if not info.get("ok"):
+            return "<span style='color:#7F91AD'>跨层边：%s</span>" % html_escape(
+                info.get("reason") or "不适用")
+        chunks = []
+        for key in skilltree.EDGE_ORDER:
+            n = int((info.get("out") or {}).get(key) or 0)
+            if not n:
+                continue
+            if key == "COM":
+                color = "#FF9E3D"
+            elif key in ("L1", "SH"):
+                color = "#42D392"
+            else:
+                color = "#B9C8DF"
+            chunks.append("<span style='color:%s'>%s %d</span>"
+                          % (color, html_escape(key), n))
+        head = ("<span style='color:#8EA3C2'>跨层出边</span> "
+                + (" · ".join(chunks) if chunks else "无"))
+        targets = info.get("targets") or []
+        if targets:
+            head += "　<span style='color:#7F91AD'>主要依赖：%s</span>" % html_escape(
+                "、".join("%s ×%d" % (m, n) for m, n in targets[:4]))
+        cats = info.get("cats") or {}
+        cats_open = info.get("catsOpen") or {}
+        base = info.get("base") or {}
+        if cats:
+            parts = []
+            for cat in sorted(cats):
+                n = int(cats[cat])
+                label = skilltree.EDGE_CAT_LABELS.get(cat, cat)
+                opened = int(cats_open.get(cat) or 0)
+                if opened:
+                    parts.append("<span style='color:#FF5C6C'>%s %d（基线 %d）</span>"
+                                 % (html_escape(label), opened, int(base.get(cat) or 0)))
+                else:
+                    parts.append("<span style='color:#7F91AD'>%s %d（已登记例外）</span>"
+                                 % (html_escape(label), n))
+            tail = "<span style='color:#8EA3C2'>边界命中</span> " + "、".join(parts)
+        else:
+            tail = "<span style='color:#42D392'>无边界命中</span>"
+        return "%s　｜　%s" % (head, tail)
+
+    def _apply_tree_view_chrome(self):
+        """按视图切换工具栏控件与图例：架构视图没有工具等级与调用频次，就不给这些控件。"""
+        arch = self._tree_view() == "arch"
+        dev = bool(getattr(self, "_dev_mode", False))
+        if hasattr(self, "tree_only_risk"):
+            self.tree_only_risk.setVisible(not arch)
+            if arch and self.tree_only_risk.isChecked():
+                self.tree_only_risk.setChecked(False)
+        for name in ("tree_heat_check", "tree_heat_mode", "tree_heat_range"):
+            if hasattr(self, name):
+                getattr(self, name).setVisible(dev and not arch)
+        if hasattr(self, "tree_legend_pkg"):
+            self.tree_legend_pkg.setVisible(not arch)
+        if hasattr(self, "tree_legend_arch"):
+            self.tree_legend_arch.setVisible(arch)
+        if hasattr(self, "tree_heat_legend"):
+            self.tree_heat_legend.setVisible(self._tree_heat_active())
+
     def _on_tree_detail(self, leaf):
         self._tree_current_leaf = leaf
         arch = (self._tree_data or {}).get("mode") == "arch"
@@ -3541,7 +3626,8 @@ class ForgeDockWindow(QMainWindow):
                 self.tree_detail.setText(
                     "树结构：分层（一级）→ 层内分组（二级）→ 模块 / 接口 / 工具（三级）。"
                     "自顶向下是 L0 原生 COM → L1 底座 sw_* → SH 共享层 → L2 语义 ops_* → "
-                    "L3 网关与契约 → L4 消费端，最底一层就是各自的细分工具；悬停看职责与规模，点击层标题可折叠。")
+                    "L3 网关与契约 → L4 消费端，最底一层就是各自的细分工具；"
+                    "点模块或 op 叶可看该文件的跨层 import 出边与边界命中，悬停看职责与规模，点击层标题可折叠。")
             else:
                 mcp = " / ".join((self._tree_data or {}).get("mcpTools") or [])
                 suffix = ("　MCP 发现入口：" + html_escape(mcp) + "（不计入技能叶）") if mcp else ""
@@ -3560,6 +3646,9 @@ class ForgeDockWindow(QMainWindow):
             doc = " ".join((leaf.get("doc") or "").split())
             if len(doc) > 200:
                 doc = doc[:199] + "…"
+            body = ("　<span style='color:#7F91AD'>%s</span>" % html_escape(path)) if path else ""
+            if leaf.get("kind") == "module":
+                body += "<br>" + self._arch_edge_html(leaf)
             self.tree_detail.setText(
                 "<b style='color:#FFFFFF;font-size:13px'>%s</b>"
                 "　<span style='color:#8EA3C2'>类型</span> %s"
@@ -3569,8 +3658,7 @@ class ForgeDockWindow(QMainWindow):
                     html_escape(leaf.get("name", "")), html_escape(kind_label),
                     html_escape(str(leaf.get("tag") or "—")),
                     html_escape(badge), html_escape(leaf.get("branch", "")),
-                    html_escape(doc or "—"),
-                    ("　<span style='color:#7F91AD'>%s</span>" % html_escape(path)) if path else "",
+                    html_escape(doc or "—"), body,
                 ))
             return
         heat_active = self._tree_heat_active()
@@ -3628,11 +3716,12 @@ class ForgeDockWindow(QMainWindow):
             "　<span style='color:#8EA3C2'>形态</span> %s"
             "　<span style='color:#8EA3C2'>等级</span> <span style='color:%s'>%s</span>"
             "　<span style='color:#8EA3C2'>%s / %s</span><br>"
-            "%s<span style='color:#B9C8DF'>%s</span>" % (
+            "%s<span style='color:#B9C8DF'>%s</span>%s" % (
                 html_escape(leaf.get("name", "")), html_escape(leaf.get("op", "")),
                 html_escape(form), st["dot"], html_escape(leaf.get("level", "")),
                 html_escape(badge), html_escape(leaf.get("branch", "")),
                 usage_html, html_escape(doc or "—"),
+                ("<br>" + self._arch_edge_html(leaf)) if arch else "",
             ))
 
     def _build_settings_page(self) -> QWidget:
@@ -4442,6 +4531,7 @@ class ForgeDockWindow(QMainWindow):
         if hasattr(self, "tree_heat_range"):
             self.tree_heat_range.setVisible(bool(self._dev_mode))
             self.tree_heat_range.setEnabled(bool(self.tree_heat_check.isChecked()))
+        self._apply_tree_view_chrome()
         self._sync_tree_usage()
         if hasattr(self, "tree_detail"):
             self._on_tree_detail(getattr(self, "_tree_current_leaf", None))
