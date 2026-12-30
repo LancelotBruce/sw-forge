@@ -20,6 +20,7 @@ import sys
 
 import capabilities
 import paths
+import sw_com
 
 _IS_WIN = os.name == "nt"
 
@@ -216,13 +217,10 @@ def check_python():
 
 
 def check_pywin32():
-    try:
-        import win32com.client  # noqa: F401
-        import pythoncom  # noqa: F401
-    except Exception as exc:  # noqa: BLE001
+    if not sw_com.com_available():
         return _mk(
             "pywin32", "fail", "PYWIN32_MISSING",
-            "缺少 pywin32（%s）" % (type(exc).__name__,),
+            "缺少 pywin32（pythoncom / win32com 无法导入）",
             "用装了 pywin32 的解释器运行桥（如 python.exe），或执行："
             "%s -m pip install pywin32" % (sys.executable or "python"),
         )

@@ -780,11 +780,7 @@ def _coerce_dispatch(value):
         return None
     if hasattr(value, "SetSaveToName") or hasattr(value, "_oleobj_"):
         return value
-    try:
-        import win32com.client
-        return win32com.client.Dispatch(value)
-    except Exception:  # noqa: BLE001
-        return value
+    return sw_com.com_coerce_dispatch(value)
 
 
 def _get_pack_and_go(extension):
@@ -800,14 +796,12 @@ def _get_pack_and_go(extension):
     try:
         ole = getattr(extension, "_oleobj_", None)
         if ole is not None:
-            import pythoncom
-            from win32com.client import VARIANT
             dispid = ole.GetIDsOfNames("GetPackAndGo")
-            output = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_DISPATCH, None)
+            output = sw_com.com_byref_dispatch()
             try:
                 ole.Invoke(
                     dispid, 0,
-                    pythoncom.DISPATCH_METHOD | pythoncom.DISPATCH_PROPERTYGET,
+                    sw_com.COM_DISPATCH_METHOD | sw_com.COM_DISPATCH_PROPERTYGET,
                     1, output)
                 package = _coerce_dispatch(output.value)
                 if package is not None:
@@ -815,9 +809,7 @@ def _get_pack_and_go(extension):
             except Exception as exc:  # noqa: BLE001
                 errors.append("byref-out: %s" % exc)
             try:
-                result = ole.InvokeTypes(
-                    dispid, 0, pythoncom.DISPATCH_METHOD,
-                    (pythoncom.VT_DISPATCH, 0), ())
+                result = sw_com.com_invoke_types(ole, dispid)
                 package = _coerce_dispatch(result)
                 if package is not None:
                     return package
@@ -826,8 +818,7 @@ def _get_pack_and_go(extension):
     except Exception as exc:  # noqa: BLE001
         errors.append("ole: %s" % exc)
     try:
-        import win32com.client.dynamic as cw_dynamic
-        dyn = cw_dynamic.DumbDispatch(getattr(extension, "_oleobj_", extension), "SldWorks.Application")
+        dyn = sw_com.com_dumb_dispatch(getattr(extension, "_oleobj_", extension), sw_com.PROGID)
         package = dyn.GetPackAndGo()
         if package is not None:
             return package

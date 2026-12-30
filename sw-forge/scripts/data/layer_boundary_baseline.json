@@ -4,7 +4,7 @@
   "measured": "2026-12-30",
   "counts": {
     "l2ToCom": 0,
-    "shToCom": 10,
+    "shToCom": 0,
     "l1ToBusinessSh": 0,
     "l1DomainBusinessSh": 7,
     "l2SameLayer": 12,

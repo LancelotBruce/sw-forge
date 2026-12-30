@@ -534,9 +534,6 @@ def _apply_capture_look(doc, app, bg, inspection, notes):
 
     if inspection:
         try:
-            import pythoncom
-            from win32com.client import VARIANT
-            arr = pythoncom.VT_ARRAY | pythoncom.VT_R8
             for b in (doc.GetBodies2(0, True) or []):
                 try:
                     m = tuple(float(v) for v in b.MaterialPropertyValues2)
@@ -547,7 +544,7 @@ def _apply_capture_look(doc, app, bg, inspection, notes):
                 state["bodies"].append((b.Name, m))
                 # 只改亮色实体（银/白色：RGB 均 > 0.85），黑芯/深色不动
                 if len(m) >= 9 and m[0] > 0.85 and m[1] > 0.85 and m[2] > 0.85:
-                    b.MaterialPropertyValues2 = VARIANT(arr, LOOK_INSPECT_TUPLE)
+                    b.MaterialPropertyValues2 = sw_com.com_array(LOOK_INSPECT_TUPLE, "r8")
                     state["inspected"] += 1
         except Exception as exc:  # noqa: BLE001
             notes.append("应用检查银材质失败（%s：%s）"
@@ -568,9 +565,6 @@ def _restore_capture_look(doc, app, state, notes):
     # 按名字从最新 GetBodies2 取实体再还原（旧 COM Body 引用可能已失效），
     # 还原后回读校验，失败会写进 notes 而不是静默留下灰色材质。
     try:
-        import pythoncom
-        from win32com.client import VARIANT
-        arr = pythoncom.VT_ARRAY | pythoncom.VT_R8
         fresh = {}
         for b in (doc.GetBodies2(0, True) or []):
             try:
@@ -585,7 +579,7 @@ def _restore_capture_look(doc, app, state, notes):
                 continue
             b = cand.pop(0)
             try:
-                b.MaterialPropertyValues2 = VARIANT(arr, m)
+                b.MaterialPropertyValues2 = sw_com.com_array(m, "r8")
             except Exception:  # noqa: BLE001
                 bad.append(name)
                 continue

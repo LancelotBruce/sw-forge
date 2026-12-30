@@ -107,6 +107,7 @@ COM_VT_R8 = _vt("VT_R8", 5)
 COM_VT_BSTR = _vt("VT_BSTR", 8)
 COM_VT_DISPATCH = _vt("VT_DISPATCH", 9)
 COM_VT_VARIANT = _vt("VT_VARIANT", 12)
+COM_VT_BYREF = _vt("VT_BYREF", 0x4000)
 COM_DISPATCH_METHOD = _vt("DISPATCH_METHOD", 1)
 COM_DISPATCH_PROPERTYGET = _vt("DISPATCH_PROPERTYGET", 2)
 
@@ -139,8 +140,14 @@ def com_array(values, kind: str = "r8"):
 
 
 def com_available() -> bool:
-    """本机有没有可用的 pythoncom（只探测，不抛）。"""
-    return pythoncom is not None
+    """本机有没有可用的 pythoncom + win32com.client（只探测，不抛）。"""
+    if pythoncom is None:
+        return False
+    try:
+        import win32com.client  # noqa: F401
+    except Exception:  # noqa: BLE001
+        return False
+    return True
 
 
 def com_type_code(name: str, default: int) -> int:
@@ -217,6 +224,37 @@ def com_load_typelib(path):
     if mod is None:
         raise SwError("缺少 pywin32：无法 LoadTypeLib")
     return mod.LoadTypeLib(str(path))
+
+
+def com_byref_dispatch():
+    """VT_BYREF|VT_DISPATCH 空值——`GetPackAndGo` / `SaveAs` 这类出参口只认这种形状。"""
+    return _require_variant()(COM_VT_BYREF | COM_VT_DISPATCH, None)
+
+
+def com_coerce_dispatch(value):
+    """把拿到的裸 COM 值包成 CDispatch；包不动就原样返回。"""
+    if value is None:
+        return None
+    try:
+        return _require_win32com().Dispatch(value)
+    except Exception:  # noqa: BLE001
+        return value
+
+
+def com_invoke_types(obj, dispid: int, ret_vt=None, arg_vts=(), *args):
+    """InvokeTypes 版按 dispid 直呼：显式声明返回类型与各参数 VT，绕开 lazy binding。"""
+    ole = _ole_of(obj)
+    if ole is None:
+        raise SwError("COM_NULL：%s 没有 IDispatch，无法 InvokeTypes" % type(obj).__name__)
+    ret = (COM_VT_DISPATCH if ret_vt is None else ret_vt, 0)
+    return ole.InvokeTypes(dispid, 0, COM_DISPATCH_METHOD, ret, tuple(arg_vts), *args)
+
+
+def com_dumb_dispatch(ole, progid=None):
+    """延迟绑定包装：不查类型库，按名字碰运气调（typelib 不可用时的兜底路径）。"""
+    _require_win32com()
+    from win32com.client import dynamic
+    return dynamic.DumbDispatch(ole, progid or PROGID)
 
 
 def com_ensure_typelib_module(guid, lcid: int, major: int, minor: int):
