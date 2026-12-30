@@ -1442,9 +1442,11 @@ class SkillTreeCanvas(QWidget):
         # 横向铺开：叶子不按视口宽换行，画布按内容自然变宽，由外层滚动区出横向拖动条。
         self._wide = False
         self._content_w = 0
-        # 架构视图列式布局：一层一列从左到右排开，层默认收纳，点层头展开。
+        # 架构视图导图式布局：层节点横排，横向往右长出分组列与叶列，层与分组默认收纳。
         self._columns = False
         self._mode = ""
+        # 架构视图里分组（层内分组）的收纳状态：键为「层::分组」，点分组节点展开叶列。
+        self._collapsed_groups: set[str] = set()
 
         self._f_root_title = _font(17, QFont.Bold)
         self._f_root_sub = _font(10)
@@ -1468,8 +1470,9 @@ class SkillTreeCanvas(QWidget):
         if columns != self._columns or mode != self._mode:
             self._columns = columns
             if columns and data:
-                # 进架构视图默认全部收纳：一排层柱先立起来，要看哪层点哪层。
+                # 进架构视图默认全部收纳：六层先横着立一排节点，要看哪层点哪层。
                 self._collapsed = {p["key"] for p in data.get("packages") or []}
+                self._collapsed_groups = set()
         self._mode = mode
         self._data = data
         self._hover_leaf = None
@@ -1575,6 +1578,7 @@ class SkillTreeCanvas(QWidget):
             self._query = q
             if q:
                 self._collapsed.clear()
+                self._collapsed_groups.clear()
             self.relayout(force=True)
 
     def set_only_risk(self, checked: bool):
@@ -1583,6 +1587,7 @@ class SkillTreeCanvas(QWidget):
             self._only_risk = checked
             if checked:
                 self._collapsed.clear()
+                self._collapsed_groups.clear()
             self.relayout(force=True)
 
     def set_package_filter(self, key: str):
@@ -1598,8 +1603,10 @@ class SkillTreeCanvas(QWidget):
             return
         if collapsed:
             self._collapsed = {p["key"] for p in self._data["packages"]}
+            self._collapsed_groups = set()
         else:
             self._collapsed.clear()
+            self._collapsed_groups.clear()
         self.relayout(force=True)
 
     # ---------------------------------------------------------------- filtering helpers
@@ -1637,26 +1644,103 @@ class SkillTreeCanvas(QWidget):
             out.append({"pkg": pkg, "branches": branches, "matched": matched})
         return out
 
-    # ---------------------------------------------------------------- layout（列式：层从左到右）
-    # 架构视图专用：一层一列，L0 → L1 → SH → L2 → L3 → L4 从左到右排开；
-    # 列默认收纳成一根窄柱（只显示层名与规模），点层头在该列里纵向展开分支与叶。
-    COL_GAP = 16.0
-    COL_COLLAPSED_W = 168.0
-    COL_EXPANDED_W = 384.0
-    COL_HEAD_H = 92.0
+    # ---------------------------------------------------------------- layout（架构视图：从左到右长的层链树）
+    # 一级＝层节点，六个层节点沿 x 方向依次排开；点层节点向右长出分组列，点分组再向右长出叶列。
+    # 联络线走圆角折线（父节点右缘 → 竖向主干 → 子节点左缘），就是思维导图那种长法。
+    MAP_GAP_LAYER = 44.0      # 层节点之间（上一层子树的右边界到下一层节点）
+    MAP_GAP_BRANCH = 26.0     # 层节点右缘 → 分组列
+    MAP_GAP_LEAF = 24.0       # 分组节点右缘 → 叶列
+    MAP_BRANCH_GAP = 10.0     # 分组节点之间的竖向间距
+    NODE_LAYER_W = 168.0
+    COL_HEAD_H = 66.0
+    NODE_BRANCH_W = 152.0
+    NODE_BRANCH_H = 34.0
+    LEAF_H = 24.0
+    LEAF_ROW_GAP = 5.0
+    LEAF_MAX_W = 208.0
+
+    def _group_key(self, layer_key: str, branch: str) -> str:
+        """分组折叠状态的键：层::分组，避免同名分组在不同层互相干扰。"""
+        return "%s::%s" % (layer_key, branch)
+
+    def _link(self, p: QPainter, x1: float, y1: float, x2: float, y2: float,
+              color: QColor, alpha: int = 90, r: float = 7.0):
+        """父节点右缘到子节点左缘的圆角折线：先横、再竖、再横。"""
+        if x2 <= x1 + 2:
+            return
+        mid = x1 + max(12.0, (x2 - x1) * 0.45)
+        dy = y2 - y1
+        path = QPainterPath(QPointF(x1, y1))
+        if abs(dy) < 2:
+            path.lineTo(x2, y2)
+        else:
+            rr = min(r, abs(dy) / 2.0)
+            sign = 1.0 if dy > 0 else -1.0
+            path.lineTo(mid - rr, y1)
+            path.quadTo(mid, y1, mid, y1 + sign * rr)
+            path.lineTo(mid, y2 - sign * rr)
+            path.quadTo(mid, y2, mid + rr, y2)
+            path.lineTo(x2, y2)
+        p.setPen(QPen(QColor(color.red(), color.green(), color.blue(), alpha), 1.3))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(path)
 
     def _relayout_columns(self, width: int):
         pad = 20.0
         root = QRectF(pad, pad, 360, 72)
+        top = root.bottom() + 26
         filtered = self._filtered_packages()
-        n = len(filtered)
-        widths = [(self.COL_COLLAPSED_W if item["pkg"]["key"] in self._collapsed
-                   else self.COL_EXPANDED_W) for item in filtered]
-        total = pad * 2 + sum(widths) + self.COL_GAP * max(0, n - 1)
+
+        # 第一遍：每层按"层节点 + 展开出来的分组列 / 叶列"量出自身需要的宽高（坐标先按层节点左上角为原点）。
+        trees = []
+        widths = []
+        for item in filtered:
+            pkg = item["pkg"]
+            expanded = pkg["key"] not in self._collapsed
+            branches_layout = []
+            tree_w = self.NODE_LAYER_W
+            tree_h = self.COL_HEAD_H
+            if expanded and item["branches"]:
+                gy = 0.0
+                gx = self.NODE_LAYER_W + self.MAP_GAP_BRANCH
+                for br in item["branches"]:
+                    gkey = self._group_key(pkg["key"], br["name"])
+                    grp_open = gkey not in self._collapsed_groups
+                    leaves = []
+                    leaf_right = 0.0
+                    if grp_open:
+                        lx = gx + self.NODE_BRANCH_W + self.MAP_GAP_LEAF
+                        ly = gy
+                        for leaf in br["leaves"]:
+                            lw = self._leaf_width(leaf, self.LEAF_MAX_W)
+                            leaves.append((leaf, QRectF(lx, ly, lw, self.LEAF_H)))
+                            leaf_right = max(leaf_right, lx + lw)
+                            ly += self.LEAF_H + self.LEAF_ROW_GAP
+                        tree_w = max(tree_w, leaf_right)
+                    block_h = max(
+                        self.NODE_BRANCH_H,
+                        (len(leaves) * (self.LEAF_H + self.LEAF_ROW_GAP) - self.LEAF_ROW_GAP)
+                        if leaves else 0.0)
+                    b_used, b_total, b_sum = self._usage_summary(br.get("allLeaves") or br["leaves"])
+                    branches_layout.append({
+                        "branch": br["name"], "desc": br.get("desc", ""), "groupKey": gkey,
+                        "total": br["total"], "visible": len(br["leaves"]),
+                        "usageUsed": b_used, "usageTotal": b_total, "usageSum": b_sum,
+                        "chip": QRectF(gx, gy, self.NODE_BRANCH_W, self.NODE_BRANCH_H),
+                        "leaves": leaves, "height": block_h, "open": grp_open,
+                    })
+                    gy += block_h + self.MAP_BRANCH_GAP
+                if branches_layout:
+                    tree_h = max(tree_h, gy - self.MAP_BRANCH_GAP)
+            trees.append({"pkg": pkg, "expanded": expanded, "branches": branches_layout})
+            widths.append(tree_w)
+
+        # 第二遍：排 x。总宽不足视口时把差额平摊进层间距，六层从左到右铺开。
+        n = len(trees)
+        gap = self.MAP_GAP_LAYER
+        total = pad * 2 + sum(widths) + gap * max(0, n - 1)
         if n and total < width:
-            # 全部收纳时六根柱子撑不满一屏，把余量摊到各列，看起来才是一排整齐的层柱。
-            extra = (width - total) / n
-            widths = [w + extra for w in widths]
+            gap += (width - total) / max(1, n - 1)
             total = float(width)
         self._content_w = int(round(total)) if n else 0
         if self._content_w > width + 1:
@@ -1664,58 +1748,39 @@ class SkillTreeCanvas(QWidget):
         else:
             self.setMinimumWidth(0)
 
-        top = root.bottom() + 24
-        head_h = self.COL_HEAD_H
         x = pad
         cols = []
-        bottom = top + head_h
-        for item, colw in zip(filtered, widths):
-            pkg = item["pkg"]
-            collapsed = pkg["key"] in self._collapsed
-            header = QRectF(x, top, colw, head_h)
-            branch_layouts = []
-            col_bottom = top + head_h
-            if not collapsed and item["branches"]:
-                leaf_w = colw - 30
-                by = top + head_h + 8
-                for br in item["branches"]:
-                    chip = QRectF(x + 10, by, colw - 20, 36)
-                    cy = chip.bottom() + 6
-                    leaves = []
-                    for leaf in br["leaves"]:
-                        lw = self._leaf_width(leaf, leaf_w)
-                        leaves.append((leaf, QRectF(x + 14, cy, lw, 24)))
-                        cy += 29.0
-                    b_used, b_total, b_sum = self._usage_summary(br.get("allLeaves") or br["leaves"])
-                    block_h = chip.height() + ((6 + len(leaves) * 29.0 - 5) if leaves else 0)
-                    branch_layouts.append({
-                        "branch": br["name"], "desc": br.get("desc", ""),
-                        "total": br["total"], "visible": len(br["leaves"]),
-                        "usageUsed": b_used, "usageTotal": b_total, "usageSum": b_sum,
-                        "chip": chip, "leaves": leaves, "height": block_h,
-                    })
-                    by = chip.top() + block_h + 10
-                col_bottom = (by - 10) + 10 if branch_layouts else top + head_h
+        bottom = top + self.COL_HEAD_H
+        for tree, tw in zip(trees, widths):
+            pkg = tree["pkg"]
+            layer_rect = QRectF(x, top, self.NODE_LAYER_W, self.COL_HEAD_H)
+            branches_abs = []
+            for bl in tree["branches"]:
+                chip = bl["chip"].translated(x, top)
+                leaves = [(leaf, r.translated(x, top)) for leaf, r in bl["leaves"]]
+                branches_abs.append(dict(bl, chip=chip, leaves=leaves))
+                bottom = max(bottom, chip.bottom() + 8)
+                for _leaf, r in leaves:
+                    bottom = max(bottom, r.bottom() + 8)
             cols.append({
-                "pkg": pkg, "rect": QRectF(x, top, colw, col_bottom - top),
-                "header": header, "collapsed": collapsed, "branches": branch_layouts,
-                "visible_total": sum(b["visible"] for b in branch_layouts),
+                "pkg": pkg, "rect": layer_rect, "header": layer_rect,
+                "collapsed": not tree["expanded"], "branches": branches_abs,
+                "visible_total": sum(b["visible"] for b in branches_abs),
             })
-            self._hits.append(("pkg", pkg["key"], header))
-            for bl in branch_layouts:
+            self._hits.append(("pkg", pkg["key"], layer_rect))
+            for bl in branches_abs:
                 self._hits.append(("branch", {
                     "pkg": pkg, "branch": bl["branch"], "desc": bl.get("desc", ""),
+                    "groupKey": bl.get("groupKey"), "open": bl.get("open", True),
                     "total": bl["total"], "usageUsed": bl.get("usageUsed", 0),
                     "usageTotal": bl.get("usageTotal", 0), "usageSum": bl.get("usageSum", 0),
                 }, bl["chip"]))
                 for leaf, lrect in bl["leaves"]:
                     self._hits.append(("leaf", leaf, lrect))
                     self._leaf_rects[leaf["name"]] = lrect
-            bottom = max(bottom, col_bottom)
-            x += colw + self.COL_GAP
+            x += tw + gap
 
         total_h = max(200, int(bottom + pad))
-        # 全收纳时内容只占上半屏，把层柱拉到可视高度，一排柱子才立得起来（窄柱变高柱）。
         view_h = 0
         parent = self.parentWidget()
         if parent is not None:
@@ -1723,13 +1788,8 @@ class SkillTreeCanvas(QWidget):
                 view_h = int(parent.height())
             except Exception:  # noqa: BLE001
                 view_h = 0
-        if cols and view_h > total_h:
+        if view_h > total_h:
             total_h = view_h
-            rail_bottom = total_h - pad
-            for col in cols:
-                want = rail_bottom - col["rect"].top()
-                if want > col["rect"].height():
-                    col["rect"].setHeight(want)
         self._layout = {
             "mode": "columns",
             "height": total_h,
@@ -2206,117 +2266,98 @@ class SkillTreeCanvas(QWidget):
             return "失败 %d/%d · 合计 %s" % (used, total, format_count(total_sum))
         return "已用 %d/%d · 累计 %s" % (used, total, format_count(total_sum))
 
+    def _paint_node(self, p: QPainter, rect: QRectF, accent: QColor, hovered: bool,
+                    badge: str, title: str, meta: str, chevron: str, compact: bool):
+        """一个导图节点：层节点（大）与分组节点（小）共用同一套画法。"""
+        self._rounded(p, rect, 10 if not compact else 8,
+                      "#14243C" if hovered else "#111B2E",
+                      QColor(accent.red(), accent.green(), accent.blue(), 170 if hovered else 95),
+                      1.2)
+        p.setPen(Qt.NoPen)
+        p.setBrush(accent)
+        p.drawRoundedRect(QRectF(rect.left() + 10, rect.top() + 9, 4, rect.height() - 18), 2, 2)
+        x0 = rect.left() + 22
+        text_w = rect.width() - 34
+        if badge:
+            bw = QFontMetrics(self._f_badge).horizontalAdvance(badge) + 14
+            badge_rect = QRectF(x0, rect.top() + 8, bw, 17)
+            self._rounded(p, badge_rect, 8, QColor(accent.red(), accent.green(), accent.blue(), 40),
+                          QColor(accent.red(), accent.green(), accent.blue(), 150), 1.0)
+            self._text(p, badge_rect, badge, self._f_badge, "#E4EDFA", Qt.AlignCenter)
+            ty = rect.top() + 28
+        else:
+            ty = rect.top() + 4
+        self._text(p, QRectF(x0, ty, text_w, 18),
+                   self._elide(title, self._f_pkg if not compact else self._f_branch, text_w),
+                   self._f_pkg if not compact else self._f_branch, "#FFFFFF")
+        if meta:
+            self._text(p, QRectF(x0, ty + 18, text_w, 14),
+                       self._elide(meta, self._f_meta_small, text_w), self._f_meta_small,
+                       "#9FB2CC")
+        if chevron:
+            self._text(p, QRectF(rect.right() - 20, rect.top() + 8, 14, 16), chevron,
+                       self._f_meta, "#8FA3BF", Qt.AlignCenter)
+
     def _paint_columns(self, p: QPainter, clip: QRectF):
-        """列式绘制：一排层柱，收纳时是窄柱（层名 + 规模），展开后列内纵向排分支与叶。"""
+        """导图式绘制：层节点横排，点开的层向右长出分组列，点开的分组再向右长出叶列。"""
         L = self._layout
         cols = L.get("columns") or []
         if L.get("empty"):
             self._text(p, QRectF(0, L["root"].bottom() + 26, self.width(), 36), L["empty"],
                        self._f_empty, self.C["muted"], Qt.AlignHCenter | Qt.AlignVCenter)
             return
-        head_h = self.COL_HEAD_H
         leaf_unit = self._data.get("leafUnit") or "个节点"
         hot = self._heatmap
         cursor = QPointF(self.mapFromGlobal(QCursor.pos()))
-        for i, col in enumerate(cols):
+        for col in cols:
             pkg = col["pkg"]
-            card = col["rect"]
-            header = col["header"]
+            node = col["rect"]
             accent = QColor(pkg["color"])
-            hovered = header.contains(cursor)
-            self._rounded(p, card, 12, "#13203A" if hovered else "#111B2E",
-                          QColor(accent.red(), accent.green(), accent.blue(), 150 if hovered else 70),
-                          1.2)
-            p.setPen(Qt.NoPen)
-            p.setBrush(accent)
-            p.drawRoundedRect(QRectF(card.left() + 12, card.top() + 10, card.width() - 24, 3), 1.5, 1.5)
-
-            badge = pkg.get("badge") or ""
-            if badge:
-                bw = QFontMetrics(self._f_badge).horizontalAdvance(badge) + 14
-                badge_rect = QRectF(card.left() + 12, card.top() + 19, bw, 18)
-                self._rounded(p, badge_rect, 9, QColor(accent.red(), accent.green(), accent.blue(), 34),
-                              QColor(accent.red(), accent.green(), accent.blue(), 140), 1.0)
-                self._text(p, badge_rect, badge, self._f_badge, "#DCE7F7", Qt.AlignCenter)
-
-            title_x = card.left() + 12
-            title_w = card.width() - 24
-            title = pkg["title"]
-            if col["collapsed"]:
-                ly = card.top() + 41
-                for ln in self._wrap_cjk(title, self._f_pkg, title_w - 10, 2):
-                    self._text(p, QRectF(title_x, ly, title_w - 10, 16), ln, self._f_pkg, "#FFFFFF")
-                    ly += 16
-                hint = self._col_heat_text(pkg, hot) or "%d %s" % (pkg["counts"]["total"], leaf_unit)
-                self._text(p, QRectF(title_x, card.top() + 74, title_w, 14),
-                           self._elide(hint, self._f_meta_small, title_w),
-                           self._f_meta_small, "#7C8FA9" if not hot else self.C["muted"])
-            else:
-                self._text(p, QRectF(title_x, card.top() + 41, title_w - 16, 20),
-                           self._elide(title, self._f_pkg, title_w - 16), self._f_pkg, "#FFFFFF")
-                self._text(p, QRectF(title_x, card.top() + 63, title_w, 15),
-                           self._elide(pkg.get("meta") or "", self._f_meta_small, title_w),
-                           self._f_meta_small, "#9FB2CC")
-                if hot:
-                    self._text(p, QRectF(title_x, card.top() + 77, title_w, 14),
-                               self._elide(self._col_heat_text(pkg, True), self._f_meta_small, title_w),
-                               self._f_meta_small, self.C["muted"])
-            self._text(p, QRectF(card.right() - 22, card.top() + 19, 14, 18),
-                       ">" if col["collapsed"] else "v", self._f_meta, "#8FA3BF", Qt.AlignCenter)
-
-            if not col["collapsed"]:
-                p.setPen(QPen(QColor("#1D2B45"), 1.0))
-                p.drawLine(QPointF(card.left() + 1, header.bottom()),
-                           QPointF(card.right() - 1, header.bottom()))
+            # 层节点 → 分组列
             if col["branches"]:
-                stem_x = card.left() + 6
-                p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 110), 1.4))
-                p.drawLine(QPointF(stem_x, col["branches"][0]["chip"].center().y()),
-                           QPointF(stem_x, col["branches"][-1]["chip"].center().y()))
+                y0 = node.center().y()
                 for bl in col["branches"]:
-                    chip = bl["chip"]
-                    if not clip.intersects(QRectF(card.left(), chip.top() - 2, card.width(),
-                                                  bl["height"] + 4)):
-                        continue
-                    cy = chip.center().y()
-                    p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 110), 1.3))
-                    p.drawLine(QPointF(stem_x, cy), QPointF(chip.left(), cy))
-                    self._rounded(p, chip, 8, "#16243A", "#2A3C5A", 1.0)
-                    tw = chip.width() - 16
-                    self._text(p, QRectF(chip.left() + 8, chip.top() + 3, tw, 16),
-                               self._elide(bl["branch"], self._f_branch, tw), self._f_branch, "#DDE8F6")
-                    if hot and bl.get("usageTotal", 0) > 0:
-                        if self._heat_mode == "failure":
-                            cnt_text = "失败 %d/%d · 合计 %s" % (
-                                bl.get("usageUsed", 0), bl.get("usageTotal", 0),
-                                format_count(bl.get("usageSum", 0)))
-                        else:
-                            cnt_text = "已用 %d/%d · 累计 %s" % (
-                                bl.get("usageUsed", 0), bl.get("usageTotal", 0),
-                                format_count(bl.get("usageSum", 0)))
-                    elif hot:
-                        cnt_text = "%d %s · 无频次" % (bl["total"], leaf_unit)
-                    elif self._query or self._only_risk:
-                        cnt_text = "匹配 %d / 总 %d" % (bl["visible"], bl["total"])
+                    self._link(p, node.right(), y0, bl["chip"].left(), bl["chip"].center().y(),
+                               accent, alpha=110)
+            hovered = node.contains(cursor)
+            meta = self._col_heat_text(pkg, hot) if hot else ""
+            if not meta:
+                meta = pkg.get("meta") if not col["collapsed"] else "%d %s" % (
+                    pkg["counts"]["total"], leaf_unit)
+            self._paint_node(p, node, accent, hovered, pkg.get("badge") or "",
+                             pkg["title"], meta, "v" if not col["collapsed"] else ">",
+                             compact=False)
+            for bl in col["branches"]:
+                chip = bl["chip"]
+                if not clip.intersects(QRectF(chip.left(), chip.top(), chip.width(),
+                                              bl["height"] + 4)):
+                    continue
+                # 分组节点 → 叶列
+                if bl["leaves"]:
+                    y1 = chip.center().y()
+                    for leaf, lr in bl["leaves"]:
+                        self._link(p, chip.right(), y1, lr.left(), lr.center().y(), accent, alpha=75)
+                if hot and bl.get("usageTotal", 0) > 0:
+                    if self._heat_mode == "failure":
+                        cnt_text = "失败 %d/%d · 合计 %s" % (
+                            bl.get("usageUsed", 0), bl.get("usageTotal", 0),
+                            format_count(bl.get("usageSum", 0)))
                     else:
-                        cnt_text = "%d %s" % (bl["total"], leaf_unit)
-                    self._text(p, QRectF(chip.left() + 8, chip.top() + 18, tw, 14),
-                               self._elide(cnt_text, self._f_branch_cnt, tw),
-                               self._f_branch_cnt, self.C["muted"])
-                    for leaf, lrect in bl["leaves"]:
-                        if clip.intersects(lrect):
-                            self._paint_leaf(p, leaf, lrect)
-
-            if i + 1 < len(cols):
-                nxt = cols[i + 1]["rect"]
-                ay = card.top() + head_h / 2
-                p.setPen(QPen(QColor("#33507C"), 1.6))
-                p.drawLine(QPointF(card.right() + 1, ay), QPointF(nxt.left() - 5, ay))
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor("#33507C"))
-                p.drawPolygon(QPolygonF([
-                    QPointF(nxt.left() - 1, ay), QPointF(nxt.left() - 8, ay - 4),
-                    QPointF(nxt.left() - 8, ay + 4)]))
+                        cnt_text = "已用 %d/%d · 累计 %s" % (
+                            bl.get("usageUsed", 0), bl.get("usageTotal", 0),
+                            format_count(bl.get("usageSum", 0)))
+                elif hot:
+                    cnt_text = "%d %s · 无频次" % (bl["total"], leaf_unit)
+                elif self._query or self._only_risk:
+                    cnt_text = "匹配 %d / 总 %d" % (bl["visible"], bl["total"])
+                else:
+                    cnt_text = "%d %s" % (bl["total"], leaf_unit)
+                self._paint_node(p, chip, accent, chip.contains(cursor), "",
+                                 bl["branch"], cnt_text, "v" if bl.get("open", True) else ">",
+                                 compact=True)
+                for leaf, lrect in bl["leaves"]:
+                    if clip.intersects(lrect):
+                        self._paint_leaf(p, leaf, lrect)
 
     def _paint_leaf(self, p: QPainter, leaf: dict, rect: QRectF):
         st = LEAF_STYLES.get(leaf["status"], LEAF_STYLES["stable"])
@@ -2506,6 +2547,18 @@ class SkillTreeCanvas(QWidget):
                     self.relayout(force=True)
                     self.detailChanged.emit(self._selected_leaf)
                     return
+                if kind == "branch":
+                    # 架构视图里点分组节点＝展开/收纳该组的叶列；能力包视图的分支节点没有这个键，点了不响应。
+                    gkey = obj.get("groupKey") if isinstance(obj, dict) else None
+                    if gkey:
+                        if gkey in self._collapsed_groups:
+                            self._collapsed_groups.discard(gkey)
+                        else:
+                            self._collapsed_groups.add(gkey)
+                        self._hover_leaf = None
+                        self.relayout(force=True)
+                        self.detailChanged.emit(self._selected_leaf)
+                        return
                 if kind == "leaf":
                     old_leaf = self._selected_leaf
                     self._selected_leaf = obj

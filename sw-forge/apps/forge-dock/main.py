@@ -3226,7 +3226,7 @@ class ForgeDockWindow(QMainWindow):
         self.tree_wide_check = QCheckBox("横向铺开")
         self.tree_wide_check.setToolTip(
             "技能叶不再按窗口宽度换行，画布按内容自然变宽，滚动区给出横向拖动条；"
-            "关掉就回到按窗口宽度换行、只上下滚。架构视图本身按列铺开，不需要这个开关")
+            "关掉就回到按窗口宽度换行、只上下滚。架构视图本身按层链横着长，不需要这个开关")
         self.tree_wide_check.toggled.connect(self._on_tree_wide_toggled)
         row1.addWidget(self.tree_wide_check)
         row1.addStretch(1)
@@ -3677,9 +3677,10 @@ class ForgeDockWindow(QMainWindow):
                         tail += ("<br><span style='color:#42D392'>数字来源：全部为本次现扫；契约快照 %s 不落后</span>"
                                  % snap.get("mtime"))
                 self.tree_detail.setText(
-                    "树结构：一层一列，从左到右依次是 L0 原生 COM → L1 底座 sw_* → SH 共享层 → "
-                    "L2 语义 ops_* → L3 网关与契约 → L4 消费端；每列默认收纳（层名 + 规模），"
-                    "点层头在该列里纵向展开分组与细分工具，再点一次收回。"
+                    "树结构：六层节点从左到右依次排开 L0 原生 COM → L1 底座 sw_* → SH 共享层 → "
+                    "L2 语义 ops_* → L3 网关与契约 → L4 消费端；层节点默认收纳（层名 + 规模），"
+                    "点层节点向右长出层内分组，点分组再向右长出模块 / 接口 / 工具叶，再点一次收回，"
+                    "展开后右侧层节点自动让位，超视口用横向拖动条。"
                     "点模块或 op 叶可看该文件的跨层 import 出边与边界命中，悬停看职责与规模。"
                     + tail)
             else:
