@@ -20,7 +20,7 @@
 | 操作系统 / 宿主 | Windows，WorkBuddy 桌面端（主进程 `WorkBuddy-app.exe`） |
 | SolidWorks | SolidWorks 2025，`SldWorks.Application.33` |
 | Python | 3.9+（64 位），已装 `pywin32`（`import win32com.client` 通过） |
-| 工具包主目录 | `<工具包主目录>\sw-forge`（v0.2.6-beta.1） |
+| 工具包主目录 | `<工具包主目录>\sw-forge`（v0.2.6-beta.2） |
 | 运行时数据根 | `<数据根>\work`（由 `%APPDATA%\sw-forge\config.json` 的 `work` 字段指定） |
 | 本地桥 | `<工具包主目录>\sw-forge\tools\sw-forge-bridge\swd.py`，监听 `127.0.0.1:47901` |
 | 可选 Dock | `<工具包主目录>\sw-forge\apps\forge-dock\main.py`（ForgeDock 0.1.3） |
@@ -161,7 +161,7 @@ WorkBuddy 的 MCP 连接器启动 `forge_mcp.py` 后（PID 即 `mcp.json` 中 `f
    - 开始页「Agent 接入」卡：占用中显示 `已接入 / WorkBuddy 占用中 · MCP PID <PID> · 技能 2/2`；待命显示 `待命`；仅配置过显示 `未连接`；宿主在线未接 MCP 显示 `待接入`。开始页每 5 s 刷新一次快照。
    - 「Agent 切换」页表格：`WorkBuddy | <MCP_PID> | 占用中/待命 | 注册心跳 + 进程扫描`，并提供「切换给 WorkBuddy」「关闭连接」按钮；「关闭连接」只终止该 Agent 的 `forge_mcp.py` 进程，不影响 WorkBuddy 主程序。
 
-识别代码分布在三处（v0.2.6-beta.1 已补齐）：
+识别代码分布在三处（v0.2.6-beta.2 已补齐）：
 
 | 文件 | 位置 | 改动 |
 | --- | --- | --- |

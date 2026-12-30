@@ -55,7 +55,7 @@ import capabilities  # noqa: E402
 import support_levels  # noqa: E402
 import recovery_policy  # noqa: E402
 
-VERSION = "0.2.6-beta.1"
+VERSION = "0.2.6-beta.2"
 
 
 def log(text):

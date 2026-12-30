@@ -1,3 +1,7 @@
+## [0.2.6-beta.2] 2026-12-31（beta 预发布）
+
+- 预发布打包：包含 `v0.2.6-beta.1` 之后的改动（ForgeDock 架构树与特征树忙态修复、FloW 实战缺口统一推进、发版前统一脱敏与工具计数同步等）；仍标注“未验收/未实机/待补验”的条目按 beta 口径先行提供。正式版 `0.2.6` 待补验后发布。
+
 ## [未发布] 2026-12-30（T42 延伸：verify_delivery 支持工程图 `.SLDDRW` 关闭重开复核）
 
 - 新增 `packages/core/py/drawing_delivery.py`（工程图交付重开辅助，schema `sw-forge.drawing-verify.v1`）：`take_snapshot` 采集当前图纸尺寸（名称/`valueMm`/`dimType`/`Prefix`/`Suffix`/`GetText(0)` 整条文字/`textMm` + `<MOD-...>` token）与视图清单/轮廓/比例；`compare_snapshots` 纯函数比对重开前后快照，输出 `drawing_dimension_count_match`/`names_match`/`text_match`/`value_match`/`position_match`/`raw_tokens_absent`/`drawing_views_match`；`run_drawing_review` 重开后调用 `drawing_review.review_drawing`，`summarize_review` 压成回执摘要。

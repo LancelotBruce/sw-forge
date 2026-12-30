@@ -1,6 +1,6 @@
 {
   "name": "sw-forge-mesh",
-  "version": "0.2.6-beta.1",
+  "version": "0.2.6-beta.2",
   "description": "SOLIDWORKS 网格与逆向：STL 导入、网格体识别与统计、网格拟合曲面、偏差核对。需要 sw-forge 核心包提供通道。",
   "type": "module",
   "main": "index.js",
