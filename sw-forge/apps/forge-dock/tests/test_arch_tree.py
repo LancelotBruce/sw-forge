@@ -244,6 +244,7 @@ def main() -> int:
     check(canvas.minimumWidth() == 0, "全收纳时宽度不超视口，不该抬 minimumWidth：%d"
           % canvas.minimumWidth())
     check(canvas.height() < 800, "全收纳时画布不该很高：%d" % canvas.height())
+    check(canvas.height() <= 540, "全收纳六层应在典型视口高度内完整显示：%d" % canvas.height())
     collapsed_w = canvas.content_width()
     check(collapsed_w <= 1280 + 2, "全收纳时内容宽应压进视口：%d" % collapsed_w)
 
