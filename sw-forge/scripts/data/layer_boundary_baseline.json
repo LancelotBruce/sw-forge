@@ -1,13 +1,87 @@
 {
   "schema": "sw-forge-layer-boundary/1",
-  "note": "分层边界棘轮基线：只许降不许升；下调时跑 python scripts/contract.py --boundary-adopt",
+  "note": "分层边界棘轮基线：只许降不许升；下调时跑 python scripts/contract.py --boundary-adopt（只许收紧）。whitelist 是登记过的例外，条目失效会报错。",
   "measured": "2026-12-30",
   "counts": {
     "l2ToCom": 0,
     "shToCom": 0,
     "l1ToBusinessSh": 0,
     "l1DomainBusinessSh": 7,
-    "l2SameLayer": 12,
+    "l2SameLayer": 0,
     "gwCrossLayer": 2
-  }
+  },
+  "whitelist": [
+    {
+      "cat": "l2SameLayer",
+      "site": "packages/core/py/ops_delivery.py:498",
+      "mod": "ops_document",
+      "reason": "文档收尾：交付流程读完图后回写文档状态"
+    },
+    {
+      "cat": "l2SameLayer",
+      "site": "packages/core/py/ops_delivery.py:700",
+      "mod": "ops_diag",
+      "reason": "交付复核复用 diag 的着色/样式快照"
+    },
+    {
+      "cat": "l2SameLayer",
+      "site": "packages/core/py/ops_delivery.py:1838",
+      "mod": "ops_document",
+      "reason": "交付审计回读文档树"
+    },
+    {
+      "cat": "l2SameLayer",
+      "site": "packages/core/py/ops_document.py:1059",
+      "mod": "ops_delivery",
+      "reason": "保存后触发出货校验（与 ops_delivery 双向，拆开要动两边生命周期）"
+    },
+    {
+      "cat": "l2SameLayer",
+      "site": "packages/core/py/ops_final_rebuild.py:1098",
+      "mod": "ops_document",
+      "reason": "定稿重建收尾走文档关闭/重开"
+    },
+    {
+      "cat": "l2SameLayer",
+      "site": "packages/core/py/ops_final_rebuild.py:1110",
+      "mod": "ops_retention",
+      "reason": "重建后按保留策略清理中间件"
+    },
+    {
+      "cat": "l2SameLayer",
+      "site": "packages/core/py/ops_motion.py:25",
+      "mod": "ops_assembly",
+      "reason": "运动算例直接借装配原语（同域）"
+    },
+    {
+      "cat": "l2SameLayer",
+      "site": "packages/core/py/ops_view.py:29",
+      "mod": "ops_diag",
+      "reason": "视觉样式状态机 color_gate"
+    },
+    {
+      "cat": "l2SameLayer",
+      "site": "packages/core/py/ops_view.py:158",
+      "mod": "ops_diag",
+      "reason": "视觉样式状态机 diag_tint"
+    },
+    {
+      "cat": "l2SameLayer",
+      "site": "packages/core/py/ops_view.py:180",
+      "mod": "ops_diag",
+      "reason": "视觉样式状态机 restore_style_state"
+    },
+    {
+      "cat": "l2SameLayer",
+      "site": "packages/feature/py/ops_feature.py:8140",
+      "mod": "ops_aux",
+      "reason": "只借 _unused_reference_geometry 判未用参考（同域）"
+    },
+    {
+      "cat": "l2SameLayer",
+      "site": "packages/feature/py/ops_hole_wizard.py:165",
+      "mod": "ops_hole_std",
+      "reason": "借 GB 孔标准表（同域，带 noqa: F401）"
+    }
+  ]
 }

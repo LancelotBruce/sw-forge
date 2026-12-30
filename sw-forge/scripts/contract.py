@@ -36,6 +36,7 @@ TOOLS_REL = "TOOLS.md"
 SKILL_REL = os.path.join("docs", "skills", "sw-forge", "SKILL.md")
 MCP_PY_REL = os.path.join("packages", "core", "py", "forge_mcp.py")
 SUPPORT_REL = os.path.join("packages", "core", "py", "support_levels.py")
+DOMAINS_REL = os.path.join("packages", "core", "py", "capability_domains.py")
 SUPPORT_LEVELS = ("stable", "beta", "experimental", "planned", "deprecated")
 SUPPORT_START = "<!-- support-levels:start -->"
 SUPPORT_END = "<!-- support-levels:end -->"
@@ -302,6 +303,82 @@ def support_summary_block(contract):
         lines.append("> 非 stable：%s。" % "、".join("`%s`(%s)" % (k, v.get("level")) for k, v in non.items()))
     lines.append(SUPPORT_END)
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- 能力域 → 后端（S3）
+
+def load_domains_module(repo, problems):
+    """加载 packages/core/py/capability_domains.py（纯标准库、无副作用）。"""
+    path = os.path.join(repo, DOMAINS_REL)
+    if not os.path.isfile(path):
+        problems.append("capability_domains.py 不存在（%s）" % DOMAINS_REL)
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("swforge_capability_domains_contract", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception as exc:  # noqa: BLE001
+        problems.append("capability_domains.py 加载失败：%s" % exc)
+        return None
+    domains = getattr(module, "DOMAINS", None)
+    if not isinstance(domains, dict) or not domains:
+        problems.append("capability_domains.py：DOMAINS 必须是非空 dict")
+        return None
+    return module
+
+
+def attach_domains(contract, module, problems):
+    """把「能力域 → 后端」写进 contract，并强制每个 op 恰好归一个域。
+
+    后端不是手写的：域的 ops 拿去反查 `ops_*.py` 的实际位置，得出所属包与文件。
+    """
+    domains = module.DOMAINS
+    order = list(getattr(module, "DOMAIN_ORDER", ()) or ()) or list(domains)
+    stray = [n for n in order if n not in domains]
+    if stray:
+        problems.append("capability_domains.py：DOMAIN_ORDER 里有未定义的能力域：%s" % "、".join(stray))
+    ops = {o["name"]: o for o in contract.get("ops") or []}
+    owner = {}
+    rows = []
+    for name in order:
+        spec = domains.get(name)
+        if spec is None:
+            continue
+        if not isinstance(spec, dict):
+            problems.append("capability_domains.py：%s 的值必须是对象" % name)
+            continue
+        names = spec.get("ops")
+        if not isinstance(names, list) or not names:
+            problems.append("capability_domains.py：%s 的 ops 必须是非空数组" % name)
+            continue
+        unknown = [n for n in names if n not in ops]
+        if unknown:
+            problems.append("capability_domains.py：%s 点了不存在的 op：%s" % (name, "、".join(unknown)))
+        dup = [n for n in names if n in owner]
+        if dup:
+            problems.append("capability_domains.py：op 重复归属：%s" % "、".join(
+                "%s（%s 与 %s）" % (n, owner[n], name) for n in dup))
+        for n in names:
+            if n in ops:
+                owner.setdefault(n, name)
+        kept = [n for n in names if n in ops]
+        rows.append({
+            "name": name,
+            "desc": str(spec.get("desc") or "").strip(),
+            "opCount": len(kept),
+            "packages": sorted({ops[n]["package"] for n in kept}),
+            "files": sorted({ops[n]["file"] for n in kept}),
+            "ops": kept,
+        })
+    uncovered = sorted(set(ops) - set(owner))
+    if uncovered:
+        problems.append("能力域未覆盖 %d 个 op：%s" % (
+            len(uncovered), "、".join(uncovered[:20]) + ("…" if len(uncovered) > 20 else "")))
+    contract["domains"] = {
+        "source": DOMAINS_REL.replace("\\", "/"),
+        "counts": {"domains": len(rows), "opsCovered": len(owner), "opsTotal": len(ops)},
+        "items": rows,
+    }
 
 
 def check_or_sync_support_block(repo, rel, contract, sync, problems):
@@ -704,8 +781,12 @@ def _import_sites(path):
     return out
 
 
-def scan_boundaries(repo):
-    """扫 import，统计 5 类边界穿透的处数与逐点明细（相对路径:行号）。"""
+def scan_boundaries(repo, whitelist=()):
+    """扫 import，统计边界穿透的处数与逐点明细（相对路径:行号）。
+
+    whitelist 里的点（`site` + 可选 `mod` + `cat`）从计数里摘掉——它们是**登记过的例外**，
+    不是靠调高基线放行的。摘不掉的白名单条目会被判为失效，避免名单长毛。
+    """
     files, layers = scan_layers(repo)
     detail = {cat: [] for cat in BOUNDARY_CATS}
     for path in files:
@@ -730,53 +811,97 @@ def scan_boundaries(repo):
             else:
                 continue
             detail[cat].append("%s:%d %s" % (rel, lineno, mod))
-    return {"counts": {cat: len(detail[cat]) for cat in BOUNDARY_CATS}, "detail": detail}
+
+    keys = {}
+    for item in whitelist or ():
+        if not isinstance(item, dict):
+            continue
+        cat = item.get("cat")
+        site = str(item.get("site") or "").strip()
+        mod = str(item.get("mod") or "").strip()
+        if cat in BOUNDARY_CATS and site:
+            keys["%s %s" % (site, mod) if mod else site] = item
+    used = set()
+    if keys:
+        for cat in BOUNDARY_CATS:
+            kept = []
+            for entry in detail[cat]:
+                if entry in keys:
+                    used.add(entry)
+                else:
+                    kept.append(entry)
+            detail[cat] = kept
+    return {
+        "counts": {cat: len(detail[cat]) for cat in BOUNDARY_CATS},
+        "detail": detail,
+        "whitelistUsed": sorted(used),
+        "staleWhitelist": sorted(set(keys) - used),
+    }
 
 
-def load_boundary(repo):
+def load_boundary_base(repo):
+    """读基线整份：counts + whitelist（白名单是登记过的例外，只许减少）。"""
     path = os.path.join(repo, BOUNDARY_REL)
     if not os.path.isfile(path):
         return None
     try:
-        counts = json.loads(read_text(path)).get("counts") or {}
-        return {cat: int(counts[cat]) for cat in BOUNDARY_CATS}
-    except (ValueError, KeyError, TypeError):
+        data = json.loads(read_text(path))
+    except ValueError:
         return None
+    counts = data.get("counts") or {}
+    try:
+        counts = {cat: int(counts[cat]) for cat in BOUNDARY_CATS}
+    except (KeyError, TypeError, ValueError):
+        return None
+    wl = data.get("whitelist") or []
+    return {"counts": counts, "whitelist": [w for w in wl if isinstance(w, dict)]}
 
 
-def write_boundary(repo, counts):
+def load_boundary(repo):
+    base = load_boundary_base(repo)
+    return None if base is None else base["counts"]
+
+
+def write_boundary(repo, counts, whitelist=None):
     path = os.path.join(repo, BOUNDARY_REL)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    write_text(path, json.dumps({
+    data = {
         "schema": "sw-forge-layer-boundary/1",
-        "note": "分层边界棘轮基线：只许降不许升；下调时跑 python scripts/contract.py --boundary-adopt",
+        "note": "分层边界棘轮基线：只许降不许升；下调时跑 python scripts/contract.py "
+                "--boundary-adopt（只许收紧）。whitelist 是登记过的例外，条目失效会报错。",
         "measured": "2026-12-30",
         "counts": {cat: counts[cat] for cat in BOUNDARY_CATS},
-    }, ensure_ascii=False, indent=2) + "\n")
+    }
+    if whitelist:
+        data["whitelist"] = whitelist
+    write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
 def check_boundary(repo, problems, adopt=False):
-    """基线缺失→建/报错；adopt 只许下调；校验模式超基线即 problem。"""
-    cur = scan_boundaries(repo)
-    base = load_boundary(repo)
+    """基线缺失→建/报错；adopt 只许下调；校验模式超基线即 problem（白名单先摘）。"""
+    base = load_boundary_base(repo)
+    whitelist = base["whitelist"] if base else []
+    cur = scan_boundaries(repo, whitelist)
+    for stale in cur["staleWhitelist"]:
+        problems.append("边界白名单失效（该处 import 已不存在，删掉这条再跑）：%s" % stale)
     if base is None:
         if adopt:
-            write_boundary(repo, cur["counts"])
+            write_boundary(repo, cur["counts"], whitelist)
             return cur, "建立基线"
         problems.append("分层边界基线缺失：跑 python scripts/contract.py --boundary-adopt 建立一次基线")
         return cur, None
     if adopt:
-        raised = [cat for cat in BOUNDARY_CATS if cur["counts"][cat] > base[cat]]
+        raised = [cat for cat in BOUNDARY_CATS if cur["counts"][cat] > base["counts"][cat]]
         if raised:
             problems.append("拒绝上调边界基线（%s 当前值大于基线）：边界只能收紧不能放松"
                             % "、".join(BOUNDARY_LABELS[c] for c in raised))
             return cur, "拒绝上调"
-        write_boundary(repo, cur["counts"])
+        write_boundary(repo, cur["counts"], whitelist)
         return cur, "基线已下调"
-    over = [cat for cat in BOUNDARY_CATS if cur["counts"][cat] > base[cat]]
+    over = [cat for cat in BOUNDARY_CATS if cur["counts"][cat] > base["counts"][cat]]
     for cat in over:
         problems.append("分层边界退化 %s：%d > 基线 %d（明细见 --json 的 boundary 段）"
-                        % (BOUNDARY_LABELS[cat], cur["counts"][cat], base[cat]))
+                        % (BOUNDARY_LABELS[cat], cur["counts"][cat], base["counts"][cat]))
     return cur, ("超出基线" if over else "一致")
 
 
@@ -814,6 +939,15 @@ def main():
         else:
             attach_support(contract, table)
 
+    # 0.5) 能力域单表（S3）：每个 op 恰好归一个域，后端由 op 反查，漏归/重归当场红。
+    domains_mod = load_domains_module(repo, problems)
+    domains_ok = domains_mod is not None
+    if domains_ok:
+        before = len(problems)
+        attach_domains(contract, domains_mod, problems)
+        if len(problems) != before:
+            domains_ok = False
+
     # 1) contract.json
     cpath = os.path.join(repo, CONTRACT_REL)
     old = None
@@ -825,7 +959,7 @@ def main():
             if not args.sync:
                 problems.append("contract.json 解析失败：%s" % e)
     if old != contract:
-        if args.sync and support_ok:
+        if args.sync and support_ok and domains_ok:
             write_text(cpath, json.dumps(contract, ensure_ascii=False, indent=2) + "\n")
             actions.append("已写 contract.json（工具 %d / op %d / MCP %d / 只有 op %d）" % (
                 contract["counts"]["tools"], contract["counts"]["ops"],
@@ -877,6 +1011,10 @@ def main():
                 " / ".join("%s %d" % (lv, t.get(lv, 0)) for lv in SUPPORT_LEVELS if t.get(lv, 0)),
                 " / ".join("%s %d" % (lv, o.get(lv, 0)) for lv in SUPPORT_LEVELS if o.get(lv, 0)),
                 len(sup.get("nonStable") or {})))
+        dom = contract.get("domains")
+        if dom:
+            dc = dom["counts"]
+            print("能力域：%d 个 · op 覆盖 %d/%d" % (dc["domains"], dc["opsCovered"], dc["opsTotal"]))
         bc = boundary["counts"]
         print("分层边界：%s（%s）" % (
             " · ".join("%s %d" % (BOUNDARY_LABELS[cat], bc[cat]) for cat in BOUNDARY_CATS),
