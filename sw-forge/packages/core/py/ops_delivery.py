@@ -1155,6 +1155,40 @@ def _empty_result(action, run="", reason=""):
     return info
 
 
+def _pick_audit_run_by_doc(doc, limit=10):
+    """共享桥上不指定 run 时，优先挑最近一个真正包含目标文档操作的 run。
+
+    默认取最新 run 会被并行会话新建的空 run/别家 run 干扰：审计只看最新 run
+    会报 AUDIT_SCOPE_NOT_FOUND 或误读。显式传 run 时仍完全按 run 走。
+    """
+    text = str(doc or "").strip()
+    if not text:
+        return ""
+    name_key = _doc_key_from_ref(text)
+    title_key = "title:" + text.lower()
+    try:
+        items = recorder.runs(max(1, int(limit or 10))) or []
+    except Exception:  # noqa: BLE001
+        return ""
+    for item in items:
+        rid = str(item.get("run") or "").strip() if isinstance(item, dict) else ""
+        if not rid:
+            continue
+        try:
+            bundle = recorder.read(run=rid)
+        except Exception:  # noqa: BLE001
+            continue
+        for row in bundle.get("records") or []:
+            if not isinstance(row, dict) or row.get("kind") != "op":
+                continue
+            if str(row.get("op") or "") in _SELF_OPS:
+                continue
+            key = _row_doc_key(row)
+            if key and (key == name_key or key == title_key):
+                return rid
+    return ""
+
+
 def _audit(run="", doc=""):
     try:
         recent = recorder.runs(1)
@@ -1162,8 +1196,11 @@ def _audit(run="", doc=""):
         recent = []
     if not recent:
         return _empty_result("audit", run=run)
+    run_token = str(run or "").strip()
+    if not run_token and str(doc or "").strip():
+        run_token = _pick_audit_run_by_doc(doc)
     try:
-        bundle = recorder.read(run=run) if str(run or "").strip() else recorder.read()
+        bundle = recorder.read(run=run_token) if run_token else recorder.read()
     except recorder.IOException as exc:
         _bad(str(exc))
     resolved = bundle.get("run") or ""

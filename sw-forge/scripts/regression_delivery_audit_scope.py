@@ -233,6 +233,42 @@ def test_recorder_attributes_failed_op_and_prefers_args_doc():
            "失败且无 args.doc 时应尽力取活动文档兜底并记 targetDoc")
 
 
+def test_audit_without_run_picks_matching_doc_run():
+    """共享桥不传 run：最新 run 是别家/空 run 时，应挑最近包含目标文档的 run。"""
+    target_records = [
+        {"kind": "session", "seq": 1, "t": "2026-12-30 15:50:00"},
+        op_row(2, "build", res={"created": [{"step": 1, "name": "凸台-拉伸1"}]}, target_key=KEY_A),
+        op_row(3, "save", res={"path": DOC_A, "bytes": 10,
+                               "receipt": {"sha256": SHA, "size": 10, "mtime": 1}}, target_key=KEY_A),
+        verify_ok(4),
+    ]
+    newer_other = [
+        {"kind": "session", "seq": 1, "t": "2026-12-30 15:55:00"},
+        op_row(2, "ref_trace", res={"ok": True}, target_key="name:other_part.sldprt",
+               doc="other_part.SLDPRT"),
+    ]
+    runs_map = {"run-old-target": target_records, "run-new-other": newer_other}
+    orig_runs, orig_read, orig_disk = (
+        ops_delivery.recorder.runs, ops_delivery.recorder.read, ops_delivery._disk_facts)
+    try:
+        ops_delivery.recorder.runs = lambda limit=1: [
+            {"run": "run-new-other"}, {"run": "run-old-target"}]
+        ops_delivery.recorder.read = lambda run="": {
+            "run": run or "run-new-other", "records": runs_map.get(run or "run-new-other", [])}
+        ops_delivery._disk_facts = lambda path: {
+            "path": path, "size": 10, "mtime": 1, "sha256": SHA,
+        }
+        res = ops_delivery.delivery_audit({"action": "audit", "doc": DOC_A})
+    finally:
+        ops_delivery.recorder.runs = orig_runs
+        ops_delivery.recorder.read = orig_read
+        ops_delivery._disk_facts = orig_disk
+    expect(res.get("run") == "run-old-target", "应跳到最近包含目标文档的 run，不误审计更新的别家 run")
+    expect(res["scope"]["docKey"] == KEY_A, "目标文档归属键应命中")
+    fresh = next(c for c in res["checks"] if c["id"] == "fresh_verify")
+    expect(fresh["status"] == "fresh", "目标 run 的 verify 应被正确读取并判 fresh")
+
+
 def main():
     test_cross_doc_and_unattributed_failures_isolated()
     test_own_retry_resolved_via_target_doc_key()
@@ -240,7 +276,8 @@ def main():
     test_diag_tint_isolated_per_doc()
     test_explicit_missing_scope_not_found()
     test_recorder_attributes_failed_op_and_prefers_args_doc()
-    print("PASS regression_delivery_audit_scope: 6 项（跨文档/无归属隔离、重试消解、他件真实失败检出、诊断色隔离、scope 未命中阻断、录制归属）")
+    test_audit_without_run_picks_matching_doc_run()
+    print("PASS regression_delivery_audit_scope: 7 项（跨文档/无归属隔离、重试消解、他件真实失败检出、诊断色隔离、scope 未命中阻断、录制归属、无 run 按 doc 选 run）")
 
 
 if __name__ == "__main__":
