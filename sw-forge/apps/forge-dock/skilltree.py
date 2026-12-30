@@ -2354,8 +2354,12 @@ class SkillTreeCanvas(QWidget):
                              compact=False)
             for bl in col["branches"]:
                 chip = bl["chip"]
-                if not clip.intersects(QRectF(chip.left(), chip.top(), chip.width(),
-                                              bl["height"] + 4)):
+                # 可见性判定必须覆盖整块子树（分组 + 右侧叶列）：只按分组宽度判定时，
+                # 悬停/选中叶触发的局部重绘会被整块跳过，叶节点背景被擦掉后“隐身”。
+                block_rect = QRectF(chip.left(), chip.top(), chip.width(), bl["height"] + 4)
+                for _leaf, lr in bl["leaves"]:
+                    block_rect = block_rect.united(lr)
+                if not clip.intersects(block_rect):
                     continue
                 # 分组节点 → 叶列
                 if bl["leaves"]:

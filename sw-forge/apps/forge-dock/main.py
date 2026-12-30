@@ -3390,10 +3390,25 @@ class ForgeDockWindow(QMainWindow):
 
         detail_card = QFrame()
         detail_card.setObjectName("card")
-        detail_card.setFixedWidth(340)
+        detail_card.setFixedWidth(320)
         dv = QVBoxLayout(detail_card)
-        dv.setContentsMargins(14, 10, 14, 10)
-        dv.setSpacing(6)
+        dv.setContentsMargins(16, 14, 16, 14)
+        dv.setSpacing(10)
+        dhead = QHBoxLayout()
+        dhead.setSpacing(8)
+        dbar = QFrame()
+        dbar.setFixedSize(3, 14)
+        dbar.setStyleSheet("background:#FF7A1A; border:none; border-radius:1px;")
+        self.tree_detail_title = QLabel("架构视图说明")
+        self.tree_detail_title.setStyleSheet("font-size:13px; font-weight:800; color:#E8F0FB;")
+        dhead.addWidget(dbar)
+        dhead.addWidget(self.tree_detail_title)
+        dhead.addStretch(1)
+        dv.addLayout(dhead)
+        dline = QFrame()
+        dline.setFrameShape(QFrame.HLine)
+        dline.setStyleSheet("background:#23324D; border:none; max-height:1px;")
+        dv.addWidget(dline)
         self.tree_detail = QLabel("")
         self.tree_detail.setTextFormat(Qt.RichText)
         self.tree_detail.setWordWrap(True)
@@ -3769,6 +3784,13 @@ class ForgeDockWindow(QMainWindow):
     def _on_tree_detail(self, leaf):
         self._tree_current_leaf = leaf
         arch = (self._tree_data or {}).get("mode") == "arch"
+        if hasattr(self, "tree_detail_title"):
+            if not leaf:
+                self.tree_detail_title.setText("架构视图说明" if arch else "能力包视图说明")
+            elif arch:
+                self.tree_detail_title.setText("节点详情")
+            else:
+                self.tree_detail_title.setText("技能详情")
         if not leaf:
             if arch:
                 cov = (self._tree_data or {}).get("coverage") or {}
@@ -3793,19 +3815,24 @@ class ForgeDockWindow(QMainWindow):
                     else:
                         tail += ("<br><span style='color:#42D392'>数字来源：全部为本次现扫；契约快照 %s 不落后</span>"
                                  % snap.get("mtime"))
+                tail_body = tail[4:] if tail.startswith("<br>") else tail
                 self.tree_detail.setText(
-                    "树结构：六层节点在左侧对齐上下排列成链 L0 原生 COM → L1 底座 sw_* → SH 共享层 → "
-                    "L2 语义 ops_* → L3 网关与契约 → L4 消费端；层节点默认收纳（层名 + 规模），"
-                    "点层节点在右侧长出层内分组，点分组再向右长出模块 / 接口 / 工具叶，再点一次收回，"
-                    "展开后下方层节点自动下移让位，超视口用滚动条。"
+                    "<div style='line-height:165%'>"
+                    "<span style='color:#8FA3BF'>六层节点</span>　在左侧对齐纵向排列成链："
+                    "L0 原生 COM → L1 底座 sw_* → SH 共享层 → L2 语义 ops_* → L3 网关与契约 → L4 消费端。<br>"
+                    "<span style='color:#8FA3BF'>默认收纳</span>（层名 + 规模）；点层节点在右侧长出层内分组，"
+                    "点分组再向右长出模块 / 接口 / 工具叶，再点一次收回；"
+                    "展开后下方层节点自动下移让位，超出视口用滚动条。<br>"
                     "点模块或 op 叶可看该文件的跨层 import 出边与边界命中，悬停看职责与规模。"
-                    + tail)
+                    "<br><br>" + tail_body + "</div>")
             else:
                 mcp = " / ".join((self._tree_data or {}).get("mcpTools") or [])
-                suffix = ("　MCP 发现入口：" + html_escape(mcp) + "（不计入技能叶）") if mcp else ""
+                suffix = ("<br>MCP 发现入口：" + html_escape(mcp) + "（不计入技能叶）") if mcp else ""
                 self.tree_detail.setText(
-                    "树结构：能力包（一级）→ 中文用途分组（二级）→ 技能叶（工具名 / op）。"
-                    "悬停分组可看用途说明；悬停或点击技能叶查看 op、形态、等级与说明；点击能力包标题可折叠。" + suffix)
+                    "<div style='line-height:165%'>"
+                    "<span style='color:#8FA3BF'>树结构</span>　能力包（一级）→ 中文用途分组（二级）→ 技能叶（工具名 / op）。<br>"
+                    "悬停分组可看用途说明；悬停或点击技能叶查看 op、形态、等级与说明；点击能力包标题可折叠。"
+                    + suffix + "</div>")
             return
         if arch and leaf.get("kind") in ("com", "module", "segment"):
             kind_label = {"com": "COM 名字", "module": "模块", "segment": "契约段"}.get(leaf.get("kind"), "节点")
@@ -3825,11 +3852,12 @@ class ForgeDockWindow(QMainWindow):
                 body += ("<br><span style='color:#7F91AD'>频次：这类叶没有调用统计"
                          "（usagestats 记的是 op 名，只有 op 叶与工具叶参与热力）</span>")
             self.tree_detail.setText(
+                "<div style='line-height:160%'>"
                 "<b style='color:#FFFFFF;font-size:13px'>%s</b>"
-                "　<span style='color:#8EA3C2'>类型</span> %s"
-                "　<span style='color:#8EA3C2'>规模</span> %s"
-                "　<span style='color:#8EA3C2'>%s / %s</span><br>"
-                "<span style='color:#B9C8DF'>%s</span>%s" % (
+                "<span style='color:#8EA3C2'>　类型</span> %s"
+                "<span style='color:#8EA3C2'>　规模</span> %s"
+                "<span style='color:#8EA3C2'>　%s / %s</span><br>"
+                "<span style='color:#B9C8DF'>%s</span>%s</div>" % (
                     html_escape(leaf.get("name", "")), html_escape(kind_label),
                     html_escape(str(leaf.get("tag") or "—")),
                     html_escape(badge), html_escape(leaf.get("branch", "")),
@@ -3886,12 +3914,13 @@ class ForgeDockWindow(QMainWindow):
                 usage_html += "　<span style='color:#7F91AD'>失败/拦截 0 次</span>"
             usage_html += "　"
         self.tree_detail.setText(
+            "<div style='line-height:160%'>"
             "<b style='color:#FFFFFF;font-size:13px'>%s</b>"
-            "　<span style='color:#8EA3C2'>op</span> <span>%s</span>"
-            "　<span style='color:#8EA3C2'>形态</span> %s"
-            "　<span style='color:#8EA3C2'>等级</span> <span style='color:%s'>%s</span>"
-            "　<span style='color:#8EA3C2'>%s / %s</span><br>"
-            "%s<span style='color:#B9C8DF'>%s</span>%s" % (
+            "<span style='color:#8EA3C2'>　op</span> <span>%s</span>"
+            "<span style='color:#8EA3C2'>　形态</span> %s"
+            "<span style='color:#8EA3C2'>　等级</span> <span style='color:%s'>%s</span>"
+            "<span style='color:#8EA3C2'>　%s / %s</span><br>"
+            "%s<span style='color:#B9C8DF'>%s</span>%s</div>" % (
                 html_escape(leaf.get("name", "")), html_escape(leaf.get("op", "")),
                 html_escape(form), st["dot"], html_escape(leaf.get("level", "")),
                 html_escape(badge), html_escape(leaf.get("branch", "")),

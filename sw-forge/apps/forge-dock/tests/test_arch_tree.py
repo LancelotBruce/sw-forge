@@ -24,7 +24,7 @@ APPS = ROOT / "apps" / "forge-dock"
 if str(APPS) not in sys.path:
     sys.path.insert(0, str(APPS))
 
-from PySide6.QtGui import QPixmap  # noqa: E402
+from PySide6.QtGui import QPixmap, QImage, QPainter, QColor  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import skilltree  # noqa: E402
@@ -283,6 +283,16 @@ def main() -> int:
     check(not any(b["leaves"] for b in cols2b["L2"]["branches"][1:]), "同层其他分组不该跟着展开")
     first_leaf = g0["leaves"][0][1]
     check(first_leaf.left() > g0["chip"].right() + 8, "叶应排在分组节点右侧")
+    # 悬停/选中叶只重绘叶矩形时，不能因为按分组宽度判定可见性而整块跳过，否则叶会“隐身”。
+    probe = QImage(max(10, int(canvas.width())), max(10, int(canvas.height())), QImage.Format_ARGB32)
+    probe.fill(QColor("#0B1220"))
+    pprobe = QPainter(probe)
+    partial_clip = first_leaf.adjusted(-2, -2, 2, 2)
+    pprobe.setClipRect(partial_clip.toAlignedRect())
+    canvas._paint_columns(pprobe, partial_clip)
+    pprobe.end()
+    px = QColor(probe.pixel(int(first_leaf.left() + 30), int(first_leaf.center().y())))
+    check(px != QColor("#0B1220"), "叶局部重绘被跳过（点开/悬停后叶隐身）")
     max_leaf_bottom = max(r.bottom() for _lf, r in g0["leaves"])
     check(cols2b["L3"]["rect"].top() > max_leaf_bottom,
           "长出叶列后下一层要往下让位：%s vs %.1f"
