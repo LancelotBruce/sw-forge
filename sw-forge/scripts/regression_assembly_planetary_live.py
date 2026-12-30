@@ -37,11 +37,28 @@ BRIDGE = os.environ.get("SW_FORGE_BRIDGE", "http://127.0.0.1:47901").rstrip("/")
 PLANETARY_NAME = "行星齿轮箱_v1.SLDASM"
 
 
+def _bridge_work_dir():
+    """问运行中的桥"你的工作根在哪"（/health.paths.workDir）。
+
+    本机共享一份 work（当前在 E:/SW Forge/work），运行副本 D:/Forge Dock 旁边
+    没有 work 目录，所以"仓旁 work/out"在 D 侧永远是空——不能靠猜目录布局，
+    直接取运行实例的自报值，和桥/子进程用同一个数据根。
+    """
+    try:
+        with urllib.request.urlopen(BRIDGE + "/health", timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        paths = (data.get("data") or {}).get("paths") or {}
+        wd = paths.get("workDir")
+        return Path(wd) if wd else None
+    except Exception:  # noqa: BLE001 —— 桥没起时按约定继续往后找
+        return None
+
+
 def _planetary_src() -> Path:
-    """找行星齿轮箱源装配：显式 env → SW_FORGE_WORK → 仓旁 work/out → 旧沙箱路径。
+    """找行星齿轮箱源装配：显式 env → SW_FORGE_WORK → 桥自报 workDir → 仓旁 work/out → 旧沙箱。
 
     原先写死旧沙箱 work/out 下的绝对路径，那是旧沙箱的工作根；样本现在在
-    `E:/SW Forge/work/out`（仓的上一级 work），于是两条行星回归恒 FAIL
+    `E:/SW Forge/work/out`（桥的工作根），于是两条行星回归恒 FAIL
     "源装配不存在"——路径过期被当成回归失败，纯误导。
     """
     explicit = os.environ.get("SW_FORGE_PLANETARY_ASM")
@@ -51,6 +68,9 @@ def _planetary_src() -> Path:
     work_env = os.environ.get("SW_FORGE_WORK")
     if work_env:
         cands.append(Path(work_env) / "out" / PLANETARY_NAME)
+    bridge_work = _bridge_work_dir()
+    if bridge_work is not None:
+        cands.append(bridge_work / "out" / PLANETARY_NAME)
     cands.append(ROOT / "work" / "out" / PLANETARY_NAME)
     cands.append(ROOT.parents[1] / "work" / "out" / PLANETARY_NAME)  # 仓旁 work（源仓布局）
     cands.append(Path(r"C:\Temp\sw-forge\work\out") / PLANETARY_NAME)  # 旧沙箱，留作兼容

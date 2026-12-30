@@ -46,11 +46,26 @@ PLANETARY_NAME = "行星齿轮箱_v1.SLDASM"
 # 与 regression_assembly_planetary_live.py 同一口径（两条回归共用同一个样本）：
 # 原先这里写死旧沙箱路径 C:\Temp\sw-forge\work\out\...，样本实际在仓旁 work/out，
 # 于是恒 FAIL「源装配不存在」——路径过期被当成回归失败。
+def _bridge_work_dir():
+    """问运行中的桥它的工作根（/health.paths.workDir）：共享 work 不在仓旁，
+    D 侧运行副本没有 work 目录，靠猜布局找不到样本。"""
+    try:
+        with urllib.request.urlopen(BRIDGE + "/health", timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        wd = ((data.get("data") or {}).get("paths") or {}).get("workDir")
+        return Path(wd) if wd else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 _SRC_CANDIDATES = []
 if os.environ.get("SW_FORGE_PLANETARY_ASM"):
     _SRC_CANDIDATES.append(Path(os.environ["SW_FORGE_PLANETARY_ASM"]))
 if os.environ.get("SW_FORGE_WORK"):
     _SRC_CANDIDATES.append(Path(os.environ["SW_FORGE_WORK"]) / "out" / PLANETARY_NAME)
+_BW = _bridge_work_dir()
+if _BW is not None:
+    _SRC_CANDIDATES.append(_BW / "out" / PLANETARY_NAME)
 _SRC_CANDIDATES += [
     ROOT / "work" / "out" / PLANETARY_NAME,
     ROOT.parents[1] / "work" / "out" / PLANETARY_NAME,
