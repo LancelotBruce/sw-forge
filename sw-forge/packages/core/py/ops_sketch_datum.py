@@ -10,6 +10,18 @@ from doc_helpers import make_op_registry
 
 OPS, op = make_op_registry()
 
+# 2026-12-31（FloW 实战）：SW 标准基准面固定约定，随 plane 回包回显，避免把
+# front/top 的投影面猜反（本机实测 top=XZ/+Y、front=XY/+Z、right=YZ/+X）。
+STANDARD_PLANE_AXES = {
+    "front": {"plane": "XY", "normal": [0.0, 0.0, 1.0], "inPlane": ["X", "Y"]},
+    "top": {"plane": "XZ", "normal": [0.0, 1.0, 0.0], "inPlane": ["X", "Z"]},
+    "right": {"plane": "YZ", "normal": [1.0, 0.0, 0.0], "inPlane": ["Y", "Z"]},
+}
+PLANE_CONVENTION_NOTE = (
+    "SW 标准基准面约定：front=XY（法向 +Z）、top=XZ（法向 +Y）、right=YZ（法向 +X）；"
+    "偏移/旋转后的基准面以回包 axes 里的实测 u/v/n 为准"
+)
+
 
 @op
 def dimension(args):
@@ -115,15 +127,19 @@ def plane(args):
     """基准面。四种模式：
 
     创建后查重：若与已有基准面坐标系重合，回滚新面并复用已有面（回包 reused:true）。
+    回包附 standardPlaneAxes（front=XY/+Z、top=XZ/+Y、right=YZ/+X）与 coordinateConvention 说明。
     """
     doc = _target_doc(_sw(args), args)
     result = _plane_create(args)
     try:
-        return sw_com.reuse_coplanar_plane(doc, result)
+        result = sw_com.reuse_coplanar_plane(doc, result)
     except Exception as exc:  # noqa: BLE001
         if isinstance(result, dict):
             result["reuseCheckError"] = "%s: %s" % (type(exc).__name__, exc)
-        return result
+    if isinstance(result, dict):
+        result.setdefault("standardPlaneAxes", STANDARD_PLANE_AXES)
+        result.setdefault("coordinateConvention", PLANE_CONVENTION_NOTE)
+    return result
 
 
 plane.__doc__ = _plane_create.__doc__

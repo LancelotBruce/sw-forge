@@ -75,7 +75,7 @@
     },
     {
       "cat": "l2SameLayer",
-      "site": "packages/feature/py/ops_feature.py:8140",
+      "site": "packages/feature/py/ops_feature.py:8217",
       "mod": "ops_aux",
       "reason": "暂留：只借 _unused_reference_geometry 判未用参考（同域）；归位路线：把共用原语下沉到 SH 纯函数层，或把整条业务链合并成一个 op，两条都不改 COM 口径"
     },

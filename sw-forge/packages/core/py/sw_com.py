@@ -216,6 +216,7 @@ from sw_read import (
     _vnorm,
     _vsub,
     _vunit,
+    assembly_box_mm,
     custom_prop_add,
     custom_prop_delete,
     custom_prop_get,

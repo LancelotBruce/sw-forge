@@ -1326,7 +1326,8 @@ export function makeFeatureTools({ call }) {
       'angle_deg 单位是度（必须非零；正向/反向决定变形方向）。' +
       'bend_axis 是弯曲轴（面板红 X，默认 [1,0,0]）；twist_axis 是扭转轴 / 修剪面法向（面板蓝 Z，默认 [0,0,1]），两者要正交。' +
       'left_trim_mm / right_trim_mm 是两修剪面到三重轴原点的距离（正数 mm；省略 = 按实体沿 twist_axis 的精确极值自动取整件参与——bend 360° 对 trim 极敏感，务必用省略/自动或精确值）。' +
-      '例：80×5×1000 直条先 twist angle_deg 180（整件）扭成 180° 扭带，再 bend（bend_axis [0,-1,0]）angle_deg 360 弯成环 = 莫比乌斯环。',
+      '例：80×5×1000 直条先 twist angle_deg 180（整件）扭成 180° 扭带，再 bend（bend_axis [0,-1,0]）angle_deg 360 弯成环 = 莫比乌斯环。' +
+      '默认只作用 bodies[0]；多实体一起变形传 all_bodies:true 或 body_indices:[0,1,...]，回包 affectedBodies 标明实际参与实体。',
     parameters: {
       type: 'object',
       properties: {
@@ -1351,6 +1352,11 @@ export function makeFeatureTools({ call }) {
         left_trim_mm: { type: 'number', description: '左修剪面到原点的距离 mm（正数）；省略 = 自动（实体精确极值）' },
         right_trim_mm: { type: 'number', description: '右修剪面到原点的距离 mm（正数）；省略 = 自动（实体精确极值）' },
         hard_edges: { type: 'boolean', description: '粗硬边线（默认 true）' },
+        body_indices: {
+          type: 'array', items: { type: 'integer' }, minItems: 1,
+          description: '要变形的实体索引列表（0 起，GetBodies2 顺序）；默认 [0]',
+        },
+        all_bodies: { type: 'boolean', description: 'true = 选中全部实体一起变形（单特征多实体）' },
         ...docProp,
       },
       required: ['angle_deg'],
@@ -1371,6 +1377,9 @@ export function makeFeatureTools({ call }) {
           `体积 mm³：${round(d.volumeBeforeMm3)} → ${round(d.volumeMm3)}`,
         ]
         if (d.warning) lines.push(`⚠ ${d.warning}`)
+        if (Array.isArray(d.affectedBodies)) {
+          lines.push(`参与实体：${d.affectedBodies.join(', ')} / 共 ${d.bodyCount ?? '?'} 个${d.multiBody ? '（多实体单特征）' : ''}`)
+        }
         return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)

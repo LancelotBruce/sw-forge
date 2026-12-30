@@ -586,6 +586,7 @@ def view(args):
     timing["look"] = look_timing
     timing["totalMs"] = round((time.perf_counter() - _t_start) * 1000.0, 1)
     result["timing"] = timing
+    result["viewConvention"] = shot.view_convention(args.get("views"))
     return _finalize_view_data(result, gate, tint_session)
 
 # ---------------------------------------------------------------------------
@@ -628,6 +629,28 @@ def section(args):
     sw = _sw(args)
     doc = _target_doc(sw, args)
     return sw_com.section_view(doc, args)
+
+def _solid_face_total(doc, limit: int = 10_000_000) -> int:
+    """轻量数实体总面数（只读 GetFaceCount，不遍历 GetFaces/面材质）。"""
+    for visible in (True, False):
+        try:
+            bodies = list(sw_com._value(doc, "GetBodies2", 0, visible) or [])
+        except Exception:  # noqa: BLE001
+            bodies = []
+        if not bodies:
+            continue
+        total = 0
+        for body in bodies:
+            try:
+                fc = sw_com._value(body, "GetFaceCount")
+                total += max(0, int(fc or 0))
+            except Exception:  # noqa: BLE001
+                continue
+            if total >= limit:
+                return total
+        return total
+    return 0
+
 
 @op
 def capture(args):
@@ -791,6 +814,27 @@ def capture(args):
     except Exception:  # noqa: BLE001
         pass
 
+    # 大网格降级（2026-12-31 FloW 162k 面导入件 capture 300 s 超时）：
+    # 面数超阈值时不做换背景量轮廓/多轮退档，只拍 1 张降分辨率整帧。
+    mesh_faces = _solid_face_total(doc)
+    try:
+        mesh_face_limit = int(args.get("mesh_face_limit") or 30000)
+    except Exception:  # noqa: BLE001
+        mesh_face_limit = 30000
+    force_full = bool(args.get("force_full", False))
+    fast_mesh = bool(mesh_faces > 0 and mesh_faces >= mesh_face_limit and not force_full)
+    degrade_reason = ""
+    req_w, req_h = width, height
+    if fast_mesh:
+        scale = min(1.0, 1200.0 / float(max(width, height, 1)))
+        width = max(320, int(round(width * scale)))
+        height = max(240, int(round(height * scale)))
+        margin_rounds = 0
+        degrade_reason = "实体面数 %d ≥ 阈值 %d（降级抓拍，如需全量传 force_full=true）" % (
+            mesh_faces, mesh_face_limit)
+        notes.append("大网格降级：%s；渲染 %dx%d → %dx%d，跳过轮廓测量/贴边退档"
+                     % (degrade_reason, req_w, req_h, width, height))
+
     section_session = None
     tint_session = None
     section_ctx = (_TransientSection(doc, section_spec, dirty_before_section)
@@ -806,6 +850,7 @@ def capture(args):
                 zoom_out=zoom_out, margin_rounds=margin_rounds, crop=crop,
                 hide_refs=hide_refs, ref_kinds=ref_kinds, notes=notes,
                 zoom_features=zoom_features, bg=bg, inspection=inspection,
+                fast_mesh=fast_mesh, degrade_reason=degrade_reason,
             )
             if zoom_features:
                 try:
@@ -815,6 +860,15 @@ def capture(args):
     _capture_phase("capture_single_done", _started)
     data["op"] = "capture"
     data["doc"] = sw_com.doc_title(doc)
+    data["meshFaces"] = mesh_faces
+    data["meshFaceLimit"] = mesh_face_limit
+    data["captureDegraded"] = fast_mesh
+    data["degraded"] = bool(data.get("degraded") or fast_mesh)
+    if fast_mesh:
+        data["degradeReason"] = degrade_reason
+        data["requestedRenderSize"] = [req_w, req_h]
+    data["view"] = view
+    data["viewConvention"] = shot.view_convention(view)
     if auto_path:
         data["autoPath"] = True
         data["note"] = "没给 path，自动落到 %s（下次想固定位置就传 path）" % out

@@ -31,6 +31,7 @@ from sw_core import (
     DEFAULT_MATERIAL_DB,
     DOC_TYPE_NAMES,
     MM,
+    SW_DOC_ASSEMBLY,
     SW_DOC_PART,
     SwError,
     TREE_SKIP_TYPES,
@@ -1786,6 +1787,84 @@ def _cut_failure_hint(doc, cut: bool) -> str:
     return "；".join(parts)
 
 
+def _component_box_mm(comp):
+    """单个装配组件的世界包围盒（mm）。优先 IComponent2.GetBox(False, False)。
+
+    2026-12-31 按 T62 实测口径：GetBox 返回装配体坐标下的 [x1,y1,z1,x2,y2,z2]（米）。
+    隐藏组件/隐藏实体时退回 (True, False)/(False, True) 再试一次；仍读不到返回 None。
+    """
+    raw = None
+    for args in ((False, False), (True, False), (False, True)):
+        try:
+            candidate = _value(comp, "GetBox", *args)
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(candidate, (tuple, list)) and len(candidate) >= 6:
+            raw = [float(v) for v in candidate[:6]]
+            break
+    if raw is None:
+        return None
+    lo = [raw[0] / MM, raw[1] / MM, raw[2] / MM]
+    hi = [raw[3] / MM, raw[4] / MM, raw[5] / MM]
+    if any(hi[i] - lo[i] < -1e-6 for i in range(3)):
+        return None
+    return lo, hi
+
+
+def assembly_box_mm(doc, include_components: bool = False) -> dict[str, Any] | None:
+    """装配体顶层组件的世界包围盒并集（mm），可选附逐组件清单。
+
+    只读 GetComponents(True) + IComponent2.GetBox，不碰草图/基准面/参考几何；
+    抑制组件跳过。全部组件都读不到时返回 None，由调用方报 bboxError。
+    """
+    try:
+        comps = list(_value(doc, "GetComponents", True) or [])
+    except Exception:  # noqa: BLE001
+        return None
+    lo_all = [float("inf")] * 3
+    hi_all = [float("-inf")] * 3
+    rows = []
+    used = 0
+    for comp in comps:
+        try:
+            if bool(_value(comp, "IsSuppressed")):
+                continue
+        except Exception:  # noqa: BLE001
+            pass
+        pair = _component_box_mm(comp)
+        if pair is None:
+            continue
+        lo, hi = pair
+        for i in range(3):
+            lo_all[i] = min(lo_all[i], lo[i])
+            hi_all[i] = max(hi_all[i], hi[i])
+        used += 1
+        if include_components:
+            name = ""
+            for getter in ("Name2", "Name"):
+                try:
+                    name = str(_value(comp, getter) or "")
+                except Exception:  # noqa: BLE001
+                    name = ""
+                if name:
+                    break
+            rows.append({
+                "name": name or "(无名)",
+                "min_mm": [round(v, 6) for v in lo],
+                "max_mm": [round(v, 6) for v in hi],
+                "size_mm": [round(hi[i] - lo[i], 6) for i in range(3)],
+            })
+    if used == 0:
+        return None
+    box = _new_box_mm(lo_all, hi_all, "component_get_box")
+    box["componentCount"] = used
+    box["method"] = "IComponent2.GetBox"
+    box["trust"] = "component_world_box"
+    if include_components:
+        box["components"] = rows
+    return box
+
+
 def geometry_snapshot(doc, include_inertia: bool = False) -> dict[str, Any]:
     """自校验用的那一组数：体积、质量、表面积、包围盒。
 
@@ -1824,6 +1903,15 @@ def geometry_snapshot(doc, include_inertia: bool = False) -> dict[str, Any]:
                                       "该口径含草图/基准面，不可用于交付验收尺寸")
             else:
                 out["bboxError"] = "GetBodyBox/GetPartBox 都返回空（空壳零件或无实体）"
+    elif _doc_type(doc) == SW_DOC_ASSEMBLY:
+        # 装配体没有 IPartDoc.GetPartBox；按组件 IComponent2.GetBox 求并集补 bbox。
+        abox = assembly_box_mm(doc)
+        if abox is not None:
+            out["bbox"] = abox
+            out["bboxSource"] = "component_get_box"
+            out["bboxTrust"] = "component_world_box"
+        else:
+            out["bboxError"] = "装配体组件 GetBox 全部返回空（无组件或组件不可见）"
     return out
 
 

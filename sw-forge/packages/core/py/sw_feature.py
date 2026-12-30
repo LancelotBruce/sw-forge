@@ -54,6 +54,7 @@ from sw_document import (
 from sw_read import (
     _cut_failure_hint,
     _feature_key,
+    _sketch_bounds_mm,
     find_feature,
     geometry_snapshot,
     list_features,
@@ -2560,7 +2561,10 @@ def _sketch_frames(feat) -> list[dict[str, Any]]:
     t = [data[9] / MM, data[10] / MM, data[11] / MM]
     origin = [-sum(a[i][k] * t[i] for i in range(3)) for k in range(3)]
     normal = _unit([a[2][0], a[2][1], a[2][2]])
-    return [{"n": normal, "origin_mm": origin}]
+    # A 的行向量是草图 u/v/n 轴在模型里的方向（与上面 normal 取第 3 行一致）
+    u_axis = _unit([a[0][0], a[0][1], a[0][2]])
+    v_axis = _unit([a[1][0], a[1][1], a[1][2]])
+    return [{"n": normal, "origin_mm": origin, "u": u_axis, "v": v_axis}]
 
 
 def _unit(vec: list[float]) -> list[float]:
@@ -2754,6 +2758,92 @@ def _loft_face_sketch_hint(sketch_feats: list[tuple[str, Any]], limit: int = 4) 
             % (shown, more))
 
 
+def _loft_profile_preflight(doc, names: list[str]) -> dict[str, Any]:
+    """多截面 loft 的截面一致性预检（只读，不选对象不重建）。
+
+    逐张轮廓读：所在平面法向/原点、草图占用包围盒、截面中心与尺度、相邻截面
+    法向夹角与面内扭转角（接缝旋转的代理指标）。明显不可能的跳变（相邻尺度
+    超过 4 倍或中心偏移超过 2 倍截面跨度）在选对象前直接抛 LOFT_PROFILE_MISMATCH；
+    其他仅作 preflight 证据回传，不误杀渐进扭转/变径的合法放样。
+    """
+    rows: list[dict[str, Any]] = []
+    issues: list[dict[str, Any]] = []
+    for name in names:
+        feat = find_feature(doc, name)
+        row: dict[str, Any] = {"name": name}
+        frames = _sketch_frames(feat) if feat is not None else []
+        if frames:
+            frame = frames[0]
+            row["originMm"] = [round(float(v), 4) for v in frame.get("origin_mm") or []]
+            row["normal"] = [round(float(v), 6) for v in frame.get("n") or []]
+            if frame.get("u"):
+                row["u"] = [round(float(v), 6) for v in frame["u"]]
+        bounds = _sketch_bounds_mm(feat) if feat is not None else None
+        if bounds:
+            lo, hi = bounds.get("min_mm"), bounds.get("max_mm")
+            size = bounds.get("size_mm") or [hi[i] - lo[i] for i in range(3)]
+            row["minMm"] = [round(float(v), 4) for v in lo]
+            row["maxMm"] = [round(float(v), 4) for v in hi]
+            row["sizeMm"] = [round(float(v), 4) for v in size]
+            row["centerMm"] = [round((float(lo[i]) + float(hi[i])) / 2.0, 4) for i in range(3)]
+            row["spanMm"] = round(max(abs(float(v)) for v in size), 4)
+            row["circumferenceSpanMm"] = round(
+                sum(abs(float(v)) for v in size), 4)
+        rows.append(row)
+    for i in range(len(rows) - 1):
+        a, b = rows[i], rows[i + 1]
+        if a.get("spanMm") and b.get("spanMm"):
+            ratio = float(b["spanMm"]) / max(float(a["spanMm"]), 1e-9)
+            if ratio > 4.0 or ratio < 0.25:
+                issues.append({
+                    "kind": "scale_jump", "from": a["name"], "to": b["name"],
+                    "scaleRatio": round(ratio, 4),
+                    "fromSpanMm": a["spanMm"], "toSpanMm": b["spanMm"],
+                    "message": "相邻截面尺度跳变 %.2f 倍（>4x 或 <0.25x）" % ratio,
+                })
+            ca, cb = a.get("centerMm"), b.get("centerMm")
+            if ca and cb:
+                shift = math.sqrt(sum((float(ca[k]) - float(cb[k])) ** 2 for k in range(3)))
+                ref = max(float(a["spanMm"]), float(b["spanMm"]), 1e-9)
+                if shift > 2.0 * ref:
+                    issues.append({
+                        "kind": "center_jump", "from": a["name"], "to": b["name"],
+                        "centerShiftMm": round(shift, 4), "refSpanMm": round(ref, 4),
+                        "message": "相邻截面中心偏移 %.3f mm（超过 2 倍截面跨度 %.3f mm）"
+                                   % (shift, ref),
+                    })
+        na, nb = a.get("normal"), b.get("normal")
+        if na and nb:
+            dot = abs(sum(float(na[k]) * float(nb[k]) for k in range(3)))
+            a["_dotNext"] = round(dot, 6)
+            if dot < 0.99:
+                issues.append({
+                    "kind": "plane_not_parallel", "from": a["name"], "to": b["name"],
+                    "normalDot": round(dot, 6),
+                    "message": "相邻截面不平行（|dot|=%.4f），放样容易扭转自交" % dot,
+                })
+            ua, ub = a.get("u"), b.get("u")
+            if ua and ub and dot >= 0.999:
+                # 面内 u 轴相对旋转角（绕截面法向），作为接缝/扭转一致性代理
+                cross = [
+                    float(ua[1]) * float(ub[2]) - float(ua[2]) * float(ub[1]),
+                    float(ua[2]) * float(ub[0]) - float(ua[0]) * float(ub[2]),
+                    float(ua[0]) * float(ub[1]) - float(ua[1]) * float(ub[0]),
+                ]
+                sin_a = sum(cross[k] * float(na[k]) for k in range(3))
+                cos_a = sum(float(ua[k]) * float(ub[k]) for k in range(3))
+                a["_twistNextDeg"] = round(math.degrees(math.atan2(sin_a, cos_a)), 3)
+    blocking = [it for it in issues if it["kind"] in ("scale_jump", "center_jump")]
+    return {
+        "checked": len(rows),
+        "profiles": rows,
+        "issues": issues,
+        "blocking": blocking,
+        "centerShiftMatters": True,
+        "seamConsistency": "以相邻截面面内 u 轴转角作为接缝旋转代理；渐进扭转合法，不阻断",
+    }
+
+
 def loft(doc, profiles: list[str] | None = None,
          planes: list[str] | None = None,
          guides: list[str] | None = None,
@@ -2900,6 +2990,19 @@ def loft(doc, profiles: list[str] | None = None,
             "只传 profiles 也绕不过这个雷区。本次未选择对象、未重建。"
             % (trail["sketch"], trail["normal"], trail["referenceKind"], trail["sketch"])
         )
+    preflight: dict[str, Any] = {}
+    try:
+        preflight = _loft_profile_preflight(doc, names)
+        if preflight.get("blocking"):
+            detail = "；".join(str(it.get("message")) for it in preflight["blocking"])
+            raise SwError(
+                "LOFT_PROFILE_MISMATCH：多截面放样预检不通过（%s）：%s。"
+                "本次未选择对象、未重建；请检查轮廓顺序/截面是否画错平面或尺寸。"
+                % (" → ".join(names), detail))
+    except SwError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        preflight = {"error": "%s: %s" % (type(exc).__name__, exc)}
     # 同 sweep：不再做前后树差集（读一次树可能几十秒），成功后直接问最后特征。
     _clear_selection(doc)
     # 带引导线时轮廓要打 mark=1（2026-12-25 实测：轮廓 mark=0 + 引导 mark=2 回 None，
@@ -2975,6 +3078,9 @@ def loft(doc, profiles: list[str] | None = None,
                 % "、".join(guide_names)) if guide_names else "",
                picked_by, selected,
                "；树里全部草图：" + ", ".join(candidates) if candidates else "")
+            + (("；截面预检 issue：" + "；".join(
+                str(it.get("message")) for it in (preflight.get("issues") or [])))
+               if preflight.get("issues") else "")
         )
     lname = str(_value(feature, "Name"))
     result: dict[str, Any] = {
@@ -2992,6 +3098,8 @@ def loft(doc, profiles: list[str] | None = None,
             len(names), picked_by,
             ("，带引导线 " + "、".join(guide_names)) if guide_names else ""),
     }
+    if preflight:
+        result["preflight"] = preflight
     if rebuilt:
         result["retriedAfterRebuild"] = True
     if plane_matches:

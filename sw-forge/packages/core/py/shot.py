@@ -82,6 +82,48 @@ VIEW_LABEL_NOTE = (
     "以图中实际朝向为准，必要时改用 *Bottom/*Back 复核"
 )
 
+# 2026-12-31（FloW 实战）：SW 标准基准面的坐标约定固定 —— front=XY（法向 +Z）、
+# top=XZ（法向 +Y）、right=YZ（法向 +X）。`capture(view="front")` 得到的是沿 Z
+# 看的 XY 投影（长轴沿 Z 的件看着像端视），因此不能按"front=长边侧视"猜。
+VIEW_CONVENTION_NOTE = (
+    "SW 标准约定（非本桥自定义）：front=XY 平面（法向 +Z），top=XZ 平面（法向 +Y），"
+    "right=YZ 平面（法向 +X）。视图名对应的是标准投影面；长轴沿 Z 的零件在 "
+    "view='front' 下看到轴向端面、在 view='top' 下看到 XZ 长轴侧面。"
+    "ShowNamedView2 的画面上下/左右仍可能镜像，构图前以 bbox 主轴和实际成图复核。"
+)
+VIEW_CONVENTIONS = {
+    "front": {"plane": "XY", "normal": [0.0, 0.0, 1.0], "swNamedView": "*Front"},
+    "back": {"plane": "XY", "normal": [0.0, 0.0, -1.0], "swNamedView": "*Back"},
+    "top": {"plane": "XZ", "normal": [0.0, 1.0, 0.0], "swNamedView": "*Top"},
+    "bottom": {"plane": "XZ", "normal": [0.0, -1.0, 0.0], "swNamedView": "*Bottom"},
+    "right": {"plane": "YZ", "normal": [1.0, 0.0, 0.0], "swNamedView": "*Right"},
+    "left": {"plane": "YZ", "normal": [-1.0, 0.0, 0.0], "swNamedView": "*Left"},
+    "iso": {"plane": None, "normal": None, "swNamedView": "*Isometric"},
+    "trimetric": {"plane": None, "normal": None, "swNamedView": "*Trimetric"},
+    "dimetric": {"plane": None, "normal": None, "swNamedView": "*Dimetric"},
+}
+
+
+def view_convention(views=None):
+    """回包附带的视图/基准面坐标约定： requested view -> 投影面/法向。"""
+    keys = parse_views(views) if views not in (None, "", []) else list(DEFAULT_VIEWS)
+    if isinstance(keys, str):
+        keys = parse_views(keys)
+    table = {}
+    for key in keys:
+        info = VIEW_CONVENTIONS.get(str(key).strip().lower())
+        if info:
+            table[str(key).strip().lower()] = dict(info)
+    return {
+        "note": VIEW_CONVENTION_NOTE,
+        "views": table,
+        "standardPlanes": {
+            "front": {"plane": "XY", "normal": [0.0, 0.0, 1.0]},
+            "top": {"plane": "XZ", "normal": [0.0, 1.0, 0.0]},
+            "right": {"plane": "YZ", "normal": [1.0, 0.0, 0.0]},
+        },
+    }
+
 def _default_shots_dir() -> str:
     """截图默认目录：$SW_FORGE_WORK\\shots（SW_FORGE_SHOTS_DIR / 配置文件可覆盖）。"""
     return paths.shots_dir()
@@ -766,7 +808,8 @@ def capture_single(doc, view: str, out_path: str, app=None,
                    crop: bool = True, hide_refs: bool = True,
                    ref_kinds=("planes", "sketches", "origins", "axes"),
                    zoom_features=None, bg=None, inspection=False,
-                   notes: list | None = None) -> dict:
+                   notes: list | None = None, fast_mesh: bool = False,
+                   degrade_reason: str = "") -> dict:
     """单视角宽幅截图：切视角 → ZoomToFit → 固定退档 + 贴边自动退档 → 存图。
 
     与 ``look()`` 看板的区别：
@@ -863,24 +906,35 @@ def capture_single(doc, view: str, out_path: str, app=None,
                 notes.append("zoomout失败:%s" % type(exc).__name__)
                 break
 
-        _capture_phase("single.measure_initial", _started)
-        box = _measure(doc, raw, width, height, notes, app=app)
-        _capture_phase("single.measure_initial_done", _started,
-                       "box=%s" % (list(box) if box else None))
-
-        for _round_i in range(0 if zoomed else max(0, int(margin_rounds))):
-            if box is not None and not _touches_edge(box, width, height):
-                break
-            try:
-                sw_com._value(doc, "ViewZoomout")
-                time.sleep(ZOOM_SETTLE_SEC)
-                rounds += 1
-            except Exception as exc:  # noqa: BLE001
-                notes.append("zoomout失败:%s" % type(exc).__name__)
-                break
-            _capture_phase("single.measure_round_%d" % (_round_i + 1), _started)
+        if fast_mesh:
+            # 大网格降级：不做换背景/按行量轮廓（每轮要 2+ 次 SaveBMP），
+            # 只拍 1 张降分辨率整帧再缩放到目标画布，避免 300 s 操作超时。
+            _capture_phase("single.fast_save", _started, "%dx%d" % (width, height))
+            _save(doc, raw, width, height)
+            _capture_phase("single.fast_png", _started)
+            notes.append(
+                "大网格降级抓拍：跳过轮廓测量与贴边退档，仅拍 1 张 %dx%d 整帧"
+                "（%s）" % (width, height, degrade_reason or "fast_mesh=true"))
+            box = None
+        else:
+            _capture_phase("single.measure_initial", _started)
             box = _measure(doc, raw, width, height, notes, app=app)
-            _capture_phase("single.measure_round_%d_done" % (_round_i + 1), _started)
+            _capture_phase("single.measure_initial_done", _started,
+                           "box=%s" % (list(box) if box else None))
+
+            for _round_i in range(0 if zoomed else max(0, int(margin_rounds))):
+                if box is not None and not _touches_edge(box, width, height):
+                    break
+                try:
+                    sw_com._value(doc, "ViewZoomout")
+                    time.sleep(ZOOM_SETTLE_SEC)
+                    rounds += 1
+                except Exception as exc:  # noqa: BLE001
+                    notes.append("zoomout失败:%s" % type(exc).__name__)
+                    break
+                _capture_phase("single.measure_round_%d" % (_round_i + 1), _started)
+                box = _measure(doc, raw, width, height, notes, app=app)
+                _capture_phase("single.measure_round_%d_done" % (_round_i + 1), _started)
 
         if box is not None and _touches_edge(box, width, height):
             if zoomed:
@@ -895,7 +949,10 @@ def capture_single(doc, view: str, out_path: str, app=None,
 
         _capture_phase("single.write_png", _started, "crop=%s" % bool(crop and box))
         os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
-        if crop and box:
+        if fast_mesh:
+            Image.open(raw).convert("RGB").resize(
+                (out_width, out_height), Image.LANCZOS).save(out_path, "PNG")
+        elif crop and box:
             _cell_image(raw, box, out_width, out_height, out_path)
         else:
             Image.open(raw).convert("RGB").save(out_path, "PNG")
@@ -946,6 +1003,10 @@ def capture_single(doc, view: str, out_path: str, app=None,
         "refChanged": ref_changed,
         "refToggles": old_refs,
         "bytes": os.path.getsize(out_path) if os.path.exists(out_path) else 0,
+        "degraded": bool(fast_mesh),
+        "degradeReason": degrade_reason or ("fast_mesh=true" if fast_mesh else ""),
+        "renderWidth": width,
+        "renderHeight": height,
         "notes": notes,
     }
     ret.update(dirty_fields)

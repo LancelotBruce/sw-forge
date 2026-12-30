@@ -3343,6 +3343,20 @@ def feat_pattern(args):
             attempts = max(1, min(5, int(raw_attempts))) if raw_attempts not in (None, "") else 3
         except Exception:  # noqa: BLE001
             attempts = 3
+
+        def _cleanup_auto_axis():
+            """本轮自动建的参考轴在阵列失败时回滚，避免遗留 基准轴N。"""
+            if not axis_created or not axis_name:
+                return {"attempted": False, "removed": False}
+            info = {"attempted": True, "removed": False, "axis": axis_name}
+            try:
+                raw_removed = sw_com.rollback(doc, [axis_name])
+                info["rollbackReturned"] = raw_removed
+                info["removed"] = _find_feature(doc, axis_name) is None
+            except Exception as exc:  # noqa: BLE001
+                info["error"] = "%s: %s" % (type(exc).__name__, exc)
+            return info
+
         result = None
         tries = []
         try:
@@ -3370,6 +3384,13 @@ def feat_pattern(args):
                 if tries[-1]["ms"] >= 3000:
                     break
                 time.sleep(0.2)
+        except sw_com.SwError as exc:
+            cleanup = _cleanup_auto_axis()
+            if cleanup.get("removed"):
+                raise sw_com.SwError(
+                    "%s；已回滚并清理本次自动创建的临时基准轴 %s"
+                    % (exc, axis_name)) from exc
+            raise
         finally:
             # 成没成都别把选择集留给下一个 op（这正是连续失败的来源）
             try:
@@ -3377,6 +3398,14 @@ def feat_pattern(args):
             except Exception:  # noqa: BLE001
                 pass
         if result is None:
+            cleanup = _cleanup_auto_axis()
+            axis_note = ""
+            if cleanup.get("attempted"):
+                if cleanup.get("removed"):
+                    axis_note = "；已回滚并清理本次自动创建的临时基准轴 %s" % axis_name
+                else:
+                    axis_note = "；临时基准轴 %s 自动清理失败（%s）" % (
+                        axis_name, cleanup.get("error") or "回读仍在特征树")
             total_ms = sum(t["ms"] for t in tries)
             if total_ms < 6000:
                 shape = ("%d 次合计只花了 %d ms，更像状态问题（不是几何）：① 母特征是不是已经被别的"
@@ -3387,11 +3416,11 @@ def feat_pattern(args):
                 shape = ("%d 次合计 %d ms 才算完，更像几何自相交：减 count 或缩窄单份截面"
                          % (len(tries), total_ms))
             raise sw_com.SwError(
-                "PATTERN_FAILED：FeatureCircularPattern4 返回空（count=%d，轴 %s，试了 %d 次：%s）。%s；%s"
+                "PATTERN_FAILED：FeatureCircularPattern4 返回空（count=%d，轴 %s，试了 %d 次：%s）。%s；%s%s"
                 % (count, axis_name, len(tries),
                    "、".join("%d次%dms%s" % (t["attempt"], t["ms"], "" if t["ok"] else "空")
                              for t in tries),
-                   _circular_pattern_hint(doc, count), shape))
+                   _circular_pattern_hint(doc, count), shape, axis_note))
         try:
             _clear_selection(doc)
         except Exception:  # noqa: BLE001
@@ -7265,7 +7294,13 @@ def feat_flex(args):
                   两修剪面到三重轴原点的距离（正数，沿 twist_axis 两侧，mm），
                   省略 = 自动取包围盒相对 pivot 在 twist_axis 上的精确投影极值（两侧各取各的，整件参与）
       hard_edges  粗硬边线，默认 True
+      body_indices 要变形的实体索引列表（0 起，对应 GetBodies2 顺序）；默认 [0]
+      all_bodies   true = 选中全部实体一起变形（等价 body_indices=[0..n-1]）
       doc         目标文档
+
+    多实体（2026-12-31 FloW 扭转轴）：默认仍只作用 bodies[0] 保持旧行为；
+    传 all_bodies=true 或 body_indices=[0,1,...] 时把所有选中实体一起选入同一个
+    Flex 特征，一次扭曲成型，回包 affectedBodies / multiBody 如实标明。
     """
     doc = _target_doc(_sw(args), args)
     kind = str(args.get("type") or "bend").strip().lower()
@@ -7304,8 +7339,34 @@ def feat_flex(args):
     bodies = sw_com._value(doc, "GetBodies2", 0, True) or []
     if not bodies:
         raise sw_com.SwError("NO_BODY：活动文档没有实体体（GetBodies2 为空）")
+    body_count = len(bodies)
+    raw_indices = args.get("body_indices")
+    all_bodies = bool(args.get("all_bodies", args.get("all", False)))
+    if all_bodies and raw_indices not in (None, "", []):
+        raise sw_com.SwError("BAD_REQUEST：all_bodies=true 与 body_indices 二选一，不要同时传")
+    if all_bodies:
+        selected_indices = list(range(body_count))
+    elif raw_indices not in (None, "", []):
+        if isinstance(raw_indices, (int, str)):
+            raw_indices = [raw_indices]
+        try:
+            selected_indices = []
+            for value in raw_indices:
+                idx = int(value)
+                if idx < 0 or idx >= body_count:
+                    raise IndexError(idx)
+                if idx not in selected_indices:
+                    selected_indices.append(idx)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError(
+                "BAD_REQUEST：body_indices 必须是 0..%d 的整数索引列表（收到 %r）"
+                % (body_count - 1, args.get("body_indices"))) from exc
+        if not selected_indices:
+            raise sw_com.SwError("BAD_REQUEST：body_indices 不能为空")
+    else:
+        selected_indices = [0]
 
-    # 自动修剪值 = 实体沿 twist_axis 两侧到 pivot 的**精确**距离（mm）。
+    # 自动修剪值 = 选中实体沿 twist_axis 两侧到 pivot 的**精确**距离（mm）。
     # 优先用 IBody2.GetExtremePoint(±tan) 取真实极值点（返回米，精度 1e-15）；
     # GetPartBox 的包围盒会虚胖 ~0.0002mm（扭曲后 1000 → 1000.0002），拿它算 trim 会偏。
     # 实测 bend 360° 对修剪面位置极敏感：trim=500 正常（V 405453.66，bbox 363.12×80.85×383.03
@@ -7316,14 +7377,19 @@ def feat_flex(args):
     try:
         seq = []
         for s in (-1.0, 1.0):
-            res = bodies[0].GetExtremePoint(s * tan[0], s * tan[1], s * tan[2])
-            if not res or not res[0]:
-                raise ValueError("GetExtremePoint 返回 %r" % (res,))
-            seq.append(
-                (res[1] - pivot[0] * MM) * tan[0]
-                + (res[2] - pivot[1] * MM) * tan[1]
-                + (res[3] - pivot[2] * MM) * tan[2]
-            )
+            best_proj = None
+            for body_idx in selected_indices:
+                res = bodies[body_idx].GetExtremePoint(s * tan[0], s * tan[1], s * tan[2])
+                if not res or not res[0]:
+                    raise ValueError("body[%d].GetExtremePoint 返回 %r" % (body_idx, res))
+                proj = (
+                    (res[1] - pivot[0] * MM) * tan[0]
+                    + (res[2] - pivot[1] * MM) * tan[1]
+                    + (res[3] - pivot[2] * MM) * tan[2]
+                )
+                if best_proj is None or (s < 0 and proj < best_proj) or (s > 0 and proj > best_proj):
+                    best_proj = proj
+            seq.append(best_proj)
         # seq 是米；MM = mm→m（0.001），反向换算要 /MM
         neg_mm, pos_mm = -seq[0] / MM, seq[1] / MM
     except Exception:  # noqa: BLE001
@@ -7352,12 +7418,20 @@ def feat_flex(args):
 
     feature_before = _feature_count(doc)
     _clear_selection(doc)
-    try:
-        selected = bool(bodies[0].Select(False, 1))
-    except Exception:  # noqa: BLE001
-        selected = False
-    if not selected:
-        raise sw_com.SwError("SELECT_FAILED：选不中实体（body.Select(False, 1) 返回 False）")
+    failed_index = None
+    for order, body_idx in enumerate(selected_indices):
+        try:
+            selected = bool(bodies[body_idx].Select(order > 0, 1))
+        except Exception:  # noqa: BLE001
+            selected = False
+        if not selected:
+            failed_index = body_idx
+            break
+    if failed_index is not None:
+        _clear_selection(doc)
+        raise sw_com.SwError(
+            "SELECT_FAILED：选不中实体 body[%d]（body.Select(appended, 1) 返回 False；"
+            "请求索引 %s）" % (failed_index, selected_indices))
 
     angle_rad = math.radians(angle_deg)
     try:
@@ -7410,6 +7484,9 @@ def feat_flex(args):
         "pivotMm": [round(c, 4) for c in pivot],
         "trimMm": {"left": round(left_mm, 4), "right": round(right_mm, 4)},
         "hardEdges": bool(args.get("hard_edges", True)),
+        "affectedBodies": selected_indices,
+        "bodyCount": body_count,
+        "multiBody": len(selected_indices) > 1,
         "featureCountBefore": feature_before,
         "featureCountAfter": feature_after,
         "volumeBeforeMm3": before_vol,

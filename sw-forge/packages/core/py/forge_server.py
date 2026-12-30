@@ -784,6 +784,15 @@ def _attach_recovery(reply, op):
         if isinstance(reply.get("max_retries"), int) and not isinstance(reply.get("max_retries"), bool):
             payload["max_retries"] = reply.get("max_retries")
         reply["recovery"] = recovery_policy.decide(payload)
+        # 2026-12-31：写前身份绑定失败（FloW 实战 60s 清理超时后写 op 触发）时，
+        # 除了文案里的 rebind_doc 说明，再给结构化重发参数，调用方不用从字符串里抠。
+        if code == "SW_INSTANCE_MISMATCH":
+            retry_args = {"rebind_doc": True}
+            reply["retryArgs"] = retry_args
+            reply["rebind_doc"] = True
+            if isinstance(reply.get("recovery"), dict):
+                reply["recovery"]["retry_args"] = retry_args
+                reply["recovery"]["rebind_doc"] = True
     except Exception:  # noqa: BLE001
         log(traceback.format_exc())
     return reply

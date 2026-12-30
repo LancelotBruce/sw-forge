@@ -354,12 +354,23 @@ def _save_export_file(sw, doc, target: str, *, overwrite: bool,
             "receipt": receipt,
         })
         if not result.get("ok"):
-            out["swResult"] = {
+            # 2026-12-31（FloW 战报）：装配按组件导出 STL 时，SW 的 SaveAs 可能一边
+            # 返回 ok=False（单文件目标本来就不该生成），一边已经把分件 STL 全部写出。
+            # 顶层成功判定以「本轮实际新增的 per-component 文件」为准；SW 原始失败只作
+            # 诊断留档，不再用同名 swResult.ok=False 把整个成功回包自相矛盾。
+            out["rawSwResult"] = {
                 "ok": False,
                 "errors": result.get("errors"),
                 "warnings": result.get("warnings"),
                 "error": result.get("error") or "",
             }
+            out["saveModeNote"] = (
+                "SolidWorks 单文件目标返回失败，但本轮已生成 %d 个分件 STL；"
+                "顶层 ok=true 以实际落盘文件为准，原始失败见 rawSwResult"
+                % len(pc_files)
+            )
+        if result.get("warnings"):
+            out["warnings"] = result.get("warnings")
         if quality is not None:
             out["stlQuality"] = quality
         if sheets is not None:
@@ -415,8 +426,12 @@ def export_single_doc(sw, doc, path: str, ext: str, *, overwrite: bool = False,
             "files": result.get("files") or [],
             "receipts": result.get("receipts") or [],
         })
-        if result.get("swResult"):
-            out["swResult"] = result["swResult"]
+        if result.get("rawSwResult"):
+            out["rawSwResult"] = result["rawSwResult"]
+        if result.get("saveModeNote"):
+            out["saveModeNote"] = result["saveModeNote"]
+        if result.get("warnings"):
+            out["warnings"] = result["warnings"]
     if quality is not None:
         out["quality"] = quality
     if sheets is not None:

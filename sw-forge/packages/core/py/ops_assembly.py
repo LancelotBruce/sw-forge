@@ -1014,6 +1014,19 @@ def assembly(args):
             "mates": mates,
             "mateCount": len(mates),
         }
+        # 2026-12-31：装配体没有 GetPartBox，补组件世界包围盒并集（只读 GetBox）。
+        if args.get("bbox", True):
+            try:
+                abox = sw_com.assembly_box_mm(
+                    doc, include_components=bool(args.get("component_bbox", False)))
+                if abox is not None:
+                    result["bbox"] = abox
+                    result["bboxSource"] = "component_get_box"
+                    result["bboxTrust"] = "component_world_box"
+                else:
+                    result["bboxError"] = "装配体组件 GetBox 全部返回空"
+            except Exception as exc:  # noqa: BLE001
+                result["bboxError"] = "%s: %s" % (type(exc).__name__, exc)
         if mate_errors:
             result["mateReadErrors"] = mate_errors
         return result
