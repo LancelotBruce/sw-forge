@@ -1679,50 +1679,174 @@ def extrude(
     geometry_evidence_early = _direction_geometry_evidence(
         mass_before, mass_after, spatial_frame, bool(cut))
     cut_dir_align = None
+    direction_retry_info = None
     if (cut and requested_vec is not None and direction is not None
             and geometry_evidence_early.get("available")
             and (bool(one_way) or bool(is_up_to))):
-        try:
-            ev_vec = [float(v) for v in geometry_evidence_early.get("vector")[:3]]
-            rv = _unit_vec3(requested_vec, "requested_vec")
-            ev_u = _unit_vec3(ev_vec, "actual_vec")
-            cut_dir_align = sum(rv[i] * ev_u[i] for i in range(3))
-        except Exception:  # noqa: BLE001
-            cut_dir_align = None
+        def _alignment_with_requested(ev: dict[str, Any]) -> float | None:
+            try:
+                ev_vec = [float(v) for v in ev.get("vector")[:3]]
+                rv = _unit_vec3(requested_vec, "requested_vec")
+                ev_u = _unit_vec3(ev_vec, "actual_vec")
+                return sum(rv[i] * ev_u[i] for i in range(3))
+            except Exception:  # noqa: BLE001
+                return None
+
+        cut_dir_align = _alignment_with_requested(geometry_evidence_early)
         if cut_dir_align is not None and cut_dir_align < -0.1:
-            rolled = _rollback_created_feature(doc, name)
+            first_ev = geometry_evidence_early
+            first_name = name
+            first_align = cut_dir_align
+            first_volume_removed = volume_removed
+            first_centroid = first_ev.get("removedCentroidMm") or first_ev.get("addedCentroidMm")
+            # 写后几何发现显式 direction 对应的 COM reverse 落反：不把反向结果留在文档，
+            # 但如果写前材料预检没有禁止换向，则按同一“请求方向”再修正一次 COM reverse，
+            # 用前后体积+质心验证最终几何是否真等于请求方向；重试与首试都写进回执，非静默反向。
+            retry_allowed = (not restrict_to_requested and not flip_side
+                             and used_single is not None)
+            rolled_first = _rollback_created_feature(doc, first_name)
+            if not rolled_first:
+                retry_allowed = False
             _clear_selection(doc)
-            ev = geometry_evidence_early
-            centroid = ev.get("removedCentroidMm") or ev.get("addedCentroidMm")
-            req_axis = _world_axis_label(requested_vec)
-            act_axis = ev.get("axis")
-            err = SwError(
-                "CUT_DIRECTION_GEOMETRY_CONFLICT：切除后几何回执显示实际去料方向与请求方向相反"
-                "（requested=%s %s，actual=%s %s，夹角余弦 %.3f，去料 %.4f mm³，质心 %s）；"
-                "已回滚新建特征 %s。请核对草图所在基准面法向与 direction/reverse 的对应关系。"
-                % (req_axis, json.dumps([round(v, 6) for v in requested_vec]), act_axis,
-                   json.dumps(ev.get("vector")), cut_dir_align, float(volume_removed or 0.0),
-                   json.dumps([round(v, 4) for v in centroid] if centroid else None),
-                   name or "<未命名>")
-            )
-            err.data = {
-                "precheck": "CUT_DIRECTION_GEOMETRY_CONFLICT",
-                "operation": "cut",
-                "sketch": profile_name,
-                "featureName": name,
-                "rolledBack": rolled,
-                "requestedWorldAxis": req_axis,
-                "requestedVector": [round(v, 6) for v in requested_vec],
-                "actualWorldAxis": act_axis,
-                "actualVector": ev.get("vector"),
-                "directionAlignment": round(cut_dir_align, 6),
-                "volumeRemovedMm3": round(float(volume_removed or 0.0), 6),
-                "removedCentroidMm": centroid,
-                "geometryEvidence": ev,
-                "materialPrecheck": material_precheck,
-                "autoOneWay": auto_one_way,
-            }
-            raise err
+            if retry_allowed:
+                _select_profile_and_reference(doc, profile, end_ref_resolved)
+                alt_rev = not bool(used_reverse)
+                end1_retry = END_THROUGH_ALL if cond == END_THROUGH_ALL_BOTH else cond
+                end2_retry = end1_retry if used_single else END_BLIND
+                attempts.append(
+                    "direction-retry: FeatureCut4(single=%s, end=%s, d=%gmm, reverse=%s, flip_side=%s)"
+                    % (bool(used_single), end, float(depth_mm), alt_rev, used_flip_side))
+                retry_feature = _value(
+                    fm, "FeatureCut4",
+                    *_cut_args(single=bool(used_single), end1=end1_retry, end2=end2_retry,
+                               depth=depth, reverse=alt_rev, draft_deg=draft_deg,
+                               flip_side=used_flip_side),
+                )
+                if retry_feature is not None:
+                    feature = retry_feature
+                    name = str(_value(feature, "Name") or "")
+                    feat = feature
+                    try:
+                        feat_type = str(_value(feat, "GetTypeName2"))
+                    except Exception:  # noqa: BLE001
+                        feat_type = ""
+                    used_reverse = alt_rev
+                    mass_after = _try_mass_state(doc)
+                    if mass_after is not None:
+                        volume_after = mass_after.get("volumeMm3")
+                    if volume_before is not None and volume_after is not None:
+                        volume_removed = volume_before - volume_after
+                        tol = max(1e-6, abs(volume_before) * 1e-9)
+                        zero_removal = bool(volume_removed <= tol)
+                    geometry_evidence_early = _direction_geometry_evidence(
+                        mass_before, mass_after, spatial_frame, bool(cut))
+                    retry_align = _alignment_with_requested(geometry_evidence_early)
+                    accepted = (retry_align is not None and retry_align > 0.1
+                                and not bool(zero_removal))
+                    direction_retry_info = {
+                        "attempted": True,
+                        "reason": "post_write_geometry_conflict",
+                        "firstFeature": first_name,
+                        "firstRolledBack": bool(rolled_first),
+                        "firstReverse": bool(not alt_rev),
+                        "firstActualVector": first_ev.get("vector"),
+                        "firstActualWorldAxis": first_ev.get("axis"),
+                        "firstDirectionAlignment": round(first_align, 6),
+                        "firstVolumeRemovedMm3": (round(float(first_volume_removed), 6)
+                                                  if first_volume_removed is not None else None),
+                        "firstRemovedCentroidMm": first_centroid,
+                        "retryReverse": bool(alt_rev),
+                        "retryFeature": name,
+                        "retryActualVector": geometry_evidence_early.get("vector"),
+                        "retryActualWorldAxis": geometry_evidence_early.get("axis"),
+                        "retryDirectionAlignment": (round(retry_align, 6)
+                                                   if retry_align is not None else None),
+                        "retryVolumeRemovedMm3": (round(float(volume_removed), 6)
+                                                  if volume_removed is not None else None),
+                        "zeroRemoval": bool(zero_removal),
+                        "accepted": bool(accepted),
+                    }
+                    if accepted:
+                        cut_dir_align = retry_align
+                    else:
+                        _rollback_created_feature(doc, name)
+                        _clear_selection(doc)
+                else:
+                    direction_retry_info = {
+                        "attempted": True,
+                        "reason": "post_write_geometry_conflict",
+                        "firstFeature": first_name,
+                        "firstRolledBack": bool(rolled_first),
+                        "firstActualVector": first_ev.get("vector"),
+                        "firstActualWorldAxis": first_ev.get("axis"),
+                        "firstDirectionAlignment": round(first_align, 6),
+                        "firstVolumeRemovedMm3": (round(float(first_volume_removed), 6)
+                                                  if first_volume_removed is not None else None),
+                        "firstRemovedCentroidMm": first_centroid,
+                        "retryReverse": bool(not used_reverse),
+                        "retryFeature": None,
+                        "accepted": False,
+                    }
+            else:
+                direction_retry_info = {
+                    "attempted": False,
+                    "reason": ("precheck_restricted_to_requested_direction"
+                               if restrict_to_requested else
+                               ("flip_side" if flip_side else "single_direction_unknown")),
+                    "firstFeature": first_name,
+                    "firstRolledBack": bool(rolled_first),
+                    "firstActualVector": first_ev.get("vector"),
+                    "firstActualWorldAxis": first_ev.get("axis"),
+                    "firstDirectionAlignment": round(first_align, 6),
+                    "firstVolumeRemovedMm3": (round(float(first_volume_removed), 6)
+                                              if first_volume_removed is not None else None),
+                    "firstRemovedCentroidMm": first_centroid,
+                    "accepted": False,
+                }
+            if cut_dir_align is None or cut_dir_align < -0.1 or bool(zero_removal):
+                ev = geometry_evidence_early if direction_retry_info.get("retryFeature") is None \
+                    else first_ev
+                centroid = ev.get("removedCentroidMm") or ev.get("addedCentroidMm")
+                req_axis = _world_axis_label(requested_vec)
+                act_axis = ev.get("axis")
+                suggested_vec = ev.get("vector")
+                err = SwError(
+                    "CUT_DIRECTION_GEOMETRY_CONFLICT：切除后几何回执显示实际去料方向与请求方向相反"
+                    "（requested=%s %s，actual=%s %s，夹角余弦 %.3f，去料 %.4f mm³，质心 %s）；"
+                    "已回滚新建特征 %s。可执行建议：把 direction 改为 %s（矢量 %s），"
+                    "或直接去掉 direction 使用该平面的默认切割方向（本轮首试实际去料在 %s 侧）；"
+                    "若已按实际几何方向切对但只是零去料/薄残留，请核对草图位置或传 skip_cut_precheck=true。"
+                    % (req_axis, json.dumps([round(v, 6) for v in requested_vec]), act_axis,
+                       json.dumps(ev.get("vector")), cut_dir_align, float(volume_removed or 0.0),
+                       json.dumps([round(v, 4) for v in centroid] if centroid else None),
+                       name or first_name or "<未命名>", act_axis,
+                       json.dumps(suggested_vec), act_axis)
+                )
+                err.data = {
+                    "precheck": "CUT_DIRECTION_GEOMETRY_CONFLICT",
+                    "operation": "cut",
+                    "sketch": profile_name,
+                    "featureName": first_name or name,
+                    "rolledBack": bool(rolled_first),
+                    "requestedWorldAxis": req_axis,
+                    "requestedVector": [round(v, 6) for v in requested_vec],
+                    "actualWorldAxis": act_axis,
+                    "actualVector": ev.get("vector"),
+                    "directionAlignment": round(cut_dir_align, 6),
+                    "volumeRemovedMm3": round(float(volume_removed or 0.0), 6),
+                    "removedCentroidMm": centroid,
+                    "geometryEvidence": ev,
+                    "materialPrecheck": material_precheck,
+                    "autoOneWay": auto_one_way,
+                    "suggestedDirectionVector": suggested_vec,
+                    "suggestedDirectionWorldAxis": act_axis,
+                    "suggestedActions": [
+                        "把 direction 改为 %s（矢量 %s）" % (act_axis, json.dumps(suggested_vec)),
+                        "或去掉 direction 使用该平面的默认切割方向（本轮首试实际去料在 %s 侧）" % act_axis,
+                    ],
+                    "directionRetry": direction_retry_info,
+                }
+                raise err
     readback_rev = _read_definition_reverse(feat)
     readback_flip = _read_definition_flip_side(feat) if cut else None
     flip_verified = readback_flip is not None
@@ -1795,6 +1919,14 @@ def extrude(
         bool(requested_reverse), used_reverse, readback_rev, spatial_frame, "+n",
         source=("feature_definition" if readback_rev is not None else "write_arguments"))
     dir_report = spatial.apply_resolved_direction(dir_report, resolved_direction)
+    if (cut and direction_retry_info and direction_retry_info.get("accepted")
+            and cut_dir_align is not None and cut_dir_align > 0.1):
+        # 显式 direction 经“写后几何冲突→COM reverse 修正重试”后已按请求方向落盘：
+        # 此时 old reverse 布尔相对 n 的符号约定不成立于该平面，方向回执以几何一致为准。
+        dir_report["directionFlipped"] = False
+        if isinstance(dir_report.get("direction"), dict):
+            dir_report["direction"]["flipped"] = False
+            dir_report["direction"]["reversed"] = False
     out = {
         "op": "cut" if cut else "extrude",
         "name": name,
@@ -1805,6 +1937,7 @@ def extrude(
         "reverse": bool(reverse),
         "requestedReverse": bool(requested_reverse),
         "actualReverse": bool(used_reverse),
+        "comReverse": bool(used_reverse),
         "actualSingle": used_single,
         "directionMethod": used_method,
         "merge": bool(merge) and not cut,
@@ -1922,7 +2055,10 @@ def extrude(
                       else ("conflict" if cut_dir_align < -0.1 else "orthogonal"))),
             "directionAlignment": round(cut_dir_align, 6) if cut_dir_align is not None else None,
             "autoOneWay": bool(auto_one_way),
+            "autoRetried": bool(direction_retry_info and direction_retry_info.get("accepted")),
         }
+        if direction_retry_info is not None:
+            out["directionRetry"] = direction_retry_info
     else:
         out["actualWorldAxis"] = act_axis_top
         out["addedCentroidMm"] = added_centroid

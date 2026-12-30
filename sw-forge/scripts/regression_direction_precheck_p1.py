@@ -120,8 +120,10 @@ class _FM:
 class _Doc:
     def __init__(self, vol_mm3=1000.0, remove_mm3=10.0, body_box=None,
                  ray_hit=None, one_dir_ok=None, center_before_mm=None,
-                 removed_center_mm=None, added_center_mm=None):
+                 removed_center_mm=None, added_center_mm=None,
+                 removed_center_by_reverse=None):
         self.vol_m3 = vol_mm3 / 1.0e9
+        self.initial_vol_m3 = self.vol_m3
         self.remove_mm3 = float(remove_mm3)
         self.one_dir_ok = one_dir_ok
         self.ray_hit = ray_hit or (lambda dx, dy, dz: dz > 0)
@@ -131,7 +133,9 @@ class _Doc:
         self.Extension = _Ext(self)
         self._bodies = [_Body(body_box[0], body_box[1])] if body_box else []
         self.center_mm = list(center_before_mm) if center_before_mm is not None else [0.0, 0.0, 0.0]
+        self.initial_center_mm = list(self.center_mm)
         self.removed_center_mm = list(removed_center_mm) if removed_center_mm is not None else None
+        self.removed_center_by_reverse = dict(removed_center_by_reverse or {})
         self.added_center_mm = list(added_center_mm) if added_center_mm is not None else None
 
     def GetBodies2(self, typ, visible):
@@ -144,14 +148,19 @@ class _Doc:
     def ClearSelection2(self, flag):
         pass
 
+    def on_rollback(self, seq):
+        self.vol_m3 = self.initial_vol_m3
+        self.center_mm = list(self.initial_center_mm)
+
     def do_cut(self, reverse):
         if self.one_dir_ok is not None and bool(reverse) != bool(self.one_dir_ok):
             return None
         vb = self.vol_m3 * 1.0e9
         va = vb - self.remove_mm3
-        if self.removed_center_mm is not None and va > 0:
+        removed_center = self.removed_center_by_reverse.get(bool(reverse), self.removed_center_mm)
+        if removed_center is not None and va > 0:
             self.center_mm = [
-                (vb * self.center_mm[i] - self.remove_mm3 * self.removed_center_mm[i]) / va
+                (vb * self.center_mm[i] - self.remove_mm3 * removed_center[i]) / va
                 for i in range(3)
             ]
         self.vol_m3 -= self.remove_mm3 / 1.0e9
@@ -195,7 +204,13 @@ def _with_patches(fn, frame=None, profile=None):
     sw_feature._select = lambda *a, **k: True
     sw_feature.tree_items = lambda doc: []
     sw_feature._select_profile_and_reference = lambda doc, profile, ref: None
-    sw_feature.rollback = lambda doc, seq: (rolled.extend(seq), list(seq))[1]
+    def _fake_rollback(doc, seq):
+        rolled.extend(seq)
+        cb = getattr(doc, "on_rollback", None)
+        if callable(cb):
+            cb(seq)
+        return list(seq)
+    sw_feature.rollback = _fake_rollback
     try:
         return fn(rolled)
     finally:
@@ -280,6 +295,51 @@ def test_direction_precheck_receipt_on_cut():
            and est.get("boundsMinMm") == [0.0, 0.0, 0.0]
            and est.get("boundsMaxMm") == [10.0, 10.0, 2.0],
            "预估去料范围/体积上界异常: %r" % est)
+
+
+def test_direction_conflict_retries_opposite_reverse_and_succeeds():
+    # 请求 direction='-n'（-z）；首试 COM reverse=True 却切到 +z（质心 z=+35），
+    # 写后几何发现冲突后回滚并按同一请求方向修正 reverse=False，重试切到 -z（质心 -5）。
+    doc = _Doc(body_box=([0, 0, 0], [100, 100, 50]), remove_mm3=10.0,
+               center_before_mm=[0, 0, 25], ray_hit=lambda dx, dy, dz: True,
+               removed_center_by_reverse={True: [0, 0, 35], False: [0, 0, -5]})
+    out = _with_patches(lambda rolled: sw_feature.extrude(
+        doc, sketch_name="草图1", depth_mm=2.0, end="blind", cut=True,
+        direction="-n"))
+    retry = out.get("directionRetry") or {}
+    expect(retry.get("attempted") is True and retry.get("accepted") is True
+           and retry.get("firstRolledBack") is True,
+           "显式 direction 写后冲突应按同一请求方向自动修正 COM reverse: %r" % retry)
+    expect(len(doc.FeatureManager.calls) == 2,
+           "应为首试 + reverse 修正重试两次 FeatureCut4: %r" % (doc.FeatureManager.calls,))
+    expect(out.get("actualWorldAxis") == "-z"
+           and out.get("directionFlipped") is False
+           and out.get("directionSummary", {}).get("autoRetried") is True
+           and out.get("directionSummary", {}).get("requestedVsGeometry") == "consistent",
+           "重试成功后实际方向应回到请求的 -z、标记 autoRetried 且不再误报方向翻转: %r" % {
+               k: out.get(k) for k in ("actualWorldAxis", "directionFlipped", "directionSummary")})
+
+
+def test_direction_conflict_both_attempts_fail_with_actionable_error():
+    # 两次 reverse 都切到 +z（首试与重试同向），最终必须回滚并报错给出可执行的 direction 建议。
+    doc = _Doc(body_box=([0, 0, 0], [100, 100, 50]), remove_mm3=10.0,
+               center_before_mm=[0, 0, 25], ray_hit=lambda dx, dy, dz: True,
+               removed_center_by_reverse={True: [0, 0, 35], False: [0, 0, 35]})
+    err = _with_patches(lambda rolled: _capture(
+        lambda: sw_feature.extrude(doc, sketch_name="草图1", depth_mm=2.0,
+                                   end="blind", cut=True, direction="-n")))
+    expect(err is not None and str(err).startswith("CUT_DIRECTION_GEOMETRY_CONFLICT"),
+           "两次几何冲突应报 CUT_DIRECTION_GEOMETRY_CONFLICT: %r" % err)
+    data = getattr(err, "data", {}) or {}
+    expect(data.get("suggestedDirectionWorldAxis") == "+z"
+           and data.get("suggestedDirectionVector") == [0.0, 0.0, 1.0]
+           and any("去掉 direction" in x for x in (data.get("suggestedActions") or [])),
+           "失败回执应给建议 direction/去掉 direction: %r" % data)
+    retry = data.get("directionRetry") or {}
+    expect(retry.get("attempted") is True and retry.get("accepted") is False
+           and len(doc.FeatureManager.calls) == 2,
+           "失败回执应保留两次尝试记录并全部回滚: %r / calls=%r"
+           % (retry, doc.FeatureManager.calls))
 
 
 def test_cut_geometry_evidence_conflicts_with_label():
