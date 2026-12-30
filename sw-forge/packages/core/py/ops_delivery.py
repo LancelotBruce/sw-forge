@@ -4,8 +4,9 @@ delivery —— 交付证据链：verify_delivery（S4 原生重开核验）与 
 
 verify_delivery（写 op，需要 doc；会按需关闭并重开零件）：
   · 对比最近 save/export 回执与盘上 size/mtime/sha256；不符/缺失报 DELIVERY_STALE
-  · reopen:true 时先记录保存前快照 → 关闭目标件 → OpenDoc6 重开 → 比对体积/bbox/
-    实体数/特征数/特征错误/NeedsRebuild2/geometry_diag，输出结构化 receipt
+  · reopen:true 时先记录保存前快照 → 关闭目标件 → OpenDoc6 重开 → 零件比对体积/bbox/
+    实体数/特征数/特征错误/NeedsRebuild2/geometry_diag；工程图 `.SLDDRW` 比对重开前后
+    尺寸文字/数值/位置/视图清单并跑 drawing_review，写 drawingVerify 回执
   · 回执写日志目录 verify-receipts.json（SW_FORGE_VERIFY_RECEIPTS 可覆盖）
 
 delivery_audit（纯离线读录制流水账，不连接 SolidWorks；P10 增交付门控动作）：
@@ -39,6 +40,7 @@ import sys
 import time
 
 import artifact_ledger
+import drawing_delivery
 import paths
 import recorder
 import sketch_gate
@@ -55,7 +57,12 @@ _GEOM_EXACT = {
     "mesh_import", "mesh_to_solid", "mesh_transform", "mesh_boolean",
 }
 _GEOM_PREFIXES = ("feat_", "surf_", "sm_", "dwg_")
-_EXPORT_EXACT = {"export"}
+_DRAWING_EDIT_EXACT = {
+    "drawing_title", "drawing_annotate", "drawing_section", "drawing_dimension",
+    "drawing_tolerance", "drawing_roughness", "drawing_datum", "drawing_gtol",
+    "dwg_bom", "dwg_sheet", "dwg_detail_view", "dwg_balloon",
+}
+_EXPORT_EXACT = {"export", "drawing_export"}
 _EXPORT_PREFIXES = ("dwg_export", "mesh_export", "sm_export")
 _VIEW_OPS = {"view", "capture"}
 _SELF_OPS = {"delivery_audit", "journal", "journal_mark"}
@@ -124,6 +131,120 @@ def _save_retired(runs):
 
 def _norm_path(raw):
     return os.path.normcase(os.path.abspath(_expand(raw)))
+
+
+def _is_drawing_path(path):
+    return os.path.splitext(str(path or ""))[1].lower() == ".slddrw"
+
+
+def _row_path_hint(row):
+    """从流水账行里尽量取路径线索（回执 path / args.doc / 文档快照 path）。"""
+    row = row if isinstance(row, dict) else {}
+    res = row.get("res") if isinstance(row.get("res"), dict) else {}
+    receipt = res.get("receipt") if isinstance(res.get("receipt"), dict) else {}
+    args = row.get("args") if isinstance(row.get("args"), dict) else {}
+    doc_snap = row.get("doc") if isinstance(row.get("doc"), dict) else {}
+    for cand in (res.get("path"), receipt.get("local_copy"), receipt.get("path"),
+                 args.get("path"), args.get("doc"), doc_snap.get("path")):
+        if isinstance(cand, str) and cand.strip():
+            return cand.strip()
+    return ""
+
+
+def _drawing_verify_receipt_ok(receipt):
+    """工程图回执是否包含“关闭重开 + 尺寸文字复核 + drawing_review”证据。"""
+    if not isinstance(receipt, dict):
+        return False, "缺少 verify_delivery 回执"
+    reuse = receipt.get("reopenReuse") if isinstance(receipt.get("reopenReuse"), dict) else {}
+    reopened = bool(receipt.get("reopened")) or (
+        bool(receipt.get("reopenSkipped")) and bool(reuse.get("reopened")))
+    if not reopened:
+        return False, "工程图核验未执行关闭重开（需 verify_delivery reopen=true）"
+    dv = receipt.get("drawingVerify")
+    if not isinstance(dv, dict) or not dv.get("performed"):
+        return False, "工程图重开回执缺少 drawingVerify 尺寸快照复核"
+    if not dv.get("reviewPerformed"):
+        return False, "工程图重开回执缺少 drawing_review 图面自检"
+    if dv.get("status") not in ("pass", "warn"):
+        return False, "工程图重开核验未通过（drawingVerify=%s）" % dv.get("status")
+    return True, "工程图已关闭重开并复核尺寸文字（drawingVerify=%s）" % dv.get("status")
+
+
+def _drawing_verify_options(args):
+    """解析 verify_delivery 工程图分支的容差与 drawing_review 透传参数。"""
+    def _num(keys, default, minimum=None, maximum=None, label=""):
+        raw = None
+        for key in keys:
+            if key in args and args.get(key) is not None:
+                raw = args.get(key)
+                break
+        if raw is None:
+            return float(default)
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            raise sw_com.SwError("BAD_REQUEST：%s 必须是数字" % label)
+        if minimum is not None and val < minimum:
+            raise sw_com.SwError("BAD_REQUEST：%s 不能小于 %s" % (label, minimum))
+        if maximum is not None and val > maximum:
+            raise sw_com.SwError("BAD_REQUEST：%s 不能大于 %s" % (label, maximum))
+        return val
+
+    def _bool(keys, default):
+        for key in keys:
+            if key in args and args.get(key) is not None:
+                return bool(args.get(key))
+        return bool(default)
+
+    expected_views = args.get("drawingExpectViews", args.get("drawing_expect_views"))
+    if isinstance(expected_views, str):
+        expected_views = [x.strip() for x in expected_views.split(",") if x.strip()]
+    if expected_views is not None and not isinstance(expected_views, (list, tuple)):
+        raise sw_com.SwError("BAD_REQUEST：drawingExpectViews 必须是数组或逗号字符串")
+    expected_view_count = args.get("drawingExpectViewCount", args.get("drawing_expect_view_count"))
+    if expected_view_count is None and isinstance(expected_views, (list, tuple)):
+        expected_view_count = len(expected_views)
+    if expected_view_count is not None:
+        try:
+            expected_view_count = int(expected_view_count)
+        except (TypeError, ValueError):
+            raise sw_com.SwError("BAD_REQUEST：drawingExpectViewCount 必须是整数")
+    expect_title = args.get("drawingExpectTitle", args.get("drawing_expect_title"))
+    if expect_title is not None and not isinstance(expect_title, dict):
+        raise sw_com.SwError("BAD_REQUEST：drawingExpectTitle 必须是对象")
+    limit = args.get("drawingReviewLimit", args.get("drawing_review_limit", 20))
+    try:
+        limit = max(1, int(limit))
+    except (TypeError, ValueError):
+        raise sw_com.SwError("BAD_REQUEST：drawingReviewLimit 必须是整数")
+    review_kwargs = {
+        "margin_mm": _num(("drawingMarginMm", "drawing_margin_mm",
+                           "drawingReviewMarginMm", "drawing_review_margin_mm"),
+                          4.0, minimum=0, label="drawingMarginMm"),
+        "include_model_dims": _bool(("drawingReviewIncludeModelDims",
+                                     "drawing_review_include_model_dims"), False),
+        "budget_ms": _num(("drawingReviewBudgetMs", "drawing_review_budget_ms"),
+                          60000, minimum=1000, label="drawingReviewBudgetMs"),
+        "scale_tol": _num(("drawingScaleTol", "drawing_scale_tol",
+                           "drawingReviewScaleTol", "drawing_review_scale_tol"),
+                          0.0001, minimum=0, label="drawingScaleTol"),
+        "limit": limit,
+    }
+    if expected_views is not None:
+        review_kwargs["expected_views"] = list(expected_views)
+    if expected_view_count is not None:
+        review_kwargs["expected_view_count"] = expected_view_count
+    if expect_title is not None:
+        review_kwargs["expect_title"] = expect_title
+    return {
+        "valueTolMm": _num(("drawingValueTolMm", "drawing_value_tol_mm"), 0.001,
+                           minimum=0, label="drawingValueTolMm"),
+        "posTolMm": _num(("drawingPosTolMm", "drawing_pos_tol_mm"), 0.01,
+                         minimum=0, label="drawingPosTolMm"),
+        "reviewEnabled": _bool(("drawingReview", "drawing_review"), True),
+        "reviewLimit": limit,
+        "reviewKwargs": review_kwargs,
+    }
 
 
 def _verify_receipts_file():
@@ -220,6 +341,12 @@ def _reopen_reuse_decision(prev, facts):
     prev_path = str(prev.get("path") or "")
     if prev_path and _norm_path(prev_path) != _norm_path(facts.get("path") or ""):
         return False, "path_changed"
+    if _is_drawing_path(facts.get("path")) or _is_drawing_path(prev_path):
+        dv = prev.get("drawingVerify")
+        if not isinstance(dv, dict) or not dv.get("performed"):
+            return False, "previous_drawing_verify_missing"
+        if not dv.get("reviewPerformed") or dv.get("status") not in ("pass", "warn"):
+            return False, "previous_drawing_verify_not_ok"
     return True, "hash_unchanged"
 
 
@@ -741,7 +868,8 @@ def _return_verify(receipt):
 
 def _is_geom(op_name):
     name = str(op_name or "")
-    return name in _GEOM_EXACT or name.startswith(_GEOM_PREFIXES)
+    return (name in _GEOM_EXACT or name.startswith(_GEOM_PREFIXES)
+            or name in _DRAWING_EDIT_EXACT)
 
 
 def _is_export(op_name):
@@ -1124,6 +1252,12 @@ def _audit(run="", doc=""):
     geom_seq = _seq_of(last_geom) if last_geom else 0
     export_seq = _seq_of(last_export) if last_export else 0
     verify_anchor = max(geom_seq, export_seq)
+    drawing_scope = _is_drawing_path(scope_ref) or any(
+        _is_drawing_path(_row_path_hint(r)) for r in ops)
+    if drawing_scope and verify_anchor <= 0:
+        # 工程图即使本 run 只有 open/save/verify，也必须走 fresh_verify；
+        # 用最近 save 或最小锚点 1 保证 fresh_verify 检查不被跳过。
+        verify_anchor = _seq_of(last_save) if last_save else 1
     failed_ops = [r for r in ops if not r.get("ok")]
     env_failed_ops = [r for r in failed_ops if _is_env_busy_row(r)]
     hard_failed_ops = [r for r in failed_ops if not _is_env_busy_row(r)]
@@ -1367,9 +1501,20 @@ def _audit(run="", doc=""):
                         v_detail = "盘上文件大小与核验回执不一致"
                     else:
                         v_detail = "sha256 与盘上一致"
+                        if _is_drawing_path(vpath):
+                            dv_ok, dv_detail = _drawing_verify_receipt_ok(vres)
+                            if not dv_ok:
+                                v_status = "stale"
+                                v_detail = dv_detail
+                            else:
+                                v_detail = "sha256 与盘上一致；" + dv_detail
+        refresh_hint = "sw_op（op=verify_delivery，doc=<目标文档>，reopen=true）"
+        if drawing_scope:
+            refresh_hint = ("sw_op（op=verify_delivery，doc=<目标文档>，reopen=true）"
+                            "——工程图会关闭重开并复核尺寸文字")
         verify_check = {
             "id": "fresh_verify",
-            "label": "原生重开/哈希核验晚于最近几何或导出且盘上哈希一致",
+            "label": "原生重开/哈希核验晚于最近几何或导出且盘上哈希一致（工程图需重开尺寸复核回执）",
             "ok": v_status == "fresh",
             "status": v_status,
             "seq": _seq_of(last_verify_ok) if last_verify_ok else (
@@ -1380,7 +1525,7 @@ def _audit(run="", doc=""):
             "anchorSeq": verify_anchor,
             "refreshTool": "sw_op",
             "refreshOp": "verify_delivery",
-            "refreshHint": "sw_op（op=verify_delivery，doc=<目标文档>，reopen=true）",
+            "refreshHint": refresh_hint,
         }
         checks.append(verify_check)
         if not verify_check["ok"]:
@@ -1794,7 +1939,7 @@ def _check_hole_acceptance(doc, args, receipt, checks):
 
 @op
 def verify_delivery(args):
-    """交付证据核验（S4）：比对最近若干 run 的 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次；诊断来源阻断，非诊断正式外观如 Hole Wizard 白色孔壁按 formal 告警放行；调色板同色但确认是正式配色时传 allow_color_override=true 豁免）；reopen=true 时关闭并重开零件，核验体积/bbox/特征/重建状态并写结构化回执。回执带 timing 分阶段耗时（focus/statHash/receiptLookup/memoryDiag/snapshotBefore/close/open/snapshotAfter/compare/afterDiag/restore/persist/total）；reopen=true 且 reuse_reopen_if_unchanged=true 时，若盘上 sha256/size/mtime 与上次成功 reopen 回执一致则复用该回执并标 reopenSkipped=true（默认 false，完整重开）。inspect 拓扑自检默认 diag=counts（只统计体/面/边/顶点数量，不取 GetFaces、不逐面扫描；仍比对 face_count/body_count）；需要逐面拓扑自检传 diag=fast（5s 预算 partial）或 diag=true（全量），跳过传 diag=false。各阶段会向 stderr 输出 [verify_delivery] phase=... 供桥 progress 显示。"""
+    """交付证据核验（S4）：比对最近若干 run 的 save/export 回执与盘上 size/mtime/sha256；查诊断着色/材质覆盖门禁（reopen 前后各扫一次；诊断来源阻断，非诊断正式外观如 Hole Wizard 白色孔壁按 formal 告警放行；调色板同色但确认是正式配色时传 allow_color_override=true 豁免）；reopen=true 时关闭并重开零件 `.SLDPRT` 或工程图 `.SLDDRW`：零件核验体积/bbox/特征/重建状态；工程图核验重开前后尺寸快照（名称、valueMm、Prefix、Suffix、整条文字、textMm、视图清单/轮廓/比例）并运行 drawing_review，写 drawingVerify/drawingReview 回执（文字丢失、<MOD-...> 残留、数值/位置漂移、尺寸/视图增删或图面自检报错报 DELIVERY_DRAWING_MISMATCH；工程图可用 drawingValueTolMm/drawingPosTolMm/drawingReview/drawingReviewIncludeModelDims/drawingReviewBudgetMs/drawingMarginMm/drawingScaleTol/drawingExpectViews/drawingExpectViewCount/drawingExpectTitle/drawingReviewLimit 调整复核；reopen=false 的图纸回执不能通过 delivery_audit fresh_verify）。回执带 timing 分阶段耗时（focus/statHash/receiptLookup/memoryDiag/snapshotBefore/close/open/snapshotAfter/compare/drawingReview/afterDiag/restore/persist/total）；reopen=true 且 reuse_reopen_if_unchanged=true 时，若盘上 sha256/size/mtime 与上次成功 reopen 回执一致则复用该回执并标 reopenSkipped=true（工程图旧回执缺 drawingVerify 不复用；默认 false，完整重开）。inspect 拓扑自检默认 diag=counts（只统计体/面/边/顶点数量，不取 GetFaces、不逐面扫描；仍比对 face_count/body_count）；需要逐面拓扑自检传 diag=fast（5s 预算 partial）或 diag=true（全量），跳过传 diag=false。各阶段会向 stderr 输出 [verify_delivery] phase=... 供桥 progress 显示。"""
     args = args or {}
     doc_ref = str(args.get("doc") or "").strip()
     if not doc_ref:
@@ -1816,6 +1961,7 @@ def verify_delivery(args):
     # diag=fast（5s 预算 partial）或 diag=true（全量逐面）做严格诊断。
     diag_arg = args.get("diag", "counts")
     reuse_reopen_if_unchanged = bool(args.get("reuse_reopen_if_unchanged", False))
+    drawing_opts = _drawing_verify_options(args)
 
     _t_focus = time.perf_counter()
     sw = _sw(args)
@@ -1983,10 +2129,18 @@ def verify_delivery(args):
         receipt["verdict"] = "warn"
 
     if not reopen:
+        if _is_drawing_path(facts["path"]):
+            receipt["drawingVerify"] = {
+                "schema": drawing_delivery.SCHEMA,
+                "performed": False,
+                "reason": "reopen=false；工程图交付审计要求 verify_delivery reopen=true",
+            }
         return _return_verify(receipt)
 
-    if os.path.splitext(facts["path"])[1].lower() != ".sldprt":
-        _raise_verify(receipt, "BAD_REQUEST", "reopen 一期只支持零件 .SLDPRT")
+    ext = os.path.splitext(facts["path"])[1].lower()
+    if ext not in (".sldprt", ".slddrw"):
+        _raise_verify(receipt, "BAD_REQUEST", "reopen 只支持零件 .SLDPRT 或工程图 .SLDDRW")
+    is_drawing = ext == ".slddrw"
     if not doc_path or _norm_path(doc_path) != _norm_path(facts["path"]):
         _raise_verify(receipt, "BAD_REQUEST",
                       "reopen 只能核验当前打开的文档本身（显式 path 与 doc 路径不一致）")
@@ -2024,6 +2178,14 @@ def verify_delivery(args):
                 "reopened": True,
                 "receiptFile": prev_verify.get("receiptFile") or _verify_receipts_file(),
             }
+            if is_drawing and isinstance(prev_verify.get("drawingVerify"), dict):
+                dv = dict(prev_verify["drawingVerify"])
+                dv["reused"] = True
+                receipt["drawingVerify"] = dv
+                receipt["reopenReuse"]["drawingVerify"] = {
+                    "status": dv.get("status"),
+                    "reviewStatus": dv.get("reviewStatus"),
+                }
             checks.append(_check_row(
                 "reopen_reused", True, facts["sha256"], prev_verify.get("sha256"),
                 "盘上文件哈希/size/mtime 与上次成功 reopen 回执一致，按 reuse_reopen_if_unchanged "
@@ -2048,15 +2210,33 @@ def verify_delivery(args):
     _phase("snapshotBefore:start")
     _t = time.perf_counter()
     try:
-        before = _run_readonly("snapshotBefore", lambda: _take_snapshot(
-            sw, doc_path, doc, diag_arg))
+        if is_drawing:
+            before = _run_readonly("snapshotBefore", lambda: drawing_delivery.take_snapshot(doc))
+        else:
+            before = _run_readonly("snapshotBefore", lambda: _take_snapshot(
+                sw, doc_path, doc, diag_arg))
     except Exception as exc:  # noqa: BLE001
         checks.append(_check_row("snapshot_before", False, True, False, str(exc)))
         receipt["checks"] = checks
-        _raise_verify(receipt, "DELIVERY_REOPEN_FAILED", "关闭前快照失败：%s" % exc)
+        code = "DELIVERY_DRAWING_MISMATCH" if is_drawing else "DELIVERY_REOPEN_FAILED"
+        _raise_verify(receipt, code, "关闭前快照失败：%s" % exc)
     _mark("snapshotBeforeMs", _t)
     _phase("snapshotBefore")
-    receipt["expected"]["snapshot"] = before
+    if is_drawing:
+        receipt["expected"]["drawing"] = before
+        if before.get("dimReadError") or before.get("viewReadError"):
+            checks.append(_check_row(
+                "drawing_snapshot_before", False, True, False,
+                "；".join(x for x in (before.get("dimReadError"),
+                                      before.get("viewReadError")) if x)))
+        else:
+            checks.append(_check_row(
+                "drawing_snapshot_before", True, True, True,
+                "关闭前 %d 条尺寸 / %d 个视图" % (
+                    int(before.get("dimensionCount") or 0),
+                    int(before.get("viewCount") or 0))))
+    else:
+        receipt["expected"]["snapshot"] = before
 
     _t = time.perf_counter()
     try:
@@ -2076,7 +2256,8 @@ def verify_delivery(args):
     _t = time.perf_counter()
     try:
         reopened_doc, errs, warns = sw_com.open_document_by_path(
-            sw, facts["path"], sw_com.SW_DOC_PART, 1)
+            sw, facts["path"],
+            sw_com.SW_DOC_DRAWING if is_drawing else sw_com.SW_DOC_PART, 1)
     except Exception as exc:  # noqa: BLE001
         checks.append(_check_row("reopen", False, 0, None, str(exc)))
         receipt["checks"] = checks
@@ -2100,17 +2281,97 @@ def verify_delivery(args):
     _phase("snapshotAfter:start")
     _t = time.perf_counter()
     try:
-        after = _run_readonly("snapshotAfter", lambda: _take_snapshot(
-            sw, facts["path"], reopened_doc, diag_arg))
+        if is_drawing:
+            after = _run_readonly("snapshotAfter", lambda: drawing_delivery.take_snapshot(
+                reopened_doc))
+        else:
+            after = _run_readonly("snapshotAfter", lambda: _take_snapshot(
+                sw, facts["path"], reopened_doc, diag_arg))
     except Exception as exc:  # noqa: BLE001
         checks.append(_check_row("snapshot_after", False, True, False, str(exc)))
         receipt["checks"] = checks
-        _raise_verify(receipt, "DELIVERY_REOPEN_FAILED", "重开后的 inspect 快照失败：%s" % exc)
+        code = "DELIVERY_DRAWING_MISMATCH" if is_drawing else "DELIVERY_REOPEN_FAILED"
+        _raise_verify(receipt, code, "重开后的快照失败：%s" % exc)
     _mark("snapshotAfterMs", _t)
     _phase("snapshotAfter")
-    receipt["actual"]["snapshot"] = after
     _t = time.perf_counter()
-    checks.extend(_compare_snapshots(before, after, rel_tol, bbox_tol))
+    drawing_compare = None
+    drawing_review_summary = None
+    if is_drawing:
+        receipt["actual"]["drawing"] = after
+        if after.get("dimReadError") or after.get("viewReadError"):
+            checks.append(_check_row(
+                "drawing_snapshot_after", False, True, False,
+                "；".join(x for x in (after.get("dimReadError"),
+                                      after.get("viewReadError")) if x)))
+        else:
+            checks.append(_check_row(
+                "drawing_snapshot_after", True, True, True,
+                "重开后 %d 条尺寸 / %d 个视图" % (
+                    int(after.get("dimensionCount") or 0),
+                    int(after.get("viewCount") or 0))))
+        drawing_compare = drawing_delivery.compare_snapshots(
+            before, after,
+            value_tol_mm=drawing_opts["valueTolMm"],
+            pos_tol_mm=drawing_opts["posTolMm"])
+        receipt["drawingCompare"] = drawing_compare
+        checks.extend(drawing_compare.get("checks") or [])
+        if drawing_opts["reviewEnabled"]:
+            _t_review = time.perf_counter()
+            try:
+                raw_review = _run_readonly("drawingReview", lambda: drawing_delivery.run_drawing_review(
+                    reopened_doc, **(drawing_opts["reviewKwargs"] or {})))
+                drawing_review_summary = drawing_delivery.summarize_review(
+                    raw_review, limit=drawing_opts["reviewLimit"])
+            except Exception as exc:  # noqa: BLE001
+                drawing_review_summary = {
+                    "performed": True,
+                    "schema": drawing_delivery.SCHEMA + ".review",
+                    "status": "fail",
+                    "passed": False,
+                    "errors": 1,
+                    "warnings": 0,
+                    "infos": 0,
+                    "error": "%s: %s" % (type(exc).__name__, exc),
+                    "issueCodes": ["DRAWING_REVIEW_FAILED"],
+                    "issues": [],
+                    "issueCount": 1,
+                }
+            _mark("drawingReviewMs", _t_review)
+            receipt["drawingReview"] = drawing_review_summary
+            if drawing_review_summary.get("error"):
+                checks.append(_check_row(
+                    "drawing_review", False, "pass", "error",
+                    str(drawing_review_summary.get("error")), status="fail"))
+            else:
+                r_errors = int(drawing_review_summary.get("errors") or 0)
+                r_warnings = int(drawing_review_summary.get("warnings") or 0)
+                if r_errors:
+                    r_status = "fail"
+                elif r_warnings or drawing_review_summary.get("status") == "warn":
+                    r_status = "warn"
+                else:
+                    r_status = "pass"
+                r_detail = "drawing_review status=%s errors=%s warnings=%s partial=%s" % (
+                    drawing_review_summary.get("status"), r_errors, r_warnings,
+                    drawing_review_summary.get("partial"))
+                if drawing_review_summary.get("issueCodes"):
+                    r_detail += "；codes=" + ",".join(drawing_review_summary["issueCodes"][:10])
+                checks.append(_check_row(
+                    "drawing_review", r_errors == 0, 0, r_errors, r_detail,
+                    status=r_status))
+        else:
+            receipt["drawingReview"] = {
+                "performed": False, "status": "skipped",
+                "reason": "drawingReview=false，跳过图面自检；交付审计不接受此回执",
+            }
+            checks.append(_check_row(
+                "drawing_review", True, "pass", "skipped",
+                "drawingReview=false，跳过图面自检；交付审计不接受此回执",
+                status="warn"))
+    else:
+        receipt["actual"]["snapshot"] = after
+        checks.extend(_compare_snapshots(before, after, rel_tol, bbox_tol))
     _mark("compareMs", _t)
     if int(warns or 0) != 0:
         checks.append(_check_row("reopen_warnings", True, 0, warns,
@@ -2121,6 +2382,42 @@ def verify_delivery(args):
         reopened_doc, receipt, checks, "after_reopen", allow_color_override))
     _mark("afterDiagMs", _t)
     _phase("afterDiag")
+
+    if is_drawing:
+        def _ck_ok(check_id):
+            row = next((r for r in checks if r.get("id") == check_id), None)
+            return bool(row and row.get("ok"))
+
+        drawing_checks = [
+            r for r in checks
+            if str(r.get("id") or "").startswith("drawing_")
+            or r.get("id") in ("snapshot_before", "snapshot_after")
+        ]
+        review_performed = bool(
+            drawing_opts["reviewEnabled"]
+            and isinstance(drawing_review_summary, dict)
+            and drawing_review_summary.get("performed"))
+        dv_failed = any(not r.get("ok") for r in drawing_checks) \
+            or (isinstance(drawing_compare, dict) and not drawing_compare.get("passed"))
+        dv_warn = any(r.get("status") == "warn" for r in drawing_checks)
+        dv_status = "fail" if dv_failed else ("warn" if dv_warn else "pass")
+        receipt["drawingVerify"] = {
+            "schema": drawing_delivery.SCHEMA,
+            "performed": True,
+            "status": dv_status,
+            "dimensionCountBefore": before.get("dimensionCount"),
+            "dimensionCountAfter": after.get("dimensionCount"),
+            "dimensionTextsMatch": _ck_ok("drawing_dimension_text_match"),
+            "dimensionValuesMatch": _ck_ok("drawing_dimension_value_match"),
+            "dimensionPositionsMatch": _ck_ok("drawing_dimension_position_match"),
+            "rawTokenCount": len((drawing_compare or {}).get("rawTokenIssues") or []),
+            "viewsMatch": _ck_ok("drawing_views_match"),
+            "reviewPerformed": review_performed,
+            "reviewStatus": (drawing_review_summary or {}).get("status"),
+            "reviewErrors": (drawing_review_summary or {}).get("errors"),
+            "reviewWarnings": (drawing_review_summary or {}).get("warnings"),
+            "reviewPartial": bool((drawing_review_summary or {}).get("partial")),
+        }
 
     # 恢复打开状态：keep_open=true 保持重开后的文档；false 关闭它；若原先活动的是别的件则切回去。
     _t = time.perf_counter()
@@ -2147,6 +2444,9 @@ def verify_delivery(args):
         detail = "；".join("%s(%s)" % (row["id"], row.get("detail") or
                                       "expected=%s actual=%s" % (row.get("expected"), row.get("actual")))
                            for row in failed)
+        if is_drawing:
+            _raise_verify(receipt, "DELIVERY_DRAWING_MISMATCH",
+                          "工程图重开核验未通过：%s" % detail)
         _raise_verify(receipt, "DELIVERY_GEOMETRY_MISMATCH", "重开核验未通过：%s" % detail)
     receipt["ok"] = True
     _phase("done")
