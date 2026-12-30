@@ -1897,15 +1897,18 @@ class SkillTreeCanvas(QWidget):
             meta = pkg.get("meta") or "%d 工具 + %d op-only" % (counts["registered"], counts["opOnly"])
             self._text(p, meta_rect, meta, self._f_meta, "#D7E3F5", Qt.AlignVCenter | Qt.AlignRight)
             meta2_rect = QRectF(card.right() - rm_w - 26, header.top() + 32, rm_w, 18)
-            if pkg.get("meta2") and not (self._query or self._only_risk):
-                meta2 = pkg["meta2"]
-            elif self._heatmap:
+            if self._heatmap and pl.get("usageTotal", 0) > 0:
                 if self._heat_mode == "failure":
                     meta2 = "失败 %d/%d · 合计 %s" % (
                         pl.get("usageUsed", 0), pl.get("usageTotal", 0), format_count(pl.get("usageSum", 0)))
                 else:
                     meta2 = "已用 %d/%d · 累计 %s" % (
                         pl.get("usageUsed", 0), pl.get("usageTotal", 0), format_count(pl.get("usageSum", 0)))
+            elif self._heatmap:
+                # 这一层没有吃频次的对象（例如 L0 全是 COM 名字），别显示「已用 0/0」误导成“从没被用过”。
+                meta2 = "无频次对象 · %d 个" % pl["visible_total"]
+            elif pkg.get("meta2") and not (self._query or self._only_risk):
+                meta2 = pkg["meta2"]
             elif self._query or self._only_risk:
                 meta2 = "匹配 %d / 总 %d · stable %d" % (pl["visible_total"], counts["total"], counts["stable"])
             else:
@@ -1947,7 +1950,7 @@ class SkillTreeCanvas(QWidget):
                     self._text(p, QRectF(chip.left() + 8, chip.top() + 4, title_w, 17),
                                self._elide(bl["branch"], self._f_branch, title_w),
                                self._f_branch, "#DDE8F6")
-                    if self._heatmap:
+                    if self._heatmap and bl.get("usageTotal", 0) > 0:
                         if self._heat_mode == "failure":
                             cnt_text = "失败 %d/%d · 合计 %s" % (
                                 bl.get("usageUsed", 0), bl.get("usageTotal", 0),
@@ -1956,6 +1959,9 @@ class SkillTreeCanvas(QWidget):
                             cnt_text = "已用 %d/%d · 累计 %s" % (
                                 bl.get("usageUsed", 0), bl.get("usageTotal", 0),
                                 format_count(bl.get("usageSum", 0)))
+                    elif self._heatmap:
+                        # 分组里没有吃频次的对象（COM 名字 / 模块 / 契约段），退回节点数，别报「已用 0/0」。
+                        cnt_text = "%d %s · 无频次" % (bl["total"], self._data.get("leafUnit") or "个节点")
                     elif self._query or self._only_risk:
                         cnt_text = "匹配 %d / 总 %d" % (bl["visible"], bl["total"])
                     else:
