@@ -3426,7 +3426,6 @@ class ForgeDockWindow(QMainWindow):
         self.tree_collapse_btn.clicked.connect(lambda: self.tree_canvas.set_collapsed_all(True))
         self.tree_reload_btn.clicked.connect(lambda: self._reload_tree_data(force=True))
         self.tree_canvas.detailChanged.connect(self._on_tree_detail)
-        self.tree_canvas.scrollRequested.connect(self._on_tree_scroll_requested)
 
         self._tree_data = None
         self._tree_current_leaf = None
@@ -3585,17 +3584,6 @@ class ForgeDockWindow(QMainWindow):
 
     def _on_tree_pkg_changed(self, _index: int):
         self.tree_canvas.set_package_filter(self.tree_pkg_combo.currentData() or "all")
-
-    def _scroll_tree_bar(self, y: int):
-        if not hasattr(self, "tree_scroll"):
-            return
-        bar = self.tree_scroll.verticalScrollBar()
-        bar.setValue(max(0, min(int(y), bar.maximum())))
-
-    def _on_tree_scroll_requested(self, y: int):
-        """展开层/分组后把该节点定格到视口顶部；布局尺寸更新后再补一次定位。"""
-        self._scroll_tree_bar(y)
-        QTimer.singleShot(0, lambda v=int(y): self._scroll_tree_bar(v))
 
     def _on_tree_wide_toggled(self, checked):
         wide = bool(checked)

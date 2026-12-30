@@ -262,9 +262,11 @@ def main() -> int:
     chips_bottom = max(b["chip"].bottom() for b in cols2["L2"]["branches"])
     check(abs(cols2["L3"]["rect"].left() - cols2["L2"]["rect"].left()) < 1,
           "展开 L2 后，下一层仍应与左侧层对齐")
-    check(cols2["L3"]["rect"].top() > chips_bottom,
-          "分组列收着时下一层也必须往下让位：%s vs %.1f"
-          % (round(cols2["L3"]["rect"].top(), 1), chips_bottom))
+    check(all(abs(cols2[k]["rect"].top() - ys_layer[i]) < 1 for i, k in enumerate(keys)),
+          "展开 L2 后左侧层链应原地不动：%s vs %s"
+          % ([round(c["rect"].top(), 1) for c in cols2.values()], ys_layer))
+    check(cols2["L2"]["branches"][0]["chip"].top() >= cols2["L2"]["rect"].top(),
+          "右侧分组列应独立排在层节点右侧，不推动左侧层节点")
     layer_w = canvas.content_width()
     check(layer_w > collapsed_w, "展开一层后内容应变宽：%d → %d" % (collapsed_w, layer_w))
     if layer_w > 1280 + 1:
@@ -296,9 +298,9 @@ def main() -> int:
     px = QColor(probe.pixel(int(first_leaf.left() + 30), int(first_leaf.center().y())))
     check(px != QColor("#0B1220"), "叶局部重绘被跳过（点开/悬停后叶隐身）")
     max_leaf_bottom = max(r.bottom() for _lf, r in g0["leaves"])
-    check(cols2b["L3"]["rect"].top() > max_leaf_bottom,
-          "长出叶列后下一层要往下让位：%s vs %.1f"
-          % (round(cols2b["L3"]["rect"].top(), 1), max_leaf_bottom))
+    check(abs(cols2b["L3"]["rect"].top() - ys_layer[4]) < 1,
+          "长出叶列后左侧下一层必须原地不动：%s vs %.1f"
+          % (round(cols2b["L3"]["rect"].top(), 1), ys_layer[4]))
     check(abs(cols2b["L3"]["rect"].left() - cols2b["L2"]["rect"].left()) < 1,
           "长出叶列后左侧层节点仍应左对齐")
     check(canvas.height() > 400, "长叶列后画布应变高：%d" % canvas.height())
@@ -319,19 +321,29 @@ def main() -> int:
     check(not any(b["leaves"] for c in canvas._layout["columns"] for b in c["branches"]),
           "收回去后不该还有叶")
 
-    # 点开分组时发出向上定格信号，锚在分组节点顶部附近，方便外层滚动区把它贴到视口顶端。
+    # 点开分组：左侧层节点保持不动，只把右侧子树向上平移到视口顶部（分组节点顶到 y=8）。
     canvas._collapsed.discard("L2")
     canvas._expanded_groups.clear()
+    canvas._pan_anchor = None
+    canvas._right_pan_y = 0.0
     canvas.relayout(force=True)
-    scrolls = []
-    canvas.scrollRequested.connect(lambda y: scrolls.append(int(y)))
     chip_click = next(c for c in canvas._layout["columns"] if c["pkg"]["key"] == "L2")["branches"][0]["chip"]
+    click_key = next(c for c in canvas._layout["columns"] if c["pkg"]["key"] == "L2")["branches"][0]["groupKey"]
     QTest.mouseClick(canvas, Qt.LeftButton, Qt.NoModifier, chip_click.center().toPoint())
-    check(bool(scrolls), "点开分组没有发出向上定格请求")
-    if scrolls:
-        check(abs(scrolls[-1] - max(0.0, chip_click.top() - 8.0)) <= 2.0,
-              "分组展开定格位置不对：%s vs %.1f" % (scrolls[-1], chip_click.top()))
+    check(canvas._pan_anchor == ("branch", click_key),
+          "点开分组后应把右侧平移锚定到该分组：%s" % (canvas._pan_anchor,))
+    cols_after = {c["pkg"]["key"]: c for c in canvas._layout["columns"]}
+    clicked_branch = next(b for b in cols_after["L2"]["branches"]
+                          if b.get("groupKey") == click_key)
+    check(abs(clicked_branch["chip"].top() - 8.0) < 1.0,
+          "点开的分组应被平移定格到视口顶部：%.1f" % clicked_branch["chip"].top())
+    check(abs(cols_after["L2"]["rect"].top() - ys_layer[3]) < 1.0,
+          "右侧平移时左侧层节点必须原地不动：%.1f vs %.1f"
+          % (cols_after["L2"]["rect"].top(), ys_layer[3]))
+    check(canvas._right_pan_y < 0, "右侧展开时应发生向上平移：%s" % canvas._right_pan_y)
     canvas._expanded_groups.clear()
+    canvas._pan_anchor = None
+    canvas._right_pan_y = 0.0
     canvas._collapsed.discard("L2")
     canvas.relayout(force=True)
 
@@ -347,6 +359,9 @@ def main() -> int:
     check(canvas.height() > height_before_sh, "两层展开后画布应变高：%d → %d"
           % (height_before_sh, canvas.height()))
     cols2 = {c["pkg"]["key"]: c for c in canvas._layout["columns"]}
+    check(all(abs(cols2[k]["rect"].top() - ys_layer[i]) < 1 for i, k in enumerate(keys)),
+          "展开两层后左侧层链仍应原地不动：%s vs %s"
+          % ([round(cols2[k]["rect"].top(), 1) for k in keys], ys_layer))
     l2_first = cols2["L2"]["branches"][0]
     check(len({round(r.left(), 1) for _lf, r in l2_first["leaves"]}) in (2, 3),
           "展开两层后 L2 首组仍应为 2/3 列：%s"
