@@ -1715,6 +1715,21 @@ class SkillTreeCanvas(QWidget):
             x += colw + self.COL_GAP
 
         total_h = max(200, int(bottom + pad))
+        # 全收纳时内容只占上半屏，把层柱拉到可视高度，一排柱子才立得起来（窄柱变高柱）。
+        view_h = 0
+        parent = self.parentWidget()
+        if parent is not None:
+            try:
+                view_h = int(parent.height())
+            except Exception:  # noqa: BLE001
+                view_h = 0
+        if cols and view_h > total_h:
+            total_h = view_h
+            rail_bottom = total_h - pad
+            for col in cols:
+                want = rail_bottom - col["rect"].top()
+                if want > col["rect"].height():
+                    col["rect"].setHeight(want)
         self._layout = {
             "mode": "columns",
             "height": total_h,
