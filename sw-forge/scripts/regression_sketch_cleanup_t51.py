@@ -24,57 +24,36 @@ p = str(ROOT / "packages/core/py")
 if p not in sys.path:
     sys.path.insert(0, p)
 
+import forge_fakes as fakes  # noqa: E402  统一替身层（scripts/ 已在 sys.path[0]）
 import sw_sketch  # noqa: E402
 
 SKETCH_PY = ROOT / "packages/core/py/sw_sketch.py"
 
 
-def expect(cond, msg):
-    if not cond:
-        raise AssertionError(msg)
+expect = fakes.expect
 
 
-class FakeFeat:
-    """伪特征：Name 是属性、GetTypeName2 是方法（与 COM 一致，_value 才能正确取值）。"""
+def doc_with_last(feat):
+    """统一替身零件，把 `feat` 塞成树里最后一个特征（Extension.GetLastFeatureAdded 读它）。
 
-    def __init__(self, name, type_name="ProfileFeature", raise_type=False):
-        self.Name = name
-        self._type_name = type_name
-        self._raise_type = raise_type
-
-    def GetTypeName2(self):
-        if self._raise_type:
-            raise RuntimeError("COM 读类型失败")
-        return self._type_name
-
-
-class FakeExt:
-    def __init__(self, feat):
-        self._feat = feat
-
-    def GetLastFeatureAdded(self):
-        return self._feat
-
-
-class FakeDoc:
-    def __init__(self, feat):
-        self.Extension = FakeExt(feat)
+    feat 传 None 表示树里没有特征，用来验证「没取到特征就不动作」。
+    """
+    doc = fakes.part_doc(title="T51", box_mm=(0.0, 0.0, 0.0, 50.0, 30.0, 10.0), planes=False)
+    if feat is not None:
+        fakes.append_feature(doc, feat)
+    return doc
 
 
 def with_rollback_spy(feat, sketch_name, what="unit"):
     calls = []
-    orig = sw_sketch.rollback
-    sw_sketch.rollback = lambda doc, names: calls.append(list(names))
-    try:
-        diag = sw_sketch._rollback_sketch_if_ours(FakeDoc(feat), sketch_name, what=what)
-    finally:
-        sw_sketch.rollback = orig
+    with fakes.patched((sw_sketch, {"rollback": lambda doc, names: calls.append(list(names))})):
+        diag = sw_sketch._rollback_sketch_if_ours(doc_with_last(feat), sketch_name, what=what)
     return diag, calls
 
 
 def test_plane_mismatch_is_not_deleted():
     # 现场 bug 场景：最后一个特征是“基准面3”，本次草图叫“草图7”
-    diag, calls = with_rollback_spy(FakeFeat("基准面3", "RefPlane"), "草图7", "draw_entities")
+    diag, calls = with_rollback_spy(fakes.Feature("基准面3", "RefPlane"), "草图7", "draw_entities")
     expect(calls == [], f"不应调用 rollback，实际 {calls!r}")
     expect(diag and diag["action"] == "skip", f"应跳过，实际 {diag!r}")
     expect(diag["reason"] == "NAME_MISMATCH", f"原因应为 NAME_MISMATCH，实际 {diag!r}")
@@ -83,7 +62,7 @@ def test_plane_mismatch_is_not_deleted():
 
 def test_same_name_wrong_type_is_not_deleted():
     # 名字撞上但类型不是草图（防御：别只信名字）
-    diag, calls = with_rollback_spy(FakeFeat("草图7", "RefPlane"), "草图7")
+    diag, calls = with_rollback_spy(fakes.Feature("草图7", "RefPlane"), "草图7")
     expect(calls == [], f"不应调用 rollback，实际 {calls!r}")
     expect(diag["action"] == "skip" and diag["reason"] == "NOT_SKETCH", f"应 NOT_SKETCH，实际 {diag!r}")
     expect(diag["typeName"] == "RefPlane", f"应回传类型，实际 {diag!r}")
@@ -91,20 +70,20 @@ def test_same_name_wrong_type_is_not_deleted():
 
 def test_type_read_failure_is_not_deleted():
     # 读不到类型时按“不是草图”处理，宁可留半成品也不误删
-    diag, calls = with_rollback_spy(FakeFeat("草图7", raise_type=True), "草图7")
+    diag, calls = with_rollback_spy(fakes.Feature("草图7", "ProfileFeature", type_raises=True), "草图7")
     expect(calls == [], f"不应调用 rollback，实际 {calls!r}")
     expect(diag["action"] == "skip" and diag["reason"] == "NOT_SKETCH", f"应 NOT_SKETCH，实际 {diag!r}")
 
 
 def test_own_sketch_is_deleted():
     for tname in ("ProfileFeature", "Sketch"):
-        diag, calls = with_rollback_spy(FakeFeat("草图7", tname), "草图7")
+        diag, calls = with_rollback_spy(fakes.Feature("草图7", tname), "草图7")
         expect(calls == [["草图7"]], f"{tname} 应真删，实际 {calls!r}")
         expect(diag["action"] == "deleted", f"应 deleted，实际 {diag!r}")
 
 
 def test_empty_name_is_noop():
-    diag, calls = with_rollback_spy(FakeFeat("基准面3", "RefPlane"), "")
+    diag, calls = with_rollback_spy(fakes.Feature("基准面3", "RefPlane"), "")
     expect(diag is None, f"空名字应返回 None，实际 {diag!r}")
     expect(calls == [], f"不应调用 rollback，实际 {calls!r}")
 

@@ -18,16 +18,13 @@ for path in (str(CORE_PY), str(FEATURE_PY)):
         sys.path.insert(0, path)
 
 import forge_server  # noqa: E402,F401  # 安装 sw_forge_runtime 别名
+import forge_fakes as fakes  # noqa: E402  统一替身层（scripts/ 已在 sys.path[0]）
 import ops_feature  # noqa: E402
 import sw_com  # noqa: E402
 
+expect = fakes.expect
 
 KINDS = ("Blend", "Loft", "BlendFeature")
-
-
-def expect(cond: bool, msg: str) -> None:
-    if not cond:
-        raise AssertionError(msg)
 
 
 def test_helpers() -> None:
@@ -45,36 +42,23 @@ def test_helpers() -> None:
     expect(ops_feature._edit_unsupported_is_rebuild("Thread") is False, "螺纹不应被标记为直接删除重建")
 
 
-class FakeExt:
-    GetLastFeatureAdded = None
-
-
-class FakeDoc:
-    Extension = FakeExt()
-
-
-class FakeFeat:
-    def __init__(self, kind: str):
-        self.GetTypeName2 = kind
-
-
 def test_feat_edit_branch() -> None:
-    saved = {
-        "_sw": ops_feature._sw,
-        "_target_doc": ops_feature._target_doc,
-        "_find_feature": ops_feature._find_feature,
-        "doc_title": sw_com.doc_title,
-        "_activate_doc": sw_com._activate_doc,
-    }
-    try:
-        ops_feature._sw = lambda args: None
-        ops_feature._target_doc = lambda sw, args: FakeDoc()
-        sw_com.doc_title = lambda doc: "reg-part"
-        sw_com._activate_doc = lambda doc, title: None
-        for kind in KINDS:
-            ops_feature._find_feature = lambda doc, name, _kind=kind: FakeFeat(_kind)
+    # 替身来自 forge_fakes：空件 Extension.GetLastFeatureAdded 由 part_doc 默认给出，
+    # 特征类型走 Feature.GetTypeName2（动态派发口径的属性），patch 用 fakes.patched 统一还原。
+    doc = fakes.part_doc(title="reg-part", box_mm=(0.0, 0.0, 0.0, 40.0, 20.0, 10.0))
+    for kind in KINDS:
+        feature = fakes.Feature(name="test-%s" % kind, kind=kind)
+        with fakes.patched(
+            (ops_feature, {
+                "_sw": lambda args: None,
+                "_target_doc": lambda sw, args: doc,
+                "_find_feature": lambda d, name, _f=feature: _f,
+            }),
+            (sw_com, {"doc_title": lambda d: "reg-part",
+                      "_activate_doc": lambda d, title: None}),
+        ):
             for extra in ({}, {"depth": 10}):
-                args = {"feature": f"test-{kind}", "scope": "current"}
+                args = {"feature": "test-%s" % kind, "scope": "current"}
                 args.update(extra)
                 try:
                     ops_feature.feat_edit(args)
@@ -87,12 +71,6 @@ def test_feat_edit_branch() -> None:
                     expect("放样" in message and kind in message, f"{kind} 文案缺少类型/标签: {message}")
                 else:
                     raise AssertionError(f"{kind} 应抛出 EDIT_NOT_SUPPORTED（extra={extra}）")
-    finally:
-        ops_feature._sw = saved["_sw"]
-        ops_feature._target_doc = saved["_target_doc"]
-        ops_feature._find_feature = saved["_find_feature"]
-        sw_com.doc_title = saved["doc_title"]
-        sw_com._activate_doc = saved["_activate_doc"]
 
 
 def main() -> int:

@@ -29,6 +29,7 @@ for pkg in ("core", "mesh", "feature"):
 
 import forge_server  # noqa: E402,F401
 import numpy as np  # noqa: E402
+import forge_fakes as fakes  # noqa: E402  统一替身层（scripts/ 已在 sys.path[0]）
 import body_probe  # noqa: E402
 import ops_body_probe  # noqa: E402
 
@@ -67,53 +68,24 @@ def make_box(path, x0, x1, y0, y1, z0, z1):
 
 # ---------------------------------------------------------------- Fake COM
 
-class FakeBody:
-    def __init__(self, name, box_mm, volume_mm3, hidden=False):
-        self.Name = name
-        self._box_m = [v * 0.001 for v in box_mm]
-        self._vol_m3 = volume_mm3 * 1e-9
-        self.hidden = hidden
-        self.hide_calls = []
+def make_body(name, box_mm, volume_mm3, hidden=False):
+    """实体替身：盒按毫米给（GetBodyBox 走米），体积按 mm³ 给（GetMassProperties 走 m³）。
 
-    def GetBodyBox(self):
-        return list(self._box_m)
-
-    def GetMassProperties(self, accuracy=1.0):
-        return [1.0, 0.0, 0.0, self._vol_m3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-
-    def GetFaceCount(self):
-        return 12
-
-    def GetVertexCount(self):
-        return 8
-
-    def GetType(self):
-        return 0
-
-    def IsHidden(self):
-        return bool(self.hidden)
-
-    def HideBody(self, hide):
-        self.hide_calls.append(bool(hide))
-        self.hidden = bool(hide)
-        return True
+    面数/顶点数固定给体块口径 12/8，与旧夹具一致；HideBody/IsHidden 走统一层实现。
+    """
+    return fakes.Body(name=name, box_mm=box_mm, volume_mm3=volume_mm3, hidden=hidden,
+                      face_count=12, vertex_count=8)
 
 
-class FakeDoc:
-    def __init__(self, bodies):
-        self.bodies = bodies
-
-    def GetBodies2(self, bodyType, visibleOnly):
-        if visibleOnly:
-            return [b for b in self.bodies if not b.hidden]
-        return list(self.bodies)
+def make_doc(bodies):
+    return fakes.part_doc(title="T60", solid_bodies=len(bodies), planes=False, bodies=bodies)
 
 
 def test_manifest_and_isolate():
-    b0 = FakeBody("后支撑架", [160, 150, 0, 185, 190, 6], 1200.0)
-    b1 = FakeBody("主体框架", [0, 0, 0, 150, 120, 8], 8000.0)
-    b2 = FakeBody("滑动托板", [60, 53, 0, 95, 80, 8], 900.0)
-    doc = FakeDoc([b0, b1, b2])
+    b0 = make_body("后支撑架", [160, 150, 0, 185, 190, 6], 1200.0)
+    b1 = make_body("主体框架", [0, 0, 0, 150, 120, 8], 8000.0)
+    b2 = make_body("滑动托板", [60, 53, 0, 95, 80, 8], 900.0)
+    doc = make_doc([b0, b1, b2])
     man = body_probe.body_manifest(doc)
     assert man["bodyCount"] == 3, man
     assert man["source"].startswith("GetBodies2"), man["source"]

@@ -30,49 +30,24 @@ if "sw_forge_runtime" not in sys.modules:
     rt.log = lambda *a, **k: None
     sys.modules["sw_forge_runtime"] = rt
 
+import forge_fakes as fakes  # noqa: E402  统一替身层（scripts/ 已在 sys.path[0]）
 import sw_core  # noqa: E402
 import ops_hole_wizard as ohw  # noqa: E402
 
 
-def expect(cond, msg):
-    if not cond:
-        raise AssertionError(msg)
+expect = fakes.expect
 
 
-class FakeSurface:
-    def __init__(self, planar):
-        self.IsPlane = bool(planar)
-        self.Identity = 4001 if planar else 4002
+def face(box_mm, normal=(1.0, 0.0, 0.0), planar=True, name=""):
+    """面替身：盒按毫米给（GetBox 走米），曲面类型走 surface_kind，平面带 Identity=4001。"""
+    return fakes.Face(box_mm=box_mm, normal=normal, name=name,
+                      surface_kind="plane" if planar else "cylinder",
+                      identity=4001 if planar else 4002)
 
 
-class FakeFace:
-    def __init__(self, box_mm, normal=(1.0, 0.0, 0.0), planar=True, name=""):
-        self.name = name
-        self.Normal = list(normal)
-        self._box_m = [v * 0.001 for v in box_mm]
-        self._surface = FakeSurface(planar)
-
-    def GetBox(self):
-        return list(self._box_m)
-
-    def GetSurface(self):
-        return self._surface
-
-
-class FakeBody:
-    def __init__(self, faces):
-        self._faces = list(faces)
-
-    def GetFaces(self):
-        return list(self._faces)
-
-
-class FakeDoc:
-    def __init__(self, faces):
-        self._bodies = [FakeBody(faces)]
-
-    def GetBodies2(self, *args):
-        return list(self._bodies)
+def doc_with(faces):
+    return fakes.part_doc(title="T-hole", solid_bodies=1, planes=False,
+                          bodies=[fakes.Body(faces=faces)])
 
 
 def test_alias():
@@ -101,9 +76,9 @@ def test_alias():
 
 
 def test_planar_filter():
-    cylinder = FakeFace([-5, -5, -5, 5, 5, 5], (1, 0, 0), planar=False, name="cyl")
-    planar = FakeFace([-20, -20, -20, 20, 20, 20], (1, 0, 0), planar=True, name="plane")
-    doc = FakeDoc([cylinder, planar])
+    cylinder = face([-5, -5, -5, 5, 5, 5], (1, 0, 0), planar=False, name="cyl")
+    planar = face([-20, -20, -20, 20, 20, 20], (1, 0, 0), planar=True, name="plane")
+    doc = doc_with([cylinder, planar])
     found, err = sw_core._sketch_face_core(doc, point_mm=[0, 0, 0], normal=[1, 0, 0])
     expect(err is None and found["face"] is planar,
            f"should skip non-planar face, got {found['face'].name!r}")
@@ -112,7 +87,7 @@ def test_planar_filter():
     found, err = sw_core._sketch_face_core(doc, point_mm=[0, 0, 0], normal=None)
     expect(err is None and found["face"] is planar, found["face"].name)
 
-    only_cyl = FakeDoc([cylinder])
+    only_cyl = doc_with([cylinder])
     try:
         sw_core._sketch_face_core(only_cyl, point_mm=[0, 0, 0], normal=[1, 0, 0])
     except sw_core.SwError as exc:

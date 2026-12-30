@@ -24,6 +24,7 @@ if p not in sys.path:
 
 import build_spec  # noqa: E402
 import plan_gate  # noqa: E402
+import forge_fakes as fakes  # noqa: E402  统一替身层（scripts/ 已在 sys.path[0]）
 import sw_feature  # noqa: E402
 from sw_core import SwError  # noqa: E402
 
@@ -70,20 +71,21 @@ VALID_STEPS = [
 ]
 
 
-class FakeDoc:
-    # 真零件一定能读到特征树入口；假 doc 给一个 None 表示"空树但可读"，
-    # 这样 build 写前预检不会把"读不到树"和"空树"混为一谈。
-    FirstFeature = None
+def sketch_step(doc, **kwargs):
+    """替身 sketch 步：往树里塞一个草图特征再回落包（不依赖 add_feature 的返回值真假）。"""
+    name = kwargs.get("name") or "Sketch1"
+    fakes.add_feature(doc, name, "ProfileFeature")
+    return {"name": name, "type": "sketch"}
 
-    def __init__(self):
-        self.features = []
-        self.solids = 0
 
-    def GetFeatureCount(self):
-        return len(self.features)
+def make_doc():
+    """统一替身零件：空树但入口可读（planes=False），实体数走 solid_bodies。
 
-    def GetBodies2(self, _kind, _visible):
-        return [None] * self.solids
+    这样 build 写前预检不会把"读不到树"和"空树"混为一谈；特征树改动统一用
+    fakes.add_feature / has_feature / drop_feature / feature_names 按名字口径操作。
+    """
+    return fakes.part_doc(title="Fake.Part", box_mm=(0.0, 0.0, 0.0, 120.0, 80.0, 40.0),
+                          solid_bodies=0, planes=False)
 
 
 def with_patches(patches, fn):
@@ -164,13 +166,13 @@ def main():
         "是否想写 depth？",
     )
 
-    doc = FakeDoc()
+    doc = make_doc()
     calls = {"sketch": 0}
 
     def fake_sketch(doc, **kwargs):
         calls["sketch"] += 1
         name = f"Sketch{calls['sketch']}"
-        doc.features.append(name)
+        fakes.add_feature(doc, name, "ProfileFeature")
         return {"name": name, "type": "sketch"}
 
     # 预检失败必须在任何建模调用之前发生。
@@ -185,7 +187,7 @@ def main():
     expect(not no_rollback["called"], "rollback should not run when preflight rejects")
 
     # --- P2：build 草图名写前预检（缺失名提前拦下，不写不带回滚） ---
-    pre_doc = FakeDoc()
+    pre_doc = make_doc()
     pre_doc.feature_nodes = [("草图1", "ProfileFeature"), ("草图3", "ProfileFeature"), ("草图5", "ProfileFeature")]
     pre_calls = {"extrude": 0, "rollback": 0}
 
@@ -216,7 +218,7 @@ def main():
     expect(pre["created"] == [] and pre_calls["extrude"] == 0 and pre_calls["rollback"] == 0, pre_calls)
 
     # 省略 sketch 仍取最新草图（草图5），不被预检误伤。
-    omit_doc = FakeDoc()
+    omit_doc = make_doc()
     omit_doc.feature_nodes = [("草图1", "ProfileFeature"), ("草图5", "ProfileFeature")]
     omit_calls = []
     omit = with_patches({
@@ -232,7 +234,7 @@ def main():
     expect(omit_calls == [""], omit_calls)
 
     # 同批前面有 sketch 步：真实生成 草图5 后，下一步显式写 草图4 才被拦（带可用/最近提示），并正常回滚。
-    rt_doc = FakeDoc()
+    rt_doc = make_doc()
     rt_doc.feature_nodes = [("草图1", "ProfileFeature")]
     rt_rb = []
 
@@ -264,7 +266,7 @@ def main():
     expect(rt_rb == [["草图5"]], rt_rb)
     expect(pre_calls["extrude"] == 0, "runtime 预检失败不应进入 extrude")
     # 特征树瞬间读取失败：不把正常 build 误拦，留给对应 op 自己解析。
-    tr_doc = FakeDoc()
+    tr_doc = make_doc()
     tr = with_patches({
         "_require_part": lambda doc, what: None,
         "doc_title": lambda doc: "Fake.Part",
@@ -281,11 +283,11 @@ def main():
 
     def fake_extrude_ok(doc, **kwargs):
         success_calls["extrude"] += 1
-        doc.features.append("Boss1")
-        doc.solids = 1
+        fakes.add_feature(doc, "Boss1")
+        doc.solid_bodies = 1
         return {"name": "Boss1", "type": "extrude", "depth": kwargs.get("depth_mm")}
 
-    ok_doc = FakeDoc()
+    ok_doc = make_doc()
     calls["sketch"] = 0
     ok = with_patches({
         "_require_part": lambda doc, what: None,
@@ -310,21 +312,20 @@ def main():
         rb_calls.append(list(names))
         removed = []
         for name in reversed(names):
-            if name in doc.features:
-                doc.features.remove(name)
+            if fakes.drop_feature(doc, name):
                 removed.append(name)
-        doc.solids = 0
+        doc.solid_bodies = 0
         return removed
 
-    fail_doc = FakeDoc()
+    fail_doc = make_doc()
     calls["sketch"] = 0
     ext_calls = {"n": 0}
 
     def fake_extrude_fail_second(doc, **kwargs):
         ext_calls["n"] += 1
         if ext_calls["n"] == 1:
-            doc.features.append("Boss1")
-            doc.solids = 1
+            fakes.add_feature(doc, "Boss1")
+            doc.solid_bodies = 1
             return {"name": "Boss1", "type": "extrude"}
         raise TypeError("模拟非 SwError 参数异常")
 
@@ -335,7 +336,7 @@ def main():
         "sketch": fake_sketch,
         "extrude": fake_extrude_fail_second,
         "rollback": fake_rollback,
-        "find_feature": lambda doc, name: {"name": name} if name in doc.features else None,
+        "find_feature": lambda doc, name: {"name": name} if fakes.has_feature(doc, name) else None,
     }, lambda: sw_feature.build(fail_doc, [
         {"op": "sketch", "entities": [{"type": "circle"}]},
         {"op": "extrude", "depth": 10},
@@ -354,13 +355,13 @@ def main():
     expect("回滚后回读" in fail["geometryNote"], fail)
 
     # 回滚残留/回滚异常：不覆盖主错误，rollbackResidual 如实报。
-    residual_doc = FakeDoc()
+    residual_doc = make_doc()
     call_n = {"n": 0}
 
     def fake_extrude_once_then_fail(doc, **kwargs):
         call_n["n"] += 1
         if call_n["n"] == 1:
-            doc.features.append("Boss1")
+            fakes.add_feature(doc, "Boss1")
             return {"name": "Boss1", "type": "extrude"}
         raise ValueError("second step broke")
 
@@ -371,11 +372,10 @@ def main():
         "_require_part": lambda doc, what: None,
         "doc_title": lambda doc: "Fake.Part",
         "geometry_snapshot": lambda doc: {"volume_mm3": 0.0},
-        "sketch": lambda doc, **kw: (doc.features.append("Sketch1") or
-                                      {"name": "Sketch1", "type": "sketch"}),
+        "sketch": sketch_step,
         "extrude": fake_extrude_once_then_fail,
         "rollback": leaky_rollback,
-        "find_feature": lambda doc, name: {"name": name} if name in doc.features else None,
+        "find_feature": lambda doc, name: {"name": name} if fakes.has_feature(doc, name) else None,
     }, lambda: sw_feature.build(residual_doc, [
         {"op": "sketch", "entities": [{"type": "circle"}]},
         {"op": "extrude", "depth": 10},
@@ -388,13 +388,13 @@ def main():
     expect(leak["rollbackCheck"]["restored"] is False, leak)
 
     # atomic=false：不回滚，但同样给出 failedStep。
-    no_atomic_doc = FakeDoc()
+    no_atomic_doc = make_doc()
     call_n2 = {"n": 0}
 
     def fake_extrude_once_then_fail2(doc, **kwargs):
         call_n2["n"] += 1
         if call_n2["n"] == 1:
-            doc.features.append("Boss1")
+            fakes.add_feature(doc, "Boss1")
             return {"name": "Boss1", "type": "extrude"}
         raise RuntimeError("keep partial")
 
@@ -402,8 +402,7 @@ def main():
         "_require_part": lambda doc, what: None,
         "doc_title": lambda doc: "Fake.Part",
         "geometry_snapshot": lambda doc: {"volume_mm3": 0.0},
-        "sketch": lambda doc, **kw: (doc.features.append("Sketch1") or
-                                      {"name": "Sketch1", "type": "sketch"}),
+        "sketch": sketch_step,
         "extrude": fake_extrude_once_then_fail2,
         "rollback": lambda doc, names: no_rollback.__setitem__("called", True) or [],
     }, lambda: sw_feature.build(no_atomic_doc, [
@@ -414,10 +413,10 @@ def main():
     expect(no_atomic["ok"] is False and no_atomic["failedStep"]["index"] == 3, no_atomic)
     expect("rolled_back" not in no_atomic and "rollbackCheck" not in no_atomic, no_atomic)
     expect(not no_rollback["called"], "atomic=false must not call rollback")
-    expect(set(no_atomic_doc.features) == {"Sketch1", "Boss1"}, no_atomic_doc.features)
+    expect(set(fakes.feature_names(no_atomic_doc)) == {"Sketch1", "Boss1"}, fakes.feature_names(no_atomic_doc))
 
     # SwError 保持原文，不被 BUILD_FAILED 前缀包裹。
-    sw_doc = FakeDoc()
+    sw_doc = make_doc()
 
     def fake_extrude_sw_error(doc, **kwargs):
         raise SwError("COM_ERROR：模拟 COM 失败")

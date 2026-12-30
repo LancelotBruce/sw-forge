@@ -61,6 +61,7 @@ __all__ = [
     "Variant", "Feature", "Body", "Face", "Edge", "Vertex", "Curve", "Surface",
     "Mass", "Ext", "SelMgr", "FeatMgr", "SketchMgr", "Sheet", "View",
     "Doc", "Sw", "part_doc", "drawing_doc", "asm_doc", "QUIRK_REGISTRY",
+    "add_feature", "append_feature", "has_feature", "drop_feature", "feature_names",
 ]
 
 
@@ -191,6 +192,9 @@ QUIRK_REGISTRY: Dict[str, str] = {
     "SldWorks.ActivateDoc3": "无符号参数，调用报非选择性的参数",
     "SketchSegment.GetLength": "返回米（毫米值 ÷1000）",
     "ModelDoc2.GetPartBox": "True 返回米，False 返回毫米",
+    "Surface.IsPlane/IsCylinder/IsCone/IsSphere/IsTorus/Identity": "属性不是方法，调用报 'bool' object is not callable",
+    "Face.GetBox": "6 数 min/max 三元组，单位米",
+    "Face.GetArea": "返回平方米（mm² ÷ 1e6）",
 }
 
 _UNSIGNED_MEMBER_ERROR = "非选择性的参数"
@@ -292,12 +296,34 @@ class Edge(_Base):
 
 
 class Surface(_Base):
-    def __init__(self, is_cylinder: bool = False, radius_mm: Optional[float] = None):
+    """面曲面替身。`IsPlane`/`IsCylinder`/... 是**属性**不是方法（见 QUIRK_REGISTRY）。"""
+
+    def __init__(self, is_cylinder: bool = False, radius_mm: Optional[float] = None,
+                 kind: str = "", identity: Optional[int] = None):
         self.is_cylinder = is_cylinder
         self.radius_mm = radius_mm
+        self.kind = kind or ("cylinder" if is_cylinder else "plane")
+        self.Identity = identity
 
+    @property
+    def IsPlane(self) -> bool:
+        return self.kind == "plane"
+
+    @property
     def IsCylinder(self) -> bool:
-        return self.is_cylinder
+        return self.kind == "cylinder"
+
+    @property
+    def IsCone(self) -> bool:
+        return self.kind == "cone"
+
+    @property
+    def IsSphere(self) -> bool:
+        return self.kind == "sphere"
+
+    @property
+    def IsTorus(self) -> bool:
+        return self.kind == "torus"
 
     def CylinderParams(self) -> List[float]:
         return [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, mm(self.radius_mm) if self.radius_mm else 0.005]
@@ -305,23 +331,59 @@ class Surface(_Base):
 
 class Face(_Base):
     def __init__(self, edges: Iterable[Edge] = (), is_cylinder: bool = False,
-                 radius_mm: Optional[float] = None, area_mm2: Optional[float] = None):
+                 radius_mm: Optional[float] = None, area_mm2: Optional[float] = None,
+                 box_mm: Optional[Iterable[float]] = None,
+                 normal: Iterable[float] = (1.0, 0.0, 0.0),
+                 material: Any = None, surface_kind: str = "",
+                 identity: Optional[int] = None, name: str = ""):
+        self.name = name
         self.edges = list(edges)
         self.is_cylinder = is_cylinder
         self.radius_mm = radius_mm
         self.area_mm2 = area_mm2
+        self.box_mm = tuple(float(v) for v in box_mm) if box_mm else None
+        self.Normal = list(normal)
+        self.material = material
+        self.surface_kind = surface_kind
+        self.identity = identity
 
     def GetEdges(self) -> List[Edge]:
         return list(self.edges)
 
+    def GetBox(self) -> List[float]:
+        """面包围盒：6 个数（min/max 三元组），单位米（真实 API 口径）。"""
+        if self.box_mm is None:
+            raise RuntimeError("这个面没有几何")
+        return [mm(v) for v in self.box_mm]
+
+    def GetArea(self) -> float:
+        """面积：平方米（真实 API 口径，mm² ÷ 1e6）。"""
+        if self.area_mm2 is None:
+            raise RuntimeError("这个面没有面积")
+        return float(self.area_mm2) / 1e6
+
+    def GetMaterialPropertyValues2(self, scope=0) -> Any:
+        return self.material
+
     def GetSurface(self) -> Surface:
-        return Surface(is_cylinder=self.is_cylinder, radius_mm=self.radius_mm)
+        return Surface(is_cylinder=self.is_cylinder, radius_mm=self.radius_mm,
+                       kind=self.surface_kind, identity=self.identity)
 
 
 class Body(_Base):
     def __init__(self, edges: Iterable[Edge] = (), faces: Iterable[Face] = (),
                  is_solid: bool = True, volume_mm3: Optional[float] = None,
-                 box_mm: Optional[Iterable[float]] = None):
+                 box_mm: Optional[Iterable[float]] = None, name: str = "",
+                 material: Any = None, face_count: Optional[int] = None,
+                 vertex_count: Optional[int] = None, hidden: bool = False,
+                 type_id: int = 0):
+        self.Name = name
+        self.MaterialPropertyValues2 = material
+        self.face_count = face_count
+        self.vertex_count = vertex_count
+        self.hidden = bool(hidden)
+        self.type_id = int(type_id)
+        self.hide_calls: List[bool] = []
         self.edges = list(edges)
         self.faces = list(faces)
         self.is_solid = is_solid
@@ -336,6 +398,29 @@ class Body(_Base):
 
     def IsSolid(self) -> bool:
         return self.is_solid
+
+    def GetFaceCount(self) -> int:
+        return int(self.face_count) if self.face_count is not None else len(self.faces)
+
+    def GetVertexCount(self) -> int:
+        return int(self.vertex_count or 0)
+
+    def GetType(self) -> int:
+        """0=实体体，1=曲面体（真实口径）。"""
+        return self.type_id
+
+    def IsHidden(self) -> bool:
+        return self.hidden
+
+    def HideBody(self, hide=True) -> bool:
+        self.hide_calls.append(bool(hide))
+        self.hidden = bool(hide)
+        return True
+
+    def GetMassProperties(self, accuracy: float = 1.0) -> List[float]:
+        """IMassProperty-式数组：前三个是质心（米），第 4 个是体积（立方米）。"""
+        vol = (float(self.volume_mm3 or 0.0)) / 1e9
+        return [0.0, 0.0, 0.0, vol, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
     def GetBodyBox(self) -> List[float]:
         """包络盒：6 个数（x1,y1,z1,x2,y2,z2），单位米（真实 API 口径）。"""
@@ -445,9 +530,12 @@ class Feature(_Base):
 
     def __init__(self, name: str = "Feature1", kind: str = "Boss-Extrude",
                  suppressed: bool = False, specific: Any = None,
-                 instances: int = 1):
+                 instances: int = 1, type_raises: bool = False):
         self.Name = name
         self.kind = kind
+        # 复刻「读类型失败」现场（COM 偶发抛错）：取 GetTypeName2 直接抛，
+        # 用来验证调用方在类型读不到时是否按「不是草图」保守跳过，而不是盲删。
+        self.type_raises = type_raises
         self.suppressed = suppressed
         self.next_feature: Optional["Feature"] = None
         self.specific = specific
@@ -480,6 +568,8 @@ class Feature(_Base):
 
     @property
     def GetTypeName2(self) -> str:
+        if self.type_raises:
+            raise RuntimeError("COM 读类型失败")
         return self.kind
 
     def IsSuppressed(self) -> bool:
@@ -1018,6 +1108,8 @@ class Doc(_Base):
         solid_bodies / surface_bodies: `GetBodies2` 的返回条数
         dispatch: "method"（默认）或 "dynamic"，后者把 GetTitle/GetPathName
             之外的无参成员属性化，用来验证 `_value(...)` 兼容写法
+        planes: 零件是否默认带三个基准面（真实零件有）；预检类回归要「空树但可读」
+            时传 False，否则 FirstFeature 不为 None，会和「空树」混淆
     """
 
     def __init__(self, kind: str = "part", title: str = "Part1", path: str = "",
@@ -1025,7 +1117,8 @@ class Doc(_Base):
                  solid_bodies: int = 1, surface_bodies: int = 0,
                  volume_mm3: float = 1234.5, mass_kg: float = 0.0,
                  dispatch: str = "method", dirty: bool = False,
-                 read_only: bool = False, rebuild_ok: bool = True):
+                 read_only: bool = False, rebuild_ok: bool = True,
+                 planes: bool = True, bodies: Optional[Iterable["Body"]] = None):
         expect(kind in ("part", "asm", "drw"), f"未知文档类型 {kind}")
         expect(dispatch in ("method", "dynamic"), f"未知派发模式 {dispatch}")
         self.kind = kind
@@ -1035,6 +1128,8 @@ class Doc(_Base):
         self.MaterialIdName = material
         self.solid_bodies = solid_bodies
         self.surface_bodies = surface_bodies
+        # 需要「带具体面/外观的实体」时传 bodies；传了就不再用条数造空体
+        self.bodies: Optional[List["Body"]] = list(bodies) if bodies is not None else None
         self.volume_mm3 = volume_mm3
         self.volume_engine: Optional[VolumeEngine] = None
         self.mass = Mass(mass_kg=mass_kg, volume_mm3=volume_mm3)
@@ -1055,7 +1150,7 @@ class Doc(_Base):
             self.sheets = {"Sheet1": Sheet()}
         self.features: List[Feature] = []
         self._last_feature: Optional[Feature] = None
-        if kind == "part":
+        if kind == "part" and planes:
             # 真实零件默认带三个基准面；`_pick_plane` 读树找 RefPlane，替身照给
             for name in ("前视基准面", "上视基准面", "右视基准面"):
                 self._append_feature(Feature(name, "RefPlane"))
@@ -1087,8 +1182,15 @@ class Doc(_Base):
 
     def GetBodies2(self, body_type, visible_only) -> List[Body]:
         self.calls.add("GetBodies2", body_type, visible_only)
-        return ([Body(is_solid=True, volume_mm3=self.volume_mm3, box_mm=self.box_mm)] * self.solid_bodies
-                + [Body(is_solid=False, volume_mm3=None, box_mm=self.box_mm)] * self.surface_bodies)
+        if self.bodies is not None:
+            want_solid = body_type == 0
+            picked = [b for b in self.bodies if bool(b.is_solid) == want_solid]
+            # visible_only=True 时真 API 只给可见体；隐藏体由 HideBody 翻转
+            return [b for b in picked if not b.hidden] if visible_only else picked
+        return ([Body(is_solid=True, volume_mm3=self.volume_mm3, box_mm=self.box_mm)
+                 for _ in range(self.solid_bodies)]
+                + [Body(is_solid=False, volume_mm3=None, box_mm=self.box_mm)
+                   for _ in range(self.surface_bodies)])
 
     def ForceRebuild3(self, silent) -> bool:
         self.calls.add("ForceRebuild3", silent)
@@ -1242,6 +1344,42 @@ class Sw(_Base):
     def SetUserPreferenceIntegerValue(self, preference, value) -> bool:
         self.preferences[preference] = value
         return True
+
+
+# ---------------------------------------------------------------- 特征树改动
+
+# 迁移脚本时最常见的三件事：往树里塞一个特征、按名字查有没有、按名字删掉。
+# 真实特征树只能靠 FirstFeature/GetNextFeature 走，比对时也只能拿 Name/GetTypeName2，
+# 所以这三件事统一按「名字」口径提供，脚本里不再各自写 `doc.features.append("Boss1")`。
+
+def add_feature(doc: Doc, name: str, kind: str = "Boss-Extrude", **kwargs) -> Feature:
+    """往替身文档特征树尾部追加一个特征并返回它（链式关系同时接好）。"""
+    return doc._append_feature(Feature(name=name, kind=kind, **kwargs))
+
+
+def append_feature(doc: Doc, feature: Feature) -> Feature:
+    """把已经构造好的 Feature 挂进树（带特殊行为如 type_raises 时用这个，别重新造一个）。"""
+    return doc._append_feature(feature)
+
+
+def feature_names(doc: Doc) -> List[str]:
+    """按树序返回特征名列表。"""
+    return [f.Name for f in doc.features]
+
+
+def has_feature(doc: Doc, name: str) -> bool:
+    """树里是否已有同名特征。"""
+    return any(f.Name == name for f in doc.features)
+
+
+def drop_feature(doc: Doc, name: str) -> bool:
+    """按名字从树里摘掉一个特征，摘到了返回 True（原逻辑是 list.remove）。"""
+    kept = [f for f in doc.features if f.Name != name]
+    if len(kept) == len(doc.features):
+        return False
+    doc.features = kept
+    doc._last_feature = kept[-1] if kept else None
+    return True
 
 
 # ---------------------------------------------------------------- 场景工厂

@@ -33,6 +33,7 @@ if "sw_forge_runtime" not in sys.modules:
     _rt.log = lambda *a, **k: None
     sys.modules["sw_forge_runtime"] = _rt
 
+import forge_fakes as fakes  # noqa: E402  统一替身层（scripts/ 已在 sys.path[0]）
 import ops_delivery  # noqa: E402
 import ops_diag  # noqa: E402
 import sw_com  # noqa: E402
@@ -40,9 +41,7 @@ import sw_com  # noqa: E402
 MM = sw_com.MM
 
 
-def expect(cond, msg):
-    if not cond:
-        raise AssertionError(msg)
+expect = fakes.expect
 
 
 def expect_raises(fn, code):
@@ -56,43 +55,23 @@ def expect_raises(fn, code):
     raise AssertionError("expected SwError %s" % code)
 
 
-class FakeFace:
-    def __init__(self, material=None, center_mm=(10.0, 0.0, 0.0), area_mm2=100.0):
-        self.material = material
-        self.center_mm = center_mm
-        self.area_mm2 = area_mm2
+def face_around(material=None, center_mm=(10.0, 0.0, 0.0), area_mm2=100.0):
+    """以 center 为中心造一个 ±(5,2,1) mm 的面：旧夹具的盒就是 center±半尺寸。
 
-    def GetBox(self):
-        cx, cy, cz = self.center_mm
-        return [(cx - 5) * MM, (cy - 2) * MM, (cz - 1) * MM,
-                (cx + 5) * MM, (cy + 2) * MM, (cz + 1) * MM]
-
-    def GetArea(self):
-        return self.area_mm2 * MM * MM
-
-    def GetMaterialPropertyValues2(self, scope):
-        return self.material
+    盒/面积/外观都走统一替身层（GetBox 米、GetArea 平方米、GetMaterialPropertyValues2 取外观）。
+    """
+    cx, cy, cz = center_mm
+    return fakes.Face(material=material, area_mm2=area_mm2,
+                      box_mm=(cx - 5, cy - 2, cz - 1, cx + 5, cy + 2, cz + 1))
 
 
-class FakeBody:
-    def __init__(self, name, faces, material=None):
-        self.Name = name
-        self.faces = faces
-        self.MaterialPropertyValues2 = material
-
-    def GetFaces(self):
-        return list(self.faces)
+def body_with(name, faces, material=None):
+    return fakes.Body(name=name, faces=faces, material=material)
 
 
-class FakeDoc:
-    def __init__(self, bodies):
-        self.bodies = bodies
-
-    def GetType(self):
-        return sw_com.SW_DOC_PART
-
-    def GetBodies2(self, btype, visible):
-        return self.bodies if btype == 0 else []
+def doc_with(bodies):
+    return fakes.part_doc(title="T-color", box_mm=(0.0, 0.0, 0.0, 20.0, 4.0, 2.0),
+                          solid_bodies=len(bodies), planes=False, bodies=bodies)
 
 
 WHITE = (1.0, 1.0, 1.0, 1.0, 1.0, 0.25, 0.25, 0.0, 0.15)
@@ -124,7 +103,7 @@ def test_formal_white_auto_passes_with_details():
     orig_tint = with_tint(None)
     orig_store = ops_delivery._store_verify_receipt
     try:
-        doc = FakeDoc([FakeBody("B1", [FakeFace(WHITE)])])
+        doc = doc_with([body_with("B1", [face_around(WHITE)])])
         st = ops_diag.color_state(doc)
         expect(st["overrideCount"] == 1 and st["formalCount"] == 1 and st["diagnosticCount"] == 0,
                "白色覆盖应归 formal：%r" % {k: st.get(k) for k in ("overrideCount", "formalCount", "diagnosticCount")})
@@ -162,7 +141,7 @@ def test_palette_and_tint_active_still_block():
     orig_tint = with_tint(None)
     orig_store = ops_delivery._store_verify_receipt
     try:
-        doc = FakeDoc([FakeBody("B1", [FakeFace(GREEN_PALETTE)])])
+        doc = doc_with([body_with("B1", [face_around(GREEN_PALETTE)])])
         st = ops_diag.color_state(doc)
         expect(st["diagnosticCount"] == 1 and st["formalCount"] == 0,
                "调色板绿色应归 diagnostic")
@@ -207,7 +186,7 @@ def test_palette_and_tint_active_still_block():
         # sidecar active：即使白色覆盖也一律 diagnostic 阻断
         restore_tint(orig_tint)
         orig_tint = with_tint({"active": True, "path": "x"})
-        doc2 = FakeDoc([FakeBody("B1", [FakeFace(WHITE)])])
+        doc2 = doc_with([body_with("B1", [face_around(WHITE)])])
         st2 = ops_diag.color_state(doc2)
         expect(st2["tintActive"] is True and st2["diagnosticCount"] == 1,
                "sidecar active 时白色也应归 diagnostic")
@@ -229,7 +208,7 @@ def test_body_override_and_diag_clear_note():
     orig_clear = ops_diag.clear_doc_tint
     try:
         body_mat = (0.2, 0.4, 0.6, 1.0, 1.0, 0.25, 0.25, 0.0, 0.15)
-        doc = FakeDoc([FakeBody("B1", [FakeFace(None)], material=body_mat)])
+        doc = doc_with([body_with("B1", [face_around(None)], material=body_mat)])
         st = ops_diag.color_state(doc)
         expect(st["overrideCount"] == 1 and st["formalCount"] == 1,
                "非调色板体覆盖应归 formal：%r" % st)
