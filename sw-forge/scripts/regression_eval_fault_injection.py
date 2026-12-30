@@ -129,13 +129,18 @@ def test_policy_blocked_and_capability_gap():
 
 
 def test_transient_errors_do_not_complete():
-    retry = rp.decide({"error_code": "TIMEOUT", "attempts": 0})
+    # 真·瞬时错误（COM 忙 / 子进程挂掉）：先 retry，次数耗尽 fail
+    retry = rp.decide({"error_code": "COM_BUSY", "attempts": 0})
     assert retry["error_kind"] == "transient" and retry["decision"] == "retry"
-    exhausted = rp.decide({"error_code": "TIMEOUT", "attempts": 2})
+    exhausted = rp.decide({"error_code": "COM_BUSY", "attempts": 2})
     assert exhausted["error_kind"] == "transient" and exhausted["decision"] == "fail"
-    # transient 不是成功终态：不得被当作 completed/pass
-    assert retry["decision"] not in ("pass", "completed")
-    assert exhausted["decision"] not in ("pass", "completed")
+    # 超时/结果未知：策略要求先确认 SolidWorks 到底执行没有，不自动原样重试
+    timeout = rp.decide({"error_code": "TIMEOUT", "attempts": 0})
+    assert timeout["error_kind"] == "user_action_required" and timeout["decision"] == "user_action"
+    assert timeout["retryable"] is False and "OUTCOME_UNKNOWN" in timeout["reasons"]
+    # 以上都不是成功终态：不得被当作 completed/pass
+    for rec in (retry, exhausted, timeout):
+        assert rec["decision"] not in ("pass", "completed")
     return _eval_case("transient-exhausted", "fail", "fail", claimed=False, geom_ok=True, evidence_ok=True)
 
 
