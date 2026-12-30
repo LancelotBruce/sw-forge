@@ -212,7 +212,465 @@ LEAF_STYLES = {
     "op": {"bg": "#10213A", "border": "#264B7D", "text": "#B8D4FF", "dot": "#5AA7FF"},
     "opbeta": {"bg": "#2A1D10", "border": "#A96624", "text": "#FFD2A6", "dot": "#FF9E3D", "dash": True},
     "exp": {"bg": "#161D29", "border": "#46566D", "text": "#A8B6CA", "dot": "#8EA3C2", "dash": True},
+    # 架构分层视图：层内模块 / COM 接口 / 契约段用中性色，避免和工具等级混淆。
+    "module": {"bg": "#131E31", "border": "#2B3E5E", "text": "#C7D6EC", "dot": "#7C93B5"},
+    "com": {"bg": "#1B1430", "border": "#453466", "text": "#D3C2FF", "dot": "#A78BFA"},
+    "segment": {"bg": "#111A2A", "border": "#31445F", "text": "#B9C8DF", "dot": "#8EA3C2", "dash": True},
 }
+
+# ---------------------------------------------------------------- 架构分层视图
+# 与「能力包视图」共用同一套绘制/布局/筛选引擎：层 = 主干，分组 = 枝干，模块/工具 = 技能叶。
+# 数据全部现场扫仓库得出（层规模、SH 分类、能力域归属、契约段计数），不手抄数字。
+ARCH_LAYERS = (
+    {"key": "L0", "title": "L0 · 原生 COM 接口", "badge": "L0", "color": "#A78BFA",
+     "desc": "SolidWorks 对象模型经 win32com 动态派发；这一层只许说“有什么接口/什么坑”，不含任何业务"},
+    {"key": "L1", "title": "L1 · 底座封装 sw_*", "badge": "L1", "color": "#3B82F6",
+     "desc": "收拢派发、单位、选择集、事务；不得回头依赖 L2/GW，不得含业务语义"},
+    {"key": "SH", "title": "SH · 共享工具层", "badge": "SH", "color": "#14B8A6",
+     "desc": "通用件 / 业务件 / 数据表 / 包初始化四类定性；业务件只许减少"},
+    {"key": "L2", "title": "L2 · 语义层 ops_*", "badge": "L2", "color": "#F59E0B",
+     "desc": "一个 op = 一个可被网关卡校验的动作：参数校验、护栏、回包 schema、失败回滚"},
+    {"key": "L3", "title": "L3 · 网关与契约", "badge": "L3", "color": "#EC4899",
+     "desc": "HTTP+JSON 唯一入口、MCP 发现入口、离线替身；契约六段写在同一份 contract.json"},
+    {"key": "L4", "title": "L4 · 消费端与细分工具", "badge": "L4", "color": "#22C55E",
+     "desc": "只跟 L3 说话：MCP 工具、面板、Agent 技能、CLI；叶节点就是每个工具"},
+)
+
+# L0 的叶子只收「代码里确实点名出现的 COM 名字」，按组呈现；计数是提及次数（含注释/字符串），
+# 属于“点名密度”而不是调用次数，避免把注释也算成调用。
+COM_GROUPS = (
+    ("派发与包壳", "win32com 派发、VARIANT 出参、类型库与 dumb dispatch", [
+        "win32com", "VARIANT", "VT_BYREF", "InvokeTypes", "gencache", "Dispatch(", "DumbDispatch",
+        "SldWorks.Application",
+    ]),
+    ("文档与对象模型面", "应用、文档、部件/装配/图纸与 IDispatch 直取", [
+        "ISldWorks", "IModelDoc2", "IModelDocExtension", "IPartDoc", "IAssemblyDoc",
+        "IDrawingDoc", "IDispatch", "IUnknown",
+    ]),
+    ("特征与草图", "特征管理器、草图管理器与草图几何对象", [
+        "IFeatureManager", "IFeature", "ISketchManager", "ISketch", "ISketchLine", "ISketchArc",
+    ]),
+    ("工程图对象", "视图、显示尺寸、注释、公差、明细与国标符号", [
+        "IView", "IDisplayDimension", "IGetDisplayDimensions", "IAnnotation", "INote",
+        "IDimensionTolerance", "IDimension", "ISheet", "IDatumTag", "ISFSymbol", "IGTOL",
+        "IGetSFSymbols",
+    ]),
+    ("实体、曲面与测量", "实体/边/面/曲线句柄与质量属性", [
+        "IEntity", "IEdge", "ISurface", "ICurve", "IMassProperty",
+    ]),
+)
+
+L1_BRANCHES = (
+    ("派发与核心", "COM 连接、单位换算、选择集、事务与刷新", ["sw_com", "sw_core"]),
+    ("文档与读取", "文档生命周期、属性、删除/改名与只读回读、模态框守护",
+     ["sw_document", "sw_read", "sw_modal_watch"]),
+    ("草图·基准·尺寸", "草图创建与清理、基准面/轴、尺寸标注、重建与特征树",
+     ["sw_sketch", "sw_datum", "sw_dimension", "sw_rebuild"]),
+    ("特征", "修饰特征、阵列、孔与螺纹、改特征", ["sw_feature"]),
+    ("工程图", "视图/标注/公差/明细，国标字段与版面", ["sw_drawing", "sw_drawing_anno"]),
+    ("视图", "视图切换、剖切与截图前的显示态", ["sw_view"]),
+)
+
+SH_CATEGORY_ORDER = (
+    ("generic", "通用件", "与业务无关的工具：路径、空间、网格几何、文档助手、录制、抓拍…"),
+    ("business", "业务件 · 候选归位 L2", "图纸/国标/DFM/建模步骤/校验规则；只许减少，不许借 SH 藏业务"),
+    ("data", "数据表", "纯常量表：能力域、op 语义、不变量、支持等级、公差档、本表"),
+    ("pkgInit", "包初始化", "子包 __init__，只做导出"),
+)
+
+L3_FILES = (
+    ("forge_server.py", "网关入口", "HTTP+JSON：/health /ops /op /job /jobs /reload /log，白名单 + 统一形状 + 审计"),
+    ("forge_mcp.py", "MCP 发现入口", "把全部 op 包成 3 个发现工具；客户端托管 STDIO，不用端口"),
+    ("forge_fakes.py", "离线替身", "只替换 L1/L2 边界的严格替身：L2 以上一行不改就能离线跑"),
+    ("forge_fakes_pytest.py", "替身测试适配", "把替身接进 pytest 门，供回归套件调用"),
+)
+
+L4_EXTRA_BRANCHES = (
+    ("MCP 发现入口", "客户端只看到 3 个工具：搜索 / 说明 / 统一调用", "@mcp"),
+    ("ForgeDock 面板", "旁路展示：本技能树、日志监控、用量计数、更新检查、Bug 上报", "@dock"),
+    ("Agent 技能与 CLI", "docs/skills/sw-forge 技能文档、sw CLI 与桥", "@skill"),
+)
+
+DOCK_PAGES = ("开发进度 · 架构树（本页）", "日志监控", "用量统计", "更新检查", "接入检查")
+SKILL_SURFACES = ("sw-forge SKILL.md", "references/*.md", "sw CLI", "sw-forge-bridge")
+
+
+def _load_py(path: Path, alias: str):
+    spec = importlib.util.spec_from_file_location(alias, str(path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError("无法加载 %s" % path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _line_count(path: Path) -> int:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return sum(1 for _ in fh)
+    except OSError:
+        return 0
+
+
+def _first_doc_line(path: Path) -> str:
+    """取模块 docstring 首行当职责说明；没有就留空，不编。"""
+    try:
+        import ast
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+        doc = ast.get_docstring(tree) or ""
+    except Exception:  # noqa: BLE001
+        return ""
+    for line in doc.splitlines():
+        line = line.strip()
+        if line:
+            return line
+    return ""
+
+
+def _arch_leaf(name: str, kind: str, doc: str = "", tag: str = "", status: str = "module",
+               package: str = "", extra: dict | None = None) -> dict:
+    leaf = {
+        "name": name, "op": "", "registered": True, "level": "", "status": status,
+        "tag": tag, "package": package, "doc": doc, "kind": kind,
+    }
+    if extra:
+        leaf.update(extra)
+    return leaf
+
+
+def _group_counts(leaves) -> dict:
+    stable = sum(1 for lf in leaves if lf["status"] == "stable")
+    beta = sum(1 for lf in leaves if lf["status"] in ("beta", "opbeta"))
+    exp = sum(1 for lf in leaves if lf["status"] == "exp")
+    op_only = sum(1 for lf in leaves if lf["status"] in ("op", "opbeta"))
+    return {"total": len(leaves), "registered": len(leaves) - op_only, "opOnly": op_only,
+            "stable": stable + op_only, "beta": beta, "experimental": exp}
+
+
+def _short_layer_label(i: int) -> str:
+    """层标题去掉 "L0 · " 前缀，给下拉框用。"""
+    return ARCH_LAYERS[i]["title"].split("· ")[-1]
+
+
+def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
+    """按 L0→L1→SH→L2→L3→L4 的层次构建架构树数据（与技能树同构，可直接喂画布）。"""
+    repo = Path(repo)
+    contract_mod = _load_contract_module(repo)
+    if contract is None:
+        result = contract_mod.build_contract(str(repo))
+        contract = result[0] if isinstance(result, tuple) else result
+        try:
+            support = contract_mod.load_support_module(str(repo), [])
+            if support is not None:
+                contract_mod.attach_support(contract, support.SUPPORT)
+        except Exception:  # noqa: BLE001
+            pass
+    # build_contract 只算「工具/op/能力域」；契约第三段（op 语义、不变量、SH 登记）
+    # 由 contract.py 主流程加载，这里从同步过的 contract.json 补读，缺就不显示，不编数字。
+    disk_path = repo / "contract.json"
+    if disk_path.is_file():
+        try:
+            disk = json.loads(disk_path.read_text(encoding="utf-8-sig"))
+        except Exception:  # noqa: BLE001
+            disk = {}
+        for key in ("domains", "opSemantics", "invariants", "shLayer"):
+            if not contract.get(key) and disk.get(key):
+                contract[key] = disk[key]
+
+    tools = {t["name"]: t for t in contract.get("tools") or [] if isinstance(t, dict) and t.get("name")}
+    ops = {o["name"]: o for o in contract.get("ops") or [] if isinstance(o, dict) and o.get("name")}
+    op_only = set(contract.get("opOnly") or [])
+    mcp_tools = [str(x) for x in (contract.get("mcpTools") or [])]
+
+    _, layer_of = contract_mod.scan_layers(str(repo))
+    py_files = []
+    for base in ("packages", "scripts"):
+        root = repo / base
+        if not root.is_dir():
+            continue
+        for p in root.rglob("*.py"):
+            if "__pycache__" in p.parts:
+                continue
+            py_files.append(p)
+    file_of_stem = {}
+    for p in py_files:
+        file_of_stem.setdefault(p.stem, p)
+
+    packages_data = []
+    layer_index = {spec["key"]: i for i, spec in enumerate(ARCH_LAYERS)}
+
+    def layer_desc(key: str, extra: str = "") -> str:
+        spec = ARCH_LAYERS[layer_index[key]]
+        return (extra + "　" if extra else "") + spec["desc"]
+
+    # ---- L0 ----
+    l1_paths = [p for p in py_files if layer_of.get(p.stem) == "L1"]
+    l1_text = ""
+    for p in l1_paths:
+        l1_text += p.read_text(encoding="utf-8", errors="replace")
+    branches = []
+    for bname, bdesc, names in COM_GROUPS:
+        leaves = []
+        for nm in names:
+            count = l1_text.count(nm)
+            if not count:
+                continue
+            leaves.append(_arch_leaf(nm, "com", doc="在 L1（sw_*.py）里提及 %d 处；计的是点名密度，注释也算" % count,
+                                     tag="×%d" % count, status="com", package="L0"))
+        if leaves:
+            branches.append({"name": bname, "desc": bdesc, "leaves": leaves})
+    l0_leaves = [lf for b in branches for lf in b["leaves"]]
+    packages_data.append({
+        "key": "L0", "title": ARCH_LAYERS[0]["title"], "label": _short_layer_label(0),
+        "tech": "win32com", "badge": "L0", "color": ARCH_LAYERS[0]["color"],
+        "desc": layer_desc("L0"), "branches": branches, "counts": _group_counts(l0_leaves),
+        "meta": "%d 个 COM 名字" % len(l0_leaves),
+        "meta2": "点名密度，非调用次数",
+    })
+
+    # ---- L1 ----
+    branches = []
+    used = set()
+    for bname, bdesc, stems in L1_BRANCHES:
+        leaves = []
+        for stem in stems:
+            p = file_of_stem.get(stem)
+            if p is None or layer_of.get(stem) != "L1":
+                continue
+            leaves.append(_arch_leaf(stem, "module", doc=_first_doc_line(p),
+                                     tag="%d 行" % _line_count(p), status="module", package="L1",
+                                     extra={"path": str(p.relative_to(repo)).replace("\\", "/")}))
+            used.add(stem)
+        if leaves:
+            branches.append({"name": bname, "desc": bdesc, "leaves": leaves})
+    for stem in sorted(s for s, lay in layer_of.items() if lay == "L1" and s not in used):
+        p = file_of_stem.get(stem)
+        if p is None:
+            continue
+        leaf = _arch_leaf(stem, "module", doc=_first_doc_line(p), tag="%d 行" % _line_count(p),
+                          status="module", package="L1",
+                          extra={"path": str(p.relative_to(repo)).replace("\\", "/")})
+        for b in branches:
+            if b["name"] == "未归类":
+                b["leaves"].append(leaf)
+                break
+        else:
+            branches.append({"name": "未归类", "desc": "尚未登记到二级分组的底座模块", "leaves": [leaf]})
+    l1_leaves = [lf for b in branches for lf in b["leaves"]]
+    l1_lines = sum(_line_count(file_of_stem[s]) for s in (s for s, lay in layer_of.items() if lay == "L1")
+                   if s in file_of_stem)
+    packages_data.append({
+        "key": "L1", "title": ARCH_LAYERS[1]["title"], "label": _short_layer_label(1),
+        "tech": "sw_*", "badge": "L1", "color": ARCH_LAYERS[1]["color"],
+        "desc": layer_desc("L1"), "branches": branches, "counts": _group_counts(l1_leaves),
+        "meta": "%d 个模块 · %s 行" % (len(l1_leaves), format_count(l1_lines)),
+        "meta2": "不得回头依赖 L2/GW",
+    })
+
+    # ---- SH ----
+    sh_map = None
+    sh_path = repo / "packages" / "core" / "py" / "sh_layer_map.py"
+    if sh_path.is_file():
+        sh_map = _load_py(sh_path, "forge_dock_arch_shmap")
+    branches = []
+    if sh_map is not None:
+        table = getattr(sh_map, "SH_MODULES", {}) or {}
+        for cat, cname, cdesc in SH_CATEGORY_ORDER:
+            leaves = []
+            for name in sorted(table):
+                entry = table[name] or {}
+                if entry.get("category") != cat:
+                    continue
+                p = file_of_stem.get(name)
+                extra = {"path": str(p.relative_to(repo)).replace("\\", "/")} if p else {}
+                leaves.append(_arch_leaf(name, "module", doc=str(entry.get("note") or ""),
+                                         tag="%d 行" % _line_count(p) if p else "",
+                                         status="module", package="SH", extra=extra))
+            if leaves:
+                branches.append({"name": cname, "desc": cdesc, "leaves": leaves})
+    sh_leaves = [lf for b in branches for lf in b["leaves"]]
+    base = int(getattr(sh_map, "BUSINESS_BASELINE", 0) or 0) if sh_map is not None else 0
+    business = sum(1 for name, e in ((getattr(sh_map, "SH_MODULES", {}) or {}).items() if sh_map else ())
+                   if (e or {}).get("category") == "business")
+    packages_data.append({
+        "key": "SH", "title": ARCH_LAYERS[2]["title"], "label": _short_layer_label(2),
+        "tech": "共享件", "badge": "SH", "color": ARCH_LAYERS[2]["color"],
+        "desc": layer_desc("SH"), "branches": branches, "counts": _group_counts(sh_leaves),
+        "meta": "%d 个模块 · 业务 %d/%d" % (len(sh_leaves), business, base),
+        "meta2": "四类定性由 INV-06 守",
+    })
+
+    # ---- L2 ----
+    domains = None
+    dom_path = repo / "packages" / "core" / "py" / "capability_domains.py"
+    if dom_path.is_file():
+        domains = _load_py(dom_path, "forge_dock_arch_domains")
+    branches = []
+    mapped_ops = set()
+    if domains is not None:
+        order = tuple(getattr(domains, "DOMAIN_ORDER", ()) or ())
+        table = getattr(domains, "DOMAINS", {}) or {}
+        for dname in order:
+            spec = table.get(dname) or {}
+            leaves = []
+            for op_name in spec.get("ops") or []:
+                op = ops.get(op_name)
+                if not op:
+                    continue
+                level = str((op.get("support") or {}).get("level") or "stable")
+                status = "op" if op_name in op_only else _status(True, level)
+                leaves.append(_arch_leaf(op_name, "op", doc=str(op.get("doc") or ""),
+                                         tag="op-only" if op_name in op_only else "",
+                                         status=status, package="L2",
+                                         extra={"level": level}))
+                mapped_ops.add(op_name)
+            if leaves:
+                branches.append({"name": dname, "desc": str(spec.get("desc") or ""), "leaves": leaves})
+    rest = [n for n in sorted(ops) if n not in mapped_ops]
+    if rest:
+        leaves = []
+        for op_name in rest:
+            op = ops[op_name]
+            level = str((op.get("support") or {}).get("level") or "stable")
+            leaves.append(_arch_leaf(op_name, "op", doc=str(op.get("doc") or ""),
+                                     tag="未归属能力域", status=_status(op_name not in op_only, level),
+                                     package="L2"))
+        branches.append({"name": "未归属能力域", "desc": "契约门会当场报红", "leaves": leaves})
+    l2_leaves = [lf for b in branches for lf in b["leaves"]]
+    packages_data.append({
+        "key": "L2", "title": ARCH_LAYERS[3]["title"], "label": _short_layer_label(3),
+        "tech": "ops_*", "badge": "L2", "color": ARCH_LAYERS[3]["color"],
+        "desc": layer_desc("L2"), "branches": branches, "counts": _group_counts(l2_leaves),
+        "meta": "%d 个 op · %d 个能力域" % (len(l2_leaves), len(branches)),
+        "meta2": "op 语义 %d 条 · 不变量 %d 条" % (
+            len(contract.get("opSemantics", {}).get("items") or []),
+            len(contract.get("invariants", {}).get("items") or [])),
+    })
+
+    # ---- L3 ----
+    branches = []
+    for fname, bname, bdesc in L3_FILES:
+        p = file_of_stem.get(fname.replace(".py", ""))
+        if p is None:
+            continue
+        leaf = _arch_leaf(fname, "module", doc=bdesc, tag="%d 行" % _line_count(p),
+                          status="module", package="L3",
+                          extra={"path": str(p.relative_to(repo)).replace("\\", "/")})
+        for b in branches:
+            if b["name"] == "组成文件":
+                b["leaves"].append(leaf)
+                break
+        else:
+            branches.append({"name": "组成文件", "desc": "网关与替身共 4 个文件", "leaves": [leaf]})
+    seg = []
+    c = contract.get("counts") or {}
+    sem_counts = contract.get("opSemantics", {}).get("counts") or {}
+    inv_counts = contract.get("invariants", {}).get("counts") or {}
+    sh_counts = contract.get("shLayer", {}).get("counts") or {}
+    dom_counts = contract.get("domains", {}).get("counts") or {}
+    seg_specs = [
+        ("counts", "计数：工具 %d / op %d / MCP %d / 只有 op %d" % (
+            c.get("tools", 0), c.get("ops", 0), c.get("mcpTools", 0), c.get("opOnly", 0))),
+        ("opOnly", "只允许 op 调、不暴露成工具的 %d 个" % len(op_only)),
+        ("support", "支持等级：工具与 op 各自的 stable / beta / experimental"),
+        ("domains", "能力域 → 后端：%d 个域 · 覆盖 %d/%d 个 op" % (
+            dom_counts.get("domains", 0), dom_counts.get("opsCovered", 0), dom_counts.get("opsTotal", 0))),
+        ("opSemantics", "op 语义：%d 条（参数/回包/前置/副作用/回滚/幂等）" % sem_counts.get("covered", 0)),
+        ("invariants", "领域不变量：%d 条，全部可离线证伪" % inv_counts.get("total", 0)),
+        ("shLayer", "SH 分层登记：%d 个模块逐条定性（业务 %d / 上限 %d）" % (
+            len(contract.get("shLayer", {}).get("items") or []),
+            sh_counts.get("business", 0), sh_counts.get("businessBaseline", 0))),
+    ]
+    for name, desc in seg_specs:
+        seg.append(_arch_leaf(name, "segment", doc=desc, status="segment", package="L3"))
+    branches.append({"name": "契约段（同一份 contract.json）", "desc": "不新开文件，全部段落写在一起",
+                     "leaves": seg})
+    l3_leaves = [lf for b in branches for lf in b["leaves"]]
+    packages_data.append({
+        "key": "L3", "title": ARCH_LAYERS[4]["title"], "label": _short_layer_label(4),
+        "tech": "forge_* + contract.json", "badge": "L3", "color": ARCH_LAYERS[4]["color"],
+        "desc": layer_desc("L3"), "branches": branches, "counts": _group_counts(l3_leaves),
+        "meta": "%d 个文件/段" % len(l3_leaves),
+        "meta2": "白名单 + 统一形状 + 审计",
+    })
+
+    # ---- L4 ----
+    branches = []
+    by_pkg: dict[str, list] = {}
+    for name, tool in tools.items():
+        by_pkg.setdefault(str(tool.get("package") or "core"), []).append(name)
+    pkg_titles = {p["key"]: (p.get("title"), p.get("badge")) for p in PACKAGES}
+    for pkey in [p["key"] for p in PACKAGES] + sorted(k for k in by_pkg if k not in pkg_titles):
+        names = by_pkg.get(pkey) or []
+        if not names:
+            continue
+        leaves = []
+        for name in names:
+            tool = tools[name]
+            op_names = tool.get("ops") or []
+            op_name = op_names[0] if op_names else ""
+            level = str((tool.get("support") or {}).get("level") or "stable")
+            leaves.append(_arch_leaf(name, "tool", doc=str((ops.get(op_name) or {}).get("doc") or ""),
+                                     tag="" if level == "stable" else level,
+                                     status=_status(True, level), package="L4",
+                                     extra={"op": op_name, "level": level}))
+        title, badge = pkg_titles.get(pkey, (pkey, pkey))
+        branches.append({"name": title or pkey, "desc": "包 %s 的已注册工具" % (badge or pkey),
+                         "leaves": leaves})
+    for bname, bdesc, token in L4_EXTRA_BRANCHES:
+        if token == "@mcp":
+            leaves = [_arch_leaf(n, "tool", doc="MCP 发现工具", status="stable", package="L4")
+                      for n in mcp_tools]
+        elif token == "@dock":
+            leaves = [_arch_leaf(n, "module", doc="ForgeDock 旁路页面", status="module", package="L4")
+                      for n in DOCK_PAGES]
+        else:
+            leaves = [_arch_leaf(n, "module", doc="不进生产链路，只给人和模型看", status="module",
+                                 package="L4") for n in SKILL_SURFACES]
+        if leaves:
+            branches.append({"name": bname, "desc": bdesc, "leaves": leaves})
+    l4_leaves = [lf for b in branches for lf in b["leaves"]]
+    packages_data.append({
+        "key": "L4", "title": ARCH_LAYERS[5]["title"], "label": _short_layer_label(5),
+        "tech": "MCP / Dock / skill / CLI", "badge": "L4", "color": ARCH_LAYERS[5]["color"],
+        "desc": layer_desc("L4"), "branches": branches, "counts": _group_counts(l4_leaves),
+        "meta": "%d 个工具 + %d MCP" % (len(tools), len(mcp_tools)),
+        "meta2": "只跟 L3 说话",
+    })
+
+    for pdata in packages_data:
+        for br in pdata["branches"]:
+            for leaf in br["leaves"]:
+                leaf["branch"] = br["name"]
+
+    all_leaves = [lf for p in packages_data for b in p["branches"] for lf in b["leaves"]]
+    return {
+        "mode": "arch",
+        "version": "arch",
+        "updated": time.strftime("%Y-%m-%d %H:%M"),
+        "rootTitle": "SW Forge 架构分层",
+        "rootSub": "L0 COM → L1 底座 → SH 共享 → L2 语义 → L3 网关 → L4 消费端 · %d 个节点" % len(all_leaves),
+        "filterAllLabel": "全部层",
+        "leafUnit": "个节点",
+        "counts": {
+            "packages": len(packages_data),
+            "tools": len(tools), "ops": len(ops), "leaves": len(all_leaves),
+            "opOnly": len(op_only), "mcp": len(mcp_tools),
+            "toolStable": sum(1 for t in tools.values() if str((t.get("support") or {}).get("level") or "stable") == "stable"),
+            "toolBeta": 0, "opStable": 0, "opBeta": 0, "opExp": 0,
+            "opOnlyStable": 0, "opOnlyBeta": 0, "opOnlyExp": 0,
+            "stable": _group_counts(all_leaves)["stable"], "beta": 0, "experimental": 0,
+            "unclassified": 0,
+        },
+        "packages": packages_data,
+        "mcpTools": [],
+        "classificationIssues": [],
+    }
+
+
+def load_arch_data(repo: str | Path) -> dict:
+    return build_arch_data(repo)
+
 
 # 频次热力档位（成功调用次数）：默认累计 0 / 1–9 / 10–39 / 40–99 / 100+；
 # 时间窗按近7天改用更细的 0 / 1–4 / 5–19 / 20–49 / 50+，避免累计饱和。
@@ -1081,9 +1539,9 @@ class SkillTreeCanvas(QWidget):
         p.setBrush(QColor(self.C["accent"]))
         p.drawEllipse(QPointF(root.left() + 20, root.top() + 24), 4.5, 4.5)
         self._text(p, QRectF(root.left() + 32, root.top() + 12, root.width() - 44, 24),
-                   "SW Forge 技能树", self._f_root_title, "#FFFFFF")
+                   self._data.get("rootTitle") or "SW Forge 技能树", self._f_root_title, "#FFFFFF")
         c = self._data["counts"]
-        sub = "v%s · %d 能力包 · %d 注册工具 · %d op-only · %d MCP" % (
+        sub = self._data.get("rootSub") or "v%s · %d 能力包 · %d 注册工具 · %d op-only · %d MCP" % (
             self._data.get("version", "unknown"), c["packages"], c["tools"], c["opOnly"], c["mcp"])
         self._text(p, QRectF(root.left() + 20, root.top() + 39, root.width() - 34, 20),
                    sub, self._f_root_sub, "#C5D4EA")
@@ -1141,10 +1599,12 @@ class SkillTreeCanvas(QWidget):
             counts = pkg["counts"]
             rm_w = 236
             meta_rect = QRectF(card.right() - rm_w - 26, header.top() + 10, rm_w, 20)
-            meta = "%d 工具 + %d op-only" % (counts["registered"], counts["opOnly"])
+            meta = pkg.get("meta") or "%d 工具 + %d op-only" % (counts["registered"], counts["opOnly"])
             self._text(p, meta_rect, meta, self._f_meta, "#D7E3F5", Qt.AlignVCenter | Qt.AlignRight)
             meta2_rect = QRectF(card.right() - rm_w - 26, header.top() + 32, rm_w, 18)
-            if self._heatmap:
+            if pkg.get("meta2") and not (self._query or self._only_risk):
+                meta2 = pkg["meta2"]
+            elif self._heatmap:
                 if self._heat_mode == "failure":
                     meta2 = "失败 %d/%d · 合计 %s" % (
                         pl.get("usageUsed", 0), pl.get("usageTotal", 0), format_count(pl.get("usageSum", 0)))
@@ -1204,7 +1664,7 @@ class SkillTreeCanvas(QWidget):
                     elif self._query or self._only_risk:
                         cnt_text = "匹配 %d / 总 %d" % (bl["visible"], bl["total"])
                     else:
-                        cnt_text = "%d 个技能" % bl["total"]
+                        cnt_text = "%d %s" % (bl["total"], self._data.get("leafUnit") or "个技能")
                     self._text(p, QRectF(chip.left() + 8, chip.top() + 20, title_w, 15),
                                self._elide(cnt_text, self._f_branch_cnt, title_w),
                                self._f_branch_cnt, self.C["muted"])

@@ -1,0 +1,112 @@
+# -*- coding: utf-8 -*-
+"""ForgeDock「架构分层视图」回归：六层树必须由现场扫仓库得出，且与契约对得上。
+
+守这几条：
+  1. 六层齐全且顺序固定 L0 → L1 → SH → L2 → L3 → L4；
+  2. 每个叶节点字段齐（画布/搜索/详情都按这套字段取值，缺一个就白屏或 KeyError）；
+  3. L2 的 op 叶 ≡ contract.json 的 ops（不重不漏），L4 的工具叶 ≡ tools；
+  4. SH 业务件数 = 登记表 business 数且不超 BUSINESS_BASELINE；
+  5. 画布能离屏画出来（layout 高度 > 0，paint 不抛异常）。
+不连 SolidWorks，默认 offscreen。
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+ROOT = Path(__file__).resolve().parents[3]
+APPS = ROOT / "apps" / "forge-dock"
+if str(APPS) not in sys.path:
+    sys.path.insert(0, str(APPS))
+
+from PySide6.QtGui import QPixmap  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+import skilltree  # noqa: E402
+
+APP = QApplication.instance() or QApplication([])
+
+FAILS: list[str] = []
+
+
+def check(cond, msg):
+    if not cond:
+        FAILS.append(msg)
+
+
+def leaves_of(pkg):
+    return [lf for b in pkg["branches"] for lf in b["leaves"]]
+
+
+def main() -> int:
+    repo = ROOT
+    data = skilltree.load_arch_data(repo)
+    keys = [p["key"] for p in data["packages"]]
+    check(keys == ["L0", "L1", "SH", "L2", "L3", "L4"], "层顺序不对：%s" % keys)
+    check(data.get("mode") == "arch", "mode 不是 arch")
+    total = data["counts"]["leaves"]
+    check(total >= 300, "节点太少（%d），像是没扫到仓库" % total)
+
+    need = ("name", "op", "registered", "level", "status", "tag", "package", "doc", "branch", "kind")
+    bad = []
+    for pkg in data["packages"]:
+        for leaf in leaves_of(pkg):
+            missing = [k for k in need if k not in leaf]
+            if missing:
+                bad.append("%s 缺 %s" % (leaf.get("name"), ",".join(missing)))
+            if leaf.get("status") not in skilltree.LEAF_STYLES:
+                bad.append("%s 状态 %r 没有样式" % (leaf.get("name"), leaf.get("status")))
+    check(not bad, "叶节点字段/样式问题：%s" % "; ".join(bad[:5]))
+
+    contract = json.loads((repo / "contract.json").read_text(encoding="utf-8-sig"))
+    op_names = [o["name"] for o in contract["ops"]]
+    tool_names = [t["name"] for t in contract["tools"]]
+
+    l2 = next(p for p in data["packages"] if p["key"] == "L2")
+    l2_leaves = [lf["name"] for lf in leaves_of(l2)]
+    check(sorted(l2_leaves) == sorted(op_names),
+          "L2 op 叶与 contract ops 不一致：多 %s / 少 %s" % (
+              sorted(set(l2_leaves) - set(op_names))[:5], sorted(set(op_names) - set(l2_leaves))[:5]))
+
+    l4 = next(p for p in data["packages"] if p["key"] == "L4")
+    l4_tools = [lf["name"] for lf in leaves_of(l4) if lf["kind"] == "tool"
+                and lf["name"] in set(tool_names)]
+    check(sorted(l4_tools) == sorted(tool_names), "L4 工具叶与 contract tools 不一致")
+
+    sh = next(p for p in data["packages"] if p["key"] == "SH")
+    sh_map = skilltree._load_py(repo / "packages" / "core" / "py" / "sh_layer_map.py", "arch_test_shmap")
+    business = sum(1 for v in sh_map.SH_MODULES.values() if v.get("category") == "business")
+    sh_business = sum(1 for lf in leaves_of(sh)
+                      if lf["branch"].startswith("业务件"))
+    check(sh_business == business, "SH 业务件叶 %d ≠ 登记表 %d" % (sh_business, business))
+    check(business <= sh_map.BUSINESS_BASELINE, "业务件 %d 超上限 %d" % (business, sh_map.BUSINESS_BASELINE))
+    check(len(leaves_of(sh)) == len(sh_map.SH_MODULES), "SH 叶数 ≠ 登记表条数")
+
+    canvas = skilltree.SkillTreeCanvas()
+    canvas.resize(1280, 900)
+    canvas.set_data(data)
+    canvas.relayout(force=True)
+    height = canvas.height()
+    check(height > 1000, "画布高度异常（%d），布局没排出来" % height)
+    pix = QPixmap(1280, 900)
+    pix.fill()
+    try:
+        canvas.render(pix)
+    except Exception as exc:  # noqa: BLE001
+        FAILS.append("离屏绘制抛异常：%s" % exc)
+
+    if FAILS:
+        for f in FAILS:
+            print("[FAIL]", f)
+        return 1
+    print("[PASS] 六层 %s · 节点 %d · SH 业务 %d/%d · 画布高 %d px" % (
+        " → ".join(keys), total, business, sh_map.BUSINESS_BASELINE, height))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

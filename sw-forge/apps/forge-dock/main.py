@@ -3179,6 +3179,16 @@ class ForgeDockWindow(QMainWindow):
 
         row1 = QHBoxLayout()
         row1.setSpacing(8)
+        self.tree_view_combo = QComboBox()
+        self.tree_view_combo.addItem("能力包视图", "packages")
+        self.tree_view_combo.addItem("架构分层", "arch")
+        self.tree_view_combo.setFixedWidth(112)
+        self.tree_view_combo.setToolTip(
+            "能力包视图：八个能力包 → 功能分叉 → 技能叶（工具 / op）\n"
+            "架构分层：L0 原生 COM → L1 底座 sw_* → SH 共享层 → L2 语义 ops_* → L3 网关 → L4 消费端，"
+            "最后一层落到各自的细分工具")
+        self.tree_view_combo.currentIndexChanged.connect(self._on_tree_view_changed)
+        row1.addWidget(self.tree_view_combo)
         self.tree_search = QLineEdit()
         self.tree_search.setPlaceholderText("搜索技能名 / op / 说明…")
         self.tree_search.setFixedWidth(250)
@@ -3296,9 +3306,11 @@ class ForgeDockWindow(QMainWindow):
         previous = combo.currentData() or "all"
         combo.blockSignals(True)
         combo.clear()
-        combo.addItem("全部能力包 · %d" % data["counts"]["leaves"], "all")
+        combo.addItem("%s · %d" % (data.get("filterAllLabel") or "全部能力包",
+                                   data["counts"]["leaves"]), "all")
         for pkg in data["packages"]:
-            combo.addItem("%s · %s (%d)" % (pkg["badge"], pkg["title"], pkg["counts"]["total"]), pkg["key"])
+            combo.addItem("%s · %s (%d)" % (pkg["badge"], pkg.get("label") or pkg["title"],
+                                           pkg["counts"]["total"]), pkg["key"])
         idx = combo.findData(previous)
         combo.setCurrentIndex(idx if idx >= 0 else 0)
         combo.blockSignals(False)
@@ -3308,10 +3320,24 @@ class ForgeDockWindow(QMainWindow):
         self.tree_canvas.set_data(data)
         self._on_tree_detail(None)
 
+    def _tree_view(self) -> str:
+        if hasattr(self, "tree_view_combo"):
+            return str(self.tree_view_combo.currentData() or "packages")
+        return "packages"
+
+    def _on_tree_view_changed(self, _index: int):
+        self.statusBar().showMessage(
+            "技能树视图：%s" % ("架构分层（L0 COM → L1 → SH → L2 → L3 → L4）"
+                            if self._tree_view() == "arch" else "能力包"))
+        self._reload_tree_data(force=True)
+
     def _load_tree_data_contract(self):
         try:
-            data = skilltree.load_tree_data(
-                backend.REPO_ROOT / "contract.json", backend.REPO_ROOT / "package.json")
+            if self._tree_view() == "arch":
+                data = skilltree.load_arch_data(backend.REPO_ROOT)
+            else:
+                data = skilltree.load_tree_data(
+                    backend.REPO_ROOT / "contract.json", backend.REPO_ROOT / "package.json")
         except Exception as exc:  # noqa: BLE001
             self._tree_data = None
             self.tree_canvas.set_data(None)
@@ -3380,7 +3406,10 @@ class ForgeDockWindow(QMainWindow):
 
         def work():
             sig = self._tree_signature()
-            data = skilltree.load_tree_data_live(backend.REPO_ROOT)
+            if self._tree_view() == "arch":
+                data = skilltree.load_arch_data(backend.REPO_ROOT)
+            else:
+                data = skilltree.load_tree_data_live(backend.REPO_ROOT)
             return data, sig
 
         def done(result):
@@ -3394,8 +3423,12 @@ class ForgeDockWindow(QMainWindow):
             if hasattr(self, "tree_live_label"):
                 self.tree_live_label.setText("实时刷新：已同步 " + time.strftime("%H:%M:%S"))
             c = data.get("counts") or {}
-            self.statusBar().showMessage(
-                "技能树已实时刷新：%s 工具 / %s op" % (c.get("tools", 0), c.get("ops", 0)))
+            if data.get("mode") == "arch":
+                self.statusBar().showMessage(
+                    "架构树已实时刷新：%s 层 / %s 个节点" % (c.get("packages", 0), c.get("leaves", 0)))
+            else:
+                self.statusBar().showMessage(
+                    "技能树已实时刷新：%s 工具 / %s op" % (c.get("tools", 0), c.get("ops", 0)))
 
         def failed(msg):
             self._tree_scanning = False
@@ -3502,12 +3535,43 @@ class ForgeDockWindow(QMainWindow):
 
     def _on_tree_detail(self, leaf):
         self._tree_current_leaf = leaf
+        arch = (self._tree_data or {}).get("mode") == "arch"
         if not leaf:
-            mcp = " / ".join((self._tree_data or {}).get("mcpTools") or [])
-            suffix = ("　MCP 发现入口：" + html_escape(mcp) + "（不计入技能叶）") if mcp else ""
+            if arch:
+                self.tree_detail.setText(
+                    "树结构：分层（一级）→ 层内分组（二级）→ 模块 / 接口 / 工具（三级）。"
+                    "自顶向下是 L0 原生 COM → L1 底座 sw_* → SH 共享层 → L2 语义 ops_* → "
+                    "L3 网关与契约 → L4 消费端，最底一层就是各自的细分工具；悬停看职责与规模，点击层标题可折叠。")
+            else:
+                mcp = " / ".join((self._tree_data or {}).get("mcpTools") or [])
+                suffix = ("　MCP 发现入口：" + html_escape(mcp) + "（不计入技能叶）") if mcp else ""
+                self.tree_detail.setText(
+                    "树结构：能力包（一级）→ 中文用途分组（二级）→ 技能叶（工具名 / op）。"
+                    "悬停分组可看用途说明；悬停或点击技能叶查看 op、形态、等级与说明；点击能力包标题可折叠。" + suffix)
+            return
+        if arch and leaf.get("kind") in ("com", "module", "segment"):
+            kind_label = {"com": "COM 名字", "module": "模块", "segment": "契约段"}.get(leaf.get("kind"), "节点")
+            path = str(leaf.get("path") or "")
+            badge = ""
+            for pkg in (self._tree_data or {}).get("packages") or []:
+                if pkg["key"] == leaf.get("package"):
+                    badge = pkg["badge"]
+                    break
+            doc = " ".join((leaf.get("doc") or "").split())
+            if len(doc) > 200:
+                doc = doc[:199] + "…"
             self.tree_detail.setText(
-                "树结构：能力包（一级）→ 中文用途分组（二级）→ 技能叶（工具名 / op）。"
-                "悬停分组可看用途说明；悬停或点击技能叶查看 op、形态、等级与说明；点击能力包标题可折叠。" + suffix)
+                "<b style='color:#FFFFFF;font-size:13px'>%s</b>"
+                "　<span style='color:#8EA3C2'>类型</span> %s"
+                "　<span style='color:#8EA3C2'>规模</span> %s"
+                "　<span style='color:#8EA3C2'>%s / %s</span><br>"
+                "<span style='color:#B9C8DF'>%s</span>%s" % (
+                    html_escape(leaf.get("name", "")), html_escape(kind_label),
+                    html_escape(str(leaf.get("tag") or "—")),
+                    html_escape(badge), html_escape(leaf.get("branch", "")),
+                    html_escape(doc or "—"),
+                    ("　<span style='color:#7F91AD'>%s</span>" % html_escape(path)) if path else "",
+                ))
             return
         heat_active = self._tree_heat_active()
         badge = leaf.get("package", "")
