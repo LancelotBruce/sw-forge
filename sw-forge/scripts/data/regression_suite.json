@@ -1,0 +1,31 @@
+{
+  "schema": "sw-forge-regression-suite/1",
+  "measured": "2026-12-30",
+  "criteria": {
+    "offline": "默认组：不在 live / manual 名单里的全部 regression_*.py，新增脚本自动纳入",
+    "live": "需要开着 SolidWorks 才能跑；判定依据=名字带 _live，或源码里有 connect()/GetActiveObject/StartSolidWorks/SldWorks.Application 调用",
+    "manual": "会碰真实文档且不走 tempfile 的脚本，只许人工单独跑；本机实测这类脚本全部走 tempfile，名单暂空"
+  },
+  "live": [
+    "regression_assembly_motion.py",
+    "regression_assembly_planetary_live.py",
+    "regression_build_rollback_live.py",
+    "regression_com_interfaces.py",
+    "regression_deep_fingerprint.py",
+    "regression_feat_rib_live.py",
+    "regression_hole_wizard_q3.py",
+    "regression_io_adapters.py",
+    "regression_motion_linear_avi.py",
+    "regression_motion_planetary.py",
+    "regression_p10_delivery_cleanup.py",
+    "regression_save_precheck_live.py",
+    "regression_t30_three_slices_live.py",
+    "regression_units_p1.py"
+  ],
+  "manual": [],
+  "notes": {
+    "regression_hole_wizard_q3.py": "实机跑工具箱孔向导，单轮 >150s；缺实机时提前报 SolidWorks 未连接",
+    "regression_assembly_motion.py": "报 BLOCKED（实机前置不满足），需开着 SolidWorks + 装配样本",
+    "regression_motion_linear_avi.py": "PRECONDITION_FAIL 缺测试零件 支座_带筋座_v1.SLDPRT，需样本就位"
+  }
+}
