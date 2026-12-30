@@ -26,9 +26,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -114,25 +118,69 @@ def failure_reason(stdout: str, stderr: str) -> str:
     return tail[:200] if tail else "(无输出)"
 
 
+def _read_text(path: str) -> str:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _kill_tree(pid: int) -> None:
+    """超时收尸：连子进程一起杀。
+
+    Windows 上 SW 相关脚本会再起 COM helper 子进程，只 kill 父进程会留下
+    占着这个 SolidWorks 实例的孤儿（下一轮回归就撞 BUSY）。POSIX 侧用进程组。
+    """
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           capture_output=True, timeout=30)
+        else:
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+    except Exception:  # noqa: BLE001 —— 收尸失败不该让整轮回归炸掉
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def run_one(name: str, timeout: int) -> dict:
     path = SCRIPTS / name
     started = time.time()
+    # 超时必须真能收到：SW 相关脚本常自己再起 COM helper，子进程继承管道后
+    # subprocess.run(capture_output=True) 的 communicate() 会一直挂着等管道关闭，
+    # 于是 timeout 形同虚设（实测 feat_rib_live / io_adapters 各挂 20 分钟以上）。
+    # 改成文件重定向 + 只等父进程 + 超时连子进程一起杀。
+    tmpdir = tempfile.mkdtemp(prefix="sws-")
+    out_path = os.path.join(tmpdir, "out.log")
+    err_path = os.path.join(tmpdir, "err.log")
+    timed_out = False
+    rc = -1
     try:
-        proc = subprocess.run(
-            [sys.executable, str(path)],
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-        )
-        out, err, rc = proc.stdout or "", proc.stderr or "", proc.returncode
-        timed_out = False
-    except subprocess.TimeoutExpired as exc:
-        out = (exc.stdout or b"").decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        err = (exc.stderr or b"").decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        rc, timed_out = -1, True
+        with open(out_path, "w", encoding="utf-8", errors="replace") as fo, \
+                open(err_path, "w", encoding="utf-8", errors="replace") as fe:
+            proc = subprocess.Popen(
+                [sys.executable, str(path)],
+                cwd=str(ROOT),
+                stdin=subprocess.DEVNULL,
+                stdout=fo,
+                stderr=fe,
+            )
+        try:
+            rc = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_tree(proc.pid)
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                pass
+            rc = -1
+        out = _read_text(out_path)
+        err = _read_text(err_path)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
     elapsed = round(time.time() - started, 1)
 
     if timed_out:
