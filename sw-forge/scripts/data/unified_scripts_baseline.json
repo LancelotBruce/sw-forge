@@ -1,0 +1,20 @@
+{
+  "schema": "sw-forge.unified-scripts.v1",
+  "note": "已接线清单（集合语义）。门只校验 registered ⊆ 当前实际接线集合；登记新脚本用 --register-unified",
+  "registered": [
+    "regression_build_preflight_rollback.py",
+    "regression_diag_color_classify.py",
+    "regression_feature_edit_unsupported.py",
+    "regression_flex_edit_f7.py",
+    "regression_forge_fakes_selftest.py",
+    "regression_hole_wizard_face.py",
+    "regression_loft_edit_f4.py",
+    "regression_measure_readback_offline.py",
+    "regression_modeling_chain_offline.py",
+    "regression_move_body_cad_transform.py",
+    "regression_save_precheck.py",
+    "regression_sketch_cleanup_t51.py",
+    "regression_t60_body_probe.py",
+    "regression_verify_drawing_reopen.py"
+  ]
+}
