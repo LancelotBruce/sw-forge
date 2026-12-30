@@ -1448,8 +1448,9 @@ class SkillTreeCanvas(QWidget):
         # 架构视图里已展开的分组（键为「层::分组」）；空集＝分组默认收纳，点分组节点才长叶列。
         self._expanded_groups: set[str] = set()
         # 右侧子树独立向上平移的锚点与当前位移；左侧层链固定不动。
-        self._pan_anchor: tuple[str, str] | None = None
+        self._pan_request: tuple[str, str] | None = None
         self._right_pan_y = 0.0
+        self._pan_range = (0.0, 0.0)
 
         self._f_root_title = _font(17, QFont.Bold)
         self._f_root_sub = _font(10)
@@ -1476,7 +1477,7 @@ class SkillTreeCanvas(QWidget):
                 # 进架构视图默认全部收纳：六层先对齐左侧上下排成一列，要看哪层点哪层。
                 self._collapsed = {p["key"] for p in data.get("packages") or []}
                 self._expanded_groups = set()
-                self._pan_anchor = None
+                self._pan_request = None
                 self._right_pan_y = 0.0
         self._mode = mode
         self._data = data
@@ -1584,7 +1585,7 @@ class SkillTreeCanvas(QWidget):
             if q:
                 self._collapsed.clear()
                 self._expanded_groups.clear()
-                self._pan_anchor = None
+                self._pan_request = None
             self.relayout(force=True)
 
     def set_only_risk(self, checked: bool):
@@ -1594,7 +1595,7 @@ class SkillTreeCanvas(QWidget):
             if checked:
                 self._collapsed.clear()
                 self._expanded_groups.clear()
-                self._pan_anchor = None
+                self._pan_request = None
             self.relayout(force=True)
 
     def set_package_filter(self, key: str):
@@ -1617,7 +1618,7 @@ class SkillTreeCanvas(QWidget):
                 "%s::%s" % (p["key"], br["name"])
                 for p in self._data["packages"] for br in p.get("branches") or []
             }
-        self._pan_anchor = None
+        self._pan_request = None
         self._right_pan_y = 0.0
         self.relayout(force=True)
 
@@ -1823,46 +1824,77 @@ class SkillTreeCanvas(QWidget):
                 "visible_total": sum(b["visible"] for b in branches_abs),
             })
 
-        # 右侧独立平移：点开层/分组时，把目标块顶到视口上方，左侧层节点保持原位不动。
-        dy = 0.0
-        anchor = getattr(self, "_pan_anchor", None)
-        if anchor:
-            kind, key = anchor
-            block_top = None
-            block_bottom = None
-            if kind == "branch":
-                for c in base_cols:
-                    for bl in c["branches"]:
-                        if bl.get("groupKey") == key:
-                            block_top = bl["chip"].top()
-                            block_bottom = max(
-                                [bl["chip"].bottom()]
-                                + [r.bottom() for _lf, r in bl["leaves"]])
+        # 右侧内容基准范围（未平移前），用于限制上下滚动边界。
+        base_tops = []
+        base_bottoms = []
+        for c in base_cols:
+            for bl in c["branches"]:
+                base_tops.append(bl["chip"].top())
+                base_bottoms.append(bl["chip"].bottom())
+                for _lf, r in bl["leaves"]:
+                    base_bottoms.append(r.bottom())
+
+        # 右侧独立平移：左侧层链固定不动；点开层/分组时只做最小幅度平移，
+        # 刚好把目标块放进视口，尽量保留上方已展开的上下文，不把上面的内容顶没。
+        view_h_layout = self._viewport_height() or 900
+        margin = 8.0
+        current_pan = float(getattr(self, "_right_pan_y", 0.0))
+        if base_tops:
+            base_min = min(base_tops)
+            base_max = max(base_bottoms)
+            pan_a = margin - base_min
+            pan_b = (view_h_layout - margin) - base_max
+            pan_low, pan_high = min(pan_a, pan_b), max(pan_a, pan_b)
+            desired = current_pan
+            req = getattr(self, "_pan_request", None)
+            if req:
+                kind, key = req
+                block_top = None
+                block_bottom = None
+                if kind == "branch":
+                    for c in base_cols:
+                        for bl in c["branches"]:
+                            if bl.get("groupKey") == key:
+                                block_top = bl["chip"].top()
+                                block_bottom = max(
+                                    [bl["chip"].bottom()]
+                                    + [r.bottom() for _lf, r in bl["leaves"]])
+                                break
+                        if block_top is not None:
                             break
-                    if block_top is not None:
-                        break
-            elif kind == "layer":
-                c = next((c for c in base_cols if c["pkg"]["key"] == key), None)
-                if c is not None and c["branches"]:
-                    block_top = min(b["chip"].top() for b in c["branches"])
-                    block_bottom = max(
-                        [b["chip"].bottom() for b in c["branches"]]
-                        + [r.bottom() for b in c["branches"] for _lf, r in b["leaves"]])
-            if block_top is not None:
-                dy = 8.0 - block_top
+                elif kind == "layer":
+                    c = next((c for c in base_cols if c["pkg"]["key"] == key), None)
+                    if c is not None and c["branches"]:
+                        block_top = min(b["chip"].top() for b in c["branches"])
+                        block_bottom = max(
+                            [b["chip"].bottom() for b in c["branches"]]
+                            + [r.bottom() for b in c["branches"] for _lf, r in b["leaves"]])
+                if block_top is not None:
+                    if (block_bottom - block_top) > view_h_layout - 2 * margin:
+                        desired = margin - block_top
+                    else:
+                        d_top = block_top + desired
+                        d_bottom = block_bottom + desired
+                        if d_bottom > view_h_layout - margin:
+                            desired -= d_bottom - (view_h_layout - margin)
+                        if block_top + desired < margin:
+                            desired += margin - (block_top + desired)
+            dy = max(pan_low, min(pan_high, desired))
+            self._pan_range = (float(pan_low), float(pan_high))
+            self._pan_request = None
+        else:
+            dy = 0.0
+            self._pan_range = (0.0, 0.0)
+            self._pan_request = None
         self._right_pan_y = float(dy)
 
         cols = []
-        right_bottom_all = top
         for col in base_cols:
             branches_abs = []
             for bl in col["branches"]:
                 chip = bl["chip"].translated(0, dy)
                 leaves = [(leaf, r.translated(0, dy)) for leaf, r in bl["leaves"]]
                 branches_abs.append(dict(bl, chip=chip, leaves=leaves))
-                right_bottom_all = max(right_bottom_all, chip.bottom())
-                for _leaf, r in leaves:
-                    right_bottom_all = max(right_bottom_all, r.bottom())
             cols.append(dict(col, branches=branches_abs))
 
         for col in cols:
@@ -1880,9 +1912,10 @@ class SkillTreeCanvas(QWidget):
                     self._hits.append(("leaf", leaf, lrect))
                     self._leaf_rects[leaf["name"]] = lrect
 
+        # 左侧层链固定高度；右侧内容在固定视口内独立上下平移，不再把画布撑高。
         left_bottom = (top + (n - 1) * layer_step + self.COL_HEAD_H) if n else top
-        content_bottom = max(left_bottom, right_bottom_all)
-        total_h = max(200, int(round(content_bottom + pad)), int(view_h))
+        fixed_h = left_bottom + 12.0
+        total_h = max(200, int(round(max(fixed_h, float(view_h)))))
         self._layout = {
             "mode": "columns",
             "height": total_h,
@@ -1893,6 +1926,7 @@ class SkillTreeCanvas(QWidget):
             "mcp": QRectF(),
             "mcp_tools": [],
             "rightPanY": float(dy),
+            "rightPanRange": self._pan_range,
             "empty": "" if cols else "没有匹配的对象，换个关键词或筛选条件试试。",
         }
         self.setFixedHeight(total_h)
@@ -2661,6 +2695,18 @@ class SkillTreeCanvas(QWidget):
         QToolTip.hideText()
         super().leaveEvent(event)
 
+    def wheelEvent(self, event):  # noqa: N802
+        """架构视图：滚轮只上下平移右侧子树，左侧层链保持不动。"""
+        if self._columns and any(c["branches"] for c in self._layout.get("columns") or []):
+            delta = event.angleDelta().y()
+            if delta:
+                self._pan_request = None
+                self._right_pan_y += (float(delta) / 120.0) * 60.0
+                self.relayout(force=True)
+                event.accept()
+                return
+        super().wheelEvent(event)
+
     def mousePressEvent(self, event):  # noqa: N802
         if event.button() == Qt.LeftButton:
             hit = self._hit_at(event.position())
@@ -2670,17 +2716,12 @@ class SkillTreeCanvas(QWidget):
                     expanding = obj in self._collapsed
                     if expanding:
                         self._collapsed.discard(obj)
-                        self._pan_anchor = ("layer", obj)
+                        self._pan_request = ("layer", obj)
                     else:
                         self._collapsed.add(obj)
-                        if self._pan_anchor and self._pan_anchor[0] == "layer" and self._pan_anchor[1] == obj:
-                            self._pan_anchor = None
+                        self._pan_request = None
                     self._hover_leaf = None
                     self.relayout(force=True)
-                    if not expanding and not any(
-                            c["branches"] for c in self._layout.get("columns") or []):
-                        self._right_pan_y = 0.0
-                        self.relayout(force=True)
                     self.detailChanged.emit(self._selected_leaf)
                     return
                 if kind == "branch":
@@ -2690,12 +2731,10 @@ class SkillTreeCanvas(QWidget):
                         expanding = gkey not in self._expanded_groups
                         if expanding:
                             self._expanded_groups.add(gkey)
-                            self._pan_anchor = ("branch", gkey)
+                            self._pan_request = ("branch", gkey)
                         else:
                             self._expanded_groups.discard(gkey)
-                            if self._pan_anchor == ("branch", gkey):
-                                # 收起分组后右侧回到该层的分组列并仍贴顶，不跳回层节点底部。
-                                self._pan_anchor = ("layer", gkey.split("::", 1)[0])
+                            self._pan_request = None
                         self._hover_leaf = None
                         self.relayout(force=True)
                         self.detailChanged.emit(self._selected_leaf)

@@ -24,9 +24,9 @@ APPS = ROOT / "apps" / "forge-dock"
 if str(APPS) not in sys.path:
     sys.path.insert(0, str(APPS))
 
-from PySide6.QtGui import QPixmap, QImage, QPainter, QColor  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtGui import QPixmap, QImage, QPainter, QColor, QWheelEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
+from PySide6.QtCore import Qt, QPoint, QPointF  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 import skilltree  # noqa: E402
@@ -321,31 +321,66 @@ def main() -> int:
     check(not any(b["leaves"] for c in canvas._layout["columns"] for b in c["branches"]),
           "收回去后不该还有叶")
 
-    # 点开分组：左侧层节点保持不动，只把右侧子树向上平移到视口顶部（分组节点顶到 y=8）。
+    # 点开分组：左侧层节点保持不动；右侧最小幅度平移，不清空上方已有内容。
     canvas._collapsed.discard("L2")
     canvas._expanded_groups.clear()
-    canvas._pan_anchor = None
+    canvas._pan_request = None
     canvas._right_pan_y = 0.0
     canvas.relayout(force=True)
     chip_click = next(c for c in canvas._layout["columns"] if c["pkg"]["key"] == "L2")["branches"][0]["chip"]
     click_key = next(c for c in canvas._layout["columns"] if c["pkg"]["key"] == "L2")["branches"][0]["groupKey"]
     QTest.mouseClick(canvas, Qt.LeftButton, Qt.NoModifier, chip_click.center().toPoint())
-    check(canvas._pan_anchor == ("branch", click_key),
-          "点开分组后应把右侧平移锚定到该分组：%s" % (canvas._pan_anchor,))
     cols_after = {c["pkg"]["key"]: c for c in canvas._layout["columns"]}
     clicked_branch = next(b for b in cols_after["L2"]["branches"]
                           if b.get("groupKey") == click_key)
-    check(abs(clicked_branch["chip"].top() - 8.0) < 1.0,
-          "点开的分组应被平移定格到视口顶部：%.1f" % clicked_branch["chip"].top())
+    check(bool(clicked_branch["leaves"]), "点开分组后未长出叶列")
     check(abs(cols_after["L2"]["rect"].top() - ys_layer[3]) < 1.0,
           "右侧平移时左侧层节点必须原地不动：%.1f vs %.1f"
           % (cols_after["L2"]["rect"].top(), ys_layer[3]))
-    check(canvas._right_pan_y < 0, "右侧展开时应发生向上平移：%s" % canvas._right_pan_y)
     canvas._expanded_groups.clear()
-    canvas._pan_anchor = None
+    canvas._pan_request = None
     canvas._right_pan_y = 0.0
     canvas._collapsed.discard("L2")
     canvas.relayout(force=True)
+
+    # 复现“点开下面的发现上面的没了”：小视口展开 L4 后点最底部 MCP 发现入口，
+    # 右侧平移后上方“核心基础”等分组仍应留在视口内，左侧层链原地不动。
+    host = QWidget()
+    host.resize(1280, 520)
+    small = skilltree.SkillTreeCanvas(host)
+    small.resize(1280, 520)
+    small.set_data(data)
+    small.relayout(force=True)
+    small_left = [round(c["rect"].top(), 1) for c in small._layout["columns"]]
+    l4_rect = next(c["rect"] for c in small._layout["columns"] if c["pkg"]["key"] == "L4")
+    QTest.mouseClick(small, Qt.LeftButton, Qt.NoModifier, l4_rect.center().toPoint())
+    col_l4 = next(c for c in small._layout["columns"] if c["pkg"]["key"] == "L4")
+    mcp = next(b for b in col_l4["branches"] if b["branch"] == "MCP 发现入口")
+    QTest.mouseClick(small, Qt.LeftButton, Qt.NoModifier, mcp["chip"].center().toPoint())
+    col_l4 = next(c for c in small._layout["columns"] if c["pkg"]["key"] == "L4")
+    mcp_after = next(b for b in col_l4["branches"] if b["branch"] == "MCP 发现入口")
+    core_after = next(b for b in col_l4["branches"] if b["branch"] == "核心基础")
+    check(bool(mcp_after["leaves"]), "MCP 发现入口未展开")
+    check(core_after["chip"].top() >= 0 and core_after["chip"].bottom() <= 520,
+          "点开底部分组后上方分组被顶没：核心基础 top=%.1f bottom=%.1f"
+          % (core_after["chip"].top(), core_after["chip"].bottom()))
+    check(mcp_after["chip"].top() >= 0 and max(r.bottom() for _lf, r in mcp_after["leaves"]) <= 520,
+          "点开的分组/叶未完整进入视口：chip=%.1f leaf_bottom=%.1f"
+          % (mcp_after["chip"].top(), max(r.bottom() for _lf, r in mcp_after["leaves"])))
+    check([round(c["rect"].top(), 1) for c in small._layout["columns"]] == small_left,
+          "小视口右侧平移时左侧层链动了")
+    # 右侧内容高于视口时，滚轮只滚右侧子树，能把上方被顶出的内容滚回来，左侧仍不动。
+    small._pan_request = None
+    small._right_pan_y = small._pan_range[0]
+    small.relayout(force=True)
+    pan_low = small._right_pan_y
+    ev = QWheelEvent(QPointF(400, 200), QPointF(400, 200), QPoint(0, 0), QPoint(0, 120),
+                     Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+    small.wheelEvent(ev)
+    check(small._right_pan_y > pan_low,
+          "滚轮向上未把右侧子树滚回：%.1f → %.1f" % (pan_low, small._right_pan_y))
+    check([round(c["rect"].top(), 1) for c in small._layout["columns"]] == small_left,
+          "右侧滚轮滚动时左侧层链动了")
 
     # 再展开一列（SH）并重新打开 L2 首组：两层子树都在右侧，画布高度继续增加，左侧层仍对齐
     height_before_sh = canvas.height()
@@ -356,7 +391,7 @@ def main() -> int:
     canvas.relayout(force=True)
     two_w = canvas.content_width()
     check(two_w >= layer_w, "两层展开后内容宽不该回退：%d → %d" % (layer_w, two_w))
-    check(canvas.height() > height_before_sh, "两层展开后画布应变高：%d → %d"
+    check(canvas.height() <= 540, "右侧展开不应把画布撑高：%d → %d"
           % (height_before_sh, canvas.height()))
     cols2 = {c["pkg"]["key"]: c for c in canvas._layout["columns"]}
     check(all(abs(cols2[k]["rect"].top() - ys_layer[i]) < 1 for i, k in enumerate(keys)),
@@ -382,7 +417,9 @@ def main() -> int:
             elif max(r.bottom() for _lf, r in b["leaves"]) - b["chip"].top() > 900 - 24:
                 bad_grid.append("%s/%s 叶块超一屏" % (c["pkg"]["key"], b["branch"]))
     check(not bad_grid, "全展开时存在非 2/3 列或超一屏分组：%s" % bad_grid[:4])
-    check(canvas.height() > 800, "全展开画布高度异常：%d" % canvas.height())
+    check(canvas.height() <= 540, "全展开画布高度也应保持固定，右侧独立滚动：%d" % canvas.height())
+    pan_lo, pan_hi = canvas._layout.get("rightPanRange") or (0, 0)
+    check(pan_lo < pan_hi, "全展开时右侧子树应具备独立滚动范围：%s" % (canvas._layout.get("rightPanRange"),))
     full_h = canvas.height()
     full_w = canvas.content_width()
     pix = QPixmap(1280, 900)
