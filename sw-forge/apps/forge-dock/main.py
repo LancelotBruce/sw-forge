@@ -1165,6 +1165,8 @@ class ForgeDockWindow(QMainWindow):
         self._feature_tree_data: dict = {}
         self._feature_tree_loading = False
         self._feature_tree_last_ok = 0.0
+        self._ft_retry_not_before = 0.0
+        self._ft_retry_delay = 0.0
         self._ft_item_by_key: dict = {}
         self._ft_keys_by_name: dict = {}
         self._ft_expanded_keys: set = set()
@@ -2697,9 +2699,41 @@ class ForgeDockWindow(QMainWindow):
             if hasattr(self, "action_link_hint"):
                 self.action_link_hint.setText("特征「%s」暂无关联 AI 动作记录" % name)
 
+    def _ft_retry_seconds_left(self) -> float:
+        return max(0.0, float(getattr(self, "_ft_retry_not_before", 0.0) or 0.0) - time.monotonic())
+
+    def _arm_feature_tree_retry(self, delay: float | None = None):
+        if not hasattr(self, "_ft_refresh_timer"):
+            return
+        if delay is None:
+            delay = self._ft_retry_seconds_left()
+        if delay <= 0:
+            return
+        self._ft_refresh_timer.start(max(50, int(delay * 1000 + 0.999)))
+
+    def _schedule_feature_tree_backoff(self, retry_after=None):
+        """特征树读取失败后的指数退避，避免桥接忙时形成 doc_tree 重试风暴。"""
+        prev = float(getattr(self, "_ft_retry_delay", 0.0) or 0.0)
+        try:
+            retry = max(0.0, float(retry_after or 0.0))
+        except (TypeError, ValueError):
+            retry = 0.0
+        base = max(2.0, retry)
+        delay = min(20.0, max(base, prev * 1.6 if prev else 0.0))
+        self._ft_retry_delay = delay
+        self._ft_retry_not_before = time.monotonic() + delay
+        self._arm_feature_tree_retry(delay)
+
     def _schedule_feature_tree_refresh(self, delay: int = 700):
-        if hasattr(self, "_ft_refresh_timer"):
-            self._ft_refresh_timer.start(max(50, int(delay)))
+        if not hasattr(self, "_ft_refresh_timer"):
+            return
+        left = self._ft_retry_seconds_left()
+        if left > 0:
+            # 退避期里重复触发只维持已排好的重试，不要重置或缩短等待。
+            if not self._ft_refresh_timer.isActive():
+                self._arm_feature_tree_retry(left)
+            return
+        self._ft_refresh_timer.start(max(50, int(delay)))
 
     def refresh_feature_tree(self, manual: bool = False):
         if self._feature_tree_loading:
@@ -2707,6 +2741,15 @@ class ForgeDockWindow(QMainWindow):
                 self._schedule_feature_tree_refresh(400)
             return
         if not hasattr(self, "client"):
+            return
+        if manual:
+            self._ft_retry_not_before = 0.0
+            self._ft_retry_delay = 0.0
+            if hasattr(self, "_ft_refresh_timer"):
+                self._ft_refresh_timer.stop()
+        elif self._ft_retry_seconds_left() > 0:
+            if hasattr(self, "_ft_refresh_timer") and not self._ft_refresh_timer.isActive():
+                self._arm_feature_tree_retry()
             return
         self._feature_tree_loading = True
         if hasattr(self, "ft_refresh_btn"):
@@ -2722,16 +2765,19 @@ class ForgeDockWindow(QMainWindow):
             if hasattr(self, "ft_refresh_btn"):
                 self.ft_refresh_btn.setEnabled(True)
             if not isinstance(resp, dict) or not resp.get("ok", False):
-                code = str(resp.get("code") or "") if isinstance(resp, dict) else ""
-                msg = str(resp.get("message") or "读取失败") if isinstance(resp, dict) else "读取失败"
-                self._on_feature_tree_failed(code, msg)
+                raw = resp if isinstance(resp, dict) else {}
+                code = str(raw.get("code") or "")
+                msg = str(raw.get("message") or raw.get("msg") or raw.get("hint") or "读取失败")
+                self._on_feature_tree_failed(code, msg, raw)
                 return
             data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
             if data.get("ok") is False:
-                self._on_feature_tree_failed("", str(data.get("message") or "读取失败"))
+                self._on_feature_tree_failed("", str(data.get("message") or "读取失败"), data)
                 return
             self._feature_tree_data = data
             self._feature_tree_last_ok = time.time()
+            self._ft_retry_not_before = 0.0
+            self._ft_retry_delay = 0.0
             self._render_feature_tree()
 
         def failed(message):
@@ -2742,10 +2788,15 @@ class ForgeDockWindow(QMainWindow):
 
         self.run_async(work, done, failed)
 
-    def _on_feature_tree_failed(self, code: str, message: str):
-        if code == "NO_DOC" or "没有活动文档" in message:
+    def _on_feature_tree_failed(self, code: str, message: str, info: dict | None = None):
+        info = info if isinstance(info, dict) else {}
+        code_u = str(code or "").strip().upper()
+        message = str(message or "").strip() or "读取失败"
+        if code_u in ("NO_DOC", "NO_ACTIVE_DOC") or "没有活动文档" in message:
             self._feature_tree_data = {}
             self._feature_tree_last_ok = time.time()
+            self._ft_retry_not_before = 0.0
+            self._ft_retry_delay = 0.0
             if hasattr(self, "ft_title"):
                 self.ft_title.setText("未打开零件")
             if hasattr(self, "ft_sub"):
@@ -2760,8 +2811,43 @@ class ForgeDockWindow(QMainWindow):
             if hasattr(self, "action_list"):
                 self._render_action_stream()
             return
+
+        busy = (bool(info.get("busy")) or code_u == "BUSY"
+                or "桥接忙" in message or "当前在跑" in message or "正在跑" in message)
+        current_title = str(self.ft_title.text() or "").strip() if hasattr(self, "ft_title") else ""
+        placeholder_titles = ("", "未打开零件", "读取失败", "桥接忙，稍后刷新")
+        has_known_doc = bool(self._feature_tree_data) or current_title not in placeholder_titles
+        if busy:
+            active_op = str(info.get("activeOp") or info.get("op") or "").strip()
+            elapsed = info.get("elapsedSec")
+            try:
+                elapsed_text = "已 %.0fs" % float(elapsed) if elapsed is not None else ""
+            except (TypeError, ValueError):
+                elapsed_text = ""
+            if active_op and elapsed_text:
+                detail = "桥接忙（%s 执行中，%s）" % (active_op, elapsed_text)
+            elif active_op:
+                detail = "桥接忙（%s 执行中）" % active_op
+            elif elapsed_text:
+                detail = "桥接忙（%s）" % elapsed_text
+            else:
+                detail = "桥接忙"
+            if hasattr(self, "ft_title") and not has_known_doc:
+                self.ft_title.setText("桥接忙，稍后刷新")
+            if hasattr(self, "ft_sub"):
+                self.ft_sub.setText("特征树暂未刷新：%s，稍后自动重试" % detail)
+            self._schedule_feature_tree_backoff(info.get("retryAfterSec"))
+            if hasattr(self, "action_list"):
+                self._render_action_stream()
+            return
+
+        if hasattr(self, "ft_title") and not has_known_doc:
+            self.ft_title.setText("读取失败")
         if hasattr(self, "ft_sub"):
             self.ft_sub.setText("特征树读取失败：%s" % (message or code or "未知错误")[:100])
+        self._schedule_feature_tree_backoff()
+        if hasattr(self, "action_list"):
+            self._render_action_stream()
 
     def _render_feature_tree(self):
         if not hasattr(self, "ft_tree"):
