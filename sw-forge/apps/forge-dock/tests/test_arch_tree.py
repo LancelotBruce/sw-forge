@@ -233,6 +233,30 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001
         FAILS.append("离屏绘制抛异常：%s" % exc)
 
+    # 横向铺开：叶不换行、画布按内容变宽（外层滚动区据此出横向拖动条），高度相应变矮。
+    wide = skilltree.SkillTreeCanvas()
+    wide.resize(1280, 900)
+    wide.set_data(data)
+    wide.set_wide(True)
+    wide.relayout(force=True)
+    cw = wide.content_width()
+    check(cw > 1280, "横向铺开后内容宽度应超过视口：%d" % cw)
+    check(wide.minimumWidth() >= int(cw), "minimumWidth 没跟上内容宽度：%s vs %d"
+          % (wide.minimumWidth(), cw))
+    check(wide.height() <= height, "横向铺开后高度不该变高：%d vs %d" % (wide.height(), height))
+    # 同一分支的叶必须排在一行（换行模式才会分行）
+    first_pkg = wide._layout["packages"][0]
+    if first_pkg["branches"]:
+        ys = {round(lr.center().y(), 1) for _lf, lr in first_pkg["branches"][0]["leaves"]}
+        check(len(ys) == 1, "横向铺开后同一分组仍有换行：y=%s" % sorted(ys)[:4])
+    wide.set_wide(False)
+    check(wide.minimumWidth() == 0, "关掉横向铺开后 minimumWidth 应归零：%s" % wide.minimumWidth())
+    # 单独跑画布时窗口不会自动缩回视口宽（真实是 QScrollArea 的 widgetResizable 缩回去），这里手动复位再比。
+    wide.resize(1280, 900)
+    wide.relayout(force=True)
+    check(abs(wide.height() - height) <= 2, "关掉横向铺开后应回到换行布局的等高：%d vs %d"
+          % (wide.height(), height))
+
     if FAILS:
         for f in FAILS:
             print("[FAIL]", f)

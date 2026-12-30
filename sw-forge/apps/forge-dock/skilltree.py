@@ -1438,6 +1438,9 @@ class SkillTreeCanvas(QWidget):
         self._heatmap = False
         self._heat_mode = "success"
         self._heat_range = "all"
+        # 横向铺开：叶子不按视口宽换行，画布按内容自然变宽，由外层滚动区出横向拖动条。
+        self._wide = False
+        self._content_w = 0
 
         self._f_root_title = _font(17, QFont.Bold)
         self._f_root_sub = _font(10)
@@ -1537,6 +1540,23 @@ class SkillTreeCanvas(QWidget):
         row = self._heat_row(leaf) or {}
         return max(0, int(row.get("count") or 0))
 
+    def set_wide(self, enabled: bool):
+        """横向铺开：叶子不换行，画布按内容自然变宽；关闭时回到按视口宽换行。"""
+        enabled = bool(enabled)
+        if enabled == self._wide:
+            return
+        self._wide = enabled
+        self._content_w = 0
+        if not enabled:
+            self.setMinimumWidth(0)
+        self.relayout(force=True)
+
+    def wide(self) -> bool:
+        return self._wide
+
+    def content_width(self) -> int:
+        return int(self._content_w or 0)
+
     def set_query(self, text: str):
         q = (text or "").strip().lower()
         if q != self._query:
@@ -1631,6 +1651,25 @@ class SkillTreeCanvas(QWidget):
 
         pkgs_layout = []
         filtered = self._filtered_packages()
+        if self._wide:
+            # 横向铺开时宽度只由内容决定，不看视口：先量一遍最宽的一行需要多宽，
+            # 再把画布的 minimumWidth 提到这个值，滚动区自然出现横向拖动条。
+            need = 600.0
+            for item in filtered:
+                for br in item["branches"]:
+                    n = len(br["leaves"])
+                    if not n:
+                        continue
+                    row_need = sum(self._leaf_width(lf, 1e6) for lf in br["leaves"]) + 7.0 * (n - 1)
+                    need = max(need, 24 + 148 + 16 + row_need + 14)
+            card_w = need
+            content_w = card_x + card_w + pad
+        else:
+            card_w = max(600, width - card_x - pad)
+            content_w = width
+        self._content_w = content_w
+        if self._wide:
+            self.setMinimumWidth(int(content_w + 1))
         for item in filtered:
             pkg = item["pkg"]
             branches = item["branches"]
@@ -1643,7 +1682,7 @@ class SkillTreeCanvas(QWidget):
             body_pad_bottom = 14
             branch_w = 148
             leaf_x_off = 24 + branch_w + 16
-            leaf_area_w = max(240, card_w - leaf_x_off - 14)
+            leaf_area_w = max(240, card_w - leaf_x_off - 14) if not self._wide else 1e6
             branch_gap = 12
             chip_h = 24
             row_gap = 5

@@ -3223,6 +3223,12 @@ class ForgeDockWindow(QMainWindow):
         self.tree_heat_range.setVisible(False)
         self.tree_heat_range.currentIndexChanged.connect(self._on_tree_heat_range_changed)
         row1.addWidget(self.tree_heat_range)
+        self.tree_wide_check = QCheckBox("横向铺开")
+        self.tree_wide_check.setToolTip(
+            "技能叶不再按窗口宽度换行，画布按内容自然变宽，滚动区给出横向拖动条；"
+            "关掉就回到按窗口宽度换行、只上下滚")
+        self.tree_wide_check.toggled.connect(self._on_tree_wide_toggled)
+        row1.addWidget(self.tree_wide_check)
         row1.addStretch(1)
         self.tree_expand_btn = _button("展开全部", ghost=True)
         self.tree_collapse_btn = _button("折叠全部", ghost=True)
@@ -3467,6 +3473,16 @@ class ForgeDockWindow(QMainWindow):
 
     def _on_tree_pkg_changed(self, _index: int):
         self.tree_canvas.set_package_filter(self.tree_pkg_combo.currentData() or "all")
+
+    def _on_tree_wide_toggled(self, checked):
+        wide = bool(checked)
+        if hasattr(self, "tree_canvas"):
+            self.tree_canvas.set_wide(wide)
+        if hasattr(self, "tree_scroll"):
+            self.tree_scroll.setHorizontalScrollBarPolicy(
+                Qt.ScrollBarAsNeeded if wide else Qt.ScrollBarAlwaysOff)
+        self.statusBar().showMessage(
+            "技能树：横向铺开%s（叶不换行，画布按内容变宽）" % ("已开启" if wide else "已关闭"))
 
     def _tree_heat_active(self) -> bool:
         # 架构视图也有频次：op 叶与工具叶吃调用次数（usagestats 记的是 op 名，
