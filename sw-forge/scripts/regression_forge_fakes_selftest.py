@@ -129,6 +129,67 @@ def test_patched_restores():
     fakes.expect(mod.value == 1, "退出后应还原")
 
 
+def test_get_bodies2_type_codes():
+    """GetBodies2 的 body_type 口径：0=实体、1=曲面体、其余（含 -1）=全给。"""
+    solid = fakes.Body(is_solid=True)
+    surface = fakes.Body(is_solid=False)
+    doc = fakes.Doc(kind="part", bodies=[solid, surface])
+    fakes.expect(doc.GetBodies2(0, False) == [solid], "0 只应给实体")
+    fakes.expect(doc.GetBodies2(1, False) == [surface], "1 只应给曲面体")
+    fakes.expect(doc.GetBodies2(-1, False) == [solid, surface], "-1 应全给（生产最爱用的口径）")
+
+
+def test_selection_dedupes_same_edge():
+    """同一条边选两次在真实 SW 里不会翻倍；替身若翻倍会把"重复命中"现场抹平。"""
+    edge = fakes.Edge(index=0)
+    doc = fakes.Doc(kind="part", bodies=[fakes.Body(edges=[edge], is_solid=True)])
+    edge.Select4(False, None)
+    edge.Select4(True, None)
+    fakes.expect(doc.selection_count == 1, f"同一条边重复选中应仍是 1 条，实际 {doc.selection_count}")
+
+
+def test_select_by_ray_uses_perpendicular_distance():
+    """射线命中看线段到射线的垂距（只算前方），不是起点到边的直线距离。"""
+    inner = fakes.Edge(index=0, label="inner", start_mm=(0, 0, 0), end_mm=(10, 0, 0))
+    outer = fakes.Edge(index=1, label="outer", start_mm=(0, 4, 0), end_mm=(10, 4, 0))
+    doc = fakes.Doc(kind="part", bodies=[fakes.Body(edges=[inner, outer], is_solid=True)])
+    doc.Extension.SelectByRay(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, fakes.mm(0.3), 1, False)
+    fakes.expect(doc.selected_objects == [inner], f"0.3mm 只应抓 y=0 的内棱：{doc.selected_objects}")
+    doc.Extension.SelectByRay(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, fakes.mm(5.0), 1, False)
+    fakes.expect([e.label for e in doc.selected_objects] == ["inner", "outer"],
+                 f"5mm 应抓两条：{doc.selected_objects}")
+    receipt = doc.Extension.ray_receipts[-1]
+    fakes.expect(receipt["hits"] == ["inner", "outer"], f"回执应记录命中边：{receipt}")
+
+
+def test_closest_point_and_adjacent_faces():
+    edge = fakes.Edge(start_mm=(0, 0, 0), end_mm=(10, 0, 0))
+    got = edge.GetClosestPointOn(0.005, 0.003, 0.0)
+    fakes.expect_close(fakes.m_to_mm(got[0]), 5.0, 1e-6, "最近点应投影到线段中点 x=5mm")
+    fakes.expect_close(fakes.m_to_mm(got[1]), 0.0, 1e-6, "最近点应落在边线上 y=0")
+    _raises(RuntimeError, lambda: edge.GetTwoAdjacentFaces2(), "相邻面")
+    faces = [fakes.Face(surface_kind="plane"), fakes.Face(surface_kind="torus")]
+    with_face = fakes.Edge(adjacent_faces=faces)
+    fakes.expect(with_face.GetTwoAdjacentFaces2() == faces, "给了相邻面就应原样返回")
+
+
+def test_persist_reference_roundtrip():
+    edge = fakes.Edge(index=1)
+    doc = fakes.Doc(kind="part", bodies=[fakes.Body(edges=[edge], is_solid=True)])
+    raw = doc.Extension.GetPersistReference3(edge)
+    fakes.expect(doc.Extension.GetPersistReference3(edge) == raw, "同一对象的持久引用必须稳定")
+    fakes.expect(doc.Extension.GetObjectByPersistReference3(raw) is edge, "应能按引用取回同一对象")
+    fakes.expect(doc.Extension.GetObjectByPersistReference3([0x00]) is None, "对不上的引用应空返回")
+
+
+def test_box_body_builds_real_edges_and_faces():
+    body = fakes.box_body((0, 0, 0, 40, 20, 10))
+    fakes.expect(len(body.edges) == 12 and len(body.faces) == 6,
+                 f"盒体应有 12 棱 6 面，实际 {len(body.edges)}/{len(body.faces)}")
+    fakes.expect_close(body.volume_mm3, 8000.0, 1e-9, "盒体体积应按包围盒算")
+    fakes.expect(all(f.surface_kind == "plane" for f in body.faces), "盒体面应全是平面")
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:

@@ -228,6 +228,8 @@ QUIRK_REGISTRY: Dict[str, str] = {
     "ModelDoc2.GetBodies2": "body_type 0=实体、1=曲面体、其余（生产侧传 -1）=全给",
     "ModelDocExtension.SelectByRay": "容差=线段到射线的垂距（只算起点前方），命中的是实体自身的边/面对象",
     "SelectionMgr.GetSelectedObjectType3": "swSelectType_e：1=边、2=面（其余取值未实测）",
+    "ModelDocExtension.GetPersistReference3": "返回可复用字节串，同一对象多次调用同一串；取回走 GetObjectByPersistReference3，对不上空返回",
+    "ModelDoc2._add_selection": "同一条边/面重复选中不翻倍（选择集按实体去重），替身也按 is 去重",
 }
 
 _UNSIGNED_MEMBER_ERROR = "非选择性的参数"
