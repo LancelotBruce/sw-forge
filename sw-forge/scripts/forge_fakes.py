@@ -66,10 +66,13 @@ __all__ = [
 
 # ---------------------------------------------------------------- 断言与换算
 
-def expect(cond: bool, msg: str) -> None:
-    """统一断言：失败即抛 AssertionError，带上下文交给调用方脚本兜。"""
+def expect(cond: bool, msg: str = "") -> None:
+    """统一断言：失败即抛 AssertionError，带上下文交给调用方脚本兜。
+
+    msg 允许省略，便于接管原先自带 `def expect(cond, msg="")` 的旧回归脚本。
+    """
     if not cond:
-        raise AssertionError(msg)
+        raise AssertionError(msg or "expect failed")
 
 
 def expect_close(got: Optional[float], want: float, tol: float, msg: str) -> None:

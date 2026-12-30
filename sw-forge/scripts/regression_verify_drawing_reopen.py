@@ -30,11 +30,7 @@ import drawing_delivery as dd  # noqa: E402
 import forge_server  # noqa: E402,F401
 import ops_delivery  # noqa: E402
 import sw_com  # noqa: E402
-
-
-def expect(cond, msg=""):
-    if not cond:
-        raise AssertionError(msg or "expect failed")
+from forge_fakes import expect  # noqa: E402 统一断言（scripts/ 在 sys.path[0]）
 
 
 def _snap(dims, views=None):
