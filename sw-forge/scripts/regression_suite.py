@@ -7,13 +7,18 @@
     python.exe scripts\\regression_suite.py --all            # offline + live 一起（有实机才用）
     python.exe scripts\\regression_suite.py --only a.py,b.py
     python.exe scripts\\regression_suite.py --quiet          # 只打失败
-    python.exe scripts\\regression_suite.py --timeout 600
+    python.exe scripts\\regression_suite.py --timeout 600    # 改默认超时（逐脚本表仍生效）
+    python.exe scripts\\regression_suite.py --no-timeouts    # 忽略逐脚本超时表，全部用默认值
     python.exe scripts\\regression_suite.py --json
 
 分组来源：scripts/data/regression_suite.json 里只维护两张异常名单
     live   —— 需要开着 SolidWorks 才能跑（默认不跑）
     manual —— 会动真实文档/有副作用、只许人工单独跑（默认不跑）
 不在名单里的一律算 offline：**新增回归脚本自动纳入，不需要改本脚本**。
+
+超时口径：默认值取 `timeoutDefault`（缺省 300s），个别脚本在 `timeouts` 表里给
+单独额度——单实例 SolidWorks 上有些脚本几百秒还在真干活，用一刀切会把它们截成
+假 TIMEOUT。命令行 `--timeout` 只改默认值，`--no-timeouts` 才整体忽略这张表。
 
 判定口径（看真实执行结果，不猜）：
     退出码 0 且输出出现 PASS / OK  → PASS
@@ -203,6 +208,33 @@ def run_one(name: str, timeout: int) -> dict:
     }
 
 
+def timeout_table(suite: dict) -> dict:
+    """逐脚本超时表：脚本名 → 秒。键名写法与名单一致，可省略 regression_/.py。"""
+    table = {}
+    for raw, val in (suite.get("timeouts") or {}).items():
+        key = normalize(raw)
+        if not key:
+            continue
+        try:
+            secs = int(val)
+        except (TypeError, ValueError):
+            continue
+        if secs > 0:
+            table[key] = secs
+    return table
+
+
+def base_timeout(suite: dict, cli_value) -> int:
+    """默认超时：命令行给了就听命令行的，没给就看名单里的 timeoutDefault，最后才是 300。"""
+    if cli_value is not None:
+        return int(cli_value)
+    try:
+        val = int(suite.get("timeoutDefault") or 0)
+    except (TypeError, ValueError):
+        val = 0
+    return val if val > 0 else 300
+
+
 def normalize(name: str) -> str:
     """把 `a` / `a.py` / `regression_a.py` 三种写法统一成 `regression_a.py`。"""
     want = name.strip()
@@ -220,7 +252,10 @@ def main(argv=None) -> int:
     ap.add_argument("--group", choices=["offline", "live", "manual"], default="offline")
     ap.add_argument("--all", action="store_true", help="offline + live 一起跑")
     ap.add_argument("--only", default="", help="只跑指定脚本，逗号分隔（可省略 regression_ 前缀与 .py）")
-    ap.add_argument("--timeout", type=int, default=300)
+    ap.add_argument("--timeout", type=int, default=None,
+                    help="默认超时秒数（不给则用 data/regression_suite.json 的 timeoutDefault，再不给 300）")
+    ap.add_argument("--no-timeouts", action="store_true",
+                    help="忽略名单里的逐脚本超时表，全部用默认超时")
     ap.add_argument("--quiet", action="store_true", help="只打印失败")
     ap.add_argument("--json", action="store_true", help="输出机器可读结果")
     ap.add_argument("--list", action="store_true", help="只列分组，不执行")
@@ -258,11 +293,19 @@ def main(argv=None) -> int:
         print("没有要跑的脚本（分组为空）")
         return 0
 
-    print("跑 %d 个脚本：timeout=%ds，分组=%s" % (
-        len(targets), args.timeout, "all" if args.all else args.group))
+    base = base_timeout(suite, args.timeout)
+    tmap = {} if args.no_timeouts else timeout_table(suite)
+    overridden = sorted(n for n in targets if n in tmap)
+
+    head = "跑 %d 个脚本：timeout=%ds，分组=%s" % (
+        len(targets), base, "all" if args.all else ("only" if args.only else args.group))
+    if overridden:
+        head += "（逐脚本覆盖 %d 条：%s）" % (
+            len(overridden), ", ".join("%s=%ds" % (n, tmap[n]) for n in overridden))
+    print(head)
     results = []
     for i, name in enumerate(targets, 1):
-        r = run_one(name, args.timeout)
+        r = run_one(name, tmap.get(name, base))
         results.append(r)
         if not args.quiet:
             head = "%3d/%3d %-6s %-44s %5.1fs" % (i, len(targets), r["status"], r["name"], r["elapsed"])
@@ -286,6 +329,10 @@ def main(argv=None) -> int:
             print("        原因：%s" % r["reason"])
             for line in r["tail"].splitlines():
                 print("        | %s" % line)
+    if buckets["TIMEOUT"]:
+        print("")
+        print("超时提示：这些脚本的进程树已被连根杀掉，但桥上可能留着已排队的 job；")
+        print("          下一条 live 脚本会撞 BUSY 或守卫报“还有任务在跑”，继续前先看 GET /jobs。")
     if buckets["SKIP"]:
         print("")
         print("缺实机跳过 %d 个（可用 --adopt 归入 live 名单）：%s" % (
