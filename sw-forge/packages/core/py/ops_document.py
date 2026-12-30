@@ -31,6 +31,22 @@ from doc_helpers import (
 OPS, op = make_op_registry()
 
 
+def _forget_binding(path):
+    """关闭/同名新建后清掉 M3 身份绑定，避免覆盖重建被旧账误拦。
+
+    doc_guard 的绑定按路径持久化在 doc-bindings.json；旧件关闭或同名新件
+    落盘后，旧 updateStamp 已失效，不清账会让新文档首次写报
+    SW_INSTANCE_MISMATCH。与 ops_dev._forget_binding 同语义。
+    """
+    if not path:
+        return
+    try:
+        import doc_guard
+        doc_guard.forget(path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 _NEW_ARGS = {"type", "template", "force", "name", "title", "dir", "launch", "maxNewDocs"}
 
 @op
@@ -146,7 +162,9 @@ def new(args):
 
     if name:
         res = sw_com.new_document(sw, kind=kind, template=str(args.get("template") or ""))
-        return _attach_name(sw, res, name, _out_dir(args), kind=kind)
+        out = _attach_name(sw, res, name, _out_dir(args), kind=kind)
+        _forget_binding(out.get("path") or "")
+        return out
 
     # 护栏：agent 循环里反复调 new 会在 SW 里堆出一排"零件N"空壳，关都关不完。
     # 当前文档若正是同类型、未保存、无实体的空壳，直接复用；要强制新建传 force=true。
@@ -377,6 +395,7 @@ def close(args):
             OWNED.pop(key, None)
             if result["path"]:
                 OWNED.pop(os.path.normcase(os.path.abspath(result["path"])), None)
+                _forget_binding(result["path"])
         else:
             failed.append({
                 "title": title_hint,
