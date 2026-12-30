@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -150,6 +151,36 @@ def main() -> int:
     l1_leaves = {lf["name"] for lf in leaves_of(next(p for p in data["packages"] if p["key"] == "L1"))}
     check(l1_leaves == l1_files, "L1 叶与 packages/core/py/sw_*.py 不一致：多 %s / 少 %s" % (
         sorted(l1_leaves - l1_files)[:5], sorted(l1_files - l1_leaves)[:5]))
+
+    # 数字来源门：层徽标上的读数必须是现场数出来的，不是文案里写死的。
+    by_key = {p["key"]: p for p in data["packages"]}
+
+    def nums(text):
+        return [int(x.replace(",", "")) for x in re.findall(r"[\d,]+", str(text or ""))]
+
+    for key in ("L0", "L1", "SH", "L2"):
+        pkg = by_key[key]
+        got = nums(pkg["meta"])
+        check(bool(got) and got[0] == len(leaves_of(pkg)),
+              "%s 徽标首数 %s ≠ 叶数 %d" % (key, got, len(leaves_of(pkg))))
+    l2_meta = nums(by_key["L2"]["meta"])
+    check(len(l2_meta) > 1 and l2_meta[1] == len(by_key["L2"]["branches"]),
+          "L2 能力域数 %s ≠ 分支数 %d" % (l2_meta, len(by_key["L2"]["branches"])))
+    mcp_count = len(contract.get("mcpTools") or [])
+    l4_meta = nums(by_key["L4"]["meta"])
+    check(l4_meta[:2] == [len(tool_names), mcp_count],
+          "L4 徽标 %s ≠ 工具 %d + MCP %d" % (l4_meta, len(tool_names), mcp_count))
+    mcp_br = next((b for b in by_key["L4"]["branches"] if b["name"] == "MCP 发现入口"), None)
+    check(mcp_br is not None and str(mcp_count) in mcp_br["desc"],
+          "MCP 分支说明里的工具数没跟真实 MCP 数走：%s" % (mcp_br or {}).get("desc"))
+
+    # 数字来源声明必须落地：哪些现扫、哪些读契约快照，以及快照新不新鲜。
+    snap = data.get("contractSnapshot") or {}
+    check(snap.get("file") == "contract.json", "缺契约快照声明")
+    check(isinstance(snap.get("stale"), bool) and "diskSegments" in snap and "segCounts" in snap,
+          "契约快照字段不全：%s" % snap)
+    src = data.get("numberSources") or {}
+    check(bool(src.get("live")) and isinstance(src.get("snapshot"), list), "numberSources 字段不全")
 
     canvas = skilltree.SkillTreeCanvas()
     canvas.resize(1280, 900)

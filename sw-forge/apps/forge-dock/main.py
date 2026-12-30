@@ -3633,6 +3633,18 @@ class ForgeDockWindow(QMainWindow):
                     tail = ("<br><span style='color:#42D392'>映射覆盖门：L0 其他 COM %d · L1 未归类 %d · "
                             "L4 未知包 %d，全部为 0</span>" % (
                                 cov.get("l0Others", 0), cov.get("l1Unmapped", 0), cov.get("l4UnknownPkgs", 0)))
+                snap = (self._tree_data or {}).get("contractSnapshot") or {}
+                if snap.get("mtime"):
+                    seg = snap.get("segCounts") or {}
+                    if snap.get("stale"):
+                        tail += ("<br><span style='color:#F0A020'>数字来源：工具/op/能力域/行数/点名密度是本次现扫源码；"
+                                 "op 语义 %d 条、不变量 %d 条、SH 登记 %d 条读的是契约快照（%s 生成），"
+                                 "当前有 %d 个源文件比它新，这三处可能过期</span>" % (
+                                     seg.get("opSemantics", 0), seg.get("invariants", 0),
+                                     seg.get("shLayer", 0), snap.get("mtime"), snap.get("newerSources")))
+                    else:
+                        tail += ("<br><span style='color:#42D392'>数字来源：全部为本次现扫；契约快照 %s 不落后</span>"
+                                 % snap.get("mtime"))
                 self.tree_detail.setText(
                     "树结构：分层（一级）→ 层内分组（二级）→ 模块 / 接口 / 工具（三级）。"
                     "自顶向下是 L0 原生 COM → L1 底座 sw_* → SH 共享层 → L2 语义 ops_* → "

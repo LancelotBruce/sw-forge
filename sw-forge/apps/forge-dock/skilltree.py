@@ -375,14 +375,21 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
     # build_contract 只算「工具/op/能力域」；契约第三段（op 语义、不变量、SH 登记）
     # 由 contract.py 主流程加载，这里从同步过的 contract.json 补读，缺就不显示，不编数字。
     disk_path = repo / "contract.json"
+    disk_used: list[str] = []
+    contract_mtime = None
     if disk_path.is_file():
         try:
             disk = json.loads(disk_path.read_text(encoding="utf-8-sig"))
         except Exception:  # noqa: BLE001
             disk = {}
+        try:
+            contract_mtime = disk_path.stat().st_mtime
+        except OSError:
+            contract_mtime = None
         for key in ("domains", "opSemantics", "invariants", "shLayer"):
             if not contract.get(key) and disk.get(key):
                 contract[key] = disk[key]
+                disk_used.append(key)
 
     tools = {t["name"]: t for t in contract.get("tools") or [] if isinstance(t, dict) and t.get("name")}
     ops = {o["name"]: o for o in contract.get("ops") or [] if isinstance(o, dict) and o.get("name")}
@@ -592,7 +599,8 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
                 b["leaves"].append(leaf)
                 break
         else:
-            branches.append({"name": "组成文件", "desc": "网关与替身共 4 个文件", "leaves": [leaf]})
+            branches.append({"name": "组成文件", "desc": "网关入口、MCP 入口、离线替身与替身测试",
+                             "leaves": [leaf]})
     seg = []
     c = contract.get("counts") or {}
     sem_counts = contract.get("opSemantics", {}).get("counts") or {}
@@ -654,6 +662,7 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
             len(l4_unknown_pkgs), "、".join(l4_unknown_pkgs[:6])))
     for bname, bdesc, token in L4_EXTRA_BRANCHES:
         if token == "@mcp":
+            bdesc = "客户端只看到 %d 个工具：搜索 / 说明 / 统一调用" % len(mcp_tools)
             leaves = [_arch_leaf(n, "tool", doc="MCP 发现工具", status="stable", package="L4")
                       for n in mcp_tools]
         elif token == "@dock":
@@ -679,6 +688,29 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
                 leaf["branch"] = br["name"]
 
     all_leaves = [lf for p in packages_data for b in p["branches"] for lf in b["leaves"]]
+    # 契约快照新鲜度：工具/op/能力域是这次现场扫源码算的，但 op 语义、不变量、SH 登记三段的
+    # 条数只有 contract.json 里有（build_contract 不算它们）。源码比快照新时，这几段的数字可能过期。
+    newer = 0
+    if contract_mtime:
+        for p in py_files:
+            try:
+                if p.stat().st_mtime > contract_mtime + 1:
+                    newer += 1
+            except OSError:
+                continue
+    snapshot = {
+        "file": "contract.json",
+        "mtime": (time.strftime("%Y-%m-%d %H:%M", time.localtime(contract_mtime))
+                  if contract_mtime else ""),
+        "diskSegments": sorted(disk_used),
+        "segCounts": {
+            "opSemantics": len(contract.get("opSemantics", {}).get("items") or []),
+            "invariants": len(contract.get("invariants", {}).get("items") or []),
+            "shLayer": len(contract.get("shLayer", {}).get("items") or []),
+        },
+        "newerSources": newer,
+        "stale": bool(newer),
+    }
     return {
         "mode": "arch",
         "version": "arch",
@@ -707,6 +739,12 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
             "l1Unmapped": len(l1_unmapped),
             "l4UnknownPkgs": len(l4_unknown_pkgs),
         },
+        # 数字来源声明：哪些是本次源码现算、哪些读的是契约快照
+        "numberSources": {
+            "live": ["L0 点名密度", "L1 模块与行数", "SH 模块与行数", "L2 op 与能力域", "L3 计数段", "L4 工具与 MCP"],
+            "snapshot": snapshot["diskSegments"],
+        },
+        "contractSnapshot": snapshot,
     }
 
 
