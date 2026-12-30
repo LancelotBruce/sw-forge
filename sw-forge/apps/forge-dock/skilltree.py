@@ -1641,7 +1641,7 @@ class SkillTreeCanvas(QWidget):
     # 架构视图专用：一层一列，L0 → L1 → SH → L2 → L3 → L4 从左到右排开；
     # 列默认收纳成一根窄柱（只显示层名与规模），点层头在该列里纵向展开分支与叶。
     COL_GAP = 16.0
-    COL_COLLAPSED_W = 136.0
+    COL_COLLAPSED_W = 168.0
     COL_EXPANDED_W = 384.0
     COL_HEAD_H = 92.0
 

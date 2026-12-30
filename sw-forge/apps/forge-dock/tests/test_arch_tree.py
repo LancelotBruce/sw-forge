@@ -257,17 +257,14 @@ def main() -> int:
     check(cols2["L2"]["rect"].width() > cols2["L1"]["rect"].width(), "展开的列应比收纳列宽")
     expanded_w = canvas.content_width()
     check(cols2["L2"]["rect"].width() > cols2["L1"]["rect"].width(), "展开的列应比收纳列宽")
-    check(expanded_w == collapsed_w, "只展开一列时六柱仍能摊满一屏，内容宽不该变：%d → %d"
-          % (collapsed_w, expanded_w))
-    check(canvas.minimumWidth() == 0, "只展开一列还压得进视口，不该抬 minimumWidth：%d"
-          % canvas.minimumWidth())
-    # 再展开一列（SH）：总宽超视口，抬 minimumWidth 由滚动区出横向拖动条
+    check(expanded_w > collapsed_w, "展开后内容应变宽：%d → %d" % (collapsed_w, expanded_w))
+    check(canvas.minimumWidth() >= expanded_w, "内容超视口时 minimumWidth 要跟上：%s vs %d"
+          % (canvas.minimumWidth(), expanded_w))
+    # 再展开一列（SH）：总宽继续变宽，横向拖动条跟着拉长
     canvas._collapsed.discard("SH")
     canvas.relayout(force=True)
     two_w = canvas.content_width()
-    check(two_w > 1280, "两列展开后内容应超视口：%d" % two_w)
-    check(canvas.minimumWidth() >= two_w, "内容超视口时 minimumWidth 要跟上：%s vs %d"
-          % (canvas.minimumWidth(), two_w))
+    check(two_w > expanded_w, "两列展开后内容应更宽：%d → %d" % (expanded_w, two_w))
     cols2 = {c["pkg"]["key"]: c for c in canvas._layout["columns"]}
     ys = [round(r.top(), 1) for _lf, r in cols2["L2"]["branches"][0]["leaves"]]
     check(len(ys) == len(set(ys)), "列内叶应纵向排开，不能叠在同一 y：%s" % ys[:6])
