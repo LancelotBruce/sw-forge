@@ -2304,6 +2304,40 @@ class SkillTreeCanvas(QWidget):
             self._text(p, QRectF(rect.right() - 20, rect.top() + 8, 14, 16), chevron,
                        self._f_meta, "#8FA3BF", Qt.AlignCenter)
 
+    def _paint_layer_chain(self, p: QPainter, cols: list[dict]):
+        """把层节点从左到右串成一条链：顶部走线、绕到下一层左缘进箭头，像导图主干。"""
+        if len(cols) < 2:
+            return
+        rail_y = min(c["rect"].top() for c in cols) - 11.0
+        color = QColor(self.C.get("muted", "#8EA3C2"))
+        color.setAlpha(120)
+        p.setPen(QPen(color, 1.3))
+        p.setBrush(color)
+        r = 6.0
+        for left, right in zip(cols, cols[1:]):
+            ra, rb = left["rect"], right["rect"]
+            x1 = ra.center().x()
+            x2 = rb.left() - 10.0
+            y2 = rb.center().y()
+            path = QPainterPath(QPointF(x1, ra.top()))
+            path.lineTo(x1, rail_y + r)
+            path.quadTo(x1, rail_y, x1 + r, rail_y)
+            path.lineTo(x2 - r, rail_y)
+            path.quadTo(x2, rail_y, x2, rail_y + r)
+            path.lineTo(x2, y2)
+            path.lineTo(rb.left() - 2.0, y2)
+            p.setPen(QPen(color, 1.3))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+            arrow = QPolygonF([
+                QPointF(rb.left() - 1.0, y2),
+                QPointF(rb.left() - 8.0, y2 - 4.0),
+                QPointF(rb.left() - 8.0, y2 + 4.0),
+            ])
+            p.setBrush(color)
+            p.setPen(Qt.NoPen)
+            p.drawPolygon(arrow)
+
     def _paint_columns(self, p: QPainter, clip: QRectF):
         """导图式绘制：层节点横排，点开的层向右长出分组列，点开的分组再向右长出叶列。"""
         L = self._layout
@@ -2315,6 +2349,7 @@ class SkillTreeCanvas(QWidget):
         leaf_unit = self._data.get("leafUnit") or "个节点"
         hot = self._heatmap
         cursor = QPointF(self.mapFromGlobal(QCursor.pos()))
+        self._paint_layer_chain(p, cols)
         for col in cols:
             pkg = col["pkg"]
             node = col["rect"]
