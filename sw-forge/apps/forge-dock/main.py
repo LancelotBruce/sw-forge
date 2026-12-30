@@ -6434,12 +6434,15 @@ def main():
     if "--selftest" in sys.argv:
         raise SystemExit(run_selftest_cli())
     page = 0
+    tree_view = ""
     for i, arg in enumerate(sys.argv):
         if arg == "--page" and i + 1 < len(sys.argv):
             mapping = {"start": 0, "overview": 0, "bug": 1, "logs": 2, "agents": 3, "agent": 3,
                    "tree": 4, "progress": 4, "skilltree": 4, "settings": 5,
                    "dev": 6, "developer": 6}
             page = mapping.get(sys.argv[i + 1].lower(), 0)
+        elif arg == "--tree-view" and i + 1 < len(sys.argv):
+            tree_view = sys.argv[i + 1].lower()
     _set_windows_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName("ForgeDock")
@@ -6457,6 +6460,12 @@ def main():
     if server is None:
         return 0
     win = ForgeDockWindow()
+    if tree_view in ("arch", "packages") and hasattr(win, "tree_view_combo"):
+        _idx = win.tree_view_combo.findData(tree_view)
+        if _idx >= 0 and _idx != win.tree_view_combo.currentIndex():
+            win.tree_view_combo.blockSignals(True)
+            win.tree_view_combo.setCurrentIndex(_idx)
+            win.tree_view_combo.blockSignals(False)
     if page:
         win.switch_page(page)
     win.show()
