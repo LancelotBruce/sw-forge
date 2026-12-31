@@ -939,6 +939,49 @@ def _modifier_kind_of_features(feats):
     return None
 
 
+def _existing_modifier_features(doc):
+    """特征树里现有的倒角/圆角特征（名称+类型+顺序）。
+
+    2026-12-31 壳体_v5.1 实测：追加修饰特征后边表会重建，旧 `edge_index` 可能
+    指向别的边（edge83 建 C1 倒角失败，改 persistent_ref 6/6 成功）。这里只读
+    特征树做提示/诊断，不阻断已有调用。
+    """
+    out = []
+    try:
+        items = sw_com.tree_items(doc)
+    except Exception:  # noqa: BLE001
+        try:
+            items = _tree_items(doc)
+        except Exception:  # noqa: BLE001
+            return out
+    for order, (name, kind, _feat) in enumerate(items or []):
+        text = ("%s %s" % (name or "", kind or "")).lower()
+        mod = None
+        if "chamfer" in text or "倒角" in text:
+            mod = "chamfer"
+        elif "fillet" in text or "圆角" in text or "blend" in text:
+            mod = "fillet"
+        if mod:
+            out.append({"name": str(name or ""), "type": str(kind or ""),
+                        "kind": mod, "order": order})
+    return out
+
+
+def _index_stability_warning(edge_selections, existing_mods, noun):
+    """索引模式 + 已有修饰特征时的选边稳定性提示（不阻断）。"""
+    if not existing_mods:
+        return None
+    if not any(it.get("mode") == "index" for it in (edge_selections or [])):
+        return None
+    labels = ["%s(%s)" % (m.get("name") or "?", m.get("kind") or "?")
+              for m in existing_mods[:6]]
+    extra = " 等 %d 个" % len(existing_mods) if len(existing_mods) > 6 else ""
+    return ("特征树已有修饰特征 %s%s：追加倒角/圆角后边表会重建，edge_index 可能漂移"
+            "（壳体_v5.1 实测旧索引选边失败）。本次按索引选中了边，建议先 feat_pick/"
+            "list_edges 按 mid_mm/len_mm 核对，再改用 persistent_ref 建%s。"
+            % ("、".join(labels), extra, noun))
+
+
 def _edge_adjacent_face_details(edge, mid_mm=None):
     """命中边两侧面的轻量身份：面型/父特征/中心；失败诊断用，读不到不阻断。
 
@@ -1809,6 +1852,9 @@ def _edge_feature_failure_error(code, base_message, edge_selections, noun, doc,
     edge_selections = edge_selections or []
     brief = _edge_selection_brief(edge_selections)
     multi = len(edge_selections) > 1
+    existing_mods = _existing_modifier_features(doc)
+    index_with_modifiers = bool(
+        existing_mods and any(it.get("mode") == "index" for it in edge_selections))
     failures = []
     tangent = []
     retry_plan = []
@@ -1835,7 +1881,13 @@ def _edge_feature_failure_error(code, base_message, edge_selections, noun, doc,
                     "该边为相贯线/other 曲线，多边合并易失败，建议拆成单边分别重试")
             if multi:
                 if item.get("mode") == "index" and info.get("edgeIndex") is not None:
-                    suggestions.append("单边重试：edges 只保留 {edge_index:%s}" % info.get("edgeIndex"))
+                    if index_with_modifiers:
+                        suggestions.append(
+                            "单边重试不要沿用旧 edge_index（特征树已有修饰特征，追加修饰后"
+                            "索引会漂移）；先 list_edges include_persist_ref:true 取 "
+                            "persistent_ref，或按 mid_mm/len_mm 重新 list_edges 核对后再选")
+                    else:
+                        suggestions.append("单边重试：edges 只保留 {edge_index:%s}" % info.get("edgeIndex"))
                 elif item.get("mode") == "persist":
                     suggestions.append("单边重试：edges 只保留本项 {persistent_ref}")
                 else:
@@ -1844,6 +1896,11 @@ def _edge_feature_failure_error(code, base_message, edge_selections, noun, doc,
             if not suggestions:
                 suggestions.append(
                     "核对命中边中点/邻面后用 feat_pick 从非切向方向重新选边，或拆单边重试")
+            face_features = []
+            for face in adj:
+                for feat_label in (face.get("features") or []):
+                    if feat_label not in face_features:
+                        face_features.append(feat_label)
             rec = {
                 "ray": item.get("index"),
                 "mode": item.get("mode", "ray"),
@@ -1861,6 +1918,14 @@ def _edge_feature_failure_error(code, base_message, edge_selections, noun, doc,
                     "radius_mm": info.get("radius_mm"),
                     "diameter_mm": info.get("diameter_mm"),
                     "adjacentSurfaceTypes": info.get("adjacentSurfaceTypes") or [],
+                },
+                "edgeIdentity": {
+                    "edgeIndex": info.get("edgeIndex"),
+                    "lengthMm": info.get("len_mm"),
+                    "midpointMm": mid,
+                    "curveType": info.get("curve_type"),
+                    "adjacentSurfaceTypes": info.get("adjacentSurfaceTypes") or [],
+                    "adjacentFaceFeatures": face_features,
                 },
                 "adjacentFaces": adj,
                 "touchesExistingModifier": touches_mod,
@@ -1880,7 +1945,21 @@ def _edge_feature_failure_error(code, base_message, edge_selections, noun, doc,
                 })
             retry_spec = None
             if item.get("mode") == "index" and info.get("edgeIndex") is not None:
-                retry_spec = {"edge_index": info.get("edgeIndex")}
+                if index_with_modifiers:
+                    retry_plan.append({
+                        "ray": item.get("index"),
+                        "mode": item.get("mode", "ray"),
+                        "edgeIndex": info.get("edgeIndex"),
+                        "mid_mm": mid,
+                        "lengthMm": info.get("len_mm"),
+                        "suggestedArgs": None,
+                        "requiresFreshPersistentRef": True,
+                        "suggestion": ("旧 edge_index 在已有修饰特征后可能漂移：请重新 list_edges"
+                                       " include_persist_ref:true 取 persistent_ref，按 mid_mm/"
+                                       "len_mm 核对后单边重试"),
+                    })
+                else:
+                    retry_spec = {"edge_index": info.get("edgeIndex")}
             elif item.get("origin_mm") is not None and item.get("direction_mm") is not None:
                 retry_spec = {
                     "origin_mm": item.get("origin_mm"),
@@ -1918,16 +1997,34 @@ def _edge_feature_failure_error(code, base_message, edge_selections, noun, doc,
             if f["suspectedExistingFilletTangentEdge"]:
                 bits.append("切向圆角边=是")
             if f.get("mode") == "index":
-                label = "边索引%s" % f["ray"]
+                eidx = (f.get("edge") or {}).get("edgeIndex")
+                label = "边索引%s" % ("?" if eidx is None else eidx)
             elif f.get("mode") == "persist":
                 label = "持久引用%s" % f["ray"]
             else:
                 label = "射线%s" % f["ray"]
+            if f.get("mode") == "index" and f.get("edgeIdentity"):
+                ident = f["edgeIdentity"]
+                len_mm = ident.get("lengthMm")
+                mid = ident.get("midpointMm")
+                if len_mm is not None:
+                    bits.append("边长=%.2fmm" % float(len_mm))
+                if mid:
+                    bits.append("中点=(%.2f,%.2f,%.2f)" % tuple(float(x) for x in mid[:3]))
             shown.append("%s(%s)" % (label, "，".join(bits) if bits else "无附加特征"))
         msg += "；逐边诊断：" + "；".join(shown)
         if multi:
-            msg += "；可拆成单边逐条重试（data.singleEdgeRetryPlan 给出每条选边项的单边 args）"
+            if index_with_modifiers:
+                msg += ("；注意：特征树已有修饰特征 %d 个，追加修饰后 edge_index 可能漂移，"
+                        "不要照抄旧索引重试；请改用 persistent_ref（list_edges "
+                        "include_persist_ref:true）或按 mid_mm/len_mm 重新核对"
+                        % len(existing_mods))
+            else:
+                msg += "；可拆成单边逐条重试（data.singleEdgeRetryPlan 给出每条选边项的单边 args）"
         tips = []
+        if index_with_modifiers:
+            tips.append("数据里 singleEdgeRetryPlan 已标记 requiresFreshPersistentRef=true，"
+                        "旧 edge_index 不作为重试参数")
         if any(f["suspectedExistingFilletTangentEdge"] for f in failures):
             tips.append(
                 "命中边邻接 torus 圆角面/既有圆角，疑似切向边，不能直接再用%s处理" % noun)
@@ -1959,6 +2056,13 @@ def _edge_feature_failure_error(code, base_message, edge_selections, noun, doc,
         "singleEdgeRetryPlan": retry_plan,
         "suspectedTangentEdges": tangent,
     }
+    if existing_mods:
+        exc.data["existingModifiers"] = existing_mods
+    if index_with_modifiers:
+        exc.data["indexStabilityHint"] = (
+            "特征树已有倒角/圆角特征，追加修饰后 edge_index 可能漂移；"
+            "请重新 list_edges(include_persist_ref:true) 取 persistent_ref，"
+            "按 mid_mm/len_mm 核对后再选边，不要直接复用旧 edge_index")
     if any((it.get("mode", "ray") == "ray") for it in edge_selections):
         exc.data["rayConvention"] = _RAY_CONVENTION
     if rollback is not None:
@@ -2634,6 +2738,7 @@ def feat_fillet(args):
     edge_selections = []
     selected_edges = None
     used_ray = False
+    existing_mods = _existing_modifier_features(doc) if specs else []
     if specs:
         # 顶层 radius_mm 是成品圆角半径，不是射线容差；射线容差只读显式
         # ray_radius_mm/tolerance_mm 或每条边的 ray_radius_mm/tolerance_mm/radius_mm，
@@ -2686,6 +2791,12 @@ def feat_fillet(args):
             out["radiusWarnings"] = size_warns
             msg = _size_warning_message(size_warns, "圆角", "半径")
             out["warning"] = (out["warning"] + "；" + msg) if out.get("warning") else msg
+        idx_warn = _index_stability_warning(edge_selections, existing_mods, "圆角")
+        if idx_warn:
+            out["indexStabilityWarning"] = idx_warn
+            out["warning"] = (out["warning"] + "；" + idx_warn) if out.get("warning") else idx_warn
+        if existing_mods:
+            out["existingModifiers"] = existing_mods
         out["message"] = "圆角 %s mm 一次应用到 %d 条边" % (radius_mm, out["edgesSelected"])
     return out
 
@@ -2713,6 +2824,7 @@ def feat_chamfer(args):
     edge_selections = []
     selected_edges = None
     used_ray = False
+    existing_mods = _existing_modifier_features(doc) if specs else []
     if specs:
         picked, edge_selections, selected_edges, used_ray = _select_edges_for_feature(
             doc, specs, args, "倒角", default_tol=0.3, allow_radius_legacy=True)
@@ -2760,6 +2872,12 @@ def feat_chamfer(args):
             out["widthWarnings"] = size_warns
             msg = _size_warning_message(size_warns, "倒角", "宽度")
             out["warning"] = (out["warning"] + "；" + msg) if out.get("warning") else msg
+        idx_warn = _index_stability_warning(edge_selections, existing_mods, "倒角")
+        if idx_warn:
+            out["indexStabilityWarning"] = idx_warn
+            out["warning"] = (out["warning"] + "；" + idx_warn) if out.get("warning") else idx_warn
+        if existing_mods:
+            out["existingModifiers"] = existing_mods
         out["message"] = "倒角 %s mm × %s° 一次应用到 %d 条边" % (width_mm, angle_deg,
                                                               out["edgesSelected"])
     return out
