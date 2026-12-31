@@ -190,6 +190,7 @@ from sw_document import (
     scratch_part,
     set_units,
     sw_memory_mb,
+    system_available_mb,
     sweep_scratch_docs,
     write_dim_config_si,
 )

@@ -239,6 +239,73 @@ def _stop(study):
         return False
 
 
+def _reset_to_start(study):
+    """停止播放并把算例时间拨回 t=0；返回复位前后读数，失败不抛。"""
+    before = 0.0
+    try:
+        before = _safe_float(_invoke(study, "GetTime"), 0.0)
+    except Exception:  # noqa: BLE001
+        pass
+    _stop(study)
+    try:
+        _invoke(study, "SetTime", 0.0)
+        time.sleep(0.05)
+        after = _safe_float(_invoke(study, "GetTime"), 0.0)
+        info = {
+            "changed": abs(before) > 1e-6,
+            "timeBefore": round(before, 4),
+            "timeAfter": round(after, 4),
+            "atStart": abs(after) <= 1e-6,
+        }
+        if not info["atStart"]:
+            info["error"] = "SetTime(0) 后 GetTime=%.4f" % after
+        return info
+    except Exception as exc:  # noqa: BLE001
+        log("motion SetTime(0) 复位失败：%s" % exc)
+        return {"changed": abs(before) > 1e-6, "timeBefore": round(before, 4),
+                "timeAfter": None, "atStart": False, "error": str(exc)}
+
+
+def reset_active_motion_to_start(doc):
+    """给 save 等调用做保存前兜底：有活动/唯一运动算例时复位到 t=0。
+
+    无 Motion Study、非装配体或读取失败返回 None；不改动文档几何。
+    """
+    try:
+        mgr = _manager(doc)
+        names = _study_names(mgr)
+    except Exception:  # noqa: BLE001
+        return None
+    if not names:
+        return None
+    study = None
+    for nm in names:
+        try:
+            st = _study_by_name(mgr, nm)
+            if bool(_invoke(st, "IsActive")):
+                study = st
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    if study is None and len(names) == 1:
+        try:
+            study = _study_by_name(mgr, names[0])
+        except Exception:  # noqa: BLE001
+            return None
+    if study is None:
+        return None
+    try:
+        _activate(study)
+    except Exception as exc:  # noqa: BLE001
+        log("motion 保存前激活算例失败：%s" % exc)
+    info = _reset_to_start(study)
+    try:
+        info["study"] = str(_invoke(study, "Name") or "")
+    except Exception:  # noqa: BLE001
+        info["study"] = ""
+    return info
+
+
 def _results_for(study):
     study_type = _safe_int(_invoke(study, "StudyType"), 0)
     try:
@@ -1764,14 +1831,16 @@ def _action_calculate(doc, args):
         raise sw_com.SwError("CALCULATE_FAILED：Motion Study Calculate 返回 False")
     play = bool(args.get("play", False))
     playing = bool(_invoke(study, "IsPlaying"))
+    motion_reset = None
     if not play:
         _stop(study)
+        motion_reset = _reset_to_start(study)
         playing = bool(_invoke(study, "IsPlaying"))
     else:
         time.sleep(0.05)
         playing = bool(_invoke(study, "IsPlaying"))
     row = _summary(study)
-    return {
+    out = {
         "action": "calculate",
         "calculated": calculated,
         "elapsedSeconds": round(elapsed, 3),
@@ -1779,6 +1848,9 @@ def _action_calculate(doc, args):
         "study": row,
         "availableStudies": names,
     }
+    if motion_reset is not None:
+        out["motionReset"] = motion_reset
+    return out
 
 
 def _component_specs(raw):
@@ -1917,11 +1989,14 @@ def _action_validate(doc, args):
     stationary_specs = _component_specs(args.get("stationary_components"))
     requested_specs = _component_specs(args.get("components"))
     all_components = bool(args.get("all_components", False))
+    motion_reset = None
     if target is not None:
         try:
             _activate(target)
         except Exception:  # noqa: BLE001
             pass
+        # 计算/验证完成后停在 t=0，避免中途姿态被 save 当作未保存改动
+        motion_reset = _reset_to_start(target)
         summary = _summary(target)
         sname = str(summary.get("name") or wanted or "")
         duration = _safe_float(summary.get("durationSeconds"), 0.0)
@@ -2112,6 +2187,8 @@ def _action_validate(doc, args):
         out["evidence"] = evidence
     if components_evidence is not None:
         out["componentsEvidence"] = components_evidence
+    if motion_reset is not None:
+        out["motionReset"] = motion_reset
     return out
 
 

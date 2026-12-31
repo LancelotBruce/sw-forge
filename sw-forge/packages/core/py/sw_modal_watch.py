@@ -220,6 +220,164 @@ def click_button(hwnd: int) -> bool:
         return False
 
 
+_MEMORY_MARKERS = (
+    "critically low on memory",
+    "running critically low on memory",
+    "内存严重不足",
+    "系统内存严重不足",
+)
+_MEMORY_OK_LABELS = ("ok", "确定", "确认", "关闭", "close")
+
+
+def is_memory_warning_texts(texts) -> bool:
+    """纯函数：是否命中 SolidWorks「系统内存严重不足」提示框。"""
+    joined = " | ".join(str(t or "") for t in texts)
+    low = joined.lower()
+    return any(marker.lower() in low for marker in _MEMORY_MARKERS)
+
+
+def _pick_memory_ok_button(controls):
+    for item in controls or []:
+        if str(item.get("class") or "").lower() != "button":
+            continue
+        text = str(item.get("text") or "").replace("&", "").strip().lower()
+        if text and any(label in text for label in _MEMORY_OK_LABELS):
+            return item
+    for item in controls or []:
+        if str(item.get("class") or "").lower() == "button" and str(item.get("text") or "").strip():
+            return item
+    return None
+
+
+def list_memory_warning_dialogs(pid: int | None = None, require_sldworks: bool = True):
+    """列出当前可见的 SolidWorks「内存严重不足」警告框。"""
+    if os.name != "nt":
+        return []
+    found = []
+    try:
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = [EnumProc, wintypes.LPARAM]
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+
+        def _cb(hwnd, _lp):
+            try:
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                cls = ctypes.create_unicode_buffer(64)
+                user32.GetClassNameW(hwnd, cls, 64)
+                if cls.value != "#32770":
+                    return True
+                win_id = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(win_id))
+                if pid is not None and int(win_id.value) != int(pid):
+                    return True
+                if require_sldworks and pid is None:
+                    if not _pid_exe(win_id.value).lower().endswith(_SLDWORKS_EXE):
+                        return True
+                title = ctypes.create_unicode_buffer(512)
+                user32.GetWindowTextW(hwnd, title, 512)
+                controls = _read_controls(hwnd)
+                texts = [title.value] + [c.get("text", "") for c in controls]
+                if not is_memory_warning_texts(texts):
+                    return True
+                found.append({
+                    "hwnd": int(hwnd),
+                    "pid": int(win_id.value),
+                    "title": title.value,
+                    "controls": controls,
+                    "okButton": _pick_memory_ok_button(controls),
+                })
+            except Exception:  # noqa: BLE001
+                pass
+            return True
+
+        user32.EnumWindows(EnumProc(_cb), 0)
+    except Exception:  # noqa: BLE001
+        return []
+    return found
+
+
+class MemoryWarningWatch:
+    """在 open 等可能触发内存警告的 COM 调用期间，自动确认 SW 内存不足弹窗。"""
+
+    def __init__(self, pid: int | None = None, poll_sec: float = 0.25,
+                 auto_click: bool = True, max_attempts_per_hwnd: int = 3):
+        self.pid = pid
+        self.poll_sec = max(0.05, float(poll_sec))
+        self.auto_click = bool(auto_click)
+        self.max_attempts_per_hwnd = max(1, int(max_attempts_per_hwnd))
+        self.events: list[dict] = []
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._clicked: dict[int, int] = {}
+        self._last_click: dict[int, float] = {}
+        self._seen: set[int] = set()
+
+    def start(self):
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="sw-memory-warning-watch",
+                                        daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+            self._thread = None
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, exc_type, exc, tb):
+        self.stop()
+        return False
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                dialogs = list_memory_warning_dialogs(pid=self.pid)
+            except Exception:  # noqa: BLE001
+                dialogs = []
+            for dlg in dialogs:
+                hwnd = int(dlg.get("hwnd") or 0)
+                btn = dlg.get("okButton") or {}
+                btn_hwnd = int(btn.get("hwnd") or 0)
+                attempts = self._clicked.get(hwnd, 0)
+                now = time.time()
+                can_retry = (now - self._last_click.get(hwnd, 0.0)) >= 1.5
+                if self.auto_click and btn_hwnd and attempts < self.max_attempts_per_hwnd and can_retry:
+                    if click_button(btn_hwnd):
+                        self._clicked[hwnd] = attempts + 1
+                        self._last_click[hwnd] = now
+                        self._seen.add(hwnd)
+                        self.events.append({
+                            "kind": "memory_low_warning",
+                            "hwnd": hwnd,
+                            "title": dlg.get("title") or "",
+                            "buttonText": btn.get("text") or "",
+                            "clicked": True,
+                            "attempt": attempts + 1,
+                            "ms": int(now * 1000),
+                        })
+                elif hwnd not in self._seen:
+                    self._seen.add(hwnd)
+                    self.events.append({
+                        "kind": "memory_low_warning",
+                        "hwnd": hwnd,
+                        "title": dlg.get("title") or "",
+                        "buttonText": btn.get("text") or "",
+                        "clicked": False,
+                        "ms": int(now * 1000),
+                    })
+            self._stop.wait(self.poll_sec)
+
+
 class ComponentSaveWatch:
     """上下文管理器：在保存 COM 调用期间监视并点掉「组件必须保存」框。
 

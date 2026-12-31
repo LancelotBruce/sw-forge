@@ -1203,7 +1203,12 @@ class LogMonitor:
             ms = rec.get("ms")
             if ok is False:
                 code = code or "OP_FAILED"
-                if _is_guard_code(code):
+                if op == "doc_tree":
+                    # Dock 自身特征树轮询是无打开文档/忙时的常态，不按工具失败告警
+                    level, alert = "warn", False
+                    detail = "内部轮询 op doc_tree 未完成（降噪，不告警）· %s · %s" % (
+                        code, _short(rec.get("msg") or "", 180))
+                elif _is_guard_code(code):
                     level, alert = "guard", False
                     detail = _guard_detail(op, code, rec.get("msg") or "")
                 else:
@@ -1519,7 +1524,11 @@ class LogMonitor:
             else:
                 code = code or "OP_FAILED"
                 raw_msg = rec.get("msg") or rec.get("message") or ""
-                if _is_guard_code(code):
+                if op == "doc_tree":
+                    level, alert = "warn", False
+                    detail = "内部轮询 op doc_tree 未完成（降噪，不告警）· %s · %s" % (
+                        code, _short(raw_msg, 180))
+                elif _is_guard_code(code):
                     level, alert = "guard", False
                     detail = _guard_detail(op, code, raw_msg)
                 else:

@@ -471,7 +471,7 @@ _ACTIVE = {"id": None}                 # 同一时刻只许一个 op 动 COM（S
 #   pending —— 真的回了 {"pending":true} 的次数（窗口到点、op 还在跑）
 #   busy    —— 真的回了 BUSY 的次数（已有 op 在跑，本次被拒）
 # 生命周期与 job 注册表一致：daemon 重启清零，since 记清零时刻。
-_COUNTS = {"submit": 0, "pending": 0, "busy": 0, "since": time.time()}
+_COUNTS = {"submit": 0, "pending": 0, "busy": 0, "merged": 0, "since": time.time()}
 
 # --- 短时独占预约（lease）：给实机回归一个不被打断的窗口 ---
 # 共享同一台 SW 时，golden 这类依赖活动文档的多步脚本会被别的会话中途 build/切换文档打断。
@@ -599,6 +599,9 @@ class Job:
             reply = self.reply or {}
             ms = int((now - (self.startedAt or self.createdAt)) * 1000)
             fields = {"job": self.id, "op": self.op, "ok": bool(reply.get("ok")), "ms": ms}
+            _p = _arg_path(self.args)
+            if _p:
+                fields["path"] = _p
             if reply.get("code"):
                 fields["code"] = reply.get("code")
             if reply.get("ok") is False and reply.get("message"):
@@ -621,6 +624,29 @@ def _prune_jobs():
         if victim is None:
             break
         _JOBS.pop(victim, None)
+
+
+def _arg_path(args):
+    """事件/回包里给文件类 op 补一条可读路径（最多 400 字符）。"""
+    if not isinstance(args, dict):
+        return ""
+    raw = args.get("path") or args.get("file") or ""
+    if not raw:
+        return ""
+    text = str(raw).strip()
+    return text[:400] if text else ""
+
+
+def _same_open_target(args_a, args_b):
+    pa, pb = _arg_path(args_a), _arg_path(args_b)
+    if not pa or not pb:
+        return False
+    try:
+        ka = os.path.normcase(os.path.abspath(os.path.expandvars(os.path.expanduser(pa))))
+        kb = os.path.normcase(os.path.abspath(os.path.expandvars(os.path.expanduser(pb))))
+        return ka == kb
+    except Exception:  # noqa: BLE001
+        return pa.lower() == pb.lower()
 
 
 def _job_result(job):
@@ -673,6 +699,7 @@ def job_submit(op, args, timeout=None, window=None, lease_token=None):
     except (TypeError, ValueError):
         win = WINDOW_SEC
 
+    reuse = None
     with _JOB_LOCK:
         _prune_jobs()
         _COUNTS["submit"] += 1
@@ -688,35 +715,81 @@ def job_submit(op, args, timeout=None, window=None, lease_token=None):
                             % (lease["holder"], remain)}
         cur = _JOBS.get(_ACTIVE["id"] or "")
         if cur is not None and not cur.finishedAt:
-            _COUNTS["busy"] += 1
-            cur_elapsed = round(time.time() - (cur.startedAt or cur.createdAt), 1)
-            event("busy", op=op, activeOp=cur.op, activeJob=cur.id, elapsedSec=cur_elapsed)
-            # 忙是**正常状态**，不是错误：hint 必须把"别重发"写死，否则模型会把 BUSY 当失败去重试。
-            # R6（2026-12-21）：这个 jobId 是**别人的**在跑的 job，拿它去 /job 永远取不到本次调用的
-            # 结果（实测 GET /job 对别人已结束的 job 回 404 无 JSON 体）。所以显式给 ownJob:false、
-            # activeJobId、budgetLeftSec、retryAfterSec：调用方等一会儿原样重发就行，不要追 id。
-            # jobId 保留只为兼容老调用方，语义等于 activeJobId。
-            budget_total = float(cur.timeout or 0)
-            budget_left = max(0.0, budget_total - cur_elapsed) if budget_total else None
-            if budget_left is None:
-                retry = 3
+            if op == "open" and cur.op == "open" and _same_open_target(args, cur.args):
+                reuse = cur
+                _COUNTS["merged"] += 1
+                event("job_merge", job=cur.id, op=op, path=_arg_path(args),
+                      elapsedSec=round(time.time() - (cur.startedAt or cur.createdAt), 1))
             else:
-                retry = int(max(1, min(20, math.ceil(budget_left / 4.0) or 1)))
-            return {"ok": False, "code": "BUSY", "busy": True,
-                    "jobId": cur.id, "activeJobId": cur.id, "ownJob": False,
-                    "op": cur.op, "activeOp": cur.op,
-                    "elapsedSec": cur_elapsed,
-                    "budgetLeftSec": None if budget_left is None else round(budget_left, 1),
-                    "retryAfterSec": retry,
-                    "hint": "忙：SolidWorks 单实例，一次只跑一个 op。当前在跑的是**另一个请求**"
-                            "（job %s，%s，已 %.1fs），这个 jobId 不是你的，拿它取不到本次结果。"
-                            "等约 %ds 后把同一条命令原样重发即可；别连发、别改参数。"
-                            % (cur.id, cur.op, cur_elapsed, retry)}
-        job = Job(op, args, budget, budget_source)
-        _JOBS[job.id] = job
-        _ACTIVE["id"] = job.id
-        event("job_submit", job=job.id, op=op, timeout=budget, budgetSource=budget_source,
-              window=win, argKeys=sorted(args)[:12])
+                _COUNTS["busy"] += 1
+                cur_elapsed = round(time.time() - (cur.startedAt or cur.createdAt), 1)
+                busy_fields = {"op": op, "activeOp": cur.op, "activeJob": cur.id,
+                               "elapsedSec": cur_elapsed}
+                if _arg_path(args):
+                    busy_fields["requestedPath"] = _arg_path(args)
+                if _arg_path(cur.args):
+                    busy_fields["activePath"] = _arg_path(cur.args)
+                event("busy", **busy_fields)
+                # 忙是**正常状态**，不是错误：hint 必须把"别重发"写死，否则模型会把 BUSY 当失败去重试。
+                # R6（2026-12-21）：这个 jobId 是**别人的**在跑的 job，拿它去 /job 永远取不到本次调用的
+                # 结果（实测 GET /job 对别人已结束的 job 回 404 无 JSON 体）。所以显式给 ownJob:false、
+                # activeJobId、budgetLeftSec、retryAfterSec：调用方等一会儿原样重发就行，不要追 id。
+                # jobId 保留只为兼容老调用方，语义等于 activeJobId。
+                budget_total = float(cur.timeout or 0)
+                budget_left = max(0.0, budget_total - cur_elapsed) if budget_total else None
+                if budget_left is None:
+                    retry = 3
+                else:
+                    retry = int(max(1, min(20, math.ceil(budget_left / 4.0) or 1)))
+                busy_reply = {"ok": False, "code": "BUSY", "busy": True,
+                        "jobId": cur.id, "activeJobId": cur.id, "ownJob": False,
+                        "op": cur.op, "activeOp": cur.op,
+                        "elapsedSec": cur_elapsed,
+                        "budgetLeftSec": None if budget_left is None else round(budget_left, 1),
+                        "retryAfterSec": retry,
+                        "hint": "忙：SolidWorks 单实例，一次只跑一个 op。当前在跑的是**另一个请求**"
+                                "（job %s，%s，已 %.1fs），这个 jobId 不是你的，拿它取不到本次结果。"
+                                "等约 %ds 后把同一条命令原样重发即可；别连发、别改参数。"
+                                % (cur.id, cur.op, cur_elapsed, retry)}
+                if _arg_path(args):
+                    busy_reply["requestedPath"] = _arg_path(args)
+                if _arg_path(cur.args):
+                    busy_reply["activePath"] = _arg_path(cur.args)
+                return busy_reply
+        if reuse is None:
+            job = Job(op, args, budget, budget_source)
+            _JOBS[job.id] = job
+            _ACTIVE["id"] = job.id
+            submit_fields = {"job": job.id, "op": op, "timeout": budget,
+                             "budgetSource": budget_source, "window": win,
+                             "argKeys": sorted(args)[:12]}
+            if _arg_path(args):
+                submit_fields["path"] = _arg_path(args)
+            event("job_submit", **submit_fields)
+
+    if reuse is not None:
+        # 同路径 open 在跑：并入它的等待队列，不另起子进程、不占用新 job。
+        # 若窗口内跑完直接拿到同一份结果；窗口到点给 sharedJob 提示继续查同一个 jobId。
+        if win <= 0:
+            reuse.done.wait()
+            out = _job_result(reuse)
+            out["sharedJob"] = True
+            return out
+        if reuse.done.wait(win):
+            out = _job_result(reuse)
+            out["sharedJob"] = True
+            return out
+        with _JOB_LOCK:
+            _COUNTS["pending"] += 1
+        q_elapsed = round(time.time() - (reuse.startedAt or reuse.createdAt), 1)
+        event("pending", job=reuse.id, op=op, shared=True,
+              path=_arg_path(args), elapsedSec=q_elapsed, windowSec=win)
+        return {"ok": True, "pending": True, "jobId": reuse.id, "ownJob": True,
+                "sharedJob": True, "op": op,
+                "elapsedSec": q_elapsed, "windowSec": win,
+                "hint": "同路径 open 已在执行（job %s，已 %.0f 秒），本次已并入等待、没有重复打开；"
+                        "继续用 GET /job?jobId=%s&wait=60 取结果，别重发"
+                        % (reuse.id, q_elapsed, reuse.id)}
 
     threading.Thread(target=job.run, daemon=True).start()
 
@@ -898,9 +971,10 @@ class Child:
                 "opCount": self.op_count}
 
     # ---- 派发 --------------------------------------------------------
-    def _timeout_reply(self, op, budget, source, started):
+    def _timeout_reply(self, op, budget, source, started, args=None):
         """预算用尽的回包。带上"它到底还在不在干活"的证据，别让调用方盲猜。"""
         elapsed = time.time() - started
+        req_path = _arg_path(args)
         age = _op_view().get("progress_age_sec")
         stats = OP_STATS_SEC.get(str(op or "").strip().lower())
         baseline = ("（该 op 实测 p95 %.1f 秒 / max %.1f 秒）" % stats) if stats else ""
@@ -918,9 +992,12 @@ class Child:
             hint += ("；工程图 op 超时后先查 census/活动文档或目标文件是否已生成"
                      "（看 bytes/mtime）或用 drawing_review 回读，确认图纸确实没建出"
                      "再重试，避免重复追加同名视图")
-        event("timeout", op=op, budgetSec=round(float(budget), 1), source=source,
-              elapsedSec=round(elapsed, 1), progressAgeSec=age)
-        return {"ok": False, "code": "OPERATION_TIMEOUT", "legacy_code": "TIMEOUT",
+        timeout_fields = {"op": op, "budgetSec": round(float(budget), 1), "source": source,
+                          "elapsedSec": round(elapsed, 1), "progressAgeSec": age}
+        if req_path:
+            timeout_fields["path"] = req_path
+        event("timeout", **timeout_fields)
+        reply = {"ok": False, "code": "OPERATION_TIMEOUT", "legacy_code": "TIMEOUT",
                 "op": op, "outcome": "UNKNOWN_OR_RUNNING",
                 "requires_outcome_check": True, "retryable": False,
                 "budget_s": round(float(budget), 1), "budget_source": source,
@@ -929,6 +1006,9 @@ class Child:
                            "结果未知或仍在运行，不代表没执行%s"
                            % (float(budget), source, baseline),
                 "hint": hint}
+        if req_path:
+            reply["path"] = req_path
+        return reply
 
     def call(self, op, args, timeout=DEFAULT_TIMEOUT, budget_source="default"):
         if not op or not isinstance(op, str):
@@ -960,12 +1040,12 @@ class Child:
                     remain = deadline - time.time()
                     if remain <= 0:
                         self._kill_quiet("timeout")
-                        return self._timeout_reply(op, timeout, budget_source, started)
+                        return self._timeout_reply(op, timeout, budget_source, started, args=args)
                     try:
                         line = self.q.get(timeout=remain)
                     except queue.Empty:
                         self._kill_quiet("timeout")
-                        return self._timeout_reply(op, timeout, budget_source, started)
+                        return self._timeout_reply(op, timeout, budget_source, started, args=args)
                     if line is None:
                         # EOF：子进程自己退了。stdout 里可能有非 JSON 的 print，宽容跳过。
                         self._kill_quiet("eof")
@@ -1013,6 +1093,7 @@ class Child:
             # 当前有没有 op 在跑看 jobs.active（active!=null 即忙）。
             "pendingCount": _COUNTS["pending"],
             "busyCount": _COUNTS["busy"],
+            "mergedCount": _COUNTS.get("merged", 0),
             # 第三方机器上"桥起不来/连不上"九成是这五个值不对，一次摊开省得来回问
             "paths": {
                 "pyDir": str(PY_DIR),
@@ -1185,8 +1266,12 @@ class Handler(BaseHTTPRequestHandler):
                 # 入口先落一条 op_request：哪怕后面 job_submit 校验失败、桥忙或
                 # 子进程出错，也能回答“刚才动的是哪个工具”。
                 _req_args = body.get("args") if isinstance(body, dict) else None
-                event("op_request", op=str((body.get("op") if isinstance(body, dict) else "") or ""),
-                      argKeys=sorted(_req_args)[:12] if isinstance(_req_args, dict) else [])
+                _req_op = str((body.get("op") if isinstance(body, dict) else "") or "")
+                _req_event = {"op": _req_op,
+                              "argKeys": sorted(_req_args)[:12] if isinstance(_req_args, dict) else []}
+                if _arg_path(_req_args):
+                    _req_event["path"] = _arg_path(_req_args)
+                event("op_request", **_req_event)
                 reply = job_submit(body.get("op"), body.get("args", {}),
                                    timeout=body.get("timeout"),
                                    window=body.get("window"),

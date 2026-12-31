@@ -312,6 +312,35 @@ def open(args):
         raise sw_com.SwError("BAD_REQUEST：只支持 .sldprt / .sldasm / .slddrw，收到 %s" % ext)
 
     sw = _sw(args)
+    limit_raw = args.get("minFreeMemoryMb", 768)
+    try:
+        min_free = max(0, int(float(limit_raw)))
+    except (TypeError, ValueError):
+        raise sw_com.SwError("BAD_REQUEST：minFreeMemoryMb 必须是数字（单位 MB）")
+    avail_mb = sw_com.system_available_mb()
+    sw_mb = sw_com.sw_memory_mb()
+    try:
+        opened_n = len(sw_com.open_documents(sw) or [])
+    except Exception:  # noqa: BLE001
+        opened_n = None
+    low_memory = avail_mb is not None and avail_mb < min_free
+    memory_preflight = {
+        "availableMb": avail_mb,
+        "thresholdMb": min_free,
+        "sldworksMb": sw_mb,
+        "openDocuments": opened_n,
+        "lowMemory": low_memory,
+        "blocked": False,
+    }
+    if low_memory and not (_bool_arg(args, "force", False)
+                           or _bool_arg(args, "ignoreMemoryCheck", False)):
+        memory_preflight["blocked"] = True
+        raise sw_com.SwError(
+            "MEMORY_PRESSURE：系统可用物理内存仅 %d MB（低于阈值 %d MB），"
+            "SolidWorks 当前占用 %s MB、已打开 %s 个文档；打开 %s 前请先 close "
+            "不需要的文档释放内存再重试，或确认可继续后传 force=true 跳过预检"
+            % (avail_mb, min_free, sw_mb if sw_mb is not None else "?",
+               opened_n if opened_n is not None else "?", os.path.basename(path)))
     # 2026-12-13 改默认：原来是 readOnly=True，导致"另存完 → close → open"拿回
     # 只读文档，后续 build/save 全静默失败（三通管那次就撞上了）。改默认可写，
     # 真要只读请显式传 readOnly=true。
@@ -324,7 +353,24 @@ def open(args):
     # OpenDoc6 的签名是 6 个参数：FileName, Type, Options, Configuration, Errors, Warnings。
     # 漏掉 Configuration 会让 pywin32 报 "非选择性的参数"(-2147352561)；Errors/Warnings
     # 在 gen_py 早期绑定下必须传普通 int 而不是 VARIANT（2026-12-13 修，同 focus_doc 根因）。
-    doc, err_code, warn_code = sw_com.open_document_by_path(sw, path, doc_type, options)
+    memory_modal = []
+    _mem_watch = None
+    try:
+        import sw_modal_watch
+        _mem_watch = sw_modal_watch.MemoryWarningWatch(auto_click=True)
+        _mem_watch.start()
+    except Exception as exc:  # noqa: BLE001
+        log("open 内存弹窗看门狗启动失败（不阻断打开）：%s" % exc)
+        _mem_watch = None
+    try:
+        doc, err_code, warn_code = sw_com.open_document_by_path(sw, path, doc_type, options)
+    finally:
+        if _mem_watch is not None:
+            try:
+                _mem_watch.stop()
+                memory_modal = list(_mem_watch.events)
+            except Exception:  # noqa: BLE001
+                pass
 
     if doc is None:
         raise sw_com.SwError(
@@ -338,7 +384,7 @@ def open(args):
     # + byref Errors），静默失败，等于从没激活过。改走 sw_com._activate_doc。
     activated = sw_com._activate_doc(doc)
 
-    return {
+    out = {
         "ok": True,
         "op": "open",
         "path": path,
@@ -348,6 +394,10 @@ def open(args):
         "lightweight": lightweight,
         "activated": activated,
     }
+    out["memoryPreflight"] = memory_preflight
+    if memory_modal:
+        out["memoryModal"] = memory_modal
+    return out
 
 @op
 def close(args):
@@ -394,7 +444,8 @@ def close(args):
             "BAD_REQUEST：close 不接受 discard（discard 是内部关闭参数名，dev_close 也固定丢弃不保存、没有 save 参数）。"
             "丢弃改动请传 save:false，例如 close {doc:\"标题\", save:false}；保存后关闭请传 save:true。")
     _check_args(args, {"doc", "all", "untitled", "save", "saveAs", "outDir",
-                       "force", "launch"}, "close")
+                       "force", "launch", "ignoreMissing", "ignore_missing"}, "close")
+    ignore_missing = _bool_arg(args, "ignoreMissing", False) or _bool_arg(args, "ignore_missing", False)
     sw = _sw(args)
     _own_refresh(sw)
 
@@ -411,6 +462,16 @@ def close(args):
             if want in (title.lower(), path.lower()) or os.path.basename(path).lower() == want:
                 targets.append(doc)
         if not targets:
+            if ignore_missing:
+                return {
+                    "ok": True,
+                    "closed": [],
+                    "skipped": 1,
+                    "missing": str(args["doc"]),
+                    "ignoredMissing": True,
+                    "note": "文档 %r 未打开，按 ignoreMissing=true 跳过（不算失败）" % str(args["doc"]),
+                    "memoryMb": {"before": before_mb, "after": sw_com.sw_memory_mb()},
+                }
             raise sw_com.SwError("DOC_NOT_OPEN：没有打开名为 %r 的文档" % str(args["doc"]))
         # 显式点名才允许关不是本桥建的（仍然 require force，避免手滑）
         for doc in targets:
@@ -1292,6 +1353,15 @@ def save(args):
         if not math.isfinite(interference_tol) or interference_tol < 0:
             raise sw_com.SwError("BAD_REQUEST：interference_tol_mm3 必须是非负有限数值")
 
+    motion_reset = None
+    if _bool_arg(args, "resetMotionTime", True):
+        try:
+            if int(sw_com._doc_type(doc)) == sw_com.SW_DOC_ASSEMBLY:
+                import ops_motion
+                motion_reset = ops_motion.reset_active_motion_to_start(doc)
+        except Exception as exc:  # noqa: BLE001
+            log("save 前运动算例复位跳过（不阻断保存）：%s" % exc)
+
     referenced_result = None
     if _bool_arg(args, "saveReferenced", True):
         referenced_result = sw_com.save_dirty_referenced(sw, doc)
@@ -1327,9 +1397,22 @@ def save(args):
 
     def fail_saved(recovery, message):
         if recovery:
-            rb = ops_save_guard.rollback_target(recovery)
+            # 复用写盘后回滚路径：SW 仍占着原文件（WinError 32）时先关文档、
+            # 轮询释放句柄、回滚备份，再重开恢复后的文件。
+            rb = rollback_written_target(recovery)
+            release = rb.get("release") or {}
+            reopen_info = rb.get("reopen") or {}
             if not rb.get("ok"):
                 message += "；原文件回滚失败：%s" % (rb.get("error") or rb.get("action"))
+                if release.get("closed"):
+                    message += "（SolidWorks 文档已关闭，需重新 open）"
+            elif release.get("closed"):
+                message += "；SolidWorks 占用原文件，已关闭文档并回滚恢复保存前文件"
+                if reopen_info.get("opened"):
+                    message += "，重开成功（%s）" % (reopen_info.get("title") or "")
+                elif reopen_info:
+                    message += "，但重开失败（%s），请手动 open" % (
+                        reopen_info.get("error") or reopen_info.get("errCode") or "OPEN_FAILED")
             elif rb.get("action") != "nothing_to_rollback":
                 message += "；已恢复保存前文件"
         raise sw_com.SwError(message)
@@ -1559,6 +1642,8 @@ def save(args):
             out["modalDialog"] = result.get("modalDialog")
         if referenced_result and (referenced_result.get("saved") or referenced_result.get("errors")):
             out["referencedSaved"] = referenced_result
+        if motion_reset is not None:
+            out["motionReset"] = motion_reset
         return out
 
     target = _abs_path(path)
@@ -1630,6 +1715,8 @@ def save(args):
         out["modalDialog"] = result.get("modalDialog")
     if referenced_result and (referenced_result.get("saved") or referenced_result.get("errors")):
         out["referencedSaved"] = referenced_result
+    if motion_reset is not None:
+        out["motionReset"] = motion_reset
     return out
 
 @op
