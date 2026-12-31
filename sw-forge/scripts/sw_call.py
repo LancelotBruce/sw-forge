@@ -23,7 +23,8 @@
 模块 API：
   call_op(op, args=None, *, max_wait=240, base_url=None, op_timeout=None, lease_token=None, ...)
   lease_acquire(holder, ttl_sec=120, wait_sec=0, ...), lease_release(token, ...), lease(...) 上下文管理器
-  请求体可带桥级 timeout（op_timeout，显式优先于 op 表/args.budget_s）和 leaseToken（/lease 拿到的独占 token）。
+  请求体可带桥级 timeout（op_timeout，覆盖 op 表默认预算；桥当前优先取 args.budget_s）和
+  leaseToken（/lease 拿到的独占 token）。
 
 端口解析顺序：--base-url / SW_FORGE_BRIDGE_URL → SW_FORGE_HOME/tools/sw-forge-bridge/.bridge-port
 → 仓库 tools/sw-forge-bridge/.bridge-port → http://127.0.0.1:47901。
@@ -196,7 +197,7 @@ def call_op(op, args=None, *, max_wait=240.0, base_url=None, http_timeout=300.0,
     - pending：轮询 job 到终态，返回 data.result；
     - BUSY/INSTANCE_BUSY：按回包 retryAfterSec（缺省 busy_sleep）等待，预算内重试；
       预算耗尽返回 CLIENT_BUSY_TIMEOUT（带 lastBusy，不冒充桥错误）；
-    - op_timeout：作为请求体顶层 timeout 字段传给桥（显式优先于 op 表/args.budget_s）；
+    - op_timeout：作为请求体顶层 timeout 字段传给桥（覆盖 op 表默认预算；桥当前优先取 args.budget_s）；
     - lease_token：作为请求体 leaseToken 传给桥（配合 lease()/lease_acquire）；
     - 请求超时/未知：直接返回 BRIDGE_TIMEOUT / BRIDGE_UNREACHABLE，不重发。
     """
