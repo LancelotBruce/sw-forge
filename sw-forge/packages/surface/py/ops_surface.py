@@ -30,11 +30,20 @@
 """
 
 import math
+import os
+import sys
 import time
+
+# 桥运行态只把 packages/core/py 放上 sys.path；本包拆出的 impl 模块需显式补本目录。
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 import semantic_select
 import sw_com
 from sw_forge_runtime import _sw, _target_doc, _need, log
+import surf_trim_impl
+import surf_fill_impl
 
 
 # ------------------------------------------------------------ 选择辅助
@@ -598,140 +607,19 @@ def surf_fill(args):
         时边界 mark 用 257/513（按 SW 官方文档）
       * constraintCurves 用 mark=4 选择（语义选择器或字符串）
     """
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-    boundaries = _selector_list(args.get("boundaries"))
-    raw_res = args.get("resolution")
-    if raw_res is None:
-        resolution = 3
-    else:
-        try:
-            resolution = int(raw_res)
-        except Exception as exc:  # noqa: BLE001
-            raise sw_com.SwError("BAD_REQUEST：resolution 必须是整数 1/2/3") from exc
-        if resolution == 32:
-            resolution = 3  # 旧默认 32 不是官方档位，按旧意图取最高档
-        if resolution not in (1, 2, 3):
-            raise sw_com.SwError(
-                "BAD_REQUEST：resolution 只能是 1/2/3（曲面填充分辨率；旧值 32 兼容为 3），收到 %s"
-                % raw_res)
-
-    curvature = str(args.get("curvature") or "").strip().lower()
-    if curvature in ("contact", "swcontact", "0", "接触"):
-        boundary_mark = 257
-    elif curvature in ("tangent", "swtangent", "1", "相切"):
-        boundary_mark = 513
-    elif curvature in ("", "none", "free", "default"):
-        boundary_mark = 1
-    else:
-        raise sw_com.SwError(
-            "BAD_REQUEST：curvature 只能为空、contact 或 tangent（收到 %r）" % curvature)
-
-    raw_options = args.get("options")
-    if raw_options is None:
-        options = 0
-        if bool(args.get("optimizeSurface", args.get("optimize", False))):
-            options |= 1
-        if bool(args.get("tryToFormSolid", args.get("formSolid", False))):
-            options |= 2
-        if bool(args.get("mergeResult", args.get("merge", False))):
-            options |= 4
-        if bool(args.get("reverseDirection", False)):
-            options |= 8
-        if bool(args.get("reverseSurface", False)):
-            options |= 16
-    else:
-        try:
-            options = int(raw_options)
-        except Exception as exc:  # noqa: BLE001
-            raise sw_com.SwError("BAD_REQUEST：options 必须是整数位掩码") from exc
-        if options < 0:
-            raise sw_com.SwError("BAD_REQUEST：options 不能为负（收到 %s）" % options)
-
-    constraints = _selector_list(args.get("constraintCurves"))
-
-    ext = doc.Extension
-    if boundaries or constraints:
-        sw_com._clear_selection(doc)
-    picked_boundaries = 0
-    boundary_labels = []
-    for selector in boundaries:
-        if isinstance(selector, dict):
-            mark = int(selector.get("mark") or boundary_mark)
-            try:
-                info = semantic_select.select(
-                    doc, selector, mark=mark, append=picked_boundaries > 0,
-                    default_kind="sketch_segment", allow_group_fallback=False)
-                boundary_labels.append(info.get("label") or semantic_select.label_of(selector))
-                picked_boundaries += 1
-            except sw_com.SwError as exc:
-                log("边界 %s 没选上，继续（%s）" % (semantic_select.label_of(selector), exc))
-        else:
-            ok, _ = _select_first(ext, selector, ["EDGE", "SKETCH", "REFERENCE"],
-                                  boundary_mark, append=picked_boundaries > 0, doc=doc)
-            if ok:
-                boundary_labels.append(selector)
-                picked_boundaries += 1
-            else:
-                log("边界 %s 没选上，继续" % selector)
-
-    if boundaries and picked_boundaries < len(boundaries):
-        raise sw_com.SwError(
-            "SELECT_FAILED：填充边界只选上 %d/%d（%s）"
-            % (picked_boundaries, len(boundaries), "、".join(boundary_labels) or "无"))
-
-    # sketch_contour 选中后是 IContour（SW 选择类型 96），InsertFillSurface2 仅在
-    # 显式把该对象作为 VPatchBoundaries 传入时才认（官方 Insert Fill-surface 示例）；
-    # 只放选择集/传 EMPTY 会返回空特征，2026-12-25 实机确认。
-    contour_sel_obj = None
-    for selector in boundaries:
-        if isinstance(selector, dict):
-            skind = str(selector.get("kind") or selector.get("type") or "sketch_segment").lower()
-            if skind in ("sketch_contour", "sketchcontour", "contour"):
-                try:
-                    contour_sel_obj = doc.SelectionManager.GetSelectedObject6(1, boundary_mark)
-                except Exception:  # noqa: BLE001
-                    contour_sel_obj = None
-                break
-
-    constraint_labels = []
-    for selector in constraints:
-        if isinstance(selector, dict):
-            try:
-                info = semantic_select.select(
-                    doc, selector, mark=4, append=True,
-                    default_kind="sketch_segment", allow_group_fallback=False)
-                constraint_labels.append(info.get("label") or semantic_select.label_of(selector))
-            except sw_com.SwError as exc:
-                raise sw_com.SwError(
-                    "SELECT_FAILED：约束曲线 %s 没选上（%s）"
-                    % (semantic_select.label_of(selector), exc)) from exc
-        else:
-            ok, _ = _select_first(ext, selector, ["EDGE", "SKETCH", "REFERENCE"],
-                                  4, append=True, doc=doc)
-            if not ok:
-                raise sw_com.SwError("SELECT_FAILED：约束曲线 %s 没选上" % selector)
-            constraint_labels.append(selector)
-
-    try:
-        empty = sw_com.empty_dispatch()
-    except Exception as exc:  # noqa: BLE001
-        raise sw_com.SwError("COM_ERROR：缺 pywin32（%s）" % exc)
-
-    fm = doc.FeatureManager
-    # (Resolutions, Options, VPatchBoundaries, VCurvatureControlType, VFaces, VConstraintCurves)
-    if contour_sel_obj is not None:
-        feat = fm.InsertFillSurface2(resolution, options, contour_sel_obj,
-                                     0 if boundary_mark != 513 else 1, empty, empty)
-    else:
-        feat = fm.InsertFillSurface2(resolution, options, empty, empty, empty, empty)
-    detail = "边界 %s（mark%s）" % (
-        "、".join(boundary_labels) if boundary_labels else "沿用当前选择集", boundary_mark)
-    detail += "，resolution=%s，options=%s" % (resolution, options)
-    if constraint_labels:
-        detail += "，约束曲线 %s（mark4）" % "、".join(constraint_labels)
-    _fail_feature(feat, "填充曲面", detail)
-    return _report(doc, feat)
+    return surf_fill_impl.run(
+        args,
+        _fail_feature=_fail_feature,
+        _report=_report,
+        _select_first=_select_first,
+        _selector_list=_selector_list,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        log=log,
+        semantic_select=semantic_select,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=22c2904f impl=packages/surface/py/surf_fill_impl.py=68e78c18 deps=4227a452
 
 
 _NETBLEND_CURVE_MARKS = {
@@ -1404,158 +1292,21 @@ def surf_trim(args):
       - 剪裁工具必须先选中再调 PreTrimSurface；PreTrimSurface 会清空选择集，
         但内部保留工具状态；随后用 SelectByID2 点坐标选片，再 PostTrimSurface(sew)。
     """
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-    raw_bodies = args.get("bodies") or []
-    if isinstance(raw_bodies, str):
-        raw_bodies = [raw_bodies]
-    bodies = [str(x).strip() for x in raw_bodies if str(x).strip()]
-    tool = str(args.get("tool") or args.get("trimTool") or args.get("trim_tool") or "").strip()
-    kind_hint = str(sw_com.arg(args, "toolKind", "") or "").strip().lower()
-    intersections = sw_com.arg(args, "intersections", None)
-    if intersections is None:
-        intersections = sw_com.arg(args, "createIntersection", None)
-    if intersections is None:
-        intersections = not bool(tool)
-    intersections = bool(intersections)
-    if tool and intersections:
-        raise sw_com.SwError("BAD_REQUEST：tool 与 intersections/createIntersection 只能二选一")
-    if not tool and not intersections:
-        raise sw_com.SwError("BAD_REQUEST：需要 tool（剪裁工具名）或 bodies（≥2 个相交曲面，自动生成交叉曲线）")
-    if intersections and len(bodies) < 2:
-        raise sw_com.SwError("BAD_REQUEST：自动交叉曲线需要 bodies 至少 2 个相交曲面体名")
-
-    split_all = bool(sw_com.arg(args, "splitAll", True))
-    split_type_raw = sw_com.arg(args, "splitType", "natural")
-    split_type = str(split_type_raw or "natural").strip().lower()
-    if split_type in ("natural", "自然", "0", "false"):
-        linear = False
-    elif split_type in ("linear", "line", "线性", "1", "true"):
-        linear = True
-    else:
-        raise sw_com.SwError("BAD_REQUEST：splitType 只能是 natural（默认）或 linear")
-    remove_picked = bool(sw_com.arg(args, "removePicked", True))
-    sew = bool(sw_com.arg(args, "sew", False))
-
-    # 选片点：Remove/Keep 模式由 PreTrimSurface 决定语义，点在目标片模型坐标（mm）上。
-    # 兼容通用 points / piecePoints 与显式 removePoints / keepPoints。
-    generic_raw = sw_com.arg(args, "points", None)
-    if generic_raw is None:
-        generic_raw = sw_com.arg(args, "piecePoints", None)
-    if remove_picked:
-        wrong_raw = sw_com.arg(args, "keepPoints", None)
-        if wrong_raw:
-            raise sw_com.SwError(
-                "BAD_REQUEST：removePicked=true 时选片点用 points/removePoints，不要传 keepPoints")
-        specific_raw = sw_com.arg(args, "removePoints", None)
-        specific_label = "removePoints"
-    else:
-        wrong_raw = sw_com.arg(args, "removePoints", None)
-        if wrong_raw:
-            raise sw_com.SwError(
-                "BAD_REQUEST：removePicked=false 时选片点用 points/keepPoints，不要传 removePoints")
-        specific_raw = sw_com.arg(args, "keepPoints", None)
-        specific_label = "keepPoints"
-    piece_points = _parse_trim_piece_points(specific_raw, specific_label)
-    generic_points = _parse_trim_piece_points(generic_raw, "points")
-    if piece_points and generic_points and piece_points != generic_points:
-        raise sw_com.SwError(
-            "BAD_REQUEST：同时传了 %s 与 points/piecePoints 且内容不同，请只留一组" % specific_label)
-    if not piece_points:
-        piece_points = generic_points
-
-    created_sketch = ""
-    if intersections:
-        created_sketch = _create_intersection_sketch(doc, bodies)
-        tool = created_sketch
-
-    def _cleanup_intersection():
-        if created_sketch:
-            try:
-                sw_com.rollback(doc, [created_sketch])
-            except Exception:  # noqa: BLE001
-                pass
-            sw_com._clear_selection(doc)
-
-    used_kind = _select_trim_tool(doc, tool, kind_hint)
-    if not used_kind:
-        _cleanup_intersection()
-        raise sw_com.SwError(
-            "SELECT_FAILED：选不中剪裁工具 %s（试过 SKETCH/PLANE/REFERENCECURVES/CURVE/SURFACEBODY；"
-            "可传 toolKind 指定 sketch/plane/curve/surface）" % tool)
-
-    before_trim = _feature_names(doc)
-    fm = doc.FeatureManager
-    # API 参数顺序与语义见 docstring；BSplitSystemIn 与界面 Split all 相反。
-    pre_ok = bool(fm.PreTrimSurface(False, not split_all, linear, remove_picked))
-    if not pre_ok:
-        sw_com._clear_selection(doc)
-        _cleanup_intersection()
-        raise sw_com.SwError("PRETRIM_FAILED：PreTrimSurface 返回 False（剪裁工具 %s）" % tool)
-
-    picked_points = []
-    if piece_points:
-        try:
-            picked_points = _select_trim_pieces(doc, piece_points)
-        except Exception:
-            sw_com._clear_selection(doc)
-            _cleanup_intersection()
-            raise
-    try:
-        feat = fm.PostTrimSurface(sew)
-    except Exception as exc:  # noqa: BLE001
-        sw_com._clear_selection(doc)
-        _cleanup_intersection()
-        raise sw_com.SwError("POSTTRIM_FAILED：PostTrimSurface 异常（%s）" % exc) from exc
-
-    after_trim = _feature_names(doc)
-    added = [n for n in after_trim if n not in before_trim]
-    if feat is None:
-        for n in reversed(added):
-            f = sw_com.find_feature(doc, n)
-            if f is not None and "Trim" in _feat_type(f):
-                feat = f
-                break
-    if feat is None:
-        _cleanup_intersection()
-        raise sw_com.SwError(
-            "FEATURE_FAILED：PostTrimSurface 没生成剪裁特征（工具 %s；新增特征 %r）。"
-            "常见原因：剪裁工具没有切到任何曲面、或不闭合/歧义导致无法决定保留哪片；"
-            "Remove/Keep selections 还需要用 points（或 removePoints/keepPoints）给出落在"
-            "每片要选剪裁片上的模型坐标点（mm）；"
-            "用相交曲面自动交叉曲线（省略 tool + 传 bodies）时最稳" % (tool, added))
-
-    mode_note = "Remove selections" if remove_picked else "Keep selections"
-    if picked_points:
-        mode_note += "（点选 %d 片）" % len(picked_points)
-    note = "曲面剪裁：工具 %s%s；Split all=%s，%s，%s" % (
-        tool,
-        "（自动交叉曲线）" if created_sketch else "",
-        "开" if split_all else "关",
-        "Natural" if not linear else "Linear",
-        mode_note,
+    return surf_trim_impl.run(
+        args,
+        _create_intersection_sketch=_create_intersection_sketch,
+        _feat_type=_feat_type,
+        _feature_names=_feature_names,
+        _parse_trim_piece_points=_parse_trim_piece_points,
+        _read_trim_definition=_read_trim_definition,
+        _report=_report,
+        _select_trim_pieces=_select_trim_pieces,
+        _select_trim_tool=_select_trim_tool,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        sw_com=sw_com,
     )
-    data = _report(doc, feat, note=note)
-    data["trimTool"] = tool
-    data["trimToolKind"] = used_kind
-    if created_sketch:
-        data["intersectionSketch"] = created_sketch
-    data["piecePointsMm"] = [[round(float(v), 6) for v in p] for p in picked_points]
-    data["piecePointCount"] = len(picked_points)
-    data["options"] = {
-        "splitAll": split_all,
-        "splitType": "natural" if not linear else "linear",
-        "removePicked": remove_picked,
-        "sew": sew,
-    }
-    info = _read_trim_definition(feat)
-    if info:
-        data["trimDefinition"] = info
-    try:
-        data["surfaceBodyCount"] = len(doc.GetBodies2(1, True) or [])
-    except Exception:  # noqa: BLE001
-        pass
-    return data
+    # 2027-01-01 已进行优化 fp=a65bef3c impl=packages/surface/py/surf_trim_impl.py=c507522d deps=25e5a7eb
 
 
 OPS = {
