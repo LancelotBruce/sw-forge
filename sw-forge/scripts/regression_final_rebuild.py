@@ -305,6 +305,38 @@ def main():
         check("孔径变化失败", not radii_res["passed"] and "cylinderRadiiMm" in radii_res["failed"],
               str(radii_res["failed"]))
 
+        meta_link_src = copy.deepcopy(src)
+        meta_link_cand = copy.deepcopy(cand)
+        meta_link_src["metadata"]["customProperties"] = {
+            "global": [
+                {"name": "材料", "type": 30, "value": "Q235"},
+                {"name": "Weight", "type": 30, "value": "\"SW-Mass@source.SLDPRT\""},
+                {"name": "备注", "type": 30, "value": " "},
+            ],
+            "perConfig": {"默认": [{"name": "图号", "type": 30, "value": "T58-01"}]},
+        }
+        meta_link_cand["metadata"]["customProperties"] = {
+            "global": [
+                {"name": "材料", "type": 30, "value": "Q235"},
+                {"name": "Weight", "type": 30, "value": "\"SW-Mass@candidate.SLDPRT\""},
+                {"name": "备注", "type": 30, "value": ""},
+            ],
+            "perConfig": {"默认": [{"name": "图号", "type": 30, "value": "T58-01"}]},
+        }
+        refresh_meta_digest(meta_link_src)
+        refresh_meta_digest(meta_link_cand)
+        meta_link_res = fr.compare_metrics(meta_link_src, meta_link_cand, fr.DEFAULT_TOLERANCES)
+        check("自定义属性文件名链接与空白占位差异不误报",
+              meta_link_res["passed"], str(meta_link_res["failed"]))
+
+        meta_cfg_bad = copy.deepcopy(meta_link_cand)
+        meta_cfg_bad["metadata"]["customProperties"]["perConfig"]["默认"][0]["value"] = "T58-02"
+        refresh_meta_digest(meta_cfg_bad)
+        meta_cfg_res = fr.compare_metrics(meta_link_src, meta_cfg_bad, fr.DEFAULT_TOLERANCES)
+        check("配置级自定义属性值变化失败",
+              not meta_cfg_res["passed"] and "metadata.customProperties" in meta_cfg_res["failed"],
+              str(meta_cfg_res["failed"]))
+
         meta_bad = copy.deepcopy(cand)
         meta_bad["metadata"]["customProperties"]["global"][0]["value"] = "45钢"
         refresh_meta_digest(meta_bad)

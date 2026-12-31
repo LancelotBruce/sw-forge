@@ -35,6 +35,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import time
 
@@ -747,6 +748,51 @@ def compare_topology_signature(source_sig, candidate_sig, tolerances=None):
     return checks
 
 
+_MODEL_LINK_PROP_RE = re.compile(
+    r'^"?(SW-[A-Za-z0-9_]+)@.*\.(?:SLDPRT|SLDASM|SLDDRW)"?$', re.IGNORECASE)
+
+
+def _normalize_custom_property_value(value):
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return ""
+    match = _MODEL_LINK_PROP_RE.match(text)
+    if match:
+        # 质量/材料等系统链接值会嵌入源/候选各自文件名；定稿比对应看链接语义而非文件名。
+        return '"%s@<model>"' % match.group(1).lower()
+    return text
+
+
+def _normalize_custom_property_rows(rows):
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip()
+        value = _normalize_custom_property_value(row.get("value"))
+        if not name or not value:
+            # 模板自带空白占位属性（""/" "）不是语义属性，允许源/候选读取差异。
+            continue
+        out.append({"name": name, "type": _int_or_none(row.get("type")), "value": value})
+    out.sort(key=lambda item: (item["name"], str(item.get("type")), item["value"]))
+    return out
+
+
+def normalize_custom_properties(props):
+    if not isinstance(props, dict):
+        return None
+    per_cfg = {}
+    raw_per = props.get("perConfig") if isinstance(props.get("perConfig"), dict) else {}
+    for cfg, rows in raw_per.items():
+        normalized = _normalize_custom_property_rows(rows)
+        if normalized:
+            per_cfg[str(cfg)] = normalized
+    return {
+        "global": _normalize_custom_property_rows(props.get("global")),
+        "perConfig": per_cfg,
+    }
+
+
 def compare_metadata(source_meta, candidate_meta):
     checks = []
     if not isinstance(source_meta, dict) or not isinstance(candidate_meta, dict):
@@ -805,12 +851,15 @@ def compare_metadata(source_meta, candidate_meta):
     ))
     s_props = source_meta.get("customProperties")
     c_props = candidate_meta.get("customProperties")
-    props_ok = isinstance(s_props, dict) and isinstance(c_props, dict) \
-        and _digest_obj(s_props) == _digest_obj(c_props)
+    s_props_norm = normalize_custom_properties(s_props) if isinstance(s_props, dict) else None
+    c_props_norm = normalize_custom_properties(c_props) if isinstance(c_props, dict) else None
+    props_ok = s_props_norm is not None and c_props_norm is not None \
+        and _digest_obj(s_props_norm) == _digest_obj(c_props_norm)
     checks.append(_check_item(
-        "metadata.customProperties", props_ok, "全局/配置自定义属性名称、类型与值必须一致",
-        _digest_obj(s_props) if s_props is not None else None,
-        _digest_obj(c_props) if c_props is not None else None,
+        "metadata.customProperties", props_ok,
+        "全局/配置自定义属性名称、类型与值必须一致（忽略文件名链接值差异与空白模板占位）",
+        _digest_obj(s_props_norm) if s_props_norm is not None else None,
+        _digest_obj(c_props_norm) if c_props_norm is not None else None,
         None, None,
     ))
     s_sem = source_meta.get("semanticFeatures") if isinstance(source_meta.get("semanticFeatures"), dict) else {}

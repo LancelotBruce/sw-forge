@@ -2,6 +2,8 @@
 
 > 状态：**M1 事务骨架 + M2 首版规则重建已落代码**（2026-12-29）。`plan` / `freeze` / `facts` / `rebuild` / `verify` / `apply` / `rollback` / `cleanup` 可用；`rebuild` 已从占位替换为临时零件发射器（棱柱单段拉伸 + 简单圆孔、同轴台阶回转体），自由曲面/多实体/沉孔/台阶体等一律明确报 `UNSUPPORTED_*`，不得静默覆盖。只注册为 opOnly，走 `sw_op` / HTTP `/op`。
 >
+> **实机状态（2026-12-31）**：规则通孔板（30×20×6 + 中心 Ø6 通孔）已走通 `plan → freeze → rebuild → verify → apply → verify_delivery(reopen) → cleanup` 全流程；T58 记为**部分实机验证**（M2 仅覆盖棱柱+简单圆孔/台阶回转规则件，复杂件未覆盖、不计验证样本）。
+>
 > **开工与验收口径**：逆向/重建开工前先按 `references/reverse.md`「逆向开工闸门」判定是否走本流程并留档；`final_rebuild` 已有 `plan`/`freeze`/`facts`/`rebuild`/`verify`/`apply`/`rollback`/`cleanup` 代码能力，但只覆盖上述规则件，未覆盖的件不得静默降级。逆向测量/几何还原样本（T60）与本流程的定稿重建样本（T58）分开记状态；没有实际走完本流程的件不计 T58 验证样本。
 
 ## 什么时候用
@@ -22,7 +24,7 @@
 | `plan` | 只读当前零件最终几何，输出基线（实体数、体积、表面积、质心、包围盒、面/边计数、惯性、拓扑签名、元数据快照、树质量）、参考特征清单、重建范围、复用 `inspect` 口径的 `treeHygiene`、同目录下游/外部引用扫描，并绑定源草稿 sha256；生成 `planDigest`。M2 同时调用 `sw_rebuild.extract_facts` + `recognize` 写入 `plan.recognition`（`status=ready/unsupported`、`features`、`unsupported`、`factsDigest`、`sourceFaceSignatures`）。识别失败只降级报警告，不阻断 `plan`；要求源草稿已保存、非脏、非只读，且 `geometry_diag` 完整（需 `diag:true`）；可 `out` 写方案 JSON | 不写模型；`out` 只写 JSON |
 | `freeze` | 对图确认并冻结方案：要求 `confirm:true`、工程图路径或引用、非空关键尺寸账本；超差尺寸拒绝；若存在下游/外部引用需 `downstreamAck` / `externalRefsAck`（或 `downstreamAck:true` / `externalRefsAck:true`）；写 `drawingGate`、`ledgerDigest`、`freezeDigest` 并回写方案 JSON | 只写方案 JSON |
 | `rebuild` | 在临时零件文档按冻结方案的 `recognition.features` 发射重建并另存到独立临时输出 `out`；校验 `plan.recognition.status == ready`、`out` 不等于源草稿、冻结后源草稿 sha256 未变；发射顺序为 `scratch_part → sketch/sketch_on_face → extrude/cut/revolve → save_as`；返回 `sw-forge.final-rebuild-rebuild.v2` 回执、记录、候选文件 sha256、`planDigest/freezeDigest` | 只写临时候选文件；不覆盖源草稿 |
-| `verify` | 只能基于冻结方案，使用方案内固定容差（不可临时覆盖）；对比方案基线与候选（候选文档或离线注入 `candidateMetrics`，后者仅 `diagnosticOnly`），按容差输出逐项报告并绑定 `planDigest` / `freezeDigest` / 源件与候选 sha256 / 图纸绑定，生成 `reportDigest`；对 `recognition.status == ready` 且 `evidence_mode == live_document` 的方案，追加 `faceCoverage` 检查（源/候选 B-Rep 面签名双向面积加权覆盖率 ≥0.995）；可 `reportPath` 写报告 | 不写模型；只写报告 |
+| `verify` | 只能基于冻结方案，使用方案内固定容差（不可临时覆盖）；对比方案基线与候选（候选文档或离线注入 `candidateMetrics`，后者仅 `diagnosticOnly`），按容差输出逐项报告并绑定 `planDigest` / `freezeDigest` / 源件与候选 sha256 / 图纸绑定，生成 `reportDigest`；对 `recognition.status == ready` 且 `evidence_mode == live_document` 的方案，追加 `faceCoverage` 检查（源/候选 B-Rep 面签名双向面积加权覆盖率 ≥0.995）；可 `reportPath` 写报告。`metadata.customProperties` 比对忽略系统链接值里源/候选文件名差异（如 `SW-Mass@*.SLDPRT`）与空白模板占位属性，仍严格校验非空属性名、类型与值。实测 `verify` 要求源草稿先保存并关闭（否则 `sourceClosed` 失败） | 不写模型；只写报告 |
 | `apply` | 要求冻结方案、真实 `live_document` 报告、`reportDigest` 校验通过、全部检查项通过、源/候选路径与 sha256 当前未变、`confirm:true`；拒绝注入/诊断报告。先写交易日志 `<source>.final-rebuild-txn.json`（`staged`），备份源草稿（默认 `.before-final-rebuild.bak`，重名自动加时间戳）并校验 sha256，复制临时文件校验后 `os.replace`，回读目标 sha256，日志置 `committed` | 写文件 |
 | `rollback` | 读取交易日志，要求 `confirm:true`，校验备份 sha256；目标仍等于日志记录的替换后哈希时恢复备份，目标已被改则报 `TARGET_CHANGED` 不覆盖新改动；已回滚幂等返回 `alreadyRolledBack:true` | 写文件 |
 | `cleanup` | 收口清理：要求交易状态为 `committed`、`confirm:true`，并带 `verify_delivery` 通过回执（`ok:true`、`verdict` 为 `pass`/`warn`、目标路径和当前文件 sha256 一致）；默认删除草稿备份和交易日志，传 `archiveDir` 则移动到归档目录；校验备份哈希，目标被改或回执不匹配时拒绝 | 删/移动备份与日志 |
@@ -38,7 +40,7 @@
 - `freeze`：`plan` 或 `planPath`；`drawing`（工程图路径或引用）；`dimensionLedger`（`[{name, nominalMm, toleranceMm, measuredMm}]`，任一 `ok:false` 拒绝）；`confirmed:true`；`downstreamAck` / `externalRefsAck`。
 - `rebuild`：`out` 独立临时输出路径（不能等于源草稿路径）；`overwrite:true` 允许覆盖已有临时输出（默认拒绝，`OUT_EXISTS`）。
 - `verify`：`plan` 或 `planPath`（必须已冻结）；候选二选一——`candidate`（候选文档，须已保存且非脏）或 `candidateMetrics`（仅离线诊断，`apply` 拒绝）；`reportPath` 写报告。
-- `apply`：`source`（草稿路径）、`rebuilt`（定稿路径）、`verification` 或 `verificationPath`、`confirm:true`；可选 `backup`、`dryRun`。目标只能等于 `source`（直接覆盖源草稿）；若存在未完成交易（`staged/replaced/failed`）报 `TRANSACTION_PENDING`。
+- `apply`：`plan` 或 `planPath`（必填，冻结方案）、`source`（草稿路径）、`rebuilt`（定稿路径）、`verification` 或 `verificationPath`、`confirm:true`；可选 `backup`、`dryRun`。目标只能等于 `source`（直接覆盖源草稿）；若存在未完成交易（`staged/replaced/failed`）报 `TRANSACTION_PENDING`。`apply` 是文件级覆盖，不会替目标生成新的 save 回执；收口时先 `open` 目标并 `save hash:true`，再跑 `verify_delivery {reopen:true}`，最后把该回执交给 `cleanup`。
 - `rollback`：`source` / `target`（目标文件路径，自动找同目录交易日志）或 `journalPath` / `transactionPath`，`confirm:true`。
 - `cleanup`：`source` / `target` 或 `journalPath` / `transactionPath`；`delivery`（`verify_delivery` 回执）或 `deliveryPath`；`confirm:true`；可选 `archiveDir`、`dryRun:true`。
 
