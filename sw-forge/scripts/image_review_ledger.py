@@ -138,8 +138,128 @@ def stat_by_doc(rows):
     return per
 
 
+def _num(value):
+    """从数字或带单位/符号的文字里取一个数；取不到返回 None（不猜）。"""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        m = re.search(r"[-+]?\d+(?:\.\d+)?", value.replace("Ø", " ").replace("φ", " "))
+        if m:
+            try:
+                return float(m.group(0))
+            except ValueError:
+                return None
+    return None
+
+
+def _case_entries(case):
+    for key in ("entries", "ledger", "dimensionLedger", "dimension_ledger", "items"):
+        val = case.get(key)
+        if isinstance(val, list):
+            return val
+    return []
+
+
+def _norm_conflict(case, raw, default_item="", tol=0.5):
+    if not isinstance(raw, dict):
+        raw = {"item": str(raw)}
+    item = str(raw.get("item") or raw.get("feature") or raw.get("name")
+               or raw.get("id") or default_item or "").strip() or "未命名项"
+    dv = _num(raw.get("drawingValue", raw.get("drawing_value",
+              raw.get("drawingMm", raw.get("nominalMm")))))
+    pm = _num(raw.get("pixelMeasuredMm", raw.get("pixel_measured_mm",
+              raw.get("measuredMm", raw.get("measured_mm", raw.get("pixelMm"))))))
+    diff = _num(raw.get("diffMm", raw.get("diff_mm")))
+    if diff is None and dv is not None and pm is not None:
+        diff = pm - dv
+    return {
+        "caseId": case.get("id") or str(case.get("doc") or ""),
+        "doc": case.get("doc") or "",
+        "item": item,
+        "drawingValue": dv,
+        "pixelMeasuredMm": pm,
+        "diffMm": None if diff is None else round(diff, 3),
+        "absDiffMm": None if diff is None else round(abs(diff), 3),
+        "toleranceMm": _num(raw.get("toleranceMm", raw.get("tolerance_mm"))) or tol,
+        "note": str(raw.get("note") or raw.get("detail") or raw.get("cross_check") or "").strip(),
+    }
+
+
+def _case_conflicts(case):
+    """T46：收集 conflicts[]（标注值 / 像素换算值 / 差值），兼容显式声明与逐项账本自动比对。"""
+    tol = _num(case.get("conflictToleranceMm", case.get("conflict_tolerance_mm"))) or 0.5
+    out = []
+    explicit = case.get("conflicts")
+    if isinstance(explicit, list):
+        for raw in explicit:
+            out.append(_norm_conflict(case, raw, tol=tol))
+    for idx, raw in enumerate(_case_entries(case), 1):
+        if not isinstance(raw, dict):
+            continue
+        item_tol = _num(raw.get("conflictToleranceMm", raw.get("conflict_tolerance_mm"))) or tol
+        dv = _num(raw.get("drawingValue", raw.get("drawing_value", raw.get("drawingMm"))))
+        pm = _num(raw.get("pixelMeasuredMm", raw.get("pixel_measured_mm",
+                  raw.get("measuredMm", raw.get("measured_mm", raw.get("pixelMm"))))))
+        if dv is None or pm is None:
+            continue
+        diff = pm - dv
+        if abs(diff) <= item_tol:
+            continue
+        entry = _norm_conflict(case, raw, default_item="entry-%d" % idx, tol=item_tol)
+        entry["source"] = "entry"
+        out.append(entry)
+    return out
+
+
+def _case_unbuilt(case):
+    """T46：未建项单列待复核（不混进已完成账本项）。"""
+    raw_items = []
+    for key in ("unbuiltItems", "unbuilt_items", "unbuilt",
+                "notBuiltItems", "not_built_items", "notBuilt",
+                "pendingItems", "pending_items", "pendingReview", "pending_review"):
+        val = case.get(key)
+        if val is None:
+            continue
+        if isinstance(val, (list, tuple)):
+            raw_items.extend(list(val))
+        else:
+            raw_items.append(val)
+    for idx, raw in enumerate(_case_entries(case), 1):
+        if not isinstance(raw, dict):
+            continue
+        status = str(raw.get("status") or "").strip().lower()
+        if status in ("not_built", "unbuilt", "未建", "skipped", "pending_review"):
+            raw_items.append(raw)
+    out = []
+    for raw in raw_items:
+        if isinstance(raw, str):
+            item = raw.strip()
+            reason = ""
+        elif isinstance(raw, dict):
+            item = str(raw.get("item") or raw.get("feature") or raw.get("name")
+                       or raw.get("id") or "").strip()
+            reason = str(raw.get("reason") or raw.get("note") or raw.get("issue") or "").strip()
+        else:
+            continue
+        if not item:
+            continue
+        out.append({
+            "caseId": case.get("id") or str(case.get("doc") or ""),
+            "doc": case.get("doc") or "",
+            "item": item,
+            "reason": reason,
+            "status": "pending_review",
+            "note": "未建项单列待复核，不计入已完成账本项",
+        })
+    return out
+
+
 def build_report(cases, stats, log_dir, since):
     items = []
+    all_conflicts = []
+    all_pending = []
     # 有手工案例的按案例出行；没有案例的文档只在 extras 里列日志事实
     for case in cases:
         key = str(case.get("doc", "")).lower()
@@ -154,6 +274,10 @@ def build_report(cases, stats, log_dir, since):
         missed = case.get("missedAfterBuild")
         miss_rate = (missed / ledger_items * 100.0) if ledger_items and missed is not None else None
         fails = st.get("fails")
+        conflicts = _case_conflicts(case)
+        unbuilt = _case_unbuilt(case)
+        all_conflicts.extend(conflicts)
+        all_pending.extend(unbuilt)
         item = {
             "id": case.get("id") or key,
             "doc": case.get("doc"),
@@ -168,6 +292,10 @@ def build_report(cases, stats, log_dir, since):
             "ledgerItems": ledger_items,
             "missedAfterBuild": missed,
             "missedRatePct": None if miss_rate is None else round(miss_rate, 1),
+            "conflicts": conflicts,
+            "conflictCount": len(conflicts),
+            "unbuiltItems": unbuilt,
+            "pendingReviewCount": len(unbuilt),
             "log": {
                 "matched": bool(st),
                 "ops": st.get("ops"),
@@ -218,6 +346,8 @@ def build_report(cases, stats, log_dir, since):
             "ledger": len(ledgered),
             "logOnlyDocs": len(extras),
             "runsOps": sum(st["ops"] for st in stats.values()),
+            "conflicts": len(all_conflicts),
+            "pendingReview": len(all_pending),
         },
         "metrics": {
             "reworkRoundsAvg": _agg("reworkRounds"),
@@ -240,6 +370,8 @@ def build_report(cases, stats, log_dir, since):
         },
         "cases": items,
         "logOnlyDocs": extras,
+        "conflicts": all_conflicts,
+        "pendingReview": all_pending,
     }
 
 
@@ -287,6 +419,29 @@ def render_markdown(rep):
         for d in rep["logOnlyDocs"][:20]:
             out.append("| %s | %s | %s | %s | %s | %s |" % (
                 d["doc"], d["ops"], d["fails"], d["geomOps"], d["fourViewOps"], d["verifies"]))
+    conflicts = rep.get("conflicts") or []
+    if conflicts:
+        out.append("")
+        out.append("## 图纸冲突（标注值 vs 像素换算值）")
+        out.append("")
+        out.append("| 案例 | 项 | 标注值 | 像素换算值 | 差值 | 说明 |")
+        out.append("|---|---|---|---|---|---|")
+        for c in conflicts:
+            out.append("| %s | %s | %s | %s | %s | %s |" % (
+                c.get("caseId") or "", c.get("item") or "",
+                _fmt(c.get("drawingValue")), _fmt(c.get("pixelMeasuredMm")),
+                _fmt(c.get("diffMm")), c.get("note") or ""))
+    pending = rep.get("pendingReview") or []
+    if pending:
+        out.append("")
+        out.append("## 未建项（单列待复核）")
+        out.append("")
+        out.append("| 案例 | 项 | 原因 | 状态 |")
+        out.append("|---|---|---|---|")
+        for p in pending:
+            out.append("| %s | %s | %s | %s |" % (
+                p.get("caseId") or "", p.get("item") or "",
+                p.get("reason") or "—", p.get("status") or "pending_review"))
     out.append("")
     return "\n".join(out)
 

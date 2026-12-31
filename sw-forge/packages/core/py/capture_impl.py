@@ -12,6 +12,8 @@ def run(args, *,
     _capture_phase("start", _started)
     sw = _sw(args)
     doc = _target_doc(sw, args)
+    # T11：view 参数走与 view op 相同的枚举/别名校验，非法值 BAD_REQUEST + 允许列表。
+    view = shot.normalize_view(args.get("view"))
     sel_guard = selection_guard.SelectionGuard(doc)
     try:
         dirty_before_capture = bool(sw_com.is_dirty(doc))
@@ -40,7 +42,6 @@ def run(args, *,
             dirty_before_section = bool(sw_com.is_dirty(doc))
         except Exception:  # noqa: BLE001
             dirty_before_section = None
-    view = str(args.get("view") or "front").strip()
     out = str(args.get("path") or "").strip()
     auto_path = not out
     if auto_path:

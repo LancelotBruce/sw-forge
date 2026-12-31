@@ -141,6 +141,7 @@
 3. 低清图/缩略图只允许产生假设行（`status=provisional`/`rejected`），高清图到达后逐行复核并写明改判原因，不把旧值默默沿用。
 4. 每个视图单独标定 `px_per_mm`，不得拿主视图比例套到局部放大图；图纸标注了局部放大比例的，以该视图标题为准。
 5. 孔组必须写清定位基准与角度分布（十字/圆周均布/偏角），不能只写“均布”；尺寸链不闭合时先补基准再建模。
+6. 图纸冲突与未建项单列（T46，2027-01-01）：账本 JSON 可写 `conflicts[]`（字段 `item`/`drawingValue`/`pixelMeasuredMm`/`diffMm`/`note`）；逐项账本同时有 `drawingValue` 与 `pixelMeasuredMm` 且差值超过 `conflictToleranceMm`（默认 0.5 mm）会自动进 `conflicts[]`，统计报告单列“图纸冲突（标注值 vs 像素换算值）”。未建项写 `unbuiltItems[]`（或 `pendingReview[]`），报告单列“未建项（单列待复核）”，不混进已完成账本项；开工卡同步填 `drawingNominalMm`（图纸名义尺寸）和 `unbuiltItems`，由 `work_card` 独立核对图纸名义尺寸 vs 模型 bbox。
 
 **已有实例（供填表参照）**
 

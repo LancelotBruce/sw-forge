@@ -206,13 +206,45 @@ def parse_views(value) -> list:
                        "crop", "剖面图", "half", "半剖"):
                 hints += "。注意：剖面/局部视图不是视角——剖面用 op `section`，局部放大用 `drawing` 的视图落位"
             else:
-                hints += "。只能是这 10 个（中英文别名都认，如 前视/俯视/等轴测）"
+                hints += "。只能是这 %d 个（中英文别名都认，如 前视/俯视/等轴测）" % len(VIEWS)
             raise sw_com.SwError("BAD_REQUEST：不认识的视角 %r。%s" % (item, hints))
         if key in seen:
             continue
         seen.add(key)
         out.append(key)
     return out or list(DEFAULT_VIEWS)
+
+
+def normalize_view(value, default="front") -> str:
+    """把单个 view 参数规范化成 VIEWS 里的合法键；非法值统一回 BAD_REQUEST。
+
+    T11（2027-01-01）：capture 的 view / view 的 views 共用同一套枚举与别名；
+    不再把裸字符串直接丢进 VIEWS[...] 触发 KeyError。只接受单个视角，
+    多视角请走 view 的 views 或 capture 的逐张调用。
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        if default is None:
+            raise sw_com.SwError(
+                "BAD_REQUEST：view 不能为空。可选：%s" % " / ".join(VIEWS.keys()))
+        return default
+    if isinstance(value, (list, tuple)):
+        items = [p for p in value if str(p).strip()]
+        if len(items) != 1:
+            raise sw_com.SwError(
+                "BAD_REQUEST：view 只支持单个视角，收到 %r。可选：%s"
+                % (value, " / ".join(VIEWS.keys())))
+        value = items[0]
+    text = str(value).strip()
+    if "," in text or "，" in text:
+        raise sw_com.SwError(
+            "BAD_REQUEST：view 只支持单个视角，收到 %r。可选：%s"
+            % (text, " / ".join(VIEWS.keys())))
+    chosen = parse_views(text)
+    if len(chosen) != 1:
+        raise sw_com.SwError(
+            "BAD_REQUEST：view 只支持单个视角，收到 %r。可选：%s"
+            % (text, " / ".join(VIEWS.keys())))
+    return chosen[0]
 
 
 def _pil():
@@ -838,6 +870,9 @@ def capture_single(doc, view: str, out_path: str, app=None,
     if inspection and (bg is None or str(bg).strip() == "" or str(bg).strip().lower() == "inspection"):
         bg = "dark"
     notes = notes if notes is not None else []
+    # T11：入口先统一校验视角枚举，非法值直接 BAD_REQUEST，不落到下面的
+    # VIEWS[view] 里抛 KeyError；合法别名也在这里归一成 canonical 键。
+    view = normalize_view(view)
     Image, _, _ = _pil()
 
     old_refs = {}

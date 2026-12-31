@@ -1202,7 +1202,27 @@ def _pick_audit_run_by_doc(doc, limit=10):
     return ""
 
 
-def _audit(run="", doc=""):
+def _export_required(args):
+    """T32/T11：调用方可声明 exportRequired:false（非导出任务），导出证据标 N/A。"""
+    if not isinstance(args, dict):
+        return True
+    if "exportRequired" not in args and "export_required" not in args:
+        return True
+    raw = args.get("exportRequired", args.get("export_required"))
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return bool(raw)
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if text in ("true", "1", "yes", "y", "on", "是", "需要"):
+            return True
+        if text in ("false", "0", "no", "n", "off", "否", "不需要"):
+            return False
+    _bad("exportRequired/export_required 只支持布尔值（true/false、1/0、yes/no）")
+
+
+def _audit(run="", doc="", export_required=True):
     try:
         recent = recorder.runs(1)
     except Exception:  # noqa: BLE001
@@ -1331,6 +1351,14 @@ def _audit(run="", doc=""):
                             last_save, geom_seq, "sw_forge_save", "save")
         export_check = _check("fresh_export", "导出回执晚于最近几何变更", "export",
                               last_export, geom_seq, "sw_forge_export", "export")
+        if not export_required:
+            export_check.update({
+                "ok": True,
+                "status": "not_required",
+                "required": False,
+                "detail": "调用方声明 exportRequired=false（非导出任务）；导出证据标 N/A，不要求 fresh_export",
+                "refreshHint": "如需导出：执行 export 后重新审计，或改 exportRequired:true",
+            })
         inspect_check = _check("fresh_inspect", "回读检查晚于最近几何变更", "inspect",
                                last_inspect, geom_seq, "sw_forge_mass_properties", "inspect")
         view_check = _check("fresh_view", "看图证据晚于最近几何变更", "view",
@@ -1368,10 +1396,10 @@ def _audit(run="", doc=""):
                 "seq": geom_seq,
                 "refresh": inspect_check["refreshHint"],
             })
-        if not export_check["ok"]:
+        if export_required and not export_check["ok"]:
             warnings.append({
                 "code": "EVIDENCE_EXPORT_STALE",
-                "message": "最后一次几何变更之后没有成功导出回执（如不需要导出可忽略）。",
+                "message": "最后一次几何变更之后没有成功导出回执（非导出任务可传 exportRequired:false 标 N/A）。",
                 "seq": geom_seq,
                 "refresh": export_check["refreshHint"],
             })
@@ -1654,6 +1682,7 @@ def _audit(run="", doc=""):
         "scope": scope_info,
         "retired": retired,
         "retiredInfo": retired_info or None,
+        "exportRequired": bool(export_required),
         "verdict": verdict,
         "blockers": blockers,
         "warnings": warnings,
@@ -2149,7 +2178,7 @@ def _gate_inputs(args):
 
 def _gate_audit(args, label):
     run = str((args or {}).get("run") or "").strip()
-    return _audit(run, label)
+    return _audit(run, label, export_required=_export_required(args))
 
 
 def _gate_ready(audit):
@@ -2461,10 +2490,10 @@ def delivery_audit(args):
         return _with_summary(result)
 
     if action == "audit":
-        return _finish(_audit(run, doc))
+        return _finish(_audit(run, doc, export_required=_export_required(args)))
 
     if action == "affected":
-        result = _audit(run, doc)
+        result = _audit(run, doc, export_required=_export_required(args))
         result["action"] = "affected"
         result["affectedOnly"] = True
         return _finish(result)

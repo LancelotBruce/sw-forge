@@ -376,24 +376,60 @@ def _no_progress_sec(op):
     return v if v else NO_PROGRESS_SEC
 
 STATE = {"op": None, "reqId": None, "startedAt": None,
-         "lastSignalAt": None, "lastSignal": None, "signalCount": 0}
+         "lastSignalAt": None, "lastSignal": None, "signalCount": 0,
+         "buildCompletedSteps": [], "buildCreatedFeatures": [],
+         "buildCurrentStep": None}
 _STATE_LOCK = threading.Lock()
 _STALL_LOGGED = {"req": None}   # 每个 op 只记一次 stalled 事件，免得 /health 轮询刷屏
+_BUILD_STEP_RE = re.compile(r"^sw_forge build step (\d+):\s*(\S+)")
 
 
 def _sig(text):
-    """任何一行子进程输出都算"它还活着"的证据。不解析语义，只记时间。"""
+    """任何一行子进程输出都算"它还活着"的证据；顺手记 build 的已完成步骤。"""
+    raw = (text or "").strip()
     with _STATE_LOCK:
         STATE["lastSignalAt"] = time.time()
-        STATE["lastSignal"] = (text or "")[:120]
+        STATE["lastSignal"] = raw[:120]
         STATE["signalCount"] += 1
+        if raw.startswith("sw_forge build step "):
+            m = _BUILD_STEP_RE.match(raw)
+            if m:
+                STATE["buildCurrentStep"] = {
+                    "index": int(m.group(1)),
+                    "op": m.group(2).strip(),
+                }
+        elif raw.startswith("sw_forge build done "):
+            try:
+                obj = json.loads(raw[len("sw_forge build done "):])
+            except Exception:  # noqa: BLE001
+                obj = None
+            if isinstance(obj, dict):
+                step = {
+                    "index": obj.get("index"),
+                    "op": str(obj.get("op") or ""),
+                    "name": str(obj.get("name") or ""),
+                }
+                steps = STATE.setdefault("buildCompletedSteps", [])
+                steps.append(step)
+                if len(steps) > 200:
+                    del steps[:-200]
+                name = step["name"]
+                if name:
+                    feats = STATE.setdefault("buildCreatedFeatures", [])
+                    if name not in feats:
+                        feats.append(name)
+                        if len(feats) > 200:
+                            del feats[:-200]
+                STATE["buildCurrentStep"] = None
 
 
 def _op_begin(op, req_id):
     now = time.time()
     with _STATE_LOCK:
         STATE.update(op=op, reqId=req_id, startedAt=now,
-                     lastSignalAt=now, lastSignal="dispatched", signalCount=0)
+                     lastSignalAt=now, lastSignal="dispatched", signalCount=0,
+                     buildCompletedSteps=[], buildCreatedFeatures=[],
+                     buildCurrentStep=None)
 
 
 def _op_end():
@@ -1000,6 +1036,11 @@ class Child:
         if req_path:
             timeout_fields["path"] = req_path
         event("timeout", **timeout_fields)
+        with _STATE_LOCK:
+            completed = [dict(x) for x in (STATE.get("buildCompletedSteps") or [])]
+            created = list(STATE.get("buildCreatedFeatures") or [])
+            current_step = (dict(STATE["buildCurrentStep"])
+                            if isinstance(STATE.get("buildCurrentStep"), dict) else None)
         reply = {"ok": False, "code": "OPERATION_TIMEOUT", "legacy_code": "TIMEOUT",
                 "op": op, "outcome": "UNKNOWN_OR_RUNNING",
                 "requires_outcome_check": True, "retryable": False,
@@ -1011,6 +1052,20 @@ class Child:
                 "hint": hint}
         if req_path:
             reply["path"] = req_path
+        # T53/T11（2027-01-01）：build 超时回包补已完成步骤与已写入特征树的名字，
+        # 让调用方回读后拆批续跑，不再盲猜或整批重发。
+        is_build = str(op or "").strip().lower() == "build"
+        if is_build or completed or created:
+            reply["completedSteps"] = completed
+            reply["completedStepCount"] = len(completed)
+            reply["createdFeatures"] = created
+            reply["inProgressStep"] = current_step
+            if completed or created:
+                names = "、".join(created[:12]) if created else "（尚未读到特征名）"
+                reply["message"] += ("；超时前已完成 %d 步，已写入特征树：%s"
+                                     % (len(completed), names))
+                reply["hint"] += ("；先回读特征树/体积确认已建部分，再只续跑未完成步骤"
+                                  "（复杂看图件单批 ≤8 步），禁止整批重发")
         return reply
 
     def call(self, op, args, timeout=DEFAULT_TIMEOUT, budget_source="default"):

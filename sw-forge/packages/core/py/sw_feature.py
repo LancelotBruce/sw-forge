@@ -4504,6 +4504,14 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
             new_name = str((created[-1] or {}).get("name") or "").strip()
             if new_name:
                 known_names.add(new_name.casefold())
+            # T53/T11（2027-01-01）：每步成功写一行结构化进度，桥超时回包据此
+            # 报已完成步骤与已写入特征树的特征名，调用方回读后拆批续跑。
+            try:
+                print("sw_forge build done " + json.dumps(
+                    {"index": index, "op": op, "name": new_name},
+                    ensure_ascii=False), file=sys.stderr, flush=True)
+            except Exception:  # noqa: BLE001
+                pass
     except Exception as exc:  # noqa: BLE001 - 非 SwError 也必须回滚，不能把半成品留在文档里
         if isinstance(exc, SwError):
             error_text = str(exc)

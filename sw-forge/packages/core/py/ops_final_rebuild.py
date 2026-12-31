@@ -1344,6 +1344,10 @@ def _plan_payload(sw, doc, args):
         reasons = [str(x.get("code") or "") for x in (recognition.get("unsupported") or [])[:4]]
         warnings.append("M2 规则识别未就绪（%s）；该方案可做 plan/冻结，但 rebuild 会拒绝发射"
                         % (", ".join(reasons) or "UNSUPPORTED_FEATURE"))
+        if recognition.get("manualEquivalentRequired"):
+            warnings.append("复杂件超出 M2 规则件范围：请改走手工等价三步重建"
+                            "（草稿→重建→几何回读），不计入 T58 自动重建样本"
+                            "（manualEquivalentRequired=true）")
 
     plan = {
         "schema": SCHEMA_PLAN,
@@ -1379,12 +1383,16 @@ def _action_plan(args):
     plan_path = None
     if out:
         plan_path = _write_json(out, plan)
+    recognition = plan.get("recognition") if isinstance(plan.get("recognition"), dict) else {}
+    manual_required = bool(recognition.get("manualEquivalentRequired"))
     return {
         "schema": SCHEMA_PLAN,
         "action": "plan",
         "draft": True,
         "planDigest": plan["planDigest"],
         "drawingGate": plan["drawingGate"],
+        "manualEquivalentRequired": manual_required,
+        "capabilityBoundary": recognition.get("capabilityBoundary"),
         "plan": plan,
         "planPath": plan_path,
         "warnings": warnings,

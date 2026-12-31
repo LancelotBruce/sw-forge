@@ -213,6 +213,9 @@ def test_busy_budget_timeout():
         r = sw_call.call_op("busy_always", {}, base_url=fb.url, max_wait=0.22, busy_sleep=0.05)
         expect(r.get("ok") is False and r.get("code") == "CLIENT_BUSY_TIMEOUT", r)
         expect(r.get("busyRetries", 0) >= 1 and r.get("lastBusy", {}).get("code") == "BUSY", r)
+        # T32/T11：遇忙是“未提交可重试”，不与结果未知混淆
+        expect(r.get("outcome") == "NOT_SUBMITTED" and r.get("submitted") is False, r)
+        expect(r.get("retryable") is True and r.get("requires_outcome_check") is False, r)
 
 
 def test_job_poll_timeout_returns_job_id():

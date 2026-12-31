@@ -1017,32 +1017,51 @@ def _recognize_revolve(facts):
                    "message": "未匹配到首版支持的同轴台阶回转体（轴线需过原点且沿世界轴）"}]
 
 
-def recognize(facts):
-    if not isinstance(facts, dict):
-        return {"schema": M2_PLAN_SCHEMA, "status": "unsupported",
-                "features": [], "unsupported": [{"code": "REBUILD_FACTS_INVALID",
-                                                  "message": "facts 不是对象"}]}
-    if int(facts.get("bodyCount") or 0) > 1:
-        return {"schema": M2_PLAN_SCHEMA, "status": "unsupported",
-                "features": [], "unsupported": [{"code": "MULTI_BODY_UNSUPPORTED",
-                                                  "message": "首版只支持单实体零件"}]}
-    plan, unsupported = _recognize_prismatic(facts)
-    if plan is not None:
-        plan["unsupported"] = []
-        return plan
-    plan2, unsupported2 = _recognize_revolve(facts)
-    if plan2 is not None:
-        plan2["unsupported"] = []
-        return plan2
+def _unsupported_plan(reasons):
+    """T58/T11：复杂件超出 M2 规则件范围时明确能力边界与手工等价路径。"""
+    reasons = list(reasons or [{
+        "code": "UNSUPPORTED_FEATURE",
+        "message": "未匹配到首版规则零件（棱柱拉伸或同轴回转体）",
+    }])
     return {
         "schema": M2_PLAN_SCHEMA,
         "status": "unsupported",
         "features": [],
-        "unsupported": unsupported or unsupported2 or [{
-            "code": "UNSUPPORTED_FEATURE",
-            "message": "未匹配到首版规则零件（棱柱拉伸或同轴回转体）",
-        }],
+        "unsupported": reasons,
+        "manualEquivalentRequired": True,
+        "capabilityBoundary": {
+            "supported": [
+                "单实体棱柱拉伸（两端外轮廓一致、侧壁为垂直平面/平行轴圆柱面、圆孔）",
+                "同轴台阶回转体（轴线过原点且沿世界轴）",
+            ],
+            "manualEquivalentRequired": True,
+            "note": "复杂件超出 M2 规则件范围；请改走手工等价三步重建（草稿→重建→几何回读），不计入 T58 自动重建样本。",
+        },
     }
+
+
+def recognize(facts):
+    if not isinstance(facts, dict):
+        return _unsupported_plan([{
+            "code": "REBUILD_FACTS_INVALID",
+            "message": "facts 不是对象",
+        }])
+    if int(facts.get("bodyCount") or 0) > 1:
+        return _unsupported_plan([{
+            "code": "MULTI_BODY_UNSUPPORTED",
+            "message": "首版只支持单实体零件",
+        }])
+    plan, unsupported = _recognize_prismatic(facts)
+    if plan is not None:
+        plan["unsupported"] = []
+        plan["manualEquivalentRequired"] = False
+        return plan
+    plan2, unsupported2 = _recognize_revolve(facts)
+    if plan2 is not None:
+        plan2["unsupported"] = []
+        plan2["manualEquivalentRequired"] = False
+        return plan2
+    return _unsupported_plan(unsupported or unsupported2)
 
 
 # ---------------------------------------------------------------------------

@@ -79,7 +79,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 
 ### 硬约束（必须遵守）
 
-1. **判据前置**：建模前把验收判据写入开工卡 `work\cards\<文档名>.json`（必填 `part`/`solidCount`/`features`）：目标特征树（名称+顺序+依赖）、实体数、体积理论值与容差、包围盒、关键几何；缺卡拒 `NO_WORK_CARD`，实体数不符拒 `MULTI_SOLID_VIOLATION`。
+1. **判据前置**：建模前把验收判据写入开工卡 `work\cards\<文档名>.json`（必填 `part`/`solidCount`/`features`）：目标特征树（名称+顺序+依赖）、实体数、体积理论值与容差、包围盒、关键几何；缺卡拒 `NO_WORK_CARD`，实体数不符拒 `MULTI_SOLID_VIOLATION`。看图件另填 `drawingNominalMm`（图纸名义尺寸）与 `unbuiltItems`（未建项待复核）：回包 `data.card.drawingBboxCheck` 独立核对图纸名义尺寸 vs 模型 bbox，禁止用模型 bbox 反写图纸名义尺寸。
 4. **特征纪律**：倒角/圆角/阵列/镜像用 `feat_chamfer`/`feat_fillet`/`feat_pattern`/`feat_mirror`，禁止用拉伸/旋转/扫描切除/放样冒充；标准孔/螺纹孔优先孔工具，简单通孔可用圆草图拉伸切除；非标准修形单独命名，不得占用“倒角/圆角”名称。**特征树尽量短**：同面、同方向、同深度、形状相近且仅位置不同的小特征合并到同一草图或一次阵列；跨面、跨深度或后续处理不同才拆开。
 7. **干净基线与显式定位**：失败或放弃的尝试回滚到最近已验证保存态，不在残留中间态上叠加；按特征树结构定位对象，不靠特征/草图编号或工具回包名称。
 8. **关键节点四项回读**：每个特征或每批原子 build 成功后回读特征树、实体数、体积、包围盒；任一项不符即该步失败并按条 7 回滚。回包不作最终依据，失败后须回读确认参数未被改动。**方向口径（cut/extrude）**：先看 `worldAxisDirection`/`faceNormal`/`materialSide`/`estimatedRemoval` 与 `actualDirectionSource`/`actualDirectionVerified`/`labelReliable`/`labelVsGeometry`；实际方向以 `geometryEvidence`（前后质量属性体积+质心反算，`source=geometry_volume`）或 `volumeRemovedMm3`/`volumeAddedMm3`+边/剖面回读为准；`labelVsGeometry=conflict` 或 `labelReliable=false` 时禁止只信 `direction.actual`/`reverse` 标签（`directionSemantics` 给完整字段定义）。
@@ -118,7 +118,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 ### 兜底：本地 HTTP 桥
 
 仅回环 `http://127.0.0.1:<端口>`（默认 47901，见 `$SW_FORGE_HOME\tools\sw-forge-bridge\.bridge-port`）；CLI `sw` 或 `sw.ps1 -Up/-Reload`，别用 `pwsh -File sw.ps1 <op>` 连续调用。
-- 长 op 回 `pending:true`+`jobId` → `GET /job?jobId=…&wait=N` 取 `data.result`；先判 `pending` 再判 `ok`。**超时/绑定恢复固定顺序**：① `TIMEOUT`/`OPERATION_TIMEOUT` 先看 `status`（桥/文档/`progress_age_sec`）；② **回读实际效果再决定**：建模/清理类先 `inspect.treeHygiene`（孤儿草图、基准面、未引用参考几何）+ `status`，单 op 用 `inspect`/`list_edges` 等；批量看 `results[]`/`partial`/`stoppedEarly`/`remaining[]`，超时回包不等于没执行；③ 确认目标仍是同一件、且因外部 COM/重启出现 `SW_INSTANCE_MISMATCH` 后，带 `rebind_doc:true` **只续跑剩余**，禁止盲重发整批/原请求；④ 清理收尾回读 `orphanSketches=[]`。`save` 可带 `precheck:true`（失败 `SAVE_PRECHECK_FAILED`）。细节见 `references/com-interfaces.md`、`references/troubleshooting.md`。
+- 长 op 回 `pending:true`+`jobId` → `GET /job?jobId=…&wait=N` 取 `data.result`；先判 `pending` 再判 `ok`。**超时/绑定恢复固定顺序**：① `TIMEOUT`/`OPERATION_TIMEOUT` 先看 `status`（桥/文档/`progress_age_sec`），build 超时回包看 `completedSteps`/`createdFeatures`/`inProgressStep`；② **回读实际效果再决定**：建模/清理类先 `inspect.treeHygiene`（孤儿草图、基准面、未引用参考几何）+ `status`，单 op 用 `inspect`/`list_edges` 等；批量看 `results[]`/`partial`/`stoppedEarly`/`remaining[]`，超时回包不等于没执行；③ 确认目标仍是同一件、且因外部 COM/重启出现 `SW_INSTANCE_MISMATCH` 后，带 `rebind_doc:true` **只续跑剩余**，禁止盲重发整批/原请求；④ 清理收尾回读 `orphanSketches=[]`。**复杂看图件单批 ≤8 步**，每批及时 `save`；共享 SolidWorks 必须串行，写操作一律带 `doc`；超时后先回读已建部分再拆批续跑。`save` 可带 `precheck:true`（失败 `SAVE_PRECHECK_FAILED`）。细节见 `references/com-interfaces.md`、`references/troubleshooting.md`。
 - 同时只许一个实例碰 SW：第二个回 `INSTANCE_BUSY` → 连接器页「重新启动」；仍报清 `%TEMP%\sw_forge_mcp.lock` 的遗留 `python forge_mcp.py`。连接器页按钮不刷新是客户端差异。完整 PowerShell 示例与桥异常处理见 `references/com-interfaces.md`。
 
 ## 铁律（硬性）
@@ -130,7 +130,7 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 4. **关件必须点名**：`close` 只认 `doc`（或 `all:true`）；`delete:true` 只删 `$SW_FORGE_WORK\tests`，别处回 `NOT_TEST`。
 5. **临时零件只走 `dev_*`**，不许裸 `new`；`dev_new` 要 `purpose`，受试验预算闸（每窗 4 件/强开 2 次/遗留上限），被拦按提示 `dev_gate`，细则见 `references/troubleshooting.md`。
 6. **参数不确定就查源码/schema**：`Grep` 该 op 的 `args.get("…")` 或 `sw_describe_tool`；`capture` 的 `out_width/out_height/hide_refs/ref_kinds`、`materials.list_all` 只认 snake_case，`build` 步骤键是 `op`。
-7. **结果判读**：看 `{ok,data,ms}` 或 `{ok:false,code,message}`，出错先 `code` 再 `message`；`build` 内层失败外层直接 `ok:false`（`data` 带 `failedStep`/`rolled_back` 等）；写 op 看 `data.geom`，`geom.ok:false` 去 `inspect`；`FILE_LOCKED` 不重试；`SW_NOT_RUNNING`/`CHILD_DEAD` 按 `retryable`/`retry_hint`；**超时/结果未知先 `status` + `inspect.treeHygiene`/`inspect` 回读实际效果，确认目标后带 `rebind_doc:true` 只续跑剩余，禁止盲重发整批**；`view` 视角只认 9 个合法值；`save`/`export` 回执留 `sha256`；当前 `card_gate=on`。详见 `references/troubleshooting.md`、`references/delivery-verify.md`。
+7. **结果判读**：看 `{ok,data,ms}` 或 `{ok:false,code,message}`，出错先 `code` 再 `message`；`build` 内层失败外层直接 `ok:false`（`data` 带 `failedStep`/`rolled_back` 等）；写 op 看 `data.geom`，`geom.ok:false` 去 `inspect`；`FILE_LOCKED` 不重试；`SW_NOT_RUNNING`/`CHILD_DEAD` 按 `retryable`/`retry_hint`；**超时/结果未知先 `status` + `inspect.treeHygiene`/`inspect` 回读实际效果，确认目标后带 `rebind_doc:true` 只续跑剩余，禁止盲重发整批**；`view`/`capture` 视角统一只认 9 个合法值，非法值返回 `BAD_REQUEST` + 允许列表；非导出任务 `delivery_audit`/`present` 可传 `exportRequired:false` 把导出证据标 N/A；客户端遇忙 `CLIENT_BUSY_TIMEOUT` 带 `retryable:true`/`outcome:NOT_SUBMITTED`（未提交、可重试，与结果未知区分）；`save`/`export` 回执留 `sha256`；当前 `card_gate=on`。详见 `references/troubleshooting.md`、`references/delivery-verify.md`。
 8. **改代码后**：改 `packages\core\py\*.py` → `POST /reload`（或 `sw.ps1 -Reload`），下一次 op 自动重建子进程。**改桥本体 `tools\sw-forge-bridge\swd.py` 不归 reload 管**，必须 `sw.ps1 -Down` 再 `-Up`。`reload` 前看 `health.op.name`：有 job 在跑会回 409，不要 force、不要连发。reload 后先跑 `pwsh -NoProfile -File scripts\golden-regression.ps1`（六条链约 25 s），PASS 再继续。新 op 往 `ops_*.py` 加 `@op` 后跑 `python scripts\contract.py --sync`（`--check` 应回 OK）。细则见 `references/com-interfaces.md`。
 9. **每轮任务开工/收尾各打一条 `journal_mark {note:"…"}`**。
 

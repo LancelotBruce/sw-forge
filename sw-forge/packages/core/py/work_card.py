@@ -33,6 +33,12 @@
 `references`（图片/PDF 参考路径）。图片任务卡声明 `capabilities.vision="no"` 时，
 写操作会在视觉预检处被 `NEEDS_VISION` 拦住；缺省不阻塞老卡。
 
+可选（T46/T11，2027-01-01）：
+  · `drawingNominalMm`（`[x,y,z]` 或 `{x,y,z}` / `{length,width,height}`）：
+    图纸名义尺寸；回包带模型 bbox 时做独立核对，不允许用模型 bbox 反写名义尺寸。
+    可配 `drawingBboxToleranceMm`（默认 0.5 mm）。
+  · `unbuiltItems` / `pendingReview`：未建项单列待复核（不混进已完成特征清单）。
+
 口径：闸门只认卡，不猜意图；内部异常一律放行，只在回包里留一行备注——闸门
 自己不许把桥搞挂。
 """
@@ -65,6 +71,89 @@ _TEMPLATE = (
     '"features":["<特征名1>","<特征名2>"],"volumeMm3":0,"volumeTolPct":2,'
     '"bboxMm":[0,0,0],"note":"<本轮只改什么>"}'
 )
+
+
+def _triple(value):
+    """把 [x,y,z] 或 {x,y,z}/{length,width,height} 归一成三个 float；不合法返回 None。"""
+    if isinstance(value, (list, tuple)) and len(value) == 3:
+        try:
+            return [float(x) for x in value]
+        except (TypeError, ValueError):
+            return None
+    if isinstance(value, dict):
+        for keys in (("x", "y", "z"), ("xMm", "yMm", "zMm"),
+                     ("length", "width", "height"),
+                     ("lengthMm", "widthMm", "heightMm")):
+            if all(k in value for k in keys):
+                try:
+                    return [float(value[k]) for k in keys]
+                except (TypeError, ValueError):
+                    return None
+        size = value.get("size_mm") or value.get("sizeMm")
+        if isinstance(size, (list, tuple)) and len(size) == 3:
+            return _triple(size)
+    return None
+
+
+def _card_nominal_raw(card):
+    for key in ("drawingNominalMm", "drawingNominal", "drawingNominalSizeMm",
+                "drawingSizeMm"):
+        if key in card and card.get(key) is not None:
+            return key, card.get(key)
+    return None, None
+
+
+def _card_nominal(card):
+    _key, raw = _card_nominal_raw(card)
+    return _triple(raw)
+
+
+def _card_pending_items(card):
+    raw_items = []
+    for key in ("unbuiltItems", "pendingReview", "pendingItems", "notBuiltItems"):
+        val = card.get(key)
+        if val is None:
+            continue
+        if isinstance(val, (list, tuple)):
+            raw_items.extend(list(val))
+        else:
+            raw_items.append(val)
+    out = []
+    for raw in raw_items:
+        if isinstance(raw, str):
+            item, reason = raw.strip(), ""
+        elif isinstance(raw, dict):
+            item = str(raw.get("item") or raw.get("feature") or raw.get("name")
+                       or raw.get("title") or "").strip()
+            reason = str(raw.get("reason") or raw.get("note") or raw.get("issue") or "").strip()
+        else:
+            continue
+        if not item:
+            continue
+        out.append({"item": item, "reason": reason, "status": "pending_review"})
+    return out
+
+
+def _bbox_size_from_data(data):
+    """从回包 data 里取模型 bbox 尺寸 [x,y,z]；取不到返回 None（不猜）。"""
+    if not isinstance(data, dict):
+        return None
+    candidates = [data.get("bbox"), data.get("tightBboxMm"),
+                  data.get("bboxMm"), data.get("bbox_mm")]
+    for cand in candidates:
+        if isinstance(cand, dict):
+            size = _triple(cand.get("size_mm") or cand.get("sizeMm")
+                           or cand.get("size"))
+            if size is not None:
+                return size
+        if isinstance(cand, (list, tuple)) and len(cand) == 3:
+            size = _triple(cand)
+            if size is not None:
+                return size
+    return None
+
+
+_CARD_BBOX_TOL_MM = 0.5
 
 
 def mode() -> str:
@@ -147,6 +236,20 @@ def load(path: str):
     if "references" in card and card.get("references") is not None:
         if not isinstance(card.get("references"), (str, list, tuple)):
             problems.append("references 要是路径字符串或路径数组")
+    nominal_key, nominal_raw = _card_nominal_raw(card)
+    if nominal_key is not None and _triple(nominal_raw) is None:
+        problems.append("%s 要是 [x,y,z] 或 {x,y,z}/{length,width,height} 三个数" % nominal_key)
+    if "drawingBboxToleranceMm" in card and card.get("drawingBboxToleranceMm") is not None:
+        try:
+            if float(card.get("drawingBboxToleranceMm")) < 0:
+                problems.append("drawingBboxToleranceMm 不能为负数")
+        except (TypeError, ValueError):
+            problems.append("drawingBboxToleranceMm 要是数字")
+    for key in ("unbuiltItems", "pendingReview", "pendingItems", "notBuiltItems"):
+        if key in card and card.get(key) is not None:
+            val = card.get(key)
+            if not isinstance(val, (list, tuple, str, dict)):
+                problems.append("%s 要是数组/字符串/对象" % key)
     return card, problems
 
 
@@ -285,3 +388,50 @@ def end(ctx, reply) -> None:
                 report["fix"] = ("规范条 9：单实体零件出现多实体立即回滚该步；若确实要"
                                  "多实体，先改 %s 的 solidCount 再继续。" % report["card"])
     data["card"] = report
+    # T46/T11：未建项单列待复核；图纸名义尺寸 vs 模型 bbox 独立核对。
+    pending = _card_pending_items(card)
+    if pending:
+        report["pendingReview"] = pending
+        report["manualReviewRequired"] = True
+    nominal = _card_nominal(card)
+    if nominal is not None:
+        try:
+            tol = float(card.get("drawingBboxToleranceMm", _CARD_BBOX_TOL_MM))
+        except (TypeError, ValueError):
+            tol = _CARD_BBOX_TOL_MM
+        card_bbox = _triple(card.get("bboxMm"))
+        actual_bbox = _bbox_size_from_data(data)
+        check = {
+            "independentCheck": True,
+            "drawingNominalMm": nominal,
+            "modelBboxMm": actual_bbox,
+            "toleranceMm": tol,
+            "status": "pending",
+        }
+        if card_bbox is not None:
+            diffs = [round(card_bbox[i] - nominal[i], 3) for i in range(3)]
+            card_ok = max(abs(x) for x in diffs) <= tol
+            check["cardBboxMm"] = card_bbox
+            check["cardVsNominalDiffMm"] = diffs
+            check["cardMatchesNominal"] = card_ok
+            if not card_ok:
+                check["note"] = ("开工卡 bboxMm 与图纸名义尺寸不一致；以图纸标注为准，"
+                                 "不要用模型 bbox 反写图纸名义尺寸")
+        if actual_bbox is not None:
+            diffs = [round(actual_bbox[i] - nominal[i], 3) for i in range(3)]
+            max_diff = max(abs(x) for x in diffs)
+            ok = max_diff <= tol
+            check["modelVsNominalDiffMm"] = diffs
+            check["maxAbsDiffMm"] = round(max_diff, 3)
+            check["ok"] = ok
+            check["status"] = "ok" if ok else "mismatch"
+            if not ok:
+                msg = ("模型 bbox %s 与图纸名义尺寸 %s 不一致（最大差 %.2f mm > 容差 %.2f mm）；"
+                       "按独立核对口径单列复核，勿用模型 bbox 反写图纸名义尺寸"
+                       % (actual_bbox, nominal, max_diff, tol))
+                check["note"] = msg
+                report["ok"] = False
+                report.setdefault("warnings", []).append(msg)
+        elif check["status"] == "pending":
+            check["note"] = "本回包未携带模型 bbox（需 build/inspect 回读后再核对）"
+        report["drawingBboxCheck"] = check

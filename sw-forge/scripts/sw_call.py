@@ -258,8 +258,11 @@ def call_op(op, args=None, *, max_wait=240.0, base_url=None, http_timeout=300.0,
         return resp
     if busy:
         return {"ok": False, "code": "CLIENT_BUSY_TIMEOUT",
+                "outcome": "NOT_SUBMITTED", "submitted": False,
+                "retryable": True, "requires_outcome_check": False,
                 "busyRetries": busy, "lastBusy": last_busy,
-                "message": "等待桥空闲超时（%ss，重试 %d 次）；未提交新请求，请稍后用 status/job 回读"
+                "message": "等待桥空闲超时（%ss，重试 %d 次）；未提交新请求，"
+                           "可稍后重试（不会重复执行），也可先用 status/job 回读"
                            % (int(max_wait), busy)}
     return {"ok": False, "code": "CLIENT_WAIT_TIMEOUT",
             "message": "等待桥响应超时（%ss）" % int(max_wait)}
