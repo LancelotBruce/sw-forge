@@ -9,8 +9,11 @@ SLIM_SYMBOL = "✂"
 SLIM_LABEL = "已优化"
 
 # 工具叶名称 -> 优化说明（同文件内拆私有辅助函数，对外行为不变）
-# 只保留“纯内部整理、未新增功能”的工具；有功能更新的工具回到未优化状态，不打金框。
+# 金框口径：只给“已知干净/已做过整理”的工具；未确认干净的不打。
+# 后续若再叠加新功能或临时补丁，先去掉金框；重新整理验证后再加回。
 SLIMMED_TOOLS = {
+    "sw_dwg_dimension": "drawing_dimension 拆出视图解析、目标校验与文字落点辅助函数；"
+                        "_dwg_target 拆出 _dwg_target_point 并收紧点选口径",
     "sw_dwg_annotate": "drawing_merge_diameter_annotations 拆出显示尺寸收集与分组辅助函数",
     "sw_dwg_view": "_auto_layout_views 拆出标准视图排版与网格排版辅助函数",
 }
