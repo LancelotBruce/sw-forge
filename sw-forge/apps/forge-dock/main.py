@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -1225,6 +1226,17 @@ class ForgeDockWindow(QMainWindow):
         self._timer.setInterval(5000)
         self._timer.timeout.connect(self.refresh_all)
         self._timer.start()
+        self._bridge_activity_state = "offline"
+        self._bridge_activity_color = theme.COLORS["muted"]
+        self._bridge_activity_polling = False
+        self._bridge_breath_phase = 0.0
+        self._bridge_breath_timer = QTimer(self)
+        self._bridge_breath_timer.setInterval(70)
+        self._bridge_breath_timer.timeout.connect(self._tick_bridge_breath)
+        self._bridge_activity_timer = QTimer(self)
+        self._bridge_activity_timer.setInterval(1200)
+        self._bridge_activity_timer.timeout.connect(self._poll_bridge_activity)
+        self._bridge_activity_timer.start()
         self._monitor_timer = QTimer(self)
         self._monitor_timer.setInterval(1000)
         self._monitor_timer.timeout.connect(self.poll_monitor)
@@ -1368,8 +1380,7 @@ class ForgeDockWindow(QMainWindow):
         text_box.addWidget(s)
         brand.addLayout(text_box)
         top.addLayout(brand)
-        top.addStretch(1)
-
+        top.addSpacing(8)
         self.side_dot = QLabel("●")
         self.side_dot.setStyleSheet("color: #8EA3C2; font-size: 11px;")
         top.addWidget(self.side_dot)
@@ -1383,6 +1394,7 @@ class ForgeDockWindow(QMainWindow):
         self.side_bridge_btn.clicked.connect(self.on_start_bridge)
         self.side_bridge_btn.hide()
         top.addWidget(self.side_bridge_btn)
+        top.addStretch(1)
         sep = QFrame()
         sep.setObjectName("topbarSep")
         sep.setFixedSize(1, 22)
@@ -2932,9 +2944,15 @@ class ForgeDockWindow(QMainWindow):
 
     def _build_agents_page(self) -> QWidget:
         page = QWidget()
-        outer = QVBoxLayout(page)
+        outer = QHBoxLayout(page)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
+
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(8)
+        splitter.setStyleSheet("QSplitter::handle { background: transparent; }")
+        outer.addWidget(splitter)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -2944,14 +2962,16 @@ class ForgeDockWindow(QMainWindow):
             "QScrollArea { background: transparent; border: none; }"
             "QScrollArea > QWidget > QWidget { background: transparent; }"
         )
+        scroll.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
         scroll.viewport().setAutoFillBackground(False)
         content = QWidget()
         content.setObjectName("agentScrollContent")
         content.setStyleSheet("#agentScrollContent { background: transparent; }")
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(0, 0, 6, 0)
+        layout.setContentsMargins(0, 0, 4, 0)
         layout.setSpacing(12)
-        outer.addWidget(scroll)
+        scroll.setWidget(content)
+        splitter.addWidget(scroll)
 
         hero = QFrame()
         hero.setObjectName("card")
@@ -2971,6 +2991,7 @@ class ForgeDockWindow(QMainWindow):
         self.agent_summary.setWordWrap(True)
         hv.addWidget(self.agent_summary)
         self.agent_sub = _muted("状态由宿主进程扫描 + MCP 心跳探针 + 配置历史判定；切换分两步：先断开当前占用，再选择目标。")
+        self.agent_sub.setWordWrap(True)
         hv.addWidget(self.agent_sub)
         ctrl = QHBoxLayout()
         self.agent_refresh_btn = _button("重新探测", ghost=True)
@@ -3018,9 +3039,14 @@ class ForgeDockWindow(QMainWindow):
             "空闲时可用「恢复默认」让上次连接的 Agent 接管。「关闭连接」会终止该 Agent 的全部 SW Forge MCP 进程。"
         ))
         layout.addWidget(note)
-        layout.addWidget(self._build_guide_card())
         layout.addStretch(1)
-        scroll.setWidget(content)
+
+        guide_card = self._build_guide_card()
+        guide_card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        splitter.addWidget(guide_card)
+        splitter.setStretchFactor(0, 6)
+        splitter.setStretchFactor(1, 5)
+        splitter.setSizes([330, 270])
 
         self._render_agent_state({})
         return page
@@ -3036,25 +3062,32 @@ class ForgeDockWindow(QMainWindow):
         head.setSpacing(10)
         head.addWidget(_section_title("工作站安装教程"))
         head.addStretch(1)
+        gv.addLayout(head)
+
+        tools = QHBoxLayout()
+        tools.setSpacing(8)
         self.guide_combo = QComboBox()
-        self.guide_combo.setFixedWidth(220)
+        self.guide_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.guide_combo.setMinimumWidth(100)
         for item in workstation_guides.list_guides():
             self.guide_combo.addItem(item["combo_text"], item["id"])
         self.guide_combo.currentIndexChanged.connect(self._on_guide_changed)
-        head.addWidget(self.guide_combo)
+        tools.addWidget(self.guide_combo, 1)
         self.guide_open_btn = _button("打开原文档", ghost=True)
         self.guide_open_btn.setMinimumHeight(32)
         self.guide_open_btn.clicked.connect(self._on_guide_open)
-        head.addWidget(self.guide_open_btn)
-        gv.addLayout(head)
+        tools.addWidget(self.guide_open_btn)
+        gv.addLayout(tools)
 
         self.guide_status = _muted("选择工作站，查看首次接入 SW Forge 的完整步骤。")
+        self.guide_status.setWordWrap(True)
         gv.addWidget(self.guide_status)
 
         self.guide_view = QTextBrowser()
         self.guide_view.setOpenExternalLinks(True)
         self.guide_view.setFrameShape(QFrame.NoFrame)
-        self.guide_view.setMinimumHeight(460)
+        self.guide_view.setMinimumHeight(300)
+        self.guide_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.guide_view.setStyleSheet(
             "QTextBrowser { background: #0D1728; border: 1px solid #23324D;"
             " border-radius: 10px; padding: 10px 14px; color: #DCE7F5;"
@@ -5295,6 +5328,101 @@ class ForgeDockWindow(QMainWindow):
             return ("已装技能", "%s 技能已就绪 · 未检测到 Agent 连接" % labels, "warn")
         return ("未接入", "未检测到 Agent 连接；可在设置页查看各宿主技能目录", "warn")
 
+    @staticmethod
+    def _bridge_activity_info(health):
+        if not health:
+            return "offline", "桥：离线", "未检测到本地桥", theme.COLORS["err"]
+        if not isinstance(health, dict):
+            health = {}
+        op = health.get("op") if isinstance(health.get("op"), dict) else {}
+        lease = health.get("lease") if isinstance(health.get("lease"), dict) else {}
+        op_name = str(op.get("name") or "").strip()
+        if not op_name:
+            jobs = health.get("jobs") if isinstance(health.get("jobs"), dict) else {}
+            active = jobs.get("active") if isinstance(jobs.get("active"), dict) else {}
+            op_name = str(active.get("op") or "").strip()
+        if op_name:
+            try:
+                elapsed_s = float(op.get("elapsedSec"))
+            except (TypeError, ValueError):
+                elapsed_s = None
+            tip = "本地桥正在执行 %s" % op_name
+            if elapsed_s is not None:
+                tip += " · 已运行 %.1f 秒" % elapsed_s
+            if op.get("progress_stalled"):
+                tip += " · 长时间无新输出，但仍在运行"
+            tip += " · 同时只接受一个 op，其他请求会收到 BUSY"
+            shown_name = op_name if len(op_name) <= 24 else op_name[:23] + "…"
+            return "busy", "桥：正在活动 · %s" % shown_name, tip, theme.COLORS["warn"]
+        if lease.get("active"):
+            holder = str(lease.get("holder") or "未命名会话").strip() or "未命名会话"
+            try:
+                remain = float(lease.get("remainingSec") or 0.0)
+            except (TypeError, ValueError):
+                remain = 0.0
+            tip = "本地桥已被 %s 短时预约" % holder
+            if remain > 0:
+                tip += " · 剩余 %.1f 秒" % remain
+            tip += " · 预约期间其他 op 请求会收到 BUSY"
+            shown_holder = holder if len(holder) <= 20 else holder[:19] + "…"
+            return "lease", "桥：已预约 · %s" % shown_holder, tip, theme.COLORS["accent2"]
+        ops = health.get("opCount")
+        label = "桥：在线"
+        if ops not in (None, ""):
+            label += " · %s ops" % ops
+        tip = "本地桥空闲，等待调用"
+        if ops not in (None, ""):
+            tip += " · 累计 %s 次 op" % ops
+        return "idle", label, tip, theme.COLORS["ok"]
+
+    def _apply_bridge_activity_health(self, health):
+        state, label, tip, color = self._bridge_activity_info(health)
+        self._bridge_activity_state = state
+        self._bridge_activity_color = color
+        self.side_bridge.setText(label)
+        self.side_bridge.setToolTip(tip)
+        self.side_dot.setToolTip(tip)
+        if state in ("busy", "lease"):
+            self.side_bridge.setStyleSheet("font-size: 12px; font-weight: 700; color: %s;" % color)
+            if not self._bridge_breath_timer.isActive():
+                self._bridge_breath_phase = 0.0
+                self._bridge_breath_timer.start()
+            self._tick_bridge_breath()
+            return
+        self._bridge_breath_timer.stop()
+        self.side_dot.setStyleSheet("color: %s; font-size: 11px;" % color)
+        self.side_bridge.setStyleSheet("font-size: 12px; font-weight: 600;")
+
+    def _tick_bridge_breath(self):
+        if self._bridge_activity_state not in ("busy", "lease"):
+            self._bridge_breath_timer.stop()
+            return
+        self._bridge_breath_phase = (self._bridge_breath_phase + 0.22) % (2.0 * math.pi)
+        level = 0.30 + 0.70 * ((math.sin(self._bridge_breath_phase) + 1.0) / 2.0)
+        base = QColor(self._bridge_activity_color)
+        bg = QColor(theme.COLORS["bg"])
+        r = int(round(bg.red() + (base.red() - bg.red()) * level))
+        g = int(round(bg.green() + (base.green() - bg.green()) * level))
+        b = int(round(bg.blue() + (base.blue() - bg.blue()) * level))
+        self.side_dot.setStyleSheet("color: #%02X%02X%02X; font-size: 12px;" % (r, g, b))
+
+    def _poll_bridge_activity(self):
+        if self._bridge_activity_polling:
+            return
+        self._bridge_activity_polling = True
+
+        def work():
+            return backend.BridgeClient().health(timeout=0.25)
+
+        def done(health):
+            self._bridge_activity_polling = False
+            self._apply_bridge_activity_health(health)
+
+        def failed(_message):
+            self._bridge_activity_polling = False
+
+        self.run_async(work, done, failed)
+
     def _apply_state(self, state: dict):
         h = state.get("health")
         cfg = state.get("settings") or {}
@@ -5314,16 +5442,14 @@ class ForgeDockWindow(QMainWindow):
             if pid not in (None, ""):
                 extra += " · PID %s" % pid
             self.card_bridge.set_state("在线", "127.0.0.1:%s%s" % (port, extra), "ok")
-            self.side_dot.setStyleSheet("color: %s; font-size: 11px;" % theme.COLORS["ok"])
-            self.side_bridge.setText("桥：在线 · %s ops" % op_count)
+            self._apply_bridge_activity_health(h)
             self._bridge_starting = False
         else:
             self._bridge_online = False
             self._bridge_op_count = None
             self.client.port = None
             self.card_bridge.set_state("离线", "未检测到本地桥；点击「一键启动本地桥」即可拉起", "err")
-            self.side_dot.setStyleSheet("color: %s; font-size: 11px;" % theme.COLORS["err"])
-            self.side_bridge.setText("桥：离线")
+            self._apply_bridge_activity_health(None)
         self._sync_bridge_actions()
 
         sw_running = bool(state.get("sw"))
