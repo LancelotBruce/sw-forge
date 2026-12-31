@@ -132,7 +132,8 @@ def check_overview():
     assert ov["ok"] is True and ov["view"] == "overview"
     assert len(ov["layers"]) == len(arch["packages"]) == 6
     assert len(ov["packages"]) == len(pkg["packages"]) == 8
-    assert ov["totalLeaves"] == arch["totalLeaves"] == 408
+    assert ov["totalLeaves"] == arch["totalLeaves"] == len(all_leaves(arch))
+    assert arch["totalLeaves"] >= 408
     assert ov["counts"]["layers"] == 6 and ov["counts"]["packages"] == 8
     for layer in ov["layers"]:
         ui = layer.get("_ui") or {}

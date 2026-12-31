@@ -3634,7 +3634,7 @@
   "shLayer": {
     "source": "packages/core/py/sh_layer_map.py",
     "counts": {
-      "generic": 51,
+      "generic": 61,
       "business": 22,
       "data": 8,
       "pkgInit": 1,
@@ -3665,6 +3665,11 @@
         "name": "body_probe",
         "category": "generic",
         "note": "实体几何探针"
+      },
+      {
+        "name": "build_impl",
+        "category": "generic",
+        "note": "build 建模步骤编排（按流程拆分）"
       },
       {
         "name": "build_spec",
@@ -3707,6 +3712,16 @@
         "note": "verify_delivery 交付核验编排（按流程拆分）"
       },
       {
+        "name": "dev_close_impl",
+        "category": "generic",
+        "note": "dev_close 测试件关闭清理编排（按流程拆分）"
+      },
+      {
+        "name": "dev_new_impl",
+        "category": "generic",
+        "note": "dev_new 测试件新建与预算闸编排（按流程拆分）"
+      },
+      {
         "name": "dfm_profiles",
         "category": "business",
         "note": "DFM 判定档位"
@@ -3747,6 +3762,11 @@
         "note": "inspect 只读采集辅助（按节拆分）"
       },
       {
+        "name": "doc_new_impl",
+        "category": "generic",
+        "note": "new 新建并命名落盘编排（按流程拆分）"
+      },
+      {
         "name": "doc_open_impl",
         "category": "generic",
         "note": "open 文档打开编排（按流程拆分）"
@@ -3780,6 +3800,11 @@
         "name": "drawing_dim_text",
         "category": "business",
         "note": "尺寸数值到标注文本的格式化"
+      },
+      {
+        "name": "drawing_export_impl",
+        "category": "generic",
+        "note": "drawing_export 工程图导出编排（按流程拆分）"
       },
       {
         "name": "drawing_layout_fit",
@@ -3922,6 +3947,11 @@
         "note": "feat_mirror 实体镜像编排（按流程拆分）"
       },
       {
+        "name": "motion_impl",
+        "category": "generic",
+        "note": "motion 运动算例分发编排（按流程拆分）"
+      },
+      {
         "name": "op_semantics",
         "category": "data",
         "note": "op 语义表（契约第三段）"
@@ -3977,6 +4007,11 @@
         "note": "feat_rib 筋特征编排（按流程拆分）"
       },
       {
+        "name": "section_impl",
+        "category": "generic",
+        "note": "section 剖面视图编排（按流程拆分）"
+      },
+      {
         "name": "selection_guard",
         "category": "generic",
         "note": "选择集护栏"
@@ -3997,9 +4032,19 @@
         "note": "视图截图"
       },
       {
+        "name": "sketch_face_impl",
+        "category": "generic",
+        "note": "sketch_face 实体面草图编排（按流程拆分）"
+      },
+      {
         "name": "sketch_gate",
         "category": "business",
         "note": "草图约束与固定关系校验"
+      },
+      {
+        "name": "sketch_info_impl",
+        "category": "generic",
+        "note": "sketch_info 草图只读回读编排（按流程拆分）"
       },
       {
         "name": "spatial",
@@ -4010,6 +4055,11 @@
         "name": "split_line_impl",
         "category": "generic",
         "note": "feat_split_line 分割线编排（按流程拆分）"
+      },
+      {
+        "name": "status_impl",
+        "category": "generic",
+        "note": "status 链路与文档状态汇总编排（按流程拆分）"
       },
       {
         "name": "support_levels",

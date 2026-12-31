@@ -31,6 +31,9 @@ from doc_helpers import (
 )
 import doc_open_impl
 import doc_close_impl
+import build_impl
+import status_impl
+import doc_new_impl
 
 OPS, op = make_op_registry()
 
@@ -64,48 +67,15 @@ def status(args):
     现在堆了几个文档"，而 census 要人主动去调。status 是每次开工第一个调的
     工具，把账挂在这儿才有可能被看见。
     """
-    st = sw_com.get_status()
-    data = {
-        "bridge": "ok",
-        "python": platform.python_version(),
-        "sw": "运行中" if st.running else "未连接",
-    }
-    if st.document:
-        data["document"] = st.document
-    if st.extra:
-        data["instance"] = st.extra
-    if st.error:
-        data["notes"] = st.error
-
-    # SW 在跑就把文档账一起报上来；连不上时这一节不该让 status 整个失败
-    if st.running:
-        try:
-            sw = sw_com.connect()
-            # S5/G3：给 doctor --live / 健康诊断用的主机版本门禁快照；只读
-            try:
-                data["hostVersion"] = capabilities.evaluate(capabilities._read_revision(sw))
-            except Exception as exc:  # noqa: BLE001
-                data["hostVersionError"] = "%s: %s" % (type(exc).__name__, exc)
-            census = _doc_census(sw, with_meta=True)
-            data["documents"] = census["documents"]
-            data["docCount"] = census["total"]
-            data["mine"] = census["mine"]
-            data["memoryMb"] = census["memoryMb"]
-            # T60：status 顺带回活动文档的 Body 清单/重叠提示，只读且失败不阻断 status
-            try:
-                active_doc = sw_com.active_doc_or_none(sw)
-                if active_doc is not None:
-                    manifest = body_probe.body_manifest(active_doc)
-                    data["activeDoc"] = sw_com.doc_title(active_doc)
-                    data["bodies"] = manifest["bodies"]
-                    data["bodyCount"] = manifest["bodyCount"]
-                    data["overlapPairs"] = manifest["overlapPairs"]
-                    data["bodySummaryHint"] = manifest["summaryHint"]
-            except Exception as exc:  # noqa: BLE001
-                data["bodyManifestError"] = "%s: %s" % (type(exc).__name__, exc)
-        except Exception as exc:  # noqa: BLE001
-            data["censusError"] = "%s: %s" % (type(exc).__name__, exc)
-    return data
+    return status_impl.run(
+        args,
+        _doc_census=_doc_census,
+        body_probe=body_probe,
+        capabilities=capabilities,
+        platform=platform,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=1a445bfb impl=packages/core/py/status_impl.py=ebf5d4a6
 
 _UNITS_ARGS = {
     "doc", "linear", "linearUnit", "linear_unit", "angular", "angularUnit", "angular_unit",
@@ -225,82 +195,23 @@ def new(args):
     ACTIVE_DOC_UNCHANGED，不新建空壳、不切换活动文档；确要覆盖传 overwrite=true
     （旧文件先备份到 backupPath / 同目录 .bak-时间戳）。
     """
-    _check_args(args, _NEW_ARGS, "new")
-    sw = _sw(args)
-    kind = str(args.get("type") or "part").strip().lower()
-    name = _doc_name(args)
-
-    if name:
-        folder = _out_dir(args)
-        target = _doc_target_path(name, folder, kind)
-        overwrite = bool(args.get("overwrite", False))
-        backup_arg = args.get("backupPath")
-        if backup_arg is None:
-            backup_arg = args.get("backup_path")
-        if os.path.exists(target):
-            if os.path.isdir(target):
-                raise sw_com.SwError("FILE_EXISTS：目标路径是目录，不是可写的零件文件：%s；未新建文档。" % target)
-            if not overwrite:
-                raise _new_file_exists_error(sw, target, kind)
-            backup_path = _backup_target_path(target, backup_arg)
-            if os.path.abspath(backup_path) == os.path.abspath(target):
-                raise sw_com.SwError("BAD_REQUEST：backupPath 不能与目标文件路径相同：%s；原文件未动、未新建文档。" % target)
-            if os.path.exists(backup_path):
-                raise sw_com.SwError(
-                    "FILE_EXISTS：备份路径已存在 %s；原文件未动、未新建文档，请换 backupPath 或先移走备份。" % backup_path)
-            try:
-                import shutil
-                os.makedirs(os.path.dirname(backup_path) or ".", exist_ok=True)
-                shutil.move(target, backup_path)
-            except Exception as exc:  # noqa: BLE001
-                raise sw_com.SwError(
-                    "BACKUP_FAILED：无法把已存在文件移到备份路径 %s（%s: %s）；"
-                    "原文件未动、未新建文档、活动文档未变。"
-                    % (backup_path, type(exc).__name__, exc))
-        else:
-            backup_path = None
-        try:
-            res = sw_com.new_document(sw, kind=kind, template=str(args.get("template") or ""))
-            out = _attach_name(sw, res, name, folder, kind=kind)
-        except Exception:
-            # 覆盖前已把旧文件移走：本次新建/落盘失败时尽力把旧文件还原回原位
-            if backup_path and os.path.exists(backup_path) and not os.path.exists(target):
-                try:
-                    import shutil
-                    shutil.move(backup_path, target)
-                except Exception:  # noqa: BLE001
-                    pass
-            raise
-        if backup_path:
-            out["backupPath"] = backup_path
-            out["overwritten"] = True
-        _forget_binding(out.get("path") or "")
-        return out
-
-    # 护栏：agent 循环里反复调 new 会在 SW 里堆出一排"零件N"空壳，关都关不完。
-    # 当前文档若正是同类型、未保存、无实体的空壳，直接复用；要强制新建传 force=true。
-    if not bool(args.get("force", False)):
-        want = {"part": sw_com.SW_DOC_PART,
-                "assembly": sw_com.SW_DOC_ASSEMBLY,
-                "drawing": sw_com.SW_DOC_DRAWING}.get(kind)
-        cur = getattr(sw, "ActiveDoc", None)
-        if (want is not None and cur is not None
-                and not sw_com.doc_path(cur)
-                and sw_com._doc_type(cur) == want
-                and _solid_count(cur) == 0):
-            sw_com._clear_selection(cur)
-            return {
-                "ok": True,
-                "reused": True,
-                "kind": kind,
-                "title": sw_com.doc_title(cur),
-                "path": "",
-                "type": sw_com.DOC_TYPE_NAMES.get(want, "未知"),
-                "untitled": True,
-                "note": "复用当前空白文档；要强制再建一个传 force=true",
-            }
-
-    return sw_com.new_document(sw, kind=kind, template=str(args.get("template") or ""))
+    return doc_new_impl.run(
+        args,
+        _NEW_ARGS=_NEW_ARGS,
+        _attach_name=_attach_name,
+        _backup_target_path=_backup_target_path,
+        _check_args=_check_args,
+        _doc_name=_doc_name,
+        _doc_target_path=_doc_target_path,
+        _forget_binding=_forget_binding,
+        _new_file_exists_error=_new_file_exists_error,
+        _out_dir=_out_dir,
+        _solid_count=_solid_count,
+        _sw=_sw,
+        os=os,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=21b4e2cc impl=packages/core/py/doc_new_impl.py=46117b87
 
 @op
 def open(args):
@@ -379,23 +290,13 @@ def census(args):
 
 @op
 def build(args):
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-    steps = args.get("steps") or []
-    result = sw_com.build(doc, steps, atomic=bool(args.get("atomic", True)))
-    # sw_feature.build 用 {ok:false, error, failedStep, rolled_back, ...} 报告失败；
-    # 不能把它当成功 data 交回桥层包装成外层 ok:true——调用方/日志/几何断言
-    # 会误判建模成功，真实失败原因也被吞。转成 SwError 让外层透传 code/message，
-    # 同时把完整失败报告留在 data 里供排查与回滚核对。
-    if isinstance(result, dict) and result.get("ok") is False:
-        text = str(result.get("error") or "BUILD_FAILED：建模步骤失败").strip()
-        code, sep, message = text.partition("：")
-        if not sep or not code.strip():
-            text = "BUILD_FAILED：%s" % (message or text)
-        err = sw_com.SwError(text)
-        err.data = result
-        raise err
-    return result
+    return build_impl.run(
+        args,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=ddf05424 impl=packages/core/py/build_impl.py=aa3af77e
 
 @op
 def doc_tree(args):

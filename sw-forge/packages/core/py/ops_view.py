@@ -16,6 +16,7 @@ from sw_forge_runtime import _sw, _target_doc, log
 from doc_helpers import _abs_path, _out_dir, _safe_stem, make_op_registry
 import capture_impl
 import view_impl
+import section_impl
 
 OPS, op = make_op_registry()
 
@@ -503,9 +504,13 @@ def section(args):
       · 只想出一张带剖面的图就走 `view`/`capture` 的 `section` 参数（自动开、
         拍、关并恢复视角）；单独调本 op 时记得自己 `remove:true`。
     """
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-    return sw_com.section_view(doc, args)
+    return section_impl.run(
+        args,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=639af912 impl=packages/core/py/section_impl.py=bda4eeaf
 
 def _solid_face_total(doc, limit: int = 10_000_000) -> int:
     """轻量数实体总面数（只读 GetFaceCount，不遍历 GetFaces/面材质）。"""

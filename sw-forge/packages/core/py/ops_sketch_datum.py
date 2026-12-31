@@ -7,6 +7,7 @@
 import sw_com
 from sw_forge_runtime import _need, _sw, _target_doc
 from doc_helpers import make_op_registry
+import sketch_face_impl
 
 OPS, op = make_op_registry()
 
@@ -179,23 +180,13 @@ def sketch_face(args):
     回包同给 coords_mode、coordinate_map（每点的 input / sketch_local_mm / model_mm）；
     spatialFrame.origin_mm 是实际草图原点，面心另见 face_center_mm / face_frame.origin_mm。
     """
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-    point = args.get("face_point_mm")
-    normal = args.get("face_normal")
-    if point is not None:
-        sw_com._point(point)  # 只校验格式（_point 会换成米，这里要的是 mm 原值）
-    if normal is not None:
-        sw_com._point(normal)
-    return sw_com.sketch_on_face(
-        doc,
-        point_mm=point,
-        normal=normal,
-        entities=args.get("entities") or [],
-        constraints=args.get("constraints") or None,
-        dimensions=args.get("dimensions") or None,
-        coords=args.get("coords"),
+    return sketch_face_impl.run(
+        args,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        sw_com=sw_com,
     )
+    # 2027-01-01 已进行优化 fp=ee4ed38d impl=packages/core/py/sketch_face_impl.py=9d24fccc
 
 @op
 def ref_geometry(args):
