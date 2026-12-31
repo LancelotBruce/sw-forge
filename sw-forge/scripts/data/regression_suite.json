@@ -11,7 +11,9 @@
   "timeouts": {
     "regression_deep_fingerprint.py": 900,
     "regression_feat_rib_live.py": 600,
-    "regression_hole_wizard_q3.py": 900,
+    "regression_hole_wizard_q3_cbcs.py": 600,
+    "regression_hole_wizard_q3_356.py": 600,
+    "regression_hole_wizard_q3_override.py": 400,
     "regression_motion_planetary.py": 900,
     "regression_t30_three_slices_live.py": 600
   },
@@ -22,7 +24,10 @@
     "regression_com_interfaces.py",
     "regression_deep_fingerprint.py",
     "regression_feat_rib_live.py",
-    "regression_hole_wizard_q3.py",
+    "regression_hole_wizard_q3_cbcs.py",
+    "regression_hole_wizard_q3_356.py",
+    "regression_hole_wizard_q3_override.py",
+    "regression_hole_wizard_q3_guard.py",
     "regression_io_adapters.py",
     "regression_motion_linear_avi.py",
     "regression_motion_planetary.py",
@@ -33,7 +38,10 @@
   ],
   "manual": [],
   "notes": {
-    "regression_hole_wizard_q3.py": "实机跑工具箱孔向导，单轮 >150s；缺实机时提前报 SolidWorks 未连接",
+    "regression_hole_wizard_q3_cbcs.py": "实机跑工具箱孔向导 6 个 HoleWzd，单次约 50s；缺实机时提前报 SolidWorks 未连接",
+    "regression_hole_wizard_q3_356.py": "实机跑普通孔 356/357/355 共 7 个 HoleWzd，单次约 50s",
+    "regression_hole_wizard_q3_override.py": "实机跑覆盖/配合 4 个 HoleWzd",
+    "regression_hole_wizard_q3_guard.py": "非法入参与几何回落，不建 HoleWzd，通常 300s 内",
     "regression_assembly_motion.py": "报 BLOCKED（实机前置不满足），需开着 SolidWorks + 装配样本",
     "regression_motion_linear_avi.py": "PRECONDITION_FAIL 缺测试零件 支座_带筋座_v1.SLDPRT，需样本就位"
   }
