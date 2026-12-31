@@ -3466,7 +3466,7 @@ class ForgeDockWindow(QMainWindow):
             "<span style='color:#5AA7FF'>●</span> op-only　"
             "<span style='color:#8EA3C2'>●</span> experimental / 版本不适配　"
             "<span style='color:#A78BFA'>●</span> MCP　"
-            "<span style='color:#FFD166'>✂</span> 已瘦身"
+            "<span style='color:#FFD166'>✂</span> 已优化"
         )
         self.tree_legend_pkg.setStyleSheet("font-size: 11px; color: #B9C8DF;")
         row2.addWidget(self.tree_legend_pkg)
@@ -3477,7 +3477,7 @@ class ForgeDockWindow(QMainWindow):
             "<span style='color:#42D392'>●</span> 工具　"
             "<span style='color:#FF9E3D'>●</span> beta 工具　"
             "<span style='color:#8EA3C2'>●</span> 契约段　"
-            "<span style='color:#FFD166'>✂</span> 已瘦身"
+            "<span style='color:#FFD166'>✂</span> 已优化"
         )
         self.tree_legend_arch.setStyleSheet("font-size: 11px; color: #B9C8DF;")
         self.tree_legend_arch.setToolTip(
@@ -4051,9 +4051,11 @@ class ForgeDockWindow(QMainWindow):
         form = "注册工具" if leaf.get("registered") else "op-only"
         slim_html = ""
         if leaf.get("slim"):
-            slim_html = ("<span style='color:#FFD166'>　%s 已瘦身</span>"
+            slim_html = ("<span style='color:#FFD166; border:1px solid #FFD166; border-radius:4px;"
+                         " padding:0 4px'>　%s %s</span>"
                          "<span style='color:#8EA3C2'>（%s）</span>"
-                         % (html_escape(slim_marks.SLIM_SYMBOL), html_escape(leaf["slim"])))
+                         % (html_escape(slim_marks.SLIM_SYMBOL), html_escape(slim_marks.SLIM_LABEL),
+                            html_escape(leaf["slim"])))
         st = skilltree.LEAF_STYLES.get(leaf.get("status"), skilltree.LEAF_STYLES["stable"])
         usage_html = ""
         if heat_active and hasattr(self, "tree_canvas"):

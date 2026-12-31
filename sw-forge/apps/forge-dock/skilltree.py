@@ -2149,7 +2149,7 @@ class SkillTreeCanvas(QWidget):
                 badge_w = self._heat_badge_width(count) + 4
         slim_w = 0.0
         if leaf.get("slim"):
-            slim_w = QFontMetrics(self._f_slim).horizontalAdvance(slim_marks.SLIM_SYMBOL) + 5
+            slim_w = QFontMetrics(self._f_slim).horizontalAdvance(slim_marks.SLIM_SYMBOL) + 12
         return float(min(max_w, 22 + tw + tag_w + badge_w + slim_w + 9))
 
     # ---------------------------------------------------------------- paint helpers
@@ -2583,11 +2583,11 @@ class SkillTreeCanvas(QWidget):
             self._text(p, tag_rect, leaf["tag"], self._f_tag, tag_color, Qt.AlignVCenter | Qt.AlignRight)
             right = tag_rect.left() - 2
         if leaf.get("slim"):
-            slim_w = QFontMetrics(self._f_slim).horizontalAdvance(slim_marks.SLIM_SYMBOL) + 5
-            slim_rect = QRectF(right - slim_w, rect.top() + 2, slim_w, rect.height() - 4)
-            self._text(p, slim_rect, slim_marks.SLIM_SYMBOL, self._f_slim, "#FFD166",
-                       Qt.AlignVCenter | Qt.AlignRight)
-            right = slim_rect.left() - 1
+            slim_w = QFontMetrics(self._f_slim).horizontalAdvance(slim_marks.SLIM_SYMBOL) + 12
+            slim_rect = QRectF(right - slim_w, rect.top() + 4, slim_w, rect.height() - 8)
+            self._rounded(p, slim_rect, 4, "#3A2E10", QColor("#FFD166"), 1.0)
+            self._text(p, slim_rect, slim_marks.SLIM_SYMBOL, self._f_slim, "#FFD166", Qt.AlignCenter)
+            right = slim_rect.left() - 3
         name_rect = QRectF(name_left, rect.top() + 2, max(20.0, right - name_left), rect.height() - 4)
         name = self._elide(leaf["name"], self._f_leaf, name_rect.width())
         self._text(p, name_rect, name, self._f_leaf, "#FFFFFF" if is_hover else name_color)
@@ -2640,7 +2640,8 @@ class SkillTreeCanvas(QWidget):
                 "等级: %s" % leaf["level"],
             ]
             if leaf.get("slim"):
-                tip_lines.append("瘦身: %s 已瘦身（%s）" % (slim_marks.SLIM_SYMBOL, leaf["slim"]))
+                tip_lines.append("优化: %s %s（%s）" % (
+                    slim_marks.SLIM_SYMBOL, slim_marks.SLIM_LABEL, leaf["slim"]))
             tip_lines += [
                 "分类: %s / %s" % (pkg_badge, leaf.get("branch", "")),
                 ("说明: " + leaf["doc"]) if leaf["doc"] else "说明: —",

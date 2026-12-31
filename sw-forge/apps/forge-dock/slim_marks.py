@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
-"""开发进度视图里的“已瘦身”标记。
+"""开发进度视图里的“已优化”标记。
 
 只做展示层标注，不影响 op 注册、参数或返回结构。
 """
 from __future__ import annotations
 
 SLIM_SYMBOL = "✂"
+SLIM_LABEL = "已优化"
 
-# 工具叶名称 -> 瘦身说明（同文件内拆私有辅助函数，对外行为不变）
+# 工具叶名称 -> 优化说明（同文件内拆私有辅助函数，对外行为不变）
 SLIMMED_TOOLS = {
     "sw_dwg_pick": "_dwg_target 拆出 _dwg_target_point，并复用射线命中距离计算",
     "sw_dwg_dimension": "drawing_dimension 拆出视图解析、目标校验与文字落点辅助函数",
@@ -17,7 +18,7 @@ SLIMMED_TOOLS = {
 
 
 def mark_leaf(leaf: dict) -> dict:
-    """给已瘦身的工具叶补上展示标记。"""
+    """给已优化的工具叶补上展示标记。"""
     note = SLIMMED_TOOLS.get(str(leaf.get("name") or ""))
     if note:
         leaf["slim"] = note
