@@ -217,21 +217,24 @@ def _resolve_budget(op, args, explicit=None):
     args.budget_s 是**桥层参数**，解析后从 args 里摘掉，不下发给子进程——
     子进程的 handler 不认识它，留着只会让 args 回执里多一条看不懂的键。
     """
+    arg_value = None
     if isinstance(args, dict) and "budget_s" in args:
         raw = args.pop("budget_s")
         try:
-            value = float(raw)
+            arg_value = float(raw)
         except (TypeError, ValueError):
-            value = None
-        if value and 5.0 <= value <= 86400.0:
-            return value, "args"
-    if explicit:
+            arg_value = None
+        if not (arg_value and 5.0 <= arg_value <= 86400.0):
+            arg_value = None
+    if explicit is not None:
         try:
             value = float(explicit)
         except (TypeError, ValueError):
             value = None
         if value and 5.0 <= value <= 86400.0:
             return value, "explicit"
+    if arg_value is not None:
+        return arg_value, "args"
     return _op_budget(op)
 
 # ---------------------------------------------------------------- 桥层事件流水（持久化）

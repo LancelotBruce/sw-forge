@@ -6,7 +6,8 @@
   - `_timeout_reply` 必带 code=OPERATION_TIMEOUT、legacy_code=TIMEOUT、
     outcome=UNKNOWN_OR_RUNNING、retryable=false、requires_outcome_check=true、
     budget_s/budget_source/elapsed_s/progress_age_sec、message、hint；
-  - `_resolve_budget` 的 `args.budget_s` 下限是 5 秒（小于 5 视为无效，回落 op 表）；
+  - `_resolve_budget` 优先级：显式 timeout > `args.budget_s` > op 表 > 默认；两档下限都是
+    5 秒、上限 86400 秒，小于 5 视为无效回落下一档；args.budget_s 总会被摘掉不下发；
   - `recovery_policy` 把 OPERATION_TIMEOUT/TIMEOUT 判成 user_action_required。
 
 用法：
@@ -65,6 +66,32 @@ def test_budget_floor_is_five_seconds():
     args = {"budget_s": 5, "doc": "A"}
     swd._resolve_budget("status", args)
     assert "budget_s" not in args, args
+
+
+def test_budget_precedence_explicit_over_args():
+    # 显式 timeout 最优先，同时 args.budget_s 仍要摘掉不下发
+    args = {"budget_s": 30, "doc": "A"}
+    sec, source = swd._resolve_budget("status", args, explicit=45)
+    assert (sec, source) == (45.0, "explicit"), (sec, source)
+    assert "budget_s" not in args, args
+    # 显式无效（越界/非法/0）时回落到 args.budget_s
+    for bad in (1, 86401, "abc", 0, None):
+        args = {"budget_s": 30, "doc": "A"}
+        sec, source = swd._resolve_budget("status", args, explicit=bad)
+        assert (sec, source) == (30.0, "args"), (bad, sec, source)
+        assert "budget_s" not in args, (bad, args)
+    # 两档都无效回落到 op 表/默认
+    for bad_args in (1, 86401, "abc", 0):
+        args = {"budget_s": bad_args, "doc": "A"}
+        sec, source = swd._resolve_budget("status", args, explicit="bad")
+        assert (sec, source) == swd._op_budget("status"), (bad_args, sec, source)
+        assert "budget_s" not in args, (bad_args, args)
+    # 仅显式 / 仅 args / 基础边界值
+    assert swd._resolve_budget("status", {}, explicit=5) == (5.0, "explicit")
+    assert swd._resolve_budget("status", {}, explicit=86400) == (86400.0, "explicit")
+    assert swd._resolve_budget("status", {"budget_s": 5}) == (5.0, "args")
+    assert swd._resolve_budget("status", {"budget_s": 86400}) == (86400.0, "args")
+    assert swd._resolve_budget("status", {}) == swd._op_budget("status")
 
 
 def test_policy_classifies_timeout_as_user_action():
