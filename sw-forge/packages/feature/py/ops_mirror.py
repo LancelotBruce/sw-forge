@@ -466,7 +466,7 @@ def feat_mirror(args):
         log=log,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=20342a16 impl=packages/feature/py/mirror_impl.py=7d08c7da
+    # 2027-01-01 已进行优化 fp=20342a16 impl=packages/feature/py/mirror_impl.py=7d08c7da deps=dac4c919
 
 
 def feat_mirror_feature(args):
@@ -532,7 +532,7 @@ def feat_mirror_feature(args):
         sw_com=sw_com,
         time=time,
     )
-    # 2027-01-01 已进行优化 fp=7224abda impl=packages/feature/py/mirror_feature_impl.py=cac1fe1a
+    # 2027-01-01 已进行优化 fp=7224abda impl=packages/feature/py/mirror_feature_impl.py=cac1fe1a deps=8b62fd70
 
 
 def feat_mirror_dispatch(args):

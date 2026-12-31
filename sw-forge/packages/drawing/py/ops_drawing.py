@@ -752,7 +752,7 @@ def drawing_section(args):
         sw_com=sw_com,
         view_rules=view_rules,
     )
-    # 2027-01-01 已进行优化 fp=79d844c8 impl=packages/drawing/py/drawing_section_impl.py=f811f8c6
+    # 2027-01-01 已进行优化 fp=79d844c8 impl=packages/drawing/py/drawing_section_impl.py=f811f8c6 deps=e5f95cd5
 
 
 def _attach_no_hatch_diagnosis(result, depth_mm):
@@ -896,7 +896,7 @@ def drawing_export(args):
         sw_com=sw_com,
         tempfile=tempfile,
     )
-    # 2027-01-01 已进行优化 fp=b75f24b0 impl=packages/drawing/py/drawing_export_impl.py=54c8e441
+    # 2027-01-01 已进行优化 fp=b75f24b0 impl=packages/drawing/py/drawing_export_impl.py=54c8e441 deps=f7c9d091
 
 
 # ============================================================ 技术要求（T29 模板 op）

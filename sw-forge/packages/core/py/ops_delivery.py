@@ -2020,7 +2020,7 @@ def verify_delivery(args):
         sys=sys,
         time=time,
     )
-    # 2027-01-01 已进行优化 fp=0431c8e9 impl=packages/core/py/delivery_verify_impl.py=8cb6516b
+    # 2027-01-01 已进行优化 fp=0431c8e9 impl=packages/core/py/delivery_verify_impl.py=8cb6516b deps=3185fece
 
 
 # ---------------------------------------------------------------- P10 交付门控

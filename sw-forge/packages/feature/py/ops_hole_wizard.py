@@ -905,7 +905,7 @@ def hole_wizard(args):
         log=log,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=ffb5b8bd impl=packages/feature/py/hole_wizard_impl.py=9a6c6165
+    # 2027-01-01 已进行优化 fp=ffb5b8bd impl=packages/feature/py/hole_wizard_impl.py=9a6c6165 deps=74f809ff
 
 
 def fastener_table(args):

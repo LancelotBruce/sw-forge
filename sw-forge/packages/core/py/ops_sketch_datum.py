@@ -186,7 +186,7 @@ def sketch_face(args):
         _target_doc=_target_doc,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=ee4ed38d impl=packages/core/py/sketch_face_impl.py=9d24fccc
+    # 2027-01-01 已进行优化 fp=ee4ed38d impl=packages/core/py/sketch_face_impl.py=9d24fccc deps=900cd00a
 
 @op
 def ref_geometry(args):

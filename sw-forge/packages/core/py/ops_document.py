@@ -75,7 +75,7 @@ def status(args):
         platform=platform,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=1a445bfb impl=packages/core/py/status_impl.py=ebf5d4a6
+    # 2027-01-01 已进行优化 fp=1a445bfb impl=packages/core/py/status_impl.py=ebf5d4a6 deps=0715f2d1
 
 _UNITS_ARGS = {
     "doc", "linear", "linearUnit", "linear_unit", "angular", "angularUnit", "angular_unit",
@@ -211,7 +211,7 @@ def new(args):
         os=os,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=21b4e2cc impl=packages/core/py/doc_new_impl.py=46117b87
+    # 2027-01-01 已进行优化 fp=21b4e2cc impl=packages/core/py/doc_new_impl.py=46117b87 deps=455f80b5
 
 @op
 def open(args):
@@ -225,7 +225,7 @@ def open(args):
         os=os,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=77a91cd5 impl=packages/core/py/doc_open_impl.py=8cd73cf0
+    # 2027-01-01 已进行优化 fp=77a91cd5 impl=packages/core/py/doc_open_impl.py=8cd73cf0 deps=4a437f56
 
 @op
 def close(args):
@@ -270,7 +270,7 @@ def close(args):
         sw_com=sw_com,
         time=time,
     )
-    # 2027-01-01 已进行优化 fp=117adad3 impl=packages/core/py/doc_close_impl.py=a3028ed5
+    # 2027-01-01 已进行优化 fp=117adad3 impl=packages/core/py/doc_close_impl.py=a3028ed5 deps=6b365926
 
 @op
 def census(args):
@@ -296,7 +296,7 @@ def build(args):
         _target_doc=_target_doc,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=ddf05424 impl=packages/core/py/build_impl.py=aa3af77e
+    # 2027-01-01 已进行优化 fp=ddf05424 impl=packages/core/py/build_impl.py=aa3af77e deps=d7e42e08
 
 @op
 def doc_tree(args):

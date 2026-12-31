@@ -1020,7 +1020,7 @@ def assembly(args):
         os=os,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=aa95a07a impl=packages/core/py/assembly_impl.py=594054f0
+    # 2027-01-01 已进行优化 fp=aa95a07a impl=packages/core/py/assembly_impl.py=594054f0 deps=a9105876
 
 
 # ------------------------------------------------------------ mate

@@ -742,7 +742,7 @@ def sketch_info(args):
         _top_features=_top_features,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=8cf22e34 impl=packages/feature/py/sketch_info_impl.py=8377a939
+    # 2027-01-01 已进行优化 fp=8cf22e34 impl=packages/feature/py/sketch_info_impl.py=8377a939 deps=6ef8ccd3
 
 
 # ------------------------------------------------------------ op：特征/草图改名（备注）

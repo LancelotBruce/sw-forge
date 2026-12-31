@@ -64,11 +64,11 @@ def main() -> int:
 
         # 入口 + 委托模块指纹：模块改动/缺失都必须让金框失效，且缓存不能返回旧结果。
         helper = Path(tmp) / "helper_impl.py"
-        helper_src = "def run():\n    return 1\n"
+        helper_src = "def run(args):\n    return args\n"
         helper.write_text(helper_src, encoding="utf-8")
         impl_fp = slim_marks.module_fingerprint(ast.parse(helper_src))
         wrapped = Path(tmp) / "wrapped_impl.py"
-        wrapped_src = "def wrapped():\n    return 1\n"
+        wrapped_src = "import helper_impl\n\ndef wrapped(args):\n    return helper_impl.run(args)\n"
         marker = "# 2027-01-01 已进行优化 fp=00000000 impl=helper_impl.py=%s" % impl_fp
         wrapped.write_text(with_marker(wrapped_src, "wrapped", marker), encoding="utf-8")
         detail_impl = slim_marks._inspect_file(wrapped, repo_root=tmp)
@@ -76,7 +76,7 @@ def main() -> int:
         row = detail_impl.get("optimized", {}).get("wrapped", {})
         check((row.get("impl") or [{}])[0].get("path") == "helper_impl.py", "未记录 impl 信息：%s" % row)
 
-        helper.write_text("def run():\n    return 100000\n", encoding="utf-8")
+        helper.write_text("def run(args):\n    return 100000\n", encoding="utf-8")
         detail_changed = slim_marks._inspect_file(wrapped, repo_root=tmp)
         bad_rows = {r["function"]: r for r in detail_changed.get("invalid", [])}
         check(bad_rows.get("wrapped", {}).get("reason") == "impl_mismatch",
@@ -98,6 +98,70 @@ def main() -> int:
         check(bad_rows.get("wrapped", {}).get("reason") == "bad_marker",
               "非法 impl 标记未判 bad_marker：%s" % detail_bad)
 
+        # 依赖指纹 + 静态注入检测：父文件 helper 改动必须让 deps 失效；
+        # wrapper 引用不存在的父绑定、漏注入、impl 引用未定义全局名都判 dependency_error。
+        dep_impl = Path(tmp) / "dep_impl.py"
+        dep_impl_src = "def run(args, *, dep):\n    return dep(args)\n"
+        dep_impl.write_text(dep_impl_src, encoding="utf-8")
+        dep_impl_fp = slim_marks.module_fingerprint(ast.parse(dep_impl_src))
+        dep_parent = Path(tmp) / "dep_parent.py"
+        parent_src = (
+            "import dep_impl\n\n"
+            "def _dep(args):\n    return 7\n\n"
+            "def dep_wrapped(args):\n    return dep_impl.run(args, dep=_dep)\n"
+        )
+        base_marker = "# 2027-01-01 已进行优化 fp=00000000 impl=dep_impl.py=%s" % dep_impl_fp
+        dep_parent.write_text(with_marker(parent_src, "dep_wrapped", base_marker), encoding="utf-8")
+        d1 = slim_marks._inspect_file(dep_parent, repo_root=tmp)
+        bad1 = {r["function"]: r for r in d1.get("invalid", [])}
+        check(bad1.get("dep_wrapped", {}).get("reason") == "deps_missing",
+              "缺 deps 指纹未判 deps_missing：%s" % d1)
+        actual_deps = bad1.get("dep_wrapped", {}).get("actualDeps", "")
+        check(bool(actual_deps), "deps_missing 未给出 actualDeps：%s" % d1)
+        full_marker = base_marker + " deps=" + actual_deps
+        dep_parent.write_text(with_marker(parent_src, "dep_wrapped", full_marker), encoding="utf-8")
+        d2 = slim_marks._inspect_file(dep_parent, repo_root=tmp)
+        opt2 = d2.get("optimized", {}).get("dep_wrapped")
+        check(opt2 is not None and opt2.get("deps") == actual_deps and opt2.get("injections") == 1,
+              "合法 deps 指纹未通过：%s" % d2)
+
+        parent_changed = parent_src.replace("return 7", "return 8")
+        dep_parent.write_text(with_marker(parent_changed, "dep_wrapped", full_marker), encoding="utf-8")
+        d3 = slim_marks._inspect_file(dep_parent, repo_root=tmp)
+        bad3 = {r["function"]: r for r in d3.get("invalid", [])}
+        check(bad3.get("dep_wrapped", {}).get("reason") == "deps_mismatch",
+              "父文件 helper 改动未判 deps_mismatch：%s" % d3)
+
+        parent_missing = parent_src.replace("def _dep(args):", "def _other(args):")
+        dep_parent.write_text(with_marker(parent_missing, "dep_wrapped", base_marker), encoding="utf-8")
+        d4 = slim_marks._inspect_file(dep_parent, repo_root=tmp)
+        bad4 = {r["function"]: r for r in d4.get("invalid", [])}
+        errs4 = [e.get("reason") for e in bad4.get("dep_wrapped", {}).get("dependencyErrors", [])]
+        check(bad4.get("dep_wrapped", {}).get("reason") == "dependency_error"
+              and "unresolved_wrapper_dependency" in errs4,
+              "wrapper 依赖无法解析未判 dependency_error：%s" % d4)
+
+        parent_omitted = parent_src.replace("dep_impl.run(args, dep=_dep)", "dep_impl.run(args)")
+        dep_parent.write_text(with_marker(parent_omitted, "dep_wrapped", base_marker), encoding="utf-8")
+        d5 = slim_marks._inspect_file(dep_parent, repo_root=tmp)
+        bad5 = {r["function"]: r for r in d5.get("invalid", [])}
+        errs5 = [e.get("reason") for e in bad5.get("dep_wrapped", {}).get("dependencyErrors", [])]
+        check(bad5.get("dep_wrapped", {}).get("reason") == "dependency_error"
+              and "missing_injection" in errs5,
+              "wrapper 漏注入未判 dependency_error：%s" % d5)
+
+        bad_impl_src = "def run(args, *, dep):\n    return dep(args) + missing_global\n"
+        dep_impl.write_text(bad_impl_src, encoding="utf-8")
+        bad_impl_fp = slim_marks.module_fingerprint(ast.parse(bad_impl_src))
+        bad_impl_marker = "# 2027-01-01 已进行优化 fp=00000000 impl=dep_impl.py=%s" % bad_impl_fp
+        dep_parent.write_text(with_marker(parent_src, "dep_wrapped", bad_impl_marker), encoding="utf-8")
+        d6 = slim_marks._inspect_file(dep_parent, repo_root=tmp)
+        bad6 = {r["function"]: r for r in d6.get("invalid", [])}
+        errs6 = [e.get("reason") for e in bad6.get("dep_wrapped", {}).get("dependencyErrors", [])]
+        check(bad6.get("dep_wrapped", {}).get("reason") == "dependency_error"
+              and "impl_global_missing" in errs6,
+              "impl 引用未定义全局名未判 dependency_error：%s" % d6)
+
     live = slim_marks.dev_optimized(ROOT)
     check(live.get("ok"), "dev_optimized 实际仓库扫描失败：%s" % live.get("error"))
     rows = {row["function"]: row for row in live.get("optimized") or []}
@@ -111,13 +175,19 @@ def main() -> int:
           == "packages/feature/py/pattern_impl.py", "feat_pattern 未带委托模块指纹：%s" % rows.get("feat_pattern"))
     check((rows.get("feat_delete", {}).get("impl") or [{}])[0].get("path")
           == "packages/feature/py/delete_impl.py", "feat_delete 未带委托模块指纹：%s" % rows.get("feat_delete"))
+    check(bool(rows.get("view", {}).get("deps")), "view 未带 deps 指纹：%s" % rows.get("view"))
     check(live.get("owner") == "forge-dock", "归属应为 forge-dock：%s" % live.get("owner"))
+    check(not live.get("invalid"), "实际仓库存在失效标记：%s" % live.get("invalid"))
+    dep_live = slim_marks.check_dependencies(ROOT)
+    check(dep_live.get("ok") and dep_live.get("failed") == 0,
+          "实际仓库依赖静态检测未通过：%s" % dep_live)
 
     if FAILS:
         for msg in FAILS:
             print("FAIL:", msg)
         return 1
-    print("PASS slim_marks: 4 条边界 + 4 条委托指纹边界 + 实际仓库 %d 个已优化" % len(live.get("optimized") or []))
+    print("PASS slim_marks: 4 条边界 + 4 条委托指纹边界 + 6 条依赖指纹/注入边界 + 实际仓库 %d 个已优化"
+          % len(live.get("optimized") or []))
     return 0
 
 

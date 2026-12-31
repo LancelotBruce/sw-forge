@@ -2532,7 +2532,7 @@ def feat_pick(args):
         _target_doc=_target_doc,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=e0f87839 impl=packages/feature/py/pick_impl.py=d17a45d1
+    # 2027-01-01 已进行优化 fp=e0f87839 impl=packages/feature/py/pick_impl.py=d17a45d1 deps=445ef2b5
 
 
 # ------------------------------------------------------------ 操作：圆角
@@ -2614,7 +2614,7 @@ def feat_fillet(args):
         _sw=_sw,
         _target_doc=_target_doc,
     )
-    # 2027-01-01 已进行优化 fp=e32a0e86 impl=packages/feature/py/fillet_impl.py=1ca2ddbe
+    # 2027-01-01 已进行优化 fp=e32a0e86 impl=packages/feature/py/fillet_impl.py=1ca2ddbe deps=c4a94121
 
 
 # ------------------------------------------------------------ 操作：倒角
@@ -2826,7 +2826,7 @@ def feat_draft(args):
         math=math,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=4c90e3e0 impl=packages/feature/py/draft_impl.py=41a99321
+    # 2027-01-01 已进行优化 fp=4c90e3e0 impl=packages/feature/py/draft_impl.py=41a99321 deps=352f61cb
 
 
 # ------------------------------------------------------------ 操作：阵列
@@ -3036,7 +3036,7 @@ def feat_pattern(args):
         _circular_pattern_hint=_circular_pattern_hint,
         _null_dispatch=_null_dispatch,
     )
-    # 2027-01-01 已进行优化 fp=cc570a46 impl=packages/feature/py/pattern_impl.py=237515af
+    # 2027-01-01 已进行优化 fp=cc570a46 impl=packages/feature/py/pattern_impl.py=237515af deps=bcc7b500
 
 
 # ------------------------------------------------------------ 操作：孔
@@ -5955,7 +5955,7 @@ def feat_edit(args):
         math=math,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=fd664431 impl=packages/feature/py/feature_edit_impl.py=92aaac04
+    # 2027-01-01 已进行优化 fp=fd664431 impl=packages/feature/py/feature_edit_impl.py=92aaac04 deps=09c4e1e8
 
 
 # ------------------------------------------------------------ 操作：投影
@@ -6044,7 +6044,7 @@ def feat_project_curve(args):
         _target_doc=_target_doc,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=45559d04 impl=packages/feature/py/project_curve_impl.py=b2da097c
+    # 2027-01-01 已进行优化 fp=45559d04 impl=packages/feature/py/project_curve_impl.py=b2da097c deps=8b5dbf02
 
 
 def _promote_construction_segments(doc, sketch_name):
@@ -6131,7 +6131,7 @@ def feat_split_line(args):
         _target_doc=_target_doc,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=85abf57f impl=packages/feature/py/split_line_impl.py=93931478
+    # 2027-01-01 已进行优化 fp=85abf57f impl=packages/feature/py/split_line_impl.py=93931478 deps=03b9383f
 
 
 def feat_dome(args):
@@ -7357,7 +7357,7 @@ def feat_delete(args):
         _clear_selection=_clear_selection,
         _delete_names_timed=_delete_names_timed,
     )
-    # 2027-01-01 已进行优化 fp=693f199b impl=packages/feature/py/delete_impl.py=a7de9d08
+    # 2027-01-01 已进行优化 fp=693f199b impl=packages/feature/py/delete_impl.py=a7de9d08 deps=ce39c518
 
 
 # ------------------------------------------------------------ 操作：压缩 / 解除压缩
@@ -7871,7 +7871,7 @@ def feat_rib(args):
         math=math,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=363f48fc impl=packages/feature/py/rib_impl.py=92b56228
+    # 2027-01-01 已进行优化 fp=363f48fc impl=packages/feature/py/rib_impl.py=92b56228 deps=ba2ba8ef
 
 
 OPS = {

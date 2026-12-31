@@ -4,22 +4,31 @@
 不在 Dock 侧另存说明；直接读取函数末尾的优化注释：
 
     # 2027-01-01 已进行优化 fp=340da3a0
-    # 2027-01-01 已进行优化 fp=1a2b3c4d impl=packages/core/py/doc_save.py=9e8d7c6b
+    # 2027-01-01 已进行优化 fp=1a2b3c4d impl=packages/core/py/doc_save.py=9e8d7c6b deps=7f3a10bc
 
 fp 是函数 AST 归一化后的 sha256 前 8 位；函数体后续被改动时 fp 会变，
 标记自动失效；只有重新整理并更新日期与 fp 后才会重新显示金框。
 若优化后的入口把主体委托到独立模块，必须在标记后用 `impl=仓库相对路径=xxxxxxxx`
 附上该模块整体 AST 指纹（多个用逗号分隔）；委托模块改动同样会使标记失效。
+入口通过 `impl.run(args, foo=foo, ...)` 注入依赖时，再追加 `deps=xxxxxxxx`：
+取所有直接注入依赖的解析指纹（父文件 helper、导入的本地函数/常量、模块实际用到的
+属性等）排序后的整体指纹；任一被注入 helper 改动都会使旧标记失效。
+扫描同时做只读静态注入校验：wrapper 调用与 impl.run 签名是否一致、wrapper 注入名
+是否都能在父文件解析、impl 是否引用了未定义且未注入的全局名。
 
-dev_optimized(repo) 是本项目自己的只读诊断入口：返回已优化函数清单，
-也返回失效清单（指纹不匹配 / 委托模块失效 / 标记不在函数末尾 / 缺 fp）。
+dev_optimized(repo) 是本项目自己的只读诊断入口：返回已优化函数清单、
+失效清单（指纹不匹配 / 委托模块失效 / 依赖指纹失效 / 标记不在函数末尾 / 缺 fp）
+以及依赖静态检测汇总。
 """
 from __future__ import annotations
 
 import ast
+import builtins
 import hashlib
 import json
+import os
 import re
+import symtable
 import time
 from pathlib import Path
 
@@ -28,7 +37,8 @@ SLIM_LABEL = "已优化"
 
 MARKER_RE = re.compile(
     r"^#\s*(?P<date>\d{4}-\d{2}-\d{2})\s+已进行优化\s+fp=(?P<fp>[0-9a-fA-F]{8})"
-    r"(?:\s+impl=(?P<impls>\S+))?\s*$")
+    r"(?:\s+impl=(?P<impls>\S+))?"
+    r"(?:\s+deps=(?P<deps>[0-9a-fA-F]{8}))?\s*$")
 IMPL_RE = re.compile(r"^(?P<path>[^=,:\s]+)=(?P<fp>[0-9a-fA-F]{8})$")
 MARKER_TEXT = "已进行优化"
 
@@ -44,8 +54,8 @@ DOCK_TARGETS = {
     "已优化指纹扫描": ("apps/forge-dock/slim_marks.py", "dev_optimized"),
 }
 
-_CACHE: dict[tuple, dict] = {}
 _MODULE_FP_CACHE: dict[tuple[str, int, int], str | None] = {}
+_LOAD_CACHE: dict[tuple[str, int, int], tuple[str, ast.AST] | None] = {}
 
 
 def function_fingerprint(node: ast.AST) -> str:
@@ -56,8 +66,30 @@ def function_fingerprint(node: ast.AST) -> str:
 
 def module_fingerprint(tree: ast.AST) -> str:
     """委托模块整体 AST 归一化指纹；注释与行号不参与。"""
+    cached = getattr(tree, "_slim_mod_fp", None)
+    if cached:
+        return cached
     dumped = ast.dump(tree, annotate_fields=True, include_attributes=False)
-    return hashlib.sha256(dumped.encode("utf-8")).hexdigest()[:8]
+    fp = hashlib.sha256(dumped.encode("utf-8")).hexdigest()[:8]
+    try:
+        setattr(tree, "_slim_mod_fp", fp)
+    except Exception:
+        pass
+    return fp
+
+
+def _node_fp(node: ast.AST) -> str:
+    cached = getattr(node, "_slim_node_fp", None)
+    if cached:
+        return cached
+    fp = hashlib.sha256(
+        ast.dump(node, annotate_fields=True, include_attributes=False).encode("utf-8")
+    ).hexdigest()[:8]
+    try:
+        setattr(node, "_slim_node_fp", fp)
+    except Exception:
+        pass
+    return fp
 
 
 def _parse_impl_specs(raw: str | None):
@@ -87,21 +119,405 @@ def _resolve_repo_root(path: Path, repo_root):
 def _module_fp(root: Path | None, rel_path: str) -> str | None:
     if root is None:
         return None
-    target = root / rel_path
+    loaded = _load_module(root / rel_path)
+    if loaded is None:
+        return None
+    return module_fingerprint(loaded[1])
+
+
+def _load_module(path: Path):
     try:
-        st = target.stat()
-        key = (str(target), int(st.st_mtime_ns), int(st.st_size))
+        st = path.stat()
+        key = (str(path), int(st.st_mtime_ns), int(st.st_size))
     except OSError:
         return None
-    if key in _MODULE_FP_CACHE:
-        return _MODULE_FP_CACHE[key]
+    if key in _LOAD_CACHE:
+        return _LOAD_CACHE[key]
     try:
-        tree = ast.parse(target.read_text(encoding="utf-8"))
-        value = module_fingerprint(tree)
+        src = path.read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        value = (src, tree)
     except (OSError, SyntaxError, UnicodeDecodeError):
         value = None
-    _MODULE_FP_CACHE[key] = value
+    _LOAD_CACHE[key] = value
     return value
+
+
+def _iter_top_stmts(stmts):
+    for node in stmts:
+        yield node
+        if isinstance(node, ast.Try):
+            for part in (node.body, node.orelse, node.finalbody):
+                yield from _iter_top_stmts(part)
+            for handler in node.handlers:
+                yield from _iter_top_stmts(handler.body)
+        elif isinstance(node, ast.If):
+            yield from _iter_top_stmts(node.body)
+            yield from _iter_top_stmts(node.orelse)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            yield from _iter_top_stmts(node.body)
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            yield from _iter_top_stmts(node.body)
+            yield from _iter_top_stmts(node.orelse)
+
+
+def _target_names(target):
+    if isinstance(target, ast.Name):
+        yield target.id
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts:
+            yield from _target_names(elt)
+    elif isinstance(target, ast.Starred):
+        yield from _target_names(target.value)
+
+
+def _module_bindings(tree: ast.AST):
+    cached = getattr(tree, "_slim_bindings", None)
+    if cached is not None:
+        return cached
+    bindings: dict[str, list[tuple]] = {}
+
+    def add(name, kind, node, extra=None):
+        bindings.setdefault(name, []).append((kind, node, extra))
+
+    for node in _iter_top_stmts(tree.body):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            add(node.name, "def", node)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                for name in _target_names(target):
+                    add(name, "assign", node)
+        elif isinstance(node, ast.AnnAssign):
+            for name in _target_names(node.target):
+                add(name, "assign", node)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".")[0]
+                module_name = alias.name if alias.asname else alias.name.split(".")[0]
+                add(local, "module", node, module_name)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                add(alias.asname or alias.name, "from", node,
+                    (node.module or "", alias.name, node.level))
+    try:
+        setattr(tree, "_slim_bindings", bindings)
+    except Exception:
+        pass
+    return bindings
+
+
+_PATH_CACHE: dict[tuple, Path | None] = {}
+_BASES_CACHE: dict[str, tuple[int, list[str]]] = {}
+_REL_CACHE: dict[tuple[str, str], str] = {}
+
+
+def _root_bases(root: Path) -> list[Path]:
+    key = str(root)
+    try:
+        packages_mtime = (root / "packages").stat().st_mtime_ns
+    except OSError:
+        packages_mtime = 0
+    cached = _BASES_CACHE.get(key)
+    if cached is not None and cached[0] == packages_mtime:
+        return [Path(x) for x in cached[1]]
+    bases = [root]
+    bases.extend(sorted((root / "packages").glob("*/py")))
+    bases.append(root / "apps" / "forge-dock")
+    _BASES_CACHE[key] = (packages_mtime, [str(x) for x in bases])
+    return bases
+
+
+def _module_path_for(root: Path, parent_dir: Path | None, module_name: str, level: int = 0):
+    if module_name == "sw_forge_runtime":
+        p = root / "packages" / "core" / "py" / "forge_server.py"
+        return p if p.is_file() else None
+    key = (str(root), str(parent_dir) if parent_dir is not None else "", module_name, level)
+    if key in _PATH_CACHE:
+        hit = _PATH_CACHE[key]
+        if hit is not None and hit.is_file():
+            return hit
+        _PATH_CACHE.pop(key, None)
+    bases: list[Path] = []
+    if level and level > 0:
+        base = Path(parent_dir) if parent_dir is not None else None
+        for _ in range(max(0, level - 1)):
+            if base is not None:
+                base = base.parent
+        if base is not None:
+            bases.append(base)
+    else:
+        if parent_dir is not None:
+            bases.append(Path(parent_dir))
+        bases.extend(_root_bases(root))
+    if not module_name:
+        return None
+    parts = module_name.split(".")
+    seen = set()
+    found = None
+    for base in bases:
+        bkey = str(base)
+        if bkey in seen:
+            continue
+        seen.add(bkey)
+        p = Path(base).joinpath(*parts)
+        f = p.with_suffix(".py")
+        if f.is_file():
+            found = f
+            break
+        init = p / "__init__.py"
+        if init.is_file():
+            found = init
+            break
+    if found is not None:
+        _PATH_CACHE[key] = found
+    return found
+
+
+def _module_rel(root: Path, path: Path) -> str:
+    rkey = str(root)
+    pkey = str(path)
+    hit = _REL_CACHE.get((rkey, pkey))
+    if hit is not None:
+        return hit
+    try:
+        rel = Path(os.path.relpath(pkey, rkey)).as_posix()
+    except ValueError:
+        rel = path.as_posix()
+    _REL_CACHE[(rkey, pkey)] = rel
+    return rel
+
+
+def _all_module_attrs(tree: ast.AST) -> dict[str, set[str]]:
+    cached = getattr(tree, "_slim_attrs_all", None)
+    if cached is not None:
+        return cached
+    out: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        parts = []
+        cur = node
+        while isinstance(cur, ast.Attribute):
+            parts.append(cur.attr)
+            cur = cur.value
+        if isinstance(cur, ast.Name):
+            out.setdefault(cur.id, set()).add(".".join(reversed(parts)))
+    try:
+        setattr(tree, "_slim_attrs_all", out)
+    except Exception:
+        pass
+    return out
+
+
+def _used_module_attrs(tree: ast.AST, root_name: str) -> list[str]:
+    return sorted(_all_module_attrs(tree).get(root_name, ()))
+
+
+def _impl_global_refs(src: str, filename: str):
+    try:
+        st = symtable.symtable(src, filename, "exec")
+    except SyntaxError:
+        return None
+    run_tbl = None
+    for child in st.get_children():
+        if child.get_name() == "run" and child.get_type() == "function":
+            run_tbl = child
+            break
+    if run_tbl is None:
+        return None
+    refs = set()
+
+    def walk(tbl):
+        for sym in tbl.get_symbols():
+            if sym.is_global() and sym.is_referenced():
+                refs.add(sym.get_name())
+        for child in tbl.get_children():
+            walk(child)
+
+    walk(run_tbl)
+    return refs
+
+
+def _module_attrs_fp(root: Path, parent_dir, module_name: str, attrs, depth: int, stack) -> str:
+    if depth <= 0:
+        return "depth:" + module_name
+    target = _module_path_for(root, parent_dir, module_name, 0)
+    if target is None:
+        return "external:%s:%s" % (module_name, ",".join(attrs or ()))
+    loaded = _load_module(target)
+    if loaded is None:
+        return "unreadable:" + _module_rel(root, target)
+    tree = loaded[1]
+    rel = _module_rel(root, target)
+    if not attrs:
+        return "module:%s:%s" % (rel, module_fingerprint(tree))
+    bindings = _module_bindings(tree)
+    records = []
+    for attr in attrs:
+        head = attr.split(".")[0]
+        fp = _resolve_symbol_fp(root, target, tree, bindings, head, (), depth - 1, stack)
+        records.append("%s=%s" % (attr, fp))
+    return "module:%s:%s" % (rel, "|".join(sorted(records)))
+
+
+def _resolve_symbol_fp(root: Path, mod_path, tree, bindings, name: str, attrs,
+                       depth: int, stack) -> str:
+    mod_rel = _module_rel(root, mod_path) if mod_path is not None else ""
+    key = (mod_rel, name, tuple(attrs or ()))
+    if key in stack:
+        return "cycle:" + name
+    if depth <= 0:
+        return "depth:" + name
+    entries = bindings.get(name)
+    if not entries:
+        return "missing:" + name
+    next_stack = set(stack)
+    next_stack.add(key)
+    parent_dir = Path(mod_path).parent if mod_path is not None else None
+    out = []
+    for kind, node, extra in entries:
+        if kind in ("def", "assign"):
+            out.append("%s:%s" % (kind, _node_fp(node)))
+        elif kind == "module":
+            stmt_fp = _node_fp(node)
+            rec = _module_attrs_fp(root, parent_dir, extra, attrs, depth - 1, next_stack)
+            out.append("module:%s:%s:%s" % (stmt_fp, extra, rec))
+        elif kind == "from":
+            module_name, imported, level = extra
+            stmt_fp = _node_fp(node)
+            target = _module_path_for(root, parent_dir, module_name, level)
+            if target is None:
+                out.append("from_external:%s:%s.%s" % (stmt_fp, module_name, imported))
+                continue
+            loaded = _load_module(target)
+            if loaded is None:
+                out.append("from_unreadable:%s:%s" % (stmt_fp, _module_rel(root, target)))
+                continue
+            sub_tree = loaded[1]
+            sub_bindings = _module_bindings(sub_tree)
+            sub_fp = _resolve_symbol_fp(root, target, sub_tree, sub_bindings, imported,
+                                        (), depth - 1, next_stack)
+            out.append("from:%s:%s:%s:%s" % (
+                stmt_fp, _module_rel(root, target), imported, sub_fp))
+    return "|".join(sorted(out))
+
+
+def _analyze_dependencies(root: Path, parent_path: Path, parent_tree: ast.AST,
+                          fn_node: ast.FunctionDef, impl_specs) -> dict:
+    errors = []
+    injections = []
+    impl_trees = []
+    stem_to_rel = {Path(rel).stem: rel for rel, _fp in impl_specs}
+    for rel, _want in impl_specs:
+        loaded = _load_module(root / rel)
+        if loaded is None:
+            errors.append({"reason": "impl_unreadable", "path": rel})
+            continue
+        impl_trees.append((rel, loaded[0], loaded[1]))
+    module_calls = []
+    for n in ast.walk(fn_node):
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                and isinstance(n.func.value, ast.Name)
+                and n.func.value.id in stem_to_rel):
+            module_calls.append(n)
+    if not module_calls:
+        errors.append({"reason": "wrapper_call_invalid", "count": 0})
+        return {"deps": None, "errors": errors, "injections": 0}
+    run_calls = [n for n in module_calls if n.func.attr == "run"]
+    if not run_calls:
+        # 旧式拆分：wrapper 直接调用委托模块的具名函数（如 collect_sections / run_save），
+        # 依赖由局部变量算好后按位置/关键字传入，不属于 run(args, kw=kw) 注入契约。
+        for call in module_calls:
+            rel = stem_to_rel[call.func.value.id]
+            called = next((x for x in impl_trees if x[0] == rel), None)
+            if called is None:
+                continue
+            bindings = _module_bindings(called[2])
+            if call.func.attr not in bindings:
+                errors.append({"reason": "impl_call_missing", "path": rel,
+                               "name": call.func.attr})
+        return {"deps": None, "errors": errors, "injections": 0}
+    if len(run_calls) != 1:
+        errors.append({"reason": "wrapper_call_invalid", "count": len(run_calls)})
+        return {"deps": None, "errors": errors, "injections": 0}
+    call = run_calls[0]
+    called_rel = stem_to_rel[call.func.value.id]
+    called = next((x for x in impl_trees if x[0] == called_rel), None)
+    if len(call.args) != 1 or not (isinstance(call.args[0], ast.Name) and call.args[0].id == "args"):
+        errors.append({"reason": "wrapper_args_mismatch"})
+    if any(kw.arg is None for kw in call.keywords):
+        errors.append({"reason": "bad_injection", "detail": "**kwargs not allowed"})
+    kws = []
+    for kw in call.keywords:
+        if kw.arg is None:
+            continue
+        if not isinstance(kw.value, ast.Name):
+            errors.append({"reason": "bad_injection", "name": kw.arg,
+                           "detail": "wrapper must pass a simple global name"})
+            value_name = kw.arg
+        else:
+            value_name = kw.value.id
+        kws.append((kw.arg, kw.value, value_name))
+    injections = len(kws)
+    if called is not None:
+        src, tree = called[1], called[2]
+        run_node = next((n for n in tree.body
+                         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                         and n.name == "run"), None)
+        if run_node is None:
+            errors.append({"reason": "impl_run_missing", "path": called_rel})
+        else:
+            pos = [a.arg for a in run_node.args.args]
+            if pos != ["args"] or run_node.args.vararg or run_node.args.kwarg:
+                errors.append({"reason": "impl_run_signature", "path": called_rel})
+            kwonly = [a.arg for a in run_node.args.kwonlyargs]
+            defaults = run_node.args.kw_defaults or []
+            required = []
+            for i, arg in enumerate(run_node.args.kwonlyargs):
+                default = defaults[i] if i < len(defaults) else None
+                if default is None:
+                    required.append(arg.arg)
+            provided = [name for name, _val, _vname in kws]
+            missing = [name for name in required if name not in provided]
+            extra = [name for name in provided if name not in set(kwonly)]
+            if missing:
+                errors.append({"reason": "missing_injection", "names": missing})
+            if extra:
+                errors.append({"reason": "extra_injection", "names": extra})
+            refs = _impl_global_refs(src, called_rel)
+            if refs is None:
+                errors.append({"reason": "impl_run_missing", "path": called_rel})
+            else:
+                top_names = set(_module_bindings(tree).keys())
+                top_names |= set(dir(builtins))
+                top_names |= {"__name__", "__file__", "__doc__", "__package__", "__builtins__"}
+                missing_globals = sorted(refs - top_names)
+                if missing_globals:
+                    errors.append({"reason": "impl_global_missing", "names": missing_globals})
+    if kws:
+        parent_bindings = _module_bindings(parent_tree)
+        impl_tree_objs = [x[2] for x in impl_trees]
+        records = []
+        for name, _val, value_name in sorted(kws, key=lambda kv: kv[0]):
+            entries = parent_bindings.get(value_name)
+            if not entries:
+                errors.append({"reason": "unresolved_wrapper_dependency", "name": name,
+                               "binding": value_name})
+                records.append([name, "unresolved"])
+                continue
+            attrs = set()
+            for impl_tree in impl_tree_objs:
+                attrs.update(_used_module_attrs(impl_tree, name))
+            fp = _resolve_symbol_fp(root, parent_path, parent_tree, parent_bindings,
+                                    value_name, tuple(sorted(attrs)), 5, set())
+            records.append([name, fp])
+        payload = json.dumps(records, ensure_ascii=False, separators=(",", ":"))
+        deps_fp = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
+    else:
+        deps_fp = None
+    return {"deps": deps_fp, "errors": errors, "injections": injections}
 
 
 def _trailing_block(lines: list[str], node: ast.FunctionDef) -> list[tuple[int, str]]:
@@ -141,69 +557,43 @@ def _marker_after_node(lines: list[str], node: ast.FunctionDef, source_end: int)
 
 
 def _inspect_file(path: str | Path, repo_root=None) -> dict:
-    """解析单个文件，返回 {"optimized": {...}, "invalid": [...]}。"""
+    """解析单个文件，返回 optimized / invalid / dependencyChecked。"""
     p = Path(path)
     try:
-        st = p.stat()
         src = p.read_text(encoding="utf-8")
     except OSError:
-        return {"optimized": {}, "invalid": []}
+        return {"optimized": {}, "invalid": [], "dependencyChecked": 0}
     root = _resolve_repo_root(p, repo_root)
-    # 委托模块变化不会改入口文件的 mtime，缓存键必须把 impl 目标文件状态算进去。
-    impl_sig = []
-    for mm in re.finditer(r"已进行优化[^\n]*?\bimpl=([^\s]+)", src):
-        for part in mm.group(1).split(","):
-            im = IMPL_RE.match(part)
-            if not im:
-                continue
-            rel = im.group("path").replace("\\", "/")
-            target = (root / rel) if root is not None else None
-            try:
-                st2 = target.stat()
-                impl_sig.append((rel, int(st2.st_mtime_ns), int(st2.st_size)))
-            except OSError:
-                impl_sig.append((rel, 0, 0))
-    key = (str(p), int(st.st_mtime_ns), int(st.st_size), str(root or ""), tuple(impl_sig))
-    hit = _CACHE.get(key)
-    if hit is not None:
-        return hit
-    result = {"optimized": {}, "invalid": []}
+    result = {"optimized": {}, "invalid": [], "dependencyChecked": 0}
     try:
         tree = ast.parse(src)
     except SyntaxError:
-        _CACHE[key] = result
         return result
     lines = src.splitlines()
     for node in tree.body:
         if not isinstance(node, ast.FunctionDef):
             continue
-        actual_fp = function_fingerprint(node)
         block = _trailing_block(lines, node)
         marker_line = None
         if block:
             m_last = MARKER_RE.match(block[-1][1])
             if m_last:
                 marker_line = block[-1][0]
+                actual_fp = function_fingerprint(node)
                 declared = m_last.group("fp").lower()
                 impl_specs = _parse_impl_specs(m_last.group("impls"))
-                if impl_specs is None:
-                    result["invalid"].append({
-                        "function": node.name,
-                        "line": marker_line,
-                        "date": m_last.group("date"),
-                        "declaredFp": declared,
-                        "actualFp": actual_fp,
-                        "reason": "bad_marker",
-                    })
+                declared_deps = (m_last.group("deps") or "").lower()
+                base_row = {
+                    "function": node.name,
+                    "line": marker_line,
+                    "date": m_last.group("date"),
+                    "declaredFp": declared,
+                    "actualFp": actual_fp,
+                }
+                if impl_specs is None or (declared_deps and not impl_specs):
+                    result["invalid"].append({**base_row, "reason": "bad_marker"})
                 elif declared != actual_fp:
-                    result["invalid"].append({
-                        "function": node.name,
-                        "line": marker_line,
-                        "date": m_last.group("date"),
-                        "declaredFp": declared,
-                        "actualFp": actual_fp,
-                        "reason": "fingerprint_mismatch",
-                    })
+                    result["invalid"].append({**base_row, "reason": "fingerprint_mismatch"})
                 else:
                     failures = []
                     for rel_path, want_fp in impl_specs:
@@ -223,21 +613,45 @@ def _inspect_file(path: str | Path, repo_root=None) -> dict:
                             f["reason"] == "impl_mismatch" for f in failures
                         ) else "impl_missing"
                         result["invalid"].append({
-                            "function": node.name,
-                            "line": marker_line,
-                            "date": m_last.group("date"),
-                            "declaredFp": declared,
-                            "actualFp": actual_fp,
+                            **base_row,
                             "reason": reason,
                             "implFailures": failures,
                         })
                     else:
-                        result["optimized"][node.name] = {
-                            "date": m_last.group("date"),
-                            "fp": declared,
-                            "line": marker_line,
-                            "impl": [{"path": r, "fp": f} for r, f in impl_specs],
-                        }
+                        dep_info = {"deps": None, "errors": [], "injections": 0}
+                        if impl_specs:
+                            result["dependencyChecked"] += 1
+                            dep_info = _analyze_dependencies(
+                                root, p, tree, node, impl_specs)
+                        if dep_info["errors"]:
+                            result["invalid"].append({
+                                **base_row,
+                                "reason": "dependency_error",
+                                "dependencyErrors": dep_info["errors"],
+                                "actualDeps": dep_info["deps"] or "",
+                            })
+                        elif impl_specs and dep_info["deps"] and not declared_deps:
+                            result["invalid"].append({
+                                **base_row,
+                                "reason": "deps_missing",
+                                "actualDeps": dep_info["deps"],
+                            })
+                        elif declared_deps != (dep_info["deps"] or ""):
+                            result["invalid"].append({
+                                **base_row,
+                                "reason": "deps_mismatch",
+                                "declaredDeps": declared_deps,
+                                "actualDeps": dep_info["deps"] or "",
+                            })
+                        else:
+                            result["optimized"][node.name] = {
+                                "date": m_last.group("date"),
+                                "fp": declared,
+                                "line": marker_line,
+                                "impl": [{"path": r, "fp": f} for r, f in impl_specs],
+                                "deps": declared_deps,
+                                "injections": dep_info["injections"],
+                            }
                 continue
 
         # 未通过末尾校验：在函数体与末尾注释块里找残留的优化注释，给出失效原因。
@@ -252,6 +666,7 @@ def _inspect_file(path: str | Path, repo_root=None) -> dict:
         if not candidates:
             continue
         line_no, stripped = candidates[-1]
+        actual_fp = function_fingerprint(node)
         m = MARKER_RE.match(stripped) if stripped.startswith("#") else None
         if m:
             declared = m.group("fp").lower()
@@ -272,7 +687,6 @@ def _inspect_file(path: str | Path, repo_root=None) -> dict:
                 "actualFp": actual_fp,
                 "reason": "bad_marker",
             })
-    _CACHE[key] = result
     return result
 
 
@@ -307,13 +721,15 @@ def apply_tree_marks(packages_data: list, repo, ops: dict) -> None:
     if not repo:
         return
     root = Path(repo)
+    file_cache: dict[str, dict[str, str]] = {}
     for pkg in packages_data or []:
         for branch in pkg.get("branches") or []:
             for leaf in branch.get("leaves") or []:
                 targets = _leaf_targets(leaf, ops)
                 for rel_path, func_name in targets:
-                    marks = _file_marks(root, rel_path)
-                    if func_name in marks:
+                    if rel_path not in file_cache:
+                        file_cache[rel_path] = _file_marks(root, rel_path)
+                    if func_name in file_cache[rel_path]:
                         leaf["slim"] = True
                         break
 
@@ -331,10 +747,16 @@ def dev_optimized(repo: str | Path) -> dict:
     - 只认函数末尾注释块的最后一条：`# YYYY-MM-DD 已进行优化 fp=xxxxxxxx`；
       入口把主体拆到独立模块时，追加 ` impl=仓库相对路径=xxxxxxxx[,...]`，
       impl 取委托模块整体 AST 归一化指纹，模块任何代码改动都会使旧标记失效。
-    - fp 是函数 AST 归一化后的 sha256 前 8 位；函数体、文档或委托模块改动后指纹变化，旧标记自动失效。
-    - 失效原因分五类：fingerprint_mismatch（入口指纹不匹配）、impl_mismatch（委托模块指纹不匹配）、
-      impl_missing（委托模块找不到或无法解析）、not_at_end（标记不在末尾）、bad_marker（缺合法 fp）。
-    - 扫描范围：contract.json 里的 op/工具目标 + Dock 自己的目标；不修改任何文件。
+      入口再以 `impl.run(args, dep=dep, ...)` 注入依赖时，再追加 ` deps=xxxxxxxx`：
+      deps 取所有注入依赖的解析指纹（父文件 helper、导入的本地函数/常量、模块实际用到的属性）
+      按名排序后的整体指纹；任一被注入 helper 改动也会使旧标记失效。
+    - fp 是函数 AST 归一化后的 sha256 前 8 位；函数体、文档、委托模块或注入依赖改动后指纹变化，旧标记自动失效。
+    - 失效原因：fingerprint_mismatch（入口指纹不匹配）、impl_mismatch（委托模块指纹不匹配）、
+      impl_missing（委托模块找不到或无法解析）、deps_missing（缺少 deps 指纹）、
+      deps_mismatch（依赖指纹不匹配）、dependency_error（静态注入校验失败，含 wrapper 调用/签名、
+      wrapper 依赖无法解析、impl 引用未定义未注入全局名）、not_at_end（标记不在末尾）、bad_marker（缺合法 fp）。
+    - 扫描只读，不修改源码；依赖解析把虚拟模块 sw_forge_runtime 映射到 packages/core/py/forge_server.py。
+    - 扫描范围：contract.json 里的 op/工具目标 + Dock 自己的目标。
 
     实机用途：
     - 供 Dock 开发进度/架构视图判断哪些工具应显示金色「✂ 已优化」标记。
@@ -378,8 +800,10 @@ def dev_optimized(repo: str | Path) -> dict:
     files = sorted({rel for rel, _fn in targets})
     optimized: list[dict] = []
     invalid: list[dict] = []
+    dependency_checked = 0
     for rel_path in files:
         detail = _inspect_file(root / rel_path, repo_root=root)
+        dependency_checked += int(detail.get("dependencyChecked", 0))
         for func_name, meta in detail["optimized"].items():
             target = targets.get((rel_path, func_name), {})
             optimized.append({
@@ -391,6 +815,8 @@ def dev_optimized(repo: str | Path) -> dict:
                 "fp": meta.get("fp", ""),
                 "line": meta.get("line", 0),
                 "impl": meta.get("impl", []),
+                "deps": meta.get("deps", ""),
+                "injections": meta.get("injections", 0),
             })
         for bad in detail["invalid"]:
             target = targets.get((rel_path, bad.get("function", "")), {})
@@ -404,6 +830,8 @@ def dev_optimized(repo: str | Path) -> dict:
 
     optimized.sort(key=lambda x: (x["file"], x["function"]))
     invalid.sort(key=lambda x: (x["file"], x["function"]))
+    dep_reasons = {"deps_mismatch", "deps_missing", "dependency_error"}
+    dep_errors = [row for row in invalid if row.get("reason") in dep_reasons]
     return {
         "ok": True,
         "owner": "forge-dock",
@@ -414,7 +842,29 @@ def dev_optimized(repo: str | Path) -> dict:
             "optimized": len(optimized),
             "invalid": len(invalid),
         },
+        "dependencyCheck": {
+            "checked": dependency_checked,
+            "failed": len(dep_errors),
+            "errors": dep_errors,
+        },
         "optimized": optimized,
         "invalid": invalid,
     }
-    # 2027-01-01 已进行优化 fp=340da3a0
+    # 2027-01-01 已进行优化 fp=d5101a9a
+
+
+def check_dependencies(repo: str | Path) -> dict:
+    """只读静态依赖检测入口：校验所有入口的注入签名、全局依赖与 deps 指纹。"""
+    res = dev_optimized(repo)
+    if not res.get("ok"):
+        return res
+    check = res.get("dependencyCheck") or {}
+    return {
+        "ok": int(check.get("failed", 0)) == 0,
+        "owner": "forge-dock",
+        "generatedAt": res.get("generatedAt", ""),
+        "repo": res.get("repo", ""),
+        "checked": check.get("checked", 0),
+        "failed": check.get("failed", 0),
+        "errors": check.get("errors", []),
+    }

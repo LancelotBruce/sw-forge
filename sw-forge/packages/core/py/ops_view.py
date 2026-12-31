@@ -8,6 +8,7 @@ import contextlib
 import os
 import sys
 import time
+from typing import Any
 
 import selection_guard
 import shot
@@ -465,7 +466,7 @@ def view(args):
         sw_com=sw_com,
         time=time,
     )
-    # 2027-01-01 已进行优化 fp=24ac2d9e impl=packages/core/py/view_impl.py=f8cfaf7a
+    # 2027-01-01 已进行优化 fp=24ac2d9e impl=packages/core/py/view_impl.py=f8cfaf7a deps=ac0f2b12
 
 # ---------------------------------------------------------------------------
 # 2026-12-09 收口：hole / pattern / fillet / chamfer / shell 不再注册成 op。
@@ -510,7 +511,7 @@ def section(args):
         _target_doc=_target_doc,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=639af912 impl=packages/core/py/section_impl.py=bda4eeaf
+    # 2027-01-01 已进行优化 fp=639af912 impl=packages/core/py/section_impl.py=bda4eeaf deps=1815b406
 
 def _solid_face_total(doc, limit: int = 10_000_000) -> int:
     """轻量数实体总面数（只读 GetFaceCount，不遍历 GetFaces/面材质）。"""
@@ -594,4 +595,4 @@ def capture(args):
         sw_com=sw_com,
         time=time,
     )
-    # 2027-01-01 已进行优化 fp=6ff30b9b impl=packages/core/py/capture_impl.py=7d765f50
+    # 2027-01-01 已进行优化 fp=6ff30b9b impl=packages/core/py/capture_impl.py=7d765f50 deps=685da2ec

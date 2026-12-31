@@ -245,7 +245,7 @@ def dev_new(args):
         sw_com=sw_com,
         time=time,
     )
-    # 2027-01-01 已进行优化 fp=6581483f impl=packages/core/py/dev_new_impl.py=1cdb50d0
+    # 2027-01-01 已进行优化 fp=6581483f impl=packages/core/py/dev_new_impl.py=1cdb50d0 deps=3d9cb534
 
 
 @op
@@ -356,4 +356,4 @@ def dev_close(args):
         os=os,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=b6f7532c impl=packages/core/py/dev_close_impl.py=97ced0ac
+    # 2027-01-01 已进行优化 fp=b6f7532c impl=packages/core/py/dev_close_impl.py=97ced0ac deps=fea0f9fe
