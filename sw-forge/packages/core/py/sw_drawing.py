@@ -295,6 +295,148 @@ def _view_objects_by_name(drw) -> dict[str, Any]:
     return out
 
 
+def _layout_standard_views(by_kind, avail_w, avail_h, margin, gap,
+                           width_mm, height_mm, reserve, eps, reserve_h):
+    """按标准三视图/等轴测关系算目标轮廓；放不下时返回 ok=False 让调用方退回网格。"""
+    front = by_kind["front"]
+    top = by_kind.get("top")
+    right = by_kind.get("right")
+    iso = by_kind.get("iso")
+    col1_w = max(front["w"], top["w"] if top else 0.0)
+    col1_h = front["h"] + ((gap + top["h"]) if top else 0.0)
+    total_w = col1_w
+    if right:
+        total_w += gap + right["w"]
+    if iso:
+        total_w += gap + iso["w"]
+    # 上视只叠在前视下方；右视/等轴测可以比前视+上视更高，不能把它们
+    # 的整高再加一遍 gap+top，否则 A2 船锚 354.8 mm 会被误算成 417.8 mm。
+    total_h = max(col1_h, right["h"] if right else 0.0,
+                  iso["h"] if iso else 0.0)
+    if total_w > avail_w + eps or total_h > avail_h + eps:
+        return {
+            "ok": False,
+            "warnings": [
+                "标准视图总尺寸 %.1f×%.1f mm 超出可用区 %.1f×%.1f mm，已退回网格排版"
+                % (total_w, total_h, avail_w, avail_h)
+            ],
+        }
+
+    left = margin + max(0.0, (avail_w - total_w) / 2.0)
+    # 右下标题栏只占底部一条：能整块避开时在"标题栏顶~上安全边"之间居中，
+    # 否则退回全可用区居中（T41 版面均衡；现场 A3/0.5 四视图上半部偏空即此因）。
+    bottom, bottom_mode = drawing_layout_fit.block_bottom_mm(
+        total_h, [width_mm, height_mm], margin, reserve_h)
+    rel: dict[str, list[float]] = {}
+
+    def _put(kind, x0, y0, item):
+        rel[kind] = [x0, y0, x0 + item["w"], y0 + item["h"]]
+
+    front_y0 = bottom + ((gap + top["h"]) if top else 0.0)
+    fx0 = left
+    _put("front", fx0, front_y0, front)
+    if top:
+        fcx = fx0 + front["w"] / 2.0
+        _put("top", fcx - top["w"] / 2.0, bottom, top)
+    cur_x = left + col1_w + gap
+    if right:
+        front_cy = front_y0 + front["h"] / 2.0
+        _put("right", cur_x, front_cy - right["h"] / 2.0, right)
+        cur_x += right["w"] + gap
+    if iso:
+        block_cy = bottom + total_h / 2.0
+        _put("iso", cur_x, block_cy - iso["h"] / 2.0, iso)
+    warnings: list[str] = []
+    # 标题栏避让：逐个视图检查右下预留区；能单独上移就让开，不再
+    # 为省等轴测的空间把整块顶出纸外。移不动的记 warning。
+    for kind, rect in list(rel.items()):
+        if (rect[2] > reserve[0] and rect[0] < reserve[2]
+                and rect[3] > reserve[1] and rect[1] < reserve[3]):
+            need = reserve[3] - rect[1]
+            if rect[3] + need <= height_mm - margin + eps:
+                rect[1] += need
+                rect[3] += need
+            else:
+                warnings.append(
+                    "%s 与右下标题栏预留区重叠约 %.1f mm，纸面高度不足无法完全避让"
+                    % (by_kind[kind]["name"], need))
+    desired = {by_kind[kind]["name"]: list(rect) for kind, rect in rel.items()}
+    block_mm = {"left": round(left, 2), "bottom": round(bottom, 2),
+                "width": round(total_w, 2), "height": round(total_h, 2)}
+    return {"ok": True, "desired": desired, "block": block_mm, "warnings": warnings}
+
+
+def _layout_grid_views(items, avail_w, avail_h, margin, gap,
+                       width_mm, height_mm, reserve, eps):
+    """非标准视图（或标准放不下）的网格排版。"""
+    warnings: list[str] = []
+    desired: dict[str, list[float]] = {}
+    order_key = {"front": 0, "top": 1, "right": 2, "bottom": 3,
+                 "left": 4, "back": 5, "iso": 6}
+    seq = sorted(items, key=lambda it: (order_key.get(it["kind"], 20),
+                                         it["name"]))
+    rows: list[list[dict[str, Any]]] = []
+    cur: list[dict[str, Any]] = []
+    cur_w = 0.0
+    for it in seq:
+        add = it["w"] + (gap if cur else 0.0)
+        if cur and cur_w + add > avail_w + eps:
+            rows.append(cur)
+            cur = [it]
+            cur_w = it["w"]
+        else:
+            cur.append(it)
+            cur_w += add
+    if cur:
+        rows.append(cur)
+    row_ws = [sum(it["w"] for it in row) + gap * (len(row) - 1) for row in rows]
+    row_hs = [max(it["h"] for it in row) for row in rows]
+    total_w = max(row_ws) if row_ws else 0.0
+    total_h = sum(row_hs) + gap * (len(rows) - 1 if rows else 0)
+    overflow = False
+    if total_w > avail_w + eps or total_h > avail_h + eps:
+        overflow = True
+        warnings.append(
+            "网格排版总尺寸 %.1f×%.1f mm 超出可用区 %.1f×%.1f mm，部分视图可能越界"
+            % (total_w, total_h, avail_w, avail_h))
+    left = margin + max(0.0, (avail_w - total_w) / 2.0)
+    block_top = height_mm - margin - max(0.0, (avail_h - total_h) / 2.0)
+    # 网格从顶部往下排；y 轴向上，所以 row 底 = row 顶 - row_h。
+    for row, rw, rh in zip(rows, row_ws, row_hs):
+        x = left + max(0.0, (total_w - rw) / 2.0)
+        row_bottom = block_top - rh
+        for it in row:
+            y0 = row_bottom + (rh - it["h"]) / 2.0
+            desired[it["name"]] = [x, y0, x + it["w"], y0 + it["h"]]
+            x += it["w"] + gap
+        block_top -= rh + gap
+        # 若与右下标题栏预留区重叠，把该行整体上移（在纸内能移多少移多少）。
+        row_names = [it["name"] for it in row]
+        hit = False
+        shift = 0.0
+        for nm in row_names:
+            r = desired[nm]
+            if (r[2] > reserve[0] and r[0] < reserve[2]
+                    and r[3] > reserve[1] and r[1] < reserve[3]):
+                hit = True
+                shift = max(shift, r[3] - reserve[1])
+        if hit and shift > eps:
+            top_room = max(0.0, height_mm - margin - max(
+                desired[nm][3] for nm in row_names))
+            dy = min(shift, top_room)
+            for nm in row_names:
+                r = desired[nm]
+                desired[nm] = [r[0], r[1] + dy, r[2], r[3] + dy]
+            if shift - dy > eps:
+                warnings.append(
+                    "网格布局与右下标题栏仍有约 %.1f mm 重叠空间不足" % (shift - dy))
+    block_mm = {"left": round(left, 2),
+                "bottom": round(min(r[1] for r in desired.values()), 2),
+                "width": round(total_w, 2), "height": round(total_h, 2)}
+    return {"desired": desired, "block": block_mm,
+            "overflow": overflow, "warnings": warnings}
+
+
 def _auto_layout_views(drw, made: list[dict[str, Any]], paper_size,
                        margin_mm: float = 10.0, gap_mm: float = 12.0) -> dict[str, Any]:
     """按实际视图轮廓自动排版（标准三视图对齐 + 避让右下标题栏）。
@@ -352,132 +494,25 @@ def _auto_layout_views(drw, made: list[dict[str, Any]], paper_size,
     block_mm: dict[str, float] | None = None
     overflow = False
     if kinds and kinds.issubset(std_set) and "front" in by_kind:
-        front = by_kind["front"]
-        top = by_kind.get("top")
-        right = by_kind.get("right")
-        iso = by_kind.get("iso")
-        col1_w = max(front["w"], top["w"] if top else 0.0)
-        col1_h = front["h"] + ((gap + top["h"]) if top else 0.0)
-        total_w = col1_w
-        if right:
-            total_w += gap + right["w"]
-        if iso:
-            total_w += gap + iso["w"]
-        # 上视只叠在前视下方；右视/等轴测可以比前视+上视更高，不能把它们
-        # 的整高再加一遍 gap+top，否则 A2 船锚 354.8 mm 会被误算成 417.8 mm。
-        total_h = max(col1_h, right["h"] if right else 0.0,
-                      iso["h"] if iso else 0.0)
-        if total_w <= avail_w + eps and total_h <= avail_h + eps:
+        std = _layout_standard_views(
+            by_kind, avail_w, avail_h, margin, gap, width_mm, height_mm,
+            reserve, eps, reserve_h)
+        layout_warnings.extend(std.get("warnings") or [])
+        if std.get("ok"):
             mode = "standard"
-            left = margin + max(0.0, (avail_w - total_w) / 2.0)
-            # 右下标题栏只占底部一条：能整块避开时在"标题栏顶~上安全边"之间居中，
-            # 否则退回全可用区居中（T41 版面均衡；现场 A3/0.5 四视图上半部偏空即此因）。
-            bottom, bottom_mode = drawing_layout_fit.block_bottom_mm(
-                total_h, [width_mm, height_mm], margin, reserve_h)
-            rel: dict[str, list[float]] = {}
-
-            def _put(kind, x0, y0, item):
-                rel[kind] = [x0, y0, x0 + item["w"], y0 + item["h"]]
-
-            front_y0 = bottom + ((gap + top["h"]) if top else 0.0)
-            fx0 = left
-            _put("front", fx0, front_y0, front)
-            if top:
-                fcx = fx0 + front["w"] / 2.0
-                _put("top", fcx - top["w"] / 2.0, bottom, top)
-            cur_x = left + col1_w + gap
-            if right:
-                front_cy = front_y0 + front["h"] / 2.0
-                _put("right", cur_x, front_cy - right["h"] / 2.0, right)
-                cur_x += right["w"] + gap
-            if iso:
-                block_cy = bottom + total_h / 2.0
-                _put("iso", cur_x, block_cy - iso["h"] / 2.0, iso)
-            # 标题栏避让：逐个视图检查右下预留区；能单独上移就让开，不再
-            # 为省等轴测的空间把整块顶出纸外。移不动的记 warning。
-            for kind, rect in list(rel.items()):
-                if (rect[2] > reserve[0] and rect[0] < reserve[2]
-                        and rect[3] > reserve[1] and rect[1] < reserve[3]):
-                    need = reserve[3] - rect[1]
-                    if rect[3] + need <= height_mm - margin + eps:
-                        rect[1] += need
-                        rect[3] += need
-                    else:
-                        layout_warnings.append(
-                            "%s 与右下标题栏预留区重叠约 %.1f mm，纸面高度不足无法完全避让"
-                            % (by_kind[kind]["name"], need))
-            for kind, rect in rel.items():
-                desired[by_kind[kind]["name"]] = list(rect)
-            block_mm = {"left": round(left, 2), "bottom": round(bottom, 2),
-                        "width": round(total_w, 2), "height": round(total_h, 2)}
+            desired = std["desired"]
+            block_mm = std["block"]
         else:
             overflow = True
-            layout_warnings.append(
-                "标准视图总尺寸 %.1f×%.1f mm 超出可用区 %.1f×%.1f mm，已退回网格排版"
-                % (total_w, total_h, avail_w, avail_h))
 
     if mode == "grid":
-        order_key = {"front": 0, "top": 1, "right": 2, "bottom": 3,
-                     "left": 4, "back": 5, "iso": 6}
-        seq = sorted(items, key=lambda it: (order_key.get(it["kind"], 20),
-                                             it["name"]))
-        rows: list[list[dict[str, Any]]] = []
-        cur: list[dict[str, Any]] = []
-        cur_w = 0.0
-        for it in seq:
-            add = it["w"] + (gap if cur else 0.0)
-            if cur and cur_w + add > avail_w + eps:
-                rows.append(cur)
-                cur = [it]
-                cur_w = it["w"]
-            else:
-                cur.append(it)
-                cur_w += add
-        if cur:
-            rows.append(cur)
-        row_ws = [sum(it["w"] for it in row) + gap * (len(row) - 1) for row in rows]
-        row_hs = [max(it["h"] for it in row) for row in rows]
-        total_w = max(row_ws) if row_ws else 0.0
-        total_h = sum(row_hs) + gap * (len(rows) - 1 if rows else 0)
-        if total_w > avail_w + eps or total_h > avail_h + eps:
-            overflow = True
-            layout_warnings.append(
-                "网格排版总尺寸 %.1f×%.1f mm 超出可用区 %.1f×%.1f mm，部分视图可能越界"
-                % (total_w, total_h, avail_w, avail_h))
-        left = margin + max(0.0, (avail_w - total_w) / 2.0)
-        block_top = height_mm - margin - max(0.0, (avail_h - total_h) / 2.0)
-        # 网格从顶部往下排；y 轴向上，所以 row 底 = row 顶 - row_h。
-        for row, rw, rh in zip(rows, row_ws, row_hs):
-            x = left + max(0.0, (total_w - rw) / 2.0)
-            row_bottom = block_top - rh
-            for it in row:
-                y0 = row_bottom + (rh - it["h"]) / 2.0
-                desired[it["name"]] = [x, y0, x + it["w"], y0 + it["h"]]
-                x += it["w"] + gap
-            block_top -= rh + gap
-            # 若与右下标题栏预留区重叠，把该行整体上移（在纸内能移多少移多少）。
-            row_names = [it["name"] for it in row]
-            hit = False
-            shift = 0.0
-            for nm in row_names:
-                r = desired[nm]
-                if (r[2] > reserve[0] and r[0] < reserve[2]
-                        and r[3] > reserve[1] and r[1] < reserve[3]):
-                    hit = True
-                    shift = max(shift, r[3] - reserve[1])
-            if hit and shift > eps:
-                top_room = max(0.0, height_mm - margin - max(
-                    desired[nm][3] for nm in row_names))
-                dy = min(shift, top_room)
-                for nm in row_names:
-                    r = desired[nm]
-                    desired[nm] = [r[0], r[1] + dy, r[2], r[3] + dy]
-                if shift - dy > eps:
-                    layout_warnings.append(
-                        "网格布局与右下标题栏仍有约 %.1f mm 重叠空间不足" % (shift - dy))
-        block_mm = {"left": round(left, 2),
-                    "bottom": round(min(r[1] for r in desired.values()), 2),
-                    "width": round(total_w, 2), "height": round(total_h, 2)}
+        grid = _layout_grid_views(
+            items, avail_w, avail_h, margin, gap, width_mm, height_mm,
+            reserve, eps)
+        desired = grid["desired"]
+        block_mm = grid["block"]
+        overflow = overflow or bool(grid.get("overflow"))
+        layout_warnings.extend(grid.get("warnings") or [])
 
     # 应用平移：View.Position 是米；平移量由 outline 差值（mm）算最稳。
     moves: list[dict[str, Any]] = []
