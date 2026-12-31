@@ -2968,48 +2968,14 @@ def drawing_gtol(drw, action: str = "add", name: str = "", names=None,
             pass
 
 
-def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
-                      expect_mm=None, tol_mm: float = 0.05, view_name: str = "",
-                      app=None, offset_mm=None, prefix=None, suffix=None,
-                      text=None, font_name: str = "Arial",
-                      _batch_ctx: dict[str, Any] | None = None) -> dict[str, Any]:
-    """在工程图视图上建一条真驱动尺寸（`drawing_dimension` 的底座）。
-
-    闸门（顺序照做，少一步就会踩对应的坑）：
-      ① `swInputDimValOnCreate` 设 False（常量 10，反射 DLL 确认），
-         finally 里恢复原值 —— 否则建尺寸弹「修改数值」模态框，调用直接挂死；
-      ② 选中态用 `Select4` + `GetSelectedObjectCount2(-1)` 双校验，
-         不拿 ActiveSketch 当判据（实测它建视图后恒非 None，完全不可信）；
-      ③ 双实体必须**同源**（同为视图边线，或同为草图段），混用直接
-         MIXED_ENTITY_SOURCE —— SW 会静默建不出来；
-      ④ 建完按 `FullName` 与建前快照做差分，锁定**这一条**新尺寸再 SetPosition，
-         绝不按名字前缀去猜，免得把别人的 D1 挪走；
-      ⑤ 给了 expectMm 就回读 SystemValue×1000 自检，超差自动删掉刚建这条
-         并返回 DIM_VALUE_MISMATCH（图面不留污染）；
-      ⑥ T42：建完统一尺寸文字——自动把 `<MOD-DIAM>`→Ø、`<MOD-RADIUS>`→R、
-         `TRUE R`→R、`ØM8`→M8；可选 prefix/suffix 覆盖，或 text 整条覆盖
-         （text 不能与 prefix/suffix 同给）；写后回读，失败则回滚刚建尺寸并报
-         DIM_TEXT_FAILED。
-
-    返回 {ok, name, valueMm, expectMm, deltaMm, view, kind, textMm,
-          dimensionText, rolledBack, elapsedMs}
-    """
-    if text is not None and (prefix is not None or suffix is not None):
-        raise SwError("BAD_REQUEST：text 不能与 prefix/suffix 同时给")
-    kind_key = str(kind or "auto").strip().lower()
-    if kind_key not in DWG_DIM_MAKERS:
-        raise SwError("BAD_REQUEST：kind 只认 %s（收到 %r）"
-                      % ("/".join(DWG_DIM_MAKERS), kind))
-    t0 = time.perf_counter()
-
-    if _batch_ctx is not None:
-        view_cache = _batch_ctx.setdefault("views", {})
+def _dwg_dim_resolve_view(drw, view_name, batch_ctx=None):
+    """解析并激活尺寸所属视图；重复激活会把选择集弄成追加失效，已在目标视图就不动。"""
+    if batch_ctx is not None:
+        view_cache = batch_ctx.setdefault("views", {})
         vkey = str(view_name or "")
-        if vkey in view_cache:
-            view = view_cache[vkey]
-        else:
-            view = _view_find(drw, vkey)
-            view_cache[vkey] = view
+        if vkey not in view_cache:
+            view_cache[vkey] = _view_find(drw, vkey)
+        view = view_cache[vkey]
     else:
         view = _view_find(drw, str(view_name or ""))
     vname, vtype = _view_meta(view)
@@ -3029,15 +2995,11 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
             _value(drw, "ActivateView", vname)
         except Exception:  # noqa: BLE001
             pass
+    return view, vname, vtype
 
-    if _batch_ctx is not None:
-        before = _batch_ctx["names"]
-    else:
-        before = {d["name"] for d in _dwg_dim_collect(drw, with_position=False)}
-    target_cache = _batch_ctx.get("target_cache") if _batch_ctx is not None else None
-    ent_a, geo_a = _dwg_target(view, a, drw=drw, cache=target_cache)
-    ent_b, geo_b = (_dwg_target(view, b, drw=drw, cache=target_cache)
-                    if b is not None else (None, None))
+
+def _dwg_dim_validate_targets(view, kind_key, ent_a, geo_a, ent_b, geo_b):
+    """尺寸目标写前校验：直径/半径单实体、侧视圆拦截、双实体同源。"""
     if kind_key in ("diameter", "radius"):
         if ent_b is not None:
             raise SwError("BAD_REQUEST：%s 只吃单条实体（b 要留空）" % kind_key)
@@ -3072,7 +3034,9 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
             raise SwError("MIXED_ENTITY_SOURCE：a=%s / b=%s 不同源，"
                           "混用视图边线与草图段 SW 会静默建不出来" % (ta, tb))
 
-    # 文字落点：显式 textMm 优先，否则取所选几何中点并叠 offset
+
+def _dwg_dim_text_pos(view, geo_a, geo_b, text_mm=None, offset_mm=None):
+    """文字落点：显式 textMm 优先，否则取所选几何中点并叠 offset。"""
     if text_mm is not None:
         pos = [float(text_mm[0]), float(text_mm[1])]
     else:
@@ -3086,6 +3050,55 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
                    sum(float(p[1]) for p in pts) / len(pts)]
     if offset_mm is not None:
         pos = [pos[0] + float(offset_mm[0]), pos[1] + float(offset_mm[1])]
+    return pos
+
+
+def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
+                      expect_mm=None, tol_mm: float = 0.05, view_name: str = "",
+                      app=None, offset_mm=None, prefix=None, suffix=None,
+                      text=None, font_name: str = "Arial",
+                      _batch_ctx: dict[str, Any] | None = None) -> dict[str, Any]:
+    """在工程图视图上建一条真驱动尺寸（`drawing_dimension` 的底座）。
+
+    闸门（顺序照做，少一步就会踩对应的坑）：
+      ① `swInputDimValOnCreate` 设 False（常量 10，反射 DLL 确认），
+         finally 里恢复原值 —— 否则建尺寸弹「修改数值」模态框，调用直接挂死；
+      ② 选中态用 `Select4` + `GetSelectedObjectCount2(-1)` 双校验，
+         不拿 ActiveSketch 当判据（实测它建视图后恒非 None，完全不可信）；
+      ③ 双实体必须**同源**（同为视图边线，或同为草图段），混用直接
+         MIXED_ENTITY_SOURCE —— SW 会静默建不出来；
+      ④ 建完按 `FullName` 与建前快照做差分，锁定**这一条**新尺寸再 SetPosition，
+         绝不按名字前缀去猜，免得把别人的 D1 挪走；
+      ⑤ 给了 expectMm 就回读 SystemValue×1000 自检，超差自动删掉刚建这条
+         并返回 DIM_VALUE_MISMATCH（图面不留污染）；
+      ⑥ T42：建完统一尺寸文字——自动把 `<MOD-DIAM>`→Ø、`<MOD-RADIUS>`→R、
+         `TRUE R`→R、`ØM8`→M8；可选 prefix/suffix 覆盖，或 text 整条覆盖
+         （text 不能与 prefix/suffix 同给）；写后回读，失败则回滚刚建尺寸并报
+         DIM_TEXT_FAILED。
+
+    返回 {ok, name, valueMm, expectMm, deltaMm, view, kind, textMm,
+          dimensionText, rolledBack, elapsedMs}
+    """
+    if text is not None and (prefix is not None or suffix is not None):
+        raise SwError("BAD_REQUEST：text 不能与 prefix/suffix 同时给")
+    kind_key = str(kind or "auto").strip().lower()
+    if kind_key not in DWG_DIM_MAKERS:
+        raise SwError("BAD_REQUEST：kind 只认 %s（收到 %r）"
+                      % ("/".join(DWG_DIM_MAKERS), kind))
+    t0 = time.perf_counter()
+
+    view, vname, vtype = _dwg_dim_resolve_view(drw, view_name, _batch_ctx)
+
+    if _batch_ctx is not None:
+        before = _batch_ctx["names"]
+    else:
+        before = {d["name"] for d in _dwg_dim_collect(drw, with_position=False)}
+    target_cache = _batch_ctx.get("target_cache") if _batch_ctx is not None else None
+    ent_a, geo_a = _dwg_target(view, a, drw=drw, cache=target_cache)
+    ent_b, geo_b = (_dwg_target(view, b, drw=drw, cache=target_cache)
+                    if b is not None else (None, None))
+    _dwg_dim_validate_targets(view, kind_key, ent_a, geo_a, ent_b, geo_b)
+    pos = _dwg_dim_text_pos(view, geo_a, geo_b, text_mm, offset_mm)
 
     app_obj = _dwg_app(app)
     owns_pref = _batch_ctx is None
