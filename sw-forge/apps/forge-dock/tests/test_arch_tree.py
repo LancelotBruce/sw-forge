@@ -184,17 +184,52 @@ def main() -> int:
     src = data.get("numberSources") or {}
     check(bool(src.get("live")) and isinstance(src.get("snapshot"), list), "numberSources 字段不全")
 
-    # 频次热力在架构视图的适用面：只有 op 叶与工具叶吃调用次数（usagestats 记的是 op 名），
-    # COM 名字 / 模块文件 / 契约段必须标 heat=False，既不涂色也不进分母。
+    # 频次热力从 L4 工具一路归因到前几层：op/tool 叶、L1/SH 模块、L3 网关文件、
+    # L0 COM 名字都有频次语义；契约段、离线替身和 L4 旁路模块仍标 heat=False。
     kinds = {}
     for pkg in data["packages"]:
         for lf in leaves_of(pkg):
             kinds.setdefault(lf["kind"], set()).add(bool(lf.get("heat")))
-    check(kinds.get("com") == {False}, "COM 叶不该参与热力：%s" % kinds.get("com"))
-    check(kinds.get("module") == {False}, "模块叶不该参与热力：%s" % kinds.get("module"))
+    check(kinds.get("com") == {True}, "COM 叶应参与调用链归因热力：%s" % kinds.get("com"))
     check(kinds.get("segment") == {False}, "契约段不该参与热力：%s" % kinds.get("segment"))
     check(kinds.get("op") == {True}, "op 叶应参与热力：%s" % kinds.get("op"))
     check(kinds.get("tool") == {True}, "工具叶应参与热力：%s" % kinds.get("tool"))
+    for pkg in data["packages"]:
+        for lf in leaves_of(pkg):
+            if lf.get("kind") != "module":
+                continue
+            should_heat = (lf.get("package") in ("L1", "SH")
+                           or (lf.get("package") == "L3"
+                               and lf.get("name") in ("forge_server.py", "forge_mcp.py")))
+            check(bool(lf.get("heat")) == should_heat,
+                  "模块叶 %s 热力适用面不对：heat=%r" % (lf.get("name"), lf.get("heat")))
+    by_name = {lf["name"]: lf for pkg in data["packages"] for lf in leaves_of(pkg)}
+    check("heatOps" in (by_name.get("sw_com") or {}),
+          "L1 模块叶应带 heatOps 归因清单")
+    check("heatOps" in (by_name.get("win32com") or {}),
+          "L0 COM 叶应带 heatOps 归因清单")
+    canonical_tools = set()
+    for op_name in op_names:
+        values = (by_name.get(op_name) or {}).get("heatOps") or []
+        check(len(values) == 1, "op 叶 %s 应归因到规范工具名：%s" % (op_name, values))
+        canonical_tools.update(values)
+    check("sw_forge_sketch_face" in canonical_tools,
+          "sketch_face 应映射到规范工具名 sw_forge_sketch_face")
+    check(set(by_name["forge_server.py"].get("heatOps") or []) == canonical_tools,
+          "L3 forge_server.py 应归因全部规范工具")
+    check(set(by_name["forge_mcp.py"].get("heatOps") or []) == canonical_tools,
+          "L3 forge_mcp.py 应归因全部规范工具")
+    check(set(by_name["sw_call_tool"].get("heatOps") or []) == canonical_tools,
+          "L4 sw_call_tool 应归因全部规范工具的成功调用")
+    check("sw_forge_sketch_face" in (by_name.get("sw_com") or {}).get("heatOps", []),
+          "sketch_face 应沿调用链归因到 sw_com")
+    chain_row = skilltree.usage_for_leaf({"sw_forge_sketch_face": {"count": 5, "last": "2026-12-31 01:00"}},
+                                         by_name["sw_com"])
+    check((chain_row or {}).get("count") == 5,
+          "前几层模块应按归因工具汇总次数：实际 %s" % chain_row)
+    blocked_row = skilltree.usage_for_leaf({"sw_com": {"count": 9, "last": ""}},
+                                           {"name": "sw_com", "kind": "module", "heatOps": []})
+    check(blocked_row is None, "空 heatOps 不应回退到同名 op：%s" % blocked_row)
 
     tool_leaf_h = next(lf for pkg in data["packages"] for lf in leaves_of(pkg) if lf["kind"] == "tool")
     check("ops" in tool_leaf_h, "工具叶应带 ops 清单（热力按全部 op 求和的口径）")
@@ -205,10 +240,10 @@ def main() -> int:
                                     "op_c": {"count": 5, "last": ""}}, fake_leaf)
     check((got or {}).get("count") == 10, "工具叶频次应按全部 op 求和：实际 %s" % got)
     check((got or {}).get("last") == "2026-12-31 01:00", "求和时应取最近的 last：%s" % got)
-    single_op = str((tool_leaf_h.get("ops") or [""])[0]).lower()
-    if single_op:
-        got1 = skilltree.usage_for_leaf({single_op: {"count": 7, "last": ""}}, tool_leaf_h)
-        check((got1 or {}).get("count") == 7, "单 op 工具叶的频次应等于该 op：%s" % got1)
+    single_tool = str((tool_leaf_h.get("heatOps") or [""])[0]).lower()
+    if single_tool:
+        got1 = skilltree.usage_for_leaf({single_tool: {"count": 7, "last": ""}}, tool_leaf_h)
+        check((got1 or {}).get("count") == 7, "单 op 工具叶的频次应等于该规范工具：%s" % got1)
 
     canvas_h = skilltree.SkillTreeCanvas()
     canvas_h.resize(1280, 900)
@@ -220,7 +255,8 @@ def main() -> int:
     check(total_l2 == sum(1 for lf in all_l2 if lf.get("heat")),
           "热力分母把无频次叶也算进去了：%s/%s" % (total_l2, len(all_l2)))
     _, total_l0, _ = canvas_h._usage_summary([lf for b in data["packages"][0]["branches"] for lf in b["leaves"]])
-    check(total_l0 == 0, "L0 全是 COM 名字，热力分母必须为 0，实际 %d" % total_l0)
+    check(total_l0 == sum(1 for lf in by_name.values() if lf.get("kind") == "com" and lf.get("heat")) > 0,
+          "L0 COM 名字应参与调用链归因，热力分母=%d" % total_l0)
 
     # 导图式布局：架构视图层节点 L0 → L1 → SH → L2 → L3 → L4 从左到右依次排开；
     # 层默认收纳（只留层节点，层名 + 规模）；点层节点向右长出分组列，点分组再向右长出叶列。

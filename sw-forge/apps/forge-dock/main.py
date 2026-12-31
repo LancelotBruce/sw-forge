@@ -4053,9 +4053,7 @@ class ForgeDockWindow(QMainWindow):
         if leaf.get("slim"):
             slim_html = ("<span style='color:#FFD166; border:1px solid #FFD166; border-radius:4px;"
                          " padding:0 4px'>　%s %s</span>"
-                         "<span style='color:#8EA3C2'>（%s）</span>"
-                         % (html_escape(slim_marks.SLIM_SYMBOL), html_escape(slim_marks.SLIM_LABEL),
-                            html_escape(leaf["slim"])))
+                         % (html_escape(slim_marks.SLIM_SYMBOL), html_escape(slim_marks.SLIM_LABEL)))
         st = skilltree.LEAF_STYLES.get(leaf.get("status"), skilltree.LEAF_STYLES["stable"])
         usage_html = ""
         if heat_active and hasattr(self, "tree_canvas"):

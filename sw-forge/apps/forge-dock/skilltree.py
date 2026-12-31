@@ -249,7 +249,7 @@ COM_GROUPS = (
     ]),
     ("文档与对象模型面", "应用、文档、部件/装配/图纸与 IDispatch 直取", [
         "ISldWorks", "IModelDoc2", "IModelDocExtension", "IPartDoc", "IAssemblyDoc",
-        "IDrawingDoc", "IDispatch", "IUnknown",
+        "IComponent2", "IDrawingDoc", "IDispatch", "IUnknown",
     ]),
     ("特征与草图", "特征管理器、草图管理器、草图几何与特征数据对象", [
         "IFeatureManager", "IFeature", "ISketchManager", "ISketch", "ISketchLine", "ISketchArc",
@@ -296,11 +296,25 @@ L3_FILES = (
 
 L4_EXTRA_BRANCHES = (
     ("MCP 发现入口", "客户端只看到 3 个工具：搜索 / 说明 / 统一调用", "@mcp"),
-    ("ForgeDock 面板", "旁路展示：本技能树、日志监控、用量计数、更新检查、Bug 上报", "@dock"),
+    ("面板页面", "旁路展示：本能力视图、日志监控、用量计数、更新检查、Bug 上报", "@dock"),
+    ("开发者工具", "本地开发与诊断工具：扫描、统计、归档与监控", "@docktools"),
     ("Agent 技能与 CLI", "docs/skills/sw-forge 技能文档、sw CLI 与桥", "@skill"),
 )
 
-DOCK_PAGES = ("开发进度 · 架构树（本页）", "日志监控", "用量统计", "更新检查", "接入检查")
+DOCK_PAGES = (
+    ("开发进度 · 架构视图（本页）", "能力树与架构分层视图：实时只读查看层结构、工具/op 与频次热力"),
+    ("日志监控", "实时查看桥与 SW 日志、错误弹窗与健康告警"),
+    ("用量统计", "查看工具调用次数、失败拦截与使用热力"),
+    ("更新检查", "检查本地版本与 GitHub Releases 更新"),
+    ("接入检查", "检查 Agent/MCP 接入、配置与桥连接状态"),
+)
+DOCK_TOOLS = (
+    ("devscan", "开发者工具：本地/云端工具与 op 扫描对比，标出未上传、有本地改动、已上传、云端独有项"),
+    ("usagestats", "开发者工具：统计工具成功调用次数与失败/拦截次数"),
+    ("已优化指纹扫描", "开发者工具：只读扫描函数末尾日期注释与 AST 指纹，返回已优化与失效函数"),
+    ("regression", "开发者工具：把失败动作归档成可复放的回归用例"),
+    ("monitor", "开发者工具：实时日志监控与健康告警"),
+)
 SKILL_SURFACES = ("sw-forge SKILL.md", "references/*.md", "sw CLI", "sw-forge-bridge")
 
 
@@ -354,6 +368,151 @@ def _group_counts(leaves) -> dict:
     op_only = sum(1 for lf in leaves if lf["status"] in ("op", "opbeta"))
     return {"total": len(leaves), "registered": len(leaves) - op_only, "opOnly": op_only,
             "stable": stable + op_only, "beta": beta, "experimental": exp}
+
+
+_TOP_IMPORT_RE = re.compile(r"^(?:import\s+(.+)$|from\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s+import\b)")
+
+
+def _module_level_imports(path: Path) -> set[str]:
+    """取模块顶部、首个顶层 def/class 之前的 import（含顶层 try 里的护栏 import）。
+
+    架构归因是旁路展示，按行扫描比逐文件 ast.parse 快一个数量级；函数内的
+    懒加载都写在顶层 def 之后，不会被算成整模块依赖。
+    """
+    found: set[str] = set()
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return found
+    for raw in text.splitlines():
+        if raw.startswith(("def ", "class ", "async def ")):
+            break
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = _TOP_IMPORT_RE.match(line)
+        if not match:
+            continue
+        if match.group(2):
+            found.add(match.group(2).split(".")[0])
+            continue
+        for part in match.group(1).split(","):
+            token = part.strip().split()
+            if token:
+                found.add(token[0].split(".")[0])
+    return found
+
+
+def _apply_arch_heat_attribution(repo: Path, packages_data, ops: dict,
+                                 file_of_stem: dict, layer_of: dict,
+                                 l0_leaves: list) -> None:
+    """把每个成功 op 归因到它经过的架构层：L4 工具、L3 网关、L2 op、
+    L1/SH 模块和 L0 COM 名字。
+
+    L1/SH 模块与 L0 COM 名字用模块顶层 import 闭包做静态归因（不跟函数内局部 import，
+    避免同文件里别的 op 的懒加载把整文件依赖都算进来）；只给叶补 heatOps，实际次数
+    仍由 usage_for_leaf 从实时 usage/failure 快照按 op 求和，不复制计数。
+    """
+    # 只沿 L2 → L1/SH 和 L1/SH → L1/SH 走；不跨同层 ops_*.py（同层 import 多是共享工具，
+    # 文件级跟进去会把别的 op 才用到的模块算到当前 op 头上）。
+    internal = {stem for stem in file_of_stem
+                if layer_of.get(stem) in ("L1", "SH")}
+    adjacency: dict[str, set[str]] = {}
+    for stem in file_of_stem:
+        if stem not in internal and layer_of.get(stem) != "L2":
+            continue
+        adjacency[stem] = {mod for mod in _module_level_imports(file_of_stem[stem])
+                           if mod in internal and mod != stem}
+        # sw_com 是重导出整个 L1 的兼容门面，展开它会把全部 sw_* 都算到每个 op 头上。
+        if stem == "sw_com":
+            adjacency[stem] = set()
+
+    com_names = [str(lf.get("name") or "") for lf in l0_leaves if lf.get("name")]
+    l1_com: dict[str, set[str]] = {}
+    for stem in internal:
+        if layer_of.get(stem) != "L1":
+            continue
+        try:
+            text = file_of_stem[stem].read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        l1_com[stem] = {name for name in com_names if name and name in text}
+
+    module_ops: dict[str, set[str]] = {}
+    com_ops: dict[str, set[str]] = {}
+    all_ops = sorted(str(name) for name in ops)
+    # usagestats 落盘键是规范工具名（new -> sw_forge_new），不是原始 op 名；
+    # 归因清单统一存规范工具名，历史 usage 快照无需迁移即可直接汇总。
+    try:
+        import actions as dock_actions
+        canonical_tool = dock_actions.tool_name_for_op
+    except Exception:  # noqa: BLE001
+        canonical_tool = lambda op: str(op or "").strip().lower()
+    op_tool = {op_name: (canonical_tool(op_name) or op_name).strip().lower()
+               for op_name in all_ops}
+    all_tools = sorted(set(op_tool.values()))
+    op_file_index = _op_file_index(repo)
+    for op_name in all_ops:
+        tool_key = op_tool[op_name]
+        spec = ops.get(op_name) or {}
+        rel = str(spec.get("file") or op_file_index.get(op_name) or "")
+        start = Path(rel).stem if rel else ""
+        if layer_of.get(start) != "L2":
+            continue
+        seen: set[str] = set()
+        stack = [start]
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            cur_layer = layer_of.get(cur)
+            if cur_layer in ("L1", "SH"):
+                module_ops.setdefault(cur, set()).add(tool_key)
+            if cur_layer == "L1":
+                for name in l1_com.get(cur, ()):
+                    com_ops.setdefault(name, set()).add(tool_key)
+            for nxt in adjacency.get(cur, ()):
+                if nxt not in seen:
+                    stack.append(nxt)
+
+    gateway_files = {"forge_server.py", "forge_mcp.py"}
+    for pkg in packages_data:
+        for branch in pkg.get("branches") or []:
+            for leaf in branch.get("leaves") or []:
+                kind = leaf.get("kind")
+                pkg_key = leaf.get("package")
+                leaf_name = str(leaf.get("name") or "")
+                if kind == "com":
+                    leaf["heat"] = True
+                    leaf["heatOps"] = sorted(com_ops.get(leaf_name, ()))
+                elif kind == "module" and pkg_key in ("L1", "SH"):
+                    leaf["heat"] = True
+                    leaf["heatOps"] = sorted(module_ops.get(leaf_name, ()))
+                elif kind == "module" and pkg_key == "L3" and leaf_name in gateway_files:
+                    leaf["heat"] = True
+                    leaf["heatOps"] = list(all_tools)
+                elif kind == "op":
+                    leaf["heat"] = True
+                    # op 叶也按规范工具名取历史计数，否则原始 op 名在 usage 里查不到。
+                    leaf["heatOps"] = [op_tool.get(leaf_name.lower(), leaf_name.lower())]
+                elif kind == "tool":
+                    leaf["heat"] = True
+                    if leaf_name == "sw_call_tool":
+                        # MCP 统一调用入口：每次成功 op 都经过它，归因全部工具次数。
+                        leaf["heatOps"] = list(all_tools)
+                    else:
+                        leaf_ops = leaf.get("ops") if isinstance(leaf.get("ops"), list) else []
+                        tools = sorted({op_tool.get(str(op).lower(), str(op).lower())
+                                        for op in leaf_ops})
+                        if tools:
+                            leaf["heatOps"] = tools
+                        else:
+                            leaf.pop("heatOps", None)
+                else:
+                    # 契约段、Dock/技能/CLI 等旁路模块、离线替身不进入调用链频次。
+                    leaf["heat"] = False
+                    leaf.pop("heatOps", None)
 
 
 def _short_layer_label(i: int) -> str:
@@ -668,8 +827,11 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
             leaves = [_arch_leaf(n, "tool", doc="MCP 发现工具", status="stable", package="L4")
                       for n in mcp_tools]
         elif token == "@dock":
-            leaves = [_arch_leaf(n, "module", doc="ForgeDock 旁路页面", status="module", package="L4")
-                      for n in DOCK_PAGES]
+            leaves = [_arch_leaf(n, "module", doc=doc, status="module", package="L4")
+                      for n, doc in DOCK_PAGES]
+        elif token == "@docktools":
+            leaves = [_arch_leaf(n, "module", doc=doc, status="module", package="L4")
+                      for n, doc in DOCK_TOOLS]
         else:
             leaves = [_arch_leaf(n, "module", doc="不进生产链路，只给人和模型看", status="module",
                                  package="L4") for n in SKILL_SURFACES]
@@ -690,10 +852,11 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
                 leaf["branch"] = br["name"]
 
     all_leaves = [lf for p in packages_data for b in p["branches"] for lf in b["leaves"]]
-    for lf in all_leaves:
-        # 频次语义：usagestats 记的是 op 名，所以只有 op 叶与工具叶有调用次数；
-        # COM 名字、模块文件、契约段没有频次语义，热力下保持原色，别被涂成“零频次”。
-        lf["heat"] = lf.get("kind") in ("op", "tool")
+    # 频次语义：一次成功 op 调用沿着「L4 工具 → L3 网关 → L2 op → L1/SH 模块 → L0 COM」
+    # 逐层归因；L1/SH 模块与 L0 COM 名字用静态依赖闭包挂 heatOps，实际次数仍实时取自
+    # usage/failure 快照。契约段、旁路模块与离线替身不参与。
+    _apply_arch_heat_attribution(repo, packages_data, ops, file_of_stem, layer_of, l0_leaves)
+    slim_marks.apply_tree_marks(packages_data, repo, ops)
 
     # 契约快照新鲜度：工具/op/能力域是这次现场扫源码算的，但 op 语义、不变量、SH 登记三段的
     # 条数只有 contract.json 里有（build_contract 不算它们）。源码比快照新时，这几段的数字可能过期。
@@ -1117,11 +1280,14 @@ def normalize_usage(usage) -> dict:
 
 def usage_for_leaf(usage_map, leaf: dict) -> dict | None:
     """按叶取频次：工具叶把该工具暴露的所有 op 次数相加（工具可暴露多个 op），
-    否则依次匹配叶名与叶的 op 名。"""
+    架构叶（模块 / COM 名字）把归因到它的 op 次数相加，op 叶按叶名/op 名匹配。"""
     if not isinstance(usage_map, dict) or not isinstance(leaf, dict):
         return None
-    ops = leaf.get("ops")
-    if isinstance(ops, list) and ops:
+    # 显式空 heatOps 表示“该模块没有归因到任何 op”，不要回退到同名 op 造成误匹配。
+    ops = leaf.get("heatOps")
+    if ops is None:
+        ops = leaf.get("ops")
+    if isinstance(ops, list):
         total = 0
         last = ""
         for op in ops:
@@ -1137,6 +1303,7 @@ def usage_for_leaf(usage_map, leaf: dict) -> dict | None:
                 last = stamp
         if total > 0:
             return {"count": total, "last": last, "opCount": len(ops)}
+        return None
     for key in (leaf.get("name"), leaf.get("op")):
         k = str(key or "").strip().lower()
         if k and k in usage_map:
@@ -1205,7 +1372,7 @@ def _resolve_leaf(key: str, tools: dict, ops: dict, op_only: set) -> dict | None
         op_names = tool.get("ops") or []
         op = op_names[0] if op_names else ""
         level = str((tool.get("support") or {}).get("level") or "stable")
-        return slim_marks.mark_leaf({
+        return {
             "name": key,
             "op": op,
             "registered": True,
@@ -1214,11 +1381,11 @@ def _resolve_leaf(key: str, tools: dict, ops: dict, op_only: set) -> dict | None
             "tag": _tag(True, level),
             "package": tool.get("package") or "",
             "doc": str((ops.get(op) or {}).get("doc") or ""),
-        })
+        }
     if key in op_only:
         op = ops.get(key) or {}
         level = str((op.get("support") or {}).get("level") or "stable")
-        return slim_marks.mark_leaf({
+        return {
             "name": key,
             "op": key,
             "registered": False,
@@ -1227,11 +1394,12 @@ def _resolve_leaf(key: str, tools: dict, ops: dict, op_only: set) -> dict | None
             "tag": _tag(False, level),
             "package": op.get("package") or "",
             "doc": str(op.get("doc") or ""),
-        })
+        }
     return None
 
 
-def build_tree_data(contract: dict, version: str = "unknown", updated: str = "") -> dict:
+def build_tree_data(contract: dict, version: str = "unknown", updated: str = "",
+                    repo: str | Path | None = None) -> dict:
     """Build a stable tree model from contract.json.
 
     Unknown/new contract entries are appended to their package's 未归类 branch.
@@ -1293,6 +1461,8 @@ def build_tree_data(contract: dict, version: str = "unknown", updated: str = "")
             pdata["branches"].append({
                 "name": "未归类", "desc": "尚未登记到二级分组的工具", "leaves": extras,
             })
+
+    slim_marks.apply_tree_marks(packages_data, repo, ops)
 
     total_registered = total_op_only = 0
     total_stable = total_beta = total_exp = 0
@@ -1367,7 +1537,8 @@ def load_tree_data(contract_path: str | Path, package_json_path: str | Path | No
         except Exception:  # noqa: BLE001
             pass
     updated = time.strftime("%Y-%m-%d", time.localtime(contract_path.stat().st_mtime))
-    return build_tree_data(contract, version=version, updated=updated)
+    return build_tree_data(contract, version=version, updated=updated,
+                           repo=contract_path.parent)
 
 
 def _load_contract_module(repo: Path):
@@ -1402,7 +1573,8 @@ def load_tree_data_live(repo: str | Path, package_json_path: str | Path | None =
             version = str(json.load(fh).get("version") or "unknown")
     except Exception:  # noqa: BLE001
         pass
-    return build_tree_data(contract, version=version, updated=time.strftime("%Y-%m-%d"))
+    return build_tree_data(contract, version=version, updated=time.strftime("%Y-%m-%d"),
+                           repo=repo)
 
 
 def _font(px: int, weight=QFont.Normal, mono: bool = False) -> QFont:
@@ -2216,7 +2388,7 @@ class SkillTreeCanvas(QWidget):
         p.setBrush(QColor(self.C["accent"]))
         p.drawEllipse(QPointF(root.left() + 20, root.top() + 24), 4.5, 4.5)
         self._text(p, QRectF(root.left() + 32, root.top() + 12, root.width() - 44, 24),
-                   self._data.get("rootTitle") or "SW Forge 技能树", self._f_root_title, "#FFFFFF")
+                   self._data.get("rootTitle") or "SW Forge 能力视图", self._f_root_title, "#FFFFFF")
         c = self._data["counts"]
         sub = self._data.get("rootSub") or "v%s · %d 能力包 · %d 注册工具 · %d op-only · %d MCP" % (
             self._data.get("version", "unknown"), c["packages"], c["tools"], c["opOnly"], c["mcp"])
@@ -2379,7 +2551,7 @@ class SkillTreeCanvas(QWidget):
                 self._rounded(p, cr, 6, "#241E45", "#7B63CB", 1.0)
                 self._text(p, cr, name, self._f_mcp, "#D9CEFF", Qt.AlignCenter)
                 x += tw + 8
-            hint = "默认 tools/list 暴露，不计入技能叶"
+            hint = "默认 tools/list 暴露，不计入能力项"
             self._text(p, QRectF(mcp.right() - 230, mcp.top() + 15, 218, 20), hint,
                        self._f_meta_small, self.C["muted"], Qt.AlignVCenter | Qt.AlignRight)
 
@@ -2640,8 +2812,8 @@ class SkillTreeCanvas(QWidget):
                 "等级: %s" % leaf["level"],
             ]
             if leaf.get("slim"):
-                tip_lines.append("优化: %s %s（%s）" % (
-                    slim_marks.SLIM_SYMBOL, slim_marks.SLIM_LABEL, leaf["slim"]))
+                tip_lines.append("优化: %s %s" % (
+                    slim_marks.SLIM_SYMBOL, slim_marks.SLIM_LABEL))
             tip_lines += [
                 "分类: %s / %s" % (pkg_badge, leaf.get("branch", "")),
                 ("说明: " + leaf["doc"]) if leaf["doc"] else "说明: —",

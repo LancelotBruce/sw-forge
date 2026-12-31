@@ -1,0 +1,1512 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SW Forge · 技能树</title>
+<style>
+:root {
+  --bg: #0b1220;
+  --panel: #0e1728;
+  --panel2: #0c1628;
+  --card: #0f1a2d;
+  --line: #22324c;
+  --line-soft: #1a2940;
+  --text: #e8f0fb;
+  --muted: #8ea3c2;
+  --muted2: #6f84a3;
+  --accent: #ff7a1a;
+  --ok: #42d392;
+  --warn: #ff9e3d;
+  --err: #ff5c7a;
+}
+* { box-sizing: border-box; }
+.hidden { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  color: var(--text);
+  background:
+    radial-gradient(1200px 520px at 15% -8%, rgba(59,130,246,.12), transparent 60%),
+    radial-gradient(1000px 460px at 88% 0%, rgba(236,72,153,.08), transparent 55%),
+    var(--bg);
+  font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  font-size: 13px;
+  overflow: hidden;
+}
+button, input, select { font: inherit; }
+button { color: inherit; }
+
+.topbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 11px 16px 9px;
+  background: rgba(11,18,32,.86);
+  border-bottom: 1px solid rgba(34,50,76,.75);
+  backdrop-filter: blur(8px);
+  flex-wrap: wrap;
+}
+.brand { display: flex; flex-direction: column; min-width: 170px; gap: 2px; }
+.brand-title { font-size: 15px; font-weight: 800; letter-spacing: .2px; display: flex; align-items: center; gap: 8px; }
+.brand-title::before { content: ""; width: 4px; height: 15px; border-radius: 2px; background: var(--accent); display: inline-block; }
+.brand-sub { color: var(--muted); font-size: 11px; max-width: 390px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.controls { display: flex; align-items: center; gap: 8px; flex: 1; flex-wrap: wrap; min-width: 0; }
+.seg { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: 9px; background: #0b1527; }
+.seg button {
+  border: none; background: transparent; color: var(--muted);
+  padding: 5px 11px; border-radius: 7px; cursor: pointer; font-size: 12px;
+}
+.seg button.active { background: #1b2c49; color: #fff; font-weight: 700; box-shadow: inset 0 0 0 1px #2c446b; }
+.search-box {
+  position: relative; display: flex; align-items: center;
+}
+.search-box input {
+  width: 230px; padding: 6px 26px 6px 10px;
+  color: var(--text); background: #0b1527; border: 1px solid var(--line);
+  border-radius: 8px; outline: none; font-size: 12px;
+}
+.search-box input:focus { border-color: #3b6bb5; box-shadow: 0 0 0 2px rgba(59,107,181,.18); }
+.search-box .clear-search {
+  position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+  width: 18px; height: 18px; border: none; border-radius: 50%;
+  background: #23324d; color: #b8c7de; cursor: pointer; line-height: 16px; padding: 0;
+  display: none;
+}
+.search-box.has-value .clear-search { display: block; }
+.check-label { display: inline-flex; align-items: center; gap: 4px; color: #c6d4e8; font-size: 12px; cursor: pointer; user-select: none; white-space: nowrap; }
+.check-label input { accent-color: #5b8def; }
+select.ctrl-select {
+  color: var(--text); background: #0b1527; border: 1px solid var(--line);
+  border-radius: 8px; padding: 5px 7px; font-size: 12px; outline: none;
+}
+select.ctrl-select:disabled { opacity: .4; cursor: not-allowed; }
+.btn {
+  color: var(--text); background: #12213a; border: 1px solid #2a4165;
+  border-radius: 8px; padding: 5px 11px; font-size: 12px; cursor: pointer;
+}
+.btn:hover { background: #172b4b; border-color: #3b5d8e; }
+.btn.ghost { background: transparent; color: #b9c8df; }
+.btn.ghost:hover { background: #12213a; }
+.btn:disabled { opacity: .5; cursor: default; }
+
+.legend-wrap {
+  flex: none; display: flex; align-items: center; gap: 12px;
+  padding: 5px 16px 6px; font-size: 11px; color: #b9c8df;
+  border-bottom: 1px solid rgba(34,50,76,.55);
+  background: rgba(11,18,32,.52);
+  min-height: 28px; overflow: hidden;
+}
+.legend-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; flex: 1; min-width: 0; }
+.legend-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.lg-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; border: 1px solid transparent; }
+.legend-title { color: #9fb1ca; }
+.legend-sep { width: 1px; height: 12px; background: #2a3d5c; display: inline-block; }
+.legend-note { color: #6f84a3; }
+.legend-warn { color: #ffb35c; }
+.status-text { color: #7890b0; white-space: nowrap; font-size: 11px; }
+.status-text.error { color: #ff7d8f; }
+
+.error-banner {
+  flex: none; margin: 8px 14px 0; padding: 8px 12px;
+  background: rgba(80,21,31,.72); border: 1px solid #8a3a4a; border-radius: 9px;
+  color: #ffd6de; font-size: 12px;
+}
+
+.app {
+  flex: 1; min-height: 0;
+  display: grid;
+  grid-template-columns: 228px minmax(0, 1fr) 318px;
+  gap: 12px;
+  padding: 12px 14px 14px;
+}
+.pane {
+  min-height: 0; min-width: 0;
+  display: flex; flex-direction: column;
+  background: rgba(14,23,40,.92);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 14px 34px rgba(0,0,0,.24);
+}
+.pane-head {
+  flex: none; display: flex; align-items: center; justify-content: space-between;
+  padding: 11px 13px 9px; border-bottom: 1px solid var(--line-soft);
+  font-size: 12px; font-weight: 700; color: #cfdcf0;
+  letter-spacing: .2px;
+}
+.pane-head small { color: var(--muted); font-weight: 500; font-size: 11px; }
+
+/* 左侧层链 */
+.layer-chain {
+  flex: 1; min-height: 0; overflow-y: auto;
+  padding: 11px 10px 14px;
+  display: flex; flex-direction: column; gap: 13px;
+}
+.layer-card {
+  position: relative; width: 100%;
+  display: grid; grid-template-columns: 38px minmax(0,1fr) auto;
+  align-items: center; gap: 8px;
+  text-align: left; cursor: pointer;
+  background: #0d192c;
+  border: 1px solid #223550;
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 8px 8px 8px 7px;
+  transition: border-color .15s, background .15s, transform .15s;
+}
+.layer-card:not(:last-child)::after {
+  content: ""; position: absolute; left: 24px; bottom: -14px;
+  width: 2px; height: 13px; background: linear-gradient(#39557e, #263d5c);
+}
+.layer-card:not(:last-child)::before {
+  content: ""; position: absolute; left: 21px; bottom: -14px;
+  width: 8px; height: 8px;
+  border-right: 2px solid #4c6b94; border-bottom: 2px solid #4c6b94;
+  transform: rotate(45deg);
+}
+.layer-card:hover { background: #11213a; border-color: #385a86; border-left-color: var(--accent); }
+.layer-card.active {
+  background: #142746;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent), inset 0 0 22px rgba(59,130,246,.10);
+}
+.layer-badge {
+  width: 38px; height: 32px; border-radius: 8px;
+  display: grid; place-items: center;
+  color: var(--accent); background: #0a1424;
+  border: 1px solid var(--accent);
+  font-size: 11px; font-weight: 800; letter-spacing: .2px;
+}
+.layer-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.layer-title { font-size: 12px; font-weight: 750; color: #e7effb; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.layer-meta { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.layer-count {
+  min-width: 25px; text-align: center; padding: 2px 5px; border-radius: 999px;
+  background: #13243f; color: #a9c5ee; font-size: 10.5px; font-variant-numeric: tabular-nums;
+}
+
+/* 中间舞台 */
+.stage-pane { background: rgba(13,22,38,.92); }
+.stage-head {
+  flex: none; padding: 10px 15px 9px;
+  border-bottom: 1px solid var(--line-soft);
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  min-height: 42px;
+}
+.stage-title { font-size: 13px; font-weight: 750; color: #e9f1fc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 58%; }
+.stage-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+
+.overview { flex: 1; overflow-y: auto; padding: 16px 18px 22px; }
+.hero {
+  border: 1px solid #263b5c; border-radius: 12px;
+  background: linear-gradient(135deg, rgba(24,42,72,.9), rgba(13,23,40,.9));
+  padding: 14px 16px; margin-bottom: 14px;
+}
+.hero h2 { margin: 0 0 5px; font-size: 17px; letter-spacing: .2px; }
+.hero p { margin: 0; color: #9bb0cd; line-height: 1.6; font-size: 12px; }
+.stat-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 11px; }
+.stat-pill { padding: 3px 9px; border-radius: 999px; background: #10213b; border: 1px solid #2a4265; color: #b9d0f0; font-size: 11px; }
+.stat-pill b { color: #fff; margin-left: 3px; }
+.overview-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 10px; }
+.ov-layer {
+  position: relative; text-align: left; cursor: pointer;
+  background: #0f1b2f; border: 1px solid #223550; border-top: 3px solid var(--accent);
+  border-radius: 11px; padding: 11px 12px; display: flex; flex-direction: column; gap: 6px;
+  transition: transform .15s, border-color .15s, background .15s;
+}
+.ov-layer:hover { transform: translateY(-1px); background: #12213a; border-color: var(--accent); }
+.ov-top { display: flex; align-items: center; gap: 7px; }
+.ov-badge { font-size: 10.5px; font-weight: 800; color: var(--accent); border: 1px solid var(--accent); border-radius: 5px; padding: 1px 5px; background: #0a1424; }
+.ov-title { font-size: 12.5px; font-weight: 750; }
+.ov-desc { color: #94a9c7; font-size: 11.5px; line-height: 1.5; min-height: 34px; }
+.ov-foot { display: flex; gap: 6px; flex-wrap: wrap; color: #7f96b6; font-size: 10.5px; }
+.ov-foot span { background: #112139; border: 1px solid #243a5a; border-radius: 999px; padding: 1px 7px; }
+
+.columns { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.branch-pane {
+  width: 216px; flex: none; min-height: 0;
+  display: flex; flex-direction: column;
+  background: #0b1628; border-right: 1px solid #1c2d47;
+}
+.sub-head {
+  flex: none; display: flex; align-items: center; justify-content: space-between;
+  padding: 9px 12px 7px; color: #9fb4d2; font-size: 11px; font-weight: 700;
+  letter-spacing: .2px;
+}
+.sub-head .sub-count { color: #647b9c; font-weight: 500; }
+.branch-list { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 9px 12px; display: flex; flex-direction: column; gap: 7px; }
+.branch-btn {
+  width: 100%; text-align: left; cursor: pointer;
+  background: #0e1b30; border: 1px solid #223550; border-radius: 9px;
+  padding: 8px 9px; display: flex; flex-direction: column; gap: 4px;
+  transition: background .15s, border-color .15s;
+}
+.branch-btn:hover { background: #12223c; border-color: #365981; }
+.branch-btn.active { background: #142947; border-color: var(--accent); box-shadow: inset 2px 0 0 var(--accent); }
+.branch-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
+.branch-name { font-size: 12px; font-weight: 700; color: #e4edfa; line-height: 1.35; }
+.branch-n { flex: none; color: #9ab6df; background: #13243f; border-radius: 999px; padding: 1px 6px; font-size: 10px; }
+.branch-desc { color: #8097b6; font-size: 10.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+.leaf-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.leaf-head { border-bottom: 1px solid var(--line-soft); padding: 9px 14px 8px; gap: 12px; }
+.leaf-head-main { min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+.leaf-head-name { font-size: 12px; font-weight: 750; color: #e4edfa; white-space: nowrap; }
+.leaf-head-desc { color: #7f95b5; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.leaf-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 13px 20px; }
+.leaf-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; align-content: start; }
+@media (min-width: 1580px) {
+  .leaf-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.leaf-card {
+  position: relative; min-width: 0; text-align: left; cursor: pointer;
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 9px 10px 12px; border-radius: 10px;
+  background: var(--bg); border: 1px solid var(--bd); color: var(--txt);
+  transition: transform .14s, filter .14s, box-shadow .14s;
+  overflow: hidden;
+}
+.leaf-card:hover { transform: translateY(-1px); filter: brightness(1.13); box-shadow: 0 7px 16px rgba(0,0,0,.26); }
+.leaf-card.selected { box-shadow: 0 0 0 2px #ff7a1a, 0 7px 16px rgba(0,0,0,.28); }
+.leaf-card.heat-na { opacity: .66; }
+.leaf-top { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+.leaf-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; margin-top: 4px; background: var(--dot); box-shadow: 0 0 6px color-mix(in srgb, var(--dot) 55%, transparent); }
+.leaf-name { flex: 1; min-width: 0; font-family: ui-monospace, Consolas, "Cascadia Code", monospace; font-size: 12px; font-weight: 750; line-height: 1.35; overflow-wrap: anywhere; }
+.leaf-badges { flex: none; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; max-width: 52%; }
+.tag { font-size: 10px; color: #a9bdd8; background: rgba(13,24,42,.6); border: 1px solid rgba(160,183,216,.25); border-radius: 5px; padding: 0 4px; white-space: nowrap; }
+.heat-badge { font-size: 10px; font-weight: 800; font-variant-numeric: tabular-nums; border-radius: 999px; padding: 1px 6px; white-space: nowrap; }
+.heat-badge.na { color: #8ea3c2; background: #162033; }
+.leaf-doc { color: #9fb2cc; font-size: 11px; line-height: 1.42; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.leaf-doc.muted { opacity: .5; }
+.leaf-ctx { color: #7389a9; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.heat-bar { position: absolute; left: 0; bottom: 0; height: 3px; display: block; border-radius: 0 2px 2px 0; transition: width .25s ease; }
+
+.empty-state { flex: 1; min-height: 0; display: grid; place-items: center; padding: 28px; }
+.empty-card { max-width: 430px; text-align: center; color: var(--muted); line-height: 1.7; font-size: 12px; }
+.empty-card b { display: block; color: #dbe8fa; font-size: 13px; margin-bottom: 4px; }
+
+.search-wrap { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 12px 15px 22px; }
+.search-summary { color: #93a9c8; font-size: 11px; margin: 0 0 9px; }
+.search-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+@media (min-width: 1680px) {
+  .search-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.no-results { color: #8ea3c2; text-align: center; padding: 40px 16px; font-size: 12px; }
+
+/* 右侧详情 */
+.detail-pane { background: rgba(13,22,38,.94); }
+.detail-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 13px 14px 18px; }
+.detail-empty { color: #90a5c3; line-height: 1.75; font-size: 12px; }
+.detail-empty h3 { margin: 4px 0 8px; color: #e3edfa; font-size: 13px; }
+.detail-empty ul { padding-left: 17px; margin: 8px 0 12px; }
+.detail-empty li { margin-bottom: 4px; }
+.detail-name { margin: 0 0 5px; font-family: ui-monospace, Consolas, monospace; font-size: 14px; font-weight: 800; color: #fff; overflow-wrap: anywhere; }
+.detail-sub { color: #8ea3c2; font-size: 11px; margin-bottom: 10px; overflow-wrap: anywhere; }
+.badge-row { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 11px; }
+.d-badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 2px 8px; font-size: 10.5px; font-weight: 650; border: 1px solid #2a4165; background: #10213b; color: #bcd2f0; }
+.d-badge.stable { color: #9ef0c8; border-color: #245340; background: #0f261f; }
+.d-badge.beta, .d-badge.opbeta { color: #ffd2a6; border-color: #7a4b1e; background: #2a1d10; }
+.d-badge.op { color: #b8d4ff; border-color: #264b7d; background: #10213a; }
+.d-badge.exp { color: #b7c5d9; border-color: #46566d; background: #161d29; }
+.detail-sec { border-top: 1px solid #1d2e49; padding-top: 10px; margin-top: 10px; }
+.detail-sec-title { color: #7f95b5; font-size: 10.5px; font-weight: 700; letter-spacing: .4px; margin-bottom: 6px; text-transform: uppercase; }
+.kv { display: grid; grid-template-columns: 66px minmax(0,1fr); gap: 4px 8px; font-size: 11.5px; line-height: 1.55; }
+.kv dt { color: #778dac; margin: 0; }
+.kv dd { color: #c7d7ed; margin: 0; overflow-wrap: anywhere; }
+.doc-box { color: #c7d7ed; font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.heat-box { border: 1px solid #243a5b; background: #0c172a; border-radius: 9px; padding: 9px 10px; }
+.heat-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.heat-count { font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.heat-level { color: #8ea3c2; font-size: 11px; margin-top: 4px; }
+
+/* 全局概览模式 */
+.app.overview-mode { grid-template-columns: minmax(0, 1fr); }
+.app.overview-mode .layer-pane, .app.overview-mode .detail-pane { display: none; }
+.gv-wrap { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 16px 20px 28px; width: 100%; }
+.gv-hero { display: flex; align-items: stretch; gap: 16px; padding: 16px 18px; border: 1px solid #2a4267; border-radius: 14px; background: linear-gradient(135deg, rgba(27,48,82,.92), rgba(11,20,36,.94)); margin-bottom: 14px; }
+.gv-hero-main { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+.gv-kicker { display: flex; align-items: center; gap: 8px; color: #8ea3c2; font-size: 11px; margin-bottom: 6px; flex-wrap: wrap; }
+.gv-ver { color: #ffd2a6; background: #2a1d10; border: 1px solid #7a4b1e; border-radius: 999px; padding: 1px 8px; font-weight: 700; }
+.gv-hero h2 { margin: 0 0 6px; font-size: 22px; letter-spacing: .4px; }
+.gv-hero p { margin: 0; color: #9db3d0; font-size: 12px; line-height: 1.65; }
+.gv-stats { display: grid; grid-template-columns: repeat(4, minmax(86px, 1fr)); gap: 8px; flex: 0 0 44%; max-width: 520px; }
+.gv-stat { min-width: 0; padding: 9px 10px; border-radius: 10px; background: rgba(9,18,33,.72); border: 1px solid #263d5e; display: flex; flex-direction: column; gap: 3px; }
+.gv-stat b { font-size: 19px; line-height: 1.1; color: #f2f7ff; font-variant-numeric: tabular-nums; }
+.gv-stat span { font-size: 10.5px; color: #8399b9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gv-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 14px 2px 8px; }
+.gv-sec-title { font-size: 13px; font-weight: 800; color: #e8f1fd; display: flex; align-items: center; gap: 7px; }
+.gv-sec-title::before { content: ""; width: 3px; height: 13px; border-radius: 2px; background: var(--accent); display: inline-block; }
+.gv-sec-sub { color: #7e94b5; font-size: 11px; }
+.arch-flow { display: flex; align-items: stretch; overflow-x: auto; padding: 2px 0 8px; }
+.flow-layer {
+  flex: 1 1 0; min-width: 182px; text-align: left; cursor: pointer;
+  display: flex; flex-direction: column; gap: 7px;
+  padding: 11px 11px 12px; border-radius: 12px;
+  background: #0e1b30; border: 1px solid #223754; border-top: 3px solid var(--accent);
+  transition: transform .15s, border-color .15s, background .15s, box-shadow .15s;
+}
+.flow-layer:hover { transform: translateY(-2px); background: #12233d; border-color: var(--accent); box-shadow: 0 10px 22px rgba(0,0,0,.28); }
+.flow-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.flow-badge { font-size: 10.5px; font-weight: 800; color: var(--accent); border: 1px solid var(--accent); border-radius: 6px; padding: 1px 6px; background: #0a1424; }
+.flow-n { font-size: 10.5px; color: #9eb8df; background: #12243f; border-radius: 999px; padding: 1px 7px; }
+.flow-title { font-size: 12.5px; font-weight: 800; color: #eef5ff; line-height: 1.35; }
+.flow-desc { color: #8fa5c4; font-size: 10.5px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 32px; }
+.flow-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: auto; }
+.flow-chip { font-size: 9.5px; color: #a8c0e4; background: #10213a; border: 1px solid #26416b; border-radius: 999px; padding: 1px 6px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.flow-meta { color: #7088aa; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.flow-arrow { flex: none; width: 24px; display: grid; place-items: center; color: #4a6b96; font-size: 17px; font-weight: 800; user-select: none; }
+.gv-columns { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(280px, 1fr); gap: 12px; margin-top: 14px; align-items: start; }
+.gv-panel { border: 1px solid #233a5a; border-radius: 12px; background: rgba(12,22,39,.86); padding: 12px 13px; min-width: 0; }
+.gv-panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 9px; }
+.gv-panel-title { font-size: 12.5px; font-weight: 800; color: #e8f1fd; }
+.gv-panel-note { font-size: 10.5px; color: #7b91b1; }
+.pkg-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.pkg-card { text-align: left; cursor: pointer; padding: 9px 10px; border-radius: 10px; background: #0e1b30; border: 1px solid #223754; border-left: 3px solid var(--accent); display: flex; flex-direction: column; gap: 4px; transition: background .15s, border-color .15s, transform .15s; min-width: 0; }
+.pkg-card:hover { background: #12243d; border-color: var(--accent); transform: translateY(-1px); }
+.pkg-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pkg-badge { font-size: 9.5px; font-weight: 800; color: var(--accent); border: 1px solid var(--accent); border-radius: 5px; padding: 0 4px; background: #0a1424; white-space: nowrap; }
+.pkg-name { font-size: 11.5px; font-weight: 750; color: #e8f1fd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pkg-desc { color: #879dbc; font-size: 10.5px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pkg-foot { display: flex; flex-wrap: wrap; gap: 4px; color: #7f96b6; font-size: 10px; }
+.pkg-foot span { background: #112139; border: 1px solid #243a5a; border-radius: 999px; padding: 0 6px; }
+.gv-heat-summary { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+.gv-heat-pill { flex: 1; min-width: 90px; padding: 8px 9px; background: #0b172b; border: 1px solid #233a5b; border-radius: 9px; display: flex; flex-direction: column; gap: 2px; }
+.gv-heat-pill b { font-size: 16px; color: #f0f6ff; font-variant-numeric: tabular-nums; }
+.gv-heat-pill span { color: #8198b8; font-size: 10.5px; }
+.gv-heat-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.gv-heat-col-title { font-size: 10.5px; font-weight: 700; color: #9cb3d2; margin-bottom: 5px; display: flex; align-items: center; gap: 5px; }
+.heat-top-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; padding: 4px 0; border-bottom: 1px dashed #1e304b; }
+.heat-top-name { font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; color: #d4e2f6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.heat-top-count { font-size: 10.5px; color: #bcd2f0; font-variant-numeric: tabular-nums; }
+.heat-track { grid-column: 1 / -1; height: 3px; border-radius: 2px; background: #14243c; overflow: hidden; }
+.heat-fill { display: block; height: 100%; border-radius: 2px; }
+.gv-empty-heat { color: #8399b8; font-size: 11.5px; line-height: 1.65; padding: 4px 0; }
+.gv-empty-heat .btn { margin-top: 8px; }
+
+/* 全量清单模式 */
+.app.all-mode { grid-template-columns: minmax(0, 1fr) 318px; }
+.app.all-mode .layer-pane { display: none; }
+.all-wrap { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 0 14px 26px; }
+.all-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 2px 0; color: #8ea3c2; font-size: 11px; }
+.all-sec { margin-top: 12px; }
+.all-sec-head {
+  position: sticky; top: 0; z-index: 4;
+  display: flex; align-items: center; gap: 9px; padding: 9px 11px;
+  background: rgba(13,25,44,.96); backdrop-filter: blur(6px);
+  border: 1px solid #294260; border-left: 4px solid var(--accent);
+  border-radius: 10px; box-shadow: 0 5px 14px rgba(0,0,0,.28);
+  cursor: pointer;
+}
+.all-sec-badge { flex: none; font-size: 10.5px; font-weight: 800; color: var(--accent); border: 1px solid var(--accent); border-radius: 6px; padding: 1px 6px; background: #0a1424; }
+.all-sec-main { min-width: 0; flex: 1; display: flex; align-items: baseline; gap: 8px; }
+.all-sec-title { font-size: 12.5px; font-weight: 800; color: #eef5ff; white-space: nowrap; }
+.all-sec-desc { font-size: 10.5px; color: #8298b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.all-sec-count { flex: none; font-size: 10.5px; color: #a9c2e8; background: #13243f; border-radius: 999px; padding: 1px 7px; }
+.all-branch { margin: 10px 2px 4px; }
+.all-branch-head { display: flex; align-items: baseline; gap: 7px; padding: 4px 4px 5px; border-bottom: 1px dashed #223653; margin-bottom: 5px; }
+.all-branch-name { font-size: 11.5px; font-weight: 750; color: #cfdcf0; }
+.all-branch-desc { font-size: 10.5px; color: #7288a8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.all-branch-n { flex: none; font-size: 10px; color: #8ea9d2; background: #11213a; border-radius: 999px; padding: 0 6px; }
+.all-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(390px, 1fr)); gap: 4px 9px; }
+.all-row {
+  display: flex; align-items: center; gap: 6px; min-width: 0; width: 100%;
+  padding: 5px 7px; border-radius: 6px; text-align: left; cursor: pointer;
+  background: var(--row-bg, #0e1a2d); border: 1px solid var(--row-bd, #1e3049);
+  color: #dbe8fa; transition: filter .12s, border-color .12s;
+}
+.all-row:hover { filter: brightness(1.18); }
+.all-row.selected { box-shadow: 0 0 0 2px #ff7a1a; }
+.all-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--dot, #8ea3c2); }
+.all-name { flex: 0 0 150px; min-width: 0; font-family: ui-monospace, Consolas, monospace; font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.all-op { flex: 0 0 62px; min-width: 0; color: #7288a8; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.all-doc { flex: 1; min-width: 0; color: #9db0ca; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.all-badges { flex: none; display: flex; align-items: center; gap: 3px; }
+.all-badges .tag, .all-badges .heat-badge { font-size: 9.5px; padding-top: 0; padding-bottom: 0; }
+.all-row.heat-na { opacity: .66; }
+
+@media (max-width: 1260px) {
+  .app { grid-template-columns: 200px minmax(0, 1fr) 270px; gap: 9px; padding: 10px; }
+  .branch-pane { width: 185px; }
+  .brand-sub { max-width: 220px; }
+  .search-box input { width: 190px; }
+  .gv-hero { flex-direction: column; }
+  .gv-stats { flex: none; max-width: none; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .gv-columns { grid-template-columns: 1fr; }
+}
+@media (max-width: 1060px) {
+  .app { grid-template-columns: 190px minmax(0, 1fr); }
+  .detail-pane { display: none; }
+  .app.all-mode { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 780px) {
+  html, body { height: auto; min-height: 100%; overflow: auto; }
+  .app, .app.all-mode { grid-template-columns: 1fr; }
+  .app.all-mode .detail-pane { display: none; }
+  .gv-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pkg-grid, .gv-heat-cols { grid-template-columns: 1fr; }
+  .all-grid { grid-template-columns: 1fr; }
+  .layer-chain { flex-direction: row; overflow-x: auto; padding: 10px; }
+  .layer-card { min-width: 190px; margin-bottom: 0; }
+  .layer-card::before, .layer-card::after { display: none; }
+  .pane { min-height: 380px; }
+  .brand-sub { display: none; }
+  .stage-sub { display: none; }
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-title" id="brandTitle">SW Forge · 技能树</div>
+    <div class="brand-sub" id="brandSub">正在读取…</div>
+  </div>
+  <div class="controls">
+    <div class="seg" id="viewSeg" role="group" aria-label="视图">
+      <button type="button" data-view="overview">全局概览</button>
+      <button type="button" data-view="arch">架构分层</button>
+      <button type="button" data-view="packages">能力包</button>
+      <button type="button" data-view="all">全量清单</button>
+    </div>
+    <div class="search-box" id="searchBox">
+      <input id="searchInput" type="search" placeholder="搜索技能名 / op / 说明…" autocomplete="off" spellcheck="false">
+      <button type="button" class="clear-search" id="clearSearch" title="清空搜索">×</button>
+    </div>
+    <label class="check-label"><input type="checkbox" id="riskCheck"> 只看风险项</label>
+    <label class="check-label"><input type="checkbox" id="heatCheck"> 频次热力</label>
+    <select class="ctrl-select" id="heatMode" title="热力指标">
+      <option value="success">成功频次</option>
+      <option value="failure">失败次数</option>
+    </select>
+    <select class="ctrl-select" id="heatRange" title="统计时间范围">
+      <option value="7">近7天</option>
+      <option value="30">近30天</option>
+      <option value="all">累计</option>
+    </select>
+    <button type="button" class="btn ghost" id="refreshBtn" title="重新读取当前仓库数据">刷新</button>
+  </div>
+</header>
+<div class="legend-wrap">
+  <div class="legend-bar" id="legendBar"></div>
+  <div class="status-text" id="statusText">读取中…</div>
+</div>
+<div class="error-banner hidden" id="errorBanner"></div>
+<main class="app">
+  <aside class="pane layer-pane">
+    <div class="pane-head"><span id="paneTitle">架构分层</span><small id="paneCount"></small></div>
+    <div class="layer-chain" id="layerChain"></div>
+  </aside>
+  <section class="pane stage-pane">
+    <div class="stage-head">
+      <div class="stage-title" id="stageTitle">技能树</div>
+      <div class="stage-sub" id="stageSub"></div>
+    </div>
+    <div class="stage-body" id="stageBody"></div>
+  </section>
+  <aside class="pane detail-pane">
+    <div class="pane-head"><span>详情</span><small id="detailHint">选中技能叶查看</small></div>
+    <div class="detail-scroll" id="detailScroll"></div>
+  </aside>
+</main>
+
+<script>
+(() => {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const els = {
+    brandTitle: $("brandTitle"), brandSub: $("brandSub"),
+    viewSeg: $("viewSeg"), searchBox: $("searchBox"), searchInput: $("searchInput"),
+    clearSearch: $("clearSearch"), riskCheck: $("riskCheck"),
+    heatCheck: $("heatCheck"), heatMode: $("heatMode"), heatRange: $("heatRange"),
+    refreshBtn: $("refreshBtn"), legendBar: $("legendBar"), statusText: $("statusText"),
+    errorBanner: $("errorBanner"), paneTitle: $("paneTitle"), paneCount: $("paneCount"),
+    layerChain: $("layerChain"), stageTitle: $("stageTitle"), stageSub: $("stageSub"),
+    stageBody: $("stageBody"), detailHint: $("detailHint"), detailScroll: $("detailScroll"),
+  };
+
+  const FALLBACK_HEAT_STYLES = [
+    { bg: "#0F1726", border: "#22324C", bar: "#3E5370", badge: "#8EA3C2", badgeBg: "#162033" },
+    { bg: "#13243F", border: "#31547F", bar: "#5B8DEF", badge: "#BFD9FF", badgeBg: "#1A3358" },
+    { bg: "#1B2350", border: "#494B96", bar: "#8B7BFF", badge: "#D9D1FF", badgeBg: "#282B68" },
+    { bg: "#2A2153", border: "#6A4BA3", bar: "#C77BFF", badge: "#F0D9FF", badgeBg: "#3A2A6E" },
+    { bg: "#3A1D3F", border: "#8E3A67", bar: "#FF6B9D", badge: "#FFD2E1", badgeBg: "#551F4C" },
+  ];
+  const FALLBACK_LEAF_STYLES = {
+    stable: { bg: "#0F261F", border: "#245340", text: "#B7ECD2", dot: "#42D392" },
+    beta: { bg: "#2A1D10", border: "#7A4B1E", text: "#FFD2A6", dot: "#FF9E3D" },
+    op: { bg: "#10213A", border: "#264B7D", text: "#B8D4FF", dot: "#5AA7FF" },
+    opbeta: { bg: "#2A1D10", border: "#A96624", text: "#FFD2A6", dot: "#FF9E3D" },
+    exp: { bg: "#161D29", border: "#46566D", text: "#A8B6CA", dot: "#8EA3C2" },
+    module: { bg: "#131E31", border: "#2B3E5E", text: "#C7D6EC", dot: "#7C93B5" },
+    com: { bg: "#1B1430", border: "#453466", text: "#D3C2FF", dot: "#A78BFA" },
+    segment: { bg: "#111A2A", border: "#31445F", text: "#B9C8DF", dot: "#8EA3C2" },
+  };
+  const STAT_LABELS = {
+    packages: "层/包", tools: "工具", ops: "op", leaves: "技能叶", opOnly: "op-only",
+    mcp: "MCP", total: "总数", registered: "已注册", stable: "stable", beta: "beta",
+    experimental: "实验", branches: "分叉", contractOps: "契约 op", contractTools: "契约工具",
+  };
+
+  const params = new URLSearchParams(location.search);
+  const viewParam = (params.get("view") || "").toLowerCase();
+  const initialView = ["overview", "home", "global"].includes(viewParam) ? "overview"
+    : ["arch", "architecture", "tree"].includes(viewParam) ? "arch"
+    : ["packages", "package"].includes(viewParam) ? "packages"
+    : ["all", "list", "full"].includes(viewParam) ? "all"
+    : "overview";
+  const initialHeat = ["1", "true", "yes", "on"].includes((params.get("heat") || "").toLowerCase());
+  const initialMode = (params.get("mode") || "success").toLowerCase().startsWith("fail") ? "failure" : "success";
+  const initialRange = ["7", "30", "all"].includes(params.get("range")) ? params.get("range") : "7";
+  const initialLayer = params.get("layer") || null;
+  const initialBranch = params.get("branch") || null;
+
+  const state = {
+    view: initialView,
+    heat: initialHeat,
+    mode: initialMode,
+    range: initialRange,
+    search: "",
+    riskOnly: false,
+    data: null,
+    selectedLayer: initialLayer,
+    selectedBranch: initialBranch,
+    selectedLeafKey: null,
+    loading: false,
+    requestSeq: 0,
+  };
+
+  const safeText = (v) => String(v == null ? "" : v);
+  const esc = (v) => safeText(v).replace(/[&<>"']/g, (c) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]
+  ));
+  const fmtNum = (n) => {
+    const x = Number(n || 0);
+    if (!Number.isFinite(x)) return "0";
+    return Math.round(x).toLocaleString("en-US");
+  };
+  const refreshIcon = () => { els.refreshBtn.disabled = state.loading; els.refreshBtn.textContent = state.loading ? "读取中…" : "刷新"; };
+
+  function leafStyle(leaf) {
+    const styles = (state.data && state.data.leafStyles) || FALLBACK_LEAF_STYLES;
+    const s = safeText(leaf.status).toLowerCase();
+    const kind = safeText(leaf.kind).toLowerCase();
+    if (s === "stable") return styles.stable || FALLBACK_LEAF_STYLES.stable;
+    if (s === "beta") return styles.beta || FALLBACK_LEAF_STYLES.beta;
+    if (s === "opbeta") return styles.opbeta || FALLBACK_LEAF_STYLES.opbeta;
+    if (s === "op") return styles.op || FALLBACK_LEAF_STYLES.op;
+    if (s === "exp" || s === "experimental") return styles.exp || FALLBACK_LEAF_STYLES.exp;
+    if (s === "com" || kind === "com") return styles.com || FALLBACK_LEAF_STYLES.com;
+    if (s === "segment" || kind === "segment") return styles.segment || FALLBACK_LEAF_STYLES.segment;
+    if (s === "module" || kind === "module") return styles.module || FALLBACK_LEAF_STYLES.module;
+    return styles.module || styles.stable || FALLBACK_LEAF_STYLES.module;
+  }
+
+  function isRiskLeaf(leaf) {
+    const st = safeText(leaf.status).toLowerCase();
+    return ["beta", "opbeta", "op", "exp", "experimental"].includes(st);
+  }
+
+  function leafKey(pkg, branch, leaf, idx) {
+    return `${pkg.key}::${branch.name}::${leaf.name}::${idx}`;
+  }
+
+  function eachLeaf(callback) {
+    const data = state.data;
+    if (!data) return;
+    for (const pkg of (data.packages || [])) {
+      for (const branch of (pkg.branches || [])) {
+        const leaves = branch.leaves || [];
+        for (let i = 0; i < leaves.length; i++) {
+          callback({ pkg, branch, leaf: leaves[i], key: leafKey(pkg, branch, leaves[i], i) });
+        }
+      }
+    }
+  }
+
+  function findLeafByKey(key) {
+    let found = null;
+    eachLeaf((entry) => { if (!found && entry.key === key) found = entry; });
+    return found;
+  }
+
+  function selectedPkg() {
+    if (!state.data || !state.selectedLayer) return null;
+    return (state.data.packages || []).find((p) => p.key === state.selectedLayer) || null;
+  }
+
+  function matchesQuery(entry) {
+    const q = state.search.trim().toLowerCase();
+    if (!q) return true;
+    const { pkg, branch, leaf } = entry;
+    const hay = [
+      leaf.name, leaf.op, leaf.doc, leaf.tag, leaf.status, leaf.kind,
+      (leaf.ops || []).join(" "), branch.name, pkg.title, pkg.label, pkg.badge,
+    ].map(safeText).join("\n").toLowerCase();
+    return q.split(/\s+/).every((part) => hay.includes(part));
+  }
+
+  function updateControls() {
+    for (const btn of els.viewSeg.querySelectorAll("button")) {
+      btn.classList.toggle("active", btn.dataset.view === state.view);
+    }
+    els.searchInput.value = state.search;
+    els.searchBox.classList.toggle("has-value", !!state.search);
+    els.riskCheck.checked = state.riskOnly;
+    els.heatCheck.checked = state.heat;
+    els.heatMode.value = state.mode;
+    els.heatRange.value = state.range;
+    els.heatMode.disabled = !state.heat;
+    els.heatRange.disabled = !state.heat;
+  }
+
+  function captureScrolls() {
+    const get = (sel) => {
+      const el = els.stageBody.querySelector(sel);
+      return el ? el.scrollTop : 0;
+    };
+    return {
+      leaf: get("#leafScroll"), branch: get("#branchList"), overview: get(".gv-wrap"),
+      all: get("#allScroll"), search: get(".search-wrap"), layer: els.layerChain.scrollTop,
+      detail: els.detailScroll.scrollTop,
+    };
+  }
+
+  function restoreScrolls(s) {
+    if (!s) return;
+    const set = (sel, value) => {
+      const el = els.stageBody.querySelector(sel);
+      if (el) el.scrollTop = value;
+    };
+    set("#leafScroll", s.leaf);
+    set("#branchList", s.branch);
+    set(".gv-wrap", s.overview);
+    set("#allScroll", s.all);
+    set(".search-wrap", s.search);
+    els.layerChain.scrollTop = s.layer;
+    els.detailScroll.scrollTop = s.detail;
+  }
+
+  async function loadData(opts = {}) {
+    const silent = !!opts.silent;
+    const seq = ++state.requestSeq;
+    const prevKey = state.selectedLeafKey;
+    const scrolls = silent ? captureScrolls() : null;
+    if (!silent) {
+      state.loading = true;
+      refreshIcon();
+      if (!silent) els.statusText.textContent = "读取中…";
+      els.statusText.classList.remove("error");
+    }
+    const q = new URLSearchParams({
+      view: state.view === "all" ? "arch" : state.view, heat: state.heat ? "1" : "0",
+      mode: state.mode, range: state.range,
+      fresh: opts.fresh ? "1" : "0",
+      _: String(Date.now()),
+    });
+    try {
+      const resp = await fetch(`/api/tree?${q.toString()}`, { cache: "no-store" });
+      const payload = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+      if (seq !== state.requestSeq) return;
+      if (!resp.ok || !payload.ok) throw new Error(payload.error || `HTTP ${resp.status}`);
+      state.data = payload;
+      if (prevKey && findLeafByKey(prevKey)) state.selectedLeafKey = prevKey;
+      else state.selectedLeafKey = null;
+      const pkg = selectedPkg();
+      if (!pkg) {
+        state.selectedLayer = null; state.selectedBranch = null;
+      } else {
+        const br = (pkg.branches || []).find((b) => b.name === state.selectedBranch);
+        if (!br) { state.selectedBranch = null; }
+      }
+      els.errorBanner.classList.add("hidden");
+      els.statusText.textContent = `更新于 ${payload.generatedAt || "刚刚"}`;
+      els.statusText.classList.remove("error");
+      renderAll();
+      restoreScrolls(scrolls);
+    } catch (err) {
+      if (seq !== state.requestSeq) return;
+      const msg = `读取技能树数据失败：${err && err.message ? err.message : err}`;
+      if (!silent) {
+        els.errorBanner.textContent = msg;
+        els.errorBanner.classList.remove("hidden");
+        els.statusText.textContent = "读取失败";
+        els.statusText.classList.add("error");
+      }
+    } finally {
+      if (!silent && seq === state.requestSeq) {
+        state.loading = false;
+        refreshIcon();
+      }
+    }
+  }
+
+  function renderAll() {
+    const app = document.querySelector(".app");
+    if (app) {
+      app.classList.toggle("overview-mode", state.view === "overview");
+      app.classList.toggle("all-mode", state.view === "all");
+    }
+    updateControls();
+    renderLegend();
+    renderHeader();
+    renderLayers();
+    renderStage();
+    renderDetail();
+  }
+
+  function renderHeader() {
+    const d = state.data;
+    if (!d) return;
+    els.brandTitle.textContent = state.view === "overview" ? "SW Forge · 项目全局概览" : "SW Forge · 技能树";
+    els.brandSub.textContent = d.subtitle || d.title || "";
+    els.brandSub.title = d.subtitle || d.title || "";
+    document.title = `${d.title || "SW Forge"} · 技能树`;
+  }
+
+  function renderLegend() {
+    const d = state.data;
+    if (!d) { els.legendBar.innerHTML = ""; return; }
+    const styles = d.leafStyles || FALLBACK_LEAF_STYLES;
+    const u = d.usage || {};
+    if (state.view === "overview") {
+      let html = `<span class="legend-note">全局概览 · 点击层或能力包下钻</span>`;
+      if (state.heat) {
+        const heatStyles = (u.styles && u.styles.length) ? u.styles : FALLBACK_HEAT_STYLES;
+        html += `<span class="legend-sep"></span><span class="legend-title">热力已开启：</span>`;
+        (u.bins || []).forEach((label, i) => {
+          const st = heatStyles[i] || FALLBACK_HEAT_STYLES[i] || FALLBACK_HEAT_STYLES[0];
+          html += `<span class="legend-item"><i class="lg-dot" style="background:${esc(st.bar)};border-color:${esc(st.border)}"></i>${esc(label)}</span>`;
+        });
+      }
+      if (u.available === false) html += `<span class="legend-warn">暂无用量统计</span>`;
+      els.legendBar.innerHTML = html;
+      return;
+    }
+    const archLike = state.view === "arch" || state.view === "all";
+    const statusItems = archLike
+      ? [
+          [styles.com && styles.com.dot, "COM 名字"],
+          [styles.module && styles.module.dot, "模块文件"],
+          [styles.op && styles.op.dot, "op"],
+          [styles.stable && styles.stable.dot, "工具"],
+          [styles.beta && styles.beta.dot, "beta 工具"],
+          [styles.segment && styles.segment.dot, "契约段"],
+          ["#A78BFA", "MCP"],
+        ]
+      : [
+          [styles.stable && styles.stable.dot, "stable"],
+          [styles.beta && styles.beta.dot, "beta"],
+          [styles.op && styles.op.dot, "op-only"],
+          [styles.exp && styles.exp.dot, "experimental / 不适配"],
+          ["#A78BFA", "MCP"],
+        ];
+    let html = statusItems.filter((it) => it[0]).map(([color, label]) =>
+      `<span class="legend-item"><i class="lg-dot" style="background:${esc(color)}"></i>${esc(label)}</span>`
+    ).join("");
+    if (state.heat) {
+      const u = d.usage || {};
+      const heatStyles = (u.styles && u.styles.length) ? u.styles : FALLBACK_HEAT_STYLES;
+      const title = u.mode === "failure" ? `${u.rangeLabel || "累计"}失败次数` : `${u.rangeLabel || "累计"}成功频次`;
+      html += `<span class="legend-sep"></span><span class="legend-title">${esc(title)}：</span>`;
+      (u.bins || []).forEach((label, i) => {
+        const st = heatStyles[i] || FALLBACK_HEAT_STYLES[i] || FALLBACK_HEAT_STYLES[0];
+        html += `<span class="legend-item"><i class="lg-dot" style="background:${esc(st.bar)};border-color:${esc(st.border)}"></i>${esc(label)}</span>`;
+      });
+      if (state.view === "arch" || state.view === "all") html += `<span class="legend-note">无频次语义的节点不参与热力</span>`;
+      if (u.available === false) html += `<span class="legend-warn">暂无用量统计</span>`;
+    }
+    els.legendBar.innerHTML = html;
+  }
+
+  function renderLayers() {
+    const d = state.data;
+    if (!d) { els.layerChain.innerHTML = ""; return; }
+    const pkgs = d.packages || [];
+    els.paneTitle.textContent = state.view === "arch" ? "架构分层" : (state.view === "packages" ? "能力包" : (state.view === "all" ? "全量清单" : "全局概览"));
+    els.paneCount.textContent = state.view === "overview" ? `${(d.layers || []).length} 层 · ${pkgs.length} 包` : `${pkgs.length} 个`;
+    els.layerChain.innerHTML = pkgs.map((pkg) => {
+      const ui = pkg._ui || {};
+      const active = pkg.key === state.selectedLayer;
+      const last = pkgs[pkgs.length - 1] === pkg;
+      return `<button type="button" class="layer-card${active ? " active" : ""}" data-layer="${esc(pkg.key)}" style="--accent:${esc(pkg.color || "#5B8DEF")}" title="${esc(pkg.desc || pkg.meta || "")}">
+        <span class="layer-badge">${esc(pkg.badge || pkg.key)}</span>
+        <span class="layer-main">
+          <span class="layer-title">${esc(ui.titleText || pkg.title || pkg.key)}</span>
+          <span class="layer-meta">${esc(ui.descLine || pkg.desc || "")}</span>
+        </span>
+        <span class="layer-count" title="${last ? "叶子总数" : "叶子总数"}">${fmtNum(ui.leafTotal != null ? ui.leafTotal : (pkg.counts && pkg.counts.total) || 0)}</span>
+      </button>`;
+    }).join("");
+  }
+
+  function statPillsHtml(counts) {
+    if (!counts || typeof counts !== "object") return "";
+    return Object.entries(counts).filter(([, v]) => typeof v === "number" && v > 0).slice(0, 8).map(([k, v]) =>
+      `<span class="stat-pill">${esc(STAT_LABELS[k] || k)}<b>${fmtNum(v)}</b></span>`
+    ).join("");
+  }
+
+  function renderStage() {
+    const d = state.data;
+    if (!d) return;
+    if (state.view === "overview") {
+      els.stageTitle.textContent = "全局概览";
+      els.stageSub.textContent = "六层架构、能力包与热力一屏总览";
+      renderGlobalOverview();
+      return;
+    }
+    if (state.view === "all") {
+      els.stageTitle.textContent = "全量清单";
+      els.stageSub.textContent = `按层 / 分叉平铺全部技能叶 · 共 ${fmtNum(d.totalLeaves || 0)} 项`;
+      renderAllList();
+      return;
+    }
+    const query = state.search.trim();
+    if (query) {
+      renderSearchResults(query);
+      return;
+    }
+    const pkg = selectedPkg();
+    if (!pkg) {
+      els.stageTitle.textContent = d.title || "技能树";
+      els.stageSub.textContent = d.subtitle || "";
+      renderPkgPicker();
+      return;
+    }
+    els.stageTitle.textContent = `${d.title || "技能树"} / ${pkg._ui ? pkg._ui.titleText : (pkg.title || pkg.key)}`;
+    els.stageSub.textContent = pkg._ui ? (pkg._ui.descLine || pkg.desc || "") : (pkg.desc || "");
+    renderLayerColumns(pkg);
+  }
+
+  function renderGlobalOverview() {
+    const d = state.data;
+    const layers = d.layers || [];
+    const pkgs = d.packages || [];
+    const counts = d.counts || {};
+    const u = d.usage || {};
+    const rangeLabel = u.rangeLabel || "累计";
+    const modeLabel = u.mode === "failure" ? "失败/拦截次数" : "成功调用次数";
+
+    const flowHtml = layers.map((layer, i) => {
+      const ui = layer._ui || {};
+      const total = ui.leafTotal != null ? ui.leafTotal : ((layer.counts && layer.counts.total) || 0);
+      const branchTotal = ui.branchTotal != null ? ui.branchTotal : ((ui.branches || layer.branches || []).length);
+      const topBranches = ui.topBranches || (ui.branches || []).slice(0, 4);
+      const chips = topBranches.slice(0, 4).map((br) => {
+        const cnt = br.count != null ? ` · ${fmtNum(br.count)}` : "";
+        return `<span class="flow-chip" title="${esc(br.desc || br.name || "")}">${esc(br.name || "")}${cnt}</span>`;
+      }).join("");
+      const card = `<button type="button" class="flow-layer" data-layer="${esc(layer.key)}" style="--accent:${esc(layer.color || "#5B8DEF")}" title="${esc(layer.desc || layer.meta || "")}">
+        <span class="flow-top"><span class="flow-badge">${esc(layer.badge || layer.key)}</span><span class="flow-n">${fmtNum(total)} 叶</span></span>
+        <span class="flow-title">${esc(ui.titleText || layer.title || layer.key)}</span>
+        <span class="flow-desc">${esc(layer.desc || layer.meta || "")}</span>
+        <span class="flow-chips">${chips}</span>
+        <span class="flow-meta">${fmtNum(branchTotal)} 个分叉 · 点击下钻</span>
+      </button>`;
+      const arrow = i < layers.length - 1 ? `<span class="flow-arrow" aria-hidden="true">→</span>` : "";
+      return card + arrow;
+    }).join("");
+
+    const pkgHtml = pkgs.map((pkg) => {
+      const ui = pkg._ui || {};
+      return `<button type="button" class="pkg-card" data-package="${esc(pkg.key)}" style="--accent:${esc(pkg.color || "#5B8DEF")}" title="${esc(pkg.desc || pkg.meta || "")}">
+        <span class="pkg-top"><span class="pkg-badge">${esc(pkg.badge || pkg.key)}</span><span class="pkg-name">${esc(ui.titleText || pkg.title || pkg.key)}</span></span>
+        <span class="pkg-desc">${esc(pkg.desc || pkg.meta || "")}</span>
+        <span class="pkg-foot"><span>${fmtNum(ui.leafTotal || 0)} 叶</span><span>${fmtNum(ui.branchTotal || 0)} 分叉</span>${pkg.tech ? `<span>${esc(pkg.tech)}</span>` : ""}</span>
+      </button>`;
+    }).join("");
+
+    const topRowsHtml = (rows, color) => {
+      if (!rows || !rows.length) return `<div class="gv-empty-heat">当前时间窗内暂无记录。</div>`;
+      const max = Math.max(1, Number(rows[0].count || 0));
+      return rows.map((row) => {
+        const pct = Math.max(4, Math.round((Number(row.count || 0) / max) * 100));
+        return `<div class="heat-top-row">
+          <span class="heat-top-name" title="${esc(row.name)}">${esc(row.name)}</span>
+          <span class="heat-top-count">${fmtNum(row.count)}</span>
+          <span class="heat-track"><span class="heat-fill" style="width:${pct}%;background:${color}"></span></span>
+        </div>`;
+      }).join("");
+    };
+
+    const heatHint = state.heat
+      ? `<div class="gv-empty-heat">已开启频次热力（${esc(rangeLabel)} · ${esc(modeLabel)}），下钻查看逐项角标。</div>`
+      : `<div class="gv-empty-heat">开启后可查看逐项调用频次。<br><button type="button" class="btn" data-action="toggle-heat">开启频次热力</button></div>`;
+
+    const toolCount = counts.tools != null && counts.ops != null
+      ? `${fmtNum(counts.tools)} / ${fmtNum(counts.ops)}`
+      : fmtNum(counts.tools != null ? counts.tools : (counts.ops || 0));
+    const stats = [
+      ["架构分层", fmtNum(layers.length)],
+      ["能力包", fmtNum(pkgs.length)],
+      ["技能叶", fmtNum(d.totalLeaves != null ? d.totalLeaves : counts.leaves)],
+      ["工具 / op", toolCount],
+    ];
+
+    els.stageBody.innerHTML = `<div class="gv-wrap">
+      <div class="gv-hero">
+        <div class="gv-hero-main">
+          <div class="gv-kicker">
+            <span>全局概览</span>
+            ${d.version ? `<span class="gv-ver">v${esc(d.version)}</span>` : ""}
+            ${d.updated ? `<span>更新于 ${esc(d.updated)}</span>` : ""}
+            <span>· 本地数据</span>
+          </div>
+          <h2>${esc(d.title || "SW Forge 项目全局概览")}</h2>
+          <p>${esc(d.subtitle || "")}</p>
+        </div>
+        <div class="gv-stats">
+          ${stats.map(([label, value]) => `<div class="gv-stat"><b>${esc(value)}</b><span>${esc(label)}</span></div>`).join("")}
+        </div>
+      </div>
+
+      <div class="gv-sec-head">
+        <span class="gv-sec-title">六层架构主链</span>
+        <span class="gv-sec-sub">L0 → L1 → SH → L2 → L3 → L4 · 点击卡片进入架构分层</span>
+      </div>
+      <div class="arch-flow">${flowHtml || `<div class="gv-empty-heat">暂无架构分层数据。</div>`}</div>
+
+      <div class="gv-columns">
+        <div class="gv-panel">
+          <div class="gv-panel-head">
+            <span class="gv-panel-title">${fmtNum(pkgs.length)} 个能力包</span>
+            <span class="gv-panel-note">点击下钻</span>
+          </div>
+          <div class="pkg-grid">${pkgHtml || `<div class="gv-empty-heat">暂无能力包数据。</div>`}</div>
+        </div>
+        <div class="gv-panel">
+          <div class="gv-panel-head">
+            <span class="gv-panel-title">热力汇总</span>
+            <span class="gv-panel-note">${esc(rangeLabel)} · ${esc(modeLabel)}</span>
+          </div>
+          <div class="gv-heat-summary">
+            <div class="gv-heat-pill"><b>${fmtNum(u.successTotal || 0)}</b><span>成功调用</span></div>
+            <div class="gv-heat-pill"><b>${fmtNum(u.failureTotal || 0)}</b><span>失败 / 拦截</span></div>
+            <div class="gv-heat-pill"><b>${esc(rangeLabel)}</b><span>统计时间窗</span></div>
+          </div>
+          <div class="gv-heat-cols">
+            <div>
+              <div class="gv-heat-col-title"><i class="lg-dot" style="background:#34d399"></i>成功调用 Top 6</div>
+              ${topRowsHtml(u.successTop || [], "#34d399")}
+            </div>
+            <div>
+              <div class="gv-heat-col-title"><i class="lg-dot" style="background:#f87171"></i>失败 / 拦截 Top 6</div>
+              ${topRowsHtml(u.failureTop || [], "#f87171")}
+            </div>
+          </div>
+          <div class="gv-empty-heat" style="margin-top:8px">${esc(u.topNote || "")}</div>
+          ${heatHint}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function renderAllList() {
+    const d = state.data;
+    const pkgs = d.packages || [];
+    const q = state.search.trim();
+    let visibleTotal = 0;
+    const sections = [];
+    for (const pkg of pkgs) {
+      const ui = pkg._ui || {};
+      const branchesHtml = [];
+      let layerCount = 0;
+      for (const branch of (pkg.branches || [])) {
+        const leaves = branch.leaves || [];
+        const rows = [];
+        for (let i = 0; i < leaves.length; i++) {
+          const leaf = leaves[i];
+          const key = leafKey(pkg, branch, leaf, i);
+          const entry = { pkg, branch, leaf, key };
+          if (q && !matchesQuery(entry)) continue;
+          if (state.riskOnly && !isRiskLeaf(leaf)) continue;
+          rows.push(entry);
+        }
+        if (!rows.length) continue;
+        layerCount += rows.length;
+        const rowsHtml = rows.map((entry) => {
+          const { leaf, key } = entry;
+          const ls = leafStyle(leaf);
+          const h = leaf._heat || { applicable: true, active: false };
+          const showHeat = state.heat && h.applicable && h.style;
+          const lsBg = showHeat ? h.style.bg : ls.bg;
+          const lsBd = showHeat ? h.style.border : ls.border;
+          let badges = "";
+          if (leaf.tag) badges += `<span class="tag">${esc(leaf.tag)}</span>`;
+          if (state.heat) {
+            if (!h.applicable) {
+              badges += `<span class="heat-badge na" title="该类型没有调用频次语义">不适用</span>`;
+            } else {
+              const count = Number(h.count || 0);
+              const label = state.mode === "failure" ? `!${fmtNum(count)}` : `×${fmtNum(count)}`;
+              const st = h.style || ((d.usage && d.usage.styles && d.usage.styles[0]) || FALLBACK_HEAT_STYLES[0]);
+              badges += `<span class="heat-badge" style="color:${esc(st.badge)};background:${esc(st.badgeBg)}" title="当前热力口径：${esc(state.mode === "failure" ? "失败/拦截次数" : "成功调用次数")}">${label}</span>`;
+            }
+          }
+          const opText = leaf.op || (leaf.ops && leaf.ops.length ? leaf.ops.join(",") : "");
+          const opHtml = opText ? `<span class="all-op" title="${esc(opText)}">${esc(opText)}</span>` : "";
+          return `<button type="button" class="all-row${state.selectedLeafKey === key ? " selected" : ""}${state.heat && h.applicable === false ? " heat-na" : ""}"
+            data-leaf-key="${esc(key)}" title="${esc(leaf.doc || leaf.name)}"
+            style="--row-bg:${esc(lsBg)};--row-bd:${esc(lsBd)};--dot:${esc(ls.dot)}">
+            <span class="all-dot"></span>
+            <span class="all-name">${esc(leaf.name)}</span>
+            ${opHtml}
+            <span class="all-doc">${esc(leaf.doc || "")}</span>
+            <span class="all-badges">${badges}</span>
+          </button>`;
+        }).join("");
+        branchesHtml.push(`<div class="all-branch">
+          <div class="all-branch-head">
+            <span class="all-branch-name">${esc(branch.name)}</span>
+            <span class="all-branch-desc">${esc(branch.desc || "")}</span>
+            <span class="all-branch-n">${fmtNum(rows.length)}</span>
+          </div>
+          <div class="all-grid">${rowsHtml}</div>
+        </div>`);
+      }
+      if (!layerCount) continue;
+      visibleTotal += layerCount;
+      sections.push(`<section class="all-sec" style="--accent:${esc(pkg.color || "#5B8DEF")}">
+        <div class="all-sec-head" data-layer="${esc(pkg.key)}" title="打开架构分层查看该层">
+          <span class="all-sec-badge">${esc(pkg.badge || pkg.key)}</span>
+          <span class="all-sec-main">
+            <span class="all-sec-title">${esc(ui.titleText || pkg.title || pkg.key)}</span>
+            <span class="all-sec-desc">${esc(pkg.desc || pkg.meta || "")}</span>
+          </span>
+          <span class="all-sec-count">${fmtNum(layerCount)} 项</span>
+        </div>
+        ${branchesHtml.join("")}
+      </section>`);
+    }
+
+    if (!sections.length) {
+      els.stageBody.innerHTML = `<div class="empty-state"><div class="empty-card"><b>没有匹配的技能叶</b>换个关键词，或取消「只看风险项」再试。</div></div>`;
+      return;
+    }
+    const filterNote = [
+      q ? `搜索 “${esc(q)}”` : "",
+      state.riskOnly ? "只看风险项" : "",
+    ].filter(Boolean).join(" · ");
+    els.stageBody.innerHTML = `<div class="all-wrap" id="allScroll">
+      <div class="all-summary">
+        <span>全量平铺：显示 ${fmtNum(visibleTotal)} / ${fmtNum(d.totalLeaves || visibleTotal)} 项${filterNote ? ` · ${filterNote}` : ""}</span>
+        <span>点击层标题进入架构分层 · 点击行看详情</span>
+      </div>
+      ${sections.join("")}
+    </div>`;
+  }
+
+  function renderPkgPicker() {
+    const d = state.data;
+    const pkgs = d.packages || [];
+    const stats = statPillsHtml(d.counts);
+    els.stageBody.innerHTML = `<div class="overview">
+      <div class="hero">
+        <h2>${esc(d.title || "SW Forge")}</h2>
+        <p>${esc(d.subtitle || "")}</p>
+        <div class="stat-row">${stats}</div>
+      </div>
+      <div class="overview-grid">
+        ${pkgs.map((pkg) => {
+          const ui = pkg._ui || {};
+          return `<button type="button" class="ov-layer" data-layer="${esc(pkg.key)}" style="--accent:${esc(pkg.color || "#5B8DEF")}">
+            <div class="ov-top"><span class="ov-badge">${esc(pkg.badge || pkg.key)}</span><span class="ov-title">${esc(ui.titleText || pkg.title || pkg.key)}</span></div>
+            <div class="ov-desc">${esc(pkg.desc || pkg.meta || "")}</div>
+            <div class="ov-foot"><span>${fmtNum(ui.leafTotal || 0)} 个叶</span><span>${fmtNum(ui.branchTotal || 0)} 个分叉</span>${pkg.tech ? `<span>${esc(pkg.tech)}</span>` : ""}</div>
+          </button>`;
+        }).join("")}
+      </div>
+    </div>`;
+  }
+
+  function renderLayerColumns(pkg) {
+    const allBranches = pkg.branches || [];
+    const branches = allBranches.filter((br) => {
+      const leaves = br.leaves || [];
+      return !state.riskOnly || leaves.some(isRiskLeaf);
+    });
+    if (state.riskOnly && state.selectedBranch && !branches.some((b) => b.name === state.selectedBranch)) {
+      state.selectedBranch = null;
+      state.selectedLeafKey = null;
+    }
+    const selectedBranch = branches.find((b) => b.name === state.selectedBranch) || null;
+    const filteredLeaves = selectedBranch
+      ? (selectedBranch.leaves || []).filter((lf) => !state.riskOnly || isRiskLeaf(lf))
+      : [];
+
+    const branchHtml = branches.length ? branches.map((br) => {
+      const leaves = br.leaves || [];
+      const count = (state.riskOnly ? leaves.filter(isRiskLeaf) : leaves).length;
+      const active = br.name === state.selectedBranch;
+      return `<button type="button" class="branch-btn${active ? " active" : ""}" data-branch="${esc(br.name)}">
+        <span class="branch-top"><span class="branch-name">${esc(br.name)}</span><span class="branch-n">${fmtNum(count)}</span></span>
+        ${br.desc ? `<span class="branch-desc">${esc(br.desc)}</span>` : ""}
+      </button>`;
+    }).join("") : `<div class="empty-card">当前过滤下没有分叉。</div>`;
+
+    let leafInner;
+    if (!branches.length) {
+      leafInner = `<div class="empty-state"><div class="empty-card"><b>当前过滤下没有技能叶</b>取消「只看风险项」或换一个层节点。</div></div>`;
+    } else if (!selectedBranch) {
+      leafInner = `<div class="empty-state"><div class="empty-card"><b>← 选一个分叉展开技能叶</b>${esc(pkg.desc || "")}<br>选中分叉后，技能叶按 2–3 列一次性完整排开。</div></div>`;
+    } else if (!filteredLeaves.length) {
+      leafInner = `<div class="empty-state"><div class="empty-card"><b>这个分叉没有风险项</b>取消「只看风险项」查看全部技能叶。</div></div>`;
+    } else {
+      const leafHtml = filteredLeaves.map((leaf) => {
+        const idx = (selectedBranch.leaves || []).indexOf(leaf);
+        const key = leafKey(pkg, selectedBranch, leaf, idx);
+        return leafCardHtml({ pkg, branch: selectedBranch, leaf, key });
+      }).join("");
+      leafInner = `<div class="leaf-scroll" id="leafScroll">
+        <div class="leaf-grid">${leafHtml}</div>
+      </div>`;
+    }
+
+    els.stageBody.innerHTML = `<div class="columns" style="--accent:${esc(pkg.color || "#5B8DEF")}">
+      <div class="branch-pane">
+        <div class="sub-head"><span>分叉</span><span class="sub-count">${fmtNum(branches.length)} 个</span></div>
+        <div class="branch-list" id="branchList">${branchHtml}</div>
+      </div>
+      <div class="leaf-pane">
+        <div class="sub-head leaf-head">
+          <div class="leaf-head-main"><span class="leaf-head-name">${selectedBranch ? esc(selectedBranch.name) : "技能叶"}</span></div>
+          <span class="sub-count">${selectedBranch ? `${fmtNum(filteredLeaves.length)} 项` : ""}</span>
+        </div>
+        ${leafInner}
+      </div>
+    </div>`;
+    const leafScroll = $("leafScroll");
+    if (leafScroll) leafScroll.scrollTop = 0;
+  }
+
+  function leafCardHtml(entry, opts = {}) {
+    const { pkg, branch, leaf, key } = entry;
+    const ls = leafStyle(leaf);
+    const h = leaf._heat || { applicable: true, active: false };
+    const showHeat = state.heat && h.applicable && h.style;
+    const bg = showHeat ? h.style.bg : ls.bg;
+    const bd = showHeat ? h.style.border : ls.border;
+    const text = ls.text;
+    const dot = ls.dot;
+    let badges = "";
+    if (leaf.tag) badges += `<span class="tag">${esc(leaf.tag)}</span>`;
+    if (state.heat) {
+      if (!h.applicable) {
+        badges += `<span class="heat-badge na" title="该类型没有调用频次语义">不适用</span>`;
+      } else {
+        const count = Number(h.count || 0);
+        const label = state.mode === "failure" ? `!${fmtNum(count)}` : `×${fmtNum(count)}`;
+        const st = h.style || (state.data.usage.styles && state.data.usage.styles[0]) || FALLBACK_HEAT_STYLES[0];
+        badges += `<span class="heat-badge" style="color:${esc(st.badge)};background:${esc(st.badgeBg)}" title="当前热力口径：${esc(state.mode === "failure" ? "失败/拦截次数" : "成功调用次数")}">${label}</span>`;
+      }
+    }
+    let bar = "";
+    if (state.heat && h.applicable) {
+      const st = h.style || (state.data.usage.styles && state.data.usage.styles[0]) || FALLBACK_HEAT_STYLES[0];
+      const level = Number(h.level || 0);
+      const widths = [0, 24, 46, 70, 100];
+      const width = level > 0 ? widths[Math.min(level, 4)] : 5;
+      bar = `<span class="heat-bar" style="width:${width}%;background:${esc(st.bar)};${level > 0 ? "" : "opacity:.55;"}"></span>`;
+    }
+    const docText = leaf.doc ? esc(leaf.doc) : (leaf.op ? `op: ${esc(leaf.op)}` : "");
+    const ctx = opts.context
+      ? `<div class="leaf-ctx">${esc(pkg._ui ? pkg._ui.titleText : (pkg.title || pkg.key))} / ${esc(branch.name)}</div>`
+      : "";
+    return `<button type="button" class="leaf-card${state.selectedLeafKey === key ? " selected" : ""}${state.heat && h.applicable === false ? " heat-na" : ""}"
+      data-leaf-key="${esc(key)}" title="${esc(leaf.doc || leaf.name)}"
+      style="--bg:${esc(bg)};--bd:${esc(bd)};--txt:${esc(text)};--dot:${esc(dot)}">
+      <div class="leaf-top">
+        <span class="leaf-dot"></span>
+        <span class="leaf-name">${esc(leaf.name)}</span>
+        <span class="leaf-badges">${badges}</span>
+      </div>
+      ${ctx}
+      <div class="leaf-doc${docText ? "" : " muted"}">${docText}</div>
+      ${bar}
+    </button>`;
+  }
+
+  function renderSearchResults(query) {
+    const results = [];
+    eachLeaf((entry) => {
+      if (!matchesQuery(entry)) return;
+      if (state.riskOnly && !isRiskLeaf(entry.leaf)) return;
+      results.push(entry);
+    });
+    els.stageTitle.textContent = `搜索 “${query}”`;
+    els.stageSub.textContent = `在${state.view === "arch" ? "架构分层" : "能力包"}中找到 ${results.length} 项`;
+    if (!results.length) {
+      els.stageBody.innerHTML = `<div class="empty-state"><div class="empty-card"><b>没有匹配的技能叶</b>换个关键词，或取消「只看风险项」再试。</div></div>`;
+      return;
+    }
+    els.stageBody.innerHTML = `<div class="search-wrap">
+      <div class="search-summary">${state.riskOnly ? "已启用风险过滤 · " : ""}点击卡片查看详情，左侧层链保持不动。</div>
+      <div class="search-grid">
+        ${results.map((entry) => leafCardHtml(entry, { context: true })).join("")}
+      </div>
+    </div>`;
+  }
+
+  function renderDetail() {
+    const entry = state.selectedLeafKey ? findLeafByKey(state.selectedLeafKey) : null;
+    if (!entry) {
+      els.detailHint.textContent = "选中技能叶查看";
+      els.detailScroll.innerHTML = `<div class="detail-empty">
+        <h3>怎么用这页技能树</h3>
+        <ul>
+          <li><b>全局概览</b>：六层架构、能力包与热力一屏总览，点击下钻。</li>
+          <li><b>架构分层 / 能力包</b>：点层展开分叉，技能叶按 2–3 列平铺。</li>
+          <li><b>全量清单</b>：按层 / 分叉平铺全部节点，支持搜索、风险过滤与热力角标。</li>
+          <li><b>频次热力</b>：支持成功 / 失败、近7天 / 近30天 / 累计；无频次语义标「不适用」。</li>
+        </ul>
+        <div style="color:#6f84a3;font-size:11px;line-height:1.6">数据由 ForgeDock 本地实时生成，不联网。</div>
+      </div>`;
+      return;
+    }
+    const { pkg, branch, leaf } = entry;
+    els.detailHint.textContent = pkg.badge || pkg.key;
+    const ls = leafStyle(leaf);
+    const status = safeText(leaf.status || leaf.kind || "").toLowerCase();
+    const statusLabels = {
+      stable: "stable", beta: "beta", op: "op-only", opbeta: "op-only beta",
+      exp: "experimental", experimental: "experimental", com: "COM 名字", module: "模块文件", segment: "契约段",
+    };
+    const badges = [];
+    const addBadge = (label, cls) => { if (label) badges.push(`<span class="d-badge ${cls || ""}">${esc(label)}</span>`); };
+    addBadge(statusLabels[status] || status, ["stable", "beta", "opbeta", "op", "exp"].includes(status) ? status : "");
+    if (leaf.kind && leaf.kind !== status) addBadge(`kind: ${leaf.kind}`);
+    if (leaf.registered === false) addBadge("未注册", "exp");
+    if (leaf.tag) addBadge(leaf.tag);
+    addBadge(pkg.badge || pkg.key);
+
+    const heat = leaf._heat || { applicable: true, active: false };
+    let heatHtml;
+    const u = (state.data && state.data.usage) || {};
+    if (!heat.applicable) {
+      heatHtml = `<div class="heat-box"><div class="heat-row"><span>频次热力</span><span style="color:#8ea3c2">不适用</span></div><div class="heat-level">该类型只表示代码里的名字 / 模块 / 契约段，没有调用频次语义，不计入热力分母。</div></div>`;
+    } else if (state.heat && heat.active) {
+      const count = Number(heat.count || 0);
+      const st = heat.style || {};
+      const metric = state.mode === "failure" ? "失败/拦截次数" : "成功调用次数";
+      const symbol = state.mode === "failure" ? "!" : "×";
+      heatHtml = `<div class="heat-box">
+        <div class="heat-row"><span>${esc(metric)} · ${esc(u.rangeLabel || "")}</span><span class="heat-count" style="color:${esc(st.badge || "#e8f0fb")}">${symbol}${fmtNum(count)}</span></div>
+        <div class="heat-level">热度档位 ${heat.level != null ? `${Number(heat.level)} / 4` : "—"}（0 档最低，4 档最高）${u.available === false ? " · 暂无用量统计快照" : ""}</div>
+      </div>`;
+    } else {
+      heatHtml = `<div class="heat-box"><div class="heat-row"><span>频次热力</span><span style="color:#8ea3c2">未开启</span></div><div class="heat-level">勾选顶部「频次热力」查看近7天 / 近30天 / 累计的成功或失败次数。</div></div>`;
+    }
+
+    const kvRows = [];
+    const addKv = (k, v) => { if (v != null && safeText(v).trim() !== "") kvRows.push(`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`); };
+    addKv("所属", pkg._ui ? pkg._ui.titleText : (pkg.title || pkg.key));
+    addKv("分叉", branch.name);
+    if (leaf.op) addKv("op", leaf.op);
+    if (leaf.ops && leaf.ops.length) addKv("暴露 op", leaf.ops.join("、"));
+    if (leaf.package) addKv("包", leaf.package);
+    if (leaf.level) addKv("等级", leaf.level);
+    addKv("注册", leaf.registered === false ? "未注册" : (leaf.registered === true ? "已注册" : ""));
+
+    els.detailScroll.innerHTML = `
+      <h3 class="detail-name">${esc(leaf.name)}</h3>
+      <div class="detail-sub">${esc(pkg._ui ? (pkg._ui.titleText || "") : (pkg.title || ""))} / ${esc(branch.name)}</div>
+      <div class="badge-row">${badges.join("")}</div>
+      <div class="detail-sec">
+        <div class="detail-sec-title">频次热力</div>
+        ${heatHtml}
+      </div>
+      <div class="detail-sec">
+        <div class="detail-sec-title">属性</div>
+        <dl class="kv">${kvRows.join("") || `<dt>—</dt><dd>暂无</dd>`}</dl>
+      </div>
+      <div class="detail-sec">
+        <div class="detail-sec-title">说明</div>
+        <div class="doc-box">${leaf.doc ? esc(leaf.doc) : `<span style="color:#6f84a3">（该条目没有补充说明）</span>`}</div>
+      </div>`;
+    els.detailScroll.scrollTop = 0;
+  }
+
+  function selectLayer(layerKey) {
+    if (!state.data) return;
+    if (state.view === "overview" || state.view === "all") {
+      state.view = "arch";
+      state.selectedLayer = layerKey;
+      state.selectedBranch = null;
+      state.selectedLeafKey = null;
+      state.search = "";
+      updateControls();
+      loadData();
+      return;
+    }
+    const pkg = (state.data.packages || []).find((p) => p.key === layerKey);
+    if (!pkg) return;
+    if (state.search) {
+      state.search = "";
+      updateControls();
+    }
+    state.selectedLayer = layerKey;
+    state.selectedBranch = null;
+    state.selectedLeafKey = null;
+    renderLayers();
+    renderStage();
+    renderDetail();
+  }
+
+  function selectPackage(pkgKey) {
+    if (!state.data) return;
+    state.view = "packages";
+    state.selectedLayer = pkgKey;
+    state.selectedBranch = null;
+    state.selectedLeafKey = null;
+    state.search = "";
+    updateControls();
+    loadData();
+  }
+
+  function selectBranch(name) {
+    state.selectedBranch = name;
+    state.selectedLeafKey = null;
+    renderStage();
+    renderDetail();
+    const branchList = $("branchList");
+    if (branchList) {
+      const active = branchList.querySelector(".branch-btn.active");
+      if (active && typeof active.scrollIntoView === "function") active.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function selectLeaf(key) {
+    state.selectedLeafKey = state.selectedLeafKey === key ? null : key;
+    for (const el of document.querySelectorAll(".leaf-card.selected, .all-row.selected")) el.classList.remove("selected");
+    if (state.selectedLeafKey) {
+      for (const el of document.querySelectorAll(".leaf-card, .all-row")) {
+        if (el.dataset.leafKey === state.selectedLeafKey) el.classList.add("selected");
+      }
+    }
+    renderDetail();
+  }
+
+  // 事件委托
+  els.viewSeg.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-view]");
+    if (!btn || btn.dataset.view === state.view) return;
+    state.view = btn.dataset.view;
+    state.selectedLayer = null;
+    state.selectedBranch = null;
+    state.selectedLeafKey = null;
+    state.search = "";
+    updateControls();
+    loadData();
+  });
+
+  els.searchInput.addEventListener("input", () => {
+    state.search = els.searchInput.value;
+    els.searchBox.classList.toggle("has-value", !!state.search);
+    if (state.view === "overview" && state.search.trim()) {
+      state.view = "all";
+      state.selectedLayer = null;
+      state.selectedBranch = null;
+      state.selectedLeafKey = null;
+      updateControls();
+      loadData();
+      return;
+    }
+    renderStage();
+    renderDetail();
+  });
+  els.clearSearch.addEventListener("click", () => {
+    state.search = "";
+    updateControls();
+    renderStage();
+    renderDetail();
+    els.searchInput.focus();
+  });
+  els.riskCheck.addEventListener("change", () => {
+    state.riskOnly = els.riskCheck.checked;
+    if (state.view === "overview") {
+      state.view = "all";
+      state.selectedLayer = null;
+      state.selectedBranch = null;
+      state.selectedLeafKey = null;
+      updateControls();
+      loadData();
+      return;
+    }
+    renderStage();
+    renderDetail();
+  });
+  els.heatCheck.addEventListener("change", () => {
+    state.heat = els.heatCheck.checked;
+    updateControls();
+    loadData();
+  });
+  els.heatMode.addEventListener("change", () => {
+    state.mode = els.heatMode.value === "failure" ? "failure" : "success";
+    if (state.heat) loadData();
+  });
+  els.heatRange.addEventListener("change", () => {
+    state.range = ["7", "30", "all"].includes(els.heatRange.value) ? els.heatRange.value : "7";
+    if (state.heat) loadData();
+  });
+  els.refreshBtn.addEventListener("click", () => loadData({ fresh: true }));
+
+  els.layerChain.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-layer]");
+    if (btn) selectLayer(btn.dataset.layer);
+  });
+  els.stageBody.addEventListener("click", (ev) => {
+    const heatBtn = ev.target.closest("[data-action='toggle-heat']");
+    if (heatBtn) {
+      state.heat = true;
+      els.heatCheck.checked = true;
+      updateControls();
+      loadData();
+      return;
+    }
+    const pkgBtn = ev.target.closest(".pkg-card[data-package]");
+    if (pkgBtn) { selectPackage(pkgBtn.dataset.package); return; }
+    const allSec = ev.target.closest(".all-sec-head[data-layer]");
+    if (allSec) { selectLayer(allSec.dataset.layer); return; }
+    const layerBtn = ev.target.closest(".ov-layer[data-layer], .flow-layer[data-layer]");
+    if (layerBtn) { selectLayer(layerBtn.dataset.layer); return; }
+    const branchBtn = ev.target.closest(".branch-btn[data-branch]");
+    if (branchBtn) { selectBranch(branchBtn.dataset.branch); return; }
+    const leafBtn = ev.target.closest("[data-leaf-key]");
+    if (leafBtn) { selectLeaf(leafBtn.dataset.leafKey); return; }
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      if (state.search) {
+        state.search = "";
+        updateControls();
+        renderStage();
+        renderDetail();
+      } else if (state.selectedLeafKey) {
+        state.selectedLeafKey = null;
+        for (const el of document.querySelectorAll(".leaf-card.selected, .all-row.selected")) el.classList.remove("selected");
+        renderDetail();
+      }
+    }
+  });
+
+  // 静默轮询：页面可见时每 15 秒刷新热力/数据，不重置展开状态
+  setInterval(() => {
+    if (document.visibilityState === "visible" && !state.loading && state.data) loadData({ silent: true });
+  }, 15000);
+
+  // 启动
+  updateControls();
+  els.statusText.textContent = "读取中…";
+  refreshIcon();
+  loadData();
+})();
+</script>
+</body>
+</html>
