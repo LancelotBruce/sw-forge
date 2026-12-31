@@ -3634,7 +3634,7 @@
   "shLayer": {
     "source": "packages/core/py/sh_layer_map.py",
     "counts": {
-      "generic": 36,
+      "generic": 41,
       "business": 22,
       "data": 8,
       "pkgInit": 1,
@@ -3650,6 +3650,11 @@
         "name": "artifact_ledger",
         "category": "generic",
         "note": "产物归属簿"
+      },
+      {
+        "name": "assembly_impl",
+        "category": "generic",
+        "note": "assembly 装配编排（按流程拆分）"
       },
       {
         "name": "blender_mesh_io",
@@ -3675,6 +3680,11 @@
         "name": "capability_domains",
         "category": "data",
         "note": "能力域表（14 域）"
+      },
+      {
+        "name": "capture_impl",
+        "category": "generic",
+        "note": "capture 截图编排（按流程拆分）"
       },
       {
         "name": "change_impact",
@@ -3730,6 +3740,11 @@
         "name": "doc_inspect",
         "category": "generic",
         "note": "inspect 只读采集辅助（按节拆分）"
+      },
+      {
+        "name": "doc_open_impl",
+        "category": "generic",
+        "note": "open 文档打开编排（按流程拆分）"
       },
       {
         "name": "doc_save",
@@ -3872,6 +3887,11 @@
         "note": "mesh_tooth_profile 齿形提取编排（按流程拆分）"
       },
       {
+        "name": "mirror_feature_impl",
+        "category": "generic",
+        "note": "feat_mirror_feature 特征镜像编排（按流程拆分）"
+      },
+      {
         "name": "op_semantics",
         "category": "data",
         "note": "op 语义表（契约第三段）"
@@ -3910,6 +3930,11 @@
         "name": "ref_trace_impl",
         "category": "generic",
         "note": "ref_trace 参考图追踪编排（按流程拆分）"
+      },
+      {
+        "name": "rib_impl",
+        "category": "generic",
+        "note": "feat_rib 筋特征编排（按流程拆分）"
       },
       {
         "name": "selection_guard",
