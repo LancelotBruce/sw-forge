@@ -9,6 +9,7 @@ from pathlib import Path
 GUIDE_SPECS = (
     {"id": "doubao", "label": "豆包", "filename": "doubao.md"},
     {"id": "workbuddy", "label": "WorkBuddy", "filename": "workbuddy.md"},
+    {"id": "codex", "label": "Codex", "filename": "codex.md"},
 )
 
 KNOWN_LABELS = {
