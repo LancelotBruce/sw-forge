@@ -2127,8 +2127,7 @@ def _action_export_avi(doc, args):
 
 
 def motion(args):
-    """运动算例（Motion Study）：list/create/set_config/rotary_motor/linear_motor/
-    set_motor/calculate/results/validate/play/stop/export_avi。"""
+    """运动算例（Motion Study）：list/create/set_config/rotary_motor/linear_motor/set_motor/calculate/results/validate/play/stop/export_avi。"""
     args = args or {}
     if not (args.get("doc") or args.get("path") or args.get("title")):
         raise sw_com.SwError("DOC_REQUIRED：motion 必须显式带 doc（文档标题或路径），不要依赖活动文档")

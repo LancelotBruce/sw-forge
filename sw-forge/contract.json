@@ -2296,7 +2296,7 @@
       "name": "motion",
       "package": "core",
       "file": "packages/core/py/ops_motion.py",
-      "doc": "运动算例（Motion Study）：list/create/set_config/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi。",
+      "doc": "运动算例（Motion Study）：list/create/set_config/rotary_motor/linear_motor/set_motor/calculate/results/validate/play/stop/export_avi。",
       "support": {
         "level": "beta",
         "reason": "仅作用于装配体；本机 SaveToAVI 恒回 false，动画导出路径受限",
