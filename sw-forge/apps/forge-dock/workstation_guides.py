@@ -116,3 +116,83 @@ def load_guide(station_id: str) -> dict:
         "id": spec["id"], "label": spec["label"], "filename": spec["filename"],
         "available": True, "path": path, "status": "已完成", "markdown": markdown,
     }
+
+
+_DEPLOY_PLANS = {
+    "codex": {
+        "mcp": (
+            "# Codex · MCP 连接器（写入 .codex\\config.toml）\n"
+            "[mcp_servers.sw_forge]\n"
+            "command = '<Python路径>\\python.exe'\n"
+            "args = ['<工具包主目录>\\sw-forge\\packages\\core\\py\\forge_mcp.py']\n"
+            "cwd = '<工具包主目录>\\sw-forge'\n"
+            "startup_timeout_sec = 120\n"
+            "[mcp_servers.sw_forge.env]\n"
+            "SW_FORGE_LOG_QUIET = \"1\"\n"
+        ),
+        "skill": (
+            "# Codex · 同步技能\n"
+            "pwsh -NoProfile -File \"<工具包主目录>\\sw-forge\\scripts\\install-skill.ps1\" `\n"
+            "  -Target \"$env:USERPROFILE\\.codex\\skills\\sw-forge\"\n"
+        ),
+        "checklist": (
+            "# Codex · 验收清单\n"
+            "- .codex\\config.toml 有 sw_forge，能看到 sw_search_tools/sw_describe_tool/sw_call_tool\n"
+            "- .codex\\skills\\sw-forge\\SKILL.md 存在，references\\ 完整\n"
+            "- 重启 Codex 后技能列表能看到 sw-forge\n"
+            "- 新对话调用一次 sw_status 返回 SW 运行中\n"
+        ),
+    },
+    "doubao": {
+        "mcp": (
+            "# 豆包 · MCP 连接器（设置 → 连接器 → 新建自定义）\n"
+            "命令：python.exe\n"
+            "参数：%LOCALAPPDATA%\\sw-forge\\app\\sw-forge\\packages\\core\\py\\forge_mcp.py\n"
+            "环境变量：SW_FORGE_LOG_QUIET=1\n"
+        ),
+        "skill": (
+            "# 豆包 · 同步技能\n"
+            "pwsh -NoProfile -File \"%LOCALAPPDATA%\\sw-forge\\app\\sw-forge\\scripts\\install-skill.ps1\"\n"
+        ),
+        "checklist": (
+            "# 豆包 · 验收清单\n"
+            "- 连接器 SW Forge 已启用，能看到 3 个 sw_* 工具\n"
+            "- %USERPROFILE%\\Doubao\\skills\\sw-forge\\SKILL.md 存在\n"
+            "- 重启豆包后技能列表能看到 sw-forge\n"
+        ),
+    },
+    "workbuddy": {
+        "mcp": (
+            "# WorkBuddy · MCP 连接器（%USERPROFILE%\\.workbuddy\\mcp.json）\n"
+            "\"command\": \"<Python路径>\\python.exe\",\n"
+            "\"args\": [\"<工具包主目录>\\sw-forge\\packages\\core\\py\\forge_mcp.py\"],\n"
+            "\"env\": {\"SW_FORGE_AGENT\": \"workbuddy\"}\n"
+        ),
+        "skill": (
+            "# WorkBuddy · 同步技能\n"
+            "pwsh -NoProfile -File \"<工具包主目录>\\sw-forge\\scripts\\install-skill.ps1\" `\n"
+            "  -Target \"$env:USERPROFILE\\.workbuddy\\skills\\sw-forge\"\n"
+        ),
+        "checklist": (
+            "# WorkBuddy · 验收清单\n"
+            "- mcp.json 的 sw-forge 已启用，能看到 3 个 sw_* 工具\n"
+            "- .workbuddy\\skills\\sw-forge\\SKILL.md 存在\n"
+            "- 新会话技能列表能看到 sw-forge\n"
+        ),
+    },
+}
+
+
+def deployment_plan(station_id: str) -> dict:
+    """一键复制部署方案：因输入字数限制拆成 3 段（mcp/skill/checklist）+ 全部。"""
+    key = str(station_id or "").lower()
+    plan = dict(_DEPLOY_PLANS.get(key) or {})
+    if not plan:
+        name = key or station_id or "工作站"
+        plan = {
+            "mcp": "# %s · 把 MCP 配置填入宿主连接器\n命令：python.exe\n参数：<工具包主目录>\\sw-forge\\packages\\core\\py\\forge_mcp.py\n" % name,
+            "skill": "# %s · 同步技能\npwsh -NoProfile -File \"<工具包主目录>\\sw-forge\\scripts\\install-skill.ps1\" -Target \"<技能目录>\\sw-forge\"\n" % name,
+            "checklist": "# %s · 验收\n- 连接器能看到 sw_search_tools/sw_describe_tool/sw_call_tool\n- 技能目录有 SKILL.md 与 references\\\n- 重启宿主后技能列表能看到 sw-forge\n" % name,
+        }
+    plan["all"] = "".join(str(plan.get(k, "")) for k in ("mcp", "skill", "checklist"))
+    return plan

@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QThreadPool, QRunnable, QObject, Signal, Slot, QSize, QModelIndex, QItemSelectionModel, QAbstractTableModel, QAbstractListModel
-from PySide6.QtGui import QIcon, QPixmap, QFont, QFontMetrics, QColor, QDesktopServices, QAction, QPainter, QPen
+from PySide6.QtGui import QIcon, QPixmap, QFont, QFontMetrics, QColor, QDesktopServices, QAction, QPainter, QPen, QClipboard
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QVBoxLayout,
@@ -42,6 +42,7 @@ import regression
 import skilltree
 import theme
 import usagestats
+import web_tree
 import workstation_guides
 
 APP_DIR = Path(__file__).resolve().parent
@@ -72,14 +73,14 @@ def _set_windows_app_id():
     except Exception:  # noqa: BLE001
         pass
 PAGE_META = [
-    ("开始", "第一次使用从这里开始：下载仓库内容并检查就绪状态"),
-    ("Bug 上报", "生成脱敏报告包，一键发送到固定收件人"),
-    ("日志监控", "实时监控 SW 桥、SolidWorks 与 Agent MCP 日志"),
-    ("Agent 切换", "检测已接入的 SW Forge MCP，查看占用并切换到另一个 Agent；内置工作站安装教程"),
-    ("开发进度", "SW Forge 技能树：能力包主干 → 功能分叉 → 技能叶"),
-    ("设置与关于", "环境路径、Agent 接入、版本与更新"),
+    ("开始", "下载仓库、检查就绪状态"),
+    ("Bug 上报", "生成并发送脱敏报告"),
+    ("日志监控", "实时监控桥、SolidWorks 与 Agent 日志"),
+    ("Agent 切换", "查看 MCP 占用并切换 Agent"),
+    ("开发进度", "SW Forge 能力与架构分层"),
+    ("设置与关于", "环境路径、版本与更新"),
 ]
-DEV_PAGE_META = ("开发者", "本地工具实时扫描、云端仓库对比与未上传标记")
+DEV_PAGE_META = ("开发者", "本地工具扫描与云端对比")
 # 日志页/动作流只保留最近 N 行可见控件，避免每次刷新创建数千个 QWidget item。
 LOG_VISIBLE_ROWS = 200
 ACTION_VISIBLE_ROWS = 200
@@ -1430,7 +1431,7 @@ class ForgeDockWindow(QMainWindow):
         self.dev_nav_btn.setCheckable(True)
         self.dev_nav_btn.setCursor(Qt.PointingHandCursor)
         self.dev_nav_btn.setMinimumHeight(34)
-        self.dev_nav_btn.setToolTip("本地工具实时扫描、云端仓库对比与未上传标记")
+        self.dev_nav_btn.setToolTip("本地工具扫描、云端对比与未上传标记")
         self.dev_nav_btn.clicked.connect(lambda checked=False: self.switch_page(len(PAGE_META)))
         self.nav_group.addButton(self.dev_nav_btn, len(PAGE_META))
         self.nav_buttons.append(self.dev_nav_btn)
@@ -1514,8 +1515,7 @@ class ForgeDockWindow(QMainWindow):
         drow.addStretch(1)
         dv.addLayout(drow)
         dv.addWidget(_muted(
-            "从 GitHub 下载 %s 的 main 分支源码，解压到下载路径下的 sw-forge 文件夹；"
-            "默认在 Dock 安装目录的「%s」文件夹。"
+            "下载 %s 的 main 分支源码，默认保存到 Dock 目录的「%s」下。"
             % (backend.GITHUB_REPO, backend.DEFAULT_DOWNLOAD_DIRNAME)))
         layout.addWidget(deploy_card)
 
@@ -1533,7 +1533,7 @@ class ForgeDockWindow(QMainWindow):
 
         bridge_row = QHBoxLayout()
         bridge_row.setSpacing(10)
-        self.bridge_action_hint = _muted("本地桥未运行：Dock 可以直接一键拉起，不需要让工作站执行命令。")
+        self.bridge_action_hint = _muted("本地桥未运行，可在 Dock 内一键启动。")
         self.bridge_action_hint.hide()
         bridge_row.addWidget(self.bridge_action_hint, 1)
         self.start_bridge_btn = _button("一键启动本地桥", primary=True)
@@ -1555,7 +1555,7 @@ class ForgeDockWindow(QMainWindow):
         fh = QHBoxLayout()
         fh.addWidget(_section_title("最近失败 op"))
         fh.addStretch(1)
-        fhint = _muted("读 work/logs/run-*.jsonl 最近 5 个 run")
+        fhint = _muted("最近 5 个 run")
         fh.addWidget(fhint)
         fv.addLayout(fh)
         self.recent_fail_table = QTableWidget(0, 4)
@@ -1794,7 +1794,7 @@ class ForgeDockWindow(QMainWindow):
         fv.addWidget(self.bug_adv_panel)
 
         fv.addWidget(_muted(
-            "报告经 FlowForm 发给固定收件人；含脱敏日志，仍可能带文档名、特征名等业务信息。"))
+            "经 FlowForm 发给固定收件人；日志已脱敏，仍可能含文档名、特征名。"))
         self.bug_privacy_ack = QCheckBox("我已确认以上内容可以发送")
         self.bug_privacy_ack.toggled.connect(self._update_bug_send_state)
         fv.addWidget(self.bug_privacy_ack)
@@ -1865,11 +1865,8 @@ class ForgeDockWindow(QMainWindow):
         layout.setSpacing(12)
 
         layout.addWidget(_muted(
-            "只读增量监控：SW 桥事件、op 流水账、SolidWorks stderr、SolidWorks 报错/警告弹窗、提示音与崩溃事件、"
-            "Agent MCP 日志、Dock 自身存活与日志同步记录，并监控日志来源自身健康；仅新产生的错误/警告触发托盘告警，"
-            "安全门禁拦截标为「已拦截」且不告警；Dock 存活记录由 ForgeDock 自己追加到 forgedock-dock-life.jsonl，"
-            "当前存活状态同步写入 forge-dock-alive.json；弹窗/监控事件只追加到 ForgeDock 自有事件文件，"
-            "不修改 SW 原日志，也不自动重启桥或操作 SW。"))
+            "只读监控 SW 桥、SolidWorks、Agent MCP 与 Dock 事件；仅新增错误/警告触发托盘告警，"
+            "已拦截不告警，不改原日志、不自动重启桥。"))
 
         controls = QHBoxLayout()
         controls.setSpacing(10)
@@ -2440,14 +2437,32 @@ class ForgeDockWindow(QMainWindow):
                 err += 1
             elif severity == "warn":
                 warn += 1
+        global_err = 0
+        global_warn = 0
+        for action in (self._action_rows or []):
+            severity = action_log.action_severity(action)
+            if severity == "error":
+                global_err += 1
+            elif severity == "warn":
+                global_warn += 1
         part = self._current_part_name()
-        part_tip = ("当前零件：%s\n只统计这个零件的动作，旧零件记录不在这里显示。"
-                    % part) if part else "当前未识别到活动零件，右侧动作流为空。"
+        part_tip = ("当前零件：%s\n当前统计只看这个零件的动作；全局统计覆盖全部文档与无文档动作。"
+                    % part) if part else "当前未识别到活动零件，当前零件统计为空；全局统计覆盖全部文档与无文档动作。"
         c = theme.COLORS
+        global_text = "全局错误 %d · 全局告警 %d" % (global_err, global_warn)
         if not err and not warn:
-            self.action_problem_summary.setText(
-                "<span style='color:%s; font-weight:700'>无错误/告警</span>" % c["ok"])
-            self.action_problem_summary.setToolTip(part_tip + "\n当前零件动作流中没有错误、失败、拦截或伴随提示音/弹窗告警的动作")
+            if global_err or global_warn:
+                self.action_problem_summary.setText(
+                    "当前零件无错误/告警 · <span style='color:%s; font-weight:700'>%s</span>"
+                    % (c["err"] if global_err else c["warn"], global_text))
+                self.action_problem_summary.setToolTip(
+                    part_tip + "\n当前零件动作流中没有错误、失败、拦截或伴随提示音/弹窗告警的动作，"
+                    "但全局动作流里仍有 %s。" % global_text)
+            else:
+                self.action_problem_summary.setText(
+                    "<span style='color:%s; font-weight:700'>无错误/告警</span>" % c["ok"])
+                self.action_problem_summary.setToolTip(
+                    part_tip + "\n当前零件与全局动作流中都没有错误、失败、拦截或伴随提示音/弹窗告警的动作")
             return
         parts = []
         if err:
@@ -2456,10 +2471,11 @@ class ForgeDockWindow(QMainWindow):
         if warn:
             parts.append(
                 "<span style='color:%s; font-weight:800'>告警 %d</span>" % (c["warn"], warn))
+        parts.append("<span style='color:%s'>%s</span>" % (c["muted"], global_text))
         self.action_problem_summary.setText(" · ".join(parts))
         self.action_problem_summary.setToolTip(
-            part_tip + "\n错误 %d 条（红色），告警 %d 条（黄色）。勾选“只看错误/告警”只显示这些动作。"
-            % (err, warn)
+            part_tip + "\n当前零件错误 %d 条（红色）、告警 %d 条（黄色）；%s。勾选“只看错误/告警”只筛选当前零件动作。"
+            % (err, warn, global_text)
         )
 
     def _render_action_stream(self, *_args, force: bool = False):
@@ -2990,7 +3006,7 @@ class ForgeDockWindow(QMainWindow):
         self.agent_summary.setStyleSheet("font-size: 17px; font-weight: 800; color: #FFFFFF;")
         self.agent_summary.setWordWrap(True)
         hv.addWidget(self.agent_summary)
-        self.agent_sub = _muted("状态由宿主进程扫描 + MCP 心跳探针 + 配置历史判定；切换分两步：先断开当前占用，再选择目标。")
+        self.agent_sub = _muted("先断开当前占用，再选择目标 Agent 接管。")
         self.agent_sub.setWordWrap(True)
         hv.addWidget(self.agent_sub)
         ctrl = QHBoxLayout()
@@ -3034,9 +3050,8 @@ class ForgeDockWindow(QMainWindow):
         nv = QVBoxLayout(note)
         nv.setContentsMargins(14, 10, 14, 10)
         nv.addWidget(_muted(
-            "判定顺序：先看 SolidWorks 是否在线、有哪些 Agent 宿主在线，再看每个 Agent 是否连接过 MCP（从未连过显示「未配置」）。"
-            "切换分两步：先点「断开连接」释放当前占用（期间冻结其他待命 Agent 防插队），再点「切换给 X」让目标接管；"
-            "空闲时可用「恢复默认」让上次连接的 Agent 接管。「关闭连接」会终止该 Agent 的全部 SW Forge MCP 进程。"
+            "切换顺序：断开连接 → 选择目标接管；「恢复默认」交给上次连接的 Agent，"
+            "「关闭连接」会终止该 Agent 的全部 MCP 进程。"
         ))
         layout.addWidget(note)
         layout.addStretch(1)
@@ -3083,31 +3098,29 @@ class ForgeDockWindow(QMainWindow):
         self.guide_status.setWordWrap(True)
         gv.addWidget(self.guide_status)
 
-        self.guide_view = QTextBrowser()
-        self.guide_view.setOpenExternalLinks(True)
-        self.guide_view.setFrameShape(QFrame.NoFrame)
-        self.guide_view.setMinimumHeight(300)
-        self.guide_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.guide_view.setStyleSheet(
-            "QTextBrowser { background: #0D1728; border: 1px solid #23324D;"
-            " border-radius: 10px; padding: 10px 14px; color: #DCE7F5;"
-            " font-size: 13px; }"
+        plan_hint = _muted(
+            "右侧不展示原文，点按钮一键复制部署方案；因输入字数有限，已拆成 3 段。"
         )
-        doc = self.guide_view.document()
-        doc.setDefaultStyleSheet(
-            "body { color: #DCE7F5; font-size: 13px; }"
-            "h1 { color: #FFFFFF; font-size: 19px; font-weight: 700; }"
-            "h2 { color: #FF9A4D; font-size: 15px; font-weight: 700; margin-top: 14px; }"
-            "h3 { color: #E6EDF7; font-size: 13px; font-weight: 700; margin-top: 10px; }"
-            "p, li { color: #DCE7F5; line-height: 150%; }"
-            "a { color: #37D3C0; }"
-            "code { color: #FFB86B; }"
-            "pre { color: #B9C8DF; background-color: #111B2E; }"
-            "th { color: #9FB2D0; background-color: #16233A; }"
-            "td { color: #DCE7F5; }"
-            "blockquote { color: #9FB2D0; }"
-        )
-        gv.addWidget(self.guide_view)
+        plan_hint.setWordWrap(True)
+        gv.addWidget(plan_hint)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.plan_mcp_btn = _button("① MCP 配置", ghost=True)
+        self.plan_mcp_btn.clicked.connect(lambda: self._copy_plan("mcp"))
+        row.addWidget(self.plan_mcp_btn, 1)
+        self.plan_skill_btn = _button("② 技能同步", ghost=True)
+        self.plan_skill_btn.clicked.connect(lambda: self._copy_plan("skill"))
+        row.addWidget(self.plan_skill_btn, 1)
+        self.plan_check_btn = _button("③ 验收清单", ghost=True)
+        self.plan_check_btn.clicked.connect(lambda: self._copy_plan("checklist"))
+        row.addWidget(self.plan_check_btn, 1)
+        gv.addLayout(row)
+
+        self.plan_all_btn = _button("推荐 · 全部安装", primary=True)
+        self.plan_all_btn.setMinimumHeight(40)
+        self.plan_all_btn.clicked.connect(lambda: self._copy_plan("all"))
+        gv.addWidget(self.plan_all_btn)
 
         self._guide_items = {item["id"]: item for item in workstation_guides.list_guides()}
         self._guide_current_path = None
@@ -3130,18 +3143,20 @@ class ForgeDockWindow(QMainWindow):
                 "当前教程：%s　｜　状态：%s　｜　把教程写入 docs/workstation-guides/%s 后会自动显示"
                 % (label, guide.get("status") or "待补充", guide.get("filename") or "")
             )
-        # Markdown 渲染器会给行内 code / 代码块写入 monospace，Windows 下中文回退渲染会卡顿数秒；
-        # 教程面向阅读，先去掉反引号代码标记，让正文沿用界面字体。
-        md = str(guide.get("markdown") or "")
-        md = re.sub(r"^```[^\n]*\n?", "", md, flags=re.M).replace("`", "")
-        self.guide_view.setMarkdown(md)
+        plan = workstation_guides.deployment_plan(station_id)
+        self._guide_plan = plan
         self.guide_open_btn.setEnabled(bool(self._guide_current_path))
-        self._scroll_guide_to_top()
 
-    def _scroll_guide_to_top(self):
-        bar = self.guide_view.verticalScrollBar()
-        if bar:
-            bar.setValue(0)
+    def _copy_plan(self, part: str):
+        plan = getattr(self, "_guide_plan", None) or {}
+        text = str(plan.get(part) or "")
+        if not text:
+            self.statusBar().showMessage("该部署方案暂不可用", 3000)
+            return
+        cb = QApplication.clipboard()
+        cb.setText(text, QClipboard.Mode.Clipboard)
+        name = {"mcp": "MCP 配置", "skill": "技能同步", "checklist": "验收清单", "all": "全部部署方案"}.get(part, part)
+        self.statusBar().showMessage("已复制%s到剪贴板" % name, 3000)
 
     def _on_guide_open(self):
         path = self._guide_current_path
@@ -3393,9 +3408,8 @@ class ForgeDockWindow(QMainWindow):
         self.tree_view_combo.addItem("架构分层", "arch")
         self.tree_view_combo.setFixedWidth(112)
         self.tree_view_combo.setToolTip(
-            "能力包视图：八个能力包 → 功能分叉 → 技能叶（工具 / op）\n"
-            "架构分层：L0 原生 COM → L1 底座 sw_* → SH 共享层 → L2 语义 ops_* → L3 网关 → L4 消费端，"
-            "最后一层落到各自的细分工具")
+            "能力包视图：8 个能力包 → 分组 → 能力项\n"
+            "架构分层：L0 → L1 → SH → L2 → L3 → L4")
         self.tree_view_combo.currentIndexChanged.connect(self._on_tree_view_changed)
         row1.addWidget(self.tree_view_combo)
         self.tree_search = QLineEdit()
@@ -3405,12 +3419,11 @@ class ForgeDockWindow(QMainWindow):
         self.tree_pkg_combo = QComboBox()
         self.tree_pkg_combo.setFixedWidth(196)
         row1.addWidget(self.tree_pkg_combo)
-        self.tree_only_risk = QCheckBox("只看 beta / op-only / 版本不适配")
+        self.tree_only_risk = QCheckBox("只看风险项")
+        self.tree_only_risk.setToolTip("只看 beta / op-only / 版本不适配")
         row1.addWidget(self.tree_only_risk)
         self.tree_heat_check = QCheckBox("频次热力")
-        self.tree_heat_check.setToolTip(
-            "仅开发者模式可用：按成功调用次数或失败/拦截次数给技能叶着色并显示角标"
-            "（成功 ×N；失败 !N）")
+        self.tree_heat_check.setToolTip("开发者模式可用：按成功 / 失败次数给能力项着色并显示角标")
         self.tree_heat_check.setVisible(False)
         self.tree_heat_check.toggled.connect(self._on_tree_heat_toggled)
         row1.addWidget(self.tree_heat_check)
@@ -3418,7 +3431,7 @@ class ForgeDockWindow(QMainWindow):
         self.tree_heat_mode.addItem("成功频次", "success")
         self.tree_heat_mode.addItem("失败次数", "failure")
         self.tree_heat_mode.setMinimumWidth(112)
-        self.tree_heat_mode.setToolTip("切换热力指标：成功调用次数 / 失败与拦截次数")
+        self.tree_heat_mode.setToolTip("切换热力指标：成功 / 失败")
         self.tree_heat_mode.setVisible(False)
         self.tree_heat_mode.currentIndexChanged.connect(self._on_tree_heat_mode_changed)
         row1.addWidget(self.tree_heat_mode)
@@ -3427,15 +3440,12 @@ class ForgeDockWindow(QMainWindow):
         self.tree_heat_range.addItem("近30天", "30")
         self.tree_heat_range.addItem("累计", "all")
         self.tree_heat_range.setMinimumWidth(96)
-        self.tree_heat_range.setToolTip(
-            "热力统计时间范围：近7天 / 近30天 / 累计；累计总账始终保留")
+        self.tree_heat_range.setToolTip("统计范围：近7天 / 近30天 / 累计")
         self.tree_heat_range.setVisible(False)
         self.tree_heat_range.currentIndexChanged.connect(self._on_tree_heat_range_changed)
         row1.addWidget(self.tree_heat_range)
         self.tree_wide_check = QCheckBox("横向铺开")
-        self.tree_wide_check.setToolTip(
-            "技能叶不再按窗口宽度换行，画布按内容自然变宽，滚动区给出横向拖动条；"
-            "关掉就回到按窗口宽度换行、只上下滚。架构视图本身按层链横着长，不需要这个开关")
+        self.tree_wide_check.setToolTip("关闭按窗口换行，画布按内容横向展开")
         self.tree_wide_check.toggled.connect(self._on_tree_wide_toggled)
         row1.addWidget(self.tree_wide_check)
         row1.addStretch(1)
@@ -3468,10 +3478,7 @@ class ForgeDockWindow(QMainWindow):
         )
         self.tree_legend_arch.setStyleSheet("font-size: 11px; color: #B9C8DF;")
         self.tree_legend_arch.setToolTip(
-            "架构视图图例：COM 名字 / 模块文件 / op / 工具 / beta 工具 / 契约段；"
-            "点模块或 op 叶可看该文件的跨层 import 出边；"
-            "频次热力只覆盖 op 叶与工具叶（工具按它暴露的全部 op 求和），"
-            "COM 名字 / 模块文件 / 契约段没有调用频次，热力下保持原色、不进分母")
+            "点模块 / op 项看跨层 import 出边；按调用链归因调用频次")
         self.tree_legend_arch.setVisible(False)
         row2.addWidget(self.tree_legend_arch)
         self.tree_heat_legend = QLabel(
@@ -3484,9 +3491,15 @@ class ForgeDockWindow(QMainWindow):
         )
         self.tree_heat_legend.setStyleSheet("font-size: 11px; color: #B9C8DF;")
         self.tree_heat_legend.setToolTip(
-            "成功调用次数档位：0 / 1–9 / 10–39 / 40–99 / 100+；叶底细条随档位增长")
+            "成功调用档位：0 / 1–9 / 10–39 / 40–99 / 100+")
         self.tree_heat_legend.setVisible(False)
         row2.addWidget(self.tree_heat_legend)
+        self.tree_web_btn = _button("网页查看", ghost=True)
+        self.tree_web_btn.setMinimumHeight(28)
+        self.tree_web_btn.setToolTip(
+            "用系统浏览器打开本地能力视图网页（仅监听 127.0.0.1）")
+        self.tree_web_btn.clicked.connect(self._open_tree_web)
+        row2.addWidget(self.tree_web_btn)
         row2.addStretch(1)
         self.tree_live_label = QLabel("实时刷新：待机")
         self.tree_live_label.setStyleSheet("font-size: 11px; color: #8EA3C2;")
@@ -3580,7 +3593,7 @@ class ForgeDockWindow(QMainWindow):
 
     def _on_tree_view_changed(self, _index: int):
         self.statusBar().showMessage(
-            "技能树视图：%s" % ("架构分层（L0 COM → L1 → SH → L2 → L3 → L4）"
+            "能力视图：%s" % ("架构分层（L0 COM → L1 → SH → L2 → L3 → L4）"
                             if self._tree_view() == "arch" else "能力包"))
         self._apply_tree_view_chrome()
         self._reload_tree_data(force=True)
@@ -3599,6 +3612,55 @@ class ForgeDockWindow(QMainWindow):
                 "<span style='color:#FF5C6C'>读取 contract.json 失败：%s</span>" % html_escape(str(exc)))
             return
         self._apply_tree_data(data)
+
+    def _tree_web_usage_snapshot(self):
+        snapshot = getattr(self, "_usage_snapshot", None)
+        if isinstance(snapshot, dict) and snapshot:
+            return snapshot
+        counter = getattr(self, "_usage_counter", None)
+        if counter is not None:
+            try:
+                return counter.snapshot()
+            except Exception:  # noqa: BLE001
+                pass
+        return {}
+
+    def _open_tree_web(self):
+        try:
+            server = getattr(self, "_tree_web_server", None)
+            if server is None:
+                server = web_tree.TreeWebServer(
+                    backend.REPO_ROOT,
+                    usage_provider=self._tree_web_usage_snapshot,
+                    initial_view=self._tree_view(),
+                    initial_data=getattr(self, "_tree_data", None),
+                )
+                self._tree_web_server = server
+            url = server.start()
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "ForgeDock", "启动能力视图网页服务失败：%s" % exc)
+            return
+        params = ["view=overview"]
+        if self._tree_heat_active():
+            mode = self.tree_heat_mode.currentData() if hasattr(self, "tree_heat_mode") else "success"
+            params.extend(["heat=1", "mode=%s" % (mode or "success"),
+                           "range=%s" % self._tree_heat_range_key()])
+        target = "%s?%s" % (url, "&".join(params))
+        try:
+            QDesktopServices.openUrl(QUrl(target))
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "ForgeDock", "打开浏览器失败：%s\n可手动访问 %s" % (exc, url))
+            return
+        self.statusBar().showMessage("能力视图网页已在浏览器打开：%s" % url)
+
+    def _stop_tree_web(self):
+        server = getattr(self, "_tree_web_server", None)
+        if server is not None:
+            try:
+                server.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self._tree_web_server = None
 
     def _tree_signature(self):
         try:
@@ -3679,10 +3741,10 @@ class ForgeDockWindow(QMainWindow):
             c = data.get("counts") or {}
             if data.get("mode") == "arch":
                 self.statusBar().showMessage(
-                    "架构树已实时刷新：%s 层 / %s 个节点" % (c.get("packages", 0), c.get("leaves", 0)))
+                    "架构分层已实时刷新：%s 层 / %s 个节点" % (c.get("packages", 0), c.get("leaves", 0)))
             else:
                 self.statusBar().showMessage(
-                    "技能树已实时刷新：%s 工具 / %s op" % (c.get("tools", 0), c.get("ops", 0)))
+                    "能力视图已实时刷新：%s 工具 / %s op" % (c.get("tools", 0), c.get("ops", 0)))
 
         def failed(msg):
             self._tree_scanning = False
@@ -3691,7 +3753,7 @@ class ForgeDockWindow(QMainWindow):
             self._tree_pending_at = None
             if hasattr(self, "tree_live_label"):
                 self.tree_live_label.setText("实时刷新：失败（保留上次）")
-            self.statusBar().showMessage("技能树实时刷新失败，保留上次结果：%s" % str(msg)[:140])
+            self.statusBar().showMessage("能力视图实时刷新失败，保留上次结果：%s" % str(msg)[:140])
 
         self.run_async(work, done, failed)
 
@@ -3712,7 +3774,7 @@ class ForgeDockWindow(QMainWindow):
             self.tree_scroll.setHorizontalScrollBarPolicy(
                 Qt.ScrollBarAsNeeded if wide else Qt.ScrollBarAlwaysOff)
         self.statusBar().showMessage(
-            "技能树：横向铺开%s（叶不换行，画布按内容变宽）" % ("已开启" if wide else "已关闭"))
+            "能力视图：横向铺开%s（名称不换行，画布按内容变宽）" % ("已开启" if wide else "已关闭"))
 
     def _tree_heat_active(self) -> bool:
         # 架构视图也有频次：op 叶与工具叶吃调用次数（usagestats 记的是 op 名，
@@ -3756,7 +3818,7 @@ class ForgeDockWindow(QMainWindow):
             self.tree_heat_legend.setText("".join(spans).rstrip("　"))
             self.tree_heat_legend.setToolTip(
                 "时间范围：%s（累计总账保留）｜%s次数档位：%s；"
-                "叶底细条随档位增长，悬停/详情同时显示累计次数"
+                "条目底细条随档位增长，悬停/详情同时显示累计次数"
                 % (range_label, "失败/拦截" if failure_mode else "成功", " / ".join(bins)))
             self.tree_heat_legend.setVisible(active)
 
@@ -3766,14 +3828,14 @@ class ForgeDockWindow(QMainWindow):
             self._on_tree_detail(getattr(self, "_tree_current_leaf", None))
         mode = self.tree_heat_mode.currentData() if hasattr(self, "tree_heat_mode") else "success"
         self.statusBar().showMessage(
-            "技能树热力指标：%s" % ("失败/拦截次数" if mode == "failure" else "成功调用次数"))
+            "能力视图热力指标：%s" % ("失败/拦截次数" if mode == "failure" else "成功调用次数"))
 
     def _on_tree_heat_range_changed(self, _index: int):
         self._sync_tree_usage()
         if hasattr(self, "tree_detail"):
             self._on_tree_detail(getattr(self, "_tree_current_leaf", None))
         label = skilltree.HEAT_RANGE_LABELS.get(self._tree_heat_range_key(), "近7天")
-        self.statusBar().showMessage("技能树热力时间范围：%s（累计总账保留）" % label)
+        self.statusBar().showMessage("能力视图热力时间范围：%s（累计总账保留）" % label)
 
     def _on_tree_heat_toggled(self, checked: bool):
         if checked and not self._dev_mode:
@@ -3787,7 +3849,7 @@ class ForgeDockWindow(QMainWindow):
         self._sync_tree_usage()
         if hasattr(self, "tree_detail"):
             self._on_tree_detail(getattr(self, "_tree_current_leaf", None))
-        self.statusBar().showMessage("技能树频次热力已开启" if checked else "技能树频次热力已关闭")
+        self.statusBar().showMessage("能力视图频次热力已开启" if checked else "能力视图频次热力已关闭")
 
     def _snapshot_tool_count(self, field: str, name: str) -> int:
         target = str(name or "").strip().lower()
@@ -3915,42 +3977,32 @@ class ForgeDockWindow(QMainWindow):
                 cov = (self._tree_data or {}).get("coverage") or {}
                 issues = (self._tree_data or {}).get("archIssues") or []
                 if issues:
-                    tail = ("<br><span style='color:#F0A020'>映射覆盖缺口 %d 项：%s</span>"
-                            "——分组表落后于代码，进树即见「未登记」分支，测试会拦。" % (
-                                len(issues), html_escape("；".join(issues))))
+                    tail = ("<br><span style='color:#F0A020'>映射覆盖缺口 %d 项：%s</span>" % (
+                        len(issues), html_escape("；".join(issues))))
                 else:
-                    tail = ("<br><span style='color:#42D392'>映射覆盖门：L0 其他 COM %d · L1 未归类 %d · "
-                            "L4 未知包 %d，全部为 0</span>" % (
-                                cov.get("l0Others", 0), cov.get("l1Unmapped", 0), cov.get("l4UnknownPkgs", 0)))
+                    tail = ("<br><span style='color:#42D392'>映射覆盖门：L0 %d · L1 %d · L4 %d</span>" % (
+                        cov.get("l0Others", 0), cov.get("l1Unmapped", 0), cov.get("l4UnknownPkgs", 0)))
                 snap = (self._tree_data or {}).get("contractSnapshot") or {}
                 if snap.get("mtime"):
-                    seg = snap.get("segCounts") or {}
                     if snap.get("stale"):
-                        tail += ("<br><span style='color:#F0A020'>数字来源：工具/op/能力域/行数/点名密度是本次现扫源码；"
-                                 "op 语义 %d 条、不变量 %d 条、SH 登记 %d 条读的是契约快照（%s 生成），"
-                                 "当前有 %d 个源文件比它新，这三处可能过期</span>" % (
-                                     seg.get("opSemantics", 0), seg.get("invariants", 0),
-                                     seg.get("shLayer", 0), snap.get("mtime"), snap.get("newerSources")))
+                        tail += ("<br><span style='color:#F0A020'>契约快照落后（%s · %d 个源文件更新），"
+                                 "部分语义可能过期</span>" % (snap.get("mtime"), snap.get("newerSources", 0)))
                     else:
-                        tail += ("<br><span style='color:#42D392'>数字来源：全部为本次现扫；契约快照 %s 不落后</span>"
+                        tail += ("<br><span style='color:#42D392'>契约快照 %s 不落后</span>"
                                  % snap.get("mtime"))
                 tail_body = tail[4:] if tail.startswith("<br>") else tail
                 self.tree_detail.setText(
-                    "<div style='line-height:165%'>"
-                    "<span style='color:#8FA3BF'>六层节点</span>　在左侧对齐纵向排列成链："
-                    "L0 原生 COM → L1 底座 sw_* → SH 共享层 → L2 语义 ops_* → L3 网关与契约 → L4 消费端。<br>"
-                    "<span style='color:#8FA3BF'>默认收纳</span>（层名 + 规模）；点层节点在右侧长出层内分组，"
-                    "点分组再向右长出模块 / 接口 / 工具叶，再点一次收回；"
-                    "展开后下方层节点自动下移让位，超出视口用滚动条。<br>"
-                    "点模块或 op 叶可看该文件的跨层 import 出边与边界命中，悬停看职责与规模。"
+                    "<div style='line-height:160%'>"
+                    "<span style='color:#8FA3BF'>六层节点</span>　L0 → L1 → SH → L2 → L3 → L4，左侧纵向排列。<br>"
+                    "点层展开分组，再点看能力项；点模块 / op 项看跨层出边与边界命中。"
                     "<br><br>" + tail_body + "</div>")
             else:
                 mcp = " / ".join((self._tree_data or {}).get("mcpTools") or [])
-                suffix = ("<br>MCP 发现入口：" + html_escape(mcp) + "（不计入技能叶）") if mcp else ""
+                suffix = ("<br>MCP 发现入口：" + html_escape(mcp) + "（不计入能力项）") if mcp else ""
                 self.tree_detail.setText(
-                    "<div style='line-height:165%'>"
-                    "<span style='color:#8FA3BF'>树结构</span>　能力包（一级）→ 中文用途分组（二级）→ 技能叶（工具名 / op）。<br>"
-                    "悬停分组可看用途说明；悬停或点击技能叶查看 op、形态、等级与说明；点击能力包标题可折叠。"
+                    "<div style='line-height:160%'>"
+                    "<span style='color:#8FA3BF'>层级</span>　能力包 → 用途分组 → 能力项。<br>"
+                    "点能力包标题折叠，点能力项看 op、形态、等级与说明。"
                     + suffix + "</div>")
             return
         if arch and leaf.get("kind") in ("com", "module", "segment"):
@@ -3968,8 +4020,7 @@ class ForgeDockWindow(QMainWindow):
             if leaf.get("kind") == "module":
                 body += "<br>" + self._arch_edge_html(leaf)
             if self._tree_heat_active():
-                body += ("<br><span style='color:#7F91AD'>频次：这类叶没有调用统计"
-                         "（usagestats 记的是 op 名，只有 op 叶与工具叶参与热力）</span>")
+                body += ("<br><span style='color:#7F91AD'>无调用频次，不参与热力</span>")
             self.tree_detail.setText(
                 "<div style='line-height:160%'>"
                 "<b style='color:#FFFFFF;font-size:13px'>%s</b>"
@@ -4095,8 +4146,7 @@ class ForgeDockWindow(QMainWindow):
         gh_buttons.addStretch(1)
         gh.addLayout(gh_buttons)
         gh.addWidget(_muted(
-            "免费版无需登录；这里先接入 GitHub 身份登录，后续再把它作为开发者模式的前置身份校验。"
-            "登录后本机会加密缓存身份，GitHub 网络波动时继续显示已登录，不会每次启动都重新登录。"))
+            "免费版无需登录；登录后本机加密缓存身份，网络波动不重复登录。"))
         cv.addWidget(github_card)
 
         dev_card = QFrame()
@@ -4109,8 +4159,7 @@ class ForgeDockWindow(QMainWindow):
         self.dev_mode_checkbox.toggled.connect(self._on_dev_mode_toggled)
         dv.addWidget(self.dev_mode_checkbox)
         dv.addWidget(_muted(
-            "开启后左侧显示「开发者」页：实时扫描本地 sw-forge 代码中的工具/op 数量，"
-            "与云端 origin/main 对比，并标记未上传或本地有改动的项。只读，不会自动推送或修改仓库。"))
+            "开启后显示「开发者」页：只读对比本地与云端 origin/main，标记未上传和本地改动。"))
         cv.addWidget(dev_card)
 
         env_card = QFrame()
@@ -4186,7 +4235,7 @@ class ForgeDockWindow(QMainWindow):
         ab.addWidget(open_skill_btn)
         ab.addStretch(1)
         av.addLayout(ab)
-        av.addWidget(_muted("这里只负责 MCP / skill 接入管理；内嵌 AI 对话窗口暂不在 MVP 范围。"))
+        av.addWidget(_muted("仅管理 MCP / Skill 接入。"))
         cv.addWidget(agent_card)
 
         update_card = QFrame()
@@ -4212,7 +4261,7 @@ class ForgeDockWindow(QMainWindow):
         ub.addStretch(1)
         uv.addLayout(ub)
         uv.addWidget(_muted(
-            "版本发布与更新检查走 GitHub Releases（%s）；仓库内容下载与保存路径请在「开始」页操作。"
+            "更新检查走 GitHub Releases（%s）；下载仓库内容请到「开始」页。"
             % backend.GITHUB_REPO))
         cv.addWidget(update_card)
 
@@ -4223,8 +4272,8 @@ class ForgeDockWindow(QMainWindow):
         bv.setSpacing(8)
         bv.addWidget(_section_title("关于 ForgeDock"))
         bv.addWidget(_muted(
-            "ForgeDock（锻坞）· SW Forge 旁路辅助工具：只做监听、更新检查与 Bug 上报，"
-            "不是建模必选组件。关闭窗口会收起到系统托盘，右键托盘图标可重新显示或退出。"))
+            "ForgeDock（锻坞）· SW Forge 旁路辅助工具，非建模必选组件。"
+            "关闭窗口收起到托盘，右键托盘图标可显示或退出。"))
         bb = QHBoxLayout()
         quit_btn = _button("退出 ForgeDock", danger=True)
         quit_btn.clicked.connect(self.quit_app)
@@ -4289,8 +4338,7 @@ class ForgeDockWindow(QMainWindow):
         self.dev_remote_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         sv.addWidget(self.dev_remote_label)
         sv.addWidget(_muted(
-            "只读扫描：本地直接读取 packages/** 与 scripts/contract.py；云端通过 git fetch + "
-            "git archive 读取 origin/main，不 checkout、不修改文件、不自动推送。"))
+            "只读扫描：本地读 packages/** 与 contract.py，云端经 git fetch 读 origin/main，不修改、不推送。"))
         cv.addWidget(status_card)
 
         usage_card = QFrame()
@@ -4312,10 +4360,10 @@ class ForgeDockWindow(QMainWindow):
         uh.addWidget(self.usage_reset_btn)
         uv.addLayout(uh)
         self.usage_summary = _muted(
-            "每次工具成功返回 +1；失败、拦截、回滚不计。")
+            "成功调用 +1；失败 / 拦截 / 回滚不计。")
         uv.addWidget(self.usage_summary)
         self.usage_discovery_label = _muted(
-            "发现类调用：搜索工具 0 次 · 查看工具说明 0 次")
+            "发现类调用：搜索 0 · 说明 0")
         uv.addWidget(self.usage_discovery_label)
 
         self.usage_table = QTableView()
@@ -4335,8 +4383,7 @@ class ForgeDockWindow(QMainWindow):
         self.usage_table.setMinimumHeight(150)
         self.usage_table.setMaximumHeight(230)
         uv.addWidget(self.usage_table)
-        self.usage_hint = _muted(
-            "暂无成功使用记录。执行工具并成功返回后，这里会自动 +1。")
+        self.usage_hint = _muted("暂无成功记录。")
         uv.addWidget(self.usage_hint)
         cv.addWidget(usage_card)
 
@@ -4376,7 +4423,7 @@ class ForgeDockWindow(QMainWindow):
         self.dev_fail_table.setMaximumHeight(220)
         fv.addWidget(self.dev_fail_table)
         self.fail_hint = _muted(
-            "暂无失败/拦截记录。工具报错、参数校验和需要确认的拦截会单独统计，不影响成功次数。")
+            "暂无失败 / 拦截记录。")
         fv.addWidget(self.fail_hint)
         cv.addWidget(fail_card)
 
@@ -4417,7 +4464,7 @@ class ForgeDockWindow(QMainWindow):
         header.setSectionResizeMode(4, QHeaderView.Stretch)
         self.dev_table.setMinimumHeight(280)
         lv.addWidget(self.dev_table, 1)
-        self.dev_table_hint = _muted("开启开发者模式后自动扫描本地工具并对比云端仓库。")
+        self.dev_table_hint = _muted("开启开发者模式后自动扫描。")
         lv.addWidget(self.dev_table_hint)
         self.dev_filter.currentIndexChanged.connect(self._render_dev_table)
         cv.addWidget(list_card, 1)
@@ -4535,6 +4582,7 @@ class ForgeDockWindow(QMainWindow):
                 self.tray.showMessage("ForgeDock", "已收起到托盘，右键托盘图标可重新显示或退出。",
                                       QSystemTrayIcon.Information, 2500)
             return
+        self._stop_tree_web()
         event.accept()
         if not self.tray:
             QApplication.instance().quit()
@@ -4565,6 +4613,7 @@ class ForgeDockWindow(QMainWindow):
             self._dock_life.stop("用户退出")
         except Exception:  # noqa: BLE001
             pass
+        self._stop_tree_web()
         if self.tray:
             self.tray.hide()
         QApplication.instance().quit()
@@ -4950,9 +4999,9 @@ class ForgeDockWindow(QMainWindow):
         started = str(snap.get("startedAt") or "").strip() or "尚未开始"
         failed_since = str(snap.get("failureStartedAt") or "").strip() or started
         self.usage_summary.setText(
-            "每次工具成功返回 +1；失败、拦截、回滚不计。统计起点：%s" % started)
+            "成功调用 +1；失败 / 拦截 / 回滚不计。起点：%s" % started)
         self.usage_discovery_label.setText(
-            "发现类调用（单独统计）：搜索工具 %d 次 · 查看工具说明 %d 次"
+            "发现类调用：搜索 %d · 说明 %d"
             % (int(search_row.get("count") or 0), int(describe_row.get("count") or 0)))
         tip_lines = ["发现类调用来自 forge_mcp.log 的成功返回，不混入工具总次数。"]
         for name, row in (("sw_search_tools", search_row), ("sw_describe_tool", describe_row)):
@@ -4964,10 +5013,9 @@ class ForgeDockWindow(QMainWindow):
         self.usage_model.set_rows(rows)
         if total:
             self.usage_hint.setText(
-                "共 %d 个工具产生过成功调用 · 按成功次数排序 · 暴露类型按当前契约标注" % len(rows))
+                "%d 个工具有成功调用 · 按次数排序" % len(rows))
         else:
-            self.usage_hint.setText(
-                "暂无成功使用记录。执行工具并成功返回后，这里会自动 +1。")
+            self.usage_hint.setText("暂无成功记录。")
         if hasattr(self, "dev_fail_model"):
             self._render_failure_card(snap, failed_since)
         if hasattr(self, "tree_canvas"):
@@ -4990,12 +5038,10 @@ class ForgeDockWindow(QMainWindow):
         self.dev_fail_model.set_rows(fail_rows)
         if fail_total:
             self.fail_hint.setText(
-                "共 %d 个工具发生失败/拦截 · 按次数排序 · 失败统计起点：%s"
+                "%d 个工具失败 / 拦截 · 按次数排序 · 起点：%s"
                 % (len(fail_rows), failed_since))
         else:
-            self.fail_hint.setText(
-                "暂无失败/拦截记录（统计起点：%s）。工具报错、参数校验和需要确认的拦截会单独统计，不影响成功次数。"
-                % failed_since)
+            self.fail_hint.setText("暂无失败 / 拦截记录（起点：%s）" % failed_since)
 
     def _on_reset_usage(self):
         answer = QMessageBox.question(
@@ -6385,29 +6431,27 @@ class ForgeDockWindow(QMainWindow):
             self.start_pill.setText("待部署")
             self.start_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["warn"])
             self.start_title.setText("尚未部署：先下载仓库内容")
-            self.start_desc.setText(
-                "第一次使用只需要完成第一步：确认保存路径，然后下载 GitHub main 分支源码。"
-                "完成后这里会继续提示接入与运行状态。")
+            self.start_desc.setText("确认保存路径后，下载 GitHub main 分支源码。")
         elif not agent_ok:
             self.start_pill.setText("待接入")
             self.start_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["warn"])
             self.start_title.setText("仓库内容已就绪%s，下一步接入 Agent" % version_suffix)
             self.start_desc.setText(
-                "仓库已保存到：%s\n前往「设置与关于 → Agent 接入」查看各宿主技能目录与 MCP 配置；也可以先看下方桥和 SolidWorks 状态。"
+                "已保存到：%s\n到「设置与关于 → Agent 接入」配置技能与 MCP。"
                 % repo_target)
         elif bridge_ok:
             self.start_pill.setText("已就绪")
             self.start_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["ok"])
             self.start_title.setText("SW Forge 环境已就绪")
             self.start_desc.setText(
-                "仓库 %s、Agent（%s）、本地桥均已就绪；下方显示最近失败 op 与实时日志。"
+                "仓库 %s、Agent（%s）、本地桥均已就绪。"
                 % (version_label or "内容", agent_note))
         else:
             self.start_pill.setText("待连接")
             self.start_pill.setStyleSheet("background: %s; color: #0B1220;" % theme.COLORS["warn"])
             self.start_title.setText("仓库与 Agent 已就绪，本地桥未连接")
             self.start_desc.setText(
-                "仓库已保存到：%s%s\n当前 Agent：%s\n点击下方「一键启动本地桥」即可拉起，成功后这里会自动更新为就绪状态。"
+                "已保存到：%s%s\n当前 Agent：%s\n点击下方「一键启动本地桥」即可拉起。"
                 % (repo_target, version_suffix, agent_note))
 
     def on_open_download_dir(self):
