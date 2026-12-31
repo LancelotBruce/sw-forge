@@ -3,7 +3,7 @@
 ## [未发布] 2026-12-31（T29 首版：尺寸链校核与技术要求模板纯离线内核）
 - 新增 `packages/drawing/py/ops_drawing_tech.py`（L2 纯离线规则模块，零 COM，不注册新 op；schema `sw-forge.drawing-tech-template.v1`）：`general_tolerance_for_size`（GB/T 1804-2000 线性尺寸 f/m/c/v 查表）、`check_dimension_chain`（增/减环最坏情况合成、封闭环名义/公差包络、target 名义与最坏情况范围、未注公差回退 generalTolerance，否则报 `DIM_TOLERANCE_MISSING`）、`render_technical_requirements`（general/machining 预设、字段覆盖/清空、编号、必填项与重复检查）、`check_technical_requirements`（已有条目检查）、`check_note_readback`（期望文本 vs 工程图回读逐行比对）。
 - 新增 `scripts/regression_drawing_tech_template_t29.py`（9 组离线回归 PASS）；`contract.py --check` OK（不新增 op，不改 `drawing_review`/`drawing_check` 与现有 op 契约）。
-- 未做：实机 `InsertNote` 写入/回读与现有工程图 op 接入；T29 记为待验收（离线内核 PASS）。
+- 2026-12-31 补实机探针 `scripts/regression_drawing_tech_template_t29_live.py`：在 `T28_verify_A2.SLDDRW` 副本用 `InsertNote` 写入 5 行技术要求文本块（`DetailItem77`，位置 30/90 mm、字高 3 mm），插入后与保存重开回读均通过 `check_note_readback`（matched=true、missing/extra=0、orderMismatch=false）；回执见 `work\tests\T29_note_probe_01_result.json`。现有工程图 op 接入仍留后续；T29 状态保持待验收（暂不收尾）。
 
 ## [未发布] 2026-12-28（V3 工程图 P0–P2 实机验收：review 预算提前跳过 + 桥预算）
 - `drawing_review.py`：`budget_skip_reason` 增 `estimated_ms`，新增 `_PHASE_ESTIMATE_MS`（modelDims 120s / titleBlock 15s），按「已用 + 预计」提前跳过慢阶段——实机默认预算原先进 `modelDims` 约 110s 后被桥 120s 超时杀掉；修复后默认 `drawing_review` 20.4s 返回 partial（仅跳过 modelDims，dims/titleBlock pass）。`ops_drawing.drawing_review` docstring 同步；`regression_drawing_review_g1.py` 新增提前跳过断言（10/10 PASS）。
