@@ -164,7 +164,8 @@ OP_BUDGET_SEC_BY_OP = {
     "surf_loft": 60, "surf_thicken": 60, "surf_sweep": 60,
     "surf_revolve": 60, "surf_stitch": 60, "surf_net_blend": 60,
     # 工程图/装配/DFM（drawing_review 全阶段实机 ~130s；drawing_dimension 批量可达数分钟）
-    "drawing": 120, "drawing_export": 120, "drawing_annotate": 60,
+    # 壳体_v5.1 实测复杂壳体一次性 drawing 出多视图 >120s 超时但图已生成，默认给 180s。
+    "drawing": 180, "drawing_export": 120, "drawing_annotate": 60,
     "drawing_title": 60, "drawing_dimension": 300, "drawing_dimensions": 60,
     "drawing_pick": 60, "drawing_review": 300, "assembly": 600, "interference": 300,
     "dfm_review": 300, "gb_lookup": 60, "study": 300, "bom": 60,
@@ -911,6 +912,12 @@ class Child:
             hint = ("已 %s 秒无任何输出，多半真卡在 COM：先 GET /log?n=50 看最后一步并 "
                     "status/inspect 确认结果，再决定 /reload 还是重试；不要盲目重发。"
                     % ("?" if age is None else "%.0f" % age))
+        if str(op or "").strip().lower() in (
+                "drawing", "drawing_section", "drawing_export",
+                "drawing_dimension", "drawing_review"):
+            hint += ("；工程图 op 超时后先查 census/活动文档或目标文件是否已生成"
+                     "（看 bytes/mtime）或用 drawing_review 回读，确认图纸确实没建出"
+                     "再重试，避免重复追加同名视图")
         event("timeout", op=op, budgetSec=round(float(budget), 1), source=source,
               elapsedSec=round(elapsed, 1), progressAgeSec=age)
         return {"ok": False, "code": "OPERATION_TIMEOUT", "legacy_code": "TIMEOUT",

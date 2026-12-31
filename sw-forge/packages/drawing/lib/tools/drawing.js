@@ -83,7 +83,7 @@ export function makeDrawingTool({ call }) {
       additionalProperties: false,
     },
     output: textOnly,
-    timeoutMs: 180_000,
+    timeoutMs: 300_000,
     async execute(args, exec) {
       try {
         const d = await call('drawing', args, exec)
@@ -238,13 +238,22 @@ function makeSectionTool({ call }) {
   return defineTool({
     name: 'sw_dwg_section',
     description:
-      '在父视图上画剖切线并生成剖视图。line 是父视图模型坐标（前视即 XY，单位 mm），'
-      + 'place 是剖视图中心的图纸坐标（mm）。depthMm 必须大于模型沿剖切方向的尺寸（默认 200），'
-      + '传 0 会得到无剖面线的空剖；notAligned=true（默认）才能自由放到 place，'
-      + 'false 会被强制对齐吸附到父视图投影位置。reverse=true 翻转剖切方向。',
+      '在父视图上画剖切线并生成剖视图；action=list 列现有剖视，action=delete 按 label/viewName 删除。'
+      + 'line 是父视图模型坐标（前视即 XY，单位 mm），place 是剖视图中心的图纸坐标（mm）。'
+      + 'depthMm 必须大于模型沿剖切方向的尺寸（默认 200），传 0 会得到无剖面线的空剖；'
+      + 'notAligned=true（默认）才能自由放到 place，false 会被强制对齐吸附到父视图投影位置。'
+      + 'reverse=true 翻转剖切方向。同 label 已存在时默认报 SECTION_LABEL_EXISTS，'
+      + 'replaceExisting=true 先删旧剖视再重建（幂等）；autoHatch=true 时回读 hatch=0 '
+      + '默认自动删除新剖视并报 SECTION_NO_HATCH（allowEmptyHatch=true 才保留并告警）。',
     parameters: {
       type: 'object',
       properties: {
+        action: {
+          type: 'string',
+          enum: ['create', 'list', 'delete'],
+          description: 'create（默认）/ list / delete',
+        },
+        viewName: { type: 'string', description: 'delete 时直接指定要删的剖视图名' },
         parentView: { type: 'string', description: '父视图名，如「工程图视图1」' },
         line: {
           type: 'array',
@@ -270,24 +279,56 @@ function makeSectionTool({ call }) {
         notAligned: { type: 'boolean', description: '自由放置（默认 true）；false=与父视图投影对齐' },
         reverse: { type: 'boolean', description: '翻转剖切方向，默认 false' },
         autoHatch: { type: 'boolean', description: '自动剖面线，默认 true' },
+        replaceExisting: {
+          type: 'boolean',
+          description: '同 label 已存在时先删除旧剖视再重建，默认 false（报 SECTION_LABEL_EXISTS）',
+        },
+        allowEmptyHatch: {
+          type: 'boolean',
+          description: 'autoHatch=true 却回读 hatch=0 时是否保留，默认 false（自动回滚并报 SECTION_NO_HATCH）',
+        },
         doc: { type: 'string', description: '目标图纸名或路径，留空用当前活动文档' },
       },
-      required: ['parentView', 'line', 'place'],
+      required: [],
       additionalProperties: false,
     },
     output: textOnly,
-    timeoutMs: 120_000,
+    timeoutMs: 180_000,
     async execute(args, exec) {
       try {
         const r = await call('drawing_section', args, exec)
+        if (r.action === 'list') {
+          const rows = Array.isArray(r.sections) ? r.sections : []
+          if (!rows.length) return { text: '当前图纸没有剖视图' }
+          const lines = [`当前剖视图 ${r.count ?? rows.length} 个：`]
+          for (const s of rows) {
+            lines.push(`  ${s.name}（label ${s.label || '?'}，父 ${s.parentName || '?'}，剖面线 ${s.hatchCount ?? '?'}，可见边 ${s.visibleEdges ?? '?'}）`)
+          }
+          return { text: lines.join('\n') }
+        }
+        if (r.action === 'delete') {
+          const removed = r.removed || []
+          return { text: removed.length ? `已删除剖视图：${removed.join('、')}` : '没有匹配的剖视图需要删除' }
+        }
         const lines = [
           `剖视图 ${r.name}（标签 ${r.label}，depth=${r.depthMm}mm，options=${r.options}）`,
         ]
         if (r.positionMm) lines.push(`  中心 ${mm(r.positionMm)} mm`)
         if (r.outlineMm) lines.push(`  外框 ${mm(r.outlineMm)} mm`)
+        if (Array.isArray(r.replaced) && r.replaced.length) lines.push(`  已替换旧剖视：${r.replaced.join('、')}`)
+        const v = r.verify || {}
+        const h = (v.checks || {}).hatch
+        if (h) lines.push(`  回读校验：${v.ok ? '通过' : '有失败'}；剖面线 ${h.detail ?? (h.ok ? 'ok' : 'fail')}`)
+        if (r.emptyHatchAccepted && r.warning) lines.push(`  警告：${r.warning}`)
         return { text: lines.join('\n') }
       } catch (error) {
-        return failure(error)
+        const base = failure(error)
+        const d = error?.data
+        const diag = d?.sectionDiagnosis
+        if (diag && Array.isArray(diag.likelyCauses)) {
+          return { text: [base.text, '可能原因：', ...diag.likelyCauses.map((x) => `  - ${x}`)].join('\n') }
+        }
+        return base
       }
     },
   })
@@ -300,7 +341,8 @@ function makeExportTool({ call }) {
     description:
       '把当前工程图导出为 DXF/DWG（激光切割、线切割外协直接下料）、PDF 或 SVG（矢量预览）。'
       + 'path 扩展名决定格式（.dxf/.dwg/.pdf/.svg），也可用 format 显式指定；SVG 先导出 DXF 再离线转矢量。'
-      + 'DXF 会回传 LINE/CIRCLE/ARC/DIMENSION 等图元计数，确认导出的是带几何的图纸。',
+      + 'DXF 会回传 LINE/CIRCLE/ARC/DIMENSION 等图元计数，确认导出的是带几何的图纸。'
+      + '导出后回传 dirtyAfterExport/needsSave；saveAfterExport=true 时导出成功后立刻保存源图。',
     parameters: {
       type: 'object',
       properties: {
@@ -314,13 +356,17 @@ function makeExportTool({ call }) {
           description: '可选，默认按 path 扩展名推断',
         },
         overwrite: { type: 'boolean', description: '默认 true，覆盖已存在文件' },
+        saveAfterExport: {
+          type: 'boolean',
+          description: '导出成功后立刻保存源图纸，默认 false（仅回 dirtyAfterExport/needsSave 提示）',
+        },
         doc: { type: 'string', description: '目标图纸名或路径，留空用当前活动文档' },
       },
       required: ['path'],
       additionalProperties: false,
     },
     output: textOnly,
-    timeoutMs: 120_000,
+    timeoutMs: 180_000,
     async execute(args, exec) {
       const failureText = (obj) => {
         const base = `${obj?.code ?? 'EXPORT_FAILED'}: ${obj?.message ?? '导出失败'}`
@@ -350,6 +396,11 @@ function makeExportTool({ call }) {
         if (r.format === 'svg') {
           lines.push(`SVG 图元：${r.svg?.primitives ?? 0}（源 DXF 图元 ${r.svg?.sourceTotal ?? 0}）`)
         }
+        if (r.dirtyAfterExport !== null && r.dirtyAfterExport !== undefined) {
+          lines.push(`导出后源图 dirty=${r.dirtyAfterExport}，needsSave=${r.needsSave}`)
+        }
+        if (r.savedAfterExport) lines.push('已自动保存源图（saveAfterExport=true）')
+        if (r.hint) lines.push(r.hint)
         return { text: lines.join('\n') }
       } catch (error) {
         return { text: failureText({ code: error?.code, message: error?.message ?? String(error), data: error?.data }) }
@@ -400,7 +451,7 @@ function makeReviewTool({ call }) {
       additionalProperties: false,
     },
     output: textOnly,
-    timeoutMs: 180_000,
+    timeoutMs: 360_000,
     async execute(args, exec) {
       try {
         const r = await call('drawing_review', args, exec)
@@ -417,7 +468,7 @@ function makeReviewTool({ call }) {
           lines.push(`耗时 ${Math.round(r.timing.elapsedMs)} ms（预算 ${r.timing.budgetMs ?? '不限'} ms）`)
         }
         const size = Array.isArray(d.sheetSizeMm) ? `${d.sheetSizeMm[0]}×${d.sheetSizeMm[1]} mm` : '幅面未知'
-        lines.push(`  图纸 ${d.title ?? '?'}：${size}，图纸比例 ${d.sheetScale ?? '?'}:1，视图 ${s.views ?? 0} 个，尺寸 ${s.dimensions ?? 0} 条`)
+        lines.push(`  图纸 ${d.title ?? '?'}：${size}，图纸比例 ${d.sheetScale ?? '?'}:1，模型视图 ${s.views ?? 0} 个${s.viewsIncludesSheet ? `（清单共 ${s.totalViews ?? '?'} 项，含图纸）` : ''}，尺寸 ${s.dimensions ?? 0} 条`)
 
         const vlist = Array.isArray(r.views) ? r.views : []
         if (vlist.length) {

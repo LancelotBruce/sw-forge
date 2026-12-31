@@ -2818,3 +2818,98 @@ def verify_derived(expected: dict, evidence: dict, tol_mm: float = 0.5) -> dict:
         _note("visibleEdges", edges > 0, "可见边 %r" % (edges,))
     status = "pass" if not failures else "fail"
     return {"status": status, "ok": status == "pass", "failures": failures, "checks": checks}
+
+
+def drawing_list_sections(drw) -> list[dict[str, Any]]:
+    """列出当前图纸的所有剖视图（只读）：name/label/parentName/positionMm/hatchCount/visibleEdges。
+
+    2026-12-31 壳体_v5.1：重复 drawing_section(label="A") 会悄悄追加同名
+    「剖面视图 A-A」；这里作为 replaceExisting / delete / list 的统一口径。
+    """
+    rows: list[dict[str, Any]] = []
+    try:
+        objects = _view_objects_by_name(drw)
+    except Exception:  # noqa: BLE001
+        objects = {}
+    for name, obj in objects.items():
+        try:
+            info = read_derived_view(obj)
+        except Exception:  # noqa: BLE001
+            continue
+        if info.get("kind") != "section":
+            continue
+        row = {"name": name}
+        row.update(info)
+        rows.append(row)
+    return rows
+
+
+def drawing_delete_view(drw, view_name: str) -> dict[str, Any]:
+    """按视图名删除模型/派生视图（优先 Extension.SelectByID2 + EditDelete）。
+
+    旧脚本用 IView.Select4/Select2 报 AttributeError；这里统一走
+    `drw.Extension.SelectByID2(name, "DRAWINGVIEW", 0,0,0, False, 0, empty_dispatch(), 0)`
+    + `drw.EditDelete()` + 重读视图表确认已消失。
+    """
+    name = str(view_name or "").strip()
+    out: dict[str, Any] = {"ok": False, "removed": False, "stillPresent": None,
+                           "name": name, "selected": False, "error": ""}
+    if not name:
+        out["error"] = "BAD_REQUEST：view_name 不能为空"
+        return out
+    try:
+        before = _view_objects_by_name(drw)
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = "READ_VIEWS_FAILED: %s" % exc
+        return out
+    if name not in before:
+        out["error"] = "VIEW_NOT_FOUND"
+        return out
+    try:
+        _clear_selection(drw)
+    except Exception:  # noqa: BLE001
+        pass
+    selected = False
+    last_err = ""
+    try:
+        ext = _value(drw, "Extension")
+        if ext is not None:
+            selected = bool(_value(
+                ext, "SelectByID2", name, "DRAWINGVIEW",
+                0.0, 0.0, 0.0, False, 0, empty_dispatch(), 0))
+    except Exception as exc:  # noqa: BLE001
+        last_err = "%s: %s" % (type(exc).__name__, exc)
+    out["selected"] = selected
+    if not selected:
+        # 兜底：直接对 IView 尝试 Select2(False,0)（部分版本可用，失败不抛）。
+        try:
+            view = before.get(name)
+            if view is not None:
+                selected = bool(_value(view, "Select2", False, 0))
+                out["selected"] = selected
+        except Exception as exc:  # noqa: BLE001
+            last_err = last_err or ("%s: %s" % (type(exc).__name__, exc))
+    if not selected:
+        out["error"] = "SELECT_FAILED：%s" % (last_err or "SelectByID2/Select2 都未选中视图")
+        return out
+    try:
+        _value(drw, "EditDelete")
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = "DELETE_CALL_FAILED：%s: %s" % (type(exc).__name__, exc)
+    finally:
+        try:
+            _clear_selection(drw)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        after = _view_objects_by_name(drw)
+        still = name in after
+    except Exception as exc:  # noqa: BLE001
+        still = None
+        out["error"] = out["error"] or ("VERIFY_FAILED: %s" % exc)
+    out["stillPresent"] = still
+    out["removed"] = (still is False)
+    out["ok"] = bool(out["removed"])
+    if not out["ok"] and not out["error"]:
+        out["error"] = "DELETE_NOT_APPLIED：EditDelete 后视图仍在，可能被视图锁定/受保护"
+    return out

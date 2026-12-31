@@ -689,11 +689,40 @@ def drawing_review(args):
     )
 
 
+def _section_label_matches(row, label):
+    """剖视记录是否属于给定 label（优先原生 label，其次名称兜底）。"""
+    want = str(label or "").strip().upper()
+    if not want:
+        return False
+    got = str((row or {}).get("label") or "").strip().upper()
+    if got and got == want:
+        return True
+    name = str((row or {}).get("name") or "").upper()
+    return ("剖面视图 %s-%s" % (want, want)) in name or ("SECTION %s-%s" % (want, want)) in name
+
+
+def _find_section_object(drw, created_name, label):
+    """建后按名称/父子与 label 找刚建的剖视图对象。"""
+    views = sw_com._view_objects_by_name(drw) or {}
+    obj = views.get(str(created_name or ""))
+    if obj is not None:
+        return obj
+    for name, candidate in views.items():
+        try:
+            info = sw_com.read_derived_view(candidate)
+        except Exception:  # noqa: BLE001
+            continue
+        if info.get("kind") == "section" and _section_label_matches({"name": name, **info}, label):
+            return candidate
+    return None
+
+
 @op
 def drawing_section(args):
-    """在父视图上画剖切线并生成剖视图。
+    """在父视图上画剖切线并生成剖视图（含 list/delete 与安全回滚）。
 
     args:
+      action: create（默认）/ list / delete。
       parentView: 父视图名（如「工程图视图1」），会先激活。
       line: 剖切线两端（父视图模型坐标 mm）：[[x1,y1],[x2,y2]] 或 [x1,y1,x2,y2]。
       place: 剖视图中心图纸坐标 [x,y] mm（notAligned=true 时生效）。
@@ -703,12 +732,97 @@ def drawing_section(args):
                   并吸附到父视图投影位置，可能重叠）。
       reverse: 默认 false；true 翻转剖切方向。
       autoHatch: 默认 true，自动剖面线。
+      replaceExisting: 默认 false；同 label 已存在剖视时默认报 SECTION_LABEL_EXISTS，
+                       true 则先删除同名旧剖视再重建（幂等替换）。
+      allowEmptyHatch: 默认 false；autoHatch=true 且回读 hatch=0 时默认删除新剖视并报
+                       SECTION_NO_HATCH（可见失败/回滚），只有显式 true 才保留并回 warning。
+      viewName / name: action=delete 时可直接指定要删的剖视图名；只给 label 则删同 label 的剖视。
     """
     sw = _sw(args)
     drw = _target_doc(sw, args)
+    action = str(args.get("action") or "create").strip().lower()
+    if action in ("list", "ls"):
+        rows = sw_com.drawing_list_sections(drw)
+        return {
+            "ok": True,
+            "action": "list",
+            "drawing": sw_com.doc_title(drw),
+            "count": len(rows),
+            "sections": rows,
+        }
+    if action in ("delete", "remove"):
+        want_name = str(args.get("viewName") or args.get("name") or "").strip()
+        label = str(args.get("label") or "").strip()
+        rows = sw_com.drawing_list_sections(drw)
+        targets = []
+        if want_name:
+            if not any(r.get("name") == want_name for r in rows):
+                raise sw_com.SwError(
+                    "NOT_SECTION_VIEW：%s 不是当前图纸里的剖视图（可用 action=list 查看）" % want_name)
+            targets = [want_name]
+        elif label:
+            targets = [r["name"] for r in rows if _section_label_matches(r, label)]
+        else:
+            raise sw_com.SwError("BAD_REQUEST：delete 需要 label 或 viewName/name")
+        removed, failed = [], []
+        for name in targets:
+            rb = sw_com.drawing_delete_view(drw, name)
+            if rb.get("ok"):
+                removed.append(name)
+            else:
+                failed.append({"name": name, "rollback": rb})
+        if failed:
+            err = sw_com.SwError(
+                "SECTION_DELETE_FAILED：删除剖视失败：%s"
+                % "；".join("%s(%s)" % (f["name"], (f.get("rollback") or {}).get("error") or "未知")
+                           for f in failed))
+            err.data = {"action": "delete", "removed": removed, "failed": failed}
+            raise err
+        return {
+            "ok": True,
+            "action": "delete",
+            "drawing": sw_com.doc_title(drw),
+            "removed": removed,
+            "removedCount": len(removed),
+        }
+
     parent_view = _need(args, "parentView")
     line = _need(args, "line")
     place = _need(args, "place")
+    label = str(args.get("label") or "A").strip() or "A"
+    auto_hatch = bool(args.get("autoHatch", True))
+    allow_empty_hatch = bool(args.get("allowEmptyHatch", False))
+    replace_existing = bool(args.get("replaceExisting", False))
+    depth_mm = float(args.get("depthMm", 200.0))
+
+    # 同 label 冲突保护：默认明确报错，不悄悄追加同名「剖面视图 A-A」。
+    existing_sections = sw_com.drawing_list_sections(drw)
+    same_label = [r for r in existing_sections if _section_label_matches(r, label)]
+    replaced = []
+    if same_label:
+        existing_names = [str(r.get("name") or "") for r in same_label]
+        if not replace_existing:
+            err = sw_com.SwError(
+                "SECTION_LABEL_EXISTS：label=%s 的剖视已存在（%s）；若要覆盖请传 "
+                "replaceExisting=true，或先用 action=delete 删除旧剖视"
+                % (label, "、".join(existing_names)))
+            err.data = {"label": label, "existing": same_label,
+                        "hint": "replaceExisting=true 或 action=delete(label/viewName)"}
+            raise err
+        failed = []
+        for old_name in existing_names:
+            rb = sw_com.drawing_delete_view(drw, old_name)
+            if rb.get("ok"):
+                replaced.append(old_name)
+            else:
+                failed.append({"name": old_name, "rollback": rb})
+        if failed:
+            err = sw_com.SwError(
+                "SECTION_DELETE_FAILED：替换前删除旧剖视失败：%s"
+                % "；".join("%s(%s)" % (f["name"], (f.get("rollback") or {}).get("error") or "未知")
+                           for f in failed))
+            err.data = {"label": label, "replaced": replaced, "failed": failed}
+            raise err
 
     # T28 写前校验（#102 第①条）：剖切线端点必须落在父视图 outline 内，最多外延 4 mm。
     # 图纸点 ≈ 视图 Position + 模型点 × 视图比例，带旋转/裁剪时会偏，所以默认 warn 只告警。
@@ -739,31 +853,32 @@ def drawing_section(args):
         parent_view=str(parent_view),
         line_mm=line,
         place_mm=place,
-        label=str(args.get("label") or "A"),
-        depth_mm=float(args.get("depthMm", 200.0)),
+        label=label,
+        depth_mm=depth_mm,
         not_aligned=bool(args.get("notAligned", True)),
         reverse=bool(args.get("reverse", False)),
-        auto_hatch=bool(args.get("autoHatch", True)),
+        auto_hatch=auto_hatch,
     )
     result["ok"] = True
     result["drawing"] = sw_com.doc_title(drw)
     result["outlineGate"] = outline_gate
+    if replaced:
+        result["replaced"] = replaced
     # T28 ③：建后回读（父子关系/label/位置/剖面线/可见几何），不一致只报不删视图
     try:
-        views = sw_com._view_objects_by_name(drw) or {}
-        obj = views.get(str(result.get("name") or ""))
-        if obj is None:
-            for name, candidate in views.items():
-                if "Section" in name and name.endswith(str(args.get("label") or "A")):
-                    obj = candidate
-                    break
+        obj = _find_section_object(drw, result.get("name"), label)
         if obj is not None:
             evidence = sw_com.read_derived_view(obj)
             result["verify"] = sw_com.verify_derived(
                 {"kind": "section", "parentName": str(parent_view),
-                 "label": str(args.get("label") or "A"), "positionMm": place},
+                 "label": label, "positionMm": place},
                 evidence)
             result["verify"]["evidence"] = evidence
+            if not result.get("name"):
+                for nm, cand in (sw_com._view_objects_by_name(drw) or {}).items():
+                    if cand is obj:
+                        result["name"] = nm
+                        break
         else:
             result["verify"] = {"status": "unknown", "ok": False,
                                 "failures": ["建后找不到刚建的剖视图对象，未做回读"],
@@ -771,7 +886,48 @@ def drawing_section(args):
     except Exception as exc:  # noqa: BLE001
         result["verify"] = {"status": "unknown", "ok": False,
                             "failures": ["建后回读异常：%s" % exc], "checks": {}}
-    _attach_no_hatch_diagnosis(result, depth_mm=float(args.get("depthMm", 200.0)))
+    _attach_no_hatch_diagnosis(result, depth_mm=depth_mm)
+
+    # 2026-12-31 壳体_v5.1：合法 C1 倒角导致 hatch=0 时旧逻辑仍 ok=true；
+    # 现在默认把「autoHatch 下回读 hatch=0」升级为可见失败并回滚新剖视。
+    hatch_check = ((result.get("verify") or {}).get("checks") or {}).get("hatch") or {}
+    hatch_zero = (hatch_check.get("ok") is False)
+    if auto_hatch and hatch_zero:
+        if allow_empty_hatch:
+            result["emptyHatchAccepted"] = True
+            result["warning"] = (
+                "autoHatch=true 但回读剖面线为 0（hatch=0），已按 allowEmptyHatch=true 保留；"
+                "交付前请先修倒角/圆角组合或剖切位置，否则同图重建可能失败")
+        else:
+            created_name = str(result.get("name") or "")
+            rollback = sw_com.drawing_delete_view(drw, created_name) if created_name else {
+                "ok": False, "removed": False,
+                "error": "CREATE_NAME_MISSING：创建回执缺视图名，无法自动删除新剖视"}
+            result["ok"] = False
+            result["rollback"] = rollback
+            diag = result.get("sectionDiagnosis") or {}
+            msg = ("SECTION_NO_HATCH：剖视图 %s 回读剖面线为 0（hatch=0，autoHatch=true）"
+                   % (created_name or "?"))
+            if rollback.get("ok"):
+                msg += "；已自动删除新剖视，图纸无残留"
+            else:
+                msg += ("；自动回滚失败：%s（请用 drawing_section action=delete label=%s 清理）"
+                        % (rollback.get("error") or "未知", label))
+            if diag.get("advice"):
+                msg += "；" + str(diag["advice"])
+            else:
+                msg += "；请检查剖切是否穿材料、depthMm 是否足够，以及倒角/圆角组合"
+            err = sw_com.SwError(msg)
+            err.data = {
+                "result": result,
+                "verify": result.get("verify"),
+                "sectionDiagnosis": diag or None,
+                "rollback": rollback,
+                "replaced": replaced,
+                "createdName": created_name,
+                "allowEmptyHatch": False,
+            }
+            raise err
     return result
 
 
@@ -843,6 +999,46 @@ def _pdf_export_failure_scan(drw):
     return hint, risks
 
 
+def _finalize_export_dirty(drw, out, args):
+    """导出后回读脏标记，并支持 saveAfterExport 一键保存（T32/T42 交付闭环）。"""
+    dirty = None
+    try:
+        dirty = bool(drw.GetSaveFlag())
+    except Exception:  # noqa: BLE001
+        dirty = None
+    out["dirtyAfterExport"] = dirty
+    out["needsSave"] = bool(dirty) if dirty is not None else None
+    if bool(args.get("saveAfterExport", False)):
+        try:
+            save_res = sw_com.save_in_place(drw)
+        except Exception as exc:  # noqa: BLE001
+            err = sw_com.SwError(
+                "SAVE_AFTER_EXPORT_FAILED：导出成功但源图保存异常：%s" % exc)
+            err.data = {"export": out, "error": "%s: %s" % (type(exc).__name__, exc)}
+            raise err
+        out["saveAfterExport"] = save_res
+        saved_ok = bool((save_res or {}).get("ok"))
+        out["savedAfterExport"] = saved_ok
+        dirty2 = (save_res or {}).get("dirty")
+        if dirty2 is None:
+            try:
+                dirty2 = bool(drw.GetSaveFlag())
+            except Exception:  # noqa: BLE001
+                dirty2 = None
+        out["dirtyAfterSave"] = dirty2
+        out["needsSave"] = bool(dirty2) if dirty2 is not None else (not saved_ok)
+        if not saved_ok:
+            err = sw_com.SwError(
+                "SAVE_AFTER_EXPORT_FAILED：导出成功但源图保存失败：%s"
+                % ((save_res or {}).get("error") or "未知"))
+            err.data = {"export": out, "save": save_res}
+            raise err
+    elif dirty:
+        out["hint"] = ("导出后图纸为 dirty/needsSave=true；交付前请执行 save"
+                       "（或导出时传 saveAfterExport=true），再重新 verify_delivery")
+    return out
+
+
 @op
 def drawing_export(args):
     """把当前工程图导出为 DXF / DWG / PDF / SVG（外协下料 / 矢量预览）。
@@ -851,12 +1047,16 @@ def drawing_export(args):
       path: 目标全路径，扩展名决定格式（.dxf/.dwg/.pdf/.svg）。
       format: 可选 dxf/dwg/pdf/svg；不给则按 path 扩展名推断。
       overwrite: 默认 true（覆盖旧文件；SaveAs 内部另有备份回滚）。
+      saveAfterExport: 默认 false；true 时导出成功后立刻 save_in_place 源图，
+                       回包带 savedAfterExport / dirtyAfterSave / needsSave。
       doc: 目标图纸，留空用当前活动文档。
 
     DXF 是文本格式，额外回传 entities（LINE/CIRCLE/ARC/DIMENSION 等计数），
     用于确认导出的是带几何的图纸而不是空壳；DWG 为二进制，只回字节数。
     SVG 走「SW 先导出临时 DXF → 离线 dxf_svg 转矢量」，不改变原生
     SaveAs 白名单；返回 svg（primitives/bbox/sourceTotal）与源 DXF 图元计数。
+    导出后固定回传 dirtyAfterExport / needsSave，避免导出置脏导致
+    verify_delivery 报 DELIVERY_STALE。
     """
     sw = _sw(args)
     drw = _target_doc(sw, args)
@@ -899,7 +1099,7 @@ def drawing_export(args):
             conv = dxf_svg.dxf_to_svg(dxf_tmp, path)
             if not conv.get("ok"):
                 raise sw_com.SwError(conv.get("error") or "EXPORT_FAILED：DXF 转 SVG 失败")
-            return {
+            out = {
                 "ok": True,
                 "drawing": sw_com.doc_title(drw),
                 "path": path,
@@ -916,6 +1116,7 @@ def drawing_export(args):
                     "sizeMm": conv.get("sizeMm"),
                 },
             }
+            return _finalize_export_dirty(drw, out, args)
         finally:
             try:
                 if os.path.exists(dxf_tmp):
@@ -958,4 +1159,4 @@ def drawing_export(args):
     }
     if fmt == "dxf":
         out["entities"] = _count_dxf_entities(path)
-    return out
+    return _finalize_export_dirty(drw, out, args)
