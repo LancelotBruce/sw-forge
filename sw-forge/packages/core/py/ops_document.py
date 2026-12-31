@@ -13,6 +13,8 @@ import time
 import capabilities
 import body_probe
 import drawing_layout_fit
+import doc_inspect
+import doc_save
 import drawing_params
 import export_pack
 import ops_save_guard
@@ -1012,6 +1014,7 @@ def _tree_hygiene(doc, feats, sketch_bounds=None, limits=None):
 
 @op
 def inspect(args):
+    # 2027-01-01 已进行优化：只读采集按节拆到 doc_inspect.py
     sw = _sw(args)
     doc = _target_doc(sw, args)
     doc_type = sw_com._doc_type(doc)
@@ -1025,197 +1028,16 @@ def inspect(args):
         # 只有零件能数实体；工程图/装配体给 None，别拿 -1 冒充
         "solidCount": _solid_count(doc) if doc_type == sw_com.SW_DOC_PART else None,
     }
-    if doc_type == sw_com.SW_DOC_PART:
-        try:
-            import body_probe
-            manifest = body_probe.body_manifest(doc)
-            data["bodies"] = manifest.get("bodies") or []
-            data["bodyCount"] = manifest.get("bodyCount")
-            data["bodyOverlapPairs"] = manifest.get("overlapPairs") or []
-        except Exception as exc:  # noqa: BLE001
-            data["bodies"] = []
-            data["bodyCount"] = None
-            data["bodiesError"] = "%s: %s" % (type(exc).__name__, exc)
-    # P1 摘要：单位/材质/配置/路径/更新信息（单项失败降级成 *Error）
-    try:
-        meta = sw_com.doc_summary(doc)
-        for key in ("configuration", "configurations", "updateStamp", "dirty", "readOnly",
-                    "fileMtime", "fileSize", "units", "material"):
-            if key in meta:
-                data[key] = meta[key]
-        for key in ("titleError", "pathError", "configurationError", "configurationsError",
-                    "updateStampError", "dirtyError", "readOnlyError", "fileInfoError",
-                    "unitsError", "materialError"):
-            if key in meta:
-                data[key] = meta[key]
-    except Exception as exc:  # noqa: BLE001
-        data["metadataError"] = "%s: %s" % (type(exc).__name__, exc)
-    timing: dict = {}
-    try:
-        t_snap = time.perf_counter()
-        data.update(sw_com.geometry_snapshot(doc, include_inertia=True))
-        timing["snapshotMs"] = round((time.perf_counter() - t_snap) * 1000, 1)
-    except Exception as exc:  # noqa: BLE001
-        log("geometry_snapshot 失败: %s" % exc)
-        data["geometryError"] = str(exc)
-    if doc_type == sw_com.SW_DOC_PART:
-        # 2026-12-28：bbox 来源标注（solid_bodies 优先，GetPartBox 兜底）；旧口径单独留档。
-        # 旧口径 GetPartBox 会把草图/基准面算进来（壳体_v4 被 16 张孤草图撑到 z=-87.5），
-        # 只作诊断留档并显式标废弃，禁止参与交付验收尺寸。
-        try:
-            legacy_box = sw_com.part_box_mm(doc)
-            if legacy_box is not None:
-                legacy_box["deprecated"] = True
-                legacy_box["useForAcceptance"] = False
-                legacy_box["reason"] = "GetPartBox 含草图/基准面，仅诊断留档，不参与交付验收尺寸"
-                data["partBoxLegacyMm"] = legacy_box
-        except Exception as exc:  # noqa: BLE001
-            data["partBoxLegacyError"] = str(exc)
-        if _bool_arg(args, "sketches", True):
-            try:
-                t_sk = time.perf_counter()
-                data["sketchBounds"] = sw_com.sketch_bounds(doc)
-                timing["sketchBoundsMs"] = round((time.perf_counter() - t_sk) * 1000, 1)
-            except Exception as exc:  # noqa: BLE001
-                data["sketchBounds"] = {"readable": False, "count": 0, "sketches": [],
-                                        "orphanSketches": [], "orphanSketchBounds": [],
-                                        "error": "%s: %s" % (type(exc).__name__, exc)}
-    if args.get("features", True):
-        try:
-            t_feat = time.perf_counter()
-            feats = sw_com.list_features(doc)
-            data["features"] = feats
-            # 2026-12-21：`features` 是**顶层链**，文件夹/Origin/实体文件夹都在里面，
-            # 拿 len() 当"特征数"会对不上账（前端盖 v1 报 68，其中 8 个是文件夹节点）。
-            # 三个口径分开给，别再靠数数组长度下结论。
-            data["treeNodeCount"] = len(feats)
-            data["sketchCount"] = sum(1 for f in feats if f.get("type") == "ProfileFeature")
-            # 文件夹的 TypeName2 是 FavoriteFolder / SolidBodyFolder / MaterialFolder…，
-            # 没有统一的 "FtrFolder"，只能按后缀认。
-            data["folderCount"] = sum(1 for f in feats
-                                      if str(f.get("type") or "").endswith("Folder"))
-            data["originCount"] = sum(1 for f in feats
-                                      if f.get("type") in ("OriginProfileFeature", "Origin")
-                                      or f.get("name") == "原点")
-            data["suppressedCount"] = sum(1 for f in feats if f.get("suppressed") is True)
-            data["modelingFeatureCount"] = (len(feats) - data["sketchCount"]
-                                            - data["folderCount"] - data["originCount"])
-            timing["featuresMs"] = round((time.perf_counter() - t_feat) * 1000, 1)
-        except Exception as exc:  # noqa: BLE001
-            data["featuresError"] = str(exc)
-    if doc_type == sw_com.SW_DOC_PART and isinstance(data.get("features"), list):
-        try:
-            t_hyg = time.perf_counter()
-            data["treeHygiene"] = _tree_hygiene(doc, data["features"],
-                                                data.get("sketchBounds"))
-            timing["treeHygieneMs"] = round((time.perf_counter() - t_hyg) * 1000, 1)
-        except Exception as exc:  # noqa: BLE001
-            data["treeHygiene"] = {"status": "error", "warnings": [],
-                                   "error": "%s: %s" % (type(exc).__name__, exc)}
-    # P6：异型孔巡检只读 HoleWzd 定义与孔位草图点；单项失败降级成 holesError。
-    if doc_type == sw_com.SW_DOC_PART and _bool_arg(args, "holes", True):
-        try:
-            t_holes = time.perf_counter()
-            holes = sw_com.hole_features(doc)
-            data["holes"] = holes
-            data["holeCount"] = len(holes)
-            data["holePositionCount"] = sum(len(h.get("positions") or []) for h in holes)
-            timing["holesMs"] = round((time.perf_counter() - t_holes) * 1000, 1)
-        except Exception as exc:  # noqa: BLE001
-            log("hole_features 失败: %s" % exc)
-            data["holesError"] = str(exc)
-    # T54：显式给期望孔清单时做孔位/相贯验收（只读；不给则保持旧回包不变）
-    hole_expect_raw = None
-    hole_expect_key = None
-    for _k in ("holeExpectations", "hole_expectations", "expectedHoles", "expected_holes"):
-        if _k in args and args.get(_k) not in (None, False, ""):
-            hole_expect_raw = args.get(_k)
-            hole_expect_key = _k
-            break
-    if doc_type == sw_com.SW_DOC_PART and hole_expect_raw is not None:
-        try:
-            import hole_acceptance
-            t_ha = time.perf_counter()
-            specs = hole_acceptance.normalize_specs(hole_expect_raw)
-            obs = sw_com.hole_observations(doc, specs=specs)
-            data["holeAcceptance"] = hole_acceptance.evaluate(specs, obs)
-            timing["holeAcceptanceMs"] = round((time.perf_counter() - t_ha) * 1000.0, 1)
-        except ValueError as exc:
-            raise sw_com.SwError("BAD_REQUEST：%s 非法：%s" % (hole_expect_key, exc))
-        except sw_com.SwError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            log("hole_acceptance 失败: %s" % exc)
-            data["holeAcceptance"] = {
-                "schema": "sw-forge.hole-acceptance.v1",
-                "ok": False, "pass": False, "total": 0, "accepted": 0,
-                "holes": [], "warnings": [],
-                "error": "%s: %s" % (type(exc).__name__, exc),
-            }
-    # 拓扑/回转体自检（R1，2026-12-16）：由最耗时的逐面遍历改为
-    #   diag: "auto"(默认，面数 ≤ 150 且带 15s 时间预算；超时返回 partial)
-    #         | "counts"/"count"/"topology"（只统计体/面/边/顶点数量，verify 快照默认）
-    #         | "fast"/"quick"（5s 快查）
-    #         | true/1/on/force（强制全量，不设默认时间预算）
-    #         | false/0/off（跳过）
-    # geometry_diag 自己还按「标题+路径+落盘指纹+特征树+体积」缓存完整结果。
-    diag_arg = args.get("diag", "auto")
-    diag_on = False
-    diag_off = False
-    diag_fast = False
-    diag_counts = False
-    if isinstance(diag_arg, bool):
-        diag_on, diag_off = diag_arg, not diag_arg
-    else:
-        s = str(diag_arg or "auto").strip().lower()
-        diag_on = s in ("1", "true", "yes", "on", "force")
-        diag_off = s in ("0", "false", "no", "off", "none", "skip")
-        diag_fast = s in ("fast", "quick", "budget")
-        diag_counts = s in ("counts", "count", "topology", "topology_counts", "topocount")
-    diag_budget = args.get("diagBudgetMs", args.get("diag_budget_ms"))
-    if doc_type == sw_com.SW_DOC_PART and not diag_off:
-        try:
-            t_diag = time.perf_counter()
-            data["geometry_diag"] = sw_com.geometry_diag(
-                doc,
-                force=diag_on,
-                volume_mm3=data.get("volume_mm3"),
-                features=data.get("features"),
-                time_budget_ms=diag_budget,
-                fast=diag_fast,
-                count_only=diag_counts,
-            )
-            timing["diagMs"] = round((time.perf_counter() - t_diag) * 1000, 1)
-        except Exception as exc:  # noqa: BLE001
-            log("geometry_diag 失败: %s" % exc)
-            data["geometryDiagError"] = str(exc)
-    elif diag_off:
-        data["geometry_diag"] = {"ok": False, "skipped": True, "reason": "diag=false（调用方跳过拓扑自检）"}
-    # T19 切片 A（2026-12-29）：草图门禁三判据（完全定义 / 无 Fix / 有驱动尺寸）。
-    # 与 T54 孔验收同口径——**不给 sketchGate/sketchGateMode 就不加字段、不改旧回包**。
-    if doc_type == sw_com.SW_DOC_PART:
-        raw_gate = args.get("sketchGate", args.get("sketch_gate"))
-        if raw_gate is None:
-            raw_gate = args.get("sketchGateMode", args.get("sketch_gate_mode"))
-        try:
-            gate_mode = sketch_gate.normalize_mode(raw_gate, default="off")
-        except ValueError as exc:  # noqa: BLE001
-            raise sw_com.SwError("BAD_REQUEST：%s" % exc)
-        if gate_mode != "off":
-            try:
-                t_gate = time.perf_counter()
-                health = sw_com.sketch_health(doc)
-                data["sketchHealth"] = health
-                data["sketchGate"] = sketch_gate.evaluate(health.get("sketches"), gate_mode)
-                timing["sketchGateMs"] = round((time.perf_counter() - t_gate) * 1000, 1)
-            except Exception as exc:  # noqa: BLE001
-                log("sketch_gate 失败: %s" % exc)
-                data["sketchGate"] = {"mode": gate_mode, "status": "error", "fail": False,
-                                      "error": "%s: %s" % (type(exc).__name__, exc)}
+    timing = {}
+    doc_inspect.collect_sections(
+        doc, doc_type, args, data, timing,
+        bool_arg=_bool_arg, tree_hygiene_fn=_tree_hygiene, log=log,
+    )
     if timing:
         # 分阶段耗时：慢的时候先看这一段，别靠猜（2026-12-16 加）
         data["timing"] = timing
     return data
+    # 2027-01-01 已进行优化 fp=e86254b6 impl=packages/core/py/doc_inspect.py=f9b1f942
 
 def _bool_arg(args, key, default=False):
     if not isinstance(args, dict) or key not in args or args.get(key) is None:
@@ -1307,6 +1129,11 @@ def _save_precheck(sw, doc, doc_ref):
     return result
 
 
+
+def _reset_motion_for_save(doc):
+    import ops_motion
+    return ops_motion.reset_active_motion_to_start(doc)
+
 @op
 def save(args):
     """没给 path：原地保存（Save2）。给了 path：另存（Extension.SaveAs）。
@@ -1328,396 +1155,25 @@ def save(args):
     或弹框处理记录（modalDialog）时，在回包 referencedSaved/modalDialog 返回。
     传 saveReferenced=false 可关闭预保存（仍由保存期间看门狗点 Save All 兜底）。
     """
+    # 2027-01-01 已进行优化：参数校验、保存守卫与回滚拆到 doc_save.py
     sw = _sw(args)
     doc = _target_doc(sw, args)
-    path = str(args.get("path") or "").strip()
-    precheck_on = _bool_arg(args, "precheck", False)
-    if "strict" in args and "precheck" not in args:
-        precheck_on = _bool_arg(args, "strict", False)
-    rebuild_on = _bool_arg(args, "rebuild", True)
-    verify_on = _bool_arg(args, "verify", True)
-    verify_interference_on = _bool_arg(args, "verify_interference", False)
-    if precheck_on and not rebuild_on:
-        raise sw_com.SwError(
-            "BAD_REQUEST：rebuild=false 与 precheck=true 不兼容（precheck 本身需要重建）")
-    if verify_interference_on and not verify_on:
-        raise sw_com.SwError("BAD_REQUEST：verify_interference=true 需要 verify=true")
-    tol_raw = args.get("interference_tol_mm3")
-    if tol_raw is None or tol_raw == "":
-        interference_tol = ops_save_guard.INTERFERENCE_TOL_MM3
-    else:
-        try:
-            interference_tol = float(tol_raw)
-        except (TypeError, ValueError):
-            raise sw_com.SwError("BAD_REQUEST：interference_tol_mm3 必须是数字")
-        if not math.isfinite(interference_tol) or interference_tol < 0:
-            raise sw_com.SwError("BAD_REQUEST：interference_tol_mm3 必须是非负有限数值")
+    return doc_save.run_save(
+        args, sw, doc,
+        bool_arg=_bool_arg,
+        abs_path=_abs_path,
+        receipt_fn=_receipt,
+        want_hash=_want_hash(args),
+        extension_save_as=_extension_save_as,
+        save_precheck=_save_precheck,
+        file_locked=_file_locked,
+        own_refresh=_own_refresh,
+        log_fn=log,
+        save_guard=ops_save_guard,
+        motion_reset_fn=_reset_motion_for_save,
+    )
+    # 2027-01-01 已进行优化 fp=dc0863f8 impl=packages/core/py/doc_save.py=3edaf005
 
-    motion_reset = None
-    if _bool_arg(args, "resetMotionTime", True):
-        try:
-            if int(sw_com._doc_type(doc)) == sw_com.SW_DOC_ASSEMBLY:
-                import ops_motion
-                motion_reset = ops_motion.reset_active_motion_to_start(doc)
-        except Exception as exc:  # noqa: BLE001
-            log("save 前运动算例复位跳过（不阻断保存）：%s" % exc)
-
-    referenced_result = None
-    if _bool_arg(args, "saveReferenced", True):
-        referenced_result = sw_com.save_dirty_referenced(sw, doc)
-        if referenced_result.get("saved"):
-            # 先落盘的脏引用件（与 SW 的 Save All 同语义），避免随后 Save2 弹模态框
-            pass
-
-    guard_before = None
-    guard_active = False
-    if verify_on:
-        guard_before = ops_save_guard.capture(doc, with_interference=verify_interference_on)
-        if guard_before.get("degraded"):
-            raise sw_com.SwError(
-                "SAVE_GUARD_UNAVAILABLE：装配体保存前状态对账抓取失败（%s）；"
-                "可显式传 verify=false 跳过对账后再保存" % guard_before.get("error"))
-        if guard_before.get("interferenceWanted") and \
-                (guard_before.get("interference") or {}).get("error"):
-            raise sw_com.SwError(
-                "SAVE_GUARD_UNAVAILABLE：干涉基线检查失败（%s）；"
-                "可传 verify_interference=false 或 verify=false 跳过"
-                % guard_before["interference"]["error"])
-        guard_active = bool(guard_before.get("active"))
-
-    def begin_recovery(target_path):
-        if not guard_active:
-            return None
-        info = ops_save_guard.backup_target(target_path)
-        if not info.get("ok"):
-            raise sw_com.SwError(
-                "SAVE_GUARD_BACKUP_FAILED：%s；可显式传 verify=false 跳过保存状态对账"
-                % info.get("error"))
-        return info
-
-    def fail_saved(recovery, message):
-        if recovery:
-            # 复用写盘后回滚路径：SW 仍占着原文件（WinError 32）时先关文档、
-            # 轮询释放句柄、回滚备份，再重开恢复后的文件。
-            rb = rollback_written_target(recovery)
-            release = rb.get("release") or {}
-            reopen_info = rb.get("reopen") or {}
-            if not rb.get("ok"):
-                message += "；原文件回滚失败：%s" % (rb.get("error") or rb.get("action"))
-                if release.get("closed"):
-                    message += "（SolidWorks 文档已关闭，需重新 open）"
-            elif release.get("closed"):
-                message += "；SolidWorks 占用原文件，已关闭文档并回滚恢复保存前文件"
-                if reopen_info.get("opened"):
-                    message += "，重开成功（%s）" % (reopen_info.get("title") or "")
-                elif reopen_info:
-                    message += "，但重开失败（%s），请手动 open" % (
-                        reopen_info.get("error") or reopen_info.get("errCode") or "OPEN_FAILED")
-            elif rb.get("action") != "nothing_to_rollback":
-                message += "；已恢复保存前文件"
-        raise sw_com.SwError(message)
-
-    def cleanup_unused_backup(recovery):
-        if recovery:
-            ops_save_guard.commit_target(recovery)
-
-    def rollback_written_target(recovery):
-        """写盘后校验失败时回滚磁盘；SW 占着原文件时先关闭再回滚并重开。"""
-        res = ops_save_guard.rollback_target(recovery)
-        if res.get("ok"):
-            return res
-        target = str((recovery or {}).get("path") or sw_com.doc_path(doc) or "")
-        if not target:
-            return res
-        first_err = res.get("error") or res.get("action") or "回滚失败"
-        try:
-            doc_type = int(sw_com._doc_type(doc))
-        except Exception:  # noqa: BLE001
-            doc_type = 0
-        if doc_type not in (sw_com.SW_DOC_PART, sw_com.SW_DOC_ASSEMBLY,
-                            sw_com.SW_DOC_DRAWING):
-            doc_type = {".sldprt": sw_com.SW_DOC_PART,
-                        ".sldasm": sw_com.SW_DOC_ASSEMBLY,
-                        ".slddrw": sw_com.SW_DOC_DRAWING}.get(
-                            os.path.splitext(target)[1].lower(), 0)
-        closed = sw_com.close_document(sw, doc, discard=True)
-        release = {"closed": bool(closed.get("closed")),
-                   "title": closed.get("title") or "",
-                   "dirty": closed.get("dirty"),
-                   "error": closed.get("error") or ""}
-        res["release"] = release
-        if not release["closed"]:
-            res["error"] = ("%s；尝试释放 SolidWorks 文件占用失败（%s）"
-                            % (first_err, release.get("error") or "CloseDoc 未确认关闭"))
-            return res
-        # CloseDoc 返回后 Windows 句柄释放可能滞后，短轮询重试 os.replace/copy2。
-        last = res
-        for attempt in range(20):
-            if attempt:
-                time.sleep(0.25)
-            last = ops_save_guard.rollback_target(recovery)
-            if last.get("ok"):
-                break
-        last["release"] = release
-        if not last.get("ok"):
-            last["error"] = ("%s；已关闭文档但文件仍无法回滚（%s）"
-                             % (first_err, last.get("error") or last.get("action")))
-            return last
-        if recovery.get("existed") and os.path.isfile(target):
-            try:
-                reopened, err_code, warn_code = sw_com.open_document_by_path(
-                    sw, target, doc_type, 1)  # Silent，可写
-                if reopened is not None:
-                    activated = bool(sw_com._activate_doc(reopened))
-                    last["reopen"] = {
-                        "opened": True,
-                        "title": sw_com.doc_title(reopened),
-                        "errCode": err_code,
-                        "warnCode": warn_code,
-                        "activated": activated,
-                    }
-                    try:
-                        _own_refresh(sw)
-                    except Exception:  # noqa: BLE001
-                        pass
-                else:
-                    last["reopen"] = {
-                        "opened": False,
-                        "errCode": err_code,
-                        "warnCode": warn_code,
-                        "error": "OPEN_FAILED",
-                    }
-            except Exception as exc:  # noqa: BLE001
-                last["reopen"] = {
-                    "opened": False,
-                    "error": "%s: %s" % (type(exc).__name__, exc),
-                }
-        return last
-
-    def check_guard(stage, recovery, file_written):
-        if not guard_active:
-            return
-        after_state = ops_save_guard.capture(doc, with_interference=verify_interference_on)
-        if after_state.get("degraded"):
-            cmp = {"ok": False,
-                   "changes": {"guardError": after_state.get("error")},
-                   "summary": "状态抓取失败：%s" % after_state.get("error")}
-        else:
-            cmp = ops_save_guard.compare(guard_before, after_state, interference_tol)
-        if cmp["ok"]:
-            return
-        restore_res = ops_save_guard.restore(doc, guard_before)
-        restored_state = ops_save_guard.capture(doc, with_interference=False)
-        if restored_state.get("degraded"):
-            recheck = {"ok": False,
-                       "changes": {"guardError": restored_state.get("error")},
-                       "summary": "恢复后状态抓取失败：%s" % restored_state.get("error")}
-        else:
-            recheck = ops_save_guard.compare(guard_before, restored_state, interference_tol,
-                                         check_interference=False)
-        restore_ok = bool(restore_res.get("ok")) and bool(recheck.get("ok"))
-        if file_written and recovery:
-            file_res = rollback_written_target(recovery)
-        else:
-            if recovery:
-                cleanup = ops_save_guard.commit_target(recovery)
-                file_res = {"ok": bool(cleanup.get("ok")), "action": "untouched"}
-                if not cleanup.get("ok"):
-                    file_res["backupCleanupError"] = cleanup.get("error")
-            else:
-                file_res = {"ok": True, "action": "untouched"}
-        file_ok = bool(file_res.get("ok"))
-        released = bool(file_res.get("release"))
-        reopen_info = file_res.get("reopen") or {}
-        reopen_failed = bool(reopen_info) and not reopen_info.get("opened")
-        stage_label = "保存前重建" if stage == "rebuild" else "写盘"
-        if stage == "rebuild":
-            if restore_ok:
-                tail = "已中止保存（未写盘），内存状态已恢复"
-            else:
-                tail = "已中止保存（未写盘），但内存状态恢复不完整；建议关闭不保存后重开磁盘文件"
-        elif file_ok and restore_ok and not reopen_failed:
-            tail = "已回滚磁盘文件并恢复内存状态"
-            if released:
-                tail += ("（原文件被 SolidWorks 占用，已关闭并重开恢复前文件；"
-                         "后续写入若报 SW_INSTANCE_MISMATCH 请带 rebind_doc:true）")
-        elif file_ok and not restore_ok and not reopen_failed:
-            tail = "已回滚磁盘文件，但内存状态恢复不完整；建议关闭不保存后重开"
-        elif file_ok and reopen_failed:
-            tail = ("已回滚磁盘文件，但关闭后重开失败（%s）；请手动 open %s"
-                    % (reopen_info.get("error") or "未知原因",
-                       file_res.get("backup") or "该文件"))
-        elif not file_ok and released:
-            tail = ("已关闭当前文档，但磁盘回滚仍失败（%s）；请保留备份并人工恢复后再重开"
-                    % (file_res.get("error") or file_res.get("action")))
-        elif not file_ok and restore_ok:
-            tail = "内存状态已恢复，但磁盘文件回滚失败（%s）" % (
-                file_res.get("error") or file_res.get("action"))
-        else:
-            tail = "磁盘回滚和内存恢复均未完成，请人工检查（%s）" % (
-                file_res.get("error") or file_res.get("action"))
-        detail = cmp.get("summary") or "装配状态不一致"
-        err = sw_com.SwError("SAVE_STATE_CHANGED：%s后%s；%s" % (stage_label, detail, tail))
-        err.data = {
-            "stage": stage,
-            "changes": cmp.get("changes"),
-            "summary": detail,
-            "stateBefore": ops_save_guard.public_state(guard_before),
-            "stateAfter": ops_save_guard.public_state(after_state),
-            "restore": restore_res,
-            "restoreVerified": restore_ok,
-            "restoreDiff": recheck.get("changes"),
-            "fileRollback": file_res,
-            "saved": False,
-        }
-        raise err
-
-    def run_precheck():
-        if not precheck_on:
-            return None
-        doc_ref = str(args.get("doc") or "").strip() or sw_com.doc_title(doc)
-        pre = _save_precheck(sw, doc, doc_ref)
-        if not pre["ok"]:
-            err = sw_com.SwError(
-                "SAVE_PRECHECK_FAILED：保存前验证未通过：%s" % "；".join(pre["blockers"]))
-            err.data = pre
-            raise err
-        return pre
-
-    if not path:
-        current = sw_com.doc_path(doc)
-        if not current:
-            raise sw_com.SwError(
-                "BAD_REQUEST：这是新建还没命名过的文档，必须给 path 才能保存"
-            )
-        recovery = begin_recovery(current)
-        precheck_result = None
-        if precheck_on:
-            try:
-                precheck_result = run_precheck()
-            except Exception:
-                if guard_active:
-                    ops_save_guard.restore(doc, guard_before)
-                cleanup_unused_backup(recovery)
-                raise
-            check_guard("rebuild", recovery, file_written=False)
-            # Save2 返回的是错误码不是布尔：0 才是成功。用 bool() 判断会把成功
-            # 当成失败（0.3.0 的老 bug），这里走带回读的封装。
-            result = sw_com.save_in_place(doc, rebuilt=True)
-        elif not rebuild_on:
-            result = sw_com.save_in_place_no_rebuild(doc)
-        elif guard_active:
-            rebuild_error = sw_com._ensure_rebuilt_before_save(doc)
-            if rebuild_error:
-                cleanup_unused_backup(recovery)
-                raise sw_com.SwError(
-                    "SAVE_FAILED：SW 拒绝保存 %s（%s）" % (current, rebuild_error))
-            check_guard("rebuild", recovery, file_written=False)
-            result = sw_com.save_in_place(doc, rebuilt=True)
-        else:
-            result = sw_com.save_in_place(doc, rebuilt=False)
-        if not result["ok"]:
-            fail_saved(recovery, "SAVE_FAILED：SW 拒绝保存 %s（%s）" % (current, result["error"]))
-        check_guard("save", recovery, file_written=True)
-        cleanup_warning = ""
-        if recovery:
-            cleanup = ops_save_guard.commit_target(recovery)
-            if not cleanup.get("ok"):
-                cleanup_warning = "保存状态校验备份清理失败：%s" % cleanup.get("error")
-        out = {"ok": True, "path": current, "bytes": os.path.getsize(current),
-               "ms": result.get("ms")}
-        out["receipt"] = _receipt(current, _want_hash(args))
-        if precheck_result is not None:
-            out["precheck"] = precheck_result
-        if not rebuild_on:
-            out["rebuildSkipped"] = True
-        if guard_active:
-            out["guard"] = ops_save_guard.summary(guard_before)
-        if cleanup_warning:
-            out["warning"] = cleanup_warning
-        if result.get("slow"):
-            out["slow"] = True
-            out["hint"] = result.get("hint")
-        if result.get("modalDialog"):
-            out["modalDialog"] = result.get("modalDialog")
-        if referenced_result and (referenced_result.get("saved") or referenced_result.get("errors")):
-            out["referencedSaved"] = referenced_result
-        if motion_reset is not None:
-            out["motionReset"] = motion_reset
-        return out
-
-    target = _abs_path(path)
-    os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
-    if os.path.exists(target) and not bool(args.get("overwrite", False)):
-        raise sw_com.SwError("FILE_EXISTS：目标已存在 %s（要覆盖请传 overwrite=true）" % target)
-    # R6：覆盖一个"被别的进程占着"的旧文件，SaveAs 会静默失败并把调用方挂到长尾。
-    # 提前探一次锁；目标就是本文档自己的路径时跳过（SW 自己持有句柄属正常）。
-    if os.path.exists(target):
-        mine = os.path.normcase(os.path.abspath(sw_com.doc_path(doc) or "x"))
-        if os.path.normcase(target) != mine and _file_locked(target):
-            raise sw_com.SwError(
-                "FILE_LOCKED：目标 %s 正被别的进程占用（常见是 SW 打开过同名文件、"
-                "句柄没释放）。换一个文件名，或先关掉占用它的程序；"
-                "别用 overwrite 反复试——SaveAs 在这种状态下只回「错误 None」" % target
-            )
-    recovery = begin_recovery(target)
-    precheck_result = None
-    if precheck_on:
-        try:
-            precheck_result = run_precheck()
-        except Exception:
-            if guard_active:
-                ops_save_guard.restore(doc, guard_before)
-            cleanup_unused_backup(recovery)
-            raise
-        check_guard("rebuild", recovery, file_written=False)
-        result = _extension_save_as(doc, target, rebuilt=True)
-    elif not rebuild_on:
-        # rebuilt=True 只表示“调用方已确认不再重建”，这里等价于受控免重建另存。
-        result = _extension_save_as(doc, target, rebuilt=True)
-    elif guard_active:
-        rebuild_error = sw_com._ensure_rebuilt_before_save(doc)
-        if rebuild_error:
-            cleanup_unused_backup(recovery)
-            raise sw_com.SwError(
-                "SAVE_FAILED：另存失败 %s（%s）" % (target, rebuild_error))
-        check_guard("rebuild", recovery, file_written=False)
-        result = _extension_save_as(doc, target, rebuilt=True)
-    else:
-        result = _extension_save_as(doc, target, rebuilt=False)
-    if not result["ok"]:
-        hint = ""
-        # 2026-12-14 实测：目标文件曾被 SW 打开过、关闭后句柄仍被 SLDWORKS.exe 占着，
-        # SaveAs 只回「错误 None / 警告 None」，看不出是文件锁。这里补一句。
-        if os.path.exists(target):
-            hint = ("；目标已存在且可能仍被 SW 占用（关闭过的文档句柄不会立刻释放），"
-                    "重启 SW 或换新文件名再存")
-        fail_saved(recovery,
-                   "SAVE_FAILED：另存失败 %s（错误 %s / 警告 %s）%s"
-                   % (target, result.get("errors"), result.get("warnings"), hint))
-    check_guard("save", recovery, file_written=True)
-    cleanup_warning = ""
-    if recovery:
-        cleanup = ops_save_guard.commit_target(recovery)
-        if not cleanup.get("ok"):
-            cleanup_warning = "保存状态校验备份清理失败：%s" % cleanup.get("error")
-    out = {"ok": True, "path": target, "bytes": result["bytes"],
-           "receipt": _receipt(target, _want_hash(args))}
-    if precheck_result is not None:
-        out["precheck"] = precheck_result
-    if not rebuild_on:
-        out["rebuildSkipped"] = True
-    if guard_active:
-        out["guard"] = ops_save_guard.summary(guard_before)
-    if cleanup_warning:
-        out["warning"] = cleanup_warning
-    if result.get("modalDialog"):
-        out["modalDialog"] = result.get("modalDialog")
-    if referenced_result and (referenced_result.get("saved") or referenced_result.get("errors")):
-        out["referencedSaved"] = referenced_result
-    if motion_reset is not None:
-        out["motionReset"] = motion_reset
-    return out
 
 @op
 def export(args):

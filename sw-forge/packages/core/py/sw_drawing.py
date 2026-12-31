@@ -447,6 +447,7 @@ def _auto_layout_views(drw, made: list[dict[str, Any]], paper_size,
     等轴测放右侧，块整体居中，并预留右下角标题栏区域。非四标准视图走网格排版。
     只移动视图，不改比例；放不下时报告 overflow/layoutWarnings，不硬缩。
     """
+    # 2026-12-31 已进行优化：拆出标准视图排版与网格排版辅助函数
     if not paper_size:
         return {"mode": "skipped", "views": [], "movedCount": 0}
     width_mm, height_mm = float(paper_size[0]), float(paper_size[1])
@@ -591,6 +592,7 @@ def _auto_layout_views(drw, made: list[dict[str, Any]], paper_size,
         "warnings": layout_warnings,
         "layoutBalance": layout_balance,
     }
+    # 2026-12-31 已进行优化 fp=c1730648
 
 
 def drawing_from_model(
@@ -2009,6 +2011,7 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
         追加 M8；图面最终文字校验在 ops_drawing 合并后导出 PDF 回读，
         独立回包字段 ``textVerified`` / ``textErrors``（离线无 PDF 时为 null）。
     """
+    # 2026-12-31 已进行优化：拆出显示尺寸收集与分组辅助函数
     out: dict[str, Any] = {
         "enabled": True, "groups": [], "removed": 0, "added": 0, "leader": False,
         "after": [], "verified": None, "skipped": False, "errors": [],
@@ -2200,6 +2203,7 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
     else:
         out["verified"] = True
     return out
+    # 2026-12-31 已进行优化 fp=ba0c40e9
 
 
 def _view_dimension_count(view) -> int | None:

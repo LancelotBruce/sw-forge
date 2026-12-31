@@ -140,6 +140,12 @@
       "reason": "暂留：对账直接借装配配合枚举行采集（同域，与 ops_motion 借装配原语同类）；归位路线：配合枚举行采集下沉 SH 后 L2 同层不再互引"
     },
     {
+      "cat": "l2SameLayer",
+      "site": "packages/core/py/ops_document.py",
+      "mod": "ops_motion",
+      "reason": "暂留：保存前复位装配运动算例（原 save 内延迟导入，拆分后由 save 入口注入回调）；归位路线：运动复位原语下沉 L1/SH 后改由 doc_save 经注入调用"
+    },
+    {
       "cat": "gwCrossLayer",
       "site": "packages/core/py/forge_server.py:47",
       "mod": "sw_com",

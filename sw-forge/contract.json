@@ -3634,7 +3634,7 @@
   "shLayer": {
     "source": "packages/core/py/sh_layer_map.py",
     "counts": {
-      "generic": 27,
+      "generic": 36,
       "business": 22,
       "data": 8,
       "pkgInit": 1,
@@ -3682,6 +3682,21 @@
         "note": "改动影响面分析"
       },
       {
+        "name": "combine_impl",
+        "category": "generic",
+        "note": "combine 实体合并编排（按流程拆分）"
+      },
+      {
+        "name": "delete_impl",
+        "category": "generic",
+        "note": "feat_delete 删除编排（按流程拆分）"
+      },
+      {
+        "name": "delivery_verify_impl",
+        "category": "generic",
+        "note": "verify_delivery 交付核验编排（按流程拆分）"
+      },
+      {
         "name": "dfm_profiles",
         "category": "business",
         "note": "DFM 判定档位"
@@ -3710,6 +3725,16 @@
         "name": "doc_helpers",
         "category": "generic",
         "note": "文档枚举与类型工具"
+      },
+      {
+        "name": "doc_inspect",
+        "category": "generic",
+        "note": "inspect 只读采集辅助（按节拆分）"
+      },
+      {
+        "name": "doc_save",
+        "category": "generic",
+        "note": "save 编排与保存守卫辅助（按流程拆分）"
       },
       {
         "name": "domain_invariants",
@@ -3777,6 +3802,11 @@
         "note": "导出打包（PackAndGo 收口）"
       },
       {
+        "name": "feature_edit_impl",
+        "category": "generic",
+        "note": "feat_edit 统一特征编辑编排（按流程拆分）"
+      },
+      {
         "name": "gb_check",
         "category": "business",
         "note": "国标工程图检查"
@@ -3837,6 +3867,11 @@
         "note": "网格修补"
       },
       {
+        "name": "mesh_tooth_impl",
+        "category": "generic",
+        "note": "mesh_tooth_profile 齿形提取编排（按流程拆分）"
+      },
+      {
         "name": "op_semantics",
         "category": "data",
         "note": "op 语义表（契约第三段）"
@@ -3845,6 +3880,11 @@
         "name": "paths",
         "category": "generic",
         "note": "路径与目录口径"
+      },
+      {
+        "name": "pattern_impl",
+        "category": "generic",
+        "note": "feat_pattern 线性/圆周编排（按流程拆分）"
       },
       {
         "name": "plan_gate",
@@ -3865,6 +3905,11 @@
         "name": "ref_analysis",
         "category": "generic",
         "note": "参考几何分析"
+      },
+      {
+        "name": "ref_trace_impl",
+        "category": "generic",
+        "note": "ref_trace 参考图追踪编排（按流程拆分）"
       },
       {
         "name": "selection_guard",

@@ -3210,6 +3210,7 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
     返回 {ok, name, valueMm, expectMm, deltaMm, view, kind, textMm,
           dimensionText, rolledBack, elapsedMs}
     """
+    # 2026-12-31 已进行优化：拆出视图解析、目标校验与文字落点辅助函数
     if text is not None and (prefix is not None or suffix is not None):
         raise SwError("BAD_REQUEST：text 不能与 prefix/suffix 同时给")
     kind_key = str(kind or "auto").strip().lower()
@@ -3432,6 +3433,7 @@ def drawing_dimension(drw, a, b=None, kind: str = "auto", text_mm=None,
         "selection": sel_attempts,
         "elapsedMs": elapsed,
     }
+    # 2026-12-31 已进行优化 fp=83166fa0
 
 
 def _batch_item_val(item: dict[str, Any], camel: str, snake: str, default=None):

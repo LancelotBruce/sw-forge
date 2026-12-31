@@ -160,6 +160,7 @@ def test_corrupt_previous_run_skipped():
 
 def test_wiring():
     src = (ROOT / "packages/core/py/ops_delivery.py").read_text(encoding="utf-8")
+    src += (ROOT / "packages/core/py/delivery_verify_impl.py").read_text(encoding="utf-8")
     expect("recorder.runs(limit=limit)" in src, "_latest_file_receipt 未遍历最近 run")
     expect("_RECEIPT_LOOKBACK_RUNS = 10" in src, "缺少跨 run 回看上限")
     expect('"receiptRun": lookup.get("run")' in src, "verify 回执未记录来源 run")
