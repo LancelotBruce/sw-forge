@@ -105,6 +105,8 @@ class Mesh:
         used = np.unique(self._welded_faces) if self._welded_faces.size else np.array([], dtype=np.int64)
         self.vertices = welded[used] if used.size else np.empty((0, 3), dtype=np.float64)
         self._watertight = None
+        self._cluster_index = None
+        self._proj_grids = {}
 
     @property
     def watertight(self) -> bool:
@@ -174,6 +176,241 @@ def _closest_on_chunk(points: np.ndarray, triangles: np.ndarray):
     return best, best_d2
 
 
+_CLUSTER_INDEX_MIN_TRIS = 2500
+
+
+def _mesh_cluster_index(mesh: Mesh):
+    """均匀网格空间索引（按三角 AABB 落格），缓存到 mesh 供最近点查询逐壳层搜索。"""
+    if mesh._cluster_index is not None:
+        return mesh._cluster_index or None
+    tris = mesh.triangles
+    m = tris.shape[0]
+    if m <= _CLUSTER_INDEX_MIN_TRIS:
+        mesh._cluster_index = {}
+        return None
+    bmin, bmax = np.asarray(mesh.bounds[0]), np.asarray(mesh.bounds[1])
+    ext = bmax - bmin
+    max_ext = float(np.max(ext))
+    if max_ext <= 1e-12:
+        mesh._cluster_index = {}
+        return None
+
+    # 细网格：单格尽量小，最近点查询按壳层向外扩，避免全局下界排序。
+    gmax = int(round(22.0 * (m / 5000.0) ** 0.18))
+    gmax = max(16, min(34, gmax))
+    cell = max_ext / float(gmax)
+    dims = np.array([
+        max(1, min(gmax, int(math.ceil(float(ext[i]) / cell - 1e-12)))) for i in range(3)
+    ], dtype=np.int64)
+    tlo = tris.min(axis=1)
+    thi = tris.max(axis=1)
+    i0 = np.clip(np.floor((tlo - bmin) / cell).astype(np.int64), 0, dims - 1)
+    i1 = np.clip(np.floor((thi - bmin) / cell).astype(np.int64), 0, dims - 1)
+    nx = i1[:, 0] - i0[:, 0] + 1
+    ny = i1[:, 1] - i0[:, 1] + 1
+    nz = i1[:, 2] - i0[:, 2] + 1
+    counts = nx * ny * nz
+    total_cells = int(dims[0] * dims[1] * dims[2])
+    huge = counts > 4096
+    global_tris = np.flatnonzero(huge).astype(np.int64)
+    normal = np.flatnonzero(~huge).astype(np.int64)
+    if len(normal):
+        nc = counts[normal]
+        tri_ids = np.repeat(normal, nc)
+        starts = np.cumsum(nc) - nc
+        k = np.arange(int(nc.sum()), dtype=np.int64) - np.repeat(starts, nc)
+        nz_r = np.repeat(nz[normal], nc)
+        ny_r = np.repeat(ny[normal], nc)
+        tx = np.repeat(i0[normal, 0], nc) + k // (ny_r * nz_r)
+        ty = np.repeat(i0[normal, 1], nc) + (k // nz_r) % ny_r
+        tz = np.repeat(i0[normal, 2], nc) + (k % nz_r)
+        cells = (tx * dims[1] + ty) * dims[2] + tz
+        order = np.argsort(cells, kind="stable")
+        cells_sorted = cells[order]
+        tris_sorted = tri_ids[order]
+        uniq, cell_counts = np.unique(cells_sorted, return_counts=True)
+        cell_ptr = np.zeros(total_cells + 1, dtype=np.int64)
+        cell_ptr[uniq + 1] = cell_counts
+        np.cumsum(cell_ptr, out=cell_ptr)
+    else:
+        tris_sorted = np.zeros(0, dtype=np.int64)
+        cell_ptr = np.zeros(total_cells + 1, dtype=np.int64)
+    index = {
+        "dims": dims.tolist(), "cell": cell,
+        "bmin": bmin, "bmax": bmax,
+        "cell_ptr": cell_ptr, "tri_ids": tris_sorted,
+        "global_tris": global_tris,
+    }
+    mesh._cluster_index = index
+    return index
+
+
+def _pt_tri_d2_flat(points: np.ndarray, triangles: np.ndarray):
+    """逐对（点, 三角形）求最近点与距离平方，返回 (closest (N,3), d2 (N,))。"""
+    a = triangles[:, 0, :]
+    b = triangles[:, 1, :]
+    c = triangles[:, 2, :]
+    p = points
+    best = None
+    best_d2 = None
+    for start, end in ((a, b), (b, c), (c, a)):
+        ab = end - start
+        denom = np.maximum(np.sum(ab * ab, axis=1), 1e-30)
+        t = np.clip(np.sum((p - start) * ab, axis=1) / denom, 0.0, 1.0)
+        q = start + t[:, None] * ab
+        d2 = np.sum((p - q) ** 2, axis=1)
+        if best is None:
+            best, best_d2 = q, d2
+        else:
+            better = d2 < best_d2
+            best = np.where(better[:, None], q, best)
+            best_d2 = np.where(better, d2, best_d2)
+    e0 = b - a
+    e1 = c - a
+    d00 = np.sum(e0 * e0, axis=1)
+    d01 = np.sum(e0 * e1, axis=1)
+    d11 = np.sum(e1 * e1, axis=1)
+    rel = p - a
+    d20 = np.sum(rel * e0, axis=1)
+    d21 = np.sum(rel * e1, axis=1)
+    denom = d00 * d11 - d01 * d01
+    valid = np.abs(denom) > 1e-18
+    safe = np.where(valid, denom, 1.0)
+    v = (d11 * d20 - d01 * d21) / safe
+    w = (d00 * d21 - d01 * d20) / safe
+    inside = valid & (v >= -1e-9) & (w >= -1e-9) & ((v + w) <= 1.0 + 1e-9)
+    proj = a + v[:, None] * e0 + w[:, None] * e1
+    d2_proj = np.sum((p - proj) ** 2, axis=1)
+    best = np.where(inside[:, None], proj, best)
+    best_d2 = np.where(inside, d2_proj, best_d2)
+    return best, best_d2
+
+
+_SHELL_OFFSET_CACHE = {}
+
+
+def _shell_offsets(r: int):
+    offs = _SHELL_OFFSET_CACHE.get(r)
+    if offs is not None:
+        return offs
+    out = []
+    for dx in range(-r, r + 1):
+        for dy in range(-r, r + 1):
+            for dz in range(-r, r + 1):
+                if max(abs(dx), abs(dy), abs(dz)) == r:
+                    out.append((dx, dy, dz))
+    offs = np.asarray(out, dtype=np.int64)
+    _SHELL_OFFSET_CACHE[r] = offs
+    return offs
+
+
+def _closest_indexed(points: np.ndarray, mesh: Mesh, index: dict, point_chunk: int = 512):
+    """细网格逐壳层扩展最近点查询：每扩一层用包围盒壳边界做精确停机下界。"""
+    pts = np.asarray(points, dtype=np.float64)
+    n = pts.shape[0]
+    tris = mesh.triangles
+    dims = np.asarray(index["dims"], dtype=np.int64)
+    cell = float(index["cell"])
+    bmin = index["bmin"]
+    cptr = index["cell_ptr"]
+    tri_flat = index["tri_ids"]
+    global_tris = index["global_tris"]
+    out_pt = np.zeros((n, 3), dtype=np.float64)
+    out_dist = np.zeros(n, dtype=np.float64)
+    out_face = np.zeros(n, dtype=np.int64)
+    max_r = int(dims.max())
+
+    def apply_pairs(pc, best_d2, best_pt, best_face, pflat, tids):
+        if len(tids) == 0:
+            return
+        cp, d2 = _pt_tri_d2_flat(pc[pflat], tris[tids])
+        order = np.lexsort((d2, pflat))
+        pp = pflat[order]
+        first = np.ones(len(pp), dtype=bool)
+        if len(pp) > 1:
+            first[1:] = pp[1:] != pp[:-1]
+        take = order[first]
+        ii = pflat[take]
+        improve = d2[take] < best_d2[ii]
+        if np.any(improve):
+            sel = take[improve]
+            who = pflat[sel]
+            best_d2[who] = d2[sel]
+            best_pt[who] = cp[sel]
+            best_face[who] = tids[sel]
+
+    def apply_cells(pc, best_d2, best_pt, best_face, pflat, cell_ids):
+        if len(cell_ids) == 0:
+            return
+        st = cptr[cell_ids]
+        cnt = cptr[cell_ids + 1] - st
+        total = int(cnt.sum())
+        if total == 0:
+            return
+        pidx = np.repeat(pflat, cnt)
+        offs = np.arange(total, dtype=np.int64) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+        pos = np.repeat(st, cnt) + offs
+        apply_pairs(pc, best_d2, best_pt, best_face, pidx, tri_flat[pos])
+
+    for s0 in range(0, n, point_chunk):
+        pc = pts[s0:s0 + point_chunk]
+        k = pc.shape[0]
+        best_d2 = np.full(k, np.inf, dtype=np.float64)
+        best_pt = np.zeros((k, 3), dtype=np.float64)
+        best_face = np.zeros(k, dtype=np.int64)
+        c = np.clip(np.floor((pc - bmin) / cell).astype(np.int64), 0, dims - 1)
+        all_idx = np.arange(k, dtype=np.int64)
+        lin = (c[:, 0] * dims[1] + c[:, 1]) * dims[2] + c[:, 2]
+        if len(global_tris):
+            pflat = np.repeat(all_idx, len(global_tris))
+            tids = np.tile(global_tris, k)
+            apply_pairs(pc, best_d2, best_pt, best_face, pflat, tids)
+        apply_cells(pc, best_d2, best_pt, best_face, all_idx, lin)
+
+        r = 0
+        dhi_grid = bmin + dims * cell
+        while r < max_r:
+            # 已搜索区域是格点 [c-r, c+r] 的并集；计算点到“网格内、已搜索区外”的精确下界。
+            # 对每个尚未扫完的轴向，把未搜索区拆成低/高两个盒子，点到盒子的距离取最小。
+            gd = np.maximum(0.0, np.maximum(bmin - pc, pc - dhi_grid))
+            low_open = (c - r) > 0
+            high_open = (c + r + 1) < dims
+            bd2 = np.full(k, np.inf, dtype=np.float64)
+            for ax in range(3):
+                o1, o2 = [x for x in range(3) if x != ax]
+                mlo = low_open[:, ax]
+                if np.any(mlo):
+                    box_hi = bmin[ax] + np.maximum(0, c[:, ax] - r) * cell
+                    ga = np.maximum(0.0, np.maximum(bmin[ax] - pc[:, ax], pc[:, ax] - box_hi))
+                    d2f = ga * ga + gd[:, o1] ** 2 + gd[:, o2] ** 2
+                    bd2[mlo] = np.minimum(bd2[mlo], d2f[mlo])
+                mhi = high_open[:, ax]
+                if np.any(mhi):
+                    box_lo = bmin[ax] + np.minimum(dims[ax], c[:, ax] + r + 1) * cell
+                    ga = np.maximum(0.0, np.maximum(box_lo - pc[:, ax], pc[:, ax] - dhi_grid[ax]))
+                    d2f = ga * ga + gd[:, o1] ** 2 + gd[:, o2] ** 2
+                    bd2[mhi] = np.minimum(bd2[mhi], d2f[mhi])
+            idx = np.flatnonzero(best_d2 > bd2)
+            if len(idx) == 0:
+                break
+            r += 1
+            offs = _shell_offsets(r)
+            coords = c[idx][:, None, :] + offs[None, :, :]
+            inb = np.all((coords >= 0) & (coords < dims), axis=2)
+            cc = coords[inb]
+            if len(cc) == 0:
+                continue
+            cnt_cells = inb.sum(axis=1)
+            sel_p = np.repeat(idx, cnt_cells)
+            cell_ids = (cc[:, 0] * dims[1] + cc[:, 1]) * dims[2] + cc[:, 2]
+            apply_cells(pc, best_d2, best_pt, best_face, sel_p, cell_ids)
+
+        out_pt[s0:s0 + k] = best_pt
+        out_dist[s0:s0 + k] = np.sqrt(np.maximum(best_d2, 0.0))
+        out_face[s0:s0 + k] = best_face
+    return out_pt, out_dist, out_face
+
+
 def closest_points_to_mesh(points, mesh: Mesh, point_chunk: int = 128, tri_chunk: int = 1024):
     """批量点到网格表面的精确最近点。
 
@@ -185,6 +422,9 @@ def closest_points_to_mesh(points, mesh: Mesh, point_chunk: int = 128, tri_chunk
     n = pts.shape[0]
     if n == 0:
         return np.zeros((0, 3)), np.zeros((0,)), np.zeros((0,), dtype=np.int64)
+    index = _mesh_cluster_index(mesh)
+    if index is not None:
+        return _closest_indexed(pts, mesh, index)
     tris = mesh.triangles
     m = tris.shape[0]
     out_pt = np.zeros((n, 3), dtype=np.float64)
@@ -360,6 +600,180 @@ def point_in_mesh(point, mesh: Mesh, cluster_tol: float = 1e-7) -> bool:
         else:
             odd = False
         votes += 1 if odd else 0
+    return votes >= 2
+
+
+def _projection_grid(mesh: Mesh, direction):
+    """按射线方向建立二维投影索引：射线只可能与投影点所在格内的三角形相交。"""
+    d = np.asarray(direction, dtype=np.float64).reshape(3)
+    n = float(np.linalg.norm(d))
+    if n <= 1e-12:
+        raise MeshError("射线方向不能为零向量")
+    d = d / n
+    key = tuple(np.round(d, 8).tolist())
+    cached = mesh._proj_grids.get(key)
+    if cached is not None:
+        return cached
+
+    ref = np.zeros(3, dtype=np.float64)
+    ref[int(np.argmin(np.abs(d)))] = 1.0
+    u = np.cross(d, ref)
+    u = u / float(np.linalg.norm(u))
+    v = np.cross(d, u)
+
+    tris = mesh.triangles
+    m = tris.shape[0]
+    pu = tris @ u
+    pv = tris @ v
+    xmin, xmax = float(pu.min()), float(pu.max())
+    ymin, ymax = float(pv.min()), float(pv.max())
+    wx, wy = xmax - xmin, ymax - ymin
+    if wx <= 1e-12 and wy <= 1e-12:
+        grid = {"u": u, "v": v, "xmin": xmin, "ymin": ymin, "cell": 1.0,
+                "gx": 1, "gy": 1, "cell_ptr": np.array([0, 0], dtype=np.int64),
+                "tri_ids": np.zeros(0, dtype=np.int64),
+                "global_tris": np.zeros(0, dtype=np.int64)}
+        mesh._proj_grids[key] = grid
+        return grid
+    g = int(round(math.sqrt(m / 5.0)))
+    g = max(4, min(96, g))
+    cell = max(wx, wy) / float(g)
+    if cell <= 1e-12:
+        cell = 1.0
+    gx = max(1, min(g, int(math.floor(wx / cell)) + 1))
+    gy = max(1, min(g, int(math.floor(wy / cell)) + 1))
+
+    tri_x0 = np.clip(np.floor((pu.min(axis=1) - xmin) / cell).astype(np.int64), 0, gx - 1)
+    tri_x1 = np.clip(np.floor((pu.max(axis=1) - xmin) / cell).astype(np.int64), 0, gx - 1)
+    tri_y0 = np.clip(np.floor((pv.min(axis=1) - ymin) / cell).astype(np.int64), 0, gy - 1)
+    tri_y1 = np.clip(np.floor((pv.max(axis=1) - ymin) / cell).astype(np.int64), 0, gy - 1)
+    nx = tri_x1 - tri_x0 + 1
+    ny = tri_y1 - tri_y0 + 1
+    counts = nx * ny
+    # 投影跨格过多的少数大三角放入全局列表，避免索引膨胀。
+    huge = counts > 512
+    global_tris = np.flatnonzero(huge).astype(np.int64)
+    normal_ids = np.flatnonzero(~huge).astype(np.int64)
+    if len(normal_ids):
+        nc = counts[normal_ids]
+        tri_ids = np.repeat(normal_ids, nc)
+        starts = np.cumsum(nc) - nc
+        k = np.arange(int(nc.sum()), dtype=np.int64) - np.repeat(starts, nc)
+        nx_r = np.repeat(nx[normal_ids], nc)
+        tx = np.repeat(tri_x0[normal_ids], nc) + (k % nx_r)
+        ty = np.repeat(tri_y0[normal_ids], nc) + (k // nx_r)
+        cells = ty * gx + tx
+        order = np.argsort(cells, kind="stable")
+        cells_s = cells[order]
+        tris_s = tri_ids[order]
+        uniq, cnt = np.unique(cells_s, return_counts=True)
+        cell_ptr = np.zeros(gx * gy + 1, dtype=np.int64)
+        cell_ptr[uniq + 1] = cnt
+        np.cumsum(cell_ptr, out=cell_ptr)
+    else:
+        tris_s = np.zeros(0, dtype=np.int64)
+        cell_ptr = np.zeros(gx * gy + 1, dtype=np.int64)
+    grid = {
+        "u": u, "v": v, "xmin": xmin, "ymin": ymin, "cell": cell,
+        "gx": gx, "gy": gy, "cell_ptr": cell_ptr, "tri_ids": tris_s,
+        "global_tris": global_tris,
+    }
+    mesh._proj_grids[key] = grid
+    return grid
+
+
+def _ray_pair_hits(pts, tris, pidx, tids, d):
+    """对 (点, 三角形) 对做 Möller–Trumbore，只返回正向命中 (point_idx, t)。"""
+    if len(tids) == 0:
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.float64)
+    v0 = tris[tids, 0]
+    e1 = tris[tids, 1] - v0
+    e2 = tris[tids, 2] - v0
+    pvec = np.cross(d[None, :], e2)
+    det = np.sum(e1 * pvec, axis=1)
+    mask = np.abs(det) > 1e-12
+    if not np.any(mask):
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.float64)
+    ids = np.flatnonzero(mask)
+    inv = 1.0 / det[ids]
+    e1m, e2m, pvecm, v0m = e1[ids], e2[ids], pvec[ids], v0[ids]
+    pm = pidx[ids]
+    tvec = pts[pm] - v0m
+    uu = np.sum(tvec * pvecm, axis=1) * inv
+    qvec = np.cross(tvec, e1m)
+    vv = np.sum(d[None, :] * qvec, axis=1) * inv
+    tt = np.sum(e2m * qvec, axis=1) * inv
+    keep = (uu >= -1e-9) & (vv >= -1e-9) & ((uu + vv) <= 1.0 + 1e-9) & (tt > 1e-9)
+    return pm[keep], tt[keep]
+
+
+def points_in_mesh_batch(points, mesh: Mesh, dirs=None, cluster_tol: float = 1e-7):
+    """批量点在网格内判定：三方向射线奇偶多数投票（投影索引加速，结果与逐点口径一致）。"""
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    n = len(pts)
+    if n == 0:
+        return np.zeros(0, dtype=bool)
+    if dirs is None:
+        dirs = _POINT_INSIDE_DIRS
+    votes = np.zeros(n, dtype=np.int16)
+    tris = mesh.triangles
+    for raw_d in dirs:
+        d = np.asarray(raw_d, dtype=np.float64).reshape(3)
+        dn = float(np.linalg.norm(d))
+        if dn <= 1e-12:
+            continue
+        d = d / dn
+        grid = _projection_grid(mesh, d)
+        pu = pts @ grid["u"]
+        pv = pts @ grid["v"]
+        ix = np.floor((pu - grid["xmin"]) / grid["cell"]).astype(np.int64)
+        iy = np.floor((pv - grid["ymin"]) / grid["cell"]).astype(np.int64)
+        gx, gy = int(grid["gx"]), int(grid["gy"])
+        in_grid = (ix >= 0) & (ix < gx) & (iy >= 0) & (iy < gy)
+        cell_ptr = grid["cell_ptr"]
+        tri_flat = grid["tri_ids"]
+        hit_parts = []
+        hit_t_parts = []
+
+        idx_in = np.flatnonzero(in_grid)
+        for c0 in range(0, len(idx_in), 2048):
+            sp = idx_in[c0:c0 + 2048]
+            cids = iy[sp] * gx + ix[sp]
+            st = cell_ptr[cids]
+            cnt = cell_ptr[cids + 1] - st
+            total = int(cnt.sum())
+            if total == 0:
+                continue
+            pidx = np.repeat(sp, cnt)
+            offs = np.arange(total, dtype=np.int64) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+            pos = np.repeat(st, cnt) + offs
+            hp, ht = _ray_pair_hits(pts, tris, pidx, tri_flat[pos], d)
+            if len(hp):
+                hit_parts.append(hp)
+                hit_t_parts.append(ht)
+
+        gids = grid["global_tris"]
+        if len(gids):
+            for c0 in range(0, n, 1024):
+                sp = np.arange(c0, min(n, c0 + 1024), dtype=np.int64)
+                pidx = np.repeat(sp, len(gids))
+                tids = np.tile(gids, len(sp))
+                hp, ht = _ray_pair_hits(pts, tris, pidx, tids, d)
+                if len(hp):
+                    hit_parts.append(hp)
+                    hit_t_parts.append(ht)
+
+        if hit_parts:
+            pp = np.concatenate(hit_parts)
+            tt = np.concatenate(hit_t_parts)
+            order = np.lexsort((tt, pp))
+            pp = pp[order]
+            tt = tt[order]
+            new_cluster = np.ones(len(pp), dtype=bool)
+            if len(pp) > 1:
+                new_cluster[1:] = (pp[1:] != pp[:-1]) | ((tt[1:] - tt[:-1]) > float(cluster_tol))
+            counts = np.bincount(pp[new_cluster], minlength=n)
+            votes += ((counts % 2) == 1).astype(np.int16)
     return votes >= 2
 
 
@@ -919,6 +1333,7 @@ def _section_mesh_once(mesh: Mesh, point, normal, include_svg: bool = False, mer
         loop.pop("_pts2", None)
     return result
 
+
 def section_mesh(mesh: Mesh, point, normal, include_svg: bool = False, merge_tol=None) -> dict:
     """平面截网格（带共面自动微偏移复切）。
 
@@ -991,4 +1406,3 @@ def section_mesh(mesh: Mesh, point, normal, include_svg: bool = False, merge_tol
         return cand
     res["autoOffsetAttempted"] = True
     return res
-
