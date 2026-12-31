@@ -180,7 +180,9 @@ class FakeMotorDef:
 class FakeStudy:
     def __init__(self, mgr, name, duration=4.0):
         self.mgr = mgr
-        self.Name = name
+        self._name = name
+        self.ghost_on_rename = False
+        self.ghost_name = "旋转马达幽灵"
         self.StudyType = 1
         self.PlayMode = 1
         self.duration = float(duration)
@@ -189,6 +191,21 @@ class FakeStudy:
         self.features = []
         self.props = FakeProps()
         self.results = FakeResults(False)
+        self.null_create_with_feature = False
+        self.null_create_without_feature = False
+
+    @property
+    def Name(self):
+        return self._name
+
+    @Name.setter
+    def Name(self, value):
+        old = getattr(self, "_name", None)
+        self._name = value
+        if old is not None and value != old and getattr(self, "ghost_on_rename", False):
+            # 模拟 SW2025：删除同名算例后重建，CreateFeature 吞特征，直到算例改名才落树。
+            self.ghost_on_rename = False
+            self.features.append(FakeFeature(self.ghost_name, "AEMRotationalMotor", 78))
 
     def IsActive(self):
         return self.mgr.active is self
@@ -253,6 +270,11 @@ class FakeStudy:
             name = name or ("线性马达%d" % (len(self.features) + 1))
             feature = FakeFeature(name, "AEMLinearMotor", 77, definition=md)
         self.features.append(feature)
+        if self.null_create_without_feature:
+            self.features.pop()
+            return None
+        if self.null_create_with_feature:
+            return None
         return feature
 
 
@@ -562,6 +584,75 @@ def test_export_avi_false_reports_without_raising():
             pass
 
 
+def test_create_feature_null_but_inserted_feature_is_adopted():
+    mgr = install_fakes()
+    study = mgr.studies[0]
+    study.null_create_with_feature = True
+    out = om._action_rotary_motor(
+        object(),
+        {
+            "doc": "FakeMotionAsm.SLDASM",
+            "study": "纹路往复运动",
+            "rotor_component": "轴1",
+            "motor_name": "回读接管马达",
+            "rpm": 60.0,
+        },
+    )
+    expect(out.get("createReturnedNull") is True, "应标记 CreateFeature 返回空：%s" % out)
+    expect(out.get("adoptedCreatedFeature") is True, "应标记已接管实际创建的特征：%s" % out)
+    expect(out.get("motorName") == "回读接管马达", "接管后应能改名并回读：%s" % out)
+    expect(len(study.features) == 2 and study.features[-1].Name == "回读接管马达", "特征数/名称不对")
+    expect(out.get("featureCountAfter") == 2, "featureCountAfter 应回读为 2：%s" % out.get("featureCountAfter"))
+    print("PASS create-feature-null-adopts-existing-feature")
+
+
+def test_create_feature_null_renamed_study_reveals_ghost_feature():
+    mgr = install_fakes()
+    study = mgr.studies[0]
+    study.null_create_without_feature = True
+    study.ghost_on_rename = True
+    out = om._action_rotary_motor(
+        object(),
+        {
+            "doc": "FakeMotionAsm.SLDASM",
+            "study": "纹路往复运动",
+            "rotor_component": "轴1",
+            "motor_name": "改名唤醒马达",
+            "rpm": 60.0,
+        },
+    )
+    expect(out.get("createReturnedNull") is True, "应标记 CreateFeature 返回空：%s" % out)
+    expect(out.get("adoptedCreatedFeature") is True, "改名唤醒后应接管幽灵马达：%s" % out)
+    expect(out.get("studyRenamedTo") == "纹路往复运动_rebirth", "应回传新算例名：%s" % out)
+    expect(out.get("motorName") == "改名唤醒马达", "接管后应能改名并回读：%s" % out)
+    expect(study.Name == "纹路往复运动_rebirth", "算例名应保留改名唤醒后的实际值")
+    expect(len(study.features) == 2 and study.features[-1].Name == "改名唤醒马达", "特征数/名称不对")
+    print("PASS create-feature-null-rename-reveals-ghost")
+
+
+def test_create_feature_null_without_feature_still_fails():
+    mgr = install_fakes()
+    study = mgr.studies[0]
+    study.null_create_without_feature = True
+    failed = False
+    try:
+        om._action_rotary_motor(
+            object(),
+            {
+                "doc": "FakeMotionAsm.SLDASM",
+                "study": "纹路往复运动",
+                "rotor_component": "轴1",
+                "motor_name": "不应创建成功",
+                "rpm": 60.0,
+            },
+        )
+    except om.sw_com.SwError as exc:
+        failed = "MOTOR_CREATE_FAILED" in str(exc)
+    expect(failed, "CreateFeature 返回空且特征未新增时应报 MOTOR_CREATE_FAILED")
+    expect(len(study.features) == 1, "负例不应新增特征")
+    print("PASS create-feature-null-no-feature-fails")
+
+
 def test_results_multi_components():
     mgr = install_fakes()
     out = om._action_results(
@@ -760,6 +851,9 @@ def main():
         test_profile_csv_rotary_motor_rad,
         test_constant_rotary_motor_unchanged,
         test_export_avi_false_reports_without_raising,
+        test_create_feature_null_but_inserted_feature_is_adopted,
+        test_create_feature_null_renamed_study_reveals_ghost_feature,
+        test_create_feature_null_without_feature_still_fails,
         test_results_multi_components,
         test_validate_multi_and_inactive_activation,
         test_list_activates_inactive_and_restores,

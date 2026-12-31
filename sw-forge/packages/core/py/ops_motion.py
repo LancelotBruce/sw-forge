@@ -820,9 +820,91 @@ def _create_motor(study, def_type, direction_ref, relative_comp, load_ref,
     motor_type = _safe_int(_invoke(md, "MotorType"), -1)
     motion_type = _safe_int(_invoke(md, "MotionType"), -1)
     drive_type = _safe_int(_invoke(md, "DriveType"), -1)
+    before_rows, _before_err = _features(study)
+    before_names = {str(item.get("name") or "") for item in before_rows}
     feature = _invoke(study, "CreateFeature", md)
+    create_returned_null = feature is None
+    adopted_created_feature = False
+    rescue_name = None
     if feature is None:
-        raise sw_com.SwError("MOTOR_CREATE_FAILED：CreateFeature 返回空（末端引用可能未选中）")
+        # 实机（SW2025 SP5.0）删除后重建同名算例时，CreateFeature 会返回 None，
+        # 但马达特征其实已经插入（旧代码据此误报 MOTOR_CREATE_FAILED 并留下
+        # 幽灵马达）。先回读真实特征列表：只要确实新增了马达特征就接管它，
+        # 只有特征数没有增加时才按失败上报。
+        time.sleep(0.08)
+        after_rows_probe, _probe_err = _features(study)
+        after_count_probe = _safe_int(_invoke(study, "GetMotionFeaturesCount"), 0)
+        raw_features = _as_list(_invoke(study, "GetMotionFeatures"))
+        candidates = []
+        for obj in raw_features:
+            if obj is None:
+                continue
+            try:
+                nm = str(_invoke(obj, "Name") or "")
+            except Exception:  # noqa: BLE001
+                nm = ""
+            if nm not in before_names:
+                candidates.append(obj)
+        if candidates:
+            feature = candidates[-1]
+            adopted_created_feature = True
+        elif after_count_probe > before_count and len(raw_features) > len(before_rows):
+            feature = raw_features[-1]
+            adopted_created_feature = True
+        if feature is None:
+            # 实机（SW2025 SP5.0）还有更隐蔽的一种状态：删除同名算例后立即重建同名算例，
+            # CreateFeature 返回 None（不抛错），自动读回也暂时看不到任何新特征；只有当
+            # 算例被改名成另一个尚未用过的名字时，SW 才把幽灵马达真正落进算例树。
+            # 这里在失败前做一次“改名唤醒”：若改名后出现新特征就接管并保留新名字
+            # （改名回原名会被 SW 内部缓存拒绝，不能静默撒谎），否则尽量把算例名恢复后报错。
+            original_study_name = str(_invoke(study, "Name") or "")
+            rescue_name = None
+            rescue_error = None
+            if original_study_name:
+                for suffix in ("_rebirth", "_rebirth2", "_rebirth3"):
+                    candidate_name = original_study_name + suffix
+                    try:
+                        study.Name = candidate_name
+                    except Exception as exc:  # noqa: BLE001
+                        rescue_error = "%s: %s" % (type(exc).__name__, exc)
+                        continue
+                    time.sleep(0.08)
+                    now_name = str(_invoke(study, "Name") or "")
+                    if now_name != candidate_name:
+                        rescue_error = "重命名后回读仍为 %r" % now_name
+                        continue
+                    rescue_raw = _as_list(_invoke(study, "GetMotionFeatures"))
+                    rescue_candidates = []
+                    for obj in rescue_raw:
+                        if obj is None:
+                            continue
+                        try:
+                            nm = str(_invoke(obj, "Name") or "")
+                        except Exception:  # noqa: BLE001
+                            nm = ""
+                        if nm not in before_names:
+                            rescue_candidates.append(obj)
+                    if rescue_candidates:
+                        feature = rescue_candidates[-1]
+                        adopted_created_feature = True
+                        rescue_name = candidate_name
+                        break
+                    rescue_error = "改名 %s 后未出现新特征" % candidate_name
+                    # 唤醒失败时不要永久留下改名副作用；尽力改回原名再走正常报错。
+                    try:
+                        study.Name = original_study_name
+                    except Exception:  # noqa: BLE001
+                        pass
+                    time.sleep(0.03)
+            if feature is None:
+                raise sw_com.SwError(
+                    "MOTOR_CREATE_FAILED：CreateFeature 返回空且特征数未新增（%d → %d，特征：%s）；"
+                    "若刚删除并重建了同名算例，SW2025 会把马达延迟到算例改名后才落树，"
+                    "请停手勿重试，改用已有算例或给算例换一个未用过的名字（改名唤醒结果：%s）"
+                    % (before_count, after_count_probe,
+                       ", ".join(str(item.get("name") or "?") for item in after_rows_probe) or "无",
+                       rescue_error or "未尝试")
+                )
     rename_error = None
     if name:
         try:
@@ -864,12 +946,29 @@ def _create_motor(study, def_type, direction_ref, relative_comp, load_ref,
         "featureCountBefore": before_count,
         "featureCountAfter": after_count,
         "features": features,
+        "createReturnedNull": bool(create_returned_null),
+        "adoptedCreatedFeature": bool(adopted_created_feature),
         **(profile_info or {}),
     }
     if loc_error:
         result["locationError"] = loc_error
     if rename_error:
         result["renameError"] = rename_error
+    if name and feature_name != str(name):
+        result["requestedMotorName"] = str(name)
+        result["nameApplied"] = False
+        result["renameError"] = (
+            result.get("renameError")
+            or "请求马达名 %r 写入后回读仍为 %r（SW 可能拒绝了该特征改名）" % (str(name), feature_name)
+        )
+    elif name:
+        result["nameApplied"] = True
+    if rescue_name:
+        result["studyRenamedTo"] = rescue_name
+        result["rescueNote"] = (
+            "SW2025 删除后同名重建算例会吞掉 CreateFeature 返回值并把马达延迟落树；"
+            "已在改名 %s 后接管幽灵马达，后续请用新算例名继续操作" % rescue_name
+        )
     return result
 
 
