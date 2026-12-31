@@ -367,11 +367,34 @@ def test_tech_requirements_render_write_replace_delete():
         _restore(ops_drawing, old)
 
 
+def test_tech_note_group_merges_split_notes():
+    notes = [
+        {"name": "DetailItem135", "view": "图纸1", "text": "技术要求",
+         "positionMm": [432.0, 237.0]},
+        {"name": "DetailItem136", "view": "图纸1",
+         "text": "1. 未注倒角 C1~C2；未注圆角 R5~R8。",
+         "positionMm": [432.0, 229.0]},
+        {"name": "DetailItem137", "view": "图纸1",
+         "text": "2. 铸件不得有裂纹、气孔、缩松等缺陷；非加工面 Ra12.5，其余 Ra3.2。",
+         "positionMm": [432.0, 221.0]},
+        {"name": "OtherNote", "view": "图纸1", "text": "3. 别的视图编号项",
+         "positionMm": [30.0, 100.0]},
+        {"name": "OtherView", "view": "工程图视图1", "text": "4. 同页别视图编号项",
+         "positionMm": [432.0, 225.0]},
+    ]
+    grp = ops_drawing._tech_note_group(notes, title="技术要求")
+    expect([n["name"] for n in grp] == ["DetailItem135", "DetailItem136", "DetailItem137"],
+           "应只合并同视图邻近编号注释：%s" % [n["name"] for n in grp])
+    expect(ops_drawing._tech_note_group(notes, note_name="OtherNote")[0]["name"] == "OtherNote",
+           "显式 noteName 仍按精确名")
+
+
 def main():
     tests = [
         test_pick_far_candidates_and_circle_edge_aliases,
         test_batch_failure_forwards_candidates_and_mismatch_details,
         test_tech_requirements_render_write_replace_delete,
+        test_tech_note_group_merges_split_notes,
     ]
     for fn in tests:
         fn()

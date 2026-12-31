@@ -1192,6 +1192,66 @@ def _tech_notes_filter(notes, title="技术要求", note_name=""):
     return out
 
 
+_TECH_NUMBERED_RE = re.compile(r"^\s*\d+\s*[.、．)）]")
+
+
+def _tech_note_pos(note):
+    pos = note.get("positionMm")
+    try:
+        if isinstance(pos, (list, tuple)) and len(pos) >= 2:
+            return [float(pos[0]), float(pos[1])]
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _tech_note_group(notes, title="技术要求", note_name="", x_tol=60.0, y_span=160.0):
+    """收集技术要求块的全部注释。
+
+    旧图（如 壳体_v5.1）常把“技术要求”标题和编号条目写成多条单行注释：
+    标题 [432,237]、1. 行 [432,229]、2. 行 [432,221]。只按“文本含技术要求”
+    会只扫到标题，导致 check 把正常块判成缺行、replace/delete 只删标题残留旧条目。
+    这里无 noteName 时以标题注释为锚点，把它同视图内邻近的编号注释并入同块。
+    """
+    want_name = str(note_name or "").strip()
+    if want_name:
+        return _tech_notes_filter(notes, note_name=want_name)
+    title_notes = _tech_notes_filter(notes, title=title)
+    if not title_notes:
+        return []
+    group = []
+    seen = set()
+    for anchor in title_notes:
+        anchor_key = (str(anchor.get("name") or ""), str(anchor.get("view") or ""))
+        if anchor_key in seen:
+            continue
+        block = [anchor]
+        seen.add(anchor_key)
+        view = str(anchor.get("view") or "")
+        pos0 = _tech_note_pos(anchor)
+        for n in notes:
+            key = (str(n.get("name") or ""), str(n.get("view") or ""))
+            if key in seen or key == anchor_key:
+                continue
+            text = str(n.get("text") or "")
+            if title in text:
+                continue
+            if not _TECH_NUMBERED_RE.match(text):
+                continue
+            if view and str(n.get("view") or "") != view:
+                continue
+            pos = _tech_note_pos(n)
+            if pos0 and pos:
+                dx = abs(pos[0] - pos0[0])
+                dy = pos0[1] - pos[1]
+                if dx > x_tol or dy < -5.0 or dy > y_span:
+                    continue
+            block.append(n)
+            seen.add(key)
+        group.extend(block)
+    return group
+
+
 @op
 def drawing_tech_requirements(args):
     """工程图技术要求块：T29 模板渲染 → InsertNote 写入 → 回读逐行闭环。
@@ -1230,7 +1290,7 @@ def drawing_tech_requirements(args):
 
     if action == "list":
         notes = sw_com.drawing_collect_notes(drw)
-        tech = _tech_notes_filter(notes, note_name=args.get("noteName"))
+        tech = _tech_note_group(notes, note_name=args.get("noteName"))
         return {"ok": True, "action": "list", "drawing": sw_com.doc_title(drw),
                 "notes": notes, "count": len(notes),
                 "technicalNotes": tech, "technicalCount": len(tech)}
@@ -1242,7 +1302,7 @@ def drawing_tech_requirements(args):
             targets = [want_name]
         else:
             targets = [str(n.get("name") or "") for n in
-                       _tech_notes_filter(notes, title="技术要求")]
+                       _tech_note_group(notes, title="技术要求")]
         removed, failed = [], []
         for name in targets:
             rr = sw_com.drawing_delete_note(drw, name)
@@ -1266,15 +1326,18 @@ def drawing_tech_requirements(args):
             notes = sw_com.drawing_collect_notes(drw)
             target_name = str(args.get("noteName") or "").strip()
             if target_name:
-                hit = _tech_notes_filter(notes, note_name=target_name)
+                hit = _tech_note_group(notes, note_name=target_name)
             else:
-                hit = _tech_notes_filter(notes, title="技术要求")
+                hit = _tech_note_group(notes, title="技术要求")
             if not hit:
                 raise sw_com.SwError(
                     "TECH_REQ_MISSING：当前图纸没有含“技术要求”的注释"
                     "（可先 action=list 查看全部注释）")
             note = hit[0]
-            actual = note.get("text")
+            if len(hit) > 1:
+                actual = "\r\n".join(str(n.get("text") or "") for n in hit if str(n.get("text") or ""))
+            else:
+                actual = note.get("text")
             used_name = note.get("name")
         else:
             actual = notes_arg
@@ -1332,8 +1395,8 @@ def drawing_tech_requirements(args):
 
     notes_before = sw_com.drawing_collect_notes(drw)
     note_name = str(args.get("noteName") or "").strip()
-    existing = _tech_notes_filter(notes_before, title=str(tpl.get("blockTitle") or "技术要求"),
-                                  note_name=note_name)
+    existing = _tech_note_group(notes_before, title=str(tpl.get("blockTitle") or "技术要求"),
+                                 note_name=note_name)
     replaced = []
     if existing:
         existing_names = [str(n.get("name") or "") for n in existing if n.get("name")]
