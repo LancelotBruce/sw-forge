@@ -1144,6 +1144,8 @@ class LogMonitor:
         alert = False
         alert_key = ""
         detail = ""
+        rec_path = str(rec.get("path") or "").strip()
+        path_note = (" · 文件：" + _short(rec_path, 90)) if rec_path else ""
         if kind in ("job_submit", "job_end"):
             self._remember_job_locked(rec, kind, op, t)
         if kind == "child_exit":
@@ -1166,8 +1168,8 @@ class LogMonitor:
         elif kind == "timeout":
             level, code, alert = "error", "TIMEOUT", True
             alert_key = "timeout:%s" % op
-            detail = "op %s 超时 · budget=%ss · source=%s" % (
-                op, rec.get("budgetSec", "?"), rec.get("source", "?"))
+            detail = "op %s 超时 · budget=%ss · source=%s%s" % (
+                op, rec.get("budgetSec", "?"), rec.get("source", "?"), path_note)
         elif kind == "stalled":
             level, code, alert = "warn", "STALLED", True
             alert_key = "stalled:%s" % op
@@ -1185,14 +1187,23 @@ class LogMonitor:
         elif kind == "busy":
             code = "BUSY"
             op_key = str(op or "").strip().lower()
-            detail = "桥忙：%s 被拒；当前在跑 %s（%.1fs）" % (
-                op or "请求", rec.get("activeOp") or "?", float(rec.get("elapsedSec") or 0))
+            req_path = str(rec.get("requestedPath") or "").strip()
+            act_path = str(rec.get("activePath") or "").strip()
+            path_bits = ""
+            if req_path:
+                path_bits += " · 请求文件：" + _short(req_path, 80)
+            if act_path:
+                path_bits += " · 正在跑：" + _short(act_path, 80)
+            detail = "桥忙：%s 被拒；当前在跑 %s（%.1fs）%s" % (
+                op or "请求", rec.get("activeOp") or "?", float(rec.get("elapsedSec") or 0),
+                path_bits)
             # 仅豁免 Dock 自己的特征树轮询（doc_tree）；其余请求被拒按工具失败记为错误。
             if op_key != "doc_tree":
                 level, alert = "error", True
                 alert_key = "busy:%s" % (op or "request")
-                detail = "桥忙：%s 请求失败（被拒）；当前在跑 %s（%.1fs）" % (
-                    op or "请求", rec.get("activeOp") or "?", float(rec.get("elapsedSec") or 0))
+                detail = "桥忙：%s 请求失败（被拒）；当前在跑 %s（%.1fs）%s" % (
+                    op or "请求", rec.get("activeOp") or "?", float(rec.get("elapsedSec") or 0),
+                    path_bits)
         elif kind == "pending":
             code = "PENDING"
             detail = "op %s 转后台 pending（已 %.1fs，窗口 %.0fs）" % (
@@ -1214,17 +1225,22 @@ class LogMonitor:
                 else:
                     level, alert = "error", True
                     alert_key = "op:%s:%s" % (op, code)
-                    detail = "op %s 失败 · %s · %s" % (
-                        op, code, _short(rec.get("msg") or "", 220))
+                    detail = "op %s 失败 · %s · %s%s" % (
+                        op, code, _short(rec.get("msg") or "", 220), path_note)
             else:
-                detail = "op %s 完成 · %sms" % (op, ms if ms is not None else "?")
+                detail = "op %s 完成 · %sms%s" % (
+                    op, ms if ms is not None else "?", path_note)
+        elif kind == "job_merge":
+            detail = "同路径 open 并入正在执行的 job %s%s" % (
+                rec.get("job", "?"), path_note)
         elif kind == "job_submit":
-            detail = "提交 op %s · budget=%ss · source=%s" % (
-                op, rec.get("timeout", "?"), rec.get("budgetSource", "?"))
+            detail = "提交 op %s · budget=%ss · source=%s%s" % (
+                op, rec.get("timeout", "?"), rec.get("budgetSource", "?"), path_note)
         elif kind == "op_request":
             keys = rec.get("argKeys") or []
-            detail = "收到 op %s 请求%s" % (
-                op or "?", (" · 参数键：" + "、".join(str(k) for k in keys[:8])) if keys else "")
+            detail = "收到 op %s 请求%s%s" % (
+                op or "?", (" · 参数键：" + "、".join(str(k) for k in keys[:8])) if keys else "",
+                path_note)
         elif kind == "child_spawn":
             detail = "SW 子进程启动 pid=%s" % rec.get("childPid", "?")
         elif kind == "child_ready":

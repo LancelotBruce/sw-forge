@@ -343,6 +343,15 @@ def test_monitor_downgrades_doc_tree_failures_only():
         bridge_rec2 = dict(bridge_rec, op="close", code="DOC_NOT_OPEN")
         ev4 = mon._parse_bridge_event(json.dumps(bridge_rec2, ensure_ascii=False), True)
         assert ev4 is not None and ev4["level"] == "error" and ev4.get("alert") is True, ev4
+        timeout_rec = {"t": "2027-01-01 01:00:00", "kind": "timeout", "op": "open",
+                       "path": "C:/work/BIG.SLDASM", "budgetSec": 180, "source": "table"}
+        ev5 = mon._parse_bridge_event(json.dumps(timeout_rec, ensure_ascii=False), True)
+        assert ev5 is not None and "BIG.SLDASM" in ev5["text"], ev5
+        req_rec = {"t": "2027-01-01 01:00:00", "kind": "job_submit", "job": "j2",
+                   "op": "open", "path": "C:/work/BIG.SLDASM", "timeout": 180,
+                   "budgetSource": "table"}
+        ev6 = mon._parse_bridge_event(json.dumps(req_rec, ensure_ascii=False), True)
+        assert ev6 is not None and "BIG.SLDASM" in ev6["text"], ev6
 
 
 def test_system_available_mb_readable():
