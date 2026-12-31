@@ -3634,7 +3634,7 @@
   "shLayer": {
     "source": "packages/core/py/sh_layer_map.py",
     "counts": {
-      "generic": 41,
+      "generic": 51,
       "business": 22,
       "data": 8,
       "pkgInit": 1,
@@ -3727,6 +3727,11 @@
         "note": "稳定契约键与中文展示名分层映射"
       },
       {
+        "name": "doc_close_impl",
+        "category": "generic",
+        "note": "close 文档关闭编排（按流程拆分）"
+      },
+      {
         "name": "doc_guard",
         "category": "generic",
         "note": "文档打开/关闭护栏"
@@ -3755,6 +3760,11 @@
         "name": "domain_invariants",
         "category": "data",
         "note": "领域不变量表"
+      },
+      {
+        "name": "draft_impl",
+        "category": "generic",
+        "note": "feat_draft 拔模编排（按流程拆分）"
       },
       {
         "name": "drawing_delivery",
@@ -3792,6 +3802,11 @@
         "note": "图纸审查规则"
       },
       {
+        "name": "drawing_section_impl",
+        "category": "generic",
+        "note": "drawing_section 剖视图编排（按流程拆分）"
+      },
+      {
         "name": "drawing_structure_diff",
         "category": "business",
         "note": "图纸结构差异比对"
@@ -3820,6 +3835,11 @@
         "name": "feature_edit_impl",
         "category": "generic",
         "note": "feat_edit 统一特征编辑编排（按流程拆分）"
+      },
+      {
+        "name": "fillet_impl",
+        "category": "generic",
+        "note": "feat_fillet 圆角编排（按流程拆分）"
       },
       {
         "name": "gb_check",
@@ -3867,6 +3887,11 @@
         "note": "孔特征验收判定"
       },
       {
+        "name": "hole_wizard_impl",
+        "category": "generic",
+        "note": "hole_wizard 异型孔向导编排（按流程拆分）"
+      },
+      {
         "name": "mesh_geom",
         "category": "generic",
         "note": "网格几何计算"
@@ -3892,6 +3917,11 @@
         "note": "feat_mirror_feature 特征镜像编排（按流程拆分）"
       },
       {
+        "name": "mirror_impl",
+        "category": "generic",
+        "note": "feat_mirror 实体镜像编排（按流程拆分）"
+      },
+      {
         "name": "op_semantics",
         "category": "data",
         "note": "op 语义表（契约第三段）"
@@ -3907,9 +3937,19 @@
         "note": "feat_pattern 线性/圆周编排（按流程拆分）"
       },
       {
+        "name": "pick_impl",
+        "category": "generic",
+        "note": "feat_pick 选择集编排（按流程拆分）"
+      },
+      {
         "name": "plan_gate",
         "category": "generic",
         "note": "计划门"
+      },
+      {
+        "name": "project_curve_impl",
+        "category": "generic",
+        "note": "feat_project_curve 投影曲线编排（按流程拆分）"
       },
       {
         "name": "recorder",
@@ -3967,6 +4007,11 @@
         "note": "空间/向量计算"
       },
       {
+        "name": "split_line_impl",
+        "category": "generic",
+        "note": "feat_split_line 分割线编排（按流程拆分）"
+      },
+      {
         "name": "support_levels",
         "category": "data",
         "note": "支持等级表"
@@ -3985,6 +4030,11 @@
         "name": "verification_summary",
         "category": "generic",
         "note": "验证证据汇总"
+      },
+      {
+        "name": "view_impl",
+        "category": "generic",
+        "note": "view 单视角截图编排（按流程拆分）"
       },
       {
         "name": "view_rules",

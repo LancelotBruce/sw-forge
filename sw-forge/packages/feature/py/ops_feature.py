@@ -39,6 +39,11 @@ import delete_impl
 from sw_forge_runtime import _sw, _target_doc, _need, _abs_path, log
 import feature_edit_impl
 import rib_impl
+import pick_impl
+import fillet_impl
+import project_curve_impl
+import draft_impl
+import split_line_impl
 
 try:  # T30：筋材料侧预检要用 core 的射线采样（同仓 core/py 在 sys.path 上）
     import sw_feature as _sw_feature
@@ -2511,169 +2516,23 @@ def list_edges(args):
 
 def feat_pick(args):
     """选面或选边。面：给 point_mm 或 normal；边：给 origin_mm + direction_mm 射线。"""
-    doc = _target_doc(_sw(args), args)
-    _clear_selection(doc)
-
-    # 多面选择（2026-12-13 新增）：faces=[{point_mm,normal}, ...]。
-    # 第一张不追加、其余 append，最后一次性交给抽壳/拔模这类"要移除多个面"的特征。
-    # 旧的单面调用（point_mm / normal）行为完全不变；2026-12-25 T31 起按点到面
-    # 最近距离 + 容差选面，回包附 distance_mm / closest_point_mm / candidates。
-    many = args.get("faces")
-    if isinstance(many, list) and many:
-        picked = []
-        for idx, spec in enumerate(many, start=1):
-            if not isinstance(spec, dict):
-                raise sw_com.SwError("BAD_REQUEST：faces 每一项必须是 {point_mm,normal}")
-            tol = spec.get("tolerance_mm", args.get("tolerance_mm"))
-            info, err = _find_face(doc, spec.get("point_mm"), spec.get("normal"), tolerance_mm=tol)
-            if err:
-                raise sw_com.SwError("第 %d 张面：%s" % (idx, err))
-            face = info["face"] if isinstance(info, dict) else info
-            if not _select_face(face, append=(idx > 1)):
-                raise sw_com.SwError("SELECT_FAILED：第 %d 张面选不中" % idx)
-            item = {
-                "center_mm": info.get("center_mm") if isinstance(info, dict) else None,
-                "area_mm2": info.get("area_mm2") if isinstance(info, dict) else None,
-                "normal": info.get("normal") if isinstance(info, dict) else None,
-            }
-            if isinstance(info, dict):
-                for key in ("surface_type", "distance_mm", "closest_point_mm",
-                            "in_tolerance", "candidates"):
-                    if info.get(key) is not None:
-                        item[key] = info[key]
-            picked.append(item)
-        return {
-            "ok": True,
-            "op": "pick_faces",
-            "selected": len(picked),
-            "faces": picked,
-            "message": "已选中 %d 张面" % len(picked),
-        }
-
-    point_mm = args.get("point_mm")
-    normal = args.get("normal")
-    origin_mm = args.get("origin_mm")
-    direction_mm = args.get("direction_mm")
-
-    # 多边选择（2026-12-16 新增）：edges=[{origin_mm,direction_mm,radius_mm}, ...]。
-    # 第一条射线不追加、其余 append，最后一次性交给倒角/圆角这类"要作用在多个边"的特征。
-    # 旧的单射线调用（origin_mm + direction_mm）行为不变。
-    many_edges = args.get("edges")
-    if isinstance(many_edges, list) and many_edges:
-        edges = _all_body_edges(doc)
-        if not edges:
-            raise sw_com.SwError("NO_EDGE：活动文档里没有可枚举的边")
-        _clear_selection(doc)
-        picked = []
-        edge_selections = []
-        top_tol = _ray_top_tolerance(args, allow_radius_legacy=True, allow_tolerance=False)
-        for idx, spec in enumerate(many_edges, start=1):
-            if not isinstance(spec, dict):
-                raise sw_com.SwError("BAD_REQUEST：edges 每一项必须是 {origin_mm,direction_mm}")
-            tol = _edge_ray_tolerance(spec, default=0.5, top=top_tol)
-            origin = spec.get("origin_mm")
-            direction = spec.get("direction_mm")
-            got = _pick_edges_by_ray(
-                doc, edges, origin, direction,
-                radius_mm=tol,
-                append=(idx > 1))
-            item = {
-                "index": idx,
-                "mode": "ray",
-                "origin_mm": origin,
-                "direction_mm": direction,
-                "rayRadiusMm": round(tol, 4),
-                "selectedCount": got["count"],
-                "selected": got["edges"],
-                "candidates": _nearby_edge_candidates(edges, origin, tol),
-            }
-            hint = _ray_direction_hint(item)
-            if hint:
-                item["directionHint"] = hint
-            edge_selections.append(item)
-            picked.extend(got["edges"])
-        return {
-            "ok": True,
-            "op": "pick_edges",
-            "selected": len(picked),
-            "edges": picked,
-            "edgeSelections": edge_selections,
-            "rayConvention": _RAY_CONVENTION,
-            "message": ("%d 条射线共选中 %d 条边" % (len(many_edges), len(picked)))
-                       if picked else "射线没打中边",
-        }
-
-    if origin_mm and direction_mm:
-        # 选边：射线
-        try:
-            bodies = doc.GetBodies2(-1, False) or []
-        except Exception as exc:  # noqa: BLE001
-            raise sw_com.SwError("GET_BODIES_FAILED：%s" % exc)
-        edges = []
-        for body in bodies:
-            try:
-                body_edges = body.GetEdges() or []
-            except Exception:  # noqa: BLE001
-                continue
-            edges.extend(body_edges)
-        if not edges:
-            raise sw_com.SwError("NO_EDGE：活动文档里没有可枚举的边")
-        ray_tol = _edge_ray_tolerance({}, default=0.5,
-                                       top=_ray_top_tolerance(args, allow_radius_legacy=True,
-                                                              allow_tolerance=False))
-        picked = _pick_edges_by_ray(doc, edges, origin_mm, direction_mm,
-                                    radius_mm=ray_tol)
-        count = picked["count"]
-        hint_item = {
-            "index": 1, "mode": "ray", "origin_mm": origin_mm,
-            "direction_mm": direction_mm, "rayRadiusMm": round(ray_tol, 4),
-            "selectedCount": count, "selected": picked["edges"],
-            "candidates": _nearby_edge_candidates(edges, origin_mm, ray_tol) if not count else [],
-        }
-        out = {
-            "ok": True,
-            "op": "pick_edge",
-            "selected": count,
-            "edges": picked["edges"],
-            "origin_mm": origin_mm,
-            "direction_mm": direction_mm,
-            "rayRadiusMm": round(ray_tol, 4),
-            "rayConvention": _RAY_CONVENTION,
-            "candidates": _nearby_edge_candidates(edges, origin_mm, ray_tol) if not count else [],
-            "message": ("射线选中 %d 条边" % count) if count else "射线没打中边",
-        }
-        hint = _ray_direction_hint(hint_item)
-        if hint:
-            out["directionHint"] = hint
-        return out
-
-    # 选面
-    face_info, err = _find_face(doc, point_mm, normal, tolerance_mm=args.get("tolerance_mm"))
-    if err:
-        raise sw_com.SwError(err)
-    face = face_info["face"] if isinstance(face_info, dict) else face_info
-    if not _select_face(face):
-        raise sw_com.SwError("SELECT_FAILED：面找到了但选不中")
-    face_out = {
-        "box_mm": face_info.get("box_mm") if isinstance(face_info, dict) else None,
-        "center_mm": face_info.get("center_mm") if isinstance(face_info, dict) else None,
-        "area_mm2": face_info.get("area_mm2") if isinstance(face_info, dict) else None,
-        "normal": face_info.get("normal") if isinstance(face_info, dict) else None,
-    }
-    if isinstance(face_info, dict):
-        for key in ("surface_type", "distance_mm", "closest_point_mm",
-                    "in_tolerance", "candidates"):
-            if face_info.get(key) is not None:
-                face_out[key] = face_info[key]
-    msg = "面已选中"
-    if isinstance(face_info, dict) and point_mm is not None and face_info.get("distance_mm") is not None:
-        msg = "面已选中（距给定点 %.3f mm）" % float(face_info["distance_mm"])
-    return {
-        "ok": True,
-        "op": "pick_face",
-        "face": face_out,
-        "message": msg,
-    }
+    return pick_impl.run(
+        args,
+        _RAY_CONVENTION=_RAY_CONVENTION,
+        _all_body_edges=_all_body_edges,
+        _clear_selection=_clear_selection,
+        _edge_ray_tolerance=_edge_ray_tolerance,
+        _find_face=_find_face,
+        _nearby_edge_candidates=_nearby_edge_candidates,
+        _pick_edges_by_ray=_pick_edges_by_ray,
+        _ray_direction_hint=_ray_direction_hint,
+        _ray_top_tolerance=_ray_top_tolerance,
+        _select_face=_select_face,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=e0f87839 impl=packages/feature/py/pick_impl.py=d17a45d1
 
 
 # ------------------------------------------------------------ 操作：圆角
@@ -2738,76 +2597,24 @@ def feat_fillet(args):
     阻断并报 EDGE_SELECTION_UNEXPECTED，data.expectationFailures 列明原因。
     射线口径见回执 rayConvention：direction_mm 是从 origin_mm 出发的前进方向。
     """
-    doc = _target_doc(_sw(args), args)
-    radius_mm = float(_need(args, "radius_mm"))
-    fm = doc.FeatureManager
-
-    specs = _edge_spec_list(args)
-    picked = []
-    edge_selections = []
-    selected_edges = None
-    used_ray = False
-    existing_mods = _existing_modifier_features(doc) if specs else []
-    if specs:
-        # 顶层 radius_mm 是成品圆角半径，不是射线容差；射线容差只读显式
-        # ray_radius_mm/tolerance_mm 或每条边的 ray_radius_mm/tolerance_mm/radius_mm，
-        # 默认 0.3mm。旧实现回退到 args["radius_mm"]，R16 圆角会默认抓 4mm 外的棱边。
-        picked, edge_selections, selected_edges, used_ray = _select_edges_for_feature(
-            doc, specs, args, "圆角", default_tol=0.3, allow_radius_legacy=False)
-
-    # 未带 edges/edge_indices/persistent_refs 时，FeatureFillet3 直接作用于
-    # 前置 sw_feat_pick 选好的当前选择集（保持旧用法不变）。
-    r = radius_mm * MM
-    before_names = _feature_tree_names(doc)
-    feature_count_before = _feature_count(doc)
-    result = fm.FeatureFillet3(2, r, 0, 0, 0, 0, 0, 0, None, None, None, None, None, None)
-    if result is None:
-        exc = _edge_feature_failure_error(
-            "FILLET_FAILED",
-            "FeatureFillet3 返回空（Options 必须是 2，半径 %smm）" % radius_mm,
-            edge_selections if specs else [], "圆角", doc,
-            before_feature_names=before_names)
-        exc.data["featureCountBefore"] = feature_count_before
-        exc.data["featureCountAfter"] = _feature_count(doc)
-        raise exc
-    out = {
-        "ok": True,
-        "op": "fillet",
-        "radius_mm": radius_mm,
-        "edgesSelected": len(picked) if specs else None,
-        "message": "圆角 %s mm 已应用到当前选中边" % radius_mm,
-    }
-    if specs:
-        out["edges"] = picked
-        out["edgeSelections"] = edge_selections
-        # R6（2026-12-21）：圆角按**边**算，不按射线点算。两个点打在同一条边上只会倒一条边。
-        # 2026-12-26 v2 重做现场：FeatureFillet3 成功后 SW 选择集可能被消费到只剩 1 个对象，
-        # 再读 _selected_edge_count 会把 2 条成功圆角误报成 1 条；这里直接沿用写前预检
-        # 的一一对应计数（重复命中/漏选已在 FeatureFillet3 之前阻断）。
-        sel = selected_edges
-        out["edgePoints"] = len(specs)
-        out["edgesSelected"] = sel if sel is not None else len(picked)
-        out["edgesPicked"] = len(picked)
-        if used_ray:
-            out["rayConvention"] = _RAY_CONVENTION
-        if sel is not None and sel > len(specs):
-            unit = "射线点" if all((it.get("mode") == "ray") for it in edge_selections) else "选边项"
-            out["warning"] = ("%d 个%s最终选中 %d 条边（多于%s数）：容差可能过大、"
-                              "抓到了相邻棱边。核对 edgeSelections[].rayRadiusMm 与 candidates 的 hit_mm。"
-                              % (len(specs), unit, sel, unit))
-        size_warns = _size_sanity_warnings(picked, radius_mm, "圆角", "半径")
-        if size_warns:
-            out["radiusWarnings"] = size_warns
-            msg = _size_warning_message(size_warns, "圆角", "半径")
-            out["warning"] = (out["warning"] + "；" + msg) if out.get("warning") else msg
-        idx_warn = _index_stability_warning(edge_selections, existing_mods, "圆角")
-        if idx_warn:
-            out["indexStabilityWarning"] = idx_warn
-            out["warning"] = (out["warning"] + "；" + idx_warn) if out.get("warning") else idx_warn
-        if existing_mods:
-            out["existingModifiers"] = existing_mods
-        out["message"] = "圆角 %s mm 一次应用到 %d 条边" % (radius_mm, out["edgesSelected"])
-    return out
+    return fillet_impl.run(
+        args,
+        MM=MM,
+        _RAY_CONVENTION=_RAY_CONVENTION,
+        _edge_feature_failure_error=_edge_feature_failure_error,
+        _edge_spec_list=_edge_spec_list,
+        _existing_modifier_features=_existing_modifier_features,
+        _feature_count=_feature_count,
+        _feature_tree_names=_feature_tree_names,
+        _index_stability_warning=_index_stability_warning,
+        _need=_need,
+        _select_edges_for_feature=_select_edges_for_feature,
+        _size_sanity_warnings=_size_sanity_warnings,
+        _size_warning_message=_size_warning_message,
+        _sw=_sw,
+        _target_doc=_target_doc,
+    )
+    # 2027-01-01 已进行优化 fp=e32a0e86 impl=packages/feature/py/fillet_impl.py=1ca2ddbe
 
 
 # ------------------------------------------------------------ 操作：倒角
@@ -3007,78 +2814,19 @@ def feat_draft(args):
     根本发不出去）；必须先选面、立刻调用，读完体积/树放到调用之后。这就是
     12-10 前两轮"拔模不产特征"的真实原因。
     """
-    doc = _target_doc(_sw(args), args)
-    angle_deg = float(_need(args, "angle_deg"))
-    neutral = args.get("neutral")
-    if neutral is None:
-        neutral = "bottom"
-    faces_spec = args.get("faces") or "vertical"
-    flip = bool(args.get("flip", False))
-    prop_type = int(args.get("prop_type", 1))
-
-    # 面对象全部在"选面之前"取好；FeatureManager 也在选面之前拿。
-    # 2026-12-14：neutral 也接受 {point_mm, normal} 定点选面——只给六向别名时，
-    # 同一方向多张面（轮毂端面 vs 辐条根面）只能靠面积蒙，蒙错就是 NO_FACE。
-    if isinstance(neutral, dict):
-        nf, err = _find_face(doc, neutral.get("point_mm"), neutral.get("normal"))
-        if nf is None:
-            raise sw_com.SwError(err or "NO_FACE：中性面点选失败")
-    else:
-        nf = _face_by_dir(doc, str(neutral))
-    targets = _draft_faces(doc, faces_spec)
-    fm = doc.FeatureManager
-
-    _clear_selection(doc)
-    if not nf["face"].Select2(False, 1):
-        raise sw_com.SwError("SELECT_FAILED：中性面（%s）选不上" % (neutral,))
-    for f in targets:
-        if not f["face"].Select2(True, 2):
-            raise sw_com.SwError("SELECT_FAILED：要拔模的面选不上（法向 %s）" % (f["normal"],))
-    try:
-        selected = int(sw_com._value(doc.SelectionManager, "GetSelectedObjectCount2", -1) or 0)
-    except Exception:  # noqa: BLE001
-        selected = None
-
-    # 立刻调用——中间不要读特征树（见 docstring 的"关键坑"）。
-    r = fm.InsertMultiFaceDraft(math.radians(angle_deg), flip, False, prop_type, False, False)
-    if r is None:
-        raise sw_com.SwError(
-            "DRAFT_FAILED：InsertMultiFaceDraft 返回空（%s°，prop_type=%d，选中 %s）"
-            % (angle_deg, prop_type, selected))
-
-    name = ""
-    try:
-        name = str(r.Name or "")
-    except Exception:  # noqa: BLE001
-        name = ""
-
-    snap = sw_com.geometry_snapshot(doc)
-    kinds = {}
-    if name:
-        # 用 core 的 tree_items（已验证稳定）；本包 _tree_items 在拔模之后偶发取不到名字。
-        for n, k, _f in sw_com.tree_items(doc):
-            if str(n).strip() == name.strip():
-                kinds[n] = k
-    if name and kinds.get(name, "") not in ("Draft", ""):
-        raise sw_com.SwError("DRAFT_FAILED：建出的特征 %s 类型是 %s，不是拔模"
-                             % (name, kinds.get(name)))
-
-    return {
-        "ok": True,
-        "op": "draft",
-        "angleDeg": angle_deg,
-        "neutral": neutral,
-        "flip": flip,
-        "propType": prop_type,
-        "selected": selected,
-        "facesDrafted": len(targets),
-        "feature": name,
-        "featureType": kinds.get(name),
-        "volumeMm3": snap.get("volume_mm3"),
-        "bboxMm": snap.get("bbox"),
-        "message": "拔模 %s° 已做：中性面 %s，%d 张面，特征 %s"
-                   % (angle_deg, neutral, len(targets), name or "?"),
-    }
+    return draft_impl.run(
+        args,
+        _clear_selection=_clear_selection,
+        _draft_faces=_draft_faces,
+        _face_by_dir=_face_by_dir,
+        _find_face=_find_face,
+        _need=_need,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        math=math,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=4c90e3e0 impl=packages/feature/py/draft_impl.py=41a99321
 
 
 # ------------------------------------------------------------ 操作：阵列
@@ -6282,84 +6030,21 @@ def feat_project_curve(args):
       face_point_mm + normal  目标面 —— 不给 sketch2 时走"草图到面"
       reverse      布尔，是否反转投影方向（只对草图到面有意义）
     """
-    doc = _target_doc(_sw(args), args)
-    src = str(_need(args, "sketch")).strip()
-    dst_sketch = str(args.get("sketch2") or "").strip()
-    point = args.get("face_point_mm")
-    if not dst_sketch and not point:
-        raise sw_com.SwError(
-            "BAD_REQUEST：要么给 sketch2（草图到草图），要么给 face_point_mm（草图到面）"
-        )
-    if dst_sketch and dst_sketch == src:
-        raise sw_com.SwError("BAD_REQUEST：sketch2 不能和 sketch 相同")
-
-    before_count = _feature_count(doc)
-    _clear_selection(doc)
-    if not _select_sketch_mark(doc, src, 0, append=False):
-        raise sw_com.SwError("SELECT_FAILED：选不中源草图 %s（名字要对得上特征树）" % src)
-
-    if dst_sketch:
-        if not _select_sketch_mark(doc, dst_sketch, 0, append=True):
-            raise sw_com.SwError("SELECT_FAILED：选不中目标草图 %s" % dst_sketch)
-        mode = "sketch2sketch"
-    else:
-        # _find_face 返回的是 dict（{"face":…, "box_mm":…, "normal":…}），不是 IFace2。
-        # 2026-12-13：早先直接把 dict 传给 _select_face，Select4/Select2 全线 AttributeError，
-        # 于是草图→面恒报 SELECT_FAILED。这里必须解包出 ["face"]。
-        found, err = _find_face(doc, point, args.get("normal"))
-        if found is None:
-            raise sw_com.SwError("NO_FACE：%s" % err)
-        face = found["face"] if isinstance(found, dict) else found
-        if not _select_face(face, append=True):
-            raise sw_com.SwError("SELECT_FAILED：选不中目标面")
-        mode = "sketch2face"
-
-    selected = int(sw_com._value(doc.SelectionManager, "GetSelectedObjectCount2", -1) or 0)
-    try:
-        feat = sw_com._value(doc, "InsertProjectedSketch2",
-                             1 if args.get("reverse") else 0)
-    except Exception as exc:  # noqa: BLE001
-        raise sw_com.SwError(
-            "PROJECT_FAILED：InsertProjectedSketch2 调用失败（%s）" % exc
-        ) from exc
-    # 2026-12-13 实测：InsertProjectedSketch2 的**返回值不可信**——曲线建成时也可能返回
-    # None（probe2 即如此），反过来也出现过 CDispatch。所以成败只认特征树：
-    # 增量 ≥1 且末特征不是草图/轮廓（本机投影曲线是「曲线1」/`RefCurve`）。
-    # 返回值仅用来回填名字。reverse=true 静默不建特征时，增量 0 → 照常抛 PROJECT_FAILED。
-    after_count = _feature_count(doc)
-    name, kind = _last_feature_info(doc)
-    if feat is not None:
-        try:
-            name = str(sw_com._value(feat, "Name")) or name
-        except Exception:  # noqa: BLE001
-            pass
-    grew = (before_count is not None and after_count is not None
-            and after_count > before_count)
-    if not grew or kind in ("Sketch", "ProfileFeature"):
-        raise sw_com.SwError(
-            "PROJECT_FAILED：没生成投影曲线（特征数 %s → %s，末特征 %s/%s，选择集 %d 个对象；"
-            "草图到面时 reverse 反向后会落空，两草图求交时轮廓必须真的相交）"
-            % (before_count, after_count, name or "空", kind or "?", selected)
-        )
-
-    snap = _geom_snapshot(doc)
-    return {
-        "ok": True,
-        "op": "project_curve",
-        "mode": mode,
-        "sketch": src,
-        "sketch2": dst_sketch or None,
-        "selected": selected,
-        "feature": name,
-        "featureType": kind,
-        "featureCountBefore": before_count,
-        "featureCountAfter": after_count,
-        "volumeMm3": snap.get("volume_mm3"),
-        "bboxMm": snap.get("bbox"),
-        "message": "投影曲线 %s 已生成（%s，选择集 %d 个对象，类型 %s）"
-                   % (name or "?", "两草图求交" if mode == "sketch2sketch" else "草图投到面",
-                      selected, kind or "?"),
-    }
+    return project_curve_impl.run(
+        args,
+        _clear_selection=_clear_selection,
+        _feature_count=_feature_count,
+        _find_face=_find_face,
+        _geom_snapshot=_geom_snapshot,
+        _last_feature_info=_last_feature_info,
+        _need=_need,
+        _select_face=_select_face,
+        _select_sketch_mark=_select_sketch_mark,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=45559d04 impl=packages/feature/py/project_curve_impl.py=b2da097c
 
 
 def _promote_construction_segments(doc, sketch_name):
@@ -6431,122 +6116,22 @@ def feat_split_line(args):
                     保持构造），再创建投影分割线；原草图会保留普通几何状态，
                     否则后续重建分割线会失效。
     """
-    doc = _target_doc(_sw(args), args)
-    src = str(_need(args, "sketch")).strip()
-    specs = args.get("faces") or []
-    if not specs:
-        raise sw_com.SwError("BAD_REQUEST：faces 不能为空（每项给 point_mm，可带 normal）")
-    directional = bool(args.get("directional", False))
-    flip = bool(args.get("flip", False))
-    include_construction = bool(
-        sw_com.arg(args, "includeConstruction", False)
-        or sw_com.arg(args, "projectConstruction", False)
+    return split_line_impl.run(
+        args,
+        _body_faces=_body_faces,
+        _clear_selection=_clear_selection,
+        _feature_count=_feature_count,
+        _find_face=_find_face,
+        _geom_snapshot=_geom_snapshot,
+        _last_feature_info=_last_feature_info,
+        _need=_need,
+        _promote_construction_segments=_promote_construction_segments,
+        _select_sketch_mark=_select_sketch_mark,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        sw_com=sw_com,
     )
-
-    faces_before = len(_body_faces(doc, include_surfaces=True))
-    before_count = _feature_count(doc)
-    before_names = set()
-    cursor = sw_com._value(doc, "FirstFeature")
-    while cursor is not None:
-        before_names.add(str(sw_com._value(cursor, "Name")))
-        cursor = sw_com._value(cursor, "GetNextFeature")
-    _clear_selection(doc)
-
-    promoted, skipped_centerlines = [], []
-    if include_construction:
-        promoted, skipped_centerlines = _promote_construction_segments(doc, src)
-        _clear_selection(doc)
-
-    if not _select_sketch_mark(doc, src, 4, append=False):
-        raise sw_com.SwError("SELECT_FAILED：选不中草图 %s（或没能带上 Mark=4）" % src)
-
-    picked = 0
-    methods = []
-    for index, spec in enumerate(specs, start=1):
-        if isinstance(spec, dict):
-            point, normal = spec.get("point_mm"), spec.get("normal")
-        else:
-            point, normal = spec, None
-        found, err = _find_face(doc, point, normal, include_surfaces=True)
-        if found is None:
-            raise sw_com.SwError("NO_FACE：第 %d 个目标面找不到（%s）" % (index, err))
-        # 同 feat_project_curve：_find_face 返回 dict，必须解包成 IFace2。
-        # 早先这里把 dict 当面用，Select2 抛 AttributeError 被吞掉，等于**永远**走射线兜底
-        # （回包 methods 恒为 SelectByRay 就是这个原因），掩盖了类型错误。
-        face = found["face"] if isinstance(found, dict) else found
-        # 仍必须 Mark=1，而 Select4 没有 mark 参数，所以主路径仍是 Select2(Append, 1)；
-        # 本机 2026-12-13 实测它对箱体面返回 False，射线后备（第 10 参带 Mark）是实际可用路径。
-        ok = False
-        method = ""
-        try:
-            ok = bool(face.Select2(True, 1))
-            method = "Select2"
-        except Exception:  # noqa: BLE001
-            ok = False
-        if not ok and point:
-            ok = sw_com._pick_by_ray(doc, point, type_wanted=2,
-                                     append=True, mark=1)
-            method = "SelectByRay"
-        if not ok:
-            raise sw_com.SwError("SELECT_FAILED：第 %d 个目标面选不中（Mark=1）" % index)
-        methods.append(method)
-        picked += 1
-
-    try:
-        sw_com._value(doc, "InsertSplitLineProject", directional, flip)
-    except Exception as exc:  # noqa: BLE001
-        raise sw_com.SwError(
-            "SPLIT_FAILED：InsertSplitLineProject 调用失败（%s）" % exc
-        ) from exc
-
-    faces_after = len(_body_faces(doc, include_surfaces=True))
-    after_count = _feature_count(doc)
-    name, kind = _last_feature_info(doc)
-    # InsertSplitLineProject 是 void，GetLastFeatureAdded 在部分版本会指到旧草图；
-    # 以特征树新增项为准。
-    cursor = sw_com._value(doc, "FirstFeature")
-    while cursor is not None:
-        nm = str(sw_com._value(cursor, "Name"))
-        if nm not in before_names:
-            name = nm
-            try:
-                kind = str(sw_com._value(cursor, "GetTypeName2"))
-            except Exception:  # noqa: BLE001
-                pass
-        cursor = sw_com._value(cursor, "GetNextFeature")
-    grew = faces_after > faces_before
-    if not grew and not (before_count is not None and after_count is not None
-                         and after_count > before_count):
-        raise sw_com.SwError(
-            "SPLIT_FAILED：没生成分割线（草图 mark4 + %d 张面 mark1；"
-            "草图轮廓要压在面上，且面要在投影方向的可达范围内）" % picked
-        )
-
-    snap = _geom_snapshot(doc)
-    return {
-        "ok": True,
-        "op": "split_line",
-        "sketch": src,
-        "faces": picked,
-        "selectMethods": methods,
-        "directional": directional,
-        "flip": flip,
-        "includeConstruction": include_construction,
-        "promotedConstructionSegments": promoted,
-        "promotedConstructionCount": len(promoted),
-        "skippedCenterlines": skipped_centerlines,
-        "feature": name,
-        "featureType": kind,
-        "facesBefore": faces_before,
-        "facesAfter": faces_after,
-        "featureCountBefore": before_count,
-        "featureCountAfter": after_count,
-        "volumeMm3": snap.get("volume_mm3"),
-        "message": "分割线 %s 已生成：%d 张面参与，面数 %d → %d%s"
-                   % (name or "?", picked, faces_before, faces_after,
-                      "；已把 %d 段构造几何转为普通几何" % len(promoted)
-                      if promoted else ""),
-    }
+    # 2027-01-01 已进行优化 fp=85abf57f impl=packages/feature/py/split_line_impl.py=93931478
 
 
 def feat_dome(args):
