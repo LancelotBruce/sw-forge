@@ -44,6 +44,8 @@ import fillet_impl
 import project_curve_impl
 import draft_impl
 import split_line_impl
+import feat_flex_impl
+import feat_move_body_impl
 
 try:  # T30：筋材料侧预检要用 core 的射线采样（同仓 core/py 在 sys.path 上）
     import sw_feature as _sw_feature
@@ -6283,202 +6285,23 @@ def feat_flex(args):
     传 all_bodies=true 或 body_indices=[0,1,...] 时把所有选中实体一起选入同一个
     Flex 特征，一次扭曲成型，回包 affectedBodies / multiBody 如实标明。
     """
-    doc = _target_doc(_sw(args), args)
-    kind = str(args.get("type") or "bend").strip().lower()
-    if kind not in _FLEX_TYPES:
-        raise sw_com.SwError("BAD_REQUEST：type 只认 %s（收到 %r）" % ("/".join(_FLEX_TYPES), kind))
-    if args.get("angle_deg") is None:
-        raise sw_com.SwError("BAD_REQUEST：缺 angle_deg（度）")
-    try:
-        angle_deg = float(args.get("angle_deg"))
-    except Exception as exc:  # noqa: BLE001
-        raise sw_com.SwError("BAD_REQUEST：angle_deg 必须是数字") from exc
-    if abs(angle_deg) < 1e-9:
-        raise sw_com.SwError("BAD_REQUEST：angle_deg 不能为 0（SW 不会建特征）")
-
-    rot = _vec3_unit(_vec3_arg(args.get("bend_axis"), (1.0, 0.0, 0.0), "bend_axis"), "bend_axis")
-    tan = _vec3_unit(_vec3_arg(args.get("twist_axis"), (0.0, 0.0, 1.0), "twist_axis"), "twist_axis")
-    if abs(sum(rot[i] * tan[i] for i in range(3))) > 0.999:
-        raise sw_com.SwError("BAD_REQUEST：bend_axis 与 twist_axis 不能平行（要正交，第三轴 = cross）")
-    rad = _vec3_unit([
-        rot[1] * tan[2] - rot[2] * tan[1],
-        rot[2] * tan[0] - rot[0] * tan[2],
-        rot[0] * tan[1] - rot[1] * tan[0],
-    ], "rad（bend_axis × twist_axis）")
-
-    before_snap = _geom_snapshot(doc)
-    box = before_snap.get("bbox") or {}
-    bmin, bmax = box.get("min_mm"), box.get("max_mm")
-    if not bmin or not bmax:
-        raise sw_com.SwError("NO_BODY：没有实体或量不到包围盒，Flex 无从下手")
-
-    if args.get("pivot_mm") is None:
-        pivot = [(bmin[i] + bmax[i]) / 2.0 for i in range(3)]
-    else:
-        pivot = _vec3_arg(args.get("pivot_mm"), None, "pivot_mm")
-
-    bodies = sw_com._value(doc, "GetBodies2", 0, True) or []
-    if not bodies:
-        raise sw_com.SwError("NO_BODY：活动文档没有实体体（GetBodies2 为空）")
-    body_count = len(bodies)
-    raw_indices = args.get("body_indices")
-    all_bodies = bool(args.get("all_bodies", args.get("all", False)))
-    if all_bodies and raw_indices not in (None, "", []):
-        raise sw_com.SwError("BAD_REQUEST：all_bodies=true 与 body_indices 二选一，不要同时传")
-    if all_bodies:
-        selected_indices = list(range(body_count))
-    elif raw_indices not in (None, "", []):
-        if isinstance(raw_indices, (int, str)):
-            raw_indices = [raw_indices]
-        try:
-            selected_indices = []
-            for value in raw_indices:
-                idx = int(value)
-                if idx < 0 or idx >= body_count:
-                    raise IndexError(idx)
-                if idx not in selected_indices:
-                    selected_indices.append(idx)
-        except Exception as exc:  # noqa: BLE001
-            raise sw_com.SwError(
-                "BAD_REQUEST：body_indices 必须是 0..%d 的整数索引列表（收到 %r）"
-                % (body_count - 1, args.get("body_indices"))) from exc
-        if not selected_indices:
-            raise sw_com.SwError("BAD_REQUEST：body_indices 不能为空")
-    else:
-        selected_indices = [0]
-
-    # 自动修剪值 = 选中实体沿 twist_axis 两侧到 pivot 的**精确**距离（mm）。
-    # 优先用 IBody2.GetExtremePoint(±tan) 取真实极值点（返回米，精度 1e-15）；
-    # GetPartBox 的包围盒会虚胖 ~0.0002mm（扭曲后 1000 → 1000.0002），拿它算 trim 会偏。
-    # 实测 bend 360° 对修剪面位置极敏感：trim=500 正常（V 405453.66，bbox 363.12×80.85×383.03
-    # = 模板值）；bbox 派生的 500.0001 也能出体积但 bbox 变成 363.63×81.81×383.68；
-    # 499.9999 / 500.001 → 质量属性全 0 的坏壳（面还在、面积 172241）；500.01 → 0；499.5 → 404628.7。
-    # 所以自动值必须精确落在实体端面上，不内收也不外扩。
-    neg_mm = pos_mm = None
-    try:
-        seq = []
-        for s in (-1.0, 1.0):
-            best_proj = None
-            for body_idx in selected_indices:
-                res = bodies[body_idx].GetExtremePoint(s * tan[0], s * tan[1], s * tan[2])
-                if not res or not res[0]:
-                    raise ValueError("body[%d].GetExtremePoint 返回 %r" % (body_idx, res))
-                proj = (
-                    (res[1] - pivot[0] * MM) * tan[0]
-                    + (res[2] - pivot[1] * MM) * tan[1]
-                    + (res[3] - pivot[2] * MM) * tan[2]
-                )
-                if best_proj is None or (s < 0 and proj < best_proj) or (s > 0 and proj > best_proj):
-                    best_proj = proj
-            seq.append(best_proj)
-        # seq 是米；MM = mm→m（0.001），反向换算要 /MM
-        neg_mm, pos_mm = -seq[0] / MM, seq[1] / MM
-    except Exception:  # noqa: BLE001
-        neg_mm = pos_mm = None
-    if neg_mm is None or pos_mm is None:
-        # 兜底：GetExtremePoint 不可用时退回包围盒 8 角点投影极值（略虚胖，bend 可能出坏壳，回包会带 warning）
-        proj = []
-        for cx in (bmin[0], bmax[0]):
-            for cy in (bmin[1], bmax[1]):
-                for cz in (bmin[2], bmax[2]):
-                    proj.append(
-                        (cx - pivot[0]) * tan[0] + (cy - pivot[1]) * tan[1] + (cz - pivot[2]) * tan[2]
-                    )
-        neg_mm = -min(proj)
-        pos_mm = max(proj)
-    if neg_mm <= 1e-6 or pos_mm <= 1e-6:
-        raise sw_com.SwError(
-            "BAD_REQUEST：pivot 落在实体边界上或实体全在一侧，自动修剪距离无效；"
-            "请给 pivot_mm（实体中间）或显式传 left_trim_mm / right_trim_mm")
-    left_mm = float(args.get("left_trim_mm")) if args.get("left_trim_mm") is not None else neg_mm
-    right_mm = float(args.get("right_trim_mm")) if args.get("right_trim_mm") is not None else pos_mm
-    if left_mm <= 0 or right_mm <= 0:
-        raise sw_com.SwError(
-            "BAD_REQUEST：left_trim_mm / right_trim_mm 必须是正数（修剪面到三重轴原点的距离，毫米；"
-            "传 0 或负数 SW 直接返回 None）")
-
-    feature_before = _feature_count(doc)
-    _clear_selection(doc)
-    failed_index = None
-    for order, body_idx in enumerate(selected_indices):
-        try:
-            selected = bool(bodies[body_idx].Select(order > 0, 1))
-        except Exception:  # noqa: BLE001
-            selected = False
-        if not selected:
-            failed_index = body_idx
-            break
-    if failed_index is not None:
-        _clear_selection(doc)
-        raise sw_com.SwError(
-            "SELECT_FAILED：选不中实体 body[%d]（body.Select(appended, 1) 返回 False；"
-            "请求索引 %s）" % (failed_index, selected_indices))
-
-    angle_rad = math.radians(angle_deg)
-    try:
-        feat = sw_com._value(
-            doc.FeatureManager, "InsertFlexFeature",
-            rot[0], rot[1], rot[2], tan[0], tan[1], tan[2], rad[0], rad[1], rad[2],
-            angle_rad,
-            pivot[0] * MM, pivot[1] * MM, pivot[2] * MM,
-            _FLEX_TYPES[kind],
-            left_mm * MM, right_mm * MM,
-            bool(args.get("hard_edges", True)),
-        )
-    except Exception as exc:  # noqa: BLE001
-        raise sw_com.SwError("FLEX_FAILED：InsertFlexFeature 抛异常（%s）" % exc) from exc
-    _clear_selection(doc)
-    try:
-        doc.ForceRebuild3(False)
-    except Exception:  # noqa: BLE001
-        pass
-
-    feature_after = _feature_count(doc)
-    name, ftype = _last_feature_info(doc)
-    snap = _geom_snapshot(doc)
-    grew = (feature_before is not None and feature_after is not None
-            and feature_after > feature_before)
-    if feat is None or (not grew and ftype != "Bending"):
-        raise sw_com.SwError(
-            "FLEX_FAILED：InsertFlexFeature 没建出特征（返回 %s，特征树 %s → %s，最后特征 %s/%s）。"
-            "多半是修剪距离落到同一侧/为 0，或者两个轴算出来退化"
-            % ("None" if feat is None else "对象", feature_before, feature_after, name, ftype))
-
-    after_vol = snap.get("volume_mm3")
-    before_vol = before_snap.get("volume_mm3")
-    warning = None
-    if before_vol and (not after_vol or after_vol <= 0):
-        warning = ("变形后质量属性为 0（实体面还在但质量属性算不出来，多半是修剪面没落在实体端面、"
-                   "变形后自交成坏壳）——请核对 left_trim_mm / right_trim_mm 与 pivot_mm")
-    after_box = (snap.get("bbox") or {}).get("size_mm")
-    return {
-        "ok": True,
-        "op": "flex",
-        "flexType": kind,
-        "flexLabel": _FLEX_LABEL[kind],
-        "feature": name,
-        "featureType": ftype,
-        "angleDeg": angle_deg,
-        "axes": {"bend": [round(c, 6) for c in rot],
-                 "twist": [round(c, 6) for c in tan],
-                 "third": [round(c, 6) for c in rad]},
-        "pivotMm": [round(c, 4) for c in pivot],
-        "trimMm": {"left": round(left_mm, 4), "right": round(right_mm, 4)},
-        "hardEdges": bool(args.get("hard_edges", True)),
-        "affectedBodies": selected_indices,
-        "bodyCount": body_count,
-        "multiBody": len(selected_indices) > 1,
-        "featureCountBefore": feature_before,
-        "featureCountAfter": feature_after,
-        "volumeBeforeMm3": before_vol,
-        "volumeMm3": after_vol,
-        "bboxBeforeMm": box.get("size_mm"),
-        "bboxAfterMm": after_box,
-        "warning": warning,
-        "message": "Flex %s %.4g° 已生成：%s（%s）%s" % (
-            _FLEX_LABEL[kind], angle_deg, name or "?", ftype or "?",
-            ("；⚠ " + warning) if warning else ""),
-    }
+    return feat_flex_impl.run(
+        args,
+        MM=MM,
+        _FLEX_LABEL=_FLEX_LABEL,
+        _FLEX_TYPES=_FLEX_TYPES,
+        _clear_selection=_clear_selection,
+        _feature_count=_feature_count,
+        _geom_snapshot=_geom_snapshot,
+        _last_feature_info=_last_feature_info,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        _vec3_arg=_vec3_arg,
+        _vec3_unit=_vec3_unit,
+        math=math,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=fd65383f impl=packages/feature/py/feat_flex_impl.py=1e27603e deps=dc852113
 
 
 # ------------------------------------------------------------ 操作：实体变换（移动 / 复制实体）
@@ -6689,175 +6512,23 @@ def feat_move_body(args):
       pivot_mm      旋转中心 [x,y,z]（mm），省略=所选实体包围盒中心
       doc           目标文档（必填，文档守卫）
     """
-    doc = _target_doc(_sw(args), args)
-    bodies = sw_com._value(doc, "GetBodies2", 0, True) or []
-    bodies = list(bodies)
-    if not bodies:
-        raise sw_com.SwError("NO_BODY：活动文档没有实体体（GetBodies2 为空）")
-
-    spec = _parse_move_body_request(args, len(bodies))
-    selected_bodies = [bodies[i] for i in spec["body_indices"]]
-    pivot = None
-    if spec["mode"] == "rotate":
-        pivot = spec["rotation"]["pivot_mm"]
-        if pivot is None:
-            pivot = _bodies_bbox_center_mm(selected_bodies)
-            if pivot is None:
-                raise sw_com.SwError("NO_BODY_BOX：读不到所选实体包围盒，请显式给 pivot_mm")
-        spec["rotation"]["pivot_mm"] = pivot
-
-    before_snap = _geom_snapshot(doc)
-    feature_before = _feature_count(doc)
-    body_before = len(bodies)
-
-    _clear_selection(doc)
-    for n, body in enumerate(selected_bodies):
-        try:
-            ok = bool(body.Select(n > 0, 1))
-        except Exception:  # noqa: BLE001
-            ok = False
-        if not ok:
-            _clear_selection(doc)
-            raise sw_com.SwError(
-                "SELECT_FAILED：选不中第 %d 个实体（body.Select 返回 False）"
-                % (spec["body_indices"][n] + 1))
-    try:
-        selected_count = int(sw_com._value(doc.SelectionManager, "GetSelectedObjectCount2", -1) or 0)
-    except Exception:  # noqa: BLE001
-        selected_count = len(selected_bodies)
-    if selected_count != len(selected_bodies):
-        _clear_selection(doc)
-        raise sw_com.SwError(
-            "SELECT_FAILED：要求选 %d 个实体，选择集实际 %d 个"
-            % (len(selected_bodies), selected_count))
-
-    is_copy = spec["action"] == "copy"
-    num_copies = spec["copies"] if is_copy else 1
-    try:
-        if spec["mode"] == "translate":
-            dx, dy, dz = [v * MM for v in spec["translate_mm"]]
-            feat = sw_com._value(
-                doc.FeatureManager, "InsertMoveCopyBody2",
-                dx, dy, dz, 0.0,
-                0.0, 0.0, 0.0,
-                0.0, 0.0, 0.0,
-                is_copy, num_copies,
-            )
-        else:
-            axis = spec["rotation"]["axis"]
-            a, b, c = _axis_angle_to_sw_rotation(axis, math.radians(spec["rotation"]["angle_deg"]))
-            px, py, pz = [v * MM for v in pivot]
-            feat = sw_com._value(
-                doc.FeatureManager, "InsertMoveCopyBody2",
-                0.0, 0.0, 0.0, 0.0,
-                px, py, pz,
-                a, b, c,
-                is_copy, num_copies,
-            )
-    except Exception as exc:  # noqa: BLE001
-        _clear_selection(doc)
-        raise sw_com.SwError("MOVE_BODY_FAILED：InsertMoveCopyBody2 调用失败（%s）" % exc) from exc
-    _clear_selection(doc)
-    try:
-        doc.ForceRebuild3(False)
-    except Exception:  # noqa: BLE001
-        pass
-
-    feature_after = _feature_count(doc)
-    name, ftype = _last_feature_info(doc)
-    if feat is not None:
-        try:
-            name = str(sw_com._value(feat, "Name")) or name
-        except Exception:  # noqa: BLE001
-            pass
-    after_bodies = list(sw_com._value(doc, "GetBodies2", 0, True) or [])
-    body_after = len(after_bodies)
-    expected_bodies = body_before + (len(selected_bodies) * num_copies if is_copy else 0)
-    grew = (feature_before is not None and feature_after is not None
-            and feature_after > feature_before)
-    if feat is None or (not grew and ftype != "MoveCopyBody"):
-        raise sw_com.SwError(
-            "MOVE_BODY_FAILED：InsertMoveCopyBody2 没建出特征（返回 %s，特征树 %s → %s，"
-            "最后特征 %s/%s，实体数 %d → %d）"
-            % ("None" if feat is None else "对象", feature_before, feature_after,
-               name or "空", ftype or "?", body_before, body_after))
-    if body_after != expected_bodies:
-        raise sw_com.SwError(
-            "MOVE_BODY_FAILED：实体数不符（操作前 %d，期望 %d，实际 %d；"
-            "action=%s copies=%d 选中 %d 个；特征 %s/%s）"
-            % (body_before, expected_bodies, body_after, spec["action"], num_copies,
-               len(selected_bodies), name or "?", ftype or "?"))
-
-    after_snap = _geom_snapshot(doc)
-    before_vol = before_snap.get("volume_mm3")
-    after_vol = after_snap.get("volume_mm3")
-    warning = None
-    if not is_copy and spec["mode"] == "translate" and before_vol and after_vol is not None:
-        if after_vol <= 0 or abs(after_vol - before_vol) / max(abs(before_vol), 1e-9) > 0.005:
-            warning = "平移后体积变化超过 0.5%，请核对是否只选中了预期实体"
-    if not is_copy and spec["mode"] == "rotate" and before_vol and after_vol is not None:
-        if after_vol <= 0 or abs(after_vol - before_vol) / max(abs(before_vol), 1e-9) > 0.005:
-            warning = "旋转后体积变化超过 0.5%，请核对旋转结果"
-    if is_copy and before_vol and after_vol is not None and after_vol <= before_vol:
-        warning = "复制后总体积没有增加，请核对实体数/质量属性"
-
-    spatial_report = _move_body_pose_readback(
-        before_snap, after_snap, spec, is_copy,
-        len(selected_bodies), body_before)
-    if spatial_report is not None and not spatial_report["verified"]:
-        pose_warning = (
-            "刚体位移回读偏差 %.3f mm（容差 %.2f mm），请核对移动/旋转是否生效"
-            % (spatial_report["readback"]["maxErrorMm"],
-               spatial_report["readback"]["toleranceMm"]))
-        warning = (warning + "；" + pose_warning) if warning else pose_warning
-    bbox_before = (before_snap.get("bbox") or {}).get("size_mm")
-    bbox_after = (after_snap.get("bbox") or {}).get("size_mm")
-    out = {
-        "ok": True,
-        "op": "move_body",
-        "action": spec["action"],
-        "mode": spec["mode"],
-        "feature": name,
-        "featureType": ftype,
-        "bodyIndices": [i + 1 for i in spec["body_indices"]],
-        "bodyCountBefore": body_before,
-        "bodyCountAfter": body_after,
-        "copies": num_copies if is_copy else 0,
-        "featureCountBefore": feature_before,
-        "featureCountAfter": feature_after,
-        "volumeBeforeMm3": before_vol,
-        "volumeMm3": after_vol,
-        "centerBeforeMm": before_snap.get("center_mm"),
-        "centerAfterMm": after_snap.get("center_mm"),
-        "bboxBeforeMm": bbox_before,
-        "bboxAfterMm": bbox_after,
-        "spatial": spatial_report,
-        "warning": warning,
-    }
-    if spec["mode"] == "translate":
-        out["translationMm"] = [round(v, 6) for v in spec["translate_mm"]]
-        msg = "复制实体（平移）完成：平移 [%s] mm" if is_copy else "实体移动完成：平移 [%s] mm"
-        msg = msg % ", ".join("%.4g" % v for v in spec["translate_mm"])
-    else:
-        rot = spec["rotation"]
-        out["rotation"] = {
-            "axis": [round(v, 6) for v in rot["axis"]],
-            "angleDeg": rot["angle_deg"],
-            "pivotMm": [round(v, 4) for v in rot["pivot_mm"]],
-        }
-        msg = ("复制实体（旋转）完成：绕 [%s] 右手旋转 %.4g°（中心 %s mm）" if is_copy
-               else "实体旋转完成：绕 [%s] 右手旋转 %.4g°（中心 %s mm）")
-        msg = msg % (
-            ", ".join("%.4g" % v for v in rot["axis"]),
-            rot["angle_deg"],
-            ", ".join("%.4g" % v for v in rot["pivot_mm"]))
-    if is_copy:
-        msg += "，生成 %d 份副本，实体数 %d → %d" % (num_copies, body_before, body_after)
-    msg += "（特征 %s/%s）" % (name or "?", ftype or "?")
-    out["message"] = msg
-    if warning:
-        out["message"] += "；⚠ " + warning
-    return out
+    return feat_move_body_impl.run(
+        args,
+        MM=MM,
+        _axis_angle_to_sw_rotation=_axis_angle_to_sw_rotation,
+        _bodies_bbox_center_mm=_bodies_bbox_center_mm,
+        _clear_selection=_clear_selection,
+        _feature_count=_feature_count,
+        _geom_snapshot=_geom_snapshot,
+        _last_feature_info=_last_feature_info,
+        _move_body_pose_readback=_move_body_pose_readback,
+        _parse_move_body_request=_parse_move_body_request,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        math=math,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=62efa761 impl=packages/feature/py/feat_move_body_impl.py=e8be4282 deps=36efaf9c
 
 
 # ------------------------------------------------------------ 操作：删特征 / 删实体
