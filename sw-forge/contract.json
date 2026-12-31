@@ -2,8 +2,8 @@
   "schema": "sw-forge-contract/1",
   "note": "由 scripts/contract.py 从代码扫描生成，勿手改；改 op/工具后跑 python scripts/contract.py --sync",
   "counts": {
-    "tools": 107,
-    "ops": 153,
+    "tools": 108,
+    "ops": 154,
     "mcpTools": 3,
     "opOnly": 46,
     "byPackage": {
@@ -28,8 +28,8 @@
         "ops": 5
       },
       "drawing": {
-        "tools": 20,
-        "ops": 19
+        "tools": 21,
+        "ops": 20
       },
       "sheetmetal": {
         "tools": 1,
@@ -351,6 +351,19 @@
       ],
       "support": {
         "level": "stable"
+      }
+    },
+    {
+      "name": "sw_dwg_tech_requirements",
+      "package": "drawing",
+      "file": "packages/drawing/lib/tools/drawing.js",
+      "ops": [
+        "drawing_tech_requirements"
+      ],
+      "support": {
+        "level": "beta",
+        "reason": "2026-12-31 新增技术要求块工具（T29 模板），离线回归通过，实机待验证",
+        "since": "0.2.6"
       }
     },
     {
@@ -1665,9 +1678,20 @@
       "name": "drawing_section",
       "package": "drawing",
       "file": "packages/drawing/py/ops_drawing.py",
-      "doc": "在父视图上画剖切线并生成剖视图。",
+      "doc": "在父视图上画剖切线并生成剖视图（含 list/delete 与安全回滚）。",
       "support": {
         "level": "stable"
+      }
+    },
+    {
+      "name": "drawing_tech_requirements",
+      "package": "drawing",
+      "file": "packages/drawing/py/ops_drawing.py",
+      "doc": "工程图技术要求块：T29 模板渲染 → InsertNote 写入 → 回读逐行闭环。",
+      "support": {
+        "level": "beta",
+        "reason": "2026-12-31 新增技术要求块：T29 模板渲染 + InsertNote 写入 + 逐行回读闭环，离线回归通过，实机待验证",
+        "since": "0.2.6"
       }
     },
     {
@@ -2758,21 +2782,21 @@
     "counts": {
       "tools": {
         "stable": 91,
-        "beta": 16,
+        "beta": 17,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
         "stable": 121,
-        "beta": 31,
+        "beta": 32,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
         "stable": 212,
-        "beta": 47,
+        "beta": 49,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
@@ -2813,6 +2837,11 @@
         "level": "beta",
         "reason": "P10 永久删文档：confirm=true 门控，仅删已保存且已关闭（或 close=true 关闭并回读）的 .sldprt/.sldasm/.slddrw，拒绝脏文档/文件锁/非原生类型；离线回归通过，SolidWorks 打开文档关闭路径实机待验收",
         "since": "0.2.7"
+      },
+      "drawing_tech_requirements": {
+        "level": "beta",
+        "reason": "2026-12-31 新增技术要求块：T29 模板渲染 + InsertNote 写入 + 逐行回读闭环，离线回归通过，实机待验证",
+        "since": "0.2.6"
       },
       "dwg_balloon": {
         "level": "beta",
@@ -2942,6 +2971,11 @@
         "level": "beta",
         "reason": "2026-12-29 新增手工补球标，行星齿轮箱总装实机验证"
       },
+      "sw_dwg_tech_requirements": {
+        "level": "beta",
+        "reason": "2026-12-31 新增技术要求块工具（T29 模板），离线回归通过，实机待验证",
+        "since": "0.2.6"
+      },
       "sw_feat_edit_feature": {
         "level": "beta",
         "reason": "统一编辑仅支持已接入的标量策略；圆角/倒角/拉伸/旋转/拔模/阵列/圆顶/螺旋线/异型孔/扫描/扫描切除/钣金基体法兰厚度/旋转曲面角度等已接入，镜像/分割线/投影曲线/放样/弯曲（Bending）等非标量特征返回删除重建指引，其他钣金/曲面特征明确拒绝",
@@ -3023,8 +3057,8 @@
     "source": "packages/core/py/capability_domains.py",
     "counts": {
       "domains": 14,
-      "opsCovered": 153,
-      "opsTotal": 153
+      "opsCovered": 154,
+      "opsTotal": 154
     },
     "items": [
       {
@@ -3201,7 +3235,7 @@
       {
         "name": "工程图",
         "desc": "工程图视图/标注/公差/粗糙度/明细表/图框标题栏/评审与导出",
-        "opCount": 20,
+        "opCount": 21,
         "packages": [
           "core",
           "drawing"
@@ -3227,6 +3261,7 @@
           "drawing_review",
           "drawing_roughness",
           "drawing_section",
+          "drawing_tech_requirements",
           "drawing_title",
           "drawing_tolerance",
           "dwg_balloon",
@@ -3412,8 +3447,8 @@
   "opSemantics": {
     "source": "packages/core/py/op_semantics.py",
     "counts": {
-      "covered": 14,
-      "opsTotal": 153,
+      "covered": 15,
+      "opsTotal": 154,
       "undocumented": 139
     },
     "items": [
@@ -3490,6 +3525,29 @@
         "returns": [],
         "rollback": "op",
         "idempotent": "no"
+      },
+      {
+        "op": "drawing_tech_requirements",
+        "domain": "工程图",
+        "summary": "工程图技术要求块：T29 模板渲染（general/machining）、InsertNote 写入并逐行回读闭环，支持 check/list/delete。",
+        "paramCount": 15,
+        "returns": [
+          "ok",
+          "action",
+          "name",
+          "view",
+          "expectedLines",
+          "readback",
+          "matched",
+          "template",
+          "templateStatus",
+          "issues",
+          "replaced",
+          "removed",
+          "technicalCount"
+        ],
+        "rollback": "op",
+        "idempotent": "conditional"
       },
       {
         "op": "export",
@@ -3578,7 +3636,7 @@
     "counts": {
       "generic": 27,
       "business": 22,
-      "data": 7,
+      "data": 8,
       "pkgInit": 1,
       "businessBaseline": 22
     },
@@ -3697,6 +3755,11 @@
         "name": "drawing_structure_diff",
         "category": "business",
         "note": "图纸结构差异比对"
+      },
+      {
+        "name": "drawing_tech_template",
+        "category": "data",
+        "note": "技术要求模板/尺寸链纯离线规则（零 COM）"
       },
       {
         "name": "dxf_svg",

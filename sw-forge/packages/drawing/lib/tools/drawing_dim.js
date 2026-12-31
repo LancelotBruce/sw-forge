@@ -106,7 +106,7 @@ export function makeDrawingDimTools({ call }) {
               type: 'object',
               properties: {
                 view: { type: 'string', description: '目标模型视图名。' },
-                a: { type: 'object', description: '第一条实体：{"type":"EDGE","index":N} 或 {"pointMm":[x,y],"radiusMm":R}。' },
+                a: { type: 'object', description: '第一条实体：{"type":"EDGE","index":N}、{"pointMm":[x,y],"radiusMm":R}，或显式 {"circle":{"centerMm":[x,y],"radiusMm":R}} / {"edge":{"index":N}} / {"edge":{"pointMm":[x,y]}}。' },
                 b: { type: 'object', description: '第二条实体（diameter/radius 不需要）。' },
                 kind: { type: 'string', description: 'auto / horizontal / vertical / diameter / radius。' },
                 textMm: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 },
@@ -126,7 +126,7 @@ export function makeDrawingDimTools({ call }) {
           view: { type: 'string', description: '目标模型视图名。省略 = 第一个模型视图。' },
           a: {
             type: 'object',
-            description: '第一条实体：{"type":"EDGE","index":N} 或 {"pointMm":[x,y]}（图纸 mm）；同径整圆/多孔加 radiusMm:R 过滤（容差 0.15 mm）。',
+            description: '第一条实体：{"type":"EDGE","index":N} 或 {"pointMm":[x,y]}（图纸 mm）；同径整圆/多孔加 radiusMm:R 过滤（容差 0.15 mm），也可用显式 circle/edge 选择器。',
           },
           b: {
             type: 'object',
@@ -179,6 +179,17 @@ export function makeDrawingDimTools({ call }) {
             }
             for (const f of (d.failed ?? []).slice(0, 8)) {
               lines.push(`- 第${f.index + 1}项 ${f.code}: ${f.message}${f.rolledBack ? '（已回滚）' : ''}`)
+              if (Array.isArray(f.candidates) && f.candidates.length) {
+                lines.push('  最近候选：' + f.candidates.slice(0, 3).map((c) => {
+                  const r = c.radiusMm != null ? ` r=${round(c.radiusMm)}` : ''
+                  const ctr = Array.isArray(c.centerMm) ? ` 圆心(${c.centerMm[0]},${c.centerMm[1]})` : ''
+                  return `index=${c.entityIndex} dist=${round(c.distMm)}mm${r}${ctr}`
+                }).join('；'))
+                lines.push('  可改用 {"circle":{"centerMm":[x,y],"radiusMm":R}} 或 {"edge":{"index":N}} 精确选择')
+              }
+              if (f.valueMm != null && f.expectMm != null) {
+                lines.push(`  实测 ${round(f.valueMm)} mm，期望 ${round(f.expectMm)} mm，差 ${round(f.deltaMm)} mm`)
+              }
             }
             if ((d.failed ?? []).length > 8) lines.push(`…共 ${d.failed.length} 项失败，只列前 8 项`)
             if (d.stoppedEarly) lines.push('因 stopOnError 提前停止')

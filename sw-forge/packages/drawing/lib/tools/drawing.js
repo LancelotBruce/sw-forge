@@ -543,12 +543,126 @@ function checkLabel(status) {
   return status === 'skipped' ? '跳过' : (status ?? '未知')
 }
 
+/** 技术要求（T29 模板）：render/write/check/list/delete。 */
+function makeTechRequirementsTool({ call }) {
+  return defineTool({
+    name: 'sw_dwg_tech_requirements',
+    description:
+      '工程图技术要求块（T29 模板）：按 template/字段渲染编号文本，write 用 InsertNote 写入并逐行回读闭环，'
+      + 'check 对照回读（缺行/多行/顺序），list/delete 管理图面注释。'
+      + 'template 支持 general / machining（加工模板默认未注公差 GB/T 1804-m、Ra 12.5、C1、R2~R3，可被字段覆盖）；'
+      + 'write 默认 required=[generalTolerance,roughness]，缺项报 TECH_REQ_TEMPLATE_INVALID（allowIncomplete=true 可放行）。'
+      + '已有含“技术要求”的注释时默认报 TECH_NOTE_EXISTS，replaceExisting=true 先删旧再写（幂等）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['render', 'write', 'check', 'list', 'delete'],
+          description: 'write（默认）/ render / check / list / delete',
+        },
+        template: { type: 'string', description: '技术要求模板：general（默认）/ machining' },
+        generalTolerance: { type: 'string', description: '未注公差说明，如 GB/T 1804-m' },
+        roughness: { type: 'string', description: '未注表面粗糙度，如 Ra 12.5' },
+        edges: { type: 'string', description: '未注倒角/圆角合并说明（优先于 chamfer/fillet）' },
+        chamfer: { type: 'string', description: '未注倒角，如 C1' },
+        fillet: { type: 'string', description: '未注圆角，如 R2~R3' },
+        heatTreatment: { type: 'string', description: '热处理说明' },
+        surfaceTreatment: { type: 'string', description: '表面处理说明' },
+        hardness: { type: 'string', description: '硬度要求，如 45~50 HRC' },
+        material: { type: 'string', description: '材料说明' },
+        custom: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '自定义技术要求条目数组',
+        },
+        required: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '必填字段数组，默认 ["generalTolerance","roughness"]',
+        },
+        numbering: { type: 'boolean', description: '是否自动编号，默认 true' },
+        start: { type: 'integer', description: '编号起始值，默认 1' },
+        spec: { type: 'object', description: '也可整体传 spec 对象（同上述字段）' },
+        positionMm: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 2,
+          maxItems: 2,
+          description: 'write 文本块落点 [x,y]（图纸 mm，必填）',
+        },
+        charHeightMm: { type: 'number', description: 'write 注释字高 mm，默认 3.0' },
+        view: { type: 'string', description: 'write 激活的模型视图名，省略取第一个模型视图' },
+        noteName: { type: 'string', description: '指定注释名（write 查旧/delete 精确删）' },
+        replaceExisting: {
+          type: 'boolean',
+          description: 'write 时已有含“技术要求”的注释则先删旧再写，默认 false',
+        },
+        allowIncomplete: { type: 'boolean', description: '模板 required 校验失败仍写入，默认 false' },
+        allowEmpty: { type: 'boolean', description: '模板为空仍写入，默认 false' },
+        notes: { description: 'check 时直接给文本（字符串或字符串数组）；省略从工程图回读' },
+        expected: { description: 'check 时显式期望文本；省略用 spec 渲染结果' },
+        doc: { type: 'string', description: '目标图纸名或路径，留空用当前活动文档' },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 120_000,
+    async execute(args, exec) {
+      try {
+        const r = await call('drawing_tech_requirements', args, exec)
+        if (r.action === 'render') {
+          const t = r.technicalRequirements || {}
+          return { text: [`模板 ${t.template || 'general'}（${t.status || '?'}）`, t.text || ''].join('\n') }
+        }
+        if (r.action === 'list') {
+          const rows = r.notes || []
+          if (!rows.length) return { text: '当前图纸没有注释' }
+          const lines = [`图面注释 ${rows.length} 条（技术要求 ${r.technicalCount ?? 0} 条）：`]
+          for (const n of rows.slice(0, 16)) {
+            const first = String(n.text || '').split(/\r?\n/)[0]
+            lines.push(`  ${n.name} [${n.view || '?'}] ${first.slice(0, 60)}`)
+          }
+          return { text: lines.join('\n') }
+        }
+        if (r.action === 'delete') {
+          const removed = r.removed || []
+          return { text: removed.length ? `已删除注释：${removed.join('、')}` : '没有匹配的技术要求注释' }
+        }
+        if (r.action === 'check') {
+          const rb = r.readback
+          const ck = r.technicalRequirementsCheck || {}
+          const lines = [`技术要求检查：${r.status || ck.status || '?'}`]
+          if (rb) {
+            lines.push(`  回读逐行比对：${rb.matched ? '一致' : '不一致'}（缺 ${(rb.missing || []).length} / 多 ${(rb.extra || []).length}）`)
+            for (const m of (rb.missing || []).slice(0, 5)) lines.push(`  缺：${m}`)
+            for (const x of (rb.extra || []).slice(0, 5)) lines.push(`  多：${x}`)
+          }
+          lines.push(`  必填项：${Object.entries(ck.checks || {}).map(([k, v]) => `${k}=${v ? '有' : '缺'}`).join('，') || '无'}`)
+          return { text: lines.join('\n') }
+        }
+        const lines = [
+          `技术要求已写入 ${r.name}（视图 ${r.view || '?'}，${r.expectedLines?.length ?? 0} 行，字高 ${r.charHeightMm ?? '?'} mm）`,
+          `  回读逐行比对：${r.matched ? '一致' : '不一致'}（模板 ${r.template || 'general'}/${r.templateStatus || '?'}）`,
+        ]
+        if (Array.isArray(r.replaced) && r.replaced.length) lines.push(`  已替换旧注释：${r.replaced.join('、')}`)
+        for (const i of (r.issues || []).slice(0, 5)) lines.push(`  提醒：${i.message || i.code}`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  })
+}
+
 export function makeDrawingEnhanceTools({ call }) {
   return [
     makeTitleTool({ call }),
     makeAnnotateTool({ call }),
     makeSectionTool({ call }),
     makeExportTool({ call }),
+    makeTechRequirementsTool({ call }),
     makeReviewTool({ call }),
   ]
 }

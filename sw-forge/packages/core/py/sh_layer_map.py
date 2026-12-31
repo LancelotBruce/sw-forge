@@ -40,6 +40,7 @@ SH_MODULES = {
     "drawing_params": {"category": "business", "note": "图纸比例与参数折算"},
     "drawing_review": {"category": "business", "note": "图纸审查规则"},
     "drawing_structure_diff": {"category": "business", "note": "图纸结构差异比对"},
+    "drawing_tech_template": {"category": "data", "note": "技术要求模板/尺寸链纯离线规则（零 COM）"},
     "dxf_svg": {"category": "business", "note": "DXF 转矢量图"},
     "export_pack": {"category": "business", "note": "导出打包（PackAndGo 收口）"},
     "gb_check": {"category": "business", "note": "国标工程图检查"},

@@ -25,6 +25,7 @@ if _THIS_DIR not in sys.path:
 import sw_com
 import drawing_review as drawing_review_impl
 import dxf_svg
+import drawing_tech_template as drawing_tech_impl
 import tolerance_spec
 import view_rules
 from sw_forge_runtime import (
@@ -1160,3 +1161,252 @@ def drawing_export(args):
     if fmt == "dxf":
         out["entities"] = _count_dxf_entities(path)
     return _finalize_export_dirty(drw, out, args)
+
+
+# ============================================================ 技术要求（T29 模板 op）
+
+_TECH_SPEC_KEYS = (
+    "template", "generalTolerance", "roughness", "edges", "chamfer", "fillet",
+    "heatTreatment", "surfaceTreatment", "hardness", "material", "custom",
+    "required", "numbering", "start",
+)
+
+
+def _tech_spec_from_args(args):
+    spec = dict(args.get("spec") or {}) if isinstance(args.get("spec"), dict) else {}
+    for key in _TECH_SPEC_KEYS:
+        if key in args and args.get(key) is not None:
+            spec[key] = args.get(key)
+    return spec
+
+
+def _tech_notes_filter(notes, title="技术要求", note_name=""):
+    want_name = str(note_name or "").strip()
+    if want_name:
+        return [n for n in notes if str(n.get("name") or "") == want_name]
+    out = []
+    for n in notes:
+        text = str(n.get("text") or "")
+        if title in text:
+            out.append(n)
+    return out
+
+
+@op
+def drawing_tech_requirements(args):
+    """工程图技术要求块：T29 模板渲染 → InsertNote 写入 → 回读逐行闭环。
+
+    args:
+      action: write（默认）/ render / check / list / delete。
+      spec: 技术要求对象（template/generalTolerance/roughness/edges/chamfer/fillet/
+            heatTreatment/surfaceTreatment/hardness/material/custom/required/
+            numbering/start），也可把这些键直接放在顶层。
+      positionMm: write 时文本块落点 [x,y]（图纸 mm，必填）；position_mm 同义。
+      charHeightMm: 注释字高 mm，默认 3.0。
+      view: write 时激活的模型视图名（省略取第一个模型视图）。
+      noteName: 指定注释名（write 查旧/delete 精确删；省略按文本含“技术要求”匹配）。
+      replaceExisting: write 时已有同块则先删旧再写，默认 false（报 TECH_NOTE_EXISTS）。
+      allowIncomplete: 模板 required 校验 fail 仍允许写入，默认 false。
+      allowEmpty: 模板为空仍允许写入，默认 false。
+      notes: check 时直接给文本（字符串/字符串数组）；省略则从当前工程图回读。
+      expected: check 时显式期望文本；省略则用 spec 渲染结果。
+      required: check 时必填字段数组，默认 ["generalTolerance","roughness"]。
+    """
+    action = str(args.get("action") or "write").strip().lower()
+    if action not in ("write", "render", "check", "list", "delete"):
+        raise sw_com.SwError(
+            "BAD_REQUEST：action 只认 write/render/check/list/delete（收到 %r）" % action)
+    spec = _tech_spec_from_args(args)
+    if action == "render":
+        try:
+            tpl = drawing_tech_impl.render_technical_requirements(spec)
+        except ValueError as exc:
+            raise sw_com.SwError("BAD_REQUEST：%s" % exc) from exc
+        return {"ok": True, "action": "render", "technicalRequirements": tpl,
+                "status": tpl.get("status"), "issues": tpl.get("issues") or []}
+
+    sw = _sw(args)
+    drw = _target_doc(sw, args)
+
+    if action == "list":
+        notes = sw_com.drawing_collect_notes(drw)
+        tech = _tech_notes_filter(notes, note_name=args.get("noteName"))
+        return {"ok": True, "action": "list", "drawing": sw_com.doc_title(drw),
+                "notes": notes, "count": len(notes),
+                "technicalNotes": tech, "technicalCount": len(tech)}
+
+    if action == "delete":
+        want_name = str(args.get("noteName") or args.get("name") or "").strip()
+        notes = sw_com.drawing_collect_notes(drw)
+        if want_name:
+            targets = [want_name]
+        else:
+            targets = [str(n.get("name") or "") for n in
+                       _tech_notes_filter(notes, title="技术要求")]
+        removed, failed = [], []
+        for name in targets:
+            rr = sw_com.drawing_delete_note(drw, name)
+            if rr.get("ok"):
+                removed.append(name)
+            else:
+                failed.append({"name": name, "result": rr})
+        if failed:
+            err = sw_com.SwError(
+                "TECH_NOTE_DELETE_FAILED：删除技术要求注释失败：%s"
+                % "；".join("%s(%s)" % (f["name"], (f.get("result") or {}).get("error") or "未知")
+                           for f in failed))
+            err.data = {"action": "delete", "removed": removed, "failed": failed}
+            raise err
+        return {"ok": True, "action": "delete", "drawing": sw_com.doc_title(drw),
+                "removed": removed, "removedCount": len(removed)}
+
+    if action == "check":
+        notes_arg = args.get("notes")
+        if notes_arg is None:
+            notes = sw_com.drawing_collect_notes(drw)
+            target_name = str(args.get("noteName") or "").strip()
+            if target_name:
+                hit = _tech_notes_filter(notes, note_name=target_name)
+            else:
+                hit = _tech_notes_filter(notes, title="技术要求")
+            if not hit:
+                raise sw_com.SwError(
+                    "TECH_REQ_MISSING：当前图纸没有含“技术要求”的注释"
+                    "（可先 action=list 查看全部注释）")
+            note = hit[0]
+            actual = note.get("text")
+            used_name = note.get("name")
+        else:
+            actual = notes_arg
+            note = None
+            used_name = None
+        expected = args.get("expected")
+        readback = None
+        if expected is None and spec:
+            try:
+                tpl = drawing_tech_impl.render_technical_requirements(spec)
+            except ValueError as exc:
+                raise sw_com.SwError("BAD_REQUEST：%s" % exc) from exc
+            expected = [tpl["blockTitle"]] + list(tpl["numberedLines"])
+        if expected is not None:
+            readback = drawing_tech_impl.check_note_readback(expected, actual)
+        req = args.get("required")
+        req_check = drawing_tech_impl.check_technical_requirements(actual, req)
+        return {
+            "ok": True, "action": "check", "drawing": sw_com.doc_title(drw),
+            "noteName": used_name,
+            "readback": readback,
+            "technicalRequirementsCheck": req_check,
+            "status": (readback or req_check).get("status"),
+            "issues": (req_check.get("issues") or []) + (
+                (readback or {}).get("issues") or []),
+        }
+
+    # ---------------- write ----------------
+    try:
+        tpl = drawing_tech_impl.render_technical_requirements(spec)
+    except ValueError as exc:
+        raise sw_com.SwError("BAD_REQUEST：%s" % exc) from exc
+    if tpl.get("status") == "fail" and not bool(args.get("allowIncomplete", False)):
+        err = sw_com.SwError(
+            "TECH_REQ_TEMPLATE_INVALID：技术要求模板校验失败：%s"
+            % "；".join(str(i.get("message") or i.get("code")) for i in (tpl.get("issues") or [])))
+        err.data = {"template": spec.get("template") or "general",
+                    "status": tpl.get("status"), "issues": tpl.get("issues") or [],
+                    "hint": "补齐 required 字段或传 allowIncomplete=true 再写"}
+        raise err
+    numbered = list(tpl.get("numberedLines") or [])
+    if not numbered and not bool(args.get("allowEmpty", False)):
+        err = sw_com.SwError("TECH_REQ_EMPTY：技术要求模板渲染为空，拒绝写入空注释")
+        err.data = {"template": spec.get("template") or "general",
+                    "issues": tpl.get("issues") or [], "hint": "填字段或传 allowEmpty=true"}
+        raise err
+    expected_lines = [tpl.get("blockTitle") or "技术要求"] + numbered
+    block_text = "\r\n".join(expected_lines)
+    position_mm = args.get("positionMm", args.get("position_mm"))
+    if position_mm is None or len(position_mm) < 2:
+        raise sw_com.SwError(
+            "BAD_REQUEST：write 必须给 positionMm=[x,y]（技术要求文本块落点，图纸 mm）")
+    position_mm = [float(position_mm[0]), float(position_mm[1])]
+    char_height_mm = float(args.get("charHeightMm", args.get("char_height_mm", 3.0)) or 3.0)
+
+    notes_before = sw_com.drawing_collect_notes(drw)
+    note_name = str(args.get("noteName") or "").strip()
+    existing = _tech_notes_filter(notes_before, title=str(tpl.get("blockTitle") or "技术要求"),
+                                  note_name=note_name)
+    replaced = []
+    if existing:
+        existing_names = [str(n.get("name") or "") for n in existing if n.get("name")]
+        if not bool(args.get("replaceExisting", False)):
+            err = sw_com.SwError(
+                "TECH_NOTE_EXISTS：已存在技术要求注释（%s）；若要覆盖请传 "
+                "replaceExisting=true，或先用 action=delete 删除"
+                % "、".join(existing_names))
+            err.data = {"existing": existing_names,
+                        "hint": "replaceExisting=true 或 action=delete(noteName)"}
+            raise err
+        failed = []
+        for old_name in existing_names:
+            rr = sw_com.drawing_delete_note(drw, old_name)
+            if rr.get("ok"):
+                replaced.append(old_name)
+            else:
+                failed.append({"name": old_name, "result": rr})
+        if failed:
+            err = sw_com.SwError(
+                "TECH_NOTE_REPLACE_FAILED：写入前删除旧技术要求注释失败：%s"
+                % "；".join("%s(%s)" % (f["name"], (f.get("result") or {}).get("error") or "未知")
+                           for f in failed))
+            err.data = {"replaced": replaced, "failed": failed}
+            raise err
+
+    created = sw_com.drawing_insert_note(
+        drw, block_text, position_mm, char_height_mm=char_height_mm,
+        view_name=str(args.get("view") or args.get("viewName") or ""))
+    created_name = str(created.get("name") or "")
+    notes_after = sw_com.drawing_collect_notes(drw)
+    rec = None
+    if created_name:
+        rec = next((n for n in notes_after if n.get("name") == created_name), None)
+    if rec is None:
+        rec = next((n for n in notes_after
+                    if "技术要求" in str(n.get("text") or "")
+                    and n.get("name") not in {x.get("name") for x in existing}), None)
+    actual_text = (rec or {}).get("text") or ""
+    check = drawing_tech_impl.check_note_readback(expected_lines, actual_text)
+    if rec is None or not check.get("matched"):
+        rb = {"ok": False, "removed": False, "error": ""}
+        if created_name:
+            try:
+                rb = sw_com.drawing_delete_note(drw, created_name)
+            except Exception as exc:  # noqa: BLE001
+                rb = {"ok": False, "removed": False, "error": str(exc)}
+        err = sw_com.SwError(
+            "TECH_NOTE_READBACK_MISMATCH：技术要求写入后回读不一致"
+            "（缺少 %d 行 / 多出 %d 行 / 顺序不符=%s；%s）"
+            % (len(check.get("missing") or []), len(check.get("extra") or []),
+               check.get("orderMismatch"),
+               "已删除新注释" if rb.get("ok") else
+               ("回滚失败：%s" % (rb.get("error") or "请 action=delete 清理"))))
+        err.data = {"createdName": created_name, "view": created.get("view"),
+                    "expectedLines": expected_lines, "actualLines": check.get("actualLines"),
+                    "readback": check, "rollback": rb, "replaced": replaced}
+        raise err
+    return {
+        "ok": True,
+        "action": "write",
+        "drawing": sw_com.doc_title(drw),
+        "name": created_name or (rec or {}).get("name"),
+        "view": (rec or {}).get("view") or created.get("view"),
+        "text": actual_text,
+        "expectedLines": expected_lines,
+        "readback": check,
+        "matched": True,
+        "template": tpl.get("template"),
+        "templateStatus": tpl.get("status"),
+        "issues": tpl.get("issues") or [],
+        "positionMm": position_mm,
+        "charHeightMm": char_height_mm,
+        "replaced": replaced,
+        "drawingNotesCount": len(notes_after),
+    }

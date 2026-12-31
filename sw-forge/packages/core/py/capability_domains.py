@@ -79,7 +79,7 @@ DOMAINS = {
             "drawing",
             "drawing_annotate", "drawing_check", "drawing_datum", "drawing_dimension",
             "drawing_dimensions", "drawing_export", "drawing_gtol", "drawing_pick",
-            "drawing_review", "drawing_roughness", "drawing_section", "drawing_title",
+            "drawing_review", "drawing_roughness", "drawing_section", "drawing_tech_requirements", "drawing_title",
             "drawing_tolerance", "dwg_balloon", "dwg_bom", "dwg_detail_view", "dwg_read_bom",
             "dwg_sheet", "gb_lookup",
         ],
