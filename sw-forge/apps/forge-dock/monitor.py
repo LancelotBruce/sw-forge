@@ -1184,8 +1184,15 @@ class LogMonitor:
                 rec.get("method", "?"), rec.get("route", "?"), _short(rec.get("message"), 180))
         elif kind == "busy":
             code = "BUSY"
+            op_key = str(op or "").strip().lower()
             detail = "桥忙：%s 被拒；当前在跑 %s（%.1fs）" % (
                 op or "请求", rec.get("activeOp") or "?", float(rec.get("elapsedSec") or 0))
+            # 仅豁免 Dock 自己的特征树轮询（doc_tree）；其余请求被拒按工具失败记为错误。
+            if op_key != "doc_tree":
+                level, alert = "error", True
+                alert_key = "busy:%s" % (op or "request")
+                detail = "桥忙：%s 请求失败（被拒）；当前在跑 %s（%.1fs）" % (
+                    op or "请求", rec.get("activeOp") or "?", float(rec.get("elapsedSec") or 0))
         elif kind == "pending":
             code = "PENDING"
             detail = "op %s 转后台 pending（已 %.1fs，窗口 %.0fs）" % (
@@ -1633,8 +1640,10 @@ class LogMonitor:
             level = "info"
             alert = False
             if not ok:
-                level = "error" if code.upper() in ("EXCEPTION", "TIMEOUT") else "warn"
-                alert = level == "error"
+                if _is_guard_code(code):
+                    level, alert = "guard", False
+                else:
+                    level, alert = "error", True
             detail = "Agent 工具 %s %s · code=%s · %sms" % (
                 disp, "完成" if ok else "失败", code, ms)
             return self._make_event(
@@ -1770,7 +1779,7 @@ class LogMonitor:
                 }
         self._seq += 1
         self._events.append(ev)
-        if new and source in ("sw_alert", "monitor"):
+        if new and (source in ("sw_alert", "monitor") or ev.get("level") == "error"):
             self._append_persist_locked(ev)
         if dialog_key:
             self._persisted_dialog_keys.add(dialog_key)
@@ -1849,7 +1858,9 @@ class LogMonitor:
                     rec = json.loads(raw_line.decode("utf-8", errors="replace"))
                 except Exception:  # noqa: BLE001
                     continue
-                if isinstance(rec, dict) and rec.get("source") in ("sw_alert", "monitor"):
+                if isinstance(rec, dict) and (
+                        rec.get("source") in ("sw_alert", "monitor")
+                        or str(rec.get("level") or "") == "error"):
                     records.append(rec)
             for rec in records:
                 source = str(rec.get("source"))
