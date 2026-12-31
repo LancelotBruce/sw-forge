@@ -471,8 +471,14 @@ def _set_load_references(md, refs):
     raise sw_com.SwError("MOTOR_LOADREF_FAILED：设置 LoadReferences 失败（%s）" % "; ".join(errors))
 
 
-def _profile_units(raw, default):
+def _profile_units(raw, default, angular=False):
     text = str(raw if raw is not None else default).strip().lower()
+    if angular:
+        if text in ("deg", "degree", "degrees", "°"):
+            return "deg"
+        if text in ("rad", "radian", "radians"):
+            return "rad"
+        raise sw_com.SwError("BAD_REQUEST：旋转 profile 单位=%s 不支持（可用 deg / rad）" % raw)
     if text in ("mm", "millimeter", "millimeters"):
         return "mm"
     if text in ("m", "meter", "meters"):
@@ -510,26 +516,39 @@ def _profile_interpolation(raw):
     )
 
 
-def _parse_profile_points(raw, units):
+def _parse_profile_points(raw, units, angular=False):
+    kind_text = "角度" if angular else "位移"
     if isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple)):
         raise sw_com.SwError(
-            "BAD_REQUEST：profile_points 需要二维数组 [[时间s, 位移], ...] 或对象数组"
+            "BAD_REQUEST：profile_points 需要二维数组 [[时间s, %s], ...] 或对象数组" % kind_text
         )
-    scale = 0.001 if units == "mm" else 1.0
+    if angular:
+        scale = math.pi / 180.0 if units == "deg" else 1.0
+        value_keys = (
+            "value", "angle", "angleDeg", "angleRad", "degrees", "radians",
+            "angle_deg", "angle_rad",
+        )
+    else:
+        scale = 0.001 if units == "mm" else 1.0
+        value_keys = (
+            "value", "valueMm", "displacement", "displacementMm",
+            "position", "positionMm",
+        )
     points = []
     previous = None
     for index, item in enumerate(raw):
         if isinstance(item, dict):
             t = item.get("time", item.get("t", item.get("timeSeconds", item.get("time_s"))))
-            v = item.get(
-                "value",
-                item.get("valueMm", item.get("displacement", item.get("displacementMm", item.get("position", item.get("positionMm"))))),
-            )
+            v = None
+            for key in value_keys:
+                if key in item:
+                    v = item.get(key)
+                    break
         elif isinstance(item, (list, tuple)) and len(item) >= 2:
             t, v = item[0], item[1]
         else:
             raise sw_com.SwError(
-                "BAD_REQUEST：profile_points[%d] 需要 [时间s, 位移] 或 {time,value}" % index
+                "BAD_REQUEST：profile_points[%d] 需要 [时间s, %s] 或 {time,value}" % (index, kind_text)
             )
         if t is None or v is None:
             raise sw_com.SwError("BAD_REQUEST：profile_points[%d] 缺少 time 或 value" % index)
@@ -604,7 +623,8 @@ def _write_profile_csv(points_m):
     return path
 
 
-def _normalize_motor_profile(args):
+def _normalize_motor_profile(args, angular=False):
+    quantity = "angular" if angular else "linear"
     csv_arg = (
         args.get("profile_csv")
         or args.get("spline_csv")
@@ -620,53 +640,82 @@ def _normalize_motor_profile(args):
         raise sw_com.SwError("BAD_REQUEST：profile_csv 与 profile_points 只能二选一")
     if not csv_arg and points_raw is None:
         return None
+    if angular:
+        canonical_unit = "rad"
+        csv_default = "rad"
+        points_default = "deg"
+    else:
+        canonical_unit = "m"
+        csv_default = "m"
+        points_default = "mm"
+
+    def convert_points(points_in, units_in):
+        if units_in == canonical_unit:
+            return list(points_in)
+        if angular:
+            factor = math.pi / 180.0 if units_in == "deg" else 1.0
+        else:
+            factor = 0.001 if units_in == "mm" else 1.0
+        return [(t, v * factor) for t, v in points_in]
+
     if csv_arg:
         source_path = str(_abs_path(str(csv_arg)))
-        points = _read_profile_csv(source_path)
+        points_raw_units = _read_profile_csv(source_path)
         units = _profile_units(
-            args.get("profile_csv_units", args.get("profile_units")), "m"
+            args.get("profile_csv_units", args.get("profile_units")),
+            csv_default,
+            angular=angular,
         )
-        generated = False
-        if units == "mm":
-            points_m = [(t, v / 1000.0) for t, v in points]
-            csv_path = _write_profile_csv(points_m)
-            generated = True
-            units_out = "mm"
-        else:
-            points_m = list(points)
-            csv_path = source_path
-            units_out = "m"
+        points_base = convert_points(points_raw_units, units)
+        # 始终落一份纯数值、规范单位的 CSV 给 SW：源文件可能带表头/注释/非规范单位，
+        # LoadSplineData 只认两列数值，直接喂源文件在带表头时会解析失败。
+        csv_path = _write_profile_csv(points_base)
+        generated = True
+        units_out = units
         source = "csv"
     else:
-        units = _profile_units(args.get("profile_units"), "mm")
-        points_m = _parse_profile_points(points_raw, units)
-        csv_path = _write_profile_csv(points_m)
+        units = _profile_units(args.get("profile_units"), points_default, angular=angular)
+        points_base = _parse_profile_points(points_raw, units, angular=angular)
+        csv_path = _write_profile_csv(points_base)
         generated = True
         units_out = units
         source = "points"
     drive_type = _profile_drive_type(args.get("drive_type", "displacement"))
     interpolation = _profile_interpolation(args.get("interpolation", "akima"))
-    return {
+    endpoints = [
+        [round(points_base[0][0], 6), round(points_base[0][1], 10)],
+        [round(points_base[-1][0], 6), round(points_base[-1][1], 10)],
+    ]
+    out = {
+        "quantity": quantity,
         "csvPath": csv_path,
         "source": source,
         "units": units_out,
         "generated": generated,
-        "pointsM": points_m,
-        "pointCount": len(points_m),
-        "timeRangeSeconds": [round(points_m[0][0], 6), round(points_m[-1][0], 6)],
-        "endpointsM": [
-            [round(points_m[0][0], 6), round(points_m[0][1], 8)],
-            [round(points_m[-1][0], 6), round(points_m[-1][1], 8)],
-        ],
+        "points": points_base,
+        "pointCount": len(points_base),
+        "timeRangeSeconds": [round(points_base[0][0], 6), round(points_base[-1][0], 6)],
+        "endpoints": endpoints,
         "driveType": drive_type,
         "driveTypeName": _DRIVE_TYPE_NAMES[drive_type],
         "interpolation": _INTERPOLATION_NAMES[interpolation],
         "interpolationType": interpolation,
     }
+    if angular:
+        out["endpointsRad"] = endpoints
+        out["endpointsDeg"] = [
+            [round(points_base[0][0], 6), round(math.degrees(points_base[0][1]), 6)],
+            [round(points_base[-1][0], 6), round(math.degrees(points_base[-1][1]), 6)],
+        ]
+    else:
+        out["pointsM"] = points_base
+        out["endpointsM"] = endpoints
+    return out
 
 
 def _probe_interpolated_motor(md, profile):
-    points = profile["pointsM"]
+    points = profile.get("points") or profile.get("pointsM") or []
+    angular = profile.get("quantity") == "angular"
     sample_idx = sorted(set([0, len(points) // 2, len(points) - 1]))
     samples = []
     for idx in sample_idx:
@@ -677,18 +726,30 @@ def _probe_interpolated_motor(md, profile):
             raise sw_com.SwError(
                 "SPLINE_VERIFY_FAILED：GetInterpolatedValue(%s) 无有效读数（%r）" % (t_val, raw)
             )
-        tolerance = max(1e-5, abs(expected) * 0.02)
+        tolerance = max(1e-6 if angular else 1e-5, abs(expected) * 0.02)
         if abs(got - expected) > tolerance:
             raise sw_com.SwError(
                 "SPLINE_VERIFY_FAILED：t=%s 插值回读 %s，与样条点期望 %s 偏差超限（tol=%s）"
                 % (t_val, got, expected, tolerance)
             )
-        samples.append({
+        row = {
             "time": round(t_val, 6),
-            "valueM": round(got, 9),
-            "valueMm": round(got * 1000.0, 6),
-            "expectedM": round(expected, 9),
-        })
+            "expected": round(expected, 10),
+        }
+        if angular:
+            row.update({
+                "valueRad": round(got, 10),
+                "valueDeg": round(math.degrees(got), 6),
+                "expectedRad": round(expected, 10),
+                "expectedDeg": round(math.degrees(expected), 6),
+            })
+        else:
+            row.update({
+                "valueM": round(got, 9),
+                "valueMm": round(got * 1000.0, 6),
+                "expectedM": round(expected, 9),
+            })
+        samples.append(row)
     spline_count = None
     try:
         raw_spline = _invoke(md, "SplineData")
@@ -723,6 +784,7 @@ def _create_motor(study, def_type, direction_ref, relative_comp, load_ref,
         probe = _probe_interpolated_motor(md, profile)
         profile_info = {
             "driveMode": "interpolated",
+            "profileQuantity": profile.get("quantity", "linear"),
             "driveTypeName": profile["driveTypeName"],
             "interpolation": profile["interpolation"],
             "profileSource": profile["source"],
@@ -731,10 +793,14 @@ def _create_motor(study, def_type, direction_ref, relative_comp, load_ref,
             "profileGeneratedCsv": bool(profile["generated"]),
             "profilePointCount": profile["pointCount"],
             "profileTimeRangeSeconds": profile["timeRangeSeconds"],
-            "profileEndpointsM": profile["endpointsM"],
             "splineDataPointCount": probe.get("splineDataPointCount"),
             "interpolationSamples": probe.get("interpolationSamples"),
         }
+        if profile.get("quantity") == "angular":
+            profile_info["profileEndpointsRad"] = profile.get("endpointsRad")
+            profile_info["profileEndpointsDeg"] = profile.get("endpointsDeg")
+        else:
+            profile_info["profileEndpointsM"] = profile.get("endpointsM")
     else:
         member = getattr(md, "ConstantSpeedMotor")
         if not callable(member):
@@ -1222,18 +1288,23 @@ def _action_rotary_motor(doc, args):
             # 旧调用传了 shaft_component 但该件不存在时，不阻断转子自参考马达。
             relative_comp = None
 
+    profile = _normalize_motor_profile(args, angular=True)
     rpm = _safe_float(args.get("rpm", args.get("speed", 60.0)), 60.0)
     # SW2025 SP5.0 实机：ConstantSpeedMotor 写入值按 rad/s 生效（传 30 时实测
     # 太阳轮 0.25s 转 429.7° = 30 rad/s；传 π 时 0.25s 转 45° = 30 rpm）。
     # 文档标称 RPM 与本机 API 行为不一致，这里按 rpm -> rad/s 换算后写入。
     speed_rad_s = rpm * math.pi / 30.0
+    if profile is not None:
+        rpm = 0.0
+        speed_rad_s = 0.0
     reverse = bool(args.get("reverse", False))
     motor_name = args.get("motor_name") or args.get("feature_name") or args.get("name")
     created = _create_motor(study, ROTARY_MOTOR, direction_ref, relative_comp, load_ref,
-                            speed_rad_s, reverse, motor_name, location_ref=location_ref)
+                            speed_rad_s, reverse, motor_name, location_ref=location_ref,
+                            profile=profile)
     time.sleep(0.03)
     row = _summary(study)
-    return {
+    out = {
         "action": "rotary_motor",
         "study": row,
         "availableStudies": names,
@@ -1245,6 +1316,20 @@ def _action_rotary_motor(doc, args):
         "speedRadPerSec": round(speed_rad_s, 6),
         **created,
     }
+    if profile is not None:
+        out["suggestedDurationSeconds"] = profile["timeRangeSeconds"][1]
+        out["note"] = (
+            "插值旋转马达（InterpolatedMotor + LoadSplineData）已写入；CSV 两列为 时间(s)+角度(rad)，"
+            "profile_points 默认 deg、profile_csv 默认 rad，内部换算为 rad；"
+            "可用分段反向的角度曲线实现换向棱错开，再 set_config 设置 duration 后 calculate，"
+            "并用 results/validate 多组件采样复核"
+        )
+    else:
+        out["note"] = (
+            "旋转马达特征创建路径已实机验证；rpm 会换算为 rad/s 写入 ConstantSpeedMotor，"
+            "请用 results/validate 采样复核转向与角度"
+        )
+    return out
 
 
 def _action_linear_motor(doc, args):

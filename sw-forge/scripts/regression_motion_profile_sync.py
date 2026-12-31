@@ -1,14 +1,17 @@
 # -*- coding: utf-8 -*-
-"""离线回归：motion 插值线性马达 / 多组件采样 / 多组件校验 / 非激活算例列表。
+"""离线回归：motion 插值线性/旋转马达 / 多组件采样 / 多组件校验 / 非激活算例列表 / AVI 失败口径。
 
 不连 SolidWorks、不连桥，用内存替身验证 ops_motion.py 的通用能力：
   1. linear_motor 支持 profile_points / profile_csv 走 InterpolatedMotor+LoadSplineData，
      回读 GetInterpolatedValue 与 SplineData，回包含 driveMode/profilePointCount/建议时长；
   2. linear_motor 原有恒速路径不受影响；
-  3. results 支持 all_components / components，一次采样多组件并区分运动/静止；
-  4. validate 支持 moving_components / stationary_components，并自动激活目标算例后读马达；
-  5. list 对非活动算例临时激活读取特征并恢复原活动算例，避免重开后误报 0 马达；
-  6. set_config 支持 new_name 改名并回读校验。
+  3. rotary_motor 支持 profile_points（deg）与 profile_csv（rad），回读角度换算与 rad CSV；
+  4. rotary_motor 原有恒速路径不受影响；
+  5. export_avi 遇到 SaveToAVI 恒 False 时如实回 saved:false + 提示，不抛异常；
+  6. results 支持 all_components / components，一次采样多组件并区分运动/静止；
+  7. validate 支持 moving_components / stationary_components，并自动激活目标算例后读马达；
+  8. list 对非活动算例临时激活读取特征并恢复原活动算例，避免重开后误报 0 马达；
+  9. set_config 支持 new_name 改名并回读校验。
 
 用法：python -X utf8 scripts\\regression_motion_profile_sync.py
 """
@@ -105,14 +108,14 @@ class FakeProps:
 
 
 class FakeMotorDef:
-    def __init__(self):
+    def __init__(self, motor_type=77):
         self.DirectionReference = None
         self.RelativeComponent = None
         self.Location = None
         self.LoadReferences = None
         self.ReverseDirection = False
         self.Velocity = 0.0
-        self.MotorType = 77
+        self.MotorType = int(motor_type)
         self.MotionType = 0
         self.DriveType = 0
         self.constant_value = None
@@ -224,12 +227,20 @@ class FakeStudy:
         return True
 
     def CreateDefinition(self, def_type):
-        expect(int(def_type) == om.LINEAR_MOTOR, "测试只覆盖线性马达定义")
-        return FakeMotorDef()
+        expect(
+            int(def_type) in (om.LINEAR_MOTOR, om.ROTARY_MOTOR),
+            "测试只覆盖线性/旋转马达定义",
+        )
+        return FakeMotorDef(def_type)
 
     def CreateFeature(self, md):
-        name = getattr(md, "_name_input", None) or ("线性马达%d" % (len(self.features) + 1))
-        feature = FakeFeature(name, "AEMLinearMotor", 77)
+        name = getattr(md, "_name_input", None)
+        if int(getattr(md, "MotorType", 77)) == om.ROTARY_MOTOR:
+            name = name or ("旋转马达%d" % (len(self.features) + 1))
+            feature = FakeFeature(name, "AEMRotationalMotor", 78)
+        else:
+            name = name or ("线性马达%d" % (len(self.features) + 1))
+            feature = FakeFeature(name, "AEMLinearMotor", 77)
         self.features.append(feature)
         return feature
 
@@ -397,6 +408,149 @@ def test_constant_linear_motor_unchanged():
     print("PASS constant-linear-motor-unchanged")
 
 
+def test_profile_points_rotary_motor_deg():
+    install_fakes()
+    old_work = os.environ.get("SW_FORGE_WORK")
+    temp_dir = tempfile.mkdtemp(prefix="sw_forge_motion_rotary_")
+    os.environ["SW_FORGE_WORK"] = temp_dir
+    try:
+        out = om._action_rotary_motor(
+            object(),
+            {
+                "doc": "FakeMotionAsm.SLDASM",
+                "rotor_component": "轴1",
+                "shaft_component": "套筒",
+                "profile_points": [[0.0, 0.0], [1.0, 90.0], [2.0, 0.0]],
+                "profile_units": "deg",
+                "motor_name": "旋转往复",
+            },
+        )
+        expect(out.get("driveMode") == "interpolated", "旋转 profile_points 未走插值马达：%s" % out)
+        expect(out.get("profileQuantity") == "angular", "profileQuantity 应为 angular")
+        expect(out.get("motorTypeName") == "AEMRotationalMotor", "马达类型应为旋转：%s" % out.get("motorTypeName"))
+        expect(out.get("rpm") == 0.0, "插值模式不应回恒定 rpm")
+        expect(out.get("profileUnits") == "deg", "profileUnits 应回显 deg")
+        expect(out.get("profilePointCount") == 3, "数据点数不对")
+        expect(out.get("profileTimeRangeSeconds") == [0.0, 2.0], "时间范围不对")
+        expect(out.get("suggestedDurationSeconds") == 2.0, "建议时长不对")
+        expect(out.get("profileGeneratedCsv") is True, "profile_points 应生成 rad 临时 CSV")
+        expect(out.get("profileEndpointsDeg") == [[0.0, 0.0], [2.0, 0.0]], "角度端点不对：%s" % out.get("profileEndpointsDeg"))
+        samples = out.get("interpolationSamples") or []
+        expect(len(samples) == 3, "旋转插值回读样本数不对：%s" % samples)
+        expect(abs(samples[1]["valueDeg"] - 90.0) < 1e-3, "中点角度应为 90°：%s" % samples[1])
+        expect(abs(samples[1]["valueRad"] - math.pi / 2) < 1e-6, "中点弧度应为 π/2：%s" % samples[1])
+        with open(out.get("profileCsv") or "", "r", encoding="utf-8") as handle:
+            rows = [row for row in csv.reader(handle) if row]
+        expect(abs(float(rows[1][1]) - math.pi / 2) < 1e-6, "生成的 rad CSV 未换算：%s" % rows[1])
+        expect(out.get("motorName") == "旋转往复", "马达名称未写入")
+        print("PASS profile-points-rotary-motor-deg")
+    finally:
+        if old_work is None:
+            os.environ.pop("SW_FORGE_WORK", None)
+        else:
+            os.environ["SW_FORGE_WORK"] = old_work
+        for root, _dirs, files in os.walk(temp_dir):
+            for fn in files:
+                try:
+                    os.unlink(os.path.join(root, fn))
+                except OSError:
+                    pass
+        try:
+            os.rmdir(temp_dir)
+        except OSError:
+            pass
+
+
+def test_profile_csv_rotary_motor_rad():
+    install_fakes()
+    temp_dir = tempfile.mkdtemp(prefix="sw_forge_motion_rotary_csv_")
+    csv_path = os.path.join(temp_dir, "angle.csv")
+    with open(csv_path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["time_s", "angle_rad"])
+        writer.writerow([0.0, 0.0])
+        writer.writerow([1.5, -math.pi / 2])
+        writer.writerow([3.0, 0.0])
+    try:
+        out = om._action_rotary_motor(
+            object(),
+            {
+                "doc": "FakeMotionAsm.SLDASM",
+                "rotor_component": "轴1",
+                "profile_csv": csv_path,
+                "drive_type": "displacement",
+                "interpolation": "cubic",
+            },
+        )
+        expect(out.get("driveMode") == "interpolated", "旋转 CSV 未走插值马达")
+        expect(out.get("interpolation") == "cubic", "interpolation=cubic 未生效")
+        expect(out.get("profileUnits") == "rad", "旋转 CSV 默认单位应为 rad")
+        expect(out.get("profileGeneratedCsv") is True, "带表头 CSV 应规范化为纯数值临时 CSV")
+        expect(out.get("profilePointCount") == 3, "旋转 CSV 点数不对")
+        samples = out.get("interpolationSamples") or []
+        expect(abs(samples[1]["valueDeg"] - (-90.0)) < 1e-3, "CSV 中点角度应为 -90°：%s" % samples[1])
+        print("PASS profile-csv-rotary-motor-rad")
+    finally:
+        for root, _dirs, files in os.walk(temp_dir):
+            for fn in files:
+                try:
+                    os.unlink(os.path.join(root, fn))
+                except OSError:
+                    pass
+        try:
+            os.rmdir(temp_dir)
+        except OSError:
+            pass
+
+
+def test_constant_rotary_motor_unchanged():
+    install_fakes()
+    out = om._action_rotary_motor(
+        object(),
+        {
+            "doc": "FakeMotionAsm.SLDASM",
+            "rotor_component": "轴1",
+            "rpm": 60.0,
+            "reverse": True,
+            "motor_name": "主轴旋转",
+        },
+    )
+    expect(out.get("driveMode") == "constant", "恒速旋转 driveMode 应为 constant")
+    expect(out.get("rpm") == 60.0, "rpm 回显不对")
+    expect(abs(out.get("speedRadPerSec") - 2 * math.pi) < 1e-6, "60rpm 应换算为 2π rad/s")
+    expect("profileCsv" not in out, "恒速旋转不应生成 profileCsv")
+    print("PASS constant-rotary-motor-unchanged")
+
+
+def test_export_avi_false_reports_without_raising():
+    mgr = install_fakes()
+    study = mgr.studies[0]
+    mgr.CreateAVIParameter = lambda: types.SimpleNamespace()
+    study.SaveToAVI = lambda path, params: False
+    temp_dir = tempfile.mkdtemp(prefix="sw_forge_motion_avi_")
+    avi_path = os.path.join(temp_dir, "out.avi")
+    try:
+        out = om._action_export_avi(
+            object(),
+            {"doc": "FakeMotionAsm.SLDASM", "study": "纹路往复运动", "path": avi_path},
+        )
+        expect(out.get("saved") is False, "SaveToAVI=False 应如实回 saved:false")
+        expect(out.get("exists") is False, "未产出文件时 exists 应为 false")
+        expect("快速返回 False" in (out.get("message") or ""), "应带本机恒 False 的提示：%s" % out)
+        expect(not os.path.exists(avi_path), "测试不应真的产出 AVI")
+        print("PASS export-avi-false-reports-without-raising")
+    finally:
+        if os.path.exists(avi_path):
+            try:
+                os.unlink(avi_path)
+            except OSError:
+                pass
+        try:
+            os.rmdir(temp_dir)
+        except OSError:
+            pass
+
+
 def test_results_multi_components():
     mgr = install_fakes()
     out = om._action_results(
@@ -508,6 +662,10 @@ def main():
         test_profile_points_linear_motor,
         test_profile_csv_linear_motor,
         test_constant_linear_motor_unchanged,
+        test_profile_points_rotary_motor_deg,
+        test_profile_csv_rotary_motor_rad,
+        test_constant_rotary_motor_unchanged,
+        test_export_avi_false_reports_without_raising,
         test_results_multi_components,
         test_validate_multi_and_inactive_activation,
         test_list_activates_inactive_and_restores,

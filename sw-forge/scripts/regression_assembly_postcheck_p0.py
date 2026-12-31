@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import math
 import sys
 from pathlib import Path
@@ -77,6 +78,11 @@ class FakeMate:
 class FakeDoc:
     def __init__(self, comps):
         self._comps = comps
+        self.cleared = False
+
+    def ClearSelection2(self, flag=True):
+        self.cleared = bool(flag)
+        return True
 
     def GetComponents(self, top_only=True):
         return list(self._comps)
@@ -199,6 +205,172 @@ def test_plane_relation():
     expect(abs(rel_tilt["parallelDeg"] - 0.3) < 1e-3, "0.3° 倾斜应可读出：%s" % rel_tilt)
 
 
+@contextlib.contextmanager
+def _patched(module, mapping):
+    old = {}
+    for key, value in mapping.items():
+        old[key] = getattr(module, key)
+        setattr(module, key, value)
+    try:
+        yield
+    finally:
+        for key, value in old.items():
+            setattr(module, key, value)
+
+
+def _lock_base_patches(comps, fake_mate, deleted_calls=None):
+    doc_holder = {}
+
+    def snapshots(_comps):
+        return [{"comp": c, "name": c.Name2, "values": [0.0] * 12, "fixed": False} for c in comps]
+
+    def restore(_doc, _state):
+        return {"ok": True, "restored": len(_state.get("components") or [])}
+
+    def delete_quiet(_doc, feat):
+        if deleted_calls is not None:
+            deleted_calls.append(feat)
+        return True, "deleted"
+
+    patches = {
+        "_components": lambda doc, top_only=True: list(comps),
+        "_match_component": lambda all_comps, wanted: (
+            [c for c in all_comps if c.Name2 == wanted[0]], []
+        ),
+        "_pose_snapshot_simple": snapshots,
+        "_mate_count": lambda doc: doc.mate_count,
+        "_mate": fake_mate,
+        "_comp_position": lambda comp: {"xMm": 0.0, "yMm": 0.0, "zMm": 0.0},
+        "_mate_pose_deltas": lambda before, after: {},
+        "_snap": lambda doc: {"assembly": "lock-offline"},
+        "_mate_feature_any_by_name": lambda doc, name: {"name": name},
+        "_delete_feature_quiet": delete_quiet,
+        "_restore_pose_state": restore,
+    }
+    return patches
+
+
+def test_lock_rigid_group_success():
+    ca, cb = FakeComp("A-1"), FakeComp("B-1")
+    doc = FakeDoc([ca, cb])
+    doc.mate_count = 0
+    calls = []
+
+    def fake_mate(d, sub):
+        expect(sub["type"] == "coincident", "lock 子步骤应为 coincident：%s" % sub)
+        expect(sub["align"] == "aligned", "默认 lock_align 应为 aligned")
+        expect(sub["a"]["plane"] == sub["b"]["plane"], "两侧应对同一基准面建重合")
+        calls.append((sub["a"]["plane"], sub["a"]["component"], sub["b"]["component"]))
+        d.mate_count += 1
+        name = "重合%d" % d.mate_count
+        return {
+            "mate": name,
+            "matesBefore": d.mate_count - 1,
+            "matesAfter": d.mate_count,
+            "postCheck": {"ok": True},
+        }
+
+    with _patched(ops_assembly, _lock_base_patches([ca, cb], fake_mate)):
+        out = ops_assembly._create_lock_mate(doc, {
+            "type": "lock",
+            "a": {"component": "A-1"},
+            "b": {"component": "B-1"},
+        })
+    expect(out.get("action") == "mate" and out.get("type") == "lock", "lock 回包 type 不对")
+    expect([c[0] for c in calls] == ["front", "top", "right"], "三向顺序应为 front/top/right：%s" % calls)
+    expect(all(c[1] == "A-1" and c[2] == "B-1" for c in calls), "子步骤组件引用不对：%s" % calls)
+    rg = out.get("rigidGroup") or {}
+    expect(rg.get("mode") == "plane_coincident_lock" and rg.get("nativeLock") is False, "rigidGroup 模式标记不对")
+    expect(rg.get("mateCount") == 3, "应生成 3 个配合")
+    expect([m["plane"] for m in rg.get("mates") or []] == ["front", "top", "right"], "配合明细平面顺序不对")
+    expect(out.get("matesBefore") == 0 and out.get("matesAfter") == 3, "配合计数不对")
+    expect(out.get("selectedCount") == 6, "三向基准面应记 6 个选择")
+
+
+def test_lock_rigid_group_validation():
+    ca, cb = FakeComp("A-1"), FakeComp("B-1")
+    doc = FakeDoc([ca, cb])
+    base = {
+        "_components": lambda doc, top_only=True: [ca, cb],
+        "_match_component": lambda all_comps, wanted: (
+            [c for c in all_comps if c.Name2 == wanted[0]], []
+        ),
+    }
+    with _patched(ops_assembly, base):
+        try:
+            ops_assembly._mate(doc, {
+                "type": "lock",
+                "a": {"component": "A-1"},
+                "b": {"component": "B-1"},
+                "lock_planes": "front/top",
+            })
+            raise AssertionError("只给两向基准面应被拒绝")
+        except sw_com.SwError as exc:
+            expect("恰好三个" in str(exc), "缺基准面应提示三向：%s" % exc)
+        try:
+            ops_assembly._mate(doc, {
+                "type": "lock",
+                "a": {"component": "A-1"},
+                "b": {"component": "A-1"},
+            })
+            raise AssertionError("同一组件 lock 应被拒绝")
+        except sw_com.SwError as exc:
+            expect("同一个组件" in str(exc), "同组件应提示明确错误：%s" % exc)
+
+
+def test_lock_rigid_group_failure_rolls_back():
+    ca, cb = FakeComp("A-1"), FakeComp("B-1")
+    doc = FakeDoc([ca, cb])
+    doc.mate_count = 0
+    deleted = []
+    calls = []
+    restore_calls = []
+
+    def fake_mate(d, sub):
+        plane = sub["a"]["plane"]
+        calls.append(plane)
+        if plane == "right":
+            raise sw_com.SwError("COM_NULL：模拟第三面重合失败")
+        d.mate_count += 1
+        name = "重合%d" % d.mate_count
+        return {
+            "mate": name,
+            "matesBefore": d.mate_count - 1,
+            "matesAfter": d.mate_count,
+            "postCheck": {"ok": True},
+        }
+
+    patches = _lock_base_patches([ca, cb], fake_mate, deleted_calls=deleted)
+    orig_restore = patches["_restore_pose_state"]
+
+    def restore_spy(doc_arg, state):
+        restore_calls.append(state)
+        return orig_restore(doc_arg, state)
+
+    patches["_restore_pose_state"] = restore_spy
+    with _patched(ops_assembly, patches):
+        try:
+            ops_assembly._create_lock_mate(doc, {
+                "type": "lock",
+                "a": {"component": "A-1"},
+                "b": {"component": "B-1"},
+            })
+            raise AssertionError("第三步失败应抛出 MATE_FAILED")
+        except sw_com.SwError as exc:
+            expect(str(exc).startswith("MATE_FAILED"), "失败应以 MATE_FAILED 开头：%s" % exc)
+            data = exc.data
+    expect(calls == ["front", "top", "right"], "失败前调用顺序不对：%s" % calls)
+    expect(data.get("mateType") == "lock" and data.get("failedStep") == 3, "失败诊断定位不对：%s" % data)
+    expect(data.get("failedPlane") == "right", "failedPlane 应为 right")
+    expect([m["plane"] for m in data.get("matesCreated") or []] == ["front", "top"], "已建配合记录不对")
+    deleted_names = [f["name"] for f in deleted]
+    expect(deleted_names == ["重合2", "重合1"], "回滚应按逆序删除已建配合：%s" % deleted_names)
+    expect(all(row["deleted"] for row in data.get("rollback", {}).get("deleted") or []), "删除结果应为成功")
+    expect(len(restore_calls) == 1, "失败后应恢复位姿快照")
+    expect(doc.cleared is True, "失败后应清选择")
+    expect(data.get("suggestions"), "失败应给可操作建议")
+
+
 def main():
     tests = [
         test_postcheck_success,
@@ -210,6 +382,9 @@ def main():
         test_list_mates_dedupe,
         test_mate_count_fallback,
         test_plane_relation,
+        test_lock_rigid_group_success,
+        test_lock_rigid_group_validation,
+        test_lock_rigid_group_failure_rolls_back,
     ]
     for fn in tests:
         fn()

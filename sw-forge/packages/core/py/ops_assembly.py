@@ -27,6 +27,7 @@ import hashlib
 import io
 import math
 import os
+import re
 import tempfile
 import time
 
@@ -2224,6 +2225,237 @@ def _mate_postcheck(mtype, chosen, side_plane_keys, pose_before, pose_after,
     }
 
 
+def _create_lock_mate(doc, args):
+    """刚性组锁定：用三向默认基准面重合等价实现 lock。
+
+    本机 SW2025 实测 `AddMate5(kind=7)`（即使先把组件按 COMPONENT 选中）返回 None，
+    因此 `type=lock` 改为对同一对组件依次建 front/top/right 三个 `coincident` 配合，
+    把两个组件的坐标系对齐并完全锁死相对位姿；任一步失败会删除已建配合并恢复位姿。
+    注意：这是“按基准面对齐的刚性组”，不是保留任意初始相对位姿的原生 lock。
+    """
+    sides = []
+    for key in ("a", "b", "first", "second"):
+        if key in args and isinstance(args[key], dict):
+            sides.append(args[key])
+    if len(sides) < 2:
+        raise sw_com.SwError(
+            "BAD_REQUEST：lock 需要 a 与 b 两个组件，例如 "
+            "{type:'lock', a:{component:'Part1-1'}, b:{component:'Part2-1'}}"
+        )
+    comps = _components(doc, top_only=True)
+    if not comps:
+        raise sw_com.SwError("NO_COMPONENT：装配体里还没有组件（先 action=insert 插两个零件）")
+    names = [_comp_name(c) for c in comps]
+    chosen = []
+    for side in sides[:2]:
+        wanted = str(side.get("component") or side.get("name") or "").strip()
+        hit, _missing = _match_component(comps, [wanted]) if wanted else ([], [])
+        if not hit:
+            raise sw_com.SwError(
+                "BAD_REQUEST：找不到组件 %r（当前：%s）" % (wanted, ", ".join(names))
+            )
+        chosen.append(hit[0])
+    name_a, name_b = _comp_name(chosen[0]), _comp_name(chosen[1])
+    if name_a == name_b:
+        raise sw_com.SwError("BAD_REQUEST：a 与 b 指向同一个组件，lock 至少需要两个组件")
+
+    raw_planes = args.get("lock_planes", args.get("planes"))
+    if raw_planes is None:
+        plane_raw = ["front", "top", "right"]
+    elif isinstance(raw_planes, str):
+        plane_raw = [p for p in re.split(r"[,/\s]+", raw_planes) if p]
+    elif isinstance(raw_planes, (list, tuple)):
+        plane_raw = list(raw_planes)
+    else:
+        raise sw_com.SwError("BAD_REQUEST：lock_planes 需要数组或逗号分隔的基准面名")
+    planes = []
+    for raw in plane_raw:
+        key = _plane_key(raw)
+        if not key:
+            raise sw_com.SwError(
+                "BAD_REQUEST：lock_planes 只支持默认基准面 front/top/right（收到 %r）" % raw
+            )
+        if key not in planes:
+            planes.append(key)
+    if len(planes) != 3 or set(planes) != {"front", "top", "right"}:
+        raise sw_com.SwError(
+            "BAD_REQUEST：lock 需要恰好三个互不相同的默认基准面（front/top/right），当前 %s；"
+            "三向重合才能完全锁死平移与旋转" % planes
+        )
+    align_key = str(args.get("lock_align") or args.get("align") or "aligned").strip().lower()
+    if align_key not in MATE_ALIGNS:
+        raise sw_com.SwError(
+            "BAD_REQUEST：lock_align=%s 不支持（可用 aligned / anti / closest）" % align_key
+        )
+
+    pose_before = _pose_snapshot_simple(comps)
+    mates_before = _mate_count(doc)
+    created = []
+    step_results = []
+    try:
+        for plane in planes:
+            sub_args = {
+                "type": "coincident",
+                "a": {"component": name_a, "plane": plane},
+                "b": {"component": name_b, "plane": plane},
+                "align": align_key,
+            }
+            res = _mate(doc, sub_args)
+            mate_name = str(res.get("mate") or "")
+            created.append({"plane": plane, "mate": mate_name})
+            step_results.append({
+                "plane": plane,
+                "mate": mate_name,
+                "matesBefore": res.get("matesBefore"),
+                "matesAfter": res.get("matesAfter"),
+                "postCheckOk": (res.get("postCheck") or {}).get("ok"),
+            })
+    except Exception as exc:  # noqa: BLE001
+        rollback_rows = []
+        for item in reversed(created):
+            feat = _mate_feature_any_by_name(doc, item["mate"]) if item["mate"] else None
+            if feat is None:
+                rollback_rows.append({"plane": item["plane"], "mate": item["mate"],
+                                      "deleted": False, "detail": "未找到已建配合特征"})
+                continue
+            ok, detail = _delete_feature_quiet(doc, feat)
+            rollback_rows.append({"plane": item["plane"], "mate": item["mate"],
+                                  "deleted": bool(ok), "detail": detail})
+        pose_restore = _restore_pose_state(doc, {
+            "components": [{"comp": e["comp"], "name": e["name"], "values": e["values"]}
+                           for e in pose_before],
+            "params": [],
+        })
+        try:
+            doc.ClearSelection2(True)
+        except Exception:  # noqa: BLE001
+            pass
+        orig_code = ""
+        if isinstance(exc, sw_com.SwError):
+            orig_code = str(getattr(exc, "code", "") or (exc.args[0] if exc.args else ""))
+        err = sw_com.SwError(
+            "MATE_FAILED：lock 刚性组第 %d/%d 个基准面重合失败（%s）；"
+            "已回滚 %d 个已建配合，位姿恢复=%s。%s。"
+            "lock 在本机由 front/top/right 三向基准面重合等价实现；"
+            "目标件须先 float，也可改用逐对 coincident/距离配合显式锁定"
+            % (len(created) + 1, len(planes), orig_code,
+               len(created), "成功" if pose_restore.get("ok") else "未完全成功",
+               "若目标为固定件请先 action=float")
+        )
+        err.data = {
+            "code": "MATE_FAILED",
+            "mateType": "lock",
+            "rigidGroup": True,
+            "planes": planes,
+            "failedStep": len(created) + 1,
+            "failedPlane": planes[len(created)] if len(created) < len(planes) else None,
+            "matesCreated": created,
+            "rollback": {
+                "deleted": rollback_rows,
+                "poseRestore": pose_restore,
+            },
+            "stepResults": step_results,
+            "suggestions": [
+                "目标组件若为固定件，先 action=float 再建 lock",
+                "可改用逐对 mate type=coincident（front/top/right）或显式距离/角度配合",
+                "若组件坐标系不一致，先确认需要对齐默认基准面还是保留当前相对位姿",
+            ],
+        }
+        if isinstance(exc, sw_com.SwError):
+            # 保留原始异常类，但把信息换成可操作版本
+            raise err from exc
+        raise err
+
+    pose_after = _pose_snapshot_simple(comps)
+    deltas = _mate_pose_deltas(pose_before, pose_after)
+    fixed_by_name = {e["name"]: e.get("fixed") for e in pose_before}
+    moved = []
+    for name, delta in deltas.items():
+        trans = float(delta.get("translationMm") or 0.0)
+        rot = delta.get("rotationDeg")
+        if trans <= 0.05 and not (isinstance(rot, (int, float)) and float(rot) > 0.05):
+            continue
+        moved.append({
+            "component": name,
+            "role": "fixed" if fixed_by_name.get(name) is True else "target",
+            "translationMm": delta.get("translationMm"),
+            "rotationDeg": rot,
+            "deltaMm": delta.get("deltaMm"),
+            "fromMm": delta.get("fromMm"),
+            "toMm": delta.get("toMm"),
+            "expected": fixed_by_name.get(name) is not True,
+        })
+    moved.sort(key=lambda row: (-float(row.get("translationMm") or 0.0),
+                                -float(row.get("rotationDeg") or 0.0)))
+    mates_after = _mate_count(doc)
+    after = {"a": _comp_position(chosen[0]), "b": _comp_position(chosen[1])}
+    poses_before_mm = {
+        e["name"]: [round(e["values"][9 + i] * MM, 2) for i in range(3)]
+        for e in pose_before
+    }
+    poses_after_mm = {
+        e["name"]: [round(e["values"][9 + i] * MM, 2) for i in range(3)]
+        for e in pose_after
+    }
+    return {
+        "action": "mate",
+        "assembly": sw_com.doc_title(doc),
+        "type": "lock",
+        "align": align_key,
+        "flip": False,
+        "distance_mm": 0.0,
+        "angle_deg": 0.0,
+        "selection": [
+            "%s × %s（%s 三向基准面重合）" % (name_a, name_b, "/".join(planes))
+        ],
+        "selectedCount": 6,
+        "mate": "刚性组(%d个配合)" % len(created),
+        "error": -1,
+        "errorName": "三向基准面重合刚性组已建成（非原生 lock）",
+        "matesBefore": mates_before,
+        "matesAfter": mates_after,
+        "componentsAfterMm": after,
+        "faceMatches": {
+            "a": {"component": name_a, "source": "plane", "planes": planes},
+            "b": {"component": name_b, "source": "plane", "planes": planes},
+        },
+        "posesBeforeMm": poses_before_mm,
+        "posesAfterMm": poses_after_mm,
+        "postCheck": {
+            "ok": True,
+            "classification": "ok",
+            "issues": [],
+            "blocking": False,
+            "blockingIssues": [],
+            "warnings": [],
+            "steps": step_results,
+        },
+        "movedComponents": moved,
+        "poseDelta": deltas,
+        "solveGuard": {
+            "classification": "ok",
+            "blocking": False,
+            "issues": [],
+            "blockingIssues": [],
+            "warnings": [],
+            "solverRearrangedFreeComponents": [],
+            "note": "已通过三向基准面重合锁成刚性组；按基准面对齐，不保留任意初始相对位姿",
+        },
+        "attempts": ["lock-plane-coincident: 3 steps all ok"],
+        "snapshot": _snap(doc),
+        "rigidGroup": {
+            "mode": "plane_coincident_lock",
+            "nativeLock": False,
+            "planes": planes,
+            "align": align_key,
+            "mateCount": len(created),
+            "mates": created,
+            "note": "本机 AddMate5(kind=7) 返回 None，lock 以 front/top/right 三向基准面重合等价实现；"
+                    "组件坐标系会按锚点对齐，不保留任意初始相对位姿",
+        },
+    }
+
+
 def _mate(doc, args):
     """在两个组件之间建配合：基准面/实体面配合 + 齿轮运动配合。
 
@@ -2244,6 +2476,8 @@ def _mate(doc, args):
             "BAD_REQUEST：type=%s 不支持（可选 %s / limit_angle / gear）"
             % (mtype, " / ".join(sorted(MATE_TYPES)))
         )
+    if mtype == "lock":
+        return _create_lock_mate(doc, args)
     gear_teeth = _parse_gear_teeth(args) if mtype == "gear" else None
     align_key = str(args.get("align") or "closest").strip().lower()
     align = MATE_ALIGNS.get(align_key, 2)

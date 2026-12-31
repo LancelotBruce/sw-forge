@@ -77,7 +77,17 @@ export function makeAssemblyTools({ call }) {
         mate_type: {
           type: 'string',
           enum: ['coincident', 'concentric', 'perpendicular', 'parallel', 'tangent', 'distance', 'angle', 'limit_angle', 'gear', 'lock', 'symmetric'],
-          description: 'mate 时的配合类型，默认 coincident（重合）；limit_angle=限位角度配合（需 min_angle_deg/max_angle_deg，a/b 顺序与 flip 决定角度从哪侧张开）；gear=齿轮运动配合（a/b 必须是圆柱面，需 driver_teeth/driven_teeth；reverse 控制同/反向）',
+          description: 'mate 时的配合类型，默认 coincident（重合）；limit_angle=限位角度配合（需 min_angle_deg/max_angle_deg，a/b 顺序与 flip 决定角度从哪侧张开）；gear=齿轮运动配合（a/b 必须是圆柱面，需 driver_teeth/driven_teeth；reverse 控制同/反向）；lock=刚性组锁定（本机 AddMate5(kind=7) 不可用，改为 front/top/right 三向基准面重合等价实现，按基准面对齐、不保留任意初始相对位姿）',
+        },
+        lock_planes: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'mate_type=lock：用于刚性组的三向默认基准面，默认且必须是 ["front","top","right"]（三向重合才能全锁死）',
+        },
+        lock_align: {
+          type: 'string',
+          enum: ['aligned', 'anti', 'closest'],
+          description: 'mate_type=lock：三向基准面重合的对齐方式，默认 aligned',
         },
         a: {
           type: 'object',
@@ -247,7 +257,12 @@ export function makeAssemblyTools({ call }) {
             `建了 ${d.type} 配合：${d.mate}（对齐 ${d.align}${d.flip ? '，翻转' : ''}）`,
             `选中 ${d.selectedCount} 个对象：${(d.selection ?? []).join(' × ') || '无'}`,
           ]
-          if (d.type === 'gear') {
+          if (d.type === 'lock' && d.rigidGroup) {
+            const rg = d.rigidGroup
+            lines.push(`刚性组：${rg.planes?.join('/') || '?'} 三向基准面重合，共 ${rg.mateCount ?? rg.mates?.length ?? '?'} 个配合（对齐 ${rg.align || d.align}）`)
+            if (rg.mates?.length) lines.push(`  配合明细：${rg.mates.map((m) => `${m.plane}→${m.mate}`).join('；')}`)
+            if (rg.note) lines.push(`  ${rg.note}`)
+          } else if (d.type === 'gear') {
             const def = d.definition ?? {}
             lines.push(`齿数 驱动 ${round(d.driver_teeth)} / 从动 ${round(d.driven_teeth)}（请求比 ${round(d.requestedTeethRatio, 6)}）`)
             lines.push(`回读 num/den=${round(def.gearRatioNumerator, 4)}/${round(def.gearRatioDenominator, 4)}（serializedRatio ${round(def.serializedRatio, 6)}），Reverse=${def.reverse}`)

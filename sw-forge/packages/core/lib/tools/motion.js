@@ -39,7 +39,7 @@ export function makeMotionTools({ call }) {
   const motion = defineTool({
     name: 'sw_forge_motion',
     description:
-      'SOLIDWORKS 运动算例（Motion Study/装配动画）：列算例、新建算例、配置时长/帧率/循环/改名（set_config）、加旋转/恒速或插值线性马达、计算、单/多组件采样结果、校验、播放/停止、导出 AVI。插值线性马达支持 profile_csv/profile_points 数据点驱动与回转往复；动画留在 SOLIDWORKS 运动算例内，不用外部 GIF。',
+      'SOLIDWORKS 运动算例（Motion Study/装配动画）：列算例、新建算例、配置时长/帧率/循环/改名（set_config）、加旋转/恒速或插值线性/旋转马达、计算、单/多组件采样结果、校验、播放/停止、导出 AVI。插值马达（线性/旋转）均支持 profile_csv/profile_points 数据点驱动与回转往复；动画留在 SOLIDWORKS 运动算例内，不用外部 GIF。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -72,7 +72,7 @@ export function makeMotionTools({ call }) {
         rotor_face: { type: 'object', description: 'rotary_motor：转子圆柱面选择谓词，默认 {kind:"cylinder",pick:"max_radius"}' },
         rotor_radius_mm: { type: 'number', description: 'rotary_motor：转子圆柱面半径（mm），与 rotor_face 二选一' },
         relative_component: { type: 'string', description: 'rotary_motor：可选相对参考件（仅作 RelativeComponent；方向/承载面仍取转子自身圆柱面）' },
-        rpm: { type: 'number', description: 'rotary_motor：转速（rpm）；op 内部换算为 rad/s 写入 ConstantSpeedMotor' },
+        rpm: { type: 'number', description: 'rotary_motor：转速（rpm）；op 内部换算为 rad/s 写入 ConstantSpeedMotor；若给 profile_csv/profile_points 则忽略，改走插值马达' },
         reverse: { type: 'boolean', description: 'rotary_motor/linear_motor：反向，默认 false' },
         moving_component: { type: 'string', description: 'linear_motor：运动组件名' },
         direction_component: { type: 'string', description: 'linear_motor：方向参考组件名，默认同运动组件' },
@@ -81,16 +81,16 @@ export function makeMotionTools({ call }) {
         load_face: { type: 'object', description: 'linear_motor：运动件载荷面谓词' },
         load_radius_mm: { type: 'number', description: 'linear_motor：运动件载荷面半径（mm）' },
         velocity: { type: 'number', description: 'linear_motor：恒速马达速度；若给 profile_csv/profile_points 则忽略，改走插值马达' },
-        profile_csv: { type: 'string', description: 'linear_motor：CSV 路径（两列：时间 s、位移 m；可用 profile_csv_units 指定 mm 并自动换算）' },
+        profile_csv: { type: 'string', description: 'linear_motor/rotary_motor：CSV 路径（两列：时间 s、线性位移 m 或角度 rad；可用 profile_csv_units 指定 mm/deg 并自动换算）' },
         profile_points: {
           type: 'array',
-          description: 'linear_motor：数据点数组 [[时间s, 位移], ...]；位移单位由 profile_units 指定（默认 mm）',
+          description: 'linear_motor/rotary_motor：数据点数组 [[时间s, 位移或角度], ...]；线性默认 mm，旋转默认 deg（由 profile_units 指定）',
           items: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 },
         },
-        profile_units: { type: 'string', enum: ['mm', 'm'], description: 'profile_points 的位移单位，默认 mm；profile_csv 未给 profile_csv_units 时也用作回退单位' },
-        profile_csv_units: { type: 'string', enum: ['m', 'mm'], description: 'profile_csv 的位移单位，默认 m（SW 原生单位）' },
-        drive_type: { type: 'string', enum: ['displacement', 'velocity', 'acceleration'], description: 'linear_motor 插值马达驱动类型，默认 displacement' },
-        interpolation: { type: 'string', enum: ['akima', 'cubic'], description: 'linear_motor 插值方式，默认 akima' },
+        profile_units: { type: 'string', enum: ['mm', 'm', 'deg', 'rad'], description: 'profile_points 的单位（线性默认 mm，旋转默认 deg）；profile_csv 未给 profile_csv_units 时也用作回退单位' },
+        profile_csv_units: { type: 'string', enum: ['m', 'mm', 'rad', 'deg'], description: 'profile_csv 的单位（线性默认 m，旋转默认 rad）' },
+        drive_type: { type: 'string', enum: ['displacement', 'velocity', 'acceleration'], description: 'linear_motor/rotary_motor 插值马达驱动类型，默认 displacement' },
+        interpolation: { type: 'string', enum: ['akima', 'cubic'], description: 'linear_motor/rotary_motor 插值方式，默认 akima' },
         component: { type: 'string', description: 'results/validate：要采样的单个组件名' },
         components: { type: 'array', items: { type: 'string' }, description: 'results/validate：要采样的组件名列表' },
         all_components: { type: 'boolean', description: 'results/validate：采样全部顶层组件（用于刚性组同步/固定件校验）' },
@@ -157,8 +157,16 @@ export function makeMotionTools({ call }) {
             `已创建${d.action === 'rotary_motor' ? '旋转' : '线性'}马达：${d.motorName || '(未命名)'}（${d.motorTypeName || '?'}）`,
           ]
           if (d.action === 'rotary_motor') {
-            lines.push(`  转子 ${d.rotorComponent || '?'}，转速 ${d.rpm} rpm（写入 ${d.speedRadPerSec} rad/s）${d.reverse ? '，反向' : ''}`)
+            if (d.driveMode === 'interpolated') {
+              lines.push(`  转子 ${d.rotorComponent || '?'}，插值旋转驱动 ${d.driveTypeName || '?'}/${d.interpolation || '?'}，数据点 ${d.profilePointCount ?? '?'} 个，时间范围 ${(d.profileTimeRangeSeconds ?? []).join('~')} s，单位 ${d.profileUnits || '?'}${d.reverse ? '，反向' : ''}`)
+              if (d.profileEndpointsDeg?.length) lines.push(`  首末角度：${d.profileEndpointsDeg.map((p) => `${p[0]}s→${p[1]}°`).join('，')}`)
+              if (d.profileCsv) lines.push(`  样条 CSV：${d.profileCsv}`)
+              if (d.suggestedDurationSeconds != null) lines.push(`  建议算例时长：${d.suggestedDurationSeconds} s（请用 set_config 写入后再 calculate）`)
+            } else {
+              lines.push(`  转子 ${d.rotorComponent || '?'}，转速 ${d.rpm} rpm（写入 ${d.speedRadPerSec} rad/s）${d.reverse ? '，反向' : ''}`)
+            }
             if (d.shaftComponent) lines.push(`  相对参考件 ${d.shaftComponent}`)
+            if (d.note) lines.push(`  ${d.note}`)
           } else if (d.driveMode === 'interpolated') {
             lines.push(`  运动件 ${d.movingComponent || '?'}，参考 ${d.directionComponent || '?'}，插值驱动 ${d.driveTypeName || '?'}/${d.interpolation || '?'}，数据点 ${d.profilePointCount ?? '?'} 个，时间范围 ${(d.profileTimeRangeSeconds ?? []).join('~')} s${d.reverse ? '，反向' : ''}`)
             if (d.profileCsv) lines.push(`  样条 CSV：${d.profileCsv}`)
