@@ -625,6 +625,62 @@ def _select_by_point(doc, pt_mm, kind: str = "EDGE", append: bool = False) -> bo
         return False
 
 
+def _dwg_target_point(ents, geo_at, spec, kind, drw=None, xform=None, scale=1.0):
+    """按图纸点（可选 radiusMm）从实体表里选出最近的一条。"""
+    point = spec.get("pointMm") or spec.get("atMm")
+    if point is None:
+        raise SwError("BAD_REQUEST：实体选择器要有 index / pointMm / entityId 之一")
+    best, best_geom, best_dist = None, None, None
+    want_r = spec.get("radiusMm")
+    if want_r is None:
+        want_r = spec.get("radius_mm")
+    # 空间预筛（无半径的按点选）：先让 SolidWorks 在图纸点上做一次射线选取，
+    # 命中就直接解析这一条，避免 200+ 条边全量 GetCurve/顶点（实测单条 0.1~0.3s）。
+    if want_r is None and drw is not None:
+        try:
+            try:
+                _value(drw, "ClearSelection2", True)
+            except Exception:  # noqa: BLE001
+                pass
+            if _select_by_point(drw, point, kind, False):
+                mgr = _value(drw, "SelectionManager")
+                nsel = int(_value(mgr, "GetSelectedObjectCount2", -1))
+                hit = None
+                if nsel == 1:
+                    hit = _value(mgr, "GetSelectedObject6", 1, -1)
+                if hit is not None:
+                    g = _entity_geom(hit, xform, scale)
+                    d = _pick_point_dist(g, point)
+                    tol0 = float(spec.get("tolMm") or 3.0)
+                    if d is not None and d <= tol0:
+                        g["nearDistMm"] = round(d, 4)
+                        return hit, g
+        except Exception:  # noqa: BLE001 —— 射线失败就退回全表扫描
+            pass
+    for pos, ent in enumerate(ents):
+        geo = geo_at(pos, ent)
+        if want_r is not None:
+            rv = geo.get("radiusMm")
+            if rv is None or abs(float(rv) - float(want_r)) > 0.15:
+                continue
+        # 指定了 radiusMm 时按圆心定位：圆弧只有两个端点，按弦距会把圆心点选
+        # 误判成 PICK_FAR（壳体 Ø120/Ø40 实测），同径多段弧还会被弦长带偏。
+        # 整圆没有端点仍走圆心；未指定半径的点选保持原弦距/端点口径不变。
+        dist = _pick_point_dist(geo, point, prefer_center=want_r is not None)
+        if dist is None:
+            continue
+        if best_dist is None or dist < best_dist:
+            best, best_geom, best_dist = ent, geo, dist
+    if best is None:
+        raise SwError("PICK_EMPTY：%s 全部解析不出坐标（视图可能是空视图）" % kind)
+    tol = float(spec.get("tolMm") or 3.0)
+    if best_dist > tol:
+        raise SwError("PICK_FAR：离 %s 最近的 %s 还有 %.2f mm（容差 %.2f）"
+                      % (spec.get("pointMm"), kind, best_dist, tol))
+    best_geom["nearDistMm"] = round(best_dist, 4)
+    return best, best_geom
+
+
 def _dwg_target(view, spec, resolve_limit: int = 400, drw=None,
                 cache: dict[str, Any] | None = None):
     """把调用方给的实体选择器解析成 (entity, geom)。
@@ -762,66 +818,8 @@ def _dwg_target(view, spec, resolve_limit: int = 400, drw=None,
     point = spec.get("pointMm") or spec.get("atMm")
     if point is None:
         raise SwError("BAD_REQUEST：实体选择器要有 index / pointMm / entityId 之一")
-    best, best_geom, best_dist = None, None, None
-    want_r = spec.get("radiusMm")
-    if want_r is None:
-        want_r = spec.get("radius_mm")
-    # 空间预筛（无半径的按点选）：先让 SolidWorks 在图纸点上做一次射线选取，
-    # 命中就直接解析这一条，避免 200+ 条边全量 GetCurve/顶点（实测单条 0.1~0.3s）。
-    if want_r is None and drw is not None:
-        try:
-            try:
-                _value(drw, "ClearSelection2", True)
-            except Exception:  # noqa: BLE001
-                pass
-            if _select_by_point(drw, point, kind, False):
-                mgr = _value(drw, "SelectionManager")
-                nsel = int(_value(mgr, "GetSelectedObjectCount2", -1))
-                hit = None
-                if nsel == 1:
-                    hit = _value(mgr, "GetSelectedObject6", 1, -1)
-                if hit is not None:
-                    g = _entity_geom(hit, xform, scale)
-                    pts = g.get("ptsMm") or []
-                    ctr = g.get("centerMm")
-                    if pts and len(pts) >= 2:
-                        d = _seg_dist2d(point, pts[0], pts[1])
-                    elif pts:
-                        d = math.hypot(float(pts[0][0]) - float(point[0]),
-                                       float(pts[0][1]) - float(point[1]))
-                    elif ctr:
-                        d = math.hypot(float(ctr[0]) - float(point[0]),
-                                       float(ctr[1]) - float(point[1]))
-                    else:
-                        d = None
-                    tol0 = float(spec.get("tolMm") or 3.0)
-                    if d is not None and d <= tol0:
-                        g["nearDistMm"] = round(d, 4)
-                        return hit, g
-        except Exception:  # noqa: BLE001 —— 射线失败就退回全表扫描
-            pass
-    for pos, ent in enumerate(ents):
-        geo = _geo_at(pos, ent)
-        if want_r is not None:
-            rv = geo.get("radiusMm")
-            if rv is None or abs(float(rv) - float(want_r)) > 0.15:
-                continue
-        # 指定了 radiusMm 时按圆心定位：圆弧只有两个端点，按弦距会把圆心点选
-        # 误判成 PICK_FAR（壳体 Ø120/Ø40 实测），同径多段弧还会被弦长带偏。
-        # 整圆没有端点仍走圆心；未指定半径的点选保持原弦距/端点口径不变。
-        dist = _pick_point_dist(geo, point, prefer_center=want_r is not None)
-        if dist is None:
-            continue
-        if best_dist is None or dist < best_dist:
-            best, best_geom, best_dist = ent, geo, dist
-    if best is None:
-        raise SwError("PICK_EMPTY：%s 全部解析不出坐标（视图可能是空视图）" % kind)
-    tol = float(spec.get("tolMm") or 3.0)
-    if best_dist > tol:
-        raise SwError("PICK_FAR：离 %s 最近的 %s 还有 %.2f mm（容差 %.2f）"
-                      % (spec.get("pointMm"), kind, best_dist, tol))
-    best_geom["nearDistMm"] = round(best_dist, 4)
-    return best, best_geom
+    return _dwg_target_point(ents, _geo_at, spec, kind, drw=drw,
+                             xform=xform, scale=scale)
 
 
 def _dwg_dim_collect(drw, include_sheet: bool = True,
