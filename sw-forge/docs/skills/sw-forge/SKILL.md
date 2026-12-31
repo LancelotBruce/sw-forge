@@ -160,6 +160,15 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 5. 交付前 `verify_delivery {doc, reopen:true}` + `delivery_audit {action:"audit", doc:"<目标>"}`（工程图 `.SLDDRW` 同样走 `reopen:true`：重开后自动比对尺寸文字/位置并跑 `drawing_review`，审计要求 `drawingVerify` 重开回执，只有 `reopen:false` 的图纸回执会被 `DELIVERY_STALE` 拦下）；占用阻塞（`EVIDENCE_VIEW_BLOCKED`/`ENVIRONMENT_BUSY`）待空闲补 view，有 blocker 按 `affectedChecks[].refreshHint` 刷新；通过后 `delivery_audit {action:"present", doc:"<目标>"}` 写门控回执；当前修订暂不交用 `action:"defer", reason:"…"`（文件修订变化即失效）；看图件补四视图与回测数字；草图门禁按需开 `verify_delivery {sketchGate:"warn"|"fail"}`（默认 `off`，三判据=完全定义+无 Fix 关系+至少 1 个驱动尺寸，`fail` 不过报 `SKETCH_GATE_FAILED`、读不到报 `SKETCH_GATE_CHECK_FAILED` 也阻断，不自动补全约束，详见 `references/delivery-verify.md`）；图纸歧义/简化未建项（如 Ø50 孔深白区、未注小孔口 C1）用 `verify_delivery {pendingReviews:[...]}` 单列为待人工/图纸复核（`pendingReviews.items` 恒 `pending_manual_review`、`verdict=warn`，summary `completion_allowed=false`），不得写成已完成，汇报须单独列出；实机验收另出证据包 `python scripts\evidence_pack.py --run-log latest`（机读字段自动填、判断类留 TODO），按 `references/acceptance-evidence.md` 补全再判。
 6. 收尾：关/删临时件（永久删建模文档 `doc_delete {path, confirm:true}`，已打开且干净的件须先关闭或显式 `close:true`）、查临时卡；`journal_mark` 记结果；重载遵守铁律 8。
 
+## 建模思路选择（通用软引导）
+
+- 先观察后选路：按图纸和现有几何列出候选建模思路及依据，不凭文件名、印象或单一标签直接锁定流程。
+- 先取证再执行：优先用现有工具读状态、几何和预检信息；按主思路先做最小可验证步骤，回读关键几何、特征树、实体数、体积、包围盒，证据不符就调整。
+- 以工具能力为边界：自动流程只用于其当前明确支持的范围；超出边界时改走等效手工流程，不硬套、不默认降级。
+- 失败即换路：主思路不成立时试备选；仍不收敛则按停手规则收口，保留最近已验证状态，不盲目重试、不凑参数。
+- 可复用件优先查库或沿用既有资源，不重复建模。
+- 收尾在报告/记录中顺手写明实际路线、换路原因和验证结果，供后续复用。
+
 ## 决策路由（按需读 references）
 
 | 场景 | 读哪个文件 |
