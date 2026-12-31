@@ -75,6 +75,7 @@ def main():
     offline_cases = [
         ("save_guard", "regression_save_guard.py"),
         ("save_precheck", "regression_save_precheck.py"),
+        ("motion_profile_sync", "regression_motion_profile_sync.py"),
     ]
     for name, script in offline_cases:
         ok, elapsed = run_case(name, script, args.timeout)

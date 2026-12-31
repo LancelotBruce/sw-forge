@@ -6,7 +6,9 @@
  *   - 动画要留在 SOLIDWORKS 自己的运动算例里，不用外部 GIF 代替。
  *   - rotary_motor 的 DirectionReference / Location / LoadReferences 都取转子
  *     自身圆柱面；rpm 由 op 换算成 rad/s 写入 ConstantSpeedMotor。
- *   - set_config 改时长 / 帧率 / 播放模式（normal|loop|reciprocate），写后回读校验。
+ *   - set_config 改时长 / 帧率 / 播放模式（normal|loop|reciprocate）/ 算例名，写后回读校验。
+ *   - linear_motor 可给 profile_csv / profile_points 走 InterpolatedMotor + LoadSplineData；
+ *     results / validate 支持 all_components、components、moving_components、stationary_components 多组件采样。
  *   - play 可带 calculate=true + from_start=true：重开文档后先重算再归零播放。
  */
 
@@ -37,7 +39,7 @@ export function makeMotionTools({ call }) {
   const motion = defineTool({
     name: 'sw_forge_motion',
     description:
-      'SOLIDWORKS 运动算例（Motion Study/装配动画）：列算例、新建算例、配置时长/帧率/循环（set_config）、加旋转/线性马达、计算、采样结果、校验、播放/停止、导出 AVI。动画留在 SOLIDWORKS 运动算例内，不用外部 GIF。',
+      'SOLIDWORKS 运动算例（Motion Study/装配动画）：列算例、新建算例、配置时长/帧率/循环/改名（set_config）、加旋转/恒速或插值线性马达、计算、单/多组件采样结果、校验、播放/停止、导出 AVI。插值线性马达支持 profile_csv/profile_points 数据点驱动与回转往复；动画留在 SOLIDWORKS 运动算例内，不用外部 GIF。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -63,6 +65,8 @@ export function makeMotionTools({ call }) {
           description: 'set_config：播放模式。normal=播一次（1），loop=循环播放（2），reciprocate=往复播放（3）',
         },
         loop: { type: 'boolean', description: 'set_config：true 等价 play_mode=loop，false 等价 normal' },
+        new_name: { type: 'string', description: 'set_config：同时重命名算例（写后回读校验）' },
+        rename_to: { type: 'string', description: 'new_name 的别名' },
         motor_name: { type: 'string', description: 'rotary_motor/linear_motor：马达特征名，可省略' },
         rotor_component: { type: 'string', description: 'rotary_motor：转子组件名（Name2 或零件名前缀）' },
         rotor_face: { type: 'object', description: 'rotary_motor：转子圆柱面选择谓词，默认 {kind:"cylinder",pick:"max_radius"}' },
@@ -76,8 +80,24 @@ export function makeMotionTools({ call }) {
         direction_radius_mm: { type: 'number', description: 'linear_motor：方向参考面半径（mm）' },
         load_face: { type: 'object', description: 'linear_motor：运动件载荷面谓词' },
         load_radius_mm: { type: 'number', description: 'linear_motor：运动件载荷面半径（mm）' },
-        velocity: { type: 'number', description: 'linear_motor：速度（随模型单位）' },
-        component: { type: 'string', description: 'results/validate：要采样的组件名' },
+        velocity: { type: 'number', description: 'linear_motor：恒速马达速度；若给 profile_csv/profile_points 则忽略，改走插值马达' },
+        profile_csv: { type: 'string', description: 'linear_motor：CSV 路径（两列：时间 s、位移 m；可用 profile_csv_units 指定 mm 并自动换算）' },
+        profile_points: {
+          type: 'array',
+          description: 'linear_motor：数据点数组 [[时间s, 位移], ...]；位移单位由 profile_units 指定（默认 mm）',
+          items: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 },
+        },
+        profile_units: { type: 'string', enum: ['mm', 'm'], description: 'profile_points 的位移单位，默认 mm；profile_csv 未给 profile_csv_units 时也用作回退单位' },
+        profile_csv_units: { type: 'string', enum: ['m', 'mm'], description: 'profile_csv 的位移单位，默认 m（SW 原生单位）' },
+        drive_type: { type: 'string', enum: ['displacement', 'velocity', 'acceleration'], description: 'linear_motor 插值马达驱动类型，默认 displacement' },
+        interpolation: { type: 'string', enum: ['akima', 'cubic'], description: 'linear_motor 插值方式，默认 akima' },
+        component: { type: 'string', description: 'results/validate：要采样的单个组件名' },
+        components: { type: 'array', items: { type: 'string' }, description: 'results/validate：要采样的组件名列表' },
+        all_components: { type: 'boolean', description: 'results/validate：采样全部顶层组件（用于刚性组同步/固定件校验）' },
+        moving_components: { type: 'array', items: { type: 'string' }, description: 'validate：要求全部观察到运动的组件列表' },
+        stationary_components: { type: 'array', items: { type: 'string' }, description: 'validate：要求保持静止的组件列表' },
+        stationary_tolerance_mm: { type: 'number', description: 'validate：静止组件允许的最大位移，默认 0.01 mm' },
+        stationary_tolerance_deg: { type: 'number', description: 'validate：静止组件允许的最大转角，默认 0.05°' },
         times: { type: 'array', items: { type: 'number' }, description: 'results：采样时刻列表（秒）' },
         sample_times: { type: 'array', items: { type: 'number' }, description: 'times 的别名' },
         include_vectors: { type: 'boolean', description: 'results：附带 GetAngularVelocity/GetEulerAngles 等向量（本机常为 0，仅参考）' },
@@ -89,7 +109,7 @@ export function makeMotionTools({ call }) {
         min_duration_seconds: { type: 'number', description: 'validate：最短时长要求（秒）' },
         min_motors: { type: 'integer', description: 'validate：最少马达数' },
         require_results: { type: 'boolean', description: 'validate：要求计算结果存在且未过期' },
-        require_motion: { type: 'boolean', description: 'validate：配合 component 要求采样到实际运动' },
+        require_motion: { type: 'boolean', description: 'validate：配合 component / moving_components 要求采样到实际运动' },
         output: { type: 'string', description: 'export_avi：输出文件路径' },
         overwrite: { type: 'boolean', description: 'export_avi：是否覆盖已有文件' },
       },
@@ -124,6 +144,7 @@ export function makeMotionTools({ call }) {
           if (a.durationSeconds != null) bits.push(`时长 ${a.durationSeconds} s`)
           if (a.frameRate != null) bits.push(`帧率 ${a.frameRate} fps`)
           if (a.playMode != null) bits.push(`播放模式 ${a.playModeName}(${a.playMode})`)
+          if (a.name) bits.push(`名称 ${a.name}`)
           return {
             text: [
               `运动算例 ${d.study?.name || args.study || ''} 配置已更新并回读一致：${bits.join('，')}`,
@@ -138,6 +159,11 @@ export function makeMotionTools({ call }) {
           if (d.action === 'rotary_motor') {
             lines.push(`  转子 ${d.rotorComponent || '?'}，转速 ${d.rpm} rpm（写入 ${d.speedRadPerSec} rad/s）${d.reverse ? '，反向' : ''}`)
             if (d.shaftComponent) lines.push(`  相对参考件 ${d.shaftComponent}`)
+          } else if (d.driveMode === 'interpolated') {
+            lines.push(`  运动件 ${d.movingComponent || '?'}，参考 ${d.directionComponent || '?'}，插值驱动 ${d.driveTypeName || '?'}/${d.interpolation || '?'}，数据点 ${d.profilePointCount ?? '?'} 个，时间范围 ${(d.profileTimeRangeSeconds ?? []).join('~')} s${d.reverse ? '，反向' : ''}`)
+            if (d.profileCsv) lines.push(`  样条 CSV：${d.profileCsv}`)
+            if (d.suggestedDurationSeconds != null) lines.push(`  建议算例时长：${d.suggestedDurationSeconds} s（请用 set_config 写入后再 calculate）`)
+            if (d.note) lines.push(`  ${d.note}`)
           } else {
             lines.push(`  运动件 ${d.movingComponent || '?'}，参考 ${d.directionComponent || '?'}，速度 ${d.velocity}${d.reverse ? '，反向' : ''}`)
             if (d.note) lines.push(`  ${d.note}`)
@@ -158,7 +184,12 @@ export function makeMotionTools({ call }) {
         if (d.action === 'results') {
           const lines = [`运动算例 ${d.study?.name || ''}：${fmtStudy(d.study)}`]
           const ev = d.evidence
-          if (ev) {
+          if (d.componentsEvidence?.length) {
+            lines.push(`多组件采样：${ev?.componentCount ?? d.componentsEvidence.length} 个组件，运动 ${ev?.movedComponents?.length ?? 0} 个，静止 ${ev?.stationaryComponents?.length ?? 0} 个`)
+            for (const item of d.componentsEvidence) {
+              lines.push(`  - ${item.component}：最大转角 ${item.maxRotationDeg ?? '?'}°，最大位移 ${item.maxTranslationMm ?? '?'} mm，${item.moved ? '有运动' : '未观察到运动'}`)
+            }
+          } else if (ev) {
             lines.push(`组件 ${ev.component || d.component || '?'}：最大转角 ${ev.maxRotationDeg ?? '?'}°，最大位移 ${ev.maxTranslationMm ?? '?'} mm，${ev.moved ? '观察到运动' : '未观察到运动'}`)
             for (const s of ev.samples ?? []) {
               lines.push(`  t=${s.time} s：转角 ${s.rotationFromStartDeg}°，位移 ${s.translationFromStartMm} mm`)

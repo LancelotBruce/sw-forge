@@ -16,8 +16,10 @@ linear_motor / calculate / results / validate / play / stop / export_avi。
     运动证据；`validate` 可用 component + require_motion 采样 Transform2 自证转动/位移。
 """
 
+import csv
 import math
 import os
+import tempfile
 import time
 
 import sw_com
@@ -27,6 +29,18 @@ import ops_assembly as _asm
 ASSEMBLY = 2
 ROTARY_MOTOR = 78
 LINEAR_MOTOR = 77
+# swconst.swSimulationMotorDrive_e / swSimulationMotorMotion_e（SW2025 SP5.0 实读）
+_DRIVE_TYPE_VALUES = {
+    "displacement": 0,
+    "velocity": 1,
+    "acceleration": 2,
+}
+_DRIVE_TYPE_NAMES = {v: k for k, v in _DRIVE_TYPE_VALUES.items()}
+_INTERPOLATION_VALUES = {
+    "cubic": 1,
+    "akima": 2,
+}
+_INTERPOLATION_NAMES = {v: k for k, v in _INTERPOLATION_VALUES.items()}
 # swconst.swAnimationPlayMode_e（由本机 swconst.tlb 实读）
 PLAY_MODE_NORMAL = 1
 PLAY_MODE_LOOP = 2
@@ -457,18 +471,275 @@ def _set_load_references(md, refs):
     raise sw_com.SwError("MOTOR_LOADREF_FAILED：设置 LoadReferences 失败（%s）" % "; ".join(errors))
 
 
+def _profile_units(raw, default):
+    text = str(raw if raw is not None else default).strip().lower()
+    if text in ("mm", "millimeter", "millimeters"):
+        return "mm"
+    if text in ("m", "meter", "meters"):
+        return "m"
+    raise sw_com.SwError("BAD_REQUEST：profile 单位=%s 不支持（可用 m / mm）" % raw)
+
+
+def _profile_drive_type(raw):
+    if isinstance(raw, (int, float)):
+        value = int(raw)
+        if value in _DRIVE_TYPE_NAMES:
+            return value
+    text = str(raw if raw is not None else "displacement").strip().lower()
+    if text in ("disp", "position", "距离", "位移"):
+        text = "displacement"
+    if text in _DRIVE_TYPE_VALUES:
+        return _DRIVE_TYPE_VALUES[text]
+    raise sw_com.SwError(
+        "BAD_REQUEST：drive_type=%s 不支持（可用 displacement/velocity/acceleration，或 0/1/2）" % raw
+    )
+
+
+def _profile_interpolation(raw):
+    if isinstance(raw, (int, float)):
+        value = int(raw)
+        if value in _INTERPOLATION_NAMES:
+            return value
+    text = str(raw if raw is not None else "akima").strip().lower()
+    if text in ("akim",):
+        text = "akima"
+    if text in _INTERPOLATION_VALUES:
+        return _INTERPOLATION_VALUES[text]
+    raise sw_com.SwError(
+        "BAD_REQUEST：interpolation=%s 不支持（可用 cubic/akima，或 1/2）" % raw
+    )
+
+
+def _parse_profile_points(raw, units):
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple)):
+        raise sw_com.SwError(
+            "BAD_REQUEST：profile_points 需要二维数组 [[时间s, 位移], ...] 或对象数组"
+        )
+    scale = 0.001 if units == "mm" else 1.0
+    points = []
+    previous = None
+    for index, item in enumerate(raw):
+        if isinstance(item, dict):
+            t = item.get("time", item.get("t", item.get("timeSeconds", item.get("time_s"))))
+            v = item.get(
+                "value",
+                item.get("valueMm", item.get("displacement", item.get("displacementMm", item.get("position", item.get("positionMm"))))),
+            )
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            t, v = item[0], item[1]
+        else:
+            raise sw_com.SwError(
+                "BAD_REQUEST：profile_points[%d] 需要 [时间s, 位移] 或 {time,value}" % index
+            )
+        if t is None or v is None:
+            raise sw_com.SwError("BAD_REQUEST：profile_points[%d] 缺少 time 或 value" % index)
+        t_val = _safe_float(t, float("nan"))
+        v_val = _safe_float(v, float("nan"))
+        if not math.isfinite(t_val) or not math.isfinite(v_val):
+            raise sw_com.SwError("BAD_REQUEST：profile_points[%d] 不是有限数值" % index)
+        if t_val < 0:
+            raise sw_com.SwError("BAD_REQUEST：profile_points[%d] 时间不能为负：%s" % (index, t_val))
+        if previous is not None and t_val <= previous:
+            raise sw_com.SwError(
+                "BAD_REQUEST：profile_points 时间必须严格递增（第 %d 项 %s <= 前一项 %s）"
+                % (index, t_val, previous)
+            )
+        previous = t_val
+        points.append((t_val, v_val * scale))
+    if len(points) < 2:
+        raise sw_com.SwError("BAD_REQUEST：profile 至少需要 2 个数据点，当前 %d" % len(points))
+    return points
+
+
+def _read_profile_csv(path):
+    if not os.path.isfile(path):
+        raise sw_com.SwError("BAD_REQUEST：profile_csv 不存在：%s" % path)
+    points = []
+    try:
+        with open(path, "r", encoding="utf-8-sig", newline="") as handle:
+            for line_no, row in enumerate(csv.reader(handle), 1):
+                if not row or not row[0].strip() or row[0].strip().startswith("#"):
+                    continue
+                try:
+                    t_val = float(row[0].strip())
+                    v_val = float(row[1].strip())
+                except (IndexError, ValueError):
+                    if not points and line_no <= 2:
+                        continue  # 容忍首行表头
+                    raise sw_com.SwError(
+                        "BAD_REQUEST：profile_csv 第 %d 行不是两列数值（时间s,位移）" % line_no
+                    )
+                points.append((t_val, v_val))
+    except sw_com.SwError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("BAD_REQUEST：读取 profile_csv 失败（%s）" % exc)
+    if len(points) < 2:
+        raise sw_com.SwError("BAD_REQUEST：profile_csv 至少需要 2 个数据点，当前 %d" % len(points))
+    previous = None
+    for index, (t_val, _v_val) in enumerate(points):
+        if not math.isfinite(t_val) or not math.isfinite(_v_val) or t_val < 0:
+            raise sw_com.SwError("BAD_REQUEST：profile_csv 第 %d 个数据点非法" % (index + 1))
+        if previous is not None and t_val <= previous:
+            raise sw_com.SwError(
+                "BAD_REQUEST：profile_csv 时间必须严格递增（第 %d 点 %s <= 前一点 %s）"
+                % (index + 1, t_val, previous)
+            )
+        previous = t_val
+    return points
+
+
+def _write_profile_csv(points_m):
+    root = os.environ.get("SW_FORGE_WORK") or tempfile.gettempdir()
+    out_dir = os.path.join(root, "tmp")
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+    except Exception:  # noqa: BLE001
+        out_dir = tempfile.gettempdir()
+    fd, path = tempfile.mkstemp(prefix="motion_profile_", suffix=".csv", dir=out_dir)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        for t_val, v_val in points_m:
+            writer.writerow(["%.9g" % t_val, "%.12g" % v_val])
+    return path
+
+
+def _normalize_motor_profile(args):
+    csv_arg = (
+        args.get("profile_csv")
+        or args.get("spline_csv")
+        or args.get("profile_path")
+        or args.get("motion_profile_csv")
+    )
+    points_raw = args.get("profile_points")
+    if points_raw is None:
+        points_raw = args.get("profile")
+    if points_raw is None:
+        points_raw = args.get("spline_points")
+    if csv_arg and points_raw is not None:
+        raise sw_com.SwError("BAD_REQUEST：profile_csv 与 profile_points 只能二选一")
+    if not csv_arg and points_raw is None:
+        return None
+    if csv_arg:
+        source_path = str(_abs_path(str(csv_arg)))
+        points = _read_profile_csv(source_path)
+        units = _profile_units(
+            args.get("profile_csv_units", args.get("profile_units")), "m"
+        )
+        generated = False
+        if units == "mm":
+            points_m = [(t, v / 1000.0) for t, v in points]
+            csv_path = _write_profile_csv(points_m)
+            generated = True
+            units_out = "mm"
+        else:
+            points_m = list(points)
+            csv_path = source_path
+            units_out = "m"
+        source = "csv"
+    else:
+        units = _profile_units(args.get("profile_units"), "mm")
+        points_m = _parse_profile_points(points_raw, units)
+        csv_path = _write_profile_csv(points_m)
+        generated = True
+        units_out = units
+        source = "points"
+    drive_type = _profile_drive_type(args.get("drive_type", "displacement"))
+    interpolation = _profile_interpolation(args.get("interpolation", "akima"))
+    return {
+        "csvPath": csv_path,
+        "source": source,
+        "units": units_out,
+        "generated": generated,
+        "pointsM": points_m,
+        "pointCount": len(points_m),
+        "timeRangeSeconds": [round(points_m[0][0], 6), round(points_m[-1][0], 6)],
+        "endpointsM": [
+            [round(points_m[0][0], 6), round(points_m[0][1], 8)],
+            [round(points_m[-1][0], 6), round(points_m[-1][1], 8)],
+        ],
+        "driveType": drive_type,
+        "driveTypeName": _DRIVE_TYPE_NAMES[drive_type],
+        "interpolation": _INTERPOLATION_NAMES[interpolation],
+        "interpolationType": interpolation,
+    }
+
+
+def _probe_interpolated_motor(md, profile):
+    points = profile["pointsM"]
+    sample_idx = sorted(set([0, len(points) // 2, len(points) - 1]))
+    samples = []
+    for idx in sample_idx:
+        t_val, expected = points[idx]
+        raw = _invoke(md, "GetInterpolatedValue", float(t_val))
+        got = _safe_float(raw, float("nan"))
+        if not math.isfinite(got):
+            raise sw_com.SwError(
+                "SPLINE_VERIFY_FAILED：GetInterpolatedValue(%s) 无有效读数（%r）" % (t_val, raw)
+            )
+        tolerance = max(1e-5, abs(expected) * 0.02)
+        if abs(got - expected) > tolerance:
+            raise sw_com.SwError(
+                "SPLINE_VERIFY_FAILED：t=%s 插值回读 %s，与样条点期望 %s 偏差超限（tol=%s）"
+                % (t_val, got, expected, tolerance)
+            )
+        samples.append({
+            "time": round(t_val, 6),
+            "valueM": round(got, 9),
+            "valueMm": round(got * 1000.0, 6),
+            "expectedM": round(expected, 9),
+        })
+    spline_count = None
+    try:
+        raw_spline = _invoke(md, "SplineData")
+        if raw_spline is not None:
+            vals = _as_list(raw_spline)
+            spline_count = len(vals) // 2 if len(vals) >= 2 else len(vals)
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "interpolationSamples": samples,
+        "splineDataPointCount": spline_count,
+    }
+
+
 def _create_motor(study, def_type, direction_ref, relative_comp, load_ref,
-                  value, reverse=False, name=None, location_ref=None):
+                  value, reverse=False, name=None, location_ref=None, profile=None):
     _activate(study)
     before_count = _safe_int(_invoke(study, "GetMotionFeaturesCount"), 0)
     md = _invoke(study, "CreateDefinition", int(def_type))
     if md is None:
         raise sw_com.SwError("MOTOR_DEF_FAILED：CreateDefinition(%d) 返回空" % int(def_type))
     md.DirectionReference = direction_ref
-    member = getattr(md, "ConstantSpeedMotor")
-    if not callable(member):
-        raise sw_com.SwError("MOTOR_SPEED_FAILED：ConstantSpeedMotor 不可调用")
-    member(float(value))
+    profile_info = None
+    if profile is not None:
+        interpolated = getattr(md, "InterpolatedMotor")
+        if not callable(interpolated):
+            raise sw_com.SwError("MOTOR_PROFILE_FAILED：InterpolatedMotor 不可调用")
+        interpolated(int(profile["driveType"]), int(profile["interpolationType"]))
+        load_raw = _invoke(md, "LoadSplineData", profile["csvPath"])
+        if load_raw is False:
+            raise sw_com.SwError("SPLINE_LOAD_FAILED：LoadSplineData(%s) 返回 False" % profile["csvPath"])
+        probe = _probe_interpolated_motor(md, profile)
+        profile_info = {
+            "driveMode": "interpolated",
+            "driveTypeName": profile["driveTypeName"],
+            "interpolation": profile["interpolation"],
+            "profileSource": profile["source"],
+            "profileUnits": profile["units"],
+            "profileCsv": profile["csvPath"],
+            "profileGeneratedCsv": bool(profile["generated"]),
+            "profilePointCount": profile["pointCount"],
+            "profileTimeRangeSeconds": profile["timeRangeSeconds"],
+            "profileEndpointsM": profile["endpointsM"],
+            "splineDataPointCount": probe.get("splineDataPointCount"),
+            "interpolationSamples": probe.get("interpolationSamples"),
+        }
+    else:
+        member = getattr(md, "ConstantSpeedMotor")
+        if not callable(member):
+            raise sw_com.SwError("MOTOR_SPEED_FAILED：ConstantSpeedMotor 不可调用")
+        member(float(value))
     md.ReverseDirection = bool(reverse)
     if relative_comp is not None:
         md.RelativeComponent = relative_comp
@@ -479,7 +750,7 @@ def _create_motor(study, def_type, direction_ref, relative_comp, load_ref,
     except Exception as exc:  # noqa: BLE001
         loc_error = str(exc)
     ref_mode = _set_load_references(md, [load_ref])
-    velocity = _safe_float(_invoke(md, "Velocity"), float(value))
+    velocity = _safe_float(_invoke(md, "Velocity"), float(value)) if profile is None else 0.0
     motor_type = _safe_int(_invoke(md, "MotorType"), -1)
     motion_type = _safe_int(_invoke(md, "MotionType"), -1)
     drive_type = _safe_int(_invoke(md, "DriveType"), -1)
@@ -522,10 +793,12 @@ def _create_motor(study, def_type, direction_ref, relative_comp, load_ref,
         "motorType": motor_type,
         "motionType": motion_type,
         "driveType": drive_type,
+        "driveMode": "interpolated" if profile is not None else "constant",
         "loadReferenceMode": ref_mode,
         "featureCountBefore": before_count,
         "featureCountAfter": after_count,
         "features": features,
+        **(profile_info or {}),
     }
     if loc_error:
         result["locationError"] = loc_error
@@ -641,19 +914,98 @@ def _sample_motion(study, comp, times, include_vectors=False, include_matrix=Fal
     }
 
 
+def _sample_components(study, comps, times, include_matrix=False):
+    """同一时间轴采样多个组件（用于多组件/刚性组同步验证）。"""
+    original_time = _safe_float(_invoke(study, "GetTime"), 0.0)
+    _activate(study)
+    _stop(study)
+    rows = [[] for _ in comps]
+    bases = [None for _ in comps]
+    try:
+        for value in times:
+            t = float(value)
+            _invoke(study, "SetTime", t)
+            time.sleep(0.05)
+            for idx, (comp, full_name) in enumerate(comps):
+                transform = _component_transform(comp)
+                if transform is None:
+                    raise sw_com.SwError(
+                        "TRANSFORM_READ_FAILED：读不到组件 %s 的 Transform2" % full_name
+                    )
+                if bases[idx] is None:
+                    bases[idx] = transform
+                angle, dist = _angle_translation(bases[idx], transform)
+                row = {
+                    "time": round(t, 4),
+                    "rotationFromStartDeg": round(angle, 3),
+                    "translationFromStartMm": round(dist, 3),
+                    "positionMm": [
+                        round(float(transform[9]) * 1000.0, 3),
+                        round(float(transform[10]) * 1000.0, 3),
+                        round(float(transform[11]) * 1000.0, 3),
+                    ],
+                }
+                if include_matrix:
+                    row["matrix"] = _round_list(transform, 6)
+                rows[idx].append(row)
+    finally:
+        try:
+            _invoke(study, "SetTime", original_time)
+        except Exception:  # noqa: BLE001
+            pass
+    evidence = []
+    for idx, (comp, full_name) in enumerate(comps):
+        comp_rows = rows[idx]
+        max_angle = max([row["rotationFromStartDeg"] for row in comp_rows] or [0.0])
+        max_dist = max([row["translationFromStartMm"] for row in comp_rows] or [0.0])
+        evidence.append({
+            "component": full_name,
+            "samples": comp_rows,
+            "maxRotationDeg": round(max_angle, 3),
+            "maxTranslationMm": round(max_dist, 3),
+            "moved": bool(max_angle > 0.05 or max_dist > 0.01),
+        })
+    return evidence
+
+
 def _action_list(doc, args):
     mgr = _manager(doc)
     names = _study_names(mgr)
-    rows = []
+    active_name = None
     for name in names:
         try:
-            study = _study_by_name(mgr, name)
-            row = _summary(study)
-            row["name"] = name
-            row["available"] = True
-        except Exception as exc:  # noqa: BLE001
-            row = {"name": name, "available": False, "error": "%s: %s" % (type(exc).__name__, exc)}
-        rows.append(row)
+            if bool(_invoke(_study_by_name(mgr, name), "IsActive")):
+                active_name = name
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    rows = []
+    try:
+        for name in names:
+            try:
+                study = _study_by_name(mgr, name)
+                activated_for_read = False
+                try:
+                    if not bool(_invoke(study, "IsActive")):
+                        _activate(study)
+                        activated_for_read = True
+                except Exception:  # noqa: BLE001
+                    pass
+                row = _summary(study)
+                row["name"] = name
+                row["available"] = True
+                row["activatedForRead"] = activated_for_read
+            except Exception as exc:  # noqa: BLE001
+                row = {"name": name, "available": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+            rows.append(row)
+    finally:
+        if active_name:
+            try:
+                previous = _study_by_name(mgr, active_name)
+                if not bool(_invoke(previous, "IsActive")):
+                    _activate(previous)
+            except Exception:  # noqa: BLE001
+                pass
     return {
         "action": "list",
         "assembly": sw_com.doc_title(doc),
@@ -738,9 +1090,11 @@ def _action_set_config(doc, args):
             frame_rate = _safe_float(args.get(key), -1.0)
             break
     play_mode = _parse_play_mode(args)
-    if duration is None and frame_rate is None and play_mode is None:
+    new_name = args.get("new_name", args.get("rename_to"))
+    new_name = str(new_name).strip() if new_name is not None else ""
+    if duration is None and frame_rate is None and play_mode is None and not new_name:
         raise sw_com.SwError(
-            "BAD_REQUEST：set_config 至少需要 duration / frame_rate / play_mode（或 loop）之一"
+            "BAD_REQUEST：set_config 至少需要 duration / frame_rate / play_mode（或 loop）/ new_name 之一"
         )
     if duration is not None and duration <= 0:
         raise sw_com.SwError("BAD_REQUEST：duration 必须大于 0 秒，当前 %s" % args.get("duration", args.get("duration_seconds")))
@@ -782,6 +1136,23 @@ def _action_set_config(doc, args):
         applied["playMode"] = int(play_mode)
         applied["playModeName"] = _PLAY_MODE_NAMES[play_mode]
 
+    if new_name:
+        old_name = str(_invoke(study, "Name") or before.get("name") or "")
+        if new_name in names and new_name != old_name:
+            raise sw_com.SwError("STUDY_EXISTS：算例 %s 已存在" % new_name)
+        if new_name != old_name:
+            try:
+                study.Name = new_name
+            except Exception as exc:  # noqa: BLE001
+                raise sw_com.SwError("SET_CONFIG_FAILED：重命名算例失败（%s）" % exc)
+            names = _study_names(mgr)
+            if new_name not in names:
+                raise sw_com.SwError(
+                    "SET_CONFIG_FAILED：重命名后算例列表未出现 %s（%s）" % (new_name, names)
+                )
+            applied["name"] = new_name
+            applied["previousName"] = old_name
+
     time.sleep(0.03)
     after = _summary(study)
     mismatches = []
@@ -791,6 +1162,8 @@ def _action_set_config(doc, args):
         mismatches.append("frameRate 期望 %s 实际 %s" % (frame_rate, after.get("frameRate")))
     if play_mode is not None and _safe_int(after.get("playMode"), -1) != int(play_mode):
         mismatches.append("playMode 期望 %s 实际 %s" % (play_mode, after.get("playMode")))
+    if new_name and str(after.get("name") or "") != new_name:
+        mismatches.append("name 期望 %s 实际 %s" % (new_name, after.get("name")))
     if mismatches:
         raise sw_com.SwError("SET_CONFIG_FAILED：回读校验不一致（%s）" % "；".join(mismatches))
     return {
@@ -799,7 +1172,7 @@ def _action_set_config(doc, args):
         "applied": applied,
         "before": {
             k: before.get(k)
-            for k in ("durationSeconds", "frameRate", "playMode", "playModeName", "time", "resultsOutOfDate")
+            for k in ("name", "durationSeconds", "frameRate", "playMode", "playModeName", "time", "resultsOutOfDate")
         },
         "study": after,
         "availableStudies": names,
@@ -908,17 +1281,20 @@ def _action_linear_motor(doc, args):
     )
     direction_ref = _corresponding(direction_comp, direction_face, "方向参考面")
     load_ref = _corresponding(moving_comp, load_face, "运动件载荷面")
-    velocity = _safe_float(args.get("velocity", args.get("speed", 10.0)), 10.0)
+    profile = _normalize_motor_profile(args)
+    velocity = 0.0 if profile is not None else _safe_float(args.get("velocity", args.get("speed", 10.0)), 10.0)
     reverse = bool(args.get("reverse", False))
     motor_name = args.get("motor_name") or args.get("feature_name") or args.get("name")
     relative_comp = direction_comp
     if args.get("relative_component"):
         relative_comp, _ = _resolve_component(doc, args.get("relative_component"), "relative_component")
-    created = _create_motor(study, LINEAR_MOTOR, direction_ref, relative_comp, load_ref,
-                            velocity, reverse, motor_name)
+    created = _create_motor(
+        study, LINEAR_MOTOR, direction_ref, relative_comp, load_ref,
+        velocity, reverse, motor_name, profile=profile,
+    )
     time.sleep(0.03)
     row = _summary(study)
-    return {
+    out = {
         "action": "linear_motor",
         "study": row,
         "availableStudies": names,
@@ -927,9 +1303,22 @@ def _action_linear_motor(doc, args):
         "directionFace": _face_brief(direction_geo),
         "loadFace": _face_brief(load_geo),
         "velocity": round(velocity, 4),
-        "note": "线性马达特征创建路径已实机验证；direction_component/relative_component 需给独立固定基准件（同一运动件自相对会零位移）；SW2025 实测 velocity=10 对应 10000 mm/s（内部按 m/s 计），建议用 results/validate 采样复核",
         **created,
     }
+    if profile is not None:
+        out["suggestedDurationSeconds"] = profile["timeRangeSeconds"][1]
+        out["note"] = (
+            "插值线性马达（LoadSplineData）已写入；CSV 两列为 时间(s)+位移(m)，"
+            "drive_type 默认 displacement、interpolation 默认 akima；请用 set_config 设置 duration 后 calculate，"
+            "再用 results/validate 的多组件采样复核"
+        )
+    else:
+        out["note"] = (
+            "线性马达特征创建路径已实机验证；direction_component/relative_component 需给独立固定基准件"
+            "（同一运动件自相对会零位移）；SW2025 实测 velocity=10 对应 10000 mm/s（内部按 m/s 计），"
+            "建议用 results/validate 采样复核"
+        )
+    return out
 
 
 def _action_calculate(doc, args):
@@ -962,9 +1351,18 @@ def _action_calculate(doc, args):
     }
 
 
+def _component_specs(raw):
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [raw]
+    return [str(item).strip() for item in _as_list(raw) if str(item).strip()]
+
+
 def _action_results(doc, args):
     mgr = _manager(doc)
     study, names = _pick_study(mgr, args)
+    _activate(study)
     row = _summary(study)
     out = {
         "action": "results",
@@ -972,20 +1370,55 @@ def _action_results(doc, args):
         "availableStudies": names,
     }
     comp_spec = args.get("component") or args.get("moving_component") or args.get("rotor_component")
-    if not comp_spec:
+    requested = _component_specs(args.get("components"))
+    all_requested = bool(args.get("all_components", False))
+    if not comp_spec and not requested and not all_requested:
         return out
-    comp, comp_full = _resolve_component(doc, comp_spec, "component")
     duration = _safe_float(row.get("durationSeconds"), 0.0)
     times = _parse_times(args, duration, [0.0, duration / 2.0, duration])
+    include_vectors = bool(args.get("include_vectors", False))
+    include_matrix = bool(args.get("include_matrix", False))
+    if all_requested or requested:
+        comps = []
+        if all_requested:
+            comps = [(comp, _asm._comp_name(comp)) for comp in _asm._components(doc, top_only=True)]
+        else:
+            for index, name in enumerate(requested):
+                comp, full_name = _resolve_component(doc, name, "components[%d]" % index)
+                comps.append((comp, full_name))
+        if not comps:
+            raise sw_com.SwError("BAD_REQUEST：没有可采样的顶层组件")
+        evidence_list = _sample_components(
+            study, comps, times, include_matrix=include_matrix,
+        )
+        out["study"] = _summary(study)
+        out["component"] = comps[0][1] if len(comps) == 1 else None
+        out["componentsEvidence"] = evidence_list
+        out["evidence"] = {
+            "mode": "multi",
+            "componentCount": len(evidence_list),
+            "movedComponents": [item["component"] for item in evidence_list if item.get("moved")],
+            "stationaryComponents": [item["component"] for item in evidence_list if not item.get("moved")],
+            "maxRotationDeg": max([float(item.get("maxRotationDeg") or 0.0) for item in evidence_list] or [0.0]),
+            "maxTranslationMm": max([float(item.get("maxTranslationMm") or 0.0) for item in evidence_list] or [0.0]),
+            "moved": any(bool(item.get("moved")) for item in evidence_list),
+        }
+        if include_vectors:
+            out["vectorNote"] = (
+                "多组件采样只回 Transform2；本机 SW2025 SP5.0 实测 GetAngularVelocity/GetEulerAngles "
+                "等 API 向量常返回 (0,0,0)"
+            )
+        return out
+    comp, comp_full = _resolve_component(doc, comp_spec, "component")
     evidence = _sample_motion(
         study, comp, times,
-        include_vectors=bool(args.get("include_vectors", False)),
-        include_matrix=bool(args.get("include_matrix", False)),
+        include_vectors=include_vectors,
+        include_matrix=include_matrix,
     )
     out["study"] = _summary(study)
     out["component"] = comp_full
     out["evidence"] = evidence
-    if args.get("include_vectors"):
+    if include_vectors:
         out["vectorNote"] = "本机 SW2025 SP5.0 实测 GetAngularVelocity/GetEulerAngles 等 API 向量常返回 (0,0,0)；运动证据以 Transform2 采样为准"
     return out
 
@@ -1048,8 +1481,17 @@ def _action_validate(doc, args):
         "已确认 swmotionstudy.tlb: %s" % _TLB.get("path"),
     )
     evidence = None
+    components_evidence = None
     summary = None
+    moving_specs = _component_specs(args.get("moving_components"))
+    stationary_specs = _component_specs(args.get("stationary_components"))
+    requested_specs = _component_specs(args.get("components"))
+    all_components = bool(args.get("all_components", False))
     if target is not None:
+        try:
+            _activate(target)
+        except Exception:  # noqa: BLE001
+            pass
         summary = _summary(target)
         sname = str(summary.get("name") or wanted or "")
         duration = _safe_float(summary.get("durationSeconds"), 0.0)
@@ -1109,12 +1551,95 @@ def _action_validate(doc, args):
                 "",
                 sname,
             )
+
         comp_spec = args.get("component") or args.get("moving_component") or args.get("rotor_component")
-        if comp_spec:
+        multi_mode = bool(all_components or requested_specs or moving_specs or stationary_specs)
+        default_times = [0.0, duration / 4.0, duration / 2.0, 3.0 * duration / 4.0, duration]
+        times = _parse_times(args, duration, default_times)
+
+        if multi_mode:
+            comps = []
+            seen_full = set()
+
+            def add_comp(item):
+                comp_obj, full_name = item
+                if full_name in seen_full:
+                    return
+                seen_full.add(full_name)
+                comps.append((comp_obj, full_name))
+
+            if all_components:
+                for comp_obj in _asm._components(doc, top_only=True):
+                    add_comp((comp_obj, _asm._comp_name(comp_obj)))
+            for index, name in enumerate(requested_specs):
+                add_comp(_resolve_component(doc, name, "components[%d]" % index))
+            for index, name in enumerate(moving_specs):
+                add_comp(_resolve_component(doc, name, "moving_components[%d]" % index))
+            for index, name in enumerate(stationary_specs):
+                add_comp(_resolve_component(doc, name, "stationary_components[%d]" % index))
+            if comp_spec:
+                add_comp(_resolve_component(doc, comp_spec, "component"))
+            if not comps:
+                raise sw_com.SwError("BAD_REQUEST：没有可采样的顶层组件")
+            components_evidence = _sample_components(
+                target, comps, times,
+                include_matrix=False,
+            )
+            by_full = {item["component"]: item for item in components_evidence}
+
+            moving_checks = []
+            for index, spec in enumerate(moving_specs):
+                _c, full_name = _resolve_component(doc, spec, "moving_components[%d]" % index)
+                moving_checks.append((full_name, "motion-evidence:%s" % full_name))
+            if comp_spec:
+                _c, full_name = _resolve_component(doc, comp_spec, "component")
+                if not any(full_name == item[0] for item in moving_checks) and not any(
+                    full_name == _resolve_component(doc, spec, "stationary_components[%d]" % idx)[1]
+                    for idx, spec in enumerate(stationary_specs)
+                ):
+                    moving_checks.append((full_name, "motion-evidence"))
+            if require_motion or moving_specs:
+                for full_name, cid in moving_checks:
+                    item = by_full.get(full_name) or {}
+                    check(
+                        cid,
+                        bool(item.get("moved")),
+                        "%s 在采样时刻未观察到运动（最大转角 %s°，最大位移 %s mm）"
+                        % (full_name, item.get("maxRotationDeg"), item.get("maxTranslationMm")),
+                        "%s 观察到运动（最大转角 %s°，最大位移 %s mm）"
+                        % (full_name, item.get("maxRotationDeg"), item.get("maxTranslationMm")),
+                        sname,
+                    )
+            tol_trans = _safe_float(
+                args.get("stationary_tolerance_mm", args.get("static_tolerance_mm", 0.01)), 0.01
+            )
+            tol_rot = _safe_float(
+                args.get("stationary_tolerance_deg", args.get("static_tolerance_deg", 0.05)), 0.05
+            )
+            for index, spec in enumerate(stationary_specs):
+                _c, full_name = _resolve_component(doc, spec, "stationary_components[%d]" % index)
+                item = by_full.get(full_name) or {}
+                max_t = float(item.get("maxTranslationMm") or 0.0)
+                max_r = float(item.get("maxRotationDeg") or 0.0)
+                check(
+                    "stationary:%s" % full_name,
+                    max_t <= tol_trans and max_r <= tol_rot,
+                    "%s 应为静止，但采样到位移 %s mm / 转角 %s°（容差 %s mm / %s°）"
+                    % (full_name, max_t, max_r, tol_trans, tol_rot),
+                    "%s 保持静止（最大位移 %s mm / 转角 %s°）" % (full_name, max_t, max_r),
+                    sname,
+                )
+            evidence = {
+                "mode": "multi",
+                "componentCount": len(components_evidence),
+                "movedComponents": [item["component"] for item in components_evidence if item.get("moved")],
+                "stationaryComponents": [item["component"] for item in components_evidence if not item.get("moved")],
+                "maxRotationDeg": max([float(item.get("maxRotationDeg") or 0.0) for item in components_evidence] or [0.0]),
+                "maxTranslationMm": max([float(item.get("maxTranslationMm") or 0.0) for item in components_evidence] or [0.0]),
+                "moved": any(bool(item.get("moved")) for item in components_evidence),
+            }
+        elif comp_spec:
             comp, comp_full = _resolve_component(doc, comp_spec, "component")
-            duration = _safe_float(summary.get("durationSeconds"), 0.0)
-            default_times = [0.0, duration / 4.0, duration / 2.0, 3.0 * duration / 4.0, duration]
-            times = _parse_times(args, duration, default_times)
             evidence = _sample_motion(
                 target, comp, times,
                 include_vectors=bool(args.get("include_vectors", False)),
@@ -1131,7 +1656,7 @@ def _action_validate(doc, args):
                     % (comp_full, evidence.get("maxRotationDeg"), evidence.get("maxTranslationMm")),
                     sname,
                 )
-            summary = _summary(target)
+        summary = _summary(target)
     status = "pass" if checks and all(item["passed"] for item in checks) else "fail"
     out = {
         "action": "validate",
@@ -1146,11 +1671,17 @@ def _action_validate(doc, args):
             "minMotors": min_motors,
             "requireResults": require_results,
             "requireMotion": require_motion,
+            "components": requested_specs,
+            "allComponents": all_components,
+            "movingComponents": moving_specs,
+            "stationaryComponents": stationary_specs,
         },
         "summary": summary,
     }
     if evidence is not None:
         out["evidence"] = evidence
+    if components_evidence is not None:
+        out["componentsEvidence"] = components_evidence
     return out
 
 
