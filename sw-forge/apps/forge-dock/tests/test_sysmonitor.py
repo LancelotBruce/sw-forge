@@ -76,7 +76,8 @@ def test_sample_summary_export_and_rolling_prune():
         assert summary["runningCount"] == 3
 
         bundle = sysmonitor.format_device_brief(mon.history()[-1])
-        assert "SW 400 MB" in bundle and "CPU 20.0%" in bundle, bundle
+        # 主指标是私有提交内存（500 MB），不再用可能被修剪的工作集（400 MB）。
+        assert "SW 500 MB" in bundle and "CPU 20.0%" in bundle, bundle
         full = sysmonitor.format_device_summary(mon.history()[-1])
         assert "SW 运行中" in full and "整机 CPU" in full, full
 
@@ -123,7 +124,7 @@ def test_log_monitor_device_snapshots_only_new_events():
     mon.set_device_provider(lambda: snap)
     ev = mon._make_event("sw_op", level="info", kind="op", text="op inspect 成功", new=True)
     assert isinstance(ev.get("device"), dict), ev
-    assert "设备 SW 307 MB" in ev.get("text", ""), ev.get("text")
+    assert "设备 SW 612 MB" in ev.get("text", ""), ev.get("text")
     assert ev.get("deviceBrief")
 
     old = mon._make_event("sw_op", level="info", kind="op", text="旧日志", new=False)
@@ -135,8 +136,8 @@ def test_log_monitor_device_snapshots_only_new_events():
 
 
 def test_action_stream_pairs_start_and_return_device_state():
-    d1 = _snap(t="2027-01-01 07:00:00", ts=100.0, mem=300.0, cpu=5.0)
-    d2 = _snap(t="2027-01-01 07:00:02", ts=102.0, mem=420.0, cpu=8.0)
+    d1 = _snap(t="2027-01-01 07:00:00", ts=100.0, mem=300.0, private=400.0, cpu=5.0)
+    d2 = _snap(t="2027-01-01 07:00:02", ts=102.0, mem=420.0, private=520.0, cpu=8.0)
     events = [
         {"seq": 1, "source": "sw_event", "t": "2027-01-01 07:00:00", "ts": 100.0,
          "level": "info", "kind": "job_submit", "op": "inspect", "device": d1,
@@ -156,10 +157,10 @@ def test_action_stream_pairs_start_and_return_device_state():
     assert len(acts) == 1, acts
     act = acts[0]
     assert act.get("action") == "inspect", act
-    assert (act.get("deviceStart") or {}).get("sw", {}).get("memMB") == 300.0, act
-    assert (act.get("deviceEnd") or {}).get("sw", {}).get("memMB") == 420.0, act
+    assert (act.get("deviceStart") or {}).get("sw", {}).get("privateMB") == 400.0, act
+    assert (act.get("deviceEnd") or {}).get("sw", {}).get("privateMB") == 520.0, act
     brief = dockmain._format_action_device_brief(act)
-    assert "300MB→420MB" in brief and "5.0%→8.0%" in brief, brief
+    assert "400MB→520MB" in brief and "5.0%→8.0%" in brief, brief
     detail = dockmain.ForgeDockWindow._action_detail_text(act)
     assert "开始：" in detail and "返回：" in detail, detail
     lines = dockmain.ForgeDockWindow._log_event_detail_text(events[1])
@@ -171,14 +172,27 @@ def test_chart_paint_smoke():
     chart.resize(720, 300)
     now = time.time()
     chart.set_samples([
-        _snap(t="", ts=now - 20.0, mem=300.0, cpu=2.0),
-        _snap(t="", ts=now - 10.0, mem=500.0, cpu=12.0),
+        _snap(t="", ts=now - 20.0, mem=300.0, private=500.0, cpu=2.0),
+        _snap(t="", ts=now - 10.0, mem=23.7, private=611.8, cpu=12.0),
         _snap(t="", ts=now - 1.0, mem=450.0, cpu=6.0),
     ])
     pix = QPixmap(720, 300)
     pix.fill(Qt.black)
     chart.render(pix)
     assert not pix.isNull()
+
+
+def test_private_memory_primary_with_mem_fallback():
+    full = sysmonitor.format_device_summary(_snap(mem=23.7, private=611.8))
+    assert "私有内存 611.8 MB" in full and "工作集 23.7 MB" in full, full
+    brief = sysmonitor.format_device_brief(_snap(mem=23.7, private=611.8))
+    assert "SW 612 MB" in brief, brief
+    # 老样本没有 privateMB 时回退到 memMB，不丢显示。
+    legacy = _snap(mem=307.3)
+    legacy["sw"].pop("privateMB", None)
+    assert "SW 307 MB" in sysmonitor.format_device_brief(legacy)
+    act = {"deviceEnd": legacy}
+    assert dockmain._format_action_device_brief(act).startswith("SW 307MB"), act
 
 
 if __name__ == "__main__":

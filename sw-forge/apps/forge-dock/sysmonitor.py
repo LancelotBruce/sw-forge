@@ -587,7 +587,10 @@ def format_device_brief(snap):
     sw = snap.get("sw") or {}
     dev = snap.get("device") or {}
     if sw.get("running"):
-        mem = sw.get("memMB")
+        # 主指标用私有提交内存（PrivateUsage），工作集可能被系统修剪而骤降。
+        mem = sw.get("privateMB")
+        if not isinstance(mem, (int, float)):
+            mem = sw.get("memMB")
         cpu = sw.get("cpuPct")
         mem_text = ("%.0f MB" % float(mem)) if isinstance(mem, (int, float)) else "—"
         parts = ["SW %s" % mem_text]
@@ -614,10 +617,10 @@ def format_device_summary(snap):
         bits.append("SW 运行中")
         if sw.get("pid"):
             bits.append("pid %s" % sw.get("pid"))
-        if isinstance(sw.get("memMB"), (int, float)):
-            bits.append("内存 %.1f MB" % float(sw["memMB"]))
         if isinstance(sw.get("privateMB"), (int, float)):
-            bits.append("私有 %.1f MB" % float(sw["privateMB"]))
+            bits.append("私有内存 %.1f MB" % float(sw["privateMB"]))
+        if isinstance(sw.get("memMB"), (int, float)):
+            bits.append("工作集 %.1f MB" % float(sw["memMB"]))
         if isinstance(sw.get("cpuPct"), (int, float)):
             cpu_text = "CPU %.1f%%" % float(sw["cpuPct"])
             if isinstance(sw.get("cores"), (int, float)):

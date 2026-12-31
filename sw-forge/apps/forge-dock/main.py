@@ -1137,7 +1137,9 @@ def _format_action_device_brief(action: dict) -> str:
         sw = (dev or {}).get("sw") or {}
         if not sw.get("running"):
             return "未运行", None
-        mem = sw.get("memMB")
+        mem = sw.get("privateMB")
+        if not isinstance(mem, (int, float)):
+            mem = sw.get("memMB")
         cpu = sw.get("cpuPct")
         mem_text = ("%.0fMB" % float(mem)) if isinstance(mem, (int, float)) else "—"
         cpu_text = ("%.1f%%" % float(cpu)) if isinstance(cpu, (int, float)) else None
@@ -1166,7 +1168,7 @@ def _format_action_device_brief(action: dict) -> str:
 
 
 class SysResourceChart(QWidget):
-    """12 小时资源曲线：SW 内存（MB，左轴）与 CPU（%，右轴）。"""
+    """12 小时资源曲线：SW 私有内存（主，左轴）、工作集（辅，左轴）与 CPU（%，右轴）。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1217,7 +1219,19 @@ class SysResourceChart(QWidget):
             painter.setPen(text_pen)
             painter.drawText(QRectF(x - 28, plot.bottom() + 5, 56, 18), Qt.AlignCenter, t)
 
-        max_mem = max(float(((row.get("sw") or {}).get("memMB") or 0.0)) for _ts, row in running)
+        def _mem_pair(sw):
+            priv = sw.get("privateMB")
+            ws = sw.get("memMB")
+            if not isinstance(priv, (int, float)):
+                priv = ws if isinstance(ws, (int, float)) else 0.0
+            if not isinstance(ws, (int, float)):
+                ws = priv
+            return float(priv or 0.0), float(ws or 0.0)
+
+        max_mem = 0.0
+        for _ts, row in running:
+            priv, ws = _mem_pair(row.get("sw") or {})
+            max_mem = max(max_mem, priv, ws)
         max_mem = max(256.0, math.ceil(max_mem / 256.0) * 256.0)
         for i in range(5):
             frac = i / 4.0
@@ -1232,24 +1246,28 @@ class SysResourceChart(QWidget):
 
         # 按像素桶取峰值，既保留尖峰又避免 12 小时两万点卡顿。
         width_px = max(1, int(plot.width()))
-        mem_buckets: dict[int, tuple[float, float]] = {}
+        private_buckets: dict[int, tuple[float, float]] = {}
+        ws_buckets: dict[int, tuple[float, float]] = {}
         cpu_buckets: dict[int, tuple[float, float]] = {}
         for ts, row in running:
             sw = row.get("sw") or {}
             x = int((ts - start) / span * (width_px - 1))
             if x < 0 or x >= width_px:
                 continue
-            mem = float(sw.get("memMB") or 0.0)
-            if x not in mem_buckets or mem > mem_buckets[x][0]:
-                mem_buckets[x] = (mem, ts)
+            priv, ws = _mem_pair(sw)
+            if x not in private_buckets or priv > private_buckets[x][0]:
+                private_buckets[x] = (priv, ts)
+            if x not in ws_buckets or ws > ws_buckets[x][0]:
+                ws_buckets[x] = (ws, ts)
             cpu = sw.get("cpuPct")
             if isinstance(cpu, (int, float)):
                 cpu = float(cpu)
                 if x not in cpu_buckets or cpu > cpu_buckets[x][0]:
                     cpu_buckets[x] = (cpu, ts)
 
-        def draw_series(buckets, color, to_y, limit_gap_sec=150.0):
-            painter.setPen(QPen(QColor(color), 2))
+        def draw_series(buckets, color, to_y, limit_gap_sec=150.0,
+                        style=Qt.SolidLine, width=2):
+            painter.setPen(QPen(QColor(color), width, style))
             keys = sorted(buckets)
             prev = None
             for key in keys:
@@ -1261,8 +1279,10 @@ class SysResourceChart(QWidget):
                     painter.drawLine(prev[2], point)
                 prev = (key, ts, point)
 
-        draw_series(mem_buckets, c["accent2"],
-                    lambda val: plot.bottom() - plot.height() * min(1.0, val / max_mem))
+        mem_to_y = lambda val: plot.bottom() - plot.height() * min(1.0, val / max_mem)
+        # 工作集作为辅助浅色虚线放在底层，避免修剪后的骤降盖过真实的私有内存峰值。
+        draw_series(ws_buckets, c["muted"], mem_to_y, style=Qt.DashLine, width=1)
+        draw_series(private_buckets, c["accent2"], mem_to_y)
         draw_series(cpu_buckets, c["accent"],
                     lambda val: plot.bottom() - plot.height() * min(1.0, val / 100.0))
 
@@ -1272,11 +1292,15 @@ class SysResourceChart(QWidget):
         painter.setPen(QPen(QColor(c["accent2"]), 3))
         painter.drawLine(QPointF(lx, ly - 4), QPointF(lx + 18, ly - 4))
         painter.setPen(QPen(QColor(c["text"]), 1))
-        painter.drawText(QPointF(lx + 24, ly), "SW 内存")
-        painter.setPen(QPen(QColor(c["accent"]), 3))
-        painter.drawLine(QPointF(lx + 100, ly - 4), QPointF(lx + 118, ly - 4))
+        painter.drawText(QPointF(lx + 24, ly), "私有内存")
+        painter.setPen(QPen(QColor(c["muted"]), 1, Qt.DashLine))
+        painter.drawLine(QPointF(lx + 96, ly - 4), QPointF(lx + 114, ly - 4))
         painter.setPen(QPen(QColor(c["text"]), 1))
-        painter.drawText(QPointF(lx + 124, ly), "SW CPU")
+        painter.drawText(QPointF(lx + 120, ly), "工作集")
+        painter.setPen(QPen(QColor(c["accent"]), 3))
+        painter.drawLine(QPointF(lx + 192, ly - 4), QPointF(lx + 210, ly - 4))
+        painter.setPen(QPen(QColor(c["text"]), 1))
+        painter.drawText(QPointF(lx + 216, ly), "SW CPU")
 
 
 class ForgeDockWindow(QMainWindow):
@@ -5217,10 +5241,10 @@ class ForgeDockWindow(QMainWindow):
             def _num(val, unit="", fmt="%.1f"):
                 return (fmt % float(val) + unit) if isinstance(val, (int, float)) else "—"
             peak_bits = [
-                "SW 内存峰值 %s（%s）" % (
-                    _num(summary.get("peakMemMB"), " MB"), summary.get("peakMemAt") or "—"),
                 "私有内存峰值 %s（%s）" % (
                     _num(summary.get("peakPrivateMB"), " MB"), summary.get("peakPrivateAt") or "—"),
+                "工作集峰值 %s（%s）" % (
+                    _num(summary.get("peakMemMB"), " MB"), summary.get("peakMemAt") or "—"),
                 "CPU 峰值 %s（%s）" % (
                     _num(summary.get("peakCpuPct"), "%"), summary.get("peakCpuAt") or "—"),
                 "平均 CPU %s" % _num(summary.get("avgCpuPct"), "%"),
