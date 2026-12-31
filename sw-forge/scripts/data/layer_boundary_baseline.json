@@ -9,7 +9,7 @@
     "l1ToBusinessSh": 0,
     "l1DomainBusinessSh": 0,
     "l2SameLayer": 0,
-    "gwCrossLayer": 2,
+    "gwCrossLayer": 0,
     "gwToSh": 14
   },
   "whitelist": [
@@ -138,6 +138,18 @@
       "site": "packages/core/py/ops_save_guard.py:35",
       "mod": "ops_assembly",
       "reason": "暂留：对账直接借装配配合枚举行采集（同域，与 ops_motion 借装配原语同类）；归位路线：配合枚举行采集下沉 SH 后 L2 同层不再互引"
+    },
+    {
+      "cat": "gwCrossLayer",
+      "site": "packages/core/py/forge_server.py:47",
+      "mod": "sw_com",
+      "reason": "暂留：网关要自己连 SolidWorks 并做连接/就绪/类型库自检，这一步必须拿 L1 的 COM 门面；归位路线：连接与自检收成一个 op（health_check 已有），网关只调 op、不碰 sw_com"
+    },
+    {
+      "cat": "gwCrossLayer",
+      "site": "packages/core/py/forge_server.py:1021",
+      "mod": "ops_frame",
+      "reason": "暂留：op 路由按 op 名反查实现模块，必须直连 L2；归位路线：改 op 注册表（L2 自注册、网关只读表），不再写死 import，顺带让新增 op 不必改网关"
     }
   ]
 }

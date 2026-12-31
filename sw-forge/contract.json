@@ -3881,7 +3881,7 @@
       {
         "id": "INV-01",
         "domain": "分层边界",
-        "statement": "六类边界必须为 0：L2→COM / SH→COM / SH→L2 / L1底座→业务SH / L1域实现→业务SH / L2同层；GW 越层与 GW→SH 走棘轮",
+        "statement": "七类边界必须为 0：L2→COM / SH→COM / SH→L2 / L1底座→业务SH / L1域实现→业务SH / L2同层 / GW越层；只剩 GW→SH 走棘轮",
         "checker": "boundaryZero",
         "status": "pass",
         "detail": "通过"

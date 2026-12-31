@@ -10,7 +10,7 @@
 
 已登记的五条
 ------------
-INV-01  六类边界必须为 0；GW 越层（2）与 GW→SH（14）单独走棘轮。
+INV-01  七类边界必须为 0；只剩 GW→SH（14）单独走棘轮。
 INV-02  每个 op 必须且只能归属一个能力域。
 INV-03  白名单每条必须写清暂留原因或归位路线（≥12 字），否则不算登记。
 INV-04  新增 op 必须带语义条目，已登记条目只许增不许减。
@@ -24,7 +24,7 @@ INVARIANTS = (
     {
         "id": "INV-01",
         "domain": "分层边界",
-        "statement": "六类边界必须为 0：L2→COM / SH→COM / SH→L2 / L1底座→业务SH / L1域实现→业务SH / L2同层；GW 越层与 GW→SH 走棘轮",
+        "statement": "七类边界必须为 0：L2→COM / SH→COM / SH→L2 / L1底座→业务SH / L1域实现→业务SH / L2同层 / GW越层；只剩 GW→SH 走棘轮",
         "checker": "boundaryZero",
     },
     {

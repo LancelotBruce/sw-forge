@@ -783,11 +783,27 @@ def _import_sites(path):
     return out
 
 
+def _detail_key(entry):
+    """把明细串 `rel:行号 模块` 拆成 (rel, 模块)。"""
+    head, _, mod = entry.partition(" ")
+    return head.rsplit(":", 1)[0], mod.strip()
+
+
+def _site_path(site):
+    """白名单的 site 允许带 `:行号`，但匹配只认路径——行号天天漂，登记不许跟着漂。"""
+    site = str(site or "").strip()
+    if ":" in site:
+        return site.rsplit(":", 1)[0]
+    return site
+
+
 def scan_boundaries(repo, whitelist=()):
     """扫 import，统计边界穿透的处数与逐点明细（相对路径:行号）。
 
-    whitelist 里的点（`site` + 可选 `mod` + `cat`）从计数里摘掉——它们是**登记过的例外**，
-    不是靠调高基线放行的。摘不掉的白名单条目会被判为失效，避免名单长毛。
+    whitelist 里的点从计数里摘掉——它们是**登记过的例外**，不是靠调高基线放行的。
+    匹配口径是 `类别 + 文件 + 模块`，**不看行号**：站点行号只是给人看的位置提示。
+    早先按 `路径:行号 模块` 整串匹配，别处插几行就整批判"白名单失效"（今天已经踩过两次），
+    这种漂移会把真实违规淹掉。摘不掉的条目照样判失效，名单不会长毛。
     """
     files, layers = scan_layers(repo)
     detail = {cat: [] for cat in BOUNDARY_CATS}
@@ -818,30 +834,41 @@ def scan_boundaries(repo, whitelist=()):
                 continue
             detail[cat].append("%s:%d %s" % (rel, lineno, mod))
 
-    keys = {}
+    index = {}
     for item in whitelist or ():
         if not isinstance(item, dict):
             continue
         cat = item.get("cat")
-        site = str(item.get("site") or "").strip()
+        path = _site_path(item.get("site"))
         mod = str(item.get("mod") or "").strip()
-        if cat in BOUNDARY_CATS and site:
-            keys["%s %s" % (site, mod) if mod else site] = item
+        if cat in BOUNDARY_CATS and path:
+            index[(cat, path, mod)] = item   # mod 为空 = 该文件上任意模块
+    matched = set()
     used = set()
-    if keys:
+    if index:
         for cat in BOUNDARY_CATS:
             kept = []
             for entry in detail[cat]:
-                if entry in keys:
-                    used.add(entry)
-                else:
+                path, mod = _detail_key(entry)
+                hit = None
+                if (cat, path, mod) in index:
+                    hit = (cat, path, mod)
+                elif (cat, path, "") in index:
+                    hit = (cat, path, "")
+                if hit is None:
                     kept.append(entry)
+                    continue
+                matched.add(hit)
+                used.add(entry)
             detail[cat] = kept
+    stale = sorted(
+        ("%s %s（%s）" % (path, mod, BOUNDARY_LABELS[cat]) if mod else "%s（%s）" % (path, BOUNDARY_LABELS[cat]))
+        for (cat, path, mod) in index if (cat, path, mod) not in matched)
     return {
         "counts": {cat: len(detail[cat]) for cat in BOUNDARY_CATS},
         "detail": detail,
         "whitelistUsed": sorted(used),
-        "staleWhitelist": sorted(set(keys) - used),
+        "staleWhitelist": stale,
     }
 
 
@@ -850,14 +877,18 @@ def _boundary_path(repo):
 
 
 def _raw_whitelist(repo):
-    """不论 counts 是否合法都先把白名单捞出来：adopt 写盘时绝不能把登记过的例外抹掉。"""
+    """不论 counts 是否合法都先把白名单捞出来：adopt 写盘时绝不能把登记过的例外抹掉。
+
+    返回 None 表示"文件在、但读不出来"——这跟"确实没有白名单"是两件事：
+    把解析失败当空名单写盘，会一次性洗掉所有登记例外（今天真踩到一次）。
+    """
     path = _boundary_path(repo)
     if not os.path.isfile(path):
         return []
     try:
         data = json.loads(read_text(path))
     except ValueError:
-        return []
+        return None
     wl = data.get("whitelist") or []
     return [w for w in wl if isinstance(w, dict)]
 
@@ -917,7 +948,12 @@ def write_boundary(repo, counts, whitelist=None):
 def check_boundary(repo, problems, adopt=False):
     """基线缺失→建/报错；adopt 只许下调；校验模式超基线即 problem（白名单先摘）。"""
     base = load_boundary_base(repo)
-    whitelist = base["whitelist"] if base else _raw_whitelist(repo)
+    raw_wl = _raw_whitelist(repo)
+    if raw_wl is None:
+        problems.append("分层边界基线解析失败：白名单读不出来，拒绝写盘"
+                        "（先修好 JSON 或从 git 恢复，别让 adopt 把登记例外洗成空名单）")
+        return scan_boundaries(repo, ()), None
+    whitelist = base["whitelist"] if base else raw_wl
     cur = scan_boundaries(repo, whitelist)
     for stale in cur["staleWhitelist"]:
         problems.append("边界白名单失效（该处 import 已不存在，删掉这条再跑）：%s" % stale)
@@ -949,8 +985,9 @@ def check_boundary(repo, problems, adopt=False):
                         % (BOUNDARY_LABELS[cat], cur["counts"][cat], base["counts"][cat]))
     zero = [cat for cat in BOUNDARY_ZERO_CATS if cur["counts"][cat] > 0]
     for cat in zero:
-        problems.append("分层边界必须为 0（%s 当前 %d）：这六类已经归零，"
-                        "门已从\"不得上升\"改成硬失败" % (BOUNDARY_LABELS[cat], cur["counts"][cat]))
+        problems.append("分层边界必须为 0（%s 当前 %d）：这 %d 类已经归零，"
+                        "门已从\"不得上升\"改成硬失败"
+                        % (BOUNDARY_LABELS[cat], cur["counts"][cat], len(BOUNDARY_ZERO_CATS)))
     if adopt and zero:
         problems.append("拒绝更新边界基线：%s 尚未归零，adopt 不能把它们写进基线"
                         % "、".join(BOUNDARY_LABELS[c] for c in zero))
@@ -963,10 +1000,10 @@ OP_SEMANTICS_REL = os.path.join("packages", "core", "py", "op_semantics.py")
 OP_SEMANTICS_BASE_REL = os.path.join("scripts", "data", "op_semantics_baseline.json")
 INVARIANTS_REL = os.path.join("packages", "core", "py", "domain_invariants.py")
 
-# 这六类已经归零，门从"不得上升"改成"必须为 0"；GW 越层（基线 2）与 GW→SH（基线 14）
-# 是网关复用底座/工具的既成事实，仍走棘轮，只许降不许升。
+# 这七类已经归零，门从"不得上升"改成"必须为 0"；只剩 GW→SH（基线 14）是网关复用共享
+# 工具的既成事实，仍走棘轮，只许降不许升。
 BOUNDARY_ZERO_CATS = ("l2ToCom", "shToCom", "shToL2", "l1ToBusinessSh",
-                      "l1DomainBusinessSh", "l2SameLayer")
+                      "l1DomainBusinessSh", "l2SameLayer", "gwCrossLayer")
 
 
 def load_module(repo, rel, attr, tag, problems):
