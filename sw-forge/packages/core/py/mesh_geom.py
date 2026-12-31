@@ -636,7 +636,7 @@ def _section_svg(loops: list, bounds) -> str:
     return "".join(out)
 
 
-def section_mesh(mesh: Mesh, point, normal, include_svg: bool = False, merge_tol=None) -> dict:
+def _section_mesh_once(mesh: Mesh, point, normal, include_svg: bool = False, merge_tol=None) -> dict:
     """平面截网格：闭合环/孔/面积/周长/孔心孔距，可选 SVG。
 
     平面过 point、法向 normal，单位 mm。网格不水密或有共面三角面时在
@@ -918,3 +918,77 @@ def section_mesh(mesh: Mesh, point, normal, include_svg: bool = False, merge_tol
     for loop in loops_out:
         loop.pop("_pts2", None)
     return result
+
+def section_mesh(mesh: Mesh, point, normal, include_svg: bool = False, merge_tol=None) -> dict:
+    """平面截网格（带共面自动微偏移复切）。
+
+    当截面恰好落在 STL 网格共面层时，原始平面会把共面三角面跳过，可能只剩
+    开放链并丢孔环。这里先按请求平面切；若存在共面三角面，再沿截面法向
+    ±epsilon 尝试复切，选共面更少、闭合环更多的结果，并在回包写明
+    requestedPlanePointMm / autoOffsetApplied / autoOffsetMm / coplanarWarning。
+    """
+    res = _section_mesh_once(mesh, point, normal, include_svg=include_svg, merge_tol=merge_tol)
+    p0 = np.asarray(res.get("planePointMm"), dtype=np.float64).reshape(3)
+    res["requestedPlanePointMm"] = p0.tolist()
+    res["autoOffsetApplied"] = False
+    res["autoOffsetMm"] = 0.0
+    cop_warn = next((w for w in (res.get("warnings") or [])
+                     if isinstance(w, str) and "与截面共面" in w), None)
+    res["coplanarWarning"] = cop_warn
+    cop = int(res.get("coplanarTriangleCount") or 0)
+    open_n = int(res.get("openChainCount") or 0)
+    if cop <= 0 and open_n <= 0:
+        return res
+
+    nvec = np.asarray(res.get("planeNormal"), dtype=np.float64).reshape(3)
+    scale = float(np.linalg.norm(mesh.bounds[1] - mesh.bounds[0]))
+    base = max(1e-4, scale * 1e-6)
+
+    def _score(x):
+        return (
+            int(x.get("coplanarTriangleCount") or 0) > 0,
+            int(x.get("openChainCount") or 0),
+            -int(x.get("closedLoopCount") or 0),
+        )
+
+    best = (_score(res), None, res)
+    for sign in (1.0, -1.0):
+        for mult in (1.0, 4.0):
+            offset = float(sign * base * mult)
+            q = (p0 + offset * nvec).tolist()
+            cand = _section_mesh_once(mesh, q, res.get("planeNormal"),
+                                      include_svg=include_svg, merge_tol=merge_tol)
+            key = _score(cand)
+            if key < best[0]:
+                best = (key, offset, cand)
+
+    if best[1] is not None:
+        offset = best[1]
+        cand = best[2]
+        cand["requestedPlanePointMm"] = p0.tolist()
+        cand["autoOffsetApplied"] = True
+        cand["autoOffsetMm"] = round(float(offset), 9)
+        cand["autoOffsetDirection"] = [round(float(v), 9) for v in nvec]
+        cand["originalCoplanarTriangleCount"] = cop
+        cand["originalOpenChainCount"] = int(res.get("openChainCount") or 0)
+        cand["originalClosedLoopCount"] = int(res.get("closedLoopCount") or 0)
+        cand["coplanarWarning"] = cop_warn
+        cand["autoOffsetReason"] = "coplanar_faces" if cop > 0 else "open_chain_on_plane"
+        warnings = [w for w in (cand.get("warnings") or [])
+                    if not (isinstance(w, str) and w.startswith("有 ")
+                            and "与截面共面" in w)]
+        if cop > 0:
+            warnings.append(
+                "原截面与 %d 个三角面共面，已沿法向 %+.6g mm 自动偏移复切"
+                "（autoOffsetApplied=true）" % (cop, offset)
+            )
+        else:
+            warnings.append(
+                "原截面在平面处出现 %d 条开放链，已沿法向 %+.6g mm 自动偏移复切"
+                "（autoOffsetApplied=true）" % (open_n, offset)
+            )
+        cand["warnings"] = warnings
+        return cand
+    res["autoOffsetAttempted"] = True
+    return res
+

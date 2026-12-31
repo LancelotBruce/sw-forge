@@ -2085,6 +2085,102 @@ def _ensure_ref_axis(doc):
     return fresh[-1], True
 
 
+def _ref_axis_geometry_info(doc, axis_name):
+    """回读参考轴原点/方向（mm，单位向量）；读不到如实标 verified=False。"""
+    out = {
+        "name": axis_name,
+        "originMm": None,
+        "direction": None,
+        "verified": False,
+        "source": None,
+    }
+    feat = _find_feature(doc, axis_name) if axis_name else None
+    if feat is None:
+        out["error"] = "找不到参考轴特征 %s" % axis_name
+        return out
+    for getter, source in (("GetSpecificFeature2", "IRefAxis.GetRefAxisParams"),
+                           ("GetDefinition", "IRefAxis.GetRefAxisParams")):
+        try:
+            obj = sw_com._value(feat, getter)
+            if obj is None:
+                continue
+            params = sw_com._value(obj, "GetRefAxisParams")
+        except Exception as exc:  # noqa: BLE001
+            out.setdefault("errors", []).append("%s: %s" % (getter, exc))
+            continue
+        if params is None:
+            continue
+        try:
+            if hasattr(params, "ArrayData"):
+                params = params.ArrayData
+            vals = [float(x) for x in params]
+        except Exception as exc:  # noqa: BLE001
+            out.setdefault("errors", []).append("params: %s" % exc)
+            continue
+        if len(vals) >= 6:
+            org = vals[:3]
+            direction = vals[3:6]
+        else:
+            out.setdefault("errors", []).append("GetRefAxisParams 返回长度 %d < 6" % len(vals))
+            continue
+        if direction is None:
+            continue
+        norm = math.sqrt(sum(v * v for v in direction))
+        if norm <= 1e-12:
+            out.setdefault("errors", []).append("轴方向长度为 0")
+            continue
+        origin = [round(float(org[0]) / MM, 6), round(float(org[1]) / MM, 6), round(float(org[2]) / MM, 6)]
+        unit = [round(float(v) / norm, 6) for v in direction]
+        out["originMm"] = origin
+        out["direction"] = unit
+        out["verified"] = True
+        out["source"] = source
+        out.pop("error", None)
+        return out
+    return out
+
+
+def _read_pattern_instances(result, expected_count):
+    """回读圆周/线性阵列实例数；优先读 IFeature.GetDefinition 的 TotalInstances。"""
+    reads = {}
+    errors = []
+    definition = None
+    try:
+        definition = sw_com._value(result, "GetDefinition")
+    except Exception as exc:  # noqa: BLE001
+        errors.append("GetDefinition: %s" % exc)
+    if definition is not None:
+        for prop in ("TotalInstances2", "TotalInstances"):
+            try:
+                reads[prop] = int(sw_com._value(definition, prop))
+            except Exception as exc:  # noqa: BLE001
+                errors.append("%s: %s" % (prop, exc))
+    try:
+        reads["GetInstancesCount"] = int(sw_com._value(result, "GetInstancesCount"))
+    except Exception as exc:  # noqa: BLE001
+        errors.append("GetInstancesCount: %s" % exc)
+    # 优先级：定义对象里的 TotalInstances2/TotalInstances 是明确回读；再退 GetInstancesCount
+    instances = None
+    source = None
+    for key in ("TotalInstances2", "TotalInstances", "GetInstancesCount"):
+        if reads.get(key) is not None:
+            instances = reads[key]
+            source = key
+            break
+    values = [v for v in reads.values() if v is not None]
+    consistent = len(set(values)) <= 1
+    verified = bool(instances is not None and instances == int(expected_count) and consistent)
+    return {
+        "instances": instances,
+        "instancesVerified": verified,
+        "instancesSource": source,
+        "instancesReadback": reads,
+        "instancesConsistent": consistent,
+        "instancesMatchRequested": (instances == int(expected_count)) if instances is not None else None,
+        "instancesReadErrors": errors,
+    }
+
+
 # ------------------------------------------------------------ 操作：probe（只读）
 
 def _probe_kind_label(info):
@@ -3158,6 +3254,7 @@ def feat_pattern(args):
         )
         if result is None:
             raise sw_com.SwError("PATTERN_FAILED：FeatureLinearPattern4 返回空")
+        inst_info = _read_pattern_instances(result, count1)
         return {
             "ok": True,
             "op": "pattern_linear",
@@ -3165,7 +3262,14 @@ def feat_pattern(args):
             "spacing_mm": spacing1 / MM,
             # T59：cached=一次选中；persist/reenum=缓存边失效后重取成功（可观测证据）
             "directionEdgeSource": edge_source,
-            "message": "线性阵列 %d 份，间距 %s mm" % (count1, spacing1 / MM),
+            "instances": inst_info.get("instances"),
+            "instancesVerified": bool(inst_info.get("instancesVerified")),
+            "instancesSource": inst_info.get("instancesSource"),
+            "instancesReadback": inst_info.get("instancesReadback"),
+            "instancesReadErrors": inst_info.get("instancesReadErrors"),
+            "message": "线性阵列 %d 份，间距 %s mm%s" % (
+                count1, spacing1 / MM,
+                "（已回读实例数）" if inst_info.get("instancesVerified") else "（份数未实测）"),
         }
 
     if kind == "circular":
@@ -3432,6 +3536,8 @@ def feat_pattern(args):
                 vol_delta = vol_after - vol_before
         except Exception:  # noqa: BLE001
             vol_after = None
+        inst_info = _read_pattern_instances(result, count)
+        axis_info = _ref_axis_geometry_info(doc, axis_name)
         out = {
             "ok": True,
             "op": "pattern_circular",
@@ -3441,28 +3547,41 @@ def feat_pattern(args):
             "anglePassedDeg": pass_angle,
             "axis": axis_name,
             "axis_created": bool(axis_created),
+            "axisOriginMm": axis_info.get("originMm"),
+            "axisDirection": axis_info.get("direction"),
+            "axisGeometryVerified": bool(axis_info.get("verified")),
+            "axisGeometry": axis_info,
             "bodyPattern": bool(use_body_pattern),
             "bodySeeds": body_names,
             "volumeBeforeMm3": round(vol_before, 3) if vol_before is not None else None,
             "volumeAfterMm3": round(vol_after, 3) if vol_after is not None else None,
             "volumeDeltaMm3": round(vol_delta, 3) if vol_delta is not None else None,
-            # 份数读不到实测值（GetInstancesCount 在本机 late-binding 下抛错），
-            # 不再拿请求值冒充实测值：显式声明"未校验"。
-            "instances": None,
-            "instancesVerified": False,
+            "instances": inst_info.get("instances"),
+            "instancesVerified": bool(inst_info.get("instancesVerified")),
+            "instancesSource": inst_info.get("instancesSource"),
+            "instancesReadback": inst_info.get("instancesReadback"),
+            "instancesConsistent": inst_info.get("instancesConsistent"),
+            "instancesMatchRequested": inst_info.get("instancesMatchRequested"),
+            "instancesReadErrors": inst_info.get("instancesReadErrors"),
             # 每次尝试的耗时：第 1 次就成说明本来就没问题，第 2/3 次才成 =
             # 典型的"选择集残留"（流水里这类占多数），值得事后查前一步做了什么。
             "patternAttempts": tries,
-            "message": "圆周阵列 %d 份，每份 %s°，总角度 %s°（轴 %s%s，%s）；"
-                       "份数未实测，请用体积/包围盒复核" % (
-                           count, round(angle_deg, 4), round(total_angle, 4), axis_name,
-                           "，自动创建" if axis_created else "",
-                           "按实体阵列" if use_body_pattern else "按特征阵列"),
+            "message": "圆周阵列 %d 份，每份 %s°，总角度 %s°（轴 %s%s，%s）；%s" % (
+                count, round(angle_deg, 4), round(total_angle, 4), axis_name,
+                "，自动创建" if axis_created else "",
+                "按实体阵列" if use_body_pattern else "按特征阵列",
+                ("实例数已回读核验" if inst_info.get("instancesVerified")
+                 else "份数未实测，请用体积/包围盒复核")),
         }
         if vol_delta is not None and abs(vol_delta) < 1e-6:
             # 特征建出来了但体积一点没变：实例没生成 / 全与本体重叠
             out["warning"] = ("体积没变（ΔV=0）：阵列特征建出来了但没长出几何，"
                               "实例可能全与本体重叠或没生成。" + _circular_pattern_hint(doc, count))
+        if inst_info.get("instances") is not None and not inst_info.get("instancesVerified"):
+            note = ("实例数回读不一致：请求 %d，回读 %r（来源 %s，读数 %s）"
+                    % (count, inst_info.get("instances"), inst_info.get("instancesSource"),
+                       inst_info.get("instancesReadback")))
+            out["warning"] = (str(out.get("warning") or "") + "；" + note).strip("；")
         return out
 
     raise sw_com.SwError("BAD_REQUEST：kind 必须是 linear 或 circular，收到 %s" % kind)

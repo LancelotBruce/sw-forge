@@ -182,6 +182,32 @@ def _read_definition_flip_side(feature) -> bool | None:
     return None
 
 
+def _read_definition_draft_info(feature) -> dict[str, Any]:
+    """回读拉伸/切除特征定义里的拔模角（度）与开关；读不到就如实标 available=False。"""
+    if feature is None:
+        return {"available": False, "reason": "feature is None"}
+    data = _extrude_definition(feature)
+    if data is None:
+        return {"available": False, "reason": "GetDefinition/GetSpecificFeature2 为空"}
+    info: dict[str, Any] = {"available": False, "source": "GetDefinition"}
+    errors: list[str] = []
+    try:
+        rad = float(_value(data, "GetDraftAngle", True))
+        info["draftDeg"] = round(math.degrees(rad), 6)
+        info["available"] = True
+    except Exception as exc:  # noqa: BLE001
+        errors.append("GetDraftAngle: %s" % exc)
+    for prop, key in (("GetDraftOutward", "draftOutward"),
+                      ("GetDraftWhileExtruding", "draftWhileExtruding")):
+        try:
+            info[key] = bool(_value(data, prop, True))
+        except Exception as exc:  # noqa: BLE001
+            errors.append("%s: %s" % (prop, exc))
+    if errors:
+        info["errors"] = errors
+    return info
+
+
 def _extrusion_args(*, single: bool, end1: int, end2: int, depth: float,
                     reverse: bool, merge: bool, draft_deg: float) -> tuple:
     # Dchk1（index 7）= "draft outward" 开关：SW 只在它为 True 时才应用
@@ -1459,6 +1485,75 @@ def extrude(
             "outlinePrecheck": outline_precheck,
         }
         raise err
+    profile_geometry = None
+    try:
+        _precheck_single = (
+            bool(one_way) if cut
+            else not (end == END_THROUGH_ALL_BOTH or (end == "up_to_next" and both_ends))
+        )
+        profile_geometry = _profile_geometry_precheck(
+            profile, float(depth_mm), float(draft_deg), _precheck_single, end)
+    except Exception as exc:  # noqa: BLE001
+        profile_geometry = {
+            "available": False,
+            "reason": "%s: %s" % (type(exc).__name__, str(exc)[:160]),
+        }
+    if isinstance(profile_geometry, dict) and profile_geometry.get("hasOverlap"):
+        _clear_selection(doc)
+        overlaps = profile_geometry.get("overlaps") or []
+        pairs_txt = "、".join(
+            ("轮廓#%s 自交" % (o.get("contours") or ["?"])[0])
+            if len(o.get("contours") or []) == 1
+            else ("轮廓#%s↔#%s" % tuple((o.get("contours") or [0, 0])[:2]))
+            for o in overlaps[:6]
+        )
+        err = SwError(
+            "SKETCH_PROFILE_OVERLAP：草图 %s 有 %d 处轮廓重叠/自交（%s），"
+            "未调用 %s。同草图阵列多份轮廓时底边外延会与相邻轮廓相交；"
+            "请拆成单个种子轮廓+特征阵列，或缩短/调整冲突轮廓后重试。"
+            % (profile_name or "<未命名>", len(overlaps), pairs_txt,
+               "FeatureCut4" if cut else "FeatureExtrusion3")
+        )
+        err.data = {
+            "precheck": "SKETCH_PROFILE_OVERLAP",
+            "sketch": profile_name,
+            "operation": "cut" if cut else "extrude",
+            "overlaps": overlaps,
+            "contours": profile_geometry.get("contours") or [],
+            "draft": profile_geometry.get("draft"),
+            "suggestedBaseRangeMm": profile_geometry.get("suggestedBaseRangeMm"),
+            "outlinePrecheck": outline_precheck,
+        }
+        raise err
+    if isinstance(profile_geometry, dict) and profile_geometry.get("hasDraftCollapse"):
+        _clear_selection(doc)
+        draft_rep = profile_geometry.get("draft") or {}
+        collapsed = draft_rep.get("collapsedContours") or []
+        first = collapsed[0]
+        sug = first.get("suggestedBaseRangeMm") or {}
+        cidx = first.get("index")
+        err = SwError(
+            "DRAFT_COLLAPSES_PROFILE：草图 %s 的轮廓#%s 向内拔模 %.4g° 在拉伸深度 %.4g mm 下"
+            "最大缩进 %.4f mm，已超过内切圆半径 %.4f mm（缺口 %.4f mm），"
+            "继续写只会落 COM_NULL；建议底边长度至少 %.4f mm（上限受相邻轮廓/孔壁间隙限制），"
+            "或减小拔模角/拆成单种子+特征阵列。未调用 %s。"
+            % (profile_name or "<未命名>", cidx, float(draft_deg), float(depth_mm),
+               float(first.get("shrinkMm") or 0.0), float(first.get("inscribedRadiusMm") or 0.0),
+               float(first.get("deficitMm") or 0.0),
+               float(sug.get("minMm") or 0.0),
+               "FeatureCut4" if cut else "FeatureExtrusion3")
+        )
+        err.data = {
+            "precheck": "DRAFT_COLLAPSES_PROFILE",
+            "sketch": profile_name,
+            "operation": "cut" if cut else "extrude",
+            "draft": draft_rep,
+            "collapsedContours": collapsed,
+            "contours": profile_geometry.get("contours") or [],
+            "suggestedBaseRangeMm": first.get("suggestedBaseRangeMm"),
+            "outlinePrecheck": outline_precheck,
+        }
+        raise err
     end_ref_resolved = None
     if end == "up_to_next":
         if not _solid_bodies(doc):
@@ -1700,7 +1795,7 @@ def extrude(
         else:
             end1, end2, single = cond, END_BLIND, True
         attempts.append(
-            f"FeatureExtrusion3(end={end}, single={single}, d={float(depth_mm):g}mm)"
+            f"FeatureExtrusion3(end={end}, single={single}, d={float(depth_mm):g}mm, draft={float(draft_deg):g}deg, reverse={bool(used_reverse)}, merge={bool(merge)})"
         )
         feature = _value(
             fm, "FeatureExtrusion3",
@@ -1954,6 +2049,7 @@ def extrude(
                 raise err
     readback_rev = _read_definition_reverse(feat)
     readback_flip = _read_definition_flip_side(feat) if cut else None
+    readback_draft = _read_definition_draft_info(feat)
     flip_verified = readback_flip is not None
     flip_consistent = (bool(readback_flip) == bool(used_flip_side)) if flip_verified else None
     end_readback = None
@@ -2043,6 +2139,11 @@ def extrude(
         "sketch": profile_name,
         "end": end,
         "depth_mm": float(depth_mm),
+        "draftDeg": float(draft_deg),
+        "draftApplied": bool(draft_deg != 0.0),
+        "draftReadback": readback_draft,
+        "draftReadbackDeg": readback_draft.get("draftDeg"),
+        "draftReadbackVerified": bool(readback_draft.get("available")),
         "reverse": bool(reverse),
         "requestedReverse": bool(requested_reverse),
         "actualReverse": bool(used_reverse),
@@ -2051,6 +2152,7 @@ def extrude(
         "solidCountAfter": solid_count_after,
         "solidCountDelta": solid_count_delta,
         "actualSingle": used_single,
+        "single": used_single,
         "directionMethod": used_method,
         "merge": bool(merge) and not cut,
         "oneWay": bool(one_way) and bool(cut),
@@ -2079,6 +2181,13 @@ def extrude(
             "segmentCount": outline_precheck.get("segmentCount"),
             "constructionCount": outline_precheck.get("constructionCount"),
             "unreadableSegmentCount": outline_precheck.get("unreadableSegmentCount"),
+        }
+    if isinstance(profile_geometry, dict) and profile_geometry.get("available"):
+        out["profilePrecheck"] = {
+            "contourCount": len(profile_geometry.get("contours") or []),
+            "contours": profile_geometry.get("contours") or [],
+            "overlaps": profile_geometry.get("overlaps") or [],
+            "draft": profile_geometry.get("draft"),
         }
     if resolved_direction is not None:
         out["directionInput"] = direction
@@ -2527,6 +2636,392 @@ def _sketch_profile_segments_mm(profile_feature) -> dict[str, Any] | None:
             pass
         (centerlines if is_construction else profile).append(item)
     return {"centerlines": centerlines, "profile": profile}
+
+
+def _sketch_segment_polyline_mm(seg, arc_steps: int = 12) -> dict[str, Any] | None:
+    """读取单个草图段为 2D 折线（mm）；圆弧/整圆按转向采样，直线直接两端点。"""
+    s = _sketch_seg_point2_mm(seg, "GetStartPoint2")
+    e = _sketch_seg_point2_mm(seg, "GetEndPoint2")
+    center = _sketch_seg_point2_mm(seg, "GetCenterPoint2")
+    radius = None
+    try:
+        rv = float(_value(seg, "GetRadius")) * 1000.0
+        if math.isfinite(rv) and rv > 0:
+            radius = rv
+    except Exception:  # noqa: BLE001
+        radius = None
+    is_circle = False
+    try:
+        is_circle = bool(_value(seg, "IsCircle"))
+    except Exception:  # noqa: BLE001
+        is_circle = False
+    if center is not None and radius is not None and radius > 1e-9:
+        cx, cy = float(center[0]), float(center[1])
+        if s is None and e is None:
+            s = [cx + radius, cy]
+        if s is None:
+            s = e
+        if e is None:
+            e = s
+        if s is None:
+            return None
+        a0 = math.atan2(float(s[1]) - cy, float(s[0]) - cx)
+        full = bool(is_circle) or (
+            e is not None and math.hypot(float(e[0]) - float(s[0]), float(e[1]) - float(s[1])) <= 1e-5)
+        if full:
+            n = max(24, int(arc_steps) * 4)
+            pts = [[cx + radius * math.cos(a0 + 2.0 * math.pi * i / n),
+                    cy + radius * math.sin(a0 + 2.0 * math.pi * i / n)] for i in range(n)]
+            return {"pts": pts, "closed": True}
+        a1 = math.atan2(float(e[1]) - cy, float(e[0]) - cx)
+        rot = None
+        try:
+            rot = int(_value(seg, "GetRotationDir"))
+        except Exception:  # noqa: BLE001
+            rot = None
+        two_pi = 2.0 * math.pi
+        if rot is not None and rot < 0:
+            sweep = -((a0 - a1) % two_pi)
+            if sweep > -1e-9:
+                sweep = -two_pi
+        else:
+            sweep = (a1 - a0) % two_pi
+            if sweep < 1e-9:
+                sweep = two_pi
+        n = max(2, min(48, int(abs(sweep) / (math.pi / 12.0)) + 2))
+        pts = [[cx + radius * math.cos(a0 + sweep * i / n),
+                cy + radius * math.sin(a0 + sweep * i / n)] for i in range(n + 1)]
+        pts[0] = [float(s[0]), float(s[1])]
+        pts[-1] = [float(e[0]), float(e[1])]
+        return {"pts": pts, "closed": False}
+    if s is None or e is None:
+        return None
+    if math.hypot(e[0] - s[0], e[1] - s[1]) <= 1e-6:
+        return None
+    return {"pts": [list(s), list(e)], "closed": False}
+
+
+def _sketch_profile_loops_mm(profile_feature) -> dict[str, Any] | None:
+    """把草图非构造段拼成闭合 2D 轮廓；读不到/拓扑复杂返回 available=False，不阻断旧调用。"""
+    if profile_feature is None:
+        return None
+    try:
+        sk = _value(profile_feature, "GetSpecificFeature2")
+        segs = list(_value(sk, "GetSketchSegments") or [])
+    except Exception:  # noqa: BLE001
+        return None
+    edges: list[dict[str, Any]] = []
+    loops: list[dict[str, Any]] = []
+    skipped = 0
+    for seg in segs:
+        try:
+            if bool(_value(seg, "ConstructionGeometry")):
+                continue
+        except Exception:  # noqa: BLE001
+            pass
+        poly = _sketch_segment_polyline_mm(seg)
+        if poly is None:
+            skipped += 1
+            continue
+        if poly.get("closed"):
+            loops.append({"pts": poly["pts"], "closed": True})
+        else:
+            edges.append({"pts": poly["pts"]})
+    if not edges and not loops:
+        return {
+            "available": False,
+            "reason": "no_readable_closed_segments",
+            "segments": len(segs),
+            "skippedSegments": skipped,
+            "contours": [],
+        }
+
+    def _key(pt):
+        return (round(float(pt[0]), 4), round(float(pt[1]), 4))
+
+    adj: dict[tuple[float, float], list[int]] = {}
+    for i, edge in enumerate(edges):
+        for pt in (edge["pts"][0], edge["pts"][-1]):
+            adj.setdefault(_key(pt), []).append(i)
+    visited: set[int] = set()
+    open_edges = 0
+    for i, edge in enumerate(edges):
+        if i in visited:
+            continue
+        start_key = _key(edge["pts"][0])
+        if len(adj.get(start_key, [])) != 2:
+            open_edges += 1
+            visited.add(i)
+            continue
+        cur_edge = i
+        cur_key = start_key
+        poly_pts: list[list[float]] = []
+        closed = False
+        guard = 0
+        while guard <= len(edges) + 1:
+            guard += 1
+            visited.add(cur_edge)
+            _pts = edges[cur_edge]["pts"]
+            if _key(_pts[0]) == cur_key:
+                seq = _pts
+            elif _key(_pts[-1]) == cur_key:
+                seq = list(reversed(_pts))
+            else:
+                break
+            if poly_pts:
+                poly_pts.extend(seq[1:])
+            else:
+                poly_pts.extend(seq)
+            cur_key = _key(seq[-1])
+            if cur_key == start_key:
+                if len(poly_pts) >= 4 and _key(poly_pts[-1]) == _key(poly_pts[0]):
+                    poly_pts = poly_pts[:-1]
+                closed = len(poly_pts) >= 3
+                break
+            nxt = [j for j in adj.get(cur_key, []) if j not in visited and j != cur_edge]
+            if len(nxt) != 1:
+                break
+            cur_edge = nxt[0]
+        if closed:
+            loops.append({"pts": poly_pts, "closed": True})
+        else:
+            open_edges += 1
+    contours = []
+    for poly in loops:
+        pts = [[float(p[0]), float(p[1])] for p in poly["pts"]]
+        area2 = 0.0
+        for k in range(len(pts)):
+            x1, y1 = pts[k]
+            x2, y2 = pts[(k + 1) % len(pts)]
+            area2 += x1 * y2 - x2 * y1
+        area = abs(area2) * 0.5
+        if area <= 1e-8:
+            continue
+        if area2 < 0:
+            pts = list(reversed(pts))
+        perim = sum(math.hypot(pts[(k + 1) % len(pts)][0] - pts[k][0],
+                               pts[(k + 1) % len(pts)][1] - pts[k][1])
+                    for k in range(len(pts)))
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        edge_lens = [math.hypot(pts[(k + 1) % len(pts)][0] - pts[k][0],
+                                pts[(k + 1) % len(pts)][1] - pts[k][1])
+                     for k in range(len(pts))]
+        contours.append({
+            "pts": pts,
+            "areaMm2": area,
+            "perimeterMm": perim,
+            "bboxMm": [min(xs), min(ys), max(xs), max(ys)],
+            "longestEdgeMm": max(edge_lens) if edge_lens else 0.0,
+            "vertexCount": len(pts),
+        })
+    return {
+        "available": bool(contours),
+        "contours": contours,
+        "openEdges": open_edges,
+        "skippedSegments": skipped,
+    }
+
+
+def _polygon_point_in_poly(pt, poly) -> bool:
+    x, y = float(pt[0]), float(pt[1])
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        if ((y1 > y) != (y2 > y)):
+            xin = (x2 - x1) * (y - y1) / (y2 - y1) + x1
+            if x < xin:
+                inside = not inside
+    return inside
+
+
+def _polygon_point_seg_dist(pt, a, b) -> float:
+    px, py = float(pt[0]), float(pt[1])
+    ax, ay = float(a[0]), float(a[1])
+    bx, by = float(b[0]), float(b[1])
+    dx, dy = bx - ax, by - ay
+    den = dx * dx + dy * dy
+    if den <= 1e-18:
+        return math.hypot(px - ax, py - ay)
+    t = ((px - ax) * dx + (py - ay) * dy) / den
+    t = max(0.0, min(1.0, t))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def _polygon_inradius_mm(poly) -> float:
+    """三角形用精确 2A/P；一般多边形用边界内网格采样估算最大内切圆半径（mm）。"""
+    if len(poly) == 3:
+        area2 = 0.0
+        perim = 0.0
+        for i in range(3):
+            x1, y1 = poly[i]
+            x2, y2 = poly[(i + 1) % 3]
+            area2 += x1 * y2 - x2 * y1
+            perim += math.hypot(x2 - x1, y2 - y1)
+        if perim > 1e-12:
+            return abs(area2) / perim  # 2*Area / Perimeter == |cross| / perimeter
+    xs = [p[0] for p in poly]
+    ys = [p[1] for p in poly]
+    minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
+    best = 0.0
+    grid = 18
+    for ix in range(1, grid):
+        x = minx + (maxx - minx) * ix / grid
+        for iy in range(1, grid):
+            y = miny + (maxy - miny) * iy / grid
+            if not _polygon_point_in_poly([x, y], poly):
+                continue
+            dmin = min(_polygon_point_seg_dist([x, y], poly[k], poly[(k + 1) % len(poly)])
+                       for k in range(len(poly)))
+            if dmin > best:
+                best = dmin
+    return best
+
+
+def _segment_intersection(a, b, c, d, eps: float = 1e-9):
+    """返回线段 ab/cd 的交叉点（mm）；仅端点接触/共线贴合返回 None。"""
+    ax, ay = float(a[0]), float(a[1])
+    bx, by = float(b[0]), float(b[1])
+    cx, cy = float(c[0]), float(c[1])
+    dx, dy = float(d[0]), float(d[1])
+    rx, ry = bx - ax, by - ay
+    sx, sy = dx - cx, dy - cy
+    rxs = rx * sy - ry * sx
+    qpx, qpy = cx - ax, cy - ay
+    if abs(rxs) <= 1e-12:
+        # 共线贴合（如相邻矩形共享边）在草图里可能合法，不按重叠阻断；
+        # 只拦真正的边交叉。
+        return None
+    t = (qpx * sy - qpy * sx) / rxs
+    u = (qpx * ry - qpy * rx) / rxs
+    # 只把严格穿过两条边内部的交点算重叠，端点接触/共享顶点不误报。
+    if t <= 1e-6 or t >= 1.0 - 1e-6 or u <= 1e-6 or u >= 1.0 - 1e-6:
+        return None
+    return [ax + t * rx, ay + t * ry]
+
+
+def _polygons_overlap(a, b) -> dict[str, Any] | None:
+    ax0, ay0, ax1, ay1 = a["bboxMm"]
+    bx0, by0, bx1, by1 = b["bboxMm"]
+    if ax1 < bx0 - 1e-6 or bx1 < ax0 - 1e-6 or ay1 < by0 - 1e-6 or by1 < ay0 - 1e-6:
+        return None
+    pa, pb = a["pts"], b["pts"]
+    for i in range(len(pa)):
+        a0, a1 = pa[i], pa[(i + 1) % len(pa)]
+        for j in range(len(pb)):
+            b0, b1 = pb[j], pb[(j + 1) % len(pb)]
+            hit = _segment_intersection(a0, a1, b0, b1)
+            if hit is not None:
+                return {"reason": "edge_intersection", "pointMm": [round(hit[0], 6), round(hit[1], 6)]}
+    return None
+
+
+def _polygon_self_intersects(poly) -> list[float] | None:
+    n = len(poly)
+    if n < 4:
+        return None
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        for j in range(i + 2, n):
+            if i == 0 and j == n - 1:
+                continue
+            c, d = poly[j], poly[(j + 1) % n]
+            hit = _segment_intersection(a, b, c, d)
+            if hit is not None:
+                return [round(hit[0], 6), round(hit[1], 6)]
+    return None
+
+
+def _profile_geometry_precheck(profile_feature, depth_mm: float, draft_deg: float,
+                               single: bool = True, end: str = "blind") -> dict[str, Any] | None:
+    """草图轮廓写前几何预检：多轮廓重叠/自交 + 向内拔模缩进预算。"""
+    loops = _sketch_profile_loops_mm(profile_feature)
+    if not loops or not loops.get("available"):
+        return loops
+    contours = loops["contours"]
+    summary = []
+    min_inradius = None
+    for idx, c in enumerate(contours):
+        r = _polygon_inradius_mm(c["pts"])
+        if min_inradius is None or r < min_inradius:
+            min_inradius = r
+        summary.append({
+            "index": idx,
+            "areaMm2": round(c["areaMm2"], 6),
+            "perimeterMm": round(c["perimeterMm"], 6),
+            "bboxMm": [round(v, 6) for v in c["bboxMm"]],
+            "longestEdgeMm": round(c["longestEdgeMm"], 6),
+            "inscribedRadiusMm": round(r, 6),
+        })
+    overlaps = []
+    for idx, c in enumerate(contours):
+        self_hit = _polygon_self_intersects(c["pts"])
+        if self_hit is not None:
+            overlaps.append({
+                "contours": [idx],
+                "reason": "self_intersection",
+                "pointMm": self_hit,
+            })
+    for i in range(len(contours)):
+        for j in range(i + 1, len(contours)):
+            hit = _polygons_overlap(contours[i], contours[j])
+            if hit is not None:
+                overlaps.append({
+                    "contours": [i, j],
+                    "reason": hit["reason"],
+                    "pointMm": hit["pointMm"],
+                    "bboxA": [round(v, 6) for v in contours[i]["bboxMm"]],
+                    "bboxB": [round(v, 6) for v in contours[j]["bboxMm"]],
+                })
+    shrink = 0.0
+    if draft_deg > 0 and end == "blind" and depth_mm > 0:
+        if single:
+            shrink = float(depth_mm) * math.tan(math.radians(float(draft_deg)))
+        else:
+            shrink = float(depth_mm) * math.tan(math.radians(float(draft_deg)))
+    draft_report = {
+        "requestedDeg": float(draft_deg),
+        "inward": bool(draft_deg > 0),
+        "singleDirection": bool(single),
+        "maxShrinkMm": round(shrink, 6),
+        "inscribedRadiusMm": round(min_inradius, 6) if min_inradius is not None else None,
+        "collapsedContours": [],
+    }
+    suggested = None
+    if shrink > 0:
+        for item, c in zip(summary, contours):
+            r = item["inscribedRadiusMm"]
+            if r <= 1e-9 or shrink >= r - 1e-9:
+                ratio = (shrink * 1.05 / r) if r > 1e-9 else None
+                sug_min = (item["longestEdgeMm"] * ratio) if ratio is not None else None
+                collapse = {
+                    "index": item["index"],
+                    "inscribedRadiusMm": r,
+                    "shrinkMm": round(shrink, 6),
+                    "deficitMm": round(max(0.0, shrink - r), 6),
+                    "longestEdgeMm": item["longestEdgeMm"],
+                    "suggestedBaseRangeMm": {
+                        "minMm": round(sug_min, 6) if sug_min is not None else None,
+                        "maxMm": None,
+                        "note": "按当前轮廓等比例放大到内切圆半径大于缩进量（1.05 安全系数）；上限受相邻轮廓/孔壁间隙限制",
+                    },
+                }
+                draft_report["collapsedContours"].append(collapse)
+                if suggested is None:
+                    suggested = collapse["suggestedBaseRangeMm"]
+    return {
+        "available": True,
+        "contours": summary,
+        "openEdges": loops.get("openEdges", 0),
+        "skippedSegments": loops.get("skippedSegments", 0),
+        "overlaps": overlaps,
+        "hasOverlap": bool(overlaps),
+        "draft": draft_report,
+        "hasDraftCollapse": bool(draft_report["collapsedContours"]),
+        "suggestedBaseRangeMm": suggested,
+    }
 
 
 def _precheck_revolve_sketch(profile_feature) -> dict[str, Any]:
