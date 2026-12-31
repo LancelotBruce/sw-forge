@@ -136,9 +136,14 @@ def _select_one(doc, comp):
     except Exception:  # noqa: BLE001
         pass
     empty = sw_com.empty_dispatch()
+    # 实机发现某些组件（如内花键套筒_v4）Select4 全返回 False，但旧版
+    # IComponent2.Select(False) 可选中并 FixComponent 成功；作为通用兜底补上。
     for call in (lambda: comp.Select4(False, empty, False),
                  lambda: comp.Select4(False, sw_com.empty_dispatch(), False),
-                 lambda: comp.Select4(False, None, False)):
+                 lambda: comp.Select4(False, None, False),
+                 lambda: comp.Select(False),
+                 lambda: comp.Select2(False, 0),
+                 lambda: comp.Select3(False, None)):
         try:
             if call():
                 return True
@@ -1123,7 +1128,15 @@ def assembly(args):
         }
 
     if action in ("fix", "float"):
+        # 兼容组件清单 components，也接受单数组件 component/name，避免误传单数键时静默作用到全部组件。
         wanted = args.get("components")
+        single = args.get("component") or args.get("name")
+        if wanted is None and single:
+            wanted = single
+        elif wanted is not None and single:
+            first = list(wanted) if isinstance(wanted, (list, tuple)) else [wanted]
+            extra = list(single) if isinstance(single, (list, tuple)) else [single]
+            wanted = first + extra
         comps = _components(doc, top_only=top_only)
         if wanted:
             if isinstance(wanted, str):

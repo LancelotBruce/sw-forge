@@ -100,6 +100,7 @@
 - 回包与清单：`summary.featureCount/coreFeatureCount/sketchCount/dimensionCount/structureDigest` 与完整 `features[]`（每张草图的 `segments[]`、`dims[]`）都会落盘到 `manifestOut`（rebuild 默认 `<out>.manifest.json`），含源/重建两份清单与 `compare.checks[]`。
 - 草图段口径（圆弧方向，2026-12-25 补）：`rotationDir` = `ISketchArc.GetRotationDir`（+1 逆时针 / -1 顺时针，草图局部 xy 系）；`mid_mm` = 按转向算的弧中点（过点，草图 mm）；`sweepDeg` = 带符号扫掠角（逆时针为正）；整圆带 `isCircle:true` / `fullCircle:true`、`sweepDeg=360`。半圆（≈180°）只靠 start/end/radius/length 有二义（两条候选弧弧长半径完全一样），优弧按弧长能判但半圆不能——重建一律按 `mid_mm` 定鼓向，别再按弧长猜。
 - 重建方式：`IPartDoc.InsertPart2(source_copy, 1|512)`（导入实体 + 断链接），生成独立 `.SLDPRT`；随后删除临时源副本再重开目标件 `ForceRebuild3`，比较实体/曲面数、实体包围盒、体积、面积、总面数、总边数与结构摘要（草图段+尺寸）。`solidBoxMm` 只比实体体，不拿含草图的 `partBox` 比。
+- **纯实体导入合并刚体（FloW 2026-12-31）**：只需实体几何、不想继承源特征树/断链派生时用 `InsertPart2(path, 1)`（`swInsertPartImportSolids`），生成的是 `Stock` 纯实体特征（无草图/基准面/`BrokenDerivedPartFolder`），保留原始弯曲/扭转几何；再 `combine add` 合并。不要用 `1|512` 去合并带 Bend 等不可重建特征的轴段：会生成断链派生文件夹、`ForceRebuild3` 失败并在保存时弹重建错误确认框；纯实体导入仍带外部引用，交付前按需做断外部依赖/重开验证。
 - 限制：当前是**几何级派生重建**，保留原特征树（输出树比源件多 `BrokenDerivedPartFolder` 包裹项，故 `featureCount` +2，但 `coreFeatureCount` 与 `structureDigest` 一致）和全部草图尺寸；不是从零逐特征重画，也不保证把复杂曲面链改写成另一套独立参数化特征序列。目标格式只支持 `.SLDPRT`（SW2024 直接另存 `.SLDPRTDOT` 会被拒绝）。
 - 已知实测：双钩船锚模板（7 草图 / 25 驱动尺寸 / 12 个实体+曲面特征 / 旋转1），重建件体积与面积差 0 mm³/mm²、实体包围盒差 0 mm、总面 21、总边 45，全部 checks 通过。
 

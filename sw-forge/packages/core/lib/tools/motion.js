@@ -39,7 +39,7 @@ export function makeMotionTools({ call }) {
   const motion = defineTool({
     name: 'sw_forge_motion',
     description:
-      'SOLIDWORKS 运动算例（Motion Study/装配动画）：列算例、新建算例、配置时长/帧率/循环/改名（set_config）、加旋转/恒速或插值线性/旋转马达、计算、单/多组件采样结果、校验、播放/停止、导出 AVI。插值马达（线性/旋转）均支持 profile_csv/profile_points 数据点驱动与回转往复；动画留在 SOLIDWORKS 运动算例内，不用外部 GIF。',
+      'SOLIDWORKS 运动算例（Motion Study/装配动画）：列算例、新建算例、配置时长/帧率/循环/改名（set_config）、加旋转/恒速或插值线性/旋转马达、修改已有马达方向/转速/名称（set_motor）、计算、单/多组件采样结果（含带符号 rotationVectorDeg）、校验、播放/停止、导出 AVI。插值马达（线性/旋转）均支持 profile_csv/profile_points 数据点驱动与回转往复；动画留在 SOLIDWORKS 运动算例内，不用外部 GIF。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -47,10 +47,10 @@ export function makeMotionTools({ call }) {
         action: {
           type: 'string',
           enum: [
-            'list', 'create', 'set_config', 'rotary_motor', 'linear_motor',
+            'list', 'create', 'set_config', 'rotary_motor', 'linear_motor', 'set_motor',
             'calculate', 'results', 'validate', 'play', 'stop', 'export_avi',
           ],
-          description: '动作，默认 list：list=列出算例；create=新建；set_config=改时长/帧率/播放模式；rotary_motor/linear_motor=加马达；calculate=计算；results=读结果与位姿采样；validate=校验；play/stop=播放/停止；export_avi=导出视频',
+          description: '动作，默认 list：list=列出算例；create=新建；set_config=改时长/帧率/播放模式；rotary_motor/linear_motor=加马达；set_motor=修改已有马达方向/转速/名称（reverse/rpm/velocity/new_name）；calculate=计算；results=读结果与位姿采样（rotationVectorDeg 为带符号旋转向量）；validate=校验；play/stop=播放/停止；export_avi=导出视频',
         },
         doc: { type: 'string', description: '目标装配体文档标题或路径；必须显式提供' },
         study: { type: 'string', description: '目标运动算例名；省略取第一个/活动算例' },
@@ -65,9 +65,10 @@ export function makeMotionTools({ call }) {
           description: 'set_config：播放模式。normal=播一次（1），loop=循环播放（2），reciprocate=往复播放（3）',
         },
         loop: { type: 'boolean', description: 'set_config：true 等价 play_mode=loop，false 等价 normal' },
-        new_name: { type: 'string', description: 'set_config：同时重命名算例（写后回读校验）' },
+        new_name: { type: 'string', description: 'set_config：同时重命名算例；set_motor：重命名目标马达（写后回读校验）' },
         rename_to: { type: 'string', description: 'new_name 的别名' },
-        motor_name: { type: 'string', description: 'rotary_motor/linear_motor：马达特征名，可省略' },
+        motor_name: { type: 'string', description: 'rotary_motor/linear_motor/set_motor：马达特征名；set_motor 有多个马达时必填' },
+        reset_time: { type: 'boolean', description: 'set_motor：修改后是否把算例当前时间归零，默认 true（避免中途姿态保存触发 SAVE_STATE_CHANGED）' },
         rotor_component: { type: 'string', description: 'rotary_motor：转子组件名（Name2 或零件名前缀）' },
         rotor_face: { type: 'object', description: 'rotary_motor：转子圆柱面选择谓词，默认 {kind:"cylinder",pick:"max_radius"}' },
         rotor_radius_mm: { type: 'number', description: 'rotary_motor：转子圆柱面半径（mm），与 rotor_face 二选一' },
@@ -181,6 +182,25 @@ export function makeMotionTools({ call }) {
           if (d.renameError) lines.push(`  改名警告：${d.renameError}`)
           return { text: lines.join('\n') }
         }
+        if (d.action === 'set_motor') {
+          const b = d.before ?? {}
+          const a = d.after ?? {}
+          const bits = []
+          if (d.fieldsChanged?.includes('reverse')) bits.push(`反向 ${b.reverse ? 'true' : 'false'} → ${a.reverse ? 'true' : 'false'}`)
+          if (d.fieldsChanged?.includes('velocity')) {
+            bits.push(d.isRotary
+              ? `转速 ${b.rpm ?? '?'} → ${a.rpm ?? '?'} rpm（${a.velocity ?? '?'} rad/s）`
+              : `速度 ${b.velocity ?? '?'} → ${a.velocity ?? '?'}`)
+          }
+          if (d.fieldsChanged?.includes('name')) bits.push(`改名 ${d.previousName || '?'} → ${d.motorName || '?'}`)
+          const lines = [
+            `马达 ${d.motorName || '(未命名)'} 已更新并回读一致：${bits.join('，') || '无变化'}`,
+            `  当前反向=${a.reverse}，速度=${a.velocity}${d.isRotary ? ` rad/s（${a.rpm} rpm）` : ''}，时间=${d.timeAfter ?? '?'} s`,
+            `  ${fmtStudy(d.study)}`,
+          ]
+          if (d.note) lines.push(`  ${d.note}`)
+          return { text: lines.join('\n') }
+        }
         if (d.action === 'calculate') {
           return {
             text: [
@@ -195,12 +215,14 @@ export function makeMotionTools({ call }) {
           if (d.componentsEvidence?.length) {
             lines.push(`多组件采样：${ev?.componentCount ?? d.componentsEvidence.length} 个组件，运动 ${ev?.movedComponents?.length ?? 0} 个，静止 ${ev?.stationaryComponents?.length ?? 0} 个`)
             for (const item of d.componentsEvidence) {
-              lines.push(`  - ${item.component}：最大转角 ${item.maxRotationDeg ?? '?'}°，最大位移 ${item.maxTranslationMm ?? '?'} mm，${item.moved ? '有运动' : '未观察到运动'}`)
+              const vec = item.maxRotationVectorDeg?.length ? `，旋转向量 [${item.maxRotationVectorDeg.join(', ')}]°` : ''
+              lines.push(`  - ${item.component}：最大转角 ${item.maxRotationDeg ?? '?'}°${vec}，最大位移 ${item.maxTranslationMm ?? '?'} mm，${item.moved ? '有运动' : '未观察到运动'}`)
             }
           } else if (ev) {
             lines.push(`组件 ${ev.component || d.component || '?'}：最大转角 ${ev.maxRotationDeg ?? '?'}°，最大位移 ${ev.maxTranslationMm ?? '?'} mm，${ev.moved ? '观察到运动' : '未观察到运动'}`)
             for (const s of ev.samples ?? []) {
-              lines.push(`  t=${s.time} s：转角 ${s.rotationFromStartDeg}°，位移 ${s.translationFromStartMm} mm`)
+              const vec = s.rotationVectorDeg?.length ? `，旋转向量 [${s.rotationVectorDeg.join(', ')}]°` : ''
+              lines.push(`  t=${s.time} s：转角 ${s.rotationFromStartDeg}°${vec}，位移 ${s.translationFromStartMm} mm`)
             }
           }
           if (d.vectorNote) lines.push(d.vectorNote)

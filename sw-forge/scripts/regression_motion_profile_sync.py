@@ -51,9 +51,10 @@ class FakeTransform:
     def __init__(self, angle_deg=0.0, x_mm=0.0, y_mm=0.0, z_mm=0.0):
         rad = math.radians(angle_deg)
         c, s = math.cos(rad), math.sin(rad)
+        # 对齐 SolidWorks ITransform.ArrayData 的转置旋转块约定（世界旋转 = 块转置）。
         self.ArrayData = [
-            c, -s, 0.0,
-            s, c, 0.0,
+            c, s, 0.0,
+            -s, c, 0.0,
             0.0, 0.0, 1.0,
             x_mm / 1000.0, y_mm / 1000.0, z_mm / 1000.0,
             1.0,
@@ -75,16 +76,26 @@ class FakeComponent:
 
 
 class FakeFeature:
-    def __init__(self, name, type_name="AEMLinearMotor", type_id=77):
+    def __init__(self, name, type_name="AEMLinearMotor", type_id=77, definition=None):
         self.Name = name
         self._type_name = type_name
         self._type_id = type_id
+        self._definition = definition
+        self.modified_with = None
 
     def GetTypeName2(self):
         return self._type_name
 
     def GetType(self):
         return self._type_id
+
+    def GetDefinition(self):
+        return self._definition
+
+    def ModifyDefinition(self, md, doc, comp=None):
+        self._definition = md
+        self.modified_with = (md, doc, comp)
+        return True
 
 
 class FakeResults:
@@ -237,10 +248,10 @@ class FakeStudy:
         name = getattr(md, "_name_input", None)
         if int(getattr(md, "MotorType", 77)) == om.ROTARY_MOTOR:
             name = name or ("旋转马达%d" % (len(self.features) + 1))
-            feature = FakeFeature(name, "AEMRotationalMotor", 78)
+            feature = FakeFeature(name, "AEMRotationalMotor", 78, definition=md)
         else:
             name = name or ("线性马达%d" % (len(self.features) + 1))
-            feature = FakeFeature(name, "AEMLinearMotor", 77)
+            feature = FakeFeature(name, "AEMLinearMotor", 77, definition=md)
         self.features.append(feature)
         return feature
 
@@ -657,6 +668,89 @@ def test_set_config_rename():
     print("PASS set-config-rename")
 
 
+def test_set_motor_reverse_rpm_and_rename():
+    mgr = install_fakes()
+    study = mgr.studies[0]
+    md = FakeMotorDef(om.ROTARY_MOTOR)
+    md.Velocity = 2.0 * math.pi
+    md.ReverseDirection = True
+    feature = study.features[0]
+    feature._definition = md
+    study.SetTime(0.7)
+    out = om._action_set_motor(
+        object(),
+        {
+            "doc": "FakeMotionAsm.SLDASM",
+            "study": "纹路往复运动",
+            "motor_name": "主轴旋转",
+            "reverse": False,
+            "rpm": 30.0,
+            "new_name": "主轴顺时针",
+        },
+    )
+    expect(out.get("changed") is True, "set_motor 应标记 changed：%s" % out)
+    expect(out.get("fieldsChanged") == ["reverse", "velocity", "name"], "字段列表不对：%s" % out.get("fieldsChanged"))
+    expect(out.get("motorName") == "主轴顺时针", "改名未回读：%s" % out.get("motorName"))
+    expect(out.get("reverse") is False, "reverse 回读不对：%s" % out.get("reverse"))
+    expect(abs(out.get("after", {}).get("velocity", 0.0) - math.pi) < 1e-4, "30 rpm 应写为 π rad/s：%s" % out.get("after"))
+    expect(abs(out.get("after", {}).get("rpm", 0.0) - 30.0) < 1e-3, "rpm 换算回读不对：%s" % out.get("after"))
+    expect(out.get("timeAfter") == 0.0, "set_motor 默认应把算例时间归零：%s" % out.get("timeAfter"))
+    expect(feature.modified_with is not None, "应走 IFeature.ModifyDefinition 写回")
+    expect(study.features[0].Name == "主轴顺时针", "特征名未更新")
+    print("PASS set-motor-reverse-rpm-rename")
+
+
+def test_results_rotation_vector_signed():
+    install_fakes()
+    mgr = om._manager(object())
+    mgr.components[0].motion = lambda t: (20.0 * t, 0.0, 0.0)
+    out = om._action_results(
+        object(),
+        {
+            "doc": "FakeMotionAsm.SLDASM",
+            "study": "纹路往复运动",
+            "component": "轴1",
+            "times": [0.0, 0.5],
+        },
+    )
+    samples = out["evidence"]["samples"]
+    expect(abs(samples[1]["rotationFromStartDeg"] - 10.0) < 1e-2, "正转角度不对：%s" % samples[1])
+    expect(abs(samples[1]["rotationVectorDeg"][2] - 10.0) < 1e-2, "正转旋转向量 Z 应为 +10：%s" % samples[1])
+    expect(abs(out["evidence"]["maxRotationVectorDeg"][2] - 10.0) < 1e-2, "maxRotationVectorDeg 未写回")
+    install_fakes()
+    mgr = om._manager(object())
+    mgr.components[0].motion = lambda t: (-20.0 * t, 0.0, 0.0)
+    out = om._action_results(
+        object(),
+        {
+            "doc": "FakeMotionAsm.SLDASM",
+            "study": "纹路往复运动",
+            "component": "轴1",
+            "times": [0.0, 0.5],
+        },
+    )
+    samples = out["evidence"]["samples"]
+    expect(abs(samples[1]["rotationFromStartDeg"] - 10.0) < 1e-2, "反转绝对角应仍为 10°：%s" % samples[1])
+    expect(abs(samples[1]["rotationVectorDeg"][2] - (-10.0)) < 1e-2, "反转旋转向量 Z 应为 -10：%s" % samples[1])
+    print("PASS results-rotation-vector-signed")
+
+
+def test_select_one_fallback_component_select():
+    class FakeDoc:
+        def ClearSelection2(self, _value):
+            return True
+
+    class FakeComp:
+        def Select4(self, *_args):
+            return False
+
+        def Select(self, append):
+            return append is False
+
+    expect(om._asm._select_one(FakeDoc(), FakeComp()) is True, "Select4 全失败时应回退 IComponent2.Select(False)")
+    print("PASS select-one-fallback-component-select")
+
+
 def main():
     tests = [
         test_profile_points_linear_motor,
@@ -670,6 +764,9 @@ def main():
         test_validate_multi_and_inactive_activation,
         test_list_activates_inactive_and_restores,
         test_set_config_rename,
+        test_set_motor_reverse_rpm_and_rename,
+        test_results_rotation_vector_signed,
+        test_select_one_fallback_component_select,
     ]
     for test in tests:
         test()

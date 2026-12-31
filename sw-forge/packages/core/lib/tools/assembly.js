@@ -55,11 +55,11 @@ export function makeAssemblyTools({ call }) {
         dy: { type: 'number', description: 'move 的相对位移 ΔY（mm）' },
         dz: { type: 'number', description: 'move 的相对位移 ΔZ（mm）' },
         config: { type: 'string', description: 'insert 时使用的配置名；replace 时替换件使用的配置名；留空用默认' },
-        component: { type: 'string', description: 'move/rotate/replace/remove 的目标组件名（Name2 全名或零件名前缀）' },
+        component: { type: 'string', description: 'move/rotate/replace/remove/fix/float 的目标组件名（Name2 全名或零件名前缀）；fix/float 的单数别名，避免只传 component 时误作用到全部组件' },
         components: {
           type: 'array',
           items: { type: 'string' },
-          description: 'fix/float/remove 的目标组件名（Name2 全名或零件名前缀），fix/float 空=全部',
+          description: 'fix/float/remove 的目标组件名（Name2 全名或零件名前缀），fix/float 空=全部；也接受单数 component',
         },
         axis: {
           type: 'string',

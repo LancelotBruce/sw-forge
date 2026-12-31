@@ -896,6 +896,39 @@ def _angle_translation(t0, t1):
     return angle_deg, dist
 
 
+def _rotation_vector_deg(t0, t1):
+    """返回相对旋转向量（度，右手法则）：[rx, ry, rz]，范数=转角，方向=转轴。
+
+    例：绕 +Z 顺时针 90° -> [0, 0, -90]；绕 +Z 逆时针 90° -> [0, 0, 90]。
+    仅看现有 rotationFromStartDeg（0~180°无符号）无法区分顺/逆时针，故补此字段。
+    """
+    if not t0 or not t1:
+        return [0.0, 0.0, 0.0]
+    # 实机 ITransform.ArrayData 的 3x3 旋转块是转置存法（世界旋转 = 矩阵转置）：
+    # 右视顺时针 90° 时实读块为 [[0,-1,0],[1,0,0],[0,0,1]]、平移 (0,26.6,0)。
+    # 这里显式转置后再按右手法则提取旋转向量，避免把顺时针误判成逆时针。
+    r0 = [[float(t0[0]), float(t0[3]), float(t0[6])],
+          [float(t0[1]), float(t0[4]), float(t0[7])],
+          [float(t0[2]), float(t0[5]), float(t0[8])]]
+    r1 = [[float(t1[0]), float(t1[3]), float(t1[6])],
+          [float(t1[1]), float(t1[4]), float(t1[7])],
+          [float(t1[2]), float(t1[5]), float(t1[8])]]
+    rel = [[sum(r1[i][k] * r0[j][k] for k in range(3)) for j in range(3)] for i in range(3)]
+    cos_theta = max(-1.0, min(1.0, (rel[0][0] + rel[1][1] + rel[2][2] - 1.0) / 2.0))
+    vx = (rel[2][1] - rel[1][2]) / 2.0
+    vy = (rel[0][2] - rel[2][0]) / 2.0
+    vz = (rel[1][0] - rel[0][1]) / 2.0
+    sin_norm = math.sqrt(vx * vx + vy * vy + vz * vz)
+    if sin_norm < 1e-9:
+        return [0.0, 0.0, 0.0]
+    theta_deg = math.degrees(math.atan2(sin_norm, cos_theta))
+    return [
+        round(vx / sin_norm * theta_deg, 3),
+        round(vy / sin_norm * theta_deg, 3),
+        round(vz / sin_norm * theta_deg, 3),
+    ]
+
+
 def _vector_value(obj):
     if obj is None:
         return None
@@ -942,9 +975,11 @@ def _sample_motion(study, comp, times, include_vectors=False, include_matrix=Fal
             if base_transform is None:
                 base_transform = transform
             angle, dist = _angle_translation(base_transform, transform)
+            rotation_vector = _rotation_vector_deg(base_transform, transform)
             row = {
                 "time": round(t, 4),
                 "rotationFromStartDeg": round(angle, 3),
+                "rotationVectorDeg": rotation_vector,
                 "translationFromStartMm": round(dist, 3),
             }
             if include_matrix:
@@ -971,10 +1006,16 @@ def _sample_motion(study, comp, times, include_vectors=False, include_matrix=Fal
             pass
     max_angle = max([row["rotationFromStartDeg"] for row in rows] or [0.0])
     max_dist = max([row["translationFromStartMm"] for row in rows] or [0.0])
+    dominant = max(
+        rows,
+        key=lambda row: sum(float(v) * float(v) for v in (row.get("rotationVectorDeg") or [0, 0, 0])),
+        default=None,
+    )
     return {
         "component": _asm._comp_name(comp),
         "samples": rows,
         "maxRotationDeg": round(max_angle, 3),
+        "maxRotationVectorDeg": (dominant or {}).get("rotationVectorDeg", [0.0, 0.0, 0.0]),
         "maxTranslationMm": round(max_dist, 3),
         "moved": bool(max_angle > 0.05 or max_dist > 0.01),
     }
@@ -1004,6 +1045,7 @@ def _sample_components(study, comps, times, include_matrix=False):
                 row = {
                     "time": round(t, 4),
                     "rotationFromStartDeg": round(angle, 3),
+                    "rotationVectorDeg": _rotation_vector_deg(bases[idx], transform),
                     "translationFromStartMm": round(dist, 3),
                     "positionMm": [
                         round(float(transform[9]) * 1000.0, 3),
@@ -1024,10 +1066,16 @@ def _sample_components(study, comps, times, include_matrix=False):
         comp_rows = rows[idx]
         max_angle = max([row["rotationFromStartDeg"] for row in comp_rows] or [0.0])
         max_dist = max([row["translationFromStartMm"] for row in comp_rows] or [0.0])
+        dominant = max(
+            comp_rows,
+            key=lambda row: sum(float(v) * float(v) for v in (row.get("rotationVectorDeg") or [0, 0, 0])),
+            default=None,
+        )
         evidence.append({
             "component": full_name,
             "samples": comp_rows,
             "maxRotationDeg": round(max_angle, 3),
+            "maxRotationVectorDeg": (dominant or {}).get("rotationVectorDeg", [0.0, 0.0, 0.0]),
             "maxTranslationMm": round(max_dist, 3),
             "moved": bool(max_angle > 0.05 or max_dist > 0.01),
         })
@@ -1329,6 +1377,204 @@ def _action_rotary_motor(doc, args):
             "旋转马达特征创建路径已实机验证；rpm 会换算为 rad/s 写入 ConstantSpeedMotor，"
             "请用 results/validate 采样复核转向与角度"
         )
+    return out
+
+
+def _action_set_motor(doc, args):
+    """修改已有马达的方向 / 转速（旋转 rpm 或线速度 velocity），并回读校验。
+
+    实机路径：IMotionFeature.GetDefinition -> 改 ReverseDirection / ConstantSpeedMotor
+    -> IFeature.ModifyDefinition(md, doc, empty_dispatch())；适用于重开后已有马达的
+    转向修正（例如同一转子面轴向为 -Z 时 reverse=True 实际逆时针，需要改回 False）。
+    """
+    mgr = _manager(doc)
+    study, names = _pick_study(mgr, args)
+    _activate(study)
+    if bool(_invoke(study, "IsPlaying")):
+        _trigger(study, "Stop")
+        time.sleep(0.05)
+    reset_time = bool(args.get("reset_time", True))
+    if reset_time:
+        # 必须在 ModifyDefinition 之前归零：实机在非零时刻改写马达定义后，
+        # 后续 results 的 SetTime 采样会出现时间偏移（0.25s 采到 0.05s 位姿）。
+        _invoke(study, "SetTime", 0.0)
+        time.sleep(0.03)
+
+    wanted = args.get("motor_name") or args.get("feature_name") or args.get("name")
+    wanted = str(wanted).strip() if wanted else ""
+    infos = []
+    raw_features = _invoke(study, "GetMotionFeatures")
+    for feature in _as_list(raw_features):
+        if feature is None:
+            continue
+        name = ""
+        try:
+            name = str(_invoke(feature, "Name") or "")
+        except Exception:  # noqa: BLE001
+            pass
+        type_name = ""
+        for getter in ("GetTypeName2", "GetTypeName"):
+            try:
+                got = _invoke(feature, getter)
+                if got:
+                    type_name = str(got)
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        infos.append({"feature": feature, "name": name, "typeName": type_name})
+    motors = [i for i in infos if "motor" in (i["typeName"] + " " + i["name"]).lower()]
+    if not motors:
+        motors = infos
+    if wanted:
+        target = next((i for i in motors if i["name"] == wanted), None)
+        if target is None:
+            raise sw_com.SwError(
+                "MOTOR_NOT_FOUND：算例 %s 找不到马达 %s（现有：%s）"
+                % (args.get("study") or "", wanted, ", ".join(i["name"] for i in motors) or "无")
+            )
+    elif len(motors) == 1:
+        target = motors[0]
+    elif not motors:
+        raise sw_com.SwError("MOTOR_NOT_FOUND：算例 %s 没有可修改的马达特征" % (args.get("study") or ""))
+    else:
+        raise sw_com.SwError(
+            "MOTOR_NAME_REQUIRED：算例有多个马达（%s），请用 motor_name 指定"
+            % ", ".join(i["name"] for i in motors)
+        )
+
+    feature = target["feature"]
+    old_name = target["name"]
+    type_name = target["typeName"]
+    md = _invoke(feature, "GetDefinition")
+    if md is None:
+        raise sw_com.SwError("MOTOR_UPDATE_FAILED：%s.GetDefinition 返回空" % old_name)
+    before_velocity = _safe_float(_invoke(md, "Velocity"), 0.0)
+    before_reverse = bool(_invoke(md, "ReverseDirection"))
+    lower_type = type_name.lower()
+    is_rotary = ("rotational" in lower_type or "rotary" in lower_type) or (
+        args.get("rpm") is not None and "linear" not in lower_type
+    )
+
+    reverse_in = args.get("reverse")
+    rpm_in = args.get("rpm")
+    velocity_in = args.get("velocity")
+    new_name = args.get("new_name", args.get("rename_to"))
+    new_name = str(new_name).strip() if new_name is not None else ""
+    if reverse_in is None and rpm_in is None and velocity_in is None and not new_name:
+        raise sw_com.SwError("BAD_REQUEST：set_motor 至少需要 reverse / rpm / velocity / new_name 之一")
+    if rpm_in is not None and velocity_in is not None:
+        raise sw_com.SwError("BAD_REQUEST：rpm 与 velocity 二选一，不能同时传")
+    if rpm_in is not None:
+        if not is_rotary:
+            raise sw_com.SwError("MOTOR_TYPE_MISMATCH：%s 不是旋转马达，不能写 rpm" % old_name)
+        rpm_val = _safe_float(rpm_in, 0.0)
+        if rpm_val <= 0:
+            raise sw_com.SwError("BAD_REQUEST：rpm 必须大于 0（换向请用 reverse），当前 %s" % rpm_in)
+        target_velocity = rpm_val * math.pi / 30.0
+    else:
+        rpm_val = None
+        target_velocity = None
+    if velocity_in is not None:
+        if is_rotary:
+            raise sw_com.SwError("MOTOR_TYPE_MISMATCH：%s 是旋转马达，请用 rpm 而不是 velocity" % old_name)
+        target_velocity = _safe_float(velocity_in, 0.0)
+
+    changed_fields = []
+    if reverse_in is not None:
+        md.ReverseDirection = bool(reverse_in)
+        changed_fields.append("reverse")
+    if target_velocity is not None:
+        _invoke(md, "ConstantSpeedMotor", float(target_velocity))
+        changed_fields.append("velocity")
+    modify_result = None
+    if changed_fields:
+        try:
+            modify_result = _invoke(feature, "ModifyDefinition", md, doc, sw_com.empty_dispatch())
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("MOTOR_UPDATE_FAILED：ModifyDefinition 失败（%s: %s）" % (type(exc).__name__, exc))
+        if modify_result is False:
+            raise sw_com.SwError("MOTOR_UPDATE_FAILED：ModifyDefinition 返回 False")
+
+    if new_name and new_name != old_name:
+        existing = [i["name"] for i in infos]
+        if new_name in existing:
+            raise sw_com.SwError("MOTOR_NAME_EXISTS：马达名称 %s 已存在" % new_name)
+        try:
+            feature.Name = new_name
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("MOTOR_UPDATE_FAILED：马达改名失败（%s）" % exc)
+        changed_fields.append("name")
+
+    time.sleep(0.05)
+    fresh_infos = []
+    for item in _as_list(_invoke(study, "GetMotionFeatures")):
+        if item is None:
+            continue
+        nm = ""
+        try:
+            nm = str(_invoke(item, "Name") or "")
+        except Exception:  # noqa: BLE001
+            pass
+        fresh_infos.append((item, nm))
+    final_name = new_name or old_name
+    fresh = next((item for item, nm in fresh_infos if nm == final_name), None)
+    if fresh is None and not new_name and len(fresh_infos) == 1:
+        fresh = fresh_infos[0][0]
+        final_name = fresh_infos[0][1]
+    if fresh is None:
+        raise sw_com.SwError("MOTOR_UPDATE_FAILED：修改后找不到马达 %s" % final_name)
+    md2 = _invoke(fresh, "GetDefinition")
+    if md2 is None:
+        raise sw_com.SwError("MOTOR_UPDATE_FAILED：修改后 GetDefinition 返回空")
+    after_reverse = bool(_invoke(md2, "ReverseDirection"))
+    after_velocity = _safe_float(_invoke(md2, "Velocity"), 0.0)
+    mismatches = []
+    if reverse_in is not None and after_reverse != bool(reverse_in):
+        mismatches.append("reverse 期望 %s 实际 %s" % (bool(reverse_in), after_reverse))
+    if target_velocity is not None and abs(after_velocity - float(target_velocity)) > 1e-3:
+        mismatches.append("velocity 期望 %s 实际 %s" % (round(float(target_velocity), 6), round(after_velocity, 6)))
+    if mismatches:
+        raise sw_com.SwError("MOTOR_UPDATE_FAILED：写后回读不一致（%s）" % "；".join(mismatches))
+
+    time_after = _safe_float(_invoke(study, "GetTime"), -1.0)
+    before = {
+        "reverse": before_reverse,
+        "velocity": round(before_velocity, 6),
+    }
+    after = {
+        "reverse": after_reverse,
+        "velocity": round(after_velocity, 6),
+    }
+    if is_rotary:
+        before["rpm"] = round(before_velocity * 30.0 / math.pi, 4)
+        after["rpm"] = round(after_velocity * 30.0 / math.pi, 4)
+    row = _summary(study)
+    out = {
+        "action": "set_motor",
+        "changed": bool(changed_fields),
+        "fieldsChanged": changed_fields,
+        "motorName": str(final_name),
+        "previousName": old_name,
+        "motorTypeName": type_name,
+        "isRotary": bool(is_rotary),
+        "before": before,
+        "after": after,
+        "reverse": after_reverse,
+        "velocity": round(after_velocity, 4),
+        "modifyDefinitionResult": modify_result,
+        "timeAfter": round(time_after, 4) if time_after >= 0 else None,
+        "study": row,
+        "availableStudies": names,
+        "note": (
+            "已通过 IFeature.ModifyDefinition(md, doc, None) 写回并回读；若修改了方向/转速，"
+            "请在 t=0 保存后再 calculate，计算后停在中途姿态直接保存会触发 SAVE_STATE_CHANGED；"
+            "排查转向请用 results 的 rotationVectorDeg（绕 +Z 顺时针为 Z 分量为负）"
+        ),
+    }
+    if target_velocity is not None:
+        out["speedRadPerSec"] = round(after_velocity, 6)
+    if rpm_val is not None:
+        out["rpm"] = round(rpm_val, 4)
     return out
 
 
@@ -1881,7 +2127,8 @@ def _action_export_avi(doc, args):
 
 
 def motion(args):
-    """运动算例（Motion Study）：list/create/set_config/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi。"""
+    """运动算例（Motion Study）：list/create/set_config/rotary_motor/linear_motor/
+    set_motor/calculate/results/validate/play/stop/export_avi。"""
     args = args or {}
     if not (args.get("doc") or args.get("path") or args.get("title")):
         raise sw_com.SwError("DOC_REQUIRED：motion 必须显式带 doc（文档标题或路径），不要依赖活动文档")
@@ -1905,6 +2152,8 @@ def motion(args):
         return _action_set_config(doc, args)
     if action in ("rotary_motor", "rotary", "rotational_motor", "motor_rotary", "add_rotary_motor"):
         return _action_rotary_motor(doc, args)
+    if action in ("set_motor", "update_motor", "modify_motor", "motor_set", "motor_update"):
+        return _action_set_motor(doc, args)
     if action in ("linear_motor", "linear", "motor_linear", "add_linear_motor"):
         return _action_linear_motor(doc, args)
     if action in ("calculate", "calc", "compute"):
@@ -1920,7 +2169,7 @@ def motion(args):
     if action in ("export_avi", "save_avi", "avi"):
         return _action_export_avi(doc, args)
     raise sw_com.SwError(
-        "BAD_REQUEST：motion action=%s 不支持（可用：list/create/set_config/rotary_motor/linear_motor/calculate/results/validate/play/stop/export_avi）"
+        "BAD_REQUEST：motion action=%s 不支持（可用：list/create/set_config/rotary_motor/linear_motor/set_motor/calculate/results/validate/play/stop/export_avi）"
         % action
     )
 
