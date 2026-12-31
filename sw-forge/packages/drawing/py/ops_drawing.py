@@ -779,10 +779,12 @@ def _attach_no_hatch_diagnosis(result, depth_mm):
     """剖视回读 hatch=0 时给可执行的诊断，不静默、不改图纸。
 
     2026-12-30 实机定论（T28 遗留①）：hatch=0 不是"SW 生成了但读不到"，而是
-    剖切平面根本没落在实体材料上 —— 剖面线块数是真实渲染结果，剖面线没有就是没有。
-    同一张图上 EditRebuild3/ForceRebuild3 也跟着返回 False，ops_save_guard 于是报
-    REBUILD_FAILED，两个遗留是同一个根因：空剖视（剖切线落在凸台外形外 / 深度不足 /
-    只切到中空腔）让 SW 认为该剖视无效。
+    剖面线块数是真实渲染结果；同图 EditRebuild3/ForceRebuild3 也会返回 False，
+    ops_save_guard 于是报 REBUILD_FAILED。常见根因是空剖视（剖切线落在凸台外形外 /
+    深度不足 / 只切到中空腔），但**不是唯一根因**：2026-12-31 壳体_v5.1 实测剖切
+    明显穿过材料、visibleEdges 正常，仍因新加倒角/圆角组合（Ø210 顶外圆边 C1 与其
+    它倒角共存）导致 hatch=0，改该处倒角为 C2 后恢复。所以诊断必须同时提示两类原因，
+    不能让调用方只反复挪剖切线。
     """
     verify = result.get("verify") or {}
     checks = verify.get("checks") or {}
@@ -795,8 +797,11 @@ def _attach_no_hatch_diagnosis(result, depth_mm):
     if edges is None:
         causes.append("连可见边都没读到：剖切线整体落在模型之外，剖视是空壳")
     elif edges:
-        causes.append("视图有 %s 条可见边但 0 块剖面线：剖切平面从实体旁边过去了"
+        causes.append("视图有 %s 条可见边但 0 块剖面线：可能剖切平面从实体旁边过去了"
                       "（剖切线落在凸台/外形轮廓之外，或只切到空腔）" % edges)
+        causes.append("剖切确实穿材料时，也可能是倒角/圆角等修饰特征组合触发 SW 剖视"
+                      "计算异常（壳体_v5.1 实测：Ø210 顶外圆边 C1 与其它倒角共存即 "
+                      "hatch=0，该边改为 C2 后恢复），与剖切位置无关")
     else:
         causes.append("视图可见边 0：父视图或剖切方向本身没指对")
     causes.append("depthMm=%s 不够深，剖切只穿透了前面的凸台没进主体" % depth_mm)
@@ -805,9 +810,13 @@ def _attach_no_hatch_diagnosis(result, depth_mm):
         "ok": False,
         "detail": str(hatch.get("detail") or ""),
         "likelyCauses": causes,
-        "advice": ("先用 inspect 的 bbox 核对剖切线的模型坐标是否真的穿过主体（不是只看纸面位置），"
-                   "再把 depthMm 设成大于主体该方向尺寸；剖切落点不穿材料时不要保存，"
-                   "否则同图重建会返回 False 并被 ops_save_guard 判 REBUILD_FAILED。"),
+        "advice": ("先核对剖切线和深度：用 inspect 的 bbox 核对剖切线的模型坐标是否真的穿过主体"
+                   "（不是只看纸面位置），再把 depthMm 设成大于主体该方向尺寸；若确认穿材料、"
+                   "深度足够且 visibleEdges 正常仍 hatch=0，转而排查新加的倒角/圆角：逐组压缩"
+                   "或分批重建定位触发边，在图纸未注公差允许范围内试改该处倒角宽度（如 C1→C2）"
+                   "或拆分/合并修饰特征，确认 hatch>0 且重建通过后再保存。剖切落点不穿材料或"
+                   "修改后仍 hatch=0 时不要保存，否则同图重建会返回 False 并被 ops_save_guard "
+                   "判 REBUILD_FAILED。"),
     }
 
 

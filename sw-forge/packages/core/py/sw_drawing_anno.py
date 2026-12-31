@@ -372,6 +372,24 @@ def _seg_dist2d(p, a, b) -> float:
     return math.hypot(px - (ax + dx * t), py - (ay + dy * t))
 
 
+def _pick_point_dist(geo, point, prefer_center: bool = False):
+    """选择器 pointMm 到实体几何的距离；prefer_center 用于已知半径的圆/弧。"""
+    pts = geo.get("ptsMm") or []
+    center = geo.get("centerMm")
+    if prefer_center and center:
+        return math.hypot(float(center[0]) - float(point[0]),
+                          float(center[1]) - float(point[1]))
+    if pts and len(pts) >= 2:
+        return _seg_dist2d(point, pts[0], pts[1])
+    if pts:
+        return math.hypot(float(pts[0][0]) - float(point[0]),
+                          float(pts[0][1]) - float(point[1]))
+    if center:
+        return math.hypot(float(center[0]) - float(point[0]),
+                          float(center[1]) - float(point[1]))
+    return None
+
+
 def _inside_outline(pt, outline) -> bool:
     if not outline or not pt:
         return False
@@ -788,18 +806,11 @@ def _dwg_target(view, spec, resolve_limit: int = 400, drw=None,
             rv = geo.get("radiusMm")
             if rv is None or abs(float(rv) - float(want_r)) > 0.15:
                 continue
-        pts = geo.get("ptsMm")
-        center = geo.get("centerMm")
-        if pts and len(pts) >= 2:
-            dist = _seg_dist2d(point, pts[0], pts[1])
-        elif pts:
-            dist = math.hypot(float(pts[0][0]) - float(point[0]),
-                              float(pts[0][1]) - float(point[1]))
-        elif center:
-            # 整圆边没有端点；用圆心距离让同径多孔可按 pointMm 唯一选中
-            dist = math.hypot(float(center[0]) - float(point[0]),
-                              float(center[1]) - float(point[1]))
-        else:
+        # 指定了 radiusMm 时按圆心定位：圆弧只有两个端点，按弦距会把圆心点选
+        # 误判成 PICK_FAR（壳体 Ø120/Ø40 实测），同径多段弧还会被弦长带偏。
+        # 整圆没有端点仍走圆心；未指定半径的点选保持原弦距/端点口径不变。
+        dist = _pick_point_dist(geo, point, prefer_center=want_r is not None)
+        if dist is None:
             continue
         if best_dist is None or dist < best_dist:
             best, best_geom, best_dist = ent, geo, dist
