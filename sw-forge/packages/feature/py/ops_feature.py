@@ -25,7 +25,12 @@ import base64
 import hashlib
 import math
 import os
+import sys
 import time
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.append(_HERE)
 
 import sw_com
 import spatial

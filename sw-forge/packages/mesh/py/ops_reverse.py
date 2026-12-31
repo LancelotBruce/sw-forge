@@ -14,6 +14,11 @@
 import hashlib
 import math
 import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.append(_HERE)
 
 import numpy as np
 
