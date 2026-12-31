@@ -17,11 +17,15 @@
 
 import json
 import os
+import sys
 import time
 import traceback
 import urllib.request
 
-BASE = "http://127.0.0.1:47901"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sw_call  # noqa: E402
+
+BASE = os.environ.get("SW_FORGE_BRIDGE", sw_call.default_base_url()).rstrip("/")
 WORK = os.environ.get("SW_FORGE_WORK", r"C:\Temp\internal\work")
 
 BLOCK_VOLUME_MM3 = 192000.0
@@ -30,28 +34,10 @@ BLOCK_DEPTH_MM = 20.0
 
 
 def call(op, args, timeout=300):
-    body = json.dumps({"op": op, "args": args}, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(BASE + "/op", data=body,
-                                 headers={"Content-Type": "application/json; charset=utf-8"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        resp = json.loads(r.read().decode("utf-8"))
-    if isinstance(resp, dict) and resp.get("pending"):
-        jid = resp.get("jobId")
-        t0 = time.time()
-        while time.time() - t0 < timeout:
-            with urllib.request.urlopen(BASE + "/job?jobId=%s&wait=120" % jid,
-                                        timeout=timeout + 60) as r:
-                j = json.loads(r.read().decode("utf-8"))
-            d = j.get("data") if isinstance(j, dict) else None
-            if not isinstance(d, dict):
-                d = {}
-            if d.get("result") is not None:
-                return d["result"]
-            state = d.get("state") or d.get("status")
-            if state in ("done", "error", "failed") or (isinstance(j, dict) and j.get("ok") is False):
-                return d.get("result") or j
-        return {"ok": False, "code": "TIMEOUT", "message": "job poll timeout"}
-    return resp
+    """同步调桥 op（统一走 sw_call：pending/job + BUSY 等待重试）。"""
+    return sw_call.call_op(op, args or {}, base_url=BASE, max_wait=timeout + 60,
+                           http_timeout=timeout + 60, poll_wait=120,
+                           busy_sleep=1.0, op_timeout=timeout)
 
 
 def data_of(reply):

@@ -11,36 +11,24 @@ reverse_thickness、拔模、非法 selection，以及失败/拒绝不留下特�
 from __future__ import annotations
 
 import json
+import os
+import sys
 import time
 import urllib.request
+from pathlib import Path
 
-BASE = "http://127.0.0.1:47901"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sw_call  # noqa: E402
+
+BASE = os.environ.get("SW_FORGE_BRIDGE", sw_call.default_base_url()).rstrip("/")
 EXPECT_DELTA_TWO_SIDED = 2028.9420422731
 TOL = 1e-3
 
 
 def call(op, args=None, timeout=240):
-    body = json.dumps({"op": op, "args": args or {}}, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(BASE + "/op", data=body,
-                                 headers={"Content-Type": "application/json; charset=utf-8"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        resp = json.loads(r.read().decode("utf-8"))
-    if isinstance(resp, dict) and resp.get("pending"):
-        jid = resp.get("jobId")
-        t0 = time.time()
-        while time.time() - t0 < timeout:
-            with urllib.request.urlopen(BASE + "/job?jobId=%s&wait=120" % jid, timeout=timeout + 60) as r:
-                j = json.loads(r.read().decode("utf-8"))
-            d = j.get("data") if isinstance(j, dict) else None
-            if not isinstance(d, dict):
-                d = {}
-            if d.get("result") is not None:
-                return d["result"]
-            state = d.get("state") or d.get("status")
-            if state in ("done", "error", "failed") or (isinstance(j, dict) and j.get("ok") is False):
-                return d.get("result") or j
-        return {"ok": False, "code": "TIMEOUT", "message": "job poll timeout"}
-    return resp
+    return sw_call.call_op(op, args or {}, base_url=BASE, max_wait=timeout + 60,
+                           http_timeout=timeout + 60, poll_wait=120,
+                           busy_sleep=1.0, op_timeout=timeout)
 
 
 def expect(cond, msg):

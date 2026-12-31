@@ -25,6 +25,8 @@ SCHEMA = "sw-forge.com-interfaces-report.v1"
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 PACKAGES = ROOT / "packages"
+sys.path.insert(0, str(HERE))
+import sw_call  # noqa: E402
 LIVE_CACHE = ROOT.parents[1] / "work" / "logs" / "com_interfaces_report.json"
 LIVE_DATA = HERE / "data" / "com_interfaces_live.json"   # 实机结论入库（跟脚本一起走 git，D/装机件都能读到）
 
@@ -189,36 +191,22 @@ def print_report(report):
         print("结论：存在未闭环项（补探针/待实测），需补代码或实机确认；已覆盖项无需改动")
 
 
-BRIDGE = os.environ.get("SW_FORGE_BRIDGE", "http://127.0.0.1:47901")
+BRIDGE = os.environ.get("SW_FORGE_BRIDGE", sw_call.default_base_url()).rstrip("/")
 LIVE_PURPOSE = "T11 探针：注解文件夹里的装饰螺纹线能否 FeatureByName+Select2 选中"
 
 
 def _bridge(op, args=None, timeout=180):
-    """调桥上的一个 op，自动处理 pending（按 jobId 轮询）。"""
-    import urllib.request
-
-    body = json.dumps({"op": op, "args": args or {}}, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(BRIDGE + "/op", data=body,
-                                 headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as fh:
-        rep = json.loads(fh.read().decode("utf-8"))
-    data = rep.get("data") or {}
-    if data.get("busy") and not rep.get("ok"):
-        raise RuntimeError("INSTANCE_BUSY：桥上有 op 在跑（jobId=%s）" % data.get("jobId"))
-    if data.get("pending"):
-        job = data.get("jobId")
-        waited = 0
-        while waited < timeout:
-            url = "%s/job?jobId=%s&wait=10" % (BRIDGE, job)
-            with urllib.request.urlopen(url, timeout=timeout) as fh:
-                j = json.loads(fh.read().decode("utf-8")).get("data") or {}
-            waited += 10
-            if j.get("done"):
-                rep = j.get("result") or {"ok": False, "code": "JOB_NO_RESULT"}
-                break
-        else:
-            raise RuntimeError("JOB_TIMEOUT：%s 未在 %ss 内完成" % (job, timeout))
-    return rep
+    """调桥上的一个 op（统一走 sw_call：pending/job + BUSY 等待重试）。"""
+    r = sw_call.call_op(op, args or {}, base_url=BRIDGE, max_wait=timeout,
+                        http_timeout=timeout + 30, poll_wait=10, busy_sleep=1.0)
+    code = r.get("code") if isinstance(r, dict) else None
+    if code == "CLIENT_BUSY_TIMEOUT":
+        raise RuntimeError("INSTANCE_BUSY：桥上有 op 在跑（%s）" % (r or {}).get("message"))
+    if code in ("CLIENT_WAIT_TIMEOUT", "BRIDGE_TIMEOUT"):
+        raise RuntimeError("JOB_TIMEOUT：%s 未在 %ss 内完成（%s）" % (op, timeout, (r or {}).get("message")))
+    if code == "BRIDGE_UNREACHABLE":
+        raise RuntimeError("连不上 SW Forge 桥 %s：%s" % (BRIDGE, (r or {}).get("message")))
+    return r
 
 
 def _com_get(obj, name):

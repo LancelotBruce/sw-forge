@@ -34,7 +34,10 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BRIDGE = os.environ.get("SW_FORGE_BRIDGE", "http://127.0.0.1:47901").rstrip("/")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sw_call  # noqa: E402
+
+BRIDGE = os.environ.get("SW_FORGE_BRIDGE", sw_call.default_base_url()).rstrip("/")
 WORK = Path(os.environ.get("SW_FORGE_WORK", r"C:\Temp\sw-forge\work"))
 DEFAULT_PART = Path(
     os.environ.get("SW_FORGE_MOTION_LINEAR_PART", str(WORK / "out" / "支座_带筋座_v1.SLDPRT"))
@@ -54,38 +57,14 @@ def _http_json(req, timeout):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _wait_job(res, timeout=240.0):
-    """桥对长 op 会先回 pending+jobId，需轮询 /job 直到拿到最终 result。"""
-    deadline = time.time() + timeout
-    while res.get("pending") and res.get("jobId") and time.time() < deadline:
-        q = urllib.parse.urlencode({"jobId": res["jobId"], "wait": 60})
-        res = _http_json(BRIDGE + "/job?" + q, timeout=90)
-    return res
-
-
 def call(op, args=None, timeout=180):
-    payload = json.dumps({"op": op, "args": args or {}, "timeout": timeout}, ensure_ascii=False).encode(
-        "utf-8"
-    )
-    deadline = time.time() + 240.0
-    while True:
-        req = urllib.request.Request(
-            BRIDGE + "/op",
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            res = _http_json(req, timeout=timeout + 15)
-        except urllib.error.URLError as exc:
-            raise RuntimeError("连不上 SW Forge 桥 %s：%s（先启动桥和 SolidWorks）" % (BRIDGE, exc))
-        if res.get("pending") and res.get("jobId"):
-            res = _wait_job(res)
-        if res.get("ok") is False and res.get("code") == "BUSY" and time.time() < deadline:
-            wait = float(res.get("retryAfterSec") or 1.0)
-            time.sleep(max(0.5, min(wait, 5.0)))
-            continue
-        return res
+    res = sw_call.call_op(op, args or {}, base_url=BRIDGE, max_wait=240.0,
+                          http_timeout=timeout + 15, poll_wait=60, busy_sleep=1.0,
+                          op_timeout=timeout)
+    if res.get("code") in ("BRIDGE_UNREACHABLE", "BRIDGE_TIMEOUT"):
+        raise RuntimeError("连不上 SW Forge 桥 %s：%s（先启动桥和 SolidWorks）"
+                           % (BRIDGE, res.get("message")))
+    return res
 
 
 def unwrap_data(res):

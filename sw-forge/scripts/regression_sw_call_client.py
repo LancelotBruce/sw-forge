@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """scripts/sw_call.py 离线回归（不连 SolidWorks/真实桥）。
 
-用本地临时 HTTP 服务模拟 /op 与 /job，覆盖：
+用本地临时 HTTP 服务模拟 /op、/job 与 /lease，覆盖：
   直返 ok、pending→/job 轮询（顶层与嵌套 data.jobId）、BUSY 按 retryAfterSec 重试后成功、
-  BUSY 预算耗尽、job 等待超时带 jobId、桥不可达、.bridge-port 解析、CLI 单条/批处理停止/allow_fail。
+  BUSY 预算耗尽、job 等待超时带 jobId、桥不可达、.bridge-port 解析、CLI 单条/批处理停止/allow_fail、
+  请求体 timeout/leaseToken、lease 申请/释放/占用冲突与 CLI --op-timeout/--lease-holder。
 
 运行：
   python scripts/regression_sw_call_client.py
@@ -43,8 +44,12 @@ class FakeBridge:
         self.lock = threading.Lock()
         self.requests = []
         self.posts = {}
+        self.op_bodies = []
         self.jobs = {}
         self.job_polls = {}
+        self.lease_holder = None
+        self.lease_token = None
+        self.lease_releases = []
         self.server = None
         self.thread = None
         self.url = None
@@ -68,14 +73,41 @@ class FakeBridge:
 
             def do_POST(self):
                 parsed = urlparse(self.path)
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+                if parsed.path == "/lease":
+                    holder = body.get("holder")
+                    with bridge.lock:
+                        if (bridge.lease_holder and bridge.lease_holder != holder
+                                and not body.get("waitSec")):
+                            reply = {"ok": False, "code": "BUSY", "busy": True, "lease": True,
+                                     "leaseHolder": bridge.lease_holder, "retryAfterSec": 1}
+                        else:
+                            if not bridge.lease_holder:
+                                bridge.lease_holder = holder
+                                bridge.lease_token = "tok-1"
+                            reply = {"ok": True, "data": {
+                                "holder": bridge.lease_holder, "token": bridge.lease_token,
+                                "ttlSec": body.get("ttlSec"), "reused": False}}
+                    return self._send(200, reply)
+                if parsed.path == "/lease/release":
+                    token = body.get("token")
+                    with bridge.lock:
+                        bridge.lease_releases.append(token)
+                        if bridge.lease_token and token == bridge.lease_token:
+                            bridge.lease_holder = None
+                            bridge.lease_token = None
+                            reply = {"ok": True, "data": {"released": True, "token": token}}
+                        else:
+                            reply = {"ok": False, "code": "LEASE_NOT_OWNED"}
+                    return self._send(200, reply)
                 if parsed.path != "/op":
                     return self._send(404, {"ok": False, "code": "NOT_FOUND"})
-                n = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(n).decode("utf-8"))
                 op = body.get("op")
                 args = body.get("args") or {}
                 with bridge.lock:
                     bridge.requests.append((op, args))
+                    bridge.op_bodies.append((op, body))
                     cnt = bridge.posts.get(op, 0) + 1
                     bridge.posts[op] = cnt
                 if op == "echo":
@@ -273,6 +305,51 @@ def test_cli_single_and_batch():
         expect(code == 2 and "参数/输入错误" in err.getvalue(), (code, err.getvalue()))
 
 
+def test_op_timeout_and_lease_token_in_body():
+    with FakeBridge() as fb:
+        r = sw_call.call_op("echo", {"x": 1}, base_url=fb.url, max_wait=3,
+                            op_timeout=1234, lease_token="tok-abc")
+        expect(r.get("ok") is True, r)
+        body = fb.op_bodies[-1][1]
+        expect(body.get("timeout") == 1234 and body.get("leaseToken") == "tok-abc", body)
+        # 未指定时不发送这两个扩展字段，保持旧行为
+        sw_call.call_op("echo", {}, base_url=fb.url, max_wait=3)
+        plain = fb.op_bodies[-1][1]
+        expect("timeout" not in plain and "leaseToken" not in plain, plain)
+
+
+def test_lease_helpers_and_conflict():
+    with FakeBridge() as fb:
+        with sw_call.lease("holder-a", ttl_sec=60, wait_sec=0, base_url=fb.url) as token:
+            expect(token == "tok-1" and fb.lease_holder == "holder-a", (token, fb.lease_holder))
+            r = sw_call.call_op("echo", {"leased": True}, base_url=fb.url, max_wait=3,
+                                lease_token=token)
+            expect(r.get("ok") is True, r)
+            expect(fb.op_bodies[-1][1].get("leaseToken") == "tok-1", fb.op_bodies[-1])
+            other = sw_call.lease_acquire("holder-b", ttl_sec=10, wait_sec=0, base_url=fb.url)
+            expect(other.get("ok") is False and other.get("code") == "BUSY"
+                   and other.get("leaseHolder") == "holder-a", other)
+        expect(fb.lease_token is None and fb.lease_releases == ["tok-1"],
+               (fb.lease_token, fb.lease_releases))
+        # 无 lease 时 release 返回 LEASE_NOT_OWNED，不抛异常
+        bad = sw_call.lease_release("tok-1", base_url=fb.url)
+        expect(bad.get("ok") is False and bad.get("code") == "LEASE_NOT_OWNED", bad)
+
+
+def test_cli_op_timeout_and_lease():
+    with FakeBridge() as fb:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = sw_call.main(["--base-url", fb.url, "--op", "echo", "--args", '{"y":2}',
+                                 "--op-timeout", "77", "--lease-holder", "cli-holder",
+                                 "--lease-ttl", "60", "--max-chars", "0"])
+        expect(code == 0, (code, buf.getvalue()))
+        body = fb.op_bodies[-1][1]
+        expect(body.get("timeout") == 77 and body.get("leaseToken") == "tok-1", body)
+        expect(fb.lease_token is None and fb.lease_releases == ["tok-1"],
+               (fb.lease_token, fb.lease_releases))
+
+
 def main():
     tests = [
         test_direct_echo,
@@ -284,6 +361,9 @@ def main():
         test_bridge_unreachable,
         test_bridge_port_resolution_from_home,
         test_cli_single_and_batch,
+        test_op_timeout_and_lease_token_in_body,
+        test_lease_helpers_and_conflict,
+        test_cli_op_timeout_and_lease,
     ]
     for fn in tests:
         fn()

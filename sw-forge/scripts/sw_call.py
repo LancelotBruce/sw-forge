@@ -14,9 +14,16 @@
 命令行：
   python scripts/sw_call.py --op status
   python scripts/sw_call.py --op save --args '{"doc":"D:/x.SLDPRT","hash":true}'
+  python scripts/sw_call.py --op study --args '{...}' --op-timeout 1800
   python scripts/sw_call.py --file payload.json
   echo '{"op":"status"}' | python scripts/sw_call.py
+  python scripts/sw_call.py --lease-holder my-job --lease-ttl 120 --file payload.json
   payload 可为单个 {"op","args"} 或列表；列表项可带 "allow_fail": true 继续后续项。
+
+模块 API：
+  call_op(op, args=None, *, max_wait=240, base_url=None, op_timeout=None, lease_token=None, ...)
+  lease_acquire(holder, ttl_sec=120, wait_sec=0, ...), lease_release(token, ...), lease(...) 上下文管理器
+  请求体可带桥级 timeout（op_timeout，显式优先于 op 表/args.budget_s）和 leaseToken（/lease 拿到的独占 token）。
 
 端口解析顺序：--base-url / SW_FORGE_BRIDGE_URL → SW_FORGE_HOME/tools/sw-forge-bridge/.bridge-port
 → 仓库 tools/sw-forge-bridge/.bridge-port → http://127.0.0.1:47901。
@@ -25,6 +32,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -143,15 +151,53 @@ def _poll_job(base_url, job_id, deadline, *, poll_wait=30, http_timeout=90.0,
         sleep(poll_interval)
 
 
+def lease_acquire(holder, *, ttl_sec=120, wait_sec=0, base_url=None,
+                  http_timeout=30.0, opener=None):
+    """POST /lease 申请短时独占；返回桥原始回包（成功时 data.token）。"""
+    base = _clean_base_url(base_url or default_base_url())
+    body = {"holder": holder, "ttlSec": ttl_sec, "waitSec": wait_sec}
+    return _http_json(base + "/lease", "POST", body, timeout=http_timeout, opener=opener)
+
+
+def lease_release(token, *, base_url=None, http_timeout=30.0, opener=None):
+    """POST /lease/release 释放预约；返回桥原始回包。"""
+    base = _clean_base_url(base_url or default_base_url())
+    return _http_json(base + "/lease/release", "POST", {"token": token},
+                      timeout=http_timeout, opener=opener)
+
+
+@contextlib.contextmanager
+def lease(holder, *, ttl_sec=120, wait_sec=0, base_url=None, http_timeout=30.0,
+          opener=None):
+    """with lease("my-job") as token: 自动申请并在退出时释放（失败抛 RuntimeError）。"""
+    base = _clean_base_url(base_url or default_base_url())
+    got = lease_acquire(holder, ttl_sec=ttl_sec, wait_sec=wait_sec, base_url=base,
+                        http_timeout=http_timeout, opener=opener)
+    if not (got.get("ok") is True and isinstance(got.get("data"), dict)
+            and got["data"].get("token")):
+        raise RuntimeError("LEASE_FAILED: %s" % json.dumps(got, ensure_ascii=False)[:300])
+    token = got["data"]["token"]
+    try:
+        yield token
+    finally:
+        try:
+            lease_release(token, base_url=base, http_timeout=http_timeout, opener=opener)
+        except Exception:
+            pass
+
+
 def call_op(op, args=None, *, max_wait=240.0, base_url=None, http_timeout=300.0,
-            poll_wait=30, busy_sleep=5.0, opener=None, monotonic=time.monotonic,
-            sleep=time.sleep, poll_interval=0.05):
+            poll_wait=30, busy_sleep=5.0, op_timeout=None, lease_token=None,
+            opener=None, monotonic=time.monotonic, sleep=time.sleep,
+            poll_interval=0.05):
     """同步执行一个桥 op：自动处理 pending→/job 与 BUSY 等待重试。
 
     返回桥的最终回包 dict（{ok, data, ms} 或 {ok:false, code, message}）。
     - pending：轮询 job 到终态，返回 data.result；
     - BUSY/INSTANCE_BUSY：按回包 retryAfterSec（缺省 busy_sleep）等待，预算内重试；
       预算耗尽返回 CLIENT_BUSY_TIMEOUT（带 lastBusy，不冒充桥错误）；
+    - op_timeout：作为请求体顶层 timeout 字段传给桥（显式优先于 op 表/args.budget_s）；
+    - lease_token：作为请求体 leaseToken 传给桥（配合 lease()/lease_acquire）；
     - 请求超时/未知：直接返回 BRIDGE_TIMEOUT / BRIDGE_UNREACHABLE，不重发。
     """
     base = _clean_base_url(base_url or default_base_url())
@@ -160,12 +206,17 @@ def call_op(op, args=None, *, max_wait=240.0, base_url=None, http_timeout=300.0,
     deadline = t0 + max(0.0, max_wait)
     busy = 0
     last_busy = None
+    request_body = {"op": op, "args": args or {}}
+    if op_timeout is not None:
+        request_body["timeout"] = op_timeout
+    if lease_token is not None:
+        request_body["leaseToken"] = lease_token
     while True:
         remaining = deadline - monotonic()
         if remaining <= 0:
             break
         resp = _http_json(
-            base + "/op", "POST", {"op": op, "args": args or {}},
+            base + "/op", "POST", request_body,
             timeout=max(1.0, min(float(http_timeout), remaining + 1.0)),
             opener=opener,
         )
@@ -175,16 +226,25 @@ def call_op(op, args=None, *, max_wait=240.0, base_url=None, http_timeout=300.0,
                 http_timeout=http_timeout, opener=opener, monotonic=monotonic,
                 sleep=sleep, poll_interval=poll_interval)
         data = resp.get("data")
+        if isinstance(data, dict) and data.get("pending") and data.get("jobId"):
+            return _poll_job(
+                base, data["jobId"], deadline, poll_wait=poll_wait,
+                http_timeout=http_timeout, opener=opener, monotonic=monotonic,
+                sleep=sleep, poll_interval=poll_interval)
         if (resp.get("ok") and isinstance(data, dict) and data.get("jobId")
                 and data.get("state") in ("running", "pending")):
             return _poll_job(
                 base, data["jobId"], deadline, poll_wait=poll_wait,
                 http_timeout=http_timeout, opener=opener, monotonic=monotonic,
                 sleep=sleep, poll_interval=poll_interval)
-        if (resp.get("code") in BUSY_CODES or resp.get("busy") is True) and resp.get("ok") is not True:
+        nested_busy = isinstance(data, dict) and data.get("busy") is True
+        if (resp.get("code") in BUSY_CODES or resp.get("busy") is True or nested_busy) \
+                and resp.get("ok") is not True:
             busy += 1
             last_busy = resp
             retry_after = resp.get("retryAfterSec")
+            if retry_after is None and isinstance(data, dict):
+                retry_after = data.get("retryAfterSec")
             try:
                 delay = float(retry_after) if retry_after is not None else float(busy_sleep)
             except (TypeError, ValueError):
@@ -246,6 +306,11 @@ def main(argv=None):
     parser.add_argument("--http-timeout", type=float, default=300.0, help="单次 HTTP 请求超时（秒）")
     parser.add_argument("--poll-wait", type=int, default=30, help="/job 长轮询 wait 秒，默认 30")
     parser.add_argument("--busy-sleep", type=float, default=5.0, help="BUSY 未给 retryAfterSec 时的等待秒数")
+    parser.add_argument("--op-timeout", type=float, default=None,
+                        help="请求体顶层 timeout（秒），传给桥做 op 预算；缺省按桥 op 表")
+    parser.add_argument("--lease-holder", help="批处理前申请桥 lease 并全程携带 leaseToken")
+    parser.add_argument("--lease-ttl", type=float, default=120.0, help="lease 有效期秒，默认 120")
+    parser.add_argument("--lease-wait", type=float, default=0.0, help="lease 拿不到时最多等待秒，默认 0")
     parser.add_argument("--continue-on-error", action="store_true",
                         help="批处理遇失败继续（默认首项失败即停，allow_fail:true 的项总是继续）")
     parser.add_argument("--max-chars", type=int, default=6000,
@@ -262,24 +327,41 @@ def main(argv=None):
     base = _clean_base_url(cli.base_url or default_base_url())
     all_ok = True
     failed = 0
-    for i, item in enumerate(items):
-        op_name = item["op"]
-        res = call_op(op_name, item.get("args") or {}, max_wait=cli.max_wait,
-                      base_url=base, http_timeout=cli.http_timeout,
-                      poll_wait=cli.poll_wait, busy_sleep=cli.busy_sleep)
-        ok = bool(res.get("ok"))
-        if not ok:
-            all_ok = False
-            failed += 1
-        if not cli.quiet:
-            print("=== %d %s ok=%s code=%s" % (i, op_name, ok, res.get("code")))
-        text = json.dumps(res, ensure_ascii=False)
-        if cli.max_chars and len(text) > cli.max_chars:
-            text = text[:cli.max_chars] + " …[truncated %d chars]" % (len(text) - cli.max_chars)
-        print(text)
-        sys.stdout.flush()
-        if not ok and not item.get("allow_fail") and not cli.continue_on_error:
-            break
+    lease_token = None
+    if cli.lease_holder:
+        got = lease_acquire(cli.lease_holder, ttl_sec=cli.lease_ttl,
+                            wait_sec=cli.lease_wait, base_url=base)
+        if not (got.get("ok") is True and isinstance(got.get("data"), dict)
+                and got["data"].get("token")):
+            print(json.dumps(got, ensure_ascii=False))
+            return 1
+        lease_token = got["data"]["token"]
+    try:
+        for i, item in enumerate(items):
+            op_name = item["op"]
+            res = call_op(op_name, item.get("args") or {}, max_wait=cli.max_wait,
+                          base_url=base, http_timeout=cli.http_timeout,
+                          poll_wait=cli.poll_wait, busy_sleep=cli.busy_sleep,
+                          op_timeout=cli.op_timeout, lease_token=lease_token)
+            ok = bool(res.get("ok"))
+            if not ok:
+                all_ok = False
+                failed += 1
+            if not cli.quiet:
+                print("=== %d %s ok=%s code=%s" % (i, op_name, ok, res.get("code")))
+            text = json.dumps(res, ensure_ascii=False)
+            if cli.max_chars and len(text) > cli.max_chars:
+                text = text[:cli.max_chars] + " …[truncated %d chars]" % (len(text) - cli.max_chars)
+            print(text)
+            sys.stdout.flush()
+            if not ok and not item.get("allow_fail") and not cli.continue_on_error:
+                break
+    finally:
+        if lease_token:
+            try:
+                lease_release(lease_token, base_url=base)
+            except Exception as exc:
+                sys.stderr.write("lease release warning: %s\n" % exc)
     return 0 if all_ok else 1
 
 
