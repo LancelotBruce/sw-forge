@@ -20,6 +20,7 @@ from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetrics, QPainter, QPain
 from PySide6.QtWidgets import QWidget, QToolTip
 
 import theme
+import slim_marks
 
 # 主干（能力包）→ 枝干（功能域）。叶节点顺序沿用人工整理后的阅读顺序；
 # 每个分支为 (中文名, 一句话说明, 技能名列表)；若 contract.json 以后新增技能，
@@ -1204,7 +1205,7 @@ def _resolve_leaf(key: str, tools: dict, ops: dict, op_only: set) -> dict | None
         op_names = tool.get("ops") or []
         op = op_names[0] if op_names else ""
         level = str((tool.get("support") or {}).get("level") or "stable")
-        return {
+        return slim_marks.mark_leaf({
             "name": key,
             "op": op,
             "registered": True,
@@ -1213,11 +1214,11 @@ def _resolve_leaf(key: str, tools: dict, ops: dict, op_only: set) -> dict | None
             "tag": _tag(True, level),
             "package": tool.get("package") or "",
             "doc": str((ops.get(op) or {}).get("doc") or ""),
-        }
+        })
     if key in op_only:
         op = ops.get(key) or {}
         level = str((op.get("support") or {}).get("level") or "stable")
-        return {
+        return slim_marks.mark_leaf({
             "name": key,
             "op": key,
             "registered": False,
@@ -1226,7 +1227,7 @@ def _resolve_leaf(key: str, tools: dict, ops: dict, op_only: set) -> dict | None
             "tag": _tag(False, level),
             "package": op.get("package") or "",
             "doc": str(op.get("doc") or ""),
-        }
+        })
     return None
 
 
@@ -1463,6 +1464,7 @@ class SkillTreeCanvas(QWidget):
         self._f_branch_cnt = _font(9)
         self._f_leaf = _font(10, QFont.Normal, mono=True)
         self._f_tag = _font(8, QFont.DemiBold)
+        self._f_slim = _font(10, QFont.Bold)
         self._f_heat = _font(8, QFont.DemiBold)
         self._f_mcp = _font(10, QFont.DemiBold, mono=True)
         self._f_empty = _font(12)
@@ -2145,7 +2147,10 @@ class SkillTreeCanvas(QWidget):
             count = self._heat_count(leaf)
             if count > 0:
                 badge_w = self._heat_badge_width(count) + 4
-        return float(min(max_w, 22 + tw + tag_w + badge_w + 9))
+        slim_w = 0.0
+        if leaf.get("slim"):
+            slim_w = QFontMetrics(self._f_slim).horizontalAdvance(slim_marks.SLIM_SYMBOL) + 5
+        return float(min(max_w, 22 + tw + tag_w + badge_w + slim_w + 9))
 
     # ---------------------------------------------------------------- paint helpers
     def _rounded(self, p: QPainter, rect: QRectF, radius: float, bg: str | QColor | None,
@@ -2577,6 +2582,12 @@ class SkillTreeCanvas(QWidget):
             tag_color = st["dot"] if not (heat_on and count <= 0) else "#8EA3C2"
             self._text(p, tag_rect, leaf["tag"], self._f_tag, tag_color, Qt.AlignVCenter | Qt.AlignRight)
             right = tag_rect.left() - 2
+        if leaf.get("slim"):
+            slim_w = QFontMetrics(self._f_slim).horizontalAdvance(slim_marks.SLIM_SYMBOL) + 5
+            slim_rect = QRectF(right - slim_w, rect.top() + 2, slim_w, rect.height() - 4)
+            self._text(p, slim_rect, slim_marks.SLIM_SYMBOL, self._f_slim, "#FFD166",
+                       Qt.AlignVCenter | Qt.AlignRight)
+            right = slim_rect.left() - 1
         name_rect = QRectF(name_left, rect.top() + 2, max(20.0, right - name_left), rect.height() - 4)
         name = self._elide(leaf["name"], self._f_leaf, name_rect.width())
         self._text(p, name_rect, name, self._f_leaf, "#FFFFFF" if is_hover else name_color)
@@ -2627,6 +2638,10 @@ class SkillTreeCanvas(QWidget):
                 "op: %s" % leaf["op"],
                 "形态: %s" % ("注册工具" if leaf["registered"] else "op-only"),
                 "等级: %s" % leaf["level"],
+            ]
+            if leaf.get("slim"):
+                tip_lines.append("瘦身: %s 已瘦身（%s）" % (slim_marks.SLIM_SYMBOL, leaf["slim"]))
+            tip_lines += [
                 "分类: %s / %s" % (pkg_badge, leaf.get("branch", "")),
                 ("说明: " + leaf["doc"]) if leaf["doc"] else "说明: —",
             ]

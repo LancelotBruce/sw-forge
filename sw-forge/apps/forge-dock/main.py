@@ -40,6 +40,7 @@ import github_auth
 import monitor as log_monitor
 import regression
 import skilltree
+import slim_marks
 import theme
 import usagestats
 import web_tree
@@ -3464,7 +3465,8 @@ class ForgeDockWindow(QMainWindow):
             "<span style='color:#FF9E3D'>●</span> beta　"
             "<span style='color:#5AA7FF'>●</span> op-only　"
             "<span style='color:#8EA3C2'>●</span> experimental / 版本不适配　"
-            "<span style='color:#A78BFA'>●</span> MCP"
+            "<span style='color:#A78BFA'>●</span> MCP　"
+            "<span style='color:#FFD166'>✂</span> 已瘦身"
         )
         self.tree_legend_pkg.setStyleSheet("font-size: 11px; color: #B9C8DF;")
         row2.addWidget(self.tree_legend_pkg)
@@ -3474,7 +3476,8 @@ class ForgeDockWindow(QMainWindow):
             "<span style='color:#5AA7FF'>●</span> op　"
             "<span style='color:#42D392'>●</span> 工具　"
             "<span style='color:#FF9E3D'>●</span> beta 工具　"
-            "<span style='color:#8EA3C2'>●</span> 契约段"
+            "<span style='color:#8EA3C2'>●</span> 契约段　"
+            "<span style='color:#FFD166'>✂</span> 已瘦身"
         )
         self.tree_legend_arch.setStyleSheet("font-size: 11px; color: #B9C8DF;")
         self.tree_legend_arch.setToolTip(
@@ -4046,6 +4049,11 @@ class ForgeDockWindow(QMainWindow):
         if len(doc) > doc_limit:
             doc = doc[:doc_limit - 1] + "…"
         form = "注册工具" if leaf.get("registered") else "op-only"
+        slim_html = ""
+        if leaf.get("slim"):
+            slim_html = ("<span style='color:#FFD166'>　%s 已瘦身</span>"
+                         "<span style='color:#8EA3C2'>（%s）</span>"
+                         % (html_escape(slim_marks.SLIM_SYMBOL), html_escape(leaf["slim"])))
         st = skilltree.LEAF_STYLES.get(leaf.get("status"), skilltree.LEAF_STYLES["stable"])
         usage_html = ""
         if heat_active and hasattr(self, "tree_canvas"):
@@ -4089,11 +4097,11 @@ class ForgeDockWindow(QMainWindow):
             "<span style='color:#8EA3C2'>　op</span> <span>%s</span>"
             "<span style='color:#8EA3C2'>　形态</span> %s"
             "<span style='color:#8EA3C2'>　等级</span> <span style='color:%s'>%s</span>"
-            "<span style='color:#8EA3C2'>　%s / %s</span><br>"
+            "<span style='color:#8EA3C2'>　%s / %s</span>%s<br>"
             "%s<span style='color:#B9C8DF'>%s</span>%s</div>" % (
                 html_escape(leaf.get("name", "")), html_escape(leaf.get("op", "")),
                 html_escape(form), st["dot"], html_escape(leaf.get("level", "")),
-                html_escape(badge), html_escape(leaf.get("branch", "")),
+                html_escape(badge), html_escape(leaf.get("branch", "")), slim_html,
                 usage_html, html_escape(doc or "—"),
                 ("<br>" + self._arch_edge_html(leaf)) if arch else "",
             ))
