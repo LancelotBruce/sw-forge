@@ -1,7 +1,8 @@
 # WorkBuddy 工作站安装教程
 
 > 适用：WorkBuddy 桌面端 + SW Forge（含 ForgeDock 可选辅助端）。
-> 状态：已完成（2026-12-31 实测）。
+> 工作站版本：WorkBuddy 5.13.2。
+> 状态：已完成。
 > 目标：WorkBuddy 的「MCP 服务管理」里有已启用的 `sw-forge`，能看到 `sw_search_tools` / `sw_describe_tool` / `sw_call_tool`；技能列表里能看到 `sw-forge`；ForgeDock 开始页「Agent 接入」显示 `WorkBuddy 占用中 · MCP PID …`，且「Agent 切换」页能识别 WorkBuddy 的 MCP 进程 PID。
 
 ## 零、先分清两件事
@@ -203,7 +204,7 @@ WorkBuddy 的 MCP 连接器启动 `forge_mcp.py` 后（PID 即 `mcp.json` 中 `f
 ### 4. 开始页仍显示「待接入 / 未接入」或没出现 WorkBuddy
 
 1. 先看「Agent 切换」页是否有 `WorkBuddy` 行：没有则按下面第 5 条排查 MCP 进程；
-2. 有行但开始页不变：确认 ForgeDock 是 2026-12-31 之后的版本（开始页卡片改为读取实时快照并每 5 s 刷新），旧版只看豆包技能目录；
+2. 有行但开始页不变：确认 ForgeDock 为包含该修复的版本（开始页卡片改为读取实时快照并每 5 s 刷新），旧版只看豆包技能目录；
 3. 设置页「Agent 接入」应显示 `已安装 2/2`；若只有 1/2，点「同步技能到全部宿主」。
 
 ### 5. Agent 切换页没有 WorkBuddy 行或 PID 显示「—」

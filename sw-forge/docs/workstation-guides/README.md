@@ -9,13 +9,13 @@
 
 ## 教程状态
 
-| 工作站 | 状态 | 教程 |
-| --- | --- | --- |
-| 豆包 | 已完成（2026-12-24） | [doubao.md](doubao.md) |
-| WorkBuddy | 已完成（2026-12-31） | [workbuddy.md](workbuddy.md) |
-| Codex | 待补 | — |
-| Cursor | 待补 | — |
-| Claude | 待补 | — |
+| 工作站 | 状态 | 工作站版本 | 教程 |
+| --- | --- | --- | --- |
+| 豆包 | 已完成 | 2.43.6 | [doubao.md](doubao.md) |
+| WorkBuddy | 已完成 | 5.13.2 | [workbuddy.md](workbuddy.md) |
+| Codex | 已完成 | 26.1218.14179.0 | [codex.md](codex.md) |
+| Cursor | 待补 | — | — |
+| Claude | 待补 | — | — |
 
 ForgeDock 的「Agent 切换」页面内嵌了教程阅读区，可通过下拉框切换工作站；新增 `docs/workstation-guides/<工作站>.md` 后会自动显示。
 
