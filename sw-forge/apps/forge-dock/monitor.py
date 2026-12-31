@@ -28,6 +28,8 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
+import sysmonitor
+
 SOURCE_LABELS = {
     "sw_event": "SW 桥事件",
     "sw_op": "SW op",
@@ -571,10 +573,16 @@ class LogMonitor:
         self._loaded_persisted = False
         self._poll_failure_active = False
         self._initialized = False
+        self._device_provider = None
         self._last_error = ""
         self._last_poll_at = 0.0
 
     # ------------------------------------------------------------ public
+    def set_device_provider(self, provider):
+        """开发者模式资源监测：给操作/返回事件附带设备状态；关闭时传入 None。"""
+        with self._lock:
+            self._device_provider = provider
+
     def set_logs_dir(self, logs_dir):
         if not logs_dir:
             return
@@ -1742,6 +1750,18 @@ class LogMonitor:
             ev["opContext"] = op_context
         if nearby_ops is not None:
             ev["nearbyOps"] = nearby_ops
+        # 开发者模式：每一步操作和返回都附带当时的设备状态（SW 内存/CPU + 整机状态）。
+        if new and self._device_provider is not None and source in ("sw_event", "sw_op", "agent"):
+            try:
+                snap = self._device_provider()
+            except Exception:  # noqa: BLE001
+                snap = None
+            if isinstance(snap, dict):
+                ev["device"] = snap
+                brief = sysmonitor.format_device_brief(snap)
+                if brief:
+                    ev["deviceBrief"] = brief
+                    ev["text"] = _short("%s · 设备 %s" % (ev["text"], brief), 560)
         if (source in ("sw_event", "sw_op") and ev["level"] in ("error", "guard")
                 and kind in ("job_end", "op") and op and ev["code"]):
             # 同一次失败/拦截会同时写进 bridge-events(job_end) 和 run-*.jsonl(op)，
@@ -1855,6 +1875,10 @@ class LogMonitor:
                 rec["opContext"] = ev["opContext"]
             if ev.get("nearbyOps") is not None:
                 rec["nearbyOps"] = ev["nearbyOps"]
+            if isinstance(ev.get("device"), dict):
+                rec["device"] = ev["device"]
+            if ev.get("deviceBrief"):
+                rec["deviceBrief"] = ev["deviceBrief"]
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
         except Exception:  # noqa: BLE001
@@ -1925,6 +1949,10 @@ class LogMonitor:
                     ev["opContext"] = rec["opContext"]
                 if isinstance(rec.get("nearbyOps"), list):
                     ev["nearbyOps"] = rec["nearbyOps"]
+                if isinstance(rec.get("device"), dict):
+                    ev["device"] = rec["device"]
+                if rec.get("deviceBrief"):
+                    ev["deviceBrief"] = str(rec["deviceBrief"])
                 self._events.append(ev)
                 loaded.append(ev)
         except Exception:  # noqa: BLE001

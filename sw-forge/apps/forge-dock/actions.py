@@ -421,6 +421,89 @@ def _summary_for_op(op: str, args: dict, res: dict, refs: list[dict]) -> str:
     return " · ".join(bits)
 
 
+def _event_device(ev: dict) -> dict | None:
+    """开发者模式设备状态快照（仅事件里存在时返回）。"""
+    if not isinstance(ev, dict):
+        return None
+    device = ev.get("device")
+    return device if isinstance(device, dict) else None
+
+
+def _stamp_action_end_device(action: dict, ev: dict) -> None:
+    device = _event_device(ev)
+    if device:
+        action["device"] = device
+        action.setdefault("deviceEnd", device)
+
+
+def _attach_action_devices(actions: list[dict], events: list[dict]) -> None:
+    """把操作请求（job_submit/op_request）与返回（job_end/op）的设备状态配对。"""
+    start_events: list[tuple[float | None, str, dict]] = []
+    end_events: list[tuple[float | None, str, dict]] = []
+    for ev in events or []:
+        if not isinstance(ev, dict) or str(ev.get("source") or "") != "sw_event":
+            continue
+        dev = _event_device(ev)
+        if not dev:
+            continue
+        kind = str(ev.get("kind") or "").strip().lower()
+        if kind not in ("op_request", "job_submit", "job_end", "timeout", "stalled"):
+            continue
+        rec = _raw_dict(ev)
+        op = str(rec.get("op") or ev.get("op") or "").strip().lower()
+        if not op:
+            continue
+        ts = _parse_ts(rec.get("t") or ev.get("t"))
+        target = start_events if kind in ("op_request", "job_submit") else end_events
+        target.append((ts, op, dev))
+
+    def nearest(pool, op, ts, lo, hi):
+        if ts is None:
+            return None
+        best = None
+        best_delta = None
+        for cand_ts, cand_op, dev in pool:
+            if cand_op != op or cand_ts is None:
+                continue
+            if not (lo <= cand_ts <= hi):
+                continue
+            delta = abs(cand_ts - ts)
+            if best_delta is None or delta < best_delta:
+                best, best_delta = dev, delta
+        return best
+
+    for action in actions or []:
+        if not isinstance(action, dict):
+            continue
+        if action.get("deviceEnd") is None and isinstance(action.get("device"), dict):
+            action["deviceEnd"] = action.get("device")
+        op = str(action.get("_op") or action.get("action") or "").strip().lower()
+        if not op:
+            continue
+        if op.startswith("build:"):
+            op = "build"
+        start = action.get("_execStart")
+        end = action.get("_execEnd")
+        if start is None:
+            start = _parse_ts(action.get("time"))
+        if end is None:
+            end = start
+        if start is None:
+            continue
+        lo = start - 2.5
+        hi = (end if end is not None else start) + 2.5
+        if action.get("deviceStart") is None:
+            dev = nearest(start_events, op, start, lo, hi)
+            if dev:
+                action["deviceStart"] = dev
+        if action.get("deviceEnd") is None:
+            dev = nearest(end_events, op, end, lo, hi)
+            if dev:
+                action["deviceEnd"] = dev
+        if not isinstance(action.get("device"), dict):
+            action["device"] = action.get("deviceEnd") or action.get("deviceStart")
+
+
 def _status_for_record(rec: dict, ev: dict) -> str:
     if not bool(rec.get("ok", True)):
         if str(ev.get("level") or "") == "guard":
@@ -974,6 +1057,16 @@ def _translate_bridge_jobs(events: list[dict]) -> list[dict]:
             "_jobId": job_id,
             "_op": op,
         }
+        submit_dev = _event_device(submit_ev)
+        end_dev = _event_device(end_ev) if end_ev is not None else None
+        issue_dev = _event_device(issue[2]) if issue is not None else None
+        if submit_dev:
+            action["deviceStart"] = submit_dev
+        if end_dev or issue_dev:
+            action["deviceEnd"] = end_dev or issue_dev
+            action["device"] = action["deviceEnd"]
+        elif submit_dev:
+            action["device"] = submit_dev
         if start_ts is not None:
             action["_execStart"] = start_ts
             if end_ts is not None:
@@ -1032,6 +1125,10 @@ def _translate_bridge_jobs(events: list[dict]) -> list[dict]:
             "_jobId": "req:%s" % ev.get("seq", ""),
             "_op": op,
         }
+        req_dev = _event_device(ev)
+        if req_dev:
+            action["deviceStart"] = req_dev
+            action["device"] = req_dev
         if req_ts is not None:
             action["_execStart"] = req_ts
             action["_execEnd"] = req_ts + 1.0
@@ -1218,6 +1315,14 @@ def _translate_agent_calls(events: list[dict]) -> list[dict]:
             "_target": target,
             "_op": op or low,
         }
+        start_dev = _event_device(start_ev)
+        end_dev = _event_device(end_ev)
+        if start_dev:
+            action["deviceStart"] = start_dev
+        if end_dev:
+            action["deviceEnd"] = end_dev
+        if end_dev or start_dev:
+            action["device"] = end_dev or start_dev
         if start_ts is not None:
             action["_execStart"] = start_ts
             action["_execEnd"] = end_ts if end_ts is not None else start_ts + 300.0
@@ -1347,6 +1452,7 @@ def _translate_core(events: list[dict]) -> tuple[list[dict], list[dict]]:
         if not action:
             continue
         action["_source"] = source
+        _stamp_action_end_device(action, ev)
         if action.get("buildStep"):
             rec = _raw_dict(ev)
             key = (str(rec.get("run") or ""), str(rec.get("t") or "")[:19])
@@ -1363,6 +1469,7 @@ def _translate_core(events: list[dict]) -> tuple[list[dict], list[dict]]:
     actions.extend(_translate_agent_calls(events))
     actions = _dedupe_bridge_job_actions(actions)
     actions = _dedupe_agent_call_actions(actions)
+    _attach_action_devices(actions, events)
     alerts = [_alert_payload(ev) for ev in events
               if isinstance(ev, dict) and str(ev.get("source") or "") == "sw_alert"]
     matched = _attach_alerts(actions, alerts)

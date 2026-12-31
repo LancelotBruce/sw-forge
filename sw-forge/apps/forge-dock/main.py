@@ -17,7 +17,7 @@ from html import escape as html_escape
 from functools import lru_cache
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QThreadPool, QRunnable, QObject, Signal, Slot, QSize, QModelIndex, QItemSelectionModel, QAbstractTableModel, QAbstractListModel
+from PySide6.QtCore import Qt, QTimer, QThreadPool, QRunnable, QObject, Signal, Slot, QSize, QModelIndex, QItemSelectionModel, QAbstractTableModel, QAbstractListModel, QPointF, QRectF
 from PySide6.QtGui import QIcon, QPixmap, QFont, QFontMetrics, QColor, QDesktopServices, QAction, QPainter, QPen, QClipboard
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
@@ -41,6 +41,7 @@ import monitor as log_monitor
 import regression
 import skilltree
 import slim_marks
+import sysmonitor
 import theme
 import usagestats
 import web_tree
@@ -788,7 +789,10 @@ class LogTableModel(QAbstractTableModel):
             text = str(ev.get("text") or "")
             is_read = self._keys[row] in self._read_keys
             state_tip = "已读（可点“清除已读”移除）" if is_read else "未读（点击该行即标记为已读）"
-            return str(ev.get("raw") or text) + "\n状态：" + state_tip
+            device_tip = ""
+            if isinstance(ev.get("device"), dict):
+                device_tip = "\n设备状态：" + sysmonitor.format_device_line(ev.get("device"))
+            return str(ev.get("raw") or text) + device_tip + "\n状态：" + state_tip
         if role == Qt.ForegroundRole:
             if col == 0:
                 return None
@@ -1118,6 +1122,163 @@ def _prepare_dev_fail_table_row(row: dict):
     return name, cells
 
 
+def _format_action_device_brief(action: dict) -> str:
+    """动作行里的紧凑设备状态：优先显示开始→返回变化。"""
+    if not isinstance(action, dict):
+        return ""
+    start = action.get("deviceStart") if isinstance(action.get("deviceStart"), dict) else None
+    end = action.get("deviceEnd") if isinstance(action.get("deviceEnd"), dict) else None
+    if end is None and isinstance(action.get("device"), dict):
+        end = action.get("device")
+    if not start and not end:
+        return ""
+
+    def _sw_parts(dev):
+        sw = (dev or {}).get("sw") or {}
+        if not sw.get("running"):
+            return "未运行", None
+        mem = sw.get("memMB")
+        cpu = sw.get("cpuPct")
+        mem_text = ("%.0fMB" % float(mem)) if isinstance(mem, (int, float)) else "—"
+        cpu_text = ("%.1f%%" % float(cpu)) if isinstance(cpu, (int, float)) else None
+        return mem_text, cpu_text
+
+    if start and end and start.get("ts") != end.get("ts"):
+        sm, sc = _sw_parts(start)
+        em, ec = _sw_parts(end)
+        if sm == "未运行" and em == "未运行":
+            return "SW 未运行"
+        mem_text = sm if sm == em else "%s→%s" % (sm, em)
+        if sc is not None or ec is not None:
+            if sc == ec:
+                cpu_text = sc or "—"
+            else:
+                cpu_text = "%s→%s" % (sc or "—", ec or "—")
+            return "SW %s · CPU %s" % (mem_text, cpu_text)
+        return "SW %s" % mem_text
+    dev = end or start
+    mem_text, cpu_text = _sw_parts(dev)
+    if mem_text == "未运行":
+        return "SW 未运行"
+    if cpu_text is not None:
+        return "SW %s · CPU %s" % (mem_text, cpu_text)
+    return "SW %s" % mem_text
+
+
+class SysResourceChart(QWidget):
+    """12 小时资源曲线：SW 内存（MB，左轴）与 CPU（%，右轴）。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._samples: list[dict] = []
+        self.setMinimumHeight(260)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+    def set_samples(self, samples):
+        self._samples = list(samples or [])
+        self.update()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        c = theme.COLORS
+        rect = self.rect()
+        painter.fillRect(rect, QColor(c["input"]))
+        painter.setPen(QPen(QColor(c["border"]), 1))
+        painter.drawRect(rect.adjusted(0, 0, -1, -1))
+
+        plot = QRectF(58, 34, max(10, rect.width() - 112), max(10, rect.height() - 68))
+        now = time.time()
+        start = now - sysmonitor.WINDOW_HOURS * 3600.0
+        end = now
+        span = max(1.0, end - start)
+        rows = []
+        for row in self._samples:
+            try:
+                ts = float(row.get("ts"))
+            except (TypeError, ValueError):
+                continue
+            if start <= ts <= end:
+                rows.append((ts, row))
+        running = [(ts, row) for ts, row in rows if (row.get("sw") or {}).get("running")]
+        if not running:
+            painter.setPen(QPen(QColor(c["muted"]), 1))
+            painter.drawText(plot, Qt.AlignCenter, "等待 SolidWorks 资源采样…")
+            return
+
+        # 背景网格与时间刻度（每 3 小时一条）。
+        grid_pen = QPen(QColor(c["border"]), 1, Qt.DotLine)
+        text_pen = QPen(QColor(c["muted"]), 1)
+        for i in range(5):
+            x = plot.left() + plot.width() * i / 4.0
+            painter.setPen(grid_pen)
+            painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
+            t = time.strftime("%H:%M", time.localtime(start + span * i / 4.0))
+            painter.setPen(text_pen)
+            painter.drawText(QRectF(x - 28, plot.bottom() + 5, 56, 18), Qt.AlignCenter, t)
+
+        max_mem = max(float(((row.get("sw") or {}).get("memMB") or 0.0)) for _ts, row in running)
+        max_mem = max(256.0, math.ceil(max_mem / 256.0) * 256.0)
+        for i in range(5):
+            frac = i / 4.0
+            y = plot.bottom() - plot.height() * frac
+            painter.setPen(grid_pen)
+            painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
+            painter.setPen(text_pen)
+            painter.drawText(QRectF(0, y - 9, plot.left() - 6, 18), Qt.AlignRight | Qt.AlignVCenter,
+                             "%d MB" % int(max_mem * frac))
+            painter.drawText(QRectF(plot.right() + 6, y - 9, 44, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                             "%d%%" % int(100 * frac))
+
+        # 按像素桶取峰值，既保留尖峰又避免 12 小时两万点卡顿。
+        width_px = max(1, int(plot.width()))
+        mem_buckets: dict[int, tuple[float, float]] = {}
+        cpu_buckets: dict[int, tuple[float, float]] = {}
+        for ts, row in running:
+            sw = row.get("sw") or {}
+            x = int((ts - start) / span * (width_px - 1))
+            if x < 0 or x >= width_px:
+                continue
+            mem = float(sw.get("memMB") or 0.0)
+            if x not in mem_buckets or mem > mem_buckets[x][0]:
+                mem_buckets[x] = (mem, ts)
+            cpu = sw.get("cpuPct")
+            if isinstance(cpu, (int, float)):
+                cpu = float(cpu)
+                if x not in cpu_buckets or cpu > cpu_buckets[x][0]:
+                    cpu_buckets[x] = (cpu, ts)
+
+        def draw_series(buckets, color, to_y, limit_gap_sec=150.0):
+            painter.setPen(QPen(QColor(color), 2))
+            keys = sorted(buckets)
+            prev = None
+            for key in keys:
+                val, ts = buckets[key]
+                x = plot.left() + (width_px - 1 and key / float(width_px - 1)) * plot.width()
+                y = to_y(val)
+                point = QPointF(x, y)
+                if prev is not None and (ts - prev[1]) <= limit_gap_sec:
+                    painter.drawLine(prev[2], point)
+                prev = (key, ts, point)
+
+        draw_series(mem_buckets, c["accent2"],
+                    lambda val: plot.bottom() - plot.height() * min(1.0, val / max_mem))
+        draw_series(cpu_buckets, c["accent"],
+                    lambda val: plot.bottom() - plot.height() * min(1.0, val / 100.0))
+
+        # 图例。
+        lx = plot.left() + 6
+        ly = plot.top() + 14
+        painter.setPen(QPen(QColor(c["accent2"]), 3))
+        painter.drawLine(QPointF(lx, ly - 4), QPointF(lx + 18, ly - 4))
+        painter.setPen(QPen(QColor(c["text"]), 1))
+        painter.drawText(QPointF(lx + 24, ly), "SW 内存")
+        painter.setPen(QPen(QColor(c["accent"]), 3))
+        painter.drawLine(QPointF(lx + 100, ly - 4), QPointF(lx + 118, ly - 4))
+        painter.setPen(QPen(QColor(c["text"]), 1))
+        painter.drawText(QPointF(lx + 124, ly), "SW CPU")
+
+
 class ForgeDockWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -1206,6 +1367,16 @@ class ForgeDockWindow(QMainWindow):
         self._tree_scan_sig = None
         self._dev_sig_scanning = False
         self._usage_logs_dir = str(self._settings_cache.get("logs") or "")
+        self._sysmon_tab = None
+        self._sysmon_chart = None
+        self._sysmon_summary_label = None
+        self._sysmon_status_label = None
+        self._sysmon_loaded = False
+        self._sysmon = sysmonitor.SystemMonitor(
+            Path(self._usage_logs_dir or str(self._ui_state_path().parent / "logs")) / sysmonitor.STORAGE_FILENAME,
+            window_hours=sysmonitor.WINDOW_HOURS,
+            interval_sec=sysmonitor.DEFAULT_INTERVAL_SEC,
+        )
         self._usage_counter = usagestats.UsageCounter(
             self._usage_logs_dir,
             self._ui_state_path().with_name("forge-dock-usage.json"),
@@ -1243,6 +1414,9 @@ class ForgeDockWindow(QMainWindow):
         self._monitor_timer.setInterval(1000)
         self._monitor_timer.timeout.connect(self.poll_monitor)
         self._monitor_timer.start()
+        self._sysmon_timer = QTimer(self)
+        self._sysmon_timer.setInterval(int(sysmonitor.DEFAULT_INTERVAL_SEC * 1000))
+        self._sysmon_timer.timeout.connect(self._tick_sysmon)
         self._ft_refresh_timer = QTimer(self)
         self._ft_refresh_timer.setSingleShot(True)
         self._ft_refresh_timer.timeout.connect(self.refresh_feature_tree)
@@ -2190,6 +2364,8 @@ class ForgeDockWindow(QMainWindow):
             self._render_action_stream()
             if not self._feature_tree_data or (time.time() - self._feature_tree_last_ok > 5.0):
                 self.refresh_feature_tree()
+        elif self._sysmon_tab is not None and self.log_tabs.widget(index) is self._sysmon_tab:
+            self._update_sysmon_ui()
 
     def _current_page(self) -> int:
         return self.stack.currentIndex() if hasattr(self, "stack") else -1
@@ -2351,6 +2527,9 @@ class ForgeDockWindow(QMainWindow):
         duration_text = _format_duration_ms(action.get("durationMs"))
         if duration_text:
             parts.append(duration_text)
+        device_text = _format_action_device_brief(action)
+        if device_text:
+            parts.append(device_text)
         severity = action_log.action_severity(action)
         mark = {"error": "× ", "warn": "! ", "running": "> "}.get(severity, "")
         time_text = (short_t + "  ") if short_t else ""
@@ -2377,6 +2556,19 @@ class ForgeDockWindow(QMainWindow):
             lines.append("文档：" + str(action.get("doc")))
         if action.get("message"):
             lines.append("说明：" + str(action.get("message")))
+        dev_start = action.get("deviceStart") if isinstance(action.get("deviceStart"), dict) else None
+        dev_end = action.get("deviceEnd") if isinstance(action.get("deviceEnd"), dict) else None
+        if dev_end is None and isinstance(action.get("device"), dict):
+            dev_end = action.get("device")
+        if dev_start or dev_end:
+            lines.append("")
+            lines.append("设备状态：")
+            if dev_start:
+                lines.append("  开始：" + sysmonitor.format_device_line(dev_start))
+            if dev_end:
+                lines.append("  返回：" + sysmonitor.format_device_line(dev_end))
+            elif str(action.get("status") or "") == "running":
+                lines.append("  返回：尚未返回")
         alerts = action.get("alerts") or []
         if alerts:
             lines.append("")
@@ -2420,6 +2612,7 @@ class ForgeDockWindow(QMainWindow):
                     str(action.get("action") or ""),
                     str(action.get("statusLabel") or ""),
                     str(action.get("alertSummary") or ""),
+                    _format_action_device_brief(action),
                     " ".join(action_log.action_feature_names(action)),
                 ]).lower()
                 if query not in hay:
@@ -4609,6 +4802,8 @@ class ForgeDockWindow(QMainWindow):
         try:
             if hasattr(self, "_life_timer"):
                 self._life_timer.stop()
+            if hasattr(self, "_sysmon_timer"):
+                self._sysmon_timer.stop()
             self._dock_life.stop("正常退出")
         except Exception:  # noqa: BLE001
             pass
@@ -4618,6 +4813,8 @@ class ForgeDockWindow(QMainWindow):
         try:
             if hasattr(self, "_life_timer"):
                 self._life_timer.stop()
+            if hasattr(self, "_sysmon_timer"):
+                self._sysmon_timer.stop()
             self._dock_life.stop("用户退出")
         except Exception:  # noqa: BLE001
             pass
@@ -4918,6 +5115,155 @@ class ForgeDockWindow(QMainWindow):
         self._sync_tree_usage()
         if hasattr(self, "tree_detail"):
             self._on_tree_detail(getattr(self, "_tree_current_leaf", None))
+        self._sync_sysmon_feature()
+
+    def _sync_sysmon_feature(self):
+        """开发者模式专属：懒加 12 小时资源页并启停采样；关闭时不显示、不采样、不附带设备状态。"""
+        if not hasattr(self, "log_tabs") or not hasattr(self, "_sysmon"):
+            return
+        if self._dev_mode:
+            self._ensure_sysmon_tab()
+            self._monitor.set_device_provider(self._sysmon.snapshot)
+            if not self._sysmon_loaded:
+                self._sysmon.load()
+                self._sysmon_loaded = True
+            if hasattr(self, "_sysmon_timer") and not self._sysmon_timer.isActive():
+                self._sysmon_timer.start()
+            self._tick_sysmon()
+        else:
+            self._monitor.set_device_provider(None)
+            if hasattr(self, "_sysmon_timer"):
+                self._sysmon_timer.stop()
+            if self._sysmon_tab is not None and hasattr(self, "log_tabs"):
+                idx = self.log_tabs.indexOf(self._sysmon_tab)
+                if idx >= 0:
+                    if self.log_tabs.currentIndex() == idx:
+                        self.log_tabs.setCurrentIndex(0)
+                    self.log_tabs.removeTab(idx)
+
+    def _ensure_sysmon_tab(self):
+        if not hasattr(self, "log_tabs"):
+            return
+        if self._sysmon_tab is None:
+            self._sysmon_tab = self._build_sysmon_tab()
+        if self.log_tabs.indexOf(self._sysmon_tab) < 0:
+            idx = self.log_tabs.addTab(self._sysmon_tab, "12 小时资源")
+            self.log_tabs.setTabToolTip(
+                idx, "开发者模式：最近 12 小时 SolidWorks 内存 / CPU 与整机资源采样")
+
+    def _build_sysmon_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(16, 14, 16, 16)
+        layout.setSpacing(10)
+        layout.addWidget(_muted(
+            "开发者模式专属 · 只读采样 SolidWorks 进程与整机资源，保留最近 12 小时；"
+            "关闭开发者模式后不显示、不采样，也不在日志事件里附加设备状态。"))
+
+        card = QFrame()
+        card.setObjectName("card")
+        cv = QVBoxLayout(card)
+        cv.setContentsMargins(16, 12, 16, 14)
+        cv.setSpacing(8)
+        head = QHBoxLayout()
+        head.addWidget(_section_title("SolidWorks 内存 / CPU · 12 小时"))
+        head.addStretch(1)
+        self._sysmon_status_label = _muted("等待采样…")
+        head.addWidget(self._sysmon_status_label)
+        cv.addLayout(head)
+
+        controls = QHBoxLayout()
+        controls.setSpacing(8)
+        export_btn = _button("导出 CSV", primary=True)
+        export_btn.clicked.connect(self._export_sysmon_csv)
+        controls.addWidget(export_btn)
+        clear_btn = _button("清空记录", ghost=True)
+        clear_btn.clicked.connect(self._clear_sysmon_records)
+        controls.addWidget(clear_btn)
+        controls.addStretch(1)
+        controls.addWidget(_muted("每 2 秒采样一次 · 窗口滚动保留 12 小时"))
+        cv.addLayout(controls)
+
+        self._sysmon_summary_label = QLabel("等待采样…")
+        self._sysmon_summary_label.setWordWrap(True)
+        self._sysmon_summary_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._sysmon_summary_label.setStyleSheet("color: #DCE8FA; font-size: 12px;")
+        cv.addWidget(self._sysmon_summary_label)
+
+        self._sysmon_chart = SysResourceChart()
+        cv.addWidget(self._sysmon_chart, 1)
+        layout.addWidget(card, 1)
+        return tab
+
+    def _tick_sysmon(self):
+        if not self._dev_mode or not hasattr(self, "_sysmon"):
+            return
+        try:
+            self._sysmon.sample()
+        except Exception as exc:  # noqa: BLE001
+            self.statusBar().showMessage("资源采样失败：%s" % str(exc)[:120])
+        self._update_sysmon_ui()
+
+    def _update_sysmon_ui(self):
+        if self._sysmon_chart is None or self._sysmon_summary_label is None:
+            return
+        rows = self._sysmon.history()
+        summary = self._sysmon.summary()
+        self._sysmon_chart.set_samples(rows)
+        cur = summary.get("current") or {}
+        cur_text = sysmonitor.format_device_summary(cur) if cur else "等待采样…"
+        lines = ["当前：" + cur_text]
+        if summary.get("runningCount"):
+            def _num(val, unit="", fmt="%.1f"):
+                return (fmt % float(val) + unit) if isinstance(val, (int, float)) else "—"
+            peak_bits = [
+                "SW 内存峰值 %s（%s）" % (
+                    _num(summary.get("peakMemMB"), " MB"), summary.get("peakMemAt") or "—"),
+                "私有内存峰值 %s（%s）" % (
+                    _num(summary.get("peakPrivateMB"), " MB"), summary.get("peakPrivateAt") or "—"),
+                "CPU 峰值 %s（%s）" % (
+                    _num(summary.get("peakCpuPct"), "%"), summary.get("peakCpuAt") or "—"),
+                "平均 CPU %s" % _num(summary.get("avgCpuPct"), "%"),
+            ]
+            lines.append("12 小时峰值：" + " · ".join(peak_bits))
+        else:
+            lines.append("12 小时峰值：窗口内 SolidWorks 均未运行")
+        lines.append(
+            "采样窗口：%s ~ %s · 共 %d 条（SW 运行 %d 条）" % (
+                summary.get("windowStart") or "—", summary.get("windowEnd") or "—",
+                int(summary.get("count") or 0), int(summary.get("runningCount") or 0)))
+        self._sysmon_summary_label.setText("\n".join(lines))
+        if self._sysmon_status_label is not None:
+            err = self._sysmon.last_error
+            self._sysmon_status_label.setText(
+                ("采样中 · 错误：%s" % err[:80]) if err else "采样中 · 每 2 秒")
+            self._sysmon_status_label.setToolTip(err)
+
+    def _export_sysmon_csv(self):
+        if not hasattr(self, "_sysmon"):
+            return
+        default_name = "sysmon-%s.csv" % time.strftime("%Y%m%d-%H%M%S")
+        base_dir = Path(self._usage_logs_dir or str(self._ui_state_path().parent / "logs"))
+        path, _selected = QFileDialog.getSaveFileName(
+            self, "导出 12 小时资源 CSV", str(base_dir / default_name), "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            out = self._sysmon.export_csv(path)
+            self.statusBar().showMessage("已导出资源监测 CSV：%s" % out)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "导出失败", "%s: %s" % (type(exc).__name__, exc))
+
+    def _clear_sysmon_records(self):
+        if not hasattr(self, "_sysmon"):
+            return
+        ans = QMessageBox.question(
+            self, "清空资源记录", "确定清空最近 12 小时的 SolidWorks 内存 / CPU 采样记录吗？")
+        if ans != QMessageBox.Yes:
+            return
+        self._sysmon.clear()
+        self._update_sysmon_ui()
+        self.statusBar().showMessage("已清空 12 小时资源采样记录")
 
     def _on_dev_mode_toggled(self, checked):
         enabled = bool(checked)
@@ -6013,6 +6359,8 @@ class ForgeDockWindow(QMainWindow):
         if ev.get("repeatCount"):
             lines.append("连续次数：%s（最近合并 %s）" % (
                 ev.get("repeatCount"), ev.get("lastT") or ""))
+        if isinstance(ev.get("device"), dict):
+            lines.append("设备状态：" + sysmonitor.format_device_line(ev.get("device")))
         raw = str(ev.get("raw") or "")
         if raw and raw != str(ev.get("text") or ""):
             lines.append("原始：%s" % raw[:1400])
