@@ -1852,57 +1852,13 @@ def _display_dim_counts_by_dia(drw, tol: float = 0.01) -> list[dict[str, Any]]:
     return out
 
 
-def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
-                                        model_doc=None) -> dict[str, Any]:
-    """同视图内同直径孔只留 1 条标注，前缀写成「N×Ø」（如 3×Ø6.6）。
-
-    实机取证（2026-12-12，work\\probe_c_p1_p2_p3.py 与 probe_c_delete*.py）：
-      - ``InsertModelAnnotations4`` 的 ``eliminateDuplicates`` 只去同一次插入的重复，
-        不同草图里的同径圆仍各导 1 条（3 个 Ø6.6 出 3 条），加工图不规范。
-      - ``IDisplayDimension`` 没有 Delete/Select2；删冗余必须走
-        ``dd.GetAnnotation().Select2(True, 0)`` 再 ``drw.EditDelete()``。
-      - ``dd.Visible`` 与 ``ann.Visible=False`` 都不影响 PDF 输出，不能当删除用。
-      - 保留条用 ``IDisplayDimension.SetText(1, "N×Ø")`` 改前缀，数值由主尺寸自动追加。
-      - T42（2026-12-26）：螺纹尺寸常是 prefix=Ø / suffix=M8；只改前缀会拼成
-        ``3×ØM8``。按 prefix/suffix 识别 M 规格后，螺纹组合输出 ``3×M8``。
-
-    只动 annotate 已导入的显示尺寸：不重导、不改 types / eliminateDuplicates、不碰几何。
-    默认由 ``ops_drawing.drawing_annotate`` 的 ``mergeSameDia=false`` 关闭，保证旧用例零变化。
-
-    回包字段：groups 每组带 ``nSource``（"drawing"=N 取图面条数 / "model"=图面
-    仅 1 条时由模型同径数补回）、``drawingCount``、``modelCount`` 各自保留；
-    ``verified`` 三态——无可合并项且无错误为 None（并置 ``skipped=true``）、
-    合并且重建后每径恰 1 条为 True、有错误或条数不为 1 为 False。
-
-    T42 审查口径：
-      - 公称螺纹直径计数（CosmeticThread.Diameter，7.8/6.0）与底孔圆柱面计数
-        （6.8/5.0）分开，不混用 max()；分组按 (直径, 螺纹规格) 区分。
-      - 图面 >=2 条时 N 只按图面条数，不被模型同径凸台/外圆柱放大；
-        图面 ==1 条才用模型同径数量补 N。
-      - 自动孔标注（threadCallout）只写 prefix="3×"、suffix=""，由 SW 原生
-        追加 M8；图面最终文字校验在 ops_drawing 合并后导出 PDF 回读，
-        独立回包字段 ``textVerified`` / ``textErrors``（离线无 PDF 时为 null）。
-    """
-    out: dict[str, Any] = {
-        "enabled": True, "groups": [], "removed": 0, "added": 0, "leader": False,
-        "after": [], "verified": None, "skipped": False, "errors": [],
-        "textVerified": None, "textErrors": [],
-    }
-    tol = max(0.0, float(dia_tolerance_mm))
-    model_hole_counts = _model_hole_diameter_counts(model_doc, tol)
-    thread_info = _model_cosmetic_threads(model_doc, tol)
-    thread_entries = thread_info.get("entries") or []
-    thread_by_name = {e["name"]: e for e in thread_entries if e.get("name")}
-    out["modelThreads"] = thread_entries
-    out["modelThreadErrors"] = list(thread_info.get("errors") or [])
-
-    # 遍历全部视图的显示尺寸（与 drawing_normalize_diameter_symbols 同口径）
+def _collect_merge_display_dims(drw, thread_by_name, tol):
+    """遍历全部视图收集可合并的显示尺寸；GetFirstView 失败返回 None 沿用早退口径。"""
     found: list[dict[str, Any]] = []
-    vw = None
     try:
         vw = _value(drw, "GetFirstView")
     except Exception:  # noqa: BLE001
-        return out
+        return None
     while vw is not None:
         vname = ""
         try:
@@ -1962,8 +1918,11 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
             vw = _value(vw, "GetNextView")
         except Exception:  # noqa: BLE001
             break
+    return found
 
-    # 按 (直径容差, 螺纹规格) 分组，避免同直径光孔/螺纹孔误合并。
+
+def _bucket_merge_display_dims(found, tol):
+    """按 (直径容差, 螺纹规格) 分组，避免同直径光孔/螺纹孔误合并。"""
     buckets: list[dict[str, Any]] = []
     for rec in found:
         spec_key = str(rec.get("threadSpec") or "").lower()
@@ -1981,6 +1940,58 @@ def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
         else:
             hit["items"].append(rec)
     buckets.sort(key=lambda b: (b["dia"], b["threadKey"]))
+    return buckets
+
+
+def drawing_merge_diameter_annotations(drw, dia_tolerance_mm: float = 0.01,
+                                        model_doc=None) -> dict[str, Any]:
+    """同视图内同直径孔只留 1 条标注，前缀写成「N×Ø」（如 3×Ø6.6）。
+
+    实机取证（2026-12-12，work\\probe_c_p1_p2_p3.py 与 probe_c_delete*.py）：
+      - ``InsertModelAnnotations4`` 的 ``eliminateDuplicates`` 只去同一次插入的重复，
+        不同草图里的同径圆仍各导 1 条（3 个 Ø6.6 出 3 条），加工图不规范。
+      - ``IDisplayDimension`` 没有 Delete/Select2；删冗余必须走
+        ``dd.GetAnnotation().Select2(True, 0)`` 再 ``drw.EditDelete()``。
+      - ``dd.Visible`` 与 ``ann.Visible=False`` 都不影响 PDF 输出，不能当删除用。
+      - 保留条用 ``IDisplayDimension.SetText(1, "N×Ø")`` 改前缀，数值由主尺寸自动追加。
+      - T42（2026-12-26）：螺纹尺寸常是 prefix=Ø / suffix=M8；只改前缀会拼成
+        ``3×ØM8``。按 prefix/suffix 识别 M 规格后，螺纹组合输出 ``3×M8``。
+
+    只动 annotate 已导入的显示尺寸：不重导、不改 types / eliminateDuplicates、不碰几何。
+    默认由 ``ops_drawing.drawing_annotate`` 的 ``mergeSameDia=false`` 关闭，保证旧用例零变化。
+
+    回包字段：groups 每组带 ``nSource``（"drawing"=N 取图面条数 / "model"=图面
+    仅 1 条时由模型同径数补回）、``drawingCount``、``modelCount`` 各自保留；
+    ``verified`` 三态——无可合并项且无错误为 None（并置 ``skipped=true``）、
+    合并且重建后每径恰 1 条为 True、有错误或条数不为 1 为 False。
+
+    T42 审查口径：
+      - 公称螺纹直径计数（CosmeticThread.Diameter，7.8/6.0）与底孔圆柱面计数
+        （6.8/5.0）分开，不混用 max()；分组按 (直径, 螺纹规格) 区分。
+      - 图面 >=2 条时 N 只按图面条数，不被模型同径凸台/外圆柱放大；
+        图面 ==1 条才用模型同径数量补 N。
+      - 自动孔标注（threadCallout）只写 prefix="3×"、suffix=""，由 SW 原生
+        追加 M8；图面最终文字校验在 ops_drawing 合并后导出 PDF 回读，
+        独立回包字段 ``textVerified`` / ``textErrors``（离线无 PDF 时为 null）。
+    """
+    out: dict[str, Any] = {
+        "enabled": True, "groups": [], "removed": 0, "added": 0, "leader": False,
+        "after": [], "verified": None, "skipped": False, "errors": [],
+        "textVerified": None, "textErrors": [],
+    }
+    tol = max(0.0, float(dia_tolerance_mm))
+    model_hole_counts = _model_hole_diameter_counts(model_doc, tol)
+    thread_info = _model_cosmetic_threads(model_doc, tol)
+    thread_entries = thread_info.get("entries") or []
+    thread_by_name = {e["name"]: e for e in thread_entries if e.get("name")}
+    out["modelThreads"] = thread_entries
+    out["modelThreadErrors"] = list(thread_info.get("errors") or [])
+
+    # 遍历全部视图的显示尺寸（与 drawing_normalize_diameter_symbols 同口径）
+    found = _collect_merge_display_dims(drw, thread_by_name, tol)
+    if found is None:
+        return out
+    buckets = _bucket_merge_display_dims(found, tol)
 
     def thread_model_count(dia: float, spec: str | None) -> int:
         if not spec:
