@@ -38,9 +38,35 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sw_call  # noqa: E402
 
 BRIDGE = os.environ.get("SW_FORGE_BRIDGE", sw_call.default_base_url()).rstrip("/")
-WORK = Path(os.environ.get("SW_FORGE_WORK", r"C:\Temp\sw-forge\work"))
+PART_NAME = "支座_带筋座_v1.SLDPRT"
+
+
+def _resolve_work_root():
+    """work 根解析：显式 SW_FORGE_WORK → 桥自报 /health.paths.workDir → 仓旁 work → 旧沙箱（兼容）。
+
+    原先写死旧沙箱 C:\\Temp\\sw-forge\\work：样本实际在桥的 work/out，于是恒
+    PRECONDITION_FAIL「测试零件不存在」——路径过期被当成前置缺失，不是产品问题。
+    """
+    env = os.environ.get("SW_FORGE_WORK")
+    cands = [Path(env)] if env else []
+    try:
+        with urllib.request.urlopen(BRIDGE + "/health", timeout=5) as resp:
+            health = json.loads(resp.read().decode("utf-8"))
+        wd = ((health.get("data") or {}).get("paths") or {}).get("workDir")
+        if wd:
+            cands.append(Path(wd))
+    except Exception:  # noqa: BLE001
+        pass
+    cands += [ROOT / "work", ROOT.parents[1] / "work", Path(r"C:\Temp\sw-forge\work")]
+    for c in cands:
+        if (c / "out" / PART_NAME).exists():
+            return c
+    return cands[0]
+
+
+WORK = _resolve_work_root()
 DEFAULT_PART = Path(
-    os.environ.get("SW_FORGE_MOTION_LINEAR_PART", str(WORK / "out" / "支座_带筋座_v1.SLDPRT"))
+    os.environ.get("SW_FORGE_MOTION_LINEAR_PART", str(WORK / "out" / PART_NAME))
 )
 VELOCITY = 10.0
 SPEED_MM_PER_S = 10000.0

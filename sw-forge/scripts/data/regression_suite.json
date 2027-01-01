@@ -42,7 +42,8 @@
     "regression_hole_wizard_q3_356.py": "实机实测 419.2s（7 个 HoleWzd），额度 600s",
     "regression_hole_wizard_q3_override.py": "实机实测 297.9s（4 个 HoleWzd），额度 400s",
     "regression_hole_wizard_q3_guard.py": "实机实测 202.5s，走默认 300s",
-    "regression_assembly_motion.py": "报 BLOCKED（实机前置不满足），需开着 SolidWorks + 装配样本",
-    "regression_motion_linear_avi.py": "PRECONDITION_FAIL 缺测试零件 支座_带筋座_v1.SLDPRT，需样本就位"
+    "regression_assembly_motion.py": "离线三项约 19s + 实机 motion_planetary（无争用 36.2s）：2027-01-01 在并行会话争用下实测 277.5s PASS，走默认 300s。原先 DEFAULT_SRC 写死旧沙箱 C:\\Temp\\sw-forge\\work\\out，恒 BLOCKED；已改为桥自报 workDir",
+    "regression_motion_linear_avi.py": "2027-01-01 实机实测 126.7s PASS（并行会话争用中），走默认 300s。原先 WORK 写死旧沙箱 C:\\Temp\\sw-forge\\work，恒 PRECONDITION_FAIL 缺零件；已改为桥自报 workDir",
+    "regression_assembly_planetary_live.py": "2027-01-01 实测 24.7s（无争用）/ 76.4s（并行会话争用，BUSY 重试）；样本基线 11→17 配合（6 同心/5 重合/4 gear/1 limit_angle/1 distance），call() 已改走 sw_call"
   }
 }

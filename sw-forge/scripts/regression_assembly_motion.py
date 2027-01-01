@@ -28,9 +28,38 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 BRIDGE = os.environ.get("SW_FORGE_BRIDGE", "http://127.0.0.1:47901").rstrip("/")
-DEFAULT_SRC = Path(
-    os.environ.get("SW_FORGE_PLANETARY_ASM", r"C:\Temp\sw-forge\work\out\行星齿轮箱_v1.SLDASM")
-)
+PLANETARY_NAME = "行星齿轮箱_v1.SLDASM"
+
+
+def _bridge_work_dir():
+    """问运行中的桥它的工作根（/health.paths.workDir）：共享 work 不在仓旁，
+    D 侧运行副本没有 work 目录，靠猜布局找不到样本。"""
+    try:
+        with urllib.request.urlopen(BRIDGE + "/health", timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        wd = ((data.get("data") or {}).get("paths") or {}).get("workDir")
+        return Path(wd) if wd else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# 与 regression_motion_planetary.py / regression_assembly_planetary_live.py 同一口径：
+# 原先这里写死旧沙箱路径 C:\Temp\sw-forge\work\out\...，样本实际在桥自报的 work/out，
+# 于是恒 [BLOCKED] 实机前置不满足 —— 路径过期被当成前置缺失。
+_SRC_CANDIDATES = []
+if os.environ.get("SW_FORGE_PLANETARY_ASM"):
+    _SRC_CANDIDATES.append(Path(os.environ["SW_FORGE_PLANETARY_ASM"]))
+if os.environ.get("SW_FORGE_WORK"):
+    _SRC_CANDIDATES.append(Path(os.environ["SW_FORGE_WORK"]) / "out" / PLANETARY_NAME)
+_BW = _bridge_work_dir()
+if _BW is not None:
+    _SRC_CANDIDATES.append(_BW / "out" / PLANETARY_NAME)
+_SRC_CANDIDATES += [
+    ROOT / "work" / "out" / PLANETARY_NAME,
+    ROOT.parents[1] / "work" / "out" / PLANETARY_NAME,
+    Path(r"C:\Temp\sw-forge\work\out") / PLANETARY_NAME,
+]
+DEFAULT_SRC = next((p for p in _SRC_CANDIDATES if p.exists()), _SRC_CANDIDATES[0])
 
 
 def bridge_ok(timeout=3.0):

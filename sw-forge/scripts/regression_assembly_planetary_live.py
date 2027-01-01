@@ -7,10 +7,16 @@
   - 不保存、不改动用户原装配。
 
 覆盖：
-  - list：7 组件 / 11 配合 / 位姿回读
+  - list：7 组件 / 17 配合 / 位姿回读
   - interference：选择集恢复 + dirty 回执 + 位姿恢复
-  - close(save:false) → 重开 → 再核对 7 组件 / 11 配合 → 清理
+  - close(save:false) → 重开 → 再核对 7 组件 / 17 配合 → 清理
   - --gear：解压缩后建角度配合 + 齿轮配合，gear_check 驱动验证传动比并恢复初始相位
+
+口径：样本 行星齿轮箱_v1.SLDASM 已是 T57 的正式总装（6 同心 + 5 重合 + 4 gear +
+LimitAngle1 + Distance1 = 17 配合）。这里原先写的是齿轮配合补建前的 11 配合，
+样本升级后没跟着改，2027-01-01 实机跑出「初次 list 配合数=17，期望 11」——属基线过期。
+同时把自拼 HTTP 的 call() 换成统一 sw_call（自动轮询 pending + BUSY 等待重试）：
+同一轮实机里「interference 后 list」撞到过一次并行会话争用的 BUSY 被误判 FAIL。
 
 用法：
     python.exe scripts\\regression_assembly_planetary_live.py
@@ -32,8 +38,10 @@ ROOT = Path(__file__).resolve().parents[1]
 CORE_PY = ROOT / "packages" / "core" / "py"
 if str(CORE_PY) not in sys.path:
     sys.path.insert(0, str(CORE_PY))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sw_call  # noqa: E402
 
-BRIDGE = os.environ.get("SW_FORGE_BRIDGE", "http://127.0.0.1:47901").rstrip("/")
+BRIDGE = os.environ.get("SW_FORGE_BRIDGE", sw_call.default_base_url()).rstrip("/")
 PLANETARY_NAME = "行星齿轮箱_v1.SLDASM"
 
 
@@ -83,7 +91,14 @@ def _planetary_src() -> Path:
 DEFAULT_SRC = _planetary_src()
 
 EXPECTED_COMPONENTS = 7
-EXPECTED_MATES = 11
+EXPECTED_MATES = 17
+EXPECTED_MATE_COUNTS = {
+    "concentric": 6,
+    "coincident": 5,
+    "gear": 4,
+    "limit_angle": 1,
+    "distance": 1,
+}
 EXPECTED_POSITIONS = {
     "行星轮_v1-1": (30.0, 0.0, 0.0),
     "行星轮_v1-2": (-15.0, 25.98, 0.0),
@@ -101,18 +116,15 @@ def expect(cond, msg):
 
 
 def call(op, args=None, timeout=180):
-    payload = json.dumps({"op": op, "args": args or {}, "timeout": timeout}, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        BRIDGE + "/op",
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout + 15) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.URLError as exc:
-        raise RuntimeError("连不上 SW Forge 桥 %s：%s（先启动桥和 SolidWorks）" % (BRIDGE, exc))
+    """走统一 sw_call：自动轮询 pending 长 op，遇 BUSY 按 retryAfterSec 等待重试。
+
+    旧版自己拼 HTTP 请求，既不轮询 pending 也不重试 BUSY：2027-01-01 并行会话
+    在跑工程图 op 时，本脚本「interference 后 list」拿到一次 BUSY 就判 FAIL，
+    实际是共享桥正常争用（请求根本没执行）。
+    """
+    return sw_call.call_op(op, args or {}, base_url=BRIDGE, max_wait=timeout + 60,
+                           http_timeout=timeout + 60, poll_wait=120,
+                           busy_sleep=1.0, op_timeout=timeout)
 
 
 def expect_ok(res, label):
@@ -139,6 +151,12 @@ def _check_list(data, label):
     mate_names = {m.get("name") for m in (data.get("mates") or [])}
     expect(len(mate_names) == EXPECTED_MATES,
            "%s mates 名称去重后 %d 个：%s" % (label, len(mate_names), sorted(mate_names)))
+    type_counts = {}
+    for m in data.get("mates") or []:
+        t = str(m.get("type"))
+        type_counts[t] = type_counts.get(t, 0) + 1
+    expect(type_counts == EXPECTED_MATE_COUNTS,
+           "%s 配合类型分布=%s，期望 %s" % (label, type_counts, EXPECTED_MATE_COUNTS))
     expect(any(m.get("type") == "concentric" for m in data.get("mates") or []),
            "%s mates 缺 concentric" % label)
     expect(any(m.get("type") == "coincident" for m in data.get("mates") or []),
@@ -253,7 +271,7 @@ def main():
 
         list1 = expect_ok(call("assembly", {"doc": title, "action": "list"}), "初次 list")
         _check_list(list1, "初次 list")
-        print("初次 list 通过：7 组件 / 11 配合 / 位姿一致")
+        print("初次 list 通过：7 组件 / %d 配合 / 位姿一致" % EXPECTED_MATES)
 
         inter = expect_ok(call("interference", {"doc": title}, timeout=240), "interference")
         expect(inter.get("selectionRestored") is True,
@@ -277,7 +295,7 @@ def main():
         title = reopened.get("title") or dst.name
         list3 = expect_ok(call("assembly", {"doc": title, "action": "list"}), "重开后 list")
         _check_list(list3, "重开后 list")
-        print("重开 list 通过：7 组件 / 11 配合 保持不变")
+        print("重开 list 通过：7 组件 / %d 配合 保持不变" % EXPECTED_MATES)
         expect(title == title_closed, "重开后标题变化：%r vs %r" % (title, title_closed))
 
         if args.gear:
