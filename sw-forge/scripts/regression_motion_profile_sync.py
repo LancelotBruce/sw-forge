@@ -40,6 +40,7 @@ if "sw_forge_runtime" not in sys.modules:
 
 import ops_motion as om  # noqa: E402
 import sw_com  # noqa: E402
+import doc_guard  # noqa: E402
 
 
 def expect(cond, msg):
@@ -880,8 +881,8 @@ def test_capture_helpers_and_export_video_reuse_frames():
     expect(times[0] == 0.0 and abs(times[-1] - 1.0) < 1e-6, "capture 起止时间不对")
     pattern = om._motion_frame_pattern("frame_%04d.png")
     expect(pattern == "frame_%04d.png", "pattern 规范化不对：%s" % pattern)
-    expect(om._motion_named_view("iso") == (7, "*Isometric"), "iso 视角映射不对")
-    expect(om._motion_named_view("front") == (1, "*Front"), "front 视角映射不对")
+    expect(om._motion_named_view("iso") == ("*Isometric", 7), "iso 视角映射不对")
+    expect(om._motion_named_view("front") == ("*Front", 1), "front 视角映射不对")
     try:
         om._motion_frame_pattern("frame.png")
         raise AssertionError("无占位符 pattern 应报错")
@@ -935,6 +936,94 @@ def test_capture_helpers_and_export_video_reuse_frames():
     print("PASS capture-helpers-and-export-video-reuse-frames")
 
 
+def test_set_config_motion_analysis_skips_frame_rate():
+    mgr = install_fakes()
+    study = mgr.studies[0]
+    study.StudyType = om.STUDY_TYPE_MOTION_ANALYSIS
+
+    class ExplodingProps(FakeProps):
+        def SetFrameRate(self, value):
+            raise AssertionError("Motion Analysis 不应调用 SetFrameRate")
+
+    study.props = ExplodingProps()
+    out = om._action_set_config(
+        object(),
+        {"doc": "FakeMotionAsm.SLDASM", "study": study.Name, "frame_rate": 25},
+    )
+    expect(out.get("changed") is False, "只有被忽略的 frame_rate 时 changed 应为 False：%s" % out)
+    expect(out.get("frameRateIgnored") is True, "应标记 frameRateIgnored")
+    expect(out.get("requestedFrameRate") == 25, "应回显请求帧率")
+    expect(any("SetFrameRate 不可用" in w for w in (out.get("warnings") or [])), "缺少 Motion Analysis 帧率提示")
+    out2 = om._action_set_config(
+        object(),
+        {"doc": "FakeMotionAsm.SLDASM", "study": study.Name, "duration": 5.0, "frame_rate": 30},
+    )
+    expect(out2.get("applied", {}).get("durationSeconds") == 5.0, "duration 应正常写入")
+    expect("frameRate" not in (out2.get("applied") or {}), "Motion Analysis 不应写入 frameRate")
+    expect(study.duration == 5.0, "SetDuration 应实际生效")
+    print("PASS set-config-motion-analysis-skips-frame-rate")
+
+
+def test_find_ffmpeg_config_and_signed_translation():
+    temp_dir = tempfile.mkdtemp(prefix="sw_forge_ffmpeg_cfg_")
+    fake_ffmpeg = os.path.join(temp_dir, "ffmpeg.exe")
+    with open(fake_ffmpeg, "wb") as handle:
+        handle.write(b"fake")
+    old_cfg = om.paths.config
+    old_encode = om._encode_frames_to_mp4
+    try:
+        om.paths.config = lambda: {"ffmpeg": fake_ffmpeg}
+        expect(om._find_ffmpeg({}) == fake_ffmpeg, "config.json 的 ffmpeg 未被发现")
+        install_fakes()
+        mgr = om._manager(object())
+        mgr.components[0].motion = lambda t: (0.0, 0.0, -2.0 * t)
+        out = om._action_results(
+            object(),
+            {"doc": "FakeMotionAsm.SLDASM", "study": mgr.studies[0].Name, "component": "轴1", "times": [0.0, 0.5]},
+        )
+        vec = out["evidence"]["samples"][1].get("translationVectorMm")
+        expect(vec is not None, "results 样本缺少带符号 translationVectorMm")
+        expect(abs(vec[2] - (-1.0)) < 1e-3, "负向位移应给出 z=-1mm：%s" % vec)
+        print("PASS find-ffmpeg-config-and-signed-translation")
+    finally:
+        om.paths.config = old_cfg
+        om._encode_frames_to_mp4 = old_encode
+        try:
+            os.unlink(fake_ffmpeg)
+        except OSError:
+            pass
+        try:
+            os.rmdir(temp_dir)
+        except OSError:
+            pass
+
+
+def test_linear_motor_high_face_direction_hint_and_offline_guard():
+    mgr = install_fakes()
+    old_faces = om._asm._component_faces
+    om._asm._component_faces = lambda comp: [object()] * (250 if comp.name == "套筒" else 8)
+    try:
+        out = om._action_linear_motor(
+            object(),
+            {
+                "doc": "FakeMotionAsm.SLDASM",
+                "moving_component": "轴1",
+                "direction_component": "套筒",
+                "velocity": 10.0,
+                "motor_name": "高面数方向参考测试",
+            },
+        )
+        expect(out.get("directionFaceCount") == 250, "应回读方向参考件面数：%s" % out.get("directionFaceCount"))
+        expect(out.get("movingFaceCount") == 8, "应回读运动件面数：%s" % out.get("movingFaceCount"))
+        expect("performanceHint" in out and "低面数运动件" in out["performanceHint"], "缺少高面数方向参考提示：%s" % out)
+        expect(doc_guard.is_write("motion", {"action": "build_profiles"}) is False, "build_profiles 应豁免写守卫")
+        expect(doc_guard.is_write("motion", {"action": "profiles"}) is False, "profiles 别名应豁免写守卫")
+        expect(doc_guard.is_write("motion", {"action": "calculate"}) is True, "calculate 仍应是写动作")
+        print("PASS linear-motor-high-face-hint-and-offline-guard")
+    finally:
+        om._asm._component_faces = old_faces
+
+
 def main():
     tests = [
         test_profile_points_linear_motor,
@@ -956,6 +1045,9 @@ def main():
         test_select_one_fallback_component_select,
         test_build_profiles_generic_segments,
         test_capture_helpers_and_export_video_reuse_frames,
+        test_set_config_motion_analysis_skips_frame_rate,
+        test_find_ffmpeg_config_and_signed_translation,
+        test_linear_motor_high_face_direction_hint_and_offline_guard,
     ]
     for test in tests:
         test()

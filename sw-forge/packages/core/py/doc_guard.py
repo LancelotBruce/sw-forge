@@ -119,6 +119,10 @@ def is_write(op: str, args=None) -> bool:
             action = str(args.get("action") or "list").strip().lower()
             if action in ("list", "status", "gear_check"):
                 return False
+        if name == "motion":
+            action = str(args.get("action") or "list").strip().lower().replace("-", "_")
+            if action in ("build_profiles", "profiles", "dual_motor_profiles", "profile_curves"):
+                return False
         if name == "sketch_cleanup" and bool(args.get("dry_run", False)):
             return False
     if name == "units":

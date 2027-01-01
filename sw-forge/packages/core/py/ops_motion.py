@@ -28,6 +28,7 @@ import tempfile
 import time
 
 import sw_com
+import paths
 from sw_forge_runtime import _target_doc, _need, _abs_path, log
 import ops_assembly as _asm
 import motion_impl
@@ -546,6 +547,13 @@ def _summary(study):
     if res_err:
         row["resultsError"] = res_err
     return row
+
+
+def _component_face_count(comp):
+    try:
+        return len(_asm._component_faces(comp))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _face_brief(geo):
@@ -1185,16 +1193,20 @@ def _component_transform(comp):
     return vals if len(vals) >= 12 else None
 
 
+def _translation_vector_mm(t0, t1):
+    if not t0 or not t1:
+        return [0.0, 0.0, 0.0]
+    return [round((float(t1[i]) - float(t0[i])) * 1000.0, 4) for i in (9, 10, 11)]
+
+
 def _angle_translation(t0, t1):
     if not t0 or not t1:
         return 0.0, 0.0
     dot = sum(float(a) * float(b) for a, b in zip(t0[:9], t1[:9]))
     cos_theta = max(-1.0, min(1.0, (dot - 1.0) / 2.0))
     angle_deg = math.degrees(math.acos(cos_theta))
-    dx = (float(t1[9]) - float(t0[9])) * 1000.0
-    dy = (float(t1[10]) - float(t0[10])) * 1000.0
-    dz = (float(t1[11]) - float(t0[11])) * 1000.0
-    dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    vec = _translation_vector_mm(t0, t1)
+    dist = math.sqrt(sum(v * v for v in vec))
     return angle_deg, dist
 
 
@@ -1283,6 +1295,7 @@ def _sample_motion(study, comp, times, include_vectors=False, include_matrix=Fal
                 "rotationFromStartDeg": round(angle, 3),
                 "rotationVectorDeg": rotation_vector,
                 "translationFromStartMm": round(dist, 3),
+                "translationVectorMm": _translation_vector_mm(base_transform, transform),
             }
             if include_matrix:
                 row["matrix"] = _round_list(transform, 6)
@@ -1349,6 +1362,7 @@ def _sample_components(study, comps, times, include_matrix=False):
                     "rotationFromStartDeg": round(angle, 3),
                     "rotationVectorDeg": _rotation_vector_deg(bases[idx], transform),
                     "translationFromStartMm": round(dist, 3),
+                    "translationVectorMm": _translation_vector_mm(bases[idx], transform),
                     "positionMm": [
                         round(float(transform[9]) * 1000.0, 3),
                         round(float(transform[10]) * 1000.0, 3),
@@ -1408,12 +1422,14 @@ _VIEW_ALIASES = {
 
 
 def _motion_named_view(raw):
+    """返回 (官方视图名, 视图 ID)，与 ShowNamedView2(name, id) 的参数顺序一致。"""
     value = str(raw or "iso").strip()
     key = value.lower()
     if key in _VIEW_ALIASES:
-        return _VIEW_ALIASES[key]
+        view_id, view_name = _VIEW_ALIASES[key]
+        return view_name, view_id
     if value.startswith("*"):
-        return 7, value
+        return value, 7
     raise sw_com.SwError(
         "BAD_REQUEST：view=%s 不支持（可用 iso/front/back/left/right/top/bottom/trimetric/dimetric 或 *Isometric 这类官方名）"
         % raw
@@ -1695,9 +1711,20 @@ def _capture_frame_times(args, duration, frame_rate=None):
 
 
 def _find_ffmpeg(args):
+    """定位 ffmpeg：显式参数 > 环境变量 SW_FORGE_FFMPEG > config.json 的 ffmpeg > PATH > 常见 Python 包。"""
     raw = args.get("ffmpeg")
+    source = "args.ffmpeg" if raw else ""
     if not raw:
-        raw = os.environ.get("SW_FORGE_FFMPEG")
+        raw = os.environ.get("SW_FORGE_FFMPEG", "").strip()
+        source = "SW_FORGE_FFMPEG" if raw else ""
+    if not raw:
+        try:
+            cfg_val = str(paths.config().get("ffmpeg") or "").strip()
+        except Exception:  # noqa: BLE001
+            cfg_val = ""
+        if cfg_val:
+            raw = cfg_val
+            source = "config.json:ffmpeg"
     candidates = []
     if raw:
         candidates.append(str(raw))
@@ -1718,8 +1745,9 @@ def _find_ffmpeg(args):
         if resolved and os.path.isfile(resolved):
             return resolved
     raise sw_com.SwError(
-        "FFMPEG_NOT_FOUND：找不到 ffmpeg；请传 ffmpeg 参数或设置环境变量 SW_FORGE_FFMPEG（当前：%s）"
-        % (raw or "未配置")
+        "FFMPEG_NOT_FOUND：找不到 ffmpeg；请传 ffmpeg 参数、设置环境变量 SW_FORGE_FFMPEG，"
+        "或在 %%APPDATA%%\\sw-forge\\config.json 写 \"ffmpeg\"（当前：%s）"
+        % (source or "未配置")
     )
 
 
@@ -1783,7 +1811,7 @@ def _capture_result_frames(doc, args, out_dir, pattern, width, height, fps, time
     height = int(round(_safe_float(args.get("height", args.get("capture_height", 900)), 900.0)))
     if width < 64 or height < 64:
         raise sw_com.SwError("BAD_REQUEST：width/height 需不小于 64")
-    view_id, view_name = _motion_named_view(args.get("view", "iso"))
+    view_name, view_id = _motion_named_view(args.get("view", "iso"))
     zoom = _safe_float(args.get("zoom", args.get("zoom_factor", 1.0)), 1.0)
     if zoom <= 0:
         raise sw_com.SwError("BAD_REQUEST：zoom 必须大于 0")
@@ -2205,7 +2233,20 @@ def _action_set_config(doc, args):
         _trigger(study, "Stop")
         time.sleep(0.05)
     before = _summary(study)
+    study_type = _safe_int(before.get("studyType"), _safe_int(_invoke(study, "StudyType"), 1))
+    is_motion_analysis = study_type == STUDY_TYPE_MOTION_ANALYSIS
     applied = {}
+    warnings = []
+    frame_rate_ignored = False
+    frame_rate_to_apply = frame_rate
+    if frame_rate is not None and is_motion_analysis:
+        frame_rate_ignored = True
+        frame_rate_to_apply = None
+        warnings.append(
+            "Motion Analysis 下 SetFrameRate 不可用，已忽略 frame_rate=%s；"
+            "请用 results/capture_frames 的 times/fps 采样网格控制输出帧率"
+            % frame_rate
+        )
 
     if duration is not None:
         raw = _invoke(study, "SetDuration", float(duration))
@@ -2216,14 +2257,14 @@ def _action_set_config(doc, args):
         if current_time > duration + 1e-6:
             _invoke(study, "SetTime", 0.0)
 
-    if frame_rate is not None:
+    if frame_rate_to_apply is not None:
         props = _invoke(study, "GetProperties", _safe_int(_invoke(study, "StudyType"), 1))
         if props is None:
             raise sw_com.SwError("SET_CONFIG_FAILED：GetProperties 返回空，无法设置帧率")
-        raw = _invoke(props, "SetFrameRate", int(frame_rate))
+        raw = _invoke(props, "SetFrameRate", int(frame_rate_to_apply))
         if raw is False:
-            raise sw_com.SwError("SET_CONFIG_FAILED：SetFrameRate(%s) 返回 False" % frame_rate)
-        applied["frameRate"] = frame_rate
+            raise sw_com.SwError("SET_CONFIG_FAILED：SetFrameRate(%s) 返回 False" % frame_rate_to_apply)
+        applied["frameRate"] = frame_rate_to_apply
 
     if play_mode is not None:
         try:
@@ -2255,17 +2296,17 @@ def _action_set_config(doc, args):
     mismatches = []
     if duration is not None and abs(_safe_float(after.get("durationSeconds"), -1.0) - duration) > 0.002:
         mismatches.append("durationSeconds 期望 %s 实际 %s" % (round(duration, 4), after.get("durationSeconds")))
-    if frame_rate is not None and _safe_int(after.get("frameRate"), -1) != int(frame_rate):
-        mismatches.append("frameRate 期望 %s 实际 %s" % (frame_rate, after.get("frameRate")))
+    if frame_rate_to_apply is not None and _safe_int(after.get("frameRate"), -1) != int(frame_rate_to_apply):
+        mismatches.append("frameRate 期望 %s 实际 %s" % (frame_rate_to_apply, after.get("frameRate")))
     if play_mode is not None and _safe_int(after.get("playMode"), -1) != int(play_mode):
         mismatches.append("playMode 期望 %s 实际 %s" % (play_mode, after.get("playMode")))
     if new_name and str(after.get("name") or "") != new_name:
         mismatches.append("name 期望 %s 实际 %s" % (new_name, after.get("name")))
     if mismatches:
         raise sw_com.SwError("SET_CONFIG_FAILED：回读校验不一致（%s）" % "；".join(mismatches))
-    return {
+    out = {
         "action": "set_config",
-        "changed": True,
+        "changed": bool(applied),
         "applied": applied,
         "before": {
             k: before.get(k)
@@ -2274,6 +2315,15 @@ def _action_set_config(doc, args):
         "study": after,
         "availableStudies": names,
     }
+    if frame_rate_ignored:
+        out["frameRateIgnored"] = True
+        out["requestedFrameRate"] = frame_rate
+        out["warnings"] = warnings
+        out["sampleGridNote"] = (
+            "Motion Analysis 不改变算例 frame_rate；请在 results/capture_frames 传 times 或 fps，"
+            "按采样网格读取/回放"
+        )
+    return out
 
 
 def _component_arg(args, keys, label):
@@ -2619,6 +2669,20 @@ def _action_linear_motor(doc, args):
         "velocity": round(velocity, 4),
         **created,
     }
+    if direction_full != moving_full:
+        direction_faces = _component_face_count(direction_comp)
+        moving_faces = _component_face_count(moving_comp)
+        if direction_faces is not None:
+            out["directionFaceCount"] = direction_faces
+        if moving_faces is not None:
+            out["movingFaceCount"] = moving_faces
+        if direction_faces is not None and moving_faces is not None and direction_faces > max(200, moving_faces * 2):
+            out["performanceHint"] = (
+                "direction_component=%s 面数 %d，远高于 moving_component=%s 的 %d 面；"
+                "高面数件做方向参考面匹配可能极慢/卡住，建议把低面数运动件自身端面作为 direction_component，"
+                "高面数件放到 relative_component"
+                % (direction_full, direction_faces, moving_full, moving_faces)
+            )
     if profile is not None:
         out["suggestedDurationSeconds"] = profile["timeRangeSeconds"][1]
         out["note"] = (
@@ -2702,6 +2766,11 @@ def _action_results(doc, args):
         "study": row,
         "availableStudies": names,
     }
+    if _safe_int(row.get("studyType"), 0) == STUDY_TYPE_MOTION_ANALYSIS:
+        out["viewportNote"] = (
+            "Motion Analysis 的结果采样通过 SetTime 逐时刻求值，会重置视口为极小端视图；"
+            "导出动画请用 capture_frames（按结果矩阵回放并固定相机），不要边 SetTime 边截图"
+        )
     comp_spec = args.get("component") or args.get("moving_component") or args.get("rotor_component")
     requested = _component_specs(args.get("components"))
     all_requested = bool(args.get("all_components", False))
@@ -3159,7 +3228,7 @@ def motion(args):
         _target_doc=_target_doc,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=b3fd7ea5 impl=packages/core/py/motion_impl.py=754359a3 deps=da3d8483
+    # 2027-01-01 已进行优化 fp=b3fd7ea5 impl=packages/core/py/motion_impl.py=754359a3 deps=27780144
 
 
 OPS = {
