@@ -96,6 +96,8 @@ def _triple(value):
 
 
 def _card_nominal_raw(card):
+    if not isinstance(card, dict):
+        return None, None
     for key in ("drawingNominalMm", "drawingNominal", "drawingNominalSizeMm",
                 "drawingSizeMm"):
         if key in card and card.get(key) is not None:
@@ -109,6 +111,8 @@ def _card_nominal(card):
 
 
 def _card_pending_items(card):
+    if not isinstance(card, dict):
+        return []
     raw_items = []
     for key in ("unbuiltItems", "pendingReview", "pendingItems", "notBuiltItems"):
         val = card.get(key)
