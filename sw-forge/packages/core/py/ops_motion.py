@@ -2654,12 +2654,28 @@ def _action_rotary_motor(doc, args):
     return out
 
 
-def _action_set_motor(doc, args):
-    """修改已有马达的方向 / 转速（旋转 rpm 或线速度 velocity），并回读校验。
+def _arg_present(args, keys):
+    return any(key in args and args.get(key) is not None for key in keys)
 
-    实机路径：IMotionFeature.GetDefinition -> 改 ReverseDirection / ConstantSpeedMotor
-    -> IFeature.ModifyDefinition(md, doc, empty_dispatch())；适用于重开后已有马达的
-    转向修正（例如同一转子面轴向为 -Z 时 reverse=True 实际逆时针，需要改回 False）。
+
+def _drive_mode_from_motion_type(motion_type):
+    return {
+        0: "constant",
+        1: "distance",
+        2: "oscillating",
+        3: "function",
+        4: "interpolated",
+    }.get(int(motion_type), "unknown")
+
+
+def _action_set_motor(doc, args):
+    """修改已有马达的方向、转速或距离/振荡驱动参数，并回读校验。
+
+    实机路径：IMotionFeature.GetDefinition -> 改 ReverseDirection / 重调
+    ConstantSpeedMotor/DistanceMotor/OscillatingMotor -> IFeature.ModifyDefinition。
+    距离/振荡参数经 SW2025 定义对象不能可靠回读，因此更新时必须显式重传该模式的
+    完整参数（distance: 位移 + start_time + move_duration；oscillating: 位移 + frequency_hz），
+    否则无法保证未传字段保留旧值；reverse/new_name 仍可单独修改。
     """
     mgr = _manager(doc)
     study, names = _pick_study(mgr, args)
@@ -2724,27 +2740,118 @@ def _action_set_motor(doc, args):
         raise sw_com.SwError("MOTOR_UPDATE_FAILED：%s.GetDefinition 返回空" % old_name)
     before_velocity = _safe_float(_invoke(md, "Velocity"), 0.0)
     before_motion_type = _safe_int(_invoke(md, "MotionType"), 0)
+    before_drive_type = _safe_int(_invoke(md, "DriveType"), -1)
     before_reverse = bool(_invoke(md, "ReverseDirection"))
+    before_mode = _drive_mode_from_motion_type(before_motion_type)
     lower_type = type_name.lower()
-    is_rotary = ("rotational" in lower_type or "rotary" in lower_type) or (
-        args.get("rpm") is not None and "linear" not in lower_type
-    )
 
     reverse_in = args.get("reverse")
     rpm_in = args.get("rpm")
     velocity_in = args.get("velocity")
     new_name = args.get("new_name", args.get("rename_to"))
     new_name = str(new_name).strip() if new_name is not None else ""
-    if reverse_in is None and rpm_in is None and velocity_in is None and not new_name:
-        raise sw_com.SwError("BAD_REQUEST：set_motor 至少需要 reverse / rpm / velocity / new_name 之一")
+
+    raw_mode, _mode_key = _first_arg_value(args, ("motion_mode", "mode", "motor_mode"))
+    requested_mode = None
+    if raw_mode is not None:
+        mode_text = str(raw_mode).strip().lower().replace("-", "_").replace(" ", "_")
+        if mode_text not in _MOTOR_MODE_ALIASES:
+            raise sw_com.SwError(
+                "BAD_REQUEST：motion_mode=%s 不支持（可用 constant / distance / oscillating / interpolated）"
+                % raw_mode
+            )
+        requested_mode = _MOTOR_MODE_ALIASES[mode_text]
+
+    rotary_disp_keys = ("displacement_rad", "displacement_deg", "angle_deg", "distance_deg", "displacement", "distance")
+    linear_disp_keys = ("displacement_m", "displacement_mm", "distance_mm", "displacement", "distance")
+    start_keys = ("start_time", "start_time_seconds", "start_s", "start")
+    duration_keys = (
+        "move_duration", "move_duration_seconds", "motor_duration",
+        "duration_time", "run_duration", "duration_seconds", "duration",
+    )
+    freq_keys = ("frequency_hz", "frequency", "freq")
+    phase_keys = ("phase_shift_deg", "phase_shift", "phase")
+    profile_keys = ("profile_csv", "profile_points", "profile_units", "profile_csv_units", "drive_type", "interpolation")
+
+    explicit_rot = _arg_present(args, rotary_disp_keys) or rpm_in is not None
+    explicit_lin = _arg_present(args, linear_disp_keys) or velocity_in is not None
+    if "linear" in lower_type:
+        is_rotary = False
+    elif "rotational" in lower_type or "rotary" in lower_type:
+        is_rotary = True
+    elif explicit_rot and not explicit_lin:
+        is_rotary = True
+    elif explicit_lin and not explicit_rot:
+        is_rotary = False
+    else:
+        is_rotary = bool(rpm_in is not None and "linear" not in lower_type)
+
+    profile_args_given = _arg_present(args, profile_keys)
+    if requested_mode == "interpolated" or profile_args_given:
+        raise sw_com.SwError(
+            "UNSUPPORTED_OPTION：set_motor 不支持修改或切换到 profile/interpolated 插值驱动；"
+            "请用 rotary_motor/linear_motor 重新创建，或只用 reverse/new_name 修改已有插值马达"
+        )
+
+    all_drive_param_keys = (
+        set(rotary_disp_keys) | set(linear_disp_keys) | set(start_keys) | set(duration_keys)
+        | set(freq_keys) | set(phase_keys)
+    )
+    drive_params_given = any(
+        key in args and args.get(key) is not None for key in all_drive_param_keys
+    )
+    target_velocity = None
+    rpm_val = None
+    drive_update_needed = False
+    target_mode = requested_mode
+
+    if requested_mode is None:
+        if drive_params_given:
+            if before_mode in ("distance", "oscillating"):
+                target_mode = before_mode
+            else:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：当前马达是 %s（MotionType=%d），修改位移/时间/频率参数时"
+                    "请显式传 motion_mode=distance 或 oscillating"
+                    % (before_mode, before_motion_type)
+                )
+        elif rpm_in is not None or velocity_in is not None:
+            if before_mode in ("distance", "oscillating"):
+                raise sw_com.SwError(
+                    "MOTOR_MODE_UNSUPPORTED：马达 %s 是%s（MotionType=%d）；"
+                    "set_motor 支持修改其位移/时间/频率参数，若要改回恒速请显式传 motion_mode=constant 并提供 rpm/velocity"
+                    % (old_name, "距离马达" if before_mode == "distance" else "振荡马达", before_motion_type)
+                )
+            target_mode = "constant"
+
+    if target_mode in ("distance", "oscillating"):
+        if rpm_in is not None or velocity_in is not None:
+            raise sw_com.SwError(
+                "BAD_REQUEST：%s 模式不接受 rpm/velocity；若要切换为恒速请传 motion_mode=constant"
+                % target_mode
+            )
+        if target_mode == "distance" and (_arg_present(args, freq_keys) or _arg_present(args, phase_keys)):
+            raise sw_com.SwError("BAD_REQUEST：distance 模式不接受 frequency_hz/phase_shift_deg")
+        if target_mode == "oscillating" and (_arg_present(args, start_keys) or _arg_present(args, duration_keys)):
+            raise sw_com.SwError("BAD_REQUEST：oscillating 模式不接受 start_time/move_duration")
+        if drive_params_given or before_mode != target_mode:
+            drive_update_needed = True
+    elif target_mode == "constant":
+        if drive_params_given:
+            raise sw_com.SwError(
+                "BAD_REQUEST：constant 模式不接受 displacement_*/start_time/move_duration/frequency_hz/phase_shift_deg"
+            )
+        if rpm_in is not None and velocity_in is not None:
+            raise sw_com.SwError("BAD_REQUEST：rpm 与 velocity 二选一，不能同时传")
+        if before_mode != "constant" or rpm_in is not None or velocity_in is not None:
+            drive_update_needed = True
+        if before_mode != "constant" and rpm_in is None and velocity_in is None:
+            raise sw_com.SwError(
+                "BAD_REQUEST：切换为 constant 模式需要提供 rpm（旋转）或 velocity（线性）"
+            )
+
     if rpm_in is not None and velocity_in is not None:
         raise sw_com.SwError("BAD_REQUEST：rpm 与 velocity 二选一，不能同时传")
-    if before_motion_type in (1, 2) and (rpm_in is not None or velocity_in is not None):
-        raise sw_com.SwError(
-            "MOTOR_MODE_UNSUPPORTED：马达 %s 是%s（MotionType=%d），set_motor 目前只支持改 reverse/new_name，"
-            "不能改成恒速；请重新创建距离/振荡马达"
-            % (old_name, "距离马达" if before_motion_type == 1 else "振荡马达", before_motion_type)
-        )
     if rpm_in is not None:
         if not is_rotary:
             raise sw_com.SwError("MOTOR_TYPE_MISMATCH：%s 不是旋转马达，不能写 rpm" % old_name)
@@ -2752,23 +2859,90 @@ def _action_set_motor(doc, args):
         if rpm_val <= 0:
             raise sw_com.SwError("BAD_REQUEST：rpm 必须大于 0（换向请用 reverse），当前 %s" % rpm_in)
         target_velocity = rpm_val * math.pi / 30.0
-    else:
-        rpm_val = None
-        target_velocity = None
     if velocity_in is not None:
         if is_rotary:
             raise sw_com.SwError("MOTOR_TYPE_MISMATCH：%s 是旋转马达，请用 rpm 而不是 velocity" % old_name)
         target_velocity = _safe_float(velocity_in, 0.0)
 
-    changed_fields = []
+    drive = None
+    if drive_update_needed and target_mode in ("distance", "oscillating"):
+        disp_keys = rotary_disp_keys if is_rotary else linear_disp_keys
+        disp_label = (
+            "displacement_deg/displacement_rad" if is_rotary else "displacement_mm/displacement_m"
+        )
+        if not _arg_present(args, disp_keys):
+            raise sw_com.SwError(
+                "BAD_REQUEST：修改 %s 马达需要显式提供 %s；SW2025 定义对象不能可靠回读已有位移，"
+                "不能静默保留旧位移" % (target_mode, disp_label)
+            )
+        if target_mode == "distance":
+            if not _arg_present(args, start_keys):
+                raise sw_com.SwError(
+                    "BAD_REQUEST：修改 distance 马达需要显式提供 start_time（秒）；"
+                    "SW2025 定义对象不能可靠回读已有起始时间"
+                )
+            if not _arg_present(args, duration_keys):
+                raise sw_com.SwError(
+                    "BAD_REQUEST：修改 distance 马达需要显式提供 move_duration（秒）；"
+                    "SW2025 定义对象不能可靠回读已有持续时长"
+                )
+        else:
+            if not _arg_present(args, freq_keys):
+                raise sw_com.SwError(
+                    "BAD_REQUEST：修改 oscillating 马达需要显式提供 frequency_hz；"
+                    "SW2025 定义对象不能可靠回读已有频率"
+                )
+        drive_args = dict(args)
+        drive_args["motion_mode"] = target_mode
+        drive = _normalize_motor_drive(drive_args, angular=is_rotary, study=study, profile=None)
+
+    if reverse_in is None and rpm_in is None and velocity_in is None and not new_name and not drive_update_needed:
+        raise sw_com.SwError(
+            "BAD_REQUEST：set_motor 至少需要 reverse / new_name / motion_mode+位移时间频率参数 / rpm / velocity 之一"
+        )
+    if new_name and new_name != old_name:
+        existing = [i["name"] for i in infos]
+        if new_name in existing:
+            raise sw_com.SwError("MOTOR_NAME_EXISTS：马达名称 %s 已存在" % new_name)
+
+    drive_result_fields = None
+    native_method = None
+    if drive_update_needed and target_mode == "constant" and target_velocity is not None:
+        _invoke(md, "ConstantSpeedMotor", float(target_velocity))
+        native_method = "ConstantSpeedMotor"
+    elif drive_update_needed and target_mode == "distance":
+        member = getattr(md, "DistanceMotor", None)
+        if not callable(member):
+            raise sw_com.SwError("MOTOR_MODE_FAILED：ISimulationMotorFeatureData.DistanceMotor 不可调用")
+        member(float(drive["apiDisplacement"]), float(drive["startTime"]), float(drive["duration"]))
+        drive_result_fields = dict(drive.get("resultFields") or {})
+        native_method = "DistanceMotor"
+    elif drive_update_needed and target_mode == "oscillating":
+        member = getattr(md, "OscillatingMotor", None)
+        if not callable(member):
+            raise sw_com.SwError("MOTOR_MODE_FAILED：ISimulationMotorFeatureData.OscillatingMotor 不可调用")
+        member(float(drive["apiDisplacement"]), float(drive["frequency"]))
+        drive_result_fields = dict(drive.get("resultFields") or {})
+        native_method = "OscillatingMotor"
+
     if reverse_in is not None:
         md.ReverseDirection = bool(reverse_in)
+    elif native_method is not None and before_reverse:
+        # 重写驱动方法后显式保留原反向标记，避免某些版本重置方向。
+        md.ReverseDirection = True
+
+    changed_fields = []
+    if reverse_in is not None:
         changed_fields.append("reverse")
     if target_velocity is not None:
-        _invoke(md, "ConstantSpeedMotor", float(target_velocity))
+        if before_mode != "constant":
+            changed_fields.append("drive")
         changed_fields.append("velocity")
+    if drive_result_fields is not None and "drive" not in changed_fields:
+        changed_fields.append("drive")
+
     modify_result = None
-    if changed_fields:
+    if reverse_in is not None or native_method is not None:
         try:
             modify_result = _invoke(feature, "ModifyDefinition", md, doc, sw_com.empty_dispatch())
         except Exception as exc:  # noqa: BLE001
@@ -2777,9 +2951,6 @@ def _action_set_motor(doc, args):
             raise sw_com.SwError("MOTOR_UPDATE_FAILED：ModifyDefinition 返回 False")
 
     if new_name and new_name != old_name:
-        existing = [i["name"] for i in infos]
-        if new_name in existing:
-            raise sw_com.SwError("MOTOR_NAME_EXISTS：马达名称 %s 已存在" % new_name)
         try:
             feature.Name = new_name
         except Exception as exc:  # noqa: BLE001
@@ -2809,11 +2980,20 @@ def _action_set_motor(doc, args):
         raise sw_com.SwError("MOTOR_UPDATE_FAILED：修改后 GetDefinition 返回空")
     after_reverse = bool(_invoke(md2, "ReverseDirection"))
     after_velocity = _safe_float(_invoke(md2, "Velocity"), 0.0)
+    after_motion_type = _safe_int(_invoke(md2, "MotionType"), -1)
+    after_drive_type = _safe_int(_invoke(md2, "DriveType"), -1)
+    after_mode = _drive_mode_from_motion_type(after_motion_type)
     mismatches = []
     if reverse_in is not None and after_reverse != bool(reverse_in):
         mismatches.append("reverse 期望 %s 实际 %s" % (bool(reverse_in), after_reverse))
     if target_velocity is not None and abs(after_velocity - float(target_velocity)) > 1e-3:
         mismatches.append("velocity 期望 %s 实际 %s" % (round(float(target_velocity), 6), round(after_velocity, 6)))
+    if target_mode is not None:
+        expected_motion_type = {"constant": 0, "distance": 1, "oscillating": 2}.get(target_mode)
+        if expected_motion_type is not None and after_motion_type != expected_motion_type:
+            mismatches.append("motionType 期望 %d 实际 %d" % (expected_motion_type, after_motion_type))
+        if target_mode in ("distance", "oscillating") and drive_update_needed and after_drive_type != 0:
+            mismatches.append("driveType 期望 0（displacement）实际 %d" % after_drive_type)
     if mismatches:
         raise sw_com.SwError("MOTOR_UPDATE_FAILED：写后回读不一致（%s）" % "；".join(mismatches))
 
@@ -2821,14 +3001,26 @@ def _action_set_motor(doc, args):
     before = {
         "reverse": before_reverse,
         "velocity": round(before_velocity, 6),
+        "motionType": before_motion_type,
+        "motionTypeName": _MOTION_TYPE_NAMES.get(before_motion_type),
+        "driveMode": before_mode,
+        "driveType": before_drive_type,
+        "driveTypeName": _DRIVE_TYPE_NAMES.get(before_drive_type),
     }
     after = {
         "reverse": after_reverse,
         "velocity": round(after_velocity, 6),
+        "motionType": after_motion_type,
+        "motionTypeName": _MOTION_TYPE_NAMES.get(after_motion_type),
+        "driveMode": after_mode,
+        "driveType": after_drive_type,
+        "driveTypeName": _DRIVE_TYPE_NAMES.get(after_drive_type),
     }
     if is_rotary:
         before["rpm"] = round(before_velocity * 30.0 / math.pi, 4)
         after["rpm"] = round(after_velocity * 30.0 / math.pi, 4)
+    if drive_result_fields:
+        after.update(drive_result_fields)
     row = _summary(study)
     out = {
         "action": "set_motor",
@@ -2842,20 +3034,45 @@ def _action_set_motor(doc, args):
         "after": after,
         "reverse": after_reverse,
         "velocity": round(after_velocity, 4),
+        "previousDriveMode": before_mode,
+        "driveMode": after_mode,
+        "motionType": after_motion_type,
+        "motionTypeName": _MOTION_TYPE_NAMES.get(after_motion_type),
+        "driveType": after_drive_type,
+        "driveTypeName": _DRIVE_TYPE_NAMES.get(after_drive_type),
+        "nativeMethod": native_method,
         "modifyDefinitionResult": modify_result,
         "timeAfter": round(time_after, 4) if time_after >= 0 else None,
         "study": row,
         "availableStudies": names,
-        "note": (
-            "已通过 IFeature.ModifyDefinition(md, doc, None) 写回并回读；若修改了方向/转速，"
-            "请在 t=0 保存后再 calculate，计算后停在中途姿态直接保存会触发 SAVE_STATE_CHANGED；"
-            "排查转向请用 results 的 rotationVectorDeg（绕 +Z 顺时针为 Z 分量为负）"
-        ),
     }
+    if drive_result_fields:
+        out.update(drive_result_fields)
+        out["driveParamReadbackSupported"] = False
+        out["driveParamReadbackNote"] = (
+            "SW2025 马达定义对象只可靠回读 MotionType/DriveType/ReverseDirection 等；"
+            "位移、start_time、move_duration、frequency_hz 无可靠 getter，"
+            "本次写后回读已校验模式/类型/反向，数值请 calculate 后用 results 采样验证"
+        )
     if target_velocity is not None:
         out["speedRadPerSec"] = round(after_velocity, 6)
     if rpm_val is not None:
         out["rpm"] = round(rpm_val, 4)
+    if native_method in ("DistanceMotor", "OscillatingMotor"):
+        out["note"] = (
+            "已通过 IFeature.ModifyDefinition(md, doc, None) 重写马达驱动并回读 MotionType/DriveType/反向；"
+            "距离/振荡的位移、时间或频率数值无法从定义对象可靠回读，请 calculate 后用 results 采样复核"
+        )
+    elif native_method == "ConstantSpeedMotor" and before_mode != "constant":
+        out["note"] = (
+            "已切换为恒速马达并回读 MotionType/Velocity/反向；请 calculate 后用 results 复核运动"
+        )
+    else:
+        out["note"] = (
+            "已通过 IFeature.ModifyDefinition(md, doc, None) 写回并回读；若修改了方向/转速，"
+            "请在 t=0 保存后再 calculate，计算后停在中途姿态直接保存会触发 SAVE_STATE_CHANGED；"
+            "排查转向请用 results 的 rotationVectorDeg（绕 +Z 顺时针为 Z 分量为负）"
+        )
     return out
 
 
