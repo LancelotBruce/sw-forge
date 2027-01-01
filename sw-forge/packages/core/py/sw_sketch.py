@@ -577,6 +577,33 @@ def _effective_coords_mode(requested, counts):
     return "auto"
 
 
+def _lift_model_2d_entities(entities, plane_name):
+    """内置标准基准面上 coords='model' 的 2 元点按面内模型坐标补齐第三轴。
+
+    front: [x,y] → [x,y,0]；top: [x,z] → [x,0,z]；right: [y,z] → [0,y,z]。
+    只用于内置基准面；自定义/实体面的 2 元点仍按草图局部 (u,v) 解释，不能猜。
+    """
+    key = plane_mode(plane_name)
+    if key in ("top", "上视", "上"):
+        mode = "top"
+    elif key in ("right", "右视", "右"):
+        mode = "right"
+    else:
+        mode = "front"
+
+    def lift(point, _label):
+        vals = [float(v) for v in point]
+        if len(vals) == 2:
+            if mode == "top":
+                return [vals[0], 0.0, vals[1]]
+            if mode == "right":
+                return [0.0, vals[0], vals[1]]
+            return [vals[0], vals[1], 0.0]
+        return vals
+
+    return _map_entity_points(entities, lift)
+
+
 def _validate_coords_entities(entities, mode, plane_label=None, frame=None):
     """写前校验草图点坐标语义；返回 {'2d':n,'3d':m}。不触碰 COM。"""
     counts = {"2d": 0, "3d": 0}
@@ -2110,7 +2137,8 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
       auto   兼容旧行为：2 元点是草图局部 (u,v)，3 元点是模型 [x,y,z] mm；
              自定义基准面上的 3 元点会按基准面方程预检，不在面上直接 POINT_OFF_PLANE；
       local  所有点（2 元或 [u,v,0]）一律当作草图局部坐标，不做模型投影；
-      model  所有点必须是 3 元模型坐标 [x,y,z] mm，自定义面按方程校验在面上。
+      model  所有点按 3 元模型坐标 [x,y,z] mm；标准前/上/右视基准面允许 2 元
+             面内模型坐标（front [x,y]、top [x,z]、right [y,z]，缺的轴向自动补 0）。
     回包 coordsMode 给出实际生效语义（auto 混合输入时为 local/model/mixed）。
 
     constraints 可选，在退出草图前加几何关系（相切/同心/共线等），
@@ -2173,9 +2201,10 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None,
                     entities or [], "local", plane_label=plane_name)
                 projected = _project_entities(_entities_as_local_2d(entities or []), plane_name)
             elif coord_req == "model":
+                model_entities = _lift_model_2d_entities(entities or [], plane_name)
                 coords_counts = _validate_coords_entities(
-                    entities or [], "model", plane_label=plane_name)
-                projected = _project_entities(entities or [], plane_name)
+                    model_entities, "model", plane_label=plane_name)
+                projected = _project_entities(model_entities, plane_name)
             else:
                 coords_counts = _validate_coords_entities(
                     entities or [], "auto", plane_label=plane_name)

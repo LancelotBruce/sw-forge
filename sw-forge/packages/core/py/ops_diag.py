@@ -348,7 +348,9 @@ def _classify_override_detail(detail, tint_active):
     })
     if source == "diagnostic" and palette_name:
         out["paletteName"] = palette_name
-    if source == "formal" and rgb and all(v >= 0.98 for v in rgb):
+    if source == "formal" and rgb and min(rgb) >= 0.82 and (max(rgb) - min(rgb)) <= 0.12:
+        # Hole Wizard / 装饰螺纹等特征自带孔壁外观常为浅灰白（实测 #E5EAED，
+        # RGB 0.898/0.918/0.929）；不能只认 >=0.98 的纯白，否则会丢掉该提示。
         out["likelyFeatureAppearance"] = True
         out["appearanceHint"] = "白色面覆盖（常见于 Hole Wizard 等特征自带外观）"
     return out

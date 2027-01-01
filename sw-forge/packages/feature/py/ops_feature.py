@@ -25,6 +25,7 @@ import base64
 import hashlib
 import math
 import os
+import re
 import sys
 import time
 
@@ -1957,20 +1958,39 @@ def _edge_feature_failure_error(code, base_message, edge_selections, noun, doc,
                     "adjacentFaces": adj,
                 })
             retry_spec = None
+            plan_appended = False
             if item.get("mode") == "index" and info.get("edgeIndex") is not None:
                 if index_with_modifiers:
-                    retry_plan.append({
-                        "ray": item.get("index"),
-                        "mode": item.get("mode", "ray"),
-                        "edgeIndex": info.get("edgeIndex"),
-                        "mid_mm": mid,
-                        "lengthMm": info.get("len_mm"),
-                        "suggestedArgs": None,
-                        "requiresFreshPersistentRef": True,
-                        "suggestion": ("旧 edge_index 在已有修饰特征后可能漂移：请重新 list_edges"
-                                       " include_persist_ref:true 取 persistent_ref，按 mid_mm/"
-                                       "len_mm 核对后单边重试"),
-                    })
+                    pref = _persist_ref_b64_by_index(doc, info.get("edgeIndex"))
+                    if pref:
+                        retry_spec = {"persistent_ref": pref}
+                        retry_plan.append({
+                            "ray": item.get("index"),
+                            "mode": item.get("mode", "ray"),
+                            "edgeIndex": info.get("edgeIndex"),
+                            "mid_mm": mid,
+                            "lengthMm": info.get("len_mm"),
+                            "suggestedArgs": {"edges": [retry_spec]},
+                            "requiresFreshPersistentRef": False,
+                            "persistentRefSource": "current_edge_index_at_failure",
+                            "suggestion": ("已把当前边转换为 persistent_ref 单边重试 args；"
+                                           "不要沿用旧 edge_index（已有修饰特征后索引会漂移）"),
+                        })
+                        plan_appended = True
+                    else:
+                        retry_plan.append({
+                            "ray": item.get("index"),
+                            "mode": item.get("mode", "ray"),
+                            "edgeIndex": info.get("edgeIndex"),
+                            "mid_mm": mid,
+                            "lengthMm": info.get("len_mm"),
+                            "suggestedArgs": None,
+                            "requiresFreshPersistentRef": True,
+                            "suggestion": ("旧 edge_index 在已有修饰特征后可能漂移且未能取到持久引用："
+                                           "请重新 list_edges include_persist_ref:true 取 "
+                                           "persistent_ref，按 mid_mm/len_mm 核对后单边重试"),
+                        })
+                        plan_appended = True
                 else:
                     retry_spec = {"edge_index": info.get("edgeIndex")}
             elif item.get("origin_mm") is not None and item.get("direction_mm") is not None:
@@ -1980,7 +2000,7 @@ def _edge_feature_failure_error(code, base_message, edge_selections, noun, doc,
                 }
                 if item.get("rayRadiusMm") is not None:
                     retry_spec["ray_radius_mm"] = item.get("rayRadiusMm")
-            if retry_spec is not None:
+            if retry_spec is not None and not plan_appended:
                 retry_plan.append({
                     "ray": item.get("index"),
                     "mode": item.get("mode", "ray"),
@@ -2036,8 +2056,12 @@ def _edge_feature_failure_error(code, base_message, edge_selections, noun, doc,
                 msg += "；可拆成单边逐条重试（data.singleEdgeRetryPlan 给出每条选边项的单边 args）"
         tips = []
         if index_with_modifiers:
-            tips.append("数据里 singleEdgeRetryPlan 已标记 requiresFreshPersistentRef=true，"
-                        "旧 edge_index 不作为重试参数")
+            if any((p.get("suggestedArgs") or {}).get("edges") for p in retry_plan):
+                tips.append("数据里 singleEdgeRetryPlan 已给出基于当前边 persistent_ref 的"
+                            "单边重试 args（不再沿用旧 edge_index）")
+            else:
+                tips.append("数据里 singleEdgeRetryPlan 已标记 requiresFreshPersistentRef=true，"
+                            "旧 edge_index 不作为重试参数")
         if any(f["suspectedExistingFilletTangentEdge"] for f in failures):
             tips.append(
                 "命中边邻接 torus 圆角面/既有圆角，疑似切向边，不能直接再用%s处理" % noun)
@@ -2529,15 +2553,20 @@ def feat_fillet(args):
         _existing_modifier_features=_existing_modifier_features,
         _feature_count=_feature_count,
         _feature_tree_names=_feature_tree_names,
+        _geom_snapshot=_geom_snapshot,
         _index_stability_warning=_index_stability_warning,
+        _last_feature_info=_last_feature_info,
+        _modifier_geom_stats=_modifier_geom_stats,
         _need=_need,
+        _rename_new_modifier_feature=_rename_new_modifier_feature,
         _select_edges_for_feature=_select_edges_for_feature,
         _size_sanity_warnings=_size_sanity_warnings,
         _size_warning_message=_size_warning_message,
         _sw=_sw,
         _target_doc=_target_doc,
+        sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=e32a0e86 impl=packages/feature/py/fillet_impl.py=1ca2ddbe deps=c4a94121
+    # 2027-01-01 已进行优化 fp=99319032 impl=packages/feature/py/fillet_impl.py=0bbcdc5e deps=1e1435ed
 
 
 # ------------------------------------------------------------ 操作：倒角
@@ -2562,16 +2591,21 @@ def feat_chamfer(args):
         _existing_modifier_features=_existing_modifier_features,
         _feature_count=_feature_count,
         _feature_tree_names=_feature_tree_names,
+        _geom_snapshot=_geom_snapshot,
         _index_stability_warning=_index_stability_warning,
+        _last_feature_info=_last_feature_info,
+        _modifier_geom_stats=_modifier_geom_stats,
         _need=_need,
+        _rename_new_modifier_feature=_rename_new_modifier_feature,
         _select_edges_for_feature=_select_edges_for_feature,
         _size_sanity_warnings=_size_sanity_warnings,
         _size_warning_message=_size_warning_message,
         _sw=_sw,
         _target_doc=_target_doc,
         math=math,
+        sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=0d3f2ed6 impl=packages/feature/py/feat_chamfer_impl.py=c809432c deps=8d7a3393
+    # 2027-01-01 已进行优化 fp=d7944a0b impl=packages/feature/py/feat_chamfer_impl.py=f0d52cba deps=30deee86
 
 
 # ------------------------------------------------------------ 操作：抽壳
@@ -3592,7 +3626,7 @@ def feat_helix(args):
         math=math,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=bd583441 impl=packages/feature/py/feat_helix_impl.py=1588cdaa deps=84b0edb3
+    # 2027-01-01 已进行优化 fp=bd583441 impl=packages/feature/py/feat_helix_impl.py=1588cdaa deps=c417c14b
 
 
 # ------------------------------------------------------------ 操作：特征编辑
@@ -6674,6 +6708,84 @@ def _geom_snapshot(doc):
         return {}
 
 
+def _modifier_geom_stats(doc):
+    """圆角/倒角回包用的轻量几何前后读数：体积、面数、实体数。"""
+    out = {"volumeMm3": None, "faceCount": None, "solidCount": None}
+    try:
+        snap = _geom_snapshot(doc)
+        if isinstance(snap, dict) and snap.get("volume_mm3") is not None:
+            out["volumeMm3"] = round(float(snap["volume_mm3"]), 4)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        bodies = doc.GetBodies2(-1, True) or []
+        if not isinstance(bodies, (list, tuple)):
+            bodies = [bodies]
+        solid = 0
+        faces = 0
+        for body in bodies:
+            try:
+                if bool(sw_com._value(body, "IsSolid")):
+                    solid += 1
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                fs = body.GetFaces() or []
+                if not isinstance(fs, (list, tuple)):
+                    fs = [fs]
+                faces += len(fs)
+            except Exception:  # noqa: BLE001
+                pass
+        out["solidCount"] = solid
+        out["faceCount"] = faces
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _next_auto_feature_name(noun, before_names):
+    """按已有名字算下一个应得的自动序号（消除失败回滚/命名计数器跳号）。"""
+    pat = re.compile(r"^%s(\d+)$" % re.escape(noun))
+    nums = []
+    for name in before_names or []:
+        m = pat.match(str(name or "").strip())
+        if m:
+            nums.append(int(m.group(1)))
+    return "%s%d" % (noun, max(nums or [0]) + 1)
+
+
+def _rename_new_modifier_feature(result, actual_name, noun, before_names):
+    """若 SW 计数器因失败尝试跳号（如首个成功叫圆角2），尝试改回顺序名。"""
+    actual = str(actual_name or "").strip()
+    desired = _next_auto_feature_name(noun, before_names)
+    if not actual or actual == desired or not re.match(r"^%s\d+$" % re.escape(noun), actual):
+        return actual, None
+    try:
+        result.Name = desired
+    except Exception:  # noqa: BLE001
+        return actual, None
+    new_name = actual
+    try:
+        new_name = str(sw_com._value(result, "Name") or desired)
+    except Exception:  # noqa: BLE001
+        new_name = desired
+    if new_name == desired and new_name != actual:
+        return new_name, actual
+    return actual, None
+
+
+def _persist_ref_b64_by_index(doc, edge_idx):
+    """按当前边表索引取 persistent_ref（base64）；失败返回 None。"""
+    try:
+        recs = _indexed_body_edges(doc)
+        idx = int(edge_idx)
+        if 0 <= idx < len(recs):
+            return _encode_persist_ref(_edge_persist_ref_bytes(doc, recs[idx]["edge"]))
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def feat_project_curve(args):
     """投影曲线：两张草图求交，或草图投影到面。
 
@@ -8078,6 +8190,8 @@ def feat_delete(args):
             "sourceSketches": [],
             "removedSourceSketches": [],
             "sourceSketchesRemaining": [],
+            "cascaded": [],
+            "cascadedCount": 0,
             "orphanSketches": orphan_now,
             "orphanSketchCount": len(orphan_now) if orphan_now is not None else None,
             "orphanCount": len(orphan_now) if orphan_now is not None else None,
@@ -8139,6 +8253,7 @@ def feat_delete(args):
 
     before_count = _feature_count(doc)
     before = _geom_snapshot(doc)
+    tree_names_before = _feature_tree_names(doc)
     _clear_selection(doc)
     # 与旧 rollback 倒序口径一致：先删父特征（可能级联带走草图），再补删残留源草图。
     # 逐特征调用 rollback([name])，每项之间检查总时间预算。
@@ -8205,6 +8320,15 @@ def feat_delete(args):
     orphan_remaining = [r["name"] for r in orphan_results if not r.get("removed")]
     if orphans_after is not None:
         orphan_remaining = list(orphans_after)
+    # 级联删除透明化：调用方没点名、但这次删完也不在树里的对象（如父特征被删后
+    # 连带消失的子特征/源草图/关联装饰螺纹注解）单列出来，不让人误以为还有残留。
+    tree_names_after = set(_feature_tree_names(doc))
+    planned_targets = set(names) | set(source_names) | set(removed_orphans)
+    cascaded = [n for n in tree_names_before
+                if n not in tree_names_after and n not in planned_targets]
+    for r in results:
+        if r.get("name") in cascaded:
+            r["removedByCascade"] = True
 
     # T53 逐项回执补齐：请求里原本就不存在的按 skipped/alreadyMissing，预算到点未尝试的按 pending。
     seen_receipt_names = {r.get("name") for r in results}
@@ -8267,6 +8391,8 @@ def feat_delete(args):
                     % (stop_reason or "stopped", len(pending), "、".join(pending) or "无"))
     if blocked:
         note.append("有 %d 个没删掉（被引用/压缩/选不中）：%s" % (len(blocked), "、".join(blocked)))
+    if cascaded:
+        note.append("级联带走 %d 个未点名对象：%s" % (len(cascaded), "、".join(cascaded)))
     if missing:
         note.append("有 %d 个名字不存在：%s" % (len(missing), "、".join(missing)))
     if delta_vol is not None and abs(delta_vol) > 1e-6:
@@ -8320,6 +8446,8 @@ def feat_delete(args):
         "sourceSketches": source_names,
         "removedSourceSketches": removed_sources,
         "sourceSketchesRemaining": remaining_sources,
+        "cascaded": cascaded,
+        "cascadedCount": len(cascaded),
         "orphanSketches": orphans_after,
         "orphanSketchCount": orphan_count,
         "orphanCount": orphan_count,
@@ -8341,7 +8469,7 @@ def feat_delete(args):
             len(removed), len(present), "、".join(removed) or "(无)",
             ("；" + "；".join(note)) if note else ""),
     }
-    # 2027-01-01 已进行优化 fp=5cd68e2c
+    # 2027-01-01 已进行优化 fp=f65deca7
 
 
 # ------------------------------------------------------------ 操作：压缩 / 解除压缩

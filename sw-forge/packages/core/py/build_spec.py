@@ -26,6 +26,7 @@ _EXTRUDE_KEYS = {
     "reverse", "flip_side", "flipSide", "flip",
     "direction", "merge", "draft", "draft_deg", "thin", "thickness", "thickness2",
     "thin_type", "cap_ends", "one_way", "cut", "skip_cut_precheck",
+    "allow_hole_collision",
 }
 _ALLOWED = {
     "sketch": {"op", "on", "coords", "entities", "constraints", "dimensions", "pattern",
@@ -271,7 +272,8 @@ def _validate_extrude(step, idx, op):
     else:
         end = "blind"
     for key in ("reverse", "merge", "thin", "cap_ends", "one_way", "cut",
-                "flip_side", "flipSide", "flip", "both_ends", "skip_cut_precheck"):
+                "flip_side", "flipSide", "flip", "both_ends", "skip_cut_precheck",
+                "allow_hole_collision"):
         _opt_bool(step, key, idx)
     ref = step.get("end_ref")
     up_to = step.get("up_to")

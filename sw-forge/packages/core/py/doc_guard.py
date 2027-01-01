@@ -81,6 +81,11 @@ _ACKS = {"data": None}
 _BINDS = {"data": None}
 _UNTITLED_BINDS = {}
 _PENDING = {"path": "", "doc": None, "sw": None, "identity": None, "title": ""}
+# 记录本桥最近一次成功写 op 的文档身份。SolidWorks 的 updateStamp 有时在写 API
+# 返回后还会再跳一次（实测 254→256），紧跟着的 save 会被误判成外部改档；只对
+# 同 PID/同配置/同文档且仅 updateStamp 变化、短时间内的 save 放行并自动重绑。
+_RECENT_WRITE = {"data": None}
+_RECENT_WRITE_TTL_S = 600.0
 
 
 def enabled() -> bool:
@@ -205,6 +210,13 @@ def check(sw, op, args, rebind=False) -> str:
     _PENDING["identity"] = identity
 
     need_bind, mismatch = _identity_state(path, title, identity)
+    if mismatch and not rebind and op == "save" \
+            and _only_update_stamp_mismatch(mismatch) \
+            and _recent_write_matches(path, title, identity):
+        # 写 op 刚成功、紧跟的 save 只差 updateStamp：同一 PID/配置/文档，属写 API
+        # 落地后的二次跳号（after_op 抓到的还是中间值）。保存同一文档不改变目标，
+        # 自动刷新绑定放行；PID/配置/路径不匹配或超时仍走下面的人工确认拦截。
+        rebind = True
     if mismatch:
         if not rebind:
             pid_changed = any(field == "processId" for field, _, _ in mismatch)
@@ -282,6 +294,21 @@ def after_op(op, args) -> None:
             for path in candidates:
                 if not _inside_work(path):
                     _ack_set(path, _fingerprint(path))
+            _clear_recent_write(_PENDING.get("path") or "", _PENDING.get("title") or "")
+        elif doc is not None and sw is not None and op not in ("verify_delivery",):
+            try:
+                ident = _capture_identity(sw, doc)
+                _RECENT_WRITE["data"] = {
+                    "path": os.path.normcase(os.path.abspath(_PENDING.get("path") or ""))
+                            if _PENDING.get("path") else "",
+                    "title": str(_PENDING.get("title") or "").strip().lower(),
+                    "processId": ident.get("processId"),
+                    "configuration": ident.get("configuration"),
+                    "op": op,
+                    "at": time.time(),
+                }
+            except Exception:  # noqa: BLE001
+                pass
     finally:
         _PENDING.update(path="", doc=None, sw=None, identity=None, title="")
 
@@ -421,6 +448,43 @@ def _identity_state(path, title, identity):
         if prev.get(field) != identity.get(field):
             diffs.append((field, prev.get(field), identity.get(field)))
     return False, diffs
+
+
+def _only_update_stamp_mismatch(mismatch) -> bool:
+    return bool(mismatch) and all(field == "updateStamp" for field, _, _ in mismatch)
+
+
+def _recent_write_matches(path: str, title: str, identity: dict) -> bool:
+    rec = _RECENT_WRITE.get("data")
+    if not isinstance(rec, dict):
+        return False
+    try:
+        age = time.time() - float(rec.get("at") or 0.0)
+    except (TypeError, ValueError):
+        return False
+    if age < 0 or age > _RECENT_WRITE_TTL_S:
+        return False
+    if rec.get("processId") != (identity or {}).get("processId"):
+        return False
+    if rec.get("configuration") != (identity or {}).get("configuration"):
+        return False
+    rec_path = str(rec.get("path") or "")
+    cur_path = os.path.normcase(os.path.abspath(path)) if path else ""
+    if rec_path and cur_path:
+        return rec_path == cur_path
+    return bool(rec.get("title")) and rec.get("title") == str(title or "").strip().lower()
+
+
+def _clear_recent_write(path: str, title: str) -> None:
+    rec = _RECENT_WRITE.get("data")
+    if not isinstance(rec, dict):
+        return
+    rec_path = str(rec.get("path") or "")
+    cur_path = os.path.normcase(os.path.abspath(path)) if path else ""
+    same = (rec_path and cur_path and rec_path == cur_path) or (
+        not rec_path and not cur_path and rec.get("title") == str(title or "").strip().lower())
+    if same:
+        _RECENT_WRITE["data"] = None
 
 
 def _mismatch_text(mismatch):

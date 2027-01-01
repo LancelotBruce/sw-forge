@@ -1201,6 +1201,182 @@ def _estimate_cut_region(profile, frame, actual_reverse: bool, single_sided: boo
     }
 
 
+def _edge_circle_geom_mm(edge):
+    """边是不是圆/弧 → (centerMm, radiusMm, axis)；读不到返回 None。"""
+    try:
+        curve = _value(edge, "GetCurve")
+        if curve is None or not bool(_value(curve, "IsCircle")):
+            return None
+        params = None
+        for key in ("CircleParams", "get_CircleParams"):
+            try:
+                params = _value(curve, key)
+                break
+            except Exception:  # noqa: BLE001
+                params = None
+        if not params:
+            return None
+        vals = [float(v) for v in list(params)]
+        if len(vals) < 7:
+            return None
+        center = [vals[0] / MM, vals[1] / MM, vals[2] / MM]
+        axis = [vals[3], vals[4], vals[5]]
+        radius = vals[6] / MM
+        if not (radius > 1e-6) or not all(math.isfinite(v) for v in center[:3] + axis[:3]):
+            return None
+        return center, radius, axis
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _cut_hole_collision_precheck(doc, profile, frame, depth_mm: float, end: str,
+                                 one_way: bool, reverse: bool,
+                                 requested_vec: Any = None) -> dict[str, Any]:
+    """新增圆孔与既有圆孔/圆槽边碰撞写前预检（只查完整圆轮廓 + 实体圆边）。
+
+    针对实机痛点：M10 圆孔放在 (58,60) 与既有 Ø5@(62,62) 相交，孔口被打断成
+    非整圆，随后装饰螺纹失败才发现。这里在 FeatureCut4 之前按圆心距 + 半径和
+    判断是否相交，命中直接阻断；确属有意相交可传 allow_hole_collision:true
+    （或 skip_cut_precheck:true）放行。
+    """
+    out: dict[str, Any] = {
+        "checked": True,
+        "available": False,
+        "profileCircles": [],
+        "collisions": [],
+        "blocked": False,
+        "clearanceMm": 0.25,
+    }
+    if not isinstance(frame, dict) or not frame.get("n"):
+        out["reason"] = "缺少草图空间帧，跳过圆孔碰撞预检"
+        return out
+    try:
+        origin = [float(v) for v in frame["origin_mm"][:3]]
+        u = _unit_vec3(frame["u"], "frame.u")
+        v = _unit_vec3(frame["v"], "frame.v")
+        n = _unit_vec3(frame["n"], "frame.n")
+    except Exception as exc:  # noqa: BLE001
+        out["reason"] = "草图空间帧无效：%s" % exc
+        return out
+
+    circles = []
+    try:
+        sketch_obj = _value(profile, "GetSpecificFeature2")
+        segs = _value(sketch_obj, "GetSketchSegments") or []
+        if not isinstance(segs, (list, tuple)):
+            segs = [segs]
+        for seg in segs:
+            try:
+                try:
+                    if bool(_value(seg, "ConstructionGeometry")):
+                        continue
+                except Exception:  # noqa: BLE001
+                    pass
+                if not bool(_value(seg, "IsCircle")):
+                    continue
+                cpt = _value(seg, "GetCenterPoint2")
+                if cpt is None or len(cpt) < 2:
+                    continue
+                cx = float(cpt[0]) / MM
+                cy = float(cpt[1]) / MM
+                rr = float(_value(seg, "GetRadius")) / MM
+                if rr <= 1e-6:
+                    continue
+                center_model = [origin[i] + u[i] * cx + v[i] * cy for i in range(3)]
+                circles.append({
+                    "centerSketchMm": [round(cx, 4), round(cy, 4)],
+                    "centerModelMm": [round(x, 4) for x in center_model],
+                    "radiusMm": round(rr, 4),
+                })
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception as exc:  # noqa: BLE001
+        out["reason"] = "读取草图圆段失败：%s" % str(exc)[:120]
+        return out
+    out["profileCircles"] = circles
+    if not circles:
+        out["available"] = True
+        out["reason"] = "轮廓不是单个/多个完整圆，跳过圆孔碰撞预检"
+        return out
+
+    bodies = _solid_bodies(doc)
+    if not bodies:
+        out["available"] = True
+        out["reason"] = "当前没有实体体，无既有孔边可碰"
+        return out
+    existing = []
+    seen = set()
+    for body in bodies:
+        try:
+            edges = _value(body, "GetEdges") or []
+            if not isinstance(edges, (list, tuple)):
+                edges = [edges]
+        except Exception:  # noqa: BLE001
+            continue
+        for edge in edges:
+            geom = _edge_circle_geom_mm(edge)
+            if not geom:
+                continue
+            center, radius, axis = geom
+            dot = abs(sum(axis[i] * n[i] for i in range(3)))
+            if dot < 0.98:
+                continue
+            delta = [center[i] - origin[i] for i in range(3)]
+            cu = sum(delta[i] * u[i] for i in range(3))
+            cv = sum(delta[i] * v[i] for i in range(3))
+            cn = sum(delta[i] * n[i] for i in range(3))
+            key = (round(radius, 3), round(cu, 2), round(cv, 2), round(cn, 2))
+            if key in seen:
+                continue
+            seen.add(key)
+            existing.append({"cu": cu, "cv": cv, "cn": cn,
+                             "radiusMm": radius, "centerModelMm": center})
+    out["existingCircleCount"] = len(existing)
+    if not existing:
+        out["available"] = True
+        out["reason"] = "实体上没有与轮廓法向平行的既有圆边"
+        return out
+
+    through = end not in ("blind",)
+    depth = abs(float(depth_mm or 0.0))
+    t_min, t_max = -depth - 1.0, depth + 1.0
+    if one_way and end == "blind":
+        if requested_vec is not None:
+            sign = 1.0 if sum(requested_vec[i] * n[i] for i in range(3)) >= 0 else -1.0
+        else:
+            sign = -1.0 if reverse else 1.0
+        t_min, t_max = (-depth - 1.0, 1.0) if sign < 0 else (-1.0, depth + 1.0)
+    clearance = float(out["clearanceMm"])
+    collisions = []
+    for pc in circles:
+        for ec in existing:
+            cn = ec["cn"]
+            if not through and not (t_min - 1e-6 <= cn <= t_max + 1e-6):
+                continue
+            dist = math.hypot(float(pc["centerSketchMm"][0]) - ec["cu"],
+                              float(pc["centerSketchMm"][1]) - ec["cv"])
+            if dist < 0.05:
+                continue  # 同心孔（沉孔/台阶孔）属有意设计
+            gap = dist - (float(pc["radiusMm"]) + ec["radiusMm"])
+            if gap < clearance:
+                collisions.append({
+                    "profileCircle": pc,
+                    "existingCircle": {
+                        "centerModelMm": [round(x, 4) for x in ec["centerModelMm"]],
+                        "radiusMm": round(ec["radiusMm"], 4),
+                    },
+                    "centerDistanceMm": round(dist, 4),
+                    "wallGapMm": round(gap, 4),
+                    "intersects": gap < 0,
+                    "tooClose": gap >= 0,
+                })
+    out["available"] = True
+    out["collisions"] = collisions
+    if collisions:
+        out["blocked"] = True
+    return out
+
+
 def _cut_full_section_guard(profile, frame, requested_reverse: bool, single_dir: bool,
                             material_precheck: Any, end: str, depth_mm: float,
                             body_box) -> dict[str, Any]:
@@ -1405,6 +1581,7 @@ def extrude(
     up_to: Any = None,
     both_ends: bool = False,
     skip_cut_precheck: bool = False,
+    allow_hole_collision: bool = False,
 ) -> dict[str, Any]:
     """拉伸/切除。cut=True 时用的是切除配方（Sd=False，两侧同端条件）。
 
@@ -1567,11 +1744,59 @@ def extrude(
     elif end == "up_to_body":
         end_ref_resolved = _resolve_body_ref(doc, ref_input)
     material_precheck = None
+    hole_collision_precheck = None
     mass_before = None
     mass_after = None
     volume_before = None
     precheck_empty_note = None
     restrict_to_requested = False
+    if cut and not skip_cut_precheck and not flip_side:
+        try:
+            hole_collision_precheck = _cut_hole_collision_precheck(
+                doc, profile, spatial_frame, float(depth_mm), end,
+                bool(one_way or is_up_to), bool(requested_reverse), requested_vec)
+        except Exception as exc:  # noqa: BLE001
+            hole_collision_precheck = {
+                "checked": False, "available": False,
+                "reason": "%s: %s" % (type(exc).__name__, str(exc)[:160]),
+                "profileCircles": [], "collisions": [], "blocked": False,
+            }
+        if hole_collision_precheck.get("collisions"):
+            if not allow_hole_collision:
+                _clear_selection(doc)
+                cols = hole_collision_precheck["collisions"]
+                first = cols[0]
+                pc = first.get("profileCircle") or {}
+                ec = first.get("existingCircle") or {}
+                text = "、".join(
+                    "新孔 r=%s@%s 与既有圆边 r=%s@%s 圆心距 %.2f mm（壁距 %.2f mm）"
+                    % ((c.get("profileCircle") or {}).get("radiusMm"),
+                       (c.get("profileCircle") or {}).get("centerSketchMm"),
+                       (c.get("existingCircle") or {}).get("radiusMm"),
+                       (c.get("existingCircle") or {}).get("centerModelMm"),
+                       float(c.get("centerDistanceMm") or 0.0),
+                       float(c.get("wallGapMm") or 0.0))
+                    for c in cols[:4]
+                )
+                err = SwError(
+                    "CUT_HOLE_COLLISION：草图 %s 的新增圆孔与既有圆孔/圆槽边相交或过近"
+                    "（%d 处）：%s。继续切会把孔口打断成非整圆、后续装饰螺纹/孔口标注会失败。"
+                    "请先调整孔位/孔径或改为有意的相贯结构；确属有意相交时传 "
+                    "allow_hole_collision:true 放行。未调用 FeatureCut4。"
+                    % (profile_name or "<未命名>", len(cols), text)
+                )
+                err.data = {
+                    "precheck": "CUT_HOLE_COLLISION",
+                    "sketch": profile_name,
+                    "operation": "cut",
+                    "collisions": cols,
+                    "profileCircles": hole_collision_precheck.get("profileCircles") or [],
+                    "firstCollision": {"profileCircle": pc, "existingCircle": ec},
+                    "suggestedArgs": {"allow_hole_collision": True},
+                    "message": "新增圆孔与既有圆孔/圆槽边相交或过近；调整孔位/孔径，或有意相交时传 allow_hole_collision:true",
+                }
+                raise err
+            hole_collision_precheck["allowedByOverride"] = True
     if cut and not skip_cut_precheck:
         try:
             material_precheck = _cut_material_precheck(
@@ -2208,6 +2433,8 @@ def extrude(
             else ("block_explicit_direction" if direction is not None else "warn"))
     if cut and full_section_guard is not None:
         out["fullSectionGuard"] = full_section_guard
+    if cut and hole_collision_precheck is not None:
+        out["holeCollisionPrecheck"] = hole_collision_precheck
     if cut and volume_before is not None and volume_after is not None:
         out["volumeBeforeMm3"] = round(volume_before, 6)
         out["volumeAfterMm3"] = round(volume_after, 6)
@@ -4440,6 +4667,7 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                     # flip_side：cut 反侧切除（FeatureCut4 的第 2 参数 Flip）；兼容 cut 步写 flip
                     flip_side=step_flip_side,
                     skip_cut_precheck=bool(step.get("skip_cut_precheck", False)),
+                    allow_hole_collision=bool(step.get("allow_hole_collision", False)),
                 ))
             elif op == "revolve":
                 created.append(revolve(

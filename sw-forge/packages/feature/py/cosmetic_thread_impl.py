@@ -113,18 +113,106 @@ def run(args, *,
             tip += "当前实体没枚举到圆边（可能没有孔/轴、文档是工程图/草图，或实体被压缩）。"
         raise sw_com.SwError(tip)
 
+    probe = matched
+    if probe is None or probe.get("ambiguous"):
+        try:
+            probe = _match_thread_edge(doc, edge_mm, dia_mm, center_mm=center_mm)
+        except Exception as exc:  # noqa: BLE001
+            log("装饰螺纹失败前圆边探查异常：%s" % exc)
+            probe = None
+
+    def _circle_rows(rows, limit=5):
+        out = []
+        for edge, geom in (rows or [])[:limit]:
+            c = geom.get("centerMm")
+            out.append({
+                "centerMm": [round(float(v), 3) for v in c] if c else None,
+                "radiusMm": (round(float(geom["radiusMm"]), 4)
+                             if geom.get("radiusMm") is not None else None),
+                "closed": geom.get("closed"),
+            })
+        return out
+
+    def _failure_message(reason, extra=None):
+        bits = [
+            "标准=%s(%s) 类型=%r 尺寸=%r 公称直径=%s 终止=%s 深度=%smm 选边方式=%s"
+            % (args.get("standard") if args.get("standard") not in (None, "") else "GB(默认)",
+               int(standard), std_type, size,
+               ("Ø%g mm" % dia_mm) if dia_mm is not None else "未知",
+               int(end_type), depth_mm, selected_via)
+        ]
+        probe_geom = (probe or {}).get("geom") if isinstance(probe, dict) else None
+        if probe_geom:
+            rows = _circle_rows([(None, probe_geom)], 1)
+            row = rows[0]
+            bits.append("选中点最近圆边 r=%s mm 圆心=%s closed=%s"
+                        % (row.get("radiusMm"), row.get("centerMm"), row.get("closed")))
+            if probe_geom.get("closed") is False:
+                bits.append("该圆边不是完整整圆（常见于孔口被相交孔/槽/相贯线打断），"
+                            "装饰螺纹要求完整圆周孔口边；请先修掉相交特征或改选其他孔口圆边")
+        elif isinstance(probe, dict) and probe.get("ambiguous"):
+            bits.append("附近有多条同规格候选圆边，未替用户猜边")
+        try:
+            near = _all_circular_edges(doc)
+            if near:
+                # 只列与输入点/圆心较近的候选，避免把整件圆边全倒出来
+                def _dist(item):
+                    _e, g = item
+                    c = g.get("centerMm")
+                    if c and center_mm:
+                        return sum((float(c[i]) - float(center_mm[i])) ** 2 for i in range(3)) ** 0.5
+                    if c:
+                        return sum((float(c[i]) - edge_mm[i]) ** 2 for i in range(3)) ** 0.5
+                    return 1e9
+                cands = sorted(near, key=_dist)[:5]
+                bits.append("最近候选圆边：" + "；".join(
+                    "r=%s 圆心=%s closed=%s" % (
+                        r.get("radiusMm"), r.get("centerMm"), r.get("closed"))
+                    for r in _circle_rows(cands, 5)))
+        except Exception:  # noqa: BLE001
+            pass
+        if extra:
+            bits.append(extra)
+        return "COSMETIC_THREAD_FAILED：" + reason + "；" + "；".join(bits)
+
+    def _failure_data(reason):
+        geom = (probe or {}).get("geom") if isinstance(probe, dict) else None
+        data = {
+            "reason": reason,
+            "standard": int(standard),
+            "standardType": std_type,
+            "size": size,
+            "diameterMm": round(dia_mm, 3) if dia_mm is not None else None,
+            "endType": int(end_type),
+            "depthMm": depth_mm,
+            "selectedVia": selected_via,
+            "selectedEdgeProbe": ({
+                "centerMm": geom.get("centerMm"),
+                "radiusMm": geom.get("radiusMm"),
+                "closed": geom.get("closed"),
+                "via": probe.get("via"),
+            } if geom else None),
+            "suggestedActions": [
+                "确认选中边是完整整圆孔口；若孔口被相交孔/槽打断，先修掉相交特征或换孔位",
+                "确认尺寸字符串与公称直径一致（如 size=\"M10x1.5\"、diameter_mm=10）",
+            ],
+        }
+        return data
+
     feat = None
     try:
         feat = doc.FeatureManager.InsertCosmeticThread3(
             int(standard), std_type, size, dia_m, int(end_type), depth_mm * MM, note)
     except Exception as exc:  # noqa: BLE001
-        raise sw_com.SwError(
-            "COSMETIC_THREAD_FAILED：InsertCosmeticThread3 抛错（%s）；"
-            "检查标准枚举/尺寸字符串/直径是否合法" % str(exc)[:160]) from exc
+        err = sw_com.SwError(_failure_message(
+            "InsertCosmeticThread3 抛错（%s）" % str(exc)[:160],
+            "检查标准枚举/尺寸字符串/直径是否合法"))
+        err.data = _failure_data("exception")
+        raise err from exc
     if feat is None:
-        raise sw_com.SwError(
-            "COSMETIC_THREAD_FAILED：InsertCosmeticThread3 返回空。"
-            "选中的边必须是圆边（孔口/外圆），标准/尺寸字符串要合法（如 GB + \"M12x1.75\"）。")
+        err = sw_com.SwError(_failure_message("InsertCosmeticThread3 返回空"))
+        err.data = _failure_data("api_returned_null")
+        raise err
 
     name = ""
     kind = ""
@@ -138,15 +226,17 @@ def run(args, *,
         log("装饰螺纹线读类型失败：%s" % exc)
 
     selected_edge = {"via": selected_via}
-    if matched and not matched.get("ambiguous"):
-        g = matched.get("geom") or {}
+    src = probe if isinstance(probe, dict) and not probe.get("ambiguous") else matched
+    if src and not src.get("ambiguous"):
+        g = src.get("geom") or {}
         selected_edge.update({
             "centerMm": g.get("centerMm"),
             "radiusMm": round(g["radiusMm"], 4) if g.get("radiusMm") is not None else None,
-            "distanceMm": (round(matched["distMm"], 4)
-                           if matched.get("distMm") is not None else None),
-            "pointMm": ([round(v, 4) for v in matched["pointMm"]]
-                        if matched.get("pointMm") else None),
+            "closed": g.get("closed"),
+            "distanceMm": (round(src["distMm"], 4)
+                           if src.get("distMm") is not None else None),
+            "pointMm": ([round(v, 4) for v in src["pointMm"]]
+                        if src.get("pointMm") else None),
         })
 
     return {

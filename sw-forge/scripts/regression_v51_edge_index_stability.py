@@ -83,10 +83,12 @@ def test_failure_diagnostics_and_no_stale_index_retry():
     expect(failures[0].get("edge", {}).get("edgeIndex") == 0,
            "edge 应回边索引而非选择序号：%s" % failures[0].get("edge"))
     plan = data.get("singleEdgeRetryPlan") or []
-    expect(plan and all(p.get("requiresFreshPersistentRef") is True for p in plan),
-           "索引重试计划应要求重取 persistent_ref：%s" % plan)
-    expect(all(p.get("suggestedArgs") is None for p in plan),
-           "不应再建议直接沿用旧 edge_index：%s" % plan)
+    expect(plan and all(p.get("requiresFreshPersistentRef") is False for p in plan),
+           "失败回滚后应直接把当前边转成 persistent_ref 单边重试参数：%s" % plan)
+    suggested = [((p.get("suggestedArgs") or {}).get("edges") or [{}])[0] for p in plan]
+    expect(all(isinstance(e.get("persistent_ref"), str) and e.get("persistent_ref")
+               and "edge_index" not in e for e in suggested),
+           "重试建议应带 persistent_ref 而不是旧的 edge_index：%s" % plan)
     expect("边长=10.00mm" in str(err) and "边索引0" in str(err),
            "错误消息应带边身份（索引/边长/中点）：%s" % str(err))
 

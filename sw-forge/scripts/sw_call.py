@@ -320,6 +320,7 @@ def main(argv=None):
     parser.add_argument("--max-chars", type=int, default=6000,
                         help="每项输出 JSON 最多字符数，0=完整输出；默认 6000")
     parser.add_argument("--quiet", action="store_true", help="只输出 JSON，不输出 === 标题行")
+    parser.add_argument("--out", help="把完整（不截断）结果逐行 JSONL 写到该文件；stdout 仍按 --max-chars 截断")
     cli = parser.parse_args(argv)
     try:
         payload = _load_payload(cli)
@@ -340,6 +341,15 @@ def main(argv=None):
             print(json.dumps(got, ensure_ascii=False))
             return 1
         lease_token = got["data"]["token"]
+    out_fh = None
+    if cli.out:
+        try:
+            target = Path(cli.out).expanduser().resolve()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            out_fh = target.open("w", encoding="utf-8", newline="\n")
+        except Exception as exc:
+            sys.stderr.write("无法写 --out 文件: %s\n" % exc)
+            return 2
     try:
         for i, item in enumerate(items):
             op_name = item["op"]
@@ -353,7 +363,13 @@ def main(argv=None):
                 failed += 1
             if not cli.quiet:
                 print("=== %d %s ok=%s code=%s" % (i, op_name, ok, res.get("code")))
-            text = json.dumps(res, ensure_ascii=False)
+            full_text = json.dumps(res, ensure_ascii=False)
+            if out_fh is not None:
+                out_fh.write(json.dumps(
+                    {"index": i, "op": op_name, "ok": ok, "result": res},
+                    ensure_ascii=False) + "\n")
+                out_fh.flush()
+            text = full_text
             if cli.max_chars and len(text) > cli.max_chars:
                 text = text[:cli.max_chars] + " …[truncated %d chars]" % (len(text) - cli.max_chars)
             print(text)
@@ -361,6 +377,11 @@ def main(argv=None):
             if not ok and not item.get("allow_fail") and not cli.continue_on_error:
                 break
     finally:
+        if out_fh is not None:
+            try:
+                out_fh.close()
+            except Exception:  # noqa: BLE001
+                pass
         if lease_token:
             try:
                 lease_release(lease_token, base_url=base)
