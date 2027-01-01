@@ -1034,4 +1034,4 @@ def drawing_tech_requirements(args):
         drawing_tech_impl=drawing_tech_impl,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=e5d579ca impl=packages/drawing/py/drawing_tech_requirements_impl.py=91ff5154 deps=939d1032
+    # 2027-01-01 已进行优化 fp=e5d579ca impl=packages/drawing/py/drawing_tech_requirements_impl.py=64f051d1 deps=939d1032
