@@ -42,6 +42,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1368,6 +1369,73 @@ class BridgeServer(ThreadingHTTPServer):
         super().server_bind()
 
 
+_BRIDGE_LOCK_FH = None
+
+
+def _acquire_bridge_single_instance_lock():
+    """同一台机器只允许一个 sw-bridge 进程持有 COM 串行权。
+
+    SolidWorks 是单实例服务；源码 junction 与运行副本各起一个 daemon 时，两个子进程
+    会同时切活动文档/改模型（2027-01-01 实测：motion list 被另一个桥的 sketch_face/build
+    切走活动文档，耗时 85s 并回全 0 特征计数）。锁放在共享 EVENTS_DIR，进程退出即释放。
+    """
+    global _BRIDGE_LOCK_FH
+    if _BRIDGE_LOCK_FH is not None:
+        return True, ""
+    lock_path = EVENTS_DIR / ".sw-bridge.lock"
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o666)
+    except OSError as exc:
+        return False, "无法创建单实例锁 %s：%s" % (lock_path, exc)
+    fh = os.fdopen(fd, "r+b", buffering=0)
+    try:
+        fh.seek(0)
+        if fh.read(1) == b"":
+            fh.write(b"\n")
+            fh.flush()
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        try:
+            fh.close()
+        except OSError:
+            pass
+        return False, "已有 sw-bridge 持有单实例锁 %s（%s）" % (lock_path, exc)
+    _BRIDGE_LOCK_FH = fh
+    return True, ""
+
+
+def _bridge_on_port(port, timeout=0.35):
+    """轻量探测端口上是不是已有本桥；不是桥/超时都返回 None。"""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d/health" % int(port), timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001
+        return None
+    info = data.get("data") if isinstance(data, dict) else None
+    if isinstance(data, dict) and data.get("ok") and isinstance(info, dict) and info.get("daemon") == "up":
+        return {"port": int(info.get("port") or port), "pid": info.get("pid")}
+    return None
+
+
+def _existing_bridge_info(cands):
+    seen = set()
+    for port in list(cands) + list(range(47901, 47911)):
+        if port in seen:
+            continue
+        seen.add(port)
+        hit = _bridge_on_port(port)
+        if hit:
+            return hit
+    return None
+
+
 def _bind(cands):
     """按候选端口逐个试绑。显式 SW_BRIDGE_PORT 时只有 1 个候选，失败直接报错（不猜）。"""
     last = None
@@ -1385,6 +1453,22 @@ def main():
         print("找不到 %s\n用 SW_FORGE_PY_DIR 指到 sw-forge/packages/core/py" % (PY_DIR / "forge_server.py"),
               file=sys.stderr)
         return 2
+    existing = _existing_bridge_info(PORT_CANDIDATES)
+    if existing is not None:
+        msg = ("拒绝启动第二个 sw-bridge：SolidWorks 单实例只允许一个桥，已有桥在 "
+               "127.0.0.1:%s 运行（child pid=%s）。直接使用现有桥；要重启先关闭旧桥（sw.ps1 -Down）。"
+               % (existing.get("port"), existing.get("pid")))
+        print(msg, file=sys.stderr, flush=True)
+        event("daemon_refused", reason="existing_bridge", active=existing,
+              portFile=str(PORT_FILE))
+        return 3
+    locked, lock_msg = _acquire_bridge_single_instance_lock()
+    if not locked:
+        print("拒绝启动第二个 sw-bridge：%s；SolidWorks 单实例只允许一个桥。" % lock_msg,
+              file=sys.stderr, flush=True)
+        event("daemon_refused", reason="single_instance_lock",
+              lockFile=str(EVENTS_DIR / ".sw-bridge.lock"), portFile=str(PORT_FILE))
+        return 3
     srv, BOUND_PORT = _bind(PORT_CANDIDATES)
     try:                       # 让 sw.ps1 / 第三方脚本知道实际端口，不必猜
         PORT_FILE.write_text(str(BOUND_PORT), encoding="utf-8")
