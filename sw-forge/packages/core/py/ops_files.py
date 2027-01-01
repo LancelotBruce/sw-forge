@@ -52,6 +52,10 @@ _FILE_INDEX_BOUNDARY = (
     "文件系统级索引（路径/后缀/类型/大小/mtime），不连 SW、不解析 SolidWorks 文档内部元数据；"
     "cad_docs 的文档库清单角色由 file_index 承担，文档内部单位/材质/配置/更新摘要走 status / inspect / units。"
 )
+_FILE_INDEX_META = {
+    "metadataScope": "filesystem",
+    "metadataBoundary": _FILE_INDEX_BOUNDARY,
+}
 
 
 def op(func):
@@ -284,8 +288,7 @@ def file_index(args):
             "byKind": _by_kind(res["entries"]),
             "entries": res["entries"],
             "indexFile": index_file,
-            "metadataScope": "filesystem",
-            "metadataBoundary": _FILE_INDEX_BOUNDARY,
+            **_FILE_INDEX_META,
             "note": "只读扫描；未修改/移动任何文件。仅文件系统元数据，不含 SW 文档内部单位/材质/配置。",
         }
 
@@ -297,8 +300,7 @@ def file_index(args):
             "version": 1,
             "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
             "generatedTs": time.time(),
-            "metadataScope": "filesystem",
-            "metadataBoundary": _FILE_INDEX_BOUNDARY,
+            **_FILE_INDEX_META,
             "root": root,
             "recursive": recursive,
             "includeHidden": include_hidden,
@@ -311,9 +313,10 @@ def file_index(args):
             "entries": res["entries"],
         }
         _atomic_json(index_file, payload)
-        shown_entries = res["entries"] if (not query) else [
+        q = query.lower()
+        shown_entries = res["entries"] if not q else [
             row for row in res["entries"]
-            if query.lower() in row["name"].lower() or query.lower() in row["rel"].lower()
+            if q in row["name"].lower() or q in row["rel"].lower()
         ]
         shown_limit = _parse_limit(args.get("show"), _DEFAULT_LIMIT)
         shown = shown_entries[:shown_limit]
@@ -330,8 +333,7 @@ def file_index(args):
             "truncated": res["truncated"],
             "byKind": payload["byKind"],
             "entries": shown,
-            "metadataScope": "filesystem",
-            "metadataBoundary": _FILE_INDEX_BOUNDARY,
+            **_FILE_INDEX_META,
             "note": "索引已原子写入；源文件未改动。仅文件系统元数据，不含 SW 文档内部单位/材质/配置。",
         }
 
@@ -348,8 +350,7 @@ def file_index(args):
             "shown": 0,
             "byKind": {},
             "entries": [],
-            "metadataScope": "filesystem",
-            "metadataBoundary": _FILE_INDEX_BOUNDARY,
+            **_FILE_INDEX_META,
             "note": "索引尚不存在，请先调用 action=refresh。",
         }
     try:
@@ -387,10 +388,10 @@ def file_index(args):
         "truncated": len(matched) > len(shown) or bool(payload.get("truncated")),
         "byKind": _by_kind(shown),
         "entries": shown,
-        "metadataScope": "filesystem",
-        "metadataBoundary": _FILE_INDEX_BOUNDARY,
+        **_FILE_INDEX_META,
         "note": "只读读取索引；源文件未改动。仅文件系统元数据，不含 SW 文档内部单位/材质/配置。",
     }
+    # 2027-01-01 已进行优化 fp=b94b2314
 
 
 _RENAME_ALLOWED = {
@@ -457,8 +458,6 @@ def file_rename(args):
     if raw_new:
         if any(ch in raw_new for ch in ("/", "\\")) or raw_new in (".", ".."):
             _bad("newName 只能是文件名，不能带路径分隔符；要换目录请用 target")
-        if raw_new in (".", "..") or raw_new.strip() == "":
-            _bad("newName 不能为空或 . / ..")
         target = _expand(os.path.join(os.path.dirname(source), raw_new))
     elif raw_target:
         target = _expand(raw_target)
@@ -547,6 +546,7 @@ def file_rename(args):
         "note": "已重命名磁盘文件；若 SolidWorks 中仍打开旧件，请关闭后重新打开新路径。索引如已缓存，请记得 refresh。",
     })
     return planned
+    # 2027-01-01 已进行优化 fp=0bfb2e5f
 
 
 _FOLDER_ALLOWED = {

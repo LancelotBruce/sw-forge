@@ -1379,14 +1379,14 @@ def drawing(args):
     # T41：自动切幅/降比例只在"纯自动布局"下有意义——用户显式给了 layout 坐标时，
     # 换幅面后那些坐标就不再成立，索性不自动换，按原策略阻断并回建议。
     _auto_paper_raw = args.get("autoSwitchPaper", args.get("auto_switch_paper"))
-    if _auto_paper_raw is None:
-        # 2026-12-29 版式预检默认：多视图纯自动布局时，若 A4 等幅面放不下/压
-        # 标题栏，直接按建议自动升幅或降比例重出一次（原来必须显式开）。
-        auto_paper = bool(len(views) > 1 and not args.get("layout"))
-    else:
-        auto_paper = bool(_auto_paper_raw)
     if args.get("layout"):
         auto_paper = False
+    elif _auto_paper_raw is None:
+        # 2026-12-29 版式预检默认：多视图纯自动布局时，若 A4 等幅面放不下/压
+        # 标题栏，直接按建议自动升幅或降比例重出一次（原来必须显式开）。
+        auto_paper = len(views) > 1
+    else:
+        auto_paper = bool(_auto_paper_raw)
     model = _resolve_drawing_model(sw, args, save_path)
     paper = str(args.get("paper") or "a4")
     auto_layout = args.get("autoLayout")
@@ -1431,21 +1431,24 @@ def drawing(args):
             layout_guard=_guard,
         )
 
-    result = _build(paper, current_scale)
     # T41：布局超限/标题栏碰撞时给可执行建议，写回 autoLayout 顶层便于直接消费。
-    try:
-        advice = drawing_layout_fit.advise_drawing_result(result)
-    except Exception as exc:  # noqa: BLE001 —— 建议失败不能反过来打断出图回包
-        advice = {"status": "error",
-                  "error": "%s: %s" % (type(exc).__name__, str(exc)[:160])}
-    if advice is not None:
-        layout = result.get("autoLayout")
-        if isinstance(layout, dict):
-            layout["requiredContentMm"] = advice.get("requiredContentMm")
-            layout["paperSuggestion"] = advice.get("paperSuggestion")
-            layout["scaleSuggestion"] = advice.get("scaleSuggestion")
-            layout["fitAdvice"] = advice
-        result["layoutAdvice"] = advice
+    def _apply_advice(res):
+        try:
+            advice = drawing_layout_fit.advise_drawing_result(res)
+        except Exception as exc:  # noqa: BLE001 —— 建议失败不能反过来打断出图回包
+            advice = {"status": "error",
+                      "error": "%s: %s" % (type(exc).__name__, str(exc)[:160])}
+        if advice is not None:
+            layout = res.get("autoLayout")
+            if isinstance(layout, dict):
+                layout["requiredContentMm"] = advice.get("requiredContentMm")
+                layout["paperSuggestion"] = advice.get("paperSuggestion")
+                layout["scaleSuggestion"] = advice.get("scaleSuggestion")
+                layout["fitAdvice"] = advice
+            res["layoutAdvice"] = advice
+        return res
+
+    result = _apply_advice(_build(paper, current_scale))
     # T41 写前阻断：drawing_from_model 在存盘前回调 _guard，命中就把"没存盘"的
     # 出图结果退回来（saved=None、layoutBlocked 带建议），这里改成失败回包，
     # 让模型先改 paper/scale 再出图，避免磁盘上落一张挤成一团的废图。
@@ -1461,20 +1464,7 @@ def drawing(args):
             gone = {"closed": False,
                     "error": "%s: %s" % (type(exc).__name__, str(exc)[:160])}
         switched["discarded"] = gone
-        result = _build(switched["to"]["paper"], switched["to"]["scale"])
-        try:
-            advice2 = drawing_layout_fit.advise_drawing_result(result)
-        except Exception as exc:  # noqa: BLE001
-            advice2 = {"status": "error",
-                       "error": "%s: %s" % (type(exc).__name__, str(exc)[:160])}
-        if advice2 is not None:
-            layout = result.get("autoLayout")
-            if isinstance(layout, dict):
-                layout["requiredContentMm"] = advice2.get("requiredContentMm")
-                layout["paperSuggestion"] = advice2.get("paperSuggestion")
-                layout["scaleSuggestion"] = advice2.get("scaleSuggestion")
-                layout["fitAdvice"] = advice2
-            result["layoutAdvice"] = advice2
+        result = _apply_advice(_build(switched["to"]["paper"], switched["to"]["scale"]))
         result["autoSwitchPaper"] = switched
         blocked = result.get("layoutBlocked")
     if isinstance(blocked, dict) and blocked.get("blocked"):
@@ -1500,6 +1490,7 @@ def drawing(args):
             err.data["autoSwitchPaper"] = switched
         raise err
     return result
+    # 2027-01-01 已进行优化 fp=63bfe65a
 
 
 # ---------------------------------------------------------------- P10 永久删文档

@@ -384,14 +384,19 @@ def drawing_dimension(args):
     if items is not None:
         if not isinstance(items, list) or not items:
             raise sw_com.SwError("BAD_REQUEST：items 必须是非空数组")
+    view_name = str(args.get("view") or "")
+    kind = str(args.get("kind") or "auto")
+    tol_mm = float(args.get("tolMm") if args.get("tolMm") is not None
+                   else args.get("tol_mm", 0.05))
+    font_name = str(args.get("fontName") or args.get("font_name") or "Arial")
+    if items is not None:
         return sw_com.drawing_dimension_batch(
             drw,
             items,
-            view_name=str(args.get("view") or ""),
-            kind=str(args.get("kind") or "auto"),
-            tol_mm=float(args.get("tolMm") if args.get("tolMm") is not None
-                         else args.get("tol_mm", 0.05)),
-            font_name=str(args.get("fontName") or args.get("font_name") or "Arial"),
+            view_name=view_name,
+            kind=kind,
+            tol_mm=tol_mm,
+            font_name=font_name,
             stop_on_error=bool(args.get("stopOnError") if args.get("stopOnError") is not None
                                else args.get("stop_on_error", False)),
             app=sw,
@@ -400,23 +405,23 @@ def drawing_dimension(args):
         drw,
         a=args.get("a"),
         b=args.get("b"),
-        kind=str(args.get("kind") or "auto"),
+        kind=kind,
         text_mm=args.get("textMm") or args.get("text_mm"),
         # 2026-12-14 修：SKILL.md 与题面里写的是 snake_case（expect_mm / tol_mm），
         # 代码原来只认驼峰，传了 expect_mm 会被静默丢掉（回包 expectMm=null,
         # expectationApplied=false），自检等于没做。#4 手轮那 4 条尺寸全中这招。
         expect_mm=(args.get("expectMm") if args.get("expectMm") is not None
                    else args.get("expect_mm")),
-        tol_mm=float(args.get("tolMm") if args.get("tolMm") is not None
-                     else args.get("tol_mm", 0.05)),
-        view_name=str(args.get("view") or ""),
+        tol_mm=tol_mm,
+        view_name=view_name,
         app=sw,
         offset_mm=args.get("offsetMm"),
         prefix=args.get("prefix"),
         suffix=args.get("suffix"),
         text=args.get("text"),
-        font_name=str(args.get("fontName") or args.get("font_name") or "Arial"),
+        font_name=font_name,
     )
+    # 2027-01-01 已进行优化 fp=ff179694
 
 
 @op
