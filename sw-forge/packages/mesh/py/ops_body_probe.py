@@ -80,13 +80,8 @@ def body_isolate(args):
     """只显示/隐藏指定 Body（按索引或名称片段）；action=only/hide/show/all/list。"""
     doc = _target_doc(_sw(args), args)
     action = str(args.get("action") or "only").strip().lower()
-    selector = args.get("bodies")
-    if selector is None:
-        selector = args.get("bodyFilter")
-    if selector is None:
-        selector = args.get("body")
-    if selector is None:
-        selector = args.get("select")
+    selector = next((args.get(k) for k in ("bodies", "bodyFilter", "body", "select")
+                     if args.get(k) is not None), None)
     manifest = body_probe.body_manifest(doc)
     if action in ("list", "state", "status"):
         return {
@@ -94,10 +89,7 @@ def body_isolate(args):
             "op": "body_isolate",
             "doc": sw_com.doc_title(doc),
             "action": "list",
-            "bodyCount": manifest["bodyCount"],
-            "bodies": manifest["bodies"],
-            "overlapPairs": manifest["overlapPairs"],
-            "summaryHint": manifest["summaryHint"],
+            **{k: manifest[k] for k in ("bodyCount", "bodies", "overlapPairs", "summaryHint")},
         }
     if action not in ("only", "hide", "show", "all"):
         raise sw_com.SwError("BAD_REQUEST：action 只能是 only/hide/show/all/list")
@@ -136,12 +128,10 @@ def body_isolate(args):
         "requested": selector,
         "selectedIndices": selected_indices,
         "changedCount": changed,
-        "bodyCount": after["bodyCount"],
-        "bodies": after["bodies"],
-        "overlapPairs": after["overlapPairs"],
-        "summaryHint": after["summaryHint"],
+        **{k: after[k] for k in ("bodyCount", "bodies", "overlapPairs", "summaryHint")},
         "note": "body_isolate 会保留显示态直到再次调用（show/all 恢复）；测量类 op 的 bodyFilter 会自动隔离并在结束后恢复。",
     }
+    # 2027-01-01 已进行优化 fp=9935426f
 
 
 # ---------------------------------------------------------------- probe_fit / ray_fit

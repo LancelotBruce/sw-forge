@@ -226,15 +226,20 @@ def _stl_stats(facets, fmt):
     }
 
 
-# ------------------------------------------------------------ 四个操作
-
-def mesh_import(args):
-    """导入 STL。先设偏好再 LoadFile4，偏好决定它变成哪种体、按什么单位。"""
+def _stl_path(args):
     path = _abs_path(_need(args, "path"))
     if not os.path.isfile(path):
         raise sw_com.SwError("FILE_NOT_FOUND：文件不存在 %s" % path)
     if os.path.splitext(path)[1].lower() != ".stl":
         raise sw_com.SwError("BAD_REQUEST：这个工具只接 .stl，收到 %s" % os.path.splitext(path)[1])
+    return path
+
+
+# ------------------------------------------------------------ 四个操作
+
+def mesh_import(args):
+    """导入 STL。先设偏好再 LoadFile4，偏好决定它变成哪种体、按什么单位。"""
+    path = _stl_path(args)
 
     model_type = MODEL_TYPES.get(str(sw_com.arg(args, "modelType") or "solid"), 2)
     unit = UNITS.get(str(args.get("unit") or "mm"), 0)
@@ -324,7 +329,7 @@ def mesh_import(args):
         notes.append("网格体没有 Face/Edge 拓扑，圆角打孔抽壳对它无效；要动形状先 sw_mesh_to_surface")
     data["note"] = "；".join(notes)
     return data
-    # 2027-01-01 已进行优化 fp=3895f7e4
+    # 2027-01-01 已进行优化 fp=a9c28eb0
 
 
 def mesh_info(args):
@@ -335,11 +340,7 @@ def mesh_info(args):
 
     SW 连接是可选的：没开 SW 或没活动文档时，只返回 STL 自身的统计，solidBodies/solidBox 缺失。
     """
-    path = _abs_path(_need(args, "path"))
-    if not os.path.isfile(path):
-        raise sw_com.SwError("FILE_NOT_FOUND：文件不存在 %s" % path)
-    if os.path.splitext(path)[1].lower() != ".stl":
-        raise sw_com.SwError("BAD_REQUEST：这个工具只接 .stl，收到 %s" % os.path.splitext(path)[1])
+    path = _stl_path(args)
 
     stl = _parse_stl(path)
 
@@ -364,6 +365,7 @@ def mesh_info(args):
         log("mesh_info SW 部分跳过: %s" % exc)
 
     return data
+    # 2027-01-01 已进行优化 fp=c7c11a58
 
 
 def mesh_to_surface(args):
@@ -387,11 +389,7 @@ def mesh_compare(args):
     网格盒直接解 STL 文件（纯 Python，不依赖 SW 导入行为）；
     实体盒从活动文档的实体体取。两边一比就完事。
     """
-    path = _abs_path(_need(args, "path"))
-    if not os.path.isfile(path):
-        raise sw_com.SwError("FILE_NOT_FOUND：文件不存在 %s" % path)
-    if os.path.splitext(path)[1].lower() != ".stl":
-        raise sw_com.SwError("BAD_REQUEST：这个工具只接 .stl，收到 %s" % os.path.splitext(path)[1])
+    path = _stl_path(args)
     tolerance = float(args.get("tolerance") or 0.5)
 
     stl = _parse_stl(path)
@@ -423,6 +421,7 @@ def mesh_compare(args):
         "tolerance": tolerance,
         "withinTolerance": all(abs(d) <= tolerance for d in delta),
     }
+    # 2027-01-01 已进行优化 fp=ba3b8c67
 
 
 OPS = {

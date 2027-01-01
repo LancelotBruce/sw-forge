@@ -776,16 +776,13 @@ def doc_tree(args):
         placed.add(key)
         state["visited"] += 1
 
-        if type_name in skip_types:
-            # 文件夹节点不展示，但里面的真实特征提上来
-            out = []
-            for sub in _sub_features(feat):
-                out.extend(build_feature(sub, depth))
-            return out
-
+        child_depth = depth if type_name in skip_types else depth + 1
         children = []
         for sub in _sub_features(feat):
-            children.extend(build_feature(sub, depth + 1))
+            children.extend(build_feature(sub, child_depth))
+        if type_name in skip_types:
+            # 文件夹节点不展示，但里面的真实特征提上来
+            return children
 
         kind = "sketch" if "Profile" in type_name else "feature"
         node = {
@@ -819,6 +816,7 @@ def doc_tree(args):
         "truncated": bool(state["truncated"]),
         "readAt": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
+    # 2027-01-01 已进行优化 fp=c7f2f2ad
 
 _TREE_HYGIENE_LIMITS = {
     "customPlanes": 5,

@@ -20,6 +20,7 @@
 状态：0.1.0 未实机验证。
 """
 
+import contextlib
 import os
 
 import sw_com
@@ -559,19 +560,26 @@ def _tol_mm(target_mm):
 
 # ------------------------------------------------------------ 五个操作
 
-def param_list(args):
-    sw = _sw(args)
-    ctx = _target_context(sw, args)
-    doc = ctx["doc"]
-    restore = ctx.get("restore")
+@contextlib.contextmanager
+def _restore_active(ctx):
     try:
-        return _param_list_target(sw, ctx, args, doc)
+        yield
     finally:
+        restore = ctx.get("restore")
         if restore is not None:
             try:
                 sw_com._activate_doc(restore, ctx["assembly"]["title"])
             except Exception as exc:  # noqa: BLE001
                 log("还原活动装配体失败: %s" % exc)
+
+
+def param_list(args):
+    sw = _sw(args)
+    ctx = _target_context(sw, args)
+    doc = ctx["doc"]
+    with _restore_active(ctx):
+        return _param_list_target(sw, ctx, args, doc)
+    # 2027-01-01 已进行优化 fp=1a54eb18
 
 
 def _param_list_target(sw, ctx, args, doc):
@@ -617,15 +625,9 @@ def param_set(args):
     sw = _sw(args)
     ctx = _target_context(sw, args)
     doc = ctx["doc"]
-    restore = ctx.get("restore")
-    try:
+    with _restore_active(ctx):
         return _param_set_target(args, ctx, doc)
-    finally:
-        if restore is not None:
-            try:
-                sw_com._activate_doc(restore, ctx["assembly"]["title"])
-            except Exception as exc:  # noqa: BLE001
-                log("还原活动装配体失败: %s" % exc)
+    # 2027-01-01 已进行优化 fp=bd2117ee
 
 
 def _param_set_target(args, ctx, doc):
@@ -734,6 +736,18 @@ def _param_set_target(args, ctx, doc):
         })
 
     failure = None
+
+    def fail_entry(entry, res, cfg, error, stage=None):
+        item = {
+            "entry": entry,
+            "name": res["name"] if res is not None else "",
+            "config": (cfg or active or "") if res is not None else "",
+            "error": error,
+        }
+        if stage:
+            item["stage"] = stage
+        return item
+
     written = []
     for entry in prepared:
         res = entry["result"]
@@ -745,24 +759,14 @@ def _param_set_target(args, ctx, doc):
                 sw_com.write_dim_config_si(entry["dim"], entry["target_si"], cfg)
             except Exception as exc:  # noqa: BLE001
                 p["error"] = "写入失败: %s" % exc
-                failure = {
-                    "entry": entry,
-                    "name": res["name"],
-                    "config": cfg or active or "",
-                    "error": p["error"],
-                }
+                failure = fail_entry(entry, res, cfg, p["error"])
                 break
             try:
                 after_si = sw_com.read_dim_config_si(entry["dim"], cfg, active)
                 after_mm = after_si * 1000.0
             except Exception as exc:  # noqa: BLE001
                 p["error"] = "写后回读失败: %s" % exc
-                failure = {
-                    "entry": entry,
-                    "name": res["name"],
-                    "config": cfg or active or "",
-                    "error": p["error"],
-                }
+                failure = fail_entry(entry, res, cfg, p["error"])
                 break
             p["afterMm"] = after_mm
             cfg_ok = abs(after_mm - entry["target_mm"]) <= _tol_mm(entry["target_mm"])
@@ -770,12 +774,7 @@ def _param_set_target(args, ctx, doc):
             if not cfg_ok:
                 p["error"] = "写进去 %s，读回来 %s，对不上" % (
                     entry["target_mm"], after_mm)
-                failure = {
-                    "entry": entry,
-                    "name": res["name"],
-                    "config": cfg or active or "",
-                    "error": p["error"],
-                }
+                failure = fail_entry(entry, res, cfg, p["error"])
                 break
             p["error"] = None
         if failure:
@@ -794,13 +793,8 @@ def _param_set_target(args, ctx, doc):
         try:
             sw_com._value(doc, "EditRebuild3")
         except Exception as exc:  # noqa: BLE001
-            failure = {
-                "entry": None,
-                "name": "",
-                "config": "",
-                "error": "EditRebuild3 失败: %s" % exc,
-                "stage": "rebuild",
-            }
+            failure = fail_entry(
+                None, None, "", "EditRebuild3 失败: %s" % exc, stage="rebuild")
 
     if failure is None:
         # 重建后再逐配置复核一次，避免方程式/重建把某一配置的值改掉
@@ -814,12 +808,7 @@ def _param_set_target(args, ctx, doc):
                 except Exception as exc:  # noqa: BLE001
                     p["ok"] = False
                     p["error"] = "重建后回读失败: %s" % exc
-                    failure = {
-                        "entry": entry,
-                        "name": res["name"],
-                        "config": cfg or active or "",
-                        "error": p["error"],
-                    }
+                    failure = fail_entry(entry, res, cfg, p["error"])
                     break
                 p["afterMm"] = after_mm
                 cfg_ok = abs(after_mm - entry["target_mm"]) <= _tol_mm(entry["target_mm"])
@@ -827,12 +816,7 @@ def _param_set_target(args, ctx, doc):
                 p["error"] = None if cfg_ok else "写进去 %s，重建后读回 %s，对不上" % (
                     entry["target_mm"], after_mm)
                 if not cfg_ok:
-                    failure = {
-                        "entry": entry,
-                        "name": res["name"],
-                        "config": cfg or active or "",
-                        "error": p["error"],
-                    }
+                    failure = fail_entry(entry, res, cfg, p["error"])
                     break
             if failure:
                 break
@@ -842,13 +826,9 @@ def _param_set_target(args, ctx, doc):
         # 写入+重建+复核都通过后再落盘；保存失败按同一套回滚恢复内存值
         save_info = _save_target(doc)
         if not save_info.get("ok"):
-            failure = {
-                "entry": None,
-                "name": "",
-                "config": "",
-                "error": "保存目标文档失败: %s" % save_info.get("error"),
-                "stage": "save",
-            }
+            failure = fail_entry(
+                None, None, "", "保存目标文档失败: %s" % save_info.get("error"),
+                stage="save")
 
     if failure is not None:
         rollback_failed = []
