@@ -200,6 +200,15 @@ def _model_path(args, drw):
     return None
 
 
+def _annotation_args(args):
+    return {
+        "action": str(args.get("action") or "add"), "name": str(args.get("name") or ""),
+        "names": args.get("names"), "target": args.get("target"),
+        "view_name": str(args.get("view") or ""),
+        "position_mm": args.get("positionMm", args.get("position_mm")),
+    }
+
+
 @op
 def drawing_title(args):
     """复位图纸比例并写标题栏「名称/代号/材料」。
@@ -573,17 +582,13 @@ def drawing_roughness(args):
     drw = _target_doc(sw, args)
     return sw_com.drawing_roughness(
         drw,
-        action=str(args.get("action") or "add"),
-        name=str(args.get("name") or ""),
-        names=args.get("names"),
+        **_annotation_args(args),
         ra=args.get("ra"),
         text=str(args.get("text") or ""),
         symbol_type=args.get("symbolType", args.get("symbol_type", "machining")),
-        target=args.get("target"),
-        view_name=str(args.get("view") or ""),
-        position_mm=args.get("positionMm", args.get("position_mm")),
         offset_mm=args.get("offsetMm", args.get("offset_mm")),
     )
+    # 2027-01-01 已进行优化 fp=39dfaf20
 
 
 @op
@@ -604,15 +609,11 @@ def drawing_datum(args):
     drw = _target_doc(sw, args)
     return sw_com.drawing_datum(
         drw,
-        action=str(args.get("action") or "add"),
-        name=str(args.get("name") or ""),
-        names=args.get("names"),
+        **_annotation_args(args),
         label=args.get("label", "A"),
-        target=args.get("target"),
-        view_name=str(args.get("view") or ""),
-        position_mm=args.get("positionMm", args.get("position_mm")),
         display_style=args.get("displayStyle", args.get("display_style")) or "",
     )
+    # 2027-01-01 已进行优化 fp=aa19595b
 
 
 @op
@@ -636,18 +637,14 @@ def drawing_gtol(args):
     drw = _target_doc(sw, args)
     return sw_com.drawing_gtol(
         drw,
-        action=str(args.get("action") or "add"),
-        name=str(args.get("name") or ""),
-        names=args.get("names"),
+        **_annotation_args(args),
         characteristic=str(args.get("characteristic") or ""),
         tolerance=args.get("tolerance"),
         diameter=bool(args.get("diameter", False)),
         datums=args.get("datums"),
         material_condition=args.get("materialCondition", args.get("material_condition")),
-        target=args.get("target"),
-        view_name=str(args.get("view") or ""),
-        position_mm=args.get("positionMm", args.get("position_mm")),
     )
+    # 2027-01-01 已进行优化 fp=1f79933c
 
 
 @op

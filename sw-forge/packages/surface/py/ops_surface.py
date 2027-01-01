@@ -90,12 +90,12 @@ def _select_first(ext, name, kinds, mark, append=False, doc=None):
     return False, ""
 
 
-def _select_sketch_loose(doc, sketch, error):
+def _select_sketch_loose(doc, sketch, error, mark=0, try_id=True):
     ext = doc.Extension
     sw_com._clear_selection(doc)
-    ok = _select(ext, sketch, "SKETCH", 0, False)
+    ok = _select(ext, sketch, "SKETCH", mark, False) if try_id else False
     if not ok:
-        ok, _ = _select_first(ext, sketch, ["SKETCH"], 0, doc=doc)
+        ok, _ = _select_first(ext, sketch, ["SKETCH"], mark, doc=doc)
     if not ok:
         raise sw_com.SwError(error)
 
@@ -401,14 +401,11 @@ def surf_revolve(args):
         raise sw_com.SwError("BAD_REQUEST：angle 必须大于 0")
 
     ext = doc.Extension
-    sw_com._clear_selection(doc)
-
-    ok, used = _select_first(ext, sketch, ["SKETCH"], 4, doc=doc)
-    if not ok:
-        raise sw_com.SwError(
-            "SELECT_FAILED：选不中草图 %s。特征树里的确切名字要用 sw_forge_mass_properties 查，别凭记忆"
-            % sketch
-        )
+    _select_sketch_loose(
+        doc, sketch,
+        "SELECT_FAILED：选不中草图 %s。特征树里的确切名字要用 sw_forge_mass_properties 查，别凭记忆" % sketch,
+        mark=4, try_id=False,
+    )
 
     axis = str(args.get("axis") or "").strip()
     axis_kind = ""
@@ -431,6 +428,7 @@ def surf_revolve(args):
     detail = "草图 %s mark4%s" % (sketch, "，轴 %s(%s) mark1" % (axis, axis_kind) if axis else "，无轴")
     _fail_feature(feat, "旋转曲面", detail)
     return _report(doc, feat)
+    # 2027-01-01 已进行优化 fp=1246af89
 
 
 def surf_sweep(args):
@@ -1103,11 +1101,7 @@ def surf_thicken(args):
     direction = {"side1": 0, "side2": 1, "both": 2}.get(str(args.get("direction") or "side1"), 0)
 
     sw_com._clear_selection(doc)
-    existing = 0
-    try:
-        existing = int(doc.SelectionManager.GetSelectedObjectCount2(-1) or 0)
-    except Exception:  # noqa: BLE001
-        existing = 0
+    existing = _selection_count(doc)
     if names or existing == 0:
         _select_bodies(doc, names, mark=1)
 
@@ -1131,6 +1125,7 @@ def surf_thicken(args):
             % (args.get("bodies") or "（同上一步）", thickness, args.get("direction") or "side1")
         )
     return _report(doc, feat)
+    # 2027-01-01 已进行优化 fp=210bd42c
 
 
 def surf_planar(args):
