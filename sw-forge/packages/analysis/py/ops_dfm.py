@@ -216,41 +216,39 @@ def _manufacturing(args, process_hint):
         out["material"] = material
     if process_hint:
         out["process"] = process_hint
-    pairs = {
-        "wallThickness": "wallThickness",
-        "buildVolume": "buildVolume",
-        "maxUnsupportedOverhangDeg": "maxUnsupportedOverhangDeg",
-        "subProcess": "subProcess",
-        "minimumWallThickness": "minimumWallThickness",
-        "minimumDrillDiameter": "minimumDrillDiameter",
-        "internalCornerRadius": "internalCornerRadius",
-        "bendRadius": "bendRadius",
-        "kFactor": "kFactor",
-        "kerf": "kerf",
-        "draftAngleDeg": "draftAngleDeg",
-        "ribThickness": "ribThickness",
-        "maxWallThickness": "maxWallThickness",
-        "undercutCount": "undercutCount",
-    }
-    for source_key, target_key in pairs.items():
-        raw = args.get(source_key)
-        if source_key == "buildVolume":
+    keys = (
+        "wallThickness",
+        "buildVolume",
+        "maxUnsupportedOverhangDeg",
+        "subProcess",
+        "minimumWallThickness",
+        "minimumDrillDiameter",
+        "internalCornerRadius",
+        "bendRadius",
+        "kFactor",
+        "kerf",
+        "draftAngleDeg",
+        "ribThickness",
+        "maxWallThickness",
+        "undercutCount",
+    )
+    for key in keys:
+        raw = args.get(key)
+        if key == "buildVolume":
             if isinstance(raw, (list, tuple)) and len(raw) == 3:
                 values = [_number(item) for item in raw]
                 if all(values):
-                    out[target_key] = values
-            continue
-        if source_key == "subProcess":
+                    out[key] = values
+        elif key == "subProcess":
             text = str(raw or "").strip().lower()
             if text:
-                out[target_key] = text
-            continue
-        number = _number(raw)
-        if number is not None:
-            out[target_key] = number
-    if "process" not in out:
-        out.pop("process", None)
+                out[key] = text
+        else:
+            number = _number(raw)
+            if number is not None:
+                out[key] = number
     return out
+    # 2027-01-01 已进行优化 fp=895ce989
 
 
 def _neutral_document(doc, args, info):
@@ -338,12 +336,10 @@ def dfm_review(args):
     doc = _target_doc(sw, args)
 
     process_raw = str(args.get("process") or "").strip()
-    info = {
-        "processHint": process_raw,
-        "process": _engine._normalize_process(process_raw) if process_raw else "",
-    }
-    if not info["process"]:
-        info.pop("process")
+    process = _engine._normalize_process(process_raw) if process_raw else ""
+    info = {"processHint": process_raw}
+    if process:
+        info["process"] = process
 
     document = _neutral_document(doc, args, info)
     t_collect = time.perf_counter()
@@ -355,7 +351,8 @@ def dfm_review(args):
 
     out_dir = _out_dir()
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    doc_path = os.path.join(out_dir, "neutral-%s-%s.json" % (_doc_key(doc).replace(".SLDPRT", ""), stamp))
+    doc_stem = _doc_key(doc).replace(".SLDPRT", "")
+    doc_path = os.path.join(out_dir, "neutral-%s-%s.json" % (doc_stem, stamp))
     with open(doc_path, "w", encoding="utf-8") as handle:
         json.dump(document, handle, ensure_ascii=False, indent=2)
 
@@ -363,7 +360,7 @@ def dfm_review(args):
     rule_packs = args.get("rule_packs") or args.get("rulePacks") or args.get("rules") or None
     if isinstance(rule_packs, (str, dict)):
         rule_packs = [rule_packs]
-    report_path = os.path.join(out_dir, "dfm-%s-%s.json" % (_doc_key(doc).replace(".SLDPRT", ""), stamp))
+    report_path = os.path.join(out_dir, "dfm-%s-%s.json" % (doc_stem, stamp))
 
     report = _engine.write_dfm_report(
         doc_path,
@@ -383,6 +380,7 @@ def dfm_review(args):
     info["documentId"] = document["documentId"]
     info["featureCount"] = len(document["features"])
     return {"ok": True, "data": {"collect": info, "report": report}}
+    # 2027-01-01 已进行优化 fp=229ac7f7
 
 
 @op

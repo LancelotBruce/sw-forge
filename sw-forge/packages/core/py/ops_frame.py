@@ -153,11 +153,12 @@ def win_frame(args):
     show 可选 activate:true（默认不抢前台）。
     返回 {ok, action, changed, frame, frames, notes}；frame 为 null 表示没找到 SW 主框架（SW 没开）。
     """
-    unknown = set(args or {}) - {"action", "activate"}
+    args = args or {}
+    unknown = set(args) - {"action", "activate"}
     if unknown:
         raise SwError("BAD_REQUEST：win_frame 不认识这些参数 %s（只认 action / activate）" % sorted(unknown))
     _need_win32()
-    action = str((args or {}).get("action") or "status").strip().lower()
+    action = str(args.get("action") or "status").strip().lower()
     if action not in ("status", "hide", "show"):
         raise SwError('BAD_REQUEST：win_frame 的 action 只认 "status" / "hide" / "show"，收到 %r' % action)
 
@@ -179,12 +180,8 @@ def win_frame(args):
                 frames_state[str(h)] = {"wasIconic": d["iconic"], "wasMax": d["showCmd"] == win32con.SW_SHOWMAXIMIZED}
                 win32gui.ShowWindow(h, win32con.SW_HIDE)
                 changed = True
-        state["frames"] = frames_state
-        _save_state(state)
-        if not changed:
-            notes.append("主框架本来就是隐藏的（没动）")
     elif action == "show":
-        activate = bool((args or {}).get("activate", False))
+        activate = bool(args.get("activate", False))
         for h in hwnds:
             d = _desc(h)
             if d["visible"]:
@@ -204,10 +201,13 @@ def win_frame(args):
         if state.get("sticky") or frames_state:
             changed = True  # 清掉「粘住」标记也算一次动作
         state["sticky"] = False
-        state["frames"] = {}
+        frames_state = {}
+    if action in ("hide", "show"):
+        state["frames"] = frames_state
         _save_state(state)
         if not changed:
-            notes.append("主框架本来就可见（没动）")
+            notes.append("主框架本来就是隐藏的（没动）" if action == "hide"
+                         else "主框架本来就可见（没动）")
 
     frames = [_desc(h) for h in hwnds]
     frame = frames[0]
@@ -216,6 +216,7 @@ def win_frame(args):
     if action == "show" and not frame["visible"]:
         notes.append("恢复没生效：主框架仍隐藏")
     return {"ok": True, "action": action, "changed": changed, "frame": frame, "frames": frames, "notes": notes}
+    # 2027-01-01 已进行优化 fp=e86e119d
 
 
 def sticky_rehide() -> bool:

@@ -1395,13 +1395,9 @@ def diag_clear(args):
         "path": path,
         "clean": bool(res["clean"]),
         "cleared": bool(res["facesWithOverrideBefore"] or res["bodiesWithOverrideBefore"]),
-        "facesTotal": res["facesTotal"],
-        "bodiesTotal": res["bodiesTotal"],
-        "facesWithOverrideBefore": res["facesWithOverrideBefore"],
-        "bodiesWithOverrideBefore": res["bodiesWithOverrideBefore"],
-        "remainingFaces": res["remainingFaces"],
-        "remainingBodies": res["remainingBodies"],
-        "remainingOverrideCount": res["remainingOverrideCount"],
+        **{key: res[key] for key in (
+            "facesTotal", "bodiesTotal", "facesWithOverrideBefore", "bodiesWithOverrideBefore",
+            "remainingFaces", "remainingBodies", "remainingOverrideCount")},
         "stateCleared": had_state,
         "stateFile": state_path,
         "active": False,
@@ -1421,3 +1417,4 @@ def diag_clear(args):
     if warnings:
         out["warning"] = "；".join(warnings)
     return out
+    # 2027-01-01 已进行优化 fp=59615c25

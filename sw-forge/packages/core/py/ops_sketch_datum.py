@@ -221,26 +221,26 @@ def ref_geometry(args):
                 result["toggles"][key] = sw_com.view_display_toggle(sw, key)
         return result
 
-    if action in ("hide", "show", "set"):
-        want = {}
-        for key in kinds:
-            if key not in sw_com.VIEW_PREF_TOGGLES:
-                continue
-            if action == "hide":
-                want[key] = False
-            elif action == "show":
-                want[key] = True
-            elif key in args:
-                want[key] = bool(args[key])
-        result["changed"] = sw_com.set_ref_geometry(sw, want)
-        try:
-            doc = _target_doc(sw, args)
-            sw_com._value(doc, "GraphicsRedraw2")
-        except Exception:  # noqa: BLE001
-            pass
-        return result
-
-    raise sw_com.SwError("BAD_REQUEST：action 只支持 status/hide/show/set")
+    if action not in ("hide", "show", "set"):
+        raise sw_com.SwError("BAD_REQUEST：action 只支持 status/hide/show/set")
+    want = {}
+    for key in kinds:
+        if key not in sw_com.VIEW_PREF_TOGGLES:
+            continue
+        if action == "hide":
+            want[key] = False
+        elif action == "show":
+            want[key] = True
+        elif key in args:
+            want[key] = bool(args[key])
+    result["changed"] = sw_com.set_ref_geometry(sw, want)
+    try:
+        doc = _target_doc(sw, args)
+        sw_com._value(doc, "GraphicsRedraw2")
+    except Exception:  # noqa: BLE001
+        pass
+    return result
+    # 2027-01-01 已进行优化 fp=dd337e33
 
 @op
 def sketch_lengths(args):
