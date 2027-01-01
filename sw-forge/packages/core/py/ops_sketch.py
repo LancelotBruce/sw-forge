@@ -52,7 +52,6 @@ import time
 
 import sw_com
 from sw_forge_runtime import _sw, _target_doc, log
-import sketch_convert_impl
 
 MM = 0.001  # 米→毫米
 
@@ -348,30 +347,125 @@ def sketch_convert(args):
 
     判成功看 segmentsAfter - segmentsBefore > 0（SketchUseEdge3 没选中也返回 True）。
     """
-    return sketch_convert_impl.run(
-        args,
-        _active_sketch=_active_sketch,
-        _discard_new=_discard_new,
-        _enter_existing=_enter_existing,
-        _guard_editing=_guard_editing,
-        _last_feature_name=_last_feature_name,
-        _leave_if_editing=_leave_if_editing,
-        _new_edit_guard=_new_edit_guard,
-        _pick_edges=_pick_edges,
-        _pick_faces=_pick_faces,
-        _points=_points,
-        _pt=_pt,
-        _segments=_segments,
-        _sketch_name=_sketch_name,
-        _start_new_on_face=_start_new_on_face,
-        _start_new_on_plane=_start_new_on_plane,
-        _sw=_sw,
-        _target_doc=_target_doc,
-        _total_length_mm=_total_length_mm,
-        _use_edge=_use_edge,
-        sw_com=sw_com,
-    )
-    # 2027-01-01 已进行优化 fp=0b4c9a45 impl=packages/core/py/sketch_convert_impl.py=9dd7344d deps=e5cb60e4
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    sm = doc.SketchManager
+    faces = _points(args.get("faces"), "faces")
+    edges = _points(args.get("edges"), "edges")
+    loops = str(args.get("loops") or "outer").strip().lower()
+    if loops not in ("outer", "inner", "all"):
+        raise sw_com.SwError("BAD_REQUEST：loops 只认 outer / inner / all")
+    if not faces and not edges:
+        raise sw_com.SwError("BAD_REQUEST：faces 或 edges 至少给一个（[x,y,z] mm 点列表）")
+    if loops == "inner" and not faces:
+        raise sw_com.SwError("BAD_REQUEST：loops=inner 要配合 faces（边没有内外环之分）")
+
+    active = _active_sketch(sm)
+    was_editing = active is not None
+    sketched = active
+    entered = created = False
+    created_on = ""
+    last_before = _last_feature_name(doc)
+    guard = _new_edit_guard("sketch_convert")
+
+    try:
+        if not was_editing:
+            sketch_arg = str(args.get("sketch") or "").strip()
+            face_pt = args.get("face_point_mm")
+            plane_arg = str(args.get("plane") or "").strip()
+            if sketch_arg:
+                sketched = _enter_existing(doc, sm, sketch_arg)
+                entered = True
+            elif face_pt not in (None, ""):
+                pt = _pt(face_pt, "face_point_mm")
+                sketched = _start_new_on_face(doc, sm, pt, args.get("face_normal"))
+                created = True
+                created_on = "face@(%.2f, %.2f, %.2f)" % (pt[0], pt[1], pt[2])
+            elif plane_arg:
+                sketched, pn = _start_new_on_plane(doc, sm, plane_arg)
+                created = True
+                created_on = pn
+            else:
+                raise sw_com.SwError(
+                    "NO_TARGET：当前不在草图编辑态。给 sketch（已有草图名）/ plane（front/top/right/基准面名）/ "
+                    "face_point_mm（实体面上开草图）之一起头")
+
+        sketched = _guard_editing(doc, sm, sketched, guard, "start")
+        before = len(_segments(sketched))
+        calls = []
+
+        if loops in ("outer", "all"):
+            sketched = _guard_editing(doc, sm, sketched, guard, "outer:select")
+            doc.ClearSelection2(True)
+            pf, mf = _pick_faces(doc, faces)
+            pe, me = _pick_edges(doc, edges, start_appended=bool(pf))
+            if not pf and not pe:
+                raise sw_com.SwError(
+                    "SELECT_FAILED：faces/edges 一个点都没选中（面点要落在实体面上、边点要落在边附近；"
+                    "草图编辑态下面点选只对与草图面平行/正对的面实测有效，垂直于草图面的面请改给 edges 逐边选）")
+            rv = _use_edge(sm, False, False)
+            calls.append({"innerLoops": False, "rv": rv, "faces": pf, "edges": pe,
+                          "missedFaces": mf, "missedEdges": me})
+
+        if loops in ("inner", "all") and faces:
+            # 只转内环：实测 InnerLoops=True 只出内环（外环要在上一趟已转），必须重新选面
+            sketched = _guard_editing(doc, sm, sketched, guard, "inner:select")
+            doc.ClearSelection2(True)
+            pf, mf = _pick_faces(doc, faces)
+            if pf:
+                rv = _use_edge(sm, False, True)
+                calls.append({"innerLoops": True, "rv": rv, "faces": pf, "missedFaces": mf})
+            elif loops == "inner":
+                raise sw_com.SwError(
+                    "SELECT_FAILED：faces 一个点都没选中（面点要落在实体面上；草图编辑态下只对与草图面平行/正对的面实测有效）")
+
+        sketched = _guard_editing(doc, sm, sketched, guard, "afterUseEdge")
+        after_segs = _segments(sketched)
+        after = len(after_segs)
+        added = after - before
+        if added <= 0:
+            raise sw_com.SwError(
+                "CONVERT_EMPTY：SketchUseEdge3 返回 %s 但草图段数没变（%d）。常见原因：面/边点选偏了、"
+                "loops=inner 但该面没有内环、或面与草图面不平行（草图态下点选不到）。"
+                % ([c.get("rv") for c in calls], before))
+
+        sk_name = _sketch_name(sketched, args.get("sketch"))
+        keep_editing = was_editing if args.get("edit") is None else bool(args.get("edit"))
+        if not keep_editing:
+            _leave_if_editing(sm)
+            if created:
+                got = _last_feature_name(doc)
+                if got and got != last_before:
+                    sk_name = got
+
+        first = calls[0] if calls else {}
+        still = _active_sketch(sm) is not None
+        return {
+            "op": "sketch_convert",
+            "sketch": sk_name,
+            "loops": loops,
+            "facesPicked": first.get("faces", 0),
+            "edgesPicked": first.get("edges", 0),
+            "missedFaces": first.get("missedFaces", []),
+            "missedEdges": first.get("missedEdges", []),
+            "calls": calls,
+            "segmentsBefore": before,
+            "segmentsAfter": after,
+            "added": added,
+            "lengthAfterMm": _total_length_mm(after_segs),
+            "enteredSketch": entered,
+            "createdSketch": created,
+            "createdOn": created_on,
+            "stillEditing": still,
+            "editGuard": guard,
+        }
+    except Exception:
+        if not was_editing:
+            _leave_if_editing(sm)
+            if created:
+                _discard_new(doc, last_before)
+        raise
+    # 2027-01-01 已进行优化 fp=2aee36bc
 
 
 # ------------------------------------------------------------ op: sketch_offset
