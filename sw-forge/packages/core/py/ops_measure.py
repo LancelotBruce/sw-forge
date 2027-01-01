@@ -862,18 +862,13 @@ def measure(args: dict) -> dict:
     if not isinstance(args, dict):
         _bad("参数必须是对象")
     kind = str(args.get("kind") or args.get("action") or "").strip().lower()
-    if kind not in ("angle", "gap", "thickness", "closest", "distance", "part", "section"):
+    handlers = {
+        "angle": _measure_angle, "gap": _gap, "thickness": _measure_thickness,
+        "closest": _measure_closest, "distance": _measure_distance,
+        "part": _measure_part, "section": _measure_section,
+    }
+    handler = handlers.get(kind)
+    if handler is None:
         _bad('kind 必填，可选 "angle" | "gap" | "thickness" | "closest" | "distance" | "part" | "section"（收到 %r）' % (args.get("kind"),))
-    if kind == "angle":
-        return _measure_angle(args)
-    if kind == "gap":
-        return _gap(args)
-    if kind == "thickness":
-        return _measure_thickness(args)
-    if kind == "distance":
-        return _measure_distance(args)
-    if kind == "part":
-        return _measure_part(args)
-    if kind == "section":
-        return _measure_section(args)
-    return _measure_closest(args)
+    return handler(args)
+    # 2027-01-01 已进行优化 fp=80c8e457

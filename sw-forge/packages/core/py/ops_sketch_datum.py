@@ -37,9 +37,11 @@ def dimension(args):
         sketch=str(args.get("sketch") or "").strip() or None,
     )
 
-def _plane_create(args):
+@op
+def plane(args):
     """基准面。四种模式：
     创建后查重：若与已有基准面坐标系重合，回滚新面并复用已有面（回包 reused:true）。
+    回包附 standardPlaneAxes（front=XY/+Z、top=XZ/+Y、right=YZ/+X）与 coordinateConvention 说明。
 
     ── 偏移模式（默认）────────────────────────────────────────────
     在标准基准面上偏移出一个平行新基准面。
@@ -71,66 +73,54 @@ def _plane_create(args):
     doc = _target_doc(sw, args)
     # 中点面 / 平行过点 / 相切过点：三条都按几何算（x·n=c 求差值），只走最稳的 8=Distance。
     mid = args.get("mid")
-    if isinstance(mid, list) and len(mid) == 2:
-        return sw_com.ref_plane_midplane(doc, mid[0], mid[1])
     tangent_to = args.get("tangent_to")
     parallel_to = args.get("parallel_to")
-    if tangent_to or parallel_to:
+    refs = args.get("refs")
+    if isinstance(mid, list) and len(mid) == 2:
+        result = sw_com.ref_plane_midplane(doc, mid[0], mid[1])
+    elif tangent_to or parallel_to:
         base = tangent_to or parallel_to
         if not isinstance(base, dict):
             base = {"on": str(base)}
         pt = args.get("through_mm") or args.get("at_mm") or args.get("point")
-        return sw_com.ref_plane_through(
+        result = sw_com.ref_plane_through(
             doc, base, pt, mode=("tangent" if tangent_to else "parallel"))
-    refs = args.get("refs")
-    if isinstance(refs, list) and len(refs) == 2:
+    elif isinstance(refs, list) and refs:
         kinds = [str(r.get("constraint") or "").strip().lower() for r in refs if isinstance(r, dict)]
-        if len(kinds) == 2 and all(k in ("midplane", "mid", "中点", "两侧对称") for k in kinds):
-            return sw_com.ref_plane_midplane(doc, refs[0], refs[1])
+        if len(refs) == 2 and len(kinds) == 2 and all(k in ("midplane", "mid", "中点", "两侧对称") for k in kinds):
+            result = sw_com.ref_plane_midplane(doc, refs[0], refs[1])
         # 垂直：靠"绕轴转 90°"实现（SW 的 2=Perpendicular 约束槽在 SW2024 上实测总退化成
         # 与第一参考重合的面，详见 sw_com.ref_plane_multi 备注）。
-        if (kinds and kinds[0] in ("perpendicular", "垂直")
-                and isinstance(refs[1], dict) and refs[1].get("axis")):
-            return sw_com.ref_plane_angle(
+        elif (len(refs) == 2 and kinds and kinds[0] in ("perpendicular", "垂直")
+              and isinstance(refs[1], dict) and refs[1].get("axis")):
+            result = sw_com.ref_plane_angle(
                 doc,
                 on=str(refs[0].get("on") or "top"),
                 axis=str(refs[1]["axis"]),
                 angle_deg=90.0,
                 flip=bool(refs[1].get("flip", False)),
             )
-    if isinstance(refs, list) and refs:
-        return sw_com.ref_plane_multi(doc, refs, flip=bool(args.get("flip", False)))
-    curve = str(args.get("curve") or "").strip()
-    if curve:
-        return sw_com.plane_on_curve(doc, curve=curve, point_mm=args.get("point"))
-    axis = str(args.get("axis") or "").strip()
-    angle_raw = args.get("angle_deg", args.get("angle"))
-    if axis and angle_raw is not None:
-        return sw_com.ref_plane_angle(
+        else:
+            result = sw_com.ref_plane_multi(doc, refs, flip=bool(args.get("flip", False)))
+    elif str(args.get("curve") or "").strip():
+        result = sw_com.plane_on_curve(
+            doc, curve=str(args.get("curve")).strip(), point_mm=args.get("point"))
+    elif str(args.get("axis") or "").strip() and args.get("angle_deg", args.get("angle")) is not None:
+        result = sw_com.ref_plane_angle(
             doc,
             on=str(args.get("on") or "top"),
-            axis=axis,
-            angle_deg=float(angle_raw),
+            axis=str(args.get("axis")).strip(),
+            angle_deg=float(args.get("angle_deg", args.get("angle"))),
             flip=bool(args.get("flip", False)),
         )
-    distance = args.get("distance_mm", args.get("distance", 50.0))
-    return sw_com.ref_plane(
-        doc,
-        on=str(args.get("on") or "front"),
-        distance_mm=float(distance),
-        flip=bool(args.get("flip", False)),
-    )
-
-
-@op
-def plane(args):
-    """基准面。四种模式：
-
-    创建后查重：若与已有基准面坐标系重合，回滚新面并复用已有面（回包 reused:true）。
-    回包附 standardPlaneAxes（front=XY/+Z、top=XZ/+Y、right=YZ/+X）与 coordinateConvention 说明。
-    """
-    doc = _target_doc(_sw(args), args)
-    result = _plane_create(args)
+    else:
+        distance = args.get("distance_mm", args.get("distance", 50.0))
+        result = sw_com.ref_plane(
+            doc,
+            on=str(args.get("on") or "front"),
+            distance_mm=float(distance),
+            flip=bool(args.get("flip", False)),
+        )
     try:
         result = sw_com.reuse_coplanar_plane(doc, result)
     except Exception as exc:  # noqa: BLE001
@@ -140,9 +130,7 @@ def plane(args):
         result.setdefault("standardPlaneAxes", STANDARD_PLANE_AXES)
         result.setdefault("coordinateConvention", PLANE_CONVENTION_NOTE)
     return result
-
-
-plane.__doc__ = _plane_create.__doc__
+    # 2027-01-01 已进行优化 fp=9da92668
 
 
 @op

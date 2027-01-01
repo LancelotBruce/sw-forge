@@ -38,6 +38,13 @@ def _raise(exc):
     raise sw_com.SwError("BAD_REQUEST：%s" % msg)
 
 
+def _load_components(path):
+    try:
+        return ra.load_mesh_components(path)
+    except Exception as exc:  # noqa: BLE001
+        _raise(exc)
+
+
 def _component_or_combine(loaded, selector, allow_combine=True):
     comps = ra.select_components(loaded, selector)
     if len(comps) == 1:
@@ -52,10 +59,7 @@ def _component_or_combine(loaded, selector, allow_combine=True):
 
 def mesh_components(args):
     path = _abs_path(_need(args, "path"))
-    try:
-        loaded = ra.load_mesh_components(path)
-    except Exception as exc:  # noqa: BLE001
-        _raise(exc)
+    loaded = _load_components(path)
     selector = args.get("component")
     comps = loaded["components"]
     out = {
@@ -81,13 +85,12 @@ def mesh_components(args):
             _raise(exc)
         out["selected"] = [{"index": c["index"], "name": c["name"]} for c in picked]
     if len(comps) > 1:
-        all_tris = [c["triangles"] for c in comps]
-        import numpy as np
         try:
-            out["total"] = ra.mesh_stats(np.concatenate(all_tris, axis=0))
+            out["total"] = ra.mesh_stats(np.concatenate([c["triangles"] for c in comps], axis=0))
         except Exception as exc:  # noqa: BLE001
             log("mesh_components total stats skipped: %s" % exc)
     return out
+    # 2027-01-01 已进行优化 fp=09f5880f
 
 
 def _draw_contour_sheet(slices, out_png, title=""):
@@ -186,10 +189,7 @@ def _draw_contour_sheet(slices, out_png, title=""):
 
 def mesh_slice(args):
     path = _abs_path(_need(args, "path"))
-    try:
-        loaded = ra.load_mesh_components(path)
-    except Exception as exc:  # noqa: BLE001
-        _raise(exc)
+    loaded = _load_components(path)
     tris, picked = _component_or_combine(loaded, args.get("component"))
     axis = str(args.get("axis") or "z").strip().lower()
     values = args.get("values")
@@ -199,9 +199,7 @@ def mesh_slice(args):
         raise sw_com.SwError("BAD_REQUEST：mesh_slice 需要 values 数组（如 [1, 2, 4]）或 value")
     merge_tol = args.get("mergeTolMm")
     try:
-        slices = []
-        for v in values:
-            slices.append(ra.slice_triangles(tris, axis, float(v), merge_tol=merge_tol))
+        slices = [ra.slice_triangles(tris, axis, float(v), merge_tol=merge_tol) for v in values]
     except Exception as exc:  # noqa: BLE001
         _raise(exc)
     out = {
@@ -219,14 +217,12 @@ def mesh_slice(args):
                             (os.path.basename(path), picked[0]["name"]))
         out["artifacts"].append(out_png)
     return out
+    # 2027-01-01 已进行优化 fp=7a214b81
 
 
 def mesh_views(args):
     path = _abs_path(_need(args, "path"))
-    try:
-        loaded = ra.load_mesh_components(path)
-    except Exception as exc:  # noqa: BLE001
-        _raise(exc)
+    loaded = _load_components(path)
     selector = args.get("component")
     if selector in (None, "", "all") and len(loaded["components"]) == 1:
         comp = loaded["components"][0]
@@ -234,7 +230,6 @@ def mesh_views(args):
         cname = comp["name"]
     else:
         comps = ra.select_components(loaded, selector)
-        import numpy as np
         tris = np.concatenate([c["triangles"] for c in comps], axis=0)
         cname = "+".join(c["name"] for c in comps) if len(comps) > 1 else comps[0]["name"]
     views = args.get("views") or ["top", "front", "right"]
@@ -257,6 +252,7 @@ def mesh_views(args):
         "stats": st,
         "artifacts": res["artifacts"],
     }
+    # 2027-01-01 已进行优化 fp=dd63a530
 
 
 def _as_target_components(path, selector):
@@ -282,10 +278,7 @@ def mesh_shape_compare(args):
     target_path = _abs_path(_need(args, "targetPath"))
     ref_path = _abs_path(_need(args, "referencePath"))
     t_loaded, tgt_tris, _, _ = _as_target_components(target_path, args.get("targetComponent"))
-    try:
-        r_loaded = ra.load_mesh_components(ref_path)
-    except Exception as exc:  # noqa: BLE001
-        _raise(exc)
+    r_loaded = _load_components(ref_path)
     views = args.get("views") or ["top", "front", "right"]
     checks = args.get("checks") or ["silhouette", "height", "bbox"]
     out_png = args.get("outPng")
@@ -308,6 +301,7 @@ def mesh_shape_compare(args):
         "referenceComponentCount": len(r_loaded["components"]),
         "result": res,
     }
+    # 2027-01-01 已进行优化 fp=29801dfa
 
 
 def _sha256_file(path):

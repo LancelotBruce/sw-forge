@@ -51,6 +51,9 @@ TARGET_OVERRIDES = {
     "sw_dwg_view": ("packages/core/py/sw_drawing.py", "_auto_layout_views"),
     "sw_dwg_annotate": ("packages/core/py/sw_drawing.py", "drawing_merge_diameter_annotations"),
     "sw_dwg_dimension": ("packages/core/py/sw_drawing_anno.py", "drawing_dimension"),
+    "sw_feat_hole_table": ("packages/feature/py/ops_hole_std.py", "table"),
+    "sw_feat_hole_wizard_table": ("packages/feature/py/ops_hole_wizard.py", "fastener_table"),
+    "sw_feat_thread_table": ("packages/feature/py/ops_thread.py", "table"),
 }
 
 # ForgeDock 项目自己的节点（不算进 SW Forge 核心 op 契约）：显示名 -> (路径, 函数名)

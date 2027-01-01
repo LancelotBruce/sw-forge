@@ -387,15 +387,16 @@ def hole_std(args):
 def table(args):
     """把内置规格表整表吐出来（前端/文档/校验用）。"""
     standard = str(args.get("standard") or "GB/T 70.1").strip()
+    specs = specs_table(standard)
     return {
         "ok": True,
         "op": "hole_table",
         "standard": standard,
         "fits": list(FITS),
-        "specs": specs_table(standard),
-        "message": "%s 规格 %d 档：%s" % (standard, len(specs_table(standard)),
-                                     ", ".join(specs_table(standard))),
+        "specs": specs,
+        "message": "%s 规格 %d 档：%s" % (standard, len(specs), ", ".join(specs)),
     }
+    # 2027-01-01 已进行优化 fp=4b9f1a3d
 
 
 OPS = {

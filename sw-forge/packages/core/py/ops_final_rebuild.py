@@ -2454,21 +2454,15 @@ def final_rebuild(args):
     """T58 定稿重建：plan / freeze / rebuild / verify / apply / rollback / cleanup / facts。"""
     args = args if isinstance(args, dict) else {}
     action = str(_get(args, "action", default="plan")).strip().lower()
-    if action == "facts":
-        return _action_facts(args)
-    if action == "plan":
-        return _action_plan(args)
-    if action == "freeze":
-        return _action_freeze(args)
-    if action == "rebuild":
-        return _action_rebuild(args)
-    if action == "verify":
-        return _action_verify(args)
-    if action == "apply":
-        return _action_apply(args)
-    if action == "rollback":
-        return _action_rollback(args)
-    if action == "cleanup":
-        return _action_cleanup(args)
+    handlers = {
+        "facts": _action_facts, "plan": _action_plan,
+        "freeze": _action_freeze, "rebuild": _action_rebuild,
+        "verify": _action_verify, "apply": _action_apply,
+        "rollback": _action_rollback, "cleanup": _action_cleanup,
+    }
+    handler = handlers.get(action)
+    if handler is not None:
+        return handler(args)
     _fail("BAD_REQUEST",
           "action 必须是 facts / plan / freeze / rebuild / verify / apply / rollback / cleanup，收到 %r" % action)
+    # 2027-01-01 已进行优化 fp=e91e8715

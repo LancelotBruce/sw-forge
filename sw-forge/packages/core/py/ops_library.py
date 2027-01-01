@@ -436,11 +436,8 @@ def library_part(args: dict) -> dict:
     if not isinstance(args, dict):
         _bad("参数必须是对象")
     sub = str(args.get("op") or args.get("action") or "").strip().lower()
-    if sub not in ("list", "get", "import"):
+    handlers = {"list": _list_specs, "get": _get_spec, "import": _import_spec}
+    if sub not in handlers:
         _bad('op 必填，可选 "list" | "get" | "import"（收到 %r）' % args.get("op"))
-    catalog = _catalog()
-    if sub == "list":
-        return _list_specs(catalog, args)
-    if sub == "get":
-        return _get_spec(catalog, args)
-    return _import_spec(catalog, args)
+    return handlers[sub](_catalog(), args)
+    # 2027-01-01 已进行优化 fp=5d06b89e
