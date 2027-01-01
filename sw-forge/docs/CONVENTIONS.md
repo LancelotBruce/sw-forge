@@ -201,8 +201,3 @@ README / TOOLS / SKILL 里的计数只许用 `python scripts\contract.py --sync`
 5. 只暂存并本地提交本任务文件，不推远端。
 6. 汇报必须写：`git diff --numstat` 净增删、清掉了哪些旧层、具体合并了哪些重复/繁琐点、归类（瘦身/结构整理）、回归结果和提交号。
 
-### 9.5 实例基准
-
-- 反例：`391d23b`、`58b3497` 等把单个 `run()` 拆成多个 helper，文件净增 59/69 行且多一层跳转，不算优化。
-- 正例：`7f5f08b` 的 `bug_report`：删掉 `bug_report_impl.py` 和依赖注入包装，把主体收回 `ops_bug.py`，合并 `email/create` 的 `.eml` 与 `mail.json` 重复写入；涉及两文件净减 45 行，主流程可按 action 直接读。
-
