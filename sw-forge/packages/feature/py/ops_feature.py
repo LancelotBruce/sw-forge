@@ -36,7 +36,6 @@ if _HERE not in sys.path:
 import sw_com
 import spatial
 from sw_forge_runtime import _sw, _target_doc, _need, _abs_path, log
-import list_edges_impl
 
 try:  # T30：筋材料侧预检要用 core 的射线采样（同仓 core/py 在 sys.path 上）
     import sw_feature as _sw_feature
@@ -2436,20 +2435,97 @@ def list_edges(args):
     边的 `mid_mm` 取曲线参数区间中点的真实位置（Evaluate2），圆弧落点在弧上，
     不再是两端点弦中点；直线与圆弧一致。
     """
-    return list_edges_impl.run(
-        args,
-        _edge_persist_ref_bytes=_edge_persist_ref_bytes,
-        _encode_persist_ref=_encode_persist_ref,
-        _enrich_edge_info=_enrich_edge_info,
-        _enrich_face_info=_enrich_face_info,
-        _list_bool=_list_bool,
-        _probe_bodies=_probe_bodies,
-        _sw=_sw,
-        _target_doc=_target_doc,
-        math=math,
-        sw_com=sw_com,
-    )
-    # 2027-01-01 已进行优化 fp=8da19a24 impl=packages/feature/py/list_edges_impl.py=15bfa3c9 deps=2214d2e5
+    doc = _target_doc(_sw(args), args)
+    raw_kind = str(args.get("kind") or "edges").strip().lower()
+    if raw_kind not in ("edge", "edges", "face", "faces", "both", "all"):
+        raise sw_com.SwError("BAD_REQUEST：kind 只能是 edges/faces/both（收到 %r）" % raw_kind)
+    want_edges = raw_kind in ("edge", "edges", "both", "all")
+    want_faces = raw_kind in ("face", "faces", "both", "all")
+    if _list_bool(args.get("include_faces"), False) or _list_bool(args.get("faces"), False):
+        want_faces = True
+    if not want_edges and not want_faces:
+        want_edges = True
+    body_filter = args.get("body_index")
+    if body_filter in (None, ""):
+        body_idx = None
+    else:
+        try:
+            body_idx = int(body_filter)
+        except Exception:  # noqa: BLE001
+            raise sw_com.SwError("BAD_REQUEST：body_index 必须是整数")
+    limit = 0
+    if args.get("limit") not in (None, ""):
+        try:
+            limit = int(args.get("limit"))
+        except Exception:  # noqa: BLE001
+            raise sw_com.SwError("BAD_REQUEST：limit 必须是整数")
+        if limit < 0:
+            raise sw_com.SwError("BAD_REQUEST：limit 不能为负")
+    want_persist = _list_bool(
+        args.get("include_persist_ref", args.get("includePersistRef")), False)
+    bodies = _probe_bodies(doc)
+    edges_out, faces_out, errors = [], [], []
+    for bi, body in enumerate(bodies):
+        if body_idx is not None and bi != body_idx:
+            continue
+        if want_edges:
+            try:
+                edges = list(sw_com._value(body, "GetEdges") or [])
+            except Exception as exc:  # noqa: BLE001
+                edges = []
+                errors.append("体 %d 读取边线失败：%s" % (bi, exc))
+            for ei, edge in enumerate(edges):
+                info = {
+                    "kind": "edge",
+                    "index": len(edges_out),
+                    "body_index": bi,
+                    "edge_index": ei,
+                }
+                _enrich_edge_info(edge, info)
+                if want_persist:
+                    pref = _encode_persist_ref(_edge_persist_ref_bytes(doc, edge))
+                    if pref:
+                        info["persist_ref"] = pref
+                if info.get("curve_type") == "line" and info.get("start_mm") and info.get("end_mm"):
+                    d = [info["end_mm"][i] - info["start_mm"][i] for i in range(3)]
+                    n = math.sqrt(sum(v * v for v in d))
+                    if n > 1e-12:
+                        info["direction"] = [round(v / n, 6) for v in d]
+                edges_out.append(info)
+        if want_faces:
+            try:
+                faces = list(sw_com._value(body, "GetFaces") or [])
+            except Exception as exc:  # noqa: BLE001
+                faces = []
+                errors.append("体 %d 读取面失败：%s" % (bi, exc))
+            for fi, face in enumerate(faces):
+                info = {
+                    "kind": "face",
+                    "index": len(faces_out),
+                    "body_index": bi,
+                    "face_index": fi,
+                }
+                _enrich_face_info(face, info)
+                faces_out.append(info)
+    out = {
+        "ok": True,
+        "op": "list_edges",
+        "bodyCount": len(bodies),
+        "edgeCount": len(edges_out),
+        "faceCount": len(faces_out),
+        "edges": edges_out[:limit] if limit else edges_out,
+        "faces": faces_out[:limit] if limit else faces_out,
+    }
+    if limit:
+        out["truncated"] = bool(len(edges_out) > limit or len(faces_out) > limit)
+    if errors:
+        out["errors"] = errors
+    if not bodies:
+        out["note"] = "活动文档没有可枚举的实体（确认是零件且有实体）"
+    elif want_edges and not edges_out:
+        out["note"] = "实体上没有可枚举的边线"
+    return out
+    # 2027-01-01 已进行优化 fp=93ebd873
 
 
 # ------------------------------------------------------------ 操作：pick
