@@ -3781,7 +3781,7 @@ def motion(args):
         "BAD_REQUEST：motion action=%s 不支持（可用：list/create/set_study_type/set_config/gravity/force/torque/spring/damper/contact/set_load/delete_load/loads/rotary_motor/linear_motor/set_motor/calculate/results/validate/play/stop/export_avi/capture_frames/export_video/build_profiles）"
         % action
     )
-    # 2027-01-01 已进行优化 fp=15033303
+    # 2027-01-01 已进行优化 fp=40aad01c
 
 
 OPS = {
