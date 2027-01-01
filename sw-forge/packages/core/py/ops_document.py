@@ -29,8 +29,6 @@ from doc_helpers import (
     _attach_name, _backup_target_path, _check_args, _doc_name, _doc_target_path, _file_locked, _out_dir, _receipt,
     _save_before_close, _solid_count, _tests_dir, _want_hash, make_op_registry,
 )
-import build_impl
-import status_impl
 
 OPS, op = make_op_registry()
 
@@ -64,15 +62,49 @@ def status(args):
     现在堆了几个文档"，而 census 要人主动去调。status 是每次开工第一个调的
     工具，把账挂在这儿才有可能被看见。
     """
-    return status_impl.run(
-        args,
-        _doc_census=_doc_census,
-        body_probe=body_probe,
-        capabilities=capabilities,
-        platform=platform,
-        sw_com=sw_com,
-    )
-    # 2027-01-01 已进行优化 fp=1a445bfb impl=packages/core/py/status_impl.py=ebf5d4a6 deps=0715f2d1
+    st = sw_com.get_status()
+    data = {
+        "bridge": "ok",
+        "python": platform.python_version(),
+        "sw": "运行中" if st.running else "未连接",
+    }
+    if st.document:
+        data["document"] = st.document
+    if st.extra:
+        data["instance"] = st.extra
+    if st.error:
+        data["notes"] = st.error
+
+    # SW 在跑就把文档账一起报上来；连不上时这一节不该让 status 整个失败
+    if st.running:
+        try:
+            sw = sw_com.connect()
+            # S5/G3：给 doctor --live / 健康诊断用的主机版本门禁快照；只读
+            try:
+                data["hostVersion"] = capabilities.evaluate(capabilities._read_revision(sw))
+            except Exception as exc:  # noqa: BLE001
+                data["hostVersionError"] = "%s: %s" % (type(exc).__name__, exc)
+            census = _doc_census(sw, with_meta=True)
+            data["documents"] = census["documents"]
+            data["docCount"] = census["total"]
+            data["mine"] = census["mine"]
+            data["memoryMb"] = census["memoryMb"]
+            # T60：status 顺带回活动文档的 Body 清单/重叠提示，只读且失败不阻断 status
+            try:
+                active_doc = sw_com.active_doc_or_none(sw)
+                if active_doc is not None:
+                    manifest = body_probe.body_manifest(active_doc)
+                    data["activeDoc"] = sw_com.doc_title(active_doc)
+                    data["bodies"] = manifest["bodies"]
+                    data["bodyCount"] = manifest["bodyCount"]
+                    data["overlapPairs"] = manifest["overlapPairs"]
+                    data["bodySummaryHint"] = manifest["summaryHint"]
+            except Exception as exc:  # noqa: BLE001
+                data["bodyManifestError"] = "%s: %s" % (type(exc).__name__, exc)
+        except Exception as exc:  # noqa: BLE001
+            data["censusError"] = "%s: %s" % (type(exc).__name__, exc)
+    return data
+    # 2027-01-01 已进行优化 fp=ca032507
 
 _UNITS_ARGS = {
     "doc", "linear", "linearUnit", "linear_unit", "angular", "angularUnit", "angular_unit",
@@ -589,13 +621,23 @@ def census(args):
 
 @op
 def build(args):
-    return build_impl.run(
-        args,
-        _sw=_sw,
-        _target_doc=_target_doc,
-        sw_com=sw_com,
-    )
-    # 2027-01-01 已进行优化 fp=ddf05424 impl=packages/core/py/build_impl.py=aa3af77e deps=c1855d7a
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    steps = args.get("steps") or []
+    result = sw_com.build(doc, steps, atomic=bool(args.get("atomic", True)))
+    # sw_feature.build 用 {ok:false, error, failedStep, rolled_back, ...} 报告失败；
+    # 不能把它当成功 data 交回桥层包装成外层 ok:true——调用方/日志/几何断言
+    # 会误判建模成功，真实失败原因也被吞。转成 SwError 让外层透传 code/message，
+    # 同时把完整失败报告留在 data 里供排查与回滚核对。
+    if isinstance(result, dict) and result.get("ok") is False:
+        text = str(result.get("error") or "BUILD_FAILED：建模步骤失败").strip()
+        code, sep, message = text.partition("：")
+        if not sep or not code.strip():
+            text = "BUILD_FAILED：%s" % (message or text)
+        err = sw_com.SwError(text)
+        err.data = result
+        raise err
+    return result
 
 @op
 def doc_tree(args):
