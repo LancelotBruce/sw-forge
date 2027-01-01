@@ -492,7 +492,7 @@ def import_step(args):
         os=os,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=96087788 impl=packages/mesh/py/import_step_impl.py=e5bf7f94 deps=8facc003
+    # 2027-01-01 已进行优化 fp=96087788 impl=packages/mesh/py/import_step_impl.py=24708ec6 deps=8facc003
 
 
 _STANDARD_MODULES = (

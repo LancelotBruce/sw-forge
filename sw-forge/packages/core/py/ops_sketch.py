@@ -373,7 +373,7 @@ def sketch_convert(args):
         _use_edge=_use_edge,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=0b4c9a45 impl=packages/core/py/sketch_convert_impl.py=4c2174ac deps=e5cb60e4
+    # 2027-01-01 已进行优化 fp=0b4c9a45 impl=packages/core/py/sketch_convert_impl.py=9dd7344d deps=e5cb60e4
 
 
 # ------------------------------------------------------------ op: sketch_offset
