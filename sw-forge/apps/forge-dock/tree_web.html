@@ -280,6 +280,7 @@ select.ctrl-select:disabled { opacity: .4; cursor: not-allowed; }
 .leaf-name { flex: 1; min-width: 0; font-family: ui-monospace, Consolas, "Cascadia Code", monospace; font-size: 12px; font-weight: 750; line-height: 1.35; overflow-wrap: anywhere; }
 .leaf-badges { flex: none; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; max-width: 52%; }
 .tag { font-size: 10px; color: #a9bdd8; background: rgba(13,24,42,.6); border: 1px solid rgba(160,183,216,.25); border-radius: 5px; padding: 0 4px; white-space: nowrap; }
+.tag.beta-tag { color: #FFB86B; background: #2a1d10; border-color: #7a4b1e; }
 .heat-badge { font-size: 10px; font-weight: 800; font-variant-numeric: tabular-nums; border-radius: 999px; padding: 1px 6px; white-space: nowrap; }
 .heat-badge.na { color: #8ea3c2; background: #162033; }
 .leaf-doc { color: #9fb2cc; font-size: 11px; line-height: 1.42; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
@@ -1039,6 +1040,7 @@ select.ctrl-select:disabled { opacity: .4; cursor: not-allowed; }
           const lsBd = showHeat ? h.style.border : ls.border;
           let badges = "";
           if (leaf.tag) badges += `<span class="tag">${esc(leaf.tag)}</span>`;
+          if (leaf.beta) badges += `<span class="tag beta-tag" title="${esc(leaf.betaReason || "使用次数不足10次")}（累计 ${Number(leaf.betaCount || 0)} 次）">Beta</span>`;
           if (state.heat) {
             if (!h.applicable) {
               badges += `<span class="heat-badge na" title="该类型没有调用频次语义">不适用</span>`;
@@ -1196,6 +1198,7 @@ select.ctrl-select:disabled { opacity: .4; cursor: not-allowed; }
     const dot = ls.dot;
     let badges = "";
     if (leaf.tag) badges += `<span class="tag">${esc(leaf.tag)}</span>`;
+    if (leaf.beta) badges += `<span class="tag beta-tag" title="${esc(leaf.betaReason || "使用次数不足10次")}（累计 ${Number(leaf.betaCount || 0)} 次）">Beta</span>`;
     if (state.heat) {
       if (!h.applicable) {
         badges += `<span class="heat-badge na" title="该类型没有调用频次语义">不适用</span>`;
@@ -1283,6 +1286,7 @@ select.ctrl-select:disabled { opacity: .4; cursor: not-allowed; }
     if (leaf.kind && leaf.kind !== status) addBadge(`kind: ${leaf.kind}`);
     if (leaf.registered === false) addBadge("未注册", "exp");
     if (leaf.tag) addBadge(leaf.tag);
+    if (leaf.beta) addBadge("Beta", "beta");
     addBadge(pkg.badge || pkg.key);
 
     const heat = leaf._heat || { applicable: true, active: false };
@@ -1312,6 +1316,7 @@ select.ctrl-select:disabled { opacity: .4; cursor: not-allowed; }
     if (leaf.package) addKv("包", leaf.package);
     if (leaf.level) addKv("等级", leaf.level);
     addKv("注册", leaf.registered === false ? "未注册" : (leaf.registered === true ? "已注册" : ""));
+    if (leaf.beta) addKv("Beta 标记", `${leaf.betaReason || "使用次数不足10次"}（累计 ${Number(leaf.betaCount || 0)} 次）`);
 
     els.detailScroll.innerHTML = `
       <h3 class="detail-name">${esc(leaf.name)}</h3>

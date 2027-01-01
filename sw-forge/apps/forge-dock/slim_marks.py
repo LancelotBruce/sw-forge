@@ -36,6 +36,8 @@ from pathlib import Path
 
 SLIM_SYMBOL = "✂"
 SLIM_LABEL = "已优化"
+BETA_USAGE_THRESHOLD = 10
+BETA_LABEL = "Beta"
 
 MARKER_RE = re.compile(
     r"^#\s*(?P<date>\d{4}-\d{2}-\d{2})\s+已进行优化\s+fp=(?P<fp>[0-9a-fA-F]{8})"
@@ -718,22 +720,116 @@ def _leaf_targets(leaf: dict, ops: dict):
     return [(rel_path, op)]
 
 
-def apply_tree_marks(packages_data: list, repo, ops: dict) -> None:
-    """扫描源码注释，给已优化工具叶写入 leaf["slim"]=True。"""
-    if not repo:
-        return
-    root = Path(repo)
-    file_cache: dict[str, dict[str, str]] = {}
+def usage_totals(usage) -> dict[str, int] | None:
+    """把使用量快照/映射归一成 {规范工具名小写: 累计成功次数}；无法识别返回 None。"""
+    if not isinstance(usage, dict):
+        return None
+    src = usage
+    if "tools" not in src:
+        windows = usage.get("windows")
+        if isinstance(windows, dict) and isinstance(windows.get("all"), dict):
+            src = windows["all"]
+    rows = src.get("tools")
+    if rows is None:
+        # 已归一映射：{name: count} 或 {name: {"count": n}}
+        if not src:
+            return None
+        if any(key in src for key in ("initialized", "total", "windows", "startedAt")):
+            return None
+        rows = src
+    out: dict[str, int] = {}
+    if isinstance(rows, dict):
+        pairs = rows.items()
+    elif isinstance(rows, list):
+        pairs = ((row.get("name"), row.get("count")) for row in rows if isinstance(row, dict))
+    else:
+        return None
+    for name, value in pairs:
+        key = str(name or "").strip().lower()
+        if not key:
+            continue
+        if isinstance(value, dict):
+            value = value.get("count")
+        try:
+            count = max(0, int(value or 0))
+        except (TypeError, ValueError):
+            count = 0
+        out[key] = out.get(key, 0) + count
+    return out
+
+
+def apply_beta_marks(packages_data: list, usage, threshold: int = BETA_USAGE_THRESHOLD) -> dict:
+    """按累计成功使用次数标记低频工具：不足 threshold 次的技能叶写入 leaf["beta"]=True。"""
+    summary = {"available": False, "threshold": int(threshold), "count": 0, "total": 0}
+    totals = usage_totals(usage)
+    leaves = []
+    op_to_tool: dict[str, str] = {}
     for pkg in packages_data or []:
         for branch in pkg.get("branches") or []:
             for leaf in branch.get("leaves") or []:
-                targets = _leaf_targets(leaf, ops)
-                for rel_path, func_name in targets:
-                    if rel_path not in file_cache:
-                        file_cache[rel_path] = _file_marks(root, rel_path)
-                    if func_name in file_cache[rel_path]:
-                        leaf["slim"] = True
-                        break
+                if not isinstance(leaf, dict):
+                    continue
+                leaves.append(leaf)
+                name = str(leaf.get("name") or "").strip().lower()
+                ops = leaf.get("ops") if isinstance(leaf.get("ops"), list) else []
+                op = str(leaf.get("op") or "").strip().lower()
+                names = [str(x).strip().lower() for x in ops if str(x).strip()]
+                if op and op not in names:
+                    names.append(op)
+                if name and names and leaf.get("kind") != "op" and leaf.get("registered") is not False:
+                    for op_name in names:
+                        op_to_tool.setdefault(op_name, name)
+    if totals is None:
+        return summary
+    summary["available"] = True
+    for leaf in leaves:
+        leaf.pop("beta", None)
+        leaf.pop("betaCount", None)
+        leaf.pop("betaReason", None)
+        op = str(leaf.get("op") or "").strip().lower()
+        ops = [str(x).strip().lower() for x in (leaf.get("ops") or []) if str(x).strip()]
+        if not op and not ops:
+            continue
+        kind = str(leaf.get("kind") or "")
+        if kind not in ("", "tool", "op") or leaf.get("heat") is False:
+            continue
+        name = str(leaf.get("name") or "").strip().lower()
+        candidates = []
+        if name:
+            candidates.append(name)
+        for op_name in [op] + ops:
+            if op_name:
+                mapped = op_to_tool.get(op_name)
+                if mapped:
+                    candidates.append(mapped)
+                candidates.append(op_name)
+        key = next((item for item in candidates if item in totals), candidates[0] if candidates else "")
+        count = max(0, int(totals.get(key, 0) or 0))
+        summary["total"] += 1
+        if count < int(threshold):
+            leaf["beta"] = True
+            leaf["betaCount"] = count
+            leaf["betaReason"] = "使用次数不足%d次" % int(threshold)
+            summary["count"] += 1
+    return summary
+
+
+def apply_tree_marks(packages_data: list, repo, ops: dict, usage=None) -> None:
+    """扫描源码注释，给已优化工具叶写入 leaf["slim"]=True；有使用量时同时写 Beta 标记。"""
+    if repo:
+        root = Path(repo)
+        file_cache: dict[str, dict[str, str]] = {}
+        for pkg in packages_data or []:
+            for branch in pkg.get("branches") or []:
+                for leaf in branch.get("leaves") or []:
+                    targets = _leaf_targets(leaf, ops)
+                    for rel_path, func_name in targets:
+                        if rel_path not in file_cache:
+                            file_cache[rel_path] = _file_marks(root, rel_path)
+                        if func_name in file_cache[rel_path]:
+                            leaf["slim"] = True
+                            break
+    apply_beta_marks(packages_data, usage)
 
 
 def _load_contract(repo: Path) -> dict:
@@ -882,7 +978,7 @@ def _apply_scan_stability(root: Path, optimized: list[dict],
     return summary
 
 
-def dev_optimized(repo: str | Path) -> dict:
+def dev_optimized(repo: str | Path, usage=None) -> dict:
     """ForgeDock 已优化指纹读取工具（只读）。
 
     整理规则：
@@ -905,6 +1001,7 @@ def dev_optimized(repo: str | Path) -> dict:
     实机用途：
     - 供 Dock 开发进度/架构视图判断哪些工具应显示金色「✂ 已优化」标记。
     - 通过本地只读接口 GET /api/optimized 返回已优化清单、失效清单与原因。
+    - 传入 usage 快照时，按累计成功使用次数不足 10 次标记 Beta 工具（不修改支持等级）。
     - 开发时发现补丁污染了旧优化标记，重新整理后需更新日期和 fp 才能恢复金框。
     """
     root = Path(repo)
@@ -977,6 +1074,34 @@ def dev_optimized(repo: str | Path) -> dict:
     stability = _apply_scan_stability(root, optimized, invalid)
     dep_reasons = {"deps_mismatch", "deps_missing", "dependency_error"}
     dep_errors = [row for row in invalid if row.get("reason") in dep_reasons]
+    totals = usage_totals(usage)
+    beta_tools: list[dict] = []
+    beta_ops: list[dict] = []
+    if totals is not None:
+        for tool in tools:
+            name = str(tool.get("name") or "").strip()
+            if not name:
+                continue
+            count = max(0, int(totals.get(name.lower(), 0) or 0))
+            if count < BETA_USAGE_THRESHOLD:
+                beta_tools.append({"name": name, "count": count})
+        for op_name in contract.get("opOnly") or []:
+            name = str(op_name or "").strip()
+            if not name:
+                continue
+            count = max(0, int(totals.get(name.lower(), 0) or 0))
+            if count < BETA_USAGE_THRESHOLD:
+                beta_ops.append({"name": name, "count": count, "kind": "opOnly"})
+        beta_tools.sort(key=lambda row: (row["count"], row["name"].lower()))
+        beta_ops.sort(key=lambda row: (row["count"], row["name"].lower()))
+    beta_items = beta_tools + beta_ops
+    beta_summary = {
+        "threshold": BETA_USAGE_THRESHOLD,
+        "available": totals is not None,
+        "count": len(beta_items),
+        "tools": beta_tools,
+        "opOnly": beta_ops,
+    }
     return {
         "ok": True,
         "owner": "forge-dock",
@@ -988,6 +1113,7 @@ def dev_optimized(repo: str | Path) -> dict:
             "invalid": len(invalid),
             "stable": stability.get("stable", 0),
             "observing": stability.get("observing", 0),
+            "beta": len(beta_items),
         },
         "stability": stability,
         "dependencyCheck": {
@@ -995,10 +1121,11 @@ def dev_optimized(repo: str | Path) -> dict:
             "failed": len(dep_errors),
             "errors": dep_errors,
         },
+        "beta": beta_summary,
         "optimized": optimized,
         "invalid": invalid,
     }
-    # 2027-01-01 已进行优化 fp=ef6ba14c
+    # 2027-01-01 已进行优化 fp=d0bbf482
 
 
 def check_dependencies(repo: str | Path) -> dict:

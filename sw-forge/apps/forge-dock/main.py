@@ -3819,12 +3819,14 @@ class ForgeDockWindow(QMainWindow):
         self._reload_tree_data(force=True)
 
     def _load_tree_data_contract(self):
+        usage = self._tree_web_usage_snapshot()
         try:
             if self._tree_view() == "arch":
-                data = skilltree.load_arch_data(backend.REPO_ROOT)
+                data = skilltree.load_arch_data(backend.REPO_ROOT, usage=usage)
             else:
                 data = skilltree.load_tree_data(
-                    backend.REPO_ROOT / "contract.json", backend.REPO_ROOT / "package.json")
+                    backend.REPO_ROOT / "contract.json", backend.REPO_ROOT / "package.json",
+                    usage=usage)
         except Exception as exc:  # noqa: BLE001
             self._tree_data = None
             self.tree_canvas.set_data(None)
@@ -3942,10 +3944,11 @@ class ForgeDockWindow(QMainWindow):
 
         def work():
             sig = self._tree_signature()
+            usage = self._tree_web_usage_snapshot()
             if self._tree_view() == "arch":
-                data = skilltree.load_arch_data(backend.REPO_ROOT)
+                data = skilltree.load_arch_data(backend.REPO_ROOT, usage=usage)
             else:
-                data = skilltree.load_tree_data_live(backend.REPO_ROOT)
+                data = skilltree.load_tree_data_live(backend.REPO_ROOT, usage=usage)
             return data, sig
 
         def done(result):
@@ -4015,6 +4018,11 @@ class ForgeDockWindow(QMainWindow):
             return
         active = self._tree_heat_active()
         snapshot = self._usage_snapshot or {}
+        tree_data = self._tree_data if isinstance(self._tree_data, dict) else {}
+        packages = tree_data.get("packages")
+        beta_marked = False
+        if isinstance(packages, list) and snapshot:
+            beta_marked = bool(slim_marks.apply_beta_marks(packages, snapshot).get("available"))
         range_key = self._tree_heat_range_key()
         windows = snapshot.get("windows") if isinstance(snapshot.get("windows"), dict) else {}
         view = windows.get(range_key) if isinstance(windows.get(range_key), dict) else snapshot
@@ -4025,6 +4033,10 @@ class ForgeDockWindow(QMainWindow):
         self.tree_canvas.apply_heat_state(
             usage=usage, failures=failures, mode=mode, heatmap=active,
             range_key=range_key)
+        if beta_marked:
+            self.tree_canvas.relayout(force=True)
+        else:
+            self.tree_canvas.update()
         if hasattr(self, "tree_heat_legend"):
             failure_mode = str(mode).lower().startswith("fail")
             range_label = skilltree.HEAT_RANGE_LABELS.get(range_key, "累计")
@@ -4271,6 +4283,11 @@ class ForgeDockWindow(QMainWindow):
             slim_html = ("<span style='color:#FFD166; border:1px solid #FFD166; border-radius:4px;"
                          " padding:0 4px'>　%s %s</span>"
                          % (html_escape(slim_marks.SLIM_SYMBOL), html_escape(slim_marks.SLIM_LABEL)))
+        beta_html = ""
+        if leaf.get("beta"):
+            beta_html = ("<span style='color:#FFB86B; border:1px solid #FF9E3D; border-radius:4px;"
+                         " padding:0 4px'>　%s</span>"
+                         % html_escape(slim_marks.BETA_LABEL))
         st = skilltree.LEAF_STYLES.get(leaf.get("status"), skilltree.LEAF_STYLES["stable"])
         usage_html = ""
         if heat_active and hasattr(self, "tree_canvas"):
@@ -4314,11 +4331,11 @@ class ForgeDockWindow(QMainWindow):
             "<span style='color:#8EA3C2'>　op</span> <span>%s</span>"
             "<span style='color:#8EA3C2'>　形态</span> %s"
             "<span style='color:#8EA3C2'>　等级</span> <span style='color:%s'>%s</span>"
-            "<span style='color:#8EA3C2'>　%s / %s</span>%s<br>"
+            "<span style='color:#8EA3C2'>　%s / %s</span>%s%s<br>"
             "%s<span style='color:#B9C8DF'>%s</span>%s</div>" % (
                 html_escape(leaf.get("name", "")), html_escape(leaf.get("op", "")),
                 html_escape(form), st["dot"], html_escape(leaf.get("level", "")),
-                html_escape(badge), html_escape(leaf.get("branch", "")), slim_html,
+                html_escape(badge), html_escape(leaf.get("branch", "")), slim_html, beta_html,
                 usage_html, html_escape(doc or "—"),
                 ("<br>" + self._arch_edge_html(leaf)) if arch else "",
             ))
@@ -5398,6 +5415,8 @@ class ForgeDockWindow(QMainWindow):
             self._render_failure_card(snap, failed_since)
         if hasattr(self, "tree_canvas"):
             self._sync_tree_usage()
+            if getattr(self, "_tree_current_leaf", None) is not None:
+                self._on_tree_detail(self._tree_current_leaf)
 
     def _render_failure_card(self, snap, failed_since):
         fail_total = int(snap.get("failTotal") or 0)

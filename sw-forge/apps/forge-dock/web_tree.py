@@ -182,6 +182,7 @@ def build_overview_payload(repo: str | Path, heat: bool = False,
     snapshot = usage_snapshot if isinstance(usage_snapshot, dict) else {}
 
     layers = arch_data.get("packages") or []
+    slim_marks.apply_beta_marks(layers, snapshot)
     layer_total = _annotate_packages(layers)
     for layer in layers:
         branch_summaries = []
@@ -195,6 +196,7 @@ def build_overview_payload(repo: str | Path, heat: bool = False,
         layer["_ui"]["topBranches"] = branch_summaries[:4]
 
     capability_packages = pkg_data.get("packages") or []
+    slim_marks.apply_beta_marks(capability_packages, snapshot)
     _annotate_packages(capability_packages)
 
     success_all = _usage_top_rows(snapshot, range_k, "tools", limit=100000)
@@ -257,6 +259,7 @@ def build_tree_payload(repo: str | Path, view: str | None = "arch",
     styles = skilltree.FAIL_HEAT_STYLES if failure_mode else skilltree.HEAT_STYLES
     bins = skilltree.heat_bin_labels(mode_key, range_k)
     packages = data.get("packages") or []
+    slim_marks.apply_beta_marks(packages, snapshot)
     if heat:
         _enrich_leaves(packages, usage_map, failure_map, mode_key, range_k, True, styles)
     else:
@@ -367,7 +370,7 @@ class TreeWebServer:
                         return
                     if parsed.path == "/api/optimized":
                         try:
-                            payload = slim_marks.dev_optimized(owner.repo)
+                            payload = slim_marks.dev_optimized(owner.repo, usage=owner._snapshot())
                             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                             self._send(200, "application/json; charset=utf-8", body)
                         except Exception as exc:  # noqa: BLE001

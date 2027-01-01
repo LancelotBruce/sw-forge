@@ -224,9 +224,46 @@ def main() -> int:
             check(row_fixed.get("state") == "observing"
                   and row_fixed.get("scanCount") == 1 and row_fixed.get("stableDate") == "",
                   "失效后恢复应清空观察记录重新计数：%s" % row_fixed)
+            r_beta_low = slim_marks.dev_optimized(
+                root2, usage={"initialized": True, "tools": [{"name": "sw_ok", "count": 9}]})
+            check(r_beta_low.get("beta", {}).get("count") == 1
+                  and r_beta_low.get("beta", {}).get("tools", [{}])[0].get("name") == "sw_ok",
+                  "9 次使用应标 Beta：%s" % r_beta_low.get("beta"))
+            r_beta_ok = slim_marks.dev_optimized(
+                root2, usage={"initialized": True, "tools": [{"name": "sw_ok", "count": 10}]})
+            check(r_beta_ok.get("beta", {}).get("count") == 0,
+                  "10 次使用不应标 Beta：%s" % r_beta_ok.get("beta"))
         finally:
             slim_marks._today = old_today
             os.environ["SW_FORGE_SLIM_STATE"] = old_state
+
+    # Beta 规则：累计成功使用次数不足 10 次标记 Beta；>=10 次不标；无频次语义的节点不标。
+    packages = [{"branches": [{"leaves": [
+        {"name": "sw_high", "op": "high", "kind": "tool", "registered": True, "ops": ["high"]},
+        {"name": "sw_low", "op": "low", "kind": "tool", "registered": True, "ops": ["low"]},
+        {"name": "low", "op": "low", "kind": "op", "registered": False},
+        {"name": "module_x", "kind": "module"},
+    ]}]}]
+    usage_snap = {"initialized": True, "tools": [
+        {"name": "sw_high", "count": 10}, {"name": "sw_low", "count": 3}]}
+    beta_sum = slim_marks.apply_beta_marks(packages, usage_snap)
+    leaves = packages[0]["branches"][0]["leaves"]
+    check(beta_sum.get("available") is True and beta_sum.get("threshold") == 10,
+          "Beta 规则摘要不对：%s" % beta_sum)
+    check(beta_sum.get("count") == 2 and beta_sum.get("total") == 3,
+          "Beta 标记计数不对：%s" % beta_sum)
+    check(not leaves[0].get("beta"), "使用次数达到 10 次不应标 Beta：%s" % leaves[0])
+    check(leaves[1].get("beta") is True and leaves[1].get("betaCount") == 3,
+          "使用次数不足 10 次的工具应标 Beta：%s" % leaves[1])
+    check(leaves[2].get("beta") is True and leaves[2].get("betaCount") == 3,
+          "op 叶应经工具映射继承 Beta 标记：%s" % leaves[2])
+    check(not leaves[3].get("beta"), "模块节点不应标 Beta：%s" % leaves[3])
+    check(slim_marks.apply_beta_marks(packages, None).get("available") is False,
+          "没有使用量快照时应报告不可用")
+    check(slim_marks.usage_totals({"sw_x": 4}) == {"sw_x": 4},
+          "直接次数映射解析失败")
+    check(slim_marks.usage_totals({"tools": [{"name": "SW_X", "count": 4}]}) == {"sw_x": 4},
+          "快照工具行解析失败")
 
     live = slim_marks.dev_optimized(ROOT)
     check(live.get("ok"), "dev_optimized 实际仓库扫描失败：%s" % live.get("error"))
@@ -245,6 +282,12 @@ def main() -> int:
           "view 已内联不应再带 deps 指纹：%s" % rows.get("view"))
     check(live.get("owner") == "forge-dock", "归属应为 forge-dock：%s" % live.get("owner"))
     check(not live.get("invalid"), "实际仓库存在失效标记：%s" % live.get("invalid"))
+    live_beta = slim_marks.dev_optimized(ROOT, usage={"initialized": True, "tools": []})
+    contract = json.loads((ROOT / "contract.json").read_text(encoding="utf-8-sig"))
+    expected_beta = len(contract.get("tools") or []) + len(contract.get("opOnly") or [])
+    check(live_beta.get("beta", {}).get("available") is True
+          and live_beta.get("beta", {}).get("count") == expected_beta,
+          "实际仓库零调用时全部工具应标 Beta：%s" % live_beta.get("beta"))
     dep_live = slim_marks.check_dependencies(ROOT)
     check(dep_live.get("ok") and dep_live.get("failed") == 0,
           "实际仓库依赖静态检测未通过：%s" % dep_live)

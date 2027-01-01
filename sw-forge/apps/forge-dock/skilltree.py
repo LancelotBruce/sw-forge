@@ -311,7 +311,7 @@ DOCK_PAGES = (
 DOCK_TOOLS = (
     ("devscan", "开发者工具：本地/云端工具与 op 扫描对比，标出未上传、有本地改动、已上传、云端独有项"),
     ("usagestats", "开发者工具：统计工具成功调用次数与失败/拦截次数"),
-    ("已优化指纹扫描", "开发者工具：只读扫描函数末尾日期注释与 AST 指纹，返回已优化与失效函数"),
+    ("已优化指纹扫描", "开发者工具：只读扫描函数末尾日期注释与 AST 指纹，返回已优化与失效函数，并按累计使用次数不足 10 次标记 Beta"),
     ("regression", "开发者工具：把失败动作归档成可复放的回归用例"),
     ("monitor", "开发者工具：实时日志监控与健康告警"),
 )
@@ -520,7 +520,7 @@ def _short_layer_label(i: int) -> str:
     return ARCH_LAYERS[i]["title"].split("· ")[-1]
 
 
-def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
+def build_arch_data(repo: str | Path, contract: dict | None = None, usage=None) -> dict:
     """按 L0→L1→SH→L2→L3→L4 的层次构建架构树数据（与技能树同构，可直接喂画布）。"""
     repo = Path(repo)
     contract_mod = _load_contract_module(repo)
@@ -856,7 +856,7 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
     # 逐层归因；L1/SH 模块与 L0 COM 名字用静态依赖闭包挂 heatOps，实际次数仍实时取自
     # usage/failure 快照。契约段、旁路模块与离线替身不参与。
     _apply_arch_heat_attribution(repo, packages_data, ops, file_of_stem, layer_of, l0_leaves)
-    slim_marks.apply_tree_marks(packages_data, repo, ops)
+    slim_marks.apply_tree_marks(packages_data, repo, ops, usage=usage)
 
     # 契约快照新鲜度：工具/op/能力域是这次现场扫源码算的，但 op 语义、不变量、SH 登记三段的
     # 条数只有 contract.json 里有（build_contract 不算它们）。源码比快照新时，这几段的数字可能过期。
@@ -918,8 +918,8 @@ def build_arch_data(repo: str | Path, contract: dict | None = None) -> dict:
     }
 
 
-def load_arch_data(repo: str | Path) -> dict:
-    return build_arch_data(repo)
+def load_arch_data(repo: str | Path, usage=None) -> dict:
+    return build_arch_data(repo, usage=usage)
 
 
 # ---------------------------------------------------------------- 跨层边（详情条）
@@ -1399,7 +1399,7 @@ def _resolve_leaf(key: str, tools: dict, ops: dict, op_only: set) -> dict | None
 
 
 def build_tree_data(contract: dict, version: str = "unknown", updated: str = "",
-                    repo: str | Path | None = None) -> dict:
+                    repo: str | Path | None = None, usage=None) -> dict:
     """Build a stable tree model from contract.json.
 
     Unknown/new contract entries are appended to their package's 未归类 branch.
@@ -1462,7 +1462,7 @@ def build_tree_data(contract: dict, version: str = "unknown", updated: str = "",
                 "name": "未归类", "desc": "尚未登记到二级分组的工具", "leaves": extras,
             })
 
-    slim_marks.apply_tree_marks(packages_data, repo, ops)
+    slim_marks.apply_tree_marks(packages_data, repo, ops, usage=usage)
 
     total_registered = total_op_only = 0
     total_stable = total_beta = total_exp = 0
@@ -1525,7 +1525,8 @@ def build_tree_data(contract: dict, version: str = "unknown", updated: str = "",
     }
 
 
-def load_tree_data(contract_path: str | Path, package_json_path: str | Path | None = None) -> dict:
+def load_tree_data(contract_path: str | Path, package_json_path: str | Path | None = None,
+                   usage=None) -> dict:
     contract_path = Path(contract_path)
     with open(contract_path, "r", encoding="utf-8-sig") as fh:
         contract = json.load(fh)
@@ -1538,7 +1539,7 @@ def load_tree_data(contract_path: str | Path, package_json_path: str | Path | No
             pass
     updated = time.strftime("%Y-%m-%d", time.localtime(contract_path.stat().st_mtime))
     return build_tree_data(contract, version=version, updated=updated,
-                           repo=contract_path.parent)
+                           repo=contract_path.parent, usage=usage)
 
 
 def _load_contract_module(repo: Path):
@@ -1553,7 +1554,8 @@ def _load_contract_module(repo: Path):
     return module
 
 
-def load_tree_data_live(repo: str | Path, package_json_path: str | Path | None = None) -> dict:
+def load_tree_data_live(repo: str | Path, package_json_path: str | Path | None = None,
+                        usage=None) -> dict:
     """直接扫描当前工作区代码构建技能树，不依赖 contract.json 是否同步。"""
     repo = Path(repo)
     contract_mod = _load_contract_module(repo)
@@ -1574,7 +1576,7 @@ def load_tree_data_live(repo: str | Path, package_json_path: str | Path | None =
     except Exception:  # noqa: BLE001
         pass
     return build_tree_data(contract, version=version, updated=time.strftime("%Y-%m-%d"),
-                           repo=repo)
+                           repo=repo, usage=usage)
 
 
 def _font(px: int, weight=QFont.Normal, mono: bool = False) -> QFont:
@@ -1637,6 +1639,7 @@ class SkillTreeCanvas(QWidget):
         self._f_leaf = _font(10, QFont.Normal, mono=True)
         self._f_tag = _font(8, QFont.DemiBold)
         self._f_slim = _font(10, QFont.Bold)
+        self._f_beta = _font(9, QFont.Bold)
         self._f_heat = _font(8, QFont.DemiBold)
         self._f_mcp = _font(10, QFont.DemiBold, mono=True)
         self._f_empty = _font(12)
@@ -2322,7 +2325,10 @@ class SkillTreeCanvas(QWidget):
         slim_w = 0.0
         if leaf.get("slim"):
             slim_w = QFontMetrics(self._f_slim).horizontalAdvance(slim_marks.SLIM_SYMBOL) + 12
-        return float(min(max_w, 22 + tw + tag_w + badge_w + slim_w + 9))
+        beta_w = 0.0
+        if leaf.get("beta"):
+            beta_w = QFontMetrics(self._f_beta).horizontalAdvance(slim_marks.BETA_LABEL) + 10
+        return float(min(max_w, 22 + tw + tag_w + badge_w + slim_w + beta_w + 9))
 
     # ---------------------------------------------------------------- paint helpers
     def _rounded(self, p: QPainter, rect: QRectF, radius: float, bg: str | QColor | None,
@@ -2760,6 +2766,12 @@ class SkillTreeCanvas(QWidget):
             self._rounded(p, slim_rect, 4, "#3A2E10", QColor("#FFD166"), 1.0)
             self._text(p, slim_rect, slim_marks.SLIM_SYMBOL, self._f_slim, "#FFD166", Qt.AlignCenter)
             right = slim_rect.left() - 3
+        if leaf.get("beta"):
+            beta_w = QFontMetrics(self._f_beta).horizontalAdvance(slim_marks.BETA_LABEL) + 10
+            beta_rect = QRectF(right - beta_w, rect.top() + 4, beta_w, rect.height() - 8)
+            self._rounded(p, beta_rect, 4, "#3A2410", QColor("#FF9E3D"), 1.0)
+            self._text(p, beta_rect, slim_marks.BETA_LABEL, self._f_beta, "#FFB86B", Qt.AlignCenter)
+            right = beta_rect.left() - 3
         name_rect = QRectF(name_left, rect.top() + 2, max(20.0, right - name_left), rect.height() - 4)
         name = self._elide(leaf["name"], self._f_leaf, name_rect.width())
         self._text(p, name_rect, name, self._f_leaf, "#FFFFFF" if is_hover else name_color)
@@ -2814,6 +2826,9 @@ class SkillTreeCanvas(QWidget):
             if leaf.get("slim"):
                 tip_lines.append("优化: %s %s" % (
                     slim_marks.SLIM_SYMBOL, slim_marks.SLIM_LABEL))
+            if leaf.get("beta"):
+                tip_lines.append("Beta: 使用次数不足 %d 次（累计 %d 次）" % (
+                    slim_marks.BETA_USAGE_THRESHOLD, int(leaf.get("betaCount") or 0)))
             tip_lines += [
                 "分类: %s / %s" % (pkg_badge, leaf.get("branch", "")),
                 ("说明: " + leaf["doc"]) if leaf["doc"] else "说明: —",
