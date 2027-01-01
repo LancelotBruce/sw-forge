@@ -584,4 +584,4 @@ def bug_report(args):
         os=os,
         time=time,
     )
-    # 2027-01-01 已进行优化 fp=865994e8 impl=packages/core/py/bug_report_impl.py=10e6e513 deps=4a534c8f
+    # 2027-01-01 已进行优化 fp=865994e8 impl=packages/core/py/bug_report_impl.py=330ec8d8 deps=4a534c8f
