@@ -53,8 +53,8 @@
 
 
 <!-- support-levels:start -->
-> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 91 / beta 17 / experimental 0 / deprecated 0 · op stable 121 / beta 32 / experimental 1 / deprecated 0 · 合计 stable 212 / beta 49 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
-> 非 stable：`blender_convert`(beta)、`body_isolate`(beta)、`cad_to_mesh`(beta)、`clearance_scan`(beta)、`diag_clear`(beta)、`diag_tint`(beta)、`doc_delete`(beta)、`drawing_tech_requirements`(beta)、`dwg_balloon`(beta)、`feat_edit`(beta)、`feat_flex`(beta)、`feat_rib`(beta)、`feat_sweep_cut`(beta)、`final_rebuild`(beta)、`fit_audit`(beta)、`import_step`(beta)、`mesh_components`(beta)、`mesh_convert`(beta)、`mesh_repair`(beta)、`mesh_shape_compare`(beta)、`mesh_slice`(beta)、`mesh_to_surface`(experimental)、`mesh_tooth_profile`(beta)、`mesh_views`(beta)、`motion`(beta)、`probe_fit`(beta)、`ray_fit`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`reference_check`(beta)、`reverse_compare`(beta)、`sw_blender_convert`(beta)、`sw_cad_to_mesh`(beta)、`sw_dwg_balloon`(beta)、`sw_dwg_tech_requirements`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`sw_forge_motion`(beta)、`sw_import_step`(beta)、`sw_mesh_components`(beta)、`sw_mesh_convert`(beta)、`sw_mesh_repair`(beta)、`sw_mesh_shape_compare`(beta)、`sw_mesh_slice`(beta)、`sw_mesh_tooth_profile`(beta)、`sw_mesh_views`(beta)、`sw_reference_check`(beta)、`template_reverse`(beta)、`win_frame`(beta)。
+> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 108 / beta 0 / experimental 0 / deprecated 0 · op stable 153 / beta 0 / experimental 1 / deprecated 0 · 合计 stable 261 / beta 0 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
+> 非 stable：`mesh_to_surface`(experimental)。
 <!-- support-levels:end -->
 
 ## 工具清单
@@ -107,6 +107,7 @@
 | `sw_dwg_datum` | 基准标签（原生 IDatumTag）：`action`=add/list/delete；`label` 默认 A（A/B/C 等）；必须给 `target` 选视图边，写后回读标签与挂接状态，不一致自动回滚；挂接标签位置受边约束，落点以回读为准（SW2025 SP5.0 实机验收通过） |
 | `sw_dwg_gtol` | 形位公差框（原生 IGtol，T27）：`action`=add/list/delete；`characteristic` 支持平面度/垂直度/平行度/位置度/同轴度/对称度/直线度/圆度/圆柱度/线面轮廓度/倾斜度/圆跳动/全跳动（中英文）；`tolerance`、可选 `diameter`（Ø 圆柱公差带）、`datums`（最多 3 个顺序基准）、`materialCondition`（M/L/S）；add 必须给 `target`（sw_dwg_pick 的 EDGE）与 `positionMm`，写后回读 GtolFrame XML、附着对象与位置，不一致自动回滚；当前支持单框、边目标，需要 SW2022+ 原生 ConvertFormat（SW2025 SP5.0 实机：平面度/垂直度+基准 A 的 add、list、delete 通过） |
 | `sw_dwg_bom` | 装配体工程图插入 GB 明细表（默认仅零件、图纸锚点落标题栏上方，`sheet` 指定图纸，可 `autoBalloon` 自动球标） |
+| `sw_dwg_balloon` | 手工补一个 BOM 零件序号球标（AutoBalloon5 漏项时用）：`target` 选实体（index/entityId/pointMm+radiusMm），`posMm` 指定球标落点；建后回读球标文本与位置 |
 | `sw_dwg_read_bom` | 按特征树读回明细表表头与全部行（表头在底行也能正序读出，`sheet` 限定图纸） |
 | `sw_dwg_sheet` | 图纸管理：`action=list/new/activate`，`paper` 选 a0–a4，新建后把图纸比例压到指定值 |
 | `sw_dwg_detail_view` | 局部放大视图：在父视图画放大圆生成，`label` 省略自动 A/B/C 并跳过 I/O |

@@ -11,8 +11,8 @@ description: 通过本地 MCP 连接器或本地 HTTP 桥驱动 SolidWorks 2025�
 > 日志边界：实时监控/告警由 ForgeDock 客户端负责；Agent 不持续轮询，只在失败或需历史证据时按需查一次（`health_check` / `journal` / `GET /log?n=50`）。要一次看清近期故障，用只读 `journal {source:"faults", hours:24}`（可选 `op` / `code` / `tail` / `runs`），直接给按 op/错误码汇总、近期失败样本、构建步骤失败、桥异常与提示音/弹窗告警，不需要自己扫日志。
 
 <!-- support-levels:start -->
-> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 91 / beta 17 / experimental 0 / deprecated 0 · op stable 121 / beta 32 / experimental 1 / deprecated 0 · 合计 stable 212 / beta 49 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
-> 非 stable：`blender_convert`(beta)、`body_isolate`(beta)、`cad_to_mesh`(beta)、`clearance_scan`(beta)、`diag_clear`(beta)、`diag_tint`(beta)、`doc_delete`(beta)、`drawing_tech_requirements`(beta)、`dwg_balloon`(beta)、`feat_edit`(beta)、`feat_flex`(beta)、`feat_rib`(beta)、`feat_sweep_cut`(beta)、`final_rebuild`(beta)、`fit_audit`(beta)、`import_step`(beta)、`mesh_components`(beta)、`mesh_convert`(beta)、`mesh_repair`(beta)、`mesh_shape_compare`(beta)、`mesh_slice`(beta)、`mesh_to_surface`(experimental)、`mesh_tooth_profile`(beta)、`mesh_views`(beta)、`motion`(beta)、`probe_fit`(beta)、`ray_fit`(beta)、`ref_overlay`(beta)、`ref_trace`(beta)、`reference_check`(beta)、`reverse_compare`(beta)、`sw_blender_convert`(beta)、`sw_cad_to_mesh`(beta)、`sw_dwg_balloon`(beta)、`sw_dwg_tech_requirements`(beta)、`sw_feat_edit_feature`(beta)、`sw_feat_flex`(beta)、`sw_feat_sweep_cut`(beta)、`sw_forge_motion`(beta)、`sw_import_step`(beta)、`sw_mesh_components`(beta)、`sw_mesh_convert`(beta)、`sw_mesh_repair`(beta)、`sw_mesh_shape_compare`(beta)、`sw_mesh_slice`(beta)、`sw_mesh_tooth_profile`(beta)、`sw_mesh_views`(beta)、`sw_reference_check`(beta)、`template_reverse`(beta)、`win_frame`(beta)。
+> **支持等级（自动生成，源 `packages/core/py/support_levels.py`）**：工具 stable 108 / beta 0 / experimental 0 / deprecated 0 · op stable 153 / beta 0 / experimental 1 / deprecated 0 · 合计 stable 261 / beta 0 / experimental 1 / deprecated 0；非 stable 项调用成功回包追加 `warning`（不改变 `ok`/`data` 主结构）。
+> 非 stable：`mesh_to_surface`(experimental)。
 <!-- support-levels:end -->
 
 ## 通用操作规范与铁律

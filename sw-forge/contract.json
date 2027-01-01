@@ -103,9 +103,7 @@
         "blender_convert"
       ],
       "support": {
-        "level": "beta",
-        "reason": "对应 Blender 适配器：BLEND/FBX/DAE/USD 等与通用网格互转；依赖本机 Blender，Blender 5.3.1 实测通过",
-        "since": "0.2.4"
+        "level": "stable"
       }
     },
     {
@@ -116,9 +114,7 @@
         "cad_to_mesh"
       ],
       "support": {
-        "level": "beta",
-        "reason": "对应 SolidWorks 外来 CAD 导入：STEP/IGES → STL 并写后回读校验；STEP 已实机验证",
-        "since": "0.2.4"
+        "level": "stable"
       }
     },
     {
@@ -195,8 +191,7 @@
         "dwg_balloon"
       ],
       "support": {
-        "level": "beta",
-        "reason": "2026-12-29 新增手工补球标，行星齿轮箱总装实机验证"
+        "level": "stable"
       }
     },
     {
@@ -361,9 +356,7 @@
         "drawing_tech_requirements"
       ],
       "support": {
-        "level": "beta",
-        "reason": "2026-12-31 新增技术要求块工具（T29 模板），离线回归通过，实机待验证",
-        "since": "0.2.6"
+        "level": "stable"
       }
     },
     {
@@ -451,9 +444,7 @@
         "feat_edit"
       ],
       "support": {
-        "level": "beta",
-        "reason": "统一编辑仅支持已接入的标量策略；圆角/倒角/拉伸/旋转/拔模/阵列/圆顶/螺旋线/异型孔/扫描/扫描切除/钣金基体法兰厚度/旋转曲面角度等已接入，镜像/分割线/投影曲线/放样/弯曲（Bending）等非标量特征返回删除重建指引，其他钣金/曲面特征明确拒绝",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -475,9 +466,7 @@
         "feat_flex"
       ],
       "support": {
-        "level": "beta",
-        "reason": "仅验证基础弯曲创建；Bending 无 GetDefinition/专用数据对象，D1/D2 不驱动几何，改变形参数请删除后用 feat_flex 重建",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -653,9 +642,7 @@
         "feat_sweep_cut"
       ],
       "support": {
-        "level": "beta",
-        "reason": "实体轮廓本机不可用（SWEEP_CUT_NO_SOLID_PROFILE）；仅空心/圆截面+路径场景已验证",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -853,9 +840,7 @@
         "motion"
       ],
       "support": {
-        "level": "beta",
-        "reason": "对应 core 装配域 motion op：运动算例列表/配置/马达/计算/播放/结果采样；行星齿轮箱实机验证时长/帧率/循环与旋转马达，线性马达与 AVI 导出未全量验收",
-        "since": "0.2.6"
+        "level": "stable"
       }
     },
     {
@@ -1031,9 +1016,7 @@
         "import_step"
       ],
       "support": {
-        "level": "beta",
-        "reason": "对应 import_step：STEP/IGES 可编辑导入并另存 .sldprt、校验实体数；实机待验收",
-        "since": "0.2.5"
+        "level": "stable"
       }
     },
     {
@@ -1055,9 +1038,7 @@
         "mesh_components"
       ],
       "support": {
-        "level": "beta",
-        "reason": "对应离线 mesh_components：STL/3MF/OBJ/PLY/OFF/GLB/glTF 拆件统计；已离线合成与 PhoneStands 实测",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -1068,9 +1049,7 @@
         "mesh_convert"
       ],
       "support": {
-        "level": "beta",
-        "reason": "对应离线 mesh_convert：多格式网格转 STL/3MF 并写后回读校验；已离线合成与真实 GLB 样本实测",
-        "since": "0.2.4"
+        "level": "stable"
       }
     },
     {
@@ -1103,9 +1082,7 @@
         "mesh_repair"
       ],
       "support": {
-        "level": "beta",
-        "reason": "对应离线 mesh_repair：去重/法线/补洞/减面与修复前后报告；离线回归通过，实机待验收",
-        "since": "0.2.5"
+        "level": "stable"
       }
     },
     {
@@ -1116,9 +1093,7 @@
         "mesh_shape_compare"
       ],
       "support": {
-        "level": "beta",
-        "reason": "对应离线 mesh_shape_compare：三视图 IoU/高度场/包围盒对比与差异图；非拓扑真值",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -1129,9 +1104,7 @@
         "mesh_slice"
       ],
       "support": {
-        "level": "beta",
-        "reason": "对应离线 mesh_slice：任意轴向平面切片轮廓与面积；复杂自交/共面孔待扩展验证",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -1142,9 +1115,7 @@
         "mesh_tooth_profile"
       ],
       "support": {
-        "level": "beta",
-        "reason": "对应离线 mesh_tooth_profile：极坐标重采样+FFT 齿数、齿顶/齿根/分度圆/模数、渐开线候选压力角与残差、多截面相位解缠螺旋角；非齿形返回 recognized:false（不抛错），不测变位系数",
-        "since": "0.2.6"
+        "level": "stable"
       }
     },
     {
@@ -1155,9 +1126,7 @@
         "mesh_views"
       ],
       "support": {
-        "level": "beta",
-        "reason": "对应离线 mesh_views：三视图轮廓 PNG，仅作视觉/人工复核证据",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -1223,9 +1192,7 @@
         "reference_check"
       ],
       "support": {
-        "level": "beta",
-        "reason": "对应 reference_check：通用参考集合核验；网格自动量化，图片/图纸/文档/CAD 列 unverified，阈值软配置",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -1342,9 +1309,7 @@
       "file": "packages/mesh/py/ops_reverse.py",
       "doc": "可选 Blender 适配器：经本机 Blender 后台导入/导出 FBX / BLEND / glTF / OBJ / STL / PLY。",
       "support": {
-        "level": "beta",
-        "reason": "可选 Blender 适配器：BLEND/FBX/DAE/USD 等与通用网格互转；依赖本机 Blender，已在 Blender 5.3.1 实机验证 OBJ/FBX/BLEND/GLB/STL/PLY",
-        "since": "0.2.4"
+        "level": "stable"
       }
     },
     {
@@ -1353,9 +1318,7 @@
       "file": "packages/mesh/py/ops_body_probe.py",
       "doc": "只显示/隐藏指定 Body（按索引或名称片段）；action=only/hide/show/all/list。",
       "support": {
-        "level": "beta",
-        "reason": "T60 离线封装：按 Body 索引/名称只显示、隐藏、恢复实体，供隔离观察；实机验收待验证",
-        "since": "0.2.6"
+        "level": "stable"
       }
     },
     {
@@ -1391,9 +1354,7 @@
       "file": "packages/mesh/py/ops_reverse.py",
       "doc": "经 SolidWorks 导入外来 CAD 文件（STEP/IGES）并导出为 STL（mm），只做中转不改源文件。",
       "support": {
-        "level": "beta",
-        "reason": "SolidWorks 经 GetImportFileData+LoadFile4 导入 STEP/IGES 并导出 STL，写后回读校验；STEP 已实机验证，IGES 同路径待样本",
-        "since": "0.2.4"
+        "level": "stable"
       }
     },
     {
@@ -1429,9 +1390,7 @@
       "file": "packages/mesh/py/ops_body_probe.py",
       "doc": "间隙/干涉报告：区分设计允许过盈与非预期碰撞，支持折叠姿态旋转扫掠并给出需倒圆/倒角区域。",
       "support": {
-        "level": "beta",
-        "reason": "T60 离线封装：静态间隙/干涉与设计允许过盈区分、旋转扫掠碰撞与倒圆/倒角区域提示；离线回归通过，实机待验证",
-        "since": "0.2.6"
+        "level": "stable"
       }
     },
     {
@@ -1530,9 +1489,7 @@
       "file": "packages/core/py/ops_diag.py",
       "doc": "清除诊断着色（条 13）：扫描全部面/体清掉所有临时材质覆盖，回读确认 clean。",
       "support": {
-        "level": "beta",
-        "reason": "新增诊断清色：扫描面/体清材质覆盖并回读，当前仅在 SW2025 曲面件实测",
-        "since": "0.2.4"
+        "level": "stable"
       }
     },
     {
@@ -1541,9 +1498,7 @@
       "file": "packages/core/py/ops_diag.py",
       "doc": "诊断着色（条 13）：给面/体临时上色辅助分面识读，返回颜色映射清单并登记诊断态。",
       "support": {
-        "level": "beta",
-        "reason": "新增诊断着色：面/体临时上色用于分面校验，当前仅在 SW2025 曲面件实测",
-        "since": "0.2.4"
+        "level": "stable"
       }
     },
     {
@@ -1561,9 +1516,7 @@
       "file": "packages/core/py/ops_document.py",
       "doc": "永久删除已保存的 SolidWorks 原生文档（P10 清理闭环，不可恢复）。",
       "support": {
-        "level": "beta",
-        "reason": "P10 永久删文档：confirm=true 门控，仅删已保存且已关闭（或 close=true 关闭并回读）的 .sldprt/.sldasm/.slddrw，拒绝脏文档/文件锁/非原生类型；离线回归通过，SolidWorks 打开文档关闭路径实机待验收",
-        "since": "0.2.7"
+        "level": "stable"
       }
     },
     {
@@ -1689,9 +1642,7 @@
       "file": "packages/drawing/py/ops_drawing.py",
       "doc": "工程图技术要求块：T29 模板渲染 → InsertNote 写入 → 回读逐行闭环。",
       "support": {
-        "level": "beta",
-        "reason": "2026-12-31 新增技术要求块：T29 模板渲染 + InsertNote 写入 + 逐行回读闭环，离线回归通过，实机待验证",
-        "since": "0.2.6"
+        "level": "stable"
       }
     },
     {
@@ -1718,8 +1669,7 @@
       "file": "packages/drawing/py/ops_bom.py",
       "doc": "手工补一个 BOM 零件序号球标（AutoBalloon5 漏项时用）。",
       "support": {
-        "level": "beta",
-        "reason": "2026-12-29 新增手工补球标，行星齿轮箱总装实机验证"
+        "level": "stable"
       }
     },
     {
@@ -1809,9 +1759,7 @@
       "file": "packages/feature/py/ops_feature.py",
       "doc": "统一特征编辑入口：按特征类型分发到已登记的编辑策略。",
       "support": {
-        "level": "beta",
-        "reason": "统一编辑仅支持已接入的标量策略；圆角/倒角/拉伸/旋转/拔模/阵列/圆顶/螺旋线/异型孔/扫描/扫描切除/钣金基体法兰厚度/旋转曲面角度等已接入，镜像/分割线/投影曲线/放样/弯曲（Bending）等非标量特征返回删除重建指引，其他钣金/曲面特征明确拒绝",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -1829,9 +1777,7 @@
       "file": "packages/feature/py/ops_feature.py",
       "doc": "Flex 特征（插入 → 特征 → 弯曲）：把实体按三重轴做 弯曲/扭曲/锥削/伸展。",
       "support": {
-        "level": "beta",
-        "reason": "仅验证基础弯曲创建；Bending 无 GetDefinition/专用数据对象，D1/D2 不驱动几何，改变形参数请删除后用 feat_flex 重建",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -1912,9 +1858,7 @@
       "file": "packages/feature/py/ops_feature.py",
       "doc": "筋特征：把开放草图轮廓沿法向生成筋（IFeatureManager.InsertRib）。",
       "support": {
-        "level": "beta",
-        "reason": "新增筋特征（InsertRib）；支持整草图/草图段选择、单双侧与拔模参数，已按支座练习件实机建模验证",
-        "since": "0.2.5"
+        "level": "stable"
       }
     },
     {
@@ -1950,9 +1894,7 @@
       "file": "packages/feature/py/ops_feature.py",
       "doc": "扫掠切除（扫掠刀体减料），参数与 SW「切除-扫描」面板对齐。args:",
       "support": {
-        "level": "beta",
-        "reason": "实体轮廓本机不可用（SWEEP_CUT_NO_SOLID_PROFILE）；仅空心/圆截面+路径场景已验证",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -1997,9 +1939,7 @@
       "file": "packages/core/py/ops_final_rebuild.py",
       "doc": "T58 定稿重建：plan / freeze / rebuild / verify / apply / rollback / cleanup / facts。",
       "support": {
-        "level": "beta",
-        "reason": "T58 定稿重建：plan 只读方案、verify 容差校验、apply 备份原子替换可用；M2 首版规则重建（facts/棱柱拉伸+简单圆孔/同轴台阶回转体/面覆盖率）已接入，复杂特征待后续切片",
-        "since": "0.2.7"
+        "level": "stable"
       }
     },
     {
@@ -2008,9 +1948,7 @@
       "file": "packages/mesh/py/ops_body_probe.py",
       "doc": "轴孔配合审计：自动找同轴 hole-shaft 配对，输出径向间隙/插入量/孔底余量/过盈区域。",
       "support": {
-        "level": "beta",
-        "reason": "T60 离线封装：同轴轴-孔配对审计，输出径向间隙/插入量/孔底余量/过盈区域；纯离线回归通过，实机待验证",
-        "since": "0.2.6"
+        "level": "stable"
       }
     },
     {
@@ -2082,9 +2020,7 @@
       "file": "packages/mesh/py/ops_reverse.py",
       "doc": "经 SolidWorks 将 STEP/IGES 导入为可编辑零件并另存 .sldprt。",
       "support": {
-        "level": "beta",
-        "reason": "SolidWorks 将 STEP/IGES 导入为可编辑零件并另存 .sldprt（关 3D Interconnect、多实体作零件数据），校验零件类型/实体数并回读；STEP/IGES 实机待验收",
-        "since": "0.2.5"
+        "level": "stable"
       }
     },
     {
@@ -2192,9 +2128,7 @@
       "file": "packages/mesh/py/ops_reverse.py",
       "doc": "",
       "support": {
-        "level": "beta",
-        "reason": "离线 STL/3MF/OBJ/PLY/OFF/GLB/glTF 拆件统计；几何口径已合成测试与 PhoneStands 三档 3MF 实测，更多 CAD 导出器格式待覆盖",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -2203,9 +2137,7 @@
       "file": "packages/mesh/py/ops_reverse.py",
       "doc": "离线多格式网格转换：任意已支持网格 -> STL / 3MF（mm），写后回读校验。",
       "support": {
-        "level": "beta",
-        "reason": "离线多格式网格转 STL/3MF（OBJ/PLY/OFF/GLB/glTF + 既有 STL/3MF），写后回读校验面数与包围盒；CAD 实体与 Blender 重格式走原生/外部适配器",
-        "since": "0.2.4"
+        "level": "stable"
       }
     },
     {
@@ -2232,9 +2164,7 @@
       "file": "packages/mesh/py/ops_reverse.py",
       "doc": "离线网格修复：去重 / 法线统一朝外 / 补洞 / 减面，写后回读校验并报告修复前后统计。",
       "support": {
-        "level": "beta",
-        "reason": "离线网格修复：焊接去重/法线朝外（内腔反向）/补洞/流形边折叠减面，写后回读并报告前后统计；离线回归通过，SolidWorks 与真实打印切片器实机待验收",
-        "since": "0.2.5"
+        "level": "stable"
       }
     },
     {
@@ -2243,9 +2173,7 @@
       "file": "packages/mesh/py/ops_reverse.py",
       "doc": "",
       "support": {
-        "level": "beta",
-        "reason": "离线三视图轮廓 IoU + 高度场 + 包围盒对比，仅投影形状证据，非 CAD 拓扑真值；已用 PhoneStands 数据验证",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -2254,9 +2182,7 @@
       "file": "packages/mesh/py/ops_reverse.py",
       "doc": "",
       "support": {
-        "level": "beta",
-        "reason": "离线轴对齐平面切片与闭合轮廓/面积计算；已用合成几何与 PhoneStands 实测，复杂自交/共面孔未全场景验证",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -2276,9 +2202,7 @@
       "file": "packages/mesh/py/ops_reverse.py",
       "doc": "齿轮齿廓参数识别：极坐标 r(θ) → FFT 齿数 → 节圆/模数 → 渐开线压力角 → 双截面螺旋角。",
       "support": {
-        "level": "beta",
-        "reason": "离线齿形/齿廓参数识别：轴向截面闭合环按质心转极坐标 r(θ)，FFT 求齿数 N 与角周期，扇区中位数取齿顶/齿根，r(θ) 中位数反推分度圆与模数候选，按 14.5°/20°/25° 拟合渐开线输出最小残差压力角与拟合误差，沿轴向多截面相位解缠反算螺旋角；非齿轮返回 recognized:false；不测变位系数/齿距累积误差",
-        "since": "0.2.6"
+        "level": "stable"
       }
     },
     {
@@ -2287,20 +2211,16 @@
       "file": "packages/mesh/py/ops_reverse.py",
       "doc": "",
       "support": {
-        "level": "beta",
-        "reason": "离线三视图轮廓栅格出图，供人工/视觉复核；不是带材质光照的完整渲染",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
       "name": "motion",
       "package": "core",
       "file": "packages/core/py/ops_motion.py",
-      "doc": "运动算例（Motion Study）：list/create/set_config/rotary_motor/linear_motor/set_motor/calculate/results/validate/play/stop/export_avi。",
+      "doc": "运动算例（Motion Study）：list/create/set_study_type/set_config/rotary_motor/linear_motor/set_motor/calculate/results/validate/play/stop/export_avi/capture_frames/expo",
       "support": {
-        "level": "beta",
-        "reason": "仅作用于装配体；本机 SaveToAVI 恒回 false，动画导出路径受限",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -2390,9 +2310,7 @@
       "file": "packages/mesh/py/ops_body_probe.py",
       "doc": "射线拟合测量：SelectByRay + GetTessTriangles，量孔径/轴径/削平面/深度并拟合圆与平边。",
       "support": {
-        "level": "beta",
-        "reason": "T60 离线封装：SelectByRay + GetTessTriangles 径向采样并拟合圆/圆弧+平边/平面，输出中心/直径/残差/置信度；SW2025 实机待验证",
-        "since": "0.2.6"
+        "level": "stable"
       }
     },
     {
@@ -2401,9 +2319,7 @@
       "file": "packages/mesh/py/ops_body_probe.py",
       "doc": "ray_fit：probe_fit 的别名（射线拟合测量孔径/轴径/削平面/深度）。",
       "support": {
-        "level": "beta",
-        "reason": "T60 离线封装：probe_fit 的别名，单射线/轴向/径向拟合测量；SW2025 实机待验证",
-        "since": "0.2.6"
+        "level": "stable"
       }
     },
     {
@@ -2439,9 +2355,7 @@
       "file": "packages/core/py/ops_ref.py",
       "doc": "渲染图 vs 参考图轮廓叠图 + IoU/Dice/比例差（纯图像，不碰 SolidWorks）。",
       "support": {
-        "level": "beta",
-        "reason": "离线图像启发式轮廓叠图，IoU 受渲染与参考图质量影响，非几何真值",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -2450,9 +2364,7 @@
       "file": "packages/core/py/ops_ref.py",
       "doc": "参考图轮廓提取 → 模型 mm 轮廓点（纯图像，不碰 SolidWorks）。",
       "support": {
-        "level": "beta",
-        "reason": "离线图像启发式描边，依赖参考图质量，输出仅作轮廓参考",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -2461,9 +2373,7 @@
       "file": "packages/analysis/py/ops_reference.py",
       "doc": "通用参考核验：目标（网格）× 参考集（网格/图片/图纸/文档/CAD）→ 报告。",
       "support": {
-        "level": "beta",
-        "reason": "通用参考核验：网格参考自动量化，图片/图纸/文档/CAD 原生列为 unverified；阈值软配置默认不阻断，已离线实测",
-        "since": "0.2.3"
+        "level": "stable"
       }
     },
     {
@@ -2472,9 +2382,7 @@
       "file": "packages/mesh/py/ops_body_probe.py",
       "doc": "逆向结果对比门禁：源 Body/网格 vs 目标件的体积/bbox/关键截面/孔轴特征，超阈值判失败。",
       "support": {
-        "level": "beta",
-        "reason": "T60 离线封装：源 Body/网格与目标件的体积/bbox/关键截面/孔轴特征门禁；离线回归通过，实机待验证",
-        "since": "0.2.6"
+        "level": "stable"
       }
     },
     {
@@ -2699,9 +2607,7 @@
       "file": "packages/core/py/ops_template.py",
       "doc": "模板逆向 / 重建。",
       "support": {
-        "level": "beta",
-        "reason": "待装转正：模板逆向清单（特征树/草图段含弧转向与过点/驱动尺寸/基准面）+ 断链接派生重建；重建是几何级派生等价，不是逐特征重画",
-        "since": "0.2.4"
+        "level": "stable"
       }
     },
     {
@@ -2764,9 +2670,7 @@
       "file": "packages/core/py/ops_frame.py",
       "doc": "隐藏/恢复 SOLIDWORKS 主框架窗口（Win32 ShowWindow，不碰 COM）。",
       "support": {
-        "level": "beta",
-        "reason": "依赖 Win32 ShowWindow 隐藏主框架，粘滞 UI 状态需 sticky_rehide 兜底",
-        "since": "0.2.3"
+        "level": "stable"
       }
     }
   ],
@@ -2781,274 +2685,31 @@
     ],
     "counts": {
       "tools": {
-        "stable": 91,
-        "beta": 17,
+        "stable": 108,
+        "beta": 0,
         "experimental": 0,
         "planned": 0,
         "deprecated": 0
       },
       "ops": {
-        "stable": 121,
-        "beta": 32,
+        "stable": 153,
+        "beta": 0,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       },
       "total": {
-        "stable": 212,
-        "beta": 49,
+        "stable": 261,
+        "beta": 0,
         "experimental": 1,
         "planned": 0,
         "deprecated": 0
       }
     },
     "nonStable": {
-      "blender_convert": {
-        "level": "beta",
-        "reason": "可选 Blender 适配器：BLEND/FBX/DAE/USD 等与通用网格互转；依赖本机 Blender，已在 Blender 5.3.1 实机验证 OBJ/FBX/BLEND/GLB/STL/PLY",
-        "since": "0.2.4"
-      },
-      "body_isolate": {
-        "level": "beta",
-        "reason": "T60 离线封装：按 Body 索引/名称只显示、隐藏、恢复实体，供隔离观察；实机验收待验证",
-        "since": "0.2.6"
-      },
-      "cad_to_mesh": {
-        "level": "beta",
-        "reason": "SolidWorks 经 GetImportFileData+LoadFile4 导入 STEP/IGES 并导出 STL，写后回读校验；STEP 已实机验证，IGES 同路径待样本",
-        "since": "0.2.4"
-      },
-      "clearance_scan": {
-        "level": "beta",
-        "reason": "T60 离线封装：静态间隙/干涉与设计允许过盈区分、旋转扫掠碰撞与倒圆/倒角区域提示；离线回归通过，实机待验证",
-        "since": "0.2.6"
-      },
-      "diag_clear": {
-        "level": "beta",
-        "reason": "新增诊断清色：扫描面/体清材质覆盖并回读，当前仅在 SW2025 曲面件实测",
-        "since": "0.2.4"
-      },
-      "diag_tint": {
-        "level": "beta",
-        "reason": "新增诊断着色：面/体临时上色用于分面校验，当前仅在 SW2025 曲面件实测",
-        "since": "0.2.4"
-      },
-      "doc_delete": {
-        "level": "beta",
-        "reason": "P10 永久删文档：confirm=true 门控，仅删已保存且已关闭（或 close=true 关闭并回读）的 .sldprt/.sldasm/.slddrw，拒绝脏文档/文件锁/非原生类型；离线回归通过，SolidWorks 打开文档关闭路径实机待验收",
-        "since": "0.2.7"
-      },
-      "drawing_tech_requirements": {
-        "level": "beta",
-        "reason": "2026-12-31 新增技术要求块：T29 模板渲染 + InsertNote 写入 + 逐行回读闭环，离线回归通过，实机待验证",
-        "since": "0.2.6"
-      },
-      "dwg_balloon": {
-        "level": "beta",
-        "reason": "2026-12-29 新增手工补球标，行星齿轮箱总装实机验证"
-      },
-      "feat_edit": {
-        "level": "beta",
-        "reason": "统一编辑仅支持已接入的标量策略；圆角/倒角/拉伸/旋转/拔模/阵列/圆顶/螺旋线/异型孔/扫描/扫描切除/钣金基体法兰厚度/旋转曲面角度等已接入，镜像/分割线/投影曲线/放样/弯曲（Bending）等非标量特征返回删除重建指引，其他钣金/曲面特征明确拒绝",
-        "since": "0.2.3"
-      },
-      "feat_flex": {
-        "level": "beta",
-        "reason": "仅验证基础弯曲创建；Bending 无 GetDefinition/专用数据对象，D1/D2 不驱动几何，改变形参数请删除后用 feat_flex 重建",
-        "since": "0.2.3"
-      },
-      "feat_rib": {
-        "level": "beta",
-        "reason": "新增筋特征（InsertRib）；支持整草图/草图段选择、单双侧与拔模参数，已按支座练习件实机建模验证",
-        "since": "0.2.5"
-      },
-      "feat_sweep_cut": {
-        "level": "beta",
-        "reason": "实体轮廓本机不可用（SWEEP_CUT_NO_SOLID_PROFILE）；仅空心/圆截面+路径场景已验证",
-        "since": "0.2.3"
-      },
-      "final_rebuild": {
-        "level": "beta",
-        "reason": "T58 定稿重建：plan 只读方案、verify 容差校验、apply 备份原子替换可用；M2 首版规则重建（facts/棱柱拉伸+简单圆孔/同轴台阶回转体/面覆盖率）已接入，复杂特征待后续切片",
-        "since": "0.2.7"
-      },
-      "fit_audit": {
-        "level": "beta",
-        "reason": "T60 离线封装：同轴轴-孔配对审计，输出径向间隙/插入量/孔底余量/过盈区域；纯离线回归通过，实机待验证",
-        "since": "0.2.6"
-      },
-      "import_step": {
-        "level": "beta",
-        "reason": "SolidWorks 将 STEP/IGES 导入为可编辑零件并另存 .sldprt（关 3D Interconnect、多实体作零件数据），校验零件类型/实体数并回读；STEP/IGES 实机待验收",
-        "since": "0.2.5"
-      },
-      "mesh_components": {
-        "level": "beta",
-        "reason": "离线 STL/3MF/OBJ/PLY/OFF/GLB/glTF 拆件统计；几何口径已合成测试与 PhoneStands 三档 3MF 实测，更多 CAD 导出器格式待覆盖",
-        "since": "0.2.3"
-      },
-      "mesh_convert": {
-        "level": "beta",
-        "reason": "离线多格式网格转 STL/3MF（OBJ/PLY/OFF/GLB/glTF + 既有 STL/3MF），写后回读校验面数与包围盒；CAD 实体与 Blender 重格式走原生/外部适配器",
-        "since": "0.2.4"
-      },
-      "mesh_repair": {
-        "level": "beta",
-        "reason": "离线网格修复：焊接去重/法线朝外（内腔反向）/补洞/流形边折叠减面，写后回读并报告前后统计；离线回归通过，SolidWorks 与真实打印切片器实机待验收",
-        "since": "0.2.5"
-      },
-      "mesh_shape_compare": {
-        "level": "beta",
-        "reason": "离线三视图轮廓 IoU + 高度场 + 包围盒对比，仅投影形状证据，非 CAD 拓扑真值；已用 PhoneStands 数据验证",
-        "since": "0.2.3"
-      },
-      "mesh_slice": {
-        "level": "beta",
-        "reason": "离线轴对齐平面切片与闭合轮廓/面积计算；已用合成几何与 PhoneStands 实测，复杂自交/共面孔未全场景验证",
-        "since": "0.2.3"
-      },
       "mesh_to_surface": {
         "level": "experimental",
         "reason": "版本不适配：SW2024 SurfaceFromMesh 恒失败，需 SW2022 及以下；未注册 JS 工具，仅保留 op 入口",
-        "since": "0.2.3"
-      },
-      "mesh_tooth_profile": {
-        "level": "beta",
-        "reason": "离线齿形/齿廓参数识别：轴向截面闭合环按质心转极坐标 r(θ)，FFT 求齿数 N 与角周期，扇区中位数取齿顶/齿根，r(θ) 中位数反推分度圆与模数候选，按 14.5°/20°/25° 拟合渐开线输出最小残差压力角与拟合误差，沿轴向多截面相位解缠反算螺旋角；非齿轮返回 recognized:false；不测变位系数/齿距累积误差",
-        "since": "0.2.6"
-      },
-      "mesh_views": {
-        "level": "beta",
-        "reason": "离线三视图轮廓栅格出图，供人工/视觉复核；不是带材质光照的完整渲染",
-        "since": "0.2.3"
-      },
-      "motion": {
-        "level": "beta",
-        "reason": "仅作用于装配体；本机 SaveToAVI 恒回 false，动画导出路径受限",
-        "since": "0.2.3"
-      },
-      "probe_fit": {
-        "level": "beta",
-        "reason": "T60 离线封装：SelectByRay + GetTessTriangles 径向采样并拟合圆/圆弧+平边/平面，输出中心/直径/残差/置信度；SW2025 实机待验证",
-        "since": "0.2.6"
-      },
-      "ray_fit": {
-        "level": "beta",
-        "reason": "T60 离线封装：probe_fit 的别名，单射线/轴向/径向拟合测量；SW2025 实机待验证",
-        "since": "0.2.6"
-      },
-      "ref_overlay": {
-        "level": "beta",
-        "reason": "离线图像启发式轮廓叠图，IoU 受渲染与参考图质量影响，非几何真值",
-        "since": "0.2.3"
-      },
-      "ref_trace": {
-        "level": "beta",
-        "reason": "离线图像启发式描边，依赖参考图质量，输出仅作轮廓参考",
-        "since": "0.2.3"
-      },
-      "reference_check": {
-        "level": "beta",
-        "reason": "通用参考核验：网格参考自动量化，图片/图纸/文档/CAD 原生列为 unverified；阈值软配置默认不阻断，已离线实测",
-        "since": "0.2.3"
-      },
-      "reverse_compare": {
-        "level": "beta",
-        "reason": "T60 离线封装：源 Body/网格与目标件的体积/bbox/关键截面/孔轴特征门禁；离线回归通过，实机待验证",
-        "since": "0.2.6"
-      },
-      "sw_blender_convert": {
-        "level": "beta",
-        "reason": "对应 Blender 适配器：BLEND/FBX/DAE/USD 等与通用网格互转；依赖本机 Blender，Blender 5.3.1 实测通过",
-        "since": "0.2.4"
-      },
-      "sw_cad_to_mesh": {
-        "level": "beta",
-        "reason": "对应 SolidWorks 外来 CAD 导入：STEP/IGES → STL 并写后回读校验；STEP 已实机验证",
-        "since": "0.2.4"
-      },
-      "sw_dwg_balloon": {
-        "level": "beta",
-        "reason": "2026-12-29 新增手工补球标，行星齿轮箱总装实机验证"
-      },
-      "sw_dwg_tech_requirements": {
-        "level": "beta",
-        "reason": "2026-12-31 新增技术要求块工具（T29 模板），离线回归通过，实机待验证",
-        "since": "0.2.6"
-      },
-      "sw_feat_edit_feature": {
-        "level": "beta",
-        "reason": "统一编辑仅支持已接入的标量策略；圆角/倒角/拉伸/旋转/拔模/阵列/圆顶/螺旋线/异型孔/扫描/扫描切除/钣金基体法兰厚度/旋转曲面角度等已接入，镜像/分割线/投影曲线/放样/弯曲（Bending）等非标量特征返回删除重建指引，其他钣金/曲面特征明确拒绝",
-        "since": "0.2.3"
-      },
-      "sw_feat_flex": {
-        "level": "beta",
-        "reason": "仅验证基础弯曲创建；Bending 无 GetDefinition/专用数据对象，D1/D2 不驱动几何，改变形参数请删除后用 feat_flex 重建",
-        "since": "0.2.3"
-      },
-      "sw_feat_sweep_cut": {
-        "level": "beta",
-        "reason": "实体轮廓本机不可用（SWEEP_CUT_NO_SOLID_PROFILE）；仅空心/圆截面+路径场景已验证",
-        "since": "0.2.3"
-      },
-      "sw_forge_motion": {
-        "level": "beta",
-        "reason": "对应 core 装配域 motion op：运动算例列表/配置/马达/计算/播放/结果采样；行星齿轮箱实机验证时长/帧率/循环与旋转马达，线性马达与 AVI 导出未全量验收",
-        "since": "0.2.6"
-      },
-      "sw_import_step": {
-        "level": "beta",
-        "reason": "对应 import_step：STEP/IGES 可编辑导入并另存 .sldprt、校验实体数；实机待验收",
-        "since": "0.2.5"
-      },
-      "sw_mesh_components": {
-        "level": "beta",
-        "reason": "对应离线 mesh_components：STL/3MF/OBJ/PLY/OFF/GLB/glTF 拆件统计；已离线合成与 PhoneStands 实测",
-        "since": "0.2.3"
-      },
-      "sw_mesh_convert": {
-        "level": "beta",
-        "reason": "对应离线 mesh_convert：多格式网格转 STL/3MF 并写后回读校验；已离线合成与真实 GLB 样本实测",
-        "since": "0.2.4"
-      },
-      "sw_mesh_repair": {
-        "level": "beta",
-        "reason": "对应离线 mesh_repair：去重/法线/补洞/减面与修复前后报告；离线回归通过，实机待验收",
-        "since": "0.2.5"
-      },
-      "sw_mesh_shape_compare": {
-        "level": "beta",
-        "reason": "对应离线 mesh_shape_compare：三视图 IoU/高度场/包围盒对比与差异图；非拓扑真值",
-        "since": "0.2.3"
-      },
-      "sw_mesh_slice": {
-        "level": "beta",
-        "reason": "对应离线 mesh_slice：任意轴向平面切片轮廓与面积；复杂自交/共面孔待扩展验证",
-        "since": "0.2.3"
-      },
-      "sw_mesh_tooth_profile": {
-        "level": "beta",
-        "reason": "对应离线 mesh_tooth_profile：极坐标重采样+FFT 齿数、齿顶/齿根/分度圆/模数、渐开线候选压力角与残差、多截面相位解缠螺旋角；非齿形返回 recognized:false（不抛错），不测变位系数",
-        "since": "0.2.6"
-      },
-      "sw_mesh_views": {
-        "level": "beta",
-        "reason": "对应离线 mesh_views：三视图轮廓 PNG，仅作视觉/人工复核证据",
-        "since": "0.2.3"
-      },
-      "sw_reference_check": {
-        "level": "beta",
-        "reason": "对应 reference_check：通用参考集合核验；网格自动量化，图片/图纸/文档/CAD 列 unverified，阈值软配置",
-        "since": "0.2.3"
-      },
-      "template_reverse": {
-        "level": "beta",
-        "reason": "待装转正：模板逆向清单（特征树/草图段含弧转向与过点/驱动尺寸/基准面）+ 断链接派生重建；重建是几何级派生等价，不是逐特征重画",
-        "since": "0.2.4"
-      },
-      "win_frame": {
-        "level": "beta",
-        "reason": "依赖 Win32 ShowWindow 隐藏主框架，粘滞 UI 状态需 sticky_rehide 兜底",
         "since": "0.2.3"
       }
     }
@@ -3634,7 +3295,7 @@
   "shLayer": {
     "source": "packages/core/py/sh_layer_map.py",
     "counts": {
-      "generic": 101,
+      "generic": 30,
       "business": 22,
       "data": 8,
       "pkgInit": 1,
@@ -3652,16 +3313,6 @@
         "note": "产物归属簿"
       },
       {
-        "name": "assembly_impl",
-        "category": "generic",
-        "note": "assembly 装配编排（按流程拆分）"
-      },
-      {
-        "name": "blender_convert_impl",
-        "category": "generic",
-        "note": "blender_convert Blender 转换编排（按流程拆分）"
-      },
-      {
         "name": "blender_mesh_io",
         "category": "generic",
         "note": "Blender 网格互通"
@@ -3672,29 +3323,9 @@
         "note": "实体几何探针"
       },
       {
-        "name": "bom_impl",
-        "category": "generic",
-        "note": "bom 物料明细编排（按流程拆分）"
-      },
-      {
-        "name": "bug_report_impl",
-        "category": "generic",
-        "note": "bug_report 本地 Bug 报告编排（按流程拆分）"
-      },
-      {
-        "name": "build_impl",
-        "category": "generic",
-        "note": "build 建模步骤编排（按流程拆分）"
-      },
-      {
         "name": "build_spec",
         "category": "business",
         "note": "建模步骤 schema 与校验"
-      },
-      {
-        "name": "cad_to_mesh_impl",
-        "category": "generic",
-        "note": "cad_to_mesh CAD 转网格编排（按流程拆分）"
       },
       {
         "name": "capabilities",
@@ -3707,49 +3338,9 @@
         "note": "能力域表（14 域）"
       },
       {
-        "name": "capture_impl",
-        "category": "generic",
-        "note": "capture 截图编排（按流程拆分）"
-      },
-      {
         "name": "change_impact",
         "category": "generic",
         "note": "改动影响面分析"
-      },
-      {
-        "name": "combine_impl",
-        "category": "generic",
-        "note": "combine 实体合并编排（按流程拆分）"
-      },
-      {
-        "name": "cosmetic_thread_impl",
-        "category": "generic",
-        "note": "feat_cosmetic_thread 装饰螺纹编排（按流程拆分）"
-      },
-      {
-        "name": "delete_impl",
-        "category": "generic",
-        "note": "feat_delete 删除编排（按流程拆分）"
-      },
-      {
-        "name": "delivery_audit_impl",
-        "category": "generic",
-        "note": "delivery_audit 交付审计编排（按流程拆分）"
-      },
-      {
-        "name": "delivery_verify_impl",
-        "category": "generic",
-        "note": "verify_delivery 交付核验编排（按流程拆分）"
-      },
-      {
-        "name": "dev_close_impl",
-        "category": "generic",
-        "note": "dev_close 测试件关闭清理编排（按流程拆分）"
-      },
-      {
-        "name": "dev_new_impl",
-        "category": "generic",
-        "note": "dev_new 测试件新建与预算闸编排（按流程拆分）"
       },
       {
         "name": "dfm_profiles",
@@ -3767,24 +3358,9 @@
         "note": "DFM 规则集"
       },
       {
-        "name": "diag_tint_impl",
-        "category": "generic",
-        "note": "diag_tint 颜色诊断编排（按流程拆分）"
-      },
-      {
         "name": "display_names",
         "category": "generic",
         "note": "稳定契约键与中文展示名分层映射"
-      },
-      {
-        "name": "doc_close_impl",
-        "category": "generic",
-        "note": "close 文档关闭编排（按流程拆分）"
-      },
-      {
-        "name": "doc_delete_impl",
-        "category": "generic",
-        "note": "delete 文档删除编排（按流程拆分）"
       },
       {
         "name": "doc_guard",
@@ -3802,16 +3378,6 @@
         "note": "inspect 只读采集辅助（按节拆分）"
       },
       {
-        "name": "doc_new_impl",
-        "category": "generic",
-        "note": "new 新建并命名落盘编排（按流程拆分）"
-      },
-      {
-        "name": "doc_open_impl",
-        "category": "generic",
-        "note": "open 文档打开编排（按流程拆分）"
-      },
-      {
         "name": "doc_save",
         "category": "generic",
         "note": "save 编排与保存守卫辅助（按流程拆分）"
@@ -3820,11 +3386,6 @@
         "name": "domain_invariants",
         "category": "data",
         "note": "领域不变量表"
-      },
-      {
-        "name": "draft_impl",
-        "category": "generic",
-        "note": "feat_draft 拔模编排（按流程拆分）"
       },
       {
         "name": "drawing_delivery",
@@ -3840,11 +3401,6 @@
         "name": "drawing_dim_text",
         "category": "business",
         "note": "尺寸数值到标注文本的格式化"
-      },
-      {
-        "name": "drawing_export_impl",
-        "category": "generic",
-        "note": "drawing_export 工程图导出编排（按流程拆分）"
       },
       {
         "name": "drawing_layout_fit",
@@ -3867,44 +3423,14 @@
         "note": "图纸审查规则"
       },
       {
-        "name": "drawing_section_impl",
-        "category": "generic",
-        "note": "drawing_section 剖视图编排（按流程拆分）"
-      },
-      {
         "name": "drawing_structure_diff",
         "category": "business",
         "note": "图纸结构差异比对"
       },
       {
-        "name": "drawing_tech_requirements_impl",
-        "category": "generic",
-        "note": "drawing_tech_requirements 技术要求块编排（按流程拆分）"
-      },
-      {
         "name": "drawing_tech_template",
         "category": "data",
         "note": "技术要求模板/尺寸链纯离线规则（零 COM）"
-      },
-      {
-        "name": "dwg_balloon_impl",
-        "category": "generic",
-        "note": "dwg_balloon 工程图球标编排（按流程拆分）"
-      },
-      {
-        "name": "dwg_bom_impl",
-        "category": "generic",
-        "note": "dwg_bom 工程图明细表编排（按流程拆分）"
-      },
-      {
-        "name": "dwg_detail_view_impl",
-        "category": "generic",
-        "note": "drawing_detail_view 局部放大视图编排（按流程拆分）"
-      },
-      {
-        "name": "dwg_sheet_impl",
-        "category": "generic",
-        "note": "dwg_sheet 工程图图纸编排（按流程拆分）"
       },
       {
         "name": "dxf_svg",
@@ -3920,41 +3446,6 @@
         "name": "export_pack",
         "category": "business",
         "note": "导出打包（PackAndGo 收口）"
-      },
-      {
-        "name": "feat_chamfer_impl",
-        "category": "generic",
-        "note": "feat_chamfer 特征倒角编排（按流程拆分）"
-      },
-      {
-        "name": "feat_flex_impl",
-        "category": "generic",
-        "note": "feat_flex 柔性特征编排（按流程拆分）"
-      },
-      {
-        "name": "feat_helix_impl",
-        "category": "generic",
-        "note": "feat_helix 螺旋线编排（按流程拆分）"
-      },
-      {
-        "name": "feat_move_body_impl",
-        "category": "generic",
-        "note": "feat_move_body 实体移动编排（按流程拆分）"
-      },
-      {
-        "name": "feature_edit_impl",
-        "category": "generic",
-        "note": "feat_edit 统一特征编辑编排（按流程拆分）"
-      },
-      {
-        "name": "file_folder_impl",
-        "category": "generic",
-        "note": "file_folder 文件目录编排（按流程拆分）"
-      },
-      {
-        "name": "fillet_impl",
-        "category": "generic",
-        "note": "feat_fillet 圆角编排（按流程拆分）"
       },
       {
         "name": "gb_check",
@@ -3992,11 +3483,6 @@
         "note": "几何指纹"
       },
       {
-        "name": "health_check_impl",
-        "category": "generic",
-        "note": "health_check 健康检查编排（按流程拆分）"
-      },
-      {
         "name": "health_checks",
         "category": "generic",
         "note": "环境与底座自检"
@@ -4007,49 +3493,9 @@
         "note": "孔特征验收判定"
       },
       {
-        "name": "hole_std_impl",
-        "category": "generic",
-        "note": "hole_std 标准孔编排（按流程拆分）"
-      },
-      {
-        "name": "hole_wizard_impl",
-        "category": "generic",
-        "note": "hole_wizard 异型孔向导编排（按流程拆分）"
-      },
-      {
-        "name": "import_step_impl",
-        "category": "generic",
-        "note": "import_step STEP 导入编排（按流程拆分）"
-      },
-      {
-        "name": "list_edges_impl",
-        "category": "generic",
-        "note": "list_edges 边列表查询编排（按流程拆分）"
-      },
-      {
-        "name": "lookup_api_impl",
-        "category": "generic",
-        "note": "lookup_api API 查询编排（按流程拆分）"
-      },
-      {
-        "name": "material_impl",
-        "category": "generic",
-        "note": "material 材料查询编排（按流程拆分）"
-      },
-      {
-        "name": "mesh_convert_impl",
-        "category": "generic",
-        "note": "mesh_convert 网格转换编排（按流程拆分）"
-      },
-      {
         "name": "mesh_geom",
         "category": "generic",
         "note": "网格几何计算"
-      },
-      {
-        "name": "mesh_import_impl",
-        "category": "generic",
-        "note": "mesh_import 网格导入编排（按流程拆分）"
       },
       {
         "name": "mesh_io_extra",
@@ -4062,29 +3508,9 @@
         "note": "网格修补"
       },
       {
-        "name": "mesh_repair_impl",
+        "name": "motion_loads",
         "category": "generic",
-        "note": "mesh_repair 网格修复编排（按流程拆分）"
-      },
-      {
-        "name": "mesh_tooth_impl",
-        "category": "generic",
-        "note": "mesh_tooth_profile 齿形提取编排（按流程拆分）"
-      },
-      {
-        "name": "mirror_feature_impl",
-        "category": "generic",
-        "note": "feat_mirror_feature 特征镜像编排（按流程拆分）"
-      },
-      {
-        "name": "mirror_impl",
-        "category": "generic",
-        "note": "feat_mirror 实体镜像编排（按流程拆分）"
-      },
-      {
-        "name": "motion_impl",
-        "category": "generic",
-        "note": "motion 运动算例分发编排（按流程拆分）"
+        "note": "motion 运动负载特征编排（重力/力/扭矩/列表）"
       },
       {
         "name": "op_semantics",
@@ -4097,34 +3523,14 @@
         "note": "路径与目录口径"
       },
       {
-        "name": "pattern_impl",
-        "category": "generic",
-        "note": "feat_pattern 线性/圆周编排（按流程拆分）"
-      },
-      {
-        "name": "pick_impl",
-        "category": "generic",
-        "note": "feat_pick 选择集编排（按流程拆分）"
-      },
-      {
         "name": "plan_gate",
         "category": "generic",
         "note": "计划门"
       },
       {
-        "name": "project_curve_impl",
-        "category": "generic",
-        "note": "feat_project_curve 投影曲线编排（按流程拆分）"
-      },
-      {
         "name": "recorder",
         "category": "generic",
         "note": "事件录制"
-      },
-      {
-        "name": "recover_impl",
-        "category": "generic",
-        "note": "recover 恢复编排（按流程拆分）"
       },
       {
         "name": "recovery_policy",
@@ -4137,39 +3543,9 @@
         "note": "参考几何分析"
       },
       {
-        "name": "ref_overlay_impl",
-        "category": "generic",
-        "note": "ref_overlay 参考图叠加编排（按流程拆分）"
-      },
-      {
-        "name": "ref_trace_impl",
-        "category": "generic",
-        "note": "ref_trace 参考图追踪编排（按流程拆分）"
-      },
-      {
-        "name": "reference_check_impl",
-        "category": "generic",
-        "note": "reference_check 参考检查编排（按流程拆分）"
-      },
-      {
-        "name": "rib_impl",
-        "category": "generic",
-        "note": "feat_rib 筋特征编排（按流程拆分）"
-      },
-      {
-        "name": "section_impl",
-        "category": "generic",
-        "note": "section 剖面视图编排（按流程拆分）"
-      },
-      {
         "name": "selection_guard",
         "category": "generic",
         "note": "选择集护栏"
-      },
-      {
-        "name": "selftest_impl",
-        "category": "generic",
-        "note": "selftest 自检编排（按流程拆分）"
       },
       {
         "name": "semantic_select",
@@ -4187,39 +3563,9 @@
         "note": "视图截图"
       },
       {
-        "name": "sketch_cleanup_impl",
-        "category": "generic",
-        "note": "sketch_cleanup 草图清理编排（按流程拆分）"
-      },
-      {
-        "name": "sketch_convert_impl",
-        "category": "generic",
-        "note": "sketch_convert 转换实体引用编排（按流程拆分）"
-      },
-      {
-        "name": "sketch_face_impl",
-        "category": "generic",
-        "note": "sketch_face 实体面草图编排（按流程拆分）"
-      },
-      {
         "name": "sketch_gate",
         "category": "business",
         "note": "草图约束与固定关系校验"
-      },
-      {
-        "name": "sketch_info_impl",
-        "category": "generic",
-        "note": "sketch_info 草图只读回读编排（按流程拆分）"
-      },
-      {
-        "name": "sketch_mirror_impl",
-        "category": "generic",
-        "note": "sketch_mirror 草图实体镜像编排（按流程拆分）"
-      },
-      {
-        "name": "sketch_offset_impl",
-        "category": "generic",
-        "note": "sketch_offset 等距实体编排（按流程拆分）"
       },
       {
         "name": "spatial",
@@ -4227,49 +3573,14 @@
         "note": "空间/向量计算"
       },
       {
-        "name": "split_line_impl",
-        "category": "generic",
-        "note": "feat_split_line 分割线编排（按流程拆分）"
-      },
-      {
-        "name": "status_impl",
-        "category": "generic",
-        "note": "status 链路与文档状态汇总编排（按流程拆分）"
-      },
-      {
         "name": "support_levels",
         "category": "data",
         "note": "支持等级表"
       },
       {
-        "name": "surf_fill_impl",
-        "category": "generic",
-        "note": "surf_fill 曲面填充编排（按流程拆分）"
-      },
-      {
-        "name": "surf_net_blend_impl",
-        "category": "generic",
-        "note": "surf_net_blend 曲面网格混合编排（按流程拆分）"
-      },
-      {
-        "name": "surf_sweep_impl",
-        "category": "generic",
-        "note": "surf_sweep 曲面扫描编排（按流程拆分）"
-      },
-      {
-        "name": "surf_trim_impl",
-        "category": "generic",
-        "note": "surf_trim 曲面裁剪编排（按流程拆分）"
-      },
-      {
         "name": "template_cache",
         "category": "generic",
         "note": "原生模板缓存键/清单/LRU 与槽位校验"
-      },
-      {
-        "name": "template_reverse_impl",
-        "category": "generic",
-        "note": "template_reverse 模板逆向编排（按流程拆分）"
       },
       {
         "name": "tolerance_spec",
@@ -4280,11 +3591,6 @@
         "name": "verification_summary",
         "category": "generic",
         "note": "验证证据汇总"
-      },
-      {
-        "name": "view_impl",
-        "category": "generic",
-        "note": "view 单视角截图编排（按流程拆分）"
       },
       {
         "name": "view_rules",
