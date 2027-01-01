@@ -11,7 +11,6 @@ if CORE not in sys.path:
     sys.path.insert(0, CORE)
 
 import forge_server  # noqa: E402,F401
-import capture_impl  # noqa: E402
 import ops_view  # noqa: E402
 import shot  # noqa: E402
 import sw_com  # noqa: E402
@@ -51,26 +50,18 @@ def test_capture_single_rejects_illegal_view_without_com():
     assert "isometric" in text, text
 
 
-def test_capture_impl_rejects_illegal_view_early():
+def test_capture_rejects_illegal_view_early():
     class Decoy(object):
         def __getattr__(self, name):
             raise AssertionError("非法 view 不应走到 %s" % name)
-    fake_shot = types.SimpleNamespace(normalize_view=shot.normalize_view)
-    fake_guard = types.SimpleNamespace(SelectionGuard=lambda doc: None)
-    text = _expect_bad(lambda: capture_impl.run(
-        {"view": "isometric"}, _TransientSection=Decoy, _TransientTint=Decoy,
-        _abs_path=lambda p: p, _append_note=lambda *a, **k: None,
-        _as_int=lambda *a, **k: 0, _attach_transient_fields=lambda *a, **k: None,
-        _capture_phase=lambda *a, **k: None,
-        _diag_color_gate=lambda *a, **k: (_ for _ in ()).throw(AssertionError("gate")),
-        _finalize_view_data=lambda *a, **k: {}, _out_dir=lambda *a, **k: ".",
-        _safe_stem=lambda s: s, _section_spec=lambda *a, **k: None,
-        _solid_face_total=lambda *a, **k: 0, _sw=lambda args: object(),
-        _target_doc=lambda sw, args: object(), _tint_spec=lambda *a, **k: None,
-        contextlib=types.SimpleNamespace(nullcontext=lambda: types.SimpleNamespace(
-            __enter__=lambda self: None, __exit__=lambda *a: False)),
-        os=os, selection_guard=fake_guard, shot=fake_shot,
-        sw_com=sw_com, time=types.SimpleNamespace(perf_counter=lambda: 0.0)))
+    orig_sw, orig_doc, orig_shot = ops_view._sw, ops_view._target_doc, ops_view.shot
+    ops_view._sw = lambda args: object()
+    ops_view._target_doc = lambda sw, args: object()
+    ops_view.shot = types.SimpleNamespace(normalize_view=shot.normalize_view)
+    try:
+        text = _expect_bad(lambda: ops_view.capture({"view": "isometric"}))
+    finally:
+        ops_view._sw, ops_view._target_doc, ops_view.shot = orig_sw, orig_doc, orig_shot
     assert "isometric" in text, text
 
 
@@ -79,7 +70,7 @@ def main():
         test_normalize_view_accepts_aliases_and_default,
         test_normalize_view_rejects_illegal_with_allowed_list,
         test_capture_single_rejects_illegal_view_without_com,
-        test_capture_impl_rejects_illegal_view_early,
+        test_capture_rejects_illegal_view_early,
     ]
     for fn in tests:
         fn()

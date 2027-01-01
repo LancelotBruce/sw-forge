@@ -237,7 +237,6 @@ def main():
 
     # 7) 源码接线
     src_view = (ROOT / "packages/core/py/ops_view.py").read_text(encoding="utf-8")
-    src_view += (ROOT / "packages/core/py/capture_impl.py").read_text(encoding="utf-8")
     expect(src_view.count("with section_ctx as section_session:") == 3,
            "view/capture(viewport)/capture(window) 三处都要包 section_ctx")
     expect("_section_spec(args, doc=doc" in src_view, "view/capture 未解析 section 参数")
