@@ -1,3 +1,10 @@
+## [0.2.6] 2027-01-01（正式发版：Motion 动作扩展、优化扫描规则与脱敏收口）
+
+- 根 workspace `package.json`、八包 `package.json`、`forge_server.VERSION` 与 README 徽章统一 `0.2.6`，打正式 tag `v0.2.6`；当前计数为 **108 个 MCP 工具 / 154 个后端操作**（core 32 / feature 25 / surface 8 / mesh 13 / param 5 / drawing 21 / sheetmetal 1 / analysis 3）。
+- 汇总 `v0.2.6-beta.2` 之后的改动：Motion 动作算例新增重力 / 力 / 力矩 / 线性弹簧 / 阻尼 / 3D 接触与载荷增删，旋转 / 线性 / 振荡马达配置、Motion Analysis 采样与 MP4 导出；工程图技术要求模板 T29、T64 原生审计、evidence_pack、image_measure / image_review_ledger；工具代码继续瘦身并清掉多处 `*_impl.py` 委托层。
+- ForgeDock 升级至 **0.1.4**：架构分层视图、12 小时 SolidWorks 资源监测（私有内存主 / 工作集辅 / CPU 右轴）、桥活动呼吸状态、Agent 并排布局与部署复制、WorkBuddy / Codex 工作站教程、失败计数与日志监控增强；开发者模式已优化标记改金色描边，`slimscan` 规则补齐依赖指纹、静态注入检查、连续 3 次跨天扫描稳定判定与成功使用次数不足 10 次自动 Beta 标记。
+- 发版前脱敏：移除 `ops_motion.py` 的本机 SolidWorks 盘符路径、回归脚本中的本机示例路径，文档路径改为通用占位，归一化 `SKILL.md` 换行并通过 lite 脱敏包禁用词扫描。
+
 ## [0.2.6-beta.2] 2026-12-31（beta 预发布）
 
 - 预发布打包：包含 `v0.2.6-beta.1` 之后的改动（ForgeDock 架构树与特征树忙态修复、FloW 实战缺口统一推进、发版前统一脱敏与工具计数同步等）；仍标注“未验收/未实机/待补验”的条目按 beta 口径先行提供。正式版 `0.2.6` 待补验后发布。

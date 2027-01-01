@@ -22,7 +22,7 @@
    python -m pip install pywin32
    python -c "import win32com.client; print('ok')"
    ```
-3. 已有 SW Forge 工具包主目录（下面记作 `<工具包主目录>`），例如 `D:\Forge Dock\sw-forge`。
+3. 已有 SW Forge 工具包主目录（下面记作 `<工具包主目录>`），例如 `<工具包主目录>\sw-forge`。
 
 ---
 

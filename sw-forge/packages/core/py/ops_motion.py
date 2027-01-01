@@ -136,10 +136,7 @@ def _ensure_motion_addin(sw=None, path_override=None):
     for directory in str(os.environ.get("SOLIDWORKS_TYPELIB_DIRS", "")).split(os.pathsep):
         if directory.strip():
             candidates.append(os.path.join(directory.strip(), "cmotionsw.dll"))
-    candidates.extend([
-        r"D:\solidworks2025\SOLIDWORKS\cmotionsw.dll",
-        r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\cmotionsw.dll",
-    ])
+    candidates.append(r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\cmotionsw.dll")
     errors = []
     seen = set()
     for path in candidates:

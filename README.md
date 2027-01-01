@@ -1,10 +1,10 @@
 # sw-forge
 
-![version](https://img.shields.io/badge/version-0.2.6--beta.2-blue) ![platform](https://img.shields.io/badge/SolidWorks-2025-orange) ![python](https://img.shields.io/badge/Python-3.9%2B-green) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-0.2.6-blue) ![platform](https://img.shields.io/badge/SolidWorks-2025-orange) ![python](https://img.shields.io/badge/Python-3.9%2B-green) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **基于 SolidWorks 2025 的自动化技能套件与本地建模桥**：让 AI Agent 直接驱动本机 SolidWorks 完成建模、编辑、装配、出图与校验。
 
-当前预发布版本：`0.2.6-beta.2`（107 个 MCP 工具 / 153 个后端操作，8 个能力包）；正式版待补验后发布。
+当前版本：`0.2.6`（108 个 MCP 工具 / 154 个后端操作，8 个能力包；ForgeDock 0.1.4）。
 
 仓库分为两部分：**完整的 SW Forge 工具包**（主产品，负责建模、编辑、装配、出图与校验）和**可选的 ForgeDock · 锻坞**（旁路辅助，只负责更新检查、接入检查、日志监控、开发进度展示与 Bug 上报，不承担建模）。
 
@@ -94,7 +94,7 @@ ForgeDock 是 sw-forge 旁边的桌面辅助工具，**不装也不影响建模*
 
 - 左侧显示 SolidWorks 真实特征树（支持折叠与展开），右侧显示 AI 执行的动作流，顶部横向导航切换功能页，方便看懂 AI 每一步做了什么。
 - 只读日志监控与 SolidWorks 弹窗/提示音告警，支持把告警归因到触发它的工具动作；Dock 存活与日志同步记录可回看，开发者模式可统计工具使用次数。
-- Agent 接入检查、开发进度技能树、GitHub Release 更新检查与 Bug 上报。
+- Agent 接入检查、开发进度（能力包视图 / 架构分层视图 / 优化扫描与 Beta 判定）、12 小时资源监测、GitHub Release 更新检查与 Bug 上报。
 
 启动方式（需先安装 `PySide6-Essentials`）：
 

@@ -9,7 +9,7 @@
   5) 输出 JSON 回执，供主清单/实操记录回填。
 
 运行（建议持桥 /lease 独占窗口后直连 COM）：
-  D:/Python/python.exe scripts/regression_drawing_tech_template_t29_live.py
+  python scripts/regression_drawing_tech_template_t29_live.py
 """
 
 import argparse
@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import sys
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -29,8 +30,10 @@ import ops_drawing_tech as dtt  # noqa: E402
 import sw_core as sc  # noqa: E402
 import sw_document as sd  # noqa: E402
 
-DEFAULT_SRC = r"E:\SW Forge\work\tests\T28_verify_A2.SLDDRW"
-DEFAULT_DEST = r"E:\SW Forge\work\tests\T29_note_probe_01.SLDDRW"
+_WORK_ROOT = Path(os.environ.get("SW_FORGE_WORK") or (Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "sw-forge" / "work"))
+_TESTS_DIR = _WORK_ROOT / "tests"
+DEFAULT_SRC = str(_TESTS_DIR / "T28_verify_A2.SLDDRW")
+DEFAULT_DEST = str(_TESTS_DIR / "T29_note_probe_01.SLDDRW")
 SPEC = {
     "template": "machining",
     "generalTolerance": "GB/T 1804-m",

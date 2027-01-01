@@ -5,12 +5,12 @@ SolidWorks 工具包（Node 工具 + Python 桥 op）。**系列里的核心包*
 八个包共用一条 Python 通道、一个 SolidWorks 实例：
 
 ```
-sw-forge            核心：文档 / 建模 / 检查 / 装配 / 材料 / 测量            30 个工具   ← 本包，通道归它管
+sw-forge            核心：文档 / 建模 / 检查 / 装配 / 材料 / 测量            32 个工具   ← 本包，通道归它管
 sw-forge-feature    圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 孔 / 螺纹    25 个工具
 sw-forge-surface    曲面                        8 个工具
-sw-forge-mesh       网格与逆向                   12 个工具（+1 封存）
+sw-forge-mesh       网格与逆向                   13 个工具
 sw-forge-param      参数 / 配置 / 方程式          5 个工具
-sw-forge-drawing    工程图 / 明细表 / 国标        18 个工具
+sw-forge-drawing    工程图 / 明细表 / 国标        21 个工具
 sw-forge-sheetmetal 钣金                          1 个工具
 sw-forge-analysis   DFM 工艺自检与分析校验        3 个工具
 ```
@@ -20,11 +20,11 @@ sw-forge-analysis   DFM 工艺自检与分析校验        3 个工具
 
 0.1.0 做的是**基础闭环**：从新建一个零件，到画出几何、核对尺寸、落盘、导出、截图。0.1.4 起再加上参数化（改尺寸/方程式联动）、装配、干涉与 BOM。
 
-![status](https://img.shields.io/badge/version-0.2.6--beta.2-blue) ![status](https://img.shields.io/badge/实机验证-SW2024首轮联调-brightgreen)
+![status](https://img.shields.io/badge/version-0.2.6-blue) ![status](https://img.shields.io/badge/实机验证-SW2025-brightgreen)
 
 ---
 
-## 核心工具（节选，完整 30 个见仓库 TOOLS.md；另有 15 个开发/日志/文件/运维 op 已下沉 opOnly）
+## 核心工具（节选，完整 32 个见仓库 TOOLS.md；另有 15 个开发/日志/文件/运维 op 已下沉 opOnly）
 
 | 工具 | 用途 |
 | --- | --- |

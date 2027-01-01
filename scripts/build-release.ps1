@@ -15,7 +15,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 if ($Tag -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$') {
-    throw "Tag 格式应为 v0.2.3 或 v0.2.6-beta.2，实际：$Tag"
+    throw "Tag 格式应为 v0.2.6 或 v0.2.6-beta.1，实际：$Tag"
 }
 $version = $Tag.TrimStart('v')
 $isPrerelease = $Tag.Contains('-')

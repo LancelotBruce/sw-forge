@@ -196,7 +196,7 @@ README / TOOLS / SKILL 里的计数只许用 `python scripts\contract.py --sync`
 
 1. 完成自检后才在工具函数末尾写 `# YYYY-MM-DD 已进行优化 fp=xxxxxxxx`；直接内联且无委托模块时不写 `impl=`/`deps=`，仍有残留委托层的不标。
 2. 跑对应 `scripts/regression_*.py` 并在 `slim_marks.dev_optimized(repo)` 核对无新增 invalid。
-3. 同步运行副本 `D:\Forge Dock\sw-forge`；若删除了 `*_impl.py`，运行副本里的同名文件也要删掉。
+3. 同步运行副本 `<运行副本>\sw-forge`；若删除了 `*_impl.py`，运行副本里的同名文件也要删掉。
 4. POST `/reload` 核对 `opCount` 不变（遇 `JOB_RUNNING` 等待重试，不 force）。
 5. 只暂存并本地提交本任务文件，不推远端。
 6. 汇报必须写：`git diff --numstat` 净增删、清掉了哪些旧层、具体合并了哪些重复/繁琐点、归类（瘦身/结构整理）、回归结果和提交号。

@@ -1,10 +1,10 @@
 # sw-forge
 
-![version](https://img.shields.io/badge/version-0.2.6--beta.2-blue) ![platform](https://img.shields.io/badge/SolidWorks-2025-orange) ![python](https://img.shields.io/badge/Python-3.9%2B-green) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-0.2.6-blue) ![platform](https://img.shields.io/badge/SolidWorks-2025-orange) ![python](https://img.shields.io/badge/Python-3.9%2B-green) ![license](https://img.shields.io/badge/license-MIT-green)
 
 **基于 SolidWorks 2025 的自动化技能套件与本地建模桥**：让 AI Agent 直接驱动本机 SolidWorks 完成建模、编辑、装配、出图与校验。
 
-当前预发布版本：`0.2.6-beta.2`（107 个 MCP 工具 / 153 个后端操作，8 个能力包）；正式版待补验后发布。
+当前版本：`0.2.6`（108 个 MCP 工具 / 154 个后端操作，8 个能力包；ForgeDock 0.1.4）。
 
 仓库分为两部分：**完整的 SW Forge 工具包**（主产品，负责建模、编辑、装配、出图与校验）和**可选的 ForgeDock · 锻坞**（旁路辅助，只负责更新检查、接入检查、日志监控、开发进度展示与 Bug 上报，不承担建模）。
 
