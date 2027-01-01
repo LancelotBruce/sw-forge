@@ -28,6 +28,7 @@ function fmtStudy(row) {
     `帧率 ${row.frameRate == null ? '?' : round(row.frameRate)} fps`,
     `播放模式 ${row.playModeName || (row.playMode ?? '?')}${row.playMode != null ? `(${row.playMode})` : ''}`,
     `马达 ${row.motorCount ?? 0}`,
+    `负载 ${row.loadFeatureCount ?? 0}`,
     `当前时间 ${row.time ?? 0} s`,
   ]
   if (row.resultsOutOfDate === true) parts.push('结果已过期')
@@ -39,7 +40,7 @@ export function makeMotionTools({ call }) {
   const motion = defineTool({
     name: 'sw_forge_motion',
     description:
-      'SOLIDWORKS 运动算例（Motion Study/装配动画）：列算例、新建算例、切换 Animation/Basic Motion/Motion Analysis（set_study_type 或 create.analysis=true）、配置时长/帧率/循环/改名（set_config）、加旋转/线性马达（motion_mode=constant 恒速、distance 距离、oscillating 振荡、interpolated 插值数据曲线）、修改已有马达方向/转速/名称/距离与振荡参数及模式切换（set_motor）、计算、单/多组件采样结果、校验、播放/停止、导出 AVI、结果矩阵回放抓帧（capture_frames）、H.264 MP4 导出（export_video）、由分段轨迹生成同步双马达数据曲线（build_profiles，无需 SW）。距离/振荡马达支持旋转与线性：旋转位移用 displacement_deg（内部换算 rad），线性位移用 displacement_mm（内部换算 m）；SW2025 实测 DistanceMotor/OscillatingMotor 原生按 rad/m 生效，振荡波形为 0→位移→0 且无相位 API。set_motor 修改 distance 参数需显式重传 位移+start_time+move_duration，修改 oscillating 需显式重传 位移+frequency_hz（定义对象不能可靠回读旧数值）；可用 motion_mode=constant/distance/oscillating 切换，interpolated 仅支持创建。',
+      'SOLIDWORKS 运动算例（Motion Study/装配动画）：列算例、新建算例、切换 Animation/Basic Motion/Motion Analysis（set_study_type 或 create.analysis=true）、配置时长/帧率/循环/改名（set_config）、加运动负载（gravity 重力、force 恒力、torque 恒扭矩、loads 列表；均要求 Motion Analysis StudyType=4）、加旋转/线性马达（motion_mode=constant 恒速、distance 距离、oscillating 振荡、interpolated 插值数据曲线）、修改已有马达方向/转速/名称/距离与振荡参数及模式切换（set_motor）、计算、单/多组件采样结果、校验、播放/停止、导出 AVI、结果矩阵回放抓帧（capture_frames）、H.264 MP4 导出（export_video）、由分段轨迹生成同步双马达数据曲线（build_profiles，无需 SW）。重力：gravity_axis 支持 +x/-x/+y/-y/+z/-z（默认 -z），strength 单位 m/s² 默认 9.80665，reverse 翻转方向；力/扭矩：component + load_face/load_radius_mm，force_n 单位 N、torque_nm 单位 N·m，负值或 reverse 翻转；负载列表按 typeName 分类（GetNumOfExternalForces 在 SW2025 对负载恒为 0）。距离/振荡马达支持旋转与线性：旋转位移用 displacement_deg（内部换算 rad），线性位移用 displacement_mm（内部换算 m）；SW2025 实测 DistanceMotor/OscillatingMotor 原生按 rad/m 生效，振荡波形为 0→位移→0 且无相位 API。set_motor 修改 distance 参数需显式重传 位移+start_time+move_duration，修改 oscillating 需显式重传 位移+frequency_hz（定义对象不能可靠回读旧数值）；可用 motion_mode=constant/distance/oscillating 切换，interpolated 仅支持创建。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -47,11 +48,12 @@ export function makeMotionTools({ call }) {
         action: {
           type: 'string',
           enum: [
-            'list', 'create', 'set_study_type', 'set_config', 'rotary_motor', 'linear_motor', 'set_motor',
+            'list', 'create', 'set_study_type', 'set_config', 'gravity', 'force', 'torque', 'loads',
+            'rotary_motor', 'linear_motor', 'set_motor',
             'calculate', 'results', 'validate', 'play', 'stop', 'export_avi',
             'capture_frames', 'export_video', 'build_profiles',
           ],
-          description: '动作，默认 list：list=列出算例；create=新建；set_study_type=切换算例类型；set_config=改时长/帧率/播放模式；rotary_motor/linear_motor=加马达；set_motor=修改已有马达（reverse/rpm/velocity/new_name，或 motion_mode+位移/时间/频率参数，可切换 constant/distance/oscillating）；calculate=计算；results=读结果与位姿采样；validate=校验；play/stop=播放/停止；export_avi=原生 AVI（本机恒失败）；capture_frames=按结果矩阵回放并固定相机抓帧；export_video=抓帧/复用帧并编码 H.264 MP4；build_profiles=按分段 z/theta 轨迹生成同步旋转+线性两列 CSV 与 expected.json',
+          description: '动作，默认 list：list=列出算例；create=新建；set_study_type=切换算例类型；set_config=改时长/帧率/播放模式；gravity=加重力；force=加恒力；torque=加恒扭矩；loads=按 typeName 列出各算例负载；rotary_motor/linear_motor=加马达；set_motor=修改已有马达（reverse/rpm/velocity/new_name，或 motion_mode+位移/时间/频率参数，可切换 constant/distance/oscillating）；calculate=计算；results=读结果与位姿采样；validate=校验；play/stop=播放/停止；export_avi=原生 AVI（本机恒失败）；capture_frames=按结果矩阵回放并固定相机抓帧；export_video=抓帧/复用帧并编码 H.264 MP4；build_profiles=按分段 z/theta 轨迹生成同步旋转+线性两列 CSV 与 expected.json',
         },
         doc: { type: 'string', description: '目标装配体文档标题或路径；除 build_profiles 外必须显式提供' },
         study: { type: 'string', description: '目标运动算例名；省略取第一个/活动算例' },
@@ -62,7 +64,14 @@ export function makeMotionTools({ call }) {
         motion_analysis: { type: 'boolean', description: 'analysis 的别名' },
         basic_motion: { type: 'boolean', description: 'create：true 等价 study_type=basic_motion（StudyType=2）' },
         study_type: { type: 'string', enum: ['animation', 'basic_motion', 'motion_analysis', '1', '2', '4'], description: 'create/set_study_type：目标算例类型' },
-        motion_addin_path: { type: 'string', description: 'list/create/set_study_type：cmotionsw.dll 显式路径（可选）；list 会自动确保 Motion 插件已加载' },
+        motion_addin_path: { type: 'string', description: 'list/loads/create/gravity/force/torque/set_study_type：cmotionsw.dll 显式路径（可选）；list/loads 会自动确保 Motion 插件已加载' },
+        gravity_axis: { type: 'string', enum: ['x', 'y', 'z', '+x', '-x', '+y', '-y', '+z', '-z'], description: 'gravity：重力轴，默认 -z（标准 -Z 重力）；裸 x/y/z 表示正向，带 +/- 表示方向；reverse=true 再翻转一次' },
+        strength: { type: 'number', description: 'gravity：重力加速度（m/s²），默认 9.80665，必须 > 0' },
+        gravity_strength: { type: 'number', description: 'strength 的别名（m/s²）' },
+        force_n: { type: 'number', description: 'force：恒力大小（N），不能为 0；负值等价于取绝对值并反向' },
+        torque_nm: { type: 'number', description: 'torque：恒扭矩大小（N·m），不能为 0；负值等价于取绝对值并反向' },
+        load_name: { type: 'string', description: 'gravity/force/torque：负载特征名（可选，写后回读；也可用 feature_name/name）' },
+        reverse: { type: 'boolean', description: 'gravity/force/torque/rotary_motor/linear_motor：反向，默认 false；gravity 与 gravity_axis 的符号叠加翻转，force/torque 与负值输入叠加翻转' },
         frame_rate: { type: 'number', description: 'set_config：帧率 fps（1~10000 整数；Motion Analysis 不支持 SetFrameRate，可改用 duration/play_mode）' },
         fps: { type: 'number', description: 'frame_rate 的别名；capture_frames/export_video 的采样与编码帧率（默认 25）' },
         play_mode: {
@@ -74,19 +83,18 @@ export function makeMotionTools({ call }) {
         new_name: { type: 'string', description: 'set_config：同时重命名算例；set_motor：重命名目标马达（写后回读校验）' },
         rename_to: { type: 'string', description: 'new_name 的别名' },
         motor_name: { type: 'string', description: 'rotary_motor/linear_motor/set_motor：马达特征名；set_motor 有多个马达时必填' },
-        reset_time: { type: 'boolean', description: 'set_motor：修改后是否把算例当前时间归零，默认 true（避免中途姿态保存触发 SAVE_STATE_CHANGED）' },
+        reset_time: { type: 'boolean', description: 'set_motor/gravity/force/torque：修改或创建后是否把算例当前时间归零，默认 true（避免中途姿态保存触发 SAVE_STATE_CHANGED）' },
         rotor_component: { type: 'string', description: 'rotary_motor：转子组件名（Name2 或零件名前缀）' },
         rotor_face: { type: 'object', description: 'rotary_motor：转子圆柱面选择谓词，默认 {kind:"cylinder",pick:"max_radius"}' },
         rotor_radius_mm: { type: 'number', description: 'rotary_motor：转子圆柱面半径（mm），与 rotor_face 二选一' },
         relative_component: { type: 'string', description: 'rotary_motor：可选相对参考件（仅作 RelativeComponent；方向/承载面仍取转子自身圆柱面）' },
         rpm: { type: 'number', description: 'rotary_motor：恒速模式转速（rpm）；op 内部换算为 rad/s 写入 ConstantSpeedMotor；motion_mode=distance/oscillating 时忽略；set_motor：修改/切换旋转恒速转速（切换 constant 时必填）' },
-        reverse: { type: 'boolean', description: 'rotary_motor/linear_motor：反向，默认 false' },
-        moving_component: { type: 'string', description: 'linear_motor：运动组件名' },
-        direction_component: { type: 'string', description: 'linear_motor：方向参考组件名，默认同运动组件' },
-        direction_face: { type: 'object', description: 'linear_motor：方向参考面谓词' },
-        direction_radius_mm: { type: 'number', description: 'linear_motor：方向参考面半径（mm）' },
-        load_face: { type: 'object', description: 'linear_motor：运动件载荷面谓词' },
-        load_radius_mm: { type: 'number', description: 'linear_motor：运动件载荷面半径（mm）' },
+        moving_component: { type: 'string', description: 'linear_motor：运动组件名；force/torque：受力组件名（component 的别名）' },
+        direction_component: { type: 'string', description: 'linear_motor：方向参考组件名，默认同运动组件；force：可选方向参考组件名，默认同受力组件' },
+        direction_face: { type: 'object', description: 'linear_motor：方向参考面谓词；force：可选方向参考面谓词' },
+        direction_radius_mm: { type: 'number', description: 'linear_motor：方向参考面半径（mm）；force：可选方向参考面半径（mm）' },
+        load_face: { type: 'object', description: 'linear_motor：运动件载荷面谓词（默认圆柱 max_radius）；force：受力作用面谓词（默认平面 max_z）；torque：扭矩作用面谓词（默认圆柱 max_radius）' },
+        load_radius_mm: { type: 'number', description: 'linear_motor：运动件载荷面半径（mm）；force/torque：载荷面半径（mm）' },
         velocity: { type: 'number', description: 'linear_motor：恒速模式速度；若给 profile_csv/profile_points 或 motion_mode=distance/oscillating 则忽略；set_motor：修改/切换线性恒速速度（切换 constant 时必填）' },
         motion_mode: { type: 'string', enum: ['constant', 'distance', 'oscillating', 'interpolated'], description: 'rotary_motor/linear_motor/set_motor 驱动模式：constant=恒速（默认），distance=DistanceMotor 定距（需位移/start_time/时长），oscillating=OscillatingMotor 振荡（需位移/frequency_hz），interpolated=数据点插值（需 profile_csv/profile_points，仅创建支持）。set_motor 中可省略以沿用当前 distance/oscillating 模式，也可显式传目标模式做切换；修改或切换 distance/oscillating 必须显式重传该模式完整参数' },
         displacement_deg: { type: 'number', description: 'rotary_motor/set_motor：distance/oscillating 位移（度）；op 内部换算为 rad 写入原生 API（SW2025 实测 API 按 rad 生效）；set_motor 修改/切换时必填' },
@@ -104,7 +112,7 @@ export function makeMotionTools({ call }) {
         profile_csv_units: { type: 'string', enum: ['m', 'mm', 'rad', 'deg'], description: 'profile_csv 的单位（线性默认 m，旋转默认 rad）' },
         drive_type: { type: 'string', enum: ['displacement', 'velocity', 'acceleration'], description: 'linear_motor/rotary_motor 插值马达驱动类型，默认 displacement' },
         interpolation: { type: 'string', enum: ['akima', 'cubic'], description: 'linear_motor/rotary_motor 插值方式，默认 akima' },
-        component: { type: 'string', description: 'results/validate/capture_frames/export_video：采样或回放的目标组件名（承载刚性组运动的主件/子装配）' },
+        component: { type: 'string', description: 'results/validate/capture_frames/export_video：采样或回放的目标组件名（承载刚性组运动的主件/子装配）；force/torque：受力/受扭矩组件名' },
         components: { type: 'array', items: { type: 'string' }, description: 'results/validate：要采样的组件名列表' },
         all_components: { type: 'boolean', description: 'results/validate：采样全部顶层组件（用于刚性组同步/固定件校验）' },
         moving_components: { type: 'array', items: { type: 'string' }, description: 'validate：要求全部观察到运动的组件列表' },
@@ -221,6 +229,59 @@ export function makeMotionTools({ call }) {
               `  当前状态：${fmtStudy(d.study)}`,
             ].join('\n'),
           }
+        }
+        if (d.action === 'gravity') {
+          const lines = [
+            `已创建重力负载：${d.loadName || '(未命名)'}（${d.loadTypeName || '?'}）`,
+            `  方向 ${d.gravityAxis || '?'}（Axis=${d.axisIndex ?? '?'}，ReverseDirection=${d.reverse ? 'true' : 'false'}），强度 ${d.strength ?? '?'} m/s²`,
+            `  算例 ${d.study?.name || ''}：${fmtStudy(d.study)}`,
+          ]
+          if (d.renameError) lines.push(`  改名警告：${d.renameError}`)
+          if (d.createReturnedMismatch) lines.push('  注意：CreateFeature 返回值与新增特征不一致，已按特征差集接管新特征')
+          return { text: lines.join('\n') }
+        }
+        if (d.action === 'force' || d.action === 'torque') {
+          const isForce = d.action === 'force'
+          const magnitude = isForce ? d.forceN : d.torqueNm
+          const unit = isForce ? 'N' : 'N·m'
+          const lines = [
+            `已创建${isForce ? '恒力' : '恒扭矩'}负载：${d.loadName || '(未命名)'}（${d.loadTypeName || '?'}）`,
+            `  组件 ${d.component || '?'}，${isForce ? '受力面' : '作用面'} ${JSON.stringify(d.loadFace || {})}，数值 ${magnitude ?? '?'} ${unit}${d.reverse ? '（反向）' : ''}`,
+            `  算例 ${d.study?.name || ''}：${fmtStudy(d.study)}`,
+          ]
+          if (d.renameError) lines.push(`  改名警告：${d.renameError}`)
+          if (d.createReturnedMismatch) lines.push('  注意：CreateFeature 返回值与新增特征不一致，已按特征差集接管新特征')
+          return { text: lines.join('\n') }
+        }
+        if (d.action === 'loads') {
+          const lines = [
+            `装配体 ${d.assembly}: ${d.studyCount} 个运动算例，共 ${d.totalLoadFeatureCount ?? 0} 个运动负载`,
+          ]
+          const totals = d.totalLoadCounts || {}
+          const totalBits = Object.entries(totals).filter(([, n]) => Number(n) > 0).map(([k, n]) => `${k} ${n}`)
+          if (totalBits.length) lines.push(`  负载汇总：${totalBits.join('，')}`)
+          for (const s of d.studies ?? []) {
+            if (!s.available) {
+              lines.push(`  - ${s.name}：不可用（${s.error || '未知原因'}）`)
+              continue
+            }
+            const bits = Object.entries(s.loadCounts || {}).filter(([, n]) => Number(n) > 0).map(([k, n]) => `${k} ${n}`)
+            lines.push(`  - ${s.name}：负载 ${s.loadFeatureCount ?? 0}${bits.length ? `（${bits.join('，')}）` : ''}，马达 ${s.motorCount ?? 0}${s.active ? '（活动）' : ''}`)
+            for (const load of s.loads ?? []) {
+              const def = load.definition || {}
+              let extra = ''
+              if (load.kind === 'gravity' && def.Strength != null) {
+                extra = `，Axis=${def.Axis}，ReverseDirection=${def.ReverseDirection}，Strength=${def.Strength} m/s²`
+              } else if ((load.kind === 'force' || load.kind === 'torque') && def.FunctionConstantValue != null) {
+                extra = `，常数=${def.FunctionConstantValue}${load.kind === 'force' ? ' N' : ' N·m'}，ReverseDirection=${def.ReverseDirection}`
+              }
+              lines.push(`      · ${load.name}（${load.typeName}${load.kind ? `/${load.kind}` : ''}）${extra}`)
+            }
+          }
+          if (d.motionAddin && d.motionAddinLoaded === false) lines.push(`  Motion 插件：${d.motionAddin.error || ('LoadAddIn 返回 ' + d.motionAddin.returnCode)}`)
+          if (!d.studyCount) lines.push('  还没有运动算例：先用 action=create 新建')
+          if (d.motionTypeLibraryError) lines.push(`  类型库：${d.motionTypeLibraryError}`)
+          return { text: lines.join('\n') }
         }
         if (d.action === 'rotary_motor' || d.action === 'linear_motor') {
           const lines = [

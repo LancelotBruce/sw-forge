@@ -110,6 +110,7 @@ SH_MODULES = {
     "doc_new_impl": {"category": "generic", "note": "new 新建并命名落盘编排（按流程拆分）"},
     "sketch_info_impl": {"category": "generic", "note": "sketch_info 草图只读回读编排（按流程拆分）"},
     "motion_impl": {"category": "generic", "note": "motion 运动算例分发编排（按流程拆分）"},
+    "motion_loads": {"category": "generic", "note": "motion 运动负载特征编排（重力/力/扭矩/列表）"},
     "dev_close_impl": {"category": "generic", "note": "dev_close 测试件关闭清理编排（按流程拆分）"},
     "dev_new_impl": {"category": "generic", "note": "dev_new 测试件新建与预算闸编排（按流程拆分）"},
     "section_impl": {"category": "generic", "note": "section 剖面视图编排（按流程拆分）"},

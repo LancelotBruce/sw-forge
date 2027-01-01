@@ -29,8 +29,12 @@ import time
 
 import sw_com
 import paths
+import sys
+import motion_loads as _motion_loads
 from sw_forge_runtime import _target_doc, _need, _abs_path, log
 import ops_assembly as _asm
+
+_motion_loads.bind_ops(sys.modules[__name__])
 
 ASSEMBLY = 2
 ROTARY_MOTOR = 78
@@ -531,6 +535,7 @@ def _summary(study):
     feat_count = _safe_int(_invoke(study, "GetMotionFeaturesCount"), 0)
     features, feat_err = _features(study)
     motor_feature_count = _count_motors(features)
+    load_info = _motion_loads.classify_features(features)
     try:
         reported_motors = _safe_int(_invoke(study, "GetNumOfExternalMotors"), 0)
     except Exception:  # noqa: BLE001
@@ -556,6 +561,8 @@ def _summary(study):
         "reportedMotorCount": reported_motors,
         "motorCount": max(reported_motors, motor_feature_count),
         "externalForceCount": external_forces,
+        "loadFeatureCount": load_info["loadFeatureCount"],
+        "loadCounts": load_info["counts"],
         "motionFeatures": features,
         "resultsAvailable": res is not None,
     }
@@ -3730,6 +3737,14 @@ def motion(args):
         return _action_set_study_type(doc, args)
     if action in ("set_config", "config", "configure", "set_properties"):
         return _action_set_config(doc, args)
+    if action in ("gravity", "add_gravity", "gravity_load"):
+        return _motion_loads._action_gravity(doc, args)
+    if action in ("force", "linear_force", "constant_force", "add_force"):
+        return _motion_loads._action_force(doc, args)
+    if action in ("torque", "constant_torque", "add_torque"):
+        return _motion_loads._action_torque(doc, args)
+    if action in ("loads", "load_list", "list_loads", "motion_loads"):
+        return _motion_loads._action_loads(doc, args)
     if action in ("rotary_motor", "rotary", "rotational_motor", "motor_rotary", "add_rotary_motor"):
         return _action_rotary_motor(doc, args)
     if action in ("set_motor", "update_motor", "modify_motor", "motor_set", "motor_update"):
@@ -3753,7 +3768,7 @@ def motion(args):
     if action in ("export_video", "save_video", "render_video", "mp4"):
         return _action_export_video(doc, args)
     raise sw_com.SwError(
-        "BAD_REQUEST：motion action=%s 不支持（可用：list/create/set_study_type/set_config/rotary_motor/linear_motor/set_motor/calculate/results/validate/play/stop/export_avi/capture_frames/export_video/build_profiles）"
+        "BAD_REQUEST：motion action=%s 不支持（可用：list/create/set_study_type/set_config/gravity/force/torque/loads/rotary_motor/linear_motor/set_motor/calculate/results/validate/play/stop/export_avi/capture_frames/export_video/build_profiles）"
         % action
     )
     # 2027-01-01 已进行优化 fp=15033303
