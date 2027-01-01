@@ -58,7 +58,7 @@ TARGET_OVERRIDES = {
 
 # ForgeDock 项目自己的节点（不算进 SW Forge 核心 op 契约）：显示名 -> (路径, 函数名)
 DOCK_TARGETS = {
-    "已优化指纹扫描": ("apps/forge-dock/slim_marks.py", "dev_optimized"),
+    "slimscan": ("apps/forge-dock/slim_marks.py", "dev_optimized"),
 }
 
 _MODULE_FP_CACHE: dict[tuple[str, int, int], str | None] = {}
