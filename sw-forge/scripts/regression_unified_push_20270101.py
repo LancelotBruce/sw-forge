@@ -137,22 +137,22 @@ def test_02_cosmetic_thread_failure_diagnostic():
     probe = {"via": "nearest_edge", "geom": geom, "distMm": 0.1,
              "pointMm": [64.5, 62.0, 0.0]}
     err = None
+    saved = {n: getattr(ops_cosmetic, n) for n in (
+        "_sw", "_target_doc", "_all_circular_edges", "_match_thread_edge", "log")}
     try:
-        ops_cosmetic.cosmetic_thread_impl.run(
-            {"doc": Doc(), "edge_point_mm": [60.0, 60.0, 0.0], "size": "M10x1.5"},
-            MM=sw_com.MM,
-            _all_circular_edges=lambda d: [],
-            _diameter_from_size=ops_cosmetic._diameter_from_size,
-            _match_thread_edge=lambda *a, **k: probe,
-            _parse_end=ops_cosmetic._parse_end,
-            _parse_standard=ops_cosmetic._parse_standard,
-            _sw=lambda a: object(),
-            _target_doc=lambda sw, a: a.get("doc"),
-            log=lambda *a, **k: None,
-            sw_com=sw_com,
-        )
-    except sw_com.SwError as exc:
-        err = exc
+        ops_cosmetic._sw = lambda a: object()
+        ops_cosmetic._target_doc = lambda sw, a: a.get("doc")
+        ops_cosmetic._all_circular_edges = lambda d: []
+        ops_cosmetic._match_thread_edge = lambda *a, **k: probe
+        ops_cosmetic.log = lambda *a, **k: None
+        try:
+            ops_cosmetic.cosmetic_thread(
+                {"doc": Doc(), "edge_point_mm": [60.0, 60.0, 0.0], "size": "M10x1.5"})
+        except sw_com.SwError as exc:
+            err = exc
+    finally:
+        for n, value in saved.items():
+            setattr(ops_cosmetic, n, value)
     expect(err is not None, "应抛 COSMETIC_THREAD_FAILED")
     text = str(err)
     expect("COSMETIC_THREAD_FAILED" in text and "GB(默认)" in text, text)
@@ -165,15 +165,14 @@ def test_02_cosmetic_thread_failure_diagnostic():
 def test_03_hole_collision_precheck_and_override():
     class Seg:
         ConstructionGeometry = False
+        IsCircle = True
 
-        def IsCircle(self):
-            return True
+        class _Pt:
+            X = 58.0 * sw_com.MM
+            Y = 60.0 * sw_com.MM
 
-        def GetCenterPoint2(self):
-            return (58.0 * sw_com.MM, 60.0 * sw_com.MM)
-
-        def GetRadius(self):
-            return 5.0 * sw_com.MM
+        GetCenterPoint2 = _Pt()
+        GetRadius = 5.0 * sw_com.MM
 
     class Sketch:
         def GetSketchSegments(self):

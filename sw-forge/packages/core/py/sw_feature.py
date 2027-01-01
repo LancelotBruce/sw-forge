@@ -1274,11 +1274,13 @@ def _cut_hole_collision_precheck(doc, profile, frame, depth_mm: float, end: str,
                     pass
                 if not bool(_value(seg, "IsCircle")):
                     continue
-                cpt = _value(seg, "GetCenterPoint2")
-                if cpt is None or len(cpt) < 2:
+                # 实机 GetCenterPoint2 可能返回带 X/Y 的 COM 点对象而非 tuple，
+                # 必须走与草图轮廓同一套兼容读取；否则实机每段都被静默跳过。
+                c2 = _sketch_seg_point2_mm(seg, "GetCenterPoint2")
+                if not c2 or len(c2) < 2:
                     continue
-                cx = float(cpt[0]) / MM
-                cy = float(cpt[1]) / MM
+                cx = float(c2[0])
+                cy = float(c2[1])
                 rr = float(_value(seg, "GetRadius")) / MM
                 if rr <= 1e-6:
                     continue
