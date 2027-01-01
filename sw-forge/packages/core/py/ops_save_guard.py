@@ -247,13 +247,16 @@ def compare(before, after, interference_tol_mm3=INTERFERENCE_TOL_MM3,
     干涉检查而把干涉项误报成不一致。
     """
     changes = {}
+    summary = []
     if not isinstance(before, dict) or not before.get("active") \
             or not isinstance(after, dict) or not after.get("active"):
         return {"ok": True, "active": False, "changes": {}, "summary": ""}
 
-    if before.get("mateCount") != after.get("mateCount"):
-        changes["mateCount"] = {"before": before.get("mateCount"),
-                                "after": after.get("mateCount")}
+    before_count = before.get("mateCount")
+    after_count = after.get("mateCount")
+    if before_count != after_count:
+        changes["mateCount"] = {"before": before_count, "after": after_count}
+        summary.append("配合数 %s→%s" % (before_count, after_count))
 
     old_mates = {m["name"]: m for m in (before.get("mates") or [])}
     new_mates = {m["name"]: m for m in (after.get("mates") or [])}
@@ -270,10 +273,13 @@ def compare(before, after, interference_tol_mm3=INTERFERENCE_TOL_MM3,
             changed_mates.append({"name": name, "fields": fields})
     if added:
         changes["matesAdded"] = added
+        summary.append("新增配合 %s" % "、".join(added[:4]))
     if removed:
         changes["matesRemoved"] = removed
+        summary.append("丢失配合 %s" % "、".join(removed[:4]))
     if changed_mates:
         changes["matesChanged"] = changed_mates
+        summary.append("配合定义变化 %s" % "、".join(m["name"] for m in changed_mates[:4]))
 
     old_angles = before.get("angles") or {}
     new_angles = after.get("angles") or {}
@@ -294,6 +300,8 @@ def compare(before, after, interference_tol_mm3=INTERFERENCE_TOL_MM3,
             })
     if angle_changed:
         changes["anglesChanged"] = angle_changed
+        summary.append("角度变化 %s" % "、".join(
+            "%s %s→%s°" % (a["name"], a["beforeDeg"], a["afterDeg"]) for a in angle_changed[:4]))
 
     old_comps = {c["name"]: c for c in (before.get("components") or [])}
     new_comps = {c["name"]: c for c in (after.get("components") or [])}
@@ -324,24 +332,29 @@ def compare(before, after, interference_tol_mm3=INTERFERENCE_TOL_MM3,
                                   "after": new.get("fixed")})
     if comps_moved:
         changes["componentsMoved"] = comps_moved
+        summary.append("组件位姿变化 %s（最大 %.3f mm / %.3f°）" % (
+            "、".join(c["name"] for c in comps_moved[:3]),
+            max(c["translationMm"] for c in comps_moved),
+            max((c["rotationDeg"] or 0.0) for c in comps_moved)))
     if fixed_changed:
         changes["componentsFixedChanged"] = fixed_changed
+        summary.append("固定状态变化 %s" % "、".join(c["name"] for c in fixed_changed[:4]))
     comps_added = sorted(set(new_comps) - set(old_comps))
     comps_removed = sorted(set(old_comps) - set(new_comps))
     if comps_added:
         changes["componentsAdded"] = comps_added
+        summary.append("新增组件 %s" % "、".join(comps_added[:4]))
     if comps_removed:
         changes["componentsRemoved"] = comps_removed
+        summary.append("缺失组件 %s" % "、".join(comps_removed[:4]))
 
     if check_interference and before.get("interferenceWanted"):
         base = before.get("interference") or {}
         now = after.get("interference") or {}
         if now.get("error") or now.get("count") is None:
-            changes["interference"] = {
-                "error": now.get("error") or "保存后干涉复测没有结果",
-                "before": base,
-                "after": now,
-            }
+            error = now.get("error") or "保存后干涉复测没有结果"
+            changes["interference"] = {"error": error, "before": base, "after": now}
+            summary.append("干涉复测失败：%s" % error)
         else:
             try:
                 base_count = int(base.get("count") or 0)
@@ -350,6 +363,7 @@ def compare(before, after, interference_tol_mm3=INTERFERENCE_TOL_MM3,
                 now_total = float(now.get("totalVolumeMm3") or 0.0)
             except (TypeError, ValueError) as exc:
                 changes["interference"] = {"error": "干涉基线数值非法：%s" % exc}
+                summary.append("干涉复测失败：%s" % changes["interference"]["error"])
             else:
                 if now_count != base_count or now_total > base_total + float(interference_tol_mm3):
                     changes["interference"] = {
@@ -357,40 +371,12 @@ def compare(before, after, interference_tol_mm3=INTERFERENCE_TOL_MM3,
                         "after": {"count": now_count, "totalVolumeMm3": round(now_total, 3)},
                         "toleranceMm3": float(interference_tol_mm3),
                     }
+                    summary.append("干涉基线变化 %s处/%.3fmm³ → %s处/%.3fmm³" % (
+                        base_count, round(base_total, 3), now_count, round(now_total, 3)))
 
-    parts = []
-    if "mateCount" in changes:
-        parts.append("配合数 %s→%s" % (changes["mateCount"]["before"], changes["mateCount"]["after"]))
-    if added:
-        parts.append("新增配合 %s" % "、".join(added[:4]))
-    if removed:
-        parts.append("丢失配合 %s" % "、".join(removed[:4]))
-    if changed_mates:
-        parts.append("配合定义变化 %s" % "、".join(m["name"] for m in changed_mates[:4]))
-    if angle_changed:
-        parts.append("角度变化 %s" % "、".join(
-            "%s %s→%s°" % (a["name"], a["beforeDeg"], a["afterDeg"]) for a in angle_changed[:4]))
-    if comps_moved:
-        parts.append("组件位姿变化 %s（最大 %.3f mm / %.3f°）" % (
-            "、".join(c["name"] for c in comps_moved[:3]),
-            max(c["translationMm"] for c in comps_moved),
-            max((c["rotationDeg"] or 0.0) for c in comps_moved)))
-    if fixed_changed:
-        parts.append("固定状态变化 %s" % "、".join(c["name"] for c in fixed_changed[:4]))
-    if comps_added:
-        parts.append("新增组件 %s" % "、".join(comps_added[:4]))
-    if comps_removed:
-        parts.append("缺失组件 %s" % "、".join(comps_removed[:4]))
-    if "interference" in changes:
-        inter = changes["interference"]
-        if inter.get("error"):
-            parts.append("干涉复测失败：%s" % inter["error"])
-        else:
-            parts.append("干涉基线变化 %s处/%.3fmm³ → %s处/%.3fmm³" % (
-                inter["before"]["count"], inter["before"]["totalVolumeMm3"],
-                inter["after"]["count"], inter["after"]["totalVolumeMm3"]))
     return {"ok": not changes, "active": True, "changes": changes,
-            "summary": "；".join(parts)}
+            "summary": "；".join(summary)}
+    # 2027-01-01 已进行优化 fp=67cb0c1e
 
 
 def restore(doc, state):

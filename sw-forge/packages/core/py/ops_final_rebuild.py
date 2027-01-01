@@ -593,7 +593,6 @@ def metadata_snapshot(doc, summary=None, features=None):
     units = summary.get("units")
     if not isinstance(units, dict) or not units:
         errors.append("读不到文档单位")
-        units = units if units is not None else None
     props, prop_errors = _read_custom_properties(doc, configurations)
     errors.extend(prop_errors)
     eq_count, eq_note = _read_equation_count(doc)
@@ -611,6 +610,7 @@ def metadata_snapshot(doc, summary=None, features=None):
         out["equationNote"] = eq_note
     out["digest"] = metadata_digest(out)
     return out
+    # 2027-01-01 已进行优化 fp=f20b6b06
 
 
 def tree_quality_snapshot(features, hygiene, rebuild_errors=None, needs_rebuild=None):
@@ -853,13 +853,13 @@ def compare_metadata(source_meta, candidate_meta):
     c_props = candidate_meta.get("customProperties")
     s_props_norm = normalize_custom_properties(s_props) if isinstance(s_props, dict) else None
     c_props_norm = normalize_custom_properties(c_props) if isinstance(c_props, dict) else None
-    props_ok = s_props_norm is not None and c_props_norm is not None \
-        and _digest_obj(s_props_norm) == _digest_obj(c_props_norm)
+    s_props_digest = _digest_obj(s_props_norm) if s_props_norm is not None else None
+    c_props_digest = _digest_obj(c_props_norm) if c_props_norm is not None else None
+    props_ok = None not in (s_props_digest, c_props_digest) and s_props_digest == c_props_digest
     checks.append(_check_item(
         "metadata.customProperties", props_ok,
         "全局/配置自定义属性名称、类型与值必须一致（忽略文件名链接值差异与空白模板占位）",
-        _digest_obj(s_props_norm) if s_props_norm is not None else None,
-        _digest_obj(c_props_norm) if c_props_norm is not None else None,
+        s_props_digest, c_props_digest,
         None, None,
     ))
     s_sem = source_meta.get("semanticFeatures") if isinstance(source_meta.get("semanticFeatures"), dict) else {}
@@ -888,6 +888,7 @@ def compare_metadata(source_meta, candidate_meta):
         None if s_eq is None or c_eq is None else abs(c_eq - s_eq), 0,
     ))
     return checks
+    # 2027-01-01 已进行优化 fp=7937d563
 
 
 def compare_tree_quality(source_tq, candidate_tq):
@@ -897,9 +898,6 @@ def compare_tree_quality(source_tq, candidate_tq):
                             bool(source_tq), bool(candidate_tq), None, None)]
     rebuild_errors = _int_or_none(candidate_tq.get("rebuildErrors"))
     needs_rebuild = candidate_tq.get("needsRebuild")
-    orphan = _int_or_none(candidate_tq.get("orphanSketchCount"))
-    unused = _int_or_none(candidate_tq.get("unusedReferenceGeometryCount"))
-    blocking = _int_or_none(candidate_tq.get("blockingIssueCount"))
     health_bad = []
     if rebuild_errors is None:
         health_bad.append("缺 rebuildErrors")
@@ -907,18 +905,12 @@ def compare_tree_quality(source_tq, candidate_tq):
         health_bad.append("rebuildErrors=%d" % rebuild_errors)
     if needs_rebuild is not False:
         health_bad.append("needsRebuild=%s" % needs_rebuild)
-    if orphan is None:
-        health_bad.append("缺 orphanSketchCount")
-    elif orphan != 0:
-        health_bad.append("orphanSketchCount=%d" % orphan)
-    if unused is None:
-        health_bad.append("缺 unusedReferenceGeometryCount")
-    elif unused != 0:
-        health_bad.append("unusedReferenceGeometryCount=%d" % unused)
-    if blocking is None:
-        health_bad.append("缺 blockingIssueCount")
-    elif blocking != 0:
-        health_bad.append("blockingIssueCount=%d" % blocking)
+    for key in ("orphanSketchCount", "unusedReferenceGeometryCount", "blockingIssueCount"):
+        value = _int_or_none(candidate_tq.get(key))
+        if value is None:
+            health_bad.append("缺 %s" % key)
+        elif value != 0:
+            health_bad.append("%s=%d" % (key, value))
     if candidate_tq.get("hygieneStatus") == "error":
         health_bad.append("treeHygiene.status=error")
     checks.append(_check_item(
@@ -943,6 +935,7 @@ def compare_tree_quality(source_tq, candidate_tq):
         lean_bad, None,
     ))
     return checks
+    # 2027-01-01 已进行优化 fp=a01f19a5
 
 
 def compare_metrics(source, candidate, tolerances=None):
@@ -1737,14 +1730,16 @@ def build_verification_report(plan, candidate_metrics, candidate_meta,
     tol = normalize_tolerances(tolerances if tolerances is not None else plan.get("tolerances"))
     report = compare_metrics(plan.get("baseline"), candidate_metrics, tol)
     checks = list(report.get("checks") or [])
-    source_path = os.path.abspath((plan.get("source") or {}).get("path") or "")
-    expected_source_sha = ((plan.get("source") or {}).get("file") or {}).get("sha256")
+    source = plan.get("source") or {}
+    drawing_gate = plan.get("drawingGate") or {}
+    source_path = os.path.abspath(source.get("path") or "")
+    expected_source_sha = (source.get("file") or {}).get("sha256")
     current_source = _file_receipt(source_path) if source_path and os.path.isfile(source_path) \
         else {"path": source_path, "error": "source file missing"}
     if not isinstance(source_meta, dict):
         source_meta = {}
     source_meta = dict(source_meta)
-    source_meta.setdefault("doc", (plan.get("source") or {}).get("doc"))
+    source_meta.setdefault("doc", source.get("doc"))
     source_meta["path"] = source_path
     source_meta["expectedSha256"] = expected_source_sha
     source_meta["file"] = current_source
@@ -1754,10 +1749,10 @@ def build_verification_report(plan, candidate_metrics, candidate_meta,
         "源草稿文件 sha256 必须与冻结方案记录的源文件一致",
         expected_source_sha, current_source.get("sha256"), None, None,
     ))
-    drawing_ok, drawing_detail = _drawing_binding_status(plan.get("drawingGate"))
+    drawing_ok, drawing_detail = _drawing_binding_status(drawing_gate)
     checks.append(_check_item(
         "drawingBinding", drawing_ok, drawing_detail,
-        ((plan.get("drawingGate") or {}).get("drawing") or {}).get("file", {}).get("sha256"),
+        (drawing_gate.get("drawing") or {}).get("file", {}).get("sha256"),
         None, None, None,
     ))
     live = evidence_mode == "live_document"
@@ -1786,7 +1781,7 @@ def build_verification_report(plan, candidate_metrics, candidate_meta,
     report["schema"] = SCHEMA_VERIFY
     report["draft"] = True
     report["planDigest"] = plan.get("planDigest")
-    report["freezeDigest"] = (plan.get("drawingGate") or {}).get("freezeDigest")
+    report["freezeDigest"] = drawing_gate.get("freezeDigest")
     report["evidenceMode"] = evidence_mode
     report["diagnosticOnly"] = not live
     report["tolerances"] = tol
@@ -1800,6 +1795,7 @@ def build_verification_report(plan, candidate_metrics, candidate_meta,
         {k: v for k, v in report.items() if k != "reportDigest"}
     )
     return report
+    # 2027-01-01 已进行优化 fp=0efc41d3
 
 
 def _action_verify(args):
@@ -1811,14 +1807,6 @@ def _action_verify(args):
             _fail("PLAN_INVALID", "verify 容差必须与已冻结方案一致；改容差需重新 plan + freeze")
     candidate_metrics, candidate_name, candidate_meta = _target_metrics_from_args(args, plan)
     evidence_mode = "offline_injected" if candidate_meta.get("injected") else "live_document"
-    source_path = os.path.abspath((plan.get("source") or {}).get("path") or "")
-    source_meta = {
-        "doc": (plan.get("source") or {}).get("doc"),
-        "path": source_path,
-        "file": _file_receipt(source_path) if source_path and os.path.isfile(source_path)
-        else {"path": source_path, "error": "source file missing"},
-        "expectedSha256": ((plan.get("source") or {}).get("file") or {}).get("sha256"),
-    }
     extra_checks = []
     recognition = plan.get("recognition") or {}
     if evidence_mode == "live_document" and recognition.get("status") == "ready" \
@@ -1850,8 +1838,7 @@ def _action_verify(args):
             ))
     report = build_verification_report(
         plan, candidate_metrics, candidate_meta,
-        source_meta=source_meta, tolerances=plan_tol,
-        evidence_mode=evidence_mode, extra_checks=extra_checks,
+        tolerances=plan_tol, evidence_mode=evidence_mode, extra_checks=extra_checks,
     )
     report["candidate"]["doc"] = candidate_name
     report["reportDigest"] = _digest_obj(
@@ -1871,6 +1858,7 @@ def _action_verify(args):
         "report": report,
         "reportPath": written,
     }
+    # 2027-01-01 已进行优化 fp=cd7da308
 
 
 def _txn_path_for(source_path):
