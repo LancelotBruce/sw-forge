@@ -28,7 +28,6 @@ import sys
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.append(_HERE)
-import dwg_bom_impl
 
 import sw_com
 from sw_forge_runtime import _sw, _target_doc, _need, _abs_path
@@ -474,32 +473,109 @@ def dwg_bom(args):
     `xMm` 是表格**右边界**、`yMm` 是表格**底边**，表格向左上方展开；不是左下角。
     想让整张表落在 x∈[left, right] 内，应传 `xMm=right` 并按表宽自行反推左边界。
     """
-    return dwg_bom_impl.run(
-        args,
-        BOM_TYPE_CN=BOM_TYPE_CN,
-        _activate_sheet=_activate_sheet,
-        _anchor_code=_anchor_code,
-        _auto_balloon=_auto_balloon,
-        _bom_features=_bom_features,
-        _bom_template=_bom_template,
-        _bom_type=_bom_type,
-        _cell=_cell,
-        _column_props=_column_props,
-        _current_sheet=_current_sheet,
-        _delete_feature=_delete_feature,
-        _drawing_doc=_drawing_doc,
-        _insert_bom=_insert_bom,
-        _pick_view=_pick_view,
-        _sheet_names=_sheet_names,
-        _sw=_sw,
-        _table_dims=_table_dims,
-        _table_position=_table_position,
-        _table_sheet=_table_sheet,
-        _table_width_mm=_table_width_mm,
-        os=os,
-        sw_com=sw_com,
-    )
-    # 2027-01-01 已进行优化 fp=fafd61bb impl=packages/drawing/py/dwg_bom_impl.py=e6fce4c5 deps=20722c6f
+    sw = _sw(args)
+    drw = _drawing_doc(sw, args)
+    sheet_wanted = str(args.get("sheet") or "").strip()
+    if sheet_wanted:
+        _activate_sheet(drw, sheet_wanted)
+    sheet_now = _current_sheet(drw)
+    view, views = _pick_view(drw, args.get("view"))
+    bom_type = _bom_type(args.get("bomType"))
+    template = _bom_template(args.get("template"))
+    use_anchor = bool(args.get("useAnchorPoint", True))
+    anchor_type = _anchor_code(args.get("anchor"))
+    x_mm = float(args.get("xMm") or 0.0)
+    y_mm = float(args.get("yMm") or 0.0)
+    corner_raw = str(args.get("anchorCorner") or args.get("anchor_corner")
+                     or args.get("xAnchor") or "rightBottom").strip().lower()
+    left_bottom = corner_raw in ("leftbottom", "left_bottom", "left", "bottomleft", "bottom_left")
+    corner_norm = "leftBottom" if left_bottom else "rightBottom"
+    if not use_anchor and (x_mm == 0.0 and y_mm == 0.0):
+        raise sw_com.SwError(
+            "BAD_REQUEST：useAnchorPoint=false 时要给 xMm / yMm（xMm=表格右边界、yMm=底边，单位 mm）")
+
+    before_names = {f["name"] for f in _bom_features(drw)}
+    table = _insert_bom(view["obj"], use_anchor, x_mm, y_mm, anchor_type, bom_type, template)
+    if table is None:
+        raise sw_com.SwError(
+            "BOM_FAILED：InsertBomTable4 返回 None（视图 %s，模板 %s）。"
+            "常见原因：视图不是装配体视图、模板不可读、或文档正处在编辑状态。"
+            % (view["name"], os.path.basename(template)))
+
+    rows, cols = _table_dims(table)
+    table_width_mm = _table_width_mm(table, cols)
+    if not use_anchor and left_bottom:
+        # xMm 语义是右边界；要按左边界摆放就先量出表宽，删掉临时表再按
+        # 右边界 = 左边界 + 表宽 重插，避免让调用方自己猜表宽。
+        if table_width_mm is None:
+            raise sw_com.SwError("BOM_WIDTH_UNKNOWN：无法读取列宽，不能按左边界自动反推右边界")
+        new_names = [f["name"] for f in _bom_features(drw) if f["name"] not in before_names]
+        if not new_names or not _delete_feature(drw, new_names[-1]):
+            raise sw_com.SwError("BOM_REPLACE_FAILED：按左边界重摆时删不掉临时表 %r"
+                                 % (new_names[-1] if new_names else ""))
+        x_mm = x_mm + table_width_mm
+        table = _insert_bom(view["obj"], use_anchor, x_mm, y_mm, anchor_type, bom_type, template)
+        if table is None:
+            raise sw_com.SwError("BOM_FAILED：按左边界重摆时 InsertBomTable4 返回 None")
+        rows, cols = _table_dims(table)
+    info = {
+        "ok": True,
+        "op": "dwg_bom",
+        "drawing": sw_com.doc_title(drw),
+        # 表格自己的 Owner 才是最准的（GetCurrentSheet 偶尔读不到）
+        "sheet": _table_sheet(table) or sheet_now,
+        "sheets": _sheet_names(drw),
+        "view": view["name"],
+        "views": [v["name"] for v in views],
+        "bomType": bom_type,
+        "bomTypeName": BOM_TYPE_CN.get(bom_type),
+        "template": template,
+        "useAnchorPoint": use_anchor,
+        "anchor": (str(args.get("anchor") or "bottom_right") if use_anchor else None),
+        "atMm": None if use_anchor else [x_mm, y_mm],
+        "anchorCorner": None if use_anchor else corner_norm,
+        "anchorCornerRequested": None if use_anchor else corner_raw,
+        "tableWidthMm": table_width_mm,
+        "xLeftMm": round(x_mm - table_width_mm, 3) if (not use_anchor and table_width_mm is not None) else None,
+        "rowCount": rows,
+        "columnCount": cols,
+        "positionMm": _table_position(table),
+    }
+    try:
+        info["components"] = int(table.GetComponentsCount(0))
+    except Exception:  # noqa: BLE001
+        info["components"] = None
+    if use_anchor and info["positionMm"]:
+        # 每张图纸格式自带几个 BOM 定位点不一定；新建图纸常常只有一个（还在左上角），
+        # 这时 AnchorType 会被忽略。落点明显不是 gb_a2 那套 (584,66) 就给一句提示。
+        px, py = info["positionMm"][0], info["positionMm"][1]
+        if abs(px - 584.0) > 2.0 or abs(py - 66.0) > 2.0:
+            info["anchorNote"] = ("这张图纸的 BOM 锚点在 (%.1f, %.1f) mm，"
+                                  "AnchorType=%s 被忽略（该图纸格式只定义了一个定位点）。"
+                                  "要固定位置就 useAnchorPoint=false 给 xMm/yMm。"
+                                  % (px, py, anchor_type))
+    info["headers"] = [_cell(table, rows - 1 if rows > 1 else 0, c) for c in range(cols)]
+    info["columns"] = _column_props(table, cols)
+    for i in range(min(len(info["headers"]), len(info["columns"]))):
+        info["columns"][i]["header"] = info["headers"][i]
+
+    if rows <= 1:
+        name = None
+        feats = _bom_features(drw)
+        if feats:
+            name = feats[-1]["name"]
+        removed = _delete_feature(drw, name) if name else False
+        raise sw_com.SwError(
+            "BOM_EMPTY：插出来的表没有任何数据行（rowCount=1，只含表头）。"
+            "多半是 BomType 或视图选错；已%s那张空表 %s。"
+            % ("尝试删除" if removed else "未能删除", name or "（未拿到特征名）"))
+
+    balloons = None
+    if bool(args.get("autoBalloon", False)):
+        balloons = _auto_balloon(drw, view["name"], int(args.get("balloonLayout", 1) or 1))
+        info["balloons"] = balloons
+    return info
+    # 2027-01-01 已进行优化 fp=a738ef75
 
 
 @op
