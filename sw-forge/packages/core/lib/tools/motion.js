@@ -39,7 +39,7 @@ export function makeMotionTools({ call }) {
   const motion = defineTool({
     name: 'sw_forge_motion',
     description:
-      'SOLIDWORKS 运动算例（Motion Study/装配动画）：列算例、新建算例、配置时长/帧率/循环/改名（set_config）、加旋转/恒速或插值线性/旋转马达、修改已有马达方向/转速/名称（set_motor）、计算、单/多组件采样结果（含带符号 rotationVectorDeg）、校验、播放/停止、导出 AVI。插值马达（线性/旋转）均支持 profile_csv/profile_points 数据点驱动与回转往复；动画留在 SOLIDWORKS 运动算例内，不用外部 GIF。',
+      'SOLIDWORKS 运动算例（Motion Study/装配动画）：列算例、新建算例、切换 Animation/Basic Motion/Motion Analysis（set_study_type 或 create.analysis=true）、配置时长/帧率/循环/改名（set_config）、加旋转/恒速或插值线性/旋转马达、修改已有马达方向/转速/名称（set_motor）、计算、单/多组件采样结果、校验、播放/停止、导出 AVI、结果矩阵回放抓帧（capture_frames）、H.264 MP4 导出（export_video）、由分段轨迹生成同步双马达数据曲线（build_profiles，无需 SW）。插值马达支持 profile_csv/profile_points；Motion Analysis 不支持 SetFrameRate 时用 duration/play_mode 并以 results 采样。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -47,18 +47,24 @@ export function makeMotionTools({ call }) {
         action: {
           type: 'string',
           enum: [
-            'list', 'create', 'set_config', 'rotary_motor', 'linear_motor', 'set_motor',
+            'list', 'create', 'set_study_type', 'set_config', 'rotary_motor', 'linear_motor', 'set_motor',
             'calculate', 'results', 'validate', 'play', 'stop', 'export_avi',
+            'capture_frames', 'export_video', 'build_profiles',
           ],
-          description: '动作，默认 list：list=列出算例；create=新建；set_config=改时长/帧率/播放模式；rotary_motor/linear_motor=加马达；set_motor=修改已有马达方向/转速/名称（reverse/rpm/velocity/new_name）；calculate=计算；results=读结果与位姿采样（rotationVectorDeg 为带符号旋转向量）；validate=校验；play/stop=播放/停止；export_avi=导出视频',
+          description: '动作，默认 list：list=列出算例；create=新建；set_study_type=切换算例类型；set_config=改时长/帧率/播放模式；rotary_motor/linear_motor=加马达；set_motor=修改已有马达（reverse/rpm/velocity/new_name）；calculate=计算；results=读结果与位姿采样；validate=校验；play/stop=播放/停止；export_avi=原生 AVI（本机恒失败）；capture_frames=按结果矩阵回放并固定相机抓帧；export_video=抓帧/复用帧并编码 H.264 MP4；build_profiles=按分段 z/theta 轨迹生成同步旋转+线性两列 CSV 与 expected.json',
         },
-        doc: { type: 'string', description: '目标装配体文档标题或路径；必须显式提供' },
+        doc: { type: 'string', description: '目标装配体文档标题或路径；除 build_profiles 外必须显式提供' },
         study: { type: 'string', description: '目标运动算例名；省略取第一个/活动算例' },
         name: { type: 'string', description: 'create 时新算例名' },
         duration: { type: 'number', description: 'create/set_config 的算例时长（秒）' },
         duration_seconds: { type: 'number', description: 'duration 的别名（秒）' },
-        frame_rate: { type: 'number', description: 'set_config：帧率 fps（1~10000 整数）' },
-        fps: { type: 'number', description: 'frame_rate 的别名' },
+        analysis: { type: 'boolean', description: 'create：true 等价 study_type=motion_analysis（先显式 LoadAddIn cmotionsw.dll 再写 StudyType=4）' },
+        motion_analysis: { type: 'boolean', description: 'analysis 的别名' },
+        basic_motion: { type: 'boolean', description: 'create：true 等价 study_type=basic_motion（StudyType=2）' },
+        study_type: { type: 'string', enum: ['animation', 'basic_motion', 'motion_analysis', '1', '2', '4'], description: 'create/set_study_type：目标算例类型' },
+        motion_addin_path: { type: 'string', description: 'create/set_study_type：cmotionsw.dll 显式路径（可选）' },
+        frame_rate: { type: 'number', description: 'set_config：帧率 fps（1~10000 整数；Motion Analysis 不支持 SetFrameRate，可改用 duration/play_mode）' },
+        fps: { type: 'number', description: 'frame_rate 的别名；capture_frames/export_video 的采样与编码帧率（默认 25）' },
         play_mode: {
           type: 'string',
           enum: ['normal', 'loop', 'reciprocate'],
@@ -92,7 +98,7 @@ export function makeMotionTools({ call }) {
         profile_csv_units: { type: 'string', enum: ['m', 'mm', 'rad', 'deg'], description: 'profile_csv 的单位（线性默认 m，旋转默认 rad）' },
         drive_type: { type: 'string', enum: ['displacement', 'velocity', 'acceleration'], description: 'linear_motor/rotary_motor 插值马达驱动类型，默认 displacement' },
         interpolation: { type: 'string', enum: ['akima', 'cubic'], description: 'linear_motor/rotary_motor 插值方式，默认 akima' },
-        component: { type: 'string', description: 'results/validate：要采样的单个组件名' },
+        component: { type: 'string', description: 'results/validate/capture_frames/export_video：采样或回放的目标组件名（承载刚性组运动的主件/子装配）' },
         components: { type: 'array', items: { type: 'string' }, description: 'results/validate：要采样的组件名列表' },
         all_components: { type: 'boolean', description: 'results/validate：采样全部顶层组件（用于刚性组同步/固定件校验）' },
         moving_components: { type: 'array', items: { type: 'string' }, description: 'validate：要求全部观察到运动的组件列表' },
@@ -103,16 +109,51 @@ export function makeMotionTools({ call }) {
         sample_times: { type: 'array', items: { type: 'number' }, description: 'times 的别名' },
         include_vectors: { type: 'boolean', description: 'results：附带 GetAngularVelocity/GetEulerAngles 等向量（本机常为 0，仅参考）' },
         include_matrix: { type: 'boolean', description: 'results：采样行附带完整变换矩阵' },
+        out_dir: { type: 'string', description: 'capture_frames/export_video/build_profiles：帧输出目录或 profile 输出目录' },
+        frames_dir: { type: 'string', description: 'capture_frames/export_video：帧序列目录（export_video 省略时取 <输出名>_frames）' },
+        pattern: { type: 'string', description: 'capture_frames/export_video：帧文件名模板，默认 frame_%04d.png（支持 png/bmp/jpg）' },
+        view: { type: 'string', description: 'capture_frames：固定视角，默认 iso（可用 iso/front/back/left/right/top/bottom/trimetric/dimetric 或 *Isometric）' },
+        zoom: { type: 'number', description: 'capture_frames：ViewZoomtofit2 后统一缩放系数，默认 1.0' },
+        fit: { type: 'boolean', description: 'capture_frames：是否先 ViewZoomtofit2，默认 true' },
+        aim_time: { type: 'number', description: 'capture_frames：取景中心时刻（秒），默认取采样中位帧' },
+        start_time: { type: 'number', description: 'capture_frames：起始时间，默认 0' },
+        end_time: { type: 'number', description: 'capture_frames：结束时间，默认算例时长' },
+        width: { type: 'integer', description: 'capture_frames：抓帧宽度，默认 1600' },
+        height: { type: 'integer', description: 'capture_frames：抓帧高度，默认 900' },
+        settle_sec: { type: 'number', description: 'capture_frames：每帧位姿写入后等待秒数，默认 0.035' },
+        ffmpeg: { type: 'string', description: 'export_video：ffmpeg 可执行文件路径（也可用环境变量 SW_FORGE_FFMPEG）' },
+        crf: { type: 'number', description: 'export_video：libx264 CRF，默认 18' },
+        preset: { type: 'string', description: 'export_video：libx264 preset，默认 slow' },
+        recapture: { type: 'boolean', description: 'export_video：已有帧也重新抓帧，默认 false（已有帧默认直接复用）' },
+        start_number: { type: 'integer', description: 'export_video：帧序列起始编号，默认 0' },
+        encode_timeout: { type: 'number', description: 'export_video：ffmpeg 超时秒数，默认 600' },
+        segments: {
+          type: 'array',
+          description: 'build_profiles：分段轨迹 [{name,zStartMm,zEndMm,thetaStartDeg,thetaEndDeg,radiusMm}]，按顺序以弧长为权重（含半径与转角时按螺旋弧长）',
+          items: { type: 'object' },
+        },
+        radius_mm: { type: 'number', description: 'build_profiles：未在 segment 内给 radiusMm 时的默认半径（mm）' },
+        duration_s: { type: 'number', description: 'build_profiles：总时长（秒）' },
+        dt_s: { type: 'number', description: 'build_profiles：时间步长（秒），默认 0.025' },
+        up_s: { type: 'number', description: 'build_profiles：去程/上升时长（秒）' },
+        hold_end_s: { type: 'number', description: 'build_profiles：到终点后停顿（秒）' },
+        down_s: { type: 'number', description: 'build_profiles：回程/下降时长（秒）' },
+        hold_start_s: { type: 'number', description: 'build_profiles：回起点后停顿（秒）' },
+        one_way: { type: 'boolean', description: 'build_profiles：true=单程，false（默认）=平滑往返' },
+        rotary_csv: { type: 'string', description: 'build_profiles：旋转曲线输出 CSV（两列 时间s+角度rad）' },
+        linear_csv: { type: 'string', description: 'build_profiles：线性曲线输出 CSV（两列 时间s+位移m）' },
+        expected_json: { type: 'string', description: 'build_profiles：期望值/元数据 JSON 输出路径' },
+        check_times: { type: 'array', items: { type: 'number' }, description: 'build_profiles：校验采样时刻列表（秒）' },
         play: { type: 'boolean', description: 'calculate：计算完是否接着播放，默认 false' },
         from_start: { type: 'boolean', description: 'play：是否先 SetTime(0) 再播放，默认 false' },
         calculate: { type: 'boolean', description: 'play：播放前先 Calculate 一次，默认 false（重开文档后建议 true）' },
-        expected_study_type: { type: 'integer', description: 'validate：期望的 StudyType（1=Animation）' },
+        expected_study_type: { type: 'integer', description: 'validate：期望的 StudyType（1=Animation / 2=Basic Motion / 4=Motion Analysis）' },
         min_duration_seconds: { type: 'number', description: 'validate：最短时长要求（秒）' },
         min_motors: { type: 'integer', description: 'validate：最少马达数' },
         require_results: { type: 'boolean', description: 'validate：要求计算结果存在且未过期' },
         require_motion: { type: 'boolean', description: 'validate：配合 component / moving_components 要求采样到实际运动' },
-        output: { type: 'string', description: 'export_avi：输出文件路径' },
-        overwrite: { type: 'boolean', description: 'export_avi：是否覆盖已有文件' },
+        output: { type: 'string', description: 'export_avi/export_video：输出文件路径（export_video 为 .mp4）' },
+        overwrite: { type: 'boolean', description: 'export_avi/export_video/capture_frames/build_profiles：是否覆盖已有文件' },
       },
     },
     output: textOnly,
@@ -138,6 +179,27 @@ export function makeMotionTools({ call }) {
               `  ${fmtStudy(d.study)}`,
             ].join('\n'),
           }
+        }
+        if (d.action === 'set_study_type') {
+          return {
+            text: [
+              `运动算例 ${d.studyName || d.study?.name || ''} 类型已切换：${d.requestedStudyTypeName}（${d.requestedStudyType}），回读 StudyType=${d.study?.studyType ?? d.studyTypeAfter ?? '?'}`,
+              `  ${fmtStudy(d.study)}`,
+            ].join('\n'),
+          }
+        }
+        if (d.action === 'build_profiles') {
+          const lines = [
+            `双马达曲线已生成：${d.points} 点，时长 ${d.durationS} s，dt=${d.dtS} s，总弧长 ${d.totalArcLengthMm} mm`,
+            `  旋转 CSV（time_s, angle_rad）：${d.rotaryCsv}`,
+            `  线性 CSV（time_s, z_m）：${d.linearCsv}`,
+            `  期望值 JSON：${d.expectedJson}`,
+            `  z 范围 ${(d.zRangeMm ?? []).join(' ~ ')} mm；角度范围 ${(d.thetaRangeDeg ?? []).join(' ~ ')}°`,
+          ]
+          if ((d.checks ?? []).length) {
+            lines.push(`  检查点：${d.checks.map((c) => `t=${c.time}s→z=${c.zMm}mm,θ=${c.thetaDeg}°`).join('；')}`)
+          }
+          return { text: lines.join('\n') }
         }
         if (d.action === 'set_config') {
           const a = d.applied ?? {}
@@ -252,6 +314,26 @@ export function makeMotionTools({ call }) {
             `导出 AVI：${d.saved && d.exists ? '成功' : '未产出'}（${d.path || '?'}，${d.size ?? 0} bytes，耗时 ${d.elapsedSeconds ?? '?'} s）`,
           ]
           if (d.message) lines.push(d.message)
+          return { text: lines.join('\n') }
+        }
+        if (d.action === 'capture_frames') {
+          return {
+            text: [
+              `结果矩阵回放抓帧完成：${d.frames} 帧（${d.width}×${d.height}，${d.fps} fps，${d.durationSeconds} s）`,
+              `  目录：${d.framesDir}（${d.pattern}，首帧 ${d.firstFrame}）`,
+              `  固定视角：${d.view}（id=${d.viewId}），zoom=${d.zoom}，取景中心 t=${d.cameraAimTime} s（第 ${d.cameraAimIndex} 帧）`,
+              `  元数据：${d.metaPath}；耗时 ${d.elapsedSeconds} s`,
+            ].join('\n'),
+          }
+        }
+        if (d.action === 'export_video') {
+          const lines = [
+            `已导出 MP4：${d.output}（${d.sizeBytes} bytes，${d.frameCount} 帧，${d.fps} fps，耗时 ${d.elapsedSeconds} s）`,
+            `  帧目录：${d.framesDir}（${d.pattern}），本次${d.captured ? '重新抓帧' : '复用已有帧'}；编码 CRF=${d.crf} / preset=${d.preset}`,
+          ]
+          if (d.capture) {
+            lines.push(`  抓帧：${d.capture.frames} 帧，视角 ${d.capture.view}，zoom=${d.capture.zoom}，取景中心 t=${d.capture.cameraAimTime} s`)
+          }
           return { text: lines.join('\n') }
         }
         return { text: JSON.stringify(d) }

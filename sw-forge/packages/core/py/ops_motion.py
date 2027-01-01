@@ -17,8 +17,13 @@ linear_motor / calculate / results / validate / play / stop / export_avi。
 """
 
 import csv
+import glob
+import json
 import math
 import os
+import re
+import shutil
+import subprocess
 import tempfile
 import time
 
@@ -64,6 +69,136 @@ _PLAY_MODE_VALUES = {
 }
 
 _TLB = {"loaded": False, "path": None, "error": None}
+STUDY_TYPE_ANIMATION = 1
+STUDY_TYPE_BASIC_MOTION = 2
+STUDY_TYPE_MOTION_ANALYSIS = 4
+_STUDY_TYPE_VALUES = {
+    "animation": STUDY_TYPE_ANIMATION,
+    "assembly": STUDY_TYPE_ANIMATION,
+    "basic_motion": STUDY_TYPE_BASIC_MOTION,
+    "basic": STUDY_TYPE_BASIC_MOTION,
+    "physical_simulation": STUDY_TYPE_BASIC_MOTION,
+    "motion_analysis": STUDY_TYPE_MOTION_ANALYSIS,
+    "analysis": STUDY_TYPE_MOTION_ANALYSIS,
+    "cosmos_motion": STUDY_TYPE_MOTION_ANALYSIS,
+    "cosmos": STUDY_TYPE_MOTION_ANALYSIS,
+}
+_STUDY_TYPE_NAMES = {
+    STUDY_TYPE_ANIMATION: "animation",
+    STUDY_TYPE_BASIC_MOTION: "basic_motion",
+    STUDY_TYPE_MOTION_ANALYSIS: "motion_analysis",
+}
+_MOTION_ADDIN = {"attempted": False, "path": None, "returnCode": None, "error": None}
+
+
+def _ensure_motion_addin(sw=None, path_override=None):
+    """Explicitly load SOLIDWORKS Motion (cmotionsw.dll) before StudyType=4.
+
+    SW2025 SP5.0 实测：未加载插件时把 StudyType 设为 4/16 会被静默拒绝（保持 2 或 1）；
+    显式 LoadAddIn 之后才能回读 StudyType=4，Motion Analysis 求解与 CreateDefinition 才可用。
+    """
+    if sw is None:
+        sw = sw_com.connect()
+    candidates = []
+    if path_override:
+        candidates.append(str(path_override))
+    exe = getattr(sw_com, "SW_EXE", "") or ""
+    if exe:
+        candidates.append(os.path.join(os.path.dirname(exe), "cmotionsw.dll"))
+    for directory in str(os.environ.get("SOLIDWORKS_TYPELIB_DIRS", "")).split(os.pathsep):
+        if directory.strip():
+            candidates.append(os.path.join(directory.strip(), "cmotionsw.dll"))
+    candidates.extend([
+        r"D:\solidworks2025\SOLIDWORKS\cmotionsw.dll",
+        r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\cmotionsw.dll",
+    ])
+    errors = []
+    seen = set()
+    for path in candidates:
+        try:
+            norm = os.path.normcase(os.path.abspath(path))
+        except Exception:  # noqa: BLE001
+            continue
+        if norm in seen or not os.path.isfile(path):
+            continue
+        seen.add(norm)
+        try:
+            rc = sw_com._value(sw, "LoadAddIn", path)
+            _MOTION_ADDIN.update({
+                "attempted": True, "path": path, "returnCode": rc, "error": None,
+            })
+            time.sleep(0.2)
+            return dict(_MOTION_ADDIN)
+        except Exception as exc:  # noqa: BLE001
+            errors.append("%s: %s" % (path, exc))
+    _MOTION_ADDIN.update({
+        "attempted": True, "path": None, "returnCode": None,
+        "error": "; ".join(errors) or "未找到 cmotionsw.dll",
+    })
+    return dict(_MOTION_ADDIN)
+
+
+def _resolve_study_type(args):
+    """Resolve requested study type from args: analysis=true / study_type=..."""
+    if args.get("analysis") is True or args.get("motion_analysis") is True:
+        return STUDY_TYPE_MOTION_ANALYSIS
+    if args.get("basic_motion") is True:
+        return STUDY_TYPE_BASIC_MOTION
+    raw = args.get("study_type", args.get("motion_study_type"))
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        return STUDY_TYPE_MOTION_ANALYSIS if raw else None
+    if isinstance(raw, (int, float)):
+        value = int(raw)
+        if value in (1, 2, 4, 16):
+            return value
+        raise sw_com.SwError(
+            "BAD_REQUEST：study_type=%s 不支持（可用 1=animation / 2=basic_motion / 4=motion_analysis）" % raw
+        )
+    text = str(raw).strip().lower().replace("-", "_").replace(" ", "_")
+    if text in _STUDY_TYPE_VALUES:
+        return _STUDY_TYPE_VALUES[text]
+    if text in ("1", "2", "4", "16"):
+        return int(text)
+    raise sw_com.SwError(
+        "BAD_REQUEST：study_type=%s 不支持（可用 animation / basic_motion / motion_analysis 或 1/2/4）" % raw
+    )
+
+
+def _set_study_type(study, target_type, sw=None, addin_path=None):
+    """Set and verify a motion study's StudyType; loads cmotionsw.dll for type 4."""
+    if target_type is None:
+        return None
+    if sw is None:
+        sw = sw_com.connect()
+    before = _safe_int(_invoke(study, "StudyType"), -1)
+    addin = None
+    if int(target_type) == STUDY_TYPE_MOTION_ANALYSIS:
+        addin = _ensure_motion_addin(sw, path_override=addin_path)
+    if before != int(target_type):
+        try:
+            study.StudyType = int(target_type)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError(
+                "STUDY_TYPE_FAILED：写入 StudyType=%s 失败（%s: %s）" % (target_type, type(exc).__name__, exc)
+            )
+        time.sleep(0.05)
+    after = _safe_int(_invoke(study, "StudyType"), -1)
+    if after != int(target_type):
+        raise sw_com.SwError(
+            "STUDY_TYPE_FAILED：StudyType 请求 %s 回读仍为 %s%s"
+            % (target_type, after, "（Motion 插件：%s）" % (addin or _MOTION_ADDIN))
+        )
+    info = {
+        "requestedStudyType": int(target_type),
+        "requestedStudyTypeName": _STUDY_TYPE_NAMES.get(int(target_type), str(target_type)),
+        "studyTypeBefore": before,
+        "studyTypeAfter": after,
+    }
+    if addin is not None:
+        info["motionAddin"] = addin
+    return info
 
 
 def _ensure_motion_typelib():
@@ -1249,9 +1384,637 @@ def _sample_components(study, comps, times, include_matrix=False):
     return evidence
 
 
+_VIEW_ALIASES = {
+    "iso": (7, "*Isometric"),
+    "isometric": (7, "*Isometric"),
+    "*isometric": (7, "*Isometric"),
+    "front": (1, "*Front"),
+    "*front": (1, "*Front"),
+    "back": (2, "*Back"),
+    "*back": (2, "*Back"),
+    "left": (3, "*Left"),
+    "*left": (3, "*Left"),
+    "right": (4, "*Right"),
+    "*right": (4, "*Right"),
+    "top": (5, "*Top"),
+    "*top": (5, "*Top"),
+    "bottom": (6, "*Bottom"),
+    "*bottom": (6, "*Bottom"),
+    "trimetric": (8, "*Trimetric"),
+    "*trimetric": (8, "*Trimetric"),
+    "dimetric": (9, "*Dimetric"),
+    "*dimetric": (9, "*Dimetric"),
+}
+
+
+def _motion_named_view(raw):
+    value = str(raw or "iso").strip()
+    key = value.lower()
+    if key in _VIEW_ALIASES:
+        return _VIEW_ALIASES[key]
+    if value.startswith("*"):
+        return 7, value
+    raise sw_com.SwError(
+        "BAD_REQUEST：view=%s 不支持（可用 iso/front/back/left/right/top/bottom/trimetric/dimetric 或 *Isometric 这类官方名）"
+        % raw
+    )
+
+
+def _build_profile_segments(args):
+    raw_segments = args.get("segments")
+    if not isinstance(raw_segments, list) or not raw_segments:
+        raise sw_com.SwError("BAD_REQUEST：build_profiles 需要非空 segments 数组")
+    default_radius = args.get("radius_mm", args.get("radiusMm"))
+    segments = []
+    s_acc = 0.0
+    for index, raw in enumerate(raw_segments):
+        if not isinstance(raw, dict):
+            raise sw_com.SwError("BAD_REQUEST：segments[%d] 必须是对象" % index)
+        def pick(*keys, **kw):
+            default = kw.get("default")
+            for key in keys:
+                if raw.get(key) is not None:
+                    return raw.get(key)
+            return default
+        z0 = _safe_float(pick("zStartMm", "z_start_mm", "z0"), float("nan"))
+        z1 = _safe_float(pick("zEndMm", "z_end_mm", "z1"), float("nan"))
+        th0 = _safe_float(pick("thetaStartDeg", "theta_start_deg", "theta0"), float("nan"))
+        th1 = _safe_float(pick("thetaEndDeg", "theta_end_deg", "theta1"), float("nan"))
+        if any(math.isnan(v) for v in (z0, z1, th0, th1)):
+            raise sw_com.SwError(
+                "BAD_REQUEST：segments[%d] 需要 zStartMm/zEndMm/thetaStartDeg/thetaEndDeg 四个数值" % index
+            )
+        radius_raw = pick("radiusMm", "radius_mm", default=default_radius)
+        radius = _safe_float(radius_raw, 0.0) if radius_raw is not None else 0.0
+        dz = z1 - z0
+        dth = th1 - th0
+        if radius > 0 and abs(dth) > 1e-12:
+            length = math.sqrt(dz * dz + (radius * math.radians(dth)) ** 2)
+        else:
+            length = abs(dz)
+        length = max(0.0, length)
+        name = str(pick("name", default="S%d" % (index + 1)))
+        segments.append({
+            "name": name,
+            "zStartMm": z0, "zEndMm": z1,
+            "thetaStartDeg": th0, "thetaEndDeg": th1,
+            "radiusMm": radius,
+            "lengthMm": length,
+            "s0": s_acc, "s1": s_acc + length,
+        })
+        s_acc += length
+    if s_acc <= 1e-12:
+        raise sw_com.SwError("BAD_REQUEST：segments 总弧长为 0，无法生成路径曲线")
+    return segments, s_acc
+
+
+def _profile_at_arc(segments, total_length, s):
+    s = max(0.0, min(float(total_length), float(s)))
+    for seg in segments:
+        if s <= seg["s1"] + 1e-9:
+            length = seg["lengthMm"]
+            u = 0.0 if length <= 1e-12 else max(0.0, min(1.0, (s - seg["s0"]) / length))
+            z = seg["zStartMm"] + (seg["zEndMm"] - seg["zStartMm"]) * u
+            th = seg["thetaStartDeg"] + (seg["thetaEndDeg"] - seg["thetaStartDeg"]) * u
+            return z, th, seg["name"]
+    last = segments[-1]
+    return last["zEndMm"], last["thetaEndDeg"], last["name"]
+
+
+def _smoothstep(u):
+    u = max(0.0, min(1.0, float(u)))
+    return u * u * (3.0 - 2.0 * u)
+
+
+def _action_build_profiles(args):
+    """由分段 z/theta 轨迹生成同步的两列马达数据曲线（旋转 rad、线性 m），无需连接 SW。"""
+    segments, total_length = _build_profile_segments(args)
+    duration = _safe_float(args.get("duration_s", args.get("duration", args.get("durationSeconds"))), float("nan"))
+    if math.isnan(duration) or duration <= 0:
+        raise sw_com.SwError("BAD_REQUEST：build_profiles 需要 duration_s > 0")
+    dt = _safe_float(args.get("dt_s", args.get("dt", 0.025)), 0.025)
+    if dt <= 0:
+        raise sw_com.SwError("BAD_REQUEST：dt_s 必须大于 0")
+    count = int(round(duration / dt))
+    if count < 1:
+        raise sw_com.SwError("BAD_REQUEST：duration_s / dt_s 至少要有 2 个采样点")
+    times = [round(min(duration, i * dt), 6) for i in range(count + 1)]
+    times[-1] = round(duration, 6)
+
+    one_way = bool(args.get("one_way", False)) or str(args.get("mode") or "").lower() in ("one_way", "forward")
+    hold_end = _safe_float(args.get("hold_end_s", args.get("hold_at_end_s", args.get("hold1_s", 0.0))), 0.0)
+    hold_start = _safe_float(args.get("hold_start_s", args.get("hold_at_start_s", args.get("hold2_s", 0.0))), 0.0)
+    if hold_end < 0 or hold_start < 0:
+        raise sw_com.SwError("BAD_REQUEST：hold_end_s / hold_start_s 不能为负")
+    up_raw = args.get("up_s", args.get("rise_s"))
+    down_raw = args.get("down_s", args.get("return_s"))
+    if one_way:
+        up_s = _safe_float(up_raw, max(0.0, duration - hold_end))
+        down_s = 0.0
+        if up_s <= 0:
+            raise sw_com.SwError("BAD_REQUEST：one_way 的 up_s 必须大于 0")
+        if up_s + hold_end > duration + 1e-6:
+            raise sw_com.SwError("BAD_REQUEST：up_s + hold_end_s 超过 duration_s")
+    else:
+        if up_raw is None and down_raw is None:
+            available = duration - hold_end - hold_start
+            if available <= 0:
+                raise sw_com.SwError("BAD_REQUEST：duration_s 扣除两端停顿后不足以往返")
+            up_s = available / 2.0
+            down_s = available / 2.0
+        else:
+            up_s = _safe_float(up_raw if up_raw is not None else down_raw, 0.0)
+            down_s = _safe_float(down_raw if down_raw is not None else up_raw, 0.0)
+        if up_s <= 0 or down_s <= 0:
+            raise sw_com.SwError("BAD_REQUEST：往返模式 up_s / down_s 必须大于 0")
+        if up_s + hold_end + down_s + hold_start > duration + 1e-6:
+            raise sw_com.SwError(
+                "BAD_REQUEST：up_s+hold_end_s+down_s+hold_start_s=%s 超过 duration_s=%s"
+                % (up_s + hold_end + down_s + hold_start, duration)
+            )
+
+    def path_distance(t):
+        if one_way:
+            if t <= up_s:
+                return total_length * _smoothstep(t / up_s)
+            return total_length
+        if t <= up_s:
+            return total_length * _smoothstep(t / up_s)
+        if t <= up_s + hold_end:
+            return total_length
+        t_down = up_s + hold_end
+        if t <= t_down + down_s:
+            return total_length * (1.0 - _smoothstep((t - t_down) / down_s))
+        return 0.0
+
+    rows = []
+    for t in times:
+        s = path_distance(t)
+        z, th_deg, seg_name = _profile_at_arc(segments, total_length, s)
+        rows.append({
+            "time": t,
+            "zMm": z,
+            "thetaDeg": th_deg,
+            "thetaRad": math.radians(th_deg),
+            "segment": seg_name,
+            "sMm": s,
+        })
+
+    out_dir = args.get("out_dir") or args.get("output_dir")
+    if out_dir:
+        out_dir = _abs_path(str(out_dir))
+    else:
+        out_dir = os.path.dirname(_abs_path(str(args.get("rotary_csv") or args.get("rotaryCsv") or "")))
+    if not out_dir:
+        out_dir = os.path.join(tempfile.gettempdir(), "sw_forge_motion_profiles")
+    os.makedirs(out_dir, exist_ok=True)
+    rotary_path = _abs_path(str(args.get("rotary_csv") or args.get("rotaryCsv") or os.path.join(out_dir, "rotary_profile.csv")))
+    linear_path = _abs_path(str(args.get("linear_csv") or args.get("linearCsv") or os.path.join(out_dir, "linear_profile.csv")))
+    expected_path = _abs_path(str(args.get("expected_json") or args.get("expectedJson") or os.path.join(out_dir, "motion_profiles.expected.json")))
+    overwrite = bool(args.get("overwrite", True))
+    for path in (rotary_path, linear_path, expected_path):
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        if os.path.exists(path) and not overwrite:
+            raise sw_com.SwError("FILE_EXISTS：%s 已存在（overwrite:true 可覆盖）" % path)
+
+    with open(rotary_path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        for row in rows:
+            writer.writerow(["%.6f" % row["time"], "%.12f" % row["thetaRad"]])
+    with open(linear_path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        for row in rows:
+            writer.writerow(["%.6f" % row["time"], "%.9f" % (row["zMm"] / 1000.0)])
+
+    raw_checks = args.get("check_times")
+    if isinstance(raw_checks, (int, float)):
+        raw_checks = [raw_checks]
+    if raw_checks:
+        check_times = [float(v) for v in _as_list(raw_checks)]
+    else:
+        check_times = [0.0, duration / 4.0, duration / 2.0, 3.0 * duration / 4.0, duration]
+    checks = []
+    for tq in check_times:
+        row = min(rows, key=lambda r: abs(r["time"] - tq))
+        checks.append({
+            "time": round(row["time"], 6),
+            "zMm": round(row["zMm"], 6),
+            "thetaDeg": round(row["thetaDeg"], 6),
+            "thetaRad": round(row["thetaRad"], 9),
+            "segment": row["segment"],
+            "sMm": round(row["sMm"], 6),
+        })
+    meta = {
+        "action": "build_profiles",
+        "mode": "one_way" if one_way else "up_down",
+        "durationS": round(duration, 6),
+        "dtS": round(dt, 6),
+        "points": len(rows),
+        "timeline": {
+            "upS": round(up_s, 6), "holdEndS": round(hold_end, 6),
+            "downS": round(down_s, 6), "holdStartS": round(hold_start, 6),
+            "oneWay": one_way,
+        },
+        "totalArcLengthMm": round(total_length, 6),
+        "segments": [
+            {
+                "name": seg["name"], "arcLengthMm": round(seg["lengthMm"], 6),
+                "sRangeMm": [round(seg["s0"], 6), round(seg["s1"], 6)],
+                "zStartMm": seg["zStartMm"], "zEndMm": seg["zEndMm"],
+                "thetaStartDeg": seg["thetaStartDeg"], "thetaEndDeg": seg["thetaEndDeg"],
+                "radiusMm": seg["radiusMm"],
+            }
+            for seg in segments
+        ],
+        "zRangeMm": [round(min(r["zMm"] for r in rows), 6), round(max(r["zMm"] for r in rows), 6)],
+        "thetaRangeDeg": [round(min(r["thetaDeg"] for r in rows), 6), round(max(r["thetaDeg"] for r in rows), 6)],
+        "rotaryCsv": rotary_path,
+        "linearCsv": linear_path,
+        "expectedJson": expected_path,
+        "columns": {"rotary": ["time_s", "angle_rad"], "linear": ["time_s", "z_m"]},
+        "checks": checks,
+    }
+    with open(expected_path, "w", encoding="utf-8") as handle:
+        json.dump(meta, handle, ensure_ascii=False, indent=2)
+    return meta
+
+
+def _motion_frame_pattern(raw):
+    pattern = str(raw or "frame_%04d.png").strip()
+    try:
+        pattern % 0
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError(
+            "BAD_REQUEST：pattern=%s 需包含一个整数占位符（如 frame_%%04d.png）：%s" % (pattern, exc)
+        )
+    ext = os.path.splitext(pattern)[1].lower()
+    if ext not in (".png", ".bmp", ".jpg", ".jpeg"):
+        raise sw_com.SwError("BAD_REQUEST：pattern 扩展名需为 .png/.bmp/.jpg/.jpeg，当前 %s" % (ext or "无"))
+    return pattern
+
+
+def _frame_pattern_for_glob(pattern):
+    return re.sub(r"%0?\d*d", "*", pattern)
+
+
+def _capture_frame_times(args, duration, frame_rate=None):
+    raw = args.get("times", args.get("sample_times"))
+    if raw is not None:
+        if isinstance(raw, (int, float)):
+            raw = [raw]
+        times = []
+        for item in _as_list(raw):
+            try:
+                times.append(float(item))
+            except Exception:  # noqa: BLE001
+                continue
+        if not times:
+            raise sw_com.SwError("BAD_REQUEST：times 为空或不含数值")
+        fps = _safe_float(args.get("fps", frame_rate), 25.0)
+        if fps <= 0:
+            span = times[-1] - times[0]
+            fps = round((len(times) - 1) / span, 6) if span > 0 and len(times) > 1 else 25.0
+        return [round(t, 6) for t in times], float(fps or 25.0)
+    fps = _safe_float(args.get("fps", args.get("frame_rate", frame_rate)), 25.0)
+    if fps <= 0:
+        raise sw_com.SwError("BAD_REQUEST：fps 必须大于 0")
+    start = _safe_float(args.get("start_time", args.get("start", 0.0)), 0.0)
+    end = _safe_float(args.get("end_time", args.get("end", duration)), duration)
+    if end < start - 1e-9:
+        raise sw_com.SwError("BAD_REQUEST：end_time(%s) 小于 start_time(%s)" % (end, start))
+    if duration > 0:
+        start = max(0.0, min(duration, start))
+        end = max(0.0, min(duration, end))
+    count = int(round((end - start) * fps))
+    times = [round(start + i / fps, 6) for i in range(count + 1)]
+    if not times or abs(times[-1] - end) > 1e-6:
+        times.append(round(end, 6))
+    return times, float(fps)
+
+
+def _find_ffmpeg(args):
+    raw = args.get("ffmpeg")
+    if not raw:
+        raw = os.environ.get("SW_FORGE_FFMPEG")
+    candidates = []
+    if raw:
+        candidates.append(str(raw))
+    else:
+        found = shutil.which("ffmpeg") or shutil.which("ffmpeg.exe")
+        if found:
+            return found
+        for module_name, getter in (("static_ffmpeg", "get_ffmpeg_exe"), ("imageio_ffmpeg", "get_ffmpeg_exe")):
+            try:
+                module = __import__(module_name)
+                fn = getattr(module, getter, None)
+                if callable(fn):
+                    candidates.append(str(fn()))
+            except Exception:  # noqa: BLE001
+                continue
+    for candidate in candidates:
+        resolved = candidate if os.path.isfile(candidate) else (shutil.which(candidate) or "")
+        if resolved and os.path.isfile(resolved):
+            return resolved
+    raise sw_com.SwError(
+        "FFMPEG_NOT_FOUND：找不到 ffmpeg；请传 ffmpeg 参数或设置环境变量 SW_FORGE_FFMPEG（当前：%s）"
+        % (raw or "未配置")
+    )
+
+
+def _encode_frames_to_mp4(frames_dir, pattern, fps, output, ffmpeg, overwrite=True, crf=18, preset="slow", start_number=0, timeout=600):
+    output = _abs_path(str(output))
+    if os.path.exists(output) and not overwrite:
+        raise sw_com.SwError("FILE_EXISTS：%s 已存在（overwrite:true 可覆盖）" % output)
+    parent = os.path.dirname(output)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    input_pattern = os.path.join(frames_dir, pattern)
+    command = [
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+        "-framerate", str(fps),
+    ]
+    if int(start_number or 0) != 0:
+        command.extend(["-start_number", str(int(start_number))])
+    command.extend([
+        "-i", input_pattern,
+        "-c:v", "libx264", "-preset", str(preset), "-crf", str(crf),
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart", output,
+    ])
+    started = time.perf_counter()
+    proc = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    elapsed = time.perf_counter() - started
+    if proc.returncode != 0:
+        tail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-1500:]
+        raise sw_com.SwError("VIDEO_EXPORT_FAILED：ffmpeg 退出码 %s（%s）" % (proc.returncode, tail))
+    if not os.path.isfile(output) or os.path.getsize(output) <= 0:
+        raise sw_com.SwError("VIDEO_EXPORT_FAILED：ffmpeg 返回 0 但未产出有效视频（%s）" % output)
+    return {
+        "output": output,
+        "sizeBytes": os.path.getsize(output),
+        "elapsedSeconds": round(elapsed, 3),
+        "frameCount": len(glob.glob(os.path.join(frames_dir, _frame_pattern_for_glob(pattern)))),
+        "command": command,
+    }
+
+
+def _capture_result_frames(doc, args, out_dir, pattern, width, height, fps, times):
+    mgr = _manager(doc)
+    study, names = _pick_study(mgr, args)
+    _activate(study)
+    comp_name = args.get("component") or args.get("moving_component") or args.get("rotor_component")
+    if not comp_name:
+        raise sw_com.SwError("BAD_REQUEST：capture_frames 需要 component（承载运动的刚体件/子装配）")
+    comp, comp_full = _resolve_component(doc, comp_name, "component")
+    evidence = _sample_motion(study, comp, times, include_matrix=True)
+    samples = evidence.get("samples") or []
+    if not samples:
+        raise sw_com.SwError("CAPTURE_FAILED：没有可回放的采样帧")
+    if any(not row.get("matrix") for row in samples):
+        raise sw_com.SwError("CAPTURE_FAILED：结果样本缺少矩阵，无法回放")
+    out_dir = _abs_path(str(out_dir))
+    os.makedirs(out_dir, exist_ok=True)
+    overwrite = bool(args.get("overwrite", True))
+    existing = glob.glob(os.path.join(out_dir, _frame_pattern_for_glob(pattern)))
+    if existing and not overwrite:
+        raise sw_com.SwError("FRAME_EXISTS：%s 已有 %d 个帧文件（overwrite:true 可覆盖）" % (out_dir, len(existing)))
+    width = int(round(_safe_float(args.get("width", args.get("capture_width", 1600)), 1600.0)))
+    height = int(round(_safe_float(args.get("height", args.get("capture_height", 900)), 900.0)))
+    if width < 64 or height < 64:
+        raise sw_com.SwError("BAD_REQUEST：width/height 需不小于 64")
+    view_id, view_name = _motion_named_view(args.get("view", "iso"))
+    zoom = _safe_float(args.get("zoom", args.get("zoom_factor", 1.0)), 1.0)
+    if zoom <= 0:
+        raise sw_com.SwError("BAD_REQUEST：zoom 必须大于 0")
+    settle = max(0.0, _safe_float(args.get("settle_sec", args.get("frame_wait_sec", 0.035)), 0.035))
+    aim_raw = args.get("aim_time")
+    if aim_raw is not None:
+        aim_row = min(samples, key=lambda r: abs(float(r["time"]) - float(aim_raw)))
+    else:
+        aim_row = samples[len(samples) // 2]
+    sw = sw_com.connect()
+    mu = sw_com._value(sw, "GetMathUtility")
+    if mu is None:
+        raise sw_com.SwError("CAPTURE_FAILED：GetMathUtility 返回空")
+    try:
+        mu._FlagAsMethod("CreateTransform")
+    except Exception:  # noqa: BLE001
+        pass
+
+    def apply_matrix(matrix):
+        arr = [float(x) for x in _as_list(matrix)]
+        if len(arr) < 16:
+            arr = (arr + [0.0] * 16)[:16]
+        else:
+            arr = arr[:16]
+        transform = mu.CreateTransform(sw_com.com_array(arr, "r8"))
+        return bool(_invoke(comp, "SetTransformAndSolve3", transform, False))
+
+    ext = os.path.splitext(pattern)[1].lower()
+    frames_meta = []
+    first_path = os.path.join(out_dir, pattern % 0)
+    started = time.perf_counter()
+    try:
+        if not apply_matrix(aim_row["matrix"]):
+            raise sw_com.SwError("CAPTURE_FAILED：取景姿态 SetTransformAndSolve3 返回 False")
+        time.sleep(0.25)
+        sw_com._value(doc, "ShowNamedView2", view_name, view_id)
+        time.sleep(0.4)
+        if bool(args.get("fit", True)):
+            _invoke(doc, "ViewZoomtofit2")
+            time.sleep(0.4)
+        if abs(zoom - 1.0) > 1e-9:
+            active_view = _invoke(doc, "ActiveView")
+            if active_view is None:
+                raise sw_com.SwError("CAPTURE_FAILED：取不到 ActiveView，不能应用 zoom")
+            active_view.ZoomByFactor(zoom)
+            time.sleep(0.4)
+        for index, row in enumerate(samples):
+            ok = apply_matrix(row.get("matrix"))
+            if not ok:
+                raise sw_com.SwError("CAPTURE_FAILED：第 %d 帧 SetTransformAndSolve3 返回 False" % index)
+            if settle > 0:
+                time.sleep(settle)
+            final_path = os.path.join(out_dir, pattern % index)
+            if ext == ".bmp":
+                bmp_path = final_path
+            else:
+                bmp_path = os.path.join(out_dir, "_capture_tmp_%05d.bmp" % index)
+            saved = bool(sw_com._value(doc, "SaveBMP", bmp_path, width, height))
+            if not saved or not os.path.isfile(bmp_path) or os.path.getsize(bmp_path) < 512:
+                raise sw_com.SwError("CAPTURE_FAILED：第 %d 帧 SaveBMP 未写出图片（%s）" % (index, bmp_path))
+            if ext != ".bmp":
+                try:
+                    from PIL import Image
+                except Exception as exc:  # noqa: BLE001
+                    raise sw_com.SwError("PIL_MISSING：帧转换 PNG 需要 Pillow（%s）" % exc)
+                Image.open(bmp_path).convert("RGB").save(final_path)
+                try:
+                    os.remove(bmp_path)
+                except OSError:
+                    pass
+            item = {
+                "index": index,
+                "file": os.path.basename(final_path),
+                "time": row.get("time"),
+                "rotationFromStartDeg": row.get("rotationFromStartDeg"),
+                "rotationVectorDeg": row.get("rotationVectorDeg"),
+                "translationFromStartMm": row.get("translationFromStartMm"),
+                "matrix": row.get("matrix"),
+            }
+            frames_meta.append(item)
+    finally:
+        try:
+            apply_matrix(samples[0]["matrix"])
+        except Exception:  # noqa: BLE001
+            pass
+    meta_path = os.path.join(out_dir, "meta.json")
+    meta = {
+        "action": "capture_frames",
+        "study": str(_invoke(study, "Name") or ""),
+        "component": comp_full,
+        "fps": round(float(fps), 6),
+        "durationSeconds": round(max(times) - min(times), 6) if len(times) > 1 else 0.0,
+        "times": [round(float(t), 6) for t in times],
+        "view": view_name,
+        "viewId": view_id,
+        "zoom": zoom,
+        "width": width,
+        "height": height,
+        "pattern": pattern,
+        "framesDir": out_dir,
+        "frames": frames_meta,
+        "cameraAimTime": aim_row.get("time"),
+        "cameraAimIndex": samples.index(aim_row),
+    }
+    with open(meta_path, "w", encoding="utf-8") as handle:
+        json.dump(meta, handle, ensure_ascii=False, indent=2)
+    return {
+        "action": "capture_frames",
+        "study": meta["study"],
+        "component": comp_full,
+        "framesDir": out_dir,
+        "pattern": pattern,
+        "frames": len(frames_meta),
+        "firstFrame": os.path.join(out_dir, pattern % 0),
+        "lastFrame": os.path.join(out_dir, pattern % (len(frames_meta) - 1)),
+        "metaPath": meta_path,
+        "fps": meta["fps"],
+        "durationSeconds": meta["durationSeconds"],
+        "view": view_name,
+        "viewId": view_id,
+        "zoom": zoom,
+        "width": width,
+        "height": height,
+        "cameraAimTime": aim_row.get("time"),
+        "cameraAimIndex": samples.index(aim_row),
+        "elapsedSeconds": round(time.perf_counter() - started, 3),
+        "availableStudies": names,
+    }
+
+
+def _action_capture_frames(doc, args):
+    mgr = _manager(doc)
+    study, _names = _pick_study(mgr, args)
+    _activate(study)
+    summary = _summary(study)
+    duration = _safe_float(summary.get("durationSeconds"), 0.0)
+    times, fps = _capture_frame_times(args, duration, summary.get("frameRate"))
+    out_dir = args.get("out_dir") or args.get("frames_dir")
+    if not out_dir:
+        raise sw_com.SwError("BAD_REQUEST：capture_frames 需要 out_dir 或 frames_dir")
+    pattern = _motion_frame_pattern(args.get("pattern"))
+    return _capture_result_frames(doc, args, out_dir, pattern, args.get("width", 1600), args.get("height", 900), fps, times)
+
+
+def _action_export_video(doc, args):
+    output = args.get("output") or args.get("path") or args.get("video") or args.get("mp4")
+    if not output:
+        raise sw_com.SwError("BAD_REQUEST：export_video 需要 output（.mp4 输出路径）")
+    output = _abs_path(str(output))
+    if not os.path.splitext(output)[1]:
+        output += ".mp4"
+    ffmpeg = _find_ffmpeg(args)
+    frames_dir = args.get("frames_dir") or args.get("out_dir")
+    if not frames_dir:
+        frames_dir = os.path.join(os.path.dirname(output), os.path.splitext(os.path.basename(output))[0] + "_frames")
+    frames_dir = _abs_path(str(frames_dir))
+    pattern = _motion_frame_pattern(args.get("pattern"))
+    existing = glob.glob(os.path.join(frames_dir, _frame_pattern_for_glob(pattern)))
+    component = args.get("component") or args.get("moving_component") or args.get("rotor_component")
+    recapture = bool(args.get("recapture", False))
+    captured = False
+    capture_out = None
+    fps = _safe_float(args.get("fps", args.get("frame_rate", 25.0)), 25.0)
+    if recapture or (not existing and component):
+        mgr = _manager(doc)
+        study, _names = _pick_study(mgr, args)
+        _activate(study)
+        summary = _summary(study)
+        duration = _safe_float(summary.get("durationSeconds"), 0.0)
+        times, fps = _capture_frame_times(args, duration, summary.get("frameRate"))
+        capture_out = _capture_result_frames(
+            doc, args, frames_dir, pattern, args.get("width", 1600), args.get("height", 900), fps, times,
+        )
+        captured = True
+        existing = glob.glob(os.path.join(frames_dir, _frame_pattern_for_glob(pattern)))
+    if not existing:
+        raise sw_com.SwError(
+            "FRAMES_NOT_FOUND：%s 下没有匹配 %s 的帧；请先 capture_frames 或传 component 自动抓帧" % (frames_dir, pattern)
+        )
+    if fps <= 0:
+        raise sw_com.SwError("BAD_REQUEST：fps 必须大于 0")
+    started = time.perf_counter()
+    encoded = _encode_frames_to_mp4(
+        frames_dir, pattern, fps, output, ffmpeg,
+        overwrite=bool(args.get("overwrite", False)),
+        crf=_safe_float(args.get("crf", 18), 18),
+        preset=str(args.get("preset", "slow")),
+        start_number=int(_safe_float(args.get("start_number", 0), 0)),
+        timeout=_safe_float(args.get("encode_timeout", 600), 600),
+    )
+    study_name = (capture_out or {}).get("study")
+    if not study_name:
+        try:
+            mgr = _manager(doc)
+            study, _names = _pick_study(mgr, args)
+            study_name = str(_invoke(study, "Name") or "")
+        except Exception:  # noqa: BLE001
+            study_name = ""
+    out = {
+        "action": "export_video",
+        "study": study_name,
+        "output": encoded["output"],
+        "framesDir": frames_dir,
+        "pattern": pattern,
+        "frameCount": encoded["frameCount"],
+        "fps": round(fps, 6),
+        "captured": captured,
+        "sizeBytes": encoded["sizeBytes"],
+        "elapsedSeconds": round(time.perf_counter() - started, 3),
+        "ffmpeg": ffmpeg,
+        "crf": _safe_float(args.get("crf", 18), 18),
+        "preset": str(args.get("preset", "slow")),
+    }
+    if capture_out:
+        out["capture"] = capture_out
+    return out
+
+
 def _action_list(doc, args):
     mgr = _manager(doc)
     names = _study_names(mgr)
+    wanted = args.get("study") or args.get("study_name")
+    wanted = str(wanted).strip() if wanted else ""
+    if wanted:
+        if wanted not in names:
+            raise sw_com.SwError(
+                "STUDY_NOT_FOUND：找不到算例 %s（当前算例：%s）" % (wanted, ", ".join(names) or "无")
+            )
+        scan_names = [wanted]
+    else:
+        scan_names = names
     active_name = None
     for name in names:
         try:
@@ -1262,7 +2025,7 @@ def _action_list(doc, args):
             continue
     rows = []
     try:
-        for name in names:
+        for name in scan_names:
             try:
                 study = _study_by_name(mgr, name)
                 activated_for_read = False
@@ -1287,13 +2050,53 @@ def _action_list(doc, args):
                     _activate(previous)
             except Exception:  # noqa: BLE001
                 pass
-    return {
+    out = {
         "action": "list",
         "assembly": sw_com.doc_title(doc),
         "motionTypeLibrary": _TLB.get("path"),
         "motionTypeLibraryError": _TLB.get("error"),
         "studyCount": len(names),
         "studies": rows,
+    }
+    if wanted:
+        out["studyFilter"] = wanted
+        out["studyNames"] = names
+    return out
+
+
+def _action_set_study_type(doc, args):
+    """把已有算例切换为 Animation / Basic Motion / Motion Analysis（并回读校验）。"""
+    mgr = _manager(doc)
+    study, names = _pick_study(mgr, args)
+    target_type = _resolve_study_type(args)
+    if target_type is None:
+        raise sw_com.SwError(
+            "BAD_REQUEST：set_study_type 需要 analysis=true 或 study_type=animation|basic_motion|motion_analysis"
+        )
+    _activate(study)
+    duration_before = _safe_float(_invoke(study, "GetDuration"), 0.0)
+    info = _set_study_type(
+        study, target_type, sw=sw_com.connect(),
+        addin_path=args.get("motion_addin_path"),
+    )
+    time.sleep(0.05)
+    duration_after = _safe_float(_invoke(study, "GetDuration"), 0.0)
+    restored_duration = None
+    if duration_before > 0 and abs(duration_after - duration_before) > 1e-6:
+        _invoke(study, "SetDuration", duration_before)
+        time.sleep(0.03)
+        restored_duration = duration_before
+    row = _summary(study)
+    return {
+        "action": "set_study_type",
+        "changed": True,
+        "studyName": row.get("name") or str(_invoke(study, "Name") or ""),
+        "durationBefore": round(duration_before, 4),
+        "durationAfter": round(_safe_float(_invoke(study, "GetDuration"), 0.0), 4),
+        "restoredDuration": restored_duration,
+        "study": row,
+        "availableStudies": names,
+        **info,
     }
 
 
@@ -1304,6 +2107,11 @@ def _action_create(doc, args):
     wanted = str(wanted).strip() if wanted else ""
     if wanted and wanted in before:
         raise sw_com.SwError("STUDY_EXISTS：算例 %s 已存在" % wanted)
+    target_type = _resolve_study_type(args)
+    addin_path = args.get("motion_addin_path")
+    sw = sw_com.connect()
+    if target_type == STUDY_TYPE_MOTION_ANALYSIS:
+        _ensure_motion_addin(sw, path_override=addin_path)
     study = _trigger(mgr, "CreateMotionStudy")
     if study is None:
         raise sw_com.SwError("CREATE_FAILED：CreateMotionStudy 返回空")
@@ -1314,23 +2122,31 @@ def _action_create(doc, args):
             "CREATE_FAILED：CreateMotionStudy 后算例列表未增加（%s → %s）"
             % (before, after)
         )
-    duration = args.get("duration", args.get("duration_seconds", 4.0))
-    if duration is not None:
-        _invoke(study, "SetDuration", float(duration))
     if wanted:
         study.Name = wanted
         created_name = wanted
+    type_info = _set_study_type(study, target_type, sw=sw, addin_path=addin_path) if target_type is not None else None
+    duration = args.get("duration", args.get("duration_seconds", 4.0))
+    if duration is not None:
+        _invoke(study, "SetDuration", float(duration))
+        time.sleep(0.03)
+    duration_readback = _safe_float(_invoke(study, "GetDuration"), -1.0)
     _activate(study)
     time.sleep(0.03)
     row = _summary(study)
-    return {
+    out = {
         "action": "create",
         "created": True,
         "newStudy": row.get("name") or created_name,
         "studiesBefore": before,
         "studiesAfter": _study_names(mgr),
+        "durationRequested": float(duration) if duration is not None else None,
+        "durationReadback": round(duration_readback, 4),
         "study": row,
     }
+    if type_info is not None:
+        out.update(type_info)
+    return out
 
 
 def _parse_play_mode(args):
@@ -1831,10 +2647,23 @@ def _action_calculate(doc, args):
     if not calculated:
         raise sw_com.SwError("CALCULATE_FAILED：Motion Study Calculate 返回 False")
     play = bool(args.get("play", False))
+    wait = bool(args.get("wait", True)) and not play
+    wait_timeout = _safe_float(args.get("wait_timeout", args.get("calc_timeout", 300.0)), 300.0)
+    wait_started = time.perf_counter()
     playing = bool(_invoke(study, "IsPlaying"))
+    while wait and playing and (time.perf_counter() - wait_started) < wait_timeout:
+        time.sleep(0.2)
+        playing = bool(_invoke(study, "IsPlaying"))
+    wait_elapsed = time.perf_counter() - wait_started
+    if wait and playing:
+        raise sw_com.SwError(
+            "CALCULATE_TIMEOUT：Calculate 已返回但 IsPlaying 在 %.1fs 后仍为 True，"
+            "求解可能仍在后台运行或算例被卡住" % wait_timeout
+        )
     motion_reset = None
     if not play:
-        _stop(study)
+        if playing:
+            _stop(study)
         motion_reset = _reset_to_start(study)
         playing = bool(_invoke(study, "IsPlaying"))
     else:
@@ -1845,6 +2674,7 @@ def _action_calculate(doc, args):
         "action": "calculate",
         "calculated": calculated,
         "elapsedSeconds": round(elapsed, 3),
+        "waitSeconds": round(wait_elapsed, 3) if wait else 0.0,
         "playing": playing,
         "study": row,
         "availableStudies": names,
@@ -2304,13 +3134,16 @@ def _action_export_avi(doc, args):
 
 
 def motion(args):
-    """运动算例（Motion Study）：list/create/set_config/rotary_motor/linear_motor/set_motor/calculate/results/validate/play/stop/export_avi。"""
+    """运动算例（Motion Study）：list/create/set_study_type/set_config/rotary_motor/linear_motor/set_motor/calculate/results/validate/play/stop/export_avi/capture_frames/export_video/build_profiles。"""
     return motion_impl.run(
         args,
         ASSEMBLY=ASSEMBLY,
+        _action_build_profiles=_action_build_profiles,
         _action_calculate=_action_calculate,
+        _action_capture_frames=_action_capture_frames,
         _action_create=_action_create,
         _action_export_avi=_action_export_avi,
+        _action_export_video=_action_export_video,
         _action_linear_motor=_action_linear_motor,
         _action_list=_action_list,
         _action_play=_action_play,
@@ -2318,6 +3151,7 @@ def motion(args):
         _action_rotary_motor=_action_rotary_motor,
         _action_set_config=_action_set_config,
         _action_set_motor=_action_set_motor,
+        _action_set_study_type=_action_set_study_type,
         _action_stop=_action_stop,
         _action_validate=_action_validate,
         _ensure_motion_typelib=_ensure_motion_typelib,
@@ -2325,7 +3159,7 @@ def motion(args):
         _target_doc=_target_doc,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=fe700bae impl=packages/core/py/motion_impl.py=90e27ada deps=8b4fa73c
+    # 2027-01-01 已进行优化 fp=b3fd7ea5 impl=packages/core/py/motion_impl.py=754359a3 deps=da3d8483
 
 
 OPS = {

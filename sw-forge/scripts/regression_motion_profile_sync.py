@@ -842,6 +842,99 @@ def test_select_one_fallback_component_select():
     print("PASS select-one-fallback-component-select")
 
 
+def test_build_profiles_generic_segments():
+    temp_dir = tempfile.mkdtemp(prefix="sw_forge_motion_profiles_")
+    out = om._action_build_profiles({
+        "out_dir": temp_dir,
+        "duration_s": 2.0,
+        "dt_s": 0.5,
+        "up_s": 1.0,
+        "hold_end_s": 0.0,
+        "down_s": 1.0,
+        "hold_start_s": 0.0,
+        "radius_mm": 10.0,
+        "segments": [
+            {"name": "S1", "zStartMm": 0.0, "zEndMm": -20.0, "thetaStartDeg": 0.0, "thetaEndDeg": -216.0},
+            {"name": "S2", "zStartMm": -20.0, "zEndMm": 0.0, "thetaStartDeg": -216.0, "thetaEndDeg": 0.0},
+        ],
+        "check_times": [0.0, 1.0, 2.0],
+    })
+    expect(out.get("points") == 5, "build_profiles 点数不对：%s" % out.get("points"))
+    expect(out.get("zRangeMm") == [-20.0, 0.0], "z 范围不对：%s" % out.get("zRangeMm"))
+    expect(out.get("thetaRangeDeg") == [-216.0, 0.0], "角度范围不对：%s" % out.get("thetaRangeDeg"))
+    expect(os.path.isfile(out.get("rotaryCsv")), "旋转 CSV 未生成")
+    expect(os.path.isfile(out.get("linearCsv")), "线性 CSV 未生成")
+    expect(os.path.isfile(out.get("expectedJson")), "expected JSON 未生成")
+    with open(out["linearCsv"], encoding="utf-8") as handle:
+        rows = list(csv.reader(handle))
+    expect(len(rows) == 5, "线性 CSV 行数不对：%d" % len(rows))
+    expect(abs(float(rows[0][1])) < 1e-9, "线性起点应为 0")
+    expect(abs(float(rows[1][1]) - (-0.02)) < 1e-9, "线性半程应为 -0.02 m：%s" % rows[1])
+    expect(abs(float(rows[-1][1])) < 1e-9, "线性终点应回到 0")
+    print("PASS build-profiles-generic-segments")
+
+
+def test_capture_helpers_and_export_video_reuse_frames():
+    times, fps = om._capture_frame_times({"fps": 10.0, "start_time": 0.0, "end_time": 1.0}, 1.0, None)
+    expect(fps == 10.0 and len(times) == 11, "capture 时间轴不对：%s / %s" % (times, fps))
+    expect(times[0] == 0.0 and abs(times[-1] - 1.0) < 1e-6, "capture 起止时间不对")
+    pattern = om._motion_frame_pattern("frame_%04d.png")
+    expect(pattern == "frame_%04d.png", "pattern 规范化不对：%s" % pattern)
+    expect(om._motion_named_view("iso") == (7, "*Isometric"), "iso 视角映射不对")
+    expect(om._motion_named_view("front") == (1, "*Front"), "front 视角映射不对")
+    try:
+        om._motion_frame_pattern("frame.png")
+        raise AssertionError("无占位符 pattern 应报错")
+    except Exception as exc:  # noqa: BLE001
+        expect("pattern" in str(exc), "pattern 报错信息不对：%s" % exc)
+
+    temp_dir = tempfile.mkdtemp(prefix="sw_forge_export_video_")
+    frames_dir = os.path.join(temp_dir, "frames")
+    os.makedirs(frames_dir)
+    for idx in range(2):
+        with open(os.path.join(frames_dir, "frame_%04d.png" % idx), "wb") as handle:
+            handle.write(b"fake-png")
+    ffmpeg_path = os.path.join(temp_dir, "fake-ffmpeg.exe")
+    with open(ffmpeg_path, "wb") as handle:
+        handle.write(b"fake")
+    output = os.path.join(temp_dir, "out.mp4")
+    old_encode = om._encode_frames_to_mp4
+
+    def fake_encode(frames_dir_arg, pattern_arg, fps_arg, output_arg, ffmpeg_arg, **kwargs):
+        with open(output_arg, "wb") as handle:
+            handle.write(b"fake-mp4")
+        return {
+            "output": output_arg,
+            "sizeBytes": 8,
+            "elapsedSeconds": 0.01,
+            "frameCount": 2,
+            "command": [ffmpeg_arg, "-i", pattern_arg],
+        }
+
+    om._encode_frames_to_mp4 = fake_encode
+    try:
+        install_fakes()
+        out = om._action_export_video(
+            object(),
+            {
+                "doc": "FakeMotionAsm.SLDASM",
+                "study": "纹路往复运动",
+                "frames_dir": frames_dir,
+                "pattern": "frame_%04d.png",
+                "output": output,
+                "ffmpeg": ffmpeg_path,
+                "overwrite": True,
+                "fps": 25,
+            },
+        )
+        expect(out.get("captured") is False, "已有帧时不应重新抓帧：%s" % out)
+        expect(out.get("frameCount") == 2, "复用帧数不对：%s" % out.get("frameCount"))
+        expect(out.get("output") == output and os.path.isfile(output), "输出 MP4 不存在")
+    finally:
+        om._encode_frames_to_mp4 = old_encode
+    print("PASS capture-helpers-and-export-video-reuse-frames")
+
+
 def main():
     tests = [
         test_profile_points_linear_motor,
@@ -861,6 +954,8 @@ def main():
         test_set_motor_reverse_rpm_and_rename,
         test_results_rotation_vector_signed,
         test_select_one_fallback_component_select,
+        test_build_profiles_generic_segments,
+        test_capture_helpers_and_export_video_reuse_frames,
     ]
     for test in tests:
         test()
