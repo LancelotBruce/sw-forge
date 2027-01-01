@@ -2917,7 +2917,7 @@ def feat_pattern(args):
         _circular_pattern_hint=_circular_pattern_hint,
         _null_dispatch=_null_dispatch,
     )
-    # 2027-01-01 已进行优化 fp=cc570a46 impl=packages/feature/py/pattern_impl.py=237515af deps=bcc7b500
+    # 2027-01-01 已进行优化 fp=cc570a46 impl=packages/feature/py/pattern_impl.py=34abdb98 deps=bcc7b500
 
 
 # ------------------------------------------------------------ 操作：孔
