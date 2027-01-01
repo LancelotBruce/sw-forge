@@ -753,14 +753,14 @@ def scan_layers(repo):
     scripts_root = os.path.join(repo, "scripts") + os.sep
     for path in files:
         stem = os.path.splitext(os.path.basename(path))[0]
-        if stem.startswith("sw_"):
+        if path.startswith(scripts_root) and stem not in ("forge_fakes", "forge_fakes_pytest"):
+            lay = "T"
+        elif stem.startswith("sw_"):
             lay = "L1"
         elif stem.startswith("ops_"):
             lay = "L2"
         elif stem.startswith("forge_") or stem == "forge_server":
             lay = "GW"
-        elif path.startswith(scripts_root):
-            lay = "T"
         else:
             lay = "SH"
         layers.setdefault(stem, lay)
