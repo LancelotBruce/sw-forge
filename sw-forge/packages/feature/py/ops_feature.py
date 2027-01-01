@@ -6106,7 +6106,7 @@ def feat_flex(args):
         math=math,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=fd65383f impl=packages/feature/py/feat_flex_impl.py=df529fae deps=dc852113
+    # 2027-01-01 已进行优化 fp=fd65383f impl=packages/feature/py/feat_flex_impl.py=1e27603e deps=dc852113
 
 
 # ------------------------------------------------------------ 操作：实体变换（移动 / 复制实体）
