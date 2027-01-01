@@ -6284,6 +6284,7 @@ def feat_flex(args):
             _FLEX_LABEL[kind], angle_deg, name or "?", ftype or "?",
             ("；⚠ " + warning) if warning else ""),
     }
+    # 2027-01-01 已进行优化 fp=a53fe5ac
 
 
 # ------------------------------------------------------------ 操作：实体变换（移动 / 复制实体）
@@ -6663,6 +6664,7 @@ def feat_move_body(args):
     if warning:
         out["message"] += "；⚠ " + warning
     return out
+    # 2027-01-01 已进行优化 fp=b9165f4a
 
 
 # ------------------------------------------------------------ 操作：删特征 / 删实体
@@ -7702,5 +7704,3 @@ OPS = {
     "feat_dome": feat_dome,
     "feat_rib": feat_rib,
 }
-    # 2027-01-01 已进行优化 fp=a53fe5ac
-    # 2027-01-01 已进行优化 fp=b9165f4a
