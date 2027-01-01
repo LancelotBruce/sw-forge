@@ -58,11 +58,44 @@ class FakeComp:
 class FakeDef:
     def __init__(self, def_type):
         self._def_type = int(def_type)
-        self._kind = {74: "gravity", 75: "force", 76: "torque"}.get(self._def_type, "other")
+        self._kind = {74: "gravity", 75: "force", 76: "torque", 81: "spring", 83: "damper"}.get(self._def_type, "other")
+        self.endpoints = None
         if self._kind == "gravity":
             self.Axis = 2
             self.ReverseDirection = True
             self.Strength = 9.80665
+        elif self._kind == "spring":
+            self.Type = 0
+            self.SpringConstant = 1.0
+            self.FreeLength = 0.0
+            self.CoilDiameter = 0.1
+            self.WireDiameter = 0.005
+            self.NumberOfCoils = 5
+            self.ReverseDirection = False
+            self.HasDamper = False
+            self.DampingConstant = -1.0
+        elif self._kind == "damper":
+            self.Type = 0
+            self.DampingConstant = 0.0
+            self.ExponentOfDamperForceExpression = 1
+        elif self._kind == "torque":
+            self.ForceType = 1
+            self.ActionType = 0
+            self.ForceFunctionType = 0
+            self.FunctionConstantValue = 0.0
+            self.ActionLocation = None
+            self.ActionDirection = None
+            self.ReferenceComponent = None
+            self.ReverseDirection = False
+        elif self._kind == "force":
+            self.ForceType = 0
+            self.ActionType = 0
+            self.ForceFunctionType = 0
+            self.FunctionConstantValue = 0.0
+            self.ActionLocation = None
+            self.ActionDirection = None
+            self.ReferenceComponent = None
+            self.ReverseDirection = False
         else:
             self.ForceType = 1 if self._def_type == 76 else 0
             self.ActionType = 0
@@ -72,6 +105,9 @@ class FakeDef:
             self.ActionDirection = None
             self.ReferenceComponent = None
             self.ReverseDirection = False
+
+    def SetEndPoints(self, ref1, ref2):
+        self.endpoints = (ref1, ref2)
 
 
 class FakeFeature:
@@ -174,7 +210,7 @@ class FakeStudy:
         return True
 
     def CreateDefinition(self, def_type):
-        expect(int(def_type) in (74, 75, 76), "测试只覆盖重力/力/扭矩定义，收到 %s" % def_type)
+        expect(int(def_type) in (74, 75, 76, 81, 83), "测试只覆盖重力/力/扭矩/弹簧/阻尼定义，收到 %s" % def_type)
         return FakeDef(def_type)
 
     def CreateFeature(self, md):
@@ -185,6 +221,12 @@ class FakeStudy:
         elif md._kind == "force":
             name = "力%d" % (sum(1 for f in self.features if f._type_name == "AEMLinearForce") + 1)
             type_name = "AEMLinearForce"
+        elif md._kind == "spring":
+            name = "线性弹簧%d" % (sum(1 for f in self.features if f._type_name == "AEMLinearSpring") + 1)
+            type_name = "AEMLinearSpring"
+        elif md._kind == "damper":
+            name = "阻尼%d" % (sum(1 for f in self.features if f._type_name == "AEMLinearDamper") + 1)
+            type_name = "AEMLinearDamper"
         else:
             name = "力矩%d" % (sum(1 for f in self.features if f._type_name == "AEMTorque") + 1)
             type_name = "AEMTorque"
@@ -335,8 +377,8 @@ def test_loads_classifies_all_types():
         FakeFeature("引力", "AEMGravity", FakeDef(74)),
         FakeFeature("力1", "AEMLinearForce", FakeDef(75)),
         FakeFeature("力矩1", "AEMTorque", FakeDef(76)),
-        FakeFeature("线性弹簧1", "AEMLinearSpring", None),
-        FakeFeature("线性阻尼1", "AEMLinearDamper", None),
+        FakeFeature("线性弹簧1", "AEMLinearSpring", FakeDef(81)),
+        FakeFeature("线性阻尼1", "AEMLinearDamper", FakeDef(83)),
         FakeFeature("实体接触1", "AEM3DContact", None),
         FakeFeature("旋转马达1", "AEMRotationalMotor", None),
     ]
@@ -353,6 +395,8 @@ def test_loads_classifies_all_types():
     expect([f["name"] for f in row["otherMotionFeatures"]] == ["旋转马达1"], "马达应归入 otherMotionFeatures")
     expect(row["loads"][0]["definition"]["Axis"] == 2, "重力定义回读缺 Axis")
     expect(row["loads"][1]["definition"]["FunctionConstantValue"] == 0.0, "力定义回读缺常量值")
+    expect(row["loads"][3]["definition"]["SpringConstant"] == 1.0, "弹簧定义回读缺 SpringConstant")
+    expect(row["loads"][4]["definition"]["ExponentOfDamperForceExpression"] == 1.0, "阻尼定义回读缺指数")
     print("PASS loads-classifies-all-types")
 
 
@@ -372,8 +416,121 @@ def test_rejects_wrong_study_type_and_zero_value():
     print("PASS rejects-wrong-study-type-and-zero-value")
 
 
+def test_spring_write_readback_and_endpoints():
+    mgr, study, face_calls = install_fakes()
+    out = om.motion({
+        "doc": "FakeLoadsAsm.SLDASM", "action": "spring",
+        "component": "滑块-1", "component2": "基准块-1",
+        "spring_constant_n_per_m": 2000, "free_length_mm": 20,
+    })
+    expect(out["action"] == "spring" and out["loadTypeName"] == "AEMLinearSpring", "spring 类型不对：%s" % out)
+    expect(out["springConstantNPerM"] == 2000.0 and out["freeLengthMm"] == 20.0, "弹簧输出数值不对")
+    expect(out["springConstantNPerMm"] == 2.0 and out["freeLengthM"] == 0.02, "弹簧换算不对")
+    expect(out["coilDiameterMm"] == 10.0 and out["wireDiameterMm"] == 1.0 and out["numberOfCoils"] == 5,
+           "弹簧默认线圈参数不对：%s" % out)
+    expect(out["hasDamper"] is False and out["dampingNsPerM"] is None, "弹簧默认不应启用内置阻尼")
+    md = study.features[0].definition
+    expect(md._def_type == 81 and md.Type == 0, "弹簧定义类型应为 81/Type=0")
+    expect(abs(md.SpringConstant - 2000.0) < 1e-9, "SpringConstant 未写入")
+    expect(abs(md.FreeLength - 0.02) < 1e-12, "FreeLength 应按 m 写入")
+    expect(abs(md.CoilDiameter - 0.01) < 1e-12 and abs(md.WireDiameter - 0.001) < 1e-12, "线圈/线径 m 写入不对")
+    expect(md.NumberOfCoils == 5 and md.ReverseDirection is False and md.HasDamper is False, "弹簧其他字段不对")
+    expect(md.endpoints == (("corr", "滑块-1", "滑块-1:弹簧端点1参考面"),
+                            ("corr", "基准块-1", "基准块-1:弹簧端点2参考面")),
+           "弹簧端点绑定不对：%s" % (md.endpoints,))
+    c1 = [c for c in face_calls if c["label"] == "弹簧端点1参考面"][0]
+    c2 = [c for c in face_calls if c["label"] == "弹簧端点2参考面"][0]
+    expect(c1["comp"] == "滑块-1" and c1["spec"] == {"kind": "plane", "pick": "max_z"}, "端点1默认面不对：%s" % c1)
+    expect(c2["comp"] == "基准块-1" and c2["spec"] == {"kind": "plane", "pick": "min_z"}, "端点2默认面不对：%s" % c2)
+
+    out2 = om.motion({
+        "doc": "FakeLoadsAsm.SLDASM", "action": "spring",
+        "component": "滑块-1", "component2": "基准块-1",
+        "spring_constant_n_per_mm": 2, "free_length_m": 0.03,
+        "coil_diameter_mm": 12, "wire_diameter_mm": 1.5, "number_of_coils": 7,
+        "damping_constant": 50, "reverse": True,
+    })
+    md2 = study.features[1].definition
+    expect(abs(md2.SpringConstant - 2000.0) < 1e-9 and abs(md2.FreeLength - 0.03) < 1e-12, "spring 别名换算不对")
+    expect(abs(md2.CoilDiameter - 0.012) < 1e-12 and abs(md2.WireDiameter - 0.0015) < 1e-12, "线圈别名换算不对")
+    expect(md2.NumberOfCoils == 7 and md2.HasDamper is True and abs(md2.DampingConstant - 50.0) < 1e-9,
+           "弹簧内置阻尼写入不对")
+    expect(md2.ReverseDirection is True and out2["reverse"] is True, "弹簧 reverse 未写入")
+    expect(out2["hasDamper"] is True and out2["dampingNsPerM"] == 50.0, "弹簧内置阻尼输出不对")
+    for bad in (
+        {"spring_constant_n_per_m": 0},
+        {"spring_constant_n_per_m": 1000, "free_length_mm": -1},
+        {"spring_constant_n_per_m": 1000, "coil_diameter_mm": 1, "wire_diameter_mm": 1},
+        {"spring_constant_n_per_m": 1000, "number_of_coils": 2.5},
+        {"spring_constant_n_per_m": 1000, "has_damper": True},
+    ):
+        try:
+            om.motion({"doc": "FakeLoadsAsm.SLDASM", "action": "spring",
+                       "component": "滑块-1", "component2": "基准块-1", **bad})
+            raise AssertionError("应拒绝非法参数：%s" % bad)
+        except sw_com.SwError as exc:
+            expect("BAD_REQUEST" in str(exc), "错误码不对：%s" % exc)
+    print("PASS spring-write-readback-and-endpoints")
+
+
+def test_damper_write_readback_and_endpoints():
+    mgr, study, face_calls = install_fakes()
+    out = om.motion({
+        "doc": "FakeLoadsAsm.SLDASM", "action": "damper",
+        "component": "滑块-1", "component2": "基准块-1",
+        "damping_ns_per_m": 50,
+    })
+    expect(out["action"] == "damper" and out["loadTypeName"] == "AEMLinearDamper", "damper 类型不对：%s" % out)
+    expect(out["dampingNsPerM"] == 50.0 and out["exponent"] == 1.0 and out["units"] == "N*s/m", "阻尼输出不对")
+    md = study.features[0].definition
+    expect(md._def_type == 83 and md.Type == 0, "阻尼定义类型应为 83/Type=0")
+    expect(abs(md.DampingConstant - 50.0) < 1e-9, "阻尼系数未写入")
+    expect(md.ExponentOfDamperForceExpression == 1, "阻尼指数默认应为 1：%r" % md.ExponentOfDamperForceExpression)
+    expect(md.endpoints == (("corr", "滑块-1", "滑块-1:阻尼端点1参考面"),
+                            ("corr", "基准块-1", "基准块-1:阻尼端点2参考面")),
+           "阻尼端点绑定不对：%s" % (md.endpoints,))
+    c1 = [c for c in face_calls if c["label"] == "阻尼端点1参考面"][0]
+    c2 = [c for c in face_calls if c["label"] == "阻尼端点2参考面"][0]
+    expect(c1["spec"] == {"kind": "plane", "pick": "max_z"} and c2["spec"] == {"kind": "plane", "pick": "min_z"},
+           "阻尼默认端点面不对")
+
+    out2 = om.motion({
+        "doc": "FakeLoadsAsm.SLDASM", "action": "damper",
+        "component": "滑块-1", "component2": "基准块-1",
+        "damping_constant_ns_per_m": 12.5, "exponent": 2,
+        "end1_face": {"kind": "cylinder", "pick": "max_radius"},
+        "end2_face": {"kind": "plane", "pick": "first"},
+    })
+    md2 = study.features[1].definition
+    expect(abs(md2.DampingConstant - 12.5) < 1e-9 and md2.ExponentOfDamperForceExpression == 2, "阻尼别名/指数不对")
+    expect(out2["exponent"] == 2.0, "阻尼指数输出不对")
+    for bad in ({"damping_ns_per_m": 0}, {"damping_ns_per_m": 10, "exponent": 0}):
+        try:
+            om.motion({"doc": "FakeLoadsAsm.SLDASM", "action": "damper",
+                       "component": "滑块-1", "component2": "基准块-1", **bad})
+            raise AssertionError("应拒绝非法阻尼参数：%s" % bad)
+        except sw_com.SwError as exc:
+            expect("BAD_REQUEST" in str(exc), "错误码不对：%s" % exc)
+    try:
+        om.motion({"doc": "FakeLoadsAsm.SLDASM", "action": "damper", "component": "滑块-1", "damping_ns_per_m": 10})
+        raise AssertionError("缺少 component2 应拒绝")
+    except sw_com.SwError as exc:
+        expect("BAD_REQUEST" in str(exc), "错误码不对：%s" % exc)
+    print("PASS damper-write-readback-and-endpoints")
+
+
 def test_bind_ops_and_renamed_feature_list():
     expect(ml._om() is om, "_om 应绑定到当前 ops_motion 实例")
+    fake_bridge = types.SimpleNamespace(_TLB={"path": "bridge-module"})
+    old_bridge = sys.modules.get("swforge_ops_motion")
+    sys.modules["swforge_ops_motion"] = fake_bridge
+    try:
+        expect(ml._om() is fake_bridge, "桥按 swforge_ops_motion 加载时应优先使用桥模块实例")
+    finally:
+        if old_bridge is None:
+            sys.modules.pop("swforge_ops_motion", None)
+        else:
+            sys.modules["swforge_ops_motion"] = old_bridge
     mgr, study, _ = install_fakes()
     out = om.motion({
         "doc": "FakeLoadsAsm.SLDASM", "action": "gravity", "load_name": "重力改名",
@@ -391,6 +548,8 @@ def main():
         test_create_return_previous_is_handled,
         test_loads_classifies_all_types,
         test_rejects_wrong_study_type_and_zero_value,
+        test_spring_write_readback_and_endpoints,
+        test_damper_write_readback_and_endpoints,
         test_bind_ops_and_renamed_feature_list,
     ]
     for fn in tests:

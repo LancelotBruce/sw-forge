@@ -1132,8 +1132,11 @@ def _save_precheck(sw, doc, doc_ref):
 
 
 def _reset_motion_for_save(doc):
-    import ops_motion
-    return ops_motion.reset_active_motion_to_start(doc)
+    import sys
+    mod = sys.modules.get("swforge_ops_motion")
+    if mod is None:
+        import ops_motion as mod
+    return mod.reset_active_motion_to_start(doc)
 
 @op
 def save(args):

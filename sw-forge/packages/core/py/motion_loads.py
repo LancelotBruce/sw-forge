@@ -68,6 +68,12 @@ def bind_ops(module):
 
 
 def _om():
+    # 桥会把 ops_motion.py 加载为 swforge_ops_motion；即使其它模块又 import 了
+    # 同名的 ops_motion，也必须优先使用桥的当前实例，避免 _TLB/缓存状态分裂。
+    import sys
+    bridge_mod = sys.modules.get("swforge_ops_motion")
+    if bridge_mod is not None:
+        return bridge_mod
     if _OPS_MODULE is None:
         raise RuntimeError("motion_loads 尚未绑定 ops_motion 模块实例；请通过 ops_motion 调用")
     return _OPS_MODULE
@@ -206,10 +212,13 @@ def _describe_definition(md, kind):
             out["NumberOfCoils"] = _m._safe_int(coils, 0)
         return out
     if kind == "damper":
-        for key in ("Type", "ExponentOfDamperForceExpression"):
+        for key in ("Type",):
             got = _safe_get(md, key, None)
             if got is not None:
                 out[key] = _m._safe_int(got, 0)
+        exponent = _safe_get(md, "ExponentOfDamperForceExpression", None)
+        if exponent is not None:
+            out["ExponentOfDamperForceExpression"] = _round(exponent, 9)
         damping = _safe_get(md, "DampingConstant", None)
         if damping is not None:
             out["DampingConstant"] = _round(damping, 9)
@@ -321,7 +330,7 @@ def _ensure_load_study(study, args):
     study_type = _m._safe_int(_safe_get(study, "StudyType", 0), 0)
     if study_type != 4:
         raise sw_com.SwError(
-            "STUDY_TYPE_UNSUPPORTED：重力/恒力/恒扭矩等负载需 Motion Analysis（StudyType=4），"
+            "STUDY_TYPE_UNSUPPORTED：运动负载（重力/恒力/恒扭矩/线性弹簧/线性阻尼等）需 Motion Analysis（StudyType=4），"
             "当前 StudyType=%s；请先 motion action=set_study_type analysis=true" % study_type
         )
     return addin
@@ -613,6 +622,248 @@ def _action_torque(doc, args):
         "torque_nm（恒扭矩 N·m）", "N*m",
         {"kind": "cylinder", "pick": "max_radius"}, "cylinder",
     )
+
+
+def _endpoint_components(doc, args, action_label):
+    """解析弹簧/阻尼两端组件（component + component2）。"""
+    _m = _om()
+    name1, _key1 = _m._first_arg_value(
+        args, ("component", "component1", "end1_component", "moving_component", "anchor_component")
+    )
+    name2, _key2 = _m._first_arg_value(
+        args, ("component2", "end2_component", "base_component", "relative_component", "other_component")
+    )
+    if not name1:
+        raise sw_com.SwError("BAD_REQUEST：%s 需要 component（端点1组件）" % action_label)
+    if not name2:
+        raise sw_com.SwError("BAD_REQUEST：%s 需要 component2（端点2组件）" % action_label)
+    comp1, full1 = _m._resolve_component(doc, str(name1), "component1")
+    comp2, full2 = _m._resolve_component(doc, str(name2), "component2")
+    return comp1, full1, comp2, full2
+
+
+def _endpoint_face(comp, args, side, default_pick, label):
+    """端点参考面：端1默认 plane/max_z，端2默认 plane/min_z。"""
+    _m = _om()
+    if side == 1:
+        spec = args.get("end1_face")
+        if spec is None:
+            spec = args.get("face1")
+        if spec is None:
+            spec = args.get("load_face")
+        radius = args.get("end1_radius_mm")
+        if radius is None:
+            radius = args.get("face1_radius_mm")
+        if radius is None:
+            radius = args.get("load_radius_mm")
+    else:
+        spec = args.get("end2_face")
+        if spec is None:
+            spec = args.get("face2")
+        radius = args.get("end2_radius_mm")
+        if radius is None:
+            radius = args.get("face2_radius_mm")
+    if spec is None and radius is None:
+        spec = {"kind": "plane", "pick": default_pick}
+    return _m._face_from_args(comp, spec, radius, default_kind="plane", label=label)
+
+
+def _action_spring(doc, args):
+    """线性弹簧（ID 81，完整 ISimulationSpringFeatureData）。"""
+    _m = _om()
+    mgr = _m._manager(doc)
+    study, names = _m._pick_study(mgr, args)
+    addin = _ensure_load_study(study, args)
+
+    comp1, full1, comp2, full2 = _endpoint_components(doc, args, "spring")
+    face1, geo1 = _endpoint_face(comp1, args, 1, "max_z", "弹簧端点1参考面")
+    face2, geo2 = _endpoint_face(comp2, args, 2, "min_z", "弹簧端点2参考面")
+    ref1 = _m._corresponding(comp1, face1, "弹簧端点1参考面")
+    ref2 = _m._corresponding(comp2, face2, "弹簧端点2参考面")
+
+    k, k_key = _field_number(
+        args,
+        ("spring_constant_n_per_m", "spring_constant", "stiffness_n_per_m", "k_n_per_m", "k", "spring_constant_n_per_mm"),
+        "spring_constant_n_per_m（弹簧刚度 N/m）",
+    )
+    if k_key == "spring_constant_n_per_mm":
+        k *= 1000.0
+    if k <= 0:
+        raise sw_com.SwError("BAD_REQUEST：spring_constant_n_per_m 必须大于 0，当前 %r" % k)
+
+    free_raw, free_key = _field_number(
+        args, ("free_length_mm", "free_length", "free_length_m"),
+        "free_length_mm（自由长度 mm）", default=0.0,
+    )
+    free_mm = free_raw * 1000.0 if free_key == "free_length_m" else free_raw
+    if free_mm < 0:
+        raise sw_com.SwError("BAD_REQUEST：free_length_mm 不能为负，当前 %r" % free_mm)
+    free_m = free_mm / 1000.0
+
+    coil_raw, coil_key = _field_number(
+        args, ("coil_diameter_mm", "coil_diameter", "coil_diameter_m"),
+        "coil_diameter_mm（线圈直径 mm）", default=10.0,
+    )
+    coil_mm = coil_raw * 1000.0 if coil_key == "coil_diameter_m" else coil_raw
+    wire_raw, wire_key = _field_number(
+        args, ("wire_diameter_mm", "wire_diameter", "wire_diameter_m"),
+        "wire_diameter_mm（钢丝直径 mm）", default=1.0,
+    )
+    wire_mm = wire_raw * 1000.0 if wire_key == "wire_diameter_m" else wire_raw
+    if coil_mm <= 0 or wire_mm <= 0:
+        raise sw_com.SwError("BAD_REQUEST：coil_diameter_mm 与 wire_diameter_mm 必须大于 0")
+    if wire_mm >= coil_mm:
+        raise sw_com.SwError(
+            "BAD_REQUEST：wire_diameter_mm(%r) 必须小于 coil_diameter_mm(%r)" % (wire_mm, coil_mm)
+        )
+    coil_m = coil_mm / 1000.0
+    wire_m = wire_mm / 1000.0
+
+    coils_raw, _coils_key = _field_number(
+        args, ("number_of_coils", "coils", "number_of_coil"),
+        "number_of_coils（线圈圈数）", default=5.0,
+    )
+    coils_int = int(round(coils_raw))
+    if coils_raw <= 0 or abs(coils_raw - coils_int) > 1e-6:
+        raise sw_com.SwError("BAD_REQUEST：number_of_coils 必须为正整数，当前 %r" % coils_raw)
+
+    damping_keys = ("damping_ns_per_m", "damping_constant", "damping_constant_ns_per_m", "spring_damping_ns_per_m")
+    has_damper_raw = args.get("has_damper", args.get("spring_has_damper"))
+    if has_damper_raw is None:
+        has_damper = any(args.get(key) is not None for key in damping_keys)
+    else:
+        has_damper = bool(has_damper_raw)
+    damping = None
+    if has_damper:
+        damping, _dkey = _field_number(args, damping_keys, "damping_ns_per_m（弹簧内阻尼 N·s/m）")
+        if damping <= 0:
+            raise sw_com.SwError("BAD_REQUEST：damping_ns_per_m 必须大于 0，当前 %r" % damping)
+
+    reverse = bool(args.get("reverse", False))
+    load_name = _first_text(args, ("load_name", "feature_name", "name"))
+    reset_time = bool(args.get("reset_time", True))
+
+    def configure(md):
+        md.SpringConstant = float(k)
+        md.FreeLength = float(free_m)
+        md.CoilDiameter = float(coil_m)
+        md.WireDiameter = float(wire_m)
+        md.NumberOfCoils = int(coils_int)
+        md.ReverseDirection = bool(reverse)
+        md.HasDamper = bool(has_damper)
+        if has_damper:
+            md.DampingConstant = float(damping)
+        md.SetEndPoints(ref1, ref2)
+
+    expected = {
+        "Type": 0,
+        "SpringConstant": float(k),
+        "FreeLength": float(free_m),
+        "CoilDiameter": float(coil_m),
+        "WireDiameter": float(wire_m),
+        "NumberOfCoils": int(coils_int),
+        "ReverseDirection": bool(reverse),
+        "HasDamper": bool(has_damper),
+    }
+    if has_damper:
+        expected["DampingConstant"] = float(damping)
+
+    created = _create_load_feature(
+        study, LINEAR_SPRING, "spring", configure, expected,
+        load_name=load_name, reset_time=reset_time,
+    )
+    row = _m._summary(study)
+    out = {
+        "action": "spring",
+        "study": row,
+        "availableStudies": names,
+        "component1": full1,
+        "component2": full2,
+        "end1Face": _m._face_brief(geo1),
+        "end2Face": _m._face_brief(geo2),
+        "endPointsSet": True,
+        "springConstantNPerM": _round(k, 6),
+        "springConstantNPerMm": _round(k / 1000.0, 9),
+        "freeLengthMm": _round(free_mm, 6),
+        "freeLengthM": _round(free_m, 6),
+        "coilDiameterMm": _round(coil_mm, 6),
+        "wireDiameterMm": _round(wire_mm, 6),
+        "numberOfCoils": int(coils_int),
+        "reverse": bool(reverse),
+        "hasDamper": bool(has_damper),
+        "dampingNsPerM": _round(damping, 9) if has_damper else None,
+        "units": "N/m",
+        "endpointFaceCount1": _m._component_face_count(comp1),
+        "endpointFaceCount2": _m._component_face_count(comp2),
+        "motionAddin": addin,
+        **created,
+    }
+    return out
+
+
+def _action_damper(doc, args):
+    """线性阻尼（ID 83，ISimulationDamperFeatureData）。"""
+    _m = _om()
+    mgr = _m._manager(doc)
+    study, names = _m._pick_study(mgr, args)
+    addin = _ensure_load_study(study, args)
+
+    comp1, full1, comp2, full2 = _endpoint_components(doc, args, "damper")
+    face1, geo1 = _endpoint_face(comp1, args, 1, "max_z", "阻尼端点1参考面")
+    face2, geo2 = _endpoint_face(comp2, args, 2, "min_z", "阻尼端点2参考面")
+    ref1 = _m._corresponding(comp1, face1, "阻尼端点1参考面")
+    ref2 = _m._corresponding(comp2, face2, "阻尼端点2参考面")
+
+    damping, _dkey = _field_number(
+        args,
+        ("damping_ns_per_m", "damping_constant", "damping_constant_ns_per_m", "damping"),
+        "damping_ns_per_m（阻尼系数 N·s/m）",
+    )
+    if damping <= 0:
+        raise sw_com.SwError("BAD_REQUEST：damping_ns_per_m 必须大于 0，当前 %r" % damping)
+    exponent, _ekey = _field_number(
+        args, ("exponent", "damper_exponent", "force_exponent"),
+        "exponent（阻尼力指数）", default=1.0,
+    )
+    if exponent <= 0:
+        raise sw_com.SwError("BAD_REQUEST：exponent 必须大于 0，当前 %r" % exponent)
+    load_name = _first_text(args, ("load_name", "feature_name", "name"))
+    reset_time = bool(args.get("reset_time", True))
+
+    def configure(md):
+        md.DampingConstant = float(damping)
+        exp_value = int(round(exponent)) if abs(exponent - round(exponent)) < 1e-9 else float(exponent)
+        md.ExponentOfDamperForceExpression = exp_value
+        md.SetEndPoints(ref1, ref2)
+
+    expected = {
+        "Type": 0,
+        "DampingConstant": float(damping),
+        "ExponentOfDamperForceExpression": float(exponent),
+    }
+    created = _create_load_feature(
+        study, LINEAR_DAMPER, "damper", configure, expected,
+        load_name=load_name, reset_time=reset_time,
+    )
+    row = _m._summary(study)
+    out = {
+        "action": "damper",
+        "study": row,
+        "availableStudies": names,
+        "component1": full1,
+        "component2": full2,
+        "end1Face": _m._face_brief(geo1),
+        "end2Face": _m._face_brief(geo2),
+        "endPointsSet": True,
+        "dampingNsPerM": _round(damping, 9),
+        "exponent": _round(exponent, 9),
+        "units": "N*s/m",
+        "endpointFaceCount1": _m._component_face_count(comp1),
+        "endpointFaceCount2": _m._component_face_count(comp2),
+        "motionAddin": addin,
+        **created,
+    }
+    return out
 
 
 def _describe_load_feature(row):
