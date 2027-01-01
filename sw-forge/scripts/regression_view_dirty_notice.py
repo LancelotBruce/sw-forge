@@ -55,7 +55,6 @@ def main():
     expect(shot.dirty_state_fields(None, None, "view")["needsSave"] is False, "none")
 
     src_view = (ROOT / "packages/core/py/ops_view.py").read_text(encoding="utf-8")
-    src_view += (ROOT / "packages/core/py/view_impl.py").read_text(encoding="utf-8")
     expect("shot.dirty_state_fields(dirty_before, dirty_after, \"view\")" in src_view,
            "ops_view.view 未接 dirty_state_fields")
     src_shot = (ROOT / "packages/core/py/shot.py").read_text(encoding="utf-8")

@@ -196,7 +196,6 @@ def test_verify_timing_and_reuse():
 
 def test_wiring():
     view_src = (ROOT / "packages/core/py/ops_view.py").read_text(encoding="utf-8")
-    view_src += (ROOT / "packages/core/py/view_impl.py").read_text(encoding="utf-8")
     shot_src = (ROOT / "packages/core/py/shot.py").read_text(encoding="utf-8")
     delivery_src = (ROOT / "packages/core/py/ops_delivery.py").read_text(encoding="utf-8")
     for key in ("resolveMs", "geometryMs", "gateMs", "prepMs", "shotMs", "restoreMs",

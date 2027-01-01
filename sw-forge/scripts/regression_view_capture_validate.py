@@ -15,7 +15,6 @@ import capture_impl  # noqa: E402
 import ops_view  # noqa: E402
 import shot  # noqa: E402
 import sw_com  # noqa: E402
-import view_impl  # noqa: E402
 
 
 def _expect_bad(fn):
@@ -75,73 +74,12 @@ def test_capture_impl_rejects_illegal_view_early():
     assert "isometric" in text, text
 
 
-def test_view_impl_runs_with_injected_any_and_rejects_bad_view():
-    class _Ctx(object):
-        def __enter__(self):
-            return None
-
-        def __exit__(self, *a):
-            return False
-
-    class FakeDoc(object):
-        def ClearSelection2(self, *_):
-            pass
-
-    class FakeSW(object):
-        pass
-
-    fake_sw_com = types.SimpleNamespace(
-        SwError=sw_com.SwError, SW_DOC_PART=1,
-        is_dirty=lambda doc: False,
-        _value=lambda obj, name, *a: False if name == "CommandInProgress" else None,
-        geometry_snapshot=lambda doc: {},
-        doc_path=lambda doc: "",
-        doc_title=lambda doc: "T",
-        set_ref_geometry=lambda sw, m: {},
-        set_ref_geometry_doc=lambda doc, m: {},
-        restore_ref_geometry=lambda sw, m: None,
-        restore_ref_geometry_doc=lambda doc, m: None,
-        _doc_type=lambda doc: 1,
-        arg=lambda args, key, default=None: args.get(key, default),
-    )
-
-    def fake_look(doc, out_path="", views=None, **kw):
-        # 真 parse_views：非法视角统一 BAD_REQUEST，不应走到合成图片
-        shot.parse_views(views)
-
-    fake_shot = types.SimpleNamespace(look=fake_look, view_convention=lambda views: {})
-    try:
-        out = view_impl.run(
-            {"views": ["isometric"]},
-            Any=object,
-            _TransientSection=lambda *a, **k: None,
-            _TransientTint=lambda *a, **k: None,
-            _attach_transient_fields=lambda *a, **k: None,
-            _diag_color_gate=lambda *a, **k: {},
-            _finalize_view_data=lambda result, gate, tint: result,
-            _section_spec=lambda *a, **k: None,
-            _sw=lambda args: FakeSW(),
-            _target_doc=lambda sw, args: FakeDoc(),
-            _tint_spec=lambda args: None,
-            contextlib=types.SimpleNamespace(nullcontext=lambda: _Ctx()),
-            log=lambda *a, **k: None,
-            shot=fake_shot,
-            sw_com=fake_sw_com,
-            time=types.SimpleNamespace(perf_counter=lambda: 0.0),
-        )
-        raise AssertionError("非法 views 应抛 BAD_REQUEST，实得 %r" % (out,))
-    except sw_com.SwError as exc:
-        text = str(exc)
-        assert "BAD_REQUEST" in text and "isometric" in text, text
-
-
 def main():
     tests = [
         test_normalize_view_accepts_aliases_and_default,
         test_normalize_view_rejects_illegal_with_allowed_list,
         test_capture_single_rejects_illegal_view_without_com,
         test_capture_impl_rejects_illegal_view_early,
-        test_view_impl_runs_with_injected_any_and_rejects_bad_view,
     ]
     for fn in tests:
         fn()
