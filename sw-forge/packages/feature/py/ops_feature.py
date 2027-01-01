@@ -3989,8 +3989,7 @@ def feat_sweep_cut(args):
            "path":"螺旋线/涡状线1"}`
     回包带 `removed_mm3`（切掉多少料），空切会直接报 SWEEP_CUT_EMPTY。
     """
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
+    doc = _target_doc(_sw(args), args)
     guides = args.get("guides")
     if isinstance(guides, str):
         guides = [guides]
@@ -3998,8 +3997,6 @@ def feat_sweep_cut(args):
     # 旧注释：2026-12-16 从 swconst.tlb 导出，swTwistControlConstantTwistAlongPath = 8。
     # 之前一直传 1..3（那是 FollowPath / KeepNormalConstant / 带引导线的档位），
     # 直线路径上这几种跟"无扭转"几何完全相同，所以体积一模一样，被误判成"参数无效"。
-    twist = args.get("twist", 0)
-    twist_deg = args.get("twist_angle_deg", 0.0)
     return sw_com.sweep_cut(
         doc,
         profile=str(args.get("profile") or ""),
@@ -4014,8 +4011,8 @@ def feat_sweep_cut(args):
         merge_smooth=bool(args.get("merge_smooth", False)),
         start_matching=int(args.get("start_matching", 0) or 0),
         end_matching=int(args.get("end_matching", 0) or 0),
-        twist=twist,
-        twist_angle_deg=twist_deg,
+        twist=args.get("twist", 0),
+        twist_angle_deg=args.get("twist_angle_deg", 0.0),
         keep_tangency=bool(args.get("keep_tangency", False)),
         advanced_smoothing=bool(args.get("advanced_smoothing", False)),
         alignment=bool(args.get("alignment", False)),
@@ -4025,6 +4022,7 @@ def feat_sweep_cut(args):
         auto_select=bool(args.get("auto_select", True)),
         direction=int(args.get("direction", 0) or 0),
     )
+    # 2027-01-01 已进行优化 fp=dced7ef3
 
 
 def feat_helix(args):

@@ -1009,10 +1009,8 @@ def param_equation(args):
 
     if action == "list":
         equations, error = _equations(doc)
-        data = {"ok": True, "action": "list", "equations": equations}
-        if error:
-            data["message"] = error
-        return data
+        return {"ok": True, "action": "list", "equations": equations,
+                **({"message": error} if error else {})}
 
     mgr = sw_com._value(doc, "GetEquationMgr")
     if mgr is None:
@@ -1026,10 +1024,8 @@ def param_equation(args):
         code = mgr.Add2(-1, equation, True)
         if int(code) < 0:
             raise sw_com.SwError("EQUATION_FAILED：方程式被拒（返回 %s），检查语法" % code)
-        sw_com._value(mgr, "EvaluateAll")
-        return {"ok": True, "action": "add", "message": "已追加方程式: %s" % equation}
-
-    if action == "delete":
+        message = "已追加方程式: %s" % equation
+    elif action == "delete":
         index = args.get("index")
         if index is None:
             raise sw_com.SwError("BAD_REQUEST：delete 必须给 index")
@@ -1038,10 +1034,12 @@ def param_equation(args):
         if index < 0 or index >= count:
             raise sw_com.SwError("BAD_REQUEST：index %s 超出范围（0~%s）" % (index, count - 1))
         mgr.Delete(index)
-        sw_com._value(mgr, "EvaluateAll")
-        return {"ok": True, "action": "delete", "message": "已删除第 %s 条方程式" % index}
-
-    raise sw_com.SwError("BAD_REQUEST：action 只支持 list / add / delete，收到 %s" % action)
+        message = "已删除第 %s 条方程式" % index
+    else:
+        raise sw_com.SwError("BAD_REQUEST：action 只支持 list / add / delete，收到 %s" % action)
+    sw_com._value(mgr, "EvaluateAll")
+    return {"ok": True, "action": action, "message": message}
+    # 2027-01-01 已进行优化 fp=6ec6dd7b
 
 
 def param_check(args):
@@ -1056,8 +1054,7 @@ def param_check(args):
 
     feature_count = 0
     under = []
-    for feat in _features(doc):
-        feature_count += 1
+    for feature_count, feat in enumerate(_features(doc), 1):
         try:
             if str(feat.GetTypeName2()) != "Sketch":
                 continue
@@ -1098,6 +1095,7 @@ def param_check(args):
     if data["rebuildErrors"] is None:
         data["notes"] = "重建错误数读不出来（API 返回空），重建本身已执行一次"
     return data
+    # 2027-01-01 已进行优化 fp=aa8f7e40
 
 
 OPS = {

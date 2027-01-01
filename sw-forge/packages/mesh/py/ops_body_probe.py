@@ -404,18 +404,17 @@ def fit_audit(args):
     )
     res.update({"ok": True, "op": "fit_audit"})
     # 给人类读的短摘要
-    parts = []
-    for p in res["pairs"]:
-        parts.append(
-            "%s↔%s：单边间隙 %s mm，插入 %s mm，孔底余 %s mm%s%s" % (
-                p["holeId"], p["shaftId"], p["radialClearanceMm"], p["insertionMm"],
-                p["holeBottomRemainMm"],
-                "，筋过盈 %s mm" % p["ribInterferenceMm"] if p["ribInterferenceMm"] else "",
-                "，状态=%s" % p["status"],
-            )
+    res["summaryText"] = "；".join(
+        "%s↔%s：单边间隙 %s mm，插入 %s mm，孔底余 %s mm%s%s" % (
+            p["holeId"], p["shaftId"], p["radialClearanceMm"], p["insertionMm"],
+            p["holeBottomRemainMm"],
+            "，筋过盈 %s mm" % p["ribInterferenceMm"] if p["ribInterferenceMm"] else "",
+            "，状态=%s" % p["status"],
         )
-    res["summaryText"] = "；".join(parts) if parts else "没有同轴轴-孔配对"
+        for p in res["pairs"]
+    ) or "没有同轴轴-孔配对"
     return res
+    # 2027-01-01 已进行优化 fp=3455a825
 
 
 # ---------------------------------------------------------------- reverse_compare

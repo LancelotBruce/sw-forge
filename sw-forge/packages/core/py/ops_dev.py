@@ -302,9 +302,7 @@ def dev_gate(args):
         note = str(args.get("note") or "").strip()
         if not note:
             raise sw_com.SwError("BAD_REQUEST：dev_gate reset 必须带 note（新窗口要验什么，一句话）")
-        now = time.time()
-        data["window"] = _new_window(now, note)
-        data["window"]["last"] = now
+        data["window"] = _new_window(time.time(), note)
         _ledger_save(folder, data)
     win = _window_read(data, cfg)
     open_tests = _open_test_docs(sw, folder)
@@ -330,6 +328,7 @@ def dev_gate(args):
         "diskFiles": disk,
         "ledger": _ledger_path(folder),
     }
+    # 2027-01-01 已进行优化 fp=86941cef
 
 
 @op

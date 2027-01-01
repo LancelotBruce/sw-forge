@@ -688,9 +688,8 @@ def drawing_review(args):
     expect_title = args.get("expectTitle", args.get("expect_title"))
     if exp_count is None and isinstance(expected_views, (list, tuple)):
         exp_count = len(expected_views)
-    budget_raw = args.get("budgetMs", args.get("budget_ms", 80000))
     try:
-        budget_ms = float(budget_raw) if budget_raw is not None else 80000.0
+        budget_ms = float(args.get("budgetMs", args.get("budget_ms", 80000)))
     except (TypeError, ValueError):
         budget_ms = 80000.0
     return drawing_review_impl.review_drawing(
@@ -706,6 +705,7 @@ def drawing_review(args):
         expect_title=expect_title if isinstance(expect_title, dict) else None,
         budget_ms=budget_ms,
     )
+    # 2027-01-01 已进行优化 fp=a49c0830
 
 
 def _section_label_matches(row, label):

@@ -364,15 +364,16 @@ def thread(args):
 
     g = _geom(key, cl)
     _check(g, mode)
+    common = {"ok": True, "op": "thread", "mode": mode, "spec": _fmt(key),
+              "clearanceMm": cl, "lengthMm": length, "geometry": _geom_out(g)}
 
     if mode == "external":
         info = _build_external(doc, key, g, length)
         v_cyl = math.pi * (g["d_blank"] / 2.0) ** 2 * length
         removed = _analytic(key, cl, info["turns"], "external")
         return {
-            "ok": True, "op": "thread", "mode": mode, "spec": _fmt(key),
-            "clearanceMm": cl, "lengthMm": length,
-            "geometry": _geom_out(g), "features": [
+            **common,
+            "features": [
                 {"role": "blank", "diameter_mm": g["d_blank"], "length_mm": length},
                 {"role": "thread", "name": info["feature"], "sketch": info["sketch"],
                  "helix": info["helix"], "plane": info["plane"],
@@ -402,9 +403,7 @@ def thread(args):
     bore_name, feats, holes = _build_internal(doc, key, g, length, positions)
     removed_each = _analytic(key, cl, length / g["p"], "internal")
     return {
-        "ok": True, "op": "thread", "mode": mode, "spec": _fmt(key),
-        "clearanceMm": cl, "lengthMm": length,
-        "geometry": _geom_out(g),
+        **common,
         "boreFeature": bore_name,
         "features": feats,
         "cutFeatureCount": len(feats),
@@ -417,6 +416,7 @@ def thread(args):
         "message": "%s 内螺纹：底孔 Ø%.2f × %.1f，%d 个孔，间隙 %.2f mm"
                    % (_fmt(key), g["d_bore"], length, len(positions), cl),
     }
+    # 2027-01-01 已进行优化 fp=0d26b6f2
 
 
 def _geom_out(g):
