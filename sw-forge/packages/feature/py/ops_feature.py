@@ -2438,7 +2438,7 @@ def list_edges(args):
         math=math,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=8da19a24 impl=packages/feature/py/list_edges_impl.py=0ff68e0d deps=2214d2e5
+    # 2027-01-01 已进行优化 fp=8da19a24 impl=packages/feature/py/list_edges_impl.py=15bfa3c9 deps=2214d2e5
 
 
 # ------------------------------------------------------------ 操作：pick

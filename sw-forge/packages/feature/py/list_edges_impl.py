@@ -2,12 +2,8 @@
 """list_edges 编排实现（从 ops_feature.py 拆出，保持入口与行为不变）。"""
 
 
-def run(args, *,
-        _edge_persist_ref_bytes, _encode_persist_ref, _enrich_edge_info,
-        _enrich_face_info, _list_bool, _probe_bodies, _sw, _target_doc, math, sw_com,
-    ):
-    """list_edges 主体；依赖由 ops_feature.py 入口注入以保持测试接缝。"""
-    doc = _target_doc(_sw(args), args)
+def _list_edges_options(args, _list_bool, sw_com):
+    """解析 kind/include_faces/body_index/limit/persist 开关。"""
     raw_kind = str(args.get("kind") or "edges").strip().lower()
     if raw_kind not in ("edge", "edges", "face", "faces", "both", "all"):
         raise sw_com.SwError("BAD_REQUEST：kind 只能是 edges/faces/both（收到 %r）" % raw_kind)
@@ -17,6 +13,7 @@ def run(args, *,
         want_faces = True
     if not want_edges and not want_faces:
         want_edges = True
+
     body_filter = args.get("body_index")
     if body_filter in (None, ""):
         body_idx = None
@@ -35,6 +32,39 @@ def run(args, *,
             raise sw_com.SwError("BAD_REQUEST：limit 不能为负")
     want_persist = _list_bool(
         args.get("include_persist_ref", args.get("includePersistRef")), False)
+    return want_edges, want_faces, body_idx, limit, want_persist
+
+
+def _edge_info(doc, edge, ei, bi, index, want_persist, *,
+               _edge_persist_ref_bytes, _encode_persist_ref, _enrich_edge_info, math):
+    """整理单条边的枚举信息、持久引用与直线方向。"""
+    info = {
+        "kind": "edge",
+        "index": index,
+        "body_index": bi,
+        "edge_index": ei,
+    }
+    _enrich_edge_info(edge, info)
+    if want_persist:
+        pref = _encode_persist_ref(_edge_persist_ref_bytes(doc, edge))
+        if pref:
+            info["persist_ref"] = pref
+    if info.get("curve_type") == "line" and info.get("start_mm") and info.get("end_mm"):
+        d = [info["end_mm"][i] - info["start_mm"][i] for i in range(3)]
+        n = math.sqrt(sum(v * v for v in d))
+        if n > 1e-12:
+            info["direction"] = [round(v / n, 6) for v in d]
+    return info
+
+
+def run(args, *,
+        _edge_persist_ref_bytes, _encode_persist_ref, _enrich_edge_info,
+        _enrich_face_info, _list_bool, _probe_bodies, _sw, _target_doc, math, sw_com,
+    ):
+    """list_edges 主体；依赖由 ops_feature.py 入口注入以保持测试接缝。"""
+    doc = _target_doc(_sw(args), args)
+    want_edges, want_faces, body_idx, limit, want_persist = _list_edges_options(
+        args, _list_bool, sw_com)
     bodies = _probe_bodies(doc)
     edges_out, faces_out, errors = [], [], []
     for bi, body in enumerate(bodies):
@@ -47,23 +77,13 @@ def run(args, *,
                 edges = []
                 errors.append("体 %d 读取边线失败：%s" % (bi, exc))
             for ei, edge in enumerate(edges):
-                info = {
-                    "kind": "edge",
-                    "index": len(edges_out),
-                    "body_index": bi,
-                    "edge_index": ei,
-                }
-                _enrich_edge_info(edge, info)
-                if want_persist:
-                    pref = _encode_persist_ref(_edge_persist_ref_bytes(doc, edge))
-                    if pref:
-                        info["persist_ref"] = pref
-                if info.get("curve_type") == "line" and info.get("start_mm") and info.get("end_mm"):
-                    d = [info["end_mm"][i] - info["start_mm"][i] for i in range(3)]
-                    n = math.sqrt(sum(v * v for v in d))
-                    if n > 1e-12:
-                        info["direction"] = [round(v / n, 6) for v in d]
-                edges_out.append(info)
+                edges_out.append(_edge_info(
+                    doc, edge, ei, bi, len(edges_out), want_persist,
+                    _edge_persist_ref_bytes=_edge_persist_ref_bytes,
+                    _encode_persist_ref=_encode_persist_ref,
+                    _enrich_edge_info=_enrich_edge_info,
+                    math=math,
+                ))
         if want_faces:
             try:
                 faces = list(sw_com._value(body, "GetFaces") or [])

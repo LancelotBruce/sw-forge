@@ -381,7 +381,7 @@ def material(args):
         os=os,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=0caf26e1 impl=packages/core/py/material_impl.py=ec0f3978 deps=c14c5e47
+    # 2027-01-01 已进行优化 fp=0caf26e1 impl=packages/core/py/material_impl.py=89dd3cb5 deps=c14c5e47
 
 def _material_alias_info(requested):
     """材料牌号别名提示；未命中别名时返回 None。"""

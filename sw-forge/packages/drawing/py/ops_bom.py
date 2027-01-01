@@ -499,7 +499,7 @@ def dwg_bom(args):
         os=os,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=fafd61bb impl=packages/drawing/py/dwg_bom_impl.py=c052a474 deps=20722c6f
+    # 2027-01-01 已进行优化 fp=fafd61bb impl=packages/drawing/py/dwg_bom_impl.py=e6fce4c5 deps=20722c6f
 
 
 @op
