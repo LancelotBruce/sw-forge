@@ -336,7 +336,7 @@ select.ctrl-select:disabled { opacity: .4; cursor: not-allowed; }
 .gv-ver { color: #ffd2a6; background: #2a1d10; border: 1px solid #7a4b1e; border-radius: 999px; padding: 1px 8px; font-weight: 700; }
 .gv-hero h2 { margin: 0 0 6px; font-size: 22px; letter-spacing: .4px; }
 .gv-hero p { margin: 0; color: #9db3d0; font-size: 12px; line-height: 1.65; }
-.gv-stats { display: grid; grid-template-columns: repeat(4, minmax(86px, 1fr)); gap: 8px; flex: 0 0 44%; max-width: 520px; }
+.gv-stats { display: grid; grid-template-columns: repeat(5, minmax(72px, 1fr)); gap: 8px; flex: 0 0 48%; max-width: 620px; }
 .gv-stat { min-width: 0; padding: 9px 10px; border-radius: 10px; background: rgba(9,18,33,.72); border: 1px solid #263d5e; display: flex; flex-direction: column; gap: 3px; }
 .gv-stat b { font-size: 19px; line-height: 1.1; color: #f2f7ff; font-variant-numeric: tabular-nums; }
 .gv-stat span { font-size: 10.5px; color: #8399b9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -437,7 +437,7 @@ select.ctrl-select:disabled { opacity: .4; cursor: not-allowed; }
   .brand-sub { max-width: 220px; }
   .search-box input { width: 190px; }
   .gv-hero { flex-direction: column; }
-  .gv-stats { flex: none; max-width: none; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .gv-stats { flex: none; max-width: none; grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .gv-columns { grid-template-columns: 1fr; }
 }
 @media (max-width: 1060px) {
@@ -552,6 +552,9 @@ select.ctrl-select:disabled { opacity: .4; cursor: not-allowed; }
     packages: "层/包", tools: "工具", ops: "op", leaves: "技能叶", opOnly: "op-only",
     mcp: "MCP", total: "总数", registered: "已注册", stable: "stable", beta: "beta",
     experimental: "实验", branches: "分叉", contractOps: "契约 op", contractTools: "契约工具",
+    toolStable: "stable 工具", toolBeta: "Beta 工具", opStable: "stable op", opBeta: "Beta op",
+    opExp: "实验 op", opOnlyStable: "stable op-only", opOnlyBeta: "Beta op-only",
+    opOnlyExp: "实验 op-only",
   };
 
   const params = new URLSearchParams(location.search);
@@ -948,6 +951,7 @@ select.ctrl-select:disabled { opacity: .4; cursor: not-allowed; }
       ["能力包", fmtNum(pkgs.length)],
       ["技能叶", fmtNum(d.totalLeaves != null ? d.totalLeaves : counts.leaves)],
       ["工具 / op", toolCount],
+      ["Beta 工具", fmtNum(counts.toolBeta || 0)],
     ];
 
     els.stageBody.innerHTML = `<div class="gv-wrap">

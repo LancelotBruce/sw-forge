@@ -209,6 +209,8 @@ README / TOOLS / SKILL 里的计数只许用 `python scripts\contract.py --sync`
    - 累计成功使用次数 `< 10` → ForgeDock 显示 `Beta` 角标；达到 10 次自动取消。
    - 按工具统计；op 叶继承所属工具的累计次数；只有 op 的工具按 op 自身累计次数。
    - 没有 usage 快照时不标记 Beta（`available=false`），不批量默认标 Beta。
+   - 全局概览、能力包视图和架构视图的汇总 Beta 计数统一按此规则从叶重算，不读 `support_levels.py` 的正式等级；正式 `experimental` 优先于 Beta，同一叶不重复计数。
+   - 架构视图的 op 叶按所属工具用量继承判定；op-only 按自身用量判定。
    - 界面提示写明“累计成功使用不足 10 次”，只表示低频观察，不表示工具不稳定。
    - Beta 不写入 `support_levels.py`、不改变正式支持等级、不产生调用 `warning`，也不允许用手工名单覆盖或自动解除后回写。
 

@@ -361,13 +361,78 @@ def _arch_leaf(name: str, kind: str, doc: str = "", tag: str = "", status: str =
     return leaf
 
 
+def _leaf_judgement(leaf: dict) -> str:
+    """全局判定：正式 experimental 优先，其次扫描 Beta（不足 10 次），其余为 stable。"""
+    status = str(leaf.get("status") or "").strip().lower()
+    level = str(leaf.get("level") or "").strip().lower()
+    if status == "exp" or level == "experimental":
+        return "experimental"
+    if leaf.get("beta") or status in ("beta", "opbeta"):
+        return "beta"
+    if status in ("stable", "op"):
+        return "stable"
+    return ""
+
+
 def _group_counts(leaves) -> dict:
-    stable = sum(1 for lf in leaves if lf["status"] == "stable")
-    beta = sum(1 for lf in leaves if lf["status"] in ("beta", "opbeta"))
-    exp = sum(1 for lf in leaves if lf["status"] == "exp")
-    op_only = sum(1 for lf in leaves if lf["status"] in ("op", "opbeta"))
-    return {"total": len(leaves), "registered": len(leaves) - op_only, "opOnly": op_only,
-            "stable": stable + op_only, "beta": beta, "experimental": exp}
+    counts = {"total": len(leaves), "registered": 0, "opOnly": 0,
+              "stable": 0, "beta": 0, "experimental": 0}
+    for lf in leaves:
+        state = _leaf_judgement(lf)
+        if state:
+            counts[state] += 1
+        if lf.get("registered") is False:
+            counts["opOnly"] += 1
+    counts["registered"] = counts["total"] - counts["opOnly"]
+    return counts
+
+
+def summarize_judged(packages_data: list) -> dict:
+    """按全局规则重算包/层 counts 与工具/op/op-only 判定汇总（Beta 为低频观察，experimental 优先）。"""
+    leaves = []
+    for pkg in packages_data or []:
+        pkg_leaves = [lf for br in pkg.get("branches") or [] for lf in br.get("leaves") or []]
+        pkg["counts"] = _group_counts(pkg_leaves)
+        leaves.extend(pkg_leaves)
+    overall = {"stable": 0, "beta": 0, "experimental": 0}
+    tool = {"stable": 0, "beta": 0, "experimental": 0}
+    ops = {"stable": 0, "beta": 0, "experimental": 0}
+    op_only = {"stable": 0, "beta": 0, "experimental": 0}
+    has_op_layer = any(str(lf.get("kind") or "") == "op" for lf in leaves)
+    for lf in leaves:
+        state = _leaf_judgement(lf)
+        if state:
+            overall[state] += 1
+        kind = str(lf.get("kind") or "")
+        op = str(lf.get("op") or "").strip()
+        registered = lf.get("registered")
+        if (kind == "tool" or (kind == "" and registered is True)) and op:
+            if state:
+                tool[state] += 1
+            if not has_op_layer:
+                for op_name in (lf.get("toolOps") or lf.get("ops") or [op]):
+                    op_name = str(op_name or "").strip()
+                    if op_name and state:
+                        ops[state] += 1
+        if kind == "op" or (kind == "" and registered is False and op):
+            if state:
+                ops[state] += 1
+            if registered is False and state:
+                op_only[state] += 1
+    return {
+        "leaves": len(leaves),
+        "stable": overall["stable"],
+        "beta": overall["beta"],
+        "experimental": overall["experimental"],
+        "toolStable": tool["stable"],
+        "toolBeta": tool["beta"],
+        "opStable": ops["stable"],
+        "opBeta": ops["beta"],
+        "opExp": ops["experimental"],
+        "opOnlyStable": op_only["stable"],
+        "opOnlyBeta": op_only["beta"],
+        "opOnlyExp": op_only["experimental"],
+    }
 
 
 _TOP_IMPORT_RE = re.compile(r"^(?:import\s+(.+)$|from\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s+import\b)")
@@ -721,7 +786,7 @@ def build_arch_data(repo: str | Path, contract: dict | None = None, usage=None) 
                 leaves.append(_arch_leaf(op_name, "op", doc=str(op.get("doc") or ""),
                                          tag="op-only" if op_name in op_only else "",
                                          status=status, package="L2",
-                                         extra={"level": level}))
+                                         extra={"level": level, "registered": op_name not in op_only}))
                 mapped_ops.add(op_name)
             if leaves:
                 branches.append({"name": dname, "desc": str(spec.get("desc") or ""), "leaves": leaves})
@@ -733,7 +798,7 @@ def build_arch_data(repo: str | Path, contract: dict | None = None, usage=None) 
             level = str((op.get("support") or {}).get("level") or "stable")
             leaves.append(_arch_leaf(op_name, "op", doc=str(op.get("doc") or ""),
                                      tag="未归属能力域", status=_status(op_name not in op_only, level),
-                                     package="L2"))
+                                     package="L2", extra={"level": level, "registered": op_name not in op_only}))
         branches.append({"name": "未归属能力域", "desc": "契约门会当场报红", "leaves": leaves})
     l2_leaves = [lf for b in branches for lf in b["leaves"]]
     packages_data.append({
@@ -857,6 +922,8 @@ def build_arch_data(repo: str | Path, contract: dict | None = None, usage=None) 
     # usage/failure 快照。契约段、旁路模块与离线替身不参与。
     _apply_arch_heat_attribution(repo, packages_data, ops, file_of_stem, layer_of, l0_leaves)
     slim_marks.apply_tree_marks(packages_data, repo, ops, usage=usage)
+    judged = summarize_judged(packages_data)
+    all_leaves = [lf for p in packages_data for b in p["branches"] for lf in b["leaves"]]
 
     # 契约快照新鲜度：工具/op/能力域是这次现场扫源码算的，但 op 语义、不变量、SH 登记三段的
     # 条数只有 contract.json 里有（build_contract 不算它们）。源码比快照新时，这几段的数字可能过期。
@@ -893,10 +960,11 @@ def build_arch_data(repo: str | Path, contract: dict | None = None, usage=None) 
             "packages": len(packages_data),
             "tools": len(tools), "ops": len(ops), "leaves": len(all_leaves),
             "opOnly": len(op_only), "mcp": len(mcp_tools),
-            "toolStable": sum(1 for t in tools.values() if str((t.get("support") or {}).get("level") or "stable") == "stable"),
-            "toolBeta": 0, "opStable": 0, "opBeta": 0, "opExp": 0,
-            "opOnlyStable": 0, "opOnlyBeta": 0, "opOnlyExp": 0,
-            "stable": _group_counts(all_leaves)["stable"], "beta": 0, "experimental": 0,
+            "toolStable": judged["toolStable"], "toolBeta": judged["toolBeta"],
+            "opStable": judged["opStable"], "opBeta": judged["opBeta"], "opExp": judged["opExp"],
+            "opOnlyStable": judged["opOnlyStable"], "opOnlyBeta": judged["opOnlyBeta"],
+            "opOnlyExp": judged["opOnlyExp"],
+            "stable": judged["stable"], "beta": judged["beta"], "experimental": judged["experimental"],
             "unclassified": 0,
         },
         "packages": packages_data,
@@ -1375,6 +1443,7 @@ def _resolve_leaf(key: str, tools: dict, ops: dict, op_only: set) -> dict | None
         return {
             "name": key,
             "op": op,
+            "toolOps": list(op_names),
             "registered": True,
             "level": level,
             "status": _status(True, level),
@@ -1463,39 +1532,19 @@ def build_tree_data(contract: dict, version: str = "unknown", updated: str = "",
             })
 
     slim_marks.apply_tree_marks(packages_data, repo, ops, usage=usage)
+    judged = summarize_judged(packages_data)
 
     total_registered = total_op_only = 0
-    total_stable = total_beta = total_exp = 0
-    op_only_stable = op_only_beta = op_only_exp = 0
     for pdata in packages_data:
         leaves = [lf for b in pdata["branches"] for lf in b["leaves"]]
-        registered = sum(1 for lf in leaves if lf["registered"])
+        registered = sum(1 for lf in leaves if lf.get("registered") is not False)
         only = len(leaves) - registered
-        stable = sum(1 for lf in leaves if lf["status"] == "stable" or lf["status"] == "op")
-        beta = sum(1 for lf in leaves if lf["status"] in ("beta", "opbeta"))
-        exp = sum(1 for lf in leaves if lf["status"] == "exp")
-        op_only_stable += sum(1 for lf in leaves if lf["status"] == "op")
-        op_only_beta += sum(1 for lf in leaves if lf["status"] == "opbeta")
-        op_only_exp += exp
-        pdata["counts"] = {
-            "total": len(leaves), "registered": registered, "opOnly": only,
-            "stable": stable, "beta": beta, "experimental": exp,
-        }
         total_registered += registered
         total_op_only += only
-        total_stable += stable
-        total_beta += beta
-        total_exp += exp
 
     unclassified = sum(
         len(b["leaves"]) for p in packages_data for b in p["branches"] if b["name"] == "未归类"
     )
-    tool_stable = sum(1 for t in tools.values() if (t.get("support") or {}).get("level", "stable") == "stable")
-    tool_beta = len(tools) - tool_stable
-    op_levels = [(o.get("support") or {}).get("level", "stable") for o in ops.values()]
-    op_stable = sum(1 for x in op_levels if x == "stable")
-    op_beta = sum(1 for x in op_levels if x == "beta")
-    op_exp = sum(1 for x in op_levels if x == "experimental")
     return {
         "version": str(version or "unknown"),
         "updated": updated,
@@ -1505,18 +1554,18 @@ def build_tree_data(contract: dict, version: str = "unknown", updated: str = "",
             "ops": len(ops),
             "leaves": total_registered + total_op_only,
             "opOnly": total_op_only,
-            "toolStable": tool_stable,
-            "toolBeta": tool_beta,
-            "opStable": op_stable,
-            "opBeta": op_beta,
-            "opExp": op_exp,
-            "opOnlyStable": op_only_stable,
-            "opOnlyBeta": op_only_beta,
-            "opOnlyExp": op_only_exp,
+            "toolStable": judged["toolStable"],
+            "toolBeta": judged["toolBeta"],
+            "opStable": judged["opStable"],
+            "opBeta": judged["opBeta"],
+            "opExp": judged["opExp"],
+            "opOnlyStable": judged["opOnlyStable"],
+            "opOnlyBeta": judged["opOnlyBeta"],
+            "opOnlyExp": judged["opOnlyExp"],
             "mcp": len(mcp_tools),
-            "stable": total_stable,
-            "beta": total_beta,
-            "experimental": total_exp,
+            "stable": judged["stable"],
+            "beta": judged["beta"],
+            "experimental": judged["experimental"],
             "unclassified": unclassified,
         },
         "packages": packages_data,

@@ -780,6 +780,13 @@ def apply_beta_marks(packages_data: list, usage, threshold: int = BETA_USAGE_THR
                     for op_name in names:
                         op_to_tool.setdefault(op_name, name)
     if totals is None:
+        for pkg in packages_data or []:
+            for branch in pkg.get("branches") or []:
+                for leaf in branch.get("leaves") or []:
+                    if isinstance(leaf, dict):
+                        leaf.pop("beta", None)
+                        leaf.pop("betaCount", None)
+                        leaf.pop("betaReason", None)
         return summary
     summary["available"] = True
     for leaf in leaves:
@@ -788,21 +795,24 @@ def apply_beta_marks(packages_data: list, usage, threshold: int = BETA_USAGE_THR
         leaf.pop("betaReason", None)
         op = str(leaf.get("op") or "").strip().lower()
         ops = [str(x).strip().lower() for x in (leaf.get("ops") or []) if str(x).strip()]
-        if not op and not ops:
-            continue
         kind = str(leaf.get("kind") or "")
         if kind not in ("", "tool", "op") or leaf.get("heat") is False:
             continue
         name = str(leaf.get("name") or "").strip().lower()
+        # 架构 L2 的 op 叶没有 op/ops 字段，叶名本身即 op 名；同样按所属工具用量判定。
+        if not op and not ops and not (kind == "op" and name):
+            continue
         candidates = []
         if name:
             candidates.append(name)
-        for op_name in [op] + ops:
-            if op_name:
-                mapped = op_to_tool.get(op_name)
-                if mapped:
-                    candidates.append(mapped)
-                candidates.append(op_name)
+        op_names = ([op] + ops) if (op or ops) else [name]
+        for op_name in op_names:
+            if not op_name:
+                continue
+            mapped = op_to_tool.get(op_name)
+            if mapped:
+                candidates.append(mapped)
+            candidates.append(op_name)
         key = next((item for item in candidates if item in totals), candidates[0] if candidates else "")
         count = max(0, int(totals.get(key, 0) or 0))
         summary["total"] += 1

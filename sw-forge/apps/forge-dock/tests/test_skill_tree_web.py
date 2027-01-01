@@ -144,6 +144,33 @@ def check_overview():
     assert usage["successTotal"] == 12 and usage["failureTotal"] == 2
     assert [row["name"] for row in usage["successTop"][:2]] == ["sw_forge_new", "extrude"]
     assert usage["failureTop"][0]["name"] == "bad_op"
+
+    # 全局概览与能力包视图的汇总计数必须按同一 Beta 规则判定（<10 次为 Beta，10 次解除）
+    snap_zero = {"windows": {
+        "7": {"tools": [], "failures": []},
+        "all": {"tools": [], "failures": []},
+    }}
+    ov0 = web_tree.build_tree_payload(REPO, view="overview", heat=False, usage_snapshot=snap_zero)
+    p0 = web_tree.build_tree_payload(REPO, view="packages", heat=False, usage_snapshot=snap_zero)
+    for data in (ov0, p0):
+        c = data["counts"]
+        assert c["toolBeta"] == c["tools"] and c["toolStable"] == 0, c
+        assert c["opBeta"] == c["ops"] - 1 and c["opExp"] == 1 and c["opStable"] == 0, c
+    assert ov0["counts"]["opBeta"] == p0["counts"]["opBeta"] == 153
+    snap10 = {"windows": {
+        "7": {"tools": [{"name": "sw_forge_new", "count": 10}], "failures": []},
+        "all": {"tools": [{"name": "sw_forge_new", "count": 10}], "failures": []},
+    }}
+    ov10 = web_tree.build_tree_payload(REPO, view="overview", heat=False, usage_snapshot=snap10)
+    p10 = web_tree.build_tree_payload(REPO, view="packages", heat=False, usage_snapshot=snap10)
+    for data in (ov10, p10):
+        c = data["counts"]
+        assert c["toolStable"] == 1 and c["toolBeta"] == c["tools"] - 1, c
+        assert c["opStable"] == 1 and c["opBeta"] == c["ops"] - 2 and c["opExp"] == 1, c
+    # 没有 usage 快照时不把任何工具标成 Beta
+    nov = web_tree.build_tree_payload(REPO, view="overview", heat=False)
+    assert nov["counts"]["toolBeta"] == 0 and nov["counts"]["toolStable"] == nov["counts"]["tools"]
+
     # overview 支持别名
     alias = web_tree.build_tree_payload(REPO, view="home", heat=False)
     assert alias["view"] == "overview"

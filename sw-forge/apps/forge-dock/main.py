@@ -4021,8 +4021,16 @@ class ForgeDockWindow(QMainWindow):
         tree_data = self._tree_data if isinstance(self._tree_data, dict) else {}
         packages = tree_data.get("packages")
         beta_marked = False
-        if isinstance(packages, list) and snapshot:
-            beta_marked = bool(slim_marks.apply_beta_marks(packages, snapshot).get("available"))
+        if isinstance(packages, list):
+            beta_marked = bool(slim_marks.apply_beta_marks(
+                packages, snapshot if snapshot else None).get("available"))
+            summary = skilltree.summarize_judged(packages)
+            counts = tree_data.get("counts")
+            if isinstance(counts, dict):
+                for key in ("stable", "beta", "experimental", "toolStable", "toolBeta",
+                            "opStable", "opBeta", "opExp", "opOnlyStable", "opOnlyBeta",
+                            "opOnlyExp"):
+                    counts[key] = summary[key]
         range_key = self._tree_heat_range_key()
         windows = snapshot.get("windows") if isinstance(snapshot.get("windows"), dict) else {}
         view = windows.get(range_key) if isinstance(windows.get(range_key), dict) else snapshot
