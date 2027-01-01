@@ -417,7 +417,7 @@ def sketch_offset(args):
         sw_com=sw_com,
         time=time,
     )
-    # 2027-01-01 已进行优化 fp=8a439d0b impl=packages/core/py/sketch_offset_impl.py=ee1bfceb deps=790c02af
+    # 2027-01-01 已进行优化 fp=8a439d0b impl=packages/core/py/sketch_offset_impl.py=8edbe787 deps=790c02af
 
 
 # ------------------------------------------------------------ op: sketch_mirror
