@@ -3747,6 +3747,8 @@ def motion(args):
         return _motion_loads._action_spring(doc, args)
     if action in ("damper", "linear_damper", "add_damper", "damper_load"):
         return _motion_loads._action_damper(doc, args)
+    if action in ("contact", "3d_contact", "add_contact", "contact_load", "contact3d"):
+        return _motion_loads._action_contact(doc, args)
     if action in ("loads", "load_list", "list_loads", "motion_loads"):
         return _motion_loads._action_loads(doc, args)
     if action in ("rotary_motor", "rotary", "rotational_motor", "motor_rotary", "add_rotary_motor"):
@@ -3772,7 +3774,7 @@ def motion(args):
     if action in ("export_video", "save_video", "render_video", "mp4"):
         return _action_export_video(doc, args)
     raise sw_com.SwError(
-        "BAD_REQUEST：motion action=%s 不支持（可用：list/create/set_study_type/set_config/gravity/force/torque/spring/damper/loads/rotary_motor/linear_motor/set_motor/calculate/results/validate/play/stop/export_avi/capture_frames/export_video/build_profiles）"
+        "BAD_REQUEST：motion action=%s 不支持（可用：list/create/set_study_type/set_config/gravity/force/torque/spring/damper/contact/loads/rotary_motor/linear_motor/set_motor/calculate/results/validate/play/stop/export_avi/capture_frames/export_video/build_profiles）"
         % action
     )
     # 2027-01-01 已进行优化 fp=15033303

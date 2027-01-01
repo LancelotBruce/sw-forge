@@ -866,6 +866,191 @@ def _action_damper(doc, args):
     return out
 
 
+def _action_contact(doc, args):
+    """三维接触（ID 85，ISimulationContactFeatureData）。"""
+    _m = _om()
+    mgr = _m._manager(doc)
+    study, names = _m._pick_study(mgr, args)
+    addin = _ensure_load_study(study, args)
+
+    raw = args.get("components")
+    if raw is None:
+        raw = args.get("contact_components")
+    comp_names = []
+    if raw is not None:
+        if isinstance(raw, str):
+            comp_names = [raw]
+        elif isinstance(raw, (list, tuple)):
+            comp_names = list(raw)
+        else:
+            raise sw_com.SwError("BAD_REQUEST：components 必须是组件名数组")
+    else:
+        for key in ("component", "component2", "component3", "component4"):
+            val = args.get(key)
+            if isinstance(val, (list, tuple)):
+                comp_names.extend(val)
+            elif val is not None:
+                comp_names.append(val)
+    if not comp_names:
+        raise sw_com.SwError("BAD_REQUEST：contact 需要 components 数组（或 component + component2）")
+
+    comps = []
+    full_names = []
+    seen = set()
+    for idx, item in enumerate(comp_names):
+        if not isinstance(item, str) or not item.strip():
+            raise sw_com.SwError("BAD_REQUEST：components[%d] 必须是非空组件名" % idx)
+        comp, full = _m._resolve_component(doc, item.strip(), "contact component")
+        if full in seen:
+            raise sw_com.SwError("BAD_REQUEST：components 存在重复组件 %s" % full)
+        seen.add(full)
+        comps.append(comp)
+        full_names.append(full)
+
+    friction_raw = args.get("friction_option", args.get("friction", "full"))
+    if isinstance(friction_raw, str):
+        text = friction_raw.strip().lower()
+        if text in ("off", "none", "0"):
+            friction_opt = 0
+        elif text in ("full", "static", "1"):
+            friction_opt = 1
+        elif text in ("dynamic", "2"):
+            friction_opt = 2
+        else:
+            raise sw_com.SwError(
+                "BAD_REQUEST：friction_option=%r 不支持（可用 off/full/dynamic 或 0/1/2）" % friction_raw
+            )
+    else:
+        try:
+            friction_opt = int(friction_raw)
+        except Exception:  # noqa: BLE001
+            raise sw_com.SwError("BAD_REQUEST：friction_option=%r 必须是 off/full/dynamic 或 0/1/2" % friction_raw)
+        if friction_opt not in (0, 1, 2):
+            raise sw_com.SwError("BAD_REQUEST：friction_option=%r 必须是 0/1/2" % friction_raw)
+    friction_name = {0: "off", 1: "full", 2: "dynamic"}[friction_opt]
+
+    static_f, _ = _field_number(
+        args, ("static_friction", "static_friction_coefficient", "static_friction_coef"),
+        "static_friction（静摩擦系数）", default=0.3,
+    )
+    dynamic_f, _ = _field_number(
+        args, ("dynamic_friction", "dynamic_friction_coefficient", "dynamic_friction_coef"),
+        "dynamic_friction（动摩擦系数）", default=0.25,
+    )
+    static_vel, _ = _field_number(
+        args, ("static_friction_velocity", "static_velocity"),
+        "static_friction_velocity（静摩擦临界速度）", default=0.001,
+    )
+    dynamic_vel, _ = _field_number(
+        args, ("dynamic_friction_velocity", "dynamic_velocity"),
+        "dynamic_friction_velocity（动摩擦临界速度）", default=0.001,
+    )
+    for label, val in (
+        ("static_friction", static_f), ("dynamic_friction", dynamic_f),
+        ("static_friction_velocity", static_vel), ("dynamic_friction_velocity", dynamic_vel),
+    ):
+        if val < 0:
+            raise sw_com.SwError("BAD_REQUEST：%s 不能为负，当前 %r" % (label, val))
+
+    restitution_keys = ("restitution", "restitution_coefficient")
+    use_rest_raw = args.get("use_restitution", args.get("use_restitution_coefficient"))
+    if use_rest_raw is None:
+        use_restitution = any(args.get(k) is not None for k in restitution_keys)
+    else:
+        use_restitution = bool(use_rest_raw)
+    restitution = None
+    if use_restitution:
+        restitution, _ = _field_number(
+            args, restitution_keys, "restitution（恢复系数）", default=0.5,
+        )
+        if restitution < 0 or restitution > 1:
+            raise sw_com.SwError("BAD_REQUEST：restitution 需在 0~1 之间，当前 %r" % restitution)
+
+    custom_specs = (
+        ("Stiffness", ("stiffness", "contact_stiffness"), "stiffness（接触刚度）", "positive_or_zero"),
+        ("Penetration", ("penetration", "contact_penetration"), "penetration（允许穿透量）", "positive_or_zero"),
+        ("MaxDamping", ("max_damping", "contact_max_damping"), "max_damping（最大接触阻尼）", "positive_or_zero"),
+        ("Exponent", ("contact_exponent", "contact_exponent_force"), "contact_exponent（接触力指数）", "positive"),
+    )
+    custom = {}
+    for api_name, keys, label, rule in custom_specs:
+        if any(args.get(k) is not None for k in keys):
+            val, _ = _field_number(args, keys, label)
+            if rule == "positive" and val <= 0:
+                raise sw_com.SwError("BAD_REQUEST：%s 必须大于 0，当前 %r" % (label, val))
+            if rule == "positive_or_zero" and val < 0:
+                raise sw_com.SwError("BAD_REQUEST：%s 不能为负，当前 %r" % (label, val))
+            custom[api_name] = float(val)
+
+    specify_raw = args.get("specify_material")
+    if specify_raw is None:
+        specify_material = not bool(custom)
+    else:
+        specify_material = bool(specify_raw)
+    if specify_material and custom:
+        raise sw_com.SwError(
+            "BAD_REQUEST：提供 stiffness/penetration/max_damping/contact_exponent 时需 specify_material=false（或省略以自动启用自定义接触参数）"
+        )
+
+    load_name = _first_text(args, ("load_name", "feature_name", "name"))
+    reset_time = bool(args.get("reset_time", True))
+
+    def configure(md):
+        md.ContactComponents = sw_com.com_array(comps, "dispatch")
+        md.FrictionOption = int(friction_opt)
+        md.StaticFrictionCoefficient = float(static_f)
+        md.DynamicFrictionCoefficient = float(dynamic_f)
+        md.StaticFrictionVelocity = float(static_vel)
+        md.DynamicFrictionVelocity = float(dynamic_vel)
+        md.UseRestitutionCoefficient = bool(use_restitution)
+        if use_restitution:
+            md.RestitutionCoefficient = float(restitution)
+        md.SpecifyMaterial = bool(specify_material)
+        for api_name, val in custom.items():
+            setattr(md, api_name, float(val))
+
+    expected = {
+        "FrictionOption": int(friction_opt),
+        "StaticFrictionCoefficient": float(static_f),
+        "DynamicFrictionCoefficient": float(dynamic_f),
+        "StaticFrictionVelocity": float(static_vel),
+        "DynamicFrictionVelocity": float(dynamic_vel),
+        "UseRestitutionCoefficient": bool(use_restitution),
+        "SpecifyMaterial": bool(specify_material),
+        "contactComponentCount": len(comps),
+    }
+    if use_restitution:
+        expected["RestitutionCoefficient"] = float(restitution)
+    for api_name, val in custom.items():
+        expected[api_name] = float(val)
+
+    created = _create_load_feature(
+        study, CONTACT_3D, "contact", configure, expected,
+        load_name=load_name, reset_time=reset_time,
+    )
+    row = _m._summary(study)
+    out = {
+        "action": "contact",
+        "study": row,
+        "availableStudies": names,
+        "components": full_names,
+        "contactComponentCount": len(comps),
+        "frictionOption": int(friction_opt),
+        "frictionOptionName": friction_name,
+        "staticFrictionCoefficient": _round(static_f, 9),
+        "dynamicFrictionCoefficient": _round(dynamic_f, 9),
+        "staticFrictionVelocity": _round(static_vel, 9),
+        "dynamicFrictionVelocity": _round(dynamic_vel, 9),
+        "useRestitutionCoefficient": bool(use_restitution),
+        "restitutionCoefficient": _round(restitution, 9) if use_restitution else None,
+        "specifyMaterial": bool(specify_material),
+        "customMaterial": {k: _round(v, 9) for k, v in custom.items()} if custom else None,
+        "motionAddin": addin,
+        **created,
+    }
+    return out
+
+
 def _describe_load_feature(row):
     _m = _om()
     type_name = row["typeName"]

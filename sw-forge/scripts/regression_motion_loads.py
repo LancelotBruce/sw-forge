@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""离线回归：motion 运动负载（gravity / force / torque / loads）。
+"""离线回归：motion 运动负载（gravity / force / torque / spring / damper / contact / loads）。
 
 不连 SolidWorks、不连桥，用内存替身验证：
   1. gravity 默认 Axis=2 / ReverseDirection=True / Strength=9.80665 -> -Z；
@@ -58,7 +58,7 @@ class FakeComp:
 class FakeDef:
     def __init__(self, def_type):
         self._def_type = int(def_type)
-        self._kind = {74: "gravity", 75: "force", 76: "torque", 81: "spring", 83: "damper"}.get(self._def_type, "other")
+        self._kind = {74: "gravity", 75: "force", 76: "torque", 81: "spring", 83: "damper", 85: "contact"}.get(self._def_type, "other")
         self.endpoints = None
         if self._kind == "gravity":
             self.Axis = 2
@@ -96,6 +96,20 @@ class FakeDef:
             self.ActionDirection = None
             self.ReferenceComponent = None
             self.ReverseDirection = False
+        elif self._kind == "contact":
+            self.ContactComponents = None
+            self.FrictionOption = 1
+            self.StaticFrictionCoefficient = 0.0
+            self.DynamicFrictionCoefficient = 0.0
+            self.StaticFrictionVelocity = 0.0
+            self.DynamicFrictionVelocity = 0.0
+            self.UseRestitutionCoefficient = False
+            self.RestitutionCoefficient = 0.5
+            self.SpecifyMaterial = True
+            self.Stiffness = 0.0
+            self.Penetration = 0.0
+            self.MaxDamping = 0.0
+            self.Exponent = 1.0
         else:
             self.ForceType = 1 if self._def_type == 76 else 0
             self.ActionType = 0
@@ -210,7 +224,8 @@ class FakeStudy:
         return True
 
     def CreateDefinition(self, def_type):
-        expect(int(def_type) in (74, 75, 76, 81, 83), "测试只覆盖重力/力/扭矩/弹簧/阻尼定义，收到 %s" % def_type)
+        expect(int(def_type) in (74, 75, 76, 81, 83, 85),
+               "测试只覆盖重力/力/扭矩/弹簧/阻尼/接触定义，收到 %s" % def_type)
         return FakeDef(def_type)
 
     def CreateFeature(self, md):
@@ -227,6 +242,9 @@ class FakeStudy:
         elif md._kind == "damper":
             name = "阻尼%d" % (sum(1 for f in self.features if f._type_name == "AEMLinearDamper") + 1)
             type_name = "AEMLinearDamper"
+        elif md._kind == "contact":
+            name = "实体接触%d" % (sum(1 for f in self.features if f._type_name == "AEM3DContact") + 1)
+            type_name = "AEM3DContact"
         else:
             name = "力矩%d" % (sum(1 for f in self.features if f._type_name == "AEMTorque") + 1)
             type_name = "AEMTorque"
@@ -242,6 +260,7 @@ class FakeManager:
         self.studies = []
         self.active = None
         self.components = [FakeComp("滑块-1"), FakeComp("基准块-1")]
+        self.com_array_calls = []
 
 
 def install_fakes(study_type=4):
@@ -286,6 +305,10 @@ def install_fakes(study_type=4):
     om.sw_com._doc_type = lambda doc: 2
     om._target_doc = lambda sw, args: object()
     om._ensure_motion_typelib = lambda: "fake-swmotionstudy.tlb"
+    def fake_com_array(objs, kind="dispatch"):
+        mgr.com_array_calls.append({"kind": kind, "count": len(objs), "items": tuple(objs)})
+        return tuple(objs)
+    om.sw_com.com_array = fake_com_array
     om.time.sleep = lambda seconds: None
     return mgr, study, face_calls
 
@@ -379,7 +402,7 @@ def test_loads_classifies_all_types():
         FakeFeature("力矩1", "AEMTorque", FakeDef(76)),
         FakeFeature("线性弹簧1", "AEMLinearSpring", FakeDef(81)),
         FakeFeature("线性阻尼1", "AEMLinearDamper", FakeDef(83)),
-        FakeFeature("实体接触1", "AEM3DContact", None),
+        FakeFeature("实体接触1", "AEM3DContact", FakeDef(85)),
         FakeFeature("旋转马达1", "AEMRotationalMotor", None),
     ]
     out = om.motion({"doc": "FakeLoadsAsm.SLDASM", "action": "loads"})
@@ -397,6 +420,7 @@ def test_loads_classifies_all_types():
     expect(row["loads"][1]["definition"]["FunctionConstantValue"] == 0.0, "力定义回读缺常量值")
     expect(row["loads"][3]["definition"]["SpringConstant"] == 1.0, "弹簧定义回读缺 SpringConstant")
     expect(row["loads"][4]["definition"]["ExponentOfDamperForceExpression"] == 1.0, "阻尼定义回读缺指数")
+    expect(row["loads"][5]["definition"]["FrictionOption"] == 1, "接触定义回读缺 FrictionOption")
     print("PASS loads-classifies-all-types")
 
 
@@ -519,6 +543,84 @@ def test_damper_write_readback_and_endpoints():
     print("PASS damper-write-readback-and-endpoints")
 
 
+def test_contact_write_readback_and_validation():
+    mgr, study, _ = install_fakes()
+    out = om.motion({
+        "doc": "FakeLoadsAsm.SLDASM", "action": "contact",
+        "components": ["滑块-1", "基准块-1"],
+    })
+    expect(out["action"] == "contact" and out["loadTypeName"] == "AEM3DContact", "contact 类型不对：%s" % out)
+    expect(out["components"] == ["滑块-1", "基准块-1"] and out["contactComponentCount"] == 2, "接触组件不对：%s" % out)
+    expect(out["frictionOption"] == 1 and out["frictionOptionName"] == "full", "默认摩擦模式应为 full：%s" % out)
+    expect(out["staticFrictionCoefficient"] == 0.3 and out["dynamicFrictionCoefficient"] == 0.25, "默认摩擦系数不对")
+    expect(out["staticFrictionVelocity"] == 0.001 and out["dynamicFrictionVelocity"] == 0.001, "默认摩擦速度不对")
+    expect(out["useRestitutionCoefficient"] is False and out["restitutionCoefficient"] is None, "默认不应启用恢复系数")
+    expect(out["specifyMaterial"] is True and out["customMaterial"] is None, "默认应使用材料参数")
+    md = study.features[0].definition
+    expect(md._def_type == 85, "接触定义类型应为 85")
+    expect(md.ContactComponents == (mgr.components[0], mgr.components[1]),
+           "ContactComponents 未按组件对象数组写入：%s" % (md.ContactComponents,))
+    expect(mgr.com_array_calls and mgr.com_array_calls[0]["kind"] == "dispatch",
+           "ContactComponents 应使用 com_array(..., 'dispatch')：%s" % mgr.com_array_calls)
+    expect(md.FrictionOption == 1 and abs(md.StaticFrictionCoefficient - 0.3) < 1e-9
+           and abs(md.DynamicFrictionCoefficient - 0.25) < 1e-9, "接触摩擦字段写入不对")
+    expect(md.UseRestitutionCoefficient is False and md.SpecifyMaterial is True, "接触布尔字段写入不对")
+
+    out2 = om.motion({
+        "doc": "FakeLoadsAsm.SLDASM", "action": "contact",
+        "component": "滑块-1", "component2": "基准块-1",
+        "friction_option": "dynamic", "static_friction": 0.5, "dynamic_friction": 0.2,
+        "static_friction_velocity": 0.002, "dynamic_friction_velocity": 0.003,
+        "restitution": 0.2,
+        "stiffness": 1000000, "penetration": 0.0001,
+        "max_damping": 10, "contact_exponent": 1.5,
+        "load_name": "接触改名",
+    })
+    expect(out2["frictionOption"] == 2 and out2["frictionOptionName"] == "dynamic", "摩擦模式 dynamic 不对：%s" % out2)
+    expect(out2["useRestitutionCoefficient"] is True and out2["restitutionCoefficient"] == 0.2,
+           "restitution 应自动启用：%s" % out2)
+    expect(out2["specifyMaterial"] is False, "提供自定义接触参数时应自动 specify_material=false")
+    expect(out2["customMaterial"] == {
+        "Stiffness": 1000000.0, "Penetration": 0.0001, "MaxDamping": 10.0, "Exponent": 1.5,
+    }, "自定义接触材料输出不对：%s" % out2["customMaterial"])
+    expect(out2["loadName"] == "接触改名", "contact 改名回显不对")
+    md2 = study.features[1].definition
+    expect(md2.ContactComponents == (mgr.components[0], mgr.components[1]), "component+component2 简写未绑定")
+    expect(md2.FrictionOption == 2 and abs(md2.StaticFrictionCoefficient - 0.5) < 1e-9
+           and abs(md2.DynamicFrictionCoefficient - 0.2) < 1e-9, "自定义摩擦系数写入不对")
+    expect(md2.UseRestitutionCoefficient is True and abs(md2.RestitutionCoefficient - 0.2) < 1e-9, "恢复系数未写入")
+    expect(md2.SpecifyMaterial is False and abs(md2.Stiffness - 1000000) < 1e-6
+           and abs(md2.Penetration - 0.0001) < 1e-12 and abs(md2.MaxDamping - 10) < 1e-9
+           and abs(md2.Exponent - 1.5) < 1e-9, "自定义接触材料字段写入不对")
+
+    bad_cases = [
+        {"components": []},
+        {"components": ["滑块-1", "滑块-1"]},
+        {"friction_option": "bogus"},
+        {"static_friction": -1},
+        {"restitution": 1.5},
+        {"stiffness": -1, "specify_material": False},
+        {"contact_exponent": 0, "specify_material": False},
+        {"stiffness": 100, "specify_material": True},
+    ]
+    for bad in bad_cases:
+        args = {"doc": "FakeLoadsAsm.SLDASM", "action": "contact"}
+        if "components" not in bad:
+            args["components"] = ["滑块-1", "基准块-1"]
+        args.update(bad)
+        try:
+            om.motion(args)
+            raise AssertionError("应拒绝非法接触参数：%s" % bad)
+        except sw_com.SwError as exc:
+            expect("BAD_REQUEST" in str(exc), "错误码不对：%s" % exc)
+    try:
+        om.motion({"doc": "FakeLoadsAsm.SLDASM", "action": "contact"})
+        raise AssertionError("缺少 components 应拒绝")
+    except sw_com.SwError as exc:
+        expect("BAD_REQUEST" in str(exc), "错误码不对：%s" % exc)
+    print("PASS contact-write-readback-and-validation")
+
+
 def test_bind_ops_and_renamed_feature_list():
     expect(ml._om() is om, "_om 应绑定到当前 ops_motion 实例")
     fake_bridge = types.SimpleNamespace(_TLB={"path": "bridge-module"})
@@ -550,6 +652,7 @@ def main():
         test_rejects_wrong_study_type_and_zero_value,
         test_spring_write_readback_and_endpoints,
         test_damper_write_readback_and_endpoints,
+        test_contact_write_readback_and_validation,
         test_bind_ops_and_renamed_feature_list,
     ]
     for fn in tests:
