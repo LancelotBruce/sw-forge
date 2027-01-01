@@ -534,7 +534,7 @@ def sketch_cleanup(args):
         sw_com=sw_com,
         time=time,
     )
-    # 2027-01-01 已进行优化 fp=8f358963 impl=packages/feature/py/sketch_cleanup_impl.py=8687ad1d deps=d8ffa31b
+    # 2027-01-01 已进行优化 fp=8f358963 impl=packages/feature/py/sketch_cleanup_impl.py=3da55084 deps=d8ffa31b
 
 
 # ------------------------------------------------------------ op：草图回读

@@ -2,6 +2,29 @@
 """sketch_cleanup 编排实现（从 ops_aux.py 拆出，保持入口与行为不变）。"""
 
 
+def _collect_orphans(doc, SKETCH_TYPES, _top_features, _consumed_names):
+    table = _top_features(doc)
+    consumed = _consumed_names(doc)
+    sketches = [row["name"] for row in table if row["type"] in SKETCH_TYPES]
+    orphans = [n for n in sketches if n not in consumed]
+    return table, sketches, orphans
+
+
+def _row(name, removed, status, skip_reason, code, error, message, elapsed, elapsed_ms):
+    return {
+        "name": name, "kind": "orphanSketch", "removed": removed,
+        "status": status, "skipReason": skip_reason,
+        "code": code, "error": error, "message": message,
+        "elapsed": elapsed, "elapsedMs": elapsed_ms,
+    }
+
+
+def _skip_elapsed_since(t_skip, time):
+    elapsed = round(max(0.0, time.monotonic() - t_skip), 3)
+    elapsed_ms = round(max(0.0, time.monotonic() - t_skip) * 1000.0, 1)
+    return elapsed, elapsed_ms
+
+
 def run(args, *,
         SKETCH_TYPES, _cleanup_batch_size, _cleanup_time_budget, _consumed_names, _doc_title,
         _stable_batch_id, _sw, _target_doc, _top_features, _unused_reference_geometry,
@@ -19,10 +42,8 @@ def run(args, *,
     time_budget_s = _cleanup_time_budget(args)
     batch_size = _cleanup_batch_size(args)
 
-    table = _top_features(doc)
-    consumed = _consumed_names(doc)
-    sketches = [row["name"] for row in table if row["type"] in SKETCH_TYPES]
-    orphans = [n for n in sketches if n not in consumed]
+    table, sketches, orphans = _collect_orphans(
+        doc, SKETCH_TYPES, _top_features, _consumed_names)
     doc_label = _doc_title(doc)
     batch_id = _stable_batch_id("skclean", doc_label, orphans)
     target_digest = hashlib.sha1("\n".join(orphans).encode("utf-8")).hexdigest()[:12]
@@ -85,33 +106,18 @@ def run(args, *,
         for name in chunk:
             t_skip = time.monotonic()
             if name not in live_names:
-                results.append({
-                    "name": name, "kind": "orphanSketch", "removed": False,
-                    "status": "skipped", "skipReason": "alreadyMissing",
-                    "code": "ALREADY_MISSING", "error": None,
-                    "message": "目标已不在树里（幂等跳过）",
-                    "elapsed": 0.0, "elapsedMs": 0.0,
-                })
+                results.append(_row(name, False, "skipped", "alreadyMissing",
+                                    "ALREADY_MISSING", None, "目标已不在树里（幂等跳过）", 0.0, 0.0))
                 continue
             if name not in live_sketch_names:
-                results.append({
-                    "name": name, "kind": "orphanSketch", "removed": False,
-                    "status": "skipped", "skipReason": "notOrphan",
-                    "code": "NOT_SKETCH", "error": None,
-                    "message": "目标不是草图类型，不按孤儿草图删除",
-                    "elapsed": round(max(0.0, time.monotonic() - t_skip), 3),
-                    "elapsedMs": round(max(0.0, time.monotonic() - t_skip) * 1000.0, 1),
-                })
+                elapsed, elapsed_ms = _skip_elapsed_since(t_skip, time)
+                results.append(_row(name, False, "skipped", "notOrphan", "NOT_SKETCH",
+                                    None, "目标不是草图类型，不按孤儿草图删除", elapsed, elapsed_ms))
                 continue
             if name in live_consumed:
-                results.append({
-                    "name": name, "kind": "orphanSketch", "removed": False,
-                    "status": "skipped", "skipReason": "referenced",
-                    "code": "REFERENCED_SKETCH", "error": None,
-                    "message": "草图已被特征消耗/引用，不删",
-                    "elapsed": round(max(0.0, time.monotonic() - t_skip), 3),
-                    "elapsedMs": round(max(0.0, time.monotonic() - t_skip) * 1000.0, 1),
-                })
+                elapsed, elapsed_ms = _skip_elapsed_since(t_skip, time)
+                results.append(_row(name, False, "skipped", "referenced", "REFERENCED_SKETCH",
+                                    None, "草图已被特征消耗/引用，不删", elapsed, elapsed_ms))
                 continue
             active.append(name)
         if not active:
@@ -130,33 +136,23 @@ def run(args, *,
         for name in active:
             removed = name not in names_now
             if removed:
-                results.append({
-                    "name": name, "kind": "orphanSketch", "removed": True,
-                    "status": "deleted", "skipReason": None,
-                    "code": None, "error": None, "message": None,
-                    "elapsed": round(elapsed, 3), "elapsedMs": round(elapsed * 1000.0, 1),
-                })
+                results.append(_row(name, True, "deleted", None, None, None, None,
+                                    round(elapsed, 3), round(elapsed * 1000.0, 1)))
             else:
                 code = "COM_ERROR" if exc is not None else "NOT_REMOVED"
                 err = ("%s: %s" % (type(exc).__name__, str(exc)[:300])
                        if exc is not None else
                        "仍留在树里（被引用/压缩/选不中或删除未生效）")
-                results.append({
-                    "name": name, "kind": "orphanSketch", "removed": False,
-                    "status": "failed", "skipReason": None,
-                    "code": code, "error": err, "message": err,
-                    "elapsed": round(elapsed, 3), "elapsedMs": round(elapsed * 1000.0, 1),
-                })
+                results.append(_row(name, False, "failed", None, code, err, err,
+                                    round(elapsed, 3), round(elapsed * 1000.0, 1)))
         if exc is not None:
             pending.extend(orphans[start + batch_size:])
             stop_reason = "error"
             stopped_early = True
             break
 
-    table2 = _top_features(doc)
-    consumed2 = _consumed_names(doc)
-    sketches2 = [row["name"] for row in table2 if row["type"] in SKETCH_TYPES]
-    orphans_after = [n for n in sketches2 if n not in consumed2]
+    table2, _, orphans_after = _collect_orphans(
+        doc, SKETCH_TYPES, _top_features, _consumed_names)
     result["deleted"] = [r["name"] for r in results if r.get("status") == "deleted"]
     result["deletedThisCall"] = len(result["deleted"])
     result["batchCount"] = batch_count
