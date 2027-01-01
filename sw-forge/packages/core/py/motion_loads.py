@@ -163,6 +163,76 @@ def _round(value, nd=6):
         return value
 
 
+def _endpoint_entity_summary(obj):
+    """弹簧/阻尼端点实体摘要；不返回 COM 对象，便于 JSON 回读比对。"""
+    if obj is None:
+        return None
+    _m = _om()
+    out = {}
+    sw_type = _safe_get(obj, "GetType", None)
+    if sw_type is not None:
+        out["swType"] = _m._safe_int(sw_type, None)
+    face_id = _safe_get(obj, "GetFaceId", None)
+    if face_id is not None:
+        out["faceId"] = _m._safe_int(face_id, None)
+    try:
+        surf = sw_com._value(obj, "GetSurface")
+        if surf is not None:
+            is_plane = _safe_get(surf, "IsPlane", None)
+            if is_plane is not None:
+                out["isPlane"] = bool(is_plane)
+            if is_plane:
+                pp = sw_com._value(surf, "PlaneParams")
+                if pp is not None and len(pp) >= 6:
+                    out["normal"] = [_round(float(pp[i]), 6) for i in range(3)]
+                    out["pointMm"] = [_round(float(pp[i]) * 1000.0, 6) for i in range(3, 6)]
+    except Exception as exc:  # noqa: BLE001
+        out["surfaceError"] = "%s: %s" % (type(exc).__name__, exc)
+    return out
+
+
+def _read_endpoints(md):
+    """调用 ISimulationSpring/DamperFeatureData.GetEndPoints 读回两端。
+
+    SW2025 SP5.0 实测：前两个出参必须是 VT_BYREF|VT_DISPATCH（
+    `com_byref_dispatch()`），传 `_byref_variant()` 会报“类型不匹配”；
+    后两个是 byref long（swSelectType_e）。返回 bool 在本机可能为 None，
+    但出参已填，故以两个出参实体是否存在为准，error 仅在异常时出现。
+    """
+    out = {}
+    try:
+        o1 = sw_com.com_byref_dispatch()
+        o2 = sw_com.com_byref_dispatch()
+        t1 = sw_com._byref_int(0)
+        t2 = sw_com._byref_int(0)
+        sw_com._value(md, "GetEndPoints", o1, o2, t1, t2)
+        out["type1"] = int(getattr(t1, "value", 0) or 0)
+        out["type2"] = int(getattr(t2, "value", 0) or 0)
+        out["end1"] = _endpoint_entity_summary(getattr(o1, "value", None))
+        out["end2"] = _endpoint_entity_summary(getattr(o2, "value", None))
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = "%s: %s" % (type(exc).__name__, exc)
+    return out
+
+
+def _contact_components_names(md):
+    """读回 3D 接触的组件名列表（ContactComponents 元素是 IComponent2）。"""
+    comps = _safe_get(md, "ContactComponents", None)
+    if comps is None:
+        return None
+    try:
+        items = list(comps)
+    except Exception:  # noqa: BLE001
+        return None
+    names = []
+    for comp in items:
+        name = _safe_get(comp, "Name2", None)
+        if not name:
+            name = _safe_get(comp, "Name", None)
+        names.append(str(name) if name else None)
+    return names
+
+
 def _describe_definition(md, kind):
     """只返回可 JSON 序列化的定义字段；不可读字段省略，不抛异常。"""
     _m = _om()
@@ -210,6 +280,7 @@ def _describe_definition(md, kind):
         coils = _safe_get(md, "NumberOfCoils", None)
         if coils is not None:
             out["NumberOfCoils"] = _m._safe_int(coils, 0)
+        out["endpoints"] = _read_endpoints(md)
         return out
     if kind == "damper":
         for key in ("Type",):
@@ -222,6 +293,7 @@ def _describe_definition(md, kind):
         damping = _safe_get(md, "DampingConstant", None)
         if damping is not None:
             out["DampingConstant"] = _round(damping, 9)
+        out["endpoints"] = _read_endpoints(md)
         return out
     if kind == "contact":
         friction = _safe_get(md, "FrictionOption", None)
@@ -246,6 +318,9 @@ def _describe_definition(md, kind):
                 out["contactComponentCount"] = len(comps)
             except Exception:  # noqa: BLE001
                 out["contactComponentCount"] = None
+            names = _contact_components_names(md)
+            if names is not None:
+                out["contactComponents"] = names
         return out
     return out
 
@@ -1136,6 +1211,220 @@ def _pick_load_target(study, args, action_label):
     return target, loads, rows
 
 
+def _contact_material_ids(md):
+    ids = []
+    for idx in (0, 1):
+        try:
+            ids.append(int(sw_com._value(md, "MaterialID", idx)))
+        except Exception:  # noqa: BLE001
+            ids.append(None)
+    return ids
+
+
+def _contact_snapshot(md):
+    """取接触定义当前全部可改参数，供删除重建时无损继承。"""
+    snap = {}
+    for key in (
+        "FrictionOption", "StaticFrictionCoefficient", "DynamicFrictionCoefficient",
+        "StaticFrictionVelocity", "DynamicFrictionVelocity",
+        "UseRestitutionCoefficient", "RestitutionCoefficient",
+        "SpecifyMaterial", "Stiffness", "Penetration", "MaxDamping", "Exponent",
+    ):
+        val = _safe_get(md, key, None)
+        if val is not None:
+            snap[key] = val
+    snap["_materialIds"] = _contact_material_ids(md)
+    return snap
+
+
+def _configure_contact_from_snapshot(md_new, snap, comps):
+    """用重建快照填充新的 3D 接触定义。
+
+    SW2025 SP5.0 实测：已有定义的 ContactComponents setter 是并集语义
+    （写 [A,C] 会读回 [A,B,C]），无法移除旧组件；因此组件替换走
+    “新建临时特征→删旧→改名”，新定义从空开始可得到准确的组件数组。
+    """
+    md_new.ContactComponents = sw_com.com_array(comps, "dispatch")
+    for key in (
+        "FrictionOption", "StaticFrictionCoefficient", "DynamicFrictionCoefficient",
+        "StaticFrictionVelocity", "DynamicFrictionVelocity",
+    ):
+        if snap.get(key) is not None:
+            setattr(md_new, key, int(snap[key]) if key == "FrictionOption" else float(snap[key]))
+    use_rest = bool(snap.get("UseRestitutionCoefficient", True))
+    md_new.UseRestitutionCoefficient = use_rest
+    if use_rest and snap.get("RestitutionCoefficient") is not None:
+        md_new.RestitutionCoefficient = float(snap["RestitutionCoefficient"])
+    specify = bool(snap.get("SpecifyMaterial", True))
+    md_new.SpecifyMaterial = specify
+    if not specify:
+        for key in ("Stiffness", "Penetration", "MaxDamping", "Exponent"):
+            if snap.get(key) is not None:
+                setattr(md_new, key, float(snap[key]))
+
+
+def _contact_expected_from_snapshot(snap, full_names):
+    expected = {"contactComponentCount": len(full_names)}
+    for key in (
+        "FrictionOption", "StaticFrictionCoefficient", "DynamicFrictionCoefficient",
+        "StaticFrictionVelocity", "DynamicFrictionVelocity", "UseRestitutionCoefficient",
+    ):
+        if snap.get(key) is not None:
+            val = snap[key]
+            if key == "FrictionOption":
+                expected[key] = int(val)
+            elif key == "UseRestitutionCoefficient":
+                expected[key] = bool(val)
+            else:
+                expected[key] = float(val)
+    if bool(snap.get("UseRestitutionCoefficient", True)) and snap.get("RestitutionCoefficient") is not None:
+        expected["RestitutionCoefficient"] = float(snap["RestitutionCoefficient"])
+    specify = bool(snap.get("SpecifyMaterial", True))
+    expected["SpecifyMaterial"] = specify
+    if not specify:
+        for key in ("Stiffness", "Penetration", "MaxDamping", "Exponent"):
+            if snap.get(key) is not None:
+                expected[key] = float(snap[key])
+    return expected
+
+
+def _delete_motion_feature_obj(doc, feature, label):
+    """按已验证的 Select2(True,0)+EditDelete 路径删除运动特征。"""
+    _m = _om()
+    try:
+        _m._invoke(doc, "ClearSelection2", True)
+    except Exception:  # noqa: BLE001
+        pass
+    selected = False
+    sel_error = None
+    try:
+        selected = bool(_m._invoke(feature, "Select2", True, 0))
+    except Exception as exc:  # noqa: BLE001
+        sel_error = "%s: %s" % (type(exc).__name__, exc)
+    if not selected:
+        try:
+            sel_count = _m._safe_int(_m._invoke(doc.SelectionManager, "GetSelectedObjectCount2", -1), 0)
+            selected = sel_count > 0
+        except Exception:  # noqa: BLE001
+            pass
+    if not selected:
+        raise sw_com.SwError("无法选中运动特征 %s（%s）" % (label, sel_error or "Select2 返回 False"))
+    try:
+        _m._invoke(doc, "EditDelete")
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("EditDelete 删除运动特征 %s 失败（%s: %s）" % (label, type(exc).__name__, exc))
+    finally:
+        try:
+            _m._invoke(doc, "ClearSelection2", True)
+        except Exception:  # noqa: BLE001
+            pass
+    time.sleep(0.08)
+
+
+def _recreate_contact_load(doc, study, old_feature, old_name, final_name, comps, full_names, snap):
+    """组件需要移除/替换时重建 3D 接触：先建新临时特征，成功后再删旧并改名。"""
+    _m = _om()
+    existing_names = {r["name"] for r in _raw_feature_rows(study)}
+    temp_name = "%s__recreate_tmp" % old_name
+    while temp_name in existing_names:
+        temp_name += "_"
+    expected = _contact_expected_from_snapshot(snap, full_names)
+
+    def configure(md_new):
+        _configure_contact_from_snapshot(md_new, snap, comps)
+
+    try:
+        created = _create_load_feature(
+            study, CONTACT_3D, "contact", configure, expected,
+            load_name=temp_name, reset_time=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError(
+            "LOAD_UPDATE_FAILED：接触组件替换需重建特征，新建临时特征失败（旧特征保留）：%s: %s"
+            % (type(exc).__name__, exc)
+        )
+    rows = _raw_feature_rows(study)
+    new_row = next((r for r in rows if r["name"] == temp_name and r["typeName"] == TYPE_NAMES[CONTACT_3D]), None)
+    if new_row is None:
+        raise sw_com.SwError(
+            "LOAD_UPDATE_FAILED：接触重建后找不到临时特征 %s（旧特征保留）" % temp_name
+        )
+    new_feature = new_row["obj"]
+    created_def = created.get("definitionReadbackAfterCreate") or created.get("definitionReadback") or {}
+    created_names = [str(n) for n in (created_def.get("contactComponents") or []) if n]
+    if set(created_names) != set(full_names):
+        try:
+            _delete_motion_feature_obj(doc, new_feature, temp_name)
+        except Exception:  # noqa: BLE001
+            pass
+        raise sw_com.SwError(
+            "LOAD_UPDATE_FAILED：接触重建出的新特征组件集合不符期望 %r 实际 %r，已删除临时特征并保留旧特征"
+            % (full_names, created_names)
+        )
+    try:
+        _delete_motion_feature_obj(doc, old_feature, old_name)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            _delete_motion_feature_obj(doc, new_feature, temp_name)
+        except Exception:  # noqa: BLE001
+            pass
+        raise sw_com.SwError(
+            "LOAD_UPDATE_FAILED：接触组件替换重建后删除旧特征失败，已尝试清理临时特征：%s" % exc
+        )
+    rows_after_del = _raw_feature_rows(study)
+    still_old = next((r for r in rows_after_del if r["name"] == old_name and r["typeName"] == TYPE_NAMES[CONTACT_3D]), None)
+    if still_old is not None:
+        raise sw_com.SwError("LOAD_UPDATE_FAILED：接触重建后旧特征 %s 仍在（%d 个特征）" % (old_name, len(rows_after_del)))
+    new_row2 = next(
+        (r for r in rows_after_del if r["name"] == temp_name and r["typeName"] == TYPE_NAMES[CONTACT_3D]), None
+    )
+    if new_row2 is None:
+        raise sw_com.SwError("LOAD_UPDATE_FAILED：删除旧接触后找不到临时特征 %s" % temp_name)
+    new_feature2 = new_row2["obj"]
+    if temp_name != final_name:
+        try:
+            new_feature2.Name = final_name
+            time.sleep(0.05)
+            got_name, got_type = _raw_feature_name_type(new_feature2)
+            if got_name != final_name:
+                raise sw_com.SwError("改名后回读为 %r" % got_name)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError(
+                "LOAD_UPDATE_FAILED：接触重建后改名失败（当前 %s → 目标 %s；%s: %s）"
+                % (temp_name, final_name, type(exc).__name__, exc)
+            )
+    rows_final = _raw_feature_rows(study)
+    final_row = next(
+        (r for r in rows_final if r["name"] == final_name and r["typeName"] == TYPE_NAMES[CONTACT_3D]), None
+    )
+    if final_row is None:
+        raise sw_com.SwError("LOAD_UPDATE_FAILED：接触重建改名后找不到特征 %s" % final_name)
+    md_after = _m._invoke(final_row["obj"], "GetDefinition")
+    if md_after is None:
+        raise sw_com.SwError("LOAD_UPDATE_FAILED：接触重建后 GetDefinition 返回空")
+    after = _describe_definition(md_after, "contact")
+    _validate_definition("contact", after, expected)
+    final_names = [str(n) for n in (after.get("contactComponents") or []) if n]
+    if set(final_names) != set(full_names):
+        raise sw_com.SwError(
+            "LOAD_UPDATE_FAILED：接触重建改名后组件集合期望 %r 实际 %r"
+            % (full_names, final_names)
+        )
+    info = {
+        "recreated": True,
+        "reason": "SolidWorks 2025 的 ContactComponents setter 为并集语义，无法移除旧组件；已删除旧特征并重建",
+        "oldName": old_name,
+        "tempName": temp_name,
+        "finalName": final_name,
+        "deletedOld": True,
+        "materialIdsBefore": snap.get("_materialIds"),
+        "materialIdsAfter": _contact_material_ids(md_after),
+        "createdDefinition": created.get("definitionReadback"),
+        "createdDefinitionAfterCreate": created.get("definitionReadbackAfterCreate"),
+    }
+    return final_row["obj"], info
+
+
 def _action_set_load(doc, args):
     """修改已有运动负载：GetDefinition 就地改传入字段 -> ModifyDefinition -> 回读校验。"""
     _m = _om()
@@ -1165,6 +1454,9 @@ def _action_set_load(doc, args):
     expected = {}
     changed = []
     extra = {}
+    contact_recreate = False
+    desired_contact_components = None
+    desired_contact_names = None
 
     def mark(field):
         if field not in changed:
@@ -1498,11 +1790,31 @@ def _action_set_load(doc, args):
                 seen.add(full)
                 comps.append(comp)
                 full_names.append(full)
-            md.ContactComponents = sw_com.com_array(comps, "dispatch")
-            expected["contactComponentCount"] = len(comps)
-            mark("components")
+            current_raw = _contact_components_names(md)
+            if current_raw is None:
+                raise sw_com.SwError("LOAD_UPDATE_FAILED：无法回读当前接触组件 ContactComponents")
+            current_names = [str(n) for n in current_raw if n]
+            requested_set = set(full_names)
+            current_set = set(current_names)
             extra["components"] = full_names
-            extra["contactComponentCount"] = len(comps)
+            extra["contactComponentCount"] = len(full_names)
+            if requested_set == current_set:
+                # 组件集合未变：不做写入，避免并集语义把旧组件带回来。
+                extra["contactComponentsAction"] = "unchanged"
+            elif current_set.issubset(requested_set):
+                # 仅新增组件时，ContactComponents 并集语义可正常生效。
+                md.ContactComponents = sw_com.com_array(comps, "dispatch")
+                expected["contactComponentCount"] = len(full_names)
+                mark("components")
+                extra["contactComponentsAction"] = "add"
+            else:
+                # 含移除/替换：SW2025 的 ContactComponents setter 只会并集，
+                # 无法移除旧组件；标记为重建，后面删旧建新。
+                contact_recreate = True
+                desired_contact_components = comps
+                desired_contact_names = full_names
+                mark("components")
+                extra["contactComponentsAction"] = "recreate"
 
         if args.get("friction_option") is not None or args.get("friction") is not None:
             friction_raw = args.get("friction_option", args.get("friction"))
@@ -1628,30 +1940,40 @@ def _action_set_load(doc, args):
         )
 
     modify_result = None
-    if need_modify:
-        try:
-            modify_result = _m._invoke(feature, "ModifyDefinition", md, doc, sw_com.empty_dispatch())
-        except Exception as exc:  # noqa: BLE001
-            raise sw_com.SwError("LOAD_UPDATE_FAILED：ModifyDefinition 失败（%s: %s）" % (type(exc).__name__, exc))
-        if modify_result is False:
-            raise sw_com.SwError("LOAD_UPDATE_FAILED：ModifyDefinition 返回 False")
+    contact_recreate_info = None
+    final_name = new_name if (new_name and new_name != old_name) else old_name
+    if contact_recreate:
+        snap = _contact_snapshot(md)
+        feature, contact_recreate_info = _recreate_contact_load(
+            doc, study, feature, old_name, final_name,
+            desired_contact_components, desired_contact_names, snap,
+        )
         time.sleep(0.05)
-
-    rename_error = None
-    final_name = old_name
-    if new_name and new_name != old_name:
-        try:
-            feature.Name = new_name
+    else:
+        if need_modify:
+            try:
+                modify_result = _m._invoke(feature, "ModifyDefinition", md, doc, sw_com.empty_dispatch())
+            except Exception as exc:  # noqa: BLE001
+                raise sw_com.SwError("LOAD_UPDATE_FAILED：ModifyDefinition 失败（%s: %s）" % (type(exc).__name__, exc))
+            if modify_result is False:
+                raise sw_com.SwError("LOAD_UPDATE_FAILED：ModifyDefinition 返回 False")
             time.sleep(0.05)
-            got_name, _ = _raw_feature_name_type(feature)
-            if got_name != new_name:
-                rename_error = "改名后回读为 %r" % got_name
-            else:
-                final_name = new_name
-        except Exception as exc:  # noqa: BLE001
-            rename_error = "%s: %s" % (type(exc).__name__, exc)
-        if rename_error:
-            raise sw_com.SwError("LOAD_UPDATE_FAILED：负载改名失败（%s）" % rename_error)
+
+        rename_error = None
+        final_name = old_name
+        if new_name and new_name != old_name:
+            try:
+                feature.Name = new_name
+                time.sleep(0.05)
+                got_name, _ = _raw_feature_name_type(feature)
+                if got_name != new_name:
+                    rename_error = "改名后回读为 %r" % got_name
+                else:
+                    final_name = new_name
+            except Exception as exc:  # noqa: BLE001
+                rename_error = "%s: %s" % (type(exc).__name__, exc)
+            if rename_error:
+                raise sw_com.SwError("LOAD_UPDATE_FAILED：负载改名失败（%s）" % rename_error)
 
     md2 = _m._invoke(feature, "GetDefinition")
     if md2 is None:
@@ -1659,6 +1981,14 @@ def _action_set_load(doc, args):
     after = _describe_definition(md2, kind)
     if expected:
         _validate_definition(kind, after, expected)
+    if kind == "contact" and extra.get("components") and not contact_recreate:
+        got_names = [str(n) for n in (after.get("contactComponents") or []) if n]
+        want_names = [str(n) for n in (desired_contact_names or extra.get("components") or []) if n]
+        if set(got_names) != set(want_names):
+            raise sw_com.SwError(
+                "LOAD_READBACK_MISMATCH：contact 组件集合期望 %r 实际 %r"
+                % (want_names, got_names)
+            )
     fresh_rows = _classify_rows(_raw_feature_rows(study))
     final_row = next((r for r in fresh_rows if r["name"] == final_name), None)
     if final_row is None:
@@ -1677,6 +2007,8 @@ def _action_set_load(doc, args):
         "after": after,
         "definitionReadbackAfterUpdate": after,
         "modifyDefinitionResult": modify_result,
+        "recreated": bool(contact_recreate_info),
+        "contactRecreate": contact_recreate_info,
         "timeReset": time_reset,
         "study": row,
         "availableStudies": names,

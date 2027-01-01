@@ -53,6 +53,22 @@ class FakeFace:
 class FakeComp:
     def __init__(self, name):
         self.name = name
+        self.Name2 = name
+        self.Name = name
+
+
+class FakeEndpoint:
+    def __init__(self, name):
+        self.name = name
+
+    def GetType(self):
+        return 2
+
+    def GetFaceId(self):
+        return 1
+
+    def GetSurface(self):
+        raise RuntimeError("fake no surface")
 
 
 class FakeDef:
@@ -97,7 +113,7 @@ class FakeDef:
             self.ReferenceComponent = None
             self.ReverseDirection = False
         elif self._kind == "contact":
-            self.ContactComponents = None
+            self._contact_components = None
             self.FrictionOption = 1
             self.StaticFrictionCoefficient = 0.0
             self.DynamicFrictionCoefficient = 0.0
@@ -122,6 +138,31 @@ class FakeDef:
 
     def SetEndPoints(self, ref1, ref2):
         self.endpoints = (ref1, ref2)
+
+    def GetEndPoints(self, out1, out2, type1, type2):
+        if not self.endpoints:
+            return False
+        out1.value = self.endpoints[0]
+        out2.value = self.endpoints[1]
+        type1.value = 2
+        type2.value = 2
+        return True
+
+    def MaterialID(self, index):
+        return 17
+
+    @property
+    def ContactComponents(self):
+        return tuple(self._contact_components) if self._contact_components is not None else None
+
+    @ContactComponents.setter
+    def ContactComponents(self, value):
+        # 模拟 SW2025 实测：setter 为并集语义，只增不减。
+        cur = list(self._contact_components or [])
+        for item in (value or []):
+            if item not in cur:
+                cur.append(item)
+        self._contact_components = cur
 
 
 class FakeFeature:
@@ -300,11 +341,12 @@ class FakeManager:
         self.deleted = []
 
 
-def install_fakes(study_type=4):
+def install_fakes(study_type=4, extra_components=()):
     mgr = FakeManager()
     study = FakeStudy(mgr, "负载测试算例", study_type=study_type)
     mgr.studies = [study]
     mgr.active = study
+    mgr.components = [FakeComp("滑块-1"), FakeComp("基准块-1")] + [FakeComp(n) for n in extra_components]
     fake_doc = FakeDoc(mgr)
     comps = {c.name: c for c in mgr.components}
     face_calls = []
@@ -743,6 +785,48 @@ def test_set_load_modifies_and_renames():
     print("PASS set-load-modifies-and-renames")
 
 
+def test_set_load_contact_recreate_and_endpoint_readback():
+    mgr, study, _ = install_fakes(extra_components=["滑块-3"])
+    doc = {"doc": "FakeLoadsAsm.SLDASM"}
+    om.motion({**doc, "action": "contact", "components": ["滑块-1", "基准块-1"], "load_name": "接触"})
+    old_feature = study.features[0]
+    old_def = old_feature.definition
+    out = om.motion({
+        **doc, "action": "set_load", "load_name": "接触",
+        "components": ["滑块-1", "滑块-3"], "new_name": "接触新",
+    })
+    expect(out["recreated"] is True and out["contactRecreate"] is not None, "组件替换应走重建：%s" % out)
+    expect(out["loadName"] == "接触新" and out["previousName"] == "接触", "重建后改名不对：%s" % out)
+    expect(out["after"]["contactComponents"] == ["滑块-1", "滑块-3"],
+           "重建后组件回读不对：%s" % out["after"].get("contactComponents"))
+    expect(out["after"]["contactComponentCount"] == 2, "重建后组件数量不对")
+    names = [f.Name for f in study.features if f.GetTypeName() == "AEM3DContact"]
+    expect(names == ["接触新"], "应只剩重建并改名后的接触特征：%s" % names)
+    expect(study.features[0].definition is not old_def, "重建应产生新定义对象")
+    expect(old_def.ContactComponents == (mgr.components[0], mgr.components[1]),
+           "旧定义不应被先写入（应保留旧组件，避免 setter 并集改坏）")
+    expect(old_feature.modify_count == 0, "旧特征不应被 ModifyDefinition 改过（应在设置前判定重建）")
+
+    out2 = om.motion({
+        **doc, "action": "set_load", "load_name": "接触新",
+        "components": ["滑块-3", "滑块-1"], "friction_option": "dynamic",
+    })
+    expect(out2["recreated"] is False and out2["fieldsChanged"] == ["friction_option"],
+           "同集合顺序不同不应重建或标组件变更：%s" % out2)
+    expect(out2["after"]["contactComponents"] == ["滑块-1", "滑块-3"], "同集合回读不应变化")
+    expect(study.features[0].modify_count == 1, "重建后的新特征应仅被 out2 的摩擦更新修改一次")
+
+    out3 = om.motion({
+        **doc, "action": "set_load", "load_name": "接触新",
+        "components": ["滑块-1", "滑块-3", "基准块-1"],
+    })
+    expect(out3["recreated"] is False and out3["after"]["contactComponentCount"] == 3,
+           "纯新增组件应走并集路径：%s" % out3)
+    expect(set(out3["after"]["contactComponents"]) == {"滑块-1", "滑块-3", "基准块-1"},
+           "新增后组件集合不对：%s" % out3["after"].get("contactComponents"))
+    print("PASS set-load-contact-recreate-and-endpoint-readback")
+
+
 def test_delete_load_removes_and_verifies():
     mgr, study, _ = install_fakes()
     doc = {"doc": "FakeLoadsAsm.SLDASM"}
@@ -806,6 +890,7 @@ def main():
         test_damper_write_readback_and_endpoints,
         test_contact_write_readback_and_validation,
         test_set_load_modifies_and_renames,
+        test_set_load_contact_recreate_and_endpoint_readback,
         test_delete_load_removes_and_verifies,
         test_bind_ops_and_renamed_feature_list,
     ]
