@@ -2,18 +2,8 @@
 """combine 编排实现（从 ops_combine.py 拆出，保持入口与行为不变）。"""
 
 
-def run(args, *,
-        BODY_OP_TYPES, OP_KEYS, OP_LABELS, _connectivity_error, _describe_bodies,
-        _doc_volume, _evaluate_connectivity, _feature_count, _last_feature,
-        _make_pair_checker, _op_type, _resolve_body, _rollback_feature, _solid_bodies, _sw,
-        _target_doc, _tool_variant, log, sw_com,):
-    """combine 主体；依赖由 ops_combine.py 入口注入以保持测试接缝。"""
-    args = args or {}
-    operation = _op_type(args)
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-    if doc is None:
-        raise sw_com.SwError("NO_ACTIVE_DOC：没有目标文档；先打开或新建零件")
+def _ensure_part_doc(doc, sw_com):
+    """校验目标文档存在且为零件文档。"""
     try:
         dtype = int(sw_com._doc_type(doc) or 0)
     except Exception:  # noqa: BLE001
@@ -23,12 +13,9 @@ def run(args, *,
             "WRONG_DOC_TYPE：combine 只作用于零件文档（当前类型 %s：2=装配 3=工程图）"
             % dtype)
 
-    infos = _solid_bodies(doc)
-    if len(infos) < 2:
-        raise sw_com.SwError(
-            "NEED_MULTI_BODY：布尔运算至少需要 2 个实体，当前只有 1 个（%s）。"
-            "先用不合并的拉伸/阵列等建出多实体" % _describe_bodies(infos))
 
+def _resolve_main_body(infos, args, _resolve_body):
+    """确定主实体：显式选择优先，否则按体积启发式取最大实体。"""
     main_sel = args.get("main")
     if main_sel is None:
         main_sel = args.get("main_body")
@@ -39,37 +26,40 @@ def run(args, *,
             if v is None:
                 v = x.get("bboxVolumeMm3") or 0.0
             return (float(v), -x["index"])
-        main = max(infos, key=heuristic)
-    else:
-        main = _resolve_body(infos, main_sel)
+        return max(infos, key=heuristic)
+    return _resolve_body(infos, main_sel)
 
+
+def _resolve_tool_bodies(infos, args, main, _resolve_body, sw_com):
+    """解析工具体选择列表；未指定时取除主实体外的全部实体。"""
     tools_raw = args.get("tools")
     if tools_raw is None:
         tools_raw = args.get("tool_bodies")
     if tools_raw is None:
         tools_raw = args.get("tool")
     if tools_raw is None:
-        tools = [x for x in infos if x["index"] != main["index"]]
-    else:
-        if not isinstance(tools_raw, (list, tuple)):
-            tools_raw = [tools_raw]
-        if not tools_raw:
-            raise sw_com.SwError("BAD_REQUEST：tools 不能为空（至少给 1 个工具体）")
-        tools = []
-        for sel in tools_raw:
-            t = _resolve_body(infos, sel)
-            if t["index"] == main["index"]:
-                raise sw_com.SwError(
-                    "BAD_REQUEST：主实体不能同时出现在 tools 里（%s）" % t["name"])
-            if all(t["index"] != old["index"] for old in tools):
-                tools.append(t)
+        return [x for x in infos if x["index"] != main["index"]]
+
+    if not isinstance(tools_raw, (list, tuple)):
+        tools_raw = [tools_raw]
+    if not tools_raw:
+        raise sw_com.SwError("BAD_REQUEST：tools 不能为空（至少给 1 个工具体）")
+    tools = []
+    for sel in tools_raw:
+        t = _resolve_body(infos, sel)
+        if t["index"] == main["index"]:
+            raise sw_com.SwError(
+                "BAD_REQUEST：主实体不能同时出现在 tools 里（%s）" % t["name"])
+        if all(t["index"] != old["index"] for old in tools):
+            tools.append(t)
     if not tools:
         raise sw_com.SwError("NEED_TOOL_BODY：没有可用的工具体（文档里只有 1 个实体）")
+    return tools
 
-    # T50：写前连通性/相交预检（零改动）。Add 需全体按正体积重叠连通；
-    # Subtract/Common 需每个工具体与主实体正体积重叠。IModeler 不可用或
-    # 个别实体对无法判定时降级放行，不破坏原有 combine 路径。
-    connectivity = None
+
+def _run_connectivity_precheck(sw, operation, main, tools, _evaluate_connectivity,
+                               _make_pair_checker, _connectivity_error, log):
+    """写前连通性/相交预检（零改动）；不可用时降级放行。"""
     try:
         connectivity = _evaluate_connectivity(
             [main] + tools, operation, main, tools, _make_pair_checker(sw))
@@ -82,57 +72,41 @@ def run(args, *,
     if connectivity.get("performed") and connectivity.get("ok") is False:
         log("combine 连通性预检拦截：%s" % connectivity.get("reason"))
         raise _connectivity_error(operation, connectivity)
+    return connectivity
 
-    # 选实体前去掉残留选择集
+
+def _clear_selection_quietly(doc, sw_com):
     try:
         sw_com._clear_selection(doc)
     except Exception:  # noqa: BLE001
         pass
 
-    before_feat_count = _feature_count(doc)
-    before_volume = _doc_volume(doc)
-    before_body_count = len(infos)
-    last_name0, last_kind0, _ = _last_feature(doc)
 
-    fm = sw_com._value(doc, "FeatureManager")
-    if fm is None:
-        raise sw_com.SwError("COM_NULL：取不到 FeatureManager")
-    main_body = main["_body"]
-    tool_dicts = tools
+def _try_combine_call(sw_com, doc, fm, body_op, label, m_arg, tool_arg,
+                      state, before_feat_count, _feature_count):
+    """执行一次 InsertCombineFeature 尝试并更新调用状态。"""
+    try:
+        res = sw_com._value(fm, "InsertCombineFeature", body_op, m_arg, tool_arg)
+        state["attempts"].append(
+            "%s->%s" % (label, type(res).__name__ if res is not None else "None"))
+        if res is not None:
+            state["feat_result"] = res
+            state["made"] = True
+            return True
+        # 有些包装返回 None/False 但特征树其实已经多了特征
+        cur = _feature_count(doc)
+        if cur is not None and before_feat_count is not None and cur > before_feat_count:
+            state["made"] = True
+            return True
+    except Exception as exc:  # noqa: BLE001
+        state["call_error"] = exc
+        state["attempts"].append("%s!%s: %s" % (label, type(exc).__name__, exc))
+    return False
 
-    attempts = []
-    feat_result = None
-    call_error = None
-    made = False
-    body_op = BODY_OP_TYPES[operation]
-    # Add/Common：MainBody=Nothing，全部参与实体都要进 ToolVar；
-    # Subtract：MainBody=被减实体，ToolVar 只放工具体。
-    if operation == 1:
-        main_arg = main_body
-        payload = tool_dicts
-    else:
-        main_arg = None
-        payload = [main] + tool_dicts
 
-    def _try(label, m_arg, tool_arg):
-        nonlocal feat_result, call_error, made
-        try:
-            res = sw_com._value(fm, "InsertCombineFeature", body_op, m_arg, tool_arg)
-            attempts.append("%s->%s" % (label, type(res).__name__ if res is not None else "None"))
-            if res is not None:
-                feat_result = res
-                made = True
-                return True
-            # 有些包装返回 None/False 但特征树其实已经多了特征
-            cur = _feature_count(doc)
-            if cur is not None and before_feat_count is not None and cur > before_feat_count:
-                made = True
-                return True
-        except Exception as exc:  # noqa: BLE001
-            call_error = exc
-            attempts.append("%s!%s: %s" % (label, type(exc).__name__, exc))
-        return False
-
+def _build_combine_candidates(operation, main_body, payload, sw_com,
+                              _tool_variant, attempts):
+    """构造直接调用 InsertCombineFeature 的候选参数组合。"""
     candidates = []
     # MainBody 参数是 typed IDispatch：Add/Common 需要传 Nothing，pywin32 早期绑定对
     # Python None 会报「类型不匹配」（-2147352571），先试空 DISPATCH 的 VARIANT。
@@ -143,59 +117,110 @@ def run(args, *,
     for m_label, m_arg in main_args:
         # 1) 官方 Object ToolVar 口径：VT_ARRAY|VT_DISPATCH
         try:
-            candidates.append(("%s+dispatch_array" % m_label, m_arg, _tool_variant(payload)))
+            candidates.append(("%s+dispatch_array" % m_label, m_arg,
+                               _tool_variant(payload)))
         except Exception as exc:  # noqa: BLE001
             attempts.append("%s+dispatch_array_build:%s" % (m_label, exc))
         # 2) 只有一个参与实体（Subtract 单个工具体）时，某些版本也接受直接传 IBody2
         if len(payload) == 1:
-            candidates.append(("%s+single_body" % m_label, m_arg, payload[0]["_body"]))
+            candidates.append(("%s+single_body" % m_label, m_arg,
+                               payload[0]["_body"]))
         # 3) 兜底：Python list（pywin32 在部分接口会自动转 SAFEARRAY）
-        candidates.append(("%s+py_list" % m_label, m_arg, [t["_body"] for t in payload]))
+        candidates.append(("%s+py_list" % m_label, m_arg,
+                           [t["_body"] for t in payload]))
+    return candidates
 
+
+def _try_direct_combine_calls(sw_com, doc, fm, operation, body_op, main_body,
+                              payload, before_feat_count, state, _feature_count,
+                              _tool_variant):
+    candidates = _build_combine_candidates(
+        operation, main_body, payload, sw_com, _tool_variant, state["attempts"])
     for label, m_arg, tool_arg in candidates:
-        if _try(label, m_arg, tool_arg):
+        if _try_combine_call(
+                sw_com, doc, fm, body_op, label, m_arg, tool_arg,
+                state, before_feat_count, _feature_count):
             break
+    return candidates
 
-    # 4) 选择集兜底：官方 Remarks 也支持 SelectByID2 选实体（主实体 mark=1 / 工具体 mark=2），
-    #    再 InsertCombineFeature(OperationType, Nothing, 空数组)。Add/Common 例子里全部用 mark=2。
-    if not made:
-        try:
-            sw_com._clear_selection(doc)
-            if operation == 1:
-                ok_any = sw_com.select_by_id2(doc, main["name"], "SOLIDBODY", False, 1)
-                for t in tool_dicts:
-                    ok_any = sw_com.select_by_id2(doc, t["name"], "SOLIDBODY", bool(ok_any), 2) or ok_any
-            else:
-                ok_any = False
-                for t in payload:
-                    ok_any = sw_com.select_by_id2(doc, t["name"], "SOLIDBODY", bool(ok_any), 2) or ok_any
-            attempts.append("select_by_id2->%s" % ("ok" if ok_any else "false"))
-            sel_mains = [("sel_null_dispatch", sw_com.empty_dispatch()),
-                         ("sel_py_none", None)]
-            try:
-                empty_arr = sw_com.com_array([], "dispatch")
-            except Exception:  # noqa: BLE001
-                empty_arr = ()
-            sel_tools = [("none", None), ("empty_array", empty_arr),
-                         ("empty_tuple", ()), ("empty_list", [])]
-            for sm_label, sm_arg in sel_mains:
-                for st_label, t_arg in sel_tools:
-                    if _try("%s+%s" % (sm_label, st_label), sm_arg, t_arg):
-                        break
-                if made:
-                    break
-        except Exception as exc:  # noqa: BLE001
-            attempts.append("select_path!%s: %s" % (type(exc).__name__, exc))
-        try:
-            sw_com._clear_selection(doc)
-        except Exception:  # noqa: BLE001
-            pass
 
+def _selection_tool_args(sw_com):
+    """选择集兜底可用的空 ToolVar 变体。"""
     try:
-        sw_com.rebuild(doc)
+        empty_arr = sw_com.com_array([], "dispatch")
     except Exception:  # noqa: BLE001
-        pass
+        empty_arr = ()
+    return [("none", None), ("empty_array", empty_arr),
+            ("empty_tuple", ()), ("empty_list", [])]
 
+
+def _select_combine_bodies(doc, operation, main, tool_dicts, payload, sw_com):
+    """按 Add/Subtract 规则用 SelectByID2 选主实体/工具体。"""
+    if operation == 1:
+        ok_any = sw_com.select_by_id2(doc, main["name"], "SOLIDBODY", False, 1)
+        for t in tool_dicts:
+            ok_any = sw_com.select_by_id2(
+                doc, t["name"], "SOLIDBODY", bool(ok_any), 2) or ok_any
+        return ok_any
+    ok_any = False
+    for t in payload:
+        ok_any = sw_com.select_by_id2(
+            doc, t["name"], "SOLIDBODY", bool(ok_any), 2) or ok_any
+    return ok_any
+
+
+def _try_selection_fallback(sw_com, doc, fm, operation, main, tool_dicts, payload,
+                            body_op, before_feat_count, state, _feature_count):
+    """4) 选择集兜底：SelectByID2 选实体后再以空数组调用 InsertCombineFeature。"""
+    try:
+        sw_com._clear_selection(doc)
+        ok_any = _select_combine_bodies(
+            doc, operation, main, tool_dicts, payload, sw_com)
+        state["attempts"].append("select_by_id2->%s" % ("ok" if ok_any else "false"))
+        sel_mains = [("sel_null_dispatch", sw_com.empty_dispatch()),
+                     ("sel_py_none", None)]
+        sel_tools = _selection_tool_args(sw_com)
+        for sm_label, sm_arg in sel_mains:
+            for st_label, t_arg in sel_tools:
+                if _try_combine_call(
+                        sw_com, doc, fm, body_op,
+                        "%s+%s" % (sm_label, st_label), sm_arg, t_arg,
+                        state, before_feat_count, _feature_count):
+                    break
+            if state["made"]:
+                break
+    except Exception as exc:  # noqa: BLE001
+        state["attempts"].append("select_path!%s: %s" % (type(exc).__name__, exc))
+    _clear_selection_quietly(doc, sw_com)
+
+
+def _insert_combine_feature(sw_com, doc, fm, operation, body_op, main, tool_dicts,
+                            payload, before_feat_count, _feature_count,
+                            _tool_variant):
+    """尝试所有参数/选择集路径创建 Combine 特征，返回调用状态。"""
+    state = {
+        "attempts": [],
+        "feat_result": None,
+        "call_error": None,
+        "made": False,
+    }
+    # Add/Common：MainBody=Nothing，全部参与实体都要进 ToolVar；
+    # Subtract：MainBody=被减实体，ToolVar 只放工具体。
+    main_body = main["_body"]
+
+    _try_direct_combine_calls(
+        sw_com, doc, fm, operation, body_op, main_body, payload,
+        before_feat_count, state, _feature_count, _tool_variant)
+    if not state["made"]:
+        _try_selection_fallback(
+            sw_com, doc, fm, operation, main, tool_dicts, payload, body_op,
+            before_feat_count, state, _feature_count)
+    return state
+
+
+def _resolve_created_feature(doc, before_feat_count, last_name0, feat_result,
+                             _last_feature, _feature_count):
+    """回读特征树，判断是否真的新增了 Combine 特征并补全返回对象。"""
     after_name, after_kind, after_feat = _last_feature(doc)
     after_feat_count = _feature_count(doc)
     created = False
@@ -211,26 +236,20 @@ def run(args, *,
                 feat_result = after_feat
             except Exception:  # noqa: BLE001
                 pass
+    return after_name, after_kind, after_feat, after_feat_count, created, feat_result
 
-    if not created:
-        raise sw_com.SwError(
-            "COMBINE_FAILED：InsertCombineFeature 未建出特征（operation=%s，主实体=%s，工具体=%s；"
-            "调用记录：%s%s）"
-            % (OP_LABELS.get(operation), main["name"], [t["name"] for t in tools],
-               " | ".join(attempts),
-               ("；最后异常：%s" % call_error) if call_error else ""))
 
-    # 生成后的实体与体积
-    feat_obj = feat_result or after_feat
-    feat_name = after_name
-    feat_kind = after_kind
+def _readback_feature_identity(sw_com, feat_obj, feat_name, feat_kind):
     if feat_obj is not None:
         try:
             feat_name = str(sw_com._value(feat_obj, "Name") or feat_name)
             feat_kind = str(sw_com._value(feat_obj, "GetTypeName2") or feat_kind)
         except Exception:  # noqa: BLE001
             pass
+    return feat_name, feat_kind
 
+
+def _readback_after_combine(doc, _doc_volume, _solid_bodies, log):
     after_volume = _doc_volume(doc)
     after_infos = []
     try:
@@ -238,8 +257,13 @@ def run(args, *,
     except Exception as exc:  # noqa: BLE001
         log("combine 回读实体失败：%s" % exc)
     after_body_count = len(after_infos) if after_infos else None
+    return after_volume, after_infos, after_body_count
 
-    tol = 1e-3
+
+def _evaluate_geometry_change(operation, before_body_count, before_volume,
+                              after_body_count, after_volume, after_infos,
+                              main, tools, feat_name, tol=1e-3):
+    """几何变化自检：返回 (d_vol, empty_result, no_change, empty_reason)。"""
     d_vol = None
     if before_volume is not None and after_volume is not None:
         d_vol = round(after_volume - before_volume, 3)
@@ -279,18 +303,27 @@ def run(args, *,
                     "主实体体积未减少（%.3f → %.3f mm³，工具体 %.3f mm³ 与主实体不相交，"
                     "SW 只是把工具体吃掉了）"
                     % (float(mvol), float(rvol), float(tools[0].get("volumeMm3") or 0.0)))
+    return d_vol, empty_result, no_change, empty_reason
 
-    if empty_result or no_change:
-        rolled = _rollback_feature(doc, feat_obj, feat_name)
-        if not empty_reason:
-            empty_reason = "几何没有变化（体积差 %s，实体数 %s→%s）" % (
-                d_vol, before_body_count, after_body_count)
-        raise sw_com.SwError(
-            "COMBINE_EMPTY：%s，已回滚特征 %s=%s（主实体=%s，工具体=%s，需要确保工具体与主实体相交/接触）"
-            % (empty_reason, feat_name or "?", "成功" if rolled else "未确认",
-               main["name"], [t["name"] for t in tools]))
 
-    # 音量范围警告（只报告不拦）
+def _rollback_empty_combine(doc, operation, empty_result, no_change, empty_reason,
+                            d_vol, before_body_count, after_body_count,
+                            feat_obj, feat_name, main, tools, sw_com,
+                            _rollback_feature):
+    if not (empty_result or no_change):
+        return
+    rolled = _rollback_feature(doc, feat_obj, feat_name)
+    if not empty_reason:
+        empty_reason = "几何没有变化（体积差 %s，实体数 %s→%s）" % (
+            d_vol, before_body_count, after_body_count)
+    raise sw_com.SwError(
+        "COMBINE_EMPTY：%s，已回滚特征 %s=%s（主实体=%s，工具体=%s，需要确保工具体与主实体相交/接触）"
+        % (empty_reason, feat_name or "?", "成功" if rolled else "未确认",
+           main["name"], [t["name"] for t in tools]))
+
+
+def _collect_volume_warnings(operation, main, tools, after_volume):
+    """音量范围警告（只报告不拦）。"""
     warnings = []
     main_vol = main.get("volumeMm3")
     tool_vols = [t.get("volumeMm3") for t in tools]
@@ -311,8 +344,10 @@ def run(args, *,
             if after_volume > cap + 1e-2:
                 warnings.append("Common 后体积 %.3f 大于输入最小体积 %.3f，结果可疑"
                                 % (after_volume, cap))
+    return warnings
 
-    # 可选改名
+
+def _rename_combine_feature(args, feat_obj, feat_name, sw_com, warnings):
     renamed = None
     new_name = args.get("name")
     if new_name:
@@ -323,20 +358,32 @@ def run(args, *,
                 feat_name = renamed
         except Exception as exc:  # noqa: BLE001
             warnings.append("特征改名失败：%s" % exc)
+    return renamed, feat_name
 
+
+def _public_body(info):
+    return {k: v for k, v in info.items() if k != "_body"}
+
+
+def _build_combine_response(operation, feat_name, feat_kind, main, tools,
+                            before_body_count, after_body_count, after_infos,
+                            before_volume, after_volume, d_vol,
+                            before_feat_count, after_feat_count, created,
+                            renamed, connectivity, warnings,
+                            op_keys, op_labels):
     out = {
         "ok": True,
         "op": "combine",
-        "operation": OP_KEYS.get(operation, str(operation)),
-        "operationLabel": OP_LABELS.get(operation),
+        "operation": op_keys.get(operation, str(operation)),
+        "operationLabel": op_labels.get(operation),
         "operationType": operation,
         "feature": feat_name,
         "featureType": feat_kind,
-        "mainBody": {k: v for k, v in main.items() if k != "_body"},
-        "toolBodies": [{k: v for k, v in t.items() if k != "_body"} for t in tools],
+        "mainBody": _public_body(main),
+        "toolBodies": [_public_body(t) for t in tools],
         "bodyCountBefore": before_body_count,
         "bodyCountAfter": after_body_count,
-        "bodiesAfter": [{k: v for k, v in x.items() if k != "_body"} for x in after_infos],
+        "bodiesAfter": [_public_body(x) for x in after_infos],
         "volumeBeforeMm3": before_volume,
         "volumeAfterMm3": after_volume,
         "volumeDeltaMm3": d_vol,
@@ -344,7 +391,7 @@ def run(args, *,
         "featureCountAfter": after_feat_count,
         "created": created,
         "message": "%s 完成：%s（%s），实体 %s→%s，体积 %s→%s mm³"
-                   % (OP_LABELS.get(operation), feat_name or "?", feat_kind or "?",
+                   % (op_labels.get(operation), feat_name or "?", feat_kind or "?",
                       before_body_count, after_body_count, before_volume, after_volume),
     }
     if renamed is not None:
@@ -355,3 +402,110 @@ def run(args, *,
         out["warning"] = "；".join(warnings)
         out["warnings"] = warnings
     return out
+
+
+def run(args, *,
+        BODY_OP_TYPES, OP_KEYS, OP_LABELS, _connectivity_error, _describe_bodies,
+        _doc_volume, _evaluate_connectivity, _feature_count, _last_feature,
+        _make_pair_checker, _op_type, _resolve_body, _rollback_feature, _solid_bodies, _sw,
+        _target_doc, _tool_variant, log, sw_com,):
+    """combine 主体；依赖由 ops_combine.py 入口注入以保持测试接缝。"""
+    args = args or {}
+    operation = _op_type(args)
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    if doc is None:
+        raise sw_com.SwError("NO_ACTIVE_DOC：没有目标文档；先打开或新建零件")
+    _ensure_part_doc(doc, sw_com)
+
+    infos = _solid_bodies(doc)
+    if len(infos) < 2:
+        raise sw_com.SwError(
+            "NEED_MULTI_BODY：布尔运算至少需要 2 个实体，当前只有 1 个（%s）。"
+            "先用不合并的拉伸/阵列等建出多实体" % _describe_bodies(infos))
+
+    main = _resolve_main_body(infos, args, _resolve_body)
+    tools = _resolve_tool_bodies(infos, args, main, _resolve_body, sw_com)
+    if not tools:
+        raise sw_com.SwError("NEED_TOOL_BODY：没有可用的工具体（文档里只有 1 个实体）")
+
+    # T50：写前连通性/相交预检（零改动）。Add 需全体按正体积重叠连通；
+    # Subtract/Common 需每个工具体与主实体正体积重叠。IModeler 不可用或
+    # 个别实体对无法判定时降级放行，不破坏原有 combine 路径。
+    connectivity = _run_connectivity_precheck(
+        sw, operation, main, tools, _evaluate_connectivity,
+        _make_pair_checker, _connectivity_error, log)
+
+    # 选实体前去掉残留选择集
+    _clear_selection_quietly(doc, sw_com)
+
+    before_feat_count = _feature_count(doc)
+    before_volume = _doc_volume(doc)
+    before_body_count = len(infos)
+    last_name0, last_kind0, _ = _last_feature(doc)
+
+    fm = sw_com._value(doc, "FeatureManager")
+    if fm is None:
+        raise sw_com.SwError("COM_NULL：取不到 FeatureManager")
+    tool_dicts = tools
+    body_op = BODY_OP_TYPES[operation]
+    # Add/Common：MainBody=Nothing，全部参与实体都要进 ToolVar；
+    # Subtract：MainBody=被减实体，ToolVar 只放工具体。
+    if operation == 1:
+        payload = tool_dicts
+    else:
+        payload = [main] + tool_dicts
+
+    state = _insert_combine_feature(
+        sw_com, doc, fm, operation, body_op, main, tool_dicts, payload,
+        before_feat_count, _feature_count, _tool_variant)
+
+    try:
+        sw_com.rebuild(doc)
+    except Exception:  # noqa: BLE001
+        pass
+
+    (after_name, after_kind, after_feat, after_feat_count,
+     created, feat_result) = _resolve_created_feature(
+        doc, before_feat_count, last_name0, state["feat_result"],
+        _last_feature, _feature_count)
+
+    if not created:
+        raise sw_com.SwError(
+            "COMBINE_FAILED：InsertCombineFeature 未建出特征（operation=%s，主实体=%s，工具体=%s；"
+            "调用记录：%s%s）"
+            % (OP_LABELS.get(operation), main["name"], [t["name"] for t in tools],
+               " | ".join(state["attempts"]),
+               ("；最后异常：%s" % state["call_error"]) if state["call_error"] else ""))
+
+    # 生成后的实体与体积
+    feat_obj = feat_result or after_feat
+    feat_name = after_name
+    feat_kind = after_kind
+    feat_name, feat_kind = _readback_feature_identity(
+        sw_com, feat_obj, feat_name, feat_kind)
+
+    after_volume, after_infos, after_body_count = _readback_after_combine(
+        doc, _doc_volume, _solid_bodies, log)
+
+    d_vol, empty_result, no_change, empty_reason = _evaluate_geometry_change(
+        operation, before_body_count, before_volume,
+        after_body_count, after_volume, after_infos,
+        main, tools, feat_name)
+    _rollback_empty_combine(
+        doc, operation, empty_result, no_change, empty_reason,
+        d_vol, before_body_count, after_body_count,
+        feat_obj, feat_name, main, tools, sw_com, _rollback_feature)
+
+    warnings = _collect_volume_warnings(operation, main, tools, after_volume)
+
+    # 可选改名
+    renamed, feat_name = _rename_combine_feature(
+        args, feat_obj, feat_name, sw_com, warnings)
+
+    return _build_combine_response(
+        operation, feat_name, feat_kind, main, tools,
+        before_body_count, after_body_count, after_infos,
+        before_volume, after_volume, d_vol,
+        before_feat_count, after_feat_count, created,
+        renamed, connectivity, warnings, OP_KEYS, OP_LABELS)
