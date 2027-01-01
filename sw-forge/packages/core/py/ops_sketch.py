@@ -52,6 +52,9 @@ import time
 
 import sw_com
 from sw_forge_runtime import _sw, _target_doc, log
+import sketch_offset_impl
+import sketch_convert_impl
+import sketch_mirror_impl
 
 MM = 0.001  # 米→毫米
 
@@ -347,124 +350,30 @@ def sketch_convert(args):
 
     判成功看 segmentsAfter - segmentsBefore > 0（SketchUseEdge3 没选中也返回 True）。
     """
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-    sm = doc.SketchManager
-    faces = _points(args.get("faces"), "faces")
-    edges = _points(args.get("edges"), "edges")
-    loops = str(args.get("loops") or "outer").strip().lower()
-    if loops not in ("outer", "inner", "all"):
-        raise sw_com.SwError("BAD_REQUEST：loops 只认 outer / inner / all")
-    if not faces and not edges:
-        raise sw_com.SwError("BAD_REQUEST：faces 或 edges 至少给一个（[x,y,z] mm 点列表）")
-    if loops == "inner" and not faces:
-        raise sw_com.SwError("BAD_REQUEST：loops=inner 要配合 faces（边没有内外环之分）")
-
-    active = _active_sketch(sm)
-    was_editing = active is not None
-    sketched = active
-    entered = created = False
-    created_on = ""
-    last_before = _last_feature_name(doc)
-    guard = _new_edit_guard("sketch_convert")
-
-    try:
-        if not was_editing:
-            sketch_arg = str(args.get("sketch") or "").strip()
-            face_pt = args.get("face_point_mm")
-            plane_arg = str(args.get("plane") or "").strip()
-            if sketch_arg:
-                sketched = _enter_existing(doc, sm, sketch_arg)
-                entered = True
-            elif face_pt not in (None, ""):
-                pt = _pt(face_pt, "face_point_mm")
-                sketched = _start_new_on_face(doc, sm, pt, args.get("face_normal"))
-                created = True
-                created_on = "face@(%.2f, %.2f, %.2f)" % (pt[0], pt[1], pt[2])
-            elif plane_arg:
-                sketched, pn = _start_new_on_plane(doc, sm, plane_arg)
-                created = True
-                created_on = pn
-            else:
-                raise sw_com.SwError(
-                    "NO_TARGET：当前不在草图编辑态。给 sketch（已有草图名）/ plane（front/top/right/基准面名）/ "
-                    "face_point_mm（实体面上开草图）之一起头")
-
-        sketched = _guard_editing(doc, sm, sketched, guard, "start")
-        before = len(_segments(sketched))
-        calls = []
-
-        if loops in ("outer", "all"):
-            sketched = _guard_editing(doc, sm, sketched, guard, "outer:select")
-            doc.ClearSelection2(True)
-            pf, mf = _pick_faces(doc, faces)
-            pe, me = _pick_edges(doc, edges, start_appended=bool(pf))
-            if not pf and not pe:
-                raise sw_com.SwError(
-                    "SELECT_FAILED：faces/edges 一个点都没选中（面点要落在实体面上、边点要落在边附近；"
-                    "草图编辑态下面点选只对与草图面平行/正对的面实测有效，垂直于草图面的面请改给 edges 逐边选）")
-            rv = _use_edge(sm, False, False)
-            calls.append({"innerLoops": False, "rv": rv, "faces": pf, "edges": pe,
-                          "missedFaces": mf, "missedEdges": me})
-
-        if loops in ("inner", "all") and faces:
-            # 只转内环：实测 InnerLoops=True 只出内环（外环要在上一趟已转），必须重新选面
-            sketched = _guard_editing(doc, sm, sketched, guard, "inner:select")
-            doc.ClearSelection2(True)
-            pf, mf = _pick_faces(doc, faces)
-            if pf:
-                rv = _use_edge(sm, False, True)
-                calls.append({"innerLoops": True, "rv": rv, "faces": pf, "missedFaces": mf})
-            elif loops == "inner":
-                raise sw_com.SwError(
-                    "SELECT_FAILED：faces 一个点都没选中（面点要落在实体面上；草图编辑态下只对与草图面平行/正对的面实测有效）")
-
-        sketched = _guard_editing(doc, sm, sketched, guard, "afterUseEdge")
-        after_segs = _segments(sketched)
-        after = len(after_segs)
-        added = after - before
-        if added <= 0:
-            raise sw_com.SwError(
-                "CONVERT_EMPTY：SketchUseEdge3 返回 %s 但草图段数没变（%d）。常见原因：面/边点选偏了、"
-                "loops=inner 但该面没有内环、或面与草图面不平行（草图态下点选不到）。"
-                % ([c.get("rv") for c in calls], before))
-
-        sk_name = _sketch_name(sketched, args.get("sketch"))
-        keep_editing = was_editing if args.get("edit") is None else bool(args.get("edit"))
-        if not keep_editing:
-            _leave_if_editing(sm)
-            if created:
-                got = _last_feature_name(doc)
-                if got and got != last_before:
-                    sk_name = got
-
-        first = calls[0] if calls else {}
-        still = _active_sketch(sm) is not None
-        return {
-            "op": "sketch_convert",
-            "sketch": sk_name,
-            "loops": loops,
-            "facesPicked": first.get("faces", 0),
-            "edgesPicked": first.get("edges", 0),
-            "missedFaces": first.get("missedFaces", []),
-            "missedEdges": first.get("missedEdges", []),
-            "calls": calls,
-            "segmentsBefore": before,
-            "segmentsAfter": after,
-            "added": added,
-            "lengthAfterMm": _total_length_mm(after_segs),
-            "enteredSketch": entered,
-            "createdSketch": created,
-            "createdOn": created_on,
-            "stillEditing": still,
-            "editGuard": guard,
-        }
-    except Exception:
-        if not was_editing:
-            _leave_if_editing(sm)
-            if created:
-                _discard_new(doc, last_before)
-        raise
+    return sketch_convert_impl.run(
+        args,
+        _active_sketch=_active_sketch,
+        _discard_new=_discard_new,
+        _enter_existing=_enter_existing,
+        _guard_editing=_guard_editing,
+        _last_feature_name=_last_feature_name,
+        _leave_if_editing=_leave_if_editing,
+        _new_edit_guard=_new_edit_guard,
+        _pick_edges=_pick_edges,
+        _pick_faces=_pick_faces,
+        _points=_points,
+        _pt=_pt,
+        _segments=_segments,
+        _sketch_name=_sketch_name,
+        _start_new_on_face=_start_new_on_face,
+        _start_new_on_plane=_start_new_on_plane,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        _total_length_mm=_total_length_mm,
+        _use_edge=_use_edge,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=0b4c9a45 impl=packages/core/py/sketch_convert_impl.py=4c2174ac deps=e5cb60e4
 
 
 # ------------------------------------------------------------ op: sketch_offset
@@ -489,127 +398,26 @@ def sketch_offset(args):
     判成功看 added > 0（空选时 SketchOffset2 返回 False 且不建段）。
     新段插在 GetSketchSegments 列表前面，别按序号认新旧。
     """
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-    sm = doc.SketchManager
-
-    dist_raw = args.get("distance", args.get("distance_mm"))
-    if dist_raw in (None, ""):
-        raise sw_com.SwError("BAD_REQUEST：缺少 distance（等距距离 mm）")
-    try:
-        distance = float(dist_raw)
-    except Exception:
-        raise sw_com.SwError("BAD_REQUEST：distance 要是数字（mm）")
-    if abs(distance) < 1e-9:
-        raise sw_com.SwError("BAD_REQUEST：distance 不能为 0")
-    if bool(args.get("flip", False)):
-        distance = -distance
-    both = bool(args.get("both", False))
-    chain = bool(args.get("chain", True))
-    try:
-        cap = int(args.get("cap", 0))
-    except Exception:
-        raise sw_com.SwError("BAD_REQUEST：cap 只认 0（不封口）/ 1（圆弧帽）/ 2（直线帽）")
-    if cap not in (0, 1, 2):
-        raise sw_com.SwError("BAD_REQUEST：cap 只认 0（不封口）/ 1（圆弧帽）/ 2（直线帽）")
-    make_const = bool(args.get("make_construction", False))
-    add_dims = bool(args.get("add_dimensions", False))
-
-    active = _active_sketch(sm)
-    was_editing = active is not None
-    sketched = active
-    entered = False
-    last_before = _last_feature_name(doc)
-    guard = _new_edit_guard("sketch_offset")
-
-    try:
-        if not was_editing:
-            name = str(args.get("sketch") or "").strip()
-            if not name:
-                raise sw_com.SwError("NO_TARGET：当前不在草图编辑态，给 sketch（草图名）")
-            sketched = _enter_existing(doc, sm, name)
-            entered = True
-
-        sketched = _guard_editing(doc, sm, sketched, guard, "start")
-        segs = _segments(sketched)
-        if not segs:
-            raise sw_com.SwError("NO_SKETCH：草图里没有图元，没东西可等距")
-
-        wanted = args.get("segments")
-        if wanted:
-            if not isinstance(wanted, (list, tuple)):
-                raise sw_com.SwError("BAD_REQUEST：segments 要给 1 起的序号数组")
-            idxs = []
-            for item in wanted:
-                if isinstance(item, int) or (isinstance(item, str) and item.strip().isdigit()):
-                    i = int(item)
-                    if 1 <= i <= len(segs):
-                        idxs.append(i)
-                    else:
-                        raise sw_com.SwError("BAD_REQUEST：segments 序号 %s 超出 1..%d" % (item, len(segs)))
-                else:
-                    raise sw_com.SwError("BAD_REQUEST：segments 只认 1 起的序号（草图段没有稳定名字）")
-            if not idxs:
-                raise sw_com.SwError("BAD_REQUEST：segments 是空的")
-            targets = [segs[i - 1] for i in idxs]
-        else:
-            targets = [s for s in segs if not _is_construction(s)]
-        if not targets:
-            raise sw_com.SwError("NO_ENTITY：草图里只有构造线，没有可等距的图元（用 segments 指定序号）")
-
-        sketched = _guard_editing(doc, sm, sketched, guard, "beforeSelect")
-        doc.ClearSelection2(True)
-        picked = sum(1 for s in targets if _select_seg(s, True))
-        if picked <= 0:
-            raise sw_com.SwError("SELECT_FAILED：要等距的图元一个都没选中")
-
-        before = len(segs)
-        len_before = _total_length_mm(segs)
-        try:
-            rv = bool(sm.SketchOffset2(distance * MM, both, chain, cap, int(make_const), add_dims))
-        except Exception as exc:  # noqa: BLE001
-            raise sw_com.SwError("COM_ERROR：SketchOffset2 调用失败（%s）" % exc)
-        time.sleep(0.15)
-        sketched = _guard_editing(doc, sm, sketched, guard, "afterOffset")
-        after_segs = _segments(sketched)
-        after = len(after_segs)
-        added = after - before
-        if added <= 0:
-            raise sw_com.SwError(
-                "OFFSET_EMPTY：SketchOffset2 返回 %s 但草图段数没变（%d）。%s"
-                % (rv, before,
-                   "可能距离过大导致退化/自交，或方向不对" if rv
-                   else "SW 没接受这次选择集（空选时它也返回 False）"))
-
-        sk_name = _sketch_name(sketched, args.get("sketch"))
-        len_after = _total_length_mm(after_segs)
-        keep_editing = was_editing if args.get("edit") is None else bool(args.get("edit"))
-        if not keep_editing:
-            _leave_if_editing(sm)
-        still = _active_sketch(sm) is not None
-        return {
-            "op": "sketch_offset",
-            "sketch": sk_name,
-            "distance": round(distance, 4),
-            "both": both,
-            "chain": chain,
-            "cap": cap,
-            "makeConstruction": make_const,
-            "addDimensions": add_dims,
-            "sourceSegments": picked,
-            "segmentsBefore": before,
-            "segmentsAfter": after,
-            "added": added,
-            "lengthBeforeMm": len_before,
-            "lengthAfterMm": len_after,
-            "enteredSketch": entered,
-            "stillEditing": still,
-            "editGuard": guard,
-        }
-    except Exception:
-        if not was_editing:
-            _leave_if_editing(sm)
-        raise
+    return sketch_offset_impl.run(
+        args,
+        MM=MM,
+        _active_sketch=_active_sketch,
+        _enter_existing=_enter_existing,
+        _guard_editing=_guard_editing,
+        _is_construction=_is_construction,
+        _last_feature_name=_last_feature_name,
+        _leave_if_editing=_leave_if_editing,
+        _new_edit_guard=_new_edit_guard,
+        _segments=_segments,
+        _select_seg=_select_seg,
+        _sketch_name=_sketch_name,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        _total_length_mm=_total_length_mm,
+        sw_com=sw_com,
+        time=time,
+    )
+    # 2027-01-01 已进行优化 fp=8a439d0b impl=packages/core/py/sketch_offset_impl.py=ee1bfceb deps=790c02af
 
 
 # ------------------------------------------------------------ op: sketch_mirror
@@ -626,103 +434,22 @@ def sketch_mirror(args):
     注意：镜像产生的新实体是 SW 自己加的，本函数不返回它们的坐标；
     要核对数量就对比 entities 前后。
     """
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-
-    sm = doc.SketchManager
-    sk = _active_sketch(sm)
-    sketch_name = str(args.get("sketch") or "").strip()
-    entered = False
-    if sk is None:
-        if not sketch_name:
-            raise sw_com.SwError(
-                "NO_SKETCH：当前不在草图编辑状态，给 sketch 参数指定草图名")
-        sk = _enter_existing(doc, sm, sketch_name)
-        entered = True
-    guard = _new_edit_guard("sketch_mirror")
-    sk = _guard_editing(doc, sm, sk, guard, "start")
-    sketch_name = _sketch_name(sk, sketch_name)
-
-    segs = _segments(sk)
-    if not segs:
-        raise sw_com.SwError("NO_SKETCH：草图里没有图元")
-
-    constructions = [s for s in segs if _is_construction(s)]
-    if not constructions:
-        raise sw_com.SwError(
-            "NO_MIRROR_LINE：草图里没有构造线/中心线，镜像需要一条轴线")
-
-    # 镜像线
-    about = args.get("about")
-    if about in (None, ""):
-        line = constructions[0]
-        line_tag = "第 %d 条构造线（默认）" % (segs.index(line) + 1)
-    else:
-        if isinstance(about, int) or (isinstance(about, str) and about.isdigit()):
-            idx = int(about) - 1
-            if idx < 0 or idx >= len(segs):
-                raise sw_com.SwError("BAD_REQUEST：about 序号 %s 超出草图实体范围 1..%d"
-                                     % (about, len(segs)))
-            line = segs[idx]
-            line_tag = "第 %s 条" % about
-        else:
-            picked = [s for s in segs if str(_seg_name(s)) == str(about)]
-            if not picked:
-                raise sw_com.SwError("NO_MIRROR_LINE：找不到名为 %r 的草图实体" % about)
-            line = picked[0]
-            line_tag = str(about)
-
-    # 要镜像的图元
-    wanted = args.get("entities")
-    if wanted:
-        targets = []
-        for item in list(wanted):
-            if isinstance(item, int) or (isinstance(item, str) and item.isdigit()):
-                idx = int(item) - 1
-                if 0 <= idx < len(segs):
-                    targets.append(segs[idx])
-            else:
-                for s in segs:
-                    if str(_seg_name(s)) == str(item):
-                        targets.append(s)
-                        break
-        if not targets:
-            raise sw_com.SwError("BAD_REQUEST：entities 一个都没匹配上草图实体")
-    else:
-        targets = [s for s in segs if not _is_construction(s)]
-
-    if not targets:
-        raise sw_com.SwError("NO_ENTITY：草图里只有构造线，没有可镜像的图元")
-
-    sk = _guard_editing(doc, sm, sk, guard, "beforeMirror")
-    doc.ClearSelection2(True)
-    picked = sum(1 for s in targets if _select_seg(s, True))
-    line_sel = _select_seg(line, True)
-    if not line_sel:
-        raise sw_com.SwError("SELECT_FAILED：镜像线没选中（%s）" % line_tag)
-    if picked <= 0:
-        raise sw_com.SwError("SELECT_FAILED：要镜像的图元一个都没选中")
-
-    before = len(segs)
-    doc.SketchMirror()  # 零参数，靠选择集
-    sk = _guard_editing(doc, sm, sk, guard, "afterMirror")
-    after = len(_segments(sk))
-
-    if not bool(args.get("edit", True)):
-        doc.SketchManager.InsertSketch(True)  # 退出草图
-        entered = entered  # 只是显式记录，退出与否都算完
-
-    return {
-        "sketch": _sketch_name(sk, sketch_name or "活动草图"),
-        "mirrorAbout": line_tag,
-        "mirroredEntities": picked,
-        "segmentsBefore": before,
-        "segmentsAfter": after,
-        "added": after - before,
-        "enteredSketch": entered,
-        "stillEditing": bool(sw_com._value(doc.SketchManager, "ActiveSketch")),
-        "editGuard": guard,
-    }
+    return sketch_mirror_impl.run(
+        args,
+        _active_sketch=_active_sketch,
+        _enter_existing=_enter_existing,
+        _guard_editing=_guard_editing,
+        _is_construction=_is_construction,
+        _new_edit_guard=_new_edit_guard,
+        _seg_name=_seg_name,
+        _segments=_segments,
+        _select_seg=_select_seg,
+        _sketch_name=_sketch_name,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=da94b067 impl=packages/core/py/sketch_mirror_impl.py=c842ec40 deps=a56bf84d
 
 
 OPS = {

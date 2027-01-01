@@ -46,6 +46,8 @@ import draft_impl
 import split_line_impl
 import feat_flex_impl
 import feat_move_body_impl
+import feat_helix_impl
+import list_edges_impl
 
 try:  # T30：筋材料侧预检要用 core 的射线采样（同仓 core/py 在 sys.path 上）
     import sw_feature as _sw_feature
@@ -2422,96 +2424,20 @@ def list_edges(args):
     边的 `mid_mm` 取曲线参数区间中点的真实位置（Evaluate2），圆弧落点在弧上，
     不再是两端点弦中点；直线与圆弧一致。
     """
-    doc = _target_doc(_sw(args), args)
-    raw_kind = str(args.get("kind") or "edges").strip().lower()
-    if raw_kind not in ("edge", "edges", "face", "faces", "both", "all"):
-        raise sw_com.SwError("BAD_REQUEST：kind 只能是 edges/faces/both（收到 %r）" % raw_kind)
-    want_edges = raw_kind in ("edge", "edges", "both", "all")
-    want_faces = raw_kind in ("face", "faces", "both", "all")
-    if _list_bool(args.get("include_faces"), False) or _list_bool(args.get("faces"), False):
-        want_faces = True
-    if not want_edges and not want_faces:
-        want_edges = True
-    body_filter = args.get("body_index")
-    if body_filter in (None, ""):
-        body_idx = None
-    else:
-        try:
-            body_idx = int(body_filter)
-        except Exception:  # noqa: BLE001
-            raise sw_com.SwError("BAD_REQUEST：body_index 必须是整数")
-    limit = 0
-    if args.get("limit") not in (None, ""):
-        try:
-            limit = int(args.get("limit"))
-        except Exception:  # noqa: BLE001
-            raise sw_com.SwError("BAD_REQUEST：limit 必须是整数")
-        if limit < 0:
-            raise sw_com.SwError("BAD_REQUEST：limit 不能为负")
-    want_persist = _list_bool(
-        args.get("include_persist_ref", args.get("includePersistRef")), False)
-    bodies = _probe_bodies(doc)
-    edges_out, faces_out, errors = [], [], []
-    for bi, body in enumerate(bodies):
-        if body_idx is not None and bi != body_idx:
-            continue
-        if want_edges:
-            try:
-                edges = list(sw_com._value(body, "GetEdges") or [])
-            except Exception as exc:  # noqa: BLE001
-                edges = []
-                errors.append("体 %d 读取边线失败：%s" % (bi, exc))
-            for ei, edge in enumerate(edges):
-                info = {
-                    "kind": "edge",
-                    "index": len(edges_out),
-                    "body_index": bi,
-                    "edge_index": ei,
-                }
-                _enrich_edge_info(edge, info)
-                if want_persist:
-                    pref = _encode_persist_ref(_edge_persist_ref_bytes(doc, edge))
-                    if pref:
-                        info["persist_ref"] = pref
-                if info.get("curve_type") == "line" and info.get("start_mm") and info.get("end_mm"):
-                    d = [info["end_mm"][i] - info["start_mm"][i] for i in range(3)]
-                    n = math.sqrt(sum(v * v for v in d))
-                    if n > 1e-12:
-                        info["direction"] = [round(v / n, 6) for v in d]
-                edges_out.append(info)
-        if want_faces:
-            try:
-                faces = list(sw_com._value(body, "GetFaces") or [])
-            except Exception as exc:  # noqa: BLE001
-                faces = []
-                errors.append("体 %d 读取面失败：%s" % (bi, exc))
-            for fi, face in enumerate(faces):
-                info = {
-                    "kind": "face",
-                    "index": len(faces_out),
-                    "body_index": bi,
-                    "face_index": fi,
-                }
-                _enrich_face_info(face, info)
-                faces_out.append(info)
-    out = {
-        "ok": True,
-        "op": "list_edges",
-        "bodyCount": len(bodies),
-        "edgeCount": len(edges_out),
-        "faceCount": len(faces_out),
-        "edges": edges_out[:limit] if limit else edges_out,
-        "faces": faces_out[:limit] if limit else faces_out,
-    }
-    if limit:
-        out["truncated"] = bool(len(edges_out) > limit or len(faces_out) > limit)
-    if errors:
-        out["errors"] = errors
-    if not bodies:
-        out["note"] = "活动文档没有可枚举的实体（确认是零件且有实体）"
-    elif want_edges and not edges_out:
-        out["note"] = "实体上没有可枚举的边线"
-    return out
+    return list_edges_impl.run(
+        args,
+        _edge_persist_ref_bytes=_edge_persist_ref_bytes,
+        _encode_persist_ref=_encode_persist_ref,
+        _enrich_edge_info=_enrich_edge_info,
+        _enrich_face_info=_enrich_face_info,
+        _list_bool=_list_bool,
+        _probe_bodies=_probe_bodies,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        math=math,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=8da19a24 impl=packages/feature/py/list_edges_impl.py=0ff68e0d deps=2214d2e5
 
 
 # ------------------------------------------------------------ 操作：pick
@@ -3282,94 +3208,20 @@ def feat_helix(args):
        还会把本特征重解成默认值）。要左右对称请走「草图内 转换实体引用 +
        镜像实体」，见 `docs/关于紧箍咒的经验总结报告.md`。
     """
-    doc = _target_doc(_sw(args), args)
-    height_type = int(args.get("height_type", 0))
-    if height_type not in HELIX_HEIGHT_TYPES:
-        raise sw_com.SwError("BAD_REQUEST：height_type 只认 0/1/2/3（0=螺距+圈数, 1=高度+圈数, "
-                             "2=高度+螺距, 3=涡状线）（%r）" % (height_type,))
-
-    height_m, pitch_m, rev = _helix_numbers(
-        args.get("height_mm"), args.get("pitch_mm"), args.get("revolutions"), height_type)
-
-    diameter_mm = args.get("diameter_mm")
-    plane = str(args.get("plane") or "front")
-    sketch_name = args.get("sketch")
-    start_mm = None
-
-    if diameter_mm not in (None, ""):
-        d = float(diameter_mm)
-        if d <= 0:
-            raise sw_com.SwError("BAD_REQUEST：diameter_mm 必须 > 0")
-        sk = sw_com.sketch(doc, on=plane, entities=[
-            {"type": "circle", "center": [0, 0], "radius": d / 2.0}])
-        sketch_name = sk["name"]
-        # 螺旋线从草图 X 轴（起始角 0）那个点长起——算出它的模型坐标，
-        # 下一步 `sw_forge_ref_plane(curve=…, point=startPointMm)` 正好要这个点。
-        if sk.get("transform"):
-            try:
-                start_mm = sw_com._sketch_to_model(
-                    sk["transform"], [[d / 2.0, 0.0, 0.0]])[0]
-            except Exception:  # noqa: BLE001
-                start_mm = None
-    if not sketch_name:
-        raise sw_com.SwError("BAD_REQUEST：给 sketch（已有草图名）或 diameter_mm（自建圆草图）")
-
-    # before 必须在选草图之前读（选完之后读树会阻塞）。
-    before = set(n for n, _k, _f in sw_com.tree_items(doc))
-
-    if not _select_sketch(doc, sketch_name):
-        raise sw_com.SwError("SELECT_FAILED：选不上草图 %s" % sketch_name)
-
-    taper_deg = float(args.get("taper_angle_deg") or 0.0)
-    start_deg = float(args.get("start_angle_deg") or 0.0)
-    taper_on = bool(taper_deg) or bool(args.get("taper_outward")) or bool(args.get("taper_inward"))
-    try:
-        r = doc.InsertHelix(
-            bool(args.get("reversed", False)),
-            bool(args.get("clockwise", False)),
-            taper_on,                                   # Tapered：是否带锥度
-            bool(args.get("taper_outward", False)),      # Outward：锥度朝外
-            height_type, height_m, pitch_m, rev,
-            math.radians(taper_deg),                     # TaperAngle
-            math.radians(start_deg))                     # StartAngle
-    except Exception as exc:  # noqa: BLE001
-        raise sw_com.SwError("HELIX_FAILED：InsertHelix 抛异常 %s" % exc)
-
-    # 调用后先清选择集，再读树——避免选择集挂树上导致读树阻塞。
-    _clear_selection(doc)
-
-    new_items = [(n, k) for n, k, _f in sw_com.tree_items(doc) if n not in before]
-    name = ""
-    kind = ""
-    for n, k in new_items:
-        if "螺旋线" in n or (k or "").lower().endswith("helix"):
-            name, kind = n, k
-            break
-    if not name:
-        raise sw_com.SwError(
-            "HELIX_FAILED：InsertHelix 返回 %r，但特征树里没看到螺旋线特征（新增 %s）"
-            % (r, [n for n, _k in new_items]))
-
-    return {
-        "ok": True,
-        "op": "helix",
-        "sketch": sketch_name,
-        "heightMm": round(height_m / MM, 6),
-        "pitchMm": round(pitch_m / MM, 6),
-        "revolutions": round(rev, 6),
-        "heightType": height_type,
-        "heightTypeName": HELIX_HEIGHT_TYPES[height_type],
-        "clockwise": bool(args.get("clockwise", False)),
-        "taperAngleDeg": taper_deg,
-        "startAngleDeg": start_deg,
-        "feature": name,
-        "featureType": kind,
-        "startPointMm": [round(v, 6) for v in start_mm] if start_mm else None,
-        "partBoxMm": _part_box_mm(doc),
-        "message": "螺旋线 %s 已建：高 %s mm，螺距 %s mm，%s 圈（%s）"
-                   % (name, round(height_m / MM, 4), round(pitch_m / MM, 4),
-                      round(rev, 4), HELIX_HEIGHT_TYPES[height_type]),
-    }
+    return feat_helix_impl.run(
+        args,
+        HELIX_HEIGHT_TYPES=HELIX_HEIGHT_TYPES,
+        MM=MM,
+        _clear_selection=_clear_selection,
+        _helix_numbers=_helix_numbers,
+        _part_box_mm=_part_box_mm,
+        _select_sketch=_select_sketch,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        math=math,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=bd583441 impl=packages/feature/py/feat_helix_impl.py=ee7545d9 deps=84b0edb3
 
 
 # ------------------------------------------------------------ 操作：特征编辑

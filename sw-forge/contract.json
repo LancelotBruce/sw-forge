@@ -3634,7 +3634,7 @@
   "shLayer": {
     "source": "packages/core/py/sh_layer_map.py",
     "counts": {
-      "generic": 61,
+      "generic": 91,
       "business": 22,
       "data": 8,
       "pkgInit": 1,
@@ -3665,6 +3665,16 @@
         "name": "body_probe",
         "category": "generic",
         "note": "实体几何探针"
+      },
+      {
+        "name": "bom_impl",
+        "category": "generic",
+        "note": "bom 物料明细编排（按流程拆分）"
+      },
+      {
+        "name": "bug_report_impl",
+        "category": "generic",
+        "note": "bug_report 本地 Bug 报告编排（按流程拆分）"
       },
       {
         "name": "build_impl",
@@ -3702,6 +3712,11 @@
         "note": "combine 实体合并编排（按流程拆分）"
       },
       {
+        "name": "cosmetic_thread_impl",
+        "category": "generic",
+        "note": "feat_cosmetic_thread 装饰螺纹编排（按流程拆分）"
+      },
+      {
         "name": "delete_impl",
         "category": "generic",
         "note": "feat_delete 删除编排（按流程拆分）"
@@ -3737,6 +3752,11 @@
         "note": "DFM 规则集"
       },
       {
+        "name": "diag_tint_impl",
+        "category": "generic",
+        "note": "diag_tint 颜色诊断编排（按流程拆分）"
+      },
+      {
         "name": "display_names",
         "category": "generic",
         "note": "稳定契约键与中文展示名分层映射"
@@ -3745,6 +3765,11 @@
         "name": "doc_close_impl",
         "category": "generic",
         "note": "close 文档关闭编排（按流程拆分）"
+      },
+      {
+        "name": "doc_delete_impl",
+        "category": "generic",
+        "note": "delete 文档删除编排（按流程拆分）"
       },
       {
         "name": "doc_guard",
@@ -3837,9 +3862,24 @@
         "note": "图纸结构差异比对"
       },
       {
+        "name": "drawing_tech_requirements_impl",
+        "category": "generic",
+        "note": "drawing_tech_requirements 技术要求块编排（按流程拆分）"
+      },
+      {
         "name": "drawing_tech_template",
         "category": "data",
         "note": "技术要求模板/尺寸链纯离线规则（零 COM）"
+      },
+      {
+        "name": "dwg_bom_impl",
+        "category": "generic",
+        "note": "dwg_bom 工程图明细表编排（按流程拆分）"
+      },
+      {
+        "name": "dwg_detail_view_impl",
+        "category": "generic",
+        "note": "drawing_detail_view 局部放大视图编排（按流程拆分）"
       },
       {
         "name": "dxf_svg",
@@ -3857,9 +3897,29 @@
         "note": "导出打包（PackAndGo 收口）"
       },
       {
+        "name": "feat_flex_impl",
+        "category": "generic",
+        "note": "feat_flex 柔性特征编排（按流程拆分）"
+      },
+      {
+        "name": "feat_helix_impl",
+        "category": "generic",
+        "note": "feat_helix 螺旋线编排（按流程拆分）"
+      },
+      {
+        "name": "feat_move_body_impl",
+        "category": "generic",
+        "note": "feat_move_body 实体移动编排（按流程拆分）"
+      },
+      {
         "name": "feature_edit_impl",
         "category": "generic",
         "note": "feat_edit 统一特征编辑编排（按流程拆分）"
+      },
+      {
+        "name": "file_folder_impl",
+        "category": "generic",
+        "note": "file_folder 文件目录编排（按流程拆分）"
       },
       {
         "name": "fillet_impl",
@@ -3902,6 +3962,11 @@
         "note": "几何指纹"
       },
       {
+        "name": "health_check_impl",
+        "category": "generic",
+        "note": "health_check 健康检查编排（按流程拆分）"
+      },
+      {
         "name": "health_checks",
         "category": "generic",
         "note": "环境与底座自检"
@@ -3912,9 +3977,34 @@
         "note": "孔特征验收判定"
       },
       {
+        "name": "hole_std_impl",
+        "category": "generic",
+        "note": "hole_std 标准孔编排（按流程拆分）"
+      },
+      {
         "name": "hole_wizard_impl",
         "category": "generic",
         "note": "hole_wizard 异型孔向导编排（按流程拆分）"
+      },
+      {
+        "name": "import_step_impl",
+        "category": "generic",
+        "note": "import_step STEP 导入编排（按流程拆分）"
+      },
+      {
+        "name": "list_edges_impl",
+        "category": "generic",
+        "note": "list_edges 边列表查询编排（按流程拆分）"
+      },
+      {
+        "name": "lookup_api_impl",
+        "category": "generic",
+        "note": "lookup_api API 查询编排（按流程拆分）"
+      },
+      {
+        "name": "material_impl",
+        "category": "generic",
+        "note": "material 材料查询编排（按流程拆分）"
       },
       {
         "name": "mesh_geom",
@@ -3930,6 +4020,11 @@
         "name": "mesh_repair",
         "category": "generic",
         "note": "网格修补"
+      },
+      {
+        "name": "mesh_repair_impl",
+        "category": "generic",
+        "note": "mesh_repair 网格修复编排（按流程拆分）"
       },
       {
         "name": "mesh_tooth_impl",
@@ -3987,6 +4082,11 @@
         "note": "事件录制"
       },
       {
+        "name": "recover_impl",
+        "category": "generic",
+        "note": "recover 恢复编排（按流程拆分）"
+      },
+      {
         "name": "recovery_policy",
         "category": "generic",
         "note": "失败恢复策略"
@@ -3997,9 +4097,19 @@
         "note": "参考几何分析"
       },
       {
+        "name": "ref_overlay_impl",
+        "category": "generic",
+        "note": "ref_overlay 参考图叠加编排（按流程拆分）"
+      },
+      {
         "name": "ref_trace_impl",
         "category": "generic",
         "note": "ref_trace 参考图追踪编排（按流程拆分）"
+      },
+      {
+        "name": "reference_check_impl",
+        "category": "generic",
+        "note": "reference_check 参考检查编排（按流程拆分）"
       },
       {
         "name": "rib_impl",
@@ -4017,6 +4127,11 @@
         "note": "选择集护栏"
       },
       {
+        "name": "selftest_impl",
+        "category": "generic",
+        "note": "selftest 自检编排（按流程拆分）"
+      },
+      {
         "name": "semantic_select",
         "category": "generic",
         "note": "语义选择"
@@ -4032,6 +4147,16 @@
         "note": "视图截图"
       },
       {
+        "name": "sketch_cleanup_impl",
+        "category": "generic",
+        "note": "sketch_cleanup 草图清理编排（按流程拆分）"
+      },
+      {
+        "name": "sketch_convert_impl",
+        "category": "generic",
+        "note": "sketch_convert 转换实体引用编排（按流程拆分）"
+      },
+      {
         "name": "sketch_face_impl",
         "category": "generic",
         "note": "sketch_face 实体面草图编排（按流程拆分）"
@@ -4045,6 +4170,16 @@
         "name": "sketch_info_impl",
         "category": "generic",
         "note": "sketch_info 草图只读回读编排（按流程拆分）"
+      },
+      {
+        "name": "sketch_mirror_impl",
+        "category": "generic",
+        "note": "sketch_mirror 草图实体镜像编排（按流程拆分）"
+      },
+      {
+        "name": "sketch_offset_impl",
+        "category": "generic",
+        "note": "sketch_offset 等距实体编排（按流程拆分）"
       },
       {
         "name": "spatial",
@@ -4067,9 +4202,24 @@
         "note": "支持等级表"
       },
       {
+        "name": "surf_fill_impl",
+        "category": "generic",
+        "note": "surf_fill 曲面填充编排（按流程拆分）"
+      },
+      {
+        "name": "surf_trim_impl",
+        "category": "generic",
+        "note": "surf_trim 曲面裁剪编排（按流程拆分）"
+      },
+      {
         "name": "template_cache",
         "category": "generic",
         "note": "原生模板缓存键/清单/LRU 与槽位校验"
+      },
+      {
+        "name": "template_reverse_impl",
+        "category": "generic",
+        "note": "template_reverse 模板逆向编排（按流程拆分）"
       },
       {
         "name": "tolerance_spec",
