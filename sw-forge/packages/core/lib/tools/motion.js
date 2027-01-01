@@ -39,7 +39,7 @@ export function makeMotionTools({ call }) {
   const motion = defineTool({
     name: 'sw_forge_motion',
     description:
-      'SOLIDWORKS 运动算例（Motion Study/装配动画）：列算例、新建算例、切换 Animation/Basic Motion/Motion Analysis（set_study_type 或 create.analysis=true）、配置时长/帧率/循环/改名（set_config）、加旋转/恒速或插值线性/旋转马达、修改已有马达方向/转速/名称（set_motor）、计算、单/多组件采样结果、校验、播放/停止、导出 AVI、结果矩阵回放抓帧（capture_frames）、H.264 MP4 导出（export_video）、由分段轨迹生成同步双马达数据曲线（build_profiles，无需 SW）。插值马达支持 profile_csv/profile_points；Motion Analysis 不支持 SetFrameRate 时用 duration/play_mode 并以 results 采样。',
+      'SOLIDWORKS 运动算例（Motion Study/装配动画）：列算例、新建算例、切换 Animation/Basic Motion/Motion Analysis（set_study_type 或 create.analysis=true）、配置时长/帧率/循环/改名（set_config）、加旋转/线性马达（motion_mode=constant 恒速、distance 距离、oscillating 振荡、interpolated 插值数据曲线）、修改已有马达方向/转速/名称（set_motor）、计算、单/多组件采样结果、校验、播放/停止、导出 AVI、结果矩阵回放抓帧（capture_frames）、H.264 MP4 导出（export_video）、由分段轨迹生成同步双马达数据曲线（build_profiles，无需 SW）。距离/振荡马达支持旋转与线性：旋转位移用 displacement_deg（内部换算 rad），线性位移用 displacement_mm（内部换算 m）；SW2025 实测 DistanceMotor/OscillatingMotor 原生按 rad/m 生效，振荡波形为 0→位移→0 且无相位 API。Motion Analysis 不支持 SetFrameRate 时用 duration/play_mode 并以 results 采样。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -56,7 +56,7 @@ export function makeMotionTools({ call }) {
         doc: { type: 'string', description: '目标装配体文档标题或路径；除 build_profiles 外必须显式提供' },
         study: { type: 'string', description: '目标运动算例名；省略取第一个/活动算例' },
         name: { type: 'string', description: 'create 时新算例名' },
-        duration: { type: 'number', description: 'create/set_config 的算例时长（秒）' },
+        duration: { type: 'number', description: 'create/set_config 的算例时长（秒）；rotary_motor/linear_motor distance 模式未给 move_duration 时也作为位移持续时长回退' },
         duration_seconds: { type: 'number', description: 'duration 的别名（秒）' },
         analysis: { type: 'boolean', description: 'create：true 等价 study_type=motion_analysis（先显式 LoadAddIn cmotionsw.dll 再写 StudyType=4）' },
         motion_analysis: { type: 'boolean', description: 'analysis 的别名' },
@@ -79,7 +79,7 @@ export function makeMotionTools({ call }) {
         rotor_face: { type: 'object', description: 'rotary_motor：转子圆柱面选择谓词，默认 {kind:"cylinder",pick:"max_radius"}' },
         rotor_radius_mm: { type: 'number', description: 'rotary_motor：转子圆柱面半径（mm），与 rotor_face 二选一' },
         relative_component: { type: 'string', description: 'rotary_motor：可选相对参考件（仅作 RelativeComponent；方向/承载面仍取转子自身圆柱面）' },
-        rpm: { type: 'number', description: 'rotary_motor：转速（rpm）；op 内部换算为 rad/s 写入 ConstantSpeedMotor；若给 profile_csv/profile_points 则忽略，改走插值马达' },
+        rpm: { type: 'number', description: 'rotary_motor：恒速模式转速（rpm）；op 内部换算为 rad/s 写入 ConstantSpeedMotor；motion_mode=distance/oscillating 时忽略' },
         reverse: { type: 'boolean', description: 'rotary_motor/linear_motor：反向，默认 false' },
         moving_component: { type: 'string', description: 'linear_motor：运动组件名' },
         direction_component: { type: 'string', description: 'linear_motor：方向参考组件名，默认同运动组件' },
@@ -87,7 +87,13 @@ export function makeMotionTools({ call }) {
         direction_radius_mm: { type: 'number', description: 'linear_motor：方向参考面半径（mm）' },
         load_face: { type: 'object', description: 'linear_motor：运动件载荷面谓词' },
         load_radius_mm: { type: 'number', description: 'linear_motor：运动件载荷面半径（mm）' },
-        velocity: { type: 'number', description: 'linear_motor：恒速马达速度；若给 profile_csv/profile_points 则忽略，改走插值马达' },
+        velocity: { type: 'number', description: 'linear_motor：恒速模式速度；若给 profile_csv/profile_points 或 motion_mode=distance/oscillating 则忽略' },
+        motion_mode: { type: 'string', enum: ['constant', 'distance', 'oscillating', 'interpolated'], description: 'rotary_motor/linear_motor 驱动模式：constant=恒速（默认），distance=DistanceMotor 定距（需位移/start_time/时长），oscillating=OscillatingMotor 振荡（需位移/frequency_hz），interpolated=数据点插值（需 profile_csv/profile_points）' },
+        displacement_deg: { type: 'number', description: 'rotary_motor：distance/oscillating 位移（度）；op 内部换算为 rad 写入原生 API（SW2025 实测 API 按 rad 生效）' },
+        displacement_mm: { type: 'number', description: 'linear_motor：distance/oscillating 位移（mm）；op 内部换算为 m 写入原生 API（SW2025 实测 API 按 m 生效，0.05 m = 50 mm）' },
+        move_duration: { type: 'number', description: 'rotary_motor/linear_motor distance 模式：位移持续时长（秒，>0）；省略时回退到 duration，或“算例时长 - start_time”' },
+        frequency_hz: { type: 'number', description: 'rotary_motor/linear_motor oscillating 模式：振荡频率 Hz，默认 1.0；波形 0→位移→0，周期 1/f' },
+        phase_shift_deg: { type: 'number', description: 'oscillating 相位（度）；SW2025 原生 OscillatingMotor 无相位 API，仅接受省略或 0，非 0 会明确报错（错相请用 profile 插值曲线）' },
         profile_csv: { type: 'string', description: 'linear_motor/rotary_motor：CSV 路径（两列：时间 s、线性位移 m 或角度 rad；可用 profile_csv_units 指定 mm/deg 并自动换算）' },
         profile_points: {
           type: 'array',
@@ -116,7 +122,7 @@ export function makeMotionTools({ call }) {
         zoom: { type: 'number', description: 'capture_frames：ViewZoomtofit2 后统一缩放系数，默认 1.0' },
         fit: { type: 'boolean', description: 'capture_frames：是否先 ViewZoomtofit2，默认 true' },
         aim_time: { type: 'number', description: 'capture_frames：取景中心时刻（秒），默认取采样中位帧' },
-        start_time: { type: 'number', description: 'capture_frames：起始时间，默认 0' },
+        start_time: { type: 'number', description: 'capture_frames：起始时间（秒），默认 0；rotary_motor/linear_motor distance 模式：位移开始时间（秒），默认 0' },
         end_time: { type: 'number', description: 'capture_frames：结束时间，默认算例时长' },
         width: { type: 'integer', description: 'capture_frames：抓帧宽度，默认 1600' },
         height: { type: 'integer', description: 'capture_frames：抓帧高度，默认 900' },
@@ -219,26 +225,31 @@ export function makeMotionTools({ call }) {
           const lines = [
             `已创建${d.action === 'rotary_motor' ? '旋转' : '线性'}马达：${d.motorName || '(未命名)'}（${d.motorTypeName || '?'}）`,
           ]
-          if (d.action === 'rotary_motor') {
-            if (d.driveMode === 'interpolated') {
-              lines.push(`  转子 ${d.rotorComponent || '?'}，插值旋转驱动 ${d.driveTypeName || '?'}/${d.interpolation || '?'}，数据点 ${d.profilePointCount ?? '?'} 个，时间范围 ${(d.profileTimeRangeSeconds ?? []).join('~')} s，单位 ${d.profileUnits || '?'}${d.reverse ? '，反向' : ''}`)
-              if (d.profileEndpointsDeg?.length) lines.push(`  首末角度：${d.profileEndpointsDeg.map((p) => `${p[0]}s→${p[1]}°`).join('，')}`)
-              if (d.profileCsv) lines.push(`  样条 CSV：${d.profileCsv}`)
-              if (d.suggestedDurationSeconds != null) lines.push(`  建议算例时长：${d.suggestedDurationSeconds} s（请用 set_config 写入后再 calculate）`)
-            } else {
-              lines.push(`  转子 ${d.rotorComponent || '?'}，转速 ${d.rpm} rpm（写入 ${d.speedRadPerSec} rad/s）${d.reverse ? '，反向' : ''}`)
-            }
-            if (d.shaftComponent) lines.push(`  相对参考件 ${d.shaftComponent}`)
-            if (d.note) lines.push(`  ${d.note}`)
-          } else if (d.driveMode === 'interpolated') {
-            lines.push(`  运动件 ${d.movingComponent || '?'}，参考 ${d.directionComponent || '?'}，插值驱动 ${d.driveTypeName || '?'}/${d.interpolation || '?'}，数据点 ${d.profilePointCount ?? '?'} 个，时间范围 ${(d.profileTimeRangeSeconds ?? []).join('~')} s${d.reverse ? '，反向' : ''}`)
+          const who = d.action === 'rotary_motor'
+            ? `转子 ${d.rotorComponent || '?'}`
+            : `运动件 ${d.movingComponent || '?'}，参考 ${d.directionComponent || '?'}`
+          if (d.driveMode === 'interpolated') {
+            lines.push(`  ${who}，插值${d.action === 'rotary_motor' ? '旋转' : '线性'}驱动 ${d.driveTypeName || '?'}/${d.interpolation || '?'}，数据点 ${d.profilePointCount ?? '?'} 个，时间范围 ${(d.profileTimeRangeSeconds ?? []).join('~')} s，单位 ${d.profileUnits || '?'}${d.reverse ? '，反向' : ''}`)
+            if (d.action === 'rotary_motor' && d.profileEndpointsDeg?.length) lines.push(`  首末角度：${d.profileEndpointsDeg.map((p) => `${p[0]}s→${p[1]}°`).join('，')}`)
             if (d.profileCsv) lines.push(`  样条 CSV：${d.profileCsv}`)
             if (d.suggestedDurationSeconds != null) lines.push(`  建议算例时长：${d.suggestedDurationSeconds} s（请用 set_config 写入后再 calculate）`)
-            if (d.note) lines.push(`  ${d.note}`)
+          } else if (d.driveMode === 'distance') {
+            const disp = d.action === 'rotary_motor'
+              ? `${d.displacementDeg}°（内部 ${d.displacementRad} rad）`
+              : `${d.displacementMm} mm（内部 ${d.displacementM} m）`
+            lines.push(`  ${who}，距离马达位移 ${disp}，开始 ${d.startTimeSeconds ?? 0} s，持续 ${d.durationSeconds ?? '?'} s${d.reverse ? '，反向' : ''}`)
+          } else if (d.driveMode === 'oscillating') {
+            const disp = d.action === 'rotary_motor'
+              ? `${d.displacementDeg}°（内部 ${d.displacementRad} rad）`
+              : `${d.displacementMm} mm（内部 ${d.displacementM} m）`
+            lines.push(`  ${who}，振荡位移 ${disp}，频率 ${d.frequencyHz} Hz（波形 0→位移→0，周期 ${(1 / d.frequencyHz).toFixed(4)} s；无相位 API）${d.reverse ? '，反向' : ''}`)
+          } else if (d.action === 'rotary_motor') {
+            lines.push(`  ${who}，转速 ${d.rpm} rpm（写入 ${d.speedRadPerSec} rad/s）${d.reverse ? '，反向' : ''}`)
           } else {
-            lines.push(`  运动件 ${d.movingComponent || '?'}，参考 ${d.directionComponent || '?'}，速度 ${d.velocity}${d.reverse ? '，反向' : ''}`)
-            if (d.note) lines.push(`  ${d.note}`)
+            lines.push(`  ${who}，速度 ${d.velocity}${d.reverse ? '，反向' : ''}`)
           }
+          if (d.action === 'rotary_motor' && d.shaftComponent) lines.push(`  相对参考件 ${d.shaftComponent}`)
+          if (d.note) lines.push(`  ${d.note}`)
           lines.push(`  算例 ${d.study?.name || ''}：${fmtStudy(d.study)}`)
           if (d.locationError) lines.push(`  Location 写入警告：${d.locationError}`)
           if (d.renameError) lines.push(`  改名警告：${d.renameError}`)

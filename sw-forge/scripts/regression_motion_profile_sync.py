@@ -134,10 +134,25 @@ class FakeMotorDef:
         self.interpolated_args = None
         self.loaded_points = None
         self.spline_path = None
+        self.distance_args = None
+        self.oscillating_args = None
 
     def ConstantSpeedMotor(self, value):
         self.constant_value = float(value)
+        self.MotionType = 0
         self.Velocity = float(value)
+
+    def DistanceMotor(self, displacement, start_time, duration):
+        self.distance_args = (float(displacement), float(start_time), float(duration))
+        self.MotionType = 1
+        self.DriveType = 0
+        self.Velocity = 0.0
+
+    def OscillatingMotor(self, displacement, frequency):
+        self.oscillating_args = (float(displacement), float(frequency))
+        self.MotionType = 2
+        self.DriveType = 0
+        self.Velocity = 0.0
 
     def InterpolatedMotor(self, drive_type, interpolation):
         self.interpolated_args = (int(drive_type), int(interpolation))
@@ -1024,6 +1039,136 @@ def test_linear_motor_high_face_direction_hint_and_offline_guard():
         om._asm._component_faces = old_faces
 
 
+def test_distance_and_oscillating_motors():
+    mgr = install_fakes()
+    out = om._action_rotary_motor(
+        object(),
+        {
+            "doc": "FakeMotionAsm.SLDASM",
+            "rotor_component": "轴1",
+            "shaft_component": "套筒",
+            "motion_mode": "distance",
+            "displacement_deg": 90.0,
+            "start_time": 0.5,
+            "move_duration": 2.0,
+            "reverse": True,
+            "motor_name": "旋转距离",
+        },
+    )
+    expect(out.get("driveMode") == "distance", "旋转距离模式 driveMode 不对：%s" % out.get("driveMode"))
+    expect(out.get("motionType") == 1 and out.get("motionTypeName") == "step", "旋转距离 MotionType 应为 step：%s" % out)
+    expect(abs(out.get("displacementDeg") - 90.0) < 1e-6, "旋转距离回显角度不对：%s" % out.get("displacementDeg"))
+    expect(abs(out.get("displacementRad") - math.pi / 2) < 1e-9, "旋转距离应换算为 rad：%s" % out.get("displacementRad"))
+    expect(out.get("startTimeSeconds") == 0.5 and out.get("durationSeconds") == 2.0, "distance 时间参数回显不对：%s" % out)
+    expect(out.get("rpm") == 0.0 and out.get("speedRadPerSec") == 0.0, "距离模式不应回恒速 rpm")
+    expect(out.get("nativeMethod") == "DistanceMotor", "应标记 nativeMethod=DistanceMotor")
+    md = mgr.studies[0].features[-1].GetDefinition()
+    expect(md.distance_args is not None, "未调用 DistanceMotor")
+    expect(abs(md.distance_args[0] - math.pi / 2) < 1e-9 and md.distance_args[1] == 0.5 and md.distance_args[2] == 2.0,
+           "DistanceMotor 入参单位/顺序不对：%s" % (md.distance_args,))
+    expect(md.ReverseDirection is True, "reverse 未写入 md")
+    print("PASS distance-rotary-motor")
+
+    mgr = install_fakes()
+    out = om._action_linear_motor(
+        object(),
+        {
+            "doc": "FakeMotionAsm.SLDASM",
+            "moving_component": "轴1",
+            "direction_component": "套筒",
+            "motion_mode": "distance",
+            "displacement_mm": 50.0,
+            "move_duration": 2.0,
+            "motor_name": "线性距离",
+        },
+    )
+    expect(out.get("driveMode") == "distance", "线性距离模式 driveMode 不对")
+    expect(out.get("motionType") == 1 and out.get("motionTypeName") == "step", "线性距离 MotionType 应为 step")
+    expect(out.get("displacementMm") == 50.0 and abs(out.get("displacementM") - 0.05) < 1e-9, "线性距离 mm→m 换算不对：%s" % out)
+    expect(out.get("velocity") == 0.0, "距离模式不应回恒速 velocity")
+    expect(out.get("startTimeSeconds") == 0.0 and out.get("durationSeconds") == 2.0, "线性 distance 时间参数不对")
+    md = mgr.studies[0].features[-1].GetDefinition()
+    expect(md.distance_args is not None and abs(md.distance_args[0] - 0.05) < 1e-9,
+           "线性 DistanceMotor 应传 0.05 m：%s" % (md.distance_args,))
+    print("PASS distance-linear-motor")
+
+    mgr = install_fakes()
+    out = om._action_linear_motor(
+        object(),
+        {
+            "doc": "FakeMotionAsm.SLDASM",
+            "moving_component": "轴1",
+            "direction_component": "套筒",
+            "motion_mode": "oscillating",
+            "displacement_mm": 25.0,
+            "frequency_hz": 0.5,
+            "motor_name": "线性振荡",
+        },
+    )
+    expect(out.get("driveMode") == "oscillating", "线性振荡 driveMode 不对")
+    expect(out.get("motionType") == 2 and out.get("motionTypeName") == "harmonic", "线性振荡 MotionType 应为 harmonic")
+    expect(out.get("displacementMm") == 25.0 and abs(out.get("displacementM") - 0.025) < 1e-9, "线性振荡 mm→m 换算不对")
+    expect(out.get("frequencyHz") == 0.5, "振荡频率回显不对")
+    expect(out.get("nativePhaseShiftSupported") is False, "应明确原生振荡无相位 API")
+    expect(out.get("oscillationWaveform") == "0_to_displacement_to_0", "应标记实测波形")
+    md = mgr.studies[0].features[-1].GetDefinition()
+    expect(md.oscillating_args is not None and abs(md.oscillating_args[0] - 0.025) < 1e-9 and md.oscillating_args[1] == 0.5,
+           "OscillatingMotor 入参不对：%s" % (md.oscillating_args,))
+    print("PASS oscillating-linear-motor")
+
+    mgr = install_fakes()
+    out = om._action_rotary_motor(
+        object(),
+        {
+            "doc": "FakeMotionAsm.SLDASM",
+            "rotor_component": "轴1",
+            "shaft_component": "套筒",
+            "motion_mode": "oscillating",
+            "displacement_deg": 45.0,
+            "frequency_hz": 0.5,
+            "motor_name": "旋转振荡",
+        },
+    )
+    expect(out.get("driveMode") == "oscillating" and out.get("motionType") == 2, "旋转振荡模式/类型不对")
+    expect(abs(out.get("displacementRad") - math.pi / 4) < 1e-9, "旋转振荡应换算 rad：%s" % out.get("displacementRad"))
+    expect(out.get("frequencyHz") == 0.5, "旋转振荡频率不对")
+    md = mgr.studies[0].features[-1].GetDefinition()
+    expect(md.oscillating_args is not None and abs(md.oscillating_args[0] - math.pi / 4) < 1e-9 and md.oscillating_args[1] == 0.5,
+           "旋转 OscillatingMotor 入参不对：%s" % (md.oscillating_args,))
+    try:
+        om._action_rotary_motor(
+            object(),
+            {
+                "doc": "FakeMotionAsm.SLDASM",
+                "rotor_component": "轴1",
+                "shaft_component": "套筒",
+                "motion_mode": "oscillating",
+                "displacement_deg": 45.0,
+                "frequency_hz": 0.5,
+                "phase_shift_deg": 90.0,
+            },
+        )
+        expect(False, "非零 phase_shift_deg 应明确报错")
+    except om.sw_com.SwError as exc:
+        expect("UNSUPPORTED_OPTION" in str(exc) and "相位" in str(exc), "相位报错信息不够明确：%s" % exc)
+    try:
+        om._action_linear_motor(
+            object(),
+            {
+                "doc": "FakeMotionAsm.SLDASM",
+                "moving_component": "轴1",
+                "direction_component": "套筒",
+                "motion_mode": "distance",
+                "profile_points": [[0, 0], [1, 10]],
+                "displacement_mm": 10,
+            },
+        )
+        expect(False, "motion_mode 与 profile 冲突应报错")
+    except om.sw_com.SwError as exc:
+        expect("冲突" in str(exc), "profile 冲突报错不够明确：%s" % exc)
+    print("PASS oscillating-rotary-motor-and-guards")
+
+
 def main():
     tests = [
         test_profile_points_linear_motor,
@@ -1048,6 +1193,7 @@ def main():
         test_set_config_motion_analysis_skips_frame_rate,
         test_find_ffmpeg_config_and_signed_translation,
         test_linear_motor_high_face_direction_hint_and_offline_guard,
+        test_distance_and_oscillating_motors,
     ]
     for test in tests:
         test()

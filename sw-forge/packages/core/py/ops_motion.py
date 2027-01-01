@@ -43,6 +43,30 @@ _DRIVE_TYPE_VALUES = {
     "acceleration": 2,
 }
 _DRIVE_TYPE_NAMES = {v: k for k, v in _DRIVE_TYPE_VALUES.items()}
+# swconst.swSimulationMotorMotionType_e（SW2025 SP5.0 实读）
+_MOTION_TYPE_NAMES = {
+    0: "constant",
+    1: "step",
+    2: "harmonic",
+    3: "function",
+    4: "spline",
+}
+_MOTOR_MODE_ALIASES = {
+    "constant": "constant",
+    "constant_speed": "constant",
+    "speed": "constant",
+    "distance": "distance",
+    "step": "distance",
+    "oscillating": "oscillating",
+    "oscillate": "oscillating",
+    "oscillation": "oscillating",
+    "harmonic": "oscillating",
+    "interpolated": "interpolated",
+    "interpolation": "interpolated",
+    "profile": "interpolated",
+    "spline": "interpolated",
+    "data": "interpolated",
+}
 _INTERPOLATION_VALUES = {
     "cubic": 1,
     "akima": 2,
@@ -924,6 +948,184 @@ def _normalize_motor_profile(args, angular=False):
     return out
 
 
+def _first_arg_value(args, keys):
+    for key in keys:
+        value = args.get(key)
+        if value is not None:
+            return value, key
+    return None, None
+
+
+def _normalize_motor_drive(args, angular, study, profile):
+    """解析马达驱动模式：constant / distance / oscillating / interpolated。
+
+    实机（SW2025 SP5.0）口径：
+      - DistanceMotor(displacement, start, duration) 的位移按原生单位 rad/m 生效
+        （官方帮助标为 degrees，但旋转实测传 90 会转 90 rad；线性传 0.05 走 50 mm）。
+      - OscillatingMotor(displacement, frequency) 同样按 rad/m 生效；频率 Hz；
+        波形从 0 升到位移峰值再回 0（周期 1/f），不是 ± 对称正弦。
+      - ISimulationMotorFeatureData 没有相位属性，OscillatingMotor 也没有 phase 入参；
+        非零 phase_shift_deg 只能明确拒绝，避免静默忽略。
+    """
+    raw_mode, _mode_key = _first_arg_value(args, ("motion_mode", "mode", "motor_mode"))
+    if raw_mode is None:
+        mode = "interpolated" if profile is not None else "constant"
+    else:
+        text = str(raw_mode).strip().lower().replace("-", "_").replace(" ", "_")
+        if text not in _MOTOR_MODE_ALIASES:
+            raise sw_com.SwError(
+                "BAD_REQUEST：motion_mode=%s 不支持（可用 constant / distance / oscillating / interpolated）"
+                % raw_mode
+            )
+        mode = _MOTOR_MODE_ALIASES[text]
+    if profile is not None and mode != "interpolated":
+        raise sw_com.SwError(
+            "BAD_REQUEST：motion_mode=%s 与 profile_csv/profile_points 冲突；插值驱动请用 motion_mode=interpolated 或不传"
+            % mode
+        )
+    if mode == "interpolated" and profile is None:
+        raise sw_com.SwError(
+            "BAD_REQUEST：motion_mode=interpolated 需要 profile_csv 或 profile_points"
+        )
+    if mode in ("constant", "interpolated"):
+        return {"mode": mode}
+
+    # 位移输入：旋转默认 deg，线性默认 mm；显式 *_rad / *_m 时直接按原生单位。
+    if angular:
+        raw_disp_rad, _ = _first_arg_value(args, ("displacement_rad",))
+        if raw_disp_rad is not None:
+            native_disp = _safe_float(raw_disp_rad, float("nan"))
+            disp_rad = native_disp
+            disp_deg = math.degrees(disp_rad) if math.isfinite(disp_rad) else float("nan")
+            disp_unit = "rad"
+            input_source = "displacement_rad"
+        else:
+            raw_disp, input_source = _first_arg_value(
+                args, ("displacement_deg", "angle_deg", "distance_deg", "displacement", "distance")
+            )
+            if raw_disp is None:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：旋转 %s 马达需要 displacement_deg（或 displacement，单位 deg）" % mode
+                )
+            disp_deg = _safe_float(raw_disp, float("nan"))
+            disp_rad = math.radians(disp_deg) if math.isfinite(disp_deg) else float("nan")
+            native_disp = disp_rad
+            disp_unit = "rad"
+        if not math.isfinite(native_disp) or abs(native_disp) < 1e-12:
+            bad_value = raw_disp_rad if raw_disp_rad is not None else raw_disp
+            raise sw_com.SwError("BAD_REQUEST：旋转马达位移必须是有限非零值，当前 %r" % bad_value)
+        result_fields = {
+            "displacementDeg": round(disp_deg, 6),
+            "displacementRad": round(disp_rad, 9),
+            "nativeDisplacement": round(native_disp, 9),
+            "nativeDisplacementUnit": "rad",
+            "displacementInputSource": input_source,
+        }
+    else:
+        raw_disp_m, _ = _first_arg_value(args, ("displacement_m",))
+        if raw_disp_m is not None:
+            native_disp = _safe_float(raw_disp_m, float("nan"))
+            disp_m = native_disp
+            disp_mm = disp_m * 1000.0 if math.isfinite(disp_m) else float("nan")
+            input_source = "displacement_m"
+        else:
+            raw_disp, input_source = _first_arg_value(
+                args, ("displacement_mm", "distance_mm", "displacement", "distance")
+            )
+            if raw_disp is None:
+                raise sw_com.SwError(
+                    "BAD_REQUEST：线性 %s 马达需要 displacement_mm（或 displacement，单位 mm）" % mode
+                )
+            disp_mm = _safe_float(raw_disp, float("nan"))
+            disp_m = disp_mm / 1000.0 if math.isfinite(disp_mm) else float("nan")
+            native_disp = disp_m
+        disp_unit = "m"
+        if not math.isfinite(native_disp) or abs(native_disp) < 1e-12:
+            raise sw_com.SwError(
+                "BAD_REQUEST：线性马达位移必须是有限非零值，当前 %r" % (raw_disp_m if raw_disp_m is not None else raw_disp)
+            )
+        result_fields = {
+            "displacementMm": round(disp_mm, 6),
+            "displacementM": round(disp_m, 9),
+            "nativeDisplacement": round(native_disp, 9),
+            "nativeDisplacementUnit": "m",
+            "displacementInputSource": input_source,
+        }
+
+    if mode == "distance":
+        start_raw, _ = _first_arg_value(
+            args, ("start_time", "start_time_seconds", "start_s", "start")
+        )
+        start_time = 0.0 if start_raw is None else _safe_float(start_raw, float("nan"))
+        if not math.isfinite(start_time) or start_time < 0:
+            raise sw_com.SwError("BAD_REQUEST：distance 马达 start_time 必须 >= 0 秒，当前 %r" % start_raw)
+        dur_raw, _ = _first_arg_value(
+            args, ("move_duration", "move_duration_seconds", "motor_duration",
+                   "duration_time", "run_duration", "duration_seconds", "duration")
+        )
+        if dur_raw is None:
+            try:
+                study_duration = _safe_float(_invoke(study, "GetDuration"), 0.0)
+            except Exception:  # noqa: BLE001
+                study_duration = 0.0
+            dur_raw = study_duration - start_time
+        duration = _safe_float(dur_raw, float("nan"))
+        if not math.isfinite(duration) or duration <= 0:
+            raise sw_com.SwError(
+                "BAD_REQUEST：distance 马达需要正的 move_duration（秒；也可用 duration），"
+                "当前 %r，且算例时长减 start_time=%s" % (dur_raw, start_time)
+            )
+        result_fields.update({
+            "startTimeSeconds": round(start_time, 6),
+            "durationSeconds": round(duration, 6),
+            "nativeMethod": "DistanceMotor",
+        })
+        return {
+            "mode": "distance",
+            "apiDisplacement": native_disp,
+            "apiDisplacementUnit": disp_unit,
+            "startTime": start_time,
+            "duration": duration,
+            "resultFields": result_fields,
+        }
+
+    # oscillating
+    freq_raw, _ = _first_arg_value(args, ("frequency_hz", "frequency", "freq"))
+    frequency = 1.0 if freq_raw is None else _safe_float(freq_raw, float("nan"))
+    if not math.isfinite(frequency) or frequency <= 0:
+        raise sw_com.SwError("BAD_REQUEST：oscillating 马达 frequency_hz 必须 > 0 Hz，当前 %r" % freq_raw)
+    phase_raw, _ = _first_arg_value(args, ("phase_shift_deg", "phase_shift", "phase"))
+    phase_value = None
+    if phase_raw is not None:
+        phase_value = _safe_float(phase_raw, float("nan"))
+        if not math.isfinite(phase_value):
+            raise sw_com.SwError("BAD_REQUEST：phase_shift_deg 必须是有限数值，当前 %r" % phase_raw)
+        if abs(phase_value) > 1e-9:
+            raise sw_com.SwError(
+                "UNSUPPORTED_OPTION：SW2025 ISimulationMotorFeatureData.OscillatingMotor(displacement, frequency) "
+                "只接受位移与频率，接口没有相位属性/入参；phase_shift_deg=%s 不能写入，"
+                "如需错相请等后续 Expression/插值曲线模式" % phase_raw
+            )
+    result_fields.update({
+        "frequencyHz": round(frequency, 6),
+        "phaseShiftDeg": 0.0 if phase_value is not None else None,
+        "nativePhaseShiftSupported": False,
+        "oscillationWaveform": "0_to_displacement_to_0",
+        "nativeMethod": "OscillatingMotor",
+    })
+    if phase_value is not None:
+        result_fields["phaseShiftNote"] = (
+            "SW2025 原生振荡马达无相位 API，仅接受 0°；非零相位请改用 profile 插值曲线"
+        )
+    return {
+        "mode": "oscillating",
+        "apiDisplacement": native_disp,
+        "apiDisplacementUnit": disp_unit,
+        "frequency": frequency,
+        "resultFields": result_fields,
+    }
+
+
 def _probe_interpolated_motor(md, profile):
     points = profile.get("points") or profile.get("pointsM") or []
     angular = profile.get("quantity") == "angular"
@@ -976,15 +1178,29 @@ def _probe_interpolated_motor(md, profile):
 
 
 def _create_motor(study, def_type, direction_ref, relative_comp, load_ref,
-                  value, reverse=False, name=None, location_ref=None, profile=None):
+                  value, reverse=False, name=None, location_ref=None, profile=None, drive=None):
     _activate(study)
     before_count = _safe_int(_invoke(study, "GetMotionFeaturesCount"), 0)
     md = _invoke(study, "CreateDefinition", int(def_type))
     if md is None:
         raise sw_com.SwError("MOTOR_DEF_FAILED：CreateDefinition(%d) 返回空" % int(def_type))
     md.DirectionReference = direction_ref
+    drive_mode = drive.get("mode") if drive else ("interpolated" if profile is not None else "constant")
     profile_info = None
-    if profile is not None:
+    drive_info = None
+    if drive_mode == "distance":
+        member = getattr(md, "DistanceMotor", None)
+        if not callable(member):
+            raise sw_com.SwError("MOTOR_MODE_FAILED：ISimulationMotorFeatureData.DistanceMotor 不可调用")
+        member(float(drive["apiDisplacement"]), float(drive["startTime"]), float(drive["duration"]))
+        drive_info = dict(drive.get("resultFields") or {})
+    elif drive_mode == "oscillating":
+        member = getattr(md, "OscillatingMotor", None)
+        if not callable(member):
+            raise sw_com.SwError("MOTOR_MODE_FAILED：ISimulationMotorFeatureData.OscillatingMotor 不可调用")
+        member(float(drive["apiDisplacement"]), float(drive["frequency"]))
+        drive_info = dict(drive.get("resultFields") or {})
+    elif profile is not None:
         interpolated = getattr(md, "InterpolatedMotor")
         if not callable(interpolated):
             raise sw_com.SwError("MOTOR_PROFILE_FAILED：InterpolatedMotor 不可调用")
@@ -1027,10 +1243,18 @@ def _create_motor(study, def_type, direction_ref, relative_comp, load_ref,
     except Exception as exc:  # noqa: BLE001
         loc_error = str(exc)
     ref_mode = _set_load_references(md, [load_ref])
-    velocity = _safe_float(_invoke(md, "Velocity"), float(value)) if profile is None else 0.0
+    velocity = 0.0 if profile is not None or drive_mode in ("distance", "oscillating") else _safe_float(
+        _invoke(md, "Velocity"), float(value)
+    )
     motor_type = _safe_int(_invoke(md, "MotorType"), -1)
     motion_type = _safe_int(_invoke(md, "MotionType"), -1)
     drive_type = _safe_int(_invoke(md, "DriveType"), -1)
+    expected_motion_type = {"distance": 1, "oscillating": 2}.get(drive_mode)
+    if expected_motion_type is not None and motion_type != expected_motion_type:
+        raise sw_com.SwError(
+            "MOTOR_MODE_MISMATCH：%s 模式写入后 MotionType 期望 %d 实际 %d"
+            % (drive_mode, expected_motion_type, motion_type)
+        )
     before_rows, _before_err = _features(study)
     before_names = {str(item.get("name") or "") for item in before_rows}
     feature = _invoke(study, "CreateFeature", md)
@@ -1151,8 +1375,10 @@ def _create_motor(study, def_type, direction_ref, relative_comp, load_ref,
         "reverse": bool(reverse),
         "motorType": motor_type,
         "motionType": motion_type,
+        "motionTypeName": _MOTION_TYPE_NAMES.get(motion_type),
         "driveType": drive_type,
-        "driveMode": "interpolated" if profile is not None else "constant",
+        "driveTypeName": _DRIVE_TYPE_NAMES.get(drive_type),
+        "driveMode": drive_mode,
         "loadReferenceMode": ref_mode,
         "featureCountBefore": before_count,
         "featureCountAfter": after_count,
@@ -1160,6 +1386,7 @@ def _create_motor(study, def_type, direction_ref, relative_comp, load_ref,
         "createReturnedNull": bool(create_returned_null),
         "adoptedCreatedFeature": bool(adopted_created_feature),
         **(profile_info or {}),
+        **(drive_info or {}),
     }
     if loc_error:
         result["locationError"] = loc_error
@@ -2370,19 +2597,21 @@ def _action_rotary_motor(doc, args):
             relative_comp = None
 
     profile = _normalize_motor_profile(args, angular=True)
+    drive = _normalize_motor_drive(args, angular=True, study=study, profile=profile)
+    drive_mode = drive["mode"]
     rpm = _safe_float(args.get("rpm", args.get("speed", 60.0)), 60.0)
     # SW2025 SP5.0 实机：ConstantSpeedMotor 写入值按 rad/s 生效（传 30 时实测
     # 太阳轮 0.25s 转 429.7° = 30 rad/s；传 π 时 0.25s 转 45° = 30 rpm）。
     # 文档标称 RPM 与本机 API 行为不一致，这里按 rpm -> rad/s 换算后写入。
     speed_rad_s = rpm * math.pi / 30.0
-    if profile is not None:
+    if profile is not None or drive_mode != "constant":
         rpm = 0.0
         speed_rad_s = 0.0
     reverse = bool(args.get("reverse", False))
     motor_name = args.get("motor_name") or args.get("feature_name") or args.get("name")
     created = _create_motor(study, ROTARY_MOTOR, direction_ref, relative_comp, load_ref,
                             speed_rad_s, reverse, motor_name, location_ref=location_ref,
-                            profile=profile)
+                            profile=profile, drive=drive)
     time.sleep(0.03)
     row = _summary(study)
     out = {
@@ -2397,7 +2626,19 @@ def _action_rotary_motor(doc, args):
         "speedRadPerSec": round(speed_rad_s, 6),
         **created,
     }
-    if profile is not None:
+    if drive_mode == "distance":
+        out["note"] = (
+            "距离旋转马达（DistanceMotor）已写入：displacement_deg 按度输入，内部换算为 rad；"
+            "SW2025 实测该 API 位移按 rad 生效（官方帮助写 degrees 与实机不符），"
+            "start_time + duration 秒后停住；请用 results/validate 采样复核转角与起点/终点"
+        )
+    elif drive_mode == "oscillating":
+        out["note"] = (
+            "振荡旋转马达（OscillatingMotor）已写入：displacement_deg 按度输入、内部换算为 rad，"
+            "frequency_hz 为 Hz；SW2025 实测波形是 0→位移峰值→0（周期 1/f），不是 ± 对称正弦；"
+            "该 API 无相位参数，非零 phase_shift_deg 会被拒绝；请用 results/validate 采样复核"
+        )
+    elif profile is not None:
         out["suggestedDurationSeconds"] = profile["timeRangeSeconds"][1]
         out["note"] = (
             "插值旋转马达（InterpolatedMotor + LoadSplineData）已写入；CSV 两列为 时间(s)+角度(rad)，"
@@ -2482,6 +2723,7 @@ def _action_set_motor(doc, args):
     if md is None:
         raise sw_com.SwError("MOTOR_UPDATE_FAILED：%s.GetDefinition 返回空" % old_name)
     before_velocity = _safe_float(_invoke(md, "Velocity"), 0.0)
+    before_motion_type = _safe_int(_invoke(md, "MotionType"), 0)
     before_reverse = bool(_invoke(md, "ReverseDirection"))
     lower_type = type_name.lower()
     is_rotary = ("rotational" in lower_type or "rotary" in lower_type) or (
@@ -2497,6 +2739,12 @@ def _action_set_motor(doc, args):
         raise sw_com.SwError("BAD_REQUEST：set_motor 至少需要 reverse / rpm / velocity / new_name 之一")
     if rpm_in is not None and velocity_in is not None:
         raise sw_com.SwError("BAD_REQUEST：rpm 与 velocity 二选一，不能同时传")
+    if before_motion_type in (1, 2) and (rpm_in is not None or velocity_in is not None):
+        raise sw_com.SwError(
+            "MOTOR_MODE_UNSUPPORTED：马达 %s 是%s（MotionType=%d），set_motor 目前只支持改 reverse/new_name，"
+            "不能改成恒速；请重新创建距离/振荡马达"
+            % (old_name, "距离马达" if before_motion_type == 1 else "振荡马达", before_motion_type)
+        )
     if rpm_in is not None:
         if not is_rotary:
             raise sw_com.SwError("MOTOR_TYPE_MISMATCH：%s 不是旋转马达，不能写 rpm" % old_name)
@@ -2646,7 +2894,11 @@ def _action_linear_motor(doc, args):
     direction_ref = _corresponding(direction_comp, direction_face, "方向参考面")
     load_ref = _corresponding(moving_comp, load_face, "运动件载荷面")
     profile = _normalize_motor_profile(args)
-    velocity = 0.0 if profile is not None else _safe_float(args.get("velocity", args.get("speed", 10.0)), 10.0)
+    drive = _normalize_motor_drive(args, angular=False, study=study, profile=profile)
+    drive_mode = drive["mode"]
+    velocity = 0.0 if profile is not None or drive_mode != "constant" else _safe_float(
+        args.get("velocity", args.get("speed", 10.0)), 10.0
+    )
     reverse = bool(args.get("reverse", False))
     motor_name = args.get("motor_name") or args.get("feature_name") or args.get("name")
     relative_comp = direction_comp
@@ -2654,7 +2906,7 @@ def _action_linear_motor(doc, args):
         relative_comp, _ = _resolve_component(doc, args.get("relative_component"), "relative_component")
     created = _create_motor(
         study, LINEAR_MOTOR, direction_ref, relative_comp, load_ref,
-        velocity, reverse, motor_name, profile=profile,
+        velocity, reverse, motor_name, profile=profile, drive=drive,
     )
     time.sleep(0.03)
     row = _summary(study)
@@ -2683,7 +2935,19 @@ def _action_linear_motor(doc, args):
                 "高面数件放到 relative_component"
                 % (direction_full, direction_faces, moving_full, moving_faces)
             )
-    if profile is not None:
+    if drive_mode == "distance":
+        out["note"] = (
+            "距离线性马达（DistanceMotor）已写入：displacement_mm 按 mm 输入，内部换算为 m；"
+            "SW2025 实测该 API 位移按 m 生效（传 0.05 走 50 mm），start_time + duration 秒后停住；"
+            "请用 results/validate 采样复核位移与终点"
+        )
+    elif drive_mode == "oscillating":
+        out["note"] = (
+            "振荡线性马达（OscillatingMotor）已写入：displacement_mm 按 mm 输入、内部换算为 m，"
+            "frequency_hz 为 Hz；SW2025 实测波形是 0→位移峰值→0（周期 1/f），不是 ± 对称正弦；"
+            "该 API 无相位参数，非零 phase_shift_deg 会被拒绝；请用 results/validate 采样复核"
+        )
+    elif profile is not None:
         out["suggestedDurationSeconds"] = profile["timeRangeSeconds"][1]
         out["note"] = (
             "插值线性马达（LoadSplineData）已写入；CSV 两列为 时间(s)+位移(m)，"
