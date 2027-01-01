@@ -62,7 +62,7 @@ export function makeMotionTools({ call }) {
         motion_analysis: { type: 'boolean', description: 'analysis 的别名' },
         basic_motion: { type: 'boolean', description: 'create：true 等价 study_type=basic_motion（StudyType=2）' },
         study_type: { type: 'string', enum: ['animation', 'basic_motion', 'motion_analysis', '1', '2', '4'], description: 'create/set_study_type：目标算例类型' },
-        motion_addin_path: { type: 'string', description: 'create/set_study_type：cmotionsw.dll 显式路径（可选）' },
+        motion_addin_path: { type: 'string', description: 'list/create/set_study_type：cmotionsw.dll 显式路径（可选）；list 会自动确保 Motion 插件已加载' },
         frame_rate: { type: 'number', description: 'set_config：帧率 fps（1~10000 整数；Motion Analysis 不支持 SetFrameRate，可改用 duration/play_mode）' },
         fps: { type: 'number', description: 'frame_rate 的别名；capture_frames/export_video 的采样与编码帧率（默认 25）' },
         play_mode: {
@@ -176,6 +176,7 @@ export function makeMotionTools({ call }) {
           }
           if (!d.studyCount) lines.push('  还没有运动算例：先用 action=create 新建')
           if (d.motionTypeLibraryError) lines.push(`类型库：${d.motionTypeLibraryError}`)
+          if (d.motionAddin && d.motionAddinLoaded === false) lines.push(`Motion 插件：${d.motionAddin.error || ('LoadAddIn 返回 ' + d.motionAddin.returnCode)}`)
           return { text: lines.join('\n') }
         }
         if (d.action === 'create') {

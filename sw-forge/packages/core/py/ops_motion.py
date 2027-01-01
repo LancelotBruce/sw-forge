@@ -2260,6 +2260,13 @@ def _action_export_video(doc, args):
 def _action_list(doc, args):
     mgr = _manager(doc)
     names = _study_names(mgr)
+    motion_addin = None
+    if names:
+        # SW2025 SP5.0：cmotionsw.dll 未加载时 StudyType=4 会被读成 1，
+        # Motion Analysis 算例的类型/特征/结果都会跟着失真；list 先确保插件加载。
+        motion_addin = _ensure_motion_addin(
+            sw_com.connect(), path_override=args.get("motion_addin_path")
+        )
     wanted = args.get("study") or args.get("study_name")
     wanted = str(wanted).strip() if wanted else ""
     if wanted:
@@ -2291,6 +2298,14 @@ def _action_list(doc, args):
                 except Exception:  # noqa: BLE001
                     pass
                 row = _summary(study)
+                if _safe_int(row.get("featureCount"), 0) == 0 and row.get("resultsAvailable"):
+                    # 重开文档首次读取偶发特征计数全 0（已有旧结果但特征暂未枚举）：
+                    # 短暂等待后重读一次兜底，避免 list 误报 0 马达。
+                    time.sleep(0.12)
+                    retry_row = _summary(study)
+                    if _safe_int(retry_row.get("featureCount"), 0) > 0:
+                        retry_row["featureCountRecoveredByRetry"] = True
+                        row = retry_row
                 row["name"] = name
                 row["available"] = True
                 row["activatedForRead"] = activated_for_read
@@ -2310,9 +2325,15 @@ def _action_list(doc, args):
         "assembly": sw_com.doc_title(doc),
         "motionTypeLibrary": _TLB.get("path"),
         "motionTypeLibraryError": _TLB.get("error"),
+        "motionAddin": motion_addin,
         "studyCount": len(names),
         "studies": rows,
     }
+    if motion_addin is not None:
+        # 实机 LoadAddIn 返回码：0=本次加载成功，2=插件已在运行；都不算失败。
+        out["motionAddinLoaded"] = bool(
+            motion_addin.get("returnCode") in (0, 2) and not motion_addin.get("error")
+        )
     if wanted:
         out["studyFilter"] = wanted
         out["studyNames"] = names

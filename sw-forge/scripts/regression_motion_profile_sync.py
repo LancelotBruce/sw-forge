@@ -337,6 +337,12 @@ def install_fakes():
     om._face_from_args = lambda comp, spec, radius, default_kind=None, label="": ({}, {"kind": default_kind or "face"})
     om._set_load_references = lambda md, refs: (setattr(md, "LoadReferences", refs), "variant_dispatch")[1]
     om.sw_com.doc_title = lambda doc: "FakeMotionAsm.SLDASM"
+    om._ensure_motion_addin = lambda sw=None, path_override=None: {
+        "attempted": True,
+        "path": path_override or "fake-cmotionsw.dll",
+        "returnCode": 0,
+        "error": None,
+    }
     om.time.sleep = lambda seconds: None
     return mgr
 
@@ -755,6 +761,44 @@ def test_list_activates_inactive_and_restores():
     expect(rows["纹路往复运动_2"].get("activatedForRead") is True, "非活动算例应标记 activatedForRead")
     expect(mgr.active is first, "list 结束后应恢复原活动算例")
     print("PASS list-activates-inactive-and-restores")
+
+
+def test_list_ensures_motion_addin_and_retries_zero_counts():
+    mgr = install_fakes()
+    addin_calls = []
+    om._ensure_motion_addin = lambda sw=None, path_override=None: (
+        addin_calls.append(path_override),
+        {"attempted": True, "path": path_override or "fake-cmotionsw.dll", "returnCode": 0, "error": None},
+    )[1]
+
+    class FlakyStudy(FakeStudy):
+        def __init__(self, manager, name, duration=4.0):
+            super().__init__(manager, name, duration=duration)
+            self._zero_pending = True
+
+        def GetMotionFeaturesCount(self):
+            if self._zero_pending:
+                return 0
+            return super().GetMotionFeaturesCount()
+
+        def GetMotionFeatures(self):
+            if self._zero_pending:
+                self._zero_pending = False
+                return []
+            return super().GetMotionFeatures()
+
+    study = FlakyStudy(mgr, "重开兜底算例", duration=2.0)
+    study.features = [FakeFeature("旋转马达", "AEMRotationalMotor", 78)]
+    mgr.studies = [study]
+    mgr.active = study
+    out = om._action_list(object(), {"motion_addin_path": "fake-cmotionsw.dll"})
+    expect(addin_calls == ["fake-cmotionsw.dll"], "list 应先调用 _ensure_motion_addin 并透传路径：%s" % addin_calls)
+    expect(out.get("motionAddinLoaded") is True, "应回显 motionAddinLoaded=True：%s" % out.get("motionAddin"))
+    row = out["studies"][0]
+    expect(row.get("featureCount") == 1, "首次 0 计数应重读恢复为 1：%s" % row)
+    expect(row.get("motorCount") == 1, "重读后应识别 1 个马达：%s" % row)
+    expect(row.get("featureCountRecoveredByRetry") is True, "应标记 featureCountRecoveredByRetry")
+    print("PASS list-ensures-motion-addin-and-retries-zero-counts")
 
 
 def test_set_config_rename():
@@ -1440,6 +1484,7 @@ def main():
         test_results_multi_components,
         test_validate_multi_and_inactive_activation,
         test_list_activates_inactive_and_restores,
+        test_list_ensures_motion_addin_and_retries_zero_counts,
         test_set_config_rename,
         test_set_motor_reverse_rpm_and_rename,
         test_results_rotation_vector_signed,
