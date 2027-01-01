@@ -827,13 +827,18 @@ def _action_damper(doc, args):
     )
     if exponent <= 0:
         raise sw_com.SwError("BAD_REQUEST：exponent 必须大于 0，当前 %r" % exponent)
+    exp_int = int(round(exponent))
+    if abs(exponent - exp_int) > 1e-6:
+        raise sw_com.SwError(
+            "BAD_REQUEST：exponent（阻尼力指数）在 SW2025 只接受正整数（写入 1.5 回读为 2），当前 %r" % exponent
+        )
+    exponent = float(exp_int)
     load_name = _first_text(args, ("load_name", "feature_name", "name"))
     reset_time = bool(args.get("reset_time", True))
 
     def configure(md):
         md.DampingConstant = float(damping)
-        exp_value = int(round(exponent)) if abs(exponent - round(exponent)) < 1e-9 else float(exponent)
-        md.ExponentOfDamperForceExpression = exp_value
+        md.ExponentOfDamperForceExpression = int(exp_int)
         md.SetEndPoints(ref1, ref2)
 
     expected = {
@@ -1049,6 +1054,703 @@ def _action_contact(doc, args):
         **created,
     }
     return out
+
+
+LOAD_KINDS = ("gravity", "force", "torque", "spring", "damper", "contact")
+
+
+def _arg_any(args, keys):
+    return any(args.get(key) is not None for key in keys)
+
+
+def _wait_feature_rows(study):
+    """激活算例后立即读 GetMotionFeatures 可能短暂为 0（实测需约 0.5 s 稳定）。"""
+    rows = _raw_feature_rows(study)
+    if rows:
+        return rows
+    for _ in range(10):
+        time.sleep(0.1)
+        rows = _raw_feature_rows(study)
+        if rows:
+            return rows
+    return rows
+
+
+def _classify_rows(rows):
+    out = []
+    for row in rows:
+        item = dict(row)
+        item["kind"] = _feature_kind(item.get("typeName"))
+        out.append(item)
+    return out
+
+
+def _pick_load_target(study, args, action_label):
+    rows = _classify_rows(_wait_feature_rows(study))
+    loads = [r for r in rows if r.get("kind") in LOAD_KINDS]
+    wanted = _first_text(args, ("load_name", "target_load", "target_name", "feature_name"))
+    if wanted:
+        wanted = str(wanted).strip()
+        target = next((r for r in loads if r["name"] == wanted), None)
+        if target is None:
+            other = next((r for r in rows if r["name"] == wanted), None)
+            if other is not None:
+                raise sw_com.SwError(
+                    "LOAD_NOT_FOUND：%s 不是运动负载特征（typeName=%s）；现有负载：%s"
+                    % (wanted, other.get("typeName"), ", ".join(r["name"] for r in loads) or "无")
+                )
+            raise sw_com.SwError(
+                "LOAD_NOT_FOUND：算例找不到负载 %s（现有负载：%s）"
+                % (wanted, ", ".join(r["name"] for r in loads) or "无")
+            )
+    elif len(loads) == 1:
+        target = loads[0]
+    elif not loads:
+        raise sw_com.SwError("LOAD_NOT_FOUND：算例 %s 没有可操作的运动负载" % (args.get("study") or ""))
+    else:
+        raise sw_com.SwError(
+            "LOAD_NAME_REQUIRED：算例有多个运动负载（%s），请用 load_name 指定"
+            % ", ".join(r["name"] for r in loads)
+        )
+    kind_raw = _first_text(args, ("load_kind", "kind", "load_type", "type"))
+    if kind_raw:
+        text = str(kind_raw).strip().lower().replace("-", "_").replace(" ", "_")
+        aliases = {
+            "gravity": "gravity", "aemgravity": "gravity",
+            "force": "force", "linear_force": "force", "aemlinearforce": "force",
+            "torque": "torque", "linear_torque": "torque", "aemtorque": "torque",
+            "spring": "spring", "linear_spring": "spring", "aemlinearspring": "spring",
+            "damper": "damper", "linear_damper": "damper", "aemlineardamper": "damper",
+            "contact": "contact", "3d_contact": "contact", "contact3d": "contact", "aem3dcontact": "contact",
+        }
+        norm = aliases.get(text)
+        if norm is None:
+            raise sw_com.SwError(
+                "BAD_REQUEST：load_kind=%r 不支持（可用 gravity/force/torque/spring/damper/contact）" % kind_raw
+            )
+        if norm != target["kind"]:
+            raise sw_com.SwError(
+                "LOAD_KIND_MISMATCH：负载 %s 实际是 %s（%s），与 load_kind=%s 不一致"
+                % (target["name"], target["kind"], target["typeName"], norm)
+            )
+    return target, loads, rows
+
+
+def _action_set_load(doc, args):
+    """修改已有运动负载：GetDefinition 就地改传入字段 -> ModifyDefinition -> 回读校验。"""
+    _m = _om()
+    mgr = _m._manager(doc)
+    study, names = _m._pick_study(mgr, args)
+    addin = _ensure_load_study(study, args)
+    target, load_rows, all_rows = _pick_load_target(study, args, "set_load")
+    feature = target["obj"]
+    old_name = target["name"]
+    kind = target["kind"]
+    type_name = target["typeName"]
+    if bool(_safe_get(study, "IsPlaying", False)):
+        _m._trigger(study, "Stop")
+        time.sleep(0.05)
+    reset_time = bool(args.get("reset_time", True))
+    time_reset = None
+    if reset_time:
+        try:
+            time_reset = _m._reset_to_start(study)
+        except Exception as exc:  # noqa: BLE001
+            time_reset = {"changed": False, "error": str(exc)}
+
+    md = _m._invoke(feature, "GetDefinition")
+    if md is None:
+        raise sw_com.SwError("LOAD_UPDATE_FAILED：%s.GetDefinition 返回空" % old_name)
+    before = _describe_definition(md, kind)
+    expected = {}
+    changed = []
+    extra = {}
+
+    def mark(field):
+        if field not in changed:
+            changed.append(field)
+
+    if kind == "gravity":
+        axis_keys = ("gravity_axis", "axis")
+        rev_given = args.get("reverse") is not None
+        if _arg_any(args, axis_keys):
+            idx, letter, sign = _parse_gravity_axis(args.get("gravity_axis", args.get("axis")))
+            eff_neg = (sign < 0) ^ bool(args.get("reverse", False)) if rev_given else (sign < 0)
+            md.Axis = int(idx)
+            md.ReverseDirection = bool(eff_neg)
+            expected["Axis"] = int(idx)
+            expected["ReverseDirection"] = bool(eff_neg)
+            mark("gravity_axis")
+            if rev_given:
+                mark("reverse")
+            extra["gravityAxis"] = ("-" if eff_neg else "+") + letter
+            extra["axisIndex"] = int(idx)
+            extra["axisLetter"] = letter
+            extra["reverse"] = bool(eff_neg)
+        elif rev_given:
+            eff_neg = bool(args.get("reverse"))
+            md.ReverseDirection = eff_neg
+            expected["ReverseDirection"] = eff_neg
+            mark("reverse")
+            cur_axis = _m._safe_int(before.get("Axis", _safe_get(md, "Axis", 2)), 2)
+            letter = {0: "x", 1: "y", 2: "z"}.get(cur_axis, "z")
+            extra["gravityAxis"] = ("-" if eff_neg else "+") + letter
+            extra["axisIndex"] = cur_axis
+            extra["axisLetter"] = letter
+            extra["reverse"] = eff_neg
+        strength_keys = ("strength", "gravity_strength", "gravity_acceleration")
+        if _arg_any(args, strength_keys):
+            val, _ = _field_number(args, strength_keys, "strength（重力加速度 m/s²）")
+            if val <= 0:
+                raise sw_com.SwError("BAD_REQUEST：strength（重力加速度）必须大于 0，当前 %r" % val)
+            md.Strength = float(val)
+            expected["Strength"] = float(val)
+            mark("strength")
+            extra["strength"] = _round(val, 6)
+
+    elif kind in ("force", "torque"):
+        action_name = kind
+        default_face_spec = {"kind": "plane", "pick": "max_z"} if kind == "force" else {"kind": "cylinder", "pick": "max_radius"}
+        default_face_kind = "plane" if kind == "force" else "cylinder"
+        loc_keys = ("component", "moving_component", "load_component", "moving",
+                    "load_face", "moving_face", "load_radius_mm", "moving_radius_mm")
+        dir_keys = ("direction_component", "direction_face", "direction_radius_mm")
+        loc_given = _arg_any(args, loc_keys)
+        dir_given = _arg_any(args, dir_keys)
+        if kind == "torque" and dir_given:
+            raise sw_com.SwError("BAD_REQUEST：torque 不支持 direction_component/direction_face 参数")
+        comp = None
+        comp_full = None
+        load_ref = None
+        if loc_given:
+            comp_name, _ = _m._first_arg_value(args, ("component", "moving_component", "load_component", "moving"))
+            if comp_name:
+                comp, comp_full = _m._resolve_component(doc, str(comp_name), "component")
+            else:
+                comp = _safe_get(md, "ReferenceComponent", None)
+                if comp is None:
+                    raise sw_com.SwError("BAD_REQUEST：修改载荷面需要 component（定义里取不到 ReferenceComponent）")
+                comp_full = str(_safe_get(comp, "Name2", "") or "")
+            spec = args.get("load_face", args.get("moving_face"))
+            radius = args.get("load_radius_mm", args.get("moving_radius_mm"))
+            if spec is None and radius is None:
+                spec = default_face_spec
+            face, geo = _m._face_from_args(
+                comp, spec, radius, default_kind=default_face_kind,
+                label="力载荷面" if kind == "force" else "扭矩作用面",
+            )
+            load_ref = _m._corresponding(comp, face, "载荷面")
+            md.ActionLocation = load_ref
+            md.ReferenceComponent = comp
+            expected["actionLocation"] = True
+            expected["referenceComponent"] = True
+            mark("component")
+            mark("load_face")
+            extra["component"] = comp_full
+            extra["loadFace"] = _m._face_brief(geo)
+            if kind == "force" and not dir_given:
+                md.ActionDirection = load_ref
+                expected["actionDirection"] = True
+                mark("direction")
+                extra["directionComponent"] = comp_full
+                extra["directionFace"] = _m._face_brief(geo)
+            elif kind == "torque":
+                md.ActionDirection = load_ref
+                expected["actionDirection"] = True
+        if dir_given:
+            dir_comp_name = args.get("direction_component")
+            if dir_comp_name:
+                dir_comp, dir_full = _m._resolve_component(doc, str(dir_comp_name), "direction_component")
+            else:
+                if comp is None:
+                    comp = _safe_get(md, "ReferenceComponent", None)
+                    if comp is None:
+                        raise sw_com.SwError("BAD_REQUEST：修改力方向需要 direction_component 或已有 ReferenceComponent")
+                    comp_full = str(_safe_get(comp, "Name2", "") or "")
+                dir_comp, dir_full = comp, comp_full
+            dir_face, dir_geo = _m._face_from_args(
+                dir_comp, args.get("direction_face"), args.get("direction_radius_mm"),
+                default_kind="plane", label="力方向参考面",
+            )
+            dir_ref = _m._corresponding(dir_comp, dir_face, "力方向参考面")
+            md.ActionDirection = dir_ref
+            expected["actionDirection"] = True
+            mark("direction")
+            extra["directionComponent"] = dir_full
+            extra["directionFace"] = _m._face_brief(dir_geo)
+            extra["directionFaceCount"] = _m._component_face_count(dir_comp)
+            if comp_full:
+                extra["movingFaceCount"] = _m._component_face_count(comp)
+        value_keys = (
+            ("force_n", "force", "magnitude", "value")
+            if kind == "force" else ("torque_nm", "torque", "magnitude", "value")
+        )
+        label = "force_n（恒力 N）" if kind == "force" else "torque_nm（恒扭矩 N·m）"
+        rev_in = args.get("reverse") if args.get("reverse") is not None else None
+        if _arg_any(args, value_keys):
+            raw_val, _ = _field_number(args, value_keys, label)
+            if raw_val == 0:
+                raise sw_com.SwError("BAD_REQUEST：%s 不能为 0" % label)
+            sign_flip = raw_val < 0
+            magnitude = abs(raw_val)
+            cur_rev = bool(before.get("ReverseDirection", _safe_get(md, "ReverseDirection", False)))
+            if rev_in is not None:
+                eff_rev = bool(rev_in) ^ sign_flip
+            else:
+                eff_rev = cur_rev ^ sign_flip
+            md.FunctionConstantValue = float(magnitude)
+            md.ReverseDirection = bool(eff_rev)
+            expected["FunctionConstantValue"] = float(magnitude)
+            expected["ReverseDirection"] = bool(eff_rev)
+            mark("value")
+            if eff_rev != cur_rev:
+                mark("direction")
+            extra["reverse"] = bool(eff_rev)
+            extra["inputValue"] = _round(raw_val, 9)
+            if kind == "force":
+                extra["forceN"] = _round(magnitude, 9)
+            else:
+                extra["torqueNm"] = _round(magnitude, 9)
+        elif rev_in is not None:
+            md.ReverseDirection = bool(rev_in)
+            expected["ReverseDirection"] = bool(rev_in)
+            mark("reverse")
+            extra["reverse"] = bool(rev_in)
+
+    elif kind in ("spring", "damper"):
+        geom_keys = (
+            "component", "component1", "end1_component", "moving_component", "anchor_component",
+            "component2", "end2_component", "base_component", "relative_component", "other_component",
+            "end1_face", "face1", "load_face", "end1_radius_mm",
+            "end2_face", "face2", "end2_radius_mm",
+        )
+        if _arg_any(args, geom_keys):
+            c1, f1, c2, f2 = _endpoint_components(doc, args, kind)
+            face1, geo1 = _endpoint_face(c1, args, 1, "max_z", ("弹簧" if kind == "spring" else "阻尼") + "端点1参考面")
+            face2, geo2 = _endpoint_face(c2, args, 2, "min_z", ("弹簧" if kind == "spring" else "阻尼") + "端点2参考面")
+            ref1 = _m._corresponding(c1, face1, "端点1参考面")
+            ref2 = _m._corresponding(c2, face2, "端点2参考面")
+            md.SetEndPoints(ref1, ref2)
+            mark("endpoints")
+            extra.update({
+                "component1": f1, "component2": f2,
+                "end1Face": _m._face_brief(geo1), "end2Face": _m._face_brief(geo2),
+                "endPointsSet": True,
+                "endpointFaceCount1": _m._component_face_count(c1),
+                "endpointFaceCount2": _m._component_face_count(c2),
+            })
+
+        if kind == "spring":
+            k_keys = ("spring_constant_n_per_m", "spring_constant", "stiffness_n_per_m", "k_n_per_m", "k", "spring_constant_n_per_mm")
+            if _arg_any(args, k_keys):
+                k, k_key = _field_number(args, k_keys, "spring_constant_n_per_m（弹簧刚度 N/m）")
+                if k_key == "spring_constant_n_per_mm":
+                    k *= 1000.0
+                if k <= 0:
+                    raise sw_com.SwError("BAD_REQUEST：spring_constant_n_per_m 必须大于 0，当前 %r" % k)
+                md.SpringConstant = float(k)
+                expected["SpringConstant"] = float(k)
+                mark("spring_constant_n_per_m")
+                extra["springConstantNPerM"] = _round(k, 6)
+            free_keys = ("free_length_mm", "free_length", "free_length_m")
+            if _arg_any(args, free_keys):
+                free_raw, free_key = _field_number(args, free_keys, "free_length_mm（自由长度 mm）")
+                free_mm = free_raw * 1000.0 if free_key == "free_length_m" else free_raw
+                if free_mm < 0:
+                    raise sw_com.SwError("BAD_REQUEST：free_length_mm 不能为负，当前 %r" % free_mm)
+                md.FreeLength = float(free_mm / 1000.0)
+                expected["FreeLength"] = float(free_mm / 1000.0)
+                mark("free_length_mm")
+                extra["freeLengthMm"] = _round(free_mm, 6)
+            coil_keys = ("coil_diameter_mm", "coil_diameter", "coil_diameter_m")
+            wire_keys = ("wire_diameter_mm", "wire_diameter", "wire_diameter_m")
+            coil_given = _arg_any(args, coil_keys)
+            wire_given = _arg_any(args, wire_keys)
+            if coil_given or wire_given:
+                before_coil_mm = float(before.get("CoilDiameter") or 0.0) * 1000.0
+                before_wire_mm = float(before.get("WireDiameter") or 0.0) * 1000.0
+                if coil_given:
+                    coil_raw, coil_key = _field_number(args, coil_keys, "coil_diameter_mm（线圈直径 mm）")
+                    coil_mm = coil_raw * 1000.0 if coil_key == "coil_diameter_m" else coil_raw
+                    mark("coil_diameter_mm")
+                else:
+                    coil_mm = before_coil_mm
+                if wire_given:
+                    wire_raw, wire_key = _field_number(args, wire_keys, "wire_diameter_mm（钢丝直径 mm）")
+                    wire_mm = wire_raw * 1000.0 if wire_key == "wire_diameter_m" else wire_raw
+                    mark("wire_diameter_mm")
+                else:
+                    wire_mm = before_wire_mm
+                if coil_mm <= 0 or wire_mm <= 0:
+                    raise sw_com.SwError("BAD_REQUEST：coil_diameter_mm 与 wire_diameter_mm 必须大于 0")
+                if wire_mm >= coil_mm:
+                    raise sw_com.SwError(
+                        "BAD_REQUEST：wire_diameter_mm(%r) 必须小于 coil_diameter_mm(%r)" % (wire_mm, coil_mm)
+                    )
+                md.CoilDiameter = float(coil_mm / 1000.0)
+                md.WireDiameter = float(wire_mm / 1000.0)
+                expected["CoilDiameter"] = float(coil_mm / 1000.0)
+                expected["WireDiameter"] = float(wire_mm / 1000.0)
+                extra["coilDiameterMm"] = _round(coil_mm, 6)
+                extra["wireDiameterMm"] = _round(wire_mm, 6)
+            coils_keys = ("number_of_coils", "coils", "number_of_coil")
+            if _arg_any(args, coils_keys):
+                coils_raw, _ = _field_number(args, coils_keys, "number_of_coils（线圈圈数）")
+                coils_int = int(round(coils_raw))
+                if coils_raw <= 0 or abs(coils_raw - coils_int) > 1e-6:
+                    raise sw_com.SwError("BAD_REQUEST：number_of_coils 必须为正整数，当前 %r" % coils_raw)
+                md.NumberOfCoils = int(coils_int)
+                expected["NumberOfCoils"] = int(coils_int)
+                mark("number_of_coils")
+                extra["numberOfCoils"] = int(coils_int)
+            if args.get("reverse") is not None:
+                md.ReverseDirection = bool(args.get("reverse"))
+                expected["ReverseDirection"] = bool(args.get("reverse"))
+                mark("reverse")
+                extra["reverse"] = bool(args.get("reverse"))
+            damping_keys = ("damping_ns_per_m", "damping_constant", "damping_constant_ns_per_m", "spring_damping_ns_per_m")
+            has_raw = args.get("has_damper", args.get("spring_has_damper"))
+            damping_given = _arg_any(args, damping_keys)
+            if has_raw is not None or damping_given:
+                if has_raw is None:
+                    has_damper = True
+                else:
+                    has_damper = bool(has_raw)
+                if has_damper:
+                    if damping_given:
+                        damping, _ = _field_number(args, damping_keys, "damping_ns_per_m（弹簧内阻尼 N·s/m）")
+                        if damping <= 0:
+                            raise sw_com.SwError("BAD_REQUEST：damping_ns_per_m 必须大于 0，当前 %r" % damping)
+                        md.DampingConstant = float(damping)
+                        expected["DampingConstant"] = float(damping)
+                        extra["dampingNsPerM"] = _round(damping, 9)
+                        mark("damping")
+                    else:
+                        existing_damp = float(before.get("DampingConstant", -1.0))
+                        if existing_damp <= 0:
+                            raise sw_com.SwError("BAD_REQUEST：启用 has_damper 需要提供 damping_ns_per_m")
+                        extra["dampingNsPerM"] = _round(existing_damp, 9)
+                    md.HasDamper = True
+                    expected["HasDamper"] = True
+                    mark("has_damper")
+                    extra["hasDamper"] = True
+                else:
+                    if damping_given:
+                        raise sw_com.SwError("BAD_REQUEST：has_damper=false 时不能同时提供 damping_ns_per_m")
+                    md.HasDamper = False
+                    expected["HasDamper"] = False
+                    mark("has_damper")
+                    extra["hasDamper"] = False
+        else:
+            d_keys = ("damping_ns_per_m", "damping_constant", "damping_constant_ns_per_m", "damping")
+            if _arg_any(args, d_keys):
+                damping, _ = _field_number(args, d_keys, "damping_ns_per_m（阻尼系数 N·s/m）")
+                if damping <= 0:
+                    raise sw_com.SwError("BAD_REQUEST：damping_ns_per_m 必须大于 0，当前 %r" % damping)
+                md.DampingConstant = float(damping)
+                expected["DampingConstant"] = float(damping)
+                mark("damping_ns_per_m")
+                extra["dampingNsPerM"] = _round(damping, 9)
+            e_keys = ("exponent", "damper_exponent", "force_exponent")
+            if _arg_any(args, e_keys):
+                exponent, _ = _field_number(args, e_keys, "exponent（阻尼力指数）")
+                if exponent <= 0:
+                    raise sw_com.SwError("BAD_REQUEST：exponent 必须大于 0，当前 %r" % exponent)
+                exp_int = int(round(exponent))
+                if abs(exponent - exp_int) > 1e-6:
+                    raise sw_com.SwError(
+                        "BAD_REQUEST：exponent（阻尼力指数）在 SW2025 只接受正整数（写入 1.5 回读为 2），当前 %r" % exponent
+                    )
+                md.ExponentOfDamperForceExpression = int(exp_int)
+                expected["ExponentOfDamperForceExpression"] = float(exp_int)
+                mark("exponent")
+                extra["exponent"] = _round(exp_int, 9)
+
+    elif kind == "contact":
+        raw = args.get("components")
+        if raw is None:
+            raw = args.get("contact_components")
+        comp_names = []
+        if raw is not None:
+            if isinstance(raw, str):
+                comp_names = [raw]
+            elif isinstance(raw, (list, tuple)):
+                comp_names = list(raw)
+            else:
+                raise sw_com.SwError("BAD_REQUEST：components 必须是组件名数组")
+        else:
+            for key in ("component", "component2", "component3", "component4"):
+                val = args.get(key)
+                if isinstance(val, (list, tuple)):
+                    comp_names.extend(val)
+                elif val is not None:
+                    comp_names.append(val)
+        if comp_names:
+            comps = []
+            full_names = []
+            seen = set()
+            for idx, item in enumerate(comp_names):
+                if not isinstance(item, str) or not item.strip():
+                    raise sw_com.SwError("BAD_REQUEST：components[%d] 必须是非空组件名" % idx)
+                comp, full = _m._resolve_component(doc, item.strip(), "contact component")
+                if full in seen:
+                    raise sw_com.SwError("BAD_REQUEST：components 存在重复组件 %s" % full)
+                seen.add(full)
+                comps.append(comp)
+                full_names.append(full)
+            md.ContactComponents = sw_com.com_array(comps, "dispatch")
+            expected["contactComponentCount"] = len(comps)
+            mark("components")
+            extra["components"] = full_names
+            extra["contactComponentCount"] = len(comps)
+
+        if args.get("friction_option") is not None or args.get("friction") is not None:
+            friction_raw = args.get("friction_option", args.get("friction"))
+            if isinstance(friction_raw, str):
+                text = friction_raw.strip().lower()
+                if text in ("off", "none", "0"):
+                    friction_opt = 0
+                elif text in ("full", "static", "1"):
+                    friction_opt = 1
+                elif text in ("dynamic", "2"):
+                    friction_opt = 2
+                else:
+                    raise sw_com.SwError(
+                        "BAD_REQUEST：friction_option=%r 不支持（可用 off/full/dynamic 或 0/1/2）" % friction_raw
+                    )
+            else:
+                try:
+                    friction_opt = int(friction_raw)
+                except Exception:  # noqa: BLE001
+                    raise sw_com.SwError("BAD_REQUEST：friction_option=%r 必须是 off/full/dynamic 或 0/1/2" % friction_raw)
+                if friction_opt not in (0, 1, 2):
+                    raise sw_com.SwError("BAD_REQUEST：friction_option=%r 必须是 0/1/2" % friction_raw)
+            md.FrictionOption = int(friction_opt)
+            expected["FrictionOption"] = int(friction_opt)
+            mark("friction_option")
+            extra["frictionOption"] = int(friction_opt)
+            extra["frictionOptionName"] = {0: "off", 1: "full", 2: "dynamic"}[friction_opt]
+
+        numeric_contact = (
+            ("StaticFrictionCoefficient", ("static_friction", "static_friction_coefficient", "static_friction_coef"),
+             "static_friction", 0.0, False),
+            ("DynamicFrictionCoefficient", ("dynamic_friction", "dynamic_friction_coefficient", "dynamic_friction_coef"),
+             "dynamic_friction", 0.0, False),
+            ("StaticFrictionVelocity", ("static_friction_velocity", "static_velocity"),
+             "static_friction_velocity", 0.0, False),
+            ("DynamicFrictionVelocity", ("dynamic_friction_velocity", "dynamic_velocity"),
+             "dynamic_friction_velocity", 0.0, False),
+        )
+        for api_name, keys, field, min_val, strict in numeric_contact:
+            if _arg_any(args, keys):
+                val, _ = _field_number(args, keys, field)
+                if val < min_val or (strict and val <= min_val):
+                    raise sw_com.SwError("BAD_REQUEST：%s 不能为负，当前 %r" % (field, val))
+                setattr(md, api_name, float(val))
+                expected[api_name] = float(val)
+                mark(field)
+                extra[field] = _round(val, 9)
+
+        rest_keys = ("restitution", "restitution_coefficient")
+        rest_given = _arg_any(args, rest_keys)
+        use_raw = args.get("use_restitution", args.get("use_restitution_coefficient"))
+        if rest_given and use_raw is not None and not bool(use_raw):
+            raise sw_com.SwError("BAD_REQUEST：use_restitution=false 时不能同时提供 restitution")
+        if rest_given:
+            rest, _ = _field_number(args, rest_keys, "restitution（恢复系数）")
+            if rest < 0 or rest > 1:
+                raise sw_com.SwError("BAD_REQUEST：restitution 需在 0~1 之间，当前 %r" % rest)
+            md.UseRestitutionCoefficient = True
+            md.RestitutionCoefficient = float(rest)
+            expected["UseRestitutionCoefficient"] = True
+            expected["RestitutionCoefficient"] = float(rest)
+            mark("restitution")
+            extra["useRestitutionCoefficient"] = True
+            extra["restitutionCoefficient"] = _round(rest, 9)
+        elif use_raw is not None:
+            md.UseRestitutionCoefficient = bool(use_raw)
+            expected["UseRestitutionCoefficient"] = bool(use_raw)
+            mark("use_restitution")
+            extra["useRestitutionCoefficient"] = bool(use_raw)
+
+        custom_specs = (
+            ("Stiffness", ("stiffness", "contact_stiffness"), "stiffness", "positive_or_zero"),
+            ("Penetration", ("penetration", "contact_penetration"), "penetration", "positive_or_zero"),
+            ("MaxDamping", ("max_damping", "contact_max_damping"), "max_damping", "positive_or_zero"),
+            ("Exponent", ("contact_exponent", "contact_exponent_force"), "contact_exponent", "positive"),
+        )
+        custom = {}
+        for api_name, keys, field, rule in custom_specs:
+            if _arg_any(args, keys):
+                val, _ = _field_number(args, keys, field)
+                if rule == "positive" and val <= 0:
+                    raise sw_com.SwError("BAD_REQUEST：%s 必须大于 0，当前 %r" % (field, val))
+                if rule == "positive_or_zero" and val < 0:
+                    raise sw_com.SwError("BAD_REQUEST：%s 不能为负，当前 %r" % (field, val))
+                custom[api_name] = float(val)
+        specify_raw = args.get("specify_material")
+        if custom and specify_raw is not None and bool(specify_raw):
+            raise sw_com.SwError(
+                "BAD_REQUEST：提供 stiffness/penetration/max_damping/contact_exponent 时需 specify_material=false（或省略以自动启用自定义接触参数）"
+            )
+        if specify_raw is not None:
+            specify_material = bool(specify_raw)
+            md.SpecifyMaterial = specify_material
+            expected["SpecifyMaterial"] = specify_material
+            mark("specify_material")
+            extra["specifyMaterial"] = specify_material
+        elif custom:
+            specify_material = False
+            md.SpecifyMaterial = False
+            expected["SpecifyMaterial"] = False
+            mark("specify_material")
+            extra["specifyMaterial"] = False
+        for api_name, val in custom.items():
+            setattr(md, api_name, float(val))
+            expected[api_name] = float(val)
+            mark(api_name.lower())
+        if custom:
+            extra["customMaterial"] = {k: _round(v, 9) for k, v in custom.items()}
+
+    new_name = args.get("new_name", args.get("rename_to"))
+    new_name = str(new_name).strip() if new_name is not None and str(new_name).strip() else ""
+    if new_name and new_name != old_name:
+        if any(r["name"] == new_name for r in all_rows):
+            raise sw_com.SwError("LOAD_NAME_EXISTS：算例已有同名特征 %s" % new_name)
+        mark("name")
+    need_modify = any(f != "name" for f in changed)
+    if not need_modify and not (new_name and new_name != old_name):
+        raise sw_com.SwError(
+            "BAD_REQUEST：set_load 至少需要修改参数或 new_name 之一（可改字段随负载类型："
+            "gravity=strength/gravity_axis/reverse；force/torque=force_n|torque_nm/component/load_face/direction_*/reverse；"
+            "spring=spring_constant/free_length/coil_diameter/wire_diameter/number_of_coils/has_damper/damping/reverse/两端组件；"
+            "damper=damping/exponent/两端组件；contact=components/friction_option/摩擦/恢复系数/材料参数）"
+        )
+
+    modify_result = None
+    if need_modify:
+        try:
+            modify_result = _m._invoke(feature, "ModifyDefinition", md, doc, sw_com.empty_dispatch())
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("LOAD_UPDATE_FAILED：ModifyDefinition 失败（%s: %s）" % (type(exc).__name__, exc))
+        if modify_result is False:
+            raise sw_com.SwError("LOAD_UPDATE_FAILED：ModifyDefinition 返回 False")
+        time.sleep(0.05)
+
+    rename_error = None
+    final_name = old_name
+    if new_name and new_name != old_name:
+        try:
+            feature.Name = new_name
+            time.sleep(0.05)
+            got_name, _ = _raw_feature_name_type(feature)
+            if got_name != new_name:
+                rename_error = "改名后回读为 %r" % got_name
+            else:
+                final_name = new_name
+        except Exception as exc:  # noqa: BLE001
+            rename_error = "%s: %s" % (type(exc).__name__, exc)
+        if rename_error:
+            raise sw_com.SwError("LOAD_UPDATE_FAILED：负载改名失败（%s）" % rename_error)
+
+    md2 = _m._invoke(feature, "GetDefinition")
+    if md2 is None:
+        raise sw_com.SwError("LOAD_UPDATE_FAILED：修改后 GetDefinition 返回空")
+    after = _describe_definition(md2, kind)
+    if expected:
+        _validate_definition(kind, after, expected)
+    fresh_rows = _classify_rows(_raw_feature_rows(study))
+    final_row = next((r for r in fresh_rows if r["name"] == final_name), None)
+    if final_row is None:
+        raise sw_com.SwError("LOAD_UPDATE_FAILED：修改后特征列表找不到 %s" % final_name)
+
+    row = _m._summary(study)
+    out = {
+        "action": "set_load",
+        "changed": bool(changed),
+        "fieldsChanged": changed,
+        "previousName": old_name,
+        "loadName": final_name,
+        "loadKind": kind,
+        "loadTypeName": final_row.get("typeName") or type_name,
+        "before": before,
+        "after": after,
+        "definitionReadbackAfterUpdate": after,
+        "modifyDefinitionResult": modify_result,
+        "timeReset": time_reset,
+        "study": row,
+        "availableStudies": names,
+        "motionAddin": addin,
+    }
+    out.update(extra)
+    return out
+
+
+def _action_delete_load(doc, args):
+    """删除已有运动负载：IFeature.Select2(True,0) + EditDelete，回读确认消失。"""
+    _m = _om()
+    mgr = _m._manager(doc)
+    study, names = _m._pick_study(mgr, args)
+    addin = _ensure_load_study(study, args)
+    target, load_rows, all_rows = _pick_load_target(study, args, "delete_load")
+    feature = target["obj"]
+    name = target["name"]
+    kind = target["kind"]
+    type_name = target["typeName"]
+    before_count = len(all_rows)
+    before_counts = {k: sum(1 for r in load_rows if r.get("kind") == k) for k in LOAD_KINDS}
+    try:
+        _m._invoke(doc, "ClearSelection2", True)
+    except Exception:  # noqa: BLE001
+        pass
+    selected = False
+    sel_error = None
+    try:
+        selected = bool(_m._invoke(feature, "Select2", True, 0))
+    except Exception as exc:  # noqa: BLE001
+        sel_error = "%s: %s" % (type(exc).__name__, exc)
+    if not selected:
+        try:
+            sel_count = _m._safe_int(_m._invoke(doc.SelectionManager, "GetSelectedObjectCount2", -1), 0)
+            selected = sel_count > 0
+        except Exception:  # noqa: BLE001
+            pass
+    if not selected:
+        raise sw_com.SwError("LOAD_DELETE_FAILED：无法选中运动负载 %s（%s）" % (name, sel_error or "Select2 返回 False"))
+    try:
+        _m._invoke(doc, "EditDelete")
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("LOAD_DELETE_FAILED：EditDelete 失败（%s: %s）" % (type(exc).__name__, exc))
+    finally:
+        try:
+            _m._invoke(doc, "ClearSelection2", True)
+        except Exception:  # noqa: BLE001
+            pass
+    time.sleep(0.08)
+    after_rows = _classify_rows(_raw_feature_rows(study))
+    still = next((r for r in after_rows if r["name"] == name and r["typeName"] == type_name), None)
+    if still is not None:
+        raise sw_com.SwError(
+            "LOAD_DELETE_FAILED：EditDelete 后负载 %s 仍在（%d 个特征）" % (name, len(after_rows))
+        )
+    after_loads = [r for r in after_rows if r.get("kind") in LOAD_KINDS]
+    after_counts = {k: sum(1 for r in after_loads if r.get("kind") == k) for k in LOAD_KINDS}
+    row = _m._summary(study)
+    return {
+        "action": "delete_load",
+        "deleted": True,
+        "loadName": name,
+        "loadKind": kind,
+        "loadTypeName": type_name,
+        "featureCountBefore": before_count,
+        "featureCountAfter": len(after_rows),
+        "loadCountsBefore": before_counts,
+        "loadCountsAfter": after_counts,
+        "remainingLoads": [{"name": r["name"], "kind": r.get("kind"), "typeName": r["typeName"]} for r in after_loads],
+        "study": row,
+        "availableStudies": names,
+        "motionAddin": addin,
+    }
 
 
 def _describe_load_feature(row):

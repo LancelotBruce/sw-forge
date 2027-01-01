@@ -40,7 +40,7 @@ export function makeMotionTools({ call }) {
   const motion = defineTool({
     name: 'sw_forge_motion',
     description:
-      'SOLIDWORKS 运动算例（Motion Study/装配动画）：列算例、新建算例、切换 Animation/Basic Motion/Motion Analysis（set_study_type 或 create.analysis=true）、配置时长/帧率/循环/改名（set_config）、加运动负载（gravity 重力、force 恒力、torque 恒扭矩、spring 线性弹簧、damper 线性阻尼、contact 三维接触、loads 列表；均要求 Motion Analysis StudyType=4）、加旋转/线性马达（motion_mode=constant 恒速、distance 距离、oscillating 振荡、interpolated 插值数据曲线）、修改已有马达方向/转速/名称/距离与振荡参数及模式切换（set_motor）、计算、单/多组件采样结果、校验、播放/停止、导出 AVI、结果矩阵回放抓帧（capture_frames）、H.264 MP4 导出（export_video）、由分段轨迹生成同步双马达数据曲线（build_profiles，无需 SW）。重力：gravity_axis 支持 +x/-x/+y/-y/+z/-z（默认 -z），strength 单位 m/s² 默认 9.80665，reverse 翻转方向；力/扭矩：component + load_face/load_radius_mm，force_n 单位 N、torque_nm 单位 N·m，负值或 reverse 翻转；线性弹簧：component + component2 两端组件，默认端点面 plane/max_z 与 plane/min_z，spring_constant_n_per_m 单位 N/m，free_length_mm/coil_diameter_mm/wire_diameter_mm 单位 mm，number_of_coils 正整数，可选 has_damper + damping_ns_per_m；线性阻尼：component + component2，damping_ns_per_m 单位 N·s/m，exponent 默认 1；三维接触：components 组件名数组（或 contact_components/component+component2），friction_option 默认 full（off/full/dynamic），static_friction/dynamic_friction 默认 0.3/0.25，static_friction_velocity/dynamic_friction_velocity 默认 0.001，restitution（0~1，提供即启用恢复系数），可选 specify_material=false + stiffness/penetration/max_damping/contact_exponent 自定义接触材料参数；负载列表按 typeName 分类（GetNumOfExternalForces 在 SW2025 对负载恒为 0）。距离/振荡马达支持旋转与线性：旋转位移用 displacement_deg（内部换算 rad），线性位移用 displacement_mm（内部换算 m）；SW2025 实测 DistanceMotor/OscillatingMotor 原生按 rad/m 生效，振荡波形为 0→位移→0 且无相位 API。set_motor 修改 distance 参数需显式重传 位移+start_time+move_duration，修改 oscillating 需显式重传 位移+frequency_hz（定义对象不能可靠回读旧数值）；可用 motion_mode=constant/distance/oscillating 切换，interpolated 仅支持创建。',
+      'SOLIDWORKS 运动算例（Motion Study/装配动画）：列算例、新建算例、切换 Animation/Basic Motion/Motion Analysis（set_study_type 或 create.analysis=true）、配置时长/帧率/循环/改名（set_config）、加运动负载（gravity 重力、force 恒力、torque 恒扭矩、spring 线性弹簧、damper 线性阻尼、contact 三维接触、loads 列表；均要求 Motion Analysis StudyType=4）、修改/删除已有负载（set_load/delete_load：按 load_name 指定，set_load 只写传入字段并支持 new_name 改名；弹簧/阻尼改端点需同时给 component+component2，接触改组件需给完整 components 或 component+component2；delete_load 用 Select2+EditDelete 并回读确认消失）、加旋转/线性马达（motion_mode=constant 恒速、distance 距离、oscillating 振荡、interpolated 插值数据曲线）、修改已有马达方向/转速/名称/距离与振荡参数及模式切换（set_motor）、计算、单/多组件采样结果、校验、播放/停止、导出 AVI、结果矩阵回放抓帧（capture_frames）、H.264 MP4 导出（export_video）、由分段轨迹生成同步双马达数据曲线（build_profiles，无需 SW）。重力：gravity_axis 支持 +x/-x/+y/-y/+z/-z（默认 -z），strength 单位 m/s² 默认 9.80665，reverse 翻转方向；force/torque：component + load_face/load_radius_mm，force_n 单位 N、torque_nm 单位 N·m，负值或 reverse 翻转；线性弹簧：component + component2 两端组件，默认端点面 plane/max_z 与 plane/min_z，spring_constant_n_per_m 单位 N/m，free_length_mm/coil_diameter_mm/wire_diameter_mm 单位 mm，number_of_coils 正整数，可选 has_damper + damping_ns_per_m；线性阻尼：component + component2，damping_ns_per_m 单位 N·s/m，exponent 默认 1；三维接触：components 组件名数组（或 contact_components/component+component2），friction_option 默认 full（off/full/dynamic），static_friction/dynamic_friction 默认 0.3/0.25，static_friction_velocity/dynamic_friction_velocity 默认 0.001，restitution（0~1，提供即启用恢复系数），可选 specify_material=false + stiffness/penetration/max_damping/contact_exponent 自定义接触材料参数；负载列表按 typeName 分类（GetNumOfExternalForces 在 SW2025 对负载恒为 0）。set_load 仅修改传入字段并做写后回读：gravity 支持 strength/gravity_axis/reverse；force/torque 支持 force_n|torque_nm、component/load_face、direction_*/reverse；spring 支持刚度/自由长度/线圈/圈数/内阻尼/端点；damper 支持阻尼/指数/端点；contact 支持组件/摩擦/恢复/材料参数；改端点或组件需提供完整定义。距离/振荡马达支持旋转与线性：旋转位移用 displacement_deg（内部换算 rad），线性位移用 displacement_mm（内部换算 m）；SW2025 实测 DistanceMotor/OscillatingMotor 原生按 rad/m 生效，振荡波形为 0→位移→0 且无相位 API。set_motor 修改 distance 参数需显式重传 位移+start_time+move_duration，修改 oscillating 需显式重传 位移+frequency_hz（定义对象不能可靠回读旧数值）；可用 motion_mode=constant/distance/oscillating 切换，interpolated 仅支持创建。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -48,12 +48,12 @@ export function makeMotionTools({ call }) {
         action: {
           type: 'string',
           enum: [
-            'list', 'create', 'set_study_type', 'set_config', 'gravity', 'force', 'torque', 'spring', 'damper', 'contact', 'loads',
+            'list', 'create', 'set_study_type', 'set_config', 'gravity', 'force', 'torque', 'spring', 'damper', 'contact', 'set_load', 'delete_load', 'loads',
             'rotary_motor', 'linear_motor', 'set_motor',
             'calculate', 'results', 'validate', 'play', 'stop', 'export_avi',
             'capture_frames', 'export_video', 'build_profiles',
           ],
-          description: '动作，默认 list：list=列出算例；create=新建；set_study_type=切换算例类型；set_config=改时长/帧率/播放模式；gravity=加重力；force=加恒力；torque=加恒扭矩；spring=加线性弹簧；damper=加线性阻尼；contact=加三维接触（AEM3DContact，需 Motion Analysis）；loads=按 typeName 列出各算例负载；rotary_motor/linear_motor=加马达；set_motor=修改已有马达（reverse/rpm/velocity/new_name，或 motion_mode+位移/时间/频率参数，可切换 constant/distance/oscillating）；calculate=计算；results=读结果与位姿采样；validate=校验；play/stop=播放/停止；export_avi=原生 AVI（本机恒失败）；capture_frames=按结果矩阵回放并固定相机抓帧；export_video=抓帧/复用帧并编码 H.264 MP4；build_profiles=按分段 z/theta 轨迹生成同步旋转+线性两列 CSV 与 expected.json',
+          description: '动作，默认 list：list=列出算例；create=新建；set_study_type=切换算例类型；set_config=改时长/帧率/播放模式；gravity=加重力；force=加恒力；torque=加恒扭矩；spring=加线性弹簧；damper=加线性阻尼；contact=加三维接触（AEM3DContact，需 Motion Analysis）；set_load=修改已有运动负载（只改传入字段，可 new_name 改名）；delete_load=删除已有运动负载（Select2+EditDelete，回读确认）；loads=按 typeName 列出各算例负载；rotary_motor/linear_motor=加马达；set_motor=修改已有马达（reverse/rpm/velocity/new_name，或 motion_mode+位移/时间/频率参数，可切换 constant/distance/oscillating）；calculate=计算；results=读结果与位姿采样；validate=校验；play/stop=播放/停止；export_avi=原生 AVI（本机恒失败）；capture_frames=按结果矩阵回放并固定相机抓帧；export_video=抓帧/复用帧并编码 H.264 MP4；build_profiles=按分段 z/theta 轨迹生成同步旋转+线性两列 CSV 与 expected.json',
         },
         doc: { type: 'string', description: '目标装配体文档标题或路径；除 build_profiles 外必须显式提供' },
         study: { type: 'string', description: '目标运动算例名；省略取第一个/活动算例' },
@@ -64,13 +64,14 @@ export function makeMotionTools({ call }) {
         motion_analysis: { type: 'boolean', description: 'analysis 的别名' },
         basic_motion: { type: 'boolean', description: 'create：true 等价 study_type=basic_motion（StudyType=2）' },
         study_type: { type: 'string', enum: ['animation', 'basic_motion', 'motion_analysis', '1', '2', '4'], description: 'create/set_study_type：目标算例类型' },
-        motion_addin_path: { type: 'string', description: 'list/loads/create/gravity/force/torque/spring/damper/contact/set_study_type：cmotionsw.dll 显式路径（可选）；list/loads 会自动确保 Motion 插件已加载' },
+        motion_addin_path: { type: 'string', description: 'list/loads/create/gravity/force/torque/spring/damper/contact/set_load/delete_load/set_study_type：cmotionsw.dll 显式路径（可选）；list/loads 会自动确保 Motion 插件已加载' },
         gravity_axis: { type: 'string', enum: ['x', 'y', 'z', '+x', '-x', '+y', '-y', '+z', '-z'], description: 'gravity：重力轴，默认 -z（标准 -Z 重力）；裸 x/y/z 表示正向，带 +/- 表示方向；reverse=true 再翻转一次' },
         strength: { type: 'number', description: 'gravity：重力加速度（m/s²），默认 9.80665，必须 > 0' },
         gravity_strength: { type: 'number', description: 'strength 的别名（m/s²）' },
         force_n: { type: 'number', description: 'force：恒力大小（N），不能为 0；负值等价于取绝对值并反向' },
         torque_nm: { type: 'number', description: 'torque：恒扭矩大小（N·m），不能为 0；负值等价于取绝对值并反向' },
-        load_name: { type: 'string', description: 'gravity/force/torque/spring/damper/contact：负载特征名（可选，写后回读；也可用 feature_name/name）' },
+        load_name: { type: 'string', description: 'gravity/force/torque/spring/damper/contact：创建时的负载特征名（写后回读；也可用 feature_name/name）；set_load/delete_load：要修改/删除的已有负载名（多个负载时必填；可用 target_load/target_name）' },
+        load_kind: { type: 'string', enum: ['gravity', 'force', 'torque', 'spring', 'damper', 'contact'], description: 'set_load/delete_load：可选负载类型校验；与实际 typeName 不符会报 LOAD_KIND_MISMATCH' },
         spring_constant_n_per_m: { type: 'number', description: 'spring：弹簧刚度 k（N/m），必须 > 0；也可用 spring_constant（同 N/m）' },
         spring_constant: { type: 'number', description: 'spring：spring_constant_n_per_m 的别名（N/m）' },
         free_length_mm: { type: 'number', description: 'spring：自由长度（mm），默认 0；小于端点初始间距时产生拉力' },
@@ -80,7 +81,7 @@ export function makeMotionTools({ call }) {
         has_damper: { type: 'boolean', description: 'spring：是否启用弹簧内置阻尼，默认 false；省略时若给了 damping_ns_per_m 则自动 true' },
         damping_ns_per_m: { type: 'number', description: 'damper：阻尼系数 b（N·s/m），必须 > 0；spring：has_damper=true 时的内置阻尼（N·s/m）' },
         damping_constant: { type: 'number', description: 'damping_ns_per_m 的别名（N·s/m）' },
-        exponent: { type: 'number', description: 'damper：阻尼力指数，默认 1（线性阻尼）；必须 > 0' },
+        exponent: { type: 'integer', description: 'damper：阻尼力指数，默认 1（线性阻尼）；必须为正整数（SW2025 只接受整数，写入 1.5 回读为 2）' },
         component2: { type: 'string', description: 'spring/damper：端点2组件名（与 component 组成两端；也可用 end2_component）' },
         end2_component: { type: 'string', description: 'component2 的别名；spring/damper 端点2组件名' },
         end1_face: { type: 'object', description: 'spring/damper：端点1参考面谓词，默认 {kind:"plane",pick:"max_z"}；也可用 face1/load_face' },
@@ -100,7 +101,7 @@ export function makeMotionTools({ call }) {
         penetration: { type: 'number', description: 'contact：自定义允许穿透量（API 原生单位，需 specify_material=false），不能为负' },
         max_damping: { type: 'number', description: 'contact：自定义最大接触阻尼（API 原生单位，需 specify_material=false），不能为负' },
         contact_exponent: { type: 'number', description: 'contact：自定义接触力指数（需 specify_material=false），必须 > 0' },
-        reverse: { type: 'boolean', description: 'gravity/force/torque/spring/rotary_motor/linear_motor：反向，默认 false；gravity 与 gravity_axis 的符号叠加翻转，force/torque 与负值输入叠加翻转，spring 写入 ReverseDirection' },
+        reverse: { type: 'boolean', description: 'gravity/force/torque/spring/rotary_motor/linear_motor：反向，默认 false；gravity 与 gravity_axis 的符号叠加翻转，force/torque 与负值输入叠加翻转，spring 写入 ReverseDirection；set_load：只给 reverse（无 gravity_axis/force_n 时）写入最终 ReverseDirection（true=沿轴反方向）' },
         frame_rate: { type: 'number', description: 'set_config：帧率 fps（1~10000 整数；Motion Analysis 不支持 SetFrameRate，可改用 duration/play_mode）' },
         fps: { type: 'number', description: 'frame_rate 的别名；capture_frames/export_video 的采样与编码帧率（默认 25）' },
         play_mode: {
@@ -109,10 +110,10 @@ export function makeMotionTools({ call }) {
           description: 'set_config：播放模式。normal=播一次（1），loop=循环播放（2），reciprocate=往复播放（3）',
         },
         loop: { type: 'boolean', description: 'set_config：true 等价 play_mode=loop，false 等价 normal' },
-        new_name: { type: 'string', description: 'set_config：同时重命名算例；set_motor：重命名目标马达（写后回读校验）' },
+        new_name: { type: 'string', description: 'set_config：同时重命名算例；set_motor：重命名目标马达（写后回读校验）；set_load：重命名目标负载（写后回读校验）' },
         rename_to: { type: 'string', description: 'new_name 的别名' },
         motor_name: { type: 'string', description: 'rotary_motor/linear_motor/set_motor：马达特征名；set_motor 有多个马达时必填' },
-        reset_time: { type: 'boolean', description: 'set_motor/gravity/force/torque/spring/damper/contact：修改或创建后是否把算例当前时间归零，默认 true（避免中途姿态保存触发 SAVE_STATE_CHANGED）' },
+        reset_time: { type: 'boolean', description: 'set_motor/set_load/gravity/force/torque/spring/damper/contact：修改或创建后是否把算例当前时间归零，默认 true（避免中途姿态保存触发 SAVE_STATE_CHANGED）' },
         rotor_component: { type: 'string', description: 'rotary_motor：转子组件名（Name2 或零件名前缀）' },
         rotor_face: { type: 'object', description: 'rotary_motor：转子圆柱面选择谓词，默认 {kind:"cylinder",pick:"max_radius"}' },
         rotor_radius_mm: { type: 'number', description: 'rotary_motor：转子圆柱面半径（mm），与 rotor_face 二选一' },
@@ -310,6 +311,27 @@ export function makeMotionTools({ call }) {
           ]
           if (d.renameError) lines.push(`  改名警告：${d.renameError}`)
           if (d.createReturnedMismatch) lines.push('  注意：CreateFeature 返回值与新增特征不一致，已按特征差集接管新特征')
+          return { text: lines.join('\n') }
+        }
+        if (d.action === 'set_load') {
+          const lines = [
+            `已修改运动负载：${d.loadName || '(未命名)'}（${d.loadKind || '?'}/${d.loadTypeName || '?'}）`,
+            `  修改字段：${(d.fieldsChanged || []).join('、') || '无'}`,
+          ]
+          if (d.previousName && d.previousName !== d.loadName) lines.push(`  原名：${d.previousName}`)
+          lines.push(`  修改前：${JSON.stringify(d.before || {})}`)
+          lines.push(`  修改后：${JSON.stringify(d.after || d.definitionReadbackAfterUpdate || {})}`)
+          if (d.study) lines.push(`  算例 ${d.study.name || ''}：${fmtStudy(d.study)}`)
+          return { text: lines.join('\n') }
+        }
+        if (d.action === 'delete_load') {
+          const after = d.loadCountsAfter || {}
+          const bits = Object.entries(after).filter(([, n]) => Number(n) > 0).map(([k, n]) => `${k} ${n}`)
+          const lines = [
+            `已删除运动负载：${d.loadName || '(未命名)'}（${d.loadKind || '?'}/${d.loadTypeName || '?'}）`,
+            `  特征数 ${d.featureCountBefore ?? '?'} → ${d.featureCountAfter ?? '?'}，剩余负载：${bits.length ? bits.join('，') : '无'}`,
+          ]
+          if (d.study) lines.push(`  算例 ${d.study.name || ''}：${fmtStudy(d.study)}`)
           return { text: lines.join('\n') }
         }
         if (d.action === 'loads') {

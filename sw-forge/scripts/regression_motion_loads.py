@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""离线回归：motion 运动负载（gravity / force / torque / spring / damper / contact / loads）。
+"""离线回归：motion 运动负载（gravity / force / torque / spring / damper / contact / loads / set_load / delete_load）。
 
 不连 SolidWorks、不连桥，用内存替身验证：
   1. gravity 默认 Axis=2 / ReverseDirection=True / Strength=9.80665 -> -Z；
@@ -129,6 +129,9 @@ class FakeFeature:
         self._name = name
         self._type_name = type_name
         self.definition = definition
+        self.study = None
+        self._selected = False
+        self.modify_count = 0
 
     @property
     def Name(self):
@@ -149,6 +152,37 @@ class FakeFeature:
 
     def GetDefinition(self):
         return self.definition
+
+    def ModifyDefinition(self, md, doc, opts):
+        self.definition = md
+        self.modify_count += 1
+        return True
+
+    def Select2(self, append, mark):
+        self._selected = True
+        if self.study is not None:
+            self.study.mgr.selected = self
+        return True
+
+
+class FakeDoc:
+    def __init__(self, mgr):
+        self.mgr = mgr
+
+    def ClearSelection2(self, all_flag=True):
+        self.mgr.selected = None
+        return True
+
+    def EditDelete(self):
+        feat = self.mgr.selected
+        if feat is None:
+            return None
+        for study in self.mgr.studies:
+            if feat in study.features:
+                study.features.remove(feat)
+                self.mgr.deleted.append(feat.Name)
+        self.mgr.selected = None
+        return None
 
 
 class FakeResults:
@@ -249,6 +283,7 @@ class FakeStudy:
             name = "力矩%d" % (sum(1 for f in self.features if f._type_name == "AEMTorque") + 1)
             type_name = "AEMTorque"
         feature = FakeFeature(name, type_name, definition=md)
+        feature.study = self
         self.features.append(feature)
         if self.return_previous and prev is not None:
             return prev
@@ -261,6 +296,8 @@ class FakeManager:
         self.active = None
         self.components = [FakeComp("滑块-1"), FakeComp("基准块-1")]
         self.com_array_calls = []
+        self.selected = None
+        self.deleted = []
 
 
 def install_fakes(study_type=4):
@@ -268,6 +305,7 @@ def install_fakes(study_type=4):
     study = FakeStudy(mgr, "负载测试算例", study_type=study_type)
     mgr.studies = [study]
     mgr.active = study
+    fake_doc = FakeDoc(mgr)
     comps = {c.name: c for c in mgr.components}
     face_calls = []
 
@@ -303,7 +341,7 @@ def install_fakes(study_type=4):
     om.sw_com.doc_title = lambda doc: "FakeLoadsAsm.SLDASM"
     om.sw_com.connect = lambda: object()
     om.sw_com._doc_type = lambda doc: 2
-    om._target_doc = lambda sw, args: object()
+    om._target_doc = lambda sw, args: fake_doc
     om._ensure_motion_typelib = lambda: "fake-swmotionstudy.tlb"
     def fake_com_array(objs, kind="dispatch"):
         mgr.com_array_calls.append({"kind": kind, "count": len(objs), "items": tuple(objs)})
@@ -528,7 +566,7 @@ def test_damper_write_readback_and_endpoints():
     md2 = study.features[1].definition
     expect(abs(md2.DampingConstant - 12.5) < 1e-9 and md2.ExponentOfDamperForceExpression == 2, "阻尼别名/指数不对")
     expect(out2["exponent"] == 2.0, "阻尼指数输出不对")
-    for bad in ({"damping_ns_per_m": 0}, {"damping_ns_per_m": 10, "exponent": 0}):
+    for bad in ({"damping_ns_per_m": 0}, {"damping_ns_per_m": 10, "exponent": 0}, {"damping_ns_per_m": 10, "exponent": 1.5}):
         try:
             om.motion({"doc": "FakeLoadsAsm.SLDASM", "action": "damper",
                        "component": "滑块-1", "component2": "基准块-1", **bad})
@@ -621,6 +659,120 @@ def test_contact_write_readback_and_validation():
     print("PASS contact-write-readback-and-validation")
 
 
+def test_set_load_modifies_and_renames():
+    mgr, study, _ = install_fakes()
+    doc = {"doc": "FakeLoadsAsm.SLDASM"}
+    om.motion({**doc, "action": "gravity"})  # 引力
+    out = om.motion({
+        **doc, "action": "set_load", "load_name": "引力",
+        "strength": 4.903325, "gravity_axis": "+x", "new_name": "重力新",
+    })
+    expect(out["action"] == "set_load" and out["loadKind"] == "gravity", "set_load 返回不对：%s" % out)
+    expect(out["loadName"] == "重力新" and out["previousName"] == "引力", "重力改名未生效：%s" % out)
+    expect(out["after"]["Axis"] == 0 and out["after"]["ReverseDirection"] is False, "重力方向修改回读不对：%s" % out["after"])
+    expect(abs(out["after"]["Strength"] - 4.903325) < 1e-9, "重力强度修改未回读")
+    expect("strength" in out["fieldsChanged"] and "name" in out["fieldsChanged"], "fieldsChanged 不对：%s" % out["fieldsChanged"])
+    expect(study.features[0].modify_count == 1, "应调用一次 ModifyDefinition")
+
+    om.motion({**doc, "action": "force", "component": "滑块-1", "force_n": 10.0, "load_name": "压力"})
+    out = om.motion({**doc, "action": "set_load", "load_name": "压力", "force_n": -5.0})
+    expect(out["after"]["FunctionConstantValue"] == 5.0 and out["after"]["ReverseDirection"] is True, "恒力负值更新不对：%s" % out)
+    out = om.motion({**doc, "action": "set_load", "load_name": "压力", "reverse": False})
+    expect(out["after"]["ReverseDirection"] is False and out["after"]["FunctionConstantValue"] == 5.0, "只改 reverse 应保留数值")
+    out = om.motion({
+        **doc, "action": "set_load", "load_name": "压力",
+        "component": "基准块-1", "force_n": 3.0,
+    })
+    expect(out["component"] == "基准块-1", "恒力改组件输出不对：%s" % out)
+    md_force = study.features[1].definition
+    expect(md_force.ReferenceComponent is mgr.components[1], "恒力 ReferenceComponent 未更新")
+    expect(md_force.ActionLocation[1] == "基准块-1" and md_force.ActionDirection == md_force.ActionLocation, "恒力作用面/方向未更新")
+
+    om.motion({**doc, "action": "spring", "component": "滑块-1", "component2": "基准块-1", "spring_constant_n_per_m": 2000, "free_length_mm": 20, "load_name": "弹簧"})
+    out = om.motion({
+        **doc, "action": "set_load", "load_name": "弹簧",
+        "spring_constant_n_per_m": 3000, "free_length_mm": 25, "number_of_coils": 7,
+        "reverse": True, "has_damper": True, "damping_ns_per_m": 10,
+    })
+    md_spring = study.features[2].definition
+    expect(abs(md_spring.SpringConstant - 3000) < 1e-9 and abs(md_spring.FreeLength - 0.025) < 1e-12, "弹簧参数更新不对")
+    expect(md_spring.NumberOfCoils == 7 and md_spring.ReverseDirection is True, "弹簧圈数/反向更新不对")
+    expect(md_spring.HasDamper is True and abs(md_spring.DampingConstant - 10) < 1e-9, "弹簧内阻尼更新不对")
+    expect(md_spring.endpoints is not None, "弹簧端点应已绑定")
+    try:
+        om.motion({**doc, "action": "set_load", "load_name": "弹簧", "component": "滑块-1"})
+        raise AssertionError("spring 只给单端组件应拒绝")
+    except sw_com.SwError as exc:
+        expect("BAD_REQUEST" in str(exc), "错误码不对：%s" % exc)
+    out = om.motion({
+        **doc, "action": "set_load", "load_name": "弹簧",
+        "component": "滑块-1", "component2": "基准块-1",
+    })
+    expect("endpoints" in out["fieldsChanged"], "弹簧端点应标记更新")
+
+    om.motion({**doc, "action": "damper", "component": "滑块-1", "component2": "基准块-1", "damping_ns_per_m": 50, "load_name": "阻尼"})
+    out = om.motion({**doc, "action": "set_load", "load_name": "阻尼", "damping_ns_per_m": 80, "exponent": 2})
+    md_damper = study.features[3].definition
+    expect(abs(md_damper.DampingConstant - 80) < 1e-9 and float(md_damper.ExponentOfDamperForceExpression) == 2.0, "阻尼参数更新不对")
+
+    om.motion({**doc, "action": "contact", "components": ["滑块-1", "基准块-1"], "load_name": "接触"})
+    out = om.motion({
+        **doc, "action": "set_load", "load_name": "接触",
+        "friction_option": "dynamic", "static_friction": 0.4, "restitution": 0.1,
+    })
+    md_contact = study.features[4].definition
+    expect(md_contact.FrictionOption == 2 and abs(md_contact.StaticFrictionCoefficient - 0.4) < 1e-9, "接触摩擦更新不对")
+    expect(md_contact.UseRestitutionCoefficient is True and abs(md_contact.RestitutionCoefficient - 0.1) < 1e-9, "接触恢复系数更新不对")
+    out = om.motion({**doc, "action": "set_load", "load_name": "接触", "stiffness": 1000000, "max_damping": 10})
+    expect(md_contact.SpecifyMaterial is False and abs(md_contact.Stiffness - 1000000) < 1e-6, "接触自定义材料更新不对：%s" % out["after"])
+
+    def expect_err(args, needle):
+        try:
+            om.motion({**doc, **args})
+            raise AssertionError("应报错：%s" % args)
+        except sw_com.SwError as exc:
+            expect(needle in str(exc), "期望 %s，实际 %s" % (needle, exc))
+
+    expect_err({"action": "set_load", "strength": 1}, "LOAD_NAME_REQUIRED")
+    expect_err({"action": "set_load", "load_name": "不存在", "strength": 1}, "LOAD_NOT_FOUND")
+    expect_err({"action": "set_load", "load_name": "压力", "load_kind": "gravity", "strength": 1}, "LOAD_KIND_MISMATCH")
+    expect_err({"action": "set_load", "load_name": "压力"}, "BAD_REQUEST")
+    expect_err({"action": "set_load", "load_name": "压力", "new_name": "重力新"}, "LOAD_NAME_EXISTS")
+    expect_err({"action": "set_load", "load_name": "接触", "use_restitution": False, "restitution": 0.2}, "BAD_REQUEST")
+    expect_err({"action": "set_load", "load_name": "阻尼", "exponent": 1.5}, "BAD_REQUEST")
+    print("PASS set-load-modifies-and-renames")
+
+
+def test_delete_load_removes_and_verifies():
+    mgr, study, _ = install_fakes()
+    doc = {"doc": "FakeLoadsAsm.SLDASM"}
+    om.motion({**doc, "action": "gravity", "load_name": "重力A"})
+    om.motion({**doc, "action": "force", "component": "滑块-1", "force_n": 5.0, "load_name": "力B"})
+    try:
+        om.motion({**doc, "action": "delete_load"})
+        raise AssertionError("多个负载未指定名称应报错")
+    except sw_com.SwError as exc:
+        expect("LOAD_NAME_REQUIRED" in str(exc), "错误码不对：%s" % exc)
+    try:
+        om.motion({**doc, "action": "delete_load", "load_name": "力B", "load_kind": "gravity"})
+        raise AssertionError("类型不匹配应报错")
+    except sw_com.SwError as exc:
+        expect("LOAD_KIND_MISMATCH" in str(exc), "错误码不对：%s" % exc)
+    out = om.motion({**doc, "action": "delete_load", "load_name": "力B", "load_kind": "force"})
+    expect(out["deleted"] is True and out["loadName"] == "力B" and out["loadKind"] == "force", "删除输出不对：%s" % out)
+    expect(out["featureCountBefore"] == 2 and out["featureCountAfter"] == 1, "删除前后计数不对：%s" % out)
+    expect(out["remainingLoads"] == [{"name": "重力A", "kind": "gravity", "typeName": "AEMGravity"}], "剩余负载不对：%s" % out["remainingLoads"])
+    expect(mgr.deleted == ["力B"] and mgr.selected is None, "应通过 Select2+EditDelete 删除并清理选择")
+    try:
+        om.motion({**doc, "action": "delete_load", "load_name": "力B"})
+        raise AssertionError("重复删除应报错")
+    except sw_com.SwError as exc:
+        expect("LOAD_NOT_FOUND" in str(exc), "错误码不对：%s" % exc)
+    out = om.motion({**doc, "action": "delete_load"})
+    expect(out["deleted"] is True and out["loadName"] == "重力A" and out["featureCountAfter"] == 0, "唯一负载默认删除不对：%s" % out)
+    print("PASS delete-load-removes-and-verifies")
+
+
 def test_bind_ops_and_renamed_feature_list():
     expect(ml._om() is om, "_om 应绑定到当前 ops_motion 实例")
     fake_bridge = types.SimpleNamespace(_TLB={"path": "bridge-module"})
@@ -653,6 +805,8 @@ def main():
         test_spring_write_readback_and_endpoints,
         test_damper_write_readback_and_endpoints,
         test_contact_write_readback_and_validation,
+        test_set_load_modifies_and_renames,
+        test_delete_load_removes_and_verifies,
         test_bind_ops_and_renamed_feature_list,
     ]
     for fn in tests:
