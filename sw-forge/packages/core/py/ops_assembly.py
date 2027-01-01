@@ -4145,7 +4145,7 @@ def bom(args):
         os=os,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=806da495 impl=packages/core/py/bom_impl.py=486d1c64 deps=36a9f626
+    # 2027-01-01 已进行优化 fp=806da495 impl=packages/core/py/bom_impl.py=5a20f7ee deps=3cd1b1aa
 
 
 # ------------------------------------------------------------ study

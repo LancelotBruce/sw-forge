@@ -2,16 +2,27 @@
 """bom 编排实现（从 ops_assembly.py 拆出，保持入口与行为不变）。"""
 
 
-def run(args, *,
-        _bom_children, _bom_flag, _bom_properties, _bom_suppressed, _bom_write_csv,
-        _comp_info, _components, _require_assembly, _target_doc, os, sw_com,
-    ):
-    """bom 主体；依赖由 ops_assembly.py 入口注入以保持测试接缝。"""
-    sw = sw_com.connect()
-    doc = _target_doc(sw, args)
-    if doc is None:
-        raise sw_com.SwError("NO_ACTIVE_DOC：没有活动文档")
-    _require_assembly(doc, "BOM")
+def _property_names(raw_props, sw_com):
+    """解析 properties 参数并按忽略大小写去重。"""
+    if raw_props is None:
+        return []
+    if isinstance(raw_props, str):
+        wanted = [p.strip() for p in raw_props.split(",") if p.strip()]
+    elif isinstance(raw_props, (list, tuple)):
+        wanted = [str(p).strip() for p in raw_props if str(p).strip()]
+    else:
+        raise sw_com.SwError("BAD_REQUEST：properties 必须是属性名数组或逗号分隔字符串")
+    dedup, seen = [], set()
+    for name in wanted:
+        cf = name.casefold()
+        if cf not in seen:
+            dedup.append(name)
+            seen.add(cf)
+    return dedup
+
+
+def _bom_options(args, sw_com):
+    """读取并校验 BOM 模式、分组、数量和过滤选项。"""
     mode_raw = args.get("mode")
     if mode_raw is None or str(mode_raw).strip() == "":
         mode = "parts" if args.get("top") is False else "top"
@@ -28,112 +39,147 @@ def run(args, *,
         raise sw_com.SwError("BAD_REQUEST：limit 必须是 1~5000 的整数")
     if limit < 1 or limit > 5000:
         raise sw_com.SwError("BAD_REQUEST：limit 必须在 1~5000 之间（收到 %d）" % limit)
-    raw_props = args.get("properties")
-    if raw_props is None:
-        wanted = []
-    elif isinstance(raw_props, str):
-        wanted = [p.strip() for p in raw_props.split(",") if p.strip()]
-    elif isinstance(raw_props, (list, tuple)):
-        wanted = [str(p).strip() for p in raw_props if str(p).strip()]
-    else:
-        raise sw_com.SwError("BAD_REQUEST：properties 必须是属性名数组或逗号分隔字符串")
-    dedup = []
-    seen_wanted = set()
-    for name in wanted:
-        cf = name.casefold()
-        if cf not in seen_wanted:
-            dedup.append(name)
-            seen_wanted.add(cf)
-    wanted = dedup
-    include_excluded = bool(args.get("includeExcluded", args.get("include_excluded", False)))
-    include_suppressed = bool(args.get("includeSuppressed", args.get("include_suppressed", False)))
-    include_envelope = bool(args.get("includeEnvelope", args.get("include_envelope", False)))
-    overwrite = bool(args.get("overwrite", False))
+    return {
+        "mode": mode,
+        "group_by": group_by,
+        "limit": limit,
+        "wanted": _property_names(args.get("properties"), sw_com),
+        "include_excluded": bool(args.get("includeExcluded", args.get("include_excluded", False))),
+        "include_suppressed": bool(args.get("includeSuppressed", args.get("include_suppressed", False))),
+        "include_envelope": bool(args.get("includeEnvelope", args.get("include_envelope", False))),
+        "overwrite": bool(args.get("overwrite", False)),
+    }
 
-    filters = {"suppressed": 0, "envelope": 0, "excluded": 0}
-    index, rows = {}, []
-    prop_cache = {}
 
-    def add_component(comp):
-        info = _comp_info(comp)
-        key = (
-            (info["path"] or info["name"]).casefold(),
-            info["config"].casefold() if group_by == "config" else "",
-        )
-        if key not in index:
+class _BomCollector:
+    """按 BOM 选项遍历装配树，合并同文件/配置组件并缓存属性读取。"""
+
+    def __init__(self, opts, *, _bom_children, _bom_flag, _bom_properties,
+                 _bom_suppressed, _comp_info, os):
+        self.mode = opts["mode"]
+        self.group_by = opts["group_by"]
+        self.wanted = opts["wanted"]
+        self.include_excluded = opts["include_excluded"]
+        self.include_suppressed = opts["include_suppressed"]
+        self.include_envelope = opts["include_envelope"]
+        self._bom_children = _bom_children
+        self._bom_flag = _bom_flag
+        self._bom_properties = _bom_properties
+        self._bom_suppressed = _bom_suppressed
+        self._comp_info = _comp_info
+        self._os = os
+        self.filters = {"suppressed": 0, "envelope": 0, "excluded": 0}
+        self.index = {}
+        self.rows = []
+        self.prop_cache = {}
+
+    def _add_component(self, comp):
+        info = self._comp_info(comp)
+        base = (info["path"] or info["name"]).casefold()
+        key = (base, info["config"].casefold() if self.group_by == "config" else "")
+        if key not in self.index:
             row = {
                 "path": info["path"],
-                "file": os.path.basename(info["path"]) if info["path"] else info["name"],
+                "file": self._os.path.basename(info["path"]) if info["path"] else info["name"],
                 "config": info["config"],
                 "qty": 0,
                 "fixed": 0,
                 "properties": {},
             }
-            index[key] = row
-            rows.append(row)
-        row = index[key]
+            self.index[key] = row
+            self.rows.append(row)
+        row = self.index[key]
         row["qty"] += 1
         if info.get("fixed"):
             row["fixed"] += 1
-        cache_key = ((info["path"] or info["name"]).casefold(), info["config"].casefold())
-        if cache_key not in prop_cache:
-            prop_cache[cache_key] = _bom_properties(comp, info["config"], wanted)
-        props, note = prop_cache[cache_key]
+        cache_key = (base, info["config"].casefold())
+        if cache_key not in self.prop_cache:
+            self.prop_cache[cache_key] = self._bom_properties(comp, info["config"], self.wanted)
+        props, note = self.prop_cache[cache_key]
         for prop_name, prop_value in props.items():
             row["properties"].setdefault(prop_name, prop_value)
         if note and not row.get("propertiesNote"):
             row["propertiesNote"] = note
 
-    def walk(comp, depth=0):
+    def walk(self, comp, depth=0):
         if depth > 32:
             return
-        if not include_suppressed and _bom_suppressed(comp):
-            filters["suppressed"] += 1
+        if not self.include_suppressed and self._bom_suppressed(comp):
+            self.filters["suppressed"] += 1
             return
-        if not include_excluded and _bom_flag(comp, "ExcludeFromBOM"):
-            filters["excluded"] += 1
+        if not self.include_excluded and self._bom_flag(comp, "ExcludeFromBOM"):
+            self.filters["excluded"] += 1
             return
-        if not include_envelope and _bom_flag(comp, "IsEnvelope"):
-            filters["envelope"] += 1
+        if not self.include_envelope and self._bom_flag(comp, "IsEnvelope"):
+            self.filters["envelope"] += 1
             return
-        info = _comp_info(comp)
+        info = self._comp_info(comp)
         path_lower = str(info.get("path") or "").lower()
-        is_part = path_lower.endswith(".sldprt")
-        if mode == "parts" and not is_part:
-            for child in _bom_children(comp):
-                walk(child, depth + 1)
+        if self.mode == "parts" and not path_lower.endswith(".sldprt"):
+            for child in self._bom_children(comp):
+                self.walk(child, depth + 1)
             return
-        add_component(comp)
+        self._add_component(comp)
 
+
+def _bom_columns(wanted, rows):
+    """未显式指定属性列时，按行里首次出现的属性名忽略大小写汇总列。"""
+    columns = list(wanted)
+    if columns:
+        return columns
+    seen = set()
+    for row in rows:
+        for name in (row.get("properties") or {}):
+            cf = str(name).casefold()
+            if cf not in seen:
+                columns.append(str(name))
+                seen.add(cf)
+    return columns
+
+
+def run(args, *,
+        _bom_children, _bom_flag, _bom_properties, _bom_suppressed, _bom_write_csv,
+        _comp_info, _components, _require_assembly, _target_doc, os, sw_com,
+    ):
+    """bom 主体；依赖由 ops_assembly.py 入口注入以保持测试接缝。"""
+    sw = sw_com.connect()
+    doc = _target_doc(sw, args)
+    if doc is None:
+        raise sw_com.SwError("NO_ACTIVE_DOC：没有活动文档")
+    _require_assembly(doc, "BOM")
+    opts = _bom_options(args, sw_com)
+
+    collector = _BomCollector(
+        opts,
+        _bom_children=_bom_children,
+        _bom_flag=_bom_flag,
+        _bom_properties=_bom_properties,
+        _bom_suppressed=_bom_suppressed,
+        _comp_info=_comp_info,
+        os=os,
+    )
     for comp in _components(doc, top_only=True):
-        walk(comp, 0)
+        collector.walk(comp, 0)
 
+    rows = collector.rows
     rows.sort(key=lambda r: (str(r["file"]).casefold(), str(r["config"]).casefold(), str(r["path"]).casefold()))
     for idx, row in enumerate(rows, 1):
         row["item"] = idx
-    columns = list(wanted)
-    if not columns:
-        seen_cols = set()
-        for row in rows:
-            for name in (row.get("properties") or {}):
-                cf = str(name).casefold()
-                if cf not in seen_cols:
-                    columns.append(str(name))
-                    seen_cols.add(cf)
+    columns = _bom_columns(opts["wanted"], rows)
     items = []
-    for row in rows[:limit]:
+    for row in rows[:opts["limit"]]:
         item = dict(row)
         item["properties"] = dict(row.get("properties") or {})
         items.append(item)
     result = {
         "assembly": sw_com.doc_title(doc),
-        "mode": mode,
-        "groupBy": group_by,
+        "mode": opts["mode"],
+        "groupBy": opts["group_by"],
         "itemCount": len(rows),
         "returnedCount": len(items),
         "instanceCount": sum(r["qty"] for r in rows),
-        "leftOut": sum(filters.values()),
-        "filters": filters,
+        "leftOut": sum(collector.filters.values()),
+        "filters": collector.filters,
         "columns": columns,
         "items": items,
         "truncated": len(rows) > len(items),
@@ -143,5 +189,5 @@ def run(args, *,
     }
     csv_arg = args.get("csv")
     if csv_arg is not None and str(csv_arg).strip():
-        result["csv"] = _bom_write_csv(str(csv_arg), rows, columns, overwrite=overwrite)
+        result["csv"] = _bom_write_csv(str(csv_arg), rows, columns, overwrite=opts["overwrite"])
     return result
