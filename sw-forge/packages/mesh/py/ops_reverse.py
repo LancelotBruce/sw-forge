@@ -434,7 +434,7 @@ def mesh_repair(args):
         ra=ra,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=8aa7585e impl=packages/mesh/py/mesh_repair_impl.py=17a134ca deps=0b775808
+    # 2027-01-01 已进行优化 fp=8aa7585e impl=packages/mesh/py/mesh_repair_impl.py=95e45489 deps=0b775808
 
 
 _CAD_IMPORT_EXTENSIONS = {".step", ".stp", ".igs", ".iges"}
