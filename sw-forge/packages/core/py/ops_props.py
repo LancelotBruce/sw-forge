@@ -9,7 +9,6 @@ import os
 import sw_com
 from sw_forge_runtime import _sw, _target_doc
 from doc_helpers import make_op_registry
-import material_impl
 
 OPS, op = make_op_registry()
 
@@ -373,15 +372,105 @@ def material(args):
     内置别名：45钢→AISI 1045（默认库）；HT150→0.6015 (EN-GJL-150)（DIN 库），
     命中且库内存在时自动切换库并回 aliasApplied。
     """
-    return material_impl.run(
-        args,
-        _resolve_material_alias=_resolve_material_alias,
-        _sw=_sw,
-        _target_doc=_target_doc,
-        os=os,
-        sw_com=sw_com,
-    )
-    # 2027-01-01 已进行优化 fp=0caf26e1 impl=packages/core/py/material_impl.py=89dd3cb5 deps=c14c5e47
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    name = str(args.get("name") or args.get("material") or "").strip()
+    if not name:
+        raise sw_com.SwError("BAD_REQUEST：material/name 不能为空")
+    database = str(args.get("database") or "").strip()
+    # 中文常用牌号 → SolidWorks 自带材料库里的英文/ISO 名（45钢→AISI 1045，
+    # HT150→DIN 0.6015 (EN-GJL-150)）。命中后按别名库直接指派，回包保留
+    # requested/aliasApplied/databasePath 便于追溯。
+    requested_name = name
+    alias_applied = None
+    _alias = _resolve_material_alias(requested_name, database)
+    if _alias is not None:
+        name = _alias["mappedTo"]
+        if not database:
+            database = _alias["databaseCall"]
+        alias_applied = {
+            "requested": requested_name,
+            "mappedTo": _alias["mappedTo"],
+            "database": _alias["database"],
+            "databasePath": _alias["databasePath"],
+            "reason": _alias["reason"],
+        }
+    load_info = None
+    # SW2024 没有可直接加载外部材料库的 API（LoadMaterialDatabase 不存在）。
+    # 库名是相对名时反查真实 .sldmat，失败时才能给出 nameInDb 与库内候选。
+    db_path = sw_com.resolve_material_db_path(database)
+    if db_path:
+        try:
+            db_names = sw_com.parse_material_names(db_path)
+            load_info = {
+                "path": db_path,
+                "materialCount": len(db_names),
+                "nameInDb": name in db_names,
+                "suggestions": sw_com.suggest_material_names(name, db_names),
+            }
+        except Exception as exc:  # noqa: BLE001
+            load_info = {"path": db_path,
+                         "parse_error": f"{type(exc).__name__}: {exc}"}
+    result = sw_com.set_material(doc, name, database=database)
+    # 全路径未命中时，用文件名（SW 已加载该库）再试一次
+    if not result.get("changed") and database and os.path.isfile(database):
+        base = os.path.basename(database)
+        try:
+            result2 = sw_com.set_material(doc, name, database=base)
+            result2["retry_basename"] = base
+            if result2.get("changed"):
+                result = result2
+        except Exception as exc:  # noqa: BLE001
+            result["basename_error"] = f"{type(exc).__name__}: {exc}"
+    result["op"] = "material"
+    result["doc"] = sw_com.doc_title(doc)
+    if alias_applied is not None:
+        result["requested"] = requested_name
+        result["aliasApplied"] = alias_applied
+    if load_info is not None:
+        result["load"] = load_info
+    applied = bool(result.get("applied") or result.get("changed"))
+    already_set = bool(result.get("alreadySet"))
+    if not applied and not already_set:
+        in_db = result.get("nameInDb")
+        if in_db is None and load_info is not None:
+            in_db = load_info.get("nameInDb")
+        suggestions = result.get("suggestions")
+        if suggestions is None and load_info is not None:
+            suggestions = load_info.get("suggestions")
+        clues = []
+        db_label = result.get("databasePath") or db_path or database or sw_com.DEFAULT_MATERIAL_DB
+        clues.append(f"库={db_label}")
+        if result.get("dbMaterialCount") is not None:
+            clues.append(f"库内 {result.get('dbMaterialCount')} 项")
+        if in_db is False:
+            code = "MATERIAL_NOT_IN_DB"
+            msg = f"材料 {name!r} 不在材料库中"
+        elif in_db is True:
+            code = "MATERIAL_NOT_APPLIED"
+            msg = f"材料 {name!r} 在库内但 SolidWorks 未应用（库可能尚未加载到当前环境）"
+        else:
+            code = "MATERIAL_NOT_APPLIED"
+            msg = f"材料 {name!r} 未应用，且未能解析材料库内容"
+        if suggestions:
+            clues.append("相近候选：" + "、".join(str(s.get("name", "")) for s in suggestions[:4]))
+        other = result.get("otherDatabaseSuggestions") or []
+        if other:
+            clues.append("其他库候选：" + "；".join(
+                "%s → %s" % (o.get("database"), o.get("name"))
+                for o in other[:4]))
+        avail = result.get("availableDatabases")
+        if avail:
+            clues.append("可用库：" + "、".join(str(a.get("name", "")) for a in avail[:5]))
+        err = sw_com.SwError(
+            f"{code}：{msg}（{'；'.join(clues)}）；SetMaterialPropertyName2 "
+            f"apiReturn={result.get('apiReturn')!r}，before={result.get('before')!r}，"
+            f"after={result.get('after')!r}；失败诊断已放在 data，未生效不视为成功"
+        )
+        err.data = result
+        raise err
+    return result
+    # 2027-01-01 已进行优化 fp=60b00424
 
 def _material_alias_info(requested):
     """材料牌号别名提示；未命中别名时返回 None。"""
