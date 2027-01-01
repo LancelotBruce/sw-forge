@@ -271,7 +271,7 @@ def hole_std(args):
         math=math,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=f7044773 impl=packages/feature/py/hole_std_impl.py=fc7424c2 deps=2652ca3d
+    # 2027-01-01 已进行优化 fp=f7044773 impl=packages/feature/py/hole_std_impl.py=01b6b3f9 deps=2652ca3d
 
 
 def table(args):

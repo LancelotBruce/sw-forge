@@ -3174,7 +3174,7 @@ def feat_helix(args):
         math=math,
         sw_com=sw_com,
     )
-    # 2027-01-01 已进行优化 fp=bd583441 impl=packages/feature/py/feat_helix_impl.py=ee7545d9 deps=84b0edb3
+    # 2027-01-01 已进行优化 fp=bd583441 impl=packages/feature/py/feat_helix_impl.py=1588cdaa deps=84b0edb3
 
 
 # ------------------------------------------------------------ 操作：特征编辑

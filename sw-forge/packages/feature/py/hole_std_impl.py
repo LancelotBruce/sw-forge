@@ -2,6 +2,64 @@
 """hole_std 编排实现（从 ops_hole_std.py 拆出，保持入口与行为不变）。"""
 
 
+def _hole_positions(args, _pt3, sw_com):
+    """归一化孔位点列表；未给 face_point_mm 时取孔位形心。"""
+    raw_positions = args.get("positions") or []
+    if isinstance(raw_positions, (list, tuple)) and raw_positions and \
+            not isinstance(raw_positions[0], (list, tuple)):
+        raw_positions = [raw_positions]
+    if not raw_positions:
+        raise sw_com.SwError("BAD_REQUEST：positions 至少给 1 个点 [x, y, z] mm")
+    positions = [_pt3(p, "positions[%d]" % i) for i, p in enumerate(raw_positions)]
+    face_point = args.get("face_point_mm")
+    if face_point is None:
+        # 没给就打 positions 的形心所在的那张面（通常就是孔所在平面）
+        face_point = [
+            sum(p[0] for p in positions) / len(positions),
+            sum(p[1] for p in positions) / len(positions),
+            sum(p[2] for p in positions) / len(positions),
+        ]
+    return positions, _pt3(face_point, "face_point_mm"), args.get("face_normal") or None
+
+
+def _counterbore_cut(doc, face_point, normal, positions, kind, standard, size,
+                     cb_d, cb_h, cs_angle, auto_dim, *, _auto_dim_circles,
+                     _rename, _sketch_circles_on_face, sw_com):
+    """切沉孔/锥沉孔并返回 (特征回执, 是否锥沉, 直径标注, 特征名, 草图名)。"""
+    is_cs = kind == "countersink"
+    sk2 = _sketch_circles_on_face(doc, face_point, normal, positions, cb_d)
+    std_tag = standard.replace("/", "")
+    if is_cs:
+        cut2_label = "Ø%g锥沉%g°深%g-%s-%s" % (cb_d, cs_angle, cb_h, std_tag, size)
+    else:
+        cut2_label = "Ø%g沉孔深%g-%s-%s" % (cb_d, cb_h, std_tag, size)
+    # 锥形沉孔：拔模角=总锥角的一半（90°→45°），顶面大圆向下收窄到通孔。
+    draft = (cs_angle / 2.0) if is_cs else 0.0
+    cut2 = sw_com.extrude(doc, sk2["name"], depth_mm=cb_h, end="blind",
+                          cut=True, draft_deg=draft)
+    renamed2 = _rename(doc, cut2.get("name"), cut2_label)
+    cut2_name = cut2_label if renamed2 else cut2.get("name")
+    sk2_name = sk2["name"]
+    dim2 = _auto_dim_circles(doc, sk2_name, cb_d, kind) if auto_dim else None
+    feat2 = {"role": kind, "name": cut2_name, "sketch": sk2_name,
+             "diameter_mm": cb_d, "depth_mm": cb_h, "end": "blind",
+             "draft_deg": draft, "dimension": dim2}
+    if is_cs:
+        feat2["angle_deg"] = cs_angle
+    return feat2, is_cs, dim2, cut2_name, sk2_name
+
+
+def _counterbore_ring(kind, cb_d, through_d, cb_h, math):
+    """沉孔相对通孔的单孔额外切除体积（柱形=圆环柱；锥形=锥台减圆柱）。"""
+    if kind == "countersink":
+        R, r = cb_d / 2.0, through_d / 2.0
+        return (math.pi * cb_h / 3.0 * (R * R + R * r + r * r)
+                - math.pi * r * r * cb_h)
+    if kind == "counterbore":
+        return math.pi * ((cb_d / 2.0) ** 2 - (through_d / 2.0) ** 2) * cb_h
+    return 0.0
+
+
 def run(args, *,
         _auto_dim_circles, _pt3, _rename, _resolve, _sketch_circles_on_face, _sw,
         _target_doc, log, math, sw_com,
@@ -11,25 +69,7 @@ def run(args, *,
     kind, standard, size, fit, through_d, cb_d, cb_h, spec, cs_angle = _resolve(args)
     # 孔草图默认补直径驱动尺寸（工程图可直接导入 Ø）；autoDimension=false 关闭。
     auto_dim = bool(args.get("autoDimension", True))
-
-    raw_positions = args.get("positions") or []
-    if isinstance(raw_positions, (list, tuple)) and raw_positions and \
-            not isinstance(raw_positions[0], (list, tuple)):
-        raw_positions = [raw_positions]
-    if not raw_positions:
-        raise sw_com.SwError("BAD_REQUEST：positions 至少给 1 个点 [x, y, z] mm")
-    positions = [_pt3(p, "positions[%d]" % i) for i, p in enumerate(raw_positions)]
-
-    face_point = args.get("face_point_mm")
-    if face_point is None:
-        # 没给就打 positions 的形心所在的那张面（通常就是孔所在平面）
-        face_point = [
-            sum(p[0] for p in positions) / len(positions),
-            sum(p[1] for p in positions) / len(positions),
-            sum(p[2] for p in positions) / len(positions),
-        ]
-    face_point = _pt3(face_point, "face_point_mm")
-    normal = args.get("face_normal") or None
+    positions, face_point, normal = _hole_positions(args, _pt3, sw_com)
 
     # ---- 第一步：所有通孔圆同一张草图，一次 through_all
     sk1 = _sketch_circles_on_face(doc, face_point, normal, positions, through_d)
@@ -54,31 +94,16 @@ def run(args, *,
     } for i, p in enumerate(positions)]
 
     # ---- 第二步：沉孔圆单独一张草图，一次定深（counterbore 直壁 / countersink 锥壁）
-    cut2_name = None
-    sk2_name = None
     dim2 = None
     if kind in ("counterbore", "countersink"):
-        is_cs = kind == "countersink"
-        sk2 = _sketch_circles_on_face(doc, face_point, normal, positions, cb_d)
-        std_tag = standard.replace("/", "")
-        if is_cs:
-            cut2_label = "Ø%g锥沉%g°深%g-%s-%s" % (
-                cb_d, cs_angle, cb_h, std_tag, size)
-        else:
-            cut2_label = "Ø%g沉孔深%g-%s-%s" % (cb_d, cb_h, std_tag, size)
-        # 锥形沉孔：拔模角=总锥角的一半（90°→45°），顶面大圆向下收窄到通孔。
-        draft = (cs_angle / 2.0) if is_cs else 0.0
-        cut2 = sw_com.extrude(doc, sk2["name"], depth_mm=cb_h, end="blind",
-                             cut=True, draft_deg=draft)
-        renamed2 = _rename(doc, cut2.get("name"), cut2_label)
-        cut2_name = cut2_label if renamed2 else cut2.get("name")
-        sk2_name = sk2["name"]
-        dim2 = _auto_dim_circles(doc, sk2_name, cb_d, kind) if auto_dim else None
-        feat2 = {"role": kind, "name": cut2_name, "sketch": sk2_name,
-                 "diameter_mm": cb_d, "depth_mm": cb_h, "end": "blind",
-                 "draft_deg": draft, "dimension": dim2}
-        if is_cs:
-            feat2["angle_deg"] = cs_angle
+        feat2, is_cs, dim2, cut2_name, _sk2_name = _counterbore_cut(
+            doc, face_point, normal, positions, kind, standard, size,
+            cb_d, cb_h, cs_angle, auto_dim,
+            _auto_dim_circles=_auto_dim_circles,
+            _rename=_rename,
+            _sketch_circles_on_face=_sketch_circles_on_face,
+            sw_com=sw_com,
+        )
         features.append(feat2)
         for h in holes:
             h["cb_diameter_mm"] = cb_d
@@ -89,17 +114,7 @@ def run(args, *,
             % ("锥沉孔" if is_cs else "沉孔", len(positions), cb_d, cb_h,
                (" 锥角%g°" % cs_angle) if is_cs else "", cut2_name))
 
-    # 单孔解析切除（通孔部分不含板厚，只给沉孔相对通孔的额外切除体积）。
-    # 柱形：圆环柱；锥形：锥台减去锥段内已被通孔去掉的圆柱（默认 h 使锥底=r，精确）。
-    if kind == "countersink":
-        R, r = cb_d / 2.0, through_d / 2.0
-        ring = (math.pi * cb_h / 3.0 * (R * R + R * r + r * r)
-                - math.pi * r * r * cb_h)
-    elif kind == "counterbore":
-        ring = math.pi * ((cb_d / 2.0) ** 2 - (through_d / 2.0) ** 2) * cb_h
-    else:
-        ring = 0.0
-
+    ring = _counterbore_ring(kind, cb_d, through_d, cb_h, math)
     return {
         "ok": True,
         "op": "hole_std",
