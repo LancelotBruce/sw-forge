@@ -62,7 +62,6 @@ def main():
     expect("dirty_state_fields(dirty_before, dirty_after, \"capture\")" in src_shot,
            "capture_single 未接 dirty_state_fields")
     src_del = (ROOT / "packages/core/py/ops_delivery.py").read_text(encoding="utf-8")
-    src_del += (ROOT / "packages/core/py/delivery_verify_impl.py").read_text(encoding="utf-8")
     expect("view/capture 出图不应再把文档置脏" in src_del,
            "verify_delivery 脏文档报错未带 view/capture 提示")
     print("PASS regression_view_dirty_notice (6 cases + 3 wiring checks)")

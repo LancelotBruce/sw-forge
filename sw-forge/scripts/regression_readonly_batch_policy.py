@@ -130,10 +130,10 @@ def test_real_packages():
 
 
 def test_verify_stages_wrapped():
-    src = (ROOT / "packages" / "core" / "py" / "delivery_verify_impl.py").read_text(encoding="utf-8")
+    src = (ROOT / "packages" / "core" / "py" / "ops_delivery.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     funcs = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-    v = funcs.get("run")
+    v = funcs.get("verify_delivery")
     expect(v is not None, "缺 verify_delivery 主体")
     nested = {n.name: n for n in v.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
     run = nested.get("_run_readonly")

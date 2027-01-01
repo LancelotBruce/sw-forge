@@ -199,7 +199,6 @@ def test_wiring():
     view_src += (ROOT / "packages/core/py/view_impl.py").read_text(encoding="utf-8")
     shot_src = (ROOT / "packages/core/py/shot.py").read_text(encoding="utf-8")
     delivery_src = (ROOT / "packages/core/py/ops_delivery.py").read_text(encoding="utf-8")
-    delivery_src += (ROOT / "packages/core/py/delivery_verify_impl.py").read_text(encoding="utf-8")
     for key in ("resolveMs", "geometryMs", "gateMs", "prepMs", "shotMs", "restoreMs",
                 "geometryDiagMs", "dirtyCheckMs", "totalMs"):
         expect(key in view_src, "ops_view 缺 timing 字段 %s" % key)
