@@ -1035,16 +1035,12 @@ def surf_stitch(args):
     fm = doc.FeatureManager
     # 特征树计数做前后对比：实测 formSolid=true 缝不动时 InsertSewRefSurface 仍会回一个
     # 名字的对象，但特征不进树（featureCount 不变）——光判 `feat is None` 会假成功。
-    try:
-        before = int(sw_com._value(doc, "GetFeatureCount") or 0)
-    except Exception:  # noqa: BLE001
-        before = -1
+    before = _feature_count(doc)
     solid_before = _solid_count(doc)
     # (UseGapFilters, TryToFormSolid, MergeEntities, KnitTolerance, MaxValueForGapRange)
     feat = fm.InsertSewRefSurface(True, form_solid, True, tol, max(tol * 10.0, tol + 0.01))
-    try:
-        after = int(sw_com._value(doc, "GetFeatureCount") or 0)
-    except Exception:  # noqa: BLE001
+    after = _feature_count(doc)
+    if after < 0:
         after = before
     if feat is None or (before >= 0 and after <= before):
         raise sw_com.SwError(
@@ -1080,6 +1076,7 @@ def surf_stitch(args):
         data["solidCountBefore"] = solid_before
         data["solidCount"] = solid_after
     return data
+    # 2027-01-01 已进行优化 fp=9e187bba
 
 
 def surf_thicken(args):

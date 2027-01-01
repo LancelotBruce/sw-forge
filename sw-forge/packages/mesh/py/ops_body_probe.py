@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -215,21 +216,11 @@ def probe_fit(args):
         raise sw_com.SwError("BAD_REQUEST：mode 只能是 hole/shaft/axial/ray（可写 inside_out/outside_in/depth）")
     mode = mode_alias[mode]
     doc = _target_doc(_sw(args), args)
-    selector = args.get("bodyFilter")
-    if selector is None:
-        selector = args.get("body")
-    if selector is None:
-        selector = args.get("bodies")
-    if selector is None:
-        selector = args.get("bodyIndex")
-    if selector is None:
-        selector = args.get("body_index")
+    selector = next((args.get(k) for k in ("bodyFilter", "body", "bodies", "bodyIndex", "body_index")
+                     if args.get(k) is not None), None)
     axis = _axis_vec(args.get("axis"), (1.0, 0.0, 0.0))
-    axis_point_raw = args.get("axisPointMm")
-    if axis_point_raw is None:
-        axis_point_raw = args.get("axisPoint")
-    if axis_point_raw is None:
-        axis_point_raw = args.get("centerMm")
+    axis_point_raw = next((args.get(k) for k in ("axisPointMm", "axisPoint", "centerMm")
+                           if args.get(k) is not None), None)
     axis_point = None
     if axis_point_raw is not None:
         if len(axis_point_raw) < 3:
@@ -280,12 +271,13 @@ def probe_fit(args):
         res["sanity"] = sanity
         warnings = list(sanity.get("warnings") or [])
         fit0 = res.get("fit") or {}
-        if int(fit0.get("outlierPointCount") or 0) > 0:
+        outlier_count = int(fit0.get("outlierPointCount") or 0)
+        if outlier_count > 0:
             warnings.append(
                 "截面有 %d 个离群点（最大凸出 %s mm，可能是防脱筋/凸台）；圆拟合已按多数圆弧点鲁棒拟合，削平边仅统计圆内侧点。"
                 % (fit0.get("outlierPointCount"), fit0.get("outlierMaxResidualMm"))
             )
-        if int(fit0.get("outlierPointCount") or 0) > 0 and len(fit0.get("flats") or []) == 0:
+        if outlier_count > 0 and len(fit0.get("flats") or []) == 0:
             warnings.append("局部凸起不是削平边；如需量筋高/筋宽，请换用单射线/多截面采样。")
         res["qualityWarnings"] = warnings
         res["summary"] = _probe_summary(res)
@@ -315,30 +307,23 @@ def probe_fit(args):
         direction = axis
     else:
         direction = np.array([1.0, 0.0, 0.0])
-    if mode == "axial" or bool(args.get("bothDirections")):
+    if mode == "axial" and direction_raw is None and args.get("axis") is None:
+        directions = [(direction, "+axis"), (-direction, "-axis")]
+    elif mode == "axial" or bool(args.get("bothDirections")):
         directions = [(direction, "+direction"), (-direction, "-direction")]
     else:
         directions = [(direction, "direction")]
-    if mode == "axial" and direction_raw is None and args.get("axis") is None:
-        direction = axis
-        directions = [(direction, "+axis"), (-direction, "-axis")]
     rays = []
-    if selector is not None:
-        ctx = body_probe.isolated_bodies(doc, selector)
-        with ctx as iso:
-            for dvec, label in directions:
-                item = _axial_probe(doc, origin, dvec, ray_radius)
-                item["label"] = label
-                rays.append(item)
-            selected_indices = list(iso.get("selectedIndices") or [])
-            restored = bool(iso.get("restored"))
-    else:
+    ctx = (body_probe.isolated_bodies(doc, selector) if selector is not None
+           else contextlib.nullcontext())
+    with ctx as iso:
         for dvec, label in directions:
             item = _axial_probe(doc, origin, dvec, ray_radius)
             item["label"] = label
             rays.append(item)
-        selected_indices = []
-        restored = False
+        state = iso or {}
+        selected_indices = list(state.get("selectedIndices") or [])
+        restored = bool(state.get("restored"))
     return {
         "ok": True,
         "op": "probe_fit",
@@ -357,6 +342,7 @@ def probe_fit(args):
             for r in rays
         ),
     }
+    # 2027-01-01 已进行优化 fp=ff27b538
 
 
 def _probe_summary(res):
@@ -691,32 +677,34 @@ def reverse_compare(args):
         sbox = source.get("bboxMinMm"), source.get("bboxMaxMm")
         zmid = (float(sbox[0][2]) + float(sbox[1][2])) / 2.0
         sections = [{"id": "autoZMid", "axis": "z", "valueMm": zmid}]
+
+    def find_in_snap(snap, sid):
+        raw = snap.get("sections")
+        if isinstance(raw, list):
+            return next((item for item in raw
+                         if isinstance(item, dict) and str(item.get("id")) == sid), None)
+        return None
+
     for idx, spec in enumerate(sections or []):
         spec = spec if isinstance(spec, dict) else {"valueMm": float(spec)}
         axis = str(spec.get("axis") or "z").strip().lower()
         if axis not in ("x", "y", "z"):
             raise sw_com.SwError("BAD_REQUEST：sections[%d].axis 只能是 x/y/z" % idx)
-        normal = {"x": [1, 0, 0], "y": [0, 1, 0], "z": [0, 0, 1]}[axis]
+        axis_idx = {"x": 0, "y": 1, "z": 2}[axis]
+        normal = [1 if i == axis_idx else 0 for i in range(3)]
         point = spec.get("planePointMm") or spec.get("planePoint") or spec.get("planePointMm")
         value = spec.get("valueMm", spec.get("value"))
         if point is None:
             if value is None:
                 raise sw_com.SwError("BAD_REQUEST：sections[%d] 需要 valueMm 或 planePointMm" % idx)
             point = [0.0, 0.0, 0.0]
-            point[{"x": 0, "y": 1, "z": 2}[axis]] = float(value)
+            point[axis_idx] = float(value)
         point = [float(x) for x in point[:3]]
-        sec_id = str(spec.get("id") or "%s=%s" % (axis, _r(value if value is not None else point[{"x": 0, "y": 1, "z": 2}[axis]])))
+        sec_id = str(spec.get("id") or "%s=%s" % (axis, _r(value if value is not None else point[axis_idx])))
         sm_ = _section_metrics(source, point, normal)
         tm_ = _section_metrics(target, point, normal)
         if sm_ is None or tm_ is None:
             # 清单形态：按 id 在 sections 列表里找
-            def find_in_snap(snap, sid):
-                raw = snap.get("sections")
-                if isinstance(raw, list):
-                    for item in raw:
-                        if isinstance(item, dict) and str(item.get("id")) == sid:
-                            return item
-                return None
             sm_ = sm_ or find_in_snap(source, sec_id)
             tm_ = tm_ or find_in_snap(target, sec_id)
         if sm_ is None or tm_ is None:
@@ -727,7 +715,7 @@ def reverse_compare(args):
             continue
         sa, ta = sm_.get("netAreaMm2") or sm_.get("areaMm2"), tm_.get("netAreaMm2") or tm_.get("areaMm2")
         area_ok = False
-        area_detail = ""
+        area_detail = {}
         if sa is not None and ta is not None:
             diff = abs(float(ta) - float(sa))
             pct = diff / max(abs(float(sa)), 1e-9) * 100.0
@@ -770,7 +758,7 @@ def reverse_compare(args):
             "passed": bool(area_ok and shape_ok),
             "areaCheck": area_ok,
             "shapeCheck": shape_ok,
-            **(area_detail if isinstance(area_detail, dict) else {}),
+            **area_detail,
             **shape_detail,
         })
 
@@ -806,8 +794,6 @@ def reverse_compare(args):
     ))
 
     failed = [c for c in checks if not c.get("passed")]
-    def public(snap):
-        return {k: v for k, v in snap.items() if not k.startswith("_")}
     return {
         "ok": True,
         "op": "reverse_compare",
@@ -816,8 +802,8 @@ def reverse_compare(args):
         "verdict": "pass" if not failed else "fail",
         "checks": checks,
         "failedChecks": failed,
-        "source": public(source),
-        "target": public(target),
+        "source": {k: v for k, v in source.items() if not k.startswith("_")},
+        "target": {k: v for k, v in target.items() if not k.startswith("_")},
         "thresholds": {
             "volumeTolPct": vol_tol_pct,
             "bboxTolMm": bbox_tol,
@@ -831,6 +817,7 @@ def reverse_compare(args):
             "全部通过" if not failed else "失败项：" + "、".join(c.get("name", "?") for c in failed),
         ),
     }
+    # 2027-01-01 已进行优化 fp=ab49a9b0
 
 
 # ---------------------------------------------------------------- clearance_scan
@@ -1374,6 +1361,21 @@ def clearance_scan(args):
             res = _classify_collision(res, allowed)
             pairs.append(res)
     motion_out = []
+
+    def pair_payload(c):
+        return {
+            "a": c["a"], "b": c["b"], "status": c.get("status"),
+            "penetrationApproxMm": c.get("penetrationApproxMm"),
+            "penetrationUpperMm": c.get("penetrationUpperMm"),
+            "penetrationRangeMm": c.get("penetrationRangeMm", [0.0, 0.0]),
+            "marginMm": c.get("marginMm"),
+            "sampleCount": c.get("sampleCount"),
+            "sampleMode": c.get("sampleMode"),
+            "converged": c.get("converged"),
+            "allowReason": c.get("allowReason"),
+            "allowedMaxInterferenceMm": c.get("allowedMaxInterferenceMm"),
+        }
+    zone_grid = float(args.get("zoneGridMm", 5.0))
     motions = args.get("motions") or args.get("poseSweeps") or []
     for mi, m in enumerate(motions):
         if not isinstance(m, dict):
@@ -1433,32 +1435,19 @@ def clearance_scan(args):
                     step_clearances.append(cl)
                     if cl < min_clearance:
                         min_clearance = cl
-                if status == "unexpected_interference":
-                    if cl is not None and cl < min_unexpected_clearance:
-                        min_unexpected_clearance = cl
+                if status in ("unexpected_interference", "allowed_interference"):
                     coll = dict(pr)
                     coll["angleDeg"] = _r(ang)
-                    step_colls.append(coll)
-                    collisions.append(coll)
-                    if first_collision_angle is None:
-                        first_collision_angle = _r(ang)
-                elif status == "allowed_interference":
-                    coll = dict(pr)
-                    coll["angleDeg"] = _r(ang)
-                    step_allowed.append(coll)
-                    allowed_collisions.append(coll)
-            pair_payload = lambda c: {
-                "a": c["a"], "b": c["b"], "status": c.get("status"),
-                "penetrationApproxMm": c.get("penetrationApproxMm"),
-                "penetrationUpperMm": c.get("penetrationUpperMm"),
-                "penetrationRangeMm": c.get("penetrationRangeMm", [0.0, 0.0]),
-                "marginMm": c.get("marginMm"),
-                "sampleCount": c.get("sampleCount"),
-                "sampleMode": c.get("sampleMode"),
-                "converged": c.get("converged"),
-                "allowReason": c.get("allowReason"),
-                "allowedMaxInterferenceMm": c.get("allowedMaxInterferenceMm"),
-            }
+                    if status == "unexpected_interference":
+                        if cl is not None and cl < min_unexpected_clearance:
+                            min_unexpected_clearance = cl
+                        step_colls.append(coll)
+                        collisions.append(coll)
+                        if first_collision_angle is None:
+                            first_collision_angle = _r(ang)
+                    else:
+                        step_allowed.append(coll)
+                        allowed_collisions.append(coll)
             step_results.append({
                 "angleDeg": _r(ang),
                 "minClearanceMm": _r(min(step_clearances)) if step_clearances else None,
@@ -1492,7 +1481,7 @@ def clearance_scan(args):
             "allowedPenetrationRangeMm": [out_min(allowed_pen) or 0.0,
                                           _r(max(allowed_pen)) if allowed_pen else 0.0],
             "steps": step_results,
-            "collisionZones": _cluster_zones(collisions, grid_mm=float(args.get("zoneGridMm", 5.0))),
+            "collisionZones": _cluster_zones(collisions, grid_mm=zone_grid),
         })
     unexpected = [p for p in pairs if p["status"] == "unexpected_interference"]
     allowed_out = [p for p in pairs if p["status"] == "allowed_interference"]
@@ -1511,7 +1500,7 @@ def clearance_scan(args):
         "contactPairs": [p for p in pairs if p["status"] == "contact"],
         "minClearanceMm": _r(min(all_clear)) if all_clear else None,
         "motionSweeps": motion_out,
-        "needsFilletZones": _cluster_zones(unexpected, grid_mm=float(args.get("zoneGridMm", 5.0))),
+        "needsFilletZones": _cluster_zones(unexpected, grid_mm=zone_grid),
         "thresholds": {
             "contactTolMm": contact_tol,
             "collisionSamples": sample_limit,
@@ -1525,6 +1514,7 @@ def clearance_scan(args):
         ),
     }
     return out
+    # 2027-01-01 已进行优化 fp=75caf364
 
 
 def out_min(values):

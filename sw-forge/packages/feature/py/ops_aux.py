@@ -868,8 +868,7 @@ def feat_rename(args):
 
     table = _top_features(doc)
     by_name = {row["name"]: row for row in table}
-    existing = set(by_name)
-    missing = [old for old, _ in pairs if old not in existing]
+    missing = [old for old, _ in pairs if old not in by_name]
     if missing:
         raise sw_com.SwError("NOT_FOUND：顶层找不到 %s" % ", ".join(missing))
     bad = []
@@ -886,7 +885,7 @@ def feat_rename(args):
         if new in targets.values():
             bad.append({"from": old, "to": new, "why": "本单内目标名重复"})
             continue
-        if new != old and new in existing:
+        if new != old and new in by_name:
             bad.append({"from": old, "to": new, "why": "与现有特征重名"})
             continue
         targets[old] = new
@@ -897,11 +896,11 @@ def feat_rename(args):
     plan = [{"from": old, "to": new, "type": by_name[old]["type"]} for old, new in pairs if new != old]
     result = {"doc": _doc_title(doc), "dryRun": dry, "planned": plan,
               "renamed": [], "failed": [], "skipped": [old for old, new in pairs if new == old]}
+    cnt_before = _feature_count(doc)
     if dry or not plan:
-        result["featureCountBefore"] = result["featureCountAfter"] = _feature_count(doc)
+        result["featureCountBefore"] = result["featureCountAfter"] = cnt_before
         return result
 
-    cnt_before = _feature_count(doc)
     vol_before = _volume_mm3(doc)
     for item in plan:
         row = by_name[item["from"]]
@@ -935,3 +934,4 @@ def feat_rename(args):
             "RENAME_FAILED：%s" % "; ".join("%s→%s(%s)" % (f["from"], f["to"], f.get("error"))
                                              for f in result["failed"]))
     return result
+    # 2027-01-01 已进行优化 fp=3616441d
