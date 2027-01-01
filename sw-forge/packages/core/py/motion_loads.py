@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""运动负载特征（Motion Analysis）：重力 / 恒力 / 恒扭矩 / 列表。
+"""运动负载特征（Motion Analysis）：重力 / 恒力 / 恒扭矩 / 线性弹簧 / 线性阻尼 / 三维接触。
 
 SW2025 SP5.0 真桥探针口径（阶段0，2027-01-01）：
   - swFmAEMGravity=74、swFmAEMLinearForce=75、swFmAEMTorque=76、
@@ -516,27 +516,6 @@ def _create_load_feature(study, def_type, kind, configure, expected, load_name=N
     }
 
 
-def _resolve_face_spec(args, comp, default_spec, default_kind, label):
-    _m = _om()
-    spec = args.get("load_face")
-    if spec is None:
-        spec = args.get("moving_face")
-    radius = args.get("load_radius_mm")
-    if radius is None:
-        radius = args.get("moving_radius_mm")
-    if spec is None and radius is None:
-        spec = default_spec
-    return _m._face_from_args(comp, spec, radius, default_kind=default_kind, label=label)
-
-
-def _component_for_load(doc, args, action_label):
-    _m = _om()
-    name, _key = _m._first_arg_value(args, ("component", "moving_component", "load_component", "moving"))
-    if not name:
-        raise sw_com.SwError("BAD_REQUEST：%s 需要 component（或 moving_component）" % action_label)
-    return _m._resolve_component(doc, str(name), "component")
-
-
 def _action_gravity(doc, args):
     _m = _om()
     mgr = _m._manager(doc)
@@ -591,16 +570,35 @@ def _action_gravity(doc, args):
     return out
 
 
-def _action_force_like(doc, args, action_name, def_type, value_keys, label, units, default_face_spec, default_face_kind):
+def _action_force_like(doc, args, action_name):
     _m = _om()
+    if action_name == "force":
+        def_type, value_keys = LINEAR_FORCE, ("force_n", "force", "magnitude", "value")
+        label, units = "force_n（恒力 N）", "N"
+        default_face_spec, default_face_kind = {"kind": "plane", "pick": "max_z"}, "plane"
+    else:
+        def_type, value_keys = TORQUE, ("torque_nm", "torque", "magnitude", "value")
+        label, units = "torque_nm（恒扭矩 N·m）", "N*m"
+        default_face_spec, default_face_kind = {"kind": "cylinder", "pick": "max_radius"}, "cylinder"
     mgr = _m._manager(doc)
     study, names = _m._pick_study(mgr, args)
     addin = _ensure_load_study(study, args)
 
-    comp, comp_full = _component_for_load(doc, args, action_name)
-    load_face, load_geo = _resolve_face_spec(
-        args, comp, default_face_spec, default_face_kind,
-        "力载荷面" if action_name == "force" else "扭矩作用面",
+    comp_name, _key = _m._first_arg_value(args, ("component", "moving_component", "load_component", "moving"))
+    if not comp_name:
+        raise sw_com.SwError("BAD_REQUEST：%s 需要 component（或 moving_component）" % action_name)
+    comp, comp_full = _m._resolve_component(doc, str(comp_name), "component")
+    spec = args.get("load_face")
+    if spec is None:
+        spec = args.get("moving_face")
+    radius = args.get("load_radius_mm")
+    if radius is None:
+        radius = args.get("moving_radius_mm")
+    if spec is None and radius is None:
+        spec = default_face_spec
+    load_face, load_geo = _m._face_from_args(
+        comp, spec, radius, default_kind=default_face_kind,
+        label="力载荷面" if action_name == "force" else "扭矩作用面",
     )
     load_ref = _m._corresponding(comp, load_face, "载荷面")
 
@@ -679,24 +677,6 @@ def _action_force_like(doc, args, action_name, def_type, value_keys, label, unit
         out["directionFaceCount"] = _m._component_face_count(direction_comp)
         out["movingFaceCount"] = _m._component_face_count(comp)
     return out
-
-
-def _action_force(doc, args):
-    return _action_force_like(
-        doc, args, "force", LINEAR_FORCE,
-        ("force_n", "force", "magnitude", "value"),
-        "force_n（恒力 N）", "N",
-        {"kind": "plane", "pick": "max_z"}, "plane",
-    )
-
-
-def _action_torque(doc, args):
-    return _action_force_like(
-        doc, args, "torque", TORQUE,
-        ("torque_nm", "torque", "magnitude", "value"),
-        "torque_nm（恒扭矩 N·m）", "N*m",
-        {"kind": "cylinder", "pick": "max_radius"}, "cylinder",
-    )
 
 
 def _endpoint_components(doc, args, action_label):
@@ -946,13 +926,16 @@ def _action_damper(doc, args):
     return out
 
 
-def _action_contact(doc, args):
-    """三维接触（ID 85，ISimulationContactFeatureData）。"""
-    _m = _om()
-    mgr = _m._manager(doc)
-    study, names = _m._pick_study(mgr, args)
-    addin = _ensure_load_study(study, args)
+_FRICTION_OPTION_NAMES = {0: "off", 1: "full", 2: "dynamic"}
+_CONTACT_CUSTOM_SPECS = (
+    ("Stiffness", ("stiffness", "contact_stiffness"), "stiffness", "stiffness（接触刚度）", "positive_or_zero"),
+    ("Penetration", ("penetration", "contact_penetration"), "penetration", "penetration（允许穿透量）", "positive_or_zero"),
+    ("MaxDamping", ("max_damping", "contact_max_damping"), "max_damping", "max_damping（最大接触阻尼）", "positive_or_zero"),
+    ("Exponent", ("contact_exponent", "contact_exponent_force"), "contact_exponent", "contact_exponent（接触力指数）", "positive"),
+)
 
+
+def _contact_components_from_args(doc, args):
     raw = args.get("components")
     if raw is None:
         raw = args.get("contact_components")
@@ -971,9 +954,7 @@ def _action_contact(doc, args):
                 comp_names.extend(val)
             elif val is not None:
                 comp_names.append(val)
-    if not comp_names:
-        raise sw_com.SwError("BAD_REQUEST：contact 需要 components 数组（或 component + component2）")
-
+    _m = _om()
     comps = []
     full_names = []
     seen = set()
@@ -986,28 +967,60 @@ def _action_contact(doc, args):
         seen.add(full)
         comps.append(comp)
         full_names.append(full)
+    return comps, full_names
 
-    friction_raw = args.get("friction_option", args.get("friction", "full"))
-    if isinstance(friction_raw, str):
-        text = friction_raw.strip().lower()
+
+def _parse_friction_option(raw):
+    if isinstance(raw, str):
+        text = raw.strip().lower()
         if text in ("off", "none", "0"):
-            friction_opt = 0
+            opt = 0
         elif text in ("full", "static", "1"):
-            friction_opt = 1
+            opt = 1
         elif text in ("dynamic", "2"):
-            friction_opt = 2
+            opt = 2
         else:
             raise sw_com.SwError(
-                "BAD_REQUEST：friction_option=%r 不支持（可用 off/full/dynamic 或 0/1/2）" % friction_raw
+                "BAD_REQUEST：friction_option=%r 不支持（可用 off/full/dynamic 或 0/1/2）" % raw
             )
     else:
         try:
-            friction_opt = int(friction_raw)
+            opt = int(raw)
         except Exception:  # noqa: BLE001
-            raise sw_com.SwError("BAD_REQUEST：friction_option=%r 必须是 off/full/dynamic 或 0/1/2" % friction_raw)
-        if friction_opt not in (0, 1, 2):
-            raise sw_com.SwError("BAD_REQUEST：friction_option=%r 必须是 0/1/2" % friction_raw)
-    friction_name = {0: "off", 1: "full", 2: "dynamic"}[friction_opt]
+            raise sw_com.SwError("BAD_REQUEST：friction_option=%r 必须是 off/full/dynamic 或 0/1/2" % raw)
+        if opt not in (0, 1, 2):
+            raise sw_com.SwError("BAD_REQUEST：friction_option=%r 必须是 0/1/2" % raw)
+    return opt, _FRICTION_OPTION_NAMES[opt]
+
+
+def _parse_contact_custom(args, descriptive_label):
+    custom = {}
+    for api_name, keys, field, desc, rule in _CONTACT_CUSTOM_SPECS:
+        if any(args.get(k) is not None for k in keys):
+            label = desc if descriptive_label else field
+            val, _ = _field_number(args, keys, label)
+            if rule == "positive" and val <= 0:
+                raise sw_com.SwError("BAD_REQUEST：%s 必须大于 0，当前 %r" % (label, val))
+            if rule == "positive_or_zero" and val < 0:
+                raise sw_com.SwError("BAD_REQUEST：%s 不能为负，当前 %r" % (label, val))
+            custom[api_name] = float(val)
+    return custom
+
+
+def _action_contact(doc, args):
+    """三维接触（ID 85，ISimulationContactFeatureData）。"""
+    _m = _om()
+    mgr = _m._manager(doc)
+    study, names = _m._pick_study(mgr, args)
+    addin = _ensure_load_study(study, args)
+
+    comps, full_names = _contact_components_from_args(doc, args)
+    if not comps:
+        raise sw_com.SwError("BAD_REQUEST：contact 需要 components 数组（或 component + component2）")
+
+    friction_opt, friction_name = _parse_friction_option(
+        args.get("friction_option", args.get("friction", "full"))
+    )
 
     static_f, _ = _field_number(
         args, ("static_friction", "static_friction_coefficient", "static_friction_coef"),
@@ -1046,21 +1059,7 @@ def _action_contact(doc, args):
         if restitution < 0 or restitution > 1:
             raise sw_com.SwError("BAD_REQUEST：restitution 需在 0~1 之间，当前 %r" % restitution)
 
-    custom_specs = (
-        ("Stiffness", ("stiffness", "contact_stiffness"), "stiffness（接触刚度）", "positive_or_zero"),
-        ("Penetration", ("penetration", "contact_penetration"), "penetration（允许穿透量）", "positive_or_zero"),
-        ("MaxDamping", ("max_damping", "contact_max_damping"), "max_damping（最大接触阻尼）", "positive_or_zero"),
-        ("Exponent", ("contact_exponent", "contact_exponent_force"), "contact_exponent（接触力指数）", "positive"),
-    )
-    custom = {}
-    for api_name, keys, label, rule in custom_specs:
-        if any(args.get(k) is not None for k in keys):
-            val, _ = _field_number(args, keys, label)
-            if rule == "positive" and val <= 0:
-                raise sw_com.SwError("BAD_REQUEST：%s 必须大于 0，当前 %r" % (label, val))
-            if rule == "positive_or_zero" and val < 0:
-                raise sw_com.SwError("BAD_REQUEST：%s 不能为负，当前 %r" % (label, val))
-            custom[api_name] = float(val)
+    custom = _parse_contact_custom(args, True)
 
     specify_raw = args.get("specify_material")
     if specify_raw is None:
@@ -1129,9 +1128,6 @@ def _action_contact(doc, args):
         **created,
     }
     return out
-
-
-LOAD_KINDS = ("gravity", "force", "torque", "spring", "damper", "contact")
 
 
 def _arg_any(args, keys):
@@ -1759,37 +1755,8 @@ def _action_set_load(doc, args):
                 extra["exponent"] = _round(exp_int, 9)
 
     elif kind == "contact":
-        raw = args.get("components")
-        if raw is None:
-            raw = args.get("contact_components")
-        comp_names = []
-        if raw is not None:
-            if isinstance(raw, str):
-                comp_names = [raw]
-            elif isinstance(raw, (list, tuple)):
-                comp_names = list(raw)
-            else:
-                raise sw_com.SwError("BAD_REQUEST：components 必须是组件名数组")
-        else:
-            for key in ("component", "component2", "component3", "component4"):
-                val = args.get(key)
-                if isinstance(val, (list, tuple)):
-                    comp_names.extend(val)
-                elif val is not None:
-                    comp_names.append(val)
-        if comp_names:
-            comps = []
-            full_names = []
-            seen = set()
-            for idx, item in enumerate(comp_names):
-                if not isinstance(item, str) or not item.strip():
-                    raise sw_com.SwError("BAD_REQUEST：components[%d] 必须是非空组件名" % idx)
-                comp, full = _m._resolve_component(doc, item.strip(), "contact component")
-                if full in seen:
-                    raise sw_com.SwError("BAD_REQUEST：components 存在重复组件 %s" % full)
-                seen.add(full)
-                comps.append(comp)
-                full_names.append(full)
+        comps, full_names = _contact_components_from_args(doc, args)
+        if comps:
             current_raw = _contact_components_names(md)
             if current_raw is None:
                 raise sw_com.SwError("LOAD_UPDATE_FAILED：无法回读当前接触组件 ContactComponents")
@@ -1817,31 +1784,14 @@ def _action_set_load(doc, args):
                 extra["contactComponentsAction"] = "recreate"
 
         if args.get("friction_option") is not None or args.get("friction") is not None:
-            friction_raw = args.get("friction_option", args.get("friction"))
-            if isinstance(friction_raw, str):
-                text = friction_raw.strip().lower()
-                if text in ("off", "none", "0"):
-                    friction_opt = 0
-                elif text in ("full", "static", "1"):
-                    friction_opt = 1
-                elif text in ("dynamic", "2"):
-                    friction_opt = 2
-                else:
-                    raise sw_com.SwError(
-                        "BAD_REQUEST：friction_option=%r 不支持（可用 off/full/dynamic 或 0/1/2）" % friction_raw
-                    )
-            else:
-                try:
-                    friction_opt = int(friction_raw)
-                except Exception:  # noqa: BLE001
-                    raise sw_com.SwError("BAD_REQUEST：friction_option=%r 必须是 off/full/dynamic 或 0/1/2" % friction_raw)
-                if friction_opt not in (0, 1, 2):
-                    raise sw_com.SwError("BAD_REQUEST：friction_option=%r 必须是 0/1/2" % friction_raw)
+            friction_opt, friction_name = _parse_friction_option(
+                args.get("friction_option", args.get("friction"))
+            )
             md.FrictionOption = int(friction_opt)
             expected["FrictionOption"] = int(friction_opt)
             mark("friction_option")
             extra["frictionOption"] = int(friction_opt)
-            extra["frictionOptionName"] = {0: "off", 1: "full", 2: "dynamic"}[friction_opt]
+            extra["frictionOptionName"] = friction_name
 
         numeric_contact = (
             ("StaticFrictionCoefficient", ("static_friction", "static_friction_coefficient", "static_friction_coef"),
@@ -1885,21 +1835,7 @@ def _action_set_load(doc, args):
             mark("use_restitution")
             extra["useRestitutionCoefficient"] = bool(use_raw)
 
-        custom_specs = (
-            ("Stiffness", ("stiffness", "contact_stiffness"), "stiffness", "positive_or_zero"),
-            ("Penetration", ("penetration", "contact_penetration"), "penetration", "positive_or_zero"),
-            ("MaxDamping", ("max_damping", "contact_max_damping"), "max_damping", "positive_or_zero"),
-            ("Exponent", ("contact_exponent", "contact_exponent_force"), "contact_exponent", "positive"),
-        )
-        custom = {}
-        for api_name, keys, field, rule in custom_specs:
-            if _arg_any(args, keys):
-                val, _ = _field_number(args, keys, field)
-                if rule == "positive" and val <= 0:
-                    raise sw_com.SwError("BAD_REQUEST：%s 必须大于 0，当前 %r" % (field, val))
-                if rule == "positive_or_zero" and val < 0:
-                    raise sw_com.SwError("BAD_REQUEST：%s 不能为负，当前 %r" % (field, val))
-                custom[api_name] = float(val)
+        custom = _parse_contact_custom(args, False)
         specify_raw = args.get("specify_material")
         if custom and specify_raw is not None and bool(specify_raw):
             raise sw_com.SwError(
