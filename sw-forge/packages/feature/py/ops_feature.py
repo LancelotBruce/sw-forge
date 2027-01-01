@@ -6833,7 +6833,7 @@ def feat_delete(args):
         _clear_selection=_clear_selection,
         _delete_names_timed=_delete_names_timed,
     )
-    # 2027-01-01 已进行优化 fp=693f199b impl=packages/feature/py/delete_impl.py=a7de9d08 deps=ce39c518
+    # 2027-01-01 已进行优化 fp=693f199b impl=packages/feature/py/delete_impl.py=ffd090bc deps=ce39c518
 
 
 # ------------------------------------------------------------ 操作：压缩 / 解除压缩

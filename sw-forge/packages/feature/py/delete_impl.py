@@ -4,22 +4,8 @@
 import hashlib
 
 
-def run(args, *, sw_com,
-        _DELETE_BODY_KEYS, _DELETE_CLOCK,
-        _sw, _target_doc, _find_feature,
-        _delete_bodies, _delete_time_budget, _delete_batch_size,
-        _delete_doc_label, _sketch_bounds_orphans, _delete_unused_ref_summary,
-        _delete_source_sketches, _feature_count, _geom_snapshot,
-        _clear_selection, _delete_names_timed):
-    """feat_delete 主体：COM、特征查找与删除辅助均由 ops_feature 入口注入。"""
-    args = args or {}
-    body_mode = any(k in args for k in _DELETE_BODY_KEYS)
-    if body_mode and (args.get("names") not in (None, "", []) or args.get("name") not in (None, "")):
-        raise sw_com.SwError(
-            "BAD_REQUEST：names（特征）与 bodies/body_indices/body_names/body（实体）不要混在同一次调用")
-    doc = _target_doc(_sw(args), args)
-    if body_mode:
-        return _delete_bodies(doc, args)
+def _parse_names(args, sw_com):
+    """解析 names/name 为去空后的特征名列表并做数量校验。"""
     raw = args.get("names")
     if raw is None:
         raw = args.get("name")
@@ -34,9 +20,15 @@ def run(args, *, sw_com,
         raise sw_com.SwError("BAD_REQUEST：names 不能为空")
     if len(names) > 50:
         raise sw_com.SwError("BAD_REQUEST：一次最多删 50 个（收到 %d 个）" % len(names))
-    time_budget_s = _delete_time_budget(args)
-    batch_size = _delete_batch_size(args)
-    doc_label = _delete_doc_label(doc)
+    return names
+
+
+def _batch_meta(args, doc, names, *, delete_time_budget, delete_batch_size,
+                delete_doc_label):
+    """汇总本次删除的预算、批量标识、目标摘要与孤儿清理开关。"""
+    time_budget_s = delete_time_budget(args)
+    batch_size = delete_batch_size(args)
+    doc_label = delete_doc_label(doc)
     batch_payload = "\n".join(["del", doc_label, *names])
     batch_id = "del-%s" % hashlib.sha1(batch_payload.encode("utf-8")).hexdigest()[:12]
     target_digest = hashlib.sha1("\n".join(names).encode("utf-8")).hexdigest()[:12]
@@ -44,189 +36,168 @@ def run(args, *, sw_com,
     cleanup_orphans = bool(
         args.get("cleanup_orphans") or args.get("cleanup_orphan_sketches")
         or args.get("with_orphan_sketches"))
+    return {
+        "time_budget_s": time_budget_s,
+        "batch_size": batch_size,
+        "batch_id": batch_id,
+        "target_digest": target_digest,
+        "target_summary": target_summary,
+        "cleanup_orphans": cleanup_orphans,
+    }
 
-    present, missing = [], []
+
+def _all_missing_response(args, names, missing, meta, *, sketch_bounds_orphans,
+                          delete_unused_ref_summary, doc):
+    """全部目标都不在树里时的幂等回执。"""
+    with_sketch_flag = bool(
+        args.get("with_sketch") or args.get("include_source_sketch")
+        or args.get("delete_source_sketch"))
+    results_missing = []
     for name in names:
-        (present if _find_feature(doc, name) is not None else missing).append(name)
-    if not present:
-        with_sketch_flag = bool(
-            args.get("with_sketch") or args.get("include_source_sketch")
-            or args.get("delete_source_sketch"))
-        results_missing = []
-        for name in names:
-            results_missing.append({
-                "name": name, "kind": "feature", "removed": False,
-                "status": "skipped", "skipReason": "alreadyMissing",
-                "code": "ALREADY_MISSING", "error": None,
-                "message": "特征树里不存在（幂等跳过，未删除任何对象）",
-                "elapsed": 0.0, "elapsedMs": 0.0, "removedByCascade": False,
-            })
-        orphan_now, orphan_err = _sketch_bounds_orphans(doc)
-        unused_n, unused_names = _delete_unused_ref_summary(doc)
-        completed_names: list[str] = []
-        for nm in names:
-            if nm not in completed_names:
-                completed_names.append(nm)
-        return {
-            "ok": True,
-            "op": "delete",
-            "allMissing": True,
-            "removed": [],
-            "blocked": [],
-            "missing": list(missing),
-            "withSketch": with_sketch_flag,
-            "cleanupOrphans": cleanup_orphans,
-            "shortBatch": True,
-            "batchSize": batch_size,
-            "batchId": batch_id,
-            "targetDigest": target_digest,
-            "targetSummary": target_summary,
-            "results": results_missing,
-            "pending": [],
-            "completed": completed_names,
-            "completedCount": len(completed_names),
-            "remaining": [],
-            "remainingCount": 0,
-            "stoppedEarly": False,
-            "stopReason": None,
-            "partial": False,
-            "timeBudgetSec": time_budget_s,
-            "timeBudgetMs": round(time_budget_s * 1000.0, 1),
-            "elapsedSec": 0.0,
-            "elapsedMs": 0.0,
-            "sourceSketchHints": [],
-            "sourceSketches": [],
-            "removedSourceSketches": [],
-            "sourceSketchesRemaining": [],
-            "orphanSketches": orphan_now,
-            "orphanSketchCount": len(orphan_now) if orphan_now is not None else None,
-            "orphanCount": len(orphan_now) if orphan_now is not None else None,
-            "orphanSketchScanError": orphan_err,
-            "unusedReferenceGeometry": unused_names,
-            "unusedReferenceGeometryCount": unused_n,
-            "featureCountBefore": None,
-            "featureCountAfter": None,
-            "featureCountDelta": 0,
-            "message": "0 个在树里、%d 个不存在（幂等跳过，未删除任何东西）：%s"
-                       % (len(missing), "、".join(names)),
-        }
+        results_missing.append({
+            "name": name, "kind": "feature", "removed": False,
+            "status": "skipped", "skipReason": "alreadyMissing",
+            "code": "ALREADY_MISSING", "error": None,
+            "message": "特征树里不存在（幂等跳过，未删除任何对象）",
+            "elapsed": 0.0, "elapsedMs": 0.0, "removedByCascade": False,
+        })
+    orphan_now, orphan_err = sketch_bounds_orphans(doc)
+    unused_n, unused_names = delete_unused_ref_summary(doc)
+    completed_names: list[str] = []
+    for nm in names:
+        if nm not in completed_names:
+            completed_names.append(nm)
+    return {
+        "ok": True,
+        "op": "delete",
+        "allMissing": True,
+        "removed": [],
+        "blocked": [],
+        "missing": list(missing),
+        "withSketch": with_sketch_flag,
+        "cleanupOrphans": meta["cleanup_orphans"],
+        "shortBatch": True,
+        "batchSize": meta["batch_size"],
+        "batchId": meta["batch_id"],
+        "targetDigest": meta["target_digest"],
+        "targetSummary": meta["target_summary"],
+        "results": results_missing,
+        "pending": [],
+        "completed": completed_names,
+        "completedCount": len(completed_names),
+        "remaining": [],
+        "remainingCount": 0,
+        "stoppedEarly": False,
+        "stopReason": None,
+        "partial": False,
+        "timeBudgetSec": meta["time_budget_s"],
+        "timeBudgetMs": round(meta["time_budget_s"] * 1000.0, 1),
+        "elapsedSec": 0.0,
+        "elapsedMs": 0.0,
+        "sourceSketchHints": [],
+        "sourceSketches": [],
+        "removedSourceSketches": [],
+        "sourceSketchesRemaining": [],
+        "orphanSketches": orphan_now,
+        "orphanSketchCount": len(orphan_now) if orphan_now is not None else None,
+        "orphanCount": len(orphan_now) if orphan_now is not None else None,
+        "orphanSketchScanError": orphan_err,
+        "unusedReferenceGeometry": unused_names,
+        "unusedReferenceGeometryCount": unused_n,
+        "featureCountBefore": None,
+        "featureCountAfter": None,
+        "featureCountDelta": 0,
+        "message": "0 个在树里、%d 个不存在（幂等跳过，未删除任何东西）：%s"
+                   % (len(missing), "、".join(names)),
+    }
 
-    with_sketch = bool(args.get("with_sketch") or args.get("include_source_sketch")
-                       or args.get("delete_source_sketch"))
+
+def _collect_source_sketches(doc, present, *, delete_source_sketches):
+    """查询每个待删特征的源草图并汇总去重。"""
     source_hints = []
     source_names: list[str] = []
     for name in present:
-        src = _delete_source_sketches(doc, name)
+        src = delete_source_sketches(doc, name)
         source_hints.append({"feature": name, "sourceSketches": src})
         for s in src:
             if s not in source_names and s not in present:
                 source_names.append(s)
+    return source_hints, source_names
 
-    if bool(args.get("dry_run")):
-        orphan_now, orphan_err = _sketch_bounds_orphans(doc)
-        return {
-            "ok": True,
-            "op": "delete",
-            "dryRun": True,
-            "present": present,
-            "missing": missing,
-            "withSketch": with_sketch,
-            "cleanupOrphans": cleanup_orphans,
-            "shortBatch": True,
-            "batchSize": batch_size,
-            "batchId": batch_id,
-            "targetDigest": target_digest,
-            "targetSummary": target_summary,
-            "completed": [],
-            "completedCount": 0,
-            "remaining": [],
-            "remainingCount": 0,
-            "partial": False,
-            "sourceSketchHints": source_hints,
-            "sourceSketches": source_names,
-            "orphanSketches": orphan_now,
-            "orphanSketchScanError": orphan_err,
-            "orphanSketchCount": len(orphan_now) if orphan_now is not None else None,
-            "orphanCount": len(orphan_now) if orphan_now is not None else None,
-            "message": "试运行：%d 个在树里、%d 个不存在，未删除任何东西%s%s"
-                       % (len(present), len(missing),
-                          ("；检测到源草图 %s（with_sketch=true 会一并删）" % "、".join(source_names))
-                          if source_names else "",
-                          ("；当前孤儿草图 %d 张（cleanup_orphans=true 会在删后清理）" % len(orphan_now))
-                          if orphan_now else ("；当前无孤儿草图" if orphan_now == [] else
-                                              "；孤儿草图扫描失败：%s" % orphan_err)),
-        }
 
-    before_count = _feature_count(doc)
-    before = _geom_snapshot(doc)
-    _clear_selection(doc)
-    # 与旧 rollback 倒序口径一致：先删父特征（可能级联带走草图），再补删残留源草图。
-    # 逐特征调用 rollback([name])，每项之间检查总时间预算。
-    delete_seq = list(source_names) + list(present) if with_sketch else list(present)
-    planned = list(reversed(delete_seq))
-    started_at = _DELETE_CLOCK()
-    phase1 = _delete_names_timed(
-        doc, planned, time_budget_s=time_budget_s, kind="feature", started_at=started_at,
-        batch_size=batch_size)
-    results = list(phase1["results"])
-    pending = list(phase1["pending"])
-    stopped_early = bool(phase1["stoppedEarly"])
-    stop_reason = phase1["stopReason"]
-    _clear_selection(doc)
+def _dry_run_response(args, present, missing, with_sketch, cleanup_orphans,
+                      source_hints, source_names, meta, *, sketch_bounds_orphans, doc):
+    """dry_run 回执：不执行删除，只报告在场/缺失与孤儿草图现状。"""
+    orphan_now, orphan_err = sketch_bounds_orphans(doc)
+    return {
+        "ok": True,
+        "op": "delete",
+        "dryRun": True,
+        "present": present,
+        "missing": missing,
+        "withSketch": with_sketch,
+        "cleanupOrphans": cleanup_orphans,
+        "shortBatch": True,
+        "batchSize": meta["batch_size"],
+        "batchId": meta["batch_id"],
+        "targetDigest": meta["target_digest"],
+        "targetSummary": meta["target_summary"],
+        "completed": [],
+        "completedCount": 0,
+        "remaining": [],
+        "remainingCount": 0,
+        "partial": False,
+        "sourceSketchHints": source_hints,
+        "sourceSketches": source_names,
+        "orphanSketches": orphan_now,
+        "orphanSketchScanError": orphan_err,
+        "orphanSketchCount": len(orphan_now) if orphan_now is not None else None,
+        "orphanCount": len(orphan_now) if orphan_now is not None else None,
+        "message": "试运行：%d 个在树里、%d 个不存在，未删除任何东西%s%s"
+                   % (len(present), len(missing),
+                      ("；检测到源草图 %s（with_sketch=true 会一并删）" % "、".join(source_names))
+                      if source_names else "",
+                      ("；当前孤儿草图 %d 张（cleanup_orphans=true 会在删后清理）" % len(orphan_now))
+                      if orphan_now else ("；当前无孤儿草图" if orphan_now == [] else
+                                          "；孤儿草图扫描失败：%s" % orphan_err)),
+    }
 
-    # 删后孤儿草图：无论是否自动清理都回读；开启 cleanup_orphans 且还有预算时一并删。
+
+def _cleanup_orphans(doc, meta, results, pending, stopped_early, stop_reason, started_at,
+                     *, delete_names_timed, delete_clock, sketch_bounds_orphans,
+                     clear_selection):
+    """删后扫孤儿草图；开启 cleanup_orphans 且仍有预算时补删并追加结果。"""
     orphan_results: list[dict] = []
-    orphans_before_cleanup, orphan_err = _sketch_bounds_orphans(doc)
+    orphans_before_cleanup, orphan_err = sketch_bounds_orphans(doc)
     orphan_cleanup_skipped = None
-    if cleanup_orphans:
+    if meta["cleanup_orphans"]:
         if stopped_early:
             orphan_cleanup_skipped = "stopped_early:%s" % (stop_reason or "unknown")
         elif not orphans_before_cleanup:
             orphan_cleanup_skipped = orphan_err or "no_orphans"
         else:
-            remaining_budget = time_budget_s - max(0.0, _DELETE_CLOCK() - started_at)
+            remaining_budget = meta["time_budget_s"] - max(0.0, delete_clock() - started_at)
             if remaining_budget <= 0:
                 orphan_cleanup_skipped = "time_budget"
                 stopped_early = True
                 stop_reason = stop_reason or "time_budget"
             else:
-                phase2 = _delete_names_timed(
+                phase2 = delete_names_timed(
                     doc, list(orphans_before_cleanup), time_budget_s=remaining_budget,
-                    kind="orphanSketch", batch_size=batch_size)
+                    kind="orphanSketch", batch_size=meta["batch_size"])
                 orphan_results = list(phase2["results"])
                 results.extend(orphan_results)
                 pending.extend(phase2["pending"])
                 if phase2["stoppedEarly"]:
                     stopped_early = True
                     stop_reason = stop_reason or phase2["stopReason"]
-                _clear_selection(doc)
+                clear_selection(doc)
+    return (orphans_before_cleanup, orphan_err, orphan_results,
+            orphan_cleanup_skipped, stopped_early, stop_reason)
 
-    after_count = _feature_count(doc)
-    after = _geom_snapshot(doc)
-    present_remaining = [n for n in present if _find_feature(doc, n) is not None]
-    removed = [n for n in present if n not in present_remaining]
-    attempted = {r.get("name") for r in results if r.get("kind") in ("feature", "orphanSketch")}
-    # 预算到点未尝试的算 pending，不要误报成“被引用/压缩/选不中”的 blocked
-    blocked = [n for n in present_remaining if n in attempted]
-    source_still_present = [s for s in source_names if _find_feature(doc, s) is not None]
-    if with_sketch:
-        removed_sources = [s for s in source_names if s not in source_still_present]
-        remaining_sources = source_still_present
-    else:
-        removed_sources = []
-        remaining_sources = [s for s in source_names if _find_feature(doc, s) is not None]
 
-    orphans_after, orphan_after_err = _sketch_bounds_orphans(doc)
-    removed_orphans = []
-    if cleanup_orphans and orphans_before_cleanup:
-        removed_orphans = [s for s in orphans_before_cleanup if _find_feature(doc, s) is None]
-    elif cleanup_orphans and orphan_results:
-        removed_orphans = [r["name"] for r in orphan_results if r.get("removed")]
-    orphan_remaining = [r["name"] for r in orphan_results if not r.get("removed")]
-    if orphans_after is not None:
-        orphan_remaining = list(orphans_after)
-
-    # T53 逐项回执补齐：请求里原本就不存在的按 skipped/alreadyMissing，预算到点未尝试的按 pending。
+def _append_missing_pending_receipts(results, missing, pending, stop_reason):
+    """T53 逐项回执补齐：缺失按 alreadyMissing，预算到点未尝试按 pending。"""
     seen_receipt_names = {r.get("name") for r in results}
     for name in missing:
         if name not in seen_receipt_names:
@@ -250,6 +221,10 @@ def run(args, *, sw_com,
             })
             seen_receipt_names.add(name)
 
+
+def _remaining_and_completed(present_remaining, remaining_sources, orphan_remaining,
+                             cleanup_orphans, with_sketch, results):
+    """汇总 remaining 去重列表与已完成项列表。"""
     remaining_list: list[str] = []
     remaining_candidates = list(present_remaining)
     if with_sketch:
@@ -263,23 +238,14 @@ def run(args, *, sw_com,
     for r in results:
         if r.get("status") in ("deleted", "skipped") and r.get("name") not in completed_list:
             completed_list.append(r.get("name"))
-    unused_n, unused_names = _delete_unused_ref_summary(doc)
-    orphan_count = len(orphans_after) if orphans_after is not None else None
-    partial = bool(stopped_early or blocked or pending
-                   or (with_sketch and remaining_sources)
-                   or (cleanup_orphans and orphan_remaining))
+    return remaining_list, completed_list
 
-    total_elapsed = max(0.0, _DELETE_CLOCK() - started_at)
 
-    before_vol = before.get("volume_mm3")
-    after_vol = after.get("volume_mm3")
-    delta_vol = None
-    if isinstance(before_vol, (int, float)) and isinstance(after_vol, (int, float)):
-        delta_vol = round(float(after_vol) - float(before_vol), 4)
-    count_delta = None
-    if before_count is not None and after_count is not None:
-        count_delta = int(after_count) - int(before_count)
-
+def _delete_notes(stopped_early, stop_reason, pending, blocked, missing, delta_vol,
+                  source_names, with_sketch, remaining_sources, removed_sources,
+                  cleanup_orphans, orphan_results, removed_orphans, orphan_remaining,
+                  orphan_cleanup_skipped, orphan_err, orphans_after):
+    """生成回执 message 里的分号提示列表。"""
     note = []
     if stopped_early:
         note.append("达到时间预算/异常，已安全停止（%s），未处理 %d 个：%s；"
@@ -309,7 +275,18 @@ def run(args, *, sw_com,
     if not cleanup_orphans and orphans_after:
         note.append("删后仍有 %d 张孤儿草图：%s（可加 cleanup_orphans:true 或跑 sketch_cleanup）"
                     % (len(orphans_after), "、".join(orphans_after)))
+    return note
 
+
+def _final_response(meta, present, with_sketch, removed, blocked, missing, results,
+                    pending, completed_list, remaining_list, stopped_early, stop_reason,
+                    partial, total_elapsed, source_hints, source_names, removed_sources,
+                    remaining_sources, orphans_after, orphan_after_err, unused_names,
+                    unused_n, orphan_results, removed_orphans, orphan_remaining,
+                    orphan_cleanup_skipped, before_count, after_count, count_delta,
+                    before_vol, after_vol, delta_vol, after, note):
+    """组装最终删除回执。"""
+    orphan_count = len(orphans_after) if orphans_after is not None else None
     return {
         "ok": True,
         "op": "delete",
@@ -317,12 +294,12 @@ def run(args, *, sw_com,
         "blocked": blocked,
         "missing": missing,
         "withSketch": with_sketch,
-        "cleanupOrphans": cleanup_orphans,
+        "cleanupOrphans": meta["cleanup_orphans"],
         "shortBatch": True,
-        "batchSize": batch_size,
-        "batchId": batch_id,
-        "targetDigest": target_digest,
-        "targetSummary": target_summary,
+        "batchSize": meta["batch_size"],
+        "batchId": meta["batch_id"],
+        "targetDigest": meta["target_digest"],
+        "targetSummary": meta["target_summary"],
         "results": results,
         "pending": pending,
         "completed": completed_list,
@@ -332,8 +309,8 @@ def run(args, *, sw_com,
         "stoppedEarly": stopped_early,
         "stopReason": stop_reason,
         "partial": partial,
-        "timeBudgetSec": time_budget_s,
-        "timeBudgetMs": round(time_budget_s * 1000.0, 1),
+        "timeBudgetSec": meta["time_budget_s"],
+        "timeBudgetMs": round(meta["time_budget_s"] * 1000.0, 1),
         "elapsedSec": round(total_elapsed, 3),
         "elapsedMs": round(total_elapsed * 1000.0, 1),
         "sourceSketchHints": source_hints,
@@ -361,3 +338,126 @@ def run(args, *, sw_com,
             len(removed), len(present), "、".join(removed) or "(无)",
             ("；" + "；".join(note)) if note else ""),
     }
+
+
+def run(args, *, sw_com,
+        _DELETE_BODY_KEYS, _DELETE_CLOCK,
+        _sw, _target_doc, _find_feature,
+        _delete_bodies, _delete_time_budget, _delete_batch_size,
+        _delete_doc_label, _sketch_bounds_orphans, _delete_unused_ref_summary,
+        _delete_source_sketches, _feature_count, _geom_snapshot,
+        _clear_selection, _delete_names_timed):
+    """feat_delete 主体：COM、特征查找与删除辅助均由 ops_feature 入口注入。"""
+    args = args or {}
+    body_mode = any(k in args for k in _DELETE_BODY_KEYS)
+    if body_mode and (args.get("names") not in (None, "", []) or args.get("name") not in (None, "")):
+        raise sw_com.SwError(
+            "BAD_REQUEST：names（特征）与 bodies/body_indices/body_names/body（实体）不要混在同一次调用")
+    doc = _target_doc(_sw(args), args)
+    if body_mode:
+        return _delete_bodies(doc, args)
+
+    names = _parse_names(args, sw_com)
+    meta = _batch_meta(
+        args, doc, names, delete_time_budget=_delete_time_budget,
+        delete_batch_size=_delete_batch_size, delete_doc_label=_delete_doc_label)
+    cleanup_orphans = meta["cleanup_orphans"]
+
+    present, missing = [], []
+    for name in names:
+        (present if _find_feature(doc, name) is not None else missing).append(name)
+    if not present:
+        return _all_missing_response(
+            args, names, missing, meta, sketch_bounds_orphans=_sketch_bounds_orphans,
+            delete_unused_ref_summary=_delete_unused_ref_summary, doc=doc)
+
+    with_sketch = bool(args.get("with_sketch") or args.get("include_source_sketch")
+                       or args.get("delete_source_sketch"))
+    source_hints, source_names = _collect_source_sketches(
+        doc, present, delete_source_sketches=_delete_source_sketches)
+
+    if bool(args.get("dry_run")):
+        return _dry_run_response(
+            args, present, missing, with_sketch, cleanup_orphans, source_hints,
+            source_names, meta, sketch_bounds_orphans=_sketch_bounds_orphans, doc=doc)
+
+    before_count = _feature_count(doc)
+    before = _geom_snapshot(doc)
+    _clear_selection(doc)
+    # 与旧 rollback 倒序口径一致：先删父特征（可能级联带走草图），再补删残留源草图。
+    # 逐特征调用 rollback([name])，每项之间检查总时间预算。
+    delete_seq = list(source_names) + list(present) if with_sketch else list(present)
+    planned = list(reversed(delete_seq))
+    started_at = _DELETE_CLOCK()
+    phase1 = _delete_names_timed(
+        doc, planned, time_budget_s=meta["time_budget_s"], kind="feature",
+        started_at=started_at, batch_size=meta["batch_size"])
+    results = list(phase1["results"])
+    pending = list(phase1["pending"])
+    stopped_early = bool(phase1["stoppedEarly"])
+    stop_reason = phase1["stopReason"]
+    _clear_selection(doc)
+
+    # 删后孤儿草图：无论是否自动清理都回读；开启 cleanup_orphans 且还有预算时一并删。
+    (orphans_before_cleanup, orphan_err, orphan_results, orphan_cleanup_skipped,
+     stopped_early, stop_reason) = _cleanup_orphans(
+        doc, meta, results, pending, stopped_early, stop_reason, started_at,
+        delete_names_timed=_delete_names_timed, delete_clock=_DELETE_CLOCK,
+        sketch_bounds_orphans=_sketch_bounds_orphans, clear_selection=_clear_selection)
+
+    after_count = _feature_count(doc)
+    after = _geom_snapshot(doc)
+    present_remaining = [n for n in present if _find_feature(doc, n) is not None]
+    removed = [n for n in present if n not in present_remaining]
+    attempted = {r.get("name") for r in results if r.get("kind") in ("feature", "orphanSketch")}
+    # 预算到点未尝试的算 pending，不要误报成“被引用/压缩/选不中”的 blocked
+    blocked = [n for n in present_remaining if n in attempted]
+    source_still_present = [s for s in source_names if _find_feature(doc, s) is not None]
+    if with_sketch:
+        removed_sources = [s for s in source_names if s not in source_still_present]
+        remaining_sources = source_still_present
+    else:
+        removed_sources = []
+        remaining_sources = [s for s in source_names if _find_feature(doc, s) is not None]
+
+    orphans_after, orphan_after_err = _sketch_bounds_orphans(doc)
+    removed_orphans = []
+    if cleanup_orphans and orphans_before_cleanup:
+        removed_orphans = [s for s in orphans_before_cleanup if _find_feature(doc, s) is None]
+    elif cleanup_orphans and orphan_results:
+        removed_orphans = [r["name"] for r in orphan_results if r.get("removed")]
+    orphan_remaining = [r["name"] for r in orphan_results if not r.get("removed")]
+    if orphans_after is not None:
+        orphan_remaining = list(orphans_after)
+
+    _append_missing_pending_receipts(results, missing, pending, stop_reason)
+    remaining_list, completed_list = _remaining_and_completed(
+        present_remaining, remaining_sources, orphan_remaining, cleanup_orphans,
+        with_sketch, results)
+    unused_n, unused_names = _delete_unused_ref_summary(doc)
+    partial = bool(stopped_early or blocked or pending
+                   or (with_sketch and remaining_sources)
+                   or (cleanup_orphans and orphan_remaining))
+    total_elapsed = max(0.0, _DELETE_CLOCK() - started_at)
+
+    before_vol = before.get("volume_mm3")
+    after_vol = after.get("volume_mm3")
+    delta_vol = None
+    if isinstance(before_vol, (int, float)) and isinstance(after_vol, (int, float)):
+        delta_vol = round(float(after_vol) - float(before_vol), 4)
+    count_delta = None
+    if before_count is not None and after_count is not None:
+        count_delta = int(after_count) - int(before_count)
+
+    note = _delete_notes(
+        stopped_early, stop_reason, pending, blocked, missing, delta_vol,
+        source_names, with_sketch, remaining_sources, removed_sources,
+        cleanup_orphans, orphan_results, removed_orphans, orphan_remaining,
+        orphan_cleanup_skipped, orphan_err, orphans_after)
+    return _final_response(
+        meta, present, with_sketch, removed, blocked, missing, results, pending,
+        completed_list, remaining_list, stopped_early, stop_reason, partial,
+        total_elapsed, source_hints, source_names, removed_sources, remaining_sources,
+        orphans_after, orphan_after_err, unused_names, unused_n, orphan_results,
+        removed_orphans, orphan_remaining, orphan_cleanup_skipped, before_count,
+        after_count, count_delta, before_vol, after_vol, delta_vol, after, note)
