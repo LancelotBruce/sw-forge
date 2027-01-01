@@ -809,7 +809,7 @@ def apply_beta_marks(packages_data: list, usage, threshold: int = BETA_USAGE_THR
         if count < int(threshold):
             leaf["beta"] = True
             leaf["betaCount"] = count
-            leaf["betaReason"] = "使用次数不足%d次" % int(threshold)
+            leaf["betaReason"] = "累计成功使用不足%d次" % int(threshold)
             summary["count"] += 1
     return summary
 

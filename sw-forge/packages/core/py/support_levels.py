@@ -3,10 +3,12 @@
 
 - 唯一维护源：每个已注册 JS 工具和桥 op 恰好一条；新增工具/op 后跑
   `python scripts/contract.py --sync` 会被强制要求在此登记。
-- 五级：stable / beta / experimental / planned / deprecated。
+- 正式等级：stable / experimental / planned / deprecated；`beta` 只保留兼容值，
+  禁止在本表手工登记。Beta 由 ForgeDock 扫描工具按累计成功使用不足 10 次生成，
+  不改变正式支持等级，也不产生调用 warning。
 - 非 stable 必填 reason；deprecated 必填 since 且 replacement 必须指向表内现存项。
 - 导入时校验表结构；`contract.py --check` 再校验与代码注册表全覆盖/无多余。
-- 运行时：`forge_server.run_op` 对 beta/experimental/deprecated 成功回包非破坏性追加
+- 运行时：`forge_server.run_op` 对 experimental/deprecated 成功回包非破坏性追加
   `warning`，`forge_mcp.py` 在统一调用回包里保留该字段；不改变 ok/data 主结构。
 """
 

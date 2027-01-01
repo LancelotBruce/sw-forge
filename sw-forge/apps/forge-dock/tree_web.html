@@ -1040,7 +1040,7 @@ select.ctrl-select:disabled { opacity: .4; cursor: not-allowed; }
           const lsBd = showHeat ? h.style.border : ls.border;
           let badges = "";
           if (leaf.tag) badges += `<span class="tag">${esc(leaf.tag)}</span>`;
-          if (leaf.beta) badges += `<span class="tag beta-tag" title="${esc(leaf.betaReason || "使用次数不足10次")}（累计 ${Number(leaf.betaCount || 0)} 次）">Beta</span>`;
+          if (leaf.beta) badges += `<span class="tag beta-tag" title="${esc(leaf.betaReason || "累计成功使用不足10次")}（累计 ${Number(leaf.betaCount || 0)} 次）">Beta</span>`;
           if (state.heat) {
             if (!h.applicable) {
               badges += `<span class="heat-badge na" title="该类型没有调用频次语义">不适用</span>`;
@@ -1198,7 +1198,7 @@ select.ctrl-select:disabled { opacity: .4; cursor: not-allowed; }
     const dot = ls.dot;
     let badges = "";
     if (leaf.tag) badges += `<span class="tag">${esc(leaf.tag)}</span>`;
-    if (leaf.beta) badges += `<span class="tag beta-tag" title="${esc(leaf.betaReason || "使用次数不足10次")}（累计 ${Number(leaf.betaCount || 0)} 次）">Beta</span>`;
+    if (leaf.beta) badges += `<span class="tag beta-tag" title="${esc(leaf.betaReason || "累计成功使用不足10次")}（累计 ${Number(leaf.betaCount || 0)} 次）">Beta</span>`;
     if (state.heat) {
       if (!h.applicable) {
         badges += `<span class="heat-badge na" title="该类型没有调用频次语义">不适用</span>`;
@@ -1316,7 +1316,7 @@ select.ctrl-select:disabled { opacity: .4; cursor: not-allowed; }
     if (leaf.package) addKv("包", leaf.package);
     if (leaf.level) addKv("等级", leaf.level);
     addKv("注册", leaf.registered === false ? "未注册" : (leaf.registered === true ? "已注册" : ""));
-    if (leaf.beta) addKv("Beta 标记", `${leaf.betaReason || "使用次数不足10次"}（累计 ${Number(leaf.betaCount || 0)} 次）`);
+    if (leaf.beta) addKv("Beta 标记", `${leaf.betaReason || "累计成功使用不足10次"}（累计 ${Number(leaf.betaCount || 0)} 次）`);
 
     els.detailScroll.innerHTML = `
       <h3 class="detail-name">${esc(leaf.name)}</h3>

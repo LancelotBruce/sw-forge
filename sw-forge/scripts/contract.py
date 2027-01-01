@@ -242,6 +242,9 @@ def validate_support_entries(table, registered, problems):
             problems.append("support_levels.py：%s level=%r 不在 %s" % (
                 name, lv, "/".join(SUPPORT_LEVELS)))
             continue
+        if lv == "beta":
+            problems.append("support_levels.py：%s 手工登记 beta 已废弃；Beta 只由扫描工具按累计成功使用不足 10 次生成，请改 stable 或 experimental" % name)
+            continue
         if lv != "stable" and not str(entry.get("reason") or "").strip():
             problems.append("support_levels.py：%s（%s）缺 reason" % (name, lv))
         if lv == "deprecated":

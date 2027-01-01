@@ -311,7 +311,7 @@ DOCK_PAGES = (
 DOCK_TOOLS = (
     ("devscan", "开发者工具：本地/云端工具与 op 扫描对比，标出未上传、有本地改动、已上传、云端独有项"),
     ("usagestats", "开发者工具：统计工具成功调用次数与失败/拦截次数"),
-    ("已优化指纹扫描", "开发者工具：只读扫描函数末尾日期注释与 AST 指纹，返回已优化与失效函数，并按累计使用次数不足 10 次标记 Beta"),
+    ("已优化指纹扫描", "开发者工具：只读扫描函数末尾日期注释与 AST 指纹，返回已优化与失效函数，并按累计成功使用不足 10 次标记 Beta"),
     ("regression", "开发者工具：把失败动作归档成可复放的回归用例"),
     ("monitor", "开发者工具：实时日志监控与健康告警"),
 )
@@ -2827,7 +2827,7 @@ class SkillTreeCanvas(QWidget):
                 tip_lines.append("优化: %s %s" % (
                     slim_marks.SLIM_SYMBOL, slim_marks.SLIM_LABEL))
             if leaf.get("beta"):
-                tip_lines.append("Beta: 使用次数不足 %d 次（累计 %d 次）" % (
+                tip_lines.append("Beta: 累计成功使用不足 %d 次（当前 %d 次）" % (
                     slim_marks.BETA_USAGE_THRESHOLD, int(leaf.get("betaCount") or 0)))
             tip_lines += [
                 "分类: %s / %s" % (pkg_badge, leaf.get("branch", "")),
