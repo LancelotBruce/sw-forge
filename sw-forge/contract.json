@@ -3634,7 +3634,7 @@
   "shLayer": {
     "source": "packages/core/py/sh_layer_map.py",
     "counts": {
-      "generic": 91,
+      "generic": 101,
       "business": 22,
       "data": 8,
       "pkgInit": 1,
@@ -3655,6 +3655,11 @@
         "name": "assembly_impl",
         "category": "generic",
         "note": "assembly 装配编排（按流程拆分）"
+      },
+      {
+        "name": "blender_convert_impl",
+        "category": "generic",
+        "note": "blender_convert Blender 转换编排（按流程拆分）"
       },
       {
         "name": "blender_mesh_io",
@@ -3685,6 +3690,11 @@
         "name": "build_spec",
         "category": "business",
         "note": "建模步骤 schema 与校验"
+      },
+      {
+        "name": "cad_to_mesh_impl",
+        "category": "generic",
+        "note": "cad_to_mesh CAD 转网格编排（按流程拆分）"
       },
       {
         "name": "capabilities",
@@ -3720,6 +3730,11 @@
         "name": "delete_impl",
         "category": "generic",
         "note": "feat_delete 删除编排（按流程拆分）"
+      },
+      {
+        "name": "delivery_audit_impl",
+        "category": "generic",
+        "note": "delivery_audit 交付审计编排（按流程拆分）"
       },
       {
         "name": "delivery_verify_impl",
@@ -3872,6 +3887,11 @@
         "note": "技术要求模板/尺寸链纯离线规则（零 COM）"
       },
       {
+        "name": "dwg_balloon_impl",
+        "category": "generic",
+        "note": "dwg_balloon 工程图球标编排（按流程拆分）"
+      },
+      {
         "name": "dwg_bom_impl",
         "category": "generic",
         "note": "dwg_bom 工程图明细表编排（按流程拆分）"
@@ -3880,6 +3900,11 @@
         "name": "dwg_detail_view_impl",
         "category": "generic",
         "note": "drawing_detail_view 局部放大视图编排（按流程拆分）"
+      },
+      {
+        "name": "dwg_sheet_impl",
+        "category": "generic",
+        "note": "dwg_sheet 工程图图纸编排（按流程拆分）"
       },
       {
         "name": "dxf_svg",
@@ -3895,6 +3920,11 @@
         "name": "export_pack",
         "category": "business",
         "note": "导出打包（PackAndGo 收口）"
+      },
+      {
+        "name": "feat_chamfer_impl",
+        "category": "generic",
+        "note": "feat_chamfer 特征倒角编排（按流程拆分）"
       },
       {
         "name": "feat_flex_impl",
@@ -4007,9 +4037,19 @@
         "note": "material 材料查询编排（按流程拆分）"
       },
       {
+        "name": "mesh_convert_impl",
+        "category": "generic",
+        "note": "mesh_convert 网格转换编排（按流程拆分）"
+      },
+      {
         "name": "mesh_geom",
         "category": "generic",
         "note": "网格几何计算"
+      },
+      {
+        "name": "mesh_import_impl",
+        "category": "generic",
+        "note": "mesh_import 网格导入编排（按流程拆分）"
       },
       {
         "name": "mesh_io_extra",
@@ -4205,6 +4245,16 @@
         "name": "surf_fill_impl",
         "category": "generic",
         "note": "surf_fill 曲面填充编排（按流程拆分）"
+      },
+      {
+        "name": "surf_net_blend_impl",
+        "category": "generic",
+        "note": "surf_net_blend 曲面网格混合编排（按流程拆分）"
+      },
+      {
+        "name": "surf_sweep_impl",
+        "category": "generic",
+        "note": "surf_sweep 曲面扫描编排（按流程拆分）"
       },
       {
         "name": "surf_trim_impl",

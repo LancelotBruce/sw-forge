@@ -48,6 +48,7 @@ import feat_flex_impl
 import feat_move_body_impl
 import feat_helix_impl
 import list_edges_impl
+import feat_chamfer_impl
 
 try:  # T30：筋材料侧预检要用 core 的射线采样（同仓 core/py 在 sys.path 上）
     import sw_feature as _sw_feature
@@ -2558,73 +2559,25 @@ def feat_chamfer(args):
     expect_curve_type/forbid_adjacent_surface_types，不符时写前阻断
     EDGE_SELECTION_UNEXPECTED。射线口径见回执 rayConvention。
     """
-    doc = _target_doc(_sw(args), args)
-    width_mm = float(_need(args, "width_mm"))
-    angle_deg = float(args.get("angle_deg") or 45)
-    fm = doc.FeatureManager
-
-    specs = _edge_spec_list(args)
-    picked = []
-    edge_selections = []
-    selected_edges = None
-    used_ray = False
-    existing_mods = _existing_modifier_features(doc) if specs else []
-    if specs:
-        picked, edge_selections, selected_edges, used_ray = _select_edges_for_feature(
-            doc, specs, args, "倒角", default_tol=0.3, allow_radius_legacy=True)
-
-    w = width_mm * MM
-    ang = math.radians(angle_deg)
-    before_names = _feature_tree_names(doc)
-    feature_count_before = _feature_count(doc)
-    result = fm.InsertFeatureChamfer(1, 1, w, ang, w, 0, 0, 0)
-    if result is None:
-        exc = _edge_feature_failure_error(
-            "CHAMFER_FAILED",
-            "InsertFeatureChamfer 返回空（ChamferType 必须是 1）",
-            edge_selections if specs else [], "倒角", doc,
-            before_feature_names=before_names)
-        exc.data["featureCountBefore"] = feature_count_before
-        exc.data["featureCountAfter"] = _feature_count(doc)
-        raise exc
-    out = {
-        "ok": True,
-        "op": "chamfer",
-        "width_mm": width_mm,
-        "angle_deg": angle_deg,
-        "edgesSelected": len(picked) if specs else None,
-        "message": "倒角 %s mm × %s° 已应用到当前选中边" % (width_mm, angle_deg),
-    }
-    if specs:
-        out["edges"] = picked
-        out["edgeSelections"] = edge_selections
-        # 同 feat_fillet：用写前预检的选中边数，不在特征创建后重读选择集，避免 SW
-        # 消费选择集后把多条成功倒角误报成漏选。
-        sel = selected_edges
-        out["edgePoints"] = len(specs)
-        out["edgesSelected"] = sel if sel is not None else len(picked)
-        out["edgesPicked"] = len(picked)
-        if used_ray:
-            out["rayConvention"] = _RAY_CONVENTION
-        if sel is not None and sel > len(specs):
-            unit = "射线点" if all((it.get("mode") == "ray") for it in edge_selections) else "选边项"
-            out["warning"] = ("%d 个%s最终选中 %d 条边（多于%s数）：容差可能过大、"
-                              "抓到了相邻棱边。核对 edgeSelections[].rayRadiusMm 与 candidates 的 hit_mm。"
-                              % (len(specs), unit, sel, unit))
-        size_warns = _size_sanity_warnings(picked, width_mm, "倒角", "宽度")
-        if size_warns:
-            out["widthWarnings"] = size_warns
-            msg = _size_warning_message(size_warns, "倒角", "宽度")
-            out["warning"] = (out["warning"] + "；" + msg) if out.get("warning") else msg
-        idx_warn = _index_stability_warning(edge_selections, existing_mods, "倒角")
-        if idx_warn:
-            out["indexStabilityWarning"] = idx_warn
-            out["warning"] = (out["warning"] + "；" + idx_warn) if out.get("warning") else idx_warn
-        if existing_mods:
-            out["existingModifiers"] = existing_mods
-        out["message"] = "倒角 %s mm × %s° 一次应用到 %d 条边" % (width_mm, angle_deg,
-                                                              out["edgesSelected"])
-    return out
+    return feat_chamfer_impl.run(
+        args,
+        MM=MM,
+        _RAY_CONVENTION=_RAY_CONVENTION,
+        _edge_feature_failure_error=_edge_feature_failure_error,
+        _edge_spec_list=_edge_spec_list,
+        _existing_modifier_features=_existing_modifier_features,
+        _feature_count=_feature_count,
+        _feature_tree_names=_feature_tree_names,
+        _index_stability_warning=_index_stability_warning,
+        _need=_need,
+        _select_edges_for_feature=_select_edges_for_feature,
+        _size_sanity_warnings=_size_sanity_warnings,
+        _size_warning_message=_size_warning_message,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        math=math,
+    )
+    # 2027-01-01 已进行优化 fp=0d3f2ed6 impl=packages/feature/py/feat_chamfer_impl.py=c809432c deps=8d7a3393
 
 
 # ------------------------------------------------------------ 操作：抽壳

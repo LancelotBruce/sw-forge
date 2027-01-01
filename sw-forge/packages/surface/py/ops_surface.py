@@ -44,6 +44,8 @@ import sw_com
 from sw_forge_runtime import _sw, _target_doc, _need, log
 import surf_trim_impl
 import surf_fill_impl
+import surf_net_blend_impl
+import surf_sweep_impl
 
 
 # ------------------------------------------------------------ 选择辅助
@@ -434,80 +436,19 @@ def surf_sweep(args):
     的段名转成 `sketch_group` 再按 mark4 成组，两个闭合轮廓都能落到各自位置。
     直接选单段 EXTSKETCHSEGMENT mark4（不成组）仍不稳定。
     """
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-    raw_path = args.get("path")
-    profile = str(args.get("profile") or "").strip()
-    circular = bool(sw_com.arg(args, "circularProfile", False))
-    diameter = float(args.get("diameter") or 10.0)
-    twist = float(args.get("twist") or 0.0)
-
-    if not profile and not circular:
-        raise sw_com.SwError("BAD_REQUEST：要么给 profile（轮廓草图），要么 circularProfile=true")
-
-    ext = doc.Extension
-    sw_com._clear_selection(doc)
-
-    if profile:
-        ok, _ = _select_first(ext, profile, ["SKETCH"], 1, doc=doc)
-        if not ok:
-            raise sw_com.SwError("SELECT_FAILED：选不中轮廓草图 %s" % profile)
-
-    if isinstance(raw_path, dict):
-        # 支持只选整张草图的一部分：sketch_contour（闭合轮廓）/ sketch_segment / sketch_group
-        path_sel = raw_path
-        path_kind = str(raw_path.get("kind") or "sketch_contour").strip().lower()
-        if circular and path_kind in ("sketch_contour", "sketchcontour", "contour"):
-            # SW2025 实机：圆形轮廓扫描路径必须用选择组（界面「闭合组」）；
-            # IContour(type=96) 在多轮廓草图里会被 InsertSweepSurface3 当第一个轮廓。
-            sketch_name = str(raw_path.get("sketch") or "").strip()
-            if not sketch_name:
-                raise sw_com.SwError("BAD_REQUEST：sketch_contour 路径需要 sketch 名")
-            seg_names = semantic_select.contour_segment_names(
-                doc, sketch_name, raw_path.get("index", raw_path.get("contour", 1)))
-            path_sel = {"kind": "sketch_group", "sketch": sketch_name,
-                        "segments": seg_names}
-        try:
-            pinfo = semantic_select.select(
-                doc, path_sel, mark=4, append=bool(profile),
-                default_kind="sketch_contour", allow_group_fallback=True)
-        except sw_com.SwError as exc:
-            raise sw_com.SwError(
-                "SELECT_FAILED：选不中路径 %s（%s）"
-                % (semantic_select.label_of(raw_path), exc)) from exc
-        path_label = pinfo.get("label") or semantic_select.label_of(raw_path)
-    else:
-        path = str(_need(args, "path"))
-        ok, _ = _select_first(ext, path, ["SKETCH"], 4, append=bool(profile), doc=doc)
-        if not ok:
-            raise sw_com.SwError("SELECT_FAILED：选不中路径草图 %s" % path)
-        path_label = path
-
-    fm = doc.FeatureManager
-    # (Propagate, TwistCtrlOption, KeepTangency, BAdvancedSmoothing,
-    #  StartMatchingType, EndMatchingType, PathAlign, UseFeatScope, UseAutoSelect,
-    #  TwistAngle, BMergeSmoothFaces, CircularProfile, CircularProfileDiameter, Direction)
-    # 2026-12-16 实机：TwistCtrlOption 写死 0 时 twist 不生效（bbox 仍 120.8 而非 130.4）；
-    # 有 twist 时切到 swTwistControlConstantTwistAlongPath = 8（同 feat_sweep_cut 的档位）。
-    if circular:
-        # 圆形轮廓扫描：API 直径是米；官方示例 UseFeatScope/UseAutoSelect/BMergeSmoothFaces=True
-        feat = fm.InsertSweepSurface3(
-            False, (8 if twist else 0), True, True,
-            0, 0, 0, True, True,
-            math.radians(twist), True, True, diameter * sw_com.MM, 0,
-        )
-    else:
-        feat = fm.InsertSweepSurface3(
-            True, (8 if twist else 0), True, True,
-            0, 0, 0, False, False,
-            math.radians(twist), False, False, 0, 0,
-        )
-    detail = "轮廓 %s，路径 %s mark4" % (
-        profile or ("圆形轮廓 Ø%gmm" % diameter), path_label)
-    if feat is None:
-        detail += "；当时选择集=%s" % (semantic_select.describe_selection(doc),)
-    _fail_feature(feat, "扫描曲面", detail)
-    return _report(doc, feat)
+    return surf_sweep_impl.run(
+        args,
+        _fail_feature=_fail_feature,
+        _need=_need,
+        _report=_report,
+        _select_first=_select_first,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        math=math,
+        semantic_select=semantic_select,
+        sw_com=sw_com,
+    )
+    # 2027-01-01 已进行优化 fp=2e1b616b impl=packages/surface/py/surf_sweep_impl.py=ebb4a068 deps=5d0c8239
 
 
 def _selector_list(raw):
@@ -804,97 +745,20 @@ def surf_net_blend(args):
     `retries` 默认 1：仅在 SELECT_FAILED / FEATURE_FAILED 时清选择集、重新激活文档
     后整轮重试一次，用来吸收复杂曲面件上偶发的选边/特征回读抖动。
     """
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-    raw_d1 = _selector_list(args.get("direction1", args.get("curves1")))
-    raw_d2 = _selector_list(args.get("direction2", args.get("curves2")))
-    if not raw_d1 and not raw_d2:
-        raise sw_com.SwError("BAD_REQUEST：surf_net_blend 需要 direction1 或 direction2 曲线")
-    if len(raw_d1) > 3 or len(raw_d2) > 3:
-        raise sw_com.SwError(
-            "BAD_REQUEST：每个方向最多 3 条曲线（官方 mark 档位限制），"
-            "direction1=%d，direction2=%d" % (len(raw_d1), len(raw_d2)))
-
-    create_solid = bool(args.get("createSolid", args.get("solid", False)))
-    merge = bool(args.get("merge", args.get("mergeBody", False)))
-    feature_scope = bool(args.get("featureScope", False))
-    auto_select = bool(args.get("autoSelect", True))
-    tess = float(args.get("tessToleranceFactor", 0.0001) or 0.0001)
-    force_non_rational = bool(args.get("forceNonRational", True))
-    influence1 = int(args.get("influence1", 32))
-    influence2 = int(args.get("influence2", 32))
-    trim1 = bool(args.get("trim1", False))
-    trim2 = bool(args.get("trim2", False))
-    closed1 = bool(args.get("closed1", False))
-    closed2 = bool(args.get("closed2", False))
-
-    raw_retries = sw_com.arg(args, "retries", 1)
-    try:
-        retries = int(raw_retries)
-    except (TypeError, ValueError) as exc:
-        raise sw_com.SwError("BAD_REQUEST：retries 必须是 0–2 的整数") from exc
-    if retries < 0 or retries > 2:
-        raise sw_com.SwError("BAD_REQUEST：retries 只能是 0–2（默认 1）")
-
-    prepared = _netblend_prepare(doc, raw_d1, raw_d2)
-    max_attempts = retries + 1
-    for attempt in range(1, max_attempts + 1):
-        ctx = {}
-        try:
-            out = _surf_net_blend_once(
-                doc, prepared,
-                create_solid=create_solid, merge=merge, feature_scope=feature_scope,
-                auto_select=auto_select, tess=tess, force_non_rational=force_non_rational,
-                influence1=influence1, influence2=influence2,
-                trim1=trim1, trim2=trim2, closed1=closed1, closed2=closed2,
-                ctx=ctx)
-            out["attempts"] = attempt
-            out["retriesUsed"] = attempt - 1
-            if attempt > 1 and out.get("note"):
-                out["note"] += "（第 %d 次尝试成功）" % attempt
-            return out
-        except sw_com.SwError as exc:
-            try:
-                sw_com._clear_selection(doc)
-            except Exception:  # noqa: BLE001
-                pass
-            msg = str(exc)
-            # 特征可能其实已经落地、只是 GetLastFeatureAdded/特征树回读慢一拍：
-            # 重试前先隔一会儿只复查特征树，查到就按成功返回，避免重复插入；
-            # 确认不到才清选择集重新整轮选择+插入。
-            if msg.startswith("FEATURE_FAILED") and ctx.get("ready"):
-                try:
-                    sw_com._activate_doc(doc)
-                except Exception:  # noqa: BLE001
-                    pass
-                time.sleep(_NETBLEND_RETRY_SLEEP)
-                try:
-                    feat = _new_feature_or_fail(
-                        doc, ctx["before_count"], ctx["before_name"], "边界曲面",
-                        ctx["detail"], before_names=ctx["before_names"])
-                except sw_com.SwError as recheck_exc:
-                    exc = recheck_exc
-                    msg = str(exc)
-                else:
-                    out = _report(doc, feat,
-                                  note="边界曲面（NetBlend）：%s（延迟回读确认成功）"
-                                  % ctx["detail"])
-                    out["attempts"] = attempt
-                    out["retriesUsed"] = attempt - 1
-                    if attempt > 1 and out.get("note"):
-                        out["note"] += "（第 %d 次尝试成功）" % attempt
-                    return out
-            retryable = msg.startswith(("SELECT_FAILED", "FEATURE_FAILED"))
-            if attempt >= max_attempts or not retryable:
-                if attempt > 1:
-                    raise sw_com.SwError(
-                        "%s（边界曲面共尝试 %d 次仍失败）" % (msg, attempt)) from exc
-                raise
-            try:
-                sw_com._activate_doc(doc)
-            except Exception:  # noqa: BLE001
-                pass
-            time.sleep(_NETBLEND_RETRY_SLEEP)
+    return surf_net_blend_impl.run(
+        args,
+        _NETBLEND_RETRY_SLEEP=_NETBLEND_RETRY_SLEEP,
+        _netblend_prepare=_netblend_prepare,
+        _new_feature_or_fail=_new_feature_or_fail,
+        _report=_report,
+        _selector_list=_selector_list,
+        _surf_net_blend_once=_surf_net_blend_once,
+        _sw=_sw,
+        _target_doc=_target_doc,
+        sw_com=sw_com,
+        time=time,
+    )
+    # 2027-01-01 已进行优化 fp=c731a190 impl=packages/surface/py/surf_net_blend_impl.py=7102ce44 deps=5243617e
 
 
 def surf_stitch(args):
