@@ -18,12 +18,14 @@ fp 是函数 AST 归一化后的 sha256 前 8 位；函数体后续被改动时 
 
 dev_optimized(repo) 是本项目自己的只读诊断入口：返回已优化函数清单、
 失效清单（指纹不匹配 / 委托模块失效 / 依赖指纹失效 / 标记不在函数末尾 / 缺 fp）
-以及依赖静态检测汇总。
+以及依赖静态检测汇总。扫描时另写本机扫描历史：连续 3 次跨天全量扫描无改动
+转为稳定态；稳定后不按时间过期，时间到期只输出 reviewDue 提醒，不摘金标。
 """
 from __future__ import annotations
 
 import ast
 import builtins
+import datetime
 import hashlib
 import json
 import os
@@ -740,6 +742,146 @@ def _load_contract(repo: Path) -> dict:
         return json.load(fh)
 
 
+STABLE_SCAN_COUNT = 3
+REVIEW_REMINDER_DAYS = 7
+SCAN_STATE_NAME = "slim_marks_scan_state.json"
+
+
+def _today() -> datetime.date:
+    return datetime.date.today()
+
+
+def _scan_state_path() -> Path:
+    override = os.environ.get("SW_FORGE_SLIM_STATE", "").strip()
+    if override:
+        return Path(override)
+    work = os.environ.get("SW_FORGE_WORK", "").strip()
+    if not work:
+        local = os.environ.get("LOCALAPPDATA") or (
+            Path.home() / "AppData" / "Local")
+        work = str(Path(local) / "sw-forge")
+    return Path(work) / SCAN_STATE_NAME
+
+
+def _load_scan_state(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"version": 1, "repos": {}}
+
+
+def _save_scan_state(path: Path, data: dict) -> str:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                       encoding="utf-8")
+        os.replace(tmp, path)
+        return ""
+    except OSError as exc:
+        return "%s: %s" % (type(exc).__name__, exc)
+
+
+def _mark_signature(meta: dict) -> str:
+    impl = ",".join("%s=%s" % (item.get("path", ""), item.get("fp", ""))
+                    for item in meta.get("impl") or [])
+    return "|".join((
+        str(meta.get("fp", "")),
+        str(meta.get("deps", "")),
+        impl,
+    ))
+
+
+def _apply_scan_stability(root: Path, optimized: list[dict],
+                          invalid: list[dict]) -> dict:
+    """写入扫描历史：连续 3 次跨天扫描无改动转稳定；时间到期只提醒不摘标。"""
+    path = _scan_state_path()
+    state = _load_scan_state(path)
+    repos = state.setdefault("repos", {})
+    if not isinstance(repos, dict):
+        repos = {}
+        state["repos"] = repos
+    repo_key = os.path.normcase(str(root.resolve()))
+    entries = repos.get(repo_key)
+    if not isinstance(entries, dict):
+        entries = {}
+        repos[repo_key] = entries
+
+    today = _today()
+    today_s = today.isoformat()
+    seen_keys: set[str] = set()
+    stable_count = 0
+    observing_count = 0
+
+    for row in optimized:
+        key = "%s::%s" % (row.get("file", ""), row.get("function", ""))
+        seen_keys.add(key)
+        sig = _mark_signature(row)
+        entry = entries.get(key)
+        if not isinstance(entry, dict) or entry.get("sig") != sig:
+            entry = {"sig": sig, "dates": [], "stable": False,
+                     "stableDate": "", "lastSeen": ""}
+        dates = [str(d) for d in entry.get("dates") or [] if str(d)]
+        review_due = False
+        last_seen = str(entry.get("lastSeen") or "")
+        if last_seen:
+            try:
+                gap = (today - datetime.date.fromisoformat(last_seen)).days
+                review_due = gap > REVIEW_REMINDER_DAYS
+            except ValueError:
+                review_due = False
+        if today_s not in dates:
+            dates.append(today_s)
+        dates = sorted(set(dates))
+        stable = bool(entry.get("stable")) or len(dates) >= STABLE_SCAN_COUNT
+        stable_date = str(entry.get("stableDate") or "")
+        if stable and not stable_date:
+            stable_date = dates[STABLE_SCAN_COUNT - 1]
+        entry.update({
+            "sig": sig,
+            "dates": dates,
+            "stable": stable,
+            "stableDate": stable_date,
+            "lastSeen": today_s,
+        })
+        entries[key] = entry
+        row["state"] = "stable" if stable else "observing"
+        row["scanCount"] = len(dates)
+        row["scanDates"] = dates
+        row["stableDate"] = stable_date
+        row["reviewDue"] = review_due
+        if stable:
+            stable_count += 1
+        else:
+            observing_count += 1
+
+    for bad in invalid:
+        key = "%s::%s" % (bad.get("file", ""), bad.get("function", ""))
+        entries.pop(key, None)
+        seen_keys.discard(key)
+
+    # 已不存在的标记同步清掉，避免同一函数删除重加后继承旧观察记录。
+    for key in list(entries):
+        if key not in seen_keys and "::" in key:
+            entries.pop(key, None)
+
+    error = _save_scan_state(path, state)
+    summary = {
+        "rule": "连续%d次跨天全量扫描无改动判定稳定；稳定后不按时间过期，时间到期只作复核提醒" % STABLE_SCAN_COUNT,
+        "window": STABLE_SCAN_COUNT,
+        "reviewReminderDays": REVIEW_REMINDER_DAYS,
+        "reviewDue": sum(1 for row in optimized if row.get("reviewDue")),
+        "stable": stable_count,
+        "observing": observing_count,
+    }
+    if error:
+        summary["stateError"] = error
+    return summary
+
+
 def dev_optimized(repo: str | Path) -> dict:
     """ForgeDock 已优化指纹读取工具（只读）。
 
@@ -755,9 +897,11 @@ def dev_optimized(repo: str | Path) -> dict:
       impl_missing（委托模块找不到或无法解析）、deps_missing（缺少 deps 指纹）、
       deps_mismatch（依赖指纹不匹配）、dependency_error（静态注入校验失败，含 wrapper 调用/签名、
       wrapper 依赖无法解析、impl 引用未定义未注入全局名）、not_at_end（标记不在末尾）、bad_marker（缺合法 fp）。
-    - 扫描只读，不修改源码；依赖解析把虚拟模块 sw_forge_runtime 映射到 packages/core/py/forge_server.py。
-    - 扫描范围：contract.json 里的 op/工具目标 + Dock 自己的目标。
-
+    - 扫描源码只读，不改源码；另把扫描历史写入本机状态文件，用于稳定态判定。
+      连续 3 次跨天全量扫描无改动且全部通过时转为 stable，稳定后不按时间过期；
+      距离上次扫描超过 7 天只在本次标记 reviewDue 提醒，不摘金标、不判失效。
+      状态文件位置优先 SW_FORGE_SLIM_STATE，其次 SW_FORGE_WORK，默认
+      %LOCALAPPDATA%/sw-forge/slim_marks_scan_state.json。
     实机用途：
     - 供 Dock 开发进度/架构视图判断哪些工具应显示金色「✂ 已优化」标记。
     - 通过本地只读接口 GET /api/optimized 返回已优化清单、失效清单与原因。
@@ -830,6 +974,7 @@ def dev_optimized(repo: str | Path) -> dict:
 
     optimized.sort(key=lambda x: (x["file"], x["function"]))
     invalid.sort(key=lambda x: (x["file"], x["function"]))
+    stability = _apply_scan_stability(root, optimized, invalid)
     dep_reasons = {"deps_mismatch", "deps_missing", "dependency_error"}
     dep_errors = [row for row in invalid if row.get("reason") in dep_reasons]
     return {
@@ -841,7 +986,10 @@ def dev_optimized(repo: str | Path) -> dict:
             "files": len(files),
             "optimized": len(optimized),
             "invalid": len(invalid),
+            "stable": stability.get("stable", 0),
+            "observing": stability.get("observing", 0),
         },
+        "stability": stability,
         "dependencyCheck": {
             "checked": dependency_checked,
             "failed": len(dep_errors),
@@ -850,7 +998,7 @@ def dev_optimized(repo: str | Path) -> dict:
         "optimized": optimized,
         "invalid": invalid,
     }
-    # 2027-01-01 已进行优化 fp=d5101a9a
+    # 2027-01-01 已进行优化 fp=ef6ba14c
 
 
 def check_dependencies(repo: str | Path) -> dict:

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import ast
+import datetime
+import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -15,6 +18,10 @@ if str(APPS) not in sys.path:
 import slim_marks  # noqa: E402
 
 FAILS: list[str] = []
+
+# 测试不污染本机真实扫描历史；整个进程共用临时状态文件。
+_STATE_TMP = tempfile.TemporaryDirectory(prefix="slim-marks-state-")
+os.environ["SW_FORGE_SLIM_STATE"] = str(Path(_STATE_TMP.name) / "state.json")
 
 
 def check(cond, msg):
@@ -162,6 +169,65 @@ def main() -> int:
               and "impl_global_missing" in errs6,
               "impl 引用未定义全局名未判 dependency_error：%s" % d6)
 
+    # 稳定态规则：连续 3 次跨天全量扫描无改动转 stable；同日重复扫描不累计；
+    # 超过 7 天只标 reviewDue 提醒，不摘金标；改动/失效后重新观察。
+    with tempfile.TemporaryDirectory(prefix="slim-marks-stable-") as tmp2:
+        root2 = Path(tmp2)
+        sample = root2 / "ops_sample.py"
+        func_src = "def ok():\n    return 1\n"
+        sample.write_text(with_marker(func_src, "ok"), encoding="utf-8")
+        (root2 / "contract.json").write_text(json.dumps({
+            "tools": [{"name": "sw_ok", "ops": ["ok"]}],
+            "ops": [{"name": "ok", "file": "ops_sample.py"}],
+        }), encoding="utf-8")
+        old_state = os.environ["SW_FORGE_SLIM_STATE"]
+        os.environ["SW_FORGE_SLIM_STATE"] = str(root2 / "state.json")
+        old_today = slim_marks._today
+        try:
+            def scan_on(day):
+                slim_marks._today = lambda: datetime.date.fromisoformat(day)
+                return slim_marks.dev_optimized(root2)
+
+            r1 = scan_on("2027-01-01")
+            row1 = (r1.get("optimized") or [{}])[0]
+            check(row1.get("state") == "observing" and row1.get("scanCount") == 1,
+                  "首扫应进入 observing：%s" % row1)
+            r1b = scan_on("2027-01-01")
+            row1b = (r1b.get("optimized") or [{}])[0]
+            check(row1b.get("scanCount") == 1 and r1b.get("counts", {}).get("stable") == 0,
+                  "同日重复扫描不应累计：%s" % row1b)
+            r2 = scan_on("2027-01-02")
+            row2 = (r2.get("optimized") or [{}])[0]
+            check(row2.get("state") == "observing" and row2.get("scanCount") == 2,
+                  "第 2 次跨天扫描仍应 observing：%s" % row2)
+            r3 = scan_on("2027-01-03")
+            row3 = (r3.get("optimized") or [{}])[0]
+            check(row3.get("state") == "stable" and row3.get("stableDate") == "2027-01-03"
+                  and r3.get("counts", {}).get("stable") == 1,
+                  "连续 3 次跨天无改动应转 stable：%s" % r3)
+            r12 = scan_on("2027-01-12")
+            row12 = (r12.get("optimized") or [{}])[0]
+            check(row12.get("state") == "stable" and row12.get("reviewDue") is True
+                  and r12.get("counts", {}).get("optimized") == 1,
+                  "超过 7 天应只提醒 reviewDue 且保留金标：%s" % row12)
+            changed = "def ok():\n    return 2\n"
+            sample.write_text(
+                changed + "    # 2027-01-01 已进行优化 fp=%s\n"
+                % fp_of(func_src, "ok"), encoding="utf-8")
+            r_bad = scan_on("2027-01-13")
+            check(not r_bad.get("optimized")
+                  and r_bad.get("invalid", [{}])[0].get("reason") == "fingerprint_mismatch",
+                  "改动后应硬失效：%s" % r_bad)
+            sample.write_text(with_marker(changed, "ok"), encoding="utf-8")
+            r_fixed = scan_on("2027-01-13")
+            row_fixed = (r_fixed.get("optimized") or [{}])[0]
+            check(row_fixed.get("state") == "observing"
+                  and row_fixed.get("scanCount") == 1 and row_fixed.get("stableDate") == "",
+                  "失效后恢复应清空观察记录重新计数：%s" % row_fixed)
+        finally:
+            slim_marks._today = old_today
+            os.environ["SW_FORGE_SLIM_STATE"] = old_state
+
     live = slim_marks.dev_optimized(ROOT)
     check(live.get("ok"), "dev_optimized 实际仓库扫描失败：%s" % live.get("error"))
     rows = {row["function"]: row for row in live.get("optimized") or []}
@@ -171,11 +237,12 @@ def main() -> int:
     check("feat_pattern" in names, "未识别到 feat_pattern 优化标记：%s" % sorted(names))
     check("feat_delete" in names, "未识别到 feat_delete 优化标记：%s" % sorted(names))
     check("drawing_dimension" in names, "未识别到 drawing_dimension 优化标记：%s" % sorted(names))
-    check((rows.get("feat_pattern", {}).get("impl") or [{}])[0].get("path")
-          == "packages/feature/py/pattern_impl.py", "feat_pattern 未带委托模块指纹：%s" % rows.get("feat_pattern"))
-    check((rows.get("feat_delete", {}).get("impl") or [{}])[0].get("path")
-          == "packages/feature/py/delete_impl.py", "feat_delete 未带委托模块指纹：%s" % rows.get("feat_delete"))
-    check(bool(rows.get("view", {}).get("deps")), "view 未带 deps 指纹：%s" % rows.get("view"))
+    check(not rows.get("feat_pattern", {}).get("impl"),
+          "feat_pattern 已内联不应再带委托模块指纹：%s" % rows.get("feat_pattern"))
+    check(not rows.get("feat_delete", {}).get("impl"),
+          "feat_delete 已内联不应再带委托模块指纹：%s" % rows.get("feat_delete"))
+    check(not rows.get("view", {}).get("deps"),
+          "view 已内联不应再带 deps 指纹：%s" % rows.get("view"))
     check(live.get("owner") == "forge-dock", "归属应为 forge-dock：%s" % live.get("owner"))
     check(not live.get("invalid"), "实际仓库存在失效标记：%s" % live.get("invalid"))
     dep_live = slim_marks.check_dependencies(ROOT)
@@ -186,7 +253,7 @@ def main() -> int:
         for msg in FAILS:
             print("FAIL:", msg)
         return 1
-    print("PASS slim_marks: 4 条边界 + 4 条委托指纹边界 + 6 条依赖指纹/注入边界 + 实际仓库 %d 个已优化"
+    print("PASS slim_marks: 4 条边界 + 4 条委托指纹边界 + 6 条依赖指纹/注入边界 + 稳定态规则 + 实际仓库 %d 个已优化"
           % len(live.get("optimized") or []))
     return 0
 
