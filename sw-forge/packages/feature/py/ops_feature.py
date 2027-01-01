@@ -2330,30 +2330,23 @@ def _probe_kind_label(info):
 def probe(args):
     """按模型空间点探测最近的面/边/顶点（只读，不修改选择集和模型）。"""
     doc = _target_doc(_sw(args), args)
-    raw_point = args.get("point_mm")
-    if raw_point is None:
-        raw_point = args.get("at_mm") if args.get("at_mm") is not None else args.get("point")
+    raw_point = next(
+        (args.get(k) for k in ("point_mm", "at_mm", "point") if args.get(k) is not None), None)
     point_mm = _parse_point_mm(raw_point)
     raw_kind = str(args.get("kind") or args.get("target") or "auto").strip().lower()
     kind = PROBE_KIND_ALIASES.get(raw_kind)
     if kind is None:
         raise sw_com.SwError("BAD_REQUEST：kind 只能是 auto/face/edge/vertex（收到 %r）" % raw_kind)
     tol_raw = args.get("tolerance_mm")
-    if tol_raw in (None, ""):
-        tol = PROBE_DEFAULT_TOL_MM
-    else:
-        try:
-            tol = float(tol_raw)
-        except Exception:  # noqa: BLE001
-            raise sw_com.SwError("BAD_REQUEST：tolerance_mm 必须是数字（mm）")
+    try:
+        tol = PROBE_DEFAULT_TOL_MM if tol_raw in (None, "") else float(tol_raw)
+    except Exception:  # noqa: BLE001
+        raise sw_com.SwError("BAD_REQUEST：tolerance_mm 必须是数字（mm）")
     if tol < 0:
         raise sw_com.SwError("BAD_REQUEST：tolerance_mm 不能为负")
 
-    body_filter = args.get("bodyFilter")
-    if body_filter is None:
-        body_filter = args.get("body_filter")
-    if body_filter is None:
-        body_filter = args.get("body")
+    body_filter = next(
+        (args.get(k) for k in ("bodyFilter", "body_filter", "body") if args.get(k) is not None), None)
     body_filter_info = None
     probe_bodies = None
     if body_filter is not None and body_filter != "" and body_filter != "all":
@@ -2401,6 +2394,7 @@ def probe(args):
     else:
         out["message"] = "未命中：文档里没有可枚举的面/边/顶点"
     return out
+    # 2027-01-01 已进行优化 fp=d8fe7852
 
 
 # ------------------------------------------------------------ 操作：list_edges（全量枚举，只读）
@@ -3853,12 +3847,8 @@ def feat_hole(args):
     # points 是模型空间 mm；front 面草图坐标与 model 空间 x/y 一致（z=0）。
     entities = []
     for p in points:
-        cx, cy, cz = p[0], p[1], p[2]
-        entities.append({
-            "type": "circle",
-            "center": [cx, cy, 0.0],
-            "diameter": diameter_mm,
-        })
+        cx, cy, _ = p[0], p[1], p[2]
+        entities.append({"type": "circle", "center": [cx, cy, 0.0], "diameter": diameter_mm})
     # sw_com.sketch 成功时返回 {"op","on","name",...}（没有 ok 键），失败直接抛异常。
     # 用 .get("ok") 判断会把成功误判成失败（报 "...失败 None"）。
     try:
@@ -3870,12 +3860,8 @@ def feat_hole(args):
     # 然后 extrude cut 穿透。
     # 本机 SW2024 实测：through_all 的 FeatureCut4 仍要求 depth 参数非 0，
     # 传 0 会 COM_NULL（build op 的默认 depth=10 才能生成特征）。
-    if end == "blind":
-        cut_depth = depth_mm
-    else:
-        cut_depth = depth_mm if depth_mm > 0 else 10.0
     end_mode = "blind" if end == "blind" else "through_all"
-    # sw_com.extrude 成功时返回 {"op","name",...}（没有 ok 键），失败直接抛异常。
+    cut_depth = depth_mm if end_mode == "blind" or depth_mm > 0 else 10.0    # sw_com.extrude 成功时返回 {"op","name",...}（没有 ok 键），失败直接抛异常。
     try:
         result = sw_com.extrude(doc, sketch_name, cut_depth, end=end_mode, cut=True, merge=True)
     except Exception as exc:  # noqa: BLE001
@@ -3889,6 +3875,7 @@ def feat_hole(args):
         "end": end,
         "message": "打了 %d 个直径 %s mm 的孔（%s）" % (len(points), diameter_mm, end),
     }
+    # 2027-01-01 已进行优化 fp=d8818d8d
 
 
 # ------------------------------------------------------------ 操作：螺旋线

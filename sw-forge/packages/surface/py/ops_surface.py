@@ -90,6 +90,16 @@ def _select_first(ext, name, kinds, mark, append=False, doc=None):
     return False, ""
 
 
+def _select_sketch_loose(doc, sketch, error):
+    ext = doc.Extension
+    sw_com._clear_selection(doc)
+    ok = _select(ext, sketch, "SKETCH", 0, False)
+    if not ok:
+        ok, _ = _select_first(ext, sketch, ["SKETCH"], 0, doc=doc)
+    if not ok:
+        raise sw_com.SwError(error)
+
+
 def _sheet_bodies(doc):
     """零件里的曲面体。GetBodies2(1, True) 是可用路径（2026-12-10 二次实测：返回 1 个
     body，Name 就是曲面特征名）；拿不到时退回特征树枚举曲面特征。"""
@@ -340,6 +350,10 @@ def _feature_names(doc):
     return out
 
 
+def _feature_snapshot(doc):
+    return _feature_count(doc), _feat_name(_last_feature(doc)), _feature_names(doc)
+
+
 def _new_feature_or_fail(doc, before_count, before_name, what, detail,
                          before_names=None):
     after_names = _feature_names(doc)
@@ -525,6 +539,18 @@ def _selector_list(raw):
     return out
 
 
+def _select_semantic_label(doc, selector, mark, append, label, catch=sw_com.SwError):
+    try:
+        info = semantic_select.select(
+            doc, selector, mark=mark, append=append,
+            default_kind="sketch", allow_group_fallback=True)
+    except catch as exc:
+        raise sw_com.SwError(
+            "SELECT_FAILED：选不中%s %s（%s）"
+            % (label, semantic_select.label_of(selector), exc)) from exc
+    return info.get("label") or semantic_select.label_of(selector)
+
+
 def surf_loft(args):
     """放样曲面（真正的曲面特征 InsertLoftRefSurface2，不是实体凸台放样）。
 
@@ -553,36 +579,21 @@ def surf_loft(args):
     tess = float(args.get("tessToleranceFactor", 1.0) or 1.0)
 
     sw_com._clear_selection(doc)
-    profile_labels = []
     # 真机配方：放样轮廓全部 mark=1（不是 1,2,3…）。
-    for index, selector in enumerate(profiles):
-        try:
-            info = semantic_select.select(
-                doc, selector, mark=1, append=index > 0,
-                default_kind="sketch", allow_group_fallback=True)
-        except sw_com.SwError as exc:
-            raise sw_com.SwError(
-                "SELECT_FAILED：选不中第 %d 个放样轮廓 %s（%s）"
-                % (index + 1, semantic_select.label_of(selector), exc)) from exc
-        profile_labels.append(info.get("label") or semantic_select.label_of(selector))
+    profile_labels = [
+        _select_semantic_label(doc, selector, 1, index > 0,
+                               "第 %d 个放样轮廓" % (index + 1))
+        for index, selector in enumerate(profiles)
+    ]
 
-    guide_labels = []
-    for selector in _selector_list(args.get("guides")):
-        try:
-            # 实机（2026-12-25）：曲面放样 InsertLoftRefSurface2 的引导线 mark=2。
-            # mark=4 会把引导链拆成多个 D 形面；mark=8/不加引导则退化成无引导曲面。
-            info = semantic_select.select(
-                doc, selector, mark=2, append=True,
-                default_kind="sketch", allow_group_fallback=True)
-            guide_labels.append(info.get("label") or semantic_select.label_of(selector))
-        except Exception as exc:  # noqa: BLE001
-            raise sw_com.SwError(
-                "SELECT_FAILED：选不中引导线 %s（%s）"
-                % (semantic_select.label_of(selector), exc)) from exc
+    # 实机（2026-12-25）：曲面放样 InsertLoftRefSurface2 的引导线 mark=2。
+    # mark=4 会把引导链拆成多个 D 形面；mark=8/不加引导则退化成无引导曲面。
+    guide_labels = [
+        _select_semantic_label(doc, selector, 2, True, "引导线", catch=Exception)
+        for selector in _selector_list(args.get("guides"))
+    ]
 
-    before_count = _feature_count(doc)
-    before_name = _feat_name(_last_feature(doc))
-    before_names = _feature_names(doc)
+    before_count, before_name, before_names = _feature_snapshot(doc)
     # (Closed, KeepTangency, ForceNonRational, TessToleranceFactor, StartMatchingType, EndMatchingType)
     # 注意是 IModelDoc2.InsertLoftRefSurface2（doc 上），不是 FeatureManager 上；
     # 写 fm.InsertLoftRefSurface2 会报 AttributeError: <unknown>.InsertLoftRefSurface2。
@@ -593,6 +604,7 @@ def surf_loft(args):
     feat = _new_feature_or_fail(doc, before_count, before_name, "放样曲面", detail,
                                 before_names=before_names)
     return _report(doc, feat)
+    # 2027-01-01 已进行优化 fp=36570dfd
 
 
 def surf_fill(args):
@@ -1132,23 +1144,16 @@ def surf_planar(args):
     sw = _sw(args)
     doc = _target_doc(sw, args)
     sketch = str(_need(args, "sketch"))
-    ext = doc.Extension
-    sw_com._clear_selection(doc)
-    ok = _select(ext, sketch, "SKETCH", 0, False)
-    if not ok:
-        ok, _ = _select_first(ext, sketch, ["SKETCH"], 0, doc=doc)
-    if not ok:
-        raise sw_com.SwError(
-            "SELECT_FAILED：选不中闭合草图 %s（平面区域要求草图闭合且共面）" % sketch)
+    _select_sketch_loose(
+        doc, sketch, "SELECT_FAILED：选不中闭合草图 %s（平面区域要求草图闭合且共面）" % sketch)
 
-    before_count = _feature_count(doc)
-    before_name = _feat_name(_last_feature(doc))
-    before_names = _feature_names(doc)
+    before_count, before_name, before_names = _feature_snapshot(doc)
     made = bool(sw_com._value(doc, "InsertPlanarRefSurface"))
     feat = _new_feature_or_fail(doc, before_count, before_name, "平面区域",
                                 "草图 %s，SW 返回 %s" % (sketch, made),
                                 before_names=before_names)
     return _report(doc, feat, note="平面区域（草图 %s）" % sketch)
+    # 2027-01-01 已进行优化 fp=25338068
 
 
 def surf_extrude(args):
@@ -1165,9 +1170,8 @@ def surf_extrude(args):
     sw = _sw(args)
     doc = _target_doc(sw, args)
     sketch = str(_need(args, "sketch"))
-    raw_depth = args.get("depth")
-    if raw_depth is None:
-        raw_depth = args.get("depthMm", args.get("depth_mm"))
+    raw_depth = (args.get("depth") if args.get("depth") is not None
+                 else args.get("depthMm", args.get("depth_mm")))
     if raw_depth is None:
         raise sw_com.SwError("BAD_REQUEST：surf_extrude 需要 depth（mm，总深度 > 0）")
     depth = float(raw_depth)
@@ -1189,19 +1193,11 @@ def surf_extrude(args):
             "2026-12-24 实测单向 Sd=True + CapEnd1/CapEnd2=True 仍只生成曲面不封盖；"
             "要实体请改 direction=both，或拉伸后用 surf_stitch/平面区域封盖")
 
-    ext = doc.Extension
-    sw_com._clear_selection(doc)
-    ok = _select(ext, sketch, "SKETCH", 0, False)
-    if not ok:
-        ok, _ = _select_first(ext, sketch, ["SKETCH"], 0, doc=doc)
-    if not ok:
-        raise sw_com.SwError("SELECT_FAILED：选不中草图 %s" % sketch)
+    _select_sketch_loose(doc, sketch, "SELECT_FAILED：选不中草图 %s" % sketch)
 
     d = (depth * 0.5 if symmetric else depth) * sw_com.MM
     fm = doc.FeatureManager
-    before_count = _feature_count(doc)
-    before_name = _feat_name(_last_feature(doc))
-    before_names = _feature_names(doc)
+    before_count, before_name, before_names = _feature_snapshot(doc)
     # (Sd, Dir, StartCond, OffsetVal, T1, T2, D1, D2, Dchk1, Dchk2,
     #  Ddir1, Ddir2, Dang1, Dang2, OffsetReverse1, OffsetReverse2,
     #  TranslateSurface1, TranslateSurface2, CapEnd1, CapEnd2,
@@ -1217,6 +1213,7 @@ def surf_extrude(args):
     feat = _new_feature_or_fail(doc, before_count, before_name, "曲面拉伸", detail,
                                 before_names=before_names)
     return _report(doc, feat, note="曲面拉伸：%s" % detail)
+    # 2027-01-01 已进行优化 fp=14cb6efc
 
 
 def _trim_tool_candidates(kind_hint):
