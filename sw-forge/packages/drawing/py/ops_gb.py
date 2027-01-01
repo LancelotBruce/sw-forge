@@ -92,6 +92,52 @@ def gb_lookup(args):
     return result
 
 
+def _drawing_error(code, message):
+    return {"ok": False, "code": code, "message": message}
+
+
+def _audit_drawing_file(file_path, args):
+    """离线图纸文件审图：校验路径、分发格式并把可选依赖异常映射为稳定错误码。"""
+    abs_path = os.path.abspath(file_path)
+    if not os.path.isfile(abs_path):
+        return _drawing_error("FILE_NOT_FOUND", f"图纸文件不存在：{abs_path}")
+    try:
+        import gb_vector_audit  # 延迟导入：保持纯文本入口零额外依赖
+        report = gb_vector_audit.audit_file(
+            abs_path,
+            tiles_dir=args.get("tilesDir", args.get("tiles_dir")),
+        )
+    except ValueError as exc:
+        return _drawing_error("UNSUPPORTED_FORMAT", str(exc))
+    except (ImportError, RuntimeError) as exc:
+        message = f"缺少离线审图可选依赖：{exc}" if isinstance(exc, ImportError) else str(exc)
+        return _drawing_error("DEPENDENCY_MISSING", message)
+    except Exception as exc:
+        return _drawing_error("AUDIT_FAILED", f"离线审图失败：{type(exc).__name__}: {exc}")
+    report["ok"] = True
+    report["checked"] = {"file": abs_path, "file_type": report.get("file_type")}
+    return report
+
+
+def _text_check_args(args):
+    """归一化文本核查参数；keyway 只解析一次，供校验与回执复用。"""
+    section_views = args.get("sectionViews", args.get("section_views"))
+    if section_views is not None:
+        section_views = _as_list(section_views)
+    raw_datums = args.get("datums")
+    gdt_refs = args.get("gdtRefs", args.get("gdt_refs"))
+    if gdt_refs is not None:
+        gdt_refs = [str(x) for x in _as_list(gdt_refs) if str(x).strip()]
+    return {
+        "material": args.get("material"),
+        "keyways": _as_keyway_list(args.get("keyway", args.get("keyways"))),
+        "sections": _as_list(args.get("sections")),
+        "datums": None if raw_datums is None else _as_list(raw_datums),
+        "section_views": section_views,
+        "gdt_refs": gdt_refs,
+    }
+
+
 @op
 def drawing_check(args):
     """国标标注文本核查（纯文本，不碰 SolidWorks）。
@@ -115,57 +161,27 @@ def drawing_check(args):
     file_path = str(args.get("file", args.get("filePath", args.get("file_path"))) or "").strip()
     if file_path:
         if texts or args.get("keyway") is not None:
-            return {"ok": False, "code": "BAD_REQUEST",
-                    "message": "file 离线审图与 texts/keyway 文本核查二选一，不要同时传"}
-        abs_path = os.path.abspath(file_path)
-        if not os.path.isfile(abs_path):
-            return {"ok": False, "code": "FILE_NOT_FOUND",
-                    "message": f"图纸文件不存在：{abs_path}"}
-        try:
-            import gb_vector_audit  # 延迟导入：保持纯文本入口零额外依赖
-            report = gb_vector_audit.audit_file(
-                abs_path,
-                tiles_dir=args.get("tilesDir", args.get("tiles_dir")),
-            )
-        except ValueError as exc:
-            return {"ok": False, "code": "UNSUPPORTED_FORMAT", "message": str(exc)}
-        except ImportError as exc:
-            return {"ok": False, "code": "DEPENDENCY_MISSING",
-                    "message": f"缺少离线审图可选依赖：{exc}"}
-        except RuntimeError as exc:
-            return {"ok": False, "code": "DEPENDENCY_MISSING", "message": str(exc)}
-        except Exception as exc:
-            return {"ok": False, "code": "AUDIT_FAILED",
-                    "message": f"离线审图失败：{type(exc).__name__}: {exc}"}
-        report["ok"] = True
-        report["checked"] = {"file": abs_path, "file_type": report.get("file_type")}
-        return report
+            return _drawing_error("BAD_REQUEST", "file 离线审图与 texts/keyway 文本核查二选一，不要同时传")
+        return _audit_drawing_file(file_path, args)
 
     if not texts and args.get("keyway") is None:
-        return {"ok": False, "code": "BAD_REQUEST",
-                "message": "至少要给 texts（标注文本数组）、keyway 或 file（图纸文件路径）"}
+        return _drawing_error("BAD_REQUEST", "至少要给 texts（标注文本数组）、keyway 或 file（图纸文件路径）")
 
-    section_views = args.get("sectionViews", args.get("section_views"))
-    if section_views is not None:
-        section_views = _as_list(section_views)
-    raw_datums = args.get("datums")
-    datums = None if raw_datums is None else _as_list(raw_datums)
-    gdt_refs = args.get("gdtRefs", args.get("gdt_refs"))
-    if gdt_refs is not None:
-        gdt_refs = [str(x) for x in _as_list(gdt_refs) if str(x).strip()]
+    options = _text_check_args(args)
     report = gb_check.check_texts(
         texts=texts,
-        material=args.get("material"),
-        keyways=_as_keyway_list(args.get("keyway", args.get("keyways"))),
-        sections=_as_list(args.get("sections")),
-        datums=datums,
-        section_views=section_views,
-        gdt_refs=gdt_refs,
+        material=options["material"],
+        keyways=options["keyways"],
+        sections=options["sections"],
+        datums=options["datums"],
+        section_views=options["section_views"],
+        gdt_refs=options["gdt_refs"],
     )
     report["ok"] = True
     report["checked"] = {
         "texts": len(texts),
-        "material": args.get("material") or None,
-        "keyway": len(_as_keyway_list(args.get("keyway", args.get("keyways")))),
+        "material": options["material"] or None,
+        "keyway": len(options["keyways"]),
     }
     return report
+    # 2027-01-01 已进行优化 fp=a1b745ef

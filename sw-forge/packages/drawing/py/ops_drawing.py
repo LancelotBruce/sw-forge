@@ -456,6 +456,59 @@ def drawing_dimensions(args):
     )
 
 
+def _prepare_tolerance_spec(args, drw, sw):
+    """归一化请求；单孔配合缺名义尺寸时先读尺寸当前值再查 GB 表。"""
+    args_eff = dict(args)
+    try:
+        single_zone = tolerance_spec.single_zone_grade(args_eff)
+        nominal_raw = args_eff.get("nominalMm", args_eff.get("nominal_mm"))
+        if single_zone and nominal_raw in (None, ""):
+            name = str(args_eff.get("name") or "").strip()
+            if not name:
+                raise ValueError("必须给 name（尺寸 FullName，可先用 sw_dwg_dimensions action=list 查）")
+            probe = sw_com.drawing_tolerance(
+                drw, action="get", name=name, spec={"action": "get", "name": name})
+            if probe.get("dimValueMm") not in (None, "", 0):
+                args_eff["nominalMm"] = probe["dimValueMm"]
+        return tolerance_spec.normalize_request(args_eff)
+    except ValueError as exc:
+        raise sw_com.SwError("BAD_REQUEST：%s" % exc)
+
+
+def _attach_tolerance_gb(result, spec, tol):
+    """按单孔/配合结果补充 equivalent 与 GB 极限偏差信息。"""
+    if spec.get("singleZone"):
+        gb = spec.get("gbEquivalent") or {}
+        result["equivalent"] = {
+            "kind": "bilateral",
+            "requestedFit": spec.get("singleZone"),
+            "lowerMm": spec.get("minMm"),
+            "upperMm": spec.get("maxMm"),
+            "reason": "SW SetFitValues 需孔/轴成对；单孔按 GB/T 1800.2 查表转等效双边偏差",
+        }
+        result["gb"] = {
+            "status": "ok",
+            "std": gb.get("std"),
+            "nominalMm": spec.get("nominalMm"),
+            "hole": gb,
+            "shaft": None,
+            "singleZone": True,
+            "zone": spec.get("singleZone"),
+            "fit": spec.get("singleZone"),
+        }
+        return
+    if not result.get("ok"):
+        return
+    if tol.get("type") in (8, 9) and tol.get("hole") and tol.get("shaft"):
+        hole, shaft = tol["hole"], tol["shaft"]
+    elif spec.get("kind") in ("fit", "fit_only"):
+        hole, shaft = spec.get("hole"), spec.get("shaft")
+    else:
+        return
+    result["gb"] = tolerance_spec.resolve_fit_gb(
+        hole, shaft, spec.get("nominalMm") or result.get("dimValueMm"))
+
+
 @op
 def drawing_tolerance(args):
     """给工程图上的真实尺寸写/读尺寸公差或配合代号（IDimensionTolerance）。
@@ -482,21 +535,7 @@ def drawing_tolerance(args):
     """
     sw = _sw(args)
     drw = _target_doc(sw, args)
-    args_eff = dict(args)
-    try:
-        single_zone = tolerance_spec.single_zone_grade(args_eff)
-        nominal_raw = args_eff.get("nominalMm", args_eff.get("nominal_mm"))
-        if single_zone and nominal_raw in (None, ""):
-            name = str(args_eff.get("name") or "").strip()
-            if not name:
-                raise ValueError("必须给 name（尺寸 FullName，可先用 sw_dwg_dimensions action=list 查）")
-            probe = sw_com.drawing_tolerance(
-                drw, action="get", name=name, spec={"action": "get", "name": name})
-            if probe.get("dimValueMm") not in (None, "", 0):
-                args_eff["nominalMm"] = probe["dimValueMm"]
-        spec = tolerance_spec.normalize_request(args_eff)
-    except ValueError as exc:
-        raise sw_com.SwError("BAD_REQUEST：%s" % exc)
+    spec = _prepare_tolerance_spec(args, drw, sw)
     result = sw_com.drawing_tolerance(
         drw,
         action=spec["action"],
@@ -505,33 +544,10 @@ def drawing_tolerance(args):
         nominal_mm=spec.get("nominalMm"),
     )
     tol = result.get("tolerance") or result.get("after") or {}
-    if spec.get("singleZone"):
-        gb = spec.get("gbEquivalent") or {}
-        result["equivalent"] = {
-            "kind": "bilateral",
-            "requestedFit": spec.get("singleZone"),
-            "lowerMm": spec.get("minMm"),
-            "upperMm": spec.get("maxMm"),
-            "reason": "SW SetFitValues 需孔/轴成对；单孔按 GB/T 1800.2 查表转等效双边偏差",
-        }
-        result["gb"] = {
-            "status": "ok",
-            "std": gb.get("std"),
-            "nominalMm": spec.get("nominalMm"),
-            "hole": gb,
-            "shaft": None,
-            "singleZone": True,
-            "zone": spec.get("singleZone"),
-            "fit": spec.get("singleZone"),
-        }
-    elif result.get("ok") and tol.get("type") in (8, 9) and tol.get("hole") and tol.get("shaft"):
-        result["gb"] = tolerance_spec.resolve_fit_gb(
-            tol["hole"], tol["shaft"], spec.get("nominalMm") or result.get("dimValueMm"))
-    elif result.get("ok") and spec.get("kind") in ("fit", "fit_only"):
-        result["gb"] = tolerance_spec.resolve_fit_gb(
-            spec.get("hole"), spec.get("shaft"),
-            spec.get("nominalMm") or result.get("dimValueMm"))
+    _attach_tolerance_gb(result, spec, tol)
     return result
+    # 2027-01-01 已进行优化 fp=d948f1d6
+
 
 
 @op

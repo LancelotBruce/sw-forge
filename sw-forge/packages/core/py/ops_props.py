@@ -100,6 +100,35 @@ def _prop_target(sw, args):
     hit = sw_com.drawing_referenced_model(doc)
     return hit["doc"], "drawing", hit
 
+def _prop_names(value):
+    """把 names 参数归一化为非空字符串列表（兼容只传单个名字）。"""
+    names = value or []
+    if isinstance(names, str):
+        names = [names]
+    return [str(n) for n in names if str(n).strip()]
+
+
+def _prop_entry(cpm, row, want_resolved):
+    """构造一条属性回执；求值模式下补 resolvedValue / isLink。"""
+    raw_value = row["value"]
+    entry = {
+        "name": row["name"],
+        "type": row["type"],
+        "value": raw_value,
+        "resolvedValue": raw_value,
+        "isLink": False,
+    }
+    if want_resolved:
+        got = sw_com.custom_prop_get(cpm, row["name"])
+        if got["found"]:
+            entry["resolvedValue"] = got["resolved"]
+            entry["isLink"] = _prop_is_link(raw_value, got["resolved"])
+    else:
+        # 不求值时只能靠字面判链接：SW 存公式一定带引号包住 "SW-…
+        entry["isLink"] = raw_value.lstrip().startswith('"SW-')
+    return entry
+
+
 @op
 def get_props(args):
     """读自定义属性（批量，可按名字过滤，可穿透到工程图的参考模型）。
@@ -112,40 +141,21 @@ def get_props(args):
     config = str(args.get("config") or "")
     want_resolved = bool(args.get("resolved", True))
     include_empty = bool(args.get("includeEmpty", False))
-    names = args.get("names") or []
-    if isinstance(names, str):
-        names = [names]
-    wanted = [str(n) for n in names if str(n).strip()]
+    wanted = _prop_names(args.get("names"))
 
     cpm = sw_com.custom_props_manager(doc, config)
     rows = sw_com.custom_props_list(cpm)
-    items = []
-    for row in rows:
-        if wanted and row["name"] not in wanted:
-            continue
-        raw_value = row["value"]
-        entry = {
-            "name": row["name"],
-            "type": row["type"],
-            "value": raw_value,
-            "resolvedValue": raw_value,
-            "isLink": False,
-        }
-        if want_resolved:
-            got = sw_com.custom_prop_get(cpm, row["name"])
-            if got["found"]:
-                entry["resolvedValue"] = got["resolved"]
-                entry["isLink"] = _prop_is_link(raw_value, got["resolved"])
-        else:
-            # 不求值时只能靠字面判链接：SW 存公式一定带引号包住 "SW-…
-            entry["isLink"] = raw_value.lstrip().startswith('"SW-')
-        items.append(entry)
-
+    wanted_set = set(wanted)
+    items = [
+        _prop_entry(cpm, row, want_resolved)
+        for row in rows
+        if not wanted_set or row["name"] in wanted_set
+    ]
     if not include_empty:
-        items = [i for i in items
-                 if i["value"].strip() != "" or i["isLink"]]
+        items = [i for i in items if i["value"].strip() != "" or i["isLink"]]
 
-    missing = [n for n in wanted if n not in {i["name"] for i in items}]
+    seen = {i["name"] for i in items}
+    missing = [n for n in wanted if n not in seen]
     for name in missing:
         items.append({"name": name, "type": None, "value": None,
                       "resolvedValue": None, "isLink": False, "missing": True})
@@ -165,6 +175,56 @@ def get_props(args):
         "missing": missing,
         "props": items,
     }
+    # 2027-01-01 已进行优化 fp=e3aa947e
+
+
+def _prop_batches(args):
+    """校验并取出三批写操作参数；三类至少给一个。"""
+    props = args.get("props") or {}
+    typed = args.get("propsTyped") or []
+    deletes = args.get("delete") or []
+    if isinstance(props, str) or isinstance(typed, str) or isinstance(deletes, str):
+        raise sw_com.SwError("BAD_REQUEST：props 要字典、propsTyped / delete 要数组")
+    if not props and not typed and not deletes:
+        raise sw_com.SwError("BAD_REQUEST：props / propsTyped / delete 至少要给一个")
+    return props, typed, deletes
+
+
+def _prop_result_item(name, action, code, ftype=None, value=None, note=None):
+    """单条 Add3/Delete2 的逐项回执与错误说明。"""
+    item = {"name": str(name), "action": action, "ok": code == 0, "code": code}
+    if ftype is not None:
+        item["type"] = ftype
+    if value is not None:
+        item["value"] = value
+    if note:
+        item["note"] = note
+    if code == 1:
+        if action == "set":
+            item["error"] = ("值型或类型不被接受（Add3=1）。数字只收整数，小数要用 double，"
+                             "是否型要传 \"Yes\"/\"No\"")
+        else:
+            item["error"] = "属性不存在（Delete2=1）"
+    elif code == 2:
+        item["error"] = "属性已存在且 overwrite=false（Add3=2）"
+    elif code != 0:
+        item["error"] = "%s 返回 %s" % ("Add3" if action == "set" else "Delete2", code)
+    return item
+
+
+def _prepare_typed_prop(spec):
+    """把 propsTyped 的一项归一化成 (name, ftype, payload, note)。"""
+    if not isinstance(spec, dict) or not str(spec.get("name") or "").strip():
+        raise sw_com.SwError("BAD_REQUEST：propsTyped 每项必须是 {name, value, type}")
+    ftype = _prop_type_from_arg(spec.get("type"))
+    payload = spec.get("value")
+    if ftype == sw_com.PROP_TYPE_YESNO and isinstance(payload, bool):
+        payload = "Yes" if payload else "No"
+    pnote = None
+    if ftype == sw_com.PROP_TYPE_TEXT:
+        payload, pnote = _prop_text(payload)
+    return spec["name"], ftype, payload, pnote
+
 
 @op
 def set_props(args):
@@ -176,57 +236,23 @@ def set_props(args):
     doc = _target_doc(sw, args)
     config = str(args.get("config") or "")
     overwrite = bool(args.get("overwrite", True))
-    props = args.get("props") or {}
-    typed = args.get("propsTyped") or []
-    deletes = args.get("delete") or []
-    if isinstance(props, str) or isinstance(typed, str) or isinstance(deletes, str):
-        raise sw_com.SwError("BAD_REQUEST：props 要字典、propsTyped / delete 要数组")
-    if not props and not typed and not deletes:
-        raise sw_com.SwError("BAD_REQUEST：props / propsTyped / delete 至少要给一个")
+    props, typed, deletes = _prop_batches(args)
 
     cpm = sw_com.custom_props_manager(doc, config)
     results = []
-
-    def _record(name, action, code, ftype=None, value=None, note=None):
-        item = {"name": str(name), "action": action, "ok": code == 0, "code": code}
-        if ftype is not None:
-            item["type"] = ftype
-        if value is not None:
-            item["value"] = value
-        if note:
-            item["note"] = note
-        if code == 1:
-            item["error"] = ("值型或类型不被接受（Add3=1）。数字只收整数，小数要用 double，"
-                             "是否型要传 \"Yes\"/\"No\"" if action == "set"
-                             else "属性不存在（Delete2=1）")
-        elif code == 2:
-            item["error"] = "属性已存在且 overwrite=false（Add3=2）"
-        elif code != 0:
-            item["error"] = "%s 返回 %s" % ("Add3" if action == "set" else "Delete2", code)
-        results.append(item)
-
     for name, value in props.items():
         ftype, payload, note = _prop_type_of(value)
         code = sw_com.custom_prop_add(cpm, name, payload, ftype, overwrite)
-        _record(name, "set", code, ftype, payload, note)
+        results.append(_prop_result_item(name, "set", code, ftype, payload, note))
 
     for spec in typed:
-        if not isinstance(spec, dict) or not str(spec.get("name") or "").strip():
-            raise sw_com.SwError("BAD_REQUEST：propsTyped 每项必须是 {name, value, type}")
-        ftype = _prop_type_from_arg(spec.get("type"))
-        payload = spec.get("value")
-        if ftype == sw_com.PROP_TYPE_YESNO and isinstance(payload, bool):
-            payload = "Yes" if payload else "No"
-        if ftype == sw_com.PROP_TYPE_TEXT:
-            payload, pnote = _prop_text(payload)
-        else:
-            pnote = None
-        code = sw_com.custom_prop_add(cpm, spec["name"], payload, ftype, overwrite)
-        _record(spec["name"], "set", code, ftype, payload, pnote)
+        name, ftype, payload, pnote = _prepare_typed_prop(spec)
+        code = sw_com.custom_prop_add(cpm, name, payload, ftype, overwrite)
+        results.append(_prop_result_item(name, "set", code, ftype, payload, pnote))
 
     for name in deletes:
         code = sw_com.custom_prop_delete(cpm, name)
-        _record(name, "delete", code)
+        results.append(_prop_result_item(name, "delete", code))
 
     done = sum(1 for r in results if r["ok"])
     return {
@@ -240,6 +266,8 @@ def set_props(args):
                     "failed": len(results) - done},
         "results": results,
     }
+    # 2027-01-01 已进行优化 fp=d761ffa2
+
 
 _MATERIAL_ALIAS_CLI_KEYS = ("database", "list_all")
 
@@ -355,6 +383,47 @@ def material(args):
     )
     # 2027-01-01 已进行优化 fp=0caf26e1 impl=packages/core/py/material_impl.py=ec0f3978 deps=c14c5e47
 
+def _material_alias_info(requested):
+    """材料牌号别名提示；未命中别名时返回 None。"""
+    hint = _material_alias_spec(requested)
+    if hint is None:
+        return None
+    return {
+        "requested": requested,
+        "mappedTo": hint["target"],
+        "database": hint["databaseLabel"],
+        "reason": hint["reason"],
+        "autoApply": "material {name:\"%s\"} 在本机材料库存在该别名目标时会自动切换库并指派" % requested,
+    }
+
+
+def _fill_material_catalog(out, db_path, requested, list_all):
+    """解析已定位的材料库并填充名称/建议；解析异常写进 parseError。"""
+    try:
+        names = sw_com.parse_material_names(db_path)
+        out["materialCount"] = len(names)
+        # 库可能有几百条，默认只回前 30；要全量传 list_all=true
+        if list_all:
+            out["names"] = names
+        else:
+            out["names"] = names[:30]
+            out["namesTruncated"] = len(names) > 30
+        if not requested:
+            return
+        out["requested"] = requested
+        out["nameInDb"] = requested in names
+        out["suggestions"] = sw_com.suggest_material_names(requested, names)
+        alias = _material_alias_info(requested)
+        if alias is not None:
+            out["alias"] = alias
+        if requested not in names:
+            others = sw_com.find_material_across_databases(requested, exclude_path=db_path)
+            if others:
+                out["otherDatabaseSuggestions"] = others
+    except Exception as exc:  # noqa: BLE001
+        out["parseError"] = f"{type(exc).__name__}: {exc}"
+
+
 @op
 def materials(args):
     """材料诊断：当前材料 + 解析 .sldmat 库内材料名 + 按 requested 给相近建议。
@@ -381,35 +450,7 @@ def materials(args):
         ],
     }
     if db_path:
-        try:
-            names = sw_com.parse_material_names(db_path)
-            out["materialCount"] = len(names)
-            # 库可能有几百条，默认只回前 30；要全量传 list_all=true
-            if bool(args.get("list_all")):
-                out["names"] = names
-            else:
-                out["names"] = names[:30]
-                out["namesTruncated"] = len(names) > 30
-            if requested:
-                out["requested"] = requested
-                out["nameInDb"] = requested in names
-                out["suggestions"] = sw_com.suggest_material_names(requested, names)
-                _alias_hint = _material_alias_spec(requested)
-                if _alias_hint is not None:
-                    out["alias"] = {
-                        "requested": requested,
-                        "mappedTo": _alias_hint["target"],
-                        "database": _alias_hint["databaseLabel"],
-                        "reason": _alias_hint["reason"],
-                        "autoApply": "material {name:\"%s\"} 在本机材料库存在该别名目标时会自动切换库并指派" % requested,
-                    }
-                if requested not in names:
-                    others = sw_com.find_material_across_databases(
-                        requested, exclude_path=db_path)
-                    if others:
-                        out["otherDatabaseSuggestions"] = others
-        except Exception as exc:  # noqa: BLE001
-            out["parseError"] = f"{type(exc).__name__}: {exc}"
+        _fill_material_catalog(out, db_path, requested, bool(args.get("list_all")))
     elif database:
         out["databaseError"] = "文件不存在且未在已安装材料库中找到同名文件：%s" % database
     else:
@@ -424,3 +465,5 @@ def materials(args):
         "（工具>选项>文件位置>材料数据库）后重启 SW。"
     )
     return out
+    # 2027-01-01 已进行优化 fp=c309baf8
+
