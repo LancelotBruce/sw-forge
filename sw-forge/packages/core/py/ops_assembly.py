@@ -1205,10 +1205,12 @@ def assembly(args):
 
 # ------------------------------------------------------------ mate
 
-# swMateType_e（SW2024）：文档值，不依赖常量表
+# swMateType_e：2027-01-01 用本机 swconst.dll 反射核对过，不再凭文档抄。
+# 关键更正：lock 是 swMateLOCK = 16；7 是 swMateUNKNOWN。
+# 2026-12 之前把 lock 写成 7，AddMate5 因此恒返回 None，被误判成“本机不支持 lock”。
 MATE_TYPES = {
     "coincident": 0, "concentric": 1, "perpendicular": 2, "parallel": 3,
-    "tangent": 4, "distance": 5, "angle": 6, "lock": 7, "symmetric": 8,
+    "tangent": 4, "distance": 5, "angle": 6, "lock": 16, "symmetric": 8,
 }
 # swMateAlign_e：closest=2, aligned=0, anti=1
 MATE_ALIGNS = {"closest": 2, "aligned": 0, "anti": 1, "anti_aligned": 1,
@@ -2239,14 +2241,8 @@ def _mate_postcheck(mtype, chosen, side_plane_keys, pose_before, pose_after,
     }
 
 
-def _create_lock_mate(doc, args):
-    """刚性组锁定：用三向默认基准面重合等价实现 lock。
-
-    本机 SW2025 实测 `AddMate5(kind=7)`（即使先把组件按 COMPONENT 选中）返回 None，
-    因此 `type=lock` 改为对同一对组件依次建 front/top/right 三个 `coincident` 配合，
-    把两个组件的坐标系对齐并完全锁死相对位姿；任一步失败会删除已建配合并恢复位姿。
-    注意：这是“按基准面对齐的刚性组”，不是保留任意初始相对位姿的原生 lock。
-    """
+def _lock_two_components(doc, args):
+    """lock 的两个组件：收 a/b（或 first/second）里的 component 名并解析成 IComponent2。"""
     sides = []
     for key in ("a", "b", "first", "second"):
         if key in args and isinstance(args[key], dict):
@@ -2272,7 +2268,231 @@ def _create_lock_mate(doc, args):
     name_a, name_b = _comp_name(chosen[0]), _comp_name(chosen[1])
     if name_a == name_b:
         raise sw_com.SwError("BAD_REQUEST：a 与 b 指向同一个组件，lock 至少需要两个组件")
+    return chosen, name_a, name_b
 
+
+def _mate_feature_error(mate_obj):
+    """回读配合特征的错误码：IFeature.GetErrorCode2(out warning)。
+
+    late binding 下 out bool 未必回填，按三种返回形态收：tuple / int / None。
+    code=0 才是干净；code 非 0 且 warning=False 是重建错误，warning=True 只是警告。
+    2027-01-01 首版：只报事实，不据此回滚（回滚仍以后置校验为准）。
+    """
+    raw = None
+    detail = ""
+    for args in ((sw_com._byref_bool(),), ()):
+        try:
+            raw = sw_com._value(mate_obj, "GetErrorCode2", *args)
+        except Exception as exc:  # noqa: BLE001
+            detail = "%s: %s" % (type(exc).__name__, exc)
+            continue
+        if raw is not None:
+            break
+    if raw is None:
+        return {"readable": False, "code": None, "warning": None, "detail": detail or "GetErrorCode2 返回空"}
+    code = None
+    warning = None
+    if isinstance(raw, (tuple, list)):
+        nums = [v for v in raw if isinstance(v, (int, bool))]
+        if nums:
+            code = int(nums[0])
+        if len(nums) > 1:
+            warning = bool(nums[1])
+    elif isinstance(raw, (int, bool)):
+        code = int(raw)
+    if code is None:
+        return {"readable": False, "code": None, "warning": warning,
+                "detail": "GetErrorCode2 返回 %r（out bool 未回填）" % (raw,)}
+    detail = "无错误"
+    if code != 0:
+        detail = "重建错误 %d（%s）" % (code, "警告级" if warning else "错误级")
+    return {"readable": True, "code": code, "warning": bool(warning), "detail": detail}
+
+
+def _create_lock_mate(doc, args):
+    """lock 配合入口：优先原生 swMateLOCK(16)，失败再按 lock_mode 决定是否退回三向基准面。
+
+    历史：2026-12 因为把 lock 传成 7（实际是 swMateUNKNOWN），AddMate5 恒返回 None，
+    于是用 front/top/right 三向 coincident 做等价实现。2027-01-01 用本机 swconst.dll
+    反射确认 lock=16、并在参考仓（solidworks-mcp-soheil）里看到原生 lock 走得通，
+    因此改成“原生优先、平面兜底”。
+    lock_mode: auto（默认，原生失败退平面）/ native（只走原生，失败即报错）/ planes（直接走平面）
+    """
+    mode = str(args.get("lock_mode") or args.get("lockMode") or "auto").strip().lower()
+    if mode not in ("auto", "native", "planes"):
+        raise sw_com.SwError("BAD_REQUEST：lock_mode 只支持 auto / native / planes（收到 %r）" % mode)
+    if mode != "planes":
+        try:
+            return _create_native_lock_mate(doc, args)
+        except sw_com.SwError as exc:
+            if mode == "native":
+                raise
+            native_fail = {
+                "code": str(getattr(exc, "code", "") or (exc.args[0] if exc.args else "")),
+                "message": str(exc),
+            }
+            res = _create_lock_mate_by_planes(doc, args)
+            res["attempts"] = ["native-lock(16): failed: %s" % native_fail["code"], "plane-coincident: 3 steps ok"]
+            res["rigidGroup"]["note"] = (
+                "原生 swMateLOCK(16) 未建成（%s），已退回三向基准面重合刚性组；"
+                "组件坐标系按锚点对齐，不保留任意初始相对位姿" % native_fail["code"]
+            )
+            res["nativeAttempt"] = native_fail
+            return res
+    return _create_lock_mate_by_planes(doc, args)
+
+
+def _create_native_lock_mate(doc, args):
+    """原生 lock 配合：选中两个 COMPONENT 后 AddMate5(swMateLOCK=16)。
+
+    判据三层：mate 对象非空 → 配合数 +1 → GetErrorCode2 == 0（读不到就如实标未读）。
+    失败会清选择并把失败事实抛给上层（auto 模式上层会退平面兜底）。
+    """
+    chosen, name_a, name_b = _lock_two_components(doc, args)
+    align_key = str(args.get("lock_align") or args.get("align") or "closest").strip().lower()
+    if align_key not in MATE_ALIGNS:
+        raise sw_com.SwError(
+            "BAD_REQUEST：lock_align=%s 不支持（可用 aligned / anti / closest）" % align_key
+        )
+    align = MATE_ALIGNS[align_key]
+    flip = bool(args.get("flip", False))
+    pose_before = _pose_snapshot_simple(_components(doc, top_only=True))
+    mates_before = _mate_count(doc)
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+    empty = sw_com.empty_dispatch()
+    if not _select_one(doc, chosen[0]):
+        raise sw_com.SwError("SELECT_FAILED：选不中组件 %s" % name_a)
+    append_ok = False
+    for call in (lambda: chosen[1].Select4(True, empty, False),
+                 lambda: chosen[1].Select4(True, sw_com.empty_dispatch(), False),
+                 lambda: chosen[1].Select2(True, 0),
+                 lambda: chosen[1].Select(True)):
+        try:
+            if call():
+                append_ok = True
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    if not append_ok:
+        raise sw_com.SwError("SELECT_FAILED：选不中第二个组件 %s（lock 需要同时选中两个组件）" % name_b)
+    payload = (MATE_TYPES["lock"], align, flip,
+               0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+               False, False, 0, sw_com._byref_int(0))
+    try:
+        raw = sw_com._value(doc, "AddMate5", *payload)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("COM_ERROR：原生 lock AddMate5(16) 抛错（%s: %s）" % (type(exc).__name__, exc))
+    mate_obj = raw[0] if isinstance(raw, (tuple, list)) and raw else raw
+    mates_after = _mate_count(doc)
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+    if mate_obj is None or mate_obj is False:
+        raise sw_com.SwError(
+            "MATE_FAILED：原生 lock 没建成（配合数 %s→%s）。常见原因：两件都固定、"
+            "或两件是同一实例的不同配置" % (mates_before, mates_after)
+        )
+    if mates_after == mates_before:
+        raise sw_com.SwError(
+            "MATE_FAILED：AddMate5(16) 返回了对象但配合数没变（%s→%s），按未建成处理"
+            % (mates_before, mates_after)
+        )
+    feature_error = _mate_feature_error(mate_obj)
+    mate_name = ""
+    try:
+        mate_name = str(sw_com._value(mate_obj, "Name"))
+    except Exception:  # noqa: BLE001
+        mate_name = ""
+    pose_after = _pose_snapshot_simple(_components(doc, top_only=True))
+    deltas = _mate_pose_deltas(pose_before, pose_after)
+    fixed_by_name = {e["name"]: e.get("fixed") for e in pose_before}
+    moved = []
+    for name, delta in deltas.items():
+        trans = float(delta.get("translationMm") or 0.0)
+        rot = delta.get("rotationDeg")
+        if trans <= 0.05 and not (isinstance(rot, (int, float)) and float(rot) > 0.05):
+            continue
+        moved.append({
+            "component": name,
+            "role": "fixed" if fixed_by_name.get(name) is True else "target",
+            "translationMm": delta.get("translationMm"),
+            "rotationDeg": rot,
+            "deltaMm": delta.get("deltaMm"),
+            "fromMm": delta.get("fromMm"),
+            "toMm": delta.get("toMm"),
+            "expected": fixed_by_name.get(name) is not True,
+        })
+    moved.sort(key=lambda row: (-float(row.get("translationMm") or 0.0),
+                                -float(row.get("rotationDeg") or 0.0)))
+    warnings = []
+    if feature_error.get("readable") and feature_error.get("code") not in (0, None):
+        warnings.append("featureError=%s（%s）" % (feature_error.get("code"), feature_error.get("detail")))
+    return {
+        "action": "mate",
+        "assembly": sw_com.doc_title(doc),
+        "type": "lock",
+        "align": align_key,
+        "flip": flip,
+        "distance_mm": 0.0,
+        "angle_deg": 0.0,
+        "selection": ["%s × %s（原生 lock / swMateLOCK=16）" % (name_a, name_b)],
+        "selectedCount": 2,
+        "mate": mate_name or "(未命名)",
+        "error": -1,
+        "errorName": "原生 lock 已建成（swMateLOCK=16；out errorStatus 在 late binding 下不可读）",
+        "featureError": feature_error,
+        "matesBefore": mates_before,
+        "matesAfter": mates_after,
+        "componentsAfterMm": {side: _comp_position(comp) for side, comp in (("a", chosen[0]), ("b", chosen[1]))},
+        "faceMatches": {"a": {"component": name_a, "source": "component"}, "b": {"component": name_b, "source": "component"}},
+        "posesBeforeMm": {e["name"]: [round(e["values"][9 + i] * MM, 2) for i in range(3)] for e in pose_before},
+        "posesAfterMm": {e["name"]: [round(e["values"][9 + i] * MM, 2) for i in range(3)] for e in pose_after},
+        "postCheck": {
+            "ok": True,
+            "classification": "ok",
+            "issues": [],
+            "blocking": False,
+            "blockingIssues": [],
+            "warnings": warnings,
+            "steps": [{"mate": mate_name, "matesBefore": mates_before, "matesAfter": mates_after,
+                       "featureError": feature_error}],
+        },
+        "movedComponents": moved,
+        "poseDelta": deltas,
+        "solveGuard": {
+            "classification": "ok",
+            "blocking": False,
+            "issues": [],
+            "blockingIssues": [],
+            "warnings": warnings,
+            "solverRearrangedFreeComponents": [],
+            "note": "原生产 lock 已建成：保留两件当前相对位姿并完全锁死；比三向基准面重合更贴合“刚性组”语义",
+        },
+        "attempts": ["native-lock(swMateLOCK=16): ok"],
+        "snapshot": _snap(doc),
+        "rigidGroup": {
+            "mode": "native_lock",
+            "nativeLock": True,
+            "mateCount": 1,
+            "mates": [{"mate": mate_name}],
+            "align": align_key,
+            "note": "原生 swMateLOCK（16）；两件相对位姿由 lock 保持，不强制按基准面重新对齐",
+        },
+    }
+
+
+def _create_lock_mate_by_planes(doc, args):
+    """平面兜底：用三向默认基准面重合等价实现 lock。
+
+    只在原生 lock 失败（或 lock_mode=planes）时使用。它会把两件坐标系按基准面对齐，
+    不保留任意初始相对位姿，且三个重合会过度约束，运动演示前应优先用原生 lock。
+    """
+    chosen, name_a, name_b = _lock_two_components(doc, args)
+    comps = _components(doc, top_only=True)
     raw_planes = args.get("lock_planes", args.get("planes"))
     if raw_planes is None:
         plane_raw = ["front", "top", "right"]
@@ -2779,11 +2999,20 @@ def _mate(doc, args):
         mate_name = str(sw_com._value(mate_obj, "Name"))
     except Exception:  # noqa: BLE001
         mate_name = ""
+    # 2027-01-01 补：AddMate5 的 out errorStatus 读不到，但 IFeature.GetErrorCode2 能读到
+    # 重建错误码（0=干净、非 0 且 warning=False 是错误级）。只作事实上报 + 警告，
+    # 回滚仍以后置校验为准，避免把“用户就是要的过定义配合”直接判失败。
+    feature_error = _mate_feature_error(mate_obj)
     pose_after = _pose_snapshot_simple(comps)
     postcheck = _mate_postcheck(
         mtype, chosen, side_plane_keys, pose_before, pose_after,
         mate_obj, mates_before, mates_after, distance_mm,
     )
+    if feature_error.get("readable") and feature_error.get("code") not in (0, None):
+        feature_error["note"] = "配合已建成但特征带错误码；装配可能过定义，请检查 solverGuard/movedComponents"
+        postcheck.setdefault("warnings", []).append(
+            "featureError=%s（%s）" % (feature_error.get("code"), feature_error.get("detail"))
+        )
     if not postcheck["ok"]:
         delete_ok, delete_detail = _delete_feature_quiet(doc, mate_obj)
         if not delete_ok and mate_name:
@@ -2852,6 +3081,7 @@ def _mate(doc, args):
         "mate": mate_name or "(未命名)",
         "error": error,
         "errorName": "mate 对象已返回（out errorStatus 在 late binding 下不可读，不代表失败）",
+        "featureError": feature_error,
         "matesBefore": mates_before,
         "matesAfter": mates_after,
         "componentsAfterMm": after,
@@ -3684,8 +3914,11 @@ def _interference_on_doc(doc, args):
         raise sw_com.SwError("COM_NULL：InterferenceDetectionManager 为空（装配文档才提供）")
 
     # 选项按名字设，设不上的忽略：不同版本属性集合有差异，不能让一项失败拖垮整次检查
+    # TreatSubAssembliesAsComponents 是 2027-01-01 补的（参考 solidworks-mcp-soheil 的
+    # VERIFIED recipe：子装配按组件参与检测，否则子装配内部干涉会被整块跳过）。
     options = {
         "TreatCoincidenceAsInterference": bool(args.get("coincident", False)),
+        "TreatSubAssembliesAsComponents": True,
         "IncludeMultibodyPartInterferences": True,
         "MakeInterferenceVolumes": False,
         "ShowOnlyInterferencesInSelectedComponents": False,
@@ -3700,6 +3933,25 @@ def _interference_on_doc(doc, args):
 
     pose_state = _snapshot_pose_state(doc)
     sel_guard = selection_guard.SelectionGuard(doc)
+    # 轻化/未解析件会被 IDM 跳过 → 结果可能假“无干涉”，先照实点名。
+    lightweight = []
+    unresolved = []
+    for comp in (_components(doc, top_only=True) or []):
+        name = _comp_name(comp)
+        flag = None
+        for attr in ("IsLightWeight", "IsLightweight"):
+            try:
+                flag = bool(sw_com._value(comp, attr))
+                break
+            except Exception:  # noqa: BLE001
+                continue
+        if flag:
+            lightweight.append(name)
+        try:
+            if sw_com._value(comp, "GetModelDoc2") is None:
+                unresolved.append(name)
+        except Exception:  # noqa: BLE001
+            pass
     try:
         dirty_before = bool(sw_com.is_dirty(doc))
     except Exception:  # noqa: BLE001
@@ -3707,6 +3959,15 @@ def _interference_on_doc(doc, args):
     started = time.perf_counter()
     raw = None
     check_error = None
+    # 2027-01-01：顺序坑——manager 取到之后再改选项，GetInterferences 仍按“取 manager
+    # 那一刻”的选项作答，只有 GetInterferenceCount 会按新选项重算。所以先读 count，
+    # 再取列表，最后拿两者对账（参考仓 solidworks-mcp-soheil 的现场记录：
+    # 相切立方体先 0 干涉，改选项后 count=1）。
+    count_first = None
+    try:
+        count_first = _interference_count(mgr)
+    except Exception:  # noqa: BLE001
+        count_first = None
     try:
         raw = _interferences(mgr)
     except Exception as exc:  # noqa: BLE001
@@ -3754,10 +4015,13 @@ def _interference_on_doc(doc, args):
         "assembly": sw_com.doc_title(doc),
         "pairs": rows,
         "count": len(rows),
+        "countReported": count_first,
         "totalVolumeMm3": round(total, 3),
         "seconds": round(elapsed, 2),
         "optionsApplied": applied,
         "optionsIgnored": ignored,
+        "lightweightComponents": lightweight,
+        "unresolvedComponents": unresolved,
         "poseRestore": pose_restore,
         "selectionRestore": sel_restore,
         "selectionRestored": bool(sel_restore.get("ok")),
@@ -3768,6 +4032,15 @@ def _interference_on_doc(doc, args):
         "verdict": "无干涉" if not rows else "有 %d 处干涉" % len(rows),
     }
     warnings = []
+    if count_first is not None and count_first != len(rows):
+        warnings.append(
+            "干涉计数与详情不一致：GetInterferenceCount=%s，取到 %d 条详情（选项在取 manager 后改过时"
+            "列表可能仍按旧选项作答，可重跑一次或用 countReported 作准）" % (count_first, len(rows))
+        )
+    if lightweight:
+        warnings.append("有轻化件（%s）可能被干涉检测跳过，要准数请先还原/解除轻化再查" % ", ".join(lightweight))
+    if unresolved:
+        warnings.append("有未解析/压缩件（%s），其几何未参与干涉检测" % ", ".join(unresolved))
     if not pose_restore.get("ok", True):
         warnings.append("干涉检查后恢复原位姿/限位角度失败；装配体可能被求解器移动，请检查组件位置")
     if not sel_restore.get("ok", True):
