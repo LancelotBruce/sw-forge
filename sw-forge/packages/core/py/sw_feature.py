@@ -4598,10 +4598,12 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
         return _missing_sketch_failure(
             doc_title(doc), exc, (time.perf_counter() - started) * 1000)
     created: list[dict[str, Any]] = []
+    completed_steps: list[dict[str, Any]] = []
     before_counts = _build_counts(doc)
     current_step: dict[str, Any] = {"index": None, "op": None}
     try:
         for index, step in enumerate(steps, start=1):
+            step_started = time.perf_counter()
             if not isinstance(step, dict):
                 raise SwError(f"BAD_REQUEST：第 {index} 步不是对象")
             op = str(step.get("op", "")).strip().lower()
@@ -4610,13 +4612,20 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                 # 同批前面有 sketch 步时，用 SW 刚生成的真实草图名再核对一次。
                 _check_step_sketch_refs(doc, step, index, known_names)
             # 卡死诊断：真挂住时从 stderr 最后一格就知道是哪一步、哪个草图。
-            # stderr 不进 stdout 协议，加它没有风险。
+            # stderr 不进 stdout 协议，加它没有风险。带时间戳，便于崩溃后还原步骤节奏。
             if op == "sketch":
-                step_desc = "on=%s" % str(step.get("on", "front"))
+                step_desc = "on=%s entities=%s" % (
+                    str(step.get("on", "front")),
+                    len(step.get("entities") or []) if isinstance(step.get("entities"), list) else "?")
             else:
-                step_desc = "sketch=%s" % str(step.get("sketch", "") or "")
-            print("sw_forge build step %d: %s %s" % (index, op, step_desc),
-                  file=sys.stderr, flush=True)
+                step_desc = "sketch=%s depth=%s end=%s reverse=%s" % (
+                    str(step.get("sketch", "") or ""),
+                    step.get("depth", ""),
+                    step.get("end", ""),
+                    bool(step.get("reverse", False)))
+            print("sw_forge build step %d: %s %s ts=%s" % (
+                index, op, step_desc, time.strftime("%Y-%m-%d %H:%M:%S")),
+                file=sys.stderr, flush=True)
             if op == "sketch":
                 created.append(sketch(doc, on=str(step.get("on", "front")),
                                       entities=step.get("entities") or [],
@@ -4734,11 +4743,17 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
             new_name = str((created[-1] or {}).get("name") or "").strip()
             if new_name:
                 known_names.add(new_name.casefold())
+            step_ms = int((time.perf_counter() - step_started) * 1000)
+            completed_steps.append({
+                "index": index, "op": op, "name": new_name, "elapsedMs": step_ms,
+            })
             # T53/T11（2027-01-01）：每步成功写一行结构化进度，桥超时回包据此
             # 报已完成步骤与已写入特征树的特征名，调用方回读后拆批续跑。
             try:
                 print("sw_forge build done " + json.dumps(
-                    {"index": index, "op": op, "name": new_name},
+                    {"index": index, "op": op, "name": new_name,
+                     "elapsedMs": step_ms,
+                     "ts": time.strftime("%Y-%m-%d %H:%M:%S")},
                     ensure_ascii=False), file=sys.stderr, flush=True)
             except Exception:  # noqa: BLE001
                 pass
@@ -4747,11 +4762,19 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
             error_text = str(exc)
         else:
             error_text = "BUILD_FAILED：%s: %s" % (type(exc).__name__, exc)
+        try:
+            print("sw_forge build fail step=%s op=%s ts=%s error=%s" % (
+                current_step.get("index"), current_step.get("op"),
+                time.strftime("%Y-%m-%d %H:%M:%S"), error_text[:240]),
+                file=sys.stderr, flush=True)
+        except Exception:  # noqa: BLE001
+            pass
         report: dict[str, Any] = {
             "ok": False,
             "error": error_text,
             "errorType": type(exc).__name__,
             "failedStep": current_step,
+            "completedSteps": completed_steps,
             "created": created,
             "doc": doc_title(doc),
         }
@@ -4810,6 +4833,7 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
         "ok": True,
         "doc": doc_title(doc),
         "created": created,
+        "completedSteps": completed_steps,
         # 新特征名直接取各步回包，不再做整树差集（读一次树几十秒到几分钟）
         "newFeatures": [c.get("name") for c in created if c.get("name")],
         "duration_ms": int((time.perf_counter() - started) * 1000),

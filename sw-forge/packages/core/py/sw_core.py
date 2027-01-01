@@ -676,6 +676,7 @@ def command_batch(sw, doc=None, pause_graphics: bool = False, op: str = "", stat
     _com_batch_thread.batch_application = sw
     view = None
     prior_gfx = None
+    body_exc = None
     try:
         try:
             cur, ok = _set_command_flag(sw, True)
@@ -686,7 +687,11 @@ def command_batch(sw, doc=None, pause_graphics: bool = False, op: str = "", stat
                           % exc) from exc
         if pause_graphics and doc is not None and com_pause_graphics_enabled():
             prior_gfx, view = _pause_graphics(doc)
-        yield
+        try:
+            yield
+        except BaseException as exc:
+            body_exc = exc
+            raise
     finally:
         _com_batch_thread.batch_application = None
         restore_errors = []
@@ -702,10 +707,32 @@ def command_batch(sw, doc=None, pause_graphics: bool = False, op: str = "", stat
         except Exception as exc:  # noqa: BLE001
             restore_errors.append("CommandInProgress: %s" % exc)
         if restore_errors:
-            # 保留标记，让下一次连接/调用还能尝试恢复。
-            raise SwError("SW_COM_RESTORE_FAILED：恢复批量状态失败：%s"
-                          % "；".join(restore_errors))
-        _marker_clear()
+            restore_text = "；".join(restore_errors)
+            if body_exc is not None:
+                # 业务 op 已经先失败时，恢复失败只补充到原错误上，不能覆盖根因与
+                # 当前步骤信息（原 SW_COM_RESTORE_FAILED 会吞掉真正失败原因）。
+                try:
+                    data = getattr(body_exc, "data", None)
+                    if isinstance(data, dict):
+                        data["batchRestoreErrors"] = list(restore_errors)
+                    else:
+                        setattr(body_exc, "batchRestoreErrors", list(restore_errors))
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    base = str(body_exc)
+                    if "批量状态恢复失败" not in base:
+                        body_exc.args = (
+                            base + "（同时批量状态恢复失败：%s）" % restore_text,
+                        ) + tuple(body_exc.args[1:])
+                except Exception:  # noqa: BLE001
+                    pass
+            else:
+                # 保留标记，让下一次连接/调用还能尝试恢复。
+                raise SwError("SW_COM_RESTORE_FAILED：恢复批量状态失败：%s"
+                              % restore_text)
+        else:
+            _marker_clear()
 
 
 def begin_op_batch(op: str, doc=None, pause_graphics: bool = False) -> None:
@@ -737,7 +764,9 @@ def end_op_batch() -> None:
     cm = getattr(_com_batch_thread, "active_batch_cm", None)
     if cm is not None:
         _com_batch_thread.active_batch_cm = None
-        cm.__exit__(None, None, None)
+        # 把当前正在传播的业务异常传给 contextmanager，恢复失败时才不会
+        # 用一个新的 SW_COM_RESTORE_FAILED 把原始失败原因和步骤信息顶掉。
+        cm.__exit__(*sys.exc_info())
 
 
 def sw_process_id(sw) -> int | None:

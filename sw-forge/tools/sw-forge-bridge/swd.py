@@ -383,11 +383,21 @@ STATE = {"op": None, "reqId": None, "startedAt": None,
 _STATE_LOCK = threading.Lock()
 _STALL_LOGGED = {"req": None}   # 每个 op 只记一次 stalled 事件，免得 /health 轮询刷屏
 _BUILD_STEP_RE = re.compile(r"^sw_forge build step (\d+):\s*(\S+)")
+_LAST_SW_OK = {"at": 0.0, "op": ""}
+_CRASH_EVENT = {"lastAt": 0.0}
+_RPC_LOST_RE = re.compile(
+    r"rpc\s*服务器不可用|rpc\s+server\s+is\s+unavailable|-2147023174|0x800706ba",
+    re.I,
+)
 
 
 def _sig(text):
-    """任何一行子进程输出都算"它还活着"的证据；顺手记 build 的已完成步骤。"""
+    """任何一行子进程输出都算"它还活着"的证据；顺手记 build 的已完成步骤。
+
+    返回可写的桥事件 (kind, fields) 或 None，由调用线程在锁外写盘。
+    """
     raw = (text or "").strip()
+    evt = None
     with _STATE_LOCK:
         STATE["lastSignalAt"] = time.time()
         STATE["lastSignal"] = raw[:120]
@@ -399,6 +409,11 @@ def _sig(text):
                     "index": int(m.group(1)),
                     "op": m.group(2).strip(),
                 }
+                evt = ("build_step_start", {
+                    "index": int(m.group(1)),
+                    "stepOp": m.group(2).strip(),
+                    "line": raw[:260],
+                })
         elif raw.startswith("sw_forge build done "):
             try:
                 obj = json.loads(raw[len("sw_forge build done "):])
@@ -422,6 +437,14 @@ def _sig(text):
                         if len(feats) > 200:
                             del feats[:-200]
                 STATE["buildCurrentStep"] = None
+                evt = ("build_step_done", {
+                    "index": step["index"],
+                    "stepOp": step["op"],
+                    "name": name,
+                    "elapsedMs": obj.get("elapsedMs"),
+                    "childTs": obj.get("ts"),
+                })
+    return evt
 
 
 def _op_begin(op, req_id):
@@ -436,6 +459,67 @@ def _op_begin(op, req_id):
 def _op_end():
     with _STATE_LOCK:
         STATE.update(op=None, reqId=None, startedAt=None)
+
+
+def _note_reply_sw_state(op, reply, child_pid=None, tail=None):
+    """从回包识别 SW 崩溃/掉线，写一条明确的 sw_crash 事件，不靠 sysmon 反推。"""
+    if not isinstance(reply, dict):
+        return
+    now = time.time()
+    op_key = str(op or "").strip().lower()
+    if reply.get("ok"):
+        if op_key not in ("status", "health_check", "selftest", "journal", "journal_mark"):
+            _LAST_SW_OK["at"] = now
+            _LAST_SW_OK["op"] = op_key
+            _CRASH_EVENT["lastAt"] = 0.0
+        return
+    raw_text = json.dumps(reply, ensure_ascii=False, default=str)
+    is_rpc = bool(_RPC_LOST_RE.search(raw_text))
+    code = str(reply.get("code") or "")
+    is_not_running = code == "SW_NOT_RUNNING" or "SW_NOT_RUNNING" in raw_text
+    if not is_rpc and not is_not_running:
+        return
+    if not is_rpc:
+        # 用户手动关闭 SW 也会得到 SW_NOT_RUNNING；只把最近还正常干过活的情况算崩溃。
+        if not _LAST_SW_OK["at"] or (now - _LAST_SW_OK["at"]) > 1800.0:
+            return
+    if now - float(_CRASH_EVENT.get("lastAt") or 0.0) < 60.0:
+        return
+    data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
+    with _STATE_LOCK:
+        completed = [dict(x) for x in (STATE.get("buildCompletedSteps") or [])]
+        created = list(STATE.get("buildCreatedFeatures") or [])
+        current = (dict(STATE["buildCurrentStep"])
+                   if isinstance(STATE.get("buildCurrentStep"), dict) else None)
+        last_signal = STATE.get("lastSignal")
+    if isinstance(data.get("completedSteps"), list) and data.get("completedSteps"):
+        completed = [
+            {"index": x.get("index"), "op": str(x.get("op") or ""),
+             "name": str(x.get("name") or "")}
+            for x in data.get("completedSteps") if isinstance(x, dict)
+        ]
+    failed = data.get("failedStep") if isinstance(data.get("failedStep"), dict) else None
+    if isinstance(failed, dict) and failed.get("index") is not None:
+        current = {"index": failed.get("index"), "op": str(failed.get("op") or "")}
+    elif current:
+        # STATE 里当前步字段叫 op；统一成与 build 失败报告一致的 index/op。
+        current = {"index": current.get("index"), "op": str(current.get("op") or "")}
+    _CRASH_EVENT["lastAt"] = now
+    event(
+        "sw_crash",
+        detectedBy="rpc_unavailable" if is_rpc else "sw_not_running",
+        op=str(op or ""),
+        code=code,
+        message=str(reply.get("message") or "")[:300],
+        childPid=child_pid,
+        currentStep=current,
+        completedSteps=completed,
+        createdFeatures=created,
+        lastSignal=last_signal,
+        lastOkOp=_LAST_SW_OK["op"] or None,
+        lastOkAgoSec=(round(now - _LAST_SW_OK["at"], 1) if _LAST_SW_OK["at"] else None),
+        tail=[str(x)[:220] for x in (tail or [])[-6:]],
+    )
 
 
 def _op_view():
@@ -958,7 +1042,12 @@ class Child:
                 for line in proc.stderr:
                     line = line.rstrip("\n")
                     self.stderr_tail.append(line)
-                    _sig(line)          # O3：子进程还在说话 = 还在活着
+                    evt = _sig(line)    # O3：子进程还在说话 = 还在活着；顺带产步骤事件
+                    if evt:
+                        try:
+                            event(evt[0], **evt[1])
+                        except Exception:  # noqa: BLE001
+                            pass
                     if "个 op" in line and not self.ready.is_set():
                         m = re.search(r"共\s*(\d+)\s*个", line)
                         if m:
@@ -1124,6 +1213,14 @@ class Child:
                     if reply.get("id") not in (req_id, None):
                         continue
                     reply.pop("id", None)
+                    try:
+                        _note_reply_sw_state(
+                            op, reply,
+                            child_pid=getattr(self.proc, "pid", None),
+                            tail=list(self.stderr_tail)[-6:],
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
                     return reply
             finally:
                 _op_end()

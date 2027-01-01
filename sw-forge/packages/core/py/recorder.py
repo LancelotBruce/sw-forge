@@ -590,6 +590,21 @@ def record_op(op: str, args: dict, reply: dict, started_perf: float):
         rolled_back = set()
         if isinstance(data.get("rolled_back"), list):
             rolled_back = {str(x) for x in data["rolled_back"] if x}
+        failed_idx = None
+        failed_step = data.get("failedStep")
+        if isinstance(failed_step, dict):
+            try:
+                failed_idx = int(failed_step.get("index"))
+            except (TypeError, ValueError):
+                failed_idx = None
+        completed_indexes = set()
+        if isinstance(data.get("completedSteps"), list):
+            for item in data["completedSteps"]:
+                if isinstance(item, dict) and item.get("index") is not None:
+                    try:
+                        completed_indexes.add(int(item["index"]))
+                    except (TypeError, ValueError):
+                        pass
         for index, step in enumerate(steps, start=1):
             brief = _brief_step(step)
             name = ""
@@ -606,6 +621,11 @@ def record_op(op: str, args: dict, reply: dict, started_perf: float):
                 # 只看"这一步有没有真的落到特征树"：整体 ok 但被原子回滚时，
                 # data.created 仍带着建过又被删掉的名字，必须按 rolled_back 扣掉。
                 "ok": bool(name) and name not in rolled_back,
+                # 崩溃/失败复盘：区分"这一步执行成功过但被回滚"与"根本没跑到"，
+                # 以及明确标出 failedStep；不再让整批失败把所有 step 都写成 ok:false。
+                "completed": bool(name) or index in completed_indexes,
+                "rolledBack": bool(name) and name in rolled_back,
+                "failed": failed_idx == index,
             }
             _write(line)
 

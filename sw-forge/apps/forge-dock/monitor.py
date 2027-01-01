@@ -1173,6 +1173,40 @@ class LogMonitor:
             level, code, alert = "error", "DAEMON_ERROR", True
             alert_key = "daemon_error:%s" % _short(rec.get("message") or rec.get("route"), 80)
             detail = "桥守护错误：%s" % _short(rec.get("message") or rec.get("msg"), 260)
+        elif kind == "sw_crash":
+            level, code, alert = "error", "SW_CRASH", True
+            alert_key = "sw_crash:%s:%s" % (op or "sw", rec.get("detectedBy") or "?")
+            why = ("COM RPC 不可用" if rec.get("detectedBy") == "rpc_unavailable"
+                   else ("检测到 SW 未运行" if rec.get("detectedBy") == "sw_not_running"
+                         else str(rec.get("detectedBy") or "未知")))
+            bits = []
+            cur = rec.get("currentStep") if isinstance(rec.get("currentStep"), dict) else None
+            if cur and cur.get("index") is not None:
+                bits.append("当前步 %s %s" % (cur.get("index"), cur.get("op") or "?"))
+            completed = rec.get("completedSteps")
+            if isinstance(completed, list) and completed:
+                bits.append("已完成 %d 步" % len(completed))
+            last_sig = str(rec.get("lastSignal") or "").strip()
+            if last_sig:
+                bits.append("最后输出：%s" % _short(last_sig, 100))
+            tail = rec.get("tail")
+            if isinstance(tail, list) and tail:
+                tail_text = " | ".join(_short(x, 100) for x in tail[-2:])
+                if tail_text:
+                    bits.append("stderr尾：" + tail_text)
+            detail = "检测到 SolidWorks 崩溃/失联（%s） · op %s · code %s%s" % (
+                why, op or "?", rec.get("code") or "?", (" · " + " · ".join(bits)) if bits else "")
+        elif kind in ("build_step_start", "build_step_done"):
+            code = "BUILD_STEP"
+            idx = rec.get("index")
+            if kind == "build_step_start":
+                detail = "build 第 %s 步开始 · %s · %s" % (
+                    idx, rec.get("stepOp") or "?", _short(rec.get("line") or "", 180))
+            else:
+                el = rec.get("elapsedMs")
+                detail = "build 第 %s 步完成 · %s %s%s" % (
+                    idx, rec.get("stepOp") or "?", rec.get("name") or "",
+                    (" · %sms" % el) if el is not None else "")
         elif kind == "timeout":
             level, code, alert = "error", "TIMEOUT", True
             alert_key = "timeout:%s" % op
